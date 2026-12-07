@@ -1,0 +1,51 @@
+export const text = (id = 'input', label = 'Input', value = '', placeholder = '') => ({ id, label, value, placeholder, type: 'textarea' });
+export const field = (id, label, value = '', type = 'text', extra = {}) => ({ id, label, value, type, ...extra });
+export const number = (id, label, value = 0, extra) => field(id, label, value, 'number', extra);
+export const color = (id, label, value = '#d3f578') => field(id, label, value, 'color');
+export const choice = (id, label, options, value = Array.isArray(options[0]) ? options[0][0] : options[0]) => ({ id, label, options, value, type: 'select' });
+export const toggle = (id, label, value = false) => field(id, label, value, 'checkbox');
+export const files = (accept = '', multiple = false, label = multiple ? 'Choose files' : 'Choose a file', id = 'files') => ({ id, label, accept, multiple, type: 'files' });
+export const tool = (description, fields, run, options = {}) => ({ description, fields, run, ...options });
+export const download = (name, contents, type = 'application/octet-stream') => ({ name, blob: contents instanceof Blob ? contents : new Blob([contents], { type }) });
+export const encoder = new TextEncoder();
+export const decoder = new TextDecoder();
+export const utf8 = value => encoder.encode(value);
+export const asHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+export function fromHex(input) {
+  const value = input.replace(/0x|[\s:-]/gi, '');
+  if (value.length % 2 || /[^a-f\d]/i.test(value)) throw new Error('Enter complete hexadecimal bytes.');
+  return Uint8Array.from(value.match(/../g) || [], byte => Number.parseInt(byte, 16));
+}
+export function toBase64(bytes) {
+  if (bytes.toBase64) return bytes.toBase64();
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(binary);
+}
+export function fromBase64(input) {
+  return Uint8Array.from(atob(input.trim().replace(/^data:[^,]*,/, '').replace(/-/g, '+').replace(/_/g, '/')), value => value.charCodeAt(0));
+}
+export const base64url = bytes => toBase64(bytes).replace(/=+$/, '').replaceAll('+', '-').replaceAll('/', '_');
+export const basename = name => name.replace(/\.[^.]+$/, '');
+export const bytesOf = async file => new Uint8Array(await file.arrayBuffer());
+export const pretty = value => JSON.stringify(value, null, 2);
+export const lines = value => value.replace(/\r\n?/g, '\n').split('\n');
+export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+export const precision = value => Number.isFinite(value) ? Number(value.toPrecision(12)) : value;
+export const formatNumber = value => new Intl.NumberFormat('en', { maximumFractionDigits: 8 }).format(value);
+export function requireFile(input, label = 'file') {
+  if (!input?.length) throw new Error(`Choose a ${label} to continue.`);
+  return input[0];
+}
+export function randomInt(max) {
+  if (!Number.isInteger(max) || max < 1 || max > 0x100000000) throw new Error('The random selection range is out of bounds.');
+  const number = new Uint32Array(1);
+  const limit = Math.floor(0x100000000 / max) * max;
+  do { crypto.getRandomValues(number); } while (number[0] >= limit);
+  return number[0] % max;
+}
+export function parseList(value) {
+  const entries = value.trim().split(/[\s,;]+/).filter(Boolean).map(Number);
+  if (!entries.length || entries.some(entry => !Number.isFinite(entry))) throw new Error('Enter a list of numbers separated by spaces or commas.');
+  return entries;
+}

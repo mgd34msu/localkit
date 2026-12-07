@@ -1,0 +1,11 @@
+services:
+  localkit:
+    build: .
+    image: localkit:local
+    ports:
+      - "${LOCALKIT_BIND:-0.0.0.0}:${LOCALKIT_PORT:-8080}:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
