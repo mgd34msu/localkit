@@ -3,18 +3,58 @@ import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
 import './style.css';
 import { icon } from './icons.js';
-import { groups, quick, customIcons, aliases, referenceEntries } from './catalog.js';
-import { load, save, clearPreferences, cachedFile } from './storage.js';
+import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
+import { load, save, clearPreferences, cachedFile, currentProfile, listProfiles, createProfile, setProfile, encryptText, decryptText } from './storage.js';
+import { packageFiles } from './tools/files.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = Object.assign({}, ...Object.values(modules).filter(Boolean));
-const catalog = [...new Map(referenceEntries.filter(([id]) => definitions[id]).map(([id, name, group]) => [id, { id, name, group, ...definitions[id] }])).values()];
+function loadCustomTools() {
+  const defs = {};
+  const meta = new Map();
+  for (const entry of load('custom-tools', [])) {
+    if (!entry?.id || typeof entry.id !== 'string' || !entry.run || definitions[entry.id] || defs[entry.id]) continue;
+    let run;
+    try { run = new Function('return (' + entry.run + ')')(); } catch { continue; }
+    if (typeof run !== 'function') continue;
+    defs[entry.id] = { description: String(entry.description || ''), fields: Array.isArray(entry.fields) ? entry.fields : [], run };
+    meta.set(entry.id, { name: String(entry.name || ''), group: String(entry.group || 'utilities') });
+  }
+  return { defs, meta };
+}
+const { defs: customDefs, meta: customMeta } = loadCustomTools();
+Object.assign(definitions, customDefs);
+const knownEntries = new Map(referenceEntries.map(([id, name, group]) => [id, { name, group }]));
+const orphanEntries = Object.keys(definitions).filter(id => !knownEntries.has(id)).map(id => [id, customMeta.get(id)?.name || id.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' '), customMeta.get(id)?.group && groups[customMeta.get(id).group] ? customMeta.get(id).group : 'utilities']);
+const catalog = [...new Map([...referenceEntries, ...orphanEntries].filter(([id]) => definitions[id]).map(([id, name, group]) => [id, { id, name, group, ...definitions[id] }])).values()];
 const byID = new Map(catalog.map(item => [item.id, item]));
+// Built-in sample inputs for the Try sample button on tools that ship without one.
+const SAMPLES = {
+  'json-formatter': { input: '{"name":"Ada","tags":["math","code"],"score":9}' },
+  'text-analyzer': { input: 'LocalKit runs entirely in your browser.\n\nPaste text, pick a file, or drop one anywhere to analyze it.' },
+  'word-counter': { input: 'One two three. Four five!' },
+  'url-encoder': { input: 'https://example.test/search?q=hello world&lang=en' },
+  'csv-to-json': { input: 'name,city,score\nAda,London,9\nBo,Oslo,7' },
+  'case-converter': { input: 'LocalKit offline tools', style: 'title-case' },
+  'hash-generator': { input: 'hello localkit', algorithm: 'SHA-256' },
+  'markdown-preview': { input: '# Heading\n\nSome **bold** text and a [link](https://example.test).' },
+  'sql-formatter': { input: 'select name,score from people where score>5 order by score desc', dialect: 'sql' },
+  'regex-tester': { input: 'Order 42 shipped on 2026-01-05', pattern: '\\d{4}-\\d{2}-\\d{2}', flags: 'g' },
+  'semver-parser': { input: 'v1.4.2-beta.1+build.7' },
+  'jwt-decoder': { token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkFkYSIsImlhdCI6MTc2NzIyMDgwMH0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c' },
+  'toml-converter': { input: 'title = "fixture"\ncount = 3\n', mode: 'TOML to JSON' },
+};
+for (const [id, sample] of Object.entries(SAMPLES)) {
+  const item = byID.get(id);
+  if (item && !item.sample) item.sample = sample;
+}
 const app = document.querySelector('#app');
 const state = {
   favorites: load('favorites', []), history: load('history', []), recent: load('recent', []),
-  prefs: load('preferences', { theme: 'dark', remember: true, copies: false, collapsed: false }),
+  prefs: load('preferences', { theme: 'dark', remember: true, copies: false, collapsed: false, drafts: true, uiScale: '100', motion: 'auto', defaultTools: {}, homeOrder: 'default', simpleMode: false, focusMode: false, wakeLock: false, pinnedTools: [], dropRules: [] }),
+  presets: load('presets', {}),
   mobileNav: false, pending: null, controller: null,
+  runHistory: [], pinned: null, lastOutput: null, pendingDiff: false, usage: load('usage', {}), autoChain: null,
 };
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -23,25 +63,68 @@ const groupHref = id => '#/category/' + encodeURIComponent(id);
 const size = value => value < 1024 ? `${value} B` : value < 1048576 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1048576).toFixed(1)} MB`;
 const hotkey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
 let notifier;
+let dropState = null;
+let lastCountedTool = null;
+let attachHandler = null;
+const sniffedExts = new WeakMap();
 let cleanupWidget;
 let runSequence = 0;
 let renderSequence = 0;
 const resultURLs = new Set();
 
 function currentRoute() {
-  const [, view = '', raw = ''] = location.hash.split('/');
-  try { return [view, decodeURIComponent(raw)]; }
-  catch { return ['', '']; }
+  const [, rawView = '', raw = ''] = location.hash.split('/');
+  try {
+    const view = rawView.split('?')[0];
+    const decoded = decodeURIComponent(raw);
+    const [id, query = ''] = decoded.split('?');
+    const viewQuery = rawView.includes('?') ? rawView.slice(rawView.indexOf('?') + 1) : '';
+    return [view, id, new URLSearchParams(query).get('d'), new URLSearchParams(viewQuery || query)];
+  }
+  catch { return ['', '', null, new URLSearchParams()]; }
+}
+const encodeState = value => btoa(String.fromCharCode(...new TextEncoder().encode(value))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+const decodeState = value => new TextDecoder().decode(Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/').padEnd(Math.ceil(value.length / 4) * 4, '=')), char => char.charCodeAt(0)));
+function gatherDomValues(item) {
+  const form = document.querySelector('#tool-form');
+  if (!form) return {};
+  return Object.fromEntries(item.fields.filter(field => field.type !== 'files').map(field => {
+    const control = form.elements.namedItem(field.id);
+    if (!control) return [field.id, field.value];
+    return [field.id, field.type === 'checkbox' ? control.checked : field.type === 'number' ? (control.value === '' ? field.value : control.valueAsNumber) : control.value];
+  }));
+}
+function applyValues(item, values) {
+  const form = document.querySelector('#tool-form');
+  if (!form || !values) return;
+  for (const [key, value] of Object.entries(values)) {
+    const field = item.fields.find(itemField => itemField.id === key);
+    const control = form.elements.namedItem(key);
+    if (!field || !control || field.type === 'files' || field.type === 'password') continue;
+    if (field.type === 'checkbox') control.checked = Boolean(value);
+    else control.value = value;
+  }
 }
 
 function applyTheme() {
   const value = state.prefs.theme;
   document.documentElement.dataset.theme = value === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : value;
   document.querySelector('meta[name="theme-color"]').content = document.documentElement.dataset.theme === 'light' ? '#f2f3ee' : '#131615';
+  document.documentElement.dataset.motion = state.prefs.motion || 'auto';
+  if (document.body) document.body.style.zoom = (Number(state.prefs.uiScale) || 100) / 100;
 }
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', applyTheme);
 applyTheme();
 
+function exportProfile() {
+  const profile = {};
+  for (const key of Object.keys(localStorage).filter(key => key.startsWith('localkit:'))) profile[key] = localStorage.getItem(key);
+  const url = resultURL(new Blob([JSON.stringify(profile, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'localkit-profile.json';
+  link.click();
+}
 function toast(message) {
   clearTimeout(notifier);
   let node = document.querySelector('#notice');
@@ -68,7 +151,7 @@ function navLink(href, name, type, active) {
 }
 function shell(view, arg, activeTool) {
   const activeGroup = activeTool?.group || (view === 'category' ? arg : '');
-  const title = activeTool?.name || groups[activeGroup]?.name || ({ browse: 'All tools', favorites: 'Favorites', recent: 'Recent', settings: 'Settings', privacy: 'Privacy' })[view] || 'Workspace';
+  const title = activeTool?.name || groups[activeGroup]?.name || ({ browse: 'All tools', favorites: 'Favorites', recent: 'Recent', settings: 'Settings', privacy: 'Privacy', gallery: 'Your files', guide: 'Self-host guide' })[view] || 'Workspace';
   return `<div class="shell ${state.prefs.collapsed ? 'collapsed' : ''} ${state.mobileNav ? 'nav-open' : ''}">
     <aside class="sidebar" aria-label="Sidebar">
       <div class="identity">${brand()}<button class="icon-button rail-toggle" data-action="collapse" aria-label="Toggle sidebar" title="Toggle sidebar">${icon('sidebar', 17)}</button></div>
@@ -79,8 +162,11 @@ function shell(view, arg, activeTool) {
         ${navLink('#/recent', 'Recent', 'clock', view === 'recent')}
       </nav>
       <div class="rail-label">Categories</div>
-      <nav class="category-nav" aria-label="Categories">${Object.entries(groups).filter(([id]) => catalog.some(tool => tool.group === id)).map(([id, group]) => `<a class="nav-link category-link ${id === activeGroup ? 'current' : ''}" href="${groupHref(id)}" title="${group.name}">${glyph(id, id, 'mini')}<span>${group.name}</span><small>${catalog.filter(tool => tool.group === id).length}</small></a>`).join('')}</nav>
-      <nav class="rail-foot" aria-label="Preferences">${navLink('#/settings', 'Settings', 'settings', view === 'settings')}${navLink('#/privacy', 'Privacy', 'security', view === 'privacy')}</nav>
+      <nav class="category-nav" aria-label="Categories">${groupSections.map(section => {
+        const links = section.groups.filter(id => groups[id] && catalog.some(tool => tool.group === id)).map(id => `<a class="nav-link category-link ${id === activeGroup ? 'current' : ''}" href="${groupHref(id)}" title="${groups[id].name}">${glyph(id, id, 'mini')}<span>${groups[id].name}</span><small>${catalog.filter(tool => tool.group === id).length}</small></a>`).join('');
+        return section.label && links ? `<div class="nav-group-divider" aria-hidden="true"><span>${section.label}</span></div>${links}` : links;
+      }).join('')}</nav>
+      <nav class="rail-foot" aria-label="Preferences">${navLink('#/whats-new', "What's new", 'zap', view === 'whats-new')}${navLink('#/gallery', 'Your Files', 'archive', view === 'gallery')}${navLink('#/guide', 'Self-host guide', 'help', view === 'guide')}${navLink('#/admin', 'Server', 'server', view === 'admin')}${navLink('#/settings', 'Settings', 'settings', view === 'settings')}${navLink('#/privacy', 'Privacy', 'security', view === 'privacy')}</nav>
     </aside>
     <button class="scrim" data-action="mobile" aria-label="Close navigation"></button>
     <div class="workspace">
@@ -88,7 +174,7 @@ function shell(view, arg, activeTool) {
         <button class="icon-button menu-toggle" data-action="mobile" aria-label="Toggle navigation">${icon('menu')}</button>
         <div class="breadcrumb">${activeTool ? `<a href="${groupHref(activeTool.group)}">${groups[activeTool.group].name}</a>${icon('chevron', 14)}` : ''}<span>${esc(title)}</span></div>
         <button class="global-search" data-action="search">${icon('search', 17)}<span>Search tools…</span><kbd>${hotkey} K</kbd></button>
-        <div class="top-actions"><span class="local-status" title="Processing stays in your browser"><i></i> <span>Local mode</span></span><button data-action="theme" class="icon-button theme-button" aria-label="Toggle light and dark mode" title="Toggle theme">${icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon', 18)}</button></div>
+        <div class="top-actions"><button data-action="random-tool" class="icon-button" aria-label="Open a random tool" title="Random tool (R)">${icon('shuffle', 18)}</button><button data-action="shortcuts" class="icon-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">${icon('keyboard', 18)}</button><button data-action="theme" class="icon-button theme-button" aria-label="Toggle light and dark mode" title="Toggle theme">${icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon', 18)}</button></div>
       </header>
       <main id="main" tabindex="-1"></main>
       <footer class="foot"><span>LocalKit</span><a href="#/privacy">${icon('lock', 14)} On-device processing</a></footer>
@@ -98,6 +184,17 @@ function shell(view, arg, activeTool) {
     <div class="search-entry">${icon('search')}<input id="search-input" type="search" autocomplete="off" placeholder="Find a tool…" aria-label="Find a tool"><button class="icon-button" data-action="close-search" aria-label="Close search">${icon('close', 17)}</button></div>
     <div id="search-results" class="search-results"></div>
     <div class="search-footer"><span><kbd>↑</kbd> <kbd>↓</kbd> Navigate</span><span><kbd>Enter</kbd> Open</span></div>
+  </dialog>
+  <dialog id="shortcuts-dialog" class="search-dialog" aria-label="Keyboard shortcuts">
+    <div class="search-entry"><strong>Keyboard shortcuts</strong><button class="icon-button" data-action="close-shortcuts" aria-label="Close shortcuts">${icon('close', 17)}</button></div>
+    <table class="shortcuts-table"><tbody>
+      <tr><td><kbd>${hotkey} K</kbd></td><td>Search tools</td></tr>
+      <tr><td><kbd>J</kbd> / <kbd>K</kbd></td><td>Move between tool cards on listing pages</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>Open the highlighted card</td></tr>
+      <tr><td><kbd>R</kbd></td><td>Open a random tool</td></tr>
+      <tr><td><kbd>?</kbd></td><td>This shortcuts list</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Close dialogs and menus</td></tr>
+    </tbody></table>
   </dialog>`;
 }
 
@@ -110,42 +207,98 @@ function card(item, compact = false) {
   </article>`;
 }
 function cards(items, compact = false) { return `<div class="tool-grid ${compact ? 'compact-grid' : ''}">${items.map(item => card(item, compact)).join('')}</div>`; }
+function browseSection(label, items) {
+  return `<section class="browse-section"><div class="browse-subhead"><h2>${esc(label)}</h2><span>${items.length} tool${items.length === 1 ? '' : 's'}</span></div>${cards(items)}</section>`;
+}
+// Grouped rendering for category pages (by subcategory) and All tools (by category).
+// Studios and collections stay on the flat grid.
+function browseItemsHtml(items, group, flat = false) {
+  if (!items.length) return '<p class="result-note">No matching tools.</p>';
+  if (flat || group === 'studios') return cards(items);
+  if (group) {
+    const rules = subcategoryRules[group];
+    if (!rules) return cards(items);
+    const buckets = new Map(rules.map(rule => [rule.label, []]));
+    for (const item of items) { const label = subcategoryOf(item); if (!buckets.has(label)) buckets.set(label, []); buckets.get(label).push(item); }
+    return [...buckets.entries()].filter(([, list]) => list.length).map(([label, list]) => browseSection(label, list)).join('');
+  }
+  return Object.keys(groups).map(id => [id, items.filter(item => item.group === id)]).filter(([, list]) => list.length).map(([id, list]) => browseSection(groups[id].name, list)).join('') || cards(items);
+}
 
 function home() {
   const favorites = state.favorites.map(id => byID.get(id)).filter(Boolean);
+  const mostUsed = Object.entries(state.usage || {}).sort((a, b) => b[1] - a[1]).map(([id]) => byID.get(id)).filter(Boolean).slice(0, 6);
+  const mostUsedHtml = mostUsed.length >= 3 ? `<section class="section"><div class="section-head"><div><h2>${icon('clock', 20)} Most used</h2><p>Your most opened tools in this profile.</p></div></div>${cards(mostUsed, true)}</section>` : '';
+  const onboard = state.prefs.onboard || {};
+  const onboardItems = [['drop', 'Drop a file anywhere'], ['star', 'Star a tool'], ['preset', 'Save a preset'], ['pipeline', 'Run a pipeline']];
+  const onboardHtml = state.prefs.onboardDismissed || onboardItems.every(([key]) => onboard[key]) ? '' : `<section class="section"><div class="section-head"><div><h2>${icon('sparkles', 20)} Getting started</h2><p>Four quick things to try.</p></div><button type="button" class="text-button" data-action="onboard-dismiss">Dismiss</button></div><ul class="onboard-list">${onboardItems.map(([key, label]) => `<li class="${onboard[key] ? 'done' : ''}">${icon('check', 15)} ${label}</li>`).join('')}</ul></section>`;
+  const collections = state.prefs.collections || {};
+  const collectionsHtml = `<section class="section"><div class="section-head"><div><h2>${icon('layers', 20)} Collections</h2><p>Save your favorites as a named set for quick filtering.</p></div></div><div class="widget-controls"><input data-collection-name placeholder="Collection name" aria-label="Collection name"><button type="button" class="button secondary-button" data-action="create-collection" ${favorites.length ? '' : 'disabled'}>Save favorites as collection</button></div>${Object.entries(collections).map(([name, ids]) => `<div class="collection-row"><div class="section-head"><h3>${esc(name)}</h3><span><a class="subtle-link" href="#/browse?collection=${encodeURIComponent(name)}">View all</a> <button type="button" class="text-button" data-action="delete-collection" data-collection-name="${esc(name)}">Delete</button></span></div>${cards(ids.map(id => byID.get(id)).filter(Boolean).slice(0, 8), true)}</div>`).join('')}</section>`;
+  const tray = state.recent.filter(row => row.saved);
+  const trayHtml = tray.length ? `<section class="section"><div class="section-head"><div><h2>${icon('file', 20)} File tray</h2><p>Saved copies kept in this browser. Tick files and open them in a tool.</p></div></div><div class="tray-list">${tray.map(row => `<label class="tray-row"><input type="checkbox" data-tray-check value="${esc(row.id)}"><span><strong>${esc(row.name)}</strong><small>${size(row.size)}</small></span></label>`).join('')}</div><button type="button" class="button primary-button" data-action="tray-open">Open ticked files</button></section>` : '';
+  const pipelineCards = allPipelines().map(p => `<button type="button" class="tool-card compact-card pipeline-card" data-action="pipeline" data-recipe="${esc(p.id)}"><span class="card-link"><span class="glyph ${p.glyph || 'lime'}">${icon(p.icon || 'layers', 19)}</span><span><h3>${esc(p.title)}</h3><p>${esc(p.text)}</p></span></span></button>`).join('');
+  const toolChoices = predicate => catalog.filter(predicate).map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  const recipeBuilder = `<div class="recipe-builder"><label class="recipe-field">Name<input data-recipe-name placeholder="Recipe name"></label><label class="recipe-field recipe-field-main">First tool<select data-recipe-step1 aria-label="First tool">${toolChoices(t => t.fields?.some(f => f.type === 'files'))}</select></label><span class="recipe-arrow" aria-hidden="true">→</span><label class="recipe-field recipe-field-main">Then<select data-recipe-step2 aria-label="Second tool">${toolChoices(t => t.fields?.some(f => f.type === 'textarea' || f.type === 'files'))}</select></label><label class="recipe-field recipe-field-kind">Pass on<select data-recipe-kind aria-label="What to pass on"><option value="text">text result</option><option value="files">result files</option></select></label><button type="button" class="button secondary-button" data-action="save-recipe">Save recipe</button></div>${(state.prefs.recipes || []).map(r => `<p class="muted">${esc(r.title)} <button type="button" class="text-button" data-action="delete-recipe" data-recipe-id="${esc(r.id)}">delete</button></p>`).join('')}`;
+  const services = state.prefs.services || [];
+  const servicesHtml = services.length ? `<section class="section"><div class="section-head"><div><h2>${icon('network', 20)} Services</h2><p>Your homelab shortcuts. Dots show reachability from this browser.</p></div><a class="subtle-link" href="#/settings">Manage</a></div><div class="category-grid">${services.map(service => `<a class="category-card" href="${esc(service.url)}" target="_blank" rel="noreferrer">${glyph('homelab')}<div><h3>${esc(service.name)}</h3><p>${esc(service.url.replace(/^https?:\/\//, ''))}</p></div><span class="service-dot" data-service-url="${esc(service.url)}" title="Checking…"></span></a>`).join('')}</div></section>` : '';
+  const pinnedTools = (state.prefs.pinnedTools || []).map(id => byID.get(id)).filter(Boolean);
+  const pinnedHtml = pinnedTools.length ? `<section class="section"><div class="section-head"><div><h2>${icon('pin', 20)} Pinned</h2><p>Tools you pinned to the home page.</p></div></div>${cards(pinnedTools, true)}</section>` : '';
+  const simple = Boolean(state.prefs.simpleMode);
+  const categoriesHtml = `<section class="section"><div class="section-head"><div><h2>${icon('grid', 22)} Browse by category</h2></div></div>
+  <div class="category-grid">${Object.entries(groups).filter(([id]) => catalog.some(tool => tool.group === id)).map(([id, group]) => `<a class="category-card" href="${groupHref(id)}">${glyph(id)}<div><h3>${group.name}</h3><p>${group.summary}</p></div>${icon('chevron', 17)}</a>`).join('')}</div></section>`;
+  const pipelinesHtml = simple ? '' : `<section class="section"><div class="section-head"><div><h2>${icon('layers', 20)} Pipelines</h2><p>Chain tools together. Run the first step, then use Send to… on the result.</p></div></div>
+  <div class="pipeline-grid">
+    ${pipelineCards}
+  </div>
+  ${recipeBuilder}
+  </section>`;
+  const favoritesHtml = favorites.length ? `<section class="section"><div class="section-head"><h2>${icon('star', 20)} Favorites</h2></div>${cards(favorites.slice(0, 6))}</section>` : '';
+  const recentHtml = state.recent.length ? `<section class="section"><div class="section-head"><h2>${icon('clock', 20)} Recent files</h2><a class="subtle-link" href="#/recent">View recent ${icon('chevron', 16)}</a></div>${recentFiles(state.recent.slice(0, 4))}</section>` : '';
+  const blocks = { most: mostUsedHtml, pipe: pipelinesHtml, fav: favoritesHtml, coll: simple ? '' : collectionsHtml, tray: simple ? '' : trayHtml, serv: simple ? '' : servicesHtml, recent: recentHtml };
+  const orderName = state.prefs.homeOrder || 'default';
+  const orderedHtml = (orderName === 'recent-first' ? [blocks.recent, blocks.most, blocks.fav, blocks.pipe, blocks.coll, blocks.tray, blocks.serv] : orderName === 'favorites-first' ? [blocks.fav, blocks.most, blocks.recent, blocks.pipe, blocks.coll, blocks.tray, blocks.serv] : [blocks.most, blocks.pipe, blocks.fav, blocks.coll, blocks.tray, blocks.serv, blocks.recent]).join('');
+  const categoriesFirst = orderName === 'categories-first';
   return `<section class="hero">
     <div class="hero-copy">
       <div class="hero-kicker">${icon('network', 16)} <span>SELF-HOSTED TOOLBOX</span></div>
-      <h1>Your tools.<br><em>Your network.</em></h1>
+      <h1>Keep your data <em>yours<span>.</span></em></h1>
       <p>Edit PDFs and images, format data, and tackle everyday tasks. Everything runs in the browser on your local network.</p>
       <div class="hero-actions"><a class="button primary-button" href="#/browse">${icon('layout', 18)} Browse all tools</a><button class="button secondary-button" data-action="search">${icon('search', 17)} Find a tool</button></div>
+      <p class="muted" data-server-status></p>
     </div>
     <div class="drop-panel" id="universal-drop">
       <div class="drop-caption">${icon('upload', 15)} OPEN A FILE</div>
       <div class="drop-content">
         <div class="drop-art" aria-hidden="true"><span>${icon('images', 26)}</span><span>${icon('pdf', 31)}</span><span>${icon('braces', 26)}</span></div>
         <h2>Drop a file here</h2>
-        <p>LocalKit opens a matching tool.</p>
+        <p>LocalKit opens a matching tool and lists other tools that accept this file.</p>
         <label class="button primary-button upload-button">${icon('plus', 17)} Choose file<input id="universal-file" type="file" multiple></label>
+        <button type="button" class="button secondary-button" data-action="camera-intake">${icon('images', 16)} Use camera</button>
       </div>
-      <div class="drop-types"><span>PDF</span><span>Images</span><span>CSV</span><span>JSON</span><span>ZIP</span><span>Media</span></div>
+      <div class="drop-types"><span>PDF</span><span>Images</span><span>Data</span><span>Spreadsheets</span><span>Archives</span><span>Media</span></div>
     </div>
   </section>
+  ${pinnedHtml}
+  ${simple ? '' : onboardHtml}
+  ${categoriesFirst ? categoriesHtml : ''}
   <section class="section"><div class="section-head"><div><h2>${icon('zap', 23)} Quick actions</h2><p>Jump straight into a tool.</p></div><a class="subtle-link" href="#/browse">All ${catalog.length} tools ${icon('chevron', 16)}</a></div>
   ${cards(quick.map(id => byID.get(id)).filter(Boolean), true)}</section>
-  <section class="section"><div class="section-head"><div><h2>${icon('grid', 22)} Browse by category</h2></div></div>
-  <div class="category-grid">${Object.entries(groups).filter(([id]) => catalog.some(tool => tool.group === id)).map(([id, group]) => `<a class="category-card" href="${groupHref(id)}">${glyph(id)}<div><h3>${group.name}</h3><p>${group.summary}</p></div>${icon('chevron', 17)}</a>`).join('')}</div></section>
-  ${favorites.length ? `<section class="section"><div class="section-head"><h2>${icon('star', 20)} Favorites</h2></div>${cards(favorites.slice(0, 6))}</section>` : ''}
-  ${state.recent.length ? `<section class="section"><div class="section-head"><h2>${icon('clock', 20)} Recent files</h2><a class="subtle-link" href="#/recent">View recent ${icon('chevron', 16)}</a></div>${recentFiles(state.recent.slice(0, 4))}</section>` : ''}`;
+  ${categoriesFirst ? '' : categoriesHtml}
+  ${orderedHtml}`;
 }
+
 function heading(title, subtitle, group) {
   return `<div class="page-title">${group ? glyph(group) : ''}<div><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div></div>`;
 }
 function browse(group) {
-  const items = group ? catalog.filter(tool => tool.group === group) : catalog;
-  return `${heading(group ? groups[group].name : 'All tools', group ? groups[group].summary : 'Find a tool to run directly in this browser.', group)}
-    <div class="filter-bar"><label class="filter-input">${icon('search', 17)}<input id="catalog-filter" type="search" placeholder="Filter ${group ? groups[group].name.toLowerCase() : 'tools'}…" aria-label="Filter tools"></label><span id="filter-count">${items.length} tools</span></div>
-    <div id="catalog-items">${cards(items)}</div>`;
+  const collection = currentRoute()[3]?.get('collection');
+  const coll = collection ? (state.prefs.collections || {})[collection] : null;
+  const items = coll ? coll.map(id => byID.get(id)).filter(Boolean) : group ? catalog.filter(tool => tool.group === group) : catalog;
+  const title = collection && coll ? `Collection: ${collection}` : group ? groups[group].name : 'All tools';
+  const subtitle = collection && coll ? `${items.length} saved tools.` : group ? groups[group].summary : 'Find a tool to run directly in this browser.';
+  return `${heading(title, subtitle, group)}
+    <div class="filter-bar"><label class="filter-input">${icon('search', 17)}<input id="catalog-filter" type="search" placeholder="Filter ${collection && coll ? collection.toLowerCase() : group ? groups[group].name.toLowerCase() : 'tools'}…" aria-label="Filter tools"></label><span id="filter-count">${items.length} tools</span></div>
+    <div id="catalog-items">${browseItemsHtml(items, group, Boolean(collection && coll))}</div>`;
 }
 function empty(symbol, title, description) {
   return `<div class="empty">${icon(symbol, 30)}<h2>${title}</h2><p>${description}</p><a class="button secondary-button" href="#/browse">Browse tools</a></div>`;
@@ -153,15 +306,52 @@ function empty(symbol, title, description) {
 function recentFiles(entries) {
   return `<div class="recent-list">${entries.map(file => `<div class="recent-row">${glyph(byID.get(file.tool)?.group || 'files')}<div><strong>${esc(file.name)}</strong><small>${size(file.size)} · ${esc(new Date(file.time).toLocaleDateString())}</small></div><button class="button secondary-button" data-reopen="${esc(file.id)}">${file.saved ? 'Reopen' : 'Open tool'}</button></div>`).join('')}</div>`;
 }
+const CUSTOM_EXAMPLE = JSON.stringify([{ id: 'hello-tool', name: 'Hello Tool', group: 'utilities', description: 'Echo the input in capitals.', fields: [{ id: 'input', label: 'Text', type: 'textarea', value: 'hello' }], run: "async ({ input }) => ({ text: String(input).toUpperCase() })" }], null, 1);
+function customListHtml() {
+  const stored = load('custom-tools', []);
+  if (!stored.length) return '<p class="muted">No custom tools yet.</p>';
+  return stored.map(entry => `<p class="muted">${esc(entry.name || entry.id)} <code>${esc(entry.id)}</code> <button type="button" class="text-button" data-action="delete-custom" data-custom-id="${esc(entry.id)}">delete</button></p>`).join('');
+}
+function watchRulesHtml() {
+  const options = selected => `<option value="drop" ${selected === 'drop' ? 'selected' : ''}>Matching tool (drop routing)</option>${allPipelines().map(p => `<option value="recipe:${p.id}" ${selected === 'recipe:' + p.id ? 'selected' : ''}>Recipe: ${esc(p.title)}</option>`).join('')}${catalog.filter(t => t.fields?.some(f => f.type === 'files')).map(t => `<option value="tool:${t.id}" ${selected === 'tool:' + t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}`;
+  return (state.prefs.watchRules || []).map((rule, index) => `<div class="widget-controls watch-rule-row"><label class="settings-field">Extension<input data-rule-ext="${index}" value="${esc(rule.ext || '')}" placeholder="log"></label><label class="settings-field watch-rule-action">Then<select data-rule-action="${index}">${options(rule.action || 'drop')}</select></label><button type="button" class="text-button" data-action="delete-watch-rule" data-rule-index="${index}">Remove</button></div>`).join('');
+}
 function settings() {
-  const { theme, remember, copies, collapsed } = state.prefs;
+  const { theme, remember, copies, collapsed, drafts } = state.prefs;
   return `${heading('Settings', 'Preferences and history belong to this browser profile.')}<div class="settings-list">
-  <section><div><h2>Theme</h2><p>Choose the workspace appearance.</p></div><label><span class="sr-only">Theme</span><select data-preference="theme">${['dark', 'light', 'system'].map(option => `<option ${option === theme ? 'selected' : ''}>${option}</option>`).join('')}</select></label></section>
+  <section><div><h2>Theme</h2><p>Choose the workspace appearance.</p></div><label><span class="sr-only">Theme</span><select data-preference="theme">${['dark', 'light', 'contrast', 'system'].map(option => `<option ${option === theme ? 'selected' : ''}>${option}</option>`).join('')}</select></label></section>
+  <section class="watch-section"><div><h2>Server &amp; HTTPS</h2><p>Which interfaces and ports the LocalKit server listens on. <span data-bind-current>…</span> <span data-tls-status>…</span> “This machine only” keeps the server on 127.0.0.1; “Local network” exposes it on 0.0.0.0. Switching to machine-only disconnects network devices. Settings save on the server and survive restarts; environment variables (HOST, PORT, HTTPS_PORT, HTTPS_ENABLED, TLS_CERT, TLS_KEY) and a .env file next to server.mjs override them at startup. Upload a PEM certificate and key to enable HTTPS.</p><div class="settings-controls"><label class="settings-field">Listen on<select data-bind-select aria-label="Network binding"><option value="127.0.0.1">This machine only (127.0.0.1)</option><option value="0.0.0.0">Local network (0.0.0.0)</option></select></label><label class="settings-field">HTTP port<input type="number" min="1" max="65535" value="8318" data-http-port aria-label="HTTP port"></label><label class="settings-field">HTTPS port<input type="number" min="1" max="65535" value="443" data-https-port aria-label="HTTPS port"></label><label class="switch"><input type="checkbox" data-https-enabled aria-label="Enable HTTPS"><span></span> HTTPS</label><label class="button secondary-button">Certificate<input type="file" accept=".pem,.crt,.cer,.cert" data-tls-cert-file hidden></label><label class="button secondary-button">Key<input type="file" accept=".pem,.key" data-tls-key-file hidden></label><button type="button" class="button secondary-button" data-action="save-server">Apply server settings</button></div></div></section>
+  <section class="watch-section"><div><h2>Profile</h2><p>Separate favorites, presets, settings and history per profile. Stored only in this browser.</p><div class="settings-controls"><label class="settings-field">Active<select data-profile-select aria-label="Active profile">${listProfiles().map(name => `<option ${name === currentProfile() ? 'selected' : ''} value="${esc(name)}">${esc(name)}</option>`).join('')}</select></label> <input data-profile-name placeholder="New profile name" aria-label="New profile name"><button type="button" class="button secondary-button" data-action="create-profile">Create and switch</button></div></div></section>
+  <section><div><h2>Interface size</h2><p>Scale text and controls.</p></div><label><span class="sr-only">Interface size</span><select data-preference="uiScale">${['90', '100', '110', '125'].map(value => `<option value="${value}" ${String(state.prefs.uiScale || '100') === value ? 'selected' : ''}>${value}%</option>`).join('')}</select></label></section>
+  <section><div><h2>Motion</h2><p>Reduce animation regardless of the system setting.</p></div><label><span class="sr-only">Motion</span><select data-preference="motion">${[['auto', 'Follow system'], ['full', 'Full motion'], ['reduce', 'Reduced']].map(([value, label]) => `<option value="${value}" ${state.prefs.motion === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>
+  <section><div><h2>Job notifications</h2><p>Notify when a tool finishes while this tab is in the background.</p></div><label class="switch"><input aria-label="Job notifications" data-preference="notify" type="checkbox" ${state.prefs.notify ? 'checked' : ''}><span></span></label></section>
+  <section class="watch-section"><div><h2>Watch folder</h2><p>Open or auto-run tools on new files in a folder (Chromium). Status: ${watchState.handle ? `watching "${esc(watchState.handle.name)}"` : state.prefs.watchName ? `"${esc(state.prefs.watchName)}" saved, use Pick folder to resume` : 'not watching'}. Rules match by extension.</p><div data-watch-rules>${watchRulesHtml()}</div><div class="widget-controls"><button type="button" class="button secondary-button" data-action="watch-pick">Pick folder</button><button type="button" class="button secondary-button" data-action="watch-stop">Stop watching</button><button type="button" class="button secondary-button" data-action="add-watch-rule">Add rule</button></div></div></section>
   <section><div><h2>Recent files</h2><p>Remember file names, types and sizes.</p></div><label class="switch"><input aria-label="Remember recent files" data-preference="remember" type="checkbox" ${remember ? 'checked' : ''}><span></span></label></section>
-  <section><div><h2>Keep file copies</h2><p>Save files up to 25 MB in this browser for reopening.</p></div><label class="switch"><input aria-label="Keep file copies" data-preference="copies" type="checkbox" ${copies ? 'checked' : ''} ${remember ? '' : 'disabled'}><span></span></label></section>
+  <section><div><h2>Keep file copies</h2><p>Save file copies in this browser for reopening.</p></div><label class="switch"><input aria-label="Keep file copies" data-preference="copies" type="checkbox" ${copies ? 'checked' : ''} ${remember ? '' : 'disabled'}><span></span></label></section>
   <section><div><h2>Compact sidebar</h2><p>Show category icons on desktop.</p></div><label class="switch"><input aria-label="Compact sidebar" data-preference="collapsed" type="checkbox" ${collapsed ? 'checked' : ''}><span></span></label></section>
+  <section><div><h2>Autosave drafts</h2><p>Restore tool inputs after a refresh. Password fields are never saved.</p></div><label class="switch"><input aria-label="Autosave drafts" data-preference="drafts" type="checkbox" ${drafts === false ? '' : 'checked'}><span></span></label></section>
+  <section class="watch-section"><div><h2>Services wall</h2><p>Shortcuts shown on the home page, with reachability dots. ${(state.prefs.services || []).length ? (state.prefs.services).map((service, index) => `${esc(service.name)} <button type="button" class="text-button" data-action="delete-service" data-service-index="${index}">remove</button>`).join(' · ') : 'None yet.'}</p><div class="settings-controls"><input data-service-name placeholder="Name" aria-label="Service name"><input data-service-url placeholder="https://…" aria-label="Service URL"><button type="button" class="button secondary-button" data-action="add-service">Add</button></div></div></section>
+  <section class="watch-section"><div><h2>Custom tools</h2><p>Definitions you provide live in this profile and join the catalog. They run JavaScript you supply, locally in this tab, so only import definitions you trust. Enabling this requires the server to run with LOCALKIT_ALLOW_CUSTOM_TOOLS=1, which relaxes the script policy for this origin. Each entry needs an id and a run function taking the field values object and a context with progress.</p><div class="widget-controls"><button type="button" class="button secondary-button" data-action="import-custom">Import definitions</button><button type="button" class="button secondary-button" data-action="export-custom">Export definitions</button></div><textarea class="settings-textarea" data-custom-json rows="7" aria-label="Custom tool definitions">${esc(CUSTOM_EXAMPLE)}</textarea><div data-custom-list>${customListHtml()}</div></div></section>
+  <section class="watch-section"><div><h2>Profile backup</h2><p>Export favorites, presets, settings and history as JSON, optionally encrypted with a passphrase. Encrypted imports need the same passphrase in the field below.</p><div class="settings-controls"><input type="password" data-backup-pass placeholder="Backup passphrase" aria-label="Backup passphrase"><button type="button" class="button secondary-button" data-action="export-profile">Export profile</button><button type="button" class="button secondary-button" data-action="export-profile-enc">Export encrypted</button><label class="button secondary-button">Import<input id="profile-import" type="file" accept=".json,application/json" hidden></label></div></div></section>
+  <section><div><h2>Home layout</h2><p>Order of sections on the home page.</p></div><label><span class="sr-only">Home section order</span><select data-preference="homeOrder">${[['default', 'Default order'], ['categories-first', 'Categories first'], ['recent-first', 'Recent first'], ['favorites-first', 'Favorites first']].map(([value, label]) => `<option value="${value}" ${(state.prefs.homeOrder || 'default') === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>
+  <section><div><h2>Simple mode</h2><p>Hide onboarding, pipelines, collections, the file tray, and services on the home page.</p></div><label class="switch"><input aria-label="Simple mode" data-preference="simpleMode" type="checkbox" ${state.prefs.simpleMode ? 'checked' : ''}><span></span></label></section>
+  <section><div><h2>Focus mode</h2><p>Fade the sidebar and footer so the current tool gets the stage.</p></div><label class="switch"><input aria-label="Focus mode" data-preference="focusMode" type="checkbox" ${state.prefs.focusMode ? 'checked' : ''}><span></span></label></section>
+  <section><div><h2>Keep screen awake</h2><p>Request a screen wake lock while LocalKit is open (best effort, Chromium).</p></div><label class="switch"><input aria-label="Keep screen awake" data-preference="wakeLock" type="checkbox" ${state.prefs.wakeLock ? 'checked' : ''}><span></span></label></section>
+  <section class="watch-section"><div><h2>Drop rules</h2><p>Force a tool for a file type when dropped, one rule per line as extension=tool-id. Rules beat the automatic routing. Find tool ids in the catalog or search.</p><div class="settings-controls"><textarea class="settings-textarea" data-drop-rules rows="3" aria-label="Drop rules">${esc((state.prefs.dropRules || []).map(rule => `${rule.ext}=${rule.tool}`).join('\n'))}</textarea><button type="button" class="button secondary-button" data-action="save-drop-rules">Save rules</button></div></div></section>
+  <section><div><h2>Browser storage</h2><p>Every LocalKit key in this profile, by size. Deleting a key removes that data.</p></div><div class="settings-controls"><button class="button secondary-button" data-action="storage-info">Show storage inventory</button></div><div id="storage-info" role="status"></div></section>
   <section><div><h2>History</h2><p>Clear recent tools and file history.</p></div><button class="button secondary-button" data-action="clear-history">Clear history</button></section>
   <section><div><h2>Local data</h2><p>Clear favorites, settings, history and saved file copies.</p></div><button class="button danger-button" data-action="erase">Erase local data</button></section></div>`;
+}
+function whatsNew() {
+  return `${heading("What's new", 'Recent additions to this LocalKit build.')}
+  <div class="settings-list info-list">
+    <section><div><h2>Drop a file, smarter routing</h2><p>Routing derives from every tool's accepted types, sniffs file contents, remembers your per-type defaults and most-used tools, and lists alternatives on the tool page.</p></div>${icon('upload')}</section>
+    <section><div><h2>Pipelines that chain themselves</h2><p>Recipes can auto-run their second step, custom recipes can be built on the home page, and the drop banner offers matching pipelines.</p></div>${icon('layers')}</section>
+    <section><div><h2>Automation</h2><p>Watch a folder and auto-run tools or recipes on new files. Long jobs can notify you when they finish, in any tab.</p></div>${icon('clock')}</section>
+    <section><div><h2>Profiles and sync</h2><p>Multiple local profiles, open tabs that stay in sync, file copies in OPFS storage, and encrypted profile backups.</p></div>${icon('settings')}</section>
+    <section><div><h2>Find tools faster</h2><p>Search by file type or plain words, save collections, see your most-used tools, and open any page by QR code.</p></div>${icon('search')}</section>
+    <section><div><h2>New tools and widgets</h2><p>Barcode scanner, secure notes vault, font specimen, regex explainer, noise mixer, clipboard manager, snippets, habit and budget trackers, plus email and 7z viewers.</p></div>${icon('sparkles')}</section>
+  </div>`;
 }
 function privacy() {
   return `${heading('Privacy', 'Your browser does the work.')}
@@ -179,14 +369,118 @@ function fieldMarkup(field) {
   const attrs = `${min != null ? `min="${min}"` : ''} ${max != null ? `max="${max}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
   return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${id}" placeholder="${esc(placeholder)}" spellcheck="false">${esc(value)}</textarea>` : type === 'select' ? `<select name="${id}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${id}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs}></label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
 }
-function toolPage(item) {
+const PIPELINES = [
+  { id: 'pdf-text', title: 'PDF text to keywords', text: 'Extract PDF text, then send it to the keyword extractor.', glyph: 'rose', icon: 'pdf', steps: ['pdf-to-text', 'keyword-extractor'], kind: 'text' },
+  { id: 'ocr-text', title: 'Scan to summary', text: 'OCR an image, then send the text to the summarizer.', glyph: 'violet', icon: 'scan', steps: ['ocr-studio', 'text-summarizer'], kind: 'text' },
+  { id: 'zip-secret', title: 'Archive secret scan', text: 'Browse a ZIP, then send extracted files to the secret scanner.', glyph: 'lime', icon: 'archive', steps: ['zip-tool', 'secret-scanner'], kind: 'files' },
+  { id: 'csv-sql', title: 'CSV to SQL query', text: 'Load CSV files into the SQL playground and chart the result.', glyph: 'cyan', icon: 'database', steps: ['sql-playground', 'csv-chart'], kind: 'text' },
+];
+function allPipelines() { return [...PIPELINES, ...(state.prefs.recipes || [])]; }
+function dropBanner(item) {
+  if (!dropState?.files?.length) return '';
+  const files = dropState.files;
+  const label = files.length === 1 ? `${esc(files[0].name)} (${size(files[0].size)})` : `${files.length} files dropped`;
+  const alternatives = dropState.candidates.filter(id => id !== item.id && byID.has(id)).slice(0, 6);
+  const ext = extChain(files[0].name)[0] || sniffedExts.get(files[0])?.[0] || '';
+  const buttons = alternatives.map(id => `<span class="drop-alt"><button type="button" class="button secondary-button" data-action="drop-alt" data-drop-tool="${id}">${esc(byID.get(id).name)}</button><button type="button" class="icon-button" data-action="drop-default" data-drop-tool="${id}" data-drop-ext="${esc(ext)}" title="Always open .${esc(ext)} files here" aria-label="Always open .${esc(ext)} files in ${esc(byID.get(id).name)}">${icon('star', 13)}</button></span>`).join('');
+  const seen = files.length === 1 ? state.recent.find(row => row.name === files[0].name && row.size === files[0].size) : null;
+  const seenText = seen && seen.tool !== item.id && byID.has(seen.tool) ? ` Last opened in ${esc(byID.get(seen.tool).name)}.` : '';
+  const pipelineButtons = allPipelines().filter(p => dropState.candidates.includes(p.steps[0])).map(p => `<button type="button" class="button secondary-button" data-action="drop-pipeline" data-recipe="${esc(p.id)}">Pipeline: ${esc(p.title)}</button>`).join('');
+  return `<div class="drop-banner">${icon('file', 16)}<span>Dropped <strong>${label}</strong> <span data-drop-preview></span>${alternatives.length ? ' — also works in:' : ' — no other tool accepts this file type.'}${seenText}</span><span class="drop-alts">${buttons}</span>${pipelineButtons}<button type="button" class="button secondary-button" data-action="drop-send-tab">Send to another tab</button><button type="button" class="icon-button" data-action="drop-dismiss" aria-label="Dismiss">${icon('close', 15)}</button></div>`;
+}
+function serverAdmin() {
+  return `${heading('Server', 'Status for the LocalKit host serving this page.')}
+  <div class="settings-list info-list">
+    <section><div><h2>Status</h2><p data-admin-status>Loading…</p></div>${icon('server')}</section>
+    <section><div><h2>Most requested paths</h2><div data-admin-paths><p>Loading…</p></div></div>${icon('layers')}</section>
+    <section><div><h2>Build profile</h2><p data-admin-profile>Loading…</p></div>${icon('settings')}</section>
+  </div>`;
+}
+function fillServerAdmin() {
+  const status = document.querySelector('[data-admin-status]');
+  if (!status && !document.querySelector('[data-bind-current]')) return;
+  fetch('/api/stats').then(r => r.ok ? r.json() : null).then(info => {
+    if (!info) { if (status) status.textContent = 'No stats endpoint on this server (static hosting?).'; return; }
+    if (status) status.textContent = `Version ${info.version} · profile ${info.profile} · listening on ${info.host || '?'}:${info.port || '?'} · up ${Math.floor(info.uptimeSec / 60)} min · ${info.requests} requests · ${(info.bytesServed / 1048576).toFixed(1)} MB served`;
+    const bindEl = document.querySelector('[data-bind-current]');
+    if (bindEl && info.host) bindEl.textContent = `Currently listening on ${info.host}:${info.port}.`;
+    const bindSel = document.querySelector('[data-bind-select]');
+    if (bindSel && info.host) bindSel.value = info.host === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0';
+    const httpPortEl = document.querySelector('[data-http-port]');
+    if (httpPortEl && info.port) httpPortEl.value = info.port;
+    const httpsPortEl = document.querySelector('[data-https-port]');
+    if (httpsPortEl && info.httpsPort) httpsPortEl.value = info.httpsPort;
+    const httpsToggle = document.querySelector('[data-https-enabled]');
+    if (httpsToggle && info.httpsEnabled != null) httpsToggle.checked = info.httpsEnabled;
+    const tlsStatus = document.querySelector('[data-tls-status]');
+    if (tlsStatus) tlsStatus.textContent = info.httpsEnabled ? `HTTPS on :${info.httpsPort}${info.tlsHasCert ? ' with certificate' : ''}.` : info.tlsHasCert ? 'Certificate saved; HTTPS is off.' : 'HTTPS is off; no certificate saved.';
+    const paths = document.querySelector('[data-admin-paths]');
+    if (paths) paths.innerHTML = info.topPaths?.length ? `<pre class="text-output">${esc(info.topPaths.map(([p, n]) => `${n}\t${p}`).join('\n'))}</pre>` : '<p>None yet.</p>';
+    const prof = document.querySelector('[data-admin-profile]');
+    if (prof) prof.textContent = info.removedEngines?.length ? `${info.profile} build. Engines not bundled: ${info.removedEngines.join(', ')}. Tools needing them report a load error.` : `${info.profile} build, all bundled engines present. Rebuild with LOCALKIT_PROFILE=slim npm run build for a lite instance.`;
+  }).catch(() => { if (status) status.textContent = 'Could not reach this server stats endpoint.'; });
+}
+function pingServices() {
+  document.querySelectorAll('[data-service-url]').forEach(async dot => {
+    try {
+      await fetch(dot.dataset.serviceUrl, { mode: 'no-cors', cache: 'no-store' });
+      dot.classList.add('up');
+      dot.title = 'Reachable';
+    } catch {
+      dot.classList.add('down');
+      dot.title = 'Unreachable';
+    }
+  });
+  const status = document.querySelector('[data-server-status]');
+  if (status) {
+    const fmtUptime = s => {
+      const total = Math.max(0, Math.floor(s || 0));
+      if (total < 60) return `${total} s`;
+      const minutes = Math.floor(total / 60);
+      if (minutes < 60) return `${minutes} min`;
+      const hours = Math.floor(minutes / 60);
+      if (hours < 24) return `${hours} h ${minutes % 60} min`;
+      return `${Math.floor(hours / 24)} d ${hours % 24} h`;
+    };
+    const loadHealth = () => fetch('/healthz').then(r => r.ok ? r.json() : null).then(info => {
+      status.textContent = info ? `Server online · uptime ${fmtUptime(info.uptimeSec)}` : 'Server status unavailable';
+    }).catch(() => { status.textContent = 'Server status unavailable'; });
+    loadHealth();
+    clearInterval(window.__localkitHealthTimer);
+    window.__localkitHealthTimer = setInterval(() => {
+      if (document.querySelector('[data-server-status]')) loadHealth();
+      else clearInterval(window.__localkitHealthTimer);
+    }, 30000);
+  }
+}
+function fillDropPreview() {
+  const host = document.querySelector('[data-drop-preview]');
+  const file = dropState?.files?.[0];
+  if (!host || !file) return;
+  if (file.type.startsWith('image/')) {
+    const url = URL.createObjectURL(file);
+    host.innerHTML = `<img src="${url}" alt="" style="height:32px;border-radius:6px;vertical-align:middle">`;
+  } else if (file.type.startsWith('text/') || /\.(json|csv|md|txt|html|xml|ya?ml|toml|log|ndjson)$/i.test(file.name)) {
+    file.text().then(text => { if (host.isConnected) host.textContent = '"' + text.replace(/\s+/g, ' ').trim().slice(0, 70) + '"'; }).catch(() => {});
+  }
+}
+function toolPage(item, paneIndex = 0, nextId = '') {
   const saved = state.favorites.includes(item.id);
+  const pinnedTool = (state.prefs.pinnedTools || []).includes(item.id);
+  const presets = Object.keys(state.presets[item.id] || {});
   return `<div class="tool-heading">${heading(item.name, item.description, item.group)}
+    <button class="button secondary-button" data-action="copy-link" title="Copy a link with these inputs">${icon('share', 17)}<span>Copy link</span></button>
+    <button class="button secondary-button" data-action="qr-page" title="QR code for this page">${icon('qr', 17)}<span>QR</span></button>
+    <button class="button secondary-button" data-action="pin-tool" aria-pressed="${pinnedTool}" title="Pin this tool to the home page">${icon('pin', 17)}<span>${pinnedTool ? 'Pinned' : 'Pin to home'}</span></button>
+    <button class="button secondary-button" data-action="popout" title="Open this tool in a separate window">${icon('external', 17)}<span>Pop out</span></button>
     <button class="button secondary-button favorite ${saved ? 'is-favorite' : ''}" data-star="${item.id}" aria-pressed="${saved}">${icon('star', 18)}<span>${saved ? 'Saved' : 'Favorite'}</span></button></div>
+  ${item.run ? `<div class="preset-bar"><label>Preset <select id="preset-select" aria-label="Load a saved preset"><option value="">Choose a preset…</option>${presets.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}</select></label><button type="button" class="button secondary-button" data-action="save-preset">Save preset</button><button type="button" class="button secondary-button" data-action="delete-preset" ${presets.length ? '' : 'disabled'}>Delete preset</button><label>Send output to <select data-send-output data-pane="${paneIndex}" aria-label="Send this tool's output to the next tool"><option value="">None</option>${catalog.map(t => `<option value="${t.id}" ${nextId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>${item.sample ? '<button type="button" class="button secondary-button" data-action="sample-tool">Try sample</button>' : ''}</div>` : ''}
+  ${dropBanner(item)}
   <div id="tool-widget"></div>
   ${item.run ? `<div class="tool-layout"><section class="tool-panel"><div class="panel-heading"><h2>Input</h2><button data-action="reset-tool" class="text-button">Reset</button></div>
   <form id="tool-form" novalidate>${item.fields.map(fieldMarkup).join('')}<div class="form-actions"><button class="button primary-button" id="run" type="submit">${icon('zap', 17)} ${esc(item.action || 'Run tool')}</button>${item.preview ? `<button class="button secondary-button" data-tool-preview type="button">${icon('images', 16)} Preview</button>` : ''}</div></form></section>
-  <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></div><div id="result" class="result" aria-live="polite"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div></section></div>` : ''}
+  <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><span class="result-tools"><button data-action="speak-result" class="icon-button" aria-label="Listen to result" title="Listen to result">${icon('media', 17)}</button><button data-action="print-result" class="icon-button" aria-label="Print result" title="Print result">${icon('printer', 17)}</button><button data-action="send-to" class="icon-button" aria-label="Send result to another tool" title="Send result to another tool">${icon('arrow', 17)}</button><button data-action="pin-result" class="icon-button" aria-label="Pin this result for comparison" title="Pin this result for comparison">${icon('pin', 17)}</button><button data-action="copy-rich" class="icon-button" aria-label="Copy result as rich text" title="Copy as rich text" hidden>${icon('clipboard', 17)}</button><button data-action="qr-result" class="icon-button" aria-label="Show result as QR code" title="Result QR code" hidden>${icon('qr', 17)}</button><button data-action="ics-export" class="icon-button" aria-label="Export dates in the result as a calendar file" title="Export dates (.ics)" hidden>${icon('calendar', 17)}</button><button data-action="save-folder" class="icon-button" aria-label="Save all result files into a folder" title="Save all files to a folder" hidden>${icon('folder', 17)}</button><button data-action="screen-ocr" class="icon-button" aria-label="OCR text from a screen capture" title="OCR screen capture">${icon('scan', 17)}</button><button data-action="download-all" class="icon-button" aria-label="Download all files as a ZIP archive" title="Download all files as a ZIP archive" hidden>${icon('archive', 17)}</button><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></span></div><div id="send-to-panel" class="send-panel" hidden></div><div id="result" class="result" aria-live="polite"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div><details class="log-drawer"><summary>Progress log</summary><ol id="tool-log"></ol></details></section></div>
+  <section id="run-history" class="section" hidden><div class="section-head"><h2>Run history</h2><p>Restore an earlier result from this visit.</p></div><div class="history-chips"></div></section>` : ''}
   <section class="section related"><div class="section-head"><h2>Related tools</h2><a class="subtle-link" href="${groupHref(item.group)}">${groups[item.group].name} ${icon('chevron', 15)}</a></div>
   ${cards(catalog.filter(tool => tool.group === item.group && tool.id !== item.id).slice(0, 6), true)}</section>`;
 }
@@ -198,16 +492,34 @@ function render() {
   cleanupWidget = null;
   for (const url of resultURLs) URL.revokeObjectURL(url);
   resultURLs.clear();
-  const [view, arg] = currentRoute();
+  const [view, arg, routeState] = currentRoute();
+  document.body.classList.toggle('popout-mode', view === 'tool' && currentRoute()[3]?.get('popout') === '1');
+  document.body.classList.toggle('studio-app', view === 'tool' && byID.get(arg)?.group === 'studios');
+  if (document.body.classList.contains('studio-app')) window.scrollTo(0, 0);
+  document.body.classList.toggle('focus-mode', Boolean(state.prefs.focusMode));
+  navigator.setAppBadge?.(0).catch(() => {});
   const item = view === 'tool' ? byID.get(arg) : null;
+  if (item && routeState && state.pending?.id !== item.id) {
+    try { state.pending = { id: item.id, values: JSON.parse(decodeState(routeState)) }; }
+    catch { /* A malformed deep link simply opens the tool with defaults. */ }
+  }
   if (item && state.history[0] !== item.id) {
     state.history = [item.id, ...state.history.filter(id => id !== item.id)].slice(0, 35);
     save('history', state.history);
   }
+  if (item && lastCountedTool !== item.id) {
+    lastCountedTool = item.id;
+    state.usage[item.id] = (state.usage[item.id] || 0) + 1;
+    save('usage', state.usage);
+  }
   document.title = item ? item.name + ' · LocalKit' : 'LocalKit — Local toolbox';
+  if (state.pending?.dropCandidates) dropState = { files: state.pending.files || [], candidates: state.pending.dropCandidates, route: location.hash };
+  else if (dropState && dropState.route !== location.hash) dropState = null;
   app.innerHTML = shell(view, arg, item);
   const main = document.querySelector('#main');
-  if (item) main.innerHTML = toolPage(item);
+  const chainIds = item ? routeChain() : [];
+  const chainItems = chainIds.map(id => byID.get(id)).filter(Boolean);
+  if (item) main.innerHTML = toolPage(item, 0, chainItems[0]?.id || '') + chainItems.map((chainItem, i) => `<section class="second-tool" data-pane="${i + 1}" ${i === 0 ? 'id="second-tool"' : ''}><div class="section-head"><h2>Next tool</h2><button type="button" class="button secondary-button" data-action="split-close" data-pane="${i + 1}">Close</button></div>${toolPage(chainItem, i + 1, chainItems[i + 1]?.id || '')}</section>`).join('');
   else if (view === 'browse' || view === 'category' && groups[arg]) main.innerHTML = browse(view === 'category' ? arg : '');
   else if (view === 'favorites') {
     const favorites = state.favorites.map(id => byID.get(id)).filter(Boolean);
@@ -217,16 +529,43 @@ function render() {
     main.innerHTML = heading('Recent', 'Pick up with a recent tool or file.') + (history.length || state.recent.length ? `${state.recent.length ? `<section class="section"><h2>Files</h2>${recentFiles(state.recent)}</section>` : ''}${history.length ? `<section class="section"><h2>Tools</h2>${cards(history, true)}</section>` : ''}` : empty('clock', 'Nothing here yet', 'Opened tools and files will appear here.'));
   } else if (view === 'settings') main.innerHTML = settings();
   else if (view === 'privacy') main.innerHTML = privacy();
+  else if (view === 'whats-new') main.innerHTML = whatsNew();
+  else if (view === 'admin') main.innerHTML = serverAdmin();
+  else if (view === 'gallery') { main.innerHTML = galleryPage(); hydrateLibrary(); }
+  else if (view === 'guide') main.innerHTML = guidePage();
   else if (view) main.innerHTML = heading('Tool unavailable', 'Browse the tools that are available in this LocalKit build.') + '<a class="button primary-button" href="#/browse">Browse tools</a>';
   else main.innerHTML = home();
   if (item) {
     const pending = state.pending?.id === item.id ? state.pending : null;
     state.pending = null;
-    if (item.run) wireForm(item, pending);
+    paneApis = [];
+    if (item.run) paneApis[0] = wireForm(item, pending);
+    chainItems.forEach((chainItem, i) => {
+      const section = document.querySelector(`[data-pane="${i + 1}"]`);
+      if (!section) return;
+      const pendingN = i === 0 && dropState?.files ? { files: dropState.files, dropCandidates: dropState.candidates } : {};
+      if (chainItem.run) paneApis[i + 1] = wireForm(chainItem, pendingN, section);
+      else import('./widgets.js').then(({ mountWidget }) => { if (renderID === renderSequence) cleanupWidget = mountWidget(section.querySelector('#tool-widget'), chainItem.widget, pendingN.files); }).catch(error => { if (renderID === renderSequence) toast(error.message); });
+    });
+    if (chainItems.length && scrollToPane >= 0) {
+      const target = scrollToPane;
+      scrollToPane = -1;
+      requestAnimationFrame(() => document.querySelector(`[data-pane="${target}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    }
     if (item.widget) import('./widgets.js').then(({ mountWidget }) => {
-      if (renderID === renderSequence) cleanupWidget = mountWidget(document.querySelector('#tool-widget'), item.widget);
+      if (renderID === renderSequence) cleanupWidget = mountWidget(document.querySelector('#tool-widget'), item.widget, pending?.files);
     }).catch(error => { if (renderID === renderSequence) toast(error.message); });
   }
+  fillDropPreview();
+  pingServices();
+  fillServerAdmin();
+  applyChromePrefs();
+}
+function routeChain() {
+  const params = currentRoute()[3];
+  if (params?.has('chain')) return params.get('chain').split(',').filter(Boolean);
+  const second = params?.get('second');
+  return second ? [second] : [];
 }
 function navigate(id, payload = {}) {
   if (!byID.has(id)) id = 'file-inspector';
@@ -234,17 +573,220 @@ function navigate(id, payload = {}) {
   if (location.hash === toolHref(id)) render();
   else location.hash = toolHref(id);
 }
-function responsibleTool(input) {
-  if (input.length > 1 && input.every(file => file.type === 'application/pdf' || /\.pdf$/i.test(file.name))) return 'pdf-merge';
-  if (input.length > 1 && input.every(file => file.type.startsWith('image/'))) return 'batch-images';
-  if (input.length > 1) return 'zip-create';
-  const file = input[0];
-  const ext = file.name.split('.').at(-1).toLowerCase();
-  return aliases[ext] || (file.type.startsWith('image/') ? 'image-convert' : file.type.startsWith('audio/') ? 'audio-inspector' : file.type.startsWith('video/') ? 'video-inspector' : 'file-inspector');
+const extIndex = new Map();
+const mimeIndex = new Map();
+const multiTools = new Set();
+const catalogOrder = new Map(catalog.map((entry, index) => [entry.id, index]));
+for (const entry of catalog) {
+  for (const field of entry.fields || []) {
+    if (field.type !== 'files' || !field.accept) continue;
+    if (field.multiple) multiTools.add(entry.id);
+    for (const raw of field.accept.split(',')) {
+      const token = raw.trim().toLowerCase();
+      if (!token) continue;
+      const map = token.startsWith('.') ? extIndex : mimeIndex;
+      const key = token.startsWith('.') ? token.slice(1) : token;
+      if (!map.has(key)) map.set(key, []);
+      if (!map.get(key).includes(entry.id)) map.get(key).push(entry.id);
+    }
+  }
 }
-function intake(input) {
+function extChain(name) {
+  const parts = String(name || '').toLowerCase().split('.').filter(Boolean);
+  if (parts.length < 2) return [parts[0] || ''];
+  return parts.length > 2 ? [parts.slice(-2).join('.'), parts.at(-1)] : [parts.at(-1)];
+}
+async function sniffExts(file) {
+  try {
+    const bytes = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+    const text = new TextDecoder('latin1').decode(bytes);
+    const found = new Set();
+    if (text.startsWith('%PDF-')) found.add('pdf');
+    if (bytes[0] === 0x89 && bytes[1] === 0x50) found.add('png');
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) { found.add('jpg'); found.add('jpeg'); }
+    if (text.startsWith('GIF8')) found.add('gif');
+    if (text.startsWith('RIFF') && text.slice(8, 12) === 'WEBP') found.add('webp');
+    if (text.startsWith('RIFF') && text.slice(8, 12) === 'WAVE') found.add('wav');
+    if (bytes[0] === 0x50 && bytes[1] === 0x4b) found.add('zip');
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) { found.add('gz'); found.add('tgz'); }
+    if (text.startsWith('BM')) found.add('bmp');
+    if (text.startsWith('SQLite format 3')) { found.add('sqlite'); found.add('db'); found.add('sqlite3'); }
+    if (text.startsWith('PAR1')) { found.add('parquet'); found.add('pq'); }
+    if (text.startsWith('ID3') || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) found.add('mp3');
+    if (text.startsWith('OggS')) found.add('ogg');
+    if (bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0) found.add('ico');
+    if (text.slice(4, 8) === 'ftyp') {
+      const brand = text.slice(8, 12);
+      if (brand.startsWith('avif')) found.add('avif');
+      else if (brand.startsWith('hei') || brand.startsWith('mif1')) found.add('heic');
+      else if (brand.startsWith('M4A')) found.add('m4a');
+      else if (brand.includes('qt')) found.add('mov');
+      else found.add('mp4');
+    }
+    const first = text.replace(/^\s+/, '').charAt(0);
+    if (first === '{' || first === '[') found.add('json');
+    if (text.startsWith('<svg') || (text.startsWith('<?xml') && text.includes('<svg'))) found.add('svg');
+    return [...found];
+  } catch { return []; }
+}
+function fieldAccepts(field, file) {
+  if (!field?.accept) return true;
+  const mime = (file.type || '').toLowerCase();
+  for (const raw of field.accept.split(',')) {
+    const token = raw.trim().toLowerCase();
+    if (!token) continue;
+    if (token.startsWith('.')) {
+      if ([...extChain(file.name), ...(sniffedExts.get(file) || [])].includes(token.slice(1))) return true;
+    } else if (token === mime || (token.endsWith('/*') && mime.startsWith(token.slice(0, -1)))) return true;
+  }
+  return false;
+}
+function fieldMatchesAll(id, files) {
+  return (byID.get(id)?.fields || []).some(field => {
+    if (field.type !== 'files' || !field.multiple || !field.accept) return false;
+    const exts = new Set();
+    const mimes = new Set();
+    for (const raw of field.accept.split(',')) {
+      const token = raw.trim().toLowerCase();
+      if (token.startsWith('.')) exts.add(token.slice(1));
+      else if (token) mimes.add(token);
+    }
+    return files.every(file => {
+      const mime = (file.type || '').toLowerCase();
+      return [...extChain(file.name), ...(sniffedExts.get(file) || [])].some(ext => exts.has(ext)) || mimes.has(mime) || (mime.includes('/') && mimes.has(mime.split('/')[0] + '/*'));
+    });
+  });
+}
+function dropCandidates(files) {
+  const multi = files.length > 1;
+  const scores = new Map();
+  const bump = (id, points) => {
+    if (!id || !byID.has(id)) return;
+    scores.set(id, (scores.get(id) || 0) + points);
+  };
+  files.forEach(file => {
+    const mime = (file.type || '').toLowerCase();
+    for (const ext of extChain(file.name)) for (const id of extIndex.get(ext) || []) bump(id, 10);
+    for (const ext of sniffedExts.get(file) || []) for (const id of extIndex.get(ext) || []) bump(id, 6);
+    for (const id of mimeIndex.get(mime) || []) bump(id, 10);
+    if (mime.includes('/')) for (const id of mimeIndex.get(mime.split('/')[0] + '/*') || []) bump(id, 3);
+  });
+  const nameExts = extChain(files[0].name);
+  const firstExts = [...nameExts, ...(sniffedExts.get(files[0]) || [])];
+  if (!multi) {
+    for (const ext of nameExts) if (aliases[ext]) bump(aliases[ext], 50);
+    for (const ext of sniffedExts.get(files[0]) || []) if (!nameExts.includes(ext) && aliases[ext]) bump(aliases[ext], 30);
+  }
+  const defaultTool = !multi && firstExts.map(ext => state.prefs.defaultTools?.[ext]).find(Boolean);
+  if (defaultTool) bump(defaultTool, 80);
+  if (!multi) for (const rule of state.prefs.dropRules || []) if (rule?.ext && rule?.tool && firstExts.includes(rule.ext.toLowerCase())) bump(rule.tool, 400);
+  for (const [id, count] of Object.entries(state.usage || {})) if (scores.has(id)) bump(id, Math.min(Number(count) || 0, 20) * 3);
+  if (multi && files.every(file => file.type === 'application/pdf' || /\.pdf$/i.test(file.name))) bump('pdf-merge', 50);
+  if (multi && files.every(file => (file.type || '').startsWith('image/'))) bump('batch-images', 50);
+  const mime = (files[0].type || '').toLowerCase();
+  if (mime.startsWith('image/')) bump('image-convert', 4);
+  else if (mime.startsWith('audio/')) bump('audio-inspector', 4);
+  else if (mime.startsWith('video/')) bump('video-inspector', 4);
+  let ranked = [...scores.entries()].sort((a, b) => b[1] - a[1] || catalogOrder.get(a[0]) - catalogOrder.get(b[0])).map(([id]) => id);
+  if (multi) {
+    const universal = ranked.filter(id => fieldMatchesAll(id, files));
+    ranked = [...universal, ...ranked.filter(id => !universal.includes(id) && multiTools.has(id))];
+    if (!universal.length && byID.has('zip-create')) ranked = ['zip-create', ...ranked.filter(id => id !== 'zip-create')];
+  }
+  if (!ranked.includes('file-inspector')) ranked.push('file-inspector');
+  return ranked;
+}
+async function intake(input) {
   const files = Array.from(input || []);
-  if (files.length) navigate(responsibleTool(files), { files });
+  if (!files.length) return;
+  onboardDone('drop');
+  await Promise.all(files.map(async file => { sniffedExts.set(file, await sniffExts(file)); }));
+  const candidates = dropCandidates(files);
+  navigate(candidates[0] || 'file-inspector', { files, dropCandidates: candidates });
+}
+const watchState = { handle: null, timer: null, seen: new Map(), pending: new Map() };
+function watchRuleFor(file) {
+  const exts = [...extChain(file.name), ...(sniffedExts.get(file) || [])];
+  return (state.prefs.watchRules || []).find(rule => rule.ext && exts.includes(String(rule.ext).toLowerCase().replace(/^\./, ''))) || null;
+}
+async function handleWatchFile(file) {
+  sniffedExts.set(file, await sniffExts(file));
+  const action = watchRuleFor(file)?.action || 'drop';
+  if (action.startsWith('recipe:')) {
+    const recipe = allPipelines().find(p => p.id === action.slice(7));
+    if (recipe && byID.has(recipe.steps[0])) {
+      state.autoChain = recipe;
+      toast(`Watch: ${file.name} → ${recipe.title}`);
+      navigate(recipe.steps[0], { files: [file], autoRun: true, dropCandidates: dropCandidates([file]) });
+      return;
+    }
+  } else if (action.startsWith('tool:')) {
+    const toolId = action.slice(5);
+    if (byID.has(toolId)) {
+      toast(`Watch: ${file.name} → ${byID.get(toolId).name}`);
+      navigate(toolId, { files: [file], autoRun: true, dropCandidates: dropCandidates([file]) });
+      return;
+    }
+  }
+  toast(`Watch: ${file.name} opened in its matching tool`);
+  intake([file]);
+}
+async function watchTick() {
+  if (!watchState.handle) return;
+  try {
+    for await (const entry of watchState.handle.values()) {
+      if (entry.kind !== 'file') continue;
+      const file = await entry.getFile().catch(() => null);
+      if (!file) continue;
+      const sig = `${file.size}~${file.lastModified}`;
+      if (watchState.seen.get(file.name) === sig) { watchState.pending.delete(file.name); continue; }
+      if (watchState.pending.get(file.name) === sig) {
+        watchState.seen.set(file.name, sig);
+        watchState.pending.delete(file.name);
+        handleWatchFile(file).catch(() => {});
+      } else watchState.pending.set(file.name, sig);
+    }
+  } catch { /* folder handle revoked */ }
+}
+function stopWatching() {
+  if (watchState.timer) clearInterval(watchState.timer);
+  watchState.timer = null;
+  watchState.handle = null;
+}
+async function startWatching(handle, announce = true) {
+  stopWatching();
+  watchState.handle = handle;
+  watchState.seen = new Map();
+  watchState.pending = new Map();
+  state.prefs.watchName = handle.name;
+  save('preferences', state.prefs);
+  try {
+    for await (const entry of handle.values()) {
+      if (entry.kind !== 'file') continue;
+      const file = await entry.getFile().catch(() => null);
+      if (file) watchState.seen.set(file.name, `${file.size}~${file.lastModified}`);
+    }
+  } catch { /* ignore seeding errors */ }
+  watchState.timer = setInterval(() => { watchTick(); }, 4000);
+  if (announce) toast(`Watching folder "${handle.name}".`);
+  render();
+}
+function watchDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('localkit-handles', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('handles');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+async function watchIdb(action, value) {
+  const db = await watchDb();
+  return new Promise((resolve, reject) => {
+    const store = db.transaction('handles', action === 'get' ? 'readonly' : 'readwrite').objectStore('handles');
+    const request = action === 'set' ? store.put(value, 'watch-folder') : action === 'delete' ? store.delete('watch-folder') : store.get('watch-folder');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
 }
 async function remember(files, item) {
   if (!state.prefs.remember || !files.length) return;
@@ -252,7 +794,7 @@ async function remember(files, item) {
   for (const file of files) {
     const id = [file.name, file.size, file.lastModified].join('~');
     let saved = false;
-    if (state.prefs.copies && file.size <= 25 * 1024 ** 2) {
+    if (state.prefs.copies && file.size <= (navigator.storage?.getDirectory ? 200 : 25) * 1024 ** 2) {
       try { await cachedFile('put', id, file); saved = true; }
       catch { toast('This browser could not save a file copy.'); }
     }
@@ -270,10 +812,273 @@ function resultURL(blob) {
   resultURLs.add(url);
   return url;
 }
+function resultText(result) {
+  if (typeof result === 'string') return result;
+  if (!result || typeof result !== 'object') return null;
+  if (Object.hasOwn(result, 'text')) return String(result.text);
+  if (result.table) return [result.table.headers.join('\t'), ...result.table.rows.map(row => row.join('\t'))].join('\n');
+  if (Object.hasOwn(result, 'tree')) return JSON.stringify(result.tree, null, 2);
+  if (result.stats) return Object.entries(result.stats).map(([key, val]) => key + ': ' + val).join('\n');
+  if (result.diff) return result.diff.map(part => part.value).join('');
+  if (result.swatches) return result.swatches.join('\n');
+  if (result.files?.length) return result.files.map(file => file.name).join('\n');
+  return null;
+}
+function renderRunHistory(toolId, root = document) {
+  const section = root.querySelector('#run-history');
+  if (!section) return;
+  const entries = state.runHistory.map((entry, index) => ({ ...entry, index })).filter(entry => entry.tool === toolId);
+  section.hidden = entries.length < 2;
+  section.querySelector('.history-chips').innerHTML = entries.map(entry => `<button type="button" class="button secondary-button" data-run-history="${entry.index}" title="${entry.durationMs ? `${Math.round(entry.durationMs)} ms${entry.bytes ? ' · ' + size(entry.bytes) : ''}` : ''}">${new Date(entry.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}${entry.durationMs ? ` · ${Math.round(entry.durationMs)} ms` : ''}</button>`).join('');
+}
+const LIBRARY_KINDS = [
+  { id: 'images', label: 'Images', icon: 'imageplus', test: e => (e.mime || '').startsWith('image/') },
+  { id: 'video', label: 'Video', icon: 'video', test: e => (e.mime || '').startsWith('video/') },
+  { id: 'audio', label: 'Audio', icon: 'media', test: e => (e.mime || '').startsWith('audio/') },
+  { id: 'documents', label: 'Documents', icon: 'filetext', test: e => /\.pdf$/i.test(e.name) || e.mime === 'application/pdf' },
+  { id: 'data', label: 'Data & spreadsheets', icon: 'database', test: e => /\.(csv|tsv|xlsx|xls|json|ndjson|parquet)$/i.test(e.name) },
+  { id: 'text', label: 'Text & code', icon: 'text', test: e => (e.mime || '').startsWith('text/') || /\.(md|markdown|txt|html?|css|js|xml|ya?ml|toml|log)$/i.test(e.name) },
+  { id: 'archives', label: 'Archives', icon: 'archive', test: e => /\.(zip|tar|gz|bz2|xz|7z)$/i.test(e.name) || /(zip|tar|gzip)/.test(e.mime || '') },
+  { id: 'other', label: 'Other files', icon: 'file', test: () => true },
+];
+const libraryKindOf = entry => LIBRARY_KINDS.find(kind => kind.test(entry))?.id || 'other';
+const LIBRARY_LIMIT = 100;
+const LIBRARY_MAX_BLOB = 100 * 1024 * 1024;
+function loadLibrary() {
+  let entries = load('your-files', []);
+  const legacy = load('result-gallery', []);
+  if (legacy.length) {
+    const migrated = legacy.filter(e => e.text != null).map(e => ({
+      id: 'legacy-' + e.time, name: `${e.tool}-result.txt`, tool: e.tool, toolName: e.name || e.tool,
+      time: e.time, size: e.text.length, mime: 'text/plain', text: e.text, blobId: null,
+    }));
+    entries = [...migrated, ...entries].slice(0, LIBRARY_LIMIT);
+    save('your-files', entries);
+    save('result-gallery', []);
+  }
+  return entries;
+}
+async function recordLibraryFile({ blob, name, toolId, toolName }) {
+  try {
+    if (!blob || blob.size > LIBRARY_MAX_BLOB) return null;
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const blobId = `${currentProfile()}:${id}`;
+    await cachedFile('put', blobId, blob);
+    const entry = { id, name: name || 'download', tool: toolId || 'download', toolName: toolName || 'Download', time: Date.now(), size: blob.size, mime: blob.type || '', blobId };
+    const entries = [entry, ...load('your-files', [])];
+    const evicted = entries.slice(LIBRARY_LIMIT);
+    save('your-files', entries.slice(0, LIBRARY_LIMIT));
+    for (const old of evicted) if (old.blobId) cachedFile('delete', old.blobId).catch(() => {});
+    return entry;
+  } catch { return null; }
+}
+function recordGallery(item, output, durationMs, bytes) {
+  try {
+    const text = resultText(output);
+    const jobs = (output?.files || []).filter(file => file.blob).map(file => recordLibraryFile({ blob: file.blob, name: file.name, toolId: item.id, toolName: item.name }));
+    if (text != null && text.length <= 200000) jobs.push(recordLibraryFile({ blob: new Blob([text], { type: 'text/plain' }), name: `${item.id}-result.txt`, toolId: item.id, toolName: item.name }));
+    Promise.all(jobs).catch(() => {});
+  } catch { /* library recording is best-effort */ }
+}
+async function libraryBlob(entry) {
+  try {
+    if (entry.blobId) {
+      const blob = await cachedFile('get', entry.blobId);
+      if (blob) return blob;
+    }
+    if (entry.text != null) return new Blob([entry.text], { type: entry.mime || 'text/plain' });
+  } catch { /* missing blob */ }
+  return null;
+}
+const recordedDownloadHrefs = new Set();
+function recordBlobAnchor(link) {
+  if (!link || link.hasAttribute('data-no-library') || link.hasAttribute('data-library-download')) return;
+  const href = link.getAttribute('href') || '';
+  if (!href.startsWith('blob:') || recordedDownloadHrefs.has(href)) return;
+  recordedDownloadHrefs.add(href);
+  const name = link.getAttribute('download') || 'download';
+  const [view, arg] = currentRoute();
+  const tool = view === 'tool' ? byID.get(arg) : null;
+  fetch(href).then(r => r.blob()).then(blob => recordLibraryFile({ blob, name, toolId: tool?.id || 'download', toolName: tool?.name || 'Download' })).catch(() => {});
+}
+document.addEventListener('click', event => recordBlobAnchor(event.target.closest?.('a[download]')), true);
+// Many tools render a download link instead of clicking it (for example GIF
+// export). Record blob anchors as they appear, not only when clicked.
+if (document.body) {
+  new MutationObserver(records => {
+    for (const record of records) for (const node of record.addedNodes) {
+      if (!(node instanceof Element)) continue;
+      if (node.matches?.('a[download]')) recordBlobAnchor(node);
+      node.querySelectorAll?.('a[download]').forEach(recordBlobAnchor);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+}
+const STUDIO_ACCEPTS = {
+  'image-editor': e => (e.mime || '').startsWith('image/') && !/\.gif$/i.test(e.name),
+  'gif-editor': e => /\.gif$/i.test(e.name) || (e.mime || '').startsWith('image/'),
+  'pdf-suite': e => /\.pdf$/i.test(e.name),
+  'data-suite': e => /\.(csv|tsv|xlsx|xls|json|ndjson)$/i.test(e.name),
+  'video-suite': e => (e.mime || '').startsWith('video/'),
+  'audio-suite': e => (e.mime || '').startsWith('audio/'),
+  'text-suite': e => (e.mime || '').startsWith('text/') || /\.(md|txt|html?|log)$/i.test(e.name),
+  'vector-suite': e => /\.svg$/i.test(e.name),
+  'document-suite': e => /\.json$/i.test(e.name),
+  'social-suite': e => (e.mime || '').startsWith('image/'),
+  'vault-suite': e => /\.json$/i.test(e.name),
+};
+function defaultEditorFor(entry) {
+  if (/\.svg$/i.test(entry.name)) return 'vector-suite';
+  if (/\.gif$/i.test(entry.name)) return 'gif-editor';
+  if (/\.pdf$/i.test(entry.name)) return 'pdf-suite';
+  if ((entry.mime || '').startsWith('image/')) return 'image-editor';
+  if ((entry.mime || '').startsWith('video/')) return 'video-suite';
+  if ((entry.mime || '').startsWith('audio/')) return 'audio-suite';
+  if (/\.(csv|tsv|xlsx|xls)$/i.test(entry.name)) return 'data-suite';
+  if (/\.json$/i.test(entry.name)) return 'data-suite';
+  if ((entry.mime || '').startsWith('text/') || /\.(md|markdown|txt|html?|log)$/i.test(entry.name)) return 'text-suite';
+  return null;
+}
+function compatibleTools(entry) {
+  const ids = new Set();
+  for (const [toolId, test] of Object.entries(STUDIO_ACCEPTS)) if (test(entry)) ids.add(toolId);
+  for (const id of mimeIndex.get(entry.mime) || []) ids.add(id);
+  const ext = entry.name.split('.').pop()?.toLowerCase() || '';
+  for (const id of extIndex.get(ext) || []) ids.add(id);
+  ids.add('file-inspector');
+  const studioIds = new Set(Object.keys(STUDIO_ACCEPTS));
+  return [...ids].map(id => byID.get(id)).filter(Boolean).sort((a, b) => {
+    const studioRank = tool => studioIds.has(tool.id) && STUDIO_ACCEPTS[tool.id](entry) ? 0 : 1;
+    return (studioRank(a) - studioRank(b)) || (Number(state.favorites.includes(b.id)) - Number(state.favorites.includes(a.id))) || ((catalogOrder.get(a.id) ?? 0) - (catalogOrder.get(b.id) ?? 0));
+  }).slice(0, 14);
+}
+async function openLibraryEntry(entry, targetId) {
+  const blob = await libraryBlob(entry);
+  if (!blob) { toast('That file is no longer stored. Re-run its tool to regenerate it.'); return; }
+  const target = targetId || defaultEditorFor(entry);
+  if (!target) {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = entry.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+    return;
+  }
+  navigate(target, { files: [new File([blob], entry.name, { type: entry.mime || blob.type })] });
+}
+let libraryUrls = [];
+function hydrateLibrary() {
+  libraryUrls.forEach(url => URL.revokeObjectURL(url));
+  libraryUrls = [];
+  for (const entry of loadLibrary()) {
+    libraryBlob(entry).then(blob => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      libraryUrls.push(url);
+      const dl = document.querySelector(`[data-lib-download="${entry.id}"]`);
+      if (dl) { dl.href = url; dl.download = entry.name; }
+      if (libraryKindOf(entry) === 'images') {
+        const thumb = document.querySelector(`[data-lib-thumb="${entry.id}"]`);
+        if (thumb && !thumb.querySelector('img')) {
+          const img = document.createElement('img');
+          img.src = url;
+          img.alt = '';
+          img.loading = 'lazy';
+          thumb.replaceChildren(img);
+        }
+      }
+    }).catch(() => {});
+  }
+}
+function libraryRow(entry) {
+  const kind = LIBRARY_KINDS.find(k => k.id === libraryKindOf(entry)) || LIBRARY_KINDS[LIBRARY_KINDS.length - 1];
+  return `<article class="library-row" data-lib-row="${entry.id}">
+    <span class="library-thumb" data-lib-thumb="${entry.id}" aria-hidden="true">${icon(kind.icon, 20)}</span>
+    <div class="library-meta"><h3 data-lib-name="${entry.id}">${esc(entry.name)}</h3>
+    <p><a href="${toolHref(entry.tool)}">${esc(entry.toolName || entry.tool)}</a> · ${size(entry.size || 0)} · ${new Date(entry.time).toLocaleString()}</p></div>
+    <div class="library-actions">
+      <button type="button" class="button secondary-button" data-action="lib-open" data-id="${entry.id}">Open</button>
+      <button type="button" class="button secondary-button" data-action="lib-open-with" data-id="${entry.id}">Open with…</button>
+      <button type="button" class="button secondary-button" data-action="lib-rename" data-id="${entry.id}">Rename</button>
+      <a class="button secondary-button" data-library-download data-lib-download="${entry.id}" href="#" download="${esc(entry.name)}">Download</a>
+      <button type="button" class="icon-button library-delete" data-action="lib-delete" data-id="${entry.id}" title="Delete file" aria-label="Delete ${esc(entry.name)}">${icon('trash', 16)}</button>
+    </div>
+  </article>`;
+}
+function galleryPage() {
+  const entries = loadLibrary();
+  const groups = LIBRARY_KINDS.map(kind => ({ ...kind, items: entries.filter(e => libraryKindOf(e) === kind.id) })).filter(g => g.items.length);
+  const body = groups.length ? groups.map(g => `<section class="browse-section"><div class="browse-subhead"><h2>${g.label}</h2><span>${g.items.length} file${g.items.length === 1 ? '' : 's'}</span></div><div class="library-list">${g.items.map(libraryRow).join('')}</div></section>`).join('')
+    : `<section>${empty('archive', 'No files yet', 'Run any tool and its output files will be kept here, grouped by type.')}</section>`;
+  return heading('Your files', 'Every file your tools produced, kept in this browser profile.') + `<div class="settings-list"><section><div><h2>Library</h2><p>Newest ${LIBRARY_LIMIT} files are kept in this browser (up to 100 MB each). Large or failed saves are skipped. Clear them any time.</p></div><button type="button" class="button danger-button" data-action="clear-gallery" ${entries.length ? '' : 'disabled'}>Clear library</button></section>${body}</div>
+  <dialog id="lib-open-dialog" class="lib-dialog" aria-label="Open with">
+    <form method="dialog">
+      <h3 data-lib-dialog-title>Open with…</h3>
+      <div class="lib-targets" data-lib-targets></div>
+      <div class="create-actions"><button class="button ghost-button" value="cancel">Cancel</button></div>
+    </form>
+  </dialog>`;
+}
+function guidePage() {
+  return heading('Self-host guide', 'Run LocalKit on your own network.') + `<div class="settings-list info-list">
+    <section><div><h2>Run it</h2><p><code>npm install</code>, then <code>npm run build</code> and <code>node server.mjs</code>. The server listens on <code>PORT</code> (default 8318) and <code>HOST</code> (default 0.0.0.0). Set <code>HTTPS_PORT</code> (default 443), <code>TLS_CERT</code>, and <code>TLS_KEY</code> to serve HTTPS too, or put the same keys in a <code>.env</code> file next to server.mjs. Bind, ports, and uploaded certificates can also be changed live in Settings under Server &amp; HTTPS. Check <code>/healthz</code> and the Server admin page in the sidebar for build profile and cache status.</p></div>${icon('server')}</section>
+    <section><div><h2>Slim builds</h2><p>Set <code>LOCALKIT_PROFILE=slim</code> before building to drop the TeX, OCR, libarchive, ffmpeg, DuckDB, and SQLite payloads for low-power hosts. Affected tools show a load error instead of failing silently.</p></div>${icon('zap')}</section>
+    <section><div><h2>Profiles and data</h2><p>Everything user-specific (favorites, presets, history, file copies) lives in browser storage for this origin, scoped by profile. Keep serving the same origin to keep data, or export a profile backup from Settings.</p></div>${icon('lock')}</section>
+    <section><div><h2>Custom tools</h2><p>Tools you define run arbitrary JavaScript in the page, so they stay off unless the server starts with <code>LOCALKIT_ALLOW_CUSTOM_TOOLS=1</code>. Import definitions from the Custom tools section in Settings.</p></div>${icon('terminal')}</section>
+    <section><div><h2>Offline and PWA</h2><p>After the first load the service worker caches the app shell and engines. Install LocalKit as an app, or share a file or link straight into it from another app.</p></div>${icon('download')}</section>
+    <section><div><h2>Behind a proxy</h2><p>Put any static reverse proxy in front of the Node server. Prefer HTTPS or localhost origins when you need camera, microphone, serial, or clipboard APIs.</p></div>${icon('network')}</section>
+  </div>`;
+}
+function resultDates(text) {
+  const found = [];
+  const months = { january: 0, february: 1, march: 2, april: 3, may: 4, june: 5, july: 6, august: 7, september: 8, october: 9, november: 10, december: 11 };
+  const push = (date, label) => { if (!Number.isNaN(date.getTime()) && found.length < 20) found.push({ date, label: label.trim().slice(0, 60) }); };
+  for (const match of text.matchAll(/(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/g)) push(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4] || 9), Number(match[5] || 0)), match[0]);
+  for (const match of text.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)) push(new Date(Number(match[3]), Number(match[1]) - 1, Number(match[2]), 9, 0), match[0]);
+  for (const match of text.matchAll(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),?\s+(\d{4})\b/gi)) push(new Date(Number(match[3]), months[match[1].toLowerCase()], Number(match[2]), 9, 0), match[0]);
+  return found.sort((a, b) => a.date - b.date);
+}
+function buildIcs(dates) {
+  const stamp = date => `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}T${String(date.getHours()).padStart(2, '0')}${String(date.getMinutes()).padStart(2, '0')}00`;
+  const events = dates.map((entry, i) => ['BEGIN:VEVENT', `UID:localkit-${Date.now()}-${i}@localkit`, `DTSTART:${stamp(entry.date)}`, `DTEND:${stamp(new Date(entry.date.getTime() + 3600000))}`, `SUMMARY:Found in result: ${entry.label.replace(/\r?\n/g, ' ')}`, 'END:VEVENT'].join('\r\n'));
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//LocalKit//Result Dates//EN', ...events, 'END:VCALENDAR'].join('\r\n') + '\r\n';
+}
+function enhanceTable(node) {
+  const table = node.querySelector('table');
+  if (!table) return;
+  const tools = document.createElement('div');
+  tools.className = 'table-tools';
+  tools.innerHTML = `<input type="search" data-table-filter placeholder="Filter rows…" aria-label="Filter table rows"><span data-table-count></span>`;
+  table.before(tools);
+  const count = tools.querySelector('[data-table-count]');
+  const rows = [...table.querySelectorAll('tbody tr')];
+  const show = () => { const visible = rows.filter(row => !row.hidden).length; count.textContent = `${visible} of ${rows.length} rows`; };
+  show();
+  tools.querySelector('[data-table-filter]').addEventListener('input', event => {
+    const query = event.target.value.toLowerCase();
+    for (const row of rows) row.hidden = query !== '' && !row.textContent.toLowerCase().includes(query);
+    show();
+  });
+  table.querySelectorAll('thead th').forEach((cell, index) => {
+    cell.dataset.sortable = 'true';
+    cell.title = 'Sort by this column';
+    cell.addEventListener('click', () => {
+      const direction = cell.dataset.direction === 'asc' ? -1 : 1;
+      table.querySelectorAll('thead th').forEach(other => delete other.dataset.direction);
+      cell.dataset.direction = direction === 1 ? 'asc' : 'desc';
+      const body = table.querySelector('tbody');
+      [...body.rows].sort((a, b) => {
+        const left = a.cells[index]?.textContent ?? '', right = b.cells[index]?.textContent ?? '';
+        const numeric = Number(left) - Number(right);
+        return (Number.isFinite(numeric) && left.trim() !== '' && right.trim() !== '' ? numeric : left.localeCompare(right, undefined, { numeric: true })) * direction;
+      }).forEach(row => body.append(row));
+    });
+  });
+}
 function showResult(node, value) {
   for (const url of resultURLs) URL.revokeObjectURL(url);
   resultURLs.clear();
   const result = typeof value === 'string' || typeof value === 'number' ? { text: String(value) } : value ?? {};
+  state.lastOutput = result;
   const pieces = [];
   if (result.note) pieces.push(`<p class="result-note">${esc(result.note)}</p>`);
   if (result.stats) pieces.push(`<dl class="stats">${Object.entries(result.stats).map(([key, val]) => `<div><dt>${esc(key)}</dt><dd>${esc(val)}</dd></div>`).join('')}</dl>`);
@@ -288,31 +1093,56 @@ function showResult(node, value) {
   }
   if (Object.hasOwn(result, 'tree')) pieces.push(`<div class="tree">${tree(result.tree)}</div>`);
   if (result.diff) pieces.push(`<pre class="diff-output">${result.diff.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre>`);
-  if (Object.hasOwn(result, 'text')) pieces.push(`<pre class="text-output">${esc(result.text)}</pre>`);
-  if (result.files?.length) pieces.push(`<div class="download-list">${result.files.map(file => {
+  if (Object.hasOwn(result, 'text')) pieces.push(`<pre class="text-output" contenteditable="true" spellcheck="false" aria-label="Result text. You can edit this copy before copying or downloading.">${esc(result.text)}</pre>`);
+  if (result.files?.length) pieces.push(`<div class="download-list">${result.files.map((file, index) => {
     const url = resultURL(file.blob);
     const filename = esc(file.name);
     const preview = file.blob.type.startsWith('image/') ? `<img src="${url}" alt="${filename}" loading="lazy">`
       : file.blob.type.startsWith('audio/') ? `<audio src="${url}" controls></audio>`
       : file.blob.type.startsWith('video/') ? `<video src="${url}" controls playsinline></video>` : '';
-    return `<div>${preview}<a class="button secondary-button download-link" download="${filename}" href="${url}">${icon('download', 17)} <span>${filename}</span><small>${size(file.blob.size)}</small></a></div>`;
+    const saveBack = 'showSaveFilePicker' in window ? `<button type="button" class="button secondary-button" data-action="save-back" data-save-index="${index}">Save to file…</button>` : '';
+    return `<div>${preview}<a class="button secondary-button download-link" data-no-library download="${filename}" href="${url}">${icon('download', 17)} <span>${filename}</span><small>${size(file.blob.size)}</small></a>${saveBack}</div>`;
   }).join('')}</div>`);
+  if (state.pinned && resultText(result) != null) pieces.push('<div id="pinned-diff"></div>');
   node.innerHTML = pieces.join('') || '<p class="result-note">No output.</p>';
+  const textNode = node.querySelector('.text-output');
+  if (textNode && Object.hasOwn(result, 'text')) textNode.textContent = String(result.text);
   if (result.canvas) node.querySelector('.canvas-output').append(result.canvas);
+  enhanceTable(node);
   if (result.chart) drawChart(node.querySelector('canvas'), result.chart);
   if (result.preview) node.querySelector('iframe').srcdoc = result.preview;
-  const copyable = Object.hasOwn(result, 'text') ? String(result.text) : result.stats ? Object.entries(result.stats).map(([key, val]) => key + ': ' + val).join('\n') : result.diff ? result.diff.map(part => part.value).join('') : null;
+  const copyable = resultText(result);
   const copy = document.querySelector('[data-action="copy"]');
   if (copy) {
     copy.hidden = copyable === null;
     copy.dataset.value = copyable ?? '';
   }
+  const downloadAll = document.querySelector('[data-action="download-all"]');
+  if (downloadAll) downloadAll.hidden = !(result.files?.length > 1);
+  const copyableText = resultText(result);
+  for (const action of ['copy-rich', 'qr-result']) { const button = document.querySelector(`[data-action="${action}"]`); if (button) button.hidden = copyableText == null; }
+  const saveFolder = document.querySelector('[data-action="save-folder"]');
+  if (saveFolder) saveFolder.hidden = !(result.files?.length > 1) || !('showDirectoryPicker' in window);
+  const icsButton = document.querySelector('[data-action="ics-export"]');
+  if (icsButton) icsButton.hidden = !(copyableText && resultDates(copyableText).length);
+  const panel = document.querySelector('#send-to-panel');
+  if (panel) { panel.hidden = true; panel.innerHTML = ''; }
+  if (state.pinned && copyable != null && state.pinned.text !== copyable) {
+    const host = node.querySelector('#pinned-diff');
+    import('diff').then(({ diffLines }) => {
+      if (!host?.isConnected) return;
+      const parts = diffLines(state.pinned.text, copyable);
+      host.innerHTML = `<details><summary>Changes since pinned ${esc(state.pinned.tool)} run</summary><pre class="diff-output">${parts.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre></details>`;
+    }).catch(() => {});
+  }
 }
-function tree(value, name = 'Root', depth = 0) {
+function tree(value, name = 'Root', depth = 0, path = '$') {
+  const childPath = (key, parentIsArray) => parentIsArray ? `${path}[${key}]` : (/^[A-Za-z_$][\w$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`);
   if (depth > 10) return '<div>…</div>';
-  if (value === null || typeof value !== 'object') return `<div><b>${esc(name)}</b> ${esc(JSON.stringify(value))}</div>`;
+  if (value === null || typeof value !== 'object') return `<div><b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b> ${esc(JSON.stringify(value))}</div>`;
   const entries = Object.entries(value);
-  return `<details ${depth < 2 ? 'open' : ''}><summary><b>${esc(name)}</b> ${Array.isArray(value) ? 'Array' : 'Object'} · ${entries.length}</summary>${entries.slice(0, 250).map(([key, child]) => tree(child, key, depth + 1)).join('')}</details>`;
+  const isArray = Array.isArray(value);
+  return `<details ${depth < 2 ? 'open' : ''}><summary><b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b> ${isArray ? 'Array' : 'Object'} · ${entries.length}</summary>${entries.slice(0, 250).map(([key, child]) => tree(child, key, depth + 1, childPath(key, isArray))).join('')}</details>`;
 }
 function drawChart(canvas, { mode, points, label }) {
   const ctx = canvas.getContext('2d');
@@ -410,10 +1240,20 @@ function presentationControls(panel, form, goToPage) {
     next.disabled = current.page >= current.pages;
   };
 }
-function wireForm(item, pending) {
-  const form = document.querySelector('#tool-form');
-  const result = document.querySelector('#result');
-  const button = document.querySelector('#run');
+let paneApis = [], scrollToPane = -1;
+function feedNextPane(root, output) {
+  const index = root === document ? 0 : Number(root?.dataset?.pane || 0);
+  const api = paneApis[index + 1];
+  if (!api) return;
+  const section = document.querySelector(`[data-pane="${index + 1}"]`);
+  if (!section) return;
+  const fed = api.feed({ text: resultText(output), files: output?.files || [] });
+  if (fed) section.scrollIntoView({ behavior: 'auto', block: 'start' });
+}
+function wireForm(item, pending, root = document) {
+  const form = root.querySelector('#tool-form');
+  const result = root.querySelector('#result');
+  const button = root.querySelector('#run');
   const selected = new Map();
   const updatePresentation = item.id === 'pdf-presentation'
     ? presentationControls(result.closest('.output-panel'), form, () => run())
@@ -423,6 +1263,16 @@ function wireForm(item, pending) {
     selected.set(id, files);
     form.querySelector(`[data-selected="${id}"]`).innerHTML = files.map(file => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${size(file.size)}</small></div>`).join('');
   }
+  // A redeploy replaces hashed chunks; an already-open tab can then fail a dynamic import.
+  // Reload once into the new build instead of leaving a dead tool error on screen.
+  const reloadForStaleChunk = error => {
+    if (!/dynamically imported module|error loading dynamically|Failed to fetch.*\.js/i.test(String(error?.message || error || ''))) return false;
+    const last = Number(sessionStorage.getItem('lk-chunk-reload') || 0);
+    if (Date.now() - last < 60000) return false;
+    sessionStorage.setItem('lk-chunk-reload', String(Date.now()));
+    location.reload();
+    return true;
+  };
   async function run(reportErrors = true, preview = false) {
     if (!form.isConnected) return;
     if (!form.checkValidity()) {
@@ -441,14 +1291,46 @@ function wireForm(item, pending) {
     button.disabled = !item.live;
     form.setAttribute('aria-busy', 'true');
     const progress = message => {
+      const log = root.querySelector('#tool-log');
+      if (log) {
+        const entry = document.createElement('li');
+        entry.textContent = message;
+        log.append(entry);
+        while (log.children.length > 100) log.firstElementChild.remove();
+      }
       if (runID === runSequence) result.innerHTML = `<p class="result-note">${esc(message)}</p>`;
     };
+    const runStarted = performance.now();
     if (reportErrors) progress('Working…');
     try {
       const output = await (preview ? item.preview : item.run)(values, { signal, progress });
       if (runID !== runSequence) return;
       showResult(result, output);
+      const durationMs = Math.round(performance.now() - runStarted);
+      const outputBytes = (output?.files || []).reduce((sum, file) => sum + (file.blob?.size || 0), 0);
+      state.runHistory.unshift({ tool: item.id, output, time: Date.now(), durationMs, bytes: outputBytes });
+      recordGallery(item, output, durationMs, outputBytes);
+      state.runHistory = state.runHistory.slice(0, 8);
+      renderRunHistory(item.id, root);
+      if (state.prefs.notify && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+        const note = new Notification(`LocalKit: ${item.name} finished`, { body: 'Open LocalKit to see the result.', tag: 'localkit-' + item.id });
+        note.onclick = () => { window.focus(); note.close(); };
+      }
       updatePresentation?.(output);
+      if (state.autoChain && runID === runSequence) {
+        const chain = state.autoChain;
+        state.autoChain = null;
+        const next = chain.steps[1];
+        const text = chain.kind === 'text' ? resultText(output) : null;
+        const files = chain.kind === 'files' ? (output.files || []) : null;
+        if (next && byID.has(next) && (text != null || files?.length)) {
+          toast(`Next: ${byID.get(next).name}`);
+          navigate(next, text != null ? { text } : { files });
+          return;
+        }
+      }
+      if (reportErrors) feedNextPane(root, output);
+      if ((preview || !reportErrors) && output?.visual) attachVisual(output);
       if (output?.placement) {
         const canvas = output.canvas;
         canvas.classList.add('placement-canvas');
@@ -460,6 +1342,7 @@ function wireForm(item, pending) {
         });
       }
     } catch (error) {
+      if (runID === runSequence && reloadForStaleChunk(error)) return;
       if (runID === runSequence && reportErrors) {
         const copy = document.querySelector('[data-action="copy"]');
         if (copy) copy.hidden = true;
@@ -472,12 +1355,150 @@ function wireForm(item, pending) {
       }
     }
   }
+  function attachVisual(output) {
+    const canvas = output.canvas;
+    const visual = output.visual;
+    if (!canvas?.getContext || canvas.dataset.visualDrag) return;
+    canvas.dataset.visualDrag = '1';
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = visual.kind === 'crop' ? 'crosshair' : visual.kind === 'resize' ? 'nwse-resize' : 'grab';
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    let snapshot = null, drag = null;
+    const toCanvas = event => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: (event.clientX - rect.left) * canvas.width / rect.width, y: (event.clientY - rect.top) * canvas.height / rect.height };
+    };
+    const field = id => form.elements.namedItem(id);
+    const numField = id => { const c = field(id); const v = c ? Number(c.value) : 0; return Number.isFinite(v) ? v : 0; };
+    const setField = (id, value) => { const c = field(id); if (c) c.value = String(value); };
+    const clampRect = rect => {
+      rect.x = Math.max(0, Math.min(rect.x, visual.srcW - 1));
+      rect.y = Math.max(0, Math.min(rect.y, visual.srcH - 1));
+      rect.width = Math.max(8, Math.min(rect.width, visual.srcW - rect.x));
+      rect.height = Math.max(8, Math.min(rect.height, visual.srcH - rect.y));
+      return rect;
+    };
+    const currentRect = () => clampRect({
+      x: numField('x'), y: numField('y'),
+      width: numField('width') || visual.srcW - numField('x'),
+      height: numField('height') || visual.srcH - numField('y'),
+    });
+    const drawCrop = rect => {
+      const s = visual.scale;
+      const rx = rect.x * s, ry = rect.y * s, rw = rect.width * s, rh = rect.height * s;
+      ctx.fillStyle = 'rgba(8,10,8,0.55)';
+      ctx.fillRect(0, 0, canvas.width, ry);
+      ctx.fillRect(0, ry + rh, canvas.width, canvas.height - ry - rh);
+      ctx.fillRect(0, ry, rx, rh);
+      ctx.fillRect(rx + rw, ry, canvas.width - rx - rw, rh);
+      ctx.strokeStyle = '#d3f578';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.fillStyle = '#d3f578';
+      for (const [hx, hy] of [[rx, ry], [rx + rw / 2, ry], [rx + rw, ry], [rx + rw, ry + rh / 2], [rx + rw, ry + rh], [rx + rw / 2, ry + rh], [rx, ry + rh], [rx, ry + rh / 2]]) ctx.fillRect(hx - 4, hy - 4, 8, 8);
+    };
+    const hitHandle = (sp, rect) => {
+      const t = 14 / visual.scale;
+      const nearX = Math.abs(sp.x - rect.x) <= t ? 'w' : Math.abs(sp.x - (rect.x + rect.width)) <= t ? 'e' : '';
+      const nearY = Math.abs(sp.y - rect.y) <= t ? 'n' : Math.abs(sp.y - (rect.y + rect.height)) <= t ? 's' : '';
+      if (nearX && nearY) return nearY + nearX === 'ns' || nearY + nearX === 'sn' ? '' : (nearY === 'n' ? 'n' : 's') + nearX;
+      if (nearY) return nearY;
+      if (nearX) return nearX;
+      return sp.x >= rect.x && sp.x <= rect.x + rect.width && sp.y >= rect.y && sp.y <= rect.y + rect.height ? 'inside' : '';
+    };
+    const applyCropRect = rect => {
+      setField('x', Math.round(rect.x));
+      setField('y', Math.round(rect.y));
+      setField(visual.wField || 'width', Math.round(rect.width));
+      setField(visual.hField || 'height', Math.round(rect.height));
+    };
+    canvas.addEventListener('pointerdown', event => {
+      const p = toCanvas(event);
+      snapshot = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      canvas.setPointerCapture(event.pointerId);
+      if (visual.kind === 'crop') {
+        const sp = { x: p.x / visual.scale, y: p.y / visual.scale };
+        const rect = currentRect();
+        const hit = hitHandle(sp, rect);
+        if (hit === 'inside') drag = { mode: 'move', start: sp, rect };
+        else if (hit) drag = { mode: 'resize', handle: hit, rect };
+        else drag = { mode: 'new', anchor: sp, rect: { x: sp.x, y: sp.y, width: 0, height: 0 } };
+      } else if (visual.kind === 'resize') {
+        drag = { mode: 'resize' };
+      } else if (visual.kind === 'rotate') {
+        drag = { mode: 'rotate', startPointer: Math.atan2(p.y - canvas.height / 2, p.x - canvas.width / 2), startAngle: numField('angle') };
+      }
+      if (drag) event.preventDefault();
+    });
+    canvas.addEventListener('pointermove', event => {
+      if (!drag || !snapshot) return;
+      const p = toCanvas(event);
+      ctx.putImageData(snapshot, 0, 0);
+      if (visual.kind === 'crop') {
+        const sp = { x: p.x / visual.scale, y: p.y / visual.scale };
+        let rect;
+        if (drag.mode === 'new') {
+          rect = clampRect({ x: Math.min(drag.anchor.x, sp.x), y: Math.min(drag.anchor.y, sp.y), width: Math.abs(sp.x - drag.anchor.x), height: Math.abs(sp.y - drag.anchor.y) });
+        } else if (drag.mode === 'move') {
+          rect = clampRect({ ...drag.rect, x: drag.rect.x + sp.x - drag.start.x, y: drag.rect.y + sp.y - drag.start.y });
+        } else {
+          rect = { ...drag.rect };
+          if (drag.handle.includes('e')) rect.width = sp.x - rect.x;
+          if (drag.handle.includes('s')) rect.height = sp.y - rect.y;
+          if (drag.handle.includes('w')) { rect.width = rect.x + rect.width - sp.x; rect.x = sp.x; }
+          if (drag.handle.includes('n')) { rect.height = rect.y + rect.height - sp.y; rect.y = sp.y; }
+          rect = clampRect(rect);
+        }
+        applyCropRect(rect);
+        drawCrop(rect);
+      } else if (visual.kind === 'resize') {
+        const outScale = visual.outScale || 1;
+        let newW = Math.max(1, Math.round(p.x / outScale));
+        let newH = Math.max(1, Math.round(p.y / outScale));
+        const keepControl = field('keep');
+        const keep = keepControl ? keepControl.checked : true;
+        if (keep) newH = Math.max(1, Math.round(newW * visual.srcH / visual.srcW));
+        const modeControl = field('resizeMode');
+        if (modeControl?.value === 'Percentage') setField('scale', Math.round(newW / visual.srcW * 1000) / 10);
+        else { setField('width', newW); setField('height', newH); }
+        ctx.strokeStyle = '#d3f578';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(1, 1, newW * outScale - 2, newH * outScale - 2);
+        ctx.setLineDash([]);
+      } else if (visual.kind === 'rotate') {
+        const angle = Math.atan2(p.y - canvas.height / 2, p.x - canvas.width / 2);
+        const value = Math.max(-360, Math.min(360, drag.startAngle + (angle - drag.startPointer) * 180 / Math.PI));
+        setField('angle', Math.round(value * 10) / 10);
+        ctx.strokeStyle = '#d3f578';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(canvas.width / 2, canvas.height / 2);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+      }
+    });
+    const finish = () => {
+      if (!drag) return;
+      drag = null;
+      snapshot = null;
+      run(false, true);
+    };
+    canvas.addEventListener('pointerup', finish);
+    canvas.addEventListener('pointercancel', finish);
+  }
   form.querySelector('[data-tool-preview]')?.addEventListener('click', () => { clearTimeout(debounce); run(true, true); });
   form.addEventListener('submit', event => { event.preventDefault(); clearTimeout(debounce); run(); });
   form.addEventListener('input', event => {
     if (!item.live || event.target.type === 'file') return;
     clearTimeout(debounce);
     debounce = setTimeout(() => run(false), 160);
+  });
+  form.addEventListener('input', () => {
+    if (state.prefs.drafts === false) return;
+    const values = gatherDomValues(item);
+    for (const field of item.fields) if (field.type === 'password') delete values[field.id];
+    if (JSON.stringify(values).length <= 200000) save('draft:' + item.id, values);
   });
   for (const fileField of item.fields.filter(field => field.type === 'files')) {
     const control = form.elements.namedItem(fileField.id);
@@ -495,8 +1516,13 @@ function wireForm(item, pending) {
       accept(event.dataTransfer.files);
     });
   }
+  if (state.prefs.drafts !== false) {
+    const draft = load('draft:' + item.id, null);
+    if (draft) applyValues(item, draft);
+  }
+  if (pending?.values) applyValues(item, pending.values);
   if (pending?.text != null) {
-    const first = item.fields.find(field => field.type === 'textarea');
+    const first = item.fields.find(field => field.type === 'textarea') || item.fields.find(field => field.type === 'text');
     if (first) form.elements.namedItem(first.id).value = pending.text;
   }
   if (pending?.files?.length) {
@@ -504,7 +1530,7 @@ function wireForm(item, pending) {
     if (first) {
       setFiles(first.id, pending.files);
       remember(pending.files, item);
-      if (item.live || ['image-viewer', 'file-inspector', 'audio-inspector', 'video-inspector', 'font-inspector'].includes(item.id)) run();
+      if (pending.autoRun || item.live || ['image-viewer', 'file-inspector', 'audio-inspector', 'video-inspector', 'font-inspector'].includes(item.id)) run();
     } else {
       const editor = item.fields.find(field => field.type === 'textarea');
       const [file] = pending.files;
@@ -518,30 +1544,113 @@ function wireForm(item, pending) {
       } else toast('Choose a file supported by this tool.');
     }
   }
-  if (item.auto || pending?.text != null && item.live) run(false);
+  if (attachHandler) document.removeEventListener('lk-attach', attachHandler);
+  attachHandler = event => {
+    if (!form.isConnected || !Array.isArray(event.detail)) return;
+    const first = item.fields.find(f => f.type === 'files');
+    if (first) { setFiles(first.id, event.detail); remember(event.detail, item); }
+  };
+  document.addEventListener('lk-attach', attachHandler);
+  if (item.auto || (pending?.text != null || pending?.values) && item.live) run(false);
+  function feed({ text, files }) {
+    let fed = false;
+    const asFiles = (files || []).map(file => file instanceof File ? file : new File([file.blob], file.name, { type: file.blob.type || 'application/octet-stream' }));
+    if (asFiles.length) {
+      const first = item.fields.find(field => field.type === 'files');
+      if (first) {
+        setFiles(first.id, asFiles);
+        remember(asFiles, item);
+        fed = true;
+        if (item.live) run(false);
+      }
+    }
+    if (!fed && text != null) {
+      const first = item.fields.find(field => field.type === 'textarea') || item.fields.find(field => field.type === 'text');
+      if (first) {
+        const control = form.elements.namedItem(first.id);
+        control.value = text;
+        control.dispatchEvent(new Event('input', { bubbles: true }));
+        fed = true;
+      }
+    }
+    if (!fed && asFiles.length) {
+      const editor = item.fields.find(field => field.type === 'textarea');
+      const [file] = asFiles;
+      if (editor && file.size <= 25 * 1024 ** 2) {
+        file.text().then(value => {
+          if (!form.isConnected) return;
+          const control = form.elements.namedItem(editor.id);
+          control.value = value;
+          control.dispatchEvent(new Event('input', { bubbles: true }));
+          remember([file], item);
+        }).catch(() => {});
+        fed = true;
+      }
+    }
+    return fed;
+  }
+  return { feed };
 }
 
+const SYNONYM_GROUPS = [
+  ['photo', 'image', 'picture', 'pic'], ['compress', 'shrink', 'minify', 'optimize', 'optimise'],
+  ['merge', 'combine', 'join'], ['split', 'separate'], ['password', 'passphrase', 'secret'],
+  ['hash', 'digest', 'checksum'], ['ocr', 'scan', 'recognise', 'recognize'],
+  ['video', 'movie', 'film'], ['audio', 'sound', 'mp3'], ['zip', 'archive'],
+  ['spreadsheet', 'excel'], ['qr', 'barcode'], ['color', 'colour', 'palette'],
+  ['font', 'typeface'], ['timer', 'countdown'], ['convert', 'transform'],
+  ['remove', 'delete', 'strip', 'clean'], ['background', 'transparent'],
+  ['resize', 'scale', 'thumbnail'], ['email', 'mail'], ['calendar', 'schedule'],
+];
 function searchItems(query) {
-  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  if (!terms.length) return [...new Set([...state.favorites, ...state.history, ...quick, ...catalog.map(item => item.id)])].map(id => byID.get(id)).filter(Boolean).slice(0, 12);
+  const tokens = query.match(/"([^"]+)"|\S+/g) || [];
+  const parsed = tokens.map(token => token.startsWith('"') ? { phrase: token.slice(1, -1).toLowerCase() } : { term: token.toLowerCase() }).filter(part => part.phrase || part.term);
+  const excluded = parsed.filter(part => part.term?.startsWith('-')).map(part => part.term.slice(1));
+  const groupTerms = parsed.filter(part => /^(group|cat):/.test(part.term || '')).map(part => part.term.split(':').slice(1).join(':'));
+  const extTerms = parsed.filter(part => /^ext:/.test(part.term || '')).map(part => part.term.slice(4));
+  const plainTerms = parsed.filter(part => part.term && !part.term.startsWith('-') && !/^(group|cat|ext):/.test(part.term)).map(part => part.term);
+  const phrases = parsed.filter(part => part.phrase).map(part => part.phrase);
+  if (!parsed.length) return [...new Set([...state.favorites, ...state.history, ...quick, ...catalog.map(item => item.id)])].map(id => byID.get(id)).filter(Boolean).slice(0, 12);
   return catalog.map(item => {
     const name = item.name.toLowerCase();
-    const haystack = `${name} ${item.id} ${item.description.toLowerCase()} ${groups[item.group].name.toLowerCase()}`;
-    let rank = 0;
-    for (const term of terms) {
+    const haystack = `${name} ${item.id} ${item.description.toLowerCase()} ${item.tags || ''} ${groups[item.group]?.name.toLowerCase() || ''}`;
+    if (groupTerms.length && !groupTerms.some(term => item.group.toLowerCase().includes(term) || (groups[item.group]?.name.toLowerCase() || '').includes(term))) return [item, -1];
+    if (excluded.some(term => haystack.includes(term))) return [item, -1];
+    if (phrases.some(phrase => !haystack.includes(phrase))) return [item, -1];
+    let rank = phrases.length * 6;
+    for (const ext of extTerms) if ((extIndex.get(ext.startsWith('.') ? ext.slice(1) : ext) || []).includes(item.id)) rank += 8;
+    for (const term of plainTerms) {
+      const extKey = term.startsWith('.') ? term.slice(1) : term;
+      if ((extIndex.get(extKey) || []).includes(item.id)) { rank += 8; continue; }
+      const group = SYNONYM_GROUPS.find(words => words.includes(term));
+      if (group && group.some(word => haystack.includes(word))) { rank += 2; continue; }
       if (!haystack.includes(term)) return [item, -1];
       rank += name === term ? 12 : name.startsWith(term) ? 8 : name.includes(term) ? 5 : 1;
     }
-    return [item, rank + (state.favorites.includes(item.id) ? 3 : 0)];
+    const frecency = Math.min(Number(state.usage?.[item.id]) || 0, 25) * 0.4;
+    return [item, rank + frecency + (state.favorites.includes(item.id) ? 3 : 0)];
   }).filter(([, rank]) => rank >= 0).sort((a, b) => b[1] - a[1]).map(([item]) => item);
 }
 let searchIndex = 0;
+const PALETTE_ACTIONS = [
+  { id: 'palette-theme', label: 'Toggle light and dark theme', hint: 'Appearance', icon: 'sun', keywords: 'theme dark light contrast mode' },
+  { id: 'palette-export', label: 'Export profile backup', hint: 'Downloads a JSON backup', icon: 'download', keywords: 'export backup download profile' },
+  { id: 'palette-settings', label: 'Open Settings', hint: 'Preferences and data', icon: 'settings', keywords: 'settings preferences options' },
+  { id: 'palette-recent', label: 'Open Recent files', hint: 'Recently opened files', icon: 'clock', keywords: 'recent files history' },
+  { id: 'palette-favorites', label: 'Open Favorites', hint: 'Starred tools', icon: 'star', keywords: 'favorites starred saved' },
+  { id: 'palette-whatsnew', label: "Open What's new", hint: 'Recent additions', icon: 'zap', keywords: 'whats new changelog updates' },
+  { id: 'palette-admin', label: 'Open Server status', hint: 'Host stats and profile', icon: 'server', keywords: 'server status admin health stats' },
+];
 function drawSearch() {
   const host = document.querySelector('#search-results');
   const input = document.querySelector('#search-input');
   const items = searchItems(input.value).slice(0, 18);
   searchIndex = Math.max(0, Math.min(searchIndex, items.length - 1));
-  host.innerHTML = items.length ? items.map((item, i) => `<a class="search-item ${i === searchIndex ? 'highlight' : ''}" href="${toolHref(item.id)}">${glyph(item.group, customIcons[item.id])}<span><strong>${esc(item.name)}</strong><small>${esc(item.description)}</small></span><small class="search-category">${groups[item.group].name}</small></a>`).join('') : '<p class="result-note">No matching tools.</p>';
+  const query = input.value.toLowerCase().trim();
+  const actions = PALETTE_ACTIONS.filter(action => !query || query.split(/\s+/).every(term => `${action.label} ${action.keywords}`.toLowerCase().includes(term)));
+  const actionsHtml = actions.map(action => `<button type="button" class="search-item" data-action="${action.id}">${icon(action.icon, 17)}<span><strong>${esc(action.label)}</strong><small>${esc(action.hint)}</small></span><small class="search-category">Action</small></button>`).join('');
+  const itemsHtml = items.map((item, i) => `<a class="search-item ${i === searchIndex ? 'highlight' : ''}" href="${toolHref(item.id)}">${glyph(item.group, customIcons[item.id])}<span><strong>${esc(item.name)}</strong><small>${esc(item.description)}</small></span><small class="search-category">${groups[item.group].name}</small></a>`).join('');
+  host.innerHTML = itemsHtml || actionsHtml ? itemsHtml + actionsHtml : '<p class="result-note">No matching tools.</p>';
 }
 function openSearch() {
   const dialog = document.querySelector('#search-dialog');
@@ -576,6 +1685,7 @@ function updateStar(button) {
   const saved = state.favorites.includes(id);
   state.favorites = saved ? state.favorites.filter(value => value !== id) : [id, ...state.favorites];
   save('favorites', state.favorites);
+  if (!saved) onboardDone('star');
   if (currentRoute()[0] === 'favorites') { render(); return; }
   for (const match of document.querySelectorAll(`[data-star="${id}"]`)) {
     match.classList.toggle('is-favorite', !saved);
@@ -586,10 +1696,33 @@ function updateStar(button) {
   }
   toast(saved ? 'Removed from favorites.' : 'Saved to favorites.');
 }
+function onboardDone(key) {
+  state.prefs.onboard = { ...(state.prefs.onboard || {}), [key]: true };
+  save('preferences', state.prefs);
+}
 function preference() {
   save('preferences', state.prefs);
   applyTheme();
+  applyChromePrefs();
   render();
+}
+let wakeLockSentinel = null;
+async function applyChromePrefs() {
+  document.body.classList.toggle('focus-mode', Boolean(state.prefs.focusMode));
+  try {
+    if (state.prefs.wakeLock && document.visibilityState === 'visible' && !wakeLockSentinel && navigator.wakeLock) wakeLockSentinel = await navigator.wakeLock.request('screen').catch(() => null);
+    else if (!state.prefs.wakeLock && wakeLockSentinel) { await wakeLockSentinel.release().catch(() => {}); wakeLockSentinel = null; }
+  } catch { /* wake lock unsupported */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') applyChromePrefs(); });
+function renderStorageInventory() {
+  const host = document.querySelector('#storage-info');
+  if (!host) return;
+  const profileName = currentProfile();
+  const pfx = profileName === 'main' ? 'localkit:' : `localkit:p:${profileName}:`;
+  const entries = Object.keys(localStorage).filter(key => key.startsWith(pfx)).map(key => ({ key, short: key.slice(pfx.length), bytes: (localStorage.getItem(key) || '').length })).sort((a, b) => b.bytes - a.bytes);
+  const total = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+  host.innerHTML = `<p class="muted">${entries.length} keys · ${size(total)} in this profile.</p>` + entries.map(entry => `<div class="storage-row"><span><code>${esc(entry.short)}</code> · ${size(entry.bytes)}</span><button type="button" class="text-button" data-action="delete-storage-key" data-key="${esc(entry.key)}">Delete</button></div>`).join('');
 }
 async function purgeHistory(all = false) {
   if (!confirm(all ? 'Erase LocalKit data saved in this browser?' : 'Clear recent tools and file history?')) return;
@@ -598,7 +1731,9 @@ async function purgeHistory(all = false) {
   if (all) {
     clearPreferences();
     state.favorites = [];
-    state.prefs = { theme: 'dark', remember: true, copies: false, collapsed: false };
+    state.presets = {};
+    state.prefs = { theme: 'dark', remember: true, copies: false, collapsed: false, drafts: true, uiScale: '100', motion: 'auto', defaultTools: {} };
+    state.usage = {};
   }
   save('history', []);
   save('recent', []);
@@ -607,8 +1742,22 @@ async function purgeHistory(all = false) {
   toast(all ? 'Local data erased.' : 'History cleared.');
 }
 app.addEventListener('click', async event => {
+  const pathElement = event.target.closest('[data-path]');
+  if (pathElement) copyText(pathElement.dataset.path);
   const control = event.target.closest('button, a');
   if (!control) return;
+  if (control.dataset.runHistory != null) {
+    const entry = state.runHistory[Number(control.dataset.runHistory)];
+    const node = document.querySelector('#result');
+    if (entry && node) { showResult(node, entry.output); renderRunHistory(entry.tool); }
+  }
+  if (control.dataset.sendTo) {
+    const target = byID.get(control.dataset.sendTo);
+    if (!target) return;
+    if (control.dataset.kind === 'files') navigate(target.id, { files: (state.lastOutput?.files || []).map(file => new File([file.blob], file.name, { type: file.blob.type })) });
+    else navigate(target.id, { text: resultText(state.lastOutput) ?? '' });
+    return;
+  }
   const dialog = document.querySelector('#search-dialog');
   if (control.classList.contains('search-item')) dialog.close();
   if (control.dataset.star) updateStar(control);
@@ -622,6 +1771,111 @@ app.addEventListener('click', async event => {
   switch (control.dataset.action) {
     case 'search': openSearch(); break;
     case 'close-search': dialog.close(); break;
+    case 'close-shortcuts': document.querySelector('#shortcuts-dialog')?.close(); break;
+    case 'shortcuts': document.querySelector('#shortcuts-dialog')?.showModal(); break;
+    case 'random-tool': {
+      const item = catalog[Math.floor(Math.random() * catalog.length)];
+      if (item) location.hash = toolHref(item.id);
+      break;
+    }
+    case 'pin-tool': {
+      const [, routeId] = currentRoute();
+      const pinned = new Set(state.prefs.pinnedTools || []);
+      if (pinned.has(routeId)) pinned.delete(routeId); else pinned.add(routeId);
+      state.prefs.pinnedTools = [...pinned];
+      save('preferences', state.prefs);
+      const on = pinned.has(routeId);
+      control.setAttribute('aria-pressed', String(on));
+      const label = control.querySelector('span');
+      if (label) label.textContent = on ? 'Pinned' : 'Pin to home';
+      toast(on ? 'Pinned to the home page.' : 'Unpinned from the home page.');
+      break;
+    }
+    case 'popout': {
+      const [, routeId] = currentRoute();
+      window.open(location.pathname + '#/tool/' + encodeURIComponent(routeId) + '?popout=1', '_blank', 'width=920,height=760');
+      break;
+    }
+    case 'copy-rich': {
+      const text = resultText(state.lastOutput);
+      if (text == null) break;
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<pre>' + esc(text) + '</pre>'], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })]);
+        toast('Copied as rich text.');
+      } catch { copyText(text); }
+      break;
+    }
+    case 'qr-result': {
+      const text = resultText(state.lastOutput);
+      if (text == null) break;
+      if (text.length > 1200) { toast('Result is too long for a QR code.'); break; }
+      try {
+        const { default: QRCode } = await import('qrcode');
+        const url = await QRCode.toDataURL(text, { width: 320, margin: 2 });
+        let qrDialog = document.querySelector('#qr-result-dialog');
+        if (!qrDialog) {
+          qrDialog = document.createElement('dialog');
+          qrDialog.id = 'qr-result-dialog';
+          qrDialog.className = 'search-dialog qr-dialog';
+          qrDialog.innerHTML = '<img alt="QR code of the result"><div class="widget-controls"><button class="button secondary-button" data-close-qr>Close</button></div>';
+          qrDialog.querySelector('[data-close-qr]').addEventListener('click', () => qrDialog.close());
+          document.body.append(qrDialog);
+        }
+        qrDialog.querySelector('img').src = url;
+        qrDialog.showModal();
+      } catch { toast('Could not build the QR code.'); }
+      break;
+    }
+    case 'ics-export': {
+      const text = resultText(state.lastOutput);
+      const dates = text ? resultDates(text) : [];
+      if (!dates.length) { toast('No dates found in the result.'); break; }
+      const link = document.createElement('a');
+      link.href = resultURL(new Blob([buildIcs(dates)], { type: 'text/calendar' }));
+      link.download = 'result-dates.ics';
+      link.click();
+      toast(`Exported ${dates.length} date(s) as result-dates.ics.`);
+      break;
+    }
+    case 'save-folder': {
+      const files = state.lastOutput?.files || [];
+      if (!files.length) break;
+      try {
+        const directory = await window.showDirectoryPicker();
+        for (const file of files) {
+          const handle = await directory.getFileHandle(file.name.split('/').pop() || 'file', { create: true });
+          const writable = await handle.createWritable();
+          await writable.write(file.blob);
+          await writable.close();
+        }
+        toast(`Saved ${files.length} file(s) to the chosen folder.`);
+      } catch (error) { if (error?.name !== 'AbortError') toast('Could not save to that folder.'); }
+      break;
+    }
+    case 'screen-ocr': {
+      try {
+        toast('Choose a screen or window to OCR…');
+        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        const video = document.createElement('video');
+        video.srcObject = stream;
+        await video.play().catch(() => {});
+        await new Promise(resolve => { video.onloadedmetadata = resolve; setTimeout(resolve, 1500); });
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth || 1280;
+        canvas.height = video.videoHeight || 720;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+        stream.getTracks().forEach(track => track.stop());
+        const { default: Tesseract } = await import('tesseract.js');
+        const worker = await Tesseract.createWorker('eng', 1, { workerPath: '/ocr/worker.min.js', corePath: '/ocr', langPath: '/ocr', gzip: true, cacheMethod: 'none' });
+        try {
+          const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+          const { data } = await worker.recognize(blob);
+          const node = document.querySelector('#result');
+          if (node) showResult(node, { text: data.text || '(no text recognized)' });
+        } finally { await worker.terminate().catch(() => {}); }
+      } catch (error) { if (error?.name !== 'NotAllowedError') toast('Screen OCR failed: ' + (error?.message || error)); }
+      break;
+    }
     case 'collapse':
       state.prefs.collapsed = !state.prefs.collapsed;
       save('preferences', state.prefs);
@@ -635,14 +1889,520 @@ app.addEventListener('click', async event => {
       control.innerHTML = icon(state.prefs.theme === 'dark' ? 'sun' : 'moon', 18);
       if (currentRoute()[0] === 'settings') document.querySelector('[data-preference="theme"]').value = state.prefs.theme;
       break;
-    case 'copy': copyText(control.dataset.value); break;
-    case 'reset-tool': render(); break;
+    case 'copy': {
+      const edited = document.querySelector('.text-output');
+      copyText(edited ? edited.textContent : control.dataset.value);
+      break;
+    }
+    case 'reset-tool': {
+      const [, routeId] = currentRoute();
+      save('draft:' + routeId, null);
+      render();
+      break;
+    }
+    case 'copy-link': {
+      const item = byID.get(currentRoute()[1]);
+      if (!item) break;
+      const values = gatherDomValues(item);
+      for (const field of item.fields) if (field.type === 'password') delete values[field.id];
+      const encoded = encodeState(JSON.stringify(values));
+      if (encoded.length > 8000) { toast('These inputs are too large for a link.'); break; }
+      copyText(location.origin + location.pathname + '#/tool/' + encodeURIComponent(item.id) + '?d=' + encoded);
+      break;
+    }
+    case 'save-preset': {
+      const item = byID.get(currentRoute()[1]);
+      if (!item) break;
+      const name = prompt('Preset name for ' + item.name + ':')?.trim();
+      if (!name) break;
+      const values = gatherDomValues(item);
+      for (const field of item.fields) if (field.type === 'password') delete values[field.id];
+      state.presets[item.id] = { ...(state.presets[item.id] || {}), [name]: values };
+      save('presets', state.presets);
+      onboardDone('preset');
+      render();
+      toast('Preset saved.');
+      break;
+    }
+    case 'delete-preset': {
+      const item = byID.get(currentRoute()[1]);
+      const name = document.querySelector('#preset-select')?.value;
+      if (!item || !name) break;
+      delete state.presets[item.id]?.[name];
+      save('presets', state.presets);
+      render();
+      toast('Preset deleted.');
+      break;
+    }
+    case 'sample-tool': {
+      const item = byID.get(currentRoute()[1]);
+      if (!item?.sample) break;
+      applyValues(item, item.sample);
+      if (item.live) document.querySelector('#tool-form')?.dispatchEvent(new Event('input', { bubbles: true }));
+      else toast('Sample loaded. Run the tool.');
+      break;
+    }
+    case 'pin-result': {
+      const text = resultText(state.lastOutput);
+      if (text == null) { toast('Run the tool first, then pin its result.'); break; }
+      state.pinned = { tool: currentRoute()[1], text };
+      toast('Pinned. Run again to see changes since this run.');
+      break;
+    }
+    case 'download-all': {
+      const files = state.lastOutput?.files || [];
+      if (!files.length) break;
+      const packed = await packageFiles(files, 'results');
+      const url = resultURL(packed.blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = packed.name;
+      link.click();
+      break;
+    }
+    case 'save-back': {
+      const file = state.lastOutput?.files?.[Number(control.dataset.saveIndex)];
+      if (!file || !window.showSaveFilePicker) break;
+      try {
+        const handle = await window.showSaveFilePicker({ suggestedName: file.name });
+        const writable = await handle.createWritable();
+        await writable.write(file.blob);
+        await writable.close();
+        toast('Saved ' + file.name + '.');
+      } catch (error) {
+        if (error?.name !== 'AbortError') toast('Save failed: ' + (error?.message || 'unknown error'));
+      }
+      break;
+    }
+    case 'send-to': {
+      const panel = document.querySelector('#send-to-panel');
+      if (!panel) break;
+      if (!panel.hidden) { panel.hidden = true; break; }
+      const current = currentRoute()[1];
+      const text = resultText(state.lastOutput);
+      const byFavorite = (a, b) => Number(state.favorites.includes(b.id)) - Number(state.favorites.includes(a.id));
+      const textTools = text != null ? catalog.filter(tool => tool.id !== current && tool.fields?.some(field => field.type === 'textarea')).sort(byFavorite).slice(0, 14) : [];
+      const fileTools = state.lastOutput?.files?.length ? catalog.filter(tool => tool.id !== current && tool.fields?.some(field => field.type === 'files')).sort(byFavorite).slice(0, 14) : [];
+      panel.innerHTML = [
+        ...textTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${tool.id}" data-kind="text">${esc(tool.name)}</button>`),
+        ...fileTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${tool.id}" data-kind="files">${esc(tool.name)}</button>`),
+      ].join('') || '<span class="result-note">Run a tool first.</span>';
+      panel.hidden = false;
+      break;
+    }
+    case 'pipeline': {
+      const recipe = allPipelines().find(p => p.id === control.dataset.recipe);
+      if (recipe && byID.has(recipe.steps[0])) {
+        onboardDone('pipeline');
+        state.autoChain = recipe;
+        navigate(recipe.steps[0]);
+        toast(`Pipeline: run ${byID.get(recipe.steps[0]).name}, then ${byID.get(recipe.steps[1])?.name || recipe.steps[1]} runs automatically.`);
+      }
+      break;
+    }
+    case 'create-collection': {
+      const name = document.querySelector('[data-collection-name]')?.value?.trim();
+      if (!name) { toast('Give the collection a name first.'); break; }
+      state.prefs.collections = { ...(state.prefs.collections || {}), [name]: [...state.favorites] };
+      save('preferences', state.prefs);
+      toast(`Collection "${name}" saved from your favorites.`);
+      render();
+      break;
+    }
+    case 'delete-collection': {
+      state.prefs.collections = { ...(state.prefs.collections || {}) };
+      delete state.prefs.collections[control.dataset.collectionName];
+      save('preferences', state.prefs);
+      render();
+      break;
+    }
+    case 'add-service': {
+      const name = document.querySelector('[data-service-name]')?.value?.trim();
+      const url = document.querySelector('[data-service-url]')?.value?.trim();
+      if (!name || !/^https?:\/\//i.test(url || '')) { toast('Give the service a name and an http(s) URL.'); break; }
+      state.prefs.services = [...(state.prefs.services || []), { name, url }];
+      save('preferences', state.prefs);
+      toast('Service added.');
+      render();
+      break;
+    }
+    case 'delete-service':
+      state.prefs.services = (state.prefs.services || []).filter((_, index) => index !== Number(control.dataset.serviceIndex));
+      save('preferences', state.prefs);
+      render();
+      break;
+    case 'onboard-dismiss':
+      state.prefs.onboardDismissed = true;
+      save('preferences', state.prefs);
+      render();
+      break;
+    case 'tray-open': {
+      const ids = [...document.querySelectorAll('[data-tray-check]:checked')].map(input => input.value);
+      if (!ids.length) { toast('Tick at least one saved file first.'); break; }
+      const files = (await Promise.all(ids.map(id => cachedFile('get', id).catch(() => null)))).filter(Boolean);
+      if (!files.length) { toast('Those saved copies are no longer in this browser.'); break; }
+      await intake(files);
+      break;
+    }
+    case 'save-recipe': {
+      const title = document.querySelector('[data-recipe-name]')?.value?.trim();
+      const steps = [document.querySelector('[data-recipe-step1]')?.value, document.querySelector('[data-recipe-step2]')?.value];
+      const kind = document.querySelector('[data-recipe-kind]')?.value === 'files' ? 'files' : 'text';
+      if (!title || steps.some(id => !byID.has(id))) { toast('Name the recipe and pick two tools.'); break; }
+      state.prefs.recipes = [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: `${byID.get(steps[0]).name} → ${byID.get(steps[1]).name}`, steps, kind, glyph: 'cyan', icon: 'layers' }];
+      save('preferences', state.prefs);
+      toast(`Recipe "${title}" saved.`);
+      render();
+      break;
+    }
+    case 'delete-recipe':
+      state.prefs.recipes = (state.prefs.recipes || []).filter(r => r.id !== control.dataset.recipeId);
+      save('preferences', state.prefs);
+      render();
+      break;
+    case 'drop-pipeline': {
+      const recipe = allPipelines().find(p => p.id === control.dataset.recipe);
+      if (!recipe || !dropState || !byID.has(recipe.steps[0])) break;
+      state.autoChain = recipe;
+      onboardDone('pipeline');
+      navigate(recipe.steps[0], { files: dropState.files, dropCandidates: dropState.candidates });
+      break;
+    }
+    case 'watch-pick': {
+      if (!window.showDirectoryPicker) { toast('Folder watching needs Chromium with File System Access.'); break; }
+      try {
+        let handle = await watchIdb('get').catch(() => null);
+        if (handle && await handle.requestPermission({ mode: 'read' }).catch(() => 'denied') === 'granted') {
+          await startWatching(handle);
+          break;
+        }
+        handle = await window.showDirectoryPicker({ mode: 'read' });
+        await watchIdb('set', handle).catch(() => {});
+        await startWatching(handle);
+      } catch { toast('Folder pick cancelled.'); }
+      break;
+    }
+    case 'watch-stop':
+      stopWatching();
+      await watchIdb('delete').catch(() => {});
+      toast('Folder watching stopped.');
+      render();
+      break;
+    case 'add-watch-rule':
+      state.prefs.watchRules = [...(state.prefs.watchRules || []), { ext: '', action: 'drop' }];
+      save('preferences', state.prefs);
+      render();
+      break;
+    case 'delete-watch-rule':
+      state.prefs.watchRules = (state.prefs.watchRules || []).filter((_, i) => i !== Number(control.dataset.ruleIndex));
+      save('preferences', state.prefs);
+      render();
+      break;
+    case 'import-custom': {
+      try { new Function('return 1'); }
+      catch { toast('Custom tools are disabled by this server security policy. Restart the server with LOCALKIT_ALLOW_CUSTOM_TOOLS=1 to enable them.'); break; }
+      let parsed;
+      try { parsed = JSON.parse(document.querySelector('[data-custom-json]')?.value || ''); }
+      catch { toast('Those definitions are not valid JSON.'); break; }
+      const valid = [];
+      for (const entry of Array.isArray(parsed) ? parsed : [parsed]) {
+        if (!entry?.id || !entry.run) continue;
+        try { if (typeof new Function('return (' + entry.run + ')')() !== 'function') continue; } catch { continue; }
+        valid.push({ id: String(entry.id), name: String(entry.name || ''), group: String(entry.group || 'utilities'), description: String(entry.description || ''), fields: Array.isArray(entry.fields) ? entry.fields : [], run: String(entry.run) });
+      }
+      if (!valid.length) { toast('No valid tool definitions found. Each entry needs an id and a run function.'); break; }
+      save('custom-tools', [...load('custom-tools', []).filter(e => !valid.some(v => v.id === e.id)), ...valid]);
+      toast(`Imported ${valid.length} custom tool${valid.length === 1 ? '' : 's'}. Reloading…`);
+      setTimeout(() => location.reload(), 400);
+      break;
+    }
+    case 'export-custom': {
+      const url = resultURL(new Blob([JSON.stringify(load('custom-tools', []), null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'localkit-custom-tools.json';
+      link.click();
+      break;
+    }
+    case 'delete-custom':
+      save('custom-tools', load('custom-tools', []).filter(e => e.id !== control.dataset.customId));
+      toast('Custom tool deleted. Reloading…');
+      setTimeout(() => location.reload(), 400);
+      break;
+    case 'speak-result': {
+      if (speechSynthesis.speaking) { speechSynthesis.cancel(); break; }
+      const text = resultText(state.lastOutput);
+      if (!text) { toast('Nothing to read yet. Run the tool first.'); break; }
+      speechSynthesis.cancel();
+      speechSynthesis.speak(new SpeechSynthesisUtterance(text.slice(0, 5000)));
+      break;
+    }
+    case 'print-result': window.print(); break;
+    case 'palette-theme':
+      document.querySelector('#search-dialog')?.close();
+      state.prefs.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      save('preferences', state.prefs);
+      applyTheme();
+      break;
+    case 'palette-export':
+      document.querySelector('#search-dialog')?.close();
+      exportProfile();
+      break;
+    case 'palette-settings':
+    case 'palette-recent':
+    case 'palette-favorites':
+    case 'palette-whatsnew':
+    case 'palette-admin': {
+      document.querySelector('#search-dialog')?.close();
+      const routes = { 'palette-settings': '#/settings', 'palette-recent': '#/recent', 'palette-favorites': '#/favorites', 'palette-whatsnew': '#/whats-new', 'palette-admin': '#/admin' };
+      location.hash = routes[control.dataset.action];
+      break;
+    }
+    case 'split-close': {
+      const [, arg] = currentRoute();
+      const pane = Number(control.dataset.pane || 1);
+      const updated = routeChain().slice(0, pane - 1);
+      location.hash = toolHref(arg) + (updated.length ? '?chain=' + updated.map(id => encodeURIComponent(id)).join(',') : '');
+      break;
+    }
+    case 'qr-page': navigate('qr-generator', { text: location.href }); break;
+    case 'drop-default': {
+      const ext = control.dataset.dropExt;
+      const tool = byID.get(control.dataset.dropTool);
+      if (ext && tool) {
+        state.prefs.defaultTools = { ...(state.prefs.defaultTools || {}), [ext]: tool.id };
+        save('preferences', state.prefs);
+        toast(`Default for .${ext}: ${tool.name}`);
+      }
+      break;
+    }
+    case 'drop-send-tab':
+      try {
+        new BroadcastChannel('localkit-files').postMessage({ files: dropState?.files || [] });
+        toast('Sent to other LocalKit tabs.');
+      } catch { toast('Could not send the file to other tabs.'); }
+      break;
+    case 'camera-intake': {
+      let stream;
+      try { stream = await navigator.mediaDevices.getUserMedia({ video: true }); }
+      catch { toast('Camera access was denied or unavailable.'); break; }
+      const overlay = document.createElement('div');
+      overlay.className = 'camera-intake';
+      overlay.innerHTML = '<video autoplay playsinline muted></video><div class="widget-controls"><button type="button" class="button primary-button" data-capture>Capture photo</button><button type="button" class="button secondary-button" data-cancel>Cancel</button></div>';
+      document.body.append(overlay);
+      const video = overlay.querySelector('video');
+      video.srcObject = stream;
+      const finish = file => { stream.getTracks().forEach(track => track.stop()); overlay.remove(); if (file) intake([file]); };
+      overlay.querySelector('[data-cancel]').addEventListener('click', () => finish(null));
+      overlay.querySelector('[data-capture]').addEventListener('click', () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth || 1280;
+        canvas.height = video.videoHeight || 720;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+        canvas.toBlob(blob => finish(blob ? new File([blob], `camera-${new Date().toISOString().slice(0, 19).replaceAll(':', '-')}.png`, { type: 'image/png' }) : null), 'image/png');
+      });
+      break;
+    }
+    case 'create-profile': {
+      const name = createProfile(document.querySelector('[data-profile-name]')?.value);
+      if (!name) { toast('Use 1–24 letters, numbers or dashes, and not "main".'); break; }
+      setProfile(name);
+      toast(`Profile "${name}" created. Reloading…`);
+      setTimeout(() => location.reload(), 300);
+      break;
+    }
+    case 'drop-alt': navigate(control.dataset.dropTool, { files: dropState?.files || [], dropCandidates: dropState?.candidates || [] }); break;
+    case 'drop-dismiss': dropState = null; control.closest('.drop-banner')?.remove(); break;
+    case 'export-profile':
+      exportProfile();
+      break;
+    case 'export-profile-enc': {
+      const passphrase = document.querySelector('[data-backup-pass]')?.value || '';
+      if (passphrase.length < 6) { toast('Enter a backup passphrase of at least 6 characters first.'); break; }
+      const profile = {};
+      for (const key of Object.keys(localStorage).filter(key => key.startsWith('localkit:'))) profile[key] = localStorage.getItem(key);
+      const payload = await encryptText(JSON.stringify(profile), passphrase);
+      const url = resultURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'localkit-profile.enc.json';
+      link.click();
+      break;
+    }
+    case 'storage-info': renderStorageInventory(); break;
+    case 'delete-storage-key': {
+      const key = control.dataset.key;
+      if (key) localStorage.removeItem(key);
+      renderStorageInventory();
+      toast('Storage key deleted. Reload if the page looks stale.');
+      break;
+    }
+    case 'save-drop-rules': {
+      const area = document.querySelector('[data-drop-rules]');
+      const rules = [];
+      for (const line of (area?.value || '').split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const match = trimmed.match(/^([a-z0-9.]+)\s*=\s*(\S+)$/i);
+        if (match && byID.has(match[2])) rules.push({ ext: match[1].toLowerCase().replace(/^\./, ''), tool: match[2] });
+        else toast('Skipped invalid rule: ' + trimmed);
+      }
+      state.prefs.dropRules = rules;
+      save('preferences', state.prefs);
+      toast(`Saved ${rules.length} drop rule(s).`);
+      break;
+    }
+    case 'clear-gallery': {
+      for (const entry of loadLibrary()) if (entry.blobId) cachedFile('delete', entry.blobId).catch(() => {});
+      save('your-files', []);
+      save('result-gallery', []);
+      render();
+      break;
+    }
+    case 'lib-delete': {
+      const id = control.dataset.id;
+      const entries = loadLibrary();
+      const entry = entries.find(e => e.id === id);
+      save('your-files', entries.filter(e => e.id !== id));
+      if (entry?.blobId) cachedFile('delete', entry.blobId).catch(() => {});
+      render();
+      break;
+    }
+    case 'lib-open': {
+      const entry = loadLibrary().find(e => e.id === control.dataset.id);
+      if (entry) openLibraryEntry(entry);
+      break;
+    }
+    case 'lib-open-with': {
+      const entry = loadLibrary().find(e => e.id === control.dataset.id);
+      const dialog = document.querySelector('#lib-open-dialog');
+      if (!entry || !dialog) break;
+      dialog.querySelector('[data-lib-dialog-title]').textContent = `Open "${entry.name}" with…`;
+      dialog.querySelector('[data-lib-targets]').innerHTML = compatibleTools(entry).map(tool => `<button type="button" class="button secondary-button" data-action="lib-open-target" data-id="${entry.id}" data-lib-target="${tool.id}">${glyph(tool.group, customIcons[tool.id])} ${esc(tool.name)}</button>`).join('');
+      dialog.showModal();
+      break;
+    }
+    case 'lib-open-target': {
+      const entry = loadLibrary().find(e => e.id === control.dataset.id);
+      document.querySelector('#lib-open-dialog')?.close();
+      if (entry) openLibraryEntry(entry, control.dataset.libTarget);
+      break;
+    }
+    case 'lib-rename': {
+      const id = control.dataset.id;
+      const entry = loadLibrary().find(e => e.id === id);
+      const headingEl = document.querySelector(`[data-lib-name="${id}"]`);
+      if (!entry || !headingEl) break;
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = entry.name;
+      input.setAttribute('aria-label', 'File name');
+      input.dataset.libRenameInput = id;
+      headingEl.replaceWith(input);
+      input.focus();
+      input.select();
+      let committed = false;
+      const commit = () => {
+        if (committed) return;
+        committed = true;
+        const name = input.value.trim() || entry.name;
+        save('your-files', loadLibrary().map(e => e.id === id ? { ...e, name } : e));
+        render();
+      };
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') commit(); else if (e.key === 'Escape') { committed = true; render(); } });
+      input.addEventListener('blur', commit);
+      break;
+    }
+    case 'save-server': {
+      const section = control.closest('section');
+      const certFile = section?.querySelector('[data-tls-cert-file]')?.files?.[0];
+      const keyFile = section?.querySelector('[data-tls-key-file]')?.files?.[0];
+      Promise.all([certFile?.text(), keyFile?.text()]).then(([certText, keyText]) => fetch('/api/server', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          host: section.querySelector('[data-bind-select]')?.value,
+          httpPort: Number(section.querySelector('[data-http-port]')?.value),
+          httpsPort: Number(section.querySelector('[data-https-port]')?.value),
+          httpsEnabled: section.querySelector('[data-https-enabled]')?.checked || false,
+          certText, keyText,
+        }),
+      })).then(r => r.ok ? r.json() : r.json().catch(() => null)).then(info => {
+        if (info?.ok) {
+          toast(`Server restarted on http://${info.host}:${info.httpPort}${info.httpsEnabled ? ` and https://${info.host}:${info.httpsPort}` : ''}.`);
+          fillServerAdmin();
+        } else toast(info?.error || 'The server rejected those settings.');
+      }).catch(() => toast('Could not reach the server to apply those settings.'));
+      break;
+    }
+    case 'save-bind': {
+      const select = document.querySelector('[data-bind-select]');
+      const next = select?.value || '0.0.0.0';
+      toast(next === '127.0.0.1' ? 'Binding to this machine only…' : 'Binding to the local network…');
+      fetch('/api/bind', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: next }) })
+        .then(r => r.ok ? r.json() : null)
+        .then(info => {
+          if (info?.ok) { toast(`Server now listens on ${info.host}:${info.port}.`); const el = document.querySelector('[data-bind-current]'); if (el) el.textContent = `Currently listening on ${info.host}:${info.port}.`; }
+          else toast('The server rejected that binding change.');
+        })
+        .catch(() => toast('Could not reach the server to change its binding.'));
+      break;
+    }
     case 'clear-history': purgeHistory(); break;
     case 'erase': purgeHistory(true); break;
   }
 });
 app.addEventListener('change', async ({ target }) => {
   if (target.id === 'universal-file') intake(target.files);
+  if (target.hasAttribute?.('data-send-output')) {
+    const [, arg] = currentRoute();
+    const pane = Number(target.dataset.pane || 0);
+    const updated = target.value ? [...routeChain().slice(0, pane), target.value] : routeChain().slice(0, pane);
+    if (updated.length > 6) { toast('Six chained tools is the limit.'); render(); return; }
+    scrollToPane = target.value ? pane + 1 : -1;
+    location.hash = toolHref(arg) + (updated.length ? '?chain=' + updated.map(id => encodeURIComponent(id)).join(',') : '');
+    return;
+  }
+  if (target.hasAttribute?.('data-profile-select')) {
+    setProfile(target.value);
+    toast(`Profile "${target.value}" active. Reloading…`);
+    setTimeout(() => location.reload(), 300);
+    return;
+  }
+  if (target.id === 'preset-select' && target.value) {
+    const item = byID.get(currentRoute()[1]);
+    applyValues(item, state.presets[item.id]?.[target.value]);
+    if (item.live) document.querySelector('#tool-form')?.dispatchEvent(new Event('input', { bubbles: true }));
+    else toast('Preset loaded. Run the tool.');
+    return;
+  }
+  if (target.id === 'profile-import') {
+    const [file] = target.files;
+    if (!file) return;
+    try {
+      let parsed = JSON.parse(await file.text());
+      if (parsed?.app === 'localkit-backup') {
+        const passphrase = document.querySelector('[data-backup-pass]')?.value || '';
+        if (!passphrase) { toast('Enter the backup passphrase above, then import again.'); return; }
+        parsed = JSON.parse(await decryptText(parsed, passphrase));
+      }
+      const profile = parsed;
+      const entries = Object.entries(profile).filter(([key, value]) => key.startsWith('localkit:') && typeof value === 'string');
+      if (!entries.length) throw new Error('No LocalKit data found in that file.');
+      for (const [key, value] of entries) localStorage.setItem(key, value);
+      toast('Profile imported. Reloading…');
+      setTimeout(() => location.reload(), 400);
+    } catch { toast('That profile file could not be imported.'); }
+    return;
+  }
+  if (target.hasAttribute?.('data-rule-ext') || target.hasAttribute?.('data-rule-action')) {
+    state.prefs.watchRules = (state.prefs.watchRules || []).map((rule, index) => ({
+      ext: document.querySelector(`[data-rule-ext="${index}"]`)?.value.trim().toLowerCase().replace(/^\./, '') || rule.ext || '',
+      action: document.querySelector(`[data-rule-action="${index}"]`)?.value || rule.action || 'drop',
+    }));
+    save('preferences', state.prefs);
+    return;
+  }
   const key = target.dataset.preference;
   if (!key) return;
   state.prefs[key] = target.type === 'checkbox' ? target.checked : target.value;
@@ -652,6 +2412,7 @@ app.addEventListener('change', async ({ target }) => {
     save('recent', state.recent);
     await cachedFile('clear').catch(() => {});
   }
+  if (key === 'notify' && target.checked && 'Notification' in window) Notification.requestPermission().catch(() => {});
   preference();
 });
 app.addEventListener('input', ({ target }) => {
@@ -659,7 +2420,7 @@ app.addEventListener('input', ({ target }) => {
   if (target.id === 'catalog-filter') {
     const [view, group] = currentRoute();
     const items = (target.value.trim() ? searchItems(target.value) : catalog).filter(item => view !== 'category' || item.group === group);
-    document.querySelector('#catalog-items').innerHTML = items.length ? cards(items) : '<p class="result-note">No matching tools.</p>';
+    document.querySelector('#catalog-items').innerHTML = browseItemsHtml(items, view === 'category' ? group : undefined, view !== 'category' && Boolean(currentRoute()[3]?.get('collection')));
     document.querySelector('#filter-count').textContent = `${items.length} tools`;
   }
 });
@@ -695,7 +2456,18 @@ document.addEventListener('drop', event => {
 });
 document.addEventListener('paste', event => {
   if (event.target.closest('input, textarea, [contenteditable]')) return;
-  if (event.clipboardData.files.length) { event.preventDefault(); intake(event.clipboardData.files); }
+  if (event.clipboardData.files.length) {
+    event.preventDefault();
+    const pasted = [...event.clipboardData.files];
+    const [view, arg] = currentRoute();
+    const tool = view === 'tool' ? byID.get(arg) : null;
+    const field = tool?.fields?.find(f => f.type === 'files');
+    if (tool && field && pasted.every(file => fieldAccepts(field, file))) {
+      document.dispatchEvent(new CustomEvent('lk-attach', { detail: pasted }));
+      toast(`Added to ${tool.name}`);
+    } else intake(pasted);
+    return;
+  }
   else if (!currentRoute()[0]) {
     const text = event.clipboardData.getData('text');
     if (!text.trim()) return;
@@ -706,10 +2478,96 @@ document.addEventListener('paste', event => {
     navigate(id, { text });
   }
 });
+window.addEventListener('vite:preloadError', () => {
+  const last = Number(sessionStorage.getItem('lk-chunk-reload') || 0);
+  if (Date.now() - last >= 60000) {
+    sessionStorage.setItem('lk-chunk-reload', String(Date.now()));
+    location.reload();
+  }
+});
+let jkIndex = -1;
+document.addEventListener('keydown', event => {
+  const target = event.target;
+  const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName) || target?.isContentEditable;
+  if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
+  const view = currentRoute()[0];
+  if ((event.key === 'j' || event.key === 'k') && ['', 'browse', 'category', 'favorites', 'recent'].includes(view)) {
+    const cards = [...document.querySelectorAll('#main .card-link, #main .category-card')].filter(el => el.offsetParent !== null);
+    if (!cards.length) return;
+    event.preventDefault();
+    if (jkIndex < 0) jkIndex = 0;
+    jkIndex = event.key === 'j' ? Math.min(jkIndex + 1, cards.length - 1) : Math.max(jkIndex - 1, 0);
+    cards.forEach(el => el.classList.remove('jk-focus'));
+    cards[jkIndex].classList.add('jk-focus');
+    cards[jkIndex].scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  if (event.key === 'Enter' && jkIndex >= 0 && (document.activeElement === document.body || document.activeElement?.id === 'main')) {
+    const focused = document.querySelector('#main .jk-focus');
+    if (focused) { event.preventDefault(); focused.click(); }
+    return;
+  }
+  if (event.key === '?') { document.querySelector('#shortcuts-dialog')?.showModal(); return; }
+  if (event.key === 'r') { const item = catalog[Math.floor(Math.random() * catalog.length)]; if (item) location.hash = toolHref(item.id); }
+});
+document.addEventListener('click', event => {
+  if (event.target.closest('[data-create-go], [data-create]')) setTimeout(() => window.scrollTo(0, 0), 80);
+});
 window.addEventListener('hashchange', () => {
   state.mobileNav = false;
   render();
   window.scrollTo(0, 0);
 });
+try {
+  const syncChannel = new BroadcastChannel('localkit-state');
+  syncChannel.addEventListener('message', event => {
+    const { key, profile } = event.data || {};
+    if (!key || profile !== currentProfile()) return;
+    if (key === 'favorites') state.favorites = load('favorites', []);
+    else if (key === 'history') state.history = load('history', []);
+    else if (key === 'recent') state.recent = load('recent', []);
+    else if (key === 'presets') state.presets = load('presets', {});
+    else if (key === 'usage') state.usage = load('usage', {});
+    else if (key === 'preferences') { state.prefs = { ...state.prefs, ...load('preferences', {}) }; applyTheme(); }
+    else return;
+    if (currentRoute()[0] !== 'tool') render();
+  });
+} catch { /* BroadcastChannel unavailable */ }
+try {
+  new BroadcastChannel('localkit-files').addEventListener('message', event => {
+    if (event.data?.files?.length) intake(event.data.files);
+  });
+} catch { /* BroadcastChannel unavailable */ }
+(async () => {
+  try {
+    const handle = await watchIdb('get');
+    if (handle && await handle.queryPermission({ mode: 'read' }) === 'granted') await startWatching(handle, false);
+  } catch { /* no saved watch folder */ }
+})();
 render();
-if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+{
+  const shared = new URLSearchParams(location.search);
+  const sharedText = shared.get('text') || shared.get('title') || shared.get('url');
+  if (sharedText) {
+    history.replaceState({}, '', location.pathname + location.hash);
+    navigate(shared.get('url') && !shared.get('text') ? 'url-parser' : 'text-analyzer', { text: sharedText });
+  }
+  if ('launchQueue' in window) {
+    window.launchQueue.setConsumer(async params => {
+      const handles = params?.files || [];
+      if (!handles.length) return;
+      const files = await Promise.all(handles.map(handle => handle.getFile().catch(() => null)));
+      intake(files.filter(Boolean));
+    });
+  }
+}
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || sessionStorage.getItem('lk-update-toast')) return;
+    sessionStorage.setItem('lk-update-toast', '1');
+    navigator.setAppBadge?.(1).catch(() => {});
+    toast('LocalKit was updated. Reload the page to use the new version.');
+  });
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}

@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { createCipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+import { createCipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BlobReader, TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
 import QRCode from 'qrcode';
 
 export const fixturePassphrase = 'a sample fixture passphrase';
@@ -18,6 +19,10 @@ export async function makeFixtures(directory) {
   await mkdir(path('folder'), { recursive: true });
   await Promise.all([
     writeFile(path('alpha.txt'), 'Alpha fixture\n'),
+    writeFile(path('sample.sha256'), createHash('sha256').update('Alpha fixture\n').digest('hex') + '  alpha.txt\n'),
+    writeFile(path('sample.eml'), 'From: Ada Lovelace <ada@example.test>\nTo: Bo <bo@example.test>\nSubject: Fixture mail\nContent-Type: multipart/mixed; boundary="BOUND"\n\n--BOUND\nContent-Type: text/plain; charset=utf-8\n\nHello from the fixture mailbox.\nSecond line here.\n--BOUND\nContent-Type: text/plain; name="note.txt"\nContent-Disposition: attachment; filename="note.txt"\nContent-Transfer-Encoding: base64\n\naGVsbG8gYXR0YWNobWVudAo=\n--BOUND--\n'),
+    writeFile(path('sample.mbox'), 'From ada@example.test Wed Jan  1 10:00:00 2026\nFrom: Ada Lovelace <ada@example.test>\nSubject: First fixture\n\nFirst body text.\n\nFrom bo@example.test Wed Jan  1 11:00:00 2026\nFrom: Bo <bo@example.test>\nSubject: Second fixture\n\nSecond body text.\n'),
+    writeFile(path('sample.7z'), Buffer.from('N3q8ryccAAOBD8qqJwAAAAAAAABsAAAAAAAAAPvKLysAIJsKBpnaQbsfgiWjjOxJKpzhqt3HIz7QQ+mnVXEhNpf//8ZeAAABBAYAAQknAAcLAQABIwMBAQVdAACAAAwcAAgKAebVg3MAAAUBERcAaQBuAHMAaQBkAGUALgB0AHgAdAAAABQKAQDrYbaRdYjdARIKAQDrYbaRdYjdARMKAQAYObaRdYjdARUGAQAggKSBAAA=', 'base64')),
     writeFile(path('matching.txt'), 'Alpha fixture\n'),
     writeFile(path('folder/alpha.txt'), 'Alpha fixture\n'),
     writeFile(path('folder/beta.txt'), 'Beta fixture.\n'),
@@ -144,6 +149,40 @@ export async function makeFixtures(directory) {
   pdf.addPage([360, 270]);
   const last = pdf.addPage([360, 270]);
   last.drawText('Last visible page', { x: 45, y: 224, size: 18, font, color: rgb(0.2, 0.4, 0.5) });
+  {
+    const context = pdf.context;
+    const outlineDict = PDFDict.withContext(context);
+    const outlineRef = context.register(outlineDict);
+    const pageRefs = pdf.getPages().map((page) => page.ref);
+    const items = [
+      ['Fixture chapter', 0],
+      ['Details', 1],
+      ['Appendix', 2],
+    ].map(([title, page]) => {
+      const dict = PDFDict.withContext(context);
+      const ref = context.register(dict);
+      dict.set(PDFName.of('Title'), PDFString.of(title));
+      const dest = PDFArray.withContext(context);
+      dest.push(pageRefs[page]);
+      dest.push(PDFName.of('XYZ'));
+      dest.push(PDFNumber.of(0));
+      dest.push(PDFNumber.of(842));
+      dest.push(PDFNumber.of(0));
+      dict.set(PDFName.of('Dest'), dest);
+      dict.set(PDFName.of('Parent'), outlineRef);
+      return { dict, ref };
+    });
+    items.forEach((item, index) => {
+      if (items[index - 1]) item.dict.set(PDFName.of('Prev'), items[index - 1].ref);
+      if (items[index + 1]) item.dict.set(PDFName.of('Next'), items[index + 1].ref);
+    });
+    outlineDict.set(PDFName.of('Type'), PDFName.of('Outlines'));
+    outlineDict.set(PDFName.of('First'), items[0].ref);
+    outlineDict.set(PDFName.of('Last'), items.at(-1).ref);
+    outlineDict.set(PDFName.of('Count'), PDFNumber.of(items.length));
+    pdf.catalog.set(PDFName.of('Outlines'), outlineRef);
+    pdf.catalog.set(PDFName.of('PageMode'), PDFName.of('UseOutlines'));
+  }
   await pdf.attach(Buffer.from('attachment fixture'), 'note.txt', { mimeType: 'text/plain' });
   const original = await pdf.save();
   await writeFile(path('document.pdf'), original);
@@ -183,6 +222,205 @@ export async function makeFixtures(directory) {
     'ppt/slides/slide1.xml':
       '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><a:p><a:r><a:t>Local PowerPoint slide</a:t></a:r></a:p></p:cSld></p:sld>',
   });
+
+  // Fixtures for the added tool suites.
+  await Promise.all([
+    writeFile(path('data.csv'), 'name,city,score\nAda,London,9\nBo,Oslo,7\n'),
+    writeFile(path('sample.srt'), '1\n00:00:00,000 --> 00:00:01,500\nAlpha fixture subtitle\n\n2\n00:00:01,600 --> 00:00:03,000\nSecond caption\n'),
+    writeFile(path('sample.rtf'), '{\\rtf1\\ansi\\deff0 {\\fonttbl {\\f0 Arial;}}\\f0\\fs24 Alpha \\b fixture\\b0 .\\par}\n'),
+    writeFile(path('sample.cube'), 'TITLE "fixture"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n'),
+    writeFile(path('sample.txt.gz'), gzipSync('Alpha fixture\n')),
+    writeFile(path('sample.parquet'), Buffer.from('UEFSMRUGFRoVGlwVBBUAFQQVABUAFQASAAADAAAAQWRhAgAAAEJvFQwZJQYAGRgEbmFtZRUAFgQWRhZGJggAFQYVJBUkXBUEFQAVBBUAFQAVABIAAAYAAABMb25kb24EAAAAT3NsbxUMGSUGABkYBGNpdHkVABYEFlAWUCZ+ABUGFRAVEFwVBBUAFQQVABUAFQASAAAJAAAABwAAABUCGSUGABkYBXNjb3JlFQAWBBY8Fjwm/gEAFQIZTEgEcm9vdBUGABUMJQAYBG5hbWUlAAAVDCUAGARjaXR5JQAAFQIlABgFc2NvcmUAFgQZHBk8Jk4cFQwZJQYAGRgEbmFtZRUAFgQWRhZGJggAACbOARwVDBklBgAZGARjaXR5FQAWBBZQFlAmfgAAJroCHBUCGSUGABkYBXNjb3JlFQAWBBY8Fjwm/gEAABbmAhYEABkMGApwYXJxdWV0LmpzAKYAAABQQVIx', 'base64')),
+  ]);
+  toolCommand('ffmpeg', [
+    '-nostdin', '-v', 'error', '-y',
+    '-i', path('video.mp4'),
+    '-i', path('sample.srt'),
+    '-map', '0', '-map', '1:0',
+    '-c', 'copy', '-c:s', 'mov_text',
+    path('video-sub.mp4'),
+  ]);
+  toolCommand('magick', ['-size', '384x256', 'gradient:red-white', path('sample.tiff')]);
+  toolCommand('tar', ['-cf', path('sample.tar'), '-C', directory, 'alpha.txt']);
+  {
+    const ExcelJS = (await import('exceljs')).default;
+    const book = new ExcelJS.Workbook();
+    const sheet = book.addWorksheet('Data');
+    sheet.addRows([['name', 'city', 'score'], ['Ada', 'London', 9], ['Bo', 'Oslo', 7]]);
+    await book.xlsx.writeFile(path('spreadsheet.xlsx'));
+  }
+  {
+    const initSqlJs = (await import('sql.js')).default;
+    const SQL = await initSqlJs({ locateFile: () => new URL('../../node_modules/sql.js/dist/sql-wasm.wasm', import.meta.url).pathname });
+    const db = new SQL.Database();
+    db.run("CREATE TABLE people (name TEXT, city TEXT, score INTEGER); INSERT INTO people VALUES ('Ada', 'London', 9), ('Bo', 'Oslo', 7);");
+    await writeFile(path('sample.sqlite'), Buffer.from(db.export()));
+    db.close();
+  }
+  await zip('sample.epub', {
+    'mimetype': 'application/epub+zip',
+    'META-INF/container.xml': '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    'OEBPS/content.opf': '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">urn:uuid:fixture</dc:identifier><dc:title>Fixture Book</dc:title><dc:creator>Ada Fixture</dc:creator><dc:language>en</dc:language></metadata><manifest><item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/></spine></package>',
+    'OEBPS/chapter1.xhtml': '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter One</title></head><body><h1>Chapter One</h1><p>Alpha fixture chapter text.</p></body></html>',
+  });
+  await zip('sample.odt', {
+    'mimetype': 'application/vnd.oasis.opendocument.text',
+    'content.xml': '<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:h>Fixture Heading</text:h><text:p>Alpha fixture paragraph.</text:p></office:text></office:body></office:document-content>',
+  });
+  await zip('sample.cbz', {
+    'page1.png': new Blob([await readFile(path('chart.png'))]),
+    'page2.png': new Blob([await readFile(path('chart2.png'))]),
+  });
+  {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([612, 792]);
+    const form = doc.getForm();
+    const nameField = form.createTextField('Name');
+    nameField.addToPage(page, { x: 50, y: 700, width: 200, height: 20 });
+    nameField.setText('Ada');
+    const subscribe = form.createCheckBox('Subscribe');
+    subscribe.addToPage(page, { x: 50, y: 660, width: 20, height: 20 });
+    const city = form.createDropdown('City');
+    city.addOptions(['Chicago', 'Denver']);
+    city.select('Chicago');
+    city.addToPage(page, { x: 50, y: 620, width: 150, height: 20 });
+    await writeFile(path('sample-form.pdf'), await doc.save());
+  }
+  {
+    const uleb = value => { let v = value >= 0 ? value * 2 : -value * 2 - 1; const out = []; do { let b = v % 128; v = Math.floor(v / 128); if (v > 0) b |= 0x80; out.push(b); } while (v > 0); return Buffer.from(out); };
+    const str = s => Buffer.concat([uleb(Buffer.byteLength(s)), Buffer.from(s)]);
+    const schema = JSON.stringify({ type: 'record', name: 'Person', fields: [{ name: 'name', type: 'string' }, { name: 'age', type: 'int' }, { name: 'active', type: 'boolean' }] });
+    const meta = Buffer.concat([uleb(1), str('avro.schema'), uleb(Buffer.byteLength(schema)), Buffer.from(schema), uleb(0)]);
+    const sync = Buffer.alloc(16, 7);
+    const record = (n, age, active) => Buffer.concat([str(n), uleb(age), Buffer.from([active ? 1 : 0])]);
+    const records = Buffer.concat([record('Ada', 37, true), record('Bo', 5, false)]);
+    await writeFile(path('sample.avro'), Buffer.concat([Buffer.from('Obj\x01'), meta, sync, uleb(2), uleb(records.length), records, sync]));
+  }
+  {
+    const element = (type, name, payload) => Buffer.concat([Buffer.from([type]), Buffer.from(name + '\0'), payload]);
+    const cstr = s => { const b = Buffer.alloc(4 + Buffer.byteLength(s) + 1); b.writeInt32LE(Buffer.byteLength(s) + 1, 0); b.write(s, 4); return b; };
+    const i32 = v => { const b = Buffer.alloc(4); b.writeInt32LE(v, 0); return b; };
+    const f64 = v => { const b = Buffer.alloc(8); b.writeDoubleLE(v, 0); return b; };
+    const body = Buffer.concat([element(0x02, 'name', cstr('Ada')), element(0x10, 'age', i32(37)), element(0x01, 'score', f64(9.5)), element(0x08, 'admin', Buffer.from([1]))]);
+    const doc = Buffer.alloc(4 + body.length + 1); doc.writeInt32LE(doc.length, 0); body.copy(doc, 4);
+    await writeFile(path('sample.bson'), doc);
+  }
+  {
+    const el = (group, elem, vr, value) => { const head = Buffer.alloc(8); head.writeUInt16LE(group, 0); head.writeUInt16LE(elem, 2); head.write(vr, 4, 'ascii'); head.writeUInt16LE(value.length, 6); return Buffer.concat([head, value]); };
+    const us = v => { const b = Buffer.alloc(2); b.writeUInt16LE(v, 0); return b; };
+    const pixel = Buffer.alloc(8); [0, 21845, 43690, 65535].forEach((v, i) => pixel.writeUInt16LE(v, i * 2));
+    const pxHead = Buffer.alloc(12); pxHead.writeUInt16LE(0x7fe0, 0); pxHead.writeUInt16LE(0x0010, 2); pxHead.write('OW', 4, 'ascii'); pxHead.writeUInt32LE(pixel.length, 8);
+    const metaBody = Buffer.concat([el(2, 0x0002, 'UI', Buffer.from('1.2.840.10008.1.2.1\0')), el(2, 0x0010, 'UI', Buffer.from('1.2.840.10008.1.2.1\0'))]);
+    const groupLength = Buffer.alloc(12); groupLength.writeUInt16LE(2, 0); groupLength.writeUInt16LE(0, 2); groupLength.write('UL', 4, 'ascii'); groupLength.writeUInt16LE(4, 6); groupLength.writeUInt32LE(metaBody.length, 8);
+    const dataset = Buffer.concat([
+      el(8, 0x0060, 'CS', Buffer.from('CT')),
+      el(0x0010, 0x0010, 'PN', Buffer.from('Ada^Lovelace')),
+      el(0x0028, 0x0010, 'US', us(2)),
+      el(0x0028, 0x0011, 'US', us(2)),
+      el(0x0028, 0x0100, 'US', us(16)),
+      el(0x0028, 0x0103, 'US', us(0)),
+      Buffer.concat([pxHead, pixel]),
+    ]);
+    await writeFile(path('sample.dcm'), Buffer.concat([Buffer.alloc(128), Buffer.from('DICM'), Buffer.concat([groupLength, metaBody]), dataset]));
+  }
+  {
+    const uleb = v => { const out = []; do { let b = v % 128; v = Math.floor(v / 128); if (v > 0) b |= 0x80; out.push(b); } while (v > 0); return Buffer.from(out); };
+    const section = (id, payload) => Buffer.concat([Buffer.from([id]), uleb(payload.length), payload]);
+    const vec = items => Buffer.concat([uleb(items.length), ...items]);
+    const name = s => Buffer.concat([uleb(Buffer.byteLength(s)), Buffer.from(s)]);
+    const funcType = (params, results) => Buffer.concat([Buffer.from([0x60]), uleb(params.length), Buffer.from(params), uleb(results.length), Buffer.from(results)]);
+    const body = Buffer.concat([uleb(0), Buffer.from([0x41, 0x2a, 0x0b])]);
+    const wasm = Buffer.concat([
+      Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]),
+      section(1, vec([funcType([0x7f], []), funcType([], [0x7f])])),
+      section(2, vec([Buffer.concat([name('env'), name('log'), Buffer.from([0, 0])])])),
+      section(3, vec([Buffer.from([1])])),
+      section(5, vec([Buffer.from([0, 1])])),
+      section(7, vec([Buffer.concat([name('main'), Buffer.from([0, 1])]), Buffer.concat([name('memory'), Buffer.from([2, 0])])])),
+      section(10, vec([Buffer.concat([uleb(body.length), body])])),
+    ]);
+    await writeFile(path('sample.wasm'), wasm);
+  }
+  {
+    const bstr = value => `${Buffer.byteLength(value)}:${value}`;
+    const pieces = Buffer.alloc(40).toString('latin1');
+    const torrent = `d8:announce${bstr('http://tracker.example/announce')}4:infod6:lengthi14e4:name${bstr('test.txt')}12:piece lengthi16384e6:pieces${bstr(pieces)}ee`;
+    await writeFile(path('sample.torrent'), torrent, 'latin1');
+  }
+  {
+    // Minimal ISO9660 image: PVD at sector 16, root directory at sector 17, HELLO.TXT at sector 18.
+    const sector = 2048;
+    const iso = Buffer.alloc(sector * 19, 0);
+    const both16 = (buf, off, value) => { buf.writeUInt16LE(value, off); buf.writeUInt16BE(value, off + 2); };
+    const both32 = (buf, off, value) => { buf.writeUInt32LE(value, off); buf.writeUInt32BE(value, off + 4); };
+    const pvd = sector * 16;
+    iso[pvd] = 1;
+    iso.write('CD001', pvd + 1, 'ascii');
+    iso[pvd + 6] = 1;
+    iso.write('LOCALKIT FIXTURE', pvd + 40, 'ascii');
+    both32(iso, pvd + 80, 19);
+    both16(iso, pvd + 120, 1);
+    both16(iso, pvd + 124, 1);
+    both16(iso, pvd + 128, sector);
+    const dirRecord = (off, extent, size, flags, nameBytes) => {
+      const nameLength = nameBytes.length;
+      iso[off] = 33 + nameLength + (nameLength % 2 === 0 ? 1 : 0);
+      both32(iso, off + 2, extent);
+      both32(iso, off + 10, size);
+      iso[off + 18] = 126; iso[off + 19] = 1; iso[off + 20] = 1;
+      iso[off + 25] = flags;
+      both16(iso, off + 28, 1);
+      iso[off + 32] = nameLength;
+      iso.set(nameBytes, off + 33);
+    };
+    const rootRecord = Buffer.alloc(34, 0);
+    rootRecord[0] = 34;
+    both32(rootRecord, 2, 17);
+    both32(rootRecord, 10, sector);
+    rootRecord[18] = 126; rootRecord[19] = 1; rootRecord[20] = 1;
+    rootRecord[25] = 2;
+    both16(rootRecord, 28, 1);
+    rootRecord[32] = 1;
+    iso.set(rootRecord, pvd + 156);
+    const rootDir = sector * 17;
+    dirRecord(rootDir, 17, sector, 2, Buffer.from([0]));
+    dirRecord(rootDir + 34, 17, sector, 2, Buffer.from([1]));
+    const fileData = Buffer.from('Alpha fixture\n');
+    dirRecord(rootDir + 68, 18, fileData.length, 0, Buffer.from('HELLO.TXT;1', 'ascii'));
+    iso.set(fileData, sector * 18);
+    await writeFile(path('sample.iso'), iso);
+  }
+
+  await Promise.all([
+    writeFile(path('sample.yaml'), 'name: fixture\nitems:\n  - one\n  - two\ncount: 2\n'),
+    writeFile(path('compose.yaml'), 'services:\n  app:\n    image: nginx:latest\n    ports:\n      - "8080:80"\n  db:\n    image: postgres:16\n'),
+    writeFile(path('sample.toml'), 'title = "fixture"\ncount = 3\n[owner]\nname = "Ada"\n'),
+    writeFile(
+      path('sample.gpx'),
+      '<?xml version="1.0"?><gpx version="1.1" creator="LocalKit fixture" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>Fixture walk</name><trkseg><trkpt lat="51.5000" lon="-0.1200"><ele>15</ele><time>2026-01-01T09:00:00Z</time></trkpt><trkpt lat="51.5010" lon="-0.1190"><ele>18</ele><time>2026-01-01T09:01:00Z</time></trkpt></trkseg></trk></gpx>\n',
+    ),
+    writeFile(
+      path('sample.ics'),
+      'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//LocalKit//Fixture//EN\r\nBEGIN:VEVENT\r\nUID:fixture-1@localkit\r\nDTSTAMP:20260101T090000Z\r\nDTSTART:20260102T100000Z\r\nDTEND:20260102T110000Z\r\nSUMMARY:Fixture meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n',
+    ),
+    writeFile(path('sample.msgpack'), Buffer.from('82a46e616d65a3416461a573636f726509', 'hex')),
+    writeFile(path('sample.cbor'), Buffer.from('a2646e616d65634164616573636f726509', 'hex')),
+  ]);
+  toolCommand('magick', [path('chart.png'), path('sample.ico')]);
+  {
+    const forge = (await import('node-forge')).default;
+    const keys = forge.pki.rsa.generateKeyPair(1024);
+    const cert = forge.pki.createCertificate();
+    cert.publicKey = keys.publicKey;
+    cert.serialNumber = '01';
+    cert.validity.notBefore = new Date('2026-01-01T00:00:00Z');
+    cert.validity.notAfter = new Date('2027-01-01T00:00:00Z');
+    const attrs = [{ name: 'commonName', value: 'fixture.example.test' }];
+    cert.setSubject(attrs);
+    cert.setIssuer(attrs);
+    cert.sign(keys.privateKey, forge.md.sha256.create());
+    await writeFile(path('sample.pem'), forge.pki.certificateToPem(cert));
+  }
 
   const salt = randomBytes(16);
   const nonce = randomBytes(12);

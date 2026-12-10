@@ -1,6 +1,9 @@
 import reference from './reference-catalog.json';
+import additions from './catalog-additions.json';
+import subcategoryData from './subcategories.json';
 
 export const groups = {
+  studios: { name: 'Studios', summary: 'Full suites: editors and workspaces', color: 'amber' },
   images: { name: 'Images', summary: 'Edit, resize and convert images', color: 'violet' },
   pdf: { name: 'PDF', summary: 'Organize, edit and convert documents', color: 'rose' },
   data: { name: 'Data', summary: 'Explore and transform structured data', color: 'cyan' },
@@ -13,7 +16,18 @@ export const groups = {
   social: { name: 'Social', summary: 'Prepare media and copy for posts', color: 'pink' },
   security: { name: 'Security', summary: 'Generate, encrypt and verify locally', color: 'cyan' },
   media: { name: 'Media', summary: 'Edit and convert audio and video', color: 'violet' },
+  homelab: { name: 'Homelab', summary: 'Services, networks and certificates for your LAN', color: 'orange' },
 };
+// Sidebar clusters in sidebar order (the groups object order stays for home/browse).
+// Similar categories sit together under a titled divider; the first cluster needs no
+// divider title because the sidebar already labels the list "Categories".
+export const groupSections = [
+  { label: null, groups: ['studios'] },
+  { label: 'Visual & media', groups: ['images', 'design', 'media', 'social'] },
+  { label: 'Documents & everyday', groups: ['pdf', 'text', 'business', 'utilities'] },
+  { label: 'Data & code', groups: ['data', 'developer'] },
+  { label: 'Files & system', groups: ['files', 'security', 'homelab'] },
+];
 export const quick = [
   'image-compress', 'pdf-merge', 'json-formatter', 'qr-generator',
   'pdf-split', 'image-convert', 'csv-studio', 'password-generator',
@@ -35,5 +49,29 @@ export const aliases = {
   mp3: 'audio-inspector', wav: 'audio-inspector', ogg: 'audio-inspector', m4a: 'audio-inspector',
   mp4: 'video-inspector', webm: 'video-inspector', mov: 'video-inspector',
   ttf: 'font-inspector', otf: 'font-inspector', woff: 'font-inspector', woff2: 'font-inspector',
+  xlsx: 'spreadsheet-studio', ods: 'spreadsheet-studio', sqlite: 'sqlite-viewer', db: 'sqlite-viewer',
+  parquet: 'parquet-viewer', epub: 'epub-reader', odt: 'odt-studio', rtf: 'rtf-converter',
+  torrent: 'torrent-viewer', har: 'har-viewer', ics: 'ics-parser', mid: 'file-inspector',
+  tiff: 'tiff-converter', tif: 'tiff-converter', cube: 'lut-applier', tar: 'tar-tool',
+  gz: 'tar-tool', gpx: 'gpx-analyzer', geojson: 'geojson-studio', kml: 'geojson-studio',
+  toml: 'toml-converter', ini: 'ini-converter', pem: 'cert-inspector', crt: 'cert-inspector',
+  cer: 'cert-inspector', p12: 'cert-inspector', srt: 'subtitle-studio', vtt: 'subtitle-studio',
+  ass: 'subtitle-studio', ico: 'ico-extractor',
+  ndjson: 'ndjson-filter', html: 'html-article-extractor', htm: 'html-article-extractor',
+  iso: 'iso-browser', der: 'pem-der-converter', key: 'pem-bundle-splitter',
+  cbor: 'cbor-viewer', msgpack: 'msgpack-viewer', mp: 'msgpack-viewer',
+  pq: 'parquet-viewer', sqlite3: 'sqlite-viewer', tgz: 'tar-tool',
 };
-export const referenceEntries = reference;
+export const referenceEntries = [...reference, ...additions];
+export const subcategoryRules = subcategoryData;
+const normalizeSub = value => String(value).toLowerCase().replace(/[-_]/g, ' ');
+// Ordered keyword rules per category (last rule is the fallback). Studios has no rules.
+export function subcategoryOf(item) {
+  const rules = subcategoryRules[item.group];
+  if (!rules?.length) return null;
+  const exact = rules.find(rule => (rule.ids || []).includes(item.id));
+  if (exact) return exact.label;
+  const hay = normalizeSub(`${item.id} ${item.name || ''}`);
+  for (const rule of rules) if ((rule.any || []).some(keyword => hay.includes(normalizeSub(keyword)))) return rule.label;
+  return rules[rules.length - 1].label;
+}

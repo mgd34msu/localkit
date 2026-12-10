@@ -3,7 +3,7 @@ services:
     build: .
     image: localkit:local
     ports:
-      - "${LOCALKIT_BIND:-0.0.0.0}:${LOCALKIT_PORT:-8080}:8080"
+      - "${LOCALKIT_BIND:-0.0.0.0}:${LOCALKIT_PORT:-8318}:8318"
     read_only: true
     cap_drop: [ALL]
     security_opt:

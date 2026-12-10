@@ -1,4 +1,4 @@
-import { text, field, files, number, choice, toggle, tool, download, pretty, parseList, precision } from './schema.js';
+import { text, field, files, number, choice, color, toggle, tool, download, pretty, parseList, precision, lines, utf8, decoder, asHex, fromHex, bytesOf, requireFile } from './schema.js';
 
 export const tools = {};
 const jsonInput = [text('input', 'JSON', '', '{"project":"LocalKit","local":true}'), files('.json,.jsonl', false, 'Open JSON file')];
@@ -293,3 +293,747 @@ for (const id of ['statistics-calculator', 'standard-deviation', 'percentile-cal
     return { stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, typeof value === 'number' ? precision(value) : value])) };
   });
 }
+
+tools['csv-pivot'] = csvTool('Pivot a table: group rows by one column and aggregate another.', (table, { group, pivot, value, aggregate }) => {
+  if (!table.headers.includes(group)) throw new Error(`Group column "${group}" is not in the headers (${table.headers.join(', ')}).`);
+  if (!table.headers.includes(value)) throw new Error(`Value column "${value}" is not in the headers (${table.headers.join(', ')}).`);
+  const groupIndex = table.headers.indexOf(group), valueIndex = table.headers.indexOf(value);
+  const pivotIndex = pivot.trim() ? table.headers.indexOf(pivot) : -1;
+  if (pivot.trim() && pivotIndex < 0) throw new Error(`Pivot column "${pivot}" is not in the headers.`);
+  const numeric = cell => Number(cell);
+  const combine = cells => {
+    const numbers = cells.map(numeric).filter(Number.isFinite);
+    if (aggregate === 'Count') return cells.length;
+    if (aggregate === 'Sum') return precision(numbers.reduce((sum, n) => sum + n, 0));
+    if (aggregate === 'Average') return numbers.length ? precision(numbers.reduce((sum, n) => sum + n, 0) / numbers.length) : '';
+    if (aggregate === 'Min') return numbers.length ? Math.min(...numbers) : '';
+    if (aggregate === 'Max') return numbers.length ? Math.max(...numbers) : '';
+    return '';
+  };
+  const groups = new Map();
+  const pivotValues = [];
+  for (const row of table.rows) {
+    const key = row[groupIndex] ?? '';
+    if (!groups.has(key)) groups.set(key, new Map());
+    const bucket = groups.get(key);
+    if (pivotIndex >= 0) {
+      const pKey = row[pivotIndex] ?? '';
+      if (!pivotValues.includes(pKey)) pivotValues.push(pKey);
+      if (!bucket.has(pKey)) bucket.set(pKey, []);
+      bucket.get(pKey).push(row[valueIndex] ?? '');
+    } else {
+      if (!bucket.has('')) bucket.set('', []);
+      bucket.get('').push(row[valueIndex] ?? '');
+    }
+  }
+  const headers = [group, ...(pivotIndex >= 0 ? pivotValues : [aggregate + ' of ' + value])];
+  const rows = [...groups.entries()].map(([key, bucket]) => [key, ...headers.slice(1).map((_, i) => {
+    const cells = bucket.get(pivotIndex >= 0 ? pivotValues[i] : '') || [];
+    return cells.length ? combine(cells) : '';
+  })]);
+  return csvResult({ Papa: table.Papa, headers, rows }, table.format, { stats: { Groups: rows.length, 'Pivot values': pivotValues.length || 1 } });
+}, [field('group', 'Group column', 'Name'), field('pivot', 'Pivot column (optional)'), field('value', 'Value column', 'Score'), choice('aggregate', 'Aggregate', ['Sum', 'Count', 'Average', 'Min', 'Max'])]);
+
+tools['csv-transpose'] = csvTool('Transpose rows and columns.', table => {
+  const rows = table.headers.map((header, column) => [header, ...table.rows.map(row => row[column] ?? '')]);
+  return csvResult({ Papa: table.Papa, headers: [table.headers[0] || 'Field', ...table.rows.map((_, i) => 'Row ' + (i + 1))], rows }, table.format, { stats: { 'New rows': rows.length, 'New columns': table.rows.length + 1 } });
+});
+tools['csv-unpivot'] = csvTool('Unpivot value columns into variable and value pairs (melt).', (table, { keep }) => {
+  const keepNames = keep.split(',').map(value => value.trim()).filter(Boolean);
+  const keepIndexes = keepNames.map(name => {
+    const index = table.headers.indexOf(name);
+    if (index < 0) throw new Error(`Keep column "${name}" is not in the headers.`);
+    return index;
+  });
+  const valueIndexes = table.headers.map((_, index) => index).filter(index => !keepIndexes.includes(index));
+  if (!valueIndexes.length) throw new Error('Add at least one value column to unpivot.');
+  const rows = table.rows.flatMap(row => valueIndexes.map(index => [...keepIndexes.map(keepIndex => row[keepIndex] ?? ''), table.headers[index], row[index] ?? '']));
+  return csvResult({ Papa: table.Papa, headers: [...keepNames, 'variable', 'value'], rows }, table.format, { stats: { 'Output rows': rows.length } });
+}, [field('keep', 'Keep ID columns (comma-separated)', 'Name')]);
+
+tools['csv-join'] = tool('Join two CSV tables on a shared key column.', [
+  text('first', 'First table (CSV)', csvSample), text('second', 'Second table (CSV)', 'Name,City\nAda,Paris\nMo,Rome\nZed,Oslo'), field('key', 'Join key column', 'Name'), choice('how', 'Join type', ['Left', 'Inner', 'Right', 'Full']),
+], async ({ first, second, key, how }) => {
+  const { default: Papa } = await import('papaparse');
+  const parse = source => {
+    const parsed = Papa.parse(source, { header: true, skipEmptyLines: 'greedy' });
+    if (parsed.errors.filter(error => error.type !== 'Delimiter').length) throw new Error(parsed.errors[0].message);
+    return parsed.data;
+  };
+  const left = parse(first), right = parse(second);
+  if (!left.length || !right.length) throw new Error('Both tables need a header row and at least one data row.');
+  if (!(key in left[0]) || !(key in right[0])) throw new Error(`Key column "${key}" must exist in both tables.`);
+  const rightColumns = Object.keys(right[0]).filter(column => column !== key && !(column in left[0]));
+  const rightByKey = new Map(right.map(row => [String(row[key]), row]));
+  const usedRight = new Set();
+  const rows = [];
+  for (const leftRow of left) {
+    const match = rightByKey.get(String(leftRow[key]));
+    if (match) usedRight.add(String(leftRow[key]));
+    if (!match && (how === 'Inner' || how === 'Right')) continue;
+    rows.push({ ...leftRow, ...Object.fromEntries(rightColumns.map(column => [column, match ? match[column] ?? '' : ''])) });
+  }
+  if (how === 'Right' || how === 'Full') {
+    for (const rightRow of right) {
+      if (usedRight.has(String(rightRow[key]))) continue;
+      const blank = Object.fromEntries(Object.keys(left[0]).map(column => [column, '']));
+      rows.push({ ...blank, [key]: rightRow[key], ...Object.fromEntries(rightColumns.map(column => [column, rightRow[column] ?? ''])) });
+    }
+  }
+  const headers = [...Object.keys(left[0]), ...rightColumns];
+  const csv = Papa.unparse(rows, { columns: headers, newline: '\n' });
+  return { stats: { 'Output rows': rows.length, How: how }, table: { headers, rows: rows.map(row => headers.map(header => row[header] ?? '')) }, text: csv, files: [download('joined.csv', csv, 'text/csv')] };
+});
+tools['csv-to-ddl'] = csvTool('Generate a CREATE TABLE statement with inferred column types.', (table, { tableName, sampleRows }) => {
+  if (!table.headers.length) throw new Error('The table has no header row.');
+  const profile = profiles(table);
+  const typeOf = (name, kind) => kind === 'Number' ? 'DOUBLE PRECISION' : 'TEXT';
+  const columns = table.headers.map((header, index) => `  "${header.replaceAll('"', '""')}" ${typeOf(header, profile[index][1])}`).join(',\n');
+  const samples = table.rows.slice(0, Math.max(0, Number(sampleRows))).map(row => 'INSERT INTO "' + tableName + '" VALUES (' + row.map(cell => {
+    const value = Number(cell);
+    return cell.trim() !== '' && Number.isFinite(value) ? value : "'" + String(cell).replaceAll("'", "''") + "'";
+  }).join(', ') + ');').join('\n');
+  const ddl = `CREATE TABLE "${tableName.replaceAll('"', '""')}" (\n${columns}\n);\n${samples ? '\n' + samples + '\n' : ''}`;
+  return { text: ddl, files: [download('schema.sql', ddl, 'text/plain')], stats: { Columns: table.headers.length } };
+}, [field('tableName', 'Table name', 'data'), number('sampleRows', 'Sample INSERT rows', 3, { min: 0, max: 100 })]);
+tools['outlier-detector'] = csvTool('Flag outlier rows in a numeric column by IQR or z-score.', (table, { column, method }) => {
+  const index = table.headers.indexOf(column);
+  if (index < 0) throw new Error(`Column "${column}" is not in the headers (${table.headers.join(', ')}).`);
+  const values = table.rows.map(row => Number(row[index])).filter(Number.isFinite);
+  if (values.length < 4) throw new Error('The column needs at least four numeric values.');
+  const sorted = [...values].sort((a, b) => a - b);
+  const percentileOf = p => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
+  const mean = values.reduce((sum, n) => sum + n, 0) / values.length;
+  const sd = Math.sqrt(values.reduce((sum, n) => sum + (n - mean) ** 2, 0) / values.length);
+  const q1 = percentileOf(0.25), q3 = percentileOf(0.75), iqr = q3 - q1;
+  const flagged = [];
+  table.rows.forEach((row, rowIndex) => {
+    const value = Number(row[index]);
+    if (!Number.isFinite(value)) return;
+    const isOutlier = method === 'IQR' ? value < q1 - 1.5 * iqr || value > q3 + 1.5 * iqr : sd > 0 && Math.abs(value - mean) / sd > 3;
+    if (isOutlier) flagged.push({ rowIndex, value, score: method === 'IQR' ? precision(iqr ? Math.abs(value - (q1 + q3) / 2) / iqr : 0) : precision(Math.abs(value - mean) / sd) });
+  });
+  const flaggedIndexes = new Set(flagged.map(item => item.rowIndex));
+  const clean = { Papa: table.Papa, headers: table.headers, rows: table.rows.filter((_, i) => !flaggedIndexes.has(i)) };
+  const cleanCsv = table.Papa.unparse([clean.headers, ...clean.rows], { delimiter: table.format || ',', newline: '\n' });
+  const flaggedCsv = table.Papa.unparse([table.headers, ...flagged.map(item => table.rows[item.rowIndex])], { delimiter: table.format || ',', newline: '\n' });
+  return {
+    stats: { Rows: table.rows.length, Outliers: flagged.length, Method: method },
+    table: { headers: ['Row', 'Value', method === 'IQR' ? 'IQR distance' : 'Z-score'], rows: flagged.map(item => [item.rowIndex + 2, item.value, item.score]) },
+    files: [download('clean.csv', cleanCsv, 'text/csv'), download('outliers.csv', flaggedCsv, 'text/csv')],
+  };
+}, [field('column', 'Numeric column', 'Score'), choice('method', 'Method', ['IQR', 'Z-score (3σ)'])]);
+
+tools['ndjson-filter'] = tool('Filter JSON Lines records with a JSONPath expression.', [text('input', 'JSON Lines', '{"name":"Ada","score":8}\n{"name":"Lin","score":12}\n{"name":"Mo","score":4}'), files('.jsonl,.ndjson', false, 'Open JSON Lines file'), field('path', 'JSONPath (keep records with any match)', '$[?@.score > 8]')], async ({ input, files: chosen, path }) => {
+  const source = chosen?.[0] ? await chosen[0].text() : input;
+  const records = source.split(/\r?\n/).filter(line => line.trim()).map((line, index) => {
+    try { return JSON.parse(line); } catch { throw new Error('Line ' + (index + 1) + ' is not valid JSON.'); }
+  });
+  const kept = [];
+  for (const record of records) {
+    const query = path.trim() || '$';
+    let matches = await jsonPath(record, query);
+    if (!matches?.length && query.startsWith('$[')) matches = await jsonPath([record], query);
+    if (matches?.length) kept.push(record);
+  }
+  const output = kept.map(record => JSON.stringify(record)).join('\n') + (kept.length ? '\n' : '');
+  return { stats: { Records: records.length, Kept: kept.length }, text: output, files: [download('filtered.jsonl', output, 'text/plain')], tree: records.length === 1 ? kept[0] : undefined };
+});
+tools['jsonc-formatter'] = tool('Format JSONC: JSON with comments and trailing commas.', [text('input', 'JSONC', '{\n  // application settings\n  "name": "LocalKit",\n  "features": [\n    "fast",\n    "offline",\n  ],\n}'), choice('mode', 'Mode', ['Format', 'Minify'])], ({ input, mode }) => {
+  let cleaned = '', inString = false, escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+    if (inString) {
+      cleaned += char;
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') { inString = true; cleaned += char; continue; }
+    if (char === '/' && input[i + 1] === '/') { while (i < input.length && input[i] !== '\n') i++; cleaned += '\n'; continue; }
+    if (char === '/' && input[i + 1] === '*') { const end = input.indexOf('*/', i + 2); if (end < 0) throw new Error('Unterminated block comment.'); i = end + 1; continue; }
+    cleaned += char;
+  }
+  cleaned = cleaned.replace(/,(\s*[}\]])/g, '$1');
+  const data = JSON.parse(cleaned);
+  return mode === 'Minify' ? JSON.stringify(data) : JSON.stringify(data, null, 2) + '\n';
+});
+tools['yaml-studio'] = tool('Inspect YAML as a tree, query it with JSONPath, and re-emit it formatted.', [text('input', 'YAML', 'project: LocalKit\nfeatures:\n  - offline\n  - fast\nowner:\n  name: Ada\n  team: core\n'), files('.yaml,.yml', false, 'Open YAML file'), field('query', 'Path (optional)', '', 'text', { placeholder: '$.owner.name' }), choice('indent', 'Indent', ['2', '4'])], async ({ input, files: chosen, query, indent }) => {
+  const yaml = await import('yaml');
+  const source = chosen?.[0] ? await chosen[0].text() : input;
+  const data = yaml.parse(source, { maxAliasCount: 100 });
+  const matches = query?.trim() ? await jsonPath(data, query) : null;
+  const result = matches ? (matches.length === 1 ? matches[0] : matches) : data;
+  const output = yaml.stringify(result, { indent: Number(indent) });
+  return { tree: result, text: output, files: [download('data.yaml', output, 'text/yaml')] };
+});
+tools['toml-converter'] = tool('Convert between TOML and JSON, or format TOML.', [text('input', 'TOML', '[owner]\nname = "Ada"\nteam = "core"\n\n[server]\nhost = "127.0.0.1"\nport = 8080\ntls = true\n'), choice('mode', 'Mode', ['TOML to JSON', 'JSON to TOML', 'Format TOML']), files('.toml', false, 'Open TOML file')], async ({ input, mode, files: chosen }) => {
+  const { parse, stringify } = await import('smol-toml');
+  const source = chosen?.[0] ? await chosen[0].text() : input;
+  if (mode === 'JSON to TOML') {
+    const data = JSON.parse(source);
+    return { text: stringify(data), files: [download('data.toml', stringify(data), 'text/plain')] };
+  }
+  const data = parse(source);
+  if (mode === 'Format TOML') {
+    const out = stringify(data);
+    return { text: out, files: [download('data.toml', out, 'text/plain')] };
+  }
+  return { tree: data, text: pretty(data), files: [download('data.json', pretty(data), 'application/json')] };
+});
+tools['ini-converter'] = tool('Convert INI files to and from JSON.', [text('input', 'INI', '[server]\nhost = 127.0.0.1\nport = 8080\n\n[ui]\ntheme = dark\n'), choice('mode', 'Mode', ['INI to JSON', 'JSON to INI'])], ({ input, mode }) => {
+  if (mode === 'JSON to INI') {
+    const data = JSON.parse(input);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Enter a JSON object.');
+    const linesOut = [];
+    const scalars = Object.entries(data).filter(([, value]) => value === null || typeof value !== 'object');
+    for (const [key, value] of scalars) linesOut.push(`${key} = ${value}`);
+    for (const [section, values] of Object.entries(data).filter(([, value]) => value && typeof value === 'object' && !Array.isArray(value))) {
+      if (linesOut.length) linesOut.push('');
+      linesOut.push('[' + section + ']');
+      for (const [key, value] of Object.entries(values)) linesOut.push(`${key} = ${value && typeof value === 'object' ? JSON.stringify(value) : value}`);
+    }
+    const out = linesOut.join('\n') + '\n';
+    return { text: out, files: [download('config.ini', out, 'text/plain')] };
+  }
+  const root = {};
+  let current = root;
+  for (const raw of lines(input)) {
+    const line = raw.trim();
+    if (!line || line.startsWith(';') || line.startsWith('#')) continue;
+    const section = line.match(/^\[(.+)\]$/);
+    if (section) { current = {}; root[section[1].trim()] = current; continue; }
+    const pair = line.match(/^([^=]+?)\s*=\s*(.*)$/);
+    if (!pair) throw new Error(`INI line is not KEY=value: "${line}"`);
+    const rawValue = pair[2].trim().replace(/^['"]|['"]$/g, '');
+    current[pair[1].trim()] = /^-?\d+$/.test(rawValue) ? Number(rawValue) : rawValue === 'true' ? true : rawValue === 'false' ? false : rawValue;
+  }
+  return { tree: root, text: pretty(root), files: [download('config.json', pretty(root), 'application/json')] };
+});
+
+tools['avro-inspector'] = tool('Decode an Avro object container file (.avro) to JSON. Supports primitive, record, enum, array, map, and union schemas.', [files('.avro', false, 'Choose an Avro file')], async ({ files: chosen }) => {
+  const file = requireFile(chosen, 'Avro file');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (String.fromCharCode(...bytes.subarray(0, 4)) !== 'Obj\x01') throw new Error('Not an Avro object container file.');
+  let pos = 4;
+  const need = n => { if (pos + n > bytes.length) throw new Error('Unexpected end of Avro data.'); };
+  const readLong = () => {
+    let shift = 0n, result = 0n, byte;
+    do { need(1); byte = bytes[pos++]; result |= BigInt(byte & 0x7f) << shift; shift += 7n; } while (byte & 0x80);
+    return Number((result >> 1n) ^ -(result & 1n));
+  };
+  const readBytes = () => { const len = readLong(); need(len); const out = bytes.subarray(pos, pos + len); pos += len; return out; };
+  const readString = () => decoder.decode(readBytes());
+  const decode = schema => {
+    if (typeof schema === 'string') schema = { type: schema };
+    switch (schema.type) {
+      case 'null': return null;
+      case 'boolean': need(1); return bytes[pos++] === 1;
+      case 'int': case 'long': return readLong();
+      case 'float': { need(4); const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 4).getFloat32(0, true); pos += 4; return v; }
+      case 'double': { need(8); const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 8).getFloat64(0, true); pos += 8; return v; }
+      case 'bytes': return asHex(readBytes());
+      case 'fixed': { need(schema.size); const out = bytes.subarray(pos, pos + schema.size); pos += schema.size; return asHex(out); }
+      case 'string': return readString();
+      case 'enum': { const idx = readLong(); return (schema.symbols || [])[idx] ?? idx; }
+      case 'array': {
+        const out = [];
+        let count = readLong();
+        while (count > 0) { for (let i = 0; i < count; i++) out.push(decode(schema.items)); count = readLong(); }
+        return out;
+      }
+      case 'map': {
+        const out = {};
+        let count = readLong();
+        while (count > 0) { for (let i = 0; i < count; i++) out[readString()] = decode(schema.values); count = readLong(); }
+        return out;
+      }
+      case 'union': { const idx = readLong(); return decode(schema[idx]); }
+      case 'record': { const out = {}; for (const entry of schema.fields) out[entry.name] = decode(entry.type); return out; }
+      default: throw new Error('Unsupported Avro type: ' + schema.type);
+    }
+  };
+  const meta = {};
+  let count = readLong();
+  while (count > 0) { for (let i = 0; i < count; i++) meta[readString()] = readBytes(); count = readLong(); }
+  if (!meta['avro.schema']) throw new Error('Avro header has no avro.schema metadata.');
+  const sync = bytes.subarray(pos, pos + 16); pos += 16;
+  const schema = JSON.parse(decoder.decode(meta['avro.schema']));
+  const records = [];
+  while (pos < bytes.length) {
+    const n = readLong(), size = readLong(), end = pos + size;
+    for (let i = 0; i < n; i++) records.push(decode(schema));
+    pos = end;
+    for (let i = 0; i < 16; i++) if (bytes[pos + i] !== sync[i]) throw new Error('Avro sync marker mismatch.');
+    pos += 16;
+  }
+  return { stats: { Records: records.length, 'Schema type': schema.type }, text: pretty(records) };
+});
+tools['bson-viewer'] = tool('Decode a BSON document to JSON.', [files('.bson', false, 'Choose a BSON file')], async ({ files: chosen }) => {
+  const file = requireFile(chosen, 'BSON file');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 0;
+  const readCString = () => { let end = pos; while (end < bytes.length && bytes[end] !== 0) end++; const s = decoder.decode(bytes.subarray(pos, end)); pos = end + 1; return s; };
+  const readBsonString = () => { const len = view.getInt32(pos, true); pos += 4; const s = decoder.decode(bytes.subarray(pos, pos + len - 1)); pos += len; return s; };
+  const readValue = type => {
+    switch (type) {
+      case 0x01: { const v = view.getFloat64(pos, true); pos += 8; return v; }
+      case 0x02: case 0x0d: return readBsonString();
+      case 0x03: return readDocument();
+      case 0x04: { const sub = readDocument(); return Object.keys(sub).sort((a, b) => Number(a) - Number(b)).map(k => sub[k]); }
+      case 0x05: { const len = view.getInt32(pos, true); pos += 4; pos++; const out = bytes.subarray(pos, pos + len); pos += len; return asHex(out); }
+      case 0x06: return null;
+      case 0x07: { const out = bytes.subarray(pos, pos + 12); pos += 12; return asHex(out); }
+      case 0x08: return bytes[pos++] === 1;
+      case 0x09: { const v = new Date(Number(view.getBigInt64(pos, true))); pos += 8; return v.toISOString(); }
+      case 0x0a: return null;
+      case 0x0b: { const pattern = readCString(), flags = readCString(); return `/${pattern}/${flags}`; }
+      case 0x0f: { const startPos = pos; const total = view.getInt32(pos, true); pos += 4; const s = readBsonString(); pos = startPos + total; return s; }
+      case 0x10: { const v = view.getInt32(pos, true); pos += 4; return v; }
+      case 0x11: { const low = view.getUint32(pos, true), high = view.getUint32(pos + 4, true); pos += 8; return `${high}:${low}`; }
+      case 0x12: { const v = Number(view.getBigInt64(pos, true)); pos += 8; return v; }
+      case 0x13: { const out = bytes.subarray(pos, pos + 16); pos += 16; return asHex(out); }
+      case 0xff: return 'MinKey';
+      case 0x7f: return 'MaxKey';
+      default: throw new Error('Unsupported BSON type 0x' + type.toString(16));
+    }
+  };
+  const readDocument = () => {
+    const len = view.getInt32(pos, true);
+    const end = pos + len;
+    pos += 4;
+    const out = {};
+    while (pos < end - 1) {
+      const type = bytes[pos++];
+      const name = readCString();
+      out[name] = readValue(type);
+    }
+    pos = end;
+    return out;
+  };
+  const document = readDocument();
+  return { stats: { Keys: Object.keys(document).length }, text: pretty(document) };
+});
+tools['msgpack-viewer'] = tool('Decode a MessagePack file or hex string to JSON.', [text('input', 'Hex (used when no file is chosen)', '82a46e616d65a3416461a573636f726508'), files('.msgpack,.mp,.bin', false, 'Open MessagePack file')], async ({ input, files: chosen }) => {
+  const { decode } = await import('@msgpack/msgpack');
+  const bytes = chosen?.[0] ? await bytesOf(chosen[0]) : fromHex(input);
+  let data;
+  try { data = decode(bytes); } catch (error) { throw new Error('MessagePack decode failed: ' + error.message); }
+  const serializable = JSON.parse(JSON.stringify(data, (key, value) => typeof value === 'bigint' ? value.toString() + 'n' : value instanceof Uint8Array ? asHex(value) : value));
+  return { tree: serializable, text: pretty(serializable), files: [download('data.json', pretty(serializable), 'application/json')], stats: { Bytes: bytes.length } };
+});
+tools['cbor-viewer'] = tool('Decode a CBOR file or hex string to JSON.', [text('input', 'Hex (used when no file is chosen)', 'a2646e616d65634164616573636f726508'), files('.cbor,.bin', false, 'Open CBOR file')], async ({ input, files: chosen }) => {
+  const { decode } = await import('cbor-x');
+  const bytes = chosen?.[0] ? await bytesOf(chosen[0]) : fromHex(input);
+  let data;
+  try { data = decode(bytes); } catch (error) { throw new Error('CBOR decode failed: ' + error.message); }
+  const serializable = JSON.parse(JSON.stringify(data, (key, value) => typeof value === 'bigint' ? value.toString() + 'n' : value instanceof Uint8Array ? asHex(value) : value));
+  return { tree: serializable, text: pretty(serializable), files: [download('data.json', pretty(serializable), 'application/json')], stats: { Bytes: bytes.length } };
+});
+function spreadsheetCell(cell) {
+  if (cell === null || cell === undefined) return '';
+  if (cell instanceof Date) return cell.toISOString();
+  if (typeof cell === 'object') {
+    if (Array.isArray(cell.richText)) return cell.richText.map(part => part.text || '').join('');
+    if (typeof cell.text === 'string') return cell.text;
+    if (cell.result !== undefined) return spreadsheetCell(cell.result);
+    if (cell.hyperlink) return cell.hyperlink.text || cell.hyperlink.hyperlink || '';
+    if (cell.error) return String(cell.error);
+    return '';
+  }
+  return String(cell);
+}
+const csvEscape = cell => /[",\n]/.test(cell) ? '"' + cell.replaceAll('"', '""') + '"' : cell;
+const rowsToCsv = rows => rows.map(row => row.map(csvEscape).join(',')).join('\n') + '\n';
+tools['spreadsheet-studio'] = tool('Preview an Excel workbook as a table and export sheets as CSV.', [files('.xlsx', false, 'Choose an Excel (.xlsx) file'), field('sheet', 'Sheet name (blank for first sheet)'), choice('mode', 'Export', ['Preview only', 'CSV for every sheet'])], async ({ files: chosen, sheet, mode }) => {
+  const file = requireFile(chosen, 'Excel file');
+  const { default: ExcelJS } = await import('exceljs');
+  const workbook = new ExcelJS.Workbook();
+  try {
+    await workbook.xlsx.load((await file.arrayBuffer()));
+  } catch { throw new Error('This file could not be read as an Excel workbook. Only modern .xlsx files are supported.'); }
+  const sheets = workbook.worksheets;
+  if (!sheets.length) throw new Error('The workbook has no sheets.');
+  const sheetRows = sheetName => {
+    const target = sheets.find(item => item.name === sheetName) || sheets[0];
+    const rows = [];
+    target.eachRow({ includeEmpty: false }, row => { rows.push(row.values.slice(1).map(spreadsheetCell)); });
+    const width = Math.max(1, ...rows.map(row => row.length));
+    return { name: target.name, rows: rows.map(row => [...row, ...Array(width - row.length).fill('')]) };
+  };
+  const selected = (sheet || '').trim() ? sheetRows(sheet.trim()) : sheetRows('');
+  const headers = selected.rows[0] || [];
+  const body = selected.rows.slice(1).map(row => row.map((cell, index) => index === 0 && headers[0] === '' ? cell : cell));
+  const exports = mode === 'CSV for every sheet' ? sheets.map(item => download(item.name.replaceAll(/[^\w.-]+/g, '_') + '.csv', rowsToCsv(sheetRows(item.name).rows), 'text/csv')) : [download(selected.name.replaceAll(/[^\w.-]+/g, '_') + '.csv', rowsToCsv(selected.rows), 'text/csv')];
+  return { stats: { Sheets: sheets.length, 'Selected sheet': selected.name, Rows: selected.rows.length, Columns: headers.length }, table: { headers: headers.length ? headers : ['(empty sheet)'], rows: body }, files: exports };
+});
+tools['sqlite-viewer'] = tool('Open a SQLite database read-only, browse tables, and run a query.', [files('.sqlite,.db,.sqlite3', false, 'Choose a SQLite database'), text('query', 'SQL query (blank reads the first table)', '')], async ({ files: chosen, query }) => {
+  const file = requireFile(chosen, 'SQLite database');
+  const [{ default: initSqlJs }, { default: wasmUrl }] = await Promise.all([import('sql.js'), import('sql.js/dist/sql-wasm.wasm?url')]);
+  const SQL = await initSqlJs({ locateFile: () => wasmUrl });
+  const db = new SQL.Database(new Uint8Array(await file.arrayBuffer()));
+  try {
+    const tables = db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")[0]?.values.map(row => String(row[0])) || [];
+    if (!tables.length) throw new Error('The database contains no tables.');
+    const sql = query.trim() || `SELECT * FROM "${tables[0].replaceAll('"', '""')}" LIMIT 500`;
+    let results;
+    try { results = db.exec(sql); } catch (error) { throw new Error('SQL error: ' + error.message); }
+    const first = results[0];
+    const rows = (first?.values || []).map(row => row.map(cell => cell === null ? '' : String(cell)));
+    const allText = results.map(result => result.columns.join('\t') + '\n' + result.values.map(row => row.join('\t')).join('\n')).join('\n\n');
+    const { default: Papa } = await import('papaparse').catch(() => ({}));
+    const csv = Papa?.unparse ? Papa.unparse([first?.columns || [], ...rows]) : allText;
+    return { stats: { Tables: tables.length, 'Table list': tables.join(', '), Rows: rows.length }, table: first ? { headers: first.columns, rows } : undefined, text: first ? undefined : allText || 'Query executed with no result rows.', files: first ? [download('query-result.csv', csv, 'text/csv')] : [] };
+  } finally { db.close(); }
+});
+tools['parquet-viewer'] = tool('Preview a Parquet file as a table and export CSV.', [files('.parquet,.pq', false, 'Choose a Parquet file')], async ({ files: chosen }) => {
+  const file = requireFile(chosen, 'Parquet file');
+  const { parquetReadObjects, asyncBufferFromBlob } = await import('hyparquet');
+  let records;
+  try { records = await parquetReadObjects({ file: await asyncBufferFromBlob(file) }); } catch (error) { throw new Error('Parquet read failed: ' + error.message); }
+  const columns = [];
+  for (const record of records) for (const key of Object.keys(record)) if (!columns.includes(key)) columns.push(key);
+  const formatCell = value => {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'bigint') return value.toString();
+    if (value instanceof Date) return value.toISOString();
+    if (value instanceof Uint8Array) return '0x' + asHex(value);
+    if (typeof value === 'object') return JSON.stringify(value);
+    return String(value);
+  };
+  const rows = records.map(record => columns.map(column => formatCell(record[column])));
+  const { default: Papa } = await import('papaparse');
+  const csv = Papa.unparse([columns, ...rows]);
+  return { stats: { Rows: records.length, Columns: columns.length }, table: { headers: columns, rows }, files: [download(file.name.replace(/\.[^.]+$/, '') + '.csv', csv, 'text/csv')] };
+});
+
+function collectCoordinates(geometry, output) {
+  if (!geometry) return;
+  if (geometry.type === 'FeatureCollection') { (geometry.features || []).forEach(feature => collectCoordinates(feature.type === 'Feature' ? feature.geometry : feature, output)); return; }
+  if (geometry.type === 'Feature') { collectCoordinates(geometry.geometry, output); return; }
+  const walk = value => {
+    if (!Array.isArray(value)) return;
+    if (typeof value[0] === 'number' && typeof value[1] === 'number') output.push(value);
+    else value.forEach(walk);
+  };
+  walk(geometry.coordinates);
+}
+function decimateLine(line, tolerance) {
+  if (line.length <= 2) return line;
+  const kept = [line[0]];
+  let last = line[0];
+  for (const point of line.slice(1, -1)) {
+    const distance = Math.hypot(point[0] - last[0], point[1] - last[1]);
+    if (distance >= tolerance) { kept.push(point); last = point; }
+  }
+  kept.push(line[line.length - 1]);
+  return kept;
+}
+function simplifyGeometry(geometry, tolerance) {
+  if (!geometry) return geometry;
+  if (geometry.type === 'LineString') return { ...geometry, coordinates: decimateLine(geometry.coordinates, tolerance) };
+  if (geometry.type === 'MultiLineString') return { ...geometry, coordinates: geometry.coordinates.map(line => decimateLine(line, tolerance)) };
+  if (geometry.type === 'Polygon') return { ...geometry, coordinates: geometry.coordinates.map(ring => { const cut = decimateLine(ring, tolerance); return cut[0] === ring[0] && cut.at(-1) !== ring[0] ? [...cut, ring[0]] : cut; }) };
+  if (geometry.type === 'MultiPolygon') return { ...geometry, coordinates: geometry.coordinates.map(polygon => polygon.map(ring => decimateLine(ring, tolerance))) };
+  if (geometry.type === 'Feature') return { ...geometry, geometry: simplifyGeometry(geometry.geometry, tolerance) };
+  if (geometry.type === 'FeatureCollection') return { ...geometry, features: (geometry.features || []).map(feature => simplifyGeometry(feature, tolerance)) };
+  return geometry;
+}
+const sampleGeoJson = JSON.stringify({ type: 'FeatureCollection', features: [
+  { type: 'Feature', properties: { name: 'Ada HQ' }, geometry: { type: 'Point', coordinates: [-87.6298, 41.8781] } },
+  { type: 'Feature', properties: { name: 'Route' }, geometry: { type: 'LineString', coordinates: [[-87.6298, 41.8781], [-87.6244, 41.8679], [-87.6169, 41.8810]] } },
+  { type: 'Feature', properties: { name: 'Campus' }, geometry: { type: 'Polygon', coordinates: [[[-87.64, 41.87], [-87.60, 41.87], [-87.60, 41.90], [-87.64, 41.90], [-87.64, 41.87]]] } },
+] }, null, 2);
+tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or flatten points to CSV.', [choice('mode', 'Mode', ['Plot', 'Simplify', 'Points to CSV']), text('input', 'GeoJSON', sampleGeoJson), files('.geojson,.json', false, 'Open GeoJSON file'), number('tolerance', 'Simplify tolerance (degrees)', 0.001, { min: 0, max: 5, step: 'any' })], async ({ mode, input, files: chosen, tolerance }) => {
+  const stem = chosen?.[0] ? chosen[0].name.replace(/\.[^.]+$/, '') : '';
+  const source = chosen?.[0] ? await chosen[0].text() : input;
+  let data;
+  try { data = JSON.parse(source); } catch { throw new Error('The input is not valid GeoJSON (JSON parse failed).'); }
+  if (!['FeatureCollection', 'Feature', 'Point', 'MultiPoint', 'LineString', 'MultiLineString', 'Polygon', 'MultiPolygon', 'GeometryCollection'].includes(data.type)) throw new Error('The input does not look like GeoJSON (missing a geometry type).');
+  if (mode === 'Simplify') {
+    const simplified = simplifyGeometry(data, Number(tolerance) || 0);
+    const out = JSON.stringify(simplified);
+    return { text: JSON.stringify(simplified, null, 2), files: [download(stem ? stem + '-simplified.geojson' : 'simplified.geojson', out, 'application/json')], stats: { Mode: mode } };
+  }
+  const coordinates = [];
+  collectCoordinates(data, coordinates);
+  if (!coordinates.length) throw new Error('No coordinates were found in this GeoJSON.');
+  const lons = coordinates.map(point => point[0]), lats = coordinates.map(point => point[1]);
+  const minLon = Math.min(...lons), maxLon = Math.max(...lons), minLat = Math.min(...lats), maxLat = Math.max(...lats);
+  const features = data.type === 'FeatureCollection' ? data.features : [data];
+  if (mode === 'Points to CSV') {
+    const rows = [];
+    const visit = (geometry, name) => {
+      if (!geometry) return;
+      if (geometry.type === 'Point') rows.push([name, geometry.coordinates[1], geometry.coordinates[0], '']);
+      else if (geometry.type === 'MultiPoint') geometry.coordinates.forEach(point => rows.push([name, point[1], point[0], '']));
+      else {
+        const points = [];
+        collectCoordinates(geometry, points);
+        rows.push([name, points[0]?.[1] ?? '', points[0]?.[0] ?? '', points.length + ' coordinates']);
+      }
+    };
+    for (const feature of features) visit(feature.type === 'Feature' ? feature.geometry : feature, feature.properties?.name || feature.properties?.Name || '(unnamed)');
+    const csv = 'name,latitude,longitude,note\n' + rows.map(row => row.map(csvEscape).join(',')).join('\n') + '\n';
+    return { stats: { Features: features.length, Rows: rows.length }, table: { headers: ['Name', 'Latitude', 'Longitude', 'Note'], rows }, files: [download(stem ? stem + '-points.csv' : 'points.csv', csv, 'text/csv')] };
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 760; canvas.height = 440;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = 'rgba(255,255,255,.12)';
+  for (let x = 0; x <= canvas.width; x += 76) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke(); }
+  for (let y = 0; y <= canvas.height; y += 55) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke(); }
+  const spanLon = (maxLon - minLon) || 0.01, spanLat = (maxLat - minLat) || 0.01;
+  const project = ([lon, lat]) => [30 + (lon - minLon) / spanLon * (canvas.width - 60), canvas.height - 30 - (lat - minLat) / spanLat * (canvas.height - 60)];
+  const drawLine = line => {
+    if (!line.length) return;
+    ctx.beginPath();
+    line.forEach((point, index) => { const [x, y] = project(point); index ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.stroke();
+  };
+  const drawGeometry = geometry => {
+    if (!geometry) return;
+    ctx.strokeStyle = '#87d8d2'; ctx.fillStyle = 'rgba(135,216,210,.18)'; ctx.lineWidth = 1.6;
+    if (geometry.type === 'Point') { const [x, y] = project(geometry.coordinates); ctx.fillStyle = '#d3f578'; ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill(); }
+    else if (geometry.type === 'MultiPoint') geometry.coordinates.forEach(point => drawGeometry({ type: 'Point', coordinates: point }));
+    else if (geometry.type === 'LineString') drawLine(geometry.coordinates);
+    else if (geometry.type === 'MultiLineString') geometry.coordinates.forEach(drawLine);
+    else if (geometry.type === 'Polygon') { geometry.coordinates.forEach(ring => { drawLine(ring); ctx.fill(); }); }
+    else if (geometry.type === 'MultiPolygon') geometry.coordinates.forEach(polygon => polygon.forEach(ring => { drawLine(ring); ctx.fill(); }));
+  };
+  for (const feature of features) drawGeometry(feature.type === 'Feature' ? feature.geometry : feature);
+  ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.font = '12px sans-serif';
+  ctx.fillText(`${minLat.toFixed(4)}, ${minLon.toFixed(4)}`, 30, canvas.height - 10);
+  ctx.fillText(`${maxLat.toFixed(4)}, ${maxLon.toFixed(4)}`, canvas.width - 190, 22);
+  return { canvas, stats: { Features: features.length, Coordinates: coordinates.length, 'Bounds': `${minLat.toFixed(4)},${minLon.toFixed(4)} to ${maxLat.toFixed(4)},${maxLon.toFixed(4)}` } };
+});
+const sampleGpx = `<?xml version="1.0"?>\n<gpx version="1.1" creator="LocalKit"><trk><name>Morning loop</name><trkseg>\n<trkpt lat="41.8781" lon="-87.6298"><ele>180</ele></trkpt>\n<trkpt lat="41.8810" lon="-87.6244"><ele>186</ele></trkpt>\n<trkpt lat="41.8950" lon="-87.6180"><ele>172</ele></trkpt>\n<trkpt lat="41.9000" lon="-87.6100"><ele>190</ele></trkpt>\n</trkseg></trk></gpx>\n`;
+tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits and an elevation profile.', [text('input', 'GPX', sampleGpx), files('.gpx', false, 'Open GPX file')], async ({ input, files: chosen }) => {
+  const source = chosen?.[0] ? await chosen[0].text() : input;
+  const doc = new DOMParser().parseFromString(source, 'text/xml');
+  if (doc.querySelector('parsererror')) throw new Error('The input is not valid XML/GPX.');
+  const rawPoints = [...doc.getElementsByTagName('trkpt')];
+  if (!rawPoints.length) throw new Error('No track points (trkpt) were found in this GPX file.');
+  const points = rawPoints.map(node => ({
+    lat: Number(node.getAttribute('lat')), lon: Number(node.getAttribute('lon')),
+    ele: Number(node.getElementsByTagName('ele')[0]?.textContent ?? NaN),
+    time: node.getElementsByTagName('time')[0]?.textContent || '',
+  })).filter(point => Number.isFinite(point.lat) && Number.isFinite(point.lon));
+  const haversine = (a, b) => {
+    const radians = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * radians, dLon = (b.lon - a.lon) * radians;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * radians) * Math.cos(b.lat * radians) * Math.sin(dLon / 2) ** 2;
+    return 6371000 * 2 * Math.asin(Math.sqrt(h));
+  };
+  let total = 0, gain = 0, loss = 0;
+  const cumulative = [0];
+  points.forEach((point, index) => {
+    if (!index) return;
+    total += haversine(points[index - 1], point);
+    if (Number.isFinite(point.ele) && Number.isFinite(points[index - 1].ele)) {
+      const delta = point.ele - points[index - 1].ele;
+      if (delta > 0) gain += delta; else loss -= delta;
+    }
+    cumulative.push(total);
+  });
+  const splits = [];
+  let nextKm = 1000;
+  points.forEach((point, index) => {
+    while (cumulative[index] >= nextKm) {
+      splits.push(['Split ' + Math.round(nextKm / 1000) + ' km', point.time || ('-' ), precision(cumulative[index] / 1000) + ' km']);
+      nextKm += 1000;
+    }
+  });
+  const canvas = document.createElement('canvas');
+  canvas.width = 760; canvas.height = 300;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const elevations = points.map(point => point.ele).filter(Number.isFinite);
+  if (elevations.length > 1 && total > 0) {
+    const minEle = Math.min(...elevations), maxEle = Math.max(...elevations), span = (maxEle - minEle) || 1;
+    ctx.strokeStyle = '#d3f578'; ctx.fillStyle = 'rgba(211,245,120,.15)'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    points.forEach((point, index) => {
+      const x = 30 + cumulative[index] / total * (canvas.width - 60);
+      const y = canvas.height - 30 - ((Number.isFinite(point.ele) ? point.ele : minEle) - minEle) / span * (canvas.height - 70);
+      index ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    });
+    ctx.stroke();
+    ctx.lineTo(canvas.width - 30, canvas.height - 30); ctx.lineTo(30, canvas.height - 30); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.font = '12px sans-serif';
+    ctx.fillText(`${minEle} m`, 34, canvas.height - 36);
+    ctx.fillText(`${maxEle} m`, 34, 24);
+    ctx.fillText(`${precision(total / 1000)} km`, canvas.width - 90, canvas.height - 10);
+  } else {
+    ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.font = '14px sans-serif';
+    ctx.fillText('No elevation data in this track.', 30, 40);
+  }
+  return { canvas, stats: { Points: points.length, 'Distance (km)': precision(total / 1000), 'Elevation gain (m)': precision(gain), 'Elevation loss (m)': precision(loss), 'Duration': points[0].time && points.at(-1).time ? `${points[0].time} to ${points.at(-1).time}` : '—' }, table: splits.length ? { headers: ['Split', 'Time at point', 'Cumulative'], rows: splits } : undefined };
+});
+const wordStopwords = new Set('the be to of and a in that it was for on are as with his they i at be this have from or one had by word but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part'.split(' '));
+tools['word-cloud-generator'] = tool('Render a word cloud from text or word,count lines.', [choice('mode', 'Mode', ['Text', 'CSV counts']), text('input', 'Text or CSV counts', 'LocalKit runs offline on your network. Your files stay on your device while LocalKit formats, converts and inspects them in the browser. Offline tools for images, PDFs, data and code, all local.'), number('maxWords', 'Max words', 60, { min: 5, max: 250 }), color('background', 'Background color', '#101512'), toggle('transparent', 'Transparent background', false)], async ({ mode, input, maxWords, background, transparent }) => {
+  const frequencies = new Map();
+  if (mode === 'CSV counts') {
+    for (const raw of lines(input)) {
+      const [word, count] = raw.split(',').map(part => part?.trim());
+      const value = Number(count);
+      if (word && Number.isFinite(value)) frequencies.set(word.toLowerCase(), (frequencies.get(word.toLowerCase()) || 0) + value);
+    }
+  } else {
+    for (const word of input.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []) {
+      if (!wordStopwords.has(word)) frequencies.set(word, (frequencies.get(word) || 0) + 1);
+    }
+  }
+  const entries = [...frequencies.entries()].sort((a, b) => b[1] - a[1]).slice(0, Number(maxWords));
+  if (!entries.length) throw new Error('No usable words were found. Try longer text or word,count lines.');
+  const canvas = document.createElement('canvas');
+  canvas.width = 760; canvas.height = 440;
+  const ctx = canvas.getContext('2d');
+  if (!transparent) { ctx.fillStyle = /^#[0-9a-f]{6}$/i.test(background || '') ? background : '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+  const palette = ['#d3f578', '#87d8d2', '#f2ada6', '#a5bcff', '#f2d982', '#e7add7', '#c9e981'];
+  const max = entries[0][1];
+  const placed = [];
+  for (const [word, count] of entries) {
+    const size = 12 + Math.sqrt(count / max) * 52;
+    ctx.font = `700 ${size}px sans-serif`;
+    const width = ctx.measureText(word).width, height = size * 1.15;
+    let spot = null;
+    for (let attempt = 0; attempt < 220 && !spot; attempt++) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = Math.sqrt(Math.random()) * Math.min(canvas.width, canvas.height) * 0.46;
+      const x = canvas.width / 2 + Math.cos(angle) * radius - width / 2;
+      const y = canvas.height / 2 + Math.sin(angle) * radius - height / 2;
+      if (x < 4 || y < 4 || x + width > canvas.width - 4 || y + height > canvas.height - 4) continue;
+      if (!placed.some(box => x < box.x + box.w && x + width > box.x && y < box.y + box.h && y + height > box.y)) spot = { x, y };
+    }
+    if (!spot) continue;
+    placed.push({ x: spot.x, y: spot.y, w: width, h: height });
+    ctx.fillStyle = palette[placed.length % palette.length];
+    ctx.fillText(word, spot.x, spot.y + size);
+  }
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+  const rows = entries.map(([word, count]) => [word, count]);
+  return { canvas, stats: { 'Unique words': frequencies.size, Placed: placed.length, Shown: entries.length }, table: { headers: ['Word', 'Count'], rows }, files: [download('word-cloud.png', blob, 'image/png')] };
+});
+tools['sankey-generator'] = tool('Draw a two-stage Sankey flow diagram from "source > target > value" lines.', [text('input', 'Flows', 'CSV uploads > cleaned data > 42\nPDF imports > extracted text > 17\nimage scans > resized > 9\nweb forms > cleaned data > 5'), ], ({ input }) => {
+  const links = [], sources = new Map(), targets = new Map();
+  for (const raw of lines(input)) {
+    const parts = raw.split('>').map(part => part.trim());
+    if (parts.length !== 3) continue;
+    const value = Number(parts[2]);
+    if (!parts[0] || !parts[1] || !Number.isFinite(value) || value <= 0) continue;
+    links.push({ source: parts[0], target: parts[1], value });
+    sources.set(parts[0], (sources.get(parts[0]) || 0) + value);
+    targets.set(parts[1], (targets.get(parts[1]) || 0) + value);
+  }
+  if (!links.length) throw new Error('Enter lines in the form "source > target > value".');
+  const canvas = document.createElement('canvas');
+  canvas.width = 760; canvas.height = 440;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const total = [...sources.values()].reduce((sum, value) => sum + value, 0);
+  const palette = ['#d3f578', '#87d8d2', '#f2ada6', '#a5bcff', '#f2d982', '#e7add7', '#c9e981', '#f2a65a'];
+  const layout = (entries, x) => {
+    const sorted = [...entries].sort((a, b) => b[1] - a[1]);
+    const usable = canvas.height - 70;
+    let cursor = 35;
+    const boxes = new Map();
+    for (const [name, value] of sorted) {
+      const height = Math.max(3, value / total * usable);
+      boxes.set(name, { x, y: cursor, height, value, cursor: cursor });
+      cursor += height + 8;
+    }
+    return boxes;
+  };
+  const left = layout(sources, 170);
+  const right = layout(targets, canvas.width - 210);
+  ctx.font = '13px sans-serif';
+  for (const [name, box] of left) {
+    ctx.fillStyle = palette[[...left.keys()].indexOf(name) % palette.length];
+    ctx.fillRect(box.x - 14, box.y, 14, box.height);
+    ctx.fillStyle = 'rgba(255,255,255,.9)';
+    ctx.fillText(name + ' (' + Math.round(box.value) + ')', 30, box.y + Math.min(box.height, 16));
+  }
+  for (const [name, box] of right) {
+    ctx.fillStyle = palette[[...right.keys()].indexOf(name) % palette.length];
+    ctx.fillRect(box.x, box.y, 14, box.height);
+    ctx.fillStyle = 'rgba(255,255,255,.9)';
+    ctx.fillText(name + ' (' + Math.round(box.value) + ')', box.x + 20, box.y + Math.min(box.height, 16));
+  }
+  const linkIndex = new Map();
+  for (const link of links) {
+    const from = left.get(link.source), to = right.get(link.target);
+    if (!from || !to) continue;
+    const height = link.value / total * (canvas.height - 70);
+    const key = link.source + '>' + link.target;
+    const offset = linkIndex.get(key) || 0;
+    linkIndex.set(key, offset + height);
+    const y1 = from.cursor + offset, y2 = to.cursor + offset;
+    from.cursor += height; to.cursor += height;
+    ctx.fillStyle = palette[[...left.keys()].indexOf(link.source) % palette.length] + '55';
+    ctx.beginPath();
+    ctx.moveTo(from.x, y1);
+    ctx.bezierCurveTo(from.x + 120, y1, to.x - 120, y2, to.x, y2);
+    ctx.lineTo(to.x, y2 + height);
+    ctx.bezierCurveTo(to.x - 120, y2 + height, from.x + 120, y1 + height, from.x, y1 + height);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const rows = [...sources.entries()].map(([name, value]) => [name, Math.round(value)]).sort((a, b) => b[1] - a[1]);
+  return { canvas, stats: { Sources: sources.size, Targets: targets.size, Links: links.length, 'Total flow': Math.round(total) }, table: { headers: ['Source', 'Total'], rows } };
+});
+tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.', [text('input', 'JSON', '{"project":"LocalKit","owner":{"name":"Ada","team":"core"},"features":["offline","fast","private"],"limits":{"fileMB":25,"tools":549}}'), files('.json', false, 'Open JSON file')], async ({ input, files: chosen }) => {
+  const source = chosen?.[0] ? await chosen[0].text() : input;
+  const data = JSON.parse(source);
+  const nodes = [];
+  const visit = (value, label, depth, parent) => {
+    const node = { label: String(label).slice(0, 18), depth, parent, children: 0 };
+    nodes.push(node);
+    if (parent) parent.children++;
+    if (depth < 4 && value && typeof value === 'object') {
+      const entries = Object.entries(value).slice(0, 24);
+      for (const [key, child] of entries) visit(child, Array.isArray(value) ? `[${key}]` : key, depth + 1, node);
+      node.children = entries.length;
+    }
+    return node;
+  };
+  const root = visit(data, 'Root', 0, null);
+  void root;
+  const canvas = document.createElement('canvas');
+  canvas.width = 760; canvas.height = 480;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const centerX = canvas.width / 2, centerY = canvas.height / 2;
+  const positions = new Map([[nodes[0], [centerX, centerY]]]);
+  const place = (node, angleStart, angleEnd, depth) => {
+    const children = nodes.filter(candidate => candidate.parent === node);
+    const radius = 58 + depth * 52;
+    children.forEach((child, index) => {
+      const angle = angleStart + (angleEnd - angleStart) * ((index + 0.5) / Math.max(1, children.length));
+      const x = centerX + Math.cos(angle) * radius * 1.35;
+      const y = centerY + Math.sin(angle) * radius;
+      positions.set(child, [x, y]);
+      const span = (angleEnd - angleStart) / Math.max(1, children.length);
+      place(child, angle - span / 2, angle + span / 2, depth + 1);
+    });
+  };
+  place(nodes[0], -Math.PI, Math.PI, 1);
+  ctx.strokeStyle = 'rgba(135,216,210,.45)'; ctx.lineWidth = 1.2;
+  for (const node of nodes) {
+    if (!node.parent) continue;
+    const [x1, y1] = positions.get(node.parent), [x2, y2] = positions.get(node);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  }
+  ctx.font = '11px sans-serif';
+  for (const node of nodes) {
+    const [x, y] = positions.get(node);
+    ctx.fillStyle = node.depth === 0 ? '#d3f578' : node.children ? '#87d8d2' : '#f2d982';
+    ctx.beginPath(); ctx.arc(x, y, node.depth === 0 ? 7 : 4.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.88)';
+    ctx.fillText(node.label, x + 7, y + 3);
+  }
+  return { canvas, tree: data, stats: { Nodes: nodes.length, Depth: Math.max(...nodes.map(node => node.depth)) }, note: 'Depth is capped at 4 and 24 children per node for legibility.' };
+});

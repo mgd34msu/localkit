@@ -5,6 +5,10 @@ import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
+if (process.env.LOCALKIT_PROFILE === 'slim') {
+  console.log('Slim profile: skipping TeX assets.');
+  process.exit(0);
+}
 const version = '1.4.1';
 const digest = '4f63731fe4ec9238d877846074ab424350add6f6e956944def389e6752d2c78b';
 const cache = '.cache/localkit';

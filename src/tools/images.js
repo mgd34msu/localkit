@@ -405,6 +405,60 @@ tools['photo-editor'].preview = async values => {
   try { return { canvas: await editPhoto(image, values), note: 'Preview only. Run the tool to download the image.' }; }
   finally { image.close?.(); }
 };
+const resolveCropRect = (image, values) => {
+  const x = Math.min(Math.max(0, Number(values.x) || 0), Math.max(0, image.width - 1));
+  const y = Math.min(Math.max(0, Number(values.y) || 0), Math.max(0, image.height - 1));
+  return { x, y, width: Math.min(Number(values.width) || image.width - x, image.width - x), height: Math.min(Number(values.height) || image.height - y, image.height - y) };
+};
+const sourcePreview = (image, rect) => {
+  const scale = Math.min(1, 900 / image.width);
+  const canvas = canvasOf(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const rx = rect.x * scale, ry = rect.y * scale, rw = rect.width * scale, rh = rect.height * scale;
+  ctx.fillStyle = 'rgba(8,10,8,0.55)';
+  ctx.fillRect(0, 0, canvas.width, ry);
+  ctx.fillRect(0, ry + rh, canvas.width, canvas.height - ry - rh);
+  ctx.fillRect(0, ry, rx, rh);
+  ctx.fillRect(rx + rw, ry, canvas.width - rx - rw, rh);
+  ctx.strokeStyle = '#d3f578';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(rx, ry, rw, rh);
+  ctx.fillStyle = '#d3f578';
+  for (const [hx, hy] of [[rx, ry], [rx + rw / 2, ry], [rx + rw, ry], [rx + rw, ry + rh / 2], [rx + rw, ry + rh], [rx + rw / 2, ry + rh], [rx, ry + rh], [rx, ry + rh / 2]]) ctx.fillRect(hx - 4, hy - 4, 8, 8);
+  ctx.fillStyle = '#d3f578';
+  ctx.font = '12px monospace';
+  ctx.fillText(`${Math.round(rect.width)}×${Math.round(rect.height)}`, rx + 6, Math.max(14, ry - 6));
+  return { canvas, visual: { kind: 'crop', scale, srcW: image.width, srcH: image.height } };
+};
+const cropToolPreview = async values => {
+  const image = await imageOf(requireFile(values.files, 'source image'));
+  try { return sourcePreview(image, resolveCropRect(image, values)); }
+  finally { image.close?.(); }
+};
+tools['image-crop'].preview = cropToolPreview;
+tools['circle-crop'].preview = cropToolPreview;
+tools['image-resize'].preview = async values => {
+  const image = await imageOf(requireFile(values.files, 'source image'));
+  try {
+    const full = resize(image, values);
+    const outScale = Math.min(1, 1200 / full.width);
+    if (outScale === 1) return { canvas: full, visual: { kind: 'resize', srcW: image.width, srcH: image.height, outScale: 1 } };
+    const canvas = canvasOf(Math.max(1, Math.round(full.width * outScale)), Math.max(1, Math.round(full.height * outScale)));
+    canvas.getContext('2d').drawImage(full, 0, 0, canvas.width, canvas.height);
+    return { canvas, visual: { kind: 'resize', srcW: image.width, srcH: image.height, outScale } };
+  } finally { image.close?.(); }
+};
+tools['image-rotate'].preview = async values => {
+  const image = await imageOf(requireFile(values.files, 'source image'));
+  try { return { canvas: turn(image, values), visual: { kind: 'rotate', srcW: image.width, srcH: image.height } }; }
+  finally { image.close?.(); }
+};
+tools['image-transform'].preview = async values => {
+  const image = await imageOf(requireFile(values.files, 'source image'));
+  try { return { canvas: resize(turn(image, values), values), visual: { kind: 'rotate', srcW: image.width, srcH: image.height } }; }
+  finally { image.close?.(); }
+};
 for (const id of ['image-redact', 'image-pixelate']) imageTool(id, 'Cover a rectangular image region with a fill or pixelation.', (image, values) => {
   const canvas = imageCanvas(image);
   const ctx = canvas.getContext('2d');
@@ -420,6 +474,8 @@ for (const id of ['image-redact', 'image-pixelate']) imageTool(id, 'Cover a rect
   }
   return canvas;
 }, [...cropFields.map(field => ({ ...field, value: ['width', 'height'].includes(field.id) ? 150 : 0 })), choice('mode', 'Mask', ['Solid', 'Pixelate'], id === 'image-pixelate' ? 'Pixelate' : 'Solid'), color('fill', 'Fill', '#000000')]);
+tools['image-redact'].preview = cropToolPreview;
+tools['image-pixelate'].preview = cropToolPreview;
 for (const id of ['remove-background', 'remove-white-background', 'signature-extractor', 'green-screen-remover']) {
   const key = id === 'green-screen-remover' ? '#00ff00' : '#ffffff';
   imageTool(id, 'Make pixels near a chosen background color transparent.', (image, { key, threshold }) => {
@@ -467,6 +523,37 @@ for (const id of ['color-extractor', 'image-palette']) tools[id] = tool('Extract
     const swatches = [...bins.values()].sort((a, b) => b[0] - a[0]).slice(0, count).map(([count, ...values]) => '#' + asHex(values.map(value => Math.round(value / count))));
     return { swatches, text: swatches.join('\n') };
   } finally { image.close?.(); }
+});
+tools['phash-duplicates'] = tool('Find near-duplicate photos by perceptual hash across a set of images.', [files('image/*', true, 'Choose images')], async ({ files: chosen }) => {
+  const list = Array.isArray(chosen) ? chosen : chosen ? [chosen] : [];
+  if (!list.length) throw new Error('Choose at least one image.');
+  const entries = [];
+  for (const file of list) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const canvas = canvasOf(9, 8);
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, 9, 8);
+      bitmap.close?.();
+      const data = canvas.getContext('2d').getImageData(0, 0, 9, 8).data;
+      const gray = [];
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 9; x++) { const i = (y * 9 + x) * 4; gray.push(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]); }
+      let bits = 0n;
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) if (gray[y * 9 + x] > gray[y * 9 + x + 1]) bits |= 1n << BigInt(63 - (y * 8 + x));
+      entries.push({ name: basename(file.name), hash: bits });
+    } catch { /* skip unreadable images */ }
+  }
+  const distance = (a, b) => { let x = a ^ b, count = 0; while (x) { count += Number(x & 1n); x >>= 1n; } return count; };
+  const used = new Set();
+  const groups = [];
+  entries.forEach((entry, i) => {
+    if (used.has(i)) return;
+    used.add(i);
+    const group = [entry];
+    entries.forEach((other, j) => { if (j > i && !used.has(j) && distance(entry.hash, other.hash) <= 6) { group.push(other); used.add(j); } });
+    if (group.length > 1) groups.push(group);
+  });
+  const rows = groups.flatMap((group, gi) => group.map(entry => [`Similar ${gi + 1}`, entry.name, entry.hash.toString(16).padStart(16, '0')]));
+  return { stats: { Images: entries.length, Groups: groups.length, Duplicates: groups.reduce((sum, g) => sum + g.length - 1, 0) }, table: rows.length ? { headers: ['Group', 'File', 'dHash'], rows } : undefined, text: groups.length ? groups.map((group, i) => `Group ${i + 1}:\n` + group.map(entry => '  ' + entry.name).join('\n')).join('\n') : 'No near-duplicate images found.' };
 });
 tools['image-compare'] = tool('Compare two images and generate a pixel difference map.', [imageFiles, { ...imageFiles, id: 'other', label: 'Choose comparison image' }], async ({ files, other }) => {
   const before = await imageOf(requireFile(files, 'first image'));
@@ -642,4 +729,900 @@ tools['code-to-image'] = tool('Turn a code sample into a downloadable screenshot
   ctx.fillStyle = ink; ctx.font = `${fontSize}px monospace`;
   rows.forEach((row, i) => ctx.fillText(row, 36, 58 + i * fontSize * 1.5));
   return imageResult(canvas, 'code');
+});
+
+tools['image-histogram'] = tool('Show RGB, luminance and alpha histograms for an image.', [imageFiles], async ({ files }) => {
+  const file = requireFile(files, 'image');
+  const image = await imageOf(file);
+  try {
+    const scale = Math.min(1, 512 / image.width, 512 / image.height);
+    const small = canvasOf(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
+    const sctx = small.getContext('2d', { willReadFrequently: true });
+    sctx.drawImage(image, 0, 0, small.width, small.height);
+    const pixels = sctx.getImageData(0, 0, small.width, small.height).data;
+    const bins = [new Float64Array(256), new Float64Array(256), new Float64Array(256), new Float64Array(256)];
+    const totals = [0, 0, 0, 0];
+    for (let i = 0; i < pixels.length; i += 4) {
+      for (let c = 0; c < 4; c++) { bins[c][pixels[i + c]]++; totals[c] += pixels[i + c]; }
+      const luma = Math.round(pixels[i] * 0.299 + pixels[i + 1] * 0.587 + pixels[i + 2] * 0.114);
+      bins[3][luma]++; totals[3] += luma;
+    }
+    const count = pixels.length / 4;
+    const canvas = canvasOf(720, 340);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const series = [
+      ['Red', bins[0], '#f26d6d'], ['Green', bins[1], '#7ee787'], ['Blue', bins[2], '#79b8ff'], ['Luma', bins[3], '#d3f578'],
+    ];
+    const maxLog = Math.log10(Math.max(1, ...series.flatMap(([, b]) => [...b])));
+    for (const [label, data, color] of series) {
+      ctx.fillStyle = color;
+      ctx.globalAlpha = label === 'Luma' ? 0.95 : 0.5;
+      for (let value = 0; value < 256; value++) {
+        const height = Math.log10(data[value] + 1) / maxLog * (canvas.height - 70);
+        const width = (canvas.width - 40) / 256;
+        ctx.fillRect(20 + value * width, canvas.height - 36 - height, Math.max(0.6, width - 0.3), height);
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    ctx.font = '13px sans-serif';
+    ctx.fillText('Red · Green · Blue · Luma (log scale)', 20, 20);
+    ctx.fillText('0', 20, canvas.height - 16);
+    ctx.fillText('255', canvas.width - 45, canvas.height - 16);
+    const result = await imageResult(canvas, basename(file.name) + '-histogram');
+    return { ...result, stats: { ...(result.stats || {}), 'Mean red': Math.round(totals[0] / count), 'Mean green': Math.round(totals[1] / count), 'Mean blue': Math.round(totals[2] / count), 'Mean luma': Math.round(totals[3] / count), Pixels: count } };
+  } finally { image.close?.(); }
+});
+tools['color-inspector'] = tool('Inspect the color at a position (per-mille coordinates) and the image average.', [imageFiles, number('x', 'X (0-1000)', 500, { min: 0, max: 1000 }), number('y', 'Y (0-1000)', 500, { min: 0, max: 1000 })], async ({ files, x, y }) => {
+  const file = requireFile(files, 'image');
+  const image = await imageOf(file);
+  try {
+    const source = imageCanvas(image);
+    const ctx = source.getContext('2d', { willReadFrequently: true });
+    const data = ctx.getImageData(0, 0, source.width, source.height).data;
+    const px = Math.min(source.width - 1, Math.floor(Number(x) / 1000 * source.width));
+    const py = Math.min(source.height - 1, Math.floor(Number(y) / 1000 * source.height));
+    const at = (data[(py * source.width + px) * 4] << 16) | (data[(py * source.width + px) * 4 + 1] << 8) | data[(py * source.width + px) * 4 + 2];
+    const alpha = data[(py * source.width + px) * 4 + 3];
+    const hex = '#' + at.toString(16).padStart(6, '0');
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let i = 0; i < data.length; i += 16) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
+    const avgHex = '#' + (((Math.round(r / n) << 16) | (Math.round(g / n) << 8)) | Math.round(b / n)).toString(16).padStart(6, '0');
+    const [cr, cg, cb] = [data[(py * source.width + px) * 4], data[(py * source.width + px) * 4 + 1], data[(py * source.width + px) * 4 + 2]].map(v => v / 255);
+    const max = Math.max(cr, cg, cb), min = Math.min(cr, cg, cb);
+    const lightness = (max + min) / 2;
+    const saturation = max === min ? 0 : lightness > 0.5 ? (max - min) / (2 - max - min) : (max - min) / (max + min);
+    let hue = 0;
+    if (max !== min) {
+      if (max === cr) hue = ((cg - cb) / (max - min)) % 6;
+      else if (max === cg) hue = (cb - cr) / (max - min) + 2;
+      else hue = (cr - cg) / (max - min) + 4;
+      hue = Math.round(hue * 60 + (hue < 0 ? 360 : 0));
+    }
+    return { stats: { Pixel: `(${px}, ${py})`, HEX: hex, RGB: `${data[(py * source.width + px) * 4]}, ${data[(py * source.width + px) * 4 + 1]}, ${data[(py * source.width + px) * 4 + 2]}`, Alpha: alpha, HSL: `${hue}, ${Math.round(saturation * 100)}%, ${Math.round(lightness * 100)}%`, 'Average color': avgHex }, swatches: [hex, avgHex], text: `Point color ${hex} at pixel (${px}, ${py}).\nAverage color ${avgHex}.` };
+  } finally { image.close?.(); }
+});
+tools['channel-mixer'] = tool('Remix RGB channels with a 3x3 matrix (isolate, swap, or blend channels).', [imageFiles, number('rr', 'R from R', 1, { min: -2, max: 2, step: 'any' }), number('rg', 'R from G', 0, { min: -2, max: 2, step: 'any' }), number('rb', 'R from B', 0, { min: -2, max: 2, step: 'any' }), number('gr', 'G from R', 0, { min: -2, max: 2, step: 'any' }), number('gg', 'G from G', 1, { min: -2, max: 2, step: 'any' }), number('gb', 'G from B', 0, { min: -2, max: 2, step: 'any' }), number('br', 'B from R', 0, { min: -2, max: 2, step: 'any' }), number('bg', 'B from G', 0, { min: -2, max: 2, step: 'any' }), number('bb', 'B from B', 1, { min: -2, max: 2, step: 'any' }), formatField, qualityField], async ({ files, rr, rg, rb, gr, gg, gb, br, bg, bb, format, quality }) => {
+  const file = requireFile(files, 'image');
+  const image = await imageOf(file);
+  try {
+    const source = imageCanvas(image);
+    const ctx = source.getContext('2d', { willReadFrequently: true });
+    const data = ctx.getImageData(0, 0, source.width, source.height).data;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      data[i] = clamp(rr * r + rg * g + rb * b, 0, 255);
+      data[i + 1] = clamp(gr * r + gg * g + gb * b, 0, 255);
+      data[i + 2] = clamp(br * r + bg * g + bb * b, 0, 255);
+    }
+    ctx.putImageData(new ImageData(data, source.width, source.height), 0, 0);
+    return imageResult(source, basename(file.name) + '-mixed', format, quality, file);
+  } finally { image.close?.(); }
+});
+function solveLinear(matrix, vector) {
+  const size = vector.length;
+  const rows = matrix.map((row, i) => [...row, vector[i]]);
+  for (let col = 0; col < size; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < size; r++) if (Math.abs(rows[r][col]) > Math.abs(rows[pivot][col])) pivot = r;
+    if (Math.abs(rows[pivot][col]) < 1e-12) throw new Error('The four corners do not form a usable quadrilateral.');
+    [rows[col], rows[pivot]] = [rows[pivot], rows[col]];
+    for (let r = 0; r < size; r++) {
+      if (r === col) continue;
+      const factor = rows[r][col] / rows[col][col];
+      for (let c = col; c <= size; c++) rows[r][c] -= factor * rows[col][c];
+    }
+  }
+  return rows.map((row, i) => row[size] / row[i]);
+}
+tools['scan-corrector'] = tool('Straighten a photographed document by warping four picked corners onto a rectangle.', [imageFiles,
+  number('x1', 'Corner 1 X (%)', 5, { min: 0, max: 100 }), number('y1', 'Corner 1 Y (%)', 5, { min: 0, max: 100 }),
+  number('x2', 'Corner 2 X (%)', 95, { min: 0, max: 100 }), number('y2', 'Corner 2 Y (%)', 5, { min: 0, max: 100 }),
+  number('x3', 'Corner 3 X (%)', 95, { min: 0, max: 100 }), number('y3', 'Corner 3 Y (%)', 95, { min: 0, max: 100 }),
+  number('x4', 'Corner 4 X (%)', 5, { min: 0, max: 100 }), number('y4', 'Corner 4 Y (%)', 95, { min: 0, max: 100 }),
+  color('background', 'Background', '#ffffff')], async ({ files, x1, y1, x2, y2, x3, y3, x4, y4, background }) => {
+  const file = requireFile(files, 'image');
+  const image = await imageOf(file);
+  try {
+    const source = imageCanvas(image);
+    const points = [[x1, y1], [x2, y2], [x3, y3], [x4, y4]].map(([x, y]) => [Number(x) / 100 * source.width, Number(y) / 100 * source.height]);
+    const edge = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const outWidth = Math.min(2400, Math.max(1, Math.round((edge(points[0], points[1]) + edge(points[3], points[2])) / 2)));
+    const outHeight = Math.min(2400, Math.max(1, Math.round((edge(points[0], points[3]) + edge(points[1], points[2])) / 2)));
+    const dest = [[0, 0], [outWidth - 1, 0], [outWidth - 1, outHeight - 1], [0, outHeight - 1]];
+    const matrix = [], vector = [];
+    dest.forEach(([dx, dy], i) => {
+      const [sx, sy] = points[i];
+      matrix.push([dx, dy, 1, 0, 0, 0, -sx * dx, -sx * dy]); vector.push(sx);
+      matrix.push([0, 0, 0, dx, dy, 1, -sy * dx, -sy * dy]); vector.push(sy);
+    });
+    const h = solveLinear(matrix, vector);
+    const sourceData = source.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, source.width, source.height).data;
+    const output = canvasOf(outWidth, outHeight);
+    const octx = output.getContext('2d');
+    octx.fillStyle = background; octx.fillRect(0, 0, outWidth, outHeight);
+    const outImage = octx.getImageData(0, 0, outWidth, outHeight);
+    for (let y = 0; y < outHeight; y++) {
+      for (let x = 0; x < outWidth; x++) {
+        const denom = h[6] * x + h[7] * y + 1;
+        const sx = Math.round((h[0] * x + h[1] * y + h[2]) / denom);
+        const sy = Math.round((h[3] * x + h[4] * y + h[5]) / denom);
+        if (sx < 0 || sy < 0 || sx >= source.width || sy >= source.height) continue;
+        const from = (sy * source.width + sx) * 4, to = (y * outWidth + x) * 4;
+        outImage.data[to] = sourceData[from]; outImage.data[to + 1] = sourceData[from + 1]; outImage.data[to + 2] = sourceData[from + 2]; outImage.data[to + 3] = sourceData[from + 3];
+      }
+    }
+    octx.putImageData(outImage, 0, 0);
+    return imageResult(output, basename(file.name) + '-scan', 'PNG', 90, file);
+  } finally { image.close?.(); }
+});
+tools['lut-applier'] = tool('Apply a .cube 3D color lookup table to an image.', [imageFiles, files('.cube', false, 'Choose a .cube LUT file', 'lut')], async ({ files, lut }) => {
+  const file = requireFile(files, 'image');
+  const lutFile = requireFile(lut, 'LUT file');
+  const lutText = await lutFile.text();
+  let size = 0;
+  const values = [];
+  for (const raw of lutText.split(/\r?\n/)) {
+    const line = raw.trim();
+    const sizeMatch = line.match(/^LUT_3D_SIZE\s+(\d+)/i);
+    if (sizeMatch) { size = Number(sizeMatch[1]); continue; }
+    if (!line || line.startsWith('#') || /^(TITLE|DOMAIN_|LUT_)/i.test(line)) continue;
+    const parts = line.split(/\s+/).map(Number);
+    if (parts.length === 3 && parts.every(Number.isFinite)) values.push(parts);
+  }
+  if (!size || values.length < size ** 3) throw new Error('The LUT file is incomplete or is not a 3D LUT.');
+  const sample = (r, g, b) => {
+    const scale = size - 1;
+    const axis = value => {
+      const scaled = clamp(value, 0, 1) * scale;
+      const low = Math.floor(scaled);
+      return [Math.min(low, scale - 1), Math.min(1, scaled - Math.min(low, scale - 1))];
+    };
+    const [r0, fr] = axis(r / 255), [g0, fg] = axis(g / 255), [b0, fb] = axis(b / 255);
+    const at = (ri, gi, bi) => values[(bi * size + gi) * size + ri] || [0, 0, 0];
+    const mix = (a, b, t) => a + (b - a) * t;
+    const c000 = at(r0, g0, b0), c100 = at(r0 + 1, g0, b0), c010 = at(r0, g0 + 1, b0), c110 = at(r0 + 1, g0 + 1, b0);
+    const c001 = at(r0, g0, b0 + 1), c101 = at(r0 + 1, g0, b0 + 1), c011 = at(r0, g0 + 1, b0 + 1), c111 = at(r0 + 1, g0 + 1, b0 + 1);
+    return [0, 1, 2].map(channel => clamp(255 * mix(
+      mix(mix(c000[channel], c100[channel], fr), mix(c010[channel], c110[channel], fr), fg),
+      mix(mix(c001[channel], c101[channel], fr), mix(c011[channel], c111[channel], fr), fg), fb), 0, 255));
+  };
+  const image = await imageOf(file);
+  try {
+    const source = imageCanvas(image);
+    const ctx = source.getContext('2d', { willReadFrequently: true });
+    const data = ctx.getImageData(0, 0, source.width, source.height).data;
+    for (let i = 0; i < data.length; i += 4) {
+      const [r, g, b] = sample(data[i], data[i + 1], data[i + 2]);
+      data[i] = r; data[i + 1] = g; data[i + 2] = b;
+    }
+    ctx.putImageData(new ImageData(data, source.width, source.height), 0, 0);
+    return imageResult(source, basename(file.name) + '-graded', 'PNG', 90, file);
+  } finally { image.close?.(); }
+});
+tools['batch-watermark'] = tool('Watermark a whole folder of images in one pass.', [multiple, text('caption', 'Watermark text', 'LOCALKIT'), choice('position', 'Position', ['Bottom', 'Top', 'Center']), number('size', 'Font size (px)', 42, { min: 8, max: 400 }), number('opacity', 'Opacity (%)', 70, { min: 1, max: 100 }), formatField, qualityField], async ({ files, caption: watermark, position, size, opacity, format, quality }, { progress }) => {
+  requireFile(files, 'image');
+  const { packageFiles } = await import('./files.js');
+  const items = [];
+  for (const [index, file] of files.entries()) {
+    progress?.(`Watermarking ${index + 1} of ${files.length}…`);
+    const image = await imageOf(file);
+    try {
+      const decorated = caption(image, { caption: watermark, position, fontSize: size, opacity });
+      const ext = { PNG: '.png', JPEG: '.jpg', WebP: '.webp', AVIF: '.avif' }[format] || '.png';
+      items.push({ name: basename(file.name) + '-watermarked' + ext, blob: await imageBlob(decorated, format, quality) });
+    } finally { image.close?.(); }
+  }
+  return { stats: { Files: files.length }, files: [await packageFiles(items, 'watermarked')] };
+});
+tools['alpha-flattener'] = tool('Composite transparency onto a chosen background color before export.', [imageFiles, color('background', 'Background', '#ffffff'), formatField, qualityField], async ({ files, background, format, quality }) => {
+  const file = requireFile(files, 'image');
+  const image = await imageOf(file);
+  try {
+    const canvas = imageCanvas(image);
+    const ctx = canvas.getContext('2d');
+    const base = canvasOf(canvas.width, canvas.height);
+    const bctx = base.getContext('2d');
+    bctx.fillStyle = background;
+    bctx.fillRect(0, 0, base.width, base.height);
+    bctx.drawImage(canvas, 0, 0);
+    return imageResult(base, basename(file.name) + '-flat', format, quality, file);
+  } finally { image.close?.(); }
+});
+tools['image-diff-heatmap'] = tool('Highlight pixel differences between two images as a heat map.', [imageFiles, { ...imageFiles, id: 'other', label: 'Choose second image' }, number('amplification', 'Amplification', 3, { min: 1, max: 20, step: 'any' })], async ({ files, other, amplification }) => {
+  const file = requireFile(files, 'first image');
+  const second = requireFile(other, 'second image');
+  const [firstImage, secondImage] = await Promise.all([imageOf(file), imageOf(second)]);
+  try {
+    const first = imageCanvas(firstImage);
+    const otherCanvas = canvasOf(first.width, first.height);
+    otherCanvas.getContext('2d').drawImage(secondImage, 0, 0, first.width, first.height);
+    const fctx = first.getContext('2d', { willReadFrequently: true });
+    const octx = otherCanvas.getContext('2d', { willReadFrequently: true });
+    const fdata = fctx.getImageData(0, 0, first.width, first.height).data;
+    const odata = octx.getImageData(0, 0, first.width, first.height).data;
+    const out = fctx.getImageData(0, 0, first.width, first.height);
+    let changed = 0, totalDiff = 0;
+    for (let i = 0; i < fdata.length; i += 4) {
+      const dr = Math.abs(fdata[i] - odata[i]), dg = Math.abs(fdata[i + 1] - odata[i + 1]), db = Math.abs(fdata[i + 2] - odata[i + 2]);
+      const magnitude = Math.max(dr, dg, db);
+      totalDiff += magnitude;
+      if (magnitude > 8) changed++;
+      out.data[i] = clamp(dr * Number(amplification), 0, 255);
+      out.data[i + 1] = clamp(dg * Number(amplification), 0, 255);
+      out.data[i + 2] = clamp(db * Number(amplification), 0, 255);
+      out.data[i + 3] = 255;
+    }
+    fctx.putImageData(out, 0, 0);
+    const result = await imageResult(first, 'image-diff-heatmap');
+    return { ...result, stats: { ...(result.stats || {}), 'Changed pixels (%)': Math.round(changed / (fdata.length / 4) * 1000) / 10, 'Mean max-channel diff': Math.round(totalDiff / (fdata.length / 4) * 10) / 10 } };
+  } finally { firstImage.close?.(); secondImage.close?.(); }
+});
+
+tools['tiff-converter'] = tool('Convert TIFF pages to PNG images.', [files('.tiff,.tif', false, 'Choose a TIFF file')], async ({ files }) => {
+  const file = requireFile(files, 'TIFF file');
+  const UTIFModule = await import('utif');
+  const UTIF = UTIFModule.default || UTIFModule;
+  const buffer = await file.arrayBuffer();
+  let pages;
+  try { pages = UTIF.decode(buffer); } catch { throw new Error('This TIFF file could not be decoded.'); }
+  const outputs = [];
+  let firstCanvas = null;
+  for (const [index, page] of pages.entries()) {
+    UTIF.decodeImage(buffer, page);
+    const rgba = UTIF.toRGBA8(page);
+    const canvas = canvasOf(page.width, page.height);
+    const ctx = canvas.getContext('2d');
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), page.width, page.height), 0, 0);
+    if (!firstCanvas) firstCanvas = canvas;
+    outputs.push(download(basename(file.name) + '-page-' + (index + 1) + '.png', await imageBlob(canvas, 'PNG', 100), 'image/png'));
+  }
+  return { canvas: firstCanvas, stats: { Pages: pages.length }, files: outputs };
+});
+tools['ico-extractor'] = tool('Extract every image stored inside an .ico file.', [files('.ico', false, 'Choose an ICO file')], async ({ files }) => {
+  const file = requireFile(files, 'ICO file');
+  const bytes = await bytesOf(file);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.length < 6 || view.getUint16(0, true) !== 0 || ![1, 2].includes(view.getUint16(2, true))) throw new Error('This is not a valid ICO or CUR file.');
+  const count = view.getUint16(4, true);
+  const outputs = [], rows = [];
+  for (let i = 0; i < count; i++) {
+    const at = 6 + i * 16;
+    const width = bytes[at] || 256, height = bytes[at + 1] || 256;
+    const size = view.getUint32(at + 8, true);
+    const offset = view.getUint32(at + 12, true);
+    const data = bytes.subarray(offset, offset + size);
+    const isPng = data[0] === 0x89 && data[1] === 0x50;
+    if (isPng) {
+      outputs.push(download(`icon-${width}x${height}.png`, data, 'image/png'));
+      rows.push([`${width}x${height}`, 'PNG', size]);
+    } else {
+      const bmpHeader = new Uint8Array(14);
+      const bmpView = new DataView(bmpHeader.buffer);
+      const dibSize = new DataView(data.buffer, data.byteOffset, Math.min(16, data.length)).getUint32(0, true);
+      bmpHeader[0] = 66; bmpHeader[1] = 77;
+      bmpView.setUint32(2, 14 + data.length, true);
+      bmpView.setUint32(10, 14 + dibSize, true);
+      const dib = Uint8Array.from(data);
+      if (dib.length >= 12) {
+        const dibView = new DataView(dib.buffer, dib.byteOffset, dib.length);
+        dibView.setInt32(8, Math.floor(dibView.getInt32(8, true) / 2), true);
+      }
+      outputs.push(download(`icon-${width}x${height}.bmp`, Uint8Array.from([...bmpHeader, ...dib])));
+      rows.push([`${width}x${height}`, 'BMP', size]);
+    }
+  }
+  const { packageFiles } = await import('./files.js');
+  return { stats: { Icons: count }, table: { headers: ['Size', 'Encoding', 'Bytes'], rows }, files: outputs.length > 1 ? [await packageFiles(outputs, 'icons')] : outputs };
+});
+tools['id-photo-sheet'] = tool('Tile passport-style copies of a portrait on a printable A4 sheet.', [imageFiles, choice('preset', 'Photo size', ['Passport 35x45 mm', 'US 2x2 inch', 'Square 40x40 mm']), number('copies', 'Copies', 6, { min: 1, max: 32 })], async ({ files, preset, copies }) => {
+  const file = requireFile(files, 'image');
+  const image = await imageOf(file);
+  try {
+    const [presetWidth, presetHeight] = { 'Passport 35x45 mm': [35, 45], 'US 2x2 inch': [50.8, 50.8], 'Square 40x40 mm': [40, 40] }[preset];
+    const aspect = presetWidth / presetHeight;
+    const sourceAspect = image.width / image.height;
+    let cropWidth = image.width, cropHeight = image.height;
+    if (sourceAspect > aspect) cropWidth = Math.round(image.height * aspect);
+    else cropHeight = Math.round(image.width / aspect);
+    const cropped = crop(image, { x: Math.round((image.width - cropWidth) / 2), y: Math.round((image.height - cropHeight) / 2), width: cropWidth, height: cropHeight });
+    const dpi = 300;
+    const pxWidth = Math.round(presetWidth / 25.4 * dpi), pxHeight = Math.round(presetHeight / 25.4 * dpi);
+    const sheet = canvasOf(2480, 3508);
+    const ctx = sheet.getContext('2d');
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, sheet.width, sheet.height);
+    const gap = 60;
+    const perRow = Math.max(1, Math.floor((sheet.width - 120) / (pxWidth + gap)));
+    let placed = 0;
+    for (let index = 0; index < Number(copies); index++) {
+      const col = index % perRow, row = Math.floor(index / perRow);
+      const x = 60 + col * (pxWidth + gap), y = 60 + row * (pxHeight + gap);
+      if (y + pxHeight > sheet.height - 60) break;
+      ctx.drawImage(cropped, x, y, pxWidth, pxHeight);
+      ctx.strokeStyle = '#999999'; ctx.lineWidth = 3;
+      ctx.strokeRect(x, y, pxWidth, pxHeight);
+      placed++;
+    }
+    const png = await imageBlob(sheet, 'PNG', 100);
+    const { PDFDocument } = await import('pdf-lib');
+    const doc = await PDFDocument.create();
+    const embedded = await doc.embedPng(new Uint8Array(await png.arrayBuffer()));
+    const page = doc.addPage([595.28, 841.89]);
+    page.drawImage(embedded, { x: 0, y: 0, width: 595.28, height: 841.89 });
+    return { canvas: sheet, stats: { Preset: preset, Placed: placed, 'Photo px': `${pxWidth}x${pxHeight}` }, files: [download('id-photo-sheet.pdf', await doc.save(), 'application/pdf'), download('id-photo-sheet.png', png, 'image/png')] };
+  } finally { image.close?.(); }
+});
+tools['logo-qr-generator'] = tool('Place a logo in the center of a QR code and verify it still scans.', [text('input', 'QR content', 'https://example.local'), files('image/*', false, 'Center logo (optional)'), choice('correction', 'Error correction', ['M', 'Q', 'H'])], async ({ input, files, correction }) => {
+  const { default: QRCode } = await import('qrcode');
+  const qr = QRCode.create(input, { errorCorrectionLevel: correction });
+  const modules = qr.modules;
+  const modulePx = 14, margin = 4;
+  const size = (modules.size + margin * 2) * modulePx;
+  const canvas = canvasOf(size, size);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = '#111111';
+  for (let y = 0; y < modules.size; y++) for (let x = 0; x < modules.size; x++) {
+    if (modules.data[y * modules.size + x]) ctx.fillRect((x + margin) * modulePx, (y + margin) * modulePx, modulePx, modulePx);
+  }
+  const logo = files?.[0];
+  if (logo) {
+    const logoImage = await imageOf(logo);
+    try {
+      const logoSize = size * 0.22;
+      const at = (size - logoSize) / 2;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(at - 8, at - 8, logoSize + 16, logoSize + 16);
+      ctx.drawImage(logoImage, at, at, logoSize, logoSize);
+    } finally { logoImage.close?.(); }
+  }
+  let verified = 'Not checked';
+  try {
+    const { BrowserQRCodeReader } = await import('@zxing/browser');
+    const reader = new BrowserQRCodeReader();
+    const result = await reader.decodeFromCanvas(canvas);
+    verified = result.getText() === input ? 'Yes' : 'Decoded to different text';
+  } catch { verified = logo ? 'No — the logo may be obscuring too much. Use a smaller logo or level H.' : 'No'; }
+  const result = await imageResult(canvas, 'qr-logo');
+  return { ...result, stats: { ...(result.stats || {}), Verified: verified } };
+});
+tools['qr-art'] = tool('Generate a styled QR code: custom colors, a gradient across the modules, and square, rounded, or dot modules.', [text('input', 'Text or URL', 'https://example.local'), color('fg', 'Module color', '#5335e8'), color('fg2', 'Gradient end color', '#d6336c'), color('bg', 'Background', '#ffffff'), choice('style', 'Module style', ['Squares', 'Rounded', 'Dots']), choice('correction', 'Error correction', ['M', 'Q', 'H'])], async ({ input, fg, fg2, bg, style, correction }) => {
+  if (!input.trim()) throw new Error('Enter text or a URL.');
+  const { default: QRCode } = await import('qrcode');
+  const qr = QRCode.create(input, { errorCorrectionLevel: correction });
+  const modules = qr.modules, margin = 4, size = 512;
+  const modulePx = size / (modules.size + margin * 2);
+  const canvas = canvasOf(size, size);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, size, size);
+  const gradient = ctx.createLinearGradient(0, 0, size, size);
+  gradient.addColorStop(0, fg);
+  gradient.addColorStop(1, fg2);
+  ctx.fillStyle = gradient;
+  for (let y = 0; y < modules.size; y++) for (let x = 0; x < modules.size; x++) {
+    if (!modules.data[y * modules.size + x]) continue;
+    const px = (x + margin) * modulePx, py = (y + margin) * modulePx;
+    if (style === 'Dots') { ctx.beginPath(); ctx.arc(px + modulePx / 2, py + modulePx / 2, modulePx * 0.42, 0, Math.PI * 2); ctx.fill(); }
+    else if (style === 'Rounded') { ctx.beginPath(); ctx.roundRect(px + modulePx * 0.08, py + modulePx * 0.08, modulePx * 0.84, modulePx * 0.84, modulePx * 0.28); ctx.fill(); }
+    else ctx.fillRect(px, py, modulePx + 0.5, modulePx + 0.5);
+  }
+  let verified = 'Not checked';
+  try {
+    const { BrowserQRCodeReader } = await import('@zxing/browser');
+    const reader = new BrowserQRCodeReader();
+    const result = await reader.decodeFromCanvas(canvas);
+    verified = result.getText() === input ? 'Yes' : 'Decoded to different text';
+  } catch { verified = 'No'; }
+  const result = await imageResult(canvas, 'qr-art');
+  return { ...result, stats: { ...(result.stats || {}), Verified: verified, Modules: modules.size } };
+});
+const blurAlphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~';
+const encode83 = (value, length) => {
+  let out = '';
+  for (let i = 0; i < length; i++) { out = blurAlphabet[value % 83] + out; value = Math.floor(value / 83); }
+  return out;
+};
+const decode83 = value => {
+  let result = 0;
+  for (const char of value) { const index = blurAlphabet.indexOf(char); if (index < 0) throw new Error('Invalid BlurHash character: ' + char); result = result * 83 + index; }
+  return result;
+};
+const srgbToLinear = v => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+const linearToSrgb = v => { const c = clamp(v, 0, 1); return Math.round((c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) * 255); };
+tools['blurhash'] = tool('Encode an image to a BlurHash string, or decode a BlurHash string to a placeholder image.', [choice('mode', 'Mode', ['Encode image', 'Decode BlurHash']), files('image/*', false, 'Choose an image'), text('hash', 'BlurHash string', 'LEHV6nWB2yk8pyo0adR*.7kCMdnj'), number('componentsX', 'Components X (encode)', 4, { min: 1, max: 9 }), number('componentsY', 'Components Y (encode)', 3, { min: 1, max: 9 }), number('width', 'Width (decode)', 128, { min: 4, max: 4096 }), number('height', 'Height (decode)', 96, { min: 4, max: 4096 })], async ({ mode, files: chosen, hash, componentsX, componentsY, width, height }) => {
+  if (mode === 'Decode BlurHash') {
+    const value = hash.trim();
+    if (value.length < 6) throw new Error('BlurHash string is too short.');
+    const sizeFlag = decode83(value[0]);
+    const compX = (sizeFlag % 9) + 1, compY = Math.floor(sizeFlag / 9) + 1;
+    const maxAC = (decode83(value[1]) + 1) / 166;
+    const dc = decode83(value.slice(2, 6));
+    const dcRgb = [srgbToLinear((dc >> 16) & 255), srgbToLinear((dc >> 8) & 255), srgbToLinear(dc & 255)];
+    const acValues = [];
+    let at = 6;
+    for (let cy = 0; cy < compY; cy++) for (let cx = 0; cx < compX; cx++) {
+      if (cx === 0 && cy === 0) continue;
+      const n = decode83(value.slice(at, at + 2)); at += 2;
+      acValues.push([cx, cy, [(Math.floor(n / 361) - 9) / 9 * maxAC, (Math.floor(n / 19) % 19 - 9) / 9 * maxAC, (n % 19 - 9) / 9 * maxAC]]);
+    }
+    const basis = (c, coord, length) => Math.cos(Math.PI * c * coord / length);
+    const canvas = canvasOf(width, height);
+    const ctx = canvas.getContext('2d');
+    const image = ctx.createImageData(width, height);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      let r = dcRgb[0], g = dcRgb[1], b = dcRgb[2];
+      for (const [cx, cy, rgb] of acValues) {
+        const factor = basis(cx, x, width) * basis(cy, y, height);
+        r += rgb[0] * factor; g += rgb[1] * factor; b += rgb[2] * factor;
+      }
+      const out = (y * width + x) * 4;
+      image.data[out] = linearToSrgb(r); image.data[out + 1] = linearToSrgb(g); image.data[out + 2] = linearToSrgb(b); image.data[out + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+    return imageResult(canvas, 'blurhash');
+  }
+  const file = requireFile(chosen, 'image');
+  const source = await imageOf(file);
+  try {
+    const scale = Math.min(1, 128 / Math.max(source.width, source.height));
+    const w = Math.max(1, Math.round(source.width * scale)), h = Math.max(1, Math.round(source.height * scale));
+    const canvas = canvasOf(w, h);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(source, 0, 0, w, h);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    const pixels = [];
+    for (let i = 0; i < w * h; i++) pixels.push([srgbToLinear(data[i * 4]), srgbToLinear(data[i * 4 + 1]), srgbToLinear(data[i * 4 + 2])]);
+    const components = [];
+    let maximumAC = 0;
+    for (let cy = 0; cy < componentsY; cy++) for (let cx = 0; cx < componentsX; cx++) {
+      const rgb = [0, 0, 0];
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const basis = Math.cos(Math.PI * cx * x / w) * Math.cos(Math.PI * cy * y / h);
+        const pixel = pixels[y * w + x];
+        rgb[0] += basis * pixel[0]; rgb[1] += basis * pixel[1]; rgb[2] += basis * pixel[2];
+      }
+      const factor = (cx === 0 ? 1 : 2) * (cy === 0 ? 1 : 2) / (w * h);
+      const value = rgb.map(v => v * factor);
+      components.push(value);
+      if (!(cx === 0 && cy === 0)) maximumAC = Math.max(maximumAC, ...value.map(Math.abs));
+    }
+    const dc = components[0];
+    let out = encode83((componentsX - 1) + (componentsY - 1) * 9, 1);
+    out += encode83(clamp(Math.floor(maximumAC * 166 - 0.5), 0, 82), 1);
+    out += encode83(linearToSrgb(dc[0]) * 65536 + linearToSrgb(dc[1]) * 256 + linearToSrgb(dc[2]), 4);
+    for (const value of components.slice(1)) {
+      const quant = channel => clamp(Math.floor((channel / (maximumAC || 1) + 1) * 9), 0, 18);
+      out += encode83(quant(value[0]) * 361 + quant(value[1]) * 19 + quant(value[2]), 2);
+    }
+    return { stats: { Hash: out, Length: out.length }, text: out };
+  } finally { source.close?.(); }
+});
+tools['stego-tool'] = tool('Hide a message in an image using LSB encoding, or reveal a message hidden with this tool.', [files('image/*', false, 'Choose an image (PNG works best)'), choice('mode', 'Mode', ['Hide message', 'Reveal message']), text('message', 'Message to hide', 'Secret message')], async ({ files: chosen, mode, message }) => {
+  const file = requireFile(chosen, 'image');
+  const source = await imageOf(file);
+  try {
+    const canvas = canvasOf(source.width, source.height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(source, 0, 0);
+    const image = ctx.getImageData(0, 0, source.width, source.height);
+    const data = image.data;
+    const carriers = [];
+    for (let i = 0; i < data.length; i += 4) carriers.push(i, i + 1, i + 2);
+    if (mode === 'Hide message') {
+      const bytes = new TextEncoder().encode(message);
+      if ((bytes.length + 4) * 8 > carriers.length) throw new Error('Message is too long for this image.');
+      const payload = new Uint8Array(4 + bytes.length);
+      new DataView(payload.buffer).setUint32(0, bytes.length, false);
+      payload.set(bytes, 4);
+      let bit = 0;
+      for (const byte of payload) for (let b = 7; b >= 0; b--) { const idx = carriers[bit++]; data[idx] = (data[idx] & 0xfe) | ((byte >> b) & 1); }
+      ctx.putImageData(image, 0, 0);
+      const result = await imageResult(canvas, 'stego');
+      return { ...result, stats: { ...(result.stats || {}), Bytes: bytes.length } };
+    }
+    let length = 0;
+    for (let b = 0; b < 32; b++) length = length * 2 + (data[carriers[b]] & 1);
+    if (length === 0 || (length + 4) * 8 > carriers.length) throw new Error('No hidden message found in this image.');
+    const out = new Uint8Array(length);
+    for (let i = 0; i < length; i++) {
+      let byte = 0;
+      for (let b = 0; b < 8; b++) byte = byte * 2 + (data[carriers[32 + i * 8 + b]] & 1);
+      out[i] = byte;
+    }
+    return { text: new TextDecoder().decode(out), stats: { Bytes: length } };
+  } finally { source.close?.(); }
+});
+tools['sprite-sheet'] = tool('Pack images into a sprite sheet grid. The frame map JSON is shown in the result text.', [files('image/*', true, 'Choose images'), number('columns', 'Columns (0 = automatic)', 0, { min: 0, max: 64 }), number('padding', 'Padding (px)', 0, { min: 0, max: 256 })], async ({ files: chosen, columns, padding }) => {
+  const list = Array.isArray(chosen) ? chosen : chosen ? [chosen] : [];
+  if (!list.length) throw new Error('Choose at least one image.');
+  const loaded = [];
+  for (const file of list) loaded.push({ name: basename(file.name), img: await imageOf(file) });
+  try {
+    const cols = columns > 0 ? Math.min(columns, loaded.length) : Math.ceil(Math.sqrt(loaded.length));
+    const cellW = Math.max(...loaded.map(entry => entry.img.width)), cellH = Math.max(...loaded.map(entry => entry.img.height));
+    const rows = Math.ceil(loaded.length / cols);
+    const canvas = canvasOf(cols * cellW + padding * (cols + 1), rows * cellH + padding * (rows + 1));
+    const ctx = canvas.getContext('2d');
+    const frames = {};
+    loaded.forEach((entry, i) => {
+      const x = padding + (i % cols) * (cellW + padding), y = padding + Math.floor(i / cols) * (cellH + padding);
+      ctx.drawImage(entry.img, x, y);
+      frames[entry.name] = { x, y, w: entry.img.width, h: entry.img.height };
+    });
+    const result = await imageResult(canvas, 'sprite-sheet');
+    return { ...result, stats: { ...(result.stats || {}), Frames: loaded.length, Columns: cols, Rows: rows }, text: JSON.stringify(frames, null, 2) };
+  } finally { for (const entry of loaded) entry.img.close?.(); }
+});
+tools['barcode-preparer'] = tool('Upscale and threshold a barcode photo so scanners can read it.', [imageFiles, choice('scale', 'Scale', ['2x', '3x', '4x']), toggle('invert', 'Invert (white on black)')], async ({ files, scale, invert }) => {
+  const file = requireFile(files, 'image');
+  const image = await imageOf(file);
+  try {
+    const factor = Number(scale[0]);
+    const canvas = canvasOf(Math.min(16384, image.width * factor), Math.min(16384, image.height * factor));
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const data = imageData.data;
+    let dark = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const luma = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+      const value = luma < 128 ? 0 : 255;
+      const applied = invert ? 255 - value : value;
+      if (applied === 0) dark++;
+      data[i] = data[i + 1] = data[i + 2] = applied;
+    }
+    ctx.putImageData(imageData, 0, 0);
+    const result = await imageResult(canvas, basename(file.name) + '-barcode-ready');
+    return { ...result, stats: { ...(result.stats || {}), 'Dark pixels (%)': Math.round(dark / (data.length / 4) * 1000) / 10 } };
+  } finally { image.close?.(); }
+});
+tools['steganography-tool'] = tool('Hide text in image pixels (LSB), or extract hidden text. Not encryption.', [choice('mode', 'Mode', ['Embed text', 'Extract text']), imageFiles, text('secret', 'Secret text (embed mode)', 'Meet at the lab at noon')], async ({ mode, files, secret }) => {
+  const file = requireFile(files, 'image');
+  const image = await imageOf(file);
+  try {
+    const canvas = imageCanvas(image);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const data = imageData.data;
+    const capacity = Math.floor(data.length / 4 * 3 / 8);
+    if (mode === 'Embed text') {
+      const payload = new TextEncoder().encode(secret);
+      if (payload.length + 4 > capacity) throw new Error(`The secret needs ${payload.length + 4} bytes but this image holds ${capacity}. Use a larger image.`);
+      const bytes = new Uint8Array(payload.length + 4);
+      new DataView(bytes.buffer).setUint32(0, payload.length, false);
+      bytes.set(payload, 4);
+      let bit = 0;
+      for (const byte of bytes) {
+        for (let shift = 7; shift >= 0; shift--) {
+          const channel = Math.floor(bit / 3) * 4 + (bit % 3);
+          data[channel] = (data[channel] & 0xfe) | ((byte >> shift) & 1);
+          bit++;
+        }
+      }
+      ctx.putImageData(imageData, 0, 0);
+      return { ...await imageResult(canvas, basename(file.name) + '-with-secret'), note: 'Anyone can extract this text with the Extract mode. Use encryption first for real secrecy.' };
+    }
+    const readByte = startBit => {
+      let value = 0;
+      for (let i = 0; i < 8; i++) {
+        const bitIndex = startBit + i;
+        const channel = Math.floor(bitIndex / 3) * 4 + (bitIndex % 3);
+        value = (value << 1) | (data[channel] & 1);
+      }
+      return value;
+    };
+    let length = 0;
+    for (let i = 0; i < 32; i++) {
+      const bitIndex = i;
+      const channel = Math.floor(bitIndex / 3) * 4 + (bitIndex % 3);
+      length = (length << 1) | (data[channel] & 1);
+    }
+    if (length <= 0 || length > capacity) throw new Error('No valid hidden message header was found in this image (or it was recompressed, which destroys the data).');
+    const payload = new Uint8Array(length);
+    for (let i = 0; i < length; i++) payload[i] = readByte(32 + i * 8);
+    return { text: new TextDecoder().decode(payload), stats: { 'Message bytes': length } };
+  } finally { image.close?.(); }
+});
+async function sampledImage(file, columns) {
+  const image = await imageOf(file);
+  try {
+    const cols = Math.max(8, Math.min(300, Math.round(Number(columns))));
+    const rowsFor = cellHeight => Math.max(1, Math.round(image.height / image.width * cols * cellHeight));
+    return { image, cols, rowsFor };
+  } catch (error) { image.close?.(); throw error; }
+}
+tools['ansi-art-converter'] = tool('Convert an image to colored half-block ANSI art with a live preview.', [imageFiles, number('columns', 'Columns', 100, { min: 20, max: 240 })], async ({ files, columns }) => {
+  const file = requireFile(files, 'image');
+  const { image, cols, rowsFor } = await sampledImage(file, columns);
+  try {
+    const rows = rowsFor(2);
+    const small = canvasOf(cols, rows);
+    small.getContext('2d').drawImage(image, 0, 0, cols, rows);
+    const data = small.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cols, rows).data;
+    const pixel = (x, y) => { const at = (y * cols + x) * 4; return [data[at], data[at + 1], data[at + 2]]; };
+    const ansiLines = [], htmlLines = [];
+    for (let y = 0; y < rows; y += 2) {
+      let ansi = '', html = '';
+      for (let x = 0; x < cols; x++) {
+        const top = pixel(x, y);
+        const bottom = y + 1 < rows ? pixel(x, y + 1) : top;
+        ansi += `\x1b[38;2;${top[0]};${top[1]};${top[2]}m\x1b[48;2;${bottom[0]};${bottom[1]};${bottom[2]}m▀`;
+        html += `<span style="color:rgb(${top[0]},${top[1]},${top[2]});background:rgb(${bottom[0]},${bottom[1]},${bottom[2]})">▀</span>`;
+      }
+      ansiLines.push(ansi + '\x1b[0m');
+      htmlLines.push(html);
+    }
+    const ansiText = ansiLines.join('\n') + '\n';
+    return { html: `<pre style="font-family:monospace;font-size:10px;line-height:1;white-space:pre">${htmlLines.join('')}</pre>`, text: ansiText, files: [download(basename(file.name) + '.ans.txt', ansiText, 'text/plain')], stats: { Columns: cols, Rows: rows } };
+  } finally { image.close?.(); }
+});
+tools['braille-art-converter'] = tool('Convert an image to Unicode Braille art.', [imageFiles, number('columns', 'Columns', 100, { min: 20, max: 300 })], async ({ files, columns }) => {
+  const file = requireFile(files, 'image');
+  const { image, cols, rowsFor } = await sampledImage(file, columns);
+  try {
+    const cellRows = Math.max(1, Math.round(rowsFor(2) / 4));
+    const pixelRows = cellRows * 4;
+    const small = canvasOf(cols * 2, pixelRows);
+    small.getContext('2d').drawImage(image, 0, 0, cols * 2, pixelRows);
+    const data = small.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cols * 2, pixelRows).data;
+    const dark = (x, y) => {
+      const at = (y * cols * 2 + x) * 4;
+      return data[at] * 0.299 + data[at + 1] * 0.587 + data[at + 2] * 0.114 < 140;
+    };
+    const bits = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+    const linesOut = [];
+    for (let row = 0; row < cellRows; row++) {
+      let line = '';
+      for (let col = 0; col < cols; col++) {
+        let value = 0;
+        for (let dy = 0; dy < 4; dy++) for (let dx = 0; dx < 2; dx++) {
+          if (dark(col * 2 + dx, row * 4 + dy)) value |= bits[dy][dx];
+        }
+        line += String.fromCodePoint(0x2800 + value);
+      }
+      linesOut.push(line.replace(/\s+$/, ''));
+    }
+    const text = linesOut.join('\n') + '\n';
+    return { text, files: [download(basename(file.name) + '.braille.txt', text, 'text/plain')], stats: { Columns: cols, Rows: cellRows } };
+  } finally { image.close?.(); }
+});
+const safeZones = {
+  'TikTok (9:16)': { w: 9, h: 16, zones: [['Top bar / tabs', 0, 0, 1, 0.09], ['Right action rail', 0.82, 0.3, 0.18, 0.45], ['Caption and buttons', 0, 0.78, 1, 0.22]] },
+  'Reels (9:16)': { w: 9, h: 16, zones: [['Top bar / tabs', 0, 0, 1, 0.08], ['Caption and audio row', 0, 0.82, 0.85, 0.18]] },
+  'Shorts (9:16)': { w: 9, h: 16, zones: [['Top bar / tabs', 0, 0, 1, 0.07], ['Title and actions', 0, 0.8, 1, 0.2]] },
+  'Feed post (4:5)': { w: 4, h: 5, zones: [['Header row', 0, 0, 1, 0.1], ['Caption area', 0, 0.9, 1, 0.1]] },
+};
+tools['social-safe-zone-checker'] = tool('Preview where platform UI will cover your image, per platform.', [imageFiles, choice('platform', 'Platform', Object.keys(safeZones))], async ({ files, platform }) => {
+  const file = requireFile(files, 'image');
+  const image = await imageOf(file);
+  try {
+    const zoneSet = safeZones[platform];
+    const height = 900, width = Math.round(height * zoneSet.w / zoneSet.h);
+    const canvas = canvasOf(width, height);
+    const ctx = canvas.getContext('2d');
+    const sourceAspect = image.width / image.height, targetAspect = width / height;
+    let sx = 0, sy = 0, sw = image.width, sh = image.height;
+    if (sourceAspect > targetAspect) { sw = Math.round(image.height * targetAspect); sx = Math.round((image.width - sw) / 2); }
+    else { sh = Math.round(image.width / targetAspect); sy = Math.round((image.height - sh) / 2); }
+    ctx.drawImage(image, sx, sy, sw, sh, 0, 0, width, height);
+    ctx.font = 'bold 17px sans-serif';
+    for (const [label, zx, zy, zw, zh] of zoneSet.zones) {
+      ctx.fillStyle = 'rgba(214, 40, 57, 0.42)';
+      ctx.fillRect(zx * width, zy * height, zw * width, zh * height);
+      ctx.strokeStyle = '#ff5a5a'; ctx.lineWidth = 2;
+      ctx.strokeRect(zx * width, zy * height, zw * width, zh * height);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(label, zx * width + 10, zy * height + 26);
+    }
+    const result = await imageResult(canvas, 'safe-zones-' + platform.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-'));
+    return { ...result, note: 'Red areas are where the app draws its own interface. Keep faces and text out of them.', stats: { Platform: platform, Zones: zoneSet.zones.length } };
+  } finally { image.close?.(); }
+});
+tools['thumbnail-ab-sheet'] = tool('Lay thumbnail variants A, B, C… on one comparison sheet.', [multiple, toggle('labels', 'Letter badges')], async ({ files, labels }) => {
+  requireFile(files, 'image');
+  const cellW = 640, cellH = 360, cols = 2;
+  const rows = Math.ceil(files.length / cols);
+  const canvas = canvasOf(cols * cellW + 24, rows * cellH + 24);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  for (const [index, file] of files.entries()) {
+    const image = await imageOf(file);
+    try {
+      const col = index % cols, row = Math.floor(index / cols);
+      const x = 8 + col * (cellW + 8), y = 8 + row * (cellH + 8);
+      const sourceAspect = image.width / image.height, targetAspect = cellW / cellH;
+      let sx = 0, sy = 0, sw = image.width, sh = image.height;
+      if (sourceAspect > targetAspect) { sw = Math.round(image.height * targetAspect); sx = Math.round((image.width - sw) / 2); }
+      else { sh = Math.round(image.width / targetAspect); sy = Math.round((image.height - sh) / 2); }
+      ctx.drawImage(image, sx, sy, sw, sh, x, y, cellW, cellH);
+      if (labels) {
+        ctx.fillStyle = '#d3f578';
+        ctx.beginPath(); ctx.arc(x + 34, y + 34, 24, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#101512'; ctx.font = 'bold 30px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText(letters[index] || String(index + 1), x + 34, y + 44);
+        ctx.textAlign = 'left';
+      }
+    } finally { image.close?.(); }
+  }
+  return imageResult(canvas, 'thumbnail-ab-sheet');
+});
+
+tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local English engine (no uploads).', [choice('mode', 'Mode', ['Image', 'Scanned PDF']), imageFiles, files('application/pdf,.pdf', false, 'Or choose a scanned PDF', 'pdfFile'), toggle('upscale', 'Upscale small images 2x for accuracy', true)], async ({ mode, files, pdfFile, upscale }, { progress }) => {
+  const { default: Tesseract } = await import('tesseract.js');
+  const worker = await Tesseract.createWorker('eng', 1, {
+    workerPath: '/ocr/worker.min.js',
+    corePath: '/ocr',
+    langPath: '/ocr',
+    gzip: true,
+    cacheMethod: 'none',
+    logger: message => { if (message.status) progress?.(`OCR: ${message.status} (${Math.round((message.progress || 0) * 100)}%)`); },
+  });
+  try {
+    const pages = [];
+    if (mode === 'Scanned PDF') {
+      const file = requireFile(pdfFile, 'scanned PDF');
+      const { pdfView, renderPage } = await import('./pdf.js');
+      const view = await pdfView(file, '');
+      try {
+        for (let index = 0; index < view.numPages; index++) {
+          progress?.(`Rendering page ${index + 1} of ${view.numPages}…`);
+          const { canvas } = await renderPage(view, index, 2.5);
+          pages.push(canvas);
+        }
+      } finally { await view.loadingTask.destroy().catch(() => {}); }
+    } else {
+      const file = requireFile(files, 'image');
+      const image = await imageOf(file);
+      try {
+        const source = imageCanvas(image);
+        if (upscale && source.width < 1600) {
+          const scaled = canvasOf(source.width * 2, source.height * 2);
+          scaled.getContext('2d').drawImage(source, 0, 0, scaled.width, scaled.height);
+          pages.push(scaled);
+        } else pages.push(source);
+      } finally { image.close?.(); }
+    }
+    const texts = [];
+    const confidences = [];
+    for (const [index, canvas] of pages.entries()) {
+      progress?.(`Reading page ${index + 1} of ${pages.length}…`);
+      const { data } = await worker.recognize(canvas);
+      texts.push(data.text.trim());
+      confidences.push(data.confidence);
+    }
+    const text = texts.join('\n\n') + '\n';
+    const average = confidences.length ? Math.round(confidences.reduce((sum, value) => sum + value, 0) / confidences.length) : 0;
+    return { stats: { Pages: pages.length, 'Mean confidence (%)': average }, text: text.trim() ? text : '(No text was recognized. Try a sharper scan or upscale.)', files: [download(((mode === 'Scanned PDF' ? pdfFile?.[0]?.name : files?.[0]?.name) || 'ocr-result').replace(/\.[^.]+$/, '') + '-ocr.txt', text.trim() ? text : '(No text was recognized. Try a sharper scan or upscale.)\n', 'text/plain')], note: 'English only. Language data and engines are served locally from /ocr.' };
+  } finally { await worker.terminate().catch(() => {}); }
+});
+const pngCrcTable = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+const pngCrc = bytes => {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = pngCrcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+};
+function pngChunk(type, data) {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length);
+  out.set(new TextEncoder().encode(type), 4);
+  out.set(data, 8);
+  view.setUint32(8 + data.length, pngCrc(out.subarray(4, 8 + data.length)));
+  return out;
+}
+tools['png-quantize'] = tool('Quantize an image to a PNG-8 indexed palette (at most 256 colors) for smaller files.', [imageFiles, choice('colors', 'Maximum colors', ['256', '128', '64', '32']), toggle('dither', 'Bayer dithering', true)], async ({ files, colors, dither }) => {
+  const file = requireFile(files, 'image');
+  const image = await imageOf(file);
+  let canvas;
+  try { canvas = imageCanvas(image); } finally { image.close?.(); }
+  const { width, height } = canvas;
+  const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+  const total = width * height;
+  const stride = Math.max(1, Math.floor(total / 120000));
+  const samples = [];
+  for (let i = 0; i < total; i += stride) samples.push([pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]]);
+  let boxes = [samples];
+  while (boxes.length < Number(colors)) {
+    let best = -1, bestRange = -1, bestChannel = 0;
+    boxes.forEach((box, index) => {
+      if (box.length < 2) return;
+      for (let channel = 0; channel < 3; channel++) {
+        let min = 255, max = 0;
+        for (const point of box) { if (point[channel] < min) min = point[channel]; if (point[channel] > max) max = point[channel]; }
+        if (max - min > bestRange) { bestRange = max - min; best = index; bestChannel = channel; }
+      }
+    });
+    if (best < 0 || bestRange === 0) break;
+    const box = boxes.splice(best, 1)[0].sort((a, b) => a[bestChannel] - b[bestChannel]);
+    const middle = Math.floor(box.length / 2);
+    boxes.push(box.slice(0, middle), box.slice(middle));
+  }
+  const palette = boxes.filter(box => box.length).map(box => [0, 1, 2].map(channel => Math.round(box.reduce((sum, point) => sum + point[channel], 0) / box.length)));
+  if (!palette.length) palette.push([0, 0, 0]);
+  const bayer = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+  const indexes = new Uint8Array(total);
+  const alphas = new Array(palette.length).fill(255);
+  const nearestCache = new Map();
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const index = y * width + x;
+      const offset = index * 4;
+      let r = pixels[offset], g = pixels[offset + 1], b = pixels[offset + 2];
+      const alpha = pixels[offset + 3];
+      if (dither) {
+        const shift = (bayer[y % 4][x % 4] - 7.5) * 3;
+        r = clamp(Math.round(r + shift), 0, 255);
+        g = clamp(Math.round(g + shift), 0, 255);
+        b = clamp(Math.round(b + shift), 0, 255);
+      }
+      const key = (r << 16) | (g << 8) | b;
+      let nearest = nearestCache.get(key);
+      if (nearest === undefined) {
+        let bestDistance = Infinity;
+        nearest = 0;
+        palette.forEach((color, candidate) => {
+          const dr = r - color[0], dg = g - color[1], db = b - color[2];
+          const distance = dr * dr + dg * dg + db * db;
+          if (distance < bestDistance) { bestDistance = distance; nearest = candidate; }
+        });
+        nearestCache.set(key, nearest);
+      }
+      indexes[index] = nearest;
+      if (alpha < alphas[nearest]) alphas[nearest] = alpha;
+    }
+  }
+  const raw = new Uint8Array(height * (width + 1));
+  for (let y = 0; y < height; y++) {
+    raw[y * (width + 1)] = 0;
+    raw.set(indexes.subarray(y * width, (y + 1) * width), y * (width + 1) + 1);
+  }
+  const compressed = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+  const ihdr = new DataView(new ArrayBuffer(13));
+  ihdr.setUint32(0, width);
+  ihdr.setUint32(4, height);
+  ihdr.setUint8(8, 8);
+  ihdr.setUint8(9, 3);
+  const plte = new Uint8Array(palette.length * 3);
+  palette.forEach((color, index) => plte.set(color, index * 3));
+  const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk('IHDR', new Uint8Array(ihdr.buffer)), pngChunk('PLTE', plte)];
+  if (alphas.some(alpha => alpha < 255)) {
+    let lastAlpha = alphas.length - 1;
+    while (lastAlpha > 0 && alphas[lastAlpha] === 255) lastAlpha--;
+    parts.push(pngChunk('tRNS', new Uint8Array(alphas.slice(0, lastAlpha + 1))));
+  }
+  parts.push(pngChunk('IDAT', compressed), pngChunk('IEND', new Uint8Array(0)));
+  const blob = new Blob(parts, { type: 'image/png' });
+  return { stats: { 'Colors used': palette.length, 'Input bytes': file.size, 'Output bytes': blob.size, 'Saved (%)': file.size ? Math.round((1 - blob.size / file.size) * 100) : 0, Dimensions: width + ' × ' + height }, files: [download(basename(file.name) + '-png8.png', blob, 'image/png')] };
 });

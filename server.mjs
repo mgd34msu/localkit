@@ -1,42 +1,163 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { extname, resolve, sep } from 'node:path';
+import { createServer as createHttpServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = fileURLToPath(new URL('./dist/', import.meta.url)).replace(/\/$/, '');
-const port = Number(process.env.PORT || 8080);
-const host = process.env.HOST || '0.0.0.0';
+const serverDir = dirname(fileURLToPath(import.meta.url));
+const root = resolve(serverDir, 'dist');
+const startedAt = Date.now();
+const stats = { requests: 0, bytes: 0, paths: new Map() };
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.woff2': 'font/woff2', '.woff': 'font/woff',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json',
 };
 const policy = [
-  "default-src 'none'", "script-src 'self' 'wasm-unsafe-eval'", "style-src 'self' 'unsafe-inline'",
+  "default-src 'none'", `script-src 'self' 'wasm-unsafe-eval'${process.env.LOCALKIT_ALLOW_CUSTOM_TOOLS ? " 'unsafe-eval'" : ''}`, "style-src 'self' 'unsafe-inline'",
   "img-src 'self' blob: data:", "media-src 'self' blob: data:", "font-src 'self' blob: data:",
   "connect-src 'self' blob: data:", "worker-src 'self' blob:", "frame-src 'self' blob:",
   "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "object-src 'none'",
 ].join('; ');
 
-try {
-  await stat(resolve(root, 'index.html'));
-} catch {
-  console.error('LocalKit build is missing. Run npm run build before starting.');
-  process.exit(1);
+// Server configuration, lowest to highest precedence:
+// defaults < persisted settings (localkit-server.json) < .env file < environment variables.
+// Keys: HOST, PORT (HTTP), HTTPS_PORT, HTTPS_ENABLED (1/0), TLS_CERT, TLS_KEY.
+const configFile = resolve(serverDir, 'localkit-server.json');
+const legacyBindFile = resolve(serverDir, 'localkit-bind.json');
+const tlsDir = resolve(serverDir, 'localkit-tls');
+function parseDotEnv(path) {
+  const values = {};
+  try {
+    for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const match = trimmed.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+      if (!match) continue;
+      let value = match[2].trim();
+      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+      values[match[1]] = value;
+    }
+  } catch { /* no .env file */ }
+  return values;
 }
+const dotEnv = parseDotEnv(resolve(serverDir, '.env'));
+const envValue = (...keys) => {
+  for (const key of keys) {
+    if (process.env[key]) return process.env[key];
+    if (dotEnv[key]) return dotEnv[key];
+  }
+  return undefined;
+};
+function loadPersisted() {
+  const persisted = {};
+  try { Object.assign(persisted, JSON.parse(readFileSync(configFile, 'utf8'))); } catch { /* first run */ }
+  if (!persisted.host) {
+    try {
+      const legacy = JSON.parse(readFileSync(legacyBindFile, 'utf8'))?.host;
+      if (['127.0.0.1', '0.0.0.0'].includes(legacy)) persisted.host = legacy;
+    } catch { /* no legacy file */ }
+  }
+  return persisted;
+}
+const persisted = loadPersisted();
+const uploadedCert = resolve(tlsDir, 'cert.pem');
+const uploadedKey = resolve(tlsDir, 'key.pem');
+const resolvePath = value => value ? (value.startsWith('/') ? value : resolve(serverDir, value)) : null;
+const envCert = resolvePath(envValue('TLS_CERT', 'TLS_CERT_PATH'));
+const envKey = resolvePath(envValue('TLS_KEY', 'TLS_KEY_PATH'));
+const initialCert = envCert || (persisted.tlsUploaded ? uploadedCert : null);
+const initialKey = envKey || (persisted.tlsUploaded ? uploadedKey : null);
+const envHttpsEnabled = envValue('HTTPS_ENABLED');
+const state = {
+  host: envValue('HOST') || persisted.host || '0.0.0.0',
+  httpPort: Number(envValue('PORT') || persisted.httpPort || 8318),
+  httpsPort: Number(envValue('HTTPS_PORT') || persisted.httpsPort || 443),
+  httpsEnabled: envHttpsEnabled != null ? ['1', 'true', 'yes'].includes(envHttpsEnabled.toLowerCase()) : (envCert && envKey ? true : (persisted.httpsEnabled ?? Boolean(initialCert && initialKey))),
+  certPath: initialCert,
+  keyPath: initialKey,
+  httpServer: null,
+  httpsServer: null,
+};
+if (state.host === 'localhost') state.host = '127.0.0.1';
+function persist() {
+  try {
+    writeFileSync(configFile, JSON.stringify({
+      host: state.host, httpPort: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled,
+      tlsUploaded: Boolean(state.certPath === uploadedCert && state.keyPath === uploadedKey),
+    }, null, 2));
+  } catch { /* persistence is best-effort */ }
+}
+const loadBuildProfile = () => {
+  const base = { profile: process.env.LOCALKIT_PROFILE || 'full', version: 'dev', removedEngines: [] };
+  try { return { ...base, ...JSON.parse(readFileSync(resolve(root, 'build-profile.json'), 'utf8')) }; } catch { return base; }
+};
+const json = (response, value) => response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(value));
 
-createServer(async (request, response) => {
+const handler = async (request, response) => {
   response.setHeader('Content-Security-Policy', policy);
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('X-Content-Type-Options', 'nosniff');
+  const pathname = decodeURIComponent(new URL(request.url, 'http://localkit.local').pathname);
+  if (pathname === '/api/bind' || pathname === '/api/server') {
+    if (request.method !== 'POST') { response.writeHead(405, { Allow: 'POST' }).end(); return; }
+    let body = '';
+    request.on('data', chunk => { body += chunk; if (body.length > 512 * 1024) request.destroy(); });
+    request.on('end', async () => {
+      let payload = {};
+      try { payload = JSON.parse(body || '{}'); } catch { payload = null; }
+      if (!payload || typeof payload !== 'object') {
+        response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: 'Expected a JSON object.' }));
+        return;
+      }
+      if (pathname === '/api/bind') {
+        const next = payload.host === 'localhost' ? '127.0.0.1' : payload.host;
+        if (!['127.0.0.1', '0.0.0.0'].includes(next)) {
+          response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: 'host must be 127.0.0.1 or 0.0.0.0' }));
+          return;
+        }
+        // Reply first, then rebind: a LAN client switching to 127.0.0.1 loses its
+        // socket when the old listener closes, and must still get this response.
+        response.on('finish', () => { applyServerConfig({ host: next }).catch(error => console.error('Rebind failed:', error.message)); });
+        json(response, { ok: true, host: next, port: state.httpPort });
+        return;
+      }
+      const nextHostPeek = payload.host === 'localhost' ? '127.0.0.1' : payload.host;
+      if (nextHostPeek && nextHostPeek !== state.host) {
+        // Reply first, then rebind: closing the listener waits for this response
+        // to finish, so awaiting the rebind here would deadlock.
+        response.on('finish', () => { applyServerConfig(payload).catch(error => console.error('Server settings failed:', error.message)); });
+        json(response, { ok: true, host: nextHostPeek, httpPort: validPort(payload.httpPort ?? state.httpPort, state.httpPort), httpsPort: validPort(payload.httpsPort ?? state.httpsPort, state.httpsPort), httpsEnabled: payload.httpsEnabled == null ? state.httpsEnabled : Boolean(payload.httpsEnabled) });
+        return;
+      }
+      try {
+        const applied = await applyServerConfig(payload);
+        json(response, { ok: true, ...applied });
+      } catch (error) {
+        response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: String(error?.message || error) }));
+      }
+    });
+    return;
+  }
   if (!['GET', 'HEAD'].includes(request.method)) {
     response.writeHead(405, { Allow: 'GET, HEAD' }).end();
     return;
   }
   try {
-    const pathname = decodeURIComponent(new URL(request.url, 'http://localkit.local').pathname);
+    if (pathname === '/healthz') { const bp = loadBuildProfile(); return json(response, { ok: true, version: bp.version, profile: bp.profile, host: state.host, port: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled, uptimeSec: Math.floor((Date.now() - startedAt) / 1000) }); }
+    if (pathname === '/api/stats') {
+      const bp = loadBuildProfile();
+      return json(response, {
+        version: bp.version, profile: bp.profile, removedEngines: bp.removedEngines || [], host: state.host, port: state.httpPort,
+        httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled, tlsHasCert: Boolean(state.certPath && state.keyPath),
+        startedAt: new Date(startedAt).toISOString(), uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+        requests: stats.requests, bytesServed: stats.bytes, topPaths: [...stats.paths].sort((a, b) => b[1] - a[1]).slice(0, 10),
+      });
+    }
+    stats.requests++;
+    stats.paths.set(pathname, (stats.paths.get(pathname) || 0) + 1);
     if (pathname === '/lan-request.js') {
       response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; connect-src http: https:");
     }
@@ -50,6 +171,7 @@ createServer(async (request, response) => {
       response.writeHead(404).end();
       return;
     }
+    stats.bytes += details.size;
     response.writeHead(200, {
       'Content-Type': types[extname(filename)] || 'application/octet-stream',
       'Content-Length': details.size,
@@ -60,4 +182,108 @@ createServer(async (request, response) => {
   } catch (error) {
     response.writeHead(['URIError', 'TypeError'].includes(error.name) ? 400 : 404).end();
   }
-}).listen(port, host, () => console.log(`LocalKit listening on http://${host}:${port}`));
+};
+
+const listenOn = (server, port, host) => new Promise((resolvePromise, rejectPromise) => {
+  server.once('error', rejectPromise);
+  server.listen(port, host, () => { server.removeListener('error', rejectPromise); resolvePromise(); });
+});
+const closeServer = server => new Promise(resolvePromise => {
+  if (!server?.listening) return resolvePromise();
+  server.close(() => resolvePromise());
+  // Keep-alive sockets that keep polling would otherwise hold the listener open
+  // until their timeout; drop them so the rebind completes immediately.
+  server.closeAllConnections?.();
+});
+function readTlsCredentials(certPath, keyPath) {
+  if (!certPath || !existsSync(certPath)) throw new Error('TLS certificate file is missing. Upload a certificate or set TLS_CERT.');
+  if (!keyPath || !existsSync(keyPath)) throw new Error('TLS key file is missing. Upload a key or set TLS_KEY.');
+  return { cert: readFileSync(certPath), key: readFileSync(keyPath) };
+}
+async function startHttps(certPath, keyPath) {
+  const credentials = readTlsCredentials(certPath, keyPath);
+  const server = createHttpsServer(credentials, handler);
+  await listenOn(server, state.httpsPort, state.host);
+  return server;
+}
+const validPort = (value, fallback) => {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+};
+async function applyServerConfig(payload = {}) {
+  const nextHost = payload.host === 'localhost' ? '127.0.0.1' : (payload.host ?? state.host);
+  if (!['127.0.0.1', '0.0.0.0'].includes(nextHost)) throw new Error('Host must be 127.0.0.1 or 0.0.0.0.');
+  const nextHttpPort = validPort(payload.httpPort ?? state.httpPort, state.httpPort);
+  const nextHttpsPort = validPort(payload.httpsPort ?? state.httpsPort, state.httpsPort);
+  const nextHttpsEnabled = payload.httpsEnabled == null ? state.httpsEnabled : Boolean(payload.httpsEnabled);
+  if (nextHttpsEnabled && nextHttpPort === nextHttpsPort) throw new Error('HTTP and HTTPS ports must be different.');
+  let certPath = state.certPath;
+  let keyPath = state.keyPath;
+  const replacingCreds = typeof payload.certText === 'string' || typeof payload.keyText === 'string';
+  if (replacingCreds) {
+    if (!payload.certText || !payload.keyText) throw new Error('Upload both the certificate and the key, or neither.');
+    mkdirSync(tlsDir, { recursive: true });
+    writeFileSync(uploadedCert, payload.certText, { mode: 0o644 });
+    writeFileSync(uploadedKey, payload.keyText, { mode: 0o600 });
+    certPath = uploadedCert;
+    keyPath = uploadedKey;
+  }
+  if (nextHttpsEnabled && (!certPath || !keyPath)) throw new Error('HTTPS needs a certificate and key. Upload them in Settings or set TLS_CERT and TLS_KEY.');
+  const hostChanged = nextHost !== state.host;
+  const httpPortChanged = nextHttpPort !== state.httpPort;
+  const httpsChanged = replacingCreds || nextHttpsPort !== state.httpsPort || nextHttpsEnabled !== state.httpsEnabled;
+  state.host = nextHost;
+  state.certPath = certPath;
+  state.keyPath = keyPath;
+  let httpsServer = state.httpsServer;
+  if (hostChanged) {
+    const previousHttps = httpsServer;
+    await closeServer(state.httpServer);
+    if (previousHttps) await closeServer(previousHttps);
+    state.httpServer = createHttpServer(handler);
+    await listenOn(state.httpServer, nextHttpPort, nextHost);
+    state.httpPort = nextHttpPort;
+    state.httpsPort = nextHttpsPort;
+    httpsServer = null;
+    if (nextHttpsEnabled) httpsServer = await startHttps(certPath, keyPath);
+  } else {
+    if (httpsChanged) {
+      if (httpsServer) { await closeServer(httpsServer); httpsServer = null; }
+      state.httpsPort = nextHttpsPort;
+      if (nextHttpsEnabled) httpsServer = await startHttps(certPath, keyPath);
+    }
+    if (httpPortChanged) {
+      const replacement = createHttpServer(handler);
+      await listenOn(replacement, nextHttpPort, nextHost);
+      await closeServer(state.httpServer);
+      state.httpServer = replacement;
+      state.httpPort = nextHttpPort;
+    }
+  }
+  state.httpsServer = httpsServer;
+  state.httpsEnabled = nextHttpsEnabled;
+  state.httpsPort = nextHttpsPort;
+  persist();
+  console.log(`LocalKit listening on http://${state.host}:${state.httpPort}${state.httpsEnabled ? ` and https://${state.host}:${state.httpsPort}` : ''}`);
+  return { host: state.host, httpPort: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled };
+}
+
+try {
+  await stat(resolve(root, 'index.html'));
+} catch {
+  console.error('LocalKit build is missing. Run npm run build before starting.');
+  process.exit(1);
+}
+state.httpServer = createHttpServer(handler);
+await listenOn(state.httpServer, state.httpPort, state.host);
+console.log(`LocalKit listening on http://${state.host}:${state.httpPort}`);
+if (state.httpsEnabled) {
+  try {
+    state.httpsServer = await startHttps(state.certPath, state.keyPath);
+    console.log(`LocalKit listening on https://${state.host}:${state.httpsPort}`);
+  } catch (error) {
+    console.error(`HTTPS could not start (${error.message}). Continuing on HTTP only; fix TLS_CERT/TLS_KEY or the uploaded files, then re-apply in Settings.`);
+    state.httpsEnabled = false;
+    state.httpsServer = null;
+  }
+}

@@ -359,3 +359,234 @@ for (const [id, mode] of [['barcode-generator', 'code128'], ['ean-barcode', 'ean
     return { files: [download(type + '.svg', svg, 'image/svg+xml')] };
   });
 }
+
+const icsEscape = value => String(value).replaceAll('\\', '\\\\').replaceAll(';', '\\;').replaceAll(',', '\\,').replaceAll('\n', '\\n');
+const icsFold = line => {
+  const parts = [];
+  let current = line;
+  while (current.length > 75) { parts.push(current.slice(0, 75)); current = ' ' + current.slice(75); }
+  parts.push(current);
+  return parts.join('\r\n');
+};
+const icsStamp = date => date.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+const parseIcsDate = value => {
+  const match = value.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?/);
+  if (!match) return null;
+  const [, y, mo, d, h = '0', mi = '0', s = '0', z] = match;
+  return z ? new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi, +s)) : new Date(y, +mo - 1, +d, +h, +mi, +s);
+};
+tools['ics-generator'] = tool('Generate an iCalendar (.ics) event file.', [field('title', 'Title', 'Team sync'), field('start', 'Start', '2026-01-15T09:00', 'datetime-local'), field('end', 'End', '2026-01-15T10:00', 'datetime-local'), field('location', 'Location'), text('description', 'Description', 'Weekly sync.'), toggle('allDay', 'All day'), choice('repeat', 'Repeat', ['None', 'Daily', 'Weekly', 'Monthly', 'Yearly'])], ({ title, start, end, location, description, allDay, repeat }) => {
+  const linesOut = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//LocalKit//Calendar//EN', 'BEGIN:VEVENT', 'UID:' + Date.now() + '@localkit', 'DTSTAMP:' + icsStamp(new Date())];
+  if (allDay) {
+    const day = start.slice(0, 10).replaceAll('-', '');
+    linesOut.push('DTSTART;VALUE=DATE:' + day, 'DTEND;VALUE=DATE:' + day);
+  } else {
+    const startDate = new Date(start), endDate = new Date(end);
+    if (Number.isNaN(startDate) || Number.isNaN(endDate)) throw new Error('Enter valid start and end times.');
+    linesOut.push('DTSTART:' + icsStamp(startDate), 'DTEND:' + icsStamp(endDate));
+  }
+  if (repeat !== 'None') linesOut.push('RRULE:FREQ=' + repeat.toUpperCase());
+  linesOut.push('SUMMARY:' + icsEscape(title), ...(location.trim() ? ['LOCATION:' + icsEscape(location)] : []), ...(description.trim() ? ['DESCRIPTION:' + icsEscape(description)] : []), 'END:VEVENT', 'END:VCALENDAR');
+  const ics = linesOut.map(icsFold).join('\r\n') + '\r\n';
+  return { text: ics, files: [download('event.ics', ics, 'text/calendar')] };
+});
+tools['ics-parser'] = tool('List the events inside an .ics file.', [text('input', 'iCalendar text', 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1@localkit\r\nSUMMARY:Team sync\r\nDTSTART:20260115T090000Z\r\nDTEND:20260115T100000Z\r\nLOCATION:Room 1\r\nEND:VEVENT\r\nEND:VCALENDAR'), files('.ics', false, 'Open .ics file')], async ({ input, files: chosen }) => {
+  const source = chosen?.[0] ? await chosen[0].text() : input;
+  const unfolded = source.replace(/\r?\n[ \t]/g, '');
+  const events = [...unfolded.matchAll(/BEGIN:VEVENT([\s\S]*?)END:VEVENT/g)].map(block => {
+    const fields = {};
+    for (const line of block[1].split(/\r?\n/)) {
+      const colon = line.indexOf(':');
+      if (colon > 0) fields[line.slice(0, colon).split(';')[0].toUpperCase()] = line.slice(colon + 1);
+    }
+    return fields;
+  });
+  if (!events.length) throw new Error('No VEVENT entries were found.');
+  const rows = events.map(event => [event.SUMMARY || '(untitled)', event.DTSTART || '—', event.DTEND || '—', event.LOCATION || '—', event.RRULE || '—']);
+  return { stats: { Events: rows.length }, table: { headers: ['Title', 'Start', 'End', 'Location', 'Repeat'], rows }, text: rows.map(row => `${row[1]}  ${row[0]}${row[3] !== '—' ? ' @ ' + row[3] : ''}`).join('\n') };
+});
+const allZones = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return ['UTC', 'Europe/London', 'America/New_York', 'Asia/Tokyo', 'Australia/Sydney']; } })();
+function zoneParts(date, zone) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const get = type => parts.find(part => part.type === type)?.value || '';
+  return { date: `${get('year')}-${get('month')}-${get('day')}`, hour: Number(get('hour')), minute: Number(get('minute')) };
+}
+tools['meeting-window-finder'] = tool('Find overlapping working hours across three time zones on one date.', [choice('zoneA', 'Zone 1', allZones, 'Europe/London'), choice('zoneB', 'Zone 2', allZones, 'America/New_York'), choice('zoneC', 'Zone 3', allZones, 'Asia/Tokyo'), field('date', 'Date', new Date().toISOString().slice(0, 10), 'date'), number('startHour', 'Workday starts (local hour)', 9, { min: 0, max: 23 }), number('endHour', 'Workday ends (local hour)', 17, { min: 1, max: 24 })], ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
+  const zones = [zoneA, zoneB, zoneC];
+  const windows = [];
+  let runStart = null;
+  const base = new Date(date + 'T00:00:00Z').getTime();
+  for (let offset = -86400000; offset <= 172800000; offset += 900000) {
+    const instant = new Date(base + offset);
+    const ok = zones.every(zone => {
+      const parts = zoneParts(instant, zone);
+      return parts.date === date && parts.hour >= Number(startHour) && parts.hour + parts.minute / 60 < Number(endHour);
+    });
+    if (ok && runStart === null) runStart = instant;
+    if (!ok && runStart !== null) { windows.push([runStart, new Date(instant.getTime() - 900000)]); runStart = null; }
+  }
+  if (runStart) windows.push([runStart, new Date(base + 172800000)]);
+  const format = (instant, zone) => {
+    const parts = zoneParts(instant, zone);
+    return `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
+  };
+  const rows = windows.map(([from, to]) => [format(from, 'UTC') + ' UTC', windows.length ? `${format(from, zoneA)}–${format(new Date(to.getTime() + 900000), zoneA)}` : '', `${format(from, zoneB)}–${format(new Date(to.getTime() + 900000), zoneB)}`, `${format(from, zoneC)}–${format(new Date(to.getTime() + 900000), zoneC)}`]);
+  const text = rows.length ? rows.map(row => `${row[0]} · ${row[1]} · ${row[2]} · ${row[3]}`).join('\n') : `No overlapping window on ${date} with ${startHour}:00-${endHour}:00 in all three zones.`;
+  return { stats: { Windows: rows.length }, table: rows.length ? { headers: ['Window (UTC)', zoneA, zoneB, zoneC], rows } : undefined, text };
+});
+tools['race-splits-generator'] = tool('Generate per-kilometer or per-mile split times for a target finish.', [num('distance', 'Distance (km)', 42.195), num('minutes', 'Target time (minutes)', 210), choice('unit', 'Split unit', ['Kilometers', 'Miles'])], ({ distance, minutes, unit }) => {
+  const totalSeconds = Number(minutes) * 60;
+  const stepKm = unit === 'Miles' ? 1.609344 : 1;
+  const formatClock = seconds => {
+    const total = Math.round(seconds);
+    const h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
+    return (h ? h + ':' : '') + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  };
+  const rows = [];
+  for (let km = stepKm; km < Number(distance) - 1e-9; km += stepKm) {
+    rows.push([unit === 'Miles' ? Math.round(km / stepKm * 10) / 10 + ' mi' : Math.round(km) + ' km', formatClock(totalSeconds * km / Number(distance)), formatClock(totalSeconds * stepKm / Number(distance))]);
+  }
+  rows.push(['Finish', formatClock(totalSeconds), '—']);
+  const csv = 'Point,Clock,Pace\n' + rows.map(row => row.join(',')).join('\n') + '\n';
+  return { stats: { Splits: rows.length, ['Pace per ' + (unit === 'Miles' ? 'mile' : 'km')]: formatClock(totalSeconds * stepKm / Number(distance)) }, table: { headers: ['Point', 'Clock', 'Split time'], rows }, files: [download('race-splits.csv', csv, 'text/csv')] };
+});
+tools['sleep-calculator'] = tool('Suggest bedtimes or wake times from 90-minute sleep cycles.', [choice('mode', 'Anchor', ['Wake up at', 'Go to bed at']), field('time', 'Time (HH:MM)', '07:00'), num('fallAsleep', 'Minutes to fall asleep', 15)], ({ mode, time, fallAsleep }) => {
+  const match = time.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) throw new Error('Enter the time as HH:MM.');
+  const base = Number(match[1]) * 60 + Number(match[2]);
+  const rows = [];
+  for (const cycles of [6, 5, 4, 3, 2]) {
+    const sleepMinutes = cycles * 90;
+    const target = mode === 'Wake up at' ? base - sleepMinutes - Number(fallAsleep) : base + Number(fallAsleep) + sleepMinutes;
+    const normalized = ((target % 1440) + 1440) % 1440;
+    rows.push([cycles + ' cycles (' + (sleepMinutes / 60).toFixed(1) + ' h)', `${String(Math.floor(normalized / 60)).padStart(2, '0')}:${String(normalized % 60).padStart(2, '0')}`]);
+  }
+  return { stats: { Anchor: mode + ' ' + time }, table: { headers: ['Sleep', mode === 'Wake up at' ? 'Go to bed' : 'Wake up'], rows }, note: 'Cycles are a simplification. Individual sleep varies widely.' };
+});
+const awgResistance = { 18: 20.95, 16: 13.17, 14: 8.28, 12: 5.21, 10: 3.28, 8: 2.06, 6: 1.30, 4: 0.82, 2: 0.52 };
+tools['voltage-drop-calculator'] = tool('Estimate voltage drop and size a wire gauge for a run.', [num('length', 'One-way length (m)', 25), choice('gauge', 'Wire gauge (AWG)', Object.keys(awgResistance).map(String), '12'), num('amps', 'Load (amps)', 10), choice('system', 'System voltage', ['12 V', '24 V', '120 V', '230 V'])], ({ length, gauge, amps, system }) => {
+  const resistance = awgResistance[gauge];
+  const drop = 2 * Number(length) * (resistance / 1000) * Number(amps);
+  const volts = Number(system.split(' ')[0]);
+  const percent = drop / volts * 100;
+  return stats({ 'Voltage drop (V)': Math.round(drop * 1000) / 1000, 'Drop (%)': Math.round(percent * 100) / 100, Verdict: percent <= 3 ? 'Within 3% (good practice)' : percent <= 5 ? 'Over 3%; acceptable in some designs' : 'Over 5%; choose thicker wire', 'Wire (AWG)': gauge });
+});
+tools['bandwidth-calculator'] = tool('Convert bitrate and duration into file size and download times.', [num('bitrate', 'Bitrate (Mbps)', 25), num('minutes', 'Duration (minutes)', 90)], ({ bitrate, minutes }) => {
+  const megabytes = Number(bitrate) * 60 * Number(minutes) / 8;
+  const rows = [10, 25, 50, 100, 500, 1000].map(speed => {
+    const seconds = megabytes * 8 / speed;
+    return [speed + ' Mbps', seconds >= 3600 ? Math.round(seconds / 3600 * 10) / 10 + ' h' : Math.round(seconds) + ' s'];
+  });
+  return { ...stats({ 'File size (MB)': Math.round(megabytes), 'File size (GB)': Math.round(megabytes / 1024 * 1000) / 1000 }), table: { headers: ['Connection', 'Download time'], rows } };
+});
+const cookingDensities = { 'Flour (plain)': 0.593, 'Sugar (granulated)': 0.85, Butter: 0.961, Water: 1, Rice: 0.85, 'Cocoa powder': 0.5, Honey: 1.42, 'Olive oil': 0.917, 'Milk': 1.03 };
+tools['cooking-converter'] = tool('Convert cooking measures through grams using ingredient densities.', [choice('ingredient', 'Ingredient', Object.keys(cookingDensities)), num('amount', 'Amount', 2), choice('from', 'From unit', ['cups', 'tablespoons', 'teaspoons', 'milliliters', 'grams', 'ounces'])], ({ ingredient, amount, from }) => {
+  const density = cookingDensities[ingredient];
+  const milliliters = ({ cups: 236.588, tablespoons: 14.787, teaspoons: 4.929, milliliters: 1 })[from];
+  const grams = milliliters ? Number(amount) * milliliters * density : from === 'grams' ? Number(amount) : Number(amount) * 28.35;
+  const ml = grams / density;
+  return stats({ Grams: Math.round(grams), Milliliters: Math.round(ml), Cups: Math.round(ml / 236.588 * 100) / 100, Tablespoons: Math.round(ml / 14.787 * 10) / 10, Ounces: Math.round(grams / 28.35 * 100) / 100, Ingredient: ingredient });
+});
+const shoeSizes = [
+  ['6', '5.5', '38.5', '24.0'], ['7', '6', '40', '25.0'], ['7.5', '6.5', '40.5', '25.4'], ['8', '7', '41', '25.7'], ['8.5', '7.5', '42', '26.0'],
+  ['9', '8', '42.5', '26.4'], ['9.5', '8.5', '43', '26.7'], ['10', '9', '44', '27.1'], ['11', '10', '45', '27.7'], ['12', '11', '46', '28.3'], ['13', '12', '47.5', '29.2'],
+];
+const clothingSizes = [
+  ['XS', 'XS', '44', '33-35'], ['S', 'S', '46', '35-38'], ['M', 'M', '48-50', '38-41'], ['L', 'L', '52-54', '41-44'],
+  ['XL', 'XL', '56', '44-48'], ['2XL', '2XL', '58-60', '48-52'], ['3XL', '3XL', '62-64', '52-56'],
+];
+for (const id of ['shoe-size-converter', 'clothing-size-converter']) {
+  const isShoe = id.startsWith('shoe');
+  tools[id] = tool(isShoe ? 'Convert shoe sizes between US, UK, EU, and centimeter systems.' : 'Convert clothing sizes between US, UK, and EU systems.', [
+    choice('from', 'From system', isShoe ? ['US', 'UK', 'EU', 'CM'] : ['US', 'UK', 'EU']),
+    field('size', 'Size', isShoe ? '7' : 'M'),
+  ], ({ from, size }) => {
+    if (isShoe) {
+      const column = { US: 0, UK: 1, EU: 2, CM: 3 }[from];
+      const wanted = Number(size);
+      const row = shoeSizes.find(entry => Math.abs(Number(entry[column]) - wanted) < 0.251);
+      if (!row) throw new Error(`No ${from} size "${size}" in the table. Men's sizes are shown.`);
+      return { stats: { US: row[0], UK: row[1], EU: row[2], CM: row[3] }, table: { headers: ['US', 'UK', 'EU', 'CM'], rows: [row] } };
+    }
+    const column = { US: 0, UK: 1, EU: 2 }[from];
+    const wanted = size.trim().toUpperCase();
+    const row = clothingSizes.find(entry => entry[column].toUpperCase() === wanted || entry[column].split('-').includes(wanted));
+    if (!row) throw new Error(`No ${from} size "${size}" in the table. Men's sizes are shown.`);
+    return { stats: { US: row[0], UK: row[1], EU: row[2], Chest: row[3] + ' in' }, table: { headers: ['US', 'UK', 'EU', 'Chest'], rows: [row] } };
+  });
+}
+tools['qr-label-sheet'] = tool('Print a sheet of QR labels from a list of values.', [text('input', 'Values, one per line', 'https://example.local/a\nhttps://example.local/b'), field('caption', 'Label under each QR (optional)'), integer('columns', 'Columns per row', 4, 1, 8), field('footerText', 'Footer text (optional)')], async ({ input, caption, columns, footerText }) => {
+  const { default: QRCode } = await import('qrcode');
+  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
+  const values = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (!values.length) throw new Error('Enter at least one value per line.');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const cols = Math.min(8, Math.max(1, Number(columns)));
+  const cell = 140;
+  const rowsPerPage = 5;
+  let page = null, index = 0;
+  for (const value of values) {
+    if (index % (cols * rowsPerPage) === 0) page = doc.addPage([595, 842]);
+    const col = index % cols;
+    const slot = index % (cols * rowsPerPage);
+    const r = Math.floor(slot / cols);
+    const dataUrl = await QRCode.toDataURL(value, { width: 280, margin: 1, errorCorrectionLevel: 'M' });
+    const bytes = Uint8Array.from(atob(dataUrl.split(',')[1]), char => char.charCodeAt(0));
+    const image = await doc.embedPng(bytes);
+    const x = 36 + col * cell, y = 842 - 150 - r * 150;
+    page.drawImage(image, { x, y, width: 110, height: 110 });
+    if (caption.trim()) page.drawText(caption.trim().slice(0, 24), { x, y: y - 14, size: 9, font, color: rgb(0.2, 0.2, 0.2) });
+    index++;
+  }
+  if (footerText?.trim()) for (const page of doc.getPages()) page.drawText(footerText.trim().slice(0, 90), { x: 36, y: 24, size: 9, font, color: rgb(0.4, 0.45, 0.4) });
+  return { stats: { Labels: values.length, Columns: cols }, files: [download('qr-labels.pdf', await doc.save(), 'application/pdf')] };
+});
+for (const [id, description, widget] of [
+  ['emoji-picker', 'Search and copy emoji without leaving the page.', 'emoji-picker'],
+  ['tap-tempo', 'Tap a tempo and read the BPM.', 'tap-tempo'],
+  ['interval-timer', 'Work/rest interval timer for training and focus rounds.', 'interval-timer'],
+  ['countdown-board', 'A board of named countdowns to future events.', 'countdown-board'],
+  ['scratchpad', 'An autosaving scratchpad kept only in this browser.', 'scratchpad'],
+  ['whiteboard', 'Draw on a whiteboard and download the result as PNG.', 'whiteboard'],
+  ['kanban-board', 'A local kanban board with drag-and-drop cards.', 'kanban-board'],
+  ['piano-keyboard', 'Play a one-octave piano, record sequences, and copy them.', 'piano-keyboard'],
+  ['barcode-scanner', 'Scan QR codes and barcodes with the camera or a still image.', 'barcode-scanner'],
+  ['secure-notes', 'Passphrase-encrypted notes stored only in this browser.', 'secure-notes'],
+  ['font-specimen', 'Preview a font file at any size and download a PNG specimen.', 'font-specimen'],
+  ['clipboard-manager', 'Capture clipboard text and images into a local history.', 'clipboard-manager'],
+  ['snippets', 'Save reusable text snippets and copy them anywhere.', 'snippets'],
+  ['habit-tracker', 'Track daily habits with a 14-day grid and streaks.', 'habit-tracker'],
+  ['budget-tracker', 'Track income and expenses with running totals.', 'budget-tracker'],
+  ['noise-mixer', 'Mix generated white, pink, brown noise, and rain locally.', 'noise-mixer'],
+  ['m3u-player', 'Play an M3U playlist with matching local audio files.', 'm3u-player'],
+  ['eyedropper-picker', 'Pick colors from anywhere on screen and keep a swatch history.', 'eyedropper-picker'],
+  ['serial-console', 'Talk to a USB serial device with Web Serial.', 'serial-console'],
+  ['bubble-level', 'A bubble level from device motion, or by dragging.', 'bubble-level'],
+  ['camera-filters', 'Preview live camera filters and capture a framed photo.', 'camera-filters'],
+  ['flashcards', 'Flip through flashcards made from term = definition lines.', 'flashcards'],
+  ['typing-test', 'Measure typing speed and accuracy against a passage.', 'typing-test'],
+  ['ear-trainer', 'Train interval recognition by ear.', 'ear-trainer'],
+  ['chord-library', 'Look up guitar chord diagrams and piano notes.', 'chord-library'],
+  ['logic-gates', 'See how logic gates combine two inputs, with truth tables.', 'logic-gates'],
+  ['fake-terminal', 'A harmless simulated shell that runs in the tab.', 'fake-terminal'],
+  ['snake-game', 'Play Snake with arrow keys, WASD, or on-screen buttons.', 'snake-game'],
+  ['minesweeper', 'Play Minesweeper at three difficulties.', 'minesweeper'],
+  ['game-2048', 'Play 2048: slide and merge numbered tiles.', 'game-2048'],
+  ['subscriptions-tracker', 'Total your subscriptions cost per month and year.', 'subscriptions-tracker'],
+  ['calendar-planner', 'A month calendar with a private note per day.', 'calendar-planner'],
+  ['days-until', 'Count down the days until an event.', 'days-until'],
+  ['bpm-key-finder', 'Tap a tempo or analyze a track for BPM and key.', 'bpm-key-finder'],
+  ['colorblind-simulator', 'Preview images under common color-vision deficiencies.', 'colorblind-simulator'],
+  ['image-editor', 'Full layered image editor (Studio) plus streamlined Express mode: layers, selections, painting, effects, borders, collage, and export.', 'image-editor'],
+  ['gif-editor', 'Edit an animated GIF frame by frame: reorder, delete, retime, resize, and export.', 'gif-editor'],
+  ['pdf-suite', 'Full PDF workspace: page thumbnails, reorder/rotate/crop, annotations, stamps, metadata, merge/split, export.', 'pdf-suite'],
+  ['data-suite', 'Spreadsheet workbench: editable grid with formulas, pivot, charts, DuckDB SQL, and CSV/JSON/XLSX export.', 'data-suite'],
+  ['video-suite', 'Timeline video editor: stack clips, trim, crop, rotate, text overlays, subtitles, and ffmpeg export.', 'video-suite'],
+  ['audio-suite', 'Multitrack audio editor: waveform trims, gain/pan/EQ/fades, offline mixdown, WAV/MP3 export.', 'audio-suite'],
+  ['text-suite', 'Text workbench: line-numbered editor, find/replace, transforms, markdown preview, diff, and save.', 'text-suite'],
+  ['vector-suite', 'SVG editor: shapes, pen paths with node editing, text, import/export SVG and PNG.', 'vector-suite'],
+  ['document-suite', 'Document builder: templates, live line-item totals, branding kit, recurring packs, PDF export.', 'document-suite'],
+  ['social-suite', 'One design to every platform size, with safe-area guides, caption kit, and ZIP export.', 'social-suite'],
+  ['vault-suite', 'One master password for password entries, TOTP codes, encrypted files, and signing keys.', 'vault-suite'],
+]) tools[id] = tool(description, [], null, { widget });

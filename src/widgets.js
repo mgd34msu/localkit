@@ -1,11 +1,113 @@
 import { canvasOf, imageBlob } from './tools/images.js';
+import { engineTask } from './tools/media.js';
+import { download } from './tools/schema.js';
+import { load, save, encryptText, decryptText } from './storage.js';
+import { icon } from './icons.js';
+
+// Turn stacked editor groups in Studio side rails into dock panels with chrome
+// headers and collapse toggles (Pixlr/Photoshop/Acrobat/Premiere/Audacity/
+// Illustrator/Canva/Bitwarden style). Dynamic props boxes ([data-layer-props],
+// [data-props]) render their own dock head/body and are skipped here; the
+// delegated toggle handler below still drives them.
+const DOCK_PANEL_SEL = '.editor-side .editor-group, .pdf-side .editor-group, .data-side .editor-group, .video-side .editor-group, .audio-side .editor-group, .text-side .editor-group, .vector-side .editor-group, .document-side .editor-group, .social-inspector > .social-panel, .vault-inspector > .vault-panel, .gif-options > .gif-card, [data-dock-modal-body] .editor-group, [data-dock-modal-body] .social-panel';
+const DOCK_SKIP = '[data-layer-props], [data-props], .navigate-panel, .dock-panel';
+function enhanceDockPanels(host) {
+  if (!host?.querySelectorAll) return;
+  if (!host.dataset?.dockWired) {
+    host.dataset.dockWired = '1';
+    host.addEventListener('click', event => {
+      const toggle = event.target.closest?.('[data-dock-toggle]');
+      if (!toggle) return;
+      const panel = toggle.closest('.dock-panel');
+      if (!panel) return;
+      panel.classList.toggle('is-collapsed');
+      toggle.setAttribute('aria-expanded', String(!panel.classList.contains('is-collapsed')));
+    });
+  }
+  host.querySelectorAll(DOCK_PANEL_SEL).forEach(panel => {
+    if (panel.matches(DOCK_SKIP) || panel.querySelector(':scope > .dock-head')) return;
+    const titleEl = panel.querySelector(':scope > strong, :scope > h4, :scope > h3');
+    const body = document.createElement('div');
+    body.className = 'dock-body';
+    [...panel.childNodes].forEach(node => {
+      if (node === titleEl) return;
+      if (node.nodeType === 3 && !node.textContent.trim()) return;
+      body.append(node);
+    });
+    const head = document.createElement('div');
+    head.className = 'dock-head';
+    const title = document.createElement('span');
+    title.className = 'dock-title';
+    title.textContent = titleEl ? titleEl.textContent.trim() : 'Panel';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'dock-toggle';
+    btn.dataset.dockToggle = '';
+    btn.setAttribute('aria-expanded', 'true');
+    btn.setAttribute('aria-label', `Collapse ${title.textContent} panel`);
+    btn.innerHTML = icon('down', 15);
+    head.append(title, btn);
+    titleEl?.remove();
+    panel.classList.add('dock-panel');
+    panel.prepend(head);
+    panel.append(body);
+  });
+}
+
+let sharedAudio = null;
+function playTone(frequency = 600, duration = 0.12) {
+  try {
+    sharedAudio ||= new AudioContext();
+    sharedAudio.resume();
+    const oscillator = sharedAudio.createOscillator();
+    const volume = sharedAudio.createGain();
+    oscillator.frequency.value = frequency;
+    volume.gain.value = 0.06;
+    oscillator.connect(volume).connect(sharedAudio.destination);
+    oscillator.start();
+    volume.gain.exponentialRampToValueAtTime(0.001, sharedAudio.currentTime + duration);
+    oscillator.stop(sharedAudio.currentTime + duration + 0.02);
+  } catch { /* Audio is best-effort in headless or blocked contexts. */ }
+}
 
 const formatClock = milliseconds => {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(part => String(part).padStart(2, '0')).join(':');
 };
 
-export function mountWidget(host, widget) {
+function feedFilesToWidget(host, files) {
+  if (!files?.length) return true;
+  const accepts = (accept, file) => {
+    if (!accept) return true;
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    return accept.split(',').map(s => s.trim().toLowerCase()).some(token => {
+      if (token.startsWith('.')) return token.slice(1) === ext;
+      if (token.endsWith('/*')) return (file.type || '').startsWith(token.slice(0, -1));
+      return token === (file.type || '').toLowerCase();
+    });
+  };
+  const inputs = [...host.querySelectorAll('input[type="file"]')];
+  const input = inputs.find(i => files.some(f => accepts(i.accept, f))) || inputs[0];
+  if (!input) return false;
+  try {
+    const transfer = new DataTransfer();
+    files.forEach(f => transfer.items.add(f));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return input.files.length > 0;
+  } catch { return false; }
+}
+function feedWidgetWithRetry(host, files) {
+  let tries = 0;
+  const attempt = () => {
+    if (!host.isConnected) return;
+    if (feedFilesToWidget(host, files)) return;
+    if (++tries < 40) setTimeout(attempt, 250);
+  };
+  attempt();
+}
+export function mountWidget(host, widget, pendingFiles) {
   if (widget === 'keyboard') {
     host.innerHTML = '<div class="widget-panel"><p>Press any key while this page is focused.</p><div class="clock-face">…</div><pre class="text-output"></pre></div>';
     const onKey = event => {
@@ -35,6 +137,59 @@ export function mountWidget(host, widget) {
     select.addEventListener('change', update);
     update();
     return () => clearInterval(interval);
+  }
+  const custom = {
+    'emoji-picker': mountEmojiPicker, 'scratchpad': mountScratchpad, 'whiteboard': mountWhiteboard,
+    'easing-editor': mountEasingEditor, 'box-model': mountBoxModel, 'flex-playground': mountFlexPlayground,
+    'grid-playground': mountGridPlayground, 'tap-tempo': mountTapTempo, 'interval-timer': mountIntervalTimer,
+    'countdown-board': mountCountdownBoard, 'piano-keyboard': mountPiano, 'speech': mountSpeech, 'kanban-board': mountKanban,
+    'audio-trim-widget': mountAudioTrim, 'video-trim-widget': mountVideoTrim,
+    'barcode-scanner': mountBarcodeScanner, 'secure-notes': mountSecureNotes, 'font-specimen': mountFontSpecimen,
+    'clipboard-manager': mountClipboardManager, 'snippets': mountSnippets, 'habit-tracker': mountHabitTracker,
+    'budget-tracker': mountBudgetTracker, 'noise-mixer': mountNoiseMixer,
+    'm3u-player': mountM3uPlayer, 'eyedropper-picker': mountEyedropper, 'serial-console': mountSerialConsole,
+    'bubble-level': mountBubbleLevel, 'camera-filters': mountCameraFilters, 'flashcards': mountFlashcards,
+    'typing-test': mountTypingTest, 'ear-trainer': mountEarTrainer, 'chord-library': mountChordLibrary,
+    'logic-gates': mountLogicGates, 'fake-terminal': mountFakeTerminal, 'snake-game': mountSnake,
+    'minesweeper': mountMinesweeper, 'game-2048': mountGame2048, 'subscriptions-tracker': mountSubscriptions,
+    'calendar-planner': mountCalendarPlanner, 'days-until': mountDaysUntil, 'bpm-key-finder': mountBpmKey,
+    'colorblind-simulator': mountColorblind, 'gif-editor': host => { const cleanup = mountGifEditor(host); enhanceDockPanels(host); return cleanup; },
+    'image-editor': host => {
+      let inner = null;
+      import('./image-editor.js').then(({ mountImageEditor }) => { inner = mountImageEditor(host); enhanceDockPanels(host); }).catch(() => { host.innerHTML = '<p role="alert">Image editor failed to load.</p>'; });
+      return () => inner?.();
+    },
+    'pdf-suite': lazySuite(() => import('./suite-pdf.js'), 'mountPdfStudio'),
+    'data-suite': lazySuite(() => import('./suite-data.js'), 'mountDataStudio'),
+    'video-suite': lazySuite(() => import('./suite-video.js'), 'mountVideoStudio'),
+    'audio-suite': lazySuite(() => import('./suite-audio.js'), 'mountAudioStudio'),
+    'text-suite': lazySuite(() => import('./suite-text.js'), 'mountTextStudio'),
+    'vector-suite': lazySuite(() => import('./suite-vector.js'), 'mountVectorStudio'),
+    'document-suite': lazySuite(() => import('./suite-docs.js'), 'mountDocumentStudio'),
+    'social-suite': lazySuite(() => import('./suite-social.js'), 'mountSocialStudio'),
+    'vault-suite': lazySuite(() => import('./suite-vault.js'), 'mountVaultSuite'),
+  };
+  function lazySuite(loadModule, mountName) {
+    return host => {
+      let inner = null;
+      let cancelled = false;
+      Promise.resolve()
+        .then(loadModule)
+        .then(module => { if (!cancelled) { inner = module[mountName](host); enhanceDockPanels(host); } })
+        .catch(error => { console.error('Studio failed to load', error); if (!cancelled) host.innerHTML = '<p role="alert">Studio failed to load.</p>'; });
+      return () => {
+        cancelled = true;
+        const mounted = inner;
+        inner = null;
+        if (typeof mounted === 'function') mounted();
+        else if (mounted && typeof mounted.then === 'function') mounted.then(fn => { try { fn?.(); } catch { /* already gone */ } }).catch(() => {});
+      };
+    };
+  }
+  if (custom[widget]) {
+    const cleanup = custom[widget](host);
+    if (pendingFiles?.length) feedWidgetWithRetry(host, pendingFiles);
+    return cleanup;
   }
   let timer = null, start = 0, elapsed = 0, notified = false;
   const countdown = widget !== 'stopwatch';
@@ -154,7 +309,7 @@ function mountRecorder(host, widget) {
         recorder = new MediaRecorder(stream);
         const type = recorder.mimeType;
         recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-        recorder.onstop = () => show(new Blob(chunks, { type }), 'recording.' + (type.includes('mp4') ? 'mp4' : type.includes('ogg') ? 'ogg' : 'webm'));
+        recorder.onstop = () => show(new Blob(chunks, { type }), (screen ? 'screen' : camera ? 'camera' : 'audio') + '-recording-' + new Date().toISOString().slice(0, 19).replaceAll(':', '-') + '.' + (type.includes('mp4') ? 'mp4' : type.includes('ogg') ? 'ogg' : 'webm'));
         recorder.start(200);
       }
       end.disabled = false;
@@ -167,7 +322,2303 @@ function mountRecorder(host, widget) {
     const canvas = canvasOf(preview.videoWidth, preview.videoHeight);
     canvas.getContext('2d').drawImage(preview, 0, 0);
     stop();
-    show(await imageBlob(canvas), 'photo.png');
+    show(await imageBlob(canvas), 'camera-photo-' + new Date().toISOString().slice(0, 19).replaceAll(':', '-') + '.png');
   });
   return () => { disposed = true; stop(); if (objectURL) URL.revokeObjectURL(objectURL); };
+}
+
+const emojiData = [
+  ['😀', 'grinning face smile happy'], ['😁', 'beaming face smile'], ['😂', 'joy tears laughing'], ['🤣', 'rofl laughing'], ['😊', 'blushing smile'], ['😍', 'heart eyes love'], ['😎', 'sunglasses cool'], ['🤔', 'thinking'], ['😅', 'sweat smile nervous'], ['😴', 'sleeping tired'], ['🥳', 'party'], ['😢', 'crying sad'], ['😭', 'loud crying'], ['😡', 'rage angry'], ['🥶', 'cold frozen'], ['🤯', 'mind blown exploding'], ['😱', 'scream fear'], ['🤗', 'hugging'], ['🫡', 'saluting'], ['🤫', 'shushing secret'],
+  ['👍', 'thumbs up like yes'], ['👎', 'thumbs down'], ['👏', 'clapping applause'], ['🙌', 'raised hands celebrate'], ['🙏', 'praying thanks please'], ['💪', 'strong muscle'], ['👋', 'waving hello'], ['🤝', 'handshake deal'], ['✌️', 'victory peace'], ['🤞', 'crossed fingers luck'], ['👀', 'eyes watch'], ['🧠', 'brain'], ['💅', 'nails'], ['🦾', 'robot arm'],
+  ['❤️', 'red heart love'], ['💔', 'broken heart'], ['💯', 'hundred points perfect'], ['🔥', 'fire hot lit'], ['⭐', 'star'], ['✨', 'sparkles'], ['💥', 'collision boom'], ['⚡', 'lightning zap'], ['💡', 'idea light bulb'], ['❄️', 'snowflake'], ['🌈', 'rainbow'], ['☀️', 'sun'], ['🌙', 'moon night'],
+  ['🐶', 'dog puppy'], ['🐱', 'cat kitten'], ['🦊', 'fox'], ['🐼', 'panda'], ['🐸', 'frog'], ['🦄', 'unicorn'], ['🐙', 'octopus'], ['🦉', 'owl'], ['🐝', 'bee'], ['🦋', 'butterfly'],
+  ['🍕', 'pizza'], ['🍔', 'burger'], ['🍺', 'beer'], ['☕', 'coffee tea'], ['🍩', 'donut'], ['🍎', 'apple fruit'], ['🍓', 'strawberry'], ['🥑', 'avocado'], ['🌮', 'taco'], ['🍦', 'ice cream'],
+  ['⚽', 'soccer football'], ['🏀', 'basketball'], ['🎮', 'games controller'], ['🎸', 'guitar music'], ['⚽', 'ball'], ['🎲', 'dice'], ['🎯', 'target'], ['🧩', 'puzzle'],
+  ['🚗', 'car'], ['✈️', 'airplane travel'], ['🚀', 'rocket space'], ['🏠', 'house home'], ['🚲', 'bicycle bike'], ['⛵', 'sailboat'],
+  ['📱', 'phone mobile'], ['💻', 'laptop computer'], ['⌚', 'watch smartwatch'], ['📷', 'camera photo'], ['🔑', 'key password'], ['💰', 'money bag'], ['🎁', 'gift present'], ['⏰', 'alarm clock time'], ['📚', 'books reading'], ['✏️', 'pencil write'], ['🔔', 'bell notification'], ['💬', 'chat bubble message'], ['🔍', 'magnifying search'], ['✅', 'check mark done'], ['❌', 'cross mark'], ['⚠️', 'warning'], ['ℹ️', 'info'],
+  ['🌍', 'earth world globe'], ['🔒', 'lock locked secure'], ['🔓', 'unlocked open'], ['🛠️', 'tools hammer wrench'], ['📌', 'pin'], ['📎', 'paperclip attachment'], ['🧲', 'magnet'], ['💾', 'floppy save disk'],
+];
+function mountEmojiPicker(host) {
+  host.innerHTML = `<div class="widget-panel"><label>Search <input type="search" data-query placeholder="smile, cat, fire…"></label><div class="emoji-grid" role="group" aria-label="Emoji"></div><p role="status">Click an emoji to copy it.</p></div>`;
+  const grid = host.querySelector('.emoji-grid');
+  const status = host.querySelector('[role=status]');
+  const render = query => {
+    const needle = query.trim().toLowerCase();
+    const matches = emojiData.filter(([emoji, name]) => !needle || name.includes(needle) || emoji.includes(needle));
+    grid.replaceChildren(...matches.map(([emoji, name]) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = emoji;
+      button.title = name;
+      button.setAttribute('aria-label', name);
+      button.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(emoji); status.textContent = 'Copied ' + emoji; }
+        catch { status.textContent = emoji; }
+      });
+      return button;
+    }));
+    if (!matches.length) status.textContent = 'No emoji match that search.';
+  };
+  host.querySelector('[data-query]').addEventListener('input', event => render(event.target.value));
+  render('');
+  return () => {};
+}
+function mountScratchpad(host) {
+  host.innerHTML = `<div class="widget-panel"><textarea rows="12" aria-label="Scratchpad" style="width:100%"></textarea><div class="widget-controls"><input data-filename value="notes" aria-label="Download file name" style="width:130px"><button class="button secondary-button" data-download>Download .md</button><button class="button secondary-button" data-clear>Clear</button><span role="status"></span></div></div>`;
+  const area = host.querySelector('textarea');
+  const status = host.querySelector('[role=status]');
+  area.value = load('scratchpad', '');
+  let debounce = null;
+  const counts = () => { status.textContent = `${area.value.trim() ? area.value.trim().split(/\s+/).length : 0} words · ${[...area.value].length} chars`; };
+  counts();
+  area.addEventListener('input', () => {
+    counts();
+    clearTimeout(debounce);
+    debounce = setTimeout(() => save('scratchpad', area.value), 300);
+  });
+  host.querySelector('[data-download]').addEventListener('click', () => {
+    const url = URL.createObjectURL(new Blob([area.value], { type: 'text/markdown' }));
+    const link = document.createElement('a');
+    const baseName = host.querySelector('[data-filename]').value.trim().replace(/[\\/:*?"<>|]/g, '') || 'notes';
+    link.href = url; link.download = baseName.endsWith('.md') ? baseName : baseName + '.md'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  host.querySelector('[data-clear]').addEventListener('click', () => { area.value = ''; save('scratchpad', ''); counts(); area.focus(); });
+  return () => clearTimeout(debounce);
+}
+function mountWhiteboard(host) {
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Color <input type="color" data-color value="#d3f578"></label><label>Width <input type="range" data-width min="1" max="30" value="4"></label><button class="button secondary-button" data-undo disabled>Undo</button><button class="button secondary-button" data-clear>Clear</button><button class="button secondary-button" data-download>Download PNG</button></div><canvas width="900" height="500" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><p role="status">Draw with mouse or touch. Boards stay in sync across open tabs.</p></div>`;
+  const canvas = host.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  const undoButton = host.querySelector('[data-undo]');
+  const undoStack = [];
+  const snapshot = () => {
+    undoStack.push(canvas.toDataURL());
+    if (undoStack.length > 25) undoStack.shift();
+    undoButton.disabled = false;
+  };
+  const reset = () => { ctx.fillStyle = '#1a1d1c'; ctx.fillRect(0, 0, canvas.width, canvas.height); };
+  reset();
+  let drawing = false, last = null;
+  const point = event => {
+    const rect = canvas.getBoundingClientRect();
+    return [(event.clientX - rect.left) * canvas.width / rect.width, (event.clientY - rect.top) * canvas.height / rect.height];
+  };
+  canvas.addEventListener('pointerdown', event => { snapshot(); drawing = true; last = point(event); canvas.setPointerCapture(event.pointerId); });
+  canvas.addEventListener('pointermove', event => {
+    if (!drawing) return;
+    const next = point(event);
+    ctx.strokeStyle = host.querySelector('[data-color]').value;
+    ctx.lineWidth = Number(host.querySelector('[data-width]').value);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(next[0], next[1]); ctx.stroke();
+    last = next;
+  });
+  const boardChannel = (() => { try { return new BroadcastChannel('localkit-whiteboard'); } catch { return null; } })();
+  const broadcastBoard = () => { try { boardChannel?.postMessage({ image: canvas.toDataURL('image/png') }); } catch { /* board too large to sync */ } };
+  boardChannel?.addEventListener('message', event => {
+    const { image, clear } = event.data || {};
+    if (clear) { reset(); return; }
+    if (image) {
+      const img = new Image();
+      img.onload = () => { ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.drawImage(img, 0, 0); };
+      img.src = image;
+    }
+  });
+  const stopDrawing = () => { if (!drawing) return; drawing = false; broadcastBoard(); };
+  canvas.addEventListener('pointerup', stopDrawing);
+  canvas.addEventListener('pointercancel', stopDrawing);
+  undoButton.addEventListener('click', () => {
+    const previous = undoStack.pop();
+    if (!previous) return;
+    const image = new Image();
+    image.onload = () => { ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.drawImage(image, 0, 0); undoButton.disabled = !undoStack.length; };
+    image.src = previous;
+  });
+  host.querySelector('[data-clear]').addEventListener('click', () => { snapshot(); reset(); try { boardChannel?.postMessage({ clear: true }); } catch { /* ignore */ } });
+  host.querySelector('[data-download]').addEventListener('click', () => canvas.toBlob(blob => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url; link.download = 'whiteboard.png'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, 'image/png'));
+  return () => { try { boardChannel?.close(); } catch { /* ignore */ } };
+}
+function mountBarcodeScanner(host) {
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-start>Start camera</button><button type="button" class="button secondary-button" data-stop disabled>Stop</button><label>Or still image <input type="file" data-file accept="image/*"></label></div><video autoplay playsinline muted hidden style="width:100%;border-radius:8px"></video><p role="status">Uses the BarcodeDetector API where available.</p><ul data-results></ul></div>`;
+  const video = host.querySelector('video');
+  const status = host.querySelector('[role=status]');
+  const list = host.querySelector('[data-results]');
+  const seen = new Set();
+  let stream = null, raf = 0, detector = null;
+  const makeDetector = () => { if (!('BarcodeDetector' in window)) return null; try { return new BarcodeDetector(); } catch { return null; } };
+  const addResult = (raw, format) => {
+    const key = format + ':' + raw;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const li = document.createElement('li');
+    li.innerHTML = '<code></code> <small></small> <button type="button" class="text-button">Copy</button>';
+    li.querySelector('code').textContent = raw;
+    li.querySelector('small').textContent = format;
+    li.querySelector('button').addEventListener('click', () => { navigator.clipboard?.writeText(raw).catch(() => {}); });
+    list.prepend(li);
+    status.textContent = `Detected ${seen.size} code${seen.size === 1 ? '' : 's'}`;
+  };
+  const scanFrame = async () => {
+    if (!stream) return;
+    if (detector && video.videoWidth) {
+      try { for (const code of await detector.detect(video)) addResult(code.rawValue, code.format || 'code'); } catch { /* keep scanning */ }
+    }
+    raf = requestAnimationFrame(scanFrame);
+  };
+  const stop = () => {
+    stream?.getTracks().forEach(track => track.stop());
+    stream = null;
+    cancelAnimationFrame(raf);
+    video.hidden = true;
+    host.querySelector('[data-stop]').disabled = true;
+    host.querySelector('[data-start]').disabled = false;
+  };
+  host.querySelector('[data-start]').addEventListener('click', async () => {
+    detector = makeDetector();
+    if (!detector) { status.textContent = 'BarcodeDetector is not available in this browser. Use the still-image option.'; return; }
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); }
+    catch { status.textContent = 'Camera access was denied or unavailable.'; return; }
+    video.srcObject = stream;
+    video.hidden = false;
+    host.querySelector('[data-stop]').disabled = false;
+    host.querySelector('[data-start]').disabled = true;
+    status.textContent = 'Point the camera at a QR or barcode.';
+    scanFrame();
+  });
+  host.querySelector('[data-stop]').addEventListener('click', stop);
+  host.querySelector('[data-file]').addEventListener('change', async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    detector = makeDetector();
+    if (!detector) { status.textContent = 'BarcodeDetector is not available in this browser.'; return; }
+    try {
+      const bitmap = await createImageBitmap(file);
+      const codes = await detector.detect(bitmap);
+      if (!codes.length) status.textContent = 'No code found in that image.';
+      for (const code of codes) addResult(code.rawValue, code.format || 'code');
+      bitmap.close?.();
+    } catch { status.textContent = 'Could not read that image.'; }
+  });
+  return stop;
+}
+function mountSecureNotes(host) {
+  let passive = '', notes = [];
+  const vault = () => load('vault', null);
+  const persist = async () => { if (passive) save('vault', await encryptText(JSON.stringify(notes), passive)); };
+  function showLocked(message = '') {
+    passive = '';
+    notes = [];
+    if (!vault()) {
+      host.innerHTML = `<div class="widget-panel"><p>Create a vault with a passphrase of at least 8 characters. Notes are encrypted with AES-GCM and stored only in this browser. The passphrase is never saved, and losing it loses the notes.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-create>Create vault</button></div><p role="status">${escText(message)}</p></div>`;
+      host.querySelector('[data-create]').addEventListener('click', async () => {
+        const value = host.querySelector('[data-pass]').value;
+        if (value.length < 8) { showLocked('Use at least 8 characters.'); return; }
+        passive = value;
+        notes = [];
+        await persist();
+        showOpen();
+      });
+      return;
+    }
+    host.innerHTML = `<div class="widget-panel"><p>Vault locked. Unlock with your passphrase.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-unlock>Unlock</button><button type="button" class="button secondary-button" data-forget>Forget vault</button></div><p role="status">${escText(message)}</p></div>`;
+    host.querySelector('[data-unlock]').addEventListener('click', async () => {
+      const value = host.querySelector('[data-pass]').value;
+      try {
+        notes = JSON.parse(await decryptText(vault(), value));
+        passive = value;
+        showOpen();
+      } catch { showLocked('Wrong passphrase.'); }
+    });
+    host.querySelector('[data-forget]').addEventListener('click', () => { save('vault', null); showLocked('Vault erased.'); });
+  }
+  function showOpen() {
+    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-title placeholder="Note title" aria-label="Note title"><button type="button" class="button primary-button" data-add>Add note</button><button type="button" class="button secondary-button" data-lock>Lock vault</button></div><textarea data-body rows="3" placeholder="Note body" aria-label="Note body"></textarea><div data-list>${notes.map((note, index) => `<div class="snippet-row"><strong>${escText(note.title)}</strong><p>${escText(note.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No notes yet.</p>'}</div></div>`;
+    host.querySelector('[data-add]').addEventListener('click', async () => {
+      const title = host.querySelector('[data-title]').value.trim() || 'Untitled';
+      const body = host.querySelector('[data-body]').value;
+      if (!body.trim()) return;
+      notes.push({ title, body });
+      await persist();
+      showOpen();
+    });
+    host.querySelector('[data-lock]').addEventListener('click', () => showLocked());
+    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => { navigator.clipboard?.writeText(notes[Number(btn.dataset.copy)].body).catch(() => {}); }));
+    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', async () => { notes.splice(Number(btn.dataset.del), 1); await persist(); showOpen(); }));
+  }
+  const escText = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+  showLocked();
+  return () => { passive = ''; notes = []; };
+}
+function mountFontSpecimen(host) {
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Font file <input type="file" data-file accept=".ttf,.otf,.woff,.woff2,font/*"></label><input data-text value="The quick brown fox jumps over the lazy dog" aria-label="Preview text" style="flex:1;min-width:180px"><label>Size <input type="range" data-size min="12" max="120" value="42"></label><button type="button" class="button secondary-button" data-download>Download specimen PNG</button></div><div data-preview contenteditable="true" spellcheck="false" style="font-size:42px;line-height:1.3;padding:16px 0;outline:none">The quick brown fox jumps over the lazy dog</div><p role="status">Load a font file to preview it, edit the preview text directly, and download a PNG specimen.</p></div>`;
+  const preview = host.querySelector('[data-preview]');
+  const text = host.querySelector('[data-text]');
+  const size = host.querySelector('[data-size]');
+  const status = host.querySelector('[role=status]');
+  let fontUrl = null;
+  const render = () => { preview.textContent = text.value; preview.style.fontSize = size.value + 'px'; };
+  text.addEventListener('input', render);
+  size.addEventListener('input', render);
+  host.querySelector('[data-file]').addEventListener('change', async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    fontUrl = URL.createObjectURL(file);
+    try {
+      const face = new FontFace('specimen-font', `url(${fontUrl})`);
+      await face.load();
+      document.fonts.add(face);
+      preview.style.fontFamily = 'specimen-font, sans-serif';
+      status.textContent = 'Loaded ' + file.name;
+    } catch { status.textContent = 'Could not load that font file.'; }
+  });
+  host.querySelector('[data-download]').addEventListener('click', () => {
+    const fontSize = Number(size.value);
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    ctx.font = `${fontSize}px specimen-font, sans-serif`;
+    const words = preview.textContent.split(/\s+/).filter(Boolean);
+    const lines = [];
+    let line = '';
+    for (const word of words) {
+      const trial = line ? line + ' ' + word : word;
+      if (ctx.measureText(trial).width > 1120 && line) { lines.push(line); line = word; } else line = trial;
+    }
+    if (line) lines.push(line);
+    canvas.width = 1200;
+    canvas.height = Math.max(120, (lines.length + 1) * (fontSize + 14));
+    ctx.font = `${fontSize}px specimen-font, sans-serif`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#111111';
+    ctx.textBaseline = 'top';
+    lines.forEach((entry, i) => ctx.fillText(entry, 40, 20 + i * (fontSize + 14)));
+    canvas.toBlob(blob => {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'font-specimen.png';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, 'image/png');
+  });
+  return () => { if (fontUrl) URL.revokeObjectURL(fontUrl); };
+}
+function mountClipboardManager(host) {
+  const key = 'clipboard-history';
+  const entries = () => load(key, []);
+  const store = list => save(key, list.slice(0, 20));
+  const blobToDataUrl = blob => new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsDataURL(blob); });
+  async function capture() {
+    const status = host.querySelector('[role=status]');
+    try {
+      const items = await navigator.clipboard.read();
+      const next = entries();
+      for (const item of items) {
+        const imageType = item.types.find(type => type.startsWith('image/'));
+        if (imageType) {
+          const blob = await item.getType(imageType);
+          if (blob.size <= 200 * 1024) next.unshift({ image: await blobToDataUrl(blob) });
+        } else if (item.types.includes('text/plain')) next.unshift({ text: await (await item.getType('text/plain')).text() });
+      }
+      store(next);
+      render();
+    } catch { if (status) status.textContent = 'Clipboard read was denied. Click the page first, then capture.'; }
+  }
+  function render() {
+    const list = entries();
+    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-capture>Capture clipboard</button><button type="button" class="button secondary-button" data-clear>Clear history</button></div><p role="status">Captures are stored only in this browser. Images over 200 KB are skipped.</p><div data-list>${list.map((entry, index) => entry.image ? `<div class="snippet-row"><img src="${entry.image}" alt="Clipboard image" style="max-width:100%;border-radius:8px"><span><button type="button" class="text-button" data-copy="${index}">Copy image</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>` : `<div class="snippet-row"><p>${escWidget(entry.text)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">Nothing captured yet.</p>'}</div></div>`;
+    host.querySelector('[data-clear]').addEventListener('click', () => { store([]); render(); });
+    host.querySelector('[data-capture]').addEventListener('click', capture);
+    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', async () => {
+      const entry = entries()[Number(btn.dataset.copy)];
+      try {
+        if (entry.image) {
+          const blob = await (await fetch(entry.image)).blob();
+          await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+        } else await navigator.clipboard.writeText(entry.text);
+        host.querySelector('[role=status]').textContent = 'Copied.';
+      } catch { host.querySelector('[role=status]').textContent = 'Clipboard write was blocked by the browser.'; }
+    }));
+    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => { const next = entries(); next.splice(Number(btn.dataset.del), 1); store(next); render(); }));
+  }
+  render();
+  return () => {};
+}
+function mountSnippets(host) {
+  const key = 'snippets';
+  const all = () => load(key, []);
+  function render() {
+    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name placeholder="Snippet name" aria-label="Snippet name"><button type="button" class="button primary-button" data-add>Save snippet</button></div><textarea data-body rows="4" placeholder="Snippet text" aria-label="Snippet body"></textarea><div data-list>${all().map((snippet, index) => `<div class="snippet-row"><strong>${escWidget(snippet.name)}</strong><p>${escWidget(snippet.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No snippets yet.</p>'}</div></div>`;
+    host.querySelector('[data-add]').addEventListener('click', () => {
+      const name = host.querySelector('[data-name]').value.trim();
+      const body = host.querySelector('[data-body]').value;
+      if (!name || !body.trim()) return;
+      save(key, [...all(), { name, body }]);
+      render();
+    });
+    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => { navigator.clipboard?.writeText(all()[Number(btn.dataset.copy)].body).catch(() => {}); }));
+    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => { const next = all(); next.splice(Number(btn.dataset.del), 1); save(key, next); render(); }));
+  }
+  render();
+  return () => {};
+}
+function mountHabitTracker(host) {
+  const key = 'habits';
+  const stateOf = () => load(key, { list: [], checks: {} });
+  const dayKey = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  function render() {
+    const data = stateOf();
+    const days = Array.from({ length: 14 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - (13 - i)); return dayKey(d); });
+    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name placeholder="New habit" aria-label="New habit"><button type="button" class="button primary-button" data-add>Add habit</button></div><div data-list>${data.list.map(habit => {
+      const done = new Set(data.checks[habit.id] || []);
+      let streak = 0;
+      for (let i = days.length - 1; i >= 0; i--) { if (done.has(days[i])) streak++; else break; }
+      return `<div class="snippet-row"><strong>${escWidget(habit.name)}</strong> <small>streak ${streak}</small><div class="habit-days">${days.map(day => `<button type="button" data-day="${day}" data-habit="${habit.id}" class="${done.has(day) ? 'done' : ''}" title="${day}" aria-label="${day}">${day.slice(8)}</button>`).join('')}</div><button type="button" class="text-button" data-del="${habit.id}">Delete</button></div>`;
+    }).join('') || '<p class="muted">No habits yet.</p>'}</div></div>`;
+    host.querySelector('[data-add]').addEventListener('click', () => {
+      const name = host.querySelector('[data-name]').value.trim();
+      if (!name) return;
+      const data2 = stateOf();
+      data2.list.push({ id: 'h' + Date.now(), name });
+      save(key, data2);
+      render();
+    });
+    host.querySelectorAll('[data-day]').forEach(btn => btn.addEventListener('click', () => {
+      const data2 = stateOf();
+      const set = new Set(data2.checks[btn.dataset.habit] || []);
+      if (set.has(btn.dataset.day)) set.delete(btn.dataset.day); else set.add(btn.dataset.day);
+      data2.checks[btn.dataset.habit] = [...set];
+      save(key, data2);
+      render();
+    }));
+    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => {
+      const data2 = stateOf();
+      data2.list = data2.list.filter(h => h.id !== btn.dataset.del);
+      delete data2.checks[btn.dataset.del];
+      save(key, data2);
+      render();
+    }));
+  }
+  render();
+  return () => {};
+}
+function mountBudgetTracker(host) {
+  const key = 'budget';
+  const entries = () => load(key, []);
+  function render() {
+    const list = entries();
+    const totalIn = list.filter(e => e.kind === 'in').reduce((sum, e) => sum + e.amount, 0);
+    const totalOut = list.filter(e => e.kind === 'out').reduce((sum, e) => sum + e.amount, 0);
+    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-label placeholder="Label" aria-label="Label"><input data-amount type="number" min="0" step="0.01" placeholder="Amount" aria-label="Amount" style="width:110px"><select data-kind aria-label="Kind"><option value="out">Expense</option><option value="in">Income</option></select><button type="button" class="button primary-button" data-add>Add</button></div><p>Income ${totalIn.toFixed(2)} · Expenses ${totalOut.toFixed(2)} · Balance <strong>${(totalIn - totalOut).toFixed(2)}</strong></p><div data-list>${[...list].reverse().slice(0, 30).map(entry => `<div class="snippet-row"><span>${entry.kind === 'in' ? '+' : '−'}${entry.amount.toFixed(2)}</span> <strong>${escWidget(entry.label)}</strong> <small>${escWidget(entry.date)}</small> <button type="button" class="text-button" data-del="${entry.id}">Delete</button></div>`).join('') || '<p class="muted">No entries yet.</p>'}</div></div>`;
+    host.querySelector('[data-add]').addEventListener('click', () => {
+      const label = host.querySelector('[data-label]').value.trim();
+      const amount = Number(host.querySelector('[data-amount]').value);
+      if (!label || !Number.isFinite(amount) || amount <= 0) return;
+      save(key, [...entries(), { id: Date.now(), label, amount, kind: host.querySelector('[data-kind]').value, date: new Date().toISOString().slice(0, 10) }]);
+      render();
+    });
+    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => { save(key, entries().filter(e => e.id !== Number(btn.dataset.del))); render(); }));
+  }
+  render();
+  return () => {};
+}
+function mountNoiseMixer(host) {
+  host.innerHTML = `<div class="widget-panel"><div data-channels>${[['white', 'White noise'], ['pink', 'Pink noise'], ['brown', 'Brown noise'], ['rain', 'Rain']].map(([id, label]) => `<label class="noise-row">${label} <input type="range" data-channel="${id}" min="0" max="100" value="0"></label>`).join('')}</div><div class="widget-controls"><button type="button" class="button primary-button" data-toggle>Start</button></div><p role="status">Generated locally with Web Audio. No audio files.</p></div>`;
+  const toggle = host.querySelector('[data-toggle]');
+  let ctx = null, nodes = [];
+  const bufferFor = kind => {
+    const length = ctx.sampleRate * 2;
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    if (kind === 'brown') {
+      let last = 0;
+      for (let i = 0; i < length; i++) { const white = Math.random() * 2 - 1; last = (last + 0.02 * white) / 1.02; data[i] = last * 3.5; }
+    } else if (kind === 'pink') {
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.969 * b2 + white * 0.153852;
+        b3 = 0.8665 * b3 + white * 0.3104856;
+        b4 = 0.55 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b6 - white * 0.016898;
+        b6 = white * 0.115926;
+        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+      }
+    } else for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
+    return buffer;
+  };
+  const stop = () => {
+    nodes.forEach(node => { try { node.source.stop(); } catch { /* already stopped */ } });
+    nodes = [];
+    ctx?.close().catch(() => {});
+    ctx = null;
+    toggle.textContent = 'Start';
+  };
+  toggle.addEventListener('click', () => {
+    if (ctx) { stop(); return; }
+    ctx = new AudioContext();
+    host.querySelectorAll('[data-channel]').forEach(slider => {
+      const kind = slider.dataset.channel;
+      const source = ctx.createBufferSource();
+      source.buffer = bufferFor(kind);
+      source.loop = true;
+      const gain = ctx.createGain();
+      gain.gain.value = Number(slider.value) / 100 * 0.4;
+      let head = source;
+      if (kind === 'rain') {
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = 900;
+        source.connect(filter);
+        head = filter;
+      }
+      head.connect(gain);
+      gain.connect(ctx.destination);
+      source.start();
+      nodes.push({ source, gain });
+      slider.addEventListener('input', () => { gain.gain.value = Number(slider.value) / 100 * 0.4; });
+    });
+    toggle.textContent = 'Stop';
+  });
+  return stop;
+}
+const escWidget = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+function mountEasingEditor(host) {
+  host.innerHTML = `<div class="widget-panel"><canvas width="560" height="320" style="width:100%;max-width:560px;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><div class="widget-controls"><label>Preset <select data-preset><option value="0.25,0.1,0.25,1">ease</option><option value="0,0,1,1">linear</option><option value="0.42,0,1,1">ease-in</option><option value="0,0,0.58,1">ease-out</option><option value="0.42,0,0.58,1">ease-in-out</option></select></label><button class="button secondary-button" data-copy>Copy cubic-bezier</button></div><pre class="text-output" data-output></pre><p role="status">Drag the two handles.</p></div>`;
+  const canvas = host.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  const output = host.querySelector('[data-output]');
+  const status = host.querySelector('[role=status]');
+  let points = [60, 240, 500, 80];
+  const coords = () => [[40, 280], [points[0], points[1]], [points[2], points[3]], [520, 40]];
+  const values = () => [((points[0] - 40) / 480).toFixed(2), ((280 - points[1]) / 240).toFixed(2), ((points[2] - 40) / 480).toFixed(2), ((280 - points[3]) / 240).toFixed(2)];
+  const draw = () => {
+    ctx.fillStyle = '#1a1d1c'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = 'rgba(255,255,255,.14)'; ctx.lineWidth = 1;
+    for (let x = 40; x <= 520; x += 48) { ctx.beginPath(); ctx.moveTo(x, 40); ctx.lineTo(x, 280); ctx.stroke(); }
+    for (let y = 40; y <= 280; y += 48) { ctx.beginPath(); ctx.moveTo(40, y); ctx.lineTo(520, y); ctx.stroke(); }
+    const [p0, p1, p2, p3] = coords();
+    ctx.strokeStyle = 'rgba(255,255,255,.4)';
+    ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.moveTo(p3[0], p3[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
+    ctx.strokeStyle = '#d3f578'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]); ctx.stroke();
+    for (const point of [p1, p2]) {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(point[0], point[1], 9, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#101512';
+      ctx.beginPath(); ctx.arc(point[0], point[1], 4, 0, Math.PI * 2); ctx.fill();
+    }
+    output.textContent = 'cubic-bezier(' + values().join(', ') + ')';
+  };
+  let dragging = null;
+  const canvasPoint = event => {
+    const rect = canvas.getBoundingClientRect();
+    return [(event.clientX - rect.left) * canvas.width / rect.width, (event.clientY - rect.top) * canvas.height / rect.height];
+  };
+  canvas.addEventListener('pointerdown', event => {
+    const [x, y] = canvasPoint(event);
+    const [, p1, p2] = coords();
+    if (Math.hypot(x - p1[0], y - p1[1]) < 22) dragging = 0;
+    else if (Math.hypot(x - p2[0], y - p2[1]) < 22) dragging = 1;
+    if (dragging !== null) canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (dragging === null) return;
+    const [x, y] = canvasPoint(event);
+    const index = dragging * 2;
+    points[index] = Math.max(40, Math.min(520, x));
+    points[index + 1] = Math.max(40, Math.min(280, y));
+    draw();
+  });
+  canvas.addEventListener('pointerup', () => { dragging = null; });
+  host.querySelector('[data-preset]').addEventListener('change', event => {
+    const [a, b, c, d] = event.target.value.split(',').map(Number);
+    points = [40 + a * 480, 280 - b * 240, 40 + c * 480, 280 - d * 240];
+    draw();
+  });
+  host.querySelector('[data-copy]').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(output.textContent); status.textContent = 'Copied.'; }
+    catch { status.textContent = output.textContent; }
+  });
+  draw();
+  return () => {};
+}
+function mountBoxModel(host) {
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls">
+    <label>Margin <input type="range" data-margin min="0" max="60" value="16"></label>
+    <label>Border <input type="range" data-border min="0" max="20" value="4"></label>
+    <label>Padding <input type="range" data-padding min="0" max="60" value="18"></label>
+    <label>Width <input type="range" data-width min="60" max="280" value="180"></label>
+    <label>Height <input type="range" data-height min="40" max="200" value="90"></label></div>
+    <div data-stage style="display:flex;justify-content:center;padding:24px;background:#141716;border-radius:8px;overflow:hidden">
+      <div data-margin-box style="border:1px dashed #87d8d2"><div data-border-box style="background:#3d2f1e"><div data-padding-box style="background:#1d2b6b"><div data-content-box style="background:#d3f578;color:#101512;display:flex;align-items:center;justify-content:center;font-weight:700">Content</div></div></div></div>
+    </div><pre class="text-output" data-output></pre></div>`;
+  const query = selector => host.querySelector(selector);
+  const render = () => {
+    const margin = Number(query('[data-margin]').value), border = Number(query('[data-border]').value), padding = Number(query('[data-padding]').value);
+    const width = Number(query('[data-width]').value), height = Number(query('[data-height]').value);
+    query('[data-margin-box]').style.padding = margin + 'px';
+    query('[data-border-box]').style.border = border + 'px solid #f2a65a';
+    query('[data-padding-box]').style.padding = padding + 'px';
+    const content = query('[data-content-box]');
+    content.style.width = width + 'px'; content.style.height = height + 'px';
+    query('[data-output]').textContent = `.box {\n  width: ${width}px;\n  height: ${height}px;\n  padding: ${padding}px;\n  border: ${border}px solid;\n  margin: ${margin}px;\n  box-sizing: content-box;\n}`;
+  };
+  host.querySelectorAll('input').forEach(input => input.addEventListener('input', render));
+  render();
+  return () => {};
+}
+function mountFlexPlayground(host) {
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls">
+    <label>Direction <select data-direction><option>row</option><option>row-reverse</option><option>column</option><option>column-reverse</option></select></label>
+    <label>Wrap <select data-wrap><option>nowrap</option><option>wrap</option><option>wrap-reverse</option></select></label>
+    <label>Justify <select data-justify><option>flex-start</option><option>center</option><option>space-between</option><option>space-around</option><option>space-evenly</option><option>flex-end</option></select></label>
+    <label>Align <select data-align><option>stretch</option><option>flex-start</option><option>center</option><option>flex-end</option><option>baseline</option></select></label>
+    <label>Gap <input type="range" data-gap min="0" max="32" value="8"></label></div>
+    <div data-stage style="display:flex;background:#141716;border-radius:8px;padding:10px;min-height:130px">${[1, 2, 3, 4].map(n => `<div style="background:#6268d4;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;width:64px;height:64px;border-radius:8px">${n}</div>`).join('')}</div>
+    <pre class="text-output" data-output></pre></div>`;
+  const query = selector => host.querySelector(selector);
+  const render = () => {
+    const values = { direction: query('[data-direction]').value, wrap: query('[data-wrap]').value, justify: query('[data-justify]').value, align: query('[data-align]').value, gap: query('[data-gap]').value + 'px' };
+    const stage = query('[data-stage]');
+    Object.assign(stage.style, { flexDirection: values.direction, flexWrap: values.wrap, justifyContent: values.justify, alignItems: values.align, gap: values.gap });
+    query('[data-output]').textContent = `.container {\n  display: flex;\n  flex-direction: ${values.direction};\n  flex-wrap: ${values.wrap};\n  justify-content: ${values.justify};\n  align-items: ${values.align};\n  gap: ${values.gap};\n}`;
+  };
+  host.querySelectorAll('input, select').forEach(input => input.addEventListener('input', render));
+  render();
+  return () => {};
+}
+function mountGridPlayground(host) {
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls">
+    <label>Columns <input type="range" data-columns min="1" max="6" value="3"></label>
+    <label>Gap <input type="range" data-gap min="0" max="32" value="8"></label>
+    <label>Row min <input type="range" data-row min="30" max="140" value="64"></label></div>
+    <div data-stage style="display:grid;background:#141716;border-radius:8px;padding:10px">${[1, 2, 3, 4, 5, 6].map(n => `<div style="background:#6268d4;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;border-radius:8px">${n}</div>`).join('')}</div>
+    <pre class="text-output" data-output></pre></div>`;
+  const query = selector => host.querySelector(selector);
+  const render = () => {
+    const columns = query('[data-columns]').value, gap = query('[data-gap]').value, row = query('[data-row]').value;
+    const stage = query('[data-stage]');
+    stage.style.gridTemplateColumns = `repeat(${columns}, 1fr)`;
+    stage.style.gap = gap + 'px';
+    stage.style.gridAutoRows = row + 'px';
+    query('[data-output]').textContent = `.container {\n  display: grid;\n  grid-template-columns: repeat(${columns}, 1fr);\n  gap: ${gap}px;\n  grid-auto-rows: ${row}px;\n}`;
+  };
+  host.querySelectorAll('input').forEach(input => input.addEventListener('input', render));
+  render();
+  return () => {};
+}
+function mountTapTempo(host) {
+  host.innerHTML = `<div class="widget-panel"><div class="clock-face">— BPM</div><div class="widget-controls"><button class="button primary-button" data-start>Tap</button><button class="button secondary-button" data-reset>Reset</button></div><p role="status">Tap in rhythm. The average of recent taps sets the tempo.</p></div>`;
+  const face = host.querySelector('.clock-face');
+  const status = host.querySelector('[role=status]');
+  const times = [];
+  host.querySelector('[data-start]').addEventListener('click', () => {
+    times.push(performance.now());
+    if (times.length > 9) times.shift();
+    if (times.length > 1) {
+      const intervals = times.slice(1).map((time, i) => time - times[i]);
+      const average = intervals.reduce((sum, value) => sum + value, 0) / intervals.length;
+      const bpm = Math.round(60000 / average);
+      face.textContent = bpm + ' BPM';
+      status.textContent = times.length + ' taps';
+      playTone(880, 0.06);
+    } else status.textContent = 'Tap again…';
+  });
+  host.querySelector('[data-reset]').addEventListener('click', () => { times.length = 0; face.textContent = '— BPM'; status.textContent = 'Reset.'; });
+  return () => {};
+}
+function mountIntervalTimer(host) {
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls">
+    <label>Work (s) <input type="number" data-work min="1" max="3600" value="20" style="width:80px"></label>
+    <label>Rest (s) <input type="number" data-rest min="1" max="3600" value="10" style="width:80px"></label>
+    <label>Rounds <input type="number" data-rounds min="1" max="50" value="3" style="width:64px"></label></div>
+    <div class="clock-face">Ready</div>
+    <div class="widget-controls"><button class="button primary-button" data-start>Start</button><button class="button secondary-button" data-pause>Pause</button><button class="button secondary-button" data-reset>Reset</button></div>
+    <p role="status"></p><ol></ol></div>`;
+  const query = selector => host.querySelector(selector);
+  const face = query('.clock-face'), status = query('[role=status]');
+  let timer = null, startAt = 0, pausedAt = 0, phase = null;
+  const params = () => ({ work: Math.max(1, Number(query('[data-work]').value) || 20), rest: Math.max(1, Number(query('[data-rest]').value) || 10), rounds: Math.max(1, Number(query('[data-rounds]').value) || 1) });
+  const stop = () => { if (timer) clearInterval(timer); timer = null; };
+  const tick = () => {
+    const { work, rest, rounds } = params();
+    const elapsed = (performance.now() - startAt) / 1000;
+    const cycle = work + rest;
+    const total = rounds * cycle - rest;
+    if (elapsed >= total) {
+      stop();
+      face.textContent = 'Done';
+      status.textContent = 'All rounds complete.';
+      phase = 'done';
+      playTone(880, 0.3);
+      return;
+    }
+    const round = Math.floor(elapsed / cycle) + 1;
+    const within = elapsed % cycle;
+    const isWork = within < work;
+    const remaining = Math.ceil(isWork ? work - within : cycle - within);
+    const current = isWork ? 'work' : 'rest';
+    if (phase !== current) { playTone(isWork ? 880 : 440, 0.15); phase = current; }
+    face.textContent = `${isWork ? 'Work' : 'Rest'} ${remaining}s`;
+    status.textContent = `Round ${round} of ${rounds}`;
+  };
+  query('[data-start]').addEventListener('click', () => {
+    if (timer) return;
+    startAt = performance.now() - pausedAt;
+    phase = null;
+    timer = setInterval(tick, 120);
+    tick();
+  });
+  query('[data-pause]').addEventListener('click', () => {
+    if (timer) pausedAt = performance.now() - startAt;
+    stop();
+  });
+  query('[data-reset]').addEventListener('click', () => { stop(); pausedAt = 0; phase = null; face.textContent = 'Ready'; status.textContent = ''; });
+  return () => stop();
+}
+function mountCountdownBoard(host) {
+  const defaultAt = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 16);
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name value="Trip" aria-label="Event name"><input type="datetime-local" data-when value="${defaultAt}" aria-label="Event date and time"><button class="button primary-button" data-start>Add countdown</button></div><div data-list></div><p role="status"></p></div>`;
+  const list = host.querySelector('[data-list]');
+  const status = host.querySelector('[role=status]');
+  let items = load('countdowns', []);
+  const persist = () => save('countdowns', items);
+  const render = () => {
+    list.replaceChildren(...items.map((item, index) => {
+      const row = document.createElement('div');
+      row.className = 'widget-controls';
+      const remaining = new Date(item.at) - Date.now();
+      const text = document.createElement('span');
+      const days = Math.floor(remaining / 86400000);
+      const hours = Math.floor(remaining % 86400000 / 3600000);
+      text.textContent = remaining >= 0 ? `${item.name} — ${days}d ${hours}h left` : `${item.name} — reached`;
+      const remove = document.createElement('button');
+      remove.type = 'button'; remove.className = 'button secondary-button'; remove.textContent = 'Remove';
+      remove.addEventListener('click', () => { items.splice(index, 1); persist(); render(); });
+      row.append(text, remove);
+      return row;
+    }));
+    if (!items.length) status.textContent = 'No countdowns yet. Add one above.';
+  };
+  host.querySelector('[data-start]').addEventListener('click', () => {
+    const name = host.querySelector('[data-name]').value.trim() || 'Event';
+    const when = host.querySelector('[data-when]').value;
+    if (!when) { status.textContent = 'Choose a date and time.'; return; }
+    items.push({ name, at: new Date(when).toISOString() });
+    persist(); render();
+    status.textContent = 'Added ' + name + '.';
+  });
+  const interval = setInterval(render, 60000);
+  render();
+  return () => clearInterval(interval);
+}
+function mountPiano(host) {
+  const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const keys = [];
+  for (let midi = 60; midi <= 72; midi++) {
+    const name = names[midi % 12] + (Math.floor(midi / 12) - 1);
+    keys.push({ name, midi, black: name.includes('#'), freq: 440 * 2 ** ((midi - 69) / 12) });
+  }
+  host.innerHTML = `<div class="widget-panel"><div data-keys style="display:flex;align-items:flex-start;gap:2px"></div><div class="widget-controls"><button class="button secondary-button" data-record>Record notes</button><button class="button secondary-button" data-copy>Copy sequence</button></div><div class="clock-face" data-face>—</div><pre class="text-output" data-seq></pre><p role="status">Click keys to play.</p></div>`;
+  const keysHost = host.querySelector('[data-keys]');
+  const face = host.querySelector('[data-face]');
+  const seq = host.querySelector('[data-seq]');
+  const status = host.querySelector('[role=status]');
+  let recording = false;
+  const played = [];
+  for (const key of keys) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = key.name;
+    button.style.cssText = key.black ? 'flex:1;height:84px;background:#222;color:#fff;border-radius:0 0 6px 6px;font-size:.65rem' : 'flex:1;height:140px;background:#f4f1e6;color:#222;border-radius:0 0 6px 6px;font-size:.65rem';
+    button.addEventListener('click', () => {
+      playTone(key.freq, 0.5);
+      face.textContent = `${key.name} · ${Math.round(key.freq)} Hz`;
+      if (recording) { played.push(key.name); seq.textContent = played.join(' '); }
+    });
+    keysHost.append(button);
+  }
+  host.querySelector('[data-record]').addEventListener('click', event => {
+    recording = !recording;
+    event.currentTarget.textContent = recording ? 'Stop recording' : 'Record notes';
+    if (recording) { played.length = 0; seq.textContent = ''; status.textContent = 'Recording… play keys.'; }
+    else status.textContent = played.length ? 'Recorded ' + played.length + ' notes.' : 'Nothing recorded.';
+  });
+  host.querySelector('[data-copy]').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(seq.textContent); status.textContent = 'Copied.'; }
+    catch { status.textContent = seq.textContent || 'Nothing to copy yet.'; }
+  });
+  return () => {};
+}
+function mountSpeech(host) {
+  host.innerHTML = `<div class="widget-panel"><textarea rows="4" aria-label="Text to read" style="width:100%">LocalKit reads this aloud with your browser voice. No audio leaves the device when the voice is a system voice.</textarea>
+  <div class="widget-controls"><label>Voice <select data-voice></select></label><label>Rate <input type="range" data-rate min="0.5" max="2" step="0.1" value="1"></label><label>Pitch <input type="range" data-pitch min="0" max="2" step="0.1" value="1"></label>
+  <button class="button primary-button" data-start>Speak</button><button class="button secondary-button" data-stop>Stop</button></div><p role="status"></p></div>`;
+  const status = host.querySelector('[role=status]');
+  const select = host.querySelector('[data-voice]');
+  const available = 'speechSynthesis' in window;
+  const fillVoices = () => {
+    if (!available) return;
+    const voices = window.speechSynthesis.getVoices();
+    select.replaceChildren(...voices.map((voice, index) => new Option(`${voice.name} (${voice.lang})`, String(index))));
+  };
+  fillVoices();
+  if (available) window.speechSynthesis.onvoiceschanged = fillVoices;
+  if (!available) status.textContent = 'Speech synthesis is not available in this browser.';
+  host.querySelector('[data-start]').addEventListener('click', () => {
+    if (!available) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(host.querySelector('textarea').value);
+    const voices = window.speechSynthesis.getVoices();
+    const chosen = voices[Number(select.value)];
+    if (chosen) utterance.voice = chosen;
+    utterance.rate = Number(host.querySelector('[data-rate]').value);
+    utterance.pitch = Number(host.querySelector('[data-pitch]').value);
+    utterance.onend = () => { status.textContent = 'Finished.'; };
+    utterance.onerror = () => { status.textContent = 'Speech failed in this browser.'; };
+    window.speechSynthesis.speak(utterance);
+    status.textContent = 'Speaking…';
+  });
+  host.querySelector('[data-stop]').addEventListener('click', () => {
+    if (available) window.speechSynthesis.cancel();
+    status.textContent = 'Stopped.';
+  });
+  return () => { if (available) window.speechSynthesis.cancel(); };
+}
+const trimClock = seconds => {
+  const total = Math.max(0, Math.round(seconds * 10) / 10);
+  const minutes = Math.floor(total / 60);
+  const rest = (total % 60).toFixed(1).padStart(4, '0');
+  return minutes ? `${minutes}:${rest}` : `${rest}s`;
+};
+function mountTrimWidget(host, kind) {
+  const audio = kind === 'audio';
+  host.innerHTML = `<div class="widget-panel">
+    <div class="widget-controls"><label>Media file <input type="file" data-file accept="${audio ? 'audio/*,.wav,.mp3,.flac,.ogg,.m4a' : 'video/*,.mp4,.mkv,.webm,.mov'}"></label></div>
+    ${audio ? '<canvas data-wave width="900" height="120" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px"></canvas>' : '<video data-preview controls playsinline style="width:100%;max-height:300px;background:#000"></video>'}
+    ${audio ? '<audio data-preview controls style="width:100%"></audio>' : ''}
+    <div class="widget-controls">
+      <label>Start <input type="range" data-start min="0" max="1" step="0.01" value="0" disabled> <span data-start-label>0.0s</span></label>
+      <label>End <input type="range" data-end min="0" max="1" step="0.01" value="1" disabled> <span data-end-label>0.0s</span></label>
+      <button class="button secondary-button" data-seek-start disabled>Play selection</button>
+      <button class="button primary-button" data-export disabled>Export trim</button>
+    </div>
+    <p role="status">Choose a ${audio ? 'audio' : 'video'} file to preview and trim.</p><div data-output></div></div>`;
+  const query = selector => host.querySelector(selector);
+  const fileInput = query('[data-file]'), preview = query('[data-preview]'), status = query('[role=status]');
+  const startInput = query('[data-start]'), endInput = query('[data-end]'), exportButton = query('[data-export]');
+  let file = null, duration = 0, objectUrl = null, peaks = null, exporting = false;
+  const bounds = () => {
+    let start = Number(startInput.value) * duration;
+    let end = Number(endInput.value) * duration;
+    if (end <= start) { if (document.activeElement === startInput) endInput.value = Math.min(1, Number(startInput.value) + 0.01); else startInput.value = Math.max(0, Number(endInput.value) - 0.01); }
+    start = Number(startInput.value) * duration;
+    end = Number(endInput.value) * duration;
+    query('[data-start-label]').textContent = trimClock(start);
+    query('[data-end-label]').textContent = trimClock(end) + ' (' + trimClock(Math.max(0, end - start)) + ')';
+    return { start, end };
+  };
+  const drawWave = () => {
+    if (!audio || !peaks) return;
+    const canvas = query('[data-wave]');
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#101512';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const { start, end } = bounds();
+    const barWidth = Math.max(1, canvas.width / peaks.length);
+    peaks.forEach((peak, index) => {
+      const at = index / peaks.length * duration;
+      ctx.fillStyle = at >= start && at <= end ? '#d3f578' : '#5a625f';
+      const height = Math.max(1, peak * (canvas.height - 12));
+      ctx.fillRect(index * barWidth, (canvas.height - height) / 2, Math.max(1, barWidth - 0.5), height);
+    });
+  };
+  const sync = () => { bounds(); drawWave(); };
+  startInput.addEventListener('input', sync);
+  endInput.addEventListener('input', sync);
+  query('[data-seek-start]').addEventListener('click', () => {
+    const { start, end } = bounds();
+    preview.currentTime = start;
+    preview.play().catch(() => {});
+    const stopAtEnd = () => { if (preview.currentTime >= end) { preview.pause(); preview.removeEventListener('timeupdate', stopAtEnd); } };
+    preview.addEventListener('timeupdate', stopAtEnd);
+  });
+  fileInput.addEventListener('change', async () => {
+    file = fileInput.files?.[0] || null;
+    if (!file) return;
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = URL.createObjectURL(file);
+    preview.src = objectUrl;
+    status.textContent = 'Loading preview…';
+    try {
+      if (audio) {
+        const audioContext = new AudioContext();
+        const decoded = await audioContext.decodeAudioData(await file.arrayBuffer());
+        await audioContext.close().catch(() => {});
+        duration = decoded.duration;
+        const channel = decoded.getChannelData(0);
+        const count = 240;
+        peaks = Array.from({ length: count }, (_, index) => {
+          const from = Math.floor(index / count * channel.length);
+          const to = Math.max(from + 1, Math.floor((index + 1) / count * channel.length));
+          let peak = 0;
+          for (let i = from; i < to; i += 16) peak = Math.max(peak, Math.abs(channel[i] || 0));
+          return peak;
+        });
+      } else {
+        await new Promise((resolve, reject) => {
+          const ready = () => resolve();
+          preview.addEventListener('loadedmetadata', ready, { once: true });
+          preview.addEventListener('error', () => reject(new Error('The browser could not read this video preview.')), { once: true });
+        });
+        duration = preview.duration;
+      }
+      if (!Number.isFinite(duration) || duration <= 0) throw new Error('The media duration could not be read.');
+      startInput.value = 0;
+      endInput.value = 1;
+      for (const control of [startInput, endInput, exportButton, query('[data-seek-start]')]) control.disabled = false;
+      sync();
+      status.textContent = `Loaded ${file.name} (${trimClock(duration)}). Drag the sliders, then export.`;
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  });
+  exportButton.addEventListener('click', async () => {
+    if (!file || exporting) return;
+    exporting = true;
+    exportButton.disabled = true;
+    const { start, end } = bounds();
+    const length = Math.max(0.05, end - start);
+    status.textContent = 'Encoding the trim…';
+    try {
+      const output = await engineTask([file], async job => {
+        if (audio) {
+          await job.exec(['-i', job.names[0], '-ss', String(start), '-t', String(length), '-c:a', 'pcm_s16le', 'trimmed.wav']);
+          return download(file.name.replace(/\.[^.]+$/, '') + '-trim.wav', await job.ffmpeg.readFile('trimmed.wav'), 'audio/wav');
+        }
+        await job.exec(['-i', job.names[0], '-ss', String(start), '-t', String(length), '-map', '0:v', '-map', '0:a?', '-c:v', 'libx264', '-c:a', 'aac', 'trimmed.mp4']);
+        return download(file.name.replace(/\.[^.]+$/, '') + '-trim.mp4', await job.ffmpeg.readFile('trimmed.mp4'), 'video/mp4');
+      });
+      const url = URL.createObjectURL(output.blob);
+      query('[data-output]').innerHTML = `<a class="button secondary-button download-link" download="" href="${url}">Download trim</a>`;
+      const link = query('[data-output] a');
+      link.download = output.name;
+      link.href = url;
+      status.textContent = `Trim exported (${trimClock(length)}).`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      exporting = false;
+      exportButton.disabled = false;
+    }
+  });
+  return () => {
+    preview.pause?.();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  };
+}
+function mountAudioTrim(host) { return mountTrimWidget(host, 'audio'); }
+function mountVideoTrim(host) { return mountTrimWidget(host, 'video'); }
+function mountKanban(host) {
+  const columns = [['todo', 'To do'], ['doing', 'Doing'], ['done', 'Done']];
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-card placeholder="New card text" aria-label="New card text"><select data-column aria-label="Column">${columns.map(([id, label]) => `<option value="${id}">${label}</option>`).join('')}</select><button class="button primary-button" data-start>Add card</button><button class="button secondary-button" data-export>Export JSON</button></div><div class="kanban">${columns.map(([id, label]) => `<section class="kanban-col" data-column-id="${id}"><h3>${label}</h3><div data-cards></div></section>`).join('')}</div><p role="status">Drag cards between columns. Stored only in this browser.</p></div>`;
+  let board = load('kanban', { todo: ['Try a card'], doing: [], done: [] });
+  for (const [id] of columns) if (!Array.isArray(board[id])) board[id] = [];
+  const status = host.querySelector('[role=status]');
+  const persist = () => save('kanban', board);
+  const render = () => {
+    for (const [id] of columns) {
+      const container = host.querySelector(`[data-column-id="${id}"] [data-cards]`);
+      container.replaceChildren(...board[id].map((text, index) => {
+        const card = document.createElement('div');
+        card.className = 'kanban-card';
+        card.draggable = true;
+        card.textContent = text;
+        card.addEventListener('dragstart', event => event.dataTransfer.setData('text/plain', JSON.stringify({ column: id, index })));
+        const remove = document.createElement('button');
+        remove.type = 'button'; remove.textContent = '×'; remove.title = 'Delete card';
+        remove.style.cssText = 'float:right;background:none;border:none;color:inherit;cursor:pointer';
+        remove.addEventListener('click', () => { board[id].splice(index, 1); persist(); render(); });
+        card.append(remove);
+        return card;
+      }));
+    }
+  };
+  host.querySelectorAll('.kanban-col').forEach(columnEl => {
+    columnEl.addEventListener('dragover', event => event.preventDefault());
+    columnEl.addEventListener('drop', event => {
+      event.preventDefault();
+      try {
+        const { column, index } = JSON.parse(event.dataTransfer.getData('text/plain'));
+        const [moved] = board[column].splice(index, 1);
+        if (moved === undefined) return;
+        board[columnEl.dataset.columnId].push(moved);
+        persist(); render();
+      } catch { /* Ignore foreign drops. */ }
+    });
+  });
+  host.querySelector('[data-start]').addEventListener('click', () => {
+    const input = host.querySelector('[data-card]');
+    const text = input.value.trim();
+    if (!text) return;
+    board[host.querySelector('[data-column]').value].push(text);
+    input.value = '';
+    persist(); render();
+    status.textContent = 'Card added.';
+  });
+  host.querySelector('[data-export]').addEventListener('click', () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(board, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url; link.download = 'kanban.json'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  render();
+  return () => {};
+}
+const widgetEscape = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+function mountM3uPlayer(host) {
+  host.innerHTML = `<div class="widget-panel">
+    <label>Playlist (.m3u) <input type="file" accept=".m3u,.m3u8"></label>
+    <label>Audio files <input type="file" accept="audio/*" multiple></label>
+    <label>Or paste playlist text <textarea rows="4" placeholder="#EXTM3U"></textarea></label>
+    <div class="widget-controls"><button class="button secondary-button" data-prev>Previous</button><button class="button primary-button" data-playpause>Play</button><button class="button secondary-button" data-next>Next</button></div>
+    <p role="status">Load a playlist and its audio files.</p><ol class="playlist"></ol></div>`;
+  const [playlistInput, audioInput] = host.querySelectorAll('input[type=file]');
+  const area = host.querySelector('textarea');
+  const listEl = host.querySelector('.playlist');
+  const status = host.querySelector('[role=status]');
+  const playButton = host.querySelector('[data-playpause]');
+  let tracks = [], audioFiles = new Map(), current = -1;
+  const player = new Audio();
+  const parse = text => {
+    const parsed = [];
+    let title = null;
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (line.startsWith('#EXTINF')) title = line.replace(/^#EXTINF:[^,]*,?/, '').trim() || null;
+      else if (line && !line.startsWith('#')) { parsed.push({ title: title || line.split('/').pop(), path: line }); title = null; }
+    }
+    return parsed;
+  };
+  const renderList = () => {
+    listEl.innerHTML = tracks.map((track, i) => {
+      const name = track.path.split('/').pop();
+      const have = audioFiles.has(name);
+      return `<li><button class="button ${i === current ? 'primary-button' : 'secondary-button'}" data-index="${i}">${i + 1}. ${widgetEscape(track.title)}${have ? '' : ' (missing audio)'}</button></li>`;
+    }).join('');
+    listEl.querySelectorAll('button').forEach(button => button.addEventListener('click', () => play(Number(button.dataset.index))));
+  };
+  const loadText = text => { tracks = parse(text); current = -1; renderList(); status.textContent = tracks.length + ' tracks. Add the matching audio files to play them.'; };
+  playlistInput.addEventListener('change', async () => { const file = playlistInput.files[0]; if (file) loadText(await file.text()); });
+  area.addEventListener('change', () => loadText(area.value));
+  audioInput.addEventListener('change', () => {
+    audioFiles = new Map([...audioInput.files].map(file => [file.name, file]));
+    renderList();
+    status.textContent = audioFiles.size + ' audio files loaded.';
+  });
+  const play = index => {
+    const track = tracks[index];
+    if (!track) return;
+    const file = audioFiles.get(track.path.split('/').pop());
+    if (!file) { status.textContent = 'Missing audio file: ' + track.path.split('/').pop(); return; }
+    current = index;
+    player.src = URL.createObjectURL(file);
+    player.play().catch(() => { status.textContent = 'Playback was blocked or the format is unsupported.'; });
+    playButton.textContent = 'Pause';
+    status.textContent = 'Playing: ' + track.title;
+    renderList();
+  };
+  playButton.addEventListener('click', () => {
+    if (player.paused) { if (current < 0) play(0); else player.play().catch(() => {}); playButton.textContent = 'Pause'; }
+    else { player.pause(); playButton.textContent = 'Play'; }
+  });
+  host.querySelector('[data-next]').addEventListener('click', () => play(Math.min(current + 1, tracks.length - 1)));
+  host.querySelector('[data-prev]').addEventListener('click', () => play(Math.max(current - 1, 0)));
+  player.addEventListener('ended', () => { if (current + 1 < tracks.length) play(current + 1); });
+  return () => { player.pause(); player.removeAttribute('src'); player.load(); };
+}
+function mountEyedropper(host) {
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button class="button primary-button" data-pick>Pick a color from the screen</button></div><div class="swatches"></div><p role="status">Picked colors are saved here. Click a swatch to copy its hex value.</p></div>`;
+  const box = host.querySelector('.swatches');
+  const status = host.querySelector('[role=status]');
+  let history = load('widget:eyedropper', []);
+  const render = () => {
+    box.innerHTML = history.map(hex => `<button class="swatch" data-hex="${hex}" title="${hex}" style="--swatch:${hex}">${hex}</button>`).join('');
+    box.querySelectorAll('.swatch').forEach(el => el.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(el.dataset.hex); status.textContent = 'Copied ' + el.dataset.hex; }
+      catch { status.textContent = el.dataset.hex; }
+    }));
+  };
+  render();
+  host.querySelector('[data-pick]').addEventListener('click', async () => {
+    if (typeof EyeDropper === 'undefined') { status.textContent = 'The EyeDropper API is not available in this browser. Try Chromium over HTTPS or localhost.'; return; }
+    try {
+      const result = await new EyeDropper().open();
+      if (!history.includes(result.sRGBHex)) { history = [result.sRGBHex, ...history].slice(0, 24); save('widget:eyedropper', history); render(); }
+      status.textContent = 'Picked ' + result.sRGBHex;
+      playTone(990, 0.06);
+    } catch { status.textContent = 'Picker dismissed.'; }
+  });
+}
+function mountSerialConsole(host) {
+  host.innerHTML = `<div class="widget-panel">
+    <div class="widget-controls"><button class="button primary-button" data-connect>Connect</button><label>Baud <input type="number" value="9600" min="300" step="1"></label></div>
+    <label>Send <input type="text" data-send placeholder="Text to send, Enter to send"></label>
+    <pre class="serial-log" role="status">Not connected. Serial requires Chromium with Web Serial support.</pre></div>`;
+  const log = host.querySelector('.serial-log');
+  const send = host.querySelector('[data-send]');
+  const connectButton = host.querySelector('[data-connect]');
+  let port = null, keepReading = false;
+  const append = text => { log.textContent += text; log.scrollTop = log.scrollHeight; };
+  connectButton.addEventListener('click', async () => {
+    if (port) {
+      keepReading = false;
+      try { await port.close(); } catch { /* already closed */ }
+      port = null;
+      connectButton.textContent = 'Connect';
+      append('\n[disconnected]\n');
+      return;
+    }
+    if (!navigator.serial) { append('\nWeb Serial is not available in this browser.\n'); return; }
+    try {
+      port = await navigator.serial.requestPort();
+      await port.open({ baudRate: Number(host.querySelector('input[type=number]').value) || 9600 });
+      connectButton.textContent = 'Disconnect';
+      append('\n[connected]\n');
+      keepReading = true;
+      const decoder = new TextDecoderStream();
+      port.readable.pipeTo(decoder.writable).catch(() => {});
+      const textReader = decoder.readable.getReader();
+      while (keepReading) {
+        const { value, done } = await textReader.read();
+        if (done) break;
+        if (value) append(value);
+      }
+    } catch (error) { append('\n' + (error.message || 'Connection failed') + '\n'); port = null; }
+  });
+  send.addEventListener('keydown', async event => {
+    if (event.key !== 'Enter' || !port?.writable) return;
+    const writer = port.writable.getWriter();
+    await writer.write(new TextEncoder().encode(send.value + '\r\n'));
+    writer.releaseLock();
+    append('\n> ' + send.value);
+    send.value = '';
+  });
+  return () => { keepReading = false; port?.close().catch(() => {}); };
+}
+function mountBubbleLevel(host) {
+  host.innerHTML = `<div class="widget-panel"><canvas class="level-pad" width="280" height="280" aria-label="Bubble level"></canvas><p role="status">Allow motion access or drag on the pad to tilt.</p></div>`;
+  const canvas = host.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  const status = host.querySelector('[role=status]');
+  let tiltX = 0, tiltY = 0, dragging = false;
+  const draw = () => {
+    const size = canvas.width, center = size / 2, maxOffset = size * 0.34;
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = '#101512';
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = '#87d8d2';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(center, center, size * 0.42, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = '#3a4a44';
+    ctx.beginPath(); ctx.arc(center, center, size * 0.16, 0, Math.PI * 2); ctx.stroke();
+    const x = center + Math.max(-maxOffset, Math.min(maxOffset, tiltX / 45 * maxOffset));
+    const y = center + Math.max(-maxOffset, Math.min(maxOffset, tiltY / 45 * maxOffset));
+    ctx.fillStyle = '#d3f578';
+    ctx.beginPath(); ctx.arc(x, y, size * 0.09, 0, Math.PI * 2); ctx.fill();
+    const degX = Math.round(Math.abs(tiltX) * 10) / 10, degY = Math.round(Math.abs(tiltY) * 10) / 10;
+    status.textContent = `Tilt ${degX}° sideways, ${degY}° forward. ${Math.abs(tiltX) < 1.2 && Math.abs(tiltY) < 1.2 ? 'Level.' : ''}`;
+  };
+  const onOrientation = event => {
+    if (event.gamma === null || event.beta === null) return;
+    tiltX = event.gamma;
+    tiltY = event.beta - 90;
+    draw();
+  };
+  window.addEventListener('deviceorientation', onOrientation);
+  if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
+    DeviceOrientationEvent.requestPermission().catch(() => {});
+  }
+  canvas.addEventListener('pointerdown', event => { dragging = true; canvas.setPointerCapture(event.pointerId); move(event); });
+  const move = event => {
+    if (!dragging) return;
+    const rect = canvas.getBoundingClientRect();
+    tiltX = ((event.clientX - rect.left) / rect.width - 0.5) * 90;
+    tiltY = ((event.clientY - rect.top) / rect.height - 0.5) * 90;
+    draw();
+  };
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', () => { dragging = false; });
+  draw();
+  return () => window.removeEventListener('deviceorientation', onOrientation);
+}
+function mountCameraFilters(host) {
+  host.innerHTML = `<div class="widget-panel">
+    <video autoplay playsinline muted aria-label="Camera preview"></video>
+    <label>Filter <select aria-label="Filter"><option>None</option><option>Grayscale</option><option>Sepia</option><option>Invert</option><option>Hue shift</option><option>High contrast</option><option>Warm</option><option>Cool</option><option>Vintage</option></select></label>
+    <div class="widget-controls"><button class="button primary-button" data-capture>Capture photo</button></div>
+    <p role="status">Camera starts on open.</p></div>`;
+  const video = host.querySelector('video');
+  const select = host.querySelector('select');
+  const status = host.querySelector('[role=status]');
+  const filters = { None: '', Grayscale: 'grayscale(1)', Sepia: 'sepia(0.8)', Invert: 'invert(1)', 'Hue shift': 'hue-rotate(120deg)', 'High contrast': 'contrast(1.6) saturate(1.3)', Warm: 'sepia(0.35) saturate(1.4) hue-rotate(-12deg)', Cool: 'saturate(1.1) hue-rotate(18deg) brightness(1.05)', Vintage: 'sepia(0.5) contrast(0.9) brightness(0.92) saturate(0.75)' };
+  select.addEventListener('change', () => { video.style.filter = filters[select.value]; status.textContent = 'Filter: ' + select.value; });
+  let stream = null;
+  navigator.mediaDevices?.getUserMedia({ video: true, audio: false }).then(media => {
+    stream = media;
+    video.srcObject = media;
+  }).catch(() => { status.textContent = 'Camera unavailable or permission denied. Photos can still be captured from an uploaded image on the photo tools.'; });
+  host.querySelector('[data-capture]').addEventListener('click', async () => {
+    if (!video.videoWidth) { status.textContent = 'No camera frame yet.'; return; }
+    const canvas = canvasOf(video.videoWidth, video.videoHeight);
+    const ctx = canvas.getContext('2d');
+    ctx.filter = filters[select.value] || 'none';
+    ctx.drawImage(video, 0, 0);
+    const blob = await imageBlob(canvas);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'camera-photo.png';
+    link.textContent = 'Download camera-photo.png';
+    link.className = 'button primary-button';
+    host.querySelector('.widget-controls').append(link);
+    status.textContent = 'Captured with filter: ' + select.value;
+  });
+  return () => stream?.getTracks().forEach(track => track.stop());
+}
+function mountFlashcards(host) {
+  host.innerHTML = `<div class="widget-panel">
+    <label>Deck, one card per line as term = definition <textarea rows="4"></textarea></label>
+    <div class="flashcard" role="button" tabindex="0" aria-label="Flashcard"></div>
+    <div class="widget-controls"><button class="button secondary-button" data-shuffle>Shuffle</button><button class="button secondary-button" data-unknown>Still learning</button><button class="button primary-button" data-known>Know it</button></div>
+    <p role="status"></p></div>`;
+  const area = host.querySelector('textarea');
+  const card = host.querySelector('.flashcard');
+  const status = host.querySelector('[role=status]');
+  const sample = 'France = Paris\nJapan = Tokyo\nBrazil = Brasília\nCanada = Ottawa\nAustralia = Canberra';
+  area.value = load('widget:flashcards-text', sample);
+  let known = new Set(load('widget:flashcards-known', []));
+  let deck = [], index = 0, flipped = false;
+  const parse = () => deck = area.value.split('\n').map(line => line.split(/\s*=\s*|\t/).map(part => part.trim())).filter(parts => parts.length >= 2 && parts[0]).map(([term, ...rest]) => ({ term, def: rest.join(' = '), id: term }));
+  const render = () => {
+    known = new Set([...known].filter(id => deck.some(c => c.id === id)));
+    const current = deck[index];
+    card.textContent = current ? (flipped ? current.def : current.term) : 'Add cards to begin.';
+    card.classList.toggle('flipped', flipped);
+    const knownCount = deck.filter(c => known.has(c.id)).length;
+    status.textContent = `${deck.length ? index + 1 : 0} / ${deck.length} · ${knownCount} known. Click the card to flip.`;
+  };
+  area.addEventListener('change', () => { save('widget:flashcards-text', area.value); parse(); index = 0; flipped = false; render(); });
+  card.addEventListener('click', () => { flipped = !flipped; render(); });
+  const advance = mark => {
+    const current = deck[index];
+    if (!current) return;
+    if (mark) known.add(current.id); else known.delete(current.id);
+    save('widget:flashcards-known', [...known]);
+    flipped = false;
+    index = (index + 1) % deck.length;
+    render();
+  };
+  host.querySelector('[data-known]').addEventListener('click', () => advance(true));
+  host.querySelector('[data-unknown]').addEventListener('click', () => advance(false));
+  host.querySelector('[data-shuffle]').addEventListener('click', () => {
+    parse();
+    for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
+    index = 0; flipped = false; render();
+  });
+  parse();
+  render();
+}
+function mountTypingTest(host) {
+  const passage = 'LocalKit runs entirely in your browser. Nothing you type leaves this page, so practice freely and watch your speed climb.';
+  host.innerHTML = `<div class="widget-panel">
+    <label>Passage <textarea rows="3">${passage}</textarea></label>
+    <div class="typing-passage" aria-live="polite"></div>
+    <label>Type here <input type="text" data-type autocomplete="off" spellcheck="false"></label>
+    <div class="widget-controls"><button class="button primary-button" data-reset>Restart</button></div>
+    <p role="status"></p></div>`;
+  const area = host.querySelector('textarea');
+  const display = host.querySelector('.typing-passage');
+  const input = host.querySelector('[data-type]');
+  const status = host.querySelector('[role=status]');
+  let startTime = null;
+  const render = () => {
+    const target = area.value;
+    const typed = input.value;
+    display.innerHTML = [...target].map((char, i) => {
+      const cls = i < typed.length ? (typed[i] === char ? 'correct' : 'incorrect') : 'pending';
+      return `<span class="${cls}">${widgetEscape(char)}</span>`;
+    }).join('');
+    if (startTime && typed.length) {
+      const minutes = (performance.now() - startTime) / 60000;
+      const correct = [...typed].filter((char, i) => char === target[i]).length;
+      const wpm = minutes > 0 ? Math.round(correct / 5 / minutes) : 0;
+      const accuracy = typed.length ? Math.round(correct / typed.length * 100) : 100;
+      status.textContent = `${wpm} WPM · ${accuracy}% of typed characters correct · ${typed.length}/${target.length}`;
+      if (typed.length >= target.length) status.textContent += ' · Done. Restart to try again.';
+    }
+  };
+  input.addEventListener('input', () => { if (!startTime && input.value) startTime = performance.now(); render(); });
+  host.querySelector('[data-reset]').addEventListener('click', () => { input.value = ''; startTime = null; status.textContent = ''; render(); input.focus(); });
+  area.addEventListener('input', render);
+  render();
+}
+function mountEarTrainer(host) {
+  const intervals = [['Minor 2nd', 1], ['Major 2nd', 2], ['Minor 3rd', 3], ['Major 3rd', 4], ['Perfect 4th', 5], ['Perfect 5th', 7], ['Minor 6th', 8], ['Major 6th', 9], ['Octave', 12]];
+  host.innerHTML = `<div class="widget-panel"><div class="clock-face">Ear Trainer</div>
+    <div class="widget-controls"><button class="button primary-button" data-play>Play interval</button><button class="button secondary-button" data-replay>Replay</button></div>
+    <div class="choice-row">${intervals.map(([name]) => `<button class="button secondary-button" data-answer="${name}">${name}</button>`).join('')}</div>
+    <p role="status">Listen, then name the interval. Score 0 · Streak 0</p></div>`;
+  const status = host.querySelector('[role=status]');
+  let audio = null, answer = null, score = 0, streak = 0;
+  const tone = (frequency, delay) => {
+    audio ||= new AudioContext();
+    audio.resume();
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = frequency;
+    gain.gain.setValueAtTime(0.0001, audio.currentTime + delay);
+    gain.gain.exponentialRampToValueAtTime(0.18, audio.currentTime + delay + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + delay + 0.55);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(audio.currentTime + delay);
+    osc.stop(audio.currentTime + delay + 0.6);
+  };
+  const play = () => {
+    if (!answer) return;
+    const base = 261.63;
+    tone(base, 0);
+    tone(base * 2 ** (answer[1] / 12), 0.65);
+  };
+  const report = outcome => { status.textContent = `${outcome} Score ${score} · Streak ${streak}.`; };
+  host.querySelector('[data-play]').addEventListener('click', () => {
+    answer = intervals[Math.floor(Math.random() * intervals.length)];
+    play();
+    status.textContent = 'Which interval was that?';
+  });
+  host.querySelector('[data-replay]').addEventListener('click', () => { if (answer) play(); else status.textContent = 'Play an interval first.'; });
+  host.querySelectorAll('[data-answer]').forEach(button => button.addEventListener('click', () => {
+    if (!answer) { status.textContent = 'Play an interval first.'; return; }
+    if (button.dataset.answer === answer[0]) { score++; streak++; playTone(880, 0.08); report('Correct: ' + answer[0] + '.'); }
+    else { const picked = button.dataset.answer; streak = 0; report(`That was a ${answer[0]}. You picked ${picked}.`); }
+    answer = null;
+    host.querySelector('[data-play]').focus();
+  }));
+}
+function mountChordLibrary(host) {
+  const roots = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const qualities = ['Major', 'Minor', '7', 'Maj7', 'Min7', 'Sus4', 'Dim', 'Aug', 'Power'];
+  const eShapes = { Major: [0, 2, 2, 1, 0, 0], Minor: [0, 2, 2, 0, 0, 0], 7: [0, 2, 0, 1, 0, 0], Maj7: [0, 2, 1, 1, 0, 0], Min7: [0, 2, 0, 0, 0, 0], Sus4: [0, 2, 2, 2, 0, 0], Power: [0, 2, 2, null, null, null] };
+  const aShapes = { Major: [null, 0, 2, 2, 2, 0], Minor: [null, 0, 2, 2, 1, 0], 7: [null, 0, 2, 0, 2, 0], Maj7: [null, 0, 2, 1, 2, 0], Min7: [null, 0, 2, 0, 1, 0], Sus4: [null, 0, 2, 2, 3, 0], Dim: [null, 0, 1, 2, 1, null], Power: [null, 0, 2, 2, null, null] };
+  const intervals = { Major: [0, 4, 7], Minor: [0, 3, 7], 7: [0, 4, 7, 10], Maj7: [0, 4, 7, 11], Min7: [0, 3, 7, 10], Sus4: [0, 5, 7], Dim: [0, 3, 6], Aug: [0, 4, 8], Power: [0, 7] };
+  host.innerHTML = `<div class="widget-panel">
+    <label>Root <select data-root aria-label="Root">${roots.map(r => `<option>${r}</option>`).join('')}</select></label>
+    <label>Quality <select data-quality aria-label="Quality">${qualities.map(q => `<option>${q}</option>`).join('')}</select></label>
+    <div class="chord-diagram"></div>
+    <div class="piano-strip" aria-label="Piano keys"></div>
+    <p role="status"></p></div>`;
+  const rootSelect = host.querySelector('[data-root]');
+  const qualitySelect = host.querySelector('[data-quality]');
+  const diagram = host.querySelector('.chord-diagram');
+  const piano = host.querySelector('.piano-strip');
+  const status = host.querySelector('[role=status]');
+  const render = () => {
+    const root = rootSelect.value;
+    const quality = qualitySelect.value;
+    const rootIndex = roots.indexOf(root);
+    const eFret = (rootIndex - 4 + 12) % 12;
+    const aFret = (rootIndex - 9 + 12) % 12;
+    let frets, base;
+    if (quality === 'Dim' || quality === 'Aug') {
+      frets = aShapes.Dim;
+      base = aFret;
+      if (quality === 'Aug') frets = [0, 3, 2, 1, 0, 0], base = eFret;
+    } else if (eFret <= 7) {
+      frets = eShapes[quality] || eShapes.Major;
+      base = eFret;
+    } else {
+      frets = aShapes[quality] || aShapes.Major;
+      base = aFret;
+    }
+    const showFrets = 5;
+    const stringNames = ['E', 'A', 'D', 'G', 'B', 'e'];
+    let svg = `<svg viewBox="0 0 200 ${40 + showFrets * 34}" role="img" aria-label="${root}${quality} guitar chord diagram">`;
+    for (let f = 0; f <= showFrets; f++) {
+      const y = 36 + f * 34;
+      svg += `<line x1="30" y1="${y}" x2="170" y2="${y}" stroke="currentColor" stroke-width="${f === 0 && base === 0 ? 6 : 1.5}"/>`;
+    }
+    for (let s = 0; s < 6; s++) svg += `<line x1="${30 + s * 28}" y1="36" x2="${30 + s * 28}" y2="${36 + showFrets * 34}" stroke="currentColor"/>`;
+    frets.forEach((fret, s) => {
+      const x = 30 + s * 28;
+      if (fret === null) svg += `<text x="${x}" y="22" text-anchor="middle" fill="currentColor">×</text>`;
+      else if (base === 0 && fret === 0) svg += `<circle cx="${x}" cy="16" r="6" fill="none" stroke="currentColor"/><text x="${x}" y="22" text-anchor="middle" font-size="9" fill="currentColor">○</text>`;
+      else {
+        const cy = 36 + (fret + 0.5) * 34;
+        svg += `<circle cx="${x}" cy="${cy}" r="9" fill="#d3f578"/>`;
+      }
+    });
+    if (base > 0) svg += `<text x="178" y="${36 + 24}" fill="currentColor">Fret ${base}</text>`;
+    svg += stringNames.map((name, s) => `<text x="${30 + s * 28}" y="${52 + showFrets * 34}" text-anchor="middle" fill="currentColor">${name}</text>`).join('');
+    svg += '</svg>';
+    diagram.innerHTML = svg;
+    const noteNames = intervals[quality].map(iv => roots[(rootIndex + iv) % 12]);
+    const allNotes = new Set(intervals[quality].map(iv => (rootIndex + iv) % 12));
+    piano.innerHTML = Array.from({ length: 24 }, (_, i) => {
+      const semitone = i % 12;
+      const black = [1, 3, 6, 8, 10].includes(semitone);
+      const active = allNotes.has(semitone);
+      return `<button class="piano-key ${black ? 'black' : ''} ${active ? 'active' : ''}" data-semitone="${semitone}" aria-label="${roots[semitone]}">${active ? roots[semitone] : ''}</button>`;
+    }).join('');
+    piano.querySelectorAll('.piano-key').forEach(key => key.addEventListener('click', () => playTone(261.63 * 2 ** (Number(key.dataset.semitone) / 12), 0.35)));
+    status.textContent = `${root}${quality === 'Major' ? '' : quality} — notes ${noteNames.join(' ')}. Tap a piano key to hear it.`;
+  };
+  rootSelect.addEventListener('change', render);
+  qualitySelect.addEventListener('change', render);
+  rootSelect.value = 'C';
+  render();
+}
+function mountLogicGates(host) {
+  host.innerHTML = `<div class="widget-panel">
+    <label>Gate <select data-gate aria-label="Gate"><option>AND</option><option>OR</option><option>XOR</option><option>NAND</option><option>NOR</option><option>XNOR</option><option>NOT</option></select></label>
+    <div class="widget-controls"><button class="button secondary-button" data-a>A = 0</button><button class="button secondary-button" data-b>B = 0</button></div>
+    <div class="gate-diagram"></div>
+    <table class="gate-table"><thead><tr><th>A</th><th>B</th><th>Output</th></tr></thead><tbody></tbody></table>
+    <p role="status"></p></div>`;
+  const gateSelect = host.querySelector('[data-gate]');
+  const aButton = host.querySelector('[data-a]');
+  const bButton = host.querySelector('[data-b]');
+  const diagram = host.querySelector('.gate-diagram');
+  const tbody = host.querySelector('.gate-table tbody');
+  const status = host.querySelector('[role=status]');
+  let a = 0, b = 0;
+  const evaluate = (gate, x, y) => {
+    switch (gate) {
+      case 'AND': return x & y;
+      case 'OR': return x | y;
+      case 'XOR': return x ^ y;
+      case 'NAND': return 1 - (x & y);
+      case 'NOR': return 1 - (x | y);
+      case 'XNOR': return 1 - (x ^ y);
+      case 'NOT': return 1 - x;
+      default: return 0;
+    }
+  };
+  const gatePath = gate => {
+    const base = gate.replace(/^N/, '');
+    if (base === 'AND') return 'M90 40 L150 40 A45 45 0 0 1 150 130 L90 130 Z';
+    if (base === 'OR' || base === 'XOR') return 'M85 35 Q125 85 85 135 L150 135 Q120 85 150 35 Z';
+    if (base === 'NOT') return 'M95 40 L160 85 L95 130 Z';
+    return 'M90 40 L150 40 A45 45 0 0 1 150 130 L90 130 Z';
+  };
+  const render = () => {
+    const gate = gateSelect.value;
+    aButton.textContent = 'A = ' + a;
+    bButton.textContent = 'B = ' + b;
+    bButton.disabled = gate === 'NOT';
+    const out = evaluate(gate, a, b);
+    const extra = gate.startsWith('N') && gate !== 'NOT' ? '<circle cx="200" cy="85" r="8"/>' : gate === 'NOT' ? '<circle cx="168" cy="85" r="8"/>' : '';
+    const xorExtra = gate === 'XOR' || gate === 'XNOR' ? '<path d="M70 30 Q105 85 70 140" fill="none"/>' : '';
+    diagram.innerHTML = `<svg viewBox="0 0 260 170" role="img" aria-label="${gate} gate diagram">
+      <line x1="10" y1="60" x2="85" y2="60" stroke="currentColor"/><line x1="10" y1="110" x2="85" y2="110" stroke="currentColor"/>
+      <circle cx="20" cy="60" r="10" fill="${a ? '#d3f578' : 'none'}" stroke="currentColor"/><text x="20" y="64" text-anchor="middle" fill="currentColor">${a}</text>
+      <circle cx="20" cy="110" r="10" fill="${b ? '#d3f578' : 'none'}" stroke="currentColor"/><text x="20" y="114" text-anchor="middle" fill="currentColor">${b}</text>
+      <path d="${gatePath(gate)}" fill="none" stroke="currentColor"/>${xorExtra}${extra}
+      <line x1="208" y1="85" x2="240" y2="85" stroke="currentColor"/><circle cx="248" cy="85" r="10" fill="${out ? '#d3f578' : 'none'}" stroke="currentColor"/></svg>`;
+    const rows = gate === 'NOT' ? [[0], [1]] : [[0, 0], [0, 1], [1, 0], [1, 1]];
+    tbody.innerHTML = rows.map(([x, y]) => `<tr><td>${x}</td><td>${gate === 'NOT' ? '—' : y}</td><td>${evaluate(gate, x, y || 0)}</td></tr>`).join('');
+    status.textContent = `${gate}(${a}${gate === 'NOT' ? '' : ', ' + b}) = ${out}`;
+  };
+  aButton.addEventListener('click', () => { a = 1 - a; render(); });
+  bButton.addEventListener('click', () => { b = 1 - b; render(); });
+  gateSelect.addEventListener('change', render);
+  render();
+}
+function mountFakeTerminal(host) {
+  host.innerHTML = `<div class="widget-panel"><pre class="terminal-out" aria-live="polite"></pre>
+    <label>Shell <input type="text" data-cmd autocomplete="off" spellcheck="false" placeholder="Type help and press Enter"></label></div>`;
+  const out = host.querySelector('.terminal-out');
+  const input = host.querySelector('[data-cmd]');
+  const home = '/home/ada';
+  let cwd = home;
+  const history = [];
+  let historyIndex = -1;
+  const print = text => { out.textContent += text + '\n'; out.scrollTop = out.scrollHeight; };
+  print('LocalKit shell (simulated). Type "help" for commands.');
+  const run = raw => {
+    const line = raw.trim();
+    print('$ ' + line);
+    if (!line) return;
+    history.unshift(line);
+    historyIndex = -1;
+    const [command, ...args] = line.split(/\s+/);
+    const arg = args.join(' ');
+    switch (command) {
+      case 'help': print('Commands: help, echo, date, whoami, pwd, ls, cd, clear, about, exit'); break;
+      case 'echo': print(arg); break;
+      case 'date': print(new Date().toString()); break;
+      case 'whoami': print('ada'); break;
+      case 'pwd': print(cwd); break;
+      case 'ls': print('documents  music  pictures  projects.txt'); break;
+      case 'cd': cwd = arg === '..' ? home : arg ? (arg.startsWith('/') ? arg : cwd + '/' + arg) : home; print(''); break;
+      case 'clear': out.textContent = ''; break;
+      case 'about': print('A harmless fake terminal that runs entirely in this tab.'); break;
+      case 'exit': print('There is no escape. (The tab stays open.)'); break;
+      case 'sudo': print('ada is not in the sudoers file. This incident will be reported to the log.'); break;
+      default: print(`bash: ${command}: command not found`);
+    }
+  };
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter') { run(input.value); input.value = ''; }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); if (historyIndex < history.length - 1) { historyIndex++; input.value = history[historyIndex] || ''; } }
+    else if (event.key === 'ArrowDown') { event.preventDefault(); if (historyIndex > 0) { historyIndex--; input.value = history[historyIndex]; } else { historyIndex = -1; input.value = ''; } }
+  });
+  input.focus();
+}
+function mountSnake(host) {
+  host.innerHTML = `<div class="widget-panel"><canvas class="snake-board" width="400" height="400" aria-label="Snake game board"></canvas>
+    <div class="widget-controls"><button class="button primary-button" data-restart>Restart</button><button class="button secondary-button" data-pause>Pause</button></div>
+    <div class="dpad"><button data-dir="up">↑</button><button data-dir="left">←</button><button data-dir="down">↓</button><button data-dir="right">→</button></div>
+    <p role="status">Arrow keys or WASD. Eat the dots.</p></div>`;
+  const canvas = host.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  const status = host.querySelector('[role=status]');
+  const cell = 20, cells = 20;
+  let snake, food, direction, pending, score, timer = null, alive = false;
+  const placeFood = () => { do { food = { x: Math.floor(Math.random() * cells), y: Math.floor(Math.random() * cells) }; } while (snake.some(part => part.x === food.x && part.y === food.y)); };
+  const reset = () => {
+    snake = [{ x: 10, y: 10 }, { x: 9, y: 10 }, { x: 8, y: 10 }];
+    direction = { x: 1, y: 0 };
+    pending = direction;
+    score = 0;
+    placeFood();
+    alive = true;
+    draw();
+    status.textContent = 'Score 0';
+  };
+  const draw = () => {
+    ctx.fillStyle = '#101512';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#f2ada6';
+    ctx.beginPath();
+    ctx.arc(food.x * cell + cell / 2, food.y * cell + cell / 2, cell * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+    snake.forEach((part, i) => {
+      ctx.fillStyle = i === 0 ? '#d3f578' : '#87d8d2';
+      ctx.fillRect(part.x * cell + 1, part.y * cell + 1, cell - 2, cell - 2);
+    });
+  };
+  const step = () => {
+    direction = pending;
+    const head = { x: snake[0].x + direction.x, y: snake[0].y + direction.y };
+    if (head.x < 0 || head.y < 0 || head.x >= cells || head.y >= cells || snake.some(part => part.x === head.x && part.y === head.y)) {
+      alive = false;
+      clearInterval(timer);
+      timer = null;
+      status.textContent = `Game over. Score ${score}. Restart to play again.`;
+      playTone(180, 0.25);
+      return;
+    }
+    snake.unshift(head);
+    if (head.x === food.x && head.y === food.y) { score += 10; placeFood(); playTone(880, 0.05); }
+    else snake.pop();
+    status.textContent = 'Score ' + score;
+    draw();
+  };
+  const startLoop = () => { if (!timer) timer = setInterval(step, 130); };
+  const setDirection = (x, y) => { if (direction.x !== -x || direction.y !== -y) pending = { x, y }; if (!alive) reset(); startLoop(); };
+  const onKey = event => {
+    const map = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0] };
+    const dir = map[event.key] || map[event.key.toLowerCase()];
+    if (!dir || ['INPUT', 'TEXTAREA'].includes(event.target.tagName)) return;
+    event.preventDefault();
+    setDirection(dir[0], dir[1]);
+  };
+  document.addEventListener('keydown', onKey);
+  host.querySelectorAll('[data-dir]').forEach(button => button.addEventListener('click', () => {
+    const dirs = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+    const [x, y] = dirs[button.dataset.dir];
+    setDirection(x, y);
+  }));
+  host.querySelector('[data-restart]').addEventListener('click', () => { reset(); startLoop(); });
+  host.querySelector('[data-pause]').addEventListener('click', () => { if (timer) { clearInterval(timer); timer = null; } else if (alive) startLoop(); });
+  reset();
+  return () => { clearInterval(timer); document.removeEventListener('keydown', onKey); };
+}
+function mountMinesweeper(host) {
+  host.innerHTML = `<div class="widget-panel">
+    <label>Difficulty <select data-diff aria-label="Difficulty"><option value="9,9,10">Easy 9×9</option><option value="16,16,40">Medium 16×16</option><option value="16,30,99">Expert 16×30</option></select></label>
+    <div class="widget-controls"><button class="button primary-button" data-new>New game</button></div>
+    <p role="status"></p><div class="mine-grid" role="grid" aria-label="Minesweeper board"></div>
+    <p>Left-click reveals. Right-click flags.</p></div>`;
+  const grid = host.querySelector('.mine-grid');
+  const status = host.querySelector('[role=status]');
+  const diffSelect = host.querySelector('[data-diff]');
+  let wide = 9, tall = 9, mines = 10, board = [], revealed = 0, flags = 0, over = false, startedAt = 0, timer = null, placed = false;
+  const neighbors = (x, y) => {
+    const list = [];
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const nx = x + dx, ny = y + dy;
+      if (nx >= 0 && ny >= 0 && nx < wide && ny < tall) list.push(ny * wide + nx);
+    }
+    return list;
+  };
+  const newGame = () => {
+    [wide, tall, mines] = diffSelect.value.split(',').map(Number);
+    board = Array.from({ length: wide * tall }, () => ({ mine: false, open: false, flagged: false, count: 0 }));
+    placed = false;
+    revealed = 0; flags = 0; over = false;
+    startedAt = Date.now();
+    clearInterval(timer);
+    timer = setInterval(() => { if (!over) status.textContent = `${mines - flags} mines left · ${Math.floor((Date.now() - startedAt) / 1000)}s`; }, 500);
+    grid.style.setProperty('--cols', wide);
+    render();
+    status.textContent = `${mines} mines. Click a cell.`;
+  };
+  const render = () => {
+    grid.innerHTML = board.map((cell, i) => `<button class="mine-cell ${cell.open ? 'open' : ''}" data-index="${i}" role="gridcell" aria-label="Cell ${i + 1}">${cell.open ? (cell.mine ? '✸' : cell.count || '') : cell.flagged ? '⚑' : ''}</button>`).join('');
+    grid.querySelectorAll('.mine-cell').forEach(el => {
+      el.addEventListener('click', () => reveal(Number(el.dataset.index)));
+      el.addEventListener('contextmenu', event => { event.preventDefault(); toggleFlag(Number(el.dataset.index)); });
+    });
+  };
+  const placeMines = safeIndex => {
+    const excluded = new Set([safeIndex, ...neighbors(safeIndex % wide, Math.floor(safeIndex / wide))]);
+    board.forEach((cell, i) => { if (cell.flagged) excluded.add(i); });
+    const candidates = board.map((cell, i) => i).filter(i => !excluded.has(i));
+    const mineIndexes = new Set();
+    while (mineIndexes.size < mines && mineIndexes.size < candidates.length) mineIndexes.add(candidates[Math.floor(Math.random() * candidates.length)]);
+    for (const i of mineIndexes) board[i].mine = true;
+    board.forEach((cell, i) => { cell.count = neighbors(i % wide, Math.floor(i / wide)).filter(n => board[n].mine).length; });
+    placed = true;
+  };
+  const reveal = index => {
+    if (over || board[index].open || board[index].flagged) return;
+    if (!placed) placeMines(index);
+    if (board[index].mine) {
+      over = true;
+      board.forEach(cell => { if (cell.mine) cell.open = true; });
+      render();
+      status.textContent = 'Boom. New game to try again.';
+      playTone(140, 0.3);
+      return;
+    }
+    const stack = [index];
+    while (stack.length) {
+      const i = stack.pop();
+      const cell = board[i];
+      if (cell.open || cell.flagged || cell.mine) continue;
+      cell.open = true;
+      revealed++;
+      if (cell.count === 0) stack.push(...neighbors(i % wide, Math.floor(i / wide)));
+    }
+    render();
+    if (revealed === board.length - mines) {
+      over = true;
+      status.textContent = `Cleared in ${Math.floor((Date.now() - startedAt) / 1000)}s. You win.`;
+      playTone(990, 0.15);
+    } else status.textContent = `${mines - flags} mines left · ${Math.floor((Date.now() - startedAt) / 1000)}s`;
+  };
+  const toggleFlag = index => {
+    if (over || board[index].open) return;
+    board[index].flagged = !board[index].flagged;
+    flags += board[index].flagged ? 1 : -1;
+    render();
+    status.textContent = `${mines - flags} mines left · ${Math.floor((Date.now() - startedAt) / 1000)}s`;
+  };
+  host.querySelector('[data-new]').addEventListener('click', newGame);
+  diffSelect.addEventListener('change', newGame);
+  newGame();
+  return () => clearInterval(timer);
+}
+function mountGame2048(host) {
+  host.innerHTML = `<div class="widget-panel"><div class="clock-face" data-score>Score 0</div>
+    <div class="game2048" aria-label="2048 board"></div>
+    <div class="widget-controls"><button class="button primary-button" data-new>New game</button><button class="button secondary-button" data-dir="left">←</button><button class="button secondary-button" data-dir="up">↑</button><button class="button secondary-button" data-dir="down">↓</button><button class="button secondary-button" data-dir="right">→</button></div>
+    <p role="status">Arrow keys move tiles. Equal tiles merge.</p></div>`;
+  const boardEl = host.querySelector('.game2048');
+  const scoreEl = host.querySelector('[data-score]');
+  const status = host.querySelector('[role=status]');
+  let tiles = [], score = 0;
+  const colors = { 2: '#3a4a44', 4: '#46685c', 8: '#f2a65a', 16: '#e07a3f', 32: '#f2ada6', 64: '#e0645a', 128: '#d3f578', 256: '#a5bcff', 512: '#87d8d2', 1024: '#c9e981', 2048: '#5335e8' };
+  const addRandom = () => {
+    const open = [];
+    for (let i = 0; i < 16; i++) if (!tiles[i]) open.push(i);
+    if (!open.length) return;
+    tiles[open[Math.floor(Math.random() * open.length)]] = Math.random() < 0.9 ? 2 : 4;
+  };
+  const render = () => {
+    boardEl.innerHTML = tiles.map(v => `<div class="tile2048" style="background:${v ? colors[v] || '#5335e8' : '#1b221e'}">${v || ''}</div>`).join('');
+    scoreEl.textContent = 'Score ' + score;
+  };
+  const slide = line => {
+    const compact = line.filter(v => v);
+    const out = [];
+    for (let i = 0; i < compact.length; i++) {
+      if (compact[i] === compact[i + 1]) { out.push(compact[i] * 2); score += compact[i] * 2; i++; }
+      else out.push(compact[i]);
+    }
+    while (out.length < 4) out.push(0);
+    return out;
+  };
+  const move = dir => {
+    const before = tiles.join(',');
+    const next = [...tiles];
+    for (let i = 0; i < 4; i++) {
+      let line = [];
+      for (let j = 0; j < 4; j++) {
+        const index = dir === 'left' ? i * 4 + j : dir === 'right' ? i * 4 + (3 - j) : dir === 'up' ? j * 4 + i : (3 - j) * 4 + i;
+        line.push(tiles[index]);
+      }
+      const moved = slide(line);
+      for (let j = 0; j < 4; j++) {
+        const index = dir === 'left' ? i * 4 + j : dir === 'right' ? i * 4 + (3 - j) : dir === 'up' ? j * 4 + i : (3 - j) * 4 + i;
+        next[index] = moved[j];
+      }
+    }
+    tiles = next;
+    if (tiles.join(',') === before) return;
+    addRandom();
+    render();
+    const full = tiles.every(v => v);
+    const canMerge = tiles.some((v, idx) => v && ((idx % 4 < 3 && tiles[idx + 1] === v) || (idx < 12 && tiles[idx + 4] === v)));
+    if (tiles.includes(2048)) status.textContent = 'You reached 2048. Keep going for a bigger score.';
+    else if (full && !canMerge) status.textContent = 'No moves left. New game to retry.';
+  };
+  const onKey = event => {
+    const map = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+    if (!map[event.key] || ['INPUT', 'TEXTAREA'].includes(event.target.tagName)) return;
+    event.preventDefault();
+    move(map[event.key]);
+  };
+  document.addEventListener('keydown', onKey);
+  host.querySelectorAll('[data-dir]').forEach(button => button.addEventListener('click', () => move(button.dataset.dir)));
+  host.querySelector('[data-new]').addEventListener('click', () => { tiles = Array(16).fill(0); score = 0; addRandom(); addRandom(); status.textContent = 'Arrow keys move tiles. Equal tiles merge.'; render(); });
+  host.querySelector('[data-new]').click();
+  return () => document.removeEventListener('keydown', onKey);
+}
+function mountSubscriptions(host) {
+  host.innerHTML = `<div class="widget-panel">
+    <label>Name <input type="text" data-name placeholder="Music streaming"></label>
+    <label>Cost <input type="number" data-cost min="0" step="0.01" placeholder="9.99"></label>
+    <label>Every <select data-period aria-label="Period"><option value="1">month</option><option value="12">year</option><option value="52">week</option><option value="365">day</option></select></label>
+    <div class="widget-controls"><button class="button primary-button" data-add>Add subscription</button></div>
+    <p role="status"></p><ul class="subs-list"></ul></div>`;
+  const nameInput = host.querySelector('[data-name]');
+  const costInput = host.querySelector('[data-cost]');
+  const periodSelect = host.querySelector('[data-period]');
+  const listEl = host.querySelector('.subs-list');
+  const status = host.querySelector('[role=status]');
+  let items = load('widget:subscriptions', []);
+  const render = () => {
+    const monthly = items.reduce((sum, item) => sum + item.cost * 12 / item.periodsPerYear, 0);
+    status.textContent = `${items.length} subscriptions · about ${monthly.toFixed(2)} per month (${(monthly * 12).toFixed(2)} per year).`;
+    listEl.innerHTML = items.map((item, i) => `<li>${widgetEscape(item.name)} — ${item.cost.toFixed(2)} every ${item.label} <button class="button secondary-button" data-remove="${i}">Remove</button></li>`).join('');
+    listEl.querySelectorAll('[data-remove]').forEach(button => button.addEventListener('click', () => { items.splice(Number(button.dataset.remove), 1); save('widget:subscriptions', items); render(); }));
+  };
+  host.querySelector('[data-add]').addEventListener('click', () => {
+    const name = nameInput.value.trim();
+    const cost = Number(costInput.value);
+    if (!name || !(cost >= 0)) { status.textContent = 'Enter a name and a cost.'; return; }
+    const periodsPerYear = Number(periodSelect.value);
+    const label = periodSelect.selectedOptions[0].textContent;
+    items.push({ name, cost, periodsPerYear, label });
+    save('widget:subscriptions', items);
+    nameInput.value = '';
+    costInput.value = '';
+    render();
+  });
+  render();
+}
+function mountCalendarPlanner(host) {
+  host.innerHTML = `<div class="widget-panel">
+    <div class="widget-controls"><button class="button secondary-button" data-prev-month>‹ Prev</button><strong data-title></strong><button class="button secondary-button" data-next-month>Next ›</button></div>
+    <div class="calendar-grid"></div>
+    <label>Note for selected day <textarea rows="3" data-note></textarea></label>
+    <p role="status">Pick a day to add a note.</p></div>`;
+  const grid = host.querySelector('.calendar-grid');
+  const title = host.querySelector('[data-title]');
+  const noteArea = host.querySelector('[data-note]');
+  const status = host.querySelector('[role=status]');
+  const today = new Date();
+  let view = new Date(today.getFullYear(), today.getMonth(), 1);
+  let selected = null;
+  const notes = load('widget:calendar-notes', {});
+  const keyOf = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const render = () => {
+    title.textContent = view.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    const firstDay = new Date(view.getFullYear(), view.getMonth(), 1);
+    const startOffset = (firstDay.getDay() + 6) % 7;
+    const daysInMonth = new Date(view.getFullYear(), view.getMonth() + 1, 0).getDate();
+    const cells = [];
+    for (let i = 0; i < startOffset; i++) cells.push('');
+    for (let day = 1; day <= daysInMonth; day++) cells.push(day);
+    grid.innerHTML = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<span class="cal-head">${d}</span>`).join('') + cells.map(cell => {
+      if (!cell) return '<span></span>';
+      const date = new Date(view.getFullYear(), view.getMonth(), cell);
+      const key = keyOf(date);
+      const classes = [key === keyOf(today) ? 'today' : '', notes[key] ? 'has-note' : '', selected === key ? 'selected' : ''].join(' ');
+      return `<button class="cal-day ${classes}" data-day="${key}">${cell}</button>`;
+    }).join('');
+    grid.querySelectorAll('[data-day]').forEach(button => button.addEventListener('click', () => {
+      selected = button.dataset.day;
+      noteArea.value = notes[selected] || '';
+      status.textContent = selected + (notes[selected] ? ' — has a note.' : '.');
+      render();
+    }));
+  };
+  host.querySelector('[data-prev-month]').addEventListener('click', () => { view = new Date(view.getFullYear(), view.getMonth() - 1, 1); render(); });
+  host.querySelector('[data-next-month]').addEventListener('click', () => { view = new Date(view.getFullYear(), view.getMonth() + 1, 1); render(); });
+  noteArea.addEventListener('change', () => {
+    if (!selected) return;
+    if (noteArea.value.trim()) notes[selected] = noteArea.value; else delete notes[selected];
+    save('widget:calendar-notes', notes);
+    render();
+  });
+  render();
+}
+function mountDaysUntil(host) {
+  host.innerHTML = `<div class="widget-panel">
+    <label>Event name <input type="text" data-label value="Trip"></label>
+    <label>Target date and time <input type="datetime-local" data-target></label>
+    <div class="clock-face" data-face>—</div>
+    <p role="status">Set a future date to start the countdown.</p></div>`;
+  const labelInput = host.querySelector('[data-label]');
+  const targetInput = host.querySelector('[data-target]');
+  const face = host.querySelector('[data-face]');
+  const status = host.querySelector('[role=status]');
+  const saved = load('widget:days-until', null);
+  if (saved?.target) { targetInput.value = saved.target; labelInput.value = saved.label || 'Trip'; }
+  const tick = () => {
+    const target = new Date(targetInput.value).getTime();
+    if (!targetInput.value || Number.isNaN(target)) { face.textContent = '—'; return; }
+    let diff = target - Date.now();
+    const prefix = labelInput.value.trim() || 'Countdown';
+    if (diff <= 0) { face.textContent = 'Now'; status.textContent = prefix + ' has arrived.'; return; }
+    const days = Math.floor(diff / 86400000);
+    diff -= days * 86400000;
+    const hours = Math.floor(diff / 3600000);
+    diff -= hours * 3600000;
+    const minutes = Math.floor(diff / 60000);
+    const seconds = Math.floor((diff - minutes * 60000) / 1000);
+    face.textContent = `${days}d ${hours}h ${minutes}m ${seconds}s`;
+    status.textContent = `${prefix} is in ${days} days, ${hours} hours.`;
+  };
+  const persist = () => save('widget:days-until', { target: targetInput.value, label: labelInput.value });
+  targetInput.addEventListener('change', () => { persist(); tick(); });
+  labelInput.addEventListener('change', () => { persist(); tick(); });
+  const timer = setInterval(tick, 1000);
+  tick();
+  return () => clearInterval(timer);
+}
+function mountBpmKey(host) {
+  host.innerHTML = `<div class="widget-panel">
+    <div class="clock-face" data-face>— BPM</div>
+    <div class="widget-controls"><button class="button primary-button" data-tap>Tap tempo</button><button class="button secondary-button" data-reset>Reset taps</button></div>
+    <label>Or analyze an audio file <input type="file" accept="audio/*"></label>
+    <p role="status">Tap in rhythm, or load a track to estimate its BPM and musical key locally.</p></div>`;
+  const face = host.querySelector('[data-face]');
+  const status = host.querySelector('[role=status]');
+  const taps = [];
+  host.querySelector('[data-tap]').addEventListener('click', () => {
+    taps.push(performance.now());
+    if (taps.length > 9) taps.shift();
+    if (taps.length > 1) {
+      const intervals = taps.slice(1).map((time, i) => time - taps[i]);
+      const average = intervals.reduce((sum, value) => sum + value, 0) / intervals.length;
+      face.textContent = Math.round(60000 / average) + ' BPM';
+      status.textContent = taps.length + ' taps';
+      playTone(880, 0.06);
+    } else status.textContent = 'Tap again…';
+  });
+  host.querySelector('[data-reset]').addEventListener('click', () => { taps.length = 0; face.textContent = '— BPM'; status.textContent = 'Taps cleared.'; });
+  host.querySelector('input[type=file]').addEventListener('change', async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    status.textContent = 'Analyzing…';
+    try {
+      const decodeCtx = new AudioContext();
+      const decoded = await decodeCtx.decodeAudioData(await file.arrayBuffer());
+      await decodeCtx.close();
+      const rate = 11025;
+      const offline = new OfflineAudioContext(1, Math.ceil(decoded.duration * rate), rate);
+      const source = offline.createBufferSource();
+      source.buffer = decoded;
+      source.connect(offline.destination);
+      source.start();
+      const rendered = await offline.startRendering();
+      const samples = rendered.getChannelData(0);
+      const envelopeRate = 100;
+      const hop = Math.round(rate / envelopeRate);
+      const envelope = [];
+      for (let i = 0; i + hop <= samples.length; i += hop) {
+        let sum = 0;
+        for (let j = i; j < i + hop; j++) sum += samples[j] * samples[j];
+        envelope.push(Math.sqrt(sum / hop));
+      }
+      const flux = envelope.map((value, i) => i === 0 ? 0 : Math.max(0, value - envelope[i - 1]));
+      let bestBpm = 0, bestScore = -Infinity;
+      for (let bpm = 40; bpm <= 200; bpm += 0.5) {
+        const lag = Math.round(60 * envelopeRate / bpm);
+        let score = 0;
+        for (let i = lag; i < flux.length; i++) score += flux[i] * flux[i - lag];
+        if (score > bestScore) { bestScore = score; bestBpm = bpm; }
+      }
+      const fft = input => {
+        const n = input.length;
+        const re = Float64Array.from(input);
+        const im = new Float64Array(n);
+        for (let i = 1, j = 0; i < n; i++) {
+          let bit = n >> 1;
+          for (; j & bit; bit >>= 1) j ^= bit;
+          j ^= bit;
+          if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+        }
+        for (let len = 2; len <= n; len *= 2) {
+          const angle = -2 * Math.PI / len;
+          const wRe = Math.cos(angle), wIm = Math.sin(angle);
+          for (let i = 0; i < n; i += len) {
+            let curRe = 1, curIm = 0;
+            for (let j = 0; j < len / 2; j++) {
+              const a = i + j, b = i + j + len / 2;
+              const tRe = re[b] * curRe - im[b] * curIm;
+              const tIm = re[b] * curIm + im[b] * curRe;
+              re[b] = re[a] - tRe; im[b] = im[a] - tIm;
+              re[a] += tRe; im[a] += tIm;
+              const nextRe = curRe * wRe - curIm * wIm;
+              curIm = curRe * wIm + curIm * wRe;
+              curRe = nextRe;
+            }
+          }
+        }
+        return re.map((value, i) => Math.hypot(value, im[i]));
+      };
+      const chroma = new Array(12).fill(0);
+      const frameSize = 4096;
+      for (let start = 0; start + frameSize <= samples.length; start += frameSize) {
+        const frame = new Float32Array(frameSize);
+        for (let i = 0; i < frameSize; i++) frame[i] = samples[start + i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (frameSize - 1)));
+        const magnitudes = fft(frame);
+        for (let bin = 4; bin < frameSize / 2; bin++) {
+          const frequency = bin * rate / frameSize;
+          if (frequency < 50 || frequency > 4000) continue;
+          const midi = Math.round(69 + 12 * Math.log2(frequency / 440));
+          chroma[((midi % 12) + 12) % 12] += magnitudes[bin];
+        }
+      }
+      const profiles = {
+        major: [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88],
+        minor: [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17],
+      };
+      const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+      let bestKey = 'C major', bestCorrelation = -Infinity;
+      for (const [mode, profile] of Object.entries(profiles)) {
+        for (let root = 0; root < 12; root++) {
+          let dot = 0, normA = 0, normB = 0;
+          for (let i = 0; i < 12; i++) {
+            const a = chroma[i], b = profile[(i - root + 12) % 12];
+            dot += a * b; normA += a * a; normB += b * b;
+          }
+          const correlation = dot / (Math.sqrt(normA * normB) || 1);
+          if (correlation > bestCorrelation) { bestCorrelation = correlation; bestKey = `${names[root]} ${mode}`; }
+        }
+      }
+      face.textContent = Math.round(bestBpm) + ' BPM';
+      status.textContent = `Estimated key: ${bestKey} (confidence ${Math.round(bestCorrelation * 100)}%). Estimates from a short or noisy clip can be off.`;
+    } catch { status.textContent = 'Could not decode that audio file.'; }
+  });
+}
+function mountColorblind(host) {
+  const matrices = {
+    Normal: null,
+    Protanopia: [0.567, 0.433, 0, 0.558, 0.442, 0, 0, 0.242, 0.758],
+    Protanomaly: [0.817, 0.183, 0, 0.333, 0.667, 0, 0, 0.125, 0.875],
+    Deuteranopia: [0.625, 0.375, 0, 0.7, 0.3, 0, 0, 0.3, 0.7],
+    Deuteranomaly: [0.8, 0.2, 0, 0.258, 0.742, 0, 0, 0.142, 0.858],
+    Tritanopia: [0.95, 0.05, 0, 0, 0.433, 0.567, 0, 0.475, 0.525],
+    Tritanomaly: [0.967, 0.033, 0, 0, 0.733, 0.267, 0, 0.183, 0.817],
+    Achromatopsia: [0.299, 0.587, 0.114, 0.299, 0.587, 0.114, 0.299, 0.587, 0.114],
+    Achromatomaly: [0.618, 0.32, 0.062, 0.163, 0.775, 0.062, 0.163, 0.32, 0.516],
+  };
+  host.innerHTML = `<div class="widget-panel">
+    <label>Image <input type="file" accept="image/*"></label>
+    <label>Vision <select data-vision aria-label="Vision">${Object.keys(matrices).map(name => `<option>${name}</option>`).join('')}</select></label>
+    <div class="simulate-pair"><canvas data-original aria-label="Original image"></canvas><canvas data-simulated aria-label="Simulated image"></canvas></div>
+    <p role="status">Upload an image to simulate color-vision deficiency.</p></div>`;
+  const original = host.querySelector('[data-original]');
+  const simulated = host.querySelector('[data-simulated]');
+  const select = host.querySelector('[data-vision]');
+  const status = host.querySelector('[role=status]');
+  let sourceImage = null;
+  const draw = () => {
+    if (!sourceImage) return;
+    const maxWidth = 480;
+    const scale = Math.min(1, maxWidth / sourceImage.width);
+    const width = Math.round(sourceImage.width * scale), height = Math.round(sourceImage.height * scale);
+    for (const canvas of [original, simulated]) { canvas.width = width; canvas.height = height; }
+    const octx = original.getContext('2d', { willReadFrequently: true });
+    octx.drawImage(sourceImage, 0, 0, width, height);
+    const sctx = simulated.getContext('2d', { willReadFrequently: true });
+    sctx.drawImage(sourceImage, 0, 0, width, height);
+    const matrix = matrices[select.value];
+    if (matrix) {
+      const image = sctx.getImageData(0, 0, width, height);
+      const data = image.data;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        data[i] = Math.max(0, Math.min(255, Math.round(matrix[0] * r + matrix[1] * g + matrix[2] * b)));
+        data[i + 1] = Math.max(0, Math.min(255, Math.round(matrix[3] * r + matrix[4] * g + matrix[5] * b)));
+        data[i + 2] = Math.max(0, Math.min(255, Math.round(matrix[6] * r + matrix[7] * g + matrix[8] * b)));
+      }
+      sctx.putImageData(image, 0, 0);
+    }
+    status.textContent = 'Simulating: ' + select.value + (select.value === 'Normal' ? ' (unchanged)' : '');
+  };
+  host.querySelector('input[type=file]').addEventListener('change', async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    try {
+      sourceImage?.close?.();
+      sourceImage = await createImageBitmap(file);
+      draw();
+    } catch { status.textContent = 'Could not load that image.'; }
+  });
+  select.addEventListener('change', draw);
+}
+function parseGifDelays(bytes) {
+  const delays = [];
+  if (bytes[0] !== 0x47 || bytes[1] !== 0x49 || bytes[2] !== 0x46) return delays;
+  let pos = 13;
+  const packed = bytes[10];
+  if (packed & 0x80) pos += 3 * 2 ** ((packed & 0x07) + 1);
+  const skipSubBlocks = () => { while (pos < bytes.length) { const size = bytes[pos++]; if (!size) break; pos += size; } };
+  let pendingDelay = 100;
+  while (pos < bytes.length) {
+    const marker = bytes[pos++];
+    if (marker === 0x3b) break;
+    if (marker === 0x21) {
+      const label = bytes[pos++];
+      if (label === 0xf9) {
+        const size = bytes[pos++];
+        if (size >= 3) pendingDelay = Math.max(10, (bytes[pos + 1] | (bytes[pos + 2] << 8)) * 10);
+        pos += size;
+        skipSubBlocks();
+      } else skipSubBlocks();
+    } else if (marker === 0x2c) {
+      pos += 8;
+      const ipacked = bytes[pos++];
+      if (ipacked & 0x80) pos += 3 * 2 ** ((ipacked & 0x07) + 1);
+      pos++;
+      skipSubBlocks();
+      delays.push(pendingDelay);
+      pendingDelay = 100;
+    } else break;
+  }
+  return delays;
+}
+function mountGifEditor(host) {
+  host.innerHTML = `<div class="widget-panel gif-editor gif-studio">
+    <div class="editor-menubar" data-menubar>
+      <div class="menu"><button type="button" data-menu="File" aria-haspopup="true">File</button><div class="menu-list" hidden>
+        <button type="button" data-menu-action="open-gif">Open GIF…</button>
+        <button type="button" data-menu-action="add-frames">Add frames…</button>
+        <button type="button" data-menu-action="export">Export GIF</button>
+      </div></div>
+      <div class="menu"><button type="button" data-menu="Edit" aria-haspopup="true">Edit</button><div class="menu-list" hidden>
+        <button type="button" data-menu-action="reverse">Reverse frames</button>
+        <button type="button" data-menu-action="pingpong">Ping-pong frames</button>
+      </div></div>
+      <div class="menu"><button type="button" data-menu="View" aria-haspopup="true">View</button><div class="menu-list" hidden>
+        <button type="button" data-menu-action="playpause">Play / pause</button>
+      </div></div>
+      <span class="spacer"></span>
+      <button type="button" class="button primary-button" data-export>Export GIF</button>
+    </div>
+    <div class="editor-contextbar">
+      <button type="button" class="button secondary-button" data-playpause>Pause</button>
+      <span data-export-link></span>
+    </div>
+    <p role="status">Open a GIF to edit its frames, or add still images to build one.</p>
+    <input type="file" accept="image/gif" data-gif-file hidden>
+    <input type="file" accept="image/*" multiple data-add-frames hidden>
+    <div class="gif-studio-layout">
+      <aside class="gif-options">
+        <section class="gif-card">
+          <h4>Upload</h4>
+          <button type="button" class="button primary-button" data-upload-gif>Open GIF</button>
+          <button type="button" class="button secondary-button" data-upload-frames>Add frame images</button>
+          <p class="muted">GIF, PNG, JPG or WebP stills become frames.</p>
+        </section>
+        <section class="gif-card">
+          <h4>Size</h4>
+          <label>Width (px) <input type="number" data-width min="16" placeholder="Same"></label>
+          <label>Height (px) <input type="number" data-height min="16" placeholder="Same"></label>
+          <button type="button" class="button secondary-button" data-apply-width>Resize frames</button>
+        </section>
+        <section class="gif-card">
+          <h4>Frame delay</h4>
+          <label>FPS <select data-fps><option value="5">5 fps</option><option value="10" selected>10 fps</option><option value="15">15 fps</option><option value="20">20 fps</option><option value="25">25 fps</option><option value="50">50 fps</option></select></label>
+          <label>All delays (ms) <input type="number" data-all-delay value="100" min="10" max="5000"></label>
+          <button type="button" class="button secondary-button" data-apply-delay>Apply to all frames</button>
+        </section>
+        <section class="gif-card">
+          <h4>Loop</h4>
+          <label class="switch"><input type="checkbox" data-loop checked><span></span> Loop animation</label>
+          <label>Repetitions <input type="number" data-loop-count value="0" min="0" max="1000"></label>
+          <p class="muted">0 means loop forever.</p>
+        </section>
+        <section class="gif-card">
+          <h4>Effects</h4>
+          <button type="button" class="button secondary-button" data-reverse>Reverse frames</button>
+          <button type="button" class="button secondary-button" data-pingpong>Ping-pong frames</button>
+        </section>
+      </aside>
+      <div class="gif-main-col">
+        <div class="gif-stage"><canvas data-preview width="320" height="240" aria-label="GIF animation preview"></canvas></div>
+        <h4 class="gif-frames-title">Frames</h4>
+        <div class="filmstrip" role="list" aria-label="GIF frames"></div>
+      </div>
+    </div>
+    <style>
+      .gif-studio .gif-stage { display: grid; place-items: center; background: #10130f; border: 1px solid var(--border); border-radius: 10px; padding: 14px; max-height: 54vh; overflow: auto; }
+      .gif-studio [data-preview] { max-width: 100%; height: auto; }
+      .gif-studio .filmstrip { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; }
+      .gif-studio .gif-studio-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 12px; align-items: start; }
+      .gif-studio .gif-options { display: flex; flex-direction: column; gap: 12px; }
+      .gif-studio .gif-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: grid; gap: 8px; }
+      .gif-studio .gif-card h4 { margin: 0; }
+      .gif-studio .gif-card label { display: grid; gap: 4px; }
+      .gif-studio .gif-card .button { justify-content: center; }
+      .gif-studio .gif-frames-title { margin: 14px 0 6px; }
+      .gif-studio .editor-menubar { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; position: relative; z-index: 30; }
+      .gif-studio .menu { position: relative; }
+      .gif-studio .menu > button { background: none; border: 0; color: inherit; padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
+      .gif-studio .menu > button:hover { background: var(--rail); }
+      .gif-studio .menu-list { position: absolute; top: calc(100% + 2px); left: 0; min-width: 200px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.4); padding: 4px; z-index: 60; display: flex; flex-direction: column; }
+      .gif-studio .menu-list[hidden] { display: none; }
+      .gif-studio .menu-list button { display: block; width: 100%; text-align: left; background: none; border: 0; color: inherit; padding: 7px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
+      .gif-studio .menu-list button:hover { background: var(--rail); }
+      .gif-studio .spacer { flex: 1; }
+      @media (max-width: 900px) { .gif-studio .gif-studio-layout { grid-template-columns: 1fr; } }
+    </style>
+  </div>`;
+  const preview = host.querySelector('[data-preview]');
+  const pctx = preview.getContext('2d');
+  const filmstrip = host.querySelector('.filmstrip');
+  const status = host.querySelector('[role=status]');
+  const playButton = host.querySelector('[data-playpause]');
+  let frames = [], playing = false, playIndex = 0, playTimer = null;
+  let controller = new AbortController();
+  const stopPlay = () => { playing = false; clearTimeout(playTimer); playButton.textContent = 'Play'; };
+  const drawFrame = index => {
+    const frame = frames[index];
+    if (!frame) return;
+    preview.width = frame.canvas.width;
+    preview.height = frame.canvas.height;
+    pctx.clearRect(0, 0, preview.width, preview.height);
+    pctx.drawImage(frame.canvas, 0, 0);
+  };
+  const stepPlay = () => {
+    if (!playing || !frames.length) return;
+    drawFrame(playIndex);
+    const delay = frames[playIndex].delay;
+    playIndex++;
+    if (playIndex >= frames.length) {
+      if (!host.querySelector('[data-loop]').checked) { stopPlay(); return; }
+      playIndex = 0;
+    }
+    playTimer = setTimeout(stepPlay, delay);
+  };
+  const startPlay = () => { if (!frames.length) return; playing = true; playButton.textContent = 'Pause'; stepPlay(); };
+  const summary = () => {
+    const total = frames.reduce((sum, f) => sum + f.delay, 0);
+    status.textContent = frames.length ? `${frames.length} frames · ${frames[0].canvas.width}×${frames[0].canvas.height} · ${(total / 1000).toFixed(1)}s loop` : 'No frames yet.';
+  };
+  const renderFilmstrip = () => {
+    filmstrip.innerHTML = frames.map((frame, i) => `<div class="frame-card" role="listitem" data-frame="${i}">
+      <canvas width="96" height="${Math.max(1, Math.round(96 * frame.canvas.height / frame.canvas.width))}"></canvas>
+      <label>Delay ms <input type="number" data-delay="${i}" value="${frame.delay}" min="10" max="5000"></label>
+      <div class="widget-controls">
+        <button type="button" class="button secondary-button" data-move="${i}" data-dir="-1" aria-label="Move frame ${i + 1} earlier">◀</button>
+        <button type="button" class="button secondary-button" data-move="${i}" data-dir="1" aria-label="Move frame ${i + 1} later">▶</button>
+        <button type="button" class="button secondary-button" data-duplicate="${i}" aria-label="Duplicate frame ${i + 1}">⧉</button>
+        <button type="button" class="button secondary-button" data-delete="${i}" aria-label="Delete frame ${i + 1}">✕</button>
+      </div>
+      <small>Frame ${i + 1}</small></div>`).join('');
+    frames.forEach((frame, i) => {
+      const thumb = filmstrip.querySelector(`[data-frame="${i}"] canvas`);
+      thumb.getContext('2d').drawImage(frame.canvas, 0, 0, thumb.width, thumb.height);
+    });
+    filmstrip.querySelectorAll('[data-delay]').forEach(input => input.addEventListener('change', () => {
+      frames[Number(input.dataset.delay)].delay = Math.max(10, Math.round(Number(input.value) || 100));
+      summary();
+    }));
+    filmstrip.querySelectorAll('[data-move]').forEach(button => button.addEventListener('click', () => {
+      const i = Number(button.dataset.move), j = i + Number(button.dataset.dir);
+      if (j < 0 || j >= frames.length) return;
+      [frames[i], frames[j]] = [frames[j], frames[i]];
+      renderFilmstrip(); drawFrame(0); summary();
+    }));
+    filmstrip.querySelectorAll('[data-duplicate]').forEach(button => button.addEventListener('click', () => {
+      const i = Number(button.dataset.duplicate);
+      const copy = canvasOf(frames[i].canvas.width, frames[i].canvas.height);
+      copy.getContext('2d').drawImage(frames[i].canvas, 0, 0);
+      frames.splice(i + 1, 0, { canvas: copy, delay: frames[i].delay });
+      renderFilmstrip(); summary();
+    }));
+    filmstrip.querySelectorAll('[data-delete]').forEach(button => button.addEventListener('click', () => {
+      frames.splice(Number(button.dataset.delete), 1);
+      if (!frames.length) { stopPlay(); pctx.clearRect(0, 0, preview.width, preview.height); }
+      renderFilmstrip(); drawFrame(0); summary();
+    }));
+    summary();
+  };
+  const frameCanvas = async (file, targetW, targetH) => {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const canvas = canvasOf(targetW, targetH);
+      const fctx = canvas.getContext('2d');
+      fctx.fillStyle = '#ffffff';
+      fctx.fillRect(0, 0, targetW, targetH);
+      const scale = Math.min(targetW / bitmap.width, targetH / bitmap.height);
+      const w = bitmap.width * scale, h = bitmap.height * scale;
+      fctx.drawImage(bitmap, (targetW - w) / 2, (targetH - h) / 2, w, h);
+      return canvas;
+    } finally { bitmap.close?.(); }
+  };
+  host.querySelector('[data-gif-file]').addEventListener('change', async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    status.textContent = 'Extracting frames…';
+    stopPlay();
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const delays = parseGifDelays(bytes);
+      controller.abort();
+      controller = new AbortController();
+      const extracted = await engineTask([file], async job => {
+        await job.exec(['-i', job.names[0], '-fps_mode', 'passthrough', 'frame-%04d.png']);
+        const entries = (await job.ffmpeg.listDir('/')).filter(entry => /^frame-\d+\.png$/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name));
+        const out = [];
+        for (const entry of entries) {
+          const data = await job.ffmpeg.readFile(entry.name);
+          out.push(await createImageBitmap(new Blob([data], { type: 'image/png' })));
+        }
+        return out;
+      }, { signal: controller.signal, progress: () => {} });
+      frames = extracted.map((bitmap, i) => {
+        const canvas = canvasOf(bitmap.width, bitmap.height);
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        bitmap.close?.();
+        return { canvas, delay: delays[i] ?? 100 };
+      });
+      renderFilmstrip();
+      playIndex = 0;
+      drawFrame(0);
+      startPlay();
+    } catch { status.textContent = 'Could not extract frames from that GIF.'; }
+  });
+  host.querySelector('[data-add-frames]').addEventListener('change', async event => {
+    const files = [...event.target.files];
+    if (!files.length) return;
+    stopPlay();
+    try {
+      let targetW = frames[0]?.canvas.width, targetH = frames[0]?.canvas.height;
+      for (const file of files) {
+        if (!targetW) { const bitmap = await createImageBitmap(file); targetW = bitmap.width; targetH = bitmap.height; bitmap.close?.(); }
+        const canvas = await frameCanvas(file, targetW, targetH);
+        frames.push({ canvas, delay: frames.at(-1)?.delay || 100 });
+      }
+      event.target.value = '';
+      renderFilmstrip();
+      if (frames.length) { drawFrame(0); startPlay(); }
+    } catch { status.textContent = 'Could not add those images as frames.'; }
+  });
+  playButton.addEventListener('click', () => { if (playing) stopPlay(); else startPlay(); });
+  host.querySelector('[data-apply-delay]').addEventListener('click', () => {
+    const value = Math.max(10, Math.round(Number(host.querySelector('[data-all-delay]').value) || 100));
+    frames.forEach(frame => { frame.delay = value; });
+    renderFilmstrip();
+  });
+  host.querySelector('[data-reverse]').addEventListener('click', () => { frames.reverse(); renderFilmstrip(); drawFrame(0); });
+  host.querySelector('[data-pingpong]').addEventListener('click', () => {
+    if (frames.length < 2) return;
+    frames = [...frames, ...frames.slice(1, -1).reverse().map(frame => ({ canvas: frame.canvas, delay: frame.delay }))];
+    renderFilmstrip(); summary();
+  });
+  host.querySelector('[data-apply-width]').addEventListener('click', () => {
+    const widthIn = Math.round(Number(host.querySelector('[data-width]').value));
+    const heightIn = Math.round(Number(host.querySelector('[data-height]').value));
+    if (!frames.length || !((widthIn >= 16) || (heightIn >= 16))) return;
+    frames = frames.map(frame => {
+      const w = widthIn >= 16 ? widthIn : frame.canvas.width;
+      const h = heightIn >= 16 ? heightIn : Math.max(1, Math.round(w * frame.canvas.height / frame.canvas.width));
+      const canvas = canvasOf(w, h);
+      canvas.getContext('2d').drawImage(frame.canvas, 0, 0, w, h);
+      return { canvas, delay: frame.delay };
+    });
+    renderFilmstrip(); drawFrame(0);
+  });
+  host.querySelector('[data-export]').addEventListener('click', async () => {
+    if (!frames.length) { status.textContent = 'Add frames first.'; return; }
+    status.textContent = 'Encoding GIF…';
+    try {
+      const module = await import('gifenc');
+      const { GIFEncoder, quantize, applyPalette } = module.default || module;
+      const encoder = GIFEncoder();
+      const loopCount = host.querySelector('[data-loop]').checked ? (Math.max(0, Math.round(Number(host.querySelector('[data-loop-count]').value) || 0))) : -1;
+      frames.forEach((frame, index) => {
+        const { width, height } = frame.canvas;
+        const { data } = frame.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, width, height);
+        const palette = quantize(data, 256);
+        encoder.writeFrame(applyPalette(data, palette), width, height, { palette, delay: frame.delay, repeat: index === 0 ? loopCount : undefined });
+      });
+      encoder.finish();
+      const blob = new Blob([encoder.bytes()], { type: 'image/gif' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = 'edited-animation.gif';
+      link.className = 'button primary-button';
+      link.textContent = 'Download edited-animation.gif';
+      const holder = host.querySelector('[data-export-link]');
+      holder.innerHTML = '';
+      holder.append(link);
+      status.textContent = `Exported ${frames.length} frames.`;
+    } catch { status.textContent = 'GIF export failed in this browser.'; }
+  });
+  host.querySelector('[data-upload-gif]')?.addEventListener('click', () => host.querySelector('[data-gif-file]')?.click());
+  host.querySelector('[data-upload-frames]')?.addEventListener('click', () => host.querySelector('[data-add-frames]')?.click());
+  host.querySelector('[data-fps]')?.addEventListener('change', e => {
+    const inp = host.querySelector('[data-all-delay]');
+    if (inp) inp.value = Math.round(1000 / Number(e.target.value));
+  });
+  const closeGifMenus = () => host.querySelectorAll('.menu-list').forEach(m => { m.hidden = true; });
+  host.querySelectorAll('[data-menu]').forEach(btn => btn.addEventListener('click', e => {
+    e.stopPropagation();
+    const list = btn.nextElementSibling, was = list.hidden;
+    closeGifMenus();
+    if (was) list.hidden = false;
+  }));
+  const onGifDoc = e => { if (!host.contains(e.target)) closeGifMenus(); };
+  document.addEventListener('pointerdown', onGifDoc);
+  host.querySelectorAll('[data-menu-action]').forEach(btn => btn.addEventListener('click', () => {
+    closeGifMenus();
+    const act = btn.dataset.menuAction;
+    if (act === 'open-gif') host.querySelector('[data-gif-file]')?.click();
+    else if (act === 'add-frames') host.querySelector('[data-add-frames]')?.click();
+    else if (act === 'export') host.querySelector('[data-export]')?.click();
+    else if (act === 'reverse') host.querySelector('[data-reverse]')?.click();
+    else if (act === 'pingpong') host.querySelector('[data-pingpong]')?.click();
+    else if (act === 'playpause') host.querySelector('[data-playpause]')?.click();
+  }));
+  return () => { document.removeEventListener('pointerdown', onGifDoc); stopPlay(); controller.abort(); };
 }

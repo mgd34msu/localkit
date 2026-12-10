@@ -36,6 +36,10 @@ const docSpecs = {
   'purchase-order': ['Purchase order', /Example item[\s\S]*25\.00/],
   'quote-generator': ['Quote', /Example item[\s\S]*25\.00/],
   'receipt-generator': ['Receipt', /Example item[\s\S]*25\.00/],
+  'mnemonic-backup-sheet': ['Recovery phrase backup'],
+  'text-pagination': ['Pack my box with five dozen liquor jugs'],
+  'address-labels': ['Ada Lovelace'],
+  'qr-label-sheet': ['Sample caption'],
   'docx-to-pdf': ['Local Word test'],
   'html-to-pdf': ['Local title', /Test body\./],
   'markdown-to-pdf': ['Local title', /Subheading[\s\S]*Example and bold/],
@@ -44,6 +48,14 @@ const docSpecs = {
   'latex-editor': ['Compile LaTeX using the TeX Live engine'],
 };
 const pagesPerPDF = {
+  'pdf-insert-pages': 6,
+  'pdf-stamp-overlay': 3,
+  'pdf-form-filler': 3,
+  'pdf-metadata-editor': 3,
+  'pdf-linearize': 3,
+  'pdf-security-sanitizer': 3,
+  'crop-marks': 3,
+  'pdf-outline-editor': 3,
   'images-to-pdf': 2,
   'pdf-add-date': 3,
   'pdf-annotate': 3,
@@ -161,6 +173,8 @@ async function pdfResult(id, bytes, context) {
       'rgb:-',
     ]);
     assert.deepEqual([...pixels.subarray(0, 3)], [0, 0, 0]);
+  } else if (id === 'id-photo-sheet') {
+    // Photo grid sheets carry no extractable page text.
   } else if (contentOrder[id]) {
     const indices = contentOrder[id];
     for (let i = 0; i < indices.length; i++) {
@@ -266,6 +280,28 @@ function generatedRecords(records) {
     ),
   );
 }
+const textExports = {
+  'subtitle-studio': /Alpha fixture subtitle/,
+  'cert-chain-sorter': /BEGIN CERTIFICATE/,
+  'secret-scanner': /AWS access key ID/,
+  'toml-converter': /fixture/,
+  'msgpack-viewer': /Ada/,
+  'yaml-studio': /fixture/,
+  'cbor-viewer': /Ada/,
+  'sqlite-viewer': /Ada,London,9/,
+  'spreadsheet-studio': /Ada,London,9/,
+  'parquet-viewer': /Ada,London,9/,
+  'sql-playground': /Ada/,
+  'pdf-text-diff': /My test record/,
+  'tar-browser': /Alpha fixture/,
+  'odt-studio': /Alpha fixture paragraph/,
+  'iso-browser': /Alpha fixture/,
+  'rtf-converter': /Alpha fixture/,
+  'torrent-viewer': /test\.txt/,
+  'epub-reader': /Alpha fixture chapter/,
+  'folder-size-report': /alpha\.txt/,
+  'decompress-tool': /Alpha fixture/,
+};
 const csvResults = {
   'csv-studio': csvRecords,
   'csv-cleaner': csvWithoutDuplicates,
@@ -336,6 +372,30 @@ export async function verifyDownloads(id, files, context) {
   } else if (id === 'pdf-attachments') {
     assert.equal(bytes.toString(), 'attachment fixture');
     assert.equal(files[0].name, 'note.txt');
+  } else if (id === 'file-vault') {
+    const entries = await readEntries(decryptFixture(bytes, values.secret));
+    assert.equal(entries.get('alpha.txt').toString(), 'Alpha fixture\n');
+    assert.deepEqual(entries.get('chart.png'), await source('chart.png'));
+  } else if (id === 'silence-splitter') {
+    const entries = await readEntries(bytes);
+    assert.ok(entries.size >= 1);
+    for (const entry of entries.values()) assert.equal(entry.subarray(0, 4).toString(), 'RIFF');
+  } else if (id === 'pdf-form-inspector') {
+    const data = JSON.parse(bytes.toString());
+    assert.equal(data.length, 3);
+    assert.deepEqual(data.map((f) => f.name), ['Name', 'Subscribe', 'City']);
+  } else if (id === 'epub-builder') {
+    const entries = await readEntries(bytes);
+    assert.equal([...entries.keys()][0], 'mimetype');
+    assert.equal(entries.get('mimetype').toString(), 'application/epub+zip');
+    assert.ok(entries.size >= 4);
+  } else if (id === 'cbz-creator') {
+    const entries = await readEntries(bytes);
+    assert.equal(entries.size, 2);
+  } else if (id === 'archive-converter') {
+    const entries = await readEntries(bytes);
+    assert.equal(entries.get('fixture.txt').toString(), 'Synthetic archive file');
+    assert.deepEqual(entries.get('folder/picture.png'), await source('chart.png'));
   } else if (id === 'zip-create' || id === 'batch-rename') {
     const entries = await readEntries(bytes);
     const text = id === 'zip-create' ? 'alpha.txt' : 'result.txt';
@@ -410,6 +470,31 @@ export async function verifyDownloads(id, files, context) {
       input: bytes,
     });
     assert.deepEqual([...pixel.subarray(0, 3)], [255, 0, 0]);
+  } else if (['filename-sanitizer', 'batch-watermark', 'recurring-invoice-pack', 'exif-date-renamer', 'markdown-to-docx', 'hls-ladder', 'pdf-split-outline'].includes(id)) {
+    const entries = await readEntries(bytes);
+    assert.ok(entries.size > 0, id + ' archive is empty');
+  } else if (id === 'tar-tool') {
+    assert.equal(bytes[0], 0x1f);
+    assert.equal(bytes[1], 0x8b);
+  } else if (Object.hasOwn(textExports, id)) {
+    assert.match(bytes.toString(), textExports[id]);
+  } else if (id === 'pem-der-converter') {
+    assert.equal(bytes[0], 0x30);
+  } else if (id === 'pem-bundle-splitter') {
+    const entries = await readEntries(bytes);
+    assert.ok(entries.has('certificate.pem'), 'PEM bundle is missing certificate.pem');
+  } else if (id === 'ico-extractor') {
+    assert.equal(bytes.subarray(0, 2).toString(), 'BM');
+  } else if (id === 'wake-on-lan-builder') {
+    assert.equal(bytes[0], 0xff);
+  } else if (id === 'hosts-file-editor') {
+    assert.match(bytes.toString(), /127\.0\.0\.1/);
+  } else if (id === 'checksum-manifest') {
+    assert.match(bytes.toString(), /[0-9a-f]{64}/);
+  } else if (/\.(txt|md|csv|tsv|json|jsonl|ndjson|yml|yaml|html|css|sql|sh|ini|xml|svg|ics|log|conf|properties|diff|patch|asc|pem|service|snippet|example|env|editorconfig|crt|key|srt|vtt|ass)$/i.test(files[0].name)) {
+    const payload = bytes.toString();
+    assert.ok(payload.trim().length > 0, id + ' text export is empty');
+    assert.ok(!payload.includes('\0'), id + ' text export contains NUL bytes');
   } else return false;
   return true;
 }

@@ -10,7 +10,7 @@ The built copy in `dist/` is ready to serve with Node.js 22.13 or later. Startin
 node server.mjs
 ```
 
-Open `http://<homelab-ip>:8080/` from a device on your network. Set `PORT=8090` to use a different port or set `HOST` to a specific LAN interface address. `HOST=127.0.0.1` limits the server to this machine.
+Open `http://<homelab-ip>:8318/` from a device on your network. Set `PORT=8319` to use a different port or set `HOST` to a specific LAN interface address. `HOST=127.0.0.1` limits the server to this machine.
 
 To move the built app onto an air-gapped Node.js host, copy `dist/` and `server.mjs` together. Keep the `dist/busytex/` and `dist/pdf-assets/` folders intact. A static web server can also serve `dist/` at the root of its origin. The bundled server supplies the appropriate content types and content security policies, including the policy for the LAN request worker.
 
@@ -20,7 +20,7 @@ To move the built app onto an air-gapped Node.js host, copy `dist/` and `server.
 docker compose up -d --build
 ```
 
-Set `LOCALKIT_PORT` or `LOCALKIT_BIND` in the environment to change the published port or binding. Building the image requires access to the Node base image, package registry, and pinned TeX Live asset archive. For an offline Docker host, build the image on a connected machine, use `docker save localkit:local -o localkit-image.tar`, transfer the archive, and load it with `docker load -i localkit-image.tar`. Then start it with `docker run -d --name localkit --restart unless-stopped -p 8080:8080 localkit:local`.
+Set `LOCALKIT_PORT` or `LOCALKIT_BIND` in the environment to change the published port or binding. Building the image requires access to the Node base image, package registry, and pinned TeX Live asset archive. For an offline Docker host, build the image on a connected machine, use `docker save localkit:local -o localkit-image.tar`, transfer the archive, and load it with `docker load -i localkit-image.tar`. Then start it with `docker run -d --name localkit --restart unless-stopped -p 8318:8318 localkit:local`.
 
 ## Build from source
 

@@ -1,0 +1,1219 @@
+{
+  "images": [
+    {
+      "label": "Watermark & brand",
+      "ids": [
+        "batch-watermark"
+      ],
+      "any": [
+        "watermark"
+      ]
+    },
+    {
+      "label": "Icons & favicons",
+      "any": [
+        "favicon",
+        "app-icon",
+        "image-to-ico",
+        "png-to-ico",
+        "ico-extractor"
+      ]
+    },
+    {
+      "label": "Mockups & screenshots",
+      "any": [
+        "screenshot",
+        "mockup",
+        "window-frame"
+      ]
+    },
+    {
+      "label": "Backgrounds & cutouts",
+      "any": [
+        "remove-background",
+        "remove-white-background",
+        "green-screen",
+        "signature-extractor"
+      ]
+    },
+    {
+      "label": "Captions & memes",
+      "any": [
+        "meme",
+        "add-caption",
+        "add-text-to-image",
+        "text-on-image"
+      ]
+    },
+    {
+      "label": "Sheets & sprites",
+      "any": [
+        "contact-sheet",
+        "id-photo-sheet",
+        "sprite-sheet",
+        "image-split",
+        "split-image"
+      ]
+    },
+    {
+      "label": "Edit & effects",
+      "any": [
+        "photo-editor",
+        "image-filters",
+        "image-effects",
+        "filter",
+        "effect",
+        "grayscale",
+        "sepia",
+        "invert-image",
+        "duotone",
+        "posterize",
+        "threshold-image",
+        "emboss",
+        "edge-detection",
+        "photo-to-sketch",
+        "halftone",
+        "colorize",
+        "vignette",
+        "film-grain",
+        "blur-image",
+        "sharpen",
+        "gamma",
+        "hue-shift",
+        "solarize",
+        "color-blindness",
+        "channel-mixer",
+        "lut-applier",
+        "alpha-flattener",
+        "image-transform",
+        "image-flip",
+        "rounded-corners",
+        "circle-crop",
+        "image-border",
+        "pixel-art",
+        "image-pixelate",
+        "image-redact",
+        "scan-corrector",
+        "ansi-art",
+        "braille-art",
+        "qr-art",
+        "crop",
+        "rotate",
+        "image-to-ascii"
+      ]
+    },
+    {
+      "label": "Resize & batch",
+      "any": [
+        "resize",
+        "batch-",
+        "image-combine",
+        "combine"
+      ]
+    },
+    {
+      "label": "Convert & compress",
+      "any": [
+        "compress",
+        "convert",
+        "optimizer",
+        "quantize",
+        "to-jpg",
+        "to-png",
+        "to-webp",
+        "to-avif",
+        "tiff",
+        "image-to-base64",
+        "to-base64"
+      ]
+    },
+    {
+      "label": "GIF creation",
+      "any": [
+        "gif-maker"
+      ]
+    },
+    {
+      "label": "Inspect, extract & metadata",
+      "any": [
+        "metadata",
+        "exif",
+        "dimensions",
+        "image-viewer",
+        "compare",
+        "diff-heatmap",
+        "histogram",
+        "color-inspector",
+        "color-extractor",
+        "image-palette",
+        "ocr",
+        "phash",
+        "gps-map",
+        "stego"
+      ]
+    },
+    {
+      "label": "Generate images",
+      "any": [
+        "placeholder-image",
+        "blurhash",
+        "image-generator"
+      ]
+    },
+    {
+      "label": "More image tools",
+      "any": []
+    }
+  ],
+  "pdf": [
+    {
+      "label": "Forms",
+      "any": [
+        "form-filler",
+        "form-inspector",
+        "fill-form",
+        "form-fields"
+      ]
+    },
+    {
+      "label": "Protect, sign & redact",
+      "any": [
+        "unlock",
+        "protect",
+        "password",
+        "restrict",
+        "redact",
+        "sign",
+        "sanitizer",
+        "encrypt"
+      ]
+    },
+    {
+      "label": "Create PDFs",
+      "any": [
+        "to-pdf",
+        "images-to-pdf"
+      ]
+    },
+    {
+      "label": "Compress & optimize",
+      "any": [
+        "compress",
+        "linearize",
+        "optimize"
+      ]
+    },
+    {
+      "label": "Merge, split & pages",
+      "any": [
+        "merge",
+        "split",
+        "delete-pages",
+        "reorder",
+        "duplicate",
+        "reverse",
+        "organizer",
+        "interleave",
+        "insert-pages",
+        "delete-blank",
+        "odd-even",
+        "extract-pages"
+      ]
+    },
+    {
+      "label": "Layout & print",
+      "any": [
+        "n-up",
+        "booklet",
+        "crop",
+        "resize",
+        "margins",
+        "crop-marks",
+        "presentation",
+        "page-size"
+      ]
+    },
+    {
+      "label": "Annotate & stamp",
+      "any": [
+        "annotate",
+        "watermark",
+        "header-footer",
+        "add-date",
+        "bates",
+        "stamp",
+        "page-numbers",
+        "editor",
+        "flatten"
+      ]
+    },
+    {
+      "label": "Convert from PDF",
+      "any": [
+        "to-images",
+        "to-text",
+        "to-html",
+        "to-webp",
+        "to-jpg",
+        "to-png",
+        "pdf-extract",
+        "pdf-images",
+        "extract"
+      ]
+    },
+    {
+      "label": "Inspect & metadata",
+      "any": [
+        "inspector",
+        "metadata",
+        "size-analyzer",
+        "page-counter",
+        "page-dimensions",
+        "version",
+        "fonts",
+        "attachments",
+        "color-space",
+        "structure",
+        "compare",
+        "text-diff",
+        "word-counter",
+        "screenshot",
+        "contact-sheet",
+        "rotate",
+        "outline"
+      ],
+      "ids": [
+        "pdf-studio",
+        "pdf-viewer"
+      ]
+    },
+    {
+      "label": "Office documents",
+      "any": [
+        "odt",
+        "rtf",
+        "epub"
+      ]
+    },
+    {
+      "label": "More PDF tools",
+      "any": []
+    }
+  ],
+  "data": [
+    {
+      "label": "Geo data",
+      "any": [
+        "geojson",
+        "gpx",
+        "kml"
+      ]
+    },
+    {
+      "label": "Databases",
+      "any": [
+        "sqlite",
+        "duckdb",
+        "to-ddl",
+        "database"
+      ]
+    },
+    {
+      "label": "Binary & columnar formats",
+      "any": [
+        "msgpack",
+        "cbor",
+        "bson",
+        "avro",
+        "parquet",
+        "arrow"
+      ]
+    },
+    {
+      "label": "Charts & visualization",
+      "any": [
+        "csv-chart",
+        "word-cloud",
+        "sankey",
+        "chart",
+        "graph-viewer"
+      ]
+    },
+    {
+      "label": "Statistics & analysis",
+      "any": [
+        "statistics",
+        "standard-deviation",
+        "percentile",
+        "outlier",
+        "pivot",
+        "transpose",
+        "unpivot",
+        "join",
+        "duplicates",
+        "missing"
+      ]
+    },
+    {
+      "label": "YAML, TOML & config",
+      "any": [
+        "yaml",
+        "toml",
+        "ini-converter"
+      ]
+    },
+    {
+      "label": "JSON tools",
+      "any": [
+        "json",
+        "ndjson"
+      ]
+    },
+    {
+      "label": "CSV & spreadsheets",
+      "any": [
+        "csv",
+        "tsv",
+        "spreadsheet"
+      ]
+    },
+    {
+      "label": "More data tools",
+      "any": []
+    }
+  ],
+  "developer": [
+    {
+      "label": "Regex tools",
+      "any": [
+        "regex"
+      ]
+    },
+    {
+      "label": "Git tools",
+      "any": [
+        "git-",
+        "github",
+        "conventional-commit"
+      ]
+    },
+    {
+      "label": "HTTP, APIs & requests",
+      "any": [
+        "http",
+        "curl",
+        "fetch-generator",
+        "axios",
+        "httpie",
+        "har-",
+        "cookie",
+        "user-agent",
+        "browser-info",
+        "openapi",
+        "graphql",
+        "url-",
+        "query-string",
+        "utm"
+      ]
+    },
+    {
+      "label": "SQL tools",
+      "any": [
+        "sql"
+      ]
+    },
+    {
+      "label": "Encoders & codecs",
+      "any": [
+        "base64",
+        "base32",
+        "base58",
+        "base85",
+        "hex-",
+        "binary-",
+        "ascii",
+        "octal",
+        "unicode",
+        "rot13",
+        "morse",
+        "punycode",
+        "bech32",
+        "url-encode",
+        "url-decod",
+        "html-entit",
+        "html-decode",
+        "json-escape",
+        "json-unescape",
+        "code-point"
+      ]
+    },
+    {
+      "label": "Formatters & minifiers",
+      "any": [
+        "formatter",
+        "minifier",
+        "format-",
+        "eol-fixer",
+        "fix-eol",
+        "tailwind-sorter",
+        "sort-keys"
+      ]
+    },
+    {
+      "label": "JSON & markup formats",
+      "any": [
+        "json-",
+        "json_",
+        "yaml-",
+        "xml-"
+      ]
+    },
+    {
+      "label": "Networking",
+      "any": [
+        "subnet",
+        "cidr",
+        "ip-",
+        "ipv6",
+        "ip-range"
+      ]
+    },
+    {
+      "label": "Versions & packages",
+      "any": [
+        "semver",
+        "package-json",
+        "lockfile",
+        "changelog",
+        "prettier"
+      ]
+    },
+    {
+      "label": "Hashing & checksums",
+      "any": [
+        "hmac",
+        "crc32"
+      ]
+    },
+    {
+      "label": "Generators & mocks",
+      "any": [
+        "generator",
+        "nanoid",
+        "ulid",
+        "ksuid",
+        "mock-"
+      ]
+    },
+    {
+      "label": "Inspectors & decoders",
+      "any": [
+        "inspector",
+        "decoder",
+        "viewer",
+        "analyzer",
+        "identifier",
+        "specificity",
+        "confusables",
+        "snowflake",
+        "jwks"
+      ]
+    },
+    {
+      "label": "Cron tools",
+      "any": [
+        "cron"
+      ]
+    },
+    {
+      "label": "Playgrounds, testing & references",
+      "any": []
+    }
+  ],
+  "text": [
+    {
+      "label": "Case converters",
+      "any": [
+        "case-converter",
+        "camel-case",
+        "pascal-case",
+        "snake-case",
+        "kebab-case",
+        "constant-case",
+        "dot-case",
+        "path-case",
+        "title-case",
+        "sentence-case",
+        "lowercase",
+        "uppercase",
+        "slug"
+      ]
+    },
+    {
+      "label": "Fancy & decorative text",
+      "any": [
+        "fancy",
+        "bold-text",
+        "italic-text",
+        "cursive-text",
+        "strikethrough-text",
+        "upside-down",
+        "small-caps",
+        "bubble-text"
+      ]
+    },
+    {
+      "label": "Markdown & LaTeX",
+      "any": [
+        "markdown",
+        "latex"
+      ]
+    },
+    {
+      "label": "Accessibility",
+      "any": [
+        "braille",
+        "nato-phonetic",
+        "read-aloud"
+      ]
+    },
+    {
+      "label": "Find, replace & diff",
+      "any": [
+        "find-replace",
+        "bulk-replace",
+        "text-diff",
+        "diff"
+      ]
+    },
+    {
+      "label": "Extractors",
+      "any": [
+        "extract"
+      ]
+    },
+    {
+      "label": "Counters & analysis",
+      "any": [
+        "counter",
+        "analyzer",
+        "metrics",
+        "readability",
+        "summarizer",
+        "invisible-char",
+        "unicode-normalizer",
+        "duplicate-word",
+        "repeated-phrase",
+        "reading-time"
+      ]
+    },
+    {
+      "label": "Cleanup & line tools",
+      "any": [
+        "cleaner",
+        "remove-",
+        "sort-lines",
+        "reverse-lines",
+        "shuffle-lines",
+        "trim-",
+        "line-numbers",
+        "strip-html",
+        "smart-quotes",
+        "whitespace",
+        "empty-lines",
+        "extra-spaces"
+      ]
+    },
+    {
+      "label": "Generators & snippets",
+      "any": [
+        "lorem-ipsum",
+        "snippets"
+      ]
+    },
+    {
+      "label": "More text tools",
+      "any": []
+    }
+  ],
+  "design": [
+    {
+      "label": "SVG tools",
+      "any": [
+        "svg"
+      ]
+    },
+    {
+      "label": "Diagrams",
+      "any": [
+        "mermaid",
+        "dot-diagram"
+      ]
+    },
+    {
+      "label": "Typography & fonts",
+      "any": [
+        "font",
+        "type-scale",
+        "specimen"
+      ]
+    },
+    {
+      "label": "Color & palettes",
+      "any": [
+        "color",
+        "palette",
+        "oklch",
+        "contrast"
+      ]
+    },
+    {
+      "label": "Layout calculators & playgrounds",
+      "any": [
+        "spacing",
+        "px-to-rem",
+        "viewport",
+        "grid-calculator",
+        "golden-ratio",
+        "box-model",
+        "flexbox",
+        "grid-playground",
+        "easing"
+      ]
+    },
+    {
+      "label": "CSS generators & tokens",
+      "any": [
+        "css",
+        "glassmorphism",
+        "neumorphism",
+        "neo-brutalism",
+        "shadow-generator",
+        "border-radius",
+        "clamp-generator",
+        "scrollbar",
+        "cursor-generator",
+        "keyframes",
+        "token",
+        "gradient",
+        "background-generator",
+        "pattern",
+        "noise-texture"
+      ]
+    },
+    {
+      "label": "More design tools",
+      "any": []
+    }
+  ],
+  "files": [
+    {
+      "label": "Archives",
+      "any": [
+        "zip",
+        "tar",
+        "7z",
+        "archive",
+        "decompress",
+        "iso-browser",
+        "cbz"
+      ]
+    },
+    {
+      "label": "Hex, binary & encoding",
+      "any": [
+        "hex-",
+        "binary-diff",
+        "encoding",
+        "line-ending",
+        "mojibake",
+        "checksum",
+        "sums-verifier"
+      ]
+    },
+    {
+      "label": "Mail & document viewers",
+      "any": [
+        "eml",
+        "mbox",
+        "torrent",
+        "dicom"
+      ]
+    },
+    {
+      "label": "Compare & duplicates",
+      "any": [
+        "compare",
+        "duplicate",
+        "diff",
+        "perceptual"
+      ]
+    },
+    {
+      "label": "Batch file operations",
+      "any": [
+        "batch",
+        "rename",
+        "filename",
+        "empty-folders"
+      ]
+    },
+    {
+      "label": "Inspect & identify",
+      "any": [
+        "inspector",
+        "type-detector",
+        "size-analyzer",
+        "size-report"
+      ]
+    },
+    {
+      "label": "More file tools",
+      "any": []
+    }
+  ],
+  "utilities": [
+    {
+      "label": "QR & barcodes",
+      "any": [
+        "qr-",
+        "qr_",
+        "barcode",
+        "ean-",
+        "upc-"
+      ]
+    },
+    {
+      "label": "Health & body",
+      "any": [
+        "bmi",
+        "calorie",
+        "age-calculator",
+        "sleep-calculator",
+        "colorblind"
+      ]
+    },
+    {
+      "label": "Money calculators",
+      "any": [
+        "compound-interest",
+        "cagr",
+        "loan",
+        "emi",
+        "mortgage",
+        "discount",
+        "tip-calculator",
+        "simple-interest",
+        "sip-",
+        "inflation",
+        "savings-goal",
+        "rule-of-72",
+        "vat-",
+        "split-bill",
+        "unit-price",
+        "percentage",
+        "ratio-calculator",
+        "proportion",
+        "average",
+        "weighted-average"
+      ]
+    },
+    {
+      "label": "Math & science calculators",
+      "any": [
+        "scientific-calculator",
+        "prime-checker",
+        "gcd",
+        "factorial",
+        "exponent",
+        "logarithm",
+        "modulo",
+        "quadratic",
+        "fraction-calculator",
+        "number-base",
+        "roman-numerals",
+        "number-to-words",
+        "amount-in-words"
+      ]
+    },
+    {
+      "label": "Date & time",
+      "any": [
+        "date",
+        "time-",
+        "time_",
+        "world-clock",
+        "week-number",
+        "relative-time",
+        "countdown",
+        "duration",
+        "working-days",
+        "add-days",
+        "days-until",
+        "calendar-planner",
+        "meeting-window",
+        "race-splits",
+        "pace-calculator",
+        "tap-tempo",
+        "interval-timer",
+        "stopwatch",
+        "pomodoro",
+        "timer"
+      ]
+    },
+    {
+      "label": "Everyday costs",
+      "any": [
+        "fuel-cost",
+        "electricity-cost",
+        "voltage-drop",
+        "bandwidth"
+      ]
+    },
+    {
+      "label": "Converters",
+      "any": [
+        "converter",
+        "unix-timestamp",
+        "iso-8601-formatter",
+        "cooking-converter",
+        "shoe-size",
+        "clothing-size",
+        "dpi-calculator",
+        "resolution-calculator"
+      ]
+    },
+    {
+      "label": "Random generators",
+      "any": [
+        "random"
+      ]
+    },
+    {
+      "label": "Productivity & boards",
+      "any": [
+        "scratchpad",
+        "whiteboard",
+        "kanban",
+        "clipboard",
+        "habit-tracker",
+        "subscriptions",
+        "flashcards",
+        "ics-",
+        "eyedropper"
+      ]
+    },
+    {
+      "label": "Play & learning",
+      "any": [
+        "game",
+        "snake",
+        "minesweeper",
+        "2048",
+        "piano",
+        "ear-trainer",
+        "chord",
+        "logic-gates",
+        "fake-terminal",
+        "typing-test",
+        "emoji-picker",
+        "bubble-level",
+        "dice-roller",
+        "camera-filters",
+        "m3u",
+        "bpm-key",
+        "key-finder"
+      ]
+    },
+    {
+      "label": "More everyday tools",
+      "any": []
+    }
+  ],
+  "business": [
+    {
+      "label": "Invoices & documents",
+      "any": [
+        "invoice",
+        "bill-generator",
+        "receipt",
+        "quote",
+        "proforma",
+        "credit-note",
+        "purchase-order",
+        "packing-slip",
+        "address-labels"
+      ]
+    },
+    {
+      "label": "Reports & tracking",
+      "any": [
+        "expense-report",
+        "budget-tracker",
+        "bank-statement",
+        "billable-report",
+        "hours"
+      ]
+    },
+    {
+      "label": "Pricing & marketing calculators",
+      "any": []
+    }
+  ],
+  "social": [
+    {
+      "label": "Thumbnails & safe zones",
+      "any": [
+        "thumbnail",
+        "safe-zone"
+      ]
+    },
+    {
+      "label": "Images for posts",
+      "any": [
+        "instagram",
+        "x-post",
+        "x-header",
+        "linkedin",
+        "youtube-banner",
+        "og-image",
+        "profile-picture",
+        "social-image"
+      ]
+    },
+    {
+      "label": "Captions, hashtags & planning",
+      "any": [
+        "hashtag",
+        "caption",
+        "line-break",
+        "thread",
+        "character-counter",
+        "alt-text",
+        "link-in-bio",
+        "content-calendar"
+      ]
+    },
+    {
+      "label": "More social tools",
+      "any": []
+    }
+  ],
+  "security": [
+    {
+      "label": "Keys & certificates",
+      "any": [
+        "key-pair",
+        "ssh-key",
+        "rsa-key",
+        "cert",
+        "pem-",
+        "csr-",
+        "self-signed"
+      ]
+    },
+    {
+      "label": "Encryption & vaults",
+      "any": [
+        "encrypt",
+        "decrypt",
+        "file-vault",
+        "openpgp",
+        "secure-notes",
+        "steganography"
+      ]
+    },
+    {
+      "label": "Passwords & secrets",
+      "any": [
+        "password",
+        "passphrase",
+        "random-",
+        "pin-generator",
+        "secret-",
+        "secret_",
+        "bip39",
+        "mnemonic",
+        "shamir",
+        "totp"
+      ]
+    },
+    {
+      "label": "Scanning & privacy",
+      "any": [
+        "scanner",
+        "redactor",
+        "scrubber",
+        "exif",
+        "breach"
+      ]
+    },
+    {
+      "label": "Hashing & tokens",
+      "any": [
+        "hash",
+        "jwt"
+      ]
+    },
+    {
+      "label": "More security tools",
+      "any": []
+    }
+  ],
+  "media": [
+    {
+      "label": "Subtitles",
+      "any": [
+        "subtitle"
+      ]
+    },
+    {
+      "label": "GIF & animation",
+      "any": [
+        "gif",
+        "sticker"
+      ]
+    },
+    {
+      "label": "Inspect & analyze",
+      "any": [
+        "inspector",
+        "waveform",
+        "spectrogram",
+        "frames",
+        "thumbnails",
+        "compare",
+        "filmstrip",
+        "scene-detector",
+        "loudness"
+      ]
+    },
+    {
+      "label": "Audio editing",
+      "any": [
+        "audio-trim",
+        "audio-volume",
+        "audio-fade",
+        "audio-speed",
+        "audio-tempo",
+        "audio-pitch",
+        "reverse-audio",
+        "normalize",
+        "remove-silence",
+        "stereo-to-mono",
+        "audio-joiner",
+        "silence-splitter",
+        "vocal-remover",
+        "ringtone"
+      ],
+      "ids": [
+        "audio-converter"
+      ]
+    },
+    {
+      "label": "Audio generation & recording",
+      "any": [
+        "tone-generator",
+        "noise-generator",
+        "frequency-sweep",
+        "binaural",
+        "dtmf",
+        "metronome",
+        "noise-mixer",
+        "extract-audio",
+        "voice-recorder"
+      ]
+    },
+    {
+      "label": "Video editing",
+      "any": [
+        "video-trim",
+        "video-crop",
+        "video-rotate",
+        "video-speed",
+        "video-joiner",
+        "chapter-editor",
+        "deshake",
+        "timelapse",
+        "deinterlace",
+        "video-enhance",
+        "hls-ladder",
+        "mute-video"
+      ]
+    },
+    {
+      "label": "Video conversion & capture",
+      "any": []
+    }
+  ],
+  "homelab": [
+    {
+      "label": "Docker & Compose",
+      "any": [
+        "docker",
+        "compose"
+      ]
+    },
+    {
+      "label": "Reverse proxies",
+      "any": [
+        "reverse-proxy",
+        "nginx",
+        "caddyfile",
+        "proxy-"
+      ]
+    },
+    {
+      "label": "SSH",
+      "any": [
+        "ssh-",
+        "authorized-keys",
+        "known-hosts"
+      ]
+    },
+    {
+      "label": "DNS & networking",
+      "any": [
+        "dns",
+        "dig",
+        "mail-auth",
+        "hosts-file",
+        "cidr",
+        "mac-address",
+        "wake-on-lan",
+        "common-ports",
+        "network-scan",
+        "wireguard"
+      ]
+    },
+    {
+      "label": "Power & storage",
+      "any": [
+        "raid-calculator",
+        "battery-runtime",
+        "ups-runtime"
+      ]
+    },
+    {
+      "label": "Monitoring",
+      "any": [
+        "prometheus",
+        "alertmanager",
+        "url-status"
+      ]
+    },
+    {
+      "label": "Host services",
+      "any": [
+        "systemd",
+        "fail2ban",
+        "ufw",
+        "rsync"
+      ]
+    },
+    {
+      "label": "Env, automation & CI",
+      "any": []
+    }
+  ]
+}

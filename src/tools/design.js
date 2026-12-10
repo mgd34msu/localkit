@@ -1,4 +1,4 @@
-import { text, field, number, files, choice, color, tool, download, asHex, clamp, precision, toBase64 } from './schema.js';
+import { text, field, number, files, choice, color, toggle, tool, download, asHex, clamp, precision, toBase64, requireFile } from './schema.js';
 import { cleanSVG, canvasOf, imageBlob, imageResult } from './images.js';
 
 export const tools = {};
@@ -178,3 +178,132 @@ for (const [id, description] of [
   for (const element of root.querySelectorAll('*')) counts.set(element.localName, (counts.get(element.localName) || 0) + 1);
   return { stats: { Width: root.getAttribute('width') || '—', Height: root.getAttribute('height') || '—', ViewBox: root.getAttribute('viewBox') || '—', 'Output bytes': new Blob([markup]).size }, table: { headers: ['Element', 'Count'], rows: [...counts] }, text: markup, files: [download('graphic.svg', markup, 'image/svg+xml')] };
 });
+
+tools['keyframes-generator'] = tool('Wrap keyframe steps in a @keyframes rule and a ready animation class.', [field('name', 'Animation name', 'pulse-fade'), text('steps', 'Keyframe steps', '0% { opacity: 0; transform: translateY(0); }\n50% { opacity: 1; }\n100% { opacity: 0; transform: translateY(-8px); }'), field('duration', 'Duration', '2s'), choice('timing', 'Timing function', ['ease-in-out', 'linear', 'ease', 'ease-in', 'ease-out']), field('iteration', 'Iteration', 'infinite'), field('delay', 'Delay', '0s')], ({ name, steps, duration, timing, iteration, delay }) => {
+  const cleanName = name.trim().replace(/[^\w-]/g, '') || 'animation';
+  const out = `@keyframes ${cleanName} {\n${steps.trim()}\n}\n\n.animated-${cleanName} {\n  animation: ${cleanName} ${duration.trim() || '2s'} ${timing} ${iteration.trim() || 'infinite'} ${delay.trim() || '0s'};\n}\n`;
+  return { text: out, files: [download('keyframes.css', out, 'text/css')] };
+});
+tools['scrollbar-generator'] = tool('Generate styled scrollbar CSS for WebKit and Firefox.', [number('width', 'Scrollbar width (px)', 10, { min: 4, max: 40 }), color('thumb', 'Thumb color', '#6268d4'), color('track', 'Track color', '#101512'), number('radius', 'Thumb radius (px)', 6, { min: 0, max: 40 }), toggle('hover', 'Hover color changes', true)], ({ width, thumb, track, radius, hover }) => {
+  const out = `/* Firefox */\n* {\n  scrollbar-width: thin;\n  scrollbar-color: ${thumb} ${track};\n}\n\n/* WebKit (Chrome, Edge, Safari) */\n::-webkit-scrollbar {\n  width: ${width}px;\n  height: ${width}px;\n}\n::-webkit-scrollbar-track {\n  background: ${track};\n}\n::-webkit-scrollbar-thumb {\n  background: ${thumb};\n  border-radius: ${radius}px;\n}\n${hover ? '::-webkit-scrollbar-thumb:hover {\n  background: ' + thumb + ';\n  filter: brightness(1.25);\n}\n' : ''}`;
+  return { text: out, files: [download('scrollbar.css', out, 'text/css')] };
+});
+tools['cursor-generator'] = tool('Turn an image into a CSS custom cursor with a hotspot.', [files('image/*'), number('x', 'Hotspot X (px)', 0, { min: 0, max: 256 }), number('y', 'Hotspot Y (px)', 0, { min: 0, max: 256 }), choice('fallback', 'Fallback cursor', ['auto', 'pointer', 'default', 'crosshair'])], async ({ files, x, y, fallback }) => {
+  const file = requireFile(files, 'image');
+  const { imageOf } = await import('./images.js');
+  const image = await imageOf(file);
+  try {
+    const scale = Math.min(1, 128 / image.width, 128 / image.height);
+    const canvas = canvasOf(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/png');
+    const hx = Math.min(canvas.width - 1, Math.round(Number(x) * scale)), hy = Math.min(canvas.height - 1, Math.round(Number(y) * scale));
+    const out = `cursor: url("${dataUrl}") ${hx} ${hy}, ${fallback};\n`;
+    const classOut = `.custom-cursor {\n  ${out}}\n`;
+    return { text: classOut, files: [download('cursor.css', classOut, 'text/css')], stats: { Size: `${canvas.width}x${canvas.height}`, Hotspot: `${hx} ${hy}` }, note: 'Browsers cap custom cursors at 128x128. The data URL is inlined in the CSS file.' };
+  } finally { image.close?.(); }
+});
+function srgbToLab([r, g, b]) {
+  const linear = value => {
+    const v = value / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const [lr, lg, lb] = [r, g, b].map(linear);
+  const x = (lr * 0.4124 + lg * 0.3576 + lb * 0.1805) / 0.95047;
+  const y = lr * 0.2126 + lg * 0.7152 + lb * 0.0722;
+  const z = (lr * 0.0193 + lg * 0.1192 + lb * 0.9505) / 1.08883;
+  const f = value => value > 0.008856 ? Math.cbrt(value) : 7.787 * value + 16 / 116;
+  const [fx, fy, fz] = [f(x), f(y), f(z)];
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+tools['oklch-converter'] = tool('Convert a color to HEX, RGB, HSL, OKLCH, OKLab, CIE Lab/LCH, and Display P3.', [color('color', 'Color', '#7c5cff')], ({ color: value }) => {
+  const rgba = parseColor(value);
+  const [r, g, b] = rgba;
+  const hexValue = hex([r, g, b]);
+  const hsl = rgbToHSL([r, g, b]);
+  const [L, C, H] = oklch([r, g, b]);
+  const a = C * Math.cos(H * Math.PI / 180), bAxis = C * Math.sin(H * Math.PI / 180);
+  const [labL, labA, labB] = srgbToLab([r, g, b]);
+  const lchC = Math.hypot(labA, labB);
+  const lchH = (Math.atan2(labB, labA) * 180 / Math.PI + 360) % 360;
+  const linear = [r, g, b].map(channel => {
+    const v = channel / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const p3 = [
+    linear[0] * 1.224940 + linear[1] * -0.224940 + linear[2] * 0.0,
+    linear[0] * -0.042056 + linear[1] * 1.042056 + linear[2] * 0.0,
+    linear[0] * -0.019637 + linear[1] * -0.078636 + linear[2] * 1.098273,
+  ].map(channel => Math.round(clamp(channel * 255 + (channel < 0.0031308 ? channel * 0.07755 : 0), 0, 255)));
+  const fmt = number => Math.round(number * 1000) / 1000;
+  const rows = [
+    ['HEX', hexValue], ['RGB', `${r}, ${g}, ${b}`], ['RGBA', rgba.join(', ')],
+    ['HSL', `${Math.round(hsl[0])}, ${Math.round(hsl[1] * 100)}%, ${Math.round(hsl[2] * 100)}%`],
+    ['OKLCH', `${fmt(L)} ${fmt(C)} ${Math.round(H)}`],
+    ['OKLab', `${fmt(L)} ${fmt(a)} ${fmt(bAxis)}`],
+    ['CIE Lab', `${fmt(labL)} ${fmt(labA)} ${fmt(labB)}`],
+    ['CIE LCH', `${fmt(labL)} ${fmt(lchC)} ${Math.round(lchH)}`],
+    ['Display P3 (approx.)', p3.join(', ')],
+  ];
+  return { table: { headers: ['Space', 'Value'], rows }, swatches: [hexValue], stats: { Hex: hexValue, 'Alpha': rgba[3] ?? 255 } };
+});
+tools['palette-contrast-matrix'] = tool('Check every pair in a color palette for WCAG contrast.', [text('input', 'Colors, one per line', '#101512\n#d3f578\n#7c5cff\n#ffffff'), color('sample', 'Sample text color', '#ffffff')], ({ input, sample }) => {
+  const colors = input.split(/[\n,]+/).map(value => value.trim()).filter(Boolean);
+  const parsed = colors.map(value => { try { return [value, parseColor(value)]; } catch { return null; } }).filter(Boolean);
+  if (parsed.length < 2) throw new Error('Enter at least two valid colors.');
+  const ratio = (one, two) => {
+    const l1 = luminance(one), l2 = luminance(two);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+  const rows = [];
+  for (const [fgName, fg] of parsed) for (const [bgName, bg] of parsed) {
+    if (fgName === bgName) continue;
+    const value = ratio(fg, bg);
+    rows.push([fgName, bgName, Math.round(value * 100) / 100, value >= 7 ? 'AAA' : value >= 4.5 ? 'AA' : value >= 3 ? 'AA large only' : 'Fail']);
+  }
+  rows.sort((a, b) => b[2] - a[2]);
+  const sampleRgb = parseColor(sample);
+  const best = [...parsed].sort((a, b) => ratio(b[1], sampleRgb) - ratio(a[1], sampleRgb))[0];
+  return { stats: { Colors: parsed.length, Pairs: rows.length, 'Best on sample': best[0] }, table: { headers: ['Text color', 'Background', 'Contrast', 'WCAG'], rows }, swatches: parsed.map(([name]) => name) };
+});
+function tokenType(value) {
+  if (/^#(?:[0-9a-f]{3,8})$/i.test(value) || /^(?:rgb|hsl|oklch|oklab|lab|lch|color)\b/i.test(value)) return 'color';
+  if (/^-?[\d.]+(?:px|rem|em|%|vh|vw|svh|pt)?$/.test(value.trim())) return 'dimension';
+  return 'typography';
+}
+tools['design-tokens-exporter'] = tool('Export CSS variables or a palette as design tokens (JSON) and a Tailwind theme.', [text('input', 'CSS variables or palette lines', '--color-primary: #7c5cff;\n--color-bg: #101512;\n--space-sm: 8px;\n--font-body: Inter, sans-serif;'), choice('mode', 'Input kind', ['CSS variables', 'Palette lines'])], ({ input, mode }) => {
+  const entries = [];
+  if (mode === 'CSS variables') {
+    for (const match of input.matchAll(/--([\w-]+)\s*:\s*([^;]+);/g)) entries.push([match[1], match[2].trim()]);
+  } else {
+    input.split(/[\n,]+/).map(value => value.trim()).filter(Boolean).forEach((value, index) => entries.push([`color-${index + 1}`, value]));
+  }
+  if (!entries.length) throw new Error('No variables or colors were found.');
+  const root = {};
+  const camel = part => part.replace(/-([a-z0-9])/gi, (_, ch) => ch.toUpperCase());
+  for (const [rawName, value] of entries) {
+    const path = rawName.replace(/^--/, '').split('-').filter(Boolean).map(camel);
+    if (!path.length) continue;
+    let node = root;
+    for (const part of path.slice(0, -1)) { node[part] = node[part] && typeof node[part] === 'object' ? node[part] : {}; node = node[part]; }
+    node[path.at(-1)] = { $value: value, $type: tokenType(value) };
+  }
+  const tokensJson = JSON.stringify(root, null, 2) + '\n';
+  const flatColors = [];
+  const collect = (node, prefix) => {
+    for (const [key, value] of Object.entries(node)) {
+      const name = prefix ? prefix + '-' + key : key;
+      if (value && typeof value === 'object' && '$value' in value) { if (value.$type === 'color') flatColors.push([name, value.$value]); }
+      else collect(value, name);
+    }
+  };
+  collect(root, '');
+  const tailwind = `export default {\n  theme: {\n    extend: {\n      colors: {\n${flatColors.map(([name, value]) => `        ${JSON.stringify(name)}: ${JSON.stringify(value)},`).join('\n')}\n      },\n    },\n  },\n};\n`;
+  return { text: tokensJson, stats: { Tokens: entries.length, Colors: flatColors.length }, files: [download('tokens.json', tokensJson, 'application/json'), download('tailwind-theme.js', tailwind, 'text/javascript')] };
+});
+for (const [id, description, widget] of [
+  ['box-model-visualizer', 'See margin, border, padding, and content interact live.', 'box-model'],
+  ['flexbox-playground', 'Arrange flex items visually and copy the CSS.', 'flex-playground'],
+  ['grid-playground', 'Arrange grid tracks visually and copy the CSS.', 'grid-playground'],
+  ['easing-editor', 'Drag cubic-bezier handles and copy the timing function.', 'easing-editor'],
+]) tools[id] = tool(description, [], null, { widget });

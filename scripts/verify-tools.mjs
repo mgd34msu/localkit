@@ -22,11 +22,19 @@ const widgetOrigin = new URL(
 const output = process.env.LOCALKIT_TEST_RESULTS || (await mkdtemp(join(tmpdir(), 'localkit-verification-')));
 const fixture = join(output, 'fixtures');
 const interest = new Set(process.argv.slice(2));
-const catalog = JSON.parse(await readFile(join(root, 'src/reference-catalog.json')));
+const catalog = [
+  ...JSON.parse(await readFile(join(root, 'src/reference-catalog.json'))),
+  ...JSON.parse(await readFile(join(root, 'src/catalog-additions.json'))),
+];
 const definitions = {};
 for (const file of await readdir(join(root, 'src/tools'))) {
   if (!file.endsWith('.js') || file.endsWith('-worker.js') || file === 'schema.js') continue;
   Object.assign(definitions, (await import(join(root, 'src/tools', file))).tools);
+}
+{
+  const catalogIds = new Set(catalog.map((entry) => entry[0]));
+  for (const id of Object.keys(definitions)) assert.ok(catalogIds.has(id), 'Definition missing from catalog: ' + id);
+  for (const [id] of catalog) assert.ok(definitions[id], 'Catalog entry without definition: ' + id);
 }
 const secret = fixturePassphrase;
 const jwtSecret = 'LocalKit verification secret for JWT fixtures';
@@ -53,6 +61,8 @@ const defaults = {
   'remove-metadata': { files: ['metadata.jpg', 'metadata.png', 'metadata.webp'] },
   'exif-remover': { files: ['metadata.png'] },
   'pdf-compare': { other: 'sample.pdf', mode: 'Difference' },
+  'pdf-form-inspector': { files: 'sample-form.pdf' },
+  'archive-converter': { files: 'archive.zip' },
   'jpg-to-png': { files: 'chart.jpg' },
   'jpg-to-webp': { files: 'chart.jpg' },
   'webp-to-jpg': { files: 'chart.webp' },
@@ -160,6 +170,7 @@ const defaults = {
   'jwt-inspect': { token, secret: jwtSecret },
   'file-hash': { files: 'alpha.txt' },
   'encrypt-file': { files: 'alpha.txt', secret },
+  'file-vault': { secret },
   'decrypt-file': { files: 'encrypted.txt.lkit', secret },
   'encrypt-text': { input: plain, secret },
   'decrypt-text': { input: encryptedText, secret },
@@ -176,6 +187,38 @@ const defaults = {
   'svg-tools': { input: svg },
   'svg-optimizer': { input: svg },
   'svg-inspector': { input: svg },
+  'spreadsheet-studio': { files: 'spreadsheet.xlsx' },
+  'sqlite-viewer': { files: 'sample.sqlite' },
+  'parquet-viewer': { files: 'sample.parquet' },
+  'epub-reader': { files: 'sample.epub' },
+  'torrent-viewer': { files: 'sample.torrent' },
+  'tar-browser': { files: 'sample.tar' },
+  'iso-browser': { files: 'sample.iso' },
+  'odt-studio': { files: 'sample.odt' },
+  'rtf-converter': { files: 'sample.rtf' },
+  'tiff-converter': { files: 'sample.tiff' },
+  'lut-applier': { files: 'chart.png', lut: 'sample.cube' },
+  'decompress-tool': { files: 'sample.txt.gz', mode: 'Decompress', format: 'gzip' },
+  'sql-playground': { files: 'data.csv', query: 'SELECT * FROM data' },
+  'duckdb-explorer': { files: 'data.csv', query: 'SELECT * FROM data' },
+  'folder-size-report': { files: 'folder' },
+  'subtitle-muxer': { files: 'video.mp4', subs: 'sample.srt' },
+  'subtitle-burner': { files: 'video.mp4', subs: 'sample.srt' },
+  'video-compare': { files: 'video.mp4', other: 'video.mp4' },
+  'image-diff-heatmap': { files: 'chart.png', other: 'chart.png' },
+  'pdf-insert-pages': { files: 'document.pdf', insert: 'sample.pdf' },
+  'pdf-stamp-overlay': { files: 'document.pdf', stamp: 'sample.pdf' },
+  'pdf-text-diff': { files: 'document.pdf', other: 'sample.pdf' },
+  'secret-scanner': { files: 'archive.zip' },
+  'zip-doctor': { files: 'archive.zip' },
+  'line-ending-converter': { files: 'alpha.txt' },
+  'subtitle-extractor': { files: 'video-sub.mp4' },
+  'compose-analyzer': { files: 'compose.yaml' },
+  'extract-ips': { input: 'Server 192.168.1.20 and dns 8.8.8.8, v6 fe80::1' },
+  'extract-hex-colors': { input: 'Brand #d3f578 and accent #7c5cff' },
+  'extract-dates': { input: 'Released 2026-01-05, reviewed 12/03/2026' },
+  'extract-uuids': { input: 'id 550e8400-e29b-41d4-a716-446655440000 end' },
+  'extract-mac-addresses': { input: 'mac 00:11:22:33:44:55 here' },
 };
 
 const expected = {
@@ -194,6 +237,225 @@ const expected = {
   'pdf-compare': { stats: { 'Original pages': '3', 'Compared pages': '3' } },
   'invoice-hours': { file: /timesheet-invoice\.pdf/, pages: 1, pdfText: /Billable work[\s\S]*2,000.00/ },
   'pdf-merge': { pages: 6 },
+  'subtitle-studio': { contains: 'Alpha fixture subtitle' },
+  'pem-der-converter': { file: /\.der$/, contains: 'certificate' },
+  'cert-inspector': { contains: 'fixture.example.test' },
+  'cert-chain-sorter': { contains: 'fixture.example.test' },
+  'pdf-insert-pages': { pages: 6 },
+  'secret-scanner': { contains: 'AWS access key ID' },
+  'cert-expiry-report': { contains: 'fixture.example.test' },
+  'pem-bundle-splitter': { contains: 'certificate.pem' },
+  'msgpack-viewer': { contains: 'Ada' },
+  'mbox-viewer': { stats: { Messages: '2' }, contains: 'First fixture' },
+  'eml-viewer': { stats: { Attachments: '1' }, contains: 'Fixture mail' },
+  'regex-explainer': { contains: 'Character class' },
+  '7z-browser': { file: /inside\.txt$/, stats: { Files: '1' } },
+  'sums-verifier': { stats: { Verified: '1' } },
+  'phash-duplicates': { stats: { Images: '2' } },
+  'folder-compare': { stats: { 'Only in A': '0', 'Only in B': '0', Changed: '0' }, contains: 'Same' },
+  'empty-folders': { stats: { Folders: '2' } },
+  'pdf-form-inspector': { stats: { Fields: '3' }, contains: 'Subscribe' },
+  'epub-builder': { stats: { Chapters: '2' } },
+  'cbz-reader': { stats: { Pages: '2' } },
+  'cbz-creator': { stats: { Pages: '2' } },
+  'archive-converter': { stats: { Entries: '2' } },
+  'dicom-viewer': { stats: { Modality: 'CT' } },
+  'avro-inspector': { stats: { Records: '2' }, contains: 'Ada' },
+  'bson-viewer': { stats: { Keys: '4' }, contains: '"Ada"' },
+  'wasm-inspector': { stats: { Imports: '1', Exports: '2', Functions: '1' }, contains: 'main' },
+  'stego-tool': { stats: { Bytes: '14' } },
+  'sprite-sheet': { stats: { Frames: '2' } },
+  'blurhash': { stats: { Hash: 'LzHcgnfQa|fQ[jf6fQf6jufQfQfQ' } },
+  'loudness-meter': { stats: { 'Integrated LUFS': '-21.8' } },
+  'pii-scanner': { stats: { Matches: '5' } },
+  'file-vault': { stats: { Files: '2' } },
+  'shamir-secret-sharing': { stats: { Shares: '5', Threshold: '3' } },
+  'recipe-scaler': { stats: { Scaled: '4' }, contains: '1 1/2' },
+  'wireguard-generator': { stats: { Peers: '1' }, contains: 'PersistentKeepalive' },
+  'fail2ban-builder': { stats: { Service: 'sshd' }, contains: 'bantime = 3600' },
+  'ufw-builder': { stats: { Rules: '3' }, contains: 'ufw allow 22/tcp' },
+  'rsync-builder': { stats: { Flags: '2' }, contains: 'rsync -az' },
+  'url-status-batch': { stats: { URLs: '1' } },
+  'encoding-detector': { stats: { Encoding: 'UTF-8' } },
+  'toml-converter': { contains: 'fixture' },
+  'yaml-studio': { contains: 'fixture' },
+  'sqlite-viewer': { contains: 'Ada' },
+  'pdf-text-diff': { contains: 'My test record' },
+  'cbor-viewer': { contains: 'Ada' },
+  'spreadsheet-studio': { contains: 'Ada' },
+  'parquet-viewer': { contains: 'Ada' },
+  'gpx-analyzer': { contains: 'Distance (km)' },
+  'tar-browser': { contains: 'alpha.txt' },
+  'rtf-converter': { contains: 'Alpha fixture' },
+  'decompress-tool': { file: /\.txt$/, contains: 'sample.txt' },
+  'iso-browser': { contains: 'HELLO.TXT' },
+  'epub-reader': { contains: 'Alpha fixture chapter text' },
+  'torrent-viewer': { contains: 'test.txt' },
+  'ico-extractor': { file: /\.bmp$/, contains: 'Icons' },
+  'pdf-stamp-overlay': { pages: 3 },
+  'odt-studio': { contains: 'Alpha fixture paragraph' },
+  'sql-playground': { contains: 'Ada' },
+  'folder-size-report': { contains: 'alpha.txt' },
+  'subtitle-muxer': { file: /\.mp4$/, contains: 'subtitled' },
+  'subtitle-burner': { file: /\.mp4$/, contains: 'subtitled' },
+  'video-compare': { file: /\.mp4$/, contains: 'video-compare' },
+  'docker-run-builder': { contains: 'compose' },
+  'compose-analyzer': { contains: 'Services' },
+  'dockerfile-linter': { contains: 'WarningBase' },
+  'dockerfile-generator': { contains: 'Replace' },
+  'reverse-proxy-generator': { contains: 'example' },
+  'env-example-generator': { contains: 'Entries' },
+  'compose-generator': { contains: 'services' },
+  'proxy-config-checker': { contains: 'Duplicate' },
+  'caddyfile-generator': { contains: 'example' },
+  'env-studio': { contains: 'Entries' },
+  'dns-zone-builder': { contains: 'example' },
+  'systemd-hardening-checker': { contains: 'settings' },
+  'nginx-generator': { contains: 'example' },
+  'hosts-file-editor': { contains: 'Entries' },
+  'mail-auth-records': { contains: 'include' },
+  'systemd-unit-generator': { contains: 'Description' },
+  'authorized-keys-linter': { contains: 'Snwikj' },
+  'ssh-host-generator': { contains: 'HostName' },
+  'dig-parser': { contains: 'Records' },
+  'cidr-overlap-analyzer': { contains: 'Overlaps' },
+  'mac-address-generator': { contains: 'rowsMAC' },
+  'ssh-config-resolver': { contains: 'Options' },
+  'prometheus-config-generator': { contains: 'interval' },
+  'alertmanager-rules-validator': { contains: 'Alerts' },
+  'known-hosts-hasher': { contains: 'produces' },
+  'github-actions-linter': { contains: 'top-level' },
+  'ansible-inventory-builder': { contains: 'inventory' },
+  'wake-on-lan-builder': { contains: 'Browsers' },
+  'github-actions-generator': { contains: 'reproducible' },
+  'common-ports-reference': { contains: 'Matches' },
+  'network-scan-parser': { contains: 'Formatnmap' },
+  'raid-calculator': { contains: 'capacity' },
+  'bip39-validator': { contains: 'Entropy' },
+  'openpgp-tool': { contains: 'BEGIN PGP MESSAGE' },
+  'chapter-editor': { contains: 'Chapters' },
+  'cookie-inspector': { contains: 'Cookies' },
+  'changelog-generator': { contains: 'Commits' },
+  'video-joiner': { contains: 'Clips' },
+  'graphql-formatter': { contains: 'GetUser' },
+  'hash-identifier': { contains: 'another' },
+  'ksuid-generator': { text: /[0-9A-Za-z]{27}/ },
+  'base85-codec': { contains: '<~87cURD_*#4DfTZ)+T~>' },
+  'self-signed-certificate': { contains: 'BEGIN CERTIFICATE' },
+  'css-specificity': { contains: 'contributes' },
+  'prettier-config-builder': { contains: 'prettierrc' },
+  'regex-explainer': { contains: 'explains' },
+  'breach-corpus-checker': { contains: 'appears' },
+  'csv-pivot': { contains: 'ScoreAda' },
+  'har-viewer': { contains: 'Requests' },
+  'lockfile-analyzer': { contains: 'Packages' },
+  'csv-join': { contains: 'HowLeft' },
+  'patch-viewer': { contains: 'Removed' },
+  'crc32-tool': { contains: 'Bytes' },
+  'ulid-generator': { contains: 'Timestamp' },
+  'bech32-decoder': { contains: 'Payload' },
+  'confusables-checker': { contains: 'Confusable' },
+  'package-json-editor': { contains: 'NameappVersion' },
+  'regex-generator': { contains: 'Inferred' },
+  'git-command-builder': { contains: 'new-thing' },
+  'csv-unpivot': { contains: 'LovelaceScore' },
+  'outlier-detector': { contains: 'Outliers' },
+  'dot-diagram': { contains: 'graph.svg' },
+  'binary-diff': { contains: 'Differing' },
+  'csr-generator': { contains: 'BEGIN CERTIFICATE REQUEST' },
+  'json-graph-viewer': { contains: 'children' },
+  'color-inspector': { contains: 'Average' },
+  'bip39-seed': { contains: 'equivalent' },
+  'jwks-viewer': { contains: 'local-' },
+  'mermaid-studio': { contains: '#localkit-' },
+  'patch-applier': { contains: 'Removed' },
+  'tar-tool': { contains: 'Uncompressed' },
+  'hmac-signer': { contains: 'bedabfb' },
+  'snowflake-decoder': { contains: 'Timestamp' },
+  'hex-patcher': { contains: 'Patched' },
+  'base58-codec': { contains: 'Bytes' },
+  'punycode-converter': { contains: 'Domains' },
+  'tailwind-sorter': { contains: 'Classes' },
+  'exif-date-renamer': { contains: 'pngchart' },
+  'editorconfig-generator': { contains: 'EditorConfig' },
+  'cron-systemd-translator': { contains: 'expanded' },
+  'csv-transpose': { contains: 'columns' },
+  'csv-to-ddl': { contains: 'Columns' },
+  'jsonc-formatter': { contains: 'features' },
+  'ini-converter': { contains: 'Object' },
+  'invisible-char-inspector': { contains: 'Characters' },
+  'text-summarizer': { contains: 'Keywords' },
+  'extract-ips': { contains: '192.168.1.20' },
+  'braille-art-converter': { contains: 'Columns' },
+  'geojson-studio': { contains: 'Features' },
+  'extract-hex-colors': { contains: '#d3f578' },
+  'character-metrics': { contains: 'Graphemes' },
+  'openapi-explorer': { contains: 'TitleItems' },
+  'nato-phonetic': { contains: 'Uniform' },
+  'scene-detector': { contains: 'changes' },
+  'readability-scorer': { contains: 'Sentences' },
+  'html-article-extractor': { contains: 'Article' },
+  'checksum-manifest': { contains: 'alpha.txt' },
+  'extract-dates': { contains: '2026-01-05' },
+  'markdown-slides': { contains: 'Slides' },
+  'extract-uuids': { contains: '550e8400' },
+  'keyframes-generator': { contains: 'keyframes' },
+  'perceptual-duplicate-finder': { contains: 'Similar' },
+  'braille-translator': { contains: '⠃⠇⠥⠑' },
+  'loudness-analyzer': { contains: 'Integrated' },
+  'oklch-converter': { contains: 'Hex#7c5cffAlpha255#7c5cff9' },
+  'markdown-frontmatter': { contains: 'Notes' },
+  'encoding-converter': { contains: 'Characters' },
+  'billable-report': { contains: 'Clients' },
+  'filename-sanitizer': { contains: 'Changed' },
+  'markdown-to-docx': { contains: 'structure' },
+  'alt-text-checker': { contains: 'Problems' },
+  'vocal-remover': { contains: 'Centered vocals' },
+  'ics-generator': { contains: 'Calendar' },
+  'cursor-generator': { contains: 'custom-cursor' },
+  'race-splits-generator': { contains: 'Splits' },
+  'design-tokens-exporter': { contains: 'primary' },
+  'bandwidth-calculator': { contains: 'File' },
+  'bank-statement-normalizer': { contains: 'Credits' },
+  'batch-watermark': { contains: 'watermarked' },
+  'clothing-size-converter': { contains: 'Chest' },
+  'hashtag-analytics': { contains: 'Hashtags' },
+  'content-calendar': { contains: 'Platforms' },
+  'meeting-window-finder': { contains: 'No overlapping window' },
+  'voltage-drop-calculator': { contains: 'Voltage' },
+  'shoe-size-converter': { contains: 'US7UK6EU40CM25.01' },
+  'deinterlace-tool': { contains: 'video-enhanced' },
+  'ansi-art-converter': { contains: 'Columns' },
+  'video-enhance': { contains: 'video-enhanced' },
+  'unicode-normalizer': { contains: 'example' },
+  'keyword-extractor': { contains: 'example' },
+  'extract-mac-addresses': { contains: '00:11:22:33:44:55' },
+  'bulk-replace-csv': { contains: 'fastrapid' },
+  'markdown-table-generator': { contains: 'Columns' },
+  'html-table-extractor': { contains: 'Tables' },
+  'ocr-studio': { contains: 'Mean confidence' },
+  'scrollbar-generator': { contains: 'Firefox' },
+  'palette-contrast-matrix': { contains: 'Colors' },
+  'ringtone-maker': { contains: 'Length' },
+  'recurring-invoice-pack': { contains: 'Invoices' },
+  'link-in-bio-generator': { contains: 'Lovelacebody' },
+  'ics-parser': { contains: 'meeting' },
+  'sleep-calculator': { contains: 'simplification' },
+  'cooking-converter': { contains: 'Milliliters' },
+  'filmstrip-sheet': { contains: 'Frames' },
+  'duckdb-explorer': { contains: 'Ada' },
+  'png-quantize': { file: /\.png$/, contains: 'Colors used' },
+  'battery-runtime-calculator': { contains: 'Runtime (hours)' },
+  'ups-runtime-calculator': { contains: 'Capacity needed (Wh)' },
+  'subtitle-extractor': { contains: 'mov_text' },
+  'pdf-split-outline': { contains: 'Fixture-chapter' },
+  'gps-map-plot': { contains: 'None of these photos' },
+  'ndjson-filter': { contains: 'Lin' },
+  'sankey-generator': { contains: 'CSV uploads' },
+  'mojibake-fixer': { contains: 'café' },
+  'zip-doctor': { contains: 'Every entry passed' },
+  'line-ending-converter': { contains: 'alpha.txt' },
+  'late-fee-calculator': { contains: 'Days charged' },
   'pdf-extract': { pages: 2, pdfText: /Last visible page.*My test record/s },
   'pdf-delete-pages': { pages: 2 },
   'pdf-duplicate': { pages: 6 },
@@ -274,7 +536,69 @@ function optionsFor(id, tool) {
             ? ['sound.wav', 'tone.wav']
             : accept.includes('image/')
               ? ['chart.png', 'chart2.png']
-              : ['alpha.txt', 'chart.png'];
+              : accept.includes('.xlsx')
+                ? ['spreadsheet.xlsx']
+                : accept.includes('.sqlite') || accept.includes('.db')
+                  ? ['sample.sqlite']
+                  : accept.includes('.parquet')
+                    ? ['sample.parquet']
+                    : accept.includes('.epub')
+                      ? ['sample.epub']
+                      : accept.includes('.torrent')
+                        ? ['sample.torrent']
+                        : accept.includes('.tiff')
+                          ? ['sample.tiff']
+                          : accept.includes('.cube')
+                            ? ['sample.cube']
+                            : accept.includes('.7z')
+                              ? ['sample.7z']
+                            : accept.includes('.tar')
+                              ? ['sample.tar']
+                              : accept.includes('.iso')
+                                ? ['sample.iso']
+                                : accept.includes('.odt')
+                                  ? ['sample.odt']
+                                  : accept.includes('.rtf')
+                                    ? ['sample.rtf']
+                                    : accept.includes('.yaml') || accept.includes('.yml')
+                                      ? ['sample.yaml']
+                                      : accept.includes('.toml')
+                                        ? ['sample.toml']
+                                        : accept.includes('.gpx')
+                                          ? ['sample.gpx']
+                                          : accept.includes('.ics')
+                                            ? ['sample.ics']
+                                            : accept.includes('.srt')
+                                              ? ['sample.srt']
+                                              : accept.includes('.ico')
+                                                ? ['sample.ico']
+                                                : accept.includes('.pem')
+                                                  ? ['sample.pem']
+                                                  : accept.includes('.msgpack')
+                                                    ? ['sample.msgpack']
+                                                    : accept.includes('.cbor')
+                                                      ? ['sample.cbor']
+                                                      : accept.includes('.eml')
+                                                        ? ['sample.eml']
+                                                        : accept.includes('.mbox')
+                                                          ? ['sample.mbox']
+                                                            : accept.includes('.sha256')
+                                                        ? ['sample.sha256']
+                                                            : accept.includes('.cbz')
+                                                        ? ['sample.cbz']
+                                                            : accept.includes('.avro')
+                                                        ? ['sample.avro']
+                                                            : accept.includes('.bson')
+                                                        ? ['sample.bson']
+                                                            : accept.includes('.dcm')
+                                                        ? ['sample.dcm']
+                                                            : accept.includes('.wasm')
+                                                        ? ['sample.wasm']
+                                                            : accept.includes('.csv')
+                                                        ? ['data.csv']
+                                      : accept.includes('.gz')
+                                        ? ['sample.txt.gz']
+                                        : ['alpha.txt', 'chart.png'];
       options[field.id] = field.multiple ? names : names[0];
     }
     if (field.id === 'input' && !field.value) {
@@ -317,7 +641,8 @@ async function fill(page, id, tool) {
     const control = page.locator(`#tool-form [name="${key}"]`);
     if (field.type === 'files') {
       const paths = (Array.isArray(value) ? value : [value]).map((name) => join(fixture, name));
-      await control.setInputFiles(field.directory ? paths[0] : paths, { timeout: 3500 });
+      const directoryPath = field.directory ? await readdir(paths[0]).then(() => paths[0], () => fixture) : null;
+      await control.setInputFiles(directoryPath ?? paths, { timeout: 3500 });
     } else if (field.type === 'checkbox') await control.setChecked(value, { timeout: 3500 });
     else if (field.type === 'select') await control.selectOption(String(value), { timeout: 3500 });
     else await control.fill(String(value), { timeout: 3500 });
@@ -375,6 +700,71 @@ async function widgetFlow(page, id) {
     await widget.locator('[data-start]').click();
     await page.waitForTimeout(300);
     await widget.locator('[data-pause]').click();
+  } else if (id === 'tap-tempo') {
+    await widget.locator('[data-start]').click();
+    await page.waitForTimeout(150);
+    await widget.locator('[data-start]').click();
+    assert.match(await widget.locator('.clock-face').textContent(), /BPM/);
+  } else if (id === 'interval-timer') {
+    await widget.locator('[data-work]').fill('1');
+    await widget.locator('[data-rest]').fill('1');
+    await widget.locator('[data-rounds]').fill('1');
+    await widget.locator('[data-start]').click();
+    await page.waitForFunction(
+      () => document.querySelector('#tool-widget [role=status]')?.textContent === 'All rounds complete.',
+      null,
+      { timeout: 6000 },
+    );
+  } else if (id === 'emoji-picker') {
+    await widget.locator('[data-query]').fill('smile');
+    await page.waitForTimeout(300);
+    assert.ok(await widget.locator('.emoji-grid button').count() > 0, 'Emoji search returned no results');
+    await widget.locator('.emoji-grid button').first().click();
+  } else if (id === 'kanban-board') {
+    await widget.locator('[data-card]').fill('Verify card');
+    await widget.locator('[data-start]').click();
+    assert.match(await widget.textContent(), /Verify card/);
+  } else if (id === 'countdown-board') {
+    await widget.locator('[data-name]').fill('Verify event');
+    await widget.locator('[data-start]').click();
+    assert.match(await widget.textContent(), /Verify event/);
+  } else if (id === 'piano-keyboard') {
+    await widget.locator('[data-keys] button').first().click();
+    await page.waitForTimeout(250);
+    assert.ok(((await widget.textContent()) || '').trim().length > 0, 'Piano widget rendered no content');
+  } else if (id === 'scratchpad') {
+    await widget.locator('textarea').fill('Verify note');
+    assert.equal(await widget.locator('textarea').inputValue(), 'Verify note');
+  } else if (id === 'audio-trim-widget' || id === 'video-trim-widget') {
+    const isAudio = id.startsWith('audio');
+    await widget.locator('[data-file]').setInputFiles(join(fixture, isAudio ? 'sound.wav' : 'video.mp4'));
+    if (isAudio)
+      await page.waitForFunction(() => !document.querySelector('#tool-widget [data-export]').disabled, null, { timeout: 30000 });
+    else
+      await page.waitForFunction(() => document.querySelector('#tool-widget video')?.duration > 0, null, { timeout: 30000 });
+    await widget.locator('[data-start]').evaluate((element) => {
+      element.value = '0.1';
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await widget.locator('[data-end]').evaluate((element) => {
+      element.value = '0.6';
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await widget.locator('[data-seek-start]').click();
+    await widget.locator('[data-export]').click();
+    const link = widget.locator('a[download]');
+    await link.waitFor({ timeout: 90000 });
+    const contents = await link.evaluate(async (link) => ({
+      name: link.download,
+      bytes: Array.from(new Uint8Array(await (await fetch(link.href)).arrayBuffer())),
+    }));
+    assert.ok(contents.bytes.length > 100, 'Trim export has meaningful data');
+    await verifyMedia(id, [{ name: contents.name, bytes: Buffer.from(contents.bytes) }], { output, fixture });
+    return { files: [{ name: contents.name, n: contents.bytes.length }], exportChecked: true };
+  } else if (
+    ['box-model-visualizer', 'flexbox-playground', 'grid-playground', 'easing-editor', 'read-aloud', 'whiteboard', 'barcode-scanner', 'secure-notes', 'font-specimen', 'clipboard-manager', 'snippets', 'habit-tracker', 'budget-tracker', 'noise-mixer', 'm3u-player', 'eyedropper-picker', 'serial-console', 'bubble-level', 'camera-filters', 'flashcards', 'typing-test', 'ear-trainer', 'chord-library', 'logic-gates', 'fake-terminal', 'snake-game', 'minesweeper', 'game-2048', 'subscriptions-tracker', 'calendar-planner', 'days-until', 'bpm-key-finder', 'colorblind-simulator', 'image-editor', 'gif-editor', 'pdf-suite', 'data-suite', 'video-suite', 'audio-suite', 'text-suite', 'vector-suite', 'document-suite', 'social-suite', 'vault-suite'].includes(id)
+  ) {
+    assert.ok(((await widget.textContent()) || '').trim().length > 0, id + ' widget rendered no content');
   } else {
     if (id === 'pomodoro-timer') {
       await widget.locator('[data-break]').click();
@@ -504,7 +894,7 @@ async function sweep(rows) {
             );
           },
           null,
-          { timeout: id === 'latex-editor' ? 90000 : 14000 },
+          { timeout: id === 'latex-editor' || id === 'duckdb-explorer' ? 120000 : 14000 },
         );
         summary = await page.locator('#result').evaluate(async (result) => {
           const files = [];

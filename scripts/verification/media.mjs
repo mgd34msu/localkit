@@ -61,6 +61,14 @@ function energy(samples, hz, rate = 16000) {
   );
 }
 const videoDimensions = {
+  'video-trim-widget': [640, 360],
+  'chapter-editor': [640, 360],
+  'video-joiner': [640, 360],
+  'deinterlace-tool': [640, 360],
+  'video-enhance': [640, 360],
+  'subtitle-muxer': [640, 360],
+  'subtitle-burner': [640, 360],
+  'video-compare': [3840, 1080],
   'video-compress': [320, 180],
   'video-converter': [640, 360],
   'video-crop': [320, 200],
@@ -68,9 +76,14 @@ const videoDimensions = {
   'video-rotate': [360, 640],
   'video-speed': [640, 360],
   'video-trim': [640, 360],
+  'deshake': [640, 360],
+  'timelapse': [384, 256],
   'mute-video': [640, 360],
 };
 const audioDurations = {
+  'audio-trim-widget': 1,
+  'vocal-remover': 2,
+  'ringtone-maker': 2,
   'audio-converter': 2,
   'audio-fade': 2,
   'audio-joiner': 3,
@@ -114,20 +127,21 @@ export async function verifyMedia(id, files, { output, fixture }) {
   }
   if (Object.hasOwn(videoDimensions, id)) {
     assert.deepEqual([video.width, video.height], videoDimensions[id]);
-    const duration = id === 'video-trim' ? 0.75 : id === 'video-speed' ? 2 / 1.5 : 2;
+    const duration = id === 'video-trim' ? 0.75 : id === 'video-trim-widget' ? 1 : id === 'video-speed' ? 2 / 1.5 : id === 'timelapse' ? 0.4 : 2;
     near(Number(info.format.duration), duration, 0.16, id + ' duration');
-    assert.equal(Boolean(audio), id !== 'mute-video');
+    assert.equal(Boolean(audio), id !== 'mute-video' && id !== 'timelapse');
     assert.equal(video.codec_name, id === 'video-converter' ? 'vp9' : 'h264');
     return true;
   }
   assert.ok(audio);
   assert.equal(video, undefined);
-  assert.equal(audio.codec_name, id === 'audio-converter' ? 'flac' : 'pcm_s16le');
+  assert.equal(audio.codec_name, id === 'audio-converter' ? 'flac' : id === 'ringtone-maker' ? 'mp3' : 'pcm_s16le');
   near(Number(info.format.duration), audioDurations[id], 0.12, id + ' duration');
   if (id === 'stereo-to-mono') assert.equal(audio.channels, 1);
   const input = join(fixture, 'sound.wav');
   const samples = pcm(path, 0.25, 0.25)[0];
-  assert.ok(rms(samples) > 0.005 && Math.max(...samples.map(Math.abs)) < 1);
+  if (id === 'vocal-remover') assert.ok(rms(samples) < 0.01, 'Centered mono content should cancel out');
+  else assert.ok(rms(samples) > 0.005 && Math.max(...samples.map(Math.abs)) < 1);
   if (
     [
       'audio-speed',

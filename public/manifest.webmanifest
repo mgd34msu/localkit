@@ -1,0 +1,37 @@
+{
+  "name": "LocalKit",
+  "short_name": "LocalKit",
+  "description": "Offline browser tools for your local network.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#131615",
+  "theme_color": "#131615",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": { "title": "title", "text": "text", "url": "url" }
+  },
+  "file_handlers": [
+    {
+      "action": "/",
+      "accept": [
+        { "mimeType": "application/pdf", "extensions": [".pdf"] },
+        { "mimeType": "image/*", "extensions": [".png", ".jpg", ".jpeg", ".webp", ".avif", ".svg", ".gif"] },
+        { "mimeType": "text/*", "extensions": [".txt", ".md", ".csv", ".json", ".yaml", ".yml", ".xml", ".toml"] },
+        { "mimeType": "application/zip", "extensions": [".zip"] },
+        { "mimeType": "audio/*", "extensions": [".mp3", ".wav", ".ogg", ".m4a"] },
+        { "mimeType": "video/*", "extensions": [".mp4", ".webm", ".mov"] }
+      ]
+    }
+  ],
+  "shortcuts": [
+    { "name": "JSON Formatter", "url": "/#/tool/json-formatter" },
+    { "name": "PDF Merge", "url": "/#/tool/pdf-merge" },
+    { "name": "Image Compressor", "url": "/#/tool/image-compress" },
+    { "name": "Password Generator", "url": "/#/tool/password-generator" }
+  ]
+}

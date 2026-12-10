@@ -1,4 +1,4 @@
-import { text, number, choice, toggle, tool } from './schema.js';
+import { text, field, files, number, choice, toggle, tool, download } from './schema.js';
 
 export const tools = {};
 const limits = {
@@ -23,6 +23,73 @@ tools['hashtag-formatter'] = tool('Normalize a tag list and remove duplicate has
   const tags = (input.match(/[#\p{L}\p{N}_]+/gu) || []).map(value => value.replaceAll('#', '')).filter(Boolean);
   return [...new Map(tags.map(value => [value.toLowerCase(), '#' + (lowercase ? value.toLowerCase() : value)])).values()].join(separator === 'Spaces' ? ' ' : '\n');
 }, { live: true });
+tools['hashtag-analytics'] = tool('Rank hashtags by frequency in a block of social copy.', [text('input', 'Social copy', '#offline tools for #pdf and #images. More #offline notes and #privacy thoughts.')], ({ input }) => {
+  const tags = input.match(/#[\p{L}\p{N}_]+/gu) || [];
+  const counts = new Map();
+  for (const tag of tags) { const key = tag.toLowerCase(); counts.set(key, (counts.get(key) || 0) + 1); }
+  const rows = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30).map(([tag, count]) => [tag, count]);
+  return { stats: { Hashtags: tags.length, Unique: counts.size }, table: rows.length ? { headers: ['Hashtag', 'Count'], rows } : undefined, text: rows.length ? rows.map(([tag]) => tag).join(' ') : 'No hashtags were found.' };
+}, { live: true });
+tools['alt-text-checker'] = tool('Flag images with missing or empty alt text in an HTML file.', [text('input', 'HTML', '<img src="chart.png">\n<img src="logo.png" alt="LocalKit logo">\n<img src="photo.jpg" alt="">'), files('.html,.htm', false, 'Open HTML file')], async ({ input, files: chosen }) => {
+  const source = chosen?.[0] ? await chosen[0].text() : input;
+  const doc = new DOMParser().parseFromString(source, 'text/html');
+  const images = [...doc.querySelectorAll('img')];
+  if (!images.length) throw new Error('No <img> elements were found in this HTML.');
+  const rows = images.map((image, index) => {
+    const alt = image.getAttribute('alt');
+    const status = alt === null ? 'Missing alt' : alt.trim() === '' ? (image.getAttribute('role') === 'presentation' || image.getAttribute('aria-hidden') === 'true' ? 'Decorative (ok)' : 'Empty alt') : 'OK';
+    return [index + 1, image.getAttribute('src') || '(no src)', status === 'OK' ? alt.slice(0, 60) : status];
+  });
+  const problems = rows.filter(row => row[2] === 'Missing alt' || row[2] === 'Empty alt').length;
+  return { stats: { Images: images.length, Problems: problems }, table: { headers: ['#', 'Source', 'Alt / status'], rows } };
+});
+const escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+tools['link-in-bio-generator'] = tool('Generate a single-file link-in-bio page.', [field('name', 'Name', 'Ada Lovelace'), field('handle', 'Handle', '@ada'), text('bio', 'Bio', 'Building offline tools.'), text('links', 'Links as Label | URL per line', 'Website | https://example.local\nCode | https://github.com/example'), field('accent', 'Accent color', '#7c5cff'), files('image/*,.png,.jpg,.jpeg,.webp,.svg', false, 'Avatar image (optional)', 'logoImage'), files('image/*,.png,.jpg,.jpeg,.webp', false, 'Background image (optional)', 'backgroundImage'), field('footerText', 'Footer text (optional)')], async ({ name, handle, bio, links, accent, logoImage, backgroundImage, footerText }) => {
+  const accentValue = CSS.supports('color', accent) ? accent : '#7c5cff';
+  const dataUrl = async list => {
+    const file = list?.[0];
+    if (!file) return '';
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+    return `data:${file.type || 'image/png'};base64,${btoa(binary)}`;
+  };
+  const [logoUrl, backgroundUrl] = await Promise.all([dataUrl(logoImage), dataUrl(backgroundImage)]);
+  const linkList = links.split(/\r?\n/).map(line => {
+    const [label, url] = line.split('|').map(part => part?.trim());
+    return label && url ? `<a href="${escapeHtml(url)}">${escapeHtml(label)}</a>` : null;
+  }).filter(Boolean);
+  if (!linkList.length) throw new Error('Enter at least one "Label | URL" line.');
+  const initial = escapeHtml([...name.trim()][0]?.toUpperCase() || '?');
+  const avatar = logoUrl ? `<img class="avatar" src="${logoUrl}" alt="">` : `<div class="avatar">${initial}</div>`;
+  const backgroundStyle = backgroundUrl ? `body::before{content:"";position:fixed;inset:0;background:url("${backgroundUrl}") center/cover no-repeat;opacity:.18;z-index:-1}` : '';
+  const footer = (footerText || '').trim() ? `<footer>${escapeHtml(footerText.trim())}</footer>` : '';
+  const html = `<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(name)}</title><style>body{font-family:system-ui,sans-serif;background:#101512;color:#eef;margin:0;display:flex;justify-content:center;padding:48px 16px}${backgroundStyle}main{max-width:420px;width:100%;text-align:center;position:relative}.avatar{width:88px;height:88px;border-radius:50%;background:${accentValue};display:flex;align-items:center;justify-content:center;font-size:2.2rem;font-weight:700;margin:0 auto 16px;object-fit:cover}h1{margin:0;font-size:1.4rem}.handle{opacity:.7;margin:4px 0 8px}p{opacity:.85}a{display:block;background:#1d2320;color:#fff;text-decoration:none;padding:14px 18px;border-radius:12px;margin:10px 0;border:1px solid #333}a:hover{background:${accentValue}}footer{margin-top:32px;opacity:.6;font-size:.85rem}</style></head>\n<body><main>${avatar}<h1>${escapeHtml(name)}</h1><div class="handle">${escapeHtml(handle)}</div><p>${escapeHtml(bio)}</p>\n${linkList.join('\n')}\n${footer}</main></body>\n</html>\n`;
+  return { html, text: html, files: [download('index.html', html, 'text/html')] };
+});
+tools['content-calendar'] = tool('Turn "date | platform | idea" lines into a table and an .ics reminder file.', [text('input', 'Plan lines', '2026-01-05 | Instagram | Post the offline reel\n2026-01-07 | X | Thread: five tools\n2026-01-12 | LinkedIn | Launch note')], ({ input }) => {
+  const rows = [];
+  for (const raw of input.split(/\r?\n/)) {
+    const parts = raw.split('|').map(part => part?.trim());
+    if (parts.length !== 3 || !/^\d{4}-\d{2}-\d{2}$/.test(parts[0])) continue;
+    rows.push(parts);
+  }
+  if (!rows.length) throw new Error('Enter lines in the form "YYYY-MM-DD | Platform | Idea".');
+  rows.sort((a, b) => a[0].localeCompare(b[0]));
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+  const events = rows.map(([date, platform, idea], index) => [
+    'BEGIN:VEVENT',
+    'UID:content-' + index + '-' + date + '@localkit',
+    'DTSTAMP:' + stamp,
+    'DTSTART;VALUE=DATE:' + date.replaceAll('-', ''),
+    'DTEND;VALUE=DATE:' + date.replaceAll('-', ''),
+    'SUMMARY:' + (platform + ': ' + idea).replaceAll(/[\n,;]/g, ' '),
+    'END:VEVENT',
+  ].join('\r\n')).join('\r\n');
+  const ics = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//LocalKit//Content Calendar//EN\r\n' + events + '\r\nEND:VCALENDAR\r\n';
+  return { stats: { Posts: rows.length, Platforms: new Set(rows.map(row => row[1])).size }, table: { headers: ['Date', 'Platform', 'Idea'], rows }, files: [download('content-calendar.ics', ics, 'text/calendar')] };
+});
+
 tools['thread-splitter'] = tool('Break a long post into a numbered thread with a chosen limit.', [text(), number('limit', 'Characters per post', 280, { min: 16, max: 10000 }), toggle('numbered', 'Number each post', true)], ({ input, limit, numbered }) => {
   const words = input.trim().split(/\s+/).filter(Boolean);
   const max = limit - (numbered ? 12 : 0);

@@ -1,6 +1,7 @@
 import { files, text, field, number, choice, toggle, color, tool, download, bytesOf, basename, requireFile, formatNumber, clamp } from './schema.js';
 import { imageOf, canvasOf, imageBlob, imageResult, imageCanvas } from './images.js';
 import { renderMarkdown } from './text.js';
+import { brandFields, brandFrom } from './business.js';
 
 export const tools = {};
 const pdf = files('application/pdf,.pdf', false, 'Choose a PDF');
@@ -34,7 +35,7 @@ export async function pdfView(file, password = '') {
   try { return await request.promise; }
   catch (error) { await request.destroy().catch(() => {}); throw error; }
 }
-async function renderPage(document, index, scale = 1.25) {
+export async function renderPage(document, index, scale = 1.25) {
   const page = await document.getPage(index + 1);
   const viewport = page.getViewport({ scale });
   const canvas = canvasOf(Math.ceil(viewport.width), Math.ceil(viewport.height));
@@ -678,10 +679,25 @@ for (const id of ['pdf-n-up', 'pdf-booklet', 'pdf-resize', 'pdf-margins']) {
     return savePDF(output, safeName(file) + '-layout');
   }, press);
 }
-tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files('image/*,.heic,.heif,.svg', true, 'Choose images'), paper, margin], async ({ files, paper, margin }) => {
+tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files('image/*,.heic,.heif,.svg', true, 'Choose images'), paper, margin, field('title', 'Title page text (optional)'), field('footer', 'Footer text (optional)')], async ({ files, paper, margin, title, footer }) => {
   requireFile(files, 'source image');
-  const { PDFDocument } = await lib();
+  const { PDFDocument, StandardFonts, rgb } = await lib();
   const output = await PDFDocument.create();
+  const font = await output.embedFont(StandardFonts.Helvetica);
+  const bold = await output.embedFont(StandardFonts.HelveticaBold);
+  const drawFooter = page => {
+    if (!footer?.trim()) return;
+    const text = footer.trim();
+    const width = font.widthOfTextAtSize(text, 9);
+    page.drawText(text, { x: (page.getWidth() - width) / 2, y: 14, size: 9, font, color: rgb(0.35, 0.35, 0.35) });
+  };
+  if (title?.trim()) {
+    const page = output.addPage(pageSizes[paper]);
+    const text = title.trim();
+    const width = bold.widthOfTextAtSize(text, 28);
+    page.drawText(text, { x: (page.getWidth() - width) / 2, y: page.getHeight() / 2, size: 28, font: bold, color: rgb(0.1, 0.1, 0.1) });
+    drawFooter(page);
+  }
   for (const file of files) {
     const source = await imageOf(file);
     try {
@@ -689,6 +705,7 @@ tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files
       const page = output.addPage(pageSizes[paper]);
       const size = image.scaleToFit(page.getWidth() - margin * 2, page.getHeight() - margin * 2);
       page.drawImage(image, { x: (page.getWidth() - size.width) / 2, y: (page.getHeight() - size.height) / 2, ...size });
+      drawFooter(page);
     } finally { source.close?.(); }
   }
   return savePDF(output, 'images');
@@ -716,3 +733,515 @@ for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-r
     } finally { await document.loadingTask.destroy(); }
   };
 }
+
+tools['pdf-form-inspector'] = tool('List every AcroForm field in a PDF: name, type, current value, and options.', [pdf, password], async ({ files, password: key }, { signal }) => {
+  const file = requireFile(files, 'PDF');
+  const { PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList, PDFButton } = await lib();
+  const doc = await loadPDF(file, key, signal);
+  const form = doc.getForm();
+  const rows = form.getFields().map(entry => {
+    let type = 'Other', value = '', options = '';
+    if (entry instanceof PDFTextField) { type = 'Text'; value = entry.getText() || ''; }
+    else if (entry instanceof PDFCheckBox) { type = 'Checkbox'; value = entry.isChecked() ? 'Checked' : 'Unchecked'; }
+    else if (entry instanceof PDFDropdown) { type = 'Dropdown'; value = entry.getSelected().join(', '); options = entry.getOptions().join(', '); }
+    else if (entry instanceof PDFRadioGroup) { type = 'Radio group'; value = entry.getSelected() || ''; options = entry.getOptions().join(', '); }
+    else if (entry instanceof PDFOptionList) { type = 'List box'; value = entry.getSelected().join(', '); options = entry.getOptions().join(', '); }
+    else if (entry instanceof PDFButton) { type = 'Button'; }
+    return { name: entry.getName(), type, value, options };
+  });
+  const json = JSON.stringify(rows, null, 2);
+  return { stats: { Fields: rows.length }, table: { headers: ['Field', 'Type', 'Value', 'Options'], rows: rows.map(row => [row.name, row.type, row.value, row.options]) }, text: json, files: [download('form-fields.json', json, 'application/json')] };
+});
+tools['pdf-form-filler'] = tool('Fill AcroForm text and checkbox fields from "name=value" lines.', [pdf, password, text('valuesToFill', 'Field values, one name=value per line', 'name=LocalKit User\ncity=Chicago')], async ({ files, password: key, valuesToFill }, { signal }) => {
+  const file = requireFile(files, 'PDF');
+  const doc = await loadPDF(file, key, signal);
+  const form = doc.getForm();
+  const assignments = new Map();
+  for (const raw of (valuesToFill || '').split(/\r?\n/)) {
+    const eq = raw.indexOf('=');
+    if (eq > 0) assignments.set(raw.slice(0, eq).trim(), raw.slice(eq + 1).trim());
+  }
+  const rows = [];
+  for (const field of form.getFields()) {
+    const value = assignments.get(field.getName());
+    let state = 'Not provided';
+    try {
+      if (value !== undefined) {
+        if (field.constructor.name === 'PDFCheckBox') { field.check(); state = 'Checked'; }
+        else if (typeof field.setText === 'function') { field.setText(value); state = 'Filled'; }
+        else if (typeof field.select === 'function') { field.select(value); state = 'Selected'; }
+        else state = 'Unsupported field type';
+      }
+    } catch (error) { state = 'Failed: ' + error.message; }
+    rows.push([field.getName(), field.constructor.name.replace('PDF', ''), state]);
+  }
+  if (!rows.length) return { stats: { Fields: 0 }, text: 'This PDF has no AcroForm fields to fill.' };
+  try { await form.updateFieldAppearances((await lib()).StandardFonts.Helvetica); } catch { /* Appearances regenerate in most readers anyway. */ }
+  return { ...await savePDF(doc, basename(file.name) + '-filled'), table: { headers: ['Field', 'Type', 'Result'], rows } };
+});
+tools['pdf-metadata-editor'] = tool('Set or clear document information (title, author, subject, keywords) and remove XMP.', [pdf, password, choice('mode', 'Mode', ['Set provided values', 'Clear all']), field('title', 'Title'), field('author', 'Author'), field('subject', 'Subject'), field('keywords', 'Keywords (comma-separated)')], async ({ files, password: key, mode, title, author, subject, keywords }, { signal }) => {
+  const file = requireFile(files, 'PDF');
+  const doc = await loadPDF(file, key, signal);
+  const before = { Title: doc.getTitle() || '—', Author: doc.getAuthor() || '—', Subject: doc.getSubject() || '—', Keywords: doc.getKeywords() || '—' };
+  const { PDFName } = await lib();
+  doc.catalog.delete(PDFName.of('Metadata'));
+  if (mode === 'Clear all') {
+    doc.setTitle(''); doc.setAuthor(''); doc.setSubject(''); doc.setKeywords([]); doc.setCreator(''); doc.setProducer('');
+  } else {
+    if (title.trim()) doc.setTitle(title);
+    if (author.trim()) doc.setAuthor(author);
+    if (subject.trim()) doc.setSubject(subject);
+    if (keywords.trim()) doc.setKeywords(keywords.split(',').map(value => value.trim()).filter(Boolean));
+  }
+  return { ...await savePDF(doc, basename(file.name) + '-metadata'), stats: { ...before, Mode: mode, Pages: doc.getPageCount() } };
+});
+tools['pdf-linearize'] = tool('Rebuild a PDF for fast web viewing with QPDF linearization.', [pdf], async ({ files }, { signal }) => {
+  const file = requireFile(files, 'PDF');
+  const bytes = await qpdf(file, ['--linearize', '/input.pdf', '/output.pdf'], signal);
+  return { stats: { 'Input bytes': file.size, 'Output bytes': bytes.length }, files: [pdfDownload(basename(file.name) + '-linearized', bytes)] };
+});
+tools['pdf-split-outline'] = tool('Split a PDF into one file per top-level bookmark.', [pdf, password], async ({ files, password: key }, { signal }) => {
+  const file = requireFile(files, 'PDF');
+  const view = await pdfView(file, key);
+  let outline;
+  try { outline = await view.getOutline(); } finally { await view.loadingTask.destroy().catch(() => {}); }
+  if (!outline?.length) throw new Error('This PDF has no bookmarks (outline) to split on.');
+  const starts = outline;
+  const doc = await loadPDF(file, key, signal);
+  const count = doc.getPageCount();
+  const pageOf = async item => {
+    const view2 = await pdfView(file, key);
+    try {
+      const dest = typeof item.dest === 'string' ? await view2.getDestination(item.dest) : item.dest;
+      if (!dest?.length) return null;
+      const ref = dest[0];
+      if (typeof ref === 'object' && ref !== null && 'num' in ref) return await view2.getPageIndex(ref);
+      if (typeof ref === 'number') return ref;
+      return null;
+    } finally { await view2.loadingTask.destroy().catch(() => {}); }
+  };
+  const boundaries = [];
+  for (const item of starts) {
+    const page = await pageOf(item);
+    if (page !== null && page >= 0 && page < count) boundaries.push({ title: item.title || 'Section', page });
+  }
+  boundaries.sort((a, b) => a.page - b.page);
+  const unique = boundaries.filter((entry, index) => index === 0 || entry.page !== boundaries[index - 1].page);
+  if (!unique.length) throw new Error('Bookmark destinations could not be resolved to pages.');
+  const outputs = [];
+  for (const [index, entry] of unique.entries()) {
+    const end = index + 1 < unique.length ? unique[index + 1].page - 1 : count - 1;
+    const indices = Array.from({ length: end - entry.page + 1 }, (_, i) => entry.page + i);
+    const part = await subset(doc, indices);
+    outputs.push({ name: `${String(index + 1).padStart(2, '0')}-${entry.title.replaceAll(/[^\w.-]+/g, '-').slice(0, 40)}.pdf`, blob: new Blob([await part.save()], { type: 'application/pdf' }) });
+  }
+  return { stats: { Sections: outputs.length }, table: { headers: ['Section', 'Starts page'], rows: unique.map((entry, i) => [outputs[i].name, entry.page + 1]) }, files: [await zipOutputs('split-by-outline', outputs)] };
+});
+tools['pdf-insert-pages'] = tool('Insert pages from a second PDF at a chosen position.', [pdf, { ...pdf, id: 'insert', label: 'Choose PDF to insert' }, number('position', 'Insert before page (1 = start)', 1, { min: 1 })], async ({ files, insert, position }, { signal }) => {
+  const base = await loadPDF(requireFile(files, 'PDF'), '', signal);
+  const extra = await loadPDF(requireFile(insert, 'PDF to insert'), '', signal);
+  const at = Math.min(base.getPageCount(), Math.max(0, Number(position) - 1));
+  const copied = await base.copyPages(extra, extra.getPageIndices());
+  copied.forEach((page, index) => base.insertPage(at + index, page));
+  return savePDF(base, basename(files[0].name) + '-inserted');
+});
+tools['pdf-stamp-overlay'] = tool('Stamp the first page of one PDF onto every page of another.', [pdf, { ...pdf, id: 'stamp', label: 'Choose stamp PDF (first page)' }], async ({ files, stamp }, { signal }) => {
+  const base = await loadPDF(requireFile(files, 'PDF'), '', signal);
+  const stampDoc = await loadPDF(requireFile(stamp, 'stamp PDF'), '', signal);
+  const [stamped] = await base.embedPdf(stampDoc, [0]);
+  for (const page of base.getPages()) page.drawPage(stamped, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
+  return savePDF(base, basename(files[0].name) + '-stamped');
+});
+function setOutline(doc, entries, pageRefs, pdfLib) {
+  const { PDFDict, PDFArray, PDFName, PDFNumber, PDFString } = pdfLib;
+  const context = doc.context;
+  const outlineDict = PDFDict.withContext(context);
+  const outlineRef = context.register(outlineDict);
+  const items = entries.map((entry, index) => {
+    const dict = PDFDict.withContext(context);
+    const ref = context.register(dict);
+    dict.set(PDFName.of('Title'), PDFString.of(entry.title));
+    const dest = PDFArray.withContext(context);
+    dest.push(pageRefs[entry.page]);
+    dest.push(PDFName.of('XYZ'));
+    dest.push(PDFNumber.of(0));
+    dest.push(PDFNumber.of(842));
+    dest.push(PDFNumber.of(0));
+    dict.set(PDFName.of('Dest'), dest);
+    dict.set(PDFName.of('Parent'), outlineRef);
+    return { ref, dict };
+  });
+  items.forEach((item, index) => {
+    if (index > 0) item.dict.set(PDFName.of('Prev'), items[index - 1].ref);
+    if (index < items.length - 1) item.dict.set(PDFName.of('Next'), items[index + 1].ref);
+  });
+  outlineDict.set(PDFName.of('Type'), PDFName.of('Outlines'));
+  outlineDict.set(PDFName.of('First'), items[0].ref);
+  outlineDict.set(PDFName.of('Last'), items.at(-1).ref);
+  outlineDict.set(PDFName.of('Count'), PDFNumber.of(entries.length));
+  doc.catalog.set(PDFName.of('Outlines'), outlineRef);
+  return items.length;
+}
+tools['pdf-outline-editor'] = tool('Replace the bookmarks of a PDF from "Title | page" lines.', [pdf, text('outline', 'Bookmarks', 'Introduction | 1\nGetting started | 2\nAppendix | 3')], async ({ files, outline }, { signal }) => {
+  const file = requireFile(files, 'PDF');
+  const doc = await loadPDF(file, '', signal);
+  const pdfLib = await lib();
+  const entries = (outline || '').split(/\r?\n/).map(line => {
+    const [title, pageText] = line.split('|').map(part => part?.trim());
+    return title && pageText ? { title, page: Number(pageText) - 1 } : null;
+  }).filter(Boolean);
+  if (!entries.length) throw new Error('Enter bookmark lines in the form "Title | page".');
+  const count = doc.getPageCount();
+  for (const entry of entries) if (entry.page < 0 || entry.page >= count) throw new Error(`Bookmark "${entry.title}" points past the last page (${count}).`);
+  const pageRefs = doc.getPages().map(page => page.ref);
+  const made = setOutline(doc, entries, pageRefs, pdfLib);
+  return { ...await savePDF(doc, basename(file.name) + '-bookmarked'), stats: { Pages: count, Bookmarks: made } };
+});
+tools['pdf-text-diff'] = tool('Diff the extracted text of two PDFs word by word.', [pdf, { ...pdf, id: 'other', label: 'Choose second PDF' }, password], async ({ files, other, password: key }, { signal }) => {
+  const [leftFile, rightFile] = [requireFile(files, 'first PDF'), requireFile(other, 'second PDF')];
+  void signal;
+  const extract = async file => {
+    const view = await pdfView(file, key);
+    try { return (await documentText(view, Array.from({ length: view.numPages }, (_, i) => i))).join('\n\n'); }
+    finally { await view.loadingTask.destroy().catch(() => {}); }
+  };
+  const [left, right] = await Promise.all([extract(leftFile), extract(rightFile)]);
+  const { diffWords } = await import('diff');
+  const parts = diffWords(left, right);
+  return { diff: parts, stats: { 'First words': left.split(/\s+/).filter(Boolean).length, 'Second words': right.split(/\s+/).filter(Boolean).length }, files: [download('first.txt', left, 'text/plain'), download('second.txt', right, 'text/plain')] };
+});
+tools['pdf-security-sanitizer'] = tool('Remove JavaScript, launch actions, and auto-open actions from a PDF.', [pdf, password], async ({ files, password: key }, { signal }) => {
+  const file = requireFile(files, 'PDF');
+  const doc = await loadPDF(file, key, signal);
+  const { PDFName } = await lib();
+  const dangerous = new Set(['JavaScript', 'JS', 'AA', 'OpenAction', 'Launch', 'SubmitForm', 'ImportData', 'RichMedia', 'Movie', 'Sound']);
+  const catalog = doc.catalog;
+  for (const name of ['OpenAction', 'AA']) catalog.delete(PDFName.of(name));
+  const names = catalog.get(PDFName.of('Names'));
+  if (names) {
+    const namesDict = doc.context.lookup(names);
+    if (namesDict?.delete) for (const name of ['JavaScript', 'EmbeddedFiles']) namesDict.delete(PDFName.of(name));
+  }
+  for (const page of doc.getPages()) {
+    page.node.delete(PDFName.of('AA'));
+    const annots = page.node.get(PDFName.of('Annots'));
+    if (annots) {
+      const resolved = doc.context.lookup(annots);
+      const items = typeof resolved?.asArray === 'function' ? resolved.asArray() : [];
+      for (const ref of items) {
+        const annot = doc.context.lookup(ref);
+        const action = annot?.get?.(PDFName.of('A'));
+        const actionDict = action ? doc.context.lookup(action) : null;
+        const actionType = actionDict?.get?.(PDFName.of('S'))?.toString().replace(/^\//, '');
+        if (dangerous.has(actionType)) annot.delete(PDFName.of('A'));
+        annot?.delete?.(PDFName.of('AA'));
+      }
+    }
+  }
+  return { ...await savePDF(doc, basename(file.name) + '-sanitized'), note: 'Document information and attachments were left in place. Use the metadata editor or remover for those.' };
+});
+tools['pdf-contact-sheet'] = tool('Tile page thumbnails of a PDF onto one sheet image.', [pdf, password, number('columns', 'Columns', 4, { min: 1, max: 12 }), number('scale', 'Thumbnail scale', 0.45, { min: 0.05, max: 2, step: 'any' })], async ({ files, password: key, columns, scale }) => {
+  const file = requireFile(files, 'PDF');
+  const view = await pdfView(file, key);
+  try {
+    const cols = Math.min(Number(columns), 12);
+    const cells = [];
+    let cellW = 0, cellH = 0;
+    for (let index = 0; index < view.numPages; index++) {
+      const { canvas } = await renderPage(view, index, Number(scale));
+      cells.push(canvas);
+      cellW = Math.max(cellW, canvas.width);
+      cellH = Math.max(cellH, canvas.height);
+    }
+    const rows = Math.ceil(cells.length / cols);
+    const pad = 12;
+    const canvas = canvasOf(cols * (cellW + pad) + pad, rows * (cellH + pad + 22) + pad);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    cells.forEach((cell, index) => {
+      const col = index % cols, row = Math.floor(index / cols);
+      const x = pad + col * (cellW + pad), y = pad + row * (cellH + pad + 22);
+      ctx.drawImage(cell, x, y, cellW, cellH);
+      ctx.strokeStyle = '#cccccc'; ctx.strokeRect(x, y, cellW, cellH);
+      ctx.fillStyle = '#333333'; ctx.font = 'bold 15px sans-serif';
+      ctx.fillText('Page ' + (index + 1), x + 4, y + cellH + 17);
+    });
+    const result = await imageResult(canvas, basename(file.name) + '-contact-sheet');
+    return { ...result, stats: { ...(result.stats || {}), Pages: cells.length } };
+  } finally { await view.loadingTask.destroy().catch(() => {}); }
+});
+tools['crop-marks'] = tool('Add printer crop marks outside the page margins.', [pdf, number('length', 'Mark length (mm)', 8, { min: 2, max: 40, step: 'any' }), number('offset', 'Offset from trim (mm)', 3, { min: 0, max: 20, step: 'any' })], async ({ files, length, offset }, { signal }) => {
+  const file = requireFile(files, 'PDF');
+  const doc = await loadPDF(file, '', signal);
+  const { rgb } = await lib();
+  const mm = 72 / 25.4;
+  const markLength = Number(length) * mm, markOffset = Number(offset) * mm;
+  for (const page of doc.getPages()) {
+    const { width, height } = page.getSize();
+    const corners = [[0, 0], [width, 0], [0, height], [width, height]];
+    for (const [cx, cy] of corners) {
+      const dx = cx === 0 ? 1 : -1, dy = cy === 0 ? 1 : -1;
+      page.drawLine({ start: { x: cx + dx * markOffset, y: cy }, end: { x: cx + dx * (markOffset + markLength), y: cy }, color: rgb(0, 0, 0), thickness: 0.5 });
+      page.drawLine({ start: { x: cx, y: cy + dy * markOffset }, end: { x: cx, y: cy + dy * (markOffset + markLength) }, color: rgb(0, 0, 0), thickness: 0.5 });
+    }
+  }
+  return savePDF(doc, basename(file.name) + '-cropmarks');
+});
+
+async function renderPlainTextPdf(text, title, brand = null) {
+  const { PDFDocument, StandardFonts, degrees, rgb } = await lib();
+  const doc = await PDFDocument.create();
+  doc.setTitle(title);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const safe = line => [...line].map(char => char.codePointAt(0) <= 255 ? char : '?').join('');
+  const accentRgb = brand?.accent && /^#[0-9a-f]{6}$/i.test(brand.accent) ? rgb(parseInt(brand.accent.slice(1, 3), 16) / 255, parseInt(brand.accent.slice(3, 5), 16) / 255, parseInt(brand.accent.slice(5, 7), 16) / 255) : null;
+  const embedBrand = async image => image ? (String(image.type || '').includes('png') ? doc.embedPng(image.data) : doc.embedJpg(image.data)) : null;
+  const [logoImage, watermarkImage] = await Promise.all([embedBrand(brand?.logo), embedBrand(brand?.watermark)]);
+  const watermarkOpacity = Math.min(1, Math.max(0, Number(brand?.watermarkOpacity) || 0));
+  const drawWatermark = target => {
+    if (watermarkImage) {
+      const scaled = watermarkImage.scaleToFit(595 * .72, 842 * .72);
+      target.drawImage(watermarkImage, { x: (595 - scaled.width) / 2, y: (842 - scaled.height) / 2, ...scaled, opacity: watermarkOpacity || .08 });
+    } else if (brand?.watermarkText) {
+      const size = 48;
+      const textWidth = bold.widthOfTextAtSize(brand.watermarkText, size);
+      target.drawText(brand.watermarkText, { x: (595 - textWidth) / 2, y: 421, size, font: bold, color: rgb(.5, .53, .5), opacity: watermarkOpacity || .08, rotate: degrees(35) });
+    }
+  };
+  let page = doc.addPage([595, 842]);
+  let y = 790;
+  drawWatermark(page);
+  if (accentRgb) page.drawRectangle({ x: 0, y: 836, width: 595, height: 6, color: accentRgb });
+  if (brand?.headingText) {
+    page.drawText(safe(brand.headingText), { x: 48, y: 792, size: 20, font: bold, color: accentRgb || rgb(.1, .1, .1) });
+    y = 764;
+  }
+  if (brand?.headerText) {
+    page.drawText(safe(brand.headerText), { x: 48, y, size: 11, font, color: rgb(.35, .4, .35) });
+    y -= 18;
+  }
+  if (logoImage) {
+    const scaled = logoImage.scaleToFit(180, 54);
+    page.drawImage(logoImage, { x: 595 - 48 - scaled.width, y: 842 - 48 - scaled.height + 18, ...scaled });
+  }
+  const newPage = () => { page = doc.addPage([595, 842]); drawWatermark(page); y = 790; };
+  for (const line of text.split(/\r?\n/)) {
+    const chunks = [];
+    let current = '';
+    for (const word of safe(line).split(/\s+/).filter(Boolean)) {
+      if ((current + ' ' + word).trim().length > 92) { chunks.push(current.trim()); current = word; }
+      else current += ' ' + word;
+    }
+    if (current.trim() || !line.trim()) chunks.push(current.trim());
+    for (const chunk of chunks) {
+      if (y < 56) newPage();
+      if (chunk) page.drawText(chunk, { x: 48, y, size: 11, font, color: rgb(0, 0, 0) });
+      y -= 15;
+    }
+  }
+  doc.getPages().forEach((target, index) => {
+    if (brand?.footerText) target.drawText(safe(brand.footerText), { x: 48, y: 32, size: 9, font, color: rgb(.4, .4, .4) });
+    target.drawText(String(index + 1), { x: 595 - 48, y: 32, size: 9, font, color: rgb(.4, .4, .4) });
+  });
+  return doc.save();
+}
+tools['odt-studio'] = tool('Read an OpenDocument (.odt) file as text or PDF.', [files('.odt', false, 'Choose an .odt file'), choice('mode', 'Mode', ['Text and preview', 'PDF']), field('docTitle', 'PDF title (blank for file name)'), ...brandFields], async ({ files, mode, docTitle, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) => {
+  const file = requireFile(files, 'ODT file');
+  const { ZipReader, BlobReader, TextWriter } = await import('@zip.js/zip.js');
+  const reader = new ZipReader(new BlobReader(file));
+  let contentXml;
+  try {
+    const entry = (await reader.getEntries()).find(item => item.filename === 'content.xml');
+    if (!entry) throw new Error('This ODT package has no content.xml.');
+    contentXml = await entry.getData(new TextWriter());
+  } finally { await reader.close(); }
+  const doc = new DOMParser().parseFromString(contentXml, 'text/xml');
+  if (doc.querySelector('parsererror')) throw new Error('The ODT content.xml could not be parsed.');
+  const blocks = [];
+  const textOf = node => [...node.childNodes].map(child => child.nodeType === 3 ? child.textContent : child.localName === 'tab' ? '\t' : child.localName === 'line-break' ? '\n' : textOf(child)).join('');
+  const textNs = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
+  for (const node of doc.getElementsByTagName('*')) {
+    if (!['h', 'p'].includes(node.localName) || node.namespaceURI !== textNs) continue;
+    let ancestor = node.parentElement;
+    let nested = false;
+    while (ancestor) {
+      if (['h', 'p'].includes(ancestor.localName) && ancestor.namespaceURI === textNs) { nested = true; break; }
+      ancestor = ancestor.parentElement;
+    }
+    if (nested) continue;
+    const value = textOf(node).trim();
+    if (value) blocks.push(value);
+  }
+  const text = blocks.join('\n\n') + '\n';
+  if (!text.trim()) throw new Error('No readable text was found in this ODT file.');
+  if (mode === 'PDF') {
+    const brand = await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent });
+    brand.headingText = (docTitle || '').trim() || basename(file.name);
+    brand.headerText = (headerText || '').trim();
+    const bytes = await renderPlainTextPdf(text, basename(file.name), brand);
+    return { stats: { Paragraphs: blocks.length, Words: text.split(/\s+/).filter(Boolean).length }, files: [download(basename(file.name) + '.pdf', bytes, 'application/pdf')] };
+  }
+  const html = blocks.map(block => '<p>' + block.replaceAll('&', '&amp;').replaceAll('<', '&lt;') + '</p>').join('\n');
+  return { html, text, stats: { Paragraphs: blocks.length, Words: text.split(/\s+/).filter(Boolean).length }, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
+});
+function rtfToText(source) {
+  const skipDestinations = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'object', 'header', 'footer', 'headerl', 'headerr', 'footerl', 'footerr', 'footnote', 'annotation', 'xe', 'tc', 'datastore', 'generator', 'themelang', 'xmlnstbl', 'listtable', 'listoverridetable', 'rsidtbl', 'mmathPr']);
+  let output = '';
+  let index = 0;
+  const stack = [];
+  let skipping = 0;
+  let raisedAt = -1;
+  while (index < source.length) {
+    const char = source[index];
+    if (char === '\\') {
+      const next = source[index + 1];
+      if (next === "'") {
+        const hex = source.slice(index + 2, index + 4);
+        if (!skipping && /^[0-9a-f]{2}$/i.test(hex)) output += new TextDecoder('windows-1252').decode(new Uint8Array([parseInt(hex, 16)]));
+        index += 4;
+        continue;
+      }
+      if (next === 'u' && /-?\d/.test(source[index + 2] || '')) {
+        const match = source.slice(index + 2).match(/^-?\d+/);
+        const code = Number(match[0]);
+        if (!skipping) output += String.fromCodePoint(code < 0 ? code + 65536 : code);
+        index += 2 + match[0].length;
+        if (source[index] === '?' || source[index] === '~') index++;
+        continue;
+      }
+      if (next && '\\{}~*'.includes(next)) {
+        if (!skipping) output += next === '~' ? '\u00a0' : next;
+        index += 2;
+        continue;
+      }
+      const word = source.slice(index + 1).match(/^[a-zA-Z]+-?\d*\s?/);
+      if (word) {
+        const command = word[0].trim();
+        const suppressSpace = /[a-zA-Z]-?\d+$/.test(command);
+        void suppressSpace;
+        if (skipDestinations.has(command.replace(/-?\d+$/, ''))) { skipping++; raisedAt = stack.length - 1; }
+        else if (!skipping) {
+          if (command.startsWith('par')) output += '\n\n';
+          else if (command.startsWith('line')) output += '\n';
+          else if (command.startsWith('tab')) output += '\t';
+          else if (command === 'bullet') output += '• ';
+        }
+        index += 1 + word[0].length;
+        continue;
+      }
+      index += 2;
+      continue;
+    }
+    if (char === '{') { stack.push(skipping); index++; continue; }
+    if (char === '}') { const depth = stack.length - 1; stack.pop(); if (raisedAt >= 0 && depth === raisedAt) { skipping = Math.max(0, skipping - 1); raisedAt = -1; } index++; continue; }
+    if (char === '\r' || char === '\n') { index++; continue; }
+    if (!skipping) output += char;
+    index++;
+  }
+  return output.replace(/[ \t]+(\n)/g, '$1').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+}
+tools['rtf-converter'] = tool('Convert an RTF file to text or PDF.', [files('.rtf', false, 'Choose an RTF file'), choice('mode', 'Mode', ['Text', 'PDF']), field('docTitle', 'PDF title (blank for file name)'), ...brandFields], async ({ files, mode, docTitle, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) => {
+  const file = requireFile(files, 'RTF file');
+  const source = await file.text();
+  if (!source.startsWith('{\\rtf')) throw new Error('This file does not start with {\\rtf. It may not be an RTF file.');
+  const text = rtfToText(source);
+  if (mode === 'PDF') {
+    const brand = await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent });
+    brand.headingText = (docTitle || '').trim() || basename(file.name);
+    brand.headerText = (headerText || '').trim();
+    const bytes = await renderPlainTextPdf(text, basename(file.name), brand);
+    return { stats: { Words: text.split(/\s+/).filter(Boolean).length }, files: [download(basename(file.name) + '.pdf', bytes, 'application/pdf')] };
+  }
+  return { text, stats: { Words: text.split(/\s+/).filter(Boolean).length }, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
+});
+tools['epub-builder'] = tool('Build a valid EPUB 3 book from Markdown chapters and an optional cover image.', [text('title', 'Book title', 'My Book'), text('author', 'Author', 'LocalKit'), text('chapters', 'Chapters (Markdown, each # heading starts a chapter)', '# Chapter One\n\nHello from LocalKit.\n\n# Chapter Two\n\nA second chapter.'), files('.jpg,.jpeg,.png', false, 'Cover image (optional)', 'cover')], async ({ title, author, chapters, cover }) => {
+  const parts = chapters.split(/^# /m).map(part => part.trim()).filter(Boolean);
+  if (!parts.length) throw new Error('Add at least one chapter starting with "# ".');
+  const escape = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const inline = s => escape(s).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  const render = body => body.split(/\n{2,}/).map(chunk => {
+    const lines = chunk.split('\n').map(line => line.trim()).filter(Boolean);
+    if (!lines.length) return '';
+    if (lines.every(line => line.startsWith('- '))) return '<ul>' + lines.map(line => `<li>${inline(line.slice(2))}</li>`).join('') + '</ul>';
+    if (lines.length === 1 && lines[0].startsWith('## ')) return `<h2>${inline(lines[0].slice(3))}</h2>`;
+    return '<p>' + lines.map(inline).join(' ') + '</p>';
+  }).filter(Boolean).join('\n');
+  const book = parts.map(part => {
+    const nl = part.indexOf('\n');
+    return { head: (nl < 0 ? part : part.slice(0, nl)).trim(), body: nl < 0 ? '' : part.slice(nl + 1).trim() };
+  });
+  const bookTitle = title.trim() || 'Untitled';
+  const slug = bookTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'book';
+  const coverFile = Array.isArray(cover) ? cover[0] : cover || null;
+  const coverIsPng = coverFile?.type === 'image/png' || /\.png$/i.test(coverFile?.name || '');
+  const coverName = coverIsPng ? 'cover.png' : 'cover.jpg';
+  const xhtml = (head, body) => `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml"><head><title>${escape(head)}</title></head><body><h1>${escape(head)}</h1>\n${body}\n</body></html>`;
+  const chapterFiles = book.map((chapter, i) => ({ href: `chap${i + 1}.xhtml`, content: xhtml(chapter.head, render(chapter.body)) }));
+  const nav = `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><h1>Contents</h1><ol>${book.map((chapter, i) => `<li><a href="chap${i + 1}.xhtml">${escape(chapter.head)}</a></li>`).join('')}</ol></nav></body></html>`;
+  const manifest = [
+    '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
+    ...chapterFiles.map((chapter, i) => `<item id="chap${i + 1}" href="${chapter.href}" media-type="application/xhtml+xml"/>`),
+    ...(coverFile ? [`<item id="cover" href="${coverName}" media-type="${coverIsPng ? 'image/png' : 'image/jpeg'}" properties="cover-image"/>`] : []),
+  ].join('\n');
+  const spine = chapterFiles.map((_, i) => `<itemref idref="chap${i + 1}"/>`).join('\n');
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">\n<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n<dc:identifier id="bookid">urn:localkit:${slug}</dc:identifier>\n<dc:title>${escape(bookTitle)}</dc:title>\n<dc:creator>${escape(author.trim() || 'Unknown')}</dc:creator>\n<dc:language>en</dc:language>\n<meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}</meta>\n</metadata>\n<manifest>\n${manifest}\n</manifest>\n<spine>\n${spine}\n</spine>\n</package>`;
+  const { ZipWriter, BlobWriter, BlobReader } = await import('@zip.js/zip.js');
+  const writer = new ZipWriter(new BlobWriter('application/epub+zip'));
+  await writer.add('mimetype', new BlobReader(new Blob(['application/epub+zip'], { type: 'text/plain' })), { useWebWorkers: false, compressionMethod: 0 });
+  const addText = async (name, content) => writer.add(name, new BlobReader(new Blob([content], { type: 'application/xhtml+xml' })), { useWebWorkers: false });
+  await addText('META-INF/container.xml', '<?xml version="1.0"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
+  await addText('OEBPS/content.opf', opf);
+  await addText('OEBPS/nav.xhtml', nav);
+  for (const chapter of chapterFiles) await addText(`OEBPS/${chapter.href}`, chapter.content);
+  if (coverFile) await writer.add(`OEBPS/${coverName}`, new BlobReader(coverFile), { useWebWorkers: false });
+  const blob = await writer.close();
+  return { stats: { Chapters: book.length, Title: bookTitle }, files: [download(`${slug}.epub`, blob, 'application/epub+zip')] };
+});
+tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full text.', [files('.epub', false, 'Choose an EPUB file'), choice('mode', 'Mode', ['Read preview', 'Export text'])], async ({ files, mode }, { progress }) => {
+  const file = requireFile(files, 'EPUB file');
+  const { ZipReader, BlobReader, TextWriter } = await import('@zip.js/zip.js');
+  const reader = new ZipReader(new BlobReader(file));
+  try {
+    const entries = await reader.getEntries();
+    const byName = new Map(entries.map(entry => [entry.filename, entry]));
+    const container = byName.get('META-INF/container.xml');
+    if (!container) throw new Error('This is not an EPUB file (no META-INF/container.xml).');
+    const containerText = await container.getData(new TextWriter());
+    const containerDoc = new DOMParser().parseFromString(containerText, 'text/xml');
+    const rootfile = containerDoc.querySelector('rootfile')?.getAttribute('full-path');
+    if (!rootfile || !byName.get(rootfile)) throw new Error('The EPUB package document was not found.');
+    const basePath = rootfile.includes('/') ? rootfile.slice(0, rootfile.lastIndexOf('/') + 1) : '';
+    const opfDoc = new DOMParser().parseFromString(await byName.get(rootfile).getData(new TextWriter()), 'text/xml');
+    const manifest = new Map([...opfDoc.querySelectorAll('manifest item')].map(item => [item.getAttribute('id'), item.getAttribute('href')]));
+    const spineRefs = [...opfDoc.querySelectorAll('spine itemref')].map(item => item.getAttribute('idref')).filter(Boolean);
+    const { default: purifier } = await import('dompurify');
+    const TurndownService = (await import('turndown')).default;
+    const turndown = new TurndownService({ headingStyle: 'atx' });
+    const chaptersHtml = [], chaptersText = [];
+    let chapterIndex = 0;
+    for (const ref of spineRefs) {
+      const href = manifest.get(ref);
+      if (!href) continue;
+      chapterIndex++;
+      progress?.(`Reading chapter ${chapterIndex} of ${spineRefs.length}…`);
+      let decodedHref = href;
+      try { decodedHref = decodeURIComponent(href); } catch { /* Keep the raw href. */ }
+      const path = decodedHref.startsWith('/') ? decodedHref.slice(1) : basePath + decodedHref;
+      const entry = byName.get(path) || byName.get(basePath + href);
+      if (!entry) continue;
+      const raw = await entry.getData(new TextWriter()).catch(() => '');
+      if (!raw.trim()) continue;
+      const chapterDoc = new DOMParser().parseFromString(raw, 'text/html');
+      const bodyHtml = purifier.sanitize(chapterDoc.body?.innerHTML || raw, { USE_PROFILES: { html: true } });
+      chaptersHtml.push(`<section><h2>Chapter ${chapterIndex}</h2>${bodyHtml}</section>`);
+      if (mode === 'Export text') chaptersText.push(turndown.turndown(bodyHtml));
+    }
+    if (!chaptersHtml.length) throw new Error('No readable spine chapters were found in this EPUB.');
+    if (mode === 'Export text') {
+      const text = chaptersText.join('\n\n') + '\n';
+      return { stats: { Chapters: spineRefs.length, Words: text.split(/\s+/).filter(Boolean).length }, text, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
+    }
+    return { html: chaptersHtml.join('\n'), stats: { Chapters: spineRefs.length } };
+  } finally { await reader.close(); }
+});
