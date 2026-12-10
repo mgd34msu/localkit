@@ -3,5 +3,11 @@ dist/
 playwright-report/
 test-results/
 .env
-
 .cache/
+*.log
+.DS_Store
+
+# LocalKit server runtime state (Settings > Server & HTTPS)
+localkit-server.json
+localkit-bind.json
+localkit-tls/

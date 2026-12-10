@@ -132,6 +132,7 @@ export function mountPdfStudio(host) {
             <button type="button" class="button secondary-button" data-extract disabled>Export selected pages</button>
             <button type="button" class="button secondary-button" data-split disabled>Split to separate PDFs (ZIP)</button>
           </div>
+          <span data-export-result></span>
           <p class="hint">Rotate, duplicate, and delete apply to every selected page in the rail.</p>
         </div>
         <div class="editor-group"><strong>Stamps on every page</strong>
@@ -1078,6 +1079,11 @@ export function mountPdfStudio(host) {
     const holder = $('[data-export-link]');
     holder.innerHTML = '';
     holder.append(link);
+    // The Document group lives in the Document settings modal, which is closed
+    // during a quick export. Mirror the link into the visible Page group so
+    // the finished file is reachable without opening the modal first.
+    const visible = $('[data-export-result]');
+    if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
   };
   const doExport = async () => {
     if (!order.length) return;
@@ -1115,6 +1121,8 @@ export function mountPdfStudio(host) {
       const holder = $('[data-export-link]');
       holder.innerHTML = '';
       holder.append(link);
+      const visible = $('[data-export-result]');
+      if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
       say(`Split into ${files.length} PDFs, packed as ${packed.name}.`);
     } catch { say('Split failed.'); }
   };

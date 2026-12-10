@@ -23,6 +23,7 @@ export function mountVectorStudio(host) {
     <div class="editor-menubar" data-menubar>
       ${MENUS.map(([name, items]) => `<div class="menu"><button type="button" data-menu="${name}" aria-haspopup="true">${name}</button><div class="menu-list" hidden>${items.map(([label, act]) => `<button type="button" data-menu-action="${act}">${label}</button>`).join('')}</div></div>`).join('')}
       <span class="spacer"></span>
+      <span data-export-result></span>
       <button type="button" class="button primary-button" data-export-svg>Export SVG</button>
     </div>
     <div class="editor-contextbar" data-contextbar>
@@ -823,6 +824,8 @@ export function mountVectorStudio(host) {
     const holder = $('[data-export-link]');
     holder.innerHTML = '';
     holder.append(link);
+    const visible = $('[data-export-result]');
+    if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
   };
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'vector-artwork').replace(/\.(svg|png)$/i, '').trim() || 'vector-artwork');
   const doExportSvg = () => {

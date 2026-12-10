@@ -27,6 +27,7 @@ export function mountDataStudio(host) {
     <div class="editor-menubar" data-menubar>
       ${MENUS.map(([name, items]) => `<div class="menu"><button type="button" data-menu="${name}" aria-haspopup="true">${name}</button><div class="menu-list" hidden>${items.map(([label, act]) => `<button type="button" data-menu-action="${act}">${label}</button>`).join('')}</div></div>`).join('')}
       <span class="spacer"></span>
+      <span data-export-result></span>
       <button type="button" class="button primary-button" data-export="csv">Export CSV</button>
     </div>
     <div class="editor-contextbar" data-contextbar>
@@ -744,6 +745,8 @@ export function mountDataStudio(host) {
       const holder = $('[data-export-links]');
       holder.innerHTML = '';
       holder.append(a);
+      const visible = $('[data-export-result]');
+      if (visible) { visible.innerHTML = ''; visible.append(a.cloneNode(true)); }
       say('Chart PNG ready.');
     }, 'image/png');
   };
@@ -853,6 +856,8 @@ export function mountDataStudio(host) {
       const holder = $('[data-export-links]');
       holder.innerHTML = '';
       holder.append(link);
+      const visible = $('[data-export-result]');
+      if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
       say('Export ready: ' + link.download);
     } catch { say('Export failed.'); }
   };

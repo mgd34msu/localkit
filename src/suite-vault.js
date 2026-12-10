@@ -370,7 +370,7 @@ export function mountVaultSuite(host) {
     if (!blob) { say('Nothing to export.'); return; }
     const name = backupName();
     const link = dl(new Blob([JSON.stringify(blob, null, 2)], { type: 'application/json' }), name);
-    link.click();
+    document.body.append(link); link.click(); link.remove();
     say(`Encrypted backup ${name} downloaded. It only opens with the master password.`);
   };
   $('[data-lock]').addEventListener('click', doLock);
@@ -513,7 +513,7 @@ export function mountVaultSuite(host) {
       const f = vault.files.find(x => x.id === btn.dataset.fileDl);
       if (!f) return;
       const link = dl(new Blob([b64decode(f.data)], { type: f.type || 'application/octet-stream' }), f.name);
-      link.click();
+      document.body.append(link); link.click(); link.remove();
     }));
     host.querySelectorAll('[data-file-del]').forEach(btn => btn.addEventListener('click', async () => {
       pushHistory();

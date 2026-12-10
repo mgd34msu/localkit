@@ -41,8 +41,7 @@
       "any": [
         "meme",
         "add-caption",
-        "add-text-to-image",
-        "text-on-image"
+        "add-text-to-image"
       ]
     },
     {
@@ -121,7 +120,6 @@
         "to-jpg",
         "to-png",
         "to-webp",
-        "to-avif",
         "tiff",
         "image-to-base64",
         "to-base64"
@@ -137,7 +135,6 @@
       "label": "Inspect, extract & metadata",
       "any": [
         "metadata",
-        "exif",
         "dimensions",
         "image-viewer",
         "compare",
@@ -170,9 +167,7 @@
       "label": "Forms",
       "any": [
         "form-filler",
-        "form-inspector",
-        "fill-form",
-        "form-fields"
+        "form-inspector"
       ]
     },
     {
@@ -184,8 +179,7 @@
         "restrict",
         "redact",
         "sign",
-        "sanitizer",
-        "encrypt"
+        "sanitizer"
       ]
     },
     {
@@ -199,8 +193,7 @@
       "label": "Compress & optimize",
       "any": [
         "compress",
-        "linearize",
-        "optimize"
+        "linearize"
       ]
     },
     {
@@ -305,8 +298,7 @@
       "label": "Geo data",
       "any": [
         "geojson",
-        "gpx",
-        "kml"
+        "gpx"
       ]
     },
     {
@@ -314,8 +306,7 @@
       "any": [
         "sqlite",
         "duckdb",
-        "to-ddl",
-        "database"
+        "to-ddl"
       ]
     },
     {
@@ -325,8 +316,7 @@
         "cbor",
         "bson",
         "avro",
-        "parquet",
-        "arrow"
+        "parquet"
       ]
     },
     {
@@ -452,9 +442,7 @@
       "any": [
         "formatter",
         "minifier",
-        "format-",
         "eol-fixer",
-        "fix-eol",
         "tailwind-sorter",
         "sort-keys"
       ]

@@ -902,6 +902,12 @@ function recordBlobAnchor(link) {
   fetch(href).then(r => r.blob()).then(blob => recordLibraryFile({ blob, name, toolId: tool?.id || 'download', toolName: tool?.name || 'Download' })).catch(() => {});
 }
 document.addEventListener('click', event => recordBlobAnchor(event.target.closest?.('a[download]')), true);
+// Library download anchors keep href="#" until their blob URL is hydrated;
+// stop a click in that window from downloading the page itself under the file name.
+document.addEventListener('click', event => {
+  const link = event.target.closest?.('a[data-lib-download]');
+  if (link && link.getAttribute('href') === '#') { event.preventDefault(); toast('Preparing that file, try again in a moment.'); }
+}, true);
 // Many tools render a download link instead of clicking it (for example GIF
 // export). Record blob anchors as they appear, not only when clicked.
 if (document.body) {

@@ -28,6 +28,7 @@ export function mountTextStudio(host) {
     <div class="editor-menubar" data-menubar>
       ${MENUS.map(([name, items]) => `<div class="menu"><button type="button" data-menu="${name}" aria-haspopup="true">${name}</button><div class="menu-list" hidden>${items.map(([label, act]) => `<button type="button" data-menu-action="${act}">${label}</button>`).join('')}</div></div>`).join('')}
       <span class="spacer"></span>
+      <span data-save-result></span>
       <button type="button" class="button secondary-button" data-mode-edit aria-pressed="true">Write</button>
       <button type="button" class="button secondary-button" data-mode-split aria-pressed="false">Split</button>
       <button type="button" class="button secondary-button" data-mode-preview aria-pressed="false">Markdown preview</button>
@@ -658,6 +659,10 @@ export function mountTextStudio(host) {
     const holder = $('[data-save-link]');
     holder.innerHTML = '';
     holder.append(link);
+    // The Document group lives in the closed Document & save modal; mirror the
+    // link into the menubar so menu-triggered saves are reachable.
+    const visible = $('[data-save-result]');
+    if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
     say('Saved ' + name + '.');
   };
   host.querySelectorAll('[data-save]').forEach(saveBtn => saveBtn.addEventListener('click', () => doSave(saveBtn.dataset.save)));

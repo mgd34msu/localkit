@@ -404,6 +404,7 @@ export function mountSocialStudio(host) {
     const blob = await canvasBlob(compose(preset[1], preset[2]));
     const name = `${exportBase()}-${slug(preset[0])}.png`;
     const a = dl(blob, name);
+    a.setAttribute('data-no-library', '');
     document.body.append(a); a.click(); a.remove();
     const link = $('[data-export-link]');
     link.innerHTML = '';

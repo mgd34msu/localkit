@@ -2,6 +2,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } 
 import { stat } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
+import { createSecureContext } from 'node:tls';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -124,20 +125,29 @@ const handler = async (request, response) => {
         json(response, { ok: true, host: next, port: state.httpPort });
         return;
       }
-      const nextHostPeek = payload.host === 'localhost' ? '127.0.0.1' : payload.host;
-      if (nextHostPeek && nextHostPeek !== state.host) {
-        // Reply first, then rebind: closing the listener waits for this response
-        // to finish, so awaiting the rebind here would deadlock.
-        response.on('finish', () => { applyServerConfig(payload).catch(error => console.error('Server settings failed:', error.message)); });
-        json(response, { ok: true, host: nextHostPeek, httpPort: validPort(payload.httpPort ?? state.httpPort, state.httpPort), httpsPort: validPort(payload.httpsPort ?? state.httpsPort, state.httpsPort), httpsEnabled: payload.httpsEnabled == null ? state.httpsEnabled : Boolean(payload.httpsEnabled) });
+      const issue = serverPayloadIssues(payload);
+      if (issue) {
+        response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: issue }));
         return;
       }
+      const nextHost = payload.host === 'localhost' ? '127.0.0.1' : (payload.host ?? state.host);
+      const nextHttpPort = validPort(payload.httpPort ?? state.httpPort, state.httpPort);
+      const nextHttpsPort = validPort(payload.httpsPort ?? state.httpsPort, state.httpsPort);
+      const nextHttpsEnabled = payload.httpsEnabled == null ? state.httpsEnabled : Boolean(payload.httpsEnabled);
       try {
-        const applied = await applyServerConfig(payload);
-        json(response, { ok: true, ...applied });
+        if (nextHttpPort !== state.httpPort) await assertPortFree(nextHttpPort, nextHost);
+        if (nextHttpsEnabled && (!state.httpsEnabled || nextHttpsPort !== state.httpsPort)) await assertPortFree(nextHttpsPort, nextHost);
       } catch (error) {
-        response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: String(error?.message || error) }));
+        response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: error.message }));
+        return;
       }
+      // Reply first, then rebind: closing the old listener waits for this
+      // response to finish, and drops this socket, so awaiting the rebind
+      // here would deadlock or lose the reply. Validation and port-conflict
+      // preflight above cover the common failures with a real 400; anything
+      // else rolls back inside applyServerConfig and is logged server-side.
+      response.on('finish', () => { applyServerConfig(payload).catch(error => console.error('Server settings failed:', error.message)); });
+      json(response, { ok: true, host: nextHost, httpPort: nextHttpPort, httpsPort: nextHttpsPort, httpsEnabled: nextHttpsEnabled });
     });
     return;
   }
@@ -185,8 +195,11 @@ const handler = async (request, response) => {
 };
 
 const listenOn = (server, port, host) => new Promise((resolvePromise, rejectPromise) => {
-  server.once('error', rejectPromise);
-  server.listen(port, host, () => { server.removeListener('error', rejectPromise); resolvePromise(); });
+  const onError = error => rejectPromise(error.code === 'EACCES'
+    ? new Error(`Port ${port} needs elevated permission. Use a port above 1024, or run the server with permission to bind low ports.`)
+    : error);
+  server.once('error', onError);
+  server.listen(port, host, () => { server.removeListener('error', onError); resolvePromise(); });
 });
 const closeServer = server => new Promise(resolvePromise => {
   if (!server?.listening) return resolvePromise();
@@ -195,6 +208,15 @@ const closeServer = server => new Promise(resolvePromise => {
   // until their timeout; drop them so the rebind completes immediately.
   server.closeAllConnections?.();
 });
+async function assertPortFree(port, host) {
+  const probe = createHttpServer();
+  try {
+    await listenOn(probe, port, host);
+  } catch (error) {
+    throw new Error(error.code === 'EADDRINUSE' ? `Port ${port} on ${host} is already in use.` : error.message);
+  }
+  await closeServer(probe);
+}
 function readTlsCredentials(certPath, keyPath) {
   if (!certPath || !existsSync(certPath)) throw new Error('TLS certificate file is missing. Upload a certificate or set TLS_CERT.');
   if (!keyPath || !existsSync(keyPath)) throw new Error('TLS key file is missing. Upload a key or set TLS_KEY.');
@@ -210,62 +232,126 @@ const validPort = (value, fallback) => {
   const n = Number(value);
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
 };
-async function applyServerConfig(payload = {}) {
+function serverPayloadIssues(payload = {}) {
   const nextHost = payload.host === 'localhost' ? '127.0.0.1' : (payload.host ?? state.host);
-  if (!['127.0.0.1', '0.0.0.0'].includes(nextHost)) throw new Error('Host must be 127.0.0.1 or 0.0.0.0.');
+  if (!['127.0.0.1', '0.0.0.0'].includes(nextHost)) return 'Host must be 127.0.0.1 or 0.0.0.0.';
   const nextHttpPort = validPort(payload.httpPort ?? state.httpPort, state.httpPort);
   const nextHttpsPort = validPort(payload.httpsPort ?? state.httpsPort, state.httpsPort);
   const nextHttpsEnabled = payload.httpsEnabled == null ? state.httpsEnabled : Boolean(payload.httpsEnabled);
-  if (nextHttpsEnabled && nextHttpPort === nextHttpsPort) throw new Error('HTTP and HTTPS ports must be different.');
+  if (nextHttpsEnabled && nextHttpPort === nextHttpsPort) return 'HTTP and HTTPS ports must be different.';
+  const replacingCreds = typeof payload.certText === 'string' || typeof payload.keyText === 'string';
+  if (replacingCreds) {
+    if (!payload.certText || !payload.keyText) return 'Upload both the certificate and the key, or neither.';
+    try { createSecureContext({ cert: payload.certText, key: payload.keyText }); }
+    catch { return 'Certificate and key do not form a valid pair. Nothing was changed.'; }
+  }
+  const certPath = replacingCreds ? uploadedCert : state.certPath;
+  const keyPath = replacingCreds ? uploadedKey : state.keyPath;
+  if (nextHttpsEnabled && (!certPath || !keyPath)) return 'HTTPS needs a certificate and key. Upload them in Settings or set TLS_CERT and TLS_KEY.';
+  return null;
+}
+async function applyServerConfig(payload = {}) {
+  // Reject bad input (including an invalid cert/key pair) before anything is
+  // written to disk or any listener is touched.
+  const issue = serverPayloadIssues(payload);
+  if (issue) throw new Error(issue);
+  const nextHost = payload.host === 'localhost' ? '127.0.0.1' : (payload.host ?? state.host);
+  const nextHttpPort = validPort(payload.httpPort ?? state.httpPort, state.httpPort);
+  const nextHttpsPort = validPort(payload.httpsPort ?? state.httpsPort, state.httpsPort);
+  const nextHttpsEnabled = payload.httpsEnabled == null ? state.httpsEnabled : Boolean(payload.httpsEnabled);
   let certPath = state.certPath;
   let keyPath = state.keyPath;
   const replacingCreds = typeof payload.certText === 'string' || typeof payload.keyText === 'string';
   if (replacingCreds) {
-    if (!payload.certText || !payload.keyText) throw new Error('Upload both the certificate and the key, or neither.');
     mkdirSync(tlsDir, { recursive: true });
     writeFileSync(uploadedCert, payload.certText, { mode: 0o644 });
     writeFileSync(uploadedKey, payload.keyText, { mode: 0o600 });
     certPath = uploadedCert;
     keyPath = uploadedKey;
   }
-  if (nextHttpsEnabled && (!certPath || !keyPath)) throw new Error('HTTPS needs a certificate and key. Upload them in Settings or set TLS_CERT and TLS_KEY.');
   const hostChanged = nextHost !== state.host;
   const httpPortChanged = nextHttpPort !== state.httpPort;
   const httpsChanged = replacingCreds || nextHttpsPort !== state.httpsPort || nextHttpsEnabled !== state.httpsEnabled;
-  state.host = nextHost;
-  state.certPath = certPath;
-  state.keyPath = keyPath;
-  let httpsServer = state.httpsServer;
-  if (hostChanged) {
-    const previousHttps = httpsServer;
-    await closeServer(state.httpServer);
-    if (previousHttps) await closeServer(previousHttps);
-    state.httpServer = createHttpServer(handler);
-    await listenOn(state.httpServer, nextHttpPort, nextHost);
-    state.httpPort = nextHttpPort;
-    state.httpsPort = nextHttpsPort;
-    httpsServer = null;
-    if (nextHttpsEnabled) httpsServer = await startHttps(certPath, keyPath);
-  } else {
-    if (httpsChanged) {
-      if (httpsServer) { await closeServer(httpsServer); httpsServer = null; }
-      state.httpsPort = nextHttpsPort;
-      if (nextHttpsEnabled) httpsServer = await startHttps(certPath, keyPath);
-    }
-    if (httpPortChanged) {
-      const replacement = createHttpServer(handler);
-      await listenOn(replacement, nextHttpPort, nextHost);
+  const previous = {
+    host: state.host, httpPort: state.httpPort, httpsPort: state.httpsPort,
+    httpsEnabled: state.httpsEnabled, certPath: state.certPath, keyPath: state.keyPath,
+  };
+  try {
+    state.host = nextHost;
+    state.certPath = certPath;
+    state.keyPath = keyPath;
+    let httpsServer = state.httpsServer;
+    if (hostChanged) {
+      const previousHttps = httpsServer;
       await closeServer(state.httpServer);
-      state.httpServer = replacement;
+      if (previousHttps) await closeServer(previousHttps);
+      state.httpServer = createHttpServer(handler);
+      await listenOn(state.httpServer, nextHttpPort, nextHost);
       state.httpPort = nextHttpPort;
+      state.httpsPort = nextHttpsPort;
+      httpsServer = null;
+      if (nextHttpsEnabled) httpsServer = await startHttps(certPath, keyPath);
+    } else {
+      if (httpsChanged) {
+        if (httpsServer) { await closeServer(httpsServer); httpsServer = null; }
+        state.httpsPort = nextHttpsPort;
+        if (nextHttpsEnabled) httpsServer = await startHttps(certPath, keyPath);
+      }
+      if (httpPortChanged) {
+        const replacement = createHttpServer(handler);
+        await listenOn(replacement, nextHttpPort, nextHost);
+        await closeServer(state.httpServer);
+        state.httpServer = replacement;
+        state.httpPort = nextHttpPort;
+      }
     }
+    state.httpsServer = httpsServer;
+    state.httpsEnabled = nextHttpsEnabled;
+    state.httpsPort = nextHttpsPort;
+    persist();
+    console.log(`LocalKit listening on http://${state.host}:${state.httpPort}${state.httpsEnabled ? ` and https://${state.host}:${state.httpsPort}` : ''}`);
+    return { host: state.host, httpPort: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled };
+  } catch (error) {
+    // A failed rebind must not leave the server dead or half-applied: restore
+    // the previous fields and listen on the previous addresses again.
+    console.error('Server settings failed, rolling back:', error.message);
+    state.host = previous.host;
+    state.httpPort = previous.httpPort;
+    state.httpsPort = previous.httpsPort;
+    state.httpsEnabled = previous.httpsEnabled;
+    state.certPath = previous.certPath;
+    state.keyPath = previous.keyPath;
+    try {
+      // If the original HTTP listener is still healthy (the failure happened
+      // before it was swapped), keep it: closing it would also drop any
+      // in-flight request that triggered this apply.
+      const httpAddr = state.httpServer?.listening ? state.httpServer.address() : null;
+      if (!(httpAddr && httpAddr.port === previous.httpPort && httpAddr.address === previous.host)) {
+        await closeServer(state.httpServer);
+        state.httpServer = createHttpServer(handler);
+        await listenOn(state.httpServer, previous.httpPort, previous.host);
+      }
+    } catch (rollbackError) {
+      console.error('Rollback HTTP failed:', rollbackError.message);
+    }
+    try {
+      const httpsAddr = state.httpsServer?.listening ? state.httpsServer.address() : null;
+      const httpsHealthy = httpsAddr && httpsAddr.port === previous.httpsPort && httpsAddr.address === previous.host;
+      if (!previous.httpsEnabled) {
+        if (state.httpsServer?.listening) await closeServer(state.httpsServer);
+        state.httpsServer = null;
+      } else if (!httpsHealthy) {
+        await closeServer(state.httpsServer);
+        state.httpsServer = null;
+        state.httpsServer = await startHttps(previous.certPath, previous.keyPath);
+      }
+    } catch (rollbackError) {
+      console.error('Rollback HTTPS failed:', rollbackError.message);
+      state.httpsServer = null;
+      state.httpsEnabled = false;
+    }
+    throw error;
   }
-  state.httpsServer = httpsServer;
-  state.httpsEnabled = nextHttpsEnabled;
-  state.httpsPort = nextHttpsPort;
-  persist();
-  console.log(`LocalKit listening on http://${state.host}:${state.httpPort}${state.httpsEnabled ? ` and https://${state.host}:${state.httpsPort}` : ''}`);
-  return { host: state.host, httpPort: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled };
 }
 
 try {

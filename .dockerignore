@@ -2,6 +2,12 @@ node_modules
 dist
 .git
 test-results
+playwright-report
 .env
-
 .cache
+*.log
+
+# Server runtime state: never bake local settings or certificates into an image
+localkit-server.json
+localkit-bind.json
+localkit-tls/

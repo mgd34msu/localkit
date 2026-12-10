@@ -81,6 +81,7 @@ export function mountImageEditor(host) {
                 <button type="button" class="button secondary-button" data-sel-invert>Invert</button>
                 <button type="button" class="button secondary-button" data-sel-feather>Feather</button>
                 <button type="button" class="button secondary-button" data-sel-copy>Copy to new layer</button>
+                <button type="button" class="button secondary-button" data-sel-all>All</button>
                 <button type="button" class="button secondary-button" data-sel-none>None</button>
               </div>
             </div>
@@ -768,6 +769,7 @@ export function mountImageEditor(host) {
   host.querySelector('[data-sel-feather]').addEventListener('click', () => applySelectionOp('Feather'));
   host.querySelector('[data-sel-copy]').addEventListener('click', () => applySelectionOp('Copy to new layer'));
   host.querySelector('[data-sel-none]').addEventListener('click', () => { selection = null; render(); say('Selection cleared.'); });
+  host.querySelector('[data-sel-all]').addEventListener('click', () => { selection = { mask: rectMask(0, 0, doc.w, doc.h) }; render(); say('Selected all.'); });
   const toDoc = event => {
     const rect = stage.getBoundingClientRect();
     return {
@@ -1191,7 +1193,7 @@ export function mountImageEditor(host) {
     else if (act === 'zoom-100') { zoomFit = false; zoomScale = 1; applyZoom(); }
     else if (act === 'zoom-200') { zoomFit = false; zoomScale = 2; applyZoom(); }
     else if (act === 'hand') setTool('hand');
-    else if (act === 'shortcuts') say('Shortcuts: V Move · H Hand · B Brush · E Eraser · M Crop · T Text · G Shape · I Picker · W Wand · L Lasso · [ and ] brush size · Ctrl+Z undo · Ctrl+Shift+Z or Ctrl+Y redo · Ctrl+D deselect · Delete clears selection.');
+    else if (act === 'shortcuts') say('Shortcuts: V Move · H Hand · B Brush · E Eraser · M Crop · T Text · G Shape · I Picker · W Wand · L Lasso · [ and ] brush size · Ctrl+Z undo · Ctrl+Shift+Z or Ctrl+Y redo · Ctrl+D deselect · Delete clears inside selection.');
     else if (act === 'about') say('Image Editor: layered canvas editing with adjustments, selections, text, shapes and free transform, entirely in your browser. Files never leave this device.');
   };
   menubar.addEventListener('click', event => {
@@ -1392,7 +1394,6 @@ export function mountImageEditor(host) {
   };
   const openCreateDialog = () => { dialog.hidden = false; renderPresets(); updateCreateSummary(); dialog.querySelector('[data-create-name]')?.focus(); };
   $('[data-start-open]')?.addEventListener('click', () => $('[data-open]')?.click());
-  $('[data-open-btn]')?.addEventListener('click', () => $('[data-open]')?.click());
   $('[data-start-create]')?.addEventListener('click', openCreateDialog);
   const closeCreateDialog = () => { dialog.hidden = true; };
   dialog.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
@@ -1442,7 +1443,7 @@ export function mountImageEditor(host) {
       if (s) { s.value = String(Math.min(80, Math.max(1, Number(s.value) + (k === ']' ? 4 : -4)))); s.dispatchEvent(new Event('input', { bubbles: true })); }
       return;
     }
-    if ((e.key === 'Delete' || e.key === 'Backspace') && selection) clickSel('[data-sel-clear]');
+    if ((e.key === 'Delete' || e.key === 'Backspace') && selection) clickSel('[data-sel-delete]');
   };
   document.addEventListener('keydown', onEditorKeys);
   const shiftVectors = (l, dx, dy, sx = 1, sy = 1) => {
@@ -1639,11 +1640,6 @@ export function mountImageEditor(host) {
     holder.innerHTML = '';
     holder.append(link);
     say(`Exported ${doc.w}×${doc.h} ${ext.toUpperCase()}.`);
-  });
-  $('[data-zoom]')?.addEventListener('change', event => {
-    if (event.target.value === 'fit') { zoomFit = true; }
-    else { zoomFit = false; zoomScale = Number(event.target.value); }
-    applyZoom();
   });
   const doReset = () => {
     if (!originalSnapshot) { say('Open an image first.'); return; }

@@ -36,6 +36,7 @@ export function mountDocumentStudio(host) {
       ${MENUS.map(([name, items]) => `<div class="menu"><button type="button" data-menu="${name}" aria-haspopup="true">${name}</button><div class="menu-list" hidden>${items.map(([label, act]) => `<button type="button" data-menu-action="${act}">${label}</button>`).join('')}</div></div>`).join('')}
       <span class="spacer"></span>
       <button type="button" class="button primary-button" data-generate>Generate PDF</button>
+      <span data-export-result></span>
     </div>
     <div class="editor-contextbar" data-contextbar>
       <span class="muted" data-doc-summary></span>
@@ -351,6 +352,10 @@ export function mountDocumentStudio(host) {
     const holder = $('[data-export-link]');
     holder.innerHTML = '';
     holder.append(link);
+    // The save-spec group lives in the closed Document & branding modal, so
+    // mirror the link next to the visible Generate PDF button.
+    const visible = $('[data-export-result]');
+    if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
   };
   const buildCurrentPdf = async (identifierOverride = null, dateOverride = null) => {
     const tpl = TEMPLATES[$('[data-template]').value];
