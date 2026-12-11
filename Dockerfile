@@ -1,4 +1,6 @@
 FROM node:24-alpine AS build
+ARG LOCALKIT_PROFILE=full
+ENV LOCALKIT_PROFILE=$LOCALKIT_PROFILE
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci

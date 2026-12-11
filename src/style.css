@@ -853,3 +853,26 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .watch-section .settings-field { align-self: flex-start; }
 .watch-section .settings-field input[type="number"] { flex: none; width: 130px; height: 36px; }
 .watch-section .settings-controls .switch { align-self: center; }
+.recipe-list { display: flex; flex-direction: column; gap: 8px; }
+.recipe-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
+.recipe-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.recipe-row-actions { display: flex; gap: 8px; align-items: center; }
+.recipe-name-field { max-width: 420px; margin-bottom: 12px; }
+.recipe-input-field { margin-bottom: 12px; }
+.recipe-input-field textarea { background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 10px; font: inherit; width: 100%; }
+.recipe-input-row { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; }
+.recipe-check { display: flex; gap: 8px; align-items: center; font-size: .88rem; padding-bottom: 10px; }
+.recipe-builder-actions { display: flex; gap: 10px; margin-top: 12px; }
+.recipe-step-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); margin-bottom: 8px; }
+.recipe-step-row > select { background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; flex: 1 1 220px; min-width: 0; }
+.recipe-step-num { font-weight: 700; color: var(--muted); min-width: 20px; text-align: center; }
+.recipe-step-actions { display: inline-flex; gap: 2px; }
+.recipe-step-values { flex-basis: 100%; }
+.recipe-step-values summary { cursor: pointer; color: var(--muted); font-size: .85rem; }
+.recipe-step-fields { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
+.recipe-log { margin: 16px 0 0; padding-left: 20px; color: var(--muted); font-size: .88rem; }
+.recipe-result { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+.recipe-result-text { white-space: pre-wrap; word-break: break-word; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin: 0; overflow-x: auto; }
+.recipe-run-row { display: flex; gap: 10px; margin-top: 12px; }
+.clipboard-suggest-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); font-size: .88rem; }
+.password-toggle { align-self: flex-end; padding: 2px 4px; font-size: .8rem; }

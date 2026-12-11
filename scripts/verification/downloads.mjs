@@ -74,6 +74,9 @@ const pagesPerPDF = {
   'pdf-interleave': 6,
   'pdf-margins': 3,
   'pdf-merge': 6,
+  'pdf-attach-files': 3,
+  'pdf-scale-pages': 3,
+  'pdf-color-adjust': 3,
   'pdf-n-up': 1,
   'pdf-organizer': 2,
   'pdf-page-numbers': 3,
@@ -173,7 +176,7 @@ async function pdfResult(id, bytes, context) {
       'rgb:-',
     ]);
     assert.deepEqual([...pixels.subarray(0, 3)], [0, 0, 0]);
-  } else if (id === 'id-photo-sheet') {
+  } else if (id === 'id-photo-sheet' || id === 'pdf-color-adjust') {
     // Photo grid sheets carry no extractable page text.
   } else if (contentOrder[id]) {
     const indices = contentOrder[id];
@@ -476,6 +479,10 @@ export async function verifyDownloads(id, files, context) {
   } else if (id === 'tar-tool') {
     assert.equal(bytes[0], 0x1f);
     assert.equal(bytes[1], 0x8b);
+  } else if (id === 'pdf-split-bookmarks') {
+    const entries = await readEntries(bytes);
+    assert.equal(entries.size, 3);
+    for (const entry of entries.values()) assert.equal((await PDFDocument.load(entry)).getPageCount(), 1);
   } else if (Object.hasOwn(textExports, id)) {
     assert.match(bytes.toString(), textExports[id]);
   } else if (id === 'pem-der-converter') {
@@ -491,7 +498,7 @@ export async function verifyDownloads(id, files, context) {
     assert.match(bytes.toString(), /127\.0\.0\.1/);
   } else if (id === 'checksum-manifest') {
     assert.match(bytes.toString(), /[0-9a-f]{64}/);
-  } else if (/\.(txt|md|csv|tsv|json|jsonl|ndjson|yml|yaml|html|css|sql|sh|ini|xml|svg|ics|log|conf|properties|diff|patch|asc|pem|service|snippet|example|env|editorconfig|crt|key|srt|vtt|ass)$/i.test(files[0].name)) {
+  } else if (/\.(txt|md|csv|tsv|json|jsonl|ndjson|yml|yaml|html|css|sql|sh|ini|xml|svg|ics|log|conf|properties|diff|patch|asc|pem|toml|jsonld|service|snippet|example|env|editorconfig|crt|key|srt|vtt|ass)$/i.test(files[0].name)) {
     const payload = bytes.toString();
     assert.ok(payload.trim().length > 0, id + ' text export is empty');
     assert.ok(!payload.includes('\0'), id + ' text export contains NUL bytes');

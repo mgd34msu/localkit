@@ -48,6 +48,56 @@ for (const [id, sample] of Object.entries(SAMPLES)) {
   const item = byID.get(id);
   if (item && !item.sample) item.sample = sample;
 }
+// Auto-samples for single-text-input tools that ship with an empty field:
+// one click on "Try sample" loads input the tool can actually process.
+const AUTO_SAMPLE_PATTERNS = [
+  [/^jwt|jwt-/, '[REDACTED]'],
+  [/base64-decode/, 'SGVsbG8sIHdvcmxkIQ=='],
+  [/hex-decoder/, '48656c6c6f'],
+  [/sql-in-clause/, 'Ada\nGrace\nEdsger'],
+  [/extract-url|markdown-link/, 'See https://example.test/docs and https://localkit.dev/guide'],
+  [/extract-emails/, 'Write to ada@example.test or grace@example.org'],
+  [/extract-hashtags/, 'Shipping #offline and #privacy today'],
+  [/extract-mentions/, 'Thanks @ada and @grace for the review'],
+  [/extract-ips/, 'Server at 192.168.0.42 and 10.0.0.8'],
+  [/extract-mac/, 'Adapters: 00:1A:2B:3C:4D:5E'],
+  [/extract-uuids/, 'ID 550e8400-e29b-41d4-a716-446655440000'],
+  [/extract-hex-colors/, 'Palette: #ec3d25, #297cfc and #ffffff'],
+  [/extract-phone/, 'Call 415-555-0132 any time'],
+  [/extract-dates/, 'Meet on 2026-01-05 and again on 12/20/2026'],
+  [/extract-numbers|statistics|standard-deviation|percentile/, '12, 45, 7, 99, 23, 45, 61, 3'],
+  [/semver/, 'v1.4.2-beta.1+build.7'],
+  [/^sql-/, 'select name,score from people where score>5 order by score desc'],
+  [/yaml/, 'owner:\n  name: Ada\nport: 8080\n'],
+  [/xml/, '<root><name>Ada</name><score>9</score></root>'],
+  [/html/, '<p>Hello <b>World</b></p>'],
+  [/css/, 'body { color: #333; margin: 0; }'],
+  [/json-escape/, '{"quote":"say \\"hi\\""}'],
+  [/json-unescape/, '\\"hello\\"'],
+  [/timestamp|unix|iso-8601/, '2026-01-05T12:30:00Z'],
+  [/mime-lookup/, 'image/png'],
+  [/http-status/, '200'],
+  [/user-agent/, 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'],
+  [/curl-converter/, 'curl -X POST https://example.test/api -H "Content-Type: application/json" -d \'{"a":1}\''],
+  [/git-branch/, 'fix/login-redirect'],
+  [/morse/, 'HELLO WORLD'],
+  [/braille/, 'hello'],
+  [/nato/, 'LocalKit'],
+  [/url|query-string|utm/, 'https://example.test/search?q=hello world&lang=en'],
+  [/qr/, 'https://example.test'],
+];
+const AUTO_SAMPLE_SKIP = new Set(['decrypt-text', 'working-days', 'placeholder-image']);
+const AUTO_SAMPLE_TEXT = 'LocalKit runs entirely in your browser.\n\nPaste text, pick a file, or drop one anywhere to analyze it.';
+for (const item of catalog) {
+  if (item.sample || !item.run || AUTO_SAMPLE_SKIP.has(item.id)) continue;
+  const fields = item.fields || [];
+  const textFields = fields.filter(field => field.type === 'textarea' || field.type === 'text');
+  if (textFields.length !== 1 || fields.some(field => field.type === 'files')) continue;
+  const primary = textFields[0];
+  if (primary.value) continue;
+  const matched = AUTO_SAMPLE_PATTERNS.find(([pattern]) => pattern.test(item.id));
+  item.sample = { [primary.id]: matched ? matched[1] : AUTO_SAMPLE_TEXT };
+}
 const app = document.querySelector('#app');
 const state = {
   favorites: load('favorites', []), history: load('history', []), recent: load('recent', []),
@@ -160,6 +210,7 @@ function shell(view, arg, activeTool) {
         ${navLink('#/browse', 'All tools', 'layout', view === 'browse')}
         ${navLink('#/favorites', 'Favorites', 'star', view === 'favorites')}
         ${navLink('#/recent', 'Recent', 'clock', view === 'recent')}
+        ${navLink('#/recipes', 'Recipes', 'layers', view === 'recipes')}
       </nav>
       <div class="rail-label">Categories</div>
       <nav class="category-nav" aria-label="Categories">${groupSections.map(section => {
@@ -320,7 +371,7 @@ function settings() {
   const { theme, remember, copies, collapsed, drafts } = state.prefs;
   return `${heading('Settings', 'Preferences and history belong to this browser profile.')}<div class="settings-list">
   <section><div><h2>Theme</h2><p>Choose the workspace appearance.</p></div><label><span class="sr-only">Theme</span><select data-preference="theme">${['dark', 'light', 'contrast', 'system'].map(option => `<option ${option === theme ? 'selected' : ''}>${option}</option>`).join('')}</select></label></section>
-  <section class="watch-section"><div><h2>Server &amp; HTTPS</h2><p>Which interfaces and ports the LocalKit server listens on. <span data-bind-current>…</span> <span data-tls-status>…</span> “This machine only” keeps the server on 127.0.0.1; “Local network” exposes it on 0.0.0.0. Switching to machine-only disconnects network devices. Settings save on the server and survive restarts; environment variables (HOST, PORT, HTTPS_PORT, HTTPS_ENABLED, TLS_CERT, TLS_KEY) and a .env file next to server.mjs override them at startup. Upload a PEM certificate and key to enable HTTPS.</p><div class="settings-controls"><label class="settings-field">Listen on<select data-bind-select aria-label="Network binding"><option value="127.0.0.1">This machine only (127.0.0.1)</option><option value="0.0.0.0">Local network (0.0.0.0)</option></select></label><label class="settings-field">HTTP port<input type="number" min="1" max="65535" value="8318" data-http-port aria-label="HTTP port"></label><label class="settings-field">HTTPS port<input type="number" min="1" max="65535" value="443" data-https-port aria-label="HTTPS port"></label><label class="switch"><input type="checkbox" data-https-enabled aria-label="Enable HTTPS"><span></span> HTTPS</label><label class="button secondary-button">Certificate<input type="file" accept=".pem,.crt,.cer,.cert" data-tls-cert-file hidden></label><label class="button secondary-button">Key<input type="file" accept=".pem,.key" data-tls-key-file hidden></label><button type="button" class="button secondary-button" data-action="save-server">Apply server settings</button></div></div></section>
+  <section class="watch-section"><div><h2>Server &amp; HTTPS</h2><p>Which interfaces and ports the LocalKit server listens on. <span data-bind-current>…</span> <span data-tls-status>…</span> “This machine only” keeps the server on 127.0.0.1; “Local network” exposes it on 0.0.0.0. Switching to machine-only disconnects network devices. Settings save on the server and survive restarts; environment variables (HOST, PORT, HTTPS_PORT, HTTPS_ENABLED, TLS_CERT, TLS_KEY) and a .env file next to server.mjs override them at startup. Upload a PEM certificate and key to enable HTTPS.</p><div class="settings-controls"><label class="settings-field">Listen on<select data-bind-select aria-label="Network binding"><option value="127.0.0.1">This machine only (127.0.0.1)</option><option value="0.0.0.0">Local network (0.0.0.0)</option></select></label><label class="settings-field">HTTP port<input type="number" min="1" max="65535" value="8318" data-http-port aria-label="HTTP port"></label><label class="settings-field">HTTPS port<input type="number" min="1" max="65535" value="443" data-https-port aria-label="HTTPS port"></label><label class="switch"><input type="checkbox" data-https-enabled aria-label="Enable HTTPS"><span></span> HTTPS</label><label class="button secondary-button">Certificate<input type="file" accept=".pem,.crt,.cer,.cert" data-tls-cert-file hidden></label><label class="button secondary-button">Key<input type="file" accept=".pem,.key" data-tls-key-file hidden></label><button type="button" class="button secondary-button" data-action="save-server">Apply server settings</button></div><div class="settings-controls"><label class="settings-field">Server password<input type="password" data-server-password aria-label="New server password" autocomplete="new-password"></label><button type="button" class="button secondary-button" data-action="server-set-password">Set password</button><button type="button" class="button secondary-button" data-action="server-clear-password">Remove password</button><span data-password-status>…</span></div><p class="muted">Optional password asks every visitor for credentials (any username). Prefer HTTPS or a trusted network with it, because Basic auth sends the password with each request. Set <code>LOCALKIT_PASSWORD</code> in the environment or <code>.env</code> instead to manage it outside Settings.</p></div></section>
   <section class="watch-section"><div><h2>Profile</h2><p>Separate favorites, presets, settings and history per profile. Stored only in this browser.</p><div class="settings-controls"><label class="settings-field">Active<select data-profile-select aria-label="Active profile">${listProfiles().map(name => `<option ${name === currentProfile() ? 'selected' : ''} value="${esc(name)}">${esc(name)}</option>`).join('')}</select></label> <input data-profile-name placeholder="New profile name" aria-label="New profile name"><button type="button" class="button secondary-button" data-action="create-profile">Create and switch</button></div></div></section>
   <section><div><h2>Interface size</h2><p>Scale text and controls.</p></div><label><span class="sr-only">Interface size</span><select data-preference="uiScale">${['90', '100', '110', '125'].map(value => `<option value="${value}" ${String(state.prefs.uiScale || '100') === value ? 'selected' : ''}>${value}%</option>`).join('')}</select></label></section>
   <section><div><h2>Motion</h2><p>Reduce animation regardless of the system setting.</p></div><label><span class="sr-only">Motion</span><select data-preference="motion">${[['auto', 'Follow system'], ['full', 'Full motion'], ['reduce', 'Reduced']].map(([value, label]) => `<option value="${value}" ${state.prefs.motion === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>
@@ -367,7 +418,7 @@ function fieldMarkup(field) {
   if (type === 'files') return `<div class="form-field file-field"><label class="file-select">${icon('upload', 20)}<span>${esc(label)}</span><input name="${id}" type="file" ${accept ? `accept="${esc(accept)}"` : ''} ${multiple ? 'multiple' : ''} ${field.directory ? 'webkitdirectory multiple' : ''}></label><div class="selected-files" data-selected="${id}"></div></div>`;
   if (type === 'checkbox') return `<label class="check-field"><input name="${id}" type="checkbox" ${value ? 'checked' : ''}> <span>${esc(label)}</span></label>`;
   const attrs = `${min != null ? `min="${min}"` : ''} ${max != null ? `max="${max}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
-  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${id}" placeholder="${esc(placeholder)}" spellcheck="false">${esc(value)}</textarea>` : type === 'select' ? `<select name="${id}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${id}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs}></label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
+  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${id}" placeholder="${esc(placeholder)}" spellcheck="false">${esc(value)}</textarea>` : type === 'select' ? `<select name="${id}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${id}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
 }
 const PIPELINES = [
   { id: 'pdf-text', title: 'PDF text to keywords', text: 'Extract PDF text, then send it to the keyword extractor.', glyph: 'rose', icon: 'pdf', steps: ['pdf-to-text', 'keyword-extractor'], kind: 'text' },
@@ -376,6 +427,21 @@ const PIPELINES = [
   { id: 'csv-sql', title: 'CSV to SQL query', text: 'Load CSV files into the SQL playground and chart the result.', glyph: 'cyan', icon: 'database', steps: ['sql-playground', 'csv-chart'], kind: 'text' },
 ];
 function allPipelines() { return [...PIPELINES, ...(state.prefs.recipes || [])]; }
+function recipeStepsOf(recipe) {
+  return (recipe?.steps || []).map((step, index) => {
+    if (typeof step === 'string') return { id: step, values: {}, kind: index === 1 && recipe.kind ? recipe.kind : 'auto' };
+    return { id: step.id, values: step.values || {}, kind: step.kind || 'auto' };
+  }).filter(step => step.id);
+}
+function recipeTextOf(recipe) {
+  return recipe?.text || recipeStepsOf(recipe).map(step => byID.get(step.id)?.name || step.id).join(' → ');
+}
+const RECIPE_PRESETS = [
+  { id: 'preset-pdf-compress-linearize', title: 'PDF: compress, then linearize', text: 'Shrink a PDF, then restructure it for fast web viewing.', glyph: 'rose', icon: 'pdf', steps: [{ id: 'pdf-compress', values: {}, kind: 'auto' }, { id: 'pdf-linearize', values: {}, kind: 'files' }] },
+  { id: 'preset-pdf-text-keywords', title: 'PDF text to keywords', text: 'Extract PDF text, then pull keywords. No panes, one result.', glyph: 'rose', icon: 'pdf', steps: [{ id: 'pdf-to-text', values: {}, kind: 'auto' }, { id: 'keyword-extractor', values: {}, kind: 'text' }] },
+  { id: 'preset-json-xml', title: 'JSON to XML', text: 'Convert JSON to pretty XML in a single run.', glyph: 'cyan', icon: 'database', steps: [{ id: 'json-to-xml', values: {}, kind: 'auto' }] },
+];
+function allRecipes() { return [...RECIPE_PRESETS, ...allPipelines()]; }
 function dropBanner(item) {
   if (!dropState?.files?.length) return '';
   const files = dropState.files;
@@ -394,6 +460,7 @@ function serverAdmin() {
     <section><div><h2>Status</h2><p data-admin-status>Loading…</p></div>${icon('server')}</section>
     <section><div><h2>Most requested paths</h2><div data-admin-paths><p>Loading…</p></div></div>${icon('layers')}</section>
     <section><div><h2>Build profile</h2><p data-admin-profile>Loading…</p></div>${icon('settings')}</section>
+    <section><div><h2>Updates</h2><p data-update-status>Check GitHub for a newer LocalKit release. This sends one request to the GitHub API; nothing is downloaded automatically.</p></div><button type="button" class="button secondary-button" data-action="check-update">Check for updates</button></section>
   </div>`;
 }
 function fillServerAdmin() {
@@ -412,6 +479,8 @@ function fillServerAdmin() {
     if (httpsPortEl && info.httpsPort) httpsPortEl.value = info.httpsPort;
     const httpsToggle = document.querySelector('[data-https-enabled]');
     if (httpsToggle && info.httpsEnabled != null) httpsToggle.checked = info.httpsEnabled;
+    const passwordStatus = document.querySelector('[data-password-status]');
+    if (passwordStatus) passwordStatus.textContent = !info.hasPassword ? 'No server password set.' : info.passwordSource === 'env' ? 'Password protection is on (set by the server environment; manage it there).' : 'Password protection is on.';
     const tlsStatus = document.querySelector('[data-tls-status]');
     if (tlsStatus) tlsStatus.textContent = info.httpsEnabled ? `HTTPS on :${info.httpsPort}${info.tlsHasCert ? ' with certificate' : ''}.` : info.tlsHasCert ? 'Certificate saved; HTTPS is off.' : 'HTTPS is off; no certificate saved.';
     const paths = document.querySelector('[data-admin-paths]');
@@ -474,7 +543,7 @@ function toolPage(item, paneIndex = 0, nextId = '') {
     <button class="button secondary-button" data-action="pin-tool" aria-pressed="${pinnedTool}" title="Pin this tool to the home page">${icon('pin', 17)}<span>${pinnedTool ? 'Pinned' : 'Pin to home'}</span></button>
     <button class="button secondary-button" data-action="popout" title="Open this tool in a separate window">${icon('external', 17)}<span>Pop out</span></button>
     <button class="button secondary-button favorite ${saved ? 'is-favorite' : ''}" data-star="${item.id}" aria-pressed="${saved}">${icon('star', 18)}<span>${saved ? 'Saved' : 'Favorite'}</span></button></div>
-  ${item.run ? `<div class="preset-bar"><label>Preset <select id="preset-select" aria-label="Load a saved preset"><option value="">Choose a preset…</option>${presets.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}</select></label><button type="button" class="button secondary-button" data-action="save-preset">Save preset</button><button type="button" class="button secondary-button" data-action="delete-preset" ${presets.length ? '' : 'disabled'}>Delete preset</button><label>Send output to <select data-send-output data-pane="${paneIndex}" aria-label="Send this tool's output to the next tool"><option value="">None</option>${catalog.map(t => `<option value="${t.id}" ${nextId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>${item.sample ? '<button type="button" class="button secondary-button" data-action="sample-tool">Try sample</button>' : ''}</div>` : ''}
+  ${item.run ? `<div class="preset-bar"><label>Preset <select id="preset-select" aria-label="Load a saved preset"><option value="">Choose a preset…</option>${presets.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}</select></label><button type="button" class="button secondary-button" data-action="save-preset">Save preset</button><button type="button" class="button secondary-button" data-action="delete-preset" ${presets.length ? '' : 'disabled'}>Delete preset</button><label>Send output to <select data-send-output data-pane="${paneIndex}" aria-label="Send this tool's output to the next tool"><option value="">None</option>${catalog.map(t => `<option value="${t.id}" ${nextId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>${item.sample ? '<button type="button" class="button secondary-button" data-action="sample-tool">Try sample</button>' : ''}${nextId ? '<button type="button" class="button secondary-button" data-action="save-chain-recipe">Save chain as recipe</button>' : ''}</div>` : ''}
   ${dropBanner(item)}
   <div id="tool-widget"></div>
   ${item.run ? `<div class="tool-layout"><section class="tool-panel"><div class="panel-heading"><h2>Input</h2><button data-action="reset-tool" class="text-button">Reset</button></div>
@@ -483,6 +552,320 @@ function toolPage(item, paneIndex = 0, nextId = '') {
   <section id="run-history" class="section" hidden><div class="section-head"><h2>Run history</h2><p>Restore an earlier result from this visit.</p></div><div class="history-chips"></div></section>` : ''}
   <section class="section related"><div class="section-head"><h2>Related tools</h2><a class="subtle-link" href="${groupHref(item.group)}">${groups[item.group].name} ${icon('chevron', 15)}</a></div>
   ${cards(catalog.filter(tool => tool.group === item.group && tool.id !== item.id).slice(0, 6), true)}</section>`;
+}
+let recipeDraft = load('recipe-draft', null) || { name: '', steps: [{ id: '', values: {}, kind: 'auto' }] };
+let recipeAbort = null;
+let recipeResultURLs = [];
+function detectKind(text) {
+  const value = String(text || '').trim();
+  if (!value) return null;
+  const pick = ids => ids.filter(id => byID.has(id));
+  try { JSON.parse(value); if (value.startsWith('{') || value.startsWith('[')) return { label: 'Looks like JSON', ids: pick(['json-formatter', 'json-minifier', 'json-to-xml', 'yaml-to-toml']) }; } catch { /* not JSON */ }
+  if (/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(value)) return { label: 'Looks like a JWT', ids: pick(['jwt-decoder']) };
+  if (/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(value.replace(/\s/g, ''))) return { label: 'Looks like an IBAN', ids: pick(['iban-validator']) };
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return { label: 'Looks like an email address', ids: pick(['email-normalizer']) };
+  if (/^https?:\/\/\S+$/.test(value)) return { label: 'Looks like a URL', ids: pick(['url-encoder', 'meta-tag-generator', 'safelink-decoder']) };
+  if (/^-?[\d\s.+\-*/()^%]+$/.test(value) && /\d/.test(value) && /[+\-*/^()]/.test(value)) return { label: 'Looks like a math expression', ids: pick(['math-evaluator']) };
+  if (/^<\?xml|^<!|^<html[\s>]|^<[a-zA-Z][\w-]*[\s>]/.test(value)) return { label: 'Looks like XML or HTML', ids: pick(['xml-to-json', 'html-formatter']) };
+  const lines = value.split('\n').filter(Boolean);
+  if (lines.length > 1 && lines.every(line => /^\S+=\S*$/.test(line))) return { label: 'Looks like key=value lines', ids: pick(['env-parser', 'properties-parser']) };
+  if (lines.length > 1) {
+    const commas = lines.map(line => (line.match(/,/g) || []).length);
+    if (commas[0] > 0 && commas.every(count => count === commas[0])) return { label: 'Looks like CSV', ids: pick(['csv-to-json', 'csv-viewer']) };
+  }
+  return { label: 'Plain text', ids: pick(['word-counter', 'text-analyzer', 'case-converter']) };
+}
+function recipeFieldEditors(item, values, index) {
+  const fields = item?.fields || [];
+  const primary = fields.find(field => field.type === 'textarea' || field.type === 'text');
+  return fields.filter(field => field.type !== 'files' && field !== primary).map(field => {
+    const current = Object.hasOwn(values, field.id) ? values[field.id] : field.value;
+    const key = `data-step-field="${index}:${field.id}"`;
+    let control;
+    if (field.type === 'checkbox') control = `<input type="checkbox" ${key} ${current ? 'checked' : ''}>`;
+    else if (field.type === 'number') control = `<input type="number" ${key} value="${esc(current ?? '')}">`;
+    else if (field.type === 'select') {
+      const options = (field.options || []).map(option => {
+        const [value, label] = Array.isArray(option) ? option : [option, option];
+        return `<option value="${esc(value)}" ${String(value) === String(current ?? '') ? 'selected' : ''}>${esc(label)}</option>`;
+      }).join('');
+      control = `<select ${key}>${options}</select>`;
+    } else if (field.type === 'color') control = `<input type="color" ${key} value="${esc(current || '#000000')}">`;
+    else control = `<input type="text" ${key} value="${esc(current ?? '')}">`;
+    return `<label class="recipe-field">${esc(field.label)}${control}</label>`;
+  }).join('');
+}
+function recipeStepRows() {
+  const runnable = catalog.filter(tool => tool.run);
+  return recipeDraft.steps.map((step, index) => {
+    const item = byID.get(step.id);
+    const options = `<option value="">Choose a tool…</option>` + runnable.map(tool => `<option value="${tool.id}" ${tool.id === step.id ? 'selected' : ''}>${esc(tool.name)}</option>`).join('');
+    const kindSelect = index > 0 ? `<select data-step-kind="${index}" aria-label="Step ${index + 1} input kind">${[['auto', 'Auto'], ['text', 'Text'], ['files', 'Files']].map(([value, label]) => `<option value="${value}" ${step.kind === value ? 'selected' : ''}>${label}</option>`).join('')}</select>` : '';
+    const editors = item ? `<details class="recipe-step-values"><summary>Step values</summary><div class="recipe-step-fields">${recipeFieldEditors(item, step.values || {}, index) || '<p class="muted">No extra values.</p>'}</div></details>` : '';
+    return `<div class="recipe-step-row"><span class="recipe-step-num">${index + 1}</span><select data-step-tool="${index}" aria-label="Step ${index + 1} tool">${options}</select>${kindSelect}<span class="recipe-step-actions"><button type="button" class="text-button" data-step-move="-1" data-step="${index}" aria-label="Move step up">↑</button><button type="button" class="text-button" data-step-move="1" data-step="${index}" aria-label="Move step down">↓</button><button type="button" class="text-button" data-step-remove="${index}" aria-label="Remove step">×</button></span>${editors}</div>`;
+  }).join('');
+}
+function recipesPage() {
+  const customIds = new Set((state.prefs.recipes || []).map(recipe => recipe.id));
+  const rows = allRecipes().map(recipe => `
+    <div class="recipe-row">
+      <div class="recipe-row-main"><strong>${esc(recipe.title)}</strong><span class="muted">${esc(recipeTextOf(recipe))}</span></div>
+      <span class="recipe-row-actions">
+        <button type="button" class="button secondary-button" data-recipe-run="${esc(recipe.id)}">Run</button>
+        <button type="button" class="button secondary-button" data-recipe-load="${esc(recipe.id)}">Edit</button>
+        ${customIds.has(recipe.id) ? `<button type="button" class="text-button" data-recipe-delete="${esc(recipe.id)}">Delete</button>` : ''}
+      </span>
+    </div>`).join('');
+  return `<div data-recipes-page>
+    ${heading('Recipes', 'Chain runnable tools headlessly. Each step’s output feeds the next step, and only the final result comes back.')}
+    <section class="section"><div class="section-head"><h2>Your recipes and presets</h2><p>Run uses the input below. Edit loads a copy into the builder.</p></div><div class="recipe-list">${rows}</div></section>
+    <section class="section"><div class="section-head"><h2>Builder</h2><p>The main text or file input of each step is fed by the chain. Set the other values per step. Drafts save automatically.</p></div>
+      <label class="recipe-field recipe-name-field">Recipe name<input data-recipe-draft-name value="${esc(recipeDraft.name || '')}" placeholder="My recipe"></label>
+      <div id="recipe-steps">${recipeStepRows()}</div>
+      <div class="recipe-builder-actions"><button type="button" class="button secondary-button" data-recipe-add-step>+ Add step</button><button type="button" class="button secondary-button" data-recipe-save>Save recipe</button></div>
+    </section>
+    <section class="section"><div class="section-head"><h2>Input</h2><p>Paste text or pick files. Batch runs the recipe once per file and packs the results into a ZIP.</p></div>
+      <label class="recipe-field recipe-input-field">Text input<textarea id="recipe-input" rows="5" placeholder="Paste text, JSON, a URL…"></textarea></label>
+      <div class="recipe-input-row"><label class="recipe-field">Files<input type="file" id="recipe-files" multiple></label><label class="recipe-check"><input type="checkbox" id="recipe-batch"> Batch: run per file, ZIP the results</label></div>
+      <p class="muted" id="recipe-detect" role="status"></p>
+      <div class="recipe-run-row"><button type="button" class="button primary-button" data-recipe-run-draft>Run recipe</button><button type="button" class="button secondary-button" data-recipe-stop hidden>Stop</button></div>
+      <ol id="recipe-log" class="recipe-log"></ol>
+      <div id="recipe-result" class="recipe-result" aria-live="polite"></div>
+    </section>
+  </div>`;
+}
+async function runRecipe(recipe, input, hooks = {}) {
+  const steps = recipeStepsOf(recipe);
+  if (!steps.length) throw new Error('This recipe has no steps.');
+  let current = { text: input.text ?? null, files: input.files?.length ? input.files : [] };
+  let lastOutput = null;
+  for (let i = 0; i < steps.length; i++) {
+    if (hooks.signal?.aborted) throw new Error('Recipe stopped.');
+    const step = steps[i];
+    const item = byID.get(step.id);
+    if (!item?.run) throw new Error(`Step ${i + 1} (${step.id || 'empty'}) is not a runnable tool.`);
+    const values = {};
+    for (const field of item.fields || []) {
+      values[field.id] = field.type === 'files' ? [] : field.type === 'checkbox' ? !!field.value : field.type === 'number' ? (field.value ?? '') : (field.value ?? '');
+    }
+    for (const [key, value] of Object.entries(step.values || {})) {
+      const field = (item.fields || []).find(candidate => candidate.id === key);
+      values[key] = field?.type === 'number' ? Number(value) : field?.type === 'checkbox' ? !!value : value;
+    }
+    const fields = item.fields || [];
+    const textField = fields.find(field => field.type === 'textarea' || field.type === 'text');
+    const fileField = fields.find(field => field.type === 'files');
+    const preset = step.values || {};
+    if (fileField && current.files.length && step.kind !== 'text') values[fileField.id] = current.files;
+    if (textField && current.text != null && !Object.hasOwn(preset, textField.id)) {
+      if (step.kind === 'text' || !current.files.length || !fileField) values[textField.id] = current.text;
+    }
+    hooks.onLog?.(`Step ${i + 1}: ${item.name}`);
+    const progress = message => hooks.onLog?.(`  ${item.name}: ${message}`);
+    const output = await item.run(values, { signal: hooks.signal, progress });
+    lastOutput = output;
+    const files = (output?.files || []).map(file => new File([file.blob], file.name, { type: file.blob.type || 'application/octet-stream' }));
+    current = { text: resultText(output), files };
+  }
+  return lastOutput;
+}
+function wireRecipesPage() {
+  const root = document.querySelector('[data-recipes-page]');
+  if (!root) return;
+  const stepsEl = root.querySelector('#recipe-steps');
+  const logEl = root.querySelector('#recipe-log');
+  const resultEl = root.querySelector('#recipe-result');
+  const detectEl = root.querySelector('#recipe-detect');
+  const stopButton = root.querySelector('[data-recipe-stop]');
+  const persistDraft = () => save('recipe-draft', recipeDraft);
+  const renderSteps = () => { stepsEl.innerHTML = recipeStepRows(); };
+  const log = message => {
+    const entry = document.createElement('li');
+    entry.textContent = message;
+    logEl.append(entry);
+    while (logEl.children.length > 200) logEl.firstElementChild.remove();
+  };
+  const showDetect = () => {
+    const value = root.querySelector('#recipe-input')?.value || '';
+    const detected = detectKind(value);
+    if (!detected) { detectEl.textContent = ''; return; }
+    const buttons = detected.ids.map(id => `<button type="button" class="text-button" data-detect-pick="${id}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
+    detectEl.innerHTML = `${esc(detected.label)} — start with: ${buttons}`;
+  };
+  const showFileDetect = files => {
+    if (!files.length) return;
+    const candidates = dropCandidates(files).slice(0, 3);
+    if (!candidates.length) return;
+    const buttons = candidates.map(id => `<button type="button" class="text-button" data-detect-pick="${id}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
+    detectEl.innerHTML = `File looks like ${esc(files[0].name)} — start with: ${buttons}`;
+  };
+  const renderOutput = async (output, batchTexts) => {
+    for (const url of recipeResultURLs) URL.revokeObjectURL(url);
+    recipeResultURLs = [];
+    const parts = [];
+    const text = batchTexts?.length ? batchTexts.join('\n\n---\n\n') : resultText(output);
+    if (text) parts.push(`<pre class="recipe-result-text">${esc(text)}</pre>`);
+    const files = batchTexts ? (output || []) : (output?.files || []);
+    if (files.length > 1) {
+      const packed = await packageFiles(files, 'recipe-results');
+      const url = URL.createObjectURL(packed.blob);
+      recipeResultURLs.push(url);
+      parts.push(`<p><a class="button secondary-button" href="${url}" download="${esc(packed.name)}">Download all (${files.length} files, ZIP)</a></p>`);
+    }
+    for (const file of files) {
+      const url = URL.createObjectURL(file.blob);
+      recipeResultURLs.push(url);
+      parts.push(`<p><a class="button secondary-button" href="${url}" download="${esc(file.name)}">Download ${esc(file.name)}</a></p>`);
+    }
+    resultEl.innerHTML = parts.join('') || '<p class="muted">The recipe finished with no text or file output.</p>';
+  };
+  async function execute(recipe) {
+    if (recipeAbort) { toast('A recipe is already running.'); return; }
+    const text = root.querySelector('#recipe-input')?.value || '';
+    const files = [...(root.querySelector('#recipe-files')?.files || [])];
+    const batch = root.querySelector('#recipe-batch')?.checked && files.length > 1;
+    recipeAbort = new AbortController();
+    stopButton.hidden = false;
+    logEl.innerHTML = '';
+    resultEl.innerHTML = '';
+    const hooks = { signal: recipeAbort.signal, onLog: log };
+    try {
+      log(`Recipe: ${recipe.title || 'Untitled'}`);
+      if (batch) {
+        const allFiles = [];
+        const texts = [];
+        for (const [index, file] of files.entries()) {
+          if (recipeAbort.signal.aborted) throw new Error('Recipe stopped.');
+          log(`File ${index + 1}/${files.length}: ${file.name}`);
+          const output = await runRecipe(recipe, { files: [file] }, hooks);
+          allFiles.push(...(output?.files || []));
+          const outputText = resultText(output);
+          if (outputText) texts.push(`## ${file.name}\n${outputText}`);
+        }
+        await renderOutput(allFiles, texts.length ? texts : null);
+        log(`Done. ${allFiles.length} file(s) produced.`);
+      } else {
+        const output = await runRecipe(recipe, files.length ? { files } : { text }, hooks);
+        await renderOutput(output, null);
+        log('Done.');
+      }
+      toast(`Recipe finished: ${recipe.title || 'Untitled'}`);
+    } catch (error) {
+      log(`Failed: ${error?.message || error}`);
+      toast(`Recipe failed: ${error?.message || error}`);
+    } finally {
+      recipeAbort = null;
+      stopButton.hidden = true;
+    }
+  }
+  root.addEventListener('change', event => {
+    const toolSelect = event.target.closest('[data-step-tool]');
+    if (toolSelect) {
+      const index = Number(toolSelect.dataset.stepTool);
+      recipeDraft.steps[index] = { id: toolSelect.value, values: {}, kind: recipeDraft.steps[index]?.kind || 'auto' };
+      persistDraft(); renderSteps(); return;
+    }
+    const kindSelect = event.target.closest('[data-step-kind]');
+    if (kindSelect) {
+      recipeDraft.steps[Number(kindSelect.dataset.stepKind)].kind = kindSelect.value;
+      persistDraft(); return;
+    }
+    const fieldEl = event.target.closest('[data-step-field]');
+    if (fieldEl) {
+      const [indexRaw, fieldId] = fieldEl.dataset.stepField.split(':');
+      const index = Number(indexRaw);
+      const field = byID.get(recipeDraft.steps[index]?.id)?.fields?.find(candidate => candidate.id === fieldId);
+      recipeDraft.steps[index].values[fieldId] = fieldEl.type === 'checkbox' ? fieldEl.checked : field?.type === 'number' ? (fieldEl.value === '' ? '' : fieldEl.valueAsNumber) : fieldEl.value;
+      persistDraft(); return;
+    }
+    if (event.target.id === 'recipe-files') showFileDetect([...event.target.files]);
+  });
+  root.addEventListener('input', event => {
+    if (event.target.id === 'recipe-input') showDetect();
+    if (event.target.matches('[data-recipe-draft-name]')) { recipeDraft.name = event.target.value; persistDraft(); }
+    if (event.target.matches('[data-step-field]') && event.target.type !== 'checkbox') {
+      const [indexRaw, fieldId] = event.target.dataset.stepField.split(':');
+      const index = Number(indexRaw);
+      const field = byID.get(recipeDraft.steps[index]?.id)?.fields?.find(candidate => candidate.id === fieldId);
+      if (field?.type === 'text' || field?.type === 'password' || field?.type === 'textarea') {
+        recipeDraft.steps[index].values[fieldId] = event.target.value;
+        persistDraft();
+      }
+    }
+  });
+  root.addEventListener('click', event => {
+    const remove = event.target.closest('[data-step-remove]');
+    if (remove) {
+      recipeDraft.steps.splice(Number(remove.dataset.stepRemove), 1);
+      if (!recipeDraft.steps.length) recipeDraft.steps.push({ id: '', values: {}, kind: 'auto' });
+      persistDraft(); renderSteps(); return;
+    }
+    const move = event.target.closest('[data-step-move]');
+    if (move) {
+      const index = Number(move.dataset.step);
+      const target = index + Number(move.dataset.stepMove);
+      if (target < 0 || target >= recipeDraft.steps.length) return;
+      [recipeDraft.steps[index], recipeDraft.steps[target]] = [recipeDraft.steps[target], recipeDraft.steps[index]];
+      persistDraft(); renderSteps(); return;
+    }
+    if (event.target.closest('[data-recipe-add-step]')) {
+      recipeDraft.steps.push({ id: '', values: {}, kind: 'auto' });
+      persistDraft(); renderSteps(); return;
+    }
+    const pick = event.target.closest('[data-detect-pick]');
+    if (pick) {
+      if (!recipeDraft.steps[0] || recipeDraft.steps[0].id) recipeDraft.steps.unshift({ id: pick.dataset.detectPick, values: {}, kind: 'auto' });
+      else recipeDraft.steps[0] = { id: pick.dataset.detectPick, values: {}, kind: 'auto' };
+      persistDraft(); renderSteps();
+      root.querySelector('#recipe-steps')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    const loadButton = event.target.closest('[data-recipe-load]');
+    if (loadButton) {
+      const recipe = allRecipes().find(candidate => candidate.id === loadButton.dataset.recipeLoad);
+      if (!recipe) return;
+      recipeDraft = { name: recipe.title, steps: recipeStepsOf(recipe).map(step => ({ id: step.id, values: { ...step.values }, kind: step.kind })) };
+      if (!recipeDraft.steps.length) recipeDraft.steps.push({ id: '', values: {}, kind: 'auto' });
+      const nameInput = root.querySelector('[data-recipe-draft-name]');
+      if (nameInput) nameInput.value = recipeDraft.name;
+      persistDraft(); renderSteps();
+      root.querySelector('#recipe-steps')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    const deleteButton = event.target.closest('[data-recipe-delete]');
+    if (deleteButton) {
+      state.prefs.recipes = (state.prefs.recipes || []).filter(recipe => recipe.id !== deleteButton.dataset.recipeDelete);
+      save('preferences', state.prefs);
+      render();
+      return;
+    }
+    if (event.target.closest('[data-recipe-save]')) {
+      const name = (root.querySelector('[data-recipe-draft-name]')?.value || recipeDraft.name || '').trim();
+      const steps = recipeDraft.steps.filter(step => step.id && byID.get(step.id)?.run);
+      if (!name || !steps.length) { toast('Name the recipe and pick at least one runnable tool.'); return; }
+      recipeDraft.name = name;
+      const recipe = { id: 'custom-' + Date.now(), title: name, text: steps.map(step => byID.get(step.id).name).join(' → '), steps: steps.map(step => ({ id: step.id, values: { ...step.values }, kind: step.kind || 'auto' })), glyph: 'cyan', icon: 'layers' };
+      state.prefs.recipes = [...(state.prefs.recipes || []), recipe];
+      save('preferences', state.prefs);
+      persistDraft();
+      toast(`Recipe "${name}" saved.`);
+      render();
+      return;
+    }
+    if (event.target.closest('[data-recipe-stop]')) { recipeAbort?.abort(); return; }
+    const runDraft = event.target.closest('[data-recipe-run-draft]');
+    if (runDraft) {
+      const steps = recipeDraft.steps.filter(step => step.id && byID.get(step.id)?.run);
+      if (!steps.length) { toast('Pick at least one runnable tool first.'); return; }
+      void execute({ title: recipeDraft.name || 'Draft recipe', steps });
+      return;
+    }
+    const runSaved = event.target.closest('[data-recipe-run]');
+    if (runSaved) {
+      const recipe = allRecipes().find(candidate => candidate.id === runSaved.dataset.recipeRun);
+      if (recipe) void execute(recipe);
+    }
+  });
 }
 function render() {
   const renderID = ++renderSequence;
@@ -533,6 +916,7 @@ function render() {
   else if (view === 'admin') main.innerHTML = serverAdmin();
   else if (view === 'gallery') { main.innerHTML = galleryPage(); hydrateLibrary(); }
   else if (view === 'guide') main.innerHTML = guidePage();
+  else if (view === 'recipes') { main.innerHTML = recipesPage(); wireRecipesPage(); }
   else if (view) main.innerHTML = heading('Tool unavailable', 'Browse the tools that are available in this LocalKit build.') + '<a class="button primary-button" href="#/browse">Browse tools</a>';
   else main.innerHTML = home();
   if (item) {
@@ -714,10 +1098,11 @@ async function handleWatchFile(file) {
   const action = watchRuleFor(file)?.action || 'drop';
   if (action.startsWith('recipe:')) {
     const recipe = allPipelines().find(p => p.id === action.slice(7));
-    if (recipe && byID.has(recipe.steps[0])) {
+    const firstStep = recipe ? recipeStepsOf(recipe)[0] : null;
+    if (recipe && firstStep && byID.has(firstStep.id)) {
       state.autoChain = recipe;
       toast(`Watch: ${file.name} → ${recipe.title}`);
-      navigate(recipe.steps[0], { files: [file], autoRun: true, dropCandidates: dropCandidates([file]) });
+      navigate(firstStep.id, { files: [file], autoRun: true, dropCandidates: dropCandidates([file]) });
       return;
     }
   } else if (action.startsWith('tool:')) {
@@ -1015,7 +1400,7 @@ function galleryPage() {
   const groups = LIBRARY_KINDS.map(kind => ({ ...kind, items: entries.filter(e => libraryKindOf(e) === kind.id) })).filter(g => g.items.length);
   const body = groups.length ? groups.map(g => `<section class="browse-section"><div class="browse-subhead"><h2>${g.label}</h2><span>${g.items.length} file${g.items.length === 1 ? '' : 's'}</span></div><div class="library-list">${g.items.map(libraryRow).join('')}</div></section>`).join('')
     : `<section>${empty('archive', 'No files yet', 'Run any tool and its output files will be kept here, grouped by type.')}</section>`;
-  return heading('Your files', 'Every file your tools produced, kept in this browser profile.') + `<div class="settings-list"><section><div><h2>Library</h2><p>Newest ${LIBRARY_LIMIT} files are kept in this browser (up to 100 MB each). Large or failed saves are skipped. Clear them any time.</p></div><button type="button" class="button danger-button" data-action="clear-gallery" ${entries.length ? '' : 'disabled'}>Clear library</button></section>${body}</div>
+  return heading('Your files', 'Every file your tools produced, kept in this browser profile.') + `<div class="settings-list"><section><div><h2>Library</h2><p>Newest ${LIBRARY_LIMIT} files are kept in this browser (up to 100 MB each). Large or failed saves are skipped. Clear them any time.</p></div><span class="recipe-row-actions"><button type="button" class="button secondary-button" data-action="backup-gallery" ${entries.length ? '' : 'disabled'}>Download backup (ZIP)</button><button type="button" class="button danger-button" data-action="clear-gallery" ${entries.length ? '' : 'disabled'}>Clear library</button></span></section>${body}</div>
   <dialog id="lib-open-dialog" class="lib-dialog" aria-label="Open with">
     <form method="dialog">
       <h3 data-lib-dialog-title>Open with…</h3>
@@ -1326,12 +1711,13 @@ function wireForm(item, pending, root = document) {
       if (state.autoChain && runID === runSequence) {
         const chain = state.autoChain;
         state.autoChain = null;
-        const next = chain.steps[1];
-        const text = chain.kind === 'text' ? resultText(output) : null;
-        const files = chain.kind === 'files' ? (output.files || []) : null;
-        if (next && byID.has(next) && (text != null || files?.length)) {
-          toast(`Next: ${byID.get(next).name}`);
-          navigate(next, text != null ? { text } : { files });
+        const nextStep = recipeStepsOf(chain)[1];
+        const files = output.files || [];
+        const text = resultText(output);
+        const useFiles = nextStep?.kind === 'files' || (nextStep?.kind !== 'text' && files.length > 0);
+        if (nextStep && byID.has(nextStep.id) && (useFiles ? files.length > 0 : text != null)) {
+          toast(`Next: ${byID.get(nextStep.id).name}`);
+          navigate(nextStep.id, useFiles ? { files } : { text });
           return;
         }
       }
@@ -1998,11 +2384,12 @@ app.addEventListener('click', async event => {
     }
     case 'pipeline': {
       const recipe = allPipelines().find(p => p.id === control.dataset.recipe);
-      if (recipe && byID.has(recipe.steps[0])) {
+      const steps = recipe ? recipeStepsOf(recipe) : [];
+      if (recipe && steps[0] && byID.has(steps[0].id)) {
         onboardDone('pipeline');
         state.autoChain = recipe;
-        navigate(recipe.steps[0]);
-        toast(`Pipeline: run ${byID.get(recipe.steps[0]).name}, then ${byID.get(recipe.steps[1])?.name || recipe.steps[1]} runs automatically.`);
+        navigate(steps[0].id);
+        toast(`Pipeline: run ${byID.get(steps[0].id).name}, then ${byID.get(steps[1]?.id)?.name || steps[1]?.id || 'done'} runs automatically.`);
       }
       break;
     }
@@ -2050,12 +2437,22 @@ app.addEventListener('click', async event => {
       await intake(files);
       break;
     }
+    case 'save-chain-recipe': {
+      const [, routeId] = currentRoute();
+      const ids = [routeId, ...routeChain()].filter(id => byID.get(id)?.run);
+      if (ids.length < 2) { toast('Recipes need at least two runnable tools in the chain.'); break; }
+      const title = ids.map(id => byID.get(id).name).join(' → ');
+      state.prefs.recipes = [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: title, steps: ids.map(id => ({ id, values: {}, kind: 'auto' })), glyph: 'cyan', icon: 'layers' }];
+      save('preferences', state.prefs);
+      toast(`Saved as recipe "${title}". Rename or edit it on the Recipes page.`);
+      break;
+    }
     case 'save-recipe': {
       const title = document.querySelector('[data-recipe-name]')?.value?.trim();
-      const steps = [document.querySelector('[data-recipe-step1]')?.value, document.querySelector('[data-recipe-step2]')?.value];
+      const stepIds = [document.querySelector('[data-recipe-step1]')?.value, document.querySelector('[data-recipe-step2]')?.value];
       const kind = document.querySelector('[data-recipe-kind]')?.value === 'files' ? 'files' : 'text';
-      if (!title || steps.some(id => !byID.has(id))) { toast('Name the recipe and pick two tools.'); break; }
-      state.prefs.recipes = [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: `${byID.get(steps[0]).name} → ${byID.get(steps[1]).name}`, steps, kind, glyph: 'cyan', icon: 'layers' }];
+      if (!title || stepIds.some(id => !byID.has(id))) { toast('Name the recipe and pick two tools.'); break; }
+      state.prefs.recipes = [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: `${byID.get(stepIds[0]).name} → ${byID.get(stepIds[1]).name}`, steps: [{ id: stepIds[0], values: {}, kind: 'auto' }, { id: stepIds[1], values: {}, kind }], glyph: 'cyan', icon: 'layers' }];
       save('preferences', state.prefs);
       toast(`Recipe "${title}" saved.`);
       render();
@@ -2068,10 +2465,11 @@ app.addEventListener('click', async event => {
       break;
     case 'drop-pipeline': {
       const recipe = allPipelines().find(p => p.id === control.dataset.recipe);
-      if (!recipe || !dropState || !byID.has(recipe.steps[0])) break;
+      const firstStep = recipe ? recipeStepsOf(recipe)[0] : null;
+      if (!recipe || !dropState || !firstStep || !byID.has(firstStep.id)) break;
       state.autoChain = recipe;
       onboardDone('pipeline');
-      navigate(recipe.steps[0], { files: dropState.files, dropCandidates: dropState.candidates });
+      navigate(firstStep.id, { files: dropState.files, dropCandidates: dropState.candidates });
       break;
     }
     case 'watch-pick': {
@@ -2258,6 +2656,60 @@ app.addEventListener('click', async event => {
       toast(`Saved ${rules.length} drop rule(s).`);
       break;
     }
+    case 'backup-gallery': {
+      const entries = loadLibrary();
+      if (!entries.length) break;
+      const files = [];
+      const used = new Set();
+      let skipped = 0;
+      for (const entry of entries) {
+        const blob = await libraryBlob(entry);
+        if (!blob) { skipped++; continue; }
+        let name = entry.name || 'file';
+        if (used.has(name)) {
+          const dot = name.lastIndexOf('.');
+          const stem = dot > 0 ? name.slice(0, dot) : name;
+          const ext = dot > 0 ? name.slice(dot) : '';
+          let counter = 2;
+          while (used.has(`${stem} (${counter})${ext}`)) counter++;
+          name = `${stem} (${counter})${ext}`;
+        }
+        used.add(name);
+        files.push({ name, blob });
+      }
+      if (!files.length) { toast('No readable files in the library to back up.'); break; }
+      const packed = await packageFiles(files, 'localkit-library-backup');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(packed.blob);
+      link.download = packed.name;
+      link.setAttribute('data-no-library', '');
+      document.body.append(link);
+      link.click();
+      link.remove();
+      toast(`Library backup downloaded (${files.length} file${files.length === 1 ? '' : 's'}${skipped ? `, ${skipped} skipped` : ''}).`);
+      break;
+    }
+    case 'check-update': {
+      const status = document.querySelector('[data-update-status]');
+      const setStatus = html => { if (status) status.innerHTML = html; };
+      setStatus('Checking GitHub for the latest release…');
+      try {
+        const health = await fetch('/healthz').then(r => r.ok ? r.json() : null);
+        const current = String(health?.appVersion || health?.version || 'dev').replace(/^v/, '');
+        if (!/^\d+\.\d+\.\d+/.test(current)) { setStatus('This is a dev build without a version tag, so update checks do not apply.'); break; }
+        const latest = await fetch('https://api.github.com/repos/mgd34msu/localkit/releases/latest', { headers: { Accept: 'application/vnd.github+json' } }).then(r => r.ok ? r.json() : null);
+        if (!latest?.tag_name) { setStatus('Could not reach GitHub to check for updates (offline, or no release published yet).'); break; }
+        const tag = String(latest.tag_name).replace(/^v/, '');
+        const parts = value => value.split('-')[0].split('.').map(Number);
+        const [a, b] = [parts(current), parts(tag)];
+        const newer = a.some((n, i) => (b[i] ?? 0) > n && a.slice(0, i).every((m, j) => m === (b[j] ?? 0)));
+        if (newer) setStatus(`Version ${esc(tag)} is available — you have ${esc(current)}. <a href="${esc(latest.html_url)}" target="_blank" rel="noreferrer">View the release</a>.`);
+        else setStatus(`You are up to date: version ${esc(current)} is the latest release.`);
+      } catch {
+        setStatus('Could not reach GitHub to check for updates (offline?).');
+      }
+      break;
+    }
     case 'clear-gallery': {
       for (const entry of loadLibrary()) if (entry.blobId) cachedFile('delete', entry.blobId).catch(() => {});
       save('your-files', []);
@@ -2317,6 +2769,32 @@ app.addEventListener('click', async event => {
       };
       input.addEventListener('keydown', e => { if (e.key === 'Enter') commit(); else if (e.key === 'Escape') { committed = true; render(); } });
       input.addEventListener('blur', commit);
+      break;
+    }
+    case 'server-set-password': {
+      const input = document.querySelector('[data-server-password]');
+      const password = input?.value || '';
+      if (password.length < 8) { toast('Password must be at least 8 characters.'); break; }
+      fetch('/api/server', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) })
+        .then(r => r.ok ? r.json() : r.json().catch(() => null))
+        .then(info => {
+          if (info?.ok) {
+            input.value = '';
+            toast('Server password set. Reload the page to sign in with it.');
+            fillServerAdmin();
+          } else toast(info?.error || 'The server rejected that password.');
+        })
+        .catch(() => toast('Could not reach the server to set the password.'));
+      break;
+    }
+    case 'server-clear-password': {
+      fetch('/api/server', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clearPassword: true }) })
+        .then(r => r.ok ? r.json() : r.json().catch(() => null))
+        .then(info => {
+          if (info?.ok) { toast('Server password removed.'); fillServerAdmin(); }
+          else toast(info?.error || 'The server rejected that change.');
+        })
+        .catch(() => toast('Could not reach the server to remove the password.'));
       break;
     }
     case 'save-server': {
@@ -2461,7 +2939,7 @@ document.addEventListener('drop', event => {
   intake(event.dataTransfer.files);
 });
 document.addEventListener('paste', event => {
-  if (event.target.closest('input, textarea, [contenteditable]')) return;
+  if (event.target.closest?.('input, textarea, [contenteditable]')) return;
   if (event.clipboardData.files.length) {
     event.preventDefault();
     const pasted = [...event.clipboardData.files];
@@ -2474,15 +2952,63 @@ document.addEventListener('paste', event => {
     } else intake(pasted);
     return;
   }
-  else if (!currentRoute()[0]) {
+  else {
     const text = event.clipboardData.getData('text');
     if (!text.trim()) return;
+    const [view] = currentRoute();
+    if (view === 'tool') {
+      event.preventDefault();
+      showPasteSuggestions(text, document.querySelector('#tool-form'));
+      return;
+    }
     event.preventDefault();
     let id = 'text-analyzer';
     try { JSON.parse(text); id = 'json-studio'; }
-    catch { if (text.includes('\n') && /[,\t]/.test(text.split('\n')[0])) id = 'csv-studio'; }
+    catch {
+      if (text.includes('\n') && /[,\t]/.test(text.split('\n')[0])) id = 'csv-studio';
+      else { const detected = detectKind(text); if (detected?.ids?.length) id = detected.ids[0]; }
+    }
     navigate(id, { text });
   }
+});
+function showPasteSuggestions(text, anchorEl) {
+  document.querySelector('.clipboard-suggest-bar')?.remove();
+  const detected = detectKind(text);
+  if (!detected) return;
+  const [, arg] = currentRoute();
+  const ids = detected.ids.filter(id => id !== arg).slice(0, 3);
+  if (!ids.length) return;
+  const bar = document.createElement('div');
+  bar.className = 'clipboard-suggest-bar';
+  bar.innerHTML = `<span>${esc(detected.label)}.</span><span>Open in:</span>` +
+    ids.map(id => `<button type="button" class="button secondary-button" data-paste-tool="${esc(id)}">${esc(byID.get(id)?.name || id)}</button>`).join('') +
+    `<button type="button" class="text-button" data-paste-dismiss>Dismiss</button>`;
+  bar.querySelectorAll('[data-paste-tool]').forEach(button => {
+    button.onclick = () => navigate(button.dataset.pasteTool, { text });
+  });
+  bar.querySelector('[data-paste-dismiss]').onclick = () => bar.remove();
+  const panel = anchorEl?.closest('.tool-panel') || document.querySelector('#main');
+  panel?.prepend(bar);
+}
+document.addEventListener('click', event => {
+  const toggle = event.target.closest?.('[data-password-toggle]');
+  if (!toggle) return;
+  const input = toggle.closest('label')?.querySelector('input');
+  if (!input) return;
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  toggle.textContent = show ? 'Hide' : 'Show';
+  toggle.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+});
+document.addEventListener('paste', event => {
+  const form = event.target.closest?.('#tool-form');
+  if (!form) return;
+  const element = event.target;
+  if (element.type === 'password') return;
+  setTimeout(() => {
+    if (!element.isConnected || !element.value?.trim()) return;
+    showPasteSuggestions(element.value, form);
+  }, 0);
 });
 window.addEventListener('vite:preloadError', () => {
   const last = Number(sessionStorage.getItem('lk-chunk-reload') || 0);

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { BlobReader, TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
 import QRCode from 'qrcode';
+import { writePsd } from 'ag-psd';
 
 export const fixturePassphrase = 'a sample fixture passphrase';
 export const encryptedSample = 'Alpine 🔐';
@@ -186,6 +187,21 @@ export async function makeFixtures(directory) {
   await pdf.attach(Buffer.from('attachment fixture'), 'note.txt', { mimeType: 'text/plain' });
   const original = await pdf.save();
   await writeFile(path('document.pdf'), original);
+  {
+    const solid = (w, h, [r, g, b, a]) => {
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let i = 0; i < w * h; i++) { data[i * 4] = r; data[i * 4 + 1] = g; data[i * 4 + 2] = b; data[i * 4 + 3] = a; }
+      return { width: w, height: h, data };
+    };
+    const psdBytes = writePsd({
+      width: 40, height: 40,
+      children: [
+        { name: 'TopBlue', left: 10, top: 10, width: 20, height: 20, opacity: 0.5, imageData: solid(20, 20, [0, 0, 255, 255]) },
+        { name: 'BottomRed', left: 0, top: 0, width: 40, height: 40, opacity: 1, imageData: solid(40, 40, [255, 0, 0, 255]) },
+      ],
+    }, { generateThumbnail: false });
+    await writeFile(path('sample.psd'), Buffer.from(psdBytes));
+  }
   const comparison = await PDFDocument.load(original);
   comparison.getPage(0).drawRectangle({ x: 245, y: 12, width: 45, height: 31, color: rgb(0.16, 0.55, 0.55) });
   await writeFile(path('sample.pdf'), await comparison.save());

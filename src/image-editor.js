@@ -7,6 +7,9 @@ import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const cloneCanvas = src => { const c = mkCanvas(src.width, src.height); c.getContext('2d').drawImage(src, 0, 0); return c; };
 const BLENDS = ['source-over', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'];
+const PSD_BLEND_FROM = { normal: 'source-over', 'pass through': 'source-over', 'color dodge': 'color-dodge', 'linear dodge': 'color-dodge', 'color burn': 'color-burn', 'linear burn': 'color-burn', 'hard light': 'hard-light', 'soft light': 'soft-light', 'vivid light': 'hard-light', 'pin light': 'hard-light', 'linear light': 'hard-light', 'hard mix': 'hard-light' };
+const psdBlendToEditor = mode => PSD_BLEND_FROM[String(mode || '').toLowerCase()] || (BLENDS.includes(mode) ? mode : 'source-over');
+const editorBlendToPsd = blend => blend === 'source-over' ? 'normal' : String(blend || 'source-over').replace(/-/g, ' ');
 const BLEND_LABELS = { 'source-over': 'Normal', 'color-dodge': 'Color dodge', 'color-burn': 'Color burn', 'hard-light': 'Hard light', 'soft-light': 'Soft light' };
 const DEFAULT_FILTER = () => ({ brightness: 100, contrast: 100, saturation: 100, hue: 0, blur: 0, gray: 0, sepia: 0, invert: false });
 const filterString = f => `brightness(${f.brightness}%) contrast(${f.contrast}%) saturate(${f.saturation}%) hue-rotate(${f.hue}deg) blur(${f.blur}px) grayscale(${f.gray}%) sepia(${f.sepia}%)${f.invert ? ' invert(100%)' : ''}`;
@@ -24,7 +27,7 @@ let layerSeq = 0;
 export function mountImageEditor(host) {
   host.innerHTML = `<div class="widget-panel pixlr-editor">
     <div class="widget-controls editor-topbar">
-      <input type="file" accept="image/*" data-open hidden>
+      <input type="file" accept="image/*,.psd" data-open hidden>
     </div>
     <div class="editor-layout">
       <div class="stage-scroll" data-stage-wrap><canvas data-stage width="640" height="420" aria-label="Editable image canvas"></canvas><div class="editor-start" data-start-panel><div class="editor-start-card">${icon('imageplus', 44)}<button type="button" class="button primary-button" data-start-open>Open image</button><button type="button" class="button secondary-button" data-start-create>Create new</button><p class="muted">Open an image, create a blank canvas, or drop a file onto the canvas.</p></div></div></div>
@@ -142,7 +145,7 @@ export function mountImageEditor(host) {
       </aside>
     </div>
     <div class="editor-group editor-export"><strong>Export</strong>
-      <label>Format <select data-format><option value="image/png">PNG</option><option value="image/jpeg">JPEG</option><option value="image/webp">WebP</option></select></label>
+      <label>Format <select data-format><option value="image/png">PNG</option><option value="image/jpeg">JPEG</option><option value="image/webp">WebP</option><option value="psd">Photoshop PSD (.psd)</option></select></label>
       <label>Quality <input type="range" data-quality min="1" max="100" value="92"><span data-quality-value>92</span></label>
       <button type="button" class="button primary-button" data-export>Download image</button>
       <span data-export-link></span>
@@ -1631,7 +1634,50 @@ export function mountImageEditor(host) {
     syncAdjustSliders();
     say(`Loaded ${w}×${h}px. Studio tools on the left, layers on the right.`);
   };
+  const loadPsdFile = async file => {
+    try {
+      const { readPsd } = await import('ag-psd');
+      const psd = readPsd(await file.arrayBuffer(), { useImageData: true });
+      if (!psd.width || !psd.height) throw new Error('Empty PSD.');
+      const flat = [];
+      const walk = nodes => { for (const node of nodes || []) { if (node.children) walk(node.children); else flat.push(node); } };
+      walk(psd.children);
+      flat.reverse(); // ag-psd lists top-to-bottom; the editor stacks bottom-to-top.
+      const imported = [];
+      let skipped = 0;
+      for (const node of flat) {
+        const nodeW = node.width ?? ((node.right ?? 0) - (node.left || 0));
+        const nodeH = node.height ?? ((node.bottom ?? 0) - (node.top || 0));
+        if (!node.imageData || !nodeW || !nodeH) { skipped++; continue; }
+        const c = mkCanvas(nodeW, nodeH);
+        c.getContext('2d').putImageData(node.imageData, 0, 0);
+        imported.push(rasterLayer(node.name || 'Layer', c, {
+          x: node.left || 0, y: node.top || 0,
+          opacity: node.opacity == null ? 1 : Math.max(0, Math.min(1, node.opacity > 1 ? node.opacity / 255 : node.opacity)),
+          blend: psdBlendToEditor(node.blendMode),
+          visible: !node.hidden,
+        }));
+      }
+      if (!imported.length) { say('That PSD has no readable raster layers.'); return; }
+      doc = { w: psd.width, h: psd.height };
+      layers = imported;
+      activeId = layers[layers.length - 1].id;
+      selection = null;
+      cropRect = null;
+      cloneSource = null;
+      borderState = null;
+      originalSnapshot = snapshot();
+      resetHistory('Open PSD');
+      syncDocInputs();
+      render();
+      renderLayers();
+      renderProps();
+      syncAdjustSliders();
+      say(`Loaded PSD ${doc.w}×${doc.h}px with ${layers.length} layer${layers.length === 1 ? '' : 's'}${skipped ? ` (${skipped} unreadable layer${skipped === 1 ? '' : 's'} skipped)` : ''}.`);
+    } catch { say('Could not read that PSD file.'); }
+  };
   const loadFile = async file => {
+    if (/\.psd$/i.test(file.name) || (file.type || '').includes('photoshop')) { await loadPsdFile(file); return; }
     try { await loadBitmap(await createImageBitmap(file), file.name.replace(/\.[^.]+$/, '')); }
     catch { say('Could not load that image.'); }
   };
@@ -1646,18 +1692,59 @@ export function mountImageEditor(host) {
     if (!layers.length) { say('Open an image first.'); return; }
     render();
     const format = $('[data-format]').value;
-    const blob = await new Promise(resolve => composite.toBlob(resolve, format, Number(qualityInput.value) / 100));
+    let blob = null;
+    let fileName = 'edited-image.png';
+    if (format === 'psd') {
+      try {
+        const { writePsd } = await import('ag-psd');
+        const children = [];
+        // Editor layers stack bottom-to-top; PSD children are top-to-bottom.
+        for (let i = layers.length - 1; i >= 0; i--) {
+          const l = layers[i];
+          const frame = mkCanvas(doc.w, doc.h);
+          renderLayerInto(frame.getContext('2d'), l);
+          const data = frame.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h);
+          let minX = doc.w; let minY = doc.h; let maxX = -1; let maxY = -1;
+          for (let y = 0; y < doc.h; y++) for (let x = 0; x < doc.w; x++) {
+            if (data.data[(y * doc.w + x) * 4 + 3] > 0) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+          if (maxX < 0) continue;
+          const trimmed = mkCanvas(maxX - minX + 1, maxY - minY + 1);
+          trimmed.getContext('2d').putImageData(data, -minX, -minY);
+          children.push({
+            name: l.name || 'Layer',
+            left: minX, top: minY, width: trimmed.width, height: trimmed.height,
+            opacity: Math.max(0, Math.min(1, l.opacity ?? 1)),
+            blendMode: editorBlendToPsd(l.blend),
+            hidden: !l.visible,
+            imageData: trimmed.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, trimmed.width, trimmed.height),
+          });
+        }
+        if (!children.length) throw new Error('No visible layer content.');
+        const bytes = writePsd({ width: doc.w, height: doc.h, children }, { generateThumbnail: false });
+        blob = new Blob([bytes], { type: 'image/vnd.adobe.photoshop' });
+        fileName = 'edited-image.psd';
+      } catch { say('PSD export failed in this browser.'); return; }
+    } else {
+      blob = await new Promise(resolve => composite.toBlob(resolve, format, Number(qualityInput.value) / 100));
+      const ext = format.split('/')[1].replace('jpeg', 'jpg');
+      fileName = 'edited-image.' + ext;
+    }
     if (!blob) { say('Export failed in this browser.'); return; }
-    const ext = format.split('/')[1].replace('jpeg', 'jpg');
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = 'edited-image.' + ext;
+    link.download = fileName;
     link.className = 'button primary-button';
-    link.textContent = 'Download edited-image.' + ext;
+    link.textContent = 'Download ' + fileName;
     const holder = $('[data-export-link]');
     holder.innerHTML = '';
     holder.append(link);
-    say(`Exported ${doc.w}×${doc.h} ${ext.toUpperCase()}.`);
+    say(`Exported ${doc.w}×${doc.h} ${format === 'psd' ? 'PSD' : fileName.split('.').pop().toUpperCase()}.`);
   });
   const doReset = () => {
     if (!originalSnapshot) { say('Open an image first.'); return; }

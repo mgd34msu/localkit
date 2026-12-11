@@ -39,6 +39,8 @@ Server settings can be changed in **Settings → Server & HTTPS** (applied live,
 | `HTTPS_ENABLED` | off unless cert/key set | Serve HTTPS alongside HTTP |
 | `TLS_CERT` | — | Path to a PEM certificate file |
 | `TLS_KEY` | — | Path to a PEM key file |
+| `LOCALKIT_PASSWORD` | — | Optional password every visitor must enter (any username); also settable in Settings |
+| `LOCALKIT_PROFILE` | `full` | `slim` at build time drops TeX, OCR, ffmpeg, DuckDB, and SQLite payloads |
 
 Example `.env`:
 
@@ -57,7 +59,9 @@ The self-host guide in the app (sidebar → **Self-host guide**) documents the s
 - **Studios** — full editor suites that open like real applications (Pixlr-style Image Editor with layers, Acrobat-style PDF Studio, Excel-style Data Studio, Premiere-style Video Studio, Audacity-style Audio Studio, a Markdown editor with split preview, Illustrator-style Vector Studio, Canva-style Social Studio, Bitwarden-style Vault, ezgif-style GIF Editor).
 - **Your Files** — outputs from every tool are kept in your browser profile, grouped by type, with rename, delete, download, and open/open-with into the right editor.
 - **Browse by subcategory** — every category page groups its tools (for example Images → Icons & favicons, Edit & effects, Convert & compress), and the sidebar groups related categories.
-- **Chaining** — “Send output to” feeds one tool’s result into the next tool automatically.
+- **Chaining** — “Send output to” feeds one tool’s result into the next tool automatically, and **Recipes** (sidebar) run whole pipelines headlessly with per-step values, saved recipes, and batch ZIP output.
+- **PSD support** — the Image Editor opens and exports layered Photoshop `.psd` files.
+- **Smart paste** — pasting JSON, a JWT, a URL, CSV, or math suggests the matching tool instead of landing as plain text.
 - **Search** with Ctrl/⌘+K, favorites, recent files, presets, and drop-a-file-anywhere tool matching.
 
 Plain LAN HTTP works for general file processing. Use localhost or HTTPS for camera/microphone tools and service-worker offline caching.

@@ -1245,3 +1245,177 @@ tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full 
     return { html: chaptersHtml.join('\n'), stats: { Chapters: spineRefs.length } };
   } finally { await reader.close(); }
 });
+const attachMime = name => {
+  const ext = name.split('.').pop()?.toLowerCase();
+  return { txt: 'text/plain', md: 'text/markdown', html: 'text/html', json: 'application/json', xml: 'application/xml', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', csv: 'text/csv', zip: 'application/zip' }[ext] || 'application/octet-stream';
+};
+tools['pdf-attach-files'] = tool('Embed files into a PDF as attachments (like Stirling PDF “Attach files”), readable by any PDF viewer.', [
+  pdf, password, files('*/*', true, 'Files to attach', 'attachments'),
+], async ({ files: chosen, attachments, password: key }, { signal }) => {
+  const file = requireFile(chosen);
+  const list = attachments?.length ? attachments : [];
+  if (!list.length) throw new Error('Choose at least one file to attach.');
+  const document = await loadPDF(file, key, signal);
+  const names = [];
+  for (const item of list) {
+    const name = basename(item.name) || 'attachment';
+    await document.attach(await bytesOf(item), name, { mimeType: attachMime(name) });
+    names.push(name);
+  }
+  const out = await document.save();
+  return {
+    files: [pdfDownload(safeName(file).replace(/\.pdf$/i, '') + '-attached', out)],
+    stats: { Pages: document.getPageCount(), Attached: list.length, Files: names.join(', ') },
+  };
+});
+tools['pdf-scale-pages'] = tool('Scale page content up or down inside the original page size (Adjust PDF scale, like Stirling PDF).', [
+  pdf, password, pageField, number('scale', 'Scale (%)', 50, { min: 1, max: 500 }),
+], async ({ files: chosen, password: key, pages: range, scale }, { signal, progress }) => {
+  const file = requireFile(chosen);
+  const { PDFDocument } = await lib();
+  const source = await loadPDF(file, key, signal);
+  const count = source.getPageCount();
+  const selected = new Set(pages(range, count));
+  const out = await PDFDocument.create();
+  out.setTitle(source.getTitle() || '');
+  const factor = scale / 100;
+  for (let i = 0; i < count; i++) {
+    progress?.(i / count, `Scaling page ${i + 1} of ${count}`);
+    const srcPage = source.getPage(i);
+    if (!selected.has(i)) {
+      const [copied] = await out.copyPages(source, [i]);
+      out.addPage(copied);
+      continue;
+    }
+    if (!srcPage.node.Contents()) {
+      const [copied] = await out.copyPages(source, [i]);
+      out.addPage(copied);
+      continue;
+    }
+    const { width, height } = srcPage.getSize();
+    const form = await out.embedPage(srcPage);
+    const page = out.addPage([width, height]);
+    page.drawPage(form, { x: (width - width * factor) / 2, y: (height - height * factor) / 2, width: width * factor, height: height * factor });
+  }
+  const bytes = await out.save();
+  return {
+    files: [pdfDownload(safeName(file).replace(/\.pdf$/i, '') + '-scaled', bytes)],
+    stats: { Pages: count, Scaled: selected.size, 'Scale (%)': scale },
+  };
+});
+tools['pdf-split-bookmarks'] = tool('Split a PDF into one file per top-level bookmark, packed into a ZIP.', [
+  pdf, password,
+], async ({ files: chosen, password: key }, { signal }) => {
+  const file = requireFile(chosen);
+  const view = await pdfView(file, key);
+  const outline = await view.getOutline().catch(() => null);
+  if (!outline?.length) throw new Error('This PDF has no bookmarks to split by.');
+  const starts = [];
+  for (const item of outline) {
+    const dest = typeof item.dest === 'string' ? await view.getDestination(item.dest) : item.dest;
+    if (!dest?.length) continue;
+    const pageIndex = await view.getPageIndex(dest[0]).catch(() => -1);
+    if (pageIndex >= 0) starts.push({ title: item.title || `Page ${pageIndex + 1}`, pageIndex });
+  }
+  if (!starts.length) throw new Error('None of the bookmarks point at pages in this PDF.');
+  starts.sort((a, b) => a.pageIndex - b.pageIndex);
+  const source = await loadPDF(file, key, signal);
+  const { PDFDocument } = await lib();
+  const total = source.getPageCount();
+  const base = safeName(file).replace(/\.pdf$/i, '');
+  const items = [];
+  for (let i = 0; i < starts.length; i++) {
+    const from = starts[i].pageIndex;
+    const to = (starts[i + 1]?.pageIndex ?? total) - 1;
+    if (to < from) continue;
+    const part = await PDFDocument.create();
+    const indices = Array.from({ length: to - from + 1 }, (_, k) => from + k);
+    const copied = await part.copyPages(source, indices);
+    for (const page of copied) part.addPage(page);
+    part.setTitle(starts[i].title);
+    const bytes = await part.save();
+    const slug = starts[i].title.replace(/[^\w.-]+/g, '-').replace(/^-|-$/g, '') || `part-${i + 1}`;
+    items.push({ name: `${base}-${String(i + 1).padStart(2, '0')}-${slug}.pdf`, blob: new Blob([bytes], { type: 'application/pdf' }) });
+  }
+  if (!items.length) throw new Error('No bookmark ranges could be built.');
+  return {
+    files: [await zipOutputs(`${base}-by-bookmarks`, items)],
+    stats: { Bookmarks: starts.length, Parts: items.length, Pages: total },
+  };
+});
+tools['pdf-validate'] = tool('Check that a PDF parses cleanly and report its version, page count, encryption, and metadata.', [
+  pdf, password,
+], async ({ files: chosen, password: key }, { signal }) => {
+  const file = requireFile(chosen);
+  const header = new TextDecoder().decode((await bytesOf(file)).subarray(0, 8)).trim();
+  const fail = error => ({
+    text: `Invalid PDF\n\n${error.message || String(error)}`,
+    stats: { Valid: 'No', Header: header || 'none' },
+    files: [download(safeName(file).replace(/\.pdf$/i, '') + '-validation.txt', `Invalid PDF\n${error.message || String(error)}\n`, 'text/plain')],
+  });
+  let document;
+  try { document = await loadPDF(file, key, signal); } catch (error) { return fail(error); }
+  const title = document.getTitle();
+  const lines = [
+    'Valid PDF',
+    `Header: ${header}`,
+    `Pages: ${document.getPageCount()}`,
+    `Title: ${title || '(none)'}`,
+    `Author: ${document.getAuthor() || '(none)'}`,
+    `Creator: ${document.getCreator() || '(none)'}`,
+    `Encrypted: ${document.isEncrypted ? 'yes (opened with the supplied password)' : 'no'}`,
+  ];
+  return {
+    text: lines.join('\n'),
+    stats: { Valid: 'Yes', Pages: document.getPageCount(), 'PDF version': header.replace('%PDF-', '') || 'unknown' },
+    files: [download(safeName(file).replace(/\.pdf$/i, '') + '-validation.txt', lines.join('\n') + '\n', 'text/plain')],
+  };
+});
+tools['pdf-color-adjust'] = tool('Rasterize pages and adjust colors: grayscale, invert, or black-and-white threshold (Stirling PDF “Adjust colors”).', [
+  pdf, password, pageField, choice('mode', 'Adjustment', ['Grayscale', 'Invert', 'Black and white']),
+  number('threshold', 'Black-and-white threshold (0–255)', 160, { min: 0, max: 255 }),
+], async ({ files: chosen, password: key, pages: range, mode, threshold }, { signal, progress }) => {
+  const file = requireFile(chosen);
+  const { PDFDocument } = await lib();
+  const source = await loadPDF(file, key, signal);
+  const view = await pdfView(file, key);
+  const count = source.getPageCount();
+  const selected = new Set(pages(range, count));
+  const out = await PDFDocument.create();
+  out.setTitle(source.getTitle() || '');
+  for (let i = 0; i < count; i++) {
+    progress?.(i / count, `Adjusting page ${i + 1} of ${count}`);
+    if (!selected.has(i)) {
+      const [copied] = await out.copyPages(source, [i]);
+      out.addPage(copied);
+      continue;
+    }
+    const { canvas } = await renderPage(view, i, 1.5);
+    const ctx = canvas.getContext('2d');
+    if (mode === 'Black and white') {
+      const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const data = image.data;
+      for (let p = 0; p < data.length; p += 4) {
+        const lum = Math.round(0.2126 * data[p] + 0.7152 * data[p + 1] + 0.0722 * data[p + 2]);
+        const v = lum > threshold ? 255 : 0;
+        data[p] = data[p + 1] = data[p + 2] = v;
+      }
+      ctx.putImageData(image, 0, 0);
+    } else {
+      ctx.save();
+      ctx.filter = mode === 'Grayscale' ? 'grayscale(1)' : 'invert(1)';
+      ctx.drawImage(canvas, 0, 0);
+      ctx.restore();
+    }
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    const image = await out.embedJpg(new Uint8Array(await blob.arrayBuffer()));
+    const { width, height } = source.getPage(i).getSize();
+    const page = out.addPage([width, height]);
+    page.drawImage(image, { x: 0, y: 0, width, height });
+  }
+  const bytes = await out.save();
+  return {
+    files: [pdfDownload(safeName(file).replace(/\.pdf$/i, '') + '-adjusted', bytes)],
+    stats: { Pages: count, Adjusted: selected.size, Mode: mode },
+  };
+});

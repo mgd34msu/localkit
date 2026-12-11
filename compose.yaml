@@ -1,6 +1,10 @@
 services:
   localkit:
-    build: .
+    build:
+      context: .
+      args:
+        # Set to slim on low-power hosts to drop TeX, OCR, ffmpeg, DuckDB, and SQLite payloads.
+        LOCALKIT_PROFILE: full
     image: localkit:local
     ports:
       - "${LOCALKIT_BIND:-0.0.0.0}:${LOCALKIT_PORT:-8318}:8318"

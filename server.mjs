@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { createSecureContext } from 'node:tls';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,7 +26,23 @@ const policy = [
 
 // Server configuration, lowest to highest precedence:
 // defaults < persisted settings (localkit-server.json) < .env file < environment variables.
-// Keys: HOST, PORT (HTTP), HTTPS_PORT, HTTPS_ENABLED (1/0), TLS_CERT, TLS_KEY.
+// Keys: HOST, PORT (HTTP), HTTPS_PORT, HTTPS_ENABLED (1/0), TLS_CERT, TLS_KEY,
+// LOCALKIT_PASSWORD (or precomputed LOCALKIT_PASSWORD_HASH) for optional Basic auth.
+const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+function hashPassword(password) {
+  const salt = randomBytes(16);
+  const key = scryptSync(String(password), salt, 64, SCRYPT);
+  return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('hex')}$${key.toString('hex')}`;
+}
+function verifyPassword(password, stored) {
+  try {
+    const [scheme, n, r, p, saltHex, keyHex] = String(stored || '').split('$');
+    if (scheme !== 'scrypt') return false;
+    const key = scryptSync(String(password), Buffer.from(saltHex, 'hex'), 64, { N: Number(n), r: Number(r), p: Number(p), maxmem: SCRYPT.maxmem });
+    const expected = Buffer.from(keyHex, 'hex');
+    return key.length === expected.length && timingSafeEqual(key, expected);
+  } catch { return false; }
+}
 const configFile = resolve(serverDir, 'localkit-server.json');
 const legacyBindFile = resolve(serverDir, 'localkit-bind.json');
 const tlsDir = resolve(serverDir, 'localkit-tls');
@@ -83,11 +100,16 @@ const state = {
   httpsServer: null,
 };
 if (state.host === 'localhost') state.host = '127.0.0.1';
+const envPasswordHash = envValue('LOCALKIT_PASSWORD_HASH');
+const envPassword = envValue('LOCALKIT_PASSWORD');
+state.passwordHash = envPasswordHash || (envPassword ? hashPassword(envPassword) : (persisted.passwordHash || null));
+state.passwordSource = (envPasswordHash || envPassword) ? 'env' : state.passwordHash ? 'settings' : null;
 function persist() {
   try {
     writeFileSync(configFile, JSON.stringify({
       host: state.host, httpPort: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled,
       tlsUploaded: Boolean(state.certPath === uploadedCert && state.keyPath === uploadedKey),
+      passwordHash: state.passwordSource === 'env' ? undefined : (state.passwordHash || undefined),
     }, null, 2));
   } catch { /* persistence is best-effort */ }
 }
@@ -102,6 +124,16 @@ const handler = async (request, response) => {
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('X-Content-Type-Options', 'nosniff');
   const pathname = decodeURIComponent(new URL(request.url, 'http://localkit.local').pathname);
+  if (state.passwordHash && pathname !== '/healthz') {
+    const header = request.headers.authorization || '';
+    const decoded = header.startsWith('Basic ') ? Buffer.from(header.slice(6), 'base64').toString('utf8') : '';
+    const separator = decoded.indexOf(':');
+    const authenticated = separator > 0 && verifyPassword(decoded.slice(separator + 1), state.passwordHash);
+    if (!authenticated) {
+      response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="LocalKit", charset="UTF-8"', 'Content-Type': 'text/plain; charset=utf-8' }).end('LocalKit requires a password.');
+      return;
+    }
+  }
   if (pathname === '/api/bind' || pathname === '/api/server') {
     if (request.method !== 'POST') { response.writeHead(405, { Allow: 'POST' }).end(); return; }
     let body = '';
@@ -147,7 +179,7 @@ const handler = async (request, response) => {
       // preflight above cover the common failures with a real 400; anything
       // else rolls back inside applyServerConfig and is logged server-side.
       response.on('finish', () => { applyServerConfig(payload).catch(error => console.error('Server settings failed:', error.message)); });
-      json(response, { ok: true, host: nextHost, httpPort: nextHttpPort, httpsPort: nextHttpsPort, httpsEnabled: nextHttpsEnabled });
+      json(response, { ok: true, host: nextHost, httpPort: nextHttpPort, httpsPort: nextHttpsPort, httpsEnabled: nextHttpsEnabled, hasPassword: payload.password != null ? true : payload.clearPassword ? false : Boolean(state.passwordHash) });
     });
     return;
   }
@@ -156,12 +188,13 @@ const handler = async (request, response) => {
     return;
   }
   try {
-    if (pathname === '/healthz') { const bp = loadBuildProfile(); return json(response, { ok: true, version: bp.version, profile: bp.profile, host: state.host, port: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled, uptimeSec: Math.floor((Date.now() - startedAt) / 1000) }); }
+    if (pathname === '/healthz') { const bp = loadBuildProfile(); return json(response, { ok: true, version: bp.version, appVersion: bp.appVersion || 'dev', profile: bp.profile, host: state.host, port: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled, hasPassword: Boolean(state.passwordHash), uptimeSec: Math.floor((Date.now() - startedAt) / 1000) }); }
     if (pathname === '/api/stats') {
       const bp = loadBuildProfile();
       return json(response, {
-        version: bp.version, profile: bp.profile, removedEngines: bp.removedEngines || [], host: state.host, port: state.httpPort,
+        version: bp.version, appVersion: bp.appVersion || 'dev', profile: bp.profile, removedEngines: bp.removedEngines || [], host: state.host, port: state.httpPort,
         httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled, tlsHasCert: Boolean(state.certPath && state.keyPath),
+        hasPassword: Boolean(state.passwordHash), passwordSource: state.passwordSource,
         startedAt: new Date(startedAt).toISOString(), uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
         requests: stats.requests, bytesServed: stats.bytes, topPaths: [...stats.paths].sort((a, b) => b[1] - a[1]).slice(0, 10),
       });
@@ -248,6 +281,10 @@ function serverPayloadIssues(payload = {}) {
   const certPath = replacingCreds ? uploadedCert : state.certPath;
   const keyPath = replacingCreds ? uploadedKey : state.keyPath;
   if (nextHttpsEnabled && (!certPath || !keyPath)) return 'HTTPS needs a certificate and key. Upload them in Settings or set TLS_CERT and TLS_KEY.';
+  if (payload.password != null || payload.clearPassword) {
+    if (state.passwordSource === 'env') return 'The password is set by LOCALKIT_PASSWORD or LOCALKIT_PASSWORD_HASH and cannot be changed in Settings.';
+    if (payload.password != null && (typeof payload.password !== 'string' || payload.password.length < 8)) return 'Password must be at least 8 characters.';
+  }
   return null;
 }
 async function applyServerConfig(payload = {}) {
@@ -275,7 +312,12 @@ async function applyServerConfig(payload = {}) {
   const previous = {
     host: state.host, httpPort: state.httpPort, httpsPort: state.httpsPort,
     httpsEnabled: state.httpsEnabled, certPath: state.certPath, keyPath: state.keyPath,
+    passwordHash: state.passwordHash, passwordSource: state.passwordSource,
   };
+  if (payload.password != null || payload.clearPassword) {
+    state.passwordHash = payload.clearPassword ? null : hashPassword(payload.password);
+    state.passwordSource = state.passwordHash ? 'settings' : null;
+  }
   try {
     state.host = nextHost;
     state.certPath = certPath;
@@ -321,6 +363,8 @@ async function applyServerConfig(payload = {}) {
     state.httpsEnabled = previous.httpsEnabled;
     state.certPath = previous.certPath;
     state.keyPath = previous.keyPath;
+    state.passwordHash = previous.passwordHash;
+    state.passwordSource = previous.passwordSource;
     try {
       // If the original HTTP listener is still healthy (the failure happened
       // before it was swapped), keep it: closing it would also drop any

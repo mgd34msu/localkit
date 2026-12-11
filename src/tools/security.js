@@ -695,3 +695,356 @@ tools['shamir-secret-sharing'] = tool('Split a secret into shares where any k of
   }
   return { stats: { Shares: parsed.length, Bytes: out.length }, text: decoder.decode(out) };
 });
+tools['bip39-generator'] = tool('Generate a fresh BIP39 mnemonic recovery phrase.', [
+  choice('words', 'Phrase length (words)', ['12', '15', '18', '21', '24']),
+], async ({ words }) => {
+  const [{ generateMnemonic }, { wordlist }] = await Promise.all([
+    import('@scure/bip39'),
+    import('@scure/bip39/wordlists/english.js'),
+  ]);
+  const bits = Number(words) * 11 * 32 / 33;
+  const phrase = generateMnemonic(wordlist, bits);
+  return {
+    text: phrase,
+    stats: { Words: Number(words), 'Entropy bits': bits },
+    files: [download('mnemonic.txt', phrase + '\n', 'text/plain')],
+  };
+});
+tools['token-generator'] = tool('Generate bulk random machine tokens (hex, alphanumeric, or base64url).', [
+  number('count', 'How many tokens', 10, { min: 1, max: 500 }), number('length', 'Characters each', 32, { min: 1, max: 512 }),
+  choice('charset', 'Charset', ['Hexadecimal', 'Alphanumeric', 'Base64url']),
+], ({ count, length, charset }) => {
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    if (charset === 'Hexadecimal') out.push(asHex(random(Math.ceil(length / 2))).slice(0, length));
+    else if (charset === 'Base64url') out.push(base64url(random(Math.ceil(length * 3 / 4))).slice(0, length));
+    else out.push(gen(alphabetSets.lower + alphabetSets.upper + alphabetSets.digits, length));
+  }
+  return { text: out.join('\n'), stats: { Tokens: count, 'Characters each': length } };
+});
+const COMMON_PASSWORDS = new Set(['password', '123456', '123456789', 'qwerty', '12345678', '111111', '123123', 'abc123', 'password1', 'iloveyou', 'admin', 'welcome', 'monkey', 'dragon', 'football', 'letmein', 'sunshine', 'master', 'shadow', 'superman', 'trustno1', '1234567', '1234567890', '000000', '654321', 'charlie', 'aa123456', 'donald', 'freedom', 'whatever', 'qazwsx', 'michael', 'ninja', 'mustang', 'password123', '12345', '1234', 'login', 'princess', 'solo', 'starwars', 'football1', 'baseball', 'killer', 'hockey', 'george', 'computer', 'jennifer', 'jordan', 'tigger', 'buster', 'scooter', 'sierra', 'summer', 'winter', 'spring', 'autumn', 'hello', 'world', 'secret', 'god', 'sex', 'love', '123qwe', 'qwe123', '1q2w3e', 'zxcvbnm', 'pokemon', 'naruto', 'lol123', 'test123', 'test', 'user', 'guest', 'root', 'demo', 'localkit']);
+const DICTIONARY_WORDS = ['the', 'of', 'and', 'in', 'to', 'was', 'is', 'for', 'on', 'with', 'as', 'by', 'at', 'an', 'be', 'have', 'not', 'are', 'but', 'what', 'your', 'when', 'we', 'can', 'said', 'there', 'use', 'each', 'which', 'she', 'how', 'will', 'other', 'about', 'out', 'many', 'then', 'them', 'these', 'so', 'some', 'her', 'would', 'make', 'like', 'him', 'into', 'time', 'has', 'look', 'two', 'more', 'write', 'number', 'people', 'where', 'water', 'room', 'animal', 'life', 'hand', 'part', 'child', 'eye', 'woman', 'place', 'work', 'week', 'case', 'point', 'government', 'company', 'system', 'program', 'question', 'night', 'home', 'over', 'such', 'through', 'example', 'service', 'access', 'online', 'security', 'computer', 'internet', 'password', 'secret', 'welcome', 'summer', 'winter', 'spring', 'autumn', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+tools['password-strength'] = tool('Estimate password entropy, crack time, and weak patterns. Nothing leaves this browser.', [
+  field('password', 'Password to analyse', '', 'password'),
+], ({ password }) => {
+  const value = String(password || '');
+  if (!value) throw new Error('Enter a password to analyse.');
+  const lower = value.toLowerCase();
+  let pool = 0;
+  if (/[a-z]/.test(value)) pool += 26;
+  if (/[A-Z]/.test(value)) pool += 26;
+  if (/\d/.test(value)) pool += 10;
+  if (/[^A-Za-z0-9]/.test(value)) pool += 33;
+  if (/[^\x00-\x7F]/.test(value)) pool += 64;
+  let entropy = pool ? value.length * Math.log2(pool) : 0;
+  const issues = [];
+  if (COMMON_PASSWORDS.has(lower)) { issues.push('This is one of the most common passwords in the world.'); entropy *= 0.05; }
+  if (/(.)\1{2,}/.test(value)) { issues.push('Long runs of the same character are easy to guess.'); entropy *= 0.7; }
+  if (/(?:abc|bcd|cde|def|efg|fgh|ghi|hij|ijk|jkl|klm|lmn|mno|nop|opq|pqr|qrs|rst|stu|tuv|uvw|vwx|wxy|xyz|012|123|234|345|456|567|678|789)/.test(lower)) { issues.push('Contains a simple character sequence.'); entropy *= 0.8; }
+  if (['qwertyuiop', 'asdfghjkl', 'zxcvbnm'].some(row => row.includes(lower.slice(0, 4)) && lower.length >= 4 && [...lower.slice(0, 4)].every((c, i) => row.indexOf(c) === row.indexOf(lower[0]) + i))) { issues.push('Contains a keyboard walk.'); entropy *= 0.8; }
+  if (/(?:19|20)\d{2}/.test(value)) { issues.push('Contains a year — dates are guessed early.'); entropy *= 0.85; }
+  const dictHit = DICTIONARY_WORDS.filter(w => w.length >= 4 && lower.includes(w));
+  if (dictHit.length) { issues.push(`Contains dictionary word(s): ${[...new Set(dictHit)].join(', ')}.`); entropy *= Math.pow(0.6, Math.min(2, dictHit.length)); }
+  if (value.length < 12) issues.push('Under 12 characters — length is the strongest lever.');
+  if (!/[^A-Za-z0-9]/.test(value)) issues.push('No symbols; adding some enlarges the alphabet.');
+  const guesses = Math.pow(2, Math.max(0, entropy - 1));
+  const fmtDuration = seconds => {
+    if (!Number.isFinite(seconds)) return 'forever';
+    if (seconds < 1) return 'instantly';
+    const units = [['year', 31557600], ['month', 2629800], ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]];
+    for (const [name, size] of units) if (seconds >= size) { const n = Math.floor(seconds / size); return `about ${n} ${name}${n === 1 ? '' : 's'}`; }
+    return 'instantly';
+  };
+  const verdict = entropy < 28 ? 'Very weak' : entropy < 45 ? 'Weak' : entropy < 65 ? 'Fair' : entropy < 90 ? 'Strong' : 'Excellent';
+  const text = [
+    `Verdict: ${verdict} (${Math.round(entropy)} bits of estimated entropy)`,
+    '',
+    `Average crack time — online throttled (100 guesses/hour): ${fmtDuration(guesses / (100 / 3600))}`,
+    `Average crack time — offline farm (10 billion guesses/second): ${fmtDuration(guesses / 1e10)}`,
+    '',
+    ...(issues.length ? ['Issues:', ...issues.map(x => `- ${x}`)] : ['No obvious weak patterns found.']),
+  ].join('\n');
+  return { text, stats: { Verdict: verdict, 'Entropy bits': Math.round(entropy), Length: value.length, 'Character pool': pool } };
+});
+const cipherDir = choice('mode', 'Mode', ['Encode', 'Decode']);
+const shiftLetters = (input, shiftFor) => [...String(input)].map(ch => {
+  if (!/[A-Za-z]/.test(ch)) return ch;
+  const base = ch <= 'Z' ? 65 : 97;
+  const shift = ((shiftFor(ch) % 26) + 26) % 26;
+  return String.fromCharCode(base + (ch.charCodeAt(0) - base + shift) % 26);
+}).join('');
+tools['caesar-cipher'] = tool('Caesar cipher with any shift. Decode tries the shift backwards; the Brute force list shows every shift.', [
+  text('input', 'Text', 'Hello, World!'), cipherDir, number('shift', 'Shift', 13, { min: 0, max: 25 }),
+  toggle('brute', 'List all 25 shifts instead', false),
+], ({ input, mode, shift, brute }) => {
+  if (brute) {
+    const lines = Array.from({ length: 25 }, (_, i) => `${String(i + 1).padStart(2)}: ${shiftLetters(input, () => i + 1)}`);
+    return { text: lines.join('\n'), stats: { Shifts: 25 } };
+  }
+  const amount = (mode === 'Encode' ? shift : 26 - shift) % 26;
+  const out = shiftLetters(input, () => amount);
+  return { text: out, stats: { Mode: mode, Shift: shift } };
+});
+tools['atbash-cipher'] = tool('Atbash substitution: A↔Z, B↔Y, and so on. The cipher is its own inverse.', [
+  text('input', 'Text', 'Hello, World!'),
+], ({ input }) => {
+  const out = shiftLetters(input, ch => {
+    const base = ch <= 'Z' ? 65 : 97;
+    return 25 - (ch.charCodeAt(0) - base) * 2;
+  });
+  return { text: out, stats: { Characters: [...input].filter(c => /[A-Za-z]/.test(c)).length } };
+});
+const keyedShift = (key, direction) => {
+  const keyLetters = String(key || '').toUpperCase().replace(/[^A-Z]/g, '');
+  if (!keyLetters) throw new Error('The key needs at least one letter.');
+  let index = 0;
+  return ch => {
+    if (!/[A-Za-z]/.test(ch)) return 0;
+    const k = keyLetters[index++ % keyLetters.length].charCodeAt(0) - 65;
+    return direction * k;
+  };
+};
+tools['vigenere-cipher'] = tool('Vigenère cipher. The key repeats and non-letters do not advance it.', [
+  text('input', 'Text', 'Meet me at the park'), cipherDir, field('key', 'Key', 'KEY'),
+], ({ input, mode, key }) => {
+  const out = shiftLetters(input, keyedShift(key, mode === 'Encode' ? 1 : -1));
+  return { text: out, stats: { Mode: mode, 'Key length': String(key).replace(/[^A-Za-z]/g, '').length } };
+});
+tools['beaufort-cipher'] = tool('Beaufort cipher (C = K − P). Encoding and decoding are the same operation.', [
+  text('input', 'Text', 'Meet me at the park'), field('key', 'Key', 'KEY'),
+], ({ input, key }) => {
+  const keyLetters = String(key || '').toUpperCase().replace(/[^A-Z]/g, '');
+  if (!keyLetters) throw new Error('The key needs at least one letter.');
+  let index = 0;
+  const out = [...String(input)].map(ch => {
+    if (!/[A-Za-z]/.test(ch)) return ch;
+    const base = ch <= 'Z' ? 65 : 97;
+    const p = ch.toUpperCase().charCodeAt(0) - 65;
+    const k = keyLetters[index++ % keyLetters.length].charCodeAt(0) - 65;
+    return String.fromCharCode(base + ((k - p) % 26 + 26) % 26);
+  }).join('');
+  return { text: out, stats: { 'Key length': keyLetters.length } };
+});
+const modInverse = (a, m) => { let [oldR, r] = [a, m]; let [oldS, s] = [1, 0]; while (r) { const q = Math.floor(oldR / r); [oldR, r] = [r, oldR - q * r]; [oldS, s] = [s, oldS - q * s]; } return (oldS % m + m) % m; };
+tools['affine-cipher'] = tool('Affine cipher: E(x) = (a·x + b) mod 26. “a” must be coprime to 26 (1, 3, 5, 7, 9, 11, 15, 17, 19, 21, 23, or 25).', [
+  text('input', 'Text', 'Hello, World!'), cipherDir, number('a', 'a', 5, { min: 1, max: 25 }), number('b', 'b', 8, { min: 0, max: 25 }),
+], ({ input, mode, a, b }) => {
+  if ([2, 13].includes(a % 26) || a % 2 === 0) throw new Error('“a” must be coprime to 26 so the cipher can be inverted.');
+  const out = [...String(input)].map(ch => {
+    if (!/[A-Za-z]/.test(ch)) return ch;
+    const base = ch <= 'Z' ? 65 : 97;
+    const x = ch.charCodeAt(0) - base;
+    const y = mode === 'Encode' ? (a * x + b) % 26 : (modInverse(a, 26) * (x - b) % 26 + 26) % 26;
+    return String.fromCharCode(base + y);
+  }).join('');
+  return { text: out, stats: { Mode: mode, a, b } };
+});
+const playfairGrid = key => {
+  const seen = new Set();
+  const letters = [];
+  for (const ch of (String(key || '').toUpperCase().replace(/J/g, 'I').replace(/[^A-Z]/g, '') + 'ABCDEFGHIKLMNOPQRSTUVWXYZ')) {
+    if (!seen.has(ch)) { seen.add(ch); letters.push(ch); }
+  }
+  return letters;
+};
+tools['playfair-cipher'] = tool('Playfair cipher on a 5×5 grid (J merges into I). Padding X between doubled letters stays visible when decrypting.', [
+  text('input', 'Text', 'Hide the gold'), cipherDir, field('key', 'Keyword', 'PLAYFAIR'),
+], ({ input, mode, key }) => {
+  const grid = playfairGrid(key);
+  const pos = Object.fromEntries(grid.map((ch, i) => [ch, [Math.floor(i / 5), i % 5]]));
+  const clean = s => String(s).toUpperCase().replace(/J/g, 'I').replace(/[^A-Z]/g, '');
+  const pairs = [];
+  if (mode === 'Encode') {
+    const letters = clean(input);
+    for (let i = 0; i < letters.length; i++) {
+      let a = letters[i];
+      let b = letters[i + 1] || 'X';
+      if (a === b) b = 'X';
+      else i++;
+      pairs.push([a, b]);
+    }
+    if (!pairs.length) throw new Error('The text needs at least one letter.');
+  } else {
+    const letters = clean(input);
+    if (letters.length % 2) throw new Error('Ciphertext must have an even number of letters.');
+    for (let i = 0; i < letters.length; i += 2) pairs.push([letters[i], letters[i + 1]]);
+  }
+  const out = pairs.map(([a, b]) => {
+    const [ra, ca] = pos[a];
+    const [rb, cb] = pos[b];
+    let na; let nb;
+    if (ra === rb) { const d = mode === 'Encode' ? 1 : -1; na = [ra, (ca + d + 5) % 5]; nb = [rb, (cb + d + 5) % 5]; }
+    else if (ca === cb) { const d = mode === 'Encode' ? 1 : -1; na = [(ra + d + 5) % 5, ca]; nb = [(rb + d + 5) % 5, cb]; }
+    else { na = [ra, cb]; nb = [rb, ca]; }
+    return grid[na[0] * 5 + na[1]] + grid[nb[0] * 5 + nb[1]];
+  }).join('');
+  return { text: out, stats: { Mode: mode, Pairs: pairs.length } };
+});
+tools['a1z26-codec'] = tool('Convert between letters and A1Z26 numbers (A=1 … Z=26).', [
+  text('input', 'Text or numbers', 'Hello World'), choice('mode', 'Direction', ['Letters to Numbers', 'Numbers to Letters']),
+], ({ input, mode }) => {
+  if (mode === 'Letters to Numbers') {
+    const out = [...String(input)].map(ch => /[A-Za-z]/.test(ch) ? String(ch.toUpperCase().charCodeAt(0) - 64) : ch).join('');
+    return { text: out, stats: { Characters: String(input).length } };
+  }
+  const tokens = String(input).split(/[\s,]+/).filter(Boolean);
+  const out = tokens.map(token => {
+    const n = Number(token);
+    if (!Number.isInteger(n) || n < 1 || n > 26) throw new Error(`“${token}” is not a number from 1 to 26.`);
+    return String.fromCharCode(64 + n);
+  }).join('');
+  return { text: out, stats: { Letters: out.length } };
+});
+const rc4Bytes = (data, key) => {
+  const s = Array.from({ length: 256 }, (_, i) => i);
+  let j = 0;
+  for (let i = 0; i < 256; i++) { j = (j + s[i] + key[i % key.length]) & 255; [s[i], s[j]] = [s[j], s[i]]; }
+  let i = 0; j = 0;
+  return data.map(byte => { i = (i + 1) & 255; j = (j + s[i]) & 255; [s[i], s[j]] = [s[j], s[i]]; return byte ^ s[(s[i] + s[j]) & 255]; });
+};
+const keyBytes = (key, hexKey) => {
+  const value = String(key || '');
+  if (hexKey) { const bytes = fromHex(value); if (!bytes.length) throw new Error('Enter the key as hexadecimal.'); return bytes; }
+  const bytes = utf8(value);
+  if (!bytes.length) throw new Error('Enter a key.');
+  return bytes;
+};
+tools['rc4-cipher'] = tool('RC4 stream cipher. Encrypt outputs hex; decrypt takes hex. Never reuse a keystream.', [
+  text('input', 'Text (or hex when decrypting)', 'Attack at dawn'), choice('mode', 'Mode', ['Encrypt', 'Decrypt']),
+  field('key', 'Key', 'secret'), toggle('hexKey', 'Key above is hex', false),
+], ({ input, mode, key, hexKey }) => {
+  const keyB = keyBytes(key, hexKey);
+  if (mode === 'Encrypt') {
+    const out = rc4Bytes(utf8(String(input)), keyB);
+    return { text: asHex(out), stats: { Mode: mode, 'Ciphertext bytes': out.length } };
+  }
+  const raw = fromHex(String(input).replace(/\s+/g, ''));
+  const out = rc4Bytes(raw, keyB);
+  return { text: decoder.decode(out), stats: { Mode: mode, 'Plaintext bytes': out.length } };
+});
+tools['xor-cipher'] = tool('Repeating-key XOR. Encrypt outputs hex; decrypt takes hex.', [
+  text('input', 'Text (or hex when decrypting)', 'Hello, XOR!'), choice('mode', 'Mode', ['Encrypt', 'Decrypt']),
+  field('key', 'Key', 'key'), toggle('hexKey', 'Key above is hex', false),
+], ({ input, mode, key, hexKey }) => {
+  const keyB = keyBytes(key, hexKey);
+  const data = mode === 'Encrypt' ? utf8(String(input)) : fromHex(String(input).replace(/\s+/g, ''));
+  const out = [...data].map((byte, i) => byte ^ keyB[i % keyB.length]);
+  return {
+    text: mode === 'Encrypt' ? asHex(out) : decoder.decode(out),
+    stats: { Mode: mode, Bytes: out.length, 'Key bytes': keyB.length },
+  };
+});
+const murmur3 = (bytes, seed) => {
+  let h = seed >>> 0;
+  const c1 = 0xcc9e2d51;
+  const c2 = 0x1b873593;
+  const rotl = (x, r) => ((x << r) | (x >>> (32 - r))) >>> 0;
+  for (let i = 0; i + 4 <= bytes.length; i += 4) {
+    let k = (bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24)) >>> 0;
+    k = Math.imul(k, c1);
+    k = rotl(k, 15);
+    k = Math.imul(k, c2);
+    h ^= k;
+    h = rotl(h, 13);
+    h = (Math.imul(h, 5) + 0xe6546b64) >>> 0;
+  }
+  let k = 0;
+  const tail = bytes.length & 3;
+  for (let i = bytes.length - tail; i < bytes.length; i++) k ^= bytes[i] << ((i & 3) * 8);
+  if (tail) { k = Math.imul(k, c1); k = rotl(k, 15); k = Math.imul(k, c2); h ^= k; }
+  h ^= bytes.length;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0).toString(16).padStart(8, '0');
+};
+tools['legacy-hashes'] = tool('Non-cryptographic checksums: FNV-1 / FNV-1a (32 and 64-bit), DJB2, Jenkins one-at-a-time, and MurmurHash3.', [
+  text('input', 'Text to hash', 'LocalKit'), choice('algorithm', 'Algorithm', ['FNV-1a 32-bit', 'FNV-1 32-bit', 'FNV-1a 64-bit', 'DJB2', 'DJB2 XOR', 'Jenkins one-at-a-time', 'MurmurHash3 x86 32-bit']),
+  number('seed', 'MurmurHash3 seed', 0, { min: 0 }),
+], ({ input, algorithm, seed }) => {
+  const bytes = utf8(String(input));
+  let digest;
+  if (algorithm === 'FNV-1a 64-bit') {
+    let h = 14695981039346656037n;
+    for (const byte of bytes) { h ^= BigInt(byte); h = (h * 1099511628211n) & 0xffffffffffffffffn; }
+    digest = h.toString(16).padStart(16, '0');
+  } else if (algorithm.startsWith('FNV-1')) {
+    let h = 2166136261;
+    for (const byte of bytes) {
+      if (algorithm.includes('1a')) { h ^= byte; h = Math.imul(h, 16777619); }
+      else { h = Math.imul(h, 16777619); h ^= byte; }
+    }
+    digest = (h >>> 0).toString(16).padStart(8, '0');
+  } else if (algorithm.startsWith('DJB2')) {
+    let h = 5381;
+    for (const byte of bytes) h = ((h * 33) + byte) >>> 0;
+    if (algorithm === 'DJB2 XOR') { h = 5381; for (const byte of bytes) h = ((h * 33) ^ byte) >>> 0; }
+    digest = (h >>> 0).toString(16).padStart(8, '0');
+  } else if (algorithm === 'Jenkins one-at-a-time') {
+    let h = 0;
+    for (const byte of bytes) { h = (h + byte) >>> 0; h = (h + (h << 10)) >>> 0; h ^= h >> 6; }
+    h = (h + (h << 3)) >>> 0;
+    h ^= h >> 11;
+    h = (h + (h << 15)) >>> 0;
+    digest = (h >>> 0).toString(16).padStart(8, '0');
+  } else {
+    digest = murmur3(bytes, seed >>> 0);
+  }
+  return { text: digest, stats: { Algorithm: algorithm, 'Input bytes': bytes.length, Digest: digest } };
+});
+const parseAesKey = value => {
+  const raw = String(value || '').trim();
+  if (!raw) throw new Error('Enter a key: 16, 24, or 32 bytes as hex or base64.');
+  const hex = raw.replace(/^0x/i, '');
+  if (/^[0-9a-f]+$/i.test(hex) && [32, 48, 64].includes(hex.length)) return fromHex(hex);
+  let bytes;
+  try { bytes = fromBase64(raw); } catch { throw new Error('The key is neither valid hex nor valid base64.'); }
+  if (![16, 24, 32].includes(bytes.length)) throw new Error(`Key is ${bytes.length} bytes; AES needs 16, 24, or 32 bytes (32, 48, or 64 hex characters).`);
+  return bytes;
+};
+tools['aes-cipher'] = tool('AES with WebCrypto: CBC, GCM, and CTR encryption, plus AES key wrap. Keys are hex or base64 (16, 24, or 32 bytes).', [
+  text('input', 'Text (or base64 ciphertext / hex key when wrapping)', 'Meet me at the park'),
+  choice('mode', 'Mode', ['Encrypt CBC', 'Decrypt CBC', 'Encrypt GCM', 'Decrypt GCM', 'Encrypt CTR', 'Decrypt CTR', 'Wrap key', 'Unwrap key']),
+  field('key', 'Key (hex or base64)', '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'),
+  field('iv', 'IV / nonce (hex; blank on encrypt generates one)', ''),
+], async ({ input, mode, key, iv }) => {
+  const keyBytes = parseAesKey(key);
+  const wrapping = mode.includes('Wrap') || mode.includes('Unwrap');
+  const algorithmName = wrapping ? 'AES-KW' : `AES-${mode.split(' ')[1]}`;
+  const encrypting = mode.startsWith('Encrypt') || mode === 'Wrap key';
+  const usage = wrapping ? (mode === 'Wrap key' ? ['wrapKey'] : ['unwrapKey']) : (encrypting ? ['encrypt'] : ['decrypt']);
+  const cryptoKey = await crypto.subtle.importKey('raw', keyBytes, algorithmName, false, usage);
+  if (wrapping) {
+    if (mode === 'Wrap key') {
+      const raw = fromHex(String(input).replace(/\s+/g, ''));
+      if (!raw.length || raw.length % 8) throw new Error('The key to wrap must be hex with a length that is a multiple of 8 bytes.');
+      const wrapped = new Uint8Array(await crypto.subtle.wrapKey('raw', await crypto.subtle.importKey('raw', raw, 'AES-KW', true, []), cryptoKey, 'AES-KW'));
+      return { text: asHex(wrapped), stats: { Mode: mode, 'Wrapped bytes': wrapped.length } };
+    }
+    const wrapped = fromHex(String(input).replace(/\s+/g, ''));
+    const unwrappedKey = await crypto.subtle.unwrapKey('raw', wrapped, cryptoKey, 'AES-KW', 'AES-KW', true, []);
+    const unwrapped = new Uint8Array(await crypto.subtle.exportKey('raw', unwrappedKey));
+    return { text: asHex(unwrapped), stats: { Mode: mode, 'Key bytes': unwrapped.length } };
+  }
+  const gcm = algorithmName === 'AES-GCM';
+  let ivBytes = iv && String(iv).trim() ? fromHex(String(iv).replace(/^0x/i, '').trim()) : null;
+  let payload = String(input);
+  const ivLine = payload.match(/IV \(hex\):\s*([0-9a-fA-F]+)/);
+  if (!ivBytes && ivLine) ivBytes = fromHex(ivLine[1]);
+  if (encrypting) {
+    if (!ivBytes) ivBytes = random(gcm ? 12 : 16);
+    const params = algorithmName === 'AES-CTR' ? { name: algorithmName, counter: ivBytes, length: 128 } : { name: algorithmName, iv: ivBytes };
+    const cipher = new Uint8Array(await crypto.subtle.encrypt(params, cryptoKey, utf8(payload)));
+    const textOut = `Mode: ${algorithmName} encrypt\nIV (hex): ${asHex(ivBytes)}\nKey bits: ${keyBytes.length * 8}\n\n${toBase64(cipher)}`;
+    return { text: textOut, stats: { Mode: mode, 'Key bits': keyBytes.length * 8, 'IV (hex)': asHex(ivBytes) } };
+  }
+  if (!ivBytes) throw new Error('Enter the IV (hex), or paste the full encrypt output which includes it.');
+  const body = payload.split(/\n\s*\n/).pop().replace(/\s+/g, '');
+  let cipher;
+  try { cipher = fromBase64(body); } catch { throw new Error('The ciphertext is not valid base64.'); }
+  const params = algorithmName === 'AES-CTR' ? { name: algorithmName, counter: ivBytes, length: 128 } : { name: algorithmName, iv: ivBytes };
+  const plain = new Uint8Array(await crypto.subtle.decrypt(params, cryptoKey, cipher));
+  return { text: decoder.decode(plain), stats: { Mode: mode, 'Key bits': keyBytes.length * 8, 'Plaintext bytes': plain.length } };
+});

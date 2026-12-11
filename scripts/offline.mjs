@@ -62,7 +62,8 @@ if (profile === 'slim') {
     }
   }
 }
-await writeFile('dist/build-profile.json', JSON.stringify({ profile, version, builtAt: new Date().toISOString(), removedEngines }, null, 2));
+const appVersion = JSON.parse(await readFile('package.json', 'utf8')).version || 'dev';
+await writeFile('dist/build-profile.json', JSON.stringify({ profile, version, appVersion, builtAt: new Date().toISOString(), removedEngines }, null, 2));
 // Builds keep previous hashed chunks (emptyOutDir: false) so open tabs survive a redeploy;
 // prune chunks older than a day so dist does not grow without bound.
 {

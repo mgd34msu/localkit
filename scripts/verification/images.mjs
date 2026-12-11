@@ -31,6 +31,7 @@ const rasterSizes = {
   'screenshot-studio': frame,
   'pdf-contact-sheet': [708, 168],
   'dicom-viewer': [128, 128],
+  'psd-to-png': [40, 40],
   'qr-art': [512, 512],
   'sprite-sheet': [768, 256],
   'word-cloud-generator': [760, 440],
