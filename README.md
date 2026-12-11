@@ -66,6 +66,24 @@ The self-host guide in the app (sidebar → **Self-host guide**) documents the s
 
 Plain LAN HTTP works for general file processing. Use localhost or HTTPS for camera/microphone tools and service-worker offline caching.
 
+## Screenshots
+
+The workspace, with live server status and drop-a-file routing:
+
+![LocalKit home page](screenshots/home.png)
+
+A typical tool: input on the left, result with download and file actions on the right.
+
+![JSON Formatter tool with result](screenshots/tool.png)
+
+The Image Editor studio with an image loaded: tools on the left, layers and properties on the right. It also opens and exports layered Photoshop PSD files.
+
+![Image Editor studio](screenshots/image-editor.png)
+
+Recipe pipelines: chain tools headlessly, with per-step values, auto-detected input, and batch ZIP output.
+
+![Recipes page](screenshots/recipes.png)
+
 ## Verify
 
 With the server running:
