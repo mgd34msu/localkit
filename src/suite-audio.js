@@ -6,6 +6,7 @@
 // preview, normalize, mic recording, undo history, and WAV/MP3 export
 // (MP3 via the bundled ffmpeg).
 import { icon } from './icons.js';
+import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { engineTask } from './tools/media.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
@@ -179,6 +180,20 @@ export function mountAudioStudio(host) {
     selected = clampN(s.selected, -1, tracks.length - 1);
     normalizeGain = s.normalizeGain ?? 1;
   };
+  const autosave = makeAutosaver('autosave-audio', async () => {
+    if (!tracks.length) return null;
+    const metas = [];
+    for (let i = 0; i < tracks.length; i++) {
+      const t = tracks[i];
+      await autosaveBlobPut(`audio-track-${i}`, encodeWav(t.buffer));
+      metas.push({
+        name: t.name, trimStart: t.trimStart, trimEnd: t.trimEnd, offset: t.offset,
+        gainDb: t.gainDb, pan: t.pan, speed: t.speed, fadeIn: t.fadeIn, fadeOut: t.fadeOut,
+        mute: t.mute, solo: t.solo, reverse: t.reverse, eq: { ...t.eq },
+      });
+    }
+    return { tracks: metas, selected, normalizeGain, viewWindow };
+  });
   const syncHistBtns = () => { $('[data-undo-btn]').disabled = !past.length; $('[data-redo-btn]').disabled = !future.length; };
   const pushHistory = label => { past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
   const undo = () => { if (!past.length) return; const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); renderTrackList(); if (tracks.length) selectTrack(selected); say('Undo: ' + prev.label); };
@@ -361,6 +376,7 @@ export function mountAudioStudio(host) {
     $('[data-export-mp3]').disabled = !tracks.length;
     $('[data-timeline-info]').textContent = tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'} · mix length ${fmtT(totalLength())} · window ${viewWindow === 'auto' ? 'auto-fit' : fmtT(Number(viewWindow))}` : 'No tracks yet.';
     drawRuler();
+    autosave.schedule();
   };
   const addBuffer = async (buffer, name, selectIt = true) => {
     tracks.push({
@@ -838,6 +854,35 @@ export function mountAudioStudio(host) {
   });
   setAudioTool('select');
   syncHistBtns();
+  (async () => {
+    const savedAudio = autosave.load();
+    if (!savedAudio?.tracks?.length) return;
+    autosave.setRestoring(true);
+    try {
+      const restored = [];
+      for (let i = 0; i < savedAudio.tracks.length; i++) {
+        const blob = await autosaveBlobGet(`audio-track-${i}`).catch(() => null);
+        if (!blob) continue;
+        const buffer = await audioCtx().decodeAudioData(await blob.arrayBuffer()).catch(() => null);
+        if (!buffer) continue;
+        restored.push({ ...savedAudio.tracks[i], buffer });
+      }
+      if (restored.length) {
+        tracks = restored;
+        selected = clampN(savedAudio.selected ?? -1, -1, tracks.length - 1);
+        normalizeGain = savedAudio.normalizeGain ?? 1;
+        if (savedAudio.viewWindow !== undefined) {
+          viewWindow = savedAudio.viewWindow;
+          const selEl = $('[data-view-window]');
+          if (selEl) selEl.value = String(viewWindow);
+        }
+        renderTrackList();
+        if (tracks.length) selectTrack(selected);
+        say('Restored your autosaved session.');
+      }
+    } catch { /* stale autosave */ }
+    autosave.setRestoring(false);
+  })();
   renderTrackList();
   drawMeter(0);
   return () => { document.removeEventListener('keydown', onEditorKeys); stopPlayback(); if (recorder?.state === 'recording') recorder.stop(); };

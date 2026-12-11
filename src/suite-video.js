@@ -6,6 +6,7 @@
 // sets the canvas aspect the timeline is letterboxed to. Undo history
 // covers clip operations and edits. Preview uses <video>; rendering is ffmpeg.
 import { icon } from './icons.js';
+import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { engineTask } from './tools/media.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
@@ -213,6 +214,31 @@ export function mountVideoStudio(host) {
     clips = s.clips.map(c => ({ ...c, crop: c.crop ? { ...c.crop } : null, text: c.text ? { ...c.text } : null }));
     selected = clampN(s.selected, -1, clips.length - 1);
   };
+  const autosave = makeAutosaver('autosave-video', async () => {
+    if (!clips.length) return null;
+    const metas = [];
+    for (let i = 0; i < clips.length; i++) {
+      const c = clips[i];
+      await autosaveBlobPut(`video-clip-${i}`, c.file);
+      metas.push({
+        name: c.name, duration: c.duration, w: c.w, h: c.h,
+        trimStart: c.trimStart, trimEnd: c.trimEnd, speed: c.speed, volume: c.volume,
+        fadeIn: c.fadeIn, fadeOut: c.fadeOut, mute: c.mute, rot: c.rot,
+        flipH: c.flipH, flipV: c.flipV,
+        crop: c.crop ? { ...c.crop } : null, text: c.text ? { ...c.text } : null,
+      });
+    }
+    if (subFile) await autosaveBlobPut('video-subs', subFile);
+    const val = sel => $(sel)?.value;
+    return {
+      clips: metas, selected, subName: subFile ? subFile.name : null,
+      fields: {
+        resolution: val('[data-resolution]'), format: val('[data-format]'),
+        crf: val('[data-crf]'), exportName: val('[data-export-name]'),
+        burnSubs: $('[data-burn-subs]')?.checked || false,
+      },
+    };
+  });
   const syncHistBtns = () => {};
   const pushHistory = label => { past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
   const undo = () => { if (!past.length) return; const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); refreshSelection(); say('Undo: ' + prev.label); };
@@ -263,6 +289,7 @@ export function mountVideoStudio(host) {
     });
     $('[data-timeline-info]').textContent = clips.length ? `Timeline: ${clips.length} clip${clips.length === 1 ? '' : 's'} · ${fmtT(totalDuration())} total${selected >= 0 ? ` · clip ${selected + 1} selected` : ''}` : 'Timeline empty.';
     syncHistBtns();
+    autosave.schedule();
   };
   const applyStageTransform = () => {
     const c = clip();
@@ -933,6 +960,43 @@ export function mountVideoStudio(host) {
   });
   setVideoTool('select');
   syncHistBtns();
+  (async () => {
+    const savedVideo = autosave.load();
+    if (!savedVideo?.clips?.length) return;
+    autosave.setRestoring(true);
+    try {
+      const restored = [];
+      for (let i = 0; i < savedVideo.clips.length; i++) {
+        const blob = await autosaveBlobGet(`video-clip-${i}`).catch(() => null);
+        if (!blob) continue;
+        const meta = savedVideo.clips[i];
+        const file = new File([blob], meta.name || `clip-${i + 1}`, { type: blob.type || 'video/mp4' });
+        const c = { ...meta, file, url: URL.createObjectURL(file), thumb: '' };
+        restored.push(c);
+        makeThumb(c);
+      }
+      if (restored.length) {
+        clips = restored;
+        selected = clampN(savedVideo.selected ?? -1, -1, clips.length - 1);
+        if (savedVideo.subName) {
+          const sb = await autosaveBlobGet('video-subs').catch(() => null);
+          if (sb) subFile = new File([sb], savedVideo.subName, { type: sb.type || 'text/plain' });
+        }
+        const f = savedVideo.fields || {};
+        const setVal = (sel, v) => { const el = $(sel); if (el && v !== undefined && v !== null) el.value = v; };
+        setVal('[data-resolution]', f.resolution);
+        setVal('[data-format]', f.format);
+        setVal('[data-crf]', f.crf);
+        setVal('[data-export-name]', f.exportName);
+        const burn = $('[data-burn-subs]');
+        if (burn) burn.checked = !!f.burnSubs;
+        renderTimeline();
+        if (clips.length) selectClip(Math.max(0, selected));
+        say('Restored your autosaved timeline.');
+      }
+    } catch { /* stale autosave */ }
+    autosave.setRestoring(false);
+  })();
   renderTimeline();
   updateTimeDisplay();
   return () => { document.removeEventListener('keydown', onEditorKeys); controller.abort(); };

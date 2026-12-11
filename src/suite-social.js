@@ -6,6 +6,7 @@
 // per-platform counters. Undo history covers design edits.
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
+import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
 const PRESETS = [
@@ -199,6 +200,18 @@ export function mountSocialStudio(host) {
     refreshAll();
   }
   function pushHistory() { undoStack.push({ json: snapshot(), bmp: bitmapRef() }); if (undoStack.length > 40) undoStack.shift(); redoStack = []; syncUndoButtons(); }
+  const autosave = makeAutosaver('autosave-social', async () => {
+    const state = JSON.parse(snapshot());
+    let hasSubject = false;
+    if (subject && subject.width) {
+      const c = document.createElement('canvas');
+      c.width = subject.width; c.height = subject.height;
+      c.getContext('2d').drawImage(subject, 0, 0);
+      const blob = await new Promise(resolve => c.toBlob(resolve, 'image/png'));
+      if (blob) { await autosaveBlobPut('social-subject', blob); hasSubject = true; }
+    }
+    return { state, hasSubject };
+  });
   function undo() { if (!undoStack.length) { setStatus('Nothing to undo.'); return; } const cur = { json: snapshot(), bmp: bitmapRef() }; const prev = undoStack.pop(); redoStack.push(cur); subject = prev.bmp; applyState(prev.json, true); syncUndoButtons(); setStatus('Undone.'); }
   function redo() { if (!redoStack.length) { setStatus('Nothing to redo.'); return; } const cur = { json: snapshot(), bmp: bitmapRef() }; const next = redoStack.pop(); undoStack.push(cur); subject = next.bmp; applyState(next.json, true); syncUndoButtons(); setStatus('Redone.'); }
   function syncUndoButtons() { $('[data-undo-btn]').disabled = !undoStack.length; $('[data-redo-btn]').disabled = !redoStack.length; }
@@ -280,6 +293,7 @@ export function mountSocialStudio(host) {
     $('[data-design-summary]').textContent = `${preset[0]} · ${preset[1]}×${preset[2]}${subject ? ` · ${subjectName}` : ''}${texts[selectedText] ? ` · headline: ${texts[selectedText].str.slice(0, 24)}` : ''}`;
     $('[data-export-name]').textContent = `Current file: ${exportBase()}-${slug(preset[0])}.png`;
     $('[data-zoom-pct]').textContent = zoomFactor === 1 ? 'Fit' : `${Math.round(zoomFactor * 100)}%`;
+    autosave.schedule();
   }
   function exportBase() { return slug(designName || (subjectName ? subjectName.replace(/\.[^.]+$/, '') : 'social-design')); }
   function compose(pw, ph) { const c = mkCanvas(pw, ph); paintDesign(c.getContext('2d'), pw, ph); return c; }
@@ -524,6 +538,21 @@ export function mountSocialStudio(host) {
   tool = 'select';
   refreshAll();
   setStatus('Open a subject image or design on the gradient alone.');
+  const savedSocial = autosave.load();
+  if (savedSocial?.state) {
+    autosave.setRestoring(true);
+    subjectName = savedSocial.state.subjectName || '';
+    applyState(JSON.stringify(savedSocial.state), true);
+    autosave.setRestoring(false);
+    setStatus('Restored your autosaved design.');
+    if (savedSocial.hasSubject) {
+      autosaveBlobGet('social-subject').then(async blob => {
+        if (!blob) return;
+        subject = await createImageBitmap(blob).catch(() => null);
+        if (subject) refreshAll();
+      }).catch(() => {});
+    }
+  }
 
   return () => {
     document.removeEventListener('pointerdown', onDocDown);

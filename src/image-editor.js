@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
 // clone/heal, adjustments, pixel filters, history. Document model: doc-size
 // raster layer canvases plus vector text/shape descriptors, composited
@@ -173,6 +174,22 @@ export function mountImageEditor(host) {
   let borderState = null;
   let mode = 'studio';
   let zoomFit = true, zoomScale = 1;
+  const autosave = makeAutosaver('autosave-image', async () => {
+    if (!layers.length) return null;
+    const metas = [];
+    for (let i = 0; i < layers.length; i++) {
+      const { canvas, _tf, ...meta } = layers[i];
+      meta.filter = { ...layers[i].filter };
+      meta.text = layers[i].text ? { ...layers[i].text } : null;
+      meta.shape = layers[i].shape ? { ...layers[i].shape } : null;
+      if (canvas) {
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png')).catch(() => null);
+        if (blob) { await autosaveBlobPut(`image-layer-${i}`, blob); meta.hasCanvas = true; }
+      }
+      metas.push(meta);
+    }
+    return { doc: { ...doc }, activeId, layers: metas };
+  });
   const say = text => { status.textContent = text; };
   const byId = id => layers.find(l => l.id === id);
   const active = () => byId(activeId) || layers[layers.length - 1] || null;
@@ -315,6 +332,7 @@ export function mountImageEditor(host) {
     if (tool === 'transform') drawTransformHandles();
     applyZoom();
     drawMinimap();
+    autosave.schedule();
   };
   const maskBounds = mask => {
     const { data } = mask.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, mask.width, mask.height);
@@ -1657,5 +1675,32 @@ export function mountImageEditor(host) {
   syncHistory();
   syncAdjustSliders();
   say('Open an image, drop one onto the canvas, or paste one.');
+  (async () => {
+    const savedImage = autosave.load();
+    if (!savedImage?.layers?.length || !savedImage.doc) return;
+    autosave.setRestoring(true);
+    try {
+      const restoredLayers = [];
+      for (let i = 0; i < savedImage.layers.length; i++) {
+        const meta = savedImage.layers[i];
+        let canvas = null;
+        if (meta.hasCanvas) {
+          const blob = await autosaveBlobGet(`image-layer-${i}`).catch(() => null);
+          if (blob) {
+            const bmp = await createImageBitmap(blob).catch(() => null);
+            if (bmp) { canvas = mkCanvas(bmp.width, bmp.height); canvas.getContext('2d').drawImage(bmp, 0, 0); }
+          }
+        }
+        const { hasCanvas, ...rest } = meta;
+        restoredLayers.push({ ...rest, canvas });
+      }
+      restore({ doc: savedImage.doc, layers: restoredLayers, activeId: savedImage.activeId ?? null, selectionMask: null, borderState: null });
+      layerSeq = layers.reduce((max, l) => Math.max(max, l.id || 0), layerSeq);
+      originalSnapshot = snapshot();
+      resetHistory('Restored autosave');
+      say('Restored your autosaved image.');
+    } catch { /* stale autosave */ }
+    autosave.setRestoring(false);
+  })();
   return () => { document.removeEventListener('paste', onPaste); observer.disconnect(); document.removeEventListener('keydown', onEditorKeys); wrap.removeEventListener('scroll', onWrapScroll); };
 }

@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { makeAutosaver } from './autosave.js';
 // Data Studio: a spreadsheet-grade table workbench in the house editor
 // chrome. Open CSV, TSV, JSON, NDJSON, or XLSX (all sheets become tabs),
 // edit cells with a formula bar (=SUM, cell refs, ranges, arithmetic),
@@ -200,7 +201,8 @@ export function mountDataStudio(host) {
   let pivotData = null;
   let dataTool = 'select';
   const syncSheet = () => { const s = sheets[activeSheet]; if (s) { s.headers = headers; s.rows = rows; } };
-  const snapshot = () => { undoStack.push(JSON.stringify({ headers, rows })); if (undoStack.length > 25) undoStack.shift(); redoStack = []; syncHistBtns(); };
+  const autosave = makeAutosaver('autosave-data', () => { syncSheet(); return { sheets, activeSheet }; });
+  const snapshot = () => { undoStack.push(JSON.stringify({ headers, rows })); if (undoStack.length > 25) undoStack.shift(); redoStack = []; syncHistBtns(); autosave.schedule(); };
   const syncHistBtns = () => { $('[data-undo-btn]').disabled = !undoStack.length; $('[data-redo-btn]').disabled = !redoStack.length; };
   const displayRows = () => viewRows ? viewRows.map(i => rows[i]) : rows;
   const cellAt = (r, c) => rows[r]?.[c] ?? '';
@@ -462,6 +464,7 @@ export function mountDataStudio(host) {
       });
     });
     updateStats();
+    autosave.schedule();
   };
   const selectCell = (r, c, rerenderOnlySelection) => {
     sel = { r: clampN(r, 0, Math.max(0, rows.length - 1)), c: clampN(c, 0, Math.max(0, headers.length - 1)) };
@@ -1130,6 +1133,17 @@ export function mountDataStudio(host) {
   });
   setDataTool('select');
   syncHistBtns();
+  const savedData = autosave.load();
+  if (savedData && Array.isArray(savedData.sheets) && savedData.sheets.length
+    && savedData.sheets.every(s => s && Array.isArray(s.headers) && Array.isArray(s.rows))) {
+    autosave.setRestoring(true);
+    sheets = savedData.sheets;
+    activeSheet = Math.min(Math.max(0, savedData.activeSheet || 0), sheets.length - 1);
+    headers = sheets[activeSheet].headers;
+    rows = sheets[activeSheet].rows;
+    autosave.setRestoring(false);
+    say('Restored your autosaved spreadsheet.');
+  }
   renderSheetTabs();
   renderGrid();
   selectCell(0, 0);

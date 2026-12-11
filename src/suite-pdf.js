@@ -8,6 +8,7 @@
 // covers page operations and annotation edits.
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
+import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -219,6 +220,43 @@ export function mountPdfStudio(host) {
     shapes: (a.shapes || []).map(s => ({ ...s })),
     scribble: cloneCanvasCopy(a.scribble),
   });
+  const canvasToBlob = canvas => new Promise(resolve => {
+    try {
+      const c = mkCanvas(canvas.width, canvas.height);
+      c.getContext('2d').drawImage(canvas, 0, 0);
+      c.toBlob(resolve, 'image/png');
+    } catch { resolve(null); }
+  });
+  const autosave = makeAutosaver('autosave-pdf', async () => {
+    if (!workDoc) return null;
+    await autosaveBlobPut('pdf-src', new Blob([await workDoc.save()], { type: 'application/pdf' }));
+    const fields = {};
+    for (const sel of ['[data-meta-title]', '[data-meta-author]', '[data-meta-subject]', '[data-meta-keywords]', '[data-export-name]', '[data-stamp-watermark]', '[data-stamp-wm-color]', '[data-stamp-wm-opacity]', '[data-stamp-wm-size]', '[data-stamp-header]', '[data-stamp-footer]', '[data-stamp-hf-size]', '[data-stamp-hf-align]', '[data-stamp-numbers]', '[data-number-format]', '[data-stamp-num-start]', '[data-stamp-num-pos]']) {
+      const el = $(sel);
+      if (el) fields[sel] = el.type === 'checkbox' ? el.checked : el.value;
+    }
+    const annos = [];
+    for (let i = 0; i < annotations.length; i++) {
+      const a = annotations[i] || blankAnno();
+      const ser = { texts: (a.texts || []).map(t => ({ ...t })), shapes: (a.shapes || []).map(s => ({ ...s })), images: [], scribble: false };
+      for (let j = 0; j < (a.images || []).length; j++) {
+        const im = a.images[j];
+        const blob = await canvasToBlob(im.canvas);
+        if (blob) {
+          await autosaveBlobPut(`pdf-stamp-${i}-${j}`, blob);
+          ser.images.push({ x: im.x, y: im.y, w: im.w, h: im.h, blob: `pdf-stamp-${i}-${j}` });
+        }
+      }
+      if (a.scribble) {
+        const blob = await canvasToBlob(a.scribble);
+        if (blob) { await autosaveBlobPut(`pdf-scribble-${i}`, blob); ser.scribble = `pdf-scribble-${i}`; }
+      }
+      annos.push(ser);
+    }
+    return { order: order.map(o => ({ src: o.src, rot: o.rot || 0, crop: o.crop ? { ...o.crop } : null })), annotations: annos, fields };
+  });
+  host.addEventListener('input', () => autosave.schedule());
+  host.addEventListener('change', () => autosave.schedule());
   const pageSize = idx => {
     const i = order[idx];
     if (!i || !workDoc) return { w: 612, h: 792 };
@@ -471,8 +509,9 @@ export function mountPdfStudio(host) {
       $('[data-crop-right]').value = item.crop.r;
     }
     syncZoomReadout();
+    autosave.schedule();
   };
-  const refreshAll = async () => { await renderThumbs(); await renderPreview(); };
+  const refreshAll = async () => { await renderThumbs(); await renderPreview(); autosave.schedule(); };
   const selectPage = async (i, event) => {
     if (event?.shiftKey && selectedSet.size) {
       const a = Math.min(selected, i), b = Math.max(selected, i);
@@ -1159,6 +1198,59 @@ export function mountPdfStudio(host) {
   });
   setAnnoTool('select');
   syncHistBtns();
+  (async () => {
+    const savedPdf = autosave.load();
+    if (!savedPdf?.order?.length) return;
+    const blob = await autosaveBlobGet('pdf-src').catch(() => null);
+    if (!blob) return;
+    autosave.setRestoring(true);
+    try {
+      await ensureLibs();
+      const doc = await lib.PDFDocument.load(new Uint8Array(await blob.arrayBuffer()));
+      await adoptDocument(doc, 'autosaved document');
+      order = savedPdf.order
+        .map(o => ({ src: o.src, rot: o.rot || 0, crop: o.crop ? { ...o.crop } : null }))
+        .filter(o => o.src < workDoc.getPageCount());
+      annotations = order.map(() => blankAnno());
+      const savedAnnos = Array.isArray(savedPdf.annotations) ? savedPdf.annotations : [];
+      for (let i = 0; i < Math.min(order.length, savedAnnos.length); i++) {
+        const sa = savedAnnos[i];
+        const target = annotations[i];
+        target.texts = Array.isArray(sa.texts) ? sa.texts : [];
+        target.shapes = Array.isArray(sa.shapes) ? sa.shapes : [];
+        for (const sim of (sa.images || [])) {
+          const sb = sim.blob ? await autosaveBlobGet(sim.blob).catch(() => null) : null;
+          if (!sb) continue;
+          const bmp = await createImageBitmap(sb).catch(() => null);
+          if (!bmp) continue;
+          const cc = mkCanvas(bmp.width, bmp.height);
+          cc.getContext('2d').drawImage(bmp, 0, 0);
+          target.images.push({ x: sim.x, y: sim.y, w: sim.w, h: sim.h, canvas: cc });
+        }
+        if (sa.scribble) {
+          const sb = await autosaveBlobGet(sa.scribble).catch(() => null);
+          if (sb) {
+            const bmp = await createImageBitmap(sb).catch(() => null);
+            if (bmp) {
+              const cc = mkCanvas(bmp.width, bmp.height);
+              cc.getContext('2d').drawImage(bmp, 0, 0);
+              target.scribble = cc;
+            }
+          }
+        }
+      }
+      for (const [sel, val] of Object.entries(savedPdf.fields || {})) {
+        const el = $(sel);
+        if (!el) continue;
+        if (el.type === 'checkbox') el.checked = !!val; else el.value = val;
+      }
+      selected = 0;
+      selectedSet = new Set(order.length ? [0] : []);
+      await refreshAll();
+      say('Restored your autosaved PDF.');
+    } catch { /* stale autosave */ }
+    autosave.setRestoring(false);
+  })();
   renderThumbs();
   renderPreview();
   return () => {

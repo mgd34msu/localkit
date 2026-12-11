@@ -9,6 +9,7 @@
 import { documentPDF, brandFrom } from './tools/business.js';
 import { packageFiles } from './tools/files.js';
 import { load, save } from './storage.js';
+import { makeAutosaver } from './autosave.js';
 const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
 
 const TEMPLATES = {
@@ -193,9 +194,13 @@ export function mountDocumentStudio(host) {
     $('[data-footer-text]').value = spec.footerText || '';
     if (spec.accent) $('[data-accent]').value = spec.accent;
     renderItems();
+    autosave.schedule();
   };
   let past = [], future = [];
   const snap = () => JSON.parse(JSON.stringify(collectSpec()));
+  const autosave = makeAutosaver('autosave-document', () => collectSpec());
+  host.addEventListener('input', () => autosave.schedule());
+  host.addEventListener('change', () => autosave.schedule());
   const syncHistBtns = () => { $('[data-undo-btn]').disabled = !past.length; $('[data-redo-btn]').disabled = !future.length; };
   const pushHistory = (label, preSnap = null) => {
     past.push({ label, snap: preSnap || snap() });
@@ -576,6 +581,12 @@ export function mountDocumentStudio(host) {
     if (act) { closeMenus(); runMenuAction(act.dataset.menuAction); }
   });
   syncHistBtns();
+  const savedDoc = autosave.load();
+  if (savedDoc && typeof savedDoc === 'object') {
+    autosave.setRestoring(true);
+    try { applySpec(savedDoc); say('Restored your autosaved document.'); } catch { /* ignore stale autosave */ }
+    autosave.setRestoring(false);
+  }
   renderItems();
   return () => { document.removeEventListener('keydown', onEditorKeys); };
 }

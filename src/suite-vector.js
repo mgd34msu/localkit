@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { makeAutosaver } from './autosave.js';
 // Vector Studio: an SVG editor with a real element model, in the house
 // editor chrome. Draw rectangles, ellipses, lines, polygons, pen paths
 // (with curve handles), and text; import existing SVGs element by element;
@@ -167,6 +168,10 @@ export function mountVectorStudio(host) {
     $('[data-board-h]').value = board.h;
     $('[data-board-bg]').value = boardBg;
   };
+  const autosave = makeAutosaver('autosave-vector', () => ({
+    elements: elements.map(el => { const c = cloneEl(el); if (c.type === 'raw') delete c.img; return c; }),
+    selectedId, board: { ...board }, boardBg,
+  }));
   const syncHistBtns = () => {};
   const pushHistory = label => { past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
   const undo = () => { if (!past.length) return; const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); shaping = null; renderElements(); renderProps(); render(); say('Undo: ' + prev.label); };
@@ -304,6 +309,7 @@ export function mountVectorStudio(host) {
     stage.style.height = 'auto';
     syncZoomReadout();
     syncSelectionReadout();
+    autosave.schedule();
   };
   const drawNodes = el => {
     sctx.save();
@@ -1055,6 +1061,24 @@ export function mountVectorStudio(host) {
   observer.observe($('[data-stage-wrap]'));
   setTool('select');
   syncHistBtns();
+  const savedVector = autosave.load();
+  if (savedVector && Array.isArray(savedVector.elements) && savedVector.board) {
+    autosave.setRestoring(true);
+    restoreSnap(savedVector);
+    elSeq = elements.reduce((max, el) => Math.max(max, Number(el.id) || 0), elSeq);
+    for (const el of elements) {
+      if (el.type === 'raw' && el.rawInner && !el.img) {
+        const bb = el.bbox || { x: 0, y: 0, w: 10, h: 10 };
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" x="${bb.x}" y="${bb.y}" width="${bb.w}" height="${bb.h}" viewBox="${bb.x} ${bb.y} ${bb.w} ${bb.h}">${el.rawInner}</svg>`;
+        const im = new Image();
+        im.onload = () => render();
+        im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        el.img = im;
+      }
+    }
+    autosave.setRestoring(false);
+    say('Restored your autosaved artwork.');
+  }
   renderElements();
   renderProps();
   render();

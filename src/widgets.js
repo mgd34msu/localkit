@@ -2,6 +2,7 @@ import { canvasOf, imageBlob } from './tools/images.js';
 import { engineTask } from './tools/media.js';
 import { download } from './tools/schema.js';
 import { load, save, encryptText, decryptText } from './storage.js';
+import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { icon } from './icons.js';
 
 // Turn stacked editor groups in Studio side rails into dock panels with chrome
@@ -2443,6 +2444,23 @@ function mountGifEditor(host) {
     const total = frames.reduce((sum, f) => sum + f.delay, 0);
     status.textContent = frames.length ? `${frames.length} frames · ${frames[0].canvas.width}×${frames[0].canvas.height} · ${(total / 1000).toFixed(1)}s loop` : 'No frames yet.';
   };
+  const autosave = makeAutosaver('autosave-gif', async () => {
+    if (!frames.length) return null;
+    const delays = [];
+    for (let i = 0; i < frames.length; i++) {
+      const blob = await new Promise(resolve => frames[i].canvas.toBlob(resolve, 'image/png'));
+      if (!blob) return null;
+      await autosaveBlobPut(`gif-frame-${i}`, blob);
+      delays.push(frames[i].delay);
+    }
+    const val = sel => host.querySelector(sel)?.value;
+    return {
+      delays,
+      fps: val('[data-fps]'), allDelay: val('[data-all-delay]'),
+      loop: host.querySelector('[data-loop]')?.checked !== false,
+      loopCount: val('[data-loop-count]'), width: val('[data-width]'), height: val('[data-height]'),
+    };
+  });
   const renderFilmstrip = () => {
     filmstrip.innerHTML = frames.map((frame, i) => `<div class="frame-card" role="listitem" data-frame="${i}">
       <canvas width="96" height="${Math.max(1, Math.round(96 * frame.canvas.height / frame.canvas.width))}"></canvas>
@@ -2481,6 +2499,7 @@ function mountGifEditor(host) {
       renderFilmstrip(); drawFrame(0); summary();
     }));
     summary();
+    autosave.schedule();
   };
   const frameCanvas = async (file, targetW, targetH) => {
     const bitmap = await createImageBitmap(file);
@@ -2620,5 +2639,35 @@ function mountGifEditor(host) {
     else if (act === 'pingpong') host.querySelector('[data-pingpong]')?.click();
     else if (act === 'playpause') host.querySelector('[data-playpause]')?.click();
   }));
+  (async () => {
+    const savedGif = autosave.load();
+    if (!savedGif?.delays?.length) return;
+    autosave.setRestoring(true);
+    const restored = [];
+    for (let i = 0; i < savedGif.delays.length; i++) {
+      const blob = await autosaveBlobGet(`gif-frame-${i}`).catch(() => null);
+      if (!blob) continue;
+      const bmp = await createImageBitmap(blob).catch(() => null);
+      if (!bmp) continue;
+      const c = canvasOf(bmp.width, bmp.height);
+      c.getContext('2d').drawImage(bmp, 0, 0);
+      restored.push({ canvas: c, delay: savedGif.delays[i] ?? 100 });
+    }
+    if (restored.length) {
+      frames = restored;
+      const setVal = (sel, v) => { const el = host.querySelector(sel); if (el && v !== undefined && v !== null) el.value = v; };
+      setVal('[data-fps]', savedGif.fps);
+      setVal('[data-all-delay]', savedGif.allDelay);
+      setVal('[data-loop-count]', savedGif.loopCount);
+      setVal('[data-width]', savedGif.width);
+      setVal('[data-height]', savedGif.height);
+      const loopEl = host.querySelector('[data-loop]');
+      if (loopEl && typeof savedGif.loop === 'boolean') loopEl.checked = savedGif.loop;
+      renderFilmstrip();
+      drawFrame(0);
+      status.textContent = `Restored your autosaved GIF (${frames.length} frames).`;
+    }
+    autosave.setRestoring(false);
+  })();
   return () => { document.removeEventListener('pointerdown', onGifDoc); stopPlay(); controller.abort(); };
 }

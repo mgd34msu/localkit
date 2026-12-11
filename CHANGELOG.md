@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 — 2026-12-11
+
+- Transparent periodic autosave in every Studio: work saves silently while you edit (and immediately when you switch away, reload, or close the tab) and is restored when you reopen the Studio. Covers Text, Data, Document, Vector, Social, PDF, GIF, Audio, Video, and Image Editor; the Vault already persisted encrypted.
+
 ## 1.0.0 — 2026-12-10
 
 First release.

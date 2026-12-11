@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { makeAutosaver } from './autosave.js';
 // Text Studio: a writing workbench in the house editor chrome. Line-numbered
 // editor with live statistics and a heading outline, Markdown preview, line
 // diff, find and replace with case and whole-word options, case and line
@@ -219,7 +220,13 @@ export function mountTextStudio(host) {
     lastValue = editor.value;
     syncHistBtns();
   };
-  const afterEdit = () => { lastValue = editor.value; focusValue = editor.value; syncStats(); updateFindCount(); };
+  const afterEdit = () => { lastValue = editor.value; focusValue = editor.value; syncStats(); updateFindCount(); autosave.schedule(); };
+  const autosave = makeAutosaver('autosave-text', () => ({
+    text: editor.value,
+    name: $('[data-save-name]')?.value || '',
+    wrap: $('[data-wrap-toggle]')?.checked !== false,
+  }));
+
   const undo = () => {
     flushTyping();
     if (!past.length) { say('Nothing to undo.'); return; }
@@ -229,6 +236,7 @@ export function mountTextStudio(host) {
     focusValue = editor.value;
     syncStats();
     syncHistBtns();
+    autosave.schedule();
     say('Undone.');
   };
   const redo = () => {
@@ -239,6 +247,7 @@ export function mountTextStudio(host) {
     focusValue = editor.value;
     syncStats();
     syncHistBtns();
+    autosave.schedule();
     say('Redone.');
   };
   editor.addEventListener('focus', () => { focusValue = editor.value; });
@@ -335,7 +344,7 @@ export function mountTextStudio(host) {
     dst.scrollTop = maxDst * (src.scrollTop / maxSrc);
     requestAnimationFrame(() => { syncingScroll = false; });
   };
-  editor.addEventListener('input', () => { syncStats(); updateFindCount(); schedulePreview(); });
+  editor.addEventListener('input', () => { syncStats(); updateFindCount(); schedulePreview(); autosave.schedule(); });
   editor.addEventListener('scroll', () => { syncGutter(); syncScrollTo('editor'); });
   $('[data-preview-view]').addEventListener('scroll', () => syncScrollTo('preview'));
   editor.addEventListener('keyup', updateCursor);
@@ -813,5 +822,18 @@ export function mountTextStudio(host) {
   setTextTool('select');
   syncHistBtns();
   syncStats();
+  const savedText = autosave.load();
+  if (savedText?.text) {
+    autosave.setRestoring(true);
+    editor.value = savedText.text;
+    if (savedText.name) $('[data-save-name]').value = savedText.name;
+    if (typeof savedText.wrap === 'boolean') {
+      const w = $('[data-wrap-toggle]');
+      if (w) { w.checked = savedText.wrap; w.dispatchEvent(new Event('change', { bubbles: true })); }
+    }
+    afterEdit();
+    autosave.setRestoring(false);
+    say('Restored your autosaved document.');
+  }
   return () => { document.removeEventListener('keydown', onEditorKeys); };
 }
