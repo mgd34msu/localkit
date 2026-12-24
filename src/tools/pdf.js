@@ -3,6 +3,7 @@ import { imageOf, canvasOf, imageBlob, imageResult, imageCanvas } from './images
 import { drawFiltered } from '../shared/canvas.js';
 import { htmlToMarkdown, showHtml } from '../shared/render.js';
 import { brandFields, brandFrom } from './business.js';
+import { embedPicture } from '../shared/pdf-image.js';
 
 export const tools = {};
 const pdf = files('application/pdf,.pdf', false, 'Choose a PDF');
@@ -997,17 +998,17 @@ async function renderPlainTextPdf(text, title, brand = null) {
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const safe = line => [...line].map(char => char.codePointAt(0) <= 255 ? char : '?').join('');
   const accentRgb = brand?.accent && /^#[0-9a-f]{6}$/i.test(brand.accent) ? rgb(parseInt(brand.accent.slice(1, 3), 16) / 255, parseInt(brand.accent.slice(3, 5), 16) / 255, parseInt(brand.accent.slice(5, 7), 16) / 255) : null;
-  const embedBrand = async image => image ? (String(image.type || '').includes('png') ? doc.embedPng(image.data) : doc.embedJpg(image.data)) : null;
-  const [logoImage, watermarkImage] = await Promise.all([embedBrand(brand?.logo), embedBrand(brand?.watermark)]);
-  const watermarkOpacity = Math.min(1, Math.max(0, Number(brand?.watermarkOpacity) || 0));
+  const [logoImage, watermarkImage] = await Promise.all([brand?.logo, brand?.watermark].map(image => image ? embedPicture(doc, image) : null));
+  const watermarkOpacity = Math.min(1, Math.max(0, brand?.watermarkOpacity ?? .08));
   const drawWatermark = target => {
+    if (!watermarkOpacity) return;
     if (watermarkImage) {
       const scaled = watermarkImage.scaleToFit(595 * .72, 842 * .72);
-      target.drawImage(watermarkImage, { x: (595 - scaled.width) / 2, y: (842 - scaled.height) / 2, ...scaled, opacity: watermarkOpacity || .08 });
+      target.drawImage(watermarkImage, { x: (595 - scaled.width) / 2, y: (842 - scaled.height) / 2, ...scaled, opacity: watermarkOpacity });
     } else if (brand?.watermarkText) {
       const size = 48;
       const textWidth = bold.widthOfTextAtSize(brand.watermarkText, size);
-      target.drawText(brand.watermarkText, { x: (595 - textWidth) / 2, y: 421, size, font: bold, color: rgb(.5, .53, .5), opacity: watermarkOpacity || .08, rotate: degrees(35) });
+      target.drawText(brand.watermarkText, { x: (595 - textWidth) / 2, y: 421, size, font: bold, color: rgb(.5, .53, .5), opacity: watermarkOpacity, rotate: degrees(35) });
     }
   };
   let page = doc.addPage([595, 842]);

@@ -1,6 +1,7 @@
 import { text, field, files, number, choice, toggle, tool, download, precision, parseList, randomInt, requireFile } from './schema.js';
 import { statistics, mockNames } from './data.js';
 import { imageOf, imageCanvas } from './images.js';
+import { pdfText } from '../shared/pdf-text.js';
 
 export const tools = {};
 const num = (key, label, value, min, max) => number(key, label, value, { min, max, step: 'any' });
@@ -517,11 +518,16 @@ for (const id of ['shoe-size-converter', 'clothing-size-converter']) {
 }
 tools['qr-label-sheet'] = tool('Print a sheet of QR labels from a list of values.', [text('input', 'Values, one per line', 'https://example.local/a\nhttps://example.local/b'), field('caption', 'Label under each QR (optional)'), integer('columns', 'Columns per row', 4, 1, 8), field('footerText', 'Footer text (optional)')], async ({ input, caption, columns, footerText }) => {
   const { default: QRCode } = await import('qrcode');
-  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
+  const { PDFDocument, rgb } = await import('pdf-lib');
   const values = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   if (!values.length) throw new Error('Enter at least one value per line.');
   const doc = await PDFDocument.create();
-  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const type = await pdfText(doc, { regular: [caption, footerText] });
+  const { regular } = type;
+  const label = caption.trim() && regular.fit(caption.trim(), { width: 128, height: 33, size: 9, min: 5 });
+  if (label === null) throw new Error('The text under each QR code is too long for a label. Shorten it.');
+  const footer = footerText?.trim() && regular.fit(footerText.trim(), { width: 523, height: 30, size: 9, min: 6 });
+  if (footer === null) throw new Error('The footer text is too long for the bottom of a page. Shorten it.');
   const cols = Math.min(8, Math.max(1, Number(columns)));
   const cell = 140;
   const rowsPerPage = 5;
@@ -536,11 +542,11 @@ tools['qr-label-sheet'] = tool('Print a sheet of QR labels from a list of values
     const image = await doc.embedPng(bytes);
     const x = 36 + col * cell, y = 842 - 150 - r * 150;
     page.drawImage(image, { x, y, width: 110, height: 110 });
-    if (caption.trim()) page.drawText(caption.trim().slice(0, 24), { x, y: y - 14, size: 9, font, color: rgb(0.2, 0.2, 0.2) });
+    if (label) for (const [i, line] of label.lines.entries()) regular.draw(page, line, { x, y: y - 5 - label.size - i * label.leading, size: label.size, color: rgb(0.2, 0.2, 0.2) });
     index++;
   }
-  if (footerText?.trim()) for (const page of doc.getPages()) page.drawText(footerText.trim().slice(0, 90), { x: 36, y: 24, size: 9, font, color: rgb(0.4, 0.45, 0.4) });
-  return { stats: { Labels: values.length, Columns: cols }, files: [download('qr-labels.pdf', await doc.save(), 'application/pdf')] };
+  if (footer) for (const page of doc.getPages()) for (const [i, line] of footer.lines.entries()) regular.draw(page, line, { x: 36, y: 24 + (footer.lines.length - 1 - i) * footer.leading, size: footer.size, color: rgb(0.4, 0.45, 0.4) });
+  return { ...(type.missing.length ? { note: type.note() } : {}), stats: { Labels: values.length, Columns: cols }, files: [download('qr-labels.pdf', await doc.save(), 'application/pdf')] };
 });
 for (const [id, description, widget] of [
   ['emoji-picker', 'Search and copy emoji without leaving the page.', 'emoji-picker'],

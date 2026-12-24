@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import './asset-urls.mjs';
 import { X509Certificate } from 'node:crypto';
 import forge from 'node-forge';
 import { tools } from '../../src/tools/security.js';

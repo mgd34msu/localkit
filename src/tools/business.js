@@ -1,5 +1,8 @@
 import { text, field, number, files, choice, color, toggle, tool, download, precision, basename, requireFile } from './schema.js';
 import { renderMarkdown } from './text.js';
+import { beginning, breather, expandTabs, lineHeight, pdfText, splitLines } from '../shared/pdf-text.js';
+import { embedPicture, pictureForPDF } from '../shared/pdf-image.js';
+import { numberWordLists, roman, wordMarker } from '../shared/word-lists.js';
 
 export const tools = {};
 const num = (id, label, value, min = 0) => number(id, label, value, { min, step: 'any' });
@@ -28,38 +31,25 @@ for (const [id, [description, fields, calculate]] of Object.entries(metric)) too
   stats: Object.fromEntries(Object.entries(calculate(values)).map(([key, value]) => [key, typeof value === 'number' ? precision(value) : value])),
 }), { auto: true, live: true, action: 'Calculate' });
 
-async function fonts(document) {
-  const [{ default: fontkit }, { default: normal }, { default: bold }] = await Promise.all([
-    import('@pdf-lib/fontkit'),
-    import('@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff?url'),
-    import('@fontsource/noto-sans/files/noto-sans-latin-700-normal.woff?url'),
-  ]);
-  document.registerFontkit(fontkit);
-  return Promise.all([normal, bold].map(async url => document.embedFont(await (await fetch(url)).arrayBuffer(), { subset: true })));
-}
-function wordsForWidth(value, width, font, size) {
-  return String(value).split(/\r?\n/).flatMap(line => {
-    let current = '';
-    const result = [];
-    for (const word of line.split(/\s+/)) {
-      const next = current ? current + ' ' + word : word;
-      if (current && font.widthOfTextAtSize(next, size) > width) { result.push(current); current = word; }
-      else current = next;
-      while (current.length > 1 && font.widthOfTextAtSize(current, size) > width) {
-        const chars = [...current];
-        let count = Math.max(1, Math.floor(chars.length * width / font.widthOfTextAtSize(current, size)));
-        while (count > 1 && font.widthOfTextAtSize(chars.slice(0, count).join(''), size) > width) count--;
-        result.push(chars.slice(0, count).join('')); current = chars.slice(count).join('');
-      }
-    }
-    return [...result, current];
-  });
-}
 const paperSizes = { Letter: [612, 792], A4: [595.28, 841.89], A5: [419.53, 595.28], Legal: [612, 1008] };
-export async function documentPDF(blocks, { paper = 'Letter', title = '', margin = 48, landscape = false, brand = null } = {}) {
-  const { PDFDocument, degrees, rgb } = await import('pdf-lib');
+// Blocks: { text, type?: 'heading' | 'muted' | 'code', size?, indent?, marker? }, { type: 'page' },
+// { type: 'image', source, width?, height? } with the size in CSS pixels, and
+// { type: 'table', headers, rows, widths? } where a cell is a value or { text, span }.
+// `warn` receives a sentence when something could not be printed as entered.
+export async function documentPDF(blocks, { paper = 'Letter', title = '', margin = 48, landscape = false, brand = null, warn, signal } = {}) {
+  const { PDFDocument, rgb } = await import('pdf-lib');
   const document = await PDFDocument.create();
-  const [regular, bold] = await fonts(document);
+  const breathe = breather(signal);
+  const cell = value => value !== null && typeof value === 'object' ? value : { text: String(value ?? ''), span: 1 };
+  const texts = { regular: ['0123456789', brand?.footerText], bold: [brand?.watermarkText], mono: [] };
+  for (const block of blocks) {
+    if (block.type === 'table') { texts.bold.push(block.headers.map(value => cell(value).text)); texts.regular.push(block.rows.map(row => row.map(value => cell(value).text))); }
+    else (block.type === 'heading' ? texts.bold : block.type === 'code' ? texts.mono : texts.regular).push(block.text);
+    if (block.marker) texts.regular.push(block.marker);
+  }
+  const used = list => { const all = list.flat(Infinity).filter(Boolean); return all.length ? all : undefined; };
+  const type = await pdfText(document, { regular: used(texts.regular), bold: used(texts.bold), mono: used(texts.mono) });
+  const { regular, bold, mono } = type;
   const dimensions = landscape ? [...paperSizes[paper]].reverse() : paperSizes[paper];
   const [width, height] = dimensions;
   let page = document.addPage(dimensions);
@@ -68,87 +58,206 @@ export async function documentPDF(blocks, { paper = 'Letter', title = '', margin
   const ink = rgb(.13, .18, .15);
   const subdued = rgb(.27, .36, .30);
   const accentRgb = brand?.accent && /^#[0-9a-f]{6}$/i.test(brand.accent) ? rgb(parseInt(brand.accent.slice(1, 3), 16) / 255, parseInt(brand.accent.slice(3, 5), 16) / 255, parseInt(brand.accent.slice(5, 7), 16) / 255) : null;
-  const embedBrand = async image => image ? (String(image.type || '').includes('png') ? document.embedPng(image.data) : document.embedJpg(image.data)) : null;
-  const [logoImage, watermarkImage] = await Promise.all([embedBrand(brand?.logo), embedBrand(brand?.watermark)]);
-  const watermarkOpacity = Math.min(1, Math.max(0, Number(brand?.watermarkOpacity) || 0));
+  const [logoImage, watermarkImage] = await Promise.all([brand?.logo, brand?.watermark].map(image => image ? embedPicture(document, image) : null));
+  const watermarkOpacity = Math.min(1, Math.max(0, brand?.watermarkOpacity ?? .08));
+  const pageWidth = width - margin * 2;
+  // The footer leaves room for the page number, and its lines grow upwards.
+  const footer = brand?.footerText ? regular.fit(brand.footerText, { width: pageWidth - regular.width('00000', 9) - 9, height: height * .25, size: 9, min: 6 }) : null;
+  if (brand?.footerText && !footer) throw new Error('The footer text is too long for the bottom of a page. Shorten it.');
+  const footerTop = footer ? 32 + (footer.lines.length - 1) * footer.leading + 12 : 0;
+  const bottom = Math.max(margin, footerTop + 4);
   function drawWatermark(target) {
+    if (!watermarkOpacity) return;
     if (watermarkImage) {
       const scaled = watermarkImage.scaleToFit(width * .72, height * .72);
-      target.drawImage(watermarkImage, { x: (width - scaled.width) / 2, y: (height - scaled.height) / 2, ...scaled, opacity: watermarkOpacity || .08 });
+      target.drawImage(watermarkImage, { x: (width - scaled.width) / 2, y: (height - scaled.height) / 2, ...scaled, opacity: watermarkOpacity });
     } else if (brand?.watermarkText) {
-      const size = 54;
-      const textWidth = bold.widthOfTextAtSize(brand.watermarkText, size);
-      target.drawText(brand.watermarkText, { x: (width - textWidth) / 2, y: height / 2, size, font: bold, color: rgb(.5, .53, .5), opacity: watermarkOpacity || .08, rotate: degrees(35) });
+      bold.drawCentred(target, brand.watermarkText, { x: 18, y: 18, width: width - 36, height: height - 36, size: 54, angle: 35, color: rgb(.5, .53, .5), opacity: watermarkOpacity });
     }
   }
   function drawFooter(target, pageNumber) {
-    if (brand?.footerText) {
-      target.drawLine({ start: { x: margin, y: 44 }, end: { x: width - margin, y: 44 }, color: rgb(.83, .87, .81), thickness: .5 });
-      target.drawText(brand.footerText, { x: margin, y: 32, font: regular, size: 9, color: subdued });
+    if (footer) {
+      target.drawLine({ start: { x: margin, y: footerTop }, end: { x: width - margin, y: footerTop }, color: rgb(.83, .87, .81), thickness: .5 });
+      for (const [i, line] of footer.lines.entries()) regular.draw(target, line, { x: margin, y: 32 + (footer.lines.length - 1 - i) * footer.leading, size: footer.size, color: subdued });
     }
-    target.drawText(String(pageNumber), { x: width - margin, y: 32, font: regular, size: 9, color: subdued });
+    const label = String(pageNumber);
+    regular.draw(target, label, { x: width - margin - regular.width(label, 9), y: 32, size: 9, color: subdued });
   }
-  function advance() { page = document.addPage(dimensions); drawWatermark(page); cursor = height - margin; }
+  // The logo sits at the top right of the first page. Lines beside it are shorter, everything else starts below it.
+  let logo = null, unread = 0;
+  function advance() { page = document.addPage(dimensions); drawWatermark(page); cursor = height - margin; logo = null; }
   drawWatermark(page);
   if (logoImage) {
     const scaled = logoImage.scaleToFit(180, 54);
-    page.drawImage(logoImage, { x: width - margin - scaled.width, y: height - margin - scaled.height + 18, ...scaled });
+    logo = { left: width - margin - scaled.width, bottom: height - margin - scaled.height + 18 };
+    page.drawImage(logoImage, { x: logo.left, y: logo.bottom, ...scaled });
   }
   if (accentRgb) page.drawRectangle({ x: 0, y: height - 6, width, height: 6, color: accentRgb });
-  function ensure(required) { if (cursor - required < margin) advance(); }
-  function drawLine(value, position, size, font, color = ink) {
-    if (value.trim()) page.drawText(value, { x: position, y: cursor - size, font, size, color });
+  const besideLogo = () => logo && cursor > logo.bottom;
+  const passLogo = () => { if (besideLogo()) cursor = Math.min(cursor, logo.bottom - 10); };
+  function ensure(required) { if (cursor - required < bottom) advance(); }
+  function drawLine(value, x, size, face, color = ink) {
+    if (value.trim()) face.draw(page, value, { x, y: cursor - size, size, color });
+  }
+
+  async function drawTable(block) {
+    let { rows, widths: shares } = block, headers = block.headers.map(cell);
+    rows = rows.map(row => row.map(cell));
+    const columns = [headers, ...rows].reduce((most, row) => Math.max(most, row.reduce((sum, { span }) => sum + span, 0)), 0);
+    // The widest word of each column decides how narrow it can be. A single huge word is broken instead.
+    const widest = pageWidth * .4 / 10;
+    const measure = async room => {
+      const words = Array(columns).fill(0);
+      for (const merged of [false, true]) for (const [index, row] of [headers, ...rows].entries()) {
+        let at = 0;
+        for (const { text, span } of row) {
+          if (span > 1 === merged) {
+            const word = Math.min((index ? regular : bold).widestWord(text, 1, 200, room), widest);
+            const lacking = word - words.slice(at, at + span).reduce((sum, value) => sum + value, 0);
+            if (lacking > 0) for (let i = at; i < at + span; i++) words[i] += lacking / span;
+          }
+          at += span;
+        }
+        await breathe();
+      }
+      return words;
+    };
+    // Amounts such as 'CHF 1,234.50', joined by no-break spaces, stay on one line if a size of 8 allows it.
+    const words = await measure(0), joined = [headers, ...rows].some(row => row.some(({ text }) => /[\u00a0\u2007\u202f]/.test(text))) ? await measure(widest) : words;
+    const equal = shares ? shares.map(share => share * pageWidth) : Array(columns).fill(pageWidth / columns);
+    const layout = (parts, smallest) => {
+      for (let size = 10; size >= smallest; size--) {
+        const padding = size > 8 ? 7 : 3;
+        const least = parts.map(word => word * size + padding * 2 + .01), spare = pageWidth - least.reduce((sum, value) => sum + value, 0);
+        if (least.every((value, i) => value <= equal[i])) return { size, padding, widths: equal };
+        if (spare < 0) continue;
+        const wish = least.map((value, i) => Math.max(0, equal[i] - value)), total = wish.reduce((sum, value) => sum + value, 0);
+        return { size, padding, widths: least.map((value, i) => value + (total ? spare * wish[i] / total : spare / columns)) };
+      }
+    };
+    let { size, padding, widths } = layout(joined, 8) || layout(words, 6) || {};
+    if (!widths && columns > 10) {
+      // Too many columns for the page: print them in parts, each with the first column in front.
+      const least = joined.map(word => word * 8 + 6);
+      const pick = (row, wanted) => {
+        const starts = [], out = [];
+        for (const item of row) for (let i = 0; i < item.span; i++) starts.push(item);
+        for (const at of wanted) {
+          const item = starts[at];
+          if (item && item === starts[at - 1] && out.at(-1)?.item === item) out.at(-1).span++;
+          else out.push({ item, text: item?.text ?? '', span: 1 });
+        }
+        return out;
+      };
+      for (let from = 1; from < columns;) {
+        const wanted = [0];
+        for (let used = least[0]; from < columns && (wanted.length === 1 || used + least[from] <= pageWidth); from++) { wanted.push(from); used += least[from]; }
+        await drawTable({ headers: pick(headers, wanted), rows: rows.map(row => pick(row, wanted)) });
+      }
+      return;
+    }
+    if (!widths) { size = 6; padding = 3; const sum = words.reduce((total, word) => total + word + 1, 0); widths = words.map(word => (word + 1) / sum * pageWidth); }
+    const leading = size * 1.3;
+    const lay = (row, face) => {
+      let at = 0;
+      return row.map(({ text, span }) => {
+        const left = widths.slice(0, at).reduce((sum, value) => sum + value, 0), room = widths.slice(at, at + span).reduce((sum, value) => sum + value, 0);
+        at += span;
+        return { x: margin + left + padding, lines: face.wrap(text, room - padding * 2, size) };
+      });
+    };
+    const tint = accentRgb ? rgb(.85 + .15 * accentRgb.red, .85 + .15 * accentRgb.green, .85 + .15 * accentRgb.blue) : rgb(.91, .94, .88);
+    const heading = lay(headers, bold), headingLines = Math.max(1, ...heading.map(({ lines }) => lines.length)), headingHeight = headingLines * leading + 12;
+    const drawCells = (cells, i, face) => { for (const { x, lines } of cells) drawLine(lines[i] || '', x, size, face); };
+    const drawHeader = () => {
+      page.drawRectangle({ x: margin, y: cursor - headingHeight, width: pageWidth, height: headingHeight, color: tint });
+      const top = cursor;
+      cursor -= 5;
+      for (let i = 0; i < headingLines; i++) { drawCells(heading, i, bold); cursor -= leading; }
+      cursor = top - headingHeight - 3;
+    };
+    // A first row that fills much of the page is content, not a header to repeat.
+    const repeat = headingHeight < (height - margin - bottom) / 4;
+    const next = () => { advance(); if (repeat) drawHeader(); };
+    const drawRow = async (cells, face) => {
+      const count = Math.max(1, ...cells.map(({ lines }) => lines.length)), needed = count * leading + 9, free = height - margin - bottom - (repeat ? headingHeight + 3 : 0);
+      if (cursor - needed < bottom && (needed <= free || cursor - leading * 2 < bottom)) next();
+      for (let i = 0; i < count; i++) {
+        if (cursor - leading < bottom) next();
+        drawCells(cells, i, face);
+        cursor -= leading;
+        await breathe();
+      }
+      cursor -= 8;
+      page.drawLine({ start: { x: margin, y: cursor + 2 }, end: { x: width - margin, y: cursor + 2 }, color: rgb(.83, .87, .81), thickness: .5 });
+    };
+    passLogo();
+    ensure(repeat ? headingHeight + 35 : 60);
+    if (repeat) drawHeader(); else await drawRow(heading, bold);
+    for (const row of rows) await drawRow(lay(row, regular), regular);
+    cursor -= 8;
+  }
+
+  // Neighbouring paragraphs with tabs share their columns.
+  const stops = new Map(), tabbed = block => block?.tabs && !block.type && block.text.includes('\t');
+  for (let i = 0; i < blocks.length; i++) {
+    const group = [];
+    while (tabbed(blocks[i]) && (blocks[i].indent || 0) === (blocks[i - group.length].indent || 0)) group.push(blocks[i++]);
+    if (!group.length) continue;
+    const shared = regular.stops(group.flatMap(block => splitLines(block.text)), pageWidth - (group[0].indent || 0), 11);
+    for (const block of group) stops.set(block, shared);
+    i--;
+    await breathe();
   }
   for (const block of blocks) {
     if (block.type === 'page') { advance(); continue; }
     if (block.type === 'image') {
-      const response = await fetch(block.source);
-      const payload = await response.arrayBuffer();
-      const embedded = block.source.startsWith('data:image/png') ? await document.embedPng(payload) : await document.embedJpg(payload);
-      const scaled = embedded.scaleToFit(width - margin * 2, (height - margin * 2) * .7);
-      ensure(scaled.height + 15);
-      page.drawImage(embedded, { x: margin, y: cursor - scaled.height, ...scaled });
-      cursor -= scaled.height + 12;
+      let picture, embedded;
+      try {
+        picture = await pictureForPDF(await (await fetch(block.source)).blob());
+        embedded = await embedPicture(document, picture);
+      } catch { unread++; continue; }
+      const natural = [picture.width || embedded.width, picture.height || embedded.height];
+      const wide = block.width || (block.height ? block.height * natural[0] / natural[1] : natural[0]);
+      const tall = block.height || wide * natural[1] / natural[0];
+      // 96 CSS pixels are 72 points. Large pictures are reduced to the page, small ones keep their size.
+      const scale = Math.min(.75, pageWidth / wide, (height - margin - bottom) * .7 / tall);
+      passLogo();
+      ensure(tall * scale + 15);
+      page.drawImage(embedded, { x: margin, y: cursor - tall * scale, width: wide * scale, height: tall * scale });
+      cursor -= tall * scale + 12;
       continue;
     }
-    if (block.type === 'table') {
-      const widths = block.widths || Array.from({ length: block.headers.length }, () => 1 / block.headers.length);
-      const tableWidth = width - margin * 2;
-      const header = () => {
-        page.drawRectangle({ x: margin, y: cursor - 25, width: tableWidth, height: 25, color: accentRgb ? rgb(.85 + .15 * accentRgb.red, .85 + .15 * accentRgb.green, .85 + .15 * accentRgb.blue) : rgb(.91, .94, .88) });
-        let x = margin + 7;
-        for (const [i, heading] of block.headers.entries()) { drawLine(heading, x, 10, bold); x += tableWidth * widths[i]; }
-        cursor -= 28;
-      };
-      ensure(60);
-      header();
-      for (const row of block.rows) {
-        const groups = row.map((value, i) => wordsForWidth(value, tableWidth * widths[i] - 14, regular, 10));
-        const lineCount = Math.max(...groups.map(group => group.length));
-        if (cursor - (lineCount * 13 + 9) < margin) { advance(); header(); }
-        for (let i = 0; i < lineCount; i++) {
-          let x = margin + 7;
-          if (cursor - 13 < margin) { advance(); header(); }
-          for (const [index, group] of groups.entries()) { drawLine(group[i] || '', x, 10, regular); x += tableWidth * widths[index]; }
-          cursor -= 13;
-        }
-        cursor -= 8;
-        page.drawLine({ start: { x: margin, y: cursor + 2 }, end: { x: width - margin, y: cursor + 2 }, color: rgb(.83, .87, .81), thickness: .5 });
-      }
-      cursor -= 8;
-      continue;
+    if (block.type === 'table') { await drawTable(block); continue; }
+    const heading = block.type === 'heading', code = block.type === 'code', face = heading ? bold : code ? mono : regular;
+    const indent = Math.min(block.indent || 0, pageWidth / 2), left = margin + indent, text = block.text || '';
+    let size = block.size || (heading ? 19 : 11);
+    if (code) {
+      passLogo();
+      // Shrink fixed-width text so that its longest line stays on one line, if it stays readable.
+      const longest = splitLines(text).reduce((most, line) => Math.max(most, expandTabs(line).trimEnd().length), 0);
+      const fitting = (pageWidth - indent) / (longest * .6 + .01);
+      size = fitting >= 7 ? Math.min(10, fitting) : 9;
     }
-    const font = block.type === 'heading' ? bold : regular;
-    const size = block.size || (block.type === 'heading' ? 19 : 11);
-    const lines = wordsForWidth(block.text || '', width - margin * 2, font, size);
-    for (const line of lines) {
-      ensure(size * 1.4);
-      drawLine(line, margin, size, font, block.type === 'muted' ? subdued : block.type === 'heading' && accentRgb ? accentRgb : ink);
-      cursor -= size * 1.4;
+    const start = beginning(text, 600), word = face.widestWord(start, size);
+    if (heading && word > pageWidth - indent) size = Math.max(size * .6, size * (pageWidth - indent) / word);
+    if (besideLogo() && face.widestWord(start, size) > logo.left - 12 - left) passLogo();
+    const color = block.type === 'muted' ? subdued : heading && accentRgb ? accentRgb : ink;
+    const leading = lineHeight(size);
+    const room = () => (besideLogo() ? logo.left - 12 : width - margin) - left;
+    let marker = block.marker;
+    for (const line of block.tabs && !code && text.includes('\t') ? face.tabbed(text, room, size, stops.get(block)) : face.lines(text, room, size)) {
+      ensure(leading);
+      if (marker) { drawLine(marker, left - 6 - regular.width(marker, size), size, regular, color); marker = ''; }
+      for (const part of typeof line === 'string' ? [{ x: 0, text: line }] : line) drawLine(part.text, left + part.x, size, face, color);
+      cursor -= leading;
+      await breathe();
     }
-    cursor -= block.type === 'heading' ? 13 : 6;
+    cursor -= heading ? 13 : 6;
   }
-  for (const [i, page] of document.getPages().entries()) drawFooter(page, i + 1);
+  for (const [i, target] of document.getPages().entries()) { drawFooter(target, i + 1); await breathe(); }
+  const notes = [type.note(), unread && `${unread === 1 ? '1 picture is' : unread + ' pictures are'} left out, because this browser cannot read ${unread === 1 ? 'it' : 'them'}.`].filter(Boolean);
+  if (notes.length) warn?.(notes.join(' '));
   return document.save();
 }
 export const brandFields = [
@@ -161,15 +270,14 @@ export const brandFields = [
   color('accent', 'Accent color', '#2f5d3a'),
 ];
 export async function brandFrom(values) {
-  const image = async list => {
-    const file = list?.[0];
-    return file ? { data: await file.arrayBuffer(), type: file.type || 'image/png' } : null;
-  };
+  const image = async (list, name) => list?.[0] ? pictureForPDF(list[0], name) : null;
+  const opacity = values.watermarkOpacity, given = !['', null, undefined].includes(opacity) && Number.isFinite(Number(opacity));
   return {
-    logo: await image(values.logoImage),
-    watermark: await image(values.watermarkImage),
+    logo: await image(values.logoImage, 'The header logo'),
+    watermark: await image(values.watermarkImage, 'The watermark image'),
     watermarkText: (values.watermarkText || '').trim(),
-    watermarkOpacity: Math.min(100, Math.max(0, Number(values.watermarkOpacity) || 0)) / 100,
+    // Undefined leaves the strength to the PDF. 0 hides the watermark.
+    watermarkOpacity: given ? Math.min(100, Math.max(0, Number(opacity))) / 100 : undefined,
     footerText: (values.footerText || '').trim(),
     accent: values.accent || '',
   };
@@ -214,8 +322,9 @@ for (const [id, title] of Object.entries(docTypes)) {
       ...(price ? [{ text: `Subtotal  ${money.format(subtotal)}\nDiscount  ${money.format(subtotal - taxed)}\nTax  ${money.format(total - taxed)}` }, { type: 'heading', text: `Total  ${money.format(total)}`, size: 16 }] : []),
       ...(notes.trim() ? [{ type: 'heading', text: 'Notes', size: 13 }, { text: notes }] : []),
     ];
-    const pdf = await documentPDF(blocks, { title: docTitleText, brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) });
-    return { stats: { Items: rows.length, ...(price ? { Total: money.format(total) } : {}) }, files: [download(id + '.pdf', pdf, 'application/pdf')] };
+    let note;
+    const pdf = await documentPDF(blocks, { title: docTitleText, brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }), warn: message => { note = message; } });
+    return { ...(note ? { note } : {}), stats: { Items: rows.length, ...(price ? { Total: money.format(total) } : {}) }, files: [download(id + '.pdf', pdf, 'application/pdf')] };
   }, { action: 'Create PDF' });
 }
 
@@ -235,7 +344,7 @@ tools['recurring-invoice-pack'] = tool('Generate a run of monthly invoices as PD
   const [startYear, startMo] = startMonth.split('-').map(Number);
   if (!startYear || !startMo) throw new Error('Start month must look like 2026-01.');
   const items = [];
-  let grandTotal = 0;
+  let grandTotal = 0, note;
   for (let index = 0; index < Number(count); index++) {
     const date = new Date(startYear, startMo - 1 + index, 1);
     const label = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
@@ -249,12 +358,12 @@ tools['recurring-invoice-pack'] = tool('Generate a run of monthly invoices as PD
       { text: `Subtotal  ${money.format(Number(amount))}\nTax  ${money.format(totalAmount - Number(amount))}` },
       { type: 'heading', text: `Total  ${money.format(totalAmount)}`, size: 16 },
     ];
-    const pdf = await documentPDF(blocks, { title: `${prefix}-${label}`, brand });
+    const pdf = await documentPDF(blocks, { title: `${prefix}-${label}`, brand, warn: message => { note = message; } });
     items.push({ name: `${prefix}-${label}.pdf`, blob: new Blob([pdf], { type: 'application/pdf' }) });
     grandTotal += totalAmount;
   }
   const { packageFiles } = await import('./files.js');
-  return { stats: { Invoices: items.length, 'Pack total': money.format(Math.round(grandTotal * 100) / 100) }, files: [await packageFiles(items, 'invoices')] };
+  return { ...(note ? { note } : {}), stats: { Invoices: items.length, 'Pack total': money.format(Math.round(grandTotal * 100) / 100) }, files: [await packageFiles(items, 'invoices')] };
 });
 tools['bank-statement-normalizer'] = tool('Normalize a bank CSV export to date, description, amount, balance columns.', [text('input', 'Bank CSV export', 'Date,Description,Amount,Balance\n2026-01-01,Opening balance,1000.00,1000.00\n2026-01-02,Coffee,-4.50,995.50'), field('dateCol', 'Date column', 'Date'), field('descCol', 'Description column', 'Description'), field('amountCol', 'Amount column', 'Amount'), field('balanceCol', 'Balance column (optional)'), toggle('debitCredit', 'Separate debit and credit columns')], async ({ input, dateCol, descCol, amountCol, balanceCol, debitCredit }) => {
   const { default: Papa } = await import('papaparse');
@@ -301,29 +410,33 @@ tools['billable-report'] = tool('Summarize billable time by client from a Client
   return { stats: { Clients: rows.length, 'Total billable': money.format(Math.round(total * 100) / 100) }, table: { headers: ['Client', 'Entries', 'Hours', 'Amount'], rows }, files: [download('billable-summary.csv', csv, 'text/csv')] };
 });
 tools['address-labels'] = tool('Lay out address blocks on a printable label sheet (3 x 10 per Letter page).', [text('input', 'Addresses, blocks separated by blank lines', 'Ada Lovelace\n12 Analytical Way\nLondon\n\nLin Tech\nPO Box 4\nOslo'), field('footerText', 'Footer text (optional)')], async ({ input, footerText }) => {
-  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
-  const doc = await PDFDocument.create();
-  const font = await doc.embedFont(StandardFonts.Helvetica);
-  const addresses = input.split(/\n{2,}/).map(block => block.split(/\r?\n/).map(line => line.trim()).filter(Boolean)).filter(lines => lines.length);
+  const { PDFDocument, rgb } = await import('pdf-lib');
+  const addresses = splitLines(input).map(line => line.trim()).join('\n').split(/\n{2,}/).map(block => block.trim()).filter(Boolean);
   if (!addresses.length) throw new Error('Enter at least one address block.');
-  const pageWidth = 612, pageHeight = 792, marginX = 36, marginTop = 36;
+  const doc = await PDFDocument.create(), breathe = breather();
+  const type = await pdfText(doc, { regular: [addresses, footerText] });
+  const { regular } = type;
+  const pageWidth = 612, pageHeight = 792, marginX = 36, marginTop = 36, perPage = 30;
   const labelW = (pageWidth - marginX * 2) / 3;
   const labelH = 72;
-  let placed = 0;
   for (const [index, address] of addresses.entries()) {
-    const perPage = 30;
     if (index % perPage === 0) doc.addPage([pageWidth, pageHeight]);
     const page = doc.getPage(Math.floor(index / perPage));
     const col = index % 3, row = Math.floor((index % perPage) / 3);
     const x = marginX + col * labelW + 10;
-    const y = pageHeight - marginTop - row * labelH - 18;
-    address.slice(0, 4).forEach((line, lineIndex) => {
-      page.drawText(line.slice(0, 34), { x, y: y - lineIndex * 13, size: 10, font, color: rgb(0, 0, 0) });
-    });
-    placed++;
+    const box = { width: labelW - 20, height: labelH - 14, size: 10 };
+    const fitted = regular.fit(address, { ...box, min: 8 }) || regular.fit(address, { ...box, min: 6, leading: 1.15 });
+    if (!fitted) throw new Error(`Address ${index + 1}, "${beginning(address.split('\n')[0], 60)}", does not fit on a label. Shorten it or use fewer lines.`);
+    const top = pageHeight - marginTop - row * labelH - 8 - fitted.size;
+    for (const [i, line] of fitted.lines.entries()) regular.draw(page, line, { x, y: top - i * fitted.leading, size: fitted.size, color: rgb(0, 0, 0) });
+    await breathe();
   }
-  if (footerText?.trim()) for (const page of doc.getPages()) page.drawText(footerText.trim().slice(0, 90), { x: marginX, y: 20, size: 9, font, color: rgb(0.4, 0.45, 0.4) });
-  return { stats: { Labels: placed, Pages: Math.ceil(placed / 30) }, files: [download('labels.pdf', await doc.save(), 'application/pdf')] };
+  if (footerText?.trim()) {
+    const footer = regular.fit(footerText.trim(), { width: pageWidth - marginX * 2, height: 24, size: 9, min: 6 });
+    if (!footer) throw new Error('The footer text is too long for the bottom of a page. Shorten it.');
+    for (const page of doc.getPages()) for (const [i, line] of footer.lines.entries()) regular.draw(page, line, { x: marginX, y: 20 - i * footer.leading + (footer.lines.length > 1 ? 6 : 0), size: footer.size, color: rgb(0.4, 0.45, 0.4) });
+  }
+  return { ...(type.missing.length ? { note: type.note() } : {}), stats: { Labels: addresses.length, Pages: Math.ceil(addresses.length / perPage) }, files: [download('labels.pdf', await doc.save(), 'application/pdf')] };
 });
 
 tools['invoice-hours'] = tool('Turn billable hours, an hourly rate and tax into a downloadable invoice.', [
@@ -341,34 +454,231 @@ tools['invoice-hours'] = tool('Turn billable hours, an hourly rate and tax into 
   return invoice;
 }, { action: 'Create PDF' });
 
-export function htmlBlocks(markup) {
-  const doc = new DOMParser().parseFromString(markup, 'text/html');
+// Elements that start a new line in a page, and elements inside a line that stand apart from the words next to them.
+const blockTags = new Set('ADDRESS ARTICLE ASIDE AUDIO BLOCKQUOTE BODY CANVAS CAPTION CENTER DD DETAILS DIALOG DIR DIV DL DT FIELDSET FIGCAPTION FIGURE FOOTER FOREIGNOBJECT FORM H1 H2 H3 H4 H5 H6 HEADER HGROUP HR LEGEND LI LISTING MAIN MARQUEE MENU NAV NOSCRIPT OL OPTGROUP OPTION P PLAINTEXT PRE SEARCH SECTION SUMMARY TABLE TBODY TD TEXT TEXTAREA TFOOT TH THEAD TR UL VIDEO XMP'.split(' '));
+const boxTags = new Set('BUTTON DESC EMBED IFRAME IMG INPUT METER OBJECT PROGRESS RT SELECT TITLE'.split(' '));
+const preTags = ['PRE', 'LISTING', 'PLAINTEXT', 'XMP'];
+const startsLine = (node, tag) => blockTags.has(tag) || /^(?:block|flex|flow-root|grid|list-item|table(?!-c))/.test(node.style?.display);
+// Pages show no gap between links, labels and other elements without an edge, so in a sentence, heading or cell they can be
+// parts of one word. Directly in one of these elements, without text beside them, they are the entries of a row.
+const rowTags = new Set('ADDRESS ARTICLE ASIDE BODY DIV FIELDSET FOOTER FORM HEADER MAIN NAV SECTION'.split(' '));
+function outsideText(node) {
+  while (node.parentNode?.nodeType === 1 && !startsLine(node, node.nodeName.toUpperCase())) node = node.parentNode;
+  return rowTags.has(node.nodeName.toUpperCase());
+}
+const knownRows = new WeakMap();
+function isRow(parent) {
+  if (!knownRows.has(parent)) knownRows.set(parent, outsideText(parent) && ![...parent.childNodes].some(child => child.nodeType === 3 && child.data.trim()));
+  return knownRows.get(parent);
+}
+function standsApart(node, tag) {
+  const parent = node.parentNode, { display = '', width, minWidth } = node.style || {}, around = parent.style;
+  if (boxTags.has(tag) || display === 'table-cell' || /^inline-/.test(display) && /[1-9]/.test(width + minWidth) || parent.nodeName.toUpperCase() === 'MFRAC') return true;
+  if (/grid/.test(around?.display)) return true;
+  if (/flex/.test(around?.display) && (/column/.test(around.flexDirection) || /space/.test(around.justifyContent) || /[1-9]/.test(around.columnGap) || outsideText(parent))) return true;
+  return (tag === 'LABEL' || tag.includes('-') || tag === 'A' && node.previousSibling?.nodeName === 'A') && isRow(parent);
+}
+function letters(value) { let out = ''; for (; value > 0; value = Math.floor((value - 1) / 26)) out = String.fromCharCode(97 + (value - 1) % 26) + out; return out; }
+const listStyles = { a: letters, i: roman, A: count => letters(count).toUpperCase(), I: count => roman(count).toUpperCase(), 0: count => String(count).padStart(2, '0') };
+// The type attribute, or else the letter that stands for a CSS list style.
+function listStyle(node) {
+  const style = node.style?.listStyleType;
+  return { 'lower-alpha': 'a', 'lower-latin': 'a', 'upper-alpha': 'A', 'upper-latin': 'A', 'lower-roman': 'i', 'upper-roman': 'I', 'decimal-leading-zero': '0', decimal: '1', none: 'none', disc: '•', circle: '•', square: '•' }[style]
+    || node.getAttribute('type');
+}
+// The marker of an item from a Word file, without those of the lists inside it.
+const wordLabel = item => [...item.childNodes].filter(node => !/^[OU]L$/.test(node.nodeName)).map(node => node.textContent).join('').match(wordMarker);
+// Every item of a list with its marker, and how far to indent them. `word` is set for lists from a Word file.
+function listMarkers(list, word) {
+  const items = [...list.children].filter(item => item.tagName === 'LI');
+  const reversed = list.hasAttribute('reversed'), first = parseInt(list.getAttribute('start'), 10), usual = listStyle(list) || (list.tagName === 'OL' ? '1' : '•');
+  let count = Number.isNaN(first) ? reversed ? items.length : 1 : first;
+  let longest = 0;
+  const markers = new Map(items.map(item => {
+    const label = word && wordLabel(item);
+    if (label) { longest = Math.max(longest, label[1]); return [item, label[2]]; }
+    // mammoth wraps an inner list without an item above it into an empty item.
+    if (word && /^[OU]L$/.test(item.firstChild?.nodeName)) return [item, ''];
+    const own = parseInt(item.getAttribute('value'), 10), style = listStyle(item) || usual;
+    if (!Number.isNaN(own)) count = own;
+    const number = listStyles[style] && count > 0 && count < 4000 ? listStyles[style](count) : String(count);
+    count += reversed ? -1 : 1;
+    return [item, style === 'none' ? '' : style === '1' || listStyles[style] || list.tagName === 'OL' && style !== '•' ? number + '.' : '•'];
+  }));
+  for (const marker of markers.values()) longest = Math.max(longest, marker.length);
+  return { markers, indent: markerRoom(longest) };
+}
+const markerRoom = length => Math.max(18, length * 6.5 + 8);
+// Width or height of a picture in CSS pixels, as given in the page.
+function pictureSize(node, name) {
+  const value = node.style?.[name] || node.getAttribute(name) || '';
+  return /^\s*\d*\.?\d+\s*(px)?\s*$/i.test(value) ? parseFloat(value) || undefined : undefined;
+}
+// A table with its merged cells: every row lists its cells from left to right, each with the columns it covers.
+function tableBlock(node, spaces) {
+  const rows = [], held = [], pictures = [];
+  for (const row of node.rows) {
+    const cells = [];
+    let at = 0;
+    const holdOver = () => { while (held[at]?.rows > 0) { const { span } = held[at]; held[at].rows--; cells.push({ at, span, text: '' }); at += span; } };
+    for (const item of row.cells) {
+      holdOver();
+      const blocks = blocksIn(item, spaces), span = Math.min(1000, item.colSpan || 1);
+      pictures.push(...blocks.filter(block => block.type === 'image'));
+      cells.push({ at, span, text: blocksText(blocks), own: true });
+      if (item.rowSpan !== 1) held[at] = { rows: item.rowSpan === 0 ? Infinity : item.rowSpan - 1, span };
+      at += span;
+    }
+    holdOver();
+    if (cells.some(item => item.own)) rows.push(cells);
+  }
+  // Only columns in which a cell begins take up room.
+  const starts = [...new Set(rows.flat().filter(item => item.own).map(item => item.at))].sort((a, b) => a - b);
+  if (!starts.length) return pictures;
+  const table = rows.map(cells => {
+    const out = [];
+    let next = 0;
+    for (const { at, span, text } of cells) {
+      const from = starts.findIndex(start => start >= at), covered = starts.filter(start => start >= at && start < at + span).length;
+      if (!covered) continue;
+      for (; next < from; next++) out.push('');
+      out.push(covered > 1 ? { text, span: covered } : text);
+      next += covered;
+    }
+    for (; next < starts.length; next++) out.push('');
+    return out;
+  });
+  return [{ type: 'table', headers: table[0], rows: table.slice(1) }, ...pictures];
+}
+const blocksText = blocks => blocks.map(block => block.type === 'image' ? null
+  : block.type === 'table' ? [block.headers, ...block.rows].map(row => row.map(value => value?.text ?? value).filter(Boolean).join('  ')).join('\n')
+  : ' '.repeat(Math.max(0, (block.depth || 0) - (block.marker ? 1 : 0)) * 2) + (block.marker ? block.marker + ' ' : '') + block.text).filter(text => text !== null).join('\n');
+// `spaces` keeps tabs and repeated spaces, which are visible in a Word document but not in a page.
+export const htmlBlocks = (markup, { spaces = false } = {}) => blocksIn(new DOMParser().parseFromString(markup, 'text/html').body, spaces);
+function blocksIn(root, spaces) {
   const blocks = [];
+  let inline = '', pictures = [], marker = '', style = {}, indent = 0, depth = 0;
+  // Ends a paragraph: neighbouring text and inline elements become one block. Pictures inside a sentence follow it.
+  const flush = () => {
+    // \x1f stands at the edges of a button or another box: a space, except next to a space or punctuation.
+    const label = spaces && inline.match(wordMarker);
+    let text = (label ? inline.replace(wordMarker, '') : inline).replace(/\x1f+/g, '\x1f').replace(/(^|[\s([{«“‘„¿¡])\x1f|\x1f(?=[\s.,;:!?)\]}»”’…%]|$)/g, '$1').replaceAll('\x1f', ' ');
+    if (spaces) text = text.replace(/[\r\n\f]+/g, ' ').replace(/\v/g, '\n').replace(/^(?:[ \t]*\n)+|\s+$/g, '');
+    else text = text.replace(/[ \t\r\n\f]+/g, ' ').replace(/ ?\v ?/g, '\n').replace(/^[ \n]+|[ \n]+$/g, '');
+    let space = indent;
+    if (label) {
+      marker ||= label[2];
+      // A numbered heading or another paragraph with a number that mammoth does not make a list item.
+      if (!indent && style.type === 'heading') { text = (marker + ' ' + text).trim(); marker = ''; } else space ||= markerRoom(label[1]);
+    }
+    if (text || marker) blocks.push({ ...style, text, ...(spaces && text.includes('\t') ? { tabs: true } : {}), ...(space ? { indent: space, depth } : {}), ...(marker ? { marker } : {}) });
+    blocks.push(...pictures);
+    inline = ''; pictures = []; marker = '';
+  };
+  const within = (change, visitAll) => {
+    const before = { style, indent, depth };
+    if ('style' in change) style = change.style;
+    if (change.indent) { indent += change.indent; depth++; }
+    visitAll();
+    flush();
+    ({ style, indent, depth } = before);
+  };
+  const children = node => { for (const child of node.childNodes) visit(child); };
+  const pending = () => /[^\s\x1f]/.test(inline);
   function visit(node) {
-    if (node.nodeType === 3) { if (node.textContent.trim()) blocks.push({ text: node.textContent.trim() }); return; }
+    if (node.nodeType === 3) { inline += node.data; return; }
     if (node.nodeType !== 1) return;
-    const tag = node.tagName;
-    if (['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT'].includes(tag)) return;
-    const value = node.textContent.trim();
+    const tag = node.tagName.toUpperCase(), block = startsLine(node, tag);
+    if (['SCRIPT', 'STYLE', 'TEMPLATE'].includes(tag)) return;
+    if (tag === 'BR') { inline += '\v'; return; }
     if (tag === 'IMG') {
       const source = node.getAttribute('src') || '';
-      if (/^data:image\/(?:png|jpeg);base64,/i.test(source)) blocks.push({ type: 'image', source });
-    } else if (/^H[1-6]$/.test(tag)) blocks.push({ type: 'heading', size: 24 - Number(tag[1]) * 2, text: value });
-    else if (tag === 'TABLE') {
-      const rows = [...node.querySelectorAll('tr')].map(row => [...row.cells].map(cell => cell.textContent.trim()));
-      if (rows.length && rows[0].length && rows[0].length <= 10) {
-        const size = rows[0].length;
-        blocks.push({ type: 'table', headers: rows[0], rows: rows.slice(1).map(row => Array.from({ length: size }, (_, i) => row[i] || '')) });
-      }
-    } else if (tag === 'LI') blocks.push({ text: '• ' + value });
-    else if (['P', 'PRE', 'BLOCKQUOTE', 'CODE'].includes(tag)) {
-      const content = [...node.childNodes].map(child => child.nodeName === 'BR' ? '\n' : child.textContent).join('').trim();
-      if (content) blocks.push({ text: content });
-      for (const image of node.querySelectorAll('img')) visit(image);
-    } else for (const child of node.childNodes) visit(child);
+      if (block && (pending() || pictures.length)) flush();
+      inline += '\x1f';
+      if (!/^data:image\//i.test(source)) return;
+      const width = pictureSize(node, 'width'), height = pictureSize(node, 'height');
+      const picture = { type: 'image', source, ...(width ? { width } : {}), ...(height ? { height } : {}) };
+      if (pending() || marker) pictures.push(picture); else blocks.push(picture);
+      return;
+    }
+    if (tag === 'INPUT') { inline += node.type === 'checkbox' ? node.checked ? '\x1f[x]\x1f' : '\x1f[ ]\x1f' : '\x1f'; return; }
+    if (['IFRAME', 'OBJECT'].includes(tag)) { inline += '\x1f'; return; }
+    if (!block) {
+      const edge = standsApart(node, tag) ? '\x1f' : tag === 'TSPAN' && node.hasAttribute('x') ? '\v' : '';
+      inline += edge; children(node); inline += edge === '\v' ? '' : edge;
+      return;
+    }
+    // A list item that starts with a paragraph or a heading keeps its number or bullet on that line.
+    if (pending() || pictures.length || marker && ['UL', 'OL', 'MENU', 'TABLE', 'TEXTAREA', 'HR', ...preTags].includes(tag)) flush();
+    inline = '';
+    if (tag === 'TABLE') {
+      if (node.caption) within({}, () => children(node.caption));
+      blocks.push(...tableBlock(node, spaces));
+    } else if (tag === 'TEXTAREA') {
+      const text = node.defaultValue.replace(/\s+$/, '');
+      if (text) blocks.push({ ...(usesColumns(text) ? { type: 'code' } : {}), text, ...(indent ? { indent, depth } : {}) });
+    } else if (preTags.includes(tag)) {
+      const text = [...node.childNodes].map(function read(child) { return child.nodeType === 3 ? child.data : child.nodeName === 'BR' ? '\n' : [...child.childNodes].map(read).join(''); }).join('').replace(/\s+$/, '');
+      // In a Word document, lines in a typewriter font that are not lined up stay ordinary paragraphs.
+      if (spaces && !usesColumns(text)) blocks.push(...text.split('\n').filter(line => line.trim()).map(line => ({ text: line.trim(), ...(indent ? { indent, depth } : {}) })));
+      else if (text) blocks.push({ type: 'code', text, ...(indent ? { indent, depth } : {}) });
+    } else if (/^H[1-6]$/.test(tag)) within({ style: { type: 'heading', size: 24 - Number(tag[1]) * 2 } }, () => children(node));
+    else if (['UL', 'OL', 'MENU'].includes(tag)) {
+      const { markers, indent } = listMarkers(node, spaces);
+      within({ indent }, () => {
+        for (const child of node.childNodes) {
+          if (markers.has(child)) { flush(); marker = markers.get(child); children(child); flush(); } else visit(child);
+        }
+      });
+    } else if (tag === 'LI') within({ indent: 18 }, () => { marker = '•'; children(node); });
+    else within({ indent: ['BLOCKQUOTE', 'DD'].includes(tag) ? 18 : 0 }, () => children(node));
   }
-  for (const node of doc.body.childNodes) visit(node);
+  children(root);
+  flush();
   return blocks;
+}
+// Text that is indented or lined up with spaces or tabs needs a fixed-width font. One double space alone is no column.
+const usesColumns = text => /\t|^ {2,}\S|\S {3,}\S/m.test(text) || (text.match(/^.*[^\s.!?:;,…"'”’)] {2}\S.*$/gm) || []).length > 1;
+const drawing = 'http://schemas.openxmlformats.org/drawingml/2006/main', links = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const slideText = paragraph => [...paragraph.getElementsByTagNameNS(drawing, '*')].map(node => node.localName === 't' ? node.textContent : node.localName === 'br' ? '\n' : '').join('').replace(/^\s*\n|\s+$/g, '');
+// The slides in the order of the presentation. File names give the order only when the presentation does not list any slide.
+async function slideOrder(entries, read) {
+  const byName = new Map(entries.map(entry => [entry.filename.toLowerCase(), entry]));
+  const presentation = byName.get('ppt/presentation.xml'), relations = byName.get('ppt/_rels/presentation.xml.rels');
+  if (presentation && relations) {
+    const parse = async entry => new DOMParser().parseFromString(await read(entry), 'application/xml');
+    const targets = new Map([...(await parse(relations)).getElementsByTagNameNS('*', 'Relationship')].map(node => [node.getAttribute('Id'), node.getAttribute('Target') || '']));
+    const listed = [...(await parse(presentation)).getElementsByTagNameNS('*', 'sldId')].map(node => targets.get(node.getAttributeNS(links, 'id')))
+      .map(target => target && byName.get(decodeURI(new URL(target, 'http://package/ppt/presentation.xml').pathname).slice(1).toLowerCase())).filter(Boolean);
+    if (listed.length) return listed;
+  }
+  return entries.filter(entry => /^ppt\/slides\/slide\d+\.xml$/.test(entry.filename))
+    .sort((a, b) => Number(a.filename.match(/(\d+)\.xml$/)[1]) - Number(b.filename.match(/(\d+)\.xml$/)[1]));
+}
+// Word paragraphs in a fixed-width font become PRE, so that text lined up with spaces stays lined up.
+const typewriter = 'LocalKit typewriter', fixedWidth = /\bmono\b|^(?:andale mono|cascadia (?:code|mono)|consolas|courier|fira code|inconsolata|lucida console|menlo|monaco|source code)/i;
+// mammoth itself follows lists five levels deep. Word has nine.
+const deepLists = [6, 7, 8, 9].flatMap(level => [['ordered', 'ol'], ['unordered', 'ul']].map(([kind, tag]) => `p:${kind}-list(${level}) => ${'ul|ol > li > '.repeat(level - 1)}${tag} > li:fresh`));
+const wordParts = element => (element.children || []).flatMap(child => [child, ...wordParts(child)]);
+function markTypewriter(element) {
+  if (!element.children) return element;
+  const kinds = element.children.map(child => {
+    if (child.type !== 'paragraph' || child.numbering || /^heading/i.test(child.styleName)) return '';
+    const parts = wordParts(child), runs = parts.filter(part => part.type === 'run' && part.children.some(item => item.value?.trim()));
+    if (parts.some(part => part.type === 'image' || part.type === 'checkbox')) return '';
+    if (!runs.length) return 'blank';
+    return /preformatted|plain text|source code/i.test(child.styleName) || runs.every(run => fixedWidth.test(run.font)) ? 'fixed' : '';
+  });
+  // An empty line between two such paragraphs belongs to them.
+  for (let i = 0; i < kinds.length; i++) {
+    let end = i;
+    while (kinds[end] === 'blank') end++;
+    if (end > i && kinds[i - 1] === 'fixed' && kinds[end] === 'fixed') kinds.fill('empty line', i, end);
+    i = end;
+  }
+  const marked = { styleId: 'localkit-typewriter', styleName: typewriter }, space = [{ type: 'run', children: [{ type: 'text', value: ' ' }] }];
+  return { ...element, children: element.children.map((child, i) => kinds[i] === 'fixed' ? { ...child, ...marked }
+    : kinds[i] === 'empty line' ? { ...child, ...marked, children: space } : markTypewriter(child)) };
 }
 const paper = choice('paper', 'Page size', Object.keys(paperSizes));
 const documentTypes = {
@@ -380,40 +690,40 @@ const documentTypes = {
 };
 for (const [id, [format, mime]] of Object.entries(documentTypes)) {
   const office = format === 'DOCX' || format === 'PPTX';
-  tools[id] = tool(`Convert local ${format} content to a paginated PDF.`, [...(office ? [] : [text('input', format)]), files(mime, false, 'Open ' + format + ' file'), paper, field('title', 'Document title (optional)'), ...brandFields], async ({ input, files, paper, title, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) => {
+  tools[id] = tool(`Convert local ${format} content to a paginated PDF.`, [...(office ? [] : [text('input', format)]), files(mime, false, 'Open ' + format + ' file'), paper, field('title', 'Document title (optional)'), ...brandFields], async ({ input, files, paper, title, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
     let blocks, note;
     const file = files[0];
     if (format === 'DOCX') {
       const { default: mammoth } = await import('mammoth/mammoth.browser.js');
-      const content = await mammoth.convertToHtml({ arrayBuffer: await requireFile(files, 'DOCX').arrayBuffer() });
-      blocks = htmlBlocks(content.value);
-      note = 'This export preserves document content and basic structure. Complex Word layout may change.';
+      const { bytes, failed } = await numberWordLists(requireFile(files, 'DOCX'));
+      const content = await mammoth.convertToHtml({ arrayBuffer: bytes }, { transformDocument: markTypewriter, styleMap: [`p[style-name='${typewriter}'] => pre:separator('\\n')`, ...deepLists] });
+      blocks = htmlBlocks(content.value, { spaces: true });
+      note = 'This export preserves document content and basic structure. Complex Word layout may change.' + (failed ? ' The list numbers in this file could not be read, so every list is counted from 1.' : '');
     } else if (format === 'PPTX') {
       const { ZipReader, BlobReader, TextWriter } = await import('@zip.js/zip.js');
       const reader = new ZipReader(new BlobReader(requireFile(files, 'PPTX')));
       try {
-        const slides = (await reader.getEntries()).filter(entry => /^ppt\/slides\/slide\d+\.xml$/.test(entry.filename))
-          .sort((a, b) => Number(a.filename.match(/(\d+)\.xml$/)[1]) - Number(b.filename.match(/(\d+)\.xml$/)[1]));
+        const slides = await slideOrder(await reader.getEntries(), entry => entry.getData(new TextWriter(), { useWebWorkers: false }));
         blocks = [];
         for (const [i, slide] of slides.entries()) {
           if (i > 0) blocks.push({ type: 'page' });
           const xml = new DOMParser().parseFromString(await slide.getData(new TextWriter(), { useWebWorkers: false }), 'application/xml');
-          const content = [...xml.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'p')].map(node => node.textContent.trim()).filter(Boolean);
-          blocks.push({ type: 'heading', text: content[0] || 'Slide ' + (i + 1) }, ...content.slice(1).map(text => ({ text })));
+          const content = [...xml.getElementsByTagNameNS(drawing, 'p')].map(slideText).filter(Boolean);
+          blocks.push({ type: 'heading', text: content[0]?.trim() || 'Slide ' + (i + 1) }, ...content.slice(1).map(text => ({ text, tabs: true })));
         }
       } finally { await reader.close(); }
       note = 'This export preserves slide order and text using a simple layout. Artwork and presentation effects require a desktop presentation app.';
     } else {
       const source = file ? await file.text() : input;
       if (!source.trim()) throw new Error('Enter content or choose a file.');
-      blocks = format === 'Text' ? [{ text: source }] : htmlBlocks(format === 'Markdown' ? await renderMarkdown(source) : source);
+      blocks = format === 'Text' ? [{ text: source, ...(usesColumns(source) ? { type: 'code' } : {}) }] : htmlBlocks(format === 'Markdown' ? await renderMarkdown(source) : source);
       if (format === 'HTML') note = 'This export uses the document structure and supported embedded images. Stylesheets and scripts are excluded.';
     }
     if (!blocks.length) throw new Error('There was no readable content to export.');
     const heading = title.trim();
     if (heading) blocks.unshift({ type: 'heading', text: heading, size: 30 });
     if ((headerText || '').trim()) blocks.splice(heading ? 1 : 0, 0, { text: headerText.trim(), type: 'muted' });
-    const pdf = await documentPDF(blocks, { paper, title: heading, landscape: format === 'PPTX', brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) });
+    const pdf = await documentPDF(blocks, { paper, title: heading, landscape: format === 'PPTX', brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }), warn: message => { note = [note, message].filter(Boolean).join(' '); }, signal });
     return { ...(note ? { note } : {}), files: [download((file ? basename(file.name) : 'document') + '.pdf', pdf, 'application/pdf')] };
   }, { action: 'Create PDF' });
 }

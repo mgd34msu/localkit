@@ -303,7 +303,7 @@ export function mountDocumentStudio(host) {
     logoImage: [...($('[data-logo-image]').files || [])],
     watermarkImage: [...($('[data-watermark-image]').files || [])],
     watermarkText: $('[data-watermark-text]').value,
-    watermarkOpacity: Number($('[data-watermark-opacity]').value) || 0,
+    watermarkOpacity: $('[data-watermark-opacity]').value,
     footerText: $('[data-footer-text]').value,
     accent: $('[data-accent]').value,
   });
@@ -368,20 +368,22 @@ export function mountDocumentStudio(host) {
     const titleText = custom || tpl.label;
     validateItems(tpl.priced);
     const { blocks } = buildBlocks(titleText, identifierOverride ?? $('[data-identifier]').value.trim(), dateOverride ?? $('[data-date]').value, tpl.priced);
+    let note = '';
     const pdf = await documentPDF(blocks, {
       title: titleText,
       paper: $('[data-paper]').value,
       landscape: $('[data-landscape]').checked,
       brand: await brand(),
+      warn: message => { note = message; },
     });
-    return { pdf, titleText };
+    return { pdf, titleText, note };
   };
   const doGenerate = async () => {
     try {
-      const { pdf, titleText } = await buildCurrentPdf();
+      const { pdf, titleText, note } = await buildCurrentPdf();
       const slug = titleText.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'document';
       showDownload(new Blob([pdf], { type: 'application/pdf' }), slug + '.pdf');
-      say('Generated ' + titleText + ' PDF.');
+      say(['Generated ' + titleText + ' PDF.', note].filter(Boolean).join(' '));
     } catch (error) { say('Could not generate: ' + (error.message || error)); }
   };
   $('[data-generate]').addEventListener('click', doGenerate);
@@ -394,6 +396,7 @@ export function mountDocumentStudio(host) {
       const [startYear, startMo] = startMonth.split('-').map(Number);
       const brandObj = await brand();
       const files = [];
+      let note = '';
       for (let i = 0; i < count; i++) {
         const d = new Date(startYear, startMo - 1 + i, 1);
         const label = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -404,26 +407,26 @@ export function mountDocumentStudio(host) {
         const custom = $('[data-doc-title]').value.trim();
         const titleText = custom || tpl.label;
         const { blocks } = buildBlocks(titleText, identifier, dateStr, tpl.priced);
-        const pdf = await documentPDF(blocks, { title: titleText, paper: $('[data-paper]').value, landscape: $('[data-landscape]').checked, brand: brandObj });
+        const pdf = await documentPDF(blocks, { title: titleText, paper: $('[data-paper]').value, landscape: $('[data-landscape]').checked, brand: brandObj, warn: message => { note = message; } });
         void savedItems;
         files.push({ name: identifier.toLowerCase() + '.pdf', blob: new Blob([pdf], { type: 'application/pdf' }) });
       }
       const packed = await packageFiles(files, 'document-pack');
       showDownload(packed.blob, packed.name);
-      say(`Generated ${count} monthly documents packed as ${packed.name}.`);
+      say([`Generated ${count} monthly documents packed as ${packed.name}.`, note].filter(Boolean).join(' '));
     } catch (error) { say('Pack failed: ' + (error.message || error)); }
   });
   const renderPreviewPdf = async () => {
     const info = $('[data-preview-info]');
     info.textContent = 'Rendering PDF…';
     try {
-      const { pdf } = await buildCurrentPdf();
+      const { pdf, note } = await buildCurrentPdf();
       const [{ getDocument, GlobalWorkerOptions }, { default: workerUrl }] = await Promise.all([
         import('pdfjs-dist'),
         import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
       ]);
       GlobalWorkerOptions.workerSrc = workerUrl;
-      const doc = await getDocument({ data: pdf.slice() }).promise;
+      const doc = await getDocument({ data: pdf.slice(), standardFontDataUrl: '/pdf-assets/standard_fonts/' }).promise;
       const page = await doc.getPage(1);
       const canvas = $('[data-preview-canvas]');
       const viewport = page.getViewport({ scale: 640 / page.getViewport({ scale: 1 }).width });
@@ -433,7 +436,7 @@ export function mountDocumentStudio(host) {
       page.cleanup();
       canvas.hidden = false;
       info.textContent = `Page 1 of ${doc.numPages} · ${(pdf.byteLength / 1024).toFixed(0)} KB · ${$('[data-paper]').value}${$('[data-landscape]').checked ? ' landscape' : ''}`;
-      say('Preview rendered.');
+      say(['Preview rendered.', note].filter(Boolean).join(' '));
     } catch (error) {
       info.textContent = 'Preview failed: ' + (error.message || error).toString().slice(0, 120);
     }

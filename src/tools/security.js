@@ -4,6 +4,7 @@ import { parseJSON, stringifyJSON } from '../shared/numbers.js';
 import { derLabel, pemBlocks, pemBytes, readCertificate, readCertificateFile, sortChain, toPem as pem } from '../shared/certificates.js';
 import { readHostName, readIPv4, readIPv6 } from '../shared/readers.js';
 import { readRecoveryPhrase } from '../shared/recovery-phrase.js';
+import { pdfText } from '../shared/pdf-text.js';
 
 export const tools = {};
 const tokenField = text('token', 'JWT');
@@ -441,27 +442,32 @@ tools['mnemonic-backup-sheet'] = tool('Render a printable numbered backup sheet 
   const { words: found, language } = await readRecoveryPhrase(input);
   if (/^(?:Japanese|Korean|Chinese)/.test(language)) throw new Error(`The phrase is valid, but the sheet can only print Latin letters, not ${language}.`);
   const words = found.map(word => word.normalize('NFC'));
-  const { PDFDocument, StandardFonts, degrees, rgb } = await import('pdf-lib');
+  const { PDFDocument, rgb } = await import('pdf-lib');
   const doc = await PDFDocument.create();
-  const font = await doc.embedFont(StandardFonts.Helvetica);
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const page = doc.addPage([595, 842]);
-  if (watermarkText?.trim()) {
-    const size = 44;
-    const textWidth = bold.widthOfTextAtSize(watermarkText.trim(), size);
-    page.drawText(watermarkText.trim(), { x: (595 - textWidth) / 2, y: 421, size, font: bold, color: rgb(0.5, 0.53, 0.5), opacity: 0.07, rotate: degrees(35) });
-  }
-  page.drawText((title || '').trim() || 'Recovery phrase backup', { x: 48, y: 780, size: 20, font: bold, color: rgb(0.1, 0.1, 0.1) });
-  page.drawText('Write the words in order. Store offline. Never photograph or upload this sheet.', { x: 48, y: 758, size: 10, font, color: rgb(0.4, 0.1, 0.1) });
+  const heading = (title || '').trim() || 'Recovery phrase backup', footer = (footerText || '').trim(), watermark = (watermarkText || '').trim();
+  const order = 'Write the words in order. Store offline. Never photograph or upload this sheet.', warning = 'Anyone with these words controls the wallet.';
+  const type = await pdfText(doc, { regular: [words, footer, order, warning, '0123456789.'], bold: [heading, watermark] });
+  const { regular, bold } = type;
+  if (watermark) bold.drawCentred(page, watermark, { x: 18, y: 18, width: 559, height: 806, size: 44, angle: 35, color: rgb(0.5, 0.53, 0.5), opacity: 0.07 });
+  const top = bold.fit(heading, { width: 499, height: 56, size: 20, min: 8 });
+  if (!top) throw new Error('The title is too long for the sheet. Shorten it.');
+  for (const [i, line] of top.lines.entries()) bold.draw(page, line, { x: 48, y: 780 + (top.lines.length - 1 - i) * top.leading, size: top.size, color: rgb(0.1, 0.1, 0.1) });
+  regular.draw(page, order, { x: 48, y: 758, size: 10, color: rgb(0.4, 0.1, 0.1) });
   words.forEach((word, index) => {
     const column = index % 3, row = Math.floor(index / 3);
     const x = 48 + column * 170, y = 720 - row * 34;
-    page.drawText(`${index + 1}.  ${word}`, { x, y, size: 13, font, color: rgb(0, 0, 0) });
+    const entry = `${index + 1}.  ${word}`;
+    regular.draw(page, entry, { x, y, size: regular.shrink(entry, 160, 13), color: rgb(0, 0, 0) });
   });
-  page.drawText('Anyone with these words controls the wallet.', { x: 48, y: 120, size: 10, font, color: rgb(0.4, 0.1, 0.1) });
-  if (footerText?.trim()) page.drawText(footerText.trim(), { x: 48, y: 72, size: 10, font, color: rgb(0.35, 0.35, 0.35) });
+  regular.draw(page, warning, { x: 48, y: 120, size: 10, color: rgb(0.4, 0.1, 0.1) });
+  if (footer) {
+    const fitted = regular.fit(footer, { width: 499, height: 72, size: 10, min: 6 });
+    if (!fitted) throw new Error('The footer text is too long for the sheet. Shorten it.');
+    for (const [i, line] of fitted.lines.entries()) regular.draw(page, line, { x: 48, y: 82 - fitted.size - i * fitted.leading, size: fitted.size, color: rgb(0.35, 0.35, 0.35) });
+  }
   const bytes = await doc.save();
-  return { stats: { Words: words.length }, files: [download('mnemonic-backup.pdf', bytes, 'application/pdf')] };
+  return { ...(type.missing.length ? { note: type.note() } : {}), stats: { Words: words.length }, files: [download('mnemonic-backup.pdf', bytes, 'application/pdf')] };
 });
 
 tools['openpgp-tool'] = tool('Encrypt and decrypt PGP messages with a passphrase, or inspect an OpenPGP key.', [choice('mode', 'Operation', ['Encrypt', 'Decrypt', 'Inspect key']), text('input', 'Message or armored key', 'Meet at the lab at noon.'), field('passphrase', 'Passphrase', '', 'password'), text('key', 'Armored public or private key (inspect mode)', '')], async ({ mode, input, passphrase, key }) => {
