@@ -4,6 +4,7 @@ import { drawFiltered } from '../shared/canvas.js';
 import { htmlToMarkdown, showHtml } from '../shared/render.js';
 import { brandFields, brandFrom } from './business.js';
 import { embedPicture } from '../shared/pdf-image.js';
+import { assemblePdf, assemblyNote, documentInfo, drawFormValues, drawOnView, embedView, flattenForm, openPdf, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused } from '../shared/pdf-pages.js';
 
 export const tools = {};
 const pdf = files('application/pdf,.pdf', false, 'Choose a PDF');
@@ -79,44 +80,54 @@ async function qpdf(file, args, signal) {
   });
 }
 async function loadPDF(file, key, signal) {
-  const { PDFDocument } = await lib();
-  const data = key ? await qpdf(file, [`--password=${key}`, '--decrypt', '/input.pdf', '/output.pdf'], signal) : await bytesOf(file);
-  return PDFDocument.load(data, { updateMetadata: false });
+  return openPdf(key ? await qpdf(file, [`--password=${key}`, '--decrypt', '/input.pdf', '/output.pdf'], signal) : await bytesOf(file));
 }
-async function subset(source, indices) {
-  if (!indices.length) throw new Error('The output must contain at least one page.');
-  const { PDFDocument } = await lib();
-  const output = await PDFDocument.create();
-  const selected = await output.copyPages(source, indices);
-  for (const page of selected) output.addPage(page);
-  return output;
+const subset = (document, indices, options) => assemblePdf(indices.map(index => ({ document, index })), options);
+const everyPage = document => document.getPageIndices().map(index => ({ document, index }));
+// pdf.js shows a ticked box as empty if its drawing has another name than the box asks for, as in forms made by
+// LibreOffice. Where a page becomes a picture, the tick would be lost, so it is stored under that name first.
+async function withTicks(view, document, indices) {
+  const { ticked } = await drawFormValues(document, indices);
+  if (!ticked) return view;
+  await view.loadingTask.destroy();
+  return pdfView(new Blob([await document.save()]));
 }
-async function savePDF(document, name) {
-  return { stats: { Pages: document.getPageCount() }, files: [pdfDownload(name, await document.save())] };
+// Opens a PDF of which pages are drawn.
+async function pictureView(file, password) {
+  const view = await pdfView(file, password);
+  const boxes = [...(await view.getFieldObjects())?.values() ?? []].flat();
+  if (!boxes.some(box => box.value === 'Off')) return view;
+  let document;
+  // pdf.js opens some files that pdf-lib does not. They are shown as they are.
+  try { document = await loadPDF(file, password); } catch { return view; }
+  return withTicks(view, document, document.getPageIndices());
+}
+// A new page in place of one that is turned into a picture. Bookmarks, and links unless told otherwise, still lead to it.
+function standIn({ document, index }, options) {
+  const { width, height } = pageView(document.getPage(index));
+  return { size: [width, height], place: [{ document, index, draw: false, ...options }] };
+}
+async function savePDF(document, name, report) {
+  // Draw changed form values now. save() would do it after the old ones were cleared away and leave them in the file.
+  document.formCache.getValue()?.updateFieldAppearances();
+  await removeUnused(document);
+  const note = report ? assemblyNote(report) : '';
+  return { stats: { Pages: document.getPageCount() }, files: [pdfDownload(name, await document.save())], ...(note ? { note } : {}) };
 }
 tools['pdf-merge'] = tool('Combine PDFs in the order selected.', [pdfs, toggle('reverse', 'Reverse file order')], async ({ files, reverse }) => {
   requireFile(files, 'PDF');
-  const { PDFDocument } = await lib();
-  const result = await PDFDocument.create();
-  for (const file of reverse ? [...files].reverse() : files) {
-    const document = await loadPDF(file);
-    for (const page of await result.copyPages(document, document.getPageIndices())) result.addPage(page);
-  }
-  return savePDF(result, 'merged');
+  const entries = [];
+  for (const file of reverse ? [...files].reverse() : files) entries.push(...everyPage(await loadPDF(file)));
+  const { document, report } = await assemblePdf(entries);
+  return savePDF(document, 'merged', report);
 }, press);
 tools['pdf-interleave'] = tool('Alternate pages from two or more PDFs.', [pdfs], async ({ files }) => {
   if (files.length < 2) throw new Error('Select at least two PDFs.');
-  const { PDFDocument } = await lib();
-  const result = await PDFDocument.create();
   const inputs = [];
-  for (const file of files) {
-    const doc = await loadPDF(file);
-    inputs.push(await result.copyPages(doc, doc.getPageIndices()));
-  }
-  for (let i = 0; i < Math.max(...inputs.map(item => item.length)); i++) {
-    for (const group of inputs) if (group[i]) result.addPage(group[i]);
-  }
-  return savePDF(result, 'interleaved');
+  for (const file of files) inputs.push(everyPage(await loadPDF(file)));
+  const entries = Array.from({ length: Math.max(...inputs.map(item => item.length)) }, (_, i) => inputs.map(group => group[i]).filter(Boolean)).flat();
+  const { document, report } = await assemblePdf(entries);
+  return savePDF(document, 'interleaved', report);
 }, press);
 tools['pdf-split'] = tool('Split a PDF by explicit page ranges or a fixed number of pages.', [pdf, password, field('ranges', 'Groups (use semicolons to separate output files)', '', 'text', { placeholder: '1–3; 5,7; 9–11' }), number('each', 'Pages per part (when groups are blank)', 1, { min: 1 })], async ({ files, password, ranges, each }, { signal }) => {
   const file = requireFile(files, 'PDF');
@@ -126,9 +137,15 @@ tools['pdf-split'] = tool('Split a PDF by explicit page ranges or a fixed number
   const groups = ranges.trim() ? ranges.split(';').filter(group => group.trim()).map(value => pages(value, count)) :
     Array.from({ length: Math.ceil(count / each) }, (_, i) => indexes.slice(i * each, (i + 1) * each));
   if (!groups.length) throw new Error('Enter one or more page groups.');
-  const results = [];
-  for (const [i, group] of groups.entries()) results.push(pdfDownload(`${safeName(file)}-part-${i + 1}`, await (await subset(document, group)).save()));
-  return { stats: { Parts: results.length }, files: results.length === 1 ? results : [await zipOutputs('split', results)] };
+  const results = [], reports = [];
+  const source = await pdfSource(document);
+  for (const [i, group] of groups.entries()) {
+    const part = await subset(source, group, { part: true });
+    reports.push(part.report);
+    results.push(pdfDownload(`${safeName(file)}-part-${i + 1}`, await part.document.save()));
+  }
+  const note = assemblyNote(reports);
+  return { stats: { Parts: results.length }, files: results.length === 1 ? results : [await zipOutputs('split', results)], ...(note ? { note } : {}) };
 }, press);
 const subsetOptions = {
   'pdf-extract': ['Save the selected pages as a new PDF.', pageField],
@@ -150,7 +167,8 @@ for (const [id, [description, extra]] of Object.entries(subsetOptions)) tools[id
     id === 'pdf-reverse' ? all.reverse() :
     id === 'pdf-duplicate' ? all.flatMap(index => selected.has(index) ? [index, index] : [index]) :
     id === 'pdf-extract-odd-even' ? all.filter(index => values.parity === 'Odd' ? index % 2 === 0 : index % 2 === 1) : parsed;
-  return savePDF(await subset(document, order), safeName(file) + '-' + id.slice(4));
+  const output = await subset(document, order, { part: id.startsWith('pdf-extract') });
+  return savePDF(output.document, safeName(file) + '-' + id.slice(4), output.report);
 }, press);
 
 const numbers = (key, title, value, min = 0, max = 10000) => number(key, title, value, { min, max, step: 'any' });
@@ -181,21 +199,15 @@ function pdfColor(value, rgb) {
   return rgb(r, g, b);
 }
 async function annotate(document, indices, values, id) {
-  const { StandardFonts, rgb, degrees, PDFName } = await lib();
+  const { StandardFonts, rgb, degrees } = await lib();
+  if (id === 'pdf-remove-metadata') {
+    await removeMetadata(document);
+    return;
+  }
+  if (id === 'pdf-flatten') return flattenForm(document);
   const font = await document.embedFont(id === 'pdf-sign' ? StandardFonts.TimesRomanItalic : StandardFonts.Helvetica);
   const ink = pdfColor(values.ink || '#222222', rgb);
   const size = values.size || 14;
-  if (id === 'pdf-remove-metadata') {
-    const info = document.context.trailerInfo.Info;
-    if (info) document.context.delete(info);
-    delete document.context.trailerInfo.Info;
-    document.catalog.delete(PDFName.of('Metadata'));
-    return;
-  }
-  if (id === 'pdf-flatten') {
-    document.getForm().flatten();
-    return;
-  }
   if (values.action === 'Fill form field') {
     const form = document.getForm();
     const field = form.getField(values.formField);
@@ -213,32 +225,40 @@ async function annotate(document, indices, values, id) {
   } else if (values.action === 'Image') throw new Error('Choose an image for the overlay.');
   for (const [order, index] of indices.entries()) {
     const page = document.getPage(index);
-    const { width, height } = page.getSize();
-    const y = height - (values.y || 0);
-    const x = values.x || 0;
-    const draw = (content, options) => page.drawText(content, { font, size, color: ink, opacity: (values.opacity ?? 100) / 100, maxWidth: Math.max(1, width - 36 - (options.x || 0)), ...options });
-    if (id === 'pdf-rotate' || values.action === 'Rotate') page.setRotation(degrees((page.getRotation().angle + Number(values.rotation || 90)) % 360));
-    else if (id === 'pdf-crop') {
-      if (x + values.width > width || values.y + values.height > height) throw new Error(`The crop extends past page ${index + 1}.`);
-      page.setCropBox(x, y - values.height, values.width, values.height);
-    } else if (id === 'pdf-watermark') draw(values.label, { x: Math.max(15, (width - font.widthOfTextAtSize(values.label, size) * .82) / 2), y: height * .43, rotate: degrees(32) });
-    else if (id === 'pdf-page-numbers' || id === 'pdf-bates') {
-      const stamp = id === 'pdf-bates' ? values.prefix + String(values.start + order).padStart(values.digits, '0') : String(values.start + order);
-      draw(stamp, { x: Math.max(10, width - 36 - font.widthOfTextAtSize(stamp, size)), y: 21 });
-    } else if (id === 'pdf-header-footer') {
-      if (values.header) draw(values.header, { x: 36, y: height - 36 });
-      if (values.footer) draw(values.footer, { x: 36, y: 24 });
-    } else if (id === 'pdf-add-date') draw(values.date || new Date().toISOString().split('T')[0], { x, y: y - size });
-    else if (illustration) {
-      const scaled = illustration.scaleToFit(values.width || 180, values.height || 100);
-      page.drawImage(illustration, { x, y: y - scaled.height, ...scaled });
-    } else if (['Rectangle', 'Highlight'].includes(values.action)) {
-      const highlight = values.action === 'Highlight';
-      page.drawRectangle({ x, y: y - values.height, width: values.width, height: values.height, ...(highlight ? { color: rgb(1, .9, .24), opacity: Math.min(.45, (values.opacity ?? 100) / 100) } : { borderColor: ink, borderWidth: 2 }) });
-    } else if (values.action === 'Replace text') {
-      page.drawRectangle({ x, y: y - values.height, width: values.width, height: values.height, color: rgb(1, 1, 1) });
-      if (values.label) draw(values.label, { x, y: y - size });
-    } else if (values.label) draw(values.label, { x, y: y - size });
+    const view = pageView(page);
+    if (id === 'pdf-rotate' || values.action === 'Rotate') {
+      page.setRotation(degrees((view.rotation + Number(values.rotation || 90)) % 360));
+      continue;
+    }
+    if (id === 'pdf-crop') {
+      if (values.x + values.width > view.width + .5 || values.y + values.height > view.height + .5) throw new Error(`The crop extends past page ${index + 1}.`);
+      const area = view.areaToFile(values);
+      page.setCropBox(area.x, area.y, area.width, area.height);
+      continue;
+    }
+    await drawOnView(page, ({ width, height }) => {
+      const y = height - (values.y || 0);
+      const x = values.x || 0;
+      const draw = (content, options) => page.drawText(content, { font, size, color: ink, opacity: (values.opacity ?? 100) / 100, maxWidth: Math.max(1, width - 36 - (options.x || 0)), ...options });
+      if (id === 'pdf-watermark') draw(values.label, { x: Math.max(15, (width - font.widthOfTextAtSize(values.label, size) * .82) / 2), y: height * .43, rotate: degrees(32) });
+      else if (id === 'pdf-page-numbers' || id === 'pdf-bates') {
+        const stamp = id === 'pdf-bates' ? values.prefix + String(values.start + order).padStart(values.digits, '0') : String(values.start + order);
+        draw(stamp, { x: Math.max(10, width - 36 - font.widthOfTextAtSize(stamp, size)), y: 21 });
+      } else if (id === 'pdf-header-footer') {
+        if (values.header) draw(values.header, { x: 36, y: height - 36 });
+        if (values.footer) draw(values.footer, { x: 36, y: 24 });
+      } else if (id === 'pdf-add-date') draw(values.date || new Date().toISOString().split('T')[0], { x, y: y - size });
+      else if (illustration) {
+        const scaled = illustration.scaleToFit(values.width || 180, values.height || 100);
+        page.drawImage(illustration, { x, y: y - scaled.height, ...scaled });
+      } else if (['Rectangle', 'Highlight'].includes(values.action)) {
+        const highlight = values.action === 'Highlight';
+        page.drawRectangle({ x, y: y - values.height, width: values.width, height: values.height, ...(highlight ? { color: rgb(1, .9, .24), opacity: Math.min(.45, (values.opacity ?? 100) / 100) } : { borderColor: ink, borderWidth: 2 }) });
+      } else if (values.action === 'Replace text') {
+        page.drawRectangle({ x, y: y - values.height, width: values.width, height: values.height, color: rgb(1, 1, 1) });
+        if (values.label) draw(values.label, { x, y: y - size });
+      } else if (values.label) draw(values.label, { x, y: y - size });
+    });
   }
 }
 for (const [id, [description, fields]] of Object.entries(layoutOps)) tools[id] = tool(description, [pdf, password, ...(['pdf-flatten', 'pdf-remove-metadata'].includes(id) ? [] : [pageField]), ...fields], async (values, context) => {
@@ -247,14 +267,17 @@ for (const [id, [description, fields]] of Object.entries(layoutOps)) tools[id] =
   const file = requireFile(values.files, 'PDF');
   const document = await loadPDF(file, values.password, signal);
   const indices = pages(values.pages || '', document.getPageCount());
-  if (values.action === 'Organize') return savePDF(await subset(document, indices), safeName(file) + '-organized');
+  if (values.action === 'Organize') {
+    const output = await subset(document, indices);
+    return savePDF(output.document, safeName(file) + '-organized', output.report);
+  }
   if (values.action === 'Insert blank page') {
-    const original = document.getPage(indices.at(-1));
-    document.insertPage(indices.at(-1) + 1, [original.getWidth(), original.getHeight()]);
+    const { width, height } = pageView(document.getPage(indices.at(-1)));
+    document.insertPage(indices.at(-1) + 1, [width, height]);
     return savePDF(document, safeName(file) + '-edited');
   }
-  await annotate(document, [...new Set(indices)], values, id);
-  return savePDF(document, safeName(file) + '-edited');
+  const report = await annotate(document, [...new Set(indices)], values, id);
+  return savePDF(document, safeName(file) + '-edited', report);
 }, press);
 
 for (const [id, action] of Object.entries({
@@ -294,7 +317,7 @@ for (const id of ['pdf-viewer', 'pdf-presentation', 'pdf-screenshot', 'pdf-to-im
   const format = id === 'pdf-to-jpg' ? 'JPEG' : id === 'pdf-to-webp' ? 'WebP' : 'PNG';
   tools[id] = tool(slides ? 'Present PDF pages full screen and navigate with the keyboard.' : all ? 'Render selected PDF pages as image files.' : 'Render a selected PDF page with zoom and optional text search.', [pdf, password, all ? pageField : pageNumber, numbers('scale', 'Render scale', 1.25, .25, 4), ...(!all && !slides ? [field('query', 'Search text (optional)')] : []), ...(id === 'pdf-to-images' ? [choice('format', 'Output format', ['PNG', 'JPEG', 'WebP'])] : [])], async (values, { progress }) => {
     const file = requireFile(values.files, 'PDF');
-    const view = await pdfView(file, values.password);
+    const view = await pictureView(file, values.password);
     try {
       const indices = pages(all ? values.pages : String(values.page), view.numPages);
       const output = [];
@@ -455,7 +478,7 @@ for (const [id, description] of Object.entries(inspections)) tools[id] = tool(de
 }, press);
 tools['pdf-delete-blank'] = tool('Detect visually blank pages and remove them.', [pdf, password, numbers('threshold', 'Maximum marked area (%)', .08, 0, 10)], async ({ files, password, threshold }, { progress }) => {
   const file = requireFile(files, 'PDF');
-  const view = await pdfView(file, password);
+  const view = await pictureView(file, password);
   try {
     const keep = [];
     for (let i = 0; i < view.numPages; i++) {
@@ -466,7 +489,8 @@ tools['pdf-delete-blank'] = tool('Detect visually blank pages and remove them.',
       for (let n = 0; n < data.length; n += 4) if (data[n] + data[n + 1] + data[n + 2] < 690) marked++;
       if (100 * marked / (data.length / 4) > threshold) keep.push(i);
     }
-    return savePDF(await subset(await loadPDF(file, password), keep), 'without-blank-pages');
+    const { document, report } = await subset(await loadPDF(file, password), keep);
+    return savePDF(document, 'without-blank-pages', report);
   } finally { await view.loadingTask.destroy(); }
 }, press);
 async function comparisonPage(document, index) {
@@ -513,10 +537,10 @@ tools['pdf-compare'] = tool('Compare PDF pages side by side, overlaid, blinking,
   pdf, { ...pdf, id: 'other', label: 'Choose comparison PDF' }, password, pageNumber,
   choice('mode', 'Comparison view', ['Side by side', 'Overlay', 'Blink', 'Difference', 'Text']),
 ], async ({ files, other, password, page, mode }, { signal, progress }) => {
-  const first = await pdfView(requireFile(files, 'first PDF'), password);
+  const first = await pictureView(requireFile(files, 'first PDF'), password);
   let second;
   try {
-    second = await pdfView(requireFile(other, 'second PDF'), password);
+    second = await pictureView(requireFile(other, 'second PDF'), password);
     const stats = { 'Original pages': first.numPages, 'Compared pages': second.numPages };
     if (mode === 'Text') {
       const one = (await documentText(first, pages('', first.numPages))).join('\n\n');
@@ -570,19 +594,15 @@ tools['pdf-compare'] = tool('Compare PDF pages side by side, overlaid, blinking,
 }, press);
 tools['pdf-redact'] = tool('Permanently redact a rectangular region by rasterizing selected pages.', [pdf, password, pageField, ...rectangle, color('ink', 'Redaction color', '#000000')], async ({ files, password, pages: range, x, y, width, height, ink }, { progress }) => {
   const file = requireFile(files, 'PDF');
-  const view = await pdfView(file, password);
+  let view = await pdfView(file, password);
   try {
-    const { PDFDocument } = await lib();
+    const { PDFName } = await lib();
     const origin = await loadPDF(file, password);
-    const output = await PDFDocument.create();
     const selected = new Set(pages(range, view.numPages));
+    view = await withTicks(view, origin, selected);
     const safePages = view.numPages - selected.size;
-    for (let i = 0; i < view.numPages; i++) {
-      if (!selected.has(i)) {
-        const [page] = await output.copyPages(origin, [i]);
-        output.addPage(page);
-        continue;
-      }
+    const { document: output, report } = await assemblePdf(everyPage(origin).map(entry => (selected.has(entry.index) ? standIn(entry, { links: false }) : entry)), { part: true, info: ['Title'], names: false });
+    for (const i of selected) {
       progress(`Redacting page ${i + 1} of ${view.numPages}…`);
       const scale = 2;
       const { canvas } = await renderPage(view, i, scale);
@@ -592,10 +612,14 @@ tools['pdf-redact'] = tool('Permanently redact a rectangular region by rasterizi
       ctx.fillRect(x * scale, y * scale, width * scale, height * scale);
       const data = await imageBlob(canvas, 'PNG');
       const image = await output.embedPng(await data.arrayBuffer());
-      const page = output.addPage([canvas.width / scale, canvas.height / scale]);
+      const page = output.getPage(i);
       page.drawImage(image, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
     }
-    return { ...await savePDF(output, safeName(file) + '-redacted'), note: `Rasterized ${selected.size} pages. ${safePages} pages were copied without redaction.` };
+    const kept = [output.getTitle() && 'title', output.catalog.has(PDFName.of('Outlines')) && 'bookmarks'].filter(Boolean).join(' and ');
+    return {
+      ...await savePDF(output, safeName(file) + '-redacted'),
+      note: [`Rasterized ${selected.size} pages. ${safePages} pages were copied without redaction.`, kept && `The ${kept} of the file stay readable.`, assemblyNote(report)].filter(Boolean).join(' '),
+    };
   } finally { await view.loadingTask.destroy(); }
 }, press);
 
@@ -649,8 +673,6 @@ for (const id of ['pdf-n-up', 'pdf-booklet', 'pdf-resize', 'pdf-margins']) {
   tools[id] = tool('Lay out PDF pages on new paper with the chosen scale and margins.', [pdf, password, paper, margin, ...(id === 'pdf-n-up' ? [number('columns', 'Columns', 2, { min: 1, max: 8 }), number('rows', 'Rows', 2, { min: 1, max: 8 })] : [])], async ({ files, password, paper, margin, columns = 1, rows = 1 }) => {
     const file = requireFile(files, 'PDF');
     const origin = await loadPDF(file, password);
-    const { PDFDocument } = await lib();
-    const output = await PDFDocument.create();
     const booklet = id === 'pdf-booklet';
     const dimensions = booklet ? [...pageSizes[paper]].reverse() : pageSizes[paper];
     if (booklet) columns = 2;
@@ -663,22 +685,21 @@ for (const id of ['pdf-n-up', 'pdf-booklet', 'pdf-resize', 'pdf-margins']) {
     const [w, h] = dimensions;
     const columnWidth = (w - margin * 2) / columns, rowHeight = (h - margin * 2) / rows;
     if (columnWidth <= 0 || rowHeight <= 0) throw new Error('The margins leave no room for content.');
+    const sheets = [];
     for (const [i, index] of sequence.entries()) {
       const position = i % (columns * rows);
-      if (position === 0) output.addPage(dimensions);
+      if (position === 0) sheets.push({ size: dimensions, place: [] });
       if (index == null) continue;
-      const target = output.getPage(output.getPageCount() - 1);
-      const originalPage = origin.getPage(index);
-      if (!originalPage.node.Contents()) continue;
-      const source = await output.embedPage(originalPage);
-      const scaled = source.scale(Math.min(columnWidth / source.width, rowHeight / source.height));
-      target.drawPage(source, {
-        x: margin + position % columns * columnWidth + (columnWidth - scaled.width) / 2,
-        y: h - margin - (Math.floor(position / columns) + 1) * rowHeight + (rowHeight - scaled.height) / 2,
-        ...scaled,
+      const page = pageView(origin.getPage(index));
+      const scale = Math.min(columnWidth / page.width, rowHeight / page.height);
+      sheets.at(-1).place.push({
+        document: origin, index, scale,
+        x: margin + position % columns * columnWidth + (columnWidth - page.width * scale) / 2,
+        y: h - margin - (Math.floor(position / columns) + 1) * rowHeight + (rowHeight - page.height * scale) / 2,
       });
     }
-    return savePDF(output, safeName(file) + '-layout');
+    const { document, report } = await assemblePdf(sheets);
+    return savePDF(document, safeName(file) + '-layout', report);
   }, press);
 }
 tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files('image/*,.heic,.heif,.svg', true, 'Choose images'), paper, margin, field('title', 'Title page text (optional)'), field('footer', 'Footer text (optional)')], async ({ files, paper, margin, title, footer }) => {
@@ -716,7 +737,7 @@ tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files
 for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-redact', 'pdf-crop']) {
   tools[id].preview = async values => {
     const file = requireFile(values.files, 'PDF');
-    const document = await pdfView(file, values.password);
+    const document = await pictureView(file, values.password);
     try {
       const index = pages(values.pages || '', document.numPages)[0];
       const { canvas, viewport } = await renderPage(document, index, 1.1);
@@ -784,18 +805,16 @@ tools['pdf-form-filler'] = tool('Fill AcroForm text and checkbox fields from "na
 tools['pdf-metadata-editor'] = tool('Set or clear document information (title, author, subject, keywords) and remove XMP.', [pdf, password, choice('mode', 'Mode', ['Set provided values', 'Clear all']), field('title', 'Title'), field('author', 'Author'), field('subject', 'Subject'), field('keywords', 'Keywords (comma-separated)')], async ({ files, password: key, mode, title, author, subject, keywords }, { signal }) => {
   const file = requireFile(files, 'PDF');
   const doc = await loadPDF(file, key, signal);
-  const before = { Title: doc.getTitle() || '—', Author: doc.getAuthor() || '—', Subject: doc.getSubject() || '—', Keywords: doc.getKeywords() || '—' };
-  const { PDFName } = await lib();
-  doc.catalog.delete(PDFName.of('Metadata'));
-  if (mode === 'Clear all') {
-    doc.setTitle(''); doc.setAuthor(''); doc.setSubject(''); doc.setKeywords([]); doc.setCreator(''); doc.setProducer('');
-  } else {
+  const before = Object.fromEntries(Object.entries(documentInfo(doc)).map(([name, value]) => [name, value || '—']));
+  const pageCount = doc.getPageCount();
+  await removeMetadata(doc, { info: mode === 'Clear all' });
+  if (mode !== 'Clear all') {
     if (title.trim()) doc.setTitle(title);
     if (author.trim()) doc.setAuthor(author);
     if (subject.trim()) doc.setSubject(subject);
-    if (keywords.trim()) doc.setKeywords(keywords.split(',').map(value => value.trim()).filter(Boolean));
+    if (keywords.trim()) doc.setKeywords([keywords.split(',').map(value => value.trim()).filter(Boolean).join(', ')]);
   }
-  return { ...await savePDF(doc, basename(file.name) + '-metadata'), stats: { ...before, Mode: mode, Pages: doc.getPageCount() } };
+  return { ...await savePDF(doc, basename(file.name) + '-metadata'), stats: { ...before, Mode: mode, Pages: pageCount } };
 });
 tools['pdf-linearize'] = tool('Rebuild a PDF for fast web viewing with QPDF linearization.', [pdf], async ({ files }, { signal }) => {
   const file = requireFile(files, 'PDF');
@@ -830,31 +849,34 @@ tools['pdf-split-outline'] = tool('Split a PDF into one file per top-level bookm
   boundaries.sort((a, b) => a.page - b.page);
   const unique = boundaries.filter((entry, index) => index === 0 || entry.page !== boundaries[index - 1].page);
   if (!unique.length) throw new Error('Bookmark destinations could not be resolved to pages.');
-  const outputs = [];
+  const outputs = [], reports = [];
+  const source = await pdfSource(doc);
   for (const [index, entry] of unique.entries()) {
     const end = index + 1 < unique.length ? unique[index + 1].page - 1 : count - 1;
     const indices = Array.from({ length: end - entry.page + 1 }, (_, i) => entry.page + i);
-    const part = await subset(doc, indices);
+    const { document: part, report } = await subset(source, indices, { part: true });
+    reports.push(report);
     outputs.push({ name: `${String(index + 1).padStart(2, '0')}-${entry.title.replaceAll(/[^\w.-]+/g, '-').slice(0, 40)}.pdf`, blob: new Blob([await part.save()], { type: 'application/pdf' }) });
   }
-  return { stats: { Sections: outputs.length }, table: { headers: ['Section', 'Starts page'], rows: unique.map((entry, i) => [outputs[i].name, entry.page + 1]) }, files: [await zipOutputs('split-by-outline', outputs)] };
+  const note = assemblyNote(reports);
+  return { ...(note ? { note } : {}), stats: { Sections: outputs.length }, table: { headers: ['Section', 'Starts page'], rows: unique.map((entry, i) => [outputs[i].name, entry.page + 1]) }, files: [await zipOutputs('split-by-outline', outputs)] };
 });
 tools['pdf-insert-pages'] = tool('Insert pages from a second PDF at a chosen position.', [pdf, { ...pdf, id: 'insert', label: 'Choose PDF to insert' }, number('position', 'Insert before page (1 = start)', 1, { min: 1 })], async ({ files, insert, position }, { signal }) => {
   const base = await loadPDF(requireFile(files, 'PDF'), '', signal);
   const extra = await loadPDF(requireFile(insert, 'PDF to insert'), '', signal);
   const at = Math.min(base.getPageCount(), Math.max(0, Number(position) - 1));
-  const copied = await base.copyPages(extra, extra.getPageIndices());
-  copied.forEach((page, index) => base.insertPage(at + index, page));
-  return savePDF(base, basename(files[0].name) + '-inserted');
+  const own = everyPage(base);
+  const { document, report } = await assemblePdf([...own.slice(0, at), ...everyPage(extra), ...own.slice(at)], { main: base });
+  return savePDF(document, basename(files[0].name) + '-inserted', report);
 });
 tools['pdf-stamp-overlay'] = tool('Stamp the first page of one PDF onto every page of another.', [pdf, { ...pdf, id: 'stamp', label: 'Choose stamp PDF (first page)' }], async ({ files, stamp }, { signal }) => {
   const base = await loadPDF(requireFile(files, 'PDF'), '', signal);
   const stampDoc = await loadPDF(requireFile(stamp, 'stamp PDF'), '', signal);
-  const [stamped] = await base.embedPdf(stampDoc, [0]);
-  for (const page of base.getPages()) page.drawPage(stamped, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
-  return savePDF(base, basename(files[0].name) + '-stamped');
+  const stamped = await embedView(base, stampDoc, 0);
+  for (const page of base.getPages()) await drawOnView(page, ({ width, height }) => stamped.draw(page, { width, height }));
+  return savePDF(base, basename(files[0].name) + '-stamped', stamped.report);
 });
-function setOutline(doc, entries, pageRefs, pdfLib) {
+function setOutline(doc, entries, pages, pdfLib) {
   const { PDFDict, PDFArray, PDFName, PDFNumber, PDFString } = pdfLib;
   const context = doc.context;
   const outlineDict = PDFDict.withContext(context);
@@ -864,10 +886,11 @@ function setOutline(doc, entries, pageRefs, pdfLib) {
     const ref = context.register(dict);
     dict.set(PDFName.of('Title'), PDFString.of(entry.title));
     const dest = PDFArray.withContext(context);
-    dest.push(pageRefs[entry.page]);
+    const [left, top] = pageView(pages[entry.page]).toFile(0, 0);
+    dest.push(pages[entry.page].ref);
     dest.push(PDFName.of('XYZ'));
-    dest.push(PDFNumber.of(0));
-    dest.push(PDFNumber.of(842));
+    dest.push(PDFNumber.of(left));
+    dest.push(PDFNumber.of(top));
     dest.push(PDFNumber.of(0));
     dict.set(PDFName.of('Dest'), dest);
     dict.set(PDFName.of('Parent'), outlineRef);
@@ -895,8 +918,7 @@ tools['pdf-outline-editor'] = tool('Replace the bookmarks of a PDF from "Title |
   if (!entries.length) throw new Error('Enter bookmark lines in the form "Title | page".');
   const count = doc.getPageCount();
   for (const entry of entries) if (entry.page < 0 || entry.page >= count) throw new Error(`Bookmark "${entry.title}" points past the last page (${count}).`);
-  const pageRefs = doc.getPages().map(page => page.ref);
-  const made = setOutline(doc, entries, pageRefs, pdfLib);
+  const made = setOutline(doc, entries, doc.getPages(), pdfLib);
   return { ...await savePDF(doc, basename(file.name) + '-bookmarked'), stats: { Pages: count, Bookmarks: made } };
 });
 tools['pdf-text-diff'] = tool('Diff the extracted text of two PDFs word by word.', [pdf, { ...pdf, id: 'other', label: 'Choose second PDF' }, password], async ({ files, other, password: key }, { signal }) => {
@@ -912,39 +934,21 @@ tools['pdf-text-diff'] = tool('Diff the extracted text of two PDFs word by word.
   const parts = diffWords(left, right);
   return { diff: parts, stats: { 'First words': left.split(/\s+/).filter(Boolean).length, 'Second words': right.split(/\s+/).filter(Boolean).length }, files: [download('first.txt', left, 'text/plain'), download('second.txt', right, 'text/plain')] };
 });
-tools['pdf-security-sanitizer'] = tool('Remove JavaScript, launch actions, and auto-open actions from a PDF.', [pdf, password], async ({ files, password: key }, { signal }) => {
+tools['pdf-security-sanitizer'] = tool('Remove JavaScript, launch actions, and auto-open actions from a PDF.', [pdf, password, toggle('removeAttachments', 'Also remove attached files', true)], async ({ files, password: key, removeAttachments: dropFiles = true }, { signal }) => {
   const file = requireFile(files, 'PDF');
   const doc = await loadPDF(file, key, signal);
-  const { PDFName } = await lib();
-  const dangerous = new Set(['JavaScript', 'JS', 'AA', 'OpenAction', 'Launch', 'SubmitForm', 'ImportData', 'RichMedia', 'Movie', 'Sound']);
-  const catalog = doc.catalog;
-  for (const name of ['OpenAction', 'AA']) catalog.delete(PDFName.of(name));
-  const names = catalog.get(PDFName.of('Names'));
-  if (names) {
-    const namesDict = doc.context.lookup(names);
-    if (namesDict?.delete) for (const name of ['JavaScript', 'EmbeddedFiles']) namesDict.delete(PDFName.of(name));
-  }
-  for (const page of doc.getPages()) {
-    page.node.delete(PDFName.of('AA'));
-    const annots = page.node.get(PDFName.of('Annots'));
-    if (annots) {
-      const resolved = doc.context.lookup(annots);
-      const items = typeof resolved?.asArray === 'function' ? resolved.asArray() : [];
-      for (const ref of items) {
-        const annot = doc.context.lookup(ref);
-        const action = annot?.get?.(PDFName.of('A'));
-        const actionDict = action ? doc.context.lookup(action) : null;
-        const actionType = actionDict?.get?.(PDFName.of('S'))?.toString().replace(/^\//, '');
-        if (dangerous.has(actionType)) annot.delete(PDFName.of('A'));
-        annot?.delete?.(PDFName.of('AA'));
-      }
-    }
-  }
-  return { ...await savePDF(doc, basename(file.name) + '-sanitized'), note: 'Document information and attachments were left in place. Use the metadata editor or remover for those.' };
+  const removed = await removeScripts(doc);
+  const attached = dropFiles ? await removeAttachments(doc) : 0;
+  const parts = [[removed.scripts, 'script'], [removed.programs, 'program start'], [removed.submissions, 'form submission'], [removed.imports, 'data import'], [removed.media, 'media action'], [removed.automatic, 'automatic action'], [attached, 'attached file']]
+    .filter(([count]) => count).map(([count, name]) => `${count} ${name}${count === 1 ? '' : 's'}`);
+  return {
+    ...await savePDF(doc, basename(file.name) + '-sanitized'),
+    note: `${parts.length ? `Removed: ${parts.join(', ')}.` : 'Nothing had to be removed.'} Document information${dropFiles ? ' was' : ' and attached files were'} left in place. Use the metadata editor or remover for ${dropFiles ? 'it' : 'the information'}.`,
+  };
 });
 tools['pdf-contact-sheet'] = tool('Tile page thumbnails of a PDF onto one sheet image.', [pdf, password, number('columns', 'Columns', 4, { min: 1, max: 12 }), number('scale', 'Thumbnail scale', 0.45, { min: 0.05, max: 2, step: 'any' })], async ({ files, password: key, columns, scale }) => {
   const file = requireFile(files, 'PDF');
-  const view = await pdfView(file, key);
+  const view = await pictureView(file, key);
   try {
     const cols = Math.min(Number(columns), 12);
     const cells = [];
@@ -978,15 +982,14 @@ tools['crop-marks'] = tool('Add printer crop marks outside the page margins.', [
   const { rgb } = await lib();
   const mm = 72 / 25.4;
   const markLength = Number(length) * mm, markOffset = Number(offset) * mm;
-  for (const page of doc.getPages()) {
-    const { width, height } = page.getSize();
+  for (const page of doc.getPages()) await drawOnView(page, ({ width, height }) => {
     const corners = [[0, 0], [width, 0], [0, height], [width, height]];
     for (const [cx, cy] of corners) {
       const dx = cx === 0 ? 1 : -1, dy = cy === 0 ? 1 : -1;
       page.drawLine({ start: { x: cx + dx * markOffset, y: cy }, end: { x: cx + dx * (markOffset + markLength), y: cy }, color: rgb(0, 0, 0), thickness: 0.5 });
       page.drawLine({ start: { x: cx, y: cy + dy * markOffset }, end: { x: cx, y: cy + dy * (markOffset + markLength) }, color: rgb(0, 0, 0), thickness: 0.5 });
     }
-  }
+  });
   return savePDF(doc, basename(file.name) + '-cropmarks');
 });
 
@@ -1299,34 +1302,18 @@ tools['pdf-scale-pages'] = tool('Scale page content up or down inside the origin
   pdf, password, pageField, number('scale', 'Scale (%)', 50, { min: 1, max: 500 }),
 ], async ({ files: chosen, password: key, pages: range, scale }, { signal, progress }) => {
   const file = requireFile(chosen);
-  const { PDFDocument } = await lib();
   const source = await loadPDF(file, key, signal);
   const count = source.getPageCount();
   const selected = new Set(pages(range, count));
-  const out = await PDFDocument.create();
-  out.setTitle(source.getTitle() || '');
   const factor = scale / 100;
-  for (let i = 0; i < count; i++) {
-    progress?.(i / count, `Scaling page ${i + 1} of ${count}`);
-    const srcPage = source.getPage(i);
-    if (!selected.has(i)) {
-      const [copied] = await out.copyPages(source, [i]);
-      out.addPage(copied);
-      continue;
-    }
-    if (!srcPage.node.Contents()) {
-      const [copied] = await out.copyPages(source, [i]);
-      out.addPage(copied);
-      continue;
-    }
-    const { width, height } = srcPage.getSize();
-    const form = await out.embedPage(srcPage);
-    const page = out.addPage([width, height]);
-    page.drawPage(form, { x: (width - width * factor) / 2, y: (height - height * factor) / 2, width: width * factor, height: height * factor });
-  }
-  const bytes = await out.save();
+  progress?.(0, `Scaling ${selected.size} of ${count} pages`);
+  const { document, report } = await assemblePdf(everyPage(source).map(entry => {
+    if (!selected.has(entry.index)) return entry;
+    const { width, height } = pageView(source.getPage(entry.index));
+    return { size: [width, height], place: [{ ...entry, scale: factor, x: (width - width * factor) / 2, y: (height - height * factor) / 2 }] };
+  }));
   return {
-    files: [pdfDownload(safeName(file).replace(/\.pdf$/i, '') + '-scaled', bytes)],
+    ...await savePDF(document, safeName(file).replace(/\.pdf$/i, '') + '-scaled', report),
     stats: { Pages: count, Scaled: selected.size, 'Scale (%)': scale },
   };
 });
@@ -1346,26 +1333,26 @@ tools['pdf-split-bookmarks'] = tool('Split a PDF into one file per top-level boo
   }
   if (!starts.length) throw new Error('None of the bookmarks point at pages in this PDF.');
   starts.sort((a, b) => a.pageIndex - b.pageIndex);
-  const source = await loadPDF(file, key, signal);
-  const { PDFDocument } = await lib();
-  const total = source.getPageCount();
+  const source = await pdfSource(await loadPDF(file, key, signal));
+  const total = source.pages.length;
   const base = safeName(file).replace(/\.pdf$/i, '');
-  const items = [];
+  const items = [], reports = [];
   for (let i = 0; i < starts.length; i++) {
     const from = starts[i].pageIndex;
     const to = (starts[i + 1]?.pageIndex ?? total) - 1;
     if (to < from) continue;
-    const part = await PDFDocument.create();
     const indices = Array.from({ length: to - from + 1 }, (_, k) => from + k);
-    const copied = await part.copyPages(source, indices);
-    for (const page of copied) part.addPage(page);
+    const { document: part, report } = await subset(source, indices, { part: true });
+    reports.push(report);
     part.setTitle(starts[i].title);
     const bytes = await part.save();
     const slug = starts[i].title.replace(/[^\w.-]+/g, '-').replace(/^-|-$/g, '') || `part-${i + 1}`;
     items.push({ name: `${base}-${String(i + 1).padStart(2, '0')}-${slug}.pdf`, blob: new Blob([bytes], { type: 'application/pdf' }) });
   }
   if (!items.length) throw new Error('No bookmark ranges could be built.');
+  const note = assemblyNote(reports);
   return {
+    ...(note ? { note } : {}),
     files: [await zipOutputs(`${base}-by-bookmarks`, items)],
     stats: { Bookmarks: starts.length, Parts: items.length, Pages: total },
   };
@@ -1403,20 +1390,13 @@ tools['pdf-color-adjust'] = tool('Rasterize pages and adjust colors: grayscale, 
   number('threshold', 'Black-and-white threshold (0–255)', 160, { min: 0, max: 255 }),
 ], async ({ files: chosen, password: key, pages: range, mode, threshold }, { signal, progress }) => {
   const file = requireFile(chosen);
-  const { PDFDocument } = await lib();
   const source = await loadPDF(file, key, signal);
-  const view = await pdfView(file, key);
   const count = source.getPageCount();
   const selected = new Set(pages(range, count));
-  const out = await PDFDocument.create();
-  out.setTitle(source.getTitle() || '');
-  for (let i = 0; i < count; i++) {
+  const view = await withTicks(await pdfView(file, key), source, selected);
+  const { document: out, report } = await assemblePdf(everyPage(source).map(entry => (selected.has(entry.index) ? standIn(entry) : entry)));
+  for (const i of selected) {
     progress?.(i / count, `Adjusting page ${i + 1} of ${count}`);
-    if (!selected.has(i)) {
-      const [copied] = await out.copyPages(source, [i]);
-      out.addPage(copied);
-      continue;
-    }
     const { canvas } = await renderPage(view, i, 1.5);
     const ctx = canvas.getContext('2d');
     if (mode === 'Black and white') {
@@ -1433,13 +1413,11 @@ tools['pdf-color-adjust'] = tool('Rasterize pages and adjust colors: grayscale, 
     }
     const blob = await imageBlob(canvas, 'JPEG', 90);
     const image = await out.embedJpg(new Uint8Array(await blob.arrayBuffer()));
-    const { width, height } = source.getPage(i).getSize();
-    const page = out.addPage([width, height]);
-    page.drawImage(image, { x: 0, y: 0, width, height });
+    const page = out.getPage(i);
+    page.drawImage(image, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
   }
-  const bytes = await out.save();
   return {
-    files: [pdfDownload(safeName(file).replace(/\.pdf$/i, '') + '-adjusted', bytes)],
+    ...await savePDF(out, safeName(file).replace(/\.pdf$/i, '') + '-adjusted', report),
     stats: { Pages: count, Adjusted: selected.size, Mode: mode },
   };
 });
