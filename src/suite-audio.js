@@ -8,8 +8,8 @@
 import { icon } from './icons.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { engineTask } from './tools/media.js';
+import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
-const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
 const fmtT = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}.${Math.floor((Math.max(0, s) % 1) * 10)}`;
 const SR = 44100;
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -101,7 +101,7 @@ export function mountAudioStudio(host) {
         </div>
         <div class="editor-group"><strong>Project</strong>
           <p class="muted" data-project-info>No project yet. Tracks play in parallel from their offsets.</p>
-          <label>Add tracks <input type="file" accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a,.opus" multiple data-add-tracks></label>
+          <label>Add tracks <input type="file" accept="${SOUNDS}" multiple data-add-tracks></label>
           <div class="widget-controls">
             <button type="button" class="button secondary-button" data-record aria-pressed="false">Record mic</button>
             <button type="button" class="button secondary-button" data-create-open>New project…</button>
@@ -156,8 +156,16 @@ export function mountAudioStudio(host) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
+  const links = fileLinks();
   let actx = null;
-  const audioCtx = () => actx || (actx = new (window.AudioContext || window.webkitAudioContext)());
+  let left = false;
+  const audioCtx = () => {
+    if (!actx) {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      if (left) actx.close(); // still decodes for work that was running, without holding an audio device
+    }
+    return actx;
+  };
   let tracks = [];
   let selected = -1;
   let playing = null;
@@ -303,7 +311,7 @@ export function mountAudioStudio(host) {
     const box = $('[data-track-list]');
     box.innerHTML = tracks.map((t, i) => `<div class="track-row ${i === selected ? 'is-active' : ''}" data-track-row="${i}">
       <div class="track-head">
-        <input type="text" data-track-name="${i}" value="${String(t.name).replaceAll('"', '&quot;')}" aria-label="Track name">
+        <input type="text" data-track-name="${i}" value="${esc(t.name)}" aria-label="Track name">
         <small>${fmtT(t.buffer.duration)} · ${t.buffer.numberOfChannels}ch · ${t.offset.toFixed(1)}s offset · ${t.gainDb.toFixed(0)}dB${t.mute ? ' · muted' : ''}${t.solo ? ' · solo' : ''}${t.reverse ? ' · reversed' : ''}</small>
         <span class="track-btns">
           <button type="button" data-track-mute="${i}" aria-pressed="${t.mute}" title="Mute">M</button>
@@ -312,7 +320,7 @@ export function mountAudioStudio(host) {
           <button type="button" data-track-del="${i}" title="Remove track" aria-label="Remove track">✕</button>
         </span>
       </div>
-      <canvas data-wave="${i}" width="900" height="64" aria-label="Waveform for ${t.name}. Drag edges to trim, drag body to move."></canvas>
+      <canvas data-wave="${i}" width="900" height="64" aria-label="Waveform for ${esc(t.name)}. Drag edges to trim, drag body to move."></canvas>
     </div>`).join('') || '<p class="muted">No tracks yet. Add files or create a project with the demo groove.</p>';
     box.querySelectorAll('[data-track-row]').forEach(row => row.addEventListener('click', event => {
       if (event.target.closest('button,input')) return;
@@ -411,10 +419,7 @@ export function mountAudioStudio(host) {
     selectTrack(selected);
     say('Track duplicated.');
   };
-  $('[data-add-tracks]').addEventListener('change', async event => {
-    const files = [...event.target.files];
-    event.target.value = '';
-    if (!files.length) return;
+  onFiles($('[data-add-tracks]'), async files => {
     pushHistory('Add tracks');
     let added = 0;
     for (const file of files) {
@@ -445,6 +450,7 @@ export function mountAudioStudio(host) {
         stream.getTracks().forEach(t => t.stop());
         btn.textContent = 'Record mic';
         btn.setAttribute('aria-pressed', 'false');
+        if (left) return;
         try {
           pushHistory('Add recording');
           const blob = new Blob(recordedChunks, { type: recorder.mimeType || 'audio/webm' });
@@ -456,7 +462,7 @@ export function mountAudioStudio(host) {
       btn.textContent = 'Stop recording';
       btn.setAttribute('aria-pressed', 'true');
       say('Recording… click again to stop.');
-    } catch { say('Microphone access was denied or unavailable.'); }
+    } catch { say(whyUnavailable('Microphone access was denied or unavailable.')); }
   });
   const generateBuffer = async kind => {
     const dur = 4;
@@ -684,7 +690,7 @@ export function mountAudioStudio(host) {
     if (m) { bar.hidden = false; bar.value = Math.round(Number(m[1])); }
   };
   const showDownload = (blob, name) => {
-    const link = dl(blob, name);
+    const link = links.link(blob, name);
     link.className = 'button primary-button';
     link.textContent = 'Download ' + name;
     const holder = $('[data-export-link]');
@@ -751,11 +757,10 @@ export function mountAudioStudio(host) {
     const tmpl = $('[data-create-template]').value;
     $('[data-create-summary]').textContent = tmpl === 'blank' ? 'Empty timeline, ready for your tracks' : tmpl === 'groove' ? 'One generated groove track, 4 seconds, stereo' : 'One generated tones track, 4 seconds, stereo';
   };
-  const openCreateDialog = () => { dialog.hidden = false; renderPresets(); updateCreateSummary(); $('[data-create-name]')?.focus(); };
-  const closeCreateDialog = () => { dialog.hidden = true; };
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
+  const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
+  const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
-  $('[data-create-close]').addEventListener('click', closeCreateDialog);
-  dialog.addEventListener('pointerdown', e => { if (e.target === dialog) closeCreateDialog(); });
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
     host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
     if (btn.dataset.createTab === 'blank') {
@@ -789,35 +794,30 @@ export function mountAudioStudio(host) {
     syncHistBtns();
   });
   $('[data-create-open-tracks]').addEventListener('click', () => { closeCreateDialog(); $('[data-add-tracks]')?.click(); });
-  const onEditorKeys = e => {
-    const t = e.target;
-    if (!t || (!host.contains(t) && t !== document.body)) return;
-    if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable) return;
-    const mod = e.ctrlKey || e.metaKey;
-    const k = e.key.toLowerCase();
-    if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
-    if (mod && k === 'y') { e.preventDefault(); redo(); return; }
-    if (mod || e.altKey) return;
-    if (e.key === ' ') { e.preventDefault(); if (playing) stopPlayback(); else $('[data-play]').click(); }
-    else if (k === 'v') setAudioTool('select');
-    else if (k === 'e') setAudioTool('eq');
-    else if (k === 'f') setAudioTool('fades');
-    else if (k === 'm') { const tr = track(); if (tr) { pushHistory('Mute track'); tr.mute = !tr.mute; renderTrackList(); syncTrackFields(tr); } }
-    else if (k === 's') { const tr = track(); if (tr) { pushHistory('Solo track'); tr.solo = !tr.solo; renderTrackList(); syncTrackFields(tr); } }
+  const toggleTrack = (key, label) => {
+    const tr = track();
+    if (!tr) return;
+    pushHistory(label);
+    tr[key] = !tr[key];
+    renderTrackList();
+    syncTrackFields(tr);
   };
-  document.addEventListener('keydown', onEditorKeys);
+  const shortcuts = bindShortcuts(host, [
+    { keys: 'Space', label: 'Play or stop', hold: false, run: () => { if (playing) stopPlayback(); else $('[data-play]').click(); } },
+    { keys: 'V', label: 'Select tool', run: () => setAudioTool('select') },
+    { keys: 'E', label: 'EQ', run: () => setAudioTool('eq') },
+    { keys: 'F', label: 'Fades', run: () => setAudioTool('fades') },
+    { keys: 'M', label: 'Mute the track', run: () => toggleTrack('mute', 'Mute track') },
+    { keys: 'S', label: 'Solo the track', run: () => toggleTrack('solo', 'Solo track') },
+    ...undoKeys(undo, redo),
+  ]);
   const dockModal = document.createElement('div');
   dockModal.className = 'create-dialog dock-dialog';
   dockModal.hidden = true;
   dockModal.innerHTML = `<div class="create-panel" role="dialog" aria-label="Mixdown and export"><div class="create-head"><strong>Mixdown and export</strong><button type="button" class="icon-button" data-dock-close aria-label="Close">✕</button></div><div data-dock-modal-body></div></div>`;
   $('.audio-editor').append(dockModal);
   dockModal.querySelector('[data-dock-modal-body]').append($('[data-export-name]')?.closest('.editor-group'));
-  const openDockModal = () => { dockModal.hidden = false; };
-  dockModal.querySelector('[data-dock-close]').addEventListener('click', () => { dockModal.hidden = true; });
-  dockModal.addEventListener('pointerdown', e => { if (e.target === dockModal) dockModal.hidden = true; });
-  const menubar = $('[data-menubar]');
-  const closeMenus = () => menubar.querySelectorAll('.menu-list').forEach(el => { el.hidden = true; });
-  host.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) closeMenus(); });
+  const openDockModal = makeDialog(dockModal, { closer: '[data-dock-close]' }).open;
   const runMenuAction = act => {
     if (act === 'mix-settings') openDockModal();
     else if (act === 'create') openCreateDialog();
@@ -829,9 +829,9 @@ export function mountAudioStudio(host) {
     else if (act === 'redo') redo();
     else if (act === 'dup') duplicateTrack(selected);
     else if (act === 'del') deleteTrack(selected);
-    else if (act === 'mute') { const tr = track(); if (tr) { pushHistory('Mute track'); tr.mute = !tr.mute; renderTrackList(); syncTrackFields(tr); } }
-    else if (act === 'solo') { const tr = track(); if (tr) { pushHistory('Solo track'); tr.solo = !tr.solo; renderTrackList(); syncTrackFields(tr); } }
-    else if (act === 'reverse') { const tr = track(); if (tr) { pushHistory('Reverse track'); tr.reverse = !tr.reverse; renderTrackList(); syncTrackFields(tr); } }
+    else if (act === 'mute') toggleTrack('mute', 'Mute track');
+    else if (act === 'solo') toggleTrack('solo', 'Solo track');
+    else if (act === 'reverse') toggleTrack('reverse', 'Reverse track');
     else if (act === 'eq-reset') resetEq();
     else if (act === 'play') $('[data-play]')?.click();
     else if (act === 'stop') stopPlayback();
@@ -843,18 +843,13 @@ export function mountAudioStudio(host) {
       if (selEl) selEl.value = v;
       renderTrackList();
     }
-    else if (act === 'shortcuts') say('Shortcuts: Space play or stop · V Select tool · E EQ · F Fades · M mute selected · S solo selected · Ctrl+Z undo · Ctrl+Y redo.');
+    else if (act === 'shortcuts') say(shortcuts.text());
     else if (act === 'about') say('Audio Studio: multitrack mixing with trim, EQ, fades, normalize, and WAV or MP3 export, entirely in your browser. Files never leave this device.');
   };
-  menubar.addEventListener('click', event => {
-    const head = event.target.closest('[data-menu]');
-    if (head) { const list = head.parentElement.querySelector('.menu-list'); const was = list.hidden; closeMenus(); list.hidden = !was; return; }
-    const act = event.target.closest('[data-menu-action]');
-    if (act) { closeMenus(); runMenuAction(act.dataset.menuAction); }
-  });
+  bindMenus($('[data-menubar]'), runMenuAction);
   setAudioTool('select');
   syncHistBtns();
-  (async () => {
+  const lastSession = (async () => {
     const savedAudio = autosave.load();
     if (!savedAudio?.tracks?.length) return;
     autosave.setRestoring(true);
@@ -885,5 +880,12 @@ export function mountAudioStudio(host) {
   })();
   renderTrackList();
   drawMeter(0);
-  return () => { document.removeEventListener('keydown', onEditorKeys); stopPlayback(); if (recorder?.state === 'recording') recorder.stop(); };
+  return Object.assign(() => {
+    left = true;
+    shortcuts.dispose();
+    stopPlayback();
+    if (recorder?.state === 'recording') recorder.stop();
+    if (actx && actx.state !== 'closed') actx.close();
+    links.clear();
+  }, { restored: lastSession });
 }

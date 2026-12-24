@@ -2,6 +2,8 @@ import { icon } from './icons.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { drawFiltered, imageBlob, isOpaque } from './shared/canvas.js';
 import { PIXEL_BLENDS, blendPixels, psdNotes, readPsdFile, trimPixels, writePsdFile } from './shared/psd.js';
+import { pictureOf, PICTURES } from './shared/pictures.js';
+import { bindMenus, bindShortcuts, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
 // clone/heal, adjustments, pixel filters, history. Document model: raster
 // layer canvases plus vector text/shape descriptors, composited bottom-to-top
@@ -27,7 +29,7 @@ let layerSeq = 0;
 export function mountImageEditor(host) {
   host.innerHTML = `<div class="widget-panel pixlr-editor">
     <div class="widget-controls editor-topbar">
-      <input type="file" accept="image/*,.psd" data-open hidden>
+      <input type="file" accept="${PICTURES},.psd,image/vnd.adobe.photoshop" data-open hidden>
     </div>
     <div class="editor-layout">
       <div class="stage-scroll" data-stage-wrap><canvas data-stage width="640" height="420" aria-label="Editable image canvas"></canvas><div class="editor-start" data-start-panel><div class="editor-start-card">${icon('imageplus', 44)}<button type="button" class="button primary-button" data-start-open>Open image</button><button type="button" class="button secondary-button" data-start-create>Create new</button><p class="muted">Open an image, create a blank canvas, or drop a file onto the canvas.</p></div></div></div>
@@ -123,7 +125,7 @@ export function mountImageEditor(host) {
               <button type="button" class="icon-button" data-add-text title="Add text layer" aria-label="Add text layer">${icon('text', 17)}</button>
               <button type="button" class="icon-button" data-add-fill title="Add fill layer" aria-label="Add fill layer">${icon('rect', 17)}</button>
               <button type="button" class="icon-button" data-add-blank title="Add blank layer" aria-label="Add blank layer">${icon('plus', 17)}</button>
-              <input type="file" accept="image/*" data-add-image-file hidden>
+              <input type="file" accept="${PICTURES}" data-add-image-file hidden>
               <span class="spacer"></span>
               <button type="button" class="icon-button" data-layer-foot="up" title="Bring layer forward" aria-label="Bring layer forward">${icon('uparr', 16)}</button>
               <button type="button" class="icon-button" data-layer-foot="down" title="Send layer backward" aria-label="Send layer backward">${icon('downarr', 16)}</button>
@@ -171,6 +173,8 @@ export function mountImageEditor(host) {
   let moveDrag = null;
   let gradDrag = null;
   let panDrag = null, tfDrag = null;
+  let pointer = -1; // the last one pressed on the canvas
+  let projects = 0; // counts opened and created pictures
   let drawMinimap = () => {};
   let syncZoomReadout = () => {};
   let hist = [], histIndex = -1;
@@ -195,6 +199,7 @@ export function mountImageEditor(host) {
     return { doc: { ...doc }, activeId, layers: metas };
   });
   const say = text => { status.textContent = text; };
+  const links = fileLinks();
   const byId = id => layers.find(l => l.id === id);
   const active = () => byId(activeId) || layers[layers.length - 1] || null;
   const newLayer = (name, kind, extra = {}) => ({
@@ -395,7 +400,7 @@ export function mountImageEditor(host) {
     const undoBtn = $('[data-undo]'); if (undoBtn) undoBtn.disabled = histIndex <= 0;
     const redoBtn = $('[data-redo]'); if (redoBtn) redoBtn.disabled = histIndex >= hist.length - 1;
     $('[data-history-list]').innerHTML = hist.map((h, i) =>
-      `<li><button type="button" class="${i === histIndex ? 'is-current' : ''}" data-hist="${i}">${h.label}<span class="hist-ico">${icon('file', 14)}</span></button></li>`).join('');
+      `<li><button type="button" class="${i === histIndex ? 'is-current' : ''}" data-hist="${i}">${esc(h.label)}<span class="hist-ico">${icon('file', 14)}</span></button></li>`).join('');
     host.querySelectorAll('[data-hist]').forEach(btn => btn.addEventListener('click', () => {
       histIndex = Number(btn.dataset.hist);
       restore(hist[histIndex].snap);
@@ -494,7 +499,7 @@ export function mountImageEditor(host) {
     const ordered = [...layers].reverse();
     list.innerHTML = ordered.map(l => `<div class="layer-row ${l.id === activeId ? 'is-active' : ''}" data-row="${l.id}">
       <span data-thumb="${l.id}"></span>
-      <span class="layer-meta"><input type="text" data-layer-name="${l.id}" value="${l.name.replaceAll('"', '&quot;')}" aria-label="Layer name"><span class="layer-kind">${l.kind === 'text' ? 'Text' : l.kind === 'shape' ? 'Shape' : 'Image'}${l.locked ? ' · Locked' : ''}${l.visible ? '' : ' · Hidden'}</span></span>
+      <span class="layer-meta"><input type="text" data-layer-name="${l.id}" value="${esc(l.name)}" aria-label="Layer name"><span class="layer-kind">${l.kind === 'text' ? 'Text' : l.kind === 'shape' ? 'Shape' : 'Image'}${l.locked ? ' · Locked' : ''}${l.visible ? '' : ' · Hidden'}</span></span>
       <button type="button" class="icon-button ${l.visible ? '' : 'is-off'}" data-layer-vis="${l.id}" title="Toggle visibility" aria-pressed="${l.visible}" aria-label="Toggle visibility">${icon(l.visible ? 'eye' : 'eyeoff', 17)}</button>
     </div>`).join('') || '<p class="muted">No layers. Open an image to start.</p>';
     list.querySelectorAll('[data-thumb]').forEach(span => {
@@ -541,19 +546,19 @@ export function mountImageEditor(host) {
     const blendOpts = BLENDS.map(b => `<option value="${b}" ${l.blend === b ? 'selected' : ''}>${blendLabel(b)}</option>`).join('');
     let extra = '';
     if (l.kind === 'text') {
-      extra = `<label>Text <input type="text" data-prop-text value="${l.text.str.replaceAll('"', '&quot;')}"></label>
-        <div class="dock-pair"><label>Size <input type="number" data-prop-text-size value="${l.text.size}" min="8" max="600"></label><label>Color <input type="color" data-prop-text-color value="${l.text.color}"></label></div>
+      extra = `<label>Text <input type="text" data-prop-text value="${esc(l.text.str)}"></label>
+        <div class="dock-pair"><label>Size <input type="number" data-prop-text-size value="${esc(l.text.size)}" min="8" max="600"></label><label>Color <input type="color" data-prop-text-color value="${esc(l.text.color)}"></label></div>
         <div class="dock-pair"><label>X <input type="number" data-prop-x value="${Math.round(l.text.x)}"></label><label>Y <input type="number" data-prop-y value="${Math.round(l.text.y)}"></label></div>`;
     } else if (l.kind === 'shape') {
-      extra = `<label>Fill <input type="color" data-prop-shape-fill value="${l.shape.fill}"></label>
-        <label>Stroke <input type="color" data-prop-shape-stroke value="${l.shape.stroke}"></label>
-        <label>Stroke width <input type="number" data-prop-shape-width value="${l.shape.strokeW}" min="0" max="100"></label>
+      extra = `<label>Fill <input type="color" data-prop-shape-fill value="${esc(l.shape.fill)}"></label>
+        <label>Stroke <input type="color" data-prop-shape-stroke value="${esc(l.shape.stroke)}"></label>
+        <label>Stroke width <input type="number" data-prop-shape-width value="${esc(l.shape.strokeW)}" min="0" max="100"></label>
         <div class="dock-pair"><label>X <input type="number" data-prop-shape-x value="${Math.round(l.shape.x)}"></label><label>Y <input type="number" data-prop-shape-y value="${Math.round(l.shape.y)}"></label></div>
         <div class="dock-pair"><label>Width <input type="number" data-prop-shape-w value="${Math.round(l.shape.w)}"></label><label>Height <input type="number" data-prop-shape-h value="${Math.round(l.shape.h)}"></label></div>`;
     } else {
       extra = `<div class="dock-pair"><label>X <input type="number" data-prop-x value="${Math.round(l.x)}"></label><label>Y <input type="number" data-prop-y value="${Math.round(l.y)}"></label></div>`;
     }
-    box.innerHTML = `<div class="dock-head"><span class="dock-title">Layer</span><span class="dock-sub">${l.name}</span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Layer panel">${icon('down', 15)}</button></div>
+    box.innerHTML = `<div class="dock-head"><span class="dock-title">Layer</span><span class="dock-sub">${esc(l.name)}</span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Layer panel">${icon('down', 15)}</button></div>
       <div class="dock-body">
       <label>Opacity <input type="range" data-prop-opacity min="0" max="100" value="${Math.round(l.opacity * 100)}"><span data-prop-opacity-value>${Math.round(l.opacity * 100)}%</span></label>
       <label>Blend mode <select data-prop-blend>${blendOpts}</select></label>
@@ -867,7 +872,8 @@ export function mountImageEditor(host) {
   stage.addEventListener('pointerdown', event => {
     if (!layers.length) return;
     const p = clampPt(toDoc(event));
-    try { stage.setPointerCapture(event.pointerId); } catch { /* synthetic or already-released pointer */ }
+    pointer = event.pointerId;
+    try { stage.setPointerCapture(pointer); } catch { /* synthetic or already-released pointer */ }
     if (mode === 'studio' && tool === 'hand') { panDrag = { x: event.clientX, y: event.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop }; return; }
     if (mode === 'studio' && tool === 'transform') { startTransform(p); return; }
     if (tool === 'move') {
@@ -1202,8 +1208,6 @@ export function mountImageEditor(host) {
   menubar.className = 'editor-menubar';
   menubar.innerHTML = Object.entries(MENUS).map(([name, items]) => `<div class="menu"><button type="button" data-menu="${name}" aria-haspopup="true">${name}</button><div class="menu-list" hidden>${items.map(([label, act]) => `<button type="button" data-menu-action="${act}">${label}</button>`).join('')}</div></div>`).join('') + '<span class="spacer"></span>';
   if (panel && topbar) panel.insertBefore(menubar, topbar);
-  const closeMenus = () => menubar.querySelectorAll('.menu-list').forEach(el => { el.hidden = true; });
-  host.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) closeMenus(); });
   const clickSel = sel => host.querySelector(sel)?.click();
   const runMenuAction = act => {
     if (act === 'create') openCreateDialog();
@@ -1238,15 +1242,10 @@ export function mountImageEditor(host) {
     else if (act === 'zoom-100') { zoomFit = false; zoomScale = 1; applyZoom(); }
     else if (act === 'zoom-200') { zoomFit = false; zoomScale = 2; applyZoom(); }
     else if (act === 'hand') setTool('hand');
-    else if (act === 'shortcuts') say('Shortcuts: V Move · H Hand · B Brush · E Eraser · M Crop · T Text · G Shape · I Picker · W Wand · L Lasso · [ and ] brush size · Ctrl+Z undo · Ctrl+Shift+Z or Ctrl+Y redo · Ctrl+D deselect · Delete clears inside selection.');
+    else if (act === 'shortcuts') say(shortcuts.text());
     else if (act === 'about') say('Image Editor: layered canvas editing with adjustments, selections, text, shapes and free transform, entirely in your browser. Files never leave this device.');
   };
-  menubar.addEventListener('click', event => {
-    const head = event.target.closest('[data-menu]');
-    if (head) { const list = head.parentElement.querySelector('.menu-list'); const was = list.hidden; closeMenus(); list.hidden = !was; return; }
-    const act = event.target.closest('[data-menu-action]');
-    if (act) { closeMenus(); runMenuAction(act.dataset.menuAction); }
-  });
+  bindMenus(menubar, runMenuAction);
   syncZoomReadout = () => {
     const pct = host.querySelector('[data-zoom-pct]');
     if (pct) pct.textContent = zoomFit ? 'Fit' : Math.round(zoomScale * 100) + '%';
@@ -1392,10 +1391,7 @@ export function mountImageEditor(host) {
   if (panel) panel.append(adjustModal);
   const adjGroup = $('[data-adjust-fieldset]')?.closest('.editor-group');
   if (adjGroup) adjustModal.querySelector('[data-adjust-modal-body]').append(adjGroup);
-  const openAdjustModal = () => { adjustModal.hidden = false; };
-  const closeAdjustModal = () => { adjustModal.hidden = true; };
-  adjustModal.querySelector('[data-adjust-close]')?.addEventListener('click', closeAdjustModal);
-  adjustModal.addEventListener('pointerdown', e => { if (e.target === adjustModal) closeAdjustModal(); });
+  const openAdjustModal = makeDialog(adjustModal, { closer: '[data-adjust-close]' }).open;
   const exportModal = document.createElement('div');
   exportModal.className = 'create-dialog';
   exportModal.hidden = true;
@@ -1403,10 +1399,7 @@ export function mountImageEditor(host) {
   if (panel) panel.append(exportModal);
   const expGroup = host.querySelector('.editor-export');
   if (expGroup) exportModal.querySelector('[data-export-modal-body]').append(expGroup);
-  const openExportModal = () => { exportModal.hidden = false; };
-  const closeExportModal = () => { exportModal.hidden = true; };
-  exportModal.querySelector('[data-export-close]')?.addEventListener('click', closeExportModal);
-  exportModal.addEventListener('pointerdown', e => { if (e.target === exportModal) closeExportModal(); });
+  const openExportModal = makeDialog(exportModal, { closer: '[data-export-close]' }).open;
   const canvasModal = document.createElement('div');
   canvasModal.className = 'create-dialog';
   canvasModal.hidden = true;
@@ -1414,10 +1407,7 @@ export function mountImageEditor(host) {
   if (panel) panel.append(canvasModal);
   const docGroup = $('[data-doc-width]')?.closest('.editor-group');
   if (docGroup) canvasModal.querySelector('[data-canvas-modal-body]').append(docGroup);
-  const openCanvasModal = () => { canvasModal.hidden = false; };
-  const closeCanvasModal = () => { canvasModal.hidden = true; };
-  canvasModal.querySelector('[data-canvas-close]')?.addEventListener('click', closeCanvasModal);
-  canvasModal.addEventListener('pointerdown', e => { if (e.target === canvasModal) closeCanvasModal(); });
+  const openCanvasModal = makeDialog(canvasModal, { closer: '[data-canvas-close]' }).open;
   let createTab = 'Recommended';
   const renderPresets = () => {
     const grid = dialog.querySelector('[data-create-presets]');
@@ -1437,17 +1427,16 @@ export function mountImageEditor(host) {
     const w = dialog.querySelector('[data-create-w]').value, h = dialog.querySelector('[data-create-h]').value;
     dialog.querySelector('[data-create-summary]').textContent = `${w} × ${h} px`;
   };
-  const openCreateDialog = () => { dialog.hidden = false; renderPresets(); updateCreateSummary(); dialog.querySelector('[data-create-name]')?.focus(); };
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
+  const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
   $('[data-start-open]')?.addEventListener('click', () => $('[data-open]')?.click());
   $('[data-start-create]')?.addEventListener('click', openCreateDialog);
-  const closeCreateDialog = () => { dialog.hidden = true; };
+  const closeCreateDialog = createDialog.close;
   dialog.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
     createTab = btn.dataset.createTab;
     dialog.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
     renderPresets();
   }));
-  dialog.querySelector('[data-create-close]').addEventListener('click', closeCreateDialog);
-  dialog.addEventListener('pointerdown', e => { if (e.target === dialog) closeCreateDialog(); });
   dialog.querySelector('[data-create-w]').addEventListener('input', () => { renderPresets(); updateCreateSummary(); });
   dialog.querySelector('[data-create-h]').addEventListener('input', () => { renderPresets(); updateCreateSummary(); });
   dialog.querySelector('[data-create-go]').addEventListener('click', () => {
@@ -1457,6 +1446,7 @@ export function mountImageEditor(host) {
     const useBg = dialog.querySelector('[data-create-bg]').checked;
     const color = dialog.querySelector('[data-create-color]').value;
     pushHistory('New image');
+    projects++;
     doc.w = w; doc.h = h; syncDocInputs();
     const canvas = mkCanvas(w, h);
     if (useBg) { const x = canvas.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, w, h); }
@@ -1471,26 +1461,30 @@ export function mountImageEditor(host) {
     closeCreateDialog();
     say(`Created "${name}" — ${w}×${h}px.`);
   });
-  const onEditorKeys = e => {
-    const t = e.target;
-    if (!t || (!host.contains(t) && t !== document.body)) return;
-    if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable) return;
-    const mod = e.ctrlKey || e.metaKey;
-    const k = e.key.toLowerCase();
-    if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
-    if (mod && k === 'y') { e.preventDefault(); redo(); return; }
-    if (mod && k === 'd') { e.preventDefault(); clickSel('[data-sel-none]'); return; }
-    if (mod || e.altKey) return;
-    const map = { v: 'move', h: 'hand', b: 'brush', e: 'eraser', m: 'crop', t: 'text', g: 'shape', i: 'picker', w: 'sel-wand', l: 'lasso' };
-    if (map[k] && mode === 'studio') { setTool(map[k]); return; }
-    if (k === ']' || k === '[') {
-      const s = host.querySelector('[data-brush-size]');
-      if (s) { s.value = String(Math.min(80, Math.max(1, Number(s.value) + (k === ']' ? 4 : -4)))); s.dispatchEvent(new Event('input', { bubbles: true })); }
-      return;
-    }
-    if ((e.key === 'Delete' || e.key === 'Backspace') && selection) clickSel('[data-sel-delete]');
+  const inStudio = () => mode === 'studio';
+  const resizeBrush = step => {
+    const slider = host.querySelector('[data-brush-size]');
+    if (!slider) return;
+    slider.value = String(Math.min(80, Math.max(1, Number(slider.value) + step)));
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
   };
-  document.addEventListener('keydown', onEditorKeys);
+  const shortcuts = bindShortcuts(host, [
+    { keys: 'V', label: 'Move', when: inStudio, run: () => setTool('move') },
+    { keys: 'H', label: 'Hand', when: inStudio, run: () => setTool('hand') },
+    { keys: 'B', label: 'Brush', when: inStudio, run: () => setTool('brush') },
+    { keys: 'E', label: 'Eraser', when: inStudio, run: () => setTool('eraser') },
+    { keys: 'M', label: 'Crop', when: inStudio, run: () => setTool('crop') },
+    { keys: 'T', label: 'Text', when: inStudio, run: () => setTool('text') },
+    { keys: 'G', label: 'Shape', when: inStudio, run: () => setTool('shape') },
+    { keys: 'I', label: 'Picker', when: inStudio, run: () => setTool('picker') },
+    { keys: 'W', label: 'Wand', when: inStudio, run: () => setTool('sel-wand') },
+    { keys: 'L', label: 'Lasso', when: inStudio, run: () => setTool('lasso') },
+    { keys: '[', label: 'Smaller brush', run: () => resizeBrush(-4) },
+    { keys: ']', label: 'Larger brush', run: () => resizeBrush(4) },
+    ...undoKeys(undo, redo),
+    { keys: 'Ctrl+D', label: 'Deselect', run: () => clickSel('[data-sel-none]') },
+    { keys: ['Delete', 'Backspace'], label: 'Clear inside the selection', when: () => selection, run: () => clickSel('[data-sel-delete]') },
+  ]);
   const shiftVectors = (l, dx, dy, sx = 1, sy = 1) => {
     if (l.kind === 'text') { l.text.x = l.text.x * sx + dx; l.text.y = l.text.y * sy + dy; l.text.size *= Math.sqrt(sx * sy); }
     else if (l.kind === 'shape') {
@@ -1622,21 +1616,31 @@ export function mountImageEditor(host) {
     addLayer(blankRaster('Layer ' + (layers.length + 1)), 'Add blank layer');
   });
   $('[data-add-image]').addEventListener('click', () => $('[data-add-image-file]').click());
-  $('[data-add-image-file]').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    event.target.value = '';
-    if (!file || !layers.length) return;
+  // A large photo takes seconds to open. What is done meanwhile must not be lost or split in two.
+  const strokeEnd = async () => { while (stage.hasPointerCapture(pointer)) await new Promise(resolve => setTimeout(resolve, 50)); };
+  onFiles($('[data-add-image-file]'), async ([file]) => {
+    if (!layers.length) return;
+    const project = projects;
+    say(`Opening ${file.name}…`);
     try {
-      const bitmap = await createImageBitmap(file);
+      const bitmap = await pictureOf(file);
+      await strokeEnd();
+      if (project !== projects) {
+        bitmap.close();
+        say(`${file.name} was not added, because another picture was opened in the meantime.`);
+        return;
+      }
       const scale = Math.min(1, Math.max(doc.w, doc.h) / Math.max(bitmap.width, bitmap.height));
       const w = Math.round(bitmap.width * scale), h = Math.round(bitmap.height * scale);
       const c = mkCanvas(doc.w, doc.h);
       c.getContext('2d').drawImage(bitmap, (doc.w - w) / 2, (doc.h - h) / 2, w, h);
       bitmap.close?.();
       addLayer(rasterLayer(file.name.replace(/\.[^.]+$/, ''), c), 'Add image layer');
-    } catch { say('Could not load that image.'); }
+      say(`Added ${file.name} as a layer.`);
+    } catch (error) { say(error.message); }
   });
-  const loadBitmap = async (bitmap, name) => {
+  const showBitmap = (bitmap, name) => {
+    projects++;
     const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
     const w = Math.max(1, Math.round(bitmap.width * scale)), h = Math.max(1, Math.round(bitmap.height * scale));
     const c = mkCanvas(w, h);
@@ -1658,12 +1662,12 @@ export function mountImageEditor(host) {
     syncAdjustSliders();
     say(`Loaded ${w}×${h}px. Studio tools on the left, layers on the right.`);
   };
-  const loadPsdFile = async file => {
-    let psd;
+  const openPsd = async file => {
     // Reading a large file blocks the page, so the message has to be drawn first.
-    if (file.size > 4e6) { say(`Opening ${file.name}…`); await new Promise(resolve => setTimeout(resolve, 50)); }
-    try { psd = await readPsdFile(await file.arrayBuffer()); }
-    catch (error) { say(error.message); return; }
+    if (file.size > 4e6) await new Promise(resolve => setTimeout(resolve, 50));
+    return { psd: await readPsdFile(await file.arrayBuffer()) };
+  };
+  const showPsd = psd => {
     if (!psd.layers.length) { say(psdNotes(psd).join(' ')); return; }
     try {
       const imported = psd.layers.map(({ name, left, top, width, height, data, opacity, blend, visible }) => {
@@ -1671,6 +1675,7 @@ export function mountImageEditor(host) {
         if (width && height) c.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
         return rasterLayer(name, c, { x: left, y: top, opacity, blend, visible });
       });
+      projects++;
       doc = { w: psd.width, h: psd.height };
       layers = imported;
       activeId = layers[layers.length - 1].id;
@@ -1688,12 +1693,26 @@ export function mountImageEditor(host) {
       say([`Loaded PSD ${doc.w}×${doc.h}px with ${layers.length} layer${layers.length === 1 ? '' : 's'}.`, ...psdNotes(psd)].join(' '));
     } catch { say('This PSD is too large to edit in this browser.'); }
   };
+  const openFile = fileOpener(async file => {
+    const psd = /\.psd$/i.test(file.name) || (file.type || '').includes('photoshop');
+    const opened = await (psd ? openPsd(file) : pictureOf(file));
+    await strokeEnd();
+    return opened;
+  }, say);
+  // What the user can have worked on. Pixels change with a new step in the history; other values change without one.
+  const work = () => [hist, histIndex, selection, cropRect, JSON.stringify([doc, layers.map(({ canvas, ...rest }) => rest)])];
   const loadFile = async file => {
-    if (/\.psd$/i.test(file.name) || (file.type || '').includes('photoshop')) { await loadPsdFile(file); return; }
-    try { await loadBitmap(await createImageBitmap(file), file.name.replace(/\.[^.]+$/, '')); }
-    catch { say('Could not load that image.'); }
+    await lastSession;
+    const before = work();
+    const opened = await openFile(file);
+    if (!opened) return;
+    if (work().some((value, i) => value !== before[i])) {
+      opened.close?.();
+      say(`${file.name} was not opened, because you changed the picture in the meantime. Open it again to replace the picture.`);
+    } else if (opened.psd) showPsd(opened.psd);
+    else showBitmap(opened, file.name.replace(/\.[^.]+$/, ''));
   };
-  $('[data-open]').addEventListener('change', event => { const f = event.target.files[0]; if (f) loadFile(f); });
+  onFiles($('[data-open]'), ([file]) => loadFile(file));
   stage.addEventListener('dragover', event => event.preventDefault());
   stage.addEventListener('drop', event => { event.preventDefault(); const f = event.dataTransfer.files[0]; if (f) loadFile(f); });
   const onPaste = event => { const f = [...(event.clipboardData?.files || [])][0]; if (f && host.isConnected) loadFile(f); };
@@ -1731,9 +1750,7 @@ export function mountImageEditor(host) {
       fileName = 'edited-image.' + ext;
     }
     if (!blob) { say('Export failed in this browser.'); return; }
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = fileName;
+    const link = links.link(blob, fileName);
     link.className = 'button primary-button';
     link.textContent = 'Download ' + fileName;
     const holder = $('[data-export-link]');
@@ -1757,7 +1774,7 @@ export function mountImageEditor(host) {
   syncHistory();
   syncAdjustSliders();
   say('Open an image, drop one onto the canvas, or paste one.');
-  (async () => {
+  const lastSession = (async () => {
     const savedImage = autosave.load();
     if (!savedImage?.layers?.length || !savedImage.doc) return;
     autosave.setRestoring(true);
@@ -1784,5 +1801,5 @@ export function mountImageEditor(host) {
     } catch { /* stale autosave */ }
     autosave.setRestoring(false);
   })();
-  return () => { document.removeEventListener('paste', onPaste); observer.disconnect(); document.removeEventListener('keydown', onEditorKeys); wrap.removeEventListener('scroll', onWrapScroll); };
+  return () => { openFile.close(); projects++; document.removeEventListener('paste', onPaste); observer.disconnect(); shortcuts.dispose(); links.clear(); wrap.removeEventListener('scroll', onWrapScroll); };
 }

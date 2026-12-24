@@ -10,7 +10,8 @@ import { documentPDF, brandFrom } from './tools/business.js';
 import { packageFiles } from './tools/files.js';
 import { load, save } from './storage.js';
 import { makeAutosaver } from './autosave.js';
-const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
+import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
+import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 
 const TEMPLATES = {
   invoice: { label: 'Invoice', priced: true },
@@ -86,8 +87,8 @@ export function mountDocumentStudio(host) {
         <div class="editor-group"><strong>Branding</strong>
           <div>
             <label>Header text <input type="text" data-header-text placeholder="Shown under the title"></label>
-            <label>Header logo image <input type="file" accept="image/*,.png,.jpg,.jpeg,.webp" data-logo-image></label>
-            <label>Watermark image <input type="file" accept="image/*,.png,.jpg,.jpeg,.webp" data-watermark-image></label>
+            <label>Header logo image <input type="file" accept="${PICTURES}" data-logo-image></label>
+            <label>Watermark image <input type="file" accept="${PICTURES}" data-watermark-image></label>
             <label>Watermark text <input type="text" data-watermark-text placeholder="DRAFT"></label>
             <label>Watermark opacity % <input type="number" data-watermark-opacity value="10" min="0" max="100"></label>
             <label>Footer text <input type="text" data-footer-text placeholder="Shown on every page"></label>
@@ -151,6 +152,7 @@ export function mountDocumentStudio(host) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
+  const links = fileLinks();
   let items = [{ description: 'Example item', qty: '1', price: '25.00' }];
   $('[data-date]').value = new Date().toISOString().slice(0, 10);
   $('[data-start-month]').value = new Date().toISOString().slice(0, 7);
@@ -255,9 +257,9 @@ export function mountDocumentStudio(host) {
   const renderItems = () => {
     const priced = TEMPLATES[$('[data-template]').value].priced;
     $('[data-items]').innerHTML = items.map((it, i) => `<div class="item-row" data-item-row="${i}">
-      <input type="text" data-item-desc="${i}" value="${String(it.description).replaceAll('"', '&quot;')}" placeholder="Description" aria-label="Description">
-      <input type="number" data-item-qty="${i}" value="${it.qty}" min="0" step="any" aria-label="Quantity">
-      ${priced ? `<input type="number" data-item-price="${i}" value="${it.price}" min="0" step="any" aria-label="Unit price"><span data-item-amount="${i}">${moneyFmt().format((Number(it.qty) || 0) * (Number(it.price) || 0))}</span>` : '<span>—</span><span>—</span>'}
+      <input type="text" data-item-desc="${i}" value="${esc(it.description)}" placeholder="Description" aria-label="Description">
+      <input type="number" data-item-qty="${i}" value="${esc(it.qty)}" min="0" step="any" aria-label="Quantity">
+      ${priced ? `<input type="number" data-item-price="${i}" value="${esc(it.price)}" min="0" step="any" aria-label="Unit price"><span data-item-amount="${i}">${moneyFmt().format((Number(it.qty) || 0) * (Number(it.price) || 0))}</span>` : '<span>—</span><span>—</span>'}
       <span class="item-btns">
         <button type="button" class="icon-button" data-item-up="${i}" title="Move up" aria-label="Move item up">↑</button>
         <button type="button" class="icon-button" data-item-down="${i}" title="Move down" aria-label="Move item down">↓</button>
@@ -299,9 +301,33 @@ export function mountDocumentStudio(host) {
   $('[data-tax]').addEventListener('input', updateTotals);
   $('[data-paper]').addEventListener('change', updateTotals);
   $('[data-landscape]').addEventListener('change', updateTotals);
+  for (const input of [$('[data-logo-image]'), $('[data-watermark-image]')]) onFiles(input, () => {}, { keep: true });
+  // A PDF holds PNG and JPEG pictures. Photos in HEIC become a JPEG, which is much smaller; every other format a PNG.
+  const pdfPicture = async file => {
+    const format = await contentFormat(file);
+    const type = { PNG: 'image/png', JPEG: 'image/jpeg' }[format];
+    if (type) return file.type === type ? file : new File([file], file.name, { type });
+    const bitmap = await pictureOf(file, { side: 1200 });
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext('2d');
+    const made = format === 'HEIC' ? 'image/jpeg' : 'image/png';
+    if (made === 'image/jpeg') { context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height); }
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return new File([await new Promise(resolve => canvas.toBlob(resolve, made, 0.92))], file.name, { type: made });
+  };
+  const pdfPictures = new WeakMap(); // by chosen file, because a large photo takes seconds
+  const brandPicture = async input => {
+    const [file] = input.files;
+    if (!file) return [];
+    if (!pdfPictures.has(file)) pdfPictures.set(file, pdfPicture(file));
+    return [await pdfPictures.get(file)];
+  };
   const brand = async () => brandFrom({
-    logoImage: [...($('[data-logo-image]').files || [])],
-    watermarkImage: [...($('[data-watermark-image]').files || [])],
+    logoImage: await brandPicture($('[data-logo-image]')),
+    watermarkImage: await brandPicture($('[data-watermark-image]')),
     watermarkText: $('[data-watermark-text]').value,
     watermarkOpacity: $('[data-watermark-opacity]').value,
     footerText: $('[data-footer-text]').value,
@@ -351,7 +377,7 @@ export function mountDocumentStudio(host) {
     }
   };
   const showDownload = (blob, name) => {
-    const link = dl(blob, name);
+    const link = links.link(blob, name);
     link.className = 'button primary-button';
     link.textContent = 'Download ' + name;
     const holder = $('[data-export-link]');
@@ -379,6 +405,7 @@ export function mountDocumentStudio(host) {
     return { pdf, titleText, note };
   };
   const doGenerate = async () => {
+    say('Generating the PDF…');
     try {
       const { pdf, titleText, note } = await buildCurrentPdf();
       const slug = titleText.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'document';
@@ -388,6 +415,7 @@ export function mountDocumentStudio(host) {
   };
   $('[data-generate]').addEventListener('click', doGenerate);
   $('[data-export-pack]').addEventListener('click', async () => {
+    say('Generating the PDFs…');
     try {
       validateItems(TEMPLATES[$('[data-template]').value].priced);
       const startMonth = $('[data-start-month]').value || new Date().toISOString().slice(0, 7);
@@ -454,10 +482,7 @@ export function mountDocumentStudio(host) {
     showDownload(new Blob([JSON.stringify(collectSpec(), null, 2)], { type: 'application/json' }), 'document-spec.json');
     say('Spec downloaded. Logo and watermark images are not included in the spec file.');
   });
-  $('[data-open-spec]').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    event.target.value = '';
-    if (!file) return;
+  onFiles($('[data-open-spec]'), async ([file]) => {
     try {
       const spec = JSON.parse(await file.text());
       pushHistory('Open spec');
@@ -481,11 +506,10 @@ export function mountDocumentStudio(host) {
     const tmpl = $('[data-create-template]').value;
     $('[data-create-summary]').textContent = `${TEMPLATES[tmpl].label} · ${$('[data-create-paper]').value}${$('[data-create-landscape]').checked ? ' landscape' : ''} · ${$('[data-create-currency]').value}`;
   };
-  const openCreateDialog = () => { dialog.hidden = false; renderPresets(); updateCreateSummary(); $('[data-create-title]')?.focus(); };
-  const closeCreateDialog = () => { dialog.hidden = true; };
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-title]' });
+  const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
+  const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
-  $('[data-create-close]').addEventListener('click', closeCreateDialog);
-  dialog.addEventListener('pointerdown', e => { if (e.target === dialog) closeCreateDialog(); });
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
     host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
     $('[data-create-presets]').style.display = btn.dataset.createTab === 'custom' ? 'none' : '';
@@ -525,33 +549,16 @@ export function mountDocumentStudio(host) {
     closeCreateDialog();
     say(`Created ${TEMPLATES[tmpl].label} document.`);
   });
-  const onEditorKeys = e => {
-    const t = e.target;
-    if (!t || !host.contains(t)) return;
-    if (t.tagName === 'TEXTAREA') return;
-    const mod = e.ctrlKey || e.metaKey;
-    const k = e.key.toLowerCase();
-    if (mod && k === 'z') {
-      e.preventDefault();
-      if (e.shiftKey) redo(); else undo();
-    } else if (mod && k === 'y') {
-      e.preventDefault();
-      redo();
-    }
-  };
-  document.addEventListener('keydown', onEditorKeys);
+  const shortcuts = bindShortcuts(host, [
+    ...undoKeys(undo, redo, { inFields: true }),
+  ]);
   const dockModal = document.createElement('div');
   dockModal.className = 'create-dialog dock-dialog';
   dockModal.hidden = true;
   dockModal.innerHTML = `<div class="create-panel" role="dialog" aria-label="Document and branding"><div class="create-head"><strong>Document &amp; branding</strong><button type="button" class="icon-button" data-dock-close aria-label="Close">✕</button></div><div data-dock-modal-body></div></div>`;
   $('.document-editor').append(dockModal);
   dockModal.querySelector('[data-dock-modal-body]').append($('[data-header-text]')?.closest('.editor-group'), $('[data-export-pack]')?.closest('.editor-group'), $('[data-save-spec]')?.closest('.editor-group'));
-  const openDockModal = () => { dockModal.hidden = false; };
-  dockModal.querySelector('[data-dock-close]').addEventListener('click', () => { dockModal.hidden = true; });
-  dockModal.addEventListener('pointerdown', e => { if (e.target === dockModal) dockModal.hidden = true; });
-  const menubar = $('[data-menubar]');
-  const closeMenus = () => menubar.querySelectorAll('.menu-list').forEach(el => { el.hidden = true; });
-  host.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) closeMenus(); });
+  const openDockModal = makeDialog(dockModal, { closer: '[data-dock-close]' }).open;
   const runMenuAction = act => {
     if (act === 'doc-settings') openDockModal();
     else if (act === 'create') openCreateDialog();
@@ -574,15 +581,10 @@ export function mountDocumentStudio(host) {
     else if (act === 'generate') doGenerate();
     else if (act === 'preview') renderPreviewPdf();
     else if (act === 'pack') $('[data-export-pack]')?.click();
-    else if (act === 'shortcuts') say('Shortcuts: Ctrl+Z undo · Ctrl+Shift+Z or Ctrl+Y redo (outside text areas, which keep their own undo). Row buttons duplicate, move, and delete items.');
+    else if (act === 'shortcuts') say(shortcuts.text() + ' Text fields keep their own undo while you type. Row buttons duplicate, move, and delete items.');
     else if (act === 'about') say('Document Studio: invoices, bills, receipts, quotes, and more with live totals, branding, PDF preview, recurring packs, and spec save/load, entirely in your browser.');
   };
-  menubar.addEventListener('click', event => {
-    const head = event.target.closest('[data-menu]');
-    if (head) { const list = head.parentElement.querySelector('.menu-list'); const was = list.hidden; closeMenus(); list.hidden = !was; return; }
-    const act = event.target.closest('[data-menu-action]');
-    if (act) { closeMenus(); runMenuAction(act.dataset.menuAction); }
-  });
+  bindMenus($('[data-menubar]'), runMenuAction);
   syncHistBtns();
   const savedDoc = autosave.load();
   if (savedDoc && typeof savedDoc === 'object') {
@@ -591,5 +593,5 @@ export function mountDocumentStudio(host) {
     autosave.setRestoring(false);
   }
   renderItems();
-  return () => { document.removeEventListener('keydown', onEditorKeys); };
+  return () => { shortcuts.dispose(); links.clear(); };
 }

@@ -1,0 +1,530 @@
+// Behaviour that the Studios, the widgets and the app share: text for markup, keyboard shortcuts,
+// dialogs and menus, file pickers, copying, file links and undo history.
+// Nothing touches the page until a function is called, so Node can import and test this file.
+
+// ---- Text ----
+
+// Text or a name, made safe for markup and for quoted attributes.
+export const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+
+export const NEEDS_SECURE = 'This needs localhost or HTTPS.';
+export const COPY_FAILED = 'Could not copy. Select the text and copy it yourself.';
+
+// The message for a browser feature that is missing or failed: over plain HTTP the address is the reason.
+export const whyUnavailable = otherwise => globalThis.isSecureContext ? otherwise : NEEDS_SECURE;
+
+// ---- Copying ----
+
+// Copies text and returns whether that worked. Browsers offer the clipboard API only on localhost
+// and HTTPS, so plain HTTP copies from a temporary text box.
+export async function copyText(value) {
+  const text = String(value ?? '');
+  if (globalThis.isSecureContext && navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* Not allowed: try the text box. */ }
+  }
+  const before = document.activeElement;
+  const box = document.createElement('textarea');
+  box.className = 'clipboard-helper';
+  box.readOnly = true;
+  box.value = text;
+  // Outside an open modal dialog nothing can be selected.
+  ([...document.querySelectorAll('dialog[open]')].at(-1) || document.body).append(box);
+  box.focus({ preventScroll: true });
+  box.setSelectionRange(0, text.length);
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch { /* Reported by the result. */ }
+  box.remove();
+  if (before?.isConnected) before.focus({ preventScroll: true });
+  return copied;
+}
+
+// Copies text and says how it went: `say` gets `done` or the failure message.
+export async function copyAndSay(value, say, done = 'Copied.') {
+  const copied = await copyText(value);
+  say(copied ? done : COPY_FAILED);
+  return copied;
+}
+
+// ---- Dialogs and menus ----
+
+const layers = []; // open dialogs and menus, the top one last
+let watching = false;
+
+const visible = node => Boolean(node?.isConnected && node.getClientRects().length);
+const topLayer = () => {
+  while (layers.length && !visible(layers.at(-1).element)) layers.pop().close();
+  return layers.at(-1);
+};
+export const layerOpen = () => Boolean(topLayer() || document.querySelector('dialog[open]'));
+
+// Controls that Tab reaches inside an element, in order.
+export function focusableIn(element) {
+  const nodes = [...element.querySelectorAll('a[href], button, input, select, textarea, summary, audio[controls], video[controls], [tabindex], [contenteditable]')];
+  return nodes.filter(node => node.tabIndex >= 0 && node.type !== 'hidden' && !node.matches(':disabled') && visible(node)
+    && !(node.type === 'radio' && !node.checked && nodes.some(other => other.type === 'radio' && other.name === node.name && other.form === node.form && other.checked)));
+}
+
+function onLayerKey(event) {
+  if (event.isComposing || (event.key !== 'Escape' && event.key !== 'Tab')) return;
+  if (!layers.length || document.querySelector('dialog[open]')) return;
+  const layer = topLayer();
+  if (!layer) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    layer.close();
+    return;
+  }
+  const stops = [...(layer.extra || []), ...focusableIn(layer.element)];
+  if (!stops.length) { event.preventDefault(); return; }
+  const at = stops.indexOf(document.activeElement);
+  const inside = at >= 0 || layer.element.contains(document.activeElement);
+  if (inside && !(event.shiftKey ? at <= 0 : at === stops.length - 1) && !layer.extra) return;
+  event.preventDefault();
+  stops[(at + (event.shiftKey ? (at < 0 ? 0 : -1) : 1) + stops.length) % stops.length].focus();
+}
+
+// Puts an element that has just been shown on top: Escape calls `close`, Tab stays inside. Returns a
+// function that hides it again and gives the focus back to the control that had it.
+function addLayer({ element, close, opener = document.activeElement, extra }) {
+  if (!watching) { document.addEventListener('keydown', onLayerKey, true); watching = true; }
+  const layer = { element, close, extra };
+  layers.push(layer);
+  return () => {
+    const at = layers.indexOf(layer);
+    if (at >= 0) layers.splice(at, 1);
+    const active = document.activeElement;
+    const free = !active || active === document.body || element.contains(active);
+    element.hidden = true;
+    if (free && opener && opener !== document.body) (visible(opener) ? opener : document.getElementById('main'))?.focus({ preventScroll: true });
+  };
+}
+
+// Makes a dialog out of a hidden backdrop element with a [role=dialog] panel in it. It closes with
+// Escape, with a press on the backdrop and with any control that matches `closer`. `first` is the field
+// that gets the focus; without it the panel does, so that a phone does not open its keyboard.
+export function makeDialog(element, { closer, first, onClose } = {}) {
+  const panel = element.matches('[role=dialog]') ? element : element.querySelector('[role=dialog]') || element;
+  panel.setAttribute('aria-modal', 'true');
+  panel.tabIndex = -1;
+  let leave = null;
+  let pressed = false;
+  const close = () => {
+    if (!leave) return;
+    const done = leave;
+    leave = null;
+    done();
+    onClose?.();
+  };
+  const open = () => {
+    element.hidden = false;
+    if (leave) return;
+    leave = addLayer({ element, close });
+    ((first && panel.querySelector(first)) || panel).focus({ preventScroll: true });
+  };
+  element.addEventListener('pointerdown', event => { pressed = event.target === element; });
+  element.addEventListener('click', event => {
+    if ((pressed && event.target === element) || (closer && event.target.closest(closer))) close();
+  });
+  return { open, close, get isOpen() { return Boolean(leave); } };
+}
+
+// Runs a menu bar made of `.menu` parts, each a [data-menu] button followed by a hidden `.menu-list`.
+// A menu closes with Escape, a press anywhere else or a choice, which calls `choose` with the
+// button's data-menu-action. Arrow keys move through the bar and the menus.
+export function bindMenus(bar, choose) {
+  const heads = [...bar.querySelectorAll('[data-menu]')];
+  const listOf = head => head.parentElement.querySelector('.menu-list');
+  let current = null;
+  let leave = null;
+  const outside = event => { if (!listOf(current).contains(event.target) && !current.contains(event.target)) close(); };
+  function close() {
+    if (!current) return;
+    document.removeEventListener('pointerdown', outside, true);
+    const head = current, done = leave;
+    current = leave = null;
+    head.setAttribute('aria-expanded', 'false');
+    done();
+  }
+  function open(head, at) {
+    close();
+    current = head;
+    listOf(head).hidden = false;
+    head.setAttribute('aria-expanded', 'true');
+    leave = addLayer({ element: listOf(head), close, opener: head, extra: [head] });
+    document.addEventListener('pointerdown', outside, true);
+    if (at !== undefined) focusableIn(listOf(head)).at(at)?.focus();
+  }
+  heads.forEach(head => { head.setAttribute('aria-haspopup', 'true'); head.setAttribute('aria-expanded', 'false'); });
+  bar.addEventListener('click', event => {
+    const head = event.target.closest('[data-menu]');
+    if (head) { if (current === head) close(); else open(head); return; }
+    const item = event.target.closest('[data-menu-action]');
+    if (item) { close(); choose(item.dataset.menuAction, item); }
+  });
+  bar.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    const head = event.target.closest('[data-menu]') || (current && listOf(current).contains(event.target) ? current : null);
+    if (!head) return;
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (step) {
+      event.preventDefault();
+      const next = heads[(heads.indexOf(head) + step + heads.length) % heads.length];
+      if (current) open(next, 0); else next.focus();
+      return;
+    }
+    if (current !== head) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); open(head, event.key === 'ArrowDown' ? 0 : -1); }
+      return;
+    }
+    const items = focusableIn(listOf(head));
+    const at = items.indexOf(document.activeElement);
+    const target = { ArrowDown: at + 1, ArrowUp: at < 0 ? -1 : at - 1, Home: 0, End: -1 }[event.key];
+    if (target === undefined || !items.length) return;
+    event.preventDefault();
+    items[(target + items.length) % items.length].focus();
+  });
+  return { close };
+}
+
+// ---- Keyboard shortcuts ----
+
+const KEY_NAMES = { space: ' ', left: 'arrowleft', right: 'arrowright', up: 'arrowup', down: 'arrowdown', del: 'delete' };
+const parseKeys = text => {
+  const parts = text.split('+');
+  const key = parts.pop().toLowerCase();
+  return { mod: parts.includes('Ctrl'), shift: parts.includes('Shift'), alt: parts.includes('Alt'), key: KEY_NAMES[key] || key };
+};
+
+// Whether a key press is the one described, such as 'V', 'Space', 'Delete' or 'Ctrl+Shift+Z'. Ctrl also
+// stands for Cmd. Single keys count with or without Shift. Letters also work on layouts without them.
+export function matchesKeys(event, keys) {
+  const want = parseKeys(keys);
+  const typed = event.getModifierState?.('AltGraph'); // AltGr reports itself as Ctrl+Alt on Windows
+  const mod = !typed && Boolean(event.ctrlKey || event.metaKey);
+  if (mod !== want.mod || (!typed && Boolean(event.altKey) !== want.alt)) return false;
+  if ((mod || want.shift) && Boolean(event.shiftKey) !== want.shift) return false;
+  const key = String(event.key || '').toLowerCase();
+  if (key === want.key) return true;
+  return /^[a-z]$/.test(want.key) && !/^[a-z]$/.test(key) && key.length === 1 && key.charCodeAt(0) > 127 && event.code === 'Key' + want.key.toUpperCase();
+}
+
+const TEXT_INPUTS = /^(?:text|search|url|tel|email|password|number|date|month|week|time|datetime-local)$/;
+
+// Whether the control needs this key itself: typing, choosing from a list, moving a slider, pressing a button.
+export function controlUsesKey(control, event) {
+  const node = control?.closest?.('input, textarea, select, button, a[href], summary, audio, video, [contenteditable], [role=button], [role=tab], [role=option], [role=menuitem], [role=slider]');
+  if (!node) return false;
+  if (node.isContentEditable || node.matches('textarea') || (node.matches('input') && TEXT_INPUTS.test(node.type))) return true;
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  const arrows = /^(?:Arrow|Home|End|Page)/.test(event.key);
+  const press = event.key === ' ' || event.key === 'Enter';
+  if (node.matches('select')) return arrows || press || event.key.length === 1;
+  if (node.matches('input[type=range], [role=slider]')) return arrows;
+  if (node.matches('audio, video')) return node.controls && (arrows || press);
+  if (node.matches('input[type=radio], [role=tab], [role=option], [role=menuitem]')) return arrows || press;
+  return press;
+}
+
+// Follows the text field that has the focus. What was typed there and not confirmed yet (no `change` event)
+// can be undone by the browser itself; numbers and dates changed with the arrow keys cannot.
+function watchTyping(host) {
+  let field = null, start = '', undo = false, redo = false;
+  const valueOf = node => node?.value ?? node?.textContent;
+  const begin = node => { field = node; start = valueOf(node); undo = redo = false; };
+  const onFocus = ({ target }) => { if (target !== field) begin(target); };
+  const onChange = ({ target }) => { if (target === field) begin(target); };
+  const onInput = ({ target, inputType }) => {
+    if (target !== field) return;
+    if (!inputType) begin(target);
+    else if (inputType === 'historyUndo') { undo = valueOf(target) !== start; redo = true; }
+    else { undo = true; redo = inputType === 'historyRedo'; }
+  };
+  const events = [['focusin', onFocus], ['input', onInput], ['change', onChange]];
+  events.forEach(([name, listener]) => host.addEventListener(name, listener));
+  return {
+    canUndo: node => node === field && undo,
+    canRedo: node => node === field && (undo || redo),
+    restart: () => begin(field),
+    dispose: () => events.forEach(([name, listener]) => host.removeEventListener(name, listener)),
+  };
+}
+
+const bound = new Set();
+const onMac = () => /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || '');
+const keyLabel = keys => [keys].flat().map(name => onMac() ? name.replace('Ctrl', '⌘') : name).join(' or ');
+
+// Runs a Studio's shortcuts from a table and lists them from the same table:
+//   { keys: 'V', label: 'Move', run }            keys may be a list of alternatives
+//   when: () => Boolean                          only then; the key is left alone otherwise
+//   typing: true or control => Boolean           also while that control has the focus and uses the key
+//   typing: 'undo' or 'redo'                     also in a text field where the browser has nothing to undo or redo
+//   over: true                                   also while a dialog or menu of the Studio is open
+//   no run                                       only listed; something else handles the key
+//   hold: false                                  once per press, however long the key is held
+// A shortcut runs while the focus is in the Studio, or where a click on a canvas leaves it.
+export function bindShortcuts(host, table) {
+  const typed = table.some(row => row.typing === 'undo' || row.typing === 'redo') ? watchTyping(host) : null;
+  const allowed = ({ typing }, control) => typeof typing === 'function' ? typing(control)
+    : typing === 'undo' ? !typed.canUndo(control) : typing === 'redo' ? !typed.canRedo(control) : typing;
+  const covered = entry => {
+    if (document.querySelector('dialog[open]')) return true;
+    const layer = topLayer();
+    return Boolean(layer && !(entry.over && host.contains(layer.element)));
+  };
+  const onKey = event => {
+    if (event.defaultPrevented || event.isComposing || !host.isConnected) return;
+    const target = event.target;
+    if (!host.contains(target) && !target?.contains?.(host)) return;
+    const entry = table.find(row => row.run && [row.keys].flat().some(keys => matchesKeys(event, keys)) && (!row.when || row.when()));
+    if (!entry || covered(entry)) return;
+    if (controlUsesKey(target, event) && !allowed(entry, target)) return;
+    event.preventDefault();
+    if (entry.hold === false && event.repeat) return;
+    entry.run(event);
+    typed?.restart();
+  };
+  document.addEventListener('keydown', onKey);
+  const binding = {
+    host,
+    list: () => table.filter(row => row.label).map(row => ({ keys: keyLabel(row.keys), label: row.label })),
+    text: () => 'Shortcuts: ' + binding.list().map(row => `${row.keys} ${row.label}`).join(' · ') + '.',
+    dispose() { document.removeEventListener('keydown', onKey); typed?.dispose(); bound.delete(binding); },
+  };
+  bound.add(binding);
+  return binding;
+}
+
+// The rows for undo and redo. A change made in a dialog can be undone while that dialog is open.
+//   inFields: true   also in text fields. What was typed there last is left to the browser's own undo.
+export const undoKeys = (undo, redo, { inFields = false } = {}) => [
+  { keys: 'Ctrl+Z', label: 'Undo', run: undo, over: true, typing: inFields && 'undo' },
+  { keys: ['Ctrl+Shift+Z', 'Ctrl+Y'], label: 'Redo', run: redo, over: true, typing: inFields && 'redo' },
+];
+
+// Shortcuts of the Studio that is on the page now, for the app's own list of shortcuts.
+export const activeShortcuts = () => [...bound].filter(binding => binding.host.isConnected).flatMap(binding => binding.list());
+
+// ---- Files ----
+
+// For file inputs: sound and video that browsers play. (`audio/*` and `video/*` would also offer WMA, AVI and others.)
+export const SOUNDS = 'audio/mpeg,audio/wav,audio/x-wav,audio/ogg,audio/opus,audio/flac,audio/x-flac,audio/mp4,audio/x-m4a,audio/x-m4b,audio/x-m4r,audio/aac,audio/webm,audio/matroska,audio/x-matroska,audio/3gpp,audio/3gpp2,.mp3,.mpga,.mpa,.wav,.wave,.ogg,.oga,.opus,.flac,.m4a,.m4b,.m4r,.aac,.adts,.weba,.mka,.3gp,.3ga,.3g2';
+export const VIDEOS = 'video/mp4,video/x-m4v,video/webm,video/ogg,video/quicktime,video/matroska,video/x-matroska,video/matroska-3d,video/3gpp,video/3gpp2,.mp4,.mp4v,.mpg4,.m4v,.f4v,.webm,.ogv,.mov,.qt,.mkv,.mk3d,.3gp,.3g2';
+
+// The files just chosen in a file input. The browser reports nothing when the same file is chosen again,
+// so the input is emptied. With `keep` it holds copies instead, for inputs that show the chosen name or
+// are read later.
+export function takeFiles(input, { keep = false } = {}) {
+  const files = [...input.files];
+  if (!files.length) return files;
+  input.value = '';
+  if (keep) {
+    try {
+      const copies = new DataTransfer();
+      for (const file of files) copies.items.add(new File([file], file.name, { type: file.type, lastModified: file.lastModified }));
+      input.files = copies.files;
+    } catch { /* Without copies only the shown name is missing. */ }
+  }
+  return files;
+}
+
+// Calls `use(files)` for every choice in a file input, also when the same file is chosen again.
+export function onFiles(input, use, options) {
+  input.addEventListener('change', () => {
+    const files = takeFiles(input, options);
+    if (files.length) use(files);
+  });
+}
+
+// Opens files for one place in the page. `read(file)` can take seconds, for a large photo for example, so
+// `say` tells at once what happens. Only the file chosen last counts: for the others, after an error (which
+// `say` shows) and after `close`, for when the page is left, the result is null.
+export function fileOpener(read, say) {
+  let last = 0;
+  let closed = false;
+  const open = async file => {
+    if (closed) return null;
+    const own = ++last;
+    const counts = () => own === last && !closed;
+    say(`Opening ${file.name}…`);
+    try {
+      const result = await read(file);
+      if (counts()) return result;
+      result?.close?.();
+    } catch (error) { if (counts()) say(error.message); }
+    return null;
+  };
+  return Object.assign(open, { close() { closed = true; } });
+}
+
+// Links to files made in the page. Each slot holds one file; `clear` frees them all when the page is left.
+// Work that ends after that still gets a link, for a minute.
+export function fileLinks() {
+  const held = new Map();
+  let left = false;
+  const release = slot => {
+    if (held.has(slot)) URL.revokeObjectURL(held.get(slot));
+    held.delete(slot);
+  };
+  const url = (blob, slot = 'file') => {
+    release(slot);
+    const made = URL.createObjectURL(blob);
+    if (left) setTimeout(() => URL.revokeObjectURL(made), 60000); else held.set(slot, made);
+    return made;
+  };
+  const link = (blob, name, slot) => {
+    const anchor = document.createElement('a');
+    anchor.href = url(blob, slot);
+    anchor.download = name;
+    return anchor;
+  };
+  return { url, link, release, clear() { left = true; [...held.keys()].forEach(release); } };
+}
+
+// ---- Undo history ----
+
+function binarySize(value) {
+  if (typeof File !== 'undefined' && value instanceof File) return 0; // stays on disk
+  if (typeof Blob !== 'undefined' && value instanceof Blob) return value.size;
+  if (ArrayBuffer.isView(value)) return value.buffer.byteLength;
+  if (value instanceof ArrayBuffer) return value.byteLength;
+  if (ArrayBuffer.isView(value.data) && value.width >= 0) return value.data.byteLength;
+  if ((typeof value.getContext === 'function' || typeof value.close === 'function') && value.width >= 0) return value.width * value.height * 4;
+  return undefined;
+}
+
+// Bytes of the plain part of a state. Binary parts and long texts go into `parts`, because several
+// steps can hold the same one.
+function weigh(value, parts) {
+  if (typeof value === 'string') {
+    if (value.length <= 512) return 8 + value.length * 2;
+    parts.set(value, value.length * 2);
+    return 8;
+  }
+  if (value === null || typeof value !== 'object') return 8;
+  const bytes = binarySize(value);
+  if (bytes !== undefined) { parts.set(ArrayBuffer.isView(value) ? value.buffer : value, bytes); return 8; }
+  let sum = 16;
+  if (value instanceof Map) for (const [key, item] of value) sum += weigh(key, parts) + weigh(item, parts);
+  else if (Array.isArray(value) || value instanceof Set) for (const item of value) sum += weigh(item, parts);
+  else for (const key of Object.keys(value)) sum += 8 + key.length * 2 + weigh(value[key], parts);
+  return sum;
+}
+
+// Whether two states are equal. Canvases, bitmaps and blobs are compared by identity, not by content.
+export function sameState(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b || a.constructor !== b.constructor) return false;
+  if (ArrayBuffer.isView(a) && !(a instanceof DataView)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false;
+    return true;
+  }
+  if (a instanceof ArrayBuffer) return sameState(new Uint8Array(a), new Uint8Array(b));
+  if (ArrayBuffer.isView(a.data) && a.width >= 0) return a.width === b.width && a.height === b.height && sameState(a.data, b.data);
+  if (a instanceof Date) return a.getTime() === b.getTime();
+  if (a instanceof Map) return a.size === b.size && [...a].every(([key, value]) => b.has(key) && sameState(value, b.get(key)));
+  if (a instanceof Set) return a.size === b.size && [...a].every(value => b.has(value));
+  if (Array.isArray(a)) return a.length === b.length && a.every((value, i) => sameState(value, b[i]));
+  if (binarySize(a) !== undefined) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameState(a[key], b[key]));
+}
+
+// Undo and redo for one document. It stores the state after each finished action:
+//   const history = createHistory({ capture: () => structuredClone(doc), restore: state => show(state), onChange: syncButtons });
+//   doc.title = 'New'; history.commit('Rename');
+//   history.commit('Opacity', { merge: 'opacity:3' });   while a slider moves; history.seal() when it is let go
+//
+// capture()   returns a copy of the state: plain data, which may hold canvases, blobs or typed arrays.
+//             Parts that did not change may be the same objects as in the step before.
+// restore(state, step)   shows a stored state without changing it. It may be async.
+// limit       number of undo steps kept
+// maxBytes    memory that all steps may hold besides the current one. One undo step always stays.
+// commit      returns false when nothing changed. Changes with the same `merge` key in a row become one
+//             step, and that step goes away when the value ends where it began.
+export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 1024 * 1024, same = sameState, onChange = () => {} }) {
+  let steps = [];
+  let index = -1;
+  let sealed = true;
+  let restoring = null;
+  let inRestore = false;
+
+  const makeStep = (label, state, merge) => {
+    const parts = new Map();
+    return { label, state, merge, own: weigh(state, parts), parts };
+  };
+  const bytes = () => {
+    const seen = new Set(steps[index]?.parts.keys());
+    let sum = 0;
+    steps.forEach((step, i) => {
+      if (i === index) return;
+      sum += step.own;
+      for (const [part, size] of step.parts) if (!seen.has(part)) { seen.add(part); sum += size; }
+    });
+    return sum;
+  };
+  const trim = () => {
+    while (steps.length > limit + 1 || (steps.length > 2 && bytes() > maxBytes)) { steps.shift(); index--; }
+  };
+  function reset(label = 'Open') {
+    steps = [makeStep(label, capture())];
+    index = 0;
+    sealed = true;
+    onChange(history);
+  }
+  function commit(label, { merge } = {}) {
+    if (inRestore || restoring) return false;
+    if (index < 0) { reset(label); return true; }
+    const state = capture();
+    if (same(state, steps[index].state)) return false;
+    if (merge !== undefined && !sealed && index > 0 && steps[index].merge === merge) {
+      if (same(state, steps[index - 1].state)) { steps.length = index; index--; sealed = true; }
+      else steps[index] = makeStep(label, state, merge);
+    } else {
+      steps.length = index + 1;
+      steps.push(makeStep(label, state, merge));
+      index++;
+      sealed = merge === undefined;
+    }
+    trim();
+    onChange(history);
+    return true;
+  }
+  const show = () => {
+    inRestore = true;
+    try { return restore(steps[index].state, { label: steps[index].label, index }); } finally { inRestore = false; }
+  };
+  function goTo(position) {
+    if (!(position >= 0 && position < steps.length) || position === index) return false;
+    index = position;
+    sealed = true;
+    if (!restoring) {
+      const result = show();
+      // Steps taken while a slow restore runs are shown when it ends.
+      if (typeof result?.then === 'function') restoring = (async () => {
+        let shown = index;
+        try {
+          await result;
+          while (shown !== index) { shown = index; await show(); }
+        } finally { restoring = null; }
+      })();
+    }
+    onChange(history);
+    return restoring ? restoring.then(() => true) : true;
+  }
+  const history = {
+    reset,
+    commit,
+    seal() { sealed = true; },
+    undo: () => goTo(index - 1),
+    redo: () => goTo(index + 1),
+    goTo,
+    get canUndo() { return index > 0; },
+    get canRedo() { return index < steps.length - 1; },
+    get steps() { return steps.map(step => step.label); },
+    get index() { return index; },
+    get bytes() { return bytes(); },
+  };
+  return history;
+}

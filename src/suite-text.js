@@ -1,13 +1,13 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
 import { exportMarkdown, showMarkdown } from './shared/render.js';
+import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 // Text Studio: a writing workbench in the house editor chrome. Line-numbered
 // editor with live statistics and a heading outline, Markdown preview, line
 // diff, find and replace with case and whole-word options, case and line
 // transforms on the selection or document, extractors for URLs, emails,
 // numbers, and colors, word frequency, templates, undo history, and
 // open/save in txt, md, and html.
-const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
 const MENUS = [
   ['File', [['New document…', 'create'], ['Open text file…', 'open'], ['Document & save…', 'doc-panel'], ['Save .txt', 'save:txt'], ['Save .md', 'save:md'], ['Save .html', 'save:html'], ['Copy all', 'copy']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Find next', 'find-next']]],
@@ -194,6 +194,7 @@ export function mountTextStudio(host) {
   const editor = $('[data-editor]');
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
+  const links = fileLinks();
   let past = [], future = [];
   let lastValue = '';
   let focusValue = '';
@@ -291,7 +292,7 @@ export function mountTextStudio(host) {
       box.innerHTML = '<p class="muted">No headings. Markdown headings (#) appear here.</p>';
       return;
     }
-    box.innerHTML = heads.slice(0, 200).map(h => `<button type="button" class="outline-item" data-outline-line="${h.line}" style="padding-left:${8 + (h.level - 1) * 12}px">H${h.level} · ${h.text.replaceAll('<', '&lt;')}</button>`).join('');
+    box.innerHTML = heads.slice(0, 200).map(h => `<button type="button" class="outline-item" data-outline-line="${h.line}" style="padding-left:${8 + (h.level - 1) * 12}px">H${h.level} · ${esc(h.text)}</button>`).join('');
     box.querySelectorAll('[data-outline-line]').forEach(btn => btn.addEventListener('click', () => gotoLine(Number(btn.dataset.outlineLine))));
   };
   const gotoLine = idx => {
@@ -353,10 +354,6 @@ export function mountTextStudio(host) {
   editor.addEventListener('select', updateCursor);
   editor.addEventListener('keydown', event => {
     const mod = event.ctrlKey || event.metaKey;
-    const key = event.key.toLowerCase();
-    if (mod && key === 'b') { event.preventDefault(); formatInline('bold'); return; }
-    if (mod && key === 'i') { event.preventDefault(); formatInline('italic'); return; }
-    if (mod && key === 'k') { event.preventDefault(); formatInline('link'); return; }
     if (event.key === 'Tab') {
       event.preventDefault();
       const { selectionStart: s, selectionEnd: e } = editor;
@@ -386,13 +383,6 @@ export function mountTextStudio(host) {
         updateCursor();
         return;
       }
-    }
-    if (mod && key === 'z') {
-      event.preventDefault();
-      if (event.shiftKey) redo(); else undo();
-    } else if (mod && key === 'y') {
-      event.preventDefault();
-      redo();
     }
   });
   const setMode = mode => {
@@ -492,7 +482,6 @@ export function mountTextStudio(host) {
     while (j < n) out.push({ kind: 'add', text: B[j++] });
     return out;
   };
-  const escHtml = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   $('[data-run-diff]').addEventListener('click', () => {
     const otherLines = $('[data-diff-other]').value.split('\n').length;
     const editorLines = editor.value.split('\n').length;
@@ -507,7 +496,7 @@ export function mountTextStudio(host) {
     const removed = out.filter(l => l.kind === 'del').length;
     outBox.innerHTML = out.length ? out.map(l => {
       const sign = l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' ';
-      return `<span class="diff-line diff-${l.kind}">${sign} ${escHtml(l.text)}</span>`;
+      return `<span class="diff-line diff-${l.kind}">${sign} ${esc(l.text)}</span>`;
     }).join('') : 'Identical.';
     say(`Diff: ${added} added, ${removed} removed (- is the other version, + is the editor).`);
   });
@@ -655,14 +644,14 @@ export function mountTextStudio(host) {
     if (kind === 'txt') { blob = new Blob([editor.value], { type: 'text/plain' }); name = base + '.txt'; }
     else if (kind === 'md') { blob = new Blob([editor.value], { type: 'text/markdown' }); name = base + '.md'; }
     else {
-      let html = editor.value.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+      let html = esc(editor.value);
       try {
         html = await exportMarkdown(editor.value);
       } catch { /* plain pre fallback */ }
       blob = new Blob([`<!doctype html><html><head><meta charset="utf-8"><title>${base}</title></head><body>${html}</body></html>`], { type: 'text/html' });
       name = base + '.html';
     }
-    const link = dl(blob, name);
+    const link = links.link(blob, name);
     link.className = 'button primary-button';
     link.textContent = 'Download ' + name;
     const holder = $('[data-save-link]');
@@ -675,19 +664,14 @@ export function mountTextStudio(host) {
     say('Saved ' + name + '.');
   };
   host.querySelectorAll('[data-save]').forEach(saveBtn => saveBtn.addEventListener('click', () => doSave(saveBtn.dataset.save)));
-  $('[data-copy-all]').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(editor.value); say('Copied all text.'); }
-    catch { editor.select(); document.execCommand?.('copy'); say('Copied all text.'); }
-  });
-  $('[data-open]').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    if (!file) return;
+  $('[data-copy-all]').addEventListener('click', () => copyAndSay(editor.value, say, 'Copied all text.'));
+  onFiles($('[data-open]'), async ([file]) => {
     recordBefore();
     editor.value = await file.text();
     $('[data-save-name]').value = file.name.replace(/\.[^.]+$/, '');
     afterEdit();
     say('Loaded ' + file.name + '.');
-  });
+  }, { keep: true });
   $('[data-template]').addEventListener('change', event => {
     const kind = event.target.value;
     event.target.value = '';
@@ -743,11 +727,10 @@ export function mountTextStudio(host) {
     const tmpl = $('[data-create-template]').value;
     $('[data-create-summary]').textContent = tmpl === 'blank' ? 'Empty document' : `${tmpl} template · ${TEMPLATES[tmpl].split('\n').length} lines`;
   };
-  const openCreateDialog = () => { dialog.hidden = false; renderPresets(); updateCreateSummary(); $('[data-create-name]')?.focus(); };
-  const closeCreateDialog = () => { dialog.hidden = true; };
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
+  const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
+  const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
-  $('[data-create-close]').addEventListener('click', closeCreateDialog);
-  dialog.addEventListener('pointerdown', e => { if (e.target === dialog) closeCreateDialog(); });
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
     host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
     if (btn.dataset.createTab === 'blank') {
@@ -770,30 +753,24 @@ export function mountTextStudio(host) {
     closeCreateDialog();
     say(`Created "${name}" from the ${tmpl} template.`);
   });
-  const onEditorKeys = e => {
-    const t = e.target;
-    if (!t || (!host.contains(t) && t !== document.body)) return;
-    const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 'f' && t !== $('[data-find]')) {
-      e.preventDefault();
-      setTextTool('find');
-      $('[data-find]')?.focus();
-      $('[data-find]')?.select();
-    }
-  };
-  document.addEventListener('keydown', onEditorKeys);
+  const inEditor = target => target === editor;
+  const writing = () => !$('[data-edit-view]').hidden; // not in preview or diff
+  const shortcuts = bindShortcuts(host, [
+    { keys: 'Ctrl+B', label: 'Bold', typing: inEditor, when: writing, run: () => formatInline('bold') },
+    { keys: 'Ctrl+I', label: 'Italic', typing: inEditor, when: writing, run: () => formatInline('italic') },
+    { keys: 'Ctrl+K', label: 'Link', typing: inEditor, when: () => document.activeElement === editor, run: () => formatInline('link') },
+    { keys: 'Ctrl+F', label: 'Find', typing: target => !target.matches('[data-find]'), run: () => { setTextTool('find'); $('[data-find]')?.select(); } },
+    ...undoKeys(undo, redo).map(row => ({ ...row, typing: inEditor })),
+    { keys: 'Tab', label: 'Indent' }, // Tab and Enter belong to the editor
+    { keys: 'Enter', label: 'Continue a list' },
+  ]);
   const dockModal = document.createElement('div');
   dockModal.className = 'create-dialog dock-dialog';
   dockModal.hidden = true;
   dockModal.innerHTML = `<div class="create-panel" role="dialog" aria-label="Document and save"><div class="create-head"><strong>Document &amp; save</strong><button type="button" class="icon-button" data-dock-close aria-label="Close">✕</button></div><div data-dock-modal-body></div></div>`;
   $('.text-editor').append(dockModal);
   dockModal.querySelector('[data-dock-modal-body]').append($('[data-save-name]')?.closest('.editor-group'));
-  const openDockModal = () => { dockModal.hidden = false; };
-  dockModal.querySelector('[data-dock-close]').addEventListener('click', () => { dockModal.hidden = true; });
-  dockModal.addEventListener('pointerdown', e => { if (e.target === dockModal) dockModal.hidden = true; });
-  const menubar = $('[data-menubar]');
-  const closeMenus = () => menubar.querySelectorAll('.menu-list').forEach(el => { el.hidden = true; });
-  host.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) closeMenus(); });
+  const openDockModal = makeDialog(dockModal, { closer: '[data-dock-close]' }).open;
   const runMenuAction = act => {
     if (act === 'doc-panel') openDockModal();
     else if (act === 'create') openCreateDialog();
@@ -809,16 +786,11 @@ export function mountTextStudio(host) {
     else if (act === 'wrap') { const w = $('[data-wrap-toggle]'); w.checked = !w.checked; w.dispatchEvent(new Event('change', { bubbles: true })); }
     else if (act === 'font:+') applyFontSize(fontSize + 1);
     else if (act === 'font:-') applyFontSize(fontSize - 1);
-    else if (act === 'shortcuts') say('Shortcuts: Ctrl+B bold · Ctrl+I italic · Ctrl+K link · Ctrl+F find · Ctrl+Z undo · Ctrl+Shift+Z or Ctrl+Y redo · Tab indents · Enter continues lists. Cursor position shows in the status bar.');
+    else if (act === 'shortcuts') say(shortcuts.text() + ' Cursor position shows in the status bar.');
     else if (act === 'about') say('Text Studio: writing, find and replace, transforms, extraction, diff, and Markdown preview, entirely in your browser. Files never leave this device.');
   };
   const clampFont = v => Math.min(22, Math.max(11, v));
-  menubar.addEventListener('click', event => {
-    const head = event.target.closest('[data-menu]');
-    if (head) { const list = head.parentElement.querySelector('.menu-list'); const was = list.hidden; closeMenus(); list.hidden = !was; return; }
-    const act = event.target.closest('[data-menu-action]');
-    if (act) { closeMenus(); runMenuAction(act.dataset.menuAction); }
-  });
+  bindMenus($('[data-menubar]'), runMenuAction);
   setTextTool('select');
   syncHistBtns();
   syncStats();
@@ -835,5 +807,5 @@ export function mountTextStudio(host) {
     autosave.setRestoring(false);
     say('Restored your autosaved document.');
   }
-  return () => { document.removeEventListener('keydown', onEditorKeys); };
+  return () => { shortcuts.dispose(); links.clear(); };
 }

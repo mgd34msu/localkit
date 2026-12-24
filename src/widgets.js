@@ -1,4 +1,4 @@
-import { canvasOf, imageBlob, imageOf } from './tools/images.js';
+import { canvasOf, imageBlob } from './tools/images.js';
 import { drawFiltered } from './shared/canvas.js';
 import { engineTask } from './tools/media.js';
 import { download } from './tools/schema.js';
@@ -7,6 +7,8 @@ import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { icon } from './icons.js';
 import { characters } from './shared/words.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, estimateTempo, guitarChord, pitchOf } from './shared/music.js';
+import { pictureOf, PICTURES } from './shared/pictures.js';
+import { bindMenus, copyAndSay, esc, fileLinks, fileOpener, layerOpen, onFiles, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 
 // Turn stacked editor groups in Studio side rails into dock panels with chrome
 // headers and collapse toggles (Pixlr/Photoshop/Acrobat/Premiere/Audacity/
@@ -99,10 +101,13 @@ function feedFilesToWidget(host, files) {
     input.files = transfer.files;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    return input.files.length > 0;
+    return true; // the input may be empty again by now
   } catch { return false; }
 }
-function feedWidgetWithRetry(host, files) {
+// Hands files over once: as soon as there is an input for them, and not before the Studio has restored its
+// last session, which would replace them.
+async function feedWidgetWithRetry(host, files, restored) {
+  try { await restored; } catch { /* The files open without it. */ }
   let tries = 0;
   const attempt = () => {
     if (!host.isConnected) return;
@@ -113,7 +118,7 @@ function feedWidgetWithRetry(host, files) {
 }
 export function mountWidget(host, widget, pendingFiles) {
   if (widget === 'keyboard') {
-    host.innerHTML = '<div class="widget-panel"><p>Press any key while this page is focused.</p><div class="clock-face">…</div><pre class="text-output"></pre></div>';
+    host.innerHTML = '<div class="widget-panel" data-own-keys><p>Press any key while this page is focused.</p><div class="clock-face">…</div><pre class="text-output"></pre></div>';
     const onKey = event => {
       if (event.ctrlKey && event.key.toLowerCase() === 'k' || event.metaKey && event.key.toLowerCase() === 'k') return;
       if (['INPUT', 'TEXTAREA', 'BUTTON'].includes(event.target.tagName)) return;
@@ -158,11 +163,7 @@ export function mountWidget(host, widget, pendingFiles) {
     'minesweeper': mountMinesweeper, 'game-2048': mountGame2048, 'subscriptions-tracker': mountSubscriptions,
     'calendar-planner': mountCalendarPlanner, 'days-until': mountDaysUntil, 'bpm-key-finder': mountBpmKey,
     'colorblind-simulator': mountColorblind, 'gif-editor': host => { const cleanup = mountGifEditor(host); enhanceDockPanels(host); return cleanup; },
-    'image-editor': host => {
-      let inner = null;
-      import('./image-editor.js').then(({ mountImageEditor }) => { inner = mountImageEditor(host); enhanceDockPanels(host); }).catch(() => { host.innerHTML = '<p role="alert">Image editor failed to load.</p>'; });
-      return () => inner?.();
-    },
+    'image-editor': lazySuite(() => import('./image-editor.js'), 'mountImageEditor'),
     'pdf-suite': lazySuite(() => import('./suite-pdf.js'), 'mountPdfStudio'),
     'data-suite': lazySuite(() => import('./suite-data.js'), 'mountDataStudio'),
     'video-suite': lazySuite(() => import('./suite-video.js'), 'mountVideoStudio'),
@@ -173,26 +174,30 @@ export function mountWidget(host, widget, pendingFiles) {
     'social-suite': lazySuite(() => import('./suite-social.js'), 'mountSocialStudio'),
     'vault-suite': lazySuite(() => import('./suite-vault.js'), 'mountVaultSuite'),
   };
+  // The function that a widget returns ends it. It can carry `restored`, a promise that ends when the widget
+  // shows its last session.
   function lazySuite(loadModule, mountName) {
     return host => {
       let inner = null;
       let cancelled = false;
-      Promise.resolve()
+      const restored = Promise.resolve()
         .then(loadModule)
         .then(module => { if (!cancelled) { inner = module[mountName](host); enhanceDockPanels(host); } })
-        .catch(error => { console.error('Studio failed to load', error); if (!cancelled) host.innerHTML = '<p role="alert">Studio failed to load.</p>'; });
-      return () => {
+        .catch(error => { console.error('Studio failed to load', error); if (!cancelled) host.innerHTML = '<p role="alert">Studio failed to load.</p>'; })
+        .then(() => inner?.restored);
+      const leave = () => {
         cancelled = true;
         const mounted = inner;
         inner = null;
         if (typeof mounted === 'function') mounted();
         else if (mounted && typeof mounted.then === 'function') mounted.then(fn => { try { fn?.(); } catch { /* already gone */ } }).catch(() => {});
       };
+      return Object.assign(leave, { restored });
     };
   }
   if (custom[widget]) {
     const cleanup = custom[widget](host);
-    if (pendingFiles?.length) feedWidgetWithRetry(host, pendingFiles);
+    if (pendingFiles?.length) feedWidgetWithRetry(host, pendingFiles, cleanup?.restored);
     return cleanup;
   }
   let timer = null, start = 0, elapsed = 0, notified = false;
@@ -299,7 +304,7 @@ function mountRecorder(host, widget) {
     status.textContent = 'Ready to download.';
   }
   start.addEventListener('click', async () => {
-    if (!isSecureContext || !navigator.mediaDevices) { status.textContent = 'Recording requires localhost or HTTPS with a trusted certificate.'; return; }
+    if (!isSecureContext || !navigator.mediaDevices) { status.textContent = whyUnavailable('This browser cannot record.'); return; }
     start.disabled = true;
     try {
       const result = screen ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }) :
@@ -355,10 +360,7 @@ function mountEmojiPicker(host) {
       button.textContent = emoji;
       button.title = name;
       button.setAttribute('aria-label', name);
-      button.addEventListener('click', async () => {
-        try { await navigator.clipboard.writeText(emoji); status.textContent = 'Copied ' + emoji; }
-        catch { status.textContent = emoji; }
-      });
+      button.addEventListener('click', () => copyAndSay(emoji, text => { status.textContent = text; }, 'Copied ' + emoji));
       return button;
     }));
     if (!matches.length) status.textContent = 'No emoji match that search.';
@@ -449,7 +451,7 @@ function mountWhiteboard(host) {
   return () => { try { boardChannel?.close(); } catch { /* ignore */ } };
 }
 function mountBarcodeScanner(host) {
-  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-start>Start camera</button><button type="button" class="button secondary-button" data-stop disabled>Stop</button><label>Or still image <input type="file" data-file accept="image/*"></label></div><video autoplay playsinline muted hidden style="width:100%;border-radius:8px"></video><p role="status">Uses the BarcodeDetector API where available.</p><ul data-results></ul></div>`;
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-start>Start camera</button><button type="button" class="button secondary-button" data-stop disabled>Stop</button><label>Or still image <input type="file" data-file accept="${PICTURES}"></label></div><video autoplay playsinline muted hidden style="width:100%;border-radius:8px"></video><p role="status">Uses the BarcodeDetector API where available.</p><ul data-results></ul></div>`;
   const video = host.querySelector('video');
   const status = host.querySelector('[role=status]');
   const list = host.querySelector('[data-results]');
@@ -464,7 +466,7 @@ function mountBarcodeScanner(host) {
     li.innerHTML = '<code></code> <small></small> <button type="button" class="text-button">Copy</button>';
     li.querySelector('code').textContent = raw;
     li.querySelector('small').textContent = format;
-    li.querySelector('button').addEventListener('click', () => { navigator.clipboard?.writeText(raw).catch(() => {}); });
+    li.querySelector('button').addEventListener('click', () => copyAndSay(raw, text => { status.textContent = text; }));
     list.prepend(li);
     status.textContent = `Detected ${seen.size} code${seen.size === 1 ? '' : 's'}`;
   };
@@ -485,9 +487,9 @@ function mountBarcodeScanner(host) {
   };
   host.querySelector('[data-start]').addEventListener('click', async () => {
     detector = makeDetector();
-    if (!detector) { status.textContent = 'BarcodeDetector is not available in this browser. Use the still-image option.'; return; }
+    if (!detector) { status.textContent = whyUnavailable('BarcodeDetector is not available in this browser. Use the still-image option.'); return; }
     try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); }
-    catch { status.textContent = 'Camera access was denied or unavailable.'; return; }
+    catch { status.textContent = whyUnavailable('Camera access was denied or unavailable.'); return; }
     video.srcObject = stream;
     video.hidden = false;
     host.querySelector('[data-stop]').disabled = false;
@@ -496,19 +498,18 @@ function mountBarcodeScanner(host) {
     scanFrame();
   });
   host.querySelector('[data-stop]').addEventListener('click', stop);
-  host.querySelector('[data-file]').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    if (!file) return;
+  const findCodes = fileOpener(async file => {
+    const bitmap = await pictureOf(file, { side: 1200 });
+    try { return await detector.detect(bitmap); } finally { bitmap.close(); }
+  }, message => { status.textContent = message; });
+  onFiles(host.querySelector('[data-file]'), async ([file]) => {
     detector = makeDetector();
-    if (!detector) { status.textContent = 'BarcodeDetector is not available in this browser.'; return; }
-    try {
-      const bitmap = await createImageBitmap(file);
-      const codes = await detector.detect(bitmap);
-      if (!codes.length) status.textContent = 'No code found in that image.';
-      for (const code of codes) addResult(code.rawValue, code.format || 'code');
-      bitmap.close?.();
-    } catch { status.textContent = 'Could not read that image.'; }
-  });
+    if (!detector) { status.textContent = whyUnavailable('BarcodeDetector is not available in this browser.'); return; }
+    const codes = await findCodes(file);
+    if (!codes) return;
+    status.textContent = codes.length ? `Found ${codes.length} code${codes.length === 1 ? '' : 's'}.` : 'No code found in that image.';
+    for (const code of codes) addResult(code.rawValue, code.format || 'code');
+  }, { keep: true });
   return stop;
 }
 function mountSecureNotes(host) {
@@ -519,7 +520,7 @@ function mountSecureNotes(host) {
     passive = '';
     notes = [];
     if (!vault()) {
-      host.innerHTML = `<div class="widget-panel"><p>Create a vault with a passphrase of at least 8 characters. Notes are encrypted with AES-GCM and stored only in this browser. The passphrase is never saved, and losing it loses the notes.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-create>Create vault</button></div><p role="status">${escText(message)}</p></div>`;
+      host.innerHTML = `<div class="widget-panel"><p>Create a vault with a passphrase of at least 8 characters. Notes are encrypted with AES-GCM and stored only in this browser. The passphrase is never saved, and losing it loses the notes.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-create>Create vault</button></div><p role="status">${esc(message)}</p></div>`;
       host.querySelector('[data-create]').addEventListener('click', async () => {
         const value = host.querySelector('[data-pass]').value;
         if (value.length < 8) { showLocked('Use at least 8 characters.'); return; }
@@ -530,7 +531,7 @@ function mountSecureNotes(host) {
       });
       return;
     }
-    host.innerHTML = `<div class="widget-panel"><p>Vault locked. Unlock with your passphrase.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-unlock>Unlock</button><button type="button" class="button secondary-button" data-forget>Forget vault</button></div><p role="status">${escText(message)}</p></div>`;
+    host.innerHTML = `<div class="widget-panel"><p>Vault locked. Unlock with your passphrase.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-unlock>Unlock</button><button type="button" class="button secondary-button" data-forget>Forget vault</button></div><p role="status">${esc(message)}</p></div>`;
     host.querySelector('[data-unlock]').addEventListener('click', async () => {
       const value = host.querySelector('[data-pass]').value;
       try {
@@ -542,7 +543,7 @@ function mountSecureNotes(host) {
     host.querySelector('[data-forget]').addEventListener('click', () => { save('vault', null); showLocked('Vault erased.'); });
   }
   function showOpen() {
-    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-title placeholder="Note title" aria-label="Note title"><button type="button" class="button primary-button" data-add>Add note</button><button type="button" class="button secondary-button" data-lock>Lock vault</button></div><textarea data-body rows="3" placeholder="Note body" aria-label="Note body"></textarea><div data-list>${notes.map((note, index) => `<div class="snippet-row"><strong>${escText(note.title)}</strong><p>${escText(note.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No notes yet.</p>'}</div></div>`;
+    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-title placeholder="Note title" aria-label="Note title"><button type="button" class="button primary-button" data-add>Add note</button><button type="button" class="button secondary-button" data-lock>Lock vault</button></div><textarea data-body rows="3" placeholder="Note body" aria-label="Note body"></textarea><p role="status"></p><div data-list>${notes.map((note, index) => `<div class="snippet-row"><strong>${esc(note.title)}</strong><p>${esc(note.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No notes yet.</p>'}</div></div>`;
     host.querySelector('[data-add]').addEventListener('click', async () => {
       const title = host.querySelector('[data-title]').value.trim() || 'Untitled';
       const body = host.querySelector('[data-body]').value;
@@ -552,10 +553,9 @@ function mountSecureNotes(host) {
       showOpen();
     });
     host.querySelector('[data-lock]').addEventListener('click', () => showLocked());
-    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => { navigator.clipboard?.writeText(notes[Number(btn.dataset.copy)].body).catch(() => {}); }));
+    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => copyAndSay(notes[Number(btn.dataset.copy)].body, text => { host.querySelector('[role=status]').textContent = text; })));
     host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', async () => { notes.splice(Number(btn.dataset.del), 1); await persist(); showOpen(); }));
   }
-  const escText = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
   showLocked();
   return () => { passive = ''; notes = []; };
 }
@@ -569,9 +569,8 @@ function mountFontSpecimen(host) {
   const render = () => { preview.textContent = text.value; preview.style.fontSize = size.value + 'px'; };
   text.addEventListener('input', render);
   size.addEventListener('input', render);
-  host.querySelector('[data-file]').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    if (!file) return;
+  onFiles(host.querySelector('[data-file]'), async ([file]) => {
+    if (fontUrl) URL.revokeObjectURL(fontUrl);
     fontUrl = URL.createObjectURL(file);
     try {
       const face = new FontFace('specimen-font', `url(${fontUrl})`);
@@ -580,7 +579,7 @@ function mountFontSpecimen(host) {
       preview.style.fontFamily = 'specimen-font, sans-serif';
       status.textContent = 'Loaded ' + file.name;
     } catch { status.textContent = 'Could not load that font file.'; }
-  });
+  }, { keep: true });
   host.querySelector('[data-download]').addEventListener('click', () => {
     const fontSize = Number(size.value);
     const canvas = document.createElement('canvas');
@@ -632,22 +631,22 @@ function mountClipboardManager(host) {
       }
       store(next);
       render();
-    } catch { if (status) status.textContent = 'Clipboard read was denied. Click the page first, then capture.'; }
+    } catch { if (status) status.textContent = whyUnavailable('Clipboard read was denied. Click the page first, then capture.'); }
   }
   function render() {
     const list = entries();
-    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-capture>Capture clipboard</button><button type="button" class="button secondary-button" data-clear>Clear history</button></div><p role="status">Captures are stored only in this browser. Images over 200 KB are skipped.</p><div data-list>${list.map((entry, index) => entry.image ? `<div class="snippet-row"><img src="${entry.image}" alt="Clipboard image" style="max-width:100%;border-radius:8px"><span><button type="button" class="text-button" data-copy="${index}">Copy image</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>` : `<div class="snippet-row"><p>${escWidget(entry.text)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">Nothing captured yet.</p>'}</div></div>`;
+    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-capture>Capture clipboard</button><button type="button" class="button secondary-button" data-clear>Clear history</button></div><p role="status">Captures are stored only in this browser. Images over 200 KB are skipped.</p><div data-list>${list.map((entry, index) => entry.image ? `<div class="snippet-row"><img src="${esc(entry.image)}" alt="Clipboard image" style="max-width:100%;border-radius:8px"><span><button type="button" class="text-button" data-copy="${index}">Copy image</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>` : `<div class="snippet-row"><p>${esc(entry.text)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">Nothing captured yet.</p>'}</div></div>`;
     host.querySelector('[data-clear]').addEventListener('click', () => { store([]); render(); });
     host.querySelector('[data-capture]').addEventListener('click', capture);
     host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', async () => {
       const entry = entries()[Number(btn.dataset.copy)];
+      const say = text => { host.querySelector('[role=status]').textContent = text; };
+      if (!entry.image) { await copyAndSay(entry.text, say); return; }
       try {
-        if (entry.image) {
-          const blob = await (await fetch(entry.image)).blob();
-          await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
-        } else await navigator.clipboard.writeText(entry.text);
-        host.querySelector('[role=status]').textContent = 'Copied.';
-      } catch { host.querySelector('[role=status]').textContent = 'Clipboard write was blocked by the browser.'; }
+        const blob = await (await fetch(entry.image)).blob();
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+        say('Copied.');
+      } catch { say(whyUnavailable('The browser did not allow copying this image.')); }
     }));
     host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => { const next = entries(); next.splice(Number(btn.dataset.del), 1); store(next); render(); }));
   }
@@ -658,7 +657,7 @@ function mountSnippets(host) {
   const key = 'snippets';
   const all = () => load(key, []);
   function render() {
-    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name placeholder="Snippet name" aria-label="Snippet name"><button type="button" class="button primary-button" data-add>Save snippet</button></div><textarea data-body rows="4" placeholder="Snippet text" aria-label="Snippet body"></textarea><div data-list>${all().map((snippet, index) => `<div class="snippet-row"><strong>${escWidget(snippet.name)}</strong><p>${escWidget(snippet.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No snippets yet.</p>'}</div></div>`;
+    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name placeholder="Snippet name" aria-label="Snippet name"><button type="button" class="button primary-button" data-add>Save snippet</button></div><textarea data-body rows="4" placeholder="Snippet text" aria-label="Snippet body"></textarea><p role="status"></p><div data-list>${all().map((snippet, index) => `<div class="snippet-row"><strong>${esc(snippet.name)}</strong><p>${esc(snippet.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No snippets yet.</p>'}</div></div>`;
     host.querySelector('[data-add]').addEventListener('click', () => {
       const name = host.querySelector('[data-name]').value.trim();
       const body = host.querySelector('[data-body]').value;
@@ -666,7 +665,7 @@ function mountSnippets(host) {
       save(key, [...all(), { name, body }]);
       render();
     });
-    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => { navigator.clipboard?.writeText(all()[Number(btn.dataset.copy)].body).catch(() => {}); }));
+    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => copyAndSay(all()[Number(btn.dataset.copy)].body, text => { host.querySelector('[role=status]').textContent = text; })));
     host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => { const next = all(); next.splice(Number(btn.dataset.del), 1); save(key, next); render(); }));
   }
   render();
@@ -683,7 +682,7 @@ function mountHabitTracker(host) {
       const done = new Set(data.checks[habit.id] || []);
       let streak = 0;
       for (let i = days.length - 1; i >= 0; i--) { if (done.has(days[i])) streak++; else break; }
-      return `<div class="snippet-row"><strong>${escWidget(habit.name)}</strong> <small>streak ${streak}</small><div class="habit-days">${days.map(day => `<button type="button" data-day="${day}" data-habit="${habit.id}" class="${done.has(day) ? 'done' : ''}" title="${day}" aria-label="${day}">${day.slice(8)}</button>`).join('')}</div><button type="button" class="text-button" data-del="${habit.id}">Delete</button></div>`;
+      return `<div class="snippet-row"><strong>${esc(habit.name)}</strong> <small>streak ${streak}</small><div class="habit-days">${days.map(day => `<button type="button" data-day="${day}" data-habit="${esc(habit.id)}" class="${done.has(day) ? 'done' : ''}" title="${day}" aria-label="${day}">${day.slice(8)}</button>`).join('')}</div><button type="button" class="text-button" data-del="${esc(habit.id)}">Delete</button></div>`;
     }).join('') || '<p class="muted">No habits yet.</p>'}</div></div>`;
     host.querySelector('[data-add]').addEventListener('click', () => {
       const name = host.querySelector('[data-name]').value.trim();
@@ -719,7 +718,7 @@ function mountBudgetTracker(host) {
     const list = entries();
     const totalIn = list.filter(e => e.kind === 'in').reduce((sum, e) => sum + e.amount, 0);
     const totalOut = list.filter(e => e.kind === 'out').reduce((sum, e) => sum + e.amount, 0);
-    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-label placeholder="Label" aria-label="Label"><input data-amount type="number" min="0" step="0.01" placeholder="Amount" aria-label="Amount" style="width:110px"><select data-kind aria-label="Kind"><option value="out">Expense</option><option value="in">Income</option></select><button type="button" class="button primary-button" data-add>Add</button></div><p>Income ${totalIn.toFixed(2)} · Expenses ${totalOut.toFixed(2)} · Balance <strong>${(totalIn - totalOut).toFixed(2)}</strong></p><div data-list>${[...list].reverse().slice(0, 30).map(entry => `<div class="snippet-row"><span>${entry.kind === 'in' ? '+' : '−'}${entry.amount.toFixed(2)}</span> <strong>${escWidget(entry.label)}</strong> <small>${escWidget(entry.date)}</small> <button type="button" class="text-button" data-del="${entry.id}">Delete</button></div>`).join('') || '<p class="muted">No entries yet.</p>'}</div></div>`;
+    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-label placeholder="Label" aria-label="Label"><input data-amount type="number" min="0" step="0.01" placeholder="Amount" aria-label="Amount" style="width:110px"><select data-kind aria-label="Kind"><option value="out">Expense</option><option value="in">Income</option></select><button type="button" class="button primary-button" data-add>Add</button></div><p>Income ${totalIn.toFixed(2)} · Expenses ${totalOut.toFixed(2)} · Balance <strong>${(totalIn - totalOut).toFixed(2)}</strong></p><div data-list>${[...list].reverse().slice(0, 30).map(entry => `<div class="snippet-row"><span>${entry.kind === 'in' ? '+' : '−'}${entry.amount.toFixed(2)}</span> <strong>${esc(entry.label)}</strong> <small>${esc(entry.date)}</small> <button type="button" class="text-button" data-del="${esc(entry.id)}">Delete</button></div>`).join('') || '<p class="muted">No entries yet.</p>'}</div></div>`;
     host.querySelector('[data-add]').addEventListener('click', () => {
       const label = host.querySelector('[data-label]').value.trim();
       const amount = Number(host.querySelector('[data-amount]').value);
@@ -794,7 +793,6 @@ function mountNoiseMixer(host) {
   });
   return stop;
 }
-const escWidget = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 function mountEasingEditor(host) {
   host.innerHTML = `<div class="widget-panel"><canvas width="560" height="320" style="width:100%;max-width:560px;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><div class="widget-controls"><label>Preset <select data-preset><option value="0.25,0.1,0.25,1">ease</option><option value="0,0,1,1">linear</option><option value="0.42,0,1,1">ease-in</option><option value="0,0,0.58,1">ease-out</option><option value="0.42,0,0.58,1">ease-in-out</option></select></label><button class="button secondary-button" data-copy>Copy cubic-bezier</button></div><pre class="text-output" data-output></pre><p role="status">Drag the two handles.</p></div>`;
   const canvas = host.querySelector('canvas');
@@ -849,8 +847,7 @@ function mountEasingEditor(host) {
     draw();
   });
   host.querySelector('[data-copy]').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(output.textContent); status.textContent = 'Copied.'; }
-    catch { status.textContent = output.textContent; }
+    await copyAndSay(output.textContent, text => { status.textContent = text; });
   });
   draw();
   return () => {};
@@ -1058,8 +1055,8 @@ function mountPiano(host) {
     else status.textContent = played.length ? 'Recorded ' + played.length + ' notes.' : 'Nothing recorded.';
   });
   host.querySelector('[data-copy]').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(seq.textContent); status.textContent = 'Copied.'; }
-    catch { status.textContent = seq.textContent || 'Nothing to copy yet.'; }
+    if (!seq.textContent) { status.textContent = 'Nothing to copy yet.'; return; }
+    await copyAndSay(seq.textContent, text => { status.textContent = text; });
   });
   return () => {};
 }
@@ -1107,7 +1104,7 @@ const trimClock = seconds => {
 function mountTrimWidget(host, kind) {
   const audio = kind === 'audio';
   host.innerHTML = `<div class="widget-panel">
-    <div class="widget-controls"><label>Media file <input type="file" data-file accept="${audio ? 'audio/*,.wav,.mp3,.flac,.ogg,.m4a' : 'video/*,.mp4,.mkv,.webm,.mov'}"></label></div>
+    <div class="widget-controls"><label>Media file <input type="file" data-file accept="${audio ? SOUNDS : VIDEOS}"></label></div>
     ${audio ? '<canvas data-wave width="900" height="120" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px"></canvas>' : '<video data-preview controls playsinline style="width:100%;max-height:300px;background:#000"></video>'}
     ${audio ? '<audio data-preview controls style="width:100%"></audio>' : ''}
     <div class="widget-controls">
@@ -1121,6 +1118,7 @@ function mountTrimWidget(host, kind) {
   const fileInput = query('[data-file]'), preview = query('[data-preview]'), status = query('[role=status]');
   const startInput = query('[data-start]'), endInput = query('[data-end]'), exportButton = query('[data-export]');
   let file = null, duration = 0, objectUrl = null, peaks = null, exporting = false;
+  const links = fileLinks();
   const bounds = () => {
     let start = Number(startInput.value) * duration;
     let end = Number(endInput.value) * duration;
@@ -1156,9 +1154,8 @@ function mountTrimWidget(host, kind) {
     const stopAtEnd = () => { if (preview.currentTime >= end) { preview.pause(); preview.removeEventListener('timeupdate', stopAtEnd); } };
     preview.addEventListener('timeupdate', stopAtEnd);
   });
-  fileInput.addEventListener('change', async () => {
-    file = fileInput.files?.[0] || null;
-    if (!file) return;
+  onFiles(fileInput, async ([chosen]) => {
+    file = chosen;
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl = URL.createObjectURL(file);
     preview.src = objectUrl;
@@ -1166,8 +1163,8 @@ function mountTrimWidget(host, kind) {
     try {
       if (audio) {
         const audioContext = new AudioContext();
-        const decoded = await audioContext.decodeAudioData(await file.arrayBuffer());
-        await audioContext.close().catch(() => {});
+        const decoded = await audioContext.decodeAudioData(await file.arrayBuffer()).finally(() => audioContext.close());
+        if (file !== chosen) return; // another file was chosen meanwhile
         duration = decoded.duration;
         const channel = decoded.getChannelData(0);
         const count = 240;
@@ -1193,9 +1190,9 @@ function mountTrimWidget(host, kind) {
       sync();
       status.textContent = `Loaded ${file.name} (${trimClock(duration)}). Drag the sliders, then export.`;
     } catch (error) {
-      status.textContent = error.message;
+      if (file === chosen) status.textContent = error.message;
     }
-  });
+  }, { keep: true });
   exportButton.addEventListener('click', async () => {
     if (!file || exporting) return;
     exporting = true;
@@ -1212,11 +1209,10 @@ function mountTrimWidget(host, kind) {
         await job.exec(['-i', job.names[0], '-ss', String(start), '-t', String(length), '-map', '0:v', '-map', '0:a?', '-c:v', 'libx264', '-c:a', 'aac', 'trimmed.mp4']);
         return download(file.name.replace(/\.[^.]+$/, '') + '-trim.mp4', await job.ffmpeg.readFile('trimmed.mp4'), 'video/mp4');
       });
-      const url = URL.createObjectURL(output.blob);
-      query('[data-output]').innerHTML = `<a class="button secondary-button download-link" download="" href="${url}">Download trim</a>`;
-      const link = query('[data-output] a');
-      link.download = output.name;
-      link.href = url;
+      const link = links.link(output.blob, output.name);
+      link.className = 'button secondary-button download-link';
+      link.textContent = 'Download trim';
+      query('[data-output]').replaceChildren(link);
       status.textContent = `Trim exported (${trimClock(length)}).`;
     } catch (error) {
       status.textContent = error.message;
@@ -1228,6 +1224,7 @@ function mountTrimWidget(host, kind) {
   return () => {
     preview.pause?.();
     if (objectUrl) URL.revokeObjectURL(objectUrl);
+    links.clear();
   };
 }
 function mountAudioTrim(host) { return mountTrimWidget(host, 'audio'); }
@@ -1288,11 +1285,10 @@ function mountKanban(host) {
   render();
   return () => {};
 }
-const widgetEscape = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 function mountM3uPlayer(host) {
   host.innerHTML = `<div class="widget-panel">
     <label>Playlist (.m3u) <input type="file" accept=".m3u,.m3u8"></label>
-    <label>Audio files <input type="file" accept="audio/*" multiple></label>
+    <label>Audio files <input type="file" accept="${SOUNDS}" multiple></label>
     <label>Or paste playlist text <textarea rows="4" placeholder="#EXTM3U"></textarea></label>
     <div class="widget-controls"><button class="button secondary-button" data-prev>Previous</button><button class="button primary-button" data-playpause>Play</button><button class="button secondary-button" data-next>Next</button></div>
     <p role="status">Load a playlist and its audio files.</p><ol class="playlist"></ol></div>`;
@@ -1303,6 +1299,7 @@ function mountM3uPlayer(host) {
   const playButton = host.querySelector('[data-playpause]');
   let tracks = [], audioFiles = new Map(), current = -1;
   const player = new Audio();
+  const links = fileLinks();
   const parse = text => {
     const parsed = [];
     let title = null;
@@ -1317,25 +1314,25 @@ function mountM3uPlayer(host) {
     listEl.innerHTML = tracks.map((track, i) => {
       const name = track.path.split('/').pop();
       const have = audioFiles.has(name);
-      return `<li><button class="button ${i === current ? 'primary-button' : 'secondary-button'}" data-index="${i}">${i + 1}. ${widgetEscape(track.title)}${have ? '' : ' (missing audio)'}</button></li>`;
+      return `<li><button class="button ${i === current ? 'primary-button' : 'secondary-button'}" data-index="${i}">${i + 1}. ${esc(track.title)}${have ? '' : ' (missing audio)'}</button></li>`;
     }).join('');
     listEl.querySelectorAll('button').forEach(button => button.addEventListener('click', () => play(Number(button.dataset.index))));
   };
   const loadText = text => { tracks = parse(text); current = -1; renderList(); status.textContent = tracks.length + ' tracks. Add the matching audio files to play them.'; };
-  playlistInput.addEventListener('change', async () => { const file = playlistInput.files[0]; if (file) loadText(await file.text()); });
+  onFiles(playlistInput, async ([file]) => loadText(await file.text()), { keep: true });
   area.addEventListener('change', () => loadText(area.value));
-  audioInput.addEventListener('change', () => {
-    audioFiles = new Map([...audioInput.files].map(file => [file.name, file]));
+  onFiles(audioInput, files => {
+    audioFiles = new Map(files.map(file => [file.name, file]));
     renderList();
     status.textContent = audioFiles.size + ' audio files loaded.';
-  });
+  }, { keep: true });
   const play = index => {
     const track = tracks[index];
     if (!track) return;
     const file = audioFiles.get(track.path.split('/').pop());
     if (!file) { status.textContent = 'Missing audio file: ' + track.path.split('/').pop(); return; }
     current = index;
-    player.src = URL.createObjectURL(file);
+    player.src = links.url(file);
     player.play().catch(() => { status.textContent = 'Playback was blocked or the format is unsupported.'; });
     playButton.textContent = 'Pause';
     status.textContent = 'Playing: ' + track.title;
@@ -1348,7 +1345,7 @@ function mountM3uPlayer(host) {
   host.querySelector('[data-next]').addEventListener('click', () => play(Math.min(current + 1, tracks.length - 1)));
   host.querySelector('[data-prev]').addEventListener('click', () => play(Math.max(current - 1, 0)));
   player.addEventListener('ended', () => { if (current + 1 < tracks.length) play(current + 1); });
-  return () => { player.pause(); player.removeAttribute('src'); player.load(); };
+  return () => { player.pause(); player.removeAttribute('src'); player.load(); links.clear(); };
 }
 function mountEyedropper(host) {
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button class="button primary-button" data-pick>Pick a color from the screen</button></div><div class="swatches"></div><p role="status">Picked colors are saved here. Click a swatch to copy its hex value.</p></div>`;
@@ -1356,15 +1353,12 @@ function mountEyedropper(host) {
   const status = host.querySelector('[role=status]');
   let history = load('widget:eyedropper', []);
   const render = () => {
-    box.innerHTML = history.map(hex => `<button class="swatch" data-hex="${hex}" title="${hex}" style="--swatch:${hex}">${hex}</button>`).join('');
-    box.querySelectorAll('.swatch').forEach(el => el.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(el.dataset.hex); status.textContent = 'Copied ' + el.dataset.hex; }
-      catch { status.textContent = el.dataset.hex; }
-    }));
+    box.innerHTML = history.map(esc).map(hex => `<button class="swatch" data-hex="${hex}" title="${hex}" style="--swatch:${hex}">${hex}</button>`).join('');
+    box.querySelectorAll('.swatch').forEach(el => el.addEventListener('click', () => copyAndSay(el.dataset.hex, text => { status.textContent = text; }, 'Copied ' + el.dataset.hex)));
   };
   render();
   host.querySelector('[data-pick]').addEventListener('click', async () => {
-    if (typeof EyeDropper === 'undefined') { status.textContent = 'The EyeDropper API is not available in this browser. Try Chromium over HTTPS or localhost.'; return; }
+    if (typeof EyeDropper === 'undefined') { status.textContent = whyUnavailable('This browser has no color picker for the screen. Use Chromium, Chrome or Edge.'); return; }
     try {
       const result = await new EyeDropper().open();
       if (!history.includes(result.sRGBHex)) { history = [result.sRGBHex, ...history].slice(0, 24); save('widget:eyedropper', history); render(); }
@@ -1392,7 +1386,7 @@ function mountSerialConsole(host) {
       append('\n[disconnected]\n');
       return;
     }
-    if (!navigator.serial) { append('\nWeb Serial is not available in this browser.\n'); return; }
+    if (!navigator.serial) { append('\n' + whyUnavailable('Web Serial is not available in this browser.') + '\n'); return; }
     try {
       port = await navigator.serial.requestPort();
       await port.open({ baudRate: Number(host.querySelector('input[type=number]').value) || 9600 });
@@ -1476,7 +1470,10 @@ function mountCameraFilters(host) {
   const status = host.querySelector('[role=status]');
   const filters = { None: '', Grayscale: 'grayscale(1)', Sepia: 'sepia(0.8)', Invert: 'invert(1)', 'Hue shift': 'hue-rotate(120deg)', 'High contrast': 'contrast(1.6) saturate(1.3)', Warm: 'sepia(0.35) saturate(1.4) hue-rotate(-12deg)', Cool: 'saturate(1.1) hue-rotate(18deg) brightness(1.05)', Vintage: 'sepia(0.5) contrast(0.9) brightness(0.92) saturate(0.75)' };
   select.addEventListener('change', () => { video.style.filter = filters[select.value]; status.textContent = 'Filter: ' + select.value; });
+  const links = fileLinks();
+  let photos = 0;
   let stream = null;
+  if (!navigator.mediaDevices) status.textContent = whyUnavailable('This browser gives no access to a camera.');
   navigator.mediaDevices?.getUserMedia({ video: true, audio: false }).then(media => {
     stream = media;
     video.srcObject = media;
@@ -1487,15 +1484,13 @@ function mountCameraFilters(host) {
     const ctx = canvas.getContext('2d');
     drawFiltered(ctx, video, filters[select.value]);
     const blob = await imageBlob(canvas);
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = 'camera-photo.png';
+    const link = links.link(blob, 'camera-photo.png', 'photo ' + (++photos));
     link.textContent = 'Download camera-photo.png';
     link.className = 'button primary-button';
     host.querySelector('.widget-controls').append(link);
     status.textContent = 'Captured with filter: ' + select.value;
   });
-  return () => stream?.getTracks().forEach(track => track.stop());
+  return () => { stream?.getTracks().forEach(track => track.stop()); links.clear(); };
 }
 function mountFlashcards(host) {
   host.innerHTML = `<div class="widget-panel">
@@ -1566,7 +1561,7 @@ function mountTypingTest(host) {
     if (last >= 0 && typed.length < target.length && typed[last] !== target[last] && target[last]?.normalize('NFD').startsWith(typed[last].normalize('NFD'))) typed.pop();
     display.innerHTML = target.map((char, i) => {
       const cls = i < typed.length ? (typed[i] === char ? 'correct' : 'incorrect') : 'pending';
-      return `<span class="${cls}">${widgetEscape(char)}</span>`;
+      return `<span class="${cls}">${esc(char)}</span>`;
     }).join('');
     if (!input.value) { startTime = null; endTime = null; status.textContent = ''; return; }
     if (!target.length) { status.textContent = 'Add a passage to type first.'; return; }
@@ -1849,7 +1844,7 @@ function mountSnake(host) {
   const onKey = event => {
     const map = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0] };
     const dir = map[event.key] || map[event.key.toLowerCase()];
-    if (!dir || event.ctrlKey || event.metaKey || event.altKey || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return;
+    if (!dir || event.ctrlKey || event.metaKey || event.altKey || layerOpen() || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return;
     event.preventDefault();
     if (!alive && event.repeat) return;
     setDirection(dir[0], dir[1]);
@@ -2038,7 +2033,7 @@ function mountGame2048(host) {
   };
   const onKey = event => {
     const map = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
-    if (!map[event.key] || event.ctrlKey || event.metaKey || event.altKey || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return;
+    if (!map[event.key] || event.ctrlKey || event.metaKey || event.altKey || layerOpen() || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return;
     event.preventDefault();
     move(map[event.key]);
   };
@@ -2064,7 +2059,7 @@ function mountSubscriptions(host) {
   const render = () => {
     const monthly = items.reduce((sum, item) => sum + item.cost * 12 / item.periodsPerYear, 0);
     status.textContent = `${items.length} subscriptions · about ${monthly.toFixed(2)} per month (${(monthly * 12).toFixed(2)} per year).`;
-    listEl.innerHTML = items.map((item, i) => `<li>${widgetEscape(item.name)} — ${item.cost.toFixed(2)} every ${item.label} <button class="button secondary-button" data-remove="${i}">Remove</button></li>`).join('');
+    listEl.innerHTML = items.map((item, i) => `<li>${esc(item.name)} — ${item.cost.toFixed(2)} every ${esc(item.label)} <button class="button secondary-button" data-remove="${i}">Remove</button></li>`).join('');
     listEl.querySelectorAll('[data-remove]').forEach(button => button.addEventListener('click', () => { items.splice(Number(button.dataset.remove), 1); save('widget:subscriptions', items); render(); }));
   };
   host.querySelector('[data-add]').addEventListener('click', () => {
@@ -2166,7 +2161,7 @@ function mountBpmKey(host) {
   host.innerHTML = `<div class="widget-panel">
     <div class="clock-face" data-face>— BPM</div>
     <div class="widget-controls"><button class="button primary-button" data-tap>Tap tempo</button><button class="button secondary-button" data-reset>Reset taps</button></div>
-    <label>Or analyze an audio file <input type="file" accept="audio/*"></label>
+    <label>Or analyze an audio file <input type="file" accept="${SOUNDS}"></label>
     <p role="status">Tap in rhythm, or load a track to estimate its BPM and musical key locally.</p></div>`;
   const face = host.querySelector('[data-face]');
   const status = host.querySelector('[role=status]');
@@ -2185,9 +2180,7 @@ function mountBpmKey(host) {
     } else status.textContent = 'Tap again…';
   });
   host.querySelector('[data-reset]').addEventListener('click', () => { taps.length = 0; face.textContent = '— BPM'; status.textContent = 'Taps cleared.'; });
-  host.querySelector('input[type=file]').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    if (!file) return;
+  onFiles(host.querySelector('input[type=file]'), async ([file]) => {
     const run = ++latest;
     status.textContent = 'Analyzing…';
     try {
@@ -2255,7 +2248,7 @@ function mountBpmKey(host) {
       const silent = !key && Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i)).every(channel => channel.every(value => value === 0));
       status.textContent = !key ? (silent ? 'No sound was found in this file.' : `No ${tempo ? '' : 'beat or '}key was found in this file.`) : `${tempo ? '' : 'No beat was found. '}Estimated key: ${key.key} (match ${Math.max(0, Math.round(key.match * 100))}%). Estimates from a short or noisy clip can be off, and a tempo can read as half or double.`;
     } catch { if (run === latest) { face.textContent = '— BPM'; status.textContent = 'Could not decode that audio file.'; } }
-  });
+  }, { keep: true });
 }
 function mountColorblind(host) {
   const matrices = {
@@ -2270,7 +2263,7 @@ function mountColorblind(host) {
     Achromatomaly: [0.618, 0.32, 0.062, 0.163, 0.775, 0.062, 0.163, 0.32, 0.516],
   };
   host.innerHTML = `<div class="widget-panel">
-    <label>Image <input type="file" accept="image/*"></label>
+    <label>Image <input type="file" accept="${PICTURES}"></label>
     <label>Vision <select data-vision aria-label="Vision">${Object.keys(matrices).map(name => `<option>${name}</option>`).join('')}</select></label>
     <div class="simulate-pair"><canvas data-original aria-label="Original image"></canvas><canvas data-simulated aria-label="Simulated image"></canvas></div>
     <p role="status">Upload an image to simulate color-vision deficiency.</p></div>`;
@@ -2278,7 +2271,7 @@ function mountColorblind(host) {
   const simulated = host.querySelector('[data-simulated]');
   const select = host.querySelector('[data-vision]');
   const status = host.querySelector('[role=status]');
-  let sourceImage = null, latest = 0;
+  let sourceImage = null;
   const draw = () => {
     if (!sourceImage) return;
     const maxWidth = 480;
@@ -2303,23 +2296,19 @@ function mountColorblind(host) {
     }
     status.textContent = 'Simulating: ' + select.value + (select.value === 'Normal' ? ' (unchanged)' : '');
   };
-  host.querySelector('input[type=file]').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    if (!file) return;
-    const run = ++latest;
-    let next;
-    try { next = await imageOf(file); }
-    catch {
-      if (run === latest) status.textContent = 'Could not load that image.' + (sourceImage ? ' The previous image is still shown.' : '');
-      return;
-    }
-    if (run !== latest) { next.close?.(); return; }
+  const openPicture = fileOpener(async file => {
+    try { return await pictureOf(file, { side: 480 }); }
+    catch (error) { throw new Error(error.message + (sourceImage ? ' The previous image is still shown.' : '')); }
+  }, message => { status.textContent = message; });
+  onFiles(host.querySelector('input[type=file]'), async ([file]) => {
+    const picture = await openPicture(file);
+    if (!picture) return;
     sourceImage?.close?.();
-    sourceImage = next;
+    sourceImage = picture;
     draw();
-  });
+  }, { keep: true });
   select.addEventListener('change', draw);
-  return () => { latest++; sourceImage?.close?.(); sourceImage = null; };
+  return () => { openPicture.close(); sourceImage?.close?.(); sourceImage = null; };
 }
 function parseGifDelays(bytes) {
   const delays = [];
@@ -2376,7 +2365,7 @@ function mountGifEditor(host) {
     </div>
     <p role="status">Open a GIF to edit its frames, or add still images to build one.</p>
     <input type="file" accept="image/gif" data-gif-file hidden>
-    <input type="file" accept="image/*" multiple data-add-frames hidden>
+    <input type="file" accept="${PICTURES}" multiple data-add-frames hidden>
     <div class="gif-studio-layout">
       <aside class="gif-options">
         <section class="gif-card">
@@ -2445,6 +2434,9 @@ function mountGifEditor(host) {
   const playButton = host.querySelector('[data-playpause]');
   let frames = [], playing = false, playIndex = 0, playTimer = null;
   let controller = new AbortController();
+  let gifs = 0; // counts opened GIFs: pictures chosen before that belong to the frames that are gone
+  let turn = Promise.resolve(); // pictures are added in the order they were chosen, after a GIF chosen before them
+  const links = fileLinks();
   const stopPlay = () => { playing = false; clearTimeout(playTimer); playButton.textContent = 'Play'; };
   const drawFrame = index => {
     const frame = frames[index];
@@ -2465,7 +2457,7 @@ function mountGifEditor(host) {
     }
     playTimer = setTimeout(stepPlay, delay);
   };
-  const startPlay = () => { if (!frames.length) return; playing = true; playButton.textContent = 'Pause'; stepPlay(); };
+  const startPlay = () => { if (!frames.length) return; clearTimeout(playTimer); playing = true; playButton.textContent = 'Pause'; stepPlay(); };
   const summary = () => {
     const total = frames.reduce((sum, f) => sum + f.delay, 0);
     status.textContent = frames.length ? `${frames.length} frames · ${frames[0].canvas.width}×${frames[0].canvas.height} · ${(total / 1000).toFixed(1)}s loop` : 'No frames yet.';
@@ -2527,22 +2519,18 @@ function mountGifEditor(host) {
     summary();
     autosave.schedule();
   };
-  const frameCanvas = async (file, targetW, targetH) => {
-    const bitmap = await createImageBitmap(file);
-    try {
-      const canvas = canvasOf(targetW, targetH);
-      const fctx = canvas.getContext('2d');
-      fctx.fillStyle = '#ffffff';
-      fctx.fillRect(0, 0, targetW, targetH);
-      const scale = Math.min(targetW / bitmap.width, targetH / bitmap.height);
-      const w = bitmap.width * scale, h = bitmap.height * scale;
-      fctx.drawImage(bitmap, (targetW - w) / 2, (targetH - h) / 2, w, h);
-      return canvas;
-    } finally { bitmap.close?.(); }
+  const frameCanvas = (bitmap, targetW, targetH) => {
+    const canvas = canvasOf(targetW, targetH);
+    const fctx = canvas.getContext('2d');
+    fctx.fillStyle = '#ffffff';
+    fctx.fillRect(0, 0, targetW, targetH);
+    const scale = Math.min(targetW / bitmap.width, targetH / bitmap.height);
+    const w = bitmap.width * scale, h = bitmap.height * scale;
+    fctx.drawImage(bitmap, (targetW - w) / 2, (targetH - h) / 2, w, h);
+    return canvas;
   };
-  host.querySelector('[data-gif-file]').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    if (!file) return;
+  const openGif = async file => {
+    const own = ++gifs;
     status.textContent = 'Extracting frames…';
     stopPlay();
     try {
@@ -2560,6 +2548,7 @@ function mountGifEditor(host) {
         }
         return out;
       }, { signal: controller.signal, progress: () => {} });
+      if (own !== gifs) { extracted.forEach(bitmap => bitmap.close()); return; }
       frames = extracted.map((bitmap, i) => {
         const canvas = canvasOf(bitmap.width, bitmap.height);
         canvas.getContext('2d').drawImage(bitmap, 0, 0);
@@ -2570,24 +2559,28 @@ function mountGifEditor(host) {
       playIndex = 0;
       drawFrame(0);
       startPlay();
-    } catch { status.textContent = 'Could not extract frames from that GIF.'; }
-  });
-  host.querySelector('[data-add-frames]').addEventListener('change', async event => {
-    const files = [...event.target.files];
-    if (!files.length) return;
+    } catch { if (own === gifs) status.textContent = 'Could not extract frames from that GIF.'; }
+  };
+  const addPictures = async (files, own) => {
+    if (own !== gifs) return;
     stopPlay();
     try {
-      let targetW = frames[0]?.canvas.width, targetH = frames[0]?.canvas.height;
       for (const file of files) {
-        if (!targetW) { const bitmap = await createImageBitmap(file); targetW = bitmap.width; targetH = bitmap.height; bitmap.close?.(); }
-        const canvas = await frameCanvas(file, targetW, targetH);
-        frames.push({ canvas, delay: frames.at(-1)?.delay || 100 });
+        status.textContent = `Opening ${file.name}…`;
+        const bitmap = await pictureOf(file);
+        if (own === gifs) {
+          const { width, height } = frames[0]?.canvas || bitmap;
+          frames.push({ canvas: frameCanvas(bitmap, width, height), delay: frames.at(-1)?.delay || 100 });
+        }
+        bitmap.close();
+        if (own !== gifs) return;
       }
-      event.target.value = '';
       renderFilmstrip();
       if (frames.length) { drawFrame(0); startPlay(); }
-    } catch { status.textContent = 'Could not add those images as frames.'; }
-  });
+    } catch (error) { if (own === gifs) status.textContent = error.message; }
+  };
+  onFiles(host.querySelector('[data-gif-file]'), ([file]) => { turn = openGif(file); });
+  onFiles(host.querySelector('[data-add-frames]'), files => { const own = gifs; turn = turn.then(() => addPictures(files, own)); });
   playButton.addEventListener('click', () => { if (playing) stopPlay(); else startPlay(); });
   host.querySelector('[data-apply-delay]').addEventListener('click', () => {
     const value = Math.max(10, Math.round(Number(host.querySelector('[data-all-delay]').value) || 100));
@@ -2629,9 +2622,7 @@ function mountGifEditor(host) {
       });
       encoder.finish();
       const blob = new Blob([encoder.bytes()], { type: 'image/gif' });
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(blob);
-      link.download = 'edited-animation.gif';
+      const link = links.link(blob, 'edited-animation.gif');
       link.className = 'button primary-button';
       link.textContent = 'Download edited-animation.gif';
       const holder = host.querySelector('[data-export-link]');
@@ -2646,25 +2637,14 @@ function mountGifEditor(host) {
     const inp = host.querySelector('[data-all-delay]');
     if (inp) inp.value = Math.round(1000 / Number(e.target.value));
   });
-  const closeGifMenus = () => host.querySelectorAll('.menu-list').forEach(m => { m.hidden = true; });
-  host.querySelectorAll('[data-menu]').forEach(btn => btn.addEventListener('click', e => {
-    e.stopPropagation();
-    const list = btn.nextElementSibling, was = list.hidden;
-    closeGifMenus();
-    if (was) list.hidden = false;
-  }));
-  const onGifDoc = e => { if (!host.contains(e.target)) closeGifMenus(); };
-  document.addEventListener('pointerdown', onGifDoc);
-  host.querySelectorAll('[data-menu-action]').forEach(btn => btn.addEventListener('click', () => {
-    closeGifMenus();
-    const act = btn.dataset.menuAction;
+  bindMenus(host.querySelector('[data-menubar]'), act => {
     if (act === 'open-gif') host.querySelector('[data-gif-file]')?.click();
     else if (act === 'add-frames') host.querySelector('[data-add-frames]')?.click();
     else if (act === 'export') host.querySelector('[data-export]')?.click();
     else if (act === 'reverse') host.querySelector('[data-reverse]')?.click();
     else if (act === 'pingpong') host.querySelector('[data-pingpong]')?.click();
     else if (act === 'playpause') host.querySelector('[data-playpause]')?.click();
-  }));
+  });
   (async () => {
     const savedGif = autosave.load();
     if (!savedGif?.delays?.length) return;
@@ -2695,5 +2675,5 @@ function mountGifEditor(host) {
     }
     autosave.setRestoring(false);
   })();
-  return () => { document.removeEventListener('pointerdown', onGifDoc); stopPlay(); controller.abort(); };
+  return () => { gifs++; stopPlay(); controller.abort(); links.clear(); };
 }

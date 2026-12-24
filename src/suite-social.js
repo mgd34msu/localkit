@@ -8,8 +8,9 @@ import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
 import { imageBlob } from './shared/canvas.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
+import { isPicture, pictureOf, PICTURES } from './shared/pictures.js';
+import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
-const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
 const PRESETS = [
   ['Instagram post', 1080, 1080], ['Instagram story', 1080, 1920], ['X post', 1600, 900],
   ['X header', 1500, 500], ['LinkedIn post', 1200, 627], ['LinkedIn banner', 1584, 396],
@@ -54,7 +55,7 @@ export function mountSocialStudio(host) {
         <div class="stage-scroll" data-stage-wrap><canvas data-stage width="720" height="720" aria-label="Social design preview"></canvas></div>
         <p class="muted">Drag the selected headline on the preview to position it. Drop an image file on the preview to load it as the subject.</p>
         <div class="widget-controls">
-          <label>Subject image <input type="file" accept="image/*" data-subject></label>
+          <label>Subject image <input type="file" accept="${PICTURES}" data-subject></label>
           <button type="button" class="button secondary-button" data-create-open>New design…</button>
           <span data-export-link></span>
         </div>
@@ -171,6 +172,7 @@ export function mountSocialStudio(host) {
   const $$ = (s, r = host) => [...r.querySelectorAll(s)];
   const stage = $('[data-stage]'), wrap = $('[data-stage-wrap]'), status = $('[role=status]');
   const setStatus = t => { status.textContent = t; };
+  const links = fileLinks();
   let subject = null, subjectName = '', designName = '';
   let texts = [{ str: 'Big launch day', x: 0.5, y: 0.82, size: 0.07, color: '#ffffff', align: 'center', weight: '800' }];
   let selectedText = 0, tool = 'select', zoomFactor = 1;
@@ -303,8 +305,8 @@ export function mountSocialStudio(host) {
     list.innerHTML = texts.map((t, i) => `<div class="social-panel" style="margin:6px 0;${i === selectedText ? 'outline:2px solid #ffb020' : ''}">
       <div class="widget-controls">
         <button type="button" class="button secondary-button" data-text-select="${i}" aria-pressed="${i === selectedText}">Select</button>
-        <label style="flex:1">Text <input type="text" data-text-str="${i}" value="${t.str.replace(/"/g, '&quot;')}"></label>
-        <label>Color <input type="color" data-text-color="${i}" value="${t.color}"></label>
+        <label style="flex:1">Text <input type="text" data-text-str="${i}" value="${esc(t.str)}"></label>
+        <label>Color <input type="color" data-text-color="${i}" value="${esc(t.color)}"></label>
         <label>Size % <input type="range" min="2" max="18" value="${Math.round(t.size * 100)}" data-text-size="${i}"></label>
         <label>Vertical % <input type="range" min="4" max="96" value="${Math.round(t.y * 100)}" data-text-y="${i}"></label>
         <button type="button" class="button secondary-button" data-text-dup="${i}" title="Duplicate headline">Duplicate</button>
@@ -372,16 +374,18 @@ export function mountSocialStudio(host) {
   stage.addEventListener('pointerup', onStageUp);
   stage.addEventListener('pointercancel', onStageUp);
 
+  const openSubject = fileOpener(file => pictureOf(file, { side: 1600 }), setStatus);
   async function loadSubject(file) {
-    if (!file || !file.type.startsWith('image/')) { setStatus('Choose an image file for the subject.'); return; }
+    if (!file || !isPicture(file)) { setStatus('Choose an image file for the subject.'); return; }
+    await restored;
+    const bmp = await openSubject(file);
+    if (!bmp) return;
     pushHistory();
-    const bmp = await createImageBitmap(file).catch(() => null);
-    if (!bmp) { setStatus('Could not read that image.'); return; }
     subject = bmp; subjectName = file.name;
     renderPreview();
     setStatus(`Subject loaded: ${file.name} (${bmp.width}×${bmp.height}).`);
   }
-  $('[data-subject]').addEventListener('change', e => { loadSubject(e.target.files[0]); e.target.value = ''; });
+  onFiles($('[data-subject]'), ([file]) => loadSubject(file));
   stage.addEventListener('dragover', e => e.preventDefault());
   stage.addEventListener('drop', e => { e.preventDefault(); loadSubject(e.dataTransfer?.files?.[0]); });
 
@@ -409,22 +413,19 @@ export function mountSocialStudio(host) {
     const tags = $('[data-hashtags]').value.split(',').map(s => s.trim()).filter(Boolean);
     const out = [$('[data-caption]').value.trim(), tags.join(' ')].filter(Boolean).join('\n\n');
     if (!out) { setStatus('Write a caption first.'); return; }
-    try { await navigator.clipboard.writeText(out); setStatus('Caption copied to the clipboard.'); }
-    catch (_) { setStatus(out); }
+    await copyAndSay(out, setStatus, 'Caption copied to the clipboard.');
   });
 
   async function exportCurrent() {
     const preset = PRESETS[+$('[data-preset]').value] || PRESETS[0];
     const blob = await imageBlob(compose(preset[1], preset[2]));
     const name = `${exportBase()}-${slug(preset[0])}.png`;
-    const a = dl(blob, name);
+    const anchor = links.link(blob, name);
+    const a = anchor.cloneNode();
     a.setAttribute('data-no-library', '');
     document.body.append(a); a.click(); a.remove();
-    const link = $('[data-export-link]');
-    link.innerHTML = '';
-    const anchor = document.createElement('a');
-    anchor.href = URL.createObjectURL(blob); anchor.download = name; anchor.textContent = `Download ${name}`;
-    link.append(anchor);
+    anchor.textContent = `Download ${name}`;
+    $('[data-export-link]').replaceChildren(anchor);
     setStatus(`Exported ${name}.`);
     return { blob, name };
   }
@@ -433,7 +434,7 @@ export function mountSocialStudio(host) {
     const files = [];
     for (const [name, w, h] of PRESETS) files.push({ name: `${slug(name)}-${w}x${h}.png`, blob: await imageBlob(compose(w, h)) });
     const packed = await packageFiles(files, slug(designName || 'social-sizes'));
-    const a = dl(packed.blob, packed.name);
+    const a = links.link(packed.blob, packed.name, 'zip');
     document.body.append(a); a.click(); a.remove();
     setStatus(`Exported ${packed.name} with ${files.length} platform sizes.`);
   }
@@ -443,9 +444,7 @@ export function mountSocialStudio(host) {
   exportBackdrop.innerHTML = `<div class="create-dialog" role="dialog" aria-label="Download design"><h3>Download</h3><div data-dock-modal-body></div><div class="create-actions"><button type="button" class="button ghost-button" data-export-cancel>Cancel</button></div></div>`;
   $('.social-editor').append(exportBackdrop);
   exportBackdrop.querySelector('[data-dock-modal-body]').append($('[data-exp-current]')?.closest('.social-panel'));
-  const openExportModal = () => { exportBackdrop.hidden = false; };
-  exportBackdrop.querySelector('[data-export-cancel]').addEventListener('click', () => { exportBackdrop.hidden = true; });
-  exportBackdrop.addEventListener('pointerdown', e => { if (e.target === exportBackdrop) exportBackdrop.hidden = true; });
+  const openExportModal = makeDialog(exportBackdrop, { closer: '[data-export-cancel]' }).open;
   const exporting = run => () => run().catch(error => setStatus('Export failed: ' + error.message));
   $('[data-exp-current]').addEventListener('click', exporting(exportCurrent));
   $('[data-export-current]').addEventListener('click', openExportModal);
@@ -467,12 +466,8 @@ export function mountSocialStudio(host) {
   $('[data-zoom-fit]').addEventListener('click', () => { zoomFactor = 1; $('[data-zoom-slider]').value = '100'; renderPreview(); });
 
   // create dialog
-  const backdrop = $('[data-create-backdrop]');
-  const openCreate = () => { backdrop.hidden = false; $('[data-create-name]').focus(); };
-  const closeCreate = () => { backdrop.hidden = true; };
+  const { open: openCreate, close: closeCreate } = makeDialog($('[data-create-backdrop]'), { closer: '[data-create-cancel]', first: '[data-create-name]' });
   $('[data-create-open]').addEventListener('click', openCreate);
-  $('[data-create-cancel]').addEventListener('click', closeCreate);
-  backdrop.addEventListener('pointerdown', e => { if (e.target === backdrop) closeCreate(); });
   $('[data-create-open-subject]').addEventListener('click', () => { closeCreate(); $('[data-subject]').click(); });
   $('[data-create-go]').addEventListener('click', () => {
     pushHistory();
@@ -488,17 +483,7 @@ export function mountSocialStudio(host) {
   });
 
   // menubar
-  $$('[data-menu]').forEach(btn => btn.addEventListener('click', e => {
-    e.stopPropagation();
-    const list = btn.nextElementSibling, was = list.hidden;
-    $$('.menu-list', host).forEach(m => { m.hidden = true; });
-    if (was) list.hidden = false;
-  }));
-  document.addEventListener('pointerdown', onDocDown);
-  function onDocDown(e) { if (!host.contains(e.target)) $$('.menu-list', host).forEach(m => { m.hidden = true; }); }
-  $$('[data-menu-action]').forEach(b => b.addEventListener('click', () => {
-    $$('.menu-list', host).forEach(m => { m.hidden = true; });
-    const act = b.dataset.menuAction;
+  bindMenus($('[data-menubar]'), act => {
     if (act.startsWith('preset:')) { pushHistory(); $('[data-preset]').value = act.slice(7); renderTextList(); renderPreview(); setStatus(`Platform: ${PRESETS[+act.slice(7)][0]}.`); }
     else if (act.startsWith('tool:')) setTool(act.slice(5));
     else if (act === 'create') openCreate();
@@ -513,32 +498,22 @@ export function mountSocialStudio(host) {
     else if (act === 'zoom-fit') { zoomFactor = 1; $('[data-zoom-slider]').value = '100'; renderPreview(); }
     else if (act === 'zoom-100') { zoomFactor = 1 / Math.min(760 / PRESETS[+$('[data-preset]').value][1], 760 / PRESETS[+$('[data-preset]').value][2], 1); $('[data-zoom-slider]').value = String(Math.round(zoomFactor * 100)); renderPreview(); }
     else if (act === 'guides') { $('[data-guides]').checked = !$('[data-guides]').checked; renderPreview(); }
-    else if (act === 'shortcuts') setStatus('Shortcuts: V select, H hand, T text; Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo; drag headlines on the preview.');
+    else if (act === 'shortcuts') setStatus(shortcuts.text() + ' Drag headlines on the preview.');
     else if (act === 'about') setStatus('Social Studio: one design exported at every platform size, with caption kit and safe-area guides. Undo covers design edits.');
-  }));
+  });
 
   // keyboard
-  function onKey(e) {
-    const t = e.target;
-    const typing = t && (t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || (t.tagName === 'INPUT' && !['range', 'color', 'checkbox', 'file'].includes(t.type)));
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-      if (typing) return;
-      e.preventDefault(); if (e.shiftKey) redo(); else undo(); return;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { if (typing) return; e.preventDefault(); redo(); return; }
-    if (typing || t === document.body && (e.ctrlKey || e.metaKey || e.altKey)) { /* no-op */ }
-    if (typing) return;
-    if (!host.contains(t) && t !== document.body) return;
-    const k = e.key.toLowerCase();
-    if (k === 'v') setTool('select');
-    else if (k === 'h') setTool('hand');
-    else if (k === 't') setTool('text');
-  }
-  document.addEventListener('keydown', onKey);
+  const shortcuts = bindShortcuts(host, [
+    { keys: 'V', label: 'Select', run: () => setTool('select') },
+    { keys: 'H', label: 'Hand', run: () => setTool('hand') },
+    { keys: 'T', label: 'Text', run: () => setTool('text') },
+    ...undoKeys(undo, redo),
+  ]);
 
   tool = 'select';
   refreshAll();
   setStatus('Open a subject image or design on the gradient alone.');
+  let restored;
   const savedSocial = autosave.load();
   if (savedSocial?.state) {
     autosave.setRestoring(true);
@@ -547,7 +522,7 @@ export function mountSocialStudio(host) {
     autosave.setRestoring(false);
     setStatus('Restored your autosaved design.');
     if (savedSocial.hasSubject) {
-      autosaveBlobGet('social-subject').then(async blob => {
+      restored = autosaveBlobGet('social-subject').then(async blob => {
         if (!blob) return;
         subject = await createImageBitmap(blob).catch(() => null);
         if (subject) refreshAll();
@@ -555,8 +530,9 @@ export function mountSocialStudio(host) {
     }
   }
 
-  return () => {
-    document.removeEventListener('pointerdown', onDocDown);
-    document.removeEventListener('keydown', onKey);
-  };
+  return Object.assign(() => {
+    openSubject.close();
+    shortcuts.dispose();
+    links.clear();
+  }, { restored });
 }

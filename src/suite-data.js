@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
+import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 // Data Studio: a spreadsheet-grade table workbench in the house editor
 // chrome. Open CSV, TSV, JSON, NDJSON, or XLSX (all sheets become tabs),
 // edit cells with a formula bar (=SUM, cell refs, ranges, arithmetic),
@@ -8,7 +9,6 @@ import { makeAutosaver } from './autosave.js';
 // PNG export, run DuckDB SQL over the grid as table `data`, watch live
 // column statistics, and export to CSV, TSV, JSON, Markdown, HTML, or XLSX.
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
-const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
 const colLetter = i => { let s = ''; i++; while (i > 0) { const r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; };
 const letterCol = s => { let n = 0; for (const ch of s.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64); return n - 1; };
 const isNum = v => v !== '' && Number.isFinite(Number(v));
@@ -190,6 +190,7 @@ export function mountDataStudio(host) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
+  const links = fileLinks();
   let sheets = [{ name: 'Sheet1', headers: ['Column A'], rows: [['']] }];
   let activeSheet = 0;
   let headers = sheets[0].headers;
@@ -326,9 +327,8 @@ export function mountDataStudio(host) {
     if (cur !== '' || row.length) { row.push(cur); out.push(row); }
     return out.filter(r => r.length > 1 || r[0] !== '');
   };
-  const escAttr = v => String(v).replaceAll('"', '&quot;');
   const refreshSelects = () => {
-    const opts = headers.map((h, i) => `<option value="${i}">${colLetter(i)} · ${String(h).replaceAll('<', '&lt;')}</option>`).join('');
+    const opts = headers.map((h, i) => `<option value="${i}">${colLetter(i)} · ${esc(h)}</option>`).join('');
     for (const selEl of ['[data-sort-col]', '[data-pivot-group]', '[data-pivot-value]', '[data-chart-cat]', '[data-chart-val]']) {
       $(selEl).innerHTML = opts;
     }
@@ -369,13 +369,13 @@ export function mountDataStudio(host) {
       `Numeric: ${st.numericCount} · text: ${st.textCount}`,
     ];
     if (st.numericCount) lines.push(`Sum ${fmtNum(st.sum)} · avg ${fmtNum(st.avg)} · median ${fmtNum(st.median)}`, `Min ${fmtNum(st.min)} · max ${fmtNum(st.max)}`);
-    panel.innerHTML = lines.map(l => `<div>${l.replaceAll('<', '&lt;')}</div>`).join('');
+    panel.innerHTML = lines.map(l => `<div>${esc(l)}</div>`).join('');
     $('[data-sheet-info]').textContent = `Sheet "${sheets[activeSheet]?.name}" · ${rows.length}×${headers.length}${viewRows ? ` · ${viewRows.length} visible` : ''}`;
     $('[data-sheet-name]').value = sheets[activeSheet]?.name || '';
   };
   const renderSheetTabs = () => {
     const bar = $('[data-sheet-tabs]');
-    bar.innerHTML = sheets.map((s, i) => `<button type="button" role="tab" class="sheet-tab ${i === activeSheet ? 'is-active' : ''}" data-sheet-tab="${i}" aria-pressed="${i === activeSheet}">${escAttr(s.name).replaceAll('<', '&lt;')}${sheets.length > 1 ? `<span data-sheet-close="${i}" title="Close sheet" aria-label="Close sheet ${escAttr(s.name)}">×</span>` : ''}</button>`).join('') +
+    bar.innerHTML = sheets.map((s, i) => `<button type="button" role="tab" class="sheet-tab ${i === activeSheet ? 'is-active' : ''}" data-sheet-tab="${i}" aria-pressed="${i === activeSheet}">${esc(s.name)}${sheets.length > 1 ? `<span data-sheet-close="${i}" title="Close sheet" aria-label="Close sheet ${esc(s.name)}">×</span>` : ''}</button>`).join('') +
       '<button type="button" class="sheet-tab sheet-tab-add" data-sheet-add aria-label="Add sheet">+</button>';
     bar.querySelectorAll('[data-sheet-tab]').forEach(btn => btn.addEventListener('click', event => {
       if (event.target.dataset.sheetClose != null) return;
@@ -425,7 +425,7 @@ export function mountDataStudio(host) {
     refreshSelects();
     $('[data-grid-head]').innerHTML = '<tr><th></th>' + headers.map((h, c) => {
       const arrow = sortState?.c === c ? (sortState.dir > 0 ? ' ↑' : ' ↓') : '';
-      return `<th class="${sortState?.c === c ? 'is-sorted' : ''}"><input value="${escAttr(h)}" data-header="${c}" aria-label="Header ${colLetter(c)}"><button type="button" class="header-sort" data-sort-head="${c}" title="Sort by ${colLetter(c)}" aria-label="Sort by column ${colLetter(c)}">⇅${arrow}</button></th>`;
+      return `<th class="${sortState?.c === c ? 'is-sorted' : ''}"><input value="${esc(h)}" data-header="${c}" aria-label="Header ${colLetter(c)}"><button type="button" class="header-sort" data-sort-head="${c}" title="Sort by ${colLetter(c)}" aria-label="Sort by column ${colLetter(c)}">⇅${arrow}</button></th>`;
     }).join('') + '</tr>';
     const list = displayRows();
     const cap = 300;
@@ -434,7 +434,7 @@ export function mountDataStudio(host) {
       return `<tr><th>${r + 1}</th>` + headers.map((_, c) => {
         const raw = String(rows[r]?.[c] ?? '');
         const shown = raw.startsWith('=') ? evalCell(r, c) : raw;
-        return `<td><input value="${escAttr(shown)}" data-cell-r="${r}" data-cell-c="${c}" class="${sel.r === r && sel.c === c ? 'is-selected' : ''}" aria-label="Cell ${colLetter(c)}${r + 1}"></td>`;
+        return `<td><input value="${esc(shown)}" data-cell-r="${r}" data-cell-c="${c}" class="${sel.r === r && sel.c === c ? 'is-selected' : ''}" aria-label="Cell ${colLetter(c)}${r + 1}"></td>`;
       }).join('') + '</tr>';
     }).join('');
     $('[data-grid-note]').textContent = list.length > cap ? `Showing first ${cap} of ${list.length} rows. Export includes every row.` : '';
@@ -620,8 +620,8 @@ export function mountDataStudio(host) {
   };
   const renderPivotResult = () => {
     if (!pivotData) return;
-    $('[data-pivot-head]').innerHTML = '<tr>' + pivotData.headers.map(h => `<th>${escAttr(h).replaceAll('<', '&lt;')}</th>`).join('') + '</tr>';
-    $('[data-pivot-body]').innerHTML = pivotData.rows.map(r => '<tr>' + r.map(v => `<td>${escAttr(v).replaceAll('<', '&lt;')}</td>`).join('') + '</tr>').join('');
+    $('[data-pivot-head]').innerHTML = '<tr>' + pivotData.headers.map(h => `<th>${esc(h)}</th>`).join('') + '</tr>';
+    $('[data-pivot-body]').innerHTML = pivotData.rows.map(r => '<tr>' + r.map(v => `<td>${esc(v)}</td>`).join('') + '</tr>').join('');
     $('[data-pivot-result]').hidden = false;
   };
   $('[data-pivot]').addEventListener('click', () => {
@@ -742,7 +742,7 @@ export function mountDataStudio(host) {
     const canvas = $('[data-chart]');
     canvas.toBlob(blob => {
       if (!blob) { say('Draw a chart first.'); return; }
-      const a = dl(blob, 'chart.png');
+      const a = links.link(blob, 'chart.png', 'chart');
       a.textContent = 'Download chart.png';
       a.className = 'button primary-button';
       const holder = $('[data-export-links]');
@@ -821,21 +821,20 @@ export function mountDataStudio(host) {
   const exportGrid = async kind => {
     const computed = computedRows();
     const name = exportBase();
-    if (kind === 'csv') { const a = dl(new Blob([toCsv(headers, computed)], { type: 'text/csv' }), name + '.csv'); a.textContent = ''; return a; }
-    if (kind === 'tsv') return dl(new Blob([toCsv(headers, computed, '\t')], { type: 'text/tab-separated-values' }), name + '.tsv');
+    if (kind === 'csv') { const a = links.link(new Blob([toCsv(headers, computed)], { type: 'text/csv' }), name + '.csv'); a.textContent = ''; return a; }
+    if (kind === 'tsv') return links.link(new Blob([toCsv(headers, computed, '\t')], { type: 'text/tab-separated-values' }), name + '.tsv');
     if (kind === 'json') {
       const objs = computed.map(row => Object.fromEntries(headers.map((h, i) => [h || ('col' + i), row[i] ?? ''])));
-      return dl(new Blob([JSON.stringify(objs, null, 2)], { type: 'application/json' }), name + '.json');
+      return links.link(new Blob([JSON.stringify(objs, null, 2)], { type: 'application/json' }), name + '.json');
     }
     if (kind === 'md') {
       const lines = ['| ' + headers.join(' | ') + ' |', '| ' + headers.map(() => '---').join(' | ') + ' |', ...computed.map(r => '| ' + r.map(v => String(v).replaceAll('|', '\\|')).join(' | ') + ' |')];
-      return dl(new Blob([lines.join('\n')], { type: 'text/markdown' }), name + '.md');
+      return links.link(new Blob([lines.join('\n')], { type: 'text/markdown' }), name + '.md');
     }
     if (kind === 'html') {
-      const esc = v => String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;');
       const table = '<table><thead><tr>' + headers.map(h => `<th>${esc(h)}</th>`).join('') + '</tr></thead><tbody>' +
         computed.map(r => '<tr>' + r.map(v => `<td>${esc(v)}</td>`).join('') + '</tr>').join('') + '</tbody></table>';
-      return dl(new Blob([`<!doctype html><title>Data</title>${table}`], { type: 'text/html' }), name + '.html');
+      return links.link(new Blob([`<!doctype html><title>Data</title>${table}`], { type: 'text/html' }), name + '.html');
     }
     const { default: ExcelJS } = await import('exceljs');
     const wb = new ExcelJS.Workbook();
@@ -848,7 +847,7 @@ export function mountDataStudio(host) {
     }
     if (!sheets.length) { const ws = wb.addWorksheet('Data'); ws.addRows([headers, ...computed]); }
     const buf = await wb.xlsx.writeBuffer();
-    return dl(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name + '.xlsx');
+    return links.link(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name + '.xlsx');
   };
   const doExport = async kind => {
     say('Building export…');
@@ -887,7 +886,14 @@ export function mountDataStudio(host) {
     const padded = all.map(r => [...r, ...Array(width - r.length).fill('')]);
     return { name, headers: padded[0] || ['Column A'], rows: padded.slice(1).length ? padded.slice(1) : [Array(width).fill('')] };
   };
-  const loadXlsx = async file => {
+  let chosen = null; // of several files opened in a row, the last one counts
+  const work = () => { syncSheet(); return JSON.stringify(sheets); };
+  const adoptFile = (file, before, list, label) => {
+    if (file !== chosen) return;
+    if (work() === before) adoptSheets(list, label);
+    else say(`${file.name} was not opened, because you changed the table in the meantime. Open it again to replace the table.`);
+  };
+  const loadXlsx = async (file, before) => {
     const { default: ExcelJS } = await import('exceljs');
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(await file.arrayBuffer());
@@ -899,14 +905,15 @@ export function mountDataStudio(host) {
       })));
       return sheetFromRows(ws.name, all);
     });
-    adoptSheets(list, `Loaded ${file.name} — ${list.length} sheet${list.length === 1 ? '' : 's'}.`);
+    adoptFile(file, before, list, `Loaded ${file.name} — ${list.length} sheet${list.length === 1 ? '' : 's'}.`);
   };
-  $('[data-open]').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    if (!file) return;
+  onFiles($('[data-open]'), async ([file]) => {
     const ext = file.name.split('.').at(-1).toLowerCase();
+    chosen = file;
+    const before = work();
+    say(`Opening ${file.name}…`);
     try {
-      if (ext === 'xlsx') { await loadXlsx(file); return; }
+      if (ext === 'xlsx') { await loadXlsx(file, before); return; }
       const text = await file.text();
       let sheet;
       if (ext === 'json') {
@@ -928,9 +935,9 @@ export function mountDataStudio(host) {
         if (!parsed.length) throw new Error('empty');
         sheet = sheetFromRows(file.name.replace(/\.[^.]+$/, ''), parsed);
       }
-      adoptSheets([sheet], `Loaded ${file.name} — ${sheet.rows.length} rows × ${sheet.headers.length} columns.`);
-    } catch { say('Could not open that file as table data.'); }
-  });
+      adoptFile(file, before, [sheet], `Loaded ${file.name} — ${sheet.rows.length} rows × ${sheet.headers.length} columns.`);
+    } catch { if (file === chosen) say('Could not open that file as table data.'); }
+  }, { keep: true });
   const TEMPLATES = {
     blank: null,
     sales: {
@@ -971,17 +978,15 @@ export function mountDataStudio(host) {
     $('[data-create-summary]').textContent = t ? `${t.headers.length} columns × ${t.rows.length} sample rows` :
       `${clampN(Math.round(Number($('[data-create-rows]').value) || 0), 0, 1000)} rows × ${clampN(Math.round(Number($('[data-create-cols]').value) || 3), 1, 52)} columns`;
   };
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
   const openCreateDialog = () => {
-    dialog.hidden = false;
     const n = sheets.length + 1;
     if (!sheets.some(s => s.name === 'Sheet1') || sheets.length === 1) $('[data-create-name]').value = 'Sheet' + n;
     renderPresets(); updateCreateSummary();
-    $('[data-create-name]')?.focus();
+    createDialog.open();
   };
-  const closeCreateDialog = () => { dialog.hidden = true; };
+  const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
-  $('[data-create-close]').addEventListener('click', closeCreateDialog);
-  dialog.addEventListener('pointerdown', e => { if (e.target === dialog) closeCreateDialog(); });
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
     host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
     if (btn.dataset.createTab === 'blank') {
@@ -1072,34 +1077,18 @@ export function mountDataStudio(host) {
     }
     void targetRow;
   });
-  const onEditorKeys = e => {
-    const t = e.target;
-    if (!t || (!host.contains(t) && t !== document.body)) return;
-    const mod = e.ctrlKey || e.metaKey;
-    const k = e.key.toLowerCase();
-    if (mod && k === 'z') {
-      if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') return;
-      e.preventDefault();
-      if (e.shiftKey) $('[data-redo-btn]').click(); else $('[data-undo-btn]').click();
-    } else if (mod && k === 'y') {
-      if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') return;
-      e.preventDefault();
-      $('[data-redo-btn]').click();
-    }
-  };
-  document.addEventListener('keydown', onEditorKeys);
+  const shortcuts = bindShortcuts(host, [
+    { keys: 'Arrow keys', label: 'Move between cells' }, // handled by the grid
+    { keys: 'Enter', label: 'Move down' },
+    ...undoKeys(() => $('[data-undo-btn]').click(), () => $('[data-redo-btn]').click()),
+  ]);
   const dockModal = document.createElement('div');
   dockModal.className = 'create-dialog dock-dialog';
   dockModal.hidden = true;
   dockModal.innerHTML = `<div class="create-panel" role="dialog" aria-label="Open and export"><div class="create-head"><strong>Open &amp; export</strong><button type="button" class="icon-button" data-dock-close aria-label="Close">✕</button></div><div data-dock-modal-body></div></div>`;
   $('.data-editor').append(dockModal);
   dockModal.querySelector('[data-dock-modal-body]').append($('[data-export-name]')?.closest('.editor-group'));
-  const openDockModal = () => { dockModal.hidden = false; };
-  dockModal.querySelector('[data-dock-close]').addEventListener('click', () => { dockModal.hidden = true; });
-  dockModal.addEventListener('pointerdown', e => { if (e.target === dockModal) dockModal.hidden = true; });
-  const menubar = $('[data-menubar]');
-  const closeMenus = () => menubar.querySelectorAll('.menu-list').forEach(el => { el.hidden = true; });
-  host.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) closeMenus(); });
+  const openDockModal = makeDialog(dockModal, { closer: '[data-dock-close]' }).open;
   const runMenuAction = act => {
     if (act === 'doc-panel') openDockModal();
     else if (act === 'create') openCreateDialog();
@@ -1122,15 +1111,10 @@ export function mountDataStudio(host) {
       $('[data-grid-zoom]').dispatchEvent(new Event('input', { bubbles: true }));
     }
     else if (act === 'chart-png') downloadChartPng();
-    else if (act === 'shortcuts') say('Shortcuts: Arrow keys move between cells · Enter moves down · Ctrl+Z undo · Ctrl+Y redo. Click a header sort button to sort that column.');
+    else if (act === 'shortcuts') say(shortcuts.text() + ' Click a header sort button to sort that column.');
     else if (act === 'about') say('Data Studio: multi-sheet editable grid with formulas, pivot tables, charts, and DuckDB SQL, entirely in your browser. Files never leave this device.');
   };
-  menubar.addEventListener('click', event => {
-    const head = event.target.closest('[data-menu]');
-    if (head) { const list = head.parentElement.querySelector('.menu-list'); const was = list.hidden; closeMenus(); list.hidden = !was; return; }
-    const act = event.target.closest('[data-menu-action]');
-    if (act) { closeMenus(); runMenuAction(act.dataset.menuAction); }
-  });
+  bindMenus($('[data-menubar]'), runMenuAction);
   setDataTool('select');
   syncHistBtns();
   const savedData = autosave.load();
@@ -1147,5 +1131,5 @@ export function mountDataStudio(host) {
   renderSheetTabs();
   renderGrid();
   selectCell(0, 0);
-  return () => { document.removeEventListener('keydown', onEditorKeys); };
+  return () => { shortcuts.dispose(); links.clear(); };
 }

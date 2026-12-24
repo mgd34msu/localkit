@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
+import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 // Vector Studio: an SVG editor with a real element model, in the house
 // editor chrome. Draw rectangles, ellipses, lines, polygons, pen paths
 // (with curve handles), and text; import existing SVGs element by element;
@@ -8,8 +9,6 @@ import { canvasWorks, imageBlob } from './shared/canvas.js';
 // alt-click to delete, double-click a segment to split it). Undo history
 // covers every edit. Export clean SVG or a raster PNG at 1x to 4x.
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
-const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
-const escXml = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 let elSeq = 0;
 const MENUS = [
@@ -142,6 +141,7 @@ export function mountVectorStudio(host) {
   const sctx = stage.getContext('2d');
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
+  const links = fileLinks();
   let board = { w: 800, h: 600 };
   let boardBg = 'dark';
   let elements = [];
@@ -364,8 +364,8 @@ export function mountVectorStudio(host) {
   const renderElements = () => {
     const box = $('[data-element-list]');
     box.innerHTML = [...elements].reverse().map(el => `<div class="layer-row ${el.id === selectedId ? 'is-active' : ''}" data-el-row="${el.id}">
-      <span class="el-kind">${el.type}</span>
-      <input type="text" data-el-name="${el.id}" value="${el.name.replaceAll('"', '&quot;')}" aria-label="Element name">
+      <span class="el-kind">${esc(el.type)}</span>
+      <input type="text" data-el-name="${el.id}" value="${esc(el.name)}" aria-label="Element name">
       <button type="button" class="icon-button" data-el-forward="${el.id}" title="Bring forward" aria-label="Bring forward">↑</button>
       <button type="button" class="icon-button" data-el-back="${el.id}" title="Send backward" aria-label="Send backward">↓</button>
       <button type="button" class="icon-button" data-el-dup="${el.id}" title="Duplicate" aria-label="Duplicate element">⧉</button>
@@ -403,8 +403,8 @@ export function mountVectorStudio(host) {
     const bb = bboxOf(el) || { x: 0, y: 0, w: 0, h: 0 };
     let extra = '';
     if (el.type === 'text') {
-      extra = `<label>Text <input type="text" data-pr-text value="${el.str.replaceAll('"', '&quot;')}"></label>
-        <label>Size <input type="number" data-pr-size value="${el.size}" min="6" max="500"></label>`;
+      extra = `<label>Text <input type="text" data-pr-text value="${esc(el.str)}"></label>
+        <label>Size <input type="number" data-pr-size value="${esc(el.size)}" min="6" max="500"></label>`;
     } else if (el.type === 'rect' || el.type === 'ellipse') {
       extra = `<div class="dock-pair"><label>X <input type="number" data-pr-x value="${Math.round(el.x)}"></label><label>Y <input type="number" data-pr-y value="${Math.round(el.y)}"></label></div>
         <div class="dock-pair"><label>Width <input type="number" data-pr-w value="${Math.round(el.w)}"></label><label>Height <input type="number" data-pr-h value="${Math.round(el.h)}"></label></div>`;
@@ -412,16 +412,16 @@ export function mountVectorStudio(host) {
       extra = `<div class="dock-pair"><label>X1 <input type="number" data-pr-x value="${Math.round(el.x)}"></label><label>Y1 <input type="number" data-pr-y value="${Math.round(el.y)}"></label></div>
         <div class="dock-pair"><label>X2 <input type="number" data-pr-x2 value="${Math.round(el.x2)}"></label><label>Y2 <input type="number" data-pr-y2 value="${Math.round(el.y2)}"></label></div>`;
     } else if (el.type === 'raw') {
-      extra = `<p class="muted">Imported element (${el.rawTag}). Move with Select, or delete and redraw.</p>
+      extra = `<p class="muted">Imported element (${esc(el.rawTag)}). Move with Select, or delete and redraw.</p>
         <div class="dock-pair"><label>X <input type="number" data-pr-x value="${Math.round(bb.x)}"></label><label>Y <input type="number" data-pr-y value="${Math.round(bb.y)}"></label></div>`;
     } else {
       extra = `<p class="muted">Bounding box ${Math.round(bb.x)},${Math.round(bb.y)} ${Math.round(bb.w)}×${Math.round(bb.h)}. Use Nodes tool for paths.</p>`;
     }
-    box.innerHTML = `<div class="dock-head"><span class="dock-title">Properties</span><span class="dock-sub">${el.name}</span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Properties panel">${icon('down', 15)}</button></div>
+    box.innerHTML = `<div class="dock-head"><span class="dock-title">Properties</span><span class="dock-sub">${esc(el.name)}</span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Properties panel">${icon('down', 15)}</button></div>
       <div class="dock-body">
-      <label>Fill <input type="color" data-pr-fill value="${el.fill || '#3b82f6'}"></label>
-      <label>Stroke <input type="color" data-pr-stroke value="${el.stroke || '#ffffff'}"></label>
-      <label>Stroke width <input type="number" data-pr-sw value="${el.strokeW || 0}" min="0" max="100"></label>
+      <label>Fill <input type="color" data-pr-fill value="${esc(el.fill || '#3b82f6')}"></label>
+      <label>Stroke <input type="color" data-pr-stroke value="${esc(el.stroke || '#ffffff')}"></label>
+      <label>Stroke width <input type="number" data-pr-sw value="${esc(el.strokeW || 0)}" min="0" max="100"></label>
       <label>Opacity <input type="range" data-pr-opacity min="0" max="100" value="${Math.round((el.opacity ?? 1) * 100)}"><span data-pr-opacity-value>${Math.round((el.opacity ?? 1) * 100)}%</span></label>
       ${extra}
       <div class="dock-actions">
@@ -616,26 +616,19 @@ export function mountVectorStudio(host) {
     }
   };
   $('[data-finish]').addEventListener('click', () => { finishShaping(); setTool('select'); });
-  const onKeyDown = event => {
-    if (!host.isConnected) return;
-    const t = document.activeElement;
-    const typing = /INPUT|TEXTAREA|SELECT/.test(t?.tagName || '');
-    if ((event.key === 'Enter') && shaping && !typing) { finishShaping(); setTool('select'); return; }
-    if ((event.key === 'Delete' || event.key === 'Backspace') && selectedId && !typing) {
-      deleteElement(selectedId);
-      return;
-    }
-    if (!host.contains(t) && t !== document.body) return;
-    if (typing) return;
-    const mod = event.ctrlKey || event.metaKey;
-    const k = event.key.toLowerCase();
-    if (mod && k === 'z') { event.preventDefault(); if (event.shiftKey) redo(); else undo(); return; }
-    if (mod && k === 'y') { event.preventDefault(); redo(); return; }
-    if (mod || event.altKey) return;
-    const map = { v: 'select', h: 'hand', r: 'rect', e: 'ellipse', l: 'line', p: 'pen', n: 'nodes', t: 'text' };
-    if (map[k]) setTool(map[k]);
-  };
-  document.addEventListener('keydown', onKeyDown);
+  const shortcuts = bindShortcuts(host, [
+    { keys: 'V', label: 'Select', run: () => setTool('select') },
+    { keys: 'H', label: 'Hand', run: () => setTool('hand') },
+    { keys: 'R', label: 'Rectangle', run: () => setTool('rect') },
+    { keys: 'E', label: 'Ellipse', run: () => setTool('ellipse') },
+    { keys: 'L', label: 'Line', run: () => setTool('line') },
+    { keys: 'P', label: 'Pen', run: () => setTool('pen') },
+    { keys: 'N', label: 'Nodes', run: () => setTool('nodes') },
+    { keys: 'T', label: 'Text', run: () => setTool('text') },
+    { keys: 'Enter', label: 'Finish the shape', when: () => shaping, run: () => { finishShaping(); setTool('select'); } },
+    { keys: ['Delete', 'Backspace'], label: 'Remove the selection', when: () => selectedId, run: () => deleteElement(selectedId) },
+    ...undoKeys(undo, redo),
+  ]);
   const nearFirstPoint = (el, p) => {
     const pts = el.points;
     if (!pts?.length) return false;
@@ -817,18 +810,18 @@ export function mountVectorStudio(host) {
     }
   });
   const serializeEl = el => {
-    const common = `fill="${el.fill}" stroke="${el.stroke}" stroke-width="${el.strokeW || 0}" opacity="${el.opacity ?? 1}"`;
+    const common = `fill="${esc(el.fill)}" stroke="${esc(el.stroke)}" stroke-width="${el.strokeW || 0}" opacity="${el.opacity ?? 1}"`;
     if (el.type === 'rect') return `<rect x="${r2(el.x)}" y="${r2(el.y)}" width="${r2(el.w)}" height="${r2(el.h)}" ${common}/>`;
     if (el.type === 'ellipse') return `<ellipse cx="${r2(el.x + el.w / 2)}" cy="${r2(el.y + el.h / 2)}" rx="${r2(Math.abs(el.w / 2))}" ry="${r2(Math.abs(el.h / 2))}" ${common}/>`;
-    if (el.type === 'line') return `<line x1="${r2(el.x)}" y1="${r2(el.y)}" x2="${r2(el.x2)}" y2="${r2(el.y2)}" stroke="${el.fill}" stroke-width="${Math.max(1, el.strokeW)}" stroke-linecap="round" opacity="${el.opacity ?? 1}"/>`;
+    if (el.type === 'line') return `<line x1="${r2(el.x)}" y1="${r2(el.y)}" x2="${r2(el.x2)}" y2="${r2(el.y2)}" stroke="${esc(el.fill)}" stroke-width="${Math.max(1, el.strokeW)}" stroke-linecap="round" opacity="${el.opacity ?? 1}"/>`;
     if (el.type === 'polygon') return `<polygon points="${el.points.map(p => `${r2(p.x)},${r2(p.y)}`).join(' ')}" ${common}/>`;
     if (el.type === 'path') return `<path d="${pathD(el.points)}${el.closed ? ' Z' : ''}" ${common}/>`;
-    if (el.type === 'text') return `<text x="${r2(el.x)}" y="${r2(el.y)}" font-size="${el.size}" font-family="${escXml(el.font)}" fill="${el.fill}" opacity="${el.opacity ?? 1}">${escXml(el.str)}</text>`;
+    if (el.type === 'text') return `<text x="${r2(el.x)}" y="${r2(el.y)}" font-size="${el.size}" font-family="${esc(el.font)}" fill="${esc(el.fill)}" opacity="${el.opacity ?? 1}">${esc(el.str)}</text>`;
     if (el.type === 'raw') return `<svg x="${r2(el.bbox.x)}" y="${r2(el.bbox.y)}" width="${r2(el.bbox.w)}" height="${r2(el.bbox.h)}" viewBox="${r2(el.bbox.x)} ${r2(el.bbox.y)} ${r2(el.bbox.w)} ${r2(el.bbox.h)}">${el.rawInner}</svg>`;
     return '';
   };
   const showDownload = (blob, name) => {
-    const link = dl(blob, name);
+    const link = links.link(blob, name);
     link.className = 'button primary-button';
     link.textContent = 'Download ' + name;
     const holder = $('[data-export-link]');
@@ -887,9 +880,7 @@ export function mountVectorStudio(host) {
       opacity: Number(node.getAttribute('opacity') || style.opacity || 1) || 1,
     };
   };
-  $('[data-open]').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    if (!file) return;
+  onFiles($('[data-open]'), async ([file]) => {
     try {
       const text = await file.text();
       const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
@@ -987,11 +978,10 @@ export function mountVectorStudio(host) {
   const updateCreateSummary = () => {
     $('[data-create-summary]').textContent = `${$('[data-create-w]').value} × ${$('[data-create-h]').value} · ${$('[data-create-bg]').value}`;
   };
-  const openCreateDialog = () => { dialog.hidden = false; renderPresets(); updateCreateSummary(); $('[data-create-name]')?.focus(); };
-  const closeCreateDialog = () => { dialog.hidden = true; };
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
+  const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
+  const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
-  $('[data-create-close]').addEventListener('click', closeCreateDialog);
-  dialog.addEventListener('pointerdown', e => { if (e.target === dialog) closeCreateDialog(); });
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
     host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
     $('[data-create-presets]').style.display = btn.dataset.createTab === 'custom' ? 'none' : '';
@@ -1028,12 +1018,7 @@ export function mountVectorStudio(host) {
   dockModal.innerHTML = `<div class="create-panel" role="dialog" aria-label="Export"><div class="create-head"><strong>Export</strong><button type="button" class="icon-button" data-dock-close aria-label="Close">✕</button></div><div data-dock-modal-body></div></div>`;
   $('.vector-editor').append(dockModal);
   dockModal.querySelector('[data-dock-modal-body]').append($('[data-export-svg2]')?.closest('.editor-group'));
-  const openDockModal = () => { dockModal.hidden = false; };
-  dockModal.querySelector('[data-dock-close]').addEventListener('click', () => { dockModal.hidden = true; });
-  dockModal.addEventListener('pointerdown', e => { if (e.target === dockModal) dockModal.hidden = true; });
-  const menubar = $('[data-menubar]');
-  const closeMenus = () => menubar.querySelectorAll('.menu-list').forEach(el => { el.hidden = true; });
-  host.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) closeMenus(); });
+  const openDockModal = makeDialog(dockModal, { closer: '[data-dock-close]' }).open;
   const runMenuAction = act => {
     if (act === 'exp-settings') openDockModal();
     else if (act === 'create') openCreateDialog();
@@ -1058,15 +1043,10 @@ export function mountVectorStudio(host) {
     else if (act === 'zoom-fit') { zoomFit = true; render(); }
     else if (act === 'zoom-100') { zoomFit = false; zoomScale = 1; render(); }
     else if (act === 'zoom-200') { zoomFit = false; zoomScale = 2; render(); }
-    else if (act === 'shortcuts') say('Shortcuts: V Select · H Hand · R Rectangle · E Ellipse · L Line · P Pen · N Nodes · T Text · Enter finishes a shape · Delete removes the selection · Ctrl+Z undo · Ctrl+Y redo.');
+    else if (act === 'shortcuts') say(shortcuts.text());
     else if (act === 'about') say('Vector Studio: element-based SVG drawing with pen paths, node editing, alignment, and SVG or PNG export, entirely in your browser.');
   };
-  menubar.addEventListener('click', event => {
-    const head = event.target.closest('[data-menu]');
-    if (head) { const list = head.parentElement.querySelector('.menu-list'); const was = list.hidden; closeMenus(); list.hidden = !was; return; }
-    const act = event.target.closest('[data-menu-action]');
-    if (act) { closeMenus(); runMenuAction(act.dataset.menuAction); }
-  });
+  bindMenus($('[data-menubar]'), runMenuAction);
   const observer = new ResizeObserver(() => { if (zoomFit) render(); });
   observer.observe($('[data-stage-wrap]'));
   setTool('select');
@@ -1092,5 +1072,5 @@ export function mountVectorStudio(host) {
   renderElements();
   renderProps();
   render();
-  return () => { observer.disconnect(); document.removeEventListener('keydown', onKeyDown); };
+  return () => { observer.disconnect(); shortcuts.dispose(); links.clear(); };
 }

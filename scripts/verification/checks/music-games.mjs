@@ -403,7 +403,7 @@ export const checks = [
       const before = await sizes();
       const normal = await pixel();
       await input.setInputFiles({ name: 'broken.png', mimeType: 'image/png', buffer: (await readFile(join(folder, 'chart.png'))).subarray(0, 60) });
-      await page.waitForFunction(() => /Could not load/.test(document.querySelector('#tool-widget [role=status]').textContent));
+      await page.waitForFunction(() => /The previous image is still shown/.test(document.querySelector('#tool-widget [role=status]').textContent));
       await page.selectOption('[data-vision]', 'Achromatopsia');
       await settle(page);
       assert.deepEqual(await sizes(), before);

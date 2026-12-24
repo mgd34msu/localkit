@@ -8,8 +8,8 @@
 import { icon } from './icons.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { engineTask } from './tools/media.js';
+import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
-const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
 const fmtT = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
 const tempoChain = speed => {
   const parts = [];
@@ -138,7 +138,7 @@ export function mountVideoStudio(host) {
         </div>
         <div class="editor-group"><strong>Project</strong>
           <p class="muted" data-project-info>No project aspect set; exports letterbox to the first clip.</p>
-          <label>Add clips <input type="file" accept="video/*,.mkv,.mov,.avi,.m4v" multiple data-add-clips></label>
+          <label>Add clips <input type="file" accept="${VIDEOS}" multiple data-add-clips></label>
           <label>Subtitle (.srt) <input type="file" accept=".srt,.vtt" data-sub-file></label>
           <label class="switch"><input type="checkbox" data-burn-subs><span></span> Burn subtitles</label>
           <div class="widget-controls">
@@ -190,6 +190,7 @@ export function mountVideoStudio(host) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
+  const links = fileLinks();
   const video = $('[data-preview]');
   const stageEl = $('[data-stage]');
   let clips = [];
@@ -202,6 +203,7 @@ export function mountVideoStudio(host) {
   let videoTool = 'select';
   let project = null; // {name, aspect: number|null, res: string}
   let past = [], future = [];
+  let clipCount = 0;
   const clip = () => clips[selected] || null;
   const segLen = c => Math.max(0.1, (c.trimEnd ?? c.duration) - (c.trimStart || 0));
   const snap = () => ({
@@ -247,9 +249,11 @@ export function mountVideoStudio(host) {
     const v = document.createElement('video');
     v.preload = 'metadata';
     v.muted = true;
-    v.onloadedmetadata = () => resolve({ duration: v.duration || 0, w: v.videoWidth || 640, h: v.videoHeight || 360 });
-    v.onerror = () => reject(new Error('probe'));
-    v.src = URL.createObjectURL(file);
+    const url = URL.createObjectURL(file);
+    const done = () => { URL.revokeObjectURL(url); v.removeAttribute('src'); };
+    v.onloadedmetadata = () => { resolve({ duration: v.duration || 0, w: v.videoWidth || 640, h: v.videoHeight || 360 }); done(); };
+    v.onerror = () => { reject(new Error('probe')); done(); };
+    v.src = url;
   });
   const makeThumb = async c => {
     try {
@@ -270,7 +274,7 @@ export function mountVideoStudio(host) {
     const tl = $('[data-timeline]');
     tl.innerHTML = clips.map((c, i) => `<div class="clip-card ${i === selected ? 'is-active' : ''}" role="listitem" data-clip="${i}" tabindex="0" draggable="true" title="Drag to reorder">
       ${c.thumb ? `<img src="${c.thumb}" alt="">` : '<div class="clip-thumb-ph">Video</div>'}
-      <strong>${i + 1}. ${c.name}</strong>
+      <strong>${i + 1}. ${esc(c.name)}</strong>
       <small>${fmtT(segLen(c))} · ${c.w}×${c.h}${c.crop ? ' · cropped' : ''}${c.text ? ' · text' : ''}${c.rot ? ` · ${c.rot}°` : ''}${c.speed !== 1 ? ` · ${c.speed}×` : ''}</small>
     </div>`).join('') || '<p class="muted">Timeline empty. Add clips in the Project panel.</p>';
     tl.querySelectorAll('[data-clip]').forEach(card => {
@@ -384,17 +388,14 @@ export function mountVideoStudio(host) {
       y: clampN((ly + dispH / 2) / dispH, 0, 1),
     };
   };
-  $('[data-add-clips]').addEventListener('change', async event => {
-    const files = [...event.target.files];
-    event.target.value = '';
-    if (!files.length) return;
+  onFiles($('[data-add-clips]'), async files => {
     pushHistory('Add clips');
     let added = 0;
     for (const file of files) {
       try {
         const meta = await probeVideo(file);
         const c = {
-          file, name: file.name, url: URL.createObjectURL(file),
+          file, name: file.name, url: links.url(file, 'clip ' + (++clipCount)),
           duration: meta.duration, w: meta.w, h: meta.h,
           trimStart: 0, trimEnd: meta.duration, speed: 1, volume: 1,
           fadeIn: 0, fadeOut: 0, mute: false, rot: 0, flipH: false, flipV: false,
@@ -430,7 +431,7 @@ export function mountVideoStudio(host) {
     say('Timeline cleared. Undo restores it.');
   });
   $('[data-sub-file]').addEventListener('change', event => {
-    subFile = event.target.files[0] || null;
+    [subFile = null] = takeFiles(event.target, { keep: true });
     say(subFile ? 'Subtitles loaded: ' + subFile.name + '. Tick Burn subtitles to render them in.' : 'Subtitles cleared.');
   });
   const setPlaying = playing => {
@@ -703,7 +704,7 @@ export function mountVideoStudio(host) {
     if (m) { bar.hidden = false; bar.value = Math.round(Number(m[1])); }
   };
   const showDownload = (blob, name) => {
-    const link = dl(blob, name);
+    const link = links.link(blob, name);
     link.className = 'button primary-button';
     link.textContent = 'Download ' + name;
     const holder = $('[data-export-link]');
@@ -865,11 +866,10 @@ export function mountVideoStudio(host) {
     const aw = $('[data-create-aw]').value, ah = $('[data-create-ah]').value, res = $('[data-create-res]').value;
     $('[data-create-summary]').textContent = res === 'orig' ? `Match first clip height · aspect ${aw}:${ah}` : `${aw}:${ah} at ${res}p height`;
   };
-  const openCreateDialog = () => { dialog.hidden = false; renderPresets(); updateCreateSummary(); $('[data-create-name]')?.focus(); };
-  const closeCreateDialog = () => { dialog.hidden = true; };
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
+  const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
+  const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
-  $('[data-create-close]').addEventListener('click', closeCreateDialog);
-  dialog.addEventListener('pointerdown', e => { if (e.target === dialog) closeCreateDialog(); });
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
     host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
     $('[data-create-presets]').style.display = btn.dataset.createTab === 'custom' ? 'none' : '';
@@ -895,34 +895,23 @@ export function mountVideoStudio(host) {
     say(`Created project "${name}". Add clips to the timeline.`);
   });
   $('[data-create-open-clips]').addEventListener('click', () => { closeCreateDialog(); $('[data-add-clips]')?.click(); });
-  const onEditorKeys = e => {
-    const t = e.target;
-    if (!t || (!host.contains(t) && t !== document.body)) return;
-    if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable) return;
-    const mod = e.ctrlKey || e.metaKey;
-    const k = e.key.toLowerCase();
-    if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
-    if (mod && k === 'y') { e.preventDefault(); redo(); return; }
-    if (mod || e.altKey) return;
-    const map = { v: 'select', h: 'hand', c: 'crop', t: 'text' };
-    if (map[k]) { setVideoTool(map[k]); return; }
-    if (e.key === ' ') { e.preventDefault(); setPlaying(video.paused); }
-    else if (e.key === 'ArrowRight') stepBy(1);
-    else if (e.key === 'ArrowLeft') stepBy(-1);
-  };
-  document.addEventListener('keydown', onEditorKeys);
+  const shortcuts = bindShortcuts(host, [
+    { keys: 'Space', label: 'Play or pause', hold: false, run: () => setPlaying(video.paused) },
+    { keys: 'Left', label: 'Back 1 second', run: () => stepBy(-1) },
+    { keys: 'Right', label: 'Forward 1 second', run: () => stepBy(1) },
+    { keys: 'V', label: 'Select', run: () => setVideoTool('select') },
+    { keys: 'H', label: 'Hand', run: () => setVideoTool('hand') },
+    { keys: 'C', label: 'Crop', run: () => setVideoTool('crop') },
+    { keys: 'T', label: 'Text', run: () => setVideoTool('text') },
+    ...undoKeys(undo, redo),
+  ]);
   const dockModal = document.createElement('div');
   dockModal.className = 'create-dialog dock-dialog';
   dockModal.hidden = true;
   dockModal.innerHTML = `<div class="create-panel" role="dialog" aria-label="Export timeline settings"><div class="create-head"><strong>Export timeline settings</strong><button type="button" class="icon-button" data-dock-close aria-label="Close">✕</button></div><div data-dock-modal-body></div></div>`;
   $('.video-editor').append(dockModal);
   dockModal.querySelector('[data-dock-modal-body]').append($('[data-export2]')?.closest('.editor-group'));
-  const openDockModal = () => { dockModal.hidden = false; };
-  dockModal.querySelector('[data-dock-close]').addEventListener('click', () => { dockModal.hidden = true; });
-  dockModal.addEventListener('pointerdown', e => { if (e.target === dockModal) dockModal.hidden = true; });
-  const menubar = $('[data-menubar]');
-  const closeMenus = () => menubar.querySelectorAll('.menu-list').forEach(el => { el.hidden = true; });
-  host.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) closeMenus(); });
+  const openDockModal = makeDialog(dockModal, { closer: '[data-dock-close]' }).open;
   const runMenuAction = act => {
     if (act === 'exp-settings') openDockModal();
     else if (act === 'create') openCreateDialog();
@@ -949,18 +938,13 @@ export function mountVideoStudio(host) {
     }
     else if (act === 'subs') $('[data-sub-file]')?.click();
     else if (act === 'burn-subs') { const b = $('[data-burn-subs]'); b.checked = !b.checked; say(b.checked ? 'Subtitles will burn in on export.' : 'Subtitle burn-in off.'); }
-    else if (act === 'shortcuts') say('Shortcuts: Space play or pause · Arrow keys seek 1 second · V Select · H Hand · C Crop · T Text · Ctrl+Z undo · Ctrl+Y redo.');
+    else if (act === 'shortcuts') say(shortcuts.text());
     else if (act === 'about') say('Video Studio: timeline editing with trim, crop, text overlays, subtitles, and ffmpeg export, entirely in your browser. Files never leave this device.');
   };
-  menubar.addEventListener('click', event => {
-    const head = event.target.closest('[data-menu]');
-    if (head) { const list = head.parentElement.querySelector('.menu-list'); const was = list.hidden; closeMenus(); list.hidden = !was; return; }
-    const act = event.target.closest('[data-menu-action]');
-    if (act) { closeMenus(); runMenuAction(act.dataset.menuAction); }
-  });
+  bindMenus($('[data-menubar]'), runMenuAction);
   setVideoTool('select');
   syncHistBtns();
-  (async () => {
+  const lastSession = (async () => {
     const savedVideo = autosave.load();
     if (!savedVideo?.clips?.length) return;
     autosave.setRestoring(true);
@@ -971,7 +955,7 @@ export function mountVideoStudio(host) {
         if (!blob) continue;
         const meta = savedVideo.clips[i];
         const file = new File([blob], meta.name || `clip-${i + 1}`, { type: blob.type || 'video/mp4' });
-        const c = { ...meta, file, url: URL.createObjectURL(file), thumb: '' };
+        const c = { ...meta, file, url: links.url(file, 'clip ' + (++clipCount)), thumb: '' };
         restored.push(c);
         makeThumb(c);
       }
@@ -999,5 +983,10 @@ export function mountVideoStudio(host) {
   })();
   renderTimeline();
   updateTimeDisplay();
-  return () => { document.removeEventListener('keydown', onEditorKeys); controller.abort(); };
+  return Object.assign(() => {
+    shortcuts.dispose();
+    controller.abort();
+    links.clear();
+    clips.forEach(c => URL.revokeObjectURL(c.url));
+  }, { restored: lastSession });
 }

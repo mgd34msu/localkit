@@ -9,8 +9,9 @@
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
+import { pictureOf, PICTURES } from './shared/pictures.js';
+import { bindMenus, bindShortcuts, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
-const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 const MENUS = [
   ['File', [['New document…', 'create'], ['Open PDF…', 'open'], ['Merge another PDF…', 'merge'], ['Add blank page', 'add-blank'], ['Document settings…', 'doc-settings'], ['Export PDF', 'export'], ['Export selected pages', 'extract'], ['Split to separate PDFs (ZIP)', 'split']]],
@@ -54,7 +55,7 @@ export function mountPdfStudio(host) {
             <p class="hint">Drag a rectangle over the text to highlight it.</p>
           </div>
           <div data-opt-pdf="image" hidden>
-            <label>Stamp image <input type="file" accept="image/*" data-stamp-file></label>
+            <label>Stamp image <input type="file" accept="${PICTURES}" data-stamp-file></label>
             <label>Stamp width (% of page) <input type="number" data-stamp-width value="33" min="5" max="100"></label>
             <p class="hint">Choose an image, then click the page to place it. Drag with the Select tool to move.</p>
           </div>
@@ -201,6 +202,7 @@ export function mountPdfStudio(host) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
+  const links = fileLinks();
   let pdfjsLib = null, srcDoc = null, srcBytes = null, lib = null, workDoc = null;
   let order = []; // {src: workDoc page index, rot, crop:{t,b,l,r}|null}
   let annotations = []; // per page: {texts, images, shapes, scribble}
@@ -568,10 +570,20 @@ export function mountPdfStudio(host) {
     $('[data-meta-subject]').value = workDoc.getSubject() || '';
     $('[data-meta-keywords]').value = workDoc.getKeywords() || '';
   };
-  const adoptDocument = async (doc, name) => {
+  let opened = 0; // counts opened and created documents: only the last one is shown
+  // What the user can have worked on: every edit of the pages is a step in the history.
+  const work = () => [workDoc, past.at(-1), past.length, future.length, dragState, ...['title', 'author', 'subject', 'keywords'].map(name => $(`[data-meta-${name}]`).value)];
+  const adoptDocument = async (doc, name, own = ++opened, before = work()) => {
+    const bytes = await doc.save();
+    const shown = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+    if (own !== opened) return;
+    if (work().some((value, i) => value !== before[i])) {
+      say(`${name} was not opened, because you changed the document in the meantime. Open it again to replace the document.`);
+      return;
+    }
     workDoc = doc;
-    srcBytes = await doc.save();
-    srcDoc = await pdfjsLib.getDocument({ data: srcBytes.slice() }).promise;
+    srcBytes = bytes;
+    srcDoc = shown;
     order = workDoc.getPages().map((_, i) => ({ src: i, rot: 0, crop: null }));
     annotations = order.map(() => blankAnno());
     selected = 0;
@@ -582,15 +594,18 @@ export function mountPdfStudio(host) {
     await refreshAll();
   };
   const loadPdf = async file => {
+    say('Loading PDF…');
+    await lastSession;
+    const own = ++opened;
+    const before = work();
     try {
-      say('Loading PDF…');
       await ensureLibs();
       const bytes = new Uint8Array(await file.arrayBuffer());
       const doc = await lib.PDFDocument.load(bytes.slice());
-      await adoptDocument(doc, file.name);
-    } catch { say('Could not open that PDF.'); }
+      await adoptDocument(doc, file.name, own, before);
+    } catch { if (own === opened) say('Could not open that PDF.'); }
   };
-  $('[data-open]').addEventListener('change', event => { const f = event.target.files[0]; if (f) loadPdf(f); });
+  onFiles($('[data-open]'), ([file]) => loadPdf(file), { keep: true });
   const reloadSource = async () => { srcDoc = await pdfjsLib.getDocument({ data: (await workDoc.save()).slice() }).promise; };
   const addBlankPage = async (afterIndex = null) => {
     if (!workDoc) { say('Open a PDF first.'); return; }
@@ -609,10 +624,8 @@ export function mountPdfStudio(host) {
   };
   $('[data-add-blank]').addEventListener('click', () => addBlankPage());
   $('[data-add-blank2]').addEventListener('click', () => addBlankPage());
-  $('[data-merge-file]').addEventListener('change', async event => {
-    const f = event.target.files[0];
-    event.target.value = '';
-    if (!f || !workDoc) { if (f) say('Open a PDF first, then merge into it.'); return; }
+  onFiles($('[data-merge-file]'), async ([f]) => {
+    if (!workDoc) { say('Open a PDF first, then merge into it.'); return; }
     try {
       pushHistory('Merge PDF');
       const extra = await lib.PDFDocument.load(await f.arrayBuffer());
@@ -695,11 +708,10 @@ export function mountPdfStudio(host) {
     const w = $('[data-create-w]').value, h = $('[data-create-h]').value, n = $('[data-create-pages]').value;
     $('[data-create-summary]').textContent = `${inchFmt(w)} × ${inchFmt(h)} in (${w} × ${h} pt) · ${n} blank page${Number(n) === 1 ? '' : 's'}`;
   };
-  const openCreateDialog = () => { dialog.hidden = false; renderPresets(); updateCreateSummary(); $('[data-create-name]')?.focus(); };
-  const closeCreateDialog = () => { dialog.hidden = true; };
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
+  const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
+  const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
-  $('[data-create-close]').addEventListener('click', closeCreateDialog);
-  dialog.addEventListener('pointerdown', e => { if (e.target === dialog) closeCreateDialog(); });
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
     host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
     $('[data-create-presets]').style.display = btn.dataset.createTab === 'custom' ? 'none' : '';
@@ -746,18 +758,16 @@ export function mountPdfStudio(host) {
     $('[data-preview]').style.cursor = next === 'draw' || next === 'rect' || next === 'ellipse' || next === 'line' || next === 'highlight' ? 'crosshair' : next === 'hand' ? 'grab' : next === 'select' ? 'default' : 'copy';
   };
   host.querySelectorAll('[data-pdf-tool]').forEach(btn => btn.addEventListener('click', () => setAnnoTool(btn.dataset.pdfTool)));
-  $('[data-stamp-file]').addEventListener('change', async event => {
-    const f = event.target.files[0];
-    if (!f) return;
-    try {
-      const bitmap = await createImageBitmap(f);
-      const c = mkCanvas(bitmap.width, bitmap.height);
-      c.getContext('2d').drawImage(bitmap, 0, 0);
-      bitmap.close?.();
-      pendingStamp = c;
-      say('Stamp image ready. Click the page to place it.');
-    } catch { say('Could not load that stamp image.'); }
-  });
+  const openStamp = fileOpener(file => pictureOf(file, { side: 1200 }), say);
+  onFiles($('[data-stamp-file]'), async ([f]) => {
+    const bitmap = await openStamp(f);
+    if (!bitmap) return;
+    const c = mkCanvas(bitmap.width, bitmap.height);
+    c.getContext('2d').drawImage(bitmap, 0, 0);
+    bitmap.close();
+    pendingStamp = c;
+    say('Stamp image ready. Click the page to place it.');
+  }, { keep: true });
   $('[data-clear-anno]').addEventListener('click', () => {
     if (!order.length) return;
     pushHistory('Clear annotations');
@@ -988,33 +998,27 @@ export function mountPdfStudio(host) {
   let resizeTimer = null;
   const resizeObs = new ResizeObserver(() => { if (!zoomFit) return; clearTimeout(resizeTimer); resizeTimer = setTimeout(() => renderPreview(), 160); });
   resizeObs.observe($('[data-preview-wrap]'));
-  const onEditorKeys = e => {
-    const t = e.target;
-    if (!t || (!host.contains(t) && t !== document.body)) return;
-    if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable) return;
-    const mod = e.ctrlKey || e.metaKey;
-    const k = e.key.toLowerCase();
-    if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
-    if (mod && k === 'y') { e.preventDefault(); redo(); return; }
-    if (mod || e.altKey) return;
-    const map = { v: 'select', h: 'hand', t: 'text', d: 'draw', r: 'highlight', e: 'rect', l: 'line', i: 'image', c: 'crop' };
-    if (map[k]) { setAnnoTool(map[k]); return; }
-    if (e.key === 'ArrowRight') { goToPage(selected + 1); }
-    else if (e.key === 'ArrowLeft') { goToPage(selected - 1); }
-  };
-  document.addEventListener('keydown', onEditorKeys);
+  const shortcuts = bindShortcuts(host, [
+    { keys: 'V', label: 'Select', run: () => setAnnoTool('select') },
+    { keys: 'H', label: 'Hand', run: () => setAnnoTool('hand') },
+    { keys: 'T', label: 'Text', run: () => setAnnoTool('text') },
+    { keys: 'D', label: 'Draw', run: () => setAnnoTool('draw') },
+    { keys: 'R', label: 'Highlight', run: () => setAnnoTool('highlight') },
+    { keys: 'E', label: 'Rectangle', run: () => setAnnoTool('rect') },
+    { keys: 'L', label: 'Line', run: () => setAnnoTool('line') },
+    { keys: 'I', label: 'Image stamp', run: () => setAnnoTool('image') },
+    { keys: 'C', label: 'Crop', run: () => setAnnoTool('crop') },
+    { keys: 'Left', label: 'Previous page', run: () => goToPage(selected - 1) },
+    { keys: 'Right', label: 'Next page', run: () => goToPage(selected + 1) },
+    ...undoKeys(undo, redo),
+  ]);
   const dockModal = document.createElement('div');
   dockModal.className = 'create-dialog dock-dialog';
   dockModal.hidden = true;
   dockModal.innerHTML = `<div class="create-panel" role="dialog" aria-label="Document settings"><div class="create-head"><strong>Document settings</strong><button type="button" class="icon-button" data-dock-close aria-label="Close">✕</button></div><div data-dock-modal-body></div></div>`;
   $('.pdf-editor').append(dockModal);
   dockModal.querySelector('[data-dock-modal-body]').append($('[data-meta-title]')?.closest('.editor-group'), $('[data-open]')?.closest('.editor-group'));
-  const openDockModal = () => { dockModal.hidden = false; };
-  dockModal.querySelector('[data-dock-close]').addEventListener('click', () => { dockModal.hidden = true; });
-  dockModal.addEventListener('pointerdown', e => { if (e.target === dockModal) dockModal.hidden = true; });
-  const menubar = $('[data-menubar]');
-  const closeMenus = () => menubar.querySelectorAll('.menu-list').forEach(el => { el.hidden = true; });
-  host.addEventListener('pointerdown', e => { if (!e.target.closest('.menu')) closeMenus(); });
+  const openDockModal = makeDialog(dockModal, { closer: '[data-dock-close]' }).open;
   const hexRgb = hex => { const n = parseInt(hex.slice(1), 16); return lib.rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255); };
   const embedCanvas = async (doc, canvas) => {
     const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
@@ -1112,7 +1116,7 @@ export function mountPdfStudio(host) {
     return out.save({ useObjectStreams: true });
   };
   const showDownload = (bytes, name, label) => {
-    const link = dl(new Blob([bytes], { type: 'application/pdf' }), name);
+    const link = links.link(new Blob([bytes], { type: 'application/pdf' }), name);
     link.className = 'button primary-button';
     link.textContent = label || ('Download ' + name);
     const holder = $('[data-export-link]');
@@ -1154,7 +1158,7 @@ export function mountPdfStudio(host) {
         files.push({ name: `page-${String(i + 1).padStart(3, '0')}.pdf`, blob: new Blob([bytes], { type: 'application/pdf' }) });
       }
       const packed = await packageFiles(files, 'pdf-pages');
-      const link = dl(packed.blob, packed.name);
+      const link = links.link(packed.blob, packed.name);
       link.className = 'button primary-button';
       link.textContent = 'Download ' + packed.name;
       const holder = $('[data-export-link]');
@@ -1185,20 +1189,15 @@ export function mountPdfStudio(host) {
     else if (act === 'zoom-fit') { zoomFit = true; syncZoomReadout(); renderPreview(); }
     else if (act === 'zoom-100') { zoomFit = false; zoomScale = 1; syncZoomReadout(); renderPreview(); }
     else if (act === 'zoom-200') { zoomFit = false; zoomScale = 2; syncZoomReadout(); renderPreview(); }
-    else if (act === 'shortcuts') say('Shortcuts: V Select · H Hand · T Text · D Draw · R Highlight · E Rectangle · L Line · I Image stamp · C Crop · Arrow keys change page · Ctrl+Z undo · Ctrl+Shift+Z or Ctrl+Y redo.');
+    else if (act === 'shortcuts') say(shortcuts.text());
     else if (act === 'about') say('PDF Studio: page organization, annotations, stamps, crop boxes, and metadata, assembled locally with pdf-lib. Files never leave this device.');
     else if (act.startsWith('tool:')) setAnnoTool(act.slice(5));
     else pageOp(act);
   };
-  menubar.addEventListener('click', event => {
-    const head = event.target.closest('[data-menu]');
-    if (head) { const list = head.parentElement.querySelector('.menu-list'); const was = list.hidden; closeMenus(); list.hidden = !was; return; }
-    const act = event.target.closest('[data-menu-action]');
-    if (act) { closeMenus(); runMenuAction(act.dataset.menuAction); }
-  });
+  bindMenus($('[data-menubar]'), runMenuAction);
   setAnnoTool('select');
   syncHistBtns();
-  (async () => {
+  const lastSession = (async () => {
     const savedPdf = autosave.load();
     if (!savedPdf?.order?.length) return;
     const blob = await autosaveBlobGet('pdf-src').catch(() => null);
@@ -1254,7 +1253,9 @@ export function mountPdfStudio(host) {
   renderThumbs();
   renderPreview();
   return () => {
-    document.removeEventListener('keydown', onEditorKeys);
+    openStamp.close();
+    shortcuts.dispose();
+    links.clear();
     resizeObs.disconnect();
     clearTimeout(zoomTimer);
     clearTimeout(resizeTimer);

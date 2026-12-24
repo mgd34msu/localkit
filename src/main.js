@@ -12,6 +12,7 @@ import { followTextFile, openedFile, textFileField } from './shared/open-text.js
 import { withRemovedNotes } from './shared/svg.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
+import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = withRemovedNotes(Object.assign({}, ...Object.values(modules).filter(Boolean)));
@@ -113,7 +114,6 @@ const state = {
   runHistory: [], pinned: null, lastOutput: null, pendingDiff: false, usage: load('usage', {}), autoChain: null,
 };
 
-const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const toolHref = id => '#/tool/' + encodeURIComponent(id);
 const groupHref = id => '#/category/' + encodeURIComponent(id);
 const size = value => value < 1024 ? `${value} B` : value < 1048576 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1048576).toFixed(1)} MB`;
@@ -256,10 +256,10 @@ function shell(view, arg, activeTool) {
       <tr><td><kbd>${hotkey} K</kbd></td><td>Search tools</td></tr>
       <tr><td><kbd>J</kbd> / <kbd>K</kbd></td><td>Move between tool cards on listing pages</td></tr>
       <tr><td><kbd>Enter</kbd></td><td>Open the highlighted card</td></tr>
-      <tr><td><kbd>R</kbd></td><td>Open a random tool</td></tr>
+      <tr><td><kbd>R</kbd></td><td>Open a random tool, except on a tool's own page</td></tr>
       <tr><td><kbd>?</kbd></td><td>This shortcuts list</td></tr>
       <tr><td><kbd>Esc</kbd></td><td>Close dialogs and menus</td></tr>
-    </tbody></table>
+    </tbody><tbody data-own-shortcuts></tbody></table>
   </dialog>`;
 }
 
@@ -268,7 +268,7 @@ function card(item, compact = false) {
   const saved = state.favorites.includes(item.id);
   return `<article class="tool-card ${compact ? 'compact-card' : ''}"><a href="${toolHref(item.id)}" class="card-link">
     ${glyph(item.group, customIcons[item.id])}<div><h3>${esc(item.name)}</h3>${compact ? '' : `<p>${esc(item.description)}</p>`}</div></a>
-    <button type="button" data-star="${item.id}" class="icon-button favorite ${saved ? 'is-favorite' : ''}" aria-pressed="${saved}" aria-label="${saved ? 'Remove' : 'Add'} favorite ${esc(item.name)}" title="${saved ? 'Remove favorite' : 'Add favorite'}">${icon('star', 17)}</button>
+    <button type="button" data-star="${esc(item.id)}" class="icon-button favorite ${saved ? 'is-favorite' : ''}" aria-pressed="${saved}" aria-label="${saved ? 'Remove' : 'Add'} favorite ${esc(item.name)}" title="${saved ? 'Remove favorite' : 'Add favorite'}">${icon('star', 17)}</button>
   </article>`;
 }
 function cards(items, compact = false) { return `<div class="tool-grid ${compact ? 'compact-grid' : ''}">${items.map(item => card(item, compact)).join('')}</div>`; }
@@ -301,8 +301,8 @@ function home() {
   const collectionsHtml = `<section class="section"><div class="section-head"><div><h2>${icon('layers', 20)} Collections</h2><p>Save your favorites as a named set for quick filtering.</p></div></div><div class="widget-controls"><input data-collection-name placeholder="Collection name" aria-label="Collection name"><button type="button" class="button secondary-button" data-action="create-collection" ${favorites.length ? '' : 'disabled'}>Save favorites as collection</button></div>${Object.entries(collections).map(([name, ids]) => `<div class="collection-row"><div class="section-head"><h3>${esc(name)}</h3><span><a class="subtle-link" href="#/browse?collection=${encodeURIComponent(name)}">View all</a> <button type="button" class="text-button" data-action="delete-collection" data-collection-name="${esc(name)}">Delete</button></span></div>${cards(ids.map(id => byID.get(id)).filter(Boolean).slice(0, 8), true)}</div>`).join('')}</section>`;
   const tray = state.recent.filter(row => row.saved);
   const trayHtml = tray.length ? `<section class="section"><div class="section-head"><div><h2>${icon('file', 20)} File tray</h2><p>Saved copies kept in this browser. Tick files and open them in a tool.</p></div></div><div class="tray-list">${tray.map(row => `<label class="tray-row"><input type="checkbox" data-tray-check value="${esc(row.id)}"><span><strong>${esc(row.name)}</strong><small>${size(row.size)}</small></span></label>`).join('')}</div><button type="button" class="button primary-button" data-action="tray-open">Open ticked files</button></section>` : '';
-  const pipelineCards = allPipelines().map(p => `<button type="button" class="tool-card compact-card pipeline-card" data-action="pipeline" data-recipe="${esc(p.id)}"><span class="card-link"><span class="glyph ${p.glyph || 'lime'}">${icon(p.icon || 'layers', 19)}</span><span><h3>${esc(p.title)}</h3><p>${esc(p.text)}</p></span></span></button>`).join('');
-  const toolChoices = predicate => catalog.filter(predicate).map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  const pipelineCards = allPipelines().map(p => `<button type="button" class="tool-card compact-card pipeline-card" data-action="pipeline" data-recipe="${esc(p.id)}"><span class="card-link"><span class="glyph ${esc(p.glyph || 'lime')}">${icon(p.icon || 'layers', 19)}</span><span><h3>${esc(p.title)}</h3><p>${esc(p.text)}</p></span></span></button>`).join('');
+  const toolChoices = predicate => catalog.filter(predicate).map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('');
   const recipeBuilder = `<div class="recipe-builder"><label class="recipe-field">Name<input data-recipe-name placeholder="Recipe name"></label><label class="recipe-field recipe-field-main">First tool<select data-recipe-step1 aria-label="First tool">${toolChoices(t => t.fields?.some(f => f.type === 'files'))}</select></label><span class="recipe-arrow" aria-hidden="true">→</span><label class="recipe-field recipe-field-main">Then<select data-recipe-step2 aria-label="Second tool">${toolChoices(t => t.fields?.some(f => f.type === 'textarea' || f.type === 'files'))}</select></label><label class="recipe-field recipe-field-kind">Pass on<select data-recipe-kind aria-label="What to pass on"><option value="text">text result</option><option value="files">result files</option></select></label><button type="button" class="button secondary-button" data-action="save-recipe">Save recipe</button></div>${(state.prefs.recipes || []).map(r => `<p class="muted">${esc(r.title)} <button type="button" class="text-button" data-action="delete-recipe" data-recipe-id="${esc(r.id)}">delete</button></p>`).join('')}`;
   const services = state.prefs.services || [];
   const servicesHtml = services.length ? `<section class="section"><div class="section-head"><div><h2>${icon('network', 20)} Services</h2><p>Your homelab shortcuts. Dots show reachability from this browser.</p></div><a class="subtle-link" href="#/settings">Manage</a></div><div class="category-grid">${services.map(service => `<a class="category-card" href="${esc(service.url)}" target="_blank" rel="noreferrer">${glyph('homelab')}<div><h3>${esc(service.name)}</h3><p>${esc(service.url.replace(/^https?:\/\//, ''))}</p></div><span class="service-dot" data-service-url="${esc(service.url)}" title="Checking…"></span></a>`).join('')}</div></section>` : '';
@@ -362,7 +362,7 @@ function browse(group) {
   const title = collection && coll ? `Collection: ${collection}` : group ? groups[group].name : 'All tools';
   const subtitle = collection && coll ? `${items.length} saved tools.` : group ? groups[group].summary : 'Find a tool to run directly in this browser.';
   return `${heading(title, subtitle, group)}
-    <div class="filter-bar"><label class="filter-input">${icon('search', 17)}<input id="catalog-filter" type="search" placeholder="Filter ${collection && coll ? collection.toLowerCase() : group ? groups[group].name.toLowerCase() : 'tools'}…" aria-label="Filter tools"></label><span id="filter-count">${items.length} tools</span></div>
+    <div class="filter-bar"><label class="filter-input">${icon('search', 17)}<input id="catalog-filter" type="search" placeholder="Filter ${esc(collection && coll ? collection.toLowerCase() : group ? groups[group].name.toLowerCase() : 'tools')}…" aria-label="Filter tools"></label><span id="filter-count">${items.length} tools</span></div>
     <div id="catalog-items">${browseItemsHtml(items, group, Boolean(collection && coll))}</div>`;
 }
 function empty(symbol, title, description) {
@@ -378,7 +378,7 @@ function customListHtml() {
   return stored.map(entry => `<p class="muted">${esc(entry.name || entry.id)} <code>${esc(entry.id)}</code> <button type="button" class="text-button" data-action="delete-custom" data-custom-id="${esc(entry.id)}">delete</button></p>`).join('');
 }
 function watchRulesHtml() {
-  const options = selected => `<option value="drop" ${selected === 'drop' ? 'selected' : ''}>Matching tool (drop routing)</option>${allPipelines().map(p => `<option value="recipe:${p.id}" ${selected === 'recipe:' + p.id ? 'selected' : ''}>Recipe: ${esc(p.title)}</option>`).join('')}${catalog.filter(t => t.fields?.some(f => f.type === 'files')).map(t => `<option value="tool:${t.id}" ${selected === 'tool:' + t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}`;
+  const options = selected => `<option value="drop" ${selected === 'drop' ? 'selected' : ''}>Matching tool (drop routing)</option>${allPipelines().map(p => `<option value="recipe:${esc(p.id)}" ${selected === 'recipe:' + p.id ? 'selected' : ''}>Recipe: ${esc(p.title)}</option>`).join('')}${catalog.filter(t => t.fields?.some(f => f.type === 'files')).map(t => `<option value="tool:${esc(t.id)}" ${selected === 'tool:' + t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}`;
   return (state.prefs.watchRules || []).map((rule, index) => `<div class="widget-controls watch-rule-row"><label class="settings-field">Extension<input data-rule-ext="${index}" value="${esc(rule.ext || '')}" placeholder="log"></label><label class="settings-field watch-rule-action">Then<select data-rule-action="${index}">${options(rule.action || 'drop')}</select></label><button type="button" class="text-button" data-action="delete-watch-rule" data-rule-index="${index}">Remove</button></div>`).join('');
 }
 function settings() {
@@ -429,10 +429,10 @@ function privacy() {
 
 function fieldMarkup(field) {
   const { id, label, type, value, options, accept, multiple, placeholder, min, max, step } = field;
-  if (type === 'files') return `<div class="form-field file-field"><label class="file-select">${icon('upload', 20)}<span>${esc(label)}</span><input name="${id}" type="file" ${accept ? `accept="${esc(accept)}"` : ''} ${multiple ? 'multiple' : ''} ${field.directory ? 'webkitdirectory multiple' : ''}></label><div class="selected-files" data-selected="${id}"></div></div>`;
-  if (type === 'checkbox') return `<label class="check-field"><input name="${id}" type="checkbox" ${value ? 'checked' : ''}> <span>${esc(label)}</span></label>`;
-  const attrs = `${min != null ? `min="${min}"` : ''} ${max != null ? `max="${max}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
-  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${id}" placeholder="${esc(placeholder)}" spellcheck="false">${esc(value)}</textarea>` : type === 'select' ? `<select name="${id}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${id}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
+  if (type === 'files') return `<div class="form-field file-field"><label class="file-select">${icon('upload', 20)}<span>${esc(label)}</span><input name="${esc(id)}" type="file" ${accept ? `accept="${esc(accept)}"` : ''} ${multiple ? 'multiple' : ''} ${field.directory ? 'webkitdirectory multiple' : ''}></label><div class="selected-files" data-selected="${esc(id)}"></div></div>`;
+  if (type === 'checkbox') return `<label class="check-field"><input name="${esc(id)}" type="checkbox" ${value ? 'checked' : ''}> <span>${esc(label)}</span></label>`;
+  const attrs = `${min != null ? `min="${esc(min)}"` : ''} ${max != null ? `max="${esc(max)}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
+  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${esc(id)}" placeholder="${esc(placeholder)}" spellcheck="false">${esc(value)}</textarea>` : type === 'select' ? `<select name="${esc(id)}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${esc(id)}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
 }
 const PIPELINES = [
   { id: 'pdf-text', title: 'PDF text to keywords', text: 'Extract PDF text, then send it to the keyword extractor.', glyph: 'rose', icon: 'pdf', steps: ['pdf-to-text', 'keyword-extractor'], kind: 'text' },
@@ -462,7 +462,7 @@ function dropBanner(item) {
   const label = files.length === 1 ? `${esc(files[0].name)} (${size(files[0].size)})` : `${files.length} files dropped`;
   const alternatives = dropState.candidates.filter(id => id !== item.id && byID.has(id)).slice(0, 6);
   const ext = extChain(files[0].name)[0] || sniffedExts.get(files[0])?.[0] || '';
-  const buttons = alternatives.map(id => `<span class="drop-alt"><button type="button" class="button secondary-button" data-action="drop-alt" data-drop-tool="${id}">${esc(byID.get(id).name)}</button><button type="button" class="icon-button" data-action="drop-default" data-drop-tool="${id}" data-drop-ext="${esc(ext)}" title="Always open .${esc(ext)} files here" aria-label="Always open .${esc(ext)} files in ${esc(byID.get(id).name)}">${icon('star', 13)}</button></span>`).join('');
+  const buttons = alternatives.map(id => `<span class="drop-alt"><button type="button" class="button secondary-button" data-action="drop-alt" data-drop-tool="${esc(id)}">${esc(byID.get(id).name)}</button><button type="button" class="icon-button" data-action="drop-default" data-drop-tool="${esc(id)}" data-drop-ext="${esc(ext)}" title="Always open .${esc(ext)} files here" aria-label="Always open .${esc(ext)} files in ${esc(byID.get(id).name)}">${icon('star', 13)}</button></span>`).join('');
   const seen = files.length === 1 ? state.recent.find(row => row.name === files[0].name && row.size === files[0].size) : null;
   const seenText = seen && seen.tool !== item.id && byID.has(seen.tool) ? ` Last opened in ${esc(byID.get(seen.tool).name)}.` : '';
   const pipelineButtons = allPipelines().filter(p => dropState.candidates.includes(p.steps[0])).map(p => `<button type="button" class="button secondary-button" data-action="drop-pipeline" data-recipe="${esc(p.id)}">Pipeline: ${esc(p.title)}</button>`).join('');
@@ -617,7 +617,7 @@ function fillDropPreview() {
   const file = dropState?.files?.[0];
   if (!host || !file) return;
   if (file.type.startsWith('image/')) {
-    const url = URL.createObjectURL(file);
+    const url = resultURL(file);
     host.innerHTML = `<img src="${url}" alt="" style="height:32px;border-radius:6px;vertical-align:middle">`;
   } else if (file.type.startsWith('text/') || /\.(json|csv|md|txt|html|xml|ya?ml|toml|log|ndjson)$/i.test(file.name)) {
     file.text().then(text => { if (host.isConnected) host.textContent = '"' + text.replace(/\s+/g, ' ').trim().slice(0, 70) + '"'; }).catch(() => {});
@@ -637,8 +637,8 @@ function toolPage(item, paneIndex = 0, nextId = '') {
     <button class="button secondary-button" data-action="qr-page" title="QR code for this page">${icon('qr', 17)}<span>QR</span></button>
     <button class="button secondary-button" data-action="pin-tool" aria-pressed="${pinnedTool}" title="Pin this tool to the home page">${icon('pin', 17)}<span>${pinnedTool ? 'Pinned' : 'Pin to home'}</span></button>
     <button class="button secondary-button" data-action="popout" title="Open this tool in a separate window">${icon('external', 17)}<span>Pop out</span></button>
-    <button class="button secondary-button favorite ${saved ? 'is-favorite' : ''}" data-star="${item.id}" aria-pressed="${saved}">${icon('star', 18)}<span>${saved ? 'Saved' : 'Favorite'}</span></button></div>
-  ${item.run ? `<div class="preset-bar"><label>Preset <select id="preset-select" aria-label="Load a saved preset">${presetOptions(item)}</select></label><button type="button" class="button secondary-button" data-action="save-preset">Save preset</button><button type="button" class="button secondary-button" data-action="delete-preset" ${Object.keys(state.presets[item.id] || {}).length ? '' : 'disabled'}>Delete preset</button><label>Send output to <select data-send-output data-pane="${paneIndex}" aria-label="Send this tool's output to the next tool"><option value="">None</option>${catalog.map(t => `<option value="${t.id}" ${nextId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>${item.sample ? '<button type="button" class="button secondary-button" data-action="sample-tool">Try sample</button>' : ''}${nextId ? '<button type="button" class="button secondary-button" data-action="save-chain-recipe">Save chain as recipe</button>' : ''}</div>` : ''}
+    <button class="button secondary-button favorite ${saved ? 'is-favorite' : ''}" data-star="${esc(item.id)}" aria-pressed="${saved}">${icon('star', 18)}<span>${saved ? 'Saved' : 'Favorite'}</span></button></div>
+  ${item.run ? `<div class="preset-bar"><label>Preset <select id="preset-select" aria-label="Load a saved preset">${presetOptions(item)}</select></label><button type="button" class="button secondary-button" data-action="save-preset">Save preset</button><button type="button" class="button secondary-button" data-action="delete-preset" ${Object.keys(state.presets[item.id] || {}).length ? '' : 'disabled'}>Delete preset</button><label>Send output to <select data-send-output data-pane="${paneIndex}" aria-label="Send this tool's output to the next tool"><option value="">None</option>${catalog.map(t => `<option value="${esc(t.id)}" ${nextId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>${item.sample ? '<button type="button" class="button secondary-button" data-action="sample-tool">Try sample</button>' : ''}${nextId ? '<button type="button" class="button secondary-button" data-action="save-chain-recipe">Save chain as recipe</button>' : ''}</div>` : ''}
   ${dropBanner(item)}
   <div id="tool-widget"></div>
   ${item.run ? `<div class="tool-layout"><section class="tool-panel"><div class="panel-heading"><h2>Input</h2><button data-action="reset-tool" class="text-button">Reset</button></div>
@@ -675,7 +675,7 @@ function recipeFieldEditors(item, values, index) {
   const primary = fields.find(field => field.type === 'textarea' || field.type === 'text');
   return fields.filter(field => field.type !== 'files' && field !== primary).map(field => {
     const current = Object.hasOwn(values, field.id) ? values[field.id] : field.value;
-    const key = `data-step-field="${index}:${field.id}"`;
+    const key = `data-step-field="${index}:${esc(field.id)}"`;
     let control;
     if (field.type === 'checkbox') control = `<input type="checkbox" ${key} ${current ? 'checked' : ''}>`;
     else if (field.type === 'number') control = `<input type="number" ${key} value="${esc(current ?? '')}">`;
@@ -694,7 +694,7 @@ function recipeStepRows() {
   const runnable = catalog.filter(tool => tool.run);
   return recipeDraft.steps.map((step, index) => {
     const item = byID.get(step.id);
-    const options = `<option value="">Choose a tool…</option>` + runnable.map(tool => `<option value="${tool.id}" ${tool.id === step.id ? 'selected' : ''}>${esc(tool.name)}</option>`).join('');
+    const options = `<option value="">Choose a tool…</option>` + runnable.map(tool => `<option value="${esc(tool.id)}" ${tool.id === step.id ? 'selected' : ''}>${esc(tool.name)}</option>`).join('');
     const kindSelect = index > 0 ? `<select data-step-kind="${index}" aria-label="Step ${index + 1} input kind">${[['auto', 'Auto'], ['text', 'Text'], ['files', 'Files']].map(([value, label]) => `<option value="${value}" ${step.kind === value ? 'selected' : ''}>${label}</option>`).join('')}</select>` : '';
     const editors = item ? `<details class="recipe-step-values"><summary>Step values</summary><div class="recipe-step-fields">${recipeFieldEditors(item, step.values || {}, index) || '<p class="muted">No extra values.</p>'}</div></details>` : '';
     return `<div class="recipe-step-row"><span class="recipe-step-num">${index + 1}</span><select data-step-tool="${index}" aria-label="Step ${index + 1} tool">${options}</select>${kindSelect}<span class="recipe-step-actions"><button type="button" class="text-button" data-step-move="-1" data-step="${index}" aria-label="Move step up">↑</button><button type="button" class="text-button" data-step-move="1" data-step="${index}" aria-label="Move step down">↓</button><button type="button" class="text-button" data-step-remove="${index}" aria-label="Remove step">×</button></span>${editors}</div>`;
@@ -784,14 +784,14 @@ function wireRecipesPage() {
     const value = root.querySelector('#recipe-input')?.value || '';
     const detected = detectKind(value);
     if (!detected) { detectEl.textContent = ''; return; }
-    const buttons = detected.ids.map(id => `<button type="button" class="text-button" data-detect-pick="${id}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
+    const buttons = detected.ids.map(id => `<button type="button" class="text-button" data-detect-pick="${esc(id)}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
     detectEl.innerHTML = `${esc(detected.label)} — start with: ${buttons}`;
   };
   const showFileDetect = files => {
     if (!files.length) return;
     const candidates = dropCandidates(files).slice(0, 3);
     if (!candidates.length) return;
-    const buttons = candidates.map(id => `<button type="button" class="text-button" data-detect-pick="${id}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
+    const buttons = candidates.map(id => `<button type="button" class="text-button" data-detect-pick="${esc(id)}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
     detectEl.innerHTML = `File looks like ${esc(files[0].name)} — start with: ${buttons}`;
   };
   const renderOutput = async (output, batchTexts) => {
@@ -1479,16 +1479,16 @@ function hydrateLibrary() {
 }
 function libraryRow(entry) {
   const kind = LIBRARY_KINDS.find(k => k.id === libraryKindOf(entry)) || LIBRARY_KINDS[LIBRARY_KINDS.length - 1];
-  return `<article class="library-row" data-lib-row="${entry.id}">
-    <span class="library-thumb" data-lib-thumb="${entry.id}" aria-hidden="true">${icon(kind.icon, 20)}</span>
-    <div class="library-meta"><h3 data-lib-name="${entry.id}">${esc(entry.name)}</h3>
+  return `<article class="library-row" data-lib-row="${esc(entry.id)}">
+    <span class="library-thumb" data-lib-thumb="${esc(entry.id)}" aria-hidden="true">${icon(kind.icon, 20)}</span>
+    <div class="library-meta"><h3 data-lib-name="${esc(entry.id)}">${esc(entry.name)}</h3>
     <p><a href="${toolHref(entry.tool)}">${esc(entry.toolName || entry.tool)}</a> · ${size(entry.size || 0)} · ${new Date(entry.time).toLocaleString()}</p></div>
     <div class="library-actions">
-      <button type="button" class="button secondary-button" data-action="lib-open" data-id="${entry.id}">Open</button>
-      <button type="button" class="button secondary-button" data-action="lib-open-with" data-id="${entry.id}">Open with…</button>
-      <button type="button" class="button secondary-button" data-action="lib-rename" data-id="${entry.id}">Rename</button>
-      <a class="button secondary-button" data-library-download data-lib-download="${entry.id}" href="#" download="${esc(entry.name)}">Download</a>
-      <button type="button" class="icon-button library-delete" data-action="lib-delete" data-id="${entry.id}" title="Delete file" aria-label="Delete ${esc(entry.name)}">${icon('trash', 16)}</button>
+      <button type="button" class="button secondary-button" data-action="lib-open" data-id="${esc(entry.id)}">Open</button>
+      <button type="button" class="button secondary-button" data-action="lib-open-with" data-id="${esc(entry.id)}">Open with…</button>
+      <button type="button" class="button secondary-button" data-action="lib-rename" data-id="${esc(entry.id)}">Rename</button>
+      <a class="button secondary-button" data-library-download data-lib-download="${esc(entry.id)}" href="#" download="${esc(entry.name)}">Download</a>
+      <button type="button" class="icon-button library-delete" data-action="lib-delete" data-id="${esc(entry.id)}" title="Delete file" aria-label="Delete ${esc(entry.name)}">${icon('trash', 16)}</button>
     </div>
   </article>`;
 }
@@ -2008,7 +2008,7 @@ function wireForm(item, pending, root = document) {
       remember(selected.get(fileField.id), item);
       if (item.live) run();
     }
-    control.addEventListener('change', () => accept(control.files));
+    onFiles(control, accept, { keep: !fileField.directory });
     form.querySelector(`[data-selected="${fileField.id}"]`).addEventListener('click', event => {
       const index = event.target.closest('[data-remove-file]')?.dataset.removeFile;
       if (index === undefined) return;
@@ -2170,23 +2170,17 @@ function openSearch() {
   drawSearch();
   input.focus();
 }
-async function copyText(value, message = 'Copied to clipboard.') {
-  try {
-    if (navigator.clipboard && isSecureContext) await navigator.clipboard.writeText(value);
-    else {
-      const element = document.createElement('textarea');
-      element.className = 'clipboard-helper';
-      element.value = value;
-      document.body.append(element);
-      element.select();
-      const copied = document.execCommand('copy');
-      element.remove();
-      if (!copied) throw new Error('Clipboard unavailable.');
-    }
-    toast(message);
-  } catch {
-    toast('Clipboard unavailable. Select and copy the result.');
-  }
+const copyText = (value, message = 'Copied to clipboard.') => copyAndSay(value, toast, message);
+// The app's shortcuts, followed by those of the Studio on the page.
+function openShortcuts() {
+  const dialog = document.querySelector('#shortcuts-dialog');
+  if (!dialog) return;
+  dialog.querySelector('[data-own-shortcuts]').innerHTML = activeShortcuts().map(({ keys, label }, i) => `${i ? '' : '<tr><th colspan="2" scope="rowgroup">In this Studio</th></tr>'}<tr><td><kbd>${esc(keys)}</kbd></td><td>${esc(label)}</td></tr>`).join('');
+  dialog.showModal();
+}
+function openRandomTool() {
+  const item = catalog[Math.floor(Math.random() * catalog.length)];
+  if (item) location.hash = toolHref(item.id);
 }
 function updateStar(button) {
   const id = button.dataset.star;
@@ -2280,12 +2274,8 @@ app.addEventListener('click', async event => {
     case 'search': openSearch(); break;
     case 'close-search': dialog.close(); break;
     case 'close-shortcuts': document.querySelector('#shortcuts-dialog')?.close(); break;
-    case 'shortcuts': document.querySelector('#shortcuts-dialog')?.showModal(); break;
-    case 'random-tool': {
-      const item = catalog[Math.floor(Math.random() * catalog.length)];
-      if (item) location.hash = toolHref(item.id);
-      break;
-    }
+    case 'shortcuts': openShortcuts(); break;
+    case 'random-tool': openRandomTool(); break;
     case 'pin-tool': {
       const [, routeId] = currentRoute();
       const pinned = new Set(state.prefs.pinnedTools || []);
@@ -2361,6 +2351,7 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'screen-ocr': {
+      if (!navigator.mediaDevices?.getDisplayMedia) { toast(whyUnavailable('This browser cannot capture the screen.')); break; }
       try {
         toast('Choose a screen or window to OCR…');
         const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
@@ -2495,8 +2486,8 @@ app.addEventListener('click', async event => {
       const textTools = text != null ? catalog.filter(tool => tool.id !== current && tool.fields?.some(field => field.type === 'textarea')).sort(byFavorite).slice(0, 14) : [];
       const fileTools = state.lastOutput?.files?.length ? catalog.filter(tool => tool.id !== current && tool.fields?.some(field => field.type === 'files')).sort(byFavorite).slice(0, 14) : [];
       panel.innerHTML = [
-        ...textTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${tool.id}" data-kind="text">${esc(tool.name)}</button>`),
-        ...fileTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${tool.id}" data-kind="files">${esc(tool.name)}</button>`),
+        ...textTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${esc(tool.id)}" data-kind="text">${esc(tool.name)}</button>`),
+        ...fileTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${esc(tool.id)}" data-kind="files">${esc(tool.name)}</button>`),
       ].join('') || '<span class="result-note">Run a tool first.</span>';
       panel.hidden = false;
       break;
@@ -2592,7 +2583,7 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'watch-pick': {
-      if (!window.showDirectoryPicker) { toast('Folder watching needs Chromium with File System Access.'); break; }
+      if (!window.showDirectoryPicker) { toast(whyUnavailable('Folder watching needs Chromium with File System Access.')); break; }
       try {
         let handle = await watchIdb('get').catch(() => null);
         if (handle && await handle.requestPermission({ mode: 'read' }).catch(() => 'denied') === 'granted') {
@@ -2708,15 +2699,19 @@ app.addEventListener('click', async event => {
     case 'camera-intake': {
       let stream;
       try { stream = await navigator.mediaDevices.getUserMedia({ video: true }); }
-      catch { toast('Camera access was denied or unavailable.'); break; }
+      catch { toast(whyUnavailable('Camera access was denied or unavailable.')); break; }
       const overlay = document.createElement('div');
       overlay.className = 'camera-intake';
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-label', 'Take a photo');
       overlay.innerHTML = '<video autoplay playsinline muted></video><div class="widget-controls"><button type="button" class="button primary-button" data-capture>Capture photo</button><button type="button" class="button secondary-button" data-cancel>Cancel</button></div>';
       document.body.append(overlay);
       const video = overlay.querySelector('video');
       video.srcObject = stream;
-      const finish = file => { stream.getTracks().forEach(track => track.stop()); overlay.remove(); if (file) intake([file]); };
-      overlay.querySelector('[data-cancel]').addEventListener('click', () => finish(null));
+      const camera = makeDialog(overlay, { closer: '[data-cancel]', first: '[data-capture]', onClose() { stream.getTracks().forEach(track => track.stop()); overlay.remove(); } });
+      camera.open();
+      addEventListener('hashchange', camera.close, { once: true });
+      const finish = file => { camera.close(); if (file) intake([file]); };
       overlay.querySelector('[data-capture]').addEventListener('click', () => {
         const canvas = document.createElement('canvas');
         canvas.width = video.videoWidth || 1280;
@@ -2860,7 +2855,7 @@ app.addEventListener('click', async event => {
       const dialog = document.querySelector('#lib-open-dialog');
       if (!entry || !dialog) break;
       dialog.querySelector('[data-lib-dialog-title]').textContent = `Open "${entry.name}" with…`;
-      dialog.querySelector('[data-lib-targets]').innerHTML = compatibleTools(entry).map(tool => `<button type="button" class="button secondary-button" data-action="lib-open-target" data-id="${entry.id}" data-lib-target="${tool.id}">${glyph(tool.group, customIcons[tool.id])} ${esc(tool.name)}</button>`).join('');
+      dialog.querySelector('[data-lib-targets]').innerHTML = compatibleTools(entry).map(tool => `<button type="button" class="button secondary-button" data-action="lib-open-target" data-id="${esc(entry.id)}" data-lib-target="${esc(tool.id)}">${glyph(tool.group, customIcons[tool.id])} ${esc(tool.name)}</button>`).join('');
       dialog.showModal();
       break;
     }
@@ -2924,7 +2919,8 @@ app.addEventListener('click', async event => {
   }
 });
 app.addEventListener('change', async ({ target }) => {
-  if (target.id === 'universal-file') intake(target.files);
+  if (target.id === 'universal-file') intake(takeFiles(target));
+  if (target.matches?.('#recipe-files, [data-tls-cert-file], [data-tls-key-file]')) takeFiles(target, { keep: true });
   if (target.hasAttribute?.('data-send-output')) {
     const [, arg] = currentRoute();
     const pane = Number(target.dataset.pane || 0);
@@ -2950,7 +2946,7 @@ app.addEventListener('change', async ({ target }) => {
     return;
   }
   if (target.id === 'profile-import') {
-    const [file] = target.files;
+    const [file] = takeFiles(target);
     if (!file) return;
     try {
       let parsed = JSON.parse(await file.text());
@@ -2997,8 +2993,9 @@ app.addEventListener('input', ({ target }) => {
     document.querySelector('#filter-count').textContent = `${items.length} tools`;
   }
 });
-document.addEventListener('keydown', event => {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); openSearch(); return; }
+// On window, so that a Studio on the page handles its own shortcuts first.
+window.addEventListener('keydown', event => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !event.defaultPrevented) { event.preventDefault(); openSearch(); return; }
   const dialog = document.querySelector('#search-dialog');
   if (!dialog?.open) return;
   const items = [...dialog.querySelectorAll('.search-item')];
@@ -3107,10 +3104,10 @@ window.addEventListener('vite:preloadError', () => {
   }
 });
 let jkIndex = -1;
-document.addEventListener('keydown', event => {
+window.addEventListener('keydown', event => {
   const target = event.target;
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName) || target?.isContentEditable;
-  if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (typing || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || layerOpen()) return;
   const view = currentRoute()[0];
   if ((event.key === 'j' || event.key === 'k') && ['', 'browse', 'category', 'favorites', 'recent'].includes(view)) {
     const cards = [...document.querySelectorAll('#main .card-link, #main .category-card')].filter(el => el.offsetParent !== null);
@@ -3128,8 +3125,9 @@ document.addEventListener('keydown', event => {
     if (focused) { event.preventDefault(); focused.click(); }
     return;
   }
-  if (event.key === '?') { document.querySelector('#shortcuts-dialog')?.showModal(); return; }
-  if (event.key === 'r') { const item = catalog[Math.floor(Math.random() * catalog.length)]; if (item) location.hash = toolHref(item.id); }
+  // Studios, games and other widgets use single letters themselves; [data-own-keys] marks one that needs every key.
+  if (event.key === '?' && !document.querySelector('[data-own-keys]')) { openShortcuts(); return; }
+  if (event.key === 'r' && view !== 'tool') openRandomTool();
 });
 document.addEventListener('click', event => {
   if (event.target.closest('[data-create-go], [data-create]')) setTimeout(() => window.scrollTo(0, 0), 80);
