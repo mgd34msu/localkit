@@ -1,11 +1,15 @@
-import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, chownSync, constants, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
+import { isIP } from 'node:net';
+import { hostname, networkInterfaces } from 'node:os';
 import { createSecureContext } from 'node:tls';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { dirname, extname, resolve, sep } from 'node:path';
+import { createHmac, createPrivateKey, randomBytes, randomInt, scrypt, timingSafeEqual, X509Certificate } from 'node:crypto';
+import { dirname, extname, relative, resolve, sep } from 'node:path';
+import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const serverDir = dirname(fileURLToPath(import.meta.url));
 const root = resolve(serverDir, 'dist');
@@ -17,403 +21,563 @@ const types = {
   '.json': 'application/json; charset=utf-8', '.woff2': 'font/woff2', '.woff': 'font/woff',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json',
 };
+
+// Settings, lowest to highest precedence:
+// defaults < saved settings (localkit-server.json) < .env file < environment variables.
+// An empty value counts as not set. A value that cannot be used ends the start with a message.
+function stop(message) {
+  console.error(`LocalKit did not start: ${message}`);
+  process.exit(1);
+}
+function readIfPresent(path) {
+  try { return readFileSync(path, 'utf8'); }
+  catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) return '';
+    return stop(`${path} cannot be read (${error.code}). Check its owner and permissions.`);
+  }
+}
+function parseDotEnv(text) {
+  const values = {};
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.trim().match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/);
+    if (!match) continue;
+    // A comment starts at a # after a space. Inside quotes a # belongs to the value.
+    const quoted = match[2].match(/^\s*(["'])(.*?)\1\s*(?:#.*)?$/);
+    values[match[1]] = quoted ? quoted[2] : match[2].replace(/\s#.*$/, '').trim();
+    if (match[1] === 'LOCALKIT_PASSWORD' && !quoted && /\S\s+#/.test(match[2])) console.error('.env: in LOCALKIT_PASSWORD, the text after " #" is a comment. Put the password in quotes if it belongs to it.');
+  }
+  return values;
+}
+const dotEnvFile = resolve(serverDir, '.env');
+const dotEnv = parseDotEnv(readIfPresent(dotEnvFile));
+const envValue = name => process.env[name] || dotEnv[name] || undefined;
+
+// Settings changed in the app and uploaded certificates are kept in one folder. Files from before
+// LOCALKIT_DATA was set, next to server.mjs, are still read until the folder has its own.
+const dataDir = resolve(serverDir, envValue('LOCALKIT_DATA') || '.');
+const configFile = resolve(dataDir, 'localkit-server.json');
+try { mkdirSync(dataDir, { recursive: true }); } catch { /* canSave() tells Settings */ }
+const tlsDir = resolve(dataDir, 'localkit-tls');
+const pairIn = dir => [resolve(dir, 'cert.pem'), resolve(dir, 'key.pem')];
+const [uploadedCert, uploadedKey] = pairIn(tlsDir);
+const savedFile = [configFile, resolve(serverDir, 'localkit-server.json')].find(existsSync) || configFile;
+const legacyBindFile = resolve(serverDir, 'localkit-bind.json');
+function readSaved(path) {
+  const text = readIfPresent(path);
+  if (!text.trim()) return {};
+  let value;
+  try { value = JSON.parse(text); } catch { /* reported below */ }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) stop(`${path} is damaged. Repair it, or delete it to start with the default settings (this also removes a password set in Settings).`);
+  return value;
+}
+let saved = readSaved(savedFile);
+if (!saved.host) {
+  const legacy = readSaved(legacyBindFile).host;
+  if (['127.0.0.1', '0.0.0.0'].includes(legacy)) saved.host = legacy;
+}
+
+const isPort = value => Number.isInteger(value) && value >= 1 && value <= 65535;
+const readers = {
+  port: ['a whole number from 1 to 65535', value => isPort(Number(value)) && /^\d+$/.test(value) ? Number(value) : undefined],
+  yesNo: ['1, true, yes or on, or 0, false, no or off', value => /^(1|true|yes|on)$/i.test(value) ? true : /^(0|false|no|off)$/i.test(value) ? false : undefined],
+  host: ['an address such as 0.0.0.0 or 127.0.0.1', value => /^[^\s/]+$/.test(value) ? value === 'localhost' ? '127.0.0.1' : shortAddress(value.replace(/^\[(.*)\]$/, '$1')) : undefined],
+};
+// One spelling per IPv6 address, the one that browsers use.
+function shortAddress(host) {
+  try { return isIP(host) === 6 ? new URL(`http://[${host}]`).hostname.slice(1, -1) : host; } catch { return host; }
+}
+function setting(variable, savedKey, [expected, read]) {
+  for (const [values, name, place] of [[process.env, variable, 'the environment'], [dotEnv, variable, dotEnvFile], [saved, savedKey, savedFile]]) {
+    const raw = values[name];
+    if (raw == null || raw === '') continue;
+    const value = read(String(raw).trim());
+    return value === undefined ? stop(`${name} must be ${expected}, but it is ${JSON.stringify(raw)} in ${place}.`) : value;
+  }
+  return undefined;
+}
+const inContainer = setting('LOCALKIT_CONTAINER', null, readers.yesNo) || false;
+const allowCustomTools = setting('LOCALKIT_ALLOW_CUSTOM_TOOLS', null, readers.yesNo) || false;
+const [certVariable, keyVariable] = ['TLS_CERT', 'TLS_KEY'].map(name => envValue(name) ? name : name + '_PATH');
+const [envCert, envKey] = [envValue(certVariable), envValue(keyVariable)];
+// What a start uses. After a change it tells what the next start will do.
+function settingsAtStart() {
+  const uploadedPair = [tlsDir, resolve(serverDir, 'localkit-tls')].map(pairIn).find(pair => pair.every(existsSync)) || (saved.tlsUploaded ? [uploadedCert, uploadedKey] : [null, null]);
+  const [certPath, keyPath] = [envCert, envKey].map((path, i) => path ? resolve(serverDir, path) : uploadedPair[i]);
+  return {
+    host: setting('HOST', 'host', readers.host) || '0.0.0.0',
+    httpPort: setting('PORT', 'httpPort', readers.port) || 8318,
+    httpsPort: setting('HTTPS_PORT', 'httpsPort', readers.port) || 443,
+    httpsEnabled: setting('HTTPS_ENABLED', envCert && envKey ? null : 'httpsEnabled', readers.yesNo) ?? Boolean(certPath || keyPath),
+    certPath, keyPath,
+  };
+}
+const state = {
+  ...settingsAtStart(),
+  httpsProblem: null, // why HTTPS is off although it is switched on
+  passwordHash: null, passwordSource: null,
+  httpServer: null, httpsServer: null,
+};
+const hosts = new Set(['127.0.0.1', '0.0.0.0', state.host]);
+
 const policy = [
-  "default-src 'none'", `script-src 'self' 'wasm-unsafe-eval'${process.env.LOCALKIT_ALLOW_CUSTOM_TOOLS ? " 'unsafe-eval'" : ''}`, "style-src 'self' 'unsafe-inline'",
+  "default-src 'none'", `script-src 'self' 'wasm-unsafe-eval'${allowCustomTools ? " 'unsafe-eval'" : ''}`, "style-src 'self' 'unsafe-inline'",
   "img-src 'self' blob: data:", "media-src 'self' blob: data:", "font-src 'self' blob: data:",
   "connect-src 'self' blob: data:", "worker-src 'self' blob:", "frame-src 'self' blob:",
   "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "object-src 'none'",
 ].join('; ');
+// The page itself may contact only this server. Tools that contact other addresses do it in this worker.
+const requestWorker = '/lan-request.js';
+const requestWorkerPolicy = "default-src 'none'; script-src 'self'; connect-src http: https:";
 
-// Server configuration, lowest to highest precedence:
-// defaults < persisted settings (localkit-server.json) < .env file < environment variables.
-// Keys: HOST, PORT (HTTP), HTTPS_PORT, HTTPS_ENABLED (1/0), TLS_CERT, TLS_KEY,
-// LOCALKIT_PASSWORD (or precomputed LOCALKIT_PASSWORD_HASH) for optional Basic auth.
-const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
-function hashPassword(password) {
+// Password. A check is slow on purpose, so two at most run at a time, outside the main thread.
+// A password that was right is remembered, as a keyed hash, until the password changes.
+const scryptAsync = promisify(scrypt);
+const checks = { running: 0, waiting: [] };
+async function slowly(work) {
+  if (checks.running < 2) checks.running++;
+  else await new Promise(done => checks.waiting.push(done));
+  try { return await work(); }
+  finally { if (checks.waiting.length) checks.waiting.shift()(); else checks.running--; }
+}
+function parseHash(stored) {
+  const match = /^scrypt\$(\d+)\$(\d+)\$(\d+)\$((?:[\da-f]{2})+)\$((?:[\da-f]{2}){16,})$/i.exec(stored);
+  if (!match) return null;
+  const [N, r, p] = match.slice(1, 4).map(Number);
+  return { salt: Buffer.from(match[4], 'hex'), key: Buffer.from(match[5], 'hex'), options: { N, r, p, maxmem: 128 * r * (N + p + 8) } };
+}
+async function hashPassword(password) {
   const salt = randomBytes(16);
-  const key = scryptSync(String(password), salt, 64, SCRYPT);
-  return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('hex')}$${key.toString('hex')}`;
+  const [N, r, p] = [16384, 8, 1];
+  const key = await slowly(() => scryptAsync(password, salt, 64, { N, r, p, maxmem: 64 * 1024 * 1024 }));
+  return `scrypt$${N}$${r}$${p}$${salt.toString('hex')}$${key.toString('hex')}`;
 }
-function verifyPassword(password, stored) {
-  try {
-    const [scheme, n, r, p, saltHex, keyHex] = String(stored || '').split('$');
-    if (scheme !== 'scrypt') return false;
-    const key = scryptSync(String(password), Buffer.from(saltHex, 'hex'), 64, { N: Number(n), r: Number(r), p: Number(p), maxmem: SCRYPT.maxmem });
-    const expected = Buffer.from(keyHex, 'hex');
-    return key.length === expected.length && timingSafeEqual(key, expected);
-  } catch { return false; }
+async function passwordMatches(password, stored) {
+  const { salt, key, options } = parseHash(stored);
+  return timingSafeEqual(await slowly(() => scryptAsync(password, salt, key.length, options)), key);
 }
-const configFile = resolve(serverDir, 'localkit-server.json');
-const legacyBindFile = resolve(serverDir, 'localkit-bind.json');
-const tlsDir = resolve(serverDir, 'localkit-tls');
-function parseDotEnv(path) {
-  const values = {};
-  try {
-    for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const match = trimmed.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
-      if (!match) continue;
-      let value = match[2].trim();
-      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
-      values[match[1]] = value;
-    }
-  } catch { /* no .env file */ }
-  return values;
+async function usableHash(stored, name, place) {
+  const hint = `${name} in ${place} must look like scrypt$N$r$p$salt$hash, with salt and hash in hexadecimal`;
+  if (!parseHash(String(stored))) stop(`${hint}. In compose.yaml, write $$ for every $.`);
+  try { await passwordMatches('', stored); } catch (error) { stop(`${hint}. This one cannot be used: ${error.message}`); }
+  return stored;
 }
-const dotEnv = parseDotEnv(resolve(serverDir, '.env'));
-const envValue = (...keys) => {
-  for (const key of keys) {
-    if (process.env[key]) return process.env[key];
-    if (dotEnv[key]) return dotEnv[key];
+const [envPasswords, envPasswordPlace] = [[process.env, 'the environment'], [dotEnv, dotEnvFile]].find(([values]) => values.LOCALKIT_PASSWORD_HASH || values.LOCALKIT_PASSWORD) || [];
+if (envPasswords) {
+  state.passwordSource = 'env';
+  state.passwordHash = envPasswords.LOCALKIT_PASSWORD_HASH
+    ? await usableHash(envPasswords.LOCALKIT_PASSWORD_HASH, 'LOCALKIT_PASSWORD_HASH', envPasswordPlace)
+    : await hashPassword(envPasswords.LOCALKIT_PASSWORD);
+} else if (saved.passwordHash) {
+  state.passwordSource = 'settings';
+  state.passwordHash = await usableHash(saved.passwordHash, 'passwordHash', savedFile);
+}
+const rememberKey = randomBytes(32);
+let remembered = new Map();
+async function signedIn(request) {
+  const encoded = /^Basic +(\S+)$/i.exec(request.headers.authorization || '')?.[1];
+  const decoded = Buffer.from(encoded || '', 'base64').toString('utf8');
+  const separator = decoded.indexOf(':');
+  if (separator < 0) return false;
+  const password = decoded.slice(separator + 1);
+  const id = createHmac('sha256', rememberKey).update(password).digest('hex');
+  const known = remembered;
+  if (!known.has(id)) {
+    if (checks.waiting.length >= 200) throw new Refusal(503, 'Too many sign-ins are being checked. Try again in a moment.');
+    const check = passwordMatches(password, state.passwordHash);
+    known.set(id, check);
+    check.then(right => right || known.delete(id), () => known.delete(id));
   }
-  return undefined;
-};
-function loadPersisted() {
-  const persisted = {};
-  try { Object.assign(persisted, JSON.parse(readFileSync(configFile, 'utf8'))); } catch { /* first run */ }
-  if (!persisted.host) {
-    try {
-      const legacy = JSON.parse(readFileSync(legacyBindFile, 'utf8'))?.host;
-      if (['127.0.0.1', '0.0.0.0'].includes(legacy)) persisted.host = legacy;
-    } catch { /* no legacy file */ }
-  }
-  return persisted;
+  // The password may have changed while this one was being checked.
+  return await known.get(id) && known === remembered;
 }
-const persisted = loadPersisted();
-const uploadedCert = resolve(tlsDir, 'cert.pem');
-const uploadedKey = resolve(tlsDir, 'key.pem');
-const resolvePath = value => value ? (value.startsWith('/') ? value : resolve(serverDir, value)) : null;
-const envCert = resolvePath(envValue('TLS_CERT', 'TLS_CERT_PATH'));
-const envKey = resolvePath(envValue('TLS_KEY', 'TLS_KEY_PATH'));
-const initialCert = envCert || (persisted.tlsUploaded ? uploadedCert : null);
-const initialKey = envKey || (persisted.tlsUploaded ? uploadedKey : null);
-const envHttpsEnabled = envValue('HTTPS_ENABLED');
-const state = {
-  host: envValue('HOST') || persisted.host || '0.0.0.0',
-  httpPort: Number(envValue('PORT') || persisted.httpPort || 8318),
-  httpsPort: Number(envValue('HTTPS_PORT') || persisted.httpsPort || 443),
-  httpsEnabled: envHttpsEnabled != null ? ['1', 'true', 'yes'].includes(envHttpsEnabled.toLowerCase()) : (envCert && envKey ? true : (persisted.httpsEnabled ?? Boolean(initialCert && initialKey))),
-  certPath: initialCert,
-  keyPath: initialKey,
-  httpServer: null,
-  httpsServer: null,
-};
-if (state.host === 'localhost') state.host = '127.0.0.1';
-const envPasswordHash = envValue('LOCALKIT_PASSWORD_HASH');
-const envPassword = envValue('LOCALKIT_PASSWORD');
-state.passwordHash = envPasswordHash || (envPassword ? hashPassword(envPassword) : (persisted.passwordHash || null));
-state.passwordSource = (envPasswordHash || envPassword) ? 'env' : state.passwordHash ? 'settings' : null;
-function persist() {
-  try {
-    writeFileSync(configFile, JSON.stringify({
-      host: state.host, httpPort: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled,
-      tlsUploaded: Boolean(state.certPath === uploadedCert && state.keyPath === uploadedKey),
-      passwordHash: state.passwordSource === 'env' ? undefined : (state.passwordHash || undefined),
-    }, null, 2));
-  } catch { /* persistence is best-effort */ }
+
+// Without a password, settings can be changed from this machine, or with a code that only the server log shows.
+let setupCode = null;
+const codeLetters = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const plainCode = code => typeof code === 'string' ? code.toUpperCase().replace(/[^A-Z\d]/g, '') : '';
+function newSetupCode() {
+  setupCode = state.passwordHash ? null : Array.from({ length: 10 }, () => codeLetters[randomInt(codeLetters.length)]).join('').replace(/^.{5}/, '$&-');
+  if (setupCode) console.log(`No server password is set. To change server settings from another device, enter this one-time setup code in Settings: ${setupCode}`);
 }
+const hostName = value => { try { return new URL('http://' + value).hostname.replace(/^\[(.*)\]$/, '$1'); } catch { return ''; } };
+const plainAddress = address => String(address || '').replace(/^::ffff:(?=\d+\.)/i, '').replace(/%.*$/, '');
+function fromThisMachine({ socket, headers }) {
+  // Docker and proxies replace the visitor's address with their own.
+  if (inContainer || ['forwarded', 'via', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'].some(name => headers[name])) return false;
+  // A connection from this machine to one of its network addresses comes from that same address.
+  const address = plainAddress(socket.remoteAddress);
+  if (!/^(127\.|::1$)/.test(address) && address !== plainAddress(socket.localAddress) && !Object.values(networkInterfaces()).flat().some(item => plainAddress(item.address) === address)) return false;
+  // Any website can let its own name point to this machine, so accept only addresses and names of the machine.
+  const name = hostName(headers.host), own = hostname().toLowerCase();
+  return Boolean(isIP(name)) || /^(.+\.)?localhost$/.test(name) || name === own || name === own + '.local';
+}
+const needsSetupCode = request => !state.passwordHash && !fromThisMachine(request);
+
 const loadBuildProfile = () => {
   const base = { profile: process.env.LOCALKIT_PROFILE || 'full', version: 'dev', removedEngines: [] };
   try { return { ...base, ...JSON.parse(readFileSync(resolve(root, 'build-profile.json'), 'utf8')) }; } catch { return base; }
 };
-const json = (response, value) => response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(value));
 
-const handler = async (request, response) => {
+class Refusal extends Error {
+  constructor(status, message, details) { super(message); Object.assign(this, { status, details }); }
+}
+const json = (response, value, status = 200) => response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(value));
+
+// Whatever goes wrong while a request is answered ends here, so that it never ends the process.
+const handler = (request, response) => {
+  response.on('error', () => response.destroy());
+  answer(request, response).catch(error => {
+    const expected = error instanceof Refusal;
+    if (response.destroyed) return;
+    if (!expected) console.error(`${request.method} ${request.url.slice(0, 200)} failed:`, error);
+    if (response.headersSent) { response.destroy(); return; }
+    json(response, { ok: false, error: expected ? error.message : 'The server could not answer this request. The reason is in its log.', ...error.details }, expected ? error.status : 500);
+  }).catch(error => { console.error('Reply failed:', error.message); response.destroy(); });
+};
+async function answer(request, response) {
   response.setHeader('Content-Security-Policy', policy);
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('X-Content-Type-Options', 'nosniff');
-  const pathname = decodeURIComponent(new URL(request.url, 'http://localkit.local').pathname);
-  if (state.passwordHash && pathname !== '/healthz') {
-    const header = request.headers.authorization || '';
-    const decoded = header.startsWith('Basic ') ? Buffer.from(header.slice(6), 'base64').toString('utf8') : '';
-    const separator = decoded.indexOf(':');
-    const authenticated = separator > 0 && verifyPassword(decoded.slice(separator + 1), state.passwordHash);
-    if (!authenticated) {
-      response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="LocalKit", charset="UTF-8"', 'Content-Type': 'text/plain; charset=utf-8' }).end('LocalKit requires a password.');
-      return;
-    }
+  let pathname;
+  try { pathname = decodeURIComponent(new URL(request.url, 'http://localkit.local').pathname); } catch { /* reported below */ }
+  if (!pathname || pathname.includes('\0')) {
+    response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('LocalKit cannot read this address. Check it for stray characters.');
+    return;
+  }
+  if (state.passwordHash && pathname !== '/healthz' && !await signedIn(request)) {
+    response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="LocalKit", charset="UTF-8"', 'Content-Type': 'text/plain; charset=utf-8' }).end('LocalKit requires a password.');
+    return;
   }
   if (pathname === '/api/bind' || pathname === '/api/server') {
     if (request.method !== 'POST') { response.writeHead(405, { Allow: 'POST' }).end(); return; }
-    let body = '';
-    request.on('data', chunk => { body += chunk; if (body.length > 512 * 1024) request.destroy(); });
-    request.on('end', async () => {
-      let payload = {};
-      try { payload = JSON.parse(body || '{}'); } catch { payload = null; }
-      if (!payload || typeof payload !== 'object') {
-        response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: 'Expected a JSON object.' }));
-        return;
-      }
-      if (pathname === '/api/bind') {
-        const next = payload.host === 'localhost' ? '127.0.0.1' : payload.host;
-        if (!['127.0.0.1', '0.0.0.0'].includes(next)) {
-          response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: 'host must be 127.0.0.1 or 0.0.0.0' }));
-          return;
-        }
-        // Reply first, then rebind: a LAN client switching to 127.0.0.1 loses its
-        // socket when the old listener closes, and must still get this response.
-        response.on('finish', () => { applyServerConfig({ host: next }).catch(error => console.error('Rebind failed:', error.message)); });
-        json(response, { ok: true, host: next, port: state.httpPort });
-        return;
-      }
-      const issue = serverPayloadIssues(payload);
-      if (issue) {
-        response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: issue }));
-        return;
-      }
-      const nextHost = payload.host === 'localhost' ? '127.0.0.1' : (payload.host ?? state.host);
-      const nextHttpPort = validPort(payload.httpPort ?? state.httpPort, state.httpPort);
-      const nextHttpsPort = validPort(payload.httpsPort ?? state.httpsPort, state.httpsPort);
-      const nextHttpsEnabled = payload.httpsEnabled == null ? state.httpsEnabled : Boolean(payload.httpsEnabled);
-      try {
-        if (nextHttpPort !== state.httpPort) await assertPortFree(nextHttpPort, nextHost);
-        if (nextHttpsEnabled && (!state.httpsEnabled || nextHttpsPort !== state.httpsPort)) await assertPortFree(nextHttpsPort, nextHost);
-      } catch (error) {
-        response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: false, error: error.message }));
-        return;
-      }
-      // Reply first, then rebind: closing the old listener waits for this
-      // response to finish, and drops this socket, so awaiting the rebind
-      // here would deadlock or lose the reply. Validation and port-conflict
-      // preflight above cover the common failures with a real 400; anything
-      // else rolls back inside applyServerConfig and is logged server-side.
-      response.on('finish', () => { applyServerConfig(payload).catch(error => console.error('Server settings failed:', error.message)); });
-      json(response, { ok: true, host: nextHost, httpPort: nextHttpPort, httpsPort: nextHttpsPort, httpsEnabled: nextHttpsEnabled, hasPassword: payload.password != null ? true : payload.clearPassword ? false : Boolean(state.passwordHash) });
-    });
+    await answerSettings(request, response, pathname);
     return;
   }
   if (!['GET', 'HEAD'].includes(request.method)) {
     response.writeHead(405, { Allow: 'GET, HEAD' }).end();
     return;
   }
-  try {
-    if (pathname === '/healthz') { const bp = loadBuildProfile(); return json(response, { ok: true, version: bp.version, appVersion: bp.appVersion || 'dev', profile: bp.profile, host: state.host, port: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled, hasPassword: Boolean(state.passwordHash), uptimeSec: Math.floor((Date.now() - startedAt) / 1000) }); }
-    if (pathname === '/api/stats') {
-      const bp = loadBuildProfile();
-      return json(response, {
-        version: bp.version, appVersion: bp.appVersion || 'dev', profile: bp.profile, removedEngines: bp.removedEngines || [], host: state.host, port: state.httpPort,
-        httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled, tlsHasCert: Boolean(state.certPath && state.keyPath),
-        hasPassword: Boolean(state.passwordHash), passwordSource: state.passwordSource,
-        startedAt: new Date(startedAt).toISOString(), uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-        requests: stats.requests, bytesServed: stats.bytes, topPaths: [...stats.paths].sort((a, b) => b[1] - a[1]).slice(0, 10),
-      });
-    }
-    stats.requests++;
-    stats.paths.set(pathname, (stats.paths.get(pathname) || 0) + 1);
-    if (pathname === '/lan-request.js') {
-      response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; connect-src http: https:");
-    }
-    const filename = resolve(root, pathname === '/' ? './index.html' : '.' + pathname);
-    if (!filename.startsWith(root + sep)) {
-      response.writeHead(404).end();
-      return;
-    }
-    const details = await stat(filename);
-    if (!details.isFile()) {
-      response.writeHead(404).end();
-      return;
-    }
-    stats.bytes += details.size;
-    response.writeHead(200, {
-      'Content-Type': types[extname(filename)] || 'application/octet-stream',
-      'Content-Length': details.size,
-      'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+  if (pathname === '/healthz') {
+    const bp = loadBuildProfile();
+    json(response, { ok: true, version: bp.version, appVersion: bp.appVersion || 'dev', profile: bp.profile, host: state.host, port: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled, hasPassword: Boolean(state.passwordHash), uptimeSec: Math.floor((Date.now() - startedAt) / 1000) });
+    return;
+  }
+  if (pathname === '/api/stats') {
+    const bp = loadBuildProfile();
+    json(response, {
+      version: bp.version, appVersion: bp.appVersion || 'dev', profile: bp.profile, removedEngines: bp.removedEngines || [], host: state.host, port: state.httpPort,
+      httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled, httpsProblem: state.httpsProblem, tlsHasCert: Boolean(state.certPath && state.keyPath),
+      hasPassword: Boolean(state.passwordHash), passwordSource: state.passwordSource,
+      hosts: [...hosts], container: inContainer, canSave: canSave(), needsSetupCode: needsSetupCode(request),
+      startedAt: new Date(startedAt).toISOString(), uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+      requests: stats.requests, bytesServed: stats.bytes, topPaths: [...stats.paths].sort((a, b) => b[1] - a[1]).slice(0, 10),
     });
-    if (request.method === 'HEAD') response.end();
-    else createReadStream(filename).on('error', () => response.destroy()).pipe(response);
-  } catch (error) {
-    response.writeHead(['URIError', 'TypeError'].includes(error.name) ? 400 : 404).end();
+    return;
   }
-};
+  await answerFile(request, response, pathname);
+}
+async function answerFile(request, response, pathname) {
+  stats.requests++;
+  const filename = resolve(root, pathname === '/' ? './index.html' : '.' + pathname);
+  const details = filename.startsWith(root + sep) && await stat(filename).catch(() => null);
+  if (!details || !details.isFile()) { response.writeHead(404).end(); return; }
+  // One name per file, however the address was written.
+  const name = pathname === '/' ? '/' : '/' + relative(root, filename).split(sep).join('/');
+  stats.paths.set(name, (stats.paths.get(name) || 0) + 1);
+  if (name === requestWorker) response.setHeader('Content-Security-Policy', requestWorkerPolicy);
+  const modified = Math.floor(details.mtimeMs / 1000) * 1000;
+  const tag = `"${details.size.toString(16)}-${Math.floor(details.mtimeMs).toString(16)}"`;
+  response.setHeader('ETag', tag);
+  response.setHeader('Last-Modified', new Date(modified).toUTCString());
+  response.setHeader('Cache-Control', name.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
+  const known = request.headers['if-none-match'];
+  const unchanged = known === undefined
+    ? modified <= Date.parse(request.headers['if-modified-since'])
+    : known.split(',').some(value => ['*', tag].includes(value.trim().replace(/^W\//, '')));
+  if (unchanged) { response.writeHead(304).end(); return; }
+  response.writeHead(200, { 'Content-Type': types[extname(filename)] || 'application/octet-stream', 'Content-Length': details.size });
+  if (request.method === 'HEAD') { response.end(); return; }
+  const file = createReadStream(filename);
+  // pipeline() closes the file when the visitor cancels the download.
+  pipeline(file, response, () => { stats.bytes += file.bytesRead; });
+}
 
-const listenOn = (server, port, host) => new Promise((resolvePromise, rejectPromise) => {
-  const onError = error => rejectPromise(error.code === 'EACCES'
-    ? new Error(`Port ${port} needs elevated permission. Use a port above 1024, or run the server with permission to bind low ports.`)
-    : error);
-  server.once('error', onError);
-  server.listen(port, host, () => { server.removeListener('error', onError); resolvePromise(); });
-});
-const closeServer = server => new Promise(resolvePromise => {
-  if (!server?.listening) return resolvePromise();
-  server.close(() => resolvePromise());
-  // Keep-alive sockets that keep polling would otherwise hold the listener open
-  // until their timeout; drop them so the rebind completes immediately.
-  server.closeAllConnections?.();
-});
-async function assertPortFree(port, host) {
-  const probe = createHttpServer();
+// A page on another site or port can make the browser send a request here, with the saved password.
+// It cannot send JSON without asking first, and the browser names the page it comes from.
+function fromOwnPage({ headers }) {
+  if (headers['sec-fetch-site']) return headers['sec-fetch-site'] === 'same-origin';
+  if (!headers.origin) return true;
   try {
-    await listenOn(probe, port, host);
-  } catch (error) {
-    throw new Error(error.code === 'EADDRINUSE' ? `Port ${port} on ${host} is already in use.` : error.message);
+    const page = new URL(headers.origin);
+    return [headers.host, headers['x-forwarded-host']].some(host => host && new URL(`${page.protocol}//${host}`).host === page.host);
+  } catch { return false; }
+}
+async function readJson(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size <= 512 * 1024) chunks.push(chunk);
   }
-  await closeServer(probe);
+  if (size > 512 * 1024) throw new Refusal(413, 'These settings are too large. Certificate and key may have 512 KB together.');
+  let value;
+  try { value = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { /* reported below */ }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Refusal(400, 'Expected a JSON object.');
+  return value;
 }
-function readTlsCredentials(certPath, keyPath) {
-  if (!certPath || !existsSync(certPath)) throw new Error('TLS certificate file is missing. Upload a certificate or set TLS_CERT.');
-  if (!keyPath || !existsSync(keyPath)) throw new Error('TLS key file is missing. Upload a key or set TLS_KEY.');
-  return { cert: readFileSync(certPath), key: readFileSync(keyPath) };
+let lastChange = Promise.resolve();
+async function answerSettings(request, response, pathname) {
+  if (!fromOwnPage(request)) throw new Refusal(403, "Settings can be changed only from LocalKit's own page. Behind a proxy, let it pass on the original Host header.");
+  if (!/^application\/json\s*(;|$)/i.test(request.headers['content-type'] || '')) throw new Refusal(415, 'Send settings as JSON (Content-Type: application/json).');
+  const payload = await readJson(request);
+  if (pathname === '/api/bind' && payload.host === undefined) throw new Refusal(400, 'Host must be 127.0.0.1 or 0.0.0.0.');
+  // One change at a time.
+  const change = lastChange.then(() => changeSettings(pathname === '/api/bind' ? { host: payload.host, setupCode: payload.setupCode } : payload, request));
+  lastChange = change.catch(() => {});
+  const { moved, ...reply } = await change;
+  // The old address accepts no new connections any more. This one stays open until the reply is out.
+  if (moved) response.setHeader('Connection', 'close');
+  json(response, reply);
 }
-async function startHttps(certPath, keyPath) {
-  const credentials = readTlsCredentials(certPath, keyPath);
-  const server = createHttpsServer(credentials, handler);
-  await listenOn(server, state.httpsPort, state.host);
-  return server;
-}
-const validPort = (value, fallback) => {
-  const n = Number(value);
-  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+
+// The variables that decide at the next start, whatever is saved.
+const variables = {
+  host: ['HOST'], httpPort: ['PORT'], httpsPort: ['HTTPS_PORT'],
+  httpsEnabled: envCert && envKey && !envValue('HTTPS_ENABLED') ? [certVariable, keyVariable] : ['HTTPS_ENABLED'],
+  certPath: [certVariable], keyPath: [keyVariable],
 };
-function serverPayloadIssues(payload = {}) {
-  const nextHost = payload.host === 'localhost' ? '127.0.0.1' : (payload.host ?? state.host);
-  if (!['127.0.0.1', '0.0.0.0'].includes(nextHost)) return 'Host must be 127.0.0.1 or 0.0.0.0.';
-  const nextHttpPort = validPort(payload.httpPort ?? state.httpPort, state.httpPort);
-  const nextHttpsPort = validPort(payload.httpsPort ?? state.httpsPort, state.httpsPort);
-  const nextHttpsEnabled = payload.httpsEnabled == null ? state.httpsEnabled : Boolean(payload.httpsEnabled);
-  if (nextHttpsEnabled && nextHttpPort === nextHttpsPort) return 'HTTP and HTTPS ports must be different.';
-  const replacingCreds = typeof payload.certText === 'string' || typeof payload.keyText === 'string';
-  if (replacingCreds) {
-    if (!payload.certText || !payload.keyText) return 'Upload both the certificate and the key, or neither.';
-    try { createSecureContext({ cert: payload.certText, key: payload.keyText }); }
-    catch { return 'Certificate and key do not form a valid pair. Nothing was changed.'; }
+const fromEnvironment = key => variables[key].some(envValue);
+function checkSettings(payload) {
+  const refuse = message => { throw new Refusal(400, message); };
+  const next = {};
+  if (payload.host !== undefined) {
+    next.host = payload.host === 'localhost' ? '127.0.0.1' : payload.host;
+    if (!hosts.has(next.host)) refuse(`Host must be ${[...hosts].join(' or ')}.`);
   }
-  const certPath = replacingCreds ? uploadedCert : state.certPath;
-  const keyPath = replacingCreds ? uploadedKey : state.keyPath;
-  if (nextHttpsEnabled && (!certPath || !keyPath)) return 'HTTPS needs a certificate and key. Upload them in Settings or set TLS_CERT and TLS_KEY.';
-  if (payload.password != null || payload.clearPassword) {
-    if (state.passwordSource === 'env') return 'The password is set by LOCALKIT_PASSWORD or LOCALKIT_PASSWORD_HASH and cannot be changed in Settings.';
-    if (payload.password != null && (typeof payload.password !== 'string' || payload.password.length < 8)) return 'Password must be at least 8 characters.';
+  for (const [key, label] of [['httpPort', 'HTTP'], ['httpsPort', 'HTTPS']]) {
+    if (payload[key] === undefined) continue;
+    if (!isPort(payload[key])) refuse(`The ${label} port must be a whole number from 1 to 65535.`);
+    next[key] = payload[key];
   }
-  return null;
+  if (payload.httpsEnabled !== undefined) {
+    if (typeof payload.httpsEnabled !== 'boolean') refuse('httpsEnabled must be true or false.');
+    next.httpsEnabled = payload.httpsEnabled;
+  }
+  if (inContainer) {
+    if (next.host === '127.0.0.1' && state.host !== next.host) refuse('In a container, 127.0.0.1 cannot be reached from outside, not even from this machine. Set LOCALKIT_BIND=127.0.0.1 for docker compose instead.');
+    if ((next.httpPort ?? state.httpPort) !== state.httpPort) refuse(`In a container, LocalKit must stay on port ${state.httpPort}, because Docker forwards to it. Set LOCALKIT_PORT for docker compose instead.`);
+  }
+  const { httpPort, httpsPort, httpsEnabled } = { ...state, ...next };
+  if (httpsEnabled && httpPort === httpsPort) refuse('HTTP and HTTPS ports must be different.');
+  if (payload.certText !== undefined || payload.keyText !== undefined) {
+    if (!payload.certText || !payload.keyText) refuse('Upload both the certificate and the key, or neither.');
+    if (typeof payload.certText !== 'string' || typeof payload.keyText !== 'string') refuse('Certificate and key must be text.');
+    const problem = pairProblem(payload.certText, payload.keyText);
+    if (problem) refuse(`${problem} Nothing was changed.`);
+    next.credentials = { cert: payload.certText, key: payload.keyText };
+  }
+  if (httpsEnabled && !next.credentials && !(state.certPath && state.keyPath)) refuse('HTTPS needs a certificate and key. Upload them in Settings or set TLS_CERT and TLS_KEY.');
+  if (payload.clearPassword !== undefined && typeof payload.clearPassword !== 'boolean') refuse('clearPassword must be true or false.');
+  if (payload.password !== undefined || payload.clearPassword) {
+    if (state.passwordSource === 'env') refuse('The password is set by LOCALKIT_PASSWORD or LOCALKIT_PASSWORD_HASH and cannot be changed in Settings.');
+    if (payload.password !== undefined && payload.clearPassword) refuse('Send either a new password or clearPassword.');
+    if (payload.password !== undefined && (typeof payload.password !== 'string' || payload.password.length < 8)) refuse('Password must be at least 8 characters.');
+    next.password = payload.clearPassword ? null : payload.password;
+  }
+  return next;
 }
-async function applyServerConfig(payload = {}) {
-  // Reject bad input (including an invalid cert/key pair) before anything is
-  // written to disk or any listener is touched.
-  const issue = serverPayloadIssues(payload);
-  if (issue) throw new Error(issue);
-  const nextHost = payload.host === 'localhost' ? '127.0.0.1' : (payload.host ?? state.host);
-  const nextHttpPort = validPort(payload.httpPort ?? state.httpPort, state.httpPort);
-  const nextHttpsPort = validPort(payload.httpsPort ?? state.httpsPort, state.httpsPort);
-  const nextHttpsEnabled = payload.httpsEnabled == null ? state.httpsEnabled : Boolean(payload.httpsEnabled);
-  let certPath = state.certPath;
-  let keyPath = state.keyPath;
-  const replacingCreds = typeof payload.certText === 'string' || typeof payload.keyText === 'string';
-  if (replacingCreds) {
-    mkdirSync(tlsDir, { recursive: true });
-    writeFileSync(uploadedCert, payload.certText, { mode: 0o644 });
-    writeFileSync(uploadedKey, payload.keyText, { mode: 0o600 });
-    certPath = uploadedCert;
-    keyPath = uploadedKey;
+async function changeSettings(payload, request) {
+  // Checked here and not earlier: the change before this one may have set a password or used up the code.
+  if (state.passwordHash && !await signedIn(request)) throw new Refusal(401, 'LocalKit requires a password.');
+  const byCode = needsSetupCode(request);
+  if (byCode && (!setupCode || plainCode(payload.setupCode) !== plainCode(setupCode))) {
+    throw new Refusal(403, payload.setupCode
+      ? 'This setup code is wrong or was already used. The server log shows the current one.'
+      : 'Enter the setup code first. The server shows it in its log when it starts; in Docker, run "docker compose logs". Reload this page if Settings has no field for it.', { needsSetupCode: true });
   }
-  const hostChanged = nextHost !== state.host;
-  const httpPortChanged = nextHttpPort !== state.httpPort;
-  const httpsChanged = replacingCreds || nextHttpsPort !== state.httpsPort || nextHttpsEnabled !== state.httpsEnabled;
-  const previous = {
-    host: state.host, httpPort: state.httpPort, httpsPort: state.httpsPort,
-    httpsEnabled: state.httpsEnabled, certPath: state.certPath, keyPath: state.keyPath,
-    passwordHash: state.passwordHash, passwordSource: state.passwordSource,
+  const { credentials, password, ...addresses } = checkSettings(payload);
+  const passwordHash = password ? await hashPassword(password) : null;
+  const undoCertificate = credentials && storeCertificate(credentials);
+  let moved;
+  try { moved = await moveListeners({ ...state, ...addresses }, credentials); }
+  catch (error) { undoCertificate?.(); throw error; }
+
+  // Values that the environment supplied are not saved, only those that were changed.
+  const changes = Object.fromEntries(Object.entries(addresses).filter(([key, value]) => value !== state[key] || !fromEnvironment(key)));
+  Object.assign(state, addresses);
+  if (credentials) {
+    Object.assign(state, { certPath: uploadedCert, keyPath: uploadedKey });
+    changes.tlsUploaded = true;
+    // Without this, the next start would turn HTTPS on because there is a certificate.
+    if (saved.httpsEnabled === undefined || !envValue('HTTPS_ENABLED')) changes.httpsEnabled = state.httpsEnabled;
+  }
+  if (password !== undefined) {
+    Object.assign(state, { passwordHash, passwordSource: password ? 'settings' : null });
+    changes.passwordHash = passwordHash || undefined;
+    remembered = new Map();
+  }
+  const isSaved = save(changes);
+  const next = settingsAtStart();
+  const touched = [...Object.keys(addresses), ...(credentials ? ['httpsEnabled', 'certPath', 'keyPath'] : [])];
+  const overridden = [...new Set(touched.filter(key => next[key] !== state[key]).flatMap(key => variables[key]))];
+  if (state.httpsEnabled || !next.httpsEnabled) state.httpsProblem = null;
+  // The reason may be gone with the new port, address or certificate.
+  else if (state.httpsProblem && ['host', 'httpsPort', 'certPath'].some(key => touched.includes(key))) state.httpsProblem = 'Apply the settings again to start it.';
+  if (byCode || password !== undefined) newSetupCode();
+  if (moved) console.log(`LocalKit listening on ${listening()}`);
+  return {
+    ok: true, saved: isSaved, overridden, moved,
+    host: state.host, port: state.httpPort, httpPort: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled, httpsProblem: state.httpsProblem,
+    tlsHasCert: Boolean(state.certPath && state.keyPath), hasPassword: Boolean(state.passwordHash), passwordSource: state.passwordSource,
+    ...(setupCode && (byCode || password === null) ? { setupCode } : {}),
   };
-  if (payload.password != null || payload.clearPassword) {
-    state.passwordHash = payload.clearPassword ? null : hashPassword(payload.password);
-    state.passwordSource = state.passwordHash ? 'settings' : null;
-  }
-  try {
-    state.host = nextHost;
-    state.certPath = certPath;
-    state.keyPath = keyPath;
-    let httpsServer = state.httpsServer;
-    if (hostChanged) {
-      const previousHttps = httpsServer;
-      await closeServer(state.httpServer);
-      if (previousHttps) await closeServer(previousHttps);
-      state.httpServer = createHttpServer(handler);
-      await listenOn(state.httpServer, nextHttpPort, nextHost);
-      state.httpPort = nextHttpPort;
-      state.httpsPort = nextHttpsPort;
-      httpsServer = null;
-      if (nextHttpsEnabled) httpsServer = await startHttps(certPath, keyPath);
-    } else {
-      if (httpsChanged) {
-        if (httpsServer) { await closeServer(httpsServer); httpsServer = null; }
-        state.httpsPort = nextHttpsPort;
-        if (nextHttpsEnabled) httpsServer = await startHttps(certPath, keyPath);
-      }
-      if (httpPortChanged) {
-        const replacement = createHttpServer(handler);
-        await listenOn(replacement, nextHttpPort, nextHost);
-        await closeServer(state.httpServer);
-        state.httpServer = replacement;
-        state.httpPort = nextHttpPort;
-      }
-    }
-    state.httpsServer = httpsServer;
-    state.httpsEnabled = nextHttpsEnabled;
-    state.httpsPort = nextHttpsPort;
-    persist();
-    console.log(`LocalKit listening on http://${state.host}:${state.httpPort}${state.httpsEnabled ? ` and https://${state.host}:${state.httpsPort}` : ''}`);
-    return { host: state.host, httpPort: state.httpPort, httpsPort: state.httpsPort, httpsEnabled: state.httpsEnabled };
-  } catch (error) {
-    // A failed rebind must not leave the server dead or half-applied: restore
-    // the previous fields and listen on the previous addresses again.
-    console.error('Server settings failed, rolling back:', error.message);
-    state.host = previous.host;
-    state.httpPort = previous.httpPort;
-    state.httpsPort = previous.httpsPort;
-    state.httpsEnabled = previous.httpsEnabled;
-    state.certPath = previous.certPath;
-    state.keyPath = previous.keyPath;
-    state.passwordHash = previous.passwordHash;
-    state.passwordSource = previous.passwordSource;
-    try {
-      // If the original HTTP listener is still healthy (the failure happened
-      // before it was swapped), keep it: closing it would also drop any
-      // in-flight request that triggered this apply.
-      const httpAddr = state.httpServer?.listening ? state.httpServer.address() : null;
-      if (!(httpAddr && httpAddr.port === previous.httpPort && httpAddr.address === previous.host)) {
-        await closeServer(state.httpServer);
-        state.httpServer = createHttpServer(handler);
-        await listenOn(state.httpServer, previous.httpPort, previous.host);
-      }
-    } catch (rollbackError) {
-      console.error('Rollback HTTP failed:', rollbackError.message);
-    }
-    try {
-      const httpsAddr = state.httpsServer?.listening ? state.httpsServer.address() : null;
-      const httpsHealthy = httpsAddr && httpsAddr.port === previous.httpsPort && httpsAddr.address === previous.host;
-      if (!previous.httpsEnabled) {
-        if (state.httpsServer?.listening) await closeServer(state.httpsServer);
-        state.httpsServer = null;
-      } else if (!httpsHealthy) {
-        await closeServer(state.httpsServer);
-        state.httpsServer = null;
-        state.httpsServer = await startHttps(previous.certPath, previous.keyPath);
-      }
-    } catch (rollbackError) {
-      console.error('Rollback HTTPS failed:', rollbackError.message);
-      state.httpsServer = null;
-      state.httpsEnabled = false;
-    }
-    throw error;
-  }
 }
 
-try {
-  await stat(resolve(root, 'index.html'));
-} catch {
-  console.error('LocalKit build is missing. Run npm run build before starting.');
-  process.exit(1);
+const canWrite = path => { try { accessSync(path, constants.W_OK); return true; } catch { return false; } };
+const permissions = (path, otherwise) => existsSync(path) ? statSync(path).mode & 0o777 : otherwise;
+// A link stays a link, and the file it points to is written.
+const behindLink = path => lstatSync(path, { throwIfNoEntry: false }) ? realpathSync(path) : path;
+// Writes a new file first and then puts it in place, so that an interrupted write leaves the old one.
+// A file that is already there keeps its permissions and owner; `mode` is for a new one.
+function replaceFile(path, contents, mode) {
+  let temporary;
+  try {
+    const target = behindLink(path);
+    const old = statSync(target, { throwIfNoEntry: false });
+    temporary = target + '.new';
+    rmSync(temporary, { force: true });
+    writeFileSync(temporary, contents, { mode: old ? old.mode & 0o777 : mode });
+    if (old) {
+      try { chownSync(temporary, old.uid, old.gid); }
+      catch (error) { if (canWrite(target)) throw error; }
+      chmodSync(temporary, old.mode & 0o777);
+    }
+    renameSync(temporary, target);
+  } catch {
+    // The file itself can be writable although its folder is closed (such as a single mounted file),
+    // it belongs to another user, or it is a link to a file that does not exist yet.
+    try { if (temporary) rmSync(temporary, { force: true }); } catch { /* it was never written */ }
+    writeFileSync(path, contents, { mode });
+  }
 }
-state.httpServer = createHttpServer(handler);
-await listenOn(state.httpServer, state.httpPort, state.host);
-console.log(`LocalKit listening on http://${state.host}:${state.httpPort}`);
+function canSave() {
+  try { const target = behindLink(configFile); return canWrite(target) || canWrite(dirname(target)); }
+  catch { return canWrite(dataDir); }
+}
+function save(changes) {
+  saved = { ...saved, ...changes };
+  try {
+    replaceFile(configFile, JSON.stringify(saved, null, 2), permissions(savedFile, 0o644));
+    return true;
+  } catch (error) {
+    console.error(`Server settings could not be saved and last only until LocalKit stops: ${configFile}: ${error.message}`);
+    return false;
+  }
+}
+// Returns a function that brings the previous certificate back.
+function storeCertificate({ cert, key }) {
+  const files = [[uploadedCert, cert, 0o644], [uploadedKey, key, 0o600]];
+  const before = [];
+  const undo = () => before.forEach((contents, i) => {
+    try { if (contents) replaceFile(files[i][0], contents, files[i][2]); else if (existsSync(files[i][0])) rmSync(behindLink(files[i][0])); }
+    catch (error) { console.error(`${files[i][0]} could not be restored: ${error.message}`); }
+  });
+  try {
+    mkdirSync(tlsDir, { recursive: true });
+    for (const [path, contents, mode] of files) {
+      before.push(existsSync(path) ? readFileSync(path) : null);
+      replaceFile(path, contents, mode);
+    }
+  } catch (error) {
+    undo();
+    console.error(`The certificate could not be saved: ${error.message}`);
+    throw new Refusal(500, `The certificate and key could not be saved in ${tlsDir} (${error.code}). ${inContainer ? `Mount a writable volume at ${dataDir}` : 'Make this folder writable for the server'} and try again. Nothing was changed.`);
+  }
+  return undo;
+}
+
+function pairProblem(cert, key) {
+  const apart = `Certificate and key do not belong together.${cert.match(/-----BEGIN [A-Z\d ]*CERTIFICATE-----/g)?.length > 1 ? ' In a file with several certificates, the one of this server must come first.' : ''}`;
+  try {
+    createSecureContext({ cert, key });
+    // It compares certificate and key only when both are of the same type, such as RSA.
+    return new X509Certificate(cert).checkPrivateKey(createPrivateKey(key)) ? null : apart;
+  } catch (error) {
+    if (!/-----BEGIN (X509 |TRUSTED )?CERTIFICATE-----/.test(cert)) return 'The certificate is not a PEM file: it has no BEGIN CERTIFICATE line. Convert a binary file with "openssl x509 -inform der -in cert.cer -out cert.pem".';
+    if (/-----BEGIN ENCRYPTED PRIVATE KEY-----|^Proc-Type:.*ENCRYPTED/m.test(key)) return 'The key is protected by a passphrase, which the server cannot enter. Write a copy without one with "openssl pkey -in key.pem -out plain-key.pem".';
+    if (!/-----BEGIN ([A-Z]+ )?PRIVATE KEY-----/.test(key)) return 'The key is not a PEM file: it has no BEGIN PRIVATE KEY line. Convert a binary file with "openssl pkey -inform der -in key.der -out key.pem".';
+    return /MISMATCH/.test(error.code) ? apart : `Certificate or key cannot be read (${error.reason || error.message}).`;
+  }
+}
+function readCredentials() {
+  for (const [path, kind, variable] of [[state.certPath, 'certificate', 'TLS_CERT'], [state.keyPath, 'key', 'TLS_KEY']]) {
+    if (!path || !existsSync(path)) throw new Refusal(400, `The TLS ${kind} file${path ? ' ' + path : ''} is missing. Upload a ${kind} or set ${variable}.`);
+  }
+  const [cert, key] = [state.certPath, state.keyPath].map(path => readFileSync(path, 'utf8'));
+  const problem = pairProblem(cert, key);
+  if (problem) throw new Refusal(400, problem);
+  return { cert, key };
+}
+
+const urlHost = host => isIP(host) === 6 ? `[${host}]` : host;
+const listening = () => `http://${urlHost(state.host)}:${state.httpPort}${state.httpsServer ? ` and https://${urlHost(state.host)}:${state.httpsPort}` : ''}`;
+const listenProblem = (error, port, host) => ({
+  EACCES: `Port ${port} needs elevated permission. Use a port above 1024, or run the server with permission to bind low ports.`,
+  EADDRINUSE: `Port ${port} on ${host} is already in use.`,
+  EADDRNOTAVAIL: `${host} is not an address of this machine.`,
+  ENOTFOUND: `${host} is not an address of this machine.`,
+})[error.code] || error.message;
+const listen = (server, port, host) => new Promise((done, fail) => {
+  server.removeAllListeners('error');
+  server.once('error', error => fail(new Refusal(400, listenProblem(error, port, host))));
+  server.listen(port, host, () => {
+    server.removeAllListeners('error');
+    server.on('error', error => console.error('Connection could not be accepted:', error.message));
+    done(server);
+  });
+});
+// Stops the listeners that change and opens them at the new addresses. Requests that are already
+// open, such as the one that asks for the change, continue. Returns whether an address changed.
+async function moveListeners(next, credentials) {
+  const { httpServer, httpsServer } = state;
+  const moveHttp = next.host !== state.host || next.httpPort !== state.httpPort;
+  const moveHttps = next.httpsEnabled ? !httpsServer || Boolean(credentials) || next.host !== state.host || next.httpsPort !== state.httpsPort : Boolean(httpsServer);
+  if (!moveHttp && !moveHttps) return false;
+  const newHttp = moveHttp && createHttpServer(handler);
+  const newHttps = moveHttps && next.httpsEnabled && createHttpsServer(credentials || readCredentials(), handler);
+  const closing = [moveHttp && httpServer, moveHttps && httpsServer].filter(Boolean);
+  for (const server of closing) server.close();
+  try {
+    if (newHttp) await listen(newHttp, next.httpPort, next.host);
+    if (newHttps) await listen(newHttps, next.httpsPort, next.host);
+  } catch (error) {
+    for (const server of [newHttp, newHttps]) if (server?.listening) { server.close(); server.closeAllConnections(); }
+    let restored = true;
+    for (const server of closing) {
+      await listen(server, server === httpServer ? state.httpPort : state.httpsPort, state.host)
+        .catch(problem => { restored = false; console.error('The previous address could not be opened again:', problem.message); });
+    }
+    throw new Refusal(400, `${error.message}${restored ? ' Nothing was changed.' : ''}`);
+  }
+  if (newHttp) state.httpServer = newHttp;
+  if (moveHttps) state.httpsServer = newHttps || null;
+  setTimeout(() => closing.forEach(server => server.closeAllConnections()), 2000).unref();
+  return true;
+}
+
+if (!existsSync(resolve(root, 'index.html'))) stop('The build is missing. Run npm run build first.');
+await listen(state.httpServer = createHttpServer(handler), state.httpPort, state.host).catch(error => stop(`${error.message} Change HOST (${state.host}) or PORT (${state.httpPort}).`));
+console.log(`LocalKit listening on ${listening()}`);
+if (inContainer && state.host === '127.0.0.1') console.error('HOST=127.0.0.1 inside a container: ports published by Docker cannot reach LocalKit. Remove HOST and set LOCALKIT_BIND=127.0.0.1 for docker compose instead.');
 if (state.httpsEnabled) {
   try {
-    state.httpsServer = await startHttps(state.certPath, state.keyPath);
-    console.log(`LocalKit listening on https://${state.host}:${state.httpsPort}`);
+    await listen(state.httpsServer = createHttpsServer(readCredentials(), handler), state.httpsPort, state.host);
+    console.log(`LocalKit listening on https://${urlHost(state.host)}:${state.httpsPort}`);
   } catch (error) {
-    console.error(`HTTPS could not start (${error.message}). Continuing on HTTP only; fix TLS_CERT/TLS_KEY or the uploaded files, then re-apply in Settings.`);
-    state.httpsEnabled = false;
-    state.httpsServer = null;
+    console.error(`HTTPS could not start. ${error.message} Continuing on HTTP only; correct this and restart, or apply the settings again in Settings.`);
+    Object.assign(state, { httpsEnabled: false, httpsServer: null, httpsProblem: error.message });
   }
 }
+newSetupCode();
+// The first process of a container gets no default handling for these.
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(0));

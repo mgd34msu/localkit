@@ -318,7 +318,7 @@ const expected = {
   'fail2ban-builder': { stats: { Service: 'sshd' }, contains: 'bantime = 3600' },
   'ufw-builder': { stats: { Rules: '3' }, contains: 'ufw allow 22/tcp' },
   'rsync-builder': { stats: { Flags: '2' }, contains: 'rsync -az' },
-  'url-status-batch': { stats: { URLs: '1' } },
+  'url-status-batch': { stats: { URLs: '1', Reachable: '1' } },
   'encoding-detector': { stats: { Encoding: 'UTF-8' } },
   'toml-converter': { contains: 'fixture' },
   'yaml-studio': { contains: 'fixture' },
@@ -663,6 +663,7 @@ function optionsFor(id, tool) {
       options.url = 'https://example.test/path?original=a&utm_source=fixture#fragment';
   }
   if (id === 'http-client') options.url = origin + '/';
+  if (id === 'url-status-batch') options.urls = origin + '/healthz';
   return {
     ...options,
     ...defaults[id],

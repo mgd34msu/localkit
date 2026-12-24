@@ -29,23 +29,35 @@ Already-built copies work too: copy `dist/` and `server.mjs` together to any Nod
 docker compose up -d --build
 ```
 
-Set `LOCALKIT_PORT` or `LOCALKIT_BIND` to change the published port or binding. For the slim build, change the `LOCALKIT_PROFILE` build arg in `compose.yaml` to `slim` (or pass `--build-arg LOCALKIT_PROFILE=slim` to `docker build`). If you upload TLS certificates in Settings, mount a writable volume for them (for example `- /srv/localkit-tls:/app/localkit-tls`); the container filesystem is read-only by default.
+Set `LOCALKIT_PORT` or `LOCALKIT_BIND` in the environment, or in a `.env` file next to `compose.yaml`, to change the published port or binding; `LOCALKIT_BIND=127.0.0.1` offers LocalKit on this machine only. Compose reads that file, LocalKit does not: list LocalKit's own variables, such as `LOCALKIT_PASSWORD`, under `environment` in `compose.yaml`. Leave `HOST` and `PORT` inside the container alone, because Docker forwards to port 8318 on all addresses of the container. For the slim build, change the `LOCALKIT_PROFILE` build arg in `compose.yaml` to `slim` (or pass `--build-arg LOCALKIT_PROFILE=slim` to `docker build`).
+
+**Settings and certificates.** The container's file system is read-only, except for `/data`. A password, HTTPS settings and certificates from Settings are kept there, in the volume `localkit-data`, and survive restarts and updates. To use a folder of the host instead, write for example `- /srv/localkit:/data` and give it to user 1000 (`chown 1000 /srv/localkit`). Certificates in the volume of earlier versions, `/app/localkit-tls`, are still read.
+
+**HTTPS.** Uncomment the `443:443` line under `ports` in `compose.yaml`, then upload a certificate and key in Settings.
+
+**First change of a setting.** While no password is set, Settings asks for a one-time setup code (see [Who can change server settings](#who-can-change-server-settings)). The container prints it in its log:
+
+```sh
+docker compose logs localkit | grep "setup code"
+docker logs <container> 2>&1 | grep "setup code"    # without Compose
+```
 
 ## Configuration
 
-Server settings can be changed in **Settings → Server & HTTPS** (applied live, saved on the server), via environment variables, or via a `.env` file next to `server.mjs`. Precedence at startup: environment variables > `.env` > saved settings > defaults.
+Server settings can be changed in **Settings → Server & HTTPS** (applied live, saved on the server), via environment variables, or via a `.env` file next to `server.mjs`. Precedence at startup: environment variables > `.env` > saved settings > defaults. A change in Settings applies at once, also to a value that comes from the environment; Settings then says that the environment decides again at the next start.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `HOST` | `0.0.0.0` | Listen on all interfaces, or `127.0.0.1` for this machine only |
+| `HOST` | `0.0.0.0` | Listen on all interfaces (`::` adds IPv6), or `127.0.0.1` for this machine only |
 | `PORT` | `8318` | HTTP port |
 | `HTTPS_PORT` | `443` | HTTPS port (used when HTTPS is enabled) |
-| `HTTPS_ENABLED` | off unless cert/key set | `1`, `true`, or `yes` serves HTTPS alongside HTTP |
+| `HTTPS_ENABLED` | off unless cert/key set | `1`, `true`, `yes` or `on` serves HTTPS alongside HTTP; `0`, `false`, `no` or `off` does not. For a certificate uploaded in Settings, the HTTPS switch there decides |
 | `TLS_CERT` | — | Path to a PEM certificate file |
 | `TLS_KEY` | — | Path to a PEM key file |
 | `LOCALKIT_PASSWORD` | — | Optional password every visitor must enter (any username); also settable in Settings |
-| `LOCALKIT_PASSWORD_HASH` | — | The same, as a precomputed `scrypt$N$r$p$salt$hash` string instead of plain text |
-| `LOCALKIT_ALLOW_CUSTOM_TOOLS` | off | `1` lets user-added custom tools run (relaxes the script policy to allow `eval`); they stay inert otherwise |
+| `LOCALKIT_PASSWORD_HASH` | — | The same, as a precomputed `scrypt$N$r$p$salt$hash` string instead of plain text (salt and hash in hexadecimal, any N) |
+| `LOCALKIT_ALLOW_CUSTOM_TOOLS` | off | `1`, `true`, `yes` or `on` lets user-added custom tools run (relaxes the script policy to allow `eval`); they stay inert otherwise |
+| `LOCALKIT_DATA` | next to `server.mjs` | Folder for settings saved in the app (`localkit-server.json`) and uploaded certificates (`localkit-tls/`); `/data` in the container |
 | `LOCALKIT_PROFILE` | `full` | Build time only: `slim` drops TeX, OCR, FFmpeg, DuckDB, and SQLite payloads |
 
 Example `.env`:
@@ -54,11 +66,31 @@ Example `.env`:
 HOST=127.0.0.1
 PORT=8318
 HTTPS_PORT=8443
-TLS_CERT=/etc/localkit/cert.pem
+TLS_CERT=/etc/localkit/cert.pem   # a comment starts with " #"
 TLS_KEY=/etc/localkit/key.pem
+LOCALKIT_PASSWORD="a password with # in it"
 ```
 
-A password set through the environment cannot be changed in Settings. Passwords are stored scrypt-hashed, and `/healthz` stays reachable without one so container health checks keep working. Settings saved from the UI go to `localkit-server.json`, and uploaded certificates to `localkit-tls/`, next to `server.mjs`.
+A value that cannot be used, such as `PORT=abc`, or a damaged `localkit-server.json` ends the start with a message that names it. If only HTTPS cannot start, LocalKit runs without it, and Settings shows the reason.
+
+`localkit-server.json` holds the password hash. If other accounts on the machine should not read it, set `chmod 600`: the file keeps its permissions and owner when LocalKit saves, and it may be a symbolic link.
+
+A password set through the environment cannot be changed in Settings. Passwords are stored scrypt-hashed, and `/healthz` stays reachable without one so container health checks keep working. To make a `LOCALKIT_PASSWORD_HASH`:
+
+```sh
+node -e "const c=require('crypto'),s=c.randomBytes(16);console.log(['scrypt',16384,8,1,s.toString('hex'),c.scryptSync(process.argv[1],s,64).toString('hex')].join('$'))" 'your password'
+```
+
+In `.env` paste it as it is. In a shell, put it in single quotes, and in `compose.yaml` write every `$` as `$$`.
+
+### Who can change server settings
+
+With a password, everyone who knows it. Without one, everybody on the network can use the tools, but server settings can be changed only
+
+- from the machine that runs LocalKit, or
+- from another device with the one-time setup code. LocalKit prints it in its log when it starts, and a new one after each use. Settings asks for it when it is needed.
+
+LocalKit cannot recognize its own machine through Docker or a reverse proxy, so there the code is always needed. A proxy or port forwarder on the same machine that adds neither `X-Forwarded-For` nor another header of this kind makes every visitor look local: set `LOCALKIT_PASSWORD` in that case. A proxy should also pass on the original host name (nginx: `proxy_set_header Host $http_host;`), because LocalKit accepts settings only from its own page.
 
 The self-host guide in the app (sidebar → **Self-host guide**) documents the same options in more detail.
 
@@ -71,7 +103,7 @@ The self-host guide in the app (sidebar → **Self-host guide**) documents the s
 - **PSD support** — the Image Editor opens and exports layered Photoshop `.psd` files.
 - **Smart paste** — pasting JSON, a JWT, a URL, CSV, or math suggests the matching tool instead of landing as plain text.
 - **Search** with Ctrl/⌘+K, favorites, recent files, presets, and drop-a-file-anywhere tool matching.
-- **Optional password** — set a server password for shared networks, in Settings or with `LOCALKIT_PASSWORD`.
+- **Optional password** — set a server password for shared networks, in Settings or with `LOCALKIT_PASSWORD`. Without one, only the server's own machine or a setup code from its log can change server settings.
 
 Plain LAN HTTP works for general file processing. Use localhost or HTTPS for camera/microphone tools and service-worker offline caching.
 

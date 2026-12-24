@@ -5,7 +5,26 @@ function isLAN(hostname) {
   return a === 127 || a === 10 || a === 192 && b === 168 || a === 172 && b >= 16 && b <= 31 || a === 169 && b === 254;
 }
 
+// Reports whether an address answers. The browser hides the status of other sites ("opaque").
+async function check({ id, url, seconds }) {
+  const started = performance.now();
+  const ms = () => Math.round(performance.now() - started);
+  try {
+    const response = await fetch(url, { mode: 'no-cors', cache: 'no-store', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(seconds * 1000) });
+    self.postMessage({ id, reached: true, status: response.type === 'opaque' ? null : response.status, ms: ms() });
+  } catch { self.postMessage({ id, reached: false, status: null, ms: ms() }); }
+}
+async function latestRelease({ id, seconds }) {
+  try {
+    const response = await fetch('https://api.github.com/repos/mgd34msu/localkit/releases/latest', { headers: { Accept: 'application/vnd.github+json' }, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(seconds * 1000) });
+    const release = response.ok ? await response.json() : null;
+    self.postMessage({ id, reached: true, status: response.status, tag: release?.tag_name, url: release?.html_url });
+  } catch { self.postMessage({ id, reached: false, status: null }); }
+}
+
 self.onmessage = async ({ data }) => {
+  if (data.kind === 'check') { check(data); return; }
+  if (data.kind === 'release') { latestRelease(data); return; }
   try {
     const url = new URL(data.url);
     if (!['http:', 'https:'].includes(url.protocol) || !isLAN(url.hostname) || url.username || url.password) {

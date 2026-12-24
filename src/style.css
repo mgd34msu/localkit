@@ -374,6 +374,9 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .settings-controls .settings-field { flex: 0 1 180px; min-width: 0; }
 .settings-list input:not([type="checkbox"]):not([type="file"]):not([type="radio"]):not([type="range"]) { background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; }
 .settings-controls input { flex: 0 1 200px; min-width: 0; }
+.settings-field input { flex: none; width: 100%; }
+.server-notice:not(:empty) { margin: 10px 0; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--lift); color: var(--ink); }
+.server-notice a { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
 .settings-controls input[data-service-url] { flex-basis: 280px; }
 .settings-controls input[data-backup-pass] { flex-basis: 220px; }
 .watch-rule-row { align-items: flex-end; margin-top: 10px; }
@@ -865,7 +868,8 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 @media (max-width: 680px) { .library-row { flex-wrap: wrap; } .library-actions { flex-basis: 100%; } }
 .watch-section .settings-field { align-self: flex-start; }
 .watch-section .settings-field input[type="number"] { flex: none; width: 130px; height: 36px; }
-.watch-section .settings-controls .switch { align-self: center; }
+.watch-section .settings-controls .switch { display: inline-flex; align-items: center; gap: 8px; flex: none; width: auto; align-self: center; }
+.settings-controls .settings-field:has([data-bind-select]) { flex-basis: 270px; }
 .recipe-list { display: flex; flex-direction: column; gap: 8px; }
 .recipe-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
 .recipe-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

@@ -10,6 +10,8 @@ import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 import { openShownLink } from './shared/render.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
 import { withRemovedNotes } from './shared/svg.js';
+import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
+import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = withRemovedNotes(Object.assign({}, ...Object.values(modules).filter(Boolean)));
@@ -383,7 +385,7 @@ function settings() {
   const { theme, remember, copies, collapsed, drafts } = state.prefs;
   return `${heading('Settings', 'Preferences and history belong to this browser profile.')}<div class="settings-list">
   <section><div><h2>Theme</h2><p>Choose the workspace appearance.</p></div><label><span class="sr-only">Theme</span><select data-preference="theme">${['dark', 'light', 'contrast', 'system'].map(option => `<option ${option === theme ? 'selected' : ''}>${option}</option>`).join('')}</select></label></section>
-  <section class="watch-section"><div><h2>Server &amp; HTTPS</h2><p>Which interfaces and ports the LocalKit server listens on. <span data-bind-current>…</span> <span data-tls-status>…</span> “This machine only” keeps the server on 127.0.0.1; “Local network” exposes it on 0.0.0.0. Switching to machine-only disconnects network devices. Settings save on the server and survive restarts; environment variables (HOST, PORT, HTTPS_PORT, HTTPS_ENABLED, TLS_CERT, TLS_KEY) and a .env file next to server.mjs override them at startup. Upload a PEM certificate and key to enable HTTPS.</p><div class="settings-controls"><label class="settings-field">Listen on<select data-bind-select aria-label="Network binding"><option value="127.0.0.1">This machine only (127.0.0.1)</option><option value="0.0.0.0">Local network (0.0.0.0)</option></select></label><label class="settings-field">HTTP port<input type="number" min="1" max="65535" value="8318" data-http-port aria-label="HTTP port"></label><label class="settings-field">HTTPS port<input type="number" min="1" max="65535" value="443" data-https-port aria-label="HTTPS port"></label><label class="switch"><input type="checkbox" data-https-enabled aria-label="Enable HTTPS"><span></span> HTTPS</label><label class="button secondary-button">Certificate<input type="file" accept=".pem,.crt,.cer,.cert" data-tls-cert-file hidden></label><label class="button secondary-button">Key<input type="file" accept=".pem,.key" data-tls-key-file hidden></label><button type="button" class="button secondary-button" data-action="save-server">Apply server settings</button></div><div class="settings-controls"><label class="settings-field">Server password<input type="password" data-server-password aria-label="New server password" autocomplete="new-password"></label><button type="button" class="button secondary-button" data-action="server-set-password">Set password</button><button type="button" class="button secondary-button" data-action="server-clear-password">Remove password</button><span data-password-status>…</span></div><p class="muted">Optional password asks every visitor for credentials (any username). Prefer HTTPS or a trusted network with it, because Basic auth sends the password with each request. Set <code>LOCALKIT_PASSWORD</code> in the environment or <code>.env</code> instead to manage it outside Settings.</p></div></section>
+  <section class="watch-section"><div><h2>Server &amp; HTTPS</h2><p>Which interfaces and ports the LocalKit server listens on. <span data-bind-current>…</span> <span data-tls-status>…</span> “This machine only” keeps the server on 127.0.0.1 and disconnects other devices; “Local network” opens it on 0.0.0.0. Upload a PEM certificate and key to enable HTTPS. Favorites, files and drafts belong to the address you open, so export a profile backup before you change a port.</p><p data-server-saving></p><div data-setup-code-section hidden><p>No server password is set, so a change from another device needs the setup code. The server shows it in its log when it starts. In Docker, run <code>docker compose logs</code> or <code>docker logs</code> with the container name.</p><div class="settings-controls"><label class="settings-field">Setup code<input data-setup-code autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX"></label></div></div><div class="settings-controls"><label class="settings-field">Listen on<select data-bind-select aria-label="Network binding"><option value="127.0.0.1">This machine only (127.0.0.1)</option><option value="0.0.0.0">Local network (0.0.0.0)</option></select></label><label class="settings-field">HTTP port<input type="number" min="1" max="65535" value="8318" data-http-port aria-label="HTTP port"></label><label class="settings-field">HTTPS port<input type="number" min="1" max="65535" value="443" data-https-port aria-label="HTTPS port"></label><label class="switch"><input type="checkbox" data-https-enabled aria-label="Enable HTTPS"><span></span> HTTPS</label><label class="button secondary-button">Certificate<input type="file" accept=".pem,.crt,.cer,.cert" data-tls-cert-file hidden></label><label class="button secondary-button">Key<input type="file" accept=".pem,.key" data-tls-key-file hidden></label><button type="button" class="button secondary-button" data-action="save-server">Apply server settings</button></div><div class="settings-controls"><label class="settings-field">Server password<input type="password" data-server-password aria-label="New server password" autocomplete="new-password"></label><button type="button" class="button secondary-button" data-action="server-set-password">Set password</button><button type="button" class="button secondary-button" data-action="server-clear-password">Remove password</button><span data-password-status>…</span></div><p class="server-notice" data-server-notice role="status"></p><p class="muted">Optional password asks every visitor for credentials (any username). Prefer HTTPS or a trusted network with it, because Basic auth sends the password with each request. Set <code>LOCALKIT_PASSWORD</code> in the environment or <code>.env</code> instead to manage it outside Settings.</p></div></section>
   <section class="watch-section"><div><h2>Profile</h2><p>Separate favorites, presets, settings and history per profile. Stored only in this browser.</p><div class="settings-controls"><label class="settings-field">Active<select data-profile-select aria-label="Active profile">${listProfiles().map(name => `<option ${name === currentProfile() ? 'selected' : ''} value="${esc(name)}">${esc(name)}</option>`).join('')}</select></label> <input data-profile-name placeholder="New profile name" aria-label="New profile name"><button type="button" class="button secondary-button" data-action="create-profile">Create and switch</button></div></div></section>
   <section><div><h2>Interface size</h2><p>Scale text and controls.</p></div><label><span class="sr-only">Interface size</span><select data-preference="uiScale">${['90', '100', '110', '125'].map(value => `<option value="${value}" ${String(state.prefs.uiScale || '100') === value ? 'selected' : ''}>${value}%</option>`).join('')}</select></label></section>
   <section><div><h2>Motion</h2><p>Reduce animation regardless of the system setting.</p></div><label><span class="sr-only">Motion</span><select data-preference="motion">${[['auto', 'Follow system'], ['full', 'Full motion'], ['reduce', 'Reduced']].map(([value, label]) => `<option value="${value}" ${state.prefs.motion === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>
@@ -475,43 +477,119 @@ function serverAdmin() {
     <section><div><h2>Updates</h2><p data-update-status>Check GitHub for a newer LocalKit release. This sends one request to the GitHub API; nothing is downloaded automatically.</p></div><button type="button" class="button secondary-button" data-action="check-update">Check for updates</button></section>
   </div>`;
 }
+// What the server last said about itself, the next setup code it gave this page, the message under its settings,
+// and the message that names the new address when this page can no longer reach the server.
+const serverPage = { info: null, code: '', notice: null, moved: null, busy: false };
+// Kept for this tab, because the service worker still opens the app at the closed address after a reload.
+try { serverPage.moved = JSON.parse(sessionStorage.getItem('lk-server-moved')); } catch { /* storage is blocked */ }
+function setServerMoved(notice) {
+  serverPage.moved = notice;
+  try { sessionStorage.setItem('lk-server-moved', JSON.stringify(notice)); } catch { /* storage is blocked */ }
+}
 function fillServerAdmin() {
   const status = document.querySelector('[data-admin-status]');
-  if (!status && !document.querySelector('[data-bind-current]')) return;
+  const current = document.querySelector('[data-bind-current]');
+  if (!status && !current) return;
+  // The form must not show its default values as settings of the server, even when it cannot be asked now.
+  if (serverPage.info) showServerInfo(serverPage.info);
+  showServerNotice(serverPage.moved || (serverPage.notice?.links?.length ? serverPage.notice : { text: [] }));
+  const known = serverPage.info;
   fetch('/api/stats').then(r => r.ok ? r.json() : null).then(info => {
-    if (!info) { if (status) status.textContent = 'No stats endpoint on this server (static hosting?).'; return; }
-    if (status) status.textContent = `Version ${info.version} · profile ${info.profile} · listening on ${info.host || '?'}:${info.port || '?'} · up ${Math.floor(info.uptimeSec / 60)} min · ${info.requests} requests · ${(info.bytesServed / 1048576).toFixed(1)} MB served`;
-    const bindEl = document.querySelector('[data-bind-current]');
-    if (bindEl && info.host) bindEl.textContent = `Currently listening on ${info.host}:${info.port}.`;
-    const bindSel = document.querySelector('[data-bind-select]');
-    if (bindSel && info.host) bindSel.value = info.host === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0';
-    const httpPortEl = document.querySelector('[data-http-port]');
-    if (httpPortEl && info.port) httpPortEl.value = info.port;
-    const httpsPortEl = document.querySelector('[data-https-port]');
-    if (httpsPortEl && info.httpsPort) httpsPortEl.value = info.httpsPort;
-    const httpsToggle = document.querySelector('[data-https-enabled]');
-    if (httpsToggle && info.httpsEnabled != null) httpsToggle.checked = info.httpsEnabled;
-    const passwordStatus = document.querySelector('[data-password-status]');
-    if (passwordStatus) passwordStatus.textContent = !info.hasPassword ? 'No server password set.' : info.passwordSource === 'env' ? 'Password protection is on (set by the server environment; manage it there).' : 'Password protection is on.';
-    const tlsStatus = document.querySelector('[data-tls-status]');
-    if (tlsStatus) tlsStatus.textContent = info.httpsEnabled ? `HTTPS on :${info.httpsPort}${info.tlsHasCert ? ' with certificate' : ''}.` : info.tlsHasCert ? 'Certificate saved; HTTPS is off.' : 'HTTPS is off; no certificate saved.';
-    const paths = document.querySelector('[data-admin-paths]');
-    if (paths) paths.innerHTML = info.topPaths?.length ? `<pre class="text-output">${esc(info.topPaths.map(([p, n]) => `${n}\t${p}`).join('\n'))}</pre>` : '<p>None yet.</p>';
-    const prof = document.querySelector('[data-admin-profile]');
-    if (prof) prof.textContent = info.removedEngines?.length ? `${info.profile} build. Engines not bundled: ${info.removedEngines.join(', ')}. Tools needing them report a load error.` : `${info.profile} build, all bundled engines present. Rebuild with LOCALKIT_PROFILE=slim npm run build for a lite instance.`;
-  }).catch(() => { if (status) status.textContent = 'Could not reach this server stats endpoint.'; });
+    // A change that was applied meanwhile is newer than this answer.
+    if (known && serverPage.info !== known) return;
+    if (info && serverPage.moved) {
+      setServerMoved(null);
+      showServerNotice({ text: [] });
+    }
+    if (info) { showServerInfo(info); return; }
+    if (status) status.textContent = 'No stats endpoint on this server (static hosting?).';
+    if (current) current.textContent = 'This server does not report its settings (static hosting?).';
+  }).catch(() => {
+    if (status) status.textContent = 'Could not reach this server stats endpoint.';
+    if (current) current.textContent = 'Could not reach the server at this address.';
+  });
+}
+function showServerInfo(info) {
+  serverPage.info = info;
+  const show = (name, text) => { const node = document.querySelector(`[data-${name}]`); if (node) node.textContent = text; };
+  const change = (name, values) => { const node = document.querySelector(`[data-${name}]`); if (node) Object.assign(node, values); };
+  show('admin-status', `Version ${info.version} · profile ${info.profile} · listening on ${listensOn(info)} · up ${Math.floor(info.uptimeSec / 60)} min · ${info.requests} requests · ${(info.bytesServed / 1048576).toFixed(1)} MB served`);
+  show('bind-current', `Currently listening on ${listensOn(info)}.`);
+  const select = document.querySelector('[data-bind-select]');
+  if (select) {
+    const names = { '127.0.0.1': 'This machine only (127.0.0.1)', '::1': 'This machine only, IPv6 (::1)', '0.0.0.0': 'Local network (0.0.0.0)', '::': 'Local network, also IPv6 (::)' };
+    select.replaceChildren(...[...new Set(['127.0.0.1', '0.0.0.0', ...(info.hosts || []), info.host])].map(host => {
+      const option = new Option(names[host] || `Only ${host}`, host, false, host === info.host);
+      option.disabled = Boolean(info.container) && host === '127.0.0.1' && host !== info.host;
+      return option;
+    }));
+  }
+  change('http-port', { value: info.port, disabled: Boolean(info.container) });
+  change('https-port', { value: info.httpsPort });
+  change('https-enabled', { checked: info.httpsEnabled || Boolean(info.httpsProblem) });
+  change('setup-code-section', { hidden: !info.needsSetupCode || Boolean(serverPage.code) });
+  show('server-saving', [
+    info.canSave === false ? 'This server cannot write its settings file, so changes here last only until it restarts.' : 'Changes are saved on the server and survive restarts. Environment variables (HOST, PORT, HTTPS_PORT, HTTPS_ENABLED, TLS_CERT, TLS_KEY) and a .env file next to server.mjs override them at startup.',
+    info.container ? 'It runs in a container: set LOCALKIT_BIND and LOCALKIT_PORT for docker compose to change where it can be reached, and publish the HTTPS port in compose.yaml.' : '',
+  ].join(' '));
+  show('password-status', !info.hasPassword ? 'No server password set.' : info.passwordSource === 'env' ? 'Password protection is on (set by the server environment; manage it there).' : 'Password protection is on.');
+  show('tls-status', info.httpsProblem ? `HTTPS is switched on but could not start. ${info.httpsProblem}` : info.httpsEnabled ? `HTTPS on :${info.httpsPort}${info.tlsHasCert ? ' with certificate' : ''}.` : info.tlsHasCert ? 'Certificate saved; HTTPS is off.' : 'HTTPS is off; no certificate saved.');
+  const paths = document.querySelector('[data-admin-paths]');
+  if (paths) paths.innerHTML = info.topPaths?.length ? `<pre class="text-output">${esc(info.topPaths.map(([p, n]) => `${n}\t${p}`).join('\n'))}</pre>` : '<p>None yet.</p>';
+  show('admin-profile', info.removedEngines?.length ? `${info.profile} build. Engines not bundled: ${info.removedEngines.join(', ')}. Tools needing them report a load error.` : `${info.profile} build, all bundled engines present. Rebuild with LOCALKIT_PROFILE=slim npm run build for a lite instance.`);
+}
+// After a new port, the link to the new address is the only way there, so it stays beside every later message.
+function showServerNotice(notice) {
+  serverPage.notice = notice;
+  const node = document.querySelector('[data-server-notice]');
+  if (!node) return;
+  const { moved } = serverPage;
+  const { text, links = [] } = moved && notice !== moved ? { text: [...notice.text, moved.moved], links: moved.links } : notice;
+  node.replaceChildren(text.join(' '), ...links.flatMap(address => {
+    const link = document.createElement('a');
+    Object.assign(link, { href: address + '#/settings', textContent: address });
+    return [' ', link];
+  }));
+}
+async function changeServer(changes, describe) {
+  if (serverPage.busy) return false;
+  serverPage.busy = true;
+  showServerNotice({ text: ['Applying…'] });
+  const field = document.querySelector('[data-setup-code]');
+  const setupCode = field?.value.trim() || serverPage.code;
+  const before = serverPage.info;
+  try {
+    const response = await fetch('/api/server', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...changes, ...(setupCode ? { setupCode } : {}) }) });
+    if (response.status === 401) throw new Error('The server password has changed. Reload this page and sign in.');
+    const reply = await response.json().catch(() => null);
+    if (!reply?.ok) {
+      if (reply?.needsSetupCode) {
+        serverPage.code = '';
+        const section = document.querySelector('[data-setup-code-section]');
+        if (section) section.hidden = false;
+        field?.focus();
+      }
+      if (reply?.needsSetupCode && !setupCode) throw new Error('Enter the setup code from the server log, then try again.');
+      throw new Error(reply?.error || `The server refused this change (status ${response.status}).`);
+    }
+    serverPage.code = reply.setupCode || '';
+    if (field) field.value = '';
+    showServerInfo({ ...before, ...reply, canSave: reply.saved ?? before?.canSave, needsSetupCode: Boolean(reply.setupCode) });
+    const notice = describe(before, reply);
+    setServerMoved(notice.moved ? notice : null);
+    showServerNotice(notice);
+    return true;
+  } catch (error) {
+    showServerNotice({ text: [error instanceof TypeError ? 'Could not reach the server to change its settings.' : error.message] });
+    return false;
+  } finally { serverPage.busy = false; }
 }
 function pingServices() {
-  document.querySelectorAll('[data-service-url]').forEach(async dot => {
-    try {
-      await fetch(dot.dataset.serviceUrl, { mode: 'no-cors', cache: 'no-store' });
-      dot.classList.add('up');
-      dot.title = 'Reachable';
-    } catch {
-      dot.classList.add('down');
-      dot.title = 'Unreachable';
-    }
-  });
+  const dots = [...document.querySelectorAll('.service-dot[data-service-url]')];
+  if (dots.length) checkAddresses(dots.map(dot => dot.dataset.serviceUrl), { onAnswer({ problem, reached }, index) {
+    if (!problem) dots[index].classList.add(reached ? 'up' : 'down');
+    dots[index].title = problem || (reached ? 'Reachable' : 'Unreachable');
+  } }).catch(error => dots.forEach(dot => { dot.title = `Not checked: ${error.message}`; }));
   const status = document.querySelector('[data-server-status]');
   if (status) {
     const fmtUptime = s => {
@@ -1430,12 +1508,12 @@ function galleryPage() {
 }
 function guidePage() {
   return heading('Self-host guide', 'Run LocalKit on your own network.') + `<div class="settings-list info-list">
-    <section><div><h2>Run it</h2><p><code>npm install</code>, then <code>npm run build</code> and <code>node server.mjs</code>. The server listens on <code>PORT</code> (default 8318) and <code>HOST</code> (default 0.0.0.0). Set <code>HTTPS_PORT</code> (default 443), <code>TLS_CERT</code>, and <code>TLS_KEY</code> to serve HTTPS too, or put the same keys in a <code>.env</code> file next to server.mjs. Bind, ports, and uploaded certificates can also be changed live in Settings under Server &amp; HTTPS. Check <code>/healthz</code> and the Server admin page in the sidebar for build profile and cache status.</p></div>${icon('server')}</section>
+    <section><div><h2>Run it</h2><p><code>npm install</code>, then <code>npm run build</code> and <code>node server.mjs</code>. The server listens on <code>PORT</code> (default 8318) and <code>HOST</code> (default 0.0.0.0). Set <code>HTTPS_PORT</code> (default 443), <code>TLS_CERT</code>, and <code>TLS_KEY</code> to serve HTTPS too, or put the same keys in a <code>.env</code> file next to server.mjs. Bind, ports, and uploaded certificates can also be changed live in Settings under Server &amp; HTTPS. While no password is set, a change from another device needs the setup code from the server log. Check <code>/healthz</code> and the Server admin page in the sidebar for build profile and cache status.</p></div>${icon('server')}</section>
     <section><div><h2>Slim builds</h2><p>Set <code>LOCALKIT_PROFILE=slim</code> before building to drop the TeX, OCR, libarchive, ffmpeg, DuckDB, and SQLite payloads for low-power hosts. Affected tools show a load error instead of failing silently.</p></div>${icon('zap')}</section>
     <section><div><h2>Profiles and data</h2><p>Everything user-specific (favorites, presets, history, file copies) lives in browser storage for this origin, scoped by profile. Keep serving the same origin to keep data, or export a profile backup from Settings.</p></div>${icon('lock')}</section>
     <section><div><h2>Custom tools</h2><p>Tools you define run arbitrary JavaScript in the page, so they stay off unless the server starts with <code>LOCALKIT_ALLOW_CUSTOM_TOOLS=1</code>. Import definitions from the Custom tools section in Settings.</p></div>${icon('terminal')}</section>
     <section><div><h2>Offline and PWA</h2><p>After the first load the service worker caches the app shell and engines. Install LocalKit as an app, or share a file or link straight into it from another app.</p></div>${icon('download')}</section>
-    <section><div><h2>Behind a proxy</h2><p>Put any static reverse proxy in front of the Node server. Prefer HTTPS or localhost origins when you need camera, microphone, serial, or clipboard APIs.</p></div>${icon('network')}</section>
+    <section><div><h2>Behind a proxy</h2><p>Put any reverse proxy in front of the Node server. Let it pass on the original Host header, and set <code>LOCALKIT_PASSWORD</code>, because LocalKit cannot tell visitors apart behind it. Prefer HTTPS or localhost origins when you need camera, microphone, serial, or clipboard APIs.</p></div>${icon('network')}</section>
   </div>`;
 }
 function resultDates(text) {
@@ -2736,19 +2814,21 @@ app.addEventListener('click', async event => {
       const setStatus = html => { if (status) status.innerHTML = html; };
       setStatus('Checking GitHub for the latest release…');
       try {
-        const health = await fetch('/healthz').then(r => r.ok ? r.json() : null);
-        const current = String(health?.appVersion || health?.version || 'dev').replace(/^v/, '');
+        const reply = await fetch('/healthz').catch(() => null);
+        if (!reply || reply.status >= 500) { setStatus('Could not reach the LocalKit server. Check that it is running. If its address or port was changed, open LocalKit at the new one.'); break; }
+        const health = reply.ok ? await reply.json().catch(() => null) : null;
+        if (!health) { setStatus('This server does not report a LocalKit version (static hosting?), so update checks do not apply.'); break; }
+        const current = String(health.appVersion || health.version || 'dev').replace(/^v/, '');
         if (!/^\d+\.\d+\.\d+/.test(current)) { setStatus('This is a dev build without a version tag, so update checks do not apply.'); break; }
-        const latest = await fetch('https://api.github.com/repos/mgd34msu/localkit/releases/latest', { headers: { Accept: 'application/vnd.github+json' } }).then(r => r.ok ? r.json() : null);
-        if (!latest?.tag_name) { setStatus('Could not reach GitHub to check for updates (offline, or no release published yet).'); break; }
-        const tag = String(latest.tag_name).replace(/^v/, '');
-        const parts = value => value.split('-')[0].split('.').map(Number);
-        const [a, b] = [parts(current), parts(tag)];
-        const newer = a.some((n, i) => (b[i] ?? 0) > n && a.slice(0, i).every((m, j) => m === (b[j] ?? 0)));
-        if (newer) setStatus(`Version ${esc(tag)} is available — you have ${esc(current)}. <a href="${esc(latest.html_url)}" target="_blank" rel="noreferrer">View the release</a>.`);
+        const latest = await latestRelease();
+        if (!latest.reached) { setStatus('Could not reach GitHub to check for updates. Check the internet connection of this device.'); break; }
+        if (latest.status === 404) { setStatus('GitHub lists no published LocalKit release yet.'); break; }
+        if (!latest.tag) { setStatus(`GitHub did not answer with a release (status ${esc(latest.status)}). It limits how often it can be asked, so try again later.`); break; }
+        const tag = String(latest.tag).replace(/^v/, '');
+        if (isNewer(tag, current)) setStatus(`Version ${esc(tag)} is available — you have ${esc(current)}. <a href="${esc(latest.url)}" target="_blank" rel="noreferrer">View the release</a>.`);
         else setStatus(`You are up to date: version ${esc(current)} is the latest release.`);
-      } catch {
-        setStatus('Could not reach GitHub to check for updates (offline?).');
+      } catch (error) {
+        setStatus(`Could not check for updates: ${esc(error.message)}`);
       }
       break;
     }
@@ -2818,64 +2898,25 @@ app.addEventListener('click', async event => {
     case 'server-set-password': {
       const input = document.querySelector('[data-server-password]');
       const password = input?.value || '';
-      if (password.length < 8) { toast('Password must be at least 8 characters.'); break; }
+      if (password.length < 8) { showServerNotice({ text: ['Password must be at least 8 characters.'] }); input?.focus(); break; }
       if (!confirm('Set this server password? Everyone who uses this LocalKit will have to sign in with it.')) break;
-      fetch('/api/server', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) })
-        .then(r => r.ok ? r.json() : r.json().catch(() => null))
-        .then(info => {
-          if (info?.ok) {
-            input.value = '';
-            toast('Server password set. Reload the page to sign in with it.');
-            fillServerAdmin();
-          } else toast(info?.error || 'The server rejected that password.');
-        })
-        .catch(() => toast('Could not reach the server to set the password.'));
+      if (await changeServer({ password }, (_, reply) => ({ text: ['Server password set. Reload the page to sign in with it.', ...lastingNotes(reply)] }))) input.value = '';
       break;
     }
-    case 'server-clear-password': {
+    case 'server-clear-password':
       if (!confirm('Remove the server password? Everyone who can reach this LocalKit can then open it.')) break;
-      fetch('/api/server', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clearPassword: true }) })
-        .then(r => r.ok ? r.json() : r.json().catch(() => null))
-        .then(info => {
-          if (info?.ok) { toast('Server password removed.'); fillServerAdmin(); }
-          else toast(info?.error || 'The server rejected that change.');
-        })
-        .catch(() => toast('Could not reach the server to remove the password.'));
+      await changeServer({ clearPassword: true }, (_, reply) => ({ text: ['Server password removed.', ...lastingNotes(reply)] }));
       break;
-    }
     case 'save-server': {
       const section = control.closest('section');
-      const certFile = section?.querySelector('[data-tls-cert-file]')?.files?.[0];
-      const keyFile = section?.querySelector('[data-tls-key-file]')?.files?.[0];
-      Promise.all([certFile?.text(), keyFile?.text()]).then(([certText, keyText]) => fetch('/api/server', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          host: section.querySelector('[data-bind-select]')?.value,
-          httpPort: Number(section.querySelector('[data-http-port]')?.value),
-          httpsPort: Number(section.querySelector('[data-https-port]')?.value),
-          httpsEnabled: section.querySelector('[data-https-enabled]')?.checked || false,
-          certText, keyText,
-        }),
-      })).then(r => r.ok ? r.json() : r.json().catch(() => null)).then(info => {
-        if (info?.ok) {
-          toast(`Server restarted on http://${info.host}:${info.httpPort}${info.httpsEnabled ? ` and https://${info.host}:${info.httpsPort}` : ''}.`);
-          fillServerAdmin();
-        } else toast(info?.error || 'The server rejected those settings.');
-      }).catch(() => toast('Could not reach the server to apply those settings.'));
-      break;
-    }
-    case 'save-bind': {
-      const select = document.querySelector('[data-bind-select]');
-      const next = select?.value || '0.0.0.0';
-      toast(next === '127.0.0.1' ? 'Binding to this machine only…' : 'Binding to the local network…');
-      fetch('/api/bind', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: next }) })
-        .then(r => r.ok ? r.json() : null)
-        .then(info => {
-          if (info?.ok) { toast(`Server now listens on ${info.host}:${info.port}.`); const el = document.querySelector('[data-bind-current]'); if (el) el.textContent = `Currently listening on ${info.host}:${info.port}.`; }
-          else toast('The server rejected that binding change.');
-        })
-        .catch(() => toast('Could not reach the server to change its binding.'));
+      const find = name => section.querySelector(`[data-${name}]`);
+      if (!serverPage.info) { showServerNotice({ text: ['The current server settings are not known yet. Try again in a moment, or reload the page.'] }); break; }
+      try {
+        const [certText, keyText] = await Promise.all(['tls-cert-file', 'tls-key-file'].map(name => find(name).files[0]?.text()));
+        const changes = changedSettings({ host: find('bind-select').value, httpPort: find('http-port').value, httpsPort: find('https-port').value, httpsEnabled: find('https-enabled').checked, certText, keyText }, serverPage.info);
+        if (!Object.keys(changes).length) { showServerNotice({ text: ['Nothing to apply: these are the current settings.'] }); break; }
+        if (await changeServer(changes, (before, reply) => describeChange(before, reply, location))) find('tls-cert-file').value = find('tls-key-file').value = '';
+      } catch (error) { showServerNotice({ text: [error.message] }); }
       break;
     }
     case 'clear-history': purgeHistory(); break;

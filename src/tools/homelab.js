@@ -3,6 +3,7 @@ import { parseJSON, stringifyJSON } from '../shared/numbers.js';
 import { braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, sshWholeLine, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } from '../shared/quote.js';
 import { composeFile, composePort, dockerOptions, readDockerRun } from '../shared/docker.js';
 import { readIPv4 } from '../shared/readers.js';
+import { checkAddresses } from '../shared/requests.js';
 
 export const tools = {};
 const sampleCompose = `services:\n  app:\n    image: nginx:latest\n    ports:\n      - "8080:80"\n      - "0.0.0.0:8443:443"\n    volumes:\n      - ./site:/usr/share/nginx/html:ro\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: secret\n`;
@@ -589,19 +590,11 @@ tools['rsync-builder'] = tool('Build an rsync command from source, destination, 
   const parts = ['rsync', ...(letters ? [`-${letters}`] : []), ...(progress ? ['--progress'] : []), ...(del ? ['--delete'] : []), ...(Number(bwlimit) > 0 ? [`--bwlimit=${Math.floor(bwlimit)}`] : []), ...(remote ? ['-s'] : []), ...paths.map((path, index) => shellQuote(remote && beyond[index].startsWith('~/') ? path.slice(0, -beyond[index].length) + beyond[index].slice(2) : path))];
   return { stats: { Flags: letters.length }, text: parts.join(' '), note: notes.join(' ') || undefined };
 });
-tools['url-status-batch'] = tool('Check a list of URLs in parallel and report reachability and response time. Browsers hide cross-origin status codes, so those show as reachable only.', [text('urls', 'URLs, one per line', 'http://127.0.0.1:8091/healthz'), number('timeout', 'Timeout per URL (seconds)', 5, { min: 1, max: 60 })], async ({ urls, timeout }) => {
+tools['url-status-batch'] = tool('Check a list of URLs in parallel and report reachability and response time. Browsers hide cross-origin status codes, so those show as reachable only.', [text('urls', 'URLs, one per line', 'http://127.0.0.1:8091/healthz'), number('timeout', 'Timeout per URL (seconds)', 5, { min: 1, max: 60 })], async ({ urls, timeout }, { signal } = {}) => {
   const list = lines(urls).map(line => line.trim()).filter(Boolean);
-  const rows = await Promise.all(list.map(async url => {
-    const started = performance.now();
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout * 1000);
-    try {
-      const response = await fetch(url, { mode: 'no-cors', signal: controller.signal, redirect: 'follow' });
-      return [url, response.type === 'opaque' ? 'Reachable (status hidden)' : String(response.status), Math.round(performance.now() - started)];
-    } catch { return [url, 'Unreachable', Math.round(performance.now() - started)]; }
-    finally { clearTimeout(timer); }
-  }));
-  const reachable = rows.filter(row => row[1] !== 'Unreachable').length;
+  const answers = await checkAddresses(list, { seconds: Number(timeout) || 5, signal });
+  const rows = answers.map(({ problem, reached, status, ms }, i) => [list[i], problem || (reached ? status === null ? 'Reachable (status hidden)' : String(status) : 'Unreachable'), problem ? '' : ms]);
+  const reachable = answers.filter(answer => answer.reached).length;
   return { stats: { URLs: list.length, Reachable: reachable }, table: { headers: ['URL', 'Status', 'Time (ms)'], rows } };
 });
 

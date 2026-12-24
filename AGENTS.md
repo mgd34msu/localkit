@@ -28,19 +28,25 @@ docker compose up -d --build
 curl http://127.0.0.1:8318/healthz
 ```
 
-Published port/binding come from `LOCALKIT_PORT` / `LOCALKIT_BIND` (defaults 8318 / 0.0.0.0). The container is read-only; uploading TLS certificates in Settings needs a writable volume — see the commented `volumes:` example in `compose.yaml`.
+Published port/binding come from `LOCALKIT_PORT` / `LOCALKIT_BIND` (defaults 8318 / 0.0.0.0); leave `HOST` and `PORT` inside the container alone. The container is read-only except for the volume `localkit-data` at `/data`, which keeps settings and certificates from the app. For HTTPS, uncomment the `443:443` line under `ports` in `compose.yaml`.
 
 ## Configuration
 
-Precedence at startup: defaults < `localkit-server.json` < `.env` < environment variables. The Settings UI (Server & HTTPS) writes `localkit-server.json` and uploaded certs to `localkit-tls/` at runtime; both are gitignored — never commit them.
+Precedence at startup: defaults < `localkit-server.json` < `.env` < environment variables. The Settings UI (Server & HTTPS) writes `localkit-server.json` and uploaded certs to `localkit-tls/` at runtime, in the folder `LOCALKIT_DATA`; both are gitignored — never commit them. A value that cannot be used ends the start with exit code 1 and a message that names it.
+
+While no password is set, `POST /api/server` works only from the server's own machine or with `"setupCode"` from the server log (`docker compose logs localkit | grep "setup code"`); each code works once. The request must be JSON (`Content-Type: application/json`). The reply states what applies now: `saved: false` means the settings file could not be written, `overridden` lists variables that win again at the next start, and `httpsProblem` says why HTTPS is off although it is switched on.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `HOST` | `0.0.0.0` | `127.0.0.1` = this machine only |
 | `PORT` | `8318` | HTTP port |
 | `HTTPS_PORT` | `443` | HTTPS port |
-| `HTTPS_ENABLED` | off | `1`/`true`/`yes` enables HTTPS |
+| `HTTPS_ENABLED` | off unless cert/key set | `1`/`true`/`yes`/`on` enables HTTPS, `0`/`false`/`no`/`off` disables it |
 | `TLS_CERT` / `TLS_KEY` | — | PEM cert/key file paths |
+| `LOCALKIT_PASSWORD` / `LOCALKIT_PASSWORD_HASH` | — | Password for every visitor, as text or as `scrypt$N$r$p$salt$hash` |
+| `LOCALKIT_ALLOW_CUSTOM_TOOLS` | off | `1`/`true`/`yes`/`on` lets custom tools run |
+| `LOCALKIT_DATA` | next to `server.mjs` | Folder for saved settings and uploaded certificates |
+| `LOCALKIT_CONTAINER` | off | Set by the Dockerfile: Settings refuses addresses that Docker cannot reach |
 
 ## Build and verify
 

@@ -8,15 +8,19 @@ services:
     image: localkit:local
     ports:
       - "${LOCALKIT_BIND:-0.0.0.0}:${LOCALKIT_PORT:-8318}:8318"
-    # Uncomment to persist certificates uploaded in Settings -> Server & HTTPS
-    # (the container filesystem is read-only, so uploads need a writable volume):
-    # volumes:
-    #   - ./localkit-tls:/app/localkit-tls
-    # Server settings can also be set here instead of in the UI, for example:
+      # Uncomment for HTTPS, then upload a certificate in Settings -> Server & HTTPS:
+      # - "${LOCALKIT_BIND:-0.0.0.0}:${LOCALKIT_HTTPS_PORT:-443}:443"
+    # Settings changed in the app (password, HTTPS) and uploaded certificates are kept here.
+    # The rest of the container is read-only.
+    volumes:
+      - localkit-data:/data
+    # To offer LocalKit on this machine only, or on another port, set LOCALKIT_BIND=127.0.0.1 or
+    # LOCALKIT_PORT in a .env file beside this one. Inside the container, LocalKit has to stay on
+    # port 8318 of all addresses, because that is where Docker forwards to.
+    # Other server settings can be set here instead of in the app, for example:
     # environment:
-    #   HOST: 127.0.0.1
+    #   LOCALKIT_PASSWORD: choose a password
     #   HTTPS_ENABLED: "1"
-    #   HTTPS_PORT: "443"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||8318)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -28,3 +32,6 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+
+volumes:
+  localkit-data:
