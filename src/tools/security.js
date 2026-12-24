@@ -1,6 +1,9 @@
 import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, lines } from './schema.js';
 import { packageFiles } from './files.js';
 import { parseJSON, stringifyJSON } from '../shared/numbers.js';
+import { derLabel, pemBlocks, pemBytes, readCertificate, readCertificateFile, sortChain, toPem as pem } from '../shared/certificates.js';
+import { readHostName, readIPv4, readIPv6 } from '../shared/readers.js';
+import { readRecoveryPhrase } from '../shared/recovery-phrase.js';
 
 export const tools = {};
 const tokenField = text('token', 'JWT');
@@ -51,8 +54,8 @@ for (const id of ['hash-generator', 'file-hash']) {
     const { hashes, hmac } = await hashFunctions();
     const engine = secret ? hmac.create(hashes[algorithm], utf8(secret)) : hashes[algorithm].create();
     if (id === 'file-hash') {
-      const source = requireFile(files);
-      for await (const chunk of source.stream()) engine.update(chunk);
+      const reader = requireFile(files).stream().getReader();
+      try { for (let part = await reader.read(); !part.done; part = await reader.read()) engine.update(part.value); } finally { reader.releaseLock(); }
     } else engine.update(utf8(input));
     const digest = asHex(engine.digest());
     return { text: digest, stats: { Algorithm: (secret ? 'HMAC-' : '') + algorithm, ...(expected ? { Matches: digest === expected.trim().toLowerCase() ? 'Yes' : 'No' } : {}) } };
@@ -150,7 +153,6 @@ const derPrefix = {
   public: Uint8Array.of(48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0),
   private: Uint8Array.of(48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32),
 };
-const pem = (label, bytes) => `-----BEGIN ${label}-----\n${toBase64(bytes).match(/.{1,64}/g).join('\n')}\n-----END ${label}-----\n`;
 function uint(value) {
   const bytes = new Uint8Array(4);
   new DataView(bytes.buffer).setUint32(0, value);
@@ -182,17 +184,17 @@ async function rsa(bits, signal) {
   }
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./rsa-worker.js', import.meta.url), { type: 'module' });
-    const timer = setTimeout(() => finish(new Error('Key generation timed out.')), 120000);
+    const timer = setTimeout(() => finish(new Error('Key generation took longer than 15 minutes. Choose a smaller key, or open LocalKit through localhost or HTTPS, where it takes about a second.')), 900000);
     const abort = () => finish(new Error('Key generation was cancelled.'));
     function finish(error, output) {
       worker.terminate();
       clearTimeout(timer);
-      signal.removeEventListener('abort', abort);
+      signal?.removeEventListener('abort', abort);
       if (error) reject(error);
       else resolve(output);
     }
-    if (signal.aborted) { abort(); return; }
-    signal.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) { abort(); return; }
+    signal?.addEventListener('abort', abort, { once: true });
     worker.onerror = () => finish(new Error('The key generation worker could not start.'));
     worker.onmessage = ({ data }) => finish(data.error && new Error(data.error), data.output);
     worker.postMessage(bits);
@@ -231,114 +233,95 @@ ldc=
 -----END CERTIFICATE-----
 `;
 const forgeModule = () => import('node-forge').then(module => module.default || module);
-const pemBlocks = value => [...value.matchAll(/-----BEGIN ([^-]+)-----([\s\S]+?)-----END \1-----/g)].map(match => ({ label: match[1].trim(), pem: match[0] }));
-function certName(attributes) {
-  return attributes.map(attr => `${attr.shortName || attr.name}=${attr.value}`).join(', ');
-}
-async function loadCerts({ input, files: chosen }) {
-  const forge = await forgeModule();
-  const file = chosen?.[0];
-  const source = file && /\.(pem|crt|cer|txt)$/i.test(file.name) ? await file.text() : input;
-  const blocks = pemBlocks(source).filter(block => block.label === 'CERTIFICATE');
-  const certs = [];
-  for (const block of blocks) {
-    try { certs.push(forge.pki.certificateFromPem(block.pem)); } catch { /* Skip blocks that do not parse; counted by caller. */ }
-  }
-  if (file && /\.der$/i.test(file.name)) {
-    const asn1 = forge.asn1.fromDer(forge.util.createBuffer(await bytesOf(file).then(bytes => Array.from(bytes, byte => String.fromCharCode(byte)).join(''))));
-    certs.push(forge.pki.certificateFromAsn1(asn1));
-  }
-  return { forge, certs, blocks };
-}
-function certFingerprints(forge, cert) {
-  const der = forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes();
-  const colon = hex => hex.match(/../g).join(':').toUpperCase();
-  const digest = algorithm => {
-    const md = algorithm === 'sha1' ? forge.md.sha1.create() : forge.md.sha256.create();
-    md.update(der, 'raw');
-    return colon(md.digest().toHex());
-  };
-  return { sha1: digest('sha1'), sha256: digest('sha256') };
-}
-async function certSource(values) {
-  const file = values.files?.[0];
-  return file && /\.(pem|crt|cer|der|txt)$/i.test(file.name) ? file : null;
-}
 const certFields = [text('input', 'PEM certificate or bundle', sampleCert), files('.pem,.crt,.cer,.der', false, 'Open certificate file')];
-tools['cert-inspector'] = tool('Inspect X.509 certificates: subject, issuer, validity, SANs and fingerprints.', certFields, async values => {
-  const { forge, certs, blocks } = await loadCerts(values);
-  const file = await certSource(values);
-  void file;
-  if (!certs.length) throw new Error('No certificates were found. Paste a PEM block or choose a .pem, .crt, .cer or .der file.');
-  const details = [];
-  for (const cert of certs) {
-    const san = cert.getExtension('subjectAltName')?.altNames || [];
-    const key = cert.publicKey;
-    details.push({
-      cert,
-      san: san.map(alt => alt.type === 2 ? 'DNS:' + alt.value : alt.type === 7 ? 'IP:' + alt.ip : alt.value).join(', ') || '—',
-      keyInfo: key?.n ? `RSA ${key.n.bitLength()} bit` : key?.curve?.name || 'Ed25519 or EC',
-      fingerprints: certFingerprints(forge, cert),
-    });
+// The PEM blocks of the chosen file, or of the text box when no file is chosen. A DER file counts as one block.
+async function loadBlocks({ input, files: chosen }) {
+  const file = chosen?.[0];
+  if (!file) return pemBlocks(input);
+  const { label, bytes, text: contents } = readCertificateFile(await bytesOf(file), file.name);
+  if (!bytes) return pemBlocks(contents);
+  return label ? [{ label, pem: pem(label, bytes) }] : [];
+}
+async function loadCerts(values) {
+  const all = await loadBlocks(values), blocks = all.filter(block => /^(?:X509 |TRUSTED )?CERTIFICATE$/.test(block.label)), certs = [];
+  for (const block of blocks) {
+    try { certs.push(readCertificate(pemBytes(block))); } catch { /* Counted in the note below. */ }
   }
-  const first = details[0];
-  const rows = details.map(({ cert, san, keyInfo }) => [certName(cert.subject.attributes), cert.validity.notAfter.toISOString().slice(0, 10), san]);
+  const file = values.files?.[0], place = file ? ' in ' + file.name : '';
+  if (!certs.length) {
+    if (blocks.length || !file && /-----BEGIN [\w ]*CERTIFICATE-----/.test(values.input)) throw new Error(`The certificate${place} cannot be read. It may be incomplete: it must run from the BEGIN CERTIFICATE line to the END CERTIFICATE line.`);
+    if (all.some(block => block.label === 'PKCS7')) throw new Error(`${file ? file.name : 'This text'} is a PKCS#7 file (.p7b), which cannot be read directly. Convert it to PEM first: openssl pkcs7 ${file && readCertificateFile(await bytesOf(file), file.name).bytes ? '-inform DER ' : ''}-in file.p7b -print_certs -out file.pem`);
+    if (all.length) throw new Error(`No certificates were found${place}, only: ${[...new Set(all.map(block => block.label))].join(', ')}.`);
+    throw new Error(`No certificates were found${place}. Paste a PEM block or choose a .pem, .crt, .cer or .der file.`);
+  }
+  const unread = blocks.length - certs.length;
+  return { certs, blocks, note: unread ? `${unread} of ${blocks.length} certificates could not be read and ${unread === 1 ? 'is' : 'are'} missing here.` : undefined };
+}
+const joinNotes = (...notes) => notes.filter(Boolean).join(' ') || undefined;
+const isoDay = date => date.toISOString().slice(0, 10);
+const daysLeft = cert => Math.floor((cert.notAfter - Date.now()) / 86400000);
+tools['cert-inspector'] = tool('Inspect X.509 certificates: subject, issuer, validity, SANs and fingerprints.', certFields, async values => {
+  const { certs, blocks, note } = await loadCerts(values);
+  const { hashes } = await hashFunctions();
+  const [first] = certs, fingerprint = algorithm => asHex(hashes[algorithm](first.der)).match(/../g).join(':').toUpperCase();
   return {
     stats: {
       Certificates: certs.length, Blocks: blocks.length,
-      Subject: certName(first.cert.subject.attributes),
-      Issuer: certName(first.cert.issuer.attributes),
-      'Not before': first.cert.validity.notBefore.toISOString().slice(0, 10),
-      'Not after': first.cert.validity.notAfter.toISOString().slice(0, 10),
-      'Days left': Math.round((first.cert.validity.notAfter - Date.now()) / 86400000),
-      'Is CA': first.cert.getExtension('basicConstraints')?.cA ? 'Yes' : 'No',
-      'Key': first.keyInfo,
-      'SHA-1 fingerprint': first.fingerprints.sha1,
-      'SHA-256 fingerprint': first.fingerprints.sha256,
+      Subject: first.subject || '—',
+      Issuer: first.issuer || '—',
+      'Not before': isoDay(first.notBefore),
+      'Not after': isoDay(first.notAfter),
+      'Days left': daysLeft(first),
+      'Is CA': first.isCa ? 'Yes' : 'No',
+      'Key': first.key,
+      'SHA-1 fingerprint': fingerprint('SHA-1'),
+      'SHA-256 fingerprint': fingerprint('SHA-256'),
     },
-    table: { headers: ['Subject', 'Expires', 'SANs'], rows },
+    table: { headers: ['Subject', 'Expires', 'SANs'], rows: certs.map(cert => [cert.subject || '—', isoDay(cert.notAfter), cert.alternativeNames.join(', ') || '—']) },
+    note,
   };
 });
 tools['pem-der-converter'] = tool('Convert PEM blocks to DER bytes, or DER bytes back to PEM.', [choice('mode', 'Direction', ['PEM to DER', 'DER to PEM']), text('input', 'PEM text (or DER hex)', sampleCert), field('label', 'PEM label', 'CERTIFICATE'), files('.pem,.crt,.cer,.der', false, 'Open file')], async ({ mode, input, label, files: chosen }) => {
-  const file = await certSource({ files: chosen });
-  if (mode === 'PEM to DER') {
-    const source = file && !/\.der$/i.test(file.name) ? await file.text() : input;
-    const blocks = pemBlocks(source);
-    if (!blocks.length) throw new Error('No PEM blocks were found in the input.');
-    const outputs = blocks.map((block, index) => {
-      const der = fromBase64(block.pem.replace(/-----[^-]+-----/g, '').replace(/\s/g, ''));
-      return download(`${block.label.toLowerCase().replaceAll(' ', '-')}${blocks.length > 1 ? '-' + (index + 1) : ''}.der`, der);
-    });
-    return { stats: { Blocks: blocks.length }, files: outputs, text: outputs.map(output => output.name).join('\n') };
+  const file = chosen?.[0];
+  const opened = file ? readCertificateFile(await bytesOf(file), file.name) : { text: input };
+  const blocks = opened.bytes ? [] : pemBlocks(opened.text);
+  // A file can only be converted to the form it does not have yet, so its contents decide.
+  if (blocks.length && (file || mode === 'PEM to DER')) {
+    const outputs = blocks.map((block, index) => download(`${block.label.toLowerCase().replaceAll(' ', '-')}${blocks.length > 1 ? '-' + (index + 1) : ''}.der`, pemBytes(block)));
+    return { stats: { Blocks: blocks.length }, files: outputs, text: outputs.map(output => output.name).join('\n'), note: mode === 'PEM to DER' ? undefined : `${file.name} is a PEM file, so it was converted to DER.` };
   }
-  const bytes = file && /\.der$/i.test(file.name) ? await bytesOf(file) : fromHex(input);
-  const cleanLabel = (label.trim() || 'CERTIFICATE').toUpperCase();
+  if (!opened.bytes) {
+    if (mode === 'PEM to DER') throw new Error(`No PEM blocks were found in ${file ? file.name : 'the input'}.`);
+    if (blocks.length) throw new Error('This text is already PEM. Set the direction to "PEM to DER", or enter the DER bytes as hexadecimal digits.');
+    if (file?.size === 0) throw new Error(`${file.name} is empty.`);
+    if (file && opened.isText && !/^[\s\da-fx:-]+$/i.test(opened.text)) throw new Error(`${file.name} is a text file without complete PEM blocks or hexadecimal digits.`);
+  }
+  // Any other binary file is taken as DER data and gets the label from the form.
+  const bytes = opened.bytes || (file && !opened.isText ? await bytesOf(file) : fromHex(opened.text));
+  if (!bytes.length) throw new Error('Enter the DER bytes as hexadecimal digits, or open a file.');
+  const typed = (label.trim() || 'CERTIFICATE').toUpperCase(), found = derLabel(bytes);
+  if (found === 'PKCS12') throw new Error('These bytes are a PKCS#12 file (.p12 or .pfx), which has no PEM form.');
+  const cleanLabel = typed === 'CERTIFICATE' && found ? found : typed;
   const textOut = pem(cleanLabel, bytes);
-  return { text: textOut, files: [download(cleanLabel.toLowerCase().replaceAll(' ', '-') + '.pem', textOut, 'text/plain')] };
+  return {
+    text: textOut, files: [download(cleanLabel.toLowerCase().replaceAll(' ', '-') + '.pem', textOut, 'text/plain')],
+    note: joinNotes(mode === 'PEM to DER' && `${file.name} is a DER file, so it was converted to PEM.`, cleanLabel !== typed && `The data is not a certificate, so the label is ${cleanLabel}.`),
+  };
 });
 tools['cert-chain-sorter'] = tool('Order a certificate bundle from leaf to root and report expiry.', certFields, async values => {
-  const { forge, certs } = await loadCerts(values);
-  if (!certs.length) throw new Error('No certificates were found in the bundle.');
-  const subjectOf = cert => certName(cert.subject.attributes);
-  const issuerOf = cert => certName(cert.issuer.attributes);
-  const remaining = [...certs];
-  const ordered = [];
-  let leaf = remaining.find(cert => !remaining.some(other => other !== cert && subjectOf(other) === issuerOf(cert))) || remaining[0];
-  while (leaf) {
-    ordered.push(leaf);
-    remaining.splice(remaining.indexOf(leaf), 1);
-    leaf = remaining.find(cert => subjectOf(cert) === issuerOf(ordered[ordered.length - 1]));
-  }
-  ordered.push(...remaining);
-  const rows = ordered.map((cert, index) => [index + 1, subjectOf(cert), issuerOf(cert), cert.validity.notAfter.toISOString().slice(0, 10), Math.round((cert.validity.notAfter - Date.now()) / 86400000)]);
-  const bundle = ordered.map(cert => forge.pki.certificateToPem(cert)).join('');
-  return { stats: { Certificates: ordered.length }, table: { headers: ['#', 'Subject', 'Issuer', 'Expires', 'Days left'], rows }, text: bundle, files: [download('chain.pem', bundle, 'text/plain')] };
+  const { certs, note } = await loadCerts(values);
+  const { chain, others } = sortChain(certs);
+  const ordered = [...chain, ...others];
+  const rows = ordered.map((cert, index) => [index + 1, cert.subject || '—', cert.issuer || '—', isoDay(cert.notAfter), daysLeft(cert)]);
+  const bundle = ordered.map(cert => pem('CERTIFICATE', cert.der)).join('');
+  return {
+    stats: { Certificates: ordered.length }, table: { headers: ['#', 'Subject', 'Issuer', 'Expires', 'Days left'], rows }, text: bundle, files: [download('chain.pem', bundle, 'text/plain')],
+    note: joinNotes(note, others.length && `${others.length === 1 ? 'The last certificate does' : `The last ${others.length} certificates do`} not belong to the chain of the first one.`),
+  };
 });
-tools['pem-bundle-splitter'] = tool('Split a PEM bundle into one file per block, delivered as a ZIP.', [text('input', 'PEM bundle', sampleCert + pem('PRIVATE KEY', utf8('not-a-real-key'))), files('.pem,.crt,.key,.txt', false, 'Open PEM file')], async ({ input, files: chosen }) => {
-  const file = chosen?.[0];
-  const source = file && /\.(pem|crt|key|txt)$/i.test(file.name) ? await file.text() : input;
-  const blocks = pemBlocks(source);
-  if (!blocks.length) throw new Error('No PEM blocks were found.');
+tools['pem-bundle-splitter'] = tool('Split a PEM bundle into one file per block, delivered as a ZIP.', [text('input', 'PEM bundle', sampleCert + pem('PRIVATE KEY', utf8('not-a-real-key'))), files('.pem,.crt,.key,.txt', false, 'Open PEM file')], async values => {
+  const blocks = await loadBlocks(values);
+  if (!blocks.length) throw new Error(`No PEM blocks were found${values.files?.[0] ? ' in ' + values.files[0].name : ''}.`);
   const { packageFiles } = await import('./files.js');
   const counts = {};
   const items = blocks.map(block => {
@@ -349,22 +332,51 @@ tools['pem-bundle-splitter'] = tool('Split a PEM bundle into one file per block,
   return { stats: { Blocks: blocks.length }, table: { headers: ['Label', 'File'], rows: blocks.map((block, index) => [block.label, items[index].name]) }, files: [await packageFiles(items, 'pem-blocks')] };
 });
 tools['cert-expiry-report'] = tool('Report expiry dates for every certificate in a bundle, soonest first.', certFields, async values => {
-  const { certs } = await loadCerts(values);
-  if (!certs.length) throw new Error('No certificates were found.');
-  const rows = certs.map(cert => {
-    const days = Math.round((cert.validity.notAfter - Date.now()) / 86400000);
-    return [certName(cert.subject.attributes), cert.validity.notAfter.toISOString().slice(0, 10), days, days < 0 ? 'Expired' : days <= 30 ? 'Expiring soon' : 'Valid'];
-  }).sort((a, b) => a[2] - b[2]);
-  return { stats: { Certificates: rows.length, Expired: rows.filter(row => row[3] === 'Expired').length, 'Expiring within 30 days': rows.filter(row => row[3] === 'Expiring soon').length }, table: { headers: ['Subject', 'Expires', 'Days left', 'Status'], rows } };
+  const { certs, note } = await loadCerts(values);
+  const status = cert => cert.notAfter < Date.now() ? 'Expired' : cert.notBefore > Date.now() ? 'Not yet valid' : daysLeft(cert) <= 30 ? 'Expiring soon' : 'Valid';
+  const rows = certs.sort((a, b) => a.notAfter - b.notAfter).map(cert => [cert.subject || '—', isoDay(cert.notAfter), daysLeft(cert), status(cert)]);
+  const count = value => rows.filter(row => row[3] === value).length;
+  return { stats: { Certificates: rows.length, Expired: count('Expired'), 'Not yet valid': count('Not yet valid'), 'Expiring within 30 days': count('Expiring soon') }, table: { headers: ['Subject', 'Expires', 'Days left', 'Status'], rows }, note };
 });
 
+// One alternative name as node-forge expects it: type 2 is a DNS name, type 7 an address.
+function readAlternativeName(entry) {
+  const wrong = why => new Error(`"${entry}" cannot be an alternative name: ${why}.`);
+  const isAddress = /^IP(?: Address)?:/i.test(entry), value = entry.replace(/^(?:IP(?: Address)?|DNS):\s*/i, '');
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(value)) throw wrong('enter only the host name of a web address, without https:// and the path');
+  if (/^(?:email|URI|RID|dirName|otherName):/i.test(value)) throw wrong('only host names and IP addresses are supported');
+  if (value.includes('/')) throw wrong('enter single names or addresses, without a path or a range');
+  if (/^(?:[^:]*|\[.*\]):\d+$/.test(value)) throw wrong('leave out the port');
+  if (isAddress || value.includes(':') || /^[\d.]+$/.test(value)) {
+    const address = value.replace(/^\[(.*)\]$/, '$1');
+    if (!address.includes(':')) return { type: 7, ip: readIPv4(address).text };
+    const { text: ip, zone, parts } = readIPv6(address);
+    if (zone) throw wrong(`leave out %${zone}, which only has a meaning on one computer`);
+    // Go refuses certificates that hold an IPv4 address in the form ::ffff:192.168.1.1.
+    const mapped = parts[5] === 0xffff && parts.slice(0, 5).every(part => part === 0);
+    return { type: 7, ip: mapped ? parts.slice(6).flatMap(part => [part >> 8, part & 255]).join('.') : ip };
+  }
+  const wildcard = value.startsWith('*.') ? '*.' : '';
+  let name = readHostName(value.slice(wildcard.length)).replace(/\.$/, '');
+  // Certificates hold names in other scripts as Punycode (xn--…). URL does the same conversion as a browser's address bar.
+  if (/[^\0-\x7f]/.test(name)) try { name = new URL('http://' + name).hostname; } catch { throw wrong('it is not a valid host name'); }
+  if (name.length > 253 || name.split('.').some(label => label.length > 63)) throw wrong('it is too long');
+  return { type: 2, value: wildcard + name };
+}
 function parseSanList(value) {
-  return value.split(/[\n,]+/).map(entry => entry.trim()).filter(Boolean).map(entry => {
-    if (/^IP:/i.test(entry)) return { type: 7, ip: entry.slice(3) };
-    if (/^DNS:/i.test(entry)) return { type: 2, value: entry.slice(4) };
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(entry)) return { type: 7, ip: entry };
-    return { type: 2, value: entry };
-  });
+  const found = new Map(value.split(/[\n,]+/).map(entry => entry.trim()).filter(Boolean).map(readAlternativeName).map(name => [(name.ip || name.value).toLowerCase(), name]));
+  return [...found.values()];
+}
+// UTF-8 text allows every character. node-forge's default type is only defined for basic Latin letters.
+function certSubject(forge, name, organization, [first]) {
+  // A recipe without text input leaves the name empty.
+  const commonName = name.trim() || first?.value || first?.ip || '', organizationName = organization.trim();
+  if (!commonName && !organizationName) throw new Error('Enter a common name.');
+  return Object.entries({ commonName, organizationName }).filter(([, value]) => value).map(([type, value]) => ({ name: type, value, valueTagClass: forge.asn1.Type.UTF8 }));
+}
+async function certKeys(forge, bits, signal) {
+  const [publicPem, privatePem] = await rsa(Number(bits), signal);
+  return { publicKey: forge.pki.publicKeyFromPem(publicPem), privateKey: forge.pki.privateKeyFromPem(privatePem) };
 }
 const certSubjectFields = [
   field('commonName', 'Common name', 'example.local'),
@@ -372,60 +384,63 @@ const certSubjectFields = [
   text('sans', 'Subject alternative names, one per line', 'example.local\n192.168.1.20'),
   choice('bits', 'Key size', ['2048', '4096']),
 ];
-tools['csr-generator'] = tool('Generate an RSA key pair and a certificate signing request.', certSubjectFields, async ({ commonName, organization, sans, bits }, { progress } = {}) => {
-  progress?.('Generating RSA key pair. Larger keys take longer…');
+tools['csr-generator'] = tool('Generate an RSA key pair and a certificate signing request.', certSubjectFields, async ({ commonName, organization, sans, bits }, { progress, signal } = {}) => {
   const forge = await forgeModule();
-  const keys = forge.pki.rsa.generateKeyPair(Number(bits));
+  const altNames = parseSanList(sans), subject = certSubject(forge, commonName, organization, altNames);
+  progress?.('Generating RSA key pair. Larger keys take longer…');
+  const keys = await certKeys(forge, bits, signal);
   const csr = forge.pki.createCertificationRequest();
   csr.publicKey = keys.publicKey;
-  csr.setSubject([{ name: 'commonName', value: commonName.trim() }, ...(organization.trim() ? [{ name: 'organizationName', value: organization.trim() }] : [])]);
-  csr.setAttributes([{ name: 'extensionRequest', extensions: [{ name: 'subjectAltName', altNames: parseSanList(sans) }] }]);
+  csr.setSubject(subject);
+  if (altNames.length) csr.setAttributes([{ name: 'extensionRequest', extensions: [{ name: 'subjectAltName', altNames }] }]);
   csr.sign(keys.privateKey, forge.md.sha256.create());
   const csrPem = forge.pki.certificationRequestToPem(csr);
   const keyPem = forge.pki.privateKeyToPem(keys.privateKey);
   return { text: csrPem, files: [download('request.csr.pem', csrPem, 'text/plain'), download('private-key.pem', keyPem, 'text/plain')], note: 'The private key is exported without a passphrase. Keep it secret.' };
 });
-tools['self-signed-certificate'] = tool('Issue a self-signed certificate (or a small CA) for LAN testing.', [...certSubjectFields, number('days', 'Validity (days)', 365, { min: 1, max: 3650 }), toggle('isCa', 'CA certificate', false)], async ({ commonName, organization, sans, bits, days, isCa }, { progress } = {}) => {
-  progress?.('Generating key pair and signing certificate…');
+tools['self-signed-certificate'] = tool('Issue a self-signed certificate (or a small CA) for LAN testing.', [...certSubjectFields, number('days', 'Validity (days)', 365, { min: 1, max: 3650 }), toggle('isCa', 'CA certificate', false)], async ({ commonName, organization, sans, bits, days, isCa }, { progress, signal } = {}) => {
   const forge = await forgeModule();
-  const keys = forge.pki.rsa.generateKeyPair(Number(bits));
+  const altNames = parseSanList(sans), subject = certSubject(forge, commonName, organization, altNames);
+  progress?.('Generating key pair and signing certificate…');
+  const keys = await certKeys(forge, bits, signal);
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
-  cert.serialNumber = asHex(random(8));
+  const serial = random(8);
+  serial[0] = serial[0] & 0x7f | 0x40; // The number must be positive.
+  cert.serialNumber = asHex(serial);
   cert.validity.notBefore = new Date(Date.now() - 60000);
   cert.validity.notAfter = new Date(Date.now() + Number(days) * 86400000);
-  const attrs = [{ name: 'commonName', value: commonName.trim() }, ...(organization.trim() ? [{ name: 'organizationName', value: organization.trim() }] : [])];
-  cert.setSubject(attrs);
-  cert.setIssuer(attrs);
+  cert.setSubject(subject);
+  cert.setIssuer(subject);
+  // Without an extKeyUsage list, a CA may sign certificates for every purpose.
   cert.setExtensions([
-    { name: 'basicConstraints', cA: Boolean(isCa) },
-    { name: 'keyUsage', keyCertSign: Boolean(isCa), digitalSignature: !isCa, nonRepudiation: !isCa, keyEncipherment: !isCa },
-    { name: 'extKeyUsage', serverAuth: !isCa, clientAuth: !isCa },
-    { name: 'subjectAltName', altNames: parseSanList(sans) },
+    { name: 'basicConstraints', cA: Boolean(isCa), critical: true },
+    isCa ? { name: 'keyUsage', keyCertSign: true, cRLSign: true, critical: true } : { name: 'keyUsage', digitalSignature: true, nonRepudiation: true, keyEncipherment: true, critical: true },
+    ...(isCa ? [] : [{ name: 'extKeyUsage', serverAuth: true, clientAuth: true }]),
+    ...(altNames.length ? [{ name: 'subjectAltName', altNames }] : []),
+    { name: 'subjectKeyIdentifier' },
   ]);
   cert.sign(keys.privateKey, forge.md.sha256.create());
   const certPem = forge.pki.certificateToPem(cert);
   const keyPem = forge.pki.privateKeyToPem(keys.privateKey);
-  return { text: certPem, files: [download('certificate.pem', certPem, 'text/plain'), download('private-key.pem', keyPem, 'text/plain')], note: isCa ? 'This is a CA certificate. Install it as a trusted root only on your own devices.' : 'Self-signed certificates warn in browsers until you trust them or terminate TLS with a real CA.', stats: { 'Not after': cert.validity.notAfter.toISOString().slice(0, 10), 'Is CA': isCa ? 'Yes' : 'No' } };
+  return { text: certPem, files: [download('certificate.pem', certPem, 'text/plain'), download('private-key.pem', keyPem, 'text/plain')], note: isCa ? 'This is a CA certificate. Install it as a trusted root only on your own devices.' : 'Self-signed certificates warn in browsers until you trust them or terminate TLS with a real CA.' + (altNames.length ? '' : ' This one has no alternative names, so browsers reject it even then.'), stats: { 'Not after': cert.validity.notAfter.toISOString().slice(0, 10), 'Is CA': isCa ? 'Yes' : 'No' } };
 });
 
 const sampleMnemonic = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 tools['bip39-validator'] = tool('Validate a BIP39 mnemonic phrase and report its entropy size.', [text('input', 'Mnemonic phrase', sampleMnemonic)], async ({ input }) => {
-  const words = input.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const { wordlist } = await import('@scure/bip39/wordlists/english.js');
-  const { validateMnemonic } = await import('@scure/bip39');
-  const valid = [12, 15, 18, 21, 24].includes(words.length) && validateMnemonic(input.trim().toLowerCase(), wordlist);
-  if (!valid) throw new Error('This is not a valid BIP39 phrase. Check spelling, word count, and the checksum word.');
-  return { stats: { Words: words.length, 'Entropy bits': (words.length * 11 * 32) / 33, Strength: `${(words.length * 11 * 32) / 33}-bit seed` }, text: 'Valid BIP39 mnemonic.' };
+  const { words, language } = await readRecoveryPhrase(input);
+  return { stats: { Words: words.length, ...(language === 'English' ? {} : { 'Word list': language }), 'Entropy bits': (words.length * 11 * 32) / 33, Strength: `${(words.length * 11 * 32) / 33}-bit seed` }, text: 'Valid BIP39 mnemonic.' };
 });
 tools['bip39-seed'] = tool('Derive the BIP39 seed from a mnemonic and optional passphrase.', [text('input', 'Mnemonic phrase', sampleMnemonic), field('passphrase', 'Passphrase (optional)', '', 'password')], async ({ input, passphrase }) => {
+  const { phrase } = await readRecoveryPhrase(input);
   const { mnemonicToSeed } = await import('@scure/bip39');
-  const seed = await mnemonicToSeed(input.trim().toLowerCase(), passphrase);
+  const seed = await mnemonicToSeed(phrase, passphrase);
   return { stats: { 'Seed bytes': seed.length }, text: asHex(seed), files: [download('seed.hex.txt', asHex(seed) + '\n', 'text/plain')], note: 'The seed is equivalent to the wallet. Keep it offline.' };
 });
 tools['mnemonic-backup-sheet'] = tool('Render a printable numbered backup sheet for a mnemonic phrase.', [text('input', 'Mnemonic phrase', sampleMnemonic), field('title', 'Sheet title', 'Recovery phrase backup'), field('footerText', 'Footer text (optional)'), field('watermarkText', 'Watermark text (optional)')], async ({ input, title, footerText, watermarkText }) => {
-  const words = input.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (![12, 15, 18, 21, 24].includes(words.length)) throw new Error('Enter a phrase of 12, 15, 18, 21, or 24 words.');
+  const { words: found, language } = await readRecoveryPhrase(input);
+  if (/^(?:Japanese|Korean|Chinese)/.test(language)) throw new Error(`The phrase is valid, but the sheet can only print Latin letters, not ${language}.`);
+  const words = found.map(word => word.normalize('NFC'));
   const { PDFDocument, StandardFonts, degrees, rgb } = await import('pdf-lib');
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
@@ -449,7 +464,7 @@ tools['mnemonic-backup-sheet'] = tool('Render a printable numbered backup sheet 
   return { stats: { Words: words.length }, files: [download('mnemonic-backup.pdf', bytes, 'application/pdf')] };
 });
 
-tools['openpgp-tool'] = tool('Encrypt and decrypt PGP messages with a passphrase, or inspect an OpenPGP key.', [choice('mode', 'Operation', ['Encrypt', 'Decrypt', 'Inspect key']), text('input', 'Message or armored key', 'Meet at the lab at noon.'), field('passphrase', 'Passphrase', 'localkit-test-passphrase', 'password'), text('key', 'Armored public or private key (inspect mode)', '')], async ({ mode, input, passphrase, key }) => {
+tools['openpgp-tool'] = tool('Encrypt and decrypt PGP messages with a passphrase, or inspect an OpenPGP key.', [choice('mode', 'Operation', ['Encrypt', 'Decrypt', 'Inspect key']), text('input', 'Message or armored key', 'Meet at the lab at noon.'), field('passphrase', 'Passphrase', '', 'password'), text('key', 'Armored public or private key (inspect mode)', '')], async ({ mode, input, passphrase, key }) => {
   const openpgp = await import('openpgp');
   if (mode === 'Inspect key') {
     const armored = key.trim();
@@ -459,8 +474,8 @@ tools['openpgp-tool'] = tool('Encrypt and decrypt PGP messages with a passphrase
     const users = parsed.users.map(user => user.userID?.userID || '—');
     return { stats: { Type: isPrivate ? 'Private key' : 'Public key', Fingerprint: parsed.getFingerprint(), 'Key ID': parsed.getKeyID().toHex(), Users: users.join(', ') || '—' }, text: parsed.getFingerprint() };
   }
+  if (!passphrase) throw new Error(mode === 'Encrypt' ? 'Enter a passphrase for symmetric encryption.' : 'Enter the passphrase of the message.');
   if (mode === 'Encrypt') {
-    if (!passphrase) throw new Error('Enter a passphrase for symmetric encryption.');
     const encrypted = await openpgp.encrypt({ message: await openpgp.createMessage({ text: input }), passwords: [passphrase] });
     return { text: encrypted, files: [download('message.asc', encrypted, 'text/plain')] };
   }

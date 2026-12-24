@@ -79,7 +79,8 @@ test('LK-483 the opened file replaces the text box only in tools that read text'
   const field = (accept, extra) => textFileField([{ id: 'input', type: 'textarea' }, { id: 'files', type: 'files', accept, ...extra }]);
   assert.equal(field('.md,.markdown,.txt')?.id, 'files');
   assert.equal(field('.svg,image/svg+xml')?.id, 'files');
-  for (const accept of ['', 'image/*', 'application/zip,.zip', '.pem,.der']) assert.equal(field(accept), undefined);
+  for (const accept of ['', 'image/*', 'application/zip,.zip', '.cbor,.bin']) assert.equal(field(accept), undefined);
+  assert.equal(field('.pem,.crt,.key,.txt')?.id, 'files');
   assert.equal(field('.csv', { multiple: true }), undefined);
   assert.equal(textFileField([{ id: 'files', type: 'files', accept: '.csv' }]), undefined);
 });

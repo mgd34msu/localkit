@@ -677,7 +677,8 @@ tools['graphql-formatter'] = tool('Format or minify a GraphQL document.', [text(
   });
   return output;
 });
-tools['hmac-signer'] = tool('Compute an HMAC digest of text or a file, with a shared secret.', [text('input', 'Message', 'LocalKit HMAC test'), files('', false, 'Or sign a file instead'), field('secret', 'Secret', 'localkit-secret', 'password'), choice('algorithm', 'Algorithm', ['SHA-256', 'SHA-512']), choice('format', 'Output encoding', ['Hex', 'Base64', 'Base64URL'])], async ({ input, files: chosen, secret, algorithm, format }) => {
+tools['hmac-signer'] = tool('Compute an HMAC digest of text or a file, with a shared secret.', [text('input', 'Message', 'LocalKit HMAC test'), files('', false, 'Or sign a file instead'), field('secret', 'Secret', '', 'password'), choice('algorithm', 'Algorithm', ['SHA-256', 'SHA-512']), choice('format', 'Output encoding', ['Hex', 'Base64', 'Base64URL'])], async ({ input, files: chosen, secret, algorithm, format }) => {
+  if (!secret) throw new Error('Enter the shared secret.');
   const { sha256, sha512 } = await import('@noble/hashes/sha2.js');
   const hash = algorithm === 'SHA-512' ? sha512 : sha256;
   const blockSize = algorithm === 'SHA-512' ? 128 : 64;

@@ -177,6 +177,8 @@ const defaults = {
   'encrypt-text': { input: plain, secret },
   'decrypt-text': { input: encryptedText, secret },
   'totp-generator': { secret: 'JBSWY3DPEHPK3PXP' },
+  'openpgp-tool': { passphrase: secret },
+  'hmac-signer': { secret: 'localkit-secret' },
   'text-redactor': { input: 'Fixture Subject contacted fixture@example.test.', names: 'Fixture Subject' },
   'thread-splitter': { input: prose, limit: 40 },
   'hashtag-formatter': { input: '#LocalKit localkit Other' },

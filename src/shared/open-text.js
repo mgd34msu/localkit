@@ -2,7 +2,7 @@
 // whatever the user did last, opening a file, typing, or loading a sample, is what the tool works on.
 // A preset sets the options and leaves an opened file in place.
 
-const TEXT_TYPES = /^(?:text\/(?:plain|markdown|html|csv)|image\/svg\+xml|\.(?:txt|md|markdown|html?|csv|tsv|jsonl?|ndjson|ya?ml|toml|geojson|gpx|har|ics|svg))$/i;
+const TEXT_TYPES = /^(?:text\/(?:plain|markdown|html|csv)|image\/svg\+xml|\.(?:txt|md|markdown|html?|csv|tsv|jsonl?|ndjson|ya?ml|toml|geojson|gpx|har|ics|svg|pem|crt|cer|der|key))$/i;
 const MOST_CHARACTERS = 500_000;
 
 // The file field that replaces the text box "input", or undefined if the tool uses both or takes other files.
