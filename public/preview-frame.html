@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- The frame of HTML / CSS / JS Playground and CSS Playground. src/shared/live-preview.js sends it the page to show.
+     server.mjs gives it a policy of its own: no origin, no network, no storage. Without that it shows nothing. -->
+<meta charset="utf-8">
+<title>Preview</title>
+<script>
+  if (self.origin === 'null' && parent !== self) {
+    addEventListener('message', ({ source, data }) => {
+      if (source !== parent) return;
+      document.open();
+      document.write(data.page);
+      document.close();
+    }, { once: true });
+    parent.postMessage({ ready: true }, '*');
+  }
+</script>

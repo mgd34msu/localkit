@@ -1,64 +1,179 @@
 import { getQuickJS } from 'quickjs-emscripten';
+import { createConsole, createLines, createTimers } from '../shared/console-text.js';
+import { editScript, typedCode } from '../shared/script-guard.js';
 
-self.onmessage = async ({ data }) => {
-  let runtime, vm;
+// The script may calculate for 5 seconds and wait for timers for 15.
+const BUSY = 5000, WAITING = 15000;
+const late = `The script was still running after ${BUSY / 1000} seconds and was stopped. Look for a loop that never ends.`;
+
+self.onmessage = async ({ data: { code } }) => {
+  const lines = createLines();
+  let vm, used = 0, startedAt = 0, stopped = false;
+  // Answers with everything that was printed, also when the script failed. The page then ends this worker,
+  // so nothing in the engine has to be released.
+  const answer = parts => self.postMessage({ logs: lines.list(), ...parts });
+  // The engine only asks for an interruption after many rounds, and a round of built-in functions may take long. So the
+  // page hears when a piece of work starts and ends, and gets the lines along the way. After many lines it gets them in
+  // groups, because so many messages would keep the page busy.
+  let printed = 0, group = [], sentAt = 0;
+  const send = () => { if (group.length) self.postMessage({ part: { lines: group, some: printed > 1000 } }); group = []; sentAt = Date.now(); };
+  const print = text => { lines.add(text); group.push(text); if (++printed <= 1000 || Date.now() - sentAt > 50) send(); };
   try {
-    if (data.code.length > 100000) throw new Error('The script must be below 100,000 characters.');
-    const engine = await getQuickJS();
-    runtime = engine.newRuntime();
-    runtime.setMemoryLimit(16 * 1024 * 1024);
-    runtime.setMaxStackSize(256 * 1024);
-    const until = Date.now() + 900;
-    runtime.setInterruptHandler(() => Date.now() > until);
+    if (code.length > 100000) throw new Error('The script must be below 100,000 characters.');
+    const runtime = (await getQuickJS()).newRuntime();
+    runtime.setMemoryLimit(128 * 1024 * 1024);
+    runtime.setMaxStackSize(200 * 1024);
+    runtime.setInterruptHandler(() => { send(); return stopped ||= startedAt > 0 && used + Date.now() - startedAt > BUSY; });
     vm = runtime.newContext();
-    const logs = [];
-    const consoleObject = vm.newObject();
-    for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
-      const fn = vm.newFunction(level, (...args) => {
-        if (logs.length >= 100) return;
-        const result = args.map(arg => {
-          const value = vm.dump(arg);
-          try { return typeof value === 'string' ? value : JSON.stringify(value) ?? String(value); }
-          catch { return String(value); }
-        }).join(' ');
-        logs.push((level === 'log' ? '' : level + ': ') + result.slice(0, 4000));
-      });
-      vm.setProp(consoleObject, level, fn);
-      fn.dispose();
+    // Runs one piece of work on the script's time.
+    const timed = work => {
+      startedAt = Date.now();
+      self.postMessage({ part: { left: BUSY - used, late } });
+      try { return work(); } finally { used += Date.now() - startedAt; startedAt = 0; self.postMessage({ part: { left: null } }); }
+    };
+    const evaluate = (source, options) => vm.evalCode(source, 'script.js', options);
+    const own = source => vm.unwrapResult(evaluate(source));
+
+    vm.setProp(vm.global, '__print', vm.newFunction('print', text => { print(vm.getString(text)); }));
+    const parts = own(`(() => {
+      const { console, inspect } = (${createConsole})(__print);
+      const timers = (${createTimers})();
+      delete globalThis.__print;
+      const hidden = (name, value) => Object.defineProperty(globalThis, name, { value, writable: true, configurable: true, enumerable: false });
+      const apply = Reflect.apply, { getPrototypeOf, defineProperty } = Object;
+      // Functions show the code that was typed, and these ones show none, as those of the engine do.
+      const own = new WeakSet(), typedCode = ${typedCode};
+      const replace = (owner, name, make) => {
+        const native = owner[name];
+        if (!native) return;
+        const value = { [name](...args) { return make(apply(native, this, args), this, args); } }[name];
+        defineProperty(value, 'length', { value: native.length, configurable: true });
+        own.add(value);
+        defineProperty(owner, name, { value, writable: true, configurable: true, enumerable: false });
+      };
+      replace(Function.prototype, 'toString', (text, made) => own.has(made) ? 'function ' + made.name + '() {\\n    [native code]\\n}' : typedCode(text));
+      hidden('console', console);
+      for (const [name, value] of Object.entries(timers.functions)) hidden(name, value);
+      hidden('queueMicrotask', run => { Promise.resolve().then(run); });
+      for (const value of [...Object.values(console), ...Object.values(timers.functions), queueMicrotask]) own.add(value);
+      // Promises that failed and that nothing waits for. The engine does not tell. Those that the script makes are
+      // watched. The one of an async function is not within reach until the script uses it, so such a function reports
+      // what it throws, and when something handles a promise that failed with this, the report is taken back.
+      const failures = new Set(), reports = new Map(), watched = new WeakMap(), awaited = new WeakSet(), then = Promise.prototype.then;
+      // Where the stack is full, nothing can take a report back, so only the last one of such a chain counts.
+      let full = null;
+      const failed = error => {
+        const report = { error };
+        if (error instanceof InternalError && error.message === 'stack overflow') { failures.delete(full); full = report; }
+        failures.add(report);
+        if (reports.has(error)) reports.get(error).push(report); else reports.set(error, [report]);
+        return error;
+      };
+      const takeBack = error => {
+        const list = reports.get(error);
+        if (!list) return;
+        failures.delete(list.pop());
+        if (!list.length) reports.delete(error);
+      };
+      // For a class made from Promise, then() would make another one of that class, which the script could notice.
+      const onFailure = (promise, run) => {
+        const other = getPrototypeOf(promise) !== Promise.prototype;
+        try {
+          if (other) defineProperty(promise, 'constructor', { value: undefined, configurable: true });
+          try { apply(then, promise, [undefined, run]); } finally { if (other) delete promise.constructor; }
+        } catch { /* not a promise */ }
+      };
+      const watch = (value, other) => {
+        if (!(value instanceof Promise) || watched.has(value) || other && getPrototypeOf(value) === Promise.prototype) return value;
+        const report = {};
+        watched.set(value, report);
+        onFailure(value, error => { if (!awaited.has(value)) { report.error = error; failures.add(report); } });
+        return value;
+      };
+      const handled = value => {
+        if (value instanceof Promise && !awaited.has(value)) {
+          awaited.add(value);
+          if (watched.has(value)) failures.delete(watched.get(value)); else onFailure(value, takeBack);
+        }
+        return value;
+      };
+      // An async function that returns a promise fails when that one does.
+      const result = value => {
+        const next = value !== null && /^(?:object|function)$/.test(typeof value) ? value.then : undefined;
+        return typeof next === 'function' ? { then(done, fail) { return apply(next, value, [value => done(result(value)), error => fail(failed(error))]); } } : value;
+      };
+      const each = list => {
+        const own = list?.[Symbol.asyncIterator], start = own ?? list?.[Symbol.iterator];
+        if (typeof start !== 'function') return list;
+        const from = apply(start, list, []), next = from.next;
+        const seen = own ? handled : step => { handled(step?.value); return step; };
+        const method = name => { const run = from[name]; return run === undefined || run === null ? undefined : (...args) => seen(apply(run, from, args)); };
+        return {
+          [own ? Symbol.asyncIterator : Symbol.iterator]() { return this; },
+          next: (...args) => seen(apply(next, from, args)), get return() { return method('return'); }, get throw() { return method('throw'); },
+        };
+      };
+      replace(Promise.prototype, 'then', (made, promise) => { handled(promise); return watch(made); });
+      for (const name of ['resolve', 'reject', 'all', 'allSettled', 'any', 'race', 'try']) replace(Promise, name, (made, _, args) => name === 'resolve' && made === args[0] ? made : watch(made));
+      replace(Promise, 'withResolvers', made => { watch(made.promise); return made; });
+      for (const [name, value] of Object.entries({ watch, handled, each, failed, result })) hidden('__' + name, value);
+      const line = error => { const [, at] = /script\\.js:(\\d+)/.exec(error?.stack) || []; return at ? \` (line \${at})\` : ''; };
+      return {
+        inspect: value => inspect(value, true),
+        problem: error => error instanceof Error ? inspect(error) + line(error) : inspect(error),
+        due: timers.due, fire: timers.fire,
+        failures: () => [...failures].map(({ error }) => error),
+        open: (promise, error) => !awaited.has(promise) && !watched.has(promise) && !reports.has(error),
+      };
+    })()`);
+    const part = Object.fromEntries(['inspect', 'problem', 'due', 'fire', 'failures', 'open'].map(name => [name, vm.getProp(parts, name)]));
+    const call = (name, ...args) => vm.callFunction(part[name], vm.undefined, ...args);
+    const write = (name, value) => timed(() => {
+      const written = call(name, value);
+      return written.error ? 'The value could not be shown.' : vm.getString(written.value);
+    });
+    // The engine goes on after an interrupted promise callback, so the interruption is remembered here.
+    const checkTime = () => { if (stopped) throw new Error(late); };
+    const failure = error => {
+      const { name, message } = Object(vm.dump(error));
+      if (name === 'InternalError' && message === 'out of memory') return new Error('The script used more than 128 MB of memory and was stopped.');
+      return new Error('Uncaught ' + write('problem', error));
+    };
+    const check = result => { checkTime(); if (result.error) throw failure(result.error); return result.value; };
+    // In parts, because the callbacks of a chain without an end follow each other also after the interruption.
+    const jobs = () => { do check(timed(() => runtime.executePendingJobs(1000))); while (runtime.hasPendingJob()); };
+
+    // Scripts with await outside of a function run as the engine's asynchronous kind. Where await (x) could also be a
+    // call of a function named await, it is not.
+    const parses = (maker, text = code) => { const made = evaluate(`(${maker})(${JSON.stringify(text)})`); made.dispose(); return !made.error; };
+    const asyncMaker = '(async () => {}).constructor';
+    const awaits = /\bawait\b/.test(code) && (/\bawait\s*[(\[+\-/`]/.test(code) || !parses('Function')) && parses(asyncMaker);
+    let edited = /\basync\b|\bawait\b|Promise/.test(code) ? await editScript(code, { watch: '__watch', handled: '__handled', each: '__each', failed: '__failed', result: '__result', module: awaits }) : null;
+    // Better without the additions than not at all.
+    if (edited && !parses(awaits ? asyncMaker : 'Function', edited)) edited = null;
+    let last = check(timed(() => evaluate(edited ?? code, awaits ? 1 << 7 : undefined)));
+    jobs();
+    const until = Date.now() + WAITING;
+    let note;
+    for (;;) {
+      const wait = vm.getNumber(check(call('due')));
+      if (wait < 0) break;
+      if (Date.now() + wait > until) { note = `The script was still waiting for a timer after ${WAITING / 1000} seconds and was stopped.`; break; }
+      if (wait) await new Promise(done => setTimeout(done, wait));
+      check(timed(() => call('fire')));
+      jobs();
     }
-    vm.setProp(vm.global, 'console', consoleObject);
-    consoleObject.dispose();
-    if (data.nodes) {
-      const setup = vm.evalCode(`var __nodes = ${JSON.stringify(data.nodes)};
-globalThis.document = {
-  getElementById: id => __nodes.find(el => el.id === id) || null,
-  querySelector: selector => document.querySelectorAll(selector)[0] || null,
-  querySelectorAll: selector => __nodes.filter(el => selector.startsWith('#') ? el.id === selector.slice(1) : selector.startsWith('.') ? el.className.split(/\\s+/).includes(selector.slice(1)) : el.tagName.toLowerCase() === selector.toLowerCase()),
-};`);
-      vm.unwrapResult(setup).dispose();
-    }
-    const output = vm.evalCode(data.code);
-    let last;
-    if (output.error) {
-      const error = vm.dump(output.error);
-      output.error.dispose();
-      throw new Error(error?.message || String(error));
-    } else {
-      last = vm.dump(output.value);
-      output.value.dispose();
-    }
-    let nodes;
-    if (data.nodes) {
-      const snapshot = vm.unwrapResult(vm.evalCode('JSON.stringify(__nodes)'));
-      nodes = JSON.parse(vm.getString(snapshot));
-      snapshot.dispose();
-    }
-    let value;
-    if (last !== undefined) {
-      try { value = (typeof last === 'string' ? last : JSON.stringify(last) ?? String(last)).slice(0, 4000); }
-      catch { value = String(last).slice(0, 4000); }
-    }
-    self.postMessage({ result: { logs, value, nodes } });
-  } catch (error) { self.postMessage({ error: error.message }); }
-  finally { vm?.dispose(); runtime?.dispose(); }
+    let state = vm.getPromiseState(last);
+    if (awaits && state.type === 'rejected') throw failure(state.error);
+    if (awaits && state.type === 'fulfilled') state = vm.getPromiseState(last = vm.getProp(state.value, 'value'));
+    const failures = check(call('failures')), problems = Array.from({ length: vm.getNumber(vm.getProp(failures, 'length')) }, (_, i) => vm.getProp(failures, i));
+    if (state.type === 'rejected' && vm.dump(check(call('open', last, state.error)))) problems.push(state.error);
+    // All of them are shown, the last one as the error of the run.
+    const final = problems.pop();
+    for (const error of problems) lines.add(failure(error).message);
+    if (final) throw failure(final);
+    if (state.type === 'pending') note ??= 'The last value is a promise that is still waiting.';
+    else if (state.type === 'fulfilled') last = state.value;
+    answer({ value: state.type === 'pending' || vm.typeof(last) === 'undefined' ? undefined : write('inspect', last), note });
+  } catch (error) { answer({ error: error.message }); }
 };

@@ -15,8 +15,10 @@ export const files = (accept = '', multiple = false, label = multiple ? 'Choose 
 // passing something on to it, sets that choice.
 export const usedWith = (when, entry) => ({ ...entry, when });
 export const asSecret = entry => ({ ...entry, secret: true });
-// run(values, { signal, progress }) returns a string or any of these parts:
+// run(values, { signal, progress, stage }) returns a string or any of these parts:
 //   text, stats, table, tree, diff, swatches, html, preview, canvas, chart, files
+//   preview  HTML text for a frame without scripts, or an element that run() already put on the page with stage(element)
+//   follow   for a preview that goes on printing: called with a function that takes the new text of the result
 //   notes    lines shown above the result, such as 'Showing 150 of 365 rows'
 //   skipped  input that could not be read, as [{ input: 'line 4: abc', reason: 'not a number' }]
 // The option `secret: true` marks tools that make or show passwords, keys, recovery phrases or decrypted text.

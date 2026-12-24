@@ -2130,10 +2130,17 @@ function updateResultButtons(pane) {
   if (panel) { panel.hidden = true; panel.innerHTML = ''; }
 }
 // Replaces a result with a message. `urgent` is for runs that the user started; it interrupts screen readers.
-function showProblem(pane, message, urgent, look = 'error') {
+// `printed` is what the tool had to say before it failed.
+function showProblem(pane, message, urgent, look = 'error', printed = '') {
   revokeURLs(pane.urls);
   pane.output = null;
   pane.result.innerHTML = `<p class="${look}" ${urgent ? 'role="alert"' : ''}>${esc(message)}</p>`;
+  if (printed) {
+    const text = document.createElement('pre');
+    text.className = 'text-output';
+    text.textContent = printed;
+    pane.result.prepend(text);
+  }
   showOutdated(pane);
   updateResultButtons(pane);
 }
@@ -2216,7 +2223,8 @@ function showResult(pane, value) {
   if (result.canvas) pieces.push('<div class="canvas-output"></div>');
   if (result.chart) pieces.push('<canvas class="chart" width="720" height="340" aria-label="Chart of the result"></canvas>');
   if (result.html) pieces.push(`<div class="prose-preview shown-document">${result.html}</div>`);
-  if (result.preview) pieces.push('<iframe class="preview-frame" sandbox title="Local preview"></iframe>');
+  const live = result.preview instanceof Element ? result.preview : null, place = pieces.length;
+  if (result.preview) pieces.push(live ? '<div data-live></div>' : '<iframe class="preview-frame" sandbox title="Local preview"></iframe>');
   if (result.table) {
     pieces.push(`<div class="table-wrap" data-result-table><table><thead><tr>${result.table.headers.map(cell => `<th${cellClass(cell)}>${esc(cell)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>`);
   }
@@ -2234,7 +2242,15 @@ function showResult(pane, value) {
   }).join('')}</div>`);
   const pinned = pinnedIn(pane) ? state.pinned : null;
   if (pinned && resultText(result) != null) pieces.push('<div id="pinned-diff"></div>');
-  node.innerHTML = pieces.join('') || '<p class="result-note">No output.</p>';
+  if (live?.parentNode === node) {
+    // Browsers load a frame again when it is moved, so the rest is put around it.
+    for (const other of [...node.childNodes]) if (other !== live) other.remove();
+    live.insertAdjacentHTML('beforebegin', pieces.slice(0, place).join(''));
+    live.insertAdjacentHTML('afterend', pieces.slice(place + 1).join(''));
+  } else {
+    node.innerHTML = pieces.join('') || '<p class="result-note">No output.</p>';
+    if (live) node.querySelector('[data-live]').replaceWith(live);
+  }
   const textNode = node.querySelector('.text-output');
   if (textNode) textNode.textContent = String(result.text);
   if (result.canvas) node.querySelector('.canvas-output').append(result.canvas);
@@ -2243,7 +2259,19 @@ function showResult(pane, value) {
   if (result.tree !== undefined) showTree(node.querySelector('[data-result-tree]'), result.tree);
   pane.takeEdits = textNode ? followEdits(pane, textNode, result) : null;
   if (result.chart) drawChart(node.querySelector('canvas'), result.chart);
-  if (result.preview) node.querySelector('iframe').srcdoc = result.preview;
+  if (result.preview && !live) node.querySelector('iframe').srcdoc = result.preview;
+  result.follow?.(text => {
+    if (pane.output !== result) return;
+    result.text = text;
+    let shown = node.querySelector('.text-output');
+    if (!shown) {
+      shown = document.createElement('pre');
+      shown.className = 'text-output';
+      live.after(shown);
+    }
+    shown.textContent = text;
+    updateResultButtons(pane);
+  });
   showOutdated(pane);
   updateResultButtons(pane);
   const copyable = resultText(result);
@@ -2577,7 +2605,8 @@ function wireForm(pane, pending) {
       };
       const runStarted = performance.now();
       if (pressed) progress('Working…');
-      const output = await (preview ? item.preview : item.run)(values, { signal, progress });
+      const stage = element => { if (current()) { revokeURLs(pane.urls); result.replaceChildren(element); } };
+      const output = await (preview ? item.preview : item.run)(values, { signal, progress, stage });
       if (!current()) return;
       showResult(pane, output);
       shown = true;
@@ -2605,7 +2634,7 @@ function wireForm(pane, pending) {
       }
     } catch (error) {
       if (!current()) return;
-      showProblem(pane, explainFailure(error), pressed);
+      showProblem(pane, explainFailure(error), pressed, 'error', error?.printed);
       shown = true;
       markOutdated(pane.index + 1, `${item.name} has no result for its current input. This result is for earlier input.`);
     } finally {

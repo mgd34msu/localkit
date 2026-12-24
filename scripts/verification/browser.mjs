@@ -86,6 +86,9 @@ export async function readResult(page, { canvases = false, broken = false } = {}
     },
     { canvases, broken },
   );
+  // A typed page runs in a frame that the page around it cannot read.
+  const live = page.locator('#result iframe[data-live-preview]');
+  if (await live.count()) shown.preview = await live.contentFrame().locator('html').innerHTML();
   const decode = ({ base64, ...file }) => ({ ...file, bytes: Buffer.from(base64 || '', 'base64') });
   return { ...shown, files: shown.files.map(decode), pictures: shown.pictures.map(decode) };
 }

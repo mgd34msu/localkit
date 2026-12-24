@@ -342,6 +342,8 @@ export async function makeFixtures(directory) {
   // Fixtures for the added tool suites.
   await Promise.all([
     writeFile(path('data.csv'), 'name,city,score\nAda,London,9\nBo,Oslo,7\n'),
+    writeFile(path('rows.json'), '[\n  {"name": "Ada", "zip": "00501"},\n  {"name": "Bo", "zip": null}\n]\n'),
+    writeFile(path('rows.jsonl'), '{"name":"Ada","id":9007199254740993}\n{"name":"Bo","id":2}\n'),
     writeFile(path('sample.srt'), '1\n00:00:00,000 --> 00:00:01,500\nAlpha fixture subtitle\n\n2\n00:00:01,600 --> 00:00:03,000\nSecond caption\n'),
     writeFile(path('sample.rtf'), '{\\rtf1\\ansi\\deff0 {\\fonttbl {\\f0 Arial;}}\\f0\\fs24 Alpha \\b fixture\\b0 .\\par}\n'),
     writeFile(path('negative.cube'), 'TITLE "negative"\nLUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n'),

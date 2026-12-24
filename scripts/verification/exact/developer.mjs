@@ -41,11 +41,11 @@ const website = {
   url: 'https://example.com/',
 };
 const sampleApp = (html) => ({ preview, files }) => {
-  const page = `<style>body { font-family: system-ui; padding: 2rem; }\nh1 { color: #416c20; }</style>${html}`;
+  const style = '<style>body { font-family: system-ui; padding: 2rem; }\nh1 { color: #416c20; }</style>';
   // The page loads nothing from anywhere.
-  const head = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`;
-  assert.equal(files[0].bytes.toString().trim(), head + page);
-  assert.ok(preview.includes(page), 'The preview shows another page');
+  const policy = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'";
+  assert.equal(files[0].bytes.toString().trim(), `<!doctype html>\n<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${policy}">\n${style}\n${html}`);
+  for (const part of [style, html]) assert.ok(preview.includes(part), 'The preview shows another page');
 };
 // The next times a rule for "minute hour * * 1-5" applies, in local time.
 function weekdayRuns(minute, hour, count) {

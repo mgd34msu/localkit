@@ -1,6 +1,6 @@
 import { text, field, files, number, choice, color, toggle, tool, download, pretty, parseList, precision, lines, utf8, asHex, fromHex, bytesOf, requireFile } from './schema.js';
 import { commentNote, formatJSONC, formatTOML, formatYAML, joinNotes, jsonToTOMLData, listNames, readINI, tomlToData, writeINI } from '../shared/config-text.js';
-import { cborTags, dateFrom, messagePackTime, parquetValue, plainData, readAvro, readBSON } from '../shared/binary-records.js';
+import { cborTags, messagePackTime, plainData, readAvro, readBSON } from '../shared/binary-records.js';
 import { comparableNumbers, exactNumber, ExactNumber, extent, isBlank, isNested, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, stringifyJSON, sumNumbers, tidyNumber } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
 import { readWorkbook } from '../shared/sheets.js';
@@ -759,56 +759,19 @@ tools['sqlite-viewer'] = tool('Open a SQLite database read-only, browse tables, 
 });
 tools['parquet-viewer'] = tool('Preview a Parquet file as a table and export CSV. Reads files without compression and with Snappy, GZIP, ZSTD or LZ4.', [files('.parquet,.pq', false, 'Choose a Parquet file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'Parquet file');
-  const [{ parquetRead, parquetMetadataAsync, parquetSchema, asyncBufferFromBlob }, { unzstd, unlz4 }, { gunzipNow }] = await Promise.all([import('hyparquet'), import('../shared/unpack.js'), import('../shared/gzip.js')]);
-  const compressors = { GZIP: gunzipNow, ZSTD: unzstd, LZ4: unlz4, LZ4_RAW: unlz4 };
-  let columns, count = 0;
-  try {
-    const buffer = await asyncBufferFromBlob(file);
-    // In a damaged file a column can claim -2 or billions of columns inside it, and the package would never finish.
-    const { schema } = await parquetMetadataAsync(buffer, { geoparquet: false });
-    if (schema.some(({ num_children }) => num_children < 0 || num_children > schema.length)) throw new Error('the list of columns is damaged.');
-    const metadata = await parquetMetadataAsync(buffer);
-    const leaves = ({ element, children }) => children.length ? children.flatMap(leaves) : [element];
-    const hasVariant = ({ element, children }) => element.logical_type?.type === 'VARIANT' || children.some(hasVariant);
-    const root = parquetSchema(metadata), isString = ({ converted_type, logical_type }) => converted_type === 'UTF8' || logical_type?.type === 'STRING';
-    // Bytes without a type are text in files of old programs, which never state that a column is text.
-    const statesText = leaves(root).some(isString);
-    columns = root.children.map(column => {
-      const maybeText = leaves(column).some(element => element.type === 'BYTE_ARRAY' && (!statesText || element.converted_type === 'ENUM'));
-      return { name: column.element.name, maybeText, variant: hasVariant(column), read: parquetValue(column) };
-    });
-    await parquetRead({
-      // The package cuts times to milliseconds.
-      file: buffer, metadata, compressors, utf8: false, parsers: { timestampFromMicroseconds: dateFrom(6), timestampFromNanoseconds: dateFrom(9) },
-      onComplete: records => {
-        count = records.length;
-        columns.forEach((column, i) => { column.values = records.map(record => column.read(record[i])); });
-      },
-    });
-  } catch (error) {
-    const [, codec] = /unsupported compression codec: (\S+)/.exec(error.message) || [];
-    throw new Error(codec ? `This Parquet file is compressed with ${codec}, which this tool cannot read. Save it again with Snappy, GZIP, ZSTD, LZ4 or no compression.` : 'Parquet read failed: ' + error.message);
-  }
-  const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  // A column of untyped bytes counts as text when all of it reads as text.
-  const isText = bytes => { try { return !/[\0-\x08\x0e-\x1f\x7f]/.test(strict.decode(bytes)); } catch { return false; } };
-  const isPlain = value => !value || typeof value !== 'object' || value instanceof Date || value instanceof ExactNumber;
-  const allText = value => value instanceof Uint8Array ? isText(value) : isPlain(value) || (value instanceof Map ? [...value].flat() : Object.values(value)).every(allText);
-  const cells = columns.map(({ values, maybeText }) => {
-    const asText = maybeText && values.every(allText);
-    const show = value => {
-      if (value instanceof Uint8Array) return asText ? strict.decode(value) : '0x' + asHex(value);
-      if (isPlain(value)) return value;
-      if (value instanceof Map) return new Map([...value].map(entry => entry.map(show)));
-      return Array.isArray(value) ? value.map(show) : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, show(item)]));
-    };
-    return values.map(value => {
-      const shown = show(value);
-      if (shown === null || shown === undefined) return '';
-      if (shown instanceof Date) return plainData(shown);
-      return typeof shown === 'object' ? stringifyJSON(plainData(shown)) : String(shown);
-    });
-  });
+  const { columns, count } = await (await import('../shared/parquet.js')).readParquet(file);
+  const show = value => {
+    if (value instanceof Uint8Array) return '0x' + asHex(value);
+    if (!value || typeof value !== 'object' || value instanceof Date || value instanceof ExactNumber) return value;
+    if (value instanceof Map) return new Map([...value].map(entry => entry.map(show)));
+    return Array.isArray(value) ? value.map(show) : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, show(item)]));
+  };
+  const cells = columns.map(({ values }) => values.map(value => {
+    const shown = show(value);
+    if (shown === null || shown === undefined) return '';
+    if (shown instanceof Date) return plainData(shown);
+    return typeof shown === 'object' ? stringifyJSON(plainData(shown)) : String(shown);
+  }));
   const names = columns.map(({ name }) => name), rows = Array.from({ length: count }, (_, i) => cells.map(column => column[i]));
   const variants = columns.filter(({ variant }) => variant).map(({ name }) => name);
   const { default: Papa } = await import('papaparse');

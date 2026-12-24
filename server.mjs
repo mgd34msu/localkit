@@ -132,6 +132,14 @@ const policy = [
 // The page itself may contact only this server. Tools that contact other addresses do it in this worker.
 const requestWorker = '/lan-request.js';
 const requestWorkerPolicy = "default-src 'none'; script-src 'self'; connect-src http: https:";
+// The playgrounds run typed web pages in this frame. It has no origin, so it reaches neither the page around it nor
+// the browser's storage, and it may not contact any address, this server included.
+const previewFrame = '/preview-frame.html';
+const previewFramePolicy = [
+  'sandbox allow-scripts allow-forms allow-modals', "default-src 'none'", "script-src 'unsafe-inline' 'unsafe-eval'", "style-src 'unsafe-inline'",
+  'img-src data: blob:', 'font-src data:', 'media-src data: blob:', "connect-src 'none'",
+  "base-uri 'none'", "form-action 'none'", "frame-ancestors 'self'",
+].join('; ');
 
 // Password. A check is slow on purpose, so two at most run at a time, outside the main thread.
 // A password that was right is remembered, as a keyed hash, until the password changes.
@@ -296,6 +304,7 @@ async function answerFile(request, response, pathname) {
   const name = pathname === '/' ? '/' : '/' + relative(root, filename).split(sep).join('/');
   stats.paths.set(name, (stats.paths.get(name) || 0) + 1);
   if (name === requestWorker) response.setHeader('Content-Security-Policy', requestWorkerPolicy);
+  if (name === previewFrame) response.setHeader('Content-Security-Policy', previewFramePolicy);
   const modified = Math.floor(details.mtimeMs / 1000) * 1000;
   const tag = `"${details.size.toString(16)}-${Math.floor(details.mtimeMs).toString(16)}"`;
   response.setHeader('ETag', tag);

@@ -169,9 +169,20 @@ export const exact = {
   'sql-playground': { stats: { Tables: 'data', 'Result rows': '2' }, text: 'name\tcity\tscore\nAda\tLondon\t9\nBo\tOslo\t7' },
   'csv-analyzer': { table: [['Name', 'Text', '0', '3', '', '', ''], ['City', 'Text', '1', '2', '', '', ''], ['Score', 'Number', '0', '3', '4', '12', '9']] },
   'csv-missing': { table: [['Name', '0', '0%'], ['City', '1', '25%'], ['Score', '0', '0%']] },
-  'duckdb-explorer': {
-    stats: { Engine: 'DuckDB (WASM)', Tables: 'data', 'Result rows': '2', Columns: '3' },
-    table: guests,
-    files: { 'duckdb-result.csv': /^name,city,score\r?\nAda,London,9\r?\nBo,Oslo,7\s*$/ },
-  },
+  'duckdb-explorer': [
+    {
+      stats: { Engine: 'DuckDB (WASM)', Tables: 'data', 'Result rows': '2', Columns: '3' },
+      table: guests,
+      files: { 'duckdb-result.csv': /^name,city,score\r?\nAda,London,9\r?\nBo,Oslo,7\s*$/ },
+    },
+    {
+      input: {
+        files: ['data.csv', 'rows.json', 'rows.jsonl', 'sample.parquet'],
+        query: 'SELECT name, city, zip, id, (SELECT count(*) FROM sample) AS n FROM data JOIN rows USING (name) JOIN rows_2 USING (name) ORDER BY name',
+      },
+      stats: { Engine: 'DuckDB (WASM)', Tables: 'data, rows, rows_2, sample', 'Result rows': '2', Columns: '5' },
+      table: [['Ada', 'London', '00501', '9007199254740993', '2'], ['Bo', 'Oslo', '', '2', '2']],
+      files: { 'duckdb-result.csv': 'name,city,zip,id,n\nAda,London,00501,9007199254740993,2\nBo,Oslo,,2,2\n' },
+    },
+  ],
 };
