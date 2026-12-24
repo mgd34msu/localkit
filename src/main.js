@@ -2448,7 +2448,10 @@ function wireWidget(pane, files) {
     const load = () => import('./widgets.js').then(module => {
       if (!pane.closed) {
         host.replaceChildren();
-        pane.cleanup = module.mountWidget(host, pane.item.widget, pane.secretInput ? null : files);
+        pane.cleanup = module.mountWidget(host, pane.item.widget, pane.secretInput ? null : files, {
+          keep: async (blob, name) => Boolean(await recordLibraryFile({ blob, name, toolId: pane.item.id, toolName: pane.item.name })),
+          say: toast,
+        });
       }
       done(module);
     }).catch(error => { if (!pane.closed) showLoadProblem(host, error, load); });

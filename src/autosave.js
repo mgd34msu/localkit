@@ -671,3 +671,33 @@ export function bitmapFile(bitmap) {
   };
   return { size: width * height * 4, blob: () => toPng(drawn()), now: () => ({ width, height, data: pixelsOf(drawn()) }) };
 }
+
+// For text that is stored while the user types: calls `store` after a pause of 0.3 seconds and once a second while the
+// typing goes on. What still waits is stored at once when the page is hidden, reloaded or closed, and by close().
+export function saveSoon(store, pause = 300, longest = 1000) {
+  let timer = null, since = 0;
+  const flush = () => {
+    if (timer === null) return;
+    clearTimeout(timer);
+    timer = null;
+    store();
+  };
+  const hidden = () => { if (document.visibilityState === 'hidden') flush(); };
+  document.addEventListener('visibilitychange', hidden);
+  addEventListener('pagehide', flush);
+  return {
+    later() {
+      const now = Date.now();
+      if (timer === null) since = now;
+      clearTimeout(timer);
+      timer = setTimeout(flush, Math.max(0, Math.min(pause, since + longest - now)));
+    },
+    flush,
+    get waiting() { return timer !== null; },
+    close() {
+      flush();
+      document.removeEventListener('visibilitychange', hidden);
+      removeEventListener('pagehide', flush);
+    },
+  };
+}

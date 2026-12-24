@@ -106,6 +106,80 @@ export function clearPreferences(name = profileName) {
   try { Object.keys(localStorage).filter(key => key.startsWith(notes)).forEach(key => localStorage.removeItem(key)); } catch { /* storage is blocked */ }
 }
 
+// ---- Values that several open tabs change
+// changeStored() reads the newest value, applies one change to it and stores the result, so that every tab keeps what
+// the others have added. Browsers offer locks only on localhost and HTTPS. So when two tabs change a value in the same
+// moment, both start from the same text and the browser keeps one of the results. To notice that, every tab says on the
+// channel which text it has changed into which, and the tab whose text was dropped applies its change once more.
+const MOMENT = 5000, SETTLED = 150; // milliseconds
+const ownChanges = new Map(); // key -> [{ change, fallback, from, to, time }] of the last moment
+const knownSteps = new Map(); // key -> [{ from, to, other, time }] of this tab and of the others
+const settling = new Map(); // key -> timer
+const watchers = new Map(); // key -> set of listeners
+const textOf = key => { try { return localStorage.getItem(prefix + key); } catch { return null; } };
+function markOf(text) {
+  let a = 0x811c9dc5, b = 5381;
+  for (let i = 0; i < text?.length; i++) { a = Math.imul(a ^ text.charCodeAt(i), 0x01000193); b = Math.imul(b, 33) + text.charCodeAt(i) | 0; }
+  return text === null ? '' : `${text.length}.${a >>> 0}.${b >>> 0}`;
+}
+const addRecent = (map, key, entry) => map.set(key, [...(map.get(key) || []).filter(({ time }) => time > Date.now() - MOMENT), { ...entry, time: Date.now() }]);
+const tellWatchers = key => { for (const listener of [...watchers.get(key) || []]) listener(); };
+
+function storeChange(key, fallback, change, before, value) {
+  if (value === undefined) return true;
+  const text = JSON.stringify(value);
+  if (text === before) return true;
+  if (!saveText(key, text)) return false;
+  const step = { from: markOf(before), to: markOf(text) };
+  addRecent(ownChanges, key, { ...step, change, fallback });
+  addRecent(knownSteps, key, step);
+  try { channel?.postMessage({ key, profile: profileName, page: pageId, ...step }); } catch { /* no channel */ }
+  tellWatchers(key);
+  return true;
+}
+// `change` gets the newest value, or a copy of `fallback`, and returns the value to store, or undefined to leave it as it
+// is. It can run more than once, so it must not do anything else. Returns whether the value is stored, as save() does.
+// When `change` is async, so is the result; it starts again when the value changes meanwhile.
+export function changeStored(key, fallback, change) {
+  const before = textOf(key), value = change(load(key, structuredClone(fallback)));
+  if (typeof value?.then !== 'function') return storeChange(key, fallback, change, before, value);
+  return value.then(result => textOf(key) === before || result === undefined ? storeChange(key, fallback, change, before, result) : changeStored(key, fallback, change));
+}
+function repairChanges(key) {
+  settling.delete(key);
+  const steps = knownSteps.get(key) || [], now = markOf(textOf(key));
+  const reached = new Set([now]);
+  for (const mark of reached) for (const step of steps) if (step.to === mark) reached.add(step.from);
+  const own = ownChanges.get(key) || [], lost = own.filter(({ to }) => !reached.has(to));
+  // Otherwise the value was imported or erased, and that counts.
+  if (!lost.length || !reached.has(lost[0].from) || !steps.some(({ to, other }) => other && to === now)) return;
+  ownChanges.set(key, own.filter(change => !lost.includes(change)));
+  for (const { change, fallback } of lost) void changeStored(key, fallback, change);
+}
+function checkChanges(key) {
+  if (!(ownChanges.get(key) || []).some(({ time }) => time > Date.now() - MOMENT)) return;
+  clearTimeout(settling.get(key));
+  settling.set(key, setTimeout(repairChanges, SETTLED, key));
+}
+channel?.addEventListener('message', ({ data }) => {
+  if (!data?.to || data.profile !== profileName) return;
+  addRecent(knownSteps, data.key, { from: data.from, to: data.to, other: true });
+  checkChanges(data.key);
+});
+globalThis.addEventListener?.('storage', ({ key: name }) => {
+  if (name === null) { [...watchers.keys()].forEach(tellWatchers); return; }
+  if (!name.startsWith('localkit:') || splitKey(name).profile !== profileName) return;
+  checkChanges(splitKey(name).name);
+  tellWatchers(splitKey(name).name);
+});
+// Calls `listener` each time changeStored() has stored something in this page and each time another tab has stored or
+// deleted the value. Returns a function that ends it.
+export function watchStored(key, listener) {
+  if (!watchers.has(key)) watchers.set(key, new Set());
+  watchers.get(key).add(listener);
+  return () => { watchers.get(key).delete(listener); };
+}
+
 // The lists of recent files and of Your Files hold at most this many rows.
 export const RECENT_LIMIT = 24;
 export const LIBRARY_LIMIT = 100;

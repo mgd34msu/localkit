@@ -1,15 +1,17 @@
 import { canvasOf, imageBlob } from './tools/images.js';
-import { drawFiltered } from './shared/canvas.js';
+import { drawFiltered, drawSmooth } from './shared/canvas.js';
 import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf, videoArgs } from './shared/media.js';
 import { download, localDate, localDateTime } from './tools/schema.js';
-import { load, save, saveProblem, encryptText, decryptText } from './storage.js';
-import { canvasFile, makeAutosaver, prepareAutosave, stopAutosave } from './autosave.js';
+import { changeStored, currentProfile, load, save, saveProblem, encryptText, decryptText, watchStored } from './storage.js';
+import { canvasFile, makeAutosaver, prepareAutosave, saveSoon, stopAutosave } from './autosave.js';
 import { icon } from './icons.js';
 import { characters } from './shared/words.js';
-import { showLoadProblem } from './shared/loading.js';
+import { cannotLoad, showLoadProblem } from './shared/loading.js';
+import { mergeText } from './shared/merge-text.js';
+import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, estimateTempo, guitarChord, pitchOf } from './shared/music.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, copyAndSay, esc, fileLinks, fileOpener, layerOpen, onFiles, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
+import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOpener, layerOpen, onFiles, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 
 // Turn stacked editor groups in Studio side rails into dock panels with chrome
 // headers and collapse toggles (Pixlr/Photoshop/Acrobat/Premiere/Audacity/
@@ -75,6 +77,101 @@ function playTone(frequency = 600, duration = 0.12) {
     volume.gain.exponentialRampToValueAtTime(0.001, sharedAudio.currentTime + duration);
     oscillator.stop(sharedAudio.currentTime + duration + 0.02);
   } catch { /* Audio is best-effort in headless or blocked contexts. */ }
+}
+
+// Tones at set times. Browsers call the timers of a hidden tab only once a minute, but the clock of the sound output goes
+// on, so the tones are handed to it in advance. Sound is best-effort: some browsers block it.
+function makeBell() {
+  let audio = null, planned = [], round = 0;
+  const attempt = action => { try { return action(); } catch { return undefined; } };
+  function tone(at, frequency, length, ended) {
+    const oscillator = audio.createOscillator();
+    const volume = audio.createGain();
+    oscillator.frequency.value = frequency;
+    volume.gain.setValueAtTime(.06, at);
+    volume.gain.exponentialRampToValueAtTime(.001, at + length);
+    oscillator.connect(volume).connect(audio.destination);
+    if (ended) oscillator.addEventListener('ended', ended);
+    oscillator.start(at);
+    oscillator.stop(at + length + .02);
+    return oscillator;
+  }
+  const bell = {
+    // Call it on a click: browsers do not allow sound before one.
+    open() { attempt(() => { audio ||= new AudioContext(); audio.resume().catch(() => {}); }); },
+    ring(frequency = 600, length = .11) { attempt(() => tone(audio.currentTime, frequency, length)); },
+    // `tones` is a list of { in: milliseconds, frequency, length }. `rung` is called after each of them, also in a hidden tab.
+    plan(tones, rung) {
+      bell.cancel();
+      const own = round, begin = performance.now();
+      planned = tones.map(({ in: wait, ...sound }) => ({ ...sound, due: begin + wait, rung }));
+      attempt(() => audio.resume().then(() => {
+        if (own !== round) return;
+        for (const entry of planned) {
+          entry.at = audio.currentTime + Math.max(0, entry.due - performance.now()) / 1000;
+          entry.oscillator = tone(entry.at, entry.frequency, entry.length, () => { if (own === round) entry.rung(); });
+        }
+      }).catch(() => {}));
+    },
+    cancel() {
+      round++;
+      for (const { oscillator } of planned) attempt(() => { oscillator.stop(); oscillator.disconnect(); });
+      planned = [];
+    },
+    // The clock of the sound output stops while the computer sleeps, and it can run a little faster or slower than the
+    // timers. Rings what is late and plans the rest anew.
+    check() {
+      const now = performance.now(), clock = audio?.currentTime;
+      const late = planned.filter(({ due, at }) => due < now - 250 && !(at <= clock)).at(-1);
+      const wrong = planned.some(({ due, at }) => due > now + 1000 && Math.abs(at - clock - (due - now) / 1000) > 0.15);
+      if (!late && !wrong) return;
+      bell.plan(planned.filter(({ due }) => due > now).map(({ due, frequency, length }) => ({ in: due - now, frequency, length })), planned[0].rung);
+      if (late) bell.ring(late.frequency, late.length);
+    },
+    close() { bell.cancel(); attempt(() => audio?.close()); audio = null; },
+  };
+  return bell;
+}
+
+// ---- Widgets that keep a list in browser storage ----
+
+// Shows new rows and leaves the keyboard focus on the button at the same place, or on the last one.
+function showRows(list, rows) {
+  const place = [...list.querySelectorAll('button')].indexOf(document.activeElement);
+  if (typeof rows === 'string') list.innerHTML = rows; else list.replaceChildren(...rows);
+  if (place < 0) return;
+  const buttons = [...list.querySelectorAll('button')];
+  (buttons[place] || buttons.at(-1))?.focus({ preventScroll: true });
+}
+// The list without the entry that a row shows, wherever another tab has moved it, or undefined when it is gone.
+function withoutEntry(list, entry, index) {
+  const text = JSON.stringify(entry), same = other => JSON.stringify(other) === text;
+  const at = index in list && same(list[index]) ? index : list.findIndex(same);
+  return at < 0 ? undefined : list.toSpliced(at, 1);
+}
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+// Keeps a half-typed entry until it is added, like the forms of the tools do. `controls` has a field for each name.
+function keepDraft(id, controls) {
+  const key = 'draft:' + id, names = Object.keys(controls);
+  const values = () => Object.fromEntries(names.map(name => [name, controls[name].value]));
+  let first = values();
+  const wanted = load('preferences', {}).drafts !== false;
+  const stored = wanted && load(key, null) || {};
+  for (const name of names) if (typeof stored[name] === 'string') controls[name].value = stored[name];
+  const typed = () => {
+    const now = values(), changed = names.filter(name => now[name] !== first[name]);
+    return changed.length ? Object.fromEntries(changed.map(name => [name, now[name]])) : null;
+  };
+  const store = () => { if (wanted && (typed() || load(key, null))) save(key, typed()); };
+  const soon = saveSoon(store);
+  for (const name of names) controls[name].addEventListener('input', soon.later);
+  // Another tab has added its own entry and removed the draft, but this one is still there.
+  const endWatch = watchStored(key, () => { if (typed() && !load(key, null)) soon.later(); });
+  return {
+    // What is in the fields now has been added.
+    clear() { first = values(); store(); },
+    close() { endWatch(); soon.close(); },
+  };
 }
 
 const formatClock = milliseconds => {
@@ -145,7 +242,8 @@ async function feedWidgetWithRetry(host, files, restored) {
   };
   attempt();
 }
-export function mountWidget(host, widget, pendingFiles) {
+// `app` lets a widget keep what it has recorded, see rescue() in shared/recordings.js.
+export function mountWidget(host, widget, pendingFiles, app = { keep: async () => false, say() {} }) {
   if (widget === 'keyboard') {
     host.innerHTML = '<div class="widget-panel" data-own-keys><p>Press any key while this page is focused.</p><div class="clock-face">…</div><pre class="text-output"></pre></div>';
     const onKey = event => {
@@ -158,7 +256,7 @@ export function mountWidget(host, widget, pendingFiles) {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }
-  if (['webcam-recorder', 'voice-recorder', 'screen-recorder', 'webcam-photo'].includes(widget)) return mountRecorder(host, widget);
+  if (['webcam-recorder', 'voice-recorder', 'screen-recorder', 'webcam-photo'].includes(widget)) return mountRecorder(host, widget, app);
   if (widget === 'world-clock') {
     const zones = Intl.supportedValuesOf('timeZone');
     host.innerHTML = '<div class="widget-panel"><label>Time zone <select aria-label="Time zone"><option value="UTC">UTC</option></select></label><div class="clock-face"></div><p></p></div>';
@@ -212,7 +310,7 @@ export function mountWidget(host, widget, pendingFiles) {
       const restored = new Promise(done => {
         const load = () => Promise.resolve()
           .then(() => Promise.all([loadModule(), prepareAutosave('autosave-' + widget.replace(/-(suite|editor)$/, ''))]))
-          .then(([module]) => { if (!cancelled) { host.replaceChildren(); inner = module[mountName](host); enhanceDockPanels(host); } done(inner?.restored); })
+          .then(([module]) => { if (!cancelled) { host.replaceChildren(); inner = module[mountName](host, app); enhanceDockPanels(host); } done(inner?.restored); })
           .catch(error => { console.error('Studio failed to load', error); if (!cancelled) showLoadProblem(host, error, load); });
         load();
       });
@@ -227,7 +325,7 @@ export function mountWidget(host, widget, pendingFiles) {
     };
   }
   if (custom[widget]) {
-    const cleanup = custom[widget](host);
+    const cleanup = custom[widget](host, app);
     if (pendingFiles?.length) feedWidgetWithRetry(host, pendingFiles, cleanup?.restored);
     return cleanup;
   }
@@ -236,7 +334,7 @@ export function mountWidget(host, widget, pendingFiles) {
   const pomodoro = widget === 'pomodoro-timer';
   const ticks = widget === 'metronome';
   host.innerHTML = `<div class="widget-panel">
-    ${countdown ? `<label>${ticks ? 'Beats per minute' : 'Minutes'} <input type="number" min="${ticks ? 20 : .01}" max="${ticks ? 300 : 10080}" step="any" value="${ticks ? 100 : pomodoro ? 25 : 5}"></label>` : ''}
+    ${countdown ? `<label>${ticks ? 'Beats per minute' : 'Minutes'} <input type="number" min="${ticks ? 20 : .01}" max="${ticks ? 300 : 10080}" step="any" required value="${ticks ? 100 : pomodoro ? 25 : 5}"></label>` : ''}
     <div class="clock-face"></div>
     <div class="widget-controls"><button class="button primary-button" data-start>Start</button><button class="button secondary-button" data-pause>Pause</button><button class="button secondary-button" data-reset>Reset</button>${widget === 'stopwatch' ? '<button class="button secondary-button" data-lap>Lap</button>' : ''}${pomodoro ? '<button class="button secondary-button" data-break>5-minute break</button>' : ''}</div>
     <p role="status"></p><ol></ol>
@@ -244,25 +342,18 @@ export function mountWidget(host, widget, pendingFiles) {
   const input = host.querySelector('input');
   const face = host.querySelector('.clock-face');
   const status = host.querySelector('[role=status]');
-  let audio;
-  function beep(frequency = 600) {
-    if (!audio) return;
-    const oscillator = audio.createOscillator();
-    const volume = audio.createGain();
-    oscillator.frequency.value = frequency;
-    volume.gain.value = .06;
-    oscillator.connect(volume).connect(audio.destination);
-    oscillator.start();
-    volume.gain.exponentialRampToValueAtTime(.001, audio.currentTime + .11);
-    oscillator.stop(audio.currentTime + .12);
-  }
-  function stop() { clearInterval(timer); timer = null; }
+  const bell = makeBell();
+  function stop() { clearInterval(timer); timer = null; bell.cancel(); }
   function update() {
     const delta = elapsed + (timer ? performance.now() - start : 0);
     const remaining = countdown ? Number(input.value) * 60000 - delta : delta;
-    face.textContent = ticks ? input.value + ' BPM' : formatClock(remaining);
+    bell.check();
+    face.textContent = input && !input.value ? '—' : ticks ? input.value + ' BPM' : formatClock(remaining);
     if (countdown && !ticks && remaining <= 0 && timer && !notified) {
-      notified = true; elapsed += performance.now() - start; stop(); beep(880); status.textContent = 'Time’s up.';
+      notified = true; elapsed += performance.now() - start; status.textContent = 'Time’s up.';
+      // The planned tone is just beginning, so it must not be cancelled.
+      clearInterval(timer); timer = null;
+      setTimeout(bell.check, 300);
     }
   }
   input?.addEventListener('input', () => { stop(); elapsed = 0; notified = false; update(); });
@@ -272,11 +363,11 @@ export function mountWidget(host, widget, pendingFiles) {
     if (notified) elapsed = 0;
     status.textContent = '';
     notified = false;
-    audio ||= new AudioContext();
-    audio.resume();
+    bell.open();
     start = performance.now();
-    timer = setInterval(ticks ? beep : update, ticks ? 60000 / Number(input.value) : 100);
-    if (ticks) beep();
+    timer = setInterval(ticks ? () => bell.ring() : update, ticks ? 60000 / Number(input.value) : 100);
+    if (ticks) bell.ring();
+    else if (countdown) bell.plan([{ in: Number(input.value) * 60000 - elapsed, frequency: 880, length: .11 }], update);
     update();
   });
   host.querySelector('[data-pause]').addEventListener('click', () => {
@@ -296,13 +387,14 @@ export function mountWidget(host, widget, pendingFiles) {
     stop(); elapsed = 0; notified = false; status.textContent = 'Break ready.'; update();
   });
   update();
-  return () => { stop(); audio?.close(); };
+  return () => { stop(); bell.close(); };
 }
 
-function mountRecorder(host, widget) {
+function mountRecorder(host, widget, app) {
   const screen = widget === 'screen-recorder';
   const camera = widget.startsWith('webcam');
   const snapshot = widget === 'webcam-photo';
+  const kind = snapshot ? 'camera-photo' : (screen ? 'screen' : camera ? 'camera' : 'audio') + '-recording';
   host.innerHTML = `<div class="widget-panel">
     <div class="widget-controls"><button data-start class="button primary-button">Start</button><button data-stop class="button secondary-button" disabled>${snapshot ? 'Take photo' : 'Stop'}</button></div>
     <p role="status"></p><video autoplay muted playsinline hidden></video><div data-output></div>
@@ -312,9 +404,12 @@ function mountRecorder(host, widget) {
   const status = host.querySelector('[role=status]');
   const preview = host.querySelector('video');
   const output = host.querySelector('[data-output]');
-  let stream, recorder, objectURL, disposed = false;
+  const links = fileLinks();
+  let stream, recorder, made = 0, disposed = false;
+  const recording = () => recorder?.state === 'recording' || recorder?.state === 'paused';
+  const keeper = recordingKeeper(app, recording);
   function stop() {
-    if (recorder?.state === 'recording') recorder.stop();
+    if (recording()) recorder.stop();
     stream?.getTracks().forEach(track => track.stop());
     stream = null;
     preview.srcObject = null;
@@ -322,35 +417,43 @@ function mountRecorder(host, widget) {
     start.disabled = false;
     end.disabled = true;
   }
-  function show(blob, filename) {
-    if (disposed) return;
-    if (objectURL) URL.revokeObjectURL(objectURL);
-    objectURL = URL.createObjectURL(blob);
+  async function show(blob, name) {
+    if (disposed) { await rescue(app, blob, name); return; }
     const media = document.createElement(snapshot ? 'img' : camera || screen ? 'video' : 'audio');
-    media.src = objectURL;
+    const slot = ++made, link = links.link(blob, name, slot);
+    link.textContent = 'Download ' + name; link.className = 'button secondary-button';
+    media.src = link.href;
     if (!snapshot) media.controls = true;
-    const link = document.createElement('a');
-    link.href = objectURL; link.download = filename; link.textContent = 'Download ' + filename; link.className = 'button secondary-button';
-    output.replaceChildren(media, link);
+    const entry = document.createElement('div');
+    entry.dataset.slot = slot;
+    entry.append(media, link);
+    // What could not be kept stays here beside the new one.
+    for (const older of [...output.children]) if (!keeper.open(older.querySelector('a'))) { older.remove(); links.release(Number(older.dataset.slot)); }
+    output.prepend(entry);
     status.textContent = 'Ready to download.';
+    if (!await keeper.add(link, blob, name) && !disposed && keeper.open(link)) status.textContent = 'Ready to download. It is not kept in Your Files.';
   }
   start.addEventListener('click', async () => {
-    if (!isSecureContext || !navigator.mediaDevices) { status.textContent = whyUnavailable('This browser cannot record.'); return; }
+    const devices = isSecureContext && navigator.mediaDevices;
+    if (!devices || (screen && !devices.getDisplayMedia)) { status.textContent = whyUnavailable(screen ? 'This browser cannot record the screen.' : 'This browser cannot record.'); return; }
     start.disabled = true;
     try {
-      const result = screen ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }) :
-        await navigator.mediaDevices.getUserMedia({ video: camera, audio: !snapshot });
+      const result = screen ? await devices.getDisplayMedia({ video: true, audio: true }) :
+        await devices.getUserMedia({ video: camera, audio: !snapshot });
       if (disposed) { result.getTracks().forEach(track => track.stop()); return; }
       stream = result;
       if (camera || screen) { preview.hidden = false; preview.srcObject = stream; }
       for (const track of stream.getTracks()) track.addEventListener('ended', stop, { once: true });
       if (!snapshot) {
-        const chunks = [];
-        recorder = new MediaRecorder(stream);
-        const type = recorder.mimeType;
-        recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-        recorder.onstop = () => show(new Blob(chunks, { type }), (screen ? 'screen' : camera ? 'camera' : 'audio') + '-recording-' + localDateTime().replaceAll(':', '-') + '.' + (type.includes('mp4') ? 'mp4' : type.includes('ogg') ? 'ogg' : 'webm'));
-        recorder.start(200);
+        const chunks = [], own = recorder = new MediaRecorder(stream);
+        own.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+        own.onstop = () => {
+          if (!chunks.length) { status.textContent = 'Nothing was recorded.'; return; }
+          // The type is not known before the recording has started.
+          const type = own.mimeType || chunks[0].type;
+          void show(new Blob(chunks, { type }), recordingName(kind, type));
+        };
+        own.start(200);
       }
       end.disabled = false;
       status.textContent = snapshot ? 'Camera ready.' : 'Recording…';
@@ -362,9 +465,14 @@ function mountRecorder(host, widget) {
     const canvas = canvasOf(preview.videoWidth, preview.videoHeight);
     canvas.getContext('2d').drawImage(preview, 0, 0);
     stop();
-    show(await imageBlob(canvas), 'camera-photo-' + localDateTime().replaceAll(':', '-') + '.png');
+    void show(await imageBlob(canvas), recordingName(kind, 'image/png'));
   });
-  return () => { disposed = true; stop(); if (objectURL) URL.revokeObjectURL(objectURL); };
+  return () => {
+    disposed = true;
+    stop(); // A running recording ends up in show(), which keeps it.
+    keeper.leave();
+    links.clear();
+  };
 }
 
 const emojiData = [
@@ -404,16 +512,26 @@ function mountScratchpad(host) {
   host.innerHTML = `<div class="widget-panel"><textarea rows="12" aria-label="Scratchpad" style="width:100%"></textarea><div class="widget-controls"><input data-filename value="notes" aria-label="Download file name" style="width:130px"><button class="button secondary-button" data-download>Download .md</button><button class="button secondary-button" data-clear>Clear</button><span role="status"></span></div></div>`;
   const area = host.querySelector('textarea');
   const status = host.querySelector('[role=status]');
-  area.value = load('scratchpad', '');
-  let debounce = null;
+  let stored = load('scratchpad', ''); // the text as this tab has last read or stored it
+  area.value = stored;
   const counts = () => { status.textContent = `${area.value.trim() ? area.value.trim().split(/\s+/).length : 0} words · ${[...area.value].length} chars`; };
-  const store = () => { if (!save('scratchpad', area.value)) status.textContent += ' · Not saved. ' + saveProblem(); };
-  counts();
-  area.addEventListener('input', () => {
+  const show = text => {
+    if (area.value === text) return;
+    const { selectionStart, selectionEnd, scrollTop } = area;
+    area.value = text;
+    area.setSelectionRange(selectionStart, selectionEnd);
+    area.scrollTop = scrollTop;
     counts();
-    clearTimeout(debounce);
-    debounce = setTimeout(store, 300);
-  });
+  };
+  const store = () => {
+    const before = stored, mine = area.value;
+    if (changeStored('scratchpad', '', theirs => mergeText(before, theirs, mine))) { stored = load('scratchpad', ''); show(stored); }
+    else { counts(); status.textContent += ' · Not saved. ' + saveProblem(); }
+  };
+  const soon = saveSoon(store);
+  const endWatch = watchStored('scratchpad', () => { if (!soon.waiting) { stored = load('scratchpad', ''); show(stored); } });
+  counts();
+  area.addEventListener('input', () => { counts(); soon.later(); });
   host.querySelector('[data-download]').addEventListener('click', () => {
     const url = URL.createObjectURL(new Blob([area.value], { type: 'text/markdown' }));
     const link = document.createElement('a');
@@ -421,75 +539,197 @@ function mountScratchpad(host) {
     link.href = url; link.download = baseName.endsWith('.md') ? baseName : baseName + '.md'; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
-  host.querySelector('[data-clear]').addEventListener('click', () => { area.value = ''; counts(); store(); area.focus(); });
-  return () => clearTimeout(debounce);
+  host.querySelector('[data-clear]').addEventListener('click', () => {
+    if (area.value.trim() && !confirm('Delete all text in the scratchpad? This cannot be undone.')) return;
+    area.value = '';
+    counts();
+    store();
+    area.focus();
+  });
+  return () => { soon.close(); endWatch(); };
 }
 function mountWhiteboard(host) {
-  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Color <input type="color" data-color value="#d3f578"></label><label>Width <input type="range" data-width min="1" max="30" value="4"></label><button class="button secondary-button" data-undo disabled>Undo</button><button class="button secondary-button" data-clear>Clear</button><button class="button secondary-button" data-download>Download PNG</button></div><canvas width="900" height="500" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><p role="status">Draw with mouse or touch. Boards stay in sync across open tabs.</p></div>`;
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Color <input type="color" data-color value="#d3f578"></label><label>Width <input type="range" data-width min="1" max="30" value="4"></label><button class="button secondary-button" data-undo disabled>Undo</button><button class="button secondary-button" data-clear>Clear</button><button class="button secondary-button" data-download>Download PNG</button></div><canvas width="900" height="500" aria-label="Drawing board" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><p role="status">Draw with mouse or touch. The board is kept in this browser and stays in sync across open tabs.</p></div>`;
   const canvas = host.querySelector('canvas');
   const ctx = canvas.getContext('2d');
   const undoButton = host.querySelector('[data-undo]');
-  const undoStack = [];
-  const snapshot = () => {
-    undoStack.push(canvas.toDataURL());
-    if (undoStack.length > 25) undoStack.shift();
-    undoButton.disabled = false;
+  const picture = () => canvas.toDataURL('image/png');
+  const wipe = () => { ctx.fillStyle = '#1a1d1c'; ctx.fillRect(0, 0, canvas.width, canvas.height); };
+  const copy = () => { const same = canvasOf(canvas.width, canvas.height); same.getContext('2d').drawImage(canvas, 0, 0); return same; };
+  const paint = image => { wipe(); ctx.drawImage(image, 0, 0); };
+  function draw({ color, width, points }, from = 1) {
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.arc(...points[from - 1], width / 2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(...points[from - 1]);
+    for (const point of points.slice(from)) ctx.lineTo(...point);
+    ctx.stroke();
+  }
+  const history = createHistory({ capture: copy, restore: paint, limit: 25, onChange: ({ canUndo }) => { undoButton.disabled = !canUndo; } });
+  wipe();
+  history.reset();
+
+  // The stored board takes a moment to load, and another tab can have a newer one. Strokes drawn until then stay on top.
+  let stroke = null, pen = null, loaded = false, answered = false, settled = false, early = [];
+  const open = async source => {
+    if (typeof source !== 'string' || !source.startsWith('data:image/')) return null;
+    const image = new Image();
+    image.src = source;
+    return image.decode().then(() => image, () => null);
   };
-  const reset = () => { ctx.fillStyle = '#1a1d1c'; ctx.fillRect(0, 0, canvas.width, canvas.height); };
-  reset();
-  let drawing = false, last = null;
+  function begin(image) {
+    if (!image || settled) return;
+    paint(image);
+    history.reset();
+    for (const drawn of early) { draw(drawn); history.commit('Draw'); }
+    if (stroke) draw(stroke);
+  }
+  const key = 'widget:whiteboard'; // one board for all tabs, unlike the projects of the Studios
+  const restored = open(load(key, '')).then(image => { if (!answered) begin(image); loaded = true; });
+  const store = () => { if (loaded) save(key, picture()); else void restored.then(store); };
+  const soon = saveSoon(store);
+  const settle = () => { settled = true; early = []; };
+  setTimeout(settle, 3000);
+
+  const profile = currentProfile(), id = newId();
+  const boardChannel = (() => { try { return new BroadcastChannel('localkit-whiteboard'); } catch { return null; } })();
+  const tell = message => { try { boardChannel?.postMessage({ profile, ...message }); } catch { /* board too large to sync */ } };
+  function add(drawn) {
+    if (!settled) early.push(drawn);
+    history.commit('Draw');
+  }
+  async function receive({ profile: owner, stroke: drawn, image, clear, ask, answer, board }) {
+    // A tab that still shows version 1.1.0 names no profile and stores nothing.
+    if (owner && owner !== profile) return;
+    if (ask) { if (loaded) tell({ answer: ask, board: picture() }); return; }
+    if (answer) {
+      if (answer !== id || answered) return;
+      const newest = await open(board);
+      answered = Boolean(newest);
+      begin(newest);
+      return;
+    }
+    if (drawn) { draw(drawn); add(drawn); }
+    else if (clear || image) {
+      const next = clear ? null : await open(image);
+      if (!clear && !next) return;
+      settle();
+      if (clear) wipe(); else paint(next);
+      if (stroke) draw(stroke);
+      history.commit(clear ? 'Clear' : 'Change');
+    }
+    if (!owner) soon.later();
+  }
+  let messages = Promise.resolve();
+  boardChannel?.addEventListener('message', ({ data }) => { messages = messages.then(() => receive(data || {})).catch(() => {}); });
+  tell({ ask: id });
+
   const point = event => {
     const rect = canvas.getBoundingClientRect();
     return [(event.clientX - rect.left) * canvas.width / rect.width, (event.clientY - rect.top) * canvas.height / rect.height];
   };
-  canvas.addEventListener('pointerdown', event => { snapshot(); drawing = true; last = point(event); canvas.setPointerCapture(event.pointerId); });
+  canvas.addEventListener('pointerdown', event => {
+    if (stroke || event.button !== 0) return;
+    pen = event.pointerId;
+    stroke = { color: host.querySelector('[data-color]').value, width: Number(host.querySelector('[data-width]').value), points: [point(event)] };
+    draw(stroke);
+    try { canvas.setPointerCapture(pen); } catch { /* the pointer is gone already */ }
+  });
   canvas.addEventListener('pointermove', event => {
-    if (!drawing) return;
-    const next = point(event);
-    ctx.strokeStyle = host.querySelector('[data-color]').value;
-    ctx.lineWidth = Number(host.querySelector('[data-width]').value);
-    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(next[0], next[1]); ctx.stroke();
-    last = next;
+    if (!stroke || event.pointerId !== pen) return;
+    stroke.points.push(point(event));
+    draw(stroke, stroke.points.length - 1);
   });
-  const boardChannel = (() => { try { return new BroadcastChannel('localkit-whiteboard'); } catch { return null; } })();
-  const broadcastBoard = () => { try { boardChannel?.postMessage({ image: canvas.toDataURL('image/png') }); } catch { /* board too large to sync */ } };
-  boardChannel?.addEventListener('message', event => {
-    const { image, clear } = event.data || {};
-    if (clear) { reset(); return; }
-    if (image) {
-      const img = new Image();
-      img.onload = () => { ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.drawImage(img, 0, 0); };
-      img.src = image;
-    }
-  });
-  const stopDrawing = () => { if (!drawing) return; drawing = false; broadcastBoard(); };
-  canvas.addEventListener('pointerup', stopDrawing);
-  canvas.addEventListener('pointercancel', stopDrawing);
+  const finish = () => {
+    if (!stroke) return;
+    const drawn = stroke;
+    stroke = null;
+    add(drawn);
+    // Version 1.1.0 takes the whole picture.
+    tell({ stroke: drawn, image: picture() });
+    soon.later();
+  };
+  const lift = event => { if (event.pointerId === pen) finish(); };
+  canvas.addEventListener('pointerup', lift);
+  canvas.addEventListener('pointercancel', lift);
+  canvas.addEventListener('lostpointercapture', lift);
   undoButton.addEventListener('click', () => {
-    const previous = undoStack.pop();
-    if (!previous) return;
-    const image = new Image();
-    image.onload = () => { ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.drawImage(image, 0, 0); undoButton.disabled = !undoStack.length; };
-    image.src = previous;
+    settle();
+    history.undo();
+    tell({ image: picture() });
+    soon.later();
   });
-  host.querySelector('[data-clear]').addEventListener('click', () => { snapshot(); reset(); try { boardChannel?.postMessage({ clear: true }); } catch { /* ignore */ } });
-  host.querySelector('[data-download]').addEventListener('click', () => canvas.toBlob(blob => {
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url; link.download = 'whiteboard.png'; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, 'image/png'));
-  return () => { try { boardChannel?.close(); } catch { /* ignore */ } };
+  host.querySelector('[data-clear]').addEventListener('click', () => {
+    settle();
+    wipe();
+    history.commit('Clear');
+    tell({ clear: true });
+    soon.later();
+  });
+  host.querySelector('[data-download]').addEventListener('click', async () => downloadFile(await imageBlob(canvas), 'whiteboard.png'));
+  return () => {
+    finish();
+    soon.close();
+    try { boardChannel?.close(); } catch { /* ignore */ }
+  };
+}
+// Finds the codes in a picture or video with the browser's own detector, or with the bundled reader in a worker where the
+// browser has none.
+async function codeFinder() {
+  let native = null, worker = null, asked = 0;
+  const waiting = new Map();
+  try {
+    // Chromium on Linux can have the detector without any format.
+    const formats = 'BarcodeDetector' in window && await BarcodeDetector.getSupportedFormats?.();
+    if (formats === undefined || formats.length) native = new BarcodeDetector();
+  } catch { /* the bundled reader takes over */ }
+  const failed = () => new Error(cannotLoad('The barcode reader'));
+  function read(source, width, height, thorough) {
+    const scale = Math.min(1, (thorough ? 4096 : 1280) / Math.max(width, height));
+    const canvas = canvasOf(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (scale < 1) drawSmooth(ctx, source, 0, 0, canvas.width, canvas.height); else ctx.drawImage(source, 0, 0);
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    if (!worker) {
+      worker = new Worker(new URL('./shared/barcode-worker.js', import.meta.url), { type: 'module' });
+      worker.onmessage = ({ data: answer }) => {
+        const { done, fail } = waiting.get(answer.id) || {};
+        waiting.delete(answer.id);
+        if (answer.failed) fail?.(failed()); else done?.(answer.codes);
+      };
+      worker.onerror = () => { close(); };
+    }
+    return new Promise((done, fail) => {
+      waiting.set(++asked, { done, fail });
+      worker.postMessage({ id: asked, thorough, picture: { width: canvas.width, height: canvas.height, data } }, [data.buffer]);
+    });
+  }
+  function close() {
+    worker?.terminate();
+    worker = null;
+    for (const { fail } of waiting.values()) fail(failed());
+    waiting.clear();
+  }
+  return {
+    close,
+    async inPicture(bitmap) {
+      const codes = native ? await native.detect(bitmap).catch(() => []) : [];
+      return codes.length ? codes : read(bitmap, bitmap.width, bitmap.height, true);
+    },
+    inVideo: video => native ? native.detect(video).catch(() => []) : read(video, video.videoWidth, video.videoHeight, false),
+  };
 }
 function mountBarcodeScanner(host) {
-  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-start>Start camera</button><button type="button" class="button secondary-button" data-stop disabled>Stop</button><label>Or still image <input type="file" data-file accept="${PICTURES}"></label></div><video autoplay playsinline muted hidden style="width:100%;border-radius:8px"></video><p role="status">Uses the BarcodeDetector API where available.</p><ul data-results></ul></div>`;
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-start>Start camera</button><button type="button" class="button secondary-button" data-stop disabled>Stop</button><label>Or still image <input type="file" data-file accept="${PICTURES}"></label></div><video autoplay playsinline muted hidden style="width:100%;border-radius:8px"></video><p role="status">Reads QR codes, product barcodes and other common codes in this browser.</p><ul data-results></ul></div>`;
   const video = host.querySelector('video');
   const status = host.querySelector('[role=status]');
   const list = host.querySelector('[data-results]');
+  const startButton = host.querySelector('[data-start]');
+  const stopButton = host.querySelector('[data-stop]');
   const seen = new Set();
-  let stream = null, raf = 0, detector = null;
-  const makeDetector = () => { if (!('BarcodeDetector' in window)) return null; try { return new BarcodeDetector(); } catch { return null; } };
+  let stream = null, next = 0, finder = null, closed = false;
+  const reader = () => finder ||= codeFinder();
   const addResult = (raw, format) => {
     const key = format + ':' + raw;
     if (seen.has(key)) return;
@@ -502,110 +742,230 @@ function mountBarcodeScanner(host) {
     list.prepend(li);
     status.textContent = `Detected ${seen.size} code${seen.size === 1 ? '' : 's'}`;
   };
-  const scanFrame = async () => {
-    if (!stream) return;
-    if (detector && video.videoWidth) {
-      try { for (const code of await detector.detect(video)) addResult(code.rawValue, code.format || 'code'); } catch { /* keep scanning */ }
-    }
-    raf = requestAnimationFrame(scanFrame);
-  };
   const stop = () => {
     stream?.getTracks().forEach(track => track.stop());
     stream = null;
-    cancelAnimationFrame(raf);
+    clearTimeout(next);
+    video.srcObject = null;
     video.hidden = true;
-    host.querySelector('[data-stop]').disabled = true;
-    host.querySelector('[data-start]').disabled = false;
+    stopButton.disabled = true;
+    startButton.disabled = false;
   };
-  host.querySelector('[data-start]').addEventListener('click', async () => {
-    detector = makeDetector();
-    if (!detector) { status.textContent = whyUnavailable('BarcodeDetector is not available in this browser. Use the still-image option.'); return; }
-    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); }
-    catch { status.textContent = whyUnavailable('Camera access was denied or unavailable.'); return; }
-    video.srcObject = stream;
+  const scanFrame = async own => {
+    if (video.videoWidth) {
+      try {
+        const codes = await (await reader()).inVideo(video);
+        if (stream !== own) return;
+        for (const code of codes) addResult(code.rawValue, code.format || 'code');
+      } catch (error) { if (stream === own) { stop(); status.textContent = error.message; } return; }
+    }
+    if (stream === own) next = setTimeout(scanFrame, 120, own);
+  };
+  startButton.addEventListener('click', async () => {
+    startButton.disabled = true;
+    let media;
+    try { media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); }
+    catch { startButton.disabled = false; status.textContent = whyUnavailable('Camera access was denied or unavailable.') + ' A still image works too.'; return; }
+    if (closed) { media.getTracks().forEach(track => track.stop()); return; }
+    stream = media;
+    for (const track of media.getTracks()) track.addEventListener('ended', () => { if (stream === media) { stop(); status.textContent = 'The camera has stopped.'; } });
+    video.srcObject = media;
     video.hidden = false;
-    host.querySelector('[data-stop]').disabled = false;
-    host.querySelector('[data-start]').disabled = true;
+    stopButton.disabled = false;
     status.textContent = 'Point the camera at a QR or barcode.';
-    scanFrame();
+    void scanFrame(media);
   });
-  host.querySelector('[data-stop]').addEventListener('click', stop);
+  stopButton.addEventListener('click', stop);
   const findCodes = fileOpener(async file => {
     const bitmap = await pictureOf(file, { side: 1200 });
-    try { return await detector.detect(bitmap); } finally { bitmap.close(); }
+    try { return await (await reader()).inPicture(bitmap); } finally { bitmap.close(); }
   }, message => { status.textContent = message; });
   onFiles(host.querySelector('[data-file]'), async ([file]) => {
-    detector = makeDetector();
-    if (!detector) { status.textContent = whyUnavailable('BarcodeDetector is not available in this browser.'); return; }
     const codes = await findCodes(file);
     if (!codes) return;
-    status.textContent = codes.length ? `Found ${codes.length} code${codes.length === 1 ? '' : 's'}.` : 'No code found in that image.';
     for (const code of codes) addResult(code.rawValue, code.format || 'code');
+    status.textContent = codes.length ? `Found ${codes.length} code${codes.length === 1 ? '' : 's'}.` : 'No code found in that image.';
   }, { keep: true });
-  return stop;
+  return () => {
+    closed = true;
+    stop();
+    findCodes.close();
+    finder?.then(({ close }) => close());
+  };
 }
 function mountSecureNotes(host) {
-  let passive = '', notes = [];
+  let passphrase = '', cache = null, closed = false, creating = false, view = 0;
+  let form = null; // while the vault is open: { typed(), id, stored } for the note that is being written
+  let leaving = Promise.resolve();
   const vault = () => load('vault', null);
-  // Returns false when the notes could not be stored.
-  const persist = async () => save('vault', await encryptText(JSON.stringify(notes), passive));
-  function showLocked(message = '') {
-    passive = '';
-    notes = [];
-    if (!vault()) {
-      host.innerHTML = `<div class="widget-panel"><p>Create a vault with a passphrase of at least 8 characters. Notes are encrypted with AES-GCM and stored only in this browser. The passphrase is never saved, and losing it loses the notes.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-create>Create vault</button></div><p role="status">${esc(message)}</p></div>`;
-      host.querySelector('[data-create]').addEventListener('click', async () => {
-        const value = host.querySelector('[data-pass]').value;
-        if (value.length < 8) { showLocked('Use at least 8 characters.'); return; }
-        passive = value;
-        notes = [];
-        if (await persist()) showOpen();
-        else showLocked('The vault was not created. ' + saveProblem());
-      });
-      return;
-    }
-    host.innerHTML = `<div class="widget-panel"><p>Vault locked. Unlock with your passphrase.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-unlock>Unlock</button><button type="button" class="button secondary-button" data-forget>Forget vault</button></div><p role="status">${esc(message)}</p></div>`;
-    host.querySelector('[data-unlock]').addEventListener('click', async () => {
-      const value = host.querySelector('[data-pass]').value;
-      try {
-        notes = JSON.parse(await decryptText(vault(), value));
-        passive = value;
-        showOpen();
-      } catch (error) { showLocked(error.name === 'DecryptError' ? 'Wrong passphrase.' : 'The stored notes are damaged and cannot be read.'); }
+  const damaged = 'The stored notes are damaged and cannot be read.';
+  async function read(sealed, secret) {
+    if (cache && cache.data === sealed.data && secret === passphrase) return cache.notes;
+    const list = JSON.parse(await decryptText(sealed, secret));
+    if (!Array.isArray(list)) throw new Error(damaged);
+    const notes = list.filter(note => note && typeof note === 'object').map(note => ({ ...note, title: String(note.title ?? ''), body: String(note.body ?? '') }));
+    if (secret === passphrase) cache = { data: sealed.data, notes };
+    return notes;
+  }
+  // Applies a change to the newest notes, which another tab can have stored. Returns '' or what went wrong.
+  async function change(edit, secret = passphrase) {
+    let problem = '';
+    const stored = await changeStored('vault', null, async sealed => {
+      problem = '';
+      if (!sealed) { problem = 'The vault was erased in another tab.'; return undefined; }
+      let notes;
+      try { notes = await read(sealed, secret); }
+      catch (error) { problem = error.name === 'DecryptError' ? 'The vault has another passphrase now.' : damaged; return undefined; }
+      const next = edit(notes);
+      if (!next) return undefined;
+      const result = await encryptText(JSON.stringify(next), secret);
+      if (secret === passphrase) cache = { data: result.data, notes: next };
+      return result;
     });
-    host.querySelector('[data-forget]').addEventListener('click', () => showLocked(save('vault', null) ? 'Vault erased.' : 'The vault was not erased. ' + saveProblem()));
+    return problem || (stored ? '' : saveProblem());
+  }
+  // A half-typed note is kept in the vault as well, marked with `draft`, and is back in the form after unlocking.
+  const unsaved = () => Boolean(form) && JSON.stringify(form.typed()) !== form.stored;
+  async function keepTyped() {
+    if (!form || !unsaved()) return;
+    const own = form, typed = own.typed(), secret = passphrase, { id } = own;
+    const failed = await change(notes => {
+      const others = notes.filter(note => note.draft !== id);
+      if (typed.title.trim() || typed.body.trim()) return [...others, { ...typed, draft: id }];
+      return others.length < notes.length ? others : undefined;
+    }, secret);
+    if (!failed) { own.stored = JSON.stringify(typed); own.kept = true; }
+  }
+  const onHidden = () => { if (document.visibilityState === 'hidden') leaving = leaving.then(keepTyped); };
+  document.addEventListener('visibilitychange', onHidden);
+  const endAsking = askBeforeLeaving(() => closed || unsaved());
+  function lock(message) {
+    leaving = Promise.all([leaving, keepTyped()]);
+    form = null;
+    passphrase = '';
+    cache = null;
+    showLocked(message);
+  }
+  function showLocked(message = '') {
+    view++;
+    const focused = host.contains(document.activeElement);
+    const exists = Boolean(vault());
+    host.innerHTML = exists
+      ? `<div class="widget-panel" data-locked><p>Vault locked. Unlock with your passphrase.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-unlock>Unlock</button><button type="button" class="button secondary-button" data-forget>Forget vault</button></div><p role="status">${esc(message)}</p></div>`
+      : `<div class="widget-panel" data-empty><p>Create a vault with a passphrase of at least 8 characters. Notes are encrypted with AES-GCM and stored only in this browser. The passphrase is never saved, and losing it loses the notes.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-create>Create vault</button></div><p role="status">${esc(message)}</p></div>`;
+    if (focused) host.querySelector('[data-pass]').focus();
+    host.querySelector('[data-create]')?.addEventListener('click', async event => {
+      const value = host.querySelector('[data-pass]').value, own = view;
+      if (value.length < 8) { showLocked('Use at least 8 characters.'); return; }
+      event.currentTarget.disabled = true;
+      let taken = false;
+      creating = true;
+      const stored = await changeStored('vault', null, async sealed => { taken = Boolean(sealed); return taken ? undefined : encryptText('[]', value); });
+      creating = false;
+      if (closed || own !== view) return;
+      if (taken) showLocked('A vault was created in another tab.');
+      else if (stored) await unlock(value);
+      else showLocked('The vault was not created. ' + saveProblem());
+    });
+    host.querySelector('[data-unlock]')?.addEventListener('click', event => { event.currentTarget.disabled = true; void unlock(host.querySelector('[data-pass]').value); });
+    host.querySelector('[data-forget]')?.addEventListener('click', () => {
+      if (!confirm('Delete the vault with all its notes? They cannot be recovered.')) return;
+      showLocked(save('vault', null) ? 'Vault erased.' : 'The vault was not erased. ' + saveProblem());
+    });
+  }
+  async function unlock(value) {
+    const own = view;
+    await leaving;
+    const sealed = vault();
+    if (!sealed) { showLocked(); return; }
+    try {
+      const notes = await read(sealed, value);
+      if (closed || own !== view) return;
+      passphrase = value;
+      cache = { data: sealed.data, notes };
+      showOpen();
+    } catch (error) { if (!closed && own === view) showLocked(error.name === 'DecryptError' ? 'Wrong passphrase.' : damaged); }
   }
   function showOpen() {
-    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-title placeholder="Note title" aria-label="Note title"><button type="button" class="button primary-button" data-add>Add note</button><button type="button" class="button secondary-button" data-lock>Lock vault</button></div><textarea data-body rows="3" placeholder="Note body" aria-label="Note body"></textarea><p role="status"></p><div data-list>${notes.map((note, index) => `<div class="snippet-row"><strong>${esc(note.title)}</strong><p>${esc(note.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No notes yet.</p>'}</div></div>`;
-    const status = host.querySelector('[role=status]');
-    host.querySelector('[data-add]').addEventListener('click', async event => {
-      const title = host.querySelector('[data-title]').value.trim() || 'Untitled';
-      const body = host.querySelector('[data-body]').value;
-      if (!body.trim()) return;
-      const note = { title, body }, button = event.currentTarget;
-      button.disabled = true;
-      notes.push(note);
-      const stored = await persist();
-      if (!passive) return;
-      if (stored) { showOpen(); return; }
-      notes = notes.filter(other => other !== note);
-      button.disabled = false;
-      status.textContent = 'The note was not added. ' + saveProblem();
+    view++;
+    const focused = host.contains(document.activeElement);
+    host.innerHTML = `<div class="widget-panel" data-open><div class="widget-controls"><input data-title placeholder="Note title" aria-label="Note title"><button type="button" class="button primary-button" data-add>Add note</button><button type="button" class="button secondary-button" data-lock>Lock vault</button></div><textarea data-body rows="3" placeholder="Note body" aria-label="Note body"></textarea><p role="status"></p><div data-list></div></div>`;
+    const title = host.querySelector('[data-title]'), body = host.querySelector('[data-body]'), list = host.querySelector('[data-list]');
+    const status = host.querySelector('[role=status]'), add = host.querySelector('[data-add]');
+    if (focused) title.focus();
+    const fill = draft => {
+      title.value = draft?.title || '';
+      body.value = draft?.body || '';
+      form.id = draft?.draft || newId();
+      form.stored = JSON.stringify(form.typed());
+    };
+    form = { typed: () => ({ title: title.value, body: body.value }) };
+    let shown = [];
+    form.show = () => {
+      // Another tab has added or emptied the half-typed note that this form shows.
+      if (form.kept && !cache.notes.some(note => note.draft === form.id) && !unsaved()) fill(null);
+      form.kept = cache.notes.some(note => note.draft === form.id);
+      shown = cache.notes.filter(note => note.draft !== form.id);
+      showRows(list, shown.map((note, index) => `<div class="snippet-row"><strong>${esc(note.title)}</strong>${note.draft ? ' <small>not added yet</small>' : ''}<p>${esc(note.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No notes yet.</p>');
+    };
+    // The vault is gone, but the note that is being written stays readable.
+    form.end = message => {
+      if (!unsaved()) { form = null; lock(message); return; }
+      cache = { data: null, notes: [] };
+      list.replaceChildren();
+      add.disabled = true;
+      status.textContent = message + ' Copy your text before you lock the vault.';
+    };
+    fill(cache.notes.find(note => note.draft));
+    form.show();
+    add.addEventListener('click', async () => {
+      if (!body.value.trim()) { status.textContent = 'Write a note first.'; return; }
+      const own = form, { id } = own, typed = own.typed(), note = { title: typed.title.trim() || 'Untitled', body: typed.body };
+      add.disabled = true;
+      const problem = await change(notes => [...notes.filter(other => other.draft !== id), note]);
+      if (form !== own) return;
+      add.disabled = false;
+      if (problem) { status.textContent = 'The note was not added. ' + problem; return; }
+      status.textContent = '';
+      // What was typed while the note was being stored stays.
+      if (JSON.stringify(own.typed()) === JSON.stringify(typed)) fill(null);
+      else { own.id = newId(); own.stored = JSON.stringify({ title: '', body: '' }); }
+      own.show();
     });
-    host.querySelector('[data-lock]').addEventListener('click', () => showLocked());
-    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => copyAndSay(notes[Number(btn.dataset.copy)].body, text => { status.textContent = text; })));
-    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', async () => {
-      const before = notes;
-      notes = notes.toSpliced(Number(btn.dataset.del), 1);
-      const stored = await persist();
-      if (!passive) return;
-      if (stored) { showOpen(); return; }
-      notes = before;
-      status.textContent = 'The note was not deleted. ' + saveProblem();
-    }));
+    host.querySelector('[data-lock]').addEventListener('click', () => lock());
+    list.addEventListener('click', async event => {
+      const { copy, del } = event.target.closest('button')?.dataset || {};
+      if (copy) { void copyAndSay(shown[copy].body, text => { status.textContent = text; }); return; }
+      if (!del) return;
+      const own = form, note = shown[del], place = cache.notes.indexOf(note);
+      event.target.disabled = true;
+      const problem = await change(notes => withoutEntry(notes, note, place));
+      if (form !== own) return;
+      own.show();
+      if (problem) status.textContent = 'The note was not deleted. ' + problem;
+    });
   }
+  // Another tab, or another pane of this page, has changed the vault.
+  const endWatch = watchStored('vault', async () => {
+    const sealed = vault();
+    if (creating) return;
+    if (!form) { if (Boolean(sealed) !== Boolean(host.querySelector('[data-locked]'))) showLocked(); return; }
+    if (sealed && sealed.data === cache?.data) return;
+    if (!sealed) { form.end('The vault was erased in another tab.'); return; }
+    const own = form;
+    try { await read(sealed, passphrase); if (form === own) own.show(); }
+    catch { if (form === own) own.end('The vault has another passphrase now.'); }
+  });
   showLocked();
-  return () => { passive = ''; notes = []; };
+  return () => {
+    closed = true;
+    void keepTyped().finally(endAsking); // encrypting takes a moment
+    form = null;
+    passphrase = '';
+    cache = null;
+    endWatch();
+    document.removeEventListener('visibilitychange', onHidden);
+  };
 }
 function mountFontSpecimen(host) {
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Font file <input type="file" data-file accept=".ttf,.otf,.woff,.woff2,font/*"></label><input data-text value="The quick brown fox jumps over the lazy dog" aria-label="Preview text" style="flex:1;min-width:180px"><label>Size <input type="range" data-size min="12" max="120" value="42"></label><button type="button" class="button secondary-button" data-download>Download specimen PNG</button></div><div data-preview contenteditable="true" spellcheck="false" style="font-size:42px;line-height:1.3;padding:16px 0;outline:none">The quick brown fox jumps over the lazy dog</div><p role="status">Load a font file to preview it, edit the preview text directly, and download a PNG specimen.</p></div>`;
@@ -662,119 +1022,183 @@ function mountFontSpecimen(host) {
 }
 function mountClipboardManager(host) {
   const key = 'clipboard-history';
-  const entries = () => load(key, []);
-  const store = list => save(key, list.slice(0, 20));
+  const limit = 20;
   const blobToDataUrl = blob => new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsDataURL(blob); });
-  async function capture() {
-    const status = host.querySelector('[role=status]');
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-capture>Capture clipboard</button><button type="button" class="button secondary-button" data-clear>Clear history</button></div><p role="status">The newest ${limit} captures are stored, only in this browser. Images over 200 KB are skipped.</p><div data-list></div></div>`;
+  const list = host.querySelector('[data-list]'), status = host.querySelector('[role=status]');
+  const say = text => { status.textContent = text; };
+  let shown = [];
+  function render() {
+    shown = load(key, []);
+    showRows(list, shown.map((entry, index) => `<div class="snippet-row">${entry.image ? `<img src="${esc(entry.image)}" alt="Clipboard image" style="max-width:100%;border-radius:8px">` : `<p>${esc(entry.text)}</p>`}<span><button type="button" class="text-button" data-copy="${index}">Copy${entry.image ? ' image' : ''}</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">Nothing captured yet.</p>');
+  }
+  host.querySelector('[data-capture]').addEventListener('click', async () => {
     try {
-      const items = await navigator.clipboard.read();
-      const next = entries();
-      for (const item of items) {
+      const added = [];
+      let skipped = 0;
+      for (const item of await navigator.clipboard.read()) {
         const imageType = item.types.find(type => type.startsWith('image/'));
         if (imageType) {
           const blob = await item.getType(imageType);
-          if (blob.size <= 200 * 1024) next.unshift({ image: await blobToDataUrl(blob) });
-        } else if (item.types.includes('text/plain')) next.unshift({ text: await (await item.getType('text/plain')).text() });
+          if (blob.size <= 200 * 1024) added.unshift({ image: await blobToDataUrl(blob) }); else skipped++;
+        } else if (item.types.includes('text/plain')) added.unshift({ text: await (await item.getType('text/plain')).text() });
       }
-      if (store(next)) render();
-      else status.textContent = 'The capture was not kept. ' + saveProblem();
-    } catch { if (status) status.textContent = whyUnavailable('Clipboard read was denied. Click the page first, then capture.'); }
-  }
-  function render() {
-    const list = entries();
-    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-capture>Capture clipboard</button><button type="button" class="button secondary-button" data-clear>Clear history</button></div><p role="status">Captures are stored only in this browser. Images over 200 KB are skipped.</p><div data-list>${list.map((entry, index) => entry.image ? `<div class="snippet-row"><img src="${esc(entry.image)}" alt="Clipboard image" style="max-width:100%;border-radius:8px"><span><button type="button" class="text-button" data-copy="${index}">Copy image</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>` : `<div class="snippet-row"><p>${esc(entry.text)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">Nothing captured yet.</p>'}</div></div>`;
-    host.querySelector('[data-clear]').addEventListener('click', () => { store([]); render(); });
-    host.querySelector('[data-capture]').addEventListener('click', capture);
-    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', async () => {
-      const entry = entries()[Number(btn.dataset.copy)];
-      const say = text => { host.querySelector('[role=status]').textContent = text; };
-      if (!entry.image) { await copyAndSay(entry.text, say); return; }
-      try {
-        const blob = await (await fetch(entry.image)).blob();
-        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
-        say('Copied.');
-      } catch { say(whyUnavailable('The browser did not allow copying this image.')); }
-    }));
-    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => { const next = entries(); next.splice(Number(btn.dataset.del), 1); store(next); render(); }));
-  }
+      if (!added.length) say(skipped ? 'The image is larger than 200 KB and was skipped.' : 'The clipboard holds no text or image.');
+      else say(changeStored(key, [], entries => [...added, ...entries].slice(0, limit)) ? 'Captured.' : 'The capture was not kept. ' + saveProblem());
+    } catch { say(whyUnavailable('Clipboard read was denied. Click the page first, then capture.')); }
+  });
+  host.querySelector('[data-clear]').addEventListener('click', () => {
+    if (shown.length && !confirm('Delete all captured entries? This cannot be undone.')) return;
+    if (!changeStored(key, [], () => [])) say('The history was not cleared. ' + saveProblem());
+  });
+  list.addEventListener('click', async event => {
+    const { copy, del } = event.target.closest('button')?.dataset || {};
+    if (del) { if (!changeStored(key, [], entries => withoutEntry(entries, shown[del], del))) say('The entry was not deleted. ' + saveProblem()); return; }
+    if (!copy) return;
+    const entry = shown[copy];
+    if (!entry.image) { await copyAndSay(entry.text, say); return; }
+    try {
+      const blob = await (await fetch(entry.image)).blob();
+      await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+      say('Copied.');
+    } catch { say(whyUnavailable('The browser did not allow copying this image.')); }
+  });
   render();
-  return () => {};
+  return watchStored(key, render);
 }
 function mountSnippets(host) {
   const key = 'snippets';
-  const all = () => load(key, []);
-  function render() {
-    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name placeholder="Snippet name" aria-label="Snippet name"><button type="button" class="button primary-button" data-add>Save snippet</button></div><textarea data-body rows="4" placeholder="Snippet text" aria-label="Snippet body"></textarea><p role="status"></p><div data-list>${all().map((snippet, index) => `<div class="snippet-row"><strong>${esc(snippet.name)}</strong><p>${esc(snippet.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No snippets yet.</p>'}</div></div>`;
-    host.querySelector('[data-add]').addEventListener('click', () => {
-      const name = host.querySelector('[data-name]').value.trim();
-      const body = host.querySelector('[data-body]').value;
-      if (!name || !body.trim()) return;
-      // Keep the typed text when it could not be stored.
-      if (save(key, [...all(), { name, body }])) render();
-    });
-    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => copyAndSay(all()[Number(btn.dataset.copy)].body, text => { host.querySelector('[role=status]').textContent = text; })));
-    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => { const next = all(); next.splice(Number(btn.dataset.del), 1); save(key, next); render(); }));
-  }
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name placeholder="Snippet name" aria-label="Snippet name"><button type="button" class="button primary-button" data-add>Save snippet</button></div><textarea data-body rows="4" placeholder="Snippet text" aria-label="Snippet body"></textarea><p role="status"></p><div data-list></div></div>`;
+  const name = host.querySelector('[data-name]'), body = host.querySelector('[data-body]');
+  const list = host.querySelector('[data-list]'), status = host.querySelector('[role=status]');
+  const draft = keepDraft(key, { name, body });
+  let shown = [];
+  const render = () => {
+    shown = load(key, []);
+    showRows(list, shown.map((snippet, index) => `<div class="snippet-row"><strong>${esc(snippet.name)}</strong><p>${esc(snippet.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No snippets yet.</p>');
+  };
+  host.querySelector('[data-add]').addEventListener('click', () => {
+    const snippet = { name: name.value.trim(), body: body.value };
+    if (!snippet.name || !snippet.body.trim()) { status.textContent = 'Enter a name and a text.'; return; }
+    // Keep the typed text when it could not be stored.
+    if (!changeStored(key, [], snippets => [...snippets, snippet])) { status.textContent = 'The snippet was not saved. ' + saveProblem(); return; }
+    name.value = body.value = '';
+    draft.clear();
+    status.textContent = '';
+  });
+  list.addEventListener('click', event => {
+    const { copy, del } = event.target.closest('button')?.dataset || {};
+    if (copy) void copyAndSay(shown[copy].body, text => { status.textContent = text; });
+    else if (del && !changeStored(key, [], snippets => withoutEntry(snippets, shown[del], del))) status.textContent = 'The snippet was not deleted. ' + saveProblem();
+  });
   render();
-  return () => {};
+  const endWatch = watchStored(key, render);
+  return () => { draft.close(); endWatch(); };
 }
 function mountHabitTracker(host) {
-  const key = 'habits';
-  const stateOf = () => ({ list: [], checks: {}, ...load(key, {}) });
-  function render() {
-    const data = stateOf();
-    const days = Array.from({ length: 14 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - (13 - i)); return localDate(d); });
-    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name placeholder="New habit" aria-label="New habit"><button type="button" class="button primary-button" data-add>Add habit</button></div><div data-list>${data.list.map(habit => {
-      const done = new Set(data.checks[habit.id] || []);
-      let streak = 0;
-      for (let i = days.length - 1; i >= 0; i--) { if (done.has(days[i])) streak++; else break; }
-      return `<div class="snippet-row"><strong>${esc(habit.name)}</strong> <small>streak ${streak}</small><div class="habit-days">${days.map(day => `<button type="button" data-day="${day}" data-habit="${esc(habit.id)}" class="${done.has(day) ? 'done' : ''}" title="${day}" aria-label="${day}">${day.slice(8)}</button>`).join('')}</div><button type="button" class="text-button" data-del="${esc(habit.id)}">Delete</button></div>`;
-    }).join('') || '<p class="muted">No habits yet.</p>'}</div></div>`;
-    host.querySelector('[data-add]').addEventListener('click', () => {
-      const name = host.querySelector('[data-name]').value.trim();
-      if (!name) return;
-      const data2 = stateOf();
-      data2.list.push({ id: 'h' + Date.now(), name });
-      if (save(key, data2)) render();
-    });
-    host.querySelectorAll('[data-day]').forEach(btn => btn.addEventListener('click', () => {
-      const data2 = stateOf();
-      const set = new Set(data2.checks[btn.dataset.habit] || []);
-      if (set.has(btn.dataset.day)) set.delete(btn.dataset.day); else set.add(btn.dataset.day);
-      data2.checks[btn.dataset.habit] = [...set];
-      save(key, data2);
-      render();
-    }));
-    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => {
-      const data2 = stateOf();
-      data2.list = data2.list.filter(h => h.id !== btn.dataset.del);
-      delete data2.checks[btn.dataset.del];
-      save(key, data2);
-      render();
-    }));
-  }
+  const key = 'habits', dayBack = (count, date = new Date()) => localDate(new Date(date.getFullYear(), date.getMonth(), date.getDate() - count, 12));
+  host.innerHTML = '<div class="widget-panel"><div class="widget-controls"><input data-name placeholder="New habit" aria-label="New habit"><button type="button" class="button primary-button" data-add>Add habit</button></div><p role="status"></p><div data-list></div></div>';
+  const name = host.querySelector('[data-name]'), list = host.querySelector('[data-list]'), status = host.querySelector('[role=status]');
+  const draft = keepDraft('habit-tracker', { name });
+  const ticksOf = (data, id) => new Set(data.checks && Object.hasOwn(data.checks, id) ? data.checks[id] : []);
+  const change = edit => {
+    status.textContent = changeStored(key, {}, data => edit({ ...data, list: data.list || [], checks: data.checks || {} })) ? '' : 'The change was not stored. ' + saveProblem();
+    return !status.textContent;
+  };
+  // Days in a row up to today, or up to yesterday while today is not ticked yet.
+  const streakOf = done => {
+    const last = done.has(dayBack(0)) ? 0 : 1;
+    let days = 0;
+    while (done.has(dayBack(last + days))) days++;
+    return days;
+  };
+  let drawn = '', shown = [];
+  const render = () => {
+    const data = load(key, {}), days = Array.from({ length: 14 }, (_, i) => dayBack(13 - i));
+    drawn = dayBack(0);
+    shown = data.list || [];
+    showRows(list, shown.map((habit, index) => {
+      const done = ticksOf(data, habit.id);
+      return `<div class="snippet-row"><strong>${esc(habit.name)}</strong> <small>streak ${streakOf(done)}</small><div class="habit-days">${days.map(day => `<button type="button" data-day="${day}" data-habit="${esc(habit.id)}" class="${done.has(day) ? 'done' : ''}" title="${day}" aria-label="${day}" aria-pressed="${done.has(day)}">${day.slice(8)}</button>`).join('')}</div><button type="button" class="text-button" data-del="${index}">Delete</button></div>`;
+    }).join('') || '<p class="muted">No habits yet.</p>');
+  };
+  // The page can stay open over midnight.
+  const newDay = () => { if (drawn !== dayBack(0)) render(); };
+  const timer = setInterval(newDay, 10000);
+  document.addEventListener('visibilitychange', newDay);
+  addEventListener('focus', newDay);
+  host.querySelector('[data-add]').addEventListener('click', () => {
+    const habit = { id: 'h' + newId(), name: name.value.trim() };
+    if (!habit.name || !change(data => ({ ...data, list: [...data.list, habit] }))) return;
+    name.value = '';
+    draft.clear();
+  });
+  list.addEventListener('click', event => {
+    const { day, habit: id, del } = event.target.closest('button')?.dataset || {};
+    if (day) {
+      const tick = event.target.getAttribute('aria-pressed') !== 'true';
+      change(data => {
+        const done = ticksOf(data, id);
+        if (tick) done.add(day); else done.delete(day);
+        return { ...data, checks: { ...data.checks, [id]: [...done] } };
+      });
+    } else if (del) {
+      const habit = shown[del];
+      if (!confirm(`Delete “${habit.name}” with all its ticked days? This cannot be undone.`)) return;
+      change(data => {
+        const { [habit.id]: _, ...checks } = data.checks;
+        return { ...data, list: data.list.filter(({ id: other }) => other !== habit.id), checks };
+      });
+    }
+  });
   render();
-  return () => {};
+  const endWatch = watchStored(key, render);
+  return () => {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', newDay);
+    removeEventListener('focus', newDay);
+    draft.close();
+    endWatch();
+  };
 }
 function mountBudgetTracker(host) {
-  const key = 'budget';
-  const entries = () => load(key, []);
-  function render() {
-    const list = entries();
-    const totalIn = list.filter(e => e.kind === 'in').reduce((sum, e) => sum + e.amount, 0);
-    const totalOut = list.filter(e => e.kind === 'out').reduce((sum, e) => sum + e.amount, 0);
-    host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-label placeholder="Label" aria-label="Label"><input data-amount type="number" min="0" step="0.01" placeholder="Amount" aria-label="Amount" style="width:110px"><select data-kind aria-label="Kind"><option value="out">Expense</option><option value="in">Income</option></select><button type="button" class="button primary-button" data-add>Add</button></div><p>Income ${totalIn.toFixed(2)} · Expenses ${totalOut.toFixed(2)} · Balance <strong>${(totalIn - totalOut).toFixed(2)}</strong></p><div data-list>${[...list].reverse().slice(0, 30).map(entry => `<div class="snippet-row"><span>${entry.kind === 'in' ? '+' : '−'}${entry.amount.toFixed(2)}</span> <strong>${esc(entry.label)}</strong> <small>${esc(entry.date)}</small> <button type="button" class="text-button" data-del="${esc(entry.id)}">Delete</button></div>`).join('') || '<p class="muted">No entries yet.</p>'}</div></div>`;
-    host.querySelector('[data-add]').addEventListener('click', () => {
-      const label = host.querySelector('[data-label]').value.trim();
-      const amount = Number(host.querySelector('[data-amount]').value);
-      if (!label || !Number.isFinite(amount) || amount <= 0) return;
-      if (save(key, [...entries(), { id: Date.now(), label, amount, kind: host.querySelector('[data-kind]').value, date: localDate() }])) render();
-    });
-    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => { save(key, entries().filter(e => e.id !== Number(btn.dataset.del))); render(); }));
-  }
+  const key = 'budget', newest = 30;
+  host.innerHTML = '<div class="widget-panel"><div class="widget-controls"><input data-label placeholder="Label" aria-label="Label"><input data-amount type="number" min="0" step="0.01" placeholder="Amount" aria-label="Amount" style="width:110px"><select data-kind aria-label="Kind"><option value="out">Expense</option><option value="in">Income</option></select><button type="button" class="button primary-button" data-add>Add</button></div><p data-totals></p><p role="status"></p><div data-list></div><button type="button" class="button secondary-button" data-older hidden></button></div>';
+  const label = host.querySelector('[data-label]'), amount = host.querySelector('[data-amount]'), kind = host.querySelector('[data-kind]');
+  const list = host.querySelector('[data-list]'), status = host.querySelector('[role=status]'), older = host.querySelector('[data-older]');
+  const draft = keepDraft('budget-tracker', { label, amount, kind });
+  // Whole cents, because sums of fractions are a little off.
+  const cents = value => Math.round(value * 100), money = value => (value / 100).toFixed(2);
+  let shown = [], all = false;
+  const render = () => {
+    const entries = load(key, []);
+    const total = income => entries.filter(entry => (entry.kind === 'in') === income).reduce((sum, entry) => sum + cents(entry.amount), 0);
+    host.querySelector('[data-totals]').innerHTML = `Income ${money(total(true))} · Expenses ${money(total(false))} · Balance <strong>${money(total(true) - total(false))}</strong>`;
+    shown = entries.map((entry, index) => ({ entry, index })).reverse();
+    const hidden = Math.max(0, shown.length - newest);
+    older.hidden = !hidden;
+    older.textContent = all ? `Show only the newest ${newest}` : `Show ${hidden} older ${hidden === 1 ? 'entry' : 'entries'}`;
+    showRows(list, shown.slice(0, all ? undefined : newest).map(({ entry }, index) => `<div class="snippet-row"><span>${entry.kind === 'in' ? '+' : '−'}${money(cents(entry.amount))}</span> <strong>${esc(entry.label)}</strong> <small>${esc(entry.date)}</small> <button type="button" class="text-button" data-del="${index}">Delete</button></div>`).join('') || '<p class="muted">No entries yet.</p>');
+  };
+  older.addEventListener('click', () => { all = !all; render(); });
+  host.querySelector('[data-add]').addEventListener('click', () => {
+    const entry = { id: Date.now(), label: label.value.trim(), amount: cents(Number(amount.value)) / 100, kind: kind.value, date: localDate() };
+    if (!entry.label || !Number.isFinite(entry.amount) || entry.amount <= 0) { status.textContent = 'Enter a label and an amount above 0.'; return; }
+    if (!changeStored(key, [], entries => [...entries, entry])) { status.textContent = 'The entry was not added. ' + saveProblem(); return; }
+    label.value = amount.value = '';
+    kind.value = 'out';
+    draft.clear();
+    status.textContent = '';
+  });
+  list.addEventListener('click', event => {
+    const { del } = event.target.closest('button')?.dataset || {};
+    if (!del) return;
+    const { entry, index } = shown[del];
+    if (!changeStored(key, [], entries => withoutEntry(entries, entry, index))) status.textContent = 'The entry was not deleted. ' + saveProblem();
+  });
   render();
-  return () => {};
+  const endWatch = watchStored(key, render);
+  return () => { draft.close(); endWatch(); };
 }
 function mountNoiseMixer(host) {
   host.innerHTML = `<div class="widget-panel"><div data-channels>${[['white', 'White noise'], ['pink', 'Pink noise'], ['brown', 'Brown noise'], ['rain', 'Rain']].map(([id, label]) => `<label class="noise-row">${label} <input type="range" data-channel="${id}" min="0" max="100" value="0"></label>`).join('')}</div><div class="widget-controls"><button type="button" class="button primary-button" data-toggle>Start</button></div><p role="status">Generated locally with Web Audio. No audio files.</p></div>`;
@@ -992,20 +1416,33 @@ function mountIntervalTimer(host) {
     <p role="status"></p><ol></ol></div>`;
   const query = selector => host.querySelector(selector);
   const face = query('.clock-face'), status = query('[role=status]');
+  const bell = makeBell();
   let timer = null, startAt = 0, pausedAt = 0, phase = null;
   const params = () => ({ work: Math.max(1, Number(query('[data-work]').value) || 20), rest: Math.max(1, Number(query('[data-rest]').value) || 10), rounds: Math.max(1, Number(query('[data-rounds]').value) || 1) });
-  const stop = () => { if (timer) clearInterval(timer); timer = null; };
+  const stop = () => { if (timer) clearInterval(timer); timer = null; bell.cancel(); };
+  // Hands the tones of all phases that are still to come to the bell.
+  const plan = () => {
+    const { work, rest, rounds } = params(), done = (performance.now() - startAt) / 1000, tones = [];
+    for (let round = Math.max(0, Math.floor(done / (work + rest))); round < rounds && tones.length < 400; round++) {
+      const from = round * (work + rest);
+      tones.push([from, 880, 0.15], round < rounds - 1 ? [from + work, 440, 0.15] : [from + work, 880, 0.3]);
+    }
+    bell.plan(tones.filter(([at]) => at > done).map(([at, frequency, length]) => ({ in: (at - done) * 1000, frequency, length })), tick);
+  };
   const tick = () => {
+    if (!timer) return;
     const { work, rest, rounds } = params();
     const elapsed = (performance.now() - startAt) / 1000;
     const cycle = work + rest;
     const total = rounds * cycle - rest;
     if (elapsed >= total) {
-      stop();
+      // The last planned tone is just beginning, so it must not be cancelled.
+      clearInterval(timer);
+      timer = null;
+      setTimeout(bell.check, 300);
       face.textContent = 'Done';
       status.textContent = 'All rounds complete.';
       phase = 'done';
-      playTone(880, 0.3);
       return;
     }
     const round = Math.floor(elapsed / cycle) + 1;
@@ -1013,33 +1450,39 @@ function mountIntervalTimer(host) {
     const isWork = within < work;
     const remaining = Math.ceil(isWork ? work - within : cycle - within);
     const current = isWork ? 'work' : 'rest';
-    if (phase !== current) { playTone(isWork ? 880 : 440, 0.15); phase = current; }
+    if (!phase) bell.ring(isWork ? 880 : 440, 0.15);
+    phase = current;
+    bell.check();
     face.textContent = `${isWork ? 'Work' : 'Rest'} ${remaining}s`;
     status.textContent = `Round ${round} of ${rounds}`;
   };
   query('[data-start]').addEventListener('click', () => {
     if (timer) return;
+    bell.open();
     startAt = performance.now() - pausedAt;
     phase = null;
     timer = setInterval(tick, 120);
+    plan();
     tick();
   });
+  host.querySelectorAll('input').forEach(input => input.addEventListener('input', () => { if (timer) plan(); }));
   query('[data-pause]').addEventListener('click', () => {
     if (timer) pausedAt = performance.now() - startAt;
     stop();
   });
   query('[data-reset]').addEventListener('click', () => { stop(); pausedAt = 0; phase = null; face.textContent = 'Ready'; status.textContent = ''; });
-  return () => stop();
+  return () => { stop(); bell.close(); };
 }
 function mountCountdownBoard(host) {
   const defaultAt = localDateTime(new Date(Date.now() + 7 * 86400000)).slice(0, 16);
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name value="Trip" aria-label="Event name"><input type="datetime-local" data-when value="${defaultAt}" aria-label="Event date and time"><button class="button primary-button" data-start>Add countdown</button></div><div data-list></div><p role="status"></p></div>`;
   const list = host.querySelector('[data-list]');
   const status = host.querySelector('[role=status]');
-  let items = load('countdowns', []);
-  const persist = () => save('countdowns', items);
+  const nameInput = host.querySelector('[data-name]'), whenInput = host.querySelector('[data-when]');
+  const draft = keepDraft('countdown-board', { name: nameInput, when: whenInput });
   const render = () => {
-    list.replaceChildren(...items.map((item, index) => {
+    const items = load('countdowns', []);
+    showRows(list, items.map((item, index) => {
       const row = document.createElement('div');
       row.className = 'widget-controls';
       const remaining = new Date(item.at) - Date.now();
@@ -1049,24 +1492,27 @@ function mountCountdownBoard(host) {
       text.textContent = remaining >= 0 ? `${item.name} — ${days}d ${hours}h left` : `${item.name} — reached`;
       const remove = document.createElement('button');
       remove.type = 'button'; remove.className = 'button secondary-button'; remove.textContent = 'Remove';
-      remove.addEventListener('click', () => { items.splice(index, 1); persist(); render(); });
+      remove.addEventListener('click', () => {
+        if (!changeStored('countdowns', [], stored => withoutEntry(stored, item, index))) status.textContent = 'The countdown was not removed. ' + saveProblem();
+      });
       row.append(text, remove);
       return row;
     }));
     if (!items.length) status.textContent = 'No countdowns yet. Add one above.';
   };
   host.querySelector('[data-start]').addEventListener('click', () => {
-    const name = host.querySelector('[data-name]').value.trim() || 'Event';
-    const when = host.querySelector('[data-when]').value;
+    const name = nameInput.value.trim() || 'Event';
+    const when = whenInput.value;
     if (!when) { status.textContent = 'Choose a date and time.'; return; }
-    items.push({ name, at: new Date(when).toISOString() });
-    if (!persist()) { items.pop(); status.textContent = 'The countdown was not added. ' + saveProblem(); return; }
-    render();
+    const item = { name, at: new Date(when).toISOString() };
+    if (!changeStored('countdowns', [], stored => [...stored, item])) { status.textContent = 'The countdown was not added. ' + saveProblem(); return; }
+    draft.clear();
     status.textContent = 'Added ' + name + '.';
   });
   const interval = setInterval(render, 60000);
   render();
-  return () => clearInterval(interval);
+  const endWatch = watchStored('countdowns', render);
+  return () => { clearInterval(interval); draft.close(); endWatch(); };
 }
 // Browsers leave a key or cell that is partly visible where it is when it gets the focus. Clicks are left alone, because the strip must not move under the pointer.
 function showFocused(strip) {
@@ -1299,23 +1745,34 @@ function mountVideoTrim(host) { return mountTrimWidget(host, 'video'); }
 function mountKanban(host) {
   const columns = [['todo', 'To do'], ['doing', 'Doing'], ['done', 'Done']];
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-card placeholder="New card text" aria-label="New card text"><select data-column aria-label="Column">${columns.map(([id, label]) => `<option value="${id}">${label}</option>`).join('')}</select><button class="button primary-button" data-start>Add card</button><button class="button secondary-button" data-export>Export JSON</button></div><div class="kanban">${columns.map(([id, label]) => `<section class="kanban-col" data-column-id="${id}"><h3>${label}</h3><div data-cards></div></section>`).join('')}</div><p role="status">Drag cards between columns. Stored only in this browser.</p></div>`;
-  let board = load('kanban', { todo: ['Try a card'], doing: [], done: [] });
-  for (const [id] of columns) if (!Array.isArray(board[id])) board[id] = [];
-  const status = host.querySelector('[role=status]');
-  const persist = () => save('kanban', board);
+  const first = { todo: ['Try a card'], doing: [], done: [] };
+  const withColumns = stored => ({ ...stored, ...Object.fromEntries(columns.map(([id]) => [id, stored[id] || []])) });
+  const status = host.querySelector('[role=status]'), cardInput = host.querySelector('[data-card]'), columnSelect = host.querySelector('[data-column]');
+  const draft = keepDraft('kanban-board', { card: cardInput, column: columnSelect });
+  let board = first;
+  // Returns whether the board is stored, and says so when it is not.
+  const change = (edit, failed) => {
+    if (changeStored('kanban', first, stored => edit(withColumns(stored)))) return true;
+    status.textContent = `${failed} ${saveProblem()}`;
+    return false;
+  };
   const render = () => {
+    board = withColumns(load('kanban', first));
     for (const [id] of columns) {
       const container = host.querySelector(`[data-column-id="${id}"] [data-cards]`);
-      container.replaceChildren(...board[id].map((text, index) => {
+      showRows(container, board[id].map((text, index) => {
         const card = document.createElement('div');
         card.className = 'kanban-card';
         card.draggable = true;
         card.textContent = text;
-        card.addEventListener('dragstart', event => event.dataTransfer.setData('text/plain', JSON.stringify({ column: id, index })));
+        card.addEventListener('dragstart', event => event.dataTransfer.setData('text/plain', JSON.stringify({ column: id, index, text })));
         const remove = document.createElement('button');
-        remove.type = 'button'; remove.textContent = '×'; remove.title = 'Delete card';
+        remove.type = 'button'; remove.textContent = '×'; remove.title = 'Delete card'; remove.setAttribute('aria-label', 'Delete card ' + text);
         remove.style.cssText = 'float:right;background:none;border:none;color:inherit;cursor:pointer';
-        remove.addEventListener('click', () => { board[id].splice(index, 1); persist(); render(); });
+        remove.addEventListener('click', () => change(stored => {
+          const cards = withoutEntry(stored[id], text, index);
+          return cards && { ...stored, [id]: cards };
+        }, 'The card was not deleted.'));
         card.append(remove);
         return card;
       }));
@@ -1326,23 +1783,22 @@ function mountKanban(host) {
     columnEl.addEventListener('drop', event => {
       event.preventDefault();
       try {
-        const { column, index } = JSON.parse(event.dataTransfer.getData('text/plain'));
-        const [moved] = board[column].splice(index, 1);
-        if (moved === undefined) return;
-        board[columnEl.dataset.columnId].push(moved);
-        persist(); render();
+        const { column, index, text } = JSON.parse(event.dataTransfer.getData('text/plain')), to = columnEl.dataset.columnId;
+        if (!columns.some(([id]) => id === column)) return;
+        change(stored => {
+          const cards = withoutEntry(stored[column], text, index);
+          if (!cards) return undefined;
+          const left = { ...stored, [column]: cards };
+          return { ...left, [to]: [...left[to], text] };
+        }, 'The card was not moved.');
       } catch { /* Ignore foreign drops. */ }
     });
   });
   host.querySelector('[data-start]').addEventListener('click', () => {
-    const input = host.querySelector('[data-card]');
-    const text = input.value.trim();
-    if (!text) return;
-    const cards = board[host.querySelector('[data-column]').value];
-    cards.push(text);
-    if (!persist()) { cards.pop(); status.textContent = 'The card was not added. ' + saveProblem(); return; }
-    input.value = '';
-    render();
+    const text = cardInput.value.trim(), column = columnSelect.value;
+    if (!text || !change(stored => ({ ...stored, [column]: [...stored[column], text] }), 'The card was not added.')) return;
+    cardInput.value = '';
+    draft.clear();
     status.textContent = 'Card added.';
   });
   host.querySelector('[data-export]').addEventListener('click', () => {
@@ -1352,7 +1808,8 @@ function mountKanban(host) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
   render();
-  return () => {};
+  const endWatch = watchStored('kanban', render);
+  return () => { draft.close(); endWatch(); };
 }
 function mountM3uPlayer(host) {
   host.innerHTML = `<div class="widget-panel">
@@ -1420,9 +1877,9 @@ function mountEyedropper(host) {
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button class="button primary-button" data-pick>Pick a color from the screen</button></div><div class="swatches"></div><p role="status">Picked colors are saved here. Click a swatch to copy its hex value.</p></div>`;
   const box = host.querySelector('.swatches');
   const status = host.querySelector('[role=status]');
-  let history = load('widget:eyedropper', []);
+  const key = 'widget:eyedropper';
   const render = () => {
-    box.innerHTML = history.map(esc).map(hex => `<button class="swatch" data-hex="${hex}" title="${hex}" style="--swatch:${hex}">${hex}</button>`).join('');
+    box.innerHTML = load(key, []).map(esc).map(hex => `<button class="swatch" data-hex="${hex}" title="${hex}" style="--swatch:${hex}">${hex}</button>`).join('');
     box.querySelectorAll('.swatch').forEach(el => el.addEventListener('click', () => copyAndSay(el.dataset.hex, text => { status.textContent = text; }, 'Copied ' + el.dataset.hex)));
   };
   render();
@@ -1430,11 +1887,12 @@ function mountEyedropper(host) {
     if (typeof EyeDropper === 'undefined') { status.textContent = whyUnavailable('This browser has no color picker for the screen. Use Chromium, Chrome or Edge.'); return; }
     try {
       const result = await new EyeDropper().open();
-      if (!history.includes(result.sRGBHex)) { history = [result.sRGBHex, ...history].slice(0, 24); save('widget:eyedropper', history); render(); }
-      status.textContent = 'Picked ' + result.sRGBHex;
+      const kept = changeStored(key, [], colors => colors.includes(result.sRGBHex) ? undefined : [result.sRGBHex, ...colors].slice(0, 24));
+      status.textContent = 'Picked ' + result.sRGBHex + (kept ? '' : '. It was not saved. ' + saveProblem());
       playTone(990, 0.06);
     } catch { status.textContent = 'Picker dismissed.'; }
   });
+  return watchStored(key, render);
 }
 function mountSerialConsole(host) {
   host.innerHTML = `<div class="widget-panel">
@@ -1444,43 +1902,69 @@ function mountSerialConsole(host) {
   const log = host.querySelector('.serial-log');
   const send = host.querySelector('[data-send]');
   const connectButton = host.querySelector('[data-connect]');
-  let port = null, keepReading = false;
+  let port = null, reader = null, reading = Promise.resolve(), leaving = false, closed = false;
   const append = text => { log.textContent += text; log.scrollTop = log.scrollHeight; };
-  connectButton.addEventListener('click', async () => {
-    if (port) {
-      keepReading = false;
-      try { await port.close(); } catch { /* already closed */ }
-      port = null;
-      connectButton.textContent = 'Connect';
-      append('\n[disconnected]\n');
-      return;
+  async function read(from) {
+    // After an error that is not serious, such as a wrong parity bit, the port has a new stream.
+    for (let last = null; from.readable && from.readable !== last && !leaving;) {
+      last = from.readable;
+      const decoder = new TextDecoder();
+      reader = last.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          append(decoder.decode(value, { stream: true }));
+        }
+        break;
+      } catch (error) { if (!leaving) append('\n' + error.message + '\n'); } finally { reader.releaseLock(); reader = null; }
     }
-    if (!navigator.serial) { append('\n' + whyUnavailable('Web Serial is not available in this browser.') + '\n'); return; }
+  }
+  // The port can be closed only when nothing reads from it any more.
+  async function disconnect() {
+    const open = port;
+    if (!open) return;
+    leaving = true;
+    connectButton.disabled = true;
     try {
-      port = await navigator.serial.requestPort();
-      await port.open({ baudRate: Number(host.querySelector('input[type=number]').value) || 9600 });
+      await reader?.cancel().catch(() => {});
+      await reading;
+      await open.close();
+      append('\n[disconnected]\n');
+    } catch (error) { append('\nThe port could not be closed: ' + error.message + '\n'); }
+    port = null;
+    leaving = false;
+    connectButton.disabled = false;
+    connectButton.textContent = 'Connect';
+  }
+  connectButton.addEventListener('click', async () => {
+    if (port) { await disconnect(); return; }
+    if (!navigator.serial) { append('\n' + whyUnavailable('Web Serial is not available in this browser.') + '\n'); return; }
+    connectButton.disabled = true;
+    try {
+      const chosen = await navigator.serial.requestPort();
+      if (closed) return;
+      await chosen.open({ baudRate: Number(host.querySelector('input[type=number]').value) || 9600 });
+      port = chosen;
+      if (closed) { await port.close(); return; }
       connectButton.textContent = 'Disconnect';
       append('\n[connected]\n');
-      keepReading = true;
-      const decoder = new TextDecoderStream();
-      port.readable.pipeTo(decoder.writable).catch(() => {});
-      const textReader = decoder.readable.getReader();
-      while (keepReading) {
-        const { value, done } = await textReader.read();
-        if (done) break;
-        if (value) append(value);
-      }
-    } catch (error) { append('\n' + (error.message || 'Connection failed') + '\n'); port = null; }
+      reading = read(chosen);
+      // The device was unplugged.
+      void reading.then(() => { if (port === chosen && !leaving) void disconnect(); });
+    } catch (error) { append('\n' + (error.message || 'Connection failed') + '\n'); }
+    connectButton.disabled = false;
   });
   send.addEventListener('keydown', async event => {
-    if (event.key !== 'Enter' || !port?.writable) return;
-    const writer = port.writable.getWriter();
-    await writer.write(new TextEncoder().encode(send.value + '\r\n'));
-    writer.releaseLock();
-    append('\n> ' + send.value);
-    send.value = '';
+    if (event.key !== 'Enter' || !port?.writable || port.writable.locked) return;
+    const text = send.value, writer = port.writable.getWriter();
+    try {
+      await writer.write(new TextEncoder().encode(text + '\r\n'));
+      append('\n> ' + text);
+      if (send.value === text) send.value = '';
+    } catch (error) { append('\nThe text was not sent: ' + error.message + '\n'); } finally { writer.releaseLock(); }
   });
-  return () => { keepReading = false; port?.close().catch(() => {}); };
+  return () => { closed = true; void disconnect(); };
 }
 function mountBubbleLevel(host) {
   host.innerHTML = `<div class="widget-panel"><canvas class="level-pad" width="280" height="280" aria-label="Bubble level"></canvas><p role="status">Allow motion access or drag on the pad to tilt.</p></div>`;
@@ -1528,7 +2012,7 @@ function mountBubbleLevel(host) {
   draw();
   return () => window.removeEventListener('deviceorientation', onOrientation);
 }
-function mountCameraFilters(host) {
+function mountCameraFilters(host, app) {
   host.innerHTML = `<div class="widget-panel">
     <video autoplay playsinline muted aria-label="Camera preview"></video>
     <label>Filter <select aria-label="Filter"><option>None</option><option>Grayscale</option><option>Sepia</option><option>Invert</option><option>Hue shift</option><option>High contrast</option><option>Warm</option><option>Cool</option><option>Vintage</option></select></label>
@@ -1541,25 +2025,30 @@ function mountCameraFilters(host) {
   select.addEventListener('change', () => { video.style.filter = filters[select.value]; status.textContent = 'Filter: ' + select.value; });
   const links = fileLinks();
   let photos = 0;
-  let stream = null;
+  const keeper = recordingKeeper(app);
+  let stream = null, closed = false;
   if (!navigator.mediaDevices) status.textContent = whyUnavailable('This browser gives no access to a camera.');
   navigator.mediaDevices?.getUserMedia({ video: true, audio: false }).then(media => {
+    if (closed) { media.getTracks().forEach(track => track.stop()); return; }
     stream = media;
     video.srcObject = media;
+    status.textContent = 'The camera is on.';
   }).catch(() => { status.textContent = 'Camera unavailable or permission denied. Photos can still be captured from an uploaded image on the photo tools.'; });
   host.querySelector('[data-capture]').addEventListener('click', async () => {
     if (!video.videoWidth) { status.textContent = 'No camera frame yet.'; return; }
     const canvas = canvasOf(video.videoWidth, video.videoHeight);
     const ctx = canvas.getContext('2d');
     drawFiltered(ctx, video, filters[select.value]);
-    const blob = await imageBlob(canvas);
+    const filter = select.value, blob = await imageBlob(canvas);
+    if (closed) { await rescue(app, blob, 'camera-photo.png'); return; }
     const link = links.link(blob, 'camera-photo.png', 'photo ' + (++photos));
     link.textContent = 'Download camera-photo.png';
     link.className = 'button primary-button';
     host.querySelector('.widget-controls').append(link);
-    status.textContent = 'Captured with filter: ' + select.value;
+    status.textContent = 'Captured with filter: ' + filter;
+    if (!await keeper.add(link, blob, 'camera-photo.png') && !closed && keeper.open(link)) status.textContent += '. The photo is not kept in Your Files.';
   });
-  return () => { stream?.getTracks().forEach(track => track.stop()); links.clear(); };
+  return () => { closed = true; keeper.leave(); stream?.getTracks().forEach(track => track.stop()); links.clear(); };
 }
 function mountFlashcards(host) {
   host.innerHTML = `<div class="widget-panel">
@@ -1585,13 +2074,32 @@ function mountFlashcards(host) {
     status.textContent = `${deck.length ? index + 1 : 0} / ${deck.length} · ${knownCount} known. Click the card, or press Enter or Space on it, to flip.`;
   };
   const show = () => { render(); spoken.textContent = card.textContent; };
-  area.addEventListener('change', () => { save('widget:flashcards-text', area.value); parse(); index = 0; flipped = false; render(); });
+  let stored = area.value;
+  const soon = saveSoon(() => {
+    const before = stored, mine = area.value;
+    if (!changeStored('widget:flashcards-text', before, theirs => mergeText(before, theirs, mine))) { status.textContent = 'The deck was not saved. ' + saveProblem(); return; }
+    stored = load('widget:flashcards-text', mine);
+    if (area.value !== stored) area.value = stored;
+  });
+  area.addEventListener('input', soon.later);
+  const restart = () => { parse(); index = 0; flipped = false; render(); };
+  area.addEventListener('change', () => { soon.flush(); restart(); });
+  const endWatches = [
+    watchStored('widget:flashcards-text', () => {
+      const text = load('widget:flashcards-text', sample);
+      if (soon.waiting || text === area.value) return;
+      stored = area.value = text;
+      restart();
+    }),
+    watchStored('widget:flashcards-known', () => { known = new Set(load('widget:flashcards-known', [])); render(); }),
+  ];
   card.addEventListener('click', () => { flipped = !flipped; show(); });
   const advance = mark => {
     const current = deck[index];
     if (!current) return;
+    const before = load('widget:flashcards-known', []);
+    if (mark !== before.includes(current.id)) changeStored('widget:flashcards-known', [], ids => mark ? [...new Set([...ids, current.id])] : ids.filter(id => id !== current.id));
     if (mark) known.add(current.id); else known.delete(current.id);
-    save('widget:flashcards-known', [...known]);
     flipped = false;
     index = (index + 1) % deck.length;
     show();
@@ -1605,6 +2113,7 @@ function mountFlashcards(host) {
   });
   parse();
   render();
+  return () => { soon.close(); endWatches.forEach(end => end()); };
 }
 function mountTypingTest(host) {
   const passage = 'LocalKit runs entirely in your browser. Nothing you type leaves this page, so practice freely and watch your speed climb.';
@@ -2126,12 +2635,16 @@ function mountSubscriptions(host) {
   const periodSelect = host.querySelector('[data-period]');
   const listEl = host.querySelector('.subs-list');
   const status = host.querySelector('[role=status]');
-  let items = load('widget:subscriptions', []);
+  const key = 'widget:subscriptions';
+  const draft = keepDraft('subscriptions-tracker', { name: nameInput, cost: costInput, period: periodSelect });
   const render = () => {
+    const items = load(key, []);
     const monthly = items.reduce((sum, item) => sum + item.cost * 12 / item.periodsPerYear, 0);
     status.textContent = `${items.length} subscriptions · about ${monthly.toFixed(2)} per month (${(monthly * 12).toFixed(2)} per year).`;
-    listEl.innerHTML = items.map((item, i) => `<li>${esc(item.name)} — ${item.cost.toFixed(2)} every ${esc(item.label)} <button class="button secondary-button" data-remove="${i}">Remove</button></li>`).join('');
-    listEl.querySelectorAll('[data-remove]').forEach(button => button.addEventListener('click', () => { items.splice(Number(button.dataset.remove), 1); save('widget:subscriptions', items); render(); }));
+    showRows(listEl, items.map((item, i) => `<li>${esc(item.name)} — ${item.cost.toFixed(2)} every ${esc(item.label)} <button class="button secondary-button" data-remove="${i}">Remove</button></li>`).join(''));
+    listEl.querySelectorAll('[data-remove]').forEach((button, i) => button.addEventListener('click', () => {
+      if (!changeStored(key, [], stored => withoutEntry(stored, items[i], i))) status.textContent = 'The subscription was not removed. ' + saveProblem();
+    }));
   };
   host.querySelector('[data-add]').addEventListener('click', () => {
     const name = nameInput.value.trim();
@@ -2139,13 +2652,14 @@ function mountSubscriptions(host) {
     if (!name || !(cost >= 0)) { status.textContent = 'Enter a name and a cost.'; return; }
     const periodsPerYear = Number(periodSelect.value);
     const label = periodSelect.selectedOptions[0].textContent;
-    items.push({ name, cost, periodsPerYear, label });
-    if (!save('widget:subscriptions', items)) { items.pop(); status.textContent = 'The subscription was not added. ' + saveProblem(); return; }
+    if (!changeStored(key, [], items => [...items, { name, cost, periodsPerYear, label }])) { status.textContent = 'The subscription was not added. ' + saveProblem(); return; }
     nameInput.value = '';
     costInput.value = '';
-    render();
+    draft.clear();
   });
   render();
+  const endWatch = watchStored(key, render);
+  return () => { draft.close(); endWatch(); };
 }
 function mountCalendarPlanner(host) {
   host.innerHTML = `<div class="widget-panel">
@@ -2160,7 +2674,8 @@ function mountCalendarPlanner(host) {
   const today = new Date();
   let view = new Date(today.getFullYear(), today.getMonth(), 1);
   let selected = null;
-  const notes = load('widget:calendar-notes', {});
+  const key = 'widget:calendar-notes';
+  let notes = load(key, {}), opened = '';
   const keyOf = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   const render = () => {
     title.textContent = view.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
@@ -2173,26 +2688,46 @@ function mountCalendarPlanner(host) {
     grid.innerHTML = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<span class="cal-head">${d}</span>`).join('') + cells.map(cell => {
       if (!cell) return '<span></span>';
       const date = new Date(view.getFullYear(), view.getMonth(), cell);
-      const key = keyOf(date);
-      const classes = [key === keyOf(today) ? 'today' : '', notes[key] ? 'has-note' : '', selected === key ? 'selected' : ''].join(' ');
-      return `<button class="cal-day ${classes}" data-day="${key}">${cell}</button>`;
+      const day = keyOf(date);
+      const classes = [day === keyOf(today) ? 'today' : '', notes[day] ? 'has-note' : '', selected === day ? 'selected' : ''].join(' ');
+      return `<button class="cal-day ${classes}" data-day="${day}">${cell}</button>`;
     }).join('');
     grid.querySelectorAll('[data-day]').forEach(button => button.addEventListener('click', () => {
+      soon.flush();
+      const early = selected ? '' : noteArea.value; // typed before a day was chosen
       selected = button.dataset.day;
-      noteArea.value = notes[selected] || '';
+      opened = noteArea.value = notes[selected] || '';
+      if (early.trim()) { noteArea.value = mergeText('', opened, early); store(); }
       status.textContent = selected + (notes[selected] ? ' — has a note.' : '.');
       render();
     }));
   };
   host.querySelector('[data-prev-month]').addEventListener('click', () => { view = new Date(view.getFullYear(), view.getMonth() - 1, 1); render(); });
   host.querySelector('[data-next-month]').addEventListener('click', () => { view = new Date(view.getFullYear(), view.getMonth() + 1, 1); render(); });
-  noteArea.addEventListener('change', () => {
-    if (!selected) return;
-    if (noteArea.value.trim()) notes[selected] = noteArea.value; else delete notes[selected];
-    if (!save('widget:calendar-notes', notes)) status.textContent = 'The note was not saved. ' + saveProblem();
-    render();
+  // Marks the days that have a note without replacing the buttons, which could be in use.
+  const mark = () => grid.querySelectorAll('[data-day]').forEach(button => button.classList.toggle('has-note', Boolean(notes[button.dataset.day])));
+  const store = () => {
+    const day = selected, before = opened, mine = noteArea.value;
+    if (!day) return;
+    const stored = changeStored(key, {}, all => {
+      const note = mergeText(before, all[day] || '', mine), { [day]: _, ...others } = all;
+      return note.trim() ? { ...others, [day]: note } : others;
+    });
+    if (!stored) { status.textContent = 'The note was not saved. ' + saveProblem(); return; }
+    opened = notes[day] || '';
+    if (opened && noteArea.value !== opened) noteArea.value = opened;
+  };
+  const soon = saveSoon(store);
+  noteArea.addEventListener('input', soon.later);
+  noteArea.addEventListener('change', soon.flush);
+  const endWatch = watchStored(key, () => {
+    notes = load(key, {});
+    mark();
+    // Text that is being typed stays and is joined with the other text when it is stored.
+    if (selected && !soon.waiting && noteArea.value === opened) opened = noteArea.value = notes[selected] || '';
   });
   render();
+  return () => { soon.close(); endWatch(); };
 }
 function mountDaysUntil(host) {
   host.innerHTML = `<div class="widget-panel">

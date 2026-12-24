@@ -8,6 +8,7 @@
 import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
+import { askBeforeLeaving, recordingName, rescue } from './shared/recordings.js';
 import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const fmtT = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}.${Math.floor((Math.max(0, s) % 1) * 10)}`;
@@ -22,7 +23,7 @@ const MENUS = [
   ['Help', [['Keyboard shortcuts', 'shortcuts'], ['About Audio Studio', 'about']]],
 ];
 
-export function mountAudioStudio(host) {
+export function mountAudioStudio(host, app) {
   host.innerHTML = `<div class="widget-panel audio-studio audio-editor">
     <div class="editor-menubar" data-menubar>
       ${MENUS.map(([name, items]) => `<div class="menu"><button type="button" data-menu="${name}" aria-haspopup="true">${name}</button><div class="menu-list" hidden>${items.map(([label, act]) => `<button type="button" data-menu-action="${act}">${label}</button>`).join('')}</div></div>`).join('')}
@@ -160,6 +161,7 @@ export function mountAudioStudio(host) {
   const links = fileLinks();
   let actx = null;
   let left = false;
+  const endAsking = askBeforeLeaving(() => recorder?.state === 'recording');
   const audioCtx = () => {
     if (!actx) {
       actx = new (window.AudioContext || window.webkitAudioContext)();
@@ -482,6 +484,7 @@ export function mountAudioStudio(host) {
     if (recorder?.state === 'recording') { recorder.stop(); return; }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (left) { stream.getTracks().forEach(t => t.stop()); return; }
       recordedChunks = [];
       recorder = new MediaRecorder(stream);
       recorder.ondataavailable = e => recordedChunks.push(e.data);
@@ -489,10 +492,10 @@ export function mountAudioStudio(host) {
         stream.getTracks().forEach(t => t.stop());
         btn.textContent = 'Record mic';
         btn.setAttribute('aria-pressed', 'false');
-        if (left) return;
+        const blob = new Blob(recordedChunks, { type: recorder.mimeType || 'audio/webm' });
+        if (left) { if (blob.size) await rescue(app, blob, recordingName('audio-recording', blob.type)); return; }
         try {
           pushHistory('Add recording');
-          const blob = new Blob(recordedChunks, { type: recorder.mimeType || 'audio/webm' });
           const buffer = await audioCtx().decodeAudioData(await blob.arrayBuffer());
           await addBuffer(buffer, 'Recording ' + tracks.length, true, blob);
         } catch { say('Recording could not be decoded.'); }
@@ -906,6 +909,7 @@ export function mountAudioStudio(host) {
   return Object.assign(() => {
     autosave.close();
     left = true;
+    endAsking();
     shortcuts.dispose();
     controller?.abort();
     stopPlayback();

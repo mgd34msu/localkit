@@ -304,7 +304,7 @@ const flows = {
       await t.at('[data-file]').setInputFiles(join(fixture, 'chart.png'));
       await t.until('[role=status]', /No code found/);
       await t.at('[data-file]').setInputFiles(join(fixture, 'qrcode.png'));
-      await t.until('[role=status]', /Detected 1 code$/);
+      await t.until('[role=status]', /(?:Detected|Found) 1 code\.?$/);
       assert.equal(await t.text('[data-results] code'), 'https://example.test');
       await t.click('[data-results] button');
       await copied(t, 'https://example.test');
@@ -398,7 +398,7 @@ const flows = {
         await t.at('[data-kind]').selectOption(kind);
         await t.click('[data-add]');
       }
-      const totals = '.widget-panel > p';
+      const totals = '.widget-panel > p:first-of-type';
       assert.equal(await t.text(totals), 'Income 100.10 · Expenses 40.10 · Balance 60.00');
       await t.reopen();
       await t.click('.snippet-row:has-text("Food") [data-del]');

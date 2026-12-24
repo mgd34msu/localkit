@@ -12,6 +12,7 @@ const values = must(isObject, 'must be an object');
 const matching = (pattern, what) => must(value => typeof value === 'string' && pattern.test(value), what);
 const webAddress = matching(/^https?:\/\//i, 'must be an http(s) address');
 const color = matching(/^[#\w(),.\s%-]+$/, 'must be a color');
+const picture = matching(/^data:image\//, 'must be a picture');
 const listOf = shape => (value, report, at) => Array.isArray(value)
   ? value.map((item, index) => shape(item, report, `${at}[${index}]`)).filter(item => item !== undefined)
   : report(at, 'must be a list');
@@ -68,11 +69,12 @@ const SHAPES = {
   scratchpad: text,
   countdowns: listOf(object({ name: text, at: text })),
   snippets: listOf(object({ name: text, body: text })),
-  'clipboard-history': listOf((value, report, at) => object(value?.image == null ? { text } : { image: text }, { text })(value, report, at)),
+  'clipboard-history': listOf((value, report, at) => object(value?.image == null ? { text } : { image: picture }, { text })(value, report, at)),
   habits: object({}, { list: listOf(object({ id: text, name: text })), checks: each(listOf(text)) }),
   budget: listOf(object({ label: text, amount: number, kind: text }, { id: number, date: text })),
   kanban: object({}, { todo: listOf(text), doing: listOf(text), done: listOf(text) }),
   'widget:eyedropper': listOf(color),
+  'widget:whiteboard': picture,
   'widget:flashcards-text': text,
   'widget:flashcards-known': listOf(text),
   'widget:subscriptions': listOf(object({ name: text, cost: number, periodsPerYear: number, label: text })),
