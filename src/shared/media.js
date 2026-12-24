@@ -1,0 +1,238 @@
+// Media engine (FFmpeg) for the audio and video tools, the trim widgets and the Studios:
+// running a job, reading a file's tracks, encoder settings per format and checking the result.
+import { bytesOf, requireFile } from '../tools/schema.js';
+
+const limit = 512 * 1024 ** 2;
+export const extension = file => file.name.split('.').at(-1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'bin';
+
+export const audioTypes = { WAV: 'audio/wav', MP3: 'audio/mpeg', FLAC: 'audio/flac', OGG: 'audio/ogg', M4A: 'audio/mp4', OPUS: 'audio/ogg' };
+export const videoTypes = { MP4: 'video/mp4', WebM: 'video/webm', MKV: 'video/x-matroska' };
+const audioCodecs = { WAV: 'pcm_s16le', MP3: 'libmp3lame', FLAC: 'flac', OGG: 'libvorbis', M4A: 'aac', OPUS: 'libopus', MP4: 'aac', MKV: 'aac', WebM: 'libopus' };
+// Tracks that can be moved into a container unchanged. MKV takes everything.
+const copyable = {
+  MP4: { video: ['h264', 'hevc', 'av1', 'vp9', 'mpeg4'], audio: ['aac', 'mp3', 'ac3', 'eac3', 'opus', 'alac', 'flac'] },
+  WebM: { video: ['vp8', 'vp9', 'av1'], audio: ['opus', 'vorbis'] },
+};
+export const canCopy = (format, stream) => !copyable[format] || Boolean(copyable[format][stream.codec_type]?.includes(stream.codec_name));
+// AVI does not state when a picture is shown. For H.264 with pictures stored out of order only a decoder can tell,
+// and a copy in another container would play them in the wrong order.
+export const orderKnown = (info, stream) => !(info.format.format_name === 'avi' && /^(h264|hevc)$/.test(stream.codec_name) && stream.has_b_frames);
+// H.264 with the common 4:2:0 colour format needs even sizes.
+export const evenSize = 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
+
+// Opus knows one speaker layout per number of channels. Any other one goes into the smallest that has all its parts.
+const opusLayouts = ['', 'mono', 'stereo', '3.0', 'quad', '5.0', '5.1', '6.1', '7.1'];
+const opusLayout = (channels, layout) => /^[234]\.1/.test(layout) ? '5.1' : /^7\.0/.test(layout) ? '7.1' : opusLayouts[Math.min(channels, 8)];
+// Encoder arguments for one audio track. `track` numbers the audio tracks of the output. `channels` and `layout`
+// describe the sound, as ffprobe reports them in `channels` and `channel_layout`.
+export function audioArgs(format, { channels = 2, layout = '', track = 0 } = {}) {
+  const at = ':a:' + track;
+  // libopus above -compression_level 4 stops this engine with a memory error on ordinary stereo sound.
+  if (audioCodecs[format] === 'libopus') return ['-c' + at, 'libopus', '-compression_level' + at, '0', '-b' + at, (channels > 1 ? channels * 64 : 80) + 'k', ...(channels > 2 ? ['-channel_layout' + at, opusLayout(channels, layout)] : [])];
+  return ['-c' + at, audioCodecs[format]];
+}
+// Encoder arguments for a picture. `quality` is the 0 to 51 scale of H.264, where lower is better.
+// `track` limits them to one video track of the output.
+export function pictureArgs(format, quality = 23, track) {
+  const at = track === undefined ? '' : ':v:' + track;
+  // The VP9 encoder in this engine stops with a memory error on ordinary clips, so WebM uses VP8.
+  // With this high bitrate ceiling -crf alone decides the quality; the factor matches H.264 by eye and SSIM.
+  if (format === 'WebM') return ['-c' + (at || ':v'), 'libvpx', '-crf' + at, String(Math.min(63, Math.round(4 + quality * 1.6))), '-b' + (at || ':v'), '50M', '-deadline' + at, 'good', '-cpu-used' + at, '4', '-pix_fmt' + at, 'yuv420p'];
+  return ['-c' + (at || ':v'), 'libx264', '-crf' + at, String(quality), '-preset' + at, 'veryfast', '-pix_fmt' + at, 'yuv420p'];
+}
+// Encoder arguments for a video file with the given audio tracks (streams from probe()).
+export const videoArgs = (format, { quality, audio = [{}] } = {}) => [
+  ...pictureArgs(format, quality),
+  ...audio.flatMap((stream, track) => audioArgs(format, { channels: stream.channels, layout: stream.channel_layout, track })),
+  ...(format === 'MP4' ? ['-movflags', '+faststart'] : []),
+];
+
+// Sorts the streams of a probe() result. Cover art is not a video track.
+export function tracksOf(info) {
+  const of = type => info.streams.filter(stream => stream.codec_type === type);
+  const cover = of('video').filter(stream => stream.disposition?.attached_pic);
+  return { video: of('video').filter(stream => !cover.includes(stream)), audio: of('audio'), subtitle: of('subtitle'), cover };
+}
+// Arguments that take the cover pictures of input 0 along: `first` is the number of video tracks before them in the
+// output, `attached` the number of attachments. MP4 stores covers as pictures, MKV as attached files, WebM not at all.
+// With `start`, for an MP4 that begins later than its source, `inputs` belong between input 0 and the other arguments.
+export async function coverArgs(job, info, format, { first = 1, attached = 0, start = 0 } = {}) {
+  const { cover } = tracksOf(info), args = [], inputs = [];
+  const kept = cover.filter(stream => ({ MP4: ['mjpeg', 'png', 'bmp'], MKV: ['mjpeg', 'png', 'gif', 'bmp', 'tiff', 'webp'] })[format]?.includes(stream.codec_name));
+  for (const [i, { index, codec_name: codec }] of kept.entries()) {
+    const track = ':v:' + (first + i);
+    if (format === 'MP4' && !start) { args.push('-map', '0:' + index, '-c' + track, 'copy'); continue; }
+    const name = `cover${i || ''}.${codec === 'mjpeg' ? 'jpg' : codec}`;
+    await job.exec(['-i', job.names[0], '-map', '0:' + index, '-c', 'copy', '-frames:v', '1', '-f', 'image2', '-update', '1', name]);
+    if (format === 'MP4') {
+      // A cover inside a video always has the time 0 and would be cut off. A picture file can be moved past the start.
+      inputs.push('-framerate', '1000', '-itsoffset', String(start + .002), '-i', name);
+      args.push('-map', `${1 + i}:0`, '-c' + track, 'copy', '-disposition' + track, 'attached_pic');
+    } else args.push('-attach', name, `-metadata:s:t:${attached + i}`, 'mimetype=image/' + (codec === 'mjpeg' ? 'jpeg' : codec));
+  }
+  return { args, inputs, lost: cover.length - kept.length };
+}
+const missing = { video: 'This file has no video track.', audio: 'This file has no sound.' };
+export function needTrack(info, kind) {
+  const [track] = tracksOf(info)[kind];
+  if (!track) throw new Error(missing[kind]);
+  return track;
+}
+// Size of the picture as it is shown, after the rotation that phones store in the file.
+export function pictureSize(stream) {
+  const turn = Number(stream.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? stream.tags?.rotate ?? 0);
+  return Math.round(turn / 90) % 2 ? { width: stream.height, height: stream.width } : { width: stream.width, height: stream.height };
+}
+const ratio = value => { const [a, b = 1] = String(value || '').split(':').join('/').split('/').map(Number); return a > 0 && b > 0 ? a / b : 0; };
+export const pixelAspect = stream => ratio(stream.sample_aspect_ratio) || 1;
+// Frames per second. Browser recordings state 1000, which is their time unit, or nothing.
+export const frameRate = stream => [stream.avg_frame_rate, stream.r_frame_rate].map(ratio).find(rate => rate > 0 && rate <= 240) || 30;
+const clockSeconds = text => { const match = String(text || '').match(/^(\d+):(\d+):(\d+(?:\.\d+)?)/); return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0; };
+// Length in seconds as stored in the file, or 0 when the file does not state it.
+export function storedDuration(info, kind) {
+  const track = kind && tracksOf(info)[kind][0];
+  return [track?.duration, clockSeconds(track?.tags?.DURATION), info.format.duration].map(Number).find(seconds => seconds > 0 && Number.isFinite(seconds)) || 0;
+}
+
+// One or two readable sentences from the engine's log.
+export function engineMessage(logs) {
+  const text = logs.map(String);
+  const all = text.join('\n');
+  if (/memory access out of bounds|table index|out of memory|cannot enlarge memory|bad_alloc|Cannot allocate memory/i.test(all)) return 'The media engine ran out of memory or stopped at this file. Try a shorter clip, a smaller size or another output format.';
+  if (/moov atom not found|EBML header parsing failed|Invalid data found when processing input/i.test(all)) return 'The file is damaged or not in a format this tool can read.';
+  if (/matches no streams|does not contain any stream/i.test(all)) return 'This file has no track of the kind this tool needs.';
+  const lines = text.map(line => line.replace(/^\s*(\[[^\]]*\]\s*)+/, '').trim()).filter(line => line && !/^(Conversion failed!|Aborted\(\))/.test(line));
+  const cause = lines.find(line => /error|invalid|cannot|could not|unable|fail|unsupported|unknown|undefined|not (supported|divisible|found|valid|within|a )|too (big|small|large)|\bonly\b/i.test(line)) || lines.at(-1);
+  return cause ? 'The media engine could not finish: ' + cause.slice(0, 240) : 'The input format or encoding settings could not be processed.';
+}
+const clock = seconds => seconds < 90 ? `${Math.max(1, Math.round(seconds))} s` : `${Math.round(seconds / 60)} min`;
+// "Processing media… 35%, about 2 min left". `done` is a share from 0 to 1, or undefined when unknown.
+export function progressText(done, elapsed, at) {
+  if (done === undefined) return `Processing media… ${clock(at)} finished`;
+  const share = Math.min(1, Math.max(0, done));
+  return `Processing media… ${Math.round(share * 100)}%` + (elapsed > 8 && share > .03 && share < 1 ? `, about ${clock(elapsed / share - elapsed)} left` : '');
+}
+export const stopped = () => Object.assign(new Error('Stopped.'), { name: 'AbortError' });
+
+// Loads the engine, writes the files into it as input-0.mp4, input-1.srt, … and runs `job`, which gets
+//   exec(args, { seconds })     runs FFmpeg; `seconds` is the expected length of the output, for the progress
+//   probe(name)                 streams and format of a file, as ffprobe reports them
+//   duration(kind, name)        length in seconds, measured when the file does not state it
+//   cueTimes(name)              start times of the cues in a file with one subtitle track
+//   result(name, { … })         reads an output after checking that it holds the expected tracks and is not empty
+// There is no time limit: `signal` stops the work.
+export async function engineTask(files, job, { signal, progress = () => {} } = {}) {
+  requireFile(files, 'media file');
+  if (files.reduce((total, file) => total + file.size, 0) > limit) throw new Error('Choose up to 512 MB of media per operation.');
+  const [{ FFmpeg }, { default: coreURL }, { default: wasmURL }] = await Promise.all([
+    import('@ffmpeg/ffmpeg'), import('@ffmpeg/core?url'), import('@ffmpeg/core/wasm?url'),
+  ]);
+  if (signal?.aborted) throw stopped();
+  const ffmpeg = new FFmpeg();
+  const terminate = () => ffmpeg.terminate();
+  signal?.addEventListener('abort', terminate, { once: true });
+  let logs = [], expected, begun = 0, shown = '', shownAt = 0;
+  ffmpeg.on('log', ({ message }) => {
+    logs.push(message);
+    if (logs.length > 60) logs.shift();
+  });
+  ffmpeg.on('progress', ({ progress: share, time }) => {
+    const at = time / 1e6;
+    if (!(at > 0)) return;
+    const done = expected ? at / expected : share > 0 && share <= 1.05 ? share : undefined;
+    const text = progressText(done, (performance.now() - begun) / 1000, at);
+    // The result area is read out by screen readers, so it changes at most every two seconds.
+    if (text === shown || performance.now() - shownAt < 2000) return;
+    shown = text; shownAt = performance.now();
+    progress(text);
+  });
+  try {
+    progress('Loading the local media engine…');
+    await ffmpeg.load({ coreURL: new URL(coreURL, location.href).href, wasmURL: new URL(wasmURL, location.href).href }, { signal });
+    const names = files.map((file, i) => `input-${i}.${extension(file)}`);
+    for (const [i, file] of files.entries()) await ffmpeg.writeFile(names[i], await bytesOf(file), { signal });
+    const exec = async (args, { seconds } = {}) => {
+      logs = []; expected = seconds; begun = performance.now(); shown = ''; shownAt = 0;
+      // ffprobe's -v error would otherwise stay in force here.
+      const status = await ffmpeg.exec(['-loglevel', 'info', ...args], -1, { signal });
+      if (status !== 0) throw new Error(engineMessage(logs));
+    };
+    const readInfo = async (name, options) => {
+      logs = [];
+      await ffmpeg.deleteFile('probe.json').catch(() => {});
+      await ffmpeg.ffprobe(['-v', 'error', ...options, '-of', 'json', name, '-o', 'probe.json'], -1, { signal });
+      try {
+        return JSON.parse(await ffmpeg.readFile('probe.json', 'utf8', { signal }));
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        throw new Error(logs.length ? engineMessage(logs) : 'Unable to identify the media streams.');
+      }
+    };
+    const known = new Map();
+    const probe = async (name = names[0]) => {
+      if (known.has(name)) return known.get(name);
+      const info = await readInfo(name, ['-show_format', '-show_streams', '-show_chapters', '-show_data_hash', 'md5']);
+      if (!info.format || !info.streams?.length) throw new Error(logs.length ? engineMessage(logs) : 'No supported media stream was found.');
+      if (names.includes(name)) known.set(name, info);
+      return info;
+    };
+    // The engine cannot open a subtitle file without cues, which gives an empty list here.
+    const cueTimes = async name => ((await readInfo(name, ['-show_entries', 'packet=pts_time,size'])).packets || []).filter(packet => Number(packet.size) > 0).map(packet => Number(packet.pts_time));
+    const measure = async (name, stream) => {
+      for (const codec of [['-c', 'copy'], []]) {
+        await exec(['-i', name, '-map', '0:' + stream.index, ...codec, '-f', 'null', '-']);
+        const seconds = Math.max(0, ...logs.map(line => clockSeconds(line.match(/time=\s*(\d+:\d+:[\d.]+)/)?.[1])));
+        if (seconds > 0) return seconds;
+      }
+      throw new Error('The length of this file could not be read.');
+    };
+    const duration = async (kind, name = names[0]) => {
+      const info = await probe(name);
+      const stored = storedDuration(info, kind);
+      // Raw MP3 and AAC streams state an estimate that can be far off.
+      if (stored && !/^(mp3|aac)$/.test(info.format.format_name)) return stored;
+      const measured = await measure(name, (kind && tracksOf(info)[kind][0]) || info.streams[0]);
+      return stored && Math.abs(stored - measured) < .15 ? stored : measured;
+    };
+    const result = async (name, { video = false, audio = false, empty = 'The result is empty, so no file was made. Check the start time and the other settings.' } = {}) => {
+      const info = await probe(name).catch(error => { if (signal?.aborted) throw error; });
+      const tracks = info && tracksOf(info);
+      if (!info || (video && !tracks.video.length) || (audio && !tracks.audio.length) || !storedDuration(info)) throw new Error(empty);
+      return ffmpeg.readFile(name, undefined, { signal });
+    };
+    return await job({ ffmpeg, exec, probe, duration, cueTimes, result, names, signal, progress });
+  } catch (error) {
+    if (signal?.aborted) throw stopped();
+    // The engine reports its own crashes as plain text.
+    throw error instanceof Error ? error : new Error(engineMessage([...logs, error]));
+  } finally {
+    terminate();
+    signal?.removeEventListener('abort', terminate);
+  }
+}
+
+// Rejects a start time at or past the end of the file. Returns the length that is left after it.
+export async function lengthFrom(job, start, kind) {
+  const total = await job.duration(kind);
+  if (start >= total) throw new Error(`The start (${start} s) is at or past the end of this file, which is ${Math.round(total * 100) / 100} s long.`);
+  return total - start;
+}
+
+// Length of the file in a video or audio element. Browser recordings report Infinity until the player has seen their end.
+export async function playableDuration(media, wait = 10000) {
+  if (media.duration === Infinity) {
+    await new Promise(resolve => {
+      const finish = () => { if (Number.isFinite(media.duration)) done(); };
+      const timer = setTimeout(done, wait);
+      function done() {
+        clearTimeout(timer);
+        media.removeEventListener('durationchange', finish);
+        resolve();
+      }
+      media.addEventListener('durationchange', finish);
+      media.currentTime = 1e9;
+    });
+    media.currentTime = 0;
+  }
+  return media.duration;
+}

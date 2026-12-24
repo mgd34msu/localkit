@@ -68,7 +68,7 @@ const videoDimensions = {
   'video-enhance': [640, 360],
   'subtitle-muxer': [640, 360],
   'subtitle-burner': [640, 360],
-  'video-compare': [3840, 1080],
+  'video-compare': [1280, 360],
   'video-compress': [320, 180],
   'video-converter': [640, 360],
   'video-crop': [320, 200],
@@ -130,7 +130,7 @@ export async function verifyMedia(id, files, { output, fixture }) {
     const duration = id === 'video-trim' ? 0.75 : id === 'video-trim-widget' ? 1 : id === 'video-speed' ? 2 / 1.5 : id === 'timelapse' ? 0.4 : 2;
     near(Number(info.format.duration), duration, 0.16, id + ' duration');
     assert.equal(Boolean(audio), id !== 'mute-video' && id !== 'timelapse');
-    assert.equal(video.codec_name, id === 'video-converter' ? 'vp9' : 'h264');
+    assert.equal(video.codec_name, id === 'video-converter' ? 'vp8' : 'h264');
     return true;
   }
   assert.ok(audio);

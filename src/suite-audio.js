@@ -7,7 +7,7 @@
 // (MP3 via the bundled ffmpeg).
 import { icon } from './icons.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
-import { engineTask } from './tools/media.js';
+import { engineTask, stopped } from './shared/media.js';
 import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const fmtT = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}.${Math.floor((Math.max(0, s) % 1) * 10)}`;
@@ -28,6 +28,7 @@ export function mountAudioStudio(host) {
       ${MENUS.map(([name, items]) => `<div class="menu"><button type="button" data-menu="${name}" aria-haspopup="true">${name}</button><div class="menu-list" hidden>${items.map(([label, act]) => `<button type="button" data-menu-action="${act}">${label}</button>`).join('')}</div></div>`).join('')}
       <span class="spacer"></span>
       <span data-export-result></span>
+      <button type="button" class="button secondary-button" data-export-stop hidden>Stop export</button>
       <button type="button" class="button primary-button" data-export-wav disabled>Export WAV</button>
     </div>
     <div class="editor-contextbar" data-contextbar>
@@ -683,6 +684,9 @@ export function mountAudioStudio(host) {
     }
     return new Blob([out], { type: 'audio/wav' });
   };
+  let controller = null;
+  const exportStop = $('[data-export-stop]');
+  exportStop.addEventListener('click', () => controller?.abort());
   const exportStatus = text => { $('[data-export-status]').textContent = text; };
   const setExportProgress = text => {
     const bar = $('[data-export-progress]');
@@ -718,20 +722,29 @@ export function mountAudioStudio(host) {
     exportStatus('Rendering mix, then encoding MP3…');
     $('[data-export-progress]').hidden = false;
     $('[data-export-progress]').value = 10;
+    controller?.abort();
+    const run = controller = new AbortController();
+    exportStop.hidden = false;
     try {
       const buffer = await renderMix(true);
+      if (run.signal.aborted) throw stopped();
       const wav = encodeWav(buffer);
       const file = new File([wav], 'mixdown.wav');
       const blob = await engineTask([file], async job => {
-        await job.exec(['-i', job.names[0], '-c:a', 'libmp3lame', '-b:a', '192k', 'mixdown.mp3']);
+        await job.exec(['-i', job.names[0], '-c:a', 'libmp3lame', '-b:a', '192k', 'mixdown.mp3'], { seconds: buffer.duration });
         const data = await job.ffmpeg.readFile('mixdown.mp3');
         return new Blob([data], { type: 'audio/mpeg' });
-      }, { progress: text => { exportStatus(text); setExportProgress(text); } });
+      }, { signal: run.signal, progress: text => { exportStatus(text); setExportProgress(text); say(text); } });
       $('[data-export-progress]').value = 100;
       showDownload(blob, exportBaseName() + '.mp3');
       exportStatus('MP3 exported.');
       say('Export ready: ' + exportBaseName() + '.mp3');
-    } catch { exportStatus('MP3 export failed.'); }
+    } catch (error) {
+      if (run !== controller) return;
+      if (error.name === 'AbortError') $('[data-export-progress]').hidden = true;
+      const message = error.name === 'AbortError' ? 'MP3 export stopped.' : 'MP3 export failed.';
+      exportStatus(message); say(message);
+    } finally { if (run === controller) exportStop.hidden = true; }
   };
   $('[data-export-wav]').addEventListener('click', doExportWav);
   $('[data-export-mp3]').addEventListener('click', doExportMp3);
@@ -883,6 +896,7 @@ export function mountAudioStudio(host) {
   return Object.assign(() => {
     left = true;
     shortcuts.dispose();
+    controller?.abort();
     stopPlayback();
     if (recorder?.state === 'recording') recorder.stop();
     if (actx && actx.state !== 'closed') actx.close();

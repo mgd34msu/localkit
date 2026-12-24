@@ -1,6 +1,6 @@
 import { canvasOf, imageBlob } from './tools/images.js';
 import { drawFiltered } from './shared/canvas.js';
-import { engineTask } from './tools/media.js';
+import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf, videoArgs } from './shared/media.js';
 import { download } from './tools/schema.js';
 import { load, save, encryptText, decryptText } from './storage.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
@@ -1112,13 +1112,16 @@ function mountTrimWidget(host, kind) {
       <label>End <input type="range" data-end min="0" max="1" step="0.01" value="1" disabled> <span data-end-label>0.0s</span></label>
       <button class="button secondary-button" data-seek-start disabled>Play selection</button>
       <button class="button primary-button" data-export disabled>Export trim</button>
+      <button class="button secondary-button" data-stop hidden>Stop</button>
     </div>
     <p role="status">Choose a ${audio ? 'audio' : 'video'} file to preview and trim.</p><div data-output></div></div>`;
   const query = selector => host.querySelector(selector);
   const fileInput = query('[data-file]'), preview = query('[data-preview]'), status = query('[role=status]');
   const startInput = query('[data-start]'), endInput = query('[data-end]'), exportButton = query('[data-export]');
-  let file = null, duration = 0, objectUrl = null, peaks = null, exporting = false;
+  const stopButton = query('[data-stop]');
+  let file = null, duration = 0, objectUrl = null, peaks = null, exporting = false, controller = null;
   const links = fileLinks();
+  stopButton.addEventListener('click', () => controller?.abort());
   const bounds = () => {
     let start = Number(startInput.value) * duration;
     let end = Number(endInput.value) * duration;
@@ -1181,7 +1184,9 @@ function mountTrimWidget(host, kind) {
           preview.addEventListener('loadedmetadata', ready, { once: true });
           preview.addEventListener('error', () => reject(new Error('The browser could not read this video preview.')), { once: true });
         });
-        duration = preview.duration;
+        const length = await playableDuration(preview);
+        if (file !== chosen) return;
+        duration = length;
       }
       if (!Number.isFinite(duration) || duration <= 0) throw new Error('The media duration could not be read.');
       startInput.value = 0;
@@ -1200,28 +1205,39 @@ function mountTrimWidget(host, kind) {
     const { start, end } = bounds();
     const length = Math.max(0.05, end - start);
     status.textContent = 'Encoding the trim…';
+    controller = new AbortController();
+    stopButton.hidden = false;
+    let left = 0;
     try {
       const output = await engineTask([file], async job => {
         if (audio) {
-          await job.exec(['-i', job.names[0], '-ss', String(start), '-t', String(length), '-c:a', 'pcm_s16le', 'trimmed.wav']);
-          return download(file.name.replace(/\.[^.]+$/, '') + '-trim.wav', await job.ffmpeg.readFile('trimmed.wav'), 'audio/wav');
+          await job.exec(['-i', job.names[0], '-ss', String(start), '-t', String(length), '-map', '0:a:0', '-vn', '-c:a', 'pcm_s16le', 'trimmed.wav'], { seconds: length });
+          return download(file.name.replace(/\.[^.]+$/, '') + '-trim.wav', await job.result('trimmed.wav', { audio: true }), 'audio/wav');
         }
-        await job.exec(['-i', job.names[0], '-ss', String(start), '-t', String(length), '-map', '0:v', '-map', '0:a?', '-c:v', 'libx264', '-c:a', 'aac', 'trimmed.mp4']);
-        return download(file.name.replace(/\.[^.]+$/, '') + '-trim.mp4', await job.ffmpeg.readFile('trimmed.mp4'), 'video/mp4');
-      });
+        const info = await job.probe();
+        needTrack(info, 'video');
+        const { video: pictures, audio: sound } = tracksOf(info);
+        const covers = await coverArgs(job, info, 'MP4', { first: pictures.length, start });
+        left = covers.lost;
+        await job.exec(['-i', job.names[0], ...covers.inputs, '-ss', String(start), '-t', String(length), ...[...pictures, ...sound].flatMap(stream => ['-map', '0:' + stream.index]), ...pictures.flatMap((_, i) => ['-filter:v:' + i, evenSize]), ...videoArgs('MP4', { audio: sound }), ...covers.args, 'trimmed.mp4'], { seconds: length });
+        return download(file.name.replace(/\.[^.]+$/, '') + '-trim.mp4', await job.result('trimmed.mp4', { video: true }), 'video/mp4');
+      }, { signal: controller.signal, progress: text => { status.textContent = text; } });
       const link = links.link(output.blob, output.name);
       link.className = 'button secondary-button download-link';
       link.textContent = 'Download trim';
       query('[data-output]').replaceChildren(link);
-      status.textContent = `Trim exported (${trimClock(length)}).`;
+      status.textContent = `Trim exported (${trimClock(length)}).` + (left ? ' The cover picture was left out, because MP4 cannot hold it.' : '');
     } catch (error) {
       status.textContent = error.message;
     } finally {
       exporting = false;
       exportButton.disabled = false;
+      if (document.activeElement === stopButton) exportButton.focus();
+      stopButton.hidden = true;
     }
   });
   return () => {
+    controller?.abort();
     preview.pause?.();
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     links.clear();

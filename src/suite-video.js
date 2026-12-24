@@ -7,7 +7,8 @@
 // covers clip operations and edits. Preview uses <video>; rendering is ffmpeg.
 import { icon } from './icons.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
-import { engineTask } from './tools/media.js';
+import { engineTask, playableDuration, pictureArgs, audioArgs } from './shared/media.js';
+import { burnSubtitles } from './shared/subtitles.js';
 import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const fmtT = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
@@ -35,6 +36,7 @@ export function mountVideoStudio(host) {
       ${MENUS.map(([name, items]) => `<div class="menu"><button type="button" data-menu="${name}" aria-haspopup="true">${name}</button><div class="menu-list" hidden>${items.map(([label, act]) => `<button type="button" data-menu-action="${act}">${label}</button>`).join('')}</div></div>`).join('')}
       <span class="spacer"></span>
       <span data-export-result></span>
+      <button type="button" class="button secondary-button" data-export-stop hidden>Stop export</button>
       <button type="button" class="button primary-button" data-export>Export timeline</button>
     </div>
     <div class="editor-contextbar" data-contextbar>
@@ -251,7 +253,7 @@ export function mountVideoStudio(host) {
     v.muted = true;
     const url = URL.createObjectURL(file);
     const done = () => { URL.revokeObjectURL(url); v.removeAttribute('src'); };
-    v.onloadedmetadata = () => { resolve({ duration: v.duration || 0, w: v.videoWidth || 640, h: v.videoHeight || 360 }); done(); };
+    v.onloadedmetadata = async () => { const duration = await playableDuration(v); resolve({ duration: duration || 0, w: v.videoWidth || 640, h: v.videoHeight || 360 }); done(); };
     v.onerror = () => { reject(new Error('probe')); done(); };
     v.src = url;
   });
@@ -697,6 +699,7 @@ export function mountVideoStudio(host) {
     ctx.fillText(c.text.str, c.text.x * w, c.text.y * h);
     return new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
   };
+  const exportStop = $('[data-export-stop]');
   const exportStatus = text => { $('[data-export-status]').textContent = text; };
   const setExportProgress = text => {
     const bar = $('[data-export-progress]');
@@ -715,6 +718,13 @@ export function mountVideoStudio(host) {
     return link;
   };
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'video-studio').replace(/\.(mp4|webm|mkv|gif|mp3)$/i, '').trim() || 'video-studio');
+  // One job runs at a time, and a new one ends the one before.
+  const startJob = () => {
+    controller.abort();
+    exportStop.hidden = false;
+    return controller = new AbortController();
+  };
+  const endJob = run => { if (run === controller) exportStop.hidden = true; };
   const runExport = async ({ audioOnly = false } = {}) => {
     if (!clips.length) { say('Add clips first.'); return; }
     const format = audioOnly ? 'mp3' : $('[data-format]').value;
@@ -723,6 +733,7 @@ export function mountVideoStudio(host) {
     exportStatus('Rendering with ffmpeg…');
     $('[data-export-progress]').hidden = false;
     $('[data-export-progress]').value = 0;
+    const run = startJob();
     try {
       const textBlobs = [];
       const textInputOf = new Map();
@@ -734,9 +745,6 @@ export function mountVideoStudio(host) {
         }
       }
       const files = [...clips.map(c => c.file), ...textBlobs];
-      if (burnSubs) files.push(new File([subFile], 'subs.srt'));
-      controller.abort();
-      controller = new AbortController();
       const result = await engineTask(files, async job => {
         const hasAudio = [];
         for (let i = 0; i < clips.length; i++) {
@@ -783,7 +791,7 @@ export function mountVideoStudio(host) {
         else parts.push(`${concatInputs}concat=n=${n}:v=1:a=1[vcat][acat]`);
         let vLabel = 'vcat';
         if (!audioOnly && burnSubs) {
-          parts.push(`[vcat]subtitles=${job.names[job.names.length - 1]}[vsub]`);
+          parts.push(`[vcat]${await burnSubtitles(job, subFile, { width: target.w, height: target.h })}[vsub]`);
           vLabel = 'vsub';
         }
         if (!audioOnly && format === 'gif') {
@@ -802,25 +810,30 @@ export function mountVideoStudio(host) {
         } else if (format === 'gif') {
           args.push('-map', `[${vLabel}]`, outName);
         } else if (format === 'webm') {
-          args.push('-map', `[${vLabel}]`, '-map', '[acat]', '-c:v', 'libvpx-vp9', '-b:v', '0', '-crf', String(crf), '-c:a', 'libopus', '-b:a', '128k', outName);
+          args.push('-map', `[${vLabel}]`, '-map', '[acat]', ...pictureArgs('WebM', crf), ...audioArgs('WebM'), outName);
         } else {
           args.push('-map', `[${vLabel}]`, '-map', '[acat]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(crf), '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', outName);
         }
-        await job.exec(args);
-        const data = await job.ffmpeg.readFile(outName);
+        await job.exec(args, { seconds: clips.reduce((total, c) => total + segLen(c) / c.speed, 0) });
+        const data = await job.result(outName, { video: !audioOnly, audio: audioOnly });
         const mime = format === 'mp3' ? 'audio/mpeg' : format === 'gif' ? 'image/gif' : format === 'webm' ? 'video/webm' : format === 'mkv' ? 'video/x-matroska' : 'video/mp4';
         return new Blob([data], { type: mime });
-      }, { signal: controller.signal, progress: text => { exportStatus(text); setExportProgress(text); } });
+      }, { signal: run.signal, progress: text => { exportStatus(text); setExportProgress(text); say(text); } });
       const name = exportBaseName() + '.' + format;
       $('[data-export-progress]').value = 100;
       showDownload(result, name);
       exportStatus('Exported ' + name + ' (' + (result.size / 1024).toFixed(0) + ' KB).');
       say('Export ready: ' + name);
     } catch (error) {
-      exportStatus('Export failed: ' + String(error.message || error).slice(0, 160));
-      say('Export failed. See the export status line.');
-    }
+      if (run !== controller) return;
+      if (error.name === 'AbortError') { $('[data-export-progress]').hidden = true; exportStatus('Export stopped.'); say('Export stopped.'); }
+      else {
+        exportStatus('Export failed: ' + String(error.message || error).slice(0, 300));
+        say('Export failed. See the export status line.');
+      }
+    } finally { endJob(run); }
   };
+  exportStop.addEventListener('click', () => controller.abort());
   const doExport = () => runExport();
   $('[data-export]').addEventListener('click', doExport);
   $('[data-export2]').addEventListener('click', doExport);
@@ -828,18 +841,24 @@ export function mountVideoStudio(host) {
   $('[data-export-frame]').addEventListener('click', async () => {
     const c = clip();
     if (!c) { say('Select a clip first.'); return; }
+    const interrupted = exportStop.hidden ? '' : ' The export was stopped.';
     exportStatus('Grabbing frame…');
+    const run = startJob();
     try {
-      controller.abort();
-      controller = new AbortController();
       const blob = await engineTask([c.file], async job => {
         await job.exec(['-ss', String(video.currentTime || 0), '-i', job.names[0], '-frames:v', '1', 'frame.png']);
         const data = await job.ffmpeg.readFile('frame.png');
         return new Blob([data], { type: 'image/png' });
-      }, { signal: controller.signal, progress: text => { exportStatus(text); setExportProgress(text); } });
+      }, { signal: run.signal, progress: exportStatus });
       showDownload(blob, 'frame.png');
-      exportStatus('Frame saved at ' + Math.round(video.currentTime || 0) + 's.');
-    } catch { exportStatus('Frame grab failed.'); }
+      exportStatus('Frame saved at ' + Math.round(video.currentTime || 0) + 's.' + interrupted);
+    } catch (error) {
+      if (run !== controller) return;
+      exportStatus((error.name === 'AbortError' ? 'Frame grab stopped.' : 'Frame grab failed.') + interrupted);
+    } finally {
+      if (run === controller) $('[data-export-progress]').hidden = true;
+      endJob(run);
+    }
   });
   const PRESETS = [['Landscape 16:9', 16, 9, '1080'], ['Portrait 9:16', 9, 16, '1080'], ['Square 1:1', 1, 1, '1080'], ['Classic 4:3', 4, 3, '1080'], ['Wide 21:9', 21, 9, '1080'], ['Match first clip', 16, 9, 'orig']];
   const dialog = $('[data-create-dialog]');
@@ -956,6 +975,11 @@ export function mountVideoStudio(host) {
         const meta = savedVideo.clips[i];
         const file = new File([blob], meta.name || `clip-${i + 1}`, { type: blob.type || 'video/mp4' });
         const c = { ...meta, file, url: links.url(file, 'clip ' + (++clipCount)), thumb: '' };
+        // Version 1.1.0 stored browser recordings without their length and the end that follows from it.
+        if (!(c.duration > 0)) {
+          c.duration = (await probeVideo(file).catch(() => null))?.duration || 0;
+          c.trimEnd = c.trimEnd > (c.trimStart || 0) ? Math.min(c.trimEnd, c.duration) : c.duration;
+        }
         restored.push(c);
         makeThumb(c);
       }

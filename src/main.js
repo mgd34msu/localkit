@@ -124,7 +124,7 @@ let lastCountedTool = null;
 let attachHandler = null;
 const sniffedExts = new WeakMap();
 let cleanupWidget;
-let runSequence = 0;
+let runSequence = 0, releaseRun = null;
 let renderSequence = 0;
 const resultURLs = new Set();
 
@@ -642,7 +642,7 @@ function toolPage(item, paneIndex = 0, nextId = '') {
   ${dropBanner(item)}
   <div id="tool-widget"></div>
   ${item.run ? `<div class="tool-layout"><section class="tool-panel"><div class="panel-heading"><h2>Input</h2><button data-action="reset-tool" class="text-button">Reset</button></div>
-  <form id="tool-form" novalidate>${item.fields.map(fieldMarkup).join('')}<div class="form-actions"><button class="button primary-button" id="run" type="submit">${icon('zap', 17)} ${esc(item.action || 'Run tool')}</button>${item.preview ? `<button class="button secondary-button" data-tool-preview type="button">${icon('images', 16)} Preview</button>` : ''}</div></form></section>
+  <form id="tool-form" novalidate>${item.fields.map(fieldMarkup).join('')}<div class="form-actions"><button class="button primary-button" id="run" type="submit">${icon('zap', 17)} ${esc(item.action || 'Run tool')}</button>${item.preview ? `<button class="button secondary-button" data-tool-preview type="button">${icon('images', 16)} Preview</button>` : ''}<button class="button secondary-button" id="stop-run" type="button" hidden>Stop</button></div></form></section>
   <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><span class="result-tools"><button data-action="speak-result" class="icon-button" aria-label="Listen to result" title="Listen to result">${icon('media', 17)}</button><button data-action="print-result" class="icon-button" aria-label="Print result" title="Print result">${icon('printer', 17)}</button><button data-action="send-to" class="icon-button" aria-label="Send result to another tool" title="Send result to another tool">${icon('arrow', 17)}</button><button data-action="pin-result" class="icon-button" aria-label="Pin this result for comparison" title="Pin this result for comparison">${icon('pin', 17)}</button><button data-action="copy-rich" class="icon-button" aria-label="Copy result as rich text" title="Copy as rich text" hidden>${icon('clipboard', 17)}</button><button data-action="qr-result" class="icon-button" aria-label="Show result as QR code" title="Result QR code" hidden>${icon('qr', 17)}</button><button data-action="ics-export" class="icon-button" aria-label="Export dates in the result as a calendar file" title="Export dates (.ics)" hidden>${icon('calendar', 17)}</button><button data-action="save-folder" class="icon-button" aria-label="Save all result files into a folder" title="Save all files to a folder" hidden>${icon('folder', 17)}</button><button data-action="screen-ocr" class="icon-button" aria-label="OCR text from a screen capture" title="OCR screen capture">${icon('scan', 17)}</button><button data-action="download-all" class="icon-button" aria-label="Download all files as a ZIP archive" title="Download all files as a ZIP archive" hidden>${icon('archive', 17)}</button><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></span></div><div id="send-to-panel" class="send-panel" hidden></div><div id="result" class="result" aria-live="polite"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div><details class="log-drawer"><summary>Progress log</summary><ol id="tool-log"></ol></details></section></div>
   <section id="run-history" class="section" hidden><div class="section-head"><h2>Run history</h2><p>Restore an earlier result from this visit.</p></div><div class="history-chips"></div></section>` : ''}
   <section class="section related"><div class="section-head"><h2>Related tools</h2><a class="subtle-link" href="${groupHref(item.group)}">${groups[item.group].name} ${icon('chevron', 15)}</a></div>
@@ -965,6 +965,7 @@ function wireRecipesPage() {
 function render() {
   const renderID = ++renderSequence;
   runSequence++;
+  releaseRun = null;
   state.controller?.abort();
   cleanupWidget?.();
   cleanupWidget = null;
@@ -1742,6 +1743,16 @@ function wireForm(item, pending, root = document) {
   const form = root.querySelector('#tool-form');
   const result = root.querySelector('#result');
   const button = root.querySelector('#run');
+  const stopButton = root.querySelector('#stop-run');
+  let stopTimer;
+  const showStop = shown => {
+    clearTimeout(stopTimer);
+    if (shown) stopTimer = setTimeout(() => { stopButton.hidden = false; }, 400);
+    else {
+      if (document.activeElement === stopButton) { button.disabled = false; button.focus(); }
+      stopButton.hidden = true;
+    }
+  };
   const selected = new Map();
   const updatePresentation = item.id === 'pdf-presentation'
     ? presentationControls(result.closest('.output-panel'), form, () => run())
@@ -1771,6 +1782,24 @@ function wireForm(item, pending, root = document) {
     location.reload();
     return true;
   };
+  // Puts the form back to rest when its run ends or another one takes its place.
+  // `shown` is false while the result area holds progress text.
+  let shown = true;
+  const release = () => {
+    button.disabled = false;
+    form.removeAttribute('aria-busy');
+    showStop(false);
+    if (!shown) result.innerHTML = '<p class="result-note">Stopped.</p>';
+    shown = true;
+    if (releaseRun === release) releaseRun = null;
+  };
+  stopButton?.addEventListener('click', () => {
+    if (releaseRun !== release) return;
+    // Tools that watch the signal end at once. The result of any other one is ignored.
+    runSequence++;
+    state.controller?.abort();
+    release();
+  });
   async function run(reportErrors = true, preview = false) {
     if (!form.isConnected) return;
     if (!form.checkValidity()) {
@@ -1784,10 +1813,15 @@ function wireForm(item, pending, root = document) {
     }));
     const runID = ++runSequence;
     state.controller?.abort();
+    // Only one tool runs at a time, also when a page shows several.
+    if (releaseRun !== release) releaseRun?.();
+    releaseRun = release;
+    shown = true;
     state.controller = new AbortController();
     const signal = state.controller.signal;
     button.disabled = !item.live;
     form.setAttribute('aria-busy', 'true');
+    if (reportErrors) showStop(true);
     const progress = message => {
       const log = root.querySelector('#tool-log');
       if (log) {
@@ -1796,7 +1830,9 @@ function wireForm(item, pending, root = document) {
         log.append(entry);
         while (log.children.length > 100) log.firstElementChild.remove();
       }
-      if (runID === runSequence) result.innerHTML = `<p class="result-note">${esc(message)}</p>`;
+      if (runID !== runSequence) return;
+      result.innerHTML = `<p class="result-note">${esc(message)}</p>`;
+      shown = false;
     };
     const runStarted = performance.now();
     if (reportErrors) progress('Working…');
@@ -1804,6 +1840,7 @@ function wireForm(item, pending, root = document) {
       const output = await (preview ? item.preview : item.run)(values, { signal, progress });
       if (runID !== runSequence) return;
       showResult(result, output);
+      shown = true;
       const durationMs = Math.round(performance.now() - runStarted);
       const outputBytes = (output?.files || []).reduce((sum, file) => sum + (file.blob?.size || 0), 0);
       state.runHistory.unshift({ tool: item.id, output, time: Date.now(), durationMs, bytes: outputBytes });
@@ -1843,15 +1880,13 @@ function wireForm(item, pending, root = document) {
     } catch (error) {
       if (runID === runSequence && reloadForStaleChunk(error)) return;
       if (runID === runSequence && reportErrors) {
+        shown = true;
         const copy = document.querySelector('[data-action="copy"]');
         if (copy) copy.hidden = true;
         result.innerHTML = `<p class="error" role="alert">${esc(error.message || error)}</p>`;
       }
     } finally {
-      if (runID === runSequence) {
-        button.disabled = false;
-        form.removeAttribute('aria-busy');
-      }
+      if (runID === runSequence) release();
     }
   }
   function attachVisual(output) {

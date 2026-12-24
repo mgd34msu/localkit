@@ -1,0 +1,803 @@
+// Media engine: encoder settings, probing, time limit and Stop. Results are read with the system's ffprobe and ffmpeg.
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { toolCommand } from '../fixtures.mjs';
+
+let folder;
+const made = new Map();
+const path = (name) => {
+  if (!folder) {
+    folder = mkdtempSync(join(tmpdir(), 'localkit-media-'));
+    process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
+  }
+  return join(folder, name);
+};
+const source = (filter) => ['-f', 'lavfi', '-i', filter];
+const tone = (hz, seconds, rate = 48000) => source(`aevalsrc='0.4*sin(2*PI*${hz}*t)|0.3*sin(2*PI*${hz * 1.5}*t)+0.05*random(0)':s=${rate}:d=${seconds}`);
+const moving = (size, seconds, rate = 30) => source(`testsrc2=s=${size}:r=${rate}:d=${seconds}`);
+const h264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p'];
+const odd = 'format=yuv444p,crop=641:361:0:0:exact=1,format=yuv420p';
+const recipes = {
+  'clip.mp4': [...moving('640x360', 3), ...tone(440, 3), ...h264, '-c:a', 'aac'],
+  'large.mp4': [...moving('1280x720', 2, 25), ...source('sine=f=880:r=44100:d=2'), '-ac', '1', ...h264, '-c:a', 'aac'],
+  'vp9.webm': [...moving('640x360', 2), ...source('sine=f=880:r=48000:d=2'), '-ac', '2', '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '1M', '-c:a', 'libopus'],
+  'silent.mp4': [...moving('320x240', 2, 24), ...h264],
+  'black.mp4': [...source('color=black:s=640x360:r=25:d=3'), ...h264],
+  'long.mp4': [...moving('1280x720', 60), ...tone(440, 60), ...h264, '-c:a', 'aac'],
+  'odd.webm': [...moving('642x362', 2), ...tone(440, 2), '-vf', odd, '-c:v', 'libvpx', '-b:v', '1M', '-c:a', 'libopus'],
+  'odd.png': [...source('testsrc2=s=1366x768'), '-vf', 'format=rgb24,crop=1365:767:0:0:exact=1', '-frames:v', '1'],
+  'full-colour.mp4': [...moving('640x360', 2), '-c:v', 'libx264', '-pix_fmt', 'yuv444p'],
+  'camera.mov': [...moving('640x360', 2), ...tone(440, 2), ...h264, '-c:a', 'pcm_s16le'],
+  'surround.mkv': [...moving('640x360', 2), ...source("aevalsrc='0.3*sin(880*t)|0.3*sin(990*t)|0.2*sin(1100*t)|0.1*sin(300*t)|0.1*random(0)|0.1*random(1)':c=5.1:s=48000:d=2"), ...h264, '-c:a', 'ac3'],
+  'quad.wav': source('aevalsrc=0.3*sin(880*t)|0.3*sin(990*t)|0.1*random(0)|0.1*random(1):c=quad:s=48000:d=2'),
+  'bass.wav': source('aevalsrc=0.3*sin(880*t)|0.3*sin(990*t)|0.2*sin(400*t):c=2.1:s=48000:d=2'),
+  'cover.jpg': [...source('color=red:s=300x300'), '-frames:v', '1'],
+  'two.mp4': [...moving('640x360', 2), ...moving('320x240', 2, 25), ...tone(440, 2), '-map', '0', '-map', '1', '-map', '2', ...h264, '-c:a', 'aac'],
+  'old.mpg': [...moving('640x360', 2), ...tone(440, 2), '-c:v', 'mpeg2video', '-c:a', 'mp2'],
+  'order.avi': [...moving('640x360', 2), ...tone(440, 2), '-c:v', 'libx264', '-bf', '3', '-pix_fmt', 'yuv420p', '-c:a', 'libmp3lame'],
+  'stereo.wav': tone(440, 4, 44100),
+  'mono.wav': source('aevalsrc=0.5*sin(2*PI*440*t):s=44100:d=4'),
+  'stereo.flac': tone(440, 4),
+  'stereo.ogg': tone(440, 4),
+  'stereo.mp3': tone(440, 4),
+  // Written as a stream, so the header has no length, as in browser recordings.
+  'voice.webm': [...tone(440, 12), '-c:a', 'libopus', '-live', '1'],
+  'screen.webm': [...moving('640x360', 3), ...tone(440, 3), '-c:v', 'libvpx', '-b:v', '1M', '-c:a', 'libopus', '-live', '1'],
+};
+// Checks run side by side, and a page cannot read a chosen file any more once it is written again. So every file is
+// written only once. `args` returns the arguments that make it.
+const once = (name, args) => {
+  if (!made.has(name)) {
+    const list = args();
+    if (list.includes('-live')) writeFileSync(path(name), toolCommand('ffmpeg', ['-v', 'error', ...list, '-f', 'webm', '-']));
+    else toolCommand('ffmpeg', ['-v', 'error', '-y', ...list, path(name)]);
+    made.set(name, path(name));
+  }
+  return made.get(name);
+};
+const file = (name) => once(name, () => recipes[name]);
+const text = (name, contents) => {
+  if (made.get(name) !== contents) writeFileSync(path(name), contents);
+  made.set(name, contents);
+  return path(name);
+};
+const srt = (name, line) => text(name, `1\n00:00:00,500 --> 00:00:02,000\n${line}\n`);
+
+const cueList = (cues) => cues.map(([from, to, line], i) => `${i + 1}\n00:00:${String(from).padStart(2, '0')},000 --> 00:00:${String(to).padStart(2, '0')},000\n${line}\n`).join('\n');
+// clip.mp4 with two subtitle tracks.
+const withSubtitles = (name = 'subtitles.mkv', codec = 'srt') => once(name, () => {
+  const french = text('french.srt', cueList([[0, 1, 'Un'], [2, 3, 'Deux']])), german = text('german.srt', cueList([[1, 2, 'Eins']]));
+  return ['-i', file('clip.mp4'), '-i', french, '-i', german, '-map', '0', '-map', '1', '-map', '2', '-c', 'copy', '-c:s', codec, '-metadata:s:s:0', 'language=fra', '-metadata:s:s:1', 'language=deu'];
+});
+// A video with one subtitle track. The only cue of 'silent' is cut off, so its track holds nothing.
+const cueSets = { spoken: [[0, 1, 'Un'], [2, 3, 'Deux']], silent: [[40, 41, 'Never']], late: [[1, 2, 'Un'], [40, 41, 'Never']] };
+const withTrack = (cues, type, codec, video = 'clip.mp4') => once(`track-${cues}-${codec}.${type}`, () => [
+  '-i', file(video), '-i', text(cues + '.srt', cueList(cueSets[cues])), '-map', '0', '-map', '1', '-c', 'copy', '-c:s', codec, '-metadata:s:s:0', 'language=fra', ...(cues === 'silent' ? ['-t', '3'] : []),
+]);
+// Cues of one subtitle track as [start in whole seconds, text].
+const cuesOf = (from, track) => [...toolCommand('ffmpeg', ['-v', 'error', '-i', from, '-map', '0:s:' + track, '-f', 'srt', '-']).toString().matchAll(/(\d+):(\d+):(\d+),(\d+) -->.*\n(.*)/g)]
+  .map(([, h, m, s, ms, line]) => [Math.round(h * 3600 + m * 60 + Number(s) + ms / 1000), line.replace(/<[^>]*>/g, '')]);
+const withCover = () => once('cover.mp4', () => ['-i', file('clip.mp4'), '-i', file('cover.jpg'), '-map', '0', '-map', '1', '-c', 'copy', '-disposition:v:1', 'attached_pic']);
+
+let count = 0;
+// Saves a result, decodes it completely and returns what ffprobe says.
+function read({ name, bytes }) {
+  const saved = path(`${++count}-${name}`);
+  writeFileSync(saved, bytes);
+  const info = JSON.parse(toolCommand('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-show_chapters', '-of', 'json', saved]));
+  const of = (type) => info.streams.filter((stream) => stream.codec_type === type);
+  assert.equal(toolCommand('ffmpeg', ['-v', 'error', '-i', saved, '-f', 'null', '-']).toString(), '');
+  return { path: saved, seconds: Number(info.format.duration), chapters: info.chapters, video: of('video'), audio: of('audio'), subtitle: of('subtitle') };
+}
+const near = (actual, expected, tolerance, label) => assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: expected ${expected} ± ${tolerance}, got ${actual}`);
+function samples(from, start, seconds, rate = 16000) {
+  const raw = toolCommand('ffmpeg', ['-v', 'error', '-ss', String(start), '-i', from, '-t', String(seconds), '-map', '0:a:0', '-f', 's16le', '-ac', '1', '-ar', String(rate), '-']);
+  return Array.from({ length: raw.length / 2 }, (_, i) => raw.readInt16LE(i * 2) / 32768);
+}
+const rms = (values) => Math.sqrt(values.reduce((sum, value) => sum + value * value, 0) / values.length);
+const pitch = (values, rate = 16000) => (values.filter((value, i) => i && values[i - 1] <= 0 && value > 0).length * rate) / values.length;
+function brightest(from, second) {
+  const raw = toolCommand('ffmpeg', ['-v', 'error', '-ss', String(second), '-i', from, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
+  return raw.reduce((max, value) => Math.max(max, value), 0);
+}
+// Box around the text on a black picture and the average of its red, green and blue.
+function lettering(from, second, width = 640) {
+  const raw = toolCommand('ffmpeg', ['-v', 'error', '-ss', String(second), '-i', from, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+  let left = width, right = 0, colour = [0, 0, 0], dots = 0;
+  for (let i = 0; i < raw.length; i += 3) {
+    if (Math.max(raw[i], raw[i + 1], raw[i + 2]) < 100) continue;
+    const x = (i / 3) % width;
+    left = Math.min(left, x); right = Math.max(right, x); dots++;
+    colour = colour.map((sum, channel) => sum + raw[i + channel]);
+  }
+  return { wide: right - left + 1, colour: colour.map((sum) => sum / dots) };
+}
+const frameTimes = (from) => toolCommand('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'frame=pts_time', '-of', 'csv=p=0', from]).toString().trim().split('\n').map((line) => Number(line.split(',')[0]));
+const timeout = 150000;
+async function run(open, id, values, options) {
+  const result = await (await open(options)).runTool(id, values, { timeout: 100000 });
+  return { ...result, read: () => { assert.equal(result.error, undefined); return read(result.files[0]); } };
+}
+const failsWith = async (open, id, values, pattern) => {
+  const result = await run(open, id, values);
+  assert.match(result.error || 'no error', pattern);
+  assert.equal(result.files.length, 0);
+};
+// Notes the time limit of every engine command.
+const watchLimits = () => {
+  globalThis.engineLimits = [];
+  const send = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (message, ...rest) {
+    if (['EXEC', 'FFPROBE'].includes(message?.type)) globalThis.engineLimits.push(message.data.timeout);
+    return send.call(this, message, ...rest);
+  };
+};
+async function studioExport(open, { clip, subtitles, format = 'mp4', options }) {
+  const { page, openTool } = await open(options);
+  await openTool('video-suite');
+  const studio = page.locator('#tool-widget');
+  await studio.locator('[data-add-clips]').setInputFiles(clip);
+  await page.waitForFunction(() => /Timeline: 1/.test(document.querySelector('[data-timeline-info]').textContent));
+  if (subtitles) {
+    await studio.locator('[data-sub-file]').setInputFiles(subtitles);
+    await studio.locator('[data-burn-subs]').evaluate((box) => { box.checked = true; });
+  }
+  await studio.locator('[data-format]').evaluate((select, value) => { select.value = value; }, format);
+  await studio.locator('[data-export2]').evaluate((button) => button.click());
+  await page.waitForFunction(() => /^Exported|failed/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 100000 });
+  assert.match(await studio.locator('[data-export-status]').textContent(), /^Exported/);
+  const bytes = await studio.locator('[data-export-link] a').evaluate(async (link) => Array.from(new Uint8Array(await (await fetch(link.href)).arrayBuffer())));
+  return { page, bytes: Buffer.from(bytes) };
+}
+// `from` and `to` are positions of the sliders between 0 and 1.
+async function trimWidget(open, video, { from = 0, to = 1, note } = {}) {
+  const { page, openTool } = await open();
+  await openTool('video-trim-widget');
+  const widget = page.locator('#tool-widget'), status = widget.locator('[role=status]');
+  await widget.locator('[data-file]').setInputFiles(video);
+  await page.waitForFunction(() => /Loaded|could not/i.test(document.querySelector('#tool-widget [role=status]').textContent));
+  assert.match(await status.textContent(), /^Loaded/);
+  for (const [name, value] of [['start', from], ['end', to]]) await widget.locator(`[data-${name}]`).evaluate((slider, at) => { slider.value = at; slider.dispatchEvent(new Event('input', { bubbles: true })); }, value);
+  await widget.locator('[data-export]').click();
+  await page.waitForFunction(() => !document.querySelector('#tool-widget [data-export]').disabled, null, { timeout: 100000 });
+  assert.match(await status.textContent(), note || /^Trim exported \([^)]*\)\.$/);
+  const bytes = await widget.locator('[data-output] a').evaluate(async (link) => Array.from(new Uint8Array(await (await fetch(link.href)).arrayBuffer())));
+  return read({ name: 'trim.mp4', bytes: Buffer.from(bytes) });
+}
+
+const list = [
+  {
+    tool: 'video-joiner', name: 'LK-206 the subtitles of all clips are joined', timeout,
+    async run({ open }) {
+      const twice = [[[0, 'Un'], [2, 'Deux'], [3, 'Un'], [5, 'Deux']], [[1, 'Eins'], [4, 'Eins']]];
+      const cases = [
+        // Without encoding, into MKV and MP4.
+        [[withSubtitles(), withSubtitles()], 'MKV', /^Copied/, 'subrip', twice],
+        [[withSubtitles(), withSubtitles()], 'MP4', /^Copied/, 'mov_text', twice],
+        // The clips differ and only one of them has subtitles.
+        [[withSubtitles(), file('large.mp4')], 'MKV', /^Re-encoded/, 'subrip', [[[0, 'Un'], [2, 'Deux']], [[1, 'Eins']]]],
+        [[file('large.mp4'), withSubtitles()], 'WebM', /^Re-encoded/, 'webvtt', [[[2, 'Un'], [4, 'Deux']], [[3, 'Eins']]]],
+        [[withSubtitles('styled.mkv', 'ass'), withSubtitles('styled.mkv', 'ass')], 'MKV', /^Copied/, 'ass', twice],
+      ];
+      for (const [files, format, method, codec, cues] of cases) {
+        const result = await run(open, 'video-joiner', { files, format }), joined = result.read(), label = `${codec} in ${format}`;
+        assert.match(result.stats.Method, method, label);
+        assert.deepEqual(joined.subtitle.map((stream) => [stream.codec_name, stream.tags.language]), [[codec, 'fra'], [codec, 'deu']], label);
+        assert.deepEqual([0, 1].map((track) => cuesOf(joined.path, track)), cues, label);
+        if (codec !== 'ass') continue;
+        // Players skip a styled cue whose number they have seen.
+        const numbers = toolCommand('ffmpeg', ['-v', 'error', '-i', joined.path, '-map', '0:s:0', '-c', 'copy', '-f', 'data', '-']).toString().match(/\d+(?=,\d+,Default,)/g);
+        assert.equal(new Set(numbers).size, 4, 'numbers of the cues: ' + numbers);
+      }
+    },
+  },
+  ...[
+    ['SRT in MKV', 'MKV', 'mkv', 'srt', 'subrip'], ['ASS in MKV', 'MKV', 'mkv', 'ass', 'ass'], ['MP4', 'MP4', 'mp4', 'mov_text', 'mov_text'], ['WebVTT in WebM', 'WebM', 'webm', 'webvtt', 'webvtt', 'screen.webm'],
+  ].map(([label, format, type, codec, stored, video]) => ({
+    tool: 'video-joiner', name: 'LK-206 a clip whose subtitle track has no cues does not remove those of the others: ' + label, timeout,
+    async run({ open }) {
+      const [spoken, silent] = ['spoken', 'silent'].map((cues) => withTrack(cues, type, codec, video));
+      assert.deepEqual(cuesOf(silent, 0), []);
+      const cues = (clip) => [[clip * 3, 'Un'], [clip * 3 + 2, 'Deux']];
+      for (const [files, expected] of [[[spoken, silent, spoken], [...cues(0), ...cues(2)]], [[silent, spoken], cues(1)]]) {
+        const result = await run(open, 'video-joiner', { files, format }), joined = result.read();
+        assert.match(result.stats.Method, /^Copied/);
+        assert.equal(result.stats['Subtitle tracks'], '1');
+        assert.deepEqual(joined.subtitle.map((stream) => [stream.codec_name, stream.tags.language]), [[stored, 'fra']]);
+        assert.deepEqual(cuesOf(joined.path, 0), expected);
+      }
+      const none = await run(open, 'video-joiner', { files: [silent, silent], format });
+      assert.equal(none.read().subtitle.length, 0);
+      assert.match(none.stats.Method, /^Copied/);
+      assert.doesNotMatch(none.content, /Left out/);
+    },
+  })),
+  {
+    tool: 'video-joiner', name: 'LK-206 a cue that starts after the end of its clip does not move the cues of the next clip', timeout,
+    async run({ open }) {
+      const result = await run(open, 'video-joiner', { files: [withTrack('late', 'mkv', 'srt'), withTrack('spoken', 'mkv', 'srt')], format: 'MKV' });
+      assert.deepEqual(cuesOf(result.read().path, 0), [[1, 'Un'], [3, 'Un'], [5, 'Deux']]);
+    },
+  },
+  {
+    tool: 'video-joiner', name: 'LK-206 subtitles stored as pictures keep the entry that clears the screen', timeout,
+    async run({ open }) {
+      // A Blu-ray track of entries without a picture, at 0, 2 and, after the end of the clip, 3.5 s.
+      const drawn = once('drawn.mkv', () => {
+        const segment = (at, type, data) => {
+          const head = Buffer.from('PG\0\0\0\0\0\0\0\0\0\0\0', 'latin1');
+          head.writeUInt32BE(at * 90000, 2); head[10] = type; head.writeUInt16BE(data.length, 11);
+          return Buffer.concat([head, Buffer.from(data)]);
+        };
+        writeFileSync(path('drawn.sup'), Buffer.concat([0, 2, 3.5].flatMap((at, i) => [segment(at, 0x16, [2, 128, 1, 104, 16, 0, i, 128, 0, 0, 0]), segment(at, 0x80, [])])));
+        return ['-i', file('clip.mp4'), '-i', path('drawn.sup'), '-map', '0', '-map', '1', '-c', 'copy'];
+      });
+      const timesOf = (from) => toolCommand('ffprobe', ['-v', 'error', '-select_streams', 's', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', from]).toString().trim().split('\n').map((time) => Math.round(Number(time) * 10) / 10);
+      assert.deepEqual(timesOf(drawn), [0, 2, 3.5]);
+      const result = await run(open, 'video-joiner', { files: [drawn, file('clip.mp4'), drawn], format: 'MKV' });
+      assert.deepEqual(timesOf(result.read().path), [0, 2, 3.5, 6, 8, 9.5]);
+      const mp4 = await run(open, 'video-joiner', { files: [drawn, drawn], format: 'MP4' });
+      assert.equal(mp4.read().subtitle.length, 0);
+      assert.match(mp4.content, /Left out: 1 subtitle track that MP4 cannot hold/);
+    },
+  },
+  {
+    tool: 'video-joiner', name: 'LK-206 clips whose picture starts later than the sound keep all cues in time', timeout,
+    async run({ open }) {
+      // Picture from 1 to 4 s, the last cue after the end of the sound.
+      const delayed = once('delayed.mp4', () => ['-i', file('clip.mp4'), '-itsoffset', '1', '-i', file('clip.mp4'), '-i', text('delayed.srt', '1\n00:00:01,000 --> 00:00:02,000\nUn\n\n2\n00:00:03,400 --> 00:00:03,900\nDeux\n'), '-map', '1:v', '-map', '0:a', '-map', '2', '-c', 'copy', '-c:s', 'mov_text']);
+      for (const [last, method] of [[delayed, /^Copied/], [file('large.mp4'), /^Re-encoded/]]) {
+        const files = last === delayed ? [delayed, delayed] : [delayed, delayed, last];
+        const result = await run(open, 'video-joiner', { files, format: 'MKV' }), joined = result.read();
+        assert.match(result.stats.Method, method);
+        assert.deepEqual(cuesOf(joined.path, 0), [[1, 'Un'], [3, 'Deux'], [5, 'Un'], [7, 'Deux']]);
+        near(joined.seconds, last === delayed ? 8 : 10, 0.15, 'length');
+      }
+    },
+  },
+  {
+    tool: 'video-joiner', name: 'LK-206 a subtitle that lasts longer than its clip leaves no gap', timeout,
+    async run({ open }) {
+      const long = path('long-cue.mkv');
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', file('clip.mp4'), '-i', text('long-cue.srt', '1\n00:00:01,000 --> 00:00:20,000\nLong\n'), '-map', '0', '-map', '1', '-c', 'copy', '-c:s', 'srt', long]);
+      const result = await run(open, 'video-joiner', { files: [long, long], format: 'MKV' });
+      assert.match(result.stats.Method, /^Copied/);
+      const times = frameTimes(result.read().path);
+      assert.equal(times.length, 180);
+      near(times.at(-1), 6, 0.1, 'last picture');
+    },
+  },
+  {
+    tool: 'video-joiner', name: 'LK-206 clips that store sound and picture in another order', timeout,
+    async run({ open }) {
+      const turned = path('sound-first.mp4');
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', file('clip.mp4'), '-map', '0:a', '-map', '0:v', '-c', 'copy', turned]);
+      const result = (await run(open, 'video-joiner', { files: [file('clip.mp4'), turned], format: 'MP4' })).read();
+      near(result.seconds, 6, 0.1, 'length');
+      near(frameTimes(result.path).length, 180, 2, 'pictures');
+      near(pitch(samples(result.path, 4, 1)), pitch(samples(result.path, 1, 1)), 40, 'pitch of the second clip');
+    },
+  },
+  {
+    tool: 'hls-ladder', name: 'LK-119 the ZIP holds the subtitles of the video', timeout,
+    async run({ open }) {
+      const { files, error } = await run(open, 'hls-ladder', { files: withSubtitles(), ladder: '480p + 360p' });
+      assert.equal(error, undefined);
+      const saved = path('ladder.zip');
+      writeFileSync(saved, files[0].bytes);
+      const names = toolCommand('bsdtar', ['-tf', saved]).toString();
+      for (const height of [480, 360]) {
+        assert.match(names, new RegExp(`${height}/index_vtt\\.m3u8`));
+        const subtitle = toolCommand('bsdtar', ['-xOf', saved, height + '/index0.vtt']).toString();
+        assert.match(subtitle, /^WEBVTT[\s\S]*Un[\s\S]*Deux/);
+      }
+    },
+  },
+  {
+    tool: 'video-trim-widget', name: 'LK-688 LK-689 further video tracks and the cover picture are kept', timeout,
+    async run({ open }) {
+      const { video, audio } = await trimWidget(open, file('two.mp4'), { to: 0.5 });
+      assert.deepEqual([video.map((stream) => stream.width), audio.length], [[640, 320], 1]);
+      for (const from of [0, 0.35]) {
+        const cover = await trimWidget(open, withCover(), { from, to: 0.8 });
+        assert.deepEqual(cover.video.map((stream) => [stream.codec_name, stream.disposition.attached_pic]), [['h264', 0], ['mjpeg', 1]], 'from ' + from);
+        near(cover.seconds, 3 * (0.8 - from), 0.1, 'length');
+      }
+      const gif = path('gif-cover.mkv'), picture = path('cover.gif');
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', file('cover.jpg'), picture]);
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', file('clip.mp4'), '-attach', picture, '-metadata:s:t', 'mimetype=image/gif', '-c', 'copy', gif]);
+      assert.equal((await trimWidget(open, gif, { note: /cover picture was left out, because MP4 cannot hold it/ })).video.length, 1);
+    },
+  },
+  {
+    tool: 'subtitle-burner', name: 'LK-122 cues drawn by the browser have outlines as wide as those of the engine', timeout,
+    async run({ open }) {
+      // Two cues with the same letters in green and a red outline. The sign makes the browser draw the upper one.
+      const styled = ({ header = '', events = 'Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text', name = '' }) => {
+        const cue = (line) => `Dialogue: 0,0:00:00.00,0:00:03.00,Default,${events.includes('Effect') ? ',0,0,0,,' : ''}${line}\n`;
+        return text(name + '.ass', `[Script Info]\nScriptType: v4.00+\nPlayResX: 1280\nPlayResY: 720\n${header}\n
+[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,80,&H0000FF00,&H00FFFFFF,&H000000FF,&H00000000,0,0,0,0,100,100,0,0,1,8,0,2,10,10,20,1\n
+[Events]\nFormat: ${events}\n${cue('HHHH')}${cue('{\\an8}HHHH{\\1c&HFF&\\fs1}\u266a')}`);
+      };
+      const ssa = text('old.ass', `[Script Info]\nScriptType: v4.00\nPlayResX: 1280\nPlayResY: 720\n
+[V4 Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding
+Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
+[Events]\nFormat: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${['HHHH', '{\\an8}HHHH{\\1c&HFF&\\fs1}\u266a'].map((line) => `Dialogue: Marked=0,0:00:00.00,0:00:03.00,Default,,0,0,0,,${line}\n`).join('')}`);
+      const red = {};
+      for (const [name, subs] of [
+        ['pixels', styled({ name: 'pixels' })], ['units', styled({ name: 'units', header: 'ScaledBorderAndShadow: yes' })],
+        ['short', styled({ name: 'short', events: 'Layer, Start, End, Style, Text' })], ['ssa', ssa],
+      ]) {
+        const { path: result } = (await run(open, 'subtitle-burner', { files: file('black.mp4'), subs, format: 'MP4' })).read();
+        const raw = toolCommand('ffmpeg', ['-v', 'error', '-ss', '1', '-i', result, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+        red[name] = [0, 0];
+        for (let i = 0; i < raw.length; i += 3) if (raw[i] > 110 && raw[i + 1] < 110) red[name][i < raw.length / 2 ? 0 : 1]++;
+        near(red[name][0] / red[name][1], 1, 0.1, `${name}: outline of the browser and of the engine, ${red[name]} dots`);
+      }
+      // Eight pixels of the video, or eight units of a script that is twice as high as the video.
+      near(red.pixels[0] / red.units[0], 1.7, 0.2, 'outline without the header line');
+      near(red.short[0] / red.units[0], 1, 0.05, 'outline with shortened columns');
+    },
+  },
+  {
+    tool: 'video-suite', name: 'LK-119 Save frame during a Studio export leaves no Stop button behind', timeout,
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('video-suite');
+      await page.locator('[data-add-clips]').setInputFiles(file('long.mp4'));
+      await page.waitForFunction(() => /Timeline: 1/.test(document.querySelector('[data-timeline-info]').textContent));
+      const status = page.locator('[data-export-status]');
+      await page.locator('[data-export2]').evaluate((button) => button.click());
+      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 60000 });
+      await page.locator('[data-export-frame]').evaluate((button) => button.click());
+      await page.waitForFunction(() => /^Frame saved/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 60000 });
+      assert.match(await status.textContent(), /The export was stopped/);
+      assert.ok(await page.locator('[data-export-stop]').evaluate((button) => button.hidden));
+      assert.ok(await page.locator('[data-export-progress]').evaluate((bar) => bar.hidden));
+      // The other way round: an export takes the place of a frame that is being saved.
+      await page.locator('[data-export-frame]').evaluate((button) => button.click());
+      await page.locator('[data-export2]').evaluate((button) => button.click());
+      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 60000 });
+      await page.locator('[data-export-stop]').click();
+      await page.waitForFunction(() => document.querySelector('[data-export-status]').textContent === 'Export stopped.');
+      assert.ok(await page.locator('[data-export-stop]').evaluate((button) => button.hidden));
+    },
+  },
+  {
+    tool: 'video-suite', name: 'a recording in a timeline saved by 1.1.0 gets its length back', timeout,
+    async run({ open }) {
+      const { page, context, openTool } = await open();
+      await openTool('video-suite');
+      await page.locator('[data-add-clips]').setInputFiles([file('screen.webm'), file('clip.mp4')]);
+      await page.waitForFunction(() => JSON.parse(localStorage.getItem('localkit:autosave-video') || '{}').clips?.length === 2);
+      await context.addInitScript(() => {
+        const saved = JSON.parse(localStorage.getItem('localkit:autosave-video'));
+        saved.clips[0].duration = saved.clips[0].trimEnd = null;
+        localStorage.setItem('localkit:autosave-video', JSON.stringify(saved));
+      });
+      await openTool('video-suite');
+      await page.waitForFunction(() => /Timeline: 2/.test(document.querySelector('[data-timeline-info]').textContent));
+      assert.match(await page.locator('[data-timeline-info]').textContent(), /0:06 total/);
+      assert.match(await page.locator('[data-clip="0"]').textContent(), /0:03/);
+    },
+  },
+  {
+    tool: 'video-converter', name: 'LK-119 with two tools on a page, Stop ends only the run of its own form', timeout,
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('video-converter?chain=video-compress');
+      const [first, second] = [page.locator('#tool-form').first(), page.locator('[data-pane="1"] #tool-form')];
+      const results = page.locator('[data-pane="1"] #result');
+      for (const form of [first, second]) await form.locator('[name=files]').setInputFiles(file('long.mp4'));
+      await first.locator('#run').click();
+      await page.waitForFunction(() => /\d%/.test(document.querySelector('#result').textContent), null, { timeout: 60000 });
+      await second.locator('#run').click();
+      assert.ok(await first.locator('#stop-run').isHidden());
+      assert.ok(await first.locator('#run').isEnabled());
+      assert.equal(await page.locator('#result').first().textContent(), 'Stopped.');
+      await first.locator('#stop-run').evaluate((button) => button.click());
+      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-pane="1"] #result').textContent), null, { timeout: 60000 });
+      await second.locator('#stop-run').click();
+      assert.equal(await results.textContent(), 'Stopped.');
+      assert.ok(await second.locator('#run').isEnabled());
+    },
+  },
+  {
+    tool: 'subtitle-muxer', name: 'LK-611 the cover picture and further video tracks are kept, or a note says they are left out', timeout,
+    async run({ open }) {
+      for (const format of ['MP4', 'MKV']) {
+        const { video } = (await run(open, 'subtitle-muxer', { files: withCover(), subs: srt('cover.srt', 'Hello'), format })).read();
+        assert.deepEqual(video.map((stream) => [stream.codec_name, stream.disposition.attached_pic]), [['h264', 0], ['mjpeg', 1]], format);
+        assert.equal(video[1].width, 300);
+      }
+      const webm = await run(open, 'subtitle-muxer', { files: withCover(), subs: srt('cover.srt', 'Hello'), format: 'WebM' });
+      assert.equal(webm.read().video.length, 1);
+      assert.match(webm.content, /WebM cannot hold it: the cover picture\. Choose MKV/);
+      for (const [format, codec] of [['MP4', 'h264'], ['MKV', 'h264'], ['WebM', 'vp8']]) {
+        const { video } = (await run(open, 'subtitle-muxer', { files: file('two.mp4'), subs: srt('two.srt', 'Hello'), format })).read();
+        assert.deepEqual(video.map((stream) => [stream.codec_name, stream.width]), [[codec, 640], [codec, 320]], format);
+      }
+    },
+  },
+  ...['subtitle-burner', 'video-enhance', 'deinterlace-tool', 'deshake'].map((tool) => ({
+    tool, name: 'LK-122 LK-470 the cover picture and further video tracks are kept: ' + tool, timeout,
+    async run({ open }) {
+      const values = { ...(tool === 'deshake' ? {} : { format: 'MP4' }), ...(tool === 'subtitle-burner' ? { subs: srt('keep.srt', '\u266a Hello') } : {}) };
+      const cover = (await run(open, tool, { ...values, files: withCover() })).read();
+      assert.deepEqual(cover.video.map((stream) => [stream.codec_name, stream.disposition.attached_pic]), [['h264', 0], ['mjpeg', 1]]);
+      const two = (await run(open, tool, { ...values, files: file('two.mp4') })).read();
+      assert.deepEqual(two.video.map((stream) => stream.width), [640, 320]);
+    },
+  })),
+  {
+    tool: 'subtitle-muxer', name: 'LK-611 videos that do not state the time of every picture', timeout,
+    async run({ open }) {
+      for (const [name, format, codec] of [['old.mpg', 'MKV', 'mpeg2video'], ['order.avi', 'MKV', 'h264'], ['order.avi', 'MP4', 'h264']]) {
+        const result = (await run(open, 'subtitle-muxer', { files: file(name), subs: srt('time.srt', 'Hello'), format })).read();
+        assert.equal(result.video[0].codec_name, codec);
+        const times = frameTimes(result.path);
+        near(times.length, 60, 1, 'pictures');
+        assert.ok(times.every((time, i) => !i || time > times[i - 1]), `${name} to ${format}: pictures out of order`);
+      }
+    },
+  },
+  {
+    tool: 'audio-converter', name: 'LK-467 Opus output of four channels and of 2.1 sound', timeout,
+    async run({ open }) {
+      for (const [name, layout] of [['quad.wav', 'quad'], ['bass.wav', '5.1']]) {
+        const { audio } = (await run(open, 'audio-converter', { files: file(name), format: 'OPUS' })).read();
+        assert.deepEqual([audio[0].codec_name, audio[0].channel_layout], ['opus', layout]);
+      }
+    },
+  },
+  {
+    tool: 'subtitle-burner', name: 'LK-122 a sign from another font changes neither colour, slant nor size of the text', timeout,
+    async run({ open }) {
+      const cues = '1\n00:00:00,200 --> 00:00:01,000\n<font color="#ffff00">Yellow line</font>\n\n2\n00:00:01,200 --> 00:00:02,000\nplain <i>slanted</i> end\n';
+      const results = [];
+      for (const [name, contents] of [['plain.srt', cues], ['note.srt', cues + '\n3\n00:00:02,200 --> 00:00:02,800\n\u266a la la\n']]) {
+        results.push((await run(open, 'subtitle-burner', { files: file('black.mp4'), subs: text(name, contents), format: 'MP4' })).read().path);
+      }
+      for (const result of results) {
+        const { wide, colour } = lettering(result, 0.6);
+        // Native ffmpeg with Arial or its replacement: 84 pixels.
+        near(wide, 86, 4, 'width');
+        assert.ok(colour[0] > 120 && colour[1] > 120 && colour[2] < 70, 'yellow: ' + colour);
+      }
+      const [engine, browser] = results.map((result) => lettering(result, 1.6).wide);
+      near(browser, engine, 3, 'width of the second cue');
+      assert.ok(brightest(results[1], 2.5) > 200, 'the cue with the sign');
+    },
+  },
+  {
+    tool: 'video-suite', name: 'Video Studio exports a browser recording without a stored length', timeout,
+    async run({ open }) {
+      const { bytes } = await studioExport(open, { clip: file('screen.webm') });
+      near(read({ name: 'studio.mp4', bytes }).seconds, 3, 0.15, 'length');
+    },
+  },
+  {
+    tool: 'chapter-editor', name: 'Chapter Editor replaces the chapters that a file already has', timeout,
+    async run({ open }) {
+      const first = path('chapters.mp3');
+      const old = text('chapters.txt', ';FFMETADATA1\n' + [0, 1, 2].map((at) => `[CHAPTER]\nTIMEBASE=1/1\nSTART=${at}\nEND=${at + 1}\ntitle=Old ${at}\n`).join(''));
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', file('stereo.mp3'), '-i', old, '-map_chapters', '1', '-c', 'copy', first]);
+      const result = (await run(open, 'chapter-editor', { files: first, chapters: '00:00:00 One\n00:00:02 Two' })).read();
+      assert.deepEqual(result.chapters.map((chapter) => chapter.tags.title), ['One', 'Two']);
+    },
+  },
+  {
+    tool: 'video-speed', name: 'Video Speed states the new frame rate in MKV and WebM', timeout,
+    async run({ open }) {
+      for (const [format, speed] of [['MKV', 2], ['WebM', 2], ['WebM', 0.5]]) {
+        const { video, seconds } = (await run(open, 'video-speed', { files: file('clip.mp4'), speed, format })).read();
+        const [frames, per] = video[0].avg_frame_rate.split('/').map(Number);
+        near(frames / per, 30 * speed, 0.5, `${format} at ${speed}`);
+        near(seconds, 3 / speed, 0.15, 'length');
+      }
+    },
+  },
+  {
+    tool: 'video-converter', name: 'LK-119 a conversion has no time limit', timeout,
+    async run({ open }) {
+      const session = await open({ init: watchLimits });
+      const result = await session.runTool('video-converter', { files: file('silent.mp4'), format: 'MP4' }, { timeout: 100000 });
+      assert.equal(result.error, undefined);
+      const limits = await session.page.evaluate(() => globalThis.engineLimits);
+      assert.ok(limits.length && limits.every((limit) => limit === -1), 'limits: ' + limits);
+    },
+  },
+  {
+    tool: 'video-suite', name: 'LK-119 a Video Studio export has no time limit', timeout,
+    async run({ open }) {
+      const { page } = await studioExport(open, { clip: file('silent.mp4'), options: { init: watchLimits } });
+      const limits = await page.evaluate(() => globalThis.engineLimits);
+      assert.ok(limits.length && limits.every((limit) => limit === -1), 'limits: ' + limits);
+    },
+  },
+  {
+    tool: 'video-converter', name: 'LK-119 progress is shown and Stop ends the work', timeout,
+    async run({ open }) {
+      const { page, openTool } = await open({ plainHttp: true });
+      await openTool('video-converter');
+      await page.locator('#tool-form [name=files]').setInputFiles(file('long.mp4'));
+      await page.locator('#run').click();
+      await page.waitForFunction(() => /Processing media… \d+%/.test(document.querySelector('#result').textContent), null, { timeout: 60000 });
+      await page.locator('#stop-run').click();
+      assert.equal(await page.locator('#result').textContent(), 'Stopped.');
+      assert.ok(await page.locator('#run').isEnabled());
+      assert.ok(await page.locator('#stop-run').isHidden());
+      for (let i = 0; page.workers().length && i < 50; i++) await page.waitForTimeout(200);
+      assert.equal(page.workers().length, 0);
+      await page.locator('#tool-form [name=files]').setInputFiles(file('silent.mp4'));
+      await page.locator('#run').click();
+      await page.waitForSelector('#result a.download-link', { timeout: 60000 });
+    },
+  },
+  {
+    tool: 'video-suite', name: 'LK-119 Stop export ends a Studio export', timeout,
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('video-suite');
+      await page.locator('[data-add-clips]').setInputFiles(file('long.mp4'));
+      await page.waitForFunction(() => /Timeline: 1/.test(document.querySelector('[data-timeline-info]').textContent));
+      await page.locator('[data-export2]').evaluate((button) => button.click());
+      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 60000 });
+      assert.match(await page.locator('#tool-widget [role=status]').first().textContent(), /\d%/);
+      await page.locator('[data-export-stop]').click();
+      await page.waitForFunction(() => document.querySelector('[data-export-status]').textContent === 'Export stopped.');
+      assert.ok(await page.locator('[data-export-stop]').isHidden());
+    },
+  },
+  {
+    tool: 'video-compare', name: 'LK-119 Video Compare uses the smaller size, also with different frame rates', timeout,
+    async run({ open }) {
+      const side = (await run(open, 'video-compare', { files: file('clip.mp4'), other: file('large.mp4'), layout: 'Side by side', format: 'MP4' })).read();
+      assert.deepEqual([side.video[0].width, side.video[0].height], [1280, 360]);
+      const stacked = (await run(open, 'video-compare', { files: file('silent.mp4'), other: file('clip.mp4'), layout: 'Stacked', format: 'MP4' })).read();
+      assert.deepEqual([stacked.video[0].width, stacked.video[0].height], [320, 420]);
+    },
+  },
+  ...[
+    ['video-converter', {}], ['video-trim', { start: 1 }], ['mute-video', {}], ['video-enhance', {}], ['deinterlace-tool', {}],
+    ['video-compare', { other: 'vp9.webm' }], ['video-joiner', { files: ['clip.mp4', 'large.mp4'] }], ['subtitle-burner', { subs: true }],
+  ].map(([tool, values]) => ({
+    tool, name: 'LK-120 WebM output of a moving clip with stereo sound: ' + tool, timeout,
+    async run({ open }) {
+      const result = (await run(open, tool, {
+        ...values, format: 'WebM', files: [].concat(values.files || 'clip.mp4').map(file),
+        ...(values.other ? { other: file(values.other) } : {}), ...(values.subs ? { subs: srt('webm.srt', 'Hello') } : {}),
+      })).read();
+      assert.equal(result.video[0].codec_name, 'vp8');
+      assert.equal(result.audio[0]?.codec_name, tool === 'mute-video' ? undefined : 'opus');
+      near(result.seconds, tool === 'video-trim' ? 2 : tool === 'video-joiner' ? 5 : 3, 0.15, 'length');
+    },
+  })),
+  {
+    tool: 'video-suite', name: 'LK-120 Video Studio exports WebM', timeout,
+    async run({ open }) {
+      const { bytes } = await studioExport(open, { clip: file('clip.mp4'), format: 'webm' });
+      const result = read({ name: 'studio.webm', bytes });
+      assert.deepEqual([result.video[0].codec_name, result.audio[0].codec_name], ['vp8', 'opus']);
+      near(result.seconds, 3, 0.15, 'length');
+    },
+  },
+  {
+    tool: 'subtitle-burner', name: 'LK-122 burned subtitles are visible, and only while a cue is on', timeout,
+    async run({ open }) {
+      const vtt = text('cue.vtt', 'WEBVTT\n\n00:00.500 --> 00:02.000\nŻółć Привет\n');
+      for (const subs of [srt('cue.srt', 'Hello subtitle'), vtt]) {
+        const result = (await run(open, 'subtitle-burner', { files: file('black.mp4'), subs, format: 'MP4' })).read();
+        assert.ok(brightest(result.path, 1.2) > 200, 'no text at 1.2 s');
+        assert.ok(brightest(result.path, 0.2) < 40 && brightest(result.path, 2.5) < 40, 'text outside the cue');
+      }
+    },
+  },
+  {
+    tool: 'subtitle-burner', name: 'LK-122 cues that the bundled font cannot show are drawn by the browser', timeout,
+    async run({ open }) {
+      const result = (await run(open, 'subtitle-burner', { files: file('black.mp4'), subs: srt('other.srt', '字幕 ♪ مرحبا'), format: 'MP4' }, { plainHttp: true })).read();
+      assert.ok(brightest(result.path, 1.2) > 200, 'no text at 1.2 s');
+      assert.ok(brightest(result.path, 0.2) < 40 && brightest(result.path, 2.5) < 40, 'text outside the cue');
+    },
+  },
+  {
+    tool: 'video-suite', name: 'LK-122 Video Studio burns visible subtitles', timeout,
+    async run({ open }) {
+      const { bytes } = await studioExport(open, { clip: file('black.mp4'), subtitles: srt('studio.srt', 'Hello subtitle') });
+      const result = read({ name: 'studio.mp4', bytes });
+      assert.ok(brightest(result.path, 1.2) > 200, 'no text at 1.2 s');
+      assert.ok(brightest(result.path, 2.5) < 40, 'text outside the cue');
+    },
+  },
+  {
+    tool: 'video-joiner', name: 'LK-206 clips with other codecs, sizes, rates and channels play in full', timeout,
+    async run({ open }) {
+      for (const [second, seconds, hz] of [['vp9.webm', 5, 880], ['large.mp4', 5, 880]]) {
+        const result = (await run(open, 'video-joiner', { files: [file('clip.mp4'), file(second)], format: 'MP4' })).read();
+        near(Number(result.video[0].duration), seconds, 0.1, second + ' picture');
+        near(Number(result.audio[0].duration), seconds, 0.1, second + ' sound');
+        assert.deepEqual([result.video[0].width, result.video[0].height], [640, 360]);
+        near(pitch(samples(result.path, 3.5, 1)), hz, 15, second + ' pitch');
+      }
+    },
+  },
+  {
+    tool: 'video-joiner', name: 'LK-206 a silent clip first does not remove the sound of the next one', timeout,
+    async run({ open }) {
+      const result = (await run(open, 'video-joiner', { files: [file('silent.mp4'), file('clip.mp4')], format: 'MP4' })).read();
+      near(result.seconds, 5, 0.15, 'length');
+      assert.ok(rms(samples(result.path, 0.5, 1)) < 0.001, 'silence first');
+      assert.ok(rms(samples(result.path, 3, 1)) > 0.1, 'then sound');
+    },
+  },
+  {
+    tool: 'video-joiner', name: 'LK-206 equal clips are still copied without encoding', timeout,
+    async run({ open }) {
+      const result = await run(open, 'video-joiner', { files: [file('clip.mp4'), file('clip.mp4')], format: 'MP4' });
+      near(result.read().seconds, 6, 0.1, 'length');
+      assert.match(result.stats.Method, /^Copied/);
+    },
+  },
+  ...[
+    ['audio-converter', 'stereo.wav', 2], ['extract-audio', 'clip.mp4', 2], ['extract-audio', 'surround.mkv', 6], ['audio-joiner', 'stereo.wav', 2], ['normalize-audio', 'stereo.wav', 2],
+    ['vocal-remover', 'stereo.wav', 2],
+  ].map(([tool, input, channels]) => ({
+    tool, name: `LK-467 Opus output of ordinary sound: ${tool} ${input}`, timeout,
+    async run({ open }) {
+      const { audio } = (await run(open, tool, { files: tool === 'audio-joiner' ? [file(input), file('mono.wav')] : file(input), format: 'OPUS' })).read();
+      assert.deepEqual([audio[0].codec_name, audio[0].channels], ['opus', channels]);
+    },
+  })),
+  ...['subtitle-burner', 'deinterlace-tool', 'video-enhance', 'deshake', 'video-joiner', 'timelapse'].map((tool) => ({
+    tool, name: 'LK-470 odd picture sizes: ' + tool, timeout,
+    async run({ open }) {
+      const files = tool === 'timelapse' ? [file('odd.png')] : tool === 'video-joiner' ? [file('odd.webm'), file('odd.webm')] : file('odd.webm');
+      const { video } = (await run(open, tool, {
+        files, ...(['timelapse', 'deshake'].includes(tool) ? {} : { format: 'MP4' }), ...(tool === 'subtitle-burner' ? { subs: srt('odd.srt', 'Hello') } : {}),
+      })).read();
+      assert.deepEqual([video[0].width, video[0].height, video[0].pix_fmt], [...(tool === 'timelapse' ? [1366, 768] : [642, 362]), 'yuv420p']);
+    },
+  })),
+  {
+    tool: 'video-enhance', name: 'LK-470 the common colour format is used', timeout,
+    async run({ open }) {
+      const { video } = (await run(open, 'video-enhance', { files: file('full-colour.mp4'), format: 'MP4' })).read();
+      assert.equal(video[0].pix_fmt, 'yuv420p');
+    },
+  },
+  {
+    tool: 'audio-fade', name: 'LK-605 a recording without a stored length', timeout,
+    async run({ open }) {
+      const faded = (await run(open, 'audio-fade', { files: file('voice.webm'), from: 0, to: 2, format: 'WAV' })).read();
+      near(faded.seconds, 12, 0.1, 'faded length');
+      assert.ok(rms(samples(faded.path, 11.8, 0.15)) < rms(samples(faded.path, 9, 0.5)) / 4, 'fade at the end');
+      const ringtone = (await run(open, 'ringtone-maker', { files: file('voice.webm'), duration: 10, format: 'MP3' })).read();
+      near(ringtone.seconds, 10, 0.1, 'ringtone length');
+    },
+  },
+  {
+    tool: 'ringtone-maker', name: 'LK-606 a fade of 0 keeps a sharp start', timeout,
+    async run({ open }) {
+      for (const [tool, values] of [['audio-fade', { from: 0, to: 0, format: 'WAV' }], ['ringtone-maker', { duration: 3, fade: 0, format: 'MP3' }]]) {
+        const result = (await run(open, tool, { files: file('mono.wav'), ...values })).read();
+        near(rms(samples(result.path, 0.05, 0.1)) / rms(samples(result.path, 2, 0.5)), 1, 0.1, tool + ' start level');
+      }
+    },
+  },
+  {
+    tool: 'normalize-audio', name: 'LK-607 the sample rate stays', timeout,
+    async run({ open }) {
+      for (const [input, rate] of [['mono.wav', 44100], ['stereo.flac', 48000]]) {
+        for (const format of ['WAV', 'FLAC', 'OGG', 'M4A']) {
+          const { audio } = (await run(open, 'normalize-audio', { files: file(input), format })).read();
+          assert.equal(Number(audio[0].sample_rate), rate, input + ' to ' + format);
+        }
+      }
+    },
+  },
+  {
+    tool: 'subtitle-muxer', name: 'LK-611 WebM output from an H.264 video', timeout,
+    async run({ open }) {
+      const result = (await run(open, 'subtitle-muxer', { files: file('clip.mp4'), subs: srt('mux.srt', 'Hello'), format: 'WebM' })).read();
+      assert.deepEqual([result.video, result.audio, result.subtitle].map(([stream]) => stream.codec_name), ['vp8', 'opus', 'webvtt']);
+      near(result.seconds, 3, 0.15, 'length');
+    },
+  },
+  {
+    tool: 'subtitle-muxer', name: 'LK-612 subtitles that are already in the video stay', timeout,
+    async run({ open }) {
+      const first = path('first.mkv');
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', file('clip.mp4'), '-i', srt('first.srt', 'Original track'), '-map', '0', '-map', '1', '-c', 'copy', '-c:s', 'srt', '-metadata:s:s:0', 'language=fre', first]);
+      for (const format of ['MKV', 'MP4', 'WebM']) {
+        const result = (await run(open, 'subtitle-muxer', { files: first, subs: srt('second.srt', 'Second track'), format })).read();
+        assert.equal(result.subtitle.length, 2, format);
+        assert.equal(result.subtitle[0].tags.language, 'fre', format);
+        const texts = [0, 1].map((track) => toolCommand('ffmpeg', ['-v', 'error', '-i', result.path, '-map', '0:s:' + track, '-f', 'srt', '-']).toString());
+        assert.match(texts[0], /Original track/);
+        assert.match(texts[1], /Second track/);
+      }
+    },
+  },
+  {
+    tool: 'chapter-editor', name: 'LK-613 chapters are counted in the file that was written', timeout,
+    async run({ open }) {
+      const chapters = '00:00:00 One\n00:00:02 Two';
+      for (const name of ['stereo.wav', 'stereo.flac', 'stereo.ogg']) await failsWith(open, 'chapter-editor', { files: file(name), chapters }, /cannot hold chapters.*M4A/);
+      const kept = await run(open, 'chapter-editor', { files: file('stereo.mp3'), chapters });
+      assert.equal(kept.stats.Chapters, '2');
+      assert.deepEqual(kept.read().chapters.map((chapter) => chapter.tags.title), ['One', 'Two']);
+    },
+  },
+  {
+    tool: 'ringtone-maker', name: 'LK-615 songs with cover art', timeout,
+    async run({ open }) {
+      const song = path('song.mp3');
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', file('stereo.wav'), ...source('color=red:s=300x300'), '-map', '0', '-map', '1', '-frames:v', '1', '-c:a', 'libmp3lame', '-c:v', 'mjpeg', '-disposition:v', 'attached_pic', song]);
+      for (const format of ['M4A', 'OGG', 'MP3']) {
+        const result = (await run(open, 'ringtone-maker', { files: song, duration: 3, format })).read();
+        assert.deepEqual([result.video.length, result.audio.length], [0, 1], format);
+      }
+    },
+  },
+  {
+    tool: 'deshake', name: 'LK-617 a camera file with PCM sound', timeout,
+    async run({ open }) {
+      const { video, audio } = (await run(open, 'deshake', { files: file('camera.mov') })).read();
+      assert.deepEqual([video[0].codec_name, audio[0].codec_name], ['h264', 'aac']);
+    },
+  },
+  {
+    tool: 'video-trim-widget', name: 'LK-688 a browser recording without a stored length', timeout,
+    async run({ open }) {
+      near((await trimWidget(open, file('screen.webm'))).seconds, 3, 0.15, 'length');
+    },
+  },
+  {
+    tool: 'video-trim-widget', name: 'LK-689 odd picture sizes', timeout,
+    async run({ open }) {
+      const { video } = await trimWidget(open, file('odd.webm'));
+      assert.deepEqual([video[0].width, video[0].height, video[0].pix_fmt], [642, 362, 'yuv420p']);
+    },
+  },
+  {
+    tool: 'video-trim', name: 'LK-838 a start past the end is refused', timeout,
+    async run({ open }) {
+      for (const [tool, input, format] of [['video-trim', 'clip.mp4', 'MP4'], ['audio-trimmer', 'mono.wav', 'WAV'], ['extract-audio', 'clip.mp4', 'MP3'], ['ringtone-maker', 'mono.wav', 'MP3'], ['video-to-gif', 'clip.mp4']]) {
+        await failsWith(open, tool, { files: file(input), start: 20, ...(format ? { format } : {}) }, /start \(20 s\) is at or past the end/);
+      }
+    },
+  },
+  {
+    tool: 'video-crop', name: 'LK-909 an area past the edge is refused with the real size', timeout,
+    async run({ open }) {
+      await failsWith(open, 'video-crop', { files: file('clip.mp4'), w: 640, h: 360, x: 100, y: 0 }, /640 × 360/);
+      const turned = path('turned.mp4');
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-display_rotation', '90', '-i', file('clip.mp4'), '-c', 'copy', turned]);
+      await failsWith(open, 'video-crop', { files: turned, w: 640, h: 360, x: 0, y: 0 }, /360 × 640/);
+      const { video } = (await run(open, 'video-crop', { files: turned, w: 360, h: 600, x: 0, y: 40, format: 'MP4' })).read();
+      assert.deepEqual([video[0].width, video[0].height], [360, 600]);
+    },
+  },
+  {
+    tool: 'vocal-remover', name: 'LK-915 a mono recording is refused', timeout,
+    async run({ open }) {
+      await failsWith(open, 'vocal-remover', { files: file('mono.wav'), format: 'WAV' }, /stereo mix is needed/);
+    },
+  },
+];
+// The engines of several checks can keep the computer so busy that a page takes long to answer.
+export const checks = list.map((check) => ({
+  ...check,
+  run: ({ open, ...rest }) => check.run({
+    ...rest,
+    open: async (options) => {
+      const session = await open(options);
+      session.page.setDefaultTimeout(60000);
+      return session;
+    },
+  }),
+}));

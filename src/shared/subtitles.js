@@ -1,0 +1,287 @@
+// Subtitles in the picture. The media engine has no fonts of its own, so this gives it Noto Sans for
+// Latin, Greek, Cyrillic and Vietnamese. Cues with other characters are drawn by the browser, which uses the
+// fonts of the device, and laid over the video as pictures.
+
+const fontFiles = [
+  ['latin', '400', () => import('@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff?url')],
+  ['latin', '700', () => import('@fontsource/noto-sans/files/noto-sans-latin-700-normal.woff?url')],
+  ['latin-ext', '400', () => import('@fontsource/noto-sans/files/noto-sans-latin-ext-400-normal.woff?url')],
+  ['latin-ext', '700', () => import('@fontsource/noto-sans/files/noto-sans-latin-ext-700-normal.woff?url')],
+  ['cyrillic', '400', () => import('@fontsource/noto-sans/files/noto-sans-cyrillic-400-normal.woff?url')],
+  ['cyrillic', '700', () => import('@fontsource/noto-sans/files/noto-sans-cyrillic-700-normal.woff?url')],
+  ['cyrillic-ext', '400', () => import('@fontsource/noto-sans/files/noto-sans-cyrillic-ext-400-normal.woff?url')],
+  ['cyrillic-ext', '700', () => import('@fontsource/noto-sans/files/noto-sans-cyrillic-ext-700-normal.woff?url')],
+  ['greek', '400', () => import('@fontsource/noto-sans/files/noto-sans-greek-400-normal.woff?url')],
+  ['greek', '700', () => import('@fontsource/noto-sans/files/noto-sans-greek-700-normal.woff?url')],
+  ['greek-ext', '400', () => import('@fontsource/noto-sans/files/noto-sans-greek-ext-400-normal.woff?url')],
+  ['greek-ext', '700', () => import('@fontsource/noto-sans/files/noto-sans-greek-ext-700-normal.woff?url')],
+  ['vietnamese', '400', () => import('@fontsource/noto-sans/files/noto-sans-vietnamese-400-normal.woff?url')],
+  ['vietnamese', '700', () => import('@fontsource/noto-sans/files/noto-sans-vietnamese-700-normal.woff?url')],
+];
+const family = 'Noto Sans';
+const loadFonts = () => Promise.all(fontFiles.map(async ([subset, weight, load]) => {
+  const response = await fetch(new URL((await load()).default, location.href));
+  if (!response.ok) throw new Error('The subtitle font could not be loaded.');
+  return { name: `${subset}-${weight}.woff`, subset, weight, bytes: new Uint8Array(await response.arrayBuffer()) };
+}));
+
+// Text of a subtitle file: UTF-8, UTF-16 with a byte order mark, or else Windows-1252.
+export function subtitleText(bytes) {
+  const mark = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+  try { return new TextDecoder(mark, { fatal: mark === 'utf-8' }).decode(bytes); }
+  catch { return new TextDecoder('windows-1252').decode(bytes); }
+}
+const seconds = text => { const [h, m, s] = text.trim().split(':').map(Number); return h * 3600 + m * 60 + s; };
+const plain = text => text.replace(/\{[^}]*\}/g, '').replace(/\\N/g, '\n').replace(/\\n/g, ' ').replace(/\\h/g, '\u00a0');
+// The usual columns of ASS and of the older SSA files.
+const list = names => names.split(' ');
+const usualColumns = {
+  ass: {
+    styles: list('Name Fontname Fontsize PrimaryColour SecondaryColour OutlineColour BackColour Bold Italic Underline StrikeOut ScaleX ScaleY Spacing Angle BorderStyle Outline Shadow Alignment MarginL MarginR MarginV Encoding'),
+    events: list('Layer Start End Style Name MarginL MarginR MarginV Effect Text'),
+  },
+  ssa: {
+    styles: list('Name Fontname Fontsize PrimaryColour SecondaryColour TertiaryColour BackColour Bold Italic BorderStyle Outline Shadow Alignment MarginL MarginR MarginV AlphaLevel Encoding'),
+    events: list('Marked Start End Style Name MarginL MarginR MarginV Effect Text'),
+  },
+};
+// Splits an ASS or SSA file into lines and reads its styles and cues, whatever the order of their columns.
+// `scaledBorder` tells whether outlines are in the units of the file, or else in pixels of the video. Like the engine,
+// this takes a file without the header line as scaled when it has other columns than usual, as from old FFmpeg versions.
+export function readAss(source) {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  const styles = new Map(), cues = [];
+  let columns = [], usual = [], legacy = false, custom = false, stated;
+  const size = { width: 0, height: 0 };
+  lines.forEach((line, at) => {
+    if (/^\s*\[/.test(line)) {
+      const section = line.trim().toLowerCase();
+      if (/^\[v4/.test(section)) legacy = !section.includes('v4+');
+      columns = usual = usualColumns[legacy ? 'ssa' : 'ass'][section === '[events]' ? 'events' : 'styles'];
+    }
+    const [, key, rest] = line.match(/^\s*([\w ]+?)\s*:\s*(.*)$/) || [];
+    if (!key) return;
+    if (key === 'PlayResX') size.width = Number(rest);
+    if (key === 'PlayResY') size.height = Number(rest);
+    if (/^ScaledBorderAndShadow$/i.test(key)) stated = /^yes/i.test(rest) || Number.parseInt(rest, 10) > 0;
+    if (key === 'Format') {
+      columns = rest.split(',').map(name => usual.find(known => known.toLowerCase() === name.trim().toLowerCase()) || name.trim());
+      if (columns.join() !== usual.join()) custom = true;
+    }
+    if (key !== 'Style' && key !== 'Dialogue') return;
+    const parts = rest.split(',');
+    const values = [...parts.slice(0, columns.length - 1), parts.slice(columns.length - 1).join(',')];
+    const row = Object.fromEntries(columns.map((name, i) => [name, values[i] ?? '']));
+    if (key === 'Style') styles.set(row.Name.trim(), { ...row, at, columns, values, legacy });
+    else cues.push({ at, start: seconds(row.Start), end: seconds(row.End), style: row.Style.trim(), raw: row.Text, text: plain(row.Text) });
+  });
+  return { lines, styles, cues, size, scaledBorder: stated ?? custom };
+}
+// ASS font sizes are line heights. The engine takes them from the Windows metrics of the font: 1.124 em above and
+// 0.395 em below the baseline in Noto Sans, 1.117 em together in Arial.
+const ascent = 1.124, lineHeight = 1.519, enlarge = lineHeight / 1.117;
+const sized = value => Number(value) > 0 ? String(Math.round(Number(value) * enlarge * 100) / 100) : value;
+// The same file with every font replaced by the one the engine has, in letters as large as Arial would have.
+export function withOwnFont({ lines, styles }) {
+  const out = lines.map(line => /^\s*Dialogue\s*:/.test(line) ? line.replace(/\\fn[^\\}]*/g, '\\fn' + family).replace(/\\fs([\d.]+)/g, (_, value) => '\\fs' + sized(value)) : line);
+  for (const { at, columns, values } of styles.values()) out[at] = 'Style: ' + values.map((value, i) => columns[i] === 'Fontname' ? family : columns[i] === 'Fontsize' ? sized(value) : value).join(',');
+  return out;
+}
+
+const legacyAlignment = { 1: 1, 2: 2, 3: 3, 5: 7, 6: 8, 7: 9, 9: 4, 10: 5, 11: 6 };
+const color = (value, fallback) => {
+  // SSA files write colours as decimal numbers.
+  const [, digits, decimal] = String(value ?? '').match(/&H([\da-f]+)|^\s*(-?\d+)\s*$/i) || [];
+  const hex = (digits ?? (decimal && (Number(decimal) >>> 0).toString(16)))?.padStart(8, '0').slice(-8);
+  return hex ? `rgba(${[6, 4, 2].map(i => Number.parseInt(hex.slice(i, i + 2), 16)).join(',')},${(255 - Number.parseInt(hex.slice(0, 2), 16)) / 255})` : fallback;
+};
+// Text of a cue with its styling: one list per line of { text, bold, italic, underline, strike, size, fill, stroke }.
+// `size` is in the units of the file.
+export function cueLines(raw, style = {}, styles = new Map()) {
+  const on = value => Boolean(Number(value));
+  const base = from => ({ bold: on(from.Bold), italic: on(from.Italic), underline: on(from.Underline), strike: on(from.StrikeOut), size: Number(from.Fontsize) || 16, fill: color(from.PrimaryColour, '#fff'), stroke: color(from.legacy ? from.BackColour : from.OutlineColour, '#000') });
+  const start = base(style), names = { b: 'bold', i: 'italic', u: 'underline', s: 'strike' };
+  let now = start;
+  const lines = [[]];
+  for (const part of raw.split(/(\{[^}]*\})/)) {
+    if (/^\{.*\}$/s.test(part)) {
+      // Animated values, as in \t(\fs40), are not drawn.
+      for (const [, key, value] of part.replace(/\\t\((?:[^()]|\([^()]*\))*\)/g, '').matchAll(/\\(r|(?:fs|1c|3c|c|[bius])(?![a-z]))([^\\}]*)/g)) {
+        if (key === 'r') now = base(styles.get(value.trim()) || style);
+        else if (key === 'fs') now = { ...now, size: Number(value) || start.size };
+        else if (key === '3c') now = { ...now, stroke: color(value, start.stroke) };
+        else if (key === 'c' || key === '1c') now = { ...now, fill: color(value, start.fill) };
+        else now = { ...now, [names[key]]: value.trim() ? Number(value) === 1 || Number(value) >= 600 : start[names[key]] };
+      }
+      continue;
+    }
+    plain(part).split('\n').forEach((text, i) => {
+      if (i) lines.push([]);
+      if (text) lines.at(-1).push({ ...now, text });
+    });
+  }
+  return lines;
+}
+const rightToLeft = text => /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(text);
+// Pieces of one line in the order they are seen, left to right.
+export function inOrder(pieces) {
+  const base = rightToLeft(pieces.map(piece => piece.text).join(''));
+  // Spaces between two pieces belong to neither.
+  const parts = pieces.flatMap(piece => piece.text.split(/^(\s+)|(\s+)$/).filter(Boolean).map(text => ({ ...piece, text })));
+  const turned = parts.map(({ text }) => /[\p{L}\p{N}]/u.test(text) ? rightToLeft(text) !== base : null);
+  const groups = [];
+  parts.forEach((part, i) => {
+    // Spaces and signs follow the letters around them.
+    const turn = turned[i] ?? Boolean(turned.slice(0, i).findLast(value => value !== null) && turned.slice(i).find(value => value !== null));
+    if (turn && groups.at(-1)?.turn) groups.at(-1).list.push(part);
+    else groups.push({ turn, list: [part] });
+  });
+  if (base) groups.reverse();
+  else for (const { list } of groups) list.reverse();
+  return groups.flatMap(group => group.list);
+}
+const blob = canvas => new Promise((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('The subtitles could not be drawn.')), 'image/png'));
+// Parts of a list of cues between which the picture stays the same: [{ from, to, cues }], starting at 0.
+export function cueSpans(cues) {
+  const shown = cues.filter(cue => cue.end > cue.start);
+  const times = [...new Set([0, ...shown.flatMap(cue => [cue.start, cue.end])])].sort((a, b) => a - b);
+  return times.slice(0, -1).map((from, i) => ({ from, to: times[i + 1], cues: shown.filter(cue => cue.start <= from && cue.end > from) }));
+}
+async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) {
+  const faces = fonts.map((font, i) => new FontFace(`LocalKit subtitle ${i >> 1}`, font.bytes.slice().buffer, { weight: font.weight }));
+  await Promise.all(faces.map(face => face.load()));
+  for (const face of faces) document.fonts.add(face);
+  try {
+    const families = [...new Set(faces.map(face => face.family.replaceAll('"', '')))].map(name => `"${name}"`).join(', ') + ', sans-serif';
+    const scale = height / (ass.size.height || 288), scaleX = width / (ass.size.width || 384);
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    const words = new Intl.Segmenter(undefined, { granularity: 'word' });
+    const fontOf = piece => `${piece.italic ? 'italic ' : ''}${piece.bold ? 700 : 400} ${piece.line / lineHeight}px ${families}`;
+    const measure = pieces => pieces.reduce((total, piece) => { ctx.font = fontOf(piece); return total + ctx.measureText(piece.text).width; }, 0);
+    // The part of a line between two positions in its text.
+    const cut = (pieces, from, to) => {
+      let at = 0;
+      return pieces.flatMap(piece => {
+        const text = piece.text.slice(Math.max(0, from - at), Math.max(0, to - at));
+        at += piece.text.length;
+        return text ? [{ ...piece, text }] : [];
+      });
+    };
+    // Sizes are in units of the file. Outlines are in pixels of the video unless the file asks for the same units.
+    const layout = cue => {
+      const style = ass.styles.get(cue.style) || ass.styles.get('Default') || {};
+      const tag = pattern => cue.raw.match(pattern)?.[1];
+      const align = Number(tag(/\\an(\d)/) || legacyAlignment[tag(/\\a(\d+)/)] || (style.legacy ? legacyAlignment[Number(style.Alignment)] : Number(style.Alignment)) || 2);
+      const [left, right] = ['MarginL', 'MarginR'].map(name => Number(style[name] || 10) * scaleX);
+      const lines = cueLines(cue.raw, style, ass.styles).map(line => line.map(piece => ({ ...piece, line: piece.size * enlarge * scale })));
+      // Empty lines before and after the text are left out, those inside keep their height.
+      while (lines.length > 1 && !lines[0].some(piece => piece.text.trim())) lines.shift();
+      while (lines.length > 1 && !lines.at(-1).some(piece => piece.text.trim())) lines.pop();
+      const rows = lines.flatMap(pieces => {
+        const text = pieces.map(piece => piece.text).join('');
+        const ranges = [[0, 0]];
+        for (const { index, segment } of words.segment(text)) {
+          const [from] = ranges.at(-1), to = index + segment.length;
+          if (text.slice(from, index).trim() && measure(cut(pieces, from, to)) > width - left - right) ranges.push([index, to]);
+          else ranges.at(-1)[1] = to;
+        }
+        return ranges.map(([from, to]) => {
+          const part = text.slice(from, to), row = cut(pieces, from + part.length - part.trimStart().length, from + part.trimEnd().length);
+          return { pieces: row, wide: measure(row), tall: Math.max(...(row.length ? row : [{ line: (Number(style.Fontsize) || 16) * enlarge * scale }]).map(piece => piece.line)) };
+        });
+      });
+      const at = cue.raw.match(/\\pos\(\s*([\d.-]+)\s*,\s*([\d.-]+)/);
+      return { rows, align, at: at && [Number(at[1]) * scaleX, Number(at[2]) * scale], left, right, edge: Number(style.MarginV || 10) * scale, outline: Number(style.Outline ?? 1) * (ass.scaledBorder ? scale : 1) };
+    };
+    const spans = cueSpans(cues), layouts = new Map(cues.map(cue => [cue, layout(cue)]));
+    for (const span of spans) {
+      const used = { top: 0, middle: 0, bottom: 0 };
+      span.rows = span.cues.flatMap(cue => {
+        const box = layouts.get(cue), tall = box.rows.reduce((total, row) => total + row.tall, 0), column = (box.align - 1) % 3;
+        const place = box.align > 6 ? 'top' : box.align > 3 ? 'middle' : 'bottom';
+        const x = box.at ? box.at[0] : [box.left, width / 2 + (box.left - box.right) / 2, width - box.right][column];
+        const anchor = box.at ? box.at[1] : { top: box.edge + used.top, middle: height / 2 + used.middle, bottom: height - box.edge - used.bottom }[place];
+        let y = { top: anchor, middle: anchor - tall / 2, bottom: anchor - tall }[place];
+        if (!box.at) used[place] += tall;
+        return box.rows.map(row => {
+          const placed = { ...row, outline: box.outline, x: x - row.wide * column / 2, y };
+          y += row.tall;
+          return placed;
+        });
+      });
+    }
+    // Only the strip of the picture that holds text is drawn.
+    const all = spans.flatMap(span => span.rows);
+    const top = Math.max(0, Math.floor(Math.min(...all.map(row => row.y - row.outline)) - 2));
+    canvas.width = width;
+    canvas.height = Math.max(2, Math.min(height, Math.ceil(Math.max(...all.map(row => row.y + row.tall + row.outline)) + 2)) - top);
+    const save = async (name, rows) => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round'; ctx.textAlign = 'left';
+      for (const row of rows) {
+        const y = row.y - top + row.tall * ascent / lineHeight;
+        let x = row.x;
+        const placed = inOrder(row.pieces).map(piece => { const at = x, wide = measure([piece]); x += wide; return { ...piece, x: at, wide }; });
+        // Outlines first, so that none covers the letters beside it.
+        for (const outlined of row.outline > 0 ? [true, false] : [false]) for (const piece of placed) {
+          ctx.font = fontOf(piece);
+          ctx.direction = rightToLeft(piece.text) ? 'rtl' : 'ltr';
+          ctx.fillStyle = piece.fill; ctx.strokeStyle = piece.stroke; ctx.lineWidth = row.outline * 2;
+          const em = piece.line / lineHeight;
+          if (outlined) ctx.strokeText(piece.text, piece.x, y); else ctx.fillText(piece.text, piece.x, y);
+          for (const [shown, up] of [[piece.underline, -.125], [piece.strike, .3]]) if (shown) ctx[outlined ? 'strokeRect' : 'fillRect'](piece.x, y - up * em, piece.wide, em * .05);
+        }
+      }
+      await job.ffmpeg.writeFile(name, new Uint8Array(await (await blob(canvas)).arrayBuffer()), { signal: job.signal });
+    };
+    await save(prefix + '-none.png', []);
+    let list = 'ffconcat version 1.0\n';
+    for (const [i, span] of spans.entries()) {
+      const name = prefix + (span.rows.length ? `-${i}.png` : '-none.png');
+      if (span.rows.length) await save(name, span.rows);
+      if (i % 20 === 0) job.progress(`Drawing subtitles… ${i + 1} of ${spans.length}`);
+      list += `file ${name}\nduration ${(span.to - span.from).toFixed(3)}\n`;
+    }
+    await job.ffmpeg.writeFile(prefix + '.txt', list + `file ${prefix}-none.png\nduration 0.04\n`, { signal: job.signal });
+    return `null[lkpicture];movie=${prefix}.txt:f=concat,setpts=PTS-STARTPTS[lkcues];[lkpicture][lkcues]overlay=0:${top}:eof_action=pass`;
+  } finally { for (const face of faces) document.fonts.delete(face); }
+}
+
+// Prepares a subtitle file inside an engineTask job for a picture of the given size and returns the video filter
+// that draws it. The filter takes one picture stream and gives one, so other filters and labels can surround it.
+// When one job draws on several pictures, each needs its own `name` for the files it writes.
+export async function burnSubtitles(job, file, { width, height, name = 'cue' }) {
+  const text = subtitleText(new Uint8Array(await file.arrayBuffer()));
+  const styled = /^\s*\[Script Info\]/im.test(text);
+  let source = text.replace(/^\uFEFF/, '');
+  if (!styled) {
+    const name = /^\s*WEBVTT/.test(source) ? 'burn.vtt' : 'burn.srt';
+    await job.ffmpeg.writeFile(name, new TextEncoder().encode(source), { signal: job.signal });
+    try { await job.exec(['-i', name, 'converted.ass']); }
+    catch (error) {
+      if (job.signal?.aborted) throw error;
+      throw new Error('The subtitle file could not be read. Choose an SRT, VTT or ASS file.');
+    }
+    source = await job.ffmpeg.readFile('converted.ass', 'utf8', { signal: job.signal });
+  }
+  const ass = readAss(source);
+  const cues = ass.cues.filter(cue => cue.text.trim() && cue.end > cue.start);
+  if (!cues.length) throw new Error('No subtitle cues were found in this file.');
+  const [{ parse }, fonts] = await Promise.all([import('opentype.js'), loadFonts()]);
+  const known = fonts.filter(font => font.weight === '400').map(font => parse(font.bytes.slice().buffer));
+  const has = new Map();
+  const canDraw = char => /[\s\p{Cf}]/u.test(char) || (has.get(char) ?? has.set(char, known.some(font => font.charToGlyphIndex(char) > 0)).get(char));
+  const foreign = cues.filter(cue => !/\\p[1-9]/.test(cue.raw) && ![...cue.text].every(canDraw));
+  // Plain subtitles get one look throughout. In a styled file the engine keeps drawing the cues it can.
+  const drawn = foreign.length && !styled ? cues : foreign;
+  const lines = withOwnFont(ass);
+  for (const cue of drawn) lines[cue.at] = '';
+  await job.ffmpeg.writeFile('burn.ass', new TextEncoder().encode(lines.join('\n')), { signal: job.signal });
+  await job.ffmpeg.createDir('/subtitle-fonts', { signal: job.signal }).catch(() => {});
+  for (const font of fonts) await job.ffmpeg.writeFile('/subtitle-fonts/' + font.name, font.bytes.slice(), { signal: job.signal });
+  const filters = [];
+  if (drawn.length < cues.length) filters.push('subtitles=burn.ass:fontsdir=/subtitle-fonts');
+  if (drawn.length) filters.push(await drawCues(job, ass, drawn, fonts, { width, height, name }));
+  return filters.join(',');
+}
