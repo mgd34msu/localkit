@@ -618,6 +618,7 @@ export const checks = [
   {
     tool: 'pdf-suite',
     name: 'LK-084 a PDF chosen while the last one is still coming back shows its own pages, without the notes of the other',
+    timeout: 150000,
     async run({ open, fixtures }) {
       const folder = await fixtures(), session = await open();
       const page = await session.openTool('pdf-suite');

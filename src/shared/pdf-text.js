@@ -6,10 +6,11 @@
 //   type.regular.draw(page, 'Łódź ₹5', { x: 48, y, size: 11, color: rgb(0, 0, 0) });
 //   type.note();   // '' or a sentence for the user
 //
+// type.page and type.pageBold write in Liberation Sans alone, for page-text.js, which shows the same text in the browser.
 // Every text has to be named in pdfText() or in use() before it is measured or drawn.
 // Liberation Sans, which is installed for showing PDFs, has the line drawing, block, card and music signs the others lack.
 const served = name => async () => ({ default: `/pdf-assets/standard_fonts/${name}.ttf` });
-const files = {
+export const files = {
   regular: {
     latin: () => import('@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff?url'),
     'latin-ext': () => import('@fontsource/noto-sans/files/noto-sans-latin-ext-400-normal.woff?url'),
@@ -57,10 +58,17 @@ export const subsets = ranges({
 export const signs = ranges({
   liberation: '2017 203c 203e 207f 2105 2126 212e 215b-215e 2190-2195 21a8 2202 2206 220f 2211-2212 2215 2219-221a 221e-221f 2229 222b 2248 2260-2261 2264-2265 2302 2310 2320-2321 2500 2502 250c 2510 2514 2518 251c 2524 252c 2534 253c 2550-256c 2580 2584 2588 258c 2590-2593 25a0-25a1 25aa-25ac 25b2 25ba 25bc 25c4 25ca-25cb 25cf 25d8-25d9 25e6 263a-263c 2640 2642 2660 2663 2665-2666 266a-266c',
 });
-const covers = (name, code) => (subsets[name] || signs[name]).some(([from, to = from]) => code >= from && code <= to);
+const within = (list, code) => list.some(([from, to = from]) => code >= from && code <= to);
+const covers = (name, code) => within(subsets[name] || signs[name], code);
+// All characters that Liberation Sans has, in regular and bold.
+const { liberation } = ranges({
+  liberation: '20-7e a0-17f 192 1fa-1ff 218-21b 2c6-2c7 2c9 2d8-2dd 37e 384-38a 38c 38e-3a1 3a3-3ce 400-45f 472-473 490-491 1e80-1e85 1ef2-1ef3 2010-2011 2013-2015 2017-201e 2020-2022 2026 2030 2032-2033 2039-203a 203c 203e 2044 207f 20a3-20a4 20a7 20ac 2105 2113 2116 2122 2126 212e 215b-215e 2190-2195 21a8 2202 2206 220f 2211-2212 2215 2219-221a 221e-221f 2229 222b 2248 2260-2261 2264-2265 2302 2310 2320-2321 2500 2502 250c 2510 2514 2518 251c 2524 252c 2534 253c 2550-256c 2580 2584 2588 258c 2590-2593 25a0-25a1 25aa-25ac 25b2 25ba 25bc 25c4 25ca-25cb 25cf 25d8-25d9 25e6 263a-263c 2640 2642 2660 2663 2665-2666 266a-266c fb01-fb02',
+});
+export const inLiberation = code => within(liberation, code);
+export const inNoto = code => Object.values(subsets).some(list => within(list, code));
 
 const fetched = new Map();
-function loadFont(face, subset) {
+export function loadFont(face, subset) {
   const key = face + subset;
   if (!fetched.has(key)) {
     const bytes = files[face][subset]().then(({ default: url }) => fetch(url)).then(response => {
@@ -105,7 +113,8 @@ export function breather(signal) {
 const special = /[\p{M}\p{Cf}\p{Cc}\p{Extended_Pictographic}\p{Regional_Indicator}\p{Cs}\u{10000}-\u{10ffff}\u115f\u1160\u3164]/u;
 const invisible = /[\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-const clusters = function* (text) {
+// The characters of a text as a reader counts them: letters with their marks and joined emoji are one.
+export const clusters = function* (text) {
   if (!special.test(text)) { yield* text; return; }
   for (const { segment } of graphemes.segment(text)) yield segment;
 };
@@ -118,6 +127,7 @@ export function beginning(text, limit) {
 // The same letter in a form the fonts have: spaces and hyphens of special width, ligatures, full-width letters.
 const plain = value => value.normalize('NFC').replace(/[\ufb00-\ufb06\uff01-\uff5e]/g, char => char.normalize('NFKC'))
   .replace(/[^\S\r\n\t\v\f\u0085\u2028\u2029]/g, ' ').replace(/[\u2010\u2011]/g, '-');
+export { plain as writtenForm };
 const breakable = value => value.normalize('NFC').replace(/[\ufb00-\ufb06\uff01-\uff5e]/g, char => char.normalize('NFKC')).replace(/[\u2010\u2011]/g, '-');
 const codes = text => Array.from(text, char => char.codePointAt(0));
 const joinedText = /[\S\u00a0\u2007\u202f]+/g;
@@ -145,9 +155,9 @@ class Face {
     for (const code of [...wanted].sort((a, b) => a - b)) {
       if (this.has(code) || String.fromCodePoint(code).replace(invisible, '') === '') continue;
       if (/\s/.test(String.fromCodePoint(code))) continue;
-      for (const [set, subset] of this.shared.order[this.name]) {
+      for (const [set, subset, whole] of this.shared.order[this.name]) {
         if (this.has(code)) break;
-        if (covers(subset, code) && !this.parts.has(set + subset)) this.parts.set(set + subset, await this.shared.part(set, subset));
+        if ((whole || covers(subset, code)) && !this.parts.has(set + subset)) this.parts.set(set + subset, await this.shared.part(set, subset));
       }
       if (this.has(code)) continue;
       for (const symbols of ['Symbol', 'ZapfDingbats']) if (!this.has(code) && this.shared.symbols(symbols).includes(code)) this.parts.set(symbols, await this.shared.part(symbols));
@@ -412,7 +422,7 @@ function addOutline(id) {
   return this.glyf.length - 1;
 }
 // `load(face, subset)` returns the bytes of a font file; tests outside the browser pass their own.
-export async function pdfText(document, { regular, bold, mono, load = loadFont } = {}) {
+export async function pdfText(document, { regular, bold, mono, page, pageBold, load = loadFont } = {}) {
   const [lib, { default: fontkit }] = await Promise.all([import('pdf-lib'), import('@pdf-lib/fontkit')]);
   globalThis.regeneratorRuntime ??= generatorRuntime;
   document.registerFontkit(fontkit);
@@ -424,6 +434,9 @@ export async function pdfText(document, { regular, bold, mono, load = loadFont }
     order: {
       regular: Object.keys(files.regular).map(subset => ['regular', subset]),
       bold: Object.keys(files.bold).map(subset => ['bold', subset]),
+      // Liberation Sans alone, whose letters are as wide as those of Helvetica and Arial.
+      page: [['regular', 'liberation', true]],
+      pageBold: [['bold', 'liberation', true]],
       mono: [...Object.keys(files.mono).map(subset => ['mono', subset]), ...Object.keys(files.regular).map(subset => ['regular', subset])],
     },
     symbols: name => lists[name] ??= embedder(name),
@@ -495,8 +508,8 @@ endcmap CMapName currentdict /CMap defineresource pop end end`)));
       return part;
     },
   };
-  const type = { regular: new Face(shared, 'regular'), bold: new Face(shared, 'bold'), mono: new Face(shared, 'mono') };
-  for (const [name, texts] of Object.entries({ regular, bold, mono })) if (texts) await type[name].use(texts);
+  const type = { regular: new Face(shared, 'regular'), bold: new Face(shared, 'bold'), mono: new Face(shared, 'mono'), page: new Face(shared, 'page'), pageBold: new Face(shared, 'pageBold') };
+  for (const [name, texts] of Object.entries({ regular, bold, mono, page, pageBold })) if (texts) await type[name].use(texts);
   return {
     ...type,
     // Characters met so far that no installed font has.

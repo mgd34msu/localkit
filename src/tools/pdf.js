@@ -10,6 +10,7 @@ import { embedPicture, pictureForPDF } from '../shared/pdf-image.js';
 import { assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData } from '../shared/pdf-pages.js';
 import { damagedError, foreignError, needsPassword, openFile as loadPDF, passwordError, qpdfMessages, runQpdf, withPassword } from '../shared/pdf-open.js';
 import { eraseText } from '../shared/pdf-erase.js';
+import { viewFiles } from '../shared/pdf-view.js';
 import { breather, pdfText, splitLines } from '../shared/pdf-text.js';
 import { UNSPACED, countWords, slug } from '../shared/words.js';
 import { diffTextLines } from '../shared/diff.js';
@@ -41,9 +42,7 @@ export async function pdfView(file, password) {
   pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
   return withPassword(password, async key => {
     const request = pdfjs.getDocument({
-      data: await bytesOf(file), password: key, isEvalSupported: false, enableXfa: false,
-      cMapUrl: '/pdf-assets/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdf-assets/standard_fonts/',
-      wasmUrl: '/pdf-assets/wasm/', iccUrl: '/pdf-assets/iccs/',
+      data: await bytesOf(file), password: key, isEvalSupported: false, enableXfa: false, ...viewFiles,
     });
     try { return await request.promise; }
     catch (error) {

@@ -8,6 +8,7 @@
 // come from shared/timeline.js. Rendering is ffmpeg.
 import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
+import { imageBlob } from './shared/canvas.js';
 import { audioArgs, engineTask, needTrack, pictureArgs, pictureSize, pixelAspect, playableDuration, storedDuration } from './shared/media.js';
 import { hasSound } from './shared/sound-tracks.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, onFiles, sameState, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
@@ -804,7 +805,7 @@ export function mountVideoStudio(host) {
     const texts = await Promise.all(list.map(async (c, i) => {
       if (!picture || !c.text?.str) return null;
       const { canvas, area } = drawText(c.text, frame);
-      return { x: area.x, y: area.y, file: new File([await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))], `text${i}.png`) };
+      return { x: area.x, y: area.y, file: new File([await imageBlob(canvas)], `text${i}.png`) };
     }));
     for (const text of texts) if (text) { text.at = files.length + letters.length; letters.push(text.file); }
     return engineTask([...files, ...letters], async job => {

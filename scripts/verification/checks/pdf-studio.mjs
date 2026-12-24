@@ -9,9 +9,9 @@ import { pdfFile } from '../pdf-samples.mjs';
 import { difference, hasInk, qpdfCheck, readPdf, render, words } from '../pdf-read.mjs';
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-const file = (name, buffer, mimeType = 'application/pdf') => ({ name, mimeType, buffer: Buffer.from(buffer) });
+export const file = (name, buffer, mimeType = 'application/pdf') => ({ name, mimeType, buffer: Buffer.from(buffer) });
 // Every page has its own number and, unless told otherwise, its own size.
-const manyPages = (count, { size = (n) => [400 + (n % 3) * 60, 500 - (n % 4) * 50], rotate = () => 0 } = {}) => {
+export const manyPages = (count, { size = (n) => [400 + (n % 3) * 60, 500 - (n % 4) * 50], rotate = () => 0 } = {}) => {
   const numbers = Array.from({ length: count }, (_, i) => i + 1);
   return pdfFile({
     1: '<< /Type /Catalog /Pages 2 0 R >>',
@@ -26,7 +26,7 @@ const manyPages = (count, { size = (n) => [400 + (n % 3) * 60, 500 - (n % 4) * 5
     })),
   });
 };
-const letter = (count, options) => manyPages(count, { size: () => [612, 792], ...options });
+export const letter = (count, options) => manyPages(count, { size: () => [612, 792], ...options });
 async function inFolder(work) {
   const folder = await mkdtemp(join(tmpdir(), 'localkit-studio-'));
   try { return await work(folder); } finally { await rm(folder, { recursive: true }); }
@@ -36,11 +36,11 @@ const protect = (bytes, user, owner, bits = '256') => inFolder(async (folder) =>
   execFileSync('qpdf', ['--encrypt', user, owner, bits, '--modify=none', ...(bits === '256' ? [] : ['--use-aes=y']), '--', join(folder, 'in.pdf'), join(folder, 'out.pdf')]);
   return readFile(join(folder, 'out.pdf'));
 });
-const picture = (...options) => execFileSync('magick', options, { maxBuffer: 1e8 });
+export const picture = (...options) => execFileSync('magick', options, { maxBuffer: 1e8 });
 
-const statusOf = (page) => page.evaluate(() => document.querySelector('#tool-widget [role=status]')?.textContent || '');
+export const statusOf = (page) => page.evaluate(() => document.querySelector('#tool-widget [role=status]')?.textContent || '');
 // PDF Studio with real mouse input. Positions are shares of the page as the preview shows it.
-async function studio(open, input, options) {
+export async function studio(open, input, options) {
   const session = await open({ viewport: { width: 1400, height: 1200 }, ...options });
   const page = await session.openTool('pdf-suite');
   const at = async (x, y) => { const box = await page.locator('[data-rotor]').boundingBox(); return [box.x + box.width * x, box.y + box.height * y]; };

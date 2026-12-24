@@ -11,6 +11,7 @@ import { packageFiles } from './tools/files.js';
 import { makeAutosaver, storedAs } from './autosave.js';
 import { canvasOf, imageBlob, isOpaque } from './shared/canvas.js';
 import { loadProblem } from './shared/loading.js';
+import { pageStamps, paintText, prepareText, styleText, textFonts, textWidth, textWriter } from './shared/page-text.js';
 import { embedPicture, pictureForPDF } from './shared/pdf-image.js';
 import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, isPicture, pictureOf, PICTURES } from './shared/pictures.js';
@@ -119,6 +120,7 @@ export function mountPdfStudio(host) {
               <canvas data-preview></canvas>
               <div data-annotations class="annotation-layer"></div>
               <canvas data-scribble class="scribble-layer"></canvas>
+              <canvas data-stamps class="stamp-layer" aria-hidden="true"></canvas>
               <div data-crop-box class="crop-box" hidden></div>
             </div>
           </div>
@@ -160,6 +162,7 @@ export function mountPdfStudio(host) {
             <label>Start at <input type="number" data-stamp-num-start value="1" min="0" max="9999"></label>
             <label>Position <select data-stamp-num-pos><option value="br">Bottom right</option><option value="bc">Bottom center</option><option value="tr">Top right</option><option value="bl">Bottom left</option></select></label>
           </div>
+          <p class="hint">Split files keep the page numbers of this document. Selected pages are numbered from “Start at”.</p>
         </div>
         <div class="editor-group"><strong>Metadata</strong>
           <label>Title <input type="text" data-meta-title></label>
@@ -262,6 +265,14 @@ export function mountPdfStudio(host) {
   });
   const PRINTED = ['[data-stamp-watermark]', '[data-stamp-header]', '[data-stamp-footer]', '[data-stamp-numbers]'];
   const FIELDS = ['[data-meta-title]', '[data-meta-author]', '[data-meta-subject]', '[data-meta-keywords]', '[data-export-name]', ...PRINTED, '[data-stamp-wm-color]', '[data-stamp-wm-opacity]', '[data-stamp-wm-size]', '[data-stamp-hf-size]', '[data-stamp-hf-align]', '[data-number-format]', '[data-stamp-num-start]', '[data-stamp-num-pos]'];
+  // The finished file is offered as long as an export would give the same one. Every change calls clearDownload().
+  let version = 0, offered = '';
+  const clearDownload = () => {
+    version++;
+    offered = '';
+    links.release('file');
+    for (const sel of ['[data-export-link]', '[data-export-result]']) $(sel).replaceChildren();
+  };
   const setField = (sel, value) => { const el = $(sel); if (el?.type === 'checkbox') el.checked = Boolean(value); else if (el) el.value = value; };
   let documentName = '';
   const autosave = makeAutosaver('autosave-pdf', {
@@ -281,6 +292,7 @@ export function mountPdfStudio(host) {
     async restore(state, session) {
       const own = ++opened;
       const over = () => session.stopped || own !== opened;
+      clearDownload();
       if (workDoc) {
         workDoc = null;
         order = [];
@@ -328,7 +340,7 @@ export function mountPdfStudio(host) {
           for (const item of [...anno.texts, ...anno.shapes, ...anno.images]) {
             for (const key of ['x', 'y', 'w', 'h', 'x2', 'y2', 'size', 'width']) if (Number.isFinite(item[key])) item[key] = reversed ? Math.abs(item[key] * factor) : item[key] * factor;
             if (reversed) {
-              item.x = clampN(item.x, 0, Math.max(0, view.width - (item.w ?? textWidth(item))));
+              item.x = clampN(item.x, 0, Math.max(0, view.width - (item.w ?? textWidth(item.str, item))));
               item.y = clampN(item.y, 0, Math.max(0, view.height - (item.h ?? item.size ?? 0)));
             }
           }
@@ -366,7 +378,13 @@ export function mountPdfStudio(host) {
   };
   // Text and images that would reach below the page are moved up until they fit, here and in the file.
   const shownY = (item, pageHeight) => Math.min(item.y, pageHeight - (item.h ?? item.size));
-  const textWidth = ({ str, size }) => { const ctx = canvasOf(1, 1).getContext('2d'); ctx.font = `bold ${size}px Helvetica, Arial, sans-serif`; return ctx.measureText(str).width; };
+  // The size of a page as it leaves the Studio, cropped and turned.
+  const finalSize = idx => {
+    const { w, h } = pageSize(idx), { crop, rot = 0 } = order[idx] || {}, { t, b, l, r } = crop || { t: 0, b: 0, l: 0, r: 0 };
+    const size = [w * (100 - l - r) / 100, h * (100 - t - b) / 100];
+    if (rot % 180) size.reverse();
+    return { w: size[0], h: size[1] };
+  };
   const cropFits = c => c.l + c.r < 100 && c.t + c.b < 100;
   const snap = () => ({
     workDoc,
@@ -383,10 +401,10 @@ export function mountPdfStudio(host) {
     if (!selectedSet.size && order.length) selectedSet.add(selected);
   };
   const syncHistBtns = () => {};
-  const pushHistory = label => { past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
+  const pushHistory = label => { clearDownload(); past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
   const resetHistory = () => { past = []; future = []; pushHistory('Open document'); past = []; syncHistBtns(); };
-  const undo = async () => { finishDrag(); if (!past.length) return; const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); await refreshAll(); say('Undo: ' + prev.label); };
-  const redo = async () => { finishDrag(); if (!future.length) return; const nxt = future.pop(); past.push({ label: nxt.label, snap: snap() }); restoreSnap(nxt.snap); syncHistBtns(); await refreshAll(); say('Redo: ' + nxt.label); };
+  const undo = async () => { finishDrag(); if (!past.length) return; clearDownload(); const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); await refreshAll(); say('Undo: ' + prev.label); };
+  const redo = async () => { finishDrag(); if (!future.length) return; clearDownload(); const nxt = future.pop(); past.push({ label: nxt.label, snap: snap() }); restoreSnap(nxt.snap); syncHistBtns(); await refreshAll(); say('Redo: ' + nxt.label); };
   // Draws a page of srcDoc, turned by so many degrees more than the file says.
   const drawPage = async (index, width, turn = 0) => {
     const page = await srcDoc.getPage(index + 1);
@@ -467,6 +485,7 @@ export function mountPdfStudio(host) {
     $('[data-extract]').disabled = !has;
     $('[data-split]').disabled = !has;
     $('[data-export]').disabled = !has;
+    if (offered && offered !== targetIndices().join()) clearDownload();
     syncHistBtns();
   };
   let drawingThumbs = false;
@@ -533,18 +552,20 @@ export function mountPdfStudio(host) {
     box.style.width = ((100 - item.crop.l - item.crop.r) / 100 * dw) + 'px';
     box.style.height = ((100 - item.crop.t - item.crop.b) / 100 * dh) + 'px';
   };
+  // The line around a shape lies half inside and half outside of it, as in the file.
+  const lineOf = (shape, scale) => shape.fillOnly ? 0 : Math.max(1, shape.width * scale);
   // Puts the element of a mark where the mark is.
   const placeMark = (el, item, scale) => {
-    const { style } = el, { h: pageHeight } = pageSize(selected);
-    style.left = item.x * scale + 'px';
-    style.top = (el.dataset.kind === 'shape' ? item.y : shownY(item, pageHeight)) * scale + 'px';
-    if (el.dataset.kind === 'text') style.fontSize = Math.max(8, item.size * scale) + 'px';
+    const { style } = el, { h: pageHeight } = pageSize(selected), isShape = el.dataset.kind === 'shape', line = isShape ? lineOf(item, scale) : 0;
+    style.left = item.x * scale - (item.kind === 'line' ? 0 : line / 2) + 'px';
+    style.top = (isShape ? item.y : shownY(item, pageHeight)) * scale - line / 2 + 'px';
+    if (el.dataset.kind === 'text') style.fontSize = item.size * scale + 'px';
     else if (item.kind === 'line') {
       style.width = Math.hypot(item.x2 - item.x, item.y2 - item.y) * scale + 'px';
       style.transform = `rotate(${Math.atan2(item.y2 - item.y, item.x2 - item.x) * 180 / Math.PI}deg)`;
     } else {
-      style.width = Math.max(1, item.w * scale) + 'px';
-      style.height = Math.max(1, item.h * scale) + 'px';
+      style.width = Math.max(1, item.w * scale + line) + 'px';
+      style.height = Math.max(1, item.h * scale + line) + 'px';
     }
   };
   let marks = new Map(); // element -> mark
@@ -563,7 +584,7 @@ export function mountPdfStudio(host) {
     for (const t of anno.texts) {
       const el = document.createElement('div');
       el.className = 'anno-text';
-      el.textContent = t.str;
+      styleText(el, t.str);
       el.style.color = t.color;
       add(el, 'text', t);
     }
@@ -580,8 +601,8 @@ export function mountPdfStudio(host) {
       el.className = 'shape-el';
       if (s.kind === 'line') {
         el.style.height = '0';
-        el.style.borderTop = `${Math.max(1, s.width * scale)}px solid ${s.color}`;
-        el.style.transformOrigin = '0 0';
+        el.style.borderTop = `${lineOf(s, scale)}px solid ${s.color}`;
+        el.style.transformOrigin = '0 50%';
         el.style.opacity = String(s.opacity ?? 1);
       } else {
         if (s.kind === 'ellipse') el.style.borderRadius = '50%';
@@ -589,7 +610,7 @@ export function mountPdfStudio(host) {
           el.style.background = rgba(s.color, s.opacity ?? 0.35);
           el.style.border = 'none';
         } else {
-          el.style.border = `${Math.max(1, s.width * scale)}px solid ${s.color}`;
+          el.style.border = `${lineOf(s, scale)}px solid ${s.color}`;
           if (s.fill) el.style.background = rgba(s.color, 0.25);
         }
       }
@@ -622,6 +643,40 @@ export function mountPdfStudio(host) {
     for (const stroke of anno.ink) paintStroke(ctx, stroke, scale);
     if (dragState?.stroke) paintStroke(ctx, dragState.stroke, scale);
   };
+  // What the fields say about the text on every page. An empty 'Start at' is 1, and 0 is a number like any other.
+  const stampFields = () => {
+    const text = name => $(`[data-stamp-${name}]`).value.trim(), number = (name, otherwise) => Number($(`[data-stamp-${name}]`).value) || otherwise;
+    const start = $('[data-stamp-num-start]').value.trim();
+    return {
+      watermark: text('watermark'), markColor: $('[data-stamp-wm-color]').value, markOpacity: clampN(number('wm-opacity', 32), 5, 100) / 100, markSize: clampN(number('wm-size', 14), 2, 60),
+      header: text('header'), footer: text('footer'), size: clampN(number('hf-size', 10), 6, 36), align: $('[data-stamp-hf-align]').value,
+      numbers: $('[data-stamp-numbers]').checked, format: $('[data-number-format]').value, place: $('[data-stamp-num-pos]').value,
+      start: start === '' || !Number.isFinite(Number(start)) ? 1 : Math.round(Number(start)),
+    };
+  };
+  const hasStamps = fields => Boolean(fields.watermark || fields.header || fields.footer || fields.numbers);
+  const loadStampFonts = fields => Promise.all([textFonts([fields.watermark], { bold: true }), textFonts([fields.header, fields.footer, fields.numbers && 'Page 1'])]);
+  // Shows that text on the page as it leaves the Studio: upright, and inside the crop.
+  const drawStamps = () => {
+    const canvas = $('[data-stamps]'), pv = $('[data-preview]'), item = order[selected], fields = stampFields();
+    canvas.hidden = !item || !hasStamps(fields);
+    if (canvas.hidden) return;
+    const scale = pv.width / pageSize(selected).w, { w, h } = finalSize(selected), { t, b, l, r } = item.crop || { t: 0, b: 0, l: 0, r: 0 };
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    canvas.style.left = `${(100 + l - r) / 2}%`;
+    canvas.style.top = `${(100 + t - b) / 2}%`;
+    canvas.style.transform = `translate(-50%, -50%) rotate(${-item.rot}deg)`;
+    const ctx = canvas.getContext('2d');
+    for (const { text, x, y, size, ...look } of pageStamps({ width: w, height: h }, { ...fields, number: fields.start + selected, last: fields.start + order.length - 1 })) {
+      paintText(ctx, text, { ...look, x: x * scale, y: (h - y) * scale, size: size * scale });
+    }
+  };
+  host.addEventListener('input', event => {
+    if (!FIELDS.some(sel => event.target.matches(sel))) return;
+    clearDownload();
+    if (order.length) loadStampFonts(stampFields()).then(() => { if (!left) drawStamps(); });
+  });
   // The fields show the crop of the page. What was typed there stays until another page or crop is shown.
   let cropShown = null;
   const syncCropFields = () => {
@@ -652,12 +707,21 @@ export function mountPdfStudio(host) {
       return;
     }
     wrap.hidden = false;
-    const item = order[selected];
+    const item = order[selected], stampText = stampFields();
     const { w, h } = pageSize(selected);
     const availW = Math.max(220, wrap.clientWidth - 28);
     const fitSwapped = item.rot % 360 === 90 || item.rot % 360 === 270;
     const targetW = shownWidth(zoomFit ? (fitSwapped ? availW / h : availW / w) : zoomScale);
     const pv = $('[data-preview]'), page = pages[item.src];
+    // The fonts of the notes and stamps come with the first text. Another page can be chosen in that time.
+    if (ensureAnno(selected).texts.length || hasStamps(stampText)) {
+      let late = false;
+      const fonts = Promise.all([textFonts(ensureAnno(selected).texts.map(({ str }) => str)), loadStampFonts(stampText)]).then(() => { if (late && !left) drawStamps(); });
+      // The page does not wait for them when the server is slow.
+      await Promise.race([fonts, new Promise(resolve => setTimeout(resolve, 1500))]);
+      late = true;
+      if (left || order[selected] !== item) return;
+    }
     if (shown?.page !== page || shown.width !== targetW) {
       const doc = srcDoc;
       const picture = await drawPage(item.src, targetW).catch(error => { if (doc === srcDoc) throw error; });
@@ -680,6 +744,7 @@ export function mountPdfStudio(host) {
     // The element that is being dragged stays.
     if (!dragState?.item) drawAnnotationLayer(pv.width / w);
     updateCropOverlay();
+    drawStamps();
     const multi = selectedSet.size > 1 ? ` · ${selectedSet.size} pages selected` : '';
     info.textContent = `Page ${selected + 1} of ${order.length} · ${Math.round(w)}×${Math.round(h)} pt` +
       (rot ? ` · rotated ${rot}°` : '') +
@@ -742,11 +807,26 @@ export function mountPdfStudio(host) {
       y: clampN((ly + dispH / 2) * h / dispH, 0, h),
     };
   };
-  const ensureLibs = async () => { lib ||= await import('pdf-lib'); };
+  const ensureLibs = async () => { prepareText(); lib ||= await import('pdf-lib'); };
   const syncMetaInputs = () => {
     if (!workDoc) return;
     for (const [name, value] of Object.entries(documentInfo(workDoc))) $(`[data-meta-${name.toLowerCase()}]`).value = value;
   };
+  const META = ['Title', 'Author', 'Subject', 'Keywords'];
+  // Writes the fields into a document as they are. An empty field removes the entry. pdf-lib joins a list of keywords with
+  // spaces, so they are one text.
+  const writeInfo = (doc, values) => {
+    const info = documentInfo(doc);
+    doc.setProducer('LocalKit PDF Studio');
+    doc.setModificationDate(new Date());
+    for (const [i, name] of META.entries()) {
+      // A field shows a text without its line breaks. As long as nothing else was changed, they stay.
+      const value = values[i] === info[name].replace(/[\r\n]/g, '') ? info[name] : values[i].trim();
+      if (value) doc['set' + name](name === 'Keywords' ? [value] : value);
+      else doc.context.lookup(doc.context.trailerInfo.Info).delete(lib.PDFName.of(name));
+    }
+  };
+  const metaValues = () => META.map(name => $(`[data-meta-${name.toLowerCase()}]`).value);
   // Opens a saved copy of a document for the preview. pdf.js shows a ticked box as empty if its drawing has another name
   // than the box asks for, as in forms made by LibreOffice, so the copy gets the tick under that name.
   const openPreview = async (doc, bytes) => {
@@ -874,7 +954,9 @@ export function mountPdfStudio(host) {
     if (!doc) { say('Open a PDF first.'); return; }
     try {
       const src = doc.getPageCount();
-      doc.addPage([612, 792]);
+      // As large as the last page. A PDF page can be 14400 points long.
+      const { w, h } = order.length ? finalSize(order.length - 1) : { w: 612, h: 792 }, fit = Math.min(1, 14400 / Math.max(w, h));
+      doc.addPage([w, h].map(side => Math.max(3, Math.round(side * fit * 100) / 100)));
       const view = await openPreview(doc, await saveDocument(doc));
       // Another document was opened.
       if (left || workDoc !== doc) { close(view); return; }
@@ -992,14 +1074,18 @@ export function mountPdfStudio(host) {
     grid.querySelectorAll('[data-preset]').forEach(btn => btn.addEventListener('click', () => {
       const [w, h] = btn.dataset.preset.split('x').map(Number);
       wIn.value = String(w); hIn.value = String(h);
-      $('[data-create-orient]').value = w > h ? 'landscape' : 'portrait';
       renderPresets(); updateCreateSummary();
     }));
   };
   const inchFmt = pt => { const v = Number(pt) / 72; return (Math.round(v * 100) / 100).toString(); };
+  const createSize = () => {
+    const [w, h] = [['w', 612], ['h', 792]].map(([side, usual]) => clampN(Math.round(Number($(`[data-create-${side}]`).value) || usual), 72, 2880));
+    return { w, h, n: clampN(Math.round(Number($('[data-create-pages]').value) || 1), 1, 100) };
+  };
   const updateCreateSummary = () => {
-    const w = $('[data-create-w]').value, h = $('[data-create-h]').value, n = $('[data-create-pages]').value;
-    $('[data-create-summary]').textContent = `${inchFmt(w)} × ${inchFmt(h)} in (${w} × ${h} pt) · ${n} blank page${Number(n) === 1 ? '' : 's'}`;
+    const { w, h, n } = createSize();
+    if (w !== h) $('[data-create-orient]').value = w > h ? 'landscape' : 'portrait';
+    $('[data-create-summary]').textContent = `${inchFmt(w)} × ${inchFmt(h)} in (${w} × ${h} pt) · ${n} blank page${n === 1 ? '' : 's'}`;
   };
   const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
   const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
@@ -1012,16 +1098,18 @@ export function mountPdfStudio(host) {
   $('[data-create-w]').addEventListener('input', () => { renderPresets(); updateCreateSummary(); });
   $('[data-create-h]').addEventListener('input', () => { renderPresets(); updateCreateSummary(); });
   $('[data-create-pages]').addEventListener('input', updateCreateSummary);
+  $('[data-create-orient]').addEventListener('change', event => {
+    const { w, h } = createSize();
+    if (w !== h && (event.target.value === 'landscape') !== w > h) { $('[data-create-w]').value = h; $('[data-create-h]').value = w; }
+    renderPresets();
+    updateCreateSummary();
+  });
   $('[data-create-go]').addEventListener('click', async () => {
     autosave.interrupt();
     const own = ++opened, before = work();
     try {
       await ensureLibs();
-      let w = clampN(Math.round(Number($('[data-create-w]').value) || 612), 72, 2880);
-      let h = clampN(Math.round(Number($('[data-create-h]').value) || 792), 72, 2880);
-      if ($('[data-create-orient]').value === 'landscape' && w < h) [w, h] = [h, w];
-      if ($('[data-create-orient]').value === 'portrait' && w > h) [w, h] = [h, w];
-      const pages = clampN(Math.round(Number($('[data-create-pages]').value) || 1), 1, 100);
+      const { w, h, n: pages } = createSize();
       const name = $('[data-create-name]').value.trim() || 'Untitled document';
       const doc = await lib.PDFDocument.create();
       for (let i = 0; i < pages; i++) doc.addPage([w, h]);
@@ -1124,12 +1212,8 @@ export function mountPdfStudio(host) {
   });
   $('[data-apply-meta]').addEventListener('click', () => {
     if (!workDoc) { say('Open a PDF first.'); return; }
-    workDoc.setTitle($('[data-meta-title]').value);
-    workDoc.setAuthor($('[data-meta-author]').value);
-    workDoc.setSubject($('[data-meta-subject]').value);
-    workDoc.setKeywords($('[data-meta-keywords]').value.split(',').map(s => s.trim()).filter(Boolean));
-    workDoc.setProducer('LocalKit PDF Studio');
-    workDoc.setModificationDate(new Date());
+    clearDownload();
+    writeInfo(workDoc, metaValues());
     saveDocument(workDoc);
     say('Metadata applied. It saves on export.');
   });
@@ -1164,7 +1248,7 @@ export function mountPdfStudio(host) {
       const str = $('[data-anno-text]').value.trim();
       if (!str) { say('Type annotation text first.'); return; }
       pushHistory('Add text annotation');
-      anno.texts.push({ x: p.x, y: p.y, str, size: Number($('[data-anno-size]').value) || 18, color: $('[data-anno-color]').value });
+      anno.texts.push({ x: p.x, y: p.y, str, size: Math.max(1, Number($('[data-anno-size]').value) || 18), color: $('[data-anno-color]').value });
       renderPreview();
       return;
     }
@@ -1178,7 +1262,7 @@ export function mountPdfStudio(host) {
       return;
     }
     if (annoTool === 'draw') {
-      dragState = { pointerId, stroke: { color: $('[data-draw-color]').value, width: Number($('[data-pen-size]').value) || 3, points: [] } };
+      dragState = { pointerId, stroke: { color: $('[data-draw-color]').value, width: Math.max(1, Number($('[data-pen-size]').value) || 3), points: [] } };
       drawTo(p);
       return;
     }
@@ -1274,16 +1358,17 @@ export function mountPdfStudio(host) {
     if (st.shapeKind) {
       st.el?.remove();
       const anno = ensureAnno(selected);
-      if (st.rect && (st.rect.w > 4 || st.shapeKind === 'line')) {
+      if (st.rect && (Math.max(st.rect.w, st.rect.h) > 4 || st.shapeKind === 'line')) {
         pushHistory('Add ' + st.shapeKind);
+        for (const side of ['w', 'h']) st.rect[side] = Math.max(1, st.rect[side]);
         if (st.shapeKind === 'line') {
-          anno.shapes.push({ kind: 'line', x: st.start.x, y: st.start.y, x2: st.rect.x2, y2: st.rect.y2, color: $('[data-shape-color]').value, width: Number($('[data-shape-size]').value) || 2, opacity: 1 });
+          anno.shapes.push({ kind: 'line', x: st.start.x, y: st.start.y, x2: st.rect.x2, y2: st.rect.y2, color: $('[data-shape-color]').value, width: Math.max(1, Number($('[data-shape-size]').value) || 2), opacity: 1 });
         } else if (st.shapeKind === 'highlight') {
           anno.shapes.push({ kind: 'rect', x: st.rect.x, y: st.rect.y, w: st.rect.w, h: st.rect.h, color: '#ffe45e', width: 0, fillOnly: true, opacity: clampN(Number($('[data-hl-opacity]').value) || 35, 10, 80) / 100 });
         } else {
-          anno.shapes.push({ kind: st.shapeKind, x: st.rect.x, y: st.rect.y, w: st.rect.w, h: st.rect.h, color: $('[data-shape-color]').value, width: Number($('[data-shape-size]').value) || 2, fill: $('[data-shape-fill]').checked, opacity: 1 });
+          anno.shapes.push({ kind: st.shapeKind, x: st.rect.x, y: st.rect.y, w: st.rect.w, h: st.rect.h, color: $('[data-shape-color]').value, width: Math.max(1, Number($('[data-shape-size]').value) || 2), fill: $('[data-shape-fill]').checked, opacity: 1 });
         }
-      }
+      } else say('Drag on the page to draw the shape.');
       renderPreview();
       return;
     }
@@ -1347,29 +1432,16 @@ export function mountPdfStudio(host) {
     const raw = $('[data-export-name]').value.trim() || fallback;
     return raw.toLowerCase().endsWith('.pdf') ? raw : raw + '.pdf';
   };
-  const alignedX = (font, text, size, pw, align, margin = 36) => {
-    const tw = font.widthOfTextAtSize(text, size);
-    if (align === 'center') return (pw - tw) / 2;
-    if (align === 'right') return pw - margin - tw;
-    return margin;
-  };
-  // `part`: the pages leave the document, so its attachments stay behind.
-  const buildPdf = async (indices, { part = false, source = workDoc } = {}) => {
-    const { document: out, report } = await assemblePdf(indices.map(idx => ({ document: source, index: order[idx].src })), { part });
-    const font = await out.embedFont(lib.StandardFonts.Helvetica);
-    const fontBold = await out.embedFont(lib.StandardFonts.HelveticaBold);
-    const watermark = $('[data-stamp-watermark]').value.trim();
-    const header = $('[data-stamp-header]').value.trim();
-    const footer = $('[data-stamp-footer]').value.trim();
-    const numbers = $('[data-stamp-numbers]').checked;
-    const fmt = $('[data-number-format]').value;
-    const numStart = Number($('[data-stamp-num-start]').value) || 1;
-    const numPos = $('[data-stamp-num-pos]').value;
-    const hfSize = clampN(Number($('[data-stamp-hf-size]').value) || 10, 6, 36);
-    const hfAlign = $('[data-stamp-hf-align]').value;
-    const wmOpacity = clampN(Number($('[data-stamp-wm-opacity]').value) || 32, 5, 100) / 100;
-    const wmSizePct = clampN(Number($('[data-stamp-wm-size]').value) || 14, 2, 60);
-    const wmColor = $('[data-stamp-wm-color]').value;
+  // Everything that an export needs, as it is now. The document can be changed while the file is being made.
+  const exportState = () => ({ ...snap(), stamps: stampFields(), info: metaValues() });
+  // `part`: the pages leave the document, so its attachments stay behind. `first` and `total` number the pages: how many
+  // come before these, and how many there are.
+  const buildPdf = async (state, indices, { part = false, source = state.workDoc, first = 0, total = indices.length } = {}) => {
+    const { stamps } = state, isStamped = hasStamps(stamps);
+    const { document: out, report } = await assemblePdf(indices.map(idx => ({ document: source, index: state.order[idx].src })), { part });
+    const hasText = isStamped || indices.some(idx => state.annotations[idx]?.texts.length);
+    if (hasText) await Promise.all([loadStampFonts(stamps), textFonts(indices.flatMap(idx => state.annotations[idx]?.texts.map(({ str }) => str) || []))]);
+    const write = hasText ? await textWriter(out) : null;
     const pictures = new Map(); // a picture that is used more than once is stored once
     const embed = ({ blob }) => {
       if (!pictures.has(blob)) pictures.set(blob, pictureForPDF(blob, 'A picture on the page').then(picture => embedPicture(out, picture)));
@@ -1377,13 +1449,11 @@ export function mountPdfStudio(host) {
     };
     for (let n = 0; n < indices.length; n++) {
       const idx = indices[n];
-      const item = order[idx];
+      const item = state.order[idx];
       const page = out.getPage(n);
-      const anno = annotations[idx] || blankAnno();
+      const anno = state.annotations[idx] || blankAnno();
       if (isMarked(anno)) await drawOnView(page, async ({ width: pw, height: ph }) => {
-        for (const t of anno.texts) {
-          page.drawText(t.str, { x: t.x, y: ph - shownY(t, ph) - t.size, size: t.size, font, color: hexRgb(t.color) });
-        }
+        for (const t of anno.texts) await write(page, t.str, { x: t.x, y: ph - shownY(t, ph) - t.size, size: t.size, color: t.color });
         for (const im of anno.images) {
           const emb = await embed(im.stamp);
           page.drawImage(emb, { x: im.x, y: ph - shownY(im, ph) - im.h, width: im.w, height: im.h });
@@ -1392,7 +1462,7 @@ export function mountPdfStudio(host) {
           if (s.kind === 'line') {
             page.drawLine({ start: { x: s.x, y: ph - s.y }, end: { x: s.x2, y: ph - s.y2 }, color: hexRgb(s.color), thickness: s.width, opacity: s.opacity ?? 1 });
           } else if (s.kind === 'ellipse') {
-            page.drawEllipse({ x: s.x + s.w / 2, y: ph - (s.y + s.h / 2), xRadius: Math.max(1, s.w / 2), yRadius: Math.max(1, s.h / 2), borderColor: hexRgb(s.color), borderWidth: s.width, color: s.fill ? hexRgb(s.color) : undefined, opacity: s.fill ? 0.25 : (s.opacity ?? 1) });
+            page.drawEllipse({ x: s.x + s.w / 2, y: ph - (s.y + s.h / 2), xScale: s.w / 2, yScale: s.h / 2, borderColor: hexRgb(s.color), borderWidth: s.width, color: s.fill ? hexRgb(s.color) : undefined, opacity: s.fill ? 0.25 : (s.opacity ?? 1) });
           } else if (s.fillOnly) {
             page.drawRectangle({ x: s.x, y: ph - (s.y + s.h), width: s.w, height: s.h, color: hexRgb(s.color), opacity: s.opacity ?? 0.35 });
           } else {
@@ -1413,99 +1483,75 @@ export function mountPdfStudio(host) {
         page.setCropBox(area.x, area.y, area.width, area.height);
       }
       if (item.rot) page.setRotation(lib.degrees((rotation + item.rot) % 360));
-      if (!watermark && !header && !footer && !numbers) continue;
-      await drawOnView(page, ({ width: pw, height: ph }) => {
-        if (watermark) {
-          const size = Math.min(pw, ph) * wmSizePct / 100;
-          const tw = fontBold.widthOfTextAtSize(watermark, size);
-          page.drawText(watermark, {
-            x: pw / 2 - tw / 2, y: ph * 0.42, size, font: fontBold,
-            color: hexRgb(wmColor), opacity: wmOpacity, rotate: lib.degrees(45),
-          });
-        }
-        const gray = lib.rgb(0.35, 0.35, 0.35);
-        if (header) page.drawText(header, { x: alignedX(font, header, hfSize, pw, hfAlign), y: ph - 28, size: hfSize, font, color: gray });
-        if (footer) page.drawText(footer, { x: alignedX(font, footer, hfSize, pw, hfAlign), y: 24, size: hfSize, font, color: gray });
-        if (numbers) {
-          const num = numStart + n;
-          const label = fmt === 'of' ? `${num} of ${indices.length}` : fmt === 'page' ? `Page ${num}` : `${num}`;
-          let x = pw - 36 - font.widthOfTextAtSize(label, hfSize);
-          let y = 24;
-          if (numPos === 'bc') { x = (pw - font.widthOfTextAtSize(label, hfSize)) / 2; }
-          else if (numPos === 'bl') { x = 36; }
-          else if (numPos === 'tr') { y = ph - 28; }
-          page.drawText(label, { x, y, size: hfSize, font, color: gray });
-        }
+      if (isStamped) await drawOnView(page, async size => {
+        for (const { text, ...place } of pageStamps(size, { ...stamps, number: stamps.start + first + n, last: stamps.start + total - 1 })) await write(page, text, place);
       });
     }
-    const info = documentInfo(workDoc);
-    out.setTitle($('[data-meta-title]').value || info.Title);
-    out.setAuthor($('[data-meta-author]').value || info.Author);
-    out.setSubject($('[data-meta-subject]').value || info.Subject);
-    out.setKeywords(($('[data-meta-keywords]').value || info.Keywords).split(',').map(s => s.trim()).filter(Boolean));
-    out.setProducer('LocalKit PDF Studio');
-    out.setModificationDate(new Date());
+    writeInfo(out, state.info);
     if (!out.context.lookup(out.context.trailerInfo.Info).has(lib.PDFName.of('CreationDate'))) out.setCreationDate(new Date());
     // The XMP copy of these entries still has the old values.
     out.catalog.delete(lib.PDFName.of('Metadata'));
     await removeUnused(out);
-    return { bytes: await out.save({ useObjectStreams: true }), report };
+    return { bytes: await out.save({ useObjectStreams: true }), report, note: write?.note() || '' };
   };
-  const showDownload = (bytes, name, label) => {
-    const link = links.link(new Blob([bytes], { type: 'application/pdf' }), name);
+  // The Document group is in the Document settings, which are closed during a quick export, so the Page group shows the
+  // link as well.
+  const showDownload = (blob, name) => {
+    const link = links.link(blob, name);
     link.className = 'button primary-button';
-    link.textContent = label || ('Download ' + name);
-    const holder = $('[data-export-link]');
-    holder.innerHTML = '';
-    holder.append(link);
-    // The Document group lives in the Document settings modal, which is closed
-    // during a quick export. Mirror the link into the visible Page group so
-    // the finished file is reachable without opening the modal first.
-    const visible = $('[data-export-result]');
-    if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
+    link.textContent = 'Download ' + name;
+    $('[data-export-link]').replaceChildren(link);
+    $('[data-export-result]').replaceChildren(link.cloneNode(true));
   };
+  // Makes a file and offers it, unless the document was changed in the meantime. `make` returns { blob, name, done }, and
+  // `selection` holds the pages that the file is made of when it depends on which are selected.
+  let lastExport = 0;
+  const offer = async (doing, failed, make, selection = '') => {
+    finishDrag();
+    clearDownload();
+    say(doing);
+    const own = ++lastExport, before = version;
+    try {
+      const { blob, name, done } = await make(exportState());
+      if (left || own !== lastExport) return;
+      if (before !== version || (selection && selection !== targetIndices().join())) { say('The document was changed while the file was being made. Export it again.'); return; }
+      showDownload(blob, name);
+      offered = selection;
+      say(done);
+    } catch (error) { if (!left && own === lastExport) say(`${failed}: ${loadProblem(error) || String(error?.message || error).slice(0, 180)}`); }
+  };
+  const pdfBlob = bytes => new Blob([bytes], { type: 'application/pdf' });
+  const sentence = (...parts) => parts.filter(Boolean).join(' ');
   const doExport = async () => {
     if (!order.length) return;
-    say('Building PDF…');
-    try {
-      const { bytes, report } = await buildPdf(order.map((_, i) => i));
-      showDownload(bytes, exportName('edited-document.pdf'));
-      say(`Exported ${order.length} pages. ${assemblyNote(report)}`.trim());
-    } catch (error) { say('Export failed: ' + String(error?.message || error).slice(0, 180)); }
+    await offer('Building PDF…', 'Export failed', async state => {
+      const { bytes, report, note } = await buildPdf(state, state.order.map((_, i) => i));
+      return { blob: pdfBlob(bytes), name: exportName('edited-document.pdf'), done: sentence(`Exported ${state.order.length} page${state.order.length === 1 ? '' : 's'}.`, note, assemblyNote(report)) };
+    });
   };
   const doExtract = async () => {
     if (!order.length) return;
-    const indices = targetIndices();
-    say('Building selected pages PDF…');
-    try {
-      const { bytes, report } = await buildPdf(indices, { part: true });
-      const name = indices.length === 1 ? `page-${indices[0] + 1}.pdf` : exportName('selected-pages.pdf');
-      showDownload(bytes, name);
-      say(`Exported ${indices.length} page${indices.length === 1 ? '' : 's'} as a new PDF. ${assemblyNote(report)}`.trim());
-    } catch { say('Export failed.'); }
+    const indices = targetIndices(), { length } = indices;
+    await offer('Building selected pages PDF…', 'Export failed', async state => {
+      const { bytes, report, note } = await buildPdf(state, indices, { part: true });
+      return { blob: pdfBlob(bytes), name: length === 1 ? `page-${indices[0] + 1}.pdf` : exportName('selected-pages.pdf'), done: sentence(`Exported ${length} page${length === 1 ? '' : 's'} as a new PDF.`, note, assemblyNote(report)) };
+    }, length === 1 ? '' : indices.join());
   };
   const doSplit = async () => {
     if (!order.length) return;
-    say('Splitting pages…');
-    try {
-      const files = [], reports = [];
-      const source = await pdfSource(workDoc);
-      for (let i = 0; i < order.length; i++) {
-        const { bytes, report } = await buildPdf([i], { part: true, source });
-        reports.push(report);
-        files.push({ name: `page-${String(i + 1).padStart(3, '0')}.pdf`, blob: new Blob([bytes], { type: 'application/pdf' }) });
+    await offer('Splitting pages…', 'Split failed', async state => {
+      const files = [], reports = [], total = state.order.length;
+      const source = await pdfSource(state.workDoc);
+      let note = '';
+      for (let i = 0; i < total; i++) {
+        const made = await buildPdf(state, [i], { part: true, source, first: i, total });
+        reports.push(made.report);
+        note ||= made.note;
+        files.push({ name: `page-${String(i + 1).padStart(3, '0')}.pdf`, blob: pdfBlob(made.bytes) });
       }
       const packed = await packageFiles(files, 'pdf-pages');
-      const link = links.link(packed.blob, packed.name);
-      link.className = 'button primary-button';
-      link.textContent = 'Download ' + packed.name;
-      const holder = $('[data-export-link]');
-      holder.innerHTML = '';
-      holder.append(link);
-      const visible = $('[data-export-result]');
-      if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
-      say(`Split into ${files.length} PDFs, packed as ${packed.name}. ${assemblyNote(reports)}`.trim());
-    } catch { say('Split failed.'); }
+      return { ...packed, done: sentence(`Split into ${files.length} PDFs, packed as ${packed.name}.`, note, assemblyNote(reports)) };
+    });
   };
   $('[data-export]').addEventListener('click', doExport);
   $('[data-extract]').addEventListener('click', doExtract);

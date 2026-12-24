@@ -638,7 +638,8 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .pdf-preview-wrap canvas[data-preview] { display: block; }
 .scribble-layer, .annotation-layer { position: absolute; top: 10px; left: 10px; pointer-events: none; }
 .pdf-studio .scribble-layer { background: transparent; }
-.anno-text { position: absolute; white-space: nowrap; font-weight: 700; text-shadow: 0 1px 2px rgba(0,0,0,0.35); }
+/* Font, weight and line height come from styleText() in src/shared/page-text.js. */
+.anno-text { position: absolute; white-space: pre; direction: ltr; font-kerning: none; letter-spacing: 0; }
 .anno-img { position: absolute; }
 .grid-scroll { overflow: auto; max-height: calc(52 * var(--vh)); border: 1px solid var(--border); border-radius: 8px; }
 .data-grid { border-collapse: collapse; }
@@ -711,8 +712,11 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .pdf-rotor { position: relative; margin: 4px auto; }
 .pdf-inner { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); transform-origin: center; }
 .pdf-inner canvas[data-preview] { display: block; }
+/* All layers of the page lie exactly on each other, so none of them has a border. */
+.pdf-studio .pdf-inner canvas { border: 0; border-radius: 0; background: none; }
 .pdf-studio .scribble-layer, .pdf-studio .annotation-layer { top: 0; left: 0; width: 100%; height: 100%; }
 .pdf-studio .scribble-layer { touch-action: none; }
+.pdf-studio .pdf-inner .stamp-layer { position: absolute; max-width: none; pointer-events: none; }
 /* A finger that draws, crops or moves something must not scroll the page. The tools that only tap still let it scroll. */
 .pdf-studio:has([data-pdf-tool]:is([data-pdf-tool="draw"], [data-pdf-tool="highlight"], [data-pdf-tool="rect"], [data-pdf-tool="ellipse"], [data-pdf-tool="line"], [data-pdf-tool="crop"])[aria-pressed="true"]) .pdf-inner, .pdf-studio .annotation-layer > * { touch-action: none; }
 .video-studio:has(:is([data-crop-mode], [data-place-text])[aria-pressed="true"]) .video-preview-wrap { touch-action: none; }
