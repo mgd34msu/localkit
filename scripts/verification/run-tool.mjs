@@ -1,0 +1,213 @@
+// Opens one tool after another in a browser, runs it with sample input and checks the result.
+import assert from 'node:assert/strict';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import { launchBrowser, openSession, readResult } from './browser.mjs';
+import { checkResult, exact } from './check-result.mjs';
+import { anotherPlace, damage, shownParts, valueChanges } from './damage.mjs';
+import { knownFault, openFaults } from './open-faults.mjs';
+import { runWidget } from './widgets.mjs';
+
+// How long the page of a tool may be busy after its result or a failure
+const patienceAfter = 10000;
+const slow = new Set(['latex-editor', 'duckdb-explorer', 'hls-ladder', 'video-compare']);
+// Encoding a film takes long on a busy computer.
+const patience = (id, category) => (slow.has(id) ? 120000 : category === 'media' ? 60000 : 30000);
+
+// What the checks of a tool did not notice. A tool may run several times, with other input each time. Then a statistic
+// counts as checked when one run compares it, a table, text or file when one run compares all of it.
+function unnoticed(runs) {
+  const found = [];
+  const noticed = new Set(runs.flatMap((tried) => tried.stats?.noticed ?? []));
+  for (const name of new Set(runs.flatMap((tried) => tried.stats?.missed ?? []))) if (!noticed.has(name)) found.push(name);
+  for (const part of new Set(runs.flatMap(Object.keys)))
+    if (part !== 'stats') found.push(...runs.flatMap((tried) => tried[part] ?? []).reduce((best, { missed }) => (missed.length < best.length ? missed : best), { length: Infinity }).map((name) => (name === 'BROKEN' ? part : `${part}: ${name}`)));
+  return found;
+}
+
+export async function toolRunner({ origin, credentials, localServer, output, fixture, selfTest, definitions, catalog, valuesFor, expected }) {
+  const start = () => launchBrowser({ origin, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
+  let browser = await start();
+  const allowed = new Set([origin, localServer?.origin, localServer?.closed]);
+  let external = new Set();
+  let errors = [];
+  const open = async (options = {}) => {
+    const session = await openSession(browser, origin, options);
+    await session.context.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (!['http:', 'https:'].includes(url.protocol) || allowed.has(url.origin)) return route.continue();
+      external.add(url.origin);
+      return route.abort();
+    });
+    await session.context.addInitScript(() => {
+      if (navigator.mediaDevices)
+        navigator.mediaDevices.getDisplayMedia = async () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 320;
+          canvas.height = 200;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#145577';
+          ctx.fillRect(0, 0, 320, 200);
+          return canvas.captureStream(20);
+        };
+    });
+    session.page.on('pageerror', (error) => errors.push(error.message));
+    session.page.on('console', (message) => {
+      // Chromium reports a request that the page policy stops only here.
+      if (message.type() === 'error' && /Content Security Policy/i.test(message.text()))
+        errors.push('Stopped by the page policy: ' + message.text().split('\n')[0]);
+    });
+    return session;
+  };
+  const categoryOf = (id) => catalog.find((row) => row[0] === id)[2];
+  // One page shows the tools with a form one after another. Every other tool gets a profile of its own.
+  const formPage = async () => (await open({ context: { permissions: ['camera', 'microphone'] } })).page;
+  let page = await formPage();
+  let last;
+
+  // An endless loop in a tool blocks its page for good. The next tool gets a new browser then.
+  async function answers() {
+    const reply = await Promise.race([page.evaluate(() => true).catch(() => true), new Promise((resolve) => setTimeout(resolve, patienceAfter, false))]);
+    if (reply) return true;
+    await Promise.race([browser.close().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 3000))]);
+    browser = await start();
+    page = await formPage();
+    return false;
+  }
+
+  async function fill(tool, values) {
+    const fields = Object.fromEntries(tool.fields.map((field) => [field.id, field]));
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) continue;
+      const field = fields[key];
+      if (!field)
+        throw new Error(`The check fills an unknown field ${key} (${tool.fields.map((item) => item.id).join(',')})`);
+      const control = page.locator(`#tool-form [name="${key}"]`);
+      if (field.type === 'files') {
+        const paths = (Array.isArray(value) ? value : [value]).map((name) => join(fixture, name));
+        const directory = field.directory ? await readdir(paths[0]).then(() => paths[0], () => fixture) : null;
+        await control.setInputFiles(directory ?? paths, { timeout: 10000 });
+      } else if (field.type === 'checkbox') await control.setChecked(value, { timeout: 10000 });
+      else if (field.type === 'select') await control.selectOption(String(value), { timeout: 10000 });
+      else await control.fill(String(value), { timeout: 10000 });
+    }
+    return Object.fromEntries(tool.fields.map((field) => [field.id, values[field.id] ?? field.value]));
+  }
+
+  async function runForm(id, tool, wanted) {
+    const values = await fill(tool, { ...valuesFor(id, tool), ...wanted?.input });
+    // Click the real button. The page may already show a result from filling the form.
+    await page.locator('#tool-form #run').click({ timeout: 10000 });
+    await page.waitForFunction(
+      () => {
+        const form = document.querySelector('#tool-form');
+        const result = document.querySelector('#result');
+        return (
+          form && !form.hasAttribute('aria-busy') && result?.firstElementChild && !result.querySelector('.result-empty')
+        );
+      },
+      null,
+      { timeout: patience(id, categoryOf(id)) },
+    );
+    const shown = await readResult(page, { canvases: true });
+    const tools = { values, page, output, fixture, origin, localServer, wanted, expected: expected[id] };
+    const summary = {
+      status: (await checkResult(id, shown, tools)) ? 'pass' : 'loads only',
+      content: shown.content.slice(0, 350),
+      text: shown.text?.slice(0, 350),
+      stats: shown.stats,
+      table: shown.table,
+      files: shown.files.map((file) => ({ name: file.name, n: file.bytes.length, type: file.type })),
+    };
+    if (id === 'pdf-presentation') await presentPages();
+    if (selfTest && summary.status === 'pass') {
+      const notices = async (changed) => checkResult(id, changed, tools).then(() => false, () => true);
+      const present = shownParts(shown);
+      const broken = { ...(await damage(shown, present)), content: (await readResult(page, { broken: true })).content };
+      if (!(await notices(broken))) throw new Error('The check passes although every shown value is BROKEN.');
+      summary.tried = {};
+      const skipped = (part, name) =>
+        (wanted?.varies ?? []).some((entry) => (entry.test ? entry.test(name) : [part, name].includes(entry) || (entry === 'place' && name.endsWith(anotherPlace))));
+      const tryPart = async (part, name, change) => {
+        if (skipped(part, name)) return;
+        const tried = (summary.tried[part] ??= { noticed: [], missed: [] });
+        tried[(await notices({ ...shown, ...change })) ? 'noticed' : 'missed'].push(name);
+      };
+      if (present.length > 1)
+        for (const part of present.filter((part) => part !== 'note')) await tryPart(part, 'BROKEN', await damage(shown, [part]));
+      const costly = ['images', 'media', 'pdf', 'social'].includes(categoryOf(id));
+      for await (const [part, name, change] of valueChanges(shown, costly ? 6 : 30)) await tryPart(part, name, change);
+    }
+    return summary;
+  }
+
+  async function presentPages() {
+    const controls = page.getByRole('group', { name: 'PDF presentation controls' });
+    await controls.getByRole('button', { name: 'Full screen', exact: true }).click({ timeout: 5000 });
+    await page.waitForFunction(() => !!document.fullscreenElement, null, { timeout: 5000 });
+    await page.keyboard.press('ArrowRight');
+    await controls.getByText('Page 2 of 3').waitFor({ timeout: 5000 });
+    await page.keyboard.press('End');
+    await controls.getByText('Page 3 of 3').waitFor({ timeout: 5000 });
+    await controls.getByRole('button', { name: 'Exit full screen' }).click();
+    await page.waitForFunction(() => !document.fullscreenElement, null, { timeout: 5000 });
+  }
+
+  async function runOwnPage(id) {
+    const sessions = [];
+    const openOwn = async (options) => {
+      const session = await open(options);
+      sessions.push(session);
+      return session;
+    };
+    try {
+      return await runWidget(id, { open: openOwn, origin, output, fixture, selfTest });
+    } catch (error) {
+      const shown = sessions.at(-1)?.page.locator('#tool-widget').textContent({ timeout: 500 });
+      throw Object.assign(error, { visible: (await shown?.catch(() => '')) ?? '' });
+    } finally {
+      await Promise.all(sessions.map((session) => session.close().catch(() => {})));
+    }
+  }
+
+  // An error that comes after the result belongs to the tool before. Without an id the last tool gets its time.
+  async function run(id) {
+    if (!id) await page.waitForTimeout(500);
+    if (definitions[last]?.run && !(await answers())) errors.push('The page does not answer any more.');
+    const late = errors.length && last ? { id: last, error: 'After the result: ' + errors[0].slice(0, 400) } : undefined;
+    errors = [];
+    external = new Set();
+    const before = definitions[last]?.run ? last : undefined;
+    last = id;
+    if (!id) return { late };
+    const [, name] = catalog.find((row) => row[0] === id);
+    const started = Date.now();
+    const row = { id, category: categoryOf(id), late };
+    try {
+      const tool = definitions[id];
+      if (tool.run) {
+        await page.goto(`${origin}/#/tool/${id}`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.waitForFunction((name) => document.querySelector('main h1')?.textContent === name, name, { timeout: 14000 });
+        const runs = [];
+        for (const wanted of [exact[id]].flat()) {
+          Object.assign(row, await runForm(id, tool, wanted));
+          runs.push(row.tried);
+        }
+        delete row.tried;
+        if (selfTest) row.unchecked = unnoticed(runs.filter(Boolean));
+      } else Object.assign(row, await runOwnPage(id));
+      if (errors.length) throw new Error(errors[0] + (tool.run && before ? ` (this tool or ${before}, which ran before it)` : ''));
+      if (openFaults[id] && row.status === 'pass') row.fixed = true;
+    } catch (error) {
+      row.fault = knownFault(id, error.message);
+      row.status = row.fault ? 'known fault' : 'fail';
+      row.error = stripVTControlCharacters(String(error.message)).replaceAll('\n', ' ').slice(0, 420);
+      row.visible = (error.visible ?? (await page.locator('#result').textContent({ timeout: 500 }).catch(() => ''))).slice(0, 200);
+      if (definitions[id].run && !(await answers())) Object.assign(row, { status: 'fail', fault: undefined, error: 'The page does not answer any more: ' + row.error });
+    }
+    errors = [];
+    return { ...row, ms: Date.now() - started, external: [...external] };
+  }
+  return { run, close: () => browser.close() };
+}

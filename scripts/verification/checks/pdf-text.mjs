@@ -390,6 +390,7 @@ export const checks = [
   {
     tool: 'text-to-pdf',
     name: 'LK-449 converts 40,000 characters without spaces while the page stays usable',
+    alone: true,
     timeout: 60000,
     async run({ open }) {
       const session = await open({ init: () => { window.longest = 0; let last = performance.now(); setInterval(() => { const now = performance.now(); window.longest = Math.max(window.longest, now - last); last = now; }, 20); } });

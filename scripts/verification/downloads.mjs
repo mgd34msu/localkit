@@ -4,18 +4,17 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { PDFDocument } from 'pdf-lib';
-import {
-  BarcodeFormat,
-  BinaryBitmap,
-  DecodeHintType,
-  HybridBinarizer,
-  MultiFormatReader,
-  RGBLuminanceSource,
-} from '@zxing/library';
+import zxing from '@zxing/library';
 import Papa from 'papaparse';
+import { insidePaper, near, sameBytes } from './compare.mjs';
 import { readEntries, imageDimensions } from './images.mjs';
 import { decryptFixture } from './on-screen.mjs';
 import { toolCommand } from './fixtures.mjs';
+
+// Older versions of Node.js cannot import these by name.
+const { BinaryBitmap, DecodeHintType, HybridBinarizer, MultiFormatReader, RGBLuminanceSource } = zxing;
+export const { BarcodeFormat } = zxing;
+const { Code128Reader, EAN13Reader } = zxing;
 
 export const downloadInputs = {
   'csv-delimiter-converter': { target: 'Pipe' },
@@ -26,16 +25,16 @@ export const downloadInputs = {
 };
 
 const docSpecs = {
-  'bill-generator': ['Bill', /Example item[\s\S]*25\.00/],
-  'credit-note': ['Credit note', /Example item[\s\S]*25\.00/],
-  'expense-report': ['Expense report', /Example item[\s\S]*25\.00/],
-  'invoice-generator': ['Invoice', /Example item[\s\S]*25\.00/],
+  'bill-generator': ['Bill'],
+  'credit-note': ['Credit note'],
+  'expense-report': ['Expense report'],
+  'invoice-generator': ['Invoice'],
   'invoice-hours': ['Invoice', /Billable work[\s\S]*2,000\.00/],
-  'packing-slip': ['Packing slip', /Example item/],
-  'proforma-invoice': ['Pro forma invoice', /Example item[\s\S]*25\.00/],
-  'purchase-order': ['Purchase order', /Example item[\s\S]*25\.00/],
-  'quote-generator': ['Quote', /Example item[\s\S]*25\.00/],
-  'receipt-generator': ['Receipt', /Example item[\s\S]*25\.00/],
+  'packing-slip': ['Packing slip'],
+  'proforma-invoice': ['Pro forma invoice'],
+  'purchase-order': ['Purchase order'],
+  'quote-generator': ['Quote'],
+  'receipt-generator': ['Receipt'],
   'mnemonic-backup-sheet': ['Recovery phrase backup'],
   'text-pagination': ['Pack my box with five dozen liquor jugs'],
   'address-labels': ['Ada Lovelace'],
@@ -50,7 +49,6 @@ const docSpecs = {
 const pagesPerPDF = {
   'pdf-insert-pages': 6,
   'pdf-stamp-overlay': 3,
-  'pdf-form-filler': 3,
   'pdf-metadata-editor': 3,
   'pdf-linearize': 3,
   'pdf-security-sanitizer': 3,
@@ -60,36 +58,24 @@ const pagesPerPDF = {
   'pdf-add-date': 3,
   'pdf-annotate': 3,
   'pdf-bates': 3,
-  'pdf-booklet': 2,
   'pdf-compress': 3,
-  'pdf-crop': 3,
   'pdf-delete-blank': 2,
   'pdf-delete-pages': 2,
   'pdf-duplicate': 6,
   'pdf-editor': 3,
   'pdf-extract': 2,
-  'pdf-extract-odd-even': 2,
   'pdf-flatten': 3,
   'pdf-header-footer': 3,
-  'pdf-interleave': 6,
-  'pdf-margins': 3,
-  'pdf-merge': 6,
-  'pdf-attach-files': 3,
-  'pdf-scale-pages': 3,
-  'pdf-color-adjust': 3,
-  'pdf-n-up': 1,
   'pdf-organizer': 2,
   'pdf-page-numbers': 3,
   'pdf-redact': 3,
   'pdf-remove-metadata': 3,
   'pdf-reorder': 3,
-  'pdf-resize': 3,
   'pdf-reverse': 3,
   'pdf-rotate': 3,
   'pdf-sign': 3,
   'pdf-studio': 3,
   'pdf-unlock': 3,
-  'pdf-watermark': 3,
 };
 const pdfStamps = {
   'pdf-add-date': '2024-06-23',
@@ -99,15 +85,11 @@ const pdfStamps = {
   'pdf-header-footer': 'Header fixture',
   'pdf-page-numbers': '101',
   'pdf-sign': 'Fixture Signer',
-  'pdf-watermark': 'DRAFT',
 };
 const contentOrder = {
-  'pdf-merge': [1, 4, 3, 6],
-  'pdf-interleave': [1, 2, 5, 6],
   'pdf-delete-blank': [1, 2],
   'pdf-delete-pages': [1, 2],
   'pdf-extract': [2, 1],
-  'pdf-extract-odd-even': [1, 2],
   'pdf-organizer': [2, 1],
   'pdf-reorder': [2, 1],
   'pdf-reverse': [3, 1],
@@ -124,6 +106,11 @@ function namedBytes(exports, matcher) {
 function assertContains(value, required) {
   assert.ok(value.includes(required), 'Expected ' + JSON.stringify(required) + ' in ' + value.slice(0, 180));
 }
+// exact/pdf.mjs compares the drawn pages of these.
+const comparedPages = new Set(
+  ('pdf-merge pdf-interleave pdf-extract-odd-even pdf-n-up pdf-booklet pdf-resize pdf-margins pdf-crop pdf-scale-pages ' +
+    'pdf-color-adjust pdf-stamp-overlay pdf-watermark pdf-attach-files pdf-form-filler crop-marks').split(' '),
+);
 async function pdfResult(id, bytes, context) {
   const path = join(context.output, id + '-assert.pdf');
   await writeFile(path, bytes);
@@ -144,9 +131,11 @@ async function pdfResult(id, bytes, context) {
     return;
   }
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  if (comparedPages.has(id)) return;
   assert.equal(doc.getPageCount(), pagesPerPDF[id] ?? 1, id + ' page count');
   const text = pdfText(path);
   if (docSpecs[id]) {
+    insidePaper(toolCommand, path);
     for (const value of docSpecs[id]) {
       if (typeof value === 'string') assertContains(text, value);
       else assert.match(text, value);
@@ -176,8 +165,8 @@ async function pdfResult(id, bytes, context) {
       'rgb:-',
     ]);
     assert.deepEqual([...pixels.subarray(0, 3)], [0, 0, 0]);
-  } else if (id === 'id-photo-sheet' || id === 'pdf-color-adjust') {
-    // Photo grid sheets carry no extractable page text.
+  } else if (id === 'id-photo-sheet') {
+    // exact/images.mjs compares the photos of the sheet. It has no text.
   } else if (contentOrder[id]) {
     const indices = contentOrder[id];
     for (let i = 0; i < indices.length; i++) {
@@ -193,10 +182,6 @@ async function pdfResult(id, bytes, context) {
   }
   if (pdfStamps[id]) assertContains(text, pdfStamps[id]);
   if (id === 'pdf-rotate') assert.ok(doc.getPages().every((page) => page.getRotation().angle === 90));
-  if (id === 'pdf-crop')
-    assert.ok(
-      doc.getPages().every((page) => page.getCropBox().width === 180 && page.getCropBox().height === 36),
-    );
   if (id === 'pdf-remove-metadata') {
     assert.equal(doc.getTitle(), undefined);
     assert.equal(doc.getAuthor(), undefined);
@@ -206,14 +191,8 @@ async function pdfResult(id, bytes, context) {
     assertContains(text, 'Sample value');
   }
   if (id === 'pdf-unlock') assert.equal(doc.isEncrypted, false);
-  if (['pdf-n-up', 'pdf-resize', 'pdf-margins', 'pdf-booklet'].includes(id)) {
-    assert.deepEqual(
-      doc.getPage(0).getSize(),
-      id === 'pdf-booklet' ? { width: 792, height: 612 } : { width: 612, height: 792 },
-    );
-  }
 }
-function decodeCode(bytes, format) {
+export function decodeCode(bytes, format) {
   // ZXing is independent of the generators. Rasterize vector output locally before decoding.
   const pixels = execFileSync(
     'magick',
@@ -241,7 +220,16 @@ function decodeCode(bytes, format) {
     .map(Number);
   const luminance = new RGBLuminanceSource(Uint8ClampedArray.from(pixels), width, height);
   const hints = new Map([[DecodeHintType.POSSIBLE_FORMATS, [format]]]);
-  return new MultiFormatReader().decode(new BinaryBitmap(new HybridBinarizer(luminance)), hints).getText();
+  const { warn } = console;
+  try {
+    // ZXing writes a stack trace to the console for every picture without a code.
+    console.warn = () => {};
+    return new MultiFormatReader().decode(new BinaryBitmap(new HybridBinarizer(luminance)), hints).getText();
+  } catch {
+    throw new Error('No readable code in the picture');
+  } finally {
+    console.warn = warn;
+  }
 }
 const qr = {
   'qr-generator': 'https://example.test/item',
@@ -258,6 +246,74 @@ const barcodeFormats = {
   'ean-barcode': BarcodeFormat.EAN_13,
   'upc-barcode': BarcodeFormat.UPC_A,
 };
+// A QR code stands upright with a white edge of four squares around it, and both files show the same squares.
+function sameSquares(files) {
+  assert.deepEqual(files.map((file) => file.name), ['qrcode.png', 'qrcode.svg']);
+  const [, width, height] = files[1].bytes.toString().match(/viewBox="0 0 (\d+) (\d+)"/);
+  assert.equal(width, height);
+  const [png, svg] = files.map(({ bytes }) => {
+    const pixels = toolCommand('magick', ['-background', 'white', '-density', '600', '-', '-alpha', 'remove', '-scale', `${width * 8}x${width * 8}!`, '-depth', '8', 'gray:-'], bytes);
+    return Array.from({ length: Number(width) }, (_, y) => Array.from({ length: Number(width) }, (_, x) => (pixels[(y * 8 + 4) * width * 8 + x * 8 + 4] < 128 ? '#' : '.')).join(''));
+  });
+  assert.deepEqual(svg, png, 'The two files show different codes');
+  const last = width - 5;
+  const eye = (x, y) => [0, 1, 2, 3, 4, 5, 6].map((row) => png[y + row].slice(x, x + 7)).join(' ');
+  const finder = '####### #.....# #.###.# #.###.# #.###.# #.....# #######';
+  assert.deepEqual([eye(4, 4), eye(last - 6, 4), eye(4, last - 6)], [finder, finder, finder], 'The code does not stand upright');
+  assert.ok(png.every((line, y) => (y < 4 || y > last ? !line.includes('#') : !/#/.test(line.slice(0, 4) + line.slice(last + 1)))), 'No white edge');
+}
+// Widths of the bars and gaps from ZXing's own tables, lines at both ends and in the middle included
+const digits = (text) => [...text].map((digit) => EAN13Reader.L_PATTERNS[digit]);
+const barcodeBars = {
+  'barcode-generator': () => {
+    const values = [104, ...[...'LOCALKIT'].map((letter) => letter.charCodeAt(0) - 32)];
+    const sum = values.reduce((all, value, i) => all + value * (i || 1), 0) % 103;
+    return [...values, sum, 106].map((value) => Code128Reader.CODE_PATTERNS[value]);
+  },
+  // The first digit 5 chooses between two sets for the left half: L G G L L G. G is L read backwards.
+  'ean-barcode': () => [[1, 1, 1], ...[...'901234'].map((digit, i) => 'LGGLLG'[i] === 'G' ? [...EAN13Reader.L_PATTERNS[digit]].reverse() : EAN13Reader.L_PATTERNS[digit]), [1, 1, 1, 1, 1], ...digits('123457'), [1, 1, 1]],
+  'upc-barcode': () => [[1, 1, 1], ...digits('036000'), [1, 1, 1, 1, 1], ...digits('291452'), [1, 1, 1]],
+};
+function straightBars(svg, wanted, text) {
+  assert.ok(svg.includes(' xmlns="http://www.w3.org/2000/svg"'), 'Not an SVG file');
+  const [, width, height] = svg.match(/viewBox="0 0 (\d+) (\d+)"/).map(Number);
+  const bars = [...svg.matchAll(/<path stroke="#000000" stroke-width="([\d.]+)" d="([^"]*)"/g)].flatMap(([, wide, lines]) =>
+    [...lines.matchAll(/M([\d.]+) ([\d.]+)L([\d.]+) ([\d.]+)/g)].map((match) => [...match.slice(1).map(Number), Number(wide)]));
+  assert.ok(bars.length > 20, 'No bars');
+  bars.sort((a, b) => a[0] - b[0]);
+  for (const [left, from, right, to] of bars) {
+    assert.equal(left, right, 'A bar is not upright');
+    assert.ok(Math.min(from, to) >= 0 && Math.max(from, to) <= height && Math.abs(from - to) > height / 3, 'Height of a bar');
+  }
+  assert.ok(new Set(bars.map((bar) => bar[3])).size === 1, 'The bars start at different heights');
+  const unit = Math.min(...bars.map((bar) => bar[4]));
+  const widths = bars.flatMap(([x, , , , wide], i) => (i ? [x - wide / 2 - (bars[i - 1][0] + bars[i - 1][4] / 2), wide] : [wide])).map((length) => length / unit);
+  assert.deepEqual(widths, wanted().flatMap((pattern) => [...pattern]));
+  const [first, last] = [bars[0], bars.at(-1)];
+  near(first[0] - first[4] / 2, width - last[0] - last[4] / 2, unit, 'White on the left and right');
+  const heights = [...svg.matchAll(/ d="([^"]*)"/g)].flatMap(([, line]) => line.match(/-?[\d.]+/g).filter((_, i) => i % 2).map(Number));
+  near(Math.min(...heights), height - Math.max(...heights), 3 * unit, 'White above and below');
+  if (text) sameSigns(svg.match(/<path d="([^"]*)"/)[1], text);
+}
+// The number under the bars: one shape for each digit, and the same digit has the same shape at every place.
+function sameSigns(outlines, text) {
+  const signs = [];
+  for (const part of outlines.match(/M[^M]*/g)) {
+    const at = part.match(/-?[\d.]+/g).map(Number);
+    const xs = at.filter((_, i) => i % 2 === 0);
+    const [left, right] = [Math.min(...xs), Math.max(...xs)];
+    const own = signs.find((sign) => left < sign.right && right > sign.left);
+    if (own) Object.assign(own, { left: Math.min(left, own.left), right: Math.max(right, own.right), at: [...own.at, ...at] });
+    else signs.push({ left, right, at });
+  }
+  signs.sort((a, b) => a.left - b.left);
+  assert.equal(signs.length, text.length, 'Digits under the bars');
+  const top = Math.min(...signs.flatMap(({ at }) => at.filter((_, i) => i % 2)));
+  const same = (a, b) => a.at.length === b.at.length && a.at.every((value, i) => Math.abs(value - b.at[i] - (i % 2 ? 0 : a.left - b.left)) < 0.05);
+  assert.ok(top > 0);
+  for (let i = 0; i < text.length; i++)
+    for (let k = 0; k < i; k++) assert.equal(same(signs[i], signs[k]), text[i] === text[k], `Digits ${k + 1} and ${i + 1} under the bars`);
+}
 const csvRecords = [
   ['Name', 'City', 'Score'],
   ['Ada Lovelace', 'London', '8'],
@@ -285,25 +341,8 @@ function generatedRecords(records) {
 }
 const textExports = {
   'subtitle-studio': /Alpha fixture subtitle/,
-  'cert-chain-sorter': /BEGIN CERTIFICATE/,
-  'secret-scanner': /AWS access key ID/,
-  'toml-converter': /fixture/,
-  'msgpack-viewer': /Ada/,
-  'yaml-studio': /fixture/,
-  'cbor-viewer': /Ada/,
-  'sqlite-viewer': /Ada,London,9/,
-  'spreadsheet-studio': /Ada,London,9/,
-  'parquet-viewer': /Ada,London,9/,
   'sql-playground': /Ada/,
   'pdf-text-diff': /My test record/,
-  'tar-browser': /Alpha fixture/,
-  'odt-studio': /Alpha fixture paragraph/,
-  'iso-browser': /Alpha fixture/,
-  'rtf-converter': /Alpha fixture/,
-  'torrent-viewer': /test\.txt/,
-  'epub-reader': /Alpha fixture chapter/,
-  'folder-size-report': /alpha\.txt/,
-  'decompress-tool': /Alpha fixture/,
 };
 const csvResults = {
   'csv-studio': csvRecords,
@@ -369,16 +408,15 @@ export async function verifyDownloads(id, files, context) {
       if (i === 1) assert.equal(text, '');
       else assertContains(text, i === 0 ? 'My test record' : 'Last visible page');
     }
-  } else if (id === 'pdf-to-text' || id === 'pdf-to-html') {
-    assert.match(bytes.toString(), /My test record[\s\S]*Last visible page/);
-    if (id === 'pdf-to-html') assert.match(bytes.toString(), /<section><h2>Page 3/);
+  } else if (id === 'pdf-to-html') {
+    assert.match(bytes.toString(), /My test record[\s\S]*<section><h2>Page 3[\s\S]*Last visible page/);
   } else if (id === 'pdf-attachments') {
     assert.equal(bytes.toString(), 'attachment fixture');
     assert.equal(files[0].name, 'note.txt');
   } else if (id === 'file-vault') {
     const entries = await readEntries(decryptFixture(bytes, values.secret));
     assert.equal(entries.get('alpha.txt').toString(), 'Alpha fixture\n');
-    assert.deepEqual(entries.get('chart.png'), await source('chart.png'));
+    sameBytes(entries.get('chart.png'), await source('chart.png'));
   } else if (id === 'silence-splitter') {
     const entries = await readEntries(bytes);
     assert.ok(entries.size >= 1);
@@ -392,25 +430,25 @@ export async function verifyDownloads(id, files, context) {
     assert.equal([...entries.keys()][0], 'mimetype');
     assert.equal(entries.get('mimetype').toString(), 'application/epub+zip');
     assert.ok(entries.size >= 4);
-    assert.deepEqual(entries.get('OEBPS/cover.png'), await source('chart.png'));
+    sameBytes(entries.get('OEBPS/cover.png'), await source('chart.png'));
   } else if (id === 'cbz-creator') {
     const entries = await readEntries(bytes);
     assert.equal(entries.size, 2);
   } else if (id === 'archive-converter') {
     const entries = await readEntries(bytes);
     assert.equal(entries.get('fixture.txt').toString(), 'Synthetic archive file');
-    assert.deepEqual(entries.get('folder/picture.png'), await source('chart.png'));
+    sameBytes(entries.get('folder/picture.png'), await source('chart.png'));
   } else if (id === 'zip-create' || id === 'batch-rename') {
     const entries = await readEntries(bytes);
     const text = id === 'zip-create' ? 'alpha.txt' : 'result.txt';
     assert.deepEqual([...entries.keys()], [text, 'chart.png']);
-    assert.deepEqual(entries.get(text), await source('alpha.txt'));
-    assert.deepEqual(entries.get('chart.png'), await source('chart.png'));
+    sameBytes(entries.get(text), await source('alpha.txt'));
+    sameBytes(entries.get('chart.png'), await source('chart.png'));
   } else if (id === 'zip-tool') {
     assert.equal(namedBytes(files, /fixture\.txt$/).toString(), 'Synthetic archive file');
-    assert.deepEqual(namedBytes(files, /picture\.png$/), await source('chart.png'));
+    sameBytes(namedBytes(files, /picture\.png$/), await source('chart.png'));
   } else if (id === 'encrypt-file') {
-    assert.deepEqual(decryptFixture(bytes, values.secret), await source('alpha.txt'));
+    sameBytes(decryptFixture(bytes, values.secret), await source('alpha.txt'));
   } else if (id === 'decrypt-file' || id === 'base64-decode') {
     assert.equal(bytes.toString(), 'Alpine 🔐');
   } else if (id === 'rsa-key-generator' || id === 'key-pair-generator') {
@@ -434,6 +472,8 @@ export async function verifyDownloads(id, files, context) {
     );
     assert.equal(derived[0], 'ssh-ed25519');
   } else if (qr[id] || barcode[id]) {
+    if (qr[id]) sameSquares(files);
+    else straightBars(bytes.toString(), barcodeBars[id], id === 'barcode-generator' ? undefined : barcode[id]);
     for (const file of files) {
       const decoded = decodeCode(file.bytes, barcodeFormats[id] ?? BarcodeFormat.QR_CODE);
       const expected = qr[id] || barcode[id];
@@ -491,18 +531,12 @@ export async function verifyDownloads(id, files, context) {
   } else if (id === 'pem-bundle-splitter') {
     const entries = await readEntries(bytes);
     assert.ok(entries.has('certificate.pem'), 'PEM bundle is missing certificate.pem');
-  } else if (id === 'ico-extractor') {
-    assert.equal(bytes.subarray(1, 4).toString(), 'PNG');
   } else if (id === 'wake-on-lan-builder') {
     assert.equal(bytes[0], 0xff);
   } else if (id === 'hosts-file-editor') {
     assert.match(bytes.toString(), /127\.0\.0\.1/);
   } else if (id === 'checksum-manifest') {
     assert.match(bytes.toString(), /[0-9a-f]{64}/);
-  } else if (/\.(txt|md|csv|tsv|json|jsonl|ndjson|yml|yaml|html|css|sql|sh|ini|xml|svg|ics|log|conf|properties|diff|patch|asc|pem|toml|jsonld|service|snippet|example|env|editorconfig|crt|key|srt|vtt|ass)$/i.test(files[0].name)) {
-    const payload = bytes.toString();
-    assert.ok(payload.trim().length > 0, id + ' text export is empty');
-    assert.ok(!payload.includes('\0'), id + ' text export contains NUL bytes');
   } else return false;
   return true;
 }

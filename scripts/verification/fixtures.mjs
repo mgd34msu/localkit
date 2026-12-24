@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
 import { createCipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BlobReader, TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
@@ -11,13 +11,40 @@ import { writePsd } from 'ag-psd';
 export const fixturePassphrase = 'a sample fixture passphrase';
 export const encryptedSample = 'Alpine 🔐';
 
-export function toolCommand(program, args) {
-  return execFileSync(program, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 });
+export function toolCommand(program, args, input) {
+  return execFileSync(program, args, { input, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: 60000, maxBuffer: 256 * 1024 * 1024 });
+}
+
+// Puts an Exif block with GPS coordinates (degrees, minutes, seconds, direction) into a JPEG file.
+function withPlace(jpeg, latitude, longitude) {
+  // "Exif", a TIFF header, one entry that points to the GPS entries at 26, their values from 80
+  const block = Buffer.alloc(134);
+  block.write('Exif\0\0MM\0*', 'latin1');
+  const tiff = block.subarray(6);
+  tiff.writeUInt32BE(8, 4);
+  const entry = (at, tag, type, count, value) => {
+    [tag, type].forEach((number, i) => tiff.writeUInt16BE(number, at + i * 2));
+    tiff.writeUInt32BE(count, at + 4);
+    if (typeof value === 'string') tiff.write(value, at + 8);
+    else tiff.writeUInt32BE(value, at + 8);
+  };
+  tiff.writeUInt16BE(1, 8);
+  entry(10, 0x8825, 4, 1, 26);
+  tiff.writeUInt16BE(4, 26);
+  for (const [i, [degrees, minutes, seconds, direction]] of [latitude, longitude].entries()) {
+    const values = 80 + i * 24;
+    entry(28 + i * 24, 1 + i * 2, 2, 2, direction);
+    entry(40 + i * 24, 2 + i * 2, 5, 3, values);
+    [degrees, 1, minutes, 1, Math.round(seconds * 100), 100].forEach((number, k) => tiff.writeUInt32BE(number, values + k * 4));
+  }
+  const head = Buffer.from([0xff, 0xe1, 0, 0]);
+  head.writeUInt16BE(block.length + 2, 2);
+  return Buffer.concat([jpeg.subarray(0, 2), head, block, jpeg.subarray(2)]);
 }
 
 export async function makeFixtures(directory) {
   const path = (name) => join(directory, name);
-  await mkdir(path('folder'), { recursive: true });
+  for (const folder of ['folder', 'changed', 'old/site', 'new/site']) await mkdir(path(folder), { recursive: true });
   await Promise.all([
     writeFile(path('alpha.txt'), 'Alpha fixture\n'),
     writeFile(path('sample.sha256'), createHash('sha256').update('Alpha fixture\n').digest('hex') + '  alpha.txt\n'),
@@ -27,6 +54,16 @@ export async function makeFixtures(directory) {
     writeFile(path('matching.txt'), 'Alpha fixture\n'),
     writeFile(path('folder/alpha.txt'), 'Alpha fixture\n'),
     writeFile(path('folder/beta.txt'), 'Beta fixture.\n'),
+    writeFile(path('changed/alpha.txt'), 'Alpha changed!'),
+    writeFile(path('old/site/index.html'), '<p>Welcome</p>'),
+    writeFile(path('new/site/index.html'), '<p>Welcome</p>'),
+    writeFile(path('old/site/about.html'), '<p>Version</p>'),
+    writeFile(path('new/site/about.html'), '<p>Changed!</p>'),
+    writeFile(path('old/site/old.html'), '<p>Retired</p>'),
+    writeFile(path('new/site/new.html'), '<p>Started</p>'),
+    writeFile(path('windows.txt'), 'one\r\ntwo\r\nthree\n'),
+    writeFile(path('latin1.txt'), Buffer.from('436166e920962064e96ae0207675 0d0a'.replace(' ', ''), 'hex')),
+    writeFile(path('a name: with "marks"?.txt'), 'Beta fixture.\n'),
     writeFile(
       path('vector.svg'),
       '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="50"><rect width="120" height="50" fill="#cfff80"/></svg>',
@@ -36,12 +73,37 @@ export async function makeFixtures(directory) {
       path('font.ttf'),
     ),
   ]);
+  // Folder Compare looks at the time of a file, too.
+  for (const name of ['index', 'about'])
+    for (const folder of ['old', 'new']) await utimes(path(`${folder}/site/${name}.html`), 1767258000, 1767258000);
   for (const [name, gradient] of [
     ['chart.png', '#ec3d25-#297cfc'],
     ['chart2.png', '#197043-#ffb392'],
   ]) {
     toolCommand('magick', ['-size', '384x256', 'gradient:' + gradient, path(name)]);
   }
+  // The same pictures with 8 bits per colour, which the browser reads without rounding
+  toolCommand('magick', [path('chart.png'), '-depth', '8', path('gradient.png')]);
+  toolCommand('magick', [path('chart2.png'), '-depth', '8', path('sunset.png')]);
+  // A picture that looks different after every turn, mirror and crop
+  toolCommand('magick', [
+    path('chart.png'),
+    ...['-fill', '#ffe14d', '-draw', 'rectangle 30,24 130,84'],
+    ...['-fill', '#1d3b2a', '-draw', 'circle 300,170 300,214'],
+    ...['-fill', '#f7f7f7', '-draw', 'rectangle 40,180 200,190'],
+    ...['-depth', '8', path('photo.png')],
+  ]);
+  toolCommand('magick', [path('photo.png'), '-quality', '90', path('photo.jpg')]);
+  toolCommand('magick', [
+    ...['-size', '700x140', 'xc:white', '-fill', 'black', '-font', path('font.ttf'), '-pointsize', '48'],
+    ...['-draw', "text 40,85 'Keep your data at home'", path('words.png')],
+  ]);
+  // The same picture inside a transparent frame
+  toolCommand('magick', [
+    path('photo.png'),
+    ...['(', '-size', '384x256', 'xc:black', '-fill', 'white', '-draw', 'rectangle 16,16 367,239', ')'],
+    ...['-alpha', 'off', '-compose', 'CopyOpacity', '-composite', path('clear.png')],
+  ]);
   for (const extension of ['jpg', 'webp', 'avif', 'bmp']) {
     toolCommand('magick', [path('chart.png'), path('chart.' + extension)]);
   }
@@ -95,23 +157,15 @@ export async function makeFixtures(directory) {
   extended.writeUInt32LE(extended.length - 8, 4);
   await writeFile(path('metadata.webp'), extended);
   const ffmpeg = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi'];
-  toolCommand('ffmpeg', [
-    ...ffmpeg,
-    '-i',
-    'color=c=lime:s=640x360:r=10:d=2',
-    '-f',
-    'lavfi',
-    '-i',
-    'sine=frequency=440:duration=2',
-    '-c:v',
-    'libx264',
-    '-pix_fmt',
-    'yuv420p',
-    '-c:a',
-    'aac',
-    '-shortest',
-    path('video.mp4'),
-  ]);
+  for (const [name, picture] of [
+    ['video.mp4', 'color=c=lime:s=640x360:r=10:d=2'],
+    // A coloured test card with a white bar that crosses the picture, so that its place tells the time.
+    ['film.mp4', 'testsrc2=s=640x360:r=10:d=2[card];color=white:s=40x360:r=10:d=2[bar];[card][bar]overlay=x=t*300'],
+  ])
+    toolCommand('ffmpeg', [
+      ...[...ffmpeg, '-i', picture, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2'],
+      ...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', path(name)],
+    ]);
   toolCommand('ffmpeg', [
     ...ffmpeg,
     '-i',
@@ -134,7 +188,34 @@ export async function makeFixtures(directory) {
     'adelay=500:all=1,apad=pad_dur=0.5',
     path('silence.wav'),
   ]);
+  // Left: 440 Hz and 880 Hz, right: 440 Hz only
+  toolCommand('ffmpeg', [
+    ...ffmpeg,
+    '-i',
+    'aevalsrc=0.2*sin(880*PI*t)+0.2*sin(1760*PI*t)|0.2*sin(880*PI*t):s=22050:d=2',
+    path('stereo.wav'),
+  ]);
+  // 440 Hz, a second of silence, 660 Hz at half the strength
+  toolCommand('ffmpeg', [
+    ...ffmpeg,
+    '-i',
+    'aevalsrc=if(lt(t\\,1)\\,0.3*sin(880*PI*t)\\,if(lt(t\\,2)\\,0\\,0.15*sin(1320*PI*t))):s=22050:d=3',
+    path('pause.wav'),
+  ]);
+  // Two still pictures of one second each
+  toolCommand('ffmpeg', [
+    ...ffmpeg,
+    '-i',
+    'color=navy:s=320x180:r=10:d=1[one];color=orange:s=320x180:r=10:d=1[two];[one][two]concat',
+    '-pix_fmt',
+    'yuv420p',
+    path('cut.mp4'),
+  ]);
   await QRCode.toFile(path('qrcode.png'), 'https://example.test');
+  const still = await readFile(path('photo.jpg'));
+  // The museum island in Berlin and the opera house in Sydney
+  await writeFile(path('north.jpg'), withPlace(still, [52, 31, 1.2, 'N'], [13, 23, 52.8, 'E']));
+  await writeFile(path('south.jpg'), withPlace(still, [33, 51, 24.48, 'S'], [151, 12, 55.08, 'E']));
 
   const pdf = await PDFDocument.create();
   pdf.setTitle('LocalKit PDF fixture');
@@ -203,9 +284,21 @@ export async function makeFixtures(directory) {
     }, { generateThumbnail: false });
     await writeFile(path('sample.psd'), Buffer.from(psdBytes));
   }
+  // The same document with one rectangle more, and one of the same form with other words
   const comparison = await PDFDocument.load(original);
   comparison.getPage(0).drawRectangle({ x: 245, y: 12, width: 45, height: 31, color: rgb(0.16, 0.55, 0.55) });
   await writeFile(path('sample.pdf'), await comparison.save());
+  const second = await PDFDocument.create();
+  const secondFont = await second.embedFont(StandardFonts.Helvetica);
+  for (const words of ['Second file, sheet one', 'Second file, sheet two', 'Second file, sheet three'])
+    second.addPage([360, 270]).drawText(words, { x: 45, y: 150, size: 18, font: secondFont });
+  await writeFile(path('second.pdf'), await second.save());
+  const single = await PDFDocument.create();
+  single.addPage([360, 270]).drawText('One page', { x: 45, y: 150, size: 18, font: await single.embedFont(StandardFonts.Helvetica) });
+  await writeFile(path('words.pdf'), await single.save());
+  const letter = await PDFDocument.create();
+  letter.addPage([612, 792]).drawText('Letter page', { x: 72, y: 700, size: 12, font: await letter.embedFont(StandardFonts.Helvetica) });
+  await writeFile(path('letter.pdf'), await letter.save());
   toolCommand('qpdf', [
     '--encrypt',
     'fixture-pass',
@@ -234,6 +327,10 @@ export async function makeFixtures(directory) {
       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
     'word/document.xml':
       '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Local Word test</w:t></w:r></w:p></w:body></w:document>',
+    'docProps/core.xml':
+      '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test title</dc:title><dc:creator>Test fixture</dc:creator><cp:lastModifiedBy>Test fixture</cp:lastModifiedBy></cp:coreProperties>',
+    'docProps/custom.xml':
+      '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="Client"><vt:lpwstr>Test client</vt:lpwstr></property></Properties>',
     '[Content_Types].xml':
       '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>',
   });
@@ -247,6 +344,7 @@ export async function makeFixtures(directory) {
     writeFile(path('data.csv'), 'name,city,score\nAda,London,9\nBo,Oslo,7\n'),
     writeFile(path('sample.srt'), '1\n00:00:00,000 --> 00:00:01,500\nAlpha fixture subtitle\n\n2\n00:00:01,600 --> 00:00:03,000\nSecond caption\n'),
     writeFile(path('sample.rtf'), '{\\rtf1\\ansi\\deff0 {\\fonttbl {\\f0 Arial;}}\\f0\\fs24 Alpha \\b fixture\\b0 .\\par}\n'),
+    writeFile(path('negative.cube'), 'TITLE "negative"\nLUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n'),
     writeFile(path('sample.cube'), 'TITLE "fixture"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n'),
     writeFile(path('sample.txt.gz'), gzipSync('Alpha fixture\n')),
     writeFile(path('sample.parquet'), Buffer.from('UEFSMRUGFRoVGlwVBBUAFQQVABUAFQASAAADAAAAQWRhAgAAAEJvFQwZJQYAGRgEbmFtZRUAFgQWRhZGJggAFQYVJBUkXBUEFQAVBBUAFQAVABIAAAYAAABMb25kb24EAAAAT3NsbxUMGSUGABkYBGNpdHkVABYEFlAWUCZ+ABUGFRAVEFwVBBUAFQQVABUAFQASAAAJAAAABwAAABUCGSUGABkYBXNjb3JlFQAWBBY8Fjwm/gEAFQIZTEgEcm9vdBUGABUMJQAYBG5hbWUlAAAVDCUAGARjaXR5JQAAFQIlABgFc2NvcmUAFgQZHBk8Jk4cFQwZJQYAGRgEbmFtZRUAFgQWRhZGJggAACbOARwVDBklBgAZGARjaXR5FQAWBBZQFlAmfgAAJroCHBUCGSUGABkYBXNjb3JlFQAWBBY8Fjwm/gEAABbmAhYEABkMGApwYXJxdWV0LmpzAKYAAABQQVIx', 'base64')),
@@ -285,6 +383,7 @@ export async function makeFixtures(directory) {
   await zip('sample.odt', {
     'mimetype': 'application/vnd.oasis.opendocument.text',
     'content.xml': '<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:h>Fixture Heading</text:h><text:p>Alpha fixture paragraph.</text:p></office:text></office:body></office:document-content>',
+    'meta.xml': '<?xml version="1.0"?><office:document-meta xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><office:meta><dc:creator>Test fixture</dc:creator></office:meta></office:document-meta>',
   });
   await zip('sample.cbz', {
     'page1.png': new Blob([await readFile(path('chart.png'))]),
@@ -426,6 +525,7 @@ export async function makeFixtures(directory) {
     writeFile(path('sample.cbor'), Buffer.from('a2646e616d65634164616573636f726509', 'hex')),
   ]);
   toolCommand('magick', [path('chart.png'), path('sample.ico')]);
+  toolCommand('magick', [path('photo.png'), '-resize', '48x32!', path('icon.ico')]);
   {
     const forge = (await import('node-forge')).default;
     const keys = forge.pki.rsa.generateKeyPair(1024);

@@ -1,27 +1,46 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
-import { readFile, readdir, writeFile, mkdir, mkdtemp } from 'node:fs/promises';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
-import { PDFDocument } from 'pdf-lib';
-import { ZipReader, Uint8ArrayReader } from '@zip.js/zip.js';
 
-import { imageInputs, verifyImages } from './verification/images.mjs';
-import { mediaInputs, verifyMedia } from './verification/media.mjs';
-import { downloadInputs, verifyDownloads } from './verification/downloads.mjs';
-import { screenInputs, verifyScreen } from './verification/on-screen.mjs';
-import { makeFixtures, toolCommand, encryptedSample, fixturePassphrase } from './verification/fixtures.mjs';
+import { imageInputs } from './verification/images.mjs';
+import { mediaInputs } from './verification/media.mjs';
+import { downloadInputs } from './verification/downloads.mjs';
+import { screenInputs } from './verification/on-screen.mjs';
+import { makeFixtures, encryptedSample, fixturePassphrase } from './verification/fixtures.mjs';
+import { browserPath, missingPrograms, serverProblem, testServer } from './verification/target.mjs';
+import { schedule, serveJobs } from './verification/schedule.mjs';
+
+const help = `Runs every tool of a running LocalKit in a browser and compares the results with exact expected ones.
+
+  npm start                                       in another terminal
+  npm run verify                                  every tool
+  npm run verify -- json-formatter pdf studios    only these tools and categories
+  npm run verify -- --self-test                   also spoils every result and expects each check to notice it
+
+  --jobs N                tools checked at the same time, default half of the processor cores, 2 to 10
+  --timeout SECONDS       how long a tool may take before it is reported and the run goes on without it,
+                          default 45, for widgets, Studios, audio and video 120, for LaTeX and DuckDB 150
+  LOCALKIT_TEST_ORIGIN    address of the server, default http://127.0.0.1:8318. It may contain a user name and
+                          password, as in https://me:secret@192.168.1.5:8443. Self-signed certificates are accepted.
+  LOCALKIT_TEST_PASSWORD  the server's password, when it is not part of the address
+  LOCALKIT_TEST_CHROMIUM  browser to use, default Playwright's own or an installed Chromium or Chrome
+  LOCALKIT_TEST_RESULTS   folder for samples, exported files and results.json. Without it a temporary folder is used,
+                          and after a run without failures only results.json stays there.
+
+It needs Chromium, ImageMagick, FFmpeg, QPDF, Poppler, OpenSSH, OpenSSL, GnuPG and tar on this computer.
+Exit code 0: no tool failed. 1: a tool failed. 2: the run could not start.
+Tools without an exact expected result count as "loads only" and are listed at the end. So are tools with a
+wrong result whose fault is already known (scripts/verification/open-faults.mjs).`;
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const origin = new URL(process.env.LOCALKIT_TEST_ORIGIN || 'http://127.0.0.1:8080').origin;
-const widgetOrigin = new URL(
-  process.env.LOCALKIT_TEST_WIDGET_ORIGIN || origin.replace(/^http:\/\/[^:]+/, 'http://127.0.0.1'),
-).origin;
-const output = process.env.LOCALKIT_TEST_RESULTS || (await mkdtemp(join(tmpdir(), 'localkit-verification-')));
-const fixture = join(output, 'fixtures');
-const interest = new Set(process.argv.slice(2));
+// The run starts this file again for every browser that works side by side.
+const job = process.env.LOCALKIT_VERIFY_JOB && process.send ? JSON.parse(process.env.LOCALKIT_VERIFY_JOB) : null;
+const fixture = job && join(job.output, 'fixtures');
 const catalog = [
   ...JSON.parse(await readFile(join(root, 'src/reference-catalog.json'))),
   ...JSON.parse(await readFile(join(root, 'src/catalog-additions.json'))),
@@ -44,7 +63,7 @@ const jwtData =
   Buffer.from('{"sub":"fixture","exp":2147483647}').toString('base64url');
 const token = jwtData + '.' + createHmac('sha256', jwtSecret).update(jwtData).digest('base64url');
 const plain = encryptedSample;
-const encryptedText = await makeFixtures(fixture);
+const encryptedText = job ? (await readFile(join(fixture, 'encrypted.txt.lkit'))).toString('base64') : '';
 const csv = 'Name,City,Score\nAda Lovelace,London,8\nLin Chen,Oslo,12\nLin Chen,Oslo,12\nMo Bell,,4';
 const tsv = 'Name\tScore\nAda\t8\nLin\t12';
 const json = '[{"name":"Ada","score":8},{"name":"Lin","score":12}]';
@@ -206,13 +225,13 @@ const defaults = {
   'sql-playground': { files: 'data.csv', query: 'SELECT * FROM data' },
   'duckdb-explorer': { files: 'data.csv', query: 'SELECT * FROM data' },
   'folder-size-report': { files: 'folder' },
-  'subtitle-muxer': { files: 'video.mp4', subs: 'sample.srt' },
-  'subtitle-burner': { files: 'video.mp4', subs: 'sample.srt' },
-  'video-compare': { files: 'video.mp4', other: 'video.mp4' },
+  'subtitle-muxer': { files: 'film.mp4', subs: 'sample.srt' },
+  'subtitle-burner': { files: 'film.mp4', subs: 'sample.srt' },
+  'video-compare': { files: 'film.mp4', other: 'film.mp4' },
   'image-diff-heatmap': { files: 'chart.png', other: 'chart.png' },
-  'pdf-insert-pages': { files: 'document.pdf', insert: 'sample.pdf' },
-  'pdf-stamp-overlay': { files: 'document.pdf', stamp: 'sample.pdf' },
-  'pdf-text-diff': { files: 'document.pdf', other: 'sample.pdf' },
+  'pdf-insert-pages': { files: 'document.pdf', insert: 'second.pdf' },
+  'pdf-stamp-overlay': { files: 'document.pdf', stamp: 'second.pdf' },
+  'pdf-text-diff': { files: 'document.pdf', other: 'second.pdf' },
   'secret-scanner': { files: 'leaked-key.zip' },
   // Both of its file fields get a file, and the last one chosen decides on the mode.
   'tar-tool': { mode: 'Create' },
@@ -233,274 +252,48 @@ const expected = {
   'image-dimensions': { stats: { Width: '384', Height: '256' } },
   'image-viewer': { stats: { Width: '384' } },
   'file-type-detector': { contains: 'image/png' },
-  'duplicate-files': { contains: 'matching.txt' },
-  'file-compare': { contains: 'IdenticalNo' },
   'file-hash': {
-    text: createHash('sha256')
-      .update(await readFile(join(fixture, 'alpha.txt')))
-      .digest('hex'),
+    text: createHash('sha256').update('Alpha fixture\n').digest('hex'),
   },
   'pdf-compare': { stats: { 'Original pages': '3', 'Compared pages': '3' } },
   'invoice-hours': { file: /timesheet-invoice\.pdf/, pages: 1, pdfText: /Billable work[\s\S]*2,000.00/ },
   'pdf-merge': { pages: 6 },
-  'subtitle-studio': { contains: 'Alpha fixture subtitle' },
-  'pem-der-converter': { file: /\.der$/, contains: 'certificate' },
-  'cert-inspector': { contains: 'fixture.example.test' },
-  'cert-chain-sorter': { contains: 'fixture.example.test' },
   'pdf-insert-pages': { pages: 6 },
-  'secret-scanner': { contains: 'settings.txt' },
-  'cert-expiry-report': { contains: 'fixture.example.test' },
-  'pem-bundle-splitter': { contains: 'certificate.pem' },
-  'msgpack-viewer': { contains: 'Ada' },
-  'mbox-viewer': { stats: { Messages: '2' }, contains: 'First fixture' },
-  'eml-viewer': { stats: { Attachments: '1' }, contains: 'Fixture mail' },
-  'regex-explainer': { contains: 'Character class' },
   '7z-browser': { file: /inside\.txt$/, stats: { Files: '1' } },
   'sums-verifier': { stats: { Verified: '1' } },
-  'phash-duplicates': { stats: { Images: '2' } },
-  'folder-compare': { stats: { 'Only in A': '0', 'Only in B': '0', Changed: '0' }, contains: 'Same' },
-  'empty-folders': { stats: { Folders: '2' } },
-  'pdf-form-inspector': { stats: { Fields: '3' }, contains: 'Subscribe' },
   'epub-builder': { stats: { Chapters: '2' } },
   'cbz-reader': { stats: { Pages: '2' } },
   'cbz-creator': { stats: { Pages: '2' } },
   'archive-converter': { stats: { Entries: '2' } },
   'dicom-viewer': { stats: { Modality: 'CT' } },
-  'avro-inspector': { stats: { Records: '2' }, contains: 'Ada' },
-  'bson-viewer': { stats: { Keys: '4' }, contains: '"Ada"' },
-  'wasm-inspector': { stats: { Imports: '1', Exports: '2', Functions: '1' }, contains: 'main' },
   'stego-tool': { stats: { Bytes: '14' } },
   'sprite-sheet': { stats: { Frames: '2' } },
-  'blurhash': { stats: { Hash: 'LzHcgnj[fQj[{ajsfQjsw~fQfQfQ' } },
   'loudness-meter': { stats: { 'Integrated LUFS': '-21.8' } },
   'pii-scanner': { stats: { Matches: '5' } },
   'file-vault': { stats: { Files: '2' } },
   'shamir-secret-sharing': { stats: { Shares: '5', Threshold: '3' } },
-  'recipe-scaler': { stats: { Scaled: '4' }, contains: '1 1/2' },
-  'crontab-generator': { contains: '0 9 * * 1-5' },
-  'basic-auth-header': { contains: 'Authorization: Basic' },
-  'eta-calculator': { contains: 'Distance (km)' },
-  'email-normalizer': { contains: '@example.com' },
-  'device-information': { contains: 'Platform' },
-  'ipv6-ula-generator': { contains: 'fd00::/' },
   'iban-validator': { stats: { Valid: 'Yes', Country: 'DE' } },
-  'og-schemas': { file: /\.jsonld$/, contains: 'schema.org' },
   'math-evaluator': { stats: { Result: '32' } },
   'safelink-decoder': { stats: { 'Redirects unwrapped': '1' } },
-  'yaml-to-toml': { file: /\.toml$/, contains: 'port = 8080' },
-  'numeronym-generator': { contains: 'i18n' },
-  'list-compare': { contains: 'Only in first' },
-  'list-converter': { stats: { Items: '4' } },
-  'string-obfuscator': { contains: '****' },
-  'phone-formatter': { contains: '+442079460018' },
   'password-strength': { stats: { Verdict: 'Excellent' } },
   'token-generator': { stats: { Tokens: '10' } },
-  'caesar-cipher': { contains: 'Uryyb' },
-  'atbash-cipher': { contains: 'Svool' },
   'vigenere-cipher': { stats: { 'Key length': '3' } },
   'beaufort-cipher': { stats: { 'Key length': '3' } },
   'affine-cipher': { stats: { Mode: 'Encode' } },
   'playfair-cipher': { stats: { Pairs: '6' } },
-  'a1z26-codec': { stats: { Characters: '11' } },
   'rc4-cipher': { stats: { 'Ciphertext bytes': '14' } },
   'xor-cipher': { stats: { 'Key bytes': '3' } },
   'legacy-hashes': { stats: { Algorithm: 'FNV-1a 32-bit' } },
-  'aes-cipher': { contains: 'IV (hex)', stats: { 'Key bits': '256' } },
-  'char-code-tool': { contains: '72 101' },
-  'quoted-printable-codec': { contains: '=C3' },
-  'hexdump-viewer': { contains: '|Hello, hexdump!|' },
   'pdf-attach-files': { file: /\.pdf$/, stats: { Pages: '3' } },
   'pdf-scale-pages': { file: /\.pdf$/, stats: { Pages: '3' } },
   'pdf-split-bookmarks': { file: /\.zip$/, stats: { Parts: '3' } },
-  'pdf-validate': { file: /\.txt$/, stats: { Valid: 'Yes' } },
   'pdf-color-adjust': { file: /\.pdf$/, stats: { Pages: '3' } },
   'psd-info': { contains: 'TopBlue — 20×20 at 10,10 · opacity 50%', stats: { Layers: '2', 'Stored composite': 'No' } },
   'psd-to-png': { file: /\.png$/, stats: { Layers: '2', 'Stored composite': 'No' } },
-  'wireguard-generator': { stats: { Peers: '1' }, contains: 'PersistentKeepalive' },
-  'fail2ban-builder': { stats: { Service: 'sshd' }, contains: 'bantime = 3600' },
-  'ufw-builder': { stats: { Rules: '3' }, contains: 'ufw allow 22/tcp' },
-  'rsync-builder': { stats: { Flags: '2' }, contains: 'rsync -az' },
-  'url-status-batch': { stats: { URLs: '1', Reachable: '1' } },
+  'url-status-batch': { stats: { URLs: '3', Reachable: '2' } },
   'encoding-detector': { stats: { Encoding: 'UTF-8' } },
-  'toml-converter': { contains: 'fixture' },
-  'yaml-studio': { contains: 'fixture' },
-  'sqlite-viewer': { contains: 'Ada' },
-  'pdf-text-diff': { contains: 'My test record' },
-  'cbor-viewer': { contains: 'Ada' },
-  'spreadsheet-studio': { contains: 'Ada' },
-  'parquet-viewer': { contains: 'Ada' },
-  'gpx-analyzer': { contains: 'Distance (km)' },
-  'tar-browser': { contains: 'alpha.txt' },
-  'rtf-converter': { contains: 'Alpha fixture' },
-  'decompress-tool': { file: /\.txt$/, contains: 'sample.txt' },
-  'iso-browser': { contains: 'HELLO.TXT' },
-  'epub-reader': { contains: 'Alpha fixture chapter text' },
-  'torrent-viewer': { contains: 'test.txt' },
-  'ico-extractor': { file: /\.png$/, contains: 'Icons' },
   'pdf-stamp-overlay': { pages: 3 },
-  'odt-studio': { contains: 'Alpha fixture paragraph' },
   'sql-playground': { contains: 'Ada' },
-  'folder-size-report': { contains: 'alpha.txt' },
-  'subtitle-muxer': { file: /\.mp4$/, contains: 'subtitled' },
-  'subtitle-burner': { file: /\.mp4$/, contains: 'subtitled' },
-  'video-compare': { file: /\.mp4$/, contains: 'video-compare' },
-  'docker-run-builder': { contains: 'compose' },
-  'compose-analyzer': { contains: 'Services' },
-  'dockerfile-linter': { contains: 'WarningBase' },
-  'dockerfile-generator': { contains: 'Replace' },
-  'reverse-proxy-generator': { contains: 'example' },
-  'env-example-generator': { contains: 'Entries' },
-  'compose-generator': { contains: 'services' },
-  'proxy-config-checker': { contains: 'Duplicate' },
-  'caddyfile-generator': { contains: 'example' },
-  'env-studio': { contains: 'Entries' },
-  'dns-zone-builder': { contains: 'example' },
-  'systemd-hardening-checker': { contains: 'settings' },
-  'nginx-generator': { contains: 'example' },
-  'hosts-file-editor': { contains: 'Entries' },
-  'mail-auth-records': { contains: 'include' },
-  'systemd-unit-generator': { contains: 'Description' },
-  'authorized-keys-linter': { contains: 'Snwikj' },
-  'ssh-host-generator': { contains: 'HostName' },
-  'dig-parser': { contains: 'Records' },
-  'cidr-overlap-analyzer': { contains: 'Overlaps' },
-  'mac-address-generator': { contains: 'rowsMAC' },
-  'ssh-config-resolver': { contains: 'Options' },
-  'prometheus-config-generator': { contains: 'interval' },
-  'alertmanager-rules-validator': { contains: 'Alerts' },
-  'known-hosts-hasher': { contains: 'produces' },
-  'github-actions-linter': { contains: 'top-level' },
-  'ansible-inventory-builder': { contains: 'inventory' },
-  'wake-on-lan-builder': { contains: 'Browsers' },
-  'github-actions-generator': { contains: 'reproducible' },
-  'common-ports-reference': { contains: 'Matches' },
-  'network-scan-parser': { contains: 'Formatnmap' },
-  'raid-calculator': { contains: 'capacity' },
-  'bip39-validator': { contains: 'Entropy' },
-  'openpgp-tool': { contains: 'BEGIN PGP MESSAGE' },
-  'chapter-editor': { contains: 'Chapters' },
-  'cookie-inspector': { contains: 'Cookies' },
-  'changelog-generator': { contains: 'Commits' },
-  'video-joiner': { contains: 'Clips' },
-  'graphql-formatter': { contains: 'GetUser' },
-  'hash-identifier': { contains: 'another' },
-  'ksuid-generator': { text: /[0-9A-Za-z]{27}/ },
-  'base85-codec': { contains: '<~87cURD_*#4DfTZ)+T~>' },
-  'self-signed-certificate': { contains: 'BEGIN CERTIFICATE' },
-  'css-specificity': { contains: 'contributes' },
-  'prettier-config-builder': { contains: 'prettierrc' },
-  'regex-explainer': { contains: 'explains' },
-  'breach-corpus-checker': { contains: 'appears' },
-  'csv-pivot': { contains: 'ScoreAda' },
-  'har-viewer': { contains: 'Requests' },
-  'lockfile-analyzer': { contains: 'Packages' },
-  'csv-join': { contains: 'HowLeft' },
-  'patch-viewer': { contains: 'Removed' },
-  'crc32-tool': { contains: 'Bytes' },
-  'ulid-generator': { contains: 'Timestamp' },
-  'bech32-decoder': { contains: 'Payload' },
-  'confusables-checker': { contains: 'Confusable' },
-  'package-json-editor': { contains: 'NameappVersion' },
-  'regex-generator': { contains: 'Inferred' },
-  'git-command-builder': { contains: 'new-thing' },
-  'csv-unpivot': { contains: 'LovelaceScore' },
-  'outlier-detector': { contains: 'Outliers' },
-  'dot-diagram': { contains: 'graph.svg' },
-  'binary-diff': { contains: 'Differing' },
-  'csr-generator': { contains: 'BEGIN CERTIFICATE REQUEST' },
-  'json-graph-viewer': { contains: 'children' },
-  'color-inspector': { contains: 'Average' },
-  'bip39-seed': { contains: 'equivalent' },
-  'jwks-viewer': { contains: 'local-' },
-  'mermaid-studio': { contains: '#localkit-' },
-  'patch-applier': { contains: 'Removed' },
-  'tar-tool': { contains: 'Uncompressed' },
-  'hmac-signer': { contains: 'bedabfb' },
-  'snowflake-decoder': { contains: 'Timestamp' },
-  'hex-patcher': { contains: 'Patched' },
-  'base58-codec': { contains: 'Bytes' },
-  'punycode-converter': { contains: 'Domains' },
-  'tailwind-sorter': { contains: 'Classes' },
-  'exif-date-renamer': { contains: 'pngchart' },
-  'editorconfig-generator': { contains: 'EditorConfig' },
-  'cron-systemd-translator': { contains: 'expanded' },
-  'csv-transpose': { contains: 'columns' },
-  'csv-to-ddl': { contains: 'Columns' },
-  'jsonc-formatter': { contains: 'features' },
-  'ini-converter': { contains: 'Object' },
-  'invisible-char-inspector': { contains: 'Characters' },
-  'text-summarizer': { contains: 'Keywords' },
-  'extract-ips': { contains: '192.168.1.20' },
-  'braille-art-converter': { contains: 'Columns' },
-  'geojson-studio': { contains: 'Features' },
-  'extract-hex-colors': { contains: '#d3f578' },
-  'character-metrics': { contains: 'Graphemes' },
-  'openapi-explorer': { contains: 'TitleItems' },
-  'nato-phonetic': { contains: 'Uniform' },
-  'scene-detector': { contains: 'changes' },
-  'readability-scorer': { contains: 'Sentences' },
-  'html-article-extractor': { contains: 'Article' },
-  'checksum-manifest': { contains: 'alpha.txt' },
-  'extract-dates': { contains: '2026-01-05' },
-  'markdown-slides': { contains: '<li>One</li>' },
-  'extract-uuids': { contains: '550e8400' },
-  'keyframes-generator': { contains: 'keyframes' },
-  'perceptual-duplicate-finder': { contains: 'Similar' },
-  'braille-translator': { contains: '⠃⠇⠥⠑' },
-  'loudness-analyzer': { contains: 'Integrated' },
-  'oklch-converter': { contains: 'Hex#7c5cffAlpha255#7c5cff9' },
-  'markdown-frontmatter': { contains: 'Notes' },
-  'encoding-converter': { contains: 'Characters' },
-  'billable-report': { contains: 'Clients' },
-  'filename-sanitizer': { contains: 'Changed' },
-  'markdown-to-docx': { contains: 'structure' },
-  'alt-text-checker': { contains: 'Problems' },
-  'vocal-remover': { contains: 'Centered vocals' },
-  'ics-generator': { contains: 'Calendar' },
-  'cursor-generator': { contains: 'custom-cursor' },
-  'race-splits-generator': { contains: 'Splits' },
-  'design-tokens-exporter': { contains: 'primary' },
-  'bandwidth-calculator': { contains: 'File' },
-  'bank-statement-normalizer': { contains: 'Credits' },
-  'batch-watermark': { contains: 'watermarked' },
-  'clothing-size-converter': { contains: 'Chest' },
-  'hashtag-analytics': { contains: 'Hashtags' },
-  'content-calendar': { contains: 'Platforms' },
-  'meeting-window-finder': { contains: 'No overlapping window' },
-  'voltage-drop-calculator': { contains: 'Voltage' },
-  'shoe-size-converter': { contains: 'US7UK6EU40CM25.01' },
-  'deinterlace-tool': { contains: 'video-enhanced' },
-  'ansi-art-converter': { contains: 'Columns' },
-  'video-enhance': { contains: 'video-enhanced' },
-  'unicode-normalizer': { contains: 'example' },
-  'keyword-extractor': { contains: 'example' },
-  'extract-mac-addresses': { contains: '00:11:22:33:44:55' },
-  'bulk-replace-csv': { contains: 'fastrapid' },
-  'markdown-table-generator': { contains: 'Columns' },
-  'html-table-extractor': { contains: 'Tables' },
-  'ocr-studio': { contains: 'Mean confidence' },
-  'scrollbar-generator': { contains: 'Firefox' },
-  'palette-contrast-matrix': { contains: 'Colors' },
-  'ringtone-maker': { contains: 'Length' },
-  'recurring-invoice-pack': { contains: 'Invoices' },
-  'link-in-bio-generator': { contains: '<h1>Ada Lovelace</h1>' },
-  'ics-parser': { contains: 'meeting' },
-  'sleep-calculator': { contains: 'simplification' },
-  'cooking-converter': { contains: 'Milliliters' },
-  'filmstrip-sheet': { contains: 'Frames' },
-  'duckdb-explorer': { contains: 'Ada' },
-  'png-quantize': { file: /\.png$/, contains: 'Colors used' },
-  'battery-runtime-calculator': { contains: 'Runtime (hours)' },
-  'ups-runtime-calculator': { contains: 'Capacity needed (Wh)' },
-  'subtitle-extractor': { contains: 'mov_text' },
-  'pdf-split-outline': { contains: 'Fixture-chapter' },
-  'gps-map-plot': { contains: 'None of these photos' },
-  'ndjson-filter': { contains: 'Lin' },
-  'sankey-generator': { contains: 'CSV uploads' },
-  'mojibake-fixer': { contains: 'café' },
-  'zip-doctor': { contains: 'Every entry passed' },
-  'line-ending-converter': { contains: 'alpha.txt' },
-  'late-fee-calculator': { contains: 'Days charged' },
   'pdf-extract': { pages: 2, pdfText: /Last visible page.*My test record/s },
   'pdf-delete-pages': { pages: 2 },
   'pdf-duplicate': { pages: 6 },
@@ -509,22 +302,17 @@ const expected = {
   'pdf-delete-blank': { pages: 2 },
   'pdf-redact': { pages: 3, pdfText: /^(?![\s\S]*My test record)[\s\S]*Last visible page/ },
   'pdf-booklet': { pages: 2 },
-  'pdf-to-text': { contains: 'My test record' },
   'pdf-to-webp': { file: /\.webp$/ },
   'pdf-to-jpg': { file: /\.jpg$/ },
   'pdf-attachments': { file: /note\.txt/ },
   'pdf-images': { file: /\.png/ },
   'latex-editor': { file: /\.pdf$/, pages: 1 },
   'csv-duplicates': { stats: { 'Duplicate rows': '1' } },
-  'csv-missing': { contains: 'City1' },
-  'csv-split-column': { contains: 'Lovelace' },
-  'csv-merge-columns': { contains: 'Ada Lovelace London' },
   'tsv-to-csv': { text: 'Name,Score\nAda,8\nLin,12' },
   'json-path': { text: '[\n  "Lin"\n]' },
   'json-unescape': { text: 'hello\nworld' },
   'json-validator': { contains: 'Valid JSON' },
   'json-schema': { contains: 'Valid against schema' },
-  'json-to-typescript': { contains: 'score: number' },
   'base64-decode': { text: plain },
   'hex-decoder': { text: 'Hello' },
   'url-decoder': { text: '✓ Hello World' },
@@ -547,13 +335,10 @@ const expected = {
   'extract-hashtags': { text: '#LocalKit' },
   'extract-urls': { text: 'https://example.test/path' },
   'svg-to-png': { file: /\.png$/ },
-  'font-inspector': { contains: 'Liberation Sans' },
-  'jwt-decoder': { contains: 'Valid' },
-  'jwt-inspect': { contains: 'Valid' },
   'decrypt-text': { text: plain },
   'decrypt-file': { file: /encrypted\.txt$/, bytes: Buffer.from(plain) },
   'qr-scanner': { text: 'https://example.test' },
-  'http-client': { contains: '200 OK' },
+  'http-client': { text: 'answer to GET', stats: { Status: '200 OK' } },
 };
 
 function optionsFor(id, tool) {
@@ -574,9 +359,9 @@ function optionsFor(id, tool) {
         continue;
       if (accept.includes('.svg') && tool.fields.some((item) => item.id === 'input')) continue;
       const names = accept.includes('application/pdf')
-        ? ['document.pdf', 'sample.pdf']
+        ? ['document.pdf', 'second.pdf']
         : accept.includes('video/')
-          ? ['video.mp4']
+          ? ['film.mp4']
           : accept.includes('audio/')
             ? ['sound.wav', 'tone.wav']
             : accept.includes('.psd')
@@ -618,7 +403,7 @@ function optionsFor(id, tool) {
                                             : accept.includes('.srt')
                                               ? ['sample.srt']
                                               : accept.includes('.ico')
-                                                ? ['sample.ico']
+                                                ? ['icon.ico']
                                                 : accept.includes('.pem')
                                                   ? ['sample.pem']
                                                   : accept.includes('.msgpack')
@@ -664,8 +449,8 @@ function optionsFor(id, tool) {
     if (field.id === 'url' && !field.value)
       options.url = 'https://example.test/path?original=a&utm_source=fixture#fragment';
   }
-  if (id === 'http-client') options.url = origin + '/';
-  if (id === 'url-status-batch') options.urls = origin + '/healthz';
+  if (id === 'http-client') options.url = job.localServer.origin + '/open';
+  if (id === 'url-status-batch') options.urls = `${job.origin}/healthz\n${job.localServer.origin}/\n${job.localServer.closed}/`;
   return {
     ...options,
     ...defaults[id],
@@ -677,482 +462,203 @@ function optionsFor(id, tool) {
   };
 }
 
-async function fill(page, id, tool) {
-  const fields = Object.fromEntries(tool.fields.map((field) => [field.id, field]));
-  const options = optionsFor(id, tool);
-  for (const [key, value] of Object.entries(options)) {
-    const field = fields[key];
-    if (!field)
-      throw new Error(
-        'Harness references unknown field ' + key + ' (' + tool.fields.map((x) => x.id).join(',') + ')',
-      );
-    const control = page.locator(`#tool-form [name="${key}"]`);
-    if (field.type === 'files') {
-      const paths = (Array.isArray(value) ? value : [value]).map((name) => join(fixture, name));
-      const directoryPath = field.directory ? await readdir(paths[0]).then(() => paths[0], () => fixture) : null;
-      await control.setInputFiles(directoryPath ?? paths, { timeout: 3500 });
-    } else if (field.type === 'checkbox') await control.setChecked(value, { timeout: 3500 });
-    else if (field.type === 'select') await control.selectOption(String(value), { timeout: 3500 });
-    else await control.fill(String(value), { timeout: 3500 });
-  }
-  return Object.fromEntries(tool.fields.map((field) => [field.id, options[field.id] ?? field.value]));
+// Tools that take long start first, so that no browser is left with several of them at the end.
+const slowest = ['latex-editor', 'duckdb-explorer', 'self-signed-certificate', 'csr-generator', 'rsa-key-generator'];
+const order = ['studios', 'media', 'pdf', 'images'];
+const mediaTools = new Set(catalog.filter(([, , category]) => category === 'media').map(([id]) => id));
+const rank = ([id, , category]) =>
+  slowest.includes(id) ? -1 : order.includes(category) ? order.indexOf(category) : order.length;
+
+function closestId(word) {
+  const pairs = (text) => new Set(Array.from({ length: text.length - 1 }, (_, i) => text.slice(i, i + 2)));
+  const wanted = pairs(word);
+  const [score, id] = catalog
+    .map(([id]) => {
+      const own = pairs(id);
+      return [(2 * [...own].filter((pair) => wanted.has(pair)).length) / (own.size + wanted.size), id];
+    })
+    .reduce((best, entry) => (entry[0] > best[0] ? entry : best));
+  return score > 0.5 ? id : undefined;
 }
 
-async function widgetFlow(page, id) {
-  const widget = page.locator('#tool-widget .widget-panel');
-  await widget.waitFor({ timeout: 5000 });
-  if (id === 'keyboard-tester') {
-    await page.keyboard.press('Shift+A');
-    assert.match(await widget.locator('pre').textContent(), /"code": "KeyA"/);
-  } else if (id === 'world-clock') {
-    await widget.locator('select').selectOption('UTC');
-    const now = new Date().toISOString().slice(11, 16);
-    assert.match(await widget.locator('.clock-face').textContent(), new RegExp('^' + now));
-  } else if (id.includes('recorder') || id === 'webcam-photo') {
-    await widget.locator('[data-start]').click();
-    await page.waitForFunction(() => !document.querySelector('#tool-widget [data-stop]').disabled, null, {
-      timeout: 7000,
-    });
-    if (id === 'webcam-photo')
-      await page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth > 0, null, {
-        timeout: 5000,
-      });
-    else await page.waitForTimeout(350);
-    await widget.locator('[data-stop]').click();
-    const link = widget.locator('a[download]');
-    await link.waitFor({ timeout: 5000 });
-    const contents = await link.evaluate(async (link) => ({
-      name: link.download,
-      bytes: Array.from(new Uint8Array(await (await fetch(link.href)).arrayBuffer())),
-    }));
-    assert.ok(contents.bytes.length > 100, 'Recorder output has meaningful data');
-    const exports = [{ name: contents.name, bytes: Buffer.from(contents.bytes) }];
-    await verifyMedia(id, exports, { output, fixture });
-    return {
-      files: [{ name: contents.name, n: contents.bytes.length }],
-      exportChecked: true,
-      sim: id === 'screen-recorder',
-    };
-  } else if (id === 'stopwatch') {
-    await widget.locator('[data-start]').click();
-    await page.waitForFunction(() => document.querySelector('.clock-face').textContent !== '00:00:00', null, {
-      timeout: 2500,
-    });
-    await widget.locator('[data-lap]').click();
-    assert.equal(await widget.locator('li').count(), 1);
-    await widget.locator('[data-reset]').click();
-    assert.equal(await widget.locator('.clock-face').textContent(), '00:00:00');
-  } else if (id === 'metronome') {
-    await widget.locator('input').fill('240');
-    assert.equal(await widget.locator('.clock-face').textContent(), '240 BPM');
-    await widget.locator('[data-start]').click();
-    await page.waitForTimeout(300);
-    await widget.locator('[data-pause]').click();
-  } else if (id === 'tap-tempo') {
-    await widget.locator('[data-start]').click();
-    await page.waitForTimeout(150);
-    await widget.locator('[data-start]').click();
-    assert.match(await widget.locator('.clock-face').textContent(), /BPM/);
-  } else if (id === 'interval-timer') {
-    await widget.locator('[data-work]').fill('1');
-    await widget.locator('[data-rest]').fill('1');
-    await widget.locator('[data-rounds]').fill('1');
-    await widget.locator('[data-start]').click();
-    await page.waitForFunction(
-      () => document.querySelector('#tool-widget [role=status]')?.textContent === 'All rounds complete.',
-      null,
-      { timeout: 6000 },
+function readArguments(words) {
+  const options = { selfTest: false, jobs: Math.min(10, Math.max(2, Math.round(availableParallelism() / 2))), names: [] };
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (word === '--help' || word === '-h') options.help = true;
+    else if (word === '--self-test') options.selfTest = true;
+    else if (word === '--jobs' || word === '--timeout') {
+      const value = Number(words[++i]);
+      if (!Number.isInteger(value) || value < 1) throw new Error(word + ' needs a whole number from 1.');
+      options[word.slice(2)] = value;
+    } else if (word.startsWith('-')) throw new Error(`Unknown option ${word}. "npm run verify -- --help" lists the options.`);
+    else options.names.push(word);
+  }
+  const known = new Set(catalog.flatMap(([id, , category]) => [id, category]));
+  const unknown = options.names.filter((name) => !known.has(name));
+  if (unknown.length) {
+    const hint = (name) => (closestId(name) ? `${name} (did you mean ${closestId(name)}?)` : name);
+    throw new Error('No tool or category is called ' + unknown.map(hint).join(', ') + '.');
+  }
+  return options;
+}
+
+// Two addresses for tools that ask other servers: one that answers and lets pages read only /open, one that is closed.
+async function startLocalServer() {
+  const listen = (server) =>
+    new Promise((resolve, reject) =>
+      server.once('error', reject).listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)),
     );
-  } else if (id === 'emoji-picker') {
-    await widget.locator('[data-query]').fill('smile');
-    await page.waitForTimeout(300);
-    assert.ok(await widget.locator('.emoji-grid button').count() > 0, 'Emoji search returned no results');
-    await widget.locator('.emoji-grid button').first().click();
-  } else if (id === 'kanban-board') {
-    await widget.locator('[data-card]').fill('Verify card');
-    await widget.locator('[data-start]').click();
-    assert.match(await widget.textContent(), /Verify card/);
-  } else if (id === 'countdown-board') {
-    await widget.locator('[data-name]').fill('Verify event');
-    await widget.locator('[data-start]').click();
-    assert.match(await widget.textContent(), /Verify event/);
-  } else if (id === 'piano-keyboard') {
-    await widget.locator('[data-keys] button').first().click();
-    await page.waitForTimeout(250);
-    assert.ok(((await widget.textContent()) || '').trim().length > 0, 'Piano widget rendered no content');
-  } else if (id === 'scratchpad') {
-    await widget.locator('textarea').fill('Verify note');
-    assert.equal(await widget.locator('textarea').inputValue(), 'Verify note');
-  } else if (id === 'audio-trim-widget' || id === 'video-trim-widget') {
-    const isAudio = id.startsWith('audio');
-    await widget.locator('[data-file]').setInputFiles(join(fixture, isAudio ? 'sound.wav' : 'video.mp4'));
-    if (isAudio)
-      await page.waitForFunction(() => !document.querySelector('#tool-widget [data-export]').disabled, null, { timeout: 30000 });
-    else
-      await page.waitForFunction(() => document.querySelector('#tool-widget video')?.duration > 0, null, { timeout: 30000 });
-    await widget.locator('[data-start]').evaluate((element) => {
-      element.value = '0.1';
-      element.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await widget.locator('[data-end]').evaluate((element) => {
-      element.value = '0.6';
-      element.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await widget.locator('[data-seek-start]').click();
-    await widget.locator('[data-export]').click();
-    const link = widget.locator('a[download]');
-    await link.waitFor({ timeout: 90000 });
-    const contents = await link.evaluate(async (link) => ({
-      name: link.download,
-      bytes: Array.from(new Uint8Array(await (await fetch(link.href)).arrayBuffer())),
-    }));
-    assert.ok(contents.bytes.length > 100, 'Trim export has meaningful data');
-    await verifyMedia(id, [{ name: contents.name, bytes: Buffer.from(contents.bytes) }], { output, fixture });
-    return { files: [{ name: contents.name, n: contents.bytes.length }], exportChecked: true };
-  } else if (
-    ['box-model-visualizer', 'flexbox-playground', 'grid-playground', 'easing-editor', 'read-aloud', 'whiteboard', 'barcode-scanner', 'secure-notes', 'font-specimen', 'clipboard-manager', 'snippets', 'habit-tracker', 'budget-tracker', 'noise-mixer', 'm3u-player', 'eyedropper-picker', 'serial-console', 'bubble-level', 'camera-filters', 'flashcards', 'typing-test', 'ear-trainer', 'chord-library', 'logic-gates', 'fake-terminal', 'snake-game', 'minesweeper', 'game-2048', 'subscriptions-tracker', 'calendar-planner', 'days-until', 'bpm-key-finder', 'colorblind-simulator', 'image-editor', 'gif-editor', 'pdf-suite', 'data-suite', 'video-suite', 'audio-suite', 'text-suite', 'vector-suite', 'document-suite', 'social-suite', 'vault-suite'].includes(id)
-  ) {
-    assert.ok(((await widget.textContent()) || '').trim().length > 0, id + ' widget rendered no content');
-  } else {
-    if (id === 'pomodoro-timer') {
-      await widget.locator('[data-break]').click();
-      assert.equal(await widget.locator('input').inputValue(), '5');
-    }
-    await widget.locator('input').fill('0.01');
-    await widget.locator('[data-start]').click();
-    await page.waitForFunction(
-      () => document.querySelector('#tool-widget [role=status]').textContent === 'Time’s up.',
-      null,
-      { timeout: 2500 },
-    );
-    await widget.locator('[data-reset]').click();
-    assert.equal(await widget.locator('[role=status]').textContent(), '');
+  const server = createServer((request, response) => {
+    const open = request.url === '/open' ? { 'Access-Control-Allow-Origin': '*' } : {};
+    response.writeHead(200, { 'Content-Type': 'text/plain', ...open }).end('answer to ' + request.method);
+  });
+  const unused = createServer();
+  const [origin, closed] = [await listen(server), await listen(unused)];
+  await new Promise((resolve) => unused.close(resolve));
+  return { origin, closed, close: () => server.close() };
+}
+
+async function verifyAll() {
+  const options = readArguments(process.argv.slice(2));
+  if (options.help) return console.log(help);
+  const target = testServer();
+  await browserPath();
+  const missing = missingPrograms();
+  if (missing.length) throw new Error(`Missing on this computer: ${missing.join(', ')}. The checks compare results with these programs.`);
+  const problem = await serverProblem(target);
+  if (problem) throw new Error(problem);
+
+  const wanted = new Set(options.names);
+  const selected = catalog
+    .filter(([id, , category]) => !wanted.size || wanted.has(id) || wanted.has(category))
+    .sort((a, b) => rank(a) - rank(b));
+  const temporary = !process.env.LOCALKIT_TEST_RESULTS;
+  let output = process.env.LOCALKIT_TEST_RESULTS;
+  const discard = () => temporary && rmSync(output, { recursive: true, force: true });
+  // Ready before the folder is there. What a signal does changes once the first tool can start.
+  let stop = () => {
+    console.log('Stopped while the sample files were made.');
+    if (output) discard();
+    process.exit(1);
+  };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => stop());
+  output ||= mkdtempSync(join(tmpdir(), 'localkit-verification-'));
+  const report = join(output, 'results.json');
+  const partial = join(output, 'results.ndjson');
+  const localServer = await startLocalServer();
+  try {
+    await mkdir(output, { recursive: true });
+    await makeFixtures(join(output, 'fixtures'));
+    await writeFile(partial, '');
+  } catch (error) {
+    // A signal that also ended the program at work comes first.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    discard();
+    throw new Error('The sample files could not be made: ' + String(error.stderr || error.message).trim().split('\n')[0]);
   }
-  return {};
-}
 
-const integrity = {
-  '.png': (bytes) => bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')),
-  '.jpg': (bytes) => bytes[0] === 255 && bytes[1] === 216 && bytes.at(-1) === 217,
-  '.webp': (bytes) => bytes.subarray(0, 4).toString() === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP',
-  '.gif': (bytes) => /^GIF8[79]a/.test(bytes.subarray(0, 6).toString()),
-  '.wav': (bytes) =>
-    bytes.subarray(0, 4).toString() === 'RIFF' &&
-    bytes.toString('ascii', 8, 12) === 'WAVE' &&
-    bytes.length > 44,
-  '.mp4': (bytes) => bytes.toString('ascii', 4, 8) === 'ftyp',
-  '.ico': (bytes) => bytes.readUInt16LE(2) === 1 && bytes.readUInt16LE(4) > 0,
-  '.pdf': (bytes) => bytes.subarray(0, 5).toString() === '%PDF-',
-  '.svg': (bytes) => /<svg\b/.test(bytes.toString().slice(0, 500)),
-  '.json': (bytes) => {
-    JSON.parse(bytes);
-    return true;
-  },
-  '.zip': async (bytes) => {
-    const zip = new ZipReader(new Uint8ArrayReader(bytes), { useWebWorkers: false });
-    try {
-      return (await zip.getEntries()).some((entry) => !entry.directory);
-    } finally {
-      await zip.close();
-    }
-  },
-};
-
-await mkdir(output, { recursive: true });
-const browser = await chromium.launch({
-  executablePath: process.env.LOCALKIT_TEST_CHROMIUM,
-  args: [
-    '--no-sandbox',
-    '--use-fake-device-for-media-stream',
-    '--use-fake-ui-for-media-stream',
-    '--mute-audio',
-  ],
-});
-const selected = catalog.filter(([id, , cat]) => !interest.size || interest.has(id) || interest.has(cat));
-const result = [];
-const external = new Set();
-const buckets = Array.from({ length: 5 }, () => []);
-const heavy = new Set(['pdf', 'media']);
-let counter = 0;
-for (const row of selected) {
-  if (heavy.has(row[2]) || row[0] === 'latex-editor') buckets[row[2] === 'pdf' ? 0 : 1].push(row);
-  else buckets[2 + (counter++ % 3)].push(row);
-}
-async function sweep(rows) {
-  if (!rows.length) return;
-  const context = await browser.newContext({
-    serviceWorkers: 'block',
-    permissions: ['camera', 'microphone'],
-    acceptDownloads: true,
-  });
-  await context.route('**/*', (route) => {
-    const url = new URL(route.request().url());
-    if (!['http:', 'https:'].includes(url.protocol) || [origin, widgetOrigin].includes(url.origin))
-      return route.continue();
-    external.add(url.origin);
-    return route.abort();
-  });
-  await context.addInitScript(() => {
-    if (navigator.mediaDevices)
-      navigator.mediaDevices.getDisplayMedia = async () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = 320;
-        canvas.height = 200;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#145577';
-        ctx.fillRect(0, 0, 320, 200);
-        return canvas.captureStream(20);
-      };
-  });
-  const page = await context.newPage({ viewport: { width: 1280, height: 800 } });
-  let current,
-    errors = [];
-  page.on('pageerror', (error) => {
-    if (current) errors.push(error.message);
-  });
-  for (const [id, name, category] of rows) {
-    const start = Date.now();
-    current = id;
-    errors = [];
-    const checks = expected[id] || {};
-    try {
-      const tool = definitions[id];
-      const target = tool.run ? origin : widgetOrigin;
-      await page.goto(target + '/#/tool/' + id, { waitUntil: 'domcontentloaded', timeout: 7000 });
-      await page.waitForFunction((name) => document.querySelector('main h1')?.textContent === name, name, {
-        timeout: 4500,
-      });
-      let summary;
-      if (!tool.run) {
-        summary = { ...(await widgetFlow(page, id)), outputChecked: true };
-      } else {
-        const values = await fill(page, id, tool);
-        const form = page.locator('#tool-form');
-        // Avoid capturing untouched autocalculation. Click through the real UI and wait for submission to clear.
-        await form.locator('#run').click({ timeout: 4500 });
-        await page.waitForFunction(
-          () => {
-            const form = document.querySelector('#tool-form'),
-              result = document.querySelector('#result');
-            return (
-              form &&
-              !form.hasAttribute('aria-busy') &&
-              result?.firstElementChild &&
-              !result.querySelector('.result-empty')
-            );
-          },
-          null,
-          { timeout: id === 'latex-editor' || id === 'duckdb-explorer' ? 120000 : 14000 },
-        );
-        summary = await page.locator('#result').evaluate(async (result) => {
-          const files = [];
-          for (const link of result.querySelectorAll('a.download-link')) {
-            const blob = await (await fetch(link.href)).blob();
-            const bytes = new Uint8Array(await blob.arrayBuffer());
-            let data = '';
-            for (let i = 0; i < bytes.length; i += 8192)
-              data += String.fromCharCode(...bytes.subarray(i, i + 8192));
-            files.push({ name: link.download, n: blob.size, type: blob.type, data: btoa(data) });
-          }
-          const stats = Object.fromEntries(
-            [...result.querySelectorAll('.stats div')].map((el) => [
-              el.querySelector('dt').textContent,
-              el.querySelector('dd').textContent,
-            ]),
-          );
-          return {
-            content: result.textContent,
-            text: result.querySelector('.text-output, .diff-output')?.textContent,
-            error: result.querySelector('.error')?.textContent,
-            stats,
-            files,
-            canvas: result.querySelector('canvas') ? true : undefined,
-            canvasSize: [...result.querySelectorAll('canvas')].map((canvas) => [
-              canvas.width,
-              canvas.height,
-            ])[0],
-            table: [...result.querySelectorAll('tbody tr')].map((row) =>
-              [...row.cells].map((cell) => cell.textContent),
-            ),
-
-            rows: result.querySelectorAll('tbody tr').length,
-          };
-        });
-        if (summary.error) throw new Error(summary.error);
-        assert.ok(summary.content.trim() || summary.canvas, 'Missing visible output');
-        assert.notEqual(summary.content, 'No output.');
-        assert.doesNotMatch(summary.content, /^(Working…|Loading.*…|.*\bNaN\b)$/);
-        if (checks.contains)
-          assert.ok(
-            summary.content.includes(checks.contains),
-            'Expected to see ' + checks.contains + ' but got ' + summary.content.slice(0, 240),
-          );
-        if (checks.text instanceof RegExp) assert.match(summary.text, checks.text);
-        else if (checks.text !== undefined) assert.equal(summary.text, checks.text);
-        if (checks.stats)
-          for (const [label, value] of Object.entries(checks.stats))
-            assert.equal(summary.stats[label], value);
-        if (checks.file)
-          assert.ok(
-            summary.files.some((file) => checks.file.test(file.name)),
-            'Expected export ' + checks.file,
-          );
-        const exportedFiles = [];
-        for (const [i, file] of summary.files.entries()) {
-          const ext = file.name.match(/\.[a-z0-9]+$/i)?.[0]?.toLowerCase();
-          const bytes = Buffer.from(file.data, 'base64');
-          exportedFiles.push({ name: file.name, bytes });
-          delete file.data;
-          assert.ok(bytes.length > 0, file.name + ' is empty');
-          if (integrity[ext]) assert.ok(await integrity[ext](bytes), 'Invalid ' + file.name);
-          if (checks.pages && ext === '.pdf') {
-            const pdf = await PDFDocument.load(bytes);
-            assert.equal(pdf.getPageCount(), checks.pages);
-          }
-          if (checks.bytes && !i) assert.deepEqual(bytes, checks.bytes);
-          if (
-            checks.pdfText ||
-            [
-              'pdf-unlock',
-              'pdf-restrict',
-              'pdf-change-password',
-              'pdf-flatten',
-              'pdf-remove-metadata',
-              'zip-create',
-              'image-redact',
-              'audio-trimmer',
-              'video-trim',
-              'mute-video',
-              'video-crop',
-              'stereo-to-mono',
-              'encrypt-file',
-            ].includes(id)
-          ) {
-            const exported = join(output, id + '-' + i + (ext || '.bin'));
-            await writeFile(exported, bytes);
-            if (checks.pdfText)
-              assert.match(toolCommand('pdftotext', [exported, '-']).toString(), checks.pdfText);
-            if (id === 'pdf-restrict') {
-              const encryption = toolCommand('qpdf', ['--show-encryption', exported]).toString();
-              assert.match(encryption, /Supplied password is user password/);
-              for (const restriction of [
-                'extract for any purpose',
-                'print high resolution',
-                'modify anything',
-              ]) {
-                assert.ok(encryption.includes(restriction + ': not allowed'));
-              }
-            }
-            if (['audio-trimmer', 'video-trim', 'mute-video', 'video-crop', 'stereo-to-mono'].includes(id)) {
-              const metadata = JSON.parse(
-                toolCommand('ffprobe', [
-                  '-v',
-                  'error',
-                  '-show_streams',
-                  '-show_format',
-                  '-of',
-                  'json',
-                  exported,
-                ]),
-              );
-              if (id === 'stereo-to-mono') assert.equal(metadata.streams[0].channels, 1);
-              if (id === 'mute-video')
-                assert.ok(metadata.streams.every((stream) => stream.codec_type !== 'audio'));
-              if (id.endsWith('trim') || id.endsWith('trimmer'))
-                assert.ok(Math.abs(Number(metadata.format.duration) - 0.75) < 0.16);
-              if (id === 'video-crop') assert.equal(metadata.streams[0].width, values.w);
-            }
-          }
-          if (['remove-metadata', 'exif-remover'].includes(id)) {
-            const original = await readFile(join(fixture, 'metadata' + ext));
-            assert.ok(original.includes('Synthetic private note'));
-            assert.ok(!bytes.includes('Synthetic private note'));
-            if (ext === '.jpg') assert.deepEqual(bytes, await readFile(join(fixture, 'chart.jpg')));
-            if (ext === '.webp') assert.deepEqual(bytes, await readFile(join(fixture, 'chart.webp')));
-          }
-        }
-        const context = { output, fixture, values, page };
-        const screenChecked = await verifyScreen(id, summary, context);
-        const exportChecked =
-          exportedFiles.length &&
-          ((await verifyDownloads(id, exportedFiles, context)) ||
-            (await verifyImages(id, exportedFiles, values, fixture)) ||
-            (await verifyMedia(id, exportedFiles, context)));
-        summary.exportChecked = Boolean(exportChecked);
-        summary.outputChecked =
-          screenChecked ||
-          Boolean(exportChecked) ||
-          Boolean(
-            checks.text || checks.stats || checks.contains || checks.bytes || checks.pdfText || checks.pages,
-          );
-        if (summary.text?.length > 350) summary.text = summary.text.slice(0, 350);
-        summary.content = summary.content.slice(0, 350);
+  const results = [];
+  const run = schedule({
+    script: fileURLToPath(import.meta.url),
+    env: {
+      ...process.env,
+      LOCALKIT_VERIFY_JOB: JSON.stringify({
+        ...target,
+        output,
+        selfTest: options.selfTest,
+        localServer: { origin: localServer.origin, closed: localServer.closed },
+      }),
+    },
+    jobs: selected.map(([id]) => id),
+    copies: options.jobs,
+    limit: (id) =>
+      1000 *
+      // The self-test compares each result many times.
+      (options.selfTest ? 6 : 1) *
+      (options.timeout ?? (['latex-editor', 'duckdb-explorer'].includes(id) ? 150 : definitions[id].run && !mediaTools.has(id) ? 45 : 120)),
+    lost: (id, error) => ({ id, category: catalog.find((row) => row[0] === id)[2], status: 'fail', error, external: [] }),
+    last: '',
+    async onResult({ late, ...row }) {
+      if (late) {
+        const earlier = results.find((result) => result.id === late.id);
+        console.log('FAIL', late.id, late.error);
+        Object.assign(earlier, { status: 'fail', error: late.error });
       }
-      if (id === 'pdf-compare') {
-        assert.ok(summary.canvas);
-        const changes = await page.locator('#result tbody td:nth-child(2)').allTextContents();
-        assert.ok(Number.parseFloat(changes[0]) > 0);
-        assert.equal(changes[1], '0.00%');
-      }
-      if (id === 'pdf-presentation') {
-        const controls = page.getByRole('group', { name: 'PDF presentation controls' });
-        await controls.getByRole('button', { name: 'Full screen', exact: true }).click({ timeout: 5000 });
-        await page.waitForFunction(() => !!document.fullscreenElement, null, { timeout: 5000 });
-        await page.keyboard.press('ArrowRight');
-        await controls.getByText('Page 2 of 3').waitFor({ timeout: 5000 });
-        await page.keyboard.press('End');
-        await controls.getByText('Page 3 of 3').waitFor({ timeout: 5000 });
-        await controls.getByRole('button', { name: 'Exit full screen' }).click();
-        await page.waitForFunction(() => !document.fullscreenElement, null, { timeout: 5000 });
-      }
-      assert.equal(summary.outputChecked, true, 'No assertion checked the result of this tool.');
-      if (summary.files?.length)
-        assert.equal(summary.exportChecked, true, 'No assertion checked the exports.');
-      assert.deepEqual(errors, []);
-      result.push({ id, category, status: 'pass', ms: Date.now() - start, ...summary });
-    } catch (error) {
-      const visible = await page
-        .locator('#result')
-        .textContent({ timeout: 500 })
-        .catch(() => '');
-      const message = String(error.message).replaceAll('\n', ' ').slice(0, 420);
-      result.push({
-        id,
-        category,
-        status: 'fail',
-        error: message,
-        visible: visible.slice(0, 200),
-        ms: Date.now() - start,
-      });
-      console.log('FAIL', id, message, visible.slice(0, 125));
-    }
-    if (result.length % 50 === 0)
-      console.log(
-        'Progress',
-        result.length,
-        '/',
-        selected.length,
-        'passed',
-        result.filter((row) => row.status === 'pass').length,
-      );
+      if (!row.id) return;
+      results.push(row);
+      if (row.external.length && row.status !== 'fail')
+        Object.assign(row, { status: 'fail', error: 'Sent a request to ' + row.external.join(', ') });
+      if (row.status === 'fail') console.log('FAIL', row.id, row.error, (row.visible || '').slice(0, 125));
+      await appendFile(partial, JSON.stringify(row) + '\n');
+      if (results.length % 50 === 0 && results.length < selected.length)
+        console.log(`Progress ${results.length} / ${selected.length}, ${results.filter((row) => row.status === 'fail').length} failed`);
+    },
+  });
+  let stopped = false;
+  stop = () => {
+    if (stopped) return;
+    stopped = true;
+    console.log(`Stopped after ${results.length} of ${selected.length} tools. Still running: ${run.running().join(', ') || 'none'}`);
+    run.stop();
+  };
+  // The reader of the output is gone, as in "npm run verify | head".
+  process.stdout.on('error', () => run.stop());
+  let broken;
+  try {
+    await run.done;
+  } catch (error) {
+    broken = error;
+    await run.stop();
   }
-  await context.close();
+  localServer.close();
+  if (temporary && !results.length) {
+    discard();
+    if (broken) throw broken;
+    process.exitCode = 1;
+    return;
+  }
+  const rows = catalog.flatMap(([id]) => results.filter((row) => row.id === id));
+  const idsWith = (status) => rows.filter((row) => row.status === status).map((row) => row.id);
+  const failures = idsWith('fail');
+  const loadsOnly = idsWith('loads only');
+  const known = idsWith('known fault');
+  const fixed = rows.filter((row) => row.fixed).map((row) => row.id);
+  await writeFile(report, JSON.stringify({ results: rows, external: [...new Set(rows.flatMap((row) => row.external))] }, null, 2));
+  await rm(partial, { force: true });
+  const complete = !broken && rows.length === selected.length;
+  // The samples and files of a run with failures stay for a closer look.
+  if (temporary && !failures.length)
+    for (const name of await readdir(output))
+      if (join(output, name) !== report) await rm(join(output, name), { recursive: true, force: true });
+
+  if (options.selfTest) {
+    const unchecked = rows.filter((row) => row.unchecked?.length);
+    if (unchecked.length)
+      console.log(`Checked in part, ${unchecked.length} tools: ` + unchecked.map((row) => `${row.id} (not ${row.unchecked.join(', ')})`).join(', '));
+  }
+  if (loadsOnly.length) console.log(`Loads only, no exact result to compare with, ${loadsOnly.length} tools: ${loadsOnly.join(', ')}`);
+  if (known.length) console.log(`Wrong result, fault already known, ${known.length} tools: ${rows.filter((row) => row.fault).map((row) => `${row.id} (${row.fault})`).join(', ')}`);
+  if (fixed.length) console.log(`Right result now, remove from scripts/verification/open-faults.mjs: ${fixed.join(', ')}`);
+  if (failures.length) console.log(`Failed, ${failures.length} tools: ${failures.join(', ')}`);
+  const passed = rows.length - failures.length - loadsOnly.length - known.length;
+  console.log(`${rows.length} tools checked: ${passed} ${options.selfTest ? 'notice wrong results' : 'gave the exact result'}, ${loadsOnly.length} load only, ${known.length} with a known fault, ${failures.length} failed`);
+  console.log('Report: ' + report);
+  if (broken) throw broken;
+  if (!complete || failures.length) process.exitCode = 1;
 }
-try {
-  await Promise.all(buckets.map(sweep));
-} finally {
-  await browser.close();
-  await writeFile(
-    join(output, 'results.json'),
-    JSON.stringify({ results: result, external: [...external] }, null, 2),
-  );
-}
-const failures = result.filter((row) => row.status === 'fail').map((row) => row.id);
-console.log({
-  attempted: result.length,
-  passed: result.length - failures.length,
-  failures,
-  external: [...external],
-  report: join(output, 'results.json'),
-});
-if (!result.length || failures.length || external.size) process.exitCode = 1;
+
+if (job) {
+  // The library that reads PDF files writes a line for everything that is odd in a spoilt one.
+  if (job.selfTest) console.warn = () => {};
+  await serveJobs(async () => {
+    const { toolRunner } = await import('./verification/run-tool.mjs');
+    return toolRunner({ ...job, fixture, definitions, catalog, valuesFor: optionsFor, expected });
+  });
+} else
+  try {
+    await verifyAll();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 2;
+  }

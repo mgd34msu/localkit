@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { calculationInputs, numericalResults } from './calculations.mjs';
+import { sameBytes } from './compare.mjs';
+import { pixelData, pixelOf } from './images.mjs';
 
 const countText = 'One two. Three four!\n\nFive?';
 const messyLines = ' Beta \n\nAlpha\nAlpha';
@@ -192,42 +194,18 @@ const exactText = {
   'yaml-json': '{\n  "a": 2\n}',
   'json-schema': 'Valid against schema.',
   'json-to-typescript': /name: string;\s+score: number;/,
-  'border-radius': /border-radius: 24px 24px 24px 24px;/,
   'clamp-generator': /clamp\(16px, 12\.0000px \+ 1\.1111vw, 28px\)/,
   'responsive-font-calculator': /clamp\(16px, 12\.0000px \+ 1\.1111vw, 28px\)/,
-  'css-blob-generator': /border-radius: 62% 38% 62% 38% \/ 45% 55% 45% 55%;/,
-  'css-button-generator': /background: #d3f578;[\s\S]*border-radius: 12px;[\s\S]*padding: 18px;/,
-  'css-shadow': /box-shadow: 8px 9px 20px 0px #576650;/,
-  'text-shadow-generator': /text-shadow: 8px 9px 20px #606e54;/,
-  'neumorphism-generator': /box-shadow: 8px 9px 20px #0003, -8px -9px 20px #fff9;/,
-  'neo-brutalism-generator': /border: 3px solid #282c26;[\s\S]*box-shadow: 8px 9px 0 #282c26;/,
-  'glassmorphism-generator': /background: rgb\(255 255 255 \/ 35%\);[\s\S]*backdrop-filter: blur\(12px\);/,
-  'font-pairing': /font-family: "Georgia", serif;[\s\S]*font-family: system-ui, sans-serif;/,
-  'type-scale': /--size-0: 16\.00px;[\s\S]*--size-3: 31\.25px;/,
-  'spacing-calculator': /--space-1: 4px;[\s\S]*--space-10: 40px;/,
 };
-const count = { Words: 5, Sentences: 3, Paragraphs: 2, Lines: 3 };
-const diff = { Added: 1, Removed: 1 };
 const dimensions = { Width: 384, Height: 256, 'Aspect ratio': 1.5, Type: 'image/png' };
 const stats = {
   ...numericalResults,
-  'json-diff': { Added: 0, Removed: 0 },
   'json-validator': { Status: 'Valid JSON', Type: 'Array' },
-  'word-counter': { Words: count.Words, Sentences: count.Sentences },
   'character-counter': { Characters: 27, 'Without spaces': 22, Bytes: 27 },
-  'text-analyzer': count,
-  'sentence-counter': { Sentences: count.Sentences },
-  'paragraph-counter': { Paragraphs: count.Paragraphs },
-  'line-counter': { Lines: count.Lines },
-  'reading-time': { Words: 5, 'Reading time': '1 min', 'Speaking time': '1 min' },
-  'markdown-diff': diff,
-  'text-diff': diff,
-  'diff-checker': diff,
   'image-viewer': dimensions,
   'image-metadata': dimensions,
   'image-dimensions': dimensions,
   'exif-viewer': dimensions,
-  'pdf-page-counter': { 'Total pages': 6 },
   'pdf-compare': { 'Original pages': 3, 'Compared pages': 3 },
   'pdf-inspector': { Pages: 3, Title: 'LocalKit PDF fixture', Author: 'Test fixture', Version: '1.7' },
   'pdf-page-dimensions': { Pages: 3 },
@@ -240,16 +218,10 @@ const stats = {
   'pdf-fonts': { Pages: 3, Resources: 1 },
   'pdf-color-space': { Pages: 3 },
   'audio-inspector': { Name: 'sound.wav', Format: /WAV/, 'Duration (s)': 2 },
-  'video-inspector': { Name: 'video.mp4', Format: /MOV/, 'Duration (s)': 2 },
+  'video-inspector': { Name: 'film.mp4', Format: /MOV/, 'Duration (s)': 2 },
   'file-type-detector': { 'Detected MIME': 'image/png', 'Detected extension': 'png' },
-  'file-compare': { Identical: 'No', 'First difference': 0, 'First bytes': 14 },
   'file-inspector': { Name: 'alpha.txt', Bytes: 14, 'Reported MIME': 'text/plain' },
   'hex-viewer': { Name: 'alpha.txt', Bytes: 14 },
-  'duplicate-files': { 'Duplicate groups': 1 },
-  'folder-inspector': { Files: 2, Bytes: 28 },
-  'file-size-analyzer': { Files: 2 },
-  'zip-browser': { Entries: 2 },
-  'font-inspector': { Name: 'Liberation Sans', 'Units per em': 2048 },
   'github-url-parser': { Owner: 'example', Repository: 'fixture', Branch: 'main', Path: 'readme.md' },
   'subnet-calculator': {
     Network: '192.168.1.0/24',
@@ -265,7 +237,6 @@ const stats = {
     Last: '2001:db8:0:ffff:ffff:ffff:ffff:ffff',
     Addresses: (1n << 80n).toString(),
   },
-  'ip-converter': { Decimal: 3232235777, Hexadecimal: 'c0a80101' },
   'chmod-calculator': { Octal: '755', Symbolic: 'rwxr-xr-x' },
   'cron-helper': { Minute: '0', Hour: '8', 'Day of week': '1-5' },
   'semver-parser': { Major: 2, Minor: 4, Patch: 1, Prerelease: 'alpha.2', Build: 'test' },
@@ -277,12 +248,9 @@ const stats = {
     Fragment: '#fragment',
   },
   'user-agent': { Browser: 'Firefox/127.0', Mobile: 'No' },
-  'browser-info': { Browser: /Chrome\// },
   'http-client': { Status: '200 OK' },
   'jwt-decoder': { Algorithm: 'HS256', Signature: 'Valid', Expired: 'No' },
   'jwt-inspect': { Algorithm: 'HS256', Signature: 'Valid', Expired: 'No' },
-  'color-tools': { HEX: '#d3f578', RGB: 'rgb(211 245 120 / 1)' },
-  'contrast-checker': { 'Contrast ratio': '12.54:1', 'AA normal text': 'Pass' },
   'social-character-counter': { Characters: 10, Words: 2 },
   'csv-validator': { Rows: 4, Columns: 3, 'Duplicate headers': 0 },
 };
@@ -315,7 +283,6 @@ const tables = {
     ['3', '360', '270', '0'],
   ],
   'pdf-fonts': [['/Helvetica', '1, 3']],
-  'social-character-counter': [['X post', '280', '270']],
   'audio-inspector': [['0', 'audio', 'pcm_s16le', '—', '22050', '2', '0/0']],
 };
 const httpHost = 'https://example.test/path?original=a&utm_source=fixture#fragment';
@@ -334,8 +301,6 @@ const properties = {
   'secret-generator': (s) => assert.match(s.text, /^[A-Za-z0-9_-]{43}$/),
   'random-string': (s) => everyLine(s.text, 5, /^[A-Za-z0-9]{24}$/),
   'pin-generator': (s) => everyLine(s.text, 5, /^\d{6}$/),
-  'password-generator': (s) =>
-    everyLine(s.text, 5, /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{24}$/),
   'passphrase-generator': (s) => {
     const words = s.text.split('-');
     assert.equal(words.length, 7);
@@ -347,10 +312,8 @@ const properties = {
     const faces = s.text.split(', ').map(Number);
     assert.equal(faces.length, 2);
     assert.ok(faces.every((n) => Number.isInteger(n) && n >= 1 && n <= 6));
-    assert.equal(Number(s.stats.Total), faces[0] + faces[1]);
+    assert.deepEqual([s.stats.Total, s.stats.Rolls], [String(faces[0] + faces[1]), '2']);
   },
-  'color-extractor': (s) => checkPalette(s.text),
-  'image-palette': (s) => checkPalette(s.text),
   'palette-generator': (s) => {
     everyLine(s.text, 5, /^#[a-f0-9]{6}$/);
     assert.equal(s.text.split('\n')[2], '#d3f578');
@@ -363,20 +326,11 @@ const properties = {
   },
   'image-to-base64': async (s, { fixture }) => {
     assert.ok(s.text.startsWith('data:image/png;base64,'));
-    assert.deepEqual(Buffer.from(s.text.split(',')[1], 'base64'), await readFile(join(fixture, 'chart.png')));
+    sameBytes(Buffer.from(s.text.split(',')[1], 'base64'), await readFile(join(fixture, 'chart.png')));
   },
   'file-size-analyzer': async (s, { fixture }) => {
     assert.equal(Number(s.stats.Bytes), bytes.length + (await readFile(join(fixture, 'chart.png'))).length);
   },
-  'pdf-size-analyzer': async (s, { fixture }) => {
-    assert.equal(Number(s.stats.Bytes), (await readFile(join(fixture, 'document.pdf'))).length);
-    assert.ok(Number(s.stats['Image bytes']) > 0 && Number(s.stats['Page content bytes']) > 0);
-  },
-  'pdf-color-space': (s) =>
-    assert.ok(
-      s.table.some((row) => row.join(' ').includes('DeviceRGB')),
-      'The fixture contains a DeviceRGB image',
-    ),
   'regex-library': (s) => {
     const regex = new RegExp(s.text);
     assert.ok(regex.test('#12ab90'));
@@ -394,18 +348,12 @@ const properties = {
   },
   'regex-match-extractor': (s) => assert.equal(JSON.parse(s.text)[0].match, '123'),
   'regex-splitter': (s) => assert.deepEqual(JSON.parse(s.text), ['item', ', item', ', ', '']),
-  'browser-info': async (s, { page }) => {
-    const threads = await page.evaluate(() => navigator.hardwareConcurrency);
-    assert.equal(Number(s.stats['CPU threads']), threads);
-  },
-  'csv-chart': async (s, { page }) => {
+  'csv-chart': (s) => {
     assert.deepEqual(s.canvasSize, [720, 340]);
-    const barHeights = await page.locator('#result canvas').evaluate((canvas) => {
-      const ctx = canvas.getContext('2d');
-      return [138, 294, 450, 606].map(
-        (x) => ctx.getImageData(x, 40, 1, 245).data.filter((alpha, i) => i % 4 === 3 && alpha >= 128).length,
-      );
-    });
+    const pixels = pixelData(s.pictures[0].bytes);
+    const barHeights = [138, 294, 450, 606].map(
+      (x) => Array.from({ length: 245 }, (_, i) => pixelOf(pixels, 720, x, 40 + i)[3]).filter((alpha) => alpha >= 128).length,
+    );
     [159, 238, 238, 79].forEach((height, i) =>
       assert.ok(Math.abs(barHeights[i] - height) <= 2, `Expected bar height ${height}, got ${barHeights[i]}`),
     );
@@ -465,12 +413,6 @@ function everyLine(value, length, pattern) {
   assert.equal(lines.length, length);
   for (const line of lines) assert.match(line, pattern);
 }
-function checkPalette(value) {
-  everyLine(value, 4, /^#[a-f0-9]{6}$/);
-  const colours = value.split('\n').map((hex) => Number.parseInt(hex.slice(1), 16));
-  assert.equal(new Set(colours).size, 4);
-  assert.ok(colours.every((rgb) => ((rgb >> 8) & 255) >= 0x38 && (rgb & 255) >= 0x25));
-}
 function totp(value) {
   const counter = Buffer.alloc(8);
   counter.writeBigUInt64BE(BigInt(value));
@@ -496,15 +438,16 @@ export function decryptFixture(data, secret) {
 }
 export function assertValue(actual, wanted, label) {
   if (wanted instanceof RegExp) {
-    assert.match(String(actual), wanted, label);
+    assert.ok(wanted.test(String(actual)), `${label}: expected ${wanted}, got ${brief(actual)}`);
   } else if (typeof wanted === 'number') {
     // LocalKit rounds displayed floating point results to 12 significant digits.
     assert.ok(
       actual != null && Math.abs(Number(actual) - wanted) <= Math.max(1e-11, Math.abs(wanted) * 1e-10),
       `${label}: expected ${wanted}, got ${actual}`,
     );
-  } else assert.equal(actual, wanted, label);
+  } else assert.ok(actual === wanted, `${label}: expected ${brief(wanted)}, got ${brief(actual)}`);
 }
+const brief = (value) => (JSON.stringify(value) ?? 'nothing').slice(0, 180);
 export async function verifyScreen(id, summary, context) {
   const result = exactText[id] ?? stats[id];
   let checked = false;

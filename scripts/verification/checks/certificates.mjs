@@ -192,6 +192,7 @@ export const checks = [
     {
       tool,
       name: 'LK-641 the page keeps reacting while a 4096-bit key is made',
+      alone: true,
       async run({ open }) {
         const page = await startLargeKey(await open(), tool);
         await page.waitForSelector('#result .download-link');
@@ -202,6 +203,7 @@ export const checks = [
     {
       tool,
       name: 'LK-641 over plain HTTP a worker makes the key, and leaving the page ends it',
+      alone: true,
       async run({ open }) {
         const session = await open({ plainHttp: true });
         const small = await session.runTool(tool);

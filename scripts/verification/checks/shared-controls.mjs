@@ -1201,7 +1201,8 @@ export const checks = [
         const page = await session.openTool(tool);
         const file = async () => sourceFile('slow' + slow.slice(slow.indexOf('.')), await readFile(join(folder, slow)));
         await page.locator('[data-open]').setInputFiles(join(folder, first));
-        await says(page, /^Loaded/);
+        // After a reload the document of the last session comes first.
+        await says(page, new RegExp('^Loaded ' + first));
         await page.waitForTimeout(300);
         await page.locator('[data-open]').setInputFiles(await file());
         await edit(page);

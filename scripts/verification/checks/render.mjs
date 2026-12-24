@@ -170,6 +170,7 @@ export const checks = [
   {
     tool: 'strip-html-tags',
     name: 'LK-239 the time grows with the length of the text, not faster',
+    alone: true,
     async run({ open }) {
       const session = await open();
       const page = await session.openTool('strip-html-tags');

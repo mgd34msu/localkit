@@ -1,0 +1,91 @@
+// The LocalKit server under test, and what this computer needs to test it.
+//
+// LOCALKIT_TEST_ORIGIN    address of the server, default http://127.0.0.1:8318. A user name and password in it are
+//                         used to sign in, as in https://me:secret@192.168.1.5:8443. A % in them is written as %25.
+//                         Self-signed certificates are accepted.
+// LOCALKIT_TEST_PASSWORD  the server's password, when it is not part of the address
+// LOCALKIT_TEST_CHROMIUM  browser to use, default Playwright's own or an installed Chromium or Chrome
+import { constants, accessSync, existsSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+
+export const defaultOrigin = 'http://127.0.0.1:8318';
+export const programs = ['magick', 'ffmpeg', 'ffprobe', 'qpdf', 'pdftotext', 'pdftoppm', 'pdfinfo', 'ssh-keygen', 'ssh', 'openssl', 'gpg', 'tar'];
+const browsers = ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable'];
+
+export function testServer(env = process.env) {
+  const value = env.LOCALKIT_TEST_ORIGIN || defaultOrigin;
+  if (!/^https?:\/\//i.test(value) || !URL.canParse(value))
+    throw new Error(`LOCALKIT_TEST_ORIGIN must be an address such as ${defaultOrigin}, not "${value}".`);
+  const address = new URL(value);
+  const read = (part) => {
+    try {
+      return decodeURIComponent(part);
+    } catch {
+      throw new Error('LOCALKIT_TEST_ORIGIN has a % in its user name or password. Write it as %25.');
+    }
+  };
+  const password = read(address.password) || env.LOCALKIT_TEST_PASSWORD;
+  return {
+    origin: address.origin,
+    ...(password ? { credentials: { username: read(address.username) || 'localkit', password } } : {}),
+  };
+}
+
+export function findProgram(name, env = process.env) {
+  for (const folder of (env.PATH || '').split(delimiter)) {
+    const path = join(folder, name);
+    try {
+      accessSync(path, constants.X_OK);
+      return path;
+    } catch {}
+  }
+}
+
+export const missingPrograms = (env = process.env) => programs.filter((name) => !findProgram(name, env));
+
+// The browser to start, or an error that says what to install.
+export async function browserPath(env = process.env) {
+  const chosen = env.LOCALKIT_TEST_CHROMIUM;
+  if (chosen) {
+    if (existsSync(chosen)) return chosen;
+    throw new Error(`LOCALKIT_TEST_CHROMIUM names ${chosen}, which does not exist.`);
+  }
+  const { chromium } = await import('playwright');
+  const path = [
+    chromium.executablePath(),
+    ...browsers.map((name) => findProgram(name, env)),
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  ].find((path) => path && existsSync(path));
+  if (path) return path;
+  throw new Error('No Chromium found. Install it, run "npx playwright install chromium" or set LOCALKIT_TEST_CHROMIUM.');
+}
+
+// Asks the server for its start page. Returns nothing when it answers, otherwise one line that says what to do.
+export async function serverProblem({ origin, credentials }) {
+  const { request } = await import(origin.startsWith('https:') ? 'node:https' : 'node:http');
+  const headers = credentials
+    ? { Authorization: 'Basic ' + Buffer.from(`${credentials.username}:${credentials.password}`).toString('base64') }
+    : {};
+  const ask = (path) =>
+    new Promise((resolve, reject) => {
+      const call = request(origin + path, { headers, rejectUnauthorized: false, timeout: 10000 }, (response) => {
+        let body = '';
+        response.setEncoding('utf8').on('data', (part) => (body += part.slice(0, 20000 - body.length)));
+        response.on('end', () => resolve({ status: response.statusCode, body })).on('error', reject);
+      });
+      call.on('timeout', () => call.destroy(new Error('no answer after 10 seconds'))).on('error', reject).end();
+    });
+  let page;
+  try {
+    page = await ask('/');
+  } catch (error) {
+    return `No LocalKit server answers at ${origin} (${error.code || error.message}). Start it with "npm start" or set LOCALKIT_TEST_ORIGIN.`;
+  }
+  if (page.status === 401)
+    return credentials
+      ? `The server at ${origin} does not accept this password.`
+      : `The server at ${origin} asks for a password. Set LOCALKIT_TEST_PASSWORD.`;
+  if (page.status !== 200 || !/LocalKit/i.test(page.body))
+    return `The server at ${origin} answers, but not with LocalKit. Set LOCALKIT_TEST_ORIGIN to the address of LocalKit.`;
+}
