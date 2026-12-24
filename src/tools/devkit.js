@@ -1,5 +1,6 @@
 import { text, field, files, number, choice, color, toggle, tool, download, pretty, lines, utf8, toBase64, asHex, randomInt } from './schema.js';
 import { parseJSON, parseYAML } from '../shared/numbers.js';
+import { cronFields, formatIPv6, readCidr, readCronField, readIPv4 } from '../shared/readers.js';
 
 export const tools = {};
 
@@ -52,35 +53,26 @@ tools['basic-auth-header'] = tool('Build an HTTP Basic authorization header from
 }, { secret: true });
 
 // --- Crontab generator ---
-function parseCronField(expr, min, max) {
-  const set = new Set();
-  for (const part of String(expr).split(',')) {
-    const [range, stepStr] = part.split('/');
-    const step = stepStr ? Number(stepStr) : 1;
-    if (!Number.isInteger(step) || step < 1) throw new Error(`Bad step in "${expr}".`);
-    let lo, hi;
-    if (range === '*') { lo = min; hi = max; }
-    else if (range.includes('-')) { [lo, hi] = range.split('-').map(Number); }
-    else { lo = hi = Number(range); if (stepStr) hi = max; }
-    if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < min || hi > max || lo > hi) throw new Error(`Out of range in "${expr}" (${min}-${max}).`);
-    for (let v = lo; v <= hi; v += step) set.add(v);
-  }
-  return set;
-}
-function cronNext(expr, count = 5) {
-  const f = expr.trim().split(/\s+/);
-  if (f.length !== 5) throw new Error('A cron expression needs five fields: minute hour day-of-month month day-of-week.');
-  const mins = parseCronField(f[0], 0, 59), hours = parseCronField(f[1], 0, 23);
-  const doms = parseCronField(f[2], 1, 31), months = parseCronField(f[3], 1, 12), dows = parseCronField(f[4], 0, 7);
-  const dowSet = new Set([...dows].map(d => (d === 7 ? 0 : d)));
-  const domRestricted = f[2] !== '*', dowRestricted = f[4] !== '*';
-  const out = [];
-  const d = new Date(); d.setSeconds(0, 0); d.setMinutes(d.getMinutes() + 1);
-  for (let i = 0; i < 366 * 24 * 60 && out.length < count; i++, d.setMinutes(d.getMinutes() + 1)) {
-    if (!mins.has(d.getMinutes()) || !hours.has(d.getHours()) || !months.has(d.getMonth() + 1)) continue;
-    const domHit = doms.has(d.getDate()), dowHit = dowSet.has(d.getDay());
-    const dayHit = domRestricted && dowRestricted ? (domHit || dowHit) : (domHit && dowHit);
-    if (dayHit) out.push(new Date(d));
+// The next times at which cron starts a line with these five fields.
+function cronNext(parts, count = 5) {
+  const [minute, hour, day, month, weekday] = parts.map((part, index) => {
+    if (/\s/.test(part)) throw new Error(`Write the ${cronFields[index].name} field without spaces, such as 1,15.`);
+    return readCronField(part, cronFields[index]);
+  });
+  // A day has to match both day fields when one of them starts with *, such as */2, and otherwise one of them.
+  const either = !day.any && !weekday.any;
+  const now = new Date(), out = [], date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+  // 29 February on a chosen weekday comes back after 28 years.
+  for (let n = 0; n < 29 * 366 && out.length < count; n++, date.setDate(date.getDate() + 1)) {
+    if (!month.values.includes(date.getMonth() + 1)) continue;
+    const dayHit = day.values.includes(date.getDate()), weekdayHit = weekday.values.includes(date.getDay());
+    if (!(either ? dayHit || weekdayHit : dayHit && weekdayHit)) continue;
+    for (const h of hour.values) for (const m of minute.values) {
+      if (out.length >= count) break;
+      const run = new Date(date.getFullYear(), date.getMonth(), date.getDate(), h, m);
+      // A time that the change to summer time leaves out is skipped.
+      if (run > now && run.getHours() === h) out.push(run);
+    }
   }
   return out;
 }
@@ -88,11 +80,11 @@ tools['crontab-generator'] = tool('Build a cron expression from fields and previ
   field('minute', 'Minute', '0'), field('hour', 'Hour', '9'), field('dom', 'Day of month', '*'),
   field('month', 'Month', '*'), field('dow', 'Day of week', '1-5'),
 ], v => {
-  const expr = [v.minute, v.hour, v.dom, v.month, v.dow].map(x => String(x).trim()).join(' ');
-  const next = cronNext(expr);
+  const parts = [v.minute, v.hour, v.dom, v.month, v.dow].map(x => String(x).trim()), expr = parts.join(' ');
+  const next = cronNext(parts);
   const aliases = { '0 0 * * *': '@daily', '0 0 * * 0': '@weekly', '0 0 1 * *': '@monthly', '0 0 1 1 *': '@yearly', '*/5 * * * *': 'every 5 minutes' };
   const text = [`Expression: ${expr}${aliases[expr] ? `  (${aliases[expr]})` : ''}`, '', 'Next runs:']
-    .concat(next.length ? next.map(x => '- ' + x.toLocaleString('en-GB', { weekday: 'short', year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' })) : ['- none within a year (check the fields)'])
+    .concat(next.length ? next.map(x => '- ' + x.toLocaleString('en-GB', { weekday: 'short', year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' })) : ['- never: no date matches the day and month fields'])
     .join('\n');
   return { text, stats: { Expression: expr, 'Next run': next[0]?.toLocaleString('en-GB') || 'none' } };
 });
@@ -116,22 +108,32 @@ tools['device-information'] = tool('Show this browser, device, screen, and conne
 });
 
 // --- Email normalizer ---
-tools['email-normalizer'] = tool('Normalize email addresses the way providers deliver them (dots and +tags).', [
+tools['email-normalizer'] = tool('Normalize email addresses: lowercase the domain, drop +tags and, for Gmail, dots.', [
   text('input', 'Emails (one per line)', 'First.Last+promo@googlemail.com\nUSER@Example.COM'),
-  toggle('stripDots', 'Strip dots in local part (Gmail-style)', true),
+  toggle('stripDots', 'Strip dots before the @ of Gmail addresses', true),
   toggle('stripTag', 'Strip +tag suffixes', true),
   toggle('lowerLocal', 'Lowercase the local part too', false),
 ], ({ input, stripDots, stripTag, lowerLocal }) => {
-  const out = lines(input).map(line => line.trim()).filter(Boolean).map(addr => {
-    const at = addr.lastIndexOf('@');
-    if (at < 1 || at === addr.length - 1) return addr;
-    let local = addr.slice(0, at), domain = addr.slice(at + 1).toLowerCase();
+  const normalize = address => {
+    const at = address.lastIndexOf('@');
+    if (at < 1 || at === address.length - 1) return address;
+    let local = address.slice(0, at), domain = address.slice(at + 1).toLowerCase();
     if (domain === 'googlemail.com') domain = 'gmail.com';
-    const providerStripsDots = stripDots && (domain === 'gmail.com' || domain === 'outlook.com' || domain === 'hotmail.com' || domain === 'icloud.com');
-    if (providerStripsDots) local = local.replaceAll('.', '');
-    if (stripTag) local = local.split('+')[0];
+    // In a part in quotes, dots and + belong to the name.
+    if (!local.startsWith('"')) {
+      if (stripTag) local = local.split('+')[0];
+      // Only Gmail is known to deliver with and without dots to the same mailbox.
+      if (stripDots && domain === 'gmail.com') local = local.replaceAll('.', '');
+      // Nothing would be left of +tag@ or ...@, which are other mailboxes than the domain alone.
+      if (!local) return address;
+    }
     if (lowerLocal) local = local.toLowerCase();
     return `${local}@${domain}`;
+  };
+  const out = lines(input).map(line => line.trim()).filter(Boolean).map(line => {
+    // Jane Doe <jane@example.com> keeps the name as it is.
+    const named = /^(.*)<([^<>]*)>$/.exec(line);
+    return named ? `${named[1]}<${normalize(named[2].trim())}>` : normalize(line);
   });
   return { text: out.join('\n'), stats: { Addresses: out.length } };
 });
@@ -145,7 +147,10 @@ tools['eta-calculator'] = tool('Estimate arrival time from distance and speed or
   const km = distanceUnit === 'km' ? distance : distance * 1.60934;
   const hours = speedKind.startsWith('Speed') ? km / (distanceUnit === 'km' ? speed : speed * 1.60934) : (km / (distanceUnit === 'km' ? 1 : 1.60934) * speed) / 60;
   const arrival = new Date(Date.now() + hours * 3600000);
-  const dur = `${Math.floor(hours)}h ${String(Math.round((hours % 1) * 60)).padStart(2, '0')}m`;
+  // Rounded first and split after, so that the minutes stay below 60.
+  const minutes = Math.round(hours * 60);
+  if (!Number.isFinite(arrival.getTime())) throw new Error('That trip is too long to give an arrival date. Check the distance and the speed.');
+  const dur = `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
   return {
     text: `Travel time: ${dur}\nArrival: ${arrival.toLocaleString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}`,
     stats: { 'Travel time': dur, Arrival: arrival.toLocaleString('en-GB'), 'Distance (km)': Math.round(km * 10) / 10 },
@@ -174,38 +179,29 @@ tools['iban-validator'] = tool('Validate an IBAN with the mod-97 check and show 
 });
 
 // --- IPv4 range expander ---
-function ipv4ToInt(s) {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(s).trim());
-  if (!m) throw new Error(`Not an IPv4 address: ${s}`);
-  const parts = m.slice(1).map(Number);
-  if (parts.some(p => p > 255)) throw new Error(`Octet out of range in ${s}.`);
-  return ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
-}
 const intToIpv4 = n => [24, 16, 8, 0].map(shift => String((n >>> shift) & 255)).join('.');
+// A CIDR range, a single address, or two addresses with a dash. After the dash the last number alone is enough.
+function ipv4Span(value) {
+  if (value.includes('/')) return readCidr(value, { version: 4 });
+  const [first, last, ...more] = value.split('-').map(part => part.trim());
+  if (more.length) throw new Error('Write a range with one start and one end, such as 192.168.1.10-20.');
+  const start = readIPv4(first).value;
+  if (last === undefined) return { start, end: start };
+  let end;
+  if (last.includes('.')) end = readIPv4(last).value;
+  else if (/^\d+$/.test(last) && Number(last) <= 255) end = start - (start & 255n) + BigInt(last);
+  else throw new Error(`"${last}" after the dash is not a number from 0 to 255. Give the last number of the end address, or the whole address.`);
+  if (end < start) throw new Error('End of range must be after the start.');
+  return { start, end };
+}
 tools['ipv4-range-expander'] = tool('Expand an IPv4 CIDR or start-end range into individual addresses.', [
   text('input', 'CIDR or range', '192.168.1.0/30'),
 ], ({ input }) => {
-  const value = input.trim();
-  let lo, hi;
-  if (value.includes('/')) {
-    const [base, bitsStr] = value.split('/');
-    const bits = Number(bitsStr);
-    if (!Number.isInteger(bits) || bits < 0 || bits > 32) throw new Error('CIDR prefix must be 0-32.');
-    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
-    lo = (ipv4ToInt(base) & mask) >>> 0;
-    hi = (lo | (~mask >>> 0)) >>> 0;
-  } else if (value.includes('-')) {
-    const [a, b] = value.split('-').map(x => x.trim());
-    lo = ipv4ToInt(a);
-    hi = a.split('.').length === 4 && b.split('.').length === 1 ? (lo & 0xffffff00) + Number(b) : ipv4ToInt(b);
-    if (!(Number.isInteger(hi) && hi >= lo)) throw new Error('End of range must be after the start.');
-  } else {
-    lo = hi = ipv4ToInt(value);
-  }
-  const count = hi - lo + 1;
+  const { start, end } = ipv4Span(input.trim());
+  const count = Number(end - start) + 1;
   if (count > 65536) throw new Error(`That range has ${count.toLocaleString()} addresses. Narrow it to 65,536 or fewer.`);
   const out = [];
-  for (let n = lo; n <= hi; n++) out.push(intToIpv4(n));
+  for (let n = Number(start); n <= Number(end); n++) out.push(intToIpv4(n));
   return { text: out.join('\n'), files: [download('ipv4-range.txt', out.join('\n') + '\n', 'text/plain')], stats: { Addresses: count, First: out[0], Last: out[out.length - 1] } };
 });
 
@@ -216,21 +212,13 @@ tools['ipv6-ula-generator'] = tool('Generate random IPv6 Unique Local Addresses 
   const bits = Number(prefixBits);
   const out = [];
   for (let i = 0; i < count; i++) {
-    const bytes = new Uint8Array(8); crypto.getRandomValues(bytes);
-    const groups = [0xfd00, 0, 0, 0, 0, 0, 0, 0].map((g, idx) => String(g || 0));
-    const setGroup = (groupIdx, value) => { groups[groupIdx] = value.toString(16); };
-    // global ID: 40 bits after fd00::/8 -> groups 1 (16) + group2 high 8 bits according to prefix length
-    const gid = [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]];
-    setGroup(1, (gid[0] << 8) | gid[1]);
-    const subnetBits = bits - 48;
-    if (subnetBits >= 16) setGroup(2, (gid[2] << 8) | gid[3]);
-    else if (subnetBits > 0) setGroup(2, ((gid[2] << 8) | gid[3]) & (0xffff << (16 - subnetBits)) & 0xffff);
-    else setGroup(2, '0');
-    if (bits >= 64) setGroup(3, (gid[4] << 8) | gid[2]);
-    for (let gI = 4; gI < 8; gI++) { const b = new Uint8Array(2); crypto.getRandomValues(b); setGroup(gI, (b[0] << 8) | b[1]); }
-    out.push(groups.join(':').replace(/(:0){2,}/, '::'));
+    const random = crypto.getRandomValues(new Uint16Array(8));
+    // RFC 4193: fd, a random global ID of 40 bits, a subnet ID of 16 bits and an interface ID of 64 bits.
+    // The subnet bits inside the chosen prefix are random, the others are zero.
+    const subnet = random[3] & 0xffff << (64 - bits);
+    out.push(formatIPv6([0xfd00 | random[0] & 0xff, random[1], random[2], subnet, ...random.subarray(4)]));
   }
-  return { text: out.join('\n'), stats: { Generated: out.length, Prefix: `fd00::/${bits}` } };
+  return { text: out.join('\n'), stats: { Generated: out.length, 'Prefix length': '/' + bits, Range: 'fd00::/8' } };
 });
 
 // --- Math evaluator ---

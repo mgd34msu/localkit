@@ -72,7 +72,7 @@ export const formatHostPort = (host, port) => (String(host).includes(':') ? `[${
 
 /** 192.168.1.0/24 or 2001:db8::/32 as { version, prefix, address, start, end, size, exact }. `exact` is false when the address is not the first one of the range. */
 export function readCidr(input, { version } = {}) {
-  const text = String(input).trim(), [address, prefixText, ...more] = text.split('/');
+  const text = String(input).trim(), [address, prefixText, ...more] = text.split('/').map(part => part.trim());
   if (prefixText === undefined || more.length) throw new Error(`${shown(text)} is not a range. Write an address and a prefix length, such as ${version === 6 ? '2001:db8::/32' : '192.168.1.0/24'}.`);
   const parsed = version === 4 ? readIPv4(address) : version === 6 ? readIPv6(address) : readAddress(address);
   const bits = parsed.version === 4 ? 32 : 128;

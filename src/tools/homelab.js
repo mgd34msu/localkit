@@ -1,11 +1,11 @@
 import { text, field, number, choice, toggle, tool, download, pretty, lines, toBase64, fromBase64, bytesOf, requireFile, files, precision, asSecret } from './schema.js';
 import { parseJSON, stringifyJSON } from '../shared/numbers.js';
 import { braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } from '../shared/quote.js';
-import { lintDockerfile } from '../shared/dockerfile.js';
+import { lintDockerfile, pipesDownloadToShell } from '../shared/dockerfile.js';
 import { composeFile, composePort, dockerOptions, readDockerRun } from '../shared/docker.js';
 import { checkNginx } from '../shared/nginx.js';
 import { readAuthorizedKey, resolveSshConfig } from '../shared/ssh.js';
-import { readAddress, readHostName, readIPv4, readIPv6 } from '../shared/readers.js';
+import { cronFields, formatHostPort, formatIPv6, readAddress, readCidr, readCronField, readHostName, readHostPort, readIPv4, readIPv6 } from '../shared/readers.js';
 import { checkAddresses } from '../shared/requests.js';
 import { hmac } from '../shared/crypto.js';
 
@@ -552,20 +552,13 @@ tools['known-hosts-hasher'] = tool('Hash a hostname for known_hosts, or verify a
   return { stats: { Host: target, Match: matches ? 'Yes' : 'No' }, text: matches ? 'This host matches the hashed entry.' : 'This host does not match the hashed entry.' };
 });
 
-const ipv4ToBig = parts => parts.reduce((acc, part) => (acc << 8n) + BigInt(part), 0n);
 tools['cidr-overlap-analyzer'] = tool('Check IPv4 CIDR ranges for overlaps and coverage.', [text('input', 'CIDR ranges, one per line', '192.168.1.0/24\n192.168.1.128/25\n10.0.0.0/8\n192.168.2.0/24')], async ({ input }) => {
   const ranges = [];
   for (const raw of lines(input)) {
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    const match = trimmed.match(/^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/);
-    if (!match) throw new Error(`"${trimmed}" is not an IPv4 CIDR.`);
-    const prefix = Number(match[2]);
-    if (prefix > 32) throw new Error(`Prefix length in "${trimmed}" is out of range.`);
-    const base = ipv4ToBig(match[1].split('.').map(Number));
-    const size = 1n << BigInt(32 - prefix);
-    const network = prefix === 0 ? 0n : (base >> BigInt(32 - prefix)) << BigInt(32 - prefix);
-    ranges.push({ label: trimmed, start: network, end: network + size - 1n, prefix, size });
+    const label = raw.trim();
+    if (!label) continue;
+    const { start, end } = readCidr(label, { version: 4 });
+    ranges.push({ label, start, end });
   }
   if (!ranges.length) throw new Error('Enter at least one CIDR range.');
   const overlaps = [];
@@ -584,7 +577,8 @@ tools['cidr-overlap-analyzer'] = tool('Check IPv4 CIDR ranges for overlaps and c
   return { stats: { Ranges: ranges.length, Overlaps: overlaps.length, 'Covered addresses': covered.toString() }, table: overlaps.length ? { headers: ['First range', 'Second range', 'Overlap'], rows: overlaps } : undefined, ...(overlaps.length ? {} : { text: 'No overlaps found.' }) };
 });
 function normalizeMac(value) {
-  const digits = value.replace(/[^0-9A-Fa-f]/g, '');
+  // Only separators are taken out, so that a mistyped letter is not dropped without a word.
+  const digits = value.replace(/[\s:.-]/g, '');
   if (!/^[0-9A-Fa-f]{12}$/.test(digits)) throw new Error('Enter a 12-hex-digit MAC address. Separators such as : or - are accepted.');
   return digits.toUpperCase().match(/../g);
 }
@@ -594,9 +588,8 @@ tools['mac-address-generator'] = tool('Generate local-administered MAC addresses
     const bytes = Array.from(crypto.getRandomValues(new Uint8Array(6)));
     bytes[0] = (bytes[0] | 0x02) & 0xfe;
     const mac = bytes.map(byte => byte.toString(16).padStart(2, '0').toUpperCase()).join(':');
-    const modified = bytes.map((byte, index) => index === 0 ? byte ^ 0x02 : byte);
-    const groups = [modified[0] << 8 | modified[1], modified[2] << 8 | modified[3], modified[4] << 8 | modified[5]];
-    const ipv6 = 'fe80::' + groups.map(group => group.toString(16)).join(':');
+    // Modified EUI-64: the universal/local bit is inverted and ff:fe goes between the two halves of the MAC.
+    const ipv6 = formatIPv6([0xfe80, 0, 0, 0, (bytes[0] ^ 0x02) << 8 | bytes[1], bytes[2] << 8 | 0xff, 0xfe00 | bytes[3], bytes[4] << 8 | bytes[5]]);
     rows.push([mac, ipv6]);
   }
   return { table: { headers: ['MAC address', 'Link-local IPv6'], rows }, text: rows.map(([mac]) => mac).join('\n') };
@@ -610,105 +603,190 @@ tools['wake-on-lan-builder'] = tool('Build a Wake-on-LAN magic packet for a MAC 
   return { stats: { MAC: bytes.join(':'), 'Packet bytes': packet.length }, text: hex, files: [download('wake-packet.bin', packet)], note: 'Browsers cannot send the packet. Download it for a LAN helper, or use your router Wake-on-LAN page.' };
 });
 
-tools['prometheus-config-generator'] = tool('Generate a Prometheus scrape config from job and target lines.', [text('jobs', 'Jobs as name: target1,target2 per line', 'node\nnode: 192.168.1.20:9100\ncadvisor: 192.168.1.20:8080\n'), field('interval', 'Scrape interval', '15s'), field('evaluation', 'Evaluation interval', '15s')], ({ jobs, interval, evaluation }) => {
-  const parsed = [];
-  for (const raw of lines(jobs)) {
-    const line = raw.trim();
-    if (!line) continue;
-    const [name, targets] = line.split(':');
-    if (targets?.trim()) parsed.push({ name: name.trim(), targets: targets.split(',').map(value => value.trim()).filter(Boolean) });
-    else parsed.push({ name: line.trim(), targets: ['localhost:9100'] });
-  }
+// A Prometheus duration such as 15s, 1m or 1h30m, above zero.
+function promDuration(value, what) {
+  const text = value.trim() || '15s';
+  if (!/^(?=\d)(?:\d+y)?(?:\d+w)?(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?(?:\d+ms)?$/.test(text) || !/[1-9]/.test(text)) throw new Error(`The ${what} "${text}" is not a Prometheus duration. Write it such as 15s, 1m or 1h30m.`);
+  return text;
+}
+// Job names with their targets from lines such as "node: host:9100, host2:9100". Lines of one job are joined,
+// because Prometheus does not load a file with the same job name twice.
+function scrapeJobs(source) {
+  const jobs = new Map();
+  lines(source).forEach((raw, index) => {
+    // " #..." before the first colon starts a comment. In "node #2: h1:9100" the # is part of the job name.
+    const line = raw.trim().replace(/^([^:]*?)\s#(?![^\s:#]+:(?!\/\/))[^]*$/, '$1');
+    if (!line || line.startsWith('#')) return;
+    const colon = line.indexOf(':');
+    const name = colon < 0 ? line : line.slice(0, colon).trim(), rest = colon < 0 ? '' : line.slice(colon + 1).trim();
+    const fail = why => new Error(`Line ${index + 1}: ${why}`);
+    const list = rest.replace(/(?:^|\s)#.*$/, '');
+    // A slash comes from a pasted URL. Without a job name, "http" was read as the name and "//host" is left here.
+    if (list.includes('/')) throw fail('write each target as host:port, without http:// and without a path. Start the line with the job name.');
+    if (!name || name.startsWith('[') || /^\d+(?=[\s,;]|$)/.test(list)) throw fail('start the line with the job name, such as node: 192.168.1.20:9100.');
+    const targets = jobs.get(name) ?? jobs.set(name, new Set()).get(name);
+    for (const target of list.split(/[\s,;]+/).filter(Boolean)) {
+      if (/^\d+$/.test(target)) throw fail(`"${target}" is a number alone. Write a port after its host with a colon, such as 192.168.1.20:9100.`);
+      let read;
+      try { read = readHostPort(target, null); } catch (error) { throw fail(error.message); }
+      targets.add(read.port !== null ? formatHostPort(read.host, read.port) : read.host.includes(':') ? `[${read.host}]` : read.host);
+    }
+  });
+  return [...jobs].map(([name, targets]) => ({ name, targets: targets.size ? [...targets] : ['localhost:9100'] }));
+}
+tools['prometheus-config-generator'] = tool('Generate a Prometheus scrape config from job and target lines.', [text('jobs', 'Jobs as name: target1,target2 per line', 'node: 192.168.1.20:9100\ncadvisor: 192.168.1.20:8080\n'), field('interval', 'Scrape interval', '15s'), field('evaluation', 'Evaluation interval', '15s')], ({ jobs, interval, evaluation }) => {
+  const parsed = scrapeJobs(jobs);
   if (!parsed.length) throw new Error('Enter at least one job line.');
-  const out = `global:\n  scrape_interval: ${interval.trim() || '15s'}\n  evaluation_interval: ${evaluation.trim() || '15s'}\n\nscrape_configs:\n` + parsed.map(job => `  - job_name: ${yamlString(job.name)}\n    static_configs:\n      - targets: [${job.targets.map(yamlString).join(', ')}]`).join('\n') + '\n';
+  const out = `global:\n  scrape_interval: ${promDuration(interval, 'scrape interval')}\n  evaluation_interval: ${promDuration(evaluation, 'evaluation interval')}\n\nscrape_configs:\n` + parsed.map(job => `  - job_name: ${yamlString(job.name)}\n    static_configs:\n      - targets: [${job.targets.map(yamlString).join(', ')}]`).join('\n') + '\n';
   return { text: out, files: [download('prometheus.yml', out, 'text/yaml')] };
 });
+// YAML reads "expr: 0" as a number, so only a value that is absent or empty counts as missing.
+const blank = value => (value ?? '') === '';
 tools['alertmanager-rules-validator'] = tool('Validate Prometheus alert rules for shape and duplicate alert names.', [text('input', 'Alert rules YAML', 'groups:\n  - name: example\n    rules:\n      - alert: InstanceDown\n        expr: up == 0\n        labels:\n          severity: critical\n')], async ({ input }) => {
   const yaml = await import('yaml');
   let doc;
-  try { doc = yaml.parse(input); } catch (error) { throw new Error('YAML could not be parsed: ' + error.message); }
+  try { doc = yaml.parse(input, { merge: true }); } catch (error) { throw new Error('YAML could not be parsed: ' + error.message); }
   const issues = [], rows = [];
-  const seen = new Set();
-  for (const group of doc?.groups || []) {
-    for (const rule of group.rules || []) {
-      if (!rule.alert) { issues.push([group.name || 'unnamed group', 'Rule without an alert name.']); continue; }
+  const seen = new Set(), groups = new Set();
+  let records = 0;
+  for (const group of [].concat(doc?.groups ?? [])) {
+    const where = blank(group?.name) ? 'unnamed group' : group.name;
+    if (blank(group?.name)) issues.push([where, 'Group without a name.']);
+    else if (groups.has(group.name)) issues.push([where, 'Group name is used more than once.']);
+    groups.add(group?.name);
+    for (const rule of [].concat(group?.rules ?? [])) {
+      // A rule is either a recording rule or an alerting rule.
+      if (blank(rule?.alert) && blank(rule?.record)) { issues.push([where, 'Rule without an alert or record name.']); continue; }
+      if (!blank(rule.alert) && !blank(rule.record)) issues.push([rule.alert, 'Has both alert and record. Keep one of them.']);
+      if (blank(rule.alert)) {
+        records++;
+        if (blank(rule.expr)) issues.push([rule.record, 'Missing expr.']);
+        continue;
+      }
       if (seen.has(rule.alert)) issues.push([rule.alert, 'Duplicate alert name.']);
       seen.add(rule.alert);
-      if (!rule.expr) issues.push([rule.alert, 'Missing expr.']);
-      if (!rule.labels?.severity) issues.push([rule.alert, 'Missing severity label.']);
-      rows.push([rule.alert, rule.labels?.severity || '—', String(rule.expr || '—')]);
+      if (blank(rule.expr)) issues.push([rule.alert, 'Missing expr.']);
+      if (blank(rule.labels?.severity)) issues.push([rule.alert, 'Missing severity label.']);
+      rows.push([rule.alert, blank(rule.labels?.severity) ? '—' : String(rule.labels.severity), blank(rule.expr) ? '—' : String(rule.expr)]);
     }
   }
-  if (!rows.length) throw new Error('No alert rules were found in the groups list.');
-  return { stats: { Alerts: rows.length, Issues: issues.length }, table: { headers: ['Alert', 'Severity', 'Expression'], rows }, text: issues.length ? 'Issues:\n' + issues.map(([where, message]) => `- ${where}: ${message}`).join('\n') : 'No issues found by these checks.', files: [download('alert_rules.yml', input, 'text/yaml')] };
+  if (!rows.length && !records && !issues.length) throw new Error('No rules were found in the groups list.');
+  return { stats: { Alerts: rows.length, ...(records ? { 'Recording rules': records } : {}), Issues: issues.length }, ...(rows.length ? { table: { headers: ['Alert', 'Severity', 'Expression'], rows } } : {}), text: issues.length ? 'Issues:\n' + issues.map(([where, message]) => `- ${where}: ${message}`).join('\n') : 'No issues found by these checks.', files: [download('alert_rules.yml', input, 'text/yaml')] };
 });
-tools['github-actions-generator'] = tool('Generate a GitHub Actions workflow for push, pull request, schedule, or manual runs.', [field('name', 'Workflow name', 'CI'), choice('trigger', 'Trigger', ['push', 'pull_request', 'schedule', 'workflow_dispatch']), field('cron', 'Schedule cron', '0 6 * * 1'), choice('setup', 'Setup', ['Node 22', 'Python 3.12', 'Go 1.22', 'None']), text('run', 'Run commands, one per line', 'npm ci\nnpm test')], ({ name, trigger, cron, setup, run }) => {
-  const triggerBlock = trigger === 'schedule' ? `on:\n  schedule:\n    - cron: ${yamlString(cron)}` : trigger === 'workflow_dispatch' ? 'on:\n  workflow_dispatch:' : `on:\n  ${trigger}:`;
+// The five fields of a schedule, as GitHub reads them.
+function workflowCron(input) {
+  const parts = input.trim().split(/\s+/);
+  if (parts.length !== 5) throw new Error('Enter five cron fields: minute, hour, day of the month, month and weekday. GitHub does not take shortcuts such as @daily.');
+  parts.forEach((part, index) => readCronField(part, cronFields[index]));
+  if (/(?:^|[,-])7(?![\d])/.test(parts[4].replace(/\/\d+/g, ''))) throw new Error('GitHub counts weekdays from 0 (Sunday) to 6 (Saturday). Write 0 or SUN instead of 7.');
+  return parts.join(' ');
+}
+// Version 1.1.0 called the commands field "run", the id of the form's button, which left the box out of the
+// workflow. It stored the field empty, or as typed from the recipe editor, and upgrade reads both.
+tools['github-actions-generator'] = tool('Generate a GitHub Actions workflow for push, pull request, schedule, or manual runs.', [field('name', 'Workflow name', 'CI'), choice('trigger', 'Trigger', ['push', 'pull_request', 'schedule', 'workflow_dispatch']), field('cron', 'Schedule cron', '0 6 * * 1'), choice('setup', 'Setup', ['Node 22', 'Python 3.12', 'Go 1.22', 'None']), text('commands', 'Run commands, one per line', 'npm ci\nnpm test')], ({ name, trigger, cron, setup, commands }) => {
+  const triggerBlock = trigger === 'schedule' ? `on:\n  schedule:\n    - cron: ${yamlString(workflowCron(cron))}` : trigger === 'workflow_dispatch' ? 'on:\n  workflow_dispatch:' : `on:\n  ${trigger}:`;
+  const script = lines(commands);
+  while (script.length && !script[0].trim()) script.shift();
+  while (script.length && !script.at(-1).trim()) script.pop();
+  if (!script.length) throw new Error('Enter at least one command to run.');
+  // setup-node fails when it is told to cache npm and there is no lock file. npm ci needs one as well.
+  const cache = script.some(line => /\bnpm\s+ci\b/.test(line)) ? '          cache: npm\n' : '';
   const setupSteps = {
-    'Node 22': '      - uses: actions/setup-node@v4\n        with:\n          node-version: 22\n          cache: npm\n',
+    'Node 22': '      - uses: actions/setup-node@v4\n        with:\n          node-version: 22\n' + cache,
     'Python 3.12': '      - uses: actions/setup-python@v5\n        with:\n          python-version: "3.12"\n',
     'Go 1.22': '      - uses: actions/setup-go@v5\n        with:\n          go-version: "1.22"\n',
     None: '',
   }[setup];
-  const runBlock = lines(run).map(line => '        ' + line).join('\n');
-  const out = `name: ${yamlQuote(unquoted(name.trim()) || 'CI')}\n${triggerBlock}\npermissions:\n  contents: read\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n${setupSteps}      - name: Run\n        run: |\n${runBlock}\n`;
+  // The block is indented by two more than "run:". YAML needs that number when the first line is indented itself.
+  const runBlock = `run: |${/^[ \t]/.test(script[0]) ? '2' : ''}\n` + script.map(line => line.trim() ? '          ' + line : '').join('\n');
+  const out = `name: ${yamlQuote(unquoted(name.trim()) || 'CI')}\n${triggerBlock}\npermissions:\n  contents: read\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n${setupSteps}      - name: Run\n        ${runBlock}\n`;
   return { text: out, files: [download('workflow.yml', out, 'text/yaml')], note: 'Action tags such as @v4 move over time. Pin full commit SHAs for reproducible builds.' };
-});
+}, { upgrade: ({ run, ...values }) => run?.trim() ? { commands: run, ...values } : values });
+// An action or reusable workflow of another repository is pinned by a commit, a container image by its digest.
+const pinned = uses => uses.startsWith('./') || (uses.startsWith('docker://') ? /@sha256:[0-9a-f]{64}$/i : /@[0-9a-f]{40}$/i).test(uses);
 tools['github-actions-linter'] = tool('Lint a GitHub Actions workflow for unpinned actions and risky triggers.', [text('input', 'Workflow YAML', 'name: CI\non: [push]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n')], async ({ input }) => {
   const yaml = await import('yaml');
   let doc;
-  try { doc = yaml.parse(input); } catch (error) { throw new Error('YAML could not be parsed: ' + error.message); }
+  try { doc = yaml.parse(input, { merge: true }); } catch (error) { throw new Error('YAML could not be parsed: ' + error.message); }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('Paste a workflow file, with "on" and "jobs" at the top level.');
   const issues = [];
   if (!doc.permissions) issues.push(['Workflow', 'No top-level permissions. Add "permissions: contents: read" and grant more only where needed.']);
-  const triggers = doc.on ? Object.keys(typeof doc.on === 'object' ? doc.on : { [doc.on]: true }) : [];
+  // on: takes one event, a list of events or a map of events.
+  const triggers = typeof doc.on === 'string' || Array.isArray(doc.on) ? [].concat(doc.on) : Object.keys(doc.on ?? {});
   if (triggers.includes('pull_request_target')) issues.push(['Workflow', 'pull_request_target runs with secrets in the base context. Never check out untrusted PR code under it.']);
   for (const job of Object.values(doc.jobs || {})) {
-    for (const step of job?.steps || []) {
-      const uses = step.uses;
-      if (typeof uses === 'string' && !uses.startsWith('./')) {
-        const at = uses.split('@')[1] || '';
-        if (!/^[0-9a-f]{40}$/i.test(at)) issues.push([uses, 'Action is not pinned to a full commit SHA.']);
-      }
-      if (typeof step.run === 'string' && /\bcurl\b[^#]*\|\s*(sudo\s+)?(ba)?sh\b/.test(step.run)) issues.push(['Run step', 'A remote script is piped into a shell.']);
+    // A job can call a reusable workflow in place of steps.
+    for (const step of [job, ...[].concat(job?.steps ?? [])]) {
+      const uses = step?.uses;
+      if (typeof uses === 'string' && !pinned(uses)) issues.push([uses, 'Action is not pinned to a full commit SHA.']);
+      if (typeof step?.run === 'string' && pipesDownloadToShell(step.run)) issues.push(['Run step', 'A remote script is piped into a shell.']);
     }
   }
   return { stats: { Jobs: Object.keys(doc.jobs || {}).length, Issues: issues.length }, ...(issues.length ? { table: { headers: ['Where', 'Issue'], rows: issues } } : { text: 'No issues found by these checks.' }) };
 });
 tools['ansible-inventory-builder'] = tool('Build Ansible inventories in INI and YAML from group lines.', [text('input', 'Groups as group: host1,host2 per line', 'web: web1.local,web2.local\ndb: db1.local\n'), field('sshUser', 'Remote user (optional)', ''), field('sshKey', 'Private key path (optional)', '')], ({ input, sshUser, sshKey }) => {
   const user = unquoted(sshUser.trim()), key = unquoted(sshKey.trim());
-  const groups = [];
-  for (const raw of lines(input)) {
-    const match = raw.match(/^([^:#]+):\s*(.*)$/);
-    if (!match) continue;
-    groups.push({ name: match[1].trim(), hosts: match[2].split(/[,\s]+/).filter(Boolean) });
-  }
+  // Lines of one group are joined, because a YAML file cannot name a group twice.
+  const found = new Map(), skipped = [];
+  lines(input).forEach((raw, index) => {
+    const line = raw.replace(/(?:^|\s)#.*$/, '').trim();
+    if (!line) return;
+    const match = line.match(/^([^:#]+):\s*(.*)$/);
+    if (!match) return void skipped.push({ input: `line ${index + 1}: ${line}`, reason: 'no group name followed by a colon' });
+    const name = match[1].trim(), hosts = found.get(name) ?? found.set(name, new Set()).get(name);
+    for (const host of match[2].split(/[,\s]+/).filter(Boolean)) hosts.add(host);
+  });
+  const groups = [...found].map(([name, hosts]) => ({ name, hosts: [...hosts] }));
   if (!groups.length) throw new Error('Enter lines in the form "group: host1,host2".');
   const ini = groups.map(group => `[${group.name}]\n` + group.hosts.map(host => host + (user ? ' ansible_user=' + shellQuote(user) : '') + (key ? ' ansible_ssh_private_key_file=' + shellQuote(key) : '')).join('\n')).join('\n\n') + '\n';
   const yamlText = groups.map(group => `${yamlQuote(group.name)}:\n  hosts:\n` + group.hosts.map(host => `    ${yamlQuote(host)}:`).join('\n') + ((user || key) ? `\n  vars:\n${user ? '    ansible_user: ' + yamlQuote(user) : ''}${key ? (user ? '\n' : '') + '    ansible_ssh_private_key_file: ' + yamlQuote(key) : ''}` : '')).join('\n') + '\n';
-  return { stats: { Groups: groups.length, Hosts: groups.reduce((sum, group) => sum + group.hosts.length, 0) }, text: ini, files: [download('inventory.ini', ini, 'text/plain'), download('inventory.yml', yamlText, 'text/yaml')] };
+  return { stats: { Groups: groups.length, Hosts: groups.reduce((sum, group) => sum + group.hosts.length, 0) }, ...(skipped.length ? { skipped } : {}), text: ini, files: [download('inventory.ini', ini, 'text/plain'), download('inventory.yml', yamlText, 'text/yaml')] };
 });
+// The local address of a socket, with a word on who can reach it. ss writes [::]%eth0, netstat :::22.
+function socketHost(address) {
+  const host = address.replace(/[[\]]/g, ''), plain = host.split('%')[0];
+  const who = host === '0.0.0.0' ? 'all IPv4' : host === '::' ? 'all IPv6' : host === '*' ? 'all' : /^(?:::ffff:)?127\.|^::1$/.test(plain) ? 'this machine' : '';
+  return who ? `${host} (${who})` : host;
+}
+const nmapPort = /^(\d+\/(?:tcp|udp|sctp))\s+(\S+)\s+(\S+)/;
+// ss -tulnp starts each line with a Netid column, ss -tlnp with the state. Without -n both ss and netstat write
+// a service name for the port, such as 9pfs or EtherNet-IP-1 (2222).
+const ssSocket = /^(?:(tcp|udp|sctp|dccp|mptcp)\s+)?(LISTEN|UNCONN|ESTAB|SYN-SENT|SYN-RECV|FIN-WAIT-[12]|TIME-WAIT|CLOSE-WAIT|LAST-ACK|CLOSING|NEW-SYN-RECV|BOUND-INACTIVE|UNKNOWN)\s+\d+\s+\d+\s+(\S+):([A-Za-z0-9][^\s:]*)(?=\s|$)/;
+// netstat on Linux has Recv-Q and Send-Q columns, netstat on Windows has none. UDP sockets have no state.
+const netstatSocket = /^(tcp|udp)(?:4|6|46)?\s+(\d+\s+\d+\s+)?(\S+):([A-Za-z0-9][^\s:]*)\s+\S+:\S+(?:\s+(.*))?$/i;
+// With -o, Linux ends the line with the timer of the socket, such as "off (0.00/0/0)".
+const netstatTimer = /(?:^|\s+)(?:off|on|keepalive|timewait|probe|unkn-\d+) \([\d./-]+\)$/;
+function netstatDetails(rest, linux) {
+  const state = /^\p{Lu}[\p{Lu}\d_-]*(?=\s|$)/u.exec(rest)?.[0];
+  const line = rest.replace(netstatTimer, '');
+  // Linux writes a process as "812/sshd", and other numbers there are the user and inode of -e. Windows -o ends with the process number.
+  const program = /(?:^|\s)\d+\/(.+)$/.exec(line)?.[1], number = !linux && /(?:^|\s)(\d+)$/.exec(line)?.[1];
+  return [state || '—', program?.trim() || (number ? 'PID ' + number : '—')];
+}
 tools['network-scan-parser'] = tool('Parse pasted nmap, ss, or netstat output into a host and port table.', [choice('format', 'Format', ['Auto', 'nmap', 'ss', 'netstat']), text('input', 'Command output', 'Nmap scan report for 192.168.1.20\nHost is up (0.001s latency).\nPORT    STATE SERVICE\n22/tcp  open  ssh\n80/tcp  open  http\n443/tcp open  https\n')], ({ format, input }) => {
   const rows = [];
   let host = '';
-  const detected = format === 'Auto' ? (input.includes('Nmap scan report') ? 'nmap' : /LISTEN/.test(input) && /\bss\b|State\s+Recv/.test(input) ? 'ss' : 'netstat') : format;
-  for (const raw of lines(input)) {
-    const line = raw.trim();
-    const report = line.match(/^Nmap scan report for (\S+)/);
+  const all = lines(input).map(line => line.trim());
+  const detected = format !== 'Auto' ? format : all.some(line => line.startsWith('Nmap scan report') || nmapPort.test(line)) ? 'nmap' : all.some(line => ssSocket.test(line)) ? 'ss' : 'netstat';
+  for (const line of all) {
+    const report = line.match(/^Nmap scan report for (.+)/);
     if (report) { host = report[1]; continue; }
     if (detected === 'nmap') {
-      const match = line.match(/^(\d+)\/(tcp|udp)\s+(\S+)\s+(\S+)/);
-      if (match) rows.push([host || '—', match[1] + '/' + match[2], match[3], match[4]]);
+      const match = nmapPort.exec(line);
+      if (match) rows.push([host || '—', match[1], match[2], match[3]]);
     } else if (detected === 'ss') {
-      const match = line.match(/^(LISTEN|UNCONN|ESTAB)\s+\d+\s+\d+\s+\S+:(\d+)\s+/);
-      if (match) rows.push(['0.0.0.0 (local)', match[2], match[1], '—']);
-      const process = line.match(/users:\(\("([^"]+)"/);
-      if (match && process) rows[rows.length - 1][3] = process[1];
+      const match = ssSocket.exec(line);
+      if (!match) continue;
+      const [, protocol, state, address, port] = match;
+      rows.push([socketHost(address), protocol ? `${port}/${protocol}` : port, state, /users:\(\("([^"]+)"/.exec(line)?.[1] || '—']);
     } else {
-      const match = line.match(/^(TCP|UDP)\s+\S+:(\d+)\s+\S+\s+(LISTEN|\S+)/i);
-      if (match) rows.push([host || 'local', match[2], match[3], match[1].toLowerCase()]);
+      const match = netstatSocket.exec(line);
+      if (!match) continue;
+      const [, protocol, queues, address, port, rest = ''] = match;
+      rows.push([socketHost(address), `${port}/${protocol.toLowerCase()}`, ...netstatDetails(rest, Boolean(queues))]);
     }
   }
-  if (!rows.length) throw new Error('No listening ports were found for the selected format.');
+  if (!rows.length) throw new Error('No ports were found. Paste the output of nmap, ss -tulnp or netstat -tulnp, and check the format.');
   return { stats: { Ports: rows.length, Format: detected }, table: { headers: ['Host', 'Port', 'State', 'Service'], rows } };
 });
 for (const [id, kind] of [['battery-runtime-calculator', 'Battery'], ['ups-runtime-calculator', 'UPS']]) {
@@ -722,31 +800,51 @@ for (const [id, kind] of [['battery-runtime-calculator', 'Battery'], ['ups-runti
     return { stats: { 'Capacity needed (Wh)': Math.round(needed), 'Capacity needed (Ah at 12 V)': precision(needed / 12), 'Capacity needed (Ah at 24 V)': precision(needed / 24), 'Capacity needed (Ah at 48 V)': precision(needed / 48) } };
   });
 }
-tools['raid-calculator'] = tool('Compute usable capacity and fault tolerance for common RAID levels.', [choice('level', 'RAID level', ['0', '1', '5', '6', '10']), number('drives', 'Data drives', 4, { min: 2, max: 64 }), number('size', 'Drive size (TB)', 4, { min: 0.1, max: 1000, step: 'any' }), number('spares', 'Hot spares', 0, { min: 0, max: 8 })], ({ level, drives, size, spares }) => {
+tools['raid-calculator'] = tool('Compute usable capacity and fault tolerance for common RAID levels.', [choice('level', 'RAID level', ['0', '1', '5', '6', '10']), number('drives', 'Total drives in array (excluding hot spares)', 4, { min: 2, max: 64 }), number('size', 'Drive size (TB)', 4, { min: 0.1, max: 1000, step: 'any' }), number('spares', 'Hot spares', 0, { min: 0, max: 8 })], ({ level, drives, size, spares }) => {
   const errors = { 0: drives >= 2, 1: drives >= 2, 5: drives >= 3, 6: drives >= 4, 10: drives >= 4 && drives % 2 === 0 }[level];
-  if (!errors) throw new Error(`RAID ${level} needs a different drive count.`);
+  if (!errors || !Number.isInteger(drives)) throw new Error(`RAID ${level} needs a different drive count.`);
   const usableDrives = { 0: drives, 1: 1, 5: drives - 1, 6: drives - 2, 10: drives / 2 }[level];
   const usable = usableDrives * size;
-  const tolerance = { 0: 0, 1: drives - 1, 5: 1, 6: 2, 10: drives / 2 }[level];
-  return { stats: { 'Usable capacity (TB)': precision(usable), 'Usable capacity (TiB)': precision(usable * 1e12 / 1099511627776), 'Drive failures tolerated': tolerance, 'Capacity efficiency': Math.round(usable / (drives * size) * 100) + '%', 'Total drives incl. spares': drives + spares } };
+  // The number of failures that the array survives whichever drives fail.
+  const tolerance = { 0: 0, 1: drives - 1, 5: 1, 6: 2, 10: 1 }[level];
+  // RAID 10 survives more when no two failed drives are partners.
+  const best = level === '10' ? { 'Best case': `${drives / 2}, one in each mirror pair` } : {};
+  return { stats: { 'Usable capacity (TB)': precision(usable), 'Usable capacity (TiB)': precision(usable * 1e12 / 1099511627776), 'Drive failures tolerated': tolerance, ...best, 'Capacity efficiency': Math.round(usable / (drives * size) * 100) + '%', 'Total drives incl. spares': drives + spares }, ...(level === '10' ? { note: 'Only 1 drive failure is certain to be survived. A second one in the same mirror pair loses the array.' } : {}) };
 });
-const commonPorts = [['22', 'ssh', 'SSH'], ['53', 'udp/tcp', 'DNS'], ['80', 'tcp', 'HTTP'], ['443', 'tcp', 'HTTPS'], ['445', 'tcp', 'SMB'], ['3000', 'tcp', 'Grafana and dev servers'], ['5432', 'tcp', 'PostgreSQL'], ['3306', 'tcp', 'MySQL'], ['6379', 'tcp', 'Redis'], ['8080', 'tcp', 'Alternate HTTP'], ['8443', 'tcp', 'Alternate HTTPS'], ['9000', 'tcp', 'Portainer agent and misc'], ['32400', 'tcp', 'Plex'], ['8123', 'tcp', 'Home Assistant'], ['6053', 'udp', 'Pi-hole DNS (custom)'], ['51820', 'udp', 'WireGuard'], ['25565', 'tcp', 'Minecraft Java']];
+const commonPorts = [['22', 'tcp', 'SSH'], ['53', 'udp/tcp', 'DNS'], ['80', 'tcp', 'HTTP'], ['443', 'tcp', 'HTTPS'], ['445', 'tcp', 'SMB'], ['3000', 'tcp', 'Grafana and dev servers'], ['5432', 'tcp', 'PostgreSQL'], ['3306', 'tcp', 'MySQL'], ['6379', 'tcp', 'Redis'], ['8080', 'tcp', 'Alternate HTTP'], ['8443', 'tcp', 'Alternate HTTPS'], ['9000', 'tcp', 'Portainer web UI (HTTP) and other apps'], ['32400', 'tcp', 'Plex'], ['8123', 'tcp', 'Home Assistant'], ['6053', 'tcp', 'ESPHome native API'], ['51820', 'udp', 'WireGuard'], ['25565', 'tcp', 'Minecraft Java']];
 tools['common-ports-reference'] = tool('Look up common service ports on a LAN.', [field('query', 'Search port or service', 'ssh')], ({ query }) => {
   const needle = query.trim().toLowerCase();
   const rows = commonPorts.filter(([port, protocol, service]) => !needle || port.includes(needle) || protocol.includes(needle) || service.toLowerCase().includes(needle));
   return { stats: { Matches: rows.length }, table: { headers: ['Port', 'Protocol', 'Service'], rows }, ...(rows.length ? {} : { text: 'No matches. Try a port number or a service name.' }) };
 });
+// Addresses separated by commas or line breaks, each with an optional prefix length, as one WireGuard list.
+function addressList(value, what) {
+  const entries = value.replace(/[^\S\n]*\/[^\S\n]*/g, '/').split(/[\s,]+/).filter(Boolean);
+  for (const entry of entries) {
+    try { if (entry.includes('/')) readCidr(entry); else readAddress(entry); }
+    catch (error) { throw new Error(`${what}: ${error.message}`); }
+  }
+  return entries.join(', ');
+}
 tools['wireguard-generator'] = tool('Generate a WireGuard server and peer config with fresh Curve25519 keys.', [field('endpoint', 'Server endpoint (host:port)', 'vpn.example.local:51820'), field('peerName', 'Peer name', 'laptop'), text('peerAllowed', 'Peer AllowedIPs', '0.0.0.0/0, ::/0'), field('dns', 'Peer DNS (optional)', '1.1.1.1'), field('peerSubnet', 'Peer address', '10.8.0.2/32')], async ({ endpoint, peerName, peerAllowed, dns, peerSubnet }) => {
+  if (!endpoint.trim()) throw new Error('Enter the server endpoint, such as vpn.example.com:51820.');
+  // Without a port, WireGuard's usual port 51820 is used on both sides.
+  const { host, port } = readHostPort(endpoint, 51820);
+  const address = addressList(peerSubnet, 'Peer address');
+  if (!address) throw new Error('Enter the peer address, such as 10.8.0.2/32.');
+  const allowed = addressList(peerAllowed, 'Peer AllowedIPs') || '0.0.0.0/0, ::/0';
+  // DNS takes server addresses and search domains.
+  const servers = dns.split(/[\s,]+/).filter(Boolean).map(entry => entry.includes(':') ? readIPv6(entry).text : readHostName(entry)).join(', ');
   const { x25519 } = await import('@noble/curves/ed25519.js');
   const serverPrivate = crypto.getRandomValues(new Uint8Array(32));
   const peerPrivate = crypto.getRandomValues(new Uint8Array(32));
-  const listenPort = endpoint.trim().split(':').pop() || '51820';
-  const server = `[Interface]\nPrivateKey = ${toBase64(serverPrivate)}\nAddress = 10.8.0.1/24\nListenPort = ${listenPort}\n\n# ${peerName}\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(peerPrivate))}\nAllowedIPs = ${peerSubnet}`;
-  const peer = `[Interface]\nPrivateKey = ${toBase64(peerPrivate)}\nAddress = ${peerSubnet}${dns.trim() ? `\nDNS = ${dns.trim()}` : ''}\n\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(serverPrivate))}\nEndpoint = ${endpoint.trim()}\nAllowedIPs = ${peerAllowed.trim() || '0.0.0.0/0, ::/0'}\nPersistentKeepalive = 25`;
+  const server = `[Interface]\nPrivateKey = ${toBase64(serverPrivate)}\nAddress = 10.8.0.1/24\nListenPort = ${port}\n\n# ${peerName}\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(peerPrivate))}\nAllowedIPs = ${address}`;
+  const peer = `[Interface]\nPrivateKey = ${toBase64(peerPrivate)}\nAddress = ${address}${servers ? `\nDNS = ${servers}` : ''}\n\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(serverPrivate))}\nEndpoint = ${formatHostPort(host, port)}\nAllowedIPs = ${allowed}\nPersistentKeepalive = 25`;
   return { stats: { Peers: 1 }, text: `# wg0.conf (server)\n${server}\n\n# ${peerName}.conf (peer)\n${peer}` };
 }, { secret: true });
 tools['fail2ban-builder'] = tool('Build a fail2ban jail.local for common services with ban thresholds.', [choice('service', 'Service', ['sshd', 'nginx-http-auth', 'nginx-limit-req', 'apache-auth', 'postfix']), number('maxretry', 'Max retries before ban', 5, { min: 1, max: 1000 }), number('findtime', 'Find time window (seconds)', 600, { min: 1, max: 31536000 }), number('bantime', 'Ban time (seconds, -1 = permanent)', 3600, { min: -1, max: 31536000 }), field('ignoreip', 'Ignore IP list', '127.0.0.1/8 ::1')], ({ service, maxretry, findtime, bantime, ignoreip }) => {
-  const services = { sshd: ['ssh', 'sshd', '/var/log/auth.log'], 'nginx-http-auth': ['http,https', 'nginx-http-auth', '/var/log/nginx/error.log'], 'nginx-limit-req': ['http,https', 'nginx-limit-req', '/var/log/nginx/error.log'], 'apache-auth': ['http,https', 'apache-auth', '/var/log/apache2/error_log'], postfix: ['smtp', 'postfix-sasl', '/var/log/mail.log'] };
+  // The log paths are the names fail2ban's own jail.conf uses, which each distribution sets to its files.
+  const services = { sshd: ['ssh', 'sshd', '%(sshd_log)s'], 'nginx-http-auth': ['http,https', 'nginx-http-auth', '%(nginx_error_log)s'], 'nginx-limit-req': ['http,https', 'nginx-limit-req', '%(nginx_error_log)s'], 'apache-auth': ['http,https', 'apache-auth', '%(apache_error_log)s'], postfix: ['smtp,465,submission', 'postfix[mode=auth]', '%(postfix_log)s'] };
   const [port, filter, logpath] = services[service];
   const config = `[DEFAULT]\nignoreip = ${ignoreip.trim()}\nbantime = ${bantime}\nfindtime = ${findtime}\nmaxretry = ${maxretry}\n\n[${service}]\nenabled = true\nport = ${port}\nfilter = ${filter}\nlogpath = ${logpath}\nmaxretry = ${maxretry}`;
   return { stats: { Service: service }, text: config };

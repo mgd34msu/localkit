@@ -60,37 +60,239 @@ function execForm(args) {
   try { const words = JSON.parse(args); return Array.isArray(words) && words.every(word => typeof word === 'string') ? words : null; } catch { return null; }
 }
 
-// The commands of a shell script as lists of pipelines: [[first, second], [third]]. Quoted text stays whole.
-function pipelines(script) {
+// A <<EOF or <<-'EOF' that opens a here-document: the dash and the word that closes it.
+const opensText = /<<(-?)[ \t]*((?:"[^"\n]*"|'[^'\n]*'|\\.|[^\s"'\\;&|<>()`])+)/y;
+
+// Words that open or close a group of commands, or stand before a command of one. Read only where a command starts.
+const keyword = /\s*(\{|\}|!|time|then|do|done|else|elif|fi|for|select|while|until|if|case|esac|function\s+[\w.:-]+)(?=[\s;&|<>()]|$)/y;
+const opens = { '{': '{', for: 'do', select: 'do', while: 'do', until: 'do', if: 'if', case: 'case' };
+const closes = { '}': '{', done: 'do', fi: 'if', esac: 'case' };
+const functionName = header => (/(?:^|[\s(])([\w.:-]+)\s*\(\s*\)$/.exec(header) || /^function\s+([\w.:-]+)$/.exec(header))?.[1];
+// The program a command runs, without keywords, brackets and variables set before it.
+const programOf = command => command.replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\(|\w+=\S*\s+)*/, '').split(/[\s;)<>]/, 1)[0];
+const downloadWord = /(?:^|[\s($/`])(?:curl|wget)(?:\.exe)?\s/;
+
+// The index of the ) that closes the $( at `from`, or -1. Quoted text in between is skipped.
+function substitutionEnd(text, from, level = 0) {
+  for (let i = from + 1, depth = 0; i < text.length && level < 20; i++) {
+    const char = text[i];
+    if (char === '\\') i++;
+    else if (char === "'") { i = text.indexOf(char, i + 1); if (i < 0) break; }
+    else if (char === '"') {
+      while (++i < text.length && text[i] !== '"') {
+        if (text[i] === '\\') i++;
+        else if (text[i] === '$' && text[i + 1] === '(') { i = substitutionEnd(text, i, level + 1); if (i < 0) return -1; }
+      }
+    } else if (char === '(') depth++;
+    else if (char === ')' && !--depth) return i;
+  }
+  return -1;
+}
+
+// The words of a command without their quotes, and what $( ) and backticks run inside its double quotes.
+function quotedWords(command) {
+  const words = [], substituted = [];
+  let word = null;
+  for (let i = 0; i < command.length; i++) {
+    let char = command[i];
+    if (/\s/.test(char)) { word = null; continue; }
+    if (!word) words.push(word = { text: '', quoted: false });
+    if (char === "'") {
+      const end = command.indexOf("'", i + 1), stop = end < 0 ? command.length : end;
+      word.text += command.slice(i + 1, stop);
+      word.quoted = true;
+      i = stop;
+    } else if (char === '"') {
+      word.quoted = true;
+      while (++i < command.length && (char = command[i]) !== '"') {
+        if (char === '\\' && /["\\$`]/.test(command[i + 1])) word.text += command[++i];
+        else if (char === '`' || char === '$' && command[i + 1] === '(') {
+          let end = char === '`' ? command.indexOf('`', i + 1) : substitutionEnd(command, i);
+          if (end < 0) end = command.length;
+          substituted.push(command.slice(i + (char === '`' ? 1 : 2), end));
+          word.text += command.slice(i, end + 1);
+          i = end;
+        } else word.text += char;
+      }
+    } else word.text += char === '\\' ? command[++i] ?? '' : char;
+  }
+  return { words, substituted };
+}
+
+// The scripts that a command hands to a shell in quotes: sh -c, sh <<<, su -c, ssh, eval, and $( ) in double quotes.
+function innerScripts(command) {
+  if (!/["']/.test(command)) return [];
+  const { words, substituted } = quotedWords(command);
+  // echo and printf only write their words.
+  if (/^(?:echo|printf)$/.test(programOf(command))) return substituted;
+  const scripts = [...substituted];
+  for (let at = 0; at < words.length; at++) {
+    if (words[at].quoted) continue;
+    const program = words[at].text.replace(/^.*[/(`]/, '').replace(/\.exe$/, '');
+    if (program === 'eval') { scripts.push(words.slice(at + 1).map(word => word.text).join(' ')); break; }
+    // ssh runs the words after the host in a shell on the other computer.
+    if (program === 'ssh') { for (const word of words.slice(at + 1)) if (word.quoted) scripts.push(word.text.replace(/^--command=/, '')); break; }
+    const shell = /^(?:ba|da|z|a)?sh$/.test(program);
+    if (!shell && program !== 'su' && program !== 'runuser') continue;
+    for (let i = at + 1; i < words.length; i++) {
+      const word = words[i].text;
+      if (/^-[a-zA-Z]*c$|^--(?:session-)?command$/.test(word)) { scripts.push(words[words[i + 1]?.text === '--' ? i + 2 : i + 1]?.text ?? ''); at = i; break; }
+      if (/^--(?:session-)?command=/.test(word)) scripts.push(word.slice(word.indexOf('=') + 1));
+      else if (word.startsWith('<<<')) scripts.push(word.slice(3) || (words[i + 1]?.text ?? ''));
+      else if (/^[-+][a-zA-Z]*[oO]$/.test(word)) i++;
+      // What follows the file that a shell runs belongs to that file. su takes the user before -c.
+      else if (shell ? !/^[-+]/.test(word) : word === 'su' || word === 'runuser') break;
+    }
+  }
+  return scripts.filter(Boolean);
+}
+
+// One script cut at ; && || and line breaks into pipelines, and those at | into commands. `inText` is set for the text of a here-document.
+// A pipeline has `from`, the first command whose output holds a download, and `inner`, the pipelines of its quoted scripts.
+function cut(script, inText, level) {
   const out = [[]];
   let part = '', quote = '';
-  const end = list => { if (part.trim()) out.at(-1).push(part.trim()); part = ''; if (list && out.at(-1).length) out.push([]); };
+  // Here-documents opened on the current line, the text of those read, and closing words that no later line has.
+  const opened = [], texts = [], unclosed = new Set();
+  // The groups { } ( ) loops and conditions that are open. A pipe after one takes the output of all its commands.
+  const groups = [], functions = new Set();
+  // How far keywords of the part are read, whether a group that closed in it downloads, and the command before it.
+  let read = 0, held = false, last = '';
+  const close = at => {
+    for (const group of groups.splice(at)) {
+      // Defining a function runs nothing. Calling it gives the output of its download.
+      if (group.downloads) { if (group.name) functions.add(group.name); else held = true; }
+    }
+  };
+  const open = group => { if (groups.length < 100) groups.push(group); };
+  const keywords = () => {
+    for (let found; keyword.lastIndex = read, found = keyword.exec(part);) {
+      const word = found[1];
+      read = keyword.lastIndex;
+      if (opens[word]) open({ type: opens[word], name: word === '{' ? functionName(part.slice(0, found.index).trim() || last) : undefined });
+      else if (closes[word]) { const at = groups.findLastIndex(group => group.type === closes[word]); if (at >= 0) close(at); }
+    }
+  };
+  const bracket = char => {
+    if (part.length > read) keywords();
+    if (char === '(') open({ type: '(' });
+    else {
+      // The ) after a pattern of case closes nothing.
+      const at = groups.findLastIndex(group => group.type === '(' || group.type === 'case');
+      if (groups[at]?.type === '(') close(at);
+    }
+    part += char;
+    read = part.length;
+  };
+  const finish = command => {
+    keywords();
+    const pipeline = out.at(-1);
+    pipeline.push(command);
+    // What echo or printf pipes into a shell, here or over ssh, is run as well.
+    const feeds = pipeline.at(-2), typedIn = feeds && /^(?:echo|printf)$/.test(programOf(feeds)) && (shellReads.test(command) || /^(?:.*\/)?ssh$/.test(programOf(command)));
+    const scripts = [...innerScripts(command), ...typedIn ? quotedWords(feeds).words.filter(word => word.quoted).map(word => word.text) : []];
+    const inner = level < 8 ? scripts.flatMap(script => pipelines(script, level + 1)) : [];
+    if (inner.length) (pipeline.inner ??= []).push(...inner);
+    if (held || downloadWord.test(command) || functions.size && functions.has(programOf(command)) || inner.some(list => list.from !== undefined)) {
+      pipeline.from ??= pipeline.length - 1;
+      if (groups.length) groups.at(-1).downloads = true;
+    }
+    last = command;
+  };
+  const end = list => {
+    const command = part.trim();
+    if (command) finish(command);
+    part = '';
+    read = 0;
+    held = false;
+    if (!list) return;
+    if (out.at(-1).length) out.push([]);
+    if (!texts.length) return;
+    const next = out.pop();
+    for (const body of texts.splice(0)) for (const one of cut(body, true, level)) out.push(one);
+    out.push(next);
+  };
   const text = script.replace(/\\\n/g, ' ');
+  // Takes the text of the opened here-documents out of the script. Returns the line break after the last closing word.
+  const skipTexts = from => {
+    for (const { dash, word } of opened.splice(0)) {
+      if (unclosed.has(word)) continue;
+      let at = from + 1, stop;
+      for (; at <= text.length; at = stop + 1) {
+        stop = text.indexOf('\n', at);
+        if (stop < 0) stop = text.length;
+        const line = text.slice(at, stop);
+        if ((dash ? line.replace(/^\t+/, '') : line) === word) break;
+      }
+      // Without a closing line the rest is read as commands.
+      if (at > text.length) { unclosed.add(word); continue; }
+      texts.push(text.slice(from + 1, at));
+      from = stop;
+    }
+    return from;
+  };
+  // In a here-document a quote counts when it closes on its own line. An apostrophe in a sentence does not.
+  const opensQuote = (char, at) => { const next = text.indexOf(char, at + 1); return !inText || next > 0 && !text.slice(at + 1, next).includes('\n'); };
+  // "$(cat <<EOF" opens one inside quotes. Only the end of a long part is searched for the "$(".
+  const substituting = near => near.lastIndexOf('$(') > near.lastIndexOf(')');
+  // $( ) and backticks in double quotes can hold quotes of their own, so each is taken as one piece. Not with a
+  // here-document inside, whose text is read line by line. Returns where the piece ends, or -1.
+  let matched = true;
+  const piece = at => {
+    const tick = text[at] === '`';
+    if (!tick && !(matched && text[at] === '$' && text[at + 1] === '(')) return -1;
+    const end = tick ? text.indexOf('`', at + 1) : substitutionEnd(text, at);
+    // Without a closing bracket the search is not repeated for each later "$(".
+    if (end < 0) { if (!tick) matched = false; return -1; }
+    const inside = text.slice(at, end);
+    return /(?<!<)<<(?!<)/.test(inside) || inText && inside.includes('\n') ? -1 : end;
+  };
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
+    if (char === '<' && text[i + 1] === '<' && text[i + 2] !== '<' && text[i - 1] !== '<' && (!quote || quote === '"' && substituting(part.slice(-200)))) {
+      opensText.lastIndex = i;
+      const found = opensText.exec(text);
+      if (found) {
+        opened.push({ dash: found[1], word: found[2].replace(/["'\\]/g, '') });
+        part += found[0];
+        i += found[0].length - 1;
+        continue;
+      }
+    }
+    const after = char === '\n' && opened.length ? skipTexts(i) : i;
     if (char === '\\' && quote !== "'") { part += char + (text[++i] ?? ''); continue; }
-    if (quote) { part += char; if (char === quote) quote = ''; continue; }
-    if (char === '"' || char === "'") { quote = char; part += char; }
-    else if (char === '#' && /(?:^|\s)$/.test(part)) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; }
+    if (quote) {
+      const end = quote === '"' ? piece(i) : -1;
+      if (end > 0) { part += text.slice(i, end + 1); i = end; continue; }
+      part += char;
+      if (char === quote) quote = '';
+    }
+    else if ((char === '"' || char === "'") && opensQuote(char, i)) { quote = char; part += char; }
+    else if (char === '#' && /(?:^|\s)$/.test(part)) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; continue; }
+    // A line break directly after | does not end the pipeline.
+    else if (char === '\n' && !part.trim() && out.at(-1).length) part = '';
     else if (char === '\n' || char === ';') end(true);
     else if (char === '&' && text[i + 1] === '&') { end(true); i++; }
     else if (char === '|' && text[i + 1] === '|') { end(true); i++; }
-    else if (char === '|') end(false);
+    // |& pipes the error output along.
+    else if (char === '|') { end(false); if (text[i + 1] === '&') i++; }
     else if (char === '&' && !/[<>]$/.test(part) && text[i + 1] !== '>') end(true);
+    else if (char === '(' || char === ')') bracket(char);
     else part += char;
+    if (after > i) i = after;
   }
   end(true);
-  // The script of sh -c "..." is run as well.
-  for (const list of out.filter(list => list.length)) {
-    for (const command of list) {
-      const inner = /(?:^|\s|\/)(?:ba|da|a)?sh\s+(?:-\w+\s+)*-\w*c\s+(["'])([^]*)\1/.exec(command);
-      if (inner) out.push(...pipelines(inner[2]));
-    }
-  }
   return out.filter(list => list.length);
 }
 
-const shellReads = /^(?:\(\s*)?(?:\w+=\S*\s+)*(?:sudo(?:\s+-\S+)*\s+)?(?:\w+=\S*\s+)*(?:\S*\/)?(?:ba|da|z|a)?sh(?=\s|$|\))/;
+// The commands of a shell script as lists of pipelines: [[first, second], [third]]. Quoted text stays whole.
+// The text of a here-document follows the command that reads it, and so does a script given in quotes.
+const pipelines = (script, level = 0) => cut(script, false, level).flatMap(list => [list, ...list.inner ?? []]);
+
+const shellReads = /^(?:\(\s*)?(?:\w+=\S*\s+)*(?:sudo(?:\s+(?:-[CDghpRrTtUu]\s+[^\s-]\S*|-\S+))*\s+)?(?:\w+=\S*\s+)*(?:\S*\/)?(?:ba|da|z|a)?sh(?:\.exe)?(?=\s|$|\)|`)/;
+const pipedToShell = lists => lists.some(list => list.some((command, at) => at > list.from && shellReads.test(command)));
+/** Whether a shell script pipes what curl or wget downloads into a shell. */
+export const pipesDownloadToShell = script => pipedToShell(pipelines(script));
 const aptInstall = /(?:^|[\s(])(?:\S*\/)?apt(?:-get)?(?:\s+(?:-[oct]\s+\S+|-\S+))*\s+install(?=\s|$|\))/;
 const apkAdd = /(?:^|[\s(])(?:\S*\/)?apk(?:\s+(?:(?:-X|--repository)\s+\S+|-\S+))*\s+add(?=\s|$|\))/;
 const pipInstall = /(?<!\buv )(?:^|[\s(])(?:(?:\S*\/)?pip3?(?:\.\d+)?|python[\d.]*\s+-m\s+pip)(?:\s+-\S+)*\s+install(?=\s|$|\))/;
@@ -159,7 +361,7 @@ export function lintDockerfile(source) {
       // With RUN <<EOF the block is the script. In other commands it is the input of a program.
       const script = words ? words.join(' ') : /^\d*<<-?(?:"[^"]*"|'[^']*'|[^\s<"'])+$/.test(args) ? heredocs.join('\n') : [args, ...(/(?:^|\s|\/)(?:ba|da|a)?sh(?:\s+-\w+)*\s+<</.test(args) ? heredocs : [])].join('\n');
       const lists = pipelines(script);
-      if (lists.some(list => list.some((command, at) => at && shellReads.test(command) && list.slice(0, at).some(before => /(?:^|[\s($/])(?:curl|wget)\s/.test(before))))) note(line, 'Warning', 'Piping a remote script into a shell.');
+      if (pipedToShell(lists)) note(line, 'Warning', 'Piping a remote script into a shell.');
       if (stage && !onbuild) stage.runs.push({ line, commands: lists.flat(), flags, env: { ...stage.env } });
     } else if (name === 'ADD') {
       const sources = (execForm(args) || args.split(/\s+/)).slice(0, -1);
