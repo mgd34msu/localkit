@@ -176,8 +176,11 @@ test('LK-581 ssh_config values', () => {
 });
 test('LK-581 options that ssh reads as a whole line keep their quotes', async () => {
   const written = { proxycommand: `sh -c "nc \\"%h\\" 22" 'x\\\\y'`, remotecommand: '"tmux new -A -s x"', localcommand: '"a" b', knownhostscommand: '"/usr/bin/x y" %H', proxyjump: '"a@b"' };
-  const { table } = await homelab['ssh-config-resolver'].run({ host: 'box', input: 'Host box\n  User "John Doe"\n' + Object.entries(written).map(([key, value]) => `  ${key} ${value}\n`).join('') });
-  assert.deepEqual(Object.fromEntries(table.rows), { user: 'John Doe', ...written });
+  const read = async options => Object.fromEntries((await homelab['ssh-config-resolver'].run({ host: 'box', input: 'Host box\n  User "John Doe"\n' + Object.entries(options).map(([key, value]) => `  ${key} ${value}\n`).join('') })).table.rows);
+  // ssh takes only the first of ProxyCommand and ProxyJump, so ProxyJump is read on its own.
+  const { proxyjump, ...others } = written;
+  assert.deepEqual(await read(others), { user: 'John Doe', ...others });
+  assert.deepEqual(await read({ proxyjump }), { user: 'John Doe', proxyjump });
 });
 test('LK-187 LK-578 TXT data for zone files', () => {
   assert.equal(zoneText('v=DMARC1; p=none'), '"v=DMARC1; p=none"');

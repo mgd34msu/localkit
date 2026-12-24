@@ -1,8 +1,11 @@
 import { text, field, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, bytesOf, requireFile, files, precision, asSecret } from './schema.js';
 import { parseJSON, stringifyJSON } from '../shared/numbers.js';
-import { braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, sshWholeLine, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } from '../shared/quote.js';
+import { braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } from '../shared/quote.js';
+import { lintDockerfile } from '../shared/dockerfile.js';
 import { composeFile, composePort, dockerOptions, readDockerRun } from '../shared/docker.js';
-import { readIPv4 } from '../shared/readers.js';
+import { checkNginx } from '../shared/nginx.js';
+import { readAuthorizedKey, resolveSshConfig } from '../shared/ssh.js';
+import { readAddress, readHostName, readIPv4, readIPv6 } from '../shared/readers.js';
 import { checkAddresses } from '../shared/requests.js';
 
 export const tools = {};
@@ -94,62 +97,167 @@ tools['compose-generator'] = tool('Generate a one-service Compose file from a fo
 });
 
 tools['dockerfile-linter'] = tool('Lint a Dockerfile for unpinned bases, cache waste and missing hardening.', [text('input', 'Dockerfile', sampleDockerfile)], ({ input }) => {
-  const issues = [];
-  let hasUser = false, hasHealthcheck = false;
-  lines(input).forEach((line, index) => {
-    const at = 'Line ' + (index + 1);
-    const trimmed = line.trim();
-    if (/^from\s+\S+$/i.test(trimmed) || /^from\s+\S+:/i.test(trimmed) && /:latest\s*$/i.test(trimmed)) issues.push([at, 'Warning', 'Base image is not pinned to a version.']);
-    if (/^from\s+scratch/i.test(trimmed)) issues.push([at, 'Info', 'scratch base: make sure the build copies everything it needs.']);
-    if (/\bapt-get\s+install\b/.test(trimmed) && !/rm\s+-rf\s+\/var\/lib\/apt\/lists/.test(trimmed)) issues.push([at, 'Warning', 'apt-get install without cleaning /var/lib/apt/lists.']);
-    if (/\bapk\s+add\b/.test(trimmed) && !/--no-cache\b/.test(trimmed)) issues.push([at, 'Warning', 'apk add without --no-cache.']);
-    if (/\bpip install\b/.test(trimmed) && !/--no-cache-dir\b/.test(trimmed)) issues.push([at, 'Warning', 'pip install without --no-cache-dir.']);
-    if (/^(ADD)\s+https?:\/\//i.test(trimmed)) issues.push([at, 'Warning', 'ADD over HTTP cannot be verified. Download and checksum instead.']);
-    if (/\b(curl|wget)\b[^#]*\|\s*(sudo\s+)?(ba)?sh\b/.test(trimmed)) issues.push([at, 'Warning', 'Piping a remote script into a shell.']);
-    if (/^user\s+/i.test(trimmed)) hasUser = true;
-    if (/^healthcheck\b/i.test(trimmed)) hasHealthcheck = true;
-  });
-  if (!hasUser) issues.push(['File', 'Warning', 'No USER instruction. The container runs as root.']);
-  if (!hasHealthcheck) issues.push(['File', 'Info', 'No HEALTHCHECK instruction.']);
-  return { stats: { Issues: issues.length }, table: { headers: ['Where', 'Severity', 'Message'], rows: issues }, text: issues.length ? undefined : 'No issues found by these checks.' };
+  const issues = lintDockerfile(input);
+  return { stats: { Issues: issues.length }, table: { headers: ['Where', 'Severity', 'Message'], rows: issues }, ...(issues.length ? {} : { text: 'No issues found by these checks.' }) };
 });
 tools['dockerfile-generator'] = tool('Generate a Dockerfile from common choices.', [field('base', 'Base image', 'node:22-alpine'), field('workdir', 'Workdir', '/app'), toggle('copyAll', 'COPY . . before install', true), field('install', 'Install command (optional)', 'npm ci --omit=dev'), field('expose', 'Expose port (0 to skip)', '8080'), field('cmd', 'CMD (JSON array)', '["node","server.js"]'), field('user', 'User (optional)', 'node')], ({ base, workdir, copyAll, install, expose, cmd, user }) => {
+  if (!base.trim()) throw new Error('Enter a base image, such as node:22-alpine.');
+  const ports = String(expose ?? '').trim().split(/[\s,]+/).filter(port => port && port !== '0');
+  const wrong = ports.find(port => !/^\d+(?:-\d+)?(?:\/(?:tcp|udp))?$/.test(port) || port.match(/\d+/g).some(number => number < 1 || number > 65535));
+  if (wrong) throw new Error(`"${wrong}" is not a port to expose. Enter numbers from 1 to 65535, such as 8080 or 53/udp, or 0 to skip.`);
   let parsedCmd = cmd;
-  try { parsedCmd = JSON.stringify(JSON.parse(cmd)); } catch { /* Keep the typed text; the download notes it must be valid JSON. */ }
-  const out = [`FROM ${base.trim()}`, `WORKDIR ${workdir.trim()}`];
+  try { parsedCmd = JSON.stringify(JSON.parse(cmd)); } catch { /* Text that is not JSON is a CMD in shell form. */ }
+  const out = [`FROM ${base.trim()}`];
+  if (workdir.trim()) out.push('WORKDIR ' + workdir.trim());
   if (copyAll) out.push('COPY . .');
   if (install?.trim()) out.push('RUN ' + install.trim());
-  if (Number(expose) > 0) out.push('EXPOSE ' + Number(expose));
+  if (ports.length) out.push('EXPOSE ' + ports.join(' '));
   if (user?.trim()) out.push('USER ' + user.trim());
-  out.push('CMD ' + parsedCmd);
+  if (parsedCmd.trim()) out.push('CMD ' + parsedCmd);
   return { text: out.join('\n') + '\n', note: 'Replace COPY and install steps with your project files.' };
 });
 
+// Sorting a file whose entries have comments. The top of the file, up to its last empty line or line of #
+// signs alone, stays at the top.
+const headerEnd = texts => texts.findLastIndex(text => /^[\s#]*$/.test(text)) + 1;
+// Comments directly under an entry and before an empty line belong to it, not to the next one.
+const ownedAbove = texts => Math.max(0, texts.findIndex(text => !text.trim()));
+// The lines of a key or certificate block that stands outside quotes, from the line after its BEGIN.
+function pemLines(all, from) {
+  const end = all.findIndex((line, index) => index >= from && line.includes('-----END '));
+  if (end >= 0) return all.slice(from, end + 1);
+  let to = from;
+  while (to < all.length && /^\s*(?:[A-Za-z0-9+/]+={0,2}|(?:Proc-Type|DEK-Info|Comment|Version):.*)\s*$/.test(all[to])) to++;
+  return all.slice(from, to);
+}
+// A value of base64 text that is wrapped over several lines without quotes. Its last line can end in =, so it
+// reads like a setting. All lines of such a value together have a length that 4 divides, and keys and other
+// binary data have capitals, small letters and digits, which a long path or word seldom has all of.
+const base64Line = /^[A-Za-z0-9+/]+={0,2}$/, longBase64 = /^[A-Za-z0-9+/]{40,}={0,2}$/;
+const mixed = text => /[A-Z]/.test(text) && /[a-z]/.test(text) && /\d/.test(text);
+// An empty setting such as DSN= or debug= looks like such a last line too. It is a name when it is letters of
+// one case, or when it ends in a letter or digit that base64 never has before a single =.
+const emptySetting = text => /^(?:[A-Z]+|[a-z]+|[A-Z][A-Z0-9]*[BCDFGHJKLNOPRSTVWXZ1235679]|[A-Za-z]*[BCDFGHJKLNOPRSTVWXZabdefhijlmnpqrtuvxyz])=$/.test(text);
+// Without the backslash that carries a line on to the next one, as a shell reads it.
+const unbroken = text => text.endsWith('\\') ? text.slice(0, -1).trimEnd() : text;
 // `raw` is the text after the = as written, so that sorting changes no value. A quoted value may run over several lines.
+// `lead` holds the lines before an entry that are not settings, `after` the rest of a key block that is not in quotes.
 function parseEnv(source) {
   const entries = [], problems = [], seen = new Set(), all = lines(source);
+  // `run` is the base64 text that may go on in the next line, and `broken` says that a backslash makes it do so.
+  let lead = [], run = '', broken = false;
   for (let index = 0; index < all.length; index++) {
     const trimmed = all[index].trim(), at = index + 1;
-    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (!trimmed || trimmed.startsWith('#')) { lead.push({ text: all[index].trimEnd(), kind: trimmed ? 'comment' : 'blank' }); run = ''; broken = false; continue; }
+    const part = unbroken(trimmed);
+    const goesOn = base64Line.test(part) && (broken || !emptySetting(part) && (run ? !part.endsWith('=') || (run.length + part.length) % 4 === 0 && mixed(run) : longBase64.test(part)));
+    if (goesOn) {
+      // Such a line stays with the setting it follows.
+      const rows = entries.length && !lead.length ? entries.at(-1).after : lead;
+      rows.push({ text: all[index].trimEnd(), kind: 'other', line: at });
+      problems.push(trimmed.endsWith('=') ? `Line ${at} is the end of a value that runs over several lines. Put quotes around all of it.` : `Line ${at} is not KEY=value.`);
+      broken = part !== trimmed;
+      run = part.endsWith('=') && !broken ? '' : run + part;
+      continue;
+    }
+    run = '';
+    broken = false;
     const match = trimmed.match(/^(export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(\s*)([^]*)$/);
-    if (!match) { problems.push(`Line ${at} is not KEY=value.`); continue; }
+    if (!match) {
+      const block = trimmed.includes('-----BEGIN ') ? [all[index], ...pemLines(all, index + 1)] : [all[index]];
+      lead.push(...block.map(text => ({ text: text.trimEnd(), kind: 'other', line: at })));
+      problems.push(block.length > 1 ? `Line ${at} starts a key or certificate that no name is set to.` : `Line ${at} is not KEY=value.`);
+      index += block.length - 1;
+      continue;
+    }
     const [, prefix = '', key, gap, rest] = match, quote = /^["'`]/.exec(rest)?.[0];
     const whole = quote === '"' ? /^"((?:[^"\\]|\\[^])*)"/ : quote && new RegExp(`^${quote}([^${quote}]*)${quote}`);
     // A # starts a comment only after a space: COLOR=#fff has a value.
-    let raw = rest[0] === '#' ? gap + rest : rest, quoted = whole?.exec(raw);
+    let raw = rest[0] === '#' ? gap + rest : rest, quoted = whole?.exec(raw), after = [];
     if (quote && !quoted) {
       const following = all[index].trimStart().slice(trimmed.length - rest.length) + '\n' + all.slice(index + 1).join('\n');
       quoted = whole.exec(following);
       if (quoted) { raw = quoted[0] + following.slice(quoted[0].length).split('\n')[0].trimEnd(); index += quoted[0].split('\n').length - 1; }
       else problems.push(`The quote that starts the value of ${key} on line ${at} is never closed.`);
+    } else if (!quote && rest.includes('-----BEGIN ') && !rest.includes('-----END ')) {
+      after = pemLines(all, index + 1);
+      index += after.length;
+      problems.push(`The key or certificate on line ${at} is not in quotes, so only its first line is the value of ${key}. Put quotes around all of it.`);
     }
     const value = !quoted ? (gap + rest).replace(/\s+#.*$/, '').trim() : quote === '"' ? quoted[1].replace(/\\([^])/g, (part, char) => ({ n: '\n', r: '\r', t: '\t', '"': '"', '\\': '\\', $: '$' })[char] ?? part) : quoted[1];
+    const comment = quoted ? raw.slice(quoted[0].length).includes('#') : /\s#/.test(gap + rest);
     if (seen.has(key)) problems.push(`Duplicate key ${key} on line ${at}.`);
     seen.add(key);
     if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) problems.push(`${key} is not conventional UPPER_SNAKE_CASE.`);
-    entries.push({ key, value, raw, prefix, open: Boolean(quote && !quoted) });
+    // Not push(...rows): a file can have more comment lines than a call takes arguments.
+    const owned = entries.length && lead.length ? ownedAbove(lead.map(row => row.text)) : 0;
+    if (owned) entries.at(-1).after = entries.at(-1).after.concat(lead.splice(0, owned));
+    entries.push({ key, value, raw, prefix, lead, after: after.map(text => ({ text: text.trimEnd(), kind: 'other' })), comment, literal: quote === "'", open: Boolean(quote && !quoted) });
+    lead = [];
+    const start = unbroken(value);
+    if (!quote && /^[A-Za-z0-9+/]{40,}$/.test(start)) { run = start; broken = start !== value; }
   }
-  return { entries, problems };
+  return { entries, problems, tail: lead };
+}
+// Where the first value starts in a comment, or -1: after NAME= anywhere in it, and after NAME: when NAME is
+// that of a setting or a secret, so that "Note: ..." stays. Each word is looked at once, however long it is.
+const assignment = /[\w\]]["']?[ \t]*[+?:]?=(?!=\s|[=\s]*$)/, label = /(?<![\w./@-])([\w.-]+)["']?[ \t]*:(?!\/\/)(?=\s*\S)/g;
+const settingName = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/, secretName = /pass|pwd|secret|token|key|cred|auth|dsn/i;
+function valueStart(text) {
+  const found = assignment.exec(text), at = found ? found.index + found[0].length : -1;
+  for (const match of text.matchAll(label)) {
+    const after = match.index + match[0].length;
+    if (at >= 0 && after >= at) break;
+    if (settingName.test(match[1]) || secretName.test(match[1])) return after;
+  }
+  return at;
+}
+// A word of key text wherever it stands in a comment: at least 40 characters of base64, not part of an address.
+const keyWord = /(?<=^|[\s#"'`(,]|:(?!\/\/))[A-Za-z0-9+/]{40,}={0,2}(?![^\s"'`),;:.\\])(?!\.\S)/g;
+// The comment without such words, or null when nothing but # and quotes is left of it.
+function withoutKeys(row, text) {
+  const kept = text.replace(keyWord, word => mixed(word) ? '' : word);
+  if (kept === text) return { ...row, text };
+  return /[^\s#"'`\\]/.test(kept) ? { ...row, text: kept.trimEnd() } : null;
+}
+// A comment for the copy without values: a setting written in it loses everything after its = or :, and so
+// do a key block, the lines of a wrapped value, words of key text and a user name with password in an address.
+function redactedComments(rows) {
+  let until = '', wrapped = false;
+  return rows.map(row => {
+    if (row.kind !== 'comment') { until = ''; wrapped = false; return row; }
+    if (until) { if (row.text.includes(until)) until = ''; return null; }
+    const body = unbroken(row.text.replace(/^[\s#]+/, ''));
+    if (wrapped && base64Line.test(body)) return null;
+    const cut = valueStart(row.text);
+    const value = unbroken(cut < 0 ? body : row.text.slice(cut).trim());
+    // Text with capitals, small letters and digits and no space is taken as part of a key.
+    const blob = /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={0,2}$/.test(value) && mixed(value);
+    wrapped = blob;
+    if (cut < 0 && blob && longBase64.test(body)) return null;
+    // A quote that is opened after a = and not closed goes on in the next comment lines.
+    const assigned = '=' + value, open = cut < 0 ? null : [...assigned.matchAll(/=[ \t]*(["'`])/g)].find(match => !assigned.includes(match[1], match.index + match[0].length));
+    if (row.text.includes('-----BEGIN ') && !row.text.includes('-----END ')) until = '-----END ';
+    else if (open) until = open[1];
+    if (cut >= 0) return withoutKeys(row, row.text.slice(0, cut));
+    return row.text.includes('-----BEGIN ') ? null : withoutKeys(row, row.text.replace(/\/\/[^\s/?#"']+@/g, '//'));
+  }).filter(Boolean);
+}
+// The file again, with every line that is not a setting. Sorting keeps the lines around a setting with it.
+function envRows({ entries, tail }, { sort, redact }) {
+  let top = [];
+  if (sort && entries.length) {
+    const cut = headerEnd(entries[0].lead.map(row => row.text));
+    top = entries[0].lead.slice(0, cut);
+    entries = [{ ...entries[0], lead: entries[0].lead.slice(cut) }, ...entries.slice(1)].sort((a, b) => a.key.localeCompare(b.key));
+    // No second empty line between the top of the file and what now comes first.
+    if (top.length && !top.at(-1).text) while (entries[0].lead[0]?.text === '') entries[0] = { ...entries[0], lead: entries[0].lead.slice(1) };
+  }
+  const rows = [...top, ...entries.flatMap(({ lead, prefix, key, raw, after }) => [...lead, { text: `${prefix}${key}=${redact ? '' : raw}` }, ...after]), ...tail];
+  const kept = redact ? redactedComments(rows).filter(row => row.kind !== 'other') : rows;
+  while (kept.length && !kept[0].text && sort) kept.shift();
+  while (kept.length && !kept.at(-1).text) kept.pop();
+  return { rows: kept.map(row => row.text), sorted: entries };
 }
 const envText = rows => rows.map(row => row + '\n').join('');
 const envRun = forced => ({ input, action: requested }) => {
@@ -164,85 +272,186 @@ const envRun = forced => ({ input, action: requested }) => {
     const escaped = entries.filter(({ value }) => value.includes("'") && /["\\$]/.test(value)).map(({ key }) => key);
     return { stats: { Entries: entries.length }, text: output, files: [download('.env', output, 'text/plain')], note: escaped.length ? `The value of ${escaped.join(', ')} needs backslashes inside the quotes. Docker Compose, python-dotenv and shells read them, but dotenv for Node.js keeps them in the value.` : undefined };
   }
-  const { entries, problems } = parseEnv(input);
+  const parsed = parseEnv(input), { entries, problems } = parsed;
   if (action === 'To JSON') return { stats: { Entries: entries.length, Problems: problems.length }, text: pretty(Object.fromEntries(entries.map(entry => [entry.key, entry.value]))), note: problems.join('\n') || undefined };
-  const sorted = action === 'Sort by key' ? [...entries].sort((a, b) => a.key.localeCompare(b.key)) : entries;
-  const redact = action === 'Redact values', open = entries.find(entry => entry.open);
+  const sort = action === 'Sort by key', redact = action === 'Redact values', open = entries.find(entry => entry.open);
   if (open && action !== 'Validate') throw new Error(`The quote that starts the value of ${open.key} is never closed. Close it first, because it is not clear where the value ends.`);
-  const output = envText(sorted.map(({ prefix, key, raw }) => `${prefix}${key}=${redact ? '' : raw}`));
-  return { stats: { Entries: entries.length, Problems: problems.length }, text: output, files: [download(action === 'Redact values' ? '.env.example' : '.env', output, 'text/plain')], note: problems.join('\n') || undefined };
+  const { rows, sorted } = envRows(parsed, { sort, redact });
+  const output = envText(rows);
+  const notes = [...problems];
+  if (redact) {
+    const others = [...entries.flatMap(entry => [...entry.lead, ...entry.after]), ...parsed.tail].filter(row => row.line).map(row => row.line);
+    if (others.length) notes.push(`Left out of the copy, because a line that is not a setting can hold a secret: line ${[...new Set(others)].join(', ')}.`);
+    if (entries.some(entry => entry.comment)) notes.push('Comments after values were left out.');
+    if (rows.some(row => row.trimStart().startsWith('#'))) notes.push('Comment lines are kept, without the values of settings written in them. Read them before you share the file.');
+  }
+  if (sort) {
+    // $NAME in a value means the setting above it, so the order matters.
+    const place = new Map(entries.map((entry, index) => [entry.key, index])), now = new Map(sorted.map((entry, index) => [entry.key, index]));
+    for (const { key, value, literal } of entries) {
+      if (literal) continue;
+      for (const [, name] of value.matchAll(/(?<![\\$])\$\{?([A-Za-z_]\w*)/g)) if (place.get(name) < place.get(key) && now.get(name) > now.get(key)) notes.push(`${key} refers to ${name}, which now comes after it. Check the order of these two.`);
+    }
+  }
+  return { stats: { Entries: entries.length, Problems: problems.length }, text: output, files: [download(redact ? '.env.example' : '.env', output, 'text/plain')], note: notes.join('\n') || undefined };
 };
 tools['env-studio'] = tool('Parse, sort, validate and redact .env files, and convert to and from JSON.', [asSecret(text('input', '.env content', 'APP_URL=https://example.local\n# database\nDATABASE_URL=postgres://localhost/app\nEMPTY=\nBROKEN LINE\n')), choice('action', 'Action', ['Validate', 'Sort by key', 'Redact values', 'To JSON', 'From JSON'])], envRun(), { secret: true });
 tools['env-example-generator'] = tool('Generate a safe .env.example with every value removed.', [asSecret(text('input', '.env content', 'API_KEY=secret\nDATABASE_URL=postgres://localhost/app\n'))], envRun('Redact values'));
 
 for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-generator', 'Nginx'], ['caddyfile-generator', 'Caddy']]) {
   tools[id] = tool('Generate a reverse-proxy snippet for a LAN service.', [choice('server', 'Server', ['Nginx', 'Caddy'], server), field('domain', 'Public name', 'app.example.local'), field('upstreamHost', 'Upstream host', '127.0.0.1'), number('upstreamPort', 'Upstream port', 3000, { min: 1, max: 65535 }), toggle('tls', 'Terminate TLS here', true), toggle('websocket', 'WebSocket upgrade headers', true)], ({ server: which, domain, upstreamHost, upstreamPort, tls, websocket }) => {
-    const host = domain.trim().toLowerCase();
-    if (!host) throw new Error('Enter a public name.');
+    // A pasted address such as https://app.example.local/ gives the name. Several names are separated by spaces or commas.
+    // Placeholders such as {$DOMAIN} keep their capitals.
+    const hosts = domain.trim().replace(/(\{[^{}]*\}|\$\w+)|[^{$]+/g, (part, placeholder) => placeholder ?? part.toLowerCase()).split(/[\s,]+/).map(name => name.replace(/^https?:\/\//, '').replace(/\/+$/, '')).filter(Boolean);
+    if (!hosts.length) throw new Error('Enter a public name.');
+    // nginx reads { } and ; as its own signs, except in ${NAME} and in quotes.
+    const unreadable = which !== 'Caddy' && hosts.find(name => !/^"[^"]*"$/.test(name) && /[{};]/.test(name.replace(/\$\{\w+\}/g, '')));
+    if (unreadable) throw new Error(/\{(?:\$|env\.)/.test(unreadable) ? `"${unreadable}" is a Caddy placeholder, which nginx does not read. Enter a name or address.` : `"${unreadable}" is not a host name.`);
+    const [, scheme = 'http', address] = /^(?:(https?|h2c):\/\/)?([^]*?)\/*$/i.exec(upstreamHost.trim());
+    if (!address) throw new Error('Enter an upstream host.');
+    if (which !== 'Caddy' && scheme.toLowerCase() === 'h2c') throw new Error('Nginx cannot reach an upstream over h2c:// with proxy_pass. Choose Caddy, or leave h2c:// out.');
+    if (which !== 'Caddy' && /\{(?:\$|env\.)/.test(address)) throw new Error(`"${address}" is a Caddy placeholder, which nginx does not read. Enter a name or address.`);
+    // A variable is filled in later: ${NAME} or $name, and in Caddy also {$NAME} or {env.NAME}.
+    const filled = address.replace(which === 'Caddy' ? /\$\{\w+\}|\$\w+|\{\$?[\w.-]+(?::[^{}\s]*)?\}/g : /\$\{\w+\}|\$\w+/g, 'x');
+    if (/\/|^[^[\]:]*:\d*$|\]:/.test(filled)) throw new Error('Enter only a name or address as the upstream host. The port has its own field.');
+    // An IPv6 address needs brackets before the port.
+    const bare = filled.replace(/^\[(.*)\]$/, '$1'), v6 = bare.includes(':');
+    let host = address;
+    if (filled === address) host = v6 ? `[${readIPv6(bare).text}]` : readHostName(address);
+    else if (!v6 && !/^[\p{L}\p{M}\p{N}_.-]+$/u.test(bare)) throw new Error(`"${address}" is not a host name.`);
+    const upstream = `${host}:${upstreamPort}`;
     let out;
     if (which === 'Caddy') {
-      out = `${host} {\n  reverse_proxy ${upstreamHost}:${upstreamPort}\n${tls ? '' : '  tls internal off\n'}}\n`;
-      if (!tls) out = `${host} {\n  reverse_proxy ${upstreamHost}:${upstreamPort}\n}\n# Plain HTTP: remove the tls line above if your Caddy build rejects it.\n`;
+      // Caddy serves a bare name over HTTPS. http:// keeps it on plain HTTP.
+      out = `${hosts.map(host => tls ? host : 'http://' + host).join(', ')} {\n  reverse_proxy ${scheme.toLowerCase() === 'http' ? '' : scheme.toLowerCase() + '://'}${upstream}\n}\n`;
     } else {
-      out = `server {\n  listen ${tls ? '443 ssl' : '80'};\n  server_name ${host};\n${tls ? '  # Point ssl_certificate at your certificate files.\n  ssl_certificate /etc/ssl/private/' + host + '.crt;\n  ssl_certificate_key /etc/ssl/private/' + host + '.key;\n' : ''}  location / {\n    proxy_pass http://${upstreamHost}:${upstreamPort};\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n${websocket ? '    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n' : ''}  }\n}\n`;
+      out = `server {\n  listen ${tls ? '443 ssl' : '80'};\n  server_name ${hosts.join(' ')};\n${tls ? '  # Point ssl_certificate at your certificate files.\n  ssl_certificate /etc/ssl/private/' + hosts[0] + '.crt;\n  ssl_certificate_key /etc/ssl/private/' + hosts[0] + '.key;\n' : ''}  location / {\n    proxy_pass ${scheme.toLowerCase()}://${upstream};\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n${websocket ? '    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n' : ''}  }\n}\n`;
     }
     return { text: out, files: [download(which === 'Caddy' ? 'Caddyfile.snippet' : 'nginx.conf.snippet', out, 'text/plain')] };
   });
 }
 tools['proxy-config-checker'] = tool('Check an Nginx-style config for balance, duplicate names and missing semicolons.', [text('input', 'Nginx config', sampleNginx)], ({ input }) => {
-  const issues = [];
-  let depth = 0;
-  const names = new Map(), listens = new Map();
-  lines(input).forEach((raw, index) => {
-    const line = raw.split('#')[0].trim();
-    if (!line) return;
-    for (const char of line) { if (char === '{') depth++; if (char === '}') depth--; }
-    const name = line.match(/^server_name\s+([^;]+);?/);
-    if (name) {
-      const value = name[1].trim();
-      if (names.has(value)) issues.push([index + 1, 'Duplicate server_name ' + value + ' (first on line ' + names.get(value) + ')']);
-      else names.set(value, index + 1);
-    }
-    const listen = line.match(/^listen\s+(\d+)/);
-    if (listen) listens.set(listen[1], (listens.get(listen[1]) || 0) + 1);
-    if (/^(server_name|listen|proxy_pass|root|index|ssl_certificate|ssl_certificate_key)\b/.test(line) && !line.endsWith(';') && !line.endsWith('{')) issues.push([index + 1, 'Directive may be missing a semicolon.']);
-  });
-  if (depth !== 0) issues.push(['File', `Unbalanced braces (depth ${depth}).`]);
-  for (const [port, count] of listens) if (count > 1) issues.push(['File', `Port ${port} is listened on ${count} times; that is fine only with distinct server_name values.`]);
-  return { stats: { Issues: issues.length, 'Server names': names.size, Ports: listens.size }, table: { headers: ['Line', 'Issue'], rows: issues.map(([where, message]) => [where, message]) }, text: issues.length ? undefined : 'No issues found by these checks.' };
+  const { issues, names, ports } = checkNginx(input);
+  return { stats: { Issues: issues.length, 'Server names': names, Ports: ports }, table: { headers: ['Line', 'Issue'], rows: issues }, ...(issues.length ? {} : { text: 'No issues found by these checks.' }) };
 });
 
 tools['systemd-unit-generator'] = tool('Generate a systemd service and optional timer unit.', [field('name', 'Unit name', 'myapp'), field('description', 'Description', 'My LAN service'), field('exec', 'ExecStart', '/usr/bin/node /srv/app/server.js'), field('user', 'Run as user', 'www-data'), field('workdir', 'Working directory', '/srv/app'), text('env', 'Environment lines KEY=value', 'NODE_ENV=production'), choice('restart', 'Restart', ['on-failure', 'always', 'no']), toggle('timer', 'Add a daily timer instead of a daemon', false), field('onCalendar', 'OnCalendar', 'daily')], values => {
+  const name = values.name.trim().replace(/\.(?:service|timer)$/, '');
+  if (!/^[\w:.\\@-]+$/.test(name)) throw new Error('Enter a unit name of letters, digits, and : _ . - @, without spaces.');
+  if (!values.exec.trim()) throw new Error('Enter the command for ExecStart.');
+  if (values.timer && !values.onCalendar.trim()) throw new Error('Enter an OnCalendar value for the timer, such as daily.');
+  // A service that a timer starts is of type oneshot, which systemd does not load with Restart=always.
+  const restart = values.timer && values.restart === 'always' ? 'on-failure' : values.restart;
   const envLines = lines(values.env).map(line => line.trim()).filter(line => line && !line.startsWith('#')).map(line => `Environment=${systemdEnvironment(line)}`);
-  const service = `[Unit]\nDescription=${systemdText(values.description)}\nAfter=network.target\n\n[Service]\nType=${values.timer ? 'oneshot' : 'simple'}\nUser=${values.user}\nWorkingDirectory=${systemdText(values.workdir)}\n${envLines.join('\n')}${envLines.length ? '\n' : ''}ExecStart=${values.exec}\nRestart=${values.restart}\n\n[Install]\nWantedBy=multi-user.target\n`;
-  const timer = values.timer ? `\n[timer]\nOnCalendar=${values.onCalendar}\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n` : '';
-  const body = values.timer ? service.replace('[Unit]', '[Unit]') + timer : service;
-  return { text: body, files: [download(values.name + '.service', service, 'text/plain'), ...(values.timer ? [download(values.name + '.timer', `[Unit]\nDescription=Timer for ${values.name}\n\n[Timer]\nOnCalendar=${values.onCalendar}\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n`, 'text/plain')] : [])] };
+  const service = `[Unit]\nDescription=${systemdText(values.description)}\nAfter=network.target\n\n[Service]\nType=${values.timer ? 'oneshot' : 'simple'}\nUser=${values.user}\nWorkingDirectory=${systemdText(values.workdir)}\n${envLines.join('\n')}${envLines.length ? '\n' : ''}ExecStart=${values.exec}\nRestart=${restart}\n\n[Install]\nWantedBy=multi-user.target\n`;
+  const units = [[name + '.service', service]];
+  if (values.timer) units.push([name + '.timer', `[Unit]\nDescription=Timer for ${name}\n\n[Timer]\nOnCalendar=${values.onCalendar.trim()}\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n`]);
+  return { text: values.timer ? units.map(([file, unit]) => `# ${file}\n${unit}`).join('\n') : service, files: units.map(([file, unit]) => download(file, unit, 'text/plain')), note: restart === values.restart ? undefined : 'Restart=always is not allowed for a service that a timer starts, so it is written as on-failure.' };
 });
+// The settings that apply to the processes of a unit, with the last value of each name. Comment lines are
+// skipped, also between continued lines.
+function unitSettings(source) {
+  const settings = new Map(), all = lines(source).map(line => line.trim()).filter(line => !/^[#;]/.test(line));
+  let section = '';
+  for (let i = 0; i < all.length; i++) {
+    let line = all[i];
+    while (line.endsWith('\\') && i + 1 < all.length) line = line.slice(0, -1) + ' ' + all[++i];
+    const header = /^\[(.*)\]$/.exec(line);
+    if (header) { section = header[1]; continue; }
+    const setting = /^([A-Za-z]\w*)\s*=\s*(.*)$/.exec(line);
+    if (setting && /^(?:|Service|Socket|Mount|Swap)$/.test(section)) settings.set(setting[1], setting[2].trim());
+  }
+  return settings;
+}
+const yes = /^(?:1|yes|y|true|t|on)$/i;
 tools['systemd-hardening-checker'] = tool('Score a systemd unit against common hardening options.', [text('input', 'Unit file', '[Service]\nExecStart=/usr/bin/node server.js\nPrivateTmp=true\nNoNewPrivileges=true\n')], ({ input }) => {
-  const options = ['PrivateTmp=true', 'NoNewPrivileges=true', 'ProtectSystem=strict', 'ProtectHome=true', 'DynamicUser=true', 'LockPersonality=true', 'RestrictSUIDSGID=true', 'CapabilityBoundingSet='];
-  const rows = options.map(option => [option, new RegExp('^\\s*' + option.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'im').test(input) ? 'Present' : 'Missing']);
-  const present = rows.filter(([, state]) => state === 'Present').length;
+  const settings = unitSettings(input), dynamic = yes.test(settings.get('DynamicUser') ?? '');
+  // What counts as set, and whether DynamicUser= switches it on by itself.
+  const options = [
+    ['PrivateTmp=true', value => yes.test(value) || value === 'disconnected', true],
+    ['NoNewPrivileges=true', value => yes.test(value), true],
+    ['ProtectSystem=strict', value => value === 'strict', true],
+    ['ProtectHome=true', value => yes.test(value) || value === 'read-only' || value === 'tmpfs', true],
+    ['DynamicUser=true', value => yes.test(value)],
+    ['LockPersonality=true', value => yes.test(value)],
+    ['RestrictSUIDSGID=true', value => yes.test(value), true],
+    // Any list takes capabilities away. ~ alone keeps all of them.
+    ['CapabilityBoundingSet=', value => value !== '~'],
+  ];
+  const rows = options.map(([option, accepts, implied]) => {
+    const value = settings.get(option.split('=')[0]);
+    if (value !== undefined && accepts(value)) return [option, 'Present'];
+    if (dynamic && implied) return [option, 'Present, set by DynamicUser='];
+    return [option, value ? `Missing, set to ${value}` : 'Missing'];
+  });
+  const present = rows.filter(([, state]) => state.startsWith('Present')).length;
   return { stats: { Present: present, Missing: rows.length - present }, table: { headers: ['Setting', 'State'], rows }, note: 'Broad settings such as ProtectSystem=strict can break services that write outside their directory. Test before deploying.' };
 });
 
+// A name with a dot is taken as a full name and gets the closing dot. Without one it is relative to the zone,
+// as is a name such as _sip._tcp whose last part starts with _.
+const fullName = name => name === 'localhost' || name.includes('.') && !name.endsWith('.') && !name.split('.').at(-1).startsWith('_') ? name + '.' : name;
+function zoneField(value, what) {
+  const name = value.trim();
+  if (!name || /[\s;"()]/.test(name)) throw new Error(`Enter ${what} as one name, without spaces, quotes or ;.`);
+  return name;
+}
+function zoneTarget(value, type) {
+  const name = zoneField(value, 'the target');
+  // "." stands for no target: a domain that takes no mail (RFC 7505) or a service it does not offer (RFC 2782).
+  if (name === '.') return name;
+  if (/^[\d.]+$|:/.test(name)) throw new Error(`${/^[MS]/.test(type) ? 'An' : 'A'} ${type} record points to a name, not an address. Enter a name such as nas.example.com.`);
+  return type === 'PTR' && !name.endsWith('.') ? name + '.' : fullName(name);
+}
 tools['dns-zone-builder'] = tool('Build DNS zone lines, including reverse PTR records from an IP address.', [choice('type', 'Record type', ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'PTR']), field('name', 'Name or IP address', 'app.example.local'), field('value', 'Value', '192.168.1.20'), number('ttl', 'TTL seconds', 3600, { min: 60, max: 2147483647 }), number('priority', 'MX or SRV priority', 10, { min: 0, max: 65535 })], ({ type, name, value, ttl, priority }) => {
-  let out;
+  let owner, data;
   if (type === 'PTR') {
     let octets;
     try { octets = readIPv4(name).parts; } catch (error) { throw new Error('For PTR records, enter a dotted IPv4 address as the name. ' + error.message); }
-    out = `${[...octets].reverse().join('.')}.in-addr.arpa. ${ttl} IN PTR ${value.trim()}.`;
-  } else if (type === 'MX') out = `${name.trim()} ${ttl} IN MX ${priority} ${value.trim()}.`;
-  else if (type === 'SRV') {
-    const parts = value.trim().split(/\s+/);
-    if (parts.length !== 3) throw new Error('For SRV, enter value as "<weight> <port> <target>".');
-    out = `${name.trim()} ${ttl} IN SRV ${priority} ${parts[0]} ${parts[1]} ${parts[2]}.`;
-  } else if (type === 'TXT') out = `${name.trim()} ${ttl} IN TXT ${zoneText(value.trim())}`;
-  else out = `${name.trim()} ${ttl} IN ${type} ${value.trim()}${['A', 'AAAA', 'CNAME'].includes(type) ? '.' : ''}`;
-  return { text: out + '\n', files: [download('zone-line.txt', out + '\n', 'text/plain')] };
+    owner = `${[...octets].reverse().join('.')}.in-addr.arpa.`;
+    data = zoneTarget(value, type);
+  } else {
+    owner = fullName(zoneField(name, 'the record name'));
+    if (type === 'A' || type === 'AAAA') {
+      data = value.trim();
+      let address;
+      try { address = type === 'A' ? readIPv4(data) : readIPv6(data); } catch (error) { throw new Error(`For ${type === 'A' ? 'an A' : 'an AAAA'} record, enter an ${type === 'A' ? 'IPv4' : 'IPv6'} address as the value. ${error.message}`); }
+      if (address.zone) throw new Error('A zone file holds no interface names. Leave out the part from % on.');
+    } else if (type === 'CNAME') data = zoneTarget(value, type);
+    else if (type === 'MX') data = `${priority} ${zoneTarget(value, type)}`;
+    else if (type === 'SRV') {
+      const parts = value.trim().split(/\s+/);
+      if (parts.length !== 3 || !parts.slice(0, 2).every(part => /^\d+$/.test(part) && Number(part) <= 65535)) throw new Error('For SRV, enter value as "<weight> <port> <target>".');
+      data = `${priority} ${parts[0]} ${parts[1]} ${zoneTarget(parts[2], type)}`;
+    } else data = zoneText(value.trim());
+  }
+  const out = `${owner} ${ttl} IN ${type} ${data}`;
+  const relative = type === 'TXT' || type === 'A' || type === 'AAAA' ? [owner] : [owner, data.split(' ').at(-1)];
+  const plain = relative.filter(entry => entry !== '@' && !entry.endsWith('.'));
+  return { text: out + '\n', files: [download('zone-line.txt', out + '\n', 'text/plain')], note: plain.length ? `Written without a closing dot: ${plain.join(', ')}. The zone's own name is added to such a name, so end a full name with a dot.` : undefined };
 });
+// Records as dig prints them. With +multiline a record goes on in ( ) over several lines, with comments.
+function digRows(input) {
+  const rows = [], all = lines(input);
+  for (let i = 0; i < all.length; i++) {
+    const match = all[i].trim().match(/^([^;\s]\S*)\s+(\d+)\s+(?:IN|CH|HS)\s+([A-Z][A-Z0-9-]*)\s+(.*)$/);
+    if (!match) continue;
+    let [, name, ttl, type, data] = match;
+    const bare = text => text.replace(/"(?:[^"\\]|\\.)*"|;.*|([()])/g, (part, bracket) => bracket ? ' ' : part[0] === ';' ? '' : part);
+    let depth = 0;
+    const count = text => { for (const [part] of text.matchAll(/"(?:[^"\\]|\\.)*"|;.*|[()]/g)) depth += part === '(' ? 1 : part === ')' ? -1 : 0; };
+    count(data);
+    if (depth > 0) {
+      data = bare(data);
+      while (depth > 0 && i + 1 < all.length) { const next = all[++i].trim(); count(next); data += ' ' + bare(next); }
+      data = data.replace(/("(?:[^"\\]|\\.)*")|\s+/g, (part, quoted) => quoted || ' ').trim();
+    }
+    rows.push([name, type, ttl, data]);
+  }
+  return rows;
+}
 tools['dig-parser'] = tool('Parse dig text output into a record table.', [text('input', 'dig output', '; <<>> DiG 9.18 <<>> example.local A\n;; ANSWER SECTION:\nexample.local. 300 IN A 192.168.1.20\nexample.local. 300 IN A 192.168.1.21\n')], ({ input }) => {
-  const rows = lines(input).map(line => line.trim().match(/^(\S+)\s+(\d+)\s+IN\s+(A{1,4}|CNAME|MX|TXT|AAAA|PTR|SRV|NS|SOA)\s+(.*)$/)).filter(Boolean).map(match => [match[1], match[3], match[2], match[4]]);
+  const rows = digRows(input);
   if (!rows.length) throw new Error('No answer records were found. Paste the ANSWER SECTION of dig output.');
   return { stats: { Records: rows.length }, table: { headers: ['Name', 'Type', 'TTL', 'Data'], rows } };
 });
@@ -258,48 +467,52 @@ tools['mail-auth-records'] = tool('Build SPF, DKIM and DMARC TXT records for a d
   return { text: zone, table: { headers: ['Name', 'Type', 'Value'], rows }, files: [download('mail-auth.txt', zone + '\n', 'text/plain')] };
 });
 tools['hosts-file-editor'] = tool('Clean a hosts file: sort entries and report conflicting names.', [text('input', 'Hosts file', '192.168.1.20 nas.local\n192.168.1.21 nas.local # duplicate name\n127.0.0.1 localhost\n'), toggle('sort', 'Sort by address', true), toggle('stripComments', 'Strip comments', false)], ({ input, sort, stripComments }) => {
-  const entries = [], conflicts = [];
+  const entries = [], conflicts = [], notes = [];
   const byName = new Map();
-  for (const raw of lines(input)) {
+  // The lines that are not entries stay with the entry below them.
+  let lead = [];
+  lines(input).forEach((raw, index) => {
     const [head, ...rest] = raw.split('#');
     const parts = head.trim().split(/\s+/).filter(Boolean);
-    if (parts.length < 2) continue;
-    const [address, ...names] = parts;
-    for (const name of names) {
-      if (byName.has(name) && byName.get(name) !== address) conflicts.push([name, byName.get(name) + ' vs ' + address]);
-      byName.set(name, address);
+    if (parts.length < 2) {
+      if (parts.length) notes.push(`Line ${index + 1} has no host name and was left as it is.`);
+      if (!stripComments) lead.push(raw.trimEnd()); else if (parts.length) lead.push(head.trim());
+      return;
     }
-    entries.push({ address, names: stripComments ? names : [...names, ...(rest.length ? ['# ' + rest.join('#').trim()] : [])] });
+    const [address, ...names] = parts;
+    // One name may have an IPv4 and an IPv6 address, and one address on each interface written after %.
+    let family = address.includes(':') ? '6' : '4', same = address.toLowerCase();
+    try { const read = readAddress(address); family += read.zone || ''; same = read.text; } catch { notes.push(`Line ${index + 1}: ${address} is not an IP address.`); }
+    for (const name of names) {
+      const key = family + ' ' + name.toLowerCase(), seen = byName.get(key);
+      if (seen && seen.same !== same) conflicts.push([name, seen.address + ' vs ' + address]);
+      byName.set(key, { same, address });
+    }
+    const owned = entries.length && lead.length ? ownedAbove(lead) : 0;
+    if (owned) entries.at(-1).after = entries.at(-1).after.concat(lead.splice(0, owned));
+    entries.push({ address, names: stripComments ? names : [...names, ...(rest.length ? ['# ' + rest.join('#').trim()] : [])], lead, after: [] });
+    lead = [];
+  });
+  let top = [];
+  if (sort && entries.length) {
+    const cut = headerEnd(entries[0].lead);
+    top = entries[0].lead.slice(0, cut);
+    entries[0].lead = entries[0].lead.slice(cut);
+    entries.sort((a, b) => a.address.localeCompare(b.address, undefined, { numeric: true }));
+    if (top.length && !top.at(-1)) while (entries[0].lead[0] === '') entries[0].lead.shift();
   }
-  if (sort) entries.sort((a, b) => a.address.localeCompare(b.address, undefined, { numeric: true }));
-  const output = entries.map(entry => entry.address + ' ' + entry.names.join(' ')).join('\n') + '\n';
-  return { stats: { Entries: entries.length, Conflicts: conflicts.length }, table: conflicts.length ? { headers: ['Name', 'Conflict'], rows: conflicts } : undefined, text: output, files: [download('hosts', output, 'text/plain')] };
+  const all = [...top, ...entries.flatMap(entry => [...entry.lead, entry.address + ' ' + entry.names.join(' '), ...entry.after]), ...lead];
+  while (all.length && !all[0] && sort) all.shift();
+  while (all.length && !all.at(-1)) all.pop();
+  const output = all.join('\n') + '\n';
+  return { stats: { Entries: entries.length, Conflicts: conflicts.length }, table: conflicts.length ? { headers: ['Name', 'Conflict'], rows: conflicts } : undefined, text: output, files: [download('hosts', output, 'text/plain')], note: notes.join('\n') || undefined };
 });
 
-function hostMatches(pattern, host) {
-  const regex = new RegExp('^' + pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i');
-  return regex.test(host);
-}
 tools['ssh-config-resolver'] = tool('Resolve the effective SSH options for a host from an ssh_config text.', [text('input', 'ssh_config', sampleSshConfig), field('host', 'Host to resolve', 'dev')], ({ input, host }) => {
   const target = host.trim();
-  const resolved = {};
-  let active = false;
-  for (const raw of lines(input)) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#')) continue;
-    const hostLine = line.match(/^Host\s+(.+)$/i);
-    if (hostLine) {
-      const patterns = hostLine[1].split(/\s+/);
-      const negated = patterns.some(pattern => pattern.startsWith('!') && hostMatches(pattern.slice(1), target));
-      active = !negated && patterns.some(pattern => !pattern.startsWith('!') && hostMatches(pattern, target));
-      continue;
-    }
-    if (!active) continue;
-    const option = line.match(/^([A-Za-z0-9]+)\s+(.+)$/);
-    if (option) { const key = option[1].toLowerCase(); if (!(key in resolved)) resolved[key] = sshWholeLine.has(key) ? option[2].trim() : sshUnquote(option[2].trim()); }
-  }
-  const rows = Object.entries(resolved).map(([key, value]) => [key, value]);
-  return { stats: { Options: rows.length }, table: rows.length ? { headers: ['Option', 'Value'], rows } : undefined, text: rows.length ? undefined : `No Host block matched "${target}". Host * blocks always match when reached.` };
+  if (!target) throw new Error('Enter the host name to resolve.');
+  const { rows, notes } = resolveSshConfig(input, target);
+  return { stats: { Options: rows.length }, ...(rows.length ? { table: { headers: ['Option', 'Value'], rows } } : { text: `No option applies to "${target}". Add a Host block for it, or a Host * block.` }), note: notes.join('\n') || undefined };
 });
 tools['ssh-host-generator'] = tool('Generate an ssh_config host block.', [field('alias', 'Alias', 'nas'), field('hostname', 'HostName', '192.168.1.30'), field('user', 'User', 'ada'), number('port', 'Port', 22, { min: 1, max: 65535 }), field('identity', 'IdentityFile (optional)', '~/.ssh/id_ed25519')], ({ alias, hostname, user, port, identity }) => {
   if (!alias.trim() || !hostname.trim()) throw new Error('Enter an alias and a HostName.');
@@ -309,26 +522,15 @@ tools['ssh-host-generator'] = tool('Generate an ssh_config host block.', [field(
   const out = `Host ${alias.trim()}\n  HostName ${value(hostname)}\n${user.trim() ? '  User ' + value(user) + '\n' : ''}${Number(port) !== 22 ? '  Port ' + port + '\n' : ''}${identity?.trim() ? '  IdentityFile ' + value(identity) + '\n' : ''}`;
   return { text: out, files: [download('ssh_config.snippet', out, 'text/plain')] };
 });
-tools['authorized-keys-linter'] = tool('Inspect authorized_keys lines: fingerprints, key types and problems.', [text('input', 'authorized_keys', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkvzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl demo@example\nssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7 example\n')], async ({ input }) => {
+tools['authorized-keys-linter'] = tool('Inspect authorized_keys lines: fingerprints, key types and problems.', [text('input', 'authorized_keys', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkvzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl demo@example\nssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQClX+2Zz1pL/awvEI0j8x9X0/HOLWZrqHNh7VzApCkByfnVByPcVyDTWR0pKERUOwz6pLDNOylu/1ZF4KyP1vFQAsYL6GStYY4Ujd5hOzpC/mSNkmvN6JI4ZzD+TEsPOUrEyYcMKmsL1nfA0zqKkYqWLhK9agWCjqK0nhIDWLcbRsehZkmhDRu24KOcoOKs7CKx61WqECrb/FUvqgKCpT4bIAWMo8WzZCfSDobWEEuFxEy1RnZPaXgUfeEj5J4edQ74CkqZ0PFZA5cQ7Dpk+KUJ/eDvRoAJODdZGzdyYqb/1PfMTqJ+88XNdTPe1+BVQHK/wGivqaedxdSWiJqhE1V5 example\n')], async ({ input }) => {
   const { sha256 } = await import('@noble/hashes/sha2.js');
   const rows = [];
   for (const raw of lines(input)) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
-    const parts = line.split(/\s+/);
-    const type = parts[0].startsWith('command=') || parts[0].includes('=') ? parts[1] : parts[0];
-    const encoded = parts[0].startsWith('command=') ? parts[2] : parts[1];
-    let fingerprint = '—', issue = 'None', blob = null;
-    try {
-      const binary = atob(encoded);
-      blob = Uint8Array.from(binary, char => char.charCodeAt(0));
-      const declared = new TextDecoder().decode(blob.subarray(4, 4 + new DataView(blob.buffer, blob.byteOffset).getUint32(0)));
-      if (declared !== type) issue = `Key blob type "${declared}" does not match the prefix.`;
-      fingerprint = 'SHA256:' + toBase64(sha256(blob)).replace(/=+$/, '');
-    } catch { issue = 'Key data is not valid base64.'; }
-    if (type === 'ssh-dss') issue = 'DSA keys are obsolete and rejected by modern servers.';
-    else if (type === 'ssh-rsa') issue = (issue === 'None' ? '' : issue + ' ') + 'RSA keys depend on the negotiated signature algorithm; prefer Ed25519.';
-    rows.push([type || '—', encoded ? encoded.slice(0, 18) + '…' : '—', fingerprint, issue.trim() || 'None']);
+    const { type, data, blob, problems } = readAuthorizedKey(line);
+    const fingerprint = blob ? 'SHA256:' + toBase64(sha256(blob)).replace(/=+$/, '') : '—';
+    rows.push([type || '—', data ? data.slice(0, 18) + '…' : '—', fingerprint, problems.join(' ') || 'None']);
   }
   if (!rows.length) throw new Error('No authorized_keys lines were found.');
   return { stats: { Keys: rows.length }, table: { headers: ['Type', 'Key data', 'Fingerprint', 'Issues'], rows } };
@@ -382,7 +584,7 @@ tools['cidr-overlap-analyzer'] = tool('Check IPv4 CIDR ranges for overlaps and c
     else if (range.end > current.end) current.end = range.end;
   }
   if (current) covered += current.end - current.start + 1n;
-  return { stats: { Ranges: ranges.length, Overlaps: overlaps.length, 'Covered addresses': covered.toString() }, table: overlaps.length ? { headers: ['First range', 'Second range', 'Overlap'], rows: overlaps } : undefined, text: overlaps.length ? undefined : 'No overlaps found.' };
+  return { stats: { Ranges: ranges.length, Overlaps: overlaps.length, 'Covered addresses': covered.toString() }, table: overlaps.length ? { headers: ['First range', 'Second range', 'Overlap'], rows: overlaps } : undefined, ...(overlaps.length ? {} : { text: 'No overlaps found.' }) };
 });
 function normalizeMac(value) {
   const digits = value.replace(/[^0-9A-Fa-f]/g, '');
@@ -473,7 +675,7 @@ tools['github-actions-linter'] = tool('Lint a GitHub Actions workflow for unpinn
       if (typeof step.run === 'string' && /\bcurl\b[^#]*\|\s*(sudo\s+)?(ba)?sh\b/.test(step.run)) issues.push(['Run step', 'A remote script is piped into a shell.']);
     }
   }
-  return { stats: { Jobs: Object.keys(doc.jobs || {}).length, Issues: issues.length }, table: issues.length ? { headers: ['Where', 'Issue'], rows: issues } : undefined, text: issues.length ? undefined : 'No issues found by these checks.' };
+  return { stats: { Jobs: Object.keys(doc.jobs || {}).length, Issues: issues.length }, ...(issues.length ? { table: { headers: ['Where', 'Issue'], rows: issues } } : { text: 'No issues found by these checks.' }) };
 });
 tools['ansible-inventory-builder'] = tool('Build Ansible inventories in INI and YAML from group lines.', [text('input', 'Groups as group: host1,host2 per line', 'web: web1.local,web2.local\ndb: db1.local\n'), field('sshUser', 'Remote user (optional)', ''), field('sshKey', 'Private key path (optional)', '')], ({ input, sshUser, sshKey }) => {
   const user = unquoted(sshUser.trim()), key = unquoted(sshKey.trim());
@@ -535,7 +737,7 @@ const commonPorts = [['22', 'ssh', 'SSH'], ['53', 'udp/tcp', 'DNS'], ['80', 'tcp
 tools['common-ports-reference'] = tool('Look up common service ports on a LAN.', [field('query', 'Search port or service', 'ssh')], ({ query }) => {
   const needle = query.trim().toLowerCase();
   const rows = commonPorts.filter(([port, protocol, service]) => !needle || port.includes(needle) || protocol.includes(needle) || service.toLowerCase().includes(needle));
-  return { stats: { Matches: rows.length }, table: { headers: ['Port', 'Protocol', 'Service'], rows }, text: rows.length ? undefined : 'No matches. Try a port number or a service name.' };
+  return { stats: { Matches: rows.length }, table: { headers: ['Port', 'Protocol', 'Service'], rows }, ...(rows.length ? {} : { text: 'No matches. Try a port number or a service name.' }) };
 });
 tools['wireguard-generator'] = tool('Generate a WireGuard server and peer config with fresh Curve25519 keys.', [field('endpoint', 'Server endpoint (host:port)', 'vpn.example.local:51820'), field('peerName', 'Peer name', 'laptop'), text('peerAllowed', 'Peer AllowedIPs', '0.0.0.0/0, ::/0'), field('dns', 'Peer DNS (optional)', '1.1.1.1'), field('peerSubnet', 'Peer address', '10.8.0.2/32')], async ({ endpoint, peerName, peerAllowed, dns, peerSubnet }) => {
   const { x25519 } = await import('@noble/curves/ed25519.js');
