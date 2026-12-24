@@ -685,7 +685,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .totp-row code { font-size: 18px; color: var(--accent); letter-spacing: 2px; }
 .el-kind { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); flex: none; width: 52px; }
 .vault-suite label, .document-studio label, .audio-studio label, .video-studio label { display: block; margin: 6px 0; }
-.vault-suite label.switch, .document-studio label.switch, .audio-studio label.switch, .video-studio label.switch, .text-studio label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 6px 8px 6px 0; }
+.vault-suite label.switch, .document-studio label.switch, .audio-studio label.switch, .video-studio label.switch, .text-studio label.switch, .vector-studio label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 6px 8px 6px 0; }
 .vault-suite input[type=text], .vault-suite input[type=password] { min-width: 0; }
 .vector-studio input[type=color], .document-studio input[type=color], .social-studio input[type=color], .pdf-studio input[type=color], .video-studio input[type=color] { width: 72px; }
 .social-studio label { display: block; margin: 6px 0; }
@@ -822,6 +822,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .vector-editor [data-context-slot] [data-opt-vector] { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .vector-editor [data-context-slot] label { margin: 0; }
 .vector-side .editor-group label { display: block; margin: 8px 0; }
+.vector-side .editor-group label.switch { display: flex; margin: 0; font-size: 12.5px; }
 .vector-studio .vector-create-dialog { position: fixed; inset: 0; }
 .vector-create-dialog .create-panel { width: min(800px, 100%); }
 .vector-studio .create-panel label { display: block; margin: 8px 0; }

@@ -1,0 +1,316 @@
+// Path data of SVG files as lists of points that a program can edit, and the geometry that goes with it. No page access.
+//
+// A point is { x, y } and stands for the line that leads to it, or with c1 and c2 for the curve that leads to it. A point
+// with `move` begins a further part. In a closed path every part goes back to its first point, whose c1 and c2 describe
+// that last curve. A part whose first point has `open` does not.
+//
+// A matrix is a list [a, b, c, d, e, f] as in SVG: x' = ax + cy + e, y' = bx + dy + f.
+export const IDENTITY = [1, 0, 0, 1, 0, 0];
+export const multiply = ([a, b, c, d, e, f], [g, h, i, j, k, l]) => [a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f];
+export const mapped = ([a, b, c, d, e, f], x, y) => ({ x: a * x + c * y + e, y: b * x + d * y + f });
+export const rounded = (value, digits = 2) => { const scale = 10 ** digits; return Math.round(value * scale) / scale; };
+// The box around a box that was moved, scaled or turned.
+export function mappedBox(m, { x, y, w, h }) {
+  const [a, b, c, d] = [mapped(m, x, y), mapped(m, x + w, y), mapped(m, x + w, y + h), mapped(m, x, y + h)];
+  const left = Math.min(a.x, b.x, c.x, d.x), top = Math.min(a.y, b.y, c.y, d.y);
+  return { x: left, y: top, w: Math.max(a.x, b.x, c.x, d.x) - left, h: Math.max(a.y, b.y, c.y, d.y) - top };
+}
+
+// Reads numbers one after the other: '1.5.5-3e2' holds 1.5, .5 and -300. next() returns NaN when there is none.
+function numberReader(text) {
+  let at = 0;
+  let comma = false; // One comma may stand between two numbers, and none behind a letter.
+  const isDigit = code => code >= 48 && code <= 57;
+  const skip = () => {
+    for (; ; at++) {
+      const code = text.charCodeAt(at);
+      if (code === 44 && !comma) comma = true;
+      else if (code !== 32 && !(code >= 9 && code <= 13)) return code;
+    }
+  };
+  return {
+    skip,
+    take(isLetter = false) { comma = isLetter; return text[at++]; },
+    next() {
+      let code = skip();
+      const from = at, negative = code === 45;
+      if (negative || code === 43) code = text.charCodeAt(++at);
+      let value = 0, count = 0, places = 0;
+      for (; isDigit(code); count++) { value = value * 10 + code - 48; code = text.charCodeAt(++at); }
+      if (code === 46) {
+        code = text.charCodeAt(++at);
+        if (!isDigit(code)) count = 0; // Browsers do not read '5.' as a number.
+        for (; isDigit(code); count++, places++) { value = value * 10 + code - 48; code = text.charCodeAt(++at); }
+      }
+      if (!count) { at = from; return NaN; }
+      const end = at;
+      if ((code === 101 || code === 69) && at + 1 < text.length) {
+        code = text.charCodeAt(++at);
+        if (code === 45 || code === 43) code = text.charCodeAt(++at);
+        if (!isDigit(code)) { at = from; return NaN; }
+        while (isDigit(code)) code = text.charCodeAt(++at);
+      }
+      comma = false;
+      if (at > end || count > 15) return Number(text.slice(from, at));
+      value /= 10 ** places;
+      return negative ? -value : value;
+    },
+  };
+}
+// The numbers of a list such as the points of a polygon or a viewBox, up to the first mistake.
+export function numbersIn(text) {
+  const reader = numberReader(String(text ?? '')), list = [];
+  for (let value; !Number.isNaN(value = reader.next());) list.push(value);
+  return list;
+}
+
+// The curves of an arc, each at most a quarter of the ellipse, which is how browsers draw them.
+function arcPoints(x1, y1, rx, ry, turn, large, sweep, x2, y2) {
+  rx = Math.abs(rx); ry = Math.abs(ry);
+  if (!rx || !ry || (x1 === x2 && y1 === y2)) return [{ x: x2, y: y2 }];
+  const phi = turn * Math.PI / 180, cos = Math.cos(phi), sin = Math.sin(phi);
+  // The end points in a space where the ellipse is a circle with radius 1.
+  const flat = (x, y) => [(cos * x + sin * y) / rx, (cos * y - sin * x) / ry];
+  let [ax, ay] = flat(x1, y1), [bx, by] = flat(x2, y2);
+  const apart = Math.hypot(bx - ax, by - ay);
+  if (apart > 2) { // The ellipse is too small to reach both ends and grows until it does.
+    const grow = apart / 2;
+    rx *= grow; ry *= grow; ax /= grow; ay /= grow; bx /= grow; by /= grow;
+  }
+  const half = Math.min(1, Math.hypot(bx - ax, by - ay) / 2);
+  const away = Math.sqrt(1 - half * half) / (half * 2) * (large === sweep ? -1 : 1);
+  const cx = (ax + bx) / 2 - away * (by - ay), cy = (ay + by) / 2 + away * (bx - ax);
+  const from = Math.atan2(ay - cy, ax - cx);
+  let angle = Math.atan2(by - cy, bx - cx) - from;
+  if (sweep && angle < 0) angle += Math.PI * 2; else if (!sweep && angle > 0) angle -= Math.PI * 2;
+  const count = Math.max(1, Math.ceil(Math.abs(angle) / (Math.PI / 2) - 1e-3)), step = angle / count, reach = 4 / 3 * Math.tan(step / 4);
+  const out = (x, y) => ({ x: cos * x * rx - sin * y * ry, y: sin * x * rx + cos * y * ry });
+  return Array.from({ length: count }, (_, i) => {
+    const a = from + step * i, b = a + step;
+    const point = i === count - 1 ? { x: x2, y: y2 } : out(cx + Math.cos(b), cy + Math.sin(b));
+    point.c1 = out(cx + Math.cos(a) - reach * Math.sin(a), cy + Math.sin(a) + reach * Math.cos(a));
+    point.c2 = out(cx + Math.cos(b) + reach * Math.sin(b), cy + Math.sin(b) - reach * Math.cos(b));
+    return point;
+  });
+}
+
+const COUNTS = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
+// Reads path data into { points, closed }. Like browsers it stops at the first mistake and keeps what comes before.
+export function readPath(d) {
+  const reader = numberReader(String(d ?? '')), points = [], parts = [];
+  let x = 0, y = 0, startX = 0, startY = 0; // where the pen is, and where its part began
+  let first = -1; // index of the first point of the part that is being read, or -1 after it ended
+  let before = '', handleX = 0, handleY = 0; // the last command and its control point, which S and T mirror
+  const end = isClosed => {
+    if (first < 0) return;
+    const start = points[first], last = points.at(-1), size = Math.abs(startX) + Math.abs(startY) + 1;
+    // Many programs draw back to the first point and close the path then. That would be two points in one place.
+    if (isClosed && points.length - first > 1 && Math.abs(last.x - start.x) + Math.abs(last.y - start.y) < size * 1e-9) {
+      if (last.c1) Object.assign(start, { c1: last.c1, c2: last.c2 });
+      if (last.c1 || points.length - first > 2) points.pop();
+    }
+    if (!isClosed && points.length - first === 1) points.length = first; // a move that draws nothing
+    else parts.push({ start, isClosed });
+    first = -1;
+  };
+  const add = point => {
+    if (first < 0) { first = points.length; points.push({ x: startX, y: startY }); }
+    points.push(point);
+    x = point.x; y = point.y;
+  };
+  const values = new Array(7);
+  for (let command = '', name = ''; ;) {
+    const code = reader.skip();
+    if (Number.isNaN(code)) break;
+    if (code > 57) {
+      command = reader.take(true);
+      name = command.toUpperCase();
+      if (!(name in COUNTS) || (!before && name !== 'M')) break;
+      if (name === 'Z') {
+        if (first < 0) { first = points.length; points.push({ x: startX, y: startY }); }
+        end(true);
+        x = startX; y = startY;
+        before = 'Z';
+        command = '';
+        continue;
+      }
+    } else if (!command) break;
+    const done = name, relative = name !== command, count = COUNTS[name];
+    let i = 0;
+    for (; i < count; i++) {
+      if (name === 'A' && (i === 3 || i === 4)) { // The flags are one digit each, often without a space behind it.
+        const flag = reader.skip();
+        if (flag !== 48 && flag !== 49) break;
+        values[i] = Number(reader.take());
+      } else if (Number.isNaN(values[i] = reader.next())) break;
+    }
+    if (i < count) break;
+    const [a, b, c, e] = values, ox = relative ? x : 0, oy = relative ? y : 0;
+    if (name === 'M') {
+      end(false);
+      x = startX = a + ox; y = startY = b + oy;
+      first = points.length;
+      points.push({ x, y });
+      command = relative ? 'l' : 'L'; // More pairs behind a move are lines.
+      name = 'L';
+    } else if (name === 'L') add({ x: a + ox, y: b + oy });
+    else if (name === 'H') add({ x: a + ox, y });
+    else if (name === 'V') add({ x, y: a + oy });
+    else if (name === 'C' || name === 'S') {
+      const smooth = name === 'S', at = smooth ? 0 : 2;
+      const c1 = !smooth ? { x: a + ox, y: b + oy } : 'CS'.includes(before) ? { x: 2 * x - handleX, y: 2 * y - handleY } : { x, y };
+      const c2 = { x: values[at] + ox, y: values[at + 1] + oy };
+      handleX = c2.x; handleY = c2.y;
+      add({ x: values[at + 2] + ox, y: values[at + 3] + oy, c1, c2 });
+    } else if (name === 'Q' || name === 'T') {
+      const mirrored = 'QT'.includes(before);
+      const qx = name === 'Q' ? a + ox : mirrored ? 2 * x - handleX : x, qy = name === 'Q' ? b + oy : mirrored ? 2 * y - handleY : y;
+      const toX = (name === 'Q' ? c : a) + ox, toY = (name === 'Q' ? e : b) + oy;
+      handleX = qx; handleY = qy;
+      add({ x: toX, y: toY, c1: { x: x + (qx - x) * 2 / 3, y: y + (qy - y) * 2 / 3 }, c2: { x: toX + (qx - toX) * 2 / 3, y: toY + (qy - toY) * 2 / 3 } });
+    } else for (const point of arcPoints(x, y, a, b, c, values[3], values[4], values[5] + ox, values[6] + oy)) add(point);
+    before = done;
+  }
+  end(false);
+  const closed = parts.some(({ isClosed }) => isClosed);
+  parts.forEach(({ start, isClosed }, index) => {
+    if (index) start.move = true;
+    if (closed && !isClosed) start.open = true;
+  });
+  return { points, closed };
+}
+
+// The parts of a path: { from, to, closed }, with the index of the first point and of the one behind the last.
+export function partsOf(points, closed) {
+  const parts = [];
+  for (let i = 0; i < points.length; i++) {
+    if (i && !points[i].move) continue;
+    if (parts.length) parts.at(-1).to = i;
+    parts.push({ from: i, to: points.length, closed: Boolean(closed && !points[i].open) });
+  }
+  return parts;
+}
+// The segments of a path as pairs of indices: the point where one begins and the point that it leads to.
+export const segmentsOf = (points, closed) => partsOf(points, closed).flatMap(part => {
+  const pairs = Array.from({ length: part.to - part.from - 1 }, (_, i) => [part.from + i, part.from + i + 1]);
+  return part.closed && (pairs.length || points[part.from].c1) ? [...pairs, [part.to - 1, part.from]] : pairs;
+});
+// The place on a segment at `t` between 0 and 1, and the handles of the two halves that it makes of a curve.
+export function pointOn(from, to, t) {
+  const mix = (a, b) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  if (!to.c1 || !to.c2) return { ...mix(from, to) };
+  const a = mix(from, to.c1), b = mix(to.c1, to.c2), c = mix(to.c2, to), ab = mix(a, b), bc = mix(b, c);
+  return { ...mix(ab, bc), before: [a, ab], after: [bc, c] };
+}
+// A copy of the points with a further one in the middle of a segment.
+export function splitSegment(points, [from, to]) {
+  const { x, y, before, after } = pointOn(points[from], points[to], .5), list = [...points];
+  if (after) list[to] = { ...list[to], c1: after[0], c2: after[1] };
+  list.splice(from + 1, 0, { x, y, ...before ? { c1: before[0], c2: before[1] } : {} });
+  return list;
+}
+// A copy of the points without one of them. The next point takes over when it was the first of its part.
+export function withoutPoint(points, index) {
+  const list = [...points], [gone] = list.splice(index, 1), next = list[index];
+  if ((!index || gone.move) && next && !next.move) {
+    const { move, open, ...rest } = next;
+    list[index] = { ...rest, ...gone.move ? { move: true } : {}, ...gone.open ? { open: true } : {} };
+  }
+  if (!index && list[0]?.move) { const { move, ...rest } = list[0]; list[0] = rest; }
+  return list;
+}
+// Calls `to` for everything that a path draws, in the words of a canvas: moveTo, lineTo, bezierCurveTo and closePath.
+export function tracePath(to, points, closed) {
+  const lead = point => point.c1 && point.c2 ? to.bezierCurveTo(point.c1.x, point.c1.y, point.c2.x, point.c2.y, point.x, point.y) : to.lineTo(point.x, point.y);
+  for (const part of partsOf(points, closed)) {
+    const start = points[part.from];
+    to.moveTo(start.x, start.y);
+    for (let i = part.from + 1; i < part.to; i++) lead(points[i]);
+    if (!part.closed) continue;
+    if (start.c1 && start.c2) lead(start);
+    to.closePath();
+  }
+}
+// Writes path data.
+export function pathText(points, closed, digits = 2) {
+  const words = [], n = value => rounded(value, digits);
+  tracePath({
+    moveTo: (x, y) => words.push(`M${n(x)} ${n(y)}`),
+    lineTo: (x, y) => words.push(`L${n(x)} ${n(y)}`),
+    bezierCurveTo: (a, b, c, d, x, y) => words.push(`C${n(a)} ${n(b)} ${n(c)} ${n(d)} ${n(x)} ${n(y)}`),
+    closePath: () => words.push('Z'),
+  }, points, closed);
+  return words.join(' ');
+}
+
+// Copies of points, moved, scaled or turned.
+export function mappedPoints(m, points, digits) {
+  const place = digits === undefined ? point => mapped(m, point.x, point.y) : point => { const { x, y } = mapped(m, point.x, point.y); return { x: rounded(x, digits), y: rounded(y, digits) }; };
+  return points.map(point => {
+    const copy = { ...point, ...place(point) };
+    if (point.c1) copy.c1 = place(point.c1);
+    if (point.c2) copy.c2 = place(point.c2);
+    return copy;
+  });
+}
+// The smallest and the largest value of a curve between two ends, with one coordinate of its four points.
+function reachOf(a, b, c, d) {
+  let low = Math.min(a, d), high = Math.max(a, d);
+  if (b >= low && b <= high && c >= low && c <= high) return [low, high];
+  const p = 3 * (d - 3 * c + 3 * b - a), q = 6 * (c - 2 * b + a), r = 3 * (b - a);
+  const root = Math.sqrt(Math.max(0, q * q - 4 * p * r));
+  for (const t of Math.abs(p) < 1e-12 ? [-r / q] : [(-q + root) / (2 * p), (-q - root) / (2 * p)]) {
+    if (!(t > 0 && t < 1)) continue;
+    const s = 1 - t, value = s * s * s * a + 3 * s * s * t * b + 3 * s * t * t * c + t * t * t * d;
+    if (value < low) low = value;
+    if (value > high) high = value;
+  }
+  return [low, high];
+}
+// The box around a path, with all bends of its curves.
+export function pathBox(points, closed) {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, atX = 0, atY = 0;
+  const reach = (x1, x2, y1, y2) => {
+    if (x1 < left) left = x1;
+    if (x2 > right) right = x2;
+    if (y1 < top) top = y1;
+    if (y2 > bottom) bottom = y2;
+  };
+  const go = (x, y) => { reach(x, x, y, y); atX = x; atY = y; };
+  tracePath({
+    moveTo: go,
+    lineTo: go,
+    bezierCurveTo(a, b, c, d, x, y) { reach(...reachOf(atX, a, c, x), ...reachOf(atY, b, d, y)); go(x, y); },
+    closePath() {},
+  }, points, closed);
+  return left > right ? { x: 0, y: 0, w: 0, h: 0 } : { x: left, y: top, w: right - left, h: bottom - top };
+}
+
+const ROUND = .5522847498; // how far the handles of a quarter circle reach
+// Closed paths for a circle or ellipse and for a rectangle with or without round corners. They begin where SVG begins
+// these shapes, so that dashes stay in place.
+export function ellipsePoints(cx, cy, rx, ry) {
+  const kx = rx * ROUND, ky = ry * ROUND, right = cx + rx, left = cx - rx, top = cy - ry, bottom = cy + ry;
+  return [
+    { x: right, y: cy, c1: { x: cx + kx, y: top }, c2: { x: right, y: cy - ky } },
+    { x: cx, y: bottom, c1: { x: right, y: cy + ky }, c2: { x: cx + kx, y: bottom } },
+    { x: left, y: cy, c1: { x: cx - kx, y: bottom }, c2: { x: left, y: cy + ky } },
+    { x: cx, y: top, c1: { x: left, y: cy - ky }, c2: { x: cx - kx, y: top } },
+  ];
+}
+export function rectPoints(x, y, w, h, rx = 0, ry = 0) {
+  const right = x + w, bottom = y + h;
+  rx = Math.min(rx, w / 2); ry = Math.min(ry, h / 2);
+  if (!(rx > 0 && ry > 0)) return [{ x, y }, { x: right, y }, { x: right, y: bottom }, { x, y: bottom }];
+  const kx = rx * (1 - ROUND), ky = ry * (1 - ROUND);
+  return [
+    { x: x + rx, y, c1: { x, y: y + ky }, c2: { x: x + kx, y } },
+    { x: right - rx, y },
+    { x: right, y: y + ry, c1: { x: right - kx, y }, c2: { x: right, y: y + ky } },
+    { x: right, y: bottom - ry },
+    { x: right - rx, y: bottom, c1: { x: right, y: bottom - ky }, c2: { x: right - kx, y: bottom } },
+    { x: x + rx, y: bottom },
+    { x, y: bottom - ry, c1: { x: x + kx, y: bottom }, c2: { x, y: bottom - ky } },
+    { x, y: y + ry },
+  ].filter((point, i, all) => point.c1 || point.x !== all[(i + 7) % 8].x || point.y !== all[(i + 7) % 8].y);
+}

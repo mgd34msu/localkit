@@ -2,15 +2,36 @@ import { icon } from './icons.js';
 import { slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
-import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { removedNote, svgText } from './shared/svg.js';
+import { readDrawing, readKept } from './shared/svg-drawing.js';
+import { ellipsePoints, IDENTITY, mappedBox, mappedPoints, pathBox, pathText, pointOn, rectPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
 // Vector Studio: an SVG editor with a real element model, in the house
 // editor chrome. Draw rectangles, ellipses, lines, polygons, pen paths
-// (with curve handles), and text; import existing SVGs element by element;
+// (with curve handles), and text; import existing SVGs element by element
+// (src/shared/svg-drawing.js describes the elements);
 // select, move, align, reorder, and edit path nodes (drag anchors,
 // alt-click to delete, double-click a segment to split it). Undo history
 // covers every edit. Export clean SVG or a raster PNG at 1x to 4x.
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
+const isSeen = paint => Boolean(paint) && paint !== 'none';
+let colorProbe = null;
+// A color as browsers write it: '#rrggbb', or 'rgba(...)' when it is partly transparent. null when a canvas does not know it.
+const plainColor = value => {
+  colorProbe ??= mkCanvas(1, 1).getContext('2d');
+  // A canvas keeps the color it had when the new one is unknown.
+  const [read, again] = ['#000000', '#ffffff'].map(before => { colorProbe.fillStyle = before; colorProbe.fillStyle = value; return colorProbe.fillStyle; });
+  return read === again ? read : null;
+};
+// A picture has no page around it that could give it a color, so currentColor is black on the artboard and in PNG files.
+const inkOf = paint => paint === 'currentColor' ? '#000000' : paint;
+const hexColor = value => {
+  const color = plainColor(value) ?? '#000000';
+  return color[0] === '#' ? color : '#' + color.match(/[\d.]+/g).slice(0, 3).map(part => Math.round(part).toString(16).padStart(2, '0')).join('');
+};
+// The Elements panel shows this many rows at a time.
+const ROWS = 200;
 let elSeq = 0;
 const MENUS = [
   ['File', [['New artboard…', 'create'], ['Open SVG…', 'open'], ['Export settings…', 'exp-settings'], ['Export SVG', 'exp:svg'], ['Export PNG', 'exp:png']]],
@@ -145,7 +166,10 @@ export function mountVectorStudio(host) {
   const links = fileLinks();
   let board = { w: 800, h: 600 };
   let boardBg = 'dark';
+  // Elements are never changed in place, because the undo steps hold the same objects: change() and replace() put a copy there.
   let elements = [];
+  // Definitions, style rules and descriptions of the opened file, for elements that are kept as they were.
+  let extras = {};
   let selectedId = null;
   let tool = 'select';
   let drag = null;
@@ -153,53 +177,87 @@ export function mountVectorStudio(host) {
   let shaping = null;
   let zoomFit = true, zoomScale = 1;
   let past = [], future = [];
+  const showBoard = () => { $('[data-board-w]').value = rounded(board.w); $('[data-board-h]').value = rounded(board.h); };
   const byId = id => elements.find(e => e.id === id);
   const selected = () => byId(selectedId);
-  const cloneEl = el => {
-    const c = JSON.parse(JSON.stringify(el, (k, v) => k === 'img' ? undefined : v));
-    if (el.type === 'raw') c.img = el.img;
-    return c;
-  };
-  const snap = () => ({ elements: elements.map(cloneEl), selectedId, board: { ...board }, boardBg });
+  const replace = (el, next) => { const at = elements.indexOf(el); if (at >= 0) elements[at] = next; return next; };
+  const change = (el, values) => replace(el, { ...el, ...values });
+  const snap = () => ({ elements: [...elements], selectedId, board: { ...board }, boardBg, extras });
   const restoreSnap = s => {
-    elements = s.elements.map(cloneEl);
+    elements = [...s.elements];
     selectedId = s.selectedId;
     board = { ...s.board };
     boardBg = s.boardBg || 'dark';
-    $('[data-board-w]').value = board.w;
-    $('[data-board-h]').value = board.h;
+    extras = s.extras || {};
+    shaping = null;
+    drag = null;
+    showBoard();
     $('[data-board-bg]').value = boardBg;
   };
+  // Elements as version 1.1.0 stored them. It painted lines with the fill color, or with the stroke color when a canvas
+  // does not know the fill, as with 'none'. It painted all text in bold and without an outline, and in black what has no
+  // color that a canvas knows. For files without a stroke width it stored 0, where 1 is meant. The first point of a path
+  // can still have handles from the time when there was a point before it. It closed such a path with a line.
+  const oldColor = value => /^\s*currentcolor\s*$/i.test(value) ? 'currentColor' : plainColor(value);
+  const fromOld = el => {
+    // It kept turned and scaled shapes as markup that it could not draw. They are hidden until readOld() has read them.
+    if (el.type === 'raw') return { ...el, m: IDENTITY, needs: [], view: null, hidden: true, old: true, bbox: { x: 0, y: 0, w: 0, h: 0, ...el.bbox } };
+    const next = { ...el };
+    if (el.type === 'line') return { ...next, stroke: oldColor(el.fill) ?? oldColor(el.stroke) ?? '#000000', fill: 'none', strokeW: Math.max(1, el.strokeW || 0), cap: 'round' };
+    for (const key of ['fill', 'stroke']) if (el[key]) next[key] = /^\s*none\s*$/i.test(el[key]) ? 'none' : oldColor(el[key]) ?? '#000000';
+    // Without a fill, the outline is all that shows an element.
+    if (!isSeen(next.fill)) next.strokeW ||= 1;
+    else if (el.type === 'text') next.strokeW = 0;
+    if (el.type === 'text') next.weight = 700;
+    if (el.type === 'path') next.points = el.points.map((point, i) => i ? point : { x: point.x, y: point.y });
+    return next;
+  };
+  // Puts the shapes that 1.1.0 kept as markup in place of their hidden elements, also in the undo steps, because the
+  // artwork can be edited meanwhile. What cannot be read stays hidden until the next visit tries again.
+  const readOld = async () => {
+    const found = await readKept([...new Set(elements.filter(el => el.old).map(el => el.rawInner))], board, host), read = new Map();
+    if (!host.isConnected) return;
+    const inPlace = el => {
+      if (!el.old || !found.has(el.rawInner)) return el;
+      if (!read.has(el)) {
+        const { element, box } = found.get(el.rawInner);
+        // The user has moved it by what its box is away from where the browser reports it.
+        const isSame = box && Math.abs(el.bbox.w - box.w) <= box.w * 1e-4, by = key => isSame ? (el.bbox[key] ?? box[key]) - box[key] : 0;
+        read.set(el, { ...moved(element, by('x'), by('y')), id: el.id, name: el.name, opacity: (element.opacity ?? 1) * (el.opacity ?? 1) });
+      }
+      return read.get(el);
+    };
+    elements = elements.map(inPlace);
+    for (const state of [beforeEdit, ...[...past, ...future].map(step => step.snap)]) if (state) state.elements = state.elements.map(inPlace);
+    layers = null;
+    if (!$('[data-element-list]').contains(document.activeElement)) renderElements();
+    render();
+  };
+  let reading = null; // the promise of readOld() while it works
   const autosave = makeAutosaver('autosave-vector', {
     host, say,
-    capture: () => ({
-      elements: elements.map(el => { const c = cloneEl(el); if (c.type === 'raw') delete c.img; return c; }),
-      selectedId, board: { ...board }, boardBg, name: $('[data-export-name]').value,
-    }),
-    title: ({ elements: list, board: size, name }) => name && name !== 'vector-artwork' ? name : `${!list?.length ? 'Empty artboard' : list.length === 1 ? '1 element' : list.length + ' elements'}, ${size?.w} × ${size?.h}`,
+    capture: () => ({ version: 2, elements, selectedId, board: { ...board }, boardBg, extras, name: $('[data-export-name]').value }),
+    title: ({ elements: list, board: size, name }) => name && name !== 'vector-artwork' ? name : `${!list?.length ? 'Empty artboard' : list.length === 1 ? '1 element' : list.length + ' elements'}, ${rounded(size?.w ?? 800)} × ${rounded(size?.h ?? 600)}`,
     restore(state) {
       if (!Array.isArray(state.elements) || !state.board) return;
-      restoreSnap(state);
+      const list = state.version ? state.elements : state.elements.map(fromOld);
+      const unseen = state.version ? 0 : list.filter(el => el.type !== 'raw' && !isSeen(el.fill) && !isSeen(el.stroke)).length;
+      const said = 'Restored your autosaved artwork.' + (unseen ? ` ${count(unseen, 'element has', 'elements have')} no fill and no stroke, so ${unseen === 1 ? 'it' : 'they'} cannot be seen. Version 1.1.0 painted ${unseen === 1 ? 'it' : 'them'} black.` : '');
+      const waiting = list.filter(el => el.old).length, saidFirst = waiting ? `${said} Reading ${count(waiting, 'turned shape')}…` : said;
+      restoreSnap({ ...state, elements: list });
       if (state.name) $('[data-export-name]').value = state.name;
       elSeq = elements.reduce((max, el) => Math.max(max, Number(el.id) || 0), elSeq);
-      for (const el of elements) {
-        if (el.type === 'raw' && el.rawInner && !el.img) {
-          const bb = el.bbox || { x: 0, y: 0, w: 10, h: 10 };
-          const svg = `<svg xmlns="http://www.w3.org/2000/svg" x="${bb.x}" y="${bb.y}" width="${bb.w}" height="${bb.h}" viewBox="${bb.x} ${bb.y} ${bb.w} ${bb.h}">${el.rawInner}</svg>`;
-          const im = new Image();
-          im.onload = () => render();
-          im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-          el.img = im;
-        }
-      }
       past = [];
       future = [];
-      shaping = null;
-      drag = null;
+      const own = reading = waiting ? readOld().then(() => {
+        if (reading === own) reading = null;
+        if ($('[data-still-reading]')) renderProps();
+        if (status.textContent === saidFirst) say(said);
+      }) : null;
       renderElements();
       renderProps();
       render();
-      say('Restored your autosaved artwork.');
+      say(saidFirst);
     },
   });
   const syncHistBtns = () => {};
@@ -215,92 +273,182 @@ export function mountVectorStudio(host) {
     syncHistBtns();
     beforeEdit = snap();
   });
-  const undo = () => { if (!past.length) return; const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); shaping = null; renderElements(); renderProps(); render(); say('Undo: ' + prev.label); };
-  const redo = () => { if (!future.length) return; const nxt = future.pop(); past.push({ label: nxt.label, snap: snap() }); restoreSnap(nxt.snap); syncHistBtns(); shaping = null; renderElements(); renderProps(); render(); say('Redo: ' + nxt.label); };
-  const r2 = n => Math.round(n * 100) / 100;
-  const pathD = pts => pts.map((p, i) => {
-    if (i === 0) return `M${r2(p.x)} ${r2(p.y)}`;
-    if (p.c1 && p.c2) return `C${r2(p.c1.x)} ${r2(p.c1.y)} ${r2(p.c2.x)} ${r2(p.c2.y)} ${r2(p.x)} ${r2(p.y)}`;
-    return `L${r2(p.x)} ${r2(p.y)}`;
-  }).join(' ');
-  const pathFromD = d => {
-    const tokens = d.match(/[MLCQAZ]|-?\d*\.?\d+(?:e-?\d+)?/gi) || [];
-    let i = 0;
-    let cx = 0, cy = 0, sx = 0, sy = 0;
-    let cmd = '';
-    const pts = [];
-    const num = () => { const v = Number(tokens[i++]); return Number.isFinite(v) ? v : 0; };
-    while (i < tokens.length) {
-      const t = tokens[i];
-      if (/[MLCQAZ]/i.test(t) && t.length === 1) { cmd = t.toUpperCase(); i++; if (cmd === 'Z') { pts.push({ x: sx, y: sy }); cx = sx; cy = sy; } continue; }
-      if (cmd === 'M') { cx = num(); cy = num(); sx = cx; sy = cy; pts.push({ x: cx, y: cy }); cmd = 'L'; }
-      else if (cmd === 'L') { cx = num(); cy = num(); pts.push({ x: cx, y: cy }); }
-      else if (cmd === 'C') {
-        const c1x = num(), c1y = num(), c2x = num(), c2y = num();
-        cx = num(); cy = num();
-        pts.push({ x: cx, y: cy, c1: { x: c1x, y: c1y }, c2: { x: c2x, y: c2y } });
-      } else if (cmd === 'Q') {
-        const qx = num(), qy = num();
-        cx = num(); cy = num();
-        pts.push({ x: cx, y: cy, c1: { x: (qx + cx) / 2 + (qx - (pts.at(-1)?.x ?? qx)) / 3, y: (qy + cy) / 2 + (qy - (pts.at(-1)?.y ?? qy)) / 3 }, c2: { x: qx, y: qy } });
-      } else { i++; }
+  const undo = () => { if (!past.length) return; const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); renderElements(); renderProps(); render(); say('Undo: ' + prev.label); };
+  const redo = () => { if (!future.length) return; const nxt = future.pop(); past.push({ label: nxt.label, snap: snap() }); restoreSnap(nxt.snap); syncHistBtns(); renderElements(); renderProps(); render(); say('Redo: ' + nxt.label); };
+  // Places of decimals for coordinates: small artboards such as those of icons need more.
+  const places = () => Math.max(board.w, board.h) < 100 ? 4 : 3;
+  const num = value => rounded(value, places());
+  // Numbers in the panels. On small artboards, whole numbers would be too coarse.
+  const shown = value => rounded(value, Math.max(board.w, board.h) >= 400 ? 0 : Math.max(board.w, board.h) >= 50 ? 1 : 2);
+
+  // Lines drawn here have sharp corners up to ten times their width, as on a canvas. In a file 4 is what is meant without a value.
+  const miterOf = el => el.miter ?? (el.points ? 10 : 4);
+  const setFont = (ctx, el) => {
+    ctx.font = `${el.italic ? 'italic ' : ''}${el.weight ?? 700} ${el.size}px ${el.font}`;
+    ctx.fontKerning = 'normal'; // Otherwise Chromium leaves out the kerning beside spaces, which text in an SVG file has.
+  };
+  // Elements never change, so what was worked out for one stays valid.
+  const outlines = new WeakMap(), boxes = new WeakMap();
+  const outlineOf = el => {
+    let path = outlines.get(el);
+    if (path) return path;
+    path = new Path2D();
+    if (el.type === 'rect') { if (el.rx && el.ry) path.roundRect(el.x, el.y, el.w, el.h, { x: el.rx, y: el.ry }); else path.rect(el.x, el.y, el.w, el.h); }
+    else if (el.type === 'ellipse') path.ellipse(el.x + el.w / 2, el.y + el.h / 2, Math.abs(el.w / 2), Math.abs(el.h / 2), 0, 0, Math.PI * 2);
+    else {
+      const points = el.type === 'line' ? [{ x: el.x, y: el.y }, { x: el.x2, y: el.y2 }] : el.points;
+      const box = isSeen(el.cap) && el.cap !== 'butt' ? pathBox(points, false) : null;
+      // A canvas leaves out a line without a length. In a file, one with round ends is a dot.
+      if (box && !box.w && !box.h) { path.moveTo(box.x, box.y); path.lineTo(box.x + .001, box.y); }
+      else tracePath(path, points, el.type === 'polygon' ? !el.open : el.type === 'path' && el.closed);
     }
-    return pts;
+    outlines.set(el, path);
+    return path;
   };
   const bboxOf = el => {
     if (!el) return null;
     if (el.type === 'rect' || el.type === 'ellipse') return { x: el.x, y: el.y, w: el.w, h: el.h };
     if (el.type === 'line') return { x: Math.min(el.x, el.x2), y: Math.min(el.y, el.y2), w: Math.abs(el.x2 - el.x), h: Math.abs(el.y2 - el.y) };
-    if (el.type === 'text') { const w = el.str.length * el.size * 0.55; return { x: el.x, y: el.y - el.size, w, h: el.size * 1.2 }; }
-    if (el.type === 'polygon') {
-      const xs = el.points.map(p => p.x), ys = el.points.map(p => p.y);
-      return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+    if (el.type === 'raw') return el.bbox || { x: 0, y: 0, w: 0, h: 0 };
+    let box = boxes.get(el);
+    if (!box) {
+      if (el.type === 'text') {
+        colorProbe ??= mkCanvas(1, 1).getContext('2d');
+        setFont(colorProbe, el);
+        const w = colorProbe.measureText(el.str).width;
+        box = { x: el.x - (el.anchor === 'middle' ? w / 2 : el.anchor === 'end' ? w : 0), y: el.y - el.size, w, h: el.size * 1.2 };
+      } else box = pathBox(el.points, el.type === 'polygon' || el.closed);
+      boxes.set(el, box);
     }
-    if (el.type === 'path') {
-      const xs = [], ys = [];
-      for (const p of el.points) { xs.push(p.x, p.c1?.x ?? p.x, p.c2?.x ?? p.x); ys.push(p.y, p.c1?.y ?? p.y, p.c2?.y ?? p.y); }
-      return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
-    }
-    return el.bbox || { x: 0, y: 0, w: 0, h: 0 };
+    return box;
+  };
+  // Pictures of the elements that are kept as they were, by definitions and markup, because the same markup looks
+  // different with the definitions of another file.
+  const pictures = new WeakMap();
+  // How many pictures are being loaded, and whether one of them was missing when it was to be drawn. The artboard is drawn
+  // again when all are there, and not for each of them.
+  let loading = 0, isMissing = false;
+  const pictureOf = (el, from = extras) => {
+    if (!pictures.has(from)) pictures.set(from, new Map());
+    const known = pictures.get(from);
+    if (known.has(el.rawInner)) return known.get(el.rawInner);
+    const { x, y, w, h } = el.view, scale = el.rawInner.includes('vector-effect') ? 1 : 2000 / Math.max(w, h);
+    // Browsers draw such a picture as lines and areas at every size, but only whole pixels keep its proportions.
+    const wide = Math.max(1, Math.ceil(w * scale)), high = Math.max(1, Math.ceil(h * scale));
+    const image = new Image(), picture = { image, area: [x, y, wide / scale, high / scale], loaded: false, failed: false };
+    loading++;
+    picture.ready = new Promise(resolve => {
+      const end = state => {
+        picture[state] = true;
+        resolve();
+        if (--loading || !isMissing) return;
+        isMissing = false;
+        layers = null;
+        if (host.isConnected) render();
+      };
+      image.onload = () => end('loaded');
+      image.onerror = () => end('failed');
+    });
+    const { defs = {}, sheet = '' } = from;
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${wide}" height="${high}" viewBox="${x} ${y} ${wide / scale} ${high / scale}">${styleBlock(sheet)}<defs>${(el.needs ?? []).map(id => defs[id] ?? '').join('')}</defs>${el.rawInner}</svg>`);
+    known.set(el.rawInner, picture);
+    return picture;
+  };
+  const styleBlock = sheet => sheet ? `<style>${sheet.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</style>` : '';
+  // Draws on a layer of its own and lays that over the rest, for an opacity that counts for a fill and its outline together.
+  const asGroup = (ctx, box, opacity, paint) => {
+    const { a, b, c, d, e, f } = ctx.getTransform(), area = mappedBox([a, b, c, d, e, f], box);
+    const left = Math.max(0, Math.floor(area.x)), top = Math.max(0, Math.floor(area.y));
+    const right = Math.min(ctx.canvas.width, Math.ceil(area.x + area.w)), bottom = Math.min(ctx.canvas.height, Math.ceil(area.y + area.h));
+    if (right <= left || bottom <= top) return;
+    const layer = mkCanvas(right - left, bottom - top), to = layer.getContext('2d');
+    to.setTransform(a, b, c, d, e - left, f - top);
+    paint(to, 1);
+    ctx.resetTransform();
+    ctx.globalAlpha = opacity;
+    ctx.drawImage(layer, left, top);
   };
   const drawEl = (ctx, el) => {
+    if (el.hidden) return;
+    const opacity = el.opacity ?? 1;
     ctx.save();
-    ctx.globalAlpha = el.opacity ?? 1;
     if (el.type === 'raw') {
-      if (el.img && el.img.complete) ctx.drawImage(el.img, el.bbox.x, el.bbox.y, el.bbox.w, el.bbox.h);
+      const { image, area, loaded, failed } = pictureOf(el);
+      if (!loaded && !failed) isMissing = true;
+      ctx.globalAlpha = opacity;
+      if (el.blend) ctx.globalCompositeOperation = el.blend === 'plus-lighter' ? 'lighter' : el.blend;
+      ctx.transform(...el.m);
+      if (loaded) ctx.drawImage(image, ...area);
       ctx.restore();
       return;
     }
-    ctx.fillStyle = el.fill;
-    ctx.strokeStyle = el.stroke;
-    ctx.lineWidth = el.strokeW || 0;
-    if (el.type === 'rect') { ctx.fillRect(el.x, el.y, el.w, el.h); if (el.strokeW) ctx.strokeRect(el.x, el.y, el.w, el.h); }
-    else if (el.type === 'ellipse') { ctx.beginPath(); ctx.ellipse(el.x + el.w / 2, el.y + el.h / 2, Math.abs(el.w / 2), Math.abs(el.h / 2), 0, 0, Math.PI * 2); ctx.fill(); if (el.strokeW) ctx.stroke(); }
-    else if (el.type === 'line') { ctx.lineCap = 'round'; ctx.strokeStyle = el.fill; ctx.lineWidth = Math.max(1, el.strokeW); ctx.beginPath(); ctx.moveTo(el.x, el.y); ctx.lineTo(el.x2, el.y2); ctx.stroke(); }
-    else if (el.type === 'polygon') {
-      ctx.beginPath();
-      el.points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
-      ctx.closePath();
-      if (el.points.length > 2) ctx.fill();
-      if (el.strokeW) ctx.stroke();
-    } else if (el.type === 'path') {
-      const p2d = new Path2D(pathD(el.points) + (el.closed ? ' Z' : ''));
-      ctx.fill(p2d);
-      if (el.strokeW) ctx.stroke(p2d);
-    } else if (el.type === 'text') {
-      ctx.font = `700 ${el.size}px ${el.font}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'alphabetic';
-      ctx.fillText(el.str, el.x, el.y);
-    }
+    const isFilled = isSeen(el.fill) && el.type !== 'line', isLined = isSeen(el.stroke) && el.strokeW > 0;
+    const path = el.type === 'text' ? null : outlineOf(el);
+    const paint = (to, alpha) => {
+      if (!path) {
+        setFont(to, el);
+        to.textAlign = { middle: 'center', end: 'right' }[el.anchor] ?? 'left';
+        to.textBaseline = 'alphabetic';
+      }
+      if (isFilled) {
+        to.globalAlpha = alpha * (el.fillOpacity ?? 1);
+        to.fillStyle = inkOf(el.fill);
+        if (path) to.fill(path, el.rule || 'nonzero'); else to.fillText(el.str, el.x, el.y);
+      }
+      if (isLined) {
+        to.globalAlpha = alpha * (el.strokeOpacity ?? 1);
+        to.strokeStyle = inkOf(el.stroke);
+        to.lineWidth = el.strokeW;
+        to.lineCap = el.cap || 'butt';
+        to.lineJoin = el.join || 'miter';
+        to.miterLimit = miterOf(el);
+        to.setLineDash(el.dash || []);
+        to.lineDashOffset = el.dashOffset || 0;
+        if (path) to.stroke(path); else to.strokeText(el.str, el.x, el.y);
+      }
+    };
+    if (isFilled && isLined && opacity < 1) {
+      const { x, y, w, h } = bboxOf(el), by = el.strokeW * miterOf(el) + (path ? 0 : el.size);
+      asGroup(ctx, { x: x - by, y: y - by, w: w + by * 2, h: h + by * 2 }, opacity, paint);
+    } else paint(ctx, opacity);
     ctx.restore();
+  };
+  const drawAll = ctx => {
+    if (!elements.some(el => el.blend)) { for (const el of elements) drawEl(ctx, el); return; }
+    // Colors mix with what the drawing itself has below, and not with the grid of the editor.
+    const layer = mkCanvas(ctx.canvas.width, ctx.canvas.height), to = layer.getContext('2d');
+    to.setTransform(ctx.getTransform());
+    if (boardBg === 'white') { to.fillStyle = '#ffffff'; to.fillRect(0, 0, board.w, board.h); }
+    for (const el of elements) drawEl(to, el);
+    ctx.save();
+    ctx.resetTransform();
+    ctx.drawImage(layer, 0, 0);
+    ctx.restore();
+  };
+  // While one of many elements is moved, those below and above it are drawn once and kept as two pictures.
+  let layers = null;
+  const drawAround = ctx => {
+    const { width, height } = ctx.canvas, at = elements.findIndex(el => el.id === drag.id);
+    if (layers?.drag !== drag || layers.width !== width) {
+      const pictured = list => {
+        const layer = mkCanvas(width, height), to = layer.getContext('2d');
+        to.setTransform(ctx.getTransform());
+        for (const el of list) drawEl(to, el);
+        return layer;
+      };
+      layers = { drag, width, below: pictured(elements.slice(0, at)), above: pictured(elements.slice(at + 1)) };
+    }
+    const lay = layer => { ctx.save(); ctx.resetTransform(); ctx.drawImage(layer, 0, 0); ctx.restore(); };
+    lay(layers.below);
+    drawEl(ctx, elements[at]);
+    lay(layers.above);
   };
   const syncSelectionReadout = () => {
     const el = selected();
     const out = $('[data-selection-readout]');
     if (!el) { out.textContent = 'Nothing selected'; return; }
     const bb = bboxOf(el);
-    out.textContent = `${el.name} · ${bb ? `${Math.round(bb.x)},${Math.round(bb.y)} ${Math.round(bb.w)}×${Math.round(bb.h)}` : ''}`;
+    out.textContent = `${el.name} · ${bb ? `${shown(bb.x)},${shown(bb.y)} ${shown(bb.w)}×${shown(bb.h)}` : ''}`;
   };
   const syncZoomReadout = () => {
     const pct = $('[data-zoom-pct]');
@@ -333,22 +481,23 @@ export function mountVectorStudio(host) {
       sctx.fillRect(0, 0, board.w, board.h);
       sctx.fillStyle = '#1f231f';
     }
-    const cs = 16;
-    for (let y = 0; y < board.h; y += cs) for (let x = (y / cs) % 2 ? cs : 0; x < board.w; x += cs * 2) sctx.fillRect(x, y, cs, cs);
-    for (const el of elements) drawEl(sctx, el);
+    // Everything that belongs to the editor and not to the drawing has its size on the screen.
+    const pixel = 1 / viewScale;
+    const cs = 16 * pixel;
+    for (let row = 0; row * cs < board.h; row++) for (let x = row % 2 ? cs : 0; x < board.w; x += cs * 2) sctx.fillRect(x, row * cs, cs, cs);
+    if (elements.length > 300 && byId(drag?.id) && !elements.some(el => el.blend)) drawAround(sctx);
+    else { layers = null; drawAll(sctx); }
     const sel = selected();
-    if (sel) {
+    if (sel && !sel.hidden) {
       const bb = bboxOf(sel);
-      if (bb) {
-        sctx.save();
-        sctx.strokeStyle = '#d3f578';
-        sctx.lineWidth = Math.max(1, board.w / 800);
-        sctx.setLineDash([6, 4]);
-        sctx.strokeRect(bb.x - 3, bb.y - 3, bb.w + 6, bb.h + 6);
-        sctx.restore();
-      }
+      sctx.save();
+      sctx.strokeStyle = '#d3f578';
+      sctx.lineWidth = pixel;
+      sctx.setLineDash([6 * pixel, 4 * pixel]);
+      sctx.strokeRect(bb.x - 3 * pixel, bb.y - 3 * pixel, bb.w + 6 * pixel, bb.h + 6 * pixel);
+      sctx.restore();
     }
-    if (tool === 'nodes' && sel?.type === 'path') drawNodes(sel);
+    if (tool === 'nodes' && sel?.type === 'path') drawNodes(sel, pixel);
     stage.style.width = Math.max(1, Math.round(displayW)) + 'px';
     stage.style.maxWidth = 'none'; // The style sheet limits canvases to the panel, which would undo any zoom above Fit.
     stage.style.height = 'auto';
@@ -356,8 +505,9 @@ export function mountVectorStudio(host) {
     syncSelectionReadout();
     autosave.schedule();
   };
-  const drawNodes = el => {
+  const drawNodes = (el, pixel) => {
     sctx.save();
+    sctx.lineWidth = pixel;
     for (const p of el.points) {
       if (p.c1) { sctx.strokeStyle = '#ff4fa3'; sctx.beginPath(); sctx.moveTo(p.x, p.y); sctx.lineTo(p.c1.x, p.c1.y); sctx.stroke(); }
       if (p.c2) { sctx.strokeStyle = '#ff4fa3'; sctx.beginPath(); sctx.moveTo(p.x, p.y); sctx.lineTo(p.c2.x, p.c2.y); sctx.stroke(); }
@@ -365,10 +515,10 @@ export function mountVectorStudio(host) {
     for (const p of el.points) {
       sctx.fillStyle = '#d3f578';
       sctx.beginPath();
-      sctx.arc(p.x, p.y, Math.max(3, board.w / 400), 0, Math.PI * 2);
+      sctx.arc(p.x, p.y, 4 * pixel, 0, Math.PI * 2);
       sctx.fill();
       sctx.fillStyle = '#111';
-      sctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
+      sctx.fillRect(p.x - 1.5 * pixel, p.y - 1.5 * pixel, 3 * pixel, 3 * pixel);
     }
     sctx.restore();
   };
@@ -376,16 +526,9 @@ export function mountVectorStudio(host) {
     const el = byId(id ?? selectedId);
     if (!el) return;
     pushHistory('Duplicate element');
-    const copy = cloneEl(el);
+    const { svgId, ...copy } = moved(el, 12, 12);
     copy.id = ++elSeq;
     copy.name = el.name + ' copy';
-    if (el.type === 'raw') { copy.bbox = { ...el.bbox, x: el.bbox.x + 12, y: el.bbox.y + 12 }; }
-    else {
-      copy.x = (copy.x || 0) + 12; copy.y = (copy.y || 0) + 12;
-      if (copy.x2 !== undefined) copy.x2 += 12;
-      if (copy.y2 !== undefined) copy.y2 += 12;
-      if (copy.points) copy.points = copy.points.map(p => ({ ...p, c1: p.c1 ? { ...p.c1, x: p.c1.x + 12, y: p.c1.y + 12 } : undefined, c2: p.c2 ? { ...p.c2, x: p.c2.x + 12, y: p.c2.y + 12 } : undefined, x: p.x + 12, y: p.y + 12 }));
-    }
     elements.splice(elements.indexOf(el) + 1, 0, copy);
     selectedId = copy.id;
     renderElements();
@@ -397,21 +540,38 @@ export function mountVectorStudio(host) {
     if (!target) return;
     pushHistory('Delete element');
     elements = elements.filter(e => e.id !== target);
+    // It may be the one that is being drawn or moved.
+    if (shaping?.id === target) shaping = null;
+    if (drag?.id === target) drag = null;
     if (selectedId === target) selectedId = null;
     renderElements();
     renderProps();
     render();
   };
+  let listFrom = 0;
   const renderElements = () => {
     const box = $('[data-element-list]');
-    box.innerHTML = [...elements].reverse().map(el => `<div class="layer-row ${el.id === selectedId ? 'is-active' : ''}" data-el-row="${el.id}">
-      <span class="el-kind">${esc(el.type)}</span>
+    // Thousands of rows would take the browser seconds, so the list shows a part, with the selected element in it.
+    const all = [...elements].reverse(), at = all.findIndex(el => el.id === selectedId);
+    if (at >= 0 && (at < listFrom || at >= listFrom + ROWS)) listFrom = Math.floor(at / ROWS) * ROWS;
+    if (listFrom >= all.length) listFrom = Math.max(0, Math.floor((all.length - 1) / ROWS) * ROWS);
+    const pages = all.length <= ROWS ? '' : `<div class="widget-controls"><button type="button" class="button secondary-button" data-list-step="-1" ${listFrom ? '' : 'disabled'}>Previous</button><span class="muted">${listFrom + 1} to ${Math.min(all.length, listFrom + ROWS)} of ${all.length}</span><button type="button" class="button secondary-button" data-list-step="1" ${listFrom + ROWS < all.length ? '' : 'disabled'}>Next</button></div>`;
+    box.innerHTML = pages + all.slice(listFrom, listFrom + ROWS).map(el => `<div class="layer-row ${el.id === selectedId ? 'is-active' : ''}" data-el-row="${el.id}">
+      <span class="el-kind">${esc(el.type === 'raw' ? el.rawTag : el.type)}</span>
       <input type="text" data-el-name="${el.id}" value="${esc(el.name)}" aria-label="Element name">
       <button type="button" class="icon-button" data-el-forward="${el.id}" title="Bring forward" aria-label="Bring forward">↑</button>
       <button type="button" class="icon-button" data-el-back="${el.id}" title="Send backward" aria-label="Send backward">↓</button>
       <button type="button" class="icon-button" data-el-dup="${el.id}" title="Duplicate" aria-label="Duplicate element">⧉</button>
       <button type="button" class="icon-button" data-el-del="${el.id}" title="Delete" aria-label="Delete element">✕</button>
     </div>`).join('') || '<p class="muted">No elements yet.</p>';
+    box.querySelectorAll('[data-list-step]').forEach(b => b.addEventListener('click', () => {
+      listFrom += Number(b.dataset.listStep) * ROWS;
+      selectedId = all[listFrom].id;
+      renderElements();
+      renderProps();
+      render();
+      (box.querySelector(`[data-list-step="${b.dataset.listStep}"]:enabled`) ?? box.querySelector('[data-list-step]:enabled')).focus();
+    }));
     box.querySelectorAll('[data-el-row]').forEach(row => row.addEventListener('click', event => {
       if (event.target.closest('button,input')) return;
       selectedId = Number(row.dataset.elRow);
@@ -434,9 +594,11 @@ export function mountVectorStudio(host) {
     box.querySelectorAll('[data-el-del]').forEach(b => b.addEventListener('click', () => deleteElement(Number(b.dataset.elDel))));
     box.querySelectorAll('[data-el-name]').forEach(input => input.addEventListener('change', () => {
       const el = byId(Number(input.dataset.elName));
-      if (el) { pushHistory('Rename element'); el.name = input.value; syncSelectionReadout(); }
+      if (el) { pushHistory('Rename element'); change(el, { name: input.value }); syncSelectionReadout(); }
     }));
   };
+  const paintControls = (el, key, label) => `<label>${label} <input type="color" data-pr-${key} value="${esc(hexColor(isSeen(el[key]) ? el[key] : '#000000'))}"></label>
+      <label class="switch"><input type="checkbox" data-pr-no-${key} ${isSeen(el[key]) ? '' : 'checked'}><span></span> No ${label.toLowerCase()}</label>`;
   const renderProps = () => {
     const box = $('[data-props]');
     const el = selected();
@@ -445,56 +607,57 @@ export function mountVectorStudio(host) {
     let extra = '';
     if (el.type === 'text') {
       extra = `<label>Text <input type="text" data-pr-text value="${esc(el.str)}"></label>
-        <label>Size <input type="number" data-pr-size value="${esc(el.size)}" min="6" max="500"></label>`;
+        <label>Size <input type="number" data-pr-size value="${esc(shown(el.size))}" min="6" max="500"></label>
+        <label class="switch"><input type="checkbox" data-pr-bold ${(el.weight ?? 700) >= 600 ? 'checked' : ''}><span></span> Bold</label>`;
     } else if (el.type === 'rect' || el.type === 'ellipse') {
-      extra = `<div class="dock-pair"><label>X <input type="number" data-pr-x value="${Math.round(el.x)}"></label><label>Y <input type="number" data-pr-y value="${Math.round(el.y)}"></label></div>
-        <div class="dock-pair"><label>Width <input type="number" data-pr-w value="${Math.round(el.w)}"></label><label>Height <input type="number" data-pr-h value="${Math.round(el.h)}"></label></div>`;
+      extra = `<div class="dock-pair"><label>X <input type="number" data-pr-x value="${shown(el.x)}"></label><label>Y <input type="number" data-pr-y value="${shown(el.y)}"></label></div>
+        <div class="dock-pair"><label>Width <input type="number" data-pr-w value="${shown(el.w)}"></label><label>Height <input type="number" data-pr-h value="${shown(el.h)}"></label></div>`;
     } else if (el.type === 'line') {
-      extra = `<div class="dock-pair"><label>X1 <input type="number" data-pr-x value="${Math.round(el.x)}"></label><label>Y1 <input type="number" data-pr-y value="${Math.round(el.y)}"></label></div>
-        <div class="dock-pair"><label>X2 <input type="number" data-pr-x2 value="${Math.round(el.x2)}"></label><label>Y2 <input type="number" data-pr-y2 value="${Math.round(el.y2)}"></label></div>`;
+      extra = `<div class="dock-pair"><label>X1 <input type="number" data-pr-x value="${shown(el.x)}"></label><label>Y1 <input type="number" data-pr-y value="${shown(el.y)}"></label></div>
+        <div class="dock-pair"><label>X2 <input type="number" data-pr-x2 value="${shown(el.x2)}"></label><label>Y2 <input type="number" data-pr-y2 value="${shown(el.y2)}"></label></div>`;
     } else if (el.type === 'raw') {
-      extra = `<p class="muted">Imported element (${esc(el.rawTag)}). Move with Select, or delete and redraw.</p>
-        <div class="dock-pair"><label>X <input type="number" data-pr-x value="${Math.round(bb.x)}"></label><label>Y <input type="number" data-pr-y value="${Math.round(bb.y)}"></label></div>`;
+      extra = el.old ? reading ? '<p class="muted" data-still-reading>This shape is still being read.</p>' : '<p class="muted">This shape cannot be read. The exported SVG still has it.</p>' : el.hidden ? `<p class="muted">Hidden in the opened file (${esc(el.rawTag)}). It stays hidden in the exported SVG until you delete it.</p>` : `<p class="muted">Kept as it was in the opened file (${esc(el.rawTag)}). Move it with Select, change its opacity, or delete it.</p>
+        <div class="dock-pair"><label>X <input type="number" data-pr-x value="${shown(bb.x)}"></label><label>Y <input type="number" data-pr-y value="${shown(bb.y)}"></label></div>`;
     } else {
-      extra = `<p class="muted">Bounding box ${Math.round(bb.x)},${Math.round(bb.y)} ${Math.round(bb.w)}×${Math.round(bb.h)}. Use Nodes tool for paths.</p>`;
+      extra = `<p class="muted">Bounding box ${shown(bb.x)},${shown(bb.y)} ${shown(bb.w)}×${shown(bb.h)}. Use Nodes tool for paths.</p>`;
     }
     box.innerHTML = `<div class="dock-head"><span class="dock-title">Properties</span><span class="dock-sub">${esc(el.name)}</span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Properties panel">${icon('down', 15)}</button></div>
       <div class="dock-body">
-      <label>Fill <input type="color" data-pr-fill value="${esc(el.fill || '#3b82f6')}"></label>
-      <label>Stroke <input type="color" data-pr-stroke value="${esc(el.stroke || '#ffffff')}"></label>
-      <label>Stroke width <input type="number" data-pr-sw value="${esc(el.strokeW || 0)}" min="0" max="100"></label>
+      ${el.type === 'raw' ? '' : `${el.type === 'line' ? '' : paintControls(el, 'fill', 'Fill')}
+      ${paintControls(el, 'stroke', el.type === 'line' ? 'Color' : 'Stroke')}
+      <label>Stroke width <input type="number" data-pr-sw value="${esc(el.strokeW || 0)}" min="0" max="100" step="any"></label>`}
       <label>Opacity <input type="range" data-pr-opacity min="0" max="100" value="${Math.round((el.opacity ?? 1) * 100)}"><span data-pr-opacity-value>${Math.round((el.opacity ?? 1) * 100)}%</span></label>
       ${extra}
-      <div class="dock-actions">
+      ${el.type === 'raw' ? '' : `<div class="dock-actions">
         <button type="button" class="button secondary-button" data-pr-topath>Convert to path</button>
         <button type="button" class="button secondary-button" data-pr-nodes>Edit nodes</button>
-      </div>
+      </div>`}
       </div>`;
     const on = (sel, fn) => box.querySelector(sel)?.addEventListener('input', fn);
-    on('[data-pr-fill]', e => { el.fill = e.target.value; render(); });
-    on('[data-pr-stroke]', e => { el.stroke = e.target.value; render(); });
-    on('[data-pr-sw]', e => { el.strokeW = Math.max(0, Number(e.target.value) || 0); render(); });
-    on('[data-pr-opacity]', e => { el.opacity = Number(e.target.value) / 100; box.querySelector('[data-pr-opacity-value]').textContent = e.target.value + '%'; render(); });
-    on('[data-pr-text]', e => { el.str = e.target.value; render(); });
-    on('[data-pr-size]', e => { el.size = Math.max(6, Number(e.target.value) || 48); render(); });
-    on('[data-pr-x]', e => {
-      const v = Number(e.target.value) || 0;
-      if (el.type === 'raw') { const dx = v - bb.x; el.bbox.x = v; el._dx = (el._dx || 0) + dx; }
-      else el.x = v;
+    // The element as it is now: el is what it was when the panel was made.
+    const set = values => { const now = byId(el.id); if (now) { change(now, values); render(); } };
+    for (const key of ['fill', 'stroke']) {
+      on(`[data-pr-${key}]`, e => { set({ [key]: e.target.value }); box.querySelector(`[data-pr-no-${key}]`).checked = false; });
+      on(`[data-pr-no-${key}]`, e => set({ [key]: e.target.checked ? 'none' : box.querySelector(`[data-pr-${key}]`).value }));
+    }
+    on('[data-pr-sw]', e => set({ strokeW: Math.max(0, Number(e.target.value) || 0) }));
+    on('[data-pr-opacity]', e => { box.querySelector('[data-pr-opacity-value]').textContent = e.target.value + '%'; set({ opacity: Number(e.target.value) / 100 }); });
+    on('[data-pr-text]', e => set({ str: e.target.value }));
+    on('[data-pr-size]', e => set({ size: Number(e.target.value) > 0 ? Number(e.target.value) : 48 }));
+    on('[data-pr-bold]', e => set({ weight: e.target.checked ? 700 : 400 }));
+    for (const [key, axis] of [['x', 0], ['y', 1]]) on(`[data-pr-${key}]`, e => {
+      const now = byId(el.id), value = Number(e.target.value) || 0;
+      if (now?.type !== 'raw') { set({ [key]: value }); return; }
+      const by = value - now.bbox[key];
+      replace(now, moved(now, axis ? 0 : by, axis ? by : 0));
       render();
     });
-    on('[data-pr-y]', e => {
-      const v = Number(e.target.value) || 0;
-      if (el.type === 'raw') el.bbox.y = v;
-      else el.y = v;
-      render();
-    });
-    on('[data-pr-w]', e => { el.w = Math.max(1, Number(e.target.value) || 1); render(); });
-    on('[data-pr-h]', e => { el.h = Math.max(1, Number(e.target.value) || 1); render(); });
-    on('[data-pr-x2]', e => { el.x2 = Number(e.target.value) || 0; render(); });
-    on('[data-pr-y2]', e => { el.y2 = Number(e.target.value) || 0; render(); });
-    box.querySelector('[data-pr-topath]').addEventListener('click', () => convertSelected());
-    box.querySelector('[data-pr-nodes]').addEventListener('click', () => {
+    on('[data-pr-w]', e => set({ w: Number(e.target.value) > 0 ? Number(e.target.value) : 1 }));
+    on('[data-pr-h]', e => set({ h: Number(e.target.value) > 0 ? Number(e.target.value) : 1 }));
+    on('[data-pr-x2]', e => set({ x2: Number(e.target.value) || 0 }));
+    on('[data-pr-y2]', e => set({ y2: Number(e.target.value) || 0 }));
+    box.querySelector('[data-pr-topath]')?.addEventListener('click', () => convertSelected());
+    box.querySelector('[data-pr-nodes]')?.addEventListener('click', () => {
       if (el.type !== 'path') { say('Select a path element for node editing.'); return; }
       setTool('nodes');
     });
@@ -502,25 +665,14 @@ export function mountVectorStudio(host) {
   };
   const toPath = el => {
     let pts = null;
-    if (el.type === 'rect') {
-      const { x, y, w: ww, h: hh } = el;
-      pts = [{ x, y }, { x: x + ww, y }, { x: x + ww, y: y + hh }, { x, y: y + hh }];
-    } else if (el.type === 'ellipse') {
-      const cx = el.x + el.w / 2, cy = el.y + el.h / 2, rx = el.w / 2, ry = el.h / 2, k = 0.5523;
-      pts = [
-        { x: cx + rx, y: cy },
-        { x: cx, y: cy + ry, c1: { x: cx + rx * k, y: cy + ry }, c2: { x: cx + rx * k, y: cy + ry } },
-        { x: cx - rx, y: cy, c1: { x: cx - rx * k, y: cy + ry }, c2: { x: cx - rx * k, y: cy + ry } },
-        { x: cx, y: cy - ry, c1: { x: cx - rx * k, y: cy - ry }, c2: { x: cx - rx * k, y: cy - ry } },
-        { x: cx + rx, y: cy, c1: { x: cx + rx * k, y: cy - ry }, c2: { x: cx + rx * k, y: cy - ry } },
-      ];
-    } else if (el.type === 'polygon') pts = el.points.map(p => ({ ...p }));
+    if (el.type === 'rect') pts = rectPoints(el.x, el.y, el.w, el.h, el.rx, el.ry);
+    else if (el.type === 'ellipse') pts = ellipsePoints(el.x + el.w / 2, el.y + el.h / 2, Math.abs(el.w / 2), Math.abs(el.h / 2));
+    else if (el.type === 'polygon') pts = el.points;
     else if (el.type === 'line') pts = [{ x: el.x, y: el.y }, { x: el.x2, y: el.y2 }];
     else return null;
-    return {
-      id: ++elSeq, name: el.name + ' path', type: 'path', points: pts,
-      closed: el.type !== 'line', fill: el.fill, stroke: el.stroke, strokeW: el.strokeW, opacity: el.opacity ?? 1,
-    };
+    // What describes the shape goes. Colors, lines, dashes and opacity stay.
+    const { x, y, w, h, x2, y2, rx, ry, open, ...style } = el;
+    return { ...style, id: ++elSeq, name: el.name + ' path', type: 'path', points: pts, closed: el.type !== 'line' && !open };
   };
   const convertSelected = () => {
     const el = selected();
@@ -572,12 +724,14 @@ export function mountVectorStudio(host) {
     else if (mode === 'top') dy = -bb.y;
     else if (mode === 'bottom') dy = board.h - (bb.y + bb.h);
     else if (mode === 'center-y') dy = (board.h - bb.h) / 2 - bb.y;
-    moveEl(el, dx, dy);
+    replace(el, moved(el, dx, dy));
     renderProps();
     render();
     say('Aligned ' + el.name + '.');
   };
   host.querySelectorAll('[data-align]').forEach(btn => btn.addEventListener('click', () => alignSelected(btn.dataset.align)));
+  // The length of one pixel of the screen on the artboard.
+  const screenPixel = () => board.w / stage.getBoundingClientRect().width;
   const toBoard = event => {
     const rect = stage.getBoundingClientRect();
     return { x: (event.clientX - rect.left) * board.w / rect.width, y: (event.clientY - rect.top) * board.h / rect.height };
@@ -586,59 +740,48 @@ export function mountVectorStudio(host) {
     fill: $('[data-fill]').value, stroke: $('[data-stroke]').value,
     strokeW: Math.max(0, Number($('[data-stroke-w]').value) || 0), opacity: 1,
   });
+  // The topmost element at a place: first one that is painted there, then one with a line close by, then one whose empty
+  // inside is there.
   const hitTest = p => {
-    for (let i = elements.length - 1; i >= 0; i--) {
-      const el = elements[i];
-      const bb = bboxOf(el);
-      if (!bb) continue;
-      const pad = Math.max(4, el.strokeW || 0);
-      if (el.type === 'ellipse') {
-        const cx = el.x + el.w / 2, cy = el.y + el.h / 2;
-        const dx = (p.x - cx) / Math.max(1, Math.abs(el.w / 2)), dy = (p.y - cy) / Math.max(1, Math.abs(el.h / 2));
-        if (dx * dx + dy * dy <= 1.1) return el;
-        continue;
+    const unit = screenPixel();
+    const isIn = (box, pad) => p.x >= box.x - pad && p.x <= box.x + box.w + pad && p.y >= box.y - pad && p.y <= box.y + box.h + pad;
+    const probe = mkCanvas(3, 3).getContext('2d', { willReadFrequently: true });
+    const isPainted = (el, reach) => {
+      const box = bboxOf(el);
+      if (el.type === 'text') return isIn(box, 4 * unit);
+      if (el.type === 'raw') {
+        if (!isIn(box, 4 * unit)) return false;
+        probe.setTransform(1 / unit, 0, 0, 1 / unit, 1.5 - p.x / unit, 1.5 - p.y / unit);
+        drawEl(probe, { ...el, opacity: 1, blend: '' });
+        const isHit = probe.getImageData(0, 0, 3, 3).data.some((value, i) => i % 4 === 3 && value);
+        probe.resetTransform();
+        probe.clearRect(0, 0, 3, 3);
+        return isHit;
       }
-      if (el.type === 'line') {
-        const dx = el.x2 - el.x, dy = el.y2 - el.y;
-        const len2 = dx * dx + dy * dy || 1;
-        let t = ((p.x - el.x) * dx + (p.y - el.y) * dy) / len2;
-        t = Math.max(0, Math.min(1, t));
-        const dist = Math.hypot(p.x - (el.x + dx * t), p.y - (el.y + dy * t));
-        if (dist <= Math.max(5, el.strokeW)) return el;
-        continue;
-      }
-      if (el.type === 'polygon') {
-        let inside = false;
-        const pts = el.points;
-        for (let a = 0, b = pts.length - 1; a < pts.length; b = a++) {
-          if ((pts[a].y > p.y) !== (pts[b].y > p.y) && p.x < (pts[b].x - pts[a].x) * (p.y - pts[a].y) / (pts[b].y - pts[a].y) + pts[a].x) inside = !inside;
-        }
-        if (inside) return el;
-        continue;
-      }
-      if (p.x >= bb.x - pad && p.x <= bb.x + bb.w + pad && p.y >= bb.y - pad && p.y <= bb.y + bb.h + pad) return el;
-    }
-    return null;
+      const path = outlineOf(el);
+      if (isSeen(el.fill) && el.type !== 'line' && probe.isPointInPath(path, p.x, p.y, el.rule || 'nonzero')) return true;
+      if (!isSeen(el.stroke) || !(el.strokeW > 0)) return false;
+      probe.lineWidth = Math.max(el.strokeW, reach);
+      return probe.isPointInStroke(path, p.x, p.y);
+    };
+    const isAround = el => el.type !== 'line' && (isSeen(el.fill) || isSeen(el.stroke) || el.type === 'raw') && (['path', 'raw'].includes(el.type) ? isIn(bboxOf(el), 4 * unit) : el.type !== 'text' && probe.isPointInPath(outlineOf(el), p.x, p.y));
+    const shownOnes = elements.filter(el => !el.hidden);
+    return shownOnes.findLast(el => isPainted(el, unit)) ?? shownOnes.findLast(el => isPainted(el, 10 * unit)) ?? shownOnes.findLast(isAround) ?? null;
   };
-  const moveEl = (el, dx, dy) => {
-    if (el.type === 'raw') { el.bbox.x += dx; el.bbox.y += dy; return; }
-    if (el.type === 'path' || el.type === 'polygon') {
-      for (const p of el.points) {
-        p.x += dx; p.y += dy;
-        if (p.c1) { p.c1.x += dx; p.c1.y += dy; }
-        if (p.c2) { p.c2.x += dx; p.c2.y += dy; }
-      }
-      return;
-    }
-    el.x += dx;
-    el.y += dy;
-    if (el.x2 !== undefined) { el.x2 += dx; el.y2 += dy; }
+  // A copy of an element in another place.
+  const moved = (el, dx, dy) => {
+    if (el.type === 'raw') { const [a, b, c, d, e, f] = el.m; return { ...el, m: [a, b, c, d, e + dx, f + dy], bbox: { ...el.bbox, x: el.bbox.x + dx, y: el.bbox.y + dy } }; }
+    if (el.points) return { ...el, points: mappedPoints([1, 0, 0, 1, dx, dy], el.points) };
+    const next = { ...el, x: el.x + dx, y: el.y + dy };
+    if (el.x2 !== undefined) { next.x2 += dx; next.y2 += dy; }
+    return next;
   };
+  // The polygon or pen path that is being drawn.
+  const shapingEl = () => shaping && byId(shaping.id);
   const finishShaping = () => {
     if (shaping) {
-      const el = shaping.el;
-      if (el.type === 'polygon' && el.points.length < 3) elements = elements.filter(e => e !== el);
-      if (el.type === 'path' && el.points.length < 2) elements = elements.filter(e => e !== el);
+      const el = shapingEl();
+      if (el && el.points.length < (el.type === 'polygon' ? 3 : 2)) elements = elements.filter(e => e !== el);
       shaping = null;
       renderElements();
       renderProps();
@@ -662,7 +805,7 @@ export function mountVectorStudio(host) {
   const nearFirstPoint = (el, p) => {
     const pts = el.points;
     if (!pts?.length) return false;
-    return Math.hypot(p.x - pts[0].x, p.y - pts[0].y) < 10 && pts.length >= 3;
+    return Math.hypot(p.x - pts[0].x, p.y - pts[0].y) < 10 * screenPixel() && pts.length >= 3;
   };
   stage.addEventListener('pointerdown', event => {
     const p = toBoard(event);
@@ -678,57 +821,59 @@ export function mountVectorStudio(host) {
       renderElements();
       renderProps();
       render();
-      if (el) { pushHistory('Move element'); drag = { mode: 'move', el, dx: p.x, dy: p.y, lx: p.x, ly: p.y }; }
+      if (el) { pushHistory('Move element'); drag = { mode: 'move', id: el.id, lx: p.x, ly: p.y }; }
     } else if (tool === 'rect' || tool === 'ellipse') {
       pushHistory('Draw ' + (tool === 'rect' ? 'rectangle' : 'ellipse'));
       const el = { id: ++elSeq, name: tool === 'rect' ? 'Rectangle' : 'Ellipse', type: tool, x: p.x, y: p.y, w: 0, h: 0, ...baseStyle() };
       elements.push(el);
       selectedId = el.id;
-      drag = { mode: 'shape', el, x0: p.x, y0: p.y };
+      drag = { mode: 'shape', id: el.id, x0: p.x, y0: p.y };
       render();
     } else if (tool === 'line') {
       pushHistory('Draw line');
-      const el = { id: ++elSeq, name: 'Line', type: 'line', x: p.x, y: p.y, x2: p.x, y2: p.y, ...baseStyle() };
+      const { fill, ...style } = baseStyle(); // A line has the color that is chosen for fills.
+      const el = { id: ++elSeq, name: 'Line', type: 'line', x: p.x, y: p.y, x2: p.x, y2: p.y, ...style, stroke: fill, fill: 'none', strokeW: Math.max(1, style.strokeW), cap: 'round' };
       elements.push(el);
       selectedId = el.id;
-      drag = { mode: 'line', el };
+      drag = { mode: 'line', id: el.id };
       render();
     } else if (tool === 'polygon') {
-      pushHistory(shaping ? 'Add polygon point' : 'Start polygon');
-      if (!shaping) {
-        const el = { id: ++elSeq, name: 'Polygon', type: 'polygon', points: [], ...baseStyle() };
+      let el = shapingEl();
+      pushHistory(el ? 'Add polygon point' : 'Start polygon');
+      if (!el) {
+        el = { id: ++elSeq, name: 'Polygon', type: 'polygon', points: [], ...baseStyle() };
         elements.push(el);
-        shaping = { el };
+        shaping = { id: el.id };
         selectedId = el.id;
       }
-      if (nearFirstPoint(shaping.el, p)) { shaping.el.points.pop(); finishShaping(); setTool('select'); return; }
-      shaping.el.points.push({ x: p.x, y: p.y });
+      if (nearFirstPoint(el, p)) { change(el, { points: el.points.slice(0, -1) }); finishShaping(); setTool('select'); return; }
+      change(el, { points: [...el.points, { x: p.x, y: p.y }] });
       render();
     } else if (tool === 'pen') {
-      pushHistory(shaping ? 'Add path point' : 'Start path');
-      if (!shaping) {
-        const el = { id: ++elSeq, name: 'Path', type: 'path', points: [{ x: p.x, y: p.y }], closed: false, ...baseStyle() };
+      let el = shapingEl();
+      pushHistory(el ? 'Add path point' : 'Start path');
+      if (!el) {
+        el = { id: ++elSeq, name: 'Path', type: 'path', points: [{ x: p.x, y: p.y }], closed: false, ...baseStyle() };
         elements.push(el);
-        shaping = { el };
+        shaping = { id: el.id };
         selectedId = el.id;
       }
-      if (nearFirstPoint(shaping.el, p)) { shaping.el.points.pop(); shaping.el.closed = true; finishShaping(); setTool('select'); return; }
-      const pt = { x: p.x, y: p.y };
-      shaping.el.points.push(pt);
-      drag = { mode: 'pen-curve', el: shaping.el, pt, x0: p.x };
+      if (nearFirstPoint(el, p)) { change(el, { points: el.points.slice(0, -1), closed: true }); finishShaping(); setTool('select'); return; }
+      change(el, { points: [...el.points, { x: p.x, y: p.y }] });
+      drag = { mode: 'pen-curve', id: el.id, index: el.points.length, x0: p.x };
       render();
     } else if (tool === 'nodes') {
       const el = selected();
       if (!el || el.type !== 'path') { say('Select a path element first (Select tool), then use Nodes.'); return; }
       let best = -1, bestD = 1e9;
       el.points.forEach((pt, i) => { const d = Math.hypot(p.x - pt.x, p.y - pt.y); if (d < bestD) { bestD = d; best = i; } });
-      if (bestD < 12) {
+      if (bestD < 12 * screenPixel()) {
         if (event.altKey) {
-          if (el.points.length > 2) { pushHistory('Delete anchor'); el.points.splice(best, 1); say('Anchor deleted.'); render(); }
+          if (el.points.length > 2) { pushHistory('Delete anchor'); change(el, { points: withoutPoint(el.points, best) }); say('Anchor deleted.'); render(); }
           return;
         }
         pushHistory('Move anchor');
-        drag = { mode: 'node', el, index: best, lx: p.x, ly: p.y, orig: { ...el.points[best], c1: el.points[best].c1 ? { ...el.points[best].c1 } : null, c2: el.points[best].c2 ? { ...el.points[best].c2 } : null }, x0: p.x, y0: p.y };
+        drag = { mode: 'node', id: el.id, index: best, orig: el.points[best], x0: p.x, y0: p.y };
       }
     } else if (tool === 'text') {
       const str = $('[data-text-value]').value;
@@ -737,7 +882,7 @@ export function mountVectorStudio(host) {
       const el = {
         id: ++elSeq, name: 'Text: ' + str.slice(0, 16), type: 'text', str,
         x: p.x, y: p.y, size: Number($('[data-text-size]').value) || 48,
-        font: $('[data-text-font]').value, fill: $('[data-text-fill]').value, stroke: $('[data-stroke]').value, strokeW: 0, opacity: 1,
+        font: $('[data-text-font]').value, weight: 700, fill: $('[data-text-fill]').value, stroke: $('[data-stroke]').value, strokeW: 0, opacity: 1,
       };
       elements.push(el);
       selectedId = el.id;
@@ -755,44 +900,31 @@ export function mountVectorStudio(host) {
       return;
     }
     if (!drag) return;
-    const p = toBoard(event);
+    const p = toBoard(event), el = byId(drag.id);
+    if (!el) return;
     if (drag.mode === 'move') {
-      moveEl(drag.el, p.x - drag.lx, p.y - drag.ly);
+      replace(el, moved(el, p.x - drag.lx, p.y - drag.ly));
       drag.lx = p.x; drag.ly = p.y;
-      render();
     } else if (drag.mode === 'shape') {
-      const el = drag.el;
-      el.x = Math.min(drag.x0, p.x);
-      el.y = Math.min(drag.y0, p.y);
-      el.w = Math.abs(p.x - drag.x0);
-      el.h = Math.abs(p.y - drag.y0);
-      render();
+      change(el, { x: Math.min(drag.x0, p.x), y: Math.min(drag.y0, p.y), w: Math.abs(p.x - drag.x0), h: Math.abs(p.y - drag.y0) });
     } else if (drag.mode === 'line') {
-      drag.el.x2 = p.x;
-      drag.el.y2 = p.y;
-      render();
-    } else if (drag.mode === 'pen-curve') {
-      const pt = drag.pt;
-      const vx = p.x - drag.x0, vy = p.y - drag.y0;
-      if (Math.abs(vx) + Math.abs(vy) > 1) {
-        pt.c1 = { x: pt.x + vx, y: pt.y + vy };
-        pt.c2 = { x: pt.x - vx, y: pt.y - vy };
+      change(el, { x2: p.x, y2: p.y });
+    } else {
+      const put = values => change(el, { points: el.points.map((point, i) => i === drag.index ? { ...point, ...values } : point) });
+      if (drag.mode === 'pen-curve') {
+        const pt = el.points[drag.index], vx = p.x - drag.x0, vy = p.y - drag.y0;
+        if (Math.abs(vx) + Math.abs(vy) > 1) put({ c1: { x: pt.x + vx, y: pt.y + vy }, c2: { x: pt.x - vx, y: pt.y - vy } });
+      } else if (drag.mode === 'node') {
+        const { orig } = drag, dx = p.x - drag.x0, dy = p.y - drag.y0, by = point => ({ x: point.x + dx, y: point.y + dy });
+        put({ ...by(orig), ...orig.c1 ? { c1: by(orig.c1) } : {}, ...orig.c2 ? { c2: by(orig.c2) } : {} });
       }
-      render();
-    } else if (drag.mode === 'node') {
-      const pt = drag.el.points[drag.index];
-      const dx = p.x - drag.x0, dy = p.y - drag.y0;
-      pt.x = drag.orig.x + dx;
-      pt.y = drag.orig.y + dy;
-      if (pt.c1 && drag.orig.c1) { pt.c1.x = drag.orig.c1.x + dx; pt.c1.y = drag.orig.c1.y + dy; }
-      if (pt.c2 && drag.orig.c2) { pt.c2.x = drag.orig.c2.x + dx; pt.c2.y = drag.orig.c2.y + dy; }
-      render();
     }
+    render();
   });
   stage.addEventListener('pointerup', () => {
     panDrag = null;
-    if (drag?.mode === 'shape' || drag?.mode === 'line') {
-      const el = drag.el;
+    const el = byId(drag?.id);
+    if (el && ['shape', 'line'].includes(drag.mode)) {
       const tiny = el.type === 'line' ? Math.hypot(el.x2 - el.x, el.y2 - el.y) < 3 : el.w < 3 || el.h < 3;
       if (tiny) elements = elements.filter(e => e !== el);
       else { renderElements(); renderProps(); }
@@ -803,7 +935,8 @@ export function mountVectorStudio(host) {
   stage.addEventListener('dblclick', event => {
     const p = toBoard(event);
     if (tool === 'pen' || tool === 'polygon') {
-      if (shaping?.el.type === 'path') shaping.el.points.pop();
+      const el = shapingEl();
+      if (el?.type === 'path') change(el, { points: el.points.slice(0, -1) });
       finishShaping();
       setTool('select');
       return;
@@ -811,43 +944,58 @@ export function mountVectorStudio(host) {
     if (tool === 'nodes') {
       const el = selected();
       if (!el || el.type !== 'path' || el.points.length < 2) return;
-      let best = -1, bestD = 1e9;
-      for (let i = 1; i < el.points.length; i++) {
-        const a = el.points[i - 1], b = el.points[i];
-        const dx = b.x - a.x, dy = b.y - a.y;
-        const len2 = dx * dx + dy * dy || 1;
-        let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2;
-        t = Math.max(0, Math.min(1, t));
-        const dist = Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
-        if (dist < bestD) { bestD = dist; best = i; }
+      let best = null, bestD = 14 * screenPixel();
+      for (const segment of segmentsOf(el.points, el.closed)) {
+        const [from, to] = segment.map(i => el.points[i]), steps = to.c1 ? 16 : 1;
+        // A curve is looked at as short lines.
+        for (let i = 0, a = from; i < steps; i++) {
+          const b = i === steps - 1 ? to : pointOn(from, to, (i + 1) / steps), dx = b.x - a.x, dy = b.y - a.y;
+          const t = clampN(((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+          const dist = Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
+          if (dist < bestD) { bestD = dist; best = segment; }
+          a = b;
+        }
       }
-      if (best < 0 || bestD > 14) return;
+      if (!best) return;
       pushHistory('Split segment');
-      const A = el.points[best - 1], B = el.points[best];
-      if (B.c1 && B.c2) {
-        const mid = (u, v) => ({ x: (u.x + v.x) / 2, y: (u.y + v.y) / 2 });
-        const q0 = mid(A, B.c1), q1 = mid(B.c1, B.c2), q2 = mid(B.c2, B);
-        const r0 = mid(q0, q1), r1 = mid(q1, q2), m = mid(r0, r1);
-        const newPt = { x: m.x, y: m.y, c1: q0, c2: r0 };
-        B.c1 = r1;
-        B.c2 = q2;
-        el.points.splice(best, 0, newPt);
-      } else {
-        el.points.splice(best, 0, { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 });
-      }
+      change(el, { points: splitSegment(el.points, best) });
       render();
       say('Segment split. Drag the new anchor.');
     }
   });
-  const serializeEl = el => {
-    const common = `fill="${esc(el.fill)}" stroke="${esc(el.stroke)}" stroke-width="${el.strokeW || 0}" opacity="${el.opacity ?? 1}"`;
-    if (el.type === 'rect') return `<rect x="${r2(el.x)}" y="${r2(el.y)}" width="${r2(el.w)}" height="${r2(el.h)}" ${common}/>`;
-    if (el.type === 'ellipse') return `<ellipse cx="${r2(el.x + el.w / 2)}" cy="${r2(el.y + el.h / 2)}" rx="${r2(Math.abs(el.w / 2))}" ry="${r2(Math.abs(el.h / 2))}" ${common}/>`;
-    if (el.type === 'line') return `<line x1="${r2(el.x)}" y1="${r2(el.y)}" x2="${r2(el.x2)}" y2="${r2(el.y2)}" stroke="${esc(el.fill)}" stroke-width="${Math.max(1, el.strokeW)}" stroke-linecap="round" opacity="${el.opacity ?? 1}"/>`;
-    if (el.type === 'polygon') return `<polygon points="${el.points.map(p => `${r2(p.x)},${r2(p.y)}`).join(' ')}" ${common}/>`;
-    if (el.type === 'path') return `<path d="${pathD(el.points)}${el.closed ? ' Z' : ''}" ${common}/>`;
-    if (el.type === 'text') return `<text x="${r2(el.x)}" y="${r2(el.y)}" font-size="${el.size}" font-family="${esc(el.font)}" fill="${esc(el.fill)}" opacity="${el.opacity ?? 1}">${esc(el.str)}</text>`;
-    if (el.type === 'raw') return `<svg x="${r2(el.bbox.x)}" y="${r2(el.bbox.y)}" width="${r2(el.bbox.w)}" height="${r2(el.bbox.h)}" viewBox="${r2(el.bbox.x)} ${r2(el.bbox.y)} ${r2(el.bbox.w)} ${r2(el.bbox.h)}">${el.rawInner}</svg>`;
+  const attributes = values => Object.entries(values).map(([name, value]) => value === undefined || value === '' ? '' : ` ${name}="${esc(value)}"`).join('');
+  // Values that a file without them means anyway are left out.
+  const other = (value, usual) => value === undefined || value === usual ? undefined : value;
+  const styleOf = el => {
+    const isLined = isSeen(el.stroke) && el.strokeW > 0, isFilled = el.type !== 'line';
+    return attributes({
+      ...isFilled ? { fill: isSeen(el.fill) ? el.fill : 'none', 'fill-opacity': other(el.fillOpacity, 1), 'fill-rule': el.rule } : {},
+      ...isLined ? {
+        stroke: el.stroke, 'stroke-width': num(el.strokeW), 'stroke-opacity': other(el.strokeOpacity, 1), 'stroke-linecap': other(el.cap, 'butt'), 'stroke-linejoin': other(el.join, 'miter'),
+        'stroke-miterlimit': other(miterOf(el), 4), 'stroke-dasharray': el.dash?.map(part => rounded(part, 6)).join(' '), 'stroke-dashoffset': el.dashOffset && num(el.dashOffset),
+      } : {},
+      opacity: other(el.opacity, 1), 'shape-rendering': el.crisp && 'crispEdges',
+    });
+  };
+  const serializeEl = (el, usedIds = new Set()) => {
+    const id = other(usedIds.has(el.svgId) ? undefined : el.svgId);
+    const title = el.title ? `<title>${esc(el.title)}</title>` : '';
+    const tag = (name, place) => `<${name}${attributes({ id, ...place })}${styleOf(el)}${title ? `>${title}</${name}>` : '/>'}`;
+    if (el.type === 'rect') return tag('rect', { x: num(el.x), y: num(el.y), width: num(el.w), height: num(el.h), rx: el.rx && num(el.rx), ry: el.ry && num(el.ry) });
+    if (el.type === 'ellipse') return tag('ellipse', { cx: num(el.x + el.w / 2), cy: num(el.y + el.h / 2), rx: num(Math.abs(el.w / 2)), ry: num(Math.abs(el.h / 2)) });
+    if (el.type === 'line') return tag('line', { x1: num(el.x), y1: num(el.y), x2: num(el.x2), y2: num(el.y2) });
+    if (el.type === 'polygon') return tag(el.open ? 'polyline' : 'polygon', { points: el.points.map(p => `${num(p.x)},${num(p.y)}`).join(' ') });
+    if (el.type === 'path') return tag('path', { d: pathText(el.points, el.closed, places()) });
+    if (el.type === 'text') {
+      const place = { x: num(el.x), y: num(el.y), 'font-size': num(el.size), 'font-family': el.font, 'font-weight': el.weight ?? 700, 'font-style': el.italic && 'italic', 'text-anchor': el.anchor, 'xml:space': /^\s|\s$|\s\s/.test(el.str) ? 'preserve' : undefined };
+      return `<text${attributes({ id, ...place })}${styleOf(el)}>${title}${esc(el.str)}</text>`;
+    }
+    if (el.type === 'raw') {
+      const m = el.m.map((value, i) => i < 4 ? Number(value.toPrecision(8)) : num(value)), isMoved = m.slice(0, 4).join() === '1,0,0,1';
+      const transform = m.join() === IDENTITY.join() ? undefined : isMoved ? `translate(${m[4]} ${m[5]})` : `matrix(${m.join(' ')})`;
+      const around = attributes({ transform, opacity: other(el.opacity, 1) });
+      return around ? `<g${around}>${el.rawInner}</g>` : el.rawInner;
+    }
     return '';
   };
   const showDownload = (blob, name) => {
@@ -861,134 +1009,88 @@ export function mountVectorStudio(host) {
     if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
   };
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'vector-artwork').replace(/\.(svg|png)$/i, '').trim() || 'vector-artwork');
-  const doExportSvg = () => {
-    const bg = boardBg === 'white' ? `<rect width="${board.w}" height="${board.h}" fill="#ffffff"/>\n` : '';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${board.w} ${board.h}" width="${board.w}" height="${board.h}">\n${bg}${elements.map(serializeEl).join('\n')}\n</svg>`;
+  const doExportSvg = async () => {
+    if (reading) await reading;
+    const px = board.px ?? 1, bg = boardBg === 'white' ? `<rect width="${board.w}" height="${board.h}" fill="#ffffff"/>\n` : '';
+    const raws = elements.filter(el => el.type === 'raw'), { defs = {}, sheet = '', about = '' } = extras;
+    const inside = new Set(raws.flatMap(el => [...el.rawInner.matchAll(/ id="([^"]*)"/g)].map(match => match[1].replace(/'/g, '&#39;'))));
+    const ids = new Set(raws.flatMap(el => el.needs ?? []).filter(id => Object.hasOwn(defs, id) && !inside.has(esc(id))));
+    const head = [about, raws.length ? styleBlock(sheet) : '', ids.size ? `<defs>${[...ids].map(id => defs[id]).join('')}</defs>` : ''].filter(Boolean).map(part => part + '\n').join('');
+    const body = elements.map(el => serializeEl(el, ids)).join('\n');
+    const xlink = /\sxlink:/.test(head + body) ? ' xmlns:xlink="http://www.w3.org/1999/xlink"' : '';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg"${xlink} viewBox="0 0 ${board.w} ${board.h}" width="${rounded(board.w * px, 3)}" height="${rounded(board.h * px, 3)}">\n${head}${bg}${body}\n</svg>`;
     showDownload(new Blob([svg], { type: 'image/svg+xml' }), exportBaseName() + '.svg');
     say('SVG exported with ' + elements.length + ' elements.');
   };
   const doExportPng = async () => {
+    if (reading) await reading;
     const scale = clampN(Number($('[data-png-scale]').value) || 2, 1, 4);
-    const canvas = mkCanvas(board.w * scale, board.h * scale);
+    // At 1x, a drawing whose file asks for more than one pixel per unit gets as many as that, within reason.
+    const size = scale * Math.max(1, Math.min(board.px ?? 1, 4096 / Math.max(board.w, board.h))), canvas = mkCanvas(board.w * size, board.h * size);
+    const waiting = elements.filter(el => el.type === 'raw' && !el.hidden).map(el => pictureOf(el));
+    await Promise.all(waiting.map(({ ready }) => ready));
     if (!canvasWorks(canvas)) {
       say(`This browser cannot create a PNG of ${canvas.width}×${canvas.height} pixels. Choose a smaller ${scale > 1 ? 'PNG scale' : 'artboard'}.`);
       return;
     }
     const ctx = canvas.getContext('2d');
-    ctx.scale(scale, scale);
+    ctx.scale(canvas.width / board.w, canvas.height / board.h);
     if (boardBg === 'white') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, board.w, board.h); }
-    for (const el of elements) drawEl(ctx, el);
+    drawAll(ctx);
     let blob;
     try { blob = await imageBlob(canvas); }
     catch (error) { say(error.message); return; }
     showDownload(blob, exportBaseName() + '.png');
-    say('PNG exported at ' + scale + '× (' + canvas.width + '×' + canvas.height + ').');
+    const missing = waiting.filter(({ failed }) => failed).length;
+    say('PNG exported at ' + scale + '× (' + canvas.width + '×' + canvas.height + ').' + (missing ? ` This browser could not draw ${missing} of the kept parts.` : ''));
   };
   $('[data-export-svg]').addEventListener('click', doExportSvg);
   $('[data-export-svg2]').addEventListener('click', doExportSvg);
   $('[data-export-png]').addEventListener('click', doExportPng);
   $('[data-apply-board]').addEventListener('click', () => {
     pushHistory('Resize artboard');
-    board = { w: Math.max(10, Number($('[data-board-w]').value) || board.w), h: Math.max(10, Number($('[data-board-h]').value) || board.h) };
+    const side = (key, now) => { const value = Number($(`[data-board-${key}]`).value) || now; return Math.max(Math.min(10, now), value); };
+    board = { ...board, w: side('w', board.w), h: side('h', board.h) };
+    renderProps();
     render();
     say('Artboard resized to ' + board.w + '×' + board.h + '.');
   });
   $('[data-board-bg]').addEventListener('change', e => { pushHistory('Artboard background'); boardBg = e.target.value; render(); });
   $('[data-zoom-slider]').addEventListener('input', e => { zoomFit = false; zoomScale = Number(e.target.value) / 100; render(); });
   $('[data-zoom-fit]').addEventListener('click', () => { zoomFit = true; render(); });
-  const styleOf = node => {
-    const style = {};
-    const attr = node.getAttribute('style') || '';
-    for (const part of attr.split(';')) {
-      const [k, v] = part.split(':').map(s => s?.trim());
-      if (k && v) style[k] = v;
-    }
-    return {
-      fill: node.getAttribute('fill') || style.fill || '#000000',
-      stroke: node.getAttribute('stroke') || style.stroke || 'none',
-      strokeW: Number(node.getAttribute('stroke-width') || style['stroke-width'] || 0) || 0,
-      opacity: Number(node.getAttribute('opacity') || style.opacity || 1) || 1,
-    };
-  };
+  const readFile = fileOpener(async file => {
+    const drawing = await readDrawing(await svgText(file)).catch(error => { throw new Error(`${file.name} cannot be opened: ${error.message}`); });
+    const { defs, sheet, about } = drawing, from = Object.keys(defs).length || sheet || about ? { defs, sheet, about } : {};
+    const pictureList = drawing.elements.filter(el => el.type === 'raw' && !el.hidden).map(el => pictureOf(el, from));
+    await Promise.all(pictureList.map(({ ready }) => ready));
+    return { ...drawing, from, failed: pictureList.filter(({ failed }) => failed).length };
+  }, say);
+  const count = (number, one, many = one + 's') => `${number} ${number === 1 ? one : many}`;
   onFiles($('[data-open]'), async ([file]) => {
-    try {
-      const text = await file.text();
-      const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
-      const root = doc.querySelector('svg');
-      if (!root || doc.querySelector('parsererror')) throw new Error('parse');
-      autosave.startNew();
-      pushHistory('Open SVG');
-      const vb = (root.getAttribute('viewBox') || '').split(/\s+/).map(Number);
-      if (vb.length === 4 && vb.every(Number.isFinite)) board = { w: Math.round(vb[2]), h: Math.round(vb[3]) };
-      else board = { w: Math.round(Number(root.getAttribute('width')) || 800), h: Math.round(Number(root.getAttribute('height')) || 600) };
-      $('[data-board-w]').value = board.w;
-      $('[data-board-h]').value = board.h;
-      const nodes = [];
-      const collect = parent => {
-        for (const child of parent.children) {
-          if (child.tagName.toLowerCase() === 'g') collect(child);
-          else if (['rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'path', 'text'].includes(child.tagName.toLowerCase())) nodes.push(child);
-        }
-      };
-      collect(root);
-      const scratch = document.createElement('div');
-      scratch.style.cssText = 'position:absolute;visibility:hidden;width:1px;height:1px;overflow:hidden';
-      host.append(scratch);
-      const scratchSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      scratchSvg.setAttribute('viewBox', `0 0 ${board.w} ${board.h}`);
-      scratch.append(scratchSvg);
-      const imported = [];
-      for (const node of nodes) {
-        const tag = node.tagName.toLowerCase();
-        const transform = node.getAttribute('transform') || '';
-        const complexTransform = /(rotate|scale|matrix|skew)/.test(transform);
-        const st = styleOf(node);
-        const a = name => Number(node.getAttribute(name)) || 0;
-        let el = null;
-        if (!complexTransform) {
-          if (tag === 'rect') el = { type: 'rect', x: a('x'), y: a('y'), w: a('width'), h: a('height'), ...st };
-          else if (tag === 'circle') el = { type: 'ellipse', x: a('cx') - a('r'), y: a('cy') - a('r'), w: a('r') * 2, h: a('r') * 2, ...st };
-          else if (tag === 'ellipse') el = { type: 'ellipse', x: a('cx') - a('rx'), y: a('cy') - a('ry'), w: a('rx') * 2, h: a('ry') * 2, ...st };
-          else if (tag === 'line') el = { type: 'line', x: a('x1'), y: a('y1'), x2: a('x2'), y2: a('y2'), ...st };
-          else if (tag === 'polygon' || tag === 'polyline') {
-            const pts = (node.getAttribute('points') || '').trim().split(/[\s,]+/).map(Number);
-            const points = [];
-            for (let i = 0; i + 1 < pts.length; i += 2) points.push({ x: pts[i], y: pts[i + 1] });
-            el = { type: 'polygon', points, ...st };
-          } else if (tag === 'path') {
-            const d = node.getAttribute('d') || '';
-            el = { type: 'path', points: pathFromD(d), closed: /z/i.test(d), ...st };
-          } else if (tag === 'text') {
-            el = {
-              type: 'text', str: node.textContent || '', x: a('x'), y: a('y'),
-              size: a('font-size') || 16, font: node.getAttribute('font-family') || 'sans-serif', ...st,
-            };
-          }
-        }
-        if (!el) {
-          scratchSvg.innerHTML = new XMLSerializer().serializeToString(node);
-          let bb = null;
-          try { bb = scratchSvg.firstElementChild.getBBox(); } catch { bb = null; }
-          if (!bb || !bb.width) continue;
-          const inner = new XMLSerializer().serializeToString(node);
-          const standalone = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${bb.x} ${bb.y} ${bb.width} ${bb.height}" width="${bb.width}" height="${bb.height}">${inner}</svg>`;
-          const img = new Image();
-          img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(standalone);
-          el = { type: 'raw', rawTag: tag, rawInner: inner, bbox: { x: bb.x, y: bb.y, w: bb.width, h: bb.h }, img, fill: '#000000', stroke: 'none', strokeW: 0, opacity: 1 };
-        }
-        el.id = ++elSeq;
-        el.name = tag + ' ' + elSeq;
-        imported.push(el);
-      }
-      scratch.remove();
-      elements = imported;
-      selectedId = elements[0]?.id ?? null;
-      zoomFit = true;
-      renderElements();
-      renderProps();
-      render();
-      say(`Imported ${file.name}: ${imported.length} elements on a ${board.w}×${board.h} artboard.`);
-    } catch { say('Could not parse that SVG.'); }
+    const drawing = await readFile(file);
+    if (!drawing) return;
+    finishShaping();
+    autosave.startNew();
+    pushHistory('Open SVG');
+    board = drawing.board;
+    extras = drawing.from;
+    showBoard();
+    elements = drawing.elements.map(el => { const id = ++elSeq; return { ...el, id, name: el.name || `${el.type === 'raw' ? el.rawTag : el.type} ${id}` }; });
+    selectedId = elements[0]?.id ?? null;
+    drag = null;
+    zoomFit = true;
+    renderElements();
+    renderProps();
+    render();
+    const kept = drawing.fixed.reduce((sum, { count: number }) => sum + number, 0), raws = elements.filter(el => el.type === 'raw').length;
+    const reasons = drawing.fixed.sort((a, b) => b.count - a.count).map(({ reason }) => reason);
+    say([
+      `Imported ${file.name}: ${count(elements.length, 'element')} on a ${rounded(board.w)}×${rounded(board.h)} artboard.`,
+      kept && `${count(kept, 'part')} ${kept === 1 ? 'stays' : 'stay'} as in the file and can be moved, but not edited: ${reasons.slice(0, 4).join(', ')}${reasons.length > 4 ? ' and more' : ''}.`,
+      raws < kept && `There are so many of them that they are put together into ${count(raws, 'element')}.`,
+      removedNote(drawing.removed, file.name),
+      drawing.failed && `This browser could not draw ${count(drawing.failed, 'part')}. The exported SVG still has ${drawing.failed === 1 ? 'it' : 'them'}.`,
+    ].filter(Boolean).join(' '));
   });
   const PRESETS = [['Standard 800×600', 800, 600], ['Square 1080×1080', 1080, 1080], ['Landscape 1920×1080', 1920, 1080], ['Portrait 1080×1920', 1080, 1920], ['Social 1200×630', 1200, 630], ['Poster A4 2480×3508', 2480, 3508]];
   const dialog = $('[data-create-dialog]');
@@ -1030,12 +1132,12 @@ export function mountVectorStudio(host) {
     };
     boardBg = $('[data-create-bg]').value;
     elements = [];
+    extras = {};
     selectedId = null;
     shaping = null;
     drag = null;
     zoomFit = true;
-    $('[data-board-w]').value = board.w;
-    $('[data-board-h]').value = board.h;
+    showBoard();
     $('[data-board-bg]').value = boardBg;
     $('[data-export-name]').value = slug(name, { accents: true, max: 60, fallback: 'vector-artwork' });
     renderElements();
@@ -1089,5 +1191,5 @@ export function mountVectorStudio(host) {
   renderProps();
   render();
   autosave.restore();
-  return () => { autosave.close(); observer.disconnect(); window.removeEventListener('resize', refit); shortcuts.dispose(); links.clear(); };
+  return () => { autosave.close(); readFile.close(); observer.disconnect(); window.removeEventListener('resize', refit); shortcuts.dispose(); links.clear(); };
 }

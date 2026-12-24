@@ -1,7 +1,7 @@
 // Cleaning and shrinking SVG files. readSVG() keeps what the picture needs, including style blocks, style
 // attributes, reused shapes and embedded pictures, and takes out scripts, embedded HTML and everything that
-// points outside the file. cleanCSS(), styleRules(), specificity(), declarations() and withRemovedNotes() can be
-// tested in Node.
+// points outside the file. openSVG() does the same for programs that work with the elements of the file. cleanCSS(),
+// styleRules(), specificity(), declarations() and withRemovedNotes() can be tested in Node.
 const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink', XML = 'http://www.w3.org/XML/1998/namespace';
 const animations = new Set(['animate', 'animateMotion', 'animateTransform', 'set', 'mpath']);
 const listed = text => text.trim().split(/\s+/);
@@ -85,9 +85,9 @@ export function declarations(css) {
   return splitCSS(css, ';').flatMap(part => {
     const at = part.indexOf(':');
     if (at < 1) return [];
-    const value = part.slice(at + 1).trim();
+    const name = part.slice(0, at).trim(), value = part.slice(at + 1).trim();
     const important = /\s*!\s*important$/i.test(value);
-    return [[part.slice(0, at).trim().toLowerCase(), value.replace(/\s*!\s*important$/i, ''), important]];
+    return [[name.startsWith('--') ? name : name.toLowerCase(), value.replace(/\s*!\s*important$/i, ''), important]];
   });
 }
 // Splits a style sheet without comments into [selector or @name, block] pairs, spelled as in the file.
@@ -134,31 +134,73 @@ function parseSVG(source) {
   return new DOMParser().parseFromString(text, 'text/html').querySelector('svg');
 }
 
-// Parts of selectors that look at the address of a link. Quoted texts and escaped characters come first, to pass over them.
-const linkParts = /\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|:(?:(?:-webkit-)?any-)?link(?![\w-])|\[\s*(?:[\w*-]*\|)?href\s*(?:[~|^$*]?=(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^\]"'])*)?\]/gi;
+// Parts of selectors that look at the address of a link, up to the name of the attribute. Quoted texts and escaped
+// characters come first, to pass over them.
+const linkParts = /\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|:(?:(?:-webkit-)?any-)?link(?![\w-])|\[\s*(?:([\w*-]*)\|)?href\s*(?=[\]=~|^$*])/gi;
 const linkMark = 'data-link-rule';
+// The elements that such a part matches, or null when the browser cannot read it. querySelectorAll() knows no prefixes.
+function linkedNodes(source, part, prefix, css) {
+  try {
+    if (part.startsWith(':')) return [...source.querySelectorAll('a[*|href]')];
+    if (!prefix || prefix === '*') return [...source.querySelectorAll(part)];
+    const space = css.match(new RegExp(`@namespace\\s+${prefix}\\s+(?:url\\(\\s*)?["']?([^"')\\s;]+)`, 'i'))?.[1];
+    if (!space) return null;
+    const plain = part.replace(/^\[\s*[\w-]+\|/, '['), probe = source.ownerDocument.createElementNS(SVG, 'a');
+    return [...source.querySelectorAll('[*|href]')].filter(node => {
+      if (!node.hasAttributeNS(space, 'href')) return false;
+      probe.setAttribute('href', node.getAttributeNS(space, 'href'));
+      return probe.matches(plain);
+    });
+  } catch { return null; }
+}
 // Links lose their address and browsers do not match :link in pictures. So the elements that such a part of a selector
 // matches get a mark, and the selector looks for the mark, which weighs the same.
 function markLinks(source, sheets) {
   const parts = new Map(), marks = new Map();
   for (const [style, sheet] of sheets) {
-    const css = sheet.css.replace(linkParts, part => {
-      if (!/^[:[]/.test(part)) return part;
-      if (!parts.has(part)) {
-        let nodes = null;
-        try { nodes = source.querySelectorAll(part.startsWith(':') ? 'a[*|href]' : part.replace(/^\[\s*[\w-]+\|(?!=)/, '[*|')); } catch { /* The browser cannot read it, so it stays as it is. */ }
-        parts.set(part, nodes && parts.size + 1);
-        for (const node of nodes ?? []) marks.set(node, [...marks.get(node) ?? [], parts.size]);
+    let css = '', at = 0;
+    for (let match; (linkParts.lastIndex = at, match = linkParts.exec(sheet.css));) {
+      const [start, prefix = ''] = match, bracket = start[0] === '[';
+      const end = bracket ? pieceEnd(sheet.css, match.index) : linkParts.lastIndex, part = sheet.css.slice(match.index, end);
+      // A bracket that is never closed takes in all the rest.
+      if (bracket && end === sheet.css.length) break;
+      let text = part;
+      if (bracket || start[0] === ':') {
+        const key = prefix && prefix !== '*' ? part + sheet.css.match(/@namespace[^;]*/gi) : part;
+        if (!parts.has(key)) {
+          const nodes = linkedNodes(source, part, prefix, sheet.css);
+          parts.set(key, nodes && parts.size + 1);
+          for (const node of nodes ?? []) marks.set(node, [...marks.get(node) ?? [], parts.size]);
+        }
+        if (parts.get(key)) text = `[${linkMark}~="${parts.get(key)}"]`;
       }
-      return parts.get(part) ? `[${linkMark}~="${parts.get(part)}"]` : part;
-    });
-    sheets.set(style, { ...sheet, css });
+      css += sheet.css.slice(at, match.index) + text;
+      at = end;
+    }
+    sheets.set(style, { ...sheet, css: css + sheet.css.slice(at) });
   }
   return marks;
 }
+// Works off a function* in one go, or in short turns that let the page do other things in between.
+function inOneGo(steps) {
+  for (;;) { const { done, value } = steps.next(); if (done) return value; }
+}
+export async function inTurns(steps, length = 40) {
+  const { port1, port2 } = new MessageChannel(); // Timers wait a second each in a tab in the background.
+  try {
+    for (let from = performance.now(); ;) {
+      const { done, value } = steps.next();
+      if (done) return value;
+      if (performance.now() - from < length) continue;
+      await new Promise(resolve => { port1.onmessage = resolve; port2.postMessage(null); });
+      from = performance.now();
+    }
+  } finally { port1.close(); }
+}
 // Rebuilds a tree without namespace prefixes, editor data and links that leave the file. It works through a list
 // and does not call itself, because files with thousands of nested groups exist.
-function copyTree(source, target, context) {
+const copyTree = (...input) => inOneGo(copySteps(...input));
+function* copySteps(source, target, context) {
   const sheets = context.sheets = new Map([...source.getElementsByTagNameNS(SVG, 'style')].map(node => [node, cleanCSS(node.textContent)]));
   // Rules that count positions or look at neighbours need something in the place of every element that is left out.
   const counted = context.counted = [...sheets.values()].some(({ css }) => /:(?:nth|first|last|only)-|:empty|[+~]/i.test(css));
@@ -168,6 +210,7 @@ function copyTree(source, target, context) {
   for (let next; (next = open.pop());) {
     const [node, copy] = next;
     for (const child of node.childNodes) {
+      yield;
       if (child.nodeType === 3 || child.nodeType === 4) copy.append(target.createTextNode(child.data));
       else if (child.nodeType === 1) {
         const inner = child.namespaceURI === SVG ? copyElement(child, target, context) : null;
@@ -265,14 +308,14 @@ const moreAttributes = listed(`from to requiredextensions limitingconeangle poin
   white-space text-overflow glyph-orientation-vertical glyph-orientation-horizontal enable-background mix-blend-mode isolation inline-size
   font-kerning font-feature-settings font-variation-settings line-height text-align`);
 
+const named = document => [...document.childNodes].some(node => node.nodeType === 7 && node.target === 'xml-stylesheet') ? ['linked style sheets'] : [];
 // Returns { markup, removed }: clean SVG text and plain names for what had to be left out. `still` also drops animations.
 export async function readSVG(source, { still = false } = {}) {
   const parsed = parseSVG(source);
   if (!parsed) throw new Error('Enter a valid SVG document.');
   const { default: purifier } = await import('dompurify');
-  const removed = new Set();
+  const removed = new Set(named(parsed.ownerDocument));
   const target = document.implementation.createDocument(SVG, 'svg');
-  if ([...parsed.ownerDocument.childNodes].some(node => node.nodeType === 7 && node.target === 'xml-stylesheet')) removed.add('linked style sheets');
   const context = { removed, still, depth: 0 };
   const copy = copyTree(parsed, target, context);
   const cleaner = context.counted ? purifier(window) : purifier;
@@ -336,14 +379,12 @@ const presentation = new Set(listed(`alignment-baseline baseline-shift clip-path
 const shorthands = { font: listed('font-style font-variant font-weight font-stretch font-size font-family'), marker: listed('marker-start marker-mid marker-end') };
 const withoutEffect = { 'mix-blend-mode': 'normal', isolation: 'auto', 'text-indent': '0px', 'text-align': 'start', 'text-transform': 'none', 'text-orientation': 'mixed', 'line-height': '' };
 
-// Turns style blocks and style attributes into plain attributes. Returns the document, the font rules to put back, and
-// whether everything could be turned. Hover rules, media queries, animations and variables cannot.
-function inlineStyles(markup) {
-  const document = new DOMParser().parseFromString(markup, 'image/svg+xml');
+// Turns style blocks and style attributes of a document into plain attributes. Returns the font rules to put back, and
+// whether everything could be turned. Hover rules, media queries, animations and variables cannot, and nothing changes
+// then. With `partly` everything else is turned, and `rest` holds the rules that have to stay in a style block.
+function* styleSteps(document, partly = false) {
   const blocks = [...document.querySelectorAll('style')];
   const styled = [...document.querySelectorAll('[style]')];
-  if (!blocks.length && !styled.length) return { document, fonts: '', complete: true };
-  if (/\bvar\(|(?:^|[;{\s])--[\w-]+\s*:/.test(markup)) return { document, fonts: '', complete: false };
   const probe = new CSSStyleSheet();
   probe.insertRule('x{}');
   // The browser reads the values, so that mistakes are dropped as they are on screen. A style attribute of an SVG
@@ -352,23 +393,36 @@ function inlineStyles(markup) {
     style.cssText = css;
     return declarations(style.cssText).flatMap(([name, value, important]) => (shorthands[name] || [name]).map(part => [part, shorthands[name] ? style.getPropertyValue(part) : value, important]));
   };
-  const matched = new Map(), fonts = [], sheet = new CSSStyleSheet();
+  const matched = new Map(), fonts = [], sheet = new CSSStyleSheet(), rest = [], spaces = [];
+  const incomplete = { fonts: '', rest: '', complete: false };
   let order = 0;
   for (const block of blocks) {
-    if (block.getAttribute('media') && !/^(all|screen)$/i.test(block.getAttribute('media').trim())) return { document, fonts: '', complete: false };
+    const media = block.getAttribute('media')?.trim();
+    if (media && !/^(all|screen)$/i.test(media)) {
+      if (!partly) return incomplete;
+      rest.push(`@media ${media}{${block.textContent}}`);
+      continue;
+    }
     // Browsers return the selectors of such a sheet in lower case, which finds no linearGradient. So each rule is read
     // by itself and its selector is taken from the file. Prefixes have to be known to every rule.
     let namespaces = '', known = 0;
     for (const [start, body] of styleRules(block.textContent)) {
+      yield;
       sheet.replaceSync(namespaces + start + body);
       const rule = sheet.cssRules[known];
       if (!rule) continue;
       if (rule instanceof CSSFontFaceRule) { fonts.push(rule.cssText); continue; }
       if (!(rule instanceof CSSStyleRule)) {
-        if (/^@namespace/i.test(rule.cssText) && (rule.prefix || rule.namespaceURI === SVG)) { namespaces += start + body; known++; continue; }
-        return { document, fonts: '', complete: false };
+        if (/^@namespace/i.test(rule.cssText) && (partly || rule.prefix || rule.namespaceURI === SVG)) { namespaces += start + body; known++; spaces.push(start + body); continue; }
+        if (!partly) return incomplete;
+        rest.push(start + body);
+        continue;
       }
-      if (rule.cssRules?.length || /:(?!root\b|not\(|is\(|where\(|nth-|first-|last-|only-|empty\b)/i.test(start.replace(/\\[\s\S]|"[^"]*"|'[^']*'/g, ''))) return { document, fonts: '', complete: false };
+      if (rule.cssRules?.length || /:(?!root\b|not\(|is\(|where\(|nth-|first-|last-|only-|empty\b)/i.test(start.replace(/\\[\s\S]|"[^"]*"|'[^']*'/g, ''))) {
+        if (!partly) return incomplete;
+        rest.push(start + body);
+        continue;
+      }
       const values = read(rule.style.cssText);
       for (const selector of splitCSS(start, ',')) {
         const weight = specificity(selector);
@@ -376,9 +430,14 @@ function inlineStyles(markup) {
         // querySelectorAll() knows no namespace prefixes. The browser that shows the file does, so the block stays.
         let nodes;
         try { nodes = document.querySelectorAll(selector); }
-        catch { return { document, fonts: '', complete: false }; }
+        catch {
+          if (!partly) return incomplete;
+          rest.push(selector + body);
+          continue;
+        }
         const classes = [...selector.matchAll(/\.((?:\\[\da-f]{1,6}\s?|\\[^\n]|[^\s>+~.:#[|*()\\])+)/gi)].map(([, name]) => unescapeCSS(name));
         for (const node of nodes) {
+          yield;
           if (!matched.has(node)) matched.set(node, []);
           matched.get(node).push({ weight, order, values, classes });
         }
@@ -386,29 +445,54 @@ function inlineStyles(markup) {
     }
   }
   for (const node of styled) {
+    yield;
     if (!matched.has(node)) matched.set(node, []);
     matched.get(node).push({ weight: Infinity, order: 0, values: read(node.getAttribute('style'), node.style) });
   }
-  let complete = true;
+  let complete = !rest.length;
   for (const [node, rules] of matched) {
+    yield;
     rules.sort((a, b) => a.weight === b.weight ? a.order - b.order : a.weight - b.weight);
     const result = new Map();
     for (const wanted of [false, true]) for (const { values } of rules) for (const [name, value, important] of values) if (important === wanted) result.set(name, value);
-    const rest = [];
+    const others = [];
     for (const [name, value] of result) {
       const plain = value.replace(/url\("(#[\w.:-]+)"\)/g, 'url($1)');
-      if (presentation.has(name)) node.setAttribute(name, plain);
-      else if (!(name in withoutEffect) || withoutEffect[name] && withoutEffect[name] !== value) rest.push(`${name}:${plain}`);
+      if (presentation.has(name) && !/\bvar\(/.test(value)) node.setAttribute(name, plain);
+      else if (!(name in withoutEffect) || withoutEffect[name] && withoutEffect[name] !== value) others.push(`${name}:${plain}`);
     }
-    if (rest.length) { node.setAttribute('style', rest.join(';')); complete = false; }
+    if (others.length) { node.setAttribute('style', others.join(';')); complete = false; }
     else node.removeAttribute('style');
-    // Class names that did their work go. Others may be used by the page that will show the picture.
-    node.classList.remove(...rules.flatMap(rule => rule.classes ?? []));
+    // Class names that did their work go. Others may be used by the page that will show the picture, or by the rest.
+    if (!rest.length) node.classList.remove(...rules.flatMap(rule => rule.classes ?? []));
     if (!node.classList.length) node.removeAttribute('class');
   }
   for (const block of blocks) block.remove();
-  if (complete) for (const node of document.querySelectorAll(`[${linkMark}]`)) node.removeAttribute(linkMark);
-  return { document, fonts: fonts.join(''), complete };
+  if (complete || partly && !rest.join('').includes(linkMark)) for (const node of document.querySelectorAll(`[${linkMark}]`)) node.removeAttribute(linkMark);
+  return { fonts: fonts.join(''), rest: rest.length ? [...new Set(spaces), ...rest].join('\n') : '', complete };
+}
+function inlineStyles(markup) {
+  const document = new DOMParser().parseFromString(markup, 'image/svg+xml');
+  if (!document.querySelector('style,[style]')) return { document, fonts: '', complete: true };
+  if (/\bvar\(|(?:^|[;{\s])--[\w-]+\s*:/.test(markup)) return { document, fonts: '', complete: false };
+  return { document, ...inOneGo(styleSteps(document)) };
+}
+// Reads an SVG file for a program that works with its elements. `target` is an SVG document, usually in a frame, so that
+// the browser can tell sizes and colors. Its root becomes the drawing, without what readSVG() takes out, and with plain
+// attributes in place of its styles. `fonts` and `rest` are the style rules that cannot be turned into attributes, for a
+// style block. Large files are worked off in short turns, so that the page stays usable.
+export async function openSVG(source, target) {
+  const parsed = parseSVG(source);
+  if (!parsed) throw new Error('Enter a valid SVG document.');
+  await new Promise(resolve => setTimeout(resolve));
+  const removed = new Set(named(parsed.ownerDocument)), context = { removed, still: false, depth: 0 };
+  const root = await inTurns(copySteps(parsed, target, context));
+  checkReuse(root);
+  target.replaceChild(root, target.documentElement);
+  const { fonts, rest } = await inTurns(styleSteps(target, true));
+  // Placeholders for elements that were left out, for rules that count elements.
+  if (!rest) for (const node of [...root.querySelectorAll('metadata')]) node.remove();
+  return { root, removed: [...removed], fonts, rest };
 }
 function deepest(document) {
   const depths = new Map();
