@@ -99,6 +99,20 @@ export function smsInfo(value) {
   return { encoding: gsm ? 'GSM-7' : 'Unicode', units, limit, parts };
 }
 
+// ---- Limits ----
+
+// What the networks allow, in characters.
+export const LIMITS = {
+  'X post': 280, 'Instagram caption': 2200, 'LinkedIn post': 3000, 'TikTok caption': 2200,
+  'YouTube title': 100, 'YouTube description': 5000, 'SEO description': 160,
+};
+// How much of each limit a text uses, as [name, used, limit]. X has its own way of counting. The other limits are compared
+// with the number of characters.
+export function limitsUsed(text) {
+  const used = [...text].length;
+  return Object.entries(LIMITS).map(([name, limit]) => [name, name === 'X post' ? xLength(text) : used, limit]);
+}
+
 // ---- Hashtags ----
 
 // A "#" in the middle of a word or an address is no hashtag. Chinese and Japanese put tags directly behind words.
@@ -193,6 +207,8 @@ function pieces(text, fits) {
   }
   return result;
 }
+// The same for lines of text on a picture: words, the spaces between them, and hashtags and links in one piece.
+export const linePieces = text => pieces(text, () => true);
 // The parts a run longer than a whole post can be cut into: single characters, and the pieces of wholes(), which stay whole
 // if they fit.
 function* parts(unit, fits) {

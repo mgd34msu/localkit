@@ -1,21 +1,14 @@
 import { text, field, files, number, choice, toggle, tool, download } from './schema.js';
 import { readLocal, writeCalendar } from '../shared/ics.js';
 import { countCharacters, countWords } from '../shared/words.js';
-import { findHashtags, smsInfo, splitThread, xLength } from '../shared/social-text.js';
+import { findHashtags, limitsUsed, smsInfo, splitThread } from '../shared/social-text.js';
 
 export const tools = {};
-const limits = {
-  'X post': 280, 'Instagram caption': 2200, 'LinkedIn post': 3000, 'TikTok caption': 2200,
-  'YouTube title': 100, 'YouTube description': 5000, 'SEO description': 160, 'SMS (GSM-7)': 160,
-};
 tools['social-character-counter'] = tool('Compare copy length with common social post and title limits.', [text()], ({ input }) => {
-  const used = [...input].length, sms = smsInfo(input);
-  // X and text messages have their own ways of counting. The other limits are compared with the number of characters.
-  const rows = Object.entries(limits).map(([platform, limit]) => {
-    if (platform === 'X post') return [platform, limit, limit - xLength(input)];
-    if (platform === 'SMS (GSM-7)') return [sms.encoding === 'GSM-7' ? platform : 'SMS (Unicode)', sms.limit, sms.limit - sms.units];
-    return [platform, limit, limit - used];
-  });
+  const sms = smsInfo(input);
+  const rows = limitsUsed(input).map(([platform, used, limit]) => [platform, limit, limit - used]);
+  // Text messages have their own way of counting.
+  rows.push([sms.encoding === 'GSM-7' ? 'SMS (GSM-7)' : 'SMS (Unicode)', sms.limit, sms.limit - sms.units]);
   return { stats: { Characters: countCharacters(input), Words: countWords(input), ...(sms.parts > 1 ? { 'SMS messages': sms.parts } : {}) }, table: { headers: ['Platform', 'Limit', 'Remaining'], rows } };
 }, { live: true });
 for (const id of ['caption-formatter', 'line-break-formatter']) {
@@ -87,18 +80,21 @@ tools['link-in-bio-generator'] = tool('Generate a single-file link-in-bio page.'
   return { preview: html.replace('<head>', '<head><base target="_blank">'), text: html, files: [download('index.html', html, 'text/html')] };
 });
 tools['content-calendar'] = tool('Turn "date | platform | idea" lines into a table and an .ics reminder file.', [text('input', 'Plan lines', '2026-01-05 | Instagram | Post the offline reel\n2026-01-07 | X | Thread: five tools\n2026-01-12 | LinkedIn | Launch note')], ({ input }) => {
-  const rows = [];
-  for (const raw of input.split(/\r?\n/)) {
-    const parts = raw.split('|').map(part => part?.trim());
-    if (parts.length !== 3 || !/^\d{4}-\d{2}-\d{2}$/.test(parts[0])) continue;
-    rows.push(parts);
-  }
-  if (!rows.length) throw new Error('Enter lines in the form "YYYY-MM-DD | Platform | Idea".');
+  const rows = [], skipped = [];
+  input.split(/\r?\n/).forEach((line, index) => {
+    if (!line.trim()) return;
+    // An idea may contain "|" itself.
+    const [first, platform, ...rest] = line.split('|');
+    const parts = /^(\d{4})([-/.])(\d\d?)\2(\d\d?)$/.exec(first.trim());
+    const date = parts && [parts[1], parts[3].padStart(2, '0'), parts[4].padStart(2, '0')].join('-');
+    const reason = !parts ? 'does not begin with a date such as 2026-01-31.' : !readLocal(date) ? `${first.trim()} is not a date in the calendar.` : !rest.length ? 'needs a platform and an idea behind the date, with "|" between them.' : '';
+    if (reason) skipped.push({ input: `Line ${index + 1}: ${line.trim()}`, reason });
+    else rows.push([date, platform.trim(), rest.join('|').trim()]);
+  });
+  if (!rows.length) throw new Error(`Enter lines in the form "YYYY-MM-DD | Platform | Idea".${skipped.length ? ` ${skipped[0].input} – ${skipped[0].reason}` : ''}`);
   rows.sort((a, b) => a[0].localeCompare(b[0]));
-  const wrong = rows.find(([date]) => !readLocal(date));
-  if (wrong) throw new Error(`${wrong[0]} is not a date in the calendar. Correct the line "${wrong.join(' | ')}".`);
   const ics = writeCalendar(rows.map(([date, platform, idea], index) => ({ uid: `content-${index}-${date}@localkit`, title: platform + ': ' + idea, start: date, end: date })), { product: 'Content Calendar' });
-  return { stats: { Posts: rows.length, Platforms: new Set(rows.map(row => row[1])).size }, table: { headers: ['Date', 'Platform', 'Idea'], rows }, files: [download('content-calendar.ics', ics, 'text/calendar')] };
+  return { stats: { Posts: rows.length, Platforms: new Set(rows.map(row => row[1])).size }, table: { headers: ['Date', 'Platform', 'Idea'], rows }, skipped, files: [download('content-calendar.ics', ics, 'text/calendar')] };
 });
 
 tools['thread-splitter'] = tool('Break a long post into a numbered thread with a chosen limit.', [text(), number('limit', 'Characters per post', 280, { min: 16, max: 10000 }), toggle('numbered', 'Number each post', true), toggle('weighted', 'Count as X does: Chinese and emoji 2, each link 23', true)], ({ input, limit, numbered, weighted }) => {

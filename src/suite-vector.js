@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
 import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
@@ -46,7 +47,7 @@ export function mountVectorStudio(host) {
         <button type="button" class="button button-ghost" data-vector-tool="text" aria-pressed="false" title="Text (T): click the artboard to place">${icon('text', 20)}<span class="sr-only">Text</span></button>
       </div>
       <div class="vector-center-col">
-        <div class="stage-scroll" data-stage-wrap><canvas data-stage width="800" height="600" aria-label="Vector canvas"></canvas></div>
+        <div class="stage-scroll" data-stage-wrap><canvas data-stage width="800" height="600" aria-label="Vector canvas" style="display:block;margin:0 auto"></canvas></div>
       </div>
       <aside class="vector-side">
         <div class="editor-group" style="margin-top:0"><strong>Tools</strong>
@@ -203,6 +204,17 @@ export function mountVectorStudio(host) {
   });
   const syncHistBtns = () => {};
   const pushHistory = label => { past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
+  // Every finished change in the Properties panel is one undo step, also while the focus stays on the control.
+  let beforeEdit = null;
+  $('[data-props]').addEventListener('focusin', () => { beforeEdit = snap(); });
+  $('[data-props]').addEventListener('change', () => {
+    if (!beforeEdit) return;
+    past.push({ label: 'Edit properties', snap: beforeEdit });
+    if (past.length > 25) past.shift();
+    future = [];
+    syncHistBtns();
+    beforeEdit = snap();
+  });
   const undo = () => { if (!past.length) return; const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); shaping = null; renderElements(); renderProps(); render(); say('Undo: ' + prev.label); };
   const redo = () => { if (!future.length) return; const nxt = future.pop(); past.push({ label: nxt.label, snap: snap() }); restoreSnap(nxt.snap); syncHistBtns(); shaping = null; renderElements(); renderProps(); render(); say('Redo: ' + nxt.label); };
   const r2 = n => Math.round(n * 100) / 100;
@@ -298,8 +310,9 @@ export function mountVectorStudio(host) {
   };
   const render = () => {
     const wrap = $('[data-stage-wrap]');
-    const availW = Math.max(200, wrap.clientWidth - 24);
-    const displayW = zoomFit ? availW : Math.round(board.w * zoomScale);
+    // Fit shows the whole artboard: the box is as wide as the page allows and as high as its style sheet allows.
+    const roomW = Math.max(200, wrap.clientWidth - 24), roomH = Math.max(100, (parseFloat(getComputedStyle(wrap).maxHeight) || Infinity) - 24);
+    const displayW = zoomFit ? Math.max(1, Math.round(Math.min(roomW, roomH * board.w / board.h))) : Math.round(board.w * zoomScale);
     const viewScale = displayW / board.w;
     // Browsers cannot create very large canvases, so a big artboard is drawn smaller and stretched on screen.
     const drawScale = Math.min(viewScale, 16384 / board.w, 16384 / board.h, Math.sqrt(64000000 / (board.w * board.h)));
@@ -457,17 +470,6 @@ export function mountVectorStudio(host) {
         <button type="button" class="button secondary-button" data-pr-nodes>Edit nodes</button>
       </div>
       </div>`;
-    let focusSnap = null;
-    box.addEventListener('focusin', () => { focusSnap = snap(); });
-    box.addEventListener('change', () => {
-      if (focusSnap) {
-        past.push({ label: 'Edit properties', snap: focusSnap });
-        if (past.length > 25) past.shift();
-        future = [];
-        syncHistBtns();
-        focusSnap = null;
-      }
-    });
     const on = (sel, fn) => box.querySelector(sel)?.addEventListener('input', fn);
     on('[data-pr-fill]', e => { el.fill = e.target.value; render(); });
     on('[data-pr-stroke]', e => { el.stroke = e.target.value; render(); });
@@ -1035,7 +1037,7 @@ export function mountVectorStudio(host) {
     $('[data-board-w]').value = board.w;
     $('[data-board-h]').value = board.h;
     $('[data-board-bg]').value = boardBg;
-    $('[data-export-name]').value = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'vector-artwork';
+    $('[data-export-name]').value = slug(name, { accents: true, max: 60, fallback: 'vector-artwork' });
     renderElements();
     renderProps();
     render();
@@ -1077,7 +1079,9 @@ export function mountVectorStudio(host) {
     else if (act === 'about') say('Vector Studio: element-based SVG drawing with pen paths, node editing, alignment, and SVG or PNG export, entirely in your browser.');
   };
   bindMenus($('[data-menubar]'), runMenuAction);
-  const observer = new ResizeObserver(() => { if (zoomFit) render(); });
+  const refit = () => { if (zoomFit) render(); };
+  const observer = new ResizeObserver(refit);
+  window.addEventListener('resize', refit); // A higher window gives the box more room without changing its size.
   observer.observe($('[data-stage-wrap]'));
   setTool('select');
   syncHistBtns();
@@ -1085,5 +1089,5 @@ export function mountVectorStudio(host) {
   renderProps();
   render();
   autosave.restore();
-  return () => { autosave.close(); observer.disconnect(); shortcuts.dispose(); links.clear(); };
+  return () => { autosave.close(); observer.disconnect(); window.removeEventListener('resize', refit); shortcuts.dispose(); links.clear(); };
 }

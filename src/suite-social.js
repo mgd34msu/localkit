@@ -6,10 +6,13 @@
 // per-platform counters. Undo history covers design edits.
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
-import { imageBlob } from './shared/canvas.js';
+import { drawSmooth, imageBlob } from './shared/canvas.js';
+import { placeHeadline } from './shared/headline.js';
+import { limitsUsed } from './shared/social-text.js';
+import { countCharacters, slug } from './shared/words.js';
 import { bitmapFile, makeAutosaver } from './autosave.js';
 import { isPicture, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const PRESETS = [
   ['Instagram post', 1080, 1080], ['Instagram story', 1080, 1920], ['X post', 1600, 900],
@@ -17,7 +20,10 @@ const PRESETS = [
   ['YouTube thumbnail', 1280, 720], ['YouTube banner', 2560, 1440], ['OG image', 1200, 630],
   ['Profile picture', 512, 512],
 ];
-const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'social-design';
+// The dashed guides: headlines stay inside the first one.
+const GUIDES = [0.05, 0.14];
+const ALIGN_AT = { left: GUIDES[0], center: 0.5, right: 1 - GUIDES[0] };
+const headlineOf = (str, y) => ({ str, x: 0.5, y, size: 0.07, color: '#ffffff', align: 'center', weight: '800' });
 const MENUS = [
   ['File', [['New design…', 'create'], ['Open subject image…', 'open'], ['Export this size (PNG)', 'exp-current'], ['Export all sizes (ZIP)', 'exp-all']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Add headline', 'add-text'], ['Duplicate headline', 'dup-text'], ['Delete headline', 'del-text']]],
@@ -25,6 +31,11 @@ const MENUS = [
   ['View', [['Zoom fit', 'zoom-fit'], ['Zoom 100%', 'zoom-100'], ['Hand tool', 'tool:hand'], ['Toggle safe-area guides', 'guides']]],
   ['Help', [['Keyboard shortcuts', 'shortcuts'], ['About Social Studio', 'about']]],
 ];
+
+const RIGHT_TO_LEFT = /^\P{L}*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u;
+const NAMING = { accents: true, max: 60 };
+// "#one, two" as ['#one', '#two']
+const readHashtags = value => value.split(/[\s,，、;；]+|(?<=[^\s#＃])(?=[#＃][^\s#＃])/).map(tag => tag.replace(/^[#＃]+/, '')).filter(Boolean).map(tag => '#' + tag);
 
 export function mountSocialStudio(host) {
   host.innerHTML = `<div class="widget-panel social-studio social-editor">
@@ -37,7 +48,7 @@ export function mountSocialStudio(host) {
       <span class="muted" data-design-summary></span>
       <button type="button" class="button secondary-button" data-undo-btn>Undo</button>
       <button type="button" class="button secondary-button" data-redo-btn>Redo</button>
-      <label style="margin:0">Zoom <input type="range" min="25" max="300" value="100" data-zoom-slider aria-label="Preview zoom"> <span data-zoom-pct>Fit</span></label>
+      <label style="margin:0">Zoom <input type="range" min="5" max="300" value="100" data-zoom-slider aria-label="Preview zoom"> <span data-zoom-pct>Fit</span></label>
       <button type="button" class="button secondary-button" data-zoom-fit>Fit</button>
     </div>
     <p role="status">Open a subject image or design on the gradient alone.</p>
@@ -147,7 +158,7 @@ export function mountSocialStudio(host) {
     .social-editor .social-studio-layout { display: grid; grid-template-columns: 84px 320px minmax(0, 1fr); gap: 12px; align-items: start; }
     .social-editor .social-center-col { min-width: 0; grid-column: 3; grid-row: 1; }
     .social-editor .social-inspector { grid-column: 2; grid-row: 1; }
-    .social-editor .stage-scroll { overflow: auto; max-height: 560px; background: var(--rail); border-radius: 8px; padding: 10px; display: grid; place-items: safe center; }
+    .social-editor .stage-scroll { overflow: auto; max-height: clamp(260px, 74 * var(--vh), 760px); background: var(--rail); border-radius: 8px; padding: 10px; display: grid; place-items: safe center; }
     .social-editor [data-stage] { max-width: none; border-radius: 6px; box-shadow: 0 2px 14px rgba(0,0,0,.35); cursor: grab; touch-action: none; }
     .social-editor [data-stage].panning { cursor: grabbing; }
     .social-editor .social-inspector { display: flex; flex-direction: column; gap: 12px; }
@@ -155,7 +166,7 @@ export function mountSocialStudio(host) {
     .social-editor .create-backdrop[hidden] { display: none; }
     .social-editor .create-dialog { position: static; display: block; place-items: normal; background: var(--panel); border-radius: 12px; padding: 22px; width: min(560px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }
     .social-editor .create-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
-    .social-studio .editor-menubar { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; position: relative; z-index: 30; }
+    .social-studio .editor-menubar { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; position: relative; z-index: 3; }
     .social-studio .menu { position: relative; }
     .social-studio .menu > button { background: none; border: 0; color: inherit; padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
     .social-studio .menu > button:hover { background: var(--rail); }
@@ -164,30 +175,29 @@ export function mountSocialStudio(host) {
     .social-studio .menu-list button:hover { background: var(--rail); }
     .social-studio .editor-contextbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; }
     .social-studio .spacer { flex: 1; }
-    @media (max-width: 900px) { .social-editor .social-studio-layout { grid-template-columns: 1fr; } .social-editor .social-center-col, .social-editor .social-inspector { grid-area: auto; } .social-editor .is-fit { max-width: 100%; max-height: 538px; } }
+    @media (max-width: 900px) { .social-editor .social-studio-layout { grid-template-columns: 1fr; } .social-editor .social-center-col, .social-editor .social-inspector { grid-area: auto; } }
   </style>`;
   const $ = (s, r = host) => r.querySelector(s);
   const $$ = (s, r = host) => [...r.querySelectorAll(s)];
   const stage = $('[data-stage]'), wrap = $('[data-stage-wrap]'), status = $('[role=status]');
   const setStatus = t => { status.textContent = t; };
   const links = fileLinks();
-  let subject = null, subjectName = '', designName = '';
-  let texts = [{ str: 'Big launch day', x: 0.5, y: 0.82, size: 0.07, color: '#ffffff', align: 'center', weight: '800' }];
-  let selectedText = 0, tool = 'select', zoomFactor = 1;
-  let undoStack = [], redoStack = [];
-  const snapshot = () => JSON.stringify({
-    subjectName, designName, texts, selectedText,
+  // The picture is { name, bitmap }. While the picture of a stored design is still being read, `bitmap` is null.
+  let subject = null, designName = '';
+  let texts = [headlineOf('Big launch day', 0.82)], placed = [];
+  let selectedText = 0, tool = 'select';
+  let zoom = null; // null fits the preview into its box, 1 shows one pixel of the picture as one pixel
+  const design = () => ({
+    designName, texts: texts.map(t => ({ ...t })),
     preset: +$('[data-preset]').value, fit: $('[data-fit]').value, circle: $('[data-circle]').checked,
     guides: $('[data-guides]').checked, vignette: +$('[data-vignette]').value,
     bgMode: $('[data-bg-mode]').value, bgA: $('[data-bg-a]').value, bgB: $('[data-bg-b]').value,
     pattern: $('[data-pattern]').value, caption: $('[data-caption]').value, hashtags: $('[data-hashtags]').value,
   });
-  const bitmapRef = () => subject;
-  function applyState(json, keepBitmap) {
-    const s = JSON.parse(json);
-    if (!keepBitmap && s.subjectName !== subjectName) { subject = null; subjectName = s.subjectName || ''; }
+  function showDesign(s) {
     designName = s.designName || '';
-    texts = s.texts; selectedText = Math.min(s.selectedText || 0, texts.length - 1);
+    texts = s.texts.map(t => ({ ...t }));
+    selectedText = Math.max(0, Math.min(selectedText, texts.length - 1));
     $('[data-preset]').value = String(s.preset ?? 0);
     if (s.fit) $('[data-fit]').value = s.fit;
     $('[data-circle]').checked = !!s.circle;
@@ -200,139 +210,188 @@ export function mountSocialStudio(host) {
     $('[data-caption]').value = s.caption || ''; $('[data-hashtags]').value = s.hashtags || '';
     refreshAll();
   }
-  function pushHistory() { undoStack.push({ json: snapshot(), bmp: bitmapRef() }); if (undoStack.length > 40) undoStack.shift(); redoStack = []; syncUndoButtons(); }
+  // Which headline is selected is no step of its own. Undo and redo select the one that they change.
+  const history = createHistory({
+    limit: 40,
+    capture: () => ({ ...design(), subject }),
+    restore(state) {
+      const changed = state.texts.findIndex((t, i) => !sameState(t, texts[i]));
+      if (changed >= 0) selectedText = changed;
+      subject = state.subject;
+      drag = null;
+      showDesign(state);
+    },
+    onChange: ({ canUndo, canRedo }) => { $('[data-undo-btn]').disabled = !canUndo; $('[data-redo-btn]').disabled = !canRedo; },
+  });
   let restored; // ends when the picture of the stored design is there
   const autosave = makeAutosaver('autosave-social', {
     host, say: setStatus,
-    capture: file => ({ state: JSON.parse(snapshot()), hasSubject: Boolean(subject), ...(subject && { subjectFile: file('subject', subject, bitmapFile(subject)) }) }),
+    capture: file => ({
+      state: { subjectName: subject?.name || '', selectedText, ...design() }, hasSubject: Boolean(subject?.bitmap),
+      ...(subject?.bitmap && { subjectFile: file('subject', subject.bitmap, bitmapFile(subject.bitmap)) }),
+    }),
     title: ({ state }) => state?.designName || state?.subjectName || state?.texts?.find(t => t.str?.trim())?.str || 'Design',
     restore({ state, hasSubject, subjectFile = 'social-subject' }, session) {
-      if (!state) return undefined;
-      subject = null;
-      subjectName = state.subjectName || '';
-      undoStack = [];
-      redoStack = [];
-      syncUndoButtons();
-      applyState(JSON.stringify(state), true);
+      if (!Array.isArray(state?.texts)) return undefined;
+      state.texts = state.texts.filter(t => typeof t?.str === 'string');
+      const own = subject = hasSubject ? { name: state.subjectName || '', bitmap: null } : null;
+      selectedText = state.selectedText || 0;
+      showDesign(state);
+      history.reset();
       setStatus('Restored your autosaved design.');
-      if (!hasSubject) return undefined;
+      if (!own) return undefined;
       restored = (async () => {
         const blob = await session.file(subjectFile);
-        const picture = blob && await createImageBitmap(blob).catch(() => null);
-        if (session.stopped) return;
-        if (!picture) { setStatus('Restored your autosaved design. Its picture is no longer stored.'); return; }
-        subject = picture;
-        session.link(subject, subjectFile);
+        own.bitmap = blob && await createImageBitmap(blob).catch(() => null);
+        if (session.stopped) { if (subject === own) refreshAll(); return; }
+        if (own.bitmap) session.link(own.bitmap, subjectFile);
+        else { own.name = ''; setStatus('Restored your autosaved design. Its picture is no longer stored.'); }
         refreshAll();
       })();
       return restored;
     },
   });
-  function undo() { if (!undoStack.length) { setStatus('Nothing to undo.'); return; } const cur = { json: snapshot(), bmp: bitmapRef() }; const prev = undoStack.pop(); redoStack.push(cur); subject = prev.bmp; applyState(prev.json, true); syncUndoButtons(); setStatus('Undone.'); }
-  function redo() { if (!redoStack.length) { setStatus('Nothing to redo.'); return; } const cur = { json: snapshot(), bmp: bitmapRef() }; const next = redoStack.pop(); undoStack.push(cur); subject = next.bmp; applyState(next.json, true); syncUndoButtons(); setStatus('Redone.'); }
-  function syncUndoButtons() { $('[data-undo-btn]').disabled = !undoStack.length; $('[data-redo-btn]').disabled = !redoStack.length; }
-  let pendingSnap = null;
-  host.addEventListener('focusin', e => { if (e.target.matches('input, select, textarea')) pendingSnap = snapshot(); });
-  host.addEventListener('change', e => {
-    if (pendingSnap && e.target.matches('[data-preset], [data-fit], [data-circle], [data-guides], [data-vignette], [data-bg-mode], [data-bg-a], [data-bg-b], [data-pattern], [data-caption], [data-hashtags], [data-text-weight], [data-text-str], [data-text-color], [data-text-size], [data-text-y]')) {
-      undoStack.push({ json: pendingSnap, bmp: bitmapRef() }); if (undoStack.length > 40) undoStack.shift(); redoStack = []; syncUndoButtons(); pendingSnap = null;
-      if (e.target.matches('[data-text-weight]')) { const t = texts[selectedText]; if (t) { t.weight = e.target.value; renderPreview(); } }
-    }
-  });
+  const undo = () => { if (!history.canUndo) { setStatus('Nothing to undo.'); return; } history.undo(); setStatus('Undone.'); };
+  const redo = () => { if (!history.canRedo) { setStatus('Nothing to redo.'); return; } history.redo(); setStatus('Redone.'); };
+  // Moving a slider, choosing a color and typing are one step each: `change` tells that they have ended. A press on a
+  // slider moves it before the text field that had the focus reports its change, which does not end the new step.
+  const CONTROLS = ['preset', 'fit', 'circle', 'guides', 'vignette', 'bg-mode', 'bg-a', 'bg-b', 'pattern', 'caption', 'hashtags', 'text-weight', 'text-str', 'text-color', 'text-size', 'text-y'];
+  let moving = '';
+  const onControl = ({ target, type }) => {
+    const name = CONTROLS.find(name => target.hasAttribute(`data-${name}`));
+    if (!name) return;
+    const merge = `${name} ${target.getAttribute(`data-${name}`) || selectedText}`;
+    if (history.commit(name, { merge })) moving = merge;
+    if (type === 'change' && moving === merge) history.seal();
+  };
+  host.addEventListener('input', onControl);
+  host.addEventListener('change', onControl);
 
+  // Draws the design as it is exported and returns where the headlines are.
   function paintDesign(ctx, pw, ph) {
-    const preset = PRESETS[+$('[data-preset]').value] || PRESETS[0];
     const [bgA, bgB] = [$('[data-bg-a]').value, $('[data-bg-b]').value];
     const mode = $('[data-bg-mode]').value;
     if (mode === 'solid') { ctx.fillStyle = bgA; ctx.fillRect(0, 0, pw, ph); }
     else if (mode === 'gradient') { const g = ctx.createLinearGradient(0, 0, pw, ph); g.addColorStop(0, bgA); g.addColorStop(1, bgB); ctx.fillStyle = g; ctx.fillRect(0, 0, pw, ph); }
     else if (mode === 'pattern') {
       ctx.fillStyle = bgB; ctx.fillRect(0, 0, pw, ph);
-      ctx.fillStyle = bgA; ctx.globalAlpha = 0.35;
+      ctx.fillStyle = ctx.strokeStyle = bgA; ctx.globalAlpha = 0.35;
       const pat = $('[data-pattern]').value, step = Math.max(24, pw * 0.045);
       if (pat === 'dots') { for (let x = step / 2; x < pw; x += step) for (let y = step / 2; y < ph; y += step) { ctx.beginPath(); ctx.arc(x, y, step * 0.16, 0, Math.PI * 2); ctx.fill(); } }
-      else if (pat === 'stripes') { ctx.save(); ctx.beginPath(); ctx.rect(0, 0, pw, ph); ctx.clip(); ctx.translate(pw / 2, ph / 2); ctx.rotate(-Math.PI / 5); for (let x = -pw; x < pw; x += step * 1.6) ctx.fillRect(x, -ph, step * 0.55, ph * 2); ctx.restore(); }
+      else if (pat === 'stripes') { ctx.save(); ctx.beginPath(); ctx.rect(0, 0, pw, ph); ctx.clip(); ctx.translate(pw / 2, ph / 2); ctx.rotate(-Math.PI / 5); const reach = Math.hypot(pw, ph) / 2, gap = step * 1.6; for (let x = -pw + Math.floor((pw - reach) / gap) * gap; x < reach; x += gap) ctx.fillRect(x, -reach, step * 0.55, reach * 2); ctx.restore(); }
       else { ctx.lineWidth = Math.max(1, pw * 0.002); for (let x = 0; x <= pw; x += step) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ph); ctx.stroke(); } for (let y = 0; y <= ph; y += step) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke(); } }
       ctx.globalAlpha = 1;
     }
-    if (subject) {
+    const picture = subject?.bitmap;
+    if (picture) {
       ctx.save();
       if ($('[data-circle]').checked) { ctx.beginPath(); ctx.arc(pw / 2, ph / 2, Math.min(pw, ph) / 2, 0, Math.PI * 2); ctx.clip(); }
-      if ($('[data-fit]').value === 'cover') {
-        const sc = Math.max(pw / subject.width, ph / subject.height);
-        ctx.drawImage(subject, (pw - subject.width * sc) / 2, (ph - subject.height * sc) / 2, subject.width * sc, subject.height * sc);
-      } else {
-        const sc = Math.min(pw / subject.width, ph / subject.height);
-        ctx.drawImage(subject, (pw - subject.width * sc) / 2, (ph - subject.height * sc) / 2, subject.width * sc, subject.height * sc);
-      }
+      const sc = Math[$('[data-fit]').value === 'cover' ? 'max' : 'min'](pw / picture.width, ph / picture.height);
+      drawSmooth(ctx, picture, (pw - picture.width * sc) / 2, (ph - picture.height * sc) / 2, picture.width * sc, picture.height * sc);
       ctx.restore();
     }
     const vig = +$('[data-vignette]').value;
     if (vig > 0) { const g = ctx.createRadialGradient(pw / 2, ph / 2, Math.min(pw, ph) / 2, pw / 2, ph / 2, Math.max(pw, ph) * 0.72); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${(vig / 100 * 0.55).toFixed(2)})`); ctx.fillStyle = g; ctx.fillRect(0, 0, pw, ph); }
-    for (const t of texts) {
-      if (!t.str.trim()) continue;
+    return texts.map(t => {
+      const weight = t.weight || '800';
+      const useSize = size => { ctx.font = `${weight} ${size}px system-ui, sans-serif`; };
+      const at = placeHeadline({ text: t.str, x: t.x * pw, y: t.y * ph, size: t.size * ph, align: t.align || 'center', width: pw, height: ph, margin: GUIDES[0] }, (part, size) => { useSize(size); return ctx.measureText(part).width; });
+      if (!at) return null;
+      useSize(at.size);
       ctx.fillStyle = t.color; ctx.textAlign = t.align || 'center'; ctx.textBaseline = 'middle';
-      ctx.font = `${t.weight || '800'} ${t.size * ph}px system-ui, sans-serif`;
+      ctx.direction = RIGHT_TO_LEFT.test(t.str) ? 'rtl' : 'ltr';
       ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = ph * 0.008;
-      ctx.fillText(t.str, t.x * pw, t.y * ph, pw * 0.92);
+      for (const line of at.lines) ctx.fillText(line.text, at.x, line.y);
       ctx.shadowBlur = 0;
-    }
-    if ($('[data-guides]').checked) {
-      ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = Math.max(1, pw * 0.0015); ctx.setLineDash([pw * 0.012, pw * 0.008]);
-      for (const f of [0.05, 0.14, 0.86, 0.95]) { ctx.strokeRect(pw * f, ph * f, pw * (1 - 2 * f), ph * (1 - 2 * f)); }
-      ctx.setLineDash([]);
-    }
-    return preset;
+      return at;
+    });
   }
+  const presetNow = () => PRESETS[+$('[data-preset]').value] || PRESETS[0];
+  function fitScale(pw, ph) {
+    const style = getComputedStyle(wrap), px = name => parseFloat(style[name]) || 0;
+    const across = wrap.offsetWidth - px('paddingLeft') - px('paddingRight') - px('borderLeftWidth') - px('borderRightWidth');
+    const down = px('maxHeight') - px('paddingTop') - px('paddingBottom') - px('borderTopWidth') - px('borderBottomWidth');
+    return Math.min(1, Math.max(40, across) / pw, Math.max(40, down) / ph);
+  }
+  let fitted = 0; // the scale that the preview fits its box with
   function renderPreview() {
-    const preset = PRESETS[+$('[data-preset]').value] || PRESETS[0];
-    const [, pw, ph] = preset;
-    const base = Math.min(760 / pw, 760 / ph, 1);
-    let scale = base * zoomFactor;
-    if (pw * scale > 2600 || ph * scale > 2600) scale = Math.min(2600 / pw, 2600 / ph);
-    const off = mkCanvas(pw, ph);
-    paintDesign(off.getContext('2d'), pw, ph);
-    stage.classList.toggle('is-fit', zoomFactor === 1);
-    stage.width = Math.round(pw * scale); stage.height = Math.round(ph * scale);
+    const preset = presetNow(), [, pw, ph] = preset;
+    fitted = fitScale(pw, ph);
+    const scale = zoom ?? fitted;
+    const full = mkCanvas(pw, ph);
+    placed = paintDesign(full.getContext('2d'), pw, ph);
+    // Above this size the preview is stretched on screen instead of getting more pixels.
+    const drawn = Math.min(scale, 2600 / pw, 2600 / ph);
+    stage.width = Math.round(pw * drawn); stage.height = Math.round(ph * drawn);
+    stage.style.width = `${Math.round(pw * scale)}px`; stage.style.height = `${Math.round(ph * scale)}px`;
     const ctx = stage.getContext('2d');
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(off, 0, 0, stage.width, stage.height);
-    // selection box around the selected headline (display space)
-    const t = texts[selectedText];
-    if (t && t.str.trim()) {
-      ctx.strokeStyle = '#ffb020'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
-      const w = Math.min(stage.width * 0.92, ctx.measureText(t.str).width + 260 * scale);
-      const h = t.size * ph * scale * 1.5 + 12;
-      const cx = t.x * stage.width, cy = t.y * stage.height;
-      const x = t.align === 'left' ? cx : t.align === 'right' ? cx - w : cx - w / 2;
-      ctx.strokeRect(x, cy - h / 2, w, h); ctx.setLineDash([]);
+    drawSmooth(ctx, full, 0, 0, stage.width, stage.height);
+    // Guides and the frame around the selected headline belong to the preview only.
+    if ($('[data-guides]').checked) {
+      ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = Math.max(1, pw * 0.0015 * drawn); ctx.setLineDash([pw * 0.012 * drawn, pw * 0.008 * drawn]);
+      for (const f of GUIDES) ctx.strokeRect(stage.width * f, stage.height * f, stage.width * (1 - 2 * f), stage.height * (1 - 2 * f));
     }
-    $('[data-design-summary]').textContent = `${preset[0]} · ${preset[1]}×${preset[2]}${subject ? ` · ${subjectName}` : ''}${texts[selectedText] ? ` · headline: ${texts[selectedText].str.slice(0, 24)}` : ''}`;
-    $('[data-export-name]').textContent = `Current file: ${exportBase()}-${slug(preset[0])}.png`;
-    $('[data-zoom-pct]').textContent = zoomFactor === 1 ? 'Fit' : `${Math.round(zoomFactor * 100)}%`;
+    const at = placed[selectedText];
+    if (at) {
+      ctx.strokeStyle = '#ffb020'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+      ctx.strokeRect(at.left * drawn - 6, at.top * drawn - 2, at.width * drawn + 12, at.height * drawn + 4);
+    }
+    $('[data-design-summary]').textContent = `${preset[0]} · ${pw}×${ph}${subject?.name ? ` · ${subject.name}` : ''}${texts[selectedText] ? ` · headline: ${texts[selectedText].str.slice(0, 24)}` : ''}${at && at.size < texts[selectedText].size * ph - 0.5 ? ' (smaller, to fit)' : ''}`;
+    $('[data-export-name]').textContent = `Current file: ${exportName()}`;
+    $('[data-zoom-pct]').textContent = zoom === null ? 'Fit' : `${Math.round(scale * 100)}%`;
+    $('[data-zoom-slider]').value = String(Math.round(scale * 100));
     autosave.schedule();
   }
-  function exportBase() { return slug(designName || (subjectName ? subjectName.replace(/\.[^.]+$/, '') : 'social-design')); }
+  // Names of designs and pictures keep the letters of every script.
+  const exportName = () => `${slug(designName, NAMING) || slug((subject?.name || '').replace(/\.[^.]+$/, ''), NAMING) || 'social-design'}-${slug(presetNow()[0])}.png`;
   function compose(pw, ph) { const c = mkCanvas(pw, ph); paintDesign(c.getContext('2d'), pw, ph); return c; }
   function renderTextList() {
     const list = $('[data-text-list]');
+    // The control that has the focus is made again. The focus goes to its successor.
+    const active = list.contains(document.activeElement) ? document.activeElement : null;
+    const kind = active?.getAttributeNames().find(name => name.startsWith('data-text-')), at = kind && active.getAttribute(kind);
     list.innerHTML = texts.map((t, i) => `<div class="social-panel" style="margin:6px 0;${i === selectedText ? 'outline:2px solid #ffb020' : ''}">
       <div class="widget-controls">
         <button type="button" class="button secondary-button" data-text-select="${i}" aria-pressed="${i === selectedText}">Select</button>
-        <label style="flex:1">Text <input type="text" data-text-str="${i}" value="${esc(t.str)}"></label>
+        <label style="flex:1 1 100%">Text <input type="text" data-text-str="${i}" value="${esc(t.str)}"></label>
         <label>Color <input type="color" data-text-color="${i}" value="${esc(t.color)}"></label>
         <label>Size % <input type="range" min="2" max="18" value="${Math.round(t.size * 100)}" data-text-size="${i}"></label>
         <label>Vertical % <input type="range" min="4" max="96" value="${Math.round(t.y * 100)}" data-text-y="${i}"></label>
         <button type="button" class="button secondary-button" data-text-dup="${i}" title="Duplicate headline">Duplicate</button>
         <button type="button" class="button secondary-button" data-text-del="${i}" title="Delete headline">Delete</button>
       </div></div>`).join('') || '<p class="muted">No headlines yet.</p>';
-    $$('[data-text-select]', list).forEach(b => b.addEventListener('click', () => { selectedText = +b.dataset.textSelect; renderTextList(); renderPreview(); syncTextControls(); }));
-    $$('[data-text-del]', list).forEach(b => b.addEventListener('click', () => { pushHistory(); texts.splice(+b.dataset.textDel, 1); selectedText = Math.max(0, Math.min(selectedText, texts.length - 1)); renderTextList(); renderPreview(); syncTextControls(); setStatus('Headline deleted.'); }));
-    $$('[data-text-dup]', list).forEach(b => b.addEventListener('click', () => { pushHistory(); const i = +b.dataset.textDup; const copy = { ...texts[i], y: Math.min(0.95, texts[i].y + 0.08) }; texts.splice(i + 1, 0, copy); selectedText = i + 1; renderTextList(); renderPreview(); syncTextControls(); setStatus('Headline duplicated.'); }));
-    $$('[data-text-str]', list).forEach(inp => inp.addEventListener('input', () => { texts[+inp.dataset.textStr].str = inp.value; selectedText = +inp.dataset.textStr; renderPreview(); }));
-    $$('[data-text-color]', list).forEach(inp => inp.addEventListener('input', () => { texts[+inp.dataset.textColor].color = inp.value; selectedText = +inp.dataset.textColor; renderPreview(); }));
-    $$('[data-text-size]', list).forEach(inp => inp.addEventListener('input', () => { texts[+inp.dataset.textSize].size = +inp.value / 100; selectedText = +inp.dataset.textSize; renderPreview(); }));
-    $$('[data-text-y]', list).forEach(inp => inp.addEventListener('input', () => { texts[+inp.dataset.textY].y = +inp.value / 100; selectedText = +inp.dataset.textY; renderPreview(); }));
+    if (kind) (list.querySelector(`[${kind}="${at}"]`) || $('[data-add-text]')).focus({ preventScroll: true });
+    $$('[data-text-select]', list).forEach(b => b.addEventListener('click', () => { select(+b.dataset.textSelect); renderPreview(); }));
+    $$('[data-text-del]', list).forEach(b => b.addEventListener('click', () => deleteText(+b.dataset.textDel)));
+    $$('[data-text-dup]', list).forEach(b => b.addEventListener('click', () => duplicateText(+b.dataset.textDup)));
+    $$('[data-text-str]', list).forEach(inp => inp.addEventListener('input', () => { texts[+inp.dataset.textStr].str = inp.value; select(+inp.dataset.textStr); renderPreview(); }));
+    $$('[data-text-color]', list).forEach(inp => inp.addEventListener('input', () => { texts[+inp.dataset.textColor].color = inp.value; select(+inp.dataset.textColor); renderPreview(); }));
+    $$('[data-text-size]', list).forEach(inp => inp.addEventListener('input', () => { texts[+inp.dataset.textSize].size = +inp.value / 100; select(+inp.dataset.textSize); renderPreview(); }));
+    $$('[data-text-y]', list).forEach(inp => inp.addEventListener('input', () => { texts[+inp.dataset.textY].y = +inp.value / 100; select(+inp.dataset.textY); renderPreview(); }));
+  }
+  function select(index) {
+    selectedText = index;
+    $$('[data-text-select]').forEach(b => { const own = +b.dataset.textSelect === index; b.setAttribute('aria-pressed', String(own)); b.closest('.social-panel').style.outline = own ? '2px solid #ffb020' : ''; });
+    syncTextControls();
+  }
+  // For changes in the number or order of the headlines.
+  function changeTexts(label, message) {
+    selectedText = Math.max(0, Math.min(selectedText, texts.length - 1));
+    renderTextList(); renderPreview(); syncTextControls();
+    history.commit(label);
+    setStatus(message);
+  }
+  function deleteText(index) {
+    if (!texts[index]) { setStatus('No headline selected.'); return; }
+    texts.splice(index, 1);
+    changeTexts('Delete headline', 'Headline deleted.');
+  }
+  function duplicateText(index) {
+    const t = texts[index];
+    if (!t) { setStatus('No headline selected.'); return; }
+    texts.splice(index + 1, 0, { ...t, y: Math.min(0.95, t.y + 0.08) });
+    selectedText = index + 1;
+    changeTexts('Duplicate headline', 'Headline duplicated.');
   }
   function syncTextControls() {
     const t = texts[selectedText];
@@ -340,49 +399,61 @@ export function mountSocialStudio(host) {
     if (w) w.value = t?.weight || '800';
     $$('[data-text-align]').forEach(b => { b.setAttribute('aria-pressed', String(t?.align === b.dataset.textAlign || (!t && b.dataset.textAlign === 'center'))); b.classList.toggle('primary-button', !!t && (t.align || 'center') === b.dataset.textAlign); });
   }
+  const captionText = () => [$('[data-caption]').value.trim(), readHashtags($('[data-hashtags]').value).join(' ')].filter(Boolean).join('\n\n');
   function updateCaptionCounts() {
-    const c = $('[data-caption]').value, tags = $('[data-hashtags]').value.split(',').map(s => s.trim()).filter(Boolean);
-    const total = c.length + tags.join(' ').length + (c && tags.length ? 1 : 0);
-    $('[data-caption-counts]').textContent = `Caption ${[...c].length} chars · ${tags.length} hashtags · total ${[...(c + (tags.length ? ' ' + tags.join(' ') : ''))].length} / 2200 (X) · 2000 (LinkedIn) · 125 chars ideal for X`;
+    const all = captionText(), tags = readHashtags($('[data-hashtags]').value).length;
+    const limits = limitsUsed(all).filter(([name]) => name !== 'SEO description' && name !== 'YouTube title');
+    $('[data-caption-counts]').textContent = `Caption: ${countCharacters($('[data-caption]').value.trim())} characters · ${tags} ${tags === 1 ? 'hashtag' : 'hashtags'} · ${countCharacters(all)} characters together. `
+      + limits.map(([name, used, limit]) => `${name}: ${used} of ${limit}${used > limit ? `, ${used - limit} too many` : ''}`).join(' · ');
   }
-  function refreshAll() { renderTextList(); syncTextControls(); renderPreview(); updateCaptionCounts(); syncUndoButtons(); }
+  function refreshAll() { renderTextList(); syncTextControls(); renderPreview(); updateCaptionCounts(); }
   function stagePos(e) {
     const r = stage.getBoundingClientRect();
     return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
   }
   let drag = null, pan = null;
   function onStageDown(e) {
-    if (tool === 'hand') { pan = { x: e.clientX, y: e.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop }; stage.classList.add('panning'); try { stage.setPointerCapture(e.pointerId); } catch (_) {} return; }
+    if (tool === 'hand') { pan = { x: e.clientX, y: e.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop }; stage.classList.add('panning'); try { stage.setPointerCapture(e.pointerId); } catch { /* a pointer that is gone */ } return; }
     const p = stagePos(e);
     if (tool === 'text') {
       const t = texts[selectedText];
       if (!t) { setStatus('Add a headline first.'); return; }
-      pushHistory();
-      t.x = Math.min(0.97, Math.max(0.03, p.x)); t.y = Math.min(0.97, Math.max(0.03, p.y));
-      renderPreview(); renderTextList(); setStatus('Headline placed.');
+      moveText(p.x, p.y);
+      renderTextList();
+      history.commit('Place headline');
+      setStatus('Headline placed.');
       return;
     }
-    // select tool: pick nearest headline within its band
-    let best = -1, bestD = 1e9;
-    texts.forEach((t, i) => { const d = Math.hypot(p.x - t.x, (p.y - t.y) * 1.4); if (d < bestD) { bestD = d; best = i; } });
-    if (best >= 0 && bestD < 0.35) {
-      pushHistory();
-      selectedText = best;
-      drag = { dx: p.x - texts[best].x, dy: p.y - texts[best].y };
-      try { stage.setPointerCapture(e.pointerId); } catch (_) {}
-      renderPreview(); syncTextControls();
-    }
+    // Select tool: the nearest headline, the top one of several below the pointer.
+    const [, pw, ph] = presetNow();
+    let best = -1, nearest = 0.35;
+    placed.forEach((at, i) => {
+      if (!at) return;
+      const away = (value, from, length) => Math.max(from - value, value - from - length, 0);
+      const d = Math.hypot(away(p.x * pw, at.left, at.width) / pw, away(p.y * ph, at.top, at.height) / ph);
+      if (d < nearest || (d === 0 && nearest === 0)) { nearest = d; best = i; }
+    });
+    if (best < 0) return;
+    select(best);
+    drag = { dx: p.x - placed[best].x / pw, dy: p.y - placed[best].y / ph };
+    try { stage.setPointerCapture(e.pointerId); } catch { /* a pointer that is gone */ }
+    renderPreview();
+  }
+  // Puts the selected headline at a place of the picture. It stops where it would leave the safe area.
+  function moveText(x, y) {
+    const t = texts[selectedText], [, pw, ph] = presetNow();
+    t.x = Math.min(0.97, Math.max(0.03, x)); t.y = Math.min(0.97, Math.max(0.03, y));
+    renderPreview();
+    const at = placed[selectedText];
+    if (at) { t.x = at.x / pw; t.y = at.y / ph; }
   }
   function onStageMove(e) {
     if (pan) { wrap.scrollLeft = pan.sl - (e.clientX - pan.x); wrap.scrollTop = pan.st - (e.clientY - pan.y); return; }
-    if (!drag) return;
-    const p = stagePos(e), t = texts[selectedText];
-    if (!t) return;
-    t.x = Math.min(0.97, Math.max(0.03, p.x - drag.dx));
-    t.y = Math.min(0.97, Math.max(0.03, p.y - drag.dy));
-    renderPreview();
+    if (!drag || !texts[selectedText]) return;
+    const p = stagePos(e);
+    moveText(p.x - drag.dx, p.y - drag.dy);
   }
-  function onStageUp() { if (drag) { drag = null; renderTextList(); } pan = null; stage.classList.remove('panning'); }
+  function onStageUp() { if (drag) { drag = null; renderTextList(); history.commit('Move headline'); } pan = null; stage.classList.remove('panning'); }
   stage.addEventListener('pointerdown', onStageDown);
   stage.addEventListener('pointermove', onStageMove);
   stage.addEventListener('pointerup', onStageUp);
@@ -394,9 +465,9 @@ export function mountSocialStudio(host) {
     await restored;
     const bmp = await openSubject(file);
     if (!bmp) return;
-    pushHistory();
-    subject = bmp; subjectName = file.name;
+    subject = { name: file.name, bitmap: bmp };
     renderPreview();
+    history.commit('Picture');
     setStatus(`Subject loaded: ${file.name} (${bmp.width}×${bmp.height}).`);
   }
   onFiles($('[data-subject]'), ([file]) => loadSubject(file));
@@ -409,32 +480,29 @@ export function mountSocialStudio(host) {
     $(sel).addEventListener('change', renderPreview);
   }
   $('[data-add-text]').addEventListener('click', () => {
-    pushHistory();
-    texts.push({ str: 'New headline', x: 0.5, y: 0.5, size: 0.07, color: '#ffffff', align: 'center', weight: '800' });
-    selectedText = texts.length - 1;
-    renderTextList(); renderPreview(); syncTextControls();
-    setStatus('Headline added. Drag it on the preview to position it.');
+    selectedText = texts.push(headlineOf('New headline', 0.5)) - 1;
+    changeTexts('Add headline', 'Headline added. Drag it on the preview to position it.');
   });
   $$('[data-text-align]').forEach(b => b.addEventListener('click', () => {
     const t = texts[selectedText]; if (!t) { setStatus('No headline selected.'); return; }
-    pushHistory(); t.align = b.dataset.textAlign;
+    t.align = b.dataset.textAlign;
+    t.x = ALIGN_AT[t.align];
     renderPreview(); syncTextControls();
+    history.commit('Align headline');
     setStatus(`Headline aligned ${t.align}.`);
   }));
   $('[data-text-weight]').addEventListener('input', () => { const t = texts[selectedText]; if (t) { t.weight = $('[data-text-weight]').value; renderPreview(); } });
   $('[data-caption]').addEventListener('input', updateCaptionCounts);
   $('[data-hashtags]').addEventListener('input', updateCaptionCounts);
   $('[data-copy-caption]').addEventListener('click', async () => {
-    const tags = $('[data-hashtags]').value.split(',').map(s => s.trim()).filter(Boolean);
-    const out = [$('[data-caption]').value.trim(), tags.join(' ')].filter(Boolean).join('\n\n');
+    const out = captionText();
     if (!out) { setStatus('Write a caption first.'); return; }
     await copyAndSay(out, setStatus, 'Caption copied to the clipboard.');
   });
 
   async function exportCurrent() {
-    const preset = PRESETS[+$('[data-preset]').value] || PRESETS[0];
-    const blob = await imageBlob(compose(preset[1], preset[2]));
-    const name = `${exportBase()}-${slug(preset[0])}.png`;
+    const [, width, height] = presetNow(), name = exportName();
+    const blob = await imageBlob(compose(width, height));
     const anchor = links.link(blob, name);
     const a = anchor.cloneNode();
     a.setAttribute('data-no-library', '');
@@ -448,7 +516,7 @@ export function mountSocialStudio(host) {
     setStatus('Rendering every platform size…');
     const files = [];
     for (const [name, w, h] of PRESETS) files.push({ name: `${slug(name)}-${w}x${h}.png`, blob: await imageBlob(compose(w, h)) });
-    const packed = await packageFiles(files, slug(designName || 'social-sizes'));
+    const packed = await packageFiles(files, slug(designName, NAMING) || 'social-sizes');
     const a = links.link(packed.blob, packed.name, 'zip');
     document.body.append(a); a.click(); a.remove();
     setStatus(`Exported ${packed.name} with ${files.length} platform sizes.`);
@@ -477,8 +545,13 @@ export function mountSocialStudio(host) {
   $$('[data-social-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.socialTool)));
   $('[data-undo-btn]').addEventListener('click', undo);
   $('[data-redo-btn]').addEventListener('click', redo);
-  $('[data-zoom-slider]').addEventListener('input', e => { zoomFactor = +e.target.value / 100; renderPreview(); });
-  $('[data-zoom-fit]').addEventListener('click', () => { zoomFactor = 1; $('[data-zoom-slider]').value = '100'; renderPreview(); });
+  const setZoom = value => { zoom = value; renderPreview(); };
+  const refit = () => { const [, pw, ph] = presetNow(); if (zoom === null && fitScale(pw, ph) !== fitted) renderPreview(); };
+  const observer = new ResizeObserver(refit);
+  observer.observe(wrap);
+  window.addEventListener('resize', refit);
+  $('[data-zoom-slider]').addEventListener('input', e => setZoom(+e.target.value / 100));
+  $('[data-zoom-fit]').addEventListener('click', () => setZoom(null));
 
   // create dialog
   const { open: openCreate, close: closeCreate } = makeDialog($('[data-create-backdrop]'), { closer: '[data-create-cancel]', first: '[data-create-name]' });
@@ -486,21 +559,21 @@ export function mountSocialStudio(host) {
   $('[data-create-open-subject]').addEventListener('click', () => { closeCreate(); $('[data-subject]').click(); });
   $('[data-create-go]').addEventListener('click', () => {
     autosave.startNew();
-    pushHistory();
     designName = $('[data-create-name]').value.trim();
     $('[data-preset]').value = $('[data-create-preset]').value;
     $('[data-bg-mode]').value = $('[data-create-bg]').value;
     const headline = $('[data-create-headline]').value.trim();
-    if (headline) { texts = [{ str: headline, x: 0.5, y: 0.82, size: 0.07, color: '#ffffff', align: 'center', weight: '800' }]; selectedText = 0; }
+    if (headline) { texts = [headlineOf(headline, 0.82)]; selectedText = 0; }
     closeCreate();
     refreshAll();
-    const p = PRESETS[+$('[data-preset]').value];
+    history.commit('New design');
+    const p = presetNow();
     setStatus(`New design: ${p[0]} (${p[1]}×${p[2]}).`);
   });
 
   // menubar
   bindMenus($('[data-menubar]'), act => {
-    if (act.startsWith('preset:')) { pushHistory(); $('[data-preset]').value = act.slice(7); renderTextList(); renderPreview(); setStatus(`Platform: ${PRESETS[+act.slice(7)][0]}.`); }
+    if (act.startsWith('preset:')) { $('[data-preset]').value = act.slice(7); renderPreview(); history.commit('Platform'); setStatus(`Platform: ${PRESETS[+act.slice(7)][0]}.`); }
     else if (act.startsWith('tool:')) setTool(act.slice(5));
     else if (act === 'create') openCreate();
     else if (act === 'open') $('[data-subject]').click();
@@ -509,11 +582,11 @@ export function mountSocialStudio(host) {
     else if (act === 'undo') undo();
     else if (act === 'redo') redo();
     else if (act === 'add-text') $('[data-add-text]').click();
-    else if (act === 'dup-text') { const t = texts[selectedText]; if (t) { pushHistory(); texts.splice(selectedText + 1, 0, { ...t, y: Math.min(0.95, t.y + 0.08) }); selectedText++; renderTextList(); renderPreview(); syncTextControls(); } }
-    else if (act === 'del-text') { if (texts.length) { pushHistory(); texts.splice(selectedText, 1); selectedText = Math.max(0, Math.min(selectedText, texts.length - 1)); renderTextList(); renderPreview(); syncTextControls(); } }
-    else if (act === 'zoom-fit') { zoomFactor = 1; $('[data-zoom-slider]').value = '100'; renderPreview(); }
-    else if (act === 'zoom-100') { zoomFactor = 1 / Math.min(760 / PRESETS[+$('[data-preset]').value][1], 760 / PRESETS[+$('[data-preset]').value][2], 1); $('[data-zoom-slider]').value = String(Math.round(zoomFactor * 100)); renderPreview(); }
-    else if (act === 'guides') { $('[data-guides]').checked = !$('[data-guides]').checked; renderPreview(); }
+    else if (act === 'dup-text') duplicateText(selectedText);
+    else if (act === 'del-text') deleteText(selectedText);
+    else if (act === 'zoom-fit') setZoom(null);
+    else if (act === 'zoom-100') setZoom(1);
+    else if (act === 'guides') { $('[data-guides]').checked = !$('[data-guides]').checked; renderPreview(); history.commit('Guides'); }
     else if (act === 'shortcuts') setStatus(shortcuts.text() + ' Drag headlines on the preview.');
     else if (act === 'about') setStatus('Social Studio: one design exported at every platform size, with caption kit and safe-area guides. Undo covers design edits.');
   });
@@ -526,14 +599,16 @@ export function mountSocialStudio(host) {
     ...undoKeys(undo, redo),
   ]);
 
-  tool = 'select';
   refreshAll();
+  history.reset();
   setStatus('Open a subject image or design on the gradient alone.');
   autosave.restore();
 
   return Object.assign(() => {
     autosave.close();
     openSubject.close();
+    observer.disconnect();
+    window.removeEventListener('resize', refit);
     shortcuts.dispose();
     links.clear();
   }, { restored });
