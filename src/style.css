@@ -421,22 +421,23 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .playlist button { text-align: left; }
 .serial-log, .terminal-out { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; min-height: 120px; max-height: 260px; overflow: auto; white-space: pre-wrap; font-family: var(--mono); font-size: .85rem; }
 .level-pad { display: block; margin: 0 auto; touch-action: none; }
-.flashcard { border: 1px solid var(--border); border-radius: 12px; background: var(--lift); min-height: 140px; display: grid; place-items: center; font-size: 1.4rem; padding: 20px; margin: 12px 0; cursor: pointer; text-align: center; }
+.flashcard { width: 100%; color: inherit; border: 1px solid var(--border); border-radius: 12px; background: var(--lift); min-height: 140px; display: grid; place-items: center; font-size: 1.4rem; padding: 20px; margin: 12px 0; cursor: pointer; text-align: center; }
 .flashcard.flipped { background: var(--bg); }
 .typing-passage { font-family: var(--mono); line-height: 1.7; margin: 12px 0; }
 .typing-passage .correct { color: var(--accent); }
-.typing-passage .incorrect { color: #f2ada6; }
+.typing-passage .incorrect { color: var(--danger); text-decoration: underline; }
 .typing-passage .pending { color: var(--muted); }
 .choice-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
 .chord-diagram svg, .gate-diagram svg { max-width: 100%; height: auto; }
 .piano-strip { display: flex; margin: 12px 0; }
 .piano-key { flex: 1; min-height: 72px; background: var(--lift); border: 1px solid var(--border); color: var(--ink); font: .7rem var(--mono); }
 .piano-key.black { background: #0a0d0b; }
-.piano-key.active { background: var(--accent); color: #101512; }
+.piano-key.active { background: var(--accent); color: var(--accent-ink); }
 .gate-table td, .gate-table th { border: 1px solid var(--border); padding: 4px 10px; }
 .mine-grid { display: grid; grid-template-columns: repeat(var(--cols, 9), 34px); gap: 3px; margin: 12px 0; }
 .mine-cell { width: 34px; height: 34px; background: var(--lift); border: 1px solid var(--border); border-radius: 6px; color: var(--ink); font-family: var(--mono); }
 .mine-cell.open { background: var(--bg); }
+.mine-cell:focus-visible { position: relative; z-index: 1; outline-offset: 1px; }
 .game2048 { display: grid; grid-template-columns: repeat(4, 72px); gap: 8px; margin: 12px 0; }
 .tile2048 { width: 72px; height: 72px; display: grid; place-items: center; border-radius: 10px; font: 700 1.3rem var(--mono); color: #101512; }
 .dpad { display: flex; gap: 6px; margin: 8px 0; }

@@ -1,10 +1,12 @@
-import { canvasOf, imageBlob } from './tools/images.js';
+import { canvasOf, imageBlob, imageOf } from './tools/images.js';
 import { drawFiltered } from './shared/canvas.js';
 import { engineTask } from './tools/media.js';
 import { download } from './tools/schema.js';
 import { load, save, encryptText, decryptText } from './storage.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { icon } from './icons.js';
+import { characters } from './shared/words.js';
+import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, estimateTempo, guitarChord, pitchOf } from './shared/music.js';
 
 // Turn stacked editor groups in Studio side rails into dock panels with chrome
 // headers and collapse toggles (Pixlr/Photoshop/Acrobat/Premiere/Audacity/
@@ -1498,11 +1500,12 @@ function mountCameraFilters(host) {
 function mountFlashcards(host) {
   host.innerHTML = `<div class="widget-panel">
     <label>Deck, one card per line as term = definition <textarea rows="4"></textarea></label>
-    <div class="flashcard" role="button" tabindex="0" aria-label="Flashcard"></div>
+    <button type="button" class="flashcard"></button>
     <div class="widget-controls"><button class="button secondary-button" data-shuffle>Shuffle</button><button class="button secondary-button" data-unknown>Still learning</button><button class="button primary-button" data-known>Know it</button></div>
-    <p role="status"></p></div>`;
+    <p role="status"></p><p class="sr-only" aria-live="polite" data-spoken></p></div>`;
   const area = host.querySelector('textarea');
   const card = host.querySelector('.flashcard');
+  const spoken = host.querySelector('[data-spoken]');
   const status = host.querySelector('[role=status]');
   const sample = 'France = Paris\nJapan = Tokyo\nBrazil = Brasília\nCanada = Ottawa\nAustralia = Canberra';
   area.value = load('widget:flashcards-text', sample);
@@ -1515,10 +1518,11 @@ function mountFlashcards(host) {
     card.textContent = current ? (flipped ? current.def : current.term) : 'Add cards to begin.';
     card.classList.toggle('flipped', flipped);
     const knownCount = deck.filter(c => known.has(c.id)).length;
-    status.textContent = `${deck.length ? index + 1 : 0} / ${deck.length} · ${knownCount} known. Click the card to flip.`;
+    status.textContent = `${deck.length ? index + 1 : 0} / ${deck.length} · ${knownCount} known. Click the card, or press Enter or Space on it, to flip.`;
   };
+  const show = () => { render(); spoken.textContent = card.textContent; };
   area.addEventListener('change', () => { save('widget:flashcards-text', area.value); parse(); index = 0; flipped = false; render(); });
-  card.addEventListener('click', () => { flipped = !flipped; render(); });
+  card.addEventListener('click', () => { flipped = !flipped; show(); });
   const advance = mark => {
     const current = deck[index];
     if (!current) return;
@@ -1526,14 +1530,14 @@ function mountFlashcards(host) {
     save('widget:flashcards-known', [...known]);
     flipped = false;
     index = (index + 1) % deck.length;
-    render();
+    show();
   };
   host.querySelector('[data-known]').addEventListener('click', () => advance(true));
   host.querySelector('[data-unknown]').addEventListener('click', () => advance(false));
   host.querySelector('[data-shuffle]').addEventListener('click', () => {
     parse();
     for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
-    index = 0; flipped = false; render();
+    index = 0; flipped = false; show();
   });
   parse();
   render();
@@ -1542,7 +1546,7 @@ function mountTypingTest(host) {
   const passage = 'LocalKit runs entirely in your browser. Nothing you type leaves this page, so practice freely and watch your speed climb.';
   host.innerHTML = `<div class="widget-panel">
     <label>Passage <textarea rows="3">${passage}</textarea></label>
-    <div class="typing-passage" aria-live="polite"></div>
+    <div class="typing-passage"></div>
     <label>Type here <input type="text" data-type autocomplete="off" spellcheck="false"></label>
     <div class="widget-controls"><button class="button primary-button" data-reset>Restart</button></div>
     <p role="status"></p></div>`;
@@ -1550,25 +1554,34 @@ function mountTypingTest(host) {
   const display = host.querySelector('.typing-passage');
   const input = host.querySelector('[data-type]');
   const status = host.querySelector('[role=status]');
-  let startTime = null;
+  let startTime = null, endTime = null;
+  // What a one-line box and a plain keyboard can produce: plain spaces, straight quotes and dashes, no invisible characters.
+  // The joiners U+200C and U+200D stay, because emoji and some scripts need them.
+  const typeable = text => text.replace(/[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, '').normalize('NFC').replace(/\s/g, ' ').replace(/[‘’‚‛]/g, "'").replace(/[“”„‟]/g, '"').replace(/[‐‑‒–—]/g, '-').replace(/…/g, '...');
   const render = () => {
-    const target = area.value;
-    const typed = input.value;
-    display.innerHTML = [...target].map((char, i) => {
+    const target = characters(typeable(area.value).replace(/ +/g, ' ').trim());
+    const typed = characters(typeable(input.value));
+    // A letter that still waits for its accent or vowel sign is neither right nor wrong yet.
+    const last = typed.length - 1;
+    if (last >= 0 && typed.length < target.length && typed[last] !== target[last] && target[last]?.normalize('NFD').startsWith(typed[last].normalize('NFD'))) typed.pop();
+    display.innerHTML = target.map((char, i) => {
       const cls = i < typed.length ? (typed[i] === char ? 'correct' : 'incorrect') : 'pending';
       return `<span class="${cls}">${widgetEscape(char)}</span>`;
     }).join('');
-    if (startTime && typed.length) {
-      const minutes = (performance.now() - startTime) / 60000;
-      const correct = [...typed].filter((char, i) => char === target[i]).length;
-      const wpm = minutes > 0 ? Math.round(correct / 5 / minutes) : 0;
-      const accuracy = typed.length ? Math.round(correct / typed.length * 100) : 100;
-      status.textContent = `${wpm} WPM · ${accuracy}% of typed characters correct · ${typed.length}/${target.length}`;
-      if (typed.length >= target.length) status.textContent += ' · Done. Restart to try again.';
-    }
+    if (!input.value) { startTime = null; endTime = null; status.textContent = ''; return; }
+    if (!target.length) { status.textContent = 'Add a passage to type first.'; return; }
+    startTime ??= performance.now();
+    if (typed.length < target.length) endTime = null;
+    else endTime ??= performance.now();
+    const seconds = ((endTime ?? performance.now()) - startTime) / 1000;
+    const correct = typed.filter((char, i) => char === target[i]).length;
+    const wpm = seconds >= 1 ? Math.round(correct / 5 / (seconds / 60)) : '—';
+    const accuracy = typed.length ? Math.round(correct / typed.length * 100) : 100;
+    status.textContent = `${wpm} WPM · ${accuracy}% of typed characters correct · ${typed.length}/${target.length}`;
+    if (endTime) status.textContent += ' · Done. Restart to try again.';
   };
-  input.addEventListener('input', () => { if (!startTime && input.value) startTime = performance.now(); render(); });
-  host.querySelector('[data-reset]').addEventListener('click', () => { input.value = ''; startTime = null; status.textContent = ''; render(); input.focus(); });
+  input.addEventListener('input', render);
+  host.querySelector('[data-reset]').addEventListener('click', () => { input.value = ''; render(); input.focus(); });
   area.addEventListener('input', render);
   render();
 }
@@ -1614,18 +1627,16 @@ function mountEarTrainer(host) {
     answer = null;
     host.querySelector('[data-play]').focus();
   }));
+  return () => audio?.close();
 }
 function mountChordLibrary(host) {
-  const roots = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  const qualities = ['Major', 'Minor', '7', 'Maj7', 'Min7', 'Sus4', 'Dim', 'Aug', 'Power'];
-  const eShapes = { Major: [0, 2, 2, 1, 0, 0], Minor: [0, 2, 2, 0, 0, 0], 7: [0, 2, 0, 1, 0, 0], Maj7: [0, 2, 1, 1, 0, 0], Min7: [0, 2, 0, 0, 0, 0], Sus4: [0, 2, 2, 2, 0, 0], Power: [0, 2, 2, null, null, null] };
-  const aShapes = { Major: [null, 0, 2, 2, 2, 0], Minor: [null, 0, 2, 2, 1, 0], 7: [null, 0, 2, 0, 2, 0], Maj7: [null, 0, 2, 1, 2, 0], Min7: [null, 0, 2, 0, 1, 0], Sus4: [null, 0, 2, 2, 3, 0], Dim: [null, 0, 1, 2, 1, null], Power: [null, 0, 2, 2, null, null] };
-  const intervals = { Major: [0, 4, 7], Minor: [0, 3, 7], 7: [0, 4, 7, 10], Maj7: [0, 4, 7, 11], Min7: [0, 3, 7, 10], Sus4: [0, 5, 7], Dim: [0, 3, 6], Aug: [0, 4, 8], Power: [0, 7] };
+  const roots = ['C', 'C#', 'Db', 'D', 'D#', 'Eb', 'E', 'F', 'F#', 'Gb', 'G', 'G#', 'Ab', 'A', 'A#', 'Bb', 'B'];
+  const keyNames = { sharp: ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'], flat: ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'] };
   host.innerHTML = `<div class="widget-panel">
     <label>Root <select data-root aria-label="Root">${roots.map(r => `<option>${r}</option>`).join('')}</select></label>
-    <label>Quality <select data-quality aria-label="Quality">${qualities.map(q => `<option>${q}</option>`).join('')}</select></label>
+    <label>Quality <select data-quality aria-label="Quality">${CHORD_QUALITIES.map(q => `<option>${q}</option>`).join('')}</select></label>
     <div class="chord-diagram"></div>
-    <div class="piano-strip" aria-label="Piano keys"></div>
+    <div class="piano-strip" role="group" aria-label="Piano keys"></div>
     <p role="status"></p></div>`;
   const rootSelect = host.querySelector('[data-root]');
   const qualitySelect = host.querySelector('[data-quality]');
@@ -1635,52 +1646,38 @@ function mountChordLibrary(host) {
   const render = () => {
     const root = rootSelect.value;
     const quality = qualitySelect.value;
-    const rootIndex = roots.indexOf(root);
-    const eFret = (rootIndex - 4 + 12) % 12;
-    const aFret = (rootIndex - 9 + 12) % 12;
-    let frets, base;
-    if (quality === 'Dim' || quality === 'Aug') {
-      frets = aShapes.Dim;
-      base = aFret;
-      if (quality === 'Aug') frets = [0, 3, 2, 1, 0, 0], base = eFret;
-    } else if (eFret <= 7) {
-      frets = eShapes[quality] || eShapes.Major;
-      base = eFret;
-    } else {
-      frets = aShapes[quality] || aShapes.Major;
-      base = aFret;
-    }
+    const title = root + (quality === 'Major' ? '' : /^[A-Z][a-z]+$/.test(quality) ? ' ' + quality : quality);
+    const { base, frets } = guitarChord(root, quality);
     const showFrets = 5;
-    const stringNames = ['E', 'A', 'D', 'G', 'B', 'e'];
-    let svg = `<svg viewBox="0 0 200 ${40 + showFrets * 34}" role="img" aria-label="${root}${quality} guitar chord diagram">`;
+    const top = 36, row = 34, bottom = top + showFrets * row;
+    const position = frets.map(fret => fret ?? 'x').join(' ');
+    let svg = `<svg viewBox="0 0 250 ${bottom + 30}" role="img" aria-label="${title} guitar chord, frets from the lowest string to the highest: ${position}">`;
     for (let f = 0; f <= showFrets; f++) {
-      const y = 36 + f * 34;
+      const y = top + f * row;
       svg += `<line x1="30" y1="${y}" x2="170" y2="${y}" stroke="currentColor" stroke-width="${f === 0 && base === 0 ? 6 : 1.5}"/>`;
     }
-    for (let s = 0; s < 6; s++) svg += `<line x1="${30 + s * 28}" y1="36" x2="${30 + s * 28}" y2="${36 + showFrets * 34}" stroke="currentColor"/>`;
+    for (let s = 0; s < 6; s++) svg += `<line x1="${30 + s * 28}" y1="${top}" x2="${30 + s * 28}" y2="${bottom}" stroke="currentColor"/>`;
+    // The first row is the shape's own fret, or fret 1 below the nut.
+    const firstFret = Math.max(1, base);
     frets.forEach((fret, s) => {
       const x = 30 + s * 28;
       if (fret === null) svg += `<text x="${x}" y="22" text-anchor="middle" fill="currentColor">×</text>`;
-      else if (base === 0 && fret === 0) svg += `<circle cx="${x}" cy="16" r="6" fill="none" stroke="currentColor"/><text x="${x}" y="22" text-anchor="middle" font-size="9" fill="currentColor">○</text>`;
-      else {
-        const cy = 36 + (fret + 0.5) * 34;
-        svg += `<circle cx="${x}" cy="${cy}" r="9" fill="#d3f578"/>`;
-      }
+      else if (fret === 0) svg += `<circle cx="${x}" cy="16" r="6" fill="none" stroke="currentColor"/>`;
+      else svg += `<circle cx="${x}" cy="${top + (fret - firstFret + 0.5) * row}" r="9" fill="#d3f578" stroke="currentColor" data-fret="${fret}"/>`;
     });
-    if (base > 0) svg += `<text x="178" y="${36 + 24}" fill="currentColor">Fret ${base}</text>`;
-    svg += stringNames.map((name, s) => `<text x="${30 + s * 28}" y="${52 + showFrets * 34}" text-anchor="middle" fill="currentColor">${name}</text>`).join('');
+    if (base > 0) svg += `<text x="184" y="${top + 22}" fill="currentColor">Fret ${base}</text>`;
+    svg += GUITAR_STRINGS.map((name, s) => `<text x="${30 + s * 28}" y="${bottom + 20}" text-anchor="middle" fill="currentColor">${name}</text>`).join('');
     svg += '</svg>';
     diagram.innerHTML = svg;
-    const noteNames = intervals[quality].map(iv => roots[(rootIndex + iv) % 12]);
-    const allNotes = new Set(intervals[quality].map(iv => (rootIndex + iv) % 12));
+    const notes = new Map(chordNotes(root, quality).map(name => [pitchOf(name), name]));
+    const names = [...notes.values()].some(name => name.includes('b')) ? keyNames.flat : keyNames.sharp;
     piano.innerHTML = Array.from({ length: 24 }, (_, i) => {
-      const semitone = i % 12;
-      const black = [1, 3, 6, 8, 10].includes(semitone);
-      const active = allNotes.has(semitone);
-      return `<button class="piano-key ${black ? 'black' : ''} ${active ? 'active' : ''}" data-semitone="${semitone}" aria-label="${roots[semitone]}">${active ? roots[semitone] : ''}</button>`;
+      const name = names[i % 12], note = notes.get(i % 12);
+      const black = [1, 3, 6, 8, 10].includes(i % 12);
+      return `<button class="piano-key ${black ? 'black' : ''} ${note ? 'active' : ''}" data-semitone="${i}" aria-label="${name}${4 + Math.floor(i / 12)}${note ? ', chord note' + (note === name ? '' : ' ' + note) : ''}">${note || ''}</button>`;
     }).join('');
     piano.querySelectorAll('.piano-key').forEach(key => key.addEventListener('click', () => playTone(261.63 * 2 ** (Number(key.dataset.semitone) / 12), 0.35)));
-    status.textContent = `${root}${quality === 'Major' ? '' : quality} — notes ${noteNames.join(' ')}. Tap a piano key to hear it.`;
+    status.textContent = `${title} — notes ${[...notes.values()].join(' ')}. Frets from the low E string: ${position}. Tap a piano key to hear it.`;
   };
   rootSelect.addEventListener('change', render);
   qualitySelect.addEventListener('change', render);
@@ -1713,12 +1710,11 @@ function mountLogicGates(host) {
       default: return 0;
     }
   };
-  const gatePath = gate => {
-    const base = gate.replace(/^N/, '');
-    if (base === 'AND') return 'M90 40 L150 40 A45 45 0 0 1 150 130 L90 130 Z';
-    if (base === 'OR' || base === 'XOR') return 'M85 35 Q125 85 85 135 L150 135 Q120 85 150 35 Z';
-    if (base === 'NOT') return 'M95 40 L160 85 L95 130 Z';
-    return 'M90 40 L150 40 A45 45 0 0 1 150 130 L90 130 Z';
+  // Body outline and the x position of its tip. The bodies are 90 high around y = 85.
+  const bodies = {
+    and: ['M90 40 L135 40 A45 45 0 0 1 135 130 L90 130 Z', 180],
+    or: ['M85 40 Q110 85 85 130 L112 130 Q155 130 180 85 Q155 40 112 40 Z', 180],
+    not: ['M95 40 L95 130 L170 85 Z', 170],
   };
   const render = () => {
     const gate = gateSelect.value;
@@ -1726,14 +1722,16 @@ function mountLogicGates(host) {
     bButton.textContent = 'B = ' + b;
     bButton.disabled = gate === 'NOT';
     const out = evaluate(gate, a, b);
-    const extra = gate.startsWith('N') && gate !== 'NOT' ? '<circle cx="200" cy="85" r="8"/>' : gate === 'NOT' ? '<circle cx="168" cy="85" r="8"/>' : '';
-    const xorExtra = gate === 'XOR' || gate === 'XNOR' ? '<path d="M70 30 Q105 85 70 140" fill="none"/>' : '';
-    diagram.innerHTML = `<svg viewBox="0 0 260 170" role="img" aria-label="${gate} gate diagram">
-      <line x1="10" y1="60" x2="85" y2="60" stroke="currentColor"/><line x1="10" y1="110" x2="85" y2="110" stroke="currentColor"/>
-      <circle cx="20" cy="60" r="10" fill="${a ? '#d3f578' : 'none'}" stroke="currentColor"/><text x="20" y="64" text-anchor="middle" fill="currentColor">${a}</text>
-      <circle cx="20" cy="110" r="10" fill="${b ? '#d3f578' : 'none'}" stroke="currentColor"/><text x="20" y="114" text-anchor="middle" fill="currentColor">${b}</text>
-      <path d="${gatePath(gate)}" fill="none" stroke="currentColor"/>${xorExtra}${extra}
-      <line x1="208" y1="85" x2="240" y2="85" stroke="currentColor"/><circle cx="248" cy="85" r="10" fill="${out ? '#d3f578' : 'none'}" stroke="currentColor"/></svg>`;
+    const curved = gate.endsWith('OR'), exclusive = gate.startsWith('X'), inverted = gate.startsWith('N') || gate === 'XNOR';
+    const [path, tip] = bodies[gate === 'NOT' ? 'not' : curved ? 'or' : 'and'];
+    const inputs = gate === 'NOT' ? [[a, 85, 95]] : [[a, 60], [b, 110]].map(([value, y]) => [value, y, exclusive ? 80.6 : curved ? 93.6 : 90]);
+    diagram.innerHTML = `<svg viewBox="0 0 260 170" role="img" aria-label="${gate} gate, ${gate === 'NOT' ? `input ${a}` : `inputs ${a} and ${b}`}, output ${out}">
+      ${inputs.map(([value, y, end]) => `<line x1="30" y1="${y}" x2="${end}" y2="${y}" stroke="currentColor"/>
+      <circle data-input cx="20" cy="${y}" r="10" fill="${value ? '#d3f578' : 'none'}" stroke="currentColor"/><text x="20" y="${y + 5}" text-anchor="middle" font-size="14" fill="${value ? '#101512' : 'currentColor'}">${value}</text>`).join('')}
+      <path data-body d="${path}" fill="none" stroke="currentColor"/>
+      ${exclusive ? '<path data-extra d="M72 40 Q97 85 72 130" fill="none" stroke="currentColor"/>' : ''}
+      ${inverted ? `<circle data-bubble cx="${tip + 7}" cy="85" r="7" fill="none" stroke="currentColor"/>` : ''}
+      <line x1="${tip + (inverted ? 14 : 0)}" y1="85" x2="238" y2="85" stroke="currentColor"/><circle data-output cx="248" cy="85" r="10" fill="${out ? '#d3f578' : 'none'}" stroke="currentColor"/><text x="248" y="90" text-anchor="middle" font-size="14" fill="${out ? '#101512' : 'currentColor'}">${out}</text></svg>`;
     const rows = gate === 'NOT' ? [[0], [1]] : [[0, 0], [0, 1], [1, 0], [1, 1]];
     tbody.innerHTML = rows.map(([x, y]) => `<tr><td>${x}</td><td>${gate === 'NOT' ? '—' : y}</td><td>${evaluate(gate, x, y || 0)}</td></tr>`).join('');
     status.textContent = `${gate}(${a}${gate === 'NOT' ? '' : ', ' + b}) = ${out}`;
@@ -1785,9 +1783,9 @@ function mountFakeTerminal(host) {
   input.focus();
 }
 function mountSnake(host) {
-  host.innerHTML = `<div class="widget-panel"><canvas class="snake-board" width="400" height="400" aria-label="Snake game board"></canvas>
+  host.innerHTML = `<div class="widget-panel"><canvas class="snake-board" width="400" height="400" role="img" aria-label="Snake game board"></canvas>
     <div class="widget-controls"><button class="button primary-button" data-restart>Restart</button><button class="button secondary-button" data-pause>Pause</button></div>
-    <div class="dpad"><button data-dir="up">↑</button><button data-dir="left">←</button><button data-dir="down">↓</button><button data-dir="right">→</button></div>
+    <div class="dpad"><button data-dir="up" aria-label="Up">↑</button><button data-dir="left" aria-label="Left">←</button><button data-dir="down" aria-label="Down">↓</button><button data-dir="right" aria-label="Right">→</button></div>
     <p role="status">Arrow keys or WASD. Eat the dots.</p></div>`;
   const canvas = host.querySelector('canvas');
   const ctx = canvas.getContext('2d');
@@ -1829,18 +1827,31 @@ function mountSnake(host) {
       return;
     }
     snake.unshift(head);
-    if (head.x === food.x && head.y === food.y) { score += 10; placeFood(); playTone(880, 0.05); }
+    if (head.x === food.x && head.y === food.y) {
+      score += 10;
+      playTone(880, 0.05);
+      if (snake.length === cells * cells) {
+        alive = false;
+        clearInterval(timer);
+        timer = null;
+        draw();
+        status.textContent = `You filled the board. Score ${score}. Restart to play again.`;
+        return;
+      }
+      placeFood();
+    }
     else snake.pop();
     status.textContent = 'Score ' + score;
     draw();
   };
   const startLoop = () => { if (!timer) timer = setInterval(step, 130); };
-  const setDirection = (x, y) => { if (direction.x !== -x || direction.y !== -y) pending = { x, y }; if (!alive) reset(); startLoop(); };
+  const setDirection = (x, y) => { if (!alive) reset(); if (direction.x !== -x || direction.y !== -y) pending = { x, y }; startLoop(); };
   const onKey = event => {
     const map = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0] };
     const dir = map[event.key] || map[event.key.toLowerCase()];
-    if (!dir || ['INPUT', 'TEXTAREA'].includes(event.target.tagName)) return;
+    if (!dir || event.ctrlKey || event.metaKey || event.altKey || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return;
     event.preventDefault();
+    if (!alive && event.repeat) return;
     setDirection(dir[0], dir[1]);
   };
   document.addEventListener('keydown', onKey);
@@ -1850,7 +1861,7 @@ function mountSnake(host) {
     setDirection(x, y);
   }));
   host.querySelector('[data-restart]').addEventListener('click', () => { reset(); startLoop(); });
-  host.querySelector('[data-pause]').addEventListener('click', () => { if (timer) { clearInterval(timer); timer = null; } else if (alive) startLoop(); });
+  host.querySelector('[data-pause]').addEventListener('click', () => { if (timer) { clearInterval(timer); timer = null; status.textContent = `Paused. Score ${score}.`; } else if (alive) startLoop(); });
   reset();
   return () => { clearInterval(timer); document.removeEventListener('keydown', onKey); };
 }
@@ -1858,12 +1869,13 @@ function mountMinesweeper(host) {
   host.innerHTML = `<div class="widget-panel">
     <label>Difficulty <select data-diff aria-label="Difficulty"><option value="9,9,10">Easy 9×9</option><option value="16,16,40">Medium 16×16</option><option value="16,30,99">Expert 16×30</option></select></label>
     <div class="widget-controls"><button class="button primary-button" data-new>New game</button></div>
-    <p role="status"></p><div class="mine-grid" role="grid" aria-label="Minesweeper board"></div>
-    <p>Left-click reveals. Right-click flags.</p></div>`;
+    <p data-clock></p><p role="status"></p><div class="mine-grid" role="grid" aria-label="Minesweeper board"></div>
+    <p>Left-click reveals. Right-click flags. On the keyboard, arrow keys move, Enter or Space reveals and F flags.</p></div>`;
   const grid = host.querySelector('.mine-grid');
+  const clock = host.querySelector('[data-clock]');
   const status = host.querySelector('[role=status]');
   const diffSelect = host.querySelector('[data-diff]');
-  let wide = 9, tall = 9, mines = 10, board = [], revealed = 0, flags = 0, over = false, startedAt = 0, timer = null, placed = false;
+  let wide = 9, tall = 9, mines = 10, board = [], revealed = 0, flags = 0, over = false, startedAt = 0, timer = null, placed = false, current = 0;
   const neighbors = (x, y) => {
     const list = [];
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
@@ -1873,25 +1885,52 @@ function mountMinesweeper(host) {
     }
     return list;
   };
+  // The clock is kept apart from the status, which screen readers read out at every change.
+  const seconds = () => startedAt ? Math.floor((Date.now() - startedAt) / 1000) : 0;
+  const showClock = () => { clock.textContent = `${mines - flags} mines left · ${seconds()}s`; };
   const newGame = () => {
     [wide, tall, mines] = diffSelect.value.split(',').map(Number);
     board = Array.from({ length: wide * tall }, () => ({ mine: false, open: false, flagged: false, count: 0 }));
     placed = false;
     revealed = 0; flags = 0; over = false;
-    startedAt = Date.now();
+    current = 0;
+    startedAt = 0;
     clearInterval(timer);
-    timer = setInterval(() => { if (!over) status.textContent = `${mines - flags} mines left · ${Math.floor((Date.now() - startedAt) / 1000)}s`; }, 500);
+    timer = setInterval(() => { if (!over) showClock(); }, 500);
     grid.style.setProperty('--cols', wide);
     render();
+    showClock();
     status.textContent = `${mines} mines. Click a cell.`;
   };
+  const describe = cell => cell.open ? (cell.mine ? 'mine' : cell.count ? `${cell.count} ${cell.count === 1 ? 'mine' : 'mines'} nearby` : 'empty') : cell.flagged ? 'flagged' : 'hidden';
+  // Only one cell is in the Tab order. Arrow keys move from there.
   const render = () => {
-    grid.innerHTML = board.map((cell, i) => `<button class="mine-cell ${cell.open ? 'open' : ''}" data-index="${i}" role="gridcell" aria-label="Cell ${i + 1}">${cell.open ? (cell.mine ? '✸' : cell.count || '') : cell.flagged ? '⚑' : ''}</button>`).join('');
-    grid.querySelectorAll('.mine-cell').forEach(el => {
-      el.addEventListener('click', () => reveal(Number(el.dataset.index)));
-      el.addEventListener('contextmenu', event => { event.preventDefault(); toggleFlag(Number(el.dataset.index)); });
-    });
+    const focused = grid.contains(document.activeElement);
+    const cells = board.map((cell, i) => `<button type="button" class="mine-cell ${cell.open ? 'open' : ''}" data-index="${i}" role="gridcell" tabindex="${i === current ? 0 : -1}" aria-label="Row ${Math.floor(i / wide) + 1}, column ${i % wide + 1}, ${describe(cell)}">${cell.open ? (cell.mine ? '✸' : cell.count || '') : cell.flagged ? '⚑' : ''}</button>`);
+    grid.innerHTML = Array.from({ length: tall }, (_, y) => `<div role="row" style="display:contents">${cells.slice(y * wide, (y + 1) * wide).join('')}</div>`).join('');
+    if (focused) grid.querySelector(`[data-index="${current}"]`).focus({ preventScroll: true });
   };
+  const goTo = index => {
+    grid.querySelector(`[data-index="${current}"]`).tabIndex = -1;
+    current = index;
+    const cell = grid.querySelector(`[data-index="${current}"]`);
+    cell.tabIndex = 0;
+    cell.focus();
+  };
+  const cellOf = event => event.target.closest('.mine-cell');
+  grid.addEventListener('focusin', event => { const cell = cellOf(event); if (cell && Number(cell.dataset.index) !== current) goTo(Number(cell.dataset.index)); });
+  grid.addEventListener('click', event => { const cell = cellOf(event); if (cell) { goTo(Number(cell.dataset.index)); reveal(current); } });
+  grid.addEventListener('contextmenu', event => { const cell = cellOf(event); if (cell) { event.preventDefault(); goTo(Number(cell.dataset.index)); toggleFlag(current); } });
+  grid.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.metaKey || event.altKey || !cellOf(event)) return;
+    const x = current % wide, y = Math.floor(current / wide);
+    const moves = { ArrowLeft: [x - 1, y], ArrowRight: [x + 1, y], ArrowUp: [x, y - 1], ArrowDown: [x, y + 1], Home: [0, y], End: [wide - 1, y] };
+    if (moves[event.key]) {
+      event.preventDefault();
+      const [nx, ny] = moves[event.key];
+      if (nx >= 0 && ny >= 0 && nx < wide && ny < tall) goTo(ny * wide + nx);
+    } else if (event.key.toLowerCase() === 'f') { event.preventDefault(); if (!event.repeat) toggleFlag(current); }
+  });
   const placeMines = safeIndex => {
     const excluded = new Set([safeIndex, ...neighbors(safeIndex % wide, Math.floor(safeIndex / wide))]);
     board.forEach((cell, i) => { if (cell.flagged) excluded.add(i); });
@@ -1904,7 +1943,7 @@ function mountMinesweeper(host) {
   };
   const reveal = index => {
     if (over || board[index].open || board[index].flagged) return;
-    if (!placed) placeMines(index);
+    if (!placed) { placeMines(index); startedAt = Date.now(); }
     if (board[index].mine) {
       over = true;
       board.forEach(cell => { if (cell.mine) cell.open = true; });
@@ -1925,16 +1964,17 @@ function mountMinesweeper(host) {
     render();
     if (revealed === board.length - mines) {
       over = true;
-      status.textContent = `Cleared in ${Math.floor((Date.now() - startedAt) / 1000)}s. You win.`;
+      status.textContent = `Cleared in ${seconds()}s. You win.`;
       playTone(990, 0.15);
-    } else status.textContent = `${mines - flags} mines left · ${Math.floor((Date.now() - startedAt) / 1000)}s`;
+    } else status.textContent = `${board.length - mines - revealed} safe cells left.`;
   };
   const toggleFlag = index => {
     if (over || board[index].open) return;
     board[index].flagged = !board[index].flagged;
     flags += board[index].flagged ? 1 : -1;
     render();
-    status.textContent = `${mines - flags} mines left · ${Math.floor((Date.now() - startedAt) / 1000)}s`;
+    showClock();
+    status.textContent = `${mines - flags} mines left.`;
   };
   host.querySelector('[data-new]').addEventListener('click', newGame);
   diffSelect.addEventListener('change', newGame);
@@ -1943,8 +1983,8 @@ function mountMinesweeper(host) {
 }
 function mountGame2048(host) {
   host.innerHTML = `<div class="widget-panel"><div class="clock-face" data-score>Score 0</div>
-    <div class="game2048" aria-label="2048 board"></div>
-    <div class="widget-controls"><button class="button primary-button" data-new>New game</button><button class="button secondary-button" data-dir="left">←</button><button class="button secondary-button" data-dir="up">↑</button><button class="button secondary-button" data-dir="down">↓</button><button class="button secondary-button" data-dir="right">→</button></div>
+    <div class="game2048" role="img"></div>
+    <div class="widget-controls"><button class="button primary-button" data-new>New game</button><button class="button secondary-button" data-dir="left" aria-label="Left">←</button><button class="button secondary-button" data-dir="up" aria-label="Up">↑</button><button class="button secondary-button" data-dir="down" aria-label="Down">↓</button><button class="button secondary-button" data-dir="right" aria-label="Right">→</button></div>
     <p role="status">Arrow keys move tiles. Equal tiles merge.</p></div>`;
   const boardEl = host.querySelector('.game2048');
   const scoreEl = host.querySelector('[data-score]');
@@ -1959,6 +1999,7 @@ function mountGame2048(host) {
   };
   const render = () => {
     boardEl.innerHTML = tiles.map(v => `<div class="tile2048" style="background:${v ? colors[v] || '#5335e8' : '#1b221e'}">${v || ''}</div>`).join('');
+    boardEl.setAttribute('aria-label', '2048 board. ' + [0, 1, 2, 3].map(row => `Row ${row + 1}: ${tiles.slice(row * 4, row * 4 + 4).map(v => v || 'empty').join(', ')}.`).join(' '));
     scoreEl.textContent = 'Score ' + score;
   };
   const slide = line => {
@@ -1992,12 +2033,12 @@ function mountGame2048(host) {
     render();
     const full = tiles.every(v => v);
     const canMerge = tiles.some((v, idx) => v && ((idx % 4 < 3 && tiles[idx + 1] === v) || (idx < 12 && tiles[idx + 4] === v)));
-    if (tiles.includes(2048)) status.textContent = 'You reached 2048. Keep going for a bigger score.';
-    else if (full && !canMerge) status.textContent = 'No moves left. New game to retry.';
+    if (full && !canMerge) status.textContent = 'No moves left. New game to retry.';
+    else if (tiles.some(v => v >= 2048)) status.textContent = 'You reached 2048. Keep going for a bigger score.';
   };
   const onKey = event => {
     const map = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
-    if (!map[event.key] || ['INPUT', 'TEXTAREA'].includes(event.target.tagName)) return;
+    if (!map[event.key] || event.ctrlKey || event.metaKey || event.altKey || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return;
     event.preventDefault();
     move(map[event.key]);
   };
@@ -2130,6 +2171,8 @@ function mountBpmKey(host) {
   const face = host.querySelector('[data-face]');
   const status = host.querySelector('[role=status]');
   const taps = [];
+  let latest = 0;
+  const readable = bpm => Math.abs(bpm - Math.round(bpm)) < 0.15 ? Math.round(bpm) : bpm.toFixed(1);
   host.querySelector('[data-tap]').addEventListener('click', () => {
     taps.push(performance.now());
     if (taps.length > 9) taps.shift();
@@ -2145,35 +2188,21 @@ function mountBpmKey(host) {
   host.querySelector('input[type=file]').addEventListener('change', async event => {
     const file = event.target.files[0];
     if (!file) return;
+    const run = ++latest;
     status.textContent = 'Analyzing…';
     try {
-      const decodeCtx = new AudioContext();
-      const decoded = await decodeCtx.decodeAudioData(await file.arrayBuffer());
-      await decodeCtx.close();
-      const rate = 11025;
-      const offline = new OfflineAudioContext(1, Math.ceil(decoded.duration * rate), rate);
-      const source = offline.createBufferSource();
-      source.buffer = decoded;
-      source.connect(offline.destination);
-      source.start();
-      const rendered = await offline.startRendering();
-      const samples = rendered.getChannelData(0);
-      const envelopeRate = 100;
-      const hop = Math.round(rate / envelopeRate);
-      const envelope = [];
-      for (let i = 0; i + hop <= samples.length; i += hop) {
-        let sum = 0;
-        for (let j = i; j < i + hop; j++) sum += samples[j] * samples[j];
-        envelope.push(Math.sqrt(sum / hop));
-      }
-      const flux = envelope.map((value, i) => i === 0 ? 0 : Math.max(0, value - envelope[i - 1]));
-      let bestBpm = 0, bestScore = -Infinity;
-      for (let bpm = 40; bpm <= 200; bpm += 0.5) {
-        const lag = Math.round(60 * envelopeRate / bpm);
-        let score = 0;
-        for (let i = lag; i < flux.length; i++) score += flux[i] * flux[i - lag];
-        if (score > bestScore) { bestScore = score; bestBpm = bpm; }
-      }
+      const decoded = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await file.arrayBuffer());
+      const mono = async rate => {
+        const offline = new OfflineAudioContext(1, Math.ceil(decoded.duration * rate), rate);
+        const source = offline.createBufferSource();
+        source.buffer = decoded;
+        source.connect(offline.destination);
+        source.start();
+        return (await offline.startRendering()).getChannelData(0);
+      };
+      const tempo = estimateTempo(await mono(11025), 11025);
+      // The notes are read at the full rate: a lower one folds high tones onto wrong notes.
+      const rate = decoded.sampleRate, samples = await mono(rate);
       const fft = input => {
         const n = input.length;
         const re = Float64Array.from(input);
@@ -2201,41 +2230,31 @@ function mountBpmKey(host) {
             }
           }
         }
-        return re.map((value, i) => Math.hypot(value, im[i]));
+        return re.subarray(0, n / 2).map((value, i) => Math.sqrt(value * value + im[i] * im[i]));
       };
       const chroma = new Array(12).fill(0);
-      const frameSize = 4096;
-      for (let start = 0; start + frameSize <= samples.length; start += frameSize) {
-        const frame = new Float32Array(frameSize);
-        for (let i = 0; i < frameSize; i++) frame[i] = samples[start + i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (frameSize - 1)));
+      const frameSize = 16384;
+      let all = 0;
+      for (let start = 0; start < samples.length; start += frameSize) {
+        // The last block is usually shorter: it fades in and out over its own length, and zeros fill the rest.
+        const frame = new Float32Array(frameSize), length = Math.min(frameSize, samples.length - start);
+        for (let i = 0; i < length; i++) frame[i] = samples[start + i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / length));
         const magnitudes = fft(frame);
-        for (let bin = 4; bin < frameSize / 2; bin++) {
+        for (let bin = 1; bin < frameSize / 2; bin++) {
           const frequency = bin * rate / frameSize;
+          all += magnitudes[bin];
           if (frequency < 50 || frequency > 4000) continue;
           const midi = Math.round(69 + 12 * Math.log2(frequency / 440));
           chroma[((midi % 12) + 12) % 12] += magnitudes[bin];
         }
       }
-      const profiles = {
-        major: [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88],
-        minor: [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17],
-      };
-      const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-      let bestKey = 'C major', bestCorrelation = -Infinity;
-      for (const [mode, profile] of Object.entries(profiles)) {
-        for (let root = 0; root < 12; root++) {
-          let dot = 0, normA = 0, normB = 0;
-          for (let i = 0; i < 12; i++) {
-            const a = chroma[i], b = profile[(i - root + 12) % 12];
-            dot += a * b; normA += a * a; normB += b * b;
-          }
-          const correlation = dot / (Math.sqrt(normA * normB) || 1);
-          if (correlation > bestCorrelation) { bestCorrelation = correlation; bestKey = `${names[root]} ${mode}`; }
-        }
-      }
-      face.textContent = Math.round(bestBpm) + ' BPM';
-      status.textContent = `Estimated key: ${bestKey} (confidence ${Math.round(bestCorrelation * 100)}%). Estimates from a short or noisy clip can be off.`;
-    } catch { status.textContent = 'Could not decode that audio file.'; }
+      // Next to nothing between 50 and 4000 Hz is no note.
+      const key = chroma.reduce((sum, value) => sum + value, 0) > all * 0.005 ? estimateKey(chroma) : null;
+      if (run !== latest) return;
+      face.textContent = tempo ? readable(tempo) + ' BPM' : '— BPM';
+      const silent = !key && Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i)).every(channel => channel.every(value => value === 0));
+      status.textContent = !key ? (silent ? 'No sound was found in this file.' : `No ${tempo ? '' : 'beat or '}key was found in this file.`) : `${tempo ? '' : 'No beat was found. '}Estimated key: ${key.key} (match ${Math.max(0, Math.round(key.match * 100))}%). Estimates from a short or noisy clip can be off, and a tempo can read as half or double.`;
+    } catch { if (run === latest) { face.textContent = '— BPM'; status.textContent = 'Could not decode that audio file.'; } }
   });
 }
 function mountColorblind(host) {
@@ -2259,12 +2278,12 @@ function mountColorblind(host) {
   const simulated = host.querySelector('[data-simulated]');
   const select = host.querySelector('[data-vision]');
   const status = host.querySelector('[role=status]');
-  let sourceImage = null;
+  let sourceImage = null, latest = 0;
   const draw = () => {
     if (!sourceImage) return;
     const maxWidth = 480;
     const scale = Math.min(1, maxWidth / sourceImage.width);
-    const width = Math.round(sourceImage.width * scale), height = Math.round(sourceImage.height * scale);
+    const width = Math.max(1, Math.round(sourceImage.width * scale)), height = Math.max(1, Math.round(sourceImage.height * scale));
     for (const canvas of [original, simulated]) { canvas.width = width; canvas.height = height; }
     const octx = original.getContext('2d', { willReadFrequently: true });
     octx.drawImage(sourceImage, 0, 0, width, height);
@@ -2287,13 +2306,20 @@ function mountColorblind(host) {
   host.querySelector('input[type=file]').addEventListener('change', async event => {
     const file = event.target.files[0];
     if (!file) return;
-    try {
-      sourceImage?.close?.();
-      sourceImage = await createImageBitmap(file);
-      draw();
-    } catch { status.textContent = 'Could not load that image.'; }
+    const run = ++latest;
+    let next;
+    try { next = await imageOf(file); }
+    catch {
+      if (run === latest) status.textContent = 'Could not load that image.' + (sourceImage ? ' The previous image is still shown.' : '');
+      return;
+    }
+    if (run !== latest) { next.close?.(); return; }
+    sourceImage?.close?.();
+    sourceImage = next;
+    draw();
   });
   select.addEventListener('change', draw);
+  return () => { latest++; sourceImage?.close?.(); sourceImage = null; };
 }
 function parseGifDelays(bytes) {
   const delays = [];
