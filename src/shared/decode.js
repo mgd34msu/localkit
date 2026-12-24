@@ -1,0 +1,402 @@
+// Bytes to text: finds the encoding of a file, decodes it and counts characters that were lost.
+// Also reads mail headers: folded lines, encoded words (RFC 2047) and parameters (RFC 2231).
+
+// Windows-1252 characters for the bytes 80 to 9f. The other bytes equal their character code.
+const HIGH_1252 = '\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u017d\u008f\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178';
+const LABELS = { 'utf-8': 'UTF-8', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', 'utf-32le': 'UTF-32 LE', 'utf-32be': 'UTF-32 BE', 'windows-1252': 'Windows-1252' };
+// Names used in mails and old files that browsers do not know.
+const ALIASES = { cp932: 'shift_jis', cp936: 'gbk', cp949: 'euc-kr', cp950: 'big5', 'cp-1252': 'windows-1252', utf8mb4: 'utf-8', cp65001: 'utf-8', cp50220: 'iso-2022-jp', cp50221: 'iso-2022-jp', 'iso-2022-jp-ms': 'iso-2022-jp' };
+
+// The byte that Windows-1252 (or Latin-1) uses for a character, or -1.
+export function windows1252Byte(char) {
+  const at = HIGH_1252.indexOf(char);
+  if (at >= 0) return at + 128;
+  const code = char.codePointAt(0);
+  return code <= 255 ? code : -1;
+}
+export const windows1252Char = byte => HIGH_1252[byte - 128] || String.fromCharCode(byte);
+// One character per byte and back, for formats that mix text and raw bytes.
+export function bytesToBinary(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 8192) out += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return out;
+}
+export function binaryToBytes(value) {
+  const bytes = new Uint8Array(value.length);
+  for (let i = 0; i < value.length; i++) bytes[i] = value.charCodeAt(i);
+  return bytes;
+}
+function decodeUtf32(bytes, littleEndian) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  const parts = [];
+  let run = '';
+  for (let i = 0; i + 4 <= bytes.length; i += 4) {
+    const code = view.getUint32(i, littleEndian);
+    run += code > 0x10ffff || (code >= 0xd800 && code < 0xe000) ? '\ufffd' : String.fromCodePoint(code);
+    if (run.length > 65536) { parts.push(run); run = ''; }
+  }
+  return parts.join('') + run + (bytes.length % 4 ? '\ufffd' : '');
+}
+function decodeAs(bytes, encoding, fatal = false) {
+  if (encoding.startsWith('utf-32')) {
+    const text = decodeUtf32(bytes, encoding === 'utf-32le');
+    if (fatal && text.includes('\ufffd')) throw new TypeError('Not valid ' + encoding);
+    return text;
+  }
+  // Joined pieces of ISO-2022-JP hold two switches between character sets in a row, which browsers
+  // count as an error. Only the last one has an effect.
+  if (encoding === 'iso-2022-jp') bytes = binaryToBytes(bytesToBinary(bytes).replace(/(?:\x1b(?:\([BJI]|\$[@B]))+(?=\x1b(?:\([BJI]|\$[@B]))/g, ''));
+  return new TextDecoder(encoding, { fatal, ignoreBOM: true }).decode(bytes);
+}
+const strict = (bytes, encoding) => { try { return decodeAs(bytes, encoding, true); } catch { return null; } };
+// Encoding and length of the byte order mark, or ['', 0].
+export function byteOrderMark(b) {
+  if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return ['utf-8', 3];
+  if (b[0] === 0xff && b[1] === 0xfe && b[2] === 0 && b[3] === 0 && b.length % 4 === 0) return ['utf-32le', 4];
+  if (b[0] === 0 && b[1] === 0 && b[2] === 0xfe && b[3] === 0xff) return ['utf-32be', 4];
+  if (b[0] === 0xff && b[1] === 0xfe) return ['utf-16le', 2];
+  if (b[0] === 0xfe && b[1] === 0xff) return ['utf-16be', 2];
+  return ['', 0];
+}
+// How much a reading looks like text. In real text most characters come from one script and share
+// the high byte of their number, the low bytes differ, and there are spaces and line breaks.
+function textScore(text) {
+  const scripts = new Map(), highs = new Map(), lows = new Map();
+  const count = (map, key) => map.set(key, (map.get(key) || 0) + 1), most = map => Math.max(0, ...map.values());
+  let blanks = 0, round = 0, kana = 0, hindi = 0;
+  for (const char of text) {
+    if (/[ \t\r\n\u3000]/.test(char)) { blanks++; continue; }
+    const code = char.codePointAt(0);
+    count(scripts, scriptOf(char)); count(highs, code >> 8); count(lows, code & 255);
+    // Basic letters read the other way round, such as U+6100 for "a"
+    if (!(code & 255) && char !== '\u4e00') round++;
+    if (code > 0x3040 && code < 0x3100) kana++;
+    else if (code >= 0x900 && code < 0x980) hindi++;
+  }
+  let letters = 0;
+  for (const number of scripts.values()) letters += number;
+  return { score: most(scripts) + most(highs) - most(lows) - round + 2 * blanks, oneScript: most(scripts) >= letters * 0.9, varied: most(lows) < letters / 2, kana: kana > letters / 3, hindi: hindi > letters / 3 };
+}
+// Counts what tells UTF-16 from other text: shares of basic characters and of control bytes that no
+// text uses, and whether every second byte is 30 (`kana`) or 09 (`hindi`). Those are the high bytes of
+// Japanese kana and of Hindi, but also the digit 0 and the tab, as in a table of single digits.
+function byteSigns(sample) {
+  const half = sample.length / 2, at = { 48: [0, 0], 9: [0, 0] }, paired = ([a, b]) => Math.max(a, b) > half / 2 && Math.min(a, b) < half / 4;
+  let plain = 0, controls = 0;
+  for (let i = 0; i < sample.length; i++) {
+    const byte = sample[i];
+    if ((byte >= 32 && byte < 127) || byte === 9 || byte === 10 || byte === 13) plain++;
+    else if (byte < 32 && !(byte >= 7 && byte <= 12) && byte !== 26 && byte !== 27) controls++;
+    if (at[byte]) at[byte][i % 2]++;
+  }
+  return { plain: plain / sample.length, controls: controls / sample.length, kana: paired(at[48]), hindi: paired(at[9]) };
+}
+// Finds UTF-16 or UTF-32 without a mark. Returns { encoding, certain } or undefined. The right reading
+// has almost no unassigned or control characters and looks most like text. `certain` is false when
+// another byte order is possible as well.
+function wideEncoding(bytes, candidates) {
+  const sample = bytes.subarray(0, 65536), found = [];
+  for (const encoding of candidates) {
+    if (bytes.length % (encoding.startsWith('utf-32') ? 4 : 2)) continue;
+    const text = decodeAs(sample, encoding);
+    const bad = (text.match(/[\p{Cn}\p{Co}\p{Cs}\ufffd]|(?![\t\n\f\r])\p{Cc}/gu) || []).length;
+    if (text && bad <= text.length / 100) found.push({ encoding, ...textScore(text) });
+  }
+  found.sort((a, b) => b.score - a.score);
+  return found.length ? { ...found[0], certain: found.length < 2 || found[1].score < found[0].score * 0.75 } : undefined;
+}
+// UTF-8 with a few broken places is still UTF-8 when most of its special characters are intact.
+const mostlyIntact = text => {
+  const lost = (text.match(/\ufffd/g) || []).length;
+  return (text.match(/[^\0-\x7f]/gu) || []).length - lost > lost;
+};
+// UTF-16 without a mark shows by its zero bytes. A line without spaces has none, but in most
+// languages it has other bytes that no text uses, and all its characters are of one script.
+// Text made up mostly of ordinary characters is only UTF-16 if every second byte is the one of kana
+// or Hindi and the text then reads as such. Kana without punctuation shows by nothing else. With line
+// breaks in it, it is a table when it has few other characters or, as 0|0|0, repeats one pair of them.
+// Bytes that form whole UTF-8 characters are not UTF-16, even with zero bytes between them.
+function unmarkedWide(bytes) {
+  const sample = bytes.subarray(0, 65536), zeros = sample.includes(0), { plain, controls, kana, hindi } = byteSigns(sample);
+  const signs = zeros || controls >= 0.02, byLetters = !signs || plain > 0.75, lines = sample.includes(10) || sample.includes(13);
+  if (byLetters && !kana && !(hindi && signs)) return undefined;
+  if (byLetters && lines && plain > 0.9) return undefined;
+  if (!signs && strict(bytes, 'utf-8') !== null) return undefined;
+  if (mostlyIntact(decodeAs(sample, 'utf-8'))) return undefined;
+  const found = wideEncoding(bytes, zeros ? ['utf-32le', 'utf-32be', 'utf-16le', 'utf-16be'] : ['utf-16le', 'utf-16be']);
+  if (!found || (byLetters && ((lines && !found.varied) || !((kana && found.kana) || (hindi && found.hindi))))) return undefined;
+  return zeros || found.oneScript ? found : undefined;
+}
+export const isUtf8 = bytes => strict(bytes, 'utf-8') !== null;
+function detect(bytes) {
+  const wide = unmarkedWide(bytes);
+  if (wide) return wide;
+  const text = strict(bytes, 'utf-8');
+  if (text !== null) return { encoding: 'utf-8', certain: true, text };
+  const partly = decodeAs(bytes, 'utf-8');
+  return mostlyIntact(partly) ? { encoding: 'utf-8', certain: true, text: partly } : { encoding: 'windows-1252', certain: false };
+}
+// The name browsers use for an encoding, or '' when it is not known.
+export function encodingName(declared) {
+  const name = String(declared || '').trim().replace(/^["']|["']$/g, '').toLowerCase();
+  if (/^utf-?32(le|be)$/.test(name)) return name.replace(/^utf-?/, 'utf-');
+  try { return new TextDecoder(ALIASES[name] || name).encoding; } catch { return ''; }
+}
+// Decodes a file. `declared` is the encoding the file or mail names, if any. A byte order mark
+// counts more than that name, and a name that does not fit the bytes is ignored.
+//   text      without a byte order mark
+//   encoding  name for TextDecoder ('utf-32le' and 'utf-32be' are only known here)
+//   label     name to show, such as 'UTF-16 LE'
+//   bom       length of the byte order mark in bytes
+//   certain   false when Windows-1252 or the byte order of UTF-16 was only assumed
+//   lost      number of places that could not be read and hold U+FFFD
+export function decodeText(bytes, declared = '') {
+  const [marked, bom] = byteOrderMark(bytes);
+  const body = bytes.subarray(bom);
+  let encoding = marked, certain = true, text;
+  if (!encoding) {
+    const name = encodingName(declared);
+    const asked = String(declared).trim().toLowerCase();
+    if (/^(utf-?16|unicode|ucs-?2)$/.test(asked)) encoding = wideEncoding(body, ['utf-16be', 'utf-16le'])?.encoding || 'utf-16be';
+    else if (name && !/^(us-)?ascii$|^ansi_x3/.test(asked)) {
+      text = strict(body, name) ?? undefined;
+      if (text !== undefined) encoding = name;
+      else {
+        // Damaged ISO-2022-JP is still valid UTF-8, because it uses basic characters only.
+        const basic = name === 'iso-2022-jp' && !body.some(byte => byte > 127);
+        if (basic || (name !== 'utf-8' && strict(body, 'utf-8') === null)) {
+          text = decodeAs(body, name);
+          if (basic || mostlyIntact(text)) encoding = name;
+          else text = undefined;
+        }
+      }
+    }
+    if (!encoding) ({ encoding, certain, text } = detect(body));
+  }
+  text ??= decodeAs(body, encoding);
+  const lost = text.includes('\ufffd') && strict(body, encoding) === null ? (text.match(/\ufffd/g) || []).length : 0;
+  return { text, encoding, label: LABELS[encoding] || encoding.toUpperCase(), bom, certain, lost };
+}
+// A sentence for the user when characters were lost or the encoding was only assumed, else ''.
+export function encodingNote({ encoding, label, certain, lost }) {
+  if (lost) return `${lost === 1 ? '1 character' : lost + ' characters'} could not be read as ${label} and ${lost === 1 ? 'is' : 'are'} shown as \ufffd.`;
+  if (certain) return '';
+  if (encoding.startsWith('utf-')) return `The file does not say in which order its bytes are stored, so it was read as ${label}. If the text makes no sense, the order is the other one.`;
+  return `The text is not valid UTF-8 and does not name its encoding, so it was read as ${label}.`;
+}
+
+// Changes line endings without decoding the text, so that a file keeps its encoding, its byte
+// order mark and every other byte. `ending` is '\n', '\r\n' or '\r'.
+//   trim          remove spaces and tabs at the end of each line
+//   finalNewline  end the file with exactly one line break
+// Returns { bytes, lf, crlf, cr } with the number of line endings that were found.
+export function rewriteLines(bytes, { ending, trim = false, finalNewline = false }) {
+  const [marked, bom] = byteOrderMark(bytes);
+  const encoding = marked || unmarkedWide(bytes)?.encoding || '';
+  const width = encoding.startsWith('utf-32') ? 4 : encoding.startsWith('utf-16') ? 2 : 1;
+  const count = Math.floor((bytes.length - bom) / width);
+  const Units = { 1: Uint8Array, 2: Uint16Array, 4: Uint32Array }[width];
+  let units = bytes.subarray(bom, bom + count * width);
+  if (width > 1) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset + bom);
+    const read = width === 2 ? 'getUint16' : 'getUint32';
+    units = new Units(count);
+    for (let i = 0; i < count; i++) units[i] = view[read](i * width, encoding.endsWith('le'));
+  }
+  const found = { lf: 0, crlf: 0, cr: 0 };
+  for (let i = 0; i < count; i++) {
+    if (units[i] === 13) { if (units[i + 1] === 10) { found.crlf++; i++; } else found.cr++; }
+    else if (units[i] === 10) found.lf++;
+  }
+  const mark = [...ending].map(char => char.charCodeAt(0));
+  const out = new Units(count + found.lf + found.cr + 2);
+  let size = 0, lineStart = 0;
+  const trimLine = () => { if (trim) while (size > lineStart && (out[size - 1] === 32 || out[size - 1] === 9)) size--; };
+  const endLine = () => { for (const unit of mark) out[size++] = unit; lineStart = size; };
+  for (let i = 0; i < count; i++) {
+    if (units[i] !== 13 && units[i] !== 10) { out[size++] = units[i]; continue; }
+    if (units[i] === 13 && units[i + 1] === 10) i++;
+    trimLine();
+    endLine();
+  }
+  trimLine();
+  if (finalNewline) {
+    while (size >= mark.length && mark.every((unit, i) => out[size - mark.length + i] === unit)) size -= mark.length;
+    endLine();
+  }
+  const rest = bytes.subarray(bom + count * width);
+  const result = new Uint8Array(bom + size * width + rest.length);
+  result.set(bytes.subarray(0, bom));
+  if (width === 1) result.set(out.subarray(0, size), bom);
+  else {
+    const view = new DataView(result.buffer);
+    const write = width === 2 ? 'setUint16' : 'setUint32';
+    for (let i = 0; i < size; i++) view[write](bom + i * width, out[i], encoding.endsWith('le'));
+  }
+  result.set(rest, bom + size * width);
+  return { bytes: result, ...found };
+}
+
+// Repairs UTF-8 text that was read as Windows-1252 or Latin-1 ("cafÃ©", "Donâ€™t"). Only runs
+// that form a valid UTF-8 character are changed. Text that was damaged twice is repaired twice.
+//
+// Correct text can hold such runs too: an accented letter at the end of a word with the quote, dash
+// or no-break space after it ("CAFÉ”", "« café »"), or two letters as in "NÍŽE". Those stay, unless
+// the text around them shows that they are damaged as well.
+const JOINERS = '\u00a0\u00ad…–—', CLOSERS = '«»‹›‘’“”', MARKS = '™†‡®²³¹°·´';
+const OPENERS = { '»': '«»', '«': '»', '›': '‹›', '‹': '›', '”': '“„”', '“': '„', '’': '‘‚’', '‘': '‚' };
+const isLetter = char => /^[\p{L}\p{M}]/u.test(char), isLower = char => /^\p{Ll}/u.test(char), isUpper = char => /^\p{Lu}/u.test(char);
+function scriptOf(char) {
+  const code = char.codePointAt(0);
+  if (code < 0x370 || (code >= 0x1e00 && code < 0x1f00)) return 'Latin';
+  if (code < 0x530) return code < 0x400 ? 'Greek' : 'Cyrillic';
+  if ((code >= 0x2e80 && code < 0xa000) || (code >= 0xf900 && code < 0xfb00) || code >= 0xff00) return 'East Asian';
+  return code >= 0xac00 && code < 0xd800 ? 'Korean' : code >= 0x600 && code < 0x700 ? 'Arabic' : code >= 0x590 && code < 0x600 ? 'Hebrew' : 'block ' + (code >> 7);
+}
+// Whether a run also makes sense as it stands. `before` holds the characters in front of it and
+// opened(char) tells whether a quote that `char` can close was used earlier.
+function readsAsWritten([lead, first, second, third], before, next, opened) {
+  const previous = before.at(-1) || '', inCapitals = isUpper(previous) && isUpper(before.at(-2) || '');
+  if (third) return [first, second, third].every(char => (JOINERS + CLOSERS + MARKS).includes(char));
+  if (second) {
+    if (lead === 'â' && !isLetter(previous)) return false;
+    // Most Korean characters begin with one of these. None is a word, except "í" in Icelandic, but a
+    // text can name the letter in quotes.
+    if (!isLetter(previous) && (lead === 'í' ? /\d/.test(previous) : 'êëì'.includes(lead)) && !(CLOSERS.includes(first) && opened(first))) return false;
+    if (first === '\u00a0') return true;
+    if ('–—'.includes(first)) return (JOINERS + '«“‘„‚‹').includes(second);
+    if ('šžŠŽ'.includes(first) ? !'áéíä'.includes(lead) : !(JOINERS + CLOSERS + '™®²³¹°').includes(first)) return false;
+    if (lead === 'á' && first === '»' && !opened(first)) return false;
+    return JOINERS.includes(second) || second === '’' || (CLOSERS.includes(second) && !isLetter(next) && !(first === '»' && '«‹›“‘'.includes(second)));
+  }
+  if (isUpper(lead) && isLower(previous)) return false;
+  if ('ŠŽ'.includes(first)) return 'ÉÍ'.includes(lead);
+  if ('šž'.includes(first)) return 'ÉÍ'.includes(lead) && !isLetter(previous) && isLower(next);
+  if (!'ÃÄÅÆ'.includes(lead)) {
+    // No word consists of one of these letters alone, but a text can name the letter in quotes.
+    if ('ÎÏÐÑ'.includes(lead) && !isUpper(previous) && !(CLOSERS.includes(first) && opened(first))) return false;
+    if (first === '™') return inCapitals;
+    if (MARKS.includes(first)) return isUpper(previous) && (!isLetter(next) || /[CF]/.test(next));
+    return JOINERS.includes(first) || (CLOSERS.includes(first) && (first === '’' || opened(first) || !isLetter(next)));
+  }
+  // These four begin most damaged letters of the Latin script, so the signs have to be clearer.
+  if (CLOSERS.includes(first)) return opened(first) && !isLetter(next);
+  if (first === '\u00a0') return !/^[\s,.)'-]?$/.test(next) && (!isLetter(next) || (lead === 'Ä' && isUpper(previous)));
+  if (first === '…') return !isLetter(next) && (lead !== 'Ã' || isUpper(previous));
+  if (lead === 'Ã') return first === '—' && inCapitals;
+  return '–—'.includes(first) && (inCapitals || lead !== 'Ä' || !isLower(next));
+}
+export function repairMojibake(text) {
+  let repaired = 0;
+  const pass = value => {
+    const chars = [...value], runs = [];
+    for (let i = 0; i < chars.length; i++) {
+      const lead = windows1252Byte(chars[i]);
+      const length = lead >= 0xc2 && lead < 0xe0 ? 2 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xf0 && lead < 0xf5 ? 4 : 0;
+      const bytes = length ? chars.slice(i, i + length).map(windows1252Byte) : [];
+      const char = bytes.length === length && length && bytes.slice(1).every(byte => byte >= 128 && byte < 192) ? strict(Uint8Array.from(bytes), 'utf-8') : null;
+      if (char === null) continue;
+      runs.push({ from: i, to: i + length, raw: chars.slice(i, i + length), char, script: scriptOf(char) });
+      i += length - 1;
+    }
+    // Two neighbouring runs of one script are damage, and so is the rest of that script.
+    const joined = new Set();
+    for (const [n, run] of runs.entries()) if (n && runs[n - 1].to === run.from && runs[n - 1].script === run.script) { joined.add(run.script); run.joined = runs[n - 1].joined = true; }
+    const quotes = new Set();
+    const opened = char => [...OPENERS[char]].some(quote => quotes.has(quote));
+    let at = 0, clear = 0, strays = 0;
+    for (const [n, run] of [...runs, { from: chars.length }].entries()) {
+      // Pieces of damaged characters that cannot be repaired do not count as correct characters.
+      for (; at < run.from; at++) { quotes.add(chars[at]); if (!/[\0-\x7fÃÂâ€]/.test(chars[at])) strays++; }
+      if (!run.raw) break;
+      at = run.to;
+      const { from, to, raw, char, script } = run, code = char.codePointAt(0);
+      const before = runs[n - 1]?.to === from ? [runs[n - 1].char] : chars.slice(Math.max(0, from - 2), from);
+      if (run.joined || raw.some(piece => /[\x80-\x9f]/.test(piece)) || (script !== 'Latin' && joined.has(script))) run.damaged = true;
+      else if (raw[0] === 'Â') run.damaged = code > 159;
+      // Single letters of these scripts hardly occur, but "3×½" and "Ø½" do.
+      else if ((code >= 0x500 && code < 0x800) || (raw[0] !== 'ð' && /\p{Cn}/u.test(char))) run.damaged = false;
+      else run.damaged = !readsAsWritten(raw, before, chars[to] || '', opened);
+      if (run.damaged) clear++;
+      else run.unlikely = code >= 0x500 && code < 0x800 || /\p{Cn}/u.test(char);
+    }
+    // One clearly damaged character of another script shows that the rest of that script is damaged.
+    const proven = new Set(runs.filter(run => run.damaged && run.script !== 'Latin').map(run => run.script));
+    for (const run of runs) if (!run.unlikely && proven.has(run.script)) run.damaged = true;
+    // When every other special character is damaged, the doubtful ones are too.
+    const all = clear > 0 && !strays;
+    let out = '', done = 0;
+    for (const { from, to, raw, char, damaged } of runs) {
+      if (!damaged && !(all && 'ÃÄÅÆá'.includes(raw[0]))) continue;
+      out += chars.slice(done, from).join('') + char;
+      done = to; repaired++;
+    }
+    return out + chars.slice(done).join('');
+  };
+  for (let round = 0, before = null; round < 4 && before !== text; round++) { before = text; text = pass(text); }
+  return { text, repaired };
+}
+
+// Base64 as it appears in mail: line breaks, missing padding and several joined pieces are fine.
+// `damaged` is true when other characters or an incomplete group were found.
+export function mailBase64(value) {
+  const compact = value.replace(/\s+/g, '');
+  const clean = compact.replace(/[^A-Za-z0-9+/=]/g, '');
+  let damaged = clean.length !== compact.length;
+  const parts = clean.split(/=+/).filter(Boolean).map(part => {
+    if (part.length % 4 === 1) { damaged = true; part = part.slice(0, -1); }
+    return atob(part);
+  });
+  return { bytes: binaryToBytes(parts.join('')), damaged };
+}
+const unescapeHex = (value, sign) => value.replace(new RegExp(sign + '([0-9A-Fa-f]{2})', 'g'), (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+// Decodes the encoded words in a header, such as =?utf-8?q?caf=C3=A9?=. Mail programs split long
+// text into several words, sometimes inside a character, so neighbours are joined as bytes.
+export function decodeMailWords(value) {
+  const runs = [];
+  let end = 0;
+  for (const match of value.matchAll(/=\?([^?\s*]+)(?:\*[^?\s]*)?\?([bq])\?([^?]*)\?=/gi)) {
+    const [whole, charset, kind, content] = match;
+    const between = value.slice(end, match.index);
+    const last = runs.at(-1);
+    end = match.index + whole.length;
+    const binary = kind.toLowerCase() === 'b' ? bytesToBinary(mailBase64(content).bytes) : unescapeHex(content.replaceAll('_', ' '), '=');
+    const joins = last?.charset && !between.trim();
+    if (between && !joins) runs.push({ binary: between });
+    if (joins && last.charset === charset.toLowerCase()) last.binary += binary;
+    else runs.push({ charset: charset.toLowerCase(), binary });
+  }
+  runs.push({ binary: value.slice(end) });
+  return runs.map(run => run.charset ? decodeText(binaryToBytes(run.binary), run.charset).text : run.binary).join('');
+}
+// Reads the header lines of a mail or mail part from a binary string. Returns the complete
+// values by lower-case name, with folded lines joined but encoded words untouched.
+export function readMailHeaders(head) {
+  const headers = {};
+  for (const line of head.replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)) {
+    const match = line.match(/^([^:\s]+)[ \t]*:[ \t]*(.*)$/);
+    if (match) headers[match[1].toLowerCase()] = /[\x80-\xff]/.test(match[2]) ? decodeText(binaryToBytes(match[2])).text.trim() : match[2].trim();
+  }
+  return headers;
+}
+// Splits a header such as Content-Type into { value, params }. Parameter names are lower case.
+// Values are complete and decoded: quotes, name*=utf-8''caf%C3%A9 and name*0, name*1 pieces.
+export function mailParameters(header) {
+  const [, first, rest] = String(header || '').match(/^([^;]*)(.*)$/s);
+  const plain = {}, pieces = {};
+  for (const [, rawName, quoted, bare] of rest.matchAll(/;\s*([^=;\s]+)\s*=\s*(?:"((?:\\[\s\S]|[^"\\])*)"?|([^;]*))/g)) {
+    const text = quoted === undefined ? bare.trim() : quoted.replace(/\\(["\\])/g, '$1');
+    const [, name, index, encoded] = rawName.toLowerCase().match(/^([^*]*)(?:\*(\d+))?(\*)?$/) || [null, rawName.toLowerCase()];
+    if (index === undefined && !encoded) plain[name] ??= decodeMailWords(text);
+    else (pieces[name] ??= []).push({ index: Number(index || 0), encoded: Boolean(encoded), text });
+  }
+  for (const [name, list] of Object.entries(pieces)) {
+    list.sort((a, b) => a.index - b.index);
+    let charset = '';
+    if (list[0].encoded) list[0].text = list[0].text.replace(/^([^']*)'[^']*'/, (_, found) => { charset = found; return ''; });
+    if (!list.some(piece => piece.encoded)) { plain[name] = decodeMailWords(list.map(piece => piece.text).join('')); continue; }
+    const binary = list.map(piece => piece.encoded ? unescapeHex(bytesToBinary(new TextEncoder().encode(piece.text)), '%') : bytesToBinary(new TextEncoder().encode(piece.text))).join('');
+    plain[name] = decodeText(binaryToBytes(binary), charset).text;
+  }
+  return { value: first.replace(/\([^)]*\)/g, '').trim().toLowerCase(), params: plain };
+}

@@ -6,174 +6,179 @@ const multi = files('', true);
 const archive = files('application/zip,.zip', false, 'Choose a ZIP archive');
 const key = field('password', 'Password (optional)', '', 'password');
 const namesOnly = value => value.replaceAll('\\', '/').split('/').map(part => part.replace(/[<>:"|?*\u0000-\u001f]/g, '_')).filter(part => part && part !== '.' && part !== '..').join('/');
-function decodeMailHeader(value) {
-  return String(value || '').replace(/=\?([^?\s]+)\?([bBqQ])\?([^?]*)\?=/g, (whole, charset, encoding, text) => {
-    try {
-      const bytes = encoding.toLowerCase() === 'b'
-        ? Uint8Array.from(atob(text), c => c.codePointAt(0))
-        : Uint8Array.from(text.replaceAll('_', ' ').replace(/=([0-9A-F]{2})/gi, (m, h) => String.fromCharCode(parseInt(h, 16))), c => c.codePointAt(0));
-      return new TextDecoder(charset || 'utf-8').decode(bytes);
-    } catch { return whole; }
+const EXTRACT_LIMIT = 536870912;
+const plural = (count, word) => count === 1 ? `1 ${word}` : `${count} ${word.replace(/y$/, 'ie')}s`;
+// Tools without a filter field extract as many files as fit in memory and say how many are left.
+function withinLimit(entries) {
+  let total = 0;
+  const kept = entries.filter(entry => total + entry.size <= EXTRACT_LIMIT && ((total += entry.size), true));
+  const left = entries.length - kept.length;
+  return { kept, note: left ? `${plural(left, 'file')} did not fit in the 512 MB limit and ${left === 1 ? 'was' : 'were'} not extracted.` : '' };
+}
+// Gives repeated paths a number before the extension. The last copy keeps the plain name, because
+// that is the one other programs leave behind when they unpack the archive.
+function numberCopies(paths) {
+  const taken = new Set(paths), last = new Map(paths.map((path, index) => [path, index]));
+  return paths.map((path, index) => {
+    if (last.get(path) === index) return path;
+    const [, stem, extension] = path.match(/^(.*?[^/])(\.[^./]*)?$/s) || [null, path, ''];
+    let name, number = 1;
+    do name = `${stem} (${number++})${extension || ''}`; while (taken.has(name));
+    taken.add(name);
+    return name;
   });
 }
-function decodeMailBytes(content, encoding) {
-  const clean = String(content || '').replace(/=\r?\n/g, '');
-  if (encoding === 'base64') {
-    try { return Uint8Array.from(atob(clean.replace(/\s/g, '')), c => c.codePointAt(0)); }
-    catch { return new TextEncoder().encode(clean); }
-  }
-  if (encoding === 'quoted-printable') {
-    const bytes = [];
-    for (let i = 0; i < clean.length; i++) {
-      if (clean[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(clean.slice(i + 1, i + 3))) { bytes.push(parseInt(clean.slice(i + 1, i + 3), 16)); i += 2; }
-      else bytes.push(clean.charCodeAt(i) & 0xff);
-    }
-    return Uint8Array.from(bytes);
-  }
-  return new TextEncoder().encode(clean);
+const COPIES = 'All copies are offered. The last one keeps the plain name.';
+function repeatedNote(entries, ending) {
+  const counts = new Map();
+  for (const entry of entries) if (entry.read) counts.set(entry.name, (counts.get(entry.name) || 0) + 1);
+  const repeated = [...counts].filter(([, count]) => count > 1);
+  if (!repeated.length) return '';
+  const [[name, count]] = repeated;
+  return (repeated.length === 1 ? `"${name}" is in this archive ${count} times. ` : `${repeated.length} paths are in this archive more than once, for example "${name}". `) + ending;
 }
-function mailHeaders(head) {
-  const headers = {};
-  let last = null;
-  for (const line of String(head || '').split(/\r?\n/)) {
-    if (/^[ \t]/.test(line) && last) headers[last] += ' ' + line.trim();
-    else {
-      const m = line.match(/^([^:\s]+):\s*(.*)$/);
-      if (m) { last = m[1].toLowerCase(); headers[last] = decodeMailHeader(m[2]); }
-    }
+const entryKind = entry => ({ file: 'File', folder: 'Directory', symlink: entry.link ? 'Link to ' + entry.link : 'Link', hardlink: entry.link ? 'Same file as ' + entry.link : 'Hard link', other: 'Device or other special file' })[entry.type];
+async function readTarFile(file) {
+  const { readTar } = await import('../shared/tar.js');
+  const { gunzip, isGzip } = await import('../shared/gzip.js');
+  let bytes = await bytesOf(file), ignored = 0;
+  const compressed = isGzip(bytes);
+  if (compressed) ({ bytes, ignored } = await gunzip(bytes));
+  const { entries, complete } = readTar(bytes);
+  const links = entries.filter(entry => !entry.read && entry.type !== 'folder').length;
+  const notes = [
+    links ? `${plural(links, 'link or special file').replace('link or special files', 'links or special files')} ${links === 1 ? 'is' : 'are'} listed but cannot be downloaded.` : '',
+    complete ? '' : 'The archive has no end mark. If it was cut off, files are missing from this list.',
+    ignored ? `${plural(ignored, 'byte')} after the gzip data ${ignored === 1 ? 'was' : 'were'} ignored.` : '',
+  ];
+  return { entries, compressed, notes };
+}
+// Hard links in TAR files with xz or bzip2 compression, which libarchive.js reads without the target.
+function hardLinkNote(entries) {
+  const count = entries.filter(entry => entry.type === 'hardlink' && !entry.link).length;
+  return count ? `${count === 1 ? '1 hard link (a second name for a file in this archive)' : count + ' hard links (second names for files in this archive)'} cannot be unpacked from this kind of archive. The ${count === 1 ? 'file itself is there under its' : 'files themselves are there under their'} other name${count === 1 ? '' : 's'}.` : '';
+}
+// Names and dates of the files in a ZIP, in the order of their data. libarchive.js does not give
+// dates and reads every name as UTF-8. `own` marks names stored in another way, and `assumed` those
+// that do not say how, which are read as CP437.
+async function zipList(file) {
+  const { ZipReader, BlobReader } = await import('@zip.js/zip.js');
+  const reader = new ZipReader(new BlobReader(file));
+  try {
+    return (await reader.getEntries()).sort((a, b) => a.offset - b.offset).map(entry => {
+      const assumed = !entry.filenameUTF8 && /[^\0-\x7f]/.test(entry.filename);
+      return { name: entry.filename, size: entry.uncompressedSize, assumed, own: assumed || entry.extraFieldUnicodePath?.valid, mtime: Math.floor(entry.lastModDate.getTime() / 1000) };
+    });
   }
-  return headers;
+  catch { return []; }
+  finally { await reader.close(); }
 }
-function parseMail(text) {
-  const splitAt = text.search(/\r?\n\r?\n/);
-  const head = splitAt === -1 ? text : text.slice(0, splitAt);
-  const body = splitAt === -1 ? '' : text.slice(splitAt).replace(/^\r?\n\r?\n/, '');
-  const headers = mailHeaders(head);
-  const parts = [];
-  const pushPart = raw => {
-    const at = raw.search(/\r?\n\r?\n/);
-    const pHead = at === -1 ? raw : raw.slice(0, at);
-    const pBody = at === -1 ? '' : raw.slice(at).replace(/^\r?\n\r?\n/, '');
-    const pHeaders = mailHeaders(pHead);
-    const bytes = decodeMailBytes(pBody, (pHeaders['content-transfer-encoding'] || '').toLowerCase());
-    const type = (pHeaders['content-type'] || 'text/plain').split(';')[0].trim().toLowerCase();
-    const filename = (pHeaders['content-disposition'] || '').match(/filename="?([^";]+)"?/)?.[1] || (pHeaders['content-type'] || '').match(/(?:^|;)\s*name="?([^";]+)"?/)?.[1];
-    parts.push({ type, filename, bytes, text: new TextDecoder('utf-8').decode(bytes) });
-  };
-  const boundary = (headers['content-type'] || '').match(/boundary="?([^";]+)"?/)?.[1];
-  if (boundary) {
-    for (const chunk of body.split('--' + boundary)) {
-      const trimmed = chunk.replace(/^\r?\n/, '').replace(/(\r?\n)?--\s*$/, '');
-      if (trimmed.trim()) pushPart(trimmed);
-    }
-  } else pushPart(`Content-Type: ${headers['content-type'] || 'text/plain'}\nContent-Transfer-Encoding: ${headers['content-transfer-encoding'] || ''}\n\n${body}`);
-  const plain = parts.find(p => p.type === 'text/plain' && !p.filename);
-  const html = parts.find(p => p.type === 'text/html' && !p.filename);
-  const bodyText = plain?.text || (html ? html.text.replace(/<[^>]+>/g, ' ').replace(/[ \t]+/g, ' ') : body);
-  return { headers, bodyText, attachments: parts.filter(p => p.filename) };
+// Lists any archive as { entries, note }. The entries are like those of readTar(), but `mtime` is
+// undefined when the date is not known. TAR files are read here, because libarchive.js does not give
+// link targets.
+async function readArchive(file) {
+  const { isTar, readTar } = await import('../shared/tar.js');
+  const { gunzip, isGzip } = await import('../shared/gzip.js');
+  const head = await bytesOf(file.slice(0, 512));
+  let tar = isTar(head) ? await bytesOf(file) : null;
+  if (isGzip(head)) {
+    const { bytes } = await gunzip(await bytesOf(file));
+    if (isTar(bytes)) tar = bytes;
+  }
+  if (tar) return { entries: readTar(tar).entries, note: '' };
+  let listed = [];
+  if (head[0] === 0x50 && head[1] === 0x4b) {
+    // Without the list at its end, libarchive.js reports every file of a ZIP with 0 bytes.
+    const end = await bytesOf(file.slice(-65558));
+    if (!end.some((byte, i) => byte === 0x50 && end[i + 1] === 0x4b && end[i + 2] === 5 && end[i + 3] === 6)) throw new Error('This ZIP archive is cut off: the list of files at its end is missing.');
+    listed = await zipList(file);
+  }
+  const { Archive } = await import('libarchive.js');
+  Archive.init({ workerUrl: '/libarchive/worker-bundle.js' });
+  const archive = await Archive.open(file);
+  try {
+    // extractFiles() of the package builds an object keyed by path, which loses empty folders and
+    // repeated paths. The list of its worker has every entry.
+    const found = await archive.client.extractFiles();
+    if (!found.length) throw new Error('No files could be read. The archive is empty, damaged or of an unknown kind.');
+    const inOrder = listed.length === found.length && found.every(({ type, fileData }, i) => type !== 'FILE' || fileData.length === listed[i].size);
+    const byName = new Map(listed.map(({ name, mtime }) => [name, mtime]));
+    const entries = found.map(({ path, type, fileData }, i) => {
+      // Hard links have no type in this list.
+      const kind = type === 'DIR' || path.endsWith('/') ? 'folder' : type === 'FILE' ? 'file' : type === 'SYMBOLIC_LINK' ? 'symlink' : type ? 'other' : 'hardlink';
+      return { name: inOrder && listed[i].own ? listed[i].name : path, type: kind, size: kind === 'file' ? fileData.length : 0, mtime: inOrder ? listed[i].mtime : byName.get(path), link: '', read: kind === 'file' ? () => fileData : null };
+    });
+    return { entries, note: inOrder && listed.some(entry => entry.assumed) ? 'Some file names in this ZIP do not say which encoding they use. They were read as CP437, the usual one, so some letters may be wrong.' : '' };
+  } finally { await archive.close(); }
 }
+const mailHead = (mail, keys) => keys.map(name => mail.headers[name.toLowerCase()] ? `${name}: ${mail.headers[name.toLowerCase()]}` : null).filter(Boolean).join('\n');
 tools['eml-viewer'] = tool('Read an email file: headers, body, and downloadable attachments.', [files('.eml', false, 'Choose an email (.eml)')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'email file');
-  const { headers, bodyText, attachments } = parseMail(await file.text());
-  const head = ['From', 'To', 'Cc', 'Subject', 'Date'].map(k => headers[k.toLowerCase()] ? `${k}: ${headers[k.toLowerCase()]}` : null).filter(Boolean).join('\n');
-  return { stats: { From: headers.from || '—', Subject: headers.subject || '—', Date: headers.date || '—', Attachments: attachments.length }, text: `${head}\n\n${bodyText}`, files: attachments.map(p => download(p.filename, p.bytes, p.type || 'application/octet-stream')) };
+  const { parseMail } = await import('../shared/mail.js');
+  const mail = parseMail(await bytesOf(file));
+  const { headers, bodyText, attachments, notes } = mail;
+  if (!Object.keys(headers).length) throw new Error('No mail headers were found. The file may not be an email (.eml).');
+  return { stats: { From: headers.from || '—', Subject: headers.subject || '—', Date: headers.date || '—', Attachments: attachments.length }, text: `${mailHead(mail, ['From', 'To', 'Cc', 'Subject', 'Date'])}\n\n${bodyText}`, files: attachments.map(part => download(part.filename, part.bytes, part.type)), note: notes.join(' ') };
 });
-tools['mbox-viewer'] = tool('List every message in an mbox mailbox file with readable bodies.', [files('.mbox', false, 'Choose an mbox file')], async ({ files: chosen }) => {
+tools['mbox-viewer'] = tool('List every message in an mbox mailbox file with readable bodies.', [files('.mbox', false, 'Choose an mbox file')], async ({ files: chosen }, { progress }) => {
   const file = requireFile(chosen, 'mbox file');
-  const raw = await file.text();
-  const chunks = [];
-  let current = null;
-  for (const line of raw.split(/\r?\n/)) {
-    if (/^From \S+ (Mon|Tue|Wed|Thu|Fri|Sat|Sun) /.test(line)) {
-      if (current) chunks.push(current);
-      current = [];
-    } else if (current) current.push(line);
+  const { parseMail, splitMbox } = await import('../shared/mail.js');
+  const raw = splitMbox(await bytesOf(file));
+  if (!raw.length) throw new Error('No messages were found. A mailbox file has a line such as "From name@example.com Mon Jan 1 10:00:00 2024" before each message.');
+  const rows = [], bodies = [], notes = new Set();
+  for (const [index, bytes] of raw.entries()) {
+    if (index % 200 === 0) { progress?.(`Reading message ${index + 1} of ${raw.length}…`); await new Promise(resolve => setTimeout(resolve)); }
+    const mail = parseMail(bytes);
+    rows.push([mail.headers.from || '—', mail.headers.subject || '—', mail.headers.date || '—']);
+    const names = mail.attachments.map(part => part.filename).join(', ');
+    bodies.push([mailHead(mail, ['From', 'To', 'Subject', 'Date']), names && `Attachments: ${names}`].filter(Boolean).join('\n') + `\n\n${mail.bodyText}`);
+    if (mail.notes.length) notes.add(`Message ${index + 1}: ${mail.notes.join(' ')}`);
   }
-  if (current) chunks.push(current);
-  const messages = chunks.map(lines => parseMail(lines.join('\n')));
-  const render = m => `${['From', 'To', 'Subject', 'Date'].map(k => m.headers[k.toLowerCase()] ? `${k}: ${m.headers[k.toLowerCase()]}` : null).filter(Boolean).join('\n')}\n\n${m.bodyText}`;
-  return { stats: { Messages: messages.length }, table: { headers: ['From', 'Subject', 'Date'], rows: messages.map(m => [m.headers.from || '—', m.headers.subject || '—', m.headers.date || '—']) }, text: messages.slice(0, 10).map(render).join('\n\n---\n\n') };
+  // A page cannot show the text of a very large mailbox, so the rest goes into a file.
+  let shown = 0;
+  for (let length = 0; shown < bodies.length && (!shown || length + bodies[shown].length <= 1000000); shown++) length += bodies[shown].length;
+  const divider = '\n\n---\n\n';
+  const all = [...notes];
+  if (all.length > 5) all.splice(5, all.length, `${all.length - 5} more messages have similar problems.`);
+  if (shown < bodies.length) all.unshift(`The text shows the first ${shown} of ${bodies.length} messages. The file holds all of them.`);
+  return { stats: { Messages: bodies.length }, table: { headers: ['From', 'Subject', 'Date'], rows }, text: bodies.slice(0, shown).join(divider), note: all.join(' '),
+    ...(shown < bodies.length ? { files: [download(basename(file.name) + '.txt', new Blob(bodies.flatMap((body, i) => i ? [divider, body] : [body]), { type: 'text/plain' }))] } : {}) };
 });
 tools['7z-browser'] = tool('Browse and extract 7z and other libarchive archives (zip, tar, rar) locally.', [files('.7z,.zip,.tar,.tar.gz,.tgz,.rar', false, 'Choose an archive')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'archive');
-  const { Archive } = await import('libarchive.js');
-  Archive.init({ workerUrl: '/libarchive/worker-bundle.js' });
-  const archive = await Archive.open(file);
-  const extracted = await archive.extractFiles();
-  const flat = [];
-  const walk = (node, prefix) => {
-    for (const [name, value] of Object.entries(node)) {
-      if (value instanceof File) flat.push({ path: prefix + name, file: value });
-      else walk(value, prefix + name + '/');
-    }
-  };
-  walk(extracted, '');
-  return { stats: { Files: flat.length }, table: { headers: ['Path', 'Size (bytes)'], rows: flat.map(entry => [entry.path, entry.file.size]) }, files: flat.map(entry => download(entry.path.split('/').pop() || 'file', entry.file)) };
+  const { entries, note } = await readArchive(file);
+  const found = entries.filter(entry => entry.read), folders = entries.filter(entry => entry.type === 'folder').length;
+  const names = numberCopies(found.map(entry => entry.name));
+  return { stats: { Files: found.length, ...(folders ? { Folders: folders } : {}) }, table: { headers: ['Path', 'Size (bytes)', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: found.map((entry, i) => download(namesOnly(names[i]) || 'file', entry.read())),
+    note: [note, repeatedNote(entries, COPIES), hardLinkNote(entries)].filter(Boolean).join(' ') };
 });
-const tarBytes = items => {
-  const chunks = [];
-  const enc = new TextEncoder();
-  const octal = (value, length) => value.toString(8).padStart(length - 1, '0') + '\0';
-  for (const item of items) {
-    let name = item.path, prefix = '';
-    if (name.length > 100) {
-      const cut = name.lastIndexOf('/', name.length - 101);
-      if (cut < 0) throw new Error(`Path too long for TAR: ${item.path}`);
-      prefix = name.slice(0, cut);
-      name = name.slice(cut + 1);
-      if (prefix.length > 155 || name.length > 100) throw new Error(`Path too long for TAR: ${item.path}`);
-    }
-    const header = new Uint8Array(512);
-    header.set(enc.encode(name), 0);
-    header.set(enc.encode(octal(0o644, 8)), 100);
-    header.set(enc.encode(octal(0, 8)), 108);
-    header.set(enc.encode(octal(0, 8)), 116);
-    header.set(enc.encode(octal(item.data.length, 12)), 124);
-    header.set(enc.encode(octal(0, 12)), 136);
-    header.fill(0x20, 148, 156);
-    header[156] = 0x30;
-    header.set(enc.encode('ustar\0'), 257);
-    header.set(enc.encode('00'), 263);
-    if (prefix) header.set(enc.encode(prefix), 345);
-    let sum = 0;
-    for (const byte of header) sum += byte;
-    header.set(enc.encode(sum.toString(8).padStart(6, '0') + '\0 '), 148);
-    chunks.push(header, item.data);
-    const pad = (512 - (item.data.length % 512)) % 512;
-    if (pad) chunks.push(new Uint8Array(pad));
-  }
-  chunks.push(new Uint8Array(1024));
-  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
-  return out;
-};
 tools['archive-converter'] = tool('Convert an archive between ZIP and TAR without leaving the browser.', [files('.zip,.tar,.tgz,.tar.gz,.7z,.rar', false, 'Choose an archive'), choice('target', 'Convert to', ['ZIP', 'TAR'])], async ({ files: chosen, target }) => {
   const file = requireFile(chosen, 'archive');
-  const { Archive } = await import('libarchive.js');
-  Archive.init({ workerUrl: '/libarchive/worker-bundle.js' });
-  const archive = await Archive.open(file);
-  const extracted = await archive.extractFiles();
-  const flat = [];
-  const walk = (node, prefix) => {
-    for (const [entryName, value] of Object.entries(node)) {
-      if (value instanceof File) flat.push({ path: prefix + entryName, file: value });
-      else walk(value, prefix + entryName + '/');
-    }
-  };
-  walk(extracted, '');
-  const items = [];
-  for (const entry of flat) items.push({ path: entry.path, data: new Uint8Array(await entry.file.arrayBuffer()) });
-  const base = basename(file.name).replace(/\.(tar\.gz|tgz|zip|tar|7z|rar)$/i, '') || 'archive';
+  const { entries: listed, note: namesNote } = await readArchive(file);
+  const entries = listed.map(entry => ({ ...entry, name: entry.name.replace(/^(\.?\/)+/, '') })).filter(entry => entry.name && entry.name !== '.');
+  const names = numberCopies(entries.filter(entry => entry.read).map(entry => entry.name));
+  const items = [], folders = new Set();
+  const now = Math.floor(Date.now() / 1000);
+  let left = 0;
+  for (const { name, type, link, mode, mtime: stored, read } of entries) {
+    const mtime = Number.isFinite(new Date(stored * 1000).getTime()) ? stored : now;
+    const folder = name.replace(/\/*$/, '/');
+    if (read) items.push({ name: names.shift(), data: read(), mode, mtime });
+    else if (type === 'folder') { if (!folders.has(folder)) { folders.add(folder); items.push({ name: folder, type, mode, mtime }); } }
+    else if (type === 'symlink' && link && target === 'TAR') items.push({ name, type, link, mode, mtime });
+    else if (type !== 'hardlink' || link) left++;
+  }
+  const undated = entries.some(entry => entry.mtime === undefined && (entry.read || entry.type === 'folder'));
+  const note = [namesNote, repeatedNote(entries, 'All copies were kept. The last one keeps the plain name.'), left ? `${left === 1 ? '1 link or special file was' : left + ' links or special files were'} left out.` : '', hardLinkNote(entries), undated ? 'The dates of the files could not be read from this kind of archive, so they have the current time.' : ''].filter(Boolean).join(' ');
+  const base = basename(file.name.replace(/\.tar\.\w+$/i, '.tar')) || 'archive';
   if (target === 'ZIP') {
     const { ZipWriter, BlobWriter, BlobReader } = await import('@zip.js/zip.js');
     const writer = new ZipWriter(new BlobWriter('application/zip'));
-    for (const item of items) await writer.add(item.path, new BlobReader(new Blob([item.data])), { useWebWorkers: false });
-    const blob = await writer.close();
-    return { stats: { Entries: items.length }, files: [download(`${base}.zip`, blob, 'application/zip')] };
+    for (const item of items) await writer.add(item.name, item.type === 'folder' ? undefined : new BlobReader(new Blob([item.data])), { directory: item.type === 'folder', useWebWorkers: false, lastModDate: new Date(item.mtime * 1000) });
+    return { stats: { Entries: items.length }, files: [download(`${base}.zip`, await writer.close(), 'application/zip')], note };
   }
-  return { stats: { Entries: items.length }, files: [download(`${base}.tar`, tarBytes(items), 'application/x-tar')] };
+  const { writeTar } = await import('../shared/tar.js');
+  return { stats: { Entries: items.length }, files: [download(`${base}.tar`, new Blob(writeTar(items), { type: 'application/x-tar' }))], note };
 });
 tools['cbz-reader'] = tool('Read a comic archive (CBZ): page count, sizes, and dimensions.', [files('.cbz,.zip', false, 'Choose a CBZ file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'CBZ file');
@@ -296,7 +301,7 @@ export async function packageFiles(items, title = 'archive', password = '') {
   for (const [index, item] of items.entries()) {
     const original = namesOnly(item.name) || 'file';
     let name = original, suffix = 1;
-    while (used.has(name)) name = `${index + 1}-${suffix++}-${original}`;
+    while (used.has(name)) name = original.replace(/[^/]*$/, file => `${index + 1}-${suffix++}-${file}`);
     used.add(name);
     await writer.add(name, new BlobReader(item.blob), { useWebWorkers: false, ...(password ? { password, encryptionStrength: 3 } : {}) });
   }
@@ -426,132 +431,65 @@ tools['checksum-manifest'] = tool('Generate a SHA256SUMS manifest, or verify fil
   }
   return { stats: { Entries: rows.length, OK: rows.filter(row => row[2] === 'OK').length, Problems: rows.filter(row => row[2] !== 'OK').length }, table: { headers: ['File', 'Expected SHA-256', 'Result'], rows }, text: rows.some(row => row[2] !== 'OK') ? undefined : 'Every file matches the manifest.' };
 });
-function tarHeader(name, size, mtime) {
-  const header = new Uint8Array(512);
-  const write = (offset, length, value) => { for (let i = 0; i < Math.min(length, value.length); i++) header[offset + i] = value.charCodeAt(i); };
-  const octal = (offset, length, value) => {
-    const textRaw = value.toString(8).padStart(length - 1, '0');
-    write(offset, length - 1, textRaw);
-    header[offset + length - 1] = 0;
-  };
-  let path = name, prefix = '';
-  if (path.length > 100) {
-    const cut = path.lastIndexOf('/', path.length - 101);
-    if (cut < 0) throw new Error('A file path is too long for TAR: ' + name);
-    prefix = path.slice(0, cut);
-    path = path.slice(cut + 1);
-    if (prefix.length > 155) throw new Error('A file path is too long for TAR: ' + name);
-  }
-  write(0, 100, path);
-  octal(100, 8, 0o644); octal(108, 8, 0); octal(116, 8, 0);
-  octal(124, 12, size); octal(136, 12, mtime);
-  header.fill(32, 148, 156);
-  header[156] = 48;
-  write(257, 6, 'ustar\0');
-  write(262, 2, '00');
-  if (prefix) write(345, 155, prefix);
-  let checksum = 0;
-  for (const byte of header) checksum += byte;
-  write(148, 6, checksum.toString(8).padStart(6, '0'));
-  header[154] = 0; header[155] = 32;
-  return header;
-}
-async function gzipBytes(bytes) {
-  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-async function gunzipBytes(bytes) {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-function parseTar(bytes) {
-  const decoder = new TextDecoder();
-  const octalAt = (offset, length) => {
-    const text = decoder.decode(bytes.subarray(offset, offset + length)).replace(/\0.*$/, '').trim();
-    return text ? parseInt(text, 8) : 0;
-  };
-  const entries = [];
-  let offset = 0;
-  while (offset + 512 <= bytes.length) {
-    const header = bytes.subarray(offset, offset + 512);
-    if (header.every(byte => byte === 0)) break;
-    const name = decoder.decode(header.subarray(0, 100)).replace(/\0.*$/, '');
-    const prefix = decoder.decode(header.subarray(345, 500)).replace(/\0.*$/, '');
-    const size = octalAt(124, 12);
-    const type = String.fromCharCode(header[156] || 48);
-    const fullName = prefix ? prefix + '/' + name : name;
-    entries.push({ name: fullName, size, type, dataStart: offset + 512, directory: type === '5' || fullName.endsWith('/') });
-    offset += 512 + Math.ceil(size / 512) * 512;
-  }
-  return entries;
-}
-async function readTar(file) {
-  let bytes = await bytesOf(file);
-  const magic = bytes[0] === 0x1f && bytes[1] === 0x8b;
-  if (magic) { try { bytes = await gunzipBytes(bytes); } catch { throw new Error('This gzip stream could not be decompressed.'); } }
-  const entries = parseTar(bytes);
-  if (!entries.length) throw new Error('No TAR entries were found. The file may not be a TAR archive.');
-  return { bytes, magic, entries };
-}
 tools['tar-tool'] = tool('Create or browse TAR and TAR.GZ archives.', [choice('mode', 'Mode', ['Create', 'Browse']), multi, files('.tar,.tar.gz,.tgz', false, 'Archive to browse', 'archiveFile'), toggle('gzip', 'Gzip the archive (create mode)', true), field('name', 'Archive name', 'archive')], async ({ mode, files, archiveFile, gzip, name }, { progress }) => {
   if (mode === 'Browse') {
-    const file = requireFile(archiveFile, 'TAR archive');
-    const { bytes, entries } = await readTar(file);
-    const downloadable = entries.filter(entry => !entry.directory);
-    const outputs = downloadable.slice(0, 25).map(entry => download(namesOnly(entry.name) || 'file', bytes.subarray(entry.dataStart, entry.dataStart + entry.size)));
-    return { stats: { Entries: entries.length }, table: { headers: ['Entry', 'Bytes', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entry.directory ? 'Directory' : 'File']) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'extracted')] : outputs };
+    const { entries, notes } = await readTarFile(requireFile(archiveFile, 'TAR archive'));
+    const { kept, note } = withinLimit(entries.filter(entry => entry.read));
+    const names = numberCopies(kept.map(entry => entry.name));
+    const outputs = kept.map((entry, i) => download(namesOnly(names[i]) || 'file', entry.read()));
+    return { stats: { Entries: entries.length }, table: { headers: ['Entry', 'Bytes', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'extracted')] : outputs, note: [note && note + ' TAR Browser can extract them in smaller groups with its filter.', repeatedNote(kept, COPIES), ...notes].filter(Boolean).join(' ') };
   }
   if (mode === 'Create') {
     requireFile(files, 'file');
-    const chunks = [];
-    let total = 0;
+    const { writeTar } = await import('../shared/tar.js');
+    const paths = files.map(file => file.webkitRelativePath || file.name);
+    const names = numberCopies([...paths].reverse()).reverse();
+    const renamed = paths.find((path, i) => path !== names[i]);
+    const items = [];
     for (const [index, file] of files.entries()) {
       progress?.(`Adding ${index + 1} of ${files.length}…`);
-      const path = file.webkitRelativePath || file.name;
-      const data = await bytesOf(file);
-      chunks.push(tarHeader(path, data.length, Math.floor(file.lastModified / 1000) || 0), data);
-      const remainder = data.length % 512;
-      if (remainder) chunks.push(new Uint8Array(512 - remainder));
-      total += data.length;
+      items.push({ name: names[index], data: await bytesOf(file), mtime: Math.floor(file.lastModified / 1000) || 0 });
     }
-    chunks.push(new Uint8Array(1024));
-    const merged = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
-    let at = 0;
-    for (const chunk of chunks) { merged.set(chunk, at); at += chunk.length; }
-    const finalBytes = gzip ? await gzipBytes(merged) : merged;
+    let archive = new Blob(writeTar(items), { type: 'application/x-tar' });
+    if (gzip) archive = await new Response(archive.stream().pipeThrough(new CompressionStream('gzip')), { headers: { 'Content-Type': 'application/gzip' } }).blob();
     const title = (name.trim() || 'archive').replace(/\.(tar\.gz|tgz|tar)$/i, '');
-    return { stats: { Files: files.length, 'Uncompressed bytes': total }, files: [download(title + (gzip ? '.tar.gz' : '.tar'), finalBytes, gzip ? 'application/gzip' : 'application/x-tar')] };
+    return { stats: { Files: files.length, 'Uncompressed bytes': items.reduce((sum, item) => sum + item.data.length, 0) }, files: [download(title + (gzip ? '.tar.gz' : '.tar'), archive)],
+      note: renamed ? `Some chosen files have the same name, for example "${renamed}". The first one keeps it, and the others have a number in the archive.` : '' };
   }
   throw new Error('Choose an archive file to browse.');
 });
 tools['tar-browser'] = tool('List and extract entries from a TAR or TAR.GZ archive.', [files('.tar,.tar.gz,.tgz', false, 'Choose a TAR archive'), field('filter', 'Filename contains (optional)'), toggle('extract', 'Extract matching files', true)], async ({ files, filter, extract }, { progress }) => {
-  const file = requireFile(files, 'TAR archive');
-  let bytes = await bytesOf(file);
-  const magic = bytes[0] === 0x1f && bytes[1] === 0x8b;
-  if (magic) { try { bytes = await gunzipBytes(bytes); } catch { throw new Error('This gzip stream could not be decompressed.'); } }
-  const entries = parseTar(bytes).filter(entry => entry.name.toLowerCase().includes((filter || '').toLowerCase()));
-  if (!entries.length) throw new Error('No TAR entries were found. The file may not be a TAR archive.');
-  const downloadable = entries.filter(entry => !entry.directory);
+  const { entries: all, compressed, notes } = await readTarFile(requireFile(files, 'TAR archive'));
+  const entries = all.filter(entry => entry.name.toLowerCase().includes((filter || '').toLowerCase()));
+  if (!entries.length) throw new Error(`No entry name contains "${filter}".`);
+  const downloadable = entries.filter(entry => entry.read);
   const outputs = [];
   if (extract) {
-    if (downloadable.reduce((sum, entry) => sum + entry.size, 0) > 536870912) throw new Error('This selection expands beyond 512 MB. Filter the entries to extract a smaller group.');
+    if (downloadable.reduce((sum, entry) => sum + entry.size, 0) > EXTRACT_LIMIT) throw new Error('This selection expands beyond 512 MB. Filter the entries to extract a smaller group.');
+    const names = numberCopies(downloadable.map(entry => entry.name));
     for (const [index, entry] of downloadable.entries()) {
       progress?.(`Extracting ${index + 1} of ${downloadable.length}…`);
-      outputs.push(download(namesOnly(entry.name) || 'file', bytes.subarray(entry.dataStart, entry.dataStart + entry.size)));
+      outputs.push(download(namesOnly(names[index]) || 'file', entry.read()));
     }
   }
-  return { stats: { Entries: entries.length, Compressed: magic ? 'gzip' : 'none' }, table: { headers: ['Entry', 'Bytes', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entry.directory ? 'Directory' : 'File']) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'extracted')] : outputs };
+  return { stats: { Entries: entries.length, Compressed: compressed ? 'gzip' : 'none' }, table: { headers: ['Entry', 'Bytes', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'extracted')] : outputs, note: [extract && repeatedNote(entries, COPIES), ...notes].filter(Boolean).join(' ') };
 });
 tools['decompress-tool'] = tool('Compress or decompress files with gzip, deflate, or raw deflate streams.', [choice('mode', 'Mode', ['Decompress', 'Compress']), choice('format', 'Format', ['gzip', 'deflate', 'deflate-raw']), files('', false, 'Choose a file')], async ({ mode, format, files }) => {
   const file = requireFile(files, 'file');
   const bytes = await bytesOf(file);
-  const stream = new Blob([bytes]).stream().pipeThrough(mode === 'Compress' ? new CompressionStream(format) : new DecompressionStream(format));
-  let output;
-  try { output = new Uint8Array(await new Response(stream).arrayBuffer()); }
-  catch { throw new Error('This file could not be decompressed as ' + format + '. Check the format matches the source.'); }
+  let output, ignored = 0;
+  if (mode === 'Decompress' && format === 'gzip') {
+    const { gunzip, isGzip } = await import('../shared/gzip.js');
+    if (!isGzip(bytes)) throw new Error('This file could not be decompressed as gzip. Check the format matches the source.');
+    ({ bytes: output, ignored } = await gunzip(bytes));
+  } else {
+    const stream = new Blob([bytes]).stream().pipeThrough(mode === 'Compress' ? new CompressionStream(format) : new DecompressionStream(format));
+    try { output = new Uint8Array(await new Response(stream).arrayBuffer()); }
+    catch { throw new Error('This file could not be decompressed as ' + format + '. Check the format matches the source.'); }
+  }
   const base = file.name.replace(/\.(gz|deflate|zz)$/i, '').replace(/\.deflate-raw$/i, '');
   const name = mode === 'Decompress' ? (base === file.name ? file.name + '.out' : base) : file.name + (format === 'gzip' ? '.gz' : format === 'deflate' ? '.deflate' : '.deflate-raw');
-  return { stats: { Input: bytes.length, Output: output.length, Format: format }, files: [download(name, output)] };
+  return { stats: { Input: bytes.length, Output: output.length, Format: format }, files: [download(name, output)], note: ignored ? `${plural(ignored, 'byte')} after the gzip data ${ignored === 1 ? 'was' : 'were'} ignored.` : '' };
 });
 tools['zip-doctor'] = tool('Verify every entry in a ZIP archive and report corrupt files.', [archive, key], async ({ files, password }, { progress }) => {
   const file = requireFile(files, 'ZIP archive');
@@ -625,27 +563,16 @@ tools['sums-verifier'] = tool('Verify files against a SHA-256 checksum manifest 
 });
 tools['encoding-detector'] = tool('Detect a text file encoding from its byte order mark and UTF-8 validity.', [files('', false, 'Choose a text file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'text file');
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let bom = 'None';
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bom = 'UTF-8';
-  else if (bytes[0] === 0xff && bytes[1] === 0xfe && bytes[2] === 0x00 && bytes[3] === 0x00) bom = 'UTF-32 LE';
-  else if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0xfe && bytes[3] === 0xff) bom = 'UTF-32 BE';
-  else if (bytes[0] === 0xff && bytes[1] === 0xfe) bom = 'UTF-16 LE';
-  else if (bytes[0] === 0xfe && bytes[1] === 0xff) bom = 'UTF-16 BE';
-  let validUtf8 = true;
-  try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { validUtf8 = false; }
-  const encoding = bom !== 'None' ? bom : validUtf8 ? 'UTF-8' : 'Windows-1252 (likely)';
-  const decoderLabel = bom === 'UTF-16 LE' ? 'utf-16le' : bom === 'UTF-16 BE' ? 'utf-16be' : 'utf-8';
-  const sample = new TextDecoder(decoderLabel).decode(bytes.slice(0, 8192)).slice(0, 400);
-  return { stats: { Encoding: encoding, 'Byte order mark': bom, 'Valid UTF-8': validUtf8 ? 'Yes' : 'No', Bytes: bytes.length }, text: sample };
+  const bytes = await bytesOf(file);
+  const { decodeText, encodingNote, isUtf8 } = await import('../shared/decode.js');
+  const found = decodeText(bytes);
+  return { stats: { Encoding: found.certain ? found.label : found.label + ' (likely)', 'Byte order mark': found.bom ? found.label : 'None', 'Valid UTF-8': isUtf8(bytes) ? 'Yes' : 'No', Bytes: bytes.length }, text: found.text.slice(0, 400).toWellFormed(), note: encodingNote(found) };
 });
 tools['eol-fixer'] = tool('Normalize line endings and trailing whitespace in a text file.', [files('.txt,.md,.js,.ts,.py,.rb,.sh,.csv,.json,.yaml,.yml,.xml,.html,.css', false, 'Choose a text file'), choice('eol', 'Line endings', ['LF', 'CRLF', 'CR']), toggle('trim', 'Trim trailing whitespace', true), toggle('finalNewline', 'End with a single newline', true)], async ({ files: chosen, eol, trim, finalNewline }) => {
   const file = requireFile(chosen, 'text file');
-  let body = (await file.text()).replace(/\r\n|\r|\n/g, '\n');
-  if (trim) body = body.split('\n').map(line => line.replace(/[ \t]+$/, '')).join('\n');
-  if (finalNewline) body = body.replace(/\n+$/, '') + '\n';
-  const ending = eol === 'CRLF' ? '\r\n' : eol === 'CR' ? '\r' : '\n';
-  return { files: [download(file.name, body.replaceAll('\n', ending), 'text/plain')] };
+  const { rewriteLines } = await import('../shared/decode.js');
+  const { bytes } = rewriteLines(await bytesOf(file), { ending: { LF: '\n', CRLF: '\r\n', CR: '\r' }[eol], trim, finalNewline });
+  return { files: [download(file.name, bytes, 'text/plain')] };
 });
 tools['folder-size-report'] = tool('Report the largest files, the folder tree, or a treemap of a dropped folder.', [{ ...files('', true, 'Choose a folder'), directory: true }, choice('mode', 'Report', ['Largest files', 'Tree', 'Treemap'])], ({ files, mode }) => {
   requireFile(files, 'folder');
@@ -769,47 +696,29 @@ tools['binary-diff'] = tool('Show the differing byte ranges between two files.',
 tools['encoding-converter'] = tool('Normalize a text file to UTF-8, detecting BOM and common legacy encodings.', [single], async ({ files }) => {
   const file = requireFile(files, 'text file');
   const bytes = await bytesOf(file);
-  const decode = (label) => new TextDecoder(label, { fatal: true }).decode(bytes);
-  let text, detected;
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) { text = decode('utf-8'); detected = 'UTF-8 with BOM'; }
-  else if (bytes[0] === 0xff && bytes[1] === 0xfe) { text = decode('utf-16le'); detected = 'UTF-16LE with BOM'; }
-  else if (bytes[0] === 0xfe && bytes[1] === 0xff) { text = decode('utf-16be'); detected = 'UTF-16BE with BOM'; }
-  else {
-    try { text = decode('utf-8'); detected = 'UTF-8'; }
-    catch { text = new TextDecoder('windows-1252').decode(bytes); detected = 'Windows-1252 (fallback)'; }
-  }
-  return { stats: { Detected: detected, 'Input bytes': bytes.length, 'Characters': [...text].length }, text, files: [download(basename(file.name) + '.utf8.txt', text, 'text/plain')] };
+  const { decodeText, encodingNote } = await import('../shared/decode.js');
+  const found = decodeText(bytes);
+  const label = found.label.replace(/^(UTF-\d+) /, '$1');
+  const detected = found.encoding === 'windows-1252' ? label + ' (fallback)' : found.bom ? label + ' with BOM' : label === 'UTF-8' ? label : label + ' without BOM' + (found.certain ? '' : ' (likely)');
+  return { stats: { Detected: detected, 'Input bytes': bytes.length, 'Characters': [...found.text].length }, text: found.text, files: [download(basename(file.name) + '.utf8.txt', found.text, 'text/plain')], note: encodingNote(found) };
 });
 tools['line-ending-converter'] = tool('Convert line endings to LF, CRLF, or CR and report the mix per file.', [multi, choice('target', 'Target ending', ['LF', 'CRLF', 'CR'])], async ({ files, target }) => {
   requireFile(files, 'file');
+  const { rewriteLines } = await import('../shared/decode.js');
   const ending = { LF: '\n', CRLF: '\r\n', CR: '\r' }[target];
   const rows = [], outputs = [];
   for (const file of files) {
-    const text = await file.text();
-    const crlf = (text.match(/\r\n/g) || []).length;
-    const lfOnly = (text.match(/(?<!\r)\n/g) || []).length;
-    const crOnly = (text.match(/\r(?!\n)/g) || []).length;
-    const converted = text.replace(/\r\n|\r|\n/g, ending);
-    rows.push([file.name, lfOnly, crlf, crOnly]);
-    outputs.push(download(file.name, converted, 'text/plain'));
+    const { bytes, lf, crlf, cr } = rewriteLines(await bytesOf(file), { ending });
+    rows.push([file.name, lf, crlf, cr]);
+    outputs.push(download(file.name, bytes, 'text/plain'));
   }
   return { stats: { Files: files.length, Target: target }, table: { headers: ['File', 'LF', 'CRLF', 'CR'], rows }, files: outputs.length > 5 ? [await packageFiles(outputs, 'line-endings')] : outputs };
 });
-tools['mojibake-fixer'] = tool('Repair double-encoded UTF-8 text (mojibake).', [text('input', 'Mangled text', 'caf\u00c3\u00a9 \u00e2\u0080\u0094 d\u00c3\u00a9j\u00c3\u00a0vu')], ({ input }) => {
-  const attempts = [];
-  for (const label of ['windows-1252', 'iso-8859-1']) {
-    try {
-      const bytes = Uint8Array.from([...input].map(char => {
-        const code = char.codePointAt(0);
-        return code <= 255 ? code : 63;
-      }));
-      void label;
-      attempts.push(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-      break;
-    } catch { /* Try the next interpretation. */ }
-  }
-  if (!attempts.length) throw new Error('This text could not be repaired as double-encoded UTF-8. It may already be correct.');
-  return { text: attempts[0], stats: { Changed: attempts[0] !== input ? 'Yes' : 'No' } };
+tools['mojibake-fixer'] = tool('Repair double-encoded UTF-8 text (mojibake).', [text('input', 'Mangled text', 'caf\u00c3\u00a9 \u00e2\u0080\u0094 d\u00c3\u00a9j\u00c3\u00a0vu')], async ({ input }) => {
+  const { repairMojibake } = await import('../shared/decode.js');
+  const { text, repaired } = repairMojibake(input);
+  if (!repaired && /[^\0-\x7f]/.test(input)) throw new Error('This text could not be repaired as double-encoded UTF-8. It may already be correct.');
+  return { text, stats: { Changed: repaired ? 'Yes' : 'No' } };
 });
 const windowsReserved = new Set(['CON', 'PRN', 'AUX', 'NUL', ...Array.from({ length: 9 }, (_, i) => 'COM' + (i + 1)), ...Array.from({ length: 9 }, (_, i) => 'LPT' + (i + 1))]);
 function sanitizeFilename(name, mode) {
@@ -882,12 +791,15 @@ tools['iso-browser'] = tool('Browse files inside an ISO9660 image and extract en
   const rootSize = view.getUint32(10, true);
   const entries = parseIsoDirectory(bytes, rootExtent, rootSize).filter(entry => entry.name !== '.' && entry.name !== '..');
   const outputs = [];
+  let note = '';
   if (extract) {
-    for (const entry of entries.filter(item => !item.directory).slice(0, 25)) {
+    const chosen = withinLimit(entries.filter(item => !item.directory));
+    note = chosen.note;
+    for (const entry of chosen.kept) {
       outputs.push(download(namesOnly(entry.name) || 'file', bytes.subarray(entry.extent * 2048, entry.extent * 2048 + entry.size)));
     }
   }
-  return { stats: { Entries: entries.length, 'Root extent': rootExtent }, table: { headers: ['Name', 'Bytes', 'Kind', 'Extent'], rows: entries.map(entry => [entry.name, entry.size, entry.directory ? 'Directory' : 'File', entry.extent]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'iso-extract')] : outputs };
+  return { stats: { Entries: entries.length, 'Root extent': rootExtent }, table: { headers: ['Name', 'Bytes', 'Kind', 'Extent'], rows: entries.map(entry => [entry.name, entry.size, entry.directory ? 'Directory' : 'File', entry.extent]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'iso-extract')] : outputs, note };
 });
 
 // Bencode parser shared by the torrent viewer (values keep raw byte spans for hashing).
