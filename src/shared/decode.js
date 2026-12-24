@@ -196,6 +196,28 @@ export function encodingNote({ encoding, label, certain, lost }) {
   return `The text is not valid UTF-8 and does not name its encoding, so it was read as ${label}.`;
 }
 
+// The opposite of decodeText(): writes a text in the encoding that a file had. `bom` adds a byte order mark.
+// `missing` lists characters that Windows-1252 does not have. They are written as "?".
+export function encodeText(text, { encoding = 'utf-8', bom = false } = {}) {
+  if (encoding === 'windows-1252') {
+    const missing = new Set(), plain = new Uint8Array(text.length);
+    let at = 0;
+    for (const char of text) {
+      const code = char.codePointAt(0), byte = code < 128 ? code : code < 160 && !HIGH_1252.includes(char) ? -1 : windows1252Byte(char);
+      if (byte < 0) missing.add(char);
+      plain[at++] = byte < 0 ? 63 : byte;
+    }
+    return { bytes: plain.slice(0, at), missing: [...missing] };
+  }
+  const wide = encoding.match(/^utf-(16|32)(le|be)$/);
+  if (bom) text = '\ufeff' + text;
+  if (!wide) return { bytes: new TextEncoder().encode(text), missing: [] };
+  const units = wide[1] === '32' ? Array.from(text, char => char.codePointAt(0)) : text, size = wide[1] / 8, little = wide[2] === 'le';
+  const bytes = new Uint8Array(units.length * size), view = new DataView(bytes.buffer);
+  for (let i = 0; i < units.length; i++) if (size === 2) view.setUint16(i * 2, text.charCodeAt(i), little); else view.setUint32(i * 4, units[i], little);
+  return { bytes, missing: [] };
+}
+
 // Changes line endings without decoding the text, so that a file keeps its encoding, its byte
 // order mark and every other byte. `ending` is '\n', '\r\n' or '\r'.
 //   trim          remove spaces and tabs at the end of each line

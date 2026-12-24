@@ -1,7 +1,13 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
+import { decodeText, encodeText, encodingNote } from './shared/decode.js';
+import { findEmails, findLinks, findNumbers } from './shared/extract.js';
+import { splitName } from './shared/file-names.js';
 import { exportMarkdown, showMarkdown } from './shared/render.js';
-import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, outdentLines, selectedLines, textEdit } from './shared/text-editing.js';
+import { createTextCounter, outline } from './shared/text-statistics.js';
+import { characters, fileName, sentenceCase, slug, titleCase, words } from './shared/words.js';
 // Text Studio: a writing workbench in the house editor chrome. Line-numbered
 // editor with live statistics and a heading outline, Markdown preview, line
 // diff, find and replace with case and whole-word options, case and line
@@ -10,7 +16,7 @@ import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, makeDialog, onFil
 // open/save in txt, md, and html.
 const MENUS = [
   ['File', [['New document…', 'create'], ['Open text file…', 'open'], ['Document & save…', 'doc-panel'], ['Save .txt', 'save:txt'], ['Save .md', 'save:md'], ['Save .html', 'save:html'], ['Copy all', 'copy']]],
-  ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Find next', 'find-next']]],
+  ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Bring back undone text', 'bring-back'], ['Find next', 'find-next']]],
   ['Transform', [['Uppercase', 'tf:Uppercase'], ['Lowercase', 'tf:Lowercase'], ['Title Case', 'tf:Title Case'], ['Sentence case', 'tf:Sentence case'], ['Slugify', 'tf:Slugify'], ['Sort lines A-Z', 'tf:Sort lines A-Z'], ['Dedupe lines', 'tf:Dedupe lines']]],
   ['Analyze', [['Extract URLs', 'ex:urls'], ['Extract emails', 'ex:emails'], ['Extract numbers', 'ex:numbers'], ['Extract hex colors', 'ex:colors'], ['Top words', 'ex:freq']]],
   ['View', [['Write mode', 'mode:edit'], ['Split mode', 'mode:split'], ['Markdown preview', 'mode:preview'], ['Diff mode', 'mode:diff'], ['Toggle word wrap', 'wrap'], ['Font bigger', 'font:+'], ['Font smaller', 'font:-']]],
@@ -24,6 +30,19 @@ const TEMPLATES = {
   changelog: '# Changelog\n\n## Unreleased\n### Added\n- \n### Changed\n- \n### Fixed\n- \n',
   todo: '# Tasks\n\n- [ ] First task\n- [ ] Second task\n',
 };
+// How .txt and .md files are written: encoding, with "+bom" for a byte order mark, and line endings.
+const ENCODINGS = [['utf-8', 'UTF-8'], ['utf-8+bom', 'UTF-8 with byte order mark'], ['utf-16le+bom', 'UTF-16 LE'], ['utf-16be+bom', 'UTF-16 BE'], ['windows-1252', 'Windows-1252']];
+const RARE_ENCODINGS = { 'utf-16le': 'UTF-16 LE without byte order mark', 'utf-16be': 'UTF-16 BE without byte order mark', 'utf-32le': 'UTF-32 LE without byte order mark', 'utf-32be': 'UTF-32 BE without byte order mark', 'utf-32le+bom': 'UTF-32 LE', 'utf-32be+bom': 'UTF-32 BE' };
+const ENDINGS = { LF: '\n', CRLF: '\r\n', CR: '\r' };
+const LARGE = 50000; // characters. Texts above this are counted and searched after typing, not with every key.
+const count = (number, one, many = one + 's') => `${number} ${number === 1 ? one : many}`;
+// The line endings of a file. The text box itself knows only line feeds.
+function lineEndings(text) {
+  const found = { LF: 0, CRLF: 0, CR: 0 };
+  for (const [ending] of text.matchAll(/\r\n?|\n/g)) found[ending === '\n' ? 'LF' : ending === '\r' ? 'CR' : 'CRLF']++;
+  const [most, times] = Object.entries(found).sort((a, b) => b[1] - a[1])[0];
+  return { ending: times ? most : 'LF', mixed: Object.values(found).filter(Boolean).length > 1 };
+}
 
 export function mountTextStudio(host) {
   host.innerHTML = `<div class="widget-panel text-studio text-editor">
@@ -69,15 +88,16 @@ export function mountTextStudio(host) {
             <button type="button" class="icon-button fmt-text" data-format="hr" title="Horizontal rule" aria-label="Horizontal rule">—</button>
           </div>
           <div class="editor-with-gutter">
-            <pre class="gutter" data-gutter aria-hidden="true">1</pre>
-            <textarea data-editor spellcheck="false" rows="18" placeholder="Start writing…"></textarea>
+            <pre class="gutter" data-gutter aria-hidden="true"><span data-gutter-rows>1</span><i data-gutter-height></i></pre>
+            <textarea data-editor spellcheck="false" rows="18" placeholder="Start writing…" aria-label="Text" aria-description="Tab indents. Press Escape, then Tab, to leave the editor."></textarea>
+            <div class="wrap-mirror" data-mirror aria-hidden="true"></div>
           </div>
           <div class="text-statusbar">
             <span data-cursor-pos>Ln 1, Col 1</span>
             <span data-stats></span>
             <span class="spacer"></span>
             <span data-mode-label>Markdown</span>
-            <span>UTF-8</span>
+            <span data-file-format>UTF-8 · LF</span>
           </div>
         </div>
         <div data-preview-view class="markdown-body shown-document" hidden></div>
@@ -152,6 +172,8 @@ export function mountTextStudio(host) {
             <option value="todo">Task list</option>
           </select></label>
           <label>File name <input type="text" data-save-name value="document"></label>
+          <label>Encoding of .txt and .md <select data-encoding>${ENCODINGS.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select></label>
+          <label>Line endings of .txt and .md <select data-line-ending><option value="LF">LF (Linux, macOS)</option><option value="CRLF">CRLF (Windows)</option><option value="CR">CR (old Mac)</option></select></label>
           <div class="widget-controls">
             <button type="button" class="button secondary-button" data-create-open>New document…</button>
             <button type="button" class="button secondary-button" data-save="txt">Save .txt</button>
@@ -195,163 +217,401 @@ export function mountTextStudio(host) {
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
   const links = fileLinks();
-  let past = [], future = [];
-  let lastValue = '';
-  let focusValue = '';
   let currentMode = 'edit';
   let fontSize = 13;
   let tabSize = 4;
   let typewriter = false;
-  let previewTimer = null, previewRun = 0;
+  let previewTimer = null, previewRun = 0, previewDelay = 250;
   let syncingScroll = false;
-  const syncHistBtns = () => {};
-  const flushTyping = () => {
-    if (editor.value !== lastValue) {
-      past.push(focusValue);
-      if (past.length > 25) past.shift();
-      future = [];
-      lastValue = editor.value;
-      syncHistBtns();
+  const editing = () => currentMode === 'edit' || currentMode === 'split';
+
+  // ---- The text and its history
+  const history = createTextHistory();
+  const lines = createLineIndex();
+  let known = ''; // the text that `lines` describes
+  let saved = ''; // the text after the last step of the history
+  let before = [0, 0]; // the selection before the change that is being made
+  let composing = false; // an input method is putting a word together
+  let applying = false; // the change comes from a command
+  const selection = () => [editor.selectionStart, editor.selectionEnd];
+
+  // Encoding, line endings and name belong to the file. Opening one replaces them, and Undo brings them back.
+  const fileFormat = () => ({ name: $('[data-save-name]').value, encoding: $('[data-encoding]').value, lineEnding: $('[data-line-ending]').value });
+  const showFormat = () => { $('[data-file-format]').textContent = `${$('[data-encoding]').selectedOptions[0].textContent} · ${$('[data-line-ending]').value}`; };
+  const setFormat = ({ name, encoding = 'utf-8', lineEnding = 'LF' }) => {
+    const select = $('[data-encoding]');
+    if (RARE_ENCODINGS[encoding] && !select.querySelector(`[value="${encoding}"]`)) select.add(new Option(RARE_ENCODINGS[encoding], encoding));
+    if (name !== undefined) $('[data-save-name]').value = name;
+    select.value = encoding;
+    if (!select.value) select.value = 'utf-8';
+    $('[data-line-ending]').value = Object.hasOwn(ENDINGS, lineEnding) ? lineEnding : 'LF';
+    showFormat();
+  };
+  $('[data-encoding]').addEventListener('change', showFormat);
+  $('[data-line-ending]').addEventListener('change', showFormat);
+
+  // Puts what is new in the text box into the history. `own` makes it a step of its own, otherwise typing joins the
+  // step before. Returns whether something was new.
+  const record = ({ own = false, format } = {}) => {
+    const text = editor.value;
+    const edit = textEdit(saved, text, editor.selectionEnd);
+    if (text !== known) lines.replace(known === saved ? edit : textEdit(known, text, editor.selectionEnd));
+    known = saved = text;
+    if (!edit && !format) return false;
+    const step = { at: 0, removed: '', inserted: '', ...edit, before, after: selection(), format };
+    if (own) history.add(step); else history.type(step);
+    before = selection();
+    return true;
+  };
+  // Changes the text box. In a long text only the browser's own typing command is quick, because everything else makes it
+  // lay out the whole text again. That command in turn is slow with many line breaks.
+  const put = (from, to, text) => {
+    const edit = textEdit(editor.value.slice(from, to), text);
+    if (!edit) return;
+    [from, to, text] = [from + edit.at, from + edit.at + edit.removed.length, edit.inserted];
+    if (known.length > LARGE && text.length < 2000 && text.split('\n').length < 5 && to - from < 20000 && editing()) {
+      editor.focus({ preventScroll: true });
+      editor.setSelectionRange(from, to);
+      applying = true;
+      try { if (document.activeElement === editor && (text ? document.execCommand('insertText', false, text) : from === to || document.execCommand('delete'))) return; } finally { applying = false; }
     }
+    const { scrollTop, scrollLeft } = editor;
+    editor.setRangeText(text, from, to);
+    Object.assign(editor, { scrollTop, scrollLeft });
   };
-  const recordBefore = () => {
-    flushTyping();
-    past.push(editor.value);
-    if (past.length > 25) past.shift();
-    future = [];
-    lastValue = editor.value;
-    syncHistBtns();
+  const afterChange = () => {
+    autosave.schedule();
+    schedulePreview();
+    updateCursor();
+    updateNumbers();
   };
-  const afterEdit = () => { lastValue = editor.value; focusValue = editor.value; syncStats(); updateFindCount(); autosave.schedule(); };
+  // Every command goes through here: it is one step, and Undo brings back the text and the selection.
+  const change = ({ from, to, insert, start, end = start }, { format } = {}) => {
+    record();
+    before = selection();
+    insert = insert.replace(/\r\n?/g, '\n');
+    put(from, to, insert);
+    const old = format && fileFormat();
+    if (format) setFormat(format);
+    editor.setSelectionRange(start, end);
+    if (record({ own: true, format: old && { before: old, after: format } })) afterChange(); else updateCursor();
+  };
+  const typed = event => {
+    if (applying) return;
+    if (composing) {
+      // The input method still works on the word: it becomes one step when it is finished.
+      const text = editor.value, edit = textEdit(known, text, editor.selectionEnd);
+      if (edit) lines.replace(edit);
+      known = text;
+    } else record({ own: Boolean(event) && (!event.inputType || /^(?:insertFrom(?!Composition)|insertReplacement|deleteBy(?!Composition))/.test(event.inputType)) });
+    afterChange();
+  };
+
   const autosave = makeAutosaver('autosave-text', {
     host, say,
-    capture: () => ({ text: editor.value, name: $('[data-save-name]').value, wrap: $('[data-wrap-toggle]').checked }),
-    title: ({ text, name }) => text.trim() && (name && name !== 'document' ? name : text.trim().split('\n')[0]),
-    restore({ text = '', name, wrap }) {
-      editor.value = text;
-      $('[data-save-name]').value = name || 'document';
+    capture: () => { const { name, encoding, lineEnding } = fileFormat(); return { text: editor.value, name, wrap: $('[data-wrap-toggle]').checked, encoding, lineEnding }; },
+    title: ({ text, name }) => !/\S/.test(text) ? '' : name && name !== 'document' ? name : text.match(/\S.*/)[0],
+    restore({ text, name, wrap, encoding, lineEnding }) {
+      editor.value = typeof text === 'string' ? text : '';
+      editor.setSelectionRange(0, 0);
+      setFormat({ name: name || 'document', encoding, lineEnding });
       if (typeof wrap === 'boolean') {
         const w = $('[data-wrap-toggle]');
         w.checked = wrap;
         w.dispatchEvent(new Event('change', { bubbles: true }));
       }
-      past = [];
-      future = [];
-      afterEdit();
+      record();
+      history.reset();
+      afterChange();
       say('Restored your autosaved document.');
     },
   });
 
+  // Goes through steps of the history and shows the place of the last one.
+  const show = (steps, back) => {
+    if (steps.length === 1) {
+      const [{ at, removed, inserted }] = steps, [old, fresh] = back ? [inserted, removed] : [removed, inserted];
+      put(at, at + old.length, fresh);
+    } else if (steps.length) {
+      put(0, known.length, steps.reduce((text, step) => applyEdit(text, step, back), known));
+    }
+    for (const step of steps) {
+      if (step.format) {
+        step.format[back ? 'after' : 'before'] = fileFormat();
+        setFormat(step.format[back ? 'before' : 'after']);
+      }
+    }
+    if (steps.length) editor.setSelectionRange(...steps.at(-1)[back ? 'before' : 'after']);
+    const text = editor.value, edit = textEdit(known, text);
+    if (edit) lines.replace(edit);
+    known = saved = text;
+    before = selection();
+  };
   const undo = () => {
-    flushTyping();
-    if (!past.length) { say('Nothing to undo.'); return; }
-    future.push(editor.value);
-    editor.value = past.pop();
-    lastValue = editor.value;
-    focusValue = editor.value;
-    syncStats();
-    syncHistBtns();
-    autosave.schedule();
+    record();
+    const step = history.undo();
+    if (!step) { say('Nothing to undo.'); return; }
+    show([step], true);
+    afterChange();
+    reveal(...selection());
     say('Undone.');
   };
   const redo = () => {
-    if (!future.length) { say('Nothing to redo.'); return; }
-    past.push(editor.value);
-    editor.value = future.pop();
-    lastValue = editor.value;
-    focusValue = editor.value;
-    syncStats();
-    syncHistBtns();
-    autosave.schedule();
+    record();
+    const step = history.redo();
+    if (!step) { say(history.canBringBack ? 'Nothing to redo. Edit > Bring back undone text shows what was undone before the last change.' : 'Nothing to redo.'); return; }
+    show([step], false);
+    afterChange();
+    reveal(...selection());
     say('Redone.');
   };
-  editor.addEventListener('focus', () => { focusValue = editor.value; });
-  editor.addEventListener('change', flushTyping);
-  const stats = text => {
-    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
-    const sentences = (text.match(/[.!?]+(?=\s|$)/g) || []).length;
-    const paragraphs = text.split(/\n\s*\n/).filter(p => p.trim()).length;
-    const lines = text ? text.split('\n').length : 0;
-    return `${text.length} chars · ${words} words · ${sentences} sentences · ${paragraphs} paragraphs · ${lines} lines · ${Math.max(1, Math.round(words / 200))} min reading time`;
+  const bringBack = () => {
+    record();
+    const way = history.bringBack();
+    if (!way) { say('No undone text was cut off by later changes.'); return; }
+    show(way.back, true);
+    show(way.forth, false);
+    afterChange();
+    reveal(...selection());
+    say('Brought back the text from before the undo. Choose this again to return.');
   };
-  const syncGutter = () => {
-    const n = editor.value.split('\n').length;
-    $('[data-gutter]').textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n');
-    $('[data-gutter]').scrollTop = editor.scrollTop;
+  editor.addEventListener('beforeinput', event => {
+    if (applying) return;
+    // The browser's own undo, from its menu or a gesture, knows nothing about commands.
+    if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') { event.preventDefault(); if (event.inputType === 'historyUndo') undo(); else redo(); return; }
+    if (!composing) before = selection();
+  });
+  editor.addEventListener('compositionstart', () => { record(); before = selection(); composing = true; });
+  editor.addEventListener('compositionend', () => { composing = false; typed(); });
+  editor.addEventListener('input', typed);
+  editor.addEventListener('blur', () => { composing = false; if (record()) afterChange(); });
+
+  // ---- Statistics, outline and number of matches
+  // Short texts are counted at once. Long ones are counted in small portions when typing pauses.
+  const counter = done => {
+    const count = createTextCounter();
+    let running = null, timer = null;
+    const stop = () => { clearTimeout(timer); running?.return(); running = null; };
+    const work = () => {
+      const end = performance.now() + 8;
+      let result;
+      do result = running.next(); while (!result.done && performance.now() < end);
+      if (!result.done) { timer = setTimeout(work); return; }
+      running = null;
+      done(result.value);
+    };
+    return {
+      stop,
+      start(text) {
+        stop();
+        running = count(text);
+        if (text.length > LARGE) { timer = setTimeout(work, 500); return; }
+        let result;
+        do result = running.next(); while (!result.done);
+        running = null;
+        done(result.value);
+      },
+    };
+  };
+  const summary = n => `${count(n.characters, 'char')} · ${count(n.words, 'word')} · ${count(n.sentences, 'sentence')} · ${count(n.paragraphs, 'paragraph')} · ${count(n.lines, 'line')} · ${Math.max(1, Math.round(n.words / 200))} min reading time`;
+  const documentCounter = counter(n => {
+    $('[data-stats]').textContent = summary(n);
+    const panel = $('[data-stats-panel]');
+    if (!n.paragraphs) { panel.textContent = 'No text yet.'; return; }
+    panel.innerHTML = [
+      `${count(n.characters, 'character')} · ${count(n.words, 'word')}`,
+      `${count(n.unique, 'unique word')} · avg ${(n.letters / Math.max(1, n.words)).toFixed(1)} chars per word`,
+      n.sentences ? `${count(n.sentences, 'sentence')} · avg ${Math.round(n.words / n.sentences)} words per sentence` : 'No sentences detected',
+      `Longest line: ${count(n.longest, 'char')}`,
+    ].map(line => `<div>${line}</div>`).join('');
+  });
+  let position = '', selected = { text: '', numbers: null };
+  const showPosition = () => {
+    const { text, numbers } = selected;
+    $('[data-cursor-pos]').textContent = position + (numbers ? ` · ${numbers.characters} selected` : text ? ' · Text selected' : '');
+    $('[data-selection-info]').textContent = numbers ? `${count(numbers.characters, 'char')} selected (${summary(numbers)})` : text ? 'Counting the selected text…' : 'Nothing selected. Transforms apply to the whole document.';
+  };
+  const selectionCounter = counter(numbers => { selected.numbers = numbers; showPosition(); });
+  let numbersTimer = null;
+  const updateNumbers = () => {
+    clearTimeout(numbersTimer);
+    documentCounter.start(known);
+    clearTimeout(aheadTimer);
+    const rest = () => { renderOutline(); updateFindCount(); aheadTimer = setTimeout(findAhead); };
+    if (known.length > LARGE) numbersTimer = setTimeout(rest, 500); else rest();
+    // Laying out a very long text takes longer than the time between two keys, so that waits for the next frame.
+    if (known.length > 500000) scheduleGutter(); else drawGutter();
+  };
+
+  // ---- Line numbers and places in the text
+  // The text box does not tell where a line stands when lines wrap. So lines that may wrap are laid out in a hidden box of
+  // the same width and font, `mirror`. `lines.rows` keeps the number of rows of each line. Only lines above the end of
+  // the visible part are needed.
+  const gutter = $('[data-gutter]'), mirror = $('[data-mirror]');
+  const PADDING = 10;
+  let layout = null; // { key, row: height of a row, fits: number of plain characters that never wrap, most: the most that fit in a row }
+  const block = text => { const node = document.createElement('div'); node.textContent = text; return node; };
+  const readLayout = () => {
+    const style = getComputedStyle(editor), bar = editor.offsetWidth - editor.clientWidth;
+    const key = [mirror.getBoundingClientRect().width, bar, style.fontSize, style.fontFamily, style.lineHeight, editor.wrap].join();
+    if (layout?.key === key) return;
+    lines.rows.fill(0);
+    for (const node of [gutter, mirror]) Object.assign(node.style, { fontFamily: style.fontFamily, fontSize: style.fontSize, lineHeight: style.lineHeight });
+    const wrapped = editor.wrap !== 'off';
+    mirror.style.whiteSpace = wrapped ? 'pre-wrap' : 'pre';
+    mirror.style.paddingRight = PADDING + bar + 'px';
+    const tall = block('\n'.repeat(999) + '.'), wide = document.createElement('div');
+    for (let code = 32; code < 127; code++) { const sample = document.createElement('span'); sample.textContent = String.fromCharCode(code).repeat(8); wide.append(sample, ' '); }
+    mirror.replaceChildren(tall, wide);
+    const widths = Array.from(wide.children, node => node.getBoundingClientRect().width / 8), width = tall.getBoundingClientRect().width;
+    layout = { key, row: tall.offsetHeight / 1000, fits: wrapped ? Math.floor((width - 1) / Math.max(...widths)) : Infinity, most: width / Math.min(...widths) * 1.2 + 1 };
+    mirror.replaceChildren();
+  };
+  const lineText = line => known.slice(lines.start(line), lines.end(line));
+  const measureRows = found => {
+    const nodes = found.map(line => block(lineText(line)));
+    mirror.replaceChildren(...nodes);
+    nodes.forEach((node, i) => { lines.rows[found[i]] = Math.max(1, Math.round(node.offsetHeight / layout.row)); });
+    mirror.replaceChildren();
+  };
+  // The number of rows if it can be told without a layout, otherwise 0.
+  const plain = line => /^[ -~]*$/.test(lineText(line));
+  const easyRows = line => {
+    const length = lines.end(line) - lines.start(line);
+    return !length || layout.fits === Infinity || (length <= layout.fits && plain(line)) ? 1 : 0;
+  };
+  // Finds the rows of the lines from the top up to a line or a row, whichever comes first. A line that surely goes on
+  // beyond that row is not laid out, because one of 5 MB takes seconds. Neither is the last one. Their rows stay 0.
+  const findRows = (lastLine, lastRow) => {
+    for (;;) {
+      const { rows } = lines, unknown = [];
+      for (let line = 0, row = 0; line < lines.count && line <= lastLine && row <= lastRow; line++) {
+        if (!rows[line] && !(rows[line] = easyRows(line))) {
+          if (line === lines.count - 1 || ((lines.end(line) - lines.start(line)) / layout.most > lastRow - row + 1 && plain(line))) break;
+          unknown.push(line);
+        }
+        row += rows[line] || 1;
+      }
+      if (!unknown.length) return;
+      measureRows(unknown);
+    }
+  };
+  // Undo, Find and the outline need the rows of all lines above their place. In a long text these are found in small
+  // portions while nothing happens, so that nobody waits for them.
+  let aheadTimer = null;
+  const findAhead = (from = 0) => {
+    if (!editing() || !editor.clientHeight) return;
+    readLayout();
+    const { rows } = lines, unknown = [], end = performance.now() + 8;
+    let line = from;
+    for (let size = 0; line < lines.count - 1 && size < 40000 && (line % 100 || performance.now() < end); line++) {
+      if (rows[line] || (rows[line] = easyRows(line))) continue;
+      unknown.push(line);
+      size += lines.end(line) - lines.start(line);
+    }
+    if (unknown.length) measureRows(unknown);
+    if (line < lines.count - 1) aheadTimer = setTimeout(findAhead, 0, line);
+  };
+  const drawGutter = () => {
+    if (!editing() || !editor.clientHeight) return;
+    // Every change of the page near a long text costs time, so nothing is written twice.
+    const set = (target, name, value) => { if (target[name] !== value) target[name] = value; };
+    set(gutter.style, 'minWidth', `max(44px, ${String(lines.count).length}ch + 14px)`);
+    readLayout();
+    if (gutter.hidden) return;
+    const { row: height } = layout, visible = Math.ceil(editor.clientHeight / height), top = Math.floor(editor.scrollTop / height);
+    const first = Math.max(0, top - visible), last = top + 2 * visible;
+    findRows(Infinity, last);
+    const { rows } = lines, shown = [];
+    for (let line = 0, row = 0; line < lines.count && row <= last; line++) {
+      const next = row + (rows[line] || Infinity);
+      for (let at = Math.max(row, first); at < next && at <= last; at++) shown.push(at === row ? line + 1 : '');
+      row = next;
+    }
+    const box = $('[data-gutter-rows]');
+    set(box, 'textContent', shown.join('\n'));
+    set(box.style, 'top', PADDING + first * height + 'px');
+    set($('[data-gutter-height]').style, 'height', editor.scrollHeight + 'px');
+    set(gutter, 'scrollTop', editor.scrollTop);
+  };
+  let gutterFrame = 0;
+  const scheduleGutter = () => { gutterFrame ||= requestAnimationFrame(() => { gutterFrame = 0; drawGutter(); }); };
+  const resized = new ResizeObserver(scheduleGutter);
+  resized.observe(editor);
+  // Where a character stands in the text box, in pixels from the start of the text.
+  const placeOf = offset => {
+    readLayout();
+    const line = lines.lineAt(offset), start = lines.start(line), text = lineText(line);
+    findRows(line - 1, Infinity);
+    let row = 0, left = 0;
+    for (let i = 0; i < line; i++) row += lines.rows[i];
+    if (offset > start && (text.length > layout.fits || /[^ -~]/.test(text) || editor.wrap === 'off')) {
+      const node = block(text), range = document.createRange();
+      mirror.replaceChildren(node);
+      const at = Math.min(offset - start, text.length - 1);
+      range.setStart(node.firstChild, at);
+      range.setEnd(node.firstChild, at + 1);
+      const box = node.getBoundingClientRect(), sign = range.getClientRects()[0] || range.getBoundingClientRect(), zoom = box.width / node.offsetWidth || 1;
+      row += Math.max(0, Math.floor((sign.top + sign.height / 2 - box.top) / zoom / layout.row));
+      left = (sign.left - box.left) / zoom;
+      mirror.replaceChildren();
+    }
+    return { top: PADDING + row * layout.row, left };
+  };
+  // Scrolls the text box, and the page around it, so that a place in the text can be seen. `toTop` moves it up also when
+  // it can be seen already.
+  const reveal = (start, end = start, toTop = false) => {
+    if (!editing()) return;
+    const { top, left } = placeOf(start), { row } = layout;
+    if (toTop) editor.scrollTop = top - 50;
+    else if (top < editor.scrollTop || top + 2 * row > editor.scrollTop + editor.clientHeight) editor.scrollTop = top - editor.clientHeight / 3;
+    if (editor.wrap === 'off' && start !== end) {
+      const right = placeOf(end).left;
+      if (left < editor.scrollLeft || right + 2 * PADDING > editor.scrollLeft + editor.clientWidth) editor.scrollLeft = left - editor.clientWidth / 3;
+    }
+    drawGutter();
+    // Where the text box is taller than the window or out of sight, the page has to move as well.
+    const box = editor.getBoundingClientRect(), zoom = box.height / editor.offsetHeight;
+    const y = box.top + (top - editor.scrollTop) * zoom;
+    const bar = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    if (y < bar || y + 2 * row * zoom > innerHeight) scrollBy(0, y - bar - 40);
   };
   const updateCursor = () => {
-    const s = editor.selectionStart;
-    const before = editor.value.slice(0, s);
-    const line = before.split('\n').length;
-    const col = s - before.lastIndexOf('\n');
-    const selLen = editor.selectionEnd - s;
-    $('[data-cursor-pos]').textContent = `Ln ${line}, Col ${col}` + (selLen ? ` · ${selLen} selected` : '');
-    const selInfo = $('[data-selection-info]');
-    if (selInfo) selInfo.textContent = selLen ? `${selLen} chars selected (${stats(editor.value.slice(s, editor.selectionEnd))})` : 'Nothing selected. Transforms apply to the whole document.';
-    if (typewriter && currentMode !== 'preview' && currentMode !== 'diff') {
-      const lh = parseFloat(getComputedStyle(editor).lineHeight) || parseFloat(getComputedStyle(editor).fontSize) * 1.5;
-      editor.scrollTop = Math.max(0, (line - 1) * lh - editor.clientHeight * 0.38);
+    const [start, end] = selection();
+    const line = lines.lineAt(start);
+    position = `Ln ${line + 1}, Col ${start - lines.start(line) + 1}`;
+    const text = known.slice(start, end);
+    if (text !== selected.text) {
+      selected = { text, numbers: null };
+      if (text) selectionCounter.start(text); else selectionCounter.stop();
     }
+    showPosition();
+    if (typewriter && editing()) editor.scrollTop = Math.max(0, placeOf(start).top - PADDING - editor.clientHeight * 0.38);
   };
   const renderOutline = () => {
     const box = $('[data-outline]');
-    const lines = editor.value.split('\n');
-    const heads = [];
-    lines.forEach((line, i) => {
-      const m = line.match(/^(#{1,6})\s+(.+)$/);
-      if (m) heads.push({ line: i, level: m[1].length, text: m[2].trim() });
-    });
-    if (!heads.length) {
-      box.innerHTML = '<p class="muted">No headings. Markdown headings (#) appear here.</p>';
-      return;
-    }
-    box.innerHTML = heads.slice(0, 200).map(h => `<button type="button" class="outline-item" data-outline-line="${h.line}" style="padding-left:${8 + (h.level - 1) * 12}px">H${h.level} · ${esc(h.text)}</button>`).join('');
-    box.querySelectorAll('[data-outline-line]').forEach(btn => btn.addEventListener('click', () => gotoLine(Number(btn.dataset.outlineLine))));
+    const html = outline(known).map(h => `<button type="button" class="outline-item" data-outline-line="${lines.lineAt(h.index)}" style="padding-left:${8 + (h.level - 1) * 12}px">H${h.level} · ${esc(h.text)}</button>`).join('')
+      || '<p class="muted">No headings. Markdown headings (#) appear here.</p>';
+    if (box.dataset.shown === html) return;
+    box.dataset.shown = html;
+    box.innerHTML = html;
   };
-  const gotoLine = idx => {
-    const lines = editor.value.split('\n');
-    let start = 0;
-    for (let i = 0; i < idx; i++) start += lines[i].length + 1;
-    const end = start + (lines[idx]?.length || 0);
-    editor.focus();
-    editor.setSelectionRange(start, end);
-    const lh = parseFloat(getComputedStyle(editor).lineHeight) || parseFloat(getComputedStyle(editor).fontSize) * 1.5;
-    editor.scrollTop = Math.max(0, idx * lh - 40);
+  $('[data-outline]').addEventListener('click', event => {
+    const item = event.target.closest('[data-outline-line]');
+    if (item) gotoLine(Number(item.dataset.outlineLine));
+  });
+  const gotoLine = line => {
+    if (line >= lines.count) return;
+    if (!editing()) setMode('edit');
+    editor.setSelectionRange(lines.start(line), lines.end(line));
+    editor.focus({ preventScroll: true });
+    reveal(lines.start(line), lines.end(line), true);
     updateCursor();
-    // Where the outline is below the text, the page has to go back up to the line as well.
-    const { top, height } = editor.getBoundingClientRect();
-    const zoom = height / editor.offsetHeight;
-    const y = top + (idx * lh - editor.scrollTop) * zoom;
-    const bar = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
-    if (y < bar || y + 2 * lh * zoom > innerHeight) scrollBy(0, y - bar - 40);
-  };
-  const updateStatsPanel = () => {
-    const text = editor.value;
-    const panel = $('[data-stats-panel]');
-    if (!text.trim()) { panel.textContent = 'No text yet.'; return; }
-    const words = text.trim().split(/\s+/);
-    const unique = new Set(words.map(w => w.toLowerCase())).size;
-    const sentences = (text.match(/[.!?]+(?=\s|$)/g) || []).length;
-    const longest = Math.max(0, ...text.split('\n').map(l => l.length));
-    const lines = [
-      `${text.length} characters · ${words.length} words`,
-      `${unique} unique words · avg ${(text.length / Math.max(1, words.length)).toFixed(1)} chars per word`,
-      sentences ? `${sentences} sentences · avg ${Math.round(words.length / sentences)} words per sentence` : 'No sentences detected',
-      `Longest line: ${longest} chars`,
-    ];
-    panel.innerHTML = lines.map(l => `<div>${l}</div>`).join('');
-  };
-  const syncStats = () => {
-    $('[data-stats]').textContent = stats(editor.value);
-    syncGutter();
-    updateCursor();
-    updateStatsPanel();
-    renderOutline();
   };
   const schedulePreview = () => {
-    if (currentMode !== 'split') return;
+    if (currentMode !== 'split' && currentMode !== 'preview') return;
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(renderMarkdown, 250);
+    previewTimer = setTimeout(renderMarkdown, previewDelay);
   };
   const syncScrollTo = source => {
     if (currentMode !== 'split' || syncingScroll) return;
@@ -365,43 +625,34 @@ export function mountTextStudio(host) {
     dst.scrollTop = maxDst * (src.scrollTop / maxSrc);
     requestAnimationFrame(() => { syncingScroll = false; });
   };
-  editor.addEventListener('input', () => { syncStats(); updateFindCount(); schedulePreview(); autosave.schedule(); });
-  editor.addEventListener('scroll', () => { syncGutter(); syncScrollTo('editor'); });
+  let scrolledTo = 0;
+  editor.addEventListener('scroll', () => { if (editing()) scrolledTo = editor.scrollTop; drawGutter(); syncScrollTo('editor'); });
   $('[data-preview-view]').addEventListener('scroll', () => syncScrollTo('preview'));
   editor.addEventListener('keyup', updateCursor);
   editor.addEventListener('click', updateCursor);
   editor.addEventListener('select', updateCursor);
+  // Escape and then Tab leaves the editor, for people who use the keyboard only.
+  let tabLeaves = false;
+  for (const name of ['blur', 'pointerdown']) editor.addEventListener(name, () => { tabLeaves = false; });
   editor.addEventListener('keydown', event => {
-    const mod = event.ctrlKey || event.metaKey;
-    if (event.key === 'Tab') {
+    // The input method uses this key, for example Enter to accept a word.
+    if (event.isComposing || event.keyCode === 229) return;
+    const mod = event.ctrlKey || event.metaKey || event.altKey;
+    if (event.key === 'Tab' && !mod) {
+      if (tabLeaves) return;
       event.preventDefault();
-      const { selectionStart: s, selectionEnd: e } = editor;
-      editor.setRangeText(' '.repeat(tabSize), s, e, 'end');
-      syncStats();
-      updateCursor();
+      change((event.shiftKey ? outdentLines : indentLines)(editor.value, ...selection(), tabSize));
+      reveal(editor.selectionStart);
       return;
     }
+    if (event.key === 'Escape') { tabLeaves = true; say('Press Tab to leave the editor.'); return; }
+    if (event.key !== 'Shift') tabLeaves = false;
     if (event.key === 'Enter' && !mod && editor.selectionStart === editor.selectionEnd) {
-      const s = editor.selectionStart;
-      const lineStart = editor.value.lastIndexOf('\n', s - 1) + 1;
-      const line = editor.value.slice(lineStart, s);
-      const task = line.match(/^(\s*[-*+]\s+)\[(?: |x|X)\]\s+(.*)$/);
-      const bullet = line.match(/^(\s*)([-*+])(\s+)(.*)$/);
-      const numbered = line.match(/^(\s*)(\d+)([.)])(\s+)(.*)$/);
-      const content = task ? task[2] : numbered ? numbered[5] : bullet ? bullet[4] : null;
-      if (content !== null) {
-        event.preventDefault();
-        recordBefore();
-        if (!content.trim()) {
-          editor.setRangeText(task ? task[1].replace(/\s+$/, ' ') : numbered ? numbered[1] : bullet[1], lineStart, s, 'end');
-        } else {
-          const marker = task ? task[1] + '[ ] ' : numbered ? `${numbered[1]}${Number(numbered[2]) + 1}${numbered[3]}${numbered[4]}` : bullet[1] + bullet[2] + bullet[3];
-          editor.setRangeText('\n' + marker, s, s, 'end');
-        }
-        afterEdit();
-        updateCursor();
-        return;
-      }
+      const next = continueList(editor.value, editor.selectionStart);
+      if (!next) return;
+      event.preventDefault();
+      change(next);
+      reveal(editor.selectionStart);
     }
   });
   const setMode = mode => {
@@ -416,6 +667,7 @@ export function mountTextStudio(host) {
     $('.text-center-col')?.classList.toggle('is-split', mode === 'split');
     const label = $('[data-mode-label]');
     if (label) label.textContent = mode === 'split' ? 'Markdown · Split' : mode === 'preview' ? 'Markdown · Preview' : mode === 'diff' ? 'Diff' : 'Markdown';
+    if (editing()) { editor.scrollTop = scrolledTo; scheduleGutter(); }
     if (mode === 'preview' || mode === 'split') renderMarkdown();
   };
   $('[data-mode-edit]').addEventListener('click', () => setMode('edit'));
@@ -423,63 +675,40 @@ export function mountTextStudio(host) {
   $('[data-mode-preview]').addEventListener('click', () => setMode('preview'));
   $('[data-mode-diff]').addEventListener('click', () => setMode('diff'));
   const renderMarkdown = async () => {
+    clearTimeout(previewTimer);
+    const began = performance.now();
     try {
       const run = ++previewRun, html = await showMarkdown(editor.value);
       if (run !== previewRun) return;
       $('[data-preview-view]').innerHTML = html || '<p class="muted">Nothing to preview.</p>';
     } catch { $('[data-preview-view]').textContent = editor.value; }
+    // The preview of a long text waits for a longer pause.
+    previewDelay = Math.min(5000, Math.max(250, 2 * (performance.now() - began)));
   };
   const formatInline = kind => {
-    const { selectionStart: s, selectionEnd: e } = editor;
-    const hadSel = s !== e;
-    const sel = hadSel ? editor.value.slice(s, e) : '';
-    recordBefore();
-    if (kind === 'bold') wrapSelection('**', '**', sel || 'bold text');
-    else if (kind === 'italic') wrapSelection('*', '*', sel || 'italic text');
-    else if (kind === 'strike') wrapSelection('~~', '~~', sel || 'struck text');
-    else if (kind === 'code') wrapSelection('`', '`', sel || 'code');
-    else if (kind === 'link') {
-      const label = sel || 'link text';
-      editor.setRangeText(`[${label}](url)`, s, e, 'end');
-      editor.setSelectionRange(s + label.length + 3, s + label.length + 6);
-    } else if (kind === 'table') {
-      const table = '\n\n| Column A | Column B |\n| --- | --- |\n| Cell | Cell |\n';
-      editor.setRangeText(table, s, e, 'end');
-      editor.setSelectionRange(s + table.length, s + table.length);
-    } else if (kind === 'hr') {
-      editor.setRangeText('\n\n---\n\n', s, e, 'end');
+    const [start, end] = selection(), sign = { bold: '**', italic: '*', strike: '~~', code: '`' }[kind];
+    if (sign) {
+      const text = editor.value.slice(start, end) || { bold: 'bold text', italic: 'italic text', strike: 'struck text', code: 'code' }[kind];
+      change({ from: start, to: end, insert: sign + text + sign, start: start + sign.length, end: start + sign.length + text.length });
+    } else if (kind === 'link') {
+      const text = editor.value.slice(start, end) || 'link text';
+      change({ from: start, to: end, insert: `[${text}](url)`, start: start + text.length + 3, end: start + text.length + 6 });
+    } else {
+      // Tables and rules go behind selected text, not in its place.
+      const insert = kind === 'table' ? '\n\n| Column A | Column B |\n| --- | --- |\n| Cell | Cell |\n' : '\n\n---\n\n';
+      change({ from: end, to: end, insert, start: end + insert.length });
     }
-    afterEdit();
-    editor.focus();
-    if (kind !== 'link' && !hadSel) {
-      const open = kind === 'bold' || kind === 'strike' ? 2 : 1;
-      editor.setSelectionRange(s + open, s + open + (sel || editor.value.slice(s + open, editor.selectionEnd)).length);
-    }
-    updateCursor();
-  };
-  const wrapSelection = (before, after, fallback) => {
-    const { selectionStart: s, selectionEnd: e } = editor;
-    const sel = editor.value.slice(s, e) || fallback;
-    editor.setRangeText(before + sel + after, s, e, 'end');
-    editor.setSelectionRange(s + before.length, s + before.length + sel.length);
+    editor.focus({ preventScroll: true });
+    reveal(...selection());
   };
   const formatLines = kind => {
-    const { selectionStart: s, selectionEnd: e } = editor;
-    const lineStart = editor.value.lastIndexOf('\n', s - 1) + 1;
-    let lineEnd = editor.value.indexOf('\n', e);
-    if (lineEnd < 0) lineEnd = editor.value.length;
-    const block = editor.value.slice(lineStart, lineEnd);
-    const lines = block.split('\n');
-    const prefix = kind === 'h1' ? '# ' : kind === 'h2' ? '## ' : kind === 'ul' ? '- ' : kind === 'task' ? '- [ ] ' : kind === 'quote' ? '> ' : null;
-    recordBefore();
-    let out;
-    if (kind === 'ol') out = lines.map((l, i) => `${i + 1}. ${l.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, '')}`).join('\n');
-    else out = lines.map(l => (prefix + l.replace(/^(#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?)/, ''))).join('\n');
-    editor.setRangeText(out, lineStart, lineEnd, 'end');
-    editor.setSelectionRange(lineStart, lineStart + out.length);
-    afterEdit();
-    editor.focus();
-    updateCursor();
+    const { from, to } = selectedLines(editor.value, ...selection());
+    const prefix = { h1: '# ', h2: '## ', ul: '- ', task: '- [ ] ', quote: '> ' }[kind];
+    const insert = editor.value.slice(from, to).split('\n').map((line, i) => kind === 'ol' ? `${i + 1}. ${line.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, '')}`
+      : prefix + line.replace(/^(#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?)/, '')).join('\n');
+    change({ from, to, insert, start: from, end: from + insert.length });
+    editor.focus({ preventScroll: true });
+    reveal(...selection());
   };
   host.querySelectorAll('[data-format]').forEach(btn => btn.addEventListener('click', () => formatInline(btn.dataset.format)));
   host.querySelectorAll('[data-format-line]').forEach(btn => btn.addEventListener('click', () => formatLines(btn.dataset.formatLine)));
@@ -510,130 +739,107 @@ export function mountTextStudio(host) {
       say('Diff too large. Split the texts first.');
       return;
     }
+    if ($('[data-diff-other]').value === editor.value) {
+      outBox.textContent = 'Identical.';
+      say('Both texts are identical.');
+      return;
+    }
     const out = diffLines($('[data-diff-other]').value, editor.value);
     const added = out.filter(l => l.kind === 'add').length;
     const removed = out.filter(l => l.kind === 'del').length;
-    outBox.innerHTML = out.length ? out.map(l => {
+    outBox.innerHTML = out.map(l => {
       const sign = l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' ';
       return `<span class="diff-line diff-${l.kind}">${sign} ${esc(l.text)}</span>`;
-    }).join('') : 'Identical.';
+    }).join('');
     say(`Diff: ${added} added, ${removed} removed (- is the other version, + is the editor).`);
   });
-  let findFrom = 0;
-  const findOpts = () => ({ caseSensitive: $('[data-find-case]').checked, word: $('[data-find-word]').checked });
-  const matchIndices = needle => {
-    if (!needle) return [];
-    const { caseSensitive, word } = findOpts();
-    const hay = caseSensitive ? editor.value : editor.value.toLowerCase();
-    const ndl = caseSensitive ? needle : needle.toLowerCase();
-    const out = [];
-    let i = 0;
-    while (true) {
-      const idx = hay.indexOf(ndl, i);
-      if (idx < 0) break;
-      if (word) {
-        const before = idx > 0 ? editor.value[idx - 1] : '';
-        const after = editor.value[idx + needle.length] || '';
-        if (/[\w]/.test(before) || /[\w]/.test(after)) { i = idx + 1; continue; }
-      }
-      out.push(idx);
-      i = idx + Math.max(1, needle.length);
-    }
-    return out;
+  const matches = () => findMatches(editor.value, $('[data-find]').value, { caseSensitive: $('[data-find-case]').checked, word: $('[data-find-word]').checked });
+  const notFound = () => { say($('[data-find]').value ? 'Not found: ' + $('[data-find]').value : 'Type the text to find first.'); };
+  const updateFindCount = () => { $('[data-find-count]').textContent = $('[data-find]').value ? count(matches().length, 'match', 'matches') : ''; };
+  let findTimer = null;
+  const findChanged = () => {
+    clearTimeout(findTimer);
+    if (known.length > LARGE) findTimer = setTimeout(updateFindCount, 200); else updateFindCount();
   };
-  const countMatches = needle => matchIndices(needle).length;
-  const updateFindCount = () => {
-    const needle = $('[data-find]')?.value || '';
-    $('[data-find-count]').textContent = needle ? countMatches(needle) + ' matches' : '';
+  $('[data-find]').addEventListener('input', findChanged);
+  $('[data-find-case]').addEventListener('change', findChanged);
+  $('[data-find-word]').addEventListener('change', findChanged);
+  // The search goes on behind the selected match, or at the cursor, and starts again at the top.
+  const nextMatch = found => {
+    const [start, end] = selection(), selected = start < end && found.some(match => match.start === start && match.end === end);
+    const next = found.findIndex(match => match.start >= (selected ? end : start));
+    return Math.max(0, next);
   };
-  $('[data-find]').addEventListener('input', () => { findFrom = 0; updateFindCount(); });
-  $('[data-find-case]').addEventListener('change', updateFindCount);
-  $('[data-find-word]').addEventListener('change', updateFindCount);
   const findNext = () => {
-    const needle = $('[data-find]').value;
-    if (!needle) return -1;
-    const idxs = matchIndices(needle);
-    if (!idxs.length) return -1;
-    const next = idxs.find(i => i >= findFrom) ?? idxs[0];
-    editor.focus();
-    editor.setSelectionRange(next, next + needle.length);
-    findFrom = next + needle.length;
+    const found = matches();
+    if (!found.length) { notFound(); return; }
+    const next = nextMatch(found), { start, end } = found[next];
+    if (!editing()) setMode('edit');
+    editor.setSelectionRange(start, end);
+    editor.focus({ preventScroll: true });
+    reveal(start, end);
     updateCursor();
-    return next;
+    say(`Match ${next + 1} of ${found.length}.`);
   };
-  $('[data-find-next]').addEventListener('click', () => { if (findNext() < 0) say('Not found: ' + $('[data-find]').value); });
-  const selectionMatches = needle => {
-    const { caseSensitive, word } = findOpts();
-    const { selectionStart: s, selectionEnd: e } = editor;
-    const sel = editor.value.slice(s, e);
-    const eq = caseSensitive ? sel === needle : sel.toLowerCase() === needle.toLowerCase();
-    if (!eq) return false;
-    if (!word) return true;
-    const before = s > 0 ? editor.value[s - 1] : '';
-    const after = editor.value[e] || '';
-    return !/[\w]/.test(before) && !/[\w]/.test(after);
-  };
+  $('[data-find-next]').addEventListener('click', findNext);
   $('[data-replace-one]').addEventListener('click', () => {
-    const needle = $('[data-find]').value;
-    const repl = $('[data-replace]').value;
-    if (!needle) return;
-    recordBefore();
-    const { selectionStart: s, selectionEnd: e } = editor;
-    if (selectionMatches(needle)) {
-      editor.setRangeText(repl, s, e, 'end');
-      findFrom = s + repl.length;
-    } else {
-      const idxs = matchIndices(needle);
-      const idx = idxs.find(i => i >= findFrom) ?? idxs[0];
-      if (idx === undefined) { say('Not found: ' + needle); return; }
-      editor.setRangeText(repl, idx, idx + needle.length, 'end');
-      findFrom = idx + repl.length;
-    }
-    afterEdit();
-    editor.focus();
-    $('[data-find-count]').textContent = countMatches(needle) + ' matches left';
+    const found = matches();
+    if (!found.length) { notFound(); return; }
+    const [from, to] = selection(), match = found.find(({ start, end }) => start === from && end === to) || found[nextMatch(found)];
+    const insert = $('[data-replace]').value;
+    change({ from: match.start, to: match.end, insert, start: match.start + insert.length });
+    editor.focus({ preventScroll: true });
+    reveal(...selection());
+    const left = count(matches().length, 'match', 'matches') + ' left';
+    $('[data-find-count]').textContent = left;
+    say(`Replaced 1 occurrence, ${left}.`);
   });
   $('[data-replace-all]').addEventListener('click', () => {
-    const needle = $('[data-find]').value;
-    if (!needle) return;
-    const idxs = matchIndices(needle);
-    if (!idxs.length) { say('Not found: ' + needle); return; }
-    recordBefore();
-    const repl = $('[data-replace]').value;
-    let result = editor.value;
-    for (let k = idxs.length - 1; k >= 0; k--) {
-      result = result.slice(0, idxs[k]) + repl + result.slice(idxs[k] + needle.length);
+    const text = editor.value, found = matches(), fresh = $('[data-replace]').value;
+    if (!found.length) { notFound(); return; }
+    let last = 0, result = '', caret = editor.selectionStart;
+    for (const { start, end } of found) {
+      result += text.slice(last, start) + fresh;
+      last = end;
+      if (end <= editor.selectionStart) caret += fresh.length - (end - start);
     }
-    editor.value = result;
-    findFrom = 0;
-    afterEdit();
-    say(`Replaced ${idxs.length} occurrences.`);
+    result += text.slice(last);
+    caret = Math.min(caret, result.length);
+    change({ from: 0, to: text.length, insert: result, start: caret });
+    say(`Replaced ${count(found.length, 'occurrence')}.`);
   });
+  // Works on lines and keeps the line break at the end of the text at the end.
+  const byLine = work => text => {
+    const list = text.split('\n'), ended = list.length > 1 && list.at(-1) === '';
+    if (ended) list.pop();
+    return work(list).join('\n') + (ended ? '\n' : '');
+  };
+  const collator = new Intl.Collator();
   const transforms = {
     'Uppercase': t => t.toUpperCase(),
     'Lowercase': t => t.toLowerCase(),
-    'Title Case': t => t.replace(/\w\S*/g, w => w[0].toUpperCase() + w.slice(1).toLowerCase()),
-    'Sentence case': t => t.toLowerCase().replace(/(^\s*\w|[.!?]\s*\w)/g, c => c.toUpperCase()),
-    'Slugify': t => t.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
-    'Sort lines A-Z': t => t.split('\n').sort((a, b) => a.localeCompare(b)).join('\n'),
-    'Sort lines Z-A': t => t.split('\n').sort((a, b) => b.localeCompare(a)).join('\n'),
-    'Dedupe lines': t => [...new Set(t.split('\n'))].join('\n'),
+    'Title Case': titleCase,
+    'Sentence case': sentenceCase,
+    'Slugify': t => slug(t),
+    'Sort lines A-Z': byLine(list => list.sort(collator.compare)),
+    'Sort lines Z-A': byLine(list => list.sort((a, b) => collator.compare(b, a))),
+    'Dedupe lines': byLine(list => [...new Set(list)]),
     'Trim lines': t => t.split('\n').map(l => l.trim()).join('\n'),
-    'Reverse lines': t => t.split('\n').reverse().join('\n'),
-    'Join lines': t => t.split('\n').join(' '),
+    'Reverse lines': byLine(list => list.reverse()),
+    'Join lines': byLine(list => [list.join(' ')]),
     'Lines to list': t => t.split('\n').filter(l => l.trim()).map(l => '- ' + l.trim()).join('\n'),
     'Remove extra spaces': t => t.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n'),
-    'Number lines': t => t.split('\n').map((l, i) => `${i + 1}. ${l}`).join('\n'),
+    'Number lines': byLine(list => list.map((l, i) => `${i + 1}. ${l}`)),
   };
   const applyTransform = name => {
     const fn = transforms[name];
     if (!fn) return;
-    const { selectionStart: s, selectionEnd: e } = editor;
-    const hadSel = s !== e;
-    recordBefore();
-    if (hadSel) editor.setRangeText(fn(editor.value.slice(s, e)), s, e, 'end');
-    else editor.value = fn(editor.value);
-    afterEdit();
+    const [start, end] = selection(), hadSel = start !== end;
+    const from = hadSel ? start : 0, to = hadSel ? end : editor.value.length;
+    const source = editor.value.slice(from, to), insert = fn(source);
+    if (!insert && source.trim()) { say('Not applied: ' + name + ' would leave nothing of this text.'); return; }
+    // The changed text stays selected, so that the next transform works on it as well.
+    change({ from, to, insert, start: hadSel ? from : Math.min(start, insert.length), end: hadSel ? from + insert.length : Math.min(start, insert.length) });
     say('Applied: ' + name + (hadSel ? ' (selection)' : ' (whole document)') + '.');
   };
   const transformBox = $('[data-transforms]');
@@ -641,34 +847,40 @@ export function mountTextStudio(host) {
   $('[data-quick-transforms]').innerHTML = ['Uppercase', 'Lowercase', 'Title Case', 'Sentence case'].map(name => `<button type="button" class="button secondary-button" data-transform="${name}">${name}</button>`).join('');
   host.querySelectorAll('[data-transform]').forEach(btn => btn.addEventListener('click', () => applyTransform(btn.dataset.transform)));
   const extractors = {
-    urls: t => t.match(/https?:\/\/[^\s<>"')]+/gi) || [],
-    emails: t => t.match(/[\w.+-]+@[\w-]+\.[\w.]+/gi) || [],
-    numbers: t => t.match(/-?\d[\d,]*(?:\.\d+)?/g) || [],
-    colors: t => [...new Set(t.match(/#[0-9a-fA-F]{3,8}\b/g) || [])],
+    urls: t => findLinks(t).map(found => found.text),
+    emails: t => findEmails(t).map(found => found.text),
+    numbers: t => findNumbers(t).map(found => found.text),
+    colors: t => t.match(/#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\p{L}\p{N}_])/giu) || [],
     freq: t => {
       const counts = new Map();
-      for (const w of t.toLowerCase().match(/[a-z][a-z'-]{1,30}/g) || []) counts.set(w, (counts.get(w) || 0) + 1);
+      for (const w of words(t.toLowerCase())) if (/\p{L}/u.test(w) && characters(w).length > 1) counts.set(w, (counts.get(w) || 0) + 1);
       return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([w, n]) => `${n}× ${w}`);
     },
   };
   const runExtract = kind => {
     const found = [...new Set(extractors[kind](editor.value))];
     $('[data-extract-out]').textContent = found.length ? found.join('\n') : 'Nothing found.';
-    say(found.length + ' results.');
+    say(count(found.length, 'result') + '.');
   };
   host.querySelectorAll('[data-extract]').forEach(btn => btn.addEventListener('click', () => runExtract(btn.dataset.extract)));
   const doSave = async kind => {
-    const base = ($('[data-save-name]').value.trim() || 'document').replace(/[^\w.-]+/g, '-');
-    let blob, name;
-    if (kind === 'txt') { blob = new Blob([editor.value], { type: 'text/plain' }); name = base + '.txt'; }
-    else if (kind === 'md') { blob = new Blob([editor.value], { type: 'text/markdown' }); name = base + '.md'; }
-    else {
-      let html = esc(editor.value);
+    const base = fileName($('[data-save-name]').value.trim().replace(new RegExp(`\\.${kind}$`, 'i'), ''), { fallback: 'document' }), name = `${base}.${kind}`;
+    let blob, note = '';
+    if (kind !== 'html') {
+      const { encoding, lineEnding } = fileFormat(), [charset, mark] = encoding.split('+'), type = kind === 'txt' ? 'text/plain' : 'text/markdown';
+      const text = editor.value.replaceAll('\n', ENDINGS[lineEnding]);
+      let { bytes, missing } = encodeText(text, { encoding: charset, bom: Boolean(mark) });
+      if (missing.length) {
+        ({ bytes } = encodeText(text));
+        note = ` It is stored as UTF-8, because ${$('[data-encoding]').selectedOptions[0].textContent} has no “${missing.slice(0, 3).join('”, “')}”.`;
+      } else if (encoding !== 'utf-8' || lineEnding !== 'LF') note = ` Encoding: ${$('[data-file-format]').textContent}.`;
+      blob = new Blob([bytes], { type });
+    } else {
+      let html = `<pre>${esc(editor.value)}</pre>`;
       try {
         html = await exportMarkdown(editor.value);
-      } catch { /* plain pre fallback */ }
-      blob = new Blob([`<!doctype html><html><head><meta charset="utf-8"><title>${base}</title></head><body>${html}</body></html>`], { type: 'text/html' });
-      name = base + '.html';
+      } catch { /* the plain text */ }
+      blob = new Blob([`<!doctype html><html><head><meta charset="utf-8"><title>${esc(base)}</title></head><body>${html}</body></html>`], { type: 'text/html' });
     }
     const link = links.link(blob, name);
     link.className = 'button primary-button';
@@ -680,28 +892,30 @@ export function mountTextStudio(host) {
     // link into the menubar so menu-triggered saves are reachable.
     const visible = $('[data-save-result]');
     if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
-    say('Saved ' + name + '.');
+    say('Saved ' + name + '.' + note);
   };
   host.querySelectorAll('[data-save]').forEach(saveBtn => saveBtn.addEventListener('click', () => doSave(saveBtn.dataset.save)));
   $('[data-copy-all]').addEventListener('click', () => copyAndSay(editor.value, say, 'Copied all text.'));
+  const openText = fileOpener(async file => decodeText(new Uint8Array(await file.arrayBuffer())), say);
   onFiles($('[data-open]'), async ([file]) => {
-    const text = await file.text();
+    const found = await openText(file);
+    if (!found) return;
+    const { ending, mixed } = lineEndings(found.text);
+    record();
     autosave.startNew();
-    recordBefore();
-    editor.value = text;
-    $('[data-save-name]').value = file.name.replace(/\.[^.]+$/, '');
-    afterEdit();
-    say('Loaded ' + file.name + '.');
+    change({ from: 0, to: editor.value.length, insert: found.text, start: 0 }, { format: { name: splitName(file.name).stem, encoding: found.encoding + (found.bom ? '+bom' : ''), lineEnding: ending } });
+    Object.assign(editor, { scrollTop: 0, scrollLeft: 0 });
+    const plain = found.encoding === 'utf-8' && !found.bom && ending === 'LF';
+    say([`Loaded ${file.name}.`, plain ? '' : `Encoding: ${$('[data-file-format]').textContent}.`, encodingNote(found), mixed ? `Its line endings are mixed. Saving writes ${ending} everywhere.` : ''].filter(Boolean).join(' '));
   }, { keep: true });
   $('[data-template]').addEventListener('change', event => {
     const kind = event.target.value;
     event.target.value = '';
     if (!kind) return;
-    recordBefore();
-    const { selectionStart: s } = editor;
-    editor.setRangeText(TEMPLATES[kind], s, s, 'end');
-    afterEdit();
-    editor.focus();
+    const [start] = selection();
+    change({ from: start, to: start, insert: TEMPLATES[kind], start: start + TEMPLATES[kind].length });
+    editor.focus({ preventScroll: true });
+    reveal(editor.selectionStart);
   });
   const setTextTool = next => {
     host.querySelectorAll('[data-text-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.textTool === next)));
@@ -712,9 +926,8 @@ export function mountTextStudio(host) {
   const applyFontSize = v => {
     fontSize = Math.min(22, Math.max(11, v));
     editor.style.fontSize = fontSize + 'px';
-    $('[data-gutter]').style.fontSize = fontSize + 'px';
     $('[data-font-size-value]').textContent = fontSize + 'px';
-    syncGutter();
+    scheduleGutter();
   };
   $('[data-font-dec]').addEventListener('click', () => applyFontSize(fontSize - 1));
   $('[data-font-inc]').addEventListener('click', () => applyFontSize(fontSize + 1));
@@ -725,14 +938,13 @@ export function mountTextStudio(host) {
       serif: 'Georgia, "Times New Roman", serif',
     };
     editor.style.fontFamily = families[e.target.value] || families.mono;
-    $('[data-gutter]').style.fontFamily = editor.style.fontFamily;
-    syncGutter();
+    scheduleGutter();
   });
   $('[data-tab-size]').addEventListener('change', e => { tabSize = Number(e.target.value); });
-  $('[data-line-numbers]').addEventListener('change', e => { $('[data-gutter]').hidden = !e.target.checked; });
+  $('[data-line-numbers]').addEventListener('change', e => { gutter.hidden = !e.target.checked; scheduleGutter(); });
   $('[data-spellcheck]').addEventListener('change', e => { editor.spellcheck = e.target.checked; });
   $('[data-typewriter]').addEventListener('change', e => { typewriter = e.target.checked; if (typewriter) updateCursor(); });
-  $('[data-wrap-toggle]').addEventListener('change', e => { editor.wrap = e.target.checked ? 'soft' : 'off'; });
+  $('[data-wrap-toggle]').addEventListener('change', e => { editor.wrap = e.target.checked ? 'soft' : 'off'; scheduleGutter(); });
   const PRESETS = [['Blank page', 'blank', 'Start from an empty page'], ['Meeting notes', 'notes', 'Agenda, decisions, actions'], ['Letter', 'letter', 'Greeting and sign-off'], ['README', 'readme', 'Project skeleton'], ['Changelog', 'changelog', 'Added, changed, fixed'], ['Task list', 'todo', 'Checklist starter']];
   const dialog = $('[data-create-dialog]');
   const renderPresets = () => {
@@ -764,14 +976,12 @@ export function mountTextStudio(host) {
   $('[data-create-go]').addEventListener('click', () => {
     const name = $('[data-create-name]').value.trim() || 'Untitled';
     const tmpl = $('[data-create-template]').value;
+    record();
     autosave.startNew();
-    recordBefore();
-    editor.value = TEMPLATES[tmpl] || '';
-    $('[data-save-name]').value = name;
+    change({ from: 0, to: editor.value.length, insert: TEMPLATES[tmpl] || '', start: 0 }, { format: { name } });
     setMode('edit');
-    afterEdit();
     editor.focus();
-    editor.setSelectionRange(0, 0);
+    editor.scrollTop = 0;
     closeCreateDialog();
     say(`Created "${name}" from the ${tmpl} template.`);
   });
@@ -783,7 +993,9 @@ export function mountTextStudio(host) {
     { keys: 'Ctrl+K', label: 'Link', typing: inEditor, when: () => document.activeElement === editor, run: () => formatInline('link') },
     { keys: 'Ctrl+F', label: 'Find', typing: target => !target.matches('[data-find]'), run: () => { setTextTool('find'); $('[data-find]')?.select(); } },
     ...undoKeys(undo, redo).map(row => ({ ...row, typing: inEditor })),
-    { keys: 'Tab', label: 'Indent' }, // Tab and Enter belong to the editor
+    { keys: 'Tab', label: 'Indent' }, // these keys belong to the editor
+    { keys: 'Shift+Tab', label: 'Outdent' },
+    { keys: 'Escape, Tab', label: 'Leave the editor' },
     { keys: 'Enter', label: 'Continue a list' },
   ]);
   const dockModal = document.createElement('div');
@@ -801,7 +1013,8 @@ export function mountTextStudio(host) {
     else if (act === 'copy') $('[data-copy-all]')?.click();
     else if (act === 'undo') undo();
     else if (act === 'redo') redo();
-    else if (act === 'find-next') { setTextTool('find'); findNext(); }
+    else if (act === 'bring-back') bringBack();
+    else if (act === 'find-next') { setTextTool('find'); if ($('[data-find]').value) findNext(); else notFound(); }
     else if (act.startsWith('tf:')) applyTransform(act.slice(3));
     else if (act.startsWith('ex:')) { setTextTool('analyze'); runExtract(act.slice(3)); }
     else if (act.startsWith('mode:')) setMode(act.slice(5));
@@ -811,11 +1024,15 @@ export function mountTextStudio(host) {
     else if (act === 'shortcuts') say(shortcuts.text() + ' Cursor position shows in the status bar.');
     else if (act === 'about') say('Text Studio: writing, find and replace, transforms, extraction, diff, and Markdown preview, entirely in your browser. Files never leave this device.');
   };
-  const clampFont = v => Math.min(22, Math.max(11, v));
   bindMenus($('[data-menubar]'), runMenuAction);
   setTextTool('select');
-  syncHistBtns();
-  syncStats();
+  updateCursor();
+  updateNumbers();
   autosave.restore();
-  return () => { autosave.close(); shortcuts.dispose(); links.clear(); };
+  return () => {
+    record();
+    autosave.close(); shortcuts.dispose(); links.clear(); openText.close(); resized.disconnect();
+    documentCounter.stop(); selectionCounter.stop();
+    [previewTimer, numbersTimer, findTimer, aheadTimer].forEach(clearTimeout);
+  };
 }
