@@ -1,4 +1,6 @@
 import { text, field, files, number, choice, toggle, tool, download, lines, utf8, toBase64, fromBase64 } from './schema.js';
+import { typed } from '../shared/quote.js';
+import { composeFile, readDockerRun } from '../shared/docker.js';
 
 export const tools = {};
 
@@ -154,77 +156,17 @@ tools['phone-formatter'] = tool('Parse and format phone numbers in E.164 and int
 });
 
 // --- Docker run to Compose converter ---
-function tokenizeShell(s) {
-  const tokens = [];
-  let cur = '', quote = null;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (quote) {
-      if (ch === quote) quote = null;
-      else if (ch === '\\' && quote === '"' && i + 1 < s.length) cur += s[++i];
-      else cur += ch;
-    } else if (ch === '"' || ch === "'") quote = ch;
-    else if (/\s/.test(ch)) { if (cur) { tokens.push(cur); cur = ''; } }
-    else cur += ch;
-  }
-  if (cur) tokens.push(cur);
-  return tokens;
-}
-const yamlQuote = v => (/^[\w./-]+$/.test(v) && !/^(true|false|null|yes|no|on|off)$/i.test(v) && !/^\d+$/.test(v)) ? v : JSON.stringify(String(v));
 tools['docker-compose-converter'] = tool('Convert a docker run command into a Docker Compose service.', [
   text('input', 'docker run command', 'docker run -d --name web -p 8080:80 -e NODE_ENV=production -v app-data:/data nginx:alpine'),
 ], ({ input }) => {
-  let tokens = tokenizeShell(String(input).trim().replace(/\\\n/g, ' '));
-  if (tokens[0] === 'docker') tokens = tokens.slice(1);
-  if (tokens[0] === 'run') tokens = tokens.slice(1);
-  const svc = { environment: [], ports: [], volumes: [], envFile: [], networks: [], labels: [], extra: [] };
-  let name = '', image = '', command = [];
-  const valueFlags = {
-    '--name': v => { name = v; }, '-e': v => svc.environment.push(v), '--env': v => svc.environment.push(v),
-    '--env-file': v => svc.envFile.push(v), '-p': v => svc.ports.push(v), '--publish': v => svc.ports.push(v),
-    '-v': v => svc.volumes.push(v), '--volume': v => svc.volumes.push(v), '-w': v => { svc.workingDir = v; }, '--workdir': v => { svc.workingDir = v; },
-    '-u': v => { svc.user = v; }, '--user': v => { svc.user = v; }, '--entrypoint': v => { svc.entrypoint = v; },
-    '--restart': v => { svc.restart = v; }, '--network': v => svc.networks.push(v), '--net': v => svc.networks.push(v),
-    '--hostname': v => { svc.hostname = v; }, '--dns': v => { (svc.dns ||= []).push(v); }, '-l': v => svc.labels.push(v), '--label': v => svc.labels.push(v),
-    '--memory': v => { svc.memLimit = v; }, '--cpus': v => { svc.cpus = v; }, '--platform': v => { svc.platform = v; },
-    '--add-host': v => { (svc.extraHosts ||= []).push(v); }, '--cap-add': v => { (svc.capAdd ||= []).push(v); },
-  };
-  const boolFlags = new Set(['-d', '--detach', '-i', '-t', '-it', '-ti', '--interactive', '--tty', '--rm', '--init', '--privileged']);
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    if (!image) {
-      if (valueFlags[tok]) { if (i + 1 >= tokens.length) throw new Error(`Flag ${tok} needs a value.`); valueFlags[tok](tokens[++i]); continue; }
-      if (tok.startsWith('--') && tok.includes('=')) {
-        const [flag, val] = tok.split(/=(.*)/s).slice(0, 2);
-        if (valueFlags[flag]) { valueFlags[flag](val); continue; }
-      }
-      if (boolFlags.has(tok)) continue;
-      if (tok.startsWith('-')) { svc.extra.push(tok); continue; }
-      image = tok;
-      command = tokens.slice(i + 1);
-      break;
-    }
-  }
-  if (!image) throw new Error('No image found in the command. Paste a full docker run command.');
-  if (svc.extra.length) command = [...svc.extra, ...command];
-  const svcName = (name || image.split('/').pop().split(':')[0] || 'service').replace(/[^a-zA-Z0-9_-]/g, '-');
-  const out = ['services:', `  ${svcName}:`, `    image: ${yamlQuote(image)}`];
-  if (name) out.push(`    container_name: ${yamlQuote(name)}`);
-  if (svc.restart) out.push(`    restart: ${yamlQuote(svc.restart)}`);
-  const pushList = (key, values) => { if (values?.length) out.push(`    ${key}:`, ...values.map(v => `      - ${yamlQuote(v)}`)); };
-  pushList('ports', svc.ports); pushList('environment', svc.environment); pushList('env_file', svc.envFile);
-  pushList('volumes', svc.volumes); pushList('networks', svc.networks); pushList('labels', svc.labels);
-  pushList('dns', svc.dns); pushList('extra_hosts', svc.extraHosts); pushList('cap_add', svc.capAdd);
-  if (svc.workingDir) out.push(`    working_dir: ${yamlQuote(svc.workingDir)}`);
-  if (svc.user) out.push(`    user: ${yamlQuote(svc.user)}`);
-  if (svc.entrypoint) out.push(`    entrypoint: ${yamlQuote(svc.entrypoint)}`);
-  if (svc.hostname) out.push(`    hostname: ${yamlQuote(svc.hostname)}`);
-  if (svc.platform) out.push(`    platform: ${yamlQuote(svc.platform)}`);
-  if (svc.memLimit) out.push(`    mem_limit: ${yamlQuote(svc.memLimit)}`);
-  if (svc.cpus) out.push(`    cpus: ${yamlQuote(svc.cpus)}`);
-  if (command.length) out.push(`    command: ${yamlQuote(command.join(' '))}`);
-  const text = out.join('\n') + '\n';
-  return { text, files: [download('docker-compose.yml', text, 'text/yaml')], stats: { Service: svcName, Image: image } };
+  const run = readDockerRun(input, { loose: true });
+  if (!run) throw new Error('No docker run command was found. Paste a full docker run command.');
+  if (!run.image) throw new Error('No image found in the command. Paste a full docker run command.');
+  const containerName = run.options.findLast(option => option.name === 'name')?.value || '', name = typed(containerName), image = typed(run.image);
+  const service = (name || image.split('/').pop().split(/[:@]/)[0]).replace(/[^a-zA-Z0-9_-]/g, '-') || 'service';
+  const { text, notes } = composeFile({ ...run, options: run.options.filter(option => option.name !== 'name') }, { service, containerName });
+  if (run.others.length) notes.unshift('Only the docker run command was converted. Left out: ' + run.others.join('; '));
+  return { text, files: [download('docker-compose.yml', text, 'text/yaml')], stats: { Service: service, Image: image }, note: notes.join(' ') || undefined };
 });
 tools['char-code-tool'] = tool('Convert text to character codes (decimal, hex, or binary), or codes back to text.', [
   text('input', 'Text or codes', 'Hello'), choice('mode', 'Mode', ['Text to Codes', 'Codes to Text']),

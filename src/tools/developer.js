@@ -1,5 +1,6 @@
 import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, pretty, bytesOf, requireFile, randomInt } from './schema.js';
 import { parseJSON, parseYAML } from '../shared/numbers.js';
+import { readCommand, shellPath, shellQuote, shellSingle, unquoted } from '../shared/quote.js';
 
 export const tools = {};
 const editor = text();
@@ -214,39 +215,114 @@ const requestFields = [...urlInput, choice('method', 'Method', methods), text('h
 function requestHeaders(value) {
   return lines(value).filter(line => line.includes(':')).map(line => [line.slice(0, line.indexOf(':')).trim(), line.slice(line.indexOf(':') + 1).trim()]);
 }
+// One entry per name, because an object keeps only the last value of a repeated header.
+function joinedHeaders(pairs) {
+  const headers = new Map();
+  for (const [key, value] of pairs) {
+    const id = key.toLowerCase(), seen = headers.get(id);
+    if (seen) seen[1] += (id === 'cookie' ? '; ' : ', ') + value; else headers.set(id, [key, value]);
+  }
+  return Object.fromEntries(headers.values());
+}
 function requestCode({ url, method, headers, body }, target) {
   if (!url.trim()) throw new Error('Enter the request URL.');
   const pairs = requestHeaders(headers);
-  const quote = value => "'" + value.replaceAll("'", "'\"'\"'") + "'";
-  if (target === 'cURL') return ['curl', '-X ' + method, quote(url), ...pairs.map(([key, val]) => '-H ' + quote(key + ': ' + val)), ...(body ? ['--data-raw ' + quote(body)] : [])].join(' ');
-  if (target === 'HTTPie') return ['http', method, quote(url), ...pairs.map(([key, val]) => quote(key + ':' + val)), ...(body ? ['--raw ' + quote(body)] : [])].join(' ');
-  const config = { method, ...(pairs.length ? { headers: Object.fromEntries(pairs) } : {}), ...(body ? { [target === 'Axios' ? 'data' : 'body']: body } : {}) };
+  // A semicolon instead of the colon sends the header with an empty value. "Name:" would leave it out.
+  const header = (key, val, colon) => shellSingle(val ? key + colon + val : key + ';');
+  if (target === 'cURL') return ['curl', '-X ' + shellQuote(method), shellSingle(url), ...pairs.map(([key, val]) => '-H ' + header(key, val, ': ')), ...(body ? ['--data-raw ' + shellSingle(body)] : [])].join(' ');
+  if (target === 'HTTPie') return ['http', shellQuote(method), shellSingle(url), ...pairs.map(([key, val]) => header(key, val, ':')), ...(body ? ['--raw ' + shellSingle(body)] : [])].join(' ');
+  const config = { method, ...(pairs.length ? { headers: joinedHeaders(pairs) } : {}), ...(body ? { [target === 'Axios' ? 'data' : 'body']: body } : {}) };
   return target === 'Axios' ? `const response = await axios(${pretty({ url, ...config })});\nconsole.log(response.data);` : `const response = await fetch(${JSON.stringify(url)}, ${pretty(config)});\nconsole.log(await response.text());`;
 }
 for (const [id, target] of Object.entries({ 'curl-generator': 'cURL', 'fetch-generator': 'Fetch', 'axios-generator': 'Axios', 'httpie-generator': 'HTTPie' })) {
   tools[id] = tool(`Generate a ${target} request from a URL, headers and body.`, requestFields, values => requestCode(values, target));
 }
-tools['curl-converter'] = tool('Convert a common cURL invocation into Fetch, Axios or HTTPie code.', [text('input', 'cURL command'), choice('target', 'Target', ['Fetch', 'Axios', 'HTTPie'])], ({ input, target }) => {
-  const args = (input.replace(/\\\r?\n/g, ' ').match(/'[^']*'|"(?:(?:\\.)|[^"\\])*"|[^\s]+/g) || []).map(part => /^['"]/.test(part) ? part.slice(1, -1) : part);
-  if (args.shift() !== 'curl') throw new Error('Enter a cURL command.');
-  let url = '';
-  let method = 'GET';
-  let explicitMethod = false;
-  let body = '';
-  const headers = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (['-X', '--request'].includes(arg)) { method = args[++i]; explicitMethod = true; }
-    else if (['-H', '--header'].includes(arg)) headers.push(args[++i]);
-    else if (['-d', '--data', '--data-raw', '--data-binary', '--json'].includes(arg)) {
-      body = args[++i];
-      if (!explicitMethod) method = 'POST';
-      if (arg === '--json') headers.push('Content-Type: application/json', 'Accept: application/json');
-    } else if (arg === '--url') url = args[++i];
-    else if (/^https?:\/\//i.test(arg)) url = arg;
-    else if (!['-s', '--silent', '-L', '--location', '--compressed'].includes(arg)) throw new Error('Unsupported cURL argument: ' + arg);
+const curlShort = { X: 'request', H: 'header', d: 'data', G: 'get', I: 'head', A: 'user-agent', e: 'referer', b: 'cookie', u: 'user', s: 'silent', S: 'show-error', L: 'location', k: 'insecure', v: 'verbose', i: 'include', f: 'fail', N: 'no-buffer', g: 'globoff', '#': 'progress-bar', o: 'output', O: 'remote-name', m: 'max-time', F: 'form', T: 'upload-file', x: 'proxy', K: 'config', c: 'cookie-jar', w: 'write-out', 0: 'http1.0', 4: 'ipv4', 6: 'ipv6' };
+const curlValues = new Set(['request', 'header', 'data', 'data-ascii', 'data-raw', 'data-binary', 'data-urlencode', 'json', 'url', 'user-agent', 'referer', 'cookie', 'user', 'oauth2-bearer', 'output', 'max-time', 'connect-timeout', 'retry', 'retry-delay', 'retry-max-time', 'write-out', 'cookie-jar', 'max-redirs']);
+const curlSilent = new Set(['silent', 'show-error', 'location', 'compressed', 'verbose', 'include', 'fail', 'fail-with-body', 'no-buffer', 'globoff', 'progress-bar', 'no-progress-meter', 'http1.0', 'http1.1', 'http2', 'http3', 'ipv4', 'ipv6']);
+const curlDropped = new Set(['insecure', 'output', 'remote-name', 'max-time', 'connect-timeout', 'retry', 'retry-delay', 'retry-max-time', 'write-out', 'cookie-jar', 'max-redirs']);
+// Escapes like curl's --data-urlencode: "content", "=content" or "name=content", with + for a space.
+function curlEncode(value) {
+  const at = value.search(/[=@]/);
+  if (value[at] === '@') throw new Error(`curl reads ${value.slice(at)} from a file, which this page cannot open. Put the content itself into the command.`);
+  const encode = part => encodeURIComponent(part).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase()).replaceAll('%20', '+');
+  return at > 0 ? value.slice(0, at + 1) + encode(value.slice(at + 1)) : encode(value.slice(at + 1));
+}
+function readCurl(input) {
+  let { words, rest, variables, redirects } = readCommand(input, { cmd: true });
+  // An address on a line of its own without a backslash before it.
+  while (/^\s*\^?['"]?https?:\/\//i.test(rest) && !words.some(word => /^https?:\/\//i.test(word)))
+    ({ words, rest, variables, redirects } = readCommand(input, { cmd: true, through: input.length - rest.length + 1 }));
+  if (words[0] === '$') words.shift();
+  if (!/^(?:.*[\\/])?curl(?:\.exe)?$/.test(words.shift() || '')) throw new Error('Enter a cURL command.');
+  const headers = [], dropped = [], urls = [];
+  let method = '', data = null, get = false, head = false, form = false, json = false, optionsEnd = false;
+  const file = (value, option) => { if (value.startsWith('@')) throw new Error(`curl reads ${option} ${value} from a file, which this page cannot open. Put the content itself into the command.`); return value; };
+  // A header that an option adds. The last option counts, except that a token goes before a password and cookies are joined.
+  const own = (name, value) => {
+    const seen = headers.find(header => header[2] && header[0] === name);
+    if (!seen) headers.push([name, value, true]);
+    else if (name === 'Cookie') seen[1] += '; ' + value;
+    else if (!(name === 'Authorization' && /^Basic /.test(value) && /^Bearer /.test(seen[1]))) seen[1] = value;
+  };
+  const append = (value, joint = '&') => { data = data === null ? value : data + joint + value; };
+  const apply = (name, value, written) => {
+    if (name === 'request') method = value;
+    else if (name === 'header') {
+      const line = file(value, written), at = line.search(/[:;]/);
+      if (at < 0) return;
+      const key = line.slice(0, at).trim(), content = line.slice(at + 1).trim();
+      // "Name:" removes a header that curl would add, and "Name;" sends it empty.
+      if (line[at] === ':' ? content : !content) headers.push([key, line[at] === ':' ? content : '']);
+      else if (line[at] === ':') headers.push([key, null]);
+    } else if (['data', 'data-ascii', 'data-binary'].includes(name)) { append(file(value, written)); form = true; }
+    else if (name === 'data-raw') { append(value); form = true; }
+    else if (name === 'data-urlencode') { append(curlEncode(value)); form = true; }
+    else if (name === 'json') { append(file(value, written), ''); json = true; }
+    else if (name === 'get') get = true;
+    else if (name === 'head') head = true;
+    else if (name === 'url') urls.push(value);
+    else if (name === 'user-agent') own('User-Agent', value || null);
+    else if (name === 'referer') own('Referer', value.replace(/;auto$/, '') || null);
+    else if (name === 'oauth2-bearer') own('Authorization', 'Bearer ' + value);
+    else if (name === 'user') own('Authorization', 'Basic ' + toBase64(utf8(value.includes(':') ? value : value + ':')));
+    else if (name === 'cookie') { if (!value.includes('=')) throw new Error(`curl reads the cookies from the file ${value}, which this page cannot open. Write them as name=value.`); own('Cookie', value); }
+    else if (curlDropped.has(name)) dropped.push(written);
+    else if (!curlSilent.has(name)) throw new Error('Unsupported cURL argument: ' + written);
+  };
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const next = () => { if (i + 1 >= words.length) throw new Error(`${word} needs a value after it.`); return words[++i]; };
+    if (optionsEnd || word[0] !== '-' || word === '-') urls.push(word);
+    else if (word === '--') optionsEnd = true;
+    else if (word.startsWith('--')) apply(word.slice(2), curlValues.has(word.slice(2)) ? next() : '', word);
+    else for (let j = 1; j < word.length; j++) {
+      const name = curlShort[word[j]];
+      if (!curlValues.has(name)) { apply(name, '', '-' + word[j]); continue; }
+      apply(name, word.slice(j + 1) || next(), '-' + word[j]);
+      break;
+    }
   }
-  return requestCode({ url, method, headers: headers.join('\n'), body }, target);
+  if (!urls.length) throw new Error('The command has no address.');
+  if (urls.length > 1) throw new Error(`The command has more than one address: ${urls.join(', ')}. Convert one request at a time.`);
+  let url = /^[a-z][a-z\d+.-]*:\/\//i.test(urls[0]) ? urls[0] : 'http://' + urls[0], body = data ?? '';
+  if (data !== null && (get || head)) { const [address, ...fragment] = url.split('#'); url = address + (address.includes('?') ? '&' : '?') + data + (fragment.length ? '#' + fragment.join('#') : ''); body = ''; form = json = false; }
+  // curl leaves out what an option adds when -H names the same header, even without a value.
+  const typed = new Set(headers.filter(([, , fromOption]) => !fromOption).map(([name]) => name.toLowerCase()));
+  const given = name => headers.some(([key]) => key.toLowerCase() === name);
+  if (json && !given('content-type')) headers.push(['Content-Type', 'application/json']);
+  if (json && !given('accept')) headers.push(['Accept', 'application/json']);
+  if (form && !given('content-type')) headers.push(['Content-Type', 'application/x-www-form-urlencoded']);
+  const notes = [], left = [...redirects, rest.trim()].filter(Boolean);
+  if (left.length) notes.push('Only the first command was converted. Left out: ' + left.join(' '));
+  if (dropped.length) notes.push(`Not converted: ${[...new Set(dropped)].join(', ')}.`);
+  if (variables.length) notes.push(`${variables.join(', ')} is filled in by the shell. Replace it with its value.`);
+  return { url, method: method || (head ? 'HEAD' : data !== null && !get ? 'POST' : 'GET'), headers: headers.filter(([name, value, fromOption]) => value !== null && !(fromOption && typed.has(name.toLowerCase()))), body, notes };
+}
+tools['curl-converter'] = tool('Convert a common cURL invocation into Fetch, Axios or HTTPie code.', [text('input', 'cURL command'), choice('target', 'Target', ['Fetch', 'Axios', 'HTTPie'])], ({ input, target }) => {
+  const { url, method, headers, body, notes } = readCurl(input);
+  const text = requestCode({ url, method, headers: headers.map(([key, value]) => `${key}: ${value}`).join('\n'), body }, target);
+  return notes.length ? { text, note: notes.join(' ') } : text;
 });
 const status = { 100: 'Continue', 101: 'Switching Protocols', 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 410: 'Gone', 413: 'Content Too Large', 415: 'Unsupported Media Type', 418: "I'm a teapot", 422: 'Unprocessable Content', 429: 'Too Many Requests', 500: 'Internal Server Error', 501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout' };
 const mime = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', xml: 'application/xml', csv: 'text/csv', txt: 'text/plain', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', pdf: 'application/pdf', zip: 'application/zip', mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', webm: 'video/webm', wasm: 'application/wasm', woff2: 'font/woff2' };
@@ -1255,15 +1331,21 @@ tools['cron-systemd-translator'] = tool('Translate between cron expressions and 
   return { text: cron, note: 'Seconds in the systemd value are dropped; cron has no seconds field.' };
 });
 tools['git-command-builder'] = tool('Build a git command from an operation and options.', [choice('operation', 'Operation', ['Create branch', 'Switch branch', 'Commit', 'Push', 'Pull', 'Log', 'Stash push', 'Worktree add']), field('branch', 'Branch', 'feat/new-thing'), field('message', 'Commit message (for Commit and Stash)', 'Add the thing'), field('remote', 'Remote', 'origin'), field('path', 'Path (for Worktree)', '../new-thing'), toggle('all', 'Include all changes (-a) / force (-f)', false)], ({ operation, branch, message, remote, path, all }) => {
+  const name = unquoted(branch.trim()), needs = { 'Create branch': name, 'Switch branch': name, 'Worktree add': path.trim() }[operation];
+  if (['Push', 'Pull'].includes(operation) && name && !unquoted(remote.trim())) throw new Error('Enter a remote, such as origin, or leave the branch empty too.');
+  if (needs === '') throw new Error(operation === 'Worktree add' ? 'Enter a path for the worktree.' : 'Enter a branch name.');
+  // A path that starts with a dash would be read as an option.
+  const folder = shellPath(path.trim().replace(/^-/, './-')), words = (...values) => values.map(value => unquoted(value.trim())).filter(Boolean).map(value => ' ' + shellQuote(value)).join('');
+  const target = words(remote, branch);
   const commands = {
-    'Create branch': `git switch -c ${branch.trim()}`,
-    'Switch branch': `git switch ${branch.trim()}`,
-    Commit: `git commit ${all ? '-a ' : ''}-m "${message.replaceAll('"', '')}"`,
-    Push: `git push${all ? ' -f' : ''} ${remote.trim()} ${branch.trim()}`,
-    Pull: `git pull ${remote.trim()} ${branch.trim()}`,
+    'Create branch': `git switch -c${words(branch)}`,
+    'Switch branch': `git switch${words(branch)}`,
+    Commit: `git commit ${all ? '-a ' : ''}-m ${shellQuote(message)}`,
+    Push: `git push${all ? ' -f' : ''}${target}`,
+    Pull: `git pull${target}`,
     Log: `git log --oneline --graph --decorate${all ? ' --all' : ''} -20`,
-    'Stash push': `git stash push${all ? ' -u' : ''} -m "${message.replaceAll('"', '')}"`,
-    'Worktree add': `git worktree add ${path.trim()} ${branch.trim()}`,
+    'Stash push': `git stash push${all ? ' -u' : ''}${message ? ' -m ' + shellQuote(message) : ''}`,
+    'Worktree add': `git worktree add ${folder}${words(branch)}`,
   };
   const command = commands[operation];
   return { text: command, files: [download('git-command.sh', command + '\n', 'text/plain')] };

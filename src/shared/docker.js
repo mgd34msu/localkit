@@ -1,0 +1,309 @@
+// Reading docker run commands and writing the matching Compose file. Used by Docker Run Builder,
+// Compose Generator, Compose Analyzer and Docker Run to Compose. No page access.
+import { composeQuote, composeText, readCommand, shellOnly, shellParts, shellQuote, typed, yamlQuote } from './quote.js';
+
+const switches = new Set(['detach', 'disable-content-trust', 'help', 'init', 'interactive', 'no-healthcheck', 'oom-kill-disable', 'privileged', 'publish-all', 'quiet', 'read-only', 'replace', 'rm', 'sig-proxy', 'tty', 'use-api-socket']);
+const short = { a: 'attach', c: 'cpu-shares', d: 'detach', e: 'env', h: 'hostname', i: 'interactive', l: 'label', m: 'memory', p: 'publish', P: 'publish-all', q: 'quiet', t: 'tty', u: 'user', v: 'volume', w: 'workdir' };
+const renamed = { net: 'network', 'net-alias': 'network-alias', 'dns-opt': 'dns-option' };
+const commas = value => value.match(/(?:"[^"]*"|[^,])+/g)?.map(part => part.replace(/^"(.*)"$/s, '$1').replace(/="(.*)"$/s, '=$1')) || [];
+const split = (text, mark) => { const at = text.indexOf(mark); return at < 0 ? [text] : [text.slice(0, at), text.slice(at + mark.length)]; };
+
+/**
+ * Reads the words after "docker run" as { options, image, command, missing }. Each option is
+ * { name, value, words }: the long name without dashes, its value (true for a switch) and the words
+ * that write it. `missing` is an option at the end that lacks its value.
+ */
+export function dockerOptions(words) {
+  const options = [];
+  let i = 0;
+  const found = (name, value, written) => options.push({ name: renamed[name] || name, value, words: written });
+  for (; i < words.length; i++) {
+    const word = words[i];
+    if (word === '--') { i++; break; }
+    if (word[0] !== '-' || word === '-') break;
+    if (word.startsWith('--')) {
+      const [flag, inline] = split(word, '='), name = flag.slice(2);
+      if (switches.has(name)) { if (inline === undefined || /^(?:1|t|true)$/i.test(inline)) found(name, true, [word]); else if (name === 'sig-proxy') found(name, false, [word]); continue; }
+      if (inline !== undefined) { found(name, inline, [word]); continue; }
+      if (i + 1 >= words.length) return { options, image: '', command: [], missing: word };
+      found(name, words[i + 1], [word, words[++i]]);
+      continue;
+    }
+    for (let j = 1; j < word.length; j++) {
+      const name = short[word[j]];
+      if (!name) { found('', word, [word]); break; }
+      if (switches.has(name)) {
+        if (word[j + 1] === '=') { if (/^(?:1|t|true)$/i.test(word.slice(j + 2))) found(name, true, ['-' + word[j]]); break; }
+        found(name, true, ['-' + word[j]]);
+        continue;
+      }
+      const inline = word.slice(j + 1).replace(/^=/, '');
+      if (!inline && i + 1 >= words.length) return { options, image: '', command: [], missing: '-' + word[j] };
+      const value = inline || words[++i];
+      found(name, value, ['-' + word[j], value]);
+      break;
+    }
+  }
+  return { options, image: words[i] || '', command: words.slice(i + 1) };
+}
+
+const globalValues = new Set(['--config', '-c', '--context', '-H', '--host', '-l', '--log-level', '--tlscacert', '--tlscert', '--tlskey']);
+const program = /^(?:.*[\\/]|\w+=)?(?:docker|podman|nerdctl)(?:\.exe)?$/s;
+// Words before a command that say nothing about the container, with their options that take a value.
+const wrappers = new Map([...['exec', 'time', 'nohup', 'command', 'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', '~'].map(word => [word, []]),
+  ['sudo', ['-u', '-g', '-h', '-p', '-C', '-r', '-t', '-U', '-D', '-R', '-T', '--user', '--group', '--host', '--prompt']], ['doas', ['-u', '-C']], ['env', ['-u', '-C', '--unset', '--chdir']], ['nice', ['-n']]]);
+// The end of a prompt, such as user@host:~$ or [root@nas ~]#.
+const promptEnd = /[$#%>\u276f\u279c\u00bb\u2717]$/;
+// A prompt at the start of a line with docker directly after it: $, user@host:~$, [root@nas ~]#, PS C:\Users\me> or C:\>.
+const prompt = /^(?:\([^)\n]*\)[ \t]*)?(?:PS(?:[ \t][^\n>]*)?|[A-Za-z]:[\\/][^\n>]*|\[[^\]\n]*\]|[^\s@'"=]+@[^\n$#%>'"=;|&]*|[~/][^\s$#%>'"=;|&]*)?[$%#>\u276f\u279c\u00bb]+[ \t]*(?=(?:(?:sudo|doas)[ \t]+)?(?:[^\s'"]*[\\/])?(?:docker|podman|nerdctl)(?:\.exe)?[ \t])/;
+// A bare # is a comment unless `hash` is set. After a prompt, wrapped lines may start with > or >>.
+function withoutPrompts(text, hash) {
+  let found = false;
+  const out = text.replace(/^([ \t]*)(\S[^\n]{0,300})/gm, (line, pad, start) => {
+    const [mark] = prompt.exec(start) || [''];
+    if (!mark || !hash && mark[0] === '#') return line;
+    found = true;
+    return pad + start.slice(mark.length);
+  });
+  return found ? out.replace(/([\\`^][ \t]*\r?\n)>{1,2}(?=[ \t])/g, '$1') : out;
+}
+// What the words before docker say apart from prompts, sudo and the like, such as "ssh nas".
+function wordsBefore(words) {
+  const out = [];
+  for (let i = words.findLastIndex(word => promptEnd.test(word)) + 1; i < words.length; i++) {
+    const values = wrappers.get(words[i]);
+    if (!values) { out.push(words[i]); continue; }
+    while (words[i + 1]?.[0] === '-') i += values.includes(words[i + 1]) ? 2 : 1;
+  }
+  return out.join(' ');
+}
+// The words after "docker run" as { run, lead }, where `lead` is what stands before docker. `docker` is set when a docker command
+// starts the words. Accepts options of docker itself, "docker container run", "docker create", podman and nerdctl.
+function runWords(words) {
+  const before = at => wordsBefore(words.slice(0, at).map(typed));
+  let docker;
+  for (let at = 0; at < words.length; at++) {
+    if (!program.test(words[at])) continue;
+    docker ??= !before(at);
+    let i = at + 1;
+    while (words[i]?.[0] === '-') i += globalValues.has(words[i]) ? 2 : 1;
+    if (words[i] === 'container') i++;
+    if (words[i] === 'run' || words[i] === 'create') return { docker, run: words.slice(i + 1), lead: before(at) };
+  }
+  return { docker };
+}
+// Reads the first command of a text. `parsed` is set for docker run.
+function readFirst(text, loose) {
+  for (let through = 0; ;) {
+    const { words, rest, redirects } = readCommand(text, { variables: true, through, groups: true }), end = text.length - rest.length;
+    const { docker, run, lead = '' } = loose ? { run: words.slice(words[0] === 'run' ? 1 : 0) } : runWords(words);
+    let parsed = run && dockerOptions(run);
+    // A command wrapped over lines without backslashes: the next line belongs to it until there is an image.
+    if (parsed && !lead && (!parsed.image || parsed.missing) && /^[\r\n]/.test(rest) && rest.trim()) { through = end + 1; continue; }
+    if (parsed?.missing && !lead) throw new Error(`${parsed.missing} needs a value after it.`);
+    if (lead && !parsed.image) parsed = null;
+    // The end of a block, as in "; fi", says nothing.
+    const following = /^(?:[\s;&)}]|(?:fi|done)\b)*$/.test(rest) ? '' : rest.trim().replace(/^\)\s*/, '');
+    return { words, docker, parsed, end, lead, after: [...redirects, following].filter(Boolean).join(' ') };
+  }
+}
+// The docker run command inside $(...) or quotes, as in ssh nas 'docker run nginx'.
+function runInside(words) {
+  for (const [at, word] of words.map(typed).entries()) {
+    const inner = /\$\(([^]*)\)/.exec(word)?.[1] ?? word;
+    if (!/\s/.test(inner) || !/(?:docker|podman|nerdctl)(?:\.exe)?\s/.test(inner) || !/(?:run|create)\s/.test(inner)) continue;
+    try {
+      const { run } = findRun(inner, true);
+      if (run) return { ...run, others: [wordsBefore(words.slice(0, at).map(typed)), ...run.others].filter(Boolean) };
+    } catch { /* Ordinary text, for example with an apostrophe. */ }
+  }
+}
+// Finds docker run among the commands of a text. A command that starts with it goes before one that only mentions it, such as
+// "ssh nas docker run nginx" or "echo docker run". With `strict`, only the first kind counts.
+function findRun(text, strict) {
+  const before = [];
+  let docker = false, other;
+  try {
+    while (text.trim()) {
+      const first = readFirst(text), whole = text.slice(0, first.end).trim();
+      const result = (run, lead) => ({ ...run, others: [...before, lead, ...(run.others || []), first.after].filter(Boolean) });
+      if (first.parsed && !first.lead) return { run: result(first.parsed) };
+      docker ||= first.docker;
+      if (!strict && !other) {
+        const inside = first.parsed ? null : runInside(first.words);
+        if (first.parsed || inside) other = result(first.parsed || inside, first.lead);
+      }
+      if (whole) before.push(whole.replace(/^[({]\s*/, ''));
+      text = text.slice(first.end).replace(/^\s*[;|&)]*/, '');
+    }
+  } catch (error) { if (!other) throw error; }
+  return { run: other, docker };
+}
+/**
+ * Finds and reads the docker run command in a pasted text. When the text has no docker command at
+ * all, `loose` accepts what follows "docker run" alone. Returns null when there is none, otherwise
+ * dockerOptions() plus `others`: the commands and words before and after it, and its redirects.
+ */
+export function readDockerRun(source, { loose = false } = {}) {
+  const text = withoutPrompts(source, false), bare = loose && /^\s*(?:-|run\s)/.test(text);
+  const found = findRun(text, bare);
+  if (found.run) return found.run;
+  // Lines that start with # may be typed as root.
+  const typedByRoot = bare ? text : withoutPrompts(source, true), run = typedByRoot !== text && findRun(typedByRoot).run;
+  if (run) return run;
+  if (!loose || found.docker || !text.trim() || !bare && /(?:docker|podman|nerdctl)\s+(?:container\s+)?(?:run|create)\b/.test(text)) return null;
+  const { words, parsed, after } = readFirst(text, true);
+  return words.length ? { ...parsed, others: [after].filter(Boolean) } : null;
+}
+
+const scalar = { restart: 'restart', user: 'user', workdir: 'working_dir', hostname: 'hostname', domainname: 'domainname', platform: 'platform', pull: 'pull_policy', memory: 'mem_limit', 'memory-reservation': 'mem_reservation', 'memory-swap': 'memswap_limit', 'memory-swappiness': 'mem_swappiness', cpus: 'cpus', 'cpu-shares': 'cpu_shares', 'cpu-period': 'cpu_period', 'cpu-quota': 'cpu_quota', 'cpu-rt-period': 'cpu_rt_period', 'cpu-rt-runtime': 'cpu_rt_runtime', 'cpu-count': 'cpu_count', 'cpu-percent': 'cpu_percent', 'cpuset-cpus': 'cpuset', 'shm-size': 'shm_size', 'pids-limit': 'pids_limit', 'oom-score-adj': 'oom_score_adj', ipc: 'ipc', pid: 'pid', uts: 'uts', userns: 'userns_mode', cgroupns: 'cgroup', 'cgroup-parent': 'cgroup_parent', isolation: 'isolation', runtime: 'runtime', 'mac-address': 'mac_address', 'stop-signal': 'stop_signal' };
+const list = { publish: 'ports', env: 'environment', 'env-file': 'env_file', label: 'labels', 'label-file': 'label_file', dns: 'dns', 'dns-search': 'dns_search', 'dns-option': 'dns_opt', 'add-host': 'extra_hosts', 'cap-add': 'cap_add', 'cap-drop': 'cap_drop', device: 'devices', 'device-cgroup-rule': 'device_cgroup_rules', 'group-add': 'group_add', 'security-opt': 'security_opt', expose: 'expose', tmpfs: 'tmpfs', link: 'external_links', annotation: 'annotations', sysctl: 'sysctls' };
+const on = { init: 'init', interactive: 'stdin_open', tty: 'tty', privileged: 'privileged', 'read-only': 'read_only', 'oom-kill-disable': 'oom_kill_disable' };
+const health = { 'health-cmd': 'test', 'health-interval': 'interval', 'health-timeout': 'timeout', 'health-retries': 'retries', 'health-start-period': 'start_period', 'health-start-interval': 'start_interval' };
+const order = ['image', 'container_name', 'pull_policy', 'restart', 'networks', 'network_mode', 'ports', 'volumes', 'environment'];
+
+/** The name of a volume in "name:/path", or nothing for a folder of the host. */
+const volumeName = source => /^[A-Za-z0-9][\w.-]*$/.test(source) ? source : undefined;
+function gpuDevice(value) {
+  const parts = commas(value), device = { driver: 'nvidia' };
+  if (value === 'all' || /^\d+$/.test(value)) device.count = value === 'all' ? 'all' : Number(value);
+  else if (/^device=/.test(parts[0] || '') && parts.slice(1).every(part => !part.includes('='))) device.device_ids = [...parts[0].slice(7).split(','), ...parts.slice(1)];
+  else return null;
+  return { ...device, capabilities: ['gpu'] };
+}
+function mountEntry(value) {
+  const mount = { type: 'volume' }, extra = {};
+  for (const part of commas(value)) {
+    const [key, text = 'true'] = split(part, '='), yes = /^(?:1|t|true)$/i.test(text);
+    if (key === 'type') mount.type = text;
+    else if (key === 'source' || key === 'src') mount.source = text;
+    else if (['target', 'destination', 'dst'].includes(key)) mount.target = text;
+    else if (key === 'readonly' || key === 'ro') { if (yes) mount.read_only = true; }
+    else if (key === 'bind-propagation') extra.propagation = text;
+    else if (key === 'volume-nocopy') { if (yes) extra.nocopy = true; }
+    else if (key === 'volume-subpath') extra.subpath = text;
+    else if (key === 'tmpfs-size') extra.size = text;
+    else return null;
+  }
+  return mount.target ? { ...mount, ...(Object.keys(extra).length ? { [mount.type]: extra } : {}) } : null;
+}
+
+/**
+ * A Compose file with one service for a command from dockerOptions(). Values may hold shell
+ * variables from readCommand(). Returns { text, notes }, where notes name what was left out.
+ */
+export function composeFile({ options, image, command = [] }, { service: serviceName, containerName }) {
+  const service = { image }, left = [], notes = [], volumes = new Map(), networks = new Map();
+  const push = (key, value) => { const values = service[key] ||= []; if (!values.some(item => JSON.stringify(item) === JSON.stringify(value))) values.push(value); };
+  const inside = (key, name, value) => { (service[key] ||= {})[name] = value; };
+  const address = {};
+  if (containerName) service.container_name = containerName;
+  const attach = (name, settings = {}) => {
+    const key = composeText(name).replace(/[^\w.-]+/g, '_').replace(/^_+(?=.)|_+$/g, '') || 'network';
+    networks.set(key, name);
+    inside('networks', key, { ...service.networks?.[key], ...settings });
+  };
+  for (const { name, value, words } of options) {
+    if (scalar[name]) service[scalar[name]] = value;
+    else if (list[name]) push(list[name], value);
+    else if (on[name]) service[on[name]] = true;
+    else if (health[name]) inside('healthcheck', health[name], value);
+    else if (name === 'no-healthcheck') service.healthcheck = { disable: true };
+    else if (name === 'volume') {
+      push('volumes', value);
+      const [source, target] = split(value, ':'), volume = target !== undefined && !(source.length === 1 && /^[\\/]/.test(target)) && volumeName(source);
+      if (volume) volumes.set(volume, volume);
+    } else if (name === 'mount') {
+      const mount = mountEntry(value);
+      if (!mount) { left.push(words); continue; }
+      push('volumes', mount);
+      if (mount.type === 'volume' && volumeName(mount.source || '')) volumes.set(mount.source, mount.source);
+    } else if (name === 'volumes-from') push('volumes_from', 'container:' + value);
+    else if (name === 'network') {
+      const parts = /(?:^|,)name=/.test(value) ? commas(value) : null;
+      if (!parts) { if (/^(?:host|none|bridge|default|container:.*)$/s.test(value)) service.network_mode = value === 'default' ? 'bridge' : value; else attach(value); continue; }
+      const settings = {}, unknown = [];
+      let target = '';
+      for (const part of parts) {
+        const [key, text = ''] = split(part, '=');
+        if (key === 'name') target = text;
+        else if (key === 'alias') (settings.aliases ||= []).push(text);
+        else if (key === 'ip') settings.ipv4_address = text;
+        else if (key === 'ip6') settings.ipv6_address = text;
+        else if (key === 'mac-address') settings.mac_address = text;
+        else unknown.push(part);
+      }
+      attach(target, settings);
+      if (unknown.length) left.push(['--network', unknown.join(',')]);
+    } else if (name === 'network-alias') (address.aliases ||= []).push(value);
+    else if (name === 'ip') address.ipv4_address = value;
+    else if (name === 'ip6') address.ipv6_address = value;
+    else if (name === 'link-local-ip') (address.link_local_ips ||= []).push(value);
+    else if (name === 'entrypoint') service.entrypoint = value ? [value] : [];
+    else if (name === 'stop-timeout') service.stop_grace_period = value + 's';
+    else if (name === 'log-driver') inside('logging', 'driver', value);
+    else if (name === 'log-opt') { const [key, text = ''] = split(value, '='); inside('logging', 'options', { ...service.logging?.options, [key]: text }); }
+    else if (name === 'storage-opt') { const [key, text = ''] = split(value, '='); inside('storage_opt', key, text); }
+    else if (name === 'ulimit' && /^\w+=-?\d+(?::-?\d+)?$/.test(value)) {
+      const [key, limits] = split(value, '='), [soft, hard] = limits.split(':').map(Number);
+      inside('ulimits', key, hard === undefined ? soft : { soft, hard });
+    } else if (name === 'blkio-weight' && /^\d+$/.test(value)) inside('blkio_config', 'weight', Number(value));
+    else if (/^device-(?:read|write)-(?:bps|iops)$/.test(name) && value.includes(':')) {
+      const at = value.lastIndexOf(':'), key = name.replaceAll('-', '_');
+      inside('blkio_config', key, [...(service.blkio_config?.[key] || []), { path: value.slice(0, at), rate: value.slice(at + 1) }]);
+    } else if (name === 'gpus' && gpuDevice(value)) service.deploy = { resources: { reservations: { devices: [gpuDevice(value)] } } };
+    else if (!['detach', 'quiet', 'sig-proxy', 'disable-content-trust'].includes(name)) left.push(words);
+  }
+  if (Object.keys(address).length) {
+    const target = Object.keys(service.networks || {})[0];
+    if (target) inside('networks', target, { ...service.networks[target], ...address });
+    else left.push(...options.filter(option => ['network-alias', 'ip', 'ip6', 'link-local-ip'].includes(option.name)).map(option => option.words));
+  }
+  // Compose does not accept both, and docker run uses the mode only when it is the single choice.
+  if (service.networks && service.network_mode) { left.push(['--network', service.network_mode]); delete service.network_mode; }
+  if (service.network_mode === 'host' && service.ports) { delete service.ports; notes.push('Published ports were left out, because they have no effect with the host network.'); }
+  if (service.networks && Object.values(service.networks).every(settings => !Object.keys(settings).length)) service.networks = Object.keys(service.networks);
+  if (command.length) service.command = command;
+
+  const out = ['services:', `  ${yamlQuote(serviceName)}:`];
+  const write = (value, pad, lead) => {
+    if (Array.isArray(value)) {
+      if (!value.length) out.push(`${lead} []`);
+      else { out.push(lead); for (const item of value) if (typeof item === 'object') { const at = out.length; for (const [key, inner] of Object.entries(item)) write(inner, pad + '    ', `${pad}    ${yamlQuote(key)}:`); out[at] = `${pad}  - ` + out[at].slice(pad.length + 4); } else out.push(`${pad}  - ${composeQuote(item)}`); }
+    } else if (value && typeof value === 'object') {
+      if (!Object.keys(value).length) out.push(`${lead} {}`);
+      else { out.push(lead); for (const [key, inner] of Object.entries(value)) write(inner, pad + '  ', `${pad}  ${yamlQuote(typed(key))}:`); }
+    } else out.push(`${lead} ${typeof value === 'string' ? composeQuote(value) : value}`);
+  };
+  const keys = [...order.filter(key => key in service), ...Object.keys(service).filter(key => !order.includes(key) && key !== 'entrypoint' && key !== 'command'), ...['entrypoint', 'command'].filter(key => key in service)];
+  for (const key of keys) write(service[key], '    ', `    ${key}:`);
+  if (networks.size) { out.push('networks:'); for (const [key, name] of networks) { out.push(`  ${yamlQuote(key)}:`, '    external: true'); if (key !== name) out.push(`    name: ${composeQuote(name)}`); } }
+  // Without `name`, Compose would create a new empty volume called <project>_<name>.
+  if (volumes.size) { out.push('volumes:'); for (const name of volumes.keys()) out.push(`  ${yamlQuote(name)}:`, `    name: ${yamlQuote(name)}`); }
+
+  if (left.length) notes.push(`Not converted to Compose: ${left.map(words => words.map(shellQuote).join(' ')).join(', ')}.`);
+  const parts = [...new Set([image, containerName || '', ...command, ...options.flatMap(option => typeof option.value === 'string' ? [option.value] : [])].flatMap(shellParts))];
+  const commands = parts.filter(shellOnly), variables = parts.filter(part => !shellOnly(part) && !/^\$(?:\(\s*pwd\s*\)|\{?(?:PWD|HOME)\}?)$/.test(part));
+  if (commands.length) notes.push(`Compose cannot work out ${commands.join(', ')}. Replace ${commands.length === 1 ? 'it' : 'each'} with the value itself.`);
+  if (variables.length) notes.push(`Compose reads ${variables.join(', ')} from the environment or from a file named .env next to the Compose file.`);
+  if (networks.size) notes.push(`Compose does not create ${[...networks.values()].map(typed).join(', ')} itself. If ${networks.size === 1 ? 'the network does' : 'the networks do'} not exist yet, use "docker network create" first.`);
+  return { text: out.join('\n') + '\n', notes };
+}
+
+// True for an address that stands for every address of the host, or that can turn out to be one: a variable without a value.
+const everyAddress = host => /^(?:0\.0\.0\.0|\[?::\]?|\[?\$\w*\]?|)$/.test(host);
+// Variables with a default become that default, and all others a single $ or $NAME.
+function withDefaults(text) {
+  for (let before; before !== text;) { before = text; text = text.replace(/\$\{\w+:?-([^${}]*)\}/g, '$1'); }
+  return text.replace(/\$\{[^{}]*\}/g, () => '$');
+}
+/** One entry of a Compose "ports" list as { text, open }. `open` is true when the port is reachable on every address of the host, also when that depends on a variable. */
+export function composePort(entry) {
+  if (entry && typeof entry === 'object') {
+    const host = String(entry.host_ip ?? ''), published = entry.published ?? '';
+    const text = [...(host ? [host.includes(':') && !host.includes('$') ? `[${host}]` : host] : []), ...(host || published !== '' ? [published] : []), entry.target ?? '?'].join(':') + (entry.protocol && entry.protocol !== 'tcp' ? '/' + entry.protocol : '');
+    return { text, open: everyAddress(withDefaults(host)) };
+  }
+  const text = String(entry), parts = withDefaults(text).replace(/\/\w+$/, '').split(':');
+  return { text, open: everyAddress(parts.length > 2 ? parts.slice(0, -2).join(':') : parts[0].includes('.') ? parts[0] : '') };
+}
