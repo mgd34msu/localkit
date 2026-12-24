@@ -40,6 +40,22 @@ export function formatOfBytes(bytes) {
 }
 export const contentFormat = async file => formatOfBytes(new Uint8Array(await file.slice(0, 4096).arrayBuffer().catch(() => new ArrayBuffer(0))));
 
+// Whether a WebP, AVIF or PNG file holds a moving picture. (GIF files do not state it.)
+export async function isAnimated(file) {
+  const bytes = new Uint8Array(await file.slice(0, 65536).arrayBuffer()), format = formatOfBytes(bytes);
+  const text = String.fromCharCode(...bytes.subarray(0, 32));
+  if (format === 'WebP') return text.slice(12, 16) === 'VP8X' && Boolean(bytes[20] & 2);
+  if (format === 'AVIF') return text.slice(8, 12) === 'avis';
+  if (format !== 'PNG') return false;
+  // The part that announces the frames comes before the first picture data.
+  const view = new DataView(bytes.buffer);
+  for (let at = 8; at + 8 <= bytes.length; at += 12 + view.getUint32(at)) {
+    const part = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+    if (part === 'acTL' || part === 'IDAT') return part === 'acTL';
+  }
+  return false;
+}
+
 export const isPicture = file => (file?.type || '').startsWith('image/') || `${PICTURES},.psd`.split(',').includes('.' + endingOf(file));
 
 const PER_UNIT = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, em: 16, rem: 16 };

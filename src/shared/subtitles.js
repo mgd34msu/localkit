@@ -1,6 +1,7 @@
 // Subtitles in the picture. The media engine has no fonts of its own, so this gives it Noto Sans for
 // Latin, Greek, Cyrillic and Vietnamese. Cues with other characters are drawn by the browser, which uses the
-// fonts of the device, and laid over the video as pictures.
+// fonts of the device, and laid over the video as pictures. subtitle-files.js converts and shifts subtitle files.
+import { decodeText } from './decode.js';
 
 const fontFiles = [
   ['latin', '400', () => import('@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff?url')],
@@ -25,14 +26,14 @@ const loadFonts = () => Promise.all(fontFiles.map(async ([subset, weight, load])
   return { name: `${subset}-${weight}.woff`, subset, weight, bytes: new Uint8Array(await response.arrayBuffer()) };
 }));
 
-// Text of a subtitle file: UTF-8, UTF-16 with a byte order mark, or else Windows-1252.
-export function subtitleText(bytes) {
-  const mark = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
-  try { return new TextDecoder(mark, { fatal: mark === 'utf-8' }).decode(bytes); }
-  catch { return new TextDecoder('windows-1252').decode(bytes); }
-}
+// Text of a subtitle file: UTF-8, UTF-16, or else Windows-1252.
+export const subtitleText = bytes => decodeText(bytes).text;
 const seconds = text => { const [h, m, s] = text.trim().split(':').map(Number); return h * 3600 + m * 60 + s; };
-const plain = text => text.replace(/\{[^}]*\}/g, '').replace(/\\N/g, '\n').replace(/\\n/g, ' ').replace(/\\h/g, '\u00a0');
+// Braces that belong to the text of an ASS cue are written \{ and \}. Two private characters stand for them while the
+// style blocks in braces are taken apart. A word joiner keeps a backslash in the text apart from the letter after it.
+const hideBraces = raw => raw.replace(/\\([{}])/g, (_, brace) => brace === '{' ? '\ue000' : '\ue001');
+const plain = text => hideBraces(text).replace(/\{[^}]*\}/g, '').replace(/\\N/g, '\n').replace(/\\n/g, ' ').replace(/\\h/g, '\u00a0')
+  .replace(/\ue000/g, '{').replace(/\ue001/g, '}').replace(/([\\{])\u2060/g, '$1');
 // The usual columns of ASS and of the older SSA files.
 const list = names => names.split(' ');
 const usualColumns = {
@@ -45,37 +46,67 @@ const usualColumns = {
     events: list('Marked Start End Style Name MarginL MarginR MarginV Effect Text'),
   },
 };
-// Splits an ASS or SSA file into lines and reads its styles and cues, whatever the order of their columns.
+// Only tags that the format knows count as tags. Anything else in angle brackets is text.
+export const cueTags = {
+  SRT: /<(\/?)([bius]|font)(?:[ \t][^<>\r\n]*)?>|\{\\[^{}]+\}|<br\s*\/?>/gi,
+  VTT: /<(\/?)([biu]|c|v|lang|ruby|rt)(?:[.\s][^<>]*)?>|<(?:\d+:)?\d\d:\d\d\.\d{3}>/g,
+};
+// The media engine drops everything in angle brackets that looks like a tag, <> too, and words in braces that look like a
+// command, for which a brace at the end of a line is enough. It takes \N, \n and \h for commands, and a backslash before a
+// tag for part of the command that it writes there. This marks such signs in the text of an SRT or WebVTT file as text:
+// SRT has no spelling for that, so an invisible word joiner follows them.
+const joiner = '\u2060', loose = { SRT: '<(?=/?(?:[\\w/]+(?: [^<>]*)?)?>)|\\{(?=\\\\| *[\\r\\n]|[cfopsy]:(?![^\\s{}<>][^{}<>]*\\}))', VTT: '<' };
+// Changes the text of each cue on its own, so that a sign without its partner is not matched with one of a later cue.
+const eachCue = (source, change) => source.split(/^([ \t\uFEFF]*[\d:.,]+[ \t]*-->.*)$/m).map((part, i) => i % 2 ? part : change(part)).join('');
+export function engineText(source) {
+  const format = /^\uFEFF?\s*WEBVTT/.test(source) ? 'VTT' : 'SRT', { source: known, flags } = cueTags[format];
+  const signs = new RegExp(`${known}|${loose[format]}|[\\\\{](?=${known})`, flags);
+  return eachCue(source, part => part.replace(signs, found => found.length > 1 ? found : found === '<' && format === 'VTT' ? '&lt;' : found + joiner)
+    .replace(/\\(?=[Nnh])/g, '\\' + joiner));
+}
+// The same text as it was before engineText().
+export const withoutJoiners = text => text.replace(/([<{\\])\u2060/g, '$1');
+// When subtitles are drawn, text in braces counts as style commands and is left out. This takes the result of engineText()
+// and marks braces as text. Real commands of an SRT file, such as {\an8} or {Y:i}, stay. The engine would take a brace
+// before the backslash of the next one for the start of a command.
+export const plainBraces = source => eachCue(source, part => part.replace(/\{(?:\\[^{}]+|[CcFfoPSsYy]:[^\s{}<>][^{}<>]*)\}|[{}]/g, (found, at) => found.length > 1 ? found : '\\' + found + (found === '{' && /[{}]/.test(part[at + 1] ?? '') ? joiner : '')));
+// The engine copies the backslashes of \{ and \} when it turns ASS into other formats. This leaves them out.
+export const bareBraces = ass => ass.replace(/\\([{}])(?=(\{?\\[^{}])?)/g, (_, brace, next) => brace + (brace === '{' && next ? joiner : ''));
+// Splits an ASS or SSA file into lines and reads its styles and cues, whatever the order of their columns. Columns that
+// are missing count as empty, and files without section or column names as having the usual columns.
 // `scaledBorder` tells whether outlines are in the units of the file, or else in pixels of the video. Like the engine,
 // this takes a file without the header line as scaled when it has other columns than usual, as from old FFmpeg versions.
 export function readAss(source) {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
-  const styles = new Map(), cues = [];
-  let columns = [], usual = [], legacy = false, custom = false, stated;
+  const styles = new Map(), cues = [], comments = [];
+  let columns = {}, section = '', legacy = false, custom = false, stated;
   const size = { width: 0, height: 0 };
   lines.forEach((line, at) => {
     if (/^\s*\[/.test(line)) {
-      const section = line.trim().toLowerCase();
+      section = line.trim().toLowerCase();
       if (/^\[v4/.test(section)) legacy = !section.includes('v4+');
-      columns = usual = usualColumns[legacy ? 'ssa' : 'ass'][section === '[events]' ? 'events' : 'styles'];
+      columns = {};
     }
     const [, key, rest] = line.match(/^\s*([\w ]+?)\s*:\s*(.*)$/) || [];
     if (!key) return;
     if (key === 'PlayResX') size.width = Number(rest);
     if (key === 'PlayResY') size.height = Number(rest);
     if (/^ScaledBorderAndShadow$/i.test(key)) stated = /^yes/i.test(rest) || Number.parseInt(rest, 10) > 0;
+    const kind = key === 'Style' || (key === 'Format' && section !== '[events]' && !/,\s*text\s*$/i.test(rest)) ? 'styles' : 'events';
+    const usual = usualColumns[legacy ? 'ssa' : 'ass'][kind];
     if (key === 'Format') {
-      columns = rest.split(',').map(name => usual.find(known => known.toLowerCase() === name.trim().toLowerCase()) || name.trim());
-      if (columns.join() !== usual.join()) custom = true;
+      columns[kind] = rest.split(',').map(name => usual.find(known => known.toLowerCase() === name.trim().toLowerCase()) || name.trim());
+      if (columns[kind].join() !== usual.join()) custom = true;
     }
-    if (key !== 'Style' && key !== 'Dialogue') return;
-    const parts = rest.split(',');
-    const values = [...parts.slice(0, columns.length - 1), parts.slice(columns.length - 1).join(',')];
-    const row = Object.fromEntries(columns.map((name, i) => [name, values[i] ?? '']));
-    if (key === 'Style') styles.set(row.Name.trim(), { ...row, at, columns, values, legacy });
-    else cues.push({ at, start: seconds(row.Start), end: seconds(row.End), style: row.Style.trim(), raw: row.Text, text: plain(row.Text) });
+    if (key !== 'Style' && key !== 'Dialogue' && key !== 'Comment') return;
+    const parts = rest.split(','), names = columns[kind] || usual;
+    const values = [...parts.slice(0, names.length - 1), parts.slice(names.length - 1).join(',')];
+    const row = Object.fromEntries(names.map((name, i) => [name, values[i] ?? '']));
+    const { Name = '', Start = '', End = '', Style = '', Text = '' } = row;
+    if (key === 'Style') styles.set(Name.trim(), { ...row, at, columns: names, values, legacy });
+    else (key === 'Comment' ? comments : cues).push({ at, start: seconds(Start), end: seconds(End), style: Style.trim(), raw: Text, text: plain(Text), columns: names, values });
   });
-  return { lines, styles, cues, size, scaledBorder: stated ?? custom };
+  return { lines, styles, cues, comments, size, scaledBorder: stated ?? custom };
 }
 // ASS font sizes are line heights. The engine takes them from the Windows metrics of the font: 1.124 em above and
 // 0.395 em below the baseline in Noto Sans, 1.117 em together in Arial.
@@ -101,10 +132,12 @@ export function cueLines(raw, style = {}, styles = new Map()) {
   const on = value => Boolean(Number(value));
   const base = from => ({ bold: on(from.Bold), italic: on(from.Italic), underline: on(from.Underline), strike: on(from.StrikeOut), size: Number(from.Fontsize) || 16, fill: color(from.PrimaryColour, '#fff'), stroke: color(from.legacy ? from.BackColour : from.OutlineColour, '#000') });
   const start = base(style), names = { b: 'bold', i: 'italic', u: 'underline', s: 'strike' };
-  let now = start;
+  let now = start, drawing = false;
   const lines = [[]];
-  for (const part of raw.split(/(\{[^}]*\})/)) {
+  for (const part of hideBraces(raw).split(/(\{[^}]*\})/)) {
     if (/^\{.*\}$/s.test(part)) {
+      // After \p1 come the lines of a drawing and no text.
+      for (const [, scale] of part.matchAll(/\\p(\d+)/g)) drawing = Number(scale) > 0;
       // Animated values, as in \t(\fs40), are not drawn.
       for (const [, key, value] of part.replace(/\\t\((?:[^()]|\([^()]*\))*\)/g, '').matchAll(/\\(r|(?:fs|1c|3c|c|[bius])(?![a-z]))([^\\}]*)/g)) {
         if (key === 'r') now = base(styles.get(value.trim()) || style);
@@ -115,6 +148,7 @@ export function cueLines(raw, style = {}, styles = new Map()) {
       }
       continue;
     }
+    if (drawing) continue;
     plain(part).split('\n').forEach((text, i) => {
       if (i) lines.push([]);
       if (text) lines.at(-1).push({ ...now, text });
@@ -257,13 +291,14 @@ export async function burnSubtitles(job, file, { width, height, name = 'cue' }) 
   let source = text.replace(/^\uFEFF/, '');
   if (!styled) {
     const name = /^\s*WEBVTT/.test(source) ? 'burn.vtt' : 'burn.srt';
+    source = name === 'burn.srt' ? plainBraces(engineText(source)) : engineText(source.replace(/\\(?=[{}])/g, '\\' + joiner));
     await job.ffmpeg.writeFile(name, new TextEncoder().encode(source), { signal: job.signal });
     try { await job.exec(['-i', name, 'converted.ass']); }
     catch (error) {
       if (job.signal?.aborted) throw error;
       throw new Error('The subtitle file could not be read. Choose an SRT, VTT or ASS file.');
     }
-    source = await job.ffmpeg.readFile('converted.ass', 'utf8', { signal: job.signal });
+    source = (await job.ffmpeg.readFile('converted.ass', 'utf8', { signal: job.signal })).replaceAll('<' + joiner, '<');
   }
   const ass = readAss(source);
   const cues = ass.cues.filter(cue => cue.text.trim() && cue.end > cue.start);

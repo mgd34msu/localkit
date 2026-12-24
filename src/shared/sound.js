@@ -1,0 +1,169 @@
+// Sound samples for the tools that measure, draw or cut recordings: all channels at the file's own sample rate,
+// WAV files, places to split at and loudness.
+import { engineTask, needTrack, storedDuration } from './media.js';
+import { extent, sumNumbers } from './numbers.js';
+
+const MP3_RATES = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] };
+const MP3_BITS = [[0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160], [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]];
+// Rate and length in bytes of the MP3 frame that starts at a position, or undefined when there is none.
+function mp3Frame(bytes, at) {
+  const [a, b, c] = bytes.subarray(at, at + 3);
+  if (a !== 0xff || (b & 0xe6) !== 0xe2) return undefined;
+  const version = b >> 3 & 3, rate = MP3_RATES[version]?.[c >> 2 & 3], kilobits = MP3_BITS[version === 3 ? 1 : 0][c >> 4];
+  return rate && kilobits ? { rate, size: Math.floor((version === 3 ? 144000 : 72000) * kilobits / rate) + (c >> 1 & 1) } : undefined;
+}
+// Sample rate stated at the start of a WAV, FLAC, Ogg or MP3 file, or 0 for other files.
+export function sampleRateOf(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const text = (from, length) => String.fromCharCode(...bytes.subarray(from, from + length));
+  if (/^(RIFF|RF64|BW64)$/.test(text(0, 4)) && text(8, 4) === 'WAVE') {
+    for (let at = 12; at + 16 <= bytes.length; at += 8 + view.getUint32(at + 4, true) + view.getUint32(at + 4, true) % 2) if (text(at, 4) === 'fmt ') return view.getUint32(at + 12, true);
+    return 0;
+  }
+  if (text(0, 4) === 'OggS') {
+    const at = 27 + bytes[26];
+    if (text(at, 8) === 'OpusHead') return 48000;
+    return text(at, 7) === '\x01vorbis' ? view.getUint32(at + 12, true) : 0;
+  }
+  // Tags at the start, with their length in groups of seven bits.
+  let at = 0;
+  while (text(at, 3) === 'ID3') at += 10 + (bytes[at + 6] << 21 | bytes[at + 7] << 14 | bytes[at + 8] << 7 | bytes[at + 9]) + (bytes[at + 5] & 16 ? 10 : 0);
+  if (text(at, 4) === 'fLaC') return at + 21 <= bytes.length ? bytes[at + 18] << 12 | bytes[at + 19] << 4 | bytes[at + 20] >> 4 : 0;
+  for (const end = Math.min(bytes.length, at + 65536); at < end; at++) {
+    const frame = mp3Frame(bytes, at);
+    if (frame && mp3Frame(bytes, at + frame.size)?.rate === frame.rate) return frame.rate;
+  }
+  return 0;
+}
+
+// Speaker positions as in WAV files, one bit each: 8 is the bass channel, 0x730 are those behind and beside the listener.
+const SPEAKERS = {
+  mono: 0x4, stereo: 0x3, 2.1: 0xb, '3.0': 0x7, '3.0(back)': 0x103, '4.0': 0x107, quad: 0x33, 'quad(side)': 0x603, 3.1: 0xf, '5.0': 0x37, '5.0(side)': 0x607, 4.1: 0x10f,
+  5.1: 0x3f, '5.1(side)': 0x60f, '6.0': 0x707, '6.0(front)': 0x6c3, hexagonal: 0x137, 6.1: 0x70f, '6.1(back)': 0x13f, '6.1(front)': 0x6cb, '7.0': 0x637, '7.0(front)': 0x6c7,
+  7.1: 0x63f, '7.1(wide)': 0xff, '7.1(wide-side)': 0x6cf, octagonal: 0x737,
+};
+// For a file that states only the number of channels. FFmpeg assumes the same.
+const USUAL = ['', 'mono', 'stereo', '2.1', '4.0', '5.0', '5.1', '6.1', '7.1'];
+export const speakersOf = (count, layout) => SPEAKERS[layout] ?? SPEAKERS[USUAL[count]] ?? 0;
+// Share of each channel in the loudness after BS.1770: none for the bass channel, 1.41 for those behind and beside.
+export function channelWeights(count, speakers = 0) {
+  const bits = Array.from({ length: 18 }, (_, i) => 1 << i).filter(bit => speakers & bit);
+  return Array.from({ length: count }, (_, i) => bits[i] === 8 ? 0 : bits[i] & 0x730 ? 1.41 : 1);
+}
+
+// Samples of the first sound track as { sampleRate, channels, speakers }: one Float32Array per channel, at the file's own
+// sample rate or, when that is lower, at `lowest`.
+export async function decodeSound(file, context, { lowest = 0 } = {}) {
+  // The browser converts the sound to the rate it is asked for. It does not tell which channel is which.
+  const decode = async (data, rate) => {
+    const sound = await new OfflineAudioContext(1, 1, rate).decodeAudioData(data);
+    if (sound.numberOfChannels > 2) return undefined;
+    return { sampleRate: rate, channels: Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i)), speakers: speakersOf(sound.numberOfChannels) };
+  };
+  const data = await file.arrayBuffer();
+  const stated = sampleRateOf(new Uint8Array(data));
+  if (stated) {
+    try { const sound = await decode(data, Math.max(stated, lowest)); if (sound) return sound; } catch { /* The media engine reads more formats. */ }
+  }
+  return engineTask([file], async job => {
+    const info = await job.probe(), track = needTrack(info, 'audio');
+    const sampleRate = Math.max(Number(track.sample_rate), lowest), count = track.channels;
+    if (!stated && count < 3) {
+      try { const sound = await decode(await file.arrayBuffer(), sampleRate); if (sound) return sound; } catch { /* Not a format of this browser. */ }
+    }
+    // Pieces of five minutes, so that a long recording is not held twice.
+    const seconds = storedDuration(info, 'audio') || undefined;
+    await job.exec(['-i', job.names[0], '-map', '0:' + track.index, '-c:a', 'pcm_f32le', '-ar', String(sampleRate), '-f', 'segment', '-segment_time', '300', '-segment_format', 'f32le', 'sound-%05d.raw'], { seconds });
+    let channels = Array.from({ length: count }, () => new Float32Array(Math.ceil((seconds || 0) * sampleRate))), length = 0;
+    for (const { name } of (await job.ffmpeg.listDir('/')).filter(entry => /^sound-\d+\.raw$/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name))) {
+      const bytes = await job.ffmpeg.readFile(name, undefined, { signal: job.signal });
+      await job.ffmpeg.deleteFile(name);
+      const values = new Float32Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 4)), frames = Math.floor(values.length / count);
+      if (length + frames > channels[0].length) {
+        channels = channels.map(channel => { const longer = new Float32Array(Math.ceil((length + frames) * 1.2)); longer.set(channel.subarray(0, length)); return longer; });
+      }
+      channels.forEach((channel, i) => { for (let at = i, to = length; to < length + frames; at += count, to++) channel[to] = values[at]; });
+      length += frames;
+    }
+    if (!length) throw new Error('This file has no sound.');
+    return { sampleRate, channels: channels.map(channel => channel.subarray(0, length)), speakers: speakersOf(count, track.channel_layout) };
+  }, context);
+}
+
+// A WAV file with 16 bits per sample. With more than two channels it names the speakers.
+export function wavFile(channels, { sampleRate, speakers = 0 }) {
+  const count = channels.length, length = channels[0].length, head = count > 2 ? 68 : 44, bytes = length * count * 2;
+  const buffer = new ArrayBuffer(head + bytes), view = new DataView(buffer);
+  const ascii = (at, value) => [...value].forEach((char, i) => view.setUint8(at + i, char.charCodeAt(0)));
+  ascii(0, 'RIFF'); view.setUint32(4, head - 8 + bytes, true); ascii(8, 'WAVEfmt ');
+  view.setUint32(16, head - 28, true); view.setUint16(20, count > 2 ? 0xfffe : 1, true); view.setUint16(22, count, true);
+  view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * count * 2, true); view.setUint16(32, count * 2, true); view.setUint16(34, 16, true);
+  if (count > 2) {
+    view.setUint16(36, 22, true); view.setUint16(38, 16, true); view.setUint32(40, speakers, true);
+    [1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71].forEach((value, i) => view.setUint8(44 + i, value));
+  }
+  ascii(head - 8, 'data'); view.setUint32(head - 4, bytes, true);
+  const samples = new Int16Array(buffer, head);
+  channels.forEach((channel, i) => { for (let from = 0, to = i; from < length; from++, to += count) samples[to] = Math.round(Math.min(1, Math.max(-1, channel[from])) * 32767); });
+  return buffer;
+}
+
+// Positions in the middle of every pause of at least `shortest` samples in which all channels stay below `limit`.
+// Silence before the first and after the last sound is not a pause.
+export function pauses(channels, limit, shortest) {
+  const found = [], { length } = channels[0];
+  let begin = -1;
+  for (let i = 0; i < length; i++) {
+    let quiet = true;
+    for (let k = 0; quiet && k < channels.length; k++) quiet = Math.abs(channels[k][i]) < limit;
+    if (quiet) continue;
+    if (begin >= 0 && i > begin && i - begin >= shortest) found.push(Math.round((begin + i) / 2));
+    begin = i + 1;
+  }
+  return found;
+}
+
+// Highest and mean level of the samples as { peak, rms } in dBFS, -Infinity without sound.
+export function levels(channels) {
+  let peak = 0, squares = 0;
+  for (const channel of channels) {
+    for (let i = 0; i < channel.length; i++) {
+      const size = Math.abs(channel[i]);
+      if (size > peak) peak = size;
+      squares += size * size;
+    }
+  }
+  return { peak: 20 * Math.log10(peak), rms: 10 * Math.log10(squares / (channels.length * channels[0].length)) };
+}
+// Loudness after ITU-R BS.1770 with the filters and gates of FFmpeg's ebur128: { integrated, momentary } in LUFS,
+// -Infinity without sound.
+export function loudness(channels, sampleRate, weights = channels.map(() => 1)) {
+  const filter = (hz, q) => { const k = Math.tan(Math.PI * hz / sampleRate); return { k, q, a0: 1 + k / q + k * k }; };
+  const shelf = filter(1681.974450955533, 0.7071752369554196), low = filter(38.13547087602444, 0.5003270373238773);
+  const high = 10 ** (3.999843853973347 / 20), band = high ** 0.4996667741545416;
+  const [b0, b1, b2] = [high + band * shelf.k / shelf.q + shelf.k ** 2, 2 * (shelf.k ** 2 - high), high - band * shelf.k / shelf.q + shelf.k ** 2].map(value => value / shelf.a0);
+  const [[a1, a2], [c1, c2]] = [shelf, low].map(({ k, q, a0 }) => [2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0]);
+  // Energy of each tenth of a second. Four of them make one block of 400 ms.
+  const step = Math.max(1, Math.round(sampleRate / 10)), steps = new Float64Array(Math.floor(channels[0].length / step));
+  for (const [index, channel] of channels.entries()) {
+    const weight = weights[index], { length } = channel;
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0, z1 = 0, z2 = 0;
+    for (let at = 0, k = 0; at < length; at += step, k++) {
+      const end = Math.min(length, at + step);
+      let sum = 0;
+      for (let i = at; i < end; i++) {
+        const x = channel[i], y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2, z = y - 2 * y1 + y2 - c1 * z1 - c2 * z2;
+        x2 = x1; x1 = x; y2 = y1; y1 = y; z2 = z1; z1 = z;
+        sum += z * z;
+      }
+      if (k < steps.length) steps[k] += sum * weight;
+      // After sound the filters fade towards values so small that calculating with them takes many times longer.
+      if (Math.abs(z1) + Math.abs(y1) < 1e-30) x1 = x2 = y1 = y2 = z1 = z2 = 0;
+    }
+  }
+  const blocks = Array.from({ length: Math.max(0, steps.length - 3) }, (_, i) => (steps[i] + steps[i + 1] + steps[i + 2] + steps[i + 3]) / (4 * step));
+  const level = energy => energy > 0 ? 10 * Math.log10(energy) - 0.691 : -Infinity;
+  const mean = values => values.length ? sumNumbers(values) / values.length : 0;
+  const audible = blocks.filter(energy => level(energy) > -70), gate = level(mean(audible)) - 10;
+  return { integrated: level(mean(audible.filter(energy => level(energy) > gate))), momentary: level(extent(blocks)[1]) };
+}

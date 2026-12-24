@@ -1220,13 +1220,13 @@ function mountTrimWidget(host, kind) {
         const decoded = await audioContext.decodeAudioData(await file.arrayBuffer()).finally(() => audioContext.close());
         if (file !== chosen) return; // another file was chosen meanwhile
         duration = decoded.duration;
-        const channel = decoded.getChannelData(0);
+        const channels = Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i));
         const count = 240;
         peaks = Array.from({ length: count }, (_, index) => {
-          const from = Math.floor(index / count * channel.length);
-          const to = Math.max(from + 1, Math.floor((index + 1) / count * channel.length));
+          const from = Math.floor(index / count * decoded.length);
+          const to = Math.max(from + 1, Math.floor((index + 1) / count * decoded.length));
           let peak = 0;
-          for (let i = from; i < to; i += 16) peak = Math.max(peak, Math.abs(channel[i] || 0));
+          for (const channel of channels) for (let i = from; i < to; i += 16) peak = Math.max(peak, Math.abs(channel[i] || 0));
           return peak;
         });
       } else {

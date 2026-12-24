@@ -53,6 +53,36 @@ export function tracksOf(info) {
   const cover = of('video').filter(stream => stream.disposition?.attached_pic);
   return { video: of('video').filter(stream => !cover.includes(stream)), audio: of('audio'), subtitle: of('subtitle'), cover };
 }
+// Arguments that give a track of the output, such as 's:0', the flags of a source track: default, forced and so on.
+// Without any, the engine marks the first of several tracks as default, and players show subtitles that were off.
+export const flagArgs = (track, stream) => ['-disposition:' + track, Object.keys(stream?.disposition || {}).filter(key => stream.disposition[key]).join('+') || '0'];
+// Removes the mark "on by default" from the tracks of an MP4 or MOV file that have one of the given track numbers.
+export function clearDefault(bytes, ids) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const walk = (from, end) => {
+    for (let at = from; at + 8 <= end;) {
+      const long = view.getUint32(at) === 1, head = at + (long ? 16 : 8);
+      const size = long ? Number(view.getBigUint64(at + 8)) : view.getUint32(at) || end - at;
+      if (size < head - at || at + size > end) return;
+      const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+      if (type === 'moov' || type === 'trak') walk(head, at + size);
+      // Version, three bytes of flags, two times of 4 or 8 bytes, then the number of the track.
+      if (type === 'tkhd' && ids.includes(view.getUint32(head + (bytes[head] ? 20 : 12)))) bytes[head + 3] &= ~1;
+      at += size;
+    }
+  };
+  walk(0, bytes.length);
+  return bytes;
+}
+// The engine turns on the first subtitle track of an MP4 or MOV file when none is marked as default. Turns it off again
+// when it was off in the source. Picture and sound stay on: in MKV and WebM a missing default mark only means "not
+// preferred", but in MP4 it means "switched off", and players may treat such a track as if it were not there.
+// `sources` lists the source tracks in output order.
+export async function keepOff(job, name, bytes, sources) {
+  const { format, streams } = await job.probe(name);
+  if (!/mp4/.test(format.format_name)) return bytes;
+  return clearDefault(bytes, streams.filter(stream => stream.codec_type === 'subtitle' && stream.disposition?.default).map(stream => Number(stream.id)).filter(id => sources[id - 1]?.disposition?.default === 0));
+}
 // Arguments that take the cover pictures of input 0 along: `first` is the number of video tracks before them in the
 // output, `attached` the number of attachments. MP4 stores covers as pictures, MKV as attached files, WebM not at all.
 // With `start`, for an MP4 that begins later than its source, `inputs` belong between input 0 and the other arguments.
@@ -87,6 +117,20 @@ const ratio = value => { const [a, b = 1] = String(value || '').split(':').join(
 export const pixelAspect = stream => ratio(stream.sample_aspect_ratio) || 1;
 // Frames per second. Browser recordings state 1000, which is their time unit, or nothing.
 export const frameRate = stream => [stream.avg_frame_rate, stream.r_frame_rate].map(ratio).find(rate => rate > 0 && rate <= 240) || 30;
+// Data rates in bits per second for an HLS playlist from its segments [{ seconds, bytes }]: `average` over everything and
+// `peak`, the highest of any run of segments that lasts between half and one and a half times the `target` length.
+export function segmentRates(segments, target) {
+  const rate = list => list.reduce((sum, { bytes }) => sum + bytes, 0) * 8 / list.reduce((sum, { seconds }) => sum + seconds, 0);
+  const average = rate(segments);
+  let peak = average;
+  segments.forEach((_, from) => {
+    for (let to = from + 1, seconds = segments[from].seconds; seconds <= target * 1.5; seconds += segments[to++].seconds) {
+      if (seconds >= target / 2) peak = Math.max(peak, rate(segments.slice(from, to)));
+      if (to === segments.length) break;
+    }
+  });
+  return { average: Math.ceil(average), peak: Math.ceil(peak) };
+}
 const clockSeconds = text => { const match = String(text || '').match(/^(\d+):(\d+):(\d+(?:\.\d+)?)/); return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0; };
 // Length in seconds as stored in the file, or 0 when the file does not state it.
 export function storedDuration(info, kind) {
@@ -119,6 +163,7 @@ export const stopped = () => Object.assign(new Error('Stopped.'), { name: 'Abort
 //   probe(name)                 streams and format of a file, as ffprobe reports them
 //   duration(kind, name)        length in seconds, measured when the file does not state it
 //   cueTimes(name)              start times of the cues in a file with one subtitle track
+//   fullPicture(from, to)       whether a picture that needs no earlier ones starts between two times of the first file
 //   result(name, { … })         reads an output after checking that it holds the expected tracks and is not empty
 // There is no time limit: `signal` stops the work.
 export async function engineTask(files, job, { signal, progress = () => {} } = {}) {
@@ -178,6 +223,11 @@ export async function engineTask(files, job, { signal, progress = () => {} } = {
     };
     // The engine cannot open a subtitle file without cues, which gives an empty list here.
     const cueTimes = async name => ((await readInfo(name, ['-show_entries', 'packet=pts_time,size'])).packets || []).filter(packet => Number(packet.size) > 0).map(packet => Number(packet.pts_time));
+    const fullPicture = async (from, to) => {
+      const info = await probe(), begin = Number(info.format.start_time) || 0;
+      const { packets = [] } = await readInfo(names[0], ['-select_streams', String(needTrack(info, 'video').index), '-read_intervals', `${begin + from}%${begin + to}`, '-show_entries', 'packet=pts_time,flags']);
+      return packets.some(({ flags, pts_time: at }) => /^K/.test(flags) && at - begin >= from && at - begin <= to);
+    };
     const measure = async (name, stream) => {
       for (const codec of [['-c', 'copy'], []]) {
         await exec(['-i', name, '-map', '0:' + stream.index, ...codec, '-f', 'null', '-']);
@@ -200,7 +250,7 @@ export async function engineTask(files, job, { signal, progress = () => {} } = {
       if (!info || (video && !tracks.video.length) || (audio && !tracks.audio.length) || !storedDuration(info)) throw new Error(empty);
       return ffmpeg.readFile(name, undefined, { signal });
     };
-    return await job({ ffmpeg, exec, probe, duration, cueTimes, result, names, signal, progress });
+    return await job({ ffmpeg, exec, probe, duration, cueTimes, fullPicture, result, names, signal, progress });
   } catch (error) {
     if (signal?.aborted) throw stopped();
     // The engine reports its own crashes as plain text.

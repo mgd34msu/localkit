@@ -44,7 +44,7 @@ export async function imageOf(file) {
       img.src = url;
       await img.decode();
       return img;
-    } catch { throw new Error('The browser could not decode this image.'); }
+    } catch { throw new Error(`The browser could not decode ${file.name ? `"${file.name}"` : 'this image'}.`); }
     finally { URL.revokeObjectURL(url); }
   }
 }
