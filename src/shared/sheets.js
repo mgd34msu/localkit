@@ -9,7 +9,8 @@ const two = value => String(value).padStart(2, '0');
 
 // ---- Dates and times ----
 
-const clock = (seconds, withSeconds, fraction = '') => `${two(Math.floor(seconds / 3600))}:${two(Math.floor(seconds / 60) % 60)}` + (withSeconds || seconds % 60 || fraction ? ':' + two(seconds % 60) + fraction : '');
+// 09:30, or 09:30:15 when there are seconds.
+export const clock = (seconds, withSeconds, fraction = '') => `${two(Math.floor(seconds / 3600))}:${two(Math.floor(seconds / 60) % 60)}` + (withSeconds || seconds % 60 || fraction ? ':' + two(seconds % 60) + fraction : '');
 // The first section of a number format without its literal text, colours and languages: '[$-409]d. mmm "at" hh:mm' gives 'd. mmm  hh:mm'.
 const shownFormat = format => String(format || '').replace(/"[^"]*"|[\\_*]./g, '').replace(/\[(?!(?:h+|m+|s+)\])[^\]]*\]/gi, '').split(';')[0];
 // AM/PM says that the format shows a time, and its M is no month.
@@ -205,7 +206,8 @@ const DIGITS = 15;
 // as 4.00638E+12. Decimals with more than 15 digits, such as 0.30000000000000004, are left to that rounding.
 const needsFormat = (text, number, decimals) => /\.\d*0$/.test(text) || significantDigits(text) <= DIGITS && (text.replace(/^-/, '').length > 11 || decimals > 0 && number !== 0 && Math.abs(number) < 1e-4);
 // A cell as Excel stores it: [value] or [value, number format]. The format keeps what the cell shows: 2.50, 1,200, $5, 12%.
-function excelCell(text, amount) {
+// `amount` is what readColumn() gives for the cell. The formulas of Data Studio read their cells with it as well.
+export function excelCell(text, amount) {
   if (text === '') return [null];
   if (text === 'true' || text === 'false') return [text === 'true'];
   if (ERRORS.test(text)) return [{ error: text }];
@@ -241,20 +243,21 @@ function excelCell(text, amount) {
 // ---- Writing ----
 
 const FUNCTIONS = { SUM: 'SUM', AVG: 'AVERAGE', AVERAGE: 'AVERAGE', MIN: 'MIN', MAX: 'MAX', COUNT: 'COUNT', COUNTA: 'COUNTA' };
-const TOKEN = /\s+|([A-Za-z]+)\s*\(|([A-Za-z]{1,3})([1-9]\d*)(?::([A-Za-z]{1,3})([1-9]\d*))?(?![\w(])|\d*\.?\d+(?![\w.])|[-+*/(),]/y;
+const TOKEN = /\s+|([A-Za-z]+)\s*\(|(\$?[A-Za-z]{1,3}\$?)([1-9]\d*)(?::(\$?[A-Za-z]{1,3}\$?)([1-9]\d*))?(?![\w(])|#REF!|\d*\.?\d+(?![\w.])|[-+*/(),]/y;
 // The formula of a Data Studio cell for a file in which the rows start `down` rows further below: =avg(b1:B3)*2 gives
 // AVERAGE(B2:B4)*2. Returns null for formulas that mean something else in Excel or that Excel does not know, also when a
-// cell lies outside an Excel sheet, which ends at XFD1048576.
+// cell lies outside an Excel sheet, which ends at XFD1048576. A range over a whole column still ends there.
 export function excelFormula(text, down = 1) {
   if (!text.startsWith('=')) return null;
   const source = text.slice(1).trim(), reference = (column, row) => column.toUpperCase() + (Number(row) + down);
-  const outside = (column, row) => column && (column.length === 3 && column.toUpperCase() > 'XFD' || Number(row) + down > 1048576);
+  const outside = (column, row) => column && (/^\$?(?:XF[E-Z]|X[G-Z].|[YZ]..)/i.test(column) || Number(row) + down > 1048576);
   let output = '', before = '', range = false;
   for (TOKEN.lastIndex = 0; TOKEN.lastIndex < source.length;) {
     const match = TOKEN.exec(source);
     if (!match) return null;
-    const [token, name, column, row, lastColumn, lastRow] = match;
+    const [token, name, column, row, lastColumn, end] = match;
     if (!token.trim()) continue;
+    const lastRow = Number(end) === 1048576 ? 1048576 - down : end;
     if (range && !/^[,)]/.test(token)) return null;
     if (name && !Object.hasOwn(FUNCTIONS, name.toUpperCase())) return null;
     if (outside(column, row) || outside(lastColumn, lastRow)) return null;
@@ -288,7 +291,7 @@ export function sheetNames(names) {
 const escapeText = text => text.replace(/_(?=x[\dA-Fa-f]{4}_)/g, '_x005F_');
 // Writes an .xlsx file and returns its bytes. Each sheet is { name, headers, rows }. Headers stay text. A cell of a row is
 // text, which becomes a number, date, time, true, false or error where it says one, a value of such a type, or
-// { formula, result } with a formula from excelFormula() and its result as text.
+// { formula, result } with a formula from excelFormula() and a number or text as its result.
 export async function writeWorkbook(sheets) {
   // Reading also needs zip.js. It is loaded here too, so that a workbook can be opened after an export without a connection.
   const [{ default: ExcelJS }] = await Promise.all([import('exceljs'), import('@zip.js/zip.js').catch(() => {})]);
@@ -310,9 +313,8 @@ export async function writeWorkbook(sheets) {
       const formats = [];
       const values = headers.map((_, i) => {
         const cell = row[i];
-        let [value, format] = typeof cell === 'string' || cell?.formula ? excelCell(shown(cell), amounts[i][r]) : [cell ?? null];
-        // The result of a formula stays a number at any length.
-        if (cell?.formula && typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) value = Number(value);
+        const content = cell?.formula ? cell.result : cell;
+        const [value, format] = typeof content === 'string' ? excelCell(content, amounts[i][r]) : typeof content === 'number' ? [content, excelCell(String(content))[1]] : [content ?? null];
         if (format) formats.push([i + 1, format]);
         const plain = typeof value === 'string' ? text(value, r + 2) : value;
         return cell?.formula ? { formula: cell.formula, result: plain ?? undefined } : plain;

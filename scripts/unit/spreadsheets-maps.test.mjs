@@ -223,7 +223,7 @@ test('LK-072 long numbers keep all digits, and codes with a colon stay text', as
     ['12345678901', 12345678901], ['1234567890.12', 1234567890.12, '0.00'], ['0.000012', 0.000012, '0.000000'], ['0.123456789', 0.123456789], ['0.30000000000000004', 0.30000000000000004], ['1e-7', 1e-7],
     ['007:30', '007:30'], ['0012:30', '0012:30'], ['0930:15', '0930:15'], ['000:00:10', '000:00:10'], ['100:30', 100.5 / 24, '[h]:mm'], ['1000:15:30', (1000 * 3600 + 930) / 86400, '[h]:mm:ss'],
   ];
-  const bytes = await writeWorkbook([{ name: 'S', headers: cells.map((_, i) => 'c' + i), rows: [cells.map(([text]) => text), [{ formula: 'A9*1000', result: '12345678901234567000' }, { formula: 'G2+1', result: '4006381333932' }]] }]);
+  const bytes = await writeWorkbook([{ name: 'S', headers: cells.map((_, i) => 'c' + i), rows: [cells.map(([text]) => text), [{ formula: 'A9*1000', result: 12345678901234567000 }, { formula: 'G2+1', result: 4006381333932 }, { formula: 'A9', result: '00501' }]] }]);
   const book = new ExcelJS.Workbook();
   await book.xlsx.load(bytes);
   const [sheet] = book.worksheets;
@@ -233,7 +233,7 @@ test('LK-072 long numbers keep all digits, and codes with a colon stay text', as
     else assert.equal(cell.value, value, text);
     assert.equal(cell.numFmt, format, text);
   });
-  assert.deepEqual([sheet.getCell('A3').result, sheet.getCell('B3').result, sheet.getCell('B3').numFmt], [12345678901234567000, 4006381333932, '0']);
+  assert.deepEqual([sheet.getCell('A3').result, sheet.getCell('B3').result, sheet.getCell('B3').numFmt, sheet.getCell('C3').result], [12345678901234567000, 4006381333932, '0', '00501']);
   assert.deepEqual((await readWorkbook(bytes)).sheets[0].rows[1].slice(-6), cells.slice(-6).map(([text]) => text));
 });
 test('LK-377 table files are read in their encoding, also with a few zero bytes, and other files are refused', () => {
@@ -262,7 +262,8 @@ test('LK-072 formulas move down by the header row', () => {
     ['=SUM(B1:B2)', 'SUM(B2:B3)'], ['=avg( a1 , 3 , b1:c9 ) * -2', 'AVERAGE(A2,3,B2:C10)*-2'], ['=(A1+AB10)/.5', '(A2+AB11)/.5'], ['=MAX((A1),SUM(A1:A2))', 'MAX((A2),SUM(A2:A3))'],
     ['=A1:A3', null], ['=SUM(A1:A3+1)', null], ['=A0*2', null], ['=SQRT(4)', null], ['=1+x', null], ['=', null], ['text', null], ["=A1&'Other'!B2", null], ['=ABCD1', null],
     // An Excel sheet ends at XFD1048576.
-    ['=XFD1', 'XFD2'], ['=xfe1', null], ['=ZZZ1', null], ['=ZZ9', 'ZZ10'], ['=SUM(A1:ZZZ2)', null], ['=SUM(A1:A1048575)', 'SUM(A2:A1048576)'], ['=SUM(A1:A1048576)', null], ['=A1048576', null],
+    ['=XFD1', 'XFD2'], ['=xfe1', null], ['=ZZZ1', null], ['=ZZ9', 'ZZ10'], ['=SUM(A1:ZZZ2)', null], ['=SUM(A1:A1048575)', 'SUM(A2:A1048576)'], ['=SUM(A1:A1048576)', 'SUM(A2:A1048576)'], ['=SUM(A1:A1048577)', null], ['=A1048576', null],
+    ['=SUM($a$1:$A3)*b$2', 'SUM($A$2:$A4)*B$3'], ['=$XFE1', null], ['=SUM(#REF!)+1', 'SUM(#REF!)+1'],
   ]) assert.equal(excelFormula(from), to, from);
 });
 test('LK-072 typed values for JSON', () => {

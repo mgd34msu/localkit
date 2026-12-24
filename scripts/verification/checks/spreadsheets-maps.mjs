@@ -168,7 +168,7 @@ check('data-suite', 'LK-377 text files open in UTF-16, Windows-1252 and with a z
   for (const bytes of [wide('[{"Name":"Zoë","City":"Köln"}]'), wide('[{"Name":"Zoë","City":"Köln"}]').swap16()]) await opens('list.json', bytes, table);
   await opens('lines.ndjson', wide('{"Name":"Zoë","City":"Köln"}\n'), table);
   await opens('windows.csv', Buffer.from('Name,City\nZoë,Köln\n', 'latin1'), table, ' The text is not valid UTF-8 and does not name its encoding, so it was read as Windows-1252.');
-  await opens('nul.csv', 'id,note\n1,\0\n2,ok\n', [['id', 'note'], ['1', '\ufffd'], ['2', 'ok']]);
+  await opens('nul.csv', 'id,note\n1,\0\n2,ok\n', [['id', 'note'], ['1', '\0'], ['2', 'ok']]);
   assert.deepEqual(values((await exportedSheets(page))[0])[2], [2, 'ok']);
 });
 check('data-suite', 'LK-377 Your Files does not send .xls files to Data Studio', async (session) => {

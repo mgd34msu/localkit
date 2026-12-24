@@ -1,8 +1,9 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
-import { extent, stringifyJSON } from './shared/numbers.js';
+import { columnName as colLetter, createCalculator, ERROR_NOTES, fitNumber, moveReferences, numberIn, removing, reordering, showValue } from './shared/formulas.js';
+import { extent, meanNumbers, readNumber, stringifyJSON, sumNumbers } from './shared/numbers.js';
 import { excelFormula, readTableText, readWorkbook, typedRows, workbookKind, writeWorkbook } from './shared/sheets.js';
-import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 // Data Studio: a spreadsheet-grade table workbench in the house editor
 // chrome. Open CSV, TSV, JSON, NDJSON, or XLSX (all sheets become tabs),
 // edit cells with a formula bar (=SUM, cell refs, ranges, arithmetic),
@@ -10,11 +11,11 @@ import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, undoKeys
 // pivot (non-destructive preview or into the grid), draw canvas charts with
 // PNG export, run DuckDB SQL over the grid as table `data`, watch live
 // column statistics, and export to CSV, TSV, JSON, Markdown, HTML, or XLSX.
-const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
-const colLetter = i => { let s = ''; i++; while (i > 0) { const r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; };
-const letterCol = s => { let n = 0; for (const ch of s.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64); return n - 1; };
-const isNum = v => v !== '' && Number.isFinite(Number(v));
-const fmtNum = n => (typeof n === 'number' && Number.isFinite(n)) ? String(Math.round(n * 10000) / 10000) : String(n);
+// The number that statistics, pivot tables and charts use, or null. Dates and times are no amounts.
+const amountIn = value => value?.kind === 'date' || value?.kind === 'time' ? null : numberIn(value);
+const LINE_BREAK = /\r\n?|\n/g;
+const EXPONENT = /^-?\d(?:\.\d+)?e[-+]?\d{1,3}$/i; // 4.28571428571429e-7, as programs write it
+const byText = new Intl.Collator(undefined, { numeric: true }).compare;
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 const MENUS = [
   ['File', [['New sheet…', 'create'], ['Open data…', 'open'], ['Add row', 'add-row'], ['Add column', 'add-col'], ['Open / export…', 'doc-panel'], ['Export CSV', 'exp:csv'], ['Export TSV', 'exp:tsv'], ['Export JSON', 'exp:json'], ['Export Markdown', 'exp:md'], ['Export HTML', 'exp:html'], ['Export XLSX', 'exp:xlsx']]],
@@ -35,7 +36,7 @@ export function mountDataStudio(host) {
     </div>
     <div class="editor-contextbar" data-contextbar>
       <span data-selected-cell>—</span>
-      <input type="text" data-formula-bar placeholder="Cell content. Type =SUM(A1:A3) or =B2*1.2 to compute." aria-label="Formula bar" style="flex:1;min-width:160px">
+      <span class="formula-bar"><textarea data-formula-bar rows="1" placeholder="Cell content. Type =SUM(A1:A3) or =B2*1.2 to compute." aria-label="Formula bar" spellcheck="false" autocapitalize="off"></textarea></span>
       <button type="button" class="button secondary-button" data-undo-btn>Undo</button>
       <button type="button" class="button secondary-button" data-redo-btn>Redo</button>
       <label style="margin:0">Grid <input type="range" min="80" max="160" value="100" data-grid-zoom aria-label="Grid zoom"> <span data-grid-zoom-pct>100%</span></label>
@@ -55,7 +56,6 @@ export function mountDataStudio(host) {
         <div class="sheet-tabs" data-sheet-tabs role="tablist" aria-label="Sheets"></div>
         <p class="muted" data-stats></p>
         <div class="grid-scroll" data-grid-scroll><table class="data-grid"><thead data-grid-head></thead><tbody data-grid-body></tbody></table></div>
-        <p class="muted" data-grid-note></p>
         <div class="editor-group" data-pivot-result hidden><strong>Pivot result</strong>
           <div class="grid-scroll" style="max-height:240px"><table class="data-grid"><thead data-pivot-head></thead><tbody data-pivot-body></tbody></table></div>
           <div class="widget-controls">
@@ -74,7 +74,7 @@ export function mountDataStudio(host) {
         </div>
         <div class="editor-group"><strong>Tools</strong>
           <div data-opt-data="select">
-            <p class="hint">Click cells to edit. Arrow keys move, Enter moves down. Header buttons sort.</p>
+            <p class="hint">Click cells to edit. Arrow keys, Page Up and Page Down move, Enter moves down. Cells with several lines are edited in the formula bar above. Header buttons sort.</p>
             <div class="widget-controls">
               <button type="button" class="button secondary-button" data-add-row>Add row</button>
               <button type="button" class="button secondary-button" data-add-col>Add column</button>
@@ -193,17 +193,17 @@ export function mountDataStudio(host) {
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
   const links = fileLinks();
+  // The sheets, their headers and their rows are replaced and never changed in place, so that Undo can keep them as they were.
   let sheets = [{ name: 'Sheet1', headers: ['Column A'], rows: [['']] }];
   let activeSheet = 0;
   let headers = sheets[0].headers;
   let rows = sheets[0].rows;
-  let viewRows = null;
+  let viewRows = null; // the rows that the filter shows, in ascending order
   let sel = { r: 0, c: 0 };
-  let undoStack = [], redoStack = [];
   let sortState = null; // {c, dir}
   let pivotData = null;
   let dataTool = 'select';
-  const syncSheet = () => { const s = sheets[activeSheet]; if (s) { s.headers = headers; s.rows = rows; } };
+  const syncSheet = () => { const s = sheets[activeSheet]; if (s && (s.headers !== headers || s.rows !== rows)) sheets = sheets.with(activeSheet, { ...s, headers, rows }); };
   const isTable = state => Array.isArray(state.sheets) && state.sheets.length > 0 && state.sheets.every(s => s && Array.isArray(s.headers) && Array.isArray(s.rows));
   const autosave = makeAutosaver('autosave-data', {
     host, say,
@@ -211,122 +211,100 @@ export function mountDataStudio(host) {
     title: state => isTable(state) ? state.sheets.map(sheet => sheet.name).join(', ') : '',
     restore(state) {
       if (!isTable(state)) return;
-      // Version 1.1.0 stored the name of a column without a header as null.
-      const stored = state.sheets.map(sheet => ({ ...sheet, headers: sheet.headers.map(header => header ?? '') }));
-      adoptSheets(stored, 'Restored your autosaved spreadsheet.', state.activeSheet);
+      // Version 1.1.0 stored the name of a column without a header as null. adoptSheets() makes it an empty text.
+      adoptSheets(state.sheets, 'Restored your autosaved spreadsheet.', state.activeSheet);
     },
   });
-  const snapshot = () => { undoStack.push(JSON.stringify({ headers, rows })); if (undoStack.length > 25) undoStack.shift(); redoStack = []; syncHistBtns(); autosave.schedule(); };
-  const syncHistBtns = () => { $('[data-undo-btn]').disabled = !undoStack.length; $('[data-redo-btn]').disabled = !redoStack.length; };
-  const displayRows = () => viewRows ? viewRows.map(i => rows[i]) : rows;
-  const cellAt = (r, c, data = rows) => data[r]?.[c] ?? '';
-  // `data` holds the rows of the sheet that the cell and its references belong to.
-  const evalCell = (r, c, seen = new Set(), data = rows) => {
-    const key = r + ',' + c;
-    if (seen.has(key)) return '#CYCLE!';
-    const raw = String(cellAt(r, c, data));
-    if (!raw.startsWith('=')) return raw;
-    seen.add(key);
-    try { return fmtNum(evaluate(raw.slice(1), seen, data)); }
-    catch { return '#ERR!'; }
-    finally { seen.delete(key); }
+
+  // ---- Undo. A step holds all sheets, and for the place where the change was made the sheet, the cell, the filter and
+  // the sort arrow before and after it.
+  const place = () => ({ sheet: activeSheet, r: sel.r, c: sel.c, view: viewRows, sort: sortState });
+  const weighed = new WeakSet();
+  const isNew = list => !weighed.has(list) && Boolean(weighed.add(list));
+  // Roughly the memory that the sheets take and that no earlier step has counted.
+  const newBytes = () => {
+    let bytes = 0;
+    for (const { rows: list } of sheets) if (isNew(list)) {
+      bytes += list.length * 8;
+      for (const row of list) if (isNew(row)) for (const cell of row) bytes += 24 + (cell?.length || 0);
+    }
+    return bytes;
   };
-  const numVal = (r, c, seen, data) => { const v = evalCell(r, c, seen, data); const n = Number(v); return Number.isFinite(n) ? n : 0; };
-  const evaluate = (expr, seen, data) => {
-    let pos = 0;
-    const s = expr.trim();
-    const skip = () => { while (pos < s.length && /\s/.test(s[pos])) pos++; };
-    const parseExpr = () => {
-      let v = parseTerm();
-      for (;;) {
-        skip();
-        if (s[pos] === '+') { pos++; v += parseTerm(); }
-        else if (s[pos] === '-') { pos++; v -= parseTerm(); }
-        else break;
-      }
-      return v;
-    };
-    const parseTerm = () => {
-      let v = parseFactor();
-      for (;;) {
-        skip();
-        if (s[pos] === '*') { pos++; v *= parseFactor(); }
-        else if (s[pos] === '/') { pos++; const d = parseFactor(); v = d === 0 ? NaN : v / d; }
-        else break;
-      }
-      return v;
-    };
-    const parseRange = () => {
-      const m = s.slice(pos).match(/^([A-Za-z]+)(\d+)(?::([A-Za-z]+)(\d+))?/);
-      if (!m) throw new Error('bad ref');
-      pos += m[0].length;
-      const c1 = letterCol(m[1]), r1 = Number(m[2]) - 1;
-      if (!m[3]) return { single: [r1, c1] };
-      const c2 = letterCol(m[3]), r2 = Number(m[4]) - 1;
-      return { range: [Math.min(r1, r2), Math.min(c1, c2), Math.max(r1, r2), Math.max(c1, c2)] };
-    };
-    const rangeValues = rng => {
-      const [r1, c1, r2, c2] = rng;
-      const out = [];
-      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) out.push(numVal(r, c, seen, data));
-      return out;
-    };
-    const parseFactor = () => {
-      skip();
-      if (s[pos] === '(') { pos++; const v = parseExpr(); skip(); if (s[pos] !== ')') throw new Error('paren'); pos++; return v; }
-      if (s[pos] === '-') { pos++; return -parseFactor(); }
-      if (s[pos] === '+') { pos++; return parseFactor(); }
-      const fn = s.slice(pos).match(/^(SUM|AVG|AVERAGE|MIN|MAX|COUNT|COUNTA)\s*\(/i);
-      if (fn) {
-        pos += fn[0].length;
-        const vals = [];
-        for (;;) {
-          skip();
-          const save = pos;
-          try {
-            const ref = parseRange();
-            if (ref.range) vals.push(...rangeValues(ref.range));
-            else vals.push(numVal(ref.single[0], ref.single[1], seen, data));
-          } catch {
-            pos = save;
-            vals.push(parseExpr());
-          }
-          skip();
-          if (s[pos] === ',') { pos++; continue; }
-          if (s[pos] === ')') { pos++; break; }
-          throw new Error('args');
-        }
-        const name = fn[1].toUpperCase();
-        if (name === 'SUM') return vals.reduce((a, b) => a + b, 0);
-        if (name === 'COUNT' || name === 'COUNTA') return vals.length;
-        if (!vals.length) return 0;
-        if (name === 'MIN') return Math.min(...vals);
-        if (name === 'MAX') return Math.max(...vals);
-        return vals.reduce((a, b) => a + b, 0) / vals.length;
-      }
-      const ref = s.slice(pos).match(/^[A-Za-z]+\d+/);
-      if (ref) {
-        const parsed = parseRange();
-        return parsed.single ? numVal(parsed.single[0], parsed.single[1], seen, data) : rangeValues(parsed.range)[0] ?? 0;
-      }
-      const num = s.slice(pos).match(/^\d*\.?\d+/);
-      if (num) { pos += num[0].length; return Number(num[0]); }
-      throw new Error('token');
-    };
-    const value = parseExpr();
-    skip();
-    if (pos < s.length) throw new Error('trailing');
-    return value;
+  const calculators = new WeakMap(); // rows -> their calculator
+  let change = {}, shownStep = null, position = 0, changes = 0;
+  // Undo steps keep rows for long, and the results that belong to them would take more memory than the rows.
+  const dropResults = shown => { for (const { rows: list } of shown) if (!sheets.some(sheet => sheet.rows === list)) calculators.delete(list); };
+  const history = createHistory({
+    capture() {
+      if (shownStep) dropResults(shownStep.table.sheets);
+      return shownStep = { table: { historyBytes: newBytes(), sheets, ...change } };
+    },
+    same: () => false,
+    restore(step, { index }) {
+      const { before, after, still } = (index < position ? shownStep : step).table, to = index < position ? before : after;
+      const stays = to.sheet === activeSheet, shown = sheets;
+      [shownStep, position] = [step, index];
+      changes++;
+      ({ sheets } = step.table);
+      dropResults(shown);
+      if (!stays || !still) [viewRows, sortState] = stays && viewRows ? [to.view, to.sort] : [null, to.sort];
+      if (viewRows && !viewRows.includes(to.r)) viewRows = null;
+      activeSheet = to.sheet;
+      ({ headers, rows } = sheets[activeSheet]);
+      sel = { r: to.r, c: to.c };
+      renderSheetTabs();
+      renderGrid();
+      showCell(to.r, to.c);
+    },
+    onChange: ({ canUndo, canRedo }) => { $('[data-undo-btn]').disabled = !canUndo; $('[data-redo-btn]').disabled = !canRedo; },
+  });
+  const resetHistory = () => { change = {}; history.reset(); position = history.index; changes++; };
+  // Makes the change that was just made one step. With `still`, every row and column has stayed in its place.
+  const commit = (label, before, { still = false, after = place() } = {}) => {
+    syncSheet();
+    change = { before, after, still };
+    history.commit(label);
+    position = history.index;
+    changes++;
+    autosave.schedule();
   };
-  const computedRows = (sheet = { headers, rows }) => sheet.rows.map((_, r) => sheet.headers.map((__, c) => evalCell(r, c, undefined, sheet.rows)));
-  // Rows for an .xlsx file: formulas that Excel can compute stay formulas, with the result shown here. Text that only
-  // starts with = and formulas that cannot be computed here are written as they were typed.
-  const workbookRows = sheet => computedRows(sheet).map((row, r) => row.map((shown, c) => {
-    const raw = String(sheet.rows[r][c] ?? '');
-    if (/^#(?:ERR|CYCLE)!$/.test(shown)) return raw;
-    const formula = raw.startsWith('=') ? excelFormula(raw) : null;
-    return formula ? { formula, result: shown === 'NaN' ? '#DIV/0!' : shown } : shown;
-  }));
+  // Runs a change of the open sheet and shows the result. `run` returns the message for the user.
+  const edit = (label, run, options) => {
+    const before = place(), old = [headers, rows], message = run();
+    if (headers !== old[0] || rows !== old[1]) {
+      sel = { r: clampN(sel.r, 0, rows.length - 1), c: clampN(sel.c, 0, headers.length - 1) };
+      commit(label, before, options);
+    }
+    renderGrid();
+    showCell(sel.r, sel.c);
+    say(message);
+  };
+
+  // ---- Calculating. Every list of rows has its own calculator, so results never belong to other rows.
+  const calculatorOf = ({ headers: names, rows: list }) => {
+    if (!calculators.has(list)) calculators.set(list, createCalculator(list, names.length));
+    return calculators.get(list);
+  };
+  const calc = () => calculatorOf({ headers, rows });
+  const rawAt = (r, c) => String(rows[r]?.[c] ?? '');
+  // The cells as texts for other programs, with all digits of a number, or as they are `shown` here.
+  const computedRows = (sheet = { headers, rows }, { shown = false } = {}) => {
+    const own = calculatorOf(sheet), read = shown ? own.shown : own.exact;
+    return sheet.rows.map((_, r) => sheet.headers.map((__, c) => read(r, c)));
+  };
+  // Rows for an .xlsx file: formulas that give the same in Excel stay formulas, with their result. The others become their
+  // result, and a formula that needs itself is written as it was typed.
+  const workbookRows = sheet => {
+    const own = calculatorOf(sheet);
+    return sheet.rows.map((row, r) => sheet.headers.map((_, c) => {
+      const text = String(row[c] ?? '');
+      if (!own.isFormula(r, c)) return text;
+      const value = own.value(r, c), result = typeof value === 'number' ? value : value.kind === 'time' && value.number < 0 ? value.number : showValue(value);
+      if (result === '#CYCLE!') return text;
+      const formula = own.countsCodes(r, c) ? null : excelFormula(text);
+      return formula ? { formula, result } : result;
+    }));
+  };
   const csvEscape = v => /[",\n]/.test(String(v)) ? '"' + String(v).replaceAll('"', '""') + '"' : String(v);
   const toCsv = (hdrs, data, delim = ',') => [hdrs, ...data].map(row => row.map(csvEscape).join(delim)).join('\n');
   const parseDelimited = (text, delim) => {
@@ -349,32 +327,43 @@ export function mountDataStudio(host) {
     if (cur !== '' || row.length) { row.push(cur); out.push(row); }
     return out.filter(r => r.length > 1 || r[0] !== '');
   };
+  let listedHeaders = [];
   const refreshSelects = () => {
+    if (listedHeaders === headers) return;
     const opts = headers.map((h, i) => `<option value="${i}">${colLetter(i)} · ${esc(h)}</option>`).join('');
-    for (const selEl of ['[data-sort-col]', '[data-pivot-group]', '[data-pivot-value]', '[data-chart-cat]', '[data-chart-val]']) {
-      $(selEl).innerHTML = opts;
+    for (const name of ['sort-col', 'pivot-group', 'pivot-value', 'chart-cat', 'chart-val', 'filter-col']) {
+      const select = $(`[data-${name}]`), chosen = select.value;
+      select.innerHTML = (name === 'filter-col' ? '<option value="-1">Any column</option>' : '') + opts;
+      if (listedHeaders[chosen] !== undefined && listedHeaders[chosen] === headers[chosen]) select.value = chosen;
     }
-    const fc = $('[data-filter-col]');
-    if (fc) fc.innerHTML = '<option value="-1">Any column</option>' + opts;
+    listedHeaders = headers;
   };
+  let counted = {}; // the statistics shown last
   const columnStats = c => {
-    const all = rows.map((_, r) => String(evalCell(r, c) ?? ''));
-    const nonEmpty = all.filter(v => v !== '');
-    const numeric = nonEmpty.filter(isNum).map(Number);
-    const sorted = [...numeric].sort((a, b) => a - b);
-    const median = sorted.length ? (sorted.length % 2 ? sorted[Math.floor(sorted.length / 2)] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2) : null;
-    return {
-      total: rows.length,
-      empty: rows.length - nonEmpty.length,
-      distinct: new Set(nonEmpty).size,
+    if (counted.rows === rows && counted.c === c) return counted;
+    const own = calc(), values = own.column(c), numeric = [], days = [], distinct = new Set();
+    let empty = 0;
+    values.forEach((value, r) => {
+      const text = own.shown(r, c), amount = amountIn(value);
+      if (!text.trim()) { empty++; return; }
+      distinct.add(text);
+      if (amount !== null) numeric.push(amount); else if (numberIn(value) !== null) days.push(value);
+    });
+    const sorted = Float64Array.from(numeric).sort(), middle = sorted.length >> 1;
+    const byTime = days.sort((a, b) => a.number - b.number);
+    counted = {
+      rows, c, empty,
+      distinct: distinct.size,
       numericCount: numeric.length,
-      textCount: nonEmpty.length - numeric.length,
-      sum: numeric.reduce((a, b) => a + b, 0),
-      avg: numeric.length ? numeric.reduce((a, b) => a + b, 0) / numeric.length : null,
-      min: numeric.length ? extent(numeric)[0] : null,
-      max: numeric.length ? extent(numeric)[1] : null,
-      median,
+      textCount: rows.length - empty - numeric.length - days.length,
+      sum: Number(sumNumbers(numeric)),
+      avg: Number(meanNumbers(numeric)),
+      min: sorted[0],
+      max: sorted.at(-1),
+      median: sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2,
+      days: days.length ? `Dates and times: ${days.length} · ${showValue(byTime[0])} to ${showValue(byTime.at(-1))}` : '',
     };
+    return counted;
   };
   const updateStats = () => {
     const st = columnStats(sel.c);
@@ -388,7 +377,8 @@ export function mountDataStudio(host) {
       `Values: ${rows.length} · empty: ${st.empty} · distinct: ${st.distinct}`,
       `Numeric: ${st.numericCount} · text: ${st.textCount}`,
     ];
-    if (st.numericCount) lines.push(`Sum ${fmtNum(st.sum)} · avg ${fmtNum(st.avg)} · median ${fmtNum(st.median)}`, `Min ${fmtNum(st.min)} · max ${fmtNum(st.max)}`);
+    if (st.numericCount) lines.push(`Sum ${showValue(st.sum)} · avg ${showValue(st.avg)} · median ${showValue(st.median)}`, `Min ${showValue(st.min)} · max ${showValue(st.max)}`);
+    if (st.days) lines.push(st.days);
     panel.innerHTML = lines.map(l => `<div>${esc(l)}</div>`).join('');
     $('[data-sheet-info]').textContent = `Sheet "${sheets[activeSheet]?.name}" · ${rows.length}×${headers.length}${viewRows ? ` · ${viewRows.length} visible` : ''}`;
     $('[data-sheet-name]').value = sheets[activeSheet]?.name || '';
@@ -407,237 +397,481 @@ export function mountDataStudio(host) {
     }));
     bar.querySelector('[data-sheet-add]')?.addEventListener('click', openCreateDialog);
   };
-  const switchSheet = i => {
-    if (i === activeSheet || i < 0 || i >= sheets.length) return;
-    syncSheet();
+  // Shows a sheet from its first cell on.
+  const openSheet = i => {
     activeSheet = i;
-    headers = sheets[i].headers;
-    rows = sheets[i].rows;
+    ({ headers, rows } = sheets[i]);
     viewRows = null;
     sortState = null;
     sel = { r: 0, c: 0 };
     renderSheetTabs();
     renderGrid();
-    selectCell(0, 0);
+    scroller.scrollLeft = 0;
+    showCell(0, 0);
+  };
+  const switchSheet = i => {
+    if (i === activeSheet || i < 0 || i >= sheets.length) return;
+    syncSheet();
+    openSheet(i);
     say(`Sheet "${sheets[i].name}" — ${rows.length} rows × ${headers.length} columns.`);
   };
   const closeSheet = i => {
     if (sheets.length <= 1) { say('Keep at least one sheet.'); return; }
     syncSheet();
-    const [removed] = sheets.splice(i, 1);
-    if (activeSheet >= sheets.length) activeSheet = sheets.length - 1;
-    else if (i < activeSheet) activeSheet--;
-    headers = sheets[activeSheet].headers;
-    rows = sheets[activeSheet].rows;
-    viewRows = null;
-    sel = { r: 0, c: 0 };
-    renderSheetTabs();
-    renderGrid();
-    selectCell(0, 0);
-    say(`Closed sheet "${removed.name}".`);
+    const { name } = sheets[i], before = i === activeSheet ? place() : { sheet: i, r: 0, c: 0, view: null, sort: null };
+    sheets = sheets.filter((_, other) => other !== i);
+    if (i === activeSheet) openSheet(Math.min(i, sheets.length - 1));
+    else { if (i < activeSheet) activeSheet--; renderSheetTabs(); }
+    commit('Close sheet', before);
+    say(`Closed sheet "${name}".`);
   };
-  const focusCell = (r, c) => {
-    const input = host.querySelector(`[data-cell-r="${r}"][data-cell-c="${c}"]`);
-    if (input) { input.focus(); input.select?.(); }
+
+  // ---- The grid. Only the rows in view are on the page, and a few above and below them. Empty rows as high as all the
+  // others keep the scroll bar right. The row with the focus stays on the page, so that nothing typed is lost.
+  const scroller = $('[data-grid-scroll]'), gridHead = $('[data-grid-head]'), gridBody = $('[data-grid-body]'), bar = $('[data-formula-bar]');
+  const AHEAD = 10;
+  const drawn = new Map(); // row -> its <tr>
+  let rowHeight = 33, blankRow = null, shownHead = null, drawing = false;
+  const rowCount = () => viewRows ? viewRows.length : rows.length;
+  // The place of a row in the view, or -1 when the filter hides it.
+  const positionOf = r => {
+    if (!viewRows) return r < rows.length ? r : -1;
+    let low = 0, high = viewRows.length;
+    while (low < high) { const middle = (low + high) >> 1; if (viewRows[middle] < r) low = middle + 1; else high = middle; }
+    return viewRows[low] === r ? low : -1;
+  };
+  const inputAt = (r, c) => drawn.get(r)?.cells[c + 1]?.firstElementChild;
+  // Whether a text fits into a cell. measureCells() finds out how much room there is, in pixels.
+  const ruler = document.createElement('canvas').getContext('2d');
+  let room = Infinity, digitsWide = 0;
+  const fits = text => text.length < 8 || text.length < 100 && ruler.measureText(text).width <= room;
+  const filled = new WeakMap(); // field -> the text that was put into it
+  const isTyped = input => filled.has(input) && input.value !== filled.get(input);
+  // Fills the field of a cell. A number that has no room there is shown with fewer digits, but not while it is edited.
+  // A cell with several lines cannot be edited in a field with one line, which would drop the line breaks.
+  const fillCell = (input, r, c) => {
+    const own = calc(), text = own.shown(r, c), several = /[\r\n]/.test(text), line = several ? text.replace(LINE_BREAK, ' ↵ ') : text;
+    const whole = fits(line), value = whole ? null : own.value(r, c), formula = own.isFormula(r, c);
+    const shown = typeof value === 'number' && (formula || EXPONENT.test(text) && input !== document.activeElement) ? fitNumber(value, fits) : line;
+    if (input.value !== shown) input.value = shown;
+    filled.set(input, input.value);
+    input.readOnly = several;
+    input.title = several ? 'Several lines: edit this cell in the formula bar' : formula && ERROR_NOTES[text] ? `${text}: ${ERROR_NOTES[text]}` : whole ? '' : text;
+  };
+  const fillRow = (line, r) => {
+    line.cells[0].textContent = r + 1;
+    for (let c = 0; c < headers.length; c++) {
+      const input = line.cells[c + 1].firstElementChild;
+      input.dataset.cellR = r;
+      input.dataset.cellC = c;
+      fillCell(input, r, c);
+      input.setAttribute('aria-label', `Cell ${colLetter(c)}${r + 1}`);
+      input.classList.toggle('is-selected', r === sel.r && c === sel.c);
+    }
+  };
+  const refreshCells = () => { for (const [r, line] of drawn) if (r < rows.length) fillRow(line, r); };
+  // Browsers draw nothing below 17 to 33 million pixels, which is less than a million rows. In a longer table the scroll bar
+  // stands for more than its length, except near both ends. carry() turns a scroll position into the place in the table
+  // that it stands for, and back with `from` and `to` exchanged. Both are the largest scroll positions, see reach().
+  const TALLEST = 15e6, EDGE = 5000;
+  const carry = (at, from, to) => from === to || at <= EDGE ? at : at >= from - EDGE ? at + to - from : EDGE + (at - EDGE) * (to - 2 * EDGE) / (from - 2 * EDGE);
+  const reach = () => { const all = rowCount() * rowHeight, rest = gridHead.offsetHeight - scroller.clientHeight; return [Math.min(all, TALLEST) + rest, all + rest]; };
+  const scrolledTo = () => carry(scroller.scrollTop, ...reach());
+  const scrollTable = top => { scroller.scrollTop = carry(top, ...reach().reverse()); };
+  const gapRow = height => {
+    const line = document.createElement('tr'), cell = line.insertCell();
+    line.className = 'grid-gap';
+    line.setAttribute('aria-hidden', 'true');
+    cell.colSpan = headers.length + 1;
+    cell.style.height = height + 'px';
+    return line;
+  };
+  const drawRows = () => {
+    const count = rowCount(), height = Math.max(scroller.clientHeight, innerHeight * .6), top = scrolledTo(), shift = top - scroller.scrollTop;
+    const last = Math.min(count, Math.ceil((top + height) / rowHeight) + AHEAD);
+    const first = clampN(Math.floor(top / rowHeight) - AHEAD, 0, Math.max(0, last - 2 * AHEAD));
+    const wanted = Array.from({ length: last - first }, (_, i) => first + i);
+    const field = document.activeElement, held = gridBody.contains(field) ? positionOf(Number(field.dataset.cellR)) : -1;
+    if (held >= last) wanted.push(held); else if (held >= 0 && held < first) wanted.unshift(held);
+    const lines = [];
+    let end = 0; // of the lines so far, in pixels
+    const leaveGap = to => { if (to - end >= 1) { lines.push(gapRow(to - end)); end = to; } };
+    for (const position of wanted) {
+      const r = viewRows ? viewRows[position] : position, place = position * rowHeight;
+      leaveGap(position < first || position >= last ? carry(place, ...reach().reverse()) : place - shift);
+      if (!drawn.has(r)) { drawn.set(r, blankRow.cloneNode(true)); fillRow(drawn.get(r), r); }
+      drawn.get(r).setAttribute('aria-rowindex', position + 2);
+      lines.push(drawn.get(r));
+      end += rowHeight;
+    }
+    leaveGap(Math.min(count * rowHeight, TALLEST));
+    const kept = new Set(lines);
+    drawing = true; // the browser reports a change when a cell with the focus goes away
+    for (const line of [...gridBody.children]) if (!kept.has(line)) line.remove();
+    drawing = false;
+    for (const [r, line] of drawn) if (!kept.has(line)) drawn.delete(r);
+    // Rows that stay are not moved, because that would take the focus away.
+    let at = gridBody.firstChild;
+    for (const line of lines) if (line === at) at = at.nextSibling; else gridBody.insertBefore(line, at);
+  };
+  const measureCells = () => {
+    const input = gridBody.querySelector('input');
+    if (!input?.clientWidth || isTyped(document.activeElement)) return;
+    const { fontStyle, fontWeight, fontSize, fontFamily, paddingLeft, paddingRight } = getComputedStyle(input), before = [room, digitsWide].join();
+    ruler.font = `${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`;
+    digitsWide = ruler.measureText('-0123456789.e').width;
+    room = input.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - .5;
+    if ([room, digitsWide].join() !== before) refreshCells();
+  };
+  const measureRows = () => {
+    measureCells();
+    const line = [...gridBody.children].find(node => node.nextSibling && !node.matches('.grid-gap') && !node.nextSibling.matches('.grid-gap'));
+    if (!line || !scroller.offsetHeight) return;
+    // The page itself may be zoomed, and positions on the screen are not.
+    const scale = scroller.getBoundingClientRect().height / scroller.offsetHeight;
+    const height = (line.nextSibling.getBoundingClientRect().top - line.getBoundingClientRect().top) / scale;
+    if (!height || Math.abs(height - rowHeight) < .1) return;
+    const top = scrolledTo() / rowHeight;
+    rowHeight = height;
+    drawRows();
+    scrollTable(top * rowHeight);
+    drawRows();
+  };
+  const renderHead = () => {
+    if (shownHead !== headers) {
+      shownHead = headers;
+      gridHead.innerHTML = '<tr aria-rowindex="1"><th></th>' + headers.map((h, c) => {
+        const attributes = `data-header="${c}" aria-label="Header ${colLetter(c)}"`, several = /[\r\n]/.test(h);
+        return `<th>${several ? `<textarea rows="1" ${attributes}>\n${esc(h)}</textarea>` : `<input value="${esc(h)}" ${attributes}>`}<button type="button" class="header-sort" data-sort-head="${c}" title="Sort by ${colLetter(c)}" aria-label="Sort by column ${colLetter(c)}"></button></th>`;
+      }).join('') + '</tr>';
+    }
+    gridHead.querySelectorAll('[data-sort-head]').forEach((button, c) => {
+      const dir = sortState?.c === c ? sortState.dir : 0;
+      button.textContent = '⇅' + (dir > 0 ? ' ↑' : dir < 0 ? ' ↓' : '');
+      button.parentElement.classList.toggle('is-sorted', dir !== 0);
+    });
   };
   const renderGrid = () => {
     syncSheet();
     refreshSelects();
-    $('[data-grid-head]').innerHTML = '<tr><th></th>' + headers.map((h, c) => {
-      const arrow = sortState?.c === c ? (sortState.dir > 0 ? ' ↑' : ' ↓') : '';
-      return `<th class="${sortState?.c === c ? 'is-sorted' : ''}"><input value="${esc(h)}" data-header="${c}" aria-label="Header ${colLetter(c)}"><button type="button" class="header-sort" data-sort-head="${c}" title="Sort by ${colLetter(c)}" aria-label="Sort by column ${colLetter(c)}">⇅${arrow}</button></th>`;
-    }).join('') + '</tr>';
-    const list = displayRows();
-    const cap = 300;
-    $('[data-grid-body]').innerHTML = list.slice(0, cap).map((row, vi) => {
-      const r = viewRows ? viewRows[vi] : vi;
-      return `<tr><th>${r + 1}</th>` + headers.map((_, c) => {
-        const raw = String(rows[r]?.[c] ?? '');
-        const shown = raw.startsWith('=') ? evalCell(r, c) : raw;
-        return `<td><input value="${esc(shown)}" data-cell-r="${r}" data-cell-c="${c}" class="${sel.r === r && sel.c === c ? 'is-selected' : ''}" aria-label="Cell ${colLetter(c)}${r + 1}"></td>`;
-      }).join('') + '</tr>';
-    }).join('');
-    $('[data-grid-note]').textContent = list.length > cap ? `Showing first ${cap} of ${list.length} rows. Export includes every row.` : '';
-    host.querySelectorAll('[data-header]').forEach(input => input.addEventListener('change', () => {
-      snapshot();
-      headers[Number(input.dataset.header)] = input.value;
-      refreshSelects();
-      updateStats();
-    }));
-    host.querySelectorAll('[data-sort-head]').forEach(btn => btn.addEventListener('click', () => {
-      const c = Number(btn.dataset.sortHead);
-      const dir = sortState?.c === c && sortState.dir > 0 ? -1 : 1;
-      sortByCol(c, dir);
-    }));
-    host.querySelectorAll('[data-cell-r]').forEach(input => {
-      input.addEventListener('focus', () => { input.dataset.prev = String(rows[Number(input.dataset.cellR)]?.[Number(input.dataset.cellC)] ?? ''); selectCell(Number(input.dataset.cellR), Number(input.dataset.cellC), false); });
-      input.addEventListener('change', () => {
-        const r = Number(input.dataset.cellR), c = Number(input.dataset.cellC);
-        if (String(rows[r]?.[c] ?? '') !== input.value) snapshot();
-        rows[r][c] = input.value;
-        if (input.value.startsWith('=')) {
-          const computed = evalCell(r, c);
-          input.value = computed;
-          say(`${colLetter(c)}${r + 1} = ${computed}`);
-        }
-        selectCell(r, c, true);
-      });
-    });
-    updateStats();
+    renderHead();
+    if (blankRow?.cells.length !== headers.length + 1) {
+      const body = document.createElement('tbody');
+      body.innerHTML = '<tr><th></th>' + '<td><input></td>'.repeat(headers.length) + '</tr>';
+      blankRow = body.firstChild;
+      drawn.clear();
+    }
+    gridHead.parentElement.setAttribute('aria-rowcount', rowCount() + 1);
+    refreshCells();
+    drawRows();
+    measureRows();
+    showSelection();
     autosave.schedule();
   };
-  const selectCell = (r, c, rerenderOnlySelection) => {
-    sel = { r: clampN(r, 0, Math.max(0, rows.length - 1)), c: clampN(c, 0, Math.max(0, headers.length - 1)) };
-    $('[data-selected-cell]').textContent = colLetter(sel.c) + (sel.r + 1);
-    $('[data-formula-bar]').value = String(rows[sel.r]?.[sel.c] ?? '');
-    host.querySelectorAll('[data-cell-r]').forEach(input => {
-      input.classList.toggle('is-selected', Number(input.dataset.cellR) === sel.r && Number(input.dataset.cellC) === sel.c);
-    });
-    void rerenderOnlySelection;
+  scroller.addEventListener('scroll', drawRows, { passive: true });
+  addEventListener('resize', drawRows);
+  document.fonts.addEventListener('loadingdone', measureCells);
+
+  // ---- The selected cell
+  // While it is used, the formula bar grows with its text, over what is below it. Nothing on the page moves by that.
+  const fitBar = () => {
+    bar.rows = 1;
+    if (document.activeElement !== bar) { bar.scrollTop = 0; return; }
+    const { lineHeight, paddingTop, paddingBottom } = getComputedStyle(bar);
+    bar.rows = clampN(Math.round((bar.scrollHeight - parseFloat(paddingTop) - parseFloat(paddingBottom)) / parseFloat(lineHeight)) || 1, 1, 6);
+  };
+  const showSelection = () => {
+    const hidden = positionOf(sel.r) < 0;
+    $('[data-selected-cell]').textContent = hidden ? '—' : colLetter(sel.c) + (sel.r + 1);
+    bar.disabled = hidden;
+    bar.value = hidden ? '' : rawAt(sel.r, sel.c);
+    fitBar();
     updateStats();
   };
-  const setGrid = (hdrs, data, label) => {
-    headers = hdrs?.length ? hdrs : ['Column A'];
-    const width = headers.length;
-    rows = (data.length ? data : [['']]).map(r => [...r, ...Array(Math.max(0, width - r.length)).fill('')].slice(0, width));
-    viewRows = null;
-    sortState = null;
-    sel = { r: 0, c: 0 };
-    undoStack = [];
-    redoStack = [];
-    syncSheet();
-    renderGrid();
-    selectCell(0, 0);
-    say(label || `Loaded ${rows.length} rows × ${width} columns.`);
+  const selectCell = (r, c) => {
+    inputAt(sel.r, sel.c)?.classList.remove('is-selected');
+    sel = { r: clampN(r, 0, Math.max(0, rows.length - 1)), c: clampN(c, 0, Math.max(0, headers.length - 1)) };
+    inputAt(sel.r, sel.c)?.classList.add('is-selected');
+    showSelection();
   };
-  const withUndo = (label, fn, keepView = false) => { snapshot(); fn(); if (!keepView) viewRows = null; renderGrid(); selectCell(Math.min(sel.r, rows.length - 1), Math.min(sel.c, headers.length - 1)); say(label); };
-  $('[data-formula-bar]').addEventListener('change', event => {
-    if (String(rows[sel.r]?.[sel.c] ?? '') !== event.target.value) snapshot();
-    rows[sel.r][sel.c] = event.target.value;
-    renderGrid();
-    selectCell(sel.r, sel.c);
+  // Scrolls to a row, below the header that stays in view.
+  const revealRow = r => {
+    const top = positionOf(r) * rowHeight, head = gridHead.offsetHeight;
+    if (top < 0) return;
+    if (top < scrolledTo()) scrollTable(top);
+    else if (head + top + rowHeight > scrolledTo() + scroller.clientHeight) scrollTable(head + top + rowHeight - scroller.clientHeight);
+    drawRows();
+  };
+  const showCell = (r, c) => { selectCell(r, c); revealRow(sel.r); };
+  const focusCell = (r, c) => {
+    revealRow(r);
+    const input = inputAt(r, c);
+    if (input) { input.focus(); input.select(); }
+  };
+
+  // ---- Editing cells
+  // Stores the text of a cell. The other cells stay on the page, because the next one may just have been clicked.
+  const storeCell = (r, c, text) => {
+    const own = calc(), at = { ...place(), r, c }, name = colLetter(c) + (r + 1);
+    calculators.delete(rows);
+    rows = rows.with(r, Array.from(headers, (_, i) => i === c ? text : rows[r][i] ?? ''));
+    own.edited(rows, r, c);
+    calculators.set(rows, own);
+    commit('Edit ' + name, at, { still: true, after: at });
+    refreshCells();
+    showSelection();
+    if (own.isFormula(r, c)) {
+      const shown = own.shown(r, c);
+      say(`${name} = ${shown}` + (ERROR_NOTES[shown] ? `: ${ERROR_NOTES[shown]}.` : ''));
+    } else if (text.startsWith('=')) say(`${name} is kept as text, because it is not a formula that Data Studio can calculate. It knows + - * / and SUM, AVERAGE, MIN, MAX, COUNT and COUNTA.`);
+  };
+  const storeInput = input => {
+    const r = Number(input.dataset.cellR), c = Number(input.dataset.cellC);
+    if (r < rows.length && !input.readOnly && isTyped(input)) storeCell(r, c, input.value);
+  };
+  const storeBar = () => {
+    if (!bar.disabled && bar.value !== rawAt(sel.r, sel.c).replace(LINE_BREAK, '\n')) storeCell(sel.r, sel.c, bar.value);
+  };
+  const storeHeader = field => {
+    const c = Number(field.dataset.header);
+    if (field.value === headers[c].replace(LINE_BREAK, '\n')) return;
+    headers = headers.with(c, field.value);
+    shownHead = headers; // the field shows it already
+    const at = { ...place(), c };
+    commit('Rename column', at, { still: true, after: at });
+    refreshSelects();
+    updateStats();
+  };
+  // Stores what is typed in the field with the focus. The browser reports a change only when the field is left.
+  const storeTyping = () => {
+    const field = document.activeElement;
+    if (field === bar) storeBar();
+    else if (gridBody.contains(field)) storeInput(field);
+    else if (gridHead.contains(field) && field.dataset.header) storeHeader(field);
+  };
+  // Goes on in the formula bar: with everything selected, as a cell is after an arrow key, or at the end of the text.
+  const allSelected = input => input.selectionStart === 0 && input.selectionEnd === input.value.length;
+  const editInBar = input => {
+    const all = allSelected(input);
+    bar.focus();
+    if (all) bar.select(); else bar.setSelectionRange(bar.value.length, bar.value.length);
+  };
+  gridHead.addEventListener('change', event => storeHeader(event.target));
+  gridHead.addEventListener('click', event => {
+    const c = Number(event.target.closest('[data-sort-head]')?.dataset.sortHead ?? -1);
+    if (c >= 0) sortByCol(c, sortState?.c === c && sortState.dir > 0 ? -1 : 1);
+  });
+  const cellOf = input => [Number(input.dataset.cellR), Number(input.dataset.cellC)];
+  for (const type of ['focusin', 'focusout']) gridBody.addEventListener(type, ({ target }) => {
+    if (drawing || !target.dataset.cellR) return;
+    if (type === 'focusin') selectCell(...cellOf(target));
+    if (!isTyped(target)) fillCell(target, ...cellOf(target));
+  });
+  gridBody.addEventListener('change', event => { if (!drawing) storeInput(event.target); });
+  gridBody.addEventListener('dblclick', event => { if (event.target.readOnly) { event.target.setSelectionRange(0, 0); editInBar(event.target); } });
+  // Takes a part out of the line that stands for a text with several lines. Returns that part and the rest, both with their line breaks.
+  const takeOut = (text, from, to) => {
+    let taken = '', rest = '', at = 0;
+    text.split(/(\r\n?|\n)/).forEach((piece, i) => {
+      const isBreak = i % 2 > 0, length = isBreak ? 3 : piece.length, start = clampN(from - at, 0, length), end = clampN(to - at, 0, length);
+      at += length;
+      if (isBreak) { if (end > start) taken += piece; else rest += piece; return; }
+      taken += piece.slice(start, end);
+      rest += piece.slice(0, start) + piece.slice(end);
+    });
+    return [taken, rest];
+  };
+  // The browser itself would copy the line that stands for several lines or a number without the digits that have no room.
+  // It cuts nothing from a cell with several lines.
+  for (const type of ['copy', 'cut']) gridBody.addEventListener(type, event => {
+    const input = event.target, { selectionStart: from, selectionEnd: to } = input, text = calc().shown(...cellOf(input));
+    if (from === to || !input.readOnly && (!allSelected(input) || isTyped(input) || input.value === text)) return;
+    const [taken, rest] = input.readOnly ? takeOut(text, from, to) : [text, ''];
+    event.clipboardData.setData('text/plain', taken);
+    event.preventDefault();
+    if (type === 'copy') return;
+    storeCell(...cellOf(input), rest);
+    input.setSelectionRange(from, from);
+  });
+  // The browser's own menu offers Cut and Paste only for a field that can be edited while the menu is made.
+  gridBody.addEventListener('contextmenu', ({ target }) => {
+    if (!target.readOnly) return;
+    target.readOnly = false;
+    setTimeout(() => { target.readOnly = true; });
+  });
+  // A field with one line would put spaces in the place of the line breaks.
+  gridBody.addEventListener('paste', event => {
+    const input = event.target, pasted = event.clipboardData.getData('text/plain').replace(/\r?\n$/, '');
+    if (!input.readOnly && !/[\r\n]/.test(pasted)) return;
+    event.preventDefault();
+    const text = input.readOnly ? calc().shown(...cellOf(input)) : input.value;
+    storeCell(...cellOf(input), takeOut(text, 0, input.selectionStart)[0] + pasted + takeOut(text, input.selectionEnd, Infinity)[0]);
+  });
+  for (const type of ['input', 'focus', 'blur']) bar.addEventListener(type, fitBar);
+  bar.addEventListener('change', storeBar);
+  bar.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || event.shiftKey) return;
+    event.preventDefault();
+    if (event.altKey) {
+      bar.setRangeText('\n', bar.selectionStart, bar.selectionEnd, 'end');
+      bar.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+    storeBar();
     focusCell(sel.r, sel.c);
   });
-  const applyUndoState = state => { headers = state.headers; rows = state.rows; viewRows = null; sortState = null; syncSheet(); renderGrid(); selectCell(clampN(sel.r, 0, rows.length - 1), clampN(sel.c, 0, headers.length - 1)); };
-  $('[data-undo-btn]').addEventListener('click', () => {
-    const prev = undoStack.pop();
-    if (!prev) { say('Nothing to undo.'); return; }
-    redoStack.push(JSON.stringify({ headers, rows }));
-    applyUndoState(JSON.parse(prev));
-    syncHistBtns();
-    say('Undone.');
-  });
-  $('[data-redo-btn]').addEventListener('click', () => {
-    const next = redoStack.pop();
-    if (!next) { say('Nothing to redo.'); return; }
-    undoStack.push(JSON.stringify({ headers, rows }));
-    applyUndoState(JSON.parse(next));
-    syncHistBtns();
-    say('Redone.');
-  });
-  const sortByCol = (c, dir) => {
-    withUndo(dir > 0 ? 'Sorted A to Z by ' + headers[c] + '.' : 'Sorted Z to A by ' + headers[c] + '.', () => {
-      rows.sort((a, b) => {
-        const av = String(a[c] ?? ''), bv = String(b[c] ?? '');
-        const cmp = isNum(av) && isNum(bv) ? Number(av) - Number(bv) : av.localeCompare(bv);
-        return cmp * dir;
-      });
-    });
-    sortState = { c, dir };
-    renderGrid();
+  const travel = (go, done, nothing) => {
+    const field = document.activeElement, inGrid = gridBody.contains(field), header = gridHead.contains(field) && field.dataset.header;
+    say(go() ? done : nothing);
+    if (inGrid) focusCell(sel.r, sel.c); else if (header) gridHead.querySelector(`[data-header="${header}"]`)?.focus();
   };
+  const undo = () => travel(history.undo, 'Undone.', 'Nothing to undo.');
+  const redo = () => travel(history.redo, 'Redone.', 'Nothing to redo.');
+  $('[data-undo-btn]').addEventListener('click', undo);
+  $('[data-redo-btn]').addEventListener('click', redo);
+
+  // ---- Moving rows and columns
+  const follow = moves => row => row.some(text => String(text).startsWith('=')) ? row.map(text => moveReferences(String(text), moves)) : row;
+  // Puts the rows into a new order, or leaves some out: row order[i] becomes row i. Formulas and the filter follow. The
+  // selection keeps its place in the view.
+  const moveRows = order => {
+    const places = new Array(rows.length).fill(-1), selected = positionOf(sel.r);
+    order.forEach((from, to) => { places[from] = to; });
+    const removed = places.flatMap((to, from) => to < 0 ? [from] : []);
+    rows = order.map(from => rows[from]).map(follow({ rows: removed.length ? removing(removed) : reordering(order) }));
+    viewRows &&= viewRows.map(r => places[r]).filter(r => r >= 0).sort((a, b) => a - b);
+    if (viewRows?.length) sel.r = viewRows[clampN(selected, 0, viewRows.length - 1)];
+  };
+  const keepColumns = kept => {
+    const removed = headers.map((_, c) => c).filter(c => !kept.includes(c));
+    headers = kept.map(c => headers[c]);
+    rows = rows.map(row => kept.map(c => row[c])).map(follow({ columns: removing(removed) }));
+    sortState = kept.includes(sortState?.c) ? { ...sortState, c: kept.indexOf(sortState.c) } : null;
+  };
+  // Numbers, dates and codes come first, then text, then errors. Empty cells stay at the end in both directions.
+  const sortByCol = (c, dir) => edit('Sort', () => {
+    const keys = calc().column(c).map(value => {
+      const number = numberIn(value), text = showValue(value);
+      return number !== null ? [0, number] : !text.trim() ? [3] : [value.kind === 'error' ? 2 : 1, text];
+    });
+    const order = keys.map((_, r) => r).sort((a, b) => {
+      const [rank, key] = keys[a], [otherRank, otherKey] = keys[b];
+      if (rank !== otherRank) return (rank - otherRank) * (rank === 3 || otherRank === 3 ? 1 : dir);
+      return rank === 0 ? (key - otherKey) * dir : rank === 1 ? byText(key, otherKey) * dir : 0;
+    });
+    if (order.some((from, to) => from !== to)) moveRows(order);
+    sortState = { c, dir };
+    return `Sorted ${dir > 0 ? 'A to Z' : 'Z to A'} by ${headers[c]}.`;
+  });
   const sortBy = dir => sortByCol(Number($('[data-sort-col]').value || 0), dir);
   $('[data-sort-asc]').addEventListener('click', () => sortBy(1));
   $('[data-sort-desc]').addEventListener('click', () => sortBy(-1));
-  $('[data-add-row]').addEventListener('click', () => withUndo('Row added.', () => rows.push(Array(headers.length).fill(''))));
-  $('[data-add-col]').addEventListener('click', () => withUndo('Column added.', () => {
-    headers.push('Column ' + colLetter(headers.length));
-    rows.forEach(r => r.push(''));
+  $('[data-add-row]').addEventListener('click', () => edit('Add row', () => {
+    rows = [...rows, Array(headers.length).fill('')];
+    sel = { r: rows.length - 1, c: sel.c };
+    if (viewRows) viewRows = [...viewRows, sel.r];
+    return 'Row added.';
   }));
+  $('[data-add-col]').addEventListener('click', () => edit('Add column', () => {
+    headers = [...headers, 'Column ' + colLetter(headers.length)];
+    rows = rows.map(row => [...row, '']);
+    return 'Column added.';
+  }, { still: true }));
+  const selectionHidden = () => {
+    if (positionOf(sel.r) >= 0) return false;
+    say('No row is selected, because the filter hides every row. Show all rows first.');
+    return true;
+  };
   $('[data-del-row]').addEventListener('click', () => {
     if (rows.length <= 1) { say('Keep at least one row.'); return; }
-    withUndo('Row ' + (sel.r + 1) + ' deleted.', () => rows.splice(sel.r, 1));
+    if (selectionHidden()) return;
+    edit('Delete row', () => {
+      const at = sel.r;
+      moveRows(rows.map((_, r) => r).filter(r => r !== at));
+      return `Row ${at + 1} deleted.`;
+    });
   });
   $('[data-del-col]').addEventListener('click', () => {
     if (headers.length <= 1) { say('Keep at least one column.'); return; }
-    withUndo('Column ' + colLetter(sel.c) + ' deleted.', () => {
-      headers.splice(sel.c, 1);
-      rows.forEach(r => r.splice(sel.c, 1));
+    if (selectionHidden()) return;
+    edit('Delete column', () => {
+      const at = sel.c;
+      keepColumns(headers.map((_, c) => c).filter(c => c !== at));
+      return `Column ${colLetter(at)} deleted.`;
     });
   });
   $('[data-filter]').addEventListener('click', () => {
     const needle = $('[data-filter-text]').value.trim().toLowerCase();
-    const col = Number($('[data-filter-col]').value);
-    viewRows = rows.map((row, i) => i).filter(i => {
-      if (!needle) return true;
-      if (col >= 0) return String(rows[i][col] ?? '').toLowerCase().includes(needle);
-      return rows[i].some(v => String(v).toLowerCase().includes(needle));
-    });
+    const col = Number($('[data-filter-col]').value), own = calc();
+    const matches = (r, c) => own.shown(r, c).toLowerCase().includes(needle);
+    viewRows = needle ? rows.map((_, r) => r).filter(r => col >= 0 ? matches(r, col) : headers.some((_, c) => matches(r, c))) : null;
     renderGrid();
-    say(viewRows.length + ' rows match "' + needle + '".');
+    showCell(positionOf(sel.r) < 0 ? viewRows[0] ?? sel.r : sel.r, sel.c);
+    say(rowCount() + ' rows match "' + needle + '".');
   });
-  $('[data-clear-filter]').addEventListener('click', () => { viewRows = null; $('[data-filter-text]').value = ''; renderGrid(); say('Showing all rows.'); });
+  $('[data-clear-filter]').addEventListener('click', () => { viewRows = null; $('[data-filter-text]').value = ''; renderGrid(); showCell(sel.r, sel.c); say('Showing all rows.'); });
   $('[data-replace-all]').addEventListener('click', () => {
     const find = $('[data-find-text]').value;
     const repl = $('[data-replace-text]').value;
     if (!find) { say('Type a find text first.'); return; }
     const colOnly = $('[data-replace-col]').checked ? sel.c : -1;
-    let count = 0;
-    withUndo('Replaced.', () => {
-      rows = rows.map(row => row.map((v, c) => {
-        if (colOnly >= 0 && c !== colOnly) return v;
-        const s = String(v ?? '');
-        const parts = s.split(find);
+    edit('Replace', () => {
+      let count = 0;
+      const replaced = rows.map(row => row.map((v, c) => {
+        const parts = colOnly >= 0 && c !== colOnly ? [] : String(v ?? '').split(find);
+        if (parts.length < 2) return v;
         count += parts.length - 1;
         return parts.join(repl);
       }));
-    }, true);
-    say(`Replaced ${count} occurrences${colOnly >= 0 ? ' in column ' + colLetter(colOnly) : ''}.`);
+      if (count) rows = replaced;
+      return `Replaced ${count} occurrences${colOnly >= 0 ? ' in column ' + colLetter(colOnly) : ''}.`;
+    }, { still: true });
   });
-  $('[data-dedupe]').addEventListener('click', () => {
-    const before = rows.length;
-    withUndo('Duplicates removed.', () => {
-      const seen = new Set();
-      rows = rows.filter(row => {
-        const key = JSON.stringify(row);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
+  $('[data-dedupe]').addEventListener('click', () => edit('Remove duplicates', () => {
+    const before = rows.length, seen = new Set(), own = calc();
+    const order = rows.map((_, r) => r).filter(r => {
+      const key = JSON.stringify(headers.map((_, c) => own.shown(r, c)));
+      return !seen.has(key) && Boolean(seen.add(key));
     });
-    say(`Removed ${before - rows.length} duplicate rows.`);
-  });
-  $('[data-clean]').addEventListener('click', () => withUndo('Trimmed cells and dropped empty rows and columns.', () => {
-    rows = rows.map(row => row.map(v => String(v ?? '').trim()));
-    rows = rows.filter(row => row.some(v => v !== ''));
-    const keepCols = headers.map((_, c) => rows.some(row => row[c] !== ''));
-    headers = headers.filter((_, c) => keepCols[c]);
-    rows = rows.map(row => row.filter((_, c) => keepCols[c]));
-    if (!headers.length) headers = ['Column A'];
-    if (!rows.length) rows = [Array(headers.length).fill('')];
+    if (order.length < before) moveRows(order);
+    return `Removed ${before - order.length} duplicate rows.`;
+  }));
+  $('[data-clean]').addEventListener('click', () => edit('Trim and drop empty', () => {
+    const trimmed = rows.map(row => row.some(v => String(v ?? '').trim() !== v) ? row.map(v => String(v ?? '').trim()) : row);
+    if (trimmed.some((row, r) => row !== rows[r])) rows = trimmed;
+    const order = rows.map((_, r) => r).filter(r => rows[r].some(v => v !== ''));
+    if (!order.length) [headers, rows, viewRows] = [['Column A'], [['']], null];
+    else {
+      if (order.length < rows.length) moveRows(order);
+      const kept = headers.map((_, c) => c).filter(c => rows.some(row => row[c] !== ''));
+      if (kept.length < headers.length) keepColumns(kept);
+    }
+    return 'Trimmed cells and dropped empty rows and columns.';
   }));
   const buildPivotData = () => {
     const g = Number($('[data-pivot-group]').value || 0);
     const v = Number($('[data-pivot-value]').value || 0);
     const agg = $('[data-pivot-agg]').value;
-    const groups = new Map();
-    for (const row of rows) {
-      const key = String(row[g] ?? '');
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(Number(row[v]));
-    }
-    const outRows = [...groups.entries()].map(([key, vals]) => {
-      const nums = vals.filter(Number.isFinite);
-      let val = 0;
-      if (agg === 'count') val = vals.length;
-      else if (agg === 'sum') val = nums.reduce((a, b) => a + b, 0);
-      else if (agg === 'avg') val = nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
-      else if (agg === 'min') val = nums.length ? Math.min(...nums) : 0;
-      else if (agg === 'max') val = nums.length ? Math.max(...nums) : 0;
-      return [key, fmtNum(val)];
+    const groups = new Map(), own = calc();
+    own.column(v).forEach((value, r) => {
+      const key = own.shown(r, g), amount = amountIn(value);
+      if (!groups.has(key)) groups.set(key, { count: 0, nums: [] });
+      groups.get(key).count++;
+      if (amount !== null) groups.get(key).nums.push(amount);
+    });
+    const outRows = [...groups.entries()].map(([key, { count, nums }]) => {
+      const val = agg === 'count' ? count : agg === 'sum' ? sumNumbers(nums) : !nums.length ? 0 : agg === 'avg' ? meanNumbers(nums) : extent(nums)[agg === 'min' ? 0 : 1];
+      return [key, showValue(Number(val))];
     }).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
     return { headers: [headers[g] || 'Group', `${agg}(${headers[v] || 'value'})`], rows: outRows.length ? outRows : [['', '0']], agg, g, v };
   };
+  // Puts another table in the place of the open sheet.
+  const replaceTable = (label, table, message) => edit(label, () => {
+    ({ headers, rows } = table);
+    viewRows = null;
+    sortState = null;
+    return message;
+  });
   const renderPivotResult = () => {
     if (!pivotData) return;
     $('[data-pivot-head]').innerHTML = '<tr>' + pivotData.headers.map(h => `<th>${esc(h)}</th>`).join('') + '</tr>';
@@ -647,12 +881,9 @@ export function mountDataStudio(host) {
   $('[data-pivot]').addEventListener('click', () => {
     pivotData = buildPivotData();
     if ($('[data-pivot-replace]').checked) {
-      snapshot();
       const pd = pivotData;
       pivotData = null;
-      headers = pd.headers; rows = pd.rows; viewRows = null; sortState = null;
-      renderGrid();
-      say(`Pivot loaded into grid: ${pd.agg} by ${colLetter(pd.g)}. Undo restores the source grid.`);
+      replaceTable('Load pivot', pd, `Pivot loaded into grid: ${pd.agg} by ${colLetter(pd.g)}. Undo restores the source grid.`);
     } else {
       renderPivotResult();
       say(`Pivot built: ${pivotData.agg} of ${colLetter(pivotData.v)} by ${colLetter(pivotData.g)} (${pivotData.rows.length} groups). Preview below the grid.`);
@@ -660,12 +891,10 @@ export function mountDataStudio(host) {
   });
   $('[data-pivot-load]').addEventListener('click', () => {
     if (!pivotData) return;
-    snapshot();
-    headers = pivotData.headers; rows = pivotData.rows; viewRows = null; sortState = null;
+    const pd = pivotData;
     pivotData = null;
     $('[data-pivot-result]').hidden = true;
-    renderGrid();
-    say('Pivot loaded into grid. Undo restores the source grid.');
+    replaceTable('Load pivot', pd, 'Pivot loaded into grid. Undo restores the source grid.');
   });
   $('[data-pivot-close]').addEventListener('click', () => { pivotData = null; $('[data-pivot-result]').hidden = true; });
   const drawChart = () => {
@@ -674,14 +903,14 @@ export function mountDataStudio(host) {
     const valC = Number($('[data-chart-val]').value || 0);
     const title = $('[data-chart-title]').value.trim();
     const color = $('[data-chart-color]').value;
-    const labels = rows.map(r => String(r[catC] ?? ''));
-    const values = rows.map(r => Number(evalCell(rows.indexOf(r), valC)) || 0);
+    const labels = rows.map((_, r) => calc().shown(r, catC));
+    const values = calc().column(valC).map(value => amountIn(value) ?? 0);
     const canvas = $('[data-chart]');
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = '#10130f';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const max = Math.max(...values.map(v => Math.abs(v)), 1);
+    const max = Math.max(extent(values.map(Math.abs))[1], 1);
     const pad = 44;
     const plotW = canvas.width - pad * 2;
     const plotH = canvas.height - pad * 2 - (title ? 22 : 0);
@@ -798,7 +1027,7 @@ export function mountDataStudio(host) {
   $('[data-sql-example]').addEventListener('change', e => {
     const kind = e.target.value;
     const first = String(headers[0] || 'col').replaceAll('"', '""');
-    const numericIdx = headers.findIndex((_, c) => rows.some(r => isNum(String(r[c] ?? ''))));
+    const numericIdx = headers.findIndex((_, c) => rows.some((_, r) => readNumber(calc().exact(r, c)) !== null));
     const numCol = String(headers[numericIdx >= 0 ? numericIdx : 0] || 'col').replaceAll('"', '""');
     if (kind === 'all') $('[data-sql]').value = 'SELECT * FROM data LIMIT 100';
     else if (kind === 'count') $('[data-sql]').value = 'SELECT COUNT(*) AS rows FROM data';
@@ -806,6 +1035,7 @@ export function mountDataStudio(host) {
     else if (kind === 'sum') $('[data-sql]').value = `SELECT SUM(CAST("${numCol}" AS DOUBLE)) AS total FROM data`;
   });
   $('[data-sql-run]').addEventListener('click', async () => {
+    const source = rows;
     say('Loading DuckDB…');
     try {
       const db = await loadDuckDb();
@@ -823,14 +1053,10 @@ export function mountDataStudio(host) {
         const out = $('[data-sql-out]');
         out.hidden = false;
         out.textContent = `${outRows.length} rows × ${cols.length} columns\n` + [cols.join(' | '), ...outRows.slice(0, 20).map(r => r.join(' | '))].join('\n');
-        if ($('[data-sql-replace]').checked) {
-          snapshot();
-          headers = cols;
-          rows = outRows.length ? outRows : [Array(cols.length).fill('')];
-          viewRows = null;
-          sortState = null;
-          renderGrid();
-          say(`SQL returned ${outRows.length} rows. Grid updated (Undo restores).`);
+        if ($('[data-sql-replace]').checked && rows !== source) {
+          say(`SQL returned ${outRows.length} rows. The grid stays as it is, because you changed the table or the sheet in the meantime.`);
+        } else if ($('[data-sql-replace]').checked) {
+          replaceTable('Run SQL', { headers: cols, rows: outRows.length ? outRows : [Array(cols.length).fill('')] }, `SQL returned ${outRows.length} rows. Grid updated (Undo restores).`);
         } else {
           say(`SQL returned ${outRows.length} rows. Grid unchanged; result shown in the SQL panel.`);
         }
@@ -839,7 +1065,8 @@ export function mountDataStudio(host) {
   });
   const exportBase = () => ($('[data-export-name]').value.trim() || 'data-studio').replace(/[^\w\- ]+/g, '').trim() || 'data-studio';
   const exportGrid = async kind => {
-    const computed = computedRows();
+    // Tables to look at show numbers as the grid does. The other files keep every digit.
+    const computed = computedRows(undefined, { shown: kind === 'md' || kind === 'html' });
     const name = exportBase();
     if (kind === 'csv') { const a = links.link(new Blob([toCsv(headers, computed)], { type: 'text/csv' }), name + '.csv'); a.textContent = ''; return a; }
     if (kind === 'tsv') return links.link(new Blob([toCsv(headers, computed, '\t')], { type: 'text/tab-separated-values' }), name + '.tsv');
@@ -876,20 +1103,15 @@ export function mountDataStudio(host) {
   };
   host.querySelectorAll('[data-export]').forEach(btn => btn.addEventListener('click', () => doExport(btn.dataset.export)));
   const adoptSheets = (list, label, active = 0) => {
-    sheets = list.length ? list : [{ name: 'Sheet1', headers: ['Column A'], rows: [['']] }];
-    activeSheet = clampN(active, 0, sheets.length - 1);
-    headers = sheets[activeSheet].headers;
-    rows = sheets[activeSheet].rows;
-    viewRows = null;
-    sortState = null;
-    sel = { r: 0, c: 0 };
-    undoStack = [];
-    redoStack = [];
+    const whole = ({ name, headers: names, rows: data }) => ({
+      name, headers: names.map(header => String(header ?? '')),
+      rows: data.map(row => row.length === names.length && row.every(cell => typeof cell === 'string') ? row : names.map((_, c) => String(row[c] ?? ''))),
+    });
+    sheets = list.length ? list.map(whole) : [{ name: 'Sheet1', headers: ['Column A'], rows: [['']] }];
     pivotData = null;
     $('[data-pivot-result]').hidden = true;
-    renderSheetTabs();
-    renderGrid();
-    selectCell(0, 0);
+    openSheet(clampN(active, 0, sheets.length - 1));
+    resetHistory();
     say(label || `Loaded ${rows.length} rows × ${headers.length} columns.`);
   };
   const sheetFromRows = (name, all) => {
@@ -898,10 +1120,10 @@ export function mountDataStudio(host) {
     return { name, headers: padded[0] || ['Column A'], rows: padded.slice(1).length ? padded.slice(1) : [Array(width).fill('')] };
   };
   let chosen = null; // of several files opened in a row, the last one counts
-  const work = () => { syncSheet(); return JSON.stringify(sheets); };
   const adoptFile = (file, before, list, label) => {
     if (file !== chosen) return;
-    if (work() === before) { autosave.startNew(); adoptSheets(list, label); }
+    storeTyping();
+    if (changes === before) { autosave.startNew(); adoptSheets(list, label); }
     else say(`${file.name} was not opened, because you changed the table in the meantime. Open it again to replace the table.`);
   };
   const loadXlsx = async (file, bytes, before) => {
@@ -914,7 +1136,8 @@ export function mountDataStudio(host) {
   onFiles($('[data-open]'), async ([file]) => {
     const ext = file.name.split('.').at(-1).toLowerCase();
     chosen = file;
-    const before = work();
+    storeTyping();
+    const before = changes;
     say(`Opening ${file.name}…`);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -1025,21 +1248,20 @@ export function mountDataStudio(host) {
       data = nrows ? Array.from({ length: nrows }, () => Array(cols).fill('')) : [Array(cols).fill('')];
     }
     syncSheet();
-    sheets.push({ name, headers: hdrs, rows: data });
-    activeSheet = sheets.length - 1;
-    headers = hdrs; rows = data;
-    viewRows = null; sortState = null; sel = { r: 0, c: 0 };
-    undoStack = []; redoStack = [];
-    renderSheetTabs();
-    renderGrid();
-    selectCell(0, 0);
+    const before = place();
+    sheets = [...sheets, { name, headers: hdrs, rows: data }];
+    openSheet(sheets.length - 1);
+    commit('New sheet', before);
     closeCreateDialog();
     say(`Created sheet "${name}" — ${rows.length} rows × ${headers.length} columns.`);
   });
   $('[data-sheet-rename]').addEventListener('click', () => {
     const name = $('[data-sheet-name]').value.trim();
     if (!name) { say('Type a sheet name first.'); return; }
-    sheets[activeSheet].name = name;
+    if (name !== sheets[activeSheet].name) {
+      sheets = sheets.with(activeSheet, { ...sheets[activeSheet], name });
+      commit('Rename sheet', place(), { still: true });
+    }
     renderSheetTabs();
     updateStats();
     say(`Sheet renamed to "${name}".`);
@@ -1053,39 +1275,44 @@ export function mountDataStudio(host) {
   host.querySelectorAll('[data-data-tool]').forEach(btn => btn.addEventListener('click', () => setDataTool(btn.dataset.dataTool)));
   $('[data-grid-zoom]').addEventListener('input', e => {
     const v = Number(e.target.value);
-    $('[data-grid-scroll]').style.fontSize = v + '%';
+    scroller.style.setProperty('--grid-zoom', v / 100);
     $('[data-grid-zoom-pct]').textContent = v + '%';
+    measureRows();
+    drawRows();
   });
-  const gridBody = $('[data-grid-body]');
+  const cursorKeys = (key, page) => ({ Enter: [1, 0], ArrowDown: [1, 0], ArrowUp: [-1, 0], ArrowRight: [0, 1], ArrowLeft: [0, -1], PageDown: [page, 0], PageUp: [-page, 0] })[key];
   gridBody.addEventListener('keydown', e => {
-    const t = e.target;
-    if (!t.dataset?.cellR) return;
+    const t = e.target, mod = e.ctrlKey || e.metaKey;
+    if (!t.dataset.cellR || e.isComposing) return;
     const r = Number(t.dataset.cellR), c = Number(t.dataset.cellC);
-    let nr = r, nc = c;
-    if (e.key === 'ArrowDown' || e.key === 'Enter') nr = r + 1;
-    else if (e.key === 'ArrowUp') nr = r - 1;
-    else if (e.key === 'ArrowRight') nc = c + 1;
-    else if (e.key === 'ArrowLeft') nc = c - 1;
-    else return;
-    e.preventDefault();
-    const list = displayRows();
-    const targetRow = viewRows ? viewRows.indexOf(clampN(nr, 0, rows.length - 1)) : nr;
-    if (e.key === 'Enter' || e.key === 'ArrowDown') {
-      const nextIdx = list.indexOf(rows[r]) + 1;
-      if (nextIdx >= 0 && nextIdx < list.length) focusCell(viewRows ? viewRows[nextIdx] : nextIdx, c);
-      else if (!viewRows) focusCell(nr, c);
-    } else if (e.key === 'ArrowUp') {
-      const prevIdx = list.indexOf(rows[r]) - 1;
-      if (prevIdx >= 0) focusCell(viewRows ? viewRows[prevIdx] : prevIdx, c);
-    } else {
-      focusCell(r, clampN(nc, 0, headers.length - 1));
+    // What is typed in a cell with several lines goes to the formula bar, which keeps the line breaks.
+    if (t.readOnly && !mod && !e.altKey) {
+      if (e.key === 'Delete' && e.shiftKey) return; // cuts
+      if (e.key.length === 1) { editInBar(t); return; }
+      if (['Backspace', 'Delete', 'F2'].includes(e.key)) {
+        e.preventDefault();
+        if (e.key !== 'F2' && allSelected(t)) storeCell(r, c, ''); else editInBar(t);
+        return;
+      }
     }
-    void targetRow;
+    const at = positionOf(r), end = rowCount() - 1;
+    const page = Math.max(1, Math.floor((scroller.clientHeight - gridHead.offsetHeight) / rowHeight) - 1);
+    const move = mod && e.key === 'Home' ? [-at, -c] : mod && e.key === 'End' ? [end - at, headers.length - 1 - c] : cursorKeys(e.key, page);
+    if (!move) return;
+    e.preventDefault();
+    const next = clampN(at + move[0], 0, end), column = clampN(c + move[1], 0, headers.length - 1);
+    if (next !== at || column !== c) { focusCell(viewRows ? viewRows[next] : next, column); return; }
+    // There is no cell to go to, and only leaving a cell makes the browser report the change.
+    t.dispatchEvent(new Event('change', { bubbles: true }));
+    t.select();
   });
   const shortcuts = bindShortcuts(host, [
     { keys: 'Arrow keys', label: 'Move between cells' }, // handled by the grid
     { keys: 'Enter', label: 'Move down' },
-    ...undoKeys(() => $('[data-undo-btn]').click(), () => $('[data-redo-btn]').click()),
+    { keys: ['PageDown', 'PageUp'], label: 'Move one page' },
+    { keys: ['Ctrl+Home', 'Ctrl+End'], label: 'First or last cell' },
+    { keys: 'Alt+Enter', label: 'New line in the formula bar' },
+    ...undoKeys(undo, redo, { inFields: field => field === bar || gridBody.contains(field) || gridHead.contains(field) }),
   ]);
   const dockModal = document.createElement('div');
   dockModal.className = 'create-dialog dock-dialog';
@@ -1102,8 +1329,8 @@ export function mountDataStudio(host) {
     else if (act === 'add-col') $('[data-add-col]')?.click();
     else if (act === 'del-row') $('[data-del-row]')?.click();
     else if (act === 'del-col') $('[data-del-col]')?.click();
-    else if (act === 'undo') $('[data-undo-btn]')?.click();
-    else if (act === 'redo') $('[data-redo-btn]')?.click();
+    else if (act === 'undo') undo();
+    else if (act === 'redo') redo();
     else if (act === 'clear-filter') $('[data-clear-filter]')?.click();
     else if (act === 'dedupe') $('[data-dedupe]')?.click();
     else if (act === 'clean') $('[data-clean]')?.click();
@@ -1121,10 +1348,13 @@ export function mountDataStudio(host) {
   };
   bindMenus($('[data-menubar]'), runMenuAction);
   setDataTool('select');
-  syncHistBtns();
-  renderSheetTabs();
-  renderGrid();
-  selectCell(0, 0);
+  openSheet(0);
+  resetHistory();
   autosave.restore();
-  return () => { autosave.close(); shortcuts.dispose(); links.clear(); };
+  return () => {
+    chosen = null; // a file that is still being read is not opened any more
+    removeEventListener('resize', drawRows);
+    document.fonts.removeEventListener('loadingdone', measureCells);
+    autosave.close(); shortcuts.dispose(); links.clear();
+  };
 }

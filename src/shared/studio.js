@@ -259,13 +259,14 @@ const keyLabel = keys => [keys].flat().map(name => onMac() ? name.replace('Ctrl'
 //   when: () => Boolean                          only then; the key is left alone otherwise
 //   typing: true or control => Boolean           also while that control has the focus and uses the key
 //   typing: 'undo' or 'redo'                     also in a text field where the browser has nothing to undo or redo
+//   fields: control => Boolean                   with that, only in these text fields
 //   over: true                                   also while a dialog or menu of the Studio is open
 //   no run                                       only listed; something else handles the key
 //   hold: false                                  once per press, however long the key is held
 // A shortcut runs while the focus is in the Studio, or where a click on a canvas leaves it.
 export function bindShortcuts(host, table) {
   const typed = table.some(row => row.typing === 'undo' || row.typing === 'redo') ? watchTyping(host) : null;
-  const allowed = ({ typing }, control) => typeof typing === 'function' ? typing(control)
+  const allowed = ({ typing, fields }, control) => fields && !fields(control) ? false : typeof typing === 'function' ? typing(control)
     : typing === 'undo' ? !typed.canUndo(control) : typing === 'redo' ? !typed.canRedo(control) : typing;
   const covered = entry => {
     if (document.querySelector('dialog[open]')) return true;
@@ -296,10 +297,11 @@ export function bindShortcuts(host, table) {
 }
 
 // The rows for undo and redo. A change made in a dialog can be undone while that dialog is open.
-//   inFields: true   also in text fields. What was typed there last is left to the browser's own undo.
+//   inFields: true   also in text fields, or a function that says in which. What was typed there last is left to the
+//                    browser's own undo.
 export const undoKeys = (undo, redo, { inFields = false } = {}) => [
-  { keys: 'Ctrl+Z', label: 'Undo', run: undo, over: true, typing: inFields && 'undo' },
-  { keys: ['Ctrl+Shift+Z', 'Ctrl+Y'], label: 'Redo', run: redo, over: true, typing: inFields && 'redo' },
+  { keys: 'Ctrl+Z', label: 'Undo', run: undo, over: true, typing: inFields && 'undo', ...(typeof inFields === 'function' && { fields: inFields }) },
+  { keys: ['Ctrl+Shift+Z', 'Ctrl+Y'], label: 'Redo', run: redo, over: true, typing: inFields && 'redo', ...(typeof inFields === 'function' && { fields: inFields }) },
 ];
 
 // Shortcuts of the Studio that is on the page now, for the app's own list of shortcuts.
@@ -384,6 +386,7 @@ export function fileLinks() {
 // ---- Undo history ----
 
 function binarySize(value) {
+  if (typeof value.historyBytes === 'number') return value.historyBytes;
   if (typeof File !== 'undefined' && value instanceof File) return 0; // stays on disk
   if (typeof Blob !== 'undefined' && value instanceof Blob) return value.size;
   if (ArrayBuffer.isView(value)) return value.buffer.byteLength;
@@ -437,7 +440,9 @@ export function sameState(a, b) {
 //   history.commit('Opacity', { merge: 'opacity:3' });   while a slider moves; history.seal() when it is let go
 //
 // capture()   returns a copy of the state: plain data, which may hold canvases, blobs or typed arrays.
-//             Parts that did not change may be the same objects as in the step before.
+//             Parts that did not change may be the same objects as in the step before. A part that is too large to be
+//             walked through at every step, such as a table, can say its own size in `historyBytes`. It is then compared
+//             by identity.
 // restore(state, step)   shows a stored state without changing it. It may be async.
 // limit       number of undo steps kept
 // maxBytes    memory that all steps may hold besides the current one. One undo step always stays.

@@ -641,7 +641,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .grid-scroll { overflow: auto; max-height: calc(52 * var(--vh)); border: 1px solid var(--border); border-radius: 8px; }
 .data-grid { border-collapse: collapse; }
 .data-grid th, .data-grid td { border: 1px solid var(--border); padding: 2px; }
-.data-grid input { width: 118px; background: transparent; border: 1px solid transparent; color: inherit; padding: 3px 5px; border-radius: 4px; }
+.data-grid input { width: 118px; background: transparent; border: 1px solid transparent; color: inherit; padding: 3px; border-radius: 4px; text-overflow: ellipsis; }
 .data-grid input.is-selected { border-color: var(--accent); background: var(--lift); }
 .formula-bar { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
 .formula-bar input { flex: 1; min-width: 0; }
@@ -735,7 +735,13 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .sheet-tab.is-active { border-color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
 .sheet-tab [data-sheet-close] { margin-left: 8px; color: var(--muted); padding: 0 2px; }
 .sheet-tab [data-sheet-close]:hover { color: var(--accent); }
-.data-grid { font-size: 13px; }
+.data-grid { font-size: calc(13px * var(--grid-zoom, 1)); }
+.data-grid :is(input, textarea) { width: calc(118px * var(--grid-zoom, 1)); }
+.data-grid textarea { display: block; background: transparent; border: 1px solid transparent; color: inherit; padding: 3px; border-radius: 4px; resize: vertical; }
+.data-grid .grid-gap td { padding: 0; border-block: 0; }
+.formula-bar { flex: 1; min-width: 160px; position: relative; height: 42px; }
+.formula-bar textarea { position: absolute; inset: 0 0 auto; z-index: 3; width: 100%; line-height: 24px; background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; resize: none; }
+.formula-bar textarea:not(:focus) { overflow: hidden; }
 .data-grid thead th { position: sticky; top: 0; background: var(--panel); z-index: 2; }
 .data-grid th.is-sorted { background: var(--accent-soft); }
 .header-sort { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; padding: 2px 4px; }
