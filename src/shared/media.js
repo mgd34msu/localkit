@@ -31,6 +31,13 @@ export function audioArgs(format, { channels = 2, layout = '', track = 0 } = {})
   if (audioCodecs[format] === 'libopus') return ['-c' + at, 'libopus', '-compression_level' + at, '0', '-b' + at, (channels > 1 ? channels * 64 : 80) + 'k', ...(channels > 2 ? ['-channel_layout' + at, opusLayout(channels, layout)] : [])];
   return ['-c' + at, audioCodecs[format]];
 }
+// Filters for another speed at the same pitch. One filter alone goes from half to double speed without artefacts.
+export function tempoFilter(speed) {
+  const filters = [];
+  for (; speed > 2; speed /= 2) filters.push('atempo=2');
+  for (; speed < .5; speed *= 2) filters.push('atempo=0.5');
+  return [...filters, 'atempo=' + speed].join(',');
+}
 // Encoder arguments for a picture. `quality` is the 0 to 51 scale of H.264, where lower is better.
 // `track` limits them to one video track of the output.
 export function pictureArgs(format, quality = 23, track) {

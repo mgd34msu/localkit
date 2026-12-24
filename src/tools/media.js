@@ -1,7 +1,7 @@
 import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, basename, clamp, precision } from './schema.js';
 import { canvasOf, imageOf, imageBlob, imageCanvas } from './images.js';
 import { packageFiles } from './files.js';
-import { audioArgs, audioTypes, canCopy, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, keepOff, lengthFrom, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, segmentRates, tracksOf, videoArgs, videoTypes } from '../shared/media.js';
+import { audioArgs, audioTypes, canCopy, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, keepOff, lengthFrom, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, segmentRates, tempoFilter, tracksOf, videoArgs, videoTypes } from '../shared/media.js';
 import { decodeText, encodingNote } from '../shared/decode.js';
 import { contentFormat, isAnimated, isPicture, pictureOf } from '../shared/pictures.js';
 import { flattenLayers, psdNotes, readPsdFile } from '../shared/psd.js';
@@ -23,12 +23,6 @@ const audioFormat = choice('format', 'Output format', ['WAV', 'MP3', 'FLAC', 'OG
 const videoFormat = choice('format', 'Output format', ['MP4', 'WebM', 'MKV']);
 export { engineTask };
 const timeline = values => [...(values.start ? ['-ss', String(values.start)] : []), ...(values.duration ? ['-t', String(values.duration)] : [])];
-function tempoFilter(speed) {
-  const filters = [];
-  for (; speed > 2; speed /= 2) filters.push('atempo=2');
-  for (; speed < .5; speed *= 2) filters.push('atempo=0.5');
-  return [...filters, 'atempo=' + speed].join(',');
-}
 // afade treats a length of 0 as its default of one second, so a fade of 0 is left out.
 const fades = (from, to, seconds) => [from > 0 && `afade=t=in:d=${from}`, to > 0 && `afade=t=out:st=${Math.max(0, seconds - to)}:d=${to}`].filter(Boolean).join(',');
 const mediaAudio = {
