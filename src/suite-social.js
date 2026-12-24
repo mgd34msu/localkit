@@ -6,6 +6,7 @@
 // per-platform counters. Undo history covers design edits.
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
+import { imageBlob } from './shared/canvas.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; return a; };
@@ -297,7 +298,6 @@ export function mountSocialStudio(host) {
   }
   function exportBase() { return slug(designName || (subjectName ? subjectName.replace(/\.[^.]+$/, '') : 'social-design')); }
   function compose(pw, ph) { const c = mkCanvas(pw, ph); paintDesign(c.getContext('2d'), pw, ph); return c; }
-  function canvasBlob(c) { return new Promise(res => c.toBlob(res, 'image/png')); }
   function renderTextList() {
     const list = $('[data-text-list]');
     list.innerHTML = texts.map((t, i) => `<div class="social-panel" style="margin:6px 0;${i === selectedText ? 'outline:2px solid #ffb020' : ''}">
@@ -415,7 +415,7 @@ export function mountSocialStudio(host) {
 
   async function exportCurrent() {
     const preset = PRESETS[+$('[data-preset]').value] || PRESETS[0];
-    const blob = await canvasBlob(compose(preset[1], preset[2]));
+    const blob = await imageBlob(compose(preset[1], preset[2]));
     const name = `${exportBase()}-${slug(preset[0])}.png`;
     const a = dl(blob, name);
     a.setAttribute('data-no-library', '');
@@ -431,7 +431,7 @@ export function mountSocialStudio(host) {
   async function exportAll() {
     setStatus('Rendering every platform size…');
     const files = [];
-    for (const [name, w, h] of PRESETS) files.push({ name: `${slug(name)}-${w}x${h}.png`, blob: await canvasBlob(compose(w, h)) });
+    for (const [name, w, h] of PRESETS) files.push({ name: `${slug(name)}-${w}x${h}.png`, blob: await imageBlob(compose(w, h)) });
     const packed = await packageFiles(files, slug(designName || 'social-sizes'));
     const a = dl(packed.blob, packed.name);
     document.body.append(a); a.click(); a.remove();
@@ -446,9 +446,10 @@ export function mountSocialStudio(host) {
   const openExportModal = () => { exportBackdrop.hidden = false; };
   exportBackdrop.querySelector('[data-export-cancel]').addEventListener('click', () => { exportBackdrop.hidden = true; });
   exportBackdrop.addEventListener('pointerdown', e => { if (e.target === exportBackdrop) exportBackdrop.hidden = true; });
-  $('[data-exp-current]').addEventListener('click', exportCurrent);
+  const exporting = run => () => run().catch(error => setStatus('Export failed: ' + error.message));
+  $('[data-exp-current]').addEventListener('click', exporting(exportCurrent));
   $('[data-export-current]').addEventListener('click', openExportModal);
-  $('[data-exp-all]').addEventListener('click', exportAll);
+  $('[data-exp-all]').addEventListener('click', exporting(exportAll));
 
   // Canvas tools act on the preview; panel tools scroll their inspector panel into view.
   const panelTools = { design: 'design', background: 'background', textfx: 'textfx', caption: 'caption' };

@@ -1,0 +1,259 @@
+// Drawing and saving pictures: canvas creation, export with a checked file format, CSS filters that
+// also work in browsers without canvas filters, and helpers for pictures with transparent parts.
+// filterPixels(), flattenPixels() and formatOf() work on plain bytes, so Node can test them.
+import { clamp } from '../tools/schema.js';
+
+export function canvasOf(width, height) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1 || width * height > 64000000 || width > 16384 || height > 16384) throw new Error('Choose image dimensions between 1 and 16,384 pixels, up to 64 megapixels.');
+  return anyCanvas(width, height);
+}
+function anyCanvas(width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width));
+  canvas.height = Math.max(1, Math.round(height));
+  return canvas;
+}
+// A canvas above the browser's limit accepts all drawing calls but stays empty. Call this before drawing.
+export function canvasWorks(canvas) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+  ctx.save();
+  ctx.resetTransform();
+  let works = false;
+  try {
+    ctx.fillRect(canvas.width - 1, canvas.height - 1, 1, 1);
+    works = ctx.getImageData(canvas.width - 1, canvas.height - 1, 1, 1).data[3] > 0;
+    ctx.clearRect(canvas.width - 1, canvas.height - 1, 1, 1);
+  } catch { /* No memory for this size. */ }
+  ctx.restore();
+  return works;
+}
+
+// The picture over a plain background, for file formats without transparency.
+export function flattened(canvas, background = '#ffffff') {
+  const flat = anyCanvas(canvas.width, canvas.height);
+  const ctx = flat.getContext('2d');
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, flat.width, flat.height);
+  ctx.drawImage(canvas, 0, 0);
+  return flat;
+}
+
+// Names the format of image file data from its first bytes, or returns ''.
+export function formatOf(bytes) {
+  const text = (from, to) => String.fromCharCode(...bytes.subarray(from, to));
+  if (text(1, 4) === 'PNG' && bytes[0] === 137) return 'PNG';
+  if (bytes[0] === 255 && bytes[1] === 216) return 'JPEG';
+  if (text(0, 4) === 'RIFF' && text(8, 12) === 'WEBP') return 'WebP';
+  if (text(4, 8) === 'ftyp' && /avi[fs]/.test(text(8, 32))) return 'AVIF';
+  return '';
+}
+// Saves a canvas as 'PNG', 'JPEG', 'WebP' or 'AVIF'. JPEG gets the background color behind transparent parts.
+// Browsers answer with a PNG when they cannot write a format; the bundled encoders take over for WebP and AVIF.
+export async function imageBlob(canvas, format = 'PNG', quality = 90, background = '#ffffff') {
+  const mime = 'image/' + format.toLowerCase();
+  const source = format === 'JPEG' ? flattened(canvas, background) : canvas;
+  let output = await new Promise(resolve => source.toBlob(resolve, mime, quality / 100));
+  if (!output) throw new Error(`The browser could not save a ${format} picture of ${canvas.width} × ${canvas.height} pixels. Choose a smaller size.`);
+  if (formatOf(new Uint8Array(await output.slice(0, 32).arrayBuffer())) !== format) {
+    if (!['AVIF', 'WebP'].includes(format)) throw new Error('This browser does not support ' + format + ' export.');
+    const { default: encode } = format === 'AVIF' ? await import('@jsquash/avif/encode.js') : await import('@jsquash/webp/encode.js');
+    const pixels = source.getContext('2d').getImageData(0, 0, source.width, source.height);
+    output = new Blob([await encode(pixels, { quality })], { type: mime });
+  }
+  return output;
+}
+
+export const hasCanvasFilter = () => 'filter' in CanvasRenderingContext2D.prototype;
+
+// drawImage() with a CSS filter such as 'brightness(120%) blur(3px)'. `area` is what follows the image in
+// drawImage(): x, y, or x, y, width, height, or the source rectangle and then these four.
+// With `repeatEdges` a blur treats the picture as if its border pixels went on forever, so the border
+// neither fades nor becomes transparent, and nothing is drawn outside the area.
+export function drawFiltered(ctx, image, filter, area = [0, 0], { repeatEdges = false } = {}) {
+  const steps = parseFilter(filter);
+  const radius = Math.max(0, ...steps.filter(step => step.name === 'blur').map(step => step.value));
+  if (hasCanvasFilter() && !(repeatEdges && radius)) {
+    ctx.save();
+    ctx.filter = steps.length ? filter : 'none';
+    ctx.drawImage(image, ...area);
+    ctx.restore();
+    return;
+  }
+  if (!steps.length) { ctx.drawImage(image, ...area); return; }
+  const imageWidth = image.videoWidth || image.naturalWidth || image.width, imageHeight = image.videoHeight || image.naturalHeight || image.height;
+  const from = area.length === 8 ? area.slice(0, 4) : [0, 0, imageWidth, imageHeight];
+  let [x, y, width = imageWidth, height = imageHeight] = area.length === 8 ? area.slice(4) : area;
+  if (width < 0) { x += width; width = -width; }
+  if (height < 0) { y += height; height = -height; }
+  if (!width || !height) return;
+  const margin = Math.ceil(radius * 3);
+  const left = Math.floor(x) - margin, top = Math.floor(y) - margin;
+  const wide = Math.ceil(x + width) - Math.floor(x), high = Math.ceil(y + height) - Math.floor(y);
+  const work = anyCanvas(wide + margin * 2, high + margin * 2);
+  const wctx = work.getContext('2d', { willReadFrequently: !hasCanvasFilter() });
+  wctx.imageSmoothingEnabled = ctx.imageSmoothingEnabled;
+  wctx.imageSmoothingQuality = ctx.imageSmoothingQuality;
+  wctx.drawImage(image, ...from, x - left, y - top, width, height);
+  if (repeatEdges && margin) extendEdges(wctx, margin, wide, high);
+  if (hasCanvasFilter()) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, width, height);
+    ctx.clip();
+    ctx.filter = filter;
+    ctx.drawImage(work, left, top);
+    ctx.restore();
+    return;
+  }
+  const pixels = wctx.getImageData(0, 0, work.width, work.height);
+  filterPixels(pixels.data, work.width, work.height, filter);
+  wctx.putImageData(pixels, 0, 0);
+  if (repeatEdges) ctx.drawImage(work, margin, margin, wide, high, left + margin, top + margin, wide, high);
+  else ctx.drawImage(work, left, top);
+}
+function extendEdges(ctx, margin, width, height) {
+  const { canvas } = ctx;
+  ctx.imageSmoothingEnabled = false;
+  const right = margin + width, bottom = margin + height;
+  ctx.drawImage(canvas, margin, margin, 1, height, 0, margin, margin, height);
+  ctx.drawImage(canvas, right - 1, margin, 1, height, right, margin, margin, height);
+  ctx.drawImage(canvas, 0, margin, canvas.width, 1, 0, 0, canvas.width, margin);
+  ctx.drawImage(canvas, 0, bottom - 1, canvas.width, 1, 0, bottom, canvas.width, margin);
+}
+
+// Splits a CSS filter into [{ name, value }] and leaves out steps that change nothing.
+export function parseFilter(filter) {
+  const idle = { brightness: 1, contrast: 1, saturate: 1, 'hue-rotate': 0, blur: 0, grayscale: 0, sepia: 0, invert: 0 };
+  const steps = [...String(filter || '').matchAll(/([a-z-]+)\(\s*([-+.\de]*)\s*(%|deg|px)?\s*\)/gi)].map(([, name, number, unit]) => {
+    const known = name.toLowerCase();
+    if (!(known in idle)) throw new Error('Unknown filter: ' + name);
+    const value = number === '' ? (['hue-rotate', 'blur'].includes(known) ? 0 : 1) : Number(number) / (unit === '%' ? 100 : 1);
+    return { name: known, value: ['grayscale', 'sepia', 'invert'].includes(known) ? clamp(value, 0, 1) : known === 'hue-rotate' ? value : Math.max(0, value) };
+  });
+  return steps.filter(step => step.value !== idle[step.name]);
+}
+// Color matrices from the W3C Filter Effects specification: three rows of red, green, blue and offset.
+function colorMatrix(name, amount) {
+  const same = 1 - amount;
+  switch (name) {
+    case 'brightness': return [amount, 0, 0, 0, 0, amount, 0, 0, 0, 0, amount, 0];
+    case 'contrast': return [amount, 0, 0, 127.5 * same, 0, amount, 0, 127.5 * same, 0, 0, amount, 127.5 * same];
+    case 'invert': return [1 - 2 * amount, 0, 0, 255 * amount, 0, 1 - 2 * amount, 0, 255 * amount, 0, 0, 1 - 2 * amount, 255 * amount];
+    case 'saturate': case 'grayscale': {
+      const s = name === 'saturate' ? amount : same;
+      const [r, g, b] = name === 'saturate' ? [.213, .715, .072] : [.2126, .7152, .0722];
+      return [r + (1 - r) * s, g - g * s, b - b * s, 0, r - r * s, g + (1 - g) * s, b - b * s, 0, r - r * s, g - g * s, b + (1 - b) * s, 0];
+    }
+    case 'sepia': return [
+      .393 + .607 * same, .769 - .769 * same, .189 - .189 * same, 0,
+      .349 - .349 * same, .686 + .314 * same, .168 - .168 * same, 0,
+      .272 - .272 * same, .534 - .534 * same, .131 + .869 * same, 0,
+    ];
+    default: {
+      const cos = Math.cos(amount * Math.PI / 180), sin = Math.sin(amount * Math.PI / 180);
+      return [
+        .213 + cos * .787 - sin * .213, .715 - cos * .715 - sin * .715, .072 - cos * .072 + sin * .928, 0,
+        .213 - cos * .213 + sin * .143, .715 + cos * .285 + sin * .14, .072 - cos * .072 - sin * .283, 0,
+        .213 - cos * .213 - sin * .787, .715 - cos * .715 + sin * .715, .072 + cos * .928 + sin * .072, 0,
+      ];
+    }
+  }
+}
+// Applies a CSS filter to RGBA bytes in place. Supports brightness, contrast, saturate, hue-rotate, blur, grayscale, sepia and invert.
+export function filterPixels(data, width, height, filter) {
+  for (const { name, value } of parseFilter(filter)) {
+    if (name === 'blur') { blurPixels(data, width, height, value); continue; }
+    const m = colorMatrix(name, value);
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      data[i] = m[0] * r + m[1] * g + m[2] * b + m[3];
+      data[i + 1] = m[4] * r + m[5] * g + m[6] * b + m[7];
+      data[i + 2] = m[8] * r + m[9] * g + m[10] * b + m[11];
+    }
+  }
+  return data;
+}
+// Gaussian blur. Colors are weighted by their opacity. Large radii use three box blurs, as browsers do.
+function blurPixels(data, width, height, sigma) {
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[i + 3] / 255;
+    if (alpha < 1) { data[i] *= alpha; data[i + 1] *= alpha; data[i + 2] *= alpha; }
+  }
+  const pass = sigma < 2 ? kernelPass(sigma) : boxPass(sigma);
+  const line = new Float64Array(Math.max(width, height)), spare = new Float64Array(line.length);
+  for (let c = 0; c < 4; c++) {
+    for (let y = 0; y < height; y++) pass(data, (y * width) * 4 + c, 4, width, line, spare);
+    for (let x = 0; x < width; x++) pass(data, x * 4 + c, width * 4, height, line, spare);
+  }
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[i + 3] / 255;
+    if (alpha > 0 && alpha < 1) { data[i] /= alpha; data[i + 1] /= alpha; data[i + 2] /= alpha; }
+  }
+}
+function kernelPass(sigma) {
+  const reach = Math.ceil(sigma * 3);
+  const weights = Array.from({ length: reach * 2 + 1 }, (_, i) => Math.exp(-((i - reach) ** 2) / (2 * sigma * sigma)));
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  return (data, start, step, count, line) => {
+    for (let i = 0; i < count; i++) line[i] = data[start + i * step];
+    for (let i = 0; i < count; i++) {
+      let sum = 0;
+      for (let k = Math.max(0, reach - i), last = Math.min(weights.length, count + reach - i); k < last; k++) sum += weights[k] * line[i + k - reach];
+      data[start + i * step] = sum / total;
+    }
+  };
+}
+function boxPass(sigma) {
+  // Three odd box widths whose combined variance matches the wanted radius.
+  const ideal = Math.sqrt(4 * sigma * sigma + 1);
+  const small = Math.floor(ideal) % 2 ? Math.floor(ideal) : Math.floor(ideal) - 1;
+  const smallCount = Math.round((12 * sigma * sigma - 3 * small * small - 12 * small - 9) / (-4 * small - 4));
+  const reaches = [0, 1, 2].map(i => ((i < smallCount ? small : small + 2) - 1) / 2);
+  return (data, start, step, count, line, spare) => {
+    for (let i = 0; i < count; i++) line[i] = data[start + i * step];
+    let from = line, to = spare;
+    for (const reach of reaches) {
+      let sum = 0;
+      for (let i = 0; i < Math.min(reach, count); i++) sum += from[i];
+      for (let i = 0; i < count; i++) {
+        if (i + reach < count) sum += from[i + reach];
+        if (i - reach - 1 >= 0) sum -= from[i - reach - 1];
+        to[i] = sum / (reach * 2 + 1);
+      }
+      [from, to] = [to, from];
+    }
+    for (let i = 0; i < count; i++) data[start + i * step] = from[i];
+  };
+}
+
+export function isOpaque(data) {
+  for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) return false;
+  return true;
+}
+// Lays RGBA bytes over a plain grey level in place. Without a level, it takes white for mostly dark pictures and
+// black for mostly light ones, so that the picture stays visible. Opaque pictures are left as they are.
+export function flattenPixels(data, level) {
+  let weight = 0, light = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    weight += data[i + 3];
+    light += data[i + 3] * (data[i] * .299 + data[i + 1] * .587 + data[i + 2] * .114);
+  }
+  if (weight === data.length / 4 * 255) return data;
+  const back = level ?? (light < weight * 128 || !weight ? 255 : 0);
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[i + 3] / 255;
+    if (alpha === 1) continue;
+    for (let c = 0; c < 3; c++) data[i + c] = data[i + c] * alpha + back * (1 - alpha);
+    data[i + 3] = 255;
+  }
+  return data;
+}
+// The same for a whole canvas. For tools that look at brightness, such as code scanners and text recognition.
+export function flattenCanvas(canvas, level) {
+  const ctx = canvas.getContext('2d');
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  flattenPixels(pixels.data, level);
+  ctx.putImageData(pixels, 0, 0);
+  return canvas;
+}

@@ -1,0 +1,466 @@
+// Cleaning and shrinking SVG files. readSVG() keeps what the picture needs, including style blocks, style
+// attributes, reused shapes and embedded pictures, and takes out scripts, embedded HTML and everything that
+// points outside the file. cleanCSS(), styleRules(), specificity(), declarations() and withRemovedNotes() can be
+// tested in Node.
+const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink', XML = 'http://www.w3.org/XML/1998/namespace';
+const animations = new Set(['animate', 'animateMotion', 'animateTransform', 'set', 'mpath']);
+const listed = text => text.trim().split(/\s+/);
+
+// CSS may spell any character as an escape, so a check for links has to look at the decoded text.
+const unescapeCSS = text => text.replace(/\\(?:([\da-f]{1,6})\s?|([^\n]))/gi, (_, hex, char) => {
+  if (!hex) return char;
+  const code = parseInt(hex, 16);
+  return code && code < 0x110000 ? String.fromCodePoint(code) : '';
+});
+const unquoted = value => unescapeCSS(value.trim().replace(/^(["'])([\s\S]*)\1$/, '$2')).trim();
+const insideFile = (link, fonts) => link.startsWith('#') || (fonts ? /^data:/i : /^data:image\//i).test(link);
+const outsideNames = /@import|url\(|image-set\(|cross-fade\(|\bsrc\(/gi;
+const bareAddress = /\s*[^\s"']/y;
+const closing = { '(': ')', '[': ']', '{': '}' };
+// Returns the place behind the piece of CSS that starts at `at`: a comment, a quoted text, an escaped character, a
+// bracket with everything in it, or one other character. A bracket that is never closed reaches to the end of the text.
+function pieceEnd(text, at) {
+  const open = [];
+  do {
+    const char = text[at];
+    if (char === '\\') at += 2;
+    else if (char === '"' || char === "'") {
+      for (at++; at < text.length && text[at] !== char && text[at] !== '\n'; at++) if (text[at] === '\\') at++;
+      at++;
+    } else if (char === '/' && text[at + 1] === '*') {
+      const end = text.indexOf('*/', at + 2);
+      at = end < 0 ? text.length : end + 2;
+    } else {
+      if (char === open.at(-1)) open.pop();
+      else if (closing[char]) open.push(closing[char]);
+      at++;
+      // An address without quotes may hold quotes and brackets that mean nothing.
+      bareAddress.lastIndex = at;
+      if (char === '(' && /url\($/i.test(text.slice(Math.max(0, at - 4), at)) && bareAddress.test(text)) {
+        while (at < text.length && text[at] !== ')') at += text[at] === '\\' ? 2 : 1;
+      }
+    }
+  } while (open.length && at < text.length);
+  return Math.min(at, text.length);
+}
+// Splits CSS at a character, but not inside quotes and brackets.
+function splitCSS(text, mark) {
+  const parts = [];
+  let from = 0;
+  for (let at = 0; at < text.length;) {
+    const end = pieceEnd(text, at);
+    if (text[at] === mark) { parts.push(text.slice(from, at)); from = end; }
+    at = end;
+  }
+  return [...parts, text.slice(from)].map(part => part.trim()).filter(Boolean);
+}
+// Takes comments, @import and links that leave the file out of CSS. Returns { css, removed }.
+export function cleanCSS(source) {
+  let text = String(source), removed = 0;
+  // Function names written with escapes only serve to hide a link, so such CSS is decoded first.
+  if (text.includes('\\') && (unescapeCSS(text).match(outsideNames)?.length ?? 0) !== (text.match(outsideNames)?.length ?? 0)) text = unescapeCSS(text);
+  const special = /\\[^a-z]|["']|\/\*|@namespace\b|@import|((?:-webkit-)?(?:url|image-set|cross-fade)|\bsrc)\(/gi;
+  let css = '', at = 0;
+  for (let match; (special.lastIndex = at, match = special.exec(text));) {
+    const [token, name] = match, start = match.index;
+    let end = start + token.length;
+    css += text.slice(at, start);
+    if (token === '/*') { end = pieceEnd(text, start); css += ' '; }
+    else if (token[0] === '@') {
+      while (end < text.length && !/[;{]/.test(text[end])) end = pieceEnd(text, end);
+      if (text[end] === '{') end = pieceEnd(text, end); else if (text[end] === ';') end++;
+      if (/^@namespace/i.test(token)) css += text.slice(start, end); else removed++;
+    } else if (name) {
+      end = pieceEnd(text, end - 1);
+      const link = text.slice(start + token.length, end).replace(/\)$/, '');
+      if (name.toLowerCase() === 'url' && insideFile(unquoted(link), /@font-face/i.test(text.slice(text.lastIndexOf('}', start) + 1, start)))) css += text.slice(start, end);
+      else { removed++; css += 'none'; }
+    } else { end = pieceEnd(text, start); css += text.slice(start, end); }
+    at = end;
+  }
+  return { css: css + text.slice(at), removed };
+}
+// Splits 'a:1;b:url(x;y)' into [['a', '1', important], ...].
+export function declarations(css) {
+  return splitCSS(css, ';').flatMap(part => {
+    const at = part.indexOf(':');
+    if (at < 1) return [];
+    const value = part.slice(at + 1).trim();
+    const important = /\s*!\s*important$/i.test(value);
+    return [[part.slice(0, at).trim().toLowerCase(), value.replace(/\s*!\s*important$/i, ''), important]];
+  });
+}
+// Splits a style sheet without comments into [selector or @name, block] pairs, spelled as in the file.
+export function styleRules(css) {
+  const rules = [];
+  let from = 0;
+  for (let at = 0; at < css.length;) {
+    const end = pieceEnd(css, at), start = () => css.slice(from, at).replace(/^(?:\s|<!--|-->)+/, '').trimEnd();
+    if (css[at] === '{') { rules.push([start(), css.slice(at, end)]); from = end; }
+    else if (css[at] === ';' && start().startsWith('@')) { rules.push([start(), ';']); from = end; }
+    at = end;
+  }
+  return rules;
+}
+// The weight of one CSS selector as a single number: ids count 10000, classes 100, elements 1.
+export function specificity(selector) {
+  let total = 0;
+  let rest = selector.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g, '').replace(/\\(?:[\da-f]{1,6}\s?|[^\n])/gi, 'x').replace(/\[[^\]]*\]/g, () => { total += 100; return ' '; });
+  const inner = /:(not|is|has|matches|-webkit-any|where|nth-child|nth-last-child)\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/i;
+  for (let match; (match = rest.match(inner)); rest = rest.replace(inner, ' ')) {
+    const name = match[1].toLowerCase(), parts = name.startsWith('nth') ? match[2].split(/\bof\b/i).slice(1).join('of') : match[2];
+    if (name.startsWith('nth')) total += 100;
+    if (name !== 'where') total += Math.max(0, ...splitCSS(parts, ',').map(specificity));
+  }
+  const count = pattern => { let found = 0; rest = rest.replace(pattern, () => { found++; return ' '; }); return found; };
+  return total + count(/#[^\s>+~.:#[|*]+/g) * 10000 + count(/::[\w-]+/g) + count(/\.[^\s>+~.:#[|*]+/g) * 100 + count(/:[\w-]+(?:\([^)]*\))?/g) * 100 + count(/[^\s>+~|*,]+/g);
+}
+
+// Reads an SVG file as text in the encoding that it names.
+export async function svgText(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const mark = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : '';
+  const named = String.fromCharCode(...bytes.subarray(0, 200)).match(/^\s*<\?xml[^>]*\bencoding\s*=\s*["']([\w.:-]+)["']/i)?.[1];
+  try { return new TextDecoder(mark || (/^utf-?16/i.test(named || '') ? 'utf-8' : named) || 'utf-8').decode(bytes); }
+  catch { return new TextDecoder().decode(bytes); }
+}
+
+function parseSVG(source) {
+  const text = String(source).replace(/^\uFEFF/, '').trim();
+  const parsed = new DOMParser().parseFromString(text, 'image/svg+xml');
+  const root = parsed.documentElement;
+  if (root.localName === 'svg' && root.namespaceURI === SVG && !parsed.getElementsByTagNameNS('*', 'parsererror').length) return root;
+  // Markup copied from a web page may lack the namespace or closing tags. The HTML reader accepts it.
+  return new DOMParser().parseFromString(text, 'text/html').querySelector('svg');
+}
+
+// Parts of selectors that look at the address of a link. Quoted texts and escaped characters come first, to pass over them.
+const linkParts = /\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|:(?:(?:-webkit-)?any-)?link(?![\w-])|\[\s*(?:[\w*-]*\|)?href\s*(?:[~|^$*]?=(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^\]"'])*)?\]/gi;
+const linkMark = 'data-link-rule';
+// Links lose their address and browsers do not match :link in pictures. So the elements that such a part of a selector
+// matches get a mark, and the selector looks for the mark, which weighs the same.
+function markLinks(source, sheets) {
+  const parts = new Map(), marks = new Map();
+  for (const [style, sheet] of sheets) {
+    const css = sheet.css.replace(linkParts, part => {
+      if (!/^[:[]/.test(part)) return part;
+      if (!parts.has(part)) {
+        let nodes = null;
+        try { nodes = source.querySelectorAll(part.startsWith(':') ? 'a[*|href]' : part.replace(/^\[\s*[\w-]+\|(?!=)/, '[*|')); } catch { /* The browser cannot read it, so it stays as it is. */ }
+        parts.set(part, nodes && parts.size + 1);
+        for (const node of nodes ?? []) marks.set(node, [...marks.get(node) ?? [], parts.size]);
+      }
+      return parts.get(part) ? `[${linkMark}~="${parts.get(part)}"]` : part;
+    });
+    sheets.set(style, { ...sheet, css });
+  }
+  return marks;
+}
+// Rebuilds a tree without namespace prefixes, editor data and links that leave the file. It works through a list
+// and does not call itself, because files with thousands of nested groups exist.
+function copyTree(source, target, context) {
+  const sheets = context.sheets = new Map([...source.getElementsByTagNameNS(SVG, 'style')].map(node => [node, cleanCSS(node.textContent)]));
+  // Rules that count positions or look at neighbours need something in the place of every element that is left out.
+  const counted = context.counted = [...sheets.values()].some(({ css }) => /:(?:nth|first|last|only)-|:empty|[+~]/i.test(css));
+  context.marks = markLinks(source, sheets);
+  const root = copyElement(source, target, context);
+  const open = [[source, root]];
+  for (let next; (next = open.pop());) {
+    const [node, copy] = next;
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3 || child.nodeType === 4) copy.append(target.createTextNode(child.data));
+      else if (child.nodeType === 1) {
+        const inner = child.namespaceURI === SVG ? copyElement(child, target, context) : null;
+        if (inner) {
+          copy.append(inner);
+          if (inner.localName !== 'style') open.push([child, inner]);
+        } else if (counted && copy.localName !== 'switch') copy.append(target.createElementNS(SVG, 'metadata'));
+      }
+    }
+  }
+  return root;
+}
+// Copies one element with its attributes. Only a style block is copied with its contents.
+function copyElement(node, target, { removed, still, depth, sheets, marks }) {
+  const name = node.localName;
+  if (name === 'script') { removed.add('scripts'); return null; }
+  if (/^foreignobject$/i.test(name)) { removed.add('embedded HTML'); return null; }
+  if (name === 'metadata' || still && animations.has(name)) return null;
+  const copy = target.createElementNS(SVG, name);
+  for (const { namespaceURI: space, localName, name: full, value } of node.attributes) {
+    if (/^on/i.test(localName)) { removed.add('scripts'); continue; }
+    if (space && space !== XLINK && space !== XML || full.startsWith('xmlns') || !space && full.includes(':')) continue;
+    let clean = value;
+    if (localName === 'href') {
+      clean = embedded(value.trim(), /^(image|feImage)$/.test(name), { removed, still, depth });
+      if (clean === null && name === 'a') {
+        // A link stays as an element without a target, so that its position and colors still apply to what is in it.
+        // A picture has no links, so nothing is missing there.
+        if (!still && !depth && value.trim()) removed.add('link addresses');
+        continue;
+      }
+      if (clean === null) { removed.add(name === 'image' || name === 'feImage' ? 'pictures from outside the file' : 'links to other files'); continue; }
+    } else if (localName === 'style' || !space && value.includes('(') || value.includes('\\')) {
+      const result = cleanCSS(value);
+      if (result.removed) {
+        removed.add('links to other files');
+        if (localName !== 'style') continue;
+      }
+      if (localName === 'style') clean = result.css;
+    }
+    if (animations.has(name) && localName === 'attributeName' && /^(?:.*:)?(?:href|on.*)$/i.test(value.trim())) return null;
+    if (space === XLINK) copy.setAttributeNS(XLINK, 'xlink:' + localName, clean);
+    else if (space === XML) copy.setAttributeNS(XML, 'xml:' + localName, clean);
+    else copy.setAttributeNS(null, full, clean);
+  }
+  if (name === 'style') {
+    const type = node.getAttribute('type');
+    if (type && !/^text\/css\b/i.test(type.trim())) return null;
+    const result = sheets.get(node);
+    if (result.removed) removed.add('links to other files');
+    copy.textContent = result.css.trim();
+    return copy.textContent ? copy : null;
+  }
+  if (marks.has(node)) copy.setAttributeNS(null, linkMark, marks.get(node).join(' '));
+  return copy;
+}
+// Returns the link when it stays inside the file, or null.
+function embedded(link, picture, { removed, still, depth }) {
+  if (link.startsWith('#')) return link;
+  if (!picture || !/^data:image\//i.test(link)) return null;
+  const comma = link.indexOf(',');
+  if (comma < 0) return null;
+  if (!/^data:image\/svg/i.test(link)) return link;
+  if (depth > 3) return null;
+  try {
+    const body = /;\s*base64\s*$/i.test(link.slice(0, comma)) ? new TextDecoder().decode(Uint8Array.from(atob(decodeURIComponent(link.slice(comma + 1)).replace(/\s/g, '')), char => char.charCodeAt(0))) : decodeURIComponent(link.slice(comma + 1));
+    const inner = parseSVG(body);
+    const doc = document.implementation.createDocument(SVG, 'svg');
+    return 'data:image/svg+xml,' + encodeURIComponent(new XMLSerializer().serializeToString(copyTree(inner, doc, { removed, still, depth: depth + 1 })));
+  } catch { return null; }
+}
+// Shapes that reuse shapes that reuse shapes can grow without limit and freeze the browser.
+function checkReuse(root) {
+  const byId = new Map([...root.querySelectorAll('[id]')].map(node => [node.id, node]));
+  const partsOf = node => {
+    const target = node.localName === 'use' && byId.get((node.getAttribute('href') ?? node.getAttributeNS(XLINK, 'href') ?? '').slice(1));
+    return target ? [...node.children, target] : [...node.children];
+  };
+  // Every element is met twice: first its parts are put on the list, then their sizes are added up.
+  const sizes = new Map(), added = new Set(), open = [root];
+  while (open.length) {
+    const node = open.at(-1), parts = partsOf(node);
+    if (!sizes.has(node)) {
+      sizes.set(node, 0);
+      for (const part of parts) if (!sizes.has(part)) open.push(part);
+    } else {
+      open.pop();
+      if (!added.has(node)) sizes.set(node, parts.reduce((total, part) => total + sizes.get(part), 1));
+      added.add(node);
+    }
+  }
+  if (sizes.get(root) > 1000000) throw new Error('This SVG reuses its shapes more than a million times, which is too much for a browser to draw.');
+}
+const moreAttributes = listed(`from to requiredextensions limitingconeangle pointsatx pointsaty pointsatz fr marker font cursor side calcmode unicode-bidi
+  white-space text-overflow glyph-orientation-vertical glyph-orientation-horizontal enable-background mix-blend-mode isolation inline-size
+  font-kerning font-feature-settings font-variation-settings line-height text-align`);
+
+// Returns { markup, removed }: clean SVG text and plain names for what had to be left out. `still` also drops animations.
+export async function readSVG(source, { still = false } = {}) {
+  const parsed = parseSVG(source);
+  if (!parsed) throw new Error('Enter a valid SVG document.');
+  const { default: purifier } = await import('dompurify');
+  const removed = new Set();
+  const target = document.implementation.createDocument(SVG, 'svg');
+  if ([...parsed.ownerDocument.childNodes].some(node => node.nodeType === 7 && node.target === 'xml-stylesheet')) removed.add('linked style sheets');
+  const context = { removed, still, depth: 0 };
+  const copy = copyTree(parsed, target, context);
+  const cleaner = context.counted ? purifier(window) : purifier;
+  if (context.counted) cleaner.addHook('uponSanitizeElement', (node, { tagName, allowedTags }) => {
+    if (node.nodeType === 1 && node.namespaceURI === SVG && !allowedTags[tagName]) node.before(node.ownerDocument.createElementNS(SVG, 'metadata'));
+  });
+  const body = cleaner.sanitize(copy, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    ADD_TAGS: ['use', 'style', 'metadata', ...[...animations].map(name => name.toLowerCase())],
+    ADD_ATTR: moreAttributes,
+    ADD_DATA_URI_TAGS: ['image', 'feimage'],
+    FORBID_TAGS: ['foreignobject', 'script'],
+    FORBID_ATTR: ['src', 'srcset', 'xml:base'],
+    KEEP_CONTENT: false,
+    SANITIZE_DOM: false, // The result is a file and never part of this page, so ids such as "title" do no harm.
+    RETURN_DOM: true,
+  });
+  const root = body.firstElementChild;
+  if (root?.localName !== 'svg') throw new Error('Enter a valid SVG document.');
+  checkReuse(root);
+  if ([...root.querySelectorAll('*')].some(node => node.hasAttributeNS(XLINK, 'href'))) root.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:xlink', XLINK);
+  return { markup: new XMLSerializer().serializeToString(root), removed: [...removed] };
+}
+export const removedNote = (removed, name = 'this SVG') => removed.length ? `Left out of ${name}: ${removed.join(', ')}.` : undefined;
+
+// What imageOf() had to leave out of each SVG file, so that every tool can say it, whatever else its result holds.
+const leftOut = new WeakMap();
+export const rememberRemoved = (file, removed) => { if (removed.length) leftOut.set(file, removed); };
+// Returns the tools with a run() that adds the note about left-out parts to the result.
+export const withRemovedNotes = tools => Object.fromEntries(Object.entries(tools).map(([id, item]) => [id, !item.run || !item.fields?.some(field => field.type === 'files') ? item : { ...item, async run(values, ...rest) {
+  const chosen = Object.values(values).flat().filter(value => value instanceof Blob);
+  for (const file of chosen) leftOut.delete(file);
+  const result = await item.run(values, ...rest);
+  const changed = [...new Set(chosen)].filter(file => leftOut.has(file));
+  if (!changed.length) return result;
+  const notes = changed.slice(0, 5).map(file => removedNote(leftOut.get(file), chosen.length > 1 ? file.name : undefined));
+  if (changed.length > 5) notes.push(`Parts were also left out of ${changed.length - 5} more SVG files.`);
+  const shown = result && typeof result === 'object' ? result : { text: String(result ?? '') };
+  return { ...shown, note: [shown.note, ...notes].filter(Boolean).join(' ') };
+} }]));
+
+const presentation = new Set(listed(`alignment-baseline baseline-shift clip-path clip-rule color color-interpolation color-interpolation-filters
+  color-rendering cursor direction display dominant-baseline fill fill-opacity fill-rule filter flood-color flood-opacity font-family font-size
+  font-size-adjust font-stretch font-style font-variant font-weight image-rendering letter-spacing lighting-color marker-end marker-mid marker-start
+  mask mask-type opacity overflow paint-order pointer-events shape-rendering stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset
+  stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width text-anchor text-decoration text-rendering unicode-bidi vector-effect
+  visibility word-spacing writing-mode`));
+const shorthands = { font: listed('font-style font-variant font-weight font-stretch font-size font-family'), marker: listed('marker-start marker-mid marker-end') };
+const withoutEffect = { 'mix-blend-mode': 'normal', isolation: 'auto', 'text-indent': '0px', 'text-align': 'start', 'text-transform': 'none', 'text-orientation': 'mixed', 'line-height': '' };
+
+// Turns style blocks and style attributes into plain attributes. Returns the document, the font rules to put back, and
+// whether everything could be turned. Hover rules, media queries, animations and variables cannot.
+function inlineStyles(markup) {
+  const document = new DOMParser().parseFromString(markup, 'image/svg+xml');
+  const blocks = [...document.querySelectorAll('style')];
+  const styled = [...document.querySelectorAll('[style]')];
+  if (!blocks.length && !styled.length) return { document, fonts: '', complete: true };
+  if (/\bvar\(|(?:^|[;{\s])--[\w-]+\s*:/.test(markup)) return { document, fonts: '', complete: false };
+  const probe = new CSSStyleSheet();
+  probe.insertRule('x{}');
+  // The browser reads the values, so that mistakes are dropped as they are on screen. A style attribute of an SVG
+  // element accepts lengths without a unit and a style block does not, so each is read in its own way.
+  const read = (css, style = probe.cssRules[0].style) => {
+    style.cssText = css;
+    return declarations(style.cssText).flatMap(([name, value, important]) => (shorthands[name] || [name]).map(part => [part, shorthands[name] ? style.getPropertyValue(part) : value, important]));
+  };
+  const matched = new Map(), fonts = [], sheet = new CSSStyleSheet();
+  let order = 0;
+  for (const block of blocks) {
+    if (block.getAttribute('media') && !/^(all|screen)$/i.test(block.getAttribute('media').trim())) return { document, fonts: '', complete: false };
+    // Browsers return the selectors of such a sheet in lower case, which finds no linearGradient. So each rule is read
+    // by itself and its selector is taken from the file. Prefixes have to be known to every rule.
+    let namespaces = '', known = 0;
+    for (const [start, body] of styleRules(block.textContent)) {
+      sheet.replaceSync(namespaces + start + body);
+      const rule = sheet.cssRules[known];
+      if (!rule) continue;
+      if (rule instanceof CSSFontFaceRule) { fonts.push(rule.cssText); continue; }
+      if (!(rule instanceof CSSStyleRule)) {
+        if (/^@namespace/i.test(rule.cssText) && (rule.prefix || rule.namespaceURI === SVG)) { namespaces += start + body; known++; continue; }
+        return { document, fonts: '', complete: false };
+      }
+      if (rule.cssRules?.length || /:(?!root\b|not\(|is\(|where\(|nth-|first-|last-|only-|empty\b)/i.test(start.replace(/\\[\s\S]|"[^"]*"|'[^']*'/g, ''))) return { document, fonts: '', complete: false };
+      const values = read(rule.style.cssText);
+      for (const selector of splitCSS(start, ',')) {
+        const weight = specificity(selector);
+        order++;
+        // querySelectorAll() knows no namespace prefixes. The browser that shows the file does, so the block stays.
+        let nodes;
+        try { nodes = document.querySelectorAll(selector); }
+        catch { return { document, fonts: '', complete: false }; }
+        const classes = [...selector.matchAll(/\.((?:\\[\da-f]{1,6}\s?|\\[^\n]|[^\s>+~.:#[|*()\\])+)/gi)].map(([, name]) => unescapeCSS(name));
+        for (const node of nodes) {
+          if (!matched.has(node)) matched.set(node, []);
+          matched.get(node).push({ weight, order, values, classes });
+        }
+      }
+    }
+  }
+  for (const node of styled) {
+    if (!matched.has(node)) matched.set(node, []);
+    matched.get(node).push({ weight: Infinity, order: 0, values: read(node.getAttribute('style'), node.style) });
+  }
+  let complete = true;
+  for (const [node, rules] of matched) {
+    rules.sort((a, b) => a.weight === b.weight ? a.order - b.order : a.weight - b.weight);
+    const result = new Map();
+    for (const wanted of [false, true]) for (const { values } of rules) for (const [name, value, important] of values) if (important === wanted) result.set(name, value);
+    const rest = [];
+    for (const [name, value] of result) {
+      const plain = value.replace(/url\("(#[\w.:-]+)"\)/g, 'url($1)');
+      if (presentation.has(name)) node.setAttribute(name, plain);
+      else if (!(name in withoutEffect) || withoutEffect[name] && withoutEffect[name] !== value) rest.push(`${name}:${plain}`);
+    }
+    if (rest.length) { node.setAttribute('style', rest.join(';')); complete = false; }
+    else node.removeAttribute('style');
+    // Class names that did their work go. Others may be used by the page that will show the picture.
+    node.classList.remove(...rules.flatMap(rule => rule.classes ?? []));
+    if (!node.classList.length) node.removeAttribute('class');
+  }
+  for (const block of blocks) block.remove();
+  if (complete) for (const node of document.querySelectorAll(`[${linkMark}]`)) node.removeAttribute(linkMark);
+  return { document, fonts: fonts.join(''), complete };
+}
+function deepest(document) {
+  const depths = new Map();
+  let most = 0;
+  for (const node of document.querySelectorAll('*')) {
+    const depth = (depths.get(node.parentNode) ?? 0) + 1;
+    depths.set(node, depth);
+    if (depth > most) most = depth;
+  }
+  return most;
+}
+
+// svgo merges groups with what is in them. These values mean something else after that: sizes and weights that depend on
+// the parent, and an opacity or a mask that applies twice.
+const dependent = new Set(listed('font-size font-weight letter-spacing word-spacing stroke-width stroke-dasharray stroke-dashoffset'));
+const depends = ([name, value]) => /^(?:inherit|unset|revert|revert-layer)$/i.test(value) || dependent.has(name) && /[\d.](?:em|ex|ch|cap|ic|lh|%)|^(?:larger|smaller|bolder|lighter)$/i.test(value);
+const mergeable = node => ![node, ...node.children].some(part => Object.entries(part.attributes ?? {}).some(depends))
+  && !(node.children.length === 1 && ['opacity', 'mask'].some(name => node.attributes[name] != null && node.children[0].attributes?.[name] != null));
+const carefully = {
+  collapseGroups: ({ exit }) => ({ exit: (node, parent) => { if (!Object.keys(node.attributes).length || mergeable(node)) exit(node, parent); } }),
+  moveElemsAttrsToGroup: ({ exit }) => ({ exit: (node, parent) => { if (mergeable(node)) exit(node, parent); } }),
+  // Takes out attributes that repeat a value of the parent, so it must not see these. It also knows no href on links.
+  removeUnknownsAndDefaults: ({ enter }) => ({ enter(node, parent) {
+    const kept = Object.entries(node.attributes).filter(entry => depends(entry) || node.name === 'a' && entry[0] === 'href');
+    for (const [name] of kept) delete node.attributes[name];
+    const answer = enter(node, parent);
+    Object.assign(node.attributes, Object.fromEntries(kept));
+    return answer;
+  } }),
+};
+const carefulPlugins = preset => preset.plugins.map(plugin => !carefully[plugin.name] ? plugin : { name: plugin.name, fn: (...input) => {
+  const visitor = plugin.fn(...input);
+  return { ...visitor, element: { ...visitor.element, ...carefully[plugin.name](visitor.element) } };
+} });
+
+// Shrinks clean SVG text with svgo. svgo never gets a style block: it becomes extremely slow with some of them.
+export async function shrinkSVG(markup) {
+  const { builtinPlugins, optimize } = await import('svgo/browser');
+  const { document, fonts, complete } = inlineStyles(markup);
+  const blocks = [...document.querySelectorAll('style')].map(block => {
+    const { textContent } = block;
+    block.textContent = '';
+    return textContent;
+  });
+  const animated = document.querySelector([...animations].join());
+  let depth = deepest(document);
+  if (depth > 60 && complete && !animated) {
+    for (const group of document.querySelectorAll('g')) {
+      if (group.attributes.length || !/^(svg|g)$/.test(group.parentNode.localName)) continue;
+      while (group.firstChild) group.before(group.firstChild);
+      group.remove();
+    }
+    depth = deepest(document);
+  }
+  const input = new XMLSerializer().serializeToString(document.documentElement);
+  // Steps that merge, move or rename elements need to know every style, and compare each element with all its parents.
+  // svgo calls itself for every level, so it gets no file with more levels than a browser's call stack can take.
+  const small = depth > 800 ? input : optimize(input, complete && !animated && depth <= 60 ? { multipass: true, plugins: carefulPlugins(builtinPlugins.find(({ name }) => name === 'preset-default')) } : { plugins: ['cleanupAttrs', 'convertColors', 'cleanupNumericValues'] }).data;
+  if (!fonts && !blocks.length) return small;
+  const result = new DOMParser().parseFromString(small, 'image/svg+xml');
+  for (const [index, block] of [...result.querySelectorAll('style')].entries()) block.textContent = blocks[index].replace(/\s+/g, ' ');
+  if (fonts) {
+    const block = result.createElementNS(SVG, 'style');
+    block.textContent = fonts;
+    result.documentElement.prepend(block);
+  }
+  return new XMLSerializer().serializeToString(result.documentElement);
+}

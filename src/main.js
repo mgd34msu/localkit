@@ -9,9 +9,10 @@ import { packageFiles } from './tools/files.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 import { openShownLink } from './shared/render.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
+import { withRemovedNotes } from './shared/svg.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
-const definitions = Object.assign({}, ...Object.values(modules).filter(Boolean));
+const definitions = withRemovedNotes(Object.assign({}, ...Object.values(modules).filter(Boolean)));
 function loadCustomTools() {
   const defs = {};
   const meta = new Map();

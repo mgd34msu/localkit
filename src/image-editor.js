@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
+import { drawFiltered, imageBlob, isOpaque } from './shared/canvas.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
 // clone/heal, adjustments, pixel filters, history. Document model: doc-size
 // raster layer canvases plus vector text/shape descriptors, composited
@@ -12,7 +13,7 @@ const psdBlendToEditor = mode => PSD_BLEND_FROM[String(mode || '').toLowerCase()
 const editorBlendToPsd = blend => blend === 'source-over' ? 'normal' : String(blend || 'source-over').replace(/-/g, ' ');
 const BLEND_LABELS = { 'source-over': 'Normal', 'color-dodge': 'Color dodge', 'color-burn': 'Color burn', 'hard-light': 'Hard light', 'soft-light': 'Soft light' };
 const DEFAULT_FILTER = () => ({ brightness: 100, contrast: 100, saturation: 100, hue: 0, blur: 0, gray: 0, sepia: 0, invert: false });
-const filterString = f => `brightness(${f.brightness}%) contrast(${f.contrast}%) saturate(${f.saturation}%) hue-rotate(${f.hue}deg) blur(${f.blur}px) grayscale(${f.gray}%) sepia(${f.sepia}%)${f.invert ? ' invert(100%)' : ''}`;
+const filterString = f => filterIsDefault(f) ? '' : `brightness(${f.brightness}%) contrast(${f.contrast}%) saturate(${f.saturation}%) hue-rotate(${f.hue}deg) blur(${f.blur}px) grayscale(${f.gray}%) sepia(${f.sepia}%)${f.invert ? ' invert(100%)' : ''}`;
 const filterIsDefault = f => f.brightness === 100 && f.contrast === 100 && f.saturation === 100 && f.hue === 0 && f.blur === 0 && f.gray === 0 && f.sepia === 0 && !f.invert;
 const EFFECTS = [
   ['Original', {}], ['B&W', { gray: 100, contrast: 115 }], ['Sepia', { sepia: 85, contrast: 105 }],
@@ -147,6 +148,7 @@ export function mountImageEditor(host) {
     <div class="editor-group editor-export"><strong>Export</strong>
       <label>Format <select data-format><option value="image/png">PNG</option><option value="image/jpeg">JPEG</option><option value="image/webp">WebP</option><option value="psd">Photoshop PSD (.psd)</option></select></label>
       <label>Quality <input type="range" data-quality min="1" max="100" value="92"><span data-quality-value>92</span></label>
+      <label data-export-background hidden>Background <input type="color" value="#ffffff"> <span class="muted">JPEG has no transparency</span></label>
       <button type="button" class="button primary-button" data-export>Download image</button>
       <span data-export-link></span>
     </div>
@@ -257,17 +259,17 @@ export function mountImageEditor(host) {
     }
     return { x: s.x, y: s.y, w: s.w, h: s.h };
   };
+  // Blurring a layer that fills the document must not make the borders of the document transparent.
+  const fillsDocument = (x, y, width, height) => x <= 0 && y <= 0 && x + width >= doc.w && y + height >= doc.h;
   const renderLayerInto = (ctx, l) => {
     if (l.kind === 'raster' && l.canvas) {
-      ctx.save();
-      ctx.filter = filterString(l.filter);
       const tf = l._tf;
       const dw = l.canvas.width * (tf ? tf.sx : 1);
       const dh = l.canvas.height * (tf ? tf.sy : 1);
       const cx = (tf ? tf.cx : l.x + dw / 2) + (tf ? tf.dx : 0);
       const cy = (tf ? tf.cy : l.y + dh / 2) + (tf ? tf.dy : 0);
-      ctx.drawImage(l.canvas, cx - dw / 2, cy - dh / 2, dw, dh);
-      ctx.restore();
+      const x = cx - dw / 2, y = cy - dh / 2;
+      drawFiltered(ctx, l.canvas, filterString(l.filter), [x, y, dw, dh], { repeatEdges: fillsDocument(x, y, dw, dh) });
     } else if (l.kind === 'text') drawTextInto(ctx, l);
     else if (l.kind === 'shape') drawShapeInto(ctx, l);
   };
@@ -622,8 +624,7 @@ export function mountImageEditor(host) {
     if (filterIsDefault(l.filter)) return;
     const t = mkCanvas(l.canvas.width, l.canvas.height);
     const tctx = t.getContext('2d');
-    tctx.filter = filterString(l.filter);
-    tctx.drawImage(l.canvas, 0, 0);
+    drawFiltered(tctx, l.canvas, filterString(l.filter), [0, 0], { repeatEdges: fillsDocument(l.x, l.y, t.width, t.height) });
     const ctx = l.canvas.getContext('2d');
     ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
     ctx.drawImage(t, 0, 0);
@@ -770,8 +771,7 @@ export function mountImageEditor(host) {
     } else if (op === 'Feather') {
       const soft = mkCanvas(doc.w, doc.h);
       const sctx2 = soft.getContext('2d');
-      sctx2.filter = 'blur(6px)';
-      sctx2.drawImage(mask, 0, 0);
+      drawFiltered(sctx2, mask, 'blur(6px)');
       selection = { mask: soft };
     } else if (op === 'Copy to new layer') {
       const copy = rasterLayer('Selection copy', maskedRegion(l.canvas, mask));
@@ -834,11 +834,11 @@ export function mountImageEditor(host) {
     const ctx = l.canvas.getContext('2d');
     const r = size / 2;
     ctx.save();
-    if (heal) { ctx.filter = 'blur(3px)'; ctx.globalAlpha = 0.55; }
+    if (heal) ctx.globalAlpha = 0.55;
     ctx.beginPath();
     ctx.arc(to.x, to.y, r, 0, Math.PI * 2);
     ctx.clip();
-    ctx.drawImage(cloneStamp, from.x - cloneOffset.x - r, from.y - cloneOffset.y - r, size, size, to.x - r, to.y - r, size, size);
+    drawFiltered(ctx, cloneStamp, heal ? 'blur(3px)' : '', [from.x - cloneOffset.x - r, from.y - cloneOffset.y - r, size, size, to.x - r, to.y - r, size, size]);
     ctx.restore();
   };
   stage.addEventListener('pointerdown', event => {
@@ -1688,12 +1688,14 @@ export function mountImageEditor(host) {
   document.addEventListener('paste', onPaste);
   const qualityInput = $('[data-quality]');
   qualityInput.addEventListener('input', () => { $('[data-quality-value]').textContent = qualityInput.value; });
+  $('[data-format]').addEventListener('change', event => { $('[data-export-background]').hidden = event.target.value !== 'image/jpeg'; });
   $('[data-export]').addEventListener('click', async () => {
     if (!layers.length) { say('Open an image first.'); return; }
     render();
     const format = $('[data-format]').value;
     let blob = null;
     let fileName = 'edited-image.png';
+    let filled = false;
     if (format === 'psd') {
       try {
         const { writePsd } = await import('ag-psd');
@@ -1731,7 +1733,10 @@ export function mountImageEditor(host) {
         fileName = 'edited-image.psd';
       } catch { say('PSD export failed in this browser.'); return; }
     } else {
-      blob = await new Promise(resolve => composite.toBlob(resolve, format, Number(qualityInput.value) / 100));
+      const type = { 'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP' }[format];
+      filled = type === 'JPEG' && !isOpaque(composite.getContext('2d').getImageData(0, 0, composite.width, composite.height).data);
+      try { blob = await imageBlob(composite, type, Number(qualityInput.value), $('[data-export-background] input').value); }
+      catch (error) { say('Export failed: ' + error.message); return; }
       const ext = format.split('/')[1].replace('jpeg', 'jpg');
       fileName = 'edited-image.' + ext;
     }
@@ -1744,7 +1749,7 @@ export function mountImageEditor(host) {
     const holder = $('[data-export-link]');
     holder.innerHTML = '';
     holder.append(link);
-    say(`Exported ${doc.w}×${doc.h} ${format === 'psd' ? 'PSD' : fileName.split('.').pop().toUpperCase()}.`);
+    say(`Exported ${doc.w}×${doc.h} ${format === 'psd' ? 'PSD' : fileName.split('.').pop().toUpperCase()}.${filled ? ' Transparent parts have the background color.' : ''}`);
   });
   const doReset = () => {
     if (!originalSnapshot) { say('Open an image first.'); return; }

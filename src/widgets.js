@@ -1,4 +1,5 @@
 import { canvasOf, imageBlob } from './tools/images.js';
+import { drawFiltered } from './shared/canvas.js';
 import { engineTask } from './tools/media.js';
 import { download } from './tools/schema.js';
 import { load, save, encryptText, decryptText } from './storage.js';
@@ -1482,8 +1483,7 @@ function mountCameraFilters(host) {
     if (!video.videoWidth) { status.textContent = 'No camera frame yet.'; return; }
     const canvas = canvasOf(video.videoWidth, video.videoHeight);
     const ctx = canvas.getContext('2d');
-    ctx.filter = filters[select.value] || 'none';
-    ctx.drawImage(video, 0, 0);
+    drawFiltered(ctx, video, filters[select.value]);
     const blob = await imageBlob(canvas);
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);

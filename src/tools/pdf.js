@@ -1,5 +1,6 @@
 import { files, text, field, number, choice, toggle, color, tool, download, bytesOf, basename, requireFile, formatNumber, clamp } from './schema.js';
 import { imageOf, canvasOf, imageBlob, imageResult, imageCanvas } from './images.js';
+import { drawFiltered } from '../shared/canvas.js';
 import { htmlToMarkdown, showHtml } from '../shared/render.js';
 import { brandFields, brandFrom } from './business.js';
 
@@ -1427,12 +1428,9 @@ tools['pdf-color-adjust'] = tool('Rasterize pages and adjust colors: grayscale, 
       }
       ctx.putImageData(image, 0, 0);
     } else {
-      ctx.save();
-      ctx.filter = mode === 'Grayscale' ? 'grayscale(1)' : 'invert(1)';
-      ctx.drawImage(canvas, 0, 0);
-      ctx.restore();
+      drawFiltered(ctx, canvas, mode === 'Grayscale' ? 'grayscale(1)' : 'invert(1)');
     }
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    const blob = await imageBlob(canvas, 'JPEG', 90);
     const image = await out.embedJpg(new Uint8Array(await blob.arrayBuffer()));
     const { width, height } = source.getPage(i).getSize();
     const page = out.addPage([width, height]);

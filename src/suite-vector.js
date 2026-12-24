@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
+import { canvasWorks, imageBlob } from './shared/canvas.js';
 // Vector Studio: an SVG editor with a real element model, in the house
 // editor chrome. Draw rectangles, ellipses, lines, polygons, pen paths
 // (with curve handles), and text; import existing SVGs element by element;
@@ -272,9 +273,11 @@ export function mountVectorStudio(host) {
     const availW = Math.max(200, wrap.clientWidth - 24);
     const displayW = zoomFit ? availW : Math.round(board.w * zoomScale);
     const viewScale = displayW / board.w;
-    stage.width = Math.max(1, Math.round(displayW));
-    stage.height = Math.max(1, Math.round(board.h * viewScale));
-    sctx.setTransform(viewScale, 0, 0, viewScale, 0, 0);
+    // Browsers cannot create very large canvases, so a big artboard is drawn smaller and stretched on screen.
+    const drawScale = Math.min(viewScale, 16384 / board.w, 16384 / board.h, Math.sqrt(64000000 / (board.w * board.h)));
+    stage.width = Math.max(1, Math.round(board.w * drawScale));
+    stage.height = Math.max(1, Math.round(board.h * drawScale));
+    sctx.setTransform(drawScale, 0, 0, drawScale, 0, 0);
     sctx.clearRect(0, 0, board.w, board.h);
     if (boardBg === 'white') {
       sctx.fillStyle = '#ffffff';
@@ -305,7 +308,8 @@ export function mountVectorStudio(host) {
       }
     }
     if (tool === 'nodes' && sel?.type === 'path') drawNodes(sel);
-    stage.style.width = stage.width + 'px';
+    stage.style.width = Math.max(1, Math.round(displayW)) + 'px';
+    stage.style.maxWidth = 'none'; // The style sheet limits canvases to the panel, which would undo any zoom above Fit.
     stage.style.height = 'auto';
     syncZoomReadout();
     syncSelectionReadout();
@@ -843,11 +847,17 @@ export function mountVectorStudio(host) {
   const doExportPng = async () => {
     const scale = clampN(Number($('[data-png-scale]').value) || 2, 1, 4);
     const canvas = mkCanvas(board.w * scale, board.h * scale);
+    if (!canvasWorks(canvas)) {
+      say(`This browser cannot create a PNG of ${canvas.width}×${canvas.height} pixels. Choose a smaller ${scale > 1 ? 'PNG scale' : 'artboard'}.`);
+      return;
+    }
     const ctx = canvas.getContext('2d');
     ctx.scale(scale, scale);
     if (boardBg === 'white') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, board.w, board.h); }
     for (const el of elements) drawEl(ctx, el);
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    let blob;
+    try { blob = await imageBlob(canvas); }
+    catch (error) { say(error.message); return; }
     showDownload(blob, exportBaseName() + '.png');
     say('PNG exported at ' + scale + '× (' + canvas.width + '×' + canvas.height + ').');
   };

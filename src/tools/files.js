@@ -626,13 +626,13 @@ tools['folder-size-report'] = tool('Report the largest files, the folder tree, o
 });
 
 async function averageHash(file) {
-  const { imageOf, canvasOf } = await import('./images.js');
+  const [{ imageOf, canvasOf }, { flattenPixels }] = await Promise.all([import('./images.js'), import('../shared/canvas.js')]);
   const image = await imageOf(file);
   try {
     const canvas = canvasOf(8, 8);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(image, 0, 0, 8, 8);
-    const data = ctx.getImageData(0, 0, 8, 8).data;
+    const data = flattenPixels(ctx.getImageData(0, 0, 8, 8).data);
     const luminance = [];
     for (let i = 0; i < 64; i++) luminance.push(data[i * 4] * 0.299 + data[i * 4 + 1] * 0.587 + data[i * 4 + 2] * 0.114);
     const mean = luminance.reduce((sum, value) => sum + value, 0) / 64;

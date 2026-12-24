@@ -485,6 +485,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .pixlr-editor label { display: block; margin: 8px 0; }
 .pixlr-editor label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; }
 .pixlr-editor input[type=color] { width: 72px; }
+.pixlr-editor [data-export-background] input { height: 30px; padding: 2px; }
 .pixlr-editor input[type=file] { width: auto; max-width: 100%; }
 .pixlr-editor fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .pixlr-editor fieldset:disabled { opacity: 0.45; }

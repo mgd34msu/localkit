@@ -1,5 +1,6 @@
 import { text, field, number, files, choice, color, toggle, tool, download, asHex, clamp, precision, toBase64, requireFile } from './schema.js';
-import { cleanSVG, canvasOf, imageBlob, imageResult } from './images.js';
+import { canvasOf, imageResult } from './images.js';
+import { readSVG, removedNote, shrinkSVG, svgText } from '../shared/svg.js';
 
 export const tools = {};
 const num = (key, label, value, min = 0, max = 10000) => number(key, label, value, { min, max, step: 'any' });
@@ -166,17 +167,14 @@ for (const [id, description] of [
   ['svg-optimizer', 'Minify SVG markup and remove unnecessary markup.'],
   ['svg-inspector', 'Inspect the SVG view box, dimensions and element types.'],
 ]) tools[id] = tool(description, svgFields, async ({ input, files }) => {
-  const original = files.length ? await files[0].text() : input;
-  let markup = await cleanSVG(original);
-  if (id === 'svg-optimizer') {
-    const { optimize } = await import('svgo/browser');
-    markup = optimize(markup, { multipass: true }).data;
-  }
+  const original = files.length ? await svgText(files[0]) : input;
+  const clean = await readSVG(original);
+  const markup = id === 'svg-optimizer' ? await shrinkSVG(clean.markup) : clean.markup;
   const parsed = new DOMParser().parseFromString(markup, 'image/svg+xml');
   const root = parsed.documentElement;
   const counts = new Map();
   for (const element of root.querySelectorAll('*')) counts.set(element.localName, (counts.get(element.localName) || 0) + 1);
-  return { stats: { Width: root.getAttribute('width') || '—', Height: root.getAttribute('height') || '—', ViewBox: root.getAttribute('viewBox') || '—', 'Output bytes': new Blob([markup]).size }, table: { headers: ['Element', 'Count'], rows: [...counts] }, text: markup, files: [download('graphic.svg', markup, 'image/svg+xml')] };
+  return { stats: { Width: root.getAttribute('width') || '—', Height: root.getAttribute('height') || '—', ViewBox: root.getAttribute('viewBox') || '—', 'Output bytes': new Blob([markup]).size }, table: { headers: ['Element', 'Count'], rows: [...counts] }, note: removedNote(clean.removed), text: markup, files: [download('graphic.svg', markup, 'image/svg+xml')] };
 });
 
 tools['keyframes-generator'] = tool('Wrap keyframe steps in a @keyframes rule and a ready animation class.', [field('name', 'Animation name', 'pulse-fade'), text('steps', 'Keyframe steps', '0% { opacity: 0; transform: translateY(0); }\n50% { opacity: 1; }\n100% { opacity: 0; transform: translateY(-8px); }'), field('duration', 'Duration', '2s'), choice('timing', 'Timing function', ['ease-in-out', 'linear', 'ease', 'ease-in', 'ease-out']), field('iteration', 'Iteration', 'infinite'), field('delay', 'Delay', '0s')], ({ name, steps, duration, timing, iteration, delay }) => {
