@@ -7,7 +7,8 @@
     "build": "vite build && node scripts/tex-assets.mjs && node scripts/offline.mjs",
     "start": "node server.mjs",
     "verify": "node scripts/verify-tools.mjs",
-    "test:unit": "node --test scripts/unit/schema.test.mjs"
+    "verify:checks": "node scripts/verify-checks.mjs",
+    "test:unit": "node --test \"scripts/unit/*.test.mjs\""
   },
   "keywords": [],
   "type": "module",
