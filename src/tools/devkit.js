@@ -1,4 +1,5 @@
 import { text, field, files, number, choice, color, toggle, tool, download, pretty, lines, utf8, toBase64, asHex, randomInt } from './schema.js';
+import { parseJSON, parseYAML } from '../shared/numbers.js';
 
 export const tools = {};
 
@@ -435,7 +436,7 @@ function valueToXml(key, value, depth) {
 tools['json-to-xml'] = tool('Convert JSON to pretty XML (use @name keys for attributes, #text for text).', [
   text('input', 'JSON', '{"person":{"@id":"1","name":"Ada"}}'), field('root', 'Root element (when JSON is not an object with one key)', 'root'),
 ], ({ input, root }) => {
-  const data = JSON.parse(input);
+  const data = parseJSON(input);
   const single = data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data).length === 1;
   const xml = single ? valueToXml(Object.keys(data)[0], Object.values(data)[0], 0) : valueToXml(root || 'root', data, 0);
   const out = `<?xml version="1.0" encoding="UTF-8"?>\n${xml}\n`;
@@ -447,21 +448,20 @@ tools['toml-to-yaml'] = tool('Convert TOML to YAML.', [
   text('input', 'TOML', '[owner]\nname = "Ada"\n'),
 ], async ({ input }) => {
   const [{ parse }, { stringify }] = await Promise.all([import('smol-toml'), import('yaml')]);
-  const out = stringify(parse(input));
+  const out = stringify(parse(input, { integersAsBigInt: 'asNeeded' }));
   return { text: out, files: [download('data.yaml', out, 'text/yaml')] };
 });
 tools['yaml-to-toml'] = tool('Convert YAML to TOML (tables and scalars only).', [
   text('input', 'YAML', 'owner:\n  name: Ada\nport: 8080\n'),
 ], async ({ input }) => {
-  const [{ parse: parseYaml }, { stringify }] = await Promise.all([import('yaml'), import('smol-toml')]);
-  const out = stringify(parseYaml(input));
+  const { stringify } = await import('smol-toml');
+  const out = stringify(await parseYAML(input));
   return { text: out, files: [download('data.toml', out, 'text/plain')] };
 });
 tools['yaml-outline'] = tool('Show a YAML document as an indented outline of keys, types, and counts.', [
   text('input', 'YAML', 'server:\n  host: example.com\n  ports: [80, 443]\nusers:\n  - name: Ada\n'),
 ], async ({ input }) => {
-  const { parse } = await import('yaml');
-  const data = parse(input);
+  const data = await parseYAML(input);
   const outLines = [];
   const walk = (value, indent, label) => {
     const pad = '  '.repeat(indent);

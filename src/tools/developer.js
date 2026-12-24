@@ -1,4 +1,5 @@
 import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, pretty, bytesOf, requireFile, randomInt } from './schema.js';
+import { parseJSON, parseYAML } from '../shared/numbers.js';
 
 export const tools = {};
 const editor = text();
@@ -305,7 +306,9 @@ for (const id of ['sql-formatter', 'sql-minifier']) {
 for (const id of ['yaml-formatter', 'yaml-json']) {
   map(id, 'Parse YAML and convert between YAML and JSON.', async (input, { mode }) => {
     const yaml = await import('yaml');
-    return mode === 'JSON to YAML' ? yaml.stringify(JSON.parse(input)) : mode === 'YAML to JSON' ? pretty(yaml.parse(input, { maxAliasCount: 100 })) : yaml.stringify(yaml.parse(input, { maxAliasCount: 100 }));
+    if (mode === 'JSON to YAML') return yaml.stringify(parseJSON(input));
+    const data = await parseYAML(input, { maxAliasCount: 100 });
+    return mode === 'YAML to JSON' ? pretty(data) : yaml.stringify(data);
   }, [choice('mode', 'Conversion', id === 'yaml-formatter' ? ['Format YAML', 'YAML to JSON'] : ['YAML to JSON', 'JSON to YAML'])], false);
 }
 for (const id of ['xml-formatter', 'xml-validator']) {
@@ -1030,8 +1033,8 @@ tools['tailwind-sorter'] = tool('Sort Tailwind classes into the conventional ord
 });
 tools['package-json-editor'] = tool('Inspect or format a package.json file.', [text('input', 'package.json', JSON.stringify({ name: 'app', version: '1.0.0', type: 'module', scripts: { dev: 'vite', test: 'node --test' }, dependencies: { react: '^18.3.1' }, devDependencies: { vite: '^5.0.0' } }, null, 2)), choice('mode', 'Mode', ['Inspect', 'Format'])], ({ input, mode }) => {
   let doc;
-  try { doc = JSON.parse(input); } catch (error) { throw new Error('package.json is not valid JSON: ' + error.message); }
-  if (mode === 'Format') return { text: JSON.stringify(doc, null, 2) + '\n' };
+  try { doc = parseJSON(input); } catch (error) { throw error instanceof SyntaxError ? new Error('package.json is not valid JSON: ' + error.message) : error; }
+  if (mode === 'Format') return { text: pretty(doc) + '\n' };
   const rows = [
     ...Object.entries(doc.dependencies || {}).map(([name, range]) => ['Dependency', name, range]),
     ...Object.entries(doc.devDependencies || {}).map(([name, range]) => ['Dev dependency', name, range]),

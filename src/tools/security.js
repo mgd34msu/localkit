@@ -1,5 +1,6 @@
 import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, lines } from './schema.js';
 import { packageFiles } from './files.js';
+import { parseJSON, stringifyJSON } from '../shared/numbers.js';
 
 export const tools = {};
 const tokenField = text('token', 'JWT');
@@ -67,11 +68,12 @@ for (const id of ['jwt-decoder', 'jwt-inspect']) {
   tools[id] = tool('Decode JWT claims and optionally verify an HMAC signature.', [tokenField, { ...secretField, label: 'Verification secret (optional)' }], async ({ token, secret }) => {
     const parts = token.trim().split('.');
     if (parts.length !== 3) throw new Error('Enter a compact JWT with three parts.');
-    const [header, payload] = parts.slice(0, 2).map(part => JSON.parse(decoder.decode(fromBase64(part))));
+    const [header, payload] = parts.slice(0, 2).map(part => parseJSON(decoder.decode(fromBase64(part))));
     const stats = { Algorithm: header.alg || 'Unknown', Signature: 'Unverified' };
-    if (typeof payload.exp === 'number') {
-      stats.Expired = payload.exp * 1000 <= Date.now() ? 'Yes' : 'No';
-      const date = new Date(payload.exp * 1000);
+    if (typeof payload.exp === 'number' || typeof payload.exp === 'bigint') {
+      const expires = Number(payload.exp) * 1000;
+      stats.Expired = expires <= Date.now() ? 'Yes' : 'No';
+      const date = new Date(expires);
       if (Number.isFinite(+date)) stats.Expires = date.toISOString();
     }
     if (secret) {
@@ -85,10 +87,10 @@ for (const id of ['jwt-decoder', 'jwt-inspect']) {
 }
 tools['jwt-generator'] = tool('Create a JWT signed locally with an HMAC secret.', [text('payload', 'JSON claims', '{"sub":"local-user"}'), secretField, choice('algorithm', 'Algorithm', Object.keys(jwtAlgs)), number('expires', 'Expires in minutes (0 to use claims as given)', 60, { min: 0 })], async ({ payload, secret, algorithm, expires }) => {
   if (secret.length < 32) throw new Error('Use a random secret with at least 32 characters.');
-  const claims = JSON.parse(payload);
+  const claims = parseJSON(payload);
   if (!claims || typeof claims !== 'object' || Array.isArray(claims)) throw new Error('Enter a JSON object for the claims.');
   if (expires) claims.exp = Math.floor(Date.now() / 1000) + expires * 60;
-  const content = [base64url(utf8(JSON.stringify({ alg: algorithm, typ: 'JWT' }))), base64url(utf8(JSON.stringify(claims)))].join('.');
+  const content = [base64url(utf8(JSON.stringify({ alg: algorithm, typ: 'JWT' }))), base64url(utf8(stringifyJSON(claims)))].join('.');
   return content + '.' + await jwtSignature(algorithm, content, secret);
 });
 function base32(secret) {

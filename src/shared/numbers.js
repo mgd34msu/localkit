@@ -1,0 +1,221 @@
+// Numbers without silent changes: strict text to number, blank cells, JSON and YAML with whole numbers of any
+// length, and smallest, largest and total of long lists. No page access.
+
+// A JSON number that neither a Number nor a BigInt can hold, such as 1e400 or 0.12345678901234567890.
+// Only parseJSON(text, { exact: true }) creates it. String() gives the original digits.
+export class ExactNumber {
+  constructor(text) { this.text = text; }
+  toString() { return this.text; }
+  valueOf() { return Number(this.text); }
+  toJSON() { return Number(this.text); }
+}
+export const isBlank = value => value === null || value === undefined || String(value).trim() === '';
+// True for lists and objects, false for null and for every kind of number.
+export const isNested = value => value !== null && typeof value === 'object' && !(value instanceof ExactNumber);
+
+// '-1.50e3' and '-1500' give the same key, whatever their length.
+function decimalKey(text) {
+  const [, sign, whole, fraction = '', exponent = '0'] = text.match(/^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i);
+  const digits = (whole + fraction).replace(/^0+/, '');
+  if (!digits) return '0';
+  const kept = digits.replace(/0+$/, '');
+  return (sign === '-' ? '-' : '') + kept + 'e' + (Number(exponent) - fraction.length + digits.length - kept.length);
+}
+// Turns the text of a decimal number into a Number when that is exact, into a BigInt when it is a longer whole
+// number, and into an ExactNumber otherwise.
+export function exactNumber(text) {
+  const value = Number(text);
+  if (/^[+-]?\d+$/.test(text)) return Number.isSafeInteger(value) ? value : BigInt(text);
+  return Number.isFinite(value) && decimalKey(text) === decimalKey(String(value)) ? value : new ExactNumber(text);
+}
+export const shortInteger = value => typeof value === 'bigint' && value >= Number.MIN_SAFE_INTEGER && value <= Number.MAX_SAFE_INTEGER ? Number(value) : value;
+
+// Reads one cell or typed value and returns null when it is blank or not a number.
+//   readNumber('12.5'), ('12.')                   12.5 and 12
+//   readNumber('00501'), ('+15551234567'), ('1234567890123456789')   null: codes, phone numbers and IDs stay text
+//   readNumber('+5')                              5, with a plus sign up to 6 digits before the point and 8 after it
+//   readNumber('$1,200', { formatted: true })     1200, also 1,200  (50)  -$5  50€  +5  007, not 0,125
+//   readNumber(id, { formatted: true, long: true })   a BigInt for whole numbers above 2^53
+export function readNumber(input, { formatted = false, long = false } = {}) {
+  if (typeof input === 'number') return Number.isFinite(input) ? input : null;
+  if (isBlank(input)) return null;
+  let value = String(input).trim();
+  if (!formatted) {
+    if (!/^(?:-|\+(?!\d{7}|[1-9]\d*\.\d{9}))?(?:(?:0|[1-9]\d*)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value)) return null;
+    const result = Number(value);
+    return Number.isFinite(result) && (Number.isSafeInteger(result) || !/^-?\d+\.?$/.test(value)) ? result : null;
+  }
+  value = value.replaceAll('\u2212', '-');
+  const bracketed = /^\((.*)\)$/.exec(value);
+  if (bracketed) value = bracketed[1].trim();
+  const parts = /^([+-]?)\s*[$€£¥₹]?\s*([+-]?)((?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d?(?:,\d{2})+,\d{3}|\d+)(?:\.\d*)?|\.\d+)(e[+-]?\d+)?\s*[$€£¥₹]?$/i.exec(value);
+  if (!parts || parts[1] && parts[2] || bracketed && (parts[1] || parts[2])) return null;
+  const negative = Boolean(bracketed) || parts[1] === '-' || parts[2] === '-';
+  const text = (negative ? '-' : '') + parts[3].replaceAll(',', '') + (parts[4] || '');
+  if (long && /^-?\d+$/.test(text)) return exactNumber(text);
+  return Number.isFinite(Number(text)) ? Number(text) : null;
+}
+// What the comma in a cell stands for: 'decimal' (0,5), 'thousands' (1,234.50), 'unclear' (1,250) or '' for neither.
+function commaUse(cell) {
+  if (!String(cell ?? '').includes(',')) return '';
+  const [, whole, fraction] = /^[-+\u2212($€£¥₹\s]*([\d.]*),(\d+)[)$€£¥₹\s]*$/.exec(cell) || [];
+  if (fraction) return fraction.length === 3 && /^[1-9]\d{0,2}$/.test(whole) ? 'unclear' : 'decimal';
+  return readNumber(cell, { formatted: true }) === null ? '' : 'thousands';
+}
+// Reads the cells of one column like readNumber(cell, { formatted: true }). A cell such as 1,250 is 1250, but null
+// where it may as well be 1.25: next to cells such as 0,5, and in files that usually have decimal commas
+// ({ decimalComma: true }, for files separated by semicolons) unless another cell shows commas between thousands.
+export function readColumn(cells, { long = false, decimalComma = false } = {}) {
+  const uses = cells.map(commaUse);
+  const unclear = uses.includes('decimal') || decimalComma && !uses.includes('thousands');
+  return cells.map((cell, i) => unclear && uses[i] === 'unclear' ? null : readNumber(cell, { formatted: true, long }));
+}
+
+// Smallest and largest value as [min, max]. Works for lists of any length, unlike Math.min(...values).
+export function extent(values) {
+  let min = Infinity, max = -Infinity;
+  for (const value of values) { if (value < min) min = value; if (value > max) max = value; }
+  return [min, max];
+}
+// Adds a list without collecting rounding errors. When every value is an exact whole number (a BigInt, or a Number up
+// to 2^53) so is the total, as a BigInt if it is longer. With other values, such as 0.5 or 6.02e23, it is a Number.
+export function sumNumbers(values) {
+  let sum = 0, lost = 0, whole = true, long = false;
+  for (const value of values) {
+    whole &&= typeof value === 'bigint' || Number.isSafeInteger(value);
+    const next = Number(value), total = sum + next;
+    lost += Math.abs(sum) >= Math.abs(next) ? sum - total + next : next - total + sum;
+    sum = total;
+    long ||= typeof value === 'bigint' || !Number.isSafeInteger(total);
+  }
+  if (!whole || !long) return Number.isFinite(sum) ? sum + lost : sum;
+  let exact = 0n;
+  for (const value of values) exact += BigInt(value);
+  return shortInteger(exact);
+}
+// The mean of a list, from the exact total. Where it is above 2^53 it is the nearest whole number, as a BigInt.
+export function meanNumbers(values) {
+  const sum = sumNumbers(values);
+  if (typeof sum !== 'bigint') return sum / values.length;
+  const count = BigInt(values.length), whole = sum / count, rest = Number(sum % count) / values.length;
+  return typeof shortInteger(whole) === 'number' ? Number(whole) + rest : whole + BigInt(Math.round(rest));
+}
+// Hides digits that come from binary rounding (0.1 + 0.2) and leaves whole numbers as they are, except those that
+// are shown as 7.02e+23 anyway.
+export function tidyNumber(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || Number.isInteger(value) && Math.abs(value) < 1e21) return value;
+  const whole = Math.floor(Math.log10(Math.abs(value))) + 1;
+  return Number(value.toPrecision(Math.min(15, Math.max(12, whole + 6))));
+}
+
+// Copies lists and plain objects and passes every number, BigInt and ExactNumber in them through change().
+export function mapNumbers(value, change, seen = new Map()) {
+  if (typeof value === 'number' || typeof value === 'bigint' || value instanceof ExactNumber) return change(value);
+  if (!value || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value);
+  const list = Array.isArray(value), prototype = Object.getPrototypeOf(value);
+  if (!list && prototype !== null && prototype !== Object.prototype) return value;
+  const copy = list ? [] : Object.create(null);
+  seen.set(value, copy);
+  for (const [key, item] of Object.entries(value)) copy[key] = mapNumbers(item, change, seen);
+  if (list) copy.length = value.length;
+  return copy;
+}
+// For data read with every whole number as a BigInt: keeps only those that need to be one.
+export const shortIntegers = value => mapNumbers(value, shortInteger);
+
+const longNumber = /[\d.]{16}|\d[eE][+-]?\d{3}/;
+// JSON.parse that keeps whole numbers above 2^53 as BigInt. Numbers out of range, such as 1e400, are refused.
+// With { exact: true } those, and decimals with too many digits, come back as ExactNumber instead.
+export function parseJSON(text, { exact = false } = {}) {
+  if (!longNumber.test(text)) return JSON.parse(text);
+  let mark;
+  do mark = '#' + Math.random().toString(36).slice(2) + ':'; while (text.includes(mark));
+  const found = [], pieces = [], start = /["\d]/g, number = /(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y, colon = /\s*:/y;
+  let copied = 0;
+  for (let match = start.exec(text); match; match = start.exec(text)) {
+    if (match[0] === '"') {
+      let end = match.index;
+      for (let slashes = 1; slashes % 2;) {
+        end = text.indexOf('"', end + 1);
+        if (end < 0) return JSON.parse(text);
+        slashes = 0;
+        while (text[end - 1 - slashes] === '\\') slashes++;
+      }
+      start.lastIndex = end + 1;
+      continue;
+    }
+    number.lastIndex = match.index;
+    const digits = number.exec(text)[0];
+    start.lastIndex = match.index + digits.length;
+    if (!longNumber.test(digits)) continue;
+    // A number before a colon would be a key. JSON has no such keys, so let JSON.parse say what is wrong.
+    colon.lastIndex = start.lastIndex;
+    if (colon.test(text)) return JSON.parse(text);
+    const from = text[match.index - 1] === '-' ? match.index - 1 : match.index;
+    const source = text.slice(from, start.lastIndex);
+    let value = exactNumber(source);
+    if (value instanceof ExactNumber && !exact) {
+      if (!Number.isFinite(Number(value))) value = new Error(`The number ${source.length > 40 ? source.slice(0, 40) + '…' : source} is too large to be read.`);
+      else value = Number(value);
+    }
+    if (typeof value === 'number') continue;
+    pieces.push(text.slice(copied, from), `"${mark}${found.length}"`);
+    found.push(value);
+    copied = start.lastIndex;
+  }
+  if (!found.length) return JSON.parse(text);
+  let data;
+  try {
+    data = JSON.parse(pieces.join('') + text.slice(copied), (key, value) => typeof value === 'string' && value.startsWith(mark) ? found[value.slice(mark.length)] : value);
+  } catch { return JSON.parse(text); }
+  const refused = found.find(value => value instanceof Error);
+  if (refused) throw refused;
+  return data;
+}
+// JSON.stringify that writes BigInt and ExactNumber as plain digits. change() may replace other values first.
+export function stringifyJSON(value, indent, change) {
+  const mark = '#' + Math.random().toString(36).slice(2) + ':', found = [];
+  const output = JSON.stringify(value, function (key, item) {
+    const original = this[key];
+    if (typeof original !== 'bigint' && !(original instanceof ExactNumber)) return change ? change(item) : item;
+    found.push(String(original));
+    return mark + (found.length - 1);
+  }, indent);
+  return found.length ? output.replace(new RegExp(`"${mark}(\\d+)"`, 'g'), (_, index) => found[index]) : output;
+}
+// yaml.parse that keeps whole numbers above 2^53 as BigInt. yaml.stringify writes them back unchanged.
+export async function parseYAML(text, options = {}) {
+  const { parse, isScalar } = await import('yaml');
+  // 1 is a BigInt while reading and 1.0 is not, but both give the key "1", so compare them by value.
+  const numeric = value => typeof value === 'number' || typeof value === 'bigint';
+  const uniqueKeys = (a, b) => a === b || isScalar(a) && isScalar(b) && (a.value === b.value || numeric(a.value) && numeric(b.value) && a.value == b.value);
+  return shortIntegers(parse(text, { uniqueKeys, ...options, intAsBigInt: true }));
+}
+
+// JSONPath filters compare Numbers only. This replaces every number from 2^53 up, in the data and in the path, by
+// a Number that keeps equality and order, so that $[?@.id == 9007199254740993] finds that record and no other.
+export function comparableNumbers(data, path) {
+  let long = false;
+  const large = new Map();
+  const key = value => {
+    const near = Number(value);
+    if (Math.abs(near) < 2 ** 53) return null;
+    const whole = typeof value === 'bigint' || !Number.isFinite(near) ? value : BigInt(near);
+    const compared = whole instanceof ExactNumber ? near : whole;
+    large.set(String(compared), compared);
+    return String(compared);
+  };
+  mapNumbers(data, value => { if (typeof value !== 'number') long = true; key(value); return value; });
+  if (!long) return { data, path };
+  const tokens = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+  const eachNumber = change => path.replace(tokens, token => /^-?\d/.test(token) ? change(token) : token);
+  eachNumber(token => { key(exactNumber(token)); return token; });
+  const sorted = [...large].sort(([, a], [, b]) => a < b ? -1 : a > b ? 1 : 0);
+  const ranks = new Map([
+    ...sorted.filter(([, value]) => value > 0).map(([name], i) => [name, 2 ** 53 + 2 * i]),
+    ...sorted.filter(([, value]) => value < 0).reverse().map(([name], i) => [name, -(2 ** 53) - 2 * i]),
+  ]);
+  const replace = value => ranks.get(key(value)) ?? Number(value);
+  return { data: mapNumbers(data, replace), path: eachNumber(token => { const name = key(exactNumber(token)); return name ? String(ranks.get(name)) : token; }) };
+}

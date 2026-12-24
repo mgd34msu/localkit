@@ -1,4 +1,5 @@
 import { text, field, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, bytesOf, requireFile, files, precision } from './schema.js';
+import { parseJSON, stringifyJSON } from '../shared/numbers.js';
 
 export const tools = {};
 const sampleCompose = `services:\n  app:\n    image: nginx:latest\n    ports:\n      - "8080:80"\n      - "0.0.0.0:8443:443"\n    volumes:\n      - ./site:/usr/share/nginx/html:ro\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: secret\n`;
@@ -172,9 +173,9 @@ function envText(entries, redact = false) {
 const envRun = forced => ({ input, action: requested }) => {
   const action = forced || requested;
   if (action === 'From JSON') {
-    const data = JSON.parse(input);
+    const data = parseJSON(input);
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Enter a JSON object to convert.');
-    const entries = Object.entries(data).map(([key, value]) => ({ key, value: typeof value === 'string' ? value : JSON.stringify(value) }));
+    const entries = Object.entries(data).map(([key, value]) => ({ key, value: typeof value === 'string' ? value : stringifyJSON(value) }));
     return { stats: { Entries: entries.length }, text: envText(entries), files: [download('.env', envText(entries), 'text/plain')] };
   }
   const { entries, problems } = parseEnv(input);

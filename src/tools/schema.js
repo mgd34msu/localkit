@@ -1,3 +1,5 @@
+import { exactNumber, stringifyJSON } from '../shared/numbers.js';
+
 export const text = (id = 'input', label = 'Input', value = '', placeholder = '') => ({ id, label, value, placeholder, type: 'textarea' });
 export const field = (id, label, value = '', type = 'text', extra = {}) => ({ id, label, value, type, ...extra });
 export const number = (id, label, value = 0, extra) => field(id, label, value, 'number', extra);
@@ -28,7 +30,7 @@ export function fromBase64(input) {
 export const base64url = bytes => toBase64(bytes).replace(/=+$/, '').replaceAll('+', '-').replaceAll('/', '_');
 export const basename = name => name.replace(/\.[^.]+$/, '');
 export const bytesOf = async file => new Uint8Array(await file.arrayBuffer());
-export const pretty = value => JSON.stringify(value, null, 2);
+export const pretty = value => stringifyJSON(value, 2);
 export const lines = value => value.replace(/\r\n?/g, '\n').split('\n');
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 export const precision = value => Number.isFinite(value) ? Number(value.toPrecision(12)) : value;
@@ -44,8 +46,9 @@ export function randomInt(max) {
   do { crypto.getRandomValues(number); } while (number[0] >= limit);
   return number[0] % max;
 }
-export function parseList(value) {
-  const entries = value.trim().split(/[\s,;]+/).filter(Boolean).map(Number);
-  if (!entries.length || entries.some(entry => !Number.isFinite(entry))) throw new Error('Enter a list of numbers separated by spaces or commas.');
+// { long: true } gives whole numbers above 2^53 as BigInt instead of rounding them.
+export function parseList(value, { long = false } = {}) {
+  const entries = value.trim().split(/[\s,;]+/).filter(Boolean).map(entry => long && /^[+-]?\d+$/.test(entry) ? exactNumber(entry) : Number(entry));
+  if (!entries.length || entries.some(entry => !Number.isFinite(Number(entry)))) throw new Error('Enter a list of numbers separated by spaces or commas.');
   return entries;
 }

@@ -6,6 +6,7 @@ import { icon } from './icons.js';
 import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
 import { load, save, clearPreferences, cachedFile, currentProfile, listProfiles, createProfile, setProfile, encryptText, decryptText } from './storage.js';
 import { packageFiles } from './tools/files.js';
+import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = Object.assign({}, ...Object.values(modules).filter(Boolean));
@@ -1202,7 +1203,7 @@ function resultText(result) {
   if (!result || typeof result !== 'object') return null;
   if (Object.hasOwn(result, 'text')) return String(result.text);
   if (result.table) return [result.table.headers.join('\t'), ...result.table.rows.map(row => row.join('\t'))].join('\n');
-  if (Object.hasOwn(result, 'tree')) return JSON.stringify(result.tree, null, 2);
+  if (Object.hasOwn(result, 'tree')) return stringifyJSON(result.tree, 2);
   if (result.stats) return Object.entries(result.stats).map(([key, val]) => key + ': ' + val).join('\n');
   if (result.diff) return result.diff.map(part => part.value).join('');
   if (result.swatches) return result.swatches.join('\n');
@@ -1530,7 +1531,7 @@ function showResult(node, value) {
 function tree(value, name = 'Root', depth = 0, path = '$') {
   const childPath = (key, parentIsArray) => parentIsArray ? `${path}[${key}]` : (/^[A-Za-z_$][\w$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`);
   if (depth > 10) return '<div>…</div>';
-  if (value === null || typeof value !== 'object') return `<div><b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b> ${esc(JSON.stringify(value))}</div>`;
+  if (!isNested(value)) return `<div><b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b> ${esc(stringifyJSON(value))}</div>`;
   const entries = Object.entries(value);
   const isArray = Array.isArray(value);
   return `<details ${depth < 2 ? 'open' : ''}><summary><b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b> ${isArray ? 'Array' : 'Object'} · ${entries.length}</summary>${entries.slice(0, 250).map(([key, child]) => tree(child, key, depth + 1, childPath(key, isArray))).join('')}</details>`;
@@ -1542,7 +1543,7 @@ function drawChart(canvas, { mode, points, label }) {
   const foreground = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
   const values = points.map(([, value]) => value);
   if (!values.length) return;
-  const min = Math.min(0, ...values), max = Math.max(1, ...values);
+  const [min, max] = extent([0, 1, ...values]);
   ctx.font = '14px sans-serif';
   ctx.fillStyle = foreground;
   ctx.fillText(label || '', 22, 24);
