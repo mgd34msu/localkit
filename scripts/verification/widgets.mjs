@@ -488,8 +488,11 @@ const flows = {
     async run(t) {
       const bubble = async () => areas({ size: [280, 280], bytes: await t.picture('canvas') }, '#d3f578', 30, 400)[0];
       const tilt = (gamma, beta) => t.page.evaluate(([gamma, beta]) => window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta, gamma })), [gamma, beta]);
-      // An upright phone, leaning 22.5 degrees to the right: half of the way to the rim
-      await tilt(22.5, 90);
+      // Flat on a table
+      await tilt(0, 0);
+      assert.match(await t.text('[role=status]'), /Level\.$/, 'Flat');
+      // Flat, the right side raised by 22.5 degrees: half of the way to the rim
+      await tilt(-22.5, 0);
       assert.equal(await t.text('[role=status]'), 'Tilt 22.5° sideways, 0° forward.');
       const right = await bubble();
       near((right.left + right.right) / 2, 140 + 280 * 0.17, 2, 'Bubble from left to right');
@@ -757,9 +760,13 @@ const flows = {
       assert.match(await t.text('[data-output]'), /flex-direction: row-reverse;[\s\S]*justify-content: flex-end;[\s\S]*align-items: center;\s*gap: 20px;/);
       const [stage] = await boxes(t, '[data-stage]');
       const items = await boxes(t, '[data-stage] > div');
-      // From right to left, pushed to the left edge, 64 pixels each and 20 between them
-      assert.deepEqual(items.map((item) => Math.round(item.left - stage.left)), [262, 178, 94, 10]);
-      assert.deepEqual(items.map((item) => Math.round(item.top - stage.top)), Array(4).fill(Math.round((stage.height - 64) / 2)));
+      // From right to left, pushed to the left edge, 30% of the space inside the padding each and 20 pixels between them
+      const wide = (stage.width - 20) * 0.3;
+      [2, 1, 0, 1, 0].forEach((place, i) => near(items[i].left - stage.left, 10 + place * (wide + 20), 1, `Box ${i + 1} from the left`));
+      // Two rows of boxes with different heights, in the middle of their row
+      const middles = items.map((item) => item.top + item.height / 2);
+      for (const [one, other] of [[0, 1], [0, 2], [3, 4]]) near(middles[one], middles[other], 1, 'Middle of a row');
+      assert.ok(middles[3] - middles[0] > 64 && items[1].height > items[0].height, 'A second row and different heights');
     },
   },
   'grid-playground': {

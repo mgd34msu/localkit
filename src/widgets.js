@@ -1,5 +1,5 @@
 import { canvasOf, imageBlob } from './tools/images.js';
-import { drawFiltered, drawSmooth } from './shared/canvas.js';
+import { canvasWorks, drawFiltered, drawSmooth } from './shared/canvas.js';
 import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf, videoArgs } from './shared/media.js';
 import { gifColors, hasClearPixels, isGif, LONGEST_DELAY, MOST_REPEATS, readGif, SHORTEST_DELAY, shownDelay } from './shared/gif.js';
 import { breather } from './shared/pdf-text.js';
@@ -8,12 +8,16 @@ import { changeStored, currentProfile, load, save, saveProblem, encryptText, dec
 import { canvasFile, makeAutosaver, prepareAutosave, saveSoon, stopAutosave } from './autosave.js';
 import { icon } from './icons.js';
 import { characters } from './shared/words.js';
-import { cannotLoad, showLoadProblem } from './shared/loading.js';
+import { cannotLoad, loadProblem, showLoadProblem } from './shared/loading.js';
 import { mergeText } from './shared/merge-text.js';
 import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, estimateTempo, guitarChord, pitchOf } from './shared/music.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOpener, layerOpen, onFiles, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
+import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOpener, layerOpen, onFiles, NEEDS_SECURE, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
+import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
+import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
+import { tiltOf, voiceFor } from './shared/device.js';
+import { decodeText } from './shared/decode.js';
 
 // Turn stacked editor groups in Studio side rails into dock panels with chrome
 // headers and collapse toggles (Pixlr/Photoshop/Acrobat/Premiere/Audacity/
@@ -504,7 +508,7 @@ function mountEmojiPicker(host) {
       button.addEventListener('click', () => copyAndSay(emoji, text => { status.textContent = text; }, 'Copied ' + emoji));
       return button;
     }));
-    if (!matches.length) status.textContent = 'No emoji match that search.';
+    status.textContent = matches.length ? 'Click an emoji to copy it.' : 'No emoji match that search.';
   };
   host.querySelector('[data-query]').addEventListener('input', event => render(event.target.value));
   render('');
@@ -970,57 +974,53 @@ function mountSecureNotes(host) {
   };
 }
 function mountFontSpecimen(host) {
-  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Font file <input type="file" data-file accept=".ttf,.otf,.woff,.woff2,font/*"></label><input data-text value="The quick brown fox jumps over the lazy dog" aria-label="Preview text" style="flex:1;min-width:180px"><label>Size <input type="range" data-size min="12" max="120" value="42"></label><button type="button" class="button secondary-button" data-download>Download specimen PNG</button></div><div data-preview contenteditable="true" spellcheck="false" style="font-size:42px;line-height:1.3;padding:16px 0;outline:none">The quick brown fox jumps over the lazy dog</div><p role="status">Load a font file to preview it, edit the preview text directly, and download a PNG specimen.</p></div>`;
+  const sample = 'The quick brown fox jumps over the lazy dog';
+  host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Font file <input type="file" data-file accept=".ttf,.otf,.woff,.woff2,font/*"></label><textarea data-text rows="2" aria-label="Preview text" style="flex:1;min-width:180px">${sample}</textarea><label>Size <input type="range" data-size min="12" max="120" value="42"></label><button type="button" class="button secondary-button" data-download>Download specimen PNG</button></div><div data-preview role="textbox" aria-multiline="true" aria-label="Specimen, editable" contenteditable="true" spellcheck="false" style="font-size:42px;line-height:1.3;padding:16px 0;white-space:pre-wrap;overflow-wrap:anywhere">${sample}</div><p role="status">Load a font file to preview it, edit the preview text directly, and download a PNG specimen.</p></div>`;
   const preview = host.querySelector('[data-preview]');
   const text = host.querySelector('[data-text]');
   const size = host.querySelector('[data-size]');
   const status = host.querySelector('[role=status]');
-  let fontUrl = null;
-  const render = () => { preview.textContent = text.value; preview.style.fontSize = size.value + 'px'; };
-  text.addEventListener('input', render);
-  size.addEventListener('input', render);
+  const say = message => { status.textContent = message; };
+  // Pasted text comes without its own fonts and colors.
+  try { preview.contentEditable = 'plaintext-only'; } catch { /* Stays an ordinary editable box. */ }
+  text.addEventListener('input', () => { preview.textContent = text.value; });
+  // The browser adds a line break at the end, so that the cursor can stand on an empty last line.
+  preview.addEventListener('input', () => { text.value = preview.innerText.replace(/\n$/, ''); });
+  size.addEventListener('input', () => { preview.style.fontSize = size.value + 'px'; });
+  let face = null;
+  const open = fileOpener(async file => {
+    try { return await new FontFace('specimen-font', await file.arrayBuffer()).load(); } catch { throw new Error('Could not load that font file.'); }
+  }, say);
   onFiles(host.querySelector('[data-file]'), async ([file]) => {
-    if (fontUrl) URL.revokeObjectURL(fontUrl);
-    fontUrl = URL.createObjectURL(file);
-    try {
-      const face = new FontFace('specimen-font', `url(${fontUrl})`);
-      await face.load();
-      document.fonts.add(face);
-      preview.style.fontFamily = 'specimen-font, sans-serif';
-      status.textContent = 'Loaded ' + file.name;
-    } catch { status.textContent = 'Could not load that font file.'; }
+    const loaded = await open(file);
+    if (!loaded) return;
+    // Characters that a font lacks must not come from the one before it.
+    if (face) document.fonts.delete(face);
+    face = loaded;
+    document.fonts.add(face);
+    preview.style.fontFamily = 'specimen-font, sans-serif';
+    say('Loaded ' + file.name);
   }, { keep: true });
-  host.querySelector('[data-download]').addEventListener('click', () => {
-    const fontSize = Number(size.value);
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-    ctx.font = `${fontSize}px specimen-font, sans-serif`;
-    const words = preview.textContent.split(/\s+/).filter(Boolean);
-    const lines = [];
-    let line = '';
-    for (const word of words) {
-      const trial = line ? line + ' ' + word : word;
-      if (ctx.measureText(trial).width > 1120 && line) { lines.push(line); line = word; } else line = trial;
-    }
-    if (line) lines.push(line);
-    canvas.width = 1200;
-    canvas.height = Math.max(120, (lines.length + 1) * (fontSize + 14));
-    ctx.font = `${fontSize}px specimen-font, sans-serif`;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#111111';
-    ctx.textBaseline = 'top';
-    lines.forEach((entry, i) => ctx.fillText(entry, 40, 20 + i * (fontSize + 14)));
-    canvas.toBlob(blob => {
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = 'font-specimen.png';
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }, 'image/png');
+  host.querySelector('[data-download]').addEventListener('click', async () => {
+    const fontSize = Number(size.value), font = `${fontSize}px ${getComputedStyle(preview).fontFamily}`;
+    try {
+      const { wrapLines } = await import('./shared/text-lines.js');
+      const measure = canvasOf(1, 1).getContext('2d');
+      measure.font = font;
+      const lines = wrapLines(text.value.trimEnd(), 1120, part => measure.measureText(part).width);
+      const canvas = Object.assign(document.createElement('canvas'), { width: 1200, height: Math.max(120, (lines.length + 1) * (fontSize + 14)) });
+      if (!canvasWorks(canvas)) throw new Error('This text is too long for one picture. Shorten it or choose a smaller size.');
+      const ctx = canvas.getContext('2d');
+      ctx.font = font;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#111111';
+      ctx.textBaseline = 'top';
+      lines.forEach((entry, i) => ctx.fillText(entry, 40, 20 + i * (fontSize + 14)));
+      downloadFile(await imageBlob(canvas), 'font-specimen.png');
+    } catch (error) { say(loadProblem(error) || error.message); }
   });
-  return () => { if (fontUrl) URL.revokeObjectURL(fontUrl); };
+  return () => { open.close(); if (face) document.fonts.delete(face); };
 }
 function mountClipboardManager(host) {
   const key = 'clipboard-history';
@@ -1265,12 +1265,18 @@ function mountNoiseMixer(host) {
   return stop;
 }
 function mountEasingEditor(host) {
-  host.innerHTML = `<div class="widget-panel"><canvas width="560" height="320" style="width:100%;max-width:560px;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><div class="widget-controls"><label>Preset <select data-preset><option value="0.25,0.1,0.25,1">ease</option><option value="0,0,1,1">linear</option><option value="0.42,0,1,1">ease-in</option><option value="0,0,0.58,1">ease-out</option><option value="0.42,0,0.58,1">ease-in-out</option></select></label><button class="button secondary-button" data-copy>Copy cubic-bezier</button></div><pre class="text-output" data-output></pre><p role="status">Drag the two handles.</p></div>`;
+  host.innerHTML = `<div class="widget-panel"><canvas width="560" height="320" style="width:100%;max-width:560px;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><div class="widget-controls"><label>Preset <select data-preset><option value="custom">Custom</option><option value="0.25,0.1,0.25,1" selected>ease</option><option value="0,0,1,1">linear</option><option value="0.42,0,1,1">ease-in</option><option value="0,0,0.58,1">ease-out</option><option value="0.42,0,0.58,1">ease-in-out</option></select></label><button class="button secondary-button" data-copy>Copy cubic-bezier</button></div><pre class="text-output" data-output></pre><p role="status">Drag the two handles.</p></div>`;
   const canvas = host.querySelector('canvas');
   const ctx = canvas.getContext('2d');
   const output = host.querySelector('[data-output]');
   const status = host.querySelector('[role=status]');
-  let points = [60, 240, 500, 80];
+  const preset = host.querySelector('[data-preset]');
+  let points = [];
+  const usePreset = () => {
+    if (preset.value === 'custom') return;
+    const [a, b, c, d] = preset.value.split(',').map(Number);
+    points = [40 + a * 480, 280 - b * 240, 40 + c * 480, 280 - d * 240];
+  };
   const coords = () => [[40, 280], [points[0], points[1]], [points[2], points[3]], [520, 40]];
   const values = () => [((points[0] - 40) / 480).toFixed(2), ((280 - points[1]) / 240).toFixed(2), ((points[2] - 40) / 480).toFixed(2), ((280 - points[3]) / 240).toFixed(2)];
   const draw = () => {
@@ -1309,17 +1315,15 @@ function mountEasingEditor(host) {
     const index = dragging * 2;
     points[index] = Math.max(40, Math.min(520, x));
     points[index + 1] = Math.max(40, Math.min(280, y));
+    preset.value = 'custom';
     draw();
   });
-  canvas.addEventListener('pointerup', () => { dragging = null; });
-  host.querySelector('[data-preset]').addEventListener('change', event => {
-    const [a, b, c, d] = event.target.value.split(',').map(Number);
-    points = [40 + a * 480, 280 - b * 240, 40 + c * 480, 280 - d * 240];
-    draw();
-  });
+  for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, () => { dragging = null; });
+  preset.addEventListener('change', () => { usePreset(); draw(); });
   host.querySelector('[data-copy]').addEventListener('click', async () => {
     await copyAndSay(output.textContent, text => { status.textContent = text; });
   });
+  usePreset();
   draw();
   return () => {};
 }
@@ -1349,19 +1353,27 @@ function mountBoxModel(host) {
   return () => {};
 }
 function mountFlexPlayground(host) {
+  // Boxes that ask for 30% of the container each: five of them need a second row, or share one. Heights and letter sizes
+  // differ to show the alignment.
+  const heights = [48, 84, 64, 100, 56], letters = [16, 34, 22, 44, 18];
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls">
     <label>Direction <select data-direction><option>row</option><option>row-reverse</option><option>column</option><option>column-reverse</option></select></label>
-    <label>Wrap <select data-wrap><option>nowrap</option><option>wrap</option><option>wrap-reverse</option></select></label>
+    <label>Wrap <select data-wrap><option>nowrap</option><option selected>wrap</option><option>wrap-reverse</option></select></label>
     <label>Justify <select data-justify><option>flex-start</option><option>center</option><option>space-between</option><option>space-around</option><option>space-evenly</option><option>flex-end</option></select></label>
     <label>Align <select data-align><option>stretch</option><option>flex-start</option><option>center</option><option>flex-end</option><option>baseline</option></select></label>
-    <label>Gap <input type="range" data-gap min="0" max="32" value="8"></label></div>
-    <div data-stage style="display:flex;background:#141716;border-radius:8px;padding:10px;min-height:130px">${[1, 2, 3, 4].map(n => `<div style="background:#6268d4;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;width:64px;height:64px;border-radius:8px">${n}</div>`).join('')}</div>
+    <label>Gap <input type="range" data-gap min="0" max="32" value="8"></label>
+    <label>Boxes <input type="range" data-boxes min="1" max="12" value="5"></label></div>
+    <div data-stage style="display:flex;background:#141716;border-radius:8px;padding:10px;min-height:130px;overflow:auto"></div>
+    <p data-hint></p>
     <pre class="text-output" data-output></pre></div>`;
   const query = selector => host.querySelector(selector);
   const render = () => {
     const values = { direction: query('[data-direction]').value, wrap: query('[data-wrap]').value, justify: query('[data-justify]').value, align: query('[data-align]').value, gap: query('[data-gap]').value + 'px' };
-    const stage = query('[data-stage]');
-    Object.assign(stage.style, { flexDirection: values.direction, flexWrap: values.wrap, justifyContent: values.justify, alignItems: values.align, gap: values.gap });
+    const stage = query('[data-stage]'), count = Number(query('[data-boxes]').value);
+    if (stage.childElementCount !== count) stage.innerHTML = Array.from({ length: count }, (_, i) => `<div style="background:#6268d4;color:#fff;font-weight:700;text-align:center;flex:0 1 30%;min-width:44px;min-height:${heights[i % 5]}px;padding-top:6px;font-size:${letters[i % 5]}px;line-height:1.1;border-radius:8px">${i + 1}</div>`).join('');
+    // A column needs a height, otherwise it grows with its boxes and never wraps.
+    Object.assign(stage.style, { flexDirection: values.direction, flexWrap: values.wrap, justifyContent: values.justify, alignItems: values.align, gap: values.gap, height: values.direction.startsWith('column') ? '420px' : '' });
+    query('[data-hint]').textContent = values.wrap === 'nowrap' && count > 3 ? 'Without wrapping, the boxes shrink until they fill the container, so Justify has no free space to share out. Choose wrap or fewer boxes to see it.' : '';
     query('[data-output]').textContent = `.container {\n  display: flex;\n  flex-direction: ${values.direction};\n  flex-wrap: ${values.wrap};\n  justify-content: ${values.justify};\n  align-items: ${values.align};\n  gap: ${values.gap};\n}`;
   };
   host.querySelectorAll('input, select').forEach(input => input.addEventListener('input', render));
@@ -1392,26 +1404,22 @@ function mountTapTempo(host) {
   host.innerHTML = `<div class="widget-panel"><div class="clock-face">— BPM</div><div class="widget-controls"><button class="button primary-button" data-start>Tap</button><button class="button secondary-button" data-reset>Reset</button></div><p role="status">Tap in rhythm. The average of recent taps sets the tempo.</p></div>`;
   const face = host.querySelector('.clock-face');
   const status = host.querySelector('[role=status]');
-  const times = [];
+  const taps = tapCounter();
   host.querySelector('[data-start]').addEventListener('click', () => {
-    times.push(performance.now());
-    if (times.length > 9) times.shift();
-    if (times.length > 1) {
-      const intervals = times.slice(1).map((time, i) => time - times[i]);
-      const average = intervals.reduce((sum, value) => sum + value, 0) / intervals.length;
-      const bpm = Math.round(60000 / average);
-      face.textContent = bpm + ' BPM';
-      status.textContent = times.length + ' taps';
+    const { count, bpm } = taps.tap(performance.now());
+    if (bpm) {
+      face.textContent = Math.round(bpm) + ' BPM';
+      status.textContent = count + ' taps';
       playTone(880, 0.06);
     } else status.textContent = 'Tap again…';
   });
-  host.querySelector('[data-reset]').addEventListener('click', () => { times.length = 0; face.textContent = '— BPM'; status.textContent = 'Reset.'; });
+  host.querySelector('[data-reset]').addEventListener('click', () => { taps.clear(); face.textContent = '— BPM'; status.textContent = 'Reset.'; });
   return () => {};
 }
 function mountIntervalTimer(host) {
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls">
-    <label>Work (s) <input type="number" data-work min="1" max="3600" value="20" style="width:80px"></label>
-    <label>Rest (s) <input type="number" data-rest min="1" max="3600" value="10" style="width:80px"></label>
+    <label>Work (s) <input type="number" data-work min="1" max="3600" step="any" value="20" style="width:80px"></label>
+    <label>Rest (s) <input type="number" data-rest min="0" max="3600" step="any" value="10" style="width:80px"></label>
     <label>Rounds <input type="number" data-rounds min="1" max="50" value="3" style="width:64px"></label></div>
     <div class="clock-face">Ready</div>
     <div class="widget-controls"><button class="button primary-button" data-start>Start</button><button class="button secondary-button" data-pause>Pause</button><button class="button secondary-button" data-reset>Reset</button></div>
@@ -1420,14 +1428,20 @@ function mountIntervalTimer(host) {
   const face = query('.clock-face'), status = query('[role=status]');
   const bell = makeBell();
   let timer = null, startAt = 0, pausedAt = 0, phase = null;
-  const params = () => ({ work: Math.max(1, Number(query('[data-work]').value) || 20), rest: Math.max(1, Number(query('[data-rest]').value) || 10), rounds: Math.max(1, Number(query('[data-rounds]').value) || 1) });
+  // An empty box counts as its first value. A rest of 0 is no rest.
+  const number = name => {
+    const { value, defaultValue, min } = query(`[data-${name}]`);
+    return Math.max(Number(min), Number(value || defaultValue));
+  };
+  const params = () => ({ work: number('work'), rest: number('rest'), rounds: Math.floor(number('rounds')) });
   const stop = () => { if (timer) clearInterval(timer); timer = null; bell.cancel(); };
   // Hands the tones of all phases that are still to come to the bell.
   const plan = () => {
     const { work, rest, rounds } = params(), done = (performance.now() - startAt) / 1000, tones = [];
     for (let round = Math.max(0, Math.floor(done / (work + rest))); round < rounds && tones.length < 400; round++) {
       const from = round * (work + rest);
-      tones.push([from, 880, 0.15], round < rounds - 1 ? [from + work, 440, 0.15] : [from + work, 880, 0.3]);
+      tones.push([from, 880, 0.15]);
+      if (round === rounds - 1) tones.push([from + work, 880, 0.3]); else if (rest) tones.push([from + work, 440, 0.15]);
     }
     bell.plan(tones.filter(([at]) => at > done).map(([at, frequency, length]) => ({ in: (at - done) * 1000, frequency, length })), tick);
   };
@@ -1445,6 +1459,7 @@ function mountIntervalTimer(host) {
       face.textContent = 'Done';
       status.textContent = 'All rounds complete.';
       phase = 'done';
+      pausedAt = 0;
       return;
     }
     const round = Math.floor(elapsed / cycle) + 1;
@@ -1460,8 +1475,13 @@ function mountIntervalTimer(host) {
   };
   query('[data-start]').addEventListener('click', () => {
     if (timer) return;
+    for (const input of host.querySelectorAll('input')) {
+      if (!input.reportValidity()) return;
+      input.value ||= input.defaultValue;
+    }
     bell.open();
     startAt = performance.now() - pausedAt;
+    pausedAt = 0;
     phase = null;
     timer = setInterval(tick, 120);
     plan();
@@ -1476,22 +1496,30 @@ function mountIntervalTimer(host) {
   return () => { stop(); bell.close(); };
 }
 function mountCountdownBoard(host) {
-  const defaultAt = localDateTime(new Date(Date.now() + 7 * 86400000)).slice(0, 16);
+  // The same time of day a week from now
+  const nextWeek = new Date();
+  nextWeek.setDate(nextWeek.getDate() + 7);
+  const defaultAt = localDateTime(nextWeek).slice(0, 16);
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name value="Trip" aria-label="Event name"><input type="datetime-local" data-when value="${defaultAt}" aria-label="Event date and time"><button class="button primary-button" data-start>Add countdown</button></div><div data-list></div><p role="status"></p></div>`;
   const list = host.querySelector('[data-list]');
   const status = host.querySelector('[role=status]');
   const nameInput = host.querySelector('[data-name]'), whenInput = host.querySelector('[data-when]');
   const draft = keepDraft('countdown-board', { name: nameInput, when: whenInput });
+  const empty = 'No countdowns yet. Add one above.';
+  let items = [];
+  const textOf = ({ name, at }) => {
+    const remaining = new Date(at) - Date.now();
+    return `${name} — ${Number.isNaN(remaining) ? 'the date cannot be read' : remaining > 0 ? shortTimeLeft(Date.now(), at) + ' left' : 'reached'}`;
+  };
+  // Changes only the texts, so that a button keeps the focus.
+  const tick = () => list.querySelectorAll('span').forEach((text, index) => { const now = textOf(items[index]); if (text.textContent !== now) text.textContent = now; });
   const render = () => {
-    const items = load('countdowns', []);
+    items = load('countdowns', []);
     showRows(list, items.map((item, index) => {
       const row = document.createElement('div');
       row.className = 'widget-controls';
-      const remaining = new Date(item.at) - Date.now();
       const text = document.createElement('span');
-      const days = Math.floor(remaining / 86400000);
-      const hours = Math.floor(remaining % 86400000 / 3600000);
-      text.textContent = remaining >= 0 ? `${item.name} — ${days}d ${hours}h left` : `${item.name} — reached`;
+      text.textContent = textOf(item);
       const remove = document.createElement('button');
       remove.type = 'button'; remove.className = 'button secondary-button'; remove.textContent = 'Remove';
       remove.addEventListener('click', () => {
@@ -1500,18 +1528,18 @@ function mountCountdownBoard(host) {
       row.append(text, remove);
       return row;
     }));
-    if (!items.length) status.textContent = 'No countdowns yet. Add one above.';
+    if (!items.length) status.textContent = empty; else if (status.textContent === empty) status.textContent = '';
   };
   host.querySelector('[data-start]').addEventListener('click', () => {
     const name = nameInput.value.trim() || 'Event';
     const when = whenInput.value;
-    if (!when) { status.textContent = 'Choose a date and time.'; return; }
+    if (Number.isNaN(Date.parse(when))) { status.textContent = 'Choose a date and time.'; return; }
     const item = { name, at: new Date(when).toISOString() };
     if (!changeStored('countdowns', [], stored => [...stored, item])) { status.textContent = 'The countdown was not added. ' + saveProblem(); return; }
     draft.clear();
     status.textContent = 'Added ' + name + '.';
   });
-  const interval = setInterval(render, 60000);
+  const interval = setInterval(tick, 1000);
   render();
   const endWatch = watchStored('countdowns', render);
   return () => { clearInterval(interval); draft.close(); endWatch(); };
@@ -1566,33 +1594,45 @@ function mountSpeech(host) {
   const status = host.querySelector('[role=status]');
   const select = host.querySelector('[data-voice]');
   const available = 'speechSynthesis' in window;
+  let voices = [], picked, current = null;
+  // The list arrives late in some browsers and can change. A voice that the user has picked stays.
   const fillVoices = () => {
     if (!available) return;
-    const voices = window.speechSynthesis.getVoices();
-    select.replaceChildren(...voices.map((voice, index) => new Option(`${voice.name} (${voice.lang})`, String(index))));
+    voices = window.speechSynthesis.getVoices();
+    const same = picked && voices.find(voice => voice.voiceURI === picked.voiceURI && voice.lang === picked.lang);
+    const chosen = picked === null ? null : same || voiceFor(voices, navigator.language);
+    select.replaceChildren(new Option(`Browser’s choice (${navigator.language})`, ''), ...voices.map((voice, index) => new Option(`${voice.name} (${voice.lang})`, String(index))));
+    select.value = chosen ? String(voices.indexOf(chosen)) : '';
   };
   fillVoices();
+  select.addEventListener('change', () => { picked = voices[select.value] || null; });
   if (available) window.speechSynthesis.onvoiceschanged = fillVoices;
   if (!available) status.textContent = 'Speech synthesis is not available in this browser.';
   host.querySelector('[data-start]').addEventListener('click', () => {
     if (!available) return;
+    current = null;
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(host.querySelector('textarea').value);
-    const voices = window.speechSynthesis.getVoices();
-    const chosen = voices[Number(select.value)];
+    const text = host.querySelector('textarea').value;
+    if (!text.trim()) { status.textContent = 'Enter a text to read.'; return; }
+    const utterance = current = new SpeechSynthesisUtterance(text);
+    const chosen = voices[select.value];
     if (chosen) utterance.voice = chosen;
+    utterance.lang = (chosen?.lang || navigator.language).replaceAll('_', '-');
     utterance.rate = Number(host.querySelector('[data-rate]').value);
     utterance.pitch = Number(host.querySelector('[data-pitch]').value);
-    utterance.onend = () => { status.textContent = 'Finished.'; };
-    utterance.onerror = () => { status.textContent = 'Speech failed in this browser.'; };
+    // Stop and a new reading end this one with an error too, but then it is no longer the current one.
+    utterance.onend = () => { if (utterance === current) status.textContent = 'Finished.'; };
+    utterance.onerror = ({ error }) => { if (utterance === current) status.textContent = ['interrupted', 'canceled'].includes(error) ? 'Stopped.' : 'Speech failed in this browser.'; };
     window.speechSynthesis.speak(utterance);
     status.textContent = 'Speaking…';
   });
   host.querySelector('[data-stop]').addEventListener('click', () => {
-    if (available) window.speechSynthesis.cancel();
+    if (!available) return;
+    current = null;
+    window.speechSynthesis.cancel();
     status.textContent = 'Stopped.';
   });
-  return () => { if (available) window.speechSynthesis.cancel(); };
+  return () => { if (available) { current = null; window.speechSynthesis.onvoiceschanged = null; window.speechSynthesis.cancel(); } };
 }
 const trimClock = seconds => {
   const total = Math.max(0, Math.round(seconds * 10) / 10);
@@ -1825,54 +1865,56 @@ function mountM3uPlayer(host) {
   const listEl = host.querySelector('.playlist');
   const status = host.querySelector('[role=status]');
   const playButton = host.querySelector('[data-playpause]');
-  let tracks = [], audioFiles = new Map(), current = -1;
+  let tracks = [], fileOf = audioFinder([]), current = -1;
   const player = new Audio();
   const links = fileLinks();
-  const parse = text => {
-    const parsed = [];
-    let title = null;
-    for (const raw of text.split(/\r?\n/)) {
-      const line = raw.trim();
-      if (line.startsWith('#EXTINF')) title = line.replace(/^#EXTINF:[^,]*,?/, '').trim() || null;
-      else if (line && !line.startsWith('#')) { parsed.push({ title: title || line.split('/').pop(), path: line }); title = null; }
-    }
-    return parsed;
-  };
   const renderList = () => {
-    listEl.innerHTML = tracks.map((track, i) => {
-      const name = track.path.split('/').pop();
-      const have = audioFiles.has(name);
-      return `<li><button class="button ${i === current ? 'primary-button' : 'secondary-button'}" data-index="${i}">${i + 1}. ${esc(track.title)}${have ? '' : ' (missing audio)'}</button></li>`;
-    }).join('');
+    showRows(listEl, tracks.map((track, i) => `<li><button class="button ${i === current ? 'primary-button' : 'secondary-button'}" data-index="${i}">${i + 1}. ${esc(track.title)}${fileOf(track.path) ? '' : ' (missing audio)'}</button></li>`).join(''));
     listEl.querySelectorAll('button').forEach(button => button.addEventListener('click', () => play(Number(button.dataset.index))));
   };
-  const loadText = text => { tracks = parse(text); current = -1; renderList(); status.textContent = tracks.length + ' tracks. Add the matching audio files to play them.'; };
-  onFiles(playlistInput, async ([file]) => loadText(await file.text()), { keep: true });
+  const loadText = text => { tracks = parsePlaylist(text); current = -1; renderList(); status.textContent = `${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}. Add the matching audio files to play them.`; };
+  // Older players write .m3u files in the character set of the computer, .m3u8 is always UTF-8.
+  onFiles(playlistInput, async ([file]) => loadText(decodeText(new Uint8Array(await file.arrayBuffer()), /\.m3u8$/i.test(file.name) ? 'utf-8' : '').text), { keep: true });
   area.addEventListener('change', () => loadText(area.value));
   onFiles(audioInput, files => {
-    audioFiles = new Map(files.map(file => [file.name, file]));
+    fileOf = audioFinder(files);
     renderList();
-    status.textContent = audioFiles.size + ' audio files loaded.';
+    status.textContent = `${files.length} audio ${files.length === 1 ? 'file' : 'files'} loaded.`;
   }, { keep: true });
+  const start = () => {
+    const own = player.src;
+    return player.play().catch(error => {
+      // Another track or a pause came before the sound began.
+      if (error.name === 'AbortError' || own !== player.src) return;
+      player.pause();
+      status.textContent = 'Playback was blocked or the format is unsupported.';
+    });
+  };
   const play = index => {
     const track = tracks[index];
-    if (!track) return;
-    const file = audioFiles.get(track.path.split('/').pop());
-    if (!file) { status.textContent = 'Missing audio file: ' + track.path.split('/').pop(); return; }
+    if (!track) { status.textContent = 'Load a playlist and its audio files.'; return; }
+    const file = fileOf(track.path);
+    if (!file) { status.textContent = 'Missing audio file: ' + trackName(track.path); return; }
     current = index;
     player.src = links.url(file);
-    player.play().catch(() => { status.textContent = 'Playback was blocked or the format is unsupported.'; });
-    playButton.textContent = 'Pause';
     status.textContent = 'Playing: ' + track.title;
+    void start();
     renderList();
   };
+  // Plays the next track in one direction that has its audio file. Returns false when there is none.
+  const step = (by, from = current) => {
+    for (let index = from + by; index in tracks; index += by) if (fileOf(tracks[index].path)) { play(index); return true; }
+    return false;
+  };
   playButton.addEventListener('click', () => {
-    if (player.paused) { if (current < 0) play(0); else player.play().catch(() => {}); playButton.textContent = 'Pause'; }
-    else { player.pause(); playButton.textContent = 'Play'; }
+    if (!player.paused) player.pause();
+    else if (current < 0 || player.ended) step(1, -1) || play(0);
+    else { status.textContent = 'Playing: ' + tracks[current].title; void start(); }
   });
-  host.querySelector('[data-next]').addEventListener('click', () => play(Math.min(current + 1, tracks.length - 1)));
-  host.querySelector('[data-prev]').addEventListener('click', () => play(Math.max(current - 1, 0)));
-  player.addEventListener('ended', () => { if (current + 1 < tracks.length) play(current + 1); });
+  host.querySelector('[data-next]').addEventListener('click', () => step(1) || play(Math.min(current + 1, tracks.length - 1)));
+  host.querySelector('[data-prev]').addEventListener('click', () => step(-1) || play(Math.max(current - 1, 0)));
+  for (const type of ['play', 'pause', 'ended']) player.addEventListener(type, () => { playButton.textContent = player.paused || player.ended ? 'Play' : 'Pause'; });
+  player.addEventListener('ended', () => { if (!step(1)) status.textContent = 'The playlist has ended.'; });
   return () => { player.pause(); player.removeAttribute('src'); player.load(); links.clear(); };
 }
 function mountEyedropper(host) {
@@ -1969,11 +2011,12 @@ function mountSerialConsole(host) {
   return () => { closed = true; void disconnect(); };
 }
 function mountBubbleLevel(host) {
-  host.innerHTML = `<div class="widget-panel"><canvas class="level-pad" width="280" height="280" aria-label="Bubble level"></canvas><p role="status">Allow motion access or drag on the pad to tilt.</p></div>`;
+  host.innerHTML = `<div class="widget-panel"><canvas class="level-pad" width="280" height="280" aria-label="Bubble level"></canvas><div class="widget-controls" style="justify-content:center"><button type="button" class="button secondary-button" data-allow hidden>Allow motion access</button></div><p role="status"></p></div>`;
   const canvas = host.querySelector('canvas');
   const ctx = canvas.getContext('2d');
   const status = host.querySelector('[role=status]');
-  let tiltX = 0, tiltY = 0, dragging = false;
+  const allow = host.querySelector('[data-allow]');
+  let tiltX = 0, tiltY = 0, sideways = 0, forward = 0, shown = false, dragging = false;
   const draw = () => {
     const size = canvas.width, center = size / 2, maxOffset = size * 0.34;
     ctx.clearRect(0, 0, size, size);
@@ -1988,29 +2031,44 @@ function mountBubbleLevel(host) {
     const y = center + Math.max(-maxOffset, Math.min(maxOffset, tiltY / 45 * maxOffset));
     ctx.fillStyle = '#d3f578';
     ctx.beginPath(); ctx.arc(x, y, size * 0.09, 0, Math.PI * 2); ctx.fill();
-    const degX = Math.round(Math.abs(tiltX) * 10) / 10, degY = Math.round(Math.abs(tiltY) * 10) / 10;
-    status.textContent = `Tilt ${degX}° sideways, ${degY}° forward. ${Math.abs(tiltX) < 1.2 && Math.abs(tiltY) < 1.2 ? 'Level.' : ''}`;
+    if (!shown) return;
+    const degX = Math.round(Math.abs(sideways) * 10) / 10, degY = Math.round(Math.abs(forward) * 10) / 10;
+    status.textContent = `Tilt ${degX}° sideways, ${degY}° forward. ${Math.abs(sideways) < 1.2 && Math.abs(forward) < 1.2 ? 'Level.' : ''}`;
   };
   const onOrientation = event => {
-    if (event.gamma === null || event.beta === null) return;
-    tiltX = event.gamma;
-    tiltY = event.beta - 90;
+    // A computer without a tilt sensor sends one event without values.
+    if (event.gamma === null || event.beta === null) { if (!shown) status.textContent = 'This device reports no tilt. Drag on the pad to move the bubble.'; return; }
+    if (dragging) return;
+    const tilt = tiltOf(event.beta, event.gamma, screen.orientation?.angle);
+    ({ sideways, forward } = tilt);
+    tiltX = tilt.right;
+    tiltY = -tilt.up;
+    shown = true;
     draw();
   };
-  window.addEventListener('deviceorientation', onOrientation);
+  const listen = () => window.addEventListener('deviceorientation', onOrientation);
+  status.textContent = globalThis.isSecureContext ? 'Lay the device flat or stand it on an edge, or drag on the pad to move the bubble.' : `${NEEDS_SECURE} Without it, only dragging on the pad moves the bubble.`;
+  listen();
+  // Safari on iPhones asks the user first, and only after a press on a button.
   if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
-    DeviceOrientationEvent.requestPermission().catch(() => {});
+    const ask = () => DeviceOrientationEvent.requestPermission().then(answer => {
+      allow.hidden = answer === 'granted';
+      if (allow.hidden) { window.removeEventListener('deviceorientation', onOrientation); if (host.contains(canvas)) listen(); }
+    }).catch(() => { allow.hidden = false; });
+    allow.addEventListener('click', ask);
+    void ask();
   }
   canvas.addEventListener('pointerdown', event => { dragging = true; canvas.setPointerCapture(event.pointerId); move(event); });
   const move = event => {
     if (!dragging) return;
     const rect = canvas.getBoundingClientRect();
-    tiltX = ((event.clientX - rect.left) / rect.width - 0.5) * 90;
-    tiltY = ((event.clientY - rect.top) / rect.height - 0.5) * 90;
+    sideways = tiltX = ((event.clientX - rect.left) / rect.width - 0.5) * 90;
+    forward = tiltY = ((event.clientY - rect.top) / rect.height - 0.5) * 90;
+    shown = true;
     draw();
   };
   canvas.addEventListener('pointermove', move);
-  canvas.addEventListener('pointerup', () => { dragging = false; });
+  for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, () => { dragging = false; });
   draw();
   return () => window.removeEventListener('deviceorientation', onOrientation);
 }
@@ -2629,7 +2687,7 @@ function mountSubscriptions(host) {
   host.innerHTML = `<div class="widget-panel">
     <label>Name <input type="text" data-name placeholder="Music streaming"></label>
     <label>Cost <input type="number" data-cost min="0" step="0.01" placeholder="9.99"></label>
-    <label>Every <select data-period aria-label="Period"><option value="1">month</option><option value="12">year</option><option value="52">week</option><option value="365">day</option></select></label>
+    <label>Every <select data-period aria-label="Period">${Object.keys(PERIODS).map(period => `<option>${period}</option>`).join('')}</select></label>
     <div class="widget-controls"><button class="button primary-button" data-add>Add subscription</button></div>
     <p role="status"></p><ul class="subs-list"></ul></div>`;
   const nameInput = host.querySelector('[data-name]');
@@ -2641,8 +2699,8 @@ function mountSubscriptions(host) {
   const draft = keepDraft('subscriptions-tracker', { name: nameInput, cost: costInput, period: periodSelect });
   const render = () => {
     const items = load(key, []);
-    const monthly = items.reduce((sum, item) => sum + item.cost * 12 / item.periodsPerYear, 0);
-    status.textContent = `${items.length} subscriptions · about ${monthly.toFixed(2)} per month (${(monthly * 12).toFixed(2)} per year).`;
+    const yearly = items.reduce((sum, item) => sum + yearlyCost(item), 0);
+    status.textContent = `${items.length} ${items.length === 1 ? 'subscription' : 'subscriptions'} · about ${(yearly / 12).toFixed(2)} per month (${yearly.toFixed(2)} per year).`;
     showRows(listEl, items.map((item, i) => `<li>${esc(item.name)} — ${item.cost.toFixed(2)} every ${esc(item.label)} <button class="button secondary-button" data-remove="${i}">Remove</button></li>`).join(''));
     listEl.querySelectorAll('[data-remove]').forEach((button, i) => button.addEventListener('click', () => {
       if (!changeStored(key, [], stored => withoutEntry(stored, items[i], i))) status.textContent = 'The subscription was not removed. ' + saveProblem();
@@ -2651,9 +2709,8 @@ function mountSubscriptions(host) {
   host.querySelector('[data-add]').addEventListener('click', () => {
     const name = nameInput.value.trim();
     const cost = Number(costInput.value);
-    if (!name || !(cost >= 0)) { status.textContent = 'Enter a name and a cost.'; return; }
-    const periodsPerYear = Number(periodSelect.value);
-    const label = periodSelect.selectedOptions[0].textContent;
+    if (!name || !costInput.value || !(cost >= 0)) { status.textContent = 'Enter a name and a cost.'; return; }
+    const label = periodSelect.value, periodsPerYear = PERIODS[label];
     if (!changeStored(key, [], items => [...items, { name, cost, periodsPerYear, label }])) { status.textContent = 'The subscription was not added. ' + saveProblem(); return; }
     nameInput.value = '';
     costInput.value = '';
@@ -2667,18 +2724,36 @@ function mountCalendarPlanner(host) {
   host.innerHTML = `<div class="widget-panel">
     <div class="widget-controls"><button class="button secondary-button" data-prev-month>‹ Prev</button><strong data-title></strong><button class="button secondary-button" data-next-month>Next ›</button></div>
     <div class="calendar-grid"></div>
-    <label>Note for selected day <textarea rows="3" data-note></textarea></label>
+    <label>Note for <span data-chosen></span> <textarea rows="3" data-note></textarea></label>
     <p role="status">Pick a day to add a note.</p></div>`;
   const grid = host.querySelector('.calendar-grid');
   const title = host.querySelector('[data-title]');
   const noteArea = host.querySelector('[data-note]');
   const status = host.querySelector('[role=status]');
-  const today = new Date();
-  let view = new Date(today.getFullYear(), today.getMonth(), 1);
-  let selected = null;
+  let today = localDate(), selected = today;
+  let view = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
   const key = 'widget:calendar-notes';
   let notes = load(key, {}), opened = '';
-  const keyOf = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  // Marks today, the selected day and the days that have a note, without replacing the buttons, which could be in use.
+  const mark = () => {
+    grid.querySelectorAll('[data-day]').forEach(button => {
+      const { day } = button.dataset;
+      button.classList.toggle('today', day === today);
+      button.classList.toggle('has-note', Boolean(notes[day]));
+      button.classList.toggle('selected', day === selected);
+      button.setAttribute('aria-pressed', day === selected);
+      if (day === today) button.setAttribute('aria-current', 'date'); else button.removeAttribute('aria-current');
+    });
+    host.querySelector('[data-chosen]').textContent = new Date(selected + 'T12:00').toLocaleDateString(undefined, { dateStyle: 'full' });
+  };
+  const select = day => {
+    // A note that could not be stored stays in the box.
+    if (noteArea.value !== opened && !store()) return;
+    selected = day;
+    opened = noteArea.value = notes[day] || '';
+    status.textContent = day + (opened ? ' — has a note.' : '.');
+    mark();
+  };
   const render = () => {
     title.textContent = view.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
     const firstDay = new Date(view.getFullYear(), view.getMonth(), 1);
@@ -2689,35 +2764,23 @@ function mountCalendarPlanner(host) {
     for (let day = 1; day <= daysInMonth; day++) cells.push(day);
     grid.innerHTML = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<span class="cal-head">${d}</span>`).join('') + cells.map(cell => {
       if (!cell) return '<span></span>';
-      const date = new Date(view.getFullYear(), view.getMonth(), cell);
-      const day = keyOf(date);
-      const classes = [day === keyOf(today) ? 'today' : '', notes[day] ? 'has-note' : '', selected === day ? 'selected' : ''].join(' ');
-      return `<button class="cal-day ${classes}" data-day="${day}">${cell}</button>`;
+      return `<button class="cal-day" data-day="${localDate(new Date(view.getFullYear(), view.getMonth(), cell))}">${cell}</button>`;
     }).join('');
-    grid.querySelectorAll('[data-day]').forEach(button => button.addEventListener('click', () => {
-      soon.flush();
-      const early = selected ? '' : noteArea.value; // typed before a day was chosen
-      selected = button.dataset.day;
-      opened = noteArea.value = notes[selected] || '';
-      if (early.trim()) { noteArea.value = mergeText('', opened, early); store(); }
-      status.textContent = selected + (notes[selected] ? ' — has a note.' : '.');
-      render();
-    }));
+    grid.querySelectorAll('[data-day]').forEach(button => button.addEventListener('click', () => select(button.dataset.day)));
+    mark();
   };
   host.querySelector('[data-prev-month]').addEventListener('click', () => { view = new Date(view.getFullYear(), view.getMonth() - 1, 1); render(); });
   host.querySelector('[data-next-month]').addEventListener('click', () => { view = new Date(view.getFullYear(), view.getMonth() + 1, 1); render(); });
-  // Marks the days that have a note without replacing the buttons, which could be in use.
-  const mark = () => grid.querySelectorAll('[data-day]').forEach(button => button.classList.toggle('has-note', Boolean(notes[button.dataset.day])));
   const store = () => {
     const day = selected, before = opened, mine = noteArea.value;
-    if (!day) return;
     const stored = changeStored(key, {}, all => {
       const note = mergeText(before, all[day] || '', mine), { [day]: _, ...others } = all;
       return note.trim() ? { ...others, [day]: note } : others;
     });
-    if (!stored) { status.textContent = 'The note was not saved. ' + saveProblem(); return; }
+    if (!stored) { status.textContent = 'The note was not saved. ' + saveProblem(); return false; }
     opened = notes[day] || '';
     if (opened && noteArea.value !== opened) noteArea.value = opened;
+    return true;
   };
   const soon = saveSoon(store);
   noteArea.addEventListener('input', soon.later);
@@ -2726,17 +2789,22 @@ function mountCalendarPlanner(host) {
     notes = load(key, {});
     mark();
     // Text that is being typed stays and is joined with the other text when it is stored.
-    if (selected && !soon.waiting && noteArea.value === opened) opened = noteArea.value = notes[selected] || '';
+    if (!soon.waiting && noteArea.value === opened) opened = noteArea.value = notes[selected] || '';
   });
+  // The page can stay open over midnight.
+  const newDay = () => { if (today !== localDate()) { today = localDate(); mark(); } };
+  const timer = setInterval(newDay, 10000);
+  document.addEventListener('visibilitychange', newDay);
+  opened = noteArea.value = notes[selected] || '';
   render();
-  return () => { soon.close(); endWatch(); };
+  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', newDay); soon.close(); endWatch(); };
 }
 function mountDaysUntil(host) {
   host.innerHTML = `<div class="widget-panel">
     <label>Event name <input type="text" data-label value="Trip"></label>
     <label>Target date and time <input type="datetime-local" data-target></label>
     <div class="clock-face" data-face>—</div>
-    <p role="status">Set a future date to start the countdown.</p></div>`;
+    <p role="status"></p><p role="alert" data-problem></p></div>`;
   const labelInput = host.querySelector('[data-label]');
   const targetInput = host.querySelector('[data-target]');
   const face = host.querySelector('[data-face]');
@@ -2745,25 +2813,23 @@ function mountDaysUntil(host) {
   if (saved?.target) { targetInput.value = saved.target; labelInput.value = saved.label || 'Trip'; }
   const tick = () => {
     const target = new Date(targetInput.value).getTime();
-    if (!targetInput.value || Number.isNaN(target)) { face.textContent = '—'; return; }
-    let diff = target - Date.now();
+    if (!targetInput.value || Number.isNaN(target)) { face.textContent = '—'; status.textContent = 'Set a future date to start the countdown.'; return; }
+    const now = Date.now();
     const prefix = labelInput.value.trim() || 'Countdown';
-    if (diff <= 0) { face.textContent = 'Now'; status.textContent = prefix + ' has arrived.'; return; }
-    const days = Math.floor(diff / 86400000);
-    diff -= days * 86400000;
-    const hours = Math.floor(diff / 3600000);
-    diff -= hours * 3600000;
-    const minutes = Math.floor(diff / 60000);
-    const seconds = Math.floor((diff - minutes * 60000) / 1000);
+    if (target <= now) { face.textContent = 'Now'; status.textContent = prefix + ' has arrived.'; return; }
+    const { days, hours, minutes, seconds } = timeLeft(now, target);
     face.textContent = `${days}d ${hours}h ${minutes}m ${seconds}s`;
-    status.textContent = `${prefix} is in ${days} days, ${hours} hours.`;
+    status.textContent = `${prefix} is in ${days} ${days === 1 ? 'day' : 'days'}, ${hours} ${hours === 1 ? 'hour' : 'hours'}.`;
   };
-  const persist = () => save('widget:days-until', { target: targetInput.value, label: labelInput.value });
-  targetInput.addEventListener('change', () => { persist(); tick(); });
-  labelInput.addEventListener('change', () => { persist(); tick(); });
+  const problem = host.querySelector('[data-problem]');
+  const soon = saveSoon(() => { problem.textContent = save('widget:days-until', { target: targetInput.value, label: labelInput.value }) ? '' : 'The countdown was not saved. ' + saveProblem(); });
+  for (const input of [targetInput, labelInput]) {
+    input.addEventListener('input', () => { soon.later(); tick(); });
+    input.addEventListener('change', () => { soon.later(); soon.flush(); tick(); });
+  }
   const timer = setInterval(tick, 1000);
   tick();
-  return () => clearInterval(timer);
+  return () => { clearInterval(timer); soon.close(); };
 }
 function mountBpmKey(host) {
   host.innerHTML = `<div class="widget-panel">
@@ -2773,21 +2839,18 @@ function mountBpmKey(host) {
     <p role="status">Tap in rhythm, or load a track to estimate its BPM and musical key locally.</p></div>`;
   const face = host.querySelector('[data-face]');
   const status = host.querySelector('[role=status]');
-  const taps = [];
+  const taps = tapCounter();
   let latest = 0;
   const readable = bpm => Math.abs(bpm - Math.round(bpm)) < 0.15 ? Math.round(bpm) : bpm.toFixed(1);
   host.querySelector('[data-tap]').addEventListener('click', () => {
-    taps.push(performance.now());
-    if (taps.length > 9) taps.shift();
-    if (taps.length > 1) {
-      const intervals = taps.slice(1).map((time, i) => time - taps[i]);
-      const average = intervals.reduce((sum, value) => sum + value, 0) / intervals.length;
-      face.textContent = Math.round(60000 / average) + ' BPM';
-      status.textContent = taps.length + ' taps';
+    const { count, bpm } = taps.tap(performance.now());
+    if (bpm) {
+      face.textContent = Math.round(bpm) + ' BPM';
+      status.textContent = count + ' taps';
       playTone(880, 0.06);
     } else status.textContent = 'Tap again…';
   });
-  host.querySelector('[data-reset]').addEventListener('click', () => { taps.length = 0; face.textContent = '— BPM'; status.textContent = 'Taps cleared.'; });
+  host.querySelector('[data-reset]').addEventListener('click', () => { taps.clear(); face.textContent = '— BPM'; status.textContent = 'Taps cleared.'; });
   onFiles(host.querySelector('input[type=file]'), async ([file]) => {
     const run = ++latest;
     status.textContent = 'Analyzing…';

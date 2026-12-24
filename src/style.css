@@ -73,7 +73,7 @@ button { cursor: pointer; }
 a { color: inherit; text-decoration: none; }
 button, a { touch-action: manipulation; }
 button:disabled { opacity: .55; cursor: wait; }
-:is(button, a, input, textarea, select, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:is(button, a, input, textarea, select, summary):focus-visible, [contenteditable]:not([contenteditable="false"]):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 h1, h2, h3, p { margin: 0; }
 h1, h2, h3 { font-family: var(--display); }
 svg { flex-shrink: 0; vertical-align: middle; }
@@ -455,6 +455,7 @@ th[data-sortable] { cursor: pointer; }
 [aria-sort="ascending"] > .sort-button::after { content: '▲'; content: '▲' / ''; color: inherit; }
 [aria-sort="descending"] > .sort-button::after { content: '▼'; content: '▼' / ''; color: inherit; }
 .text-output[contenteditable]:not([contenteditable="false"]) { outline: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 3px; }
+.text-output[contenteditable]:not([contenteditable="false"]):focus-visible { outline: 2px solid var(--accent); }
 .pipeline-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
 .pipeline-card { text-align: left; }
 .tree b[data-path] { cursor: copy; }
@@ -1030,7 +1031,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
   /* One wide part must not push the rest of the result off the paper. */
   .result { grid-template-columns: minmax(0, 1fr); }
   .tree details:not([open])::details-content { content-visibility: visible; }
-  .text-output[contenteditable]:not([contenteditable="false"]) { outline: 0; }
+  .text-output[contenteditable]:not([contenteditable="false"]) { outline: 0 !important; }
   .table-tools input, .copy-path, .tree-more button, .sort-button::after { display: none; }
   .sort-button { padding: 0; }
   th { position: static; }

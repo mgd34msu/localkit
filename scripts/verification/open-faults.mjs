@@ -5,7 +5,6 @@ export const openFaults = {
   'gps-map-plot': ['LK-230', /With GPS: expected "2", got "0"/],
   'hls-ladder': ['LK-616', /^BANDWIDTH=\d+ for/],
   'loudness-analyzer': ['LK-207', /^Gain to apply: expected/],
-  'subscriptions-tracker': ['LK-266', /^Sum/],
   'video-frames': ['LK-468', /is not the picture at/],
   'video-thumbnails': ['LK-468', /is not the picture at/],
 };
