@@ -753,7 +753,8 @@ export const checks = [
       await page.reload();
       await says(page, /^Restored/);
       assert.equal(await page.locator(cell).first().inputValue(), 'EDITED');
-      assert.deepEqual(await projects(page), ['Open small']);
+      await page.click('[data-sheet-tab="0"]');
+      assert.equal(await page.locator('[data-cell-r="0"]').first().inputValue(), 'small');
     },
   },
   {

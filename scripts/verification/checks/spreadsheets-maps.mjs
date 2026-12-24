@@ -102,14 +102,14 @@ check('data-suite', 'LK-073 a part that cannot be loaded is not called a fault i
     await context.route(blocked, (route) => route.abort());
     assert.match(await openData(page, source), /This part of LocalKit could not be loaded\. Check that the LocalKit server is running/, part);
     await context.unroute(blocked);
-    assert.equal(await openData(page, source), 'Loaded a.xlsx — 1 sheet.');
+    assert.match(await openData(page, source), /^Loaded a\.xlsx — 1 sheet\./);
   }
   await session.page.reload();
   await session.page.locator('[data-open]').waitFor({ state: 'attached' });
   await openData(session.page, file('mine.csv', 'k,v\na,1\n'));
   await exportData(session.page, 'xlsx');
   await context.setOffline(true);
-  assert.equal(await openData(session.page, source), 'Loaded a.xlsx — 1 sheet.');
+  assert.equal(await openData(session.page, source), 'Loaded a.xlsx — 1 sheet. Added as a new sheet.');
   assert.deepEqual(await grid(session.page), [['a', 'b'], ['1', 'x']]);
 });
 check('data-suite', 'LK-374 a workbook that version 1.1.0 stored with a missing header opens with a blank one', async (session) => {
@@ -158,8 +158,8 @@ check('data-suite', 'LK-377 text files open in UTF-16, Windows-1252 and with a z
   const page = await session.openTool('data-suite');
   const table = [['Name', 'City'], ['Zoë', 'Köln']], text = 'Name\tCity\r\nZoë\tKöln\r\n', wide = (value) => Buffer.from('\ufeff' + value, 'utf16le');
   const opens = async (name, bytes, expected, rest = '') => {
-    // Another table in between, so that an earlier result does not count.
-    await openData(page, file('none.csv', 'none\n0\n'));
+    // A new workbook, so that an earlier result does not count.
+    await page.evaluate(() => document.querySelector('[data-menu-action="new-book"]').click());
     assert.equal(await openData(page, file(name, bytes)), `Loaded ${name} — ${expected.length - 1} rows × ${expected[0].length} columns.${rest}`);
     assert.deepEqual(await grid(page), expected, name);
   };

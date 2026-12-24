@@ -298,16 +298,17 @@ export function tableGrid(table) {
 }
 
 // An aligned Markdown table. Cells hold text in which "|" is not yet escaped. escaped: true means that their backslashes are.
-// Without a header the first line stays blank, because Markdown tables must have one.
-export function markdownTable(rows, { header = true, align = [], escaped = false } = {}) {
+// Without a header the first line stays blank, because Markdown tables must have one. aligned: false adds no spaces, for
+// long tables in which one long cell would widen every row.
+export function markdownTable(rows, { header = true, align = [], escaped = false, aligned = true } = {}) {
   // Only an odd number of backslashes keeps a bar inside its cell.
   const bar = (_, slashes) => (escaped ? slashes + (slashes.length % 2 ? '\\' : '') : slashes + slashes) + '\\|';
-  const cells = rows.map(row => row.map(cell => cell.trim().replace(/(\\*)\|/g, bar).replace(/\s*\r?\n\s*/g, '<br>')));
+  const cells = rows.map(row => row.map(cell => cell.trim().replace(/(\\*)\|/g, bar).replace(/\s*[\r\n]\s*/g, '<br>')));
   const width = cells.reduce((most, row) => Math.max(most, row.length), 0);
   if (!header) cells.unshift([]);
   const widths = Array.from({ length: width }, (_, x) => cells.reduce((most, row) => Math.max(most, (row[x] || '').length), 3));
-  const line = row => '| ' + widths.map((size, x) => (row[x] || '').padEnd(size)).join(' | ') + ' |';
-  const rule = widths.map((size, x) => align[x] === 'center' ? ':' + '-'.repeat(size - 2) + ':' : align[x] === 'right' ? '-'.repeat(size - 1) + ':' : '-'.repeat(size));
+  const line = row => '| ' + widths.map((size, x) => (row[x] || '').padEnd(aligned ? size : 0)).join(' | ') + ' |';
+  const rule = widths.map(size => aligned ? size : 3).map((size, x) => align[x] === 'center' ? ':' + '-'.repeat(size - 2) + ':' : align[x] === 'right' ? '-'.repeat(size - 1) + ':' : '-'.repeat(size));
   return [line(cells[0] || []), '| ' + rule.join(' | ') + ' |', ...cells.slice(1).map(line)].join('\n');
 }
 

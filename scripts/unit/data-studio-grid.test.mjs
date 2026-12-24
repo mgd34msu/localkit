@@ -92,13 +92,13 @@ test('LK-061 an edit gives the same as calculating the sheet again', () => {
   }
 });
 
-test('LK-062 results have all their digits, and only what is shown is rounded', () => {
+test('LK-062 results have all their digits, and only what is shown or goes into a text file is rounded', () => {
   const own = sheet([['1', '=A1/30000', '=B1*30000', '=1/3', '=0.1+0.2', '=123456789012345+0.0001', '=2*4.35', '=1/3*1e3']]);
   assert.equal(own.value(0, 1), 1 / 30000);
-  assert.equal(own.exact(0, 1), '0.000033333333333333335');
+  assert.equal(own.exact(0, 1), '0.0000333333333333333');
   assert.equal(own.shown(0, 1), '0.0000333333333333333');
   assert.equal(own.shown(0, 2), '1');
-  assert.equal(own.exact(0, 3), '0.3333333333333333');
+  assert.equal(own.exact(0, 3), '0.333333333333333');
   assert.equal(own.shown(0, 4), '0.3');
   assert.equal(own.shown(0, 5), '123456789012345');
   assert.equal(own.shown(0, 6), '8.7');

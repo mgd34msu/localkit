@@ -154,8 +154,8 @@ check('LK-061 formulas that use the cell above twice are quick', 'v\n100\n' + Ar
 }, { timeout: 60000 });
 check('LK-062 formula results keep their digits on screen, in other formulas and in files', 'a,b,c\n1,=1/30000,=B1*30000\n123456789012345,=A2,=1/3\n0.00004,=A3,=C2*3000\n', async (studio, page) => {
   for (const [name, expected] of [['B1', '0.0000333333333333333'], ['C1', '1'], ['B2', '123456789012345'], ['C2', '0.333333333333333'], ['B3', '0.00004'], ['C3', '1000']]) assert.equal(await studio.shown(name), expected, name);
-  assert.equal(await studio.text('csv'), 'a,b,c\n1,0.000033333333333333335,1\n123456789012345,123456789012345,0.3333333333333333\n0.00004,0.00004,1000');
-  assert.deepEqual(JSON.parse(await studio.text('json'))[1], { a: 123456789012345, b: 123456789012345, c: 1 / 3 });
+  assert.equal(await studio.text('csv'), 'a,b,c\n1,0.0000333333333333333,1\n123456789012345,123456789012345,0.333333333333333\n0.00004,0.00004,1000');
+  assert.deepEqual(JSON.parse(await studio.text('json'))[1], { a: 123456789012345, b: 123456789012345, c: 0.333333333333333 });
   assert.match(await studio.text('md'), /\| 0\.333333333333333 \|/);
   await page.click('[data-data-tool="pivot"]');
   await page.selectOption('[data-pivot-value]', '2');
@@ -196,7 +196,7 @@ check('LK-062 a result that has no room in its cell has fewer digits and still i
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('Control+v');
   await page.keyboard.press('Tab');
-  assert.deepEqual((await studio.text('csv')).split('\n').slice(2, 4), ['-176366.714285714,-0.025195244897959143', '0.285714285714286,']);
+  assert.deepEqual((await studio.text('csv')).split('\n').slice(2, 4), ['-176366.714285714,-0.0251952448979591', '0.285714285714286,']);
 });
 check('LK-062 a stored number with an exponent is shown with it and edited with all its digits', 'a,b\n1,4.285714285714286e-7\n2,123456789012345678901\n3,a long text without room\n', async (studio, page) => {
   await studio.narrow();
@@ -436,6 +436,7 @@ check('LK-366 line breaks stay when a cell is edited', 'a,b\n"12 High St\nLeeds"
   await studio.cell('B2').click();
   assert.deepEqual([await top(), await studio.focused()], [before, 'Cell B2']);
   // A visit to a cell without a change changes nothing.
+  await studio.menu('new-book');
   await studio.load('a,"h\r\ni"\n"x\r\ny",2\n', 'again.csv');
   await studio.cell('A1').click();
   await page.locator('[data-formula-bar]').click();
@@ -563,8 +564,9 @@ check('LK-066 text that is still being typed is not lost when a file opens', 'a\
   await page.keyboard.press('Control+a');
   await page.keyboard.type('mine');
   await page.evaluate(() => globalThis.goOn());
-  await page.waitForFunction(() => /Loaded|not opened/.test(document.querySelector('#tool-widget [role=status]').textContent) && !document.querySelector('#tool-widget [role=status]').textContent.startsWith('Loaded table'));
-  assert.match(await studio.status(), /slow\.csv.* was not opened, because you changed the table in the meantime/);
+  await page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent.startsWith('Loaded slow.csv'));
+  assert.deepEqual(await studio.grid(), [['new']]);
+  await page.click('[data-sheet-tab="0"]');
   assert.deepEqual(await studio.grid(), [['mine']]);
   assert.equal(await studio.text('csv'), 'a\nmine');
 });

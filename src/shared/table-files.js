@@ -2,12 +2,13 @@
 import { bytesOf } from '../tools/schema.js';
 import { decodeText, encodingNote } from './decode.js';
 import { exactNumber, ExactNumber, isBlank, isNested, parseJSON, readNumber, stringifyJSON } from './numbers.js';
+import { typedRows } from './sheets.js';
 
-/** The records of a JSON file: a list, one value, or one value per line. */
-export function jsonRecords(text, { byLine = false } = {}) {
-  const whole = () => { const data = parseJSON(text); return Array.isArray(data) ? data : [data]; };
+/** The records of a JSON file: a list, one value, or one value per line. exact: true keeps every digit, see parseJSON(). */
+export function jsonRecords(text, { byLine = false, exact = false } = {}) {
+  const whole = () => { const data = parseJSON(text, { exact }); return Array.isArray(data) ? data : [data]; };
   const lines = () => text.split(/\r?\n/).filter(line => line.trim()).map((line, i) => {
-    try { return parseJSON(line); } catch (error) { throw new Error(`Line ${i + 1}: ${error.message}`); }
+    try { return parseJSON(line, { exact }); } catch (error) { throw new Error(`Line ${i + 1}: ${error.message}`); }
   });
   const [first, second] = byLine ? [lines, whole] : [whole, lines];
   try { return first(); } catch (error) { try { return second(); } catch { throw error; } }
@@ -24,6 +25,26 @@ export function recordTable(records) {
   });
   for (const row of rows) for (let i = 0; i < headers.size; i++) row[i] ??= null;
   return { headers: [...headers.keys()], rows };
+}
+/** A JSON or JSONL file as rows of texts, the header first. Nested lists and objects become JSON text. In a list of lists the first one is the header. */
+export function jsonCells(text, options) {
+  const records = jsonRecords(text, { ...options, exact: true });
+  if (!records.length) throw new Error('The file has no records.');
+  const isGrid = records.every(Array.isArray), { headers, rows } = isGrid ? { headers: records[0], rows: records.slice(1) } : recordTable(records.map(record => record ?? {}));
+  const written = value => value === null || value === undefined ? '' : isNested(value) ? stringifyJSON(value) : String(value);
+  return [headers.length || isGrid ? headers : ['value'], ...rows].map(row => row.map(written));
+}
+const jsonValue = value => typeof value === 'bigint' || value instanceof ExactNumber ? String(value) : JSON.stringify(value ?? null);
+/** Rows of texts as a JSON list with one object per row. Repeated headers get a number, Score and Score_2, and the keys stay in their order. */
+export function recordsText(headers, rows) {
+  const names = headers.map((name, i) => name || 'col' + i), taken = new Set(names), used = new Set();
+  const keys = names.map(name => {
+    let key = name;
+    for (let i = 2; used.has(key); i++) if (!taken.has(`${name}_${i}`)) { key = `${name}_${i}`; taken.add(key); }
+    used.add(key);
+    return JSON.stringify(key);
+  });
+  return '[' + typedRows(rows).map(row => '\n  {' + keys.map((key, i) => `\n    ${key}: ${jsonValue(row[i])}`).join() + '\n  }').join() + (rows.length ? '\n]' : ']');
 }
 /** Gives repeated and empty names a number: name, name_2. Databases do not tell upper from lower case. */
 export function columnNames(names, fallback = i => 'col' + (i + 1)) {

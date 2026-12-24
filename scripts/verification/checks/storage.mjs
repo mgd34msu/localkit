@@ -673,13 +673,14 @@ export const checks = [
       await page.waitForFunction(() => localStorage.getItem('localkit:autosave-data')?.includes('small'));
       const rows = Array.from({ length: 70000 }, (_, index) => `${index},row ${index},${'n'.repeat(85)}`);
       await input.setInputFiles({ name: 'big.csv', mimeType: 'text/csv', buffer: Buffer.from('id,name,note\n' + rows.join('\n')) });
-      await page.waitForFunction(() => localStorage.getItem('localkit:autosave-data2')?.includes('inFile'), null, { timeout: 30000 });
+      await page.waitForFunction(() => localStorage.getItem('localkit:autosave-data')?.includes('inFile'), null, { timeout: 30000 });
       assert.equal(await page.locator('#storage-notice').count(), 0);
       await session.openTool('data-suite');
       await page.waitForFunction(() => /Restored/.test(document.querySelector('#tool-widget [role=status]')?.textContent), null, { timeout: 30000 });
       const cell = page.locator('[data-cell-r="1"][data-cell-c="1"]').first();
       assert.equal(await cell.evaluate((node) => node.value ?? node.textContent), 'row 1');
-      // A small sheet is stored in localStorage only. The large one stays as an earlier project until it is deleted, with its file.
+      // A small workbook is stored in localStorage only. The large one stays as an earlier project until it is deleted, with its file.
+      await page.locator('[data-menu-action="new-book"]').evaluate((node) => node.click());
       await page.locator('input[type=file][data-open]').first().setInputFiles({ name: 'small.csv', mimeType: 'text/csv', buffer: Buffer.from('name\nsmall again\n') });
       await page.waitForFunction(() => Object.keys(localStorage).some((key) => key.startsWith('localkit:autosave-data') && localStorage.getItem(key).includes('small again')), null, { timeout: 30000 });
       await wait(300);

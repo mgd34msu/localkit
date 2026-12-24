@@ -255,7 +255,7 @@ function calculate(operator, a, b) {
 // edited(newRows, row, column), and make a new calculator after rows or columns have moved.
 //   value(row, column)      what the cell holds or its formula gives, see the top of this file
 //   shown(row, column)      the text to show
-//   exact(row, column)      the text for other programs, with all digits of a number
+//   exact(row, column)      the text for other programs: numbers with 15 digits, and whole numbers with all digits up to 2^53
 //   column(column)          the values of a column
 //   isFormula(row, column)
 //   countsCodes(row, column)   whether a function counts a cell such as 007, which is text in an Excel file
@@ -401,7 +401,7 @@ export function createCalculator(rows, width) {
     exact(r, c) {
       if (!isFormula(r, c)) return textAt(r, c);
       const value = valueAt(r, c);
-      return typeof value === 'number' ? String(value) : showValue(value);
+      return Number.isSafeInteger(value) ? String(value) : showValue(value);
     },
     column(c) { const { values, formulas } = cells(c); return formulas.length ? values.map((_, r) => valueAt(r, c)) : values; },
     countsCodes(r, c) { valueAt(r, c); return counted.has(c * rows.length + r); },

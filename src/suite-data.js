@@ -2,11 +2,15 @@ import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
 import { drawChart as paintChart } from './shared/charts.js';
 import { asKind, columnName as colLetter, createCalculator, ERROR_NOTES, fitNumber, moveReferences, numberIn, removing, reordering, showValue, sorting } from './shared/formulas.js';
+import { readDelimited, readSeparated, withoutOuterBlanks, writeDelimited } from './shared/delimited.js';
 import { loadProblem, pageBuild } from './shared/loading.js';
-import { extent, meanNumbers, stringifyJSON, sumNumbers } from './shared/numbers.js';
+import { extent, meanNumbers, sumNumbers } from './shared/numbers.js';
+import { markdownTable } from './shared/render.js';
 import { nameInQuery, previewText, resultTexts, sheetColumns } from './shared/sheet-sql.js';
-import { excelFormula, readTableText, readWorkbook, typedRows, workbookKind, writeWorkbook } from './shared/sheets.js';
+import { excelFormula, readTableText, readWorkbook, workbookKind, writeWorkbook } from './shared/sheets.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { jsonCells, recordsText } from './shared/table-files.js';
+import { fileName } from './shared/words.js';
 // Data Studio: a spreadsheet-grade table workbench in the house editor
 // chrome. Open CSV, TSV, JSON, NDJSON, or XLSX (all sheets become tabs),
 // edit cells with a formula bar (=SUM, cell refs, ranges, arithmetic),
@@ -18,9 +22,10 @@ import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, on
 const amountIn = value => value?.kind === 'date' || value?.kind === 'time' ? null : numberIn(value);
 const LINE_BREAK = /\r\n?|\n/g;
 const EXPONENT = /^-?\d(?:\.\d+)?e[-+]?\d{1,3}$/i; // 4.28571428571429e-7, as programs write it
+const OWN_TEXT = 'application/x-localkit-cell'; // on the clipboard: the text of one cell, which can have several lines
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 const MENUS = [
-  ['File', [['New sheet…', 'create'], ['Open data…', 'open'], ['Add row', 'add-row'], ['Add column', 'add-col'], ['Open / export…', 'doc-panel'], ['Export CSV', 'exp:csv'], ['Export TSV', 'exp:tsv'], ['Export JSON', 'exp:json'], ['Export Markdown', 'exp:md'], ['Export HTML', 'exp:html'], ['Export XLSX', 'exp:xlsx']]],
+  ['File', [['New workbook', 'new-book'], ['New sheet…', 'create'], ['Open data…', 'open'], ['Add row', 'add-row'], ['Add column', 'add-col'], ['Open / export…', 'doc-panel'], ['Export CSV', 'exp:csv'], ['Export TSV', 'exp:tsv'], ['Export JSON', 'exp:json'], ['Export Markdown', 'exp:md'], ['Export HTML', 'exp:html'], ['Export XLSX', 'exp:xlsx']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Delete selected row', 'del-row'], ['Delete selected column', 'del-col'], ['Show all rows', 'clear-filter']]],
   ['Transform', [['Sort A to Z', 'sort:asc'], ['Sort Z to A', 'sort:desc'], ['Filter rows…', 'tool:filter'], ['Find and replace…', 'tool:find'], ['Remove duplicate rows', 'dedupe'], ['Trim and drop empty', 'clean'], ['Build pivot…', 'tool:pivot']]],
   ['Analyze', [['Draw chart…', 'tool:chart'], ['Run SQL…', 'tool:sql'], ['Download chart PNG', 'chart-png']]],
@@ -152,6 +157,13 @@ export function mountDataStudio(host) {
         </div>
         <div class="editor-group"><strong>Document</strong>
           <label>Open data <input type="file" accept=".csv,.tsv,.txt,.json,.ndjson,.jsonl,.xlsx" data-open></label>
+          <label>Separator in text files <select data-separator>
+            <option value="">Find automatically</option>
+            <option value=",">Comma</option>
+            <option value=";">Semicolon</option>
+            <option value="&#9;">Tab</option>
+            <option value="|">Vertical bar</option>
+          </select></label>
           <label>Export base name <input type="text" data-export-name value="data-studio"></label>
           <div class="widget-controls">
             <button type="button" class="button secondary-button" data-create-open>New sheet…</button>
@@ -235,7 +247,7 @@ export function mountDataStudio(host) {
     return bytes;
   };
   const calculators = new WeakMap(); // rows -> their calculator
-  let change = {}, shownStep = null, position = 0, changes = 0;
+  let change = {}, shownStep = null, position = 0;
   // Undo steps keep rows for long, and the results that belong to them would take more memory than the rows.
   const dropResults = shown => { for (const { rows: list } of shown) if (!sheets.some(sheet => sheet.rows === list)) calculators.delete(list); };
   const history = createHistory({
@@ -248,7 +260,6 @@ export function mountDataStudio(host) {
       const { before, after, still } = (index < position ? shownStep : step).table, to = index < position ? before : after;
       const stays = to.sheet === activeSheet, shown = sheets;
       [shownStep, position] = [step, index];
-      changes++;
       ({ sheets } = step.table);
       dropResults(shown);
       if (!stays || !still) [viewRows, sortState] = stays && viewRows ? [to.view, to.sort] : [null, to.sort];
@@ -263,14 +274,13 @@ export function mountDataStudio(host) {
     },
     onChange: ({ canUndo, canRedo }) => { $('[data-undo-btn]').disabled = !canUndo; $('[data-redo-btn]').disabled = !canRedo; },
   });
-  const resetHistory = () => { change = {}; history.reset(); position = history.index; changes++; };
+  const resetHistory = () => { change = {}; history.reset(); position = history.index; };
   // Makes the change that was just made one step. With `still`, every row and column has stayed in its place.
   const commit = (label, before, { still = false, after = place() } = {}) => {
     syncSheet();
     change = { before, after, still };
     history.commit(label);
     position = history.index;
-    changes++;
     autosave.schedule();
   };
   // Runs a change of the open sheet and shows the result. `run` returns the message for the user.
@@ -292,7 +302,7 @@ export function mountDataStudio(host) {
   };
   const calc = () => calculatorOf({ headers, rows });
   const rawAt = (r, c) => String(rows[r]?.[c] ?? '');
-  // The cells as texts for other programs, with all digits of a number, or as they are `shown` here.
+  // The cells as texts for other programs, or as they are `shown` here.
   const computedRows = (sheet = { headers, rows }, { shown = false } = {}) => {
     const own = calculatorOf(sheet), read = shown ? own.shown : own.exact;
     return sheet.rows.map((_, r) => sheet.headers.map((__, c) => read(r, c)));
@@ -310,28 +320,7 @@ export function mountDataStudio(host) {
       return formula ? { formula, result } : result;
     }));
   };
-  const csvEscape = v => /[",\n]/.test(String(v)) ? '"' + String(v).replaceAll('"', '""') + '"' : String(v);
-  const toCsv = (hdrs, data, delim = ',') => [hdrs, ...data].map(row => row.map(csvEscape).join(delim)).join('\n');
-  const parseDelimited = (text, delim) => {
-    const out = [];
-    let row = [], cur = '', quoted = false;
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if (quoted) {
-        if (ch === '"' && text[i + 1] === '"') { cur += '"'; i++; }
-        else if (ch === '"') quoted = false;
-        else cur += ch;
-      } else if (ch === '"' && cur === '') quoted = true;
-      else if (ch === delim) { row.push(cur); cur = ''; }
-      else if (ch === '\n' || ch === '\r') {
-        if (ch === '\r' && text[i + 1] === '\n') i++;
-        row.push(cur); cur = '';
-        out.push(row); row = [];
-      } else cur += ch;
-    }
-    if (cur !== '' || row.length) { row.push(cur); out.push(row); }
-    return out.filter(r => r.length > 1 || r[0] !== '');
-  };
+  const toCsv = (hdrs, data, delim = ',') => writeDelimited([hdrs, ...data], delim);
   let listedHeaders = [];
   const refreshSelects = () => {
     if (listedHeaders === headers) return;
@@ -548,10 +537,12 @@ export function mountDataStudio(host) {
   const renderHead = () => {
     if (shownHead !== headers) {
       shownHead = headers;
+      drawing = true; // as in drawRows()
       gridHead.innerHTML = '<tr aria-rowindex="1"><th></th>' + headers.map((h, c) => {
         const attributes = `data-header="${c}" aria-label="Header ${colLetter(c)}"`, several = /[\r\n]/.test(h);
         return `<th>${several ? `<textarea rows="1" ${attributes}>\n${esc(h)}</textarea>` : `<input value="${esc(h)}" ${attributes}>`}<button type="button" class="header-sort" data-sort-head="${c}" title="Sort by ${colLetter(c)}" aria-label="Sort by column ${colLetter(c)}"></button></th>`;
       }).join('') + '</tr>';
+      drawing = false;
     }
     gridHead.querySelectorAll('[data-sort-head]').forEach((button, c) => {
       const dir = sortState?.c === c ? sortState.dir : 0;
@@ -659,6 +650,9 @@ export function mountDataStudio(host) {
     else if (gridBody.contains(field)) storeInput(field);
     else if (gridHead.contains(field) && field.dataset.header) storeHeader(field);
   };
+  // After code has stored and filled the field with the focus: from here Ctrl+Z belongs to the history again, not to the
+  // browser, which can undo only what was typed since. An input event without a type says so, see watchTyping().
+  const typingStored = () => document.activeElement.dispatchEvent(new Event('input', { bubbles: true }));
   // Goes on in the formula bar: with everything selected, as a cell is after an arrow key, or at the end of the text.
   const allSelected = input => input.selectionStart === 0 && input.selectionEnd === input.value.length;
   const editInBar = input => {
@@ -666,7 +660,7 @@ export function mountDataStudio(host) {
     bar.focus();
     if (all) bar.select(); else bar.setSelectionRange(bar.value.length, bar.value.length);
   };
-  gridHead.addEventListener('change', event => storeHeader(event.target));
+  gridHead.addEventListener('change', event => { if (!drawing) storeHeader(event.target); });
   gridHead.addEventListener('click', event => {
     const c = Number(event.target.closest('[data-sort-head]')?.dataset.sortHead ?? -1);
     if (c >= 0) sortByCol(c, sortState?.c === c && sortState.dir > 0 ? -1 : 1);
@@ -698,10 +692,12 @@ export function mountDataStudio(host) {
     if (from === to || !input.readOnly && (!allSelected(input) || isTyped(input) || input.value === text)) return;
     const [taken, rest] = input.readOnly ? takeOut(text, from, to) : [text, ''];
     event.clipboardData.setData('text/plain', taken);
+    event.clipboardData.setData(OWN_TEXT, '1');
     event.preventDefault();
     if (type === 'copy') return;
     storeCell(...cellOf(input), rest);
     input.setSelectionRange(from, from);
+    typingStored();
   });
   // The browser's own menu offers Cut and Paste only for a field that can be edited while the menu is made.
   gridBody.addEventListener('contextmenu', ({ target }) => {
@@ -709,13 +705,50 @@ export function mountDataStudio(host) {
     target.readOnly = false;
     setTimeout(() => { target.readOnly = true; });
   });
-  // A field with one line would put spaces in the place of the line breaks.
+  // Puts a block of cells into the grid, with its first cell at row r and column c. Row -1 is the header. Rows that the
+  // filter hides are left alone, and rows and columns that are missing are added.
+  const pasteBlock = (r, c, block) => edit('Paste', () => {
+    const width = extent([1, ...block.map(line => line.length)])[1], names = [...headers];
+    while (names.length < c + width) names.push('Column ' + colLetter(names.length));
+    const filled = (row, line) => names.map((_, k) => k >= c && k < c + width ? line[k - c] ?? '' : row[k] ?? '');
+    const cells = r < 0 ? block.slice(1) : block, start = r < 0 ? 0 : positionOf(r), next = names.length > headers.length ? rows.map(row => names.map((_, k) => row[k] ?? '')) : [...rows];
+    cells.forEach((line, i) => {
+      const to = (viewRows ? viewRows[start + i] : start + i) ?? next.length;
+      if (to >= next.length && viewRows) viewRows = [...viewRows, next.length];
+      next[to] = filled(next[to] ?? [], line);
+    });
+    if (r < 0 || names.length > headers.length) headers = r < 0 ? filled(names, block[0]) : names;
+    rows = next;
+    if (r >= 0) sel = { r, c };
+    return `Pasted ${block.length} row${block.length === 1 ? '' : 's'} × ${width} column${width === 1 ? '' : 's'}.`;
+  });
+  // The cells on the clipboard, or null for text that belongs into one cell. Spreadsheets put a cell with line breaks in quotes.
+  const copiedBlock = data => {
+    const text = data.getData('text/plain').replace(/\r?\n$/, '');
+    if (data.getData(OWN_TEXT) || !/[\t\r\n]/.test(text)) return null;
+    return readDelimited(data.getData('text/plain'), '\t', { pasted: true });
+  };
   gridBody.addEventListener('paste', event => {
-    const input = event.target, pasted = event.clipboardData.getData('text/plain').replace(/\r?\n$/, '');
-    if (!input.readOnly && !/[\r\n]/.test(pasted)) return;
+    const input = event.target, block = copiedBlock(event.clipboardData), [r, c] = cellOf(input);
+    const isOne = block?.length === 1 && block[0].length === 1, pasted = isOne ? block[0][0] : event.clipboardData.getData('text/plain').replace(/\r?\n$/, '');
+    // A field with one line would put spaces in the place of the line breaks.
+    if (!block && !input.readOnly && !/[\r\n]/.test(pasted)) return;
     event.preventDefault();
-    const text = input.readOnly ? calc().shown(...cellOf(input)) : input.value;
-    storeCell(...cellOf(input), takeOut(text, 0, input.selectionStart)[0] + pasted + takeOut(text, input.selectionEnd, Infinity)[0]);
+    const text = input.readOnly ? calc().shown(r, c) : input.value, { selectionStart: from, selectionEnd: to } = input;
+    storeTyping(); // a step of its own
+    if (block && !isOne) { pasteBlock(r, c, block); focusCell(r, c); }
+    else storeCell(r, c, takeOut(text, 0, from)[0] + pasted + takeOut(text, to, Infinity)[0]);
+    typingStored();
+  });
+  gridHead.addEventListener('paste', event => {
+    const block = event.target.dataset.header && copiedBlock(event.clipboardData);
+    if (!block || extent(block.map(line => line.length))[1] < 2) return;
+    const c = Number(event.target.dataset.header);
+    event.preventDefault();
+    storeTyping();
+    pasteBlock(-1, c, block);
+    gridHead.querySelector(`[data-header="${c}"]`).focus();
+    typingStored();
   });
   for (const type of ['input', 'focus', 'blur']) bar.addEventListener(type, fitBar);
   bar.addEventListener('change', storeBar);
@@ -1008,29 +1041,24 @@ export function mountDataStudio(host) {
     }
   };
   $('[data-sql-run]').addEventListener('click', event => { if (sqlRun) sqlRun.abort(); else runSql(event.target); });
-  const exportBase = () => ($('[data-export-name]').value.trim() || 'data-studio').replace(/[^\w\- ]+/g, '').trim() || 'data-studio';
+  const exportName = extension => {
+    const typed = $('[data-export-name]').value.trim();
+    return fileName(typed.toLowerCase().endsWith('.' + extension) ? typed.slice(0, -extension.length - 1) : typed, { fallback: 'data-studio' }) + '.' + extension;
+  };
   const exportGrid = async kind => {
-    // Tables to look at show numbers as the grid does. The other files keep every digit.
+    const file = (content, type) => links.link(new Blob([content], { type }), exportName(kind));
+    if (kind === 'xlsx') {
+      syncSheet();
+      return file(await writeWorkbook(sheets.map(sheet => ({ name: sheet.name, headers: sheet.headers, rows: workbookRows(sheet) }))), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    }
+    // Tables to look at show cells as the grid does. The other files hold what programs read.
     const computed = computedRows(undefined, { shown: kind === 'md' || kind === 'html' });
-    const name = exportBase();
-    if (kind === 'csv') { const a = links.link(new Blob([toCsv(headers, computed)], { type: 'text/csv' }), name + '.csv'); a.textContent = ''; return a; }
-    if (kind === 'tsv') return links.link(new Blob([toCsv(headers, computed, '\t')], { type: 'text/tab-separated-values' }), name + '.tsv');
-    if (kind === 'json') {
-      const objs = typedRows(computed).map(row => Object.fromEntries(headers.map((h, i) => [h || ('col' + i), row[i] ?? null])));
-      return links.link(new Blob([stringifyJSON(objs, 2)], { type: 'application/json' }), name + '.json');
-    }
-    if (kind === 'md') {
-      const lines = ['| ' + headers.join(' | ') + ' |', '| ' + headers.map(() => '---').join(' | ') + ' |', ...computed.map(r => '| ' + r.map(v => String(v).replaceAll('|', '\\|')).join(' | ') + ' |')];
-      return links.link(new Blob([lines.join('\n')], { type: 'text/markdown' }), name + '.md');
-    }
-    if (kind === 'html') {
-      const table = '<table><thead><tr>' + headers.map(h => `<th>${esc(h)}</th>`).join('') + '</tr></thead><tbody>' +
-        computed.map(r => '<tr>' + r.map(v => `<td>${esc(v)}</td>`).join('') + '</tr>').join('') + '</tbody></table>';
-      return links.link(new Blob([`<!doctype html><title>Data</title>${table}`], { type: 'text/html' }), name + '.html');
-    }
-    syncSheet();
-    const buf = await writeWorkbook(sheets.map(sheet => ({ name: sheet.name, headers: sheet.headers, rows: workbookRows(sheet) })));
-    return links.link(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name + '.xlsx');
+    if (kind === 'csv') return file(toCsv(headers, computed), 'text/csv');
+    if (kind === 'tsv') return file(toCsv(headers, computed, '\t'), 'text/tab-separated-values');
+    if (kind === 'json') return file(recordsText(headers, computed), 'application/json');
+    if (kind === 'md') return file(markdownTable([headers, ...computed], { aligned: false }), 'text/markdown');
+    const line = (cells, tag) => '<tr>' + cells.map(cell => `<${tag}>${esc(cell).replace(LINE_BREAK, '<br>')}</${tag}>`).join('') + '</tr>';
+    return file(`<!doctype html><meta charset="utf-8"><title>Data</title><table><thead>${line(headers, 'th')}</thead><tbody>${computed.map(row => line(row, 'td')).join('')}</tbody></table>`, 'text/html');
   };
   const doExport = async kind => {
     say('Building export…');
@@ -1047,11 +1075,12 @@ export function mountDataStudio(host) {
     } catch (error) { say('Export failed. ' + (error?.message || '')); }
   };
   host.querySelectorAll('[data-export]').forEach(btn => btn.addEventListener('click', () => doExport(btn.dataset.export)));
+  const whole = ({ name, headers: names, rows: data }) => ({
+    name, headers: names.map(header => String(header ?? '')),
+    rows: data.map(row => row.length === names.length && row.every(cell => typeof cell === 'string') ? row : names.map((_, c) => String(row[c] ?? ''))),
+  });
+  // Shows another workbook in the place of this one.
   const adoptSheets = (list, label, active = 0) => {
-    const whole = ({ name, headers: names, rows: data }) => ({
-      name, headers: names.map(header => String(header ?? '')),
-      rows: data.map(row => row.length === names.length && row.every(cell => typeof cell === 'string') ? row : names.map((_, c) => String(row[c] ?? ''))),
-    });
     sheets = list.length ? list.map(whole) : [{ name: 'Sheet1', headers: ['Column A'], rows: [['']] }];
     openSheet(clampN(active, 0, sheets.length - 1));
     resetHistory();
@@ -1062,53 +1091,86 @@ export function mountDataStudio(host) {
     const padded = all.map(r => Array.from({ length: width }, (_, i) => String(r[i] ?? '')));
     return { name, headers: padded[0] || ['Column A'], rows: padded.slice(1).length ? padded.slice(1) : [Array(width).fill('')] };
   };
-  let chosen = null; // of several files opened in a row, the last one counts
-  const adoptFile = (file, before, list, label) => {
-    if (file !== chosen) return;
-    storeTyping();
-    if (changes === before) { autosave.startNew(); adoptSheets(list, label); }
-    else say(`${file.name} was not opened, because you changed the table in the meantime. Open it again to replace the table.`);
+  const nameSheet = name => {
+    let unique = name;
+    for (let i = 2; sheets.some(sheet => sheet.name === unique); i++) unique = `${name} ${i}`;
+    return unique;
   };
-  const loadXlsx = async (file, bytes, before) => {
+  const isEmptyBook = () => sheets.every(({ headers: names, rows: list }) => names.every((name, c) => ['', colLetter(c), 'Column ' + colLetter(c)].includes(name)) && list.every(row => row.every(cell => cell === '')));
+  // Adds the sheets of a file behind those that are there, and Undo takes them away again. Only a workbook without any
+  // content is replaced.
+  const addSheets = (list, label) => {
+    storeTyping();
+    syncSheet();
+    const before = place(), wasEmpty = isEmptyBook();
+    if (wasEmpty) sheets = [];
+    const first = sheets.length;
+    for (const sheet of list) sheets = [...sheets, { ...whole(sheet), name: nameSheet(sheet.name) }];
+    openSheet(first);
+    if (wasEmpty && !history.canUndo) resetHistory(); else commit('Open file', before);
+    say(label + (wasEmpty ? '' : ` Added as ${list.length === 1 ? 'a new sheet' : 'new sheets'}.`));
+  };
+  const newWorkbook = () => {
+    storeTyping();
+    const wasEmpty = isEmptyBook();
+    autosave.startNew();
+    adoptSheets([], wasEmpty ? 'New workbook.' : 'New workbook. The one before is listed under “Earlier project”.');
+  };
+  const NAMES = { ';': 'semicolons', '|': 'vertical bars' };
+  // The sheet of a CSV or TSV file and the message for it.
+  const separatedSheet = ({ file, text, note }) => {
+    const chosen = $('[data-separator]').value, { rows: all, separator } = readSeparated(text, chosen || (/\.tsv$/i.test(file.name) ? '\t' : ''));
+    if (!all.length) throw new Error('The file is empty.');
+    return [sheetFromRows(baseName(file), all), [note, !chosen && NAMES[separator] && `Its columns are separated by ${NAMES[separator]}.`]];
+  };
+  const baseName = file => file.name.replace(/\.[^.]+$/, '');
+  const loadedText = (file, sheet, notes) => {
+    const blank = sheet.rows.filter(row => row.every(cell => cell === '')).length;
+    return [`Loaded ${file.name} — ${sheet.rows.length} rows × ${sheet.headers.length} columns.`, blank && `${blank === 1 ? '1 row is' : blank + ' rows are'} blank.`, ...notes].filter(Boolean).join(' ');
+  };
+  let closed = false, separated = null; // the CSV or TSV file opened last, with its sheet
+  const loadXlsx = async (file, bytes) => {
     const { sheets: found, uncomputed } = await readWorkbook(bytes);
-    // Rows without any content are left out, as they are when a CSV file is opened.
-    const list = found.map(sheet => sheetFromRows(sheet.name, sheet.rows.filter(row => row.some(cell => cell !== ''))));
-    adoptFile(file, before, list, `Loaded ${file.name} — ${list.length} sheet${list.length === 1 ? '' : 's'}.` +
+    if (closed) return;
+    const list = found.map(sheet => sheetFromRows(sheet.name, withoutOuterBlanks(sheet.rows)));
+    addSheets(list, `Loaded ${file.name} — ${list.length} sheet${list.length === 1 ? '' : 's'}.` +
       (uncomputed ? ` Empty cells: ${uncomputed} formula${uncomputed === 1 ? ' was' : 's were'} saved without a result. Open the file in Excel or LibreOffice and save it again to get ${uncomputed === 1 ? 'it' : 'them'}.` : ''));
   };
-  onFiles($('[data-open]'), async ([file]) => {
+  const openData = async file => {
     const ext = file.name.split('.').at(-1).toLowerCase();
-    chosen = file;
     storeTyping();
-    const before = changes;
     say(`Opening ${file.name}…`);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      if (ext === 'xlsx' || workbookKind(bytes)) { await loadXlsx(file, bytes, before); return; }
+      if (closed) return;
+      if (ext === 'xlsx' || workbookKind(bytes)) { await loadXlsx(file, bytes); return; }
       const { text, note } = readTableText(bytes);
-      let sheet;
-      if (ext === 'json') {
-        const parsed = JSON.parse(text);
-        if (Array.isArray(parsed) && parsed.every(r => Array.isArray(r))) {
-          sheet = sheetFromRows(file.name.replace(/\.[^.]+$/, ''), parsed.map(r => r.map(v => String(v ?? ''))));
-        } else if (Array.isArray(parsed)) {
-          const keys = [...new Set(parsed.flatMap(r => r && typeof r === 'object' ? Object.keys(r) : []))];
-          const hdrs = keys.length ? keys : ['value'];
-          sheet = { name: file.name.replace(/\.[^.]+$/, ''), headers: hdrs, rows: parsed.map(r => hdrs.map(k => String(r?.[k] ?? ''))) };
-        } else throw new Error('The JSON is not a list of records.');
-      } else if (ext === 'ndjson' || ext === 'jsonl') {
-        const objs = text.split('\n').filter(Boolean).map(line => JSON.parse(line));
-        const keys = [...new Set(objs.flatMap(r => Object.keys(r)))];
-        sheet = { name: file.name.replace(/\.[^.]+$/, ''), headers: keys.length ? keys : ['value'], rows: objs.map(r => keys.map(k => String(r[k] ?? ''))) };
-      } else {
-        const delim = ext === 'tsv' || text.split('\n')[0]?.includes('\t') ? '\t' : ',';
-        const parsed = parseDelimited(text, delim);
-        if (!parsed.length) throw new Error('The file is empty.');
-        sheet = sheetFromRows(file.name.replace(/\.[^.]+$/, ''), parsed);
+      if (['json', 'ndjson', 'jsonl'].includes(ext)) {
+        const sheet = sheetFromRows(baseName(file), jsonCells(text, { byLine: ext !== 'json' }));
+        addSheets([sheet], loadedText(file, sheet, [note]));
+        return;
       }
-      adoptFile(file, before, [sheet], `Loaded ${file.name} — ${sheet.rows.length} rows × ${sheet.headers.length} columns.${note && ' ' + note}`);
-    } catch (error) { if (file === chosen) say('Could not open that file as table data.' + (error instanceof SyntaxError || !error?.message ? '' : ' ' + error.message)); }
-  }, { keep: true });
+      const [sheet, notes] = separatedSheet({ file, text, note });
+      addSheets([sheet], loadedText(file, sheet, notes));
+      separated = { file, text, note, headers, rows };
+    } catch (error) {
+      if (!closed) say('Could not open that file as table data.' + (error instanceof SyntaxError ? ' It is not valid JSON.' : error?.message ? ' ' + error.message : ''));
+    }
+  };
+  onFiles($('[data-open]'), ([file]) => openData(file), { keep: true });
+  // Splits the file opened last again, as long as its sheet is as it was read.
+  $('[data-separator]').addEventListener('change', () => {
+    storeTyping();
+    syncSheet();
+    const at = separated ? sheets.findIndex(sheet => sheet.rows === separated.rows && sheet.headers === separated.headers) : -1;
+    if (at < 0) { say('The next CSV or TSV file is read with this separator.'); return; }
+    const before = place(), [sheet, notes] = separatedSheet(separated);
+    sheets = sheets.with(at, { ...whole(sheet), name: sheets[at].name });
+    openSheet(at);
+    commit('Change separator', before);
+    separated = { ...separated, headers, rows };
+    say(loadedText(separated.file, sheet, notes));
+  });
   const TEMPLATES = {
     blank: null,
     sales: {
@@ -1174,12 +1236,7 @@ export function mountDataStudio(host) {
   $('[data-create-go]').addEventListener('click', () => {
     const tmplKey = $('[data-create-template]').value;
     const t = TEMPLATES[tmplKey];
-    let name = $('[data-create-name]').value.trim() || ('Sheet' + (sheets.length + 1));
-    if (sheets.some(s => s.name === name)) {
-      let i = 2;
-      while (sheets.some(s => s.name === `${name} ${i}`)) i++;
-      name = `${name} ${i}`;
-    }
+    const name = nameSheet($('[data-create-name]').value.trim() || ('Sheet' + (sheets.length + 1)));
     let hdrs, data;
     if (t) {
       hdrs = [...t.headers];
@@ -1267,6 +1324,7 @@ export function mountDataStudio(host) {
   const openDockModal = makeDialog(dockModal, { closer: '[data-dock-close]' }).open;
   const runMenuAction = act => {
     if (act === 'doc-panel') openDockModal();
+    else if (act === 'new-book') newWorkbook();
     else if (act === 'create') openCreateDialog();
     else if (act === 'open') $('[data-open]')?.click();
     else if (act === 'add-row') $('[data-add-row]')?.click();
@@ -1296,7 +1354,7 @@ export function mountDataStudio(host) {
   resetHistory();
   autosave.restore();
   return () => {
-    chosen = null; // a file that is still being read is not opened any more
+    closed = true; // a file that is still being read is not opened any more
     sqlRun?.abort();
     duck?.close();
     removeEventListener('resize', onResize);

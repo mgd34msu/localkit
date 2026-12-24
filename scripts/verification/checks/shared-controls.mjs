@@ -463,7 +463,11 @@ export const checks = [
       assert.equal(await head.getAttribute('aria-expanded'), 'false');
       assert.equal(await head.evaluate(node => node === document.activeElement), true, 'the focus is back on the menu button');
       await page.keyboard.press('ArrowDown');
-      assert.equal(await page.evaluate(() => document.activeElement.dataset.menuAction), 'create', 'the down arrow opens the menu');
+      // Data Studio has 'New workbook' above it, which opens no dialog.
+      for (const [i, entry] of (tool === 'data-suite' ? ['new-book', 'create'] : ['create']).entries()) {
+        if (i) await page.keyboard.press('ArrowDown');
+        assert.equal(await page.evaluate(() => document.activeElement.dataset.menuAction), entry, i ? 'the down arrow goes on' : 'the down arrow opens the menu');
+      }
       await page.keyboard.press('Enter');
       const dialog = page.locator('#tool-widget [role=dialog]:visible');
       await dialog.waitFor();
@@ -1162,7 +1166,7 @@ export const checks = [
   },
   {
     tool: 'pdf-suite',
-    name: 'of two documents the one chosen last stays in PDF Studio and Data Studio',
+    name: 'of two documents the one chosen last stays in PDF Studio, and both are in the workbook in Data Studio',
     async run({ open, fixtures }) {
       const folder = await fixtures();
       const { PDFDocument } = await import('pdf-lib');
@@ -1180,6 +1184,13 @@ export const checks = [
         await says(page, done);
         await page.evaluate(() => { document.querySelector('#tool-widget [role=status]').textContent = 'nothing new'; });
         await finishSlow(page);
+        if (tool === 'data-suite') {
+          await says(page, /^Loaded slow\.xlsx — 1 sheet\. Added as a new sheet\.$/);
+          assert.equal(await page.locator('[data-sheet-tab]').count(), 2);
+          await page.click('[data-sheet-tab="0"]');
+          assert.deepEqual(await page.locator('[data-header], [data-cell-r="0"]').evaluateAll(fields => fields.map(field => field.value)), ['a', 'b', '1', '2']);
+          continue;
+        }
         await page.waitForTimeout(500);
         assert.equal(await status(page), 'nothing new', `${tool} shows the first document`);
       }
@@ -1187,16 +1198,18 @@ export const checks = [
   },
   {
     tool: 'pdf-suite',
-    name: 'a document that opens late does not replace what was changed in the meantime in PDF Studio and Data Studio',
+    name: 'a document that opens late does not replace what was changed in the meantime in PDF Studio, and is added as a sheet in Data Studio',
     async run({ open, fixtures }) {
       const folder = await fixtures();
       const pages = page => page.locator('[data-page-grid] .page-card').count();
       const cell = page => page.locator('[data-cell-r="0"][data-cell-c="0"]');
       const session = await open({ init: slowFiles });
-      for (const [tool, first, slow, edit, result, kept] of [
+      const refused = /^slow\.\w+ was not opened, because you changed the document in the meantime\./;
+      for (const [tool, first, slow, edit, result, kept, message = refused] of [
         ['pdf-suite', 'sample.pdf', 'sample.pdf', async page => { await page.locator('#tool-widget [data-menu-action="add-blank"]').first().evaluate(node => node.click()); await says(page, /^Blank page added/); }, pages, 4],
         ['pdf-suite', 'sample.pdf', 'sample.pdf', page => page.locator('[data-meta-title]').evaluate(node => { node.value = 'Mine'; }), page => page.locator('[data-meta-title]').inputValue(), 'Mine'],
-        ['data-suite', 'data.csv', 'spreadsheet.xlsx', async page => { await cell(page).fill('mine'); await cell(page).blur(); }, page => cell(page).inputValue(), 'mine'],
+        ['data-suite', 'data.csv', 'spreadsheet.xlsx', async page => { await cell(page).fill('mine'); await cell(page).blur(); },
+          async page => { await page.click('[data-sheet-tab="0"]'); return cell(page).inputValue(); }, 'mine', /^Loaded slow\.xlsx — \d+ sheets?\. Added as (?:a new sheet|new sheets)\./],
       ]) {
         const page = await session.openTool(tool);
         const file = async () => sourceFile('slow' + slow.slice(slow.indexOf('.')), await readFile(join(folder, slow)));
@@ -1208,7 +1221,7 @@ export const checks = [
         await edit(page);
         await page.waitForTimeout(300);
         await finishSlow(page);
-        await says(page, /^slow\.\w+ was not opened, because you changed the (?:document|table) in the meantime\./);
+        await says(page, message);
         assert.equal(await result(page), kept, tool);
         await page.locator('[data-open]').setInputFiles(await file());
         await says(page, /^Loaded slow/);
