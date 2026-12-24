@@ -38,6 +38,66 @@ export async function pngState(bytes) {
     return packed.length ? 'whole' : 'odd';
   } catch { return 'odd'; }
 }
+// Whether an ICC profile describes sRGB, judged by its primaries and its curves, because names differ from program to program.
+function isSRGBProfile(profile) {
+  const view = new DataView(profile.buffer, profile.byteOffset, profile.byteLength), tags = {};
+  const word = at => String.fromCharCode(...profile.subarray(at, at + 4)), fixed = at => view.getInt32(at) / 65536;
+  for (let i = 0; i < view.getUint32(128); i++) tags[word(132 + i * 12)] = view.getUint32(136 + i * 12);
+  const colours = { 'RGB ': 'rgb', GRAY: 'k' }[word(16)];
+  if (!colours || tags.A2B0 || tags.A2B1 || tags.cicp) return false;
+  const curve = at => {
+    const count = view.getUint32(at + 8);
+    if (word(at) === 'curv') {
+      if (count < 2) return x => x ** (count ? view.getUint16(at + 12) / 256 : 1);
+      return x => {
+        const place = x * (count - 1), low = Math.floor(place), value = i => view.getUint16(at + 12 + Math.min(i, count - 1) * 2) / 65535;
+        return value(low) + (value(low + 1) - value(low)) * (place - low);
+      };
+    }
+    const type = view.getUint16(at + 8), n = i => fixed(at + 12 + i * 4);
+    if (word(at) !== 'para' || ![0, 3].includes(type)) return () => NaN;
+    return x => type && x < n(4) ? n(3) * x : (type ? n(1) * x + n(2) : x) ** n(0);
+  };
+  const close = (value, wanted, distance) => Math.abs(value - wanted) <= distance;
+  const primaries = { r: [.4361, .2225, .0139], g: [.3851, .7169, .0971], b: [.1431, .0606, .7141] };
+  return [...colours].every(name => (primaries[name] || []).every((wanted, i) => close(fixed(tags[name + 'XYZ'] + 8 + i * 4), wanted, .003))
+    && [.1, .25, .5, .75].every(x => close(curve(tags[name + 'TRC'])(x), ((x + .055) / 1.055) ** 2.4, .0015)));
+}
+// Whether the plain numbers of a PNG or JPEG are its sRGB colours. Other pictures have a colour profile, or are CMYK.
+export async function hasPlainColours(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  try {
+    if (pictureKind(bytes) === 'image/jpeg') {
+      const parts = [];
+      for (let at = 2; at + 10 < bytes.length && bytes[at] === 0xff && bytes[at + 1] !== 0xda;) {
+        const marker = bytes[at + 1];
+        if (marker === 0xff) { at++; continue; }
+        const end = at + 2 + view.getUint16(at + 2);
+        if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker) && bytes[at + 9] === 4) return false;
+        if (marker === 0xe2 && String.fromCharCode(...bytes.subarray(at + 4, at + 16)) === 'ICC_PROFILE\0') parts[bytes[at + 16]] = bytes.subarray(at + 18, end);
+        at = end;
+      }
+      return !parts.length || isSRGBProfile(new Uint8Array(await new Blob(parts.filter(Boolean)).arrayBuffer()));
+    }
+    const chunks = {};
+    for (let at = 8; at + 12 <= bytes.length;) {
+      const size = view.getUint32(at), name = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+      if (name === 'IDAT') break;
+      chunks[name] = bytes.subarray(at + 8, at + 8 + size);
+      at += size + 12;
+    }
+    const { cICP, iCCP, sRGB, gAMA, cHRM } = chunks;
+    if (cICP) return cICP.join() === '1,13,0,1';
+    if (iCCP) {
+      const packed = new Blob([iCCP.subarray(iCCP.indexOf(0) + 2)]).stream().pipeThrough(new DecompressionStream('deflate'));
+      return isSRGBProfile(new Uint8Array(await new Response(packed).arrayBuffer()));
+    }
+    if (sRGB) return true;
+    // Both hold their values times 100,000: the exponent, and the positions of white, red, green and blue.
+    const near = (chunk, wanted) => !chunk || wanted.every((value, i) => Math.abs(new DataView(chunk.buffer, chunk.byteOffset).getUint32(i * 4) - value) <= 500);
+    return near(gAMA, [45455]) && near(cHRM, [31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000]);
+  } catch { return false; } // a damaged profile
+}
 // Whether nothing at all is drawn on a canvas. Reads it in strips, because a large picture needs much memory.
 function isBlank(canvas, context) {
   const rows = Math.max(1, Math.floor(2 ** 20 / canvas.width));
@@ -48,8 +108,9 @@ function isBlank(canvas, context) {
   return true;
 }
 // Returns { data, type, width, height } for embedPicture(): PNG or JPEG bytes, and the size in CSS pixels when it was redrawn.
-// `name` is what a message calls a picture that the user chose.
-export async function pictureForPDF(blob, name) {
+// `name` is what a message calls a picture that the user chose. PDF files get the plain numbers of a picture without its
+// colour profile. With `asShown`, pictures whose colours would change by that are redrawn in the colours the browser shows.
+export async function pictureForPDF(blob, name, { asShown = false } = {}) {
   const data = await blob.arrayBuffer(), bytes = new Uint8Array(data), kind = pictureKind(bytes);
   const unreadable = () => { throw new Error(`${name || 'The picture'} could not be read. Choose a PNG, JPEG, WebP, GIF, BMP or SVG picture.`); };
   const state = kind === 'image/png' ? await pngState(bytes) : kind && jpegOrientation(bytes) === 1 ? 'whole' : '';
@@ -76,7 +137,7 @@ export async function pictureForPDF(blob, name) {
       if (!redrawn) throw new Error(`${name || 'The picture'} is too large to use in a PDF.`);
       return { data: await redrawn.arrayBuffer(), type, width, height };
     };
-    if (state === 'whole') return { data, type: kind, redraw };
+    if (state === 'whole' && (!asShown || await hasPlainColours(bytes))) return { data, type: kind, redraw };
     return await redraw();
   } finally { URL.revokeObjectURL(url); }
 }

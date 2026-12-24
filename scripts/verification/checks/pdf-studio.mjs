@@ -1,0 +1,644 @@
+// PDF Studio: opening files, the page rail, zoom, and drawing and moving marks.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DISPLAY_P3, SRGB, colourProfile, withProfile, withPngChunk } from '../colour-profiles.mjs';
+import { pdfFile } from '../pdf-samples.mjs';
+import { difference, hasInk, qpdfCheck, readPdf, render, words } from '../pdf-read.mjs';
+
+const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const file = (name, buffer, mimeType = 'application/pdf') => ({ name, mimeType, buffer: Buffer.from(buffer) });
+// Every page has its own number and, unless told otherwise, its own size.
+const manyPages = (count, { size = (n) => [400 + (n % 3) * 60, 500 - (n % 4) * 50], rotate = () => 0 } = {}) => {
+  const numbers = Array.from({ length: count }, (_, i) => i + 1);
+  return pdfFile({
+    1: '<< /Type /Catalog /Pages 2 0 R >>',
+    2: `<< /Type /Pages /Count ${count} /Kids [${numbers.map((n) => `${n * 2 + 2} 0 R`).join(' ')}] >>`,
+    3: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ...Object.fromEntries(numbers.flatMap((n) => {
+      const [width, height] = size(n);
+      return [
+        [n * 2 + 2, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /Rotate ${rotate(n)} /Resources << /Font << /F1 3 0 R >> >> /Contents ${n * 2 + 3} 0 R >>`],
+        [n * 2 + 3, ['<< >>', `BT /F1 30 Tf 60 60 Td (Page ${n}) Tj ET`]],
+      ];
+    })),
+  });
+};
+const letter = (count, options) => manyPages(count, { size: () => [612, 792], ...options });
+async function inFolder(work) {
+  const folder = await mkdtemp(join(tmpdir(), 'localkit-studio-'));
+  try { return await work(folder); } finally { await rm(folder, { recursive: true }); }
+}
+const protect = (bytes, user, owner, bits = '256') => inFolder(async (folder) => {
+  await writeFile(join(folder, 'in.pdf'), bytes);
+  execFileSync('qpdf', ['--encrypt', user, owner, bits, '--modify=none', ...(bits === '256' ? [] : ['--use-aes=y']), '--', join(folder, 'in.pdf'), join(folder, 'out.pdf')]);
+  return readFile(join(folder, 'out.pdf'));
+});
+const picture = (...options) => execFileSync('magick', options, { maxBuffer: 1e8 });
+
+const statusOf = (page) => page.evaluate(() => document.querySelector('#tool-widget [role=status]')?.textContent || '');
+// PDF Studio with real mouse input. Positions are shares of the page as the preview shows it.
+async function studio(open, input, options) {
+  const session = await open({ viewport: { width: 1400, height: 1200 }, ...options });
+  const page = await session.openTool('pdf-suite');
+  const at = async (x, y) => { const box = await page.locator('[data-rotor]').boundingBox(); return [box.x + box.width * x, box.y + box.height * y]; };
+  const app = {
+    session, page, at,
+    settle: (time = 350) => page.waitForTimeout(time),
+    until: (pattern, timeout = 20000) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source, { timeout })
+      .catch(async () => assert.fail(`The status line says "${await statusOf(page)}" instead of ${pattern}`)),
+    async load(chosen) { await page.locator('[data-open]').setInputFiles(chosen); await app.until(/^Loaded/); await app.settle(); },
+    click: (selector) => page.locator(selector).first().evaluate((node) => node.click()),
+    tool: (name) => page.locator(`[data-pdf-tool="${name}"]`).click(),
+    async tap(x, y) { await page.mouse.click(...await at(x, y)); await app.settle(200); },
+    async drag(x, y, x2, y2) { await page.mouse.move(...await at(x, y)); await page.mouse.down(); await page.mouse.move(...await at(x2, y2), { steps: 5 }); await page.mouse.up(); await app.settle(200); },
+    shows: (number, timeout = 20000) => page.waitForFunction((n) => document.querySelector('[data-page-info]').textContent.startsWith(`Page ${n} of `), number, { timeout }),
+    async goTo(number) { await page.locator('[data-page-jump]').evaluate((node, n) => { node.value = n; node.dispatchEvent(new Event('change', { bubbles: true })); }, number); await app.shows(number); await app.settle(100); },
+    async zoom(percent) { await page.locator('[data-zoom-slider]').evaluate((node, value) => { node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })); }, percent); await app.settle(600); },
+    // The numbers of the pages in the rail, read from the cards.
+    rail: () => page.locator('.page-card small').evaluateAll((nodes) => nodes.map((node) => parseInt(node.textContent.slice(5), 10))),
+    // Where a mark is, in shares of the page.
+    place: async (selector) => {
+      const [mark, sheet] = await Promise.all([selector, '[data-inner]'].map((name) => page.locator(name).first().boundingBox()));
+      return [(mark.x - sheet.x) / sheet.width, (mark.y - sheet.y) / sheet.height, mark.width / sheet.width, mark.height / sheet.height].map((value) => Math.round(value * 1000) / 1000);
+    },
+    ink: () => page.locator('[data-scribble]').evaluate((canvas) => { const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height); let count = 0; for (let i = 3; i < data.length; i += 4) if (data[i]) count++; return count; }),
+    // Waits until the last change is stored.
+    async stored() { await wait(1600); await page.waitForFunction(() => Object.keys(localStorage).some((key) => /autosave-pdf/.test(key))); await wait(400); },
+    async exported() {
+      await page.locator('[data-export-result]').evaluate((node) => { node.textContent = ''; });
+      await app.click('[data-export]');
+      const link = page.locator('[data-export-result] a');
+      await link.waitFor({ timeout: 40000 }).catch(async () => assert.fail(await statusOf(page)));
+      const bytes = Buffer.from(await link.evaluate(async (node) => {
+        const data = new Uint8Array(await (await fetch(node.href)).arrayBuffer());
+        let text = '';
+        for (let i = 0; i < data.length; i += 8192) text += String.fromCharCode(...data.subarray(i, i + 8192));
+        return btoa(text);
+      }), 'base64');
+      qpdfCheck(bytes);
+      return bytes;
+    },
+  };
+  if (input) await app.load(input);
+  return app;
+}
+const slowFiles = () => {
+  const read = Blob.prototype.arrayBuffer;
+  Blob.prototype.arrayBuffer = async function () { if (/^slow/.test(this.name)) await new Promise((resolve) => { window.finishSlow = resolve; }); return read.call(this); };
+};
+const near = (a, b, distance, what) => a.forEach((value, i) => assert.ok(Math.abs(value - b[i]) <= distance, `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`));
+
+const check = (name, run, timeout = 60000) => ({ tool: 'pdf-suite', name, timeout, run });
+export const checks = [
+  check('LK-010 a document with notes stays within reach when another one is opened or created', async ({ open }) => {
+    const app = await studio(open, file('three.pdf', letter(3))), { page } = app;
+    await app.tool('text');
+    await app.tap(0.3, 0.3);
+    await app.load(file('ten.pdf', letter(10)));
+    assert.equal((await app.rail()).length, 10);
+    const earlier = (name) => page.locator('.earlier-projects .text-button', { hasText: name }).first();
+    await earlier('three.pdf').click({ timeout: 5000 });
+    await app.until(/^Restored/);
+    assert.deepEqual([(await app.rail()).length, await page.locator('.anno-text').allTextContents()], [3, ['Note']]);
+    await app.click('[data-create-open]');
+    await app.click('[data-create-go]');
+    await app.until(/^Created/);
+    await earlier('three.pdf').click({ timeout: 5000 });
+    await app.until(/^Restored/);
+    assert.deepEqual(await page.locator('.anno-text').allTextContents(), ['Note']);
+  }),
+  check('LK-077 ink comes back after a reload and can be cleared as soon as it is drawn', async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
+    await app.tool('draw');
+    await app.drag(0.2, 0.3, 0.6, 0.5);
+    const drawn = await app.ink();
+    assert.ok(drawn > 200);
+    assert.equal(await page.locator('[data-clear-anno]').evaluate((node) => node.disabled), false);
+    assert.match(await page.locator('[data-page-info]').textContent(), / · ink/);
+    await app.stored();
+    await page.reload();
+    await app.until(/^Restored/);
+    await app.settle();
+    assert.ok(Math.abs(await app.ink() - drawn) < drawn * 0.05);
+    // Leaving the Studio soon after a stroke stores it as well.
+    await app.tool('draw');
+    await app.drag(0.2, 0.7, 0.6, 0.7);
+    const both = await app.ink();
+    await page.evaluate(() => { location.hash = '#/browse'; });
+    await page.waitForFunction(() => !document.querySelector('#tool-widget'));
+    await page.evaluate(() => { location.hash = '#/tool/pdf-suite'; });
+    await app.until(/^Restored/);
+    await app.settle();
+    assert.ok(Math.abs(await app.ink() - both) < both * 0.05);
+  }),
+  check('LK-386 the rail shows every page once and in order after quick page changes and undo', async ({ open }) => {
+    const app = await studio(open, file('ten.pdf', letter(10))), { page } = app;
+    const expected = Array.from({ length: 10 }, (_, i) => i + 1);
+    const quickly = (selector, times) => page.locator(selector).first().evaluate((node, count) => { for (let i = 0; i < count; i++) node.click(); }, times);
+    await quickly('[data-page-next]', 5);
+    await app.settle(1500);
+    assert.deepEqual(await app.rail(), expected);
+    assert.match(await page.locator('[data-page-info]').textContent(), /^Page 6 of 10/);
+    assert.equal(await page.locator('.page-card.is-active').getAttribute('data-page'), '5');
+    await page.evaluate(() => { const cards = document.querySelectorAll('.page-card'); cards[2].click(); cards[8].click(); });
+    await app.settle(1500);
+    assert.deepEqual(await app.rail(), expected);
+    for (let i = 0; i < 3; i++) await quickly('[data-page-op="rotr"]', 1);
+    await quickly('[data-menu-action="undo"]', 3);
+    await app.settle(1500);
+    assert.deepEqual(await app.rail(), expected);
+    assert.equal(await page.locator('.page-card small', { hasText: '°' }).count(), 0);
+  }),
+  check('LK-387 a PDF dropped on the rail is added at the end and moves no page, and thumbnails can still be dragged', async ({ open }) => {
+    const app = await studio(open, file('three.pdf', manyPages(3))), { page } = app;
+    const drop = (selector, name, bytes) => page.locator(selector).evaluate((node, [title, text]) => {
+      const data = new DataTransfer();
+      data.items.add(new File([Uint8Array.from(atob(text), (char) => char.charCodeAt(0))], title, { type: 'application/pdf' }));
+      for (const type of ['dragover', 'drop']) node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+    }, [name, bytes.toString('base64')]);
+    const order = async () => words(await app.exported()).match(/Page \d+/g);
+    await drop('.page-card[data-page="2"]', 'extra.pdf', manyPages(2));
+    await app.settle(500);
+    assert.match(page.url(), /pdf-suite/);
+    await app.until(/^Merged extra\.pdf/);
+    await app.settle();
+    assert.deepEqual(await order(), ['Page 1', 'Page 2', 'Page 3', 'Page 1', 'Page 2']);
+    await page.locator('.page-card[data-page="2"]').evaluate((node) => {
+      const data = new DataTransfer();
+      data.setData('text/html', '<b>words</b>');
+      for (const type of ['dragover', 'drop']) node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+    });
+    await app.settle();
+    assert.deepEqual((await order()).slice(0, 3), ['Page 1', 'Page 2', 'Page 3']);
+    await page.locator('.page-card[data-page="2"]').dragTo(page.locator('.page-card[data-page="0"]'));
+    await app.settle();
+    assert.deepEqual((await order()).slice(0, 3), ['Page 3', 'Page 1', 'Page 2']);
+    await drop('[data-preview-wrap]', 'other.pdf', manyPages(4));
+    await app.until(/^Loaded other\.pdf/);
+    assert.equal((await app.rail()).length, 4);
+  }),
+  check('LK-388 a large photo as a stamp moves smoothly and is exported at about its own size', async ({ open }) => {
+    const app = await studio(open, file('three.pdf', letter(3))), { page } = app;
+    const photo = picture('-size', '4000x3000', '-seed', '7', 'plasma:', '-attenuate', '0.4', '+noise', 'Gaussian', '-quality', '85', 'jpg:-');
+    await page.locator('[data-stamp-file]').setInputFiles(file('photo.jpg', photo, 'image/jpeg'));
+    await app.until(/^Stamp image ready/);
+    for (const [number, x] of [[1, 0.2], [2, 0.3]]) { await app.goTo(number); await app.tool('image'); await app.tap(x, 0.2); }
+    await app.tool('select');
+    await page.waitForFunction(() => document.querySelector('.anno-img')?.complete);
+    // The browser draws the moved picture. The page must not encode it again.
+    await page.evaluate(() => {
+      window.encoded = 0;
+      for (const name of ['toDataURL', 'toBlob']) { const own = HTMLCanvasElement.prototype[name]; HTMLCanvasElement.prototype[name] = function (...values) { if (this.width > 1000) window.encoded++; return own.apply(this, values); }; }
+      document.querySelector('.anno-img').dataset.same = 'yes';
+    });
+    await page.mouse.move(...await app.at(0.4, 0.3));
+    await page.mouse.down();
+    await page.mouse.move(...await app.at(0.6, 0.6), { steps: 10 });
+    assert.deepEqual(await page.evaluate(() => [window.encoded, document.querySelector('.anno-img').dataset.same]), [0, 'yes']);
+    await page.mouse.up();
+    await app.settle();
+    near((await app.place('.anno-img')).slice(0, 2), [0.5, 0.5], 0.01, 'place');
+    const bytes = await app.exported();
+    assert.ok(bytes.length < photo.length * 1.05 + 20000, `a photo of ${photo.length} bytes became ${bytes.length}`);
+    // Once in the file, although it is on two pages.
+    assert.equal((await readPdf(bytes)).pictures, 1);
+    assert.ok(hasInk(render(bytes, 2), [320, 410, 480, 540]));
+  }, 90000),
+  check('LK-388 pictures of other formats become stamps, also turned photos and see-through ones, and come back after a reload', async ({ open, fixtures }) => {
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
+    const folder = await fixtures();
+    // Red above blue in the file, turned by a quarter: the reader sees blue on the left and red on the right.
+    const plain = picture('-size', '300x100', 'xc:red', '-size', '300x100', 'xc:blue', '-append', 'jpg:-');
+    const orientation = Buffer.from('ffe100224578696600004d4d002a000000080001011200030000000100060000000000000000', 'hex').subarray(0, 36);
+    const turned = Buffer.concat([plain.subarray(0, 2), orientation, plain.subarray(2)]);
+    let count = 0;
+    for (const chosen of [file('turned.jpg', turned, 'image/jpeg'), join(folder, 'chart.webp'), join(folder, 'cutout.png'), join(folder, 'vector.svg'), join(folder, 'sample.tiff')]) {
+      await page.locator('[data-stamp-file]').setInputFiles(chosen);
+      await app.until(/^Stamp image ready/);
+      await page.evaluate(() => { document.querySelector('[data-stamp-width]').value = 20; });
+      await app.tool('image');
+      await app.tap(0.05 + (count % 4) * 0.23, 0.05 + Math.floor(count / 4) * 0.4);
+      count++;
+    }
+    const first = render(await app.exported());
+    const colour = (x, y) => [...first.pixels.subarray((y * first.width + x) * 3, (y * first.width + x) * 3 + 3)].map((value) => (value > 200 ? 1 : 0)).join('');
+    assert.deepEqual([colour(50, 100), colour(130, 100)], ['001', '100']);
+    await app.stored();
+    await page.reload();
+    await app.until(/^Restored/);
+    await app.settle();
+    assert.equal(await page.locator('.anno-img').count(), count);
+    assert.ok(difference(first, render(await app.exported())) < 0.02);
+  }, 90000),
+  check('LK-388 stamps with a colour profile and CMYK photos are exported in the colours that the page shows', async ({ open }) => {
+    // Four areas. As numbers of Display P3 they look like the four sRGB colours after them.
+    const numbers = [[212, 61, 52], [89, 177, 77], [222, 172, 145], [236, 155, 63]], seen = [[231, 40, 40], [42, 180, 60], [231, 169, 140], [250, 150, 29]];
+    const areas = numbers.map((rgb) => ['-size', '200x150', `xc:rgb(${rgb})`]);
+    const four = (...options) => picture('(', ...areas[0], ...areas[1], '+append', ')', '(', ...areas[2], ...areas[3], '+append', ')', '-append', '-strip', ...options);
+    const jpeg = four('-sampling-factor', '4:4:4', '-quality', '95', 'jpg:-'), png = four('png:-'), p3 = colourProfile(DISPLAY_P3);
+    const samples = [
+      ['p3.jpg', withProfile(jpeg, p3), seen], ['p3.png', withProfile(png, p3), seen], ['p3-cicp.png', withPngChunk(png, 'cICP', Buffer.from([12, 13, 0, 1])), seen],
+      ['srgb.jpg', withProfile(jpeg, colourProfile(SRGB)), numbers], ['plain.png', png, numbers], ['cmyk.jpg', four('-colorspace', 'CMYK', '-quality', '95', 'jpg:-')],
+    ];
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
+    for (const [i, [name, data]] of samples.entries()) {
+      await page.locator('[data-stamp-file]').setInputFiles(file(name, data, `image/${name.slice(-3) === 'png' ? 'png' : 'jpeg'}`));
+      await app.until(/^Stamp image ready/);
+      await page.evaluate(() => { document.querySelector('[data-stamp-width]').value = 40; });
+      await app.tool('image');
+      await app.tap(0.05 + (i % 2) * 0.5, 0.05 + Math.floor(i / 2) * 0.3);
+    }
+    await app.tool('select');
+    await page.waitForFunction((count) => { const all = [...document.querySelectorAll('.anno-img')]; return all.length === count && all.every((node) => node.complete); }, samples.length);
+    await app.settle();
+    const shot = join(tmpdir(), `localkit-studio-${process.pid}-${Date.now()}.png`);
+    await page.locator('[data-rotor]').screenshot({ path: shot });
+    const [width, height] = picture(shot, '-format', '%w %h', 'info:').toString().split(' ').map(Number), screen = picture(shot, '-depth', '8', 'rgb:-');
+    await rm(shot);
+    const bytes = await app.exported(), sheet = render(bytes);
+    const colour = (pixels, w, h, x, y) => { const at = (Math.floor(y * h) * w + Math.floor(x * w)) * 3; return [...pixels.subarray(at, at + 3)]; };
+    for (const [i, [name, , wanted]] of samples.entries()) for (let part = 0; part < 4; part++) {
+      const x = 0.05 + (i % 2) * 0.5 + (part % 2 ? 0.3 : 0.1), y = 0.05 + Math.floor(i / 2) * 0.3 + (part > 1 ? 0.17 : 0.06);
+      const shown = colour(screen, width, height, x, y), written = colour(sheet.pixels, sheet.width, sheet.height, x, y);
+      if (wanted) near(shown, wanted[part], 5, `${name}, area ${part + 1} on the page`);
+      near(written, shown, 5, `${name}, area ${part + 1} in the file`);
+    }
+    // What has plain colours stays the file that was chosen.
+    assert.ok(bytes.includes(jpeg.subarray(-400)));
+  }, 90000),
+  check('LK-389 a note released outside the page stays there when the mouse comes back', async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
+    await app.tool('text');
+    await app.tap(0.4, 0.3);
+    await app.tool('select');
+    const start = await app.place('.anno-text');
+    await page.mouse.move(...await app.at(start[0] + 0.01, start[1] + 0.01));
+    await page.mouse.down();
+    await page.mouse.move(...await app.at(start[0] + 0.21, start[1] + 0.11), { steps: 4 });
+    await page.mouse.move(1390, 500, { steps: 3 });
+    await page.mouse.up();
+    await app.settle();
+    const released = await app.place('.anno-text');
+    for (const x of [0.6, 0.3, 0.1]) await page.mouse.move(...await app.at(x, 0.5), { steps: 3 });
+    await app.settle();
+    assert.deepEqual(await app.place('.anno-text'), released);
+    // Ink and shapes end in the same way.
+    await app.tool('draw');
+    await page.mouse.move(...await app.at(0.5, 0.6));
+    await page.mouse.down();
+    await page.mouse.move(1390, 700, { steps: 4 });
+    await page.mouse.up();
+    const ink = await app.ink();
+    await page.mouse.move(...await app.at(0.1, 0.8), { steps: 5 });
+    await app.settle();
+    assert.ok(Math.abs(await app.ink() - ink) < 20);
+  }),
+  check('LK-390 a click with the pen is a dot on the page, in the file and after a reload', async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
+    await page.evaluate(() => { document.querySelector('[data-pen-size]').value = 12; });
+    await app.tool('draw');
+    await page.mouse.move(...await app.at(0.5, 0.5));
+    await page.mouse.down();
+    // 12 points wide, as large as the preview shows them.
+    const wanted = await page.locator('[data-preview]').evaluate((node) => Math.PI * (6 * node.width / 612) ** 2);
+    const isDot = async (when) => { const count = await app.ink(); assert.ok(count > wanted * 0.8 && count < wanted * 1.5, `${when}: ${count} pixels instead of ${Math.round(wanted)}`); };
+    await isDot('while the button is down');
+    await page.mouse.up();
+    await app.settle();
+    await isDot('after the click');
+    const sheet = render(await app.exported());
+    assert.ok(hasInk(sheet, [303, 393, 309, 399]) && !hasInk(sheet, [290, 380, 298, 412]) && !hasInk(sheet, [314, 380, 322, 412]), 'the dot in the file');
+    await app.stored();
+    await page.reload();
+    await app.until(/^Restored/);
+    await app.settle();
+    await isDot('after a reload');
+    // A stroke that starts at the dot is a line, not a second dot.
+    await app.click('[data-menu-action="undo"]');
+    await app.tool('draw');
+    await app.drag(0.2, 0.2, 0.6, 0.2);
+    await app.click('[data-menu-action="undo"]');
+    await app.settle();
+    await isDot('after undoing a line');
+  }),
+  check('LK-390 ink is as sharp in the file after zooming out as before, and lies where it was drawn', async ({ open }) => {
+    const app = await studio(open, file('turned.pdf', letter(2, { rotate: (n) => (n - 1) * 90 }))), { page } = app;
+    for (const number of [1, 2]) {
+      await app.goTo(number);
+      await app.tool('draw');
+      await app.drag(0.2, 0.3, 0.7, 0.45);
+    }
+    const before = await app.exported();
+    const crisp = [render(before, 1, 100), render(before, 2, 100)];
+    await app.zoom(10);
+    await app.click('[data-zoom-fit]');
+    await app.settle(500);
+    const after = await app.exported();
+    for (const [i, first] of crisp.entries()) {
+      assert.ok(difference(first, render(after, i + 1, 100)) < 0.01, `page ${i + 1}`);
+      const [x, y] = [first.width, first.height];
+      for (const [left, top] of [[0.2, 0.3], [0.45, 0.375], [0.7, 0.45]]) assert.ok(hasInk(first, [x * left - 5, y * top - 5, x * left + 5, y * top + 5].map(Math.round)), `page ${i + 1} at ${left}`);
+    }
+    // The file holds a line, not a picture of one.
+    assert.equal((await readPdf(after)).pictures, 0);
+  }),
+  check('LK-391 choosing a page keeps the rail where it is and draws no other thumbnail', async ({ open }) => {
+    const app = await studio(open, file('long.pdf', manyPages(200))), { page } = app;
+    await page.waitForFunction(() => document.querySelectorAll('.page-card').length === 200, null, { timeout: 30000 });
+    await app.settle(1000);
+    const card = page.locator('.page-card').nth(149);
+    await page.evaluate(() => { const rail = document.querySelector('.pdf-pages-rail'); rail.scrollTop = document.querySelectorAll('.page-card')[149].offsetTop - 100; });
+    await app.settle(1500);
+    assert.ok(await card.locator('canvas').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data].some((value, i) => i % 4 < 3 && value > 0 && value < 100)), 'the thumbnail is drawn');
+    const place = await page.evaluate(() => { document.querySelectorAll('.page-card').forEach((node) => { node.dataset.same = 'yes'; }); return document.querySelector('.pdf-pages-rail').scrollTop; });
+    assert.ok(place > 5000);
+    const start = Date.now();
+    await card.evaluate((node) => node.click());
+    await app.shows(150);
+    const time = Date.now() - start;
+    assert.equal(await page.evaluate(() => document.querySelector('.pdf-pages-rail').scrollTop), place);
+    await app.click('[data-page-next]');
+    await app.shows(151);
+    assert.equal(await page.evaluate(() => document.querySelector('.pdf-pages-rail').scrollTop), place);
+    assert.equal(await page.locator('.page-card[data-same]').count(), 200);
+    assert.ok(time < 3000, `${time} ms`);
+    assert.deepEqual((await app.rail()).slice(147, 152), [148, 149, 150, 151, 152]);
+    // A page further away comes into view, and moving or turning one page keeps all other cards.
+    await app.goTo(3);
+    const visible = (n) => page.evaluate((i) => { const [view, own] = [document.querySelector('.pdf-pages-rail'), document.querySelectorAll('.page-card')[i]].map((node) => node.getBoundingClientRect()); return own.top >= view.top && own.bottom <= view.bottom + 1; }, n - 1);
+    assert.ok(await visible(3));
+    await app.click('[data-page-op="right"]');
+    await app.click('[data-page-op="rotr"]');
+    await app.settle();
+    assert.equal(await page.locator('.page-card[data-same]').count(), 200);
+    assert.equal(await page.locator('.page-card small').nth(3).textContent(), 'Page 4 · 90°');
+    const size = await page.locator('.page-card canvas').nth(3).evaluate((canvas) => canvas.width / canvas.height);
+    assert.ok(Math.abs(size - 350 / 400) < 0.02, `${size}`);
+  }),
+  check('LK-392 JPEG 2000 pictures and Asian text without embedded fonts are shown as in other viewers', async ({ open }) => {
+    const jp2 = picture('-size', '120x80', 'gradient:red-blue', 'jp2:-').toString('latin1');
+    const sample = pdfFile({
+      1: '<< /Type /Catalog /Pages 2 0 R >>', 2: '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+      3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << /Font << /F1 5 0 R >> /XObject << /Im 4 0 R >> >> /Contents 8 0 R >>',
+      4: ['<< /Type /XObject /Subtype /Image /Width 120 /Height 80 /Filter /JPXDecode >>', jp2],
+      5: '<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiKakuGo-W5 /Encoding /90ms-RKSJ-H /DescendantFonts [6 0 R] >>',
+      6: '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiKakuGo-W5 /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> /DW 1000 /FontDescriptor 7 0 R >>',
+      7: '<< /Type /FontDescriptor /FontName /HeiseiKakuGo-W5 /Flags 4 /FontBBox [-92 -250 1010 922] /ItalicAngle 0 /Ascent 752 /Descent -221 /CapHeight 737 /StemV 114 >>',
+      8: ['<< >>', 'q 120 0 0 80 20 200 cm /Im Do Q BT /F1 40 Tf 200 100 Td <93FA967B8CEA> Tj ET'],
+    });
+    const app = await studio(open, file('scan.pdf', sample)), { page } = app;
+    await app.click('[data-zoom-actual]');
+    await app.settle(1000);
+    const shown = await page.locator('[data-preview]').evaluate((canvas) => {
+      const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+      return { width: canvas.width, height: canvas.height, pixels: Array.from({ length: canvas.width * canvas.height * 3 }, (_, i) => data[Math.floor(i / 3) * 4 + (i % 3)]) };
+    });
+    const other = render(sample);
+    for (const [name, area] of [['picture', [20, 20, 140, 100]], ['text', [200, 160, 320, 210]]]) {
+      assert.ok(hasInk(other, area), `${name} in Poppler`);
+      assert.ok(hasInk(shown, area), `${name} in the preview`);
+    }
+    const thumbnail = await page.locator('.page-card canvas').first().evaluate((canvas) => [...canvas.getContext('2d').getImageData(canvas.width * 0.2, canvas.height * 0.2, 1, 1).data]);
+    assert.ok(Math.min(...thumbnail.slice(0, 3)) < 150, `thumbnail ${thumbnail}`);
+  }),
+  check('LK-393 one worker runs however many documents were opened, and none after leaving', async ({ open }) => {
+    const app = await studio(open, file('first.pdf', letter(4))), { page } = app;
+    // A worker ends a moment after its document is closed.
+    const workers = async (count) => {
+      for (let i = 0; i < 50 && page.workers().length !== count; i++) await wait(200);
+      assert.equal(page.workers().length, count);
+    };
+    for (let i = 2; i <= 10; i++) await app.load(file(`file${i}.pdf`, letter(i)));
+    await workers(1);
+    await app.click('[data-add-blank]');
+    await app.until(/^Blank page added/);
+    await page.locator('[data-merge-file]').setInputFiles(file('more.pdf', letter(2)));
+    await app.until(/^Merged/);
+    await workers(1);
+    // Undo and Redo need no other document.
+    for (const [action, count, last] of [['undo', 11, 11], ['undo', 10, 10], ['redo', 11, 11], ['redo', 13, 13]]) {
+      await app.click(`[data-menu-action="${action}"]`);
+      await app.settle(500);
+      assert.equal((await app.rail()).length, count, action);
+      await app.goTo(last);
+    }
+    assert.ok(await page.locator('[data-preview]').evaluate((canvas) => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((value, i) => i % 4 < 3 && value < 100)), 'the last page is drawn');
+    await page.evaluate(() => { location.hash = '#/browse'; });
+    await workers(0);
+  }),
+  check('LK-394 a restricted PDF opens and merges at once, and one with a password asks for it', async ({ open }) => {
+    const app = await studio(open), { page } = app;
+    for (const bits of ['256', '128']) await app.load(file('limited.pdf', await protect(letter(2), '', 'owner', bits)));
+    assert.match(await statusOf(page), /^Loaded limited\.pdf — 2 pages\. The password protection or restrictions/);
+    const locked = file('locked.pdf', await protect(letter(3), 'geheim\xfc', 'owner'));
+    const dialog = page.locator('[data-password-dialog]'), field = page.locator('[data-password]');
+    const enter = async (password) => { await field.fill(password); await field.press('Enter'); };
+    await page.locator('[data-open]').setInputFiles(locked);
+    await dialog.waitFor();
+    assert.equal(await field.evaluate((node) => node === document.activeElement), true);
+    await page.keyboard.press('Escape');
+    await app.until(/^locked\.pdf was not opened, because it needs a password/);
+    assert.equal((await app.rail()).length, 2);
+    await page.locator('[data-open]').setInputFiles(locked);
+    await dialog.waitFor();
+    await enter('wrong');
+    await page.waitForFunction(() => /^That is not the password of locked\.pdf/.test(document.querySelector('[data-password-text]').textContent) && !document.querySelector('[data-password-dialog]').hidden);
+    assert.equal(await field.inputValue(), '');
+    await enter('geheim\xfc');
+    await app.until(/^Loaded locked\.pdf — 3 pages/);
+    assert.equal(await dialog.isVisible(), false);
+    await page.locator('[data-merge-file]').setInputFiles(locked);
+    await dialog.waitFor();
+    await enter('geheim\xfc');
+    await app.until(/^Merged locked\.pdf — now 6 pages/);
+    await app.settle();
+    assert.deepEqual(words(await app.exported()).match(/Page \d/g), ['Page 1', 'Page 2', 'Page 3', 'Page 1', 'Page 2', 'Page 3']);
+    // The password is not stored.
+    await app.stored();
+    assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /geheim/);
+    await page.locator('[data-merge-file]').setInputFiles(file('broken.pdf', 'nothing'));
+    await app.until(/^Could not merge that PDF/);
+  }, 90000),
+  check('LK-395 a line that is moved keeps its length and direction', async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1)));
+    await app.click('[data-zoom-actual]');
+    await app.settle();
+    await app.tool('line');
+    await app.drag(0.1, 0.6, 0.3, 0.6);
+    await app.tool('select');
+    await app.drag(0.2, 0.601, 0.5, 0.751);
+    const [x, y, width, height] = await app.place('.shape-el');
+    near([x, y, width], [0.4, 0.75, 0.2], 0.01, 'preview');
+    assert.ok(height < 0.01);
+    const image = render(await app.exported());
+    const [left, right, top] = [0.4 * 612, 0.6 * 612, 0.75 * 792].map(Math.round);
+    assert.ok(hasInk(image, [left - 3, top - 4, left + 6, top + 6]) && hasInk(image, [right - 6, top - 4, right + 3, top + 6]), 'both ends');
+    assert.ok(!hasInk(image, [0, 80, 612, top - 6]) && !hasInk(image, [right + 5, 80, 612, 700]), 'nothing elsewhere');
+    // At the edge it stops as a whole.
+    await app.drag(0.5, 0.751, 0.01, 0.751);
+    near((await app.place('.shape-el')).slice(0, 3), [0, 0.75, 0.2], 0.01, 'at the edge');
+  }),
+  check('LK-793 the zoom label says how large the page is shown', async ({ open }) => {
+    const app = await studio(open, file('two.pdf', manyPages(2, { size: (n) => (n === 1 ? [612, 792] : [1224, 792]) }))), { page } = app;
+    const state = () => page.evaluate(() => [parseInt(document.querySelector('[data-zoom-pct]').textContent, 10), document.querySelector('[data-preview]').offsetWidth]);
+    for (const [number, width] of [[1, 612], [2, 1224]]) {
+      await app.goTo(number);
+      for (const zoom of [10, 30, 100, 400]) {
+        await app.zoom(zoom);
+        const [label, shown] = await state();
+        assert.ok(Math.abs(label - shown / width * 100) <= 1, `page ${number}, slider ${zoom}: label ${label}%, shown at ${Math.round(shown / width * 100)}%`);
+      }
+    }
+    // The chosen zoom comes back on a page that can be shown so large.
+    await app.goTo(1);
+    assert.deepEqual(await state(), [400, 2448]);
+  }),
+  check('LK-794 the crop fields belong to the page that is shown, and typed values wait for Apply', async ({ open }) => {
+    const app = await studio(open, file('three.pdf', letter(3))), { page } = app;
+    const fields = () => page.evaluate(() => ['top', 'bottom', 'left', 'right'].map((side) => Number(document.querySelector(`[data-crop-${side}]`).value)));
+    const type = (values) => page.evaluate((entries) => { for (const [side, value] of entries) document.querySelector(`[data-crop-${side}]`).value = value; }, Object.entries(values));
+    await type({ top: 20, bottom: 30, left: 20, right: 40 });
+    await app.click('[data-apply-cropbox]');
+    await app.settle();
+    await app.goTo(2);
+    assert.deepEqual(await fields(), [0, 0, 0, 0]);
+    await type({ top: 5 });
+    await app.click('[data-zoom-actual]');
+    await app.settle();
+    assert.deepEqual(await fields(), [5, 0, 0, 0]);
+    await app.click('[data-apply-cropbox]');
+    await app.settle();
+    assert.match(await page.locator('[data-page-info]').textContent(), /cropped T5% B0% L0% R0%/);
+    await app.goTo(1);
+    assert.deepEqual(await fields(), [20, 30, 20, 40]);
+    await app.click('[data-menu-action="undo"]');
+    await app.click('[data-menu-action="undo"]');
+    await app.settle();
+    await app.goTo(1);
+    assert.deepEqual(await fields(), [0, 0, 0, 0]);
+    // A crop that is too small to count leaves no numbers behind.
+    await app.tool('crop');
+    await app.drag(0.5, 0.5, 0.505, 0.503);
+    assert.deepEqual(await fields(), [0, 0, 0, 0]);
+  }),
+  check('work of version 1.1.0 opens with its ink and pictures, also on a page whose corners are stored in reverse', async ({ open }) => {
+    const sample = pdfFile({
+      1: '<< /Type /Catalog /Pages 2 0 R >>', 2: '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
+      3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 600] /Resources << >> >>', 4: '<< /Type /Page /Parent 2 0 R /MediaBox [400 600 0 0] /Resources << >> >>',
+    });
+    const ink = picture('-size', '300x450', 'xc:none', '-fill', 'red', '-draw', 'rectangle 30,45 90,90', 'png:-');
+    const app = await studio(open), { page } = app;
+    // Version 1.1.0 took the size of the second page for negative and stored every mark at that corner.
+    const mark = (x, y, size) => ({ texts: [{ x, y, str: 'Note', size, color: '#d92d20' }], shapes: [], images: [], scribble: false });
+    const state = {
+      order: [0, 1].map((src) => ({ src, rot: 0, crop: null })), fields: {},
+      annotations: [{ ...mark(200, 300, 18), images: [{ x: 100, y: 400, w: 60, h: 90, blob: 'pdf-stamp-0-0' }], scribble: 'pdf-scribble-0' }, mark(-400, -600, 18)],
+    };
+    await page.goto('about:blank');
+    await page.goBack();
+    await page.evaluate(() => { location.hash = '#/browse'; });
+    await page.waitForFunction(() => !document.querySelector('#tool-widget'));
+    await wait(500);
+    await page.evaluate(async ([text, files]) => {
+      const folder = await navigator.storage.getDirectory();
+      for (const [name, data] of files) {
+        const writer = await (await folder.getFileHandle(encodeURIComponent('main:autosave:' + name), { create: true })).createWritable();
+        await writer.write(Uint8Array.from(atob(data), (char) => char.charCodeAt(0)));
+        await writer.close();
+      }
+      localStorage.setItem('localkit:autosave-pdf', text);
+    }, [JSON.stringify(state), [['pdf-src', sample], ['pdf-stamp-0-0', ink], ['pdf-scribble-0', ink]].map(([name, data]) => [name, data.toString('base64')])]);
+    await page.evaluate(() => { location.hash = '#/tool/pdf-suite'; });
+    await app.until(/^Restored your autosaved PDF\.$/);
+    await app.settle();
+    near((await app.place('.anno-text')).slice(0, 2), [0.5, 0.5], 0.01, 'note');
+    // New ink joins the old, which is no worse after zooming out.
+    await app.tool('draw');
+    await app.drag(0.6, 0.8, 0.9, 0.8);
+    await app.zoom(10);
+    await app.click('[data-zoom-fit]');
+    await app.settle(500);
+    await app.goTo(2);
+    const [x, y] = await app.place('.anno-text');
+    assert.ok(x > 0.5 && x < 0.95 && y > 0.5 && y < 0.98, `the note lies at ${x}, ${y}`);
+    const bytes = await app.exported(), [first, second] = [1, 2].map((n) => render(bytes, n));
+    for (const [name, area] of Object.entries({ ink: [42, 62, 118, 118], 'new ink': [240, 476, 360, 484], stamp: [106, 410, 118, 418] })) assert.ok(hasInk(first, area), name);
+    assert.ok(!hasInk(first, [0, 0, 400, 58]) && !hasInk(first, [0, 122, 400, 295]), 'nothing else');
+    assert.ok(hasInk(second, [Math.floor(x * 400), Math.floor(y * 600), 400, 600]), 'the note of the second page');
+  }),
+  check('a file that is still loading when PDF Studio is left does not replace the stored document', async ({ open }) => {
+    const blank = (count) => pdfFile({
+      1: '<< /Type /Catalog /Pages 2 0 R >>', 2: `<< /Type /Pages /Count ${count} /Kids [${Array.from({ length: count }, (_, i) => `${i + 3} 0 R`).join(' ')}] >>`,
+      ...Object.fromEntries(Array.from({ length: count }, (_, i) => [i + 3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>'])),
+    });
+    const upload = (name, count) => ({ name, mimeType: 'application/pdf', buffer: blank(count) });
+    const app = await studio(open, upload('mine.pdf', 2), { init: () => {
+      for (const kind of ['arrayBuffer', 'text']) {
+        const read = Blob.prototype[kind];
+        Blob.prototype[kind] = async function (...args) { if (this.name === 'slow.pdf') { await new Promise((done) => { setTimeout(done, 3000); }); window.slowRead = true; } return read.apply(this, args); };
+      }
+    } }), { page } = app;
+    const visit = async (tool) => { await page.evaluate((hash) => { location.hash = hash; }, tool); await wait(400); };
+    const cards = () => page.locator('[data-page-grid] .page-card').count();
+    await app.stored();
+    await page.locator('[data-open]').setInputFiles(upload('slow.pdf', 5));
+    await wait(300);
+    await visit('#/browse');
+    await visit('#/tool/pdf-suite');
+    await app.until(/^Restored/);
+    await page.waitForFunction(() => window.slowRead);
+    await wait(3000);
+    assert.equal(await cards(), 2, 'pages after the file was read');
+    await visit('#/browse');
+    await visit('#/tool/pdf-suite');
+    await app.until(/^Restored/);
+    assert.equal(await cards(), 2, 'pages at the next visit');
+  }),
+  check('no part of a Studio slides over another while a narrow page scrolls', async ({ open }) => {
+    for (const width of [390, 1000, 1280]) {
+      const session = await open({ viewport: { width, height: 800 } });
+      for (const [tool, part] of [
+        ['pdf-suite', '.pdf-pages-rail'], ['image-editor', '.editor-side'], ['data-suite', '.data-side'], ['video-suite', '.video-side'], ['audio-suite', '.audio-side'],
+        ['text-suite', '.text-side'], ['vector-suite', '.vector-side'], ['document-suite', '.document-side'], ['social-suite', '.social-inspector'], ['gif-editor', '.gif-options'],
+      ]) {
+        const page = await session.openTool(tool);
+        await page.locator(part).first().waitFor({ state: 'attached' });
+        const over = await page.locator(part).first().evaluate((node) => {
+          const found = [];
+          for (let y = 0; y < document.documentElement.scrollHeight; y += 200) {
+            scrollTo({ top: y, behavior: 'instant' });
+            const boxes = [...node.parentElement.children].filter((child) => child.offsetHeight && getComputedStyle(child).position !== 'absolute').map((child) => [child.className, child.getBoundingClientRect()]);
+            boxes.forEach(([name, a], i) => boxes.slice(i + 1).forEach(([other, b]) => {
+              if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2) found.push(`${name} and ${other} at ${y}`);
+            }));
+          }
+          return found;
+        });
+        assert.deepEqual(over, [], `${tool}, ${width} pixels wide`);
+      }
+      await session.close?.();
+    }
+  }),
+  check('the tools and side panels of the Studios stay in view while a long page scrolls', async ({ open }) => {
+    const session = await open({ viewport: { width: 1280, height: 800 } });
+    for (const [tool, ...parts] of [
+      ['pdf-suite', '.pdf-side', '.pdf-pages-rail', '.editor-toolbar'], ['image-editor', '.editor-side', '.editor-toolbar'], ['data-suite', '.data-side'], ['video-suite', '.video-side'],
+      ['audio-suite', '.audio-side'], ['text-suite', '.text-side'], ['vector-suite', '.vector-side'], ['document-suite', '.document-side'], ['social-suite', '.social-inspector'], ['gif-editor', '.gif-options'],
+    ]) {
+      const page = await session.openTool(tool);
+      for (const part of parts) {
+        await page.locator(part).first().waitFor({ state: 'attached' });
+        const [top, bottom] = await page.locator(part).first().evaluate((node) => {
+          node.parentElement.style.minHeight = '3000px';
+          scrollTo({ top: 900, behavior: 'instant' });
+          const { top: start, bottom: end } = node.getBoundingClientRect();
+          return [start, end];
+        });
+        assert.ok(top >= 0 && top < 40 && bottom > 60 && bottom <= 800, `${tool} ${part}: ${Math.round(top)} to ${Math.round(bottom)}`);
+      }
+    }
+  }),
+];

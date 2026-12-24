@@ -12,6 +12,7 @@ import { load, save, saveProblem } from './storage.js';
 import { makeAutosaver, storedAs } from './autosave.js';
 import { localDate } from './tools/schema.js';
 import { CURRENCIES, documentBlocks, documentSpec, documentTotals, moneyText, PAPERS, readItems, TEMPLATES } from './shared/invoice.js';
+import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 import { fileName, slug } from './shared/words.js';
@@ -434,14 +435,10 @@ export function mountDocumentStudio(host) {
   const renderPreviewPdf = async () => {
     const info = $('[data-preview-info]');
     info.textContent = 'Rendering PDF…';
+    let doc;
     try {
       const { pdf, note } = await buildCurrentPdf();
-      const [{ getDocument, GlobalWorkerOptions }, { default: workerUrl }] = await Promise.all([
-        import('pdfjs-dist'),
-        import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-      ]);
-      GlobalWorkerOptions.workerSrc = workerUrl;
-      const doc = await getDocument({ data: pdf.slice(), standardFontDataUrl: '/pdf-assets/standard_fonts/' }).promise;
+      doc = await viewPdf(pdf.slice());
       const page = await doc.getPage(1);
       const canvas = $('[data-preview-canvas]');
       const viewport = page.getViewport({ scale: 640 / page.getViewport({ scale: 1 }).width });
@@ -454,7 +451,7 @@ export function mountDocumentStudio(host) {
       say(['Preview rendered.', note].filter(Boolean).join(' '));
     } catch (error) {
       info.textContent = 'Preview failed: ' + (error.message || error).toString().slice(0, 120);
-    }
+    } finally { doc?.loadingTask.destroy(); }
   };
   $('[data-preview]').addEventListener('click', renderPreviewPdf);
   $('[data-save-spec]').addEventListener('click', () => { say(save('document-studio-spec', collectSpec()) ? 'Document saved in this browser profile.' : 'The document was not saved. ' + saveProblem()); });

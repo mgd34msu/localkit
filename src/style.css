@@ -517,6 +517,8 @@ body.studio-app [role="status"] { font-size: .82rem; margin: 4px 0; color: var(-
 body.studio-app #main { width: 100%; max-width: none; padding: 0; }
 body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-height: calc(100 * var(--dvh)); }
 @media (min-width: 951px) {
+  /* With overflow `hidden` the panel would count as a scroll container, and what is sticky in it would not stay in view. */
+  body.studio-app #tool-widget .widget-panel { overflow: clip; }
   body.studio-app .topbar, body.studio-app .scrim { display: none !important; }
   body.studio-app .shell { --rail-width: 72px; }
   body.studio-app .brand-name, body.studio-app .nav-link span:not(.glyph), body.studio-app .nav-link small, body.studio-app .rail-label, body.studio-app .nav-group-divider span { display: none; }
@@ -690,12 +692,13 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .image-editor input[type=file], .gif-editor input[type=file] { width: auto; max-width: 100%; }
 .pdf-editor { position: relative; }
 .pdf-studio-layout { display: grid; grid-template-columns: 84px 200px minmax(0, 1fr) 330px; gap: 12px; align-items: start; }
-@media (max-width: 1100px) { .pdf-studio-layout { grid-template-columns: minmax(0, 1fr); } .pdf-pages-rail { position: static; max-height: none; } }
+@media (max-width: 1100px) { .pdf-studio-layout { grid-template-columns: minmax(0, 1fr); } }
 .pdf-toolbar .button { padding: 6px 2px; font-size: 10px; line-height: 1.15; }
 .pdf-studio .editor-contextbar [data-context-slot] label { margin: 0; }
 .pdf-pages-rail { position: sticky; top: 8px; max-height: calc(80 * var(--vh)); overflow: auto; border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--panel); }
 .pdf-rail-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
 .pdf-page-grid { flex-direction: column; flex-wrap: nowrap; margin-top: 8px; }
+@media (max-width: 1100px) { .pdf-pages-rail { position: static; } }
 .pdf-pages-rail .page-card { width: 100%; }
 .page-card.is-multi { border-color: var(--accent); background: var(--lift); box-shadow: inset 0 0 0 2px var(--accent-soft); }
 .page-card.is-drop { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -715,6 +718,8 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .pdf-editor [data-context-slot] [data-opt-pdf] { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pdf-editor [data-context-slot] label { margin: 0; }
 .pdf-create-dialog .create-panel { width: min(800px, 100%); }
+.pdf-password-dialog .create-panel { width: min(440px, 100%); display: grid; gap: 12px; }
+.pdf-password-dialog p { overflow-wrap: anywhere; }
 .pdf-studio .pdf-create-dialog { position: fixed; inset: 0; }
 .data-editor { position: relative; }
 .data-studio-layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 12px; align-items: start; }
