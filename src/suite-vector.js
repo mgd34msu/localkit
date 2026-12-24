@@ -169,10 +169,38 @@ export function mountVectorStudio(host) {
     $('[data-board-h]').value = board.h;
     $('[data-board-bg]').value = boardBg;
   };
-  const autosave = makeAutosaver('autosave-vector', () => ({
-    elements: elements.map(el => { const c = cloneEl(el); if (c.type === 'raw') delete c.img; return c; }),
-    selectedId, board: { ...board }, boardBg,
-  }));
+  const autosave = makeAutosaver('autosave-vector', {
+    host, say,
+    capture: () => ({
+      elements: elements.map(el => { const c = cloneEl(el); if (c.type === 'raw') delete c.img; return c; }),
+      selectedId, board: { ...board }, boardBg, name: $('[data-export-name]').value,
+    }),
+    title: ({ elements: list, board: size, name }) => name && name !== 'vector-artwork' ? name : `${!list?.length ? 'Empty artboard' : list.length === 1 ? '1 element' : list.length + ' elements'}, ${size?.w} × ${size?.h}`,
+    restore(state) {
+      if (!Array.isArray(state.elements) || !state.board) return;
+      restoreSnap(state);
+      if (state.name) $('[data-export-name]').value = state.name;
+      elSeq = elements.reduce((max, el) => Math.max(max, Number(el.id) || 0), elSeq);
+      for (const el of elements) {
+        if (el.type === 'raw' && el.rawInner && !el.img) {
+          const bb = el.bbox || { x: 0, y: 0, w: 10, h: 10 };
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" x="${bb.x}" y="${bb.y}" width="${bb.w}" height="${bb.h}" viewBox="${bb.x} ${bb.y} ${bb.w} ${bb.h}">${el.rawInner}</svg>`;
+          const im = new Image();
+          im.onload = () => render();
+          im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+          el.img = im;
+        }
+      }
+      past = [];
+      future = [];
+      shaping = null;
+      drag = null;
+      renderElements();
+      renderProps();
+      render();
+      say('Restored your autosaved artwork.');
+    },
+  });
   const syncHistBtns = () => {};
   const pushHistory = label => { past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
   const undo = () => { if (!past.length) return; const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); shaping = null; renderElements(); renderProps(); render(); say('Undo: ' + prev.label); };
@@ -886,6 +914,7 @@ export function mountVectorStudio(host) {
       const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
       const root = doc.querySelector('svg');
       if (!root || doc.querySelector('parsererror')) throw new Error('parse');
+      autosave.startNew();
       pushHistory('Open SVG');
       const vb = (root.getAttribute('viewBox') || '').split(/\s+/).map(Number);
       if (vb.length === 4 && vb.every(Number.isFinite)) board = { w: Math.round(vb[2]), h: Math.round(vb[3]) };
@@ -991,6 +1020,7 @@ export function mountVectorStudio(host) {
   $('[data-create-bg]').addEventListener('change', updateCreateSummary);
   $('[data-create-go]').addEventListener('click', () => {
     const name = $('[data-create-name]').value.trim() || 'Untitled artwork';
+    autosave.startNew();
     pushHistory('New artboard');
     board = {
       w: clampN(Math.round(Number($('[data-create-w]').value) || 800), 10, 8000),
@@ -1051,26 +1081,9 @@ export function mountVectorStudio(host) {
   observer.observe($('[data-stage-wrap]'));
   setTool('select');
   syncHistBtns();
-  const savedVector = autosave.load();
-  if (savedVector && Array.isArray(savedVector.elements) && savedVector.board) {
-    autosave.setRestoring(true);
-    restoreSnap(savedVector);
-    elSeq = elements.reduce((max, el) => Math.max(max, Number(el.id) || 0), elSeq);
-    for (const el of elements) {
-      if (el.type === 'raw' && el.rawInner && !el.img) {
-        const bb = el.bbox || { x: 0, y: 0, w: 10, h: 10 };
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" x="${bb.x}" y="${bb.y}" width="${bb.w}" height="${bb.h}" viewBox="${bb.x} ${bb.y} ${bb.w} ${bb.h}">${el.rawInner}</svg>`;
-        const im = new Image();
-        im.onload = () => render();
-        im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-        el.img = im;
-      }
-    }
-    autosave.setRestoring(false);
-    say('Restored your autosaved artwork.');
-  }
   renderElements();
   renderProps();
   render();
-  return () => { observer.disconnect(); shortcuts.dispose(); links.clear(); };
+  autosave.restore();
+  return () => { autosave.close(); observer.disconnect(); shortcuts.dispose(); links.clear(); };
 }

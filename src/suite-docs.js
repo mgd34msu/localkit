@@ -200,9 +200,18 @@ export function mountDocumentStudio(host) {
   };
   let past = [], future = [];
   const snap = () => JSON.parse(JSON.stringify(collectSpec()));
-  const autosave = makeAutosaver('autosave-document', () => collectSpec());
-  host.addEventListener('input', () => autosave.schedule());
-  host.addEventListener('change', () => autosave.schedule());
+  const autosave = makeAutosaver('autosave-document', {
+    host, say,
+    capture: collectSpec,
+    title: ({ docTitle, template, identifier }) => docTitle?.trim() || `${TEMPLATES[template]?.label || 'Document'} ${identifier || ''}`,
+    restore(spec) {
+      applySpec(spec);
+      past = [];
+      future = [];
+      syncHistBtns();
+      say('Restored your autosaved document.');
+    },
+  });
   const syncHistBtns = () => { $('[data-undo-btn]').disabled = !past.length; $('[data-redo-btn]').disabled = !future.length; };
   const pushHistory = (label, preSnap = null) => {
     past.push({ label, snap: preSnap || snap() });
@@ -474,6 +483,7 @@ export function mountDocumentStudio(host) {
   $('[data-load-spec]').addEventListener('click', () => {
     const spec = load('document-studio-spec', null);
     if (!spec) { say('No saved document in this profile yet.'); return; }
+    autosave.startNew();
     pushHistory('Load saved document');
     applySpec(spec);
     say('Saved document loaded.');
@@ -485,6 +495,8 @@ export function mountDocumentStudio(host) {
   onFiles($('[data-open-spec]'), async ([file]) => {
     try {
       const spec = JSON.parse(await file.text());
+      if (!spec || typeof spec !== 'object') throw new Error('bad spec');
+      autosave.startNew();
       pushHistory('Open spec');
       applySpec(spec);
       say('Spec loaded from ' + file.name + '.');
@@ -521,6 +533,7 @@ export function mountDocumentStudio(host) {
   $('[data-create-go]').addEventListener('click', () => {
     const tmpl = $('[data-create-template]').value;
     const sample = $('[data-create-sample]').checked;
+    autosave.startNew();
     pushHistory('New document');
     $('[data-template]').value = tmpl;
     $('[data-doc-title]').value = $('[data-create-title]').value.trim();
@@ -586,12 +599,7 @@ export function mountDocumentStudio(host) {
   };
   bindMenus($('[data-menubar]'), runMenuAction);
   syncHistBtns();
-  const savedDoc = autosave.load();
-  if (savedDoc && typeof savedDoc === 'object') {
-    autosave.setRestoring(true);
-    try { applySpec(savedDoc); say('Restored your autosaved document.'); } catch { /* ignore stale autosave */ }
-    autosave.setRestoring(false);
-  }
   renderItems();
-  return () => { shortcuts.dispose(); links.clear(); };
+  autosave.restore();
+  return () => { autosave.close(); shortcuts.dispose(); links.clear(); };
 }

@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
+import { canvasFile, contentOf, makeAutosaver, sameContent, watchedCanvas } from './autosave.js';
 import { drawFiltered, imageBlob, isOpaque } from './shared/canvas.js';
 import { PIXEL_BLENDS, blendPixels, psdNotes, readPsdFile, trimPixels, writePsdFile } from './shared/psd.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
@@ -9,8 +9,8 @@ import { bindMenus, bindShortcuts, esc, fileLinks, fileOpener, makeDialog, onFil
 // layer canvases plus vector text/shape descriptors, composited bottom-to-top
 // onto the stage. Raster canvases are doc-size, except layers from a PSD: they
 // keep their own size and offset until bakeOffset() makes them doc-size.
-const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
-const cloneCanvas = src => { const c = mkCanvas(src.width, src.height); c.getContext('2d').drawImage(src, 0, 0); return c; };
+const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return watchedCanvas(c); };
+const cloneCanvas = src => { const c = mkCanvas(src.width, src.height); c.getContext('2d').drawImage(src, 0, 0); return sameContent(c, src); };
 const BLENDS = ['source-over', 'dissolve', 'darken', 'multiply', 'color-burn', 'linear-burn', 'darker-color', 'lighten', 'screen', 'color-dodge', 'linear-dodge', 'lighter-color', 'overlay', 'soft-light', 'hard-light', 'vivid-light', 'linear-light', 'pin-light', 'hard-mix', 'difference', 'exclusion', 'subtract', 'divide', 'hue', 'saturation', 'color', 'luminosity'];
 const blendLabel = blend => blend === 'source-over' ? 'Normal' : blend === 'linear-dodge' ? 'Linear dodge (add)' : blend[0].toUpperCase() + blend.slice(1).replaceAll('-', ' ');
 const DEFAULT_FILTER = () => ({ brightness: 100, contrast: 100, saturation: 100, hue: 0, blur: 0, gray: 0, sepia: 0, invert: false });
@@ -182,21 +182,44 @@ export function mountImageEditor(host) {
   let borderState = null;
   let mode = 'studio';
   let zoomFit = true, zoomScale = 1;
-  const autosave = makeAutosaver('autosave-image', async () => {
-    if (!layers.length) return null;
-    const metas = [];
-    for (let i = 0; i < layers.length; i++) {
-      const { canvas, _tf, ...meta } = layers[i];
-      meta.filter = { ...layers[i].filter };
-      meta.text = layers[i].text ? { ...layers[i].text } : null;
-      meta.shape = layers[i].shape ? { ...layers[i].shape } : null;
-      if (canvas) {
-        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png')).catch(() => null);
-        if (blob) { await autosaveBlobPut(`image-layer-${i}`, blob); meta.hasCanvas = true; }
+  const clearProject = () => restore({ doc: { w: 640, h: 420 }, layers: [], activeId: null });
+  const autosave = makeAutosaver('autosave-image', {
+    host, say: text => say(text),
+    capture: file => layers.length ? {
+      doc: { ...doc }, activeId,
+      layers: layers.map(({ canvas, _tf, ...meta }) => ({
+        ...meta, filter: { ...meta.filter }, text: meta.text ? { ...meta.text } : null, shape: meta.shape ? { ...meta.shape } : null,
+        ...(canvas && { file: file('layer', contentOf(canvas), canvasFile(canvas)) }),
+      })),
+    } : null,
+    title: ({ layers: list, doc: size }) => list?.length ? `${list[0].name || 'Picture'}, ${size?.w} × ${size?.h}` : '',
+    async restore(state, session) {
+      if (layers.length) { clearProject(); originalSnapshot = null; hist = []; histIndex = -1; syncHistory(); }
+      if (!state.layers?.length || !state.doc) return;
+      const restored = [];
+      let gone = 0;
+      for (const [i, { hasCanvas, file: name = hasCanvas && `image-layer-${i}`, ...meta }] of state.layers.entries()) {
+        let canvas = null;
+        if (name) {
+          const blob = await session.file(name);
+          const bitmap = blob && await createImageBitmap(blob).catch(() => null);
+          if (session.stopped) return;
+          if (bitmap) {
+            canvas = mkCanvas(bitmap.width, bitmap.height);
+            canvas.getContext('2d').drawImage(bitmap, 0, 0);
+            bitmap.close();
+            session.link(contentOf(canvas), name);
+          } else gone++;
+        }
+        if (canvas || !name) restored.push({ ...meta, canvas });
       }
-      metas.push(meta);
-    }
-    return { doc: { ...doc }, activeId, layers: metas };
+      if (!restored.length) { say('The layers of your autosaved image are no longer stored. Open it again.'); return; }
+      restore({ doc: state.doc, layers: restored, activeId: state.activeId ?? null, selectionMask: null, borderState: null });
+      layerSeq = layers.reduce((max, l) => Math.max(max, l.id || 0), layerSeq);
+      originalSnapshot = snapshot();
+      resetHistory('Restored autosave');
+      say(`Restored your autosaved image.${gone ? ` ${gone} layer${gone === 1 ? ' is' : 's are'} no longer stored.` : ''}`);
+    },
   });
   const say = text => { status.textContent = text; };
   const links = fileLinks();
@@ -1445,6 +1468,7 @@ export function mountImageEditor(host) {
     const name = dialog.querySelector('[data-create-name]').value.trim() || 'Untitled design';
     const useBg = dialog.querySelector('[data-create-bg]').checked;
     const color = dialog.querySelector('[data-create-color]').value;
+    autosave.startNew();
     pushHistory('New image');
     projects++;
     doc.w = w; doc.h = h; syncDocInputs();
@@ -1640,6 +1664,7 @@ export function mountImageEditor(host) {
     } catch (error) { say(error.message); }
   });
   const showBitmap = (bitmap, name) => {
+    autosave.startNew();
     projects++;
     const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
     const w = Math.max(1, Math.round(bitmap.width * scale)), h = Math.max(1, Math.round(bitmap.height * scale));
@@ -1661,20 +1686,23 @@ export function mountImageEditor(host) {
     renderProps();
     syncAdjustSliders();
     say(`Loaded ${w}×${h}px. Studio tools on the left, layers on the right.`);
+    autosave.flush();
   };
   const openPsd = async file => {
     // Reading a large file blocks the page, so the message has to be drawn first.
     if (file.size > 4e6) await new Promise(resolve => setTimeout(resolve, 50));
     return { psd: await readPsdFile(await file.arrayBuffer()) };
   };
+  const notShown = async problem => { await autosave.resume(); say(problem); };
   const showPsd = psd => {
-    if (!psd.layers.length) { say(psdNotes(psd).join(' ')); return; }
+    if (!psd.layers.length) { notShown(psdNotes(psd).join(' ')); return; }
     try {
       const imported = psd.layers.map(({ name, left, top, width, height, data, opacity, blend, visible }) => {
         const c = mkCanvas(width, height);
         if (width && height) c.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
         return rasterLayer(name, c, { x: left, y: top, opacity, blend, visible });
       });
+      autosave.startNew();
       projects++;
       doc = { w: psd.width, h: psd.height };
       layers = imported;
@@ -1691,7 +1719,8 @@ export function mountImageEditor(host) {
       renderProps();
       syncAdjustSliders();
       say([`Loaded PSD ${doc.w}×${doc.h}px with ${layers.length} layer${layers.length === 1 ? '' : 's'}.`, ...psdNotes(psd)].join(' '));
-    } catch { say('This PSD is too large to edit in this browser.'); }
+      autosave.flush();
+    } catch { notShown('This PSD is too large to edit in this browser.'); }
   };
   const openFile = fileOpener(async file => {
     const psd = /\.psd$/i.test(file.name) || (file.type || '').includes('photoshop');
@@ -1701,13 +1730,22 @@ export function mountImageEditor(host) {
   }, say);
   // What the user can have worked on. Pixels change with a new step in the history; other values change without one.
   const work = () => [hist, histIndex, selection, cropRect, JSON.stringify([doc, layers.map(({ canvas, ...rest }) => rest)])];
+  let opens = 0;
   const loadFile = async file => {
-    await lastSession;
+    const own = ++opens;
+    autosave.interrupt();
     const before = work();
     const opened = await openFile(file);
-    if (!opened) return;
+    if (!opened) {
+      if (own !== opens) return;
+      const problem = status.textContent;
+      await autosave.resume();
+      if (own === opens) say(problem);
+      return;
+    }
     if (work().some((value, i) => value !== before[i])) {
       opened.close?.();
+      autosave.keepWork();
       say(`${file.name} was not opened, because you changed the picture in the meantime. Open it again to replace the picture.`);
     } else if (opened.psd) showPsd(opened.psd);
     else showBitmap(opened, file.name.replace(/\.[^.]+$/, ''));
@@ -1774,32 +1812,6 @@ export function mountImageEditor(host) {
   syncHistory();
   syncAdjustSliders();
   say('Open an image, drop one onto the canvas, or paste one.');
-  const lastSession = (async () => {
-    const savedImage = autosave.load();
-    if (!savedImage?.layers?.length || !savedImage.doc) return;
-    autosave.setRestoring(true);
-    try {
-      const restoredLayers = [];
-      for (let i = 0; i < savedImage.layers.length; i++) {
-        const meta = savedImage.layers[i];
-        let canvas = null;
-        if (meta.hasCanvas) {
-          const blob = await autosaveBlobGet(`image-layer-${i}`).catch(() => null);
-          if (blob) {
-            const bmp = await createImageBitmap(blob).catch(() => null);
-            if (bmp) { canvas = mkCanvas(bmp.width, bmp.height); canvas.getContext('2d').drawImage(bmp, 0, 0); }
-          }
-        }
-        const { hasCanvas, ...rest } = meta;
-        restoredLayers.push({ ...rest, canvas });
-      }
-      restore({ doc: savedImage.doc, layers: restoredLayers, activeId: savedImage.activeId ?? null, selectionMask: null, borderState: null });
-      layerSeq = layers.reduce((max, l) => Math.max(max, l.id || 0), layerSeq);
-      originalSnapshot = snapshot();
-      resetHistory('Restored autosave');
-      say('Restored your autosaved image.');
-    } catch { /* stale autosave */ }
-    autosave.setRestoring(false);
-  })();
-  return () => { openFile.close(); projects++; document.removeEventListener('paste', onPaste); observer.disconnect(); shortcuts.dispose(); links.clear(); wrap.removeEventListener('scroll', onWrapScroll); };
+  autosave.restore();
+  return () => { autosave.close(); openFile.close(); projects++; document.removeEventListener('paste', onPaste); observer.disconnect(); shortcuts.dispose(); links.clear(); wrap.removeEventListener('scroll', onWrapScroll); };
 }

@@ -242,7 +242,7 @@ applyTheme();
 
 // Names of the Studios as their autosave keys spell them.
 const STUDIO_NAMES = { image: 'Image Editor', pdf: 'PDF Studio', audio: 'Audio Studio', video: 'Video Studio', gif: 'GIF Editor', social: 'Social Studio', data: 'Data Studio', text: 'Text Studio', vector: 'Vector Studio', document: 'Document Studio' };
-const studioList = studios => studios.map(studio => STUDIO_NAMES[studio] || studio).join(', ');
+const studioList = studios => [...new Set(studios.map(studio => STUDIO_NAMES[studio.replace(/\d+$/, '')] || studio))].join(', ');
 // Names what a backup does not hold, such as '2 files and the project in Image Editor'.
 const missingText = (files, { projects, pictures }) => [files, projects.length && `the project in ${studioList(projects)}`, pictures.length && `the picture in ${studioList(pictures)}`].filter(Boolean).join(' and ');
 async function exportProfile(passphrase) {
@@ -3122,6 +3122,7 @@ function filesOfKey(name) {
 async function renderStorageInventory() {
   const host = document.querySelector('#storage-info');
   if (!host) return;
+  await finishAutosaves();
   const [files, leftover] = await Promise.all([storedFiles(), leftoverFiles()]);
   const copies = state.recent.filter(row => row.saved).map(copyName);
   const mine = file => file.profile === currentProfile() || (!file.profile && copies.includes(file.name));

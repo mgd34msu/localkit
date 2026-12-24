@@ -1,172 +1,670 @@
-import { load, save, saveText, cachedFile, currentProfile, fileName, storedFiles } from './storage.js';
+// Saves what the user makes in the Studios and brings it back at the next visit.
+//
+// A project is stored under 'autosave-<slot>' as { savedAt, projectTitle, ...state }. The slot is the name of the Studio, with
+// a number for further projects: 'image', 'image2'. Pictures, sound and video are files named '<slot>-<kind>-<id>'.
+// A file gets a new id whenever its content is new, and is never written again. A save writes the files that are
+// missing, then the description, and then deletes the files that the description does not name. So whenever a page
+// closes, it leaves a whole project behind: the older one or the newer one.
+//
+// A page that closes cannot finish files. If all files are there, it writes the description. If not, the description and
+// the missing files go into the database in one transaction, as '<slot>-leaving', and the next visit turns them into files.
+//
+// Browsers write localStorage to disk some seconds later, so after a crash an older description is back, but deleted files
+// stay deleted. That is why '<slot>-leaving' also gets a copy of the new description before files are deleted. The next
+// visit takes what is newer.
+//
+// An open Studio marks its slot under 'localkit-open:<profile>:<slot>', so that another tab leaves that project alone.
+import { icon } from './icons.js';
+import { usablePart } from './shared/stored.js';
+import { cachedFile, currentProfile, deleteFiles, fileInfo, fileName, fullKey, isStorageFull, openFiles, profileKeys, saveText, splitKey, storedFiles } from './storage.js';
 
-// Transparent autosave for Studios: capture the working state on a debounce
-// while the user edits, and flush it when the tab hides. One registry entry
-// per studio key, so remounting a studio replaces its flusher instead of
-// accumulating document listeners.
-const flushers = new Map();
+const DELAY = 1200, LONGEST_DELAY = 5000;
+// localStorage holds about 5 million characters for all of LocalKit, so a longer description goes into a file, and
+// localStorage keeps only { savedAt, projectTitle, inFile: <id> }.
+const LARGE_STATE = 250000;
+// Bytes that a page can hand to the database while its tab closes: browsers give it half a second.
+const LEAVING_BYTES = 64 * 1024 ** 2;
+// A reload waits longer than a closing tab, so more than that is still tried.
+const LEAVING_MOST = 3 * LEAVING_BYTES;
+// Bytes of files from disk that the browser copies on its own while the tab closes.
+const LEAVING_FILES = 256 * 1024 ** 2;
+// Projects that stay stored besides those that are open.
+const EARLIER = 5;
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const parse = text => { try { return JSON.parse(text); } catch { return null; } };
+
+const savers = new Set(); // of the Studios on this page, and of those just left that still save
+const prepared = new Map(); // Studio -> what prepareAutosave() has read for it
+
+// ---- Stored projects
+const keyOf = slot => 'autosave-' + slot;
+const studioOf = slot => slot.replace(/\d+$/, '');
+const textOf = slot => { try { return localStorage.getItem(fullKey(keyOf(slot))); } catch { return null; } };
+const leavingId = slot => slot + '-leaving';
+const isEmpty = state => !state || state.projectTitle === '';
+// All projects of a Studio, the newest first. Version 1.1.0 stored one project, without a time and a title.
+function projectsOf(studio) {
+  return profileKeys().map(key => splitKey(key).name).filter(name => name.startsWith('autosave-') && studioOf(name.slice(9)) === studio)
+    .map(name => { const state = parse(textOf(name.slice(9))); return { slot: name.slice(9), state, savedAt: state?.savedAt || 0 }; })
+    .sort((a, b) => b.savedAt - a.savedAt);
+}
+async function readState(slot) {
+  let state = parse(textOf(slot));
+  if (state?.inFile) state = await autosaveBlobGet(state.inFile).then(async file => parse(await file.text())).catch(() => null);
+  return usablePart(keyOf(slot), state) ?? null;
+}
+async function removeProject(slot) {
+  try { localStorage.removeItem(fullKey(keyOf(slot))); } catch { return; }
+  await deleteFiles({ profile: currentProfile(), kind: 'autosave', start: slot + '-' }).catch(() => {});
+}
+
+// ---- Tabs
+const markKey = slot => `localkit-open:${currentProfile()}:${slot}`;
+const markOf = slot => { try { return localStorage.getItem(markKey(slot)); } catch { return null; } };
+const setMark = (slot, id) => { try { localStorage.setItem(markKey(slot), id); } catch { /* no room: the stored text shows a change by another tab */ } };
+const clearMark = (slot, id) => { if (markOf(slot) === id) localStorage.removeItem(markKey(slot)); };
+const rememberKey = studio => `localkit-project:${currentProfile()}:${studio}`;
+const remembered = studio => { try { return sessionStorage.getItem(rememberKey(studio)); } catch { return null; } };
+const answers = new Map(); // id of a Studio in another tab -> called when it answers
+let channel = null;
+try {
+  channel = new BroadcastChannel('localkit-projects');
+  channel.onmessage = ({ data }) => {
+    if ([...savers].some(saver => saver.id === data?.ask)) channel.postMessage({ here: data.ask });
+    answers.get(data?.here)?.();
+  };
+} catch { channel = null; }
+// Whether a Studio shows this project now. A mark can be left over from a tab that crashed, so its owner is asked.
+async function inUse(slot) {
+  const holder = markOf(slot);
+  if (!holder) return false;
+  if ([...savers].some(saver => saver.id === holder)) return true;
+  const answered = await new Promise(resolve => {
+    answers.set(holder, () => resolve(true));
+    setTimeout(resolve, 1000, false);
+    channel?.postMessage({ ask: holder });
+  });
+  answers.delete(holder);
+  if (!answered) clearMark(slot, holder);
+  return answered;
+}
+// A browser that is ended by force, as phones do it, leaves marks also where nothing is stored.
+const askAllMarks = studio => {
+  const start = markKey('');
+  return Promise.all(Object.keys(localStorage).filter(key => key.startsWith(start) && studioOf(key.slice(start.length)) === studio).map(key => inUse(key.slice(start.length))));
+};
+function freeSlot(studio) {
+  for (let number = 1; ; number++) {
+    const slot = studio + (number > 1 ? number : '');
+    if (!markOf(slot) && isEmpty(parse(textOf(slot)))) return slot;
+  }
+}
+
+// ---- '<slot>-leaving': a record with a description and a list of files, and '<slot>-leaving-<n>' with the content in parts.
+// Chromium hands over a value above 64 KB later than the page may live, so every part is smaller.
+const PART = 60000;
+const partName = (name, index) => `${name}-${String(index).padStart(6, '0')}`;
+// Everything of one slot.
+const leftRange = name => IDBKeyRange.bound(name, name + '\uffff');
+function writeLeft(slot, { text, files, ...record }, options) {
+  const name = fileName('autosave', leavingId(slot)), transaction = database.transaction('files', 'readwrite', options), store = transaction.objectStore('files');
+  let count = 0;
+  const cut = (value, length) => {
+    const first = count;
+    for (let at = 0; at < value.length; at += length) store.put({ size: length, data: value.slice(at, at + length) }, partName(name, count++));
+    return [first, count];
+  };
+  store.delete(leftRange(name));
+  const list = files.map(({ data, ...file }) => data instanceof Blob ? { ...file, data } : { ...file, parts: cut(data instanceof ArrayBuffer ? new Uint8Array(data) : data, PART) });
+  store.put({ ...record, text: cut(text, PART / 2), files: list }, name);
+  transaction.commit?.();
+  const own = writing = { until: performance.now() + Math.min(400, 150 + count / 4) };
+  transaction.oncomplete = transaction.onabort = () => { own.until = 0; };
+  return transaction;
+}
+// The browser drops a transaction that has not ended when the page is gone. So the page waits a moment, unless it knows
+// that the transaction has ended.
+let writing = { until: 0 };
+const waitForWriting = () => { while (performance.now() < writing.until) { /* no event can arrive now */ } };
+// It needs a connection that is open already.
+let database = null;
+async function connect() {
+  if (database) return;
+  try {
+    const opened = await openFiles();
+    opened.onclose = opened.onversionchange = () => { opened.close(); if (database === opened) database = null; };
+    if (database) opened.close(); else database = opened;
+  } catch { /* this browser has no database */ }
+}
+async function records(action, ...values) {
+  await connect();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction('files', action === 'delete' ? 'readwrite' : 'readonly');
+    const request = transaction.objectStore('files')[action](...values);
+    transaction.oncomplete = () => resolve(request.result);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+const deleteLeft = async slot => { try { await records('delete', leftRange(fileName('autosave', leavingId(slot)))); } catch { /* there is no database */ } };
+// Returns when the copy is on the disk. Without a database, or without room, everything goes on without it.
+async function copyDescription(slot, isOld = () => false) {
+  await connect();
+  const text = textOf(slot), { savedAt, projectTitle: title } = parse(text) || {};
+  if (!savedAt || !database || isOld()) return;
+  try {
+    const transaction = writeLeft(slot, { savedAt, title, text, files: [] }, { durability: 'strict' });
+    await new Promise(resolve => ['complete', 'abort'].forEach(type => transaction.addEventListener(type, resolve)));
+  } catch { /* the connection was closed */ }
+}
+const toPng = canvas => new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('This browser could not store a picture.')), 'image/png'));
+const pixelsOf = canvas => HTMLCanvasElement.prototype.getContext.call(canvas, '2d').getImageData(0, 0, canvas.width, canvas.height).data;
+async function pictureFile(width, height, data) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data), width, height), 0, 0);
+  return toPng(canvas);
+}
+async function takeOver(slot) {
+  const name = fileName('autosave', leavingId(slot)), record = await records('get', name).catch(() => null);
+  const known = parse(textOf(slot))?.savedAt || 0;
+  if (!record || (record.savedAt === known && !record.files.length)) return;
+  const contentOfParts = async ([first, end]) => {
+    const parts = first === end ? [] : await records('getAll', IDBKeyRange.bound(partName(name, first), partName(name, end - 1)));
+    // Another tab that does the same has finished.
+    if (parts.length !== end - first) throw new Error('A part is missing.');
+    return parts.map(part => part.data);
+  };
+  try {
+    if (record.savedAt > known) {
+      for (const { id, type, width, height, data, parts } of record.files) {
+        const file = data || new Blob(await contentOfParts(parts), { type });
+        await cachedFile('put', fileName('autosave', id), width ? await pictureFile(width, height, await file.arrayBuffer()) : file, true);
+      }
+      await writeDescription(slot, { ...record, text: (await contentOfParts(record.text)).join('') });
+    }
+  } catch (error) {
+    // There may be room at the next visit. Everything else means that a file is lost, and the older project stays.
+    if (isStorageFull(error)) return;
+  }
+  await (textOf(slot) ? copyDescription(slot) : deleteLeft(slot));
+}
+// Of one Studio, or of all.
+async function takeOverLeft(studio) {
+  const names = await records('getAllKeys').catch(() => []);
+  for (const { profile, kind, id } of names.map(name => fileInfo(String(name)))) {
+    const slot = id.slice(0, -leavingId('').length);
+    if (profile !== currentProfile() || kind !== 'autosave' || id !== leavingId(slot) || (studio && studioOf(slot) !== studio)) continue;
+    if (!await inUse(slot)) await takeOver(slot);
+  }
+}
+
+// Stores { savedAt, title, text } and returns the id of the file that holds the text, if there is one. Throws when there
+// is no room; saveText() tells the user. When `isOld` says that something newer was stored meanwhile, that stays.
+async function writeDescription(slot, { savedAt, title, text }, isOld = () => false) {
+  if (text.length <= LARGE_STATE && saveText(keyOf(slot), text, true)) return null;
+  const id = `${slot}-state-${newId()}`;
+  const stored = await cachedFile('put', fileName('autosave', id), new Blob([text], { type: 'application/json' }), true).then(() => true, () => false);
+  if (isOld()) return stored ? id : null;
+  if (!saveText(keyOf(slot), stored ? JSON.stringify({ savedAt, projectTitle: title, inFile: id }) : text)) throw new Error('No room.');
+  return stored ? id : null;
+}
+
+// ---- Events of the page
 let listening = false;
-// True while the page is hidden or being closed.
-let leaving = false;
-// Stops saving what an open Studio holds until the Studio is opened again, for content that must not be stored, such
-// as a password passed on by another tool. Changes made before the call are still saved.
-const stoppers = new Map();
-export const stopAutosave = key => stoppers.get(key)?.();
-
-function ensureListener() {
+function ensureListeners() {
   if (listening) return;
   listening = true;
-  const leave = () => {
-    // A page that closes is hidden as well, so this can run twice.
-    if (!leaving) waiting.forEach((text, key) => keep(key));
-    leaving = true;
-    for (const { flush } of flushers.values()) flush();
-  };
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leave(); else leaving = false; });
-  // This event goes to the window only.
-  addEventListener('pagehide', leave);
-  addEventListener('pageshow', () => { leaving = false; });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden') return;
+    savers.forEach(saver => saver.leave(LEAVING_BYTES));
+    savers.forEach(saver => saver.flush());
+  });
+  // These events go to the window only.
+  addEventListener('pagehide', () => {
+    savers.forEach(saver => { saver.leave(LEAVING_MOST); saver.unmark(); });
+    waitForWriting();
+  });
+  addEventListener('pageshow', ({ persisted }) => { if (persisted) savers.forEach(saver => saver.mark()); });
+  addEventListener('beforeunload', event => {
+    if ([...savers].some(saver => saver.needsTime())) event.preventDefault();
+    else savers.forEach(saver => saver.leave(LEAVING_BYTES));
+  });
+  let timer = null;
+  addEventListener('storage', ({ key }) => {
+    if (!/^localkit(-open:|:.*autosave-)/.test(key || '')) return;
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (!savers.size) return;
+      await takeOverLeft(); // of a tab that was closed
+      savers.forEach(saver => saver.showEarlier());
+    }, 300);
+  });
 }
 // Saves everything that is still waiting and returns when it is stored. For actions that export, replace or erase
 // the stored data.
 export async function finishAutosaves() {
-  await Promise.all([...flushers.values()].map(({ flush }) => flush()));
-  await writing;
+  await Promise.all([...savers].map(saver => saver.flush()));
+  await takeOverLeft();
 }
 // After data was erased or replaced: drops what could not be stored before, of one key or of all.
 export function discardAutosaves(only) {
-  for (const [key, { discard }] of flushers) {
-    if (only && key !== only) continue;
-    discard();
-    waiting.delete(key);
-  }
+  for (const saver of savers) if (!only || only === keyOf(saver.slot)) saver.discard();
 }
+// Stops saving what an open Studio holds until the Studio is opened again, for content that must not be stored, such
+// as a password passed on by another tool. Changes made before the call are still saved.
+export const stopAutosave = key => Promise.all([...savers].filter(saver => saver.isOpen && keyOf(saver.studio) === key).map(saver => saver.stop()));
 
-// localStorage holds about 5 million characters for all of LocalKit, so a larger state goes into file storage and
-// localStorage keeps only { inFile: <id>, mark }. File ids begin with the Studio's name, like the keys.
-// A file cannot be finished while the page closes. Then localStorage takes the newest state: all of it if it fits,
-// or else { inFile, mark, change: [from, to, text] } with the part that differs from the file. The first line of the
-// file is its mark, so that a change is applied only to the state it was made for.
-const LARGE_STATE = 250000;
-const stateFile = key => key.replace(/^autosave-/, '') + '-state';
-const written = new Map(); // key -> { mark, text } of the file, or null when there is none
-const waiting = new Map(); // key -> text of a state that is newer than the file
-const fromFile = new Map(); // key -> state for the Studio that opens next
-let writing = Promise.resolve();
-function changeFrom(old, text) {
-  const most = Math.min(old.length, text.length);
-  let start = 0, end = 0;
-  while (start < most && old.charCodeAt(start) === text.charCodeAt(start)) start++;
-  while (end < most - start && old.charCodeAt(old.length - 1 - end) === text.charCodeAt(text.length - 1 - end)) end++;
-  return [start, old.length - end, text.slice(start, text.length - end)];
-}
-// Stores the waiting state in localStorage. Returns false when there is no room even for the change.
-function keep(key) {
-  const text = waiting.get(key), file = written.get(key);
-  return saveText(key, text, true) || (Boolean(file)
-    && saveText(key, JSON.stringify({ inFile: stateFile(key), mark: file.mark, change: changeFrom(file.text, text) }), true));
-}
-async function writeState(key) {
-  const text = waiting.get(key);
-  if (text == null) return;
-  const file = { mark: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), text };
-  try { await cachedFile('put', fileName('autosave', stateFile(key)), new Blob([file.mark, '\n', text]), true); }
-  catch {
-    if (waiting.get(key) !== text) return;
-    // saveText() tells the user that there is no room anywhere.
-    if (keep(key)) waiting.delete(key); else saveText(key, text);
-    return;
-  }
-  // A small state has been stored meanwhile.
-  if (!waiting.has(key)) return;
-  written.set(key, file);
-  if (waiting.get(key) === text) waiting.delete(key);
-  if (!waiting.has(key) || !leaving || !keep(key)) save(key, { inFile: stateFile(key), mark: file.mark });
-}
-function saveState(key, state) {
-  const text = JSON.stringify(state);
-  if (text.length <= LARGE_STATE && saveText(key, text, true)) {
-    waiting.delete(key);
-    if (written.get(key) === null) return;
-    written.set(key, null);
-    writing = writing.then(() => written.get(key) === null && autosaveBlobDelete(stateFile(key)));
-    return;
-  }
-  waiting.set(key, text);
-  if (leaving) keep(key);
-  // One file at a time, always with the newest state.
-  writing = writing.then(() => writeState(key));
-}
-// Reads a state that is kept in a file, so that load() can return it at once. Call it before a Studio opens.
+// Reads the project that a Studio opens with. Call it before makeAutosaver(). A tab that is reloaded gets its own
+// project back, any other tab the last one, unless that is open elsewhere.
 export async function prepareAutosave(key) {
-  await writing;
-  fromFile.delete(key);
-  // What could not be stored is still in this page.
-  if (waiting.has(key)) { fromFile.set(key, JSON.parse(waiting.get(key))); return; }
-  written.delete(key);
-  const { inFile: id, mark, change } = load(key, null) || {};
-  if (!id) return;
-  try {
-    const stored = await (await autosaveBlobGet(id)).text(), line = stored.indexOf('\n');
-    const file = { mark: stored.slice(0, line), text: stored.slice(line + 1) };
-    fromFile.set(key, JSON.parse(change && mark === file.mark ? file.text.slice(0, change[0]) + change[2] + file.text.slice(change[1]) : file.text));
-    written.set(key, file);
-  } catch { /* the file is gone */ }
-}
-function loadState(key) {
-  const state = fromFile.get(key) ?? load(key, null);
-  fromFile.delete(key);
-  return state?.inFile ? null : state;
+  const studio = key.slice(9);
+  for (const saver of savers) if (saver.studio === studio && !saver.host.isConnected) saver.close();
+  await Promise.all([...savers].filter(saver => saver.studio === studio && !saver.isOpen).map(saver => saver.flush()));
+  await takeOverLeft(studio);
+  const projects = projectsOf(studio), own = remembered(studio);
+  let project = projects.find(({ slot }) => slot === own);
+  if (!project || await inUse(own)) [project] = projects;
+  let state = null, note = '';
+  if (project && await inUse(project.slot)) [project, note] = [null, 'Your last project is open in another tab. This tab starts a new one, and both are saved.'];
+  else if (project && !isEmpty(project.state)) {
+    state = await readState(project.slot);
+    if (!state) [project, note] = [null, 'Your last project cannot be read. This is a new one.'];
+  }
+  prepared.set(studio, { slot: project?.slot || freeSlot(studio), state, note });
 }
 
-export function makeAutosaver(key, capture, delay = 1200) {
-  ensureListener();
-  let timer = null;
-  let firstDirtyAt = 0;
-  let restoring = false;
-  let stopped = false;
+// The saver of a Studio. `host` is its element, `say` shows a message.
+//
+// capture(file)   returns the project as plain data, or null when there is none. It must not wait for anything.
+//                 file(kind, source, how) returns the id for a file of the project. `source` is the object that holds the
+//                 content, such as a File or what contentOf() returns; it has to be another object when the content is new.
+//                 `how` says how to store it: blob() returns a promise for a Blob, or for null when the content has
+//                 changed meanwhile. now() returns { data, type } or { width, height, data } at once, for a page that closes.
+//                 `size` is the number of bytes that now() takes from memory, `onDisk` those in a file.
+// restore(state, session)   shows a project in place of the current one and may be async. `await session.file(id)` returns
+//                 a stored file or null, and session.link(source, id) says that it is the content of `source`.
+//                 After each await: when session.stopped is true, the user has opened something else.
+// title(state)    names the project for the list of earlier projects, or returns '' when it is not worth keeping.
+// keep()          sources whose files must stay although the project does not name them, such as those that Undo needs
+export function makeAutosaver(key, { host, capture, restore, title = () => 'Project', say = () => {}, keep = () => [] }) {
+  ensureListeners();
+  connect();
+  const studio = key.slice(9), id = newId();
+  const first = prepared.get(studio) || { slot: freeSlot(studio), state: null, note: '' };
+  prepared.delete(studio);
+
+  // `known` is the stored description as this tab knows it, `body` the state in it, `names` the ids of all files once
+  // they were listed. `entries` finds the file of a source, `written` the entry of a stored file. A file counts only while
+  // its entry carries the `home` of the project.
+  const projectAt = slot => {
+    const known = textOf(slot);
+    return { slot, known, home: {}, body: null, savedAt: parse(known)?.savedAt || 0, leftAt: 0, leftBody: null, entries: new WeakMap(), written: new Map(), names: null };
+  };
+  let project = null;
+  let isOpen = true;
+  let isStopped = false; // by stopAutosave()
+  let session = null; // while a project is being restored
+  let restoring = false, unfinished = null; // the state whose restore has not ended
+  let touched = false; // whether the user did something meanwhile
+  let blank = null; // the state of an empty Studio
+  let timer = null, firstDirtyAt = 0;
+  let jobs = [], current = null; // states to store that cannot be captured again, and the one that is being stored
   let running = Promise.resolve();
-  stoppers.set(key, async () => {
-    await flush();
-    clearTimeout(timer);
-    timer = null;
-    stopped = true;
-  });
-  const run = () => {
-    timer = null;
-    firstDirtyAt = 0;
-    running = (async () => {
-      try {
-        const state = await capture();
-        if (state != null) saveState(key, state);
-      } catch { /* storage.js tells the user when storage is full */ }
-    })();
+
+  const use = slot => {
+    project = projectAt(slot);
+    setMark(slot, id);
+    try { sessionStorage.setItem(rememberKey(studio), slot); } catch { /* a reload opens the newest project then */ }
+  };
+  // Another tab has opened this project, stored something in its place or erased it.
+  const isTaken = ({ slot, known }) => ![id, null].includes(markOf(slot)) || textOf(slot) !== known;
+  // The state as it is now, or null when it is stored already.
+  const take = () => {
+    if (!isOpen || isStopped || restoring) return null;
+    const files = new Set();
+    const state = capture((kind, source, how) => {
+      let entry = project.entries.get(source);
+      if (!entry || entry.deleted || entry.home !== project.home) project.entries.set(source, entry = { id: `${project.slot}-${kind}-${newId()}`, home: project.home, stored: false });
+      entry.how = how;
+      files.add(entry);
+      return entry.id;
+    });
+    const body = state ? JSON.stringify(state) : '{"empty":true}', name = state && body !== blank ? title(state).trim().slice(0, 60) : '';
+    if (body === project.body || (!name && project.known === null && !project.isNew)) return null;
+    return { project, body, title: name, files: [...files], savedAt: Math.max(Date.now(), project.savedAt + 1) };
+  };
+  const describe = job => ({ savedAt: job.savedAt, title: job.title, text: `{"savedAt":${job.savedAt},"projectTitle":${JSON.stringify(job.title)},${job.body.slice(1)}` });
+  const stored = job => {
+    Object.assign(job.project, { known: textOf(job.project.slot), body: job.body, savedAt: job.savedAt });
+  };
+  // Gives the project of this tab a slot of its own. What the other tab has stored stays as it is.
+  const moveAway = job => {
+    const { project: moved } = job, old = moved.slot;
+    clearMark(old, id);
+    // Version 1.1.0 has stored something there, without a time. The copy of what was there before must not come back.
+    if (textOf(old) && !parse(textOf(old))?.savedAt) deleteLeft(old);
+    const slot = freeSlot(studio), waiting = [...new Set([job, current, ...jobs])].filter(other => other?.project === moved);
+    Object.assign(moved, { slot, known: textOf(slot), home: {}, body: null, leftAt: 0, leftBody: null, names: null });
+    setMark(slot, id);
+    for (const entry of new Set(waiting.flatMap(other => other.files))) {
+      const fresh = `${slot}${entry.id.slice(old.length).replace(/-[^-]*$/, '')}-${newId()}`;
+      for (const other of waiting) other.body = other.body.replaceAll(JSON.stringify(entry.id), JSON.stringify(fresh));
+      Object.assign(entry, { id: fresh, home: moved.home, stored: false });
+    }
+    if (moved !== project || !isOpen) return;
+    try { sessionStorage.setItem(rememberKey(studio), slot); } catch { /* see use() */ }
+    say('Another tab has changed the saved project. This tab now saves its own copy.');
+  };
+
+  // Deletes the files of a project that `used` does not name. It ends as soon as something newer is stored.
+  const deleteUnused = async (of, used, savedAt) => {
+    of.names ||= new Set(await autosaveBlobIds(of.slot + '-'));
+    const isOld = () => of.savedAt !== savedAt || of.leftAt > savedAt;
+    const isNeeded = name => used.has(name) || (isOpen && of === project && keep().some(source => of.entries.get(source)?.id === name));
+    if (isOld() || (!of.leftBody && [...of.names].every(isNeeded))) return;
+    await copyDescription(of.slot, isOld);
+    if (isOld()) return;
+    of.leftBody = null;
+    for (const name of [...of.names]) {
+      if (isOld()) return;
+      if (isNeeded(name) || !of.names.delete(name)) continue;
+      const entry = of.written.get(name);
+      if (entry) entry.deleted = true;
+      of.written.delete(name);
+      await autosaveBlobDelete(name);
+    }
+  };
+  // Returns false when the job was not stored.
+  const store = async job => {
+    const { project: of } = job;
+    try {
+      for (;;) {
+        if (isTaken(of)) moveAway(job);
+        const missing = job.files.find(entry => !entry.stored);
+        if (!missing) break;
+        const blob = await missing.how.blob();
+        if (!blob) return false;
+        await cachedFile('put', fileName('autosave', missing.id), blob);
+        missing.stored = true;
+        of.written.set(missing.id, missing);
+        of.names?.add(missing.id);
+      }
+      // A page that was hidden meanwhile has stored something newer.
+      if (job.savedAt <= of.savedAt) return true;
+      const inFile = await writeDescription(of.slot, describe(job), () => job.savedAt <= of.savedAt);
+      if (inFile) of.names?.add(inFile);
+      if (job.savedAt <= of.savedAt) return true;
+      stored(job);
+      await deleteUnused(of, new Set([...job.files.map(entry => entry.id), inFile]), job.savedAt);
+      return true;
+    } catch { return false; /* storage.js tells the user when storage is full */ }
+  };
+  const work = async () => {
+    while (jobs.length) {
+      current = jobs.shift();
+      await store(current);
+      if (current.project !== project) clearMark(current.project.slot, id);
+      current = null;
+    }
+    const job = take();
+    if (!job) return;
+    current = job;
+    // Content that changed while it was stored has started the timer again.
+    await store(job);
+    current = null;
   };
   const flush = () => {
-    if (timer) {
-      clearTimeout(timer);
-      run();
-    }
+    clearTimeout(timer);
+    timer = null;
+    firstDirtyAt = 0;
+    running = running.then(work, work);
     return running;
   };
-  flushers.set(key, { flush, discard: () => { clearTimeout(timer); timer = null; } });
-  return {
-    load: () => loadState(key),
-    schedule() {
-      if (restoring || stopped) return;
-      const now = Date.now();
-      if (!firstDirtyAt) firstDirtyAt = now;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(run, now - firstDirtyAt > 10000 ? 0 : delay);
+  const schedule = () => {
+    if (restoring || isStopped || !isOpen) return;
+    connect();
+    const now = Date.now();
+    firstDirtyAt ||= now;
+    clearTimeout(timer);
+    timer = setTimeout(flush, now - firstDirtyAt > LONGEST_DELAY ? 0 : DELAY);
+  };
+
+  // What is not stored yet. The state of the open project is captured again.
+  const unsaved = () => [...[current, ...jobs].filter(job => job && (job.project !== project || !isOpen || isStopped)), take()].filter(job => job && job.savedAt > job.project.savedAt);
+  const missingBytes = (job, of = 'size') => job.files.reduce((sum, entry) => sum + (entry.stored ? 0 : entry.how[of] || 0), 0);
+  const leave = most => {
+    for (const job of unsaved()) {
+      const { project: of } = job;
+      if (isTaken(of)) moveAway(job);
+      if (job.body === of.leftBody && of.leftAt > of.savedAt) continue;
+      const missing = job.files.filter(entry => !entry.stored), description = describe(job);
+      if (!missing.length && description.text.length <= LARGE_STATE && saveText(keyOf(of.slot), description.text, true)) { stored(job); continue; }
+      const bytes = missingBytes(job);
+      if (!database || bytes > most) continue;
+      try {
+        writeLeft(of.slot, { ...description, files: missing.map(entry => ({ id: entry.id, ...entry.how.now() })) });
+        Object.assign(of, { leftAt: job.savedAt, leftBody: job.body });
+      } catch { /* the older project stays */ }
+    }
+  };
+
+  // ---- Restoring, and more than one project
+  const show = state => {
+    const of = project;
+    const own = session = {
+      stopped: false,
+      file: name => autosaveBlobGet(name).catch(() => null).then(file => file || null),
+      link(source, name) {
+        const entry = of.written.get(name) || { id: name, home: of.home, stored: true };
+        of.entries.set(source, entry);
+        of.written.set(name, entry);
+      },
+    };
+    restoring = true;
+    unfinished = state;
+    touched = false;
+    const end = failed => {
+      if (own.stopped) return;
+      if (failed) {
+        // The project stays as it is, and the next edit does not replace it.
+        change(freeSlot(studio));
+        project.isNew = true;
+        say('This project cannot be shown. It stays stored, and a new one was started.');
+        showEarlier();
+        return;
+      }
+      session = unfinished = null;
+      restoring = false;
+      // Without an edit the stored project stays as it is.
+      const now = touched ? null : take();
+      if (now) project.body = now.body; else if (touched) schedule();
+      showEarlier();
+    };
+    let result = null;
+    try { result = restore(state, own); } catch { return end(true); }
+    return result?.then ? result.then(() => end(), () => end(true)) : end();
+  };
+  const interrupt = () => {
+    if (!session) return;
+    session.stopped = true;
+    session = null;
+  };
+  // Leaves the current project stored as it is and goes on in another slot.
+  const change = slot => {
+    interrupt();
+    const job = take(), old = project;
+    if (job) jobs.push(job); else clearMark(old.slot, id);
+    use(slot);
+    restoring = false;
+    unfinished = null;
+    if (job) flush().then(showEarlier);
+  };
+  const startNew = () => {
+    const job = restoring ? null : take();
+    if (!restoring && !(job ? job.title : !isEmpty(parse(project.known)))) return;
+    change(freeSlot(studio));
+    project.isNew = true; // saved also while it is empty, so that the next visit does not start with the one before
+    showEarlier();
+    flush().then(showEarlier);
+  };
+  const openEarlier = async slot => {
+    if (markOf(slot) === id) await running; // it was left a moment ago and is still being stored
+    if (slot === project.slot) return;
+    if (await inUse(slot)) { say('That project is open in another tab.'); showEarlier(); return; }
+    const state = await readState(slot);
+    if (!isOpen || slot === project.slot) return;
+    if (!state) { say('That project cannot be read.'); return; }
+    change(slot);
+    const own = project;
+    await show(state);
+    if (own !== project || !isOpen) return;
+    // The next visit starts with the project that was opened last.
+    project.body = null;
+    schedule();
+  };
+  const bar = document.createElement('div');
+  bar.className = 'earlier-projects';
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', 'Earlier projects');
+  bar.hidden = true;
+  const earlier = async () => {
+    await askAllMarks(studio);
+    const found = [];
+    for (const { slot, state, savedAt } of projectsOf(studio)) {
+      if (slot === project.slot || isEmpty(state) || await inUse(slot)) continue;
+      found.push({ slot, savedAt, name: state.projectTitle || (state.inFile ? '' : title(state)) || 'Project' });
+    }
+    return found;
+  };
+  let shown = 0, listed = '';
+  const showEarlier = async () => {
+    const own = ++shown, list = await earlier().catch(() => []);
+    if (own !== shown || !isOpen) return;
+    for (const { slot } of list.splice(EARLIER)) await removeProject(slot);
+    if (!bar.isConnected) host.querySelector('[role=status]')?.after(bar);
+    // The list is made again only when it changes, so that the focus stays on its buttons.
+    if (listed === (listed = JSON.stringify(list))) return;
+    const label = document.createElement('span');
+    label.textContent = list.length < 2 ? 'Earlier project:' : list.length < EARLIER ? 'Earlier projects:' : `Earlier projects (the last ${EARLIER} are kept):`;
+    bar.replaceChildren(label, ...list.map(({ slot, savedAt, name }) => {
+      const item = document.createElement('span'), open = document.createElement('button'), remove = document.createElement('button');
+      open.type = remove.type = 'button';
+      open.className = 'text-button';
+      open.textContent = 'Open ' + name;
+      if (savedAt) open.title = 'Saved ' + new Date(savedAt).toLocaleString();
+      open.addEventListener('click', () => openEarlier(slot));
+      remove.className = 'icon-button';
+      remove.setAttribute('aria-label', 'Delete the earlier project ' + name);
+      remove.innerHTML = icon('trash', 14);
+      remove.addEventListener('click', async () => {
+        if (!confirm(`Delete the earlier project “${name}”? This cannot be undone.`)) return;
+        if (!await inUse(slot)) await removeProject(slot);
+        await showEarlier();
+        (bar.querySelector('button') || host.querySelector('button'))?.focus();
+      });
+      item.append(open, remove);
+      return item;
+    }));
+    bar.hidden = !list.length;
+  };
+
+  const saver = {
+    id, studio, host, flush, leave, showEarlier,
+    get slot() { return project.slot; },
+    get isOpen() { return isOpen; },
+    needsTime: () => unsaved().some(job => missingBytes(job) > LEAVING_BYTES || missingBytes(job, 'onDisk') > LEAVING_FILES || (!database && job.files.some(entry => !entry.stored))),
+    mark() { if (!markOf(project.slot)) setMark(project.slot, id); },
+    unmark() { [project, ...jobs.map(job => job.project)].forEach(({ slot }) => clearMark(slot, id)); },
+    discard() {
+      jobs = [];
+      clearTimeout(timer);
+      timer = null;
+      Object.assign(project, { known: textOf(project.slot), home: {}, names: null, body: null }); // the files may be gone
+      const job = take();
+      if (job) project.body = job.body;
     },
+    stop() {
+      const job = take();
+      isStopped = true;
+      if (job) jobs.push(job);
+      return flush();
+    },
+    close() {
+      if (!isOpen) return;
+      const job = take();
+      interrupt();
+      isOpen = false;
+      if (job) jobs.push(job);
+      flush().then(() => { clearMark(project.slot, id); savers.delete(saver); });
+    },
+  };
+  use(first.slot);
+  savers.add(saver);
+  for (const type of ['input', 'change', 'click', 'pointerup', 'keyup', 'drop']) host.addEventListener(type, () => { touched = true; schedule(); });
+  return {
+    schedule,
     flush,
-    setRestoring(value) { restoring = value; },
+    close: saver.close,
+    // Call it when the Studio is ready. Returns a promise when that takes time.
+    restore() {
+      if (!isOpen) return undefined;
+      if (blank === null) { try { blank = JSON.stringify(capture(() => '')); } catch { blank = ''; } }
+      if (first.note) say(first.note);
+      if (!first.state || isEmpty(first.state)) { showEarlier(); return undefined; }
+      return show(first.state);
+    },
+    // Stops a restore because the user opens something else. Nothing is saved until startNew(), resume() or keepWork().
+    interrupt,
+    // Restores again what interrupt() has stopped, for when nothing else was opened.
+    resume: () => isOpen && unfinished && !session ? show(unfinished) : undefined,
+    // For when nothing else was opened because the user has begun something after interrupt(). That becomes a new project.
+    keepWork: () => { if (isOpen && unfinished && !session) startNew(); },
+    // Call it right before something else takes the place of the whole project. What was there stays as an earlier project.
+    startNew,
   };
 }
 
-export const autosaveBlobPut = (id, blob) => cachedFile('put', fileName('autosave', id), blob);
-// The result can be read until the same id is written again or deleted. A Studio that keeps it must do neither.
+// ---- Files of the projects
 export const autosaveBlobGet = id => cachedFile('get', fileName('autosave', id));
 export const autosaveBlobDelete = id => cachedFile('delete', fileName('autosave', id)).catch(() => {});
 // The ids of the stored files that begin with the text.
 export const autosaveBlobIds = async start => (await storedFiles({ profile: currentProfile(), kind: 'autosave' })).map(file => file.id).filter(id => id.startsWith(start));
+
+// ---- How to store what a Studio holds: `how` in capture()
+export const storedAs = file => ({ size: 0, onDisk: file.size, blob: async () => file, now: () => ({ data: file }) });
+// For titles: 'a.mp4 and 2 more'
+export const andMore = names => names.length > 1 ? `${names[0]} and ${names.length - 1} more` : names[0] || '';
+const contents = new WeakMap();
+// An object that stands for the pixels of a canvas. It is another one when they may have changed.
+export function contentOf(canvas) {
+  if (!contents.has(canvas)) contents.set(canvas, {});
+  return contents.get(canvas);
+}
+// Takes every request for the context as a change. Reading counts as well: that costs one more file, but a change that
+// nobody notices would be lost.
+export function watchedCanvas(canvas) {
+  const getContext = canvas.getContext;
+  canvas.getContext = function (...values) { contents.delete(canvas); return getContext.apply(canvas, values); };
+  return canvas;
+}
+// For an exact copy: it needs no file of its own.
+export const sameContent = (copy, source) => { contents.set(copy, contentOf(source)); return copy; };
+export function canvasFile(canvas) {
+  const content = contentOf(canvas), { width, height } = canvas;
+  return {
+    size: width * height * 4,
+    blob: async () => contentOf(canvas) === content ? toPng(canvas) : null,
+    now: () => ({ width, height, data: pixelsOf(canvas) }),
+  };
+}
+// For an ImageBitmap
+export function bitmapFile(bitmap) {
+  const { width, height } = bitmap;
+  const drawn = () => {
+    const canvas = document.createElement('canvas');
+    Object.assign(canvas, { width, height }).getContext('2d').drawImage(bitmap, 0, 0);
+    return canvas;
+  };
+  return { size: width * height * 4, blob: () => toPng(drawn()), now: () => ({ width, height, data: pixelsOf(drawn()) }) };
+}

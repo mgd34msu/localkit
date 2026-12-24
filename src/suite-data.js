@@ -204,7 +204,18 @@ export function mountDataStudio(host) {
   let pivotData = null;
   let dataTool = 'select';
   const syncSheet = () => { const s = sheets[activeSheet]; if (s) { s.headers = headers; s.rows = rows; } };
-  const autosave = makeAutosaver('autosave-data', () => { syncSheet(); return { sheets, activeSheet }; });
+  const isTable = state => Array.isArray(state.sheets) && state.sheets.length > 0 && state.sheets.every(s => s && Array.isArray(s.headers) && Array.isArray(s.rows));
+  const autosave = makeAutosaver('autosave-data', {
+    host, say,
+    capture: () => { syncSheet(); return { sheets, activeSheet }; },
+    title: state => isTable(state) ? state.sheets.map(sheet => sheet.name).join(', ') : '',
+    restore(state) {
+      if (!isTable(state)) return;
+      // Version 1.1.0 stored the name of a column without a header as null.
+      const stored = state.sheets.map(sheet => ({ ...sheet, headers: sheet.headers.map(header => header ?? '') }));
+      adoptSheets(stored, 'Restored your autosaved spreadsheet.', state.activeSheet);
+    },
+  });
   const snapshot = () => { undoStack.push(JSON.stringify({ headers, rows })); if (undoStack.length > 25) undoStack.shift(); redoStack = []; syncHistBtns(); autosave.schedule(); };
   const syncHistBtns = () => { $('[data-undo-btn]').disabled = !undoStack.length; $('[data-redo-btn]').disabled = !redoStack.length; };
   const displayRows = () => viewRows ? viewRows.map(i => rows[i]) : rows;
@@ -864,11 +875,11 @@ export function mountDataStudio(host) {
     } catch (error) { say('Export failed. ' + (error?.message || '')); }
   };
   host.querySelectorAll('[data-export]').forEach(btn => btn.addEventListener('click', () => doExport(btn.dataset.export)));
-  const adoptSheets = (list, label) => {
+  const adoptSheets = (list, label, active = 0) => {
     sheets = list.length ? list : [{ name: 'Sheet1', headers: ['Column A'], rows: [['']] }];
-    activeSheet = 0;
-    headers = sheets[0].headers;
-    rows = sheets[0].rows;
+    activeSheet = clampN(active, 0, sheets.length - 1);
+    headers = sheets[activeSheet].headers;
+    rows = sheets[activeSheet].rows;
     viewRows = null;
     sortState = null;
     sel = { r: 0, c: 0 };
@@ -890,7 +901,7 @@ export function mountDataStudio(host) {
   const work = () => { syncSheet(); return JSON.stringify(sheets); };
   const adoptFile = (file, before, list, label) => {
     if (file !== chosen) return;
-    if (work() === before) adoptSheets(list, label);
+    if (work() === before) { autosave.startNew(); adoptSheets(list, label); }
     else say(`${file.name} was not opened, because you changed the table in the meantime. Open it again to replace the table.`);
   };
   const loadXlsx = async (file, bytes, before) => {
@@ -1111,20 +1122,9 @@ export function mountDataStudio(host) {
   bindMenus($('[data-menubar]'), runMenuAction);
   setDataTool('select');
   syncHistBtns();
-  const savedData = autosave.load();
-  if (savedData && Array.isArray(savedData.sheets) && savedData.sheets.length
-    && savedData.sheets.every(s => s && Array.isArray(s.headers) && Array.isArray(s.rows))) {
-    autosave.setRestoring(true);
-    // Version 1.1.0 stored the name of a column without a header as null.
-    sheets = savedData.sheets.map(sheet => ({ ...sheet, headers: sheet.headers.map(header => header ?? '') }));
-    activeSheet = Math.min(Math.max(0, savedData.activeSheet || 0), sheets.length - 1);
-    headers = sheets[activeSheet].headers;
-    rows = sheets[activeSheet].rows;
-    autosave.setRestoring(false);
-    say('Restored your autosaved spreadsheet.');
-  }
   renderSheetTabs();
   renderGrid();
   selectCell(0, 0);
-  return () => { shortcuts.dispose(); links.clear(); };
+  autosave.restore();
+  return () => { autosave.close(); shortcuts.dispose(); links.clear(); };
 }

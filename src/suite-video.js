@@ -6,7 +6,7 @@
 // sets the canvas aspect the timeline is letterboxed to. Undo history
 // covers clip operations and edits. Preview uses <video>; rendering is ffmpeg.
 import { icon } from './icons.js';
-import { makeAutosaver, autosaveBlobPut, autosaveBlobGet, autosaveBlobDelete, autosaveBlobIds } from './autosave.js';
+import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, playableDuration, pictureArgs, audioArgs } from './shared/media.js';
 import { burnSubtitles } from './shared/subtitles.js';
 import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
@@ -180,7 +180,7 @@ export function mountVideoStudio(host) {
           <label>Aspect width <input type="number" data-create-aw min="1" max="16" step="1" value="16"></label>
           <label>Aspect height <input type="number" data-create-ah min="1" max="16" step="1" value="9"></label>
           <label>Export height <select data-create-res><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="orig">Match first clip</option></select></label>
-          <p class="hint">Clips are scaled and letterboxed to this aspect on export. Creating a project clears the current timeline (Undo is not kept across projects).</p>
+          <p class="hint">Clips are scaled and letterboxed to this aspect on export. Creating a project starts an empty timeline. The current one stays as an earlier project.</p>
           <div class="widget-controls">
             <button type="button" class="button button-primary" data-create-go>Create project</button>
             <button type="button" class="button secondary-button" data-create-open-clips>Open clips instead</button>
@@ -218,56 +218,65 @@ export function mountVideoStudio(host) {
     clips = s.clips.map(c => ({ ...c, crop: c.crop ? { ...c.crop } : null, text: c.text ? { ...c.text } : null }));
     selected = clampN(s.selected, -1, clips.length - 1);
   };
-  // Each source file is stored once, under an id that its clips share, and never written again: a restored clip reads the
-  // stored file. Version 1.1.0 stored the clips by position and without a fileId.
-  const fileIds = new Map(); // File -> id
-  let storedSubs = null;
-  const storedId = (meta, i) => meta.fileId || `video-clip-${i}`;
-  const storeFile = async file => {
-    if (!fileIds.has(file)) fileIds.set(file, `video-clip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-    const id = fileIds.get(file);
-    if ((await autosaveBlobGet(id).catch(() => null))?.size !== file.size) await autosaveBlobPut(id, file);
-    return id;
+  const showProject = () => {
+    $('[data-project-info]').textContent = project ? `Project "${project.name}" · ${project.aspect ? `aspect ${project.shape} at ${project.res}p` : 'matches first clip'}.` : 'No project aspect set; exports letterbox to the first clip.';
   };
-  // Deletes files that neither the timeline, nor Undo and Redo, nor the stored project, nor the one that is about to
-  // replace it needs. The first time it also looks for files that earlier visits left behind: those older than a day,
-  // because a new one may belong to another tab.
-  let lookedForOld = false;
-  const deleteUnused = async next => {
-    const saved = autosave.load()?.clips;
-    if (!saved) return;
-    const old = lookedForOld ? [] : (await autosaveBlobIds('video-clip-')).filter(id => Date.now() - id.split('-')[2] > 86400000);
-    lookedForOld = true;
-    const kept = [clips, ...[...past, ...future].map(step => step.snap.clips)].flat();
-    const used = new Set([...[...saved, ...next].map(storedId), ...kept.map(c => fileIds.get(c.file))]);
-    const mine = [...fileIds].filter(([, id]) => !used.has(id));
-    mine.forEach(([file]) => fileIds.delete(file));
-    await Promise.all([...old.filter(id => !used.has(id)), ...mine.map(([, id]) => id)].map(autosaveBlobDelete));
-  };
-  const autosave = makeAutosaver('autosave-video', async () => {
-    if (!clips.length) return null;
-    const metas = [];
-    for (let i = 0; i < clips.length; i++) {
-      const c = clips[i];
-      metas.push({
-        fileId: await storeFile(c.file), name: c.name, duration: c.duration, w: c.w, h: c.h,
-        trimStart: c.trimStart, trimEnd: c.trimEnd, speed: c.speed, volume: c.volume,
-        fadeIn: c.fadeIn, fadeOut: c.fadeOut, mute: c.mute, rot: c.rot,
-        flipH: c.flipH, flipV: c.flipV,
-        crop: c.crop ? { ...c.crop } : null, text: c.text ? { ...c.text } : null,
-      });
-    }
-    if (subFile && subFile !== storedSubs) { const file = subFile; await autosaveBlobPut('video-subs', file); storedSubs = file; }
-    await deleteUnused(metas).catch(() => {});
-    const val = sel => $(sel)?.value;
-    return {
-      clips: metas, selected, subName: subFile ? subFile.name : null,
-      fields: {
-        resolution: val('[data-resolution]'), format: val('[data-format]'),
-        crf: val('[data-crf]'), exportName: val('[data-export-name]'),
-        burnSubs: $('[data-burn-subs]')?.checked || false,
-      },
-    };
+  const FIELDS = { resolution: '[data-resolution]', format: '[data-format]', crf: '[data-crf]', exportName: '[data-export-name]' };
+  const autosave = makeAutosaver('autosave-video', {
+    host, say,
+    // Clips of one source file share a stored file. Version 1.1.0 stored the clips by position and without a fileId.
+    capture: file => ({
+      clips: clips.map(({ file: source, url, thumb, fileId, ...c }) => ({
+        ...c, fileId: file('clip', source, storedAs(source)), crop: c.crop ? { ...c.crop } : null, text: c.text ? { ...c.text } : null,
+      })),
+      selected, project, subName: subFile ? subFile.name : null, ...(subFile && { subFile: file('subs', subFile, storedAs(subFile)) }),
+      fields: { ...Object.fromEntries(Object.entries(FIELDS).map(([name, sel]) => [name, $(sel).value])), burnSubs: $('[data-burn-subs]').checked },
+    }),
+    title: ({ clips: list = [], project: own }) => list.length ? own?.name || andMore(list.map(c => c.name || 'Clip')) : '',
+    // Undo and Redo need the files of removed clips.
+    keep: () => [clips, ...[...past, ...future].map(step => step.snap.clips)].flat().map(c => c.file),
+    async restore(state, session) {
+      past = [];
+      future = [];
+      project = state.project || null;
+      subFile = null;
+      clearTimeline(true);
+      showProject();
+      for (const [name, sel] of Object.entries(FIELDS)) if (state.fields?.[name] != null) $(sel).value = state.fields[name];
+      $('[data-burn-subs]').checked = Boolean(state.fields?.burnSubs);
+      const restored = [], list = state.clips || [];
+      for (const [i, meta] of list.entries()) {
+        const name = meta.fileId || `video-clip-${i}`, known = restored.find(c => c.fileId === name);
+        const blob = known ? known.file : await session.file(name);
+        if (session.stopped) return;
+        if (!blob?.size) continue;
+        const file = known ? known.file : new File([blob], meta.name || `clip-${i + 1}`, { type: blob.type || 'video/mp4' });
+        session.link(file, name);
+        const c = { ...meta, fileId: name, file, url: links.url(file, 'clip ' + (++clipCount)), thumb: '' };
+        // Version 1.1.0 stored browser recordings without their length and the end that follows from it.
+        if (!(c.duration > 0)) {
+          c.duration = (await probeVideo(file).catch(() => null))?.duration || 0;
+          c.trimEnd = c.trimEnd > (c.trimStart || 0) ? Math.min(c.trimEnd, c.duration) : c.duration;
+        }
+        restored.push(c);
+      }
+      if (state.subName) {
+        const name = state.subFile || 'video-subs', blob = await session.file(name);
+        if (session.stopped) return;
+        if (blob && !subFile) session.link(subFile = new File([blob], state.subName, { type: blob.type || 'text/plain' }), name);
+      }
+      if (session.stopped) return;
+      // What the user has added in the meantime comes after them, also for Undo.
+      const added = clips.length;
+      clips = [...restored, ...clips];
+      for (const { snap: step } of [...past, ...future]) step.clips = [...restored.map(c => ({ ...c })), ...step.clips];
+      selected = added ? Math.max(0, selected) + restored.length : clampN(state.selected ?? -1, -1, clips.length - 1);
+      renderTimeline();
+      if (clips.length) selectClip(Math.max(0, selected));
+      restored.forEach(makeThumb);
+      const gone = list.length - restored.length;
+      say(restored.length || !gone ? `Restored your autosaved timeline.${gone ? ` The ${gone === 1 ? 'file of 1 clip is' : `files of ${gone} clips are`} no longer stored.` : ''}` : 'The clips of your autosaved timeline are no longer stored. Add them again.');
+    },
   });
   const syncHistBtns = () => {};
   const pushHistory = label => { past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
@@ -438,6 +447,7 @@ export function mountVideoStudio(host) {
     renderTimeline();
     if (clips.length) selectClip(Math.max(0, selected));
     if (added) say(`Added ${added} clip${added === 1 ? '' : 's'} — timeline ${fmtT(totalDuration())}.`);
+    autosave.flush();
   });
   const clearTimeline = (revoke = false) => {
     if (revoke) clips.forEach(c => URL.revokeObjectURL(c.url));
@@ -928,14 +938,16 @@ export function mountVideoStudio(host) {
     const res = $('[data-create-res]').value;
     const name = $('[data-create-name]').value.trim() || 'Untitled video';
     const isOriginal = res === 'orig';
-    project = { name, aspect: isOriginal ? null : aw / ah, res };
+    autosave.startNew();
+    project = { name, aspect: isOriginal ? null : aw / ah, shape: `${aw}:${ah}`, res };
     clearTimeline(true);
     past = [];
     future = [];
     syncHistBtns();
     $('[data-resolution]').value = res;
     $('[data-export-name]').value = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'video-studio';
-    $('[data-project-info]').textContent = `Project "${name}" · ${isOriginal ? 'matches first clip' : `aspect ${aw}:${ah} at ${res}p`}. Add clips to begin.`;
+    showProject();
+    $('[data-project-info]').textContent += ' Add clips to begin.';
     closeCreateDialog();
     say(`Created project "${name}". Add clips to the timeline.`);
   });
@@ -989,56 +1001,13 @@ export function mountVideoStudio(host) {
   bindMenus($('[data-menubar]'), runMenuAction);
   setVideoTool('select');
   syncHistBtns();
-  const lastSession = (async () => {
-    const savedVideo = autosave.load();
-    if (!savedVideo?.clips?.length) return;
-    autosave.setRestoring(true);
-    try {
-      const restored = [];
-      for (let i = 0; i < savedVideo.clips.length; i++) {
-        const blob = await autosaveBlobGet(storedId(savedVideo.clips[i], i)).catch(() => null);
-        if (!blob?.size) continue;
-        const meta = savedVideo.clips[i];
-        const file = new File([blob], meta.name || `clip-${i + 1}`, { type: blob.type || 'video/mp4' });
-        const c = { ...meta, file, url: links.url(file, 'clip ' + (++clipCount)), thumb: '' };
-        fileIds.set(file, storedId(meta, i));
-        // Version 1.1.0 stored browser recordings without their length and the end that follows from it.
-        if (!(c.duration > 0)) {
-          c.duration = (await probeVideo(file).catch(() => null))?.duration || 0;
-          c.trimEnd = c.trimEnd > (c.trimStart || 0) ? Math.min(c.trimEnd, c.duration) : c.duration;
-        }
-        restored.push(c);
-        makeThumb(c);
-      }
-      if (restored.length) {
-        clips = restored;
-        selected = clampN(savedVideo.selected ?? -1, -1, clips.length - 1);
-        if (savedVideo.subName) {
-          const sb = await autosaveBlobGet('video-subs').catch(() => null);
-          if (sb) storedSubs = subFile = new File([sb], savedVideo.subName, { type: sb.type || 'text/plain' });
-        }
-        const f = savedVideo.fields || {};
-        const setVal = (sel, v) => { const el = $(sel); if (el && v !== undefined && v !== null) el.value = v; };
-        setVal('[data-resolution]', f.resolution);
-        setVal('[data-format]', f.format);
-        setVal('[data-crf]', f.crf);
-        setVal('[data-export-name]', f.exportName);
-        const burn = $('[data-burn-subs]');
-        if (burn) burn.checked = !!f.burnSubs;
-        renderTimeline();
-        if (clips.length) selectClip(Math.max(0, selected));
-        const gone = savedVideo.clips.length - restored.length;
-        say(`Restored your autosaved timeline.${gone ? ` The ${gone === 1 ? 'file of 1 clip is' : `files of ${gone} clips are`} no longer stored.` : ''}`);
-      } else say('The clips of your autosaved timeline are no longer stored. Add them again.');
-    } catch { /* stale autosave */ }
-    autosave.setRestoring(false);
-  })();
   renderTimeline();
   updateTimeDisplay();
   return Object.assign(() => {
+    autosave.close();
     shortcuts.dispose();
     controller.abort();
     links.clear();
     clips.forEach(c => URL.revokeObjectURL(c.url));
-  }, { restored: lastSession });
+  }, { restored: autosave.restore() });
 }

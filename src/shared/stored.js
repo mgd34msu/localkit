@@ -81,7 +81,11 @@ const SHAPES = {
 };
 const sealed = object({ app: text, salt: text, iv: text, data: text });
 const IMPORTED = { vault: sealed, 'vault-suite-blob': sealed };
-const shapeOf = (name, shapes) => Object.hasOwn(shapes, name) ? shapes[name] : /^(draft:|autosave-)/.test(name) ? values : null;
+// Further projects of a Studio have a number: 'autosave-social2'.
+const shapeOf = (key, shapes) => {
+  const name = key.replace(/^(autosave-\D+)\d+$/, '$1');
+  return Object.hasOwn(shapes, name) ? shapes[name] : /^(draft:|autosave-)/.test(name) ? values : null;
+};
 
 // The part of a stored value that can be used, or undefined. `name` is the key without 'localkit:' and profile.
 export function usablePart(name, value) {

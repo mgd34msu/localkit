@@ -12,7 +12,7 @@ const PASSWORD = 'correct horse';
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const textFile = (name, text) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
 
-// All stored files as { name: size }, from private file storage and IndexedDB.
+// All stored files as { name: size }, from private file storage and IndexedDB. The database also holds notes of the autosave.
 const storedFiles = (page) =>
   page.evaluate(async () => {
     const found = {};
@@ -33,7 +33,7 @@ const storedFiles = (page) =>
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) return resolve();
-        found[cursor.key] = Math.max(found[cursor.key] || 0, cursor.value?.size || 0);
+        if (cursor.value instanceof Blob) found[cursor.key] = Math.max(found[cursor.key] || 0, cursor.value.size);
         return cursor.continue();
       };
     });
@@ -166,9 +166,9 @@ const addClips = async (page, files) => {
   await widgetStatus(page, /^Added/);
 };
 // Waits until Video Studio has stored these clips.
-const clipsStored = async (page, list) => {
-  await page.waitForFunction((names) => JSON.parse(localStorage.getItem('localkit:autosave-video'))?.clips.map((clip) => clip.name).join() === names, list.join(), { timeout: 30000 }).catch(() => {});
-  assert.deepEqual((await stored(page, 'autosave-video')).clips.map((clip) => clip.name), list);
+const clipsStored = async (page, list, key = 'autosave-video') => {
+  await page.waitForFunction(([name, names]) => JSON.parse(localStorage.getItem('localkit:' + name))?.clips.map((clip) => clip.name).join() === names, [key, list.join()], { timeout: 30000 }).catch(() => {});
+  assert.deepEqual((await stored(page, key)).clips.map((clip) => clip.name), list);
 };
 // The number of bytes behind each clip of the timeline, or the reason why it cannot be read.
 const clipSizes = (page) =>
@@ -259,7 +259,7 @@ export const checks = [
       const after = await names(page);
       assert.deepEqual(before.filter((name) => !after.includes(name)).map((name) => /note\.txt~11~/.test(name)), [true], `before ${before}, after ${after}`);
       for (const row of await stored(page, 'your-files')) assert.ok(after.includes(row.blobId), `${row.name} is listed but not stored`);
-      assert.ok(after.includes('main:autosave:image-layer-0'));
+      assert.equal(after.filter((name) => name.startsWith('main:autosave:image-layer-')).length, 1);
     },
   })),
   {
@@ -467,6 +467,19 @@ export const checks = [
         assert.deepEqual(await stored(other.page, 'autosave-social'), design);
         assert.equal((await names(other.page)).filter((name) => name.includes('autosave:social')).length, 1);
       }
+      // The same picture, opened in a third browser, has a file of its own there. The design uses that one.
+      const third = await open();
+      const last = await third.openTool('social-suite');
+      await last.locator('#tool-widget input[type=file]').first().setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: PNG });
+      await last.waitForFunction(() => JSON.parse(localStorage.getItem('localkit:autosave-social'))?.hasSubject);
+      await wait(500);
+      const { subjectFile } = await stored(last, 'autosave-social');
+      await importAndReload(third, without);
+      assert.deepEqual([(await stored(third.page, 'autosave-social')).subjectFile, (await stored(third.page, 'autosave-social')).hasSubject], [subjectFile, true]);
+      await third.openTool('social-suite');
+      await widgetStatus(third.page, /Restored your autosaved design/);
+      await wait(1500);
+      assert.equal((await stored(third.page, 'autosave-social')).hasSubject, true);
     },
   },
   {
@@ -660,27 +673,30 @@ export const checks = [
       await page.waitForFunction(() => localStorage.getItem('localkit:autosave-data')?.includes('small'));
       const rows = Array.from({ length: 70000 }, (_, index) => `${index},row ${index},${'n'.repeat(85)}`);
       await input.setInputFiles({ name: 'big.csv', mimeType: 'text/csv', buffer: Buffer.from('id,name,note\n' + rows.join('\n')) });
-      await page.waitForFunction(() => !localStorage.getItem('localkit:autosave-data')?.includes('small'), null, { timeout: 30000 });
+      await page.waitForFunction(() => localStorage.getItem('localkit:autosave-data2')?.includes('inFile'), null, { timeout: 30000 });
       assert.equal(await page.locator('#storage-notice').count(), 0);
       await session.openTool('data-suite');
       await page.waitForFunction(() => /Restored/.test(document.querySelector('#tool-widget [role=status]')?.textContent), null, { timeout: 30000 });
       const cell = page.locator('[data-cell-r="1"][data-cell-c="1"]').first();
       assert.equal(await cell.evaluate((node) => node.value ?? node.textContent), 'row 1');
-      // A small sheet goes back to localStorage, and the file is deleted.
+      // A small sheet is stored in localStorage only. The large one stays as an earlier project until it is deleted, with its file.
       await page.locator('input[type=file][data-open]').first().setInputFiles({ name: 'small.csv', mimeType: 'text/csv', buffer: Buffer.from('name\nsmall again\n') });
-      await page.waitForFunction(() => localStorage.getItem('localkit:autosave-data')?.includes('small again'), null, { timeout: 30000 });
+      await page.waitForFunction(() => Object.keys(localStorage).some((key) => key.startsWith('localkit:autosave-data') && localStorage.getItem(key).includes('small again')), null, { timeout: 30000 });
       await wait(300);
+      assert.equal((await names(page)).filter((name) => name.includes(':autosave:')).length, 1);
+      await page.locator('.earlier-projects > span', { hasText: 'big' }).locator('.icon-button').click();
+      await page.waitForFunction(() => !document.querySelector('.earlier-projects').textContent.includes('big'));
       assert.deepEqual((await names(page)).filter((name) => name.includes(':autosave:')), []);
     },
   },
   ...[
     [400000, 'a reload', false], [400000, 'a reload', true], [400000, 'closing the tab', true], [400000, 'a profile switch', false],
-    // Where the text does not fit into localStorage, only the change is kept there until the file is written.
+    // Where the text does not fit into localStorage, a page that closes puts it into the database.
     [6000000, 'a reload', false], [400000, 'closing the tab', false, true], [400000, 'closing the tab', true, true],
   ].map(([size, how, plainHttp, full]) => ({
     tool: 'text-suite',
     name: `LK-054 words typed just before ${how} stay in a document of ${size.toLocaleString('en')} characters${full ? ', with localStorage nearly full' : ''}${plainHttp ? ', over plain HTTP' : ''}`,
-    timeout: 90000,
+    timeout: size > 1e6 ? 180000 : 90000,
     async run({ open }) {
       const session = await open({ plainHttp });
       let page = await session.openTool('text-suite');
@@ -847,15 +863,19 @@ export const checks = [
       const folder = await fixtures();
       const session = await open({ plainHttp: true });
       const page = await session.openTool('video-suite');
-      const video = async () => (await names(page)).filter((name) => name.includes(':video-clip-')).length;
+      const video = async () => (await names(page)).filter((name) => /:video\d*-clip-/.test(name)).length;
       await addClips(page, [join(folder, 'video.mp4'), join(folder, 'video-sub.mp4')]);
       await clipsStored(page, ['video.mp4', 'video-sub.mp4']);
+      // The project before stays as an earlier project, with its two files, until it is deleted.
       await press(page, '[data-create-go]');
       await addClips(page, [join(folder, 'video.mp4')]);
-      await clipsStored(page, ['video.mp4']);
-      // The old files go with the save after the one that has replaced their project.
+      await clipsStored(page, ['video.mp4'], 'autosave-video2');
       await press(page, '[data-clip-dup]');
-      await clipsStored(page, ['video.mp4', 'video copy.mp4']);
+      await clipsStored(page, ['video.mp4', 'video copy.mp4'], 'autosave-video2');
+      assert.equal(await video(), 3);
+      await page.locator('.earlier-projects .icon-button').click();
+      await page.waitForFunction(() => !localStorage.getItem('localkit:autosave-video'));
+      await wait(300);
       assert.equal(await video(), 1);
       await page.reload();
       await widgetStatus(page, /Restored your autosaved timeline\.$/);
@@ -1013,7 +1033,7 @@ export const checks = [
       await row.locator('button').click();
       await toast(page, /Deleted your-files and its files/);
       await page.waitForSelector('.storage-row');
-      assert.deepEqual(await names(page), ['main:autosave:image-layer-0']);
+      assert.match((await names(page)).join(), /^main:autosave:image-layer-[^,]+$/);
       assert.equal(await row.count(), 0);
     },
   },

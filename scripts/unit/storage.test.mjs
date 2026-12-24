@@ -311,3 +311,16 @@ test('LK-039 a stored file whose content is gone counts as missing', async () =>
   assert.equal(await content('main:autosave:video-clip-1'), 'new content');
   assert.equal(idb.size, 0);
 });
+
+test('LK-707 what the autosave notes in the database is no file, and goes with the files of its project', async () => {
+  emptyFiles();
+  canWrite = false;
+  await put('main:autosave:image-layer-a', 'picture');
+  idb.set('main:autosave:image-leaving', { savedAt: 1, files: [] });
+  idb.set('main:autosave:image-leaving-000000', { size: 10, data: '{}' });
+  idb.set('main:autosave:image2-leaving', { savedAt: 1, files: [] });
+  assert.deepEqual((await storage.storedFiles()).map(file => file.id), ['image-layer-a']);
+  assert.deepEqual(await storage.deleteFiles({ profile: 'main', kind: 'autosave', start: 'image-' }), []);
+  assert.deepEqual([...idb.keys()], ['main:autosave:image2-leaving']);
+  emptyFiles();
+});

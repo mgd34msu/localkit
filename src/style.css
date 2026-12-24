@@ -214,6 +214,11 @@ kbd { border: 1px solid var(--border); background: var(--lift); border-radius: 5
 .panel-heading h2 { font-size: 1.07rem; letter-spacing: -.025em; }
 .text-button { background: transparent; border: 0; color: var(--muted); font-size: .82rem; padding: 3px; }
 .text-button:hover { color: var(--ink); }
+.earlier-projects { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin: 0 0 8px; color: var(--muted); font-size: .82rem; }
+.earlier-projects[hidden] { display: none; }
+.earlier-projects > span { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
+.earlier-projects .text-button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline; text-underline-offset: 3px; }
+.earlier-projects .icon-button { width: 28px; height: 28px; }
 #tool-form { padding: 15px; display: flex; flex-direction: column; gap: 13px; align-items: stretch; }
 #tool-form > .primary-button { align-self: flex-start; }
 .form-field { display: grid; gap: 6px; min-width: 0; }

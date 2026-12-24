@@ -223,11 +223,24 @@ export function mountTextStudio(host) {
     syncHistBtns();
   };
   const afterEdit = () => { lastValue = editor.value; focusValue = editor.value; syncStats(); updateFindCount(); autosave.schedule(); };
-  const autosave = makeAutosaver('autosave-text', () => ({
-    text: editor.value,
-    name: $('[data-save-name]')?.value || '',
-    wrap: $('[data-wrap-toggle]')?.checked !== false,
-  }));
+  const autosave = makeAutosaver('autosave-text', {
+    host, say,
+    capture: () => ({ text: editor.value, name: $('[data-save-name]').value, wrap: $('[data-wrap-toggle]').checked }),
+    title: ({ text, name }) => text.trim() && (name && name !== 'document' ? name : text.trim().split('\n')[0]),
+    restore({ text = '', name, wrap }) {
+      editor.value = text;
+      $('[data-save-name]').value = name || 'document';
+      if (typeof wrap === 'boolean') {
+        const w = $('[data-wrap-toggle]');
+        w.checked = wrap;
+        w.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      past = [];
+      future = [];
+      afterEdit();
+      say('Restored your autosaved document.');
+    },
+  });
 
   const undo = () => {
     flushTyping();
@@ -672,8 +685,10 @@ export function mountTextStudio(host) {
   host.querySelectorAll('[data-save]').forEach(saveBtn => saveBtn.addEventListener('click', () => doSave(saveBtn.dataset.save)));
   $('[data-copy-all]').addEventListener('click', () => copyAndSay(editor.value, say, 'Copied all text.'));
   onFiles($('[data-open]'), async ([file]) => {
+    const text = await file.text();
+    autosave.startNew();
     recordBefore();
-    editor.value = await file.text();
+    editor.value = text;
     $('[data-save-name]').value = file.name.replace(/\.[^.]+$/, '');
     afterEdit();
     say('Loaded ' + file.name + '.');
@@ -749,6 +764,7 @@ export function mountTextStudio(host) {
   $('[data-create-go]').addEventListener('click', () => {
     const name = $('[data-create-name]').value.trim() || 'Untitled';
     const tmpl = $('[data-create-template]').value;
+    autosave.startNew();
     recordBefore();
     editor.value = TEMPLATES[tmpl] || '';
     $('[data-save-name]').value = name;
@@ -800,18 +816,6 @@ export function mountTextStudio(host) {
   setTextTool('select');
   syncHistBtns();
   syncStats();
-  const savedText = autosave.load();
-  if (savedText?.text) {
-    autosave.setRestoring(true);
-    editor.value = savedText.text;
-    if (savedText.name) $('[data-save-name]').value = savedText.name;
-    if (typeof savedText.wrap === 'boolean') {
-      const w = $('[data-wrap-toggle]');
-      if (w) { w.checked = savedText.wrap; w.dispatchEvent(new Event('change', { bubbles: true })); }
-    }
-    afterEdit();
-    autosave.setRestoring(false);
-    say('Restored your autosaved document.');
-  }
-  return () => { shortcuts.dispose(); links.clear(); };
+  autosave.restore();
+  return () => { autosave.close(); shortcuts.dispose(); links.clear(); };
 }

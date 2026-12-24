@@ -3,7 +3,7 @@ import { drawFiltered } from './shared/canvas.js';
 import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf, videoArgs } from './shared/media.js';
 import { download } from './tools/schema.js';
 import { load, save, saveProblem, encryptText, decryptText } from './storage.js';
-import { makeAutosaver, prepareAutosave, stopAutosave, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
+import { canvasFile, makeAutosaver, prepareAutosave, stopAutosave } from './autosave.js';
 import { icon } from './icons.js';
 import { characters } from './shared/words.js';
 import { showLoadProblem } from './shared/loading.js';
@@ -191,7 +191,7 @@ export function mountWidget(host, widget, pendingFiles) {
     'logic-gates': mountLogicGates, 'fake-terminal': mountFakeTerminal, 'snake-game': mountSnake,
     'minesweeper': mountMinesweeper, 'game-2048': mountGame2048, 'subscriptions-tracker': mountSubscriptions,
     'calendar-planner': mountCalendarPlanner, 'days-until': mountDaysUntil, 'bpm-key-finder': mountBpmKey,
-    'colorblind-simulator': mountColorblind, 'gif-editor': host => { const cleanup = mountGifEditor(host); enhanceDockPanels(host); return cleanup; },
+    'colorblind-simulator': mountColorblind, 'gif-editor': lazySuite(() => ({ mountGifEditor }), 'mountGifEditor'),
     'image-editor': lazySuite(() => import('./image-editor.js'), 'mountImageEditor'),
     'pdf-suite': lazySuite(() => import('./suite-pdf.js'), 'mountPdfStudio'),
     'data-suite': lazySuite(() => import('./suite-data.js'), 'mountDataStudio'),
@@ -2534,22 +2534,44 @@ function mountGifEditor(host) {
     const total = frames.reduce((sum, f) => sum + f.delay, 0);
     status.textContent = frames.length ? `${frames.length} frames · ${frames[0].canvas.width}×${frames[0].canvas.height} · ${(total / 1000).toFixed(1)}s loop` : 'No frames yet.';
   };
-  const autosave = makeAutosaver('autosave-gif', async () => {
-    if (!frames.length) return null;
-    const delays = [];
-    for (let i = 0; i < frames.length; i++) {
-      const blob = await new Promise(resolve => frames[i].canvas.toBlob(resolve, 'image/png'));
-      if (!blob) return null;
-      await autosaveBlobPut(`gif-frame-${i}`, blob);
-      delays.push(frames[i].delay);
-    }
-    const val = sel => host.querySelector(sel)?.value;
-    return {
-      delays,
-      fps: val('[data-fps]'), allDelay: val('[data-all-delay]'),
-      loop: host.querySelector('[data-loop]')?.checked !== false,
-      loopCount: val('[data-loop-count]'), width: val('[data-width]'), height: val('[data-height]'),
-    };
+  let gifName = '', restored; // `restored` ends when the frames of the stored project are there
+  const FIELDS = { fps: '[data-fps]', allDelay: '[data-all-delay]', loopCount: '[data-loop-count]', width: '[data-width]', height: '[data-height]' };
+  const autosave = makeAutosaver('autosave-gif', {
+    host, say: text => { status.textContent = text; },
+    capture: file => ({
+      files: frames.map(({ canvas }) => file('frame', canvas, canvasFile(canvas))), delays: frames.map(frame => frame.delay), name: gifName,
+      ...Object.fromEntries(Object.entries(FIELDS).map(([name, sel]) => [name, host.querySelector(sel).value])), loop: host.querySelector('[data-loop]').checked,
+    }),
+    title: ({ delays = [], name }) => delays.length ? `${name || 'Animation'}, ${delays.length} frame${delays.length === 1 ? '' : 's'}` : '',
+    restore: (state, session) => restored = (async () => {
+      const list = state.delays || [], found = new Map(); // a frame can be there more than once
+      const own = ++gifs;
+      controller.abort();
+      stopPlay();
+      frames = [];
+      renderFilmstrip();
+      for (let i = 0; i < list.length; i++) {
+        const name = state.files?.[i] || `gif-frame-${i}`;
+        if (found.has(name)) continue;
+        const blob = await session.file(name);
+        const bitmap = blob && await createImageBitmap(blob).catch(() => null);
+        if (session.stopped || own !== gifs) return;
+        if (!bitmap) continue;
+        const canvas = canvasOf(bitmap.width, bitmap.height);
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        bitmap.close();
+        session.link(canvas, name);
+        found.set(name, canvas);
+      }
+      frames = list.map((delay, i) => ({ canvas: found.get(state.files?.[i] || `gif-frame-${i}`), delay: delay ?? 100 })).filter(frame => frame.canvas);
+      gifName = state.name || '';
+      for (const [name, sel] of Object.entries(FIELDS)) if (state[name] != null) host.querySelector(sel).value = state[name];
+      if (typeof state.loop === 'boolean') host.querySelector('[data-loop]').checked = state.loop;
+      renderFilmstrip();
+      if (frames.length) drawFrame(0); else pctx.clearRect(0, 0, preview.width, preview.height);
+      const gone = list.length - frames.length;
+      status.textContent = frames.length ? `Restored your autosaved GIF (${frames.length} frames).${gone ? ` ${gone} more ${gone === 1 ? 'is' : 'are'} no longer stored.` : ''}` : 'The frames of your autosaved GIF are no longer stored. Open it again.';
+    })(),
   });
   const renderFilmstrip = () => {
     filmstrip.innerHTML = frames.map((frame, i) => `<div class="frame-card" role="listitem" data-frame="${i}">
@@ -2603,6 +2625,7 @@ function mountGifEditor(host) {
   };
   const openGif = async file => {
     const own = ++gifs;
+    autosave.interrupt();
     status.textContent = 'Extracting frames…';
     stopPlay();
     try {
@@ -2621,6 +2644,8 @@ function mountGifEditor(host) {
         return out;
       }, { signal: controller.signal, progress: () => {} });
       if (own !== gifs) { extracted.forEach(bitmap => bitmap.close()); return; }
+      autosave.startNew();
+      gifName = file.name;
       frames = extracted.map((bitmap, i) => {
         const canvas = canvasOf(bitmap.width, bitmap.height);
         canvas.getContext('2d').drawImage(bitmap, 0, 0);
@@ -2631,7 +2656,13 @@ function mountGifEditor(host) {
       playIndex = 0;
       drawFrame(0);
       startPlay();
-    } catch { if (own === gifs) status.textContent = 'Could not extract frames from that GIF.'; }
+      autosave.flush();
+    } catch {
+      if (own !== gifs) return;
+      const resumed = autosave.resume(), now = gifs;
+      await resumed;
+      if (now === gifs) status.textContent = 'Could not extract frames from that GIF.';
+    }
   };
   const addPictures = async (files, own) => {
     if (own !== gifs) return;
@@ -2642,6 +2673,7 @@ function mountGifEditor(host) {
         const bitmap = await pictureOf(file);
         if (own === gifs) {
           const { width, height } = frames[0]?.canvas || bitmap;
+          if (!frames.length) gifName = file.name;
           frames.push({ canvas: frameCanvas(bitmap, width, height), delay: frames.at(-1)?.delay || 100 });
         }
         bitmap.close();
@@ -2649,10 +2681,13 @@ function mountGifEditor(host) {
       }
       renderFilmstrip();
       if (frames.length) { drawFrame(0); startPlay(); }
+      autosave.flush();
     } catch (error) { if (own === gifs) status.textContent = error.message; }
   };
   onFiles(host.querySelector('[data-gif-file]'), ([file]) => { turn = openGif(file); });
-  onFiles(host.querySelector('[data-add-frames]'), files => { const own = gifs; turn = turn.then(() => addPictures(files, own)); });
+  onFiles(host.querySelector('[data-add-frames]'), files => {
+    turn = Promise.all([turn, restored]).then(() => { const own = gifs; return addPictures(files, own); });
+  });
   playButton.addEventListener('click', () => { if (playing) stopPlay(); else startPlay(); });
   host.querySelector('[data-apply-delay]').addEventListener('click', () => {
     const value = Math.max(10, Math.round(Number(host.querySelector('[data-all-delay]').value) || 100));
@@ -2717,36 +2752,6 @@ function mountGifEditor(host) {
     else if (act === 'pingpong') host.querySelector('[data-pingpong]')?.click();
     else if (act === 'playpause') host.querySelector('[data-playpause]')?.click();
   });
-  (async () => {
-    await prepareAutosave('autosave-gif');
-    const savedGif = autosave.load();
-    if (!savedGif?.delays?.length) return;
-    autosave.setRestoring(true);
-    const restored = [];
-    for (let i = 0; i < savedGif.delays.length; i++) {
-      const blob = await autosaveBlobGet(`gif-frame-${i}`).catch(() => null);
-      if (!blob) continue;
-      const bmp = await createImageBitmap(blob).catch(() => null);
-      if (!bmp) continue;
-      const c = canvasOf(bmp.width, bmp.height);
-      c.getContext('2d').drawImage(bmp, 0, 0);
-      restored.push({ canvas: c, delay: savedGif.delays[i] ?? 100 });
-    }
-    if (restored.length) {
-      frames = restored;
-      const setVal = (sel, v) => { const el = host.querySelector(sel); if (el && v !== undefined && v !== null) el.value = v; };
-      setVal('[data-fps]', savedGif.fps);
-      setVal('[data-all-delay]', savedGif.allDelay);
-      setVal('[data-loop-count]', savedGif.loopCount);
-      setVal('[data-width]', savedGif.width);
-      setVal('[data-height]', savedGif.height);
-      const loopEl = host.querySelector('[data-loop]');
-      if (loopEl && typeof savedGif.loop === 'boolean') loopEl.checked = savedGif.loop;
-      renderFilmstrip();
-      drawFrame(0);
-      status.textContent = `Restored your autosaved GIF (${frames.length} frames).`;
-    }
-    autosave.setRestoring(false);
-  })();
-  return () => { gifs++; stopPlay(); controller.abort(); links.clear(); };
+  autosave.restore();
+  return () => { autosave.close(); gifs++; stopPlay(); controller.abort(); links.clear(); };
 }

@@ -13,6 +13,8 @@ try {
 } catch { /* default profile */ }
 const prefixFor = name => name === 'main' ? 'localkit:' : `localkit:p:${name}:`;
 const prefix = prefixFor(profileName);
+// The key in localStorage for a short name in this profile.
+export const fullKey = name => prefix + name;
 let channel = null;
 try { channel = new BroadcastChannel('localkit-state'); } catch { channel = null; }
 
@@ -99,6 +101,9 @@ export function announceChange() { try { channel?.postMessage({ key: '*', page: 
 // Removes the settings and texts of one profile, or of all profiles with clearPreferences(null).
 export function clearPreferences(name = profileName) {
   (name === null ? localKitKeys() : profileKeys(name)).forEach(key => localStorage.removeItem(key));
+  // src/autosave.js notes here which projects are open.
+  const notes = name === null ? 'localkit-open:' : `localkit-open:${name}:`;
+  try { Object.keys(localStorage).filter(key => key.startsWith(notes)).forEach(key => localStorage.removeItem(key)); } catch { /* storage is blocked */ }
 }
 
 // The lists of recent files and of Your Files hold at most this many rows.
@@ -118,7 +123,8 @@ export function fileInfo(name) {
 // The stored file of a row in the recent list.
 export const copyName = row => row.copy || row.id;
 
-async function openFiles() {
+// The caller closes the database.
+export async function openFiles() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('localkit-files', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('files');
@@ -214,8 +220,9 @@ export async function cachedFile(action, id, file, quiet = false) {
   await (await openDirectory())?.removeEntry(encodeURIComponent(id)).catch(() => {});
   return cachedFileIdb('delete', id);
 }
-// All stored files, or those of one profile and kind: [{ name, profile, kind, id, size }]
-export async function storedFiles({ profile, kind } = {}) {
+// All stored files, or those of one profile and kind: [{ name, profile, kind, id, size }]. With `records` also what
+// src/autosave.js notes in the database under names of the same form.
+export async function storedFiles({ profile, kind, records = false } = {}) {
   const found = new Map();
   const add = (name, size) => { if (!(found.get(name) > size)) found.set(name, size); };
   const directory = await openDirectory();
@@ -225,7 +232,7 @@ export async function storedFiles({ profile, kind } = {}) {
     }
   }
   const [names, blobs] = await Promise.all([cachedFileIdb('getAllKeys'), cachedFileIdb('getAll')]).catch(() => [[], []]);
-  names.forEach((name, index) => add(String(name), blobs[index]?.size || 0));
+  names.forEach((name, index) => { if (records || blobs[index] instanceof Blob) add(String(name), blobs[index]?.size || 0); });
   return [...found].map(([name, size]) => ({ name, ...fileInfo(name), size }))
     .filter(file => (!profile || file.profile === profile) && (!kind || file.kind === kind));
 }
@@ -248,11 +255,11 @@ export async function leftoverFiles() {
 export async function deleteFiles({ profile, kind, start = '' } = {}) {
   const profiles = listProfiles();
   const inUse = new Set(profile ? profiles.filter(name => name !== profile).flatMap(recentCopies) : []);
-  const chosen = (await storedFiles()).filter(file => file.id.startsWith(start) && (!kind || file.kind === kind)
+  const chosen = (await storedFiles({ records: true })).filter(file => file.id.startsWith(start) && (!kind || file.kind === kind)
     && (!profile || file.profile === profile || (!profiles.includes(file.profile) && !inUse.has(file.name))));
   await Promise.all(chosen.map(file => cachedFile('delete', file.name).catch(() => {})));
   if (!chosen.length) return [];
-  const left = new Set((await storedFiles()).map(file => file.name));
+  const left = new Set((await storedFiles({ records: true })).map(file => file.name));
   return chosen.map(file => file.name).filter(name => left.has(name));
 }
 // Deletes the copies of rows that have left the recent list, except copies that some list still offers.

@@ -6,7 +6,7 @@
 // preview, normalize, mic recording, undo history, and WAV/MP3 export
 // (MP3 via the bundled ffmpeg).
 import { icon } from './icons.js';
-import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
+import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
 import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
@@ -189,19 +189,55 @@ export function mountAudioStudio(host) {
     selected = clampN(s.selected, -1, tracks.length - 1);
     normalizeGain = s.normalizeGain ?? 1;
   };
-  const autosave = makeAutosaver('autosave-audio', async () => {
-    if (!tracks.length) return null;
-    const metas = [];
-    for (let i = 0; i < tracks.length; i++) {
-      const t = tracks[i];
-      await autosaveBlobPut(`audio-track-${i}`, encodeWav(t.buffer));
-      metas.push({
-        name: t.name, trimStart: t.trimStart, trimEnd: t.trimEnd, offset: t.offset,
-        gainDb: t.gainDb, pan: t.pan, speed: t.speed, fadeIn: t.fadeIn, fadeOut: t.fadeOut,
-        mute: t.mute, solo: t.solo, reverse: t.reverse, eq: { ...t.eq },
-      });
-    }
-    return { tracks: metas, selected, normalizeGain, viewWindow };
+  // The file that a track came from is stored as it is. A track that was made here, or whose file is gone, becomes a WAV.
+  const trackFile = ({ source, buffer }) => source ? {
+    ...storedAs(source),
+    blob: async () => { try { await source.slice(0, 1).arrayBuffer(); return source; } catch { return encodeWav(buffer); } },
+  } : { size: buffer.length * 4, blob: async () => encodeWav(buffer), now: () => ({ data: encodeWav(buffer), type: 'audio/wav' }) };
+  const autosave = makeAutosaver('autosave-audio', {
+    host, say,
+    capture: file => ({
+      tracks: tracks.map(({ buffer, source, ...t }) => ({ ...t, eq: { ...t.eq }, file: file('track', source || buffer, trackFile({ source, buffer })) })),
+      selected, normalizeGain, viewWindow, projectName, exportName: $('[data-export-name]').value,
+      master: { volume: $('[data-master-volume]').value, mute: $('[data-master-mute]').checked },
+    }),
+    title: ({ tracks: list = [], projectName: name }) => list.length ? name || andMore(list.map(t => t.name || 'Track')) : '',
+    async restore(state, session) {
+      stopPlayback();
+      tracks = [];
+      selected = -1;
+      past = [];
+      future = [];
+      normalizeGain = state.normalizeGain ?? 1;
+      viewWindow = state.viewWindow ?? 'auto';
+      $('[data-view-window]').value = String(viewWindow);
+      projectName = state.projectName || '';
+      if (state.exportName) $('[data-export-name]').value = state.exportName;
+      $('[data-master-volume]').value = state.master?.volume ?? 100;
+      $('[data-master-volume-value]').textContent = $('[data-master-volume]').value + '%';
+      $('[data-master-mute]').checked = Boolean(state.master?.mute);
+      syncHistBtns();
+      renderTrackList();
+      const restored = [], list = state.tracks || [];
+      for (const [i, { file: name = `audio-track-${i}`, ...t }] of list.entries()) {
+        const known = restored.find(other => other.file === name); // a duplicated track
+        const source = known?.source || await session.file(name);
+        const buffer = known?.buffer || source && await audioCtx().decodeAudioData(await source.arrayBuffer().catch(() => new ArrayBuffer())).catch(() => null);
+        if (session.stopped) return;
+        if (!buffer) continue;
+        session.link(source, name);
+        restored.push({ ...t, file: name, buffer, source });
+      }
+      // What the user has added in the meantime comes after them, also for Undo and Redo.
+      const added = tracks.length;
+      tracks = [...restored, ...tracks];
+      for (const { snap: step } of [...past, ...future]) step.tracks = [...restored.map(t => ({ ...t, eq: { ...t.eq } })), ...step.tracks];
+      selected = added ? Math.max(0, selected) + restored.length : clampN(state.selected ?? -1, -1, tracks.length - 1);
+      renderTrackList();
+      if (tracks.length) selectTrack(selected);
+      const gone = list.length - restored.length;
+      say(restored.length ? `Restored your autosaved session.${gone ? ` The audio of ${gone} track${gone === 1 ? ' is' : 's is'} no longer stored.` : ''}` : 'The tracks of your autosaved session are no longer stored. Add them again.');
+    },
   });
   const syncHistBtns = () => { $('[data-undo-btn]').disabled = !past.length; $('[data-redo-btn]').disabled = !future.length; };
   const pushHistory = label => { past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
@@ -387,9 +423,9 @@ export function mountAudioStudio(host) {
     drawRuler();
     autosave.schedule();
   };
-  const addBuffer = async (buffer, name, selectIt = true) => {
+  const addBuffer = async (buffer, name, selectIt = true, source = null) => {
     tracks.push({
-      name, buffer, trimStart: 0, trimEnd: buffer.duration,
+      name, buffer, source, trimStart: 0, trimEnd: buffer.duration,
       offset: 0, gainDb: 0, pan: 0, speed: 1, fadeIn: 0, fadeOut: 0,
       mute: false, solo: false, reverse: false, eq: { low: 0, mid: 0, high: 0 },
     });
@@ -397,6 +433,7 @@ export function mountAudioStudio(host) {
     renderTrackList();
     if (selectIt) selectTrack(selected);
     say(`Added ${name} (${fmtT(buffer.duration)}).`);
+    autosave.flush();
   };
   const deleteTrack = i => {
     const idx = i ?? selected;
@@ -427,7 +464,7 @@ export function mountAudioStudio(host) {
       try {
         const buffer = await audioCtx().decodeAudioData(await file.arrayBuffer());
         tracks.push({
-          name: file.name.replace(/\.[^.]+$/, ''), buffer, trimStart: 0, trimEnd: buffer.duration,
+          name: file.name.replace(/\.[^.]+$/, ''), buffer, source: file, trimStart: 0, trimEnd: buffer.duration,
           offset: 0, gainDb: 0, pan: 0, speed: 1, fadeIn: 0, fadeOut: 0,
           mute: false, solo: false, reverse: false, eq: { low: 0, mid: 0, high: 0 },
         });
@@ -438,6 +475,7 @@ export function mountAudioStudio(host) {
     renderTrackList();
     if (tracks.length) selectTrack(selected);
     if (added) say(`Added ${added} track${added === 1 ? '' : 's'}.`);
+    autosave.flush();
   });
   $('[data-record]').addEventListener('click', async event => {
     const btn = event.currentTarget;
@@ -456,7 +494,7 @@ export function mountAudioStudio(host) {
           pushHistory('Add recording');
           const blob = new Blob(recordedChunks, { type: recorder.mimeType || 'audio/webm' });
           const buffer = await audioCtx().decodeAudioData(await blob.arrayBuffer());
-          await addBuffer(buffer, 'Recording ' + tracks.length);
+          await addBuffer(buffer, 'Recording ' + tracks.length, true, blob);
         } catch { say('Recording could not be decoded.'); }
       };
       recorder.start();
@@ -786,6 +824,7 @@ export function mountAudioStudio(host) {
   $('[data-create-go]').addEventListener('click', async () => {
     const tmpl = $('[data-create-template]').value;
     const name = $('[data-create-name]').value.trim() || 'Untitled mix';
+    autosave.startNew();
     projectName = name;
     tracks = [];
     selected = -1;
@@ -862,38 +901,10 @@ export function mountAudioStudio(host) {
   bindMenus($('[data-menubar]'), runMenuAction);
   setAudioTool('select');
   syncHistBtns();
-  const lastSession = (async () => {
-    const savedAudio = autosave.load();
-    if (!savedAudio?.tracks?.length) return;
-    autosave.setRestoring(true);
-    try {
-      const restored = [];
-      for (let i = 0; i < savedAudio.tracks.length; i++) {
-        const blob = await autosaveBlobGet(`audio-track-${i}`).catch(() => null);
-        if (!blob) continue;
-        const buffer = await audioCtx().decodeAudioData(await blob.arrayBuffer()).catch(() => null);
-        if (!buffer) continue;
-        restored.push({ ...savedAudio.tracks[i], buffer });
-      }
-      if (restored.length) {
-        tracks = restored;
-        selected = clampN(savedAudio.selected ?? -1, -1, tracks.length - 1);
-        normalizeGain = savedAudio.normalizeGain ?? 1;
-        if (savedAudio.viewWindow !== undefined) {
-          viewWindow = savedAudio.viewWindow;
-          const selEl = $('[data-view-window]');
-          if (selEl) selEl.value = String(viewWindow);
-        }
-        renderTrackList();
-        if (tracks.length) selectTrack(selected);
-        say('Restored your autosaved session.');
-      }
-    } catch { /* stale autosave */ }
-    autosave.setRestoring(false);
-  })();
   renderTrackList();
   drawMeter(0);
   return Object.assign(() => {
+    autosave.close();
     left = true;
     shortcuts.dispose();
     controller?.abort();
@@ -901,5 +912,5 @@ export function mountAudioStudio(host) {
     if (recorder?.state === 'recording') recorder.stop();
     if (actx && actx.state !== 'closed') actx.close();
     links.clear();
-  }, { restored: lastSession });
+  }, { restored: autosave.restore() });
 }

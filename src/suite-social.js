@@ -7,7 +7,7 @@
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
 import { imageBlob } from './shared/canvas.js';
-import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
+import { bitmapFile, makeAutosaver } from './autosave.js';
 import { isPicture, pictureOf, PICTURES } from './shared/pictures.js';
 import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
@@ -201,17 +201,32 @@ export function mountSocialStudio(host) {
     refreshAll();
   }
   function pushHistory() { undoStack.push({ json: snapshot(), bmp: bitmapRef() }); if (undoStack.length > 40) undoStack.shift(); redoStack = []; syncUndoButtons(); }
-  const autosave = makeAutosaver('autosave-social', async () => {
-    const state = JSON.parse(snapshot());
-    let hasSubject = false;
-    if (subject && subject.width) {
-      const c = document.createElement('canvas');
-      c.width = subject.width; c.height = subject.height;
-      c.getContext('2d').drawImage(subject, 0, 0);
-      const blob = await new Promise(resolve => c.toBlob(resolve, 'image/png'));
-      if (blob) { await autosaveBlobPut('social-subject', blob); hasSubject = true; }
-    }
-    return { state, hasSubject };
+  let restored; // ends when the picture of the stored design is there
+  const autosave = makeAutosaver('autosave-social', {
+    host, say: setStatus,
+    capture: file => ({ state: JSON.parse(snapshot()), hasSubject: Boolean(subject), ...(subject && { subjectFile: file('subject', subject, bitmapFile(subject)) }) }),
+    title: ({ state }) => state?.designName || state?.subjectName || state?.texts?.find(t => t.str?.trim())?.str || 'Design',
+    restore({ state, hasSubject, subjectFile = 'social-subject' }, session) {
+      if (!state) return undefined;
+      subject = null;
+      subjectName = state.subjectName || '';
+      undoStack = [];
+      redoStack = [];
+      syncUndoButtons();
+      applyState(JSON.stringify(state), true);
+      setStatus('Restored your autosaved design.');
+      if (!hasSubject) return undefined;
+      restored = (async () => {
+        const blob = await session.file(subjectFile);
+        const picture = blob && await createImageBitmap(blob).catch(() => null);
+        if (session.stopped) return;
+        if (!picture) { setStatus('Restored your autosaved design. Its picture is no longer stored.'); return; }
+        subject = picture;
+        session.link(subject, subjectFile);
+        refreshAll();
+      })();
+      return restored;
+    },
   });
   function undo() { if (!undoStack.length) { setStatus('Nothing to undo.'); return; } const cur = { json: snapshot(), bmp: bitmapRef() }; const prev = undoStack.pop(); redoStack.push(cur); subject = prev.bmp; applyState(prev.json, true); syncUndoButtons(); setStatus('Undone.'); }
   function redo() { if (!redoStack.length) { setStatus('Nothing to redo.'); return; } const cur = { json: snapshot(), bmp: bitmapRef() }; const next = redoStack.pop(); undoStack.push(cur); subject = next.bmp; applyState(next.json, true); syncUndoButtons(); setStatus('Redone.'); }
@@ -469,6 +484,7 @@ export function mountSocialStudio(host) {
   $('[data-create-open]').addEventListener('click', openCreate);
   $('[data-create-open-subject]').addEventListener('click', () => { closeCreate(); $('[data-subject]').click(); });
   $('[data-create-go]').addEventListener('click', () => {
+    autosave.startNew();
     pushHistory();
     designName = $('[data-create-name]').value.trim();
     $('[data-preset]').value = $('[data-create-preset]').value;
@@ -512,24 +528,10 @@ export function mountSocialStudio(host) {
   tool = 'select';
   refreshAll();
   setStatus('Open a subject image or design on the gradient alone.');
-  let restored;
-  const savedSocial = autosave.load();
-  if (savedSocial?.state) {
-    autosave.setRestoring(true);
-    subjectName = savedSocial.state.subjectName || '';
-    applyState(JSON.stringify(savedSocial.state), true);
-    autosave.setRestoring(false);
-    setStatus('Restored your autosaved design.');
-    if (savedSocial.hasSubject) {
-      restored = autosaveBlobGet('social-subject').then(async blob => {
-        if (!blob) return;
-        subject = await createImageBitmap(blob).catch(() => null);
-        if (subject) refreshAll();
-      }).catch(() => {});
-    }
-  }
+  autosave.restore();
 
   return Object.assign(() => {
+    autosave.close();
     openSubject.close();
     shortcuts.dispose();
     links.clear();

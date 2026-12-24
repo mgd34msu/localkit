@@ -8,11 +8,11 @@
 // covers page operations and annotation edits.
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
-import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
+import { canvasFile, contentOf, makeAutosaver, sameContent, watchedCanvas } from './autosave.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
 import { bindMenus, bindShortcuts, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 import { assemblePdf, assemblyNote, documentInfo, drawFormValues, drawOnView, openPdf, pageView, pdfSource, removeUnused } from './shared/pdf-pages.js';
-const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return watchedCanvas(c); };
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 const MENUS = [
   ['File', [['New document…', 'create'], ['Open PDF…', 'open'], ['Merge another PDF…', 'merge'], ['Add blank page', 'add-blank'], ['Document settings…', 'doc-settings'], ['Export PDF', 'export'], ['Export selected pages', 'extract'], ['Split to separate PDFs (ZIP)', 'split']]],
@@ -204,7 +204,7 @@ export function mountPdfStudio(host) {
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
   const links = fileLinks();
-  let pdfjsLib = null, srcDoc = null, srcBytes = null, lib = null, workDoc = null;
+  let pdfjsLib = null, srcDoc = null, lib = null, workDoc = null;
   let order = []; // {src: workDoc page index, rot, crop:{t,b,l,r}|null}
   let annotations = []; // per page: {texts, images, shapes, scribble}
   let selected = 0;
@@ -216,50 +216,111 @@ export function mountPdfStudio(host) {
   let past = [], future = [];
   const blankAnno = () => ({ texts: [], images: [], shapes: [], scribble: null });
   const ensureAnno = idx => annotations[idx] || (annotations[idx] = blankAnno());
-  const cloneCanvasCopy = c => { if (!c) return null; const n = mkCanvas(c.width, c.height); n.getContext('2d').drawImage(c, 0, 0); return n; };
+  const cloneCanvasCopy = c => { if (!c) return null; const n = mkCanvas(c.width, c.height); n.getContext('2d').drawImage(c, 0, 0); return sameContent(n, c); };
   const cloneAnno = a => ({
     texts: (a.texts || []).map(t => ({ ...t })),
     images: (a.images || []).map(im => ({ ...im })),
     shapes: (a.shapes || []).map(s => ({ ...s })),
     scribble: cloneCanvasCopy(a.scribble),
   });
-  const canvasToBlob = canvas => new Promise(resolve => {
-    try {
-      const c = mkCanvas(canvas.width, canvas.height);
-      c.getContext('2d').drawImage(canvas, 0, 0);
-      c.toBlob(resolve, 'image/png');
-    } catch { resolve(null); }
+  // The documents as the autosave stores them. A document that was changed gets a new object, so that it is stored again.
+  const contents = new WeakMap(); // PDFDocument -> { bytes, saving }
+  const saveDocument = doc => {
+    const content = { bytes: null };
+    content.saving = doc.save().then(bytes => content.bytes = bytes);
+    contents.set(doc, content);
+    return content.saving;
+  };
+  const storedDocument = content => ({
+    size: content.bytes?.length || 0,
+    blob: async () => new Blob([await content.saving], { type: 'application/pdf' }),
+    now() { if (!content.bytes) throw new Error('This document is still being prepared.'); return { data: content.bytes, type: 'application/pdf' }; },
   });
-  const autosave = makeAutosaver('autosave-pdf', async () => {
-    if (!workDoc) return null;
-    await autosaveBlobPut('pdf-src', new Blob([await workDoc.save()], { type: 'application/pdf' }));
-    const fields = {};
-    for (const sel of ['[data-meta-title]', '[data-meta-author]', '[data-meta-subject]', '[data-meta-keywords]', '[data-export-name]', '[data-stamp-watermark]', '[data-stamp-wm-color]', '[data-stamp-wm-opacity]', '[data-stamp-wm-size]', '[data-stamp-header]', '[data-stamp-footer]', '[data-stamp-hf-size]', '[data-stamp-hf-align]', '[data-stamp-numbers]', '[data-number-format]', '[data-stamp-num-start]', '[data-stamp-num-pos]']) {
-      const el = $(sel);
-      if (el) fields[sel] = el.type === 'checkbox' ? el.checked : el.value;
-    }
-    const annos = [];
-    for (let i = 0; i < annotations.length; i++) {
-      const a = annotations[i] || blankAnno();
-      const ser = { texts: (a.texts || []).map(t => ({ ...t })), shapes: (a.shapes || []).map(s => ({ ...s })), images: [], scribble: false };
-      for (let j = 0; j < (a.images || []).length; j++) {
-        const im = a.images[j];
-        const blob = await canvasToBlob(im.canvas);
-        if (blob) {
-          await autosaveBlobPut(`pdf-stamp-${i}-${j}`, blob);
-          ser.images.push({ x: im.x, y: im.y, w: im.w, h: im.h, blob: `pdf-stamp-${i}-${j}` });
+  const PRINTED = ['[data-stamp-watermark]', '[data-stamp-header]', '[data-stamp-footer]', '[data-stamp-numbers]'];
+  const FIELDS = ['[data-meta-title]', '[data-meta-author]', '[data-meta-subject]', '[data-meta-keywords]', '[data-export-name]', ...PRINTED, '[data-stamp-wm-color]', '[data-stamp-wm-opacity]', '[data-stamp-wm-size]', '[data-stamp-hf-size]', '[data-stamp-hf-align]', '[data-number-format]', '[data-stamp-num-start]', '[data-stamp-num-pos]'];
+  const setField = (sel, value) => { const el = $(sel); if (el?.type === 'checkbox') el.checked = Boolean(value); else if (el) el.value = value; };
+  let documentName = '';
+  const autosave = makeAutosaver('autosave-pdf', {
+    host, say,
+    capture: file => workDoc ? {
+      asSeen: true, name: documentName,
+      source: file('src', contents.get(workDoc), storedDocument(contents.get(workDoc))),
+      order: order.map(o => ({ src: o.src, rot: o.rot || 0, crop: o.crop ? { ...o.crop } : null })),
+      annotations: order.map((_, i) => annotations[i] || blankAnno()).map(a => ({
+        texts: a.texts.map(t => ({ ...t })), shapes: a.shapes.map(s => ({ ...s })),
+        images: a.images.map(({ canvas, ...place }) => ({ ...place, blob: file('stamp', contentOf(canvas), canvasFile(canvas)) })),
+        scribble: a.scribble ? file('scribble', contentOf(a.scribble), canvasFile(a.scribble)) : false,
+      })),
+      fields: Object.fromEntries(FIELDS.filter(sel => $(sel)).map(sel => [sel, $(sel).type === 'checkbox' ? $(sel).checked : $(sel).value])),
+    } : null,
+    title: ({ order: pages, name }) => pages?.length ? `${name || 'Document'}, ${pages.length} page${pages.length === 1 ? '' : 's'}` : '',
+    async restore(state, session) {
+      const own = ++opened;
+      const over = () => session.stopped || own !== opened;
+      if (workDoc) {
+        workDoc = srcDoc = null;
+        order = [];
+        annotations = [];
+        selected = 0;
+        selectedSet = new Set();
+        await refreshAll();
+      }
+      if (over() || !state.order?.length) return;
+      const pictureIn = async name => {
+        const blob = name && await session.file(name), bitmap = blob && await createImageBitmap(blob).catch(() => null);
+        if (!bitmap) { gone++; return null; }
+        const canvas = mkCanvas(bitmap.width, bitmap.height);
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        bitmap.close();
+        session.link(contentOf(canvas), name);
+        return canvas;
+      };
+      let gone = 0;
+      const name = state.source || 'pdf-src', blob = await session.file(name);
+      if (over()) return;
+      if (!blob) { say('Your autosaved PDF is no longer stored. Open it again.'); return; }
+      await ensureLibs();
+      const bytes = new Uint8Array(await blob.arrayBuffer()), doc = await openPdf(bytes), shown = await openPreview(doc, bytes);
+      const pages = [], annos = [];
+      for (const [i, { src, rot, crop }] of state.order.entries()) {
+        if (over()) return;
+        if (!(src < doc.getPageCount())) continue;
+        const page = doc.getPage(src), saved = state.annotations?.[i] || {};
+        const anno = { ...blankAnno(), texts: saved.texts || [], shapes: saved.shapes || [] };
+        for (const { blob: picture, ...place } of saved.images || []) {
+          const canvas = await pictureIn(picture);
+          if (canvas) anno.images.push({ ...place, canvas });
         }
+        if (saved.scribble) anno.scribble = await pictureIn(saved.scribble);
+        // Up to version 1.1.0 the points were those of the unturned, uncropped page. Keep everything where it was seen.
+        if (!state.asSeen) {
+          const factor = pageView(page).width / page.getWidth();
+          for (const item of [...anno.texts, ...anno.shapes, ...anno.images]) {
+            for (const key of ['x', 'y', 'w', 'h', 'x2', 'y2', 'size', 'width']) if (Number.isFinite(item[key])) item[key] *= factor;
+          }
+        }
+        pages.push({ src, rot: rot || 0, crop: crop && cropFits(crop) ? { ...crop } : null });
+        annos.push(anno);
       }
-      if (a.scribble) {
-        const blob = await canvasToBlob(a.scribble);
-        if (blob) { await autosaveBlobPut(`pdf-scribble-${i}`, blob); ser.scribble = `pdf-scribble-${i}`; }
-      }
-      annos.push(ser);
-    }
-    return { asSeen: true, order: order.map(o => ({ src: o.src, rot: o.rot || 0, crop: o.crop ? { ...o.crop } : null })), annotations: annos, fields };
+      if (over()) return;
+      const content = { bytes, saving: Promise.resolve(bytes) };
+      contents.set(doc, content);
+      session.link(content, name);
+      workDoc = doc;
+      srcDoc = shown;
+      order = pages;
+      annotations = annos;
+      documentName = state.name || '';
+      selected = 0;
+      selectedSet = new Set(order.length ? [0] : []);
+      resetHistory();
+      syncMetaInputs();
+      for (const [sel, value] of Object.entries(state.fields || {})) setField(sel, value);
+      $('[data-stamp-wm-opacity-value]').textContent = $('[data-stamp-wm-opacity]').value + '%';
+      await refreshAll();
+      if (!over()) say(`Restored your autosaved PDF.${gone ? ` ${gone} picture${gone === 1 ? ' is' : 's are'} no longer stored.` : ''}`);
+    },
   });
-  host.addEventListener('input', () => autosave.schedule());
-  host.addEventListener('change', () => autosave.schedule());
   // Annotations are kept in points of the page as the preview shows it, before the page is turned or cropped here.
   const pageSize = idx => {
     const i = order[idx];
@@ -590,15 +651,20 @@ export function mountPdfStudio(host) {
   // What the user can have worked on: every edit of the pages is a step in the history.
   const work = () => [workDoc, past.at(-1), past.length, future.length, dragState, ...['title', 'author', 'subject', 'keywords'].map(name => $(`[data-meta-${name}]`).value)];
   const adoptDocument = async (doc, name, own = ++opened, before = work()) => {
-    const bytes = await doc.save();
+    autosave.interrupt();
+    const bytes = await saveDocument(doc);
     const shown = await openPreview(doc, bytes);
     if (own !== opened) return;
     if (work().some((value, i) => value !== before[i])) {
+      autosave.keepWork();
       say(`${name} was not opened, because you changed the document in the meantime. Open it again to replace the document.`);
       return;
     }
+    autosave.startNew();
+    // What was printed onto the last document does not belong on this one.
+    if (workDoc) for (const sel of PRINTED) setField(sel, '');
     workDoc = doc;
-    srcBytes = bytes;
+    documentName = name;
     srcDoc = shown;
     order = workDoc.getPages().map((_, i) => ({ src: i, rot: 0, crop: null }));
     annotations = order.map(() => blankAnno());
@@ -608,19 +674,26 @@ export function mountPdfStudio(host) {
     syncMetaInputs();
     say(`Loaded ${name} — ${order.length} pages.`);
     await refreshAll();
+    autosave.flush();
   };
   const loadPdf = async file => {
     say('Loading PDF…');
-    await lastSession;
+    autosave.interrupt();
     const own = ++opened;
     const before = work();
     try {
       await ensureLibs();
       await adoptDocument(await openPdf(await file.arrayBuffer()), file.name, own, before);
-    } catch { if (own === opened) say('Could not open that PDF.'); }
+    } catch {
+      if (own !== opened) return;
+      const resumed = autosave.resume();
+      const now = opened;
+      await resumed;
+      if (now === opened) say('Could not open that PDF.');
+    }
   };
   onFiles($('[data-open]'), ([file]) => loadPdf(file), { keep: true });
-  const reloadSource = async () => { srcDoc = await openPreview(workDoc, await workDoc.save()); };
+  const reloadSource = async () => { srcDoc = await openPreview(workDoc, await saveDocument(workDoc)); };
   const addBlankPage = async (afterIndex = null) => {
     if (!workDoc) { say('Open a PDF first.'); return; }
     pushHistory('Add blank page');
@@ -646,6 +719,7 @@ export function mountPdfStudio(host) {
       const base = workDoc.getPageCount();
       const added = extra.getPageIndices();
       const { document, report } = await assemblePdf([workDoc, extra].flatMap(source => source.getPageIndices().map(index => ({ document: source, index }))), { main: workDoc });
+      saveDocument(document);
       workDoc = document;
       added.forEach(i => order.push({ src: base + i, rot: 0, crop: null }));
       annotations.push(...added.map(() => blankAnno()));
@@ -822,6 +896,7 @@ export function mountPdfStudio(host) {
     workDoc.setKeywords($('[data-meta-keywords]').value.split(',').map(s => s.trim()).filter(Boolean));
     workDoc.setProducer('LocalKit PDF Studio');
     workDoc.setModificationDate(new Date());
+    saveDocument(workDoc);
     say('Metadata applied. It saves on export.');
   });
   const scribbleScale = () => $('[data-scribble]').width / pageSize(selected).w;
@@ -1227,68 +1302,12 @@ export function mountPdfStudio(host) {
   bindMenus($('[data-menubar]'), runMenuAction);
   setAnnoTool('select');
   syncHistBtns();
-  const lastSession = (async () => {
-    const savedPdf = autosave.load();
-    if (!savedPdf?.order?.length) return;
-    const blob = await autosaveBlobGet('pdf-src').catch(() => null);
-    if (!blob) return;
-    autosave.setRestoring(true);
-    try {
-      await ensureLibs();
-      await adoptDocument(await openPdf(await blob.arrayBuffer()), 'autosaved document');
-      order = savedPdf.order
-        .map(o => ({ src: o.src, rot: o.rot || 0, crop: o.crop && cropFits(o.crop) ? { ...o.crop } : null }))
-        .filter(o => o.src < workDoc.getPageCount());
-      annotations = order.map(() => blankAnno());
-      const savedAnnos = Array.isArray(savedPdf.annotations) ? savedPdf.annotations : [];
-      for (let i = 0; i < Math.min(order.length, savedAnnos.length); i++) {
-        const sa = savedAnnos[i];
-        const target = annotations[i];
-        target.texts = Array.isArray(sa.texts) ? sa.texts : [];
-        target.shapes = Array.isArray(sa.shapes) ? sa.shapes : [];
-        for (const sim of (sa.images || [])) {
-          const sb = sim.blob ? await autosaveBlobGet(sim.blob).catch(() => null) : null;
-          if (!sb) continue;
-          const bmp = await createImageBitmap(sb).catch(() => null);
-          if (!bmp) continue;
-          const cc = mkCanvas(bmp.width, bmp.height);
-          cc.getContext('2d').drawImage(bmp, 0, 0);
-          target.images.push({ x: sim.x, y: sim.y, w: sim.w, h: sim.h, canvas: cc });
-        }
-        if (sa.scribble) {
-          const sb = await autosaveBlobGet(sa.scribble).catch(() => null);
-          if (sb) {
-            const bmp = await createImageBitmap(sb).catch(() => null);
-            if (bmp) {
-              const cc = mkCanvas(bmp.width, bmp.height);
-              cc.getContext('2d').drawImage(bmp, 0, 0);
-              target.scribble = cc;
-            }
-          }
-        }
-        // Up to version 1.1.0 the points were those of the unturned, uncropped page. Keep everything where it was seen.
-        if (!savedPdf.asSeen) {
-          const factor = pageSize(i).w / workDoc.getPage(order[i].src).getWidth();
-          for (const item of [...target.texts, ...target.shapes, ...target.images]) {
-            for (const key of ['x', 'y', 'w', 'h', 'x2', 'y2', 'size', 'width']) if (Number.isFinite(item[key])) item[key] *= factor;
-          }
-        }
-      }
-      for (const [sel, val] of Object.entries(savedPdf.fields || {})) {
-        const el = $(sel);
-        if (!el) continue;
-        if (el.type === 'checkbox') el.checked = !!val; else el.value = val;
-      }
-      selected = 0;
-      selectedSet = new Set(order.length ? [0] : []);
-      await refreshAll();
-      say('Restored your autosaved PDF.');
-    } catch { /* stale autosave */ }
-    autosave.setRestoring(false);
-  })();
   renderThumbs();
   renderPreview();
+  autosave.restore();
   return () => {
+    autosave.close();
+    opened++;
     openStamp.close();
     shortcuts.dispose();
     links.clear();

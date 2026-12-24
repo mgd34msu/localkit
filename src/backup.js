@@ -3,14 +3,14 @@
 // that field, and its own backups have no files.
 import { toBase64, fromBase64 } from './tools/schema.js';
 import { faultIn, usablePart } from './shared/stored.js';
-import { cachedFile, copyName, fileInfo, isStorageFull, LIBRARY_LIMIT, listProfiles, localKitKeys, RECENT_LIMIT, rowsOf, splitKey, storedFiles } from './storage.js';
+import { cachedFile, copyName, deleteFiles, fileInfo, isStorageFull, LIBRARY_LIMIT, listProfiles, localKitKeys, RECENT_LIMIT, rowsOf, splitKey, storedFiles } from './storage.js';
 
 // More would need over a gigabyte of memory while an encrypted backup is read.
 export const BACKUP_FILES_LIMIT = 50 * 1024 ** 2;
 // Studios whose autosave is useless without its files.
 const FILE_STUDIOS = ['image', 'pdf', 'audio', 'video', 'gif'];
 const parse = text => { try { return JSON.parse(text); } catch { return undefined; } };
-const studioOf = name => name.startsWith('autosave-') ? name.slice(9) : null;
+const studioOf = name => name.startsWith('autosave-') ? name.slice(9) : null; // with a number for further projects: 'image2'
 const ofStudio = (files, profile, studio) => files.filter(file => file.profile === profile && file.kind === 'autosave' && file.id.startsWith(studio + '-'));
 // An empty file belongs only to a row that says so; version 1.1.0 left others behind when a browser could not write.
 const isFileOf = (row, size) => size > 0 || (size === 0 && !row.size);
@@ -23,7 +23,7 @@ const bytesOf = files => files.reduce((sum, file) => sum + file.size, 0);
 // What the autosave of a Studio needs from its files: the whole 'project', the 'picture' of a design, or nothing.
 function needsFiles(studio, text) {
   const state = parse(text);
-  if (FILE_STUDIOS.includes(studio) || state?.inFile) return 'project';
+  if (FILE_STUDIOS.includes(studio.replace(/\d+$/, '')) || state?.inFile) return 'project';
   return state?.hasSubject ? 'picture' : '';
 }
 
@@ -127,7 +127,7 @@ export async function restoreBackup(backup) {
       const keepsPicture = missing === 'picture' && old.length > 0 && Boolean(local?.hasSubject)
         && (pictureSize ? bytesOf(old) === pictureSize : local.state?.subjectName === design.state?.subjectName);
       if (!keepsPicture) replaced.push(...old);
-      values.set(key, missing ? JSON.stringify({ ...design, hasSubject: keepsPicture }) : value);
+      values.set(key, missing ? JSON.stringify({ ...design, hasSubject: keepsPicture, subjectFile: keepsPicture ? local.subjectFile : undefined }) : value);
     } else if (name === 'your-files') {
       const listed = content || [], readable = listed.filter(row => row.text != null || files.has(row.blobId) || isFileOf(row, here.get(row.blobId)));
       const rows = mergeRows(rowsOf(name, profile), readable, LIBRARY_LIMIT);
@@ -171,5 +171,7 @@ export async function restoreBackup(backup) {
   }
   // Files of Studio projects that the backup has replaced.
   await Promise.all(replaced.filter(file => !names.has(file.name)).map(file => cachedFile('delete', file.name).catch(() => {})));
+  // A newer state of such a project that src/autosave.js has noted besides the files would come back instead.
+  for (const { key, name, profile } of entries) if (studioOf(name) && values.has(key)) await deleteFiles({ profile, kind: 'autosave', start: studioOf(name) + '-leaving' }).catch(() => {});
   return result;
 }
