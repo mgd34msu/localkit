@@ -425,7 +425,7 @@ const properties = {
   'lorem-ipsum': (s) => assert.equal(s.text.split('\n\n').length, 3),
   'shuffle-lines': (s) => assert.deepEqual(s.text.split('\n').sort(), messyLines.split('\n').sort()),
   'thread-splitter': (s, { values }) => {
-    const posts = s.text.split('\n\n');
+    const posts = s.text.split('\n\n---\n\n');
     assert.ok(posts.length > 1);
     assert.ok(
       posts.every(

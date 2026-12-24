@@ -149,18 +149,21 @@ function unwrap(text) {
   return result;
 }
 const openingMarks = /(?<=[.!?…。！？]["'”’»\p{Pe}]*)[\p{Ps}\p{Pi}]+$/u;
+// The full stop of a word such as .NET, left behind the end of the sentence in front of it.
+const leadingDot = /(?<=[.!?…]["'”’»\p{Pe}]{0,3}[ \t\u00a0])\.$/u;
 function sentencePieces(text) {
   const found = segments(text, 'sentence');
   if (found) {
     // Intl.Segmenter leaves an opening bracket or quote directly behind the full stop in the first sentence. It belongs to the next one.
     const pieces = [];
     let marks = '', quoted = false;
-    for (const { segment } of found) {
+    const all = Array.from(found, part => part.segment);
+    for (const [index, segment] of all.entries()) {
       const piece = marks + segment;
       for (const char of segment) if (char === '"') quoted = !quoted; else if (char === '\n') quoted = false;
       // In German text “ closes a quote that began with „. The sign " opens and closes in turn.
       const closed = piece.endsWith('“') && piece.lastIndexOf('„') > piece.lastIndexOf('“', piece.length - 2);
-      marks = closed ? '' : piece.slice(-40).match(quoted ? /(?<=[.!?…。！？])"$/ : openingMarks)?.[0] ?? '';
+      marks = closed ? '' : piece.slice(-40).match(quoted ? /(?<=[.!?…。！？])"$/ : openingMarks)?.[0] ?? (/^\p{L}/u.test(all[index + 1] ?? '') ? piece.slice(-10).match(leadingDot)?.[0] : '') ?? '';
       pieces.push(piece.slice(0, piece.length - marks.length));
     }
     if (marks) pieces.push(marks);
@@ -173,9 +176,11 @@ function sentencePieces(text) {
 const spacedLetter = new RegExp(`^(?![${UNSPACED}])`, 'u'), unspacedEnd = new RegExp(`[${UNSPACED}][!?.…"'”’»)\\]]+$`, 'u');
 // A full stop directly in front of a letter begins a word when a space stands before it: .NET, .PDF, !important.
 const wordStart = new RegExp(`(?:^|[\\s/,;:=\\p{Ps}\\p{Pi}-])["'\`]?[.!?]$|[${UNSPACED}]\\.$`, 'u');
-const goesOn = (before, after) => wordStart.test(before) && /^[\p{L}\p{N}]/u.test(after) && spacedLetter.test(after) || /[!?.…]["'”’»)\]]*$/.test(before) && !unspacedEnd.test(before) && spacedLetter.test(after) && !/^["'\p{Ps}\p{Pi}]*\p{Lu}/u.test(after);
+// A full stop behind a number stands inside "Section 3.A" and "Version 2.Beta", a "!" inside "x!Y".
+const inWord = (before, after) => (/\p{N}\.$/u.test(before) && /^\p{L}/u.test(after) || /(?<![\p{L}\p{N}])\p{L}[!?]$/u.test(before) && /^\p{L}(?![\p{L}\p{N}])/u.test(after)) && spacedLetter.test(after);
+const goesOn = (before, after) => inWord(before, after) || wordStart.test(before) && /^[\p{L}\p{N}]/u.test(after) && spacedLetter.test(after) || /[!?.…]["'”’»)\]]*$/.test(before) && !unspacedEnd.test(before) && spacedLetter.test(after) && !/^["'\p{Ps}\p{Pi}]*\p{Lu}/u.test(after);
 // Footnote marks behind a full stop, as in "The sky is blue.[1] It is wide.", belong to the sentence in front of them.
-const footnotes = /(?<=[\p{L}\p{M}\p{N}\p{Pe}%"'”’»][.!?…。！？]+["'”’»)」』）]*)(?:(?:\[(?:[1-9]\d{0,2}(?:[,–-] ?\d{1,3})*|\p{L}|(?:note|nb|n|lower-alpha) ?\d{1,3}|citation needed)\])+|[¹²³⁰⁴-⁹]+(?![\p{L}\p{N}])| (?:\[[1-9]\d{0,2}\])+(?=\s*(?:[\r\n]|$)))/giu;
+const footnotes = /(?=\[|[¹²³⁰⁴-⁹]| \[)(?<=[\p{L}\p{M}\p{N}\p{Pe}%"'”’»][.!?…。！？]+["'”’»)」』）]*)(?:(?:\[(?:[1-9]\d{0,2}(?:[,–-] ?\d{1,3})*|\p{L}|(?:note|nb|n|lower-alpha) ?\d{1,3}|citation needed)\])+|[¹²³⁰⁴-⁹]+(?![\p{L}\p{N}])| (?:\[[1-9]\d{0,2}\])+(?=\s*(?:[\r\n]|$)))/giu;
 // Positions of the sentences in a text, without the spaces around them.
 export function sentenceRanges(text) {
   const unwrapped = unwrap(text), notes = [];
@@ -298,8 +303,9 @@ export function fileName(name, { fallback = 'file', maxBytes = 200 } = {}) {
   const bytes = value => new TextEncoder().encode(value).length;
   let clean = name.normalize('NFC')
     .replace(/[\p{Cc}\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu, ' ')
-    .replace(/\s*[\\/:*?"<>|]+\s*/g, '-').replace(/\s+/g, ' ')
-    .replace(/^[-\s]+|[-.\s]+$/g, '').replace(/[-\s]+(\.[^.\s]+)$/, '$1');
+    .replace(/\s+/g, ' ').replace(/ ?[\\/:*?"<>|]+ ?/g, '-')
+    // The looks behind keep long runs of dots and hyphens from being tried once from every position.
+    .replace(/^[-\s]+|(?<![-.\s])[-.\s]+$/g, '').replace(/(?<![-\s])[-\s]+(\.[^.\s]+)$/, '$1');
   if (!/[^.\s-]/.test(clean)) return fallback;
   if (/^(?:con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³]|conin\$|conout\$)(?:\.|$)/i.test(clean)) clean = '_' + clean;
   if (bytes(clean) <= maxBytes) return clean;

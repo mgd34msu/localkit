@@ -5,6 +5,7 @@ import { comparableNumbers, exactNumber, ExactNumber, extent, isBlank, isNested,
 import { imageBlob } from '../shared/canvas.js';
 import { readWorkbook } from '../shared/sheets.js';
 import { fileName, isKeyword, uniqueNames, words } from '../shared/words.js';
+import { diffTextLines } from '../shared/diff.js';
 
 export const tools = {};
 const jsonInput = [text('input', 'JSON', '', '{"project":"LocalKit","local":true}'), files('.json,.jsonl', false, 'Open JSON file')];
@@ -46,8 +47,7 @@ tools['json-diff'] = tool('Compare two JSON documents while ignoring whitespace 
   }
   const original = normalized(before, 'Original JSON');
   const changed = normalized(after, 'Changed JSON');
-  const { diffLines } = await import('diff');
-  const parts = diffLines(original, changed);
+  const parts = await diffTextLines(original, changed);
   return {
     diff: parts,
     stats: {

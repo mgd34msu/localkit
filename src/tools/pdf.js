@@ -5,6 +5,7 @@ import { htmlToMarkdown, showHtml } from '../shared/render.js';
 import { brandFields, brandFrom } from './business.js';
 import { embedPicture } from '../shared/pdf-image.js';
 import { assemblePdf, assemblyNote, documentInfo, drawFormValues, drawOnView, embedView, flattenForm, openPdf, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused } from '../shared/pdf-pages.js';
+import { diffTextLines } from '../shared/diff.js';
 
 export const tools = {};
 const pdf = files('application/pdf,.pdf', false, 'Choose a PDF');
@@ -545,8 +546,7 @@ tools['pdf-compare'] = tool('Compare PDF pages side by side, overlaid, blinking,
     if (mode === 'Text') {
       const one = (await documentText(first, pages('', first.numPages))).join('\n\n');
       const two = (await documentText(second, pages('', second.numPages))).join('\n\n');
-      const { diffLines } = await import('diff');
-      return { stats, diff: diffLines(one, two) };
+      return { stats, diff: await diffTextLines(one, two) };
     }
     const count = Math.max(first.numPages, second.numPages);
     const [selected] = pages(String(page), count);

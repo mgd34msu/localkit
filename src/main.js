@@ -13,6 +13,7 @@ import { openShownLink } from './shared/render.js';
 import { fileName, uniqueNames } from './shared/words.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
 import { withRemovedNotes } from './shared/svg.js';
+import { diffTextLines } from './shared/diff.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
 import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
@@ -1788,9 +1789,8 @@ function showResult(pane, value) {
   const copyable = resultText(result);
   if (pinned && copyable != null && pinned.text !== copyable) {
     const host = node.querySelector('#pinned-diff');
-    import('diff').then(({ diffLines }) => {
+    diffTextLines(pinned.text, copyable).then(parts => {
       if (!host?.isConnected) return;
-      const parts = diffLines(pinned.text, copyable);
       host.innerHTML = `<details><summary>Changes since pinned ${esc(pinned.tool)} run</summary><pre class="diff-output">${parts.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre></details>`;
     }).catch(() => {});
   }

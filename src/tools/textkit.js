@@ -1,6 +1,7 @@
 import { text, field, files, number, choice, toggle, tool, download, lines, utf8, toBase64, fromBase64 } from './schema.js';
 import { typed } from '../shared/quote.js';
 import { composeFile, readDockerRun } from '../shared/docker.js';
+import { characters, UNSPACED } from '../shared/words.js';
 
 export const tools = {};
 
@@ -36,10 +37,16 @@ tools['list-compare'] = tool('Compare two lists: what is common, only in the fir
 });
 
 // --- Numeronym generator ---
+// Words with their accents, apostrophes and joiners. Text written without spaces has no words to shorten.
+const numeronymWord = /\p{L}[\p{L}\p{M}\p{N}]*(?:(?:['’]|[\u200c\u200d])[\p{L}\p{M}\p{N}]+)*/gu;
+const unspaced = new RegExp(`[${UNSPACED}]`, 'u');
 tools['numeronym-generator'] = tool('Turn words into numeronyms (internationalization becomes i18n).', [
   text('input', 'Text', 'internationalization accessibility kubernetes'),
 ], ({ input }) => {
-  const out = input.replace(/[A-Za-z][A-Za-z0-9]*/g, word => word.length <= 2 ? word : word[0] + (word.length - 2) + word[word.length - 1]);
+  const out = input.replace(numeronymWord, word => {
+    const letters = unspaced.test(word) ? [] : characters(word);
+    return letters.length <= 2 ? word : letters[0] + (letters.length - 2) + letters.at(-1);
+  });
   return { text: out, stats: { Words: (input.match(/\S+/g) || []).length } };
 });
 
@@ -48,47 +55,73 @@ tools['string-obfuscator'] = tool('Mask the middle of each line, keeping a few c
   text('input', 'Text (one item per line)', '4111-1111-1111-1111\njohn.doe@example.com'), number('keepFirst', 'Keep first characters', 0, { min: 0, max: 50 }),
   number('keepLast', 'Keep last characters', 4, { min: 0, max: 50 }), field('maskChar', 'Mask character', '*'),
 ], ({ input, keepFirst, keepLast, maskChar }) => {
-  const mask = (maskChar || '*')[0];
+  const mask = characters(maskChar || '*')[0];
+  const first = Math.max(0, Math.floor(keepFirst) || 0), last = Math.max(0, Math.floor(keepLast) || 0);
+  let covered = 0;
   const out = lines(input).map(line => {
-    const s = String(line);
-    const head = s.slice(0, keepFirst), tail = keepLast ? s.slice(-keepLast) : '';
-    const midLen = Math.max(0, s.length - head.length - tail.length);
-    return head + mask.repeat(midLen) + tail;
+    const all = characters(line);
+    if (!all.length) return '';
+    // A line no longer than the kept parts would stay readable, so it is masked whole.
+    if (first + last >= all.length) { covered++; return mask.repeat(all.length); }
+    return all.slice(0, first).join('') + mask.repeat(all.length - first - last) + all.slice(all.length - last).join('');
   }).join('\n');
-  return { text: out };
+  const note = covered ? `${covered === 1 ? 'One line is' : covered + ' lines are'} no longer than the characters to keep, so ${covered === 1 ? 'it was' : 'they were'} masked completely.` : undefined;
+  return { text: out, note };
 });
 
 // --- String escape / unescape ---
+const named = { '"': '\\"', '\\': '\\\\', '\n': '\\n', '\r': '\\r', '\t': '\\t' };
+const byteEscape = { Hex: byte => `\\x${byte.toString(16).padStart(2, '0')}`, Octal: byte => `\\${byte.toString(8).padStart(3, '0')}` };
 function escapeString(s, format) {
+  if (format === 'JSON string') return JSON.stringify(s).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
   let out = '';
   for (const ch of s) {
     const cp = ch.codePointAt(0);
-    if (ch === '"') out += '\\"';
-    else if (ch === '\\') out += '\\\\';
-    else if (ch === '\n') out += '\\n';
-    else if (ch === '\r') out += '\\r';
-    else if (ch === '\t') out += '\\t';
-    else if (format === 'Unicode' && cp > 127) out += cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, '0')}`;
-    else if (format === 'Hex' && cp > 127) out += `\\x${cp.toString(16).padStart(2, '0')}`;
-    else if (format === 'Octal' && cp > 127) out += `\\${cp.toString(8).padStart(3, '0')}`;
-    else out += ch;
+    if (named[ch]) out += named[ch];
+    else if (cp >= 32 && cp < 127) out += ch;
+    // "\x" and octal escapes stand for one byte each, so other characters are written as their UTF-8 bytes.
+    // Half of a surrogate pair has no bytes.
+    else if (byteEscape[format] && !/\p{Cs}/u.test(ch)) out += Array.from(utf8(ch), byteEscape[format]).join('');
+    else out += cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, '0')}`;
   }
-  return format === 'JSON string' ? `"${out.replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')}"` : out;
+  return out;
+}
+// The text of a row of bytes: UTF-8 where it is, and otherwise the character with the number of the byte.
+function textOfBytes(bytes) {
+  const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let out = '';
+  for (let i = 0; i < bytes.length;) {
+    const lead = bytes[i];
+    const size = lead >= 0xc2 && lead < 0xe0 ? 2 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xf0 && lead < 0xf5 ? 4 : 1;
+    if (size > 1) try { out += strict.decode(bytes.subarray(i, i + size)); i += size; continue; } catch { /* not UTF-8 */ }
+    out += String.fromCharCode(lead);
+    i++;
+  }
+  return out;
 }
 function unescapeString(s) {
-  return s.replace(/\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})|\\([0-7]{3})|\\(.)/g, (m, cp, u4, hex, oct, other) => {
-    if (cp) return String.fromCodePoint(parseInt(cp, 16));
+  return s.replace(/((?:\\x[0-9a-fA-F]{2})+)|((?:\\[0-3][0-7]{2})+)|\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})|\\([0-7]{3})|\\(.)/g, (m, hex, octal, cp, u4, large, other) => {
+    if (hex || octal) return textOfBytes(Uint8Array.from((hex || octal).split('\\').slice(1), part => hex ? parseInt(part.slice(1), 16) : parseInt(part, 8)));
+    if (cp) return parseInt(cp, 16) > 0x10ffff ? m : String.fromCodePoint(parseInt(cp, 16));
     if (u4) return String.fromCharCode(parseInt(u4, 16));
-    if (hex) return String.fromCharCode(parseInt(hex, 16));
-    if (oct) return String.fromCharCode(parseInt(oct, 8));
+    if (large) return String.fromCharCode(parseInt(large, 8));
     return { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0: '\0' }[other] ?? other;
   });
 }
 tools['string-escape'] = tool('Escape text into \\u, \\x, octal, or JSON-string form — or decode escapes back to text.', [
   text('input', 'Text', 'café\t"quoted"'), choice('mode', 'Direction', ['Escape', 'Unescape']), choice('format', 'Escape format', ['Unicode', 'Hex', 'Octal', 'JSON string']),
 ], ({ input, mode, format }) => {
-  const out = mode === 'Escape' ? escapeString(input, format) : unescapeString(input);
-  return { text: out, files: [download('escaped.txt', out + '\n', 'text/plain')] };
+  let out, note;
+  const quoted = input.trim();
+  if (mode === 'Escape') out = escapeString(input, format);
+  else if (format === 'JSON string' && quoted.length > 1 && quoted.startsWith('"') && quoted.endsWith('"')) {
+    try { out = JSON.parse(quoted); }
+    catch (error) {
+      out = unescapeString(input);
+      note = `This is not a valid JSON string, so the escapes were decoded and the quotes kept. ${error.message}`;
+    }
+  } else out = unescapeString(input);
+  return { text: out, note, files: [download('escaped.txt', out + '\n', 'text/plain')] };
 });
 
 // --- Base64 file converter ---
@@ -113,44 +146,74 @@ tools['base64-file-converter'] = tool('Convert a file to Base64 text, or decode 
 });
 
 // --- Phone formatter ---
+// Dial code, name, shortest and longest number behind the dial code, and the prefix dialled within the country.
+// Italy, Spain and others have none: a leading 0 belongs to the number there.
 const PHONE_COUNTRIES = [
-  ['1', 'US / Canada', 10, 10], ['1242', 'Bahamas', 10, 10], ['44', 'United Kingdom', 10, 10], ['49', 'Germany', 10, 11],
-  ['33', 'France', 9, 9], ['39', 'Italy', 9, 10], ['34', 'Spain', 9, 9], ['61', 'Australia', 9, 9], ['81', 'Japan', 10, 11],
-  ['86', 'China', 11, 11], ['91', 'India', 10, 10], ['7', 'Russia / Kazakhstan', 10, 10], ['55', 'Brazil', 10, 11],
-  ['52', 'Mexico', 10, 10], ['27', 'South Africa', 9, 9], ['20', 'Egypt', 10, 10], ['234', 'Nigeria', 10, 10],
-  ['92', 'Pakistan', 10, 10], ['62', 'Indonesia', 10, 12], ['90', 'Türkiye', 10, 10], ['48', 'Poland', 9, 9],
-  ['82', 'South Korea', 10, 11], ['65', 'Singapore', 8, 8], ['64', 'New Zealand', 8, 10], ['353', 'Ireland', 9, 9],
-  ['47', 'Norway', 8, 8], ['45', 'Denmark', 8, 8], ['358', 'Finland', 9, 10], ['46', 'Sweden', 9, 9], ['41', 'Switzerland', 9, 9],
-  ['43', 'Austria', 10, 10], ['32', 'Belgium', 9, 9], ['31', 'Netherlands', 9, 9], ['351', 'Portugal', 9, 9], ['30', 'Greece', 10, 10],
-  ['420', 'Czechia', 9, 9], ['36', 'Hungary', 9, 9], ['40', 'Romania', 9, 9], ['380', 'Ukraine', 9, 9], ['972', 'Israel', 9, 9],
-  ['966', 'Saudi Arabia', 9, 9], ['971', 'UAE', 9, 9], ['54', 'Argentina', 10, 10], ['56', 'Chile', 9, 9], ['57', 'Colombia', 10, 10],
-  ['51', 'Peru', 9, 9], ['254', 'Kenya', 9, 9], ['255', 'Tanzania', 9, 9], ['216', 'Tunisia', 8, 8], ['212', 'Morocco', 9, 9],
+  ['1', 'US / Canada', 10, 10, '1'], ['1242', 'Bahamas', 10, 10, '1'], ['44', 'United Kingdom', 9, 10, '0'], ['49', 'Germany', 7, 12, '0'],
+  ['33', 'France', 9, 9, '0'], ['39', 'Italy', 6, 11], ['34', 'Spain', 9, 9], ['61', 'Australia', 9, 9, '0'], ['81', 'Japan', 9, 10, '0'],
+  ['86', 'China', 9, 11, '0'], ['91', 'India', 10, 10, '0'], ['7', 'Russia / Kazakhstan', 10, 10, '8'], ['55', 'Brazil', 10, 11, '0'],
+  ['52', 'Mexico', 10, 10], ['27', 'South Africa', 9, 9, '0'], ['20', 'Egypt', 8, 10, '0'], ['234', 'Nigeria', 8, 10, '0'],
+  ['92', 'Pakistan', 9, 10, '0'], ['62', 'Indonesia', 8, 12, '0'], ['90', 'Türkiye', 10, 10, '0'], ['48', 'Poland', 9, 9],
+  ['82', 'South Korea', 8, 11, '0'], ['65', 'Singapore', 8, 8], ['64', 'New Zealand', 8, 10, '0'], ['353', 'Ireland', 7, 9, '0'],
+  ['47', 'Norway', 8, 8], ['45', 'Denmark', 8, 8], ['358', 'Finland', 7, 10, '0'], ['46', 'Sweden', 7, 10, '0'], ['41', 'Switzerland', 9, 9, '0'],
+  ['43', 'Austria', 7, 13, '0'], ['32', 'Belgium', 8, 9, '0'], ['31', 'Netherlands', 9, 9, '0'], ['351', 'Portugal', 9, 9], ['30', 'Greece', 10, 10],
+  ['420', 'Czechia', 9, 9], ['36', 'Hungary', 8, 9, '06'], ['40', 'Romania', 9, 9, '0'], ['380', 'Ukraine', 9, 9, '0'], ['972', 'Israel', 8, 9, '0'],
+  ['966', 'Saudi Arabia', 8, 9, '0'], ['971', 'UAE', 8, 9, '0'], ['54', 'Argentina', 10, 11, '0'], ['56', 'Chile', 9, 9], ['57', 'Colombia', 10, 10],
+  ['51', 'Peru', 8, 9, '0'], ['254', 'Kenya', 9, 9, '0'], ['255', 'Tanzania', 9, 9, '0'], ['216', 'Tunisia', 8, 8], ['212', 'Morocco', 9, 9, '0'],
 ];
+const countryLabel = country => `${country[1]} (+${country[0]})`;
+// Bahamas and the US share the dial code 1. 242 is the area code of the Bahamas.
+const northAmerica = digits => PHONE_COUNTRIES[digits.startsWith('242') ? 1 : 0];
+function nationalNumber(digits, [dial, , , , trunk = '']) {
+  if (dial.startsWith('1')) return digits.length === 11 && digits[0] === '1' ? digits.slice(1) : digits.length === 7 && dial === '1242' ? '242' + digits : digits;
+  if (trunk === '8') return digits.length === 11 && /^[78]/.test(digits) ? digits.slice(1) : digits;
+  return trunk && digits.startsWith(trunk) ? digits.slice(trunk.length) : digits;
+}
+function nationalFormat(digits, [dial, , , , trunk = '']) {
+  if (dial.startsWith('1') && digits.length === 10) return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+  if (dial === '55' && digits.length >= 10) return `(${digits.slice(0, 2)}) ${digits.slice(2, -4)}-${digits.slice(-4)}`;
+  // Chinese mobile numbers are dialled as they are.
+  return (dial.startsWith('1') || dial === '86' && /^1\d{10}$/.test(digits) ? '' : trunk) + digits;
+}
 tools['phone-formatter'] = tool('Parse and format phone numbers in E.164 and international styles.', [
-  text('input', 'Phone number', '+44 20 7946 0018'), choice('defaultCountry', 'If no country code is given, treat as', PHONE_COUNTRIES.map(c => `${c[1]} (+${c[0]})`)),
+  text('input', 'Phone number', '+44 20 7946 0018'), choice('defaultCountry', 'If no country code is given, treat as', PHONE_COUNTRIES.map(countryLabel)),
 ], ({ input, defaultCountry }) => {
-  let digits = String(input).replace(/[^\d+]/g, '');
-  let dial = null, country = null;
-  if (digits.startsWith('+') || digits.startsWith('00')) {
-    const intl = digits.startsWith('00') ? digits.slice(2) : digits.slice(1);
-    const match = [...PHONE_COUNTRIES].sort((a, b) => b[0].length - a[0].length).find(c => intl.startsWith(c[0]));
-    if (!match) throw new Error('Unknown country dial code. Check the number and try again.');
-    [dial, country] = [match[0], match];
-    digits = intl.slice(dial.length);
+  let source = String(input).trim();
+  // "Fax 22334455" is no extension: no letter stands before the "x" of one, and a number stands in front of it.
+  let extension = source.match(/(?:(?<!\p{L})(?:ext(?:ension)?|x)|#)\s*[.:=]?\s*(\d{1,8})$/iu);
+  if (extension && !/\d/.test(source.slice(0, extension.index))) extension = null;
+  if (extension) source = source.slice(0, extension.index);
+  const chosen = PHONE_COUNTRIES.find(c => countryLabel(c) === defaultCountry) || PHONE_COUNTRIES[0];
+  let digits = source.replace(/[^\d+]/g, '');
+  const prefix = digits.match(chosen[0].startsWith('1') ? /^(?:\++|00|011)/ : /^(?:\++|00)/)?.[0];
+  let country = chosen;
+  if (prefix) {
+    // "+44 (0)20" shows the prefix for calls within the country, which is left out after the dial code.
+    const shown = /\(\s*0\s*\)/;
+    digits = source.replace(shown, '').replace(/\D/g, '').slice(prefix.startsWith('+') ? 0 : prefix.length);
+    country = digits.startsWith('1') ? northAmerica(digits.slice(1))
+      : [...PHONE_COUNTRIES].sort((a, b) => b[0].length - a[0].length).find(c => digits.startsWith(c[0]));
+    if (!country) throw new Error('Unknown country dial code. Check the number and try again.');
+    digits = digits.slice(country[0].startsWith('1') ? 1 : country[0].length);
+    if (country[4]?.startsWith('0') && digits.startsWith(country[4])) digits = digits.slice(country[4].length);
+    // In Italy that 0 belongs to a landline number. Mobile numbers begin with 3 and have none.
+    if (country[0] === '39' && shown.test(source) && !/^[03]/.test(digits)) digits = '0' + digits;
   } else {
-    const def = PHONE_COUNTRIES.find(c => `${c[1]} (+${c[0]})` === defaultCountry) || PHONE_COUNTRIES[0];
-    dial = def[0]; country = def;
-    digits = digits.startsWith('0') ? digits.slice(1) : digits;
+    digits = nationalNumber(digits.replaceAll('+', ''), chosen);
+    if (chosen[0].startsWith('1') && digits.length === 10) country = northAmerica(digits);
   }
+  if (!digits) throw new Error('Enter a phone number.');
+  const dial = country[0].startsWith('1') ? '1' : country[0];
   const [, cname, minLen, maxLen] = country;
   const validLen = digits.length >= minLen && digits.length <= maxLen;
-  const groups = [];
-  for (let i = 0; i < digits.length; i += 3) groups.push(digits.slice(i, i + 3));
+  // North American numbers are written 3-3-4, others in threes without a single digit at the end.
+  const groups = dial === '1' && digits.length === 10 ? [digits.slice(0, 3), digits.slice(3, 6), digits.slice(6)] : digits.match(/\d{1,3}/g);
+  if (groups.length > 1 && groups.at(-1).length === 1) groups.splice(-2, 2, groups.at(-2) + groups.at(-1));
   const international = `+${dial} ${groups.join(' ')}`;
-  const national = `0${digits}`;
+  const national = nationalFormat(digits, country);
   const e164 = `+${dial}${digits}`;
   return {
-    text: `E.164: ${e164}\nInternational: ${international}\nNational: ${national}\nCountry: ${cname}\nLength check: ${validLen ? 'valid length' : `unexpected — expected ${minLen === maxLen ? maxLen : `${minLen}-${maxLen}`} national digits, got ${digits.length}`}`,
+    text: `E.164: ${e164}\nInternational: ${international}\nNational: ${national}\n${extension ? `Extension: ${extension[1]}\n` : ''}Country: ${cname}\nLength check: ${validLen ? 'valid length' : `unexpected — expected ${minLen === maxLen ? maxLen : `${minLen}-${maxLen}`} national digits, got ${digits.length}`}`,
     stats: { Country: cname, E164: e164, Valid: validLen ? 'Yes' : 'Check length' },
   };
 });

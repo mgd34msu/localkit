@@ -4,18 +4,64 @@ import { UNSPACED } from './words.js';
 
 // ---- Mail addresses ----
 
-const mail = /(?<=([\p{L}\p{M}\p{N}_.%+'’&-]+))@((?:[\p{L}\p{N}_][\p{L}\p{M}\p{N}_-]*\.)+[\p{L}\p{N}][\p{L}\p{M}\p{N}-]*)/gu;
+// Patterns that look behind them name a character first. Engines of 2024 look back from every position otherwise.
+const mail = /@(?<=([\p{L}\p{M}\p{N}_.%+'’&-]+)@)((?:[\p{L}\p{N}_][\p{L}\p{M}\p{N}_-]*\.)+[\p{L}\p{N}][\p{L}\p{M}\p{N}-]*)/gu;
 // "写信给bob@example.com谢谢": text of a script without spaces that touches a Latin address is not part of it.
 const touchingBefore = new RegExp(`^.*[${UNSPACED}](?=[a-z\\d][\\w.%+'’&-]*$)`, 'isu');
-const touchingAfter = new RegExp(`(?<=\\.[a-z]{2,})[${UNSPACED}].*$`, 'isu');
+const touchingAfter = new RegExp(`[${UNSPACED}](?<=\\.[a-z]{2,}.).*$`, 'isu');
+// A drive or a network folder: the backslash behind it stands in front of a name.
+const rootedPath = /(?:(?<![\p{L}\p{N}])[A-Za-z]:|(?<![^\s"'(<=])\\\\[\p{L}\p{N}_.$-]+)\\(?!\\)(?:[^\\\n"<>|,;:]+\\(?!\\))*$/u;
+// A domain in capitals with a folder, as in "CORP\rnd\". JSON and source code have lines such as "NOTE\nSent to\n" too.
+const domainPath = /(?<![^\s"'(<=])(?=[\p{N}_-]*\p{Lu})[\p{Lu}\p{N}_-]{2,}\\(?!\\)(?:[^\\\n"<>|,;:]+\\(?!\\))+$/u;
+// Tells whether a position lies in a string in double quotation marks (1), in single ones or backticks (2), both or neither.
+// A mark behind a letter or number is an inch sign or an apostrophe unless a string is open, and an apostrophe in front of
+// a letter closes none. The text is read once, however many positions are asked for.
+function quoteReader(text) {
+  const changes = [0], states = [0];
+  let double = false, single = '';
+  for (const { 0: mark, index } of text.matchAll(/\\.|["'`\n]/g)) {
+    if (mark.length > 1) continue;
+    const opens = !/[\p{L}\p{N}]/u.test(text[index - 1] ?? '');
+    if (mark === '\n') { double = false; single = ''; }
+    else if (mark === '"') { if (double || opens) double = !double; }
+    else if (!single) { if (opens) single = mark; }
+    else if (mark === single && !/\p{L}/u.test(text[index + 1] ?? '')) single = '';
+    changes.push(index + 1);
+    states.push((double ? 1 : 0) | (single ? 2 : 0));
+  }
+  return (at) => {
+    let low = 0, high = changes.length - 1;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (changes[middle] <= at) low = middle;
+      else high = middle - 1;
+    }
+    return states[low];
+  };
+}
+// Whether a backslash in front of this position begins an escape, and not a name as in "DOMAIN\robert@corp.com".
+function writtenBreak(text, at, quoted) {
+  let slashes = 0;
+  while (text[at - slashes - 1] === '\\') slashes++;
+  if (!(slashes % 2)) return false;
+  const start = at - slashes, before = text.slice(Math.max(0, start - 500), start);
+  if (rootedPath.test(before + '\\')) return false;
+  // Inside a quoted string, a single backslash behind capitals is far more often an escape than a folder.
+  if (domainPath.test(before + '\\')) return quoted(start) > 0;
+  // Behind punctuation or another escape, and anywhere inside a string in double quotation marks. In single ones,
+  // "DOMAIN\robert" is a single word, and "Sent to\n" is not.
+  return !/[\p{L}\p{N}_$.-]$/u.test(before) || /\\(?:[nrt]|u[\da-f]{4})[^\\\s]{0,40}$/i.test(before)
+    || (quoted(start) & 1) > 0 || (quoted(start) & 2) > 0 && /['`][^'`\n]*\s[^\\\s'`]*$/.test(before);
+}
 export function findEmails(text) {
   const found = [];
-  let last = 0;
+  let last = 0, quotes;
+  const quoted = (at) => (quotes ??= quoteReader(text))(at);
   for (const match of text.matchAll(mail)) {
     let local = match[1].slice(Math.max(0, match[1].length - (match.index - last)));
     // "see...bob@x.com" starts after the dots. Two dots belong to the address: some phone companies gave out such names.
     // The "n" in front of an address may belong to a line break written as \n.
-    if (text[match.index - local.length - 1] === '\\') local = local.replace(/^[nrt](?=[\p{L}\p{N}])/u, '');
+    if (writtenBreak(text, match.index - local.length, quoted)) local = local.replace(/^[nrt](?=[\p{L}\p{N}])/u, '');
     local = local.replace(touchingBefore, '').replace(/^.*\.{3,}/s, '').replace(/^[^\p{L}\p{N}_+]+/u, '');
     let domain = match[2].replace(touchingAfter, '');
     while (/-$/.test(domain)) domain = domain.slice(0, -1);
@@ -195,23 +241,29 @@ const MONTH = `(?:${[
 const DAY = '(?:0?[1-9]|[12]\\d|3[01])';
 // Only offsets that exist, so that +1415 555 1234 stays a phone number.
 const OFFSET = '(?:0\\d:?(?:00|15|30|45)|10:?[03]0|1[1-4]:?00|12:?45|13:45)(?!\\d)';
-const ZONE = `(?:Z\\b| ?(?:UTC|GMT)\\b|[+-]\\d{2}(?::?\\d{2})?(?![\\d-])| [+-]${OFFSET})?`;
+// The digits of an offset without a space, taken whole or not at all, also in front of the "/" of an interval. Four digits
+// without a colon end at 14 hours, so that "-2026/01/05" is a date. Two digits are none in "-12/03/2026".
+const HOURS = '(?:\\d{2}:\\d{2}(?!\\d)|(?:0\\d|1[0-4])\\d{2}(?!\\d)|\\d{2}(?![\\d-]|:\\d|/\\d{1,2}/\\d))';
+const ZONE = `(?:Z\\b| ?(?:UTC|GMT)\\b|[+-]${HOURS}| [+-]${OFFSET})?`;
 // Fractions of a second: up to nine digits after a full stop. After a comma only the three digits that log files write,
 // because in a table the comma starts the next column. No fraction runs into a longer number such as 555-123-4567 or 612 345 678.
 const NO_NUMBER = '(?!\\d|[./]\\d|-(?!(?:0\\d|1[0-2]):?\\d{2}(?!\\d))\\d|[ .()-]{1,3}\\d{3}[ .-]\\d{4}(?!\\d))';
 const FRACTION = `(?:\\.\\d{1,9}${NO_NUMBER}|,\\d{3}${NO_NUMBER}(?![ ./-]{1,3}(?:\\d{6}|\\d+[ ./-]{1,3}\\d))(?!,\\S|[ \\t]*(?:[\\r\\n]|$)))?`;
 // "10:30-11:30" after a space is a time range, so an offset with a minus sign needs seconds in front of it.
-const clock = fraction => `(?:T\\d{2}:\\d{2}(?::\\d{2}${fraction})?(?!\\d)${ZONE}| \\d{2}:\\d{2}(?::\\d{2}${fraction}(?!\\d)${ZONE}|(?!\\d)(?:Z\\b| ?(?:UTC|GMT)\\b|\\+\\d{2}(?::?\\d{2})?(?![\\d-])| \\+${OFFSET})?))`;
+const clock = fraction => `(?:T\\d{2}:\\d{2}(?::\\d{2}${fraction})?(?!\\d)${ZONE}| \\d{2}:\\d{2}(?::\\d{2}${fraction}(?!\\d)${ZONE}|(?!\\d)(?:Z\\b| ?(?:UTC|GMT)\\b|\\+${HOURS}| \\+${OFFSET})?))`;
 const ISO_DAY = '-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])';
 const short = (separator, year) => `(?:(?:0?[1-9]|1[0-2])${separator}${DAY}|${DAY}${separator}(?:0?[1-9]|1[0-2]))${separator}${year}`;
 const SLASHED = short('/', '(?:\\d{4}|\\d{2})'), LONG_YEAR = short('-', '\\d{4}'), SHORT_YEAR = short('-', '\\d{2}'), DASHED = `(?:${LONG_YEAR}|${SHORT_YEAR})`;
 const TIME = '(?:[01]\\d|2[0-3])(?::[0-5]\\d(?::[0-5]\\d)?|\\.[0-5]\\d(?:\\.[0-5]\\d)?)';
 // A hyphen may join two dates, or a date and a time. Longer rows such as 01-02-03-04-05 are not dates.
 const ANY_DAY = `(?:\\d{4}${ISO_DAY}|${SLASHED}|${DASHED})`;
+// The time behind a date written year first, with its zone. A date may be joined to it by "/" or "-".
+const WITH_TIME = '(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:[.,]\\d+)?)?(?:Z|[+-]\\d{2}(?::?\\d{2})?)?)';
 const date = new RegExp([
   `(?<!\\d)\\d{4}${ISO_DAY}(?!\\d)${clock(FRACTION)}?`,
-  `(?<!\\d|\\d/)${SLASHED}(?!\\d|/\\d)`,
-  `(?:(?<!\\d|\\d[/-])|(?<=(?<!\\d|\\d-)${ANY_DAY}-))${LONG_YEAR}(?!\\d)`,
+  // A slash may join a date written year first, also one with a time, and one written otherwise: 2024-01-05/12/03/2026.
+  `(?:(?<!\\d|\\d/)|(?<=(?<!\\d)\\d{4}${ISO_DAY}${WITH_TIME}?/))${SLASHED}(?!\\d|/\\d)`,
+  `(?:(?<!\\d|\\d[/-])|(?<=(?<!\\d|\\d-)${ANY_DAY}-)|(?<=(?<!\\d)\\d{4}${ISO_DAY}${WITH_TIME}-))${LONG_YEAR}(?!\\d)`,
   `(?:(?<!\\d|\\d[/-])|(?<=(?<!\\d|\\d-)${SHORT_YEAR}-))${SHORT_YEAR}(?!\\d|/\\d|-(?!${ANY_DAY}(?!\\d|-\\d)|${TIME})\\d)`,
   `\\b${MONTH}\\s+${DAY}(?:st|nd|rd|th)?,?\\s+\\d{4}\\b`,
   `(?<!\\d)${DAY}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH},?\\s+\\d{4}\\b`,
@@ -372,7 +424,7 @@ export function hasCheckDigit(digits) {
   return sum % 10 === 0;
 }
 // Words in front of a number that is no phone number. "To order", "in any case" and "caller ID" say nothing of the kind.
-const reference = /(?:^|[^\p{L}])(?:(?<!\bto\s+)orders?|tickets?|invoices?|(?<!\b(?:in|any|no|this|that|which|either|each|every|most|some|all|worst|best)\s+)cases?|ref(?:erence)?|serial|(?<!\b(?:caller|phone|mobile|whats ?app|viber|sms|fax)[\s_-]*)id|sku|tracking|part|item)[\s\0:#.,-]*(?:(?:no|nr|numbers?|id)[\s\0:#.,-]*)?$/iu;
+const reference = /(?:^|[^\p{L}])(?:(?<!\bto\s+)orders?|tickets?|invoices?|(?<!\b(?:in|any|no|this|that|which|either|each|every|most|some|all|worst|best)\s+)cases?|ref(?:erence)?|serial|(?<!\b(?:caller|contact|phone|mobile|whats ?app|viber|sms|fax)[\s_-]*)id|sku|tracking|part|item)[\s\0:#.,-]*(?:(?:no|nr|numbers?|id)[\s\0:#.,-]*)?$/iu;
 const tradeNumber = /(?:^|[^\p{L}])(?:isbn|ean|upc|gtin)(?:[ -]?1[0-4])?[\s\0:#.,-]*(?:(?:no|nr|numbers?)[\s\0:#.,-]*)?$/iu;
 const inFront = (text, index) => text.slice(Math.max(0, index - 60), index);
 // How many groups at the start of a row belong to such a number. An order number is one plain row of digits: "Tickets: 030 12345678"
@@ -381,12 +433,19 @@ function referenceGroups(before, groups) {
   // "order 1234 0171 1234567" is a short order number and a phone number.
   if (reference.test(before)) return /^[1-9]\d{6}/.test(groups[0].digits) || /^[1-9]\d{3}/.test(groups[0].digits) && /^0[1-9]\d/.test(groups[1]?.digits) ? 1 : 0;
   if (!tradeNumber.test(before)) return 0;
+  // "ISBN 555-123-4567": ten digits written like a phone number that are no ISBN by their check digit are one.
+  const isbn = /isbn[^\p{L}]*(?:(?:no|nr|numbers?)[^\p{L}]*)?$/iu.test(before);
+  const isPhone = count => {
+    const value = groups.slice(0, count).map(group => group.digits);
+    const digits = value.join(''), shape = value.map(group => group.length).join('-');
+    return digits.length === 10 && (NORTH_AMERICA.test(shape) || count === 1) && !(isbn && Array.from(digits).reduce((sum, digit, i) => sum + digit * (10 - i), 0) % 11 === 0);
+  };
   let digits = '', found = 0;
   for (let i = 0; i < groups.length && digits.length < 14; i++) {
     digits += groups[i].digits;
     if ([8, 9, 10, 12, 13, 14].includes(digits.length) && !(found && /^0/.test(groups[i].digits) && groups[i].digits.length > 1)) found = i + 1;
   }
-  return found;
+  return isPhone(found) ? 0 : found;
 }
 
 // Rows of digits. A letter in front belongs to the number only in the Latin alphabet (A4, SKU123): Chinese and Japanese
@@ -553,17 +612,22 @@ const amount = /[$€£¥￥₹₩₽](?:[1-9]\d{0,2}(?:(?:([\u00a0\u2009\u202f.
 // digits are a phone number unless a decimal part, a currency or a unit follows.
 const CURRENCY = '[$€£¥￥₹₩₽₺₪₴฿]|(?:EUR|USD|GBP|CHF|JPY|CNY|SEK|NOK|DKK|PLN|CZK|RUB|CAD|AUD|INR|euros?|dollars?|francs?|Kč|kr|zł|руб)(?!\\p{L})';
 const UNIT = '[%‰°]|(?:[kcmµ]?m[²³23]?|km/h|ha|[kmµ]?g|t|[cmh]?l|[kMGT]?(?:i?B|bit|W|Wh|Hz|J|V)|kcal|s|ms|h|min|people|inhabitants|personnes|habitants|hab|Einwohner|Menschen|Stück|times|fois|чел)(?![\\p{L}\\p{N}])';
-const fixedAmount = new RegExp(`(?<![\\p{N}.,]|[+(]\\d*|(?:\\+\\d+|\\(\\d+\\)|(?<!\\d)0\\d*|\\d(?=[\\u00a0\\u2009\\u202f]))[ \\u00a0\\u2009\\u202f.-])[1-9](?:`
+// The rest of a phone number, which shows that the digits in front of it are no amount unless they are round thousands: "8 916 123-45-67",
+// "91 123 45 67", "10 123 456 78" and "1 800 555 0199", with a fixed space behind the first group. Four digits behind a hyphen
+// count only after two such groups, as in "1 800 555-0199": "2 500-3500 €" is a range of amounts.
+const PHONE_TAIL = '[-\\u2011–]\\d\\d[-\\u2011–]\\d\\d(?!\\d)|(?<=\\d(?:[ \\u00a0\\u2009\\u202f]\\d{3}){2})[-\\u2011–]\\d{4}(?!\\d)|(?:[ \\u00a0\\u2009\\u202f]\\d{3})*[ \\u00a0\\u2009\\u202f]\\d\\d(?![\\p{L}\\p{N}]|[.,]\\d)|[ \\u00a0\\u2009\\u202f]\\d{3}[ \\u00a0\\u2009\\u202f-]\\d{4}(?!\\d)';
+// Nor is there an amount in a number that began with "+": "+34 612 345 678".
+const fixedAmount = new RegExp(`(?<!\\p{N})(?=[1-9])(?<!\\+\\d[\\d \\u00a0\\u2009\\u202f]{0,18})(?<![\\p{N}.,]|[+(]\\d*|(?:\\+\\d+|\\(\\d+\\)|(?<!\\d)0\\d*|\\d(?=[\\u00a0\\u2009\\u202f]))[ \\u00a0\\u2009\\u202f.-])[1-9](?:`
   + '\\d{0,2}(?:([\\u2009\\u202f])\\d{3})(?:\\1\\d{3})*|\\d?(?:\\u00a0\\d{3})+|\\d{0,2}(?:\\u00a0\\d{3})+'
-  + `(?=[.,]\\d{1,2}(?!\\d)|[ \\u00a0\\u2009\\u202f]?(?:${CURRENCY}|${UNIT})))(?:[.,]\\d+)?(?![\\u00a0\\u2009\\u202f]?\\d)`, 'gu');
+  + `(?=[.,]\\d{1,2}(?!\\d)|[ \\u00a0\\u2009\\u202f]?(?:${CURRENCY}|${UNIT})))(?:[.,]\\d+)?(?![\\u00a0\\u2009\\u202f]?\\d|(?<![\\u00a0\\u2009\\u202f]000)(?:${PHONE_TAIL}))`, 'gu');
 // 1,234.50 as in "1,234.50 0171 1234567".
 const commaAmount = /(?<![\d.,])\d{1,3}(?:,\d{3})+\.\d{1,2}(?![\d.])/g;
 // A line break or tab written as \n or \t in JSON, source code and logs.
 const writtenOut = /\\(?:[nrt]|u[\da-f]{4}|x[\da-f]{2})/gi;
 // Digits after an underscore, as in file_202401051030.log, belong to a file name or an identifier.
-const inFileName = /(?<=[\p{L}\p{N}]_+)\d+(?:[.-]\d+)*/gu;
+const inFileName = /\d(?<=[\p{L}\p{N}]_+\d)\d*(?:[.-]\d+)*/gu;
 // 0171/1234567 and +49 171/1234567, but not 012/2024.
-const slash = /(?<=(?<![\d/])(?:0\d{2,5}|\+\d{1,3}[ -]?(?:\(0\) ?)?\d{2,5}) ?)\/(?= ?\d{2})(?! ?(?:19|20)\d\d(?!\d))/g;
+const slash = /\/(?<=(?<![\d/])(?:0\d{2,5}|\+\d{1,3}[ -]?(?:\(0\) ?)?\d{2,5}) ?\/)(?= ?\d{2})(?! ?(?:19|20)\d\d(?!\d))/g;
 export const findPhones = text => phonesIn(blank(text).replace(amount, zeros).replace(commaAmount, zeros).replace(inFileName, zeros).replace(slash, '-'))
   .map(({ index, text: { length } }) => ({ index, text: text.substr(index, length) }));
 

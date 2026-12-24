@@ -1,6 +1,9 @@
 import { text, field, number, choice, toggle, files, tool, lines, utf8, download, basename, localDate } from './schema.js';
 import { exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readableText, showMarkdown, tableGrid } from '../shared/render.js';
 import { markdownToDocx, xmlText } from '../shared/docx.js';
+import { diffTextLines } from '../shared/diff.js';
+import { beginning, breather, pdfText } from '../shared/pdf-text.js';
+import { findHashtags } from '../shared/social-text.js';
 import { characters, countCharacters, words, countWords, isKeyword, sentences, capitalize, titleCase, sentenceCase, stripAccents, nameParts, slug } from '../shared/words.js';
 import { findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, redact } from '../shared/extract.js';
 
@@ -66,7 +69,7 @@ const transforms = {
   }],
   'extract-urls': ['Collect web links from text.', value => unique(findLinks(value))],
   'extract-emails': ['Collect email addresses from text.', value => unique(findEmails(value))],
-  'extract-hashtags': ['Collect hashtags from text.', value => [...new Set(value.normalize('NFC').match(/#[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*(?:[\u200c\u200d][\p{L}\p{N}\p{M}_]+)*/gu) || [])].join('\n')],
+  'extract-hashtags': ['Collect hashtags from text.', value => unique(findHashtags(value.normalize('NFC')))],
   'extract-mentions': ['Collect usernames marked with @.', value => [...new Set(value.normalize('NFC').match(/(?<![^\s([{"'“‘«,;:])@[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*(?:\.[\p{L}\p{N}\p{M}_]+)*/gu) || [])].join('\n')],
   'extract-numbers': ['Collect signed numbers and decimals.', value => values(findNumbers(value)).join('\n')],
   'extract-phone-numbers': ['Collect phone-like strings from text.', value => values(findPhones(value)).join('\n')],
@@ -190,7 +193,7 @@ tools['markdown-toc'] = tool('Build a linked table of contents from Markdown hea
 }, { live: true });
 export const diffTool = tool('Compare two versions and see additions and removals.', [text('before', 'Original'), text('after', 'Changed'), choice('mode', 'Compare by', ['Lines', 'Words', 'Characters'])], async ({ before, after, mode }) => {
   const diff = await import('diff');
-  const parts = ({ Lines: diff.diffLines, Words: diff.diffWordsWithSpace, Characters: diff.diffChars })[mode](before, after);
+  const parts = mode === 'Lines' ? await diffTextLines(before, after) : (mode === 'Words' ? diff.diffWordsWithSpace : diff.diffChars)(before, after);
   return { diff: parts, stats: { Added: parts.filter(part => part.added).reduce((sum, part) => sum + part.count, 0), Removed: parts.filter(part => part.removed).reduce((sum, part) => sum + part.count, 0) } };
 });
 for (const id of ['text-diff', 'diff-checker', 'markdown-diff']) tools[id] = diffTool;
@@ -220,7 +223,7 @@ const invisibleName = code => invisibleNames[code] || (code < 32 || code >= 0x7f
 // Joiners that belong to the text: inside joined emoji, and between letters of scripts whose spelling needs them.
 const JOINING = '[\\p{Script=Arabic}\\p{Script=Syriac}\\p{Script=Mongolian}\\p{Script=Nko}\\p{Script=Devanagari}\\p{Script=Bengali}\\p{Script=Gurmukhi}\\p{Script=Gujarati}\\p{Script=Oriya}\\p{Script=Tamil}\\p{Script=Telugu}\\p{Script=Kannada}\\p{Script=Malayalam}\\p{Script=Sinhala}\\p{Script=Khmer}\\p{Script=Myanmar}\\p{Script=Tibetan}]';
 const VIRAMA = '[\\u094d\\u09cd\\u0a4d\\u0acd\\u0b4d\\u0bcd\\u0c4d\\u0ccd\\u0d4d\\u0dca]';
-const joiner = new RegExp(`(?<=[\\p{Extended_Pictographic}\\p{Emoji_Modifier}]\\ufe0f?)\\u200d(?=\\p{Extended_Pictographic})|(?<=${JOINING}\\p{M}*)[\\u200c\\u200d](?=${JOINING})|(?<=${VIRAMA})\\u200d`, 'gu');
+const joiner = new RegExp(`(?<=[\\p{Extended_Pictographic}\\p{Emoji_Modifier}]\\ufe0f?)\\u200d(?=\\p{Extended_Pictographic})|[\\u200c\\u200d](?<=${JOINING}\\p{M}*.)(?=${JOINING})|(?<=${VIRAMA})\\u200d`, 'gu');
 // One variation selector after a character chooses how it looks, and the flags of England, Scotland and Wales are spelled with tags.
 const wanted = /(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}])[\ufe0e\ufe0f]|(?<=[\d#*])\ufe0f(?=\u20e3)|(?<=[\p{Script=Han}\p{Sm}])[\ufe00-\ufe0f]|(?<=\p{Script=Han})[\u{e0100}-\u{e01ef}]|(?<=\p{Script=Mongolian})[\u180b-\u180d\u180f]|(?<=\u{1f3f4})\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}/gu;
 tools['invisible-char-inspector'] = tool('Find invisible and format characters, and download a cleaned copy.', [input], ({ input: value }) => {
@@ -288,7 +291,7 @@ tools['text-summarizer'] = tool('Extract the most important sentences by word fr
   });
   const chosen = [...scored].sort((a, b) => b.score - a.score).slice(0, Number(count)).sort((a, b) => a.index - b.index);
   const keywords = [...frequencies.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([word]) => word);
-  return { stats: { Sentences: found.length, Kept: chosen.length }, text: chosen.map(item => item.sentence).join(' ').replace(/(?<=[。！？][」』”’）]*) /g, ''), note: 'Keywords: ' + (keywords.join(', ') || 'none') };
+  return { stats: { Sentences: found.length, Kept: chosen.length }, text: chosen.map(item => item.sentence).join(' ').replace(/ (?<=[。！？][」』”’）]* )/g, ''), note: 'Keywords: ' + (keywords.join(', ') || 'none') };
 });
 tools['keyword-extractor'] = tool('Rank keywords by TF in one text, or TF-IDF across documents separated by ---DOC---.', [choice('mode', 'Mode', ['Single text (TF)', 'Multiple documents (TF-IDF)']), input, number('count', 'Keywords', 15, { min: 1, max: 100 })], ({ mode, input: value, count }) => {
   const termsOf = text => words(text.toLowerCase()).filter(word => !stopwords.has(word) && isKeyword(word));
@@ -329,60 +332,123 @@ for (const [id, description, find, label, plural] of extractorSpecs) {
     return { stats: { [plural + ' found']: counts.size }, table: counts.size ? { headers: [label, 'Count'], rows: [...counts] } : undefined, text: counts.size ? [...counts.keys()].join('\n') : none };
   }, { live: true });
 }
+// The fields of one CSV line, or nothing when a quoted field is not closed or is followed by other text.
+function csvFields(line) {
+  const field = /\s*(?:"((?:[^"]|"")*)"\s*|((?:[^,"\s][^,]*)?))(,|$)/y;
+  const fields = [];
+  for (;;) {
+    const match = field.exec(line);
+    if (!match) return null;
+    fields.push(match[1] !== undefined ? match[1].replaceAll('""', '"') : match[2].trim());
+    if (!match[3]) return fields;
+  }
+}
+// What one line asks to find and replace: "find => replacement", or two CSV fields. Nothing when it asks neither.
+function replacePair(line) {
+  const arrow = line.indexOf('=>');
+  const fields = line.startsWith('"') || arrow < 0 ? csvFields(line) : null;
+  const pair = fields ? fields.length === 2 && fields : arrow >= 0 && [line.slice(0, arrow).trim(), line.slice(arrow + 2).trim()];
+  return pair && pair[0] ? pair : null;
+}
 tools['bulk-replace-csv'] = tool('Apply many find-and-replace pairs (one "find => replacement" per line, or CSV pairs).', [input, text('pairs', 'Pairs, one per line', 'LocalKit => LocalKit Pro\nfast => rapid')], ({ input: value, pairs }) => {
   let output = value;
-  const rows = [];
-  for (const raw of lines(pairs)) {
+  const rows = [], unused = [];
+  for (const [index, raw] of lines(pairs).entries()) {
     const line = raw.trim();
     if (!line) continue;
-    const arrow = line.indexOf('=>');
-    const [find, replacement] = arrow >= 0 ? [line.slice(0, arrow).trim(), line.slice(arrow + 2).trim()] : line.split(',').map(part => part.trim());
-    if (!find) continue;
-    const before = output;
-    output = output.split(find).join(replacement ?? '');
-    const count = (before.length - output.length) / Math.max(1, find.length - (replacement ?? '').length) || (before.split(find).length - 1);
-    rows.push([find, replacement ?? '', Math.max(0, before.split(find).length - 1) || count]);
+    const pair = replacePair(line);
+    if (!pair) { unused.push(`${index + 1} (${line.length > 40 ? beginning(line, 40) + '…' : line})`); continue; }
+    const [find, replacement] = pair, parts = output.split(find);
+    output = parts.join(replacement);
+    rows.push([find, replacement, parts.length - 1]);
   }
-  return { stats: { Pairs: rows.length }, table: { headers: ['Find', 'Replacement', 'Replacements'], rows }, text: output };
+  const note = unused.length ? `Not used: ${unused.length === 1 ? 'line' : 'lines'} ${unused.slice(0, 5).join(', ')}${unused.length > 5 ? ` and ${unused.length - 5} more` : ''}. Write "find => replacement" or "find,replacement" with quotes around text that contains a comma. To delete text, write "find =>".` : undefined;
+  return { stats: { Pairs: rows.length }, table: { headers: ['Find', 'Replacement', 'Replacements'], rows }, text: output, note };
 });
+
+// Braille: letters, digits and the signs of Unified English Braille, grade 1. Signs of two or three cells begin with a
+// cell that is no letter.
 const brailleLetters = { a: '⠁', b: '⠃', c: '⠉', d: '⠙', e: '⠑', f: '⠋', g: '⠛', h: '⠓', i: '⠊', j: '⠚', k: '⠅', l: '⠇', m: '⠍', n: '⠝', o: '⠕', p: '⠏', q: '⠟', r: '⠗', s: '⠎', t: '⠞', u: '⠥', v: '⠧', w: '⠺', x: '⠭', y: '⠽', z: '⠵' };
-const brailleToLetter = Object.fromEntries(Object.entries(brailleLetters).map(([letter, braille]) => [braille, letter]));
-const braillePunctuation = { '.': '⠲', ',': '⠂', '?': '⠦', '!': '⠖', ':': '⠒', ';': '⠆', '-': '⠤', '(': '⠐', ')': '⠐' };
-tools['braille-translator'] = tool('Translate Grade 1 English Braille (letters, digits, basic punctuation).', [choice('mode', 'Direction', ['Text to Braille', 'Braille to Text']), input], ({ mode, input: value }) => {
-  if (mode === 'Braille to Text') {
-    let output = '', numberMode = false;
-    for (const char of value) {
-      if (char === ' ') { output += ' '; numberMode = false; continue; }
-      if (char === '⠼') { numberMode = true; continue; }
-      const letter = brailleToLetter[char];
-      if (letter) { output += numberMode && 'abcdefghij'.includes(letter) ? String('abcdefghij'.indexOf(letter) + 1) : letter; continue; }
-      const punct = Object.entries(braillePunctuation).find(([, braille]) => braille === char && char !== '⠐');
-      output += punct ? punct[0] : char;
-    }
-    return output;
-  }
+const brailleToLetter = new Map(Object.entries(brailleLetters).map(([letter, braille]) => [braille, letter]));
+const brailleSigns = new Map(Object.entries({
+  '.': '⠲', ',': '⠂', '?': '⠦', '!': '⠖', ':': '⠒', ';': '⠆', '-': '⠤', "'": '⠄', '"': '⠠⠶', '“': '⠘⠦', '”': '⠘⠴', '‘': '⠠⠦', '’': '⠠⠴',
+  '(': '⠐⠣', ')': '⠐⠜', '[': '⠨⠣', ']': '⠨⠜', '{': '⠸⠣', '}': '⠸⠜', '<': '⠈⠣', '>': '⠈⠜', '/': '⠸⠌', '\\': '⠸⠡', '|': '⠸⠳',
+  '&': '⠈⠯', '*': '⠐⠔', '@': '⠈⠁', '#': '⠸⠹', '$': '⠈⠎', '%': '⠨⠴', '+': '⠐⠖', '=': '⠐⠶', '_': '⠨⠤', '^': '⠈⠢', '~': '⠈⠔',
+  '€': '⠈⠑', '£': '⠈⠇', '¥': '⠈⠽', '¢': '⠈⠉', '°': '⠘⠚', '×': '⠐⠦', '÷': '⠐⠌', '−': '⠐⠤', '–': '⠠⠤', '—': '⠐⠠⠤', '©': '⠘⠉', '®': '⠘⠗', '™': '⠘⠞',
+}));
+const signsByLength = [...brailleSigns].sort(([, a], [, b]) => b.length - a.length);
+// A digit is written as one of the letters a to j after the number sign, where j stands for 0.
+const digitLetters = 'jabcdefghi';
+function toBraille(value) {
   let output = '', numberMode = false;
-  for (const char of value.toLowerCase()) {
-    if (/[0-9]/.test(char)) {
+  const unknown = new Set();
+  for (const [token] of value.matchAll(/[A-Za-z]+|[\s\S]/gu)) {
+    if (/^[0-9]$/.test(token)) {
       if (!numberMode) { output += '⠼'; numberMode = true; }
-      output += brailleLetters['abcdefghij'[Number(char) % 10]];
+      output += brailleLetters[digitLetters[token]];
       continue;
     }
+    if (/^[A-Za-z]/.test(token)) {
+      // Without the letter sign, a letter from a to j would be read as one more digit.
+      if (numberMode && /^[a-j]/.test(token)) output += '⠰';
+      numberMode = false;
+      const word = token.length > 1 && token === token.toUpperCase();
+      if (word) output += '⠠⠠';
+      for (const letter of token) output += (!word && letter !== letter.toLowerCase() ? '⠠' : '') + brailleLetters[letter.toLowerCase()];
+      continue;
+    }
+    // A full stop or comma does not end a number: 3.14 and 1,000 have one number sign.
+    if (token !== '.' && token !== ',') numberMode = false;
+    const sign = brailleSigns.get(token);
+    if (!sign && !/\s/.test(token)) unknown.add(token);
+    output += sign ?? token;
+  }
+  return { output, unknown: [...unknown] };
+}
+function fromBraille(value) {
+  let output = '', numberMode = false, capitals = false;
+  for (let i = 0; i < value.length;) {
+    const rest = value.slice(i, i + 3);
+    const sign = signsByLength.find(([, cells]) => rest.startsWith(cells));
+    if (sign) {
+      output += sign[0];
+      i += sign[1].length;
+      if (sign[0] !== '.' && sign[0] !== ',') numberMode = false;
+      capitals = false;
+      continue;
+    }
+    const cell = value[i++], next = value[i] ?? '';
+    if (cell === '⠼') { numberMode = true; capitals = false; continue; }
+    if (cell === '⠰' && brailleToLetter.has(next)) { numberMode = false; continue; }
+    if (cell === '⠠') {
+      // ⠠⠠ is a whole word in capitals, ⠠⠄ ends it.
+      if (next === '⠠') { capitals = true; numberMode = false; i++; continue; }
+      if (next === '⠄') { capitals = false; i++; continue; }
+      if (brailleToLetter.has(next)) { output += brailleToLetter.get(next).toUpperCase(); numberMode = false; i++; continue; }
+    }
+    const letter = brailleToLetter.get(cell);
+    if (letter && numberMode && digitLetters.includes(letter)) { output += digitLetters.indexOf(letter); continue; }
     numberMode = false;
-    if (char === ' ') output += ' ';
-    else if (brailleLetters[char]) output += brailleLetters[char];
-    else if (braillePunctuation[char]) output += braillePunctuation[char];
-    else output += '⍰';
+    if (letter) { output += capitals ? letter.toUpperCase() : letter; continue; }
+    capitals = false;
+    output += cell === '⠀' ? ' ' : cell;
   }
   return output;
+}
+tools['braille-translator'] = tool('Translate Grade 1 English Braille (letters, capitals, digits, punctuation).', [choice('mode', 'Direction', ['Text to Braille', 'Braille to Text']), input], ({ mode, input: value }) => {
+  if (mode === 'Braille to Text') return fromBraille(value);
+  const { output, unknown } = toBraille(value);
+  return unknown.length ? { text: output, note: `Left as written, because this Braille table has no cells for them: ${unknown.slice(0, 20).join(' ')}${unknown.length > 20 ? ' …' : ''}` } : output;
 });
 const natoWords = { a: 'Alpha', b: 'Bravo', c: 'Charlie', d: 'Delta', e: 'Echo', f: 'Foxtrot', g: 'Golf', h: 'Hotel', i: 'India', j: 'Juliett', k: 'Kilo', l: 'Lima', m: 'Mike', n: 'November', o: 'Oscar', p: 'Papa', q: 'Quebec', r: 'Romeo', s: 'Sierra', t: 'Tango', u: 'Uniform', v: 'Victor', w: 'Whiskey', x: 'Xray', y: 'Yankee', z: 'Zulu' };
-const natoReverse = Object.fromEntries(Object.entries(natoWords).map(([letter, word]) => [word.toLowerCase(), letter]));
+// "/" stands for a space, so a slash in the text is spelled out. Other common spellings are read as well.
+const natoReverse = new Map([...Object.entries(natoWords).map(([letter, word]) => [word.toLowerCase(), letter]),
+  ['/', ' '], ['slash', '/'], ['alfa', 'a'], ['juliet', 'j'], ['whisky', 'w'], ['x-ray', 'x']]);
 tools['nato-phonetic'] = tool('Spell text with the NATO phonetic alphabet, or decode it back.', [choice('mode', 'Direction', ['Text to NATO', 'NATO to text']), input], ({ mode, input: value }) => {
   if (mode === 'NATO to text') {
-    return value.toLowerCase().split(/\s+/).map(word => natoReverse[word] || word).join('');
+    return lines(value.toLowerCase()).map(line => line.split(/\s+/).filter(Boolean).map(word => natoReverse.get(word) ?? word).join('')).join('\n');
   }
-  return value.toLowerCase().split('').map(char => char === ' ' ? '/' : natoWords[char] || char).join(' ');
+  return lines(value.toLowerCase()).map(line => characters(line).map(char => /^(?!\ufeff)\s$/.test(char) ? '/' : char === '/' ? 'Slash' : Object.hasOwn(natoWords, char) ? natoWords[char] : char).join(' ')).join(' \n ').replace(/\n  /g, '\n ');
 });
 tools['markdown-table-generator'] = tool('Turn CSV or TSV into an aligned Markdown table.', [text('input', 'CSV or TSV', 'Name,City,Score\nAda,London,8\nLin,Oslo,12'), choice('delimiter', 'Delimiter', ['Auto', 'Comma', 'Tab']), toggle('header', 'First row is a header', true)], async ({ input, delimiter, header }) => {
   const delimiterChar = delimiter === 'Comma' ? ',' : delimiter === 'Tab' ? '\t' : (input.split('\n')[0]?.includes('\t') ? '\t' : ',');
@@ -478,56 +544,50 @@ tools['html-table-extractor'] = tool('Extract every table from a saved HTML page
   const { packageFiles } = await import('./files.js');
   return { stats: { Tables: tables.length }, table: { headers: ['Table', 'Rows', 'Columns'], rows: tables.map((table, index) => [index + 1, table.rows.length, grids[index][0]?.length || 0]) }, files: outputs.length > 1 ? [await packageFiles(outputs, 'tables')] : outputs };
 });
-tools['text-pagination'] = tool('Lay long text out as numbered pages in a printable PDF.', [text('input', 'Text to paginate', 'LocalKit prints this page.\n\nSecond paragraph stays together where possible.\n\n' + 'Pack my box with five dozen liquor jugs. '.repeat(4)), field('title', 'Title', 'Notes'), text('headerText', 'Header text (shown under the title)'), field('watermarkText', 'Watermark text (optional)'), field('footerText', 'Footer text (every page)'), number('lines', 'Lines per page', 45, { min: 10, max: 120 })], async ({ input, title, headerText, watermarkText, footerText, lines: linesPerPage }) => {
-  const { PDFDocument, StandardFonts, degrees, rgb } = await import('pdf-lib');
+tools['text-pagination'] = tool('Lay long text out as numbered pages in a printable PDF.', [text('input', 'Text to paginate', 'LocalKit prints this page.\n\nSecond paragraph stays together where possible.\n\n' + 'Pack my box with five dozen liquor jugs. '.repeat(4)), field('title', 'Title', 'Notes'), text('headerText', 'Header text (shown under the title)'), field('watermarkText', 'Watermark text (optional)'), field('footerText', 'Footer text (every page)'), number('lines', 'Lines per page', 45, { min: 10, max: 120 }), toggle('join', 'Join wrapped lines into paragraphs')], async ({ input, title, headerText, watermarkText, footerText, lines: linesPerPage, join }, { signal } = {}) => {
+  const { PDFDocument, rgb } = await import('pdf-lib');
   const doc = await PDFDocument.create();
-  const font = await doc.embedFont(StandardFonts.Courier);
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const heading = title || 'Notes', watermark = watermarkText?.trim() || '', footer = footerText?.trim() || '';
+  // With joining, only a blank line starts a new paragraph.
+  const source = join ? input.replace(/\r\n?/g, '\n').split(/\n[\t ]*\n\s*/).map(paragraph => paragraph.replace(/\s*\n\s*/g, ' ')).join('\n\n') : input;
+  const type = await pdfText(doc, { bold: [heading, watermark], mono: [source, headerText || '', footer, '0123456789'] });
   const [width, height] = [595, 842];
-  const margin = 56;
-  const charsPerLine = Math.floor((width - margin * 2) / 6.6);
-  const wrapped = [];
-  for (const paragraph of input.split(/\n{2,}/)) {
-    const wordsInParagraph = paragraph.replace(/\n/g, ' ').split(/\s+/).filter(Boolean);
-    let line = '';
-    for (const word of wordsInParagraph) {
-      if ((line + ' ' + word).trim().length > charsPerLine) { wrapped.push(line.trim()); line = word; }
-      else line += ' ' + word;
-    }
-    if (line.trim()) wrapped.push(line.trim());
-    wrapped.push('');
-  }
-  const perPage = Math.max(5, Math.floor(Number(linesPerPage)) - 2);
+  const margin = 56, room = width - margin * 2, size = 11, pause = breather(signal);
+  const header = headerText?.trim() ? type.mono.wrap(headerText.trim(), room, 10) : [];
+  // The room below the title and the header. When the asked number of lines needs more, lines and letters get smaller.
+  const top = height - margin - 26 - header.length * 14 - (header.length ? 2 : 0);
+  if (top < 200) throw new Error('The header text fills the page. Make it shorter.');
+  const count = Math.min(120, Math.max(1, Math.floor(Number(linesPerPage)) || 45));
+  const step = Math.min(16, (top - 50) / Math.max(1, count - 1));
+  const letters = Math.min(size, step / 1.25);
+  // Smaller letters leave room for more of them in a line, so the text is wrapped at the size it is drawn in.
+  const body = [];
+  for (const line of type.mono.lines(source.trimEnd(), room, letters)) { body.push(line.trimEnd()); await pause(); }
   let page = null, y = 0, pageNumber = 0;
   const newPage = () => {
     page = doc.addPage([width, height]);
     pageNumber++;
-    y = height - margin;
-    if (watermarkText?.trim()) {
-      const size = 54;
-      const textWidth = bold.widthOfTextAtSize(watermarkText.trim(), size);
-      page.drawText(watermarkText.trim(), { x: (width - textWidth) / 2, y: height / 2, size, font: bold, color: rgb(0.5, 0.53, 0.5), opacity: 0.08, rotate: degrees(35) });
-    }
-    page.drawText(title || 'Notes', { x: margin, y: y - 4, size: 14, font: bold, color: rgb(0.1, 0.1, 0.1) });
-    y -= 26;
-    if (headerText?.trim()) {
-      page.drawText(headerText.trim(), { x: margin, y: y - 4, size: 10, font, color: rgb(0.35, 0.4, 0.35) });
-      y -= 16;
-    }
+    if (watermark) type.bold.drawCentred(page, watermark, { width, height, size: 54, angle: 35, color: rgb(0.5, 0.53, 0.5), opacity: 0.08 });
+    type.bold.draw(page, heading, { x: margin, y: height - margin - 4, size: type.bold.shrink(heading, room, 14, 4), color: rgb(0.1, 0.1, 0.1) });
+    header.forEach((line, i) => type.mono.draw(page, line, { x: margin, y: height - margin - 30 - i * 14, size: 10, color: rgb(0.35, 0.4, 0.35) }));
+    y = top;
   };
   const finishPage = () => {
-    if (footerText?.trim()) page.drawText(footerText.trim(), { x: margin, y: 32, size: 9, font, color: rgb(0.4, 0.4, 0.4) });
-    page.drawText(String(pageNumber), { x: width - margin, y: 32, size: 9, font, color: rgb(0.4, 0.4, 0.4) });
+    const grey = rgb(0.4, 0.4, 0.4);
+    if (footer) type.mono.draw(page, footer, { x: margin, y: 32, size: type.mono.shrink(footer, room - 40, 9, 2), color: grey });
+    type.mono.draw(page, String(pageNumber), { x: width - margin, y: 32, size: 9, color: grey });
   };
   newPage();
   let used = 0;
-  for (const line of wrapped) {
-    if (used >= perPage) { finishPage(); newPage(); used = 0; }
-    if (line) page.drawText(line, { x: margin, y, size: 11, font, color: rgb(0, 0, 0) });
-    y -= 16; used++;
+  for (const line of body) {
+    if (used >= count) { finishPage(); newPage(); used = 0; }
+    if (line) type.mono.draw(page, line, { x: margin, y, size: letters, color: rgb(0, 0, 0) });
+    y -= step; used++;
+    await pause();
   }
   finishPage();
-  return { stats: { Pages: pageNumber, Lines: wrapped.filter(Boolean).length }, files: [download('paginated.pdf', await doc.save(), 'application/pdf')] };
+  const note = [type.note(), letters < size && `To fit ${count} lines on a page, the letters are ${Math.round(letters * 10) / 10} points high.`].filter(Boolean).join(' ');
+  return { stats: { Pages: pageNumber, Lines: body.filter(Boolean).length }, note: note || undefined, files: [download('paginated.pdf', await doc.save(), 'application/pdf')] };
 });
 // A line of dashes or a first-level heading starts a slide, except inside a code block.
 function slideSections(source) {
@@ -564,47 +624,91 @@ tools['markdown-to-docx'] = tool('Convert Markdown to a basic DOCX document with
   return { stats: { Paragraphs: paragraphs }, files: [download('document.docx', bytes, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')], note: 'Keeps the structure: headings, paragraphs, lists, tables, links, bold, italic and code. Pictures are written as their description and address.' };
 });
 tools['read-aloud'] = tool('Read text aloud with the browser speech engine (system voices stay on device).', [], null, { widget: 'speech' });
+// ---- Recipe amounts ----
+
+const fractionSigns = { '½': 1 / 2, '⅓': 1 / 3, '⅔': 2 / 3, '¼': 1 / 4, '¾': 3 / 4, '⅕': 1 / 5, '⅖': 2 / 5, '⅗': 3 / 5, '⅘': 4 / 5, '⅙': 1 / 6, '⅚': 5 / 6, '⅐': 1 / 7, '⅛': 1 / 8, '⅜': 3 / 8, '⅝': 5 / 8, '⅞': 7 / 8, '⅑': 1 / 9, '⅒': 1 / 10 };
+const sign = `[${Object.keys(fractionSigns).join('')}]`;
+// What stands between a whole number and its fraction, as in "1 and 1/2".
+const fractionJoint = '\\s*[&+]\\s*|\\s+(?:and|und|et|y|e)\\s+';
+// "1 1/2", "1-1/2", "1 & 1/2", "1½", "3/4", "½", "1,000", "1.5", "1,5", ".5" and "12".
+const amount = `(?:\\d+(?:${fractionJoint}|\\s+|-)\\d+[/⁄]\\d+|\\d+(?:${fractionJoint}|\\s*)${sign}|\\d+[/⁄]\\d+|${sign}|[1-9]\\d{0,2}(?:(?:,\\d{3})+(?:\\.\\d+)?|(?:[\\u00a0\\u2009\\u202f]\\d{3}| 000)+(?![\\d]))|\\d*\\.\\d+|\\d+,\\d+|\\d+)`;
+// Units that may follow without a space, as in "200g". Temperatures, percentages and sizes of pans are not amounts.
+const unitWord = '(?:kg|kilos?|kilograms?|mg|milligrams?|g|gr|grams?|lbs?|pounds?|oz|ounces?|fl\\.? ?oz|ml|millilit(?:er|re)s?|cl|centilit(?:er|re)s?|dl|decilit(?:er|re)s?|l|lit(?:er|re)s?|tsps?|teaspoons?|tbsps?|tbs|tablespoons?|cups?|c|pts?|pints?|qts?|quarts?|gal|gallons?|sticks?|el|tl|г|гр|кг|мг|мл|л|шт)(?![\\p{L}\\p{N}])';
+const unit = `(?:${unitWord}|x(?![\\p{L}\\p{N}]| ?\\d)|(?=[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\p{Script=Thai}]))`;
+// What stands between the two amounts of a range.
+const rangeJoint = '\\s*(?:[-‒–—―~〜]|(?:to|or|oder|ou|o|bis|à|a\\u0300)(?![\\p{L}]))\\s*|\\s+a\\s+';
+const lineStart = '^(\\s*(?:[-*•‣▪◦]\\s+)?)';
+const amountLine = new RegExp(`${lineStart}(${amount})(?:(${rangeJoint})(${amount}))?(?=$|\\s(?!\\s*[%°])|\\(|;|\\+(?=\\s|$)|,(?!\\d)|${unit})(.*)$`, 'iu');
+// A range that repeats the unit, as in "200 g to 250 g". The first unit is part of what stands between the amounts.
+const unitRangeLine = new RegExp(`${lineStart}(${amount})(\\s?${unitWord}\\.?(?:${rangeJoint}))(${amount})(?=\\s?${unitWord})(.*)$`, 'iu');
+// What follows shows that only a part of an amount was read: a fraction, as in "1 1/2-pound", or the end of a range.
+const cutShort = new RegExp(`^(?:\\s*[/⁄]\\s*\\d|\\s*(?:(?:${fractionJoint})\\s*|-\\s*)?(?:\\d+\\s*[/⁄]\\s*\\d|${sign})|(?:${rangeJoint})[\\s-]*(?:\\d|${sign}))`, 'iu');
+const laterAmount = new RegExp(`(?<![\\p{L}\\p{N}])(?:${amount})\\s?${unit}`, 'iu');
+function parseAmount(token) {
+  let match = token.match(new RegExp(`^(\\d*)(?:${fractionJoint}|\\s*)(${sign})$`, 'iu'));
+  if (match) return Number(match[1]) + fractionSigns[match[2]];
+  match = token.match(new RegExp(`^(?:(\\d+)(${fractionJoint}|\\s+|-))?(\\d+)[/⁄](\\d+)$`, 'iu'));
+  if (match) {
+    const [, whole = '0', joint, top, bottom] = match;
+    // "1-1/2" and "1 and 1/2" are one and a half. A larger fraction behind such a joint is something else.
+    return !Number(bottom) || joint?.trim() && Number(top) >= Number(bottom) ? null : Number(whole) + top / bottom;
+  }
+  return Number(/^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/.test(token) || /\s/.test(token) ? token.replace(/[,\s]/g, '') : token.replace(',', '.'));
+}
+const kitchenFractions = [[0, 1], [1, 8], [1, 4], [1, 3], [3, 8], [1, 2], [5, 8], [2, 3], [3, 4], [7, 8], [1, 1]];
+const mixed = (whole, top, bottom) => !top ? String(whole) : whole ? `${whole} ${top}/${bottom}` : `${top}/${bottom}`;
+// Writes a scaled amount in the style of the original: decimals stay decimals, and a fraction stays exact while the number
+// below its line is at most 16. Everything else becomes a kitchen fraction when one is within 1.5 percent. An amount
+// above zero is never written as 0.
+function formatAmount(value, original) {
+  if (!(value > 0)) return '0';
+  if (/[/⁄]/.test(original) || new RegExp(sign, 'u').test(original)) for (let bottom = 1; bottom <= 16; bottom++) {
+    const top = Math.round(value * bottom);
+    if (top && Math.abs(value * bottom - top) < 1e-9 * top) return mixed(Math.floor(top / bottom), top % bottom, bottom);
+  }
+  const grouped = original.match(/^[1-9]\d{0,2}([,\u00a0\u2009\u202f ])\d{3}/)?.[1];
+  const comma = !grouped && /^\d*,\d+$/.test(original);
+  const decimal = comma || /\.\d/.test(original);
+  if (!decimal) {
+    const whole = Math.floor(value), rest = value - whole;
+    const [top, bottom] = kitchenFractions.reduce((best, next) => Math.abs(rest - next[0] / next[1]) < Math.abs(rest - best[0] / best[1]) ? next : best);
+    if (Math.abs(rest - top / bottom) <= Math.min(.03, value * .015)) {
+      const number = top === bottom ? whole + 1 : whole;
+      const written = grouped ? number.toLocaleString('en-US').replaceAll(',', grouped) : number;
+      return mixed(written, top === bottom ? 0 : top, bottom);
+    }
+  }
+  const places = decimal ? 1000 : 100;
+  const rounded = value >= 1 ? Math.round(value * places) / places : Number(value.toPrecision(decimal ? 3 : 2));
+  if (grouped) return rounded.toLocaleString('en-US').replaceAll(',', grouped);
+  return comma ? String(rounded).replace('.', ',') : String(rounded);
+}
 tools['recipe-scaler'] = tool('Scale ingredient quantities in a recipe by a factor, keeping fractions exact.', [text('recipe', 'Ingredients, one per line', '3/4 cup sugar\n1 1/2 cups flour\n2 eggs\n½ tsp salt'), number('factor', 'Scale factor', 2, { min: 0.01, max: 100, step: 'any' })], ({ recipe, factor }) => {
-  const unicode = { '½': 1 / 2, '¼': 1 / 4, '¾': 3 / 4, '⅓': 1 / 3, '⅔': 2 / 3, '⅛': 1 / 8, '⅜': 3 / 8, '⅝': 5 / 8, '⅞': 7 / 8, '⅕': 1 / 5, '⅖': 2 / 5, '⅗': 3 / 5, '⅘': 4 / 5, '⅙': 1 / 6, '⅚': 5 / 6 };
-  const parseQty = token => {
-    if (token in unicode) return unicode[token];
-    if (/^\d+$/.test(token)) return Number(token);
-    const frac = token.match(/^(\d+)\/(\d+)$/);
-    if (frac && Number(frac[2]) !== 0) return Number(frac[1]) / Number(frac[2]);
-    if (/^\d+\.\d+$/.test(token)) return Number(token);
-    return null;
-  };
-  const formatQty = value => {
-    const whole = Math.floor(value);
-    const frac = value - whole;
-    const candidates = [[0, 1], [1, 8], [1, 4], [1, 3], [3, 8], [1, 2], [5, 8], [2, 3], [3, 4], [7, 8], [1, 1]];
-    let best = candidates[0], bestErr = Infinity;
-    for (const [n, d] of candidates) { const err = Math.abs(frac - n / d); if (err < bestErr) { bestErr = err; best = [n, d]; } }
-    if (bestErr > 0.03) return String(Math.round(value * 100) / 100);
-    const [n, d] = best;
-    if (n === d) return String(whole + 1);
-    if (n === 0) return String(whole);
-    return whole > 0 ? `${whole} ${n}/${d}` : `${n}/${d}`;
-  };
-  const quantity = '(\\d+\\s+\\d+/\\d+|\\d+/\\d+|\\d+\\.\\d+|\\d+|[½¼¾⅓⅔⅛⅜⅝⅞⅕⅖⅗⅘⅙⅚])';
-  const pattern = new RegExp(`^${quantity}(\\s*-\\s*${quantity})?\\s+(.+)$`);
-  const scaleOne = token => {
-    const parts = token.trim().split(/\s+/);
-    const value = parts.length === 2 ? (parseQty(parts[0]) ?? NaN) + (parseQty(parts[1]) ?? NaN) : parseQty(parts[0]);
-    return value === null || Number.isNaN(value) ? null : formatQty(value * factor);
+  const scale = token => {
+    const value = parseAmount(token);
+    return value === null || !Number.isFinite(value) ? null : formatAmount(value * factor, token);
   };
   let scaled = 0;
+  const skipped = [], partly = [];
   const out = lines(recipe).map(line => {
-    const m = line.trim().match(pattern);
-    if (!m) return line;
-    const first = scaleOne(m[1]);
-    if (first === null) return line;
-    scaled++;
-    if (m[3] !== undefined) {
-      const second = scaleOne(m[3]);
-      if (second !== null) return `${first}-${second} ${m[4]}`;
+    const match = line.match(unitRangeLine) ?? line.match(amountLine);
+    const [, start, first, joint, second, rest] = match ?? [];
+    const one = match && scale(first), two = match && second && scale(second);
+    // "1 - 1/2 cups" is one and a half written with spaces, and no range.
+    const backwards = second && /^\s*[-‒–—―]\s*$/.test(joint) && parseAmount(second) < 1 && parseAmount(first) >= 1;
+    if (!match || one === null || second && two === null || backwards || cutShort.test(rest)) {
+      // Numbered steps of the method are not named.
+      if (new RegExp(`\\d|${sign}`, 'u').test(line) && !/^\s*\d+[.)]\s/.test(line)) skipped.push(line.trim());
+      return line;
     }
-    return `${first} ${m[4]}`;
+    scaled++;
+    if (laterAmount.test(rest)) partly.push(line.trim());
+    return start + one + (second ? joint + two : '') + rest;
   });
-  return { stats: { Scaled: scaled }, text: out.join('\n') };
+  const list = found => found.slice(0, 3).map(line => `“${line.length > 40 ? beginning(line, 40) + '…' : line}”`).join(', ') + (found.length > 3 ? ` and ${found.length - 3} more` : '');
+  const note = [
+    skipped.length && `Not scaled, because no amount at the start of the line was recognised: ${list(skipped)}.`,
+    partly.length && `Only the first amount was scaled in ${list(partly)}. Check the others.`,
+  ].filter(Boolean).join(' ');
+  return { stats: { Scaled: scaled, ...(skipped.length ? { 'Not scaled': skipped.length } : {}) }, text: out.join('\n'), note: note || undefined };
 });

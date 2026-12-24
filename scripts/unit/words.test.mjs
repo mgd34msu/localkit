@@ -198,22 +198,26 @@ test('LK-485 extractors count whole values once and name them correctly', () => 
   assert.equal(run('extract-mac-addresses', '2001:db8:00:11:22:33:44:55').text, 'No MAC addresses were found.');
 });
 
-test('LK-485 a log of 5 MB with different values on every line stays fast', () => {
-  let log = '';
-  for (let i = 0; log.length < 5e6; i++) {
-    log += `2026-01-05T10:00:00Z user${i}@example.com 10.${i >> 16}.${(i >> 8) & 255}.${i & 255} 2001:db8::${(i & 65535).toString(16)} 550e8400-e29b-41d4-a716-${String(i).padStart(12, '0')} https://example.com/p/${i} 415-555-${String(i % 10000).padStart(4, '0')}\n`;
-  }
-  const odd = ['a'.repeat(3e5), '1 '.repeat(2e5), 'a:'.repeat(2e5), '['.repeat(2e5), 'Dr. '.repeat(1e5), '1. '.repeat(1e5), 'a. b) '.repeat(5e4), 'a?'.repeat(1e5), '！'.repeat(3e5), '1,'.repeat(2e5), '00:'.repeat(1e5), '12-'.repeat(1e5), '4111 1111 1111 1111 '.repeat(2e4), '_'.repeat(2e5) + '1', '![a](b)'.repeat(5e4)];
-  for (const id of Object.keys(tools).filter((id) => /^extract-|redactor|link-extractor|summarizer|word-counter|sentence-case|fancy-to-plain/.test(id))) {
-    for (const text of [log, ...odd]) {
-      // Processor time of this process, so that other programs do not count.
-      const start = process.cpuUsage();
-      try { run(id, text, { names: 'alice' }); } catch (error) { assert.match(error.message, /No sentences/); }
-      const { user, system } = process.cpuUsage(start), time = (user + system) / 1000;
-      if (process.env.SHOW_TIMES && time > 500) console.log(id, JSON.stringify(text.slice(0, 20)), Math.round(time));
-      assert.ok(time < 15000, `${id} took ${Math.round(time)} ms on ${text.slice(0, 20)}`);
-    }
-  }
+// 1.1.0 searched the whole text again for every value it had found, and its mail pattern tried every position of a long
+// word. It takes a second or more for each of the first three inputs. The others catch patterns that do the same.
+test('LK-485 many different values and long words are read in one pass', () => {
+  const rows = (count, row) => Array.from({ length: count }, (_, i) => row(i, `10.${i >> 16}.${(i >> 8) & 255}.${i & 255}`, `550e8400-e29b-41d4-a716-${String(i).padStart(12, '0')}`)).join('\n');
+  const values = rows(10000, (i, ip, uuid) => `${ip} ${uuid}`);
+  const log = rows(500, (i, ip, uuid) => `2026-01-05T10:00:00Z user${i}@example.com ${ip} 2001:db8::${i.toString(16)} ${uuid} https://example.com/p/${i} #t${i} 415-555-${String(i).padStart(4, '0')}`);
+  const long = ['a', '1 ', 'a:', '[', 'Dr. ', '1. ', 'a. b) ', 'a?', '！', '!', '"', '.', '1,', '00:', '12-', '4111 1111 1111 1111 ', '![a](b)', '_'].map((unit) => unit.repeat(2e4 / unit.length) + (unit === '_' ? '1' : ''));
+  // One tool for each way of reading the text.
+  const ids = ['text-redactor', 'extract-phone-numbers', 'extract-ips', 'extract-dates', 'extract-mac-addresses', 'markdown-link-extractor', 'extract-urls', 'extract-hashtags', 'extract-numbers', 'text-summarizer', 'sentence-case', 'fancy-to-plain-text'];
+  const measure = (id, text, limit) => {
+    // Processor time of this process, so that other programs do not count.
+    const start = process.cpuUsage();
+    try { run(id, text, { names: 'alice' }); } catch (error) { assert.match(error.message, /No sentences/); }
+    const { user, system } = process.cpuUsage(start), time = (user + system) / 1000;
+    if (process.env.SHOW_TIMES && time > limit / 4) console.log(id, JSON.stringify(text.slice(0, 20)), Math.round(time));
+    assert.ok(time < limit, `${id} took ${Math.round(time)} ms on ${JSON.stringify(text.slice(0, 20))}`);
+  };
+  for (const id of ['extract-ips', 'extract-uuids']) measure(id, values, 700);
+  for (const id of ['extract-emails', 'text-redactor']) measure(id, 'a'.repeat(3e4), 700);
+  for (const id of ids) for (const text of [log, ...long]) measure(id, text, 1500);
 });
 
 test('LK-654 slugs change only accented Latin and Greek letters', () => {
