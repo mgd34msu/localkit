@@ -1,5 +1,5 @@
 // Sound samples for the tools that measure, draw or cut recordings: all channels at the file's own sample rate,
-// WAV files, places to split at and loudness.
+// WAV files, places to split at and loudness. For Audio Studio also waveforms, two channels from any number and fades.
 import { engineTask, needTrack, storedDuration } from './media.js';
 import { extent, sumNumbers } from './numbers.js';
 
@@ -167,3 +167,86 @@ export function loudness(channels, sampleRate, weights = channels.map(() => 1)) 
   const audible = blocks.filter(energy => level(energy) > -70), gate = level(mean(audible)) - 10;
   return { integrated: level(mean(audible.filter(energy => level(energy) > gate))), momentary: level(extent(blocks)[1]) };
 }
+
+// ---- Audio Studio. Channels are Float32Arrays of equal length with values from -1 to 1, as in an AudioBuffer.
+export const channelsOf = buffer => Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
+export const decibels = gain => 20 * Math.log10(gain);
+export const gainOf = db => 10 ** (db / 20);
+
+function loudest(channels, from, to) {
+  let peak = 0;
+  for (const data of channels) for (let i = from; i < to; i++) {
+    const value = Math.abs(data[i]);
+    if (value > peak) peak = value;
+  }
+  return peak;
+}
+// The largest value in any channel, from every sample.
+export const peakOf = channels => loudest(channels, 0, channels[0]?.length || 0);
+
+const BLOCK = 256;
+// Returns peak(from, to): the largest value of any channel from sample `from` up to, not including, sample `to`.
+// The peaks of whole blocks are kept, so a long recording can be drawn again and again.
+export function waveform(channels) {
+  const length = channels[0]?.length || 0, blocks = new Float32Array(Math.ceil(length / BLOCK));
+  for (let i = 0; i < blocks.length; i++) blocks[i] = loudest(channels, i * BLOCK, Math.min(length, (i + 1) * BLOCK));
+  return (from, to) => {
+    const start = Math.max(0, Math.floor(from)), end = Math.min(length, Math.ceil(to));
+    const first = Math.ceil(start / BLOCK), last = Math.floor(end / BLOCK);
+    if (first >= last) return loudest(channels, start, end);
+    return Math.max(loudest(channels, start, first * BLOCK), loudest([blocks], first, last), loudest(channels, last * BLOCK, end));
+  };
+}
+
+const HALF = Math.SQRT1_2;
+// Share of every channel in the left and the right one, for the layouts that browsers mix by dropping
+// channels: 3.0, 5.0, 6.1 and 7.1. The low-frequency channel is left out, as browsers do for 5.1.
+const mixes = {
+  3: [[1, 0, HALF], [0, 1, HALF]],
+  5: [[1, 0, HALF, HALF, 0], [0, 1, HALF, 0, HALF]],
+  7: [[1, 0, HALF, 0, HALF, HALF, 0], [0, 1, HALF, 0, HALF, 0, HALF]],
+  8: [[1, 0, HALF, 0, HALF, 0, HALF, 0], [0, 1, HALF, 0, 0, HALF, 0, HALF]],
+};
+// Left and right for such a layout, or null when the browser mixes this number of channels itself.
+export function stereoOf(channels) {
+  const parts = mixes[Math.min(8, channels.length)];
+  if (!parts) return null;
+  return parts.map(shares => {
+    const mixed = new Float32Array(channels[0].length);
+    shares.forEach((share, i) => { if (share) for (let at = 0; at < mixed.length; at++) mixed[at] += share * channels[i][at]; });
+    return mixed;
+  });
+}
+
+// Fades that together are longer than the clip get shorter in proportion, so that they meet.
+export function fitFades(length, fadeIn, fadeOut) {
+  const share = Math.min(1, length / Math.max(fadeIn + fadeOut, Number.MIN_VALUE));
+  return [fadeIn * share, fadeOut * share];
+}
+
+const FRAMES = 2 ** 20;
+// The parts of a 16-bit WAV file: the header and then about a million samples of every channel at a time.
+export function* wavParts(channels, rate, gain = 1) {
+  const count = channels.length, length = channels[0].length, bytes = length * count * 2;
+  if (bytes + 36 > 0xffffffff) throw new Error(`A WAV file holds up to 4 GB, which is ${Math.floor(0xffffffff / (rate * count * 2) / 3600)} hours of this sound.`);
+  const header = new DataView(new ArrayBuffer(44));
+  const text = (at, value) => [...value].forEach((letter, i) => header.setUint8(at + i, letter.charCodeAt(0)));
+  text(0, 'RIFF'); header.setUint32(4, bytes + 36, true); text(8, 'WAVEfmt ');
+  header.setUint32(16, 16, true); header.setUint16(20, 1, true); header.setUint16(22, count, true);
+  header.setUint32(24, rate, true); header.setUint32(28, rate * count * 2, true);
+  header.setUint16(32, count * 2, true); header.setUint16(34, 16, true);
+  text(36, 'data'); header.setUint32(40, bytes, true);
+  yield header;
+  for (let from = 0; from < length; from += FRAMES) {
+    const frames = Math.min(FRAMES, length - from), part = new Int16Array(frames * count);
+    channels.forEach((data, channel) => {
+      for (let i = 0, at = channel; i < frames; i++, at += count) {
+        const value = data[from + i] * gain;
+        // Chromium reads 16-bit sound with these two factors, so that it leaves as it came.
+        part[at] = value >= 1 ? 32767 : value <= -1 ? -32768 : Math.round(value * (value < 0 ? 32768 : 32767));
+      }
+    });
+    yield part;
+  }
+}
+export const wavBlob = (channels, rate, gain) => new Blob([...wavParts(channels, rate, gain)], { type: 'audio/wav' });

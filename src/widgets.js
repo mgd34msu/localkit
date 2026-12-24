@@ -13,6 +13,7 @@ import { mergeText } from './shared/merge-text.js';
 import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, estimateTempo, guitarChord, pitchOf } from './shared/music.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
+import { channelsOf, waveform } from './shared/sound.js';
 import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOpener, layerOpen, onFiles, NEEDS_SECURE, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
 import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
@@ -1635,20 +1636,25 @@ function mountSpeech(host) {
   return () => { if (available) { current = null; window.speechSynthesis.onvoiceschanged = null; window.speechSynthesis.cancel(); } };
 }
 const trimClock = seconds => {
-  const total = Math.max(0, Math.round(seconds * 10) / 10);
+  const total = Math.max(0, Math.round(seconds * 100) / 100);
   const minutes = Math.floor(total / 60);
-  const rest = (total % 60).toFixed(1).padStart(4, '0');
-  return minutes ? `${minutes}:${rest}` : `${rest}s`;
+  const rest = (total % 60).toFixed(2).replace(/0$/, '');
+  return minutes ? `${minutes}:${total % 60 < 10 ? '0' : ''}${rest}` : `${rest}s`;
 };
+const SHORTEST_TRIM = 0.05; // seconds
 function mountTrimWidget(host, kind) {
   const audio = kind === 'audio';
   host.innerHTML = `<div class="widget-panel">
-    <div class="widget-controls"><label>Media file <input type="file" data-file accept="${audio ? SOUNDS : VIDEOS}"></label></div>
+    <div class="widget-controls"><label style="max-width:100%">Media file <input type="file" data-file accept="${audio ? SOUNDS : VIDEOS}" style="width:auto;max-width:100%"></label></div>
     ${audio ? '<canvas data-wave width="900" height="120" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px"></canvas>' : '<video data-preview controls playsinline style="width:100%;max-height:300px;background:#000"></video>'}
     ${audio ? '<audio data-preview controls style="width:100%"></audio>' : ''}
     <div class="widget-controls">
-      <label>Start <input type="range" data-start min="0" max="1" step="0.01" value="0" disabled> <span data-start-label>0.0s</span></label>
-      <label>End <input type="range" data-end min="0" max="1" step="0.01" value="1" disabled> <span data-end-label>0.0s</span></label>
+      <label style="flex:1 1 260px">Start <input type="range" data-start min="0" max="1" step="0.01" value="0" disabled style="width:100%"> <span data-start-label>0.0s</span></label>
+      <label style="flex:1 1 260px">End <input type="range" data-end min="0" max="1" step="0.01" value="1" disabled style="width:100%"> <span data-end-label>0.0s</span></label>
+    </div>
+    <div class="widget-controls">
+      <label>Start (s) <input type="number" data-start-time min="0" step="0.01" value="0" disabled></label>
+      <label>End (s) <input type="number" data-end-time min="0" step="0.01" value="0" disabled></label>
       <button class="button secondary-button" data-seek-start disabled>Play selection</button>
       <button class="button primary-button" data-export disabled>Export trim</button>
       <button class="button secondary-button" data-stop hidden>Stop</button>
@@ -1658,26 +1664,45 @@ function mountTrimWidget(host, kind) {
   const fileInput = query('[data-file]'), preview = query('[data-preview]'), status = query('[role=status]');
   const startInput = query('[data-start]'), endInput = query('[data-end]'), exportButton = query('[data-export]');
   const stopButton = query('[data-stop]');
+  const startTime = query('[data-start-time]'), endTime = query('[data-end-time]');
   let file = null, duration = 0, objectUrl = null, peaks = null, exporting = false, controller = null;
+  // The selection in seconds. The sliders and the fields show it. `duration` is 0 while no file is open.
+  let start = 0, end = 0;
   const links = fileLinks();
   stopButton.addEventListener('click', () => controller?.abort());
-  const bounds = () => {
-    let start = Number(startInput.value) * duration;
-    let end = Number(endInput.value) * duration;
-    if (end <= start) { if (document.activeElement === startInput) endInput.value = Math.min(1, Number(startInput.value) + 0.01); else startInput.value = Math.max(0, Number(endInput.value) - 0.01); }
-    start = Number(startInput.value) * duration;
-    end = Number(endInput.value) * duration;
+  const showSelection = () => {
+    for (const [slider, field, seconds] of [[startInput, startTime, start], [endInput, endTime, end]]) {
+      slider.value = duration ? seconds / duration : Number(slider === endInput);
+      slider.setAttribute('aria-valuetext', trimClock(seconds));
+      field.value = Math.round(seconds * 1000) / 1000;
+    }
     query('[data-start-label]').textContent = trimClock(start);
-    query('[data-end-label]').textContent = trimClock(end) + ' (' + trimClock(Math.max(0, end - start)) + ')';
-    return { start, end };
+    query('[data-end-label]').textContent = `${trimClock(end)} (${trimClock(end - start)})`;
+    drawWave();
+  };
+  // Moves one end. The other one gives way when they meet, and stays inside the file.
+  const select = (which, seconds) => {
+    const least = Math.min(SHORTEST_TRIM, duration);
+    if (which === 'start') {
+      start = Math.min(duration - least, Math.max(0, seconds));
+      end = Math.max(end, start + least);
+    } else {
+      end = Math.min(duration, Math.max(least, seconds));
+      start = Math.min(start, end - least);
+    }
+    showSelection();
+  };
+  const showControls = () => {
+    for (const control of [startInput, endInput, startTime, endTime, query('[data-seek-start]')]) control.disabled = !duration;
+    exportButton.disabled = !duration || exporting;
   };
   const drawWave = () => {
-    if (!audio || !peaks) return;
+    if (!audio) return;
     const canvas = query('[data-wave]');
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#101512';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const { start, end } = bounds();
+    if (!peaks) return;
     const barWidth = Math.max(1, canvas.width / peaks.length);
     peaks.forEach((peak, index) => {
       const at = index / peaks.length * duration;
@@ -1686,53 +1711,65 @@ function mountTrimWidget(host, kind) {
       ctx.fillRect(index * barWidth, (canvas.height - height) / 2, Math.max(1, barWidth - 0.5), height);
     });
   };
-  const sync = () => { bounds(); drawWave(); };
-  startInput.addEventListener('input', sync);
-  endInput.addEventListener('input', sync);
+  startInput.addEventListener('input', () => select('start', startInput.value * duration));
+  endInput.addEventListener('input', () => select('end', endInput.value * duration));
+  // An empty field shows the time again.
+  startTime.addEventListener('change', () => select('start', startTime.value ? Number(startTime.value) : start));
+  endTime.addEventListener('change', () => select('end', endTime.value ? Number(endTime.value) : end));
+  let playingSelection = false, timer = 0;
+  const stopAtEnd = () => {
+    clearTimeout(timer);
+    if (!playingSelection || preview.paused) return;
+    const left = (end - preview.currentTime) / preview.playbackRate;
+    if (left <= 0) { playingSelection = false; preview.pause(); }
+    // The browser reports the time four times a second only.
+    else if (left < .3) timer = setTimeout(stopAtEnd, left * 1000);
+  };
+  preview.addEventListener('timeupdate', stopAtEnd);
+  // Whoever moves the player away from the selection hears the rest of the file.
+  preview.addEventListener('seeking', () => { if (preview.currentTime < start - .1 || preview.currentTime > end) playingSelection = false; });
   query('[data-seek-start]').addEventListener('click', () => {
-    const { start, end } = bounds();
     preview.currentTime = start;
+    playingSelection = true;
     preview.play().catch(() => {});
-    const stopAtEnd = () => { if (preview.currentTime >= end) { preview.pause(); preview.removeEventListener('timeupdate', stopAtEnd); } };
-    preview.addEventListener('timeupdate', stopAtEnd);
   });
   onFiles(fileInput, async ([chosen]) => {
     file = chosen;
+    duration = start = end = 0;
+    peaks = null;
+    playingSelection = false;
+    showControls();
+    showSelection();
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl = URL.createObjectURL(file);
     preview.src = objectUrl;
     status.textContent = 'Loading preview…';
     try {
+      let length = 0;
       if (audio) {
-        const audioContext = new AudioContext();
-        const decoded = await audioContext.decodeAudioData(await file.arrayBuffer()).finally(() => audioContext.close());
+        const decoded = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await file.arrayBuffer())
+          .catch(() => { throw new Error(`This browser cannot open ${chosen.name}. Audio Converter can turn many other formats into WAV.`); });
         if (file !== chosen) return; // another file was chosen meanwhile
-        duration = decoded.duration;
-        const channels = Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i));
-        const count = 240;
-        peaks = Array.from({ length: count }, (_, index) => {
-          const from = Math.floor(index / count * decoded.length);
-          const to = Math.max(from + 1, Math.floor((index + 1) / count * decoded.length));
-          let peak = 0;
-          for (const channel of channels) for (let i = from; i < to; i += 16) peak = Math.max(peak, Math.abs(channel[i] || 0));
-          return peak;
-        });
+        length = decoded.duration;
+        const count = 240, part = decoded.length / count, peak = waveform(channelsOf(decoded));
+        peaks = Array.from({ length: count }, (_, index) => Math.min(1, peak(index * part, (index + 1) * part)));
       } else {
         await new Promise((resolve, reject) => {
           const ready = () => resolve();
           preview.addEventListener('loadedmetadata', ready, { once: true });
           preview.addEventListener('error', () => reject(new Error('The browser could not read this video preview.')), { once: true });
         });
-        const length = await playableDuration(preview);
+        length = await playableDuration(preview);
         if (file !== chosen) return;
-        duration = length;
       }
-      if (!Number.isFinite(duration) || duration <= 0) throw new Error('The media duration could not be read.');
-      startInput.value = 0;
-      endInput.value = 1;
-      for (const control of [startInput, endInput, exportButton, query('[data-seek-start]')]) control.disabled = false;
-      sync();
-      status.textContent = `Loaded ${file.name} (${trimClock(duration)}). Drag the sliders, then export.`;
+      if (!Number.isFinite(length) || length <= 0) throw new Error('The media duration could not be read.');
+      duration = end = length;
+      // Steps of about 0.01 s that also reach the end of the file.
+      startInput.step = endInput.step = 1 / Math.max(1, Math.round(length * 100));
+      startTime.max = endTime.max = length;
+      showControls();
+      showSelection();
+      status.textContent = `Loaded ${file.name} (${trimClock(duration)}). Drag the sliders or type the times, then export.`;
     } catch (error) {
       if (file === chosen) status.textContent = error.message;
     }
@@ -1740,43 +1777,44 @@ function mountTrimWidget(host, kind) {
   exportButton.addEventListener('click', async () => {
     if (!file || exporting) return;
     exporting = true;
-    exportButton.disabled = true;
-    const { start, end } = bounds();
-    const length = Math.max(0.05, end - start);
+    showControls();
+    // Another file may be chosen while this one is being cut.
+    const source = file, from = start, length = end - start, name = file.name.replace(/\.[^.]+$/, '') + '-trim';
     status.textContent = 'Encoding the trim…';
     controller = new AbortController();
     stopButton.hidden = false;
     let left = 0;
     try {
-      const output = await engineTask([file], async job => {
+      const output = await engineTask([source], async job => {
         if (audio) {
-          await job.exec(['-i', job.names[0], '-ss', String(start), '-t', String(length), '-map', '0:a:0', '-vn', '-c:a', 'pcm_s16le', 'trimmed.wav'], { seconds: length });
-          return download(file.name.replace(/\.[^.]+$/, '') + '-trim.wav', await job.result('trimmed.wav', { audio: true }), 'audio/wav');
+          await job.exec(['-i', job.names[0], '-ss', from.toFixed(6), '-t', length.toFixed(6), '-map', '0:a:0', '-vn', '-c:a', 'pcm_s16le', 'trimmed.wav'], { seconds: length });
+          return download(name + '.wav', await job.result('trimmed.wav', { audio: true }), 'audio/wav');
         }
         const info = await job.probe();
         needTrack(info, 'video');
         const { video: pictures, audio: sound } = tracksOf(info);
-        const covers = await coverArgs(job, info, 'MP4', { first: pictures.length, start });
+        const covers = await coverArgs(job, info, 'MP4', { first: pictures.length, start: from });
         left = covers.lost;
-        await job.exec(['-i', job.names[0], ...covers.inputs, '-ss', String(start), '-t', String(length), ...[...pictures, ...sound].flatMap(stream => ['-map', '0:' + stream.index]), ...pictures.flatMap((_, i) => ['-filter:v:' + i, evenSize]), ...videoArgs('MP4', { audio: sound }), ...covers.args, 'trimmed.mp4'], { seconds: length });
-        return download(file.name.replace(/\.[^.]+$/, '') + '-trim.mp4', await job.result('trimmed.mp4', { video: true }), 'video/mp4');
+        await job.exec(['-i', job.names[0], ...covers.inputs, '-ss', from.toFixed(6), '-t', length.toFixed(6), ...[...pictures, ...sound].flatMap(stream => ['-map', '0:' + stream.index]), ...pictures.flatMap((_, i) => ['-filter:v:' + i, evenSize]), ...videoArgs('MP4', { audio: sound }), ...covers.args, 'trimmed.mp4'], { seconds: length });
+        return download(name + '.mp4', await job.result('trimmed.mp4', { video: true }), 'video/mp4');
       }, { signal: controller.signal, progress: text => { status.textContent = text; } });
       const link = links.link(output.blob, output.name);
       link.className = 'button secondary-button download-link';
-      link.textContent = 'Download trim';
+      link.textContent = 'Download ' + output.name;
       query('[data-output]').replaceChildren(link);
       status.textContent = `Trim exported (${trimClock(length)}).` + (left ? ' The cover picture was left out, because MP4 cannot hold it.' : '');
     } catch (error) {
       status.textContent = error.message;
     } finally {
       exporting = false;
-      exportButton.disabled = false;
+      showControls();
       if (document.activeElement === stopButton) exportButton.focus();
       stopButton.hidden = true;
     }
   });
   return () => {
     controller?.abort();
+    clearTimeout(timer);
     preview.pause?.();
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     links.clear();
@@ -3370,7 +3408,7 @@ function mountGifEditor(host) {
       holder.innerHTML = '';
       holder.append(link);
       status.textContent = `Exported ${countOf(list.length)}.`;
-    } catch { status.textContent = 'GIF export failed in this browser.'; } finally { exporting = false; }
+    } catch (error) { status.textContent = 'GIF export failed. ' + error.message; } finally { exporting = false; }
   });
   host.querySelector('[data-upload-gif]')?.addEventListener('click', () => host.querySelector('[data-gif-file]')?.click());
   host.querySelector('[data-upload-frames]')?.addEventListener('click', () => host.querySelector('[data-add-frames]')?.click());

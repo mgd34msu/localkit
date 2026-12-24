@@ -2,18 +2,32 @@
 // chrome. Decode audio files (or generate demo tones) onto timeline tracks
 // aligned by start offset, trim by dragging waveform edges, move clips by
 // dragging their bodies, per-track gain/pan/EQ/fades/speed/reverse/mute/
-// solo, a master bus with meter and a playhead ruler, offline mixdown
-// preview, normalize, mic recording, undo history, and WAV/MP3 export
-// (MP3 via the bundled ffmpeg).
+// solo, a master bus with meter and a playhead ruler, normalize, mic
+// recording, undo history, and WAV/MP3 export (MP3 via the bundled ffmpeg).
+// Play and the exports use the same rendered mix.
 import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving, recordingName, rescue } from './shared/recordings.js';
-import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
-const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
-const fmtT = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}.${Math.floor((Math.max(0, s) % 1) * 10)}`;
+import { channelsOf, decibels, fitFades, gainOf, peakOf, stereoOf, waveform, wavBlob, wavParts } from './shared/sound.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, onFiles, sameState, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
+import { slug } from './shared/words.js';
+// A thousandth is added, so that a second that lacks a few samples is not shown as 0.9.
+const fmtT = s => { const t = Math.max(0, s) + 0.001; return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}.${Math.floor((t % 1) * 10)}`; };
 const SR = 44100;
+const SHORTEST = 0.05; // seconds that trimming leaves of a clip
+const PEAK = gainOf(-1); // of a normalized mix
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
+const thousandths = v => Math.round(v * 1000) / 1000;
+const RULER_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+// Decodes at the rate of the mix, so that sound is converted once at most, and without opening an audio device.
+const decode = data => new OfflineAudioContext(1, 1, SR).decodeAudioData(data);
+const copyTrack = t => ({ ...t, eq: { ...t.eq } });
+const newTrack = (name, buffer, source = null) => ({
+  name, buffer, source, trimStart: 0, trimEnd: buffer.duration,
+  offset: 0, gainDb: 0, pan: 0, speed: 1, fadeIn: 0, fadeOut: 0,
+  mute: false, solo: false, reverse: false, eq: { low: 0, mid: 0, high: 0 },
+});
 const MENUS = [
   ['File', [['New project…', 'create'], ['Add tracks…', 'add'], ['Record mic', 'record'], ['Clear tracks', 'clear'], ['Mixdown settings…', 'mix-settings'], ['Export WAV', 'exp:wav'], ['Export MP3', 'exp:mp3']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Duplicate track', 'dup'], ['Remove track', 'del']]],
@@ -40,6 +54,7 @@ export function mountAudioStudio(host, app) {
       <button type="button" class="button secondary-button" data-redo-btn>Redo</button>
       <label style="margin:0">Master <input type="range" data-master-volume min="0" max="200" value="100"><span data-master-volume-value>100%</span></label>
       <label class="switch" style="margin:0"><input type="checkbox" data-master-mute><span></span> Mute</label>
+      <label class="switch" style="margin:0" title="Brings the peak of the whole mix to -1 dBFS, for playing and for exports"><input type="checkbox" data-normalize><span></span> Normalize</label>
       <canvas data-meter width="180" height="18" aria-label="Output level meter"></canvas>
     </div>
     <p role="status">Add audio files to create tracks. Drag waveform edges to trim, drag the clip body to move it in time.</p>
@@ -119,12 +134,11 @@ export function mountAudioStudio(host, app) {
         <div class="editor-group"><strong>Mixdown and export</strong>
           <label>Export filename <input type="text" data-export-name value="mixdown"></label>
           <div class="widget-controls">
-            <button type="button" class="button secondary-button" data-normalize>Normalize to -1 dBFS</button>
             <button type="button" class="button secondary-button" data-export-mp3 disabled>Export MP3</button>
             <span data-export-link></span>
           </div>
           <progress data-export-progress max="100" value="0" style="width:100%" hidden></progress>
-          <p class="muted" data-export-status>Mixdown renders offline with WebAudio. MP3 encodes with the bundled ffmpeg.</p>
+          <p class="muted" data-export-status>Exports sound like Play mix. Normalize and Master above set their level.</p>
         </div>
       </aside>
     </div>
@@ -161,56 +175,66 @@ export function mountAudioStudio(host, app) {
   const links = fileLinks();
   let actx = null;
   let left = false;
-  const endAsking = askBeforeLeaving(() => recorder?.state === 'recording');
-  const audioCtx = () => {
-    if (!actx) {
-      actx = new (window.AudioContext || window.webkitAudioContext)();
-      if (left) actx.close(); // still decodes for work that was running, without holding an audio device
-    }
-    return actx;
-  };
+  const endAsking = askBeforeLeaving(() => Boolean(recording));
+  const audioCtx = () => actx ||= new (window.AudioContext || window.webkitAudioContext)();
   let tracks = [];
   let selected = -1;
   let playing = null;
-  let normalizeGain = 1;
-  let recorder = null, recordedChunks = [];
+  let preparing = false;
+  let playRun = 0; // counts starts and stops, so that a mix that was rendered for an earlier one does not play
+  let normalize = false;
   let viewWindow = 'auto';
   let projectName = '';
-  let past = [], future = [];
+  let dragView = null; // the length of the timeline while a clip is dragged
+  // The tracks of a session that is still loading. The steps made meanwhile hold this list and get the tracks when they are there.
+  let loading = null;
+  const sources = new Set(); // files that Undo can bring back
   const track = () => tracks[selected] || null;
   const anySolo = () => tracks.some(t => t.solo);
   const audible = t => !t.mute && (!anySolo() || t.solo);
   const totalLength = () => tracks.reduce((m, t) => Math.max(m, t.offset + (t.trimEnd - t.trimStart) / t.speed), 0);
-  const viewLen = () => viewWindow === 'auto' ? Math.max(1, totalLength()) : Number(viewWindow);
-  const snap = () => ({
-    tracks: tracks.map(t => ({ ...t, eq: { ...t.eq } })),
-    selected, normalizeGain,
+  const viewLen = () => dragView ?? (viewWindow === 'auto' ? Math.max(1, totalLength()) : Number(viewWindow));
+  const stepTracks = step => [...(step.before || []), ...step.tracks];
+  const history = createHistory({
+    capture: () => ({ tracks: tracks.map(copyTrack), before: loading, selected, normalize }),
+    restore(step) {
+      tracks = stepTracks(step).map(copyTrack);
+      selected = clampN(Math.max(0, step.selected) + (step.before?.length || 0), -1, tracks.length - 1);
+      normalize = step.normalize;
+      syncLevel();
+      renderTrackList();
+      syncTrackFields(track());
+    },
+    same: (a, b) => a.normalize === b.normalize && sameState(stepTracks(a), stepTracks(b)),
+    maxBytes: 1024 ** 3,
+    onChange: now => { $('[data-undo-btn]').disabled = !now.canUndo; $('[data-redo-btn]').disabled = !now.canRedo; },
   });
-  const restoreSnap = s => {
-    tracks = s.tracks.map(t => ({ ...t, eq: { ...t.eq } }));
-    selected = clampN(s.selected, -1, tracks.length - 1);
-    normalizeGain = s.normalizeGain ?? 1;
-  };
+  const undo = () => { const label = history.steps[history.index]; say(history.undo() ? 'Undo: ' + label : 'Nothing to undo.'); };
+  const redo = () => { say(history.redo() ? 'Redo: ' + history.steps[history.index] : 'Nothing to redo.'); };
+  const trackWav = buffer => wavBlob(channelsOf(buffer), buffer.sampleRate);
   // The file that a track came from is stored as it is. A track that was made here, or whose file is gone, becomes a WAV.
   const trackFile = ({ source, buffer }) => source ? {
     ...storedAs(source),
-    blob: async () => { try { await source.slice(0, 1).arrayBuffer(); return source; } catch { return encodeWav(buffer); } },
-  } : { size: buffer.length * 4, blob: async () => encodeWav(buffer), now: () => ({ data: encodeWav(buffer), type: 'audio/wav' }) };
+    blob: async () => { try { await source.slice(0, 1).arrayBuffer(); return source; } catch { return trackWav(buffer); } },
+  } : { size: buffer.length * buffer.numberOfChannels * 2, blob: async () => trackWav(buffer), now: () => ({ data: trackWav(buffer), type: 'audio/wav' }) };
   const autosave = makeAutosaver('autosave-audio', {
     host, say,
     capture: file => ({
       tracks: tracks.map(({ buffer, source, ...t }) => ({ ...t, eq: { ...t.eq }, file: file('track', source || buffer, trackFile({ source, buffer })) })),
-      selected, normalizeGain, viewWindow, projectName, exportName: $('[data-export-name]').value,
+      selected, normalize, viewWindow, projectName, exportName: $('[data-export-name]').value,
       master: { volume: $('[data-master-volume]').value, mute: $('[data-master-mute]').checked },
     }),
+    keep: () => [...sources],
     title: ({ tracks: list = [], projectName: name }) => list.length ? name || andMore(list.map(t => t.name || 'Track')) : '',
     async restore(state, session) {
       stopPlayback();
+      const list = state.tracks || [], before = loading = [];
       tracks = [];
       selected = -1;
-      past = [];
-      future = [];
-      normalizeGain = state.normalizeGain ?? 1;
+      sources.clear();
+      // Version 1.1.0 stored the gain that its Normalize button had set.
+      normalize = Boolean(list.length && (state.normalize ?? (state.normalizeGain ?? 1) !== 1));
+      history.reset();
       viewWindow = state.viewWindow ?? 'auto';
       $('[data-view-window]').value = String(viewWindow);
       projectName = state.projectName || '';
@@ -218,33 +242,40 @@ export function mountAudioStudio(host, app) {
       $('[data-master-volume]').value = state.master?.volume ?? 100;
       $('[data-master-volume-value]').textContent = $('[data-master-volume]').value + '%';
       $('[data-master-mute]').checked = Boolean(state.master?.mute);
-      syncHistBtns();
+      syncLevel();
       renderTrackList();
-      const restored = [], list = state.tracks || [];
+      const restored = [];
       for (const [i, { file: name = `audio-track-${i}`, ...t }] of list.entries()) {
         const known = restored.find(other => other.file === name); // a duplicated track
         const source = known?.source || await session.file(name);
-        const buffer = known?.buffer || source && await audioCtx().decodeAudioData(await source.arrayBuffer().catch(() => new ArrayBuffer())).catch(() => null);
+        const buffer = known?.buffer || source && await decode(await source.arrayBuffer().catch(() => new ArrayBuffer())).catch(() => null);
         if (session.stopped) return;
         if (!buffer) continue;
         session.link(source, name);
-        restored.push({ ...t, file: name, buffer, source });
+        sources.add(source);
+        // Decoding again can give a few samples more or less.
+        const whole = Math.abs(t.trimEnd - buffer.duration) < 0.001 || !(t.trimEnd <= buffer.duration);
+        restored.push({ ...newTrack('Track', buffer), ...t, trimEnd: whole ? buffer.duration : t.trimEnd, file: name, buffer, source });
       }
       // What the user has added in the meantime comes after them, also for Undo and Redo.
       const added = tracks.length;
       tracks = [...restored, ...tracks];
-      for (const { snap: step } of [...past, ...future]) step.tracks = [...restored.map(t => ({ ...t, eq: { ...t.eq } })), ...step.tracks];
+      before.push(...restored.map(copyTrack));
+      loading = null;
       selected = added ? Math.max(0, selected) + restored.length : clampN(state.selected ?? -1, -1, tracks.length - 1);
       renderTrackList();
       if (tracks.length) selectTrack(selected);
       const gone = list.length - restored.length;
-      say(restored.length ? `Restored your autosaved session.${gone ? ` The audio of ${gone} track${gone === 1 ? ' is' : 's is'} no longer stored.` : ''}` : 'The tracks of your autosaved session are no longer stored. Add them again.');
+      say(restored.length || !list.length ? `Restored your autosaved session.${gone ? ` The audio of ${gone} track${gone === 1 ? ' is' : 's is'} no longer stored.` : ''}` : 'The tracks of your autosaved session are no longer stored. Add them again.');
     },
   });
-  const syncHistBtns = () => { $('[data-undo-btn]').disabled = !past.length; $('[data-redo-btn]').disabled = !future.length; };
-  const pushHistory = label => { past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
-  const undo = () => { if (!past.length) return; const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); renderTrackList(); if (tracks.length) selectTrack(selected); say('Undo: ' + prev.label); };
-  const redo = () => { if (!future.length) return; const nxt = future.pop(); past.push({ label: nxt.label, snap: snap() }); restoreSnap(nxt.snap); syncHistBtns(); renderTrackList(); if (tracks.length) selectTrack(selected); say('Redo: ' + nxt.label); };
+  const waves = new WeakMap();
+  const waveOf = buffer => {
+    if (!waves.has(buffer)) waves.set(buffer, waveform(channelsOf(buffer)));
+    return waves.get(buffer);
+  };
+  // Where a clip begins and ends in the timeline, in seconds.
+  const spanOf = t => [t.offset, t.offset + (t.trimEnd - t.trimStart) / t.speed];
   const drawWave = (canvas, t) => {
     const ctx = canvas.getContext('2d');
     const { width: w, height: h } = canvas;
@@ -252,27 +283,21 @@ export function mountAudioStudio(host, app) {
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = '#10130f';
     ctx.fillRect(0, 0, w, h);
-    const data = t.buffer.getChannelData(0);
+    const peak = waveOf(t.buffer);
     const sr = t.buffer.sampleRate;
-    const segDurTl = (t.trimEnd - t.trimStart) / t.speed;
-    const x0 = t.offset / vl * w;
-    const x1 = (t.offset + segDurTl) / vl * w;
+    const [x0, x1] = spanOf(t).map(at => at / vl * w);
     ctx.fillStyle = '#1a2113';
     ctx.fillRect(x0, 0, Math.max(0, x1 - x0), h);
     ctx.fillStyle = t.mute ? '#5a6257' : '#d3f578';
-    const step = Math.max(1, Math.floor(w / 900));
-    for (let px = Math.max(0, Math.floor(x0)); px < Math.min(w, x1); px += step) {
-      const tlSec = px / w * vl;
-      const srcSec = t.trimStart + (tlSec - t.offset) * t.speed;
-      const idx = Math.floor(srcSec * sr);
-      let peak = 0;
-      const span = Math.max(1, Math.floor(step * vl / w * t.speed * sr / 8));
-      for (let i = idx; i < Math.min(data.length, idx + span); i += 8) {
-        const v = Math.abs(data[i] || 0);
-        if (v > peak) peak = v;
-      }
-      const hh = Math.max(1, peak * h * 0.92);
-      ctx.fillRect(px, (h - hh) / 2, Math.max(1, step - 1), hh);
+    // Seconds of the file at a place of the canvas. A reversed clip runs backwards.
+    const fileAt = x => {
+      const played = clampN((x / w * vl - t.offset) * t.speed, 0, t.trimEnd - t.trimStart);
+      return t.reverse ? t.trimEnd - played : t.trimStart + played;
+    };
+    for (let px = Math.max(0, Math.floor(x0)); px < Math.min(w, x1); px++) {
+      const from = fileAt(px) * sr, to = fileAt(px + 1) * sr;
+      const hh = Math.max(1, Math.min(1, peak(Math.min(from, to), Math.max(from, to))) * h * 0.92);
+      ctx.fillRect(px, (h - hh) / 2, 1, hh);
     }
     ctx.fillStyle = '#ff4fa3';
     ctx.fillRect(x0, 0, 2, h);
@@ -286,13 +311,14 @@ export function mountAudioStudio(host, app) {
   const drawRuler = (playheadSec = null) => {
     const canvas = $('[data-ruler]');
     if (!canvas) return;
+    if (canvas.clientWidth && canvas.width !== canvas.clientWidth) canvas.width = canvas.clientWidth; // readable on a phone too
     const ctx = canvas.getContext('2d');
     const { width: w, height: h } = canvas;
     const vl = viewLen();
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = '#141810';
     ctx.fillRect(0, 0, w, h);
-    const major = vl > 120 ? 10 : vl > 30 ? 5 : 1;
+    const major = RULER_STEPS.find(step => step / vl * w >= 48) || Math.ceil(vl / w * 48 / 3600) * 3600;
     ctx.font = '10px sans-serif';
     ctx.textAlign = 'left';
     for (let s = 0; s <= vl + 0.001; s += major / 5) {
@@ -302,7 +328,7 @@ export function mountAudioStudio(host, app) {
       ctx.fillRect(x, isMajor ? h - 12 : h - 7, 1, isMajor ? 12 : 7);
       if (isMajor) {
         ctx.fillStyle = '#cfd6c8';
-        ctx.fillText(fmtT(s).slice(0, 5), x + 3, 11);
+        ctx.fillText(fmtT(s).slice(0, -2), x + 3, 11);
       }
     }
     if (playheadSec != null && playheadSec >= 0 && playheadSec <= vl) {
@@ -315,17 +341,17 @@ export function mountAudioStudio(host, app) {
   };
   const syncTrackFields = t => {
     if (!t) { $('[data-track-info]').textContent = 'No track selected.'; return; }
-    $('[data-offset]').value = t.offset;
+    $('[data-offset]').value = thousandths(t.offset);
     $('[data-gain]').value = t.gainDb;
-    $('[data-pan]').value = t.pan * 100;
+    $('[data-pan]').value = Math.round(t.pan * 100);
     $('[data-speed]').value = t.speed;
     $('[data-fade-in]').value = t.fadeIn;
     $('[data-fade-out]').value = t.fadeOut;
     $('[data-mute]').checked = t.mute;
     $('[data-solo]').checked = t.solo;
     $('[data-reverse]').checked = t.reverse;
-    $('[data-trim-start]').value = Math.round(t.trimStart * 10) / 10;
-    $('[data-trim-end]').value = Math.round(t.trimEnd * 10) / 10;
+    $('[data-trim-start]').value = thousandths(t.trimStart);
+    $('[data-trim-end]').value = thousandths(t.trimEnd);
     host.querySelectorAll('[data-eq]').forEach(s => { s.value = t.eq[s.dataset.eq]; });
     host.querySelectorAll('[data-eq-value]').forEach(s => { s.textContent = t.eq[s.dataset.eqValue]; });
     syncTrackInfo();
@@ -348,10 +374,13 @@ export function mountAudioStudio(host, app) {
   };
   const renderTrackList = () => {
     const box = $('[data-track-list]');
+    dragView = null;
+    // The control that has the focus is made again and gets it back.
+    const focused = box.contains(document.activeElement) && [...document.activeElement.attributes].find(({ name }) => name.startsWith('data-track-'));
     box.innerHTML = tracks.map((t, i) => `<div class="track-row ${i === selected ? 'is-active' : ''}" data-track-row="${i}">
       <div class="track-head">
         <input type="text" data-track-name="${i}" value="${esc(t.name)}" aria-label="Track name">
-        <small>${fmtT(t.buffer.duration)} · ${t.buffer.numberOfChannels}ch · ${t.offset.toFixed(1)}s offset · ${t.gainDb.toFixed(0)}dB${t.mute ? ' · muted' : ''}${t.solo ? ' · solo' : ''}${t.reverse ? ' · reversed' : ''}</small>
+        <small>${fmtT(t.buffer.duration)} · ${t.buffer.numberOfChannels}ch · ${t.offset.toFixed(1)}s offset · ${Math.round(t.gainDb * 10) / 10}dB${t.mute ? ' · muted' : ''}${t.solo ? ' · solo' : ''}${t.reverse ? ' · reversed' : ''}</small>
         <span class="track-btns">
           <button type="button" data-track-mute="${i}" aria-pressed="${t.mute}" title="Mute">M</button>
           <button type="button" data-track-solo="${i}" aria-pressed="${t.solo}" title="Solo">S</button>
@@ -359,7 +388,7 @@ export function mountAudioStudio(host, app) {
           <button type="button" data-track-del="${i}" title="Remove track" aria-label="Remove track">✕</button>
         </span>
       </div>
-      <canvas data-wave="${i}" width="900" height="64" aria-label="Waveform for ${esc(t.name)}. Drag edges to trim, drag body to move."></canvas>
+      <canvas data-wave="${i}" width="900" height="64" role="img" aria-label="Waveform for ${esc(t.name)}. Drag edges to trim, drag body to move."></canvas>
     </div>`).join('') || '<p class="muted">No tracks yet. Add files or create a project with the demo groove.</p>';
     box.querySelectorAll('[data-track-row]').forEach(row => row.addEventListener('click', event => {
       if (event.target.closest('button,input')) return;
@@ -370,141 +399,176 @@ export function mountAudioStudio(host, app) {
       if (!t) return;
       const name = input.value.trim();
       if (!name || name === t.name) { input.value = t.name; return; }
-      pushHistory('Rename track');
       t.name = name;
+      history.commit('Rename track');
       say('Track renamed to ' + name + '.');
     }));
-    box.querySelectorAll('[data-track-mute]').forEach(btn => btn.addEventListener('click', () => { const i = Number(btn.dataset.trackMute); pushHistory('Mute track'); tracks[i].mute = !tracks[i].mute; selectTrack(i, true); renderTrackList(); }));
-    box.querySelectorAll('[data-track-solo]').forEach(btn => btn.addEventListener('click', () => { const i = Number(btn.dataset.trackSolo); pushHistory('Solo track'); tracks[i].solo = !tracks[i].solo; selectTrack(i, true); renderTrackList(); }));
+    box.querySelectorAll('[data-track-mute]').forEach(btn => btn.addEventListener('click', () => { selectTrack(Number(btn.dataset.trackMute), true); toggleTrack('mute'); }));
+    box.querySelectorAll('[data-track-solo]').forEach(btn => btn.addEventListener('click', () => { selectTrack(Number(btn.dataset.trackSolo), true); toggleTrack('solo'); }));
     box.querySelectorAll('[data-track-dup]').forEach(btn => btn.addEventListener('click', () => duplicateTrack(Number(btn.dataset.trackDup))));
     box.querySelectorAll('[data-track-del]').forEach(btn => btn.addEventListener('click', () => deleteTrack(Number(btn.dataset.trackDel))));
+    box.querySelectorAll('[data-track-name]').forEach(input => input.addEventListener('focus', () => {
+      const i = Number(input.dataset.trackName);
+      if (i !== selected) selectTrack(i, true);
+    }));
+    if (focused) box.querySelector(`[${focused.name}="${focused.value}"]`)?.focus({ preventScroll: true });
     box.querySelectorAll('[data-wave]').forEach(canvas => {
       const i = Number(canvas.dataset.wave);
       drawWave(canvas, tracks[i]);
+      let drag = null;
+      const secondsAt = event => { const { left: from, width } = canvas.getBoundingClientRect(); return (event.clientX - from) / width * viewLen(); };
+      // Edges are caught within some pixels on the screen, but never on more than half of a short clip.
+      const partAt = event => {
+        const second = canvas.getBoundingClientRect().width / viewLen(), at = secondsAt(event), [from, to] = spanOf(tracks[i]);
+        const near = Math.min(event.pointerType === 'touch' ? 20 : 8, (to - from) * second / 4) / second;
+        const [toStart, toEnd] = [Math.abs(at - from), Math.abs(at - to)], most = 8 / second;
+        if (toStart > (at < from ? most : near) && toEnd > (at > to ? most : near)) return 'move';
+        return toStart < toEnd ? 'start' : 'end';
+      };
+      const showPart = part => { canvas.style.cursor = part === 'move' ? 'grab' : 'ew-resize'; };
       canvas.addEventListener('pointerdown', event => {
+        if (drag || event.button) return;
         if (i !== selected) selectTrack(i, true);
-        const t = tracks[i];
-        if (!t) return;
+        const { trimStart, trimEnd, offset } = tracks[i];
         try { canvas.setPointerCapture(event.pointerId); } catch { /* synthetic */ }
-        const rect = canvas.getBoundingClientRect();
-        const vl = viewLen();
-        const tlSec = (event.clientX - rect.left) / rect.width * vl;
-        const startTl = t.offset;
-        const endTl = t.offset + (t.trimEnd - t.trimStart) / t.speed;
-        const mode = Math.abs(tlSec - startTl) * t.speed < 0.35 ? 'start' : Math.abs(tlSec - endTl) * t.speed < 0.35 ? 'end' : 'move';
-        canvas.dataset.drag = mode;
-        canvas.dataset.viewLen = vl;
-        canvas.dataset.startTl = tlSec;
-        canvas.dataset.origStart = t.trimStart;
-        canvas.dataset.origEnd = t.trimEnd;
-        canvas.dataset.origOffset = t.offset;
-        pushHistory(mode === 'move' ? 'Move clip' : 'Trim clip');
+        drag = { id: event.pointerId, part: partAt(event), x: event.clientX, from: secondsAt(event), old: { trimStart, trimEnd, offset }, moved: false };
+        canvas.dataset.drag = drag.part;
+        showPart(drag.part);
       });
       canvas.addEventListener('pointermove', event => {
-        const mode = canvas.dataset.drag;
-        if (!mode) return;
-        const t = tracks[i];
-        const rect = canvas.getBoundingClientRect();
-        const vl = Number(canvas.dataset.viewLen) || viewLen();
-        const tlSec = (event.clientX - rect.left) / rect.width * vl;
-        const deltaTl = tlSec - Number(canvas.dataset.startTl);
-        if (mode === 'start') t.trimStart = clampN(Number(canvas.dataset.origStart) + deltaTl * t.speed, 0, Number(canvas.dataset.origEnd) - 0.05);
-        else if (mode === 'end') t.trimEnd = clampN(Number(canvas.dataset.origEnd) + deltaTl * t.speed, Number(canvas.dataset.origStart) + 0.05, t.buffer.duration);
-        else t.offset = Math.max(0, Number(canvas.dataset.origOffset) + deltaTl);
+        if (!drag) { showPart(partAt(event)); return; }
+        if (event.pointerId !== drag.id || (!drag.moved && Math.abs(event.clientX - drag.x) < 2)) return;
+        drag.moved = true;
+        dragView ??= viewLen();
+        const t = tracks[i], { old, part } = drag, by = secondsAt(event) - drag.from;
+        if (part === 'move') t.offset = clampN(old.offset + by, 0, 3600);
+        else trimTo(t, (part === 'start') !== t.reverse ? { trimStart: old.trimStart + (t.reverse ? -by : by) * t.speed } : { trimEnd: old.trimEnd + (t.reverse ? -by : by) * t.speed });
         drawWave(canvas, t);
         drawRuler();
         syncTrackFields(t);
       });
-      const end = () => { delete canvas.dataset.drag; syncTrackInfo(); drawRuler(); };
+      const end = event => {
+        if (!drag || event.pointerId !== drag.id) return;
+        const { moved, part, old } = drag;
+        drag = null;
+        delete canvas.dataset.drag;
+        if (!moved) return;
+        // The browser has taken over the touch, for example to scroll.
+        if (event.type === 'pointercancel') Object.assign(tracks[i], old);
+        else history.commit(part === 'move' ? 'Move clip' : 'Trim clip');
+        renderTrackList();
+        syncTrackFields(track());
+      };
       canvas.addEventListener('pointerup', end);
       canvas.addEventListener('pointercancel', end);
     });
     $('[data-export-wav]').disabled = !tracks.length;
     $('[data-export-mp3]').disabled = !tracks.length;
     $('[data-timeline-info]').textContent = tracks.length ? `${tracks.length} track${tracks.length === 1 ? '' : 's'} · mix length ${fmtT(totalLength())} · window ${viewWindow === 'auto' ? 'auto-fit' : fmtT(Number(viewWindow))}` : 'No tracks yet.';
+    if (!playing) $('[data-playback-time]').textContent = `0:00.0 / ${fmtT(totalLength())}`;
     drawRuler();
     autosave.schedule();
   };
-  const addBuffer = async (buffer, name, selectIt = true, source = null) => {
-    tracks.push({
-      name, buffer, source, trimStart: 0, trimEnd: buffer.duration,
-      offset: 0, gainDb: 0, pan: 0, speed: 1, fadeIn: 0, fadeOut: 0,
-      mute: false, solo: false, reverse: false, eq: { low: 0, mid: 0, high: 0 },
-    });
+  const addTracks = (added, label) => {
+    tracks.push(...added);
+    for (const { source } of added) if (source) sources.add(source);
     if (selected < 0) selected = 0;
     renderTrackList();
-    if (selectIt) selectTrack(selected);
-    say(`Added ${name} (${fmtT(buffer.duration)}).`);
+    syncTrackFields(track());
+    if (label) history.commit(label);
     autosave.flush();
+  };
+  // Limits a new start or end of a clip to its file and to the other end.
+  const trimTo = (t, { trimStart, trimEnd }) => {
+    const { duration } = t.buffer;
+    if (trimStart !== undefined) t.trimStart = clampN(trimStart, 0, Math.max(0, t.trimEnd - SHORTEST));
+    if (trimEnd !== undefined) t.trimEnd = clampN(trimEnd, Math.min(duration, t.trimStart + SHORTEST), duration);
+  };
+  // Without tracks nothing is left to normalize, and the next ones start at their own level.
+  const emptied = () => {
+    if (tracks.length) return;
+    stopPlayback();
+    normalize = false;
+    syncLevel();
   };
   const deleteTrack = i => {
     const idx = i ?? selected;
     if (idx < 0) return;
-    pushHistory('Remove track');
     tracks.splice(idx, 1);
     selected = Math.min(idx, tracks.length - 1);
+    emptied();
     renderTrackList();
-    if (tracks.length) selectTrack(selected);
-    else { $('[data-track-info]').textContent = 'No track selected.'; }
+    syncTrackFields(track());
+    history.commit('Remove track');
     say('Track removed. Undo restores it.');
   };
   const duplicateTrack = i => {
     const idx = i ?? selected;
     const src = tracks[idx];
     if (!src) return;
-    pushHistory('Duplicate track');
-    tracks.splice(idx + 1, 0, { ...src, name: src.name + ' copy', eq: { ...src.eq }, trimStart: src.trimStart, trimEnd: src.trimEnd });
+    tracks.splice(idx + 1, 0, { ...copyTrack(src), name: src.name + ' copy' });
     selected = idx + 1;
-    renderTrackList();
     selectTrack(selected);
+    history.commit('Duplicate track');
     say('Track duplicated.');
   };
   onFiles($('[data-add-tracks]'), async files => {
-    pushHistory('Add tracks');
-    let added = 0;
+    const added = [], unread = [];
+    say(files.length === 1 ? `Opening ${files[0].name}…` : `Opening ${files.length} files…`);
     for (const file of files) {
-      try {
-        const buffer = await audioCtx().decodeAudioData(await file.arrayBuffer());
-        tracks.push({
-          name: file.name.replace(/\.[^.]+$/, ''), buffer, source: file, trimStart: 0, trimEnd: buffer.duration,
-          offset: 0, gainDb: 0, pan: 0, speed: 1, fadeIn: 0, fadeOut: 0,
-          mute: false, solo: false, reverse: false, eq: { low: 0, mid: 0, high: 0 },
-        });
-        added++;
-        if (selected < 0) selected = tracks.length - 1;
-      } catch { say('Could not decode ' + file.name + '.'); }
+      try { added.push(newTrack(file.name.replace(/\.[^.]+$/, ''), await decode(await file.arrayBuffer()), file)); } catch { unread.push(file.name); }
+      if (left) return;
     }
-    renderTrackList();
-    if (tracks.length) selectTrack(selected);
-    if (added) say(`Added ${added} track${added === 1 ? '' : 's'}.`);
-    autosave.flush();
+    if (added.length) addTracks(added, 'Add tracks');
+    say([
+      added.length && `Added ${added.length} track${added.length === 1 ? '' : 's'}.`,
+      unread.length && `Could not decode ${unread.join(', ')}. Audio Converter can turn many other formats into WAV.`,
+    ].filter(Boolean).join(' '));
   });
-  $('[data-record]').addEventListener('click', async event => {
-    const btn = event.currentTarget;
-    if (recorder?.state === 'recording') { recorder.stop(); return; }
+  const recordButton = $('[data-record]');
+  let recording = null; // { stream, recorder } while the microphone is on
+  let asking = false;
+  const microphoneOff = stream => stream.getTracks().forEach(t => t.stop());
+  const endRecording = () => { if (recording.recorder.state !== 'inactive') recording.recorder.stop(); };
+  recordButton.addEventListener('click', async () => {
+    if (recording) { endRecording(); return; }
+    if (asking) return;
+    asking = recordButton.disabled = true;
+    let stream = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (left) { stream.getTracks().forEach(t => t.stop()); return; }
-      recordedChunks = [];
-      recorder = new MediaRecorder(stream);
-      recorder.ondataavailable = e => recordedChunks.push(e.data);
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (left) { microphoneOff(stream); return; }
+      const recorder = new MediaRecorder(stream), parts = [];
+      recorder.ondataavailable = event => parts.push(event.data);
       recorder.onstop = async () => {
-        stream.getTracks().forEach(t => t.stop());
-        btn.textContent = 'Record mic';
-        btn.setAttribute('aria-pressed', 'false');
-        const blob = new Blob(recordedChunks, { type: recorder.mimeType || 'audio/webm' });
-        if (left) { if (blob.size) await rescue(app, blob, recordingName('audio-recording', blob.type)); return; }
+        microphoneOff(stream);
+        recording = null;
+        recordButton.textContent = 'Record mic';
+        recordButton.setAttribute('aria-pressed', 'false');
+        const blob = new Blob(parts, { type: recorder.mimeType || 'audio/webm' });
+        const save = () => blob.size && rescue(app, blob, recordingName('audio-recording', blob.type));
+        if (left) { await save(); return; }
         try {
-          pushHistory('Add recording');
-          const buffer = await audioCtx().decodeAudioData(await blob.arrayBuffer());
-          await addBuffer(buffer, 'Recording ' + tracks.length, true, blob);
+          const buffer = await decode(await blob.arrayBuffer());
+          if (left) { await save(); return; }
+          const name = 'Recording ' + (tracks.length + 1);
+          addTracks([newTrack(name, buffer, blob)], 'Add recording');
+          selectTrack(tracks.length - 1);
+          say(`Added ${name} (${fmtT(buffer.duration)}).`);
         } catch { say('Recording could not be decoded.'); }
       };
       recorder.start();
-      btn.textContent = 'Stop recording';
-      btn.setAttribute('aria-pressed', 'true');
+      recording = { stream, recorder };
+      recordButton.textContent = 'Stop recording';
+      recordButton.setAttribute('aria-pressed', 'true');
       say('Recording… click again to stop.');
-    } catch { say(whyUnavailable('Microphone access was denied or unavailable.')); }
+    } catch {
+      if (stream) microphoneOff(stream);
+      say(whyUnavailable('Microphone access was denied or unavailable.'));
+    } finally {
+      asking = recordButton.disabled = false;
+      if (document.activeElement === document.body && recordButton.getClientRects().length) recordButton.focus({ preventScroll: true });
+    }
   });
   const generateBuffer = async kind => {
     const dur = 4;
@@ -536,88 +600,144 @@ export function mountAudioStudio(host, app) {
     }
     return ctx.startRendering();
   };
-  const num = sel => Number($(sel).value) || 0;
-  const withTrack = (label, fn) => { const t = track(); if (!t) return; pushHistory(label); fn(t); };
-  $('[data-offset]').addEventListener('change', () => withTrack('Move clip', t => { t.offset = clampN(num('[data-offset]'), 0, 3600); renderTrackList(); syncTrackFields(t); }));
-  $('[data-trim-start]').addEventListener('change', () => withTrack('Trim start', t => { t.trimStart = clampN(num('[data-trim-start]'), 0, t.trimEnd - 0.05); renderTrackList(); syncTrackFields(t); }));
-  $('[data-trim-end]').addEventListener('change', () => withTrack('Trim end', t => { t.trimEnd = clampN(num('[data-trim-end]'), t.trimStart + 0.05, t.buffer.duration); renderTrackList(); syncTrackFields(t); }));
-  $('[data-gain]').addEventListener('change', () => withTrack('Gain', t => { t.gainDb = clampN(num('[data-gain]'), -40, 24); renderTrackList(); syncTrackFields(t); }));
-  $('[data-pan]').addEventListener('input', () => { const t = track(); if (t) t.pan = clampN(num('[data-pan]') / 100, -1, 1); });
-  $('[data-pan]').addEventListener('change', () => { const t = track(); if (t) { /* history pushed on next structural change; pan drags are transient */ } });
-  $('[data-speed]').addEventListener('change', () => withTrack('Speed', t => { t.speed = clampN(num('[data-speed]') || 1, 0.25, 3); renderTrackList(); syncTrackFields(t); }));
-  $('[data-fade-in]').addEventListener('change', () => withTrack('Fade in', t => { t.fadeIn = clampN(num('[data-fade-in]'), 0, 60); }));
-  $('[data-fade-out]').addEventListener('change', () => withTrack('Fade out', t => { t.fadeOut = clampN(num('[data-fade-out]'), 0, 60); }));
-  $('[data-mute]').addEventListener('change', e => withTrack(e.target.checked ? 'Mute track' : 'Unmute track', t => { t.mute = e.target.checked; renderTrackList(); }));
-  $('[data-solo]').addEventListener('change', e => withTrack(e.target.checked ? 'Solo track' : 'Unsolo track', t => { t.solo = e.target.checked; renderTrackList(); }));
-  $('[data-reverse]').addEventListener('change', e => withTrack(e.target.checked ? 'Reverse track' : 'Unreverse track', t => { t.reverse = e.target.checked; renderTrackList(); }));
-  host.querySelectorAll('[data-eq]').forEach(s => s.addEventListener('input', () => { const t = track(); if (!t) return; t.eq[s.dataset.eq] = Number(s.value); const v = host.querySelector(`[data-eq-value="${s.dataset.eq}"]`); if (v) v.textContent = s.value; }));
-  host.querySelectorAll('[data-eq]').forEach(s => s.addEventListener('change', () => { const t = track(); if (t) { /* EQ slider drags commit on release via history on next snapshot */ } }));
-  const resetEq = () => withTrack('Reset EQ', t => { t.eq = { low: 0, mid: 0, high: 0 }; syncTrackFields(t); });
-  $('[data-eq-reset]').addEventListener('click', resetEq);
-  host.querySelectorAll('[data-fade-preset]').forEach(btn => btn.addEventListener('click', () => {
+  const withTrack = (label, fn) => {
     const t = track();
     if (!t) return;
-    const v = Number(btn.dataset.fadePreset);
-    pushHistory('Fade preset');
-    t.fadeIn = v; t.fadeOut = v;
+    fn(t);
+    renderTrackList();
     syncTrackFields(t);
+    history.commit(label);
+  };
+  // An empty field changes nothing and shows the value again.
+  const onNumber = (sel, label, set) => $(sel).addEventListener('change', event => withTrack(label, t => { if (event.target.value.trim()) set(t, Number(event.target.value) || 0); }));
+  onNumber('[data-offset]', 'Move clip', (t, v) => { t.offset = clampN(v, 0, 3600); });
+  onNumber('[data-trim-start]', 'Trim start', (t, v) => trimTo(t, { trimStart: v }));
+  onNumber('[data-trim-end]', 'Trim end', (t, v) => trimTo(t, { trimEnd: v }));
+  onNumber('[data-gain]', 'Gain', (t, v) => { t.gainDb = clampN(v, -40, 24); });
+  onNumber('[data-speed]', 'Speed', (t, v) => { t.speed = clampN(v || 1, 0.25, 3); });
+  onNumber('[data-fade-in]', 'Fade in', (t, v) => { t.fadeIn = clampN(v, 0, 60); });
+  onNumber('[data-fade-out]', 'Fade out', (t, v) => { t.fadeOut = clampN(v, 0, 60); });
+  // A slider makes one step for Undo from the press to the release.
+  const onSlider = (slider, label, set) => {
+    slider.addEventListener('input', () => {
+      const t = track();
+      if (!t) return;
+      set(t, Number(slider.value));
+      history.commit(label, { merge: `${label} ${selected}` });
+    });
+    slider.addEventListener('change', history.seal);
+  };
+  onSlider($('[data-pan]'), 'Pan', (t, v) => { t.pan = clampN(v / 100, -1, 1); });
+  host.querySelectorAll('[data-eq]').forEach(slider => onSlider(slider, 'EQ ' + slider.dataset.eq, (t, v) => {
+    t.eq[slider.dataset.eq] = v;
+    $(`[data-eq-value="${slider.dataset.eq}"]`).textContent = v;
+  }));
+  const TOGGLES = { mute: ['Mute track', 'Unmute track'], solo: ['Solo track', 'Unsolo track'], reverse: ['Reverse track', 'Unreverse track'] };
+  const toggleTrack = (key, on = !track()?.[key]) => withTrack(TOGGLES[key][on ? 0 : 1], t => { t[key] = on; });
+  for (const key of Object.keys(TOGGLES)) $(`[data-${key}]`).addEventListener('change', event => toggleTrack(key, event.target.checked));
+  const resetEq = () => withTrack('Reset EQ', t => { t.eq = { low: 0, mid: 0, high: 0 }; });
+  $('[data-eq-reset]').addEventListener('click', resetEq);
+  host.querySelectorAll('[data-fade-preset]').forEach(btn => btn.addEventListener('click', () => {
+    if (!track()) return;
+    const v = Number(btn.dataset.fadePreset);
+    withTrack('Fade preset', t => { t.fadeIn = v; t.fadeOut = v; });
     say(`Fades set to ${v}s in and out.`);
   }));
   $('[data-track-del]').addEventListener('click', () => deleteTrack(selected));
   $('[data-dup-track]').addEventListener('click', () => duplicateTrack(selected));
   $('[data-clear-tracks]').addEventListener('click', () => {
     if (!tracks.length) { say('No tracks to clear.'); return; }
-    pushHistory('Clear tracks');
     tracks = [];
     selected = -1;
+    emptied();
     renderTrackList();
-    $('[data-track-info]').textContent = 'No track selected.';
+    syncTrackFields(null);
+    history.commit('Clear tracks');
     say('Tracks cleared. Undo restores them.');
   });
-  $('[data-master-volume]').addEventListener('input', e => { $('[data-master-volume-value]').textContent = e.target.value + '%'; });
-  $('[data-view-window]').addEventListener('change', e => { viewWindow = e.target.value; renderTrackList(); });
-  const reversedBuffer = buffer => {
-    const ctx = new OfflineAudioContext(buffer.numberOfChannels, 1, buffer.sampleRate);
-    const out = ctx.createBuffer(buffer.numberOfChannels, buffer.length, buffer.sampleRate);
-    for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
-      const src = buffer.getChannelData(ch);
-      const dst = out.getChannelData(ch);
-      for (let i = 0; i < src.length; i++) dst[i] = src[src.length - 1 - i];
-    }
-    return out;
+  // The level of the whole mix, which Normalize sets from its peak and Master and Mute by hand.
+  const levelOf = ({ peak }) => {
+    if ($('[data-master-mute]').checked) return 0;
+    if (normalize) return peak ? PEAK / peak : 1;
+    return Number($('[data-master-volume]').value) / 100;
   };
-  const renderMix = async applyNormalize => {
-    const length = Math.max(1, Math.ceil(totalLength() * SR));
-    const ctx = new OfflineAudioContext(2, length, SR);
-    const master = ctx.createGain();
-    const masterVol = $('[data-master-mute]').checked ? 0 : Number($('[data-master-volume]').value) / 100;
-    master.gain.value = masterVol * (applyNormalize ? normalizeGain : 1);
-    master.connect(ctx.destination);
+  const syncLevel = () => {
+    const volume = $('[data-master-volume]');
+    $('[data-normalize]').checked = normalize;
+    volume.disabled = normalize;
+    volume.title = normalize ? 'Normalize sets the level of the mix.' : '';
+    $('[data-master-volume-value]').textContent = volume.value + '%';
+    // Quickly, but without a click.
+    if (playing) playing.gain.gain.setTargetAtTime(levelOf(playing.mix), actx.currentTime, 0.01);
+  };
+  // What a listener should know about the level, for the message after playing and exporting.
+  const levelNote = mix => {
+    const level = levelOf(mix), over = decibels(mix.peak * level);
+    if (!mix.peak) return ' It is silent.';
+    if (!level) return ' It is silent, because Master is muted or at 0.';
+    if (normalize) return ` Normalize changed its level by ${decibels(level).toFixed(1)} dB.`;
+    return over > 0.05 ? ` It is ${over.toFixed(1)} dB too loud, so its peaks are cut off. Lower Master or turn on Normalize.` : '';
+  };
+  const setNormalize = on => {
+    if (on && !tracks.length) { say('Add tracks first.'); syncLevel(); return; }
+    normalize = on;
+    syncLevel();
+    history.commit('Normalize');
+    say(on ? 'Normalize is on: the peak of the mix is at -1 dBFS when it plays and in exports.' : 'Normalize is off: Master sets the level again.');
+  };
+  $('[data-normalize]').addEventListener('change', event => setNormalize(event.target.checked));
+  $('[data-master-volume]').addEventListener('input', syncLevel);
+  $('[data-master-mute]').addEventListener('change', syncLevel);
+  $('[data-view-window]').addEventListener('change', e => { viewWindow = e.target.value; renderTrackList(); });
+  // What a track plays: two channels where the browser would drop some, and backwards if chosen.
+  const soundOf = t => {
+    let channels = stereoOf(channelsOf(t.buffer));
+    if (!channels && !t.reverse) return t.buffer;
+    channels ||= channelsOf(t.buffer).map(data => data.slice());
+    if (t.reverse) channels.forEach(data => data.reverse());
+    const sound = new AudioBuffer({ numberOfChannels: channels.length, length: t.buffer.length, sampleRate: t.buffer.sampleRate });
+    channels.forEach((data, i) => sound.copyToChannel(data, i));
+    return sound;
+  };
+  // The whole mix and its peak. The level is applied afterwards, so that it can change while the mix plays.
+  const renderMix = async () => {
+    const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil(totalLength() * SR - 0.01)), SR);
     for (const t of tracks) {
       if (!audible(t)) continue;
       const src = ctx.createBufferSource();
-      const buffer = t.reverse ? reversedBuffer(t.buffer) : t.buffer;
-      const trimStart = t.reverse ? buffer.duration - t.trimEnd : t.trimStart;
       const segDur = t.trimEnd - t.trimStart;
-      src.buffer = buffer;
+      src.buffer = soundOf(t);
       src.playbackRate.value = t.speed;
       const gain = ctx.createGain();
-      const g = Math.pow(10, t.gainDb / 20);
-      const outDur = segDur / t.speed;
-      const t0 = t.offset;
-      gain.gain.setValueAtTime(0, t0);
-      gain.gain.linearRampToValueAtTime(g, t0 + Math.max(0.01, Math.min(t.fadeIn / t.speed, outDur)));
-      gain.gain.setValueAtTime(g, t0 + Math.max(0, outDur - t.fadeOut / t.speed));
-      gain.gain.linearRampToValueAtTime(0, t0 + outDur);
-      const low = ctx.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 200; low.gain.value = t.eq.low;
-      const mid = ctx.createBiquadFilter(); mid.type = 'peaking'; mid.frequency.value = 1000; mid.gain.value = t.eq.mid; mid.Q.value = 0.9;
-      const high = ctx.createBiquadFilter(); high.type = 'highshelf'; high.frequency.value = 4000; high.gain.value = t.eq.high;
+      // One and two channels take the same way, and 5.1 is mixed to two before the pan.
+      gain.channelCount = 2;
+      gain.channelCountMode = 'explicit';
+      const g = gainOf(t.gainDb);
+      const [t0, t1] = spanOf(t), [fadeIn, fadeOut] = fitFades(t1 - t0, t.fadeIn / t.speed, t.fadeOut / t.speed);
+      gain.gain.setValueAtTime(fadeIn ? 0 : g, t0);
+      if (fadeIn) gain.gain.linearRampToValueAtTime(g, t0 + fadeIn);
+      if (fadeOut) {
+        // A ramp from g to g, because a value set at a time ends a ramp that is still running.
+        gain.gain.linearRampToValueAtTime(g, Math.max(t0 + fadeIn, t1 - fadeOut));
+        gain.gain.linearRampToValueAtTime(0, t1);
+      }
+      const chain = [src, gain];
+      for (const [type, frequency, db] of [['lowshelf', 200, t.eq.low], ['peaking', 1000, t.eq.mid], ['highshelf', 4000, t.eq.high]]) {
+        if (!db) continue;
+        const filter = ctx.createBiquadFilter();
+        filter.type = type;
+        filter.frequency.value = frequency;
+        filter.gain.value = db;
+        if (type === 'peaking') filter.Q.value = 0.9;
+        chain.push(filter);
+      }
       const pan = ctx.createStereoPanner();
       pan.pan.value = t.pan;
-      src.connect(gain).connect(low).connect(mid).connect(high).connect(pan).connect(master);
-      src.start(t0, trimStart, segDur);
+      [...chain, pan, ctx.destination].reduce((from, to) => from.connect(to));
+      src.start(t0, t.reverse ? t.buffer.duration - t.trimEnd : t.trimStart, segDur);
     }
-    return ctx.startRendering();
+    const buffer = await ctx.startRendering();
+    return { buffer, peak: peakOf(channelsOf(buffer)) };
   };
   const drawMeter = level => {
     const canvas = $('[data-meter]');
@@ -629,102 +749,72 @@ export function mountAudioStudio(host, app) {
     ctx.fillStyle = level > 0.9 ? '#ff5d5d' : '#d3f578';
     ctx.fillRect(0, 0, w, canvas.height);
   };
+  // Only one of Play and Stop can be used. The focus goes from one to the other.
+  const showPlaying = on => {
+    const [use, rest] = on ? [$('[data-stop]'), $('[data-play]')] : [$('[data-play]'), $('[data-stop]')];
+    use.disabled = false;
+    if (document.activeElement === rest) use.focus({ preventScroll: true });
+    rest.disabled = true;
+  };
   const stopPlayback = () => {
-    if (!playing) return;
-    try { playing.source.stop(); } catch { /* already stopped */ }
-    cancelAnimationFrame(playing.raf);
-    playing = null;
-    $('[data-play]').disabled = false;
-    $('[data-stop]').disabled = true;
+    playRun++;
+    if (preparing) say('Stopped.');
+    preparing = false;
+    if (playing) {
+      try { playing.source.stop(); } catch { /* already stopped */ }
+      cancelAnimationFrame(playing.raf);
+      playing = null;
+    }
+    showPlaying(false);
     drawMeter(0);
     drawRuler();
     $('[data-playback-time]').textContent = `0:00.0 / ${fmtT(totalLength())}`;
   };
-  $('[data-play]').addEventListener('click', async () => {
+  const startPlayback = async () => {
     if (!tracks.length) { say('Add tracks first.'); return; }
     stopPlayback();
+    const own = playRun;
+    preparing = true;
+    showPlaying(true);
     say('Rendering preview mix…');
     try {
-      const buffer = await renderMix(false);
+      const mix = await renderMix();
+      if (own !== playRun) return;
       const ctx = audioCtx();
       await ctx.resume();
+      if (own !== playRun) return;
       const source = ctx.createBufferSource();
-      source.buffer = buffer;
+      source.buffer = mix.buffer;
       const gain = ctx.createGain();
-      gain.gain.value = 1;
+      gain.gain.value = levelOf(mix);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 512;
       source.connect(gain).connect(analyser).connect(ctx.destination);
       const data = new Float32Array(analyser.fftSize);
       const startedAt = ctx.currentTime;
       const tick = () => {
-        if (!playing) return;
+        if (playing?.source !== source) return;
         analyser.getFloatTimeDomainData(data);
-        let peak = 0;
-        for (const v of data) peak = Math.max(peak, Math.abs(v));
-        drawMeter(peak);
+        drawMeter(peakOf([data]));
         const pos = ctx.currentTime - startedAt;
         drawRuler(pos);
-        $('[data-playback-time]').textContent = `${fmtT(pos)} / ${fmtT(buffer.duration)}`;
+        $('[data-playback-time]').textContent = `${fmtT(pos)} / ${fmtT(mix.buffer.duration)}`;
         playing.raf = requestAnimationFrame(tick);
       };
-      source.onended = () => stopPlayback();
+      source.onended = () => { if (playing?.source === source) stopPlayback(); };
       source.start();
-      playing = { source, gain, analyser, raf: requestAnimationFrame(tick) };
-      $('[data-play]').disabled = true;
-      $('[data-stop]').disabled = false;
-      say('Playing mix (' + fmtT(buffer.duration) + ').');
-    } catch { say('Preview render failed.'); }
-  });
-  $('[data-stop]').addEventListener('click', stopPlayback);
-  $('[data-normalize]').addEventListener('click', async () => {
-    if (!tracks.length) { say('Add tracks first.'); return; }
-    say('Measuring mix…');
-    try {
-      const saved = normalizeGain;
-      normalizeGain = 1;
-      const buffer = await renderMix(false);
-      normalizeGain = saved;
-      let peak = 0;
-      for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
-        const d = buffer.getChannelData(ch);
-        for (let i = 0; i < d.length; i += 16) peak = Math.max(peak, Math.abs(d[i]));
-      }
-      pushHistory('Normalize');
-      normalizeGain = peak > 0 ? 0.891 / peak : 1;
-      say(`Normalize gain set to ${(20 * Math.log10(normalizeGain)).toFixed(1)} dB (peak was ${(20 * Math.log10(peak || 1)).toFixed(1)} dBFS). Applies to exports.`);
-    } catch { say('Normalize measurement failed.'); }
-  });
-  const encodeWav = buffer => {
-    const channels = 2;
-    const length = buffer.length * channels * 2 + 44;
-    const out = new ArrayBuffer(length);
-    const view = new DataView(out);
-    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
-    writeStr(0, 'RIFF');
-    view.setUint32(4, length - 8, true);
-    writeStr(8, 'WAVE');
-    writeStr(12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, channels, true);
-    view.setUint32(24, buffer.sampleRate, true);
-    view.setUint32(28, buffer.sampleRate * channels * 2, true);
-    view.setUint16(32, channels * 2, true);
-    view.setUint16(34, 16, true);
-    writeStr(36, 'data');
-    view.setUint32(40, length - 44, true);
-    const chans = [buffer.getChannelData(0), buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : buffer.getChannelData(0)];
-    let off = 44;
-    for (let i = 0; i < buffer.length; i++) {
-      for (let ch = 0; ch < channels; ch++) {
-        const v = Math.max(-1, Math.min(1, chans[ch][i]));
-        view.setInt16(off, v < 0 ? v * 0x8000 : v * 0x7fff, true);
-        off += 2;
-      }
+      playing = { source, gain, mix, raf: requestAnimationFrame(tick) };
+      preparing = false;
+      say(`Playing mix (${fmtT(mix.buffer.duration)}).${levelNote(mix)}`);
+    } catch (error) {
+      if (own !== playRun) return;
+      preparing = false;
+      stopPlayback();
+      say('Preview render failed. ' + error.message);
     }
-    return new Blob([out], { type: 'audio/wav' });
   };
+  $('[data-play]').addEventListener('click', startPlayback);
+  $('[data-stop]').addEventListener('click', stopPlayback);
   let controller = null;
   const exportStop = $('[data-export-stop]');
   exportStop.addEventListener('click', () => controller?.abort());
@@ -745,50 +835,50 @@ export function mountAudioStudio(host, app) {
     if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
   };
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'mixdown').replace(/\.(wav|mp3)$/i, '').trim() || 'mixdown');
-  const doExportWav = async () => {
-    if (!tracks.length) return;
-    exportStatus('Rendering mix…');
-    $('[data-export-progress]').hidden = false;
-    $('[data-export-progress]').value = 40;
-    try {
-      const buffer = await renderMix(true);
-      $('[data-export-progress]').value = 100;
-      showDownload(encodeWav(buffer), exportBaseName() + '.wav');
-      exportStatus('WAV exported (' + fmtT(buffer.duration) + ').');
-      say('Export ready: ' + exportBaseName() + '.wav');
-    } catch { exportStatus('WAV export failed.'); }
+  // The mix as a WAV file at its level, made in parts so that the page stays usable and Stop works.
+  const mixWav = async signal => {
+    const mix = await renderMix(), parts = [];
+    const note = levelNote(mix), seconds = mix.buffer.duration;
+    for (const part of wavParts(channelsOf(mix.buffer), SR, levelOf(mix))) {
+      parts.push(new Blob([part]));
+      if (parts.length % 8 === 0) await new Promise(resolve => setTimeout(resolve));
+      if (signal.aborted) throw stopped();
+    }
+    return { wav: new File(parts, 'mixdown.wav', { type: 'audio/wav' }), note, seconds };
   };
-  const doExportMp3 = async () => {
-    if (!tracks.length) return;
-    exportStatus('Rendering mix, then encoding MP3…');
-    $('[data-export-progress]').hidden = false;
-    $('[data-export-progress]').value = 10;
+  const exportMix = async format => {
+    if (!tracks.length) { say('Add tracks first.'); return; }
     controller?.abort();
-    const run = controller = new AbortController();
-    exportStop.hidden = false;
+    const run = controller = new AbortController(), { signal } = run;
+    const bar = $('[data-export-progress]'), name = `${exportBaseName()}.${format.toLowerCase()}`;
+    const report = text => { exportStatus(text); say(text); };
+    bar.hidden = exportStop.hidden = false;
+    bar.value = 10;
+    report('Rendering mix…');
     try {
-      const buffer = await renderMix(true);
-      if (run.signal.aborted) throw stopped();
-      const wav = encodeWav(buffer);
-      const file = new File([wav], 'mixdown.wav');
-      const blob = await engineTask([file], async job => {
-        await job.exec(['-i', job.names[0], '-c:a', 'libmp3lame', '-b:a', '192k', 'mixdown.mp3'], { seconds: buffer.duration });
-        const data = await job.ffmpeg.readFile('mixdown.mp3');
-        return new Blob([data], { type: 'audio/mpeg' });
-      }, { signal: run.signal, progress: text => { exportStatus(text); setExportProgress(text); say(text); } });
-      $('[data-export-progress]').value = 100;
-      showDownload(blob, exportBaseName() + '.mp3');
-      exportStatus('MP3 exported.');
-      say('Export ready: ' + exportBaseName() + '.mp3');
+      const { wav, note, seconds } = await mixWav(signal);
+      const blob = format === 'WAV' ? wav : await engineTask([wav], async job => {
+        await job.exec(['-i', job.names[0], '-c:a', 'libmp3lame', '-b:a', '192k', 'mixdown.mp3'], { seconds });
+        return new Blob([await job.result('mixdown.mp3', { audio: true })], { type: 'audio/mpeg' });
+      }, { signal, inPlace: true, progress: text => { report(text); setExportProgress(text); } });
+      if (signal.aborted) throw stopped();
+      bar.value = 100;
+      showDownload(blob, name);
+      exportStatus(`${format} exported (${fmtT(seconds)}).${note}`);
+      say(`Export ready: ${name}.${note}`);
     } catch (error) {
       if (run !== controller) return;
-      if (error.name === 'AbortError') $('[data-export-progress]').hidden = true;
-      const message = error.name === 'AbortError' ? 'MP3 export stopped.' : 'MP3 export failed.';
-      exportStatus(message); say(message);
-    } finally { if (run === controller) exportStop.hidden = true; }
+      bar.hidden = true;
+      report(error.name === 'AbortError' ? `${format} export stopped.` : `${format} export failed. ${error.message}`);
+    } finally {
+      if (run === controller) {
+        if (document.activeElement === exportStop) $('[data-export-wav]').focus({ preventScroll: true });
+        exportStop.hidden = true;
+      }
+    }
   };
-  $('[data-export-wav]').addEventListener('click', doExportWav);
-  $('[data-export-mp3]').addEventListener('click', doExportMp3);
+  $('[data-export-wav]').addEventListener('click', () => exportMix('WAV'));
+  $('[data-export-mp3]').addEventListener('click', () => exportMix('MP3'));
   const setAudioTool = next => {
     host.querySelectorAll('[data-audio-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.audioTool === next)));
     host.querySelectorAll('[data-opt-audio]').forEach(el => { el.hidden = el.dataset.optAudio !== next; });
@@ -831,39 +921,31 @@ export function mountAudioStudio(host, app) {
     projectName = name;
     tracks = [];
     selected = -1;
-    past = [];
-    future = [];
-    normalizeGain = 1;
-    $('[data-export-name]').value = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'mixdown';
+    loading = null;
+    sources.clear();
+    emptied();
+    $('[data-export-name]').value = slug(name, { fallback: 'mixdown' });
     renderTrackList();
-    syncHistBtns();
+    syncTrackFields(null);
+    history.reset();
     if (tmpl !== 'blank') {
       try {
-        const buffer = await generateBuffer(tmpl);
-        await addBuffer(buffer, tmpl === 'groove' ? 'Demo groove' : 'Test tones');
+        addTracks([newTrack(tmpl === 'groove' ? 'Demo groove' : 'Test tones', await generateBuffer(tmpl))]);
+        history.reset();
       } catch { say('Template generation failed.'); }
     }
     $('[data-project-info]').textContent = `Project "${name}" · ${tracks.length} track${tracks.length === 1 ? '' : 's'} · mix ${fmtT(totalLength())}.`;
     closeCreateDialog();
     say(`Created project "${name}".`);
-    syncHistBtns();
   });
   $('[data-create-open-tracks]').addEventListener('click', () => { closeCreateDialog(); $('[data-add-tracks]')?.click(); });
-  const toggleTrack = (key, label) => {
-    const tr = track();
-    if (!tr) return;
-    pushHistory(label);
-    tr[key] = !tr[key];
-    renderTrackList();
-    syncTrackFields(tr);
-  };
   const shortcuts = bindShortcuts(host, [
-    { keys: 'Space', label: 'Play or stop', hold: false, run: () => { if (playing) stopPlayback(); else $('[data-play]').click(); } },
+    { keys: 'Space', label: 'Play or stop', hold: false, run: () => { if (playing || preparing) stopPlayback(); else startPlayback(); } },
     { keys: 'V', label: 'Select tool', run: () => setAudioTool('select') },
     { keys: 'E', label: 'EQ', run: () => setAudioTool('eq') },
     { keys: 'F', label: 'Fades', run: () => setAudioTool('fades') },
-    { keys: 'M', label: 'Mute the track', run: () => toggleTrack('mute', 'Mute track') },
-    { keys: 'S', label: 'Solo the track', run: () => toggleTrack('solo', 'Solo track') },
+    { keys: 'M', label: 'Mute the track', run: () => toggleTrack('mute') },
+    { keys: 'S', label: 'Solo the track', run: () => toggleTrack('solo') },
     ...undoKeys(undo, redo),
   ]);
   const dockModal = document.createElement('div');
@@ -879,18 +961,18 @@ export function mountAudioStudio(host, app) {
     else if (act === 'add') $('[data-add-tracks]')?.click();
     else if (act === 'record') $('[data-record]')?.click();
     else if (act === 'clear') $('[data-clear-tracks]')?.click();
-    else if (act.startsWith('exp:')) { if (act === 'exp:wav') doExportWav(); else doExportMp3(); }
+    else if (act.startsWith('exp:')) exportMix(act.slice(4).toUpperCase());
     else if (act === 'undo') undo();
     else if (act === 'redo') redo();
     else if (act === 'dup') duplicateTrack(selected);
     else if (act === 'del') deleteTrack(selected);
-    else if (act === 'mute') toggleTrack('mute', 'Mute track');
-    else if (act === 'solo') toggleTrack('solo', 'Solo track');
-    else if (act === 'reverse') toggleTrack('reverse', 'Reverse track');
+    else if (act === 'mute') toggleTrack('mute');
+    else if (act === 'solo') toggleTrack('solo');
+    else if (act === 'reverse') toggleTrack('reverse');
     else if (act === 'eq-reset') resetEq();
-    else if (act === 'play') $('[data-play]')?.click();
+    else if (act === 'play') startPlayback();
     else if (act === 'stop') stopPlayback();
-    else if (act === 'normalize') $('[data-normalize]')?.click();
+    else if (act === 'normalize') setNormalize(!normalize);
     else if (act.startsWith('view:')) {
       const v = act.slice(5);
       viewWindow = v;
@@ -903,7 +985,7 @@ export function mountAudioStudio(host, app) {
   };
   bindMenus($('[data-menubar]'), runMenuAction);
   setAudioTool('select');
-  syncHistBtns();
+  history.reset();
   renderTrackList();
   drawMeter(0);
   return Object.assign(() => {
@@ -913,8 +995,11 @@ export function mountAudioStudio(host, app) {
     shortcuts.dispose();
     controller?.abort();
     stopPlayback();
-    if (recorder?.state === 'recording') recorder.stop();
-    if (actx && actx.state !== 'closed') actx.close();
+    if (recording) {
+      endRecording();
+      microphoneOff(recording.stream);
+    }
+    actx?.close();
     links.clear();
   }, { restored: autosave.restore() });
 }

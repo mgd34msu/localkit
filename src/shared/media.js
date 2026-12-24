@@ -173,9 +173,11 @@ export const stopped = () => Object.assign(new Error('Stopped.'), { name: 'Abort
 //   fullPicture(from, to)       whether a picture that needs no earlier ones starts between two times of the first file
 //   result(name, { … })         reads an output after checking that it holds the expected tracks and is not empty
 // There is no time limit: `signal` stops the work.
-export async function engineTask(files, job, { signal, progress = () => {} } = {}) {
+// With `inPlace` FFmpeg reads the files where the browser keeps them. They take no memory then and may be larger
+// than the limit, for sound and pictures that the app has made itself.
+export async function engineTask(files, job, { signal, progress = () => {}, inPlace = false } = {}) {
   requireFile(files, 'media file');
-  if (files.reduce((total, file) => total + file.size, 0) > limit) throw new Error('Choose up to 512 MB of media per operation.');
+  if (!inPlace && files.reduce((total, file) => total + file.size, 0) > limit) throw new Error('Choose up to 512 MB of media per operation.');
   const [{ FFmpeg }, { default: coreURL }, { default: wasmURL }] = await Promise.all([
     import('@ffmpeg/ffmpeg'), import('@ffmpeg/core?url'), import('@ffmpeg/core/wasm?url'),
   ]);
@@ -201,8 +203,11 @@ export async function engineTask(files, job, { signal, progress = () => {} } = {
   try {
     progress('Loading the local media engine…');
     await ffmpeg.load({ coreURL: new URL(coreURL, location.href).href, wasmURL: new URL(wasmURL, location.href).href }, { signal });
-    const names = files.map((file, i) => `input-${i}.${extension(file)}`);
-    for (const [i, file] of files.entries()) await ffmpeg.writeFile(names[i], await bytesOf(file), { signal });
+    const names = files.map((file, i) => `${inPlace ? 'inputs/' : ''}input-${i}.${extension(file)}`);
+    if (inPlace) {
+      await ffmpeg.createDir('inputs', { signal });
+      await ffmpeg.mount('WORKERFS', { blobs: files.map((data, i) => ({ name: names[i].slice(7), data })) }, 'inputs');
+    } else for (const [i, file] of files.entries()) await ffmpeg.writeFile(names[i], await bytesOf(file), { signal });
     const exec = async (args, { seconds } = {}) => {
       logs = []; expected = seconds; begun = performance.now(); shown = ''; shownAt = 0;
       // ffprobe's -v error would otherwise stay in force here.

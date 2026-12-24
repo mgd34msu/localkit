@@ -295,11 +295,11 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   prepared.delete(studio);
 
   // `known` is the stored description as this tab knows it, `body` the state in it, `names` the ids of all files once
-  // they were listed. `entries` finds the file of a source, `written` the entry of a stored file. A file counts only while
-  // its entry carries the `home` of the project.
+  // they were listed, `used` the ids that the description names, once this tab has stored one. `entries` finds the file of
+  // a source, `written` the entry of a stored file. A file counts only while its entry carries the `home` of the project.
   const projectAt = slot => {
     const known = textOf(slot);
-    return { slot, known, home: {}, body: null, savedAt: parse(known)?.savedAt || 0, leftAt: 0, leftBody: null, entries: new WeakMap(), written: new Map(), names: null, unused: '' };
+    return { slot, known, home: {}, body: null, savedAt: parse(known)?.savedAt || 0, leftAt: 0, leftBody: null, entries: new WeakMap(), written: new Map(), names: null, used: null, unused: '' };
   };
   let project = null;
   let isOpen = true;
@@ -336,7 +336,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   };
   const describe = job => ({ savedAt: job.savedAt, title: job.title, text: `{"savedAt":${job.savedAt},"projectTitle":${JSON.stringify(job.title)},${job.body.slice(1)}` });
   const stored = job => {
-    Object.assign(job.project, { known: textOf(job.project.slot), body: job.body, savedAt: job.savedAt });
+    Object.assign(job.project, { known: textOf(job.project.slot), body: job.body, savedAt: job.savedAt, used: new Set(job.files.map(entry => entry.id)) });
   };
   // Gives the project of this tab a slot of its own. What the other tab has stored stays as it is.
   const moveAway = job => {
@@ -345,7 +345,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     // Version 1.1.0 has stored something there, without a time. The copy of what was there before must not come back.
     if (textOf(old) && !parse(textOf(old))?.savedAt) deleteLeft(old);
     const slot = freeSlot(studio), waiting = [...new Set([job, current, ...jobs])].filter(other => other?.project === moved);
-    Object.assign(moved, { slot, known: textOf(slot), home: {}, body: null, leftAt: 0, leftBody: null, names: null, unused: '' });
+    Object.assign(moved, { slot, known: textOf(slot), home: {}, body: null, leftAt: 0, leftBody: null, names: null, used: null, unused: '' });
     setMark(slot, id);
     for (const entry of new Set(waiting.flatMap(other => other.files))) {
       const fresh = `${slot}${entry.id.slice(old.length).replace(/-[^-]*$/, '')}-${newId()}`;
@@ -399,7 +399,8 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       if (inFile) of.names?.add(inFile);
       if (job.savedAt <= of.savedAt) return true;
       stored(job);
-      await deleteUnused(of, new Set([...job.files.map(entry => entry.id), inFile]), job.savedAt);
+      if (inFile) of.used.add(inFile);
+      await deleteUnused(of, of.used, job.savedAt);
       return true;
     } catch { return false; /* storage.js tells the user when storage is full */ }
   };
@@ -411,11 +412,14 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       current = null;
     }
     const job = take();
-    if (!job) return;
-    current = job;
-    // Content that changed while it was stored has started the timer again.
-    await store(job);
-    current = null;
+    if (job) {
+      current = job;
+      // Content that changed while it was stored has started the timer again.
+      await store(job);
+      current = null;
+    }
+    // Once the Studio is left, nobody can undo any more, so the files kept for Undo go too.
+    if (!isOpen && project.used && !isTaken(project)) await deleteUnused(project, project.used, project.savedAt).catch(() => {});
   };
   const flush = () => {
     clearTimeout(timer);
@@ -583,7 +587,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       jobs = [];
       clearTimeout(timer);
       timer = null;
-      Object.assign(project, { known: textOf(project.slot), home: {}, names: null, unused: '', body: null }); // the files may be gone
+      Object.assign(project, { known: textOf(project.slot), home: {}, names: null, used: null, unused: '', body: null }); // the files may be gone
       const job = take();
       if (job) project.body = job.body;
     },

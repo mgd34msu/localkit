@@ -455,6 +455,39 @@ export const checks = [
       assert.deepEqual((await clipNames(page)).map((name) => name.slice(3)), ['second.mp4']);
     },
   },
+  ...['audio-suite', 'video-suite'].map((tool) => ({
+    tool,
+    name: 'LK-025 leaving deletes the files that only Undo held, and keeps those of a removal that was undone',
+    async run({ open, fixtures }) {
+      const audio = tool === 'audio-suite', studio = audio ? 'audio' : 'video', input = audio ? '[data-add-tracks]' : '[data-add-clips]';
+      const session = await open(), page = await session.openTool(tool), shown = audio ? trackNames : async () => (await clipNames(page)).map((name) => name.slice(3, -4));
+      const buffer = audio ? null : await readFile(join(await fixtures(), 'video.mp4'));
+      const remove = () => click(page, audio ? '[data-track-del]' : '[data-clip-del]'), stored = async () => Object.keys(await filesOf(page, studio)).length;
+      await picker(page, input).setInputFiles(['one', 'two', 'three'].map((name, i) => audio ? wavFile(name + '.wav', i + 1) : { name: name + '.mp4', mimeType: 'video/mp4', buffer }));
+      await says(page, /^Added/);
+      await settled(page, studio);
+      await remove();
+      await settled(page, studio);
+      assert.equal(await stored(), 3, 'Undo needs the removed file');
+      // Undo and leave at once: the file belongs to the project again.
+      await click(page, '[data-menu-action="undo"]');
+      await goTo(page, 'browse');
+      await settled(page, studio);
+      assert.equal(await stored(), 3, 'after a removal that was undone');
+      await goTo(page, 'tool/' + tool);
+      await says(page, /^Restored/);
+      assert.deepEqual(await shown(page), ['one', 'two', 'three']);
+      await remove();
+      await settled(page, studio);
+      await goTo(page, 'browse');
+      await settled(page, studio);
+      assert.equal(await stored(), 2, 'after leaving');
+      await page.reload();
+      await goTo(page, 'tool/' + tool);
+      await says(page, /^Restored/);
+      assert.deepEqual(await shown(page), ['two', 'three']);
+    },
+  })),
   {
     tool: 'image-editor',
     name: 'LK-025 LK-707 an imported older project is the one that opens, although a newer one was here',

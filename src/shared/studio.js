@@ -392,6 +392,7 @@ function binarySize(value) {
   if (ArrayBuffer.isView(value)) return value.buffer.byteLength;
   if (value instanceof ArrayBuffer) return value.byteLength;
   if (ArrayBuffer.isView(value.data) && value.width >= 0) return value.data.byteLength;
+  if (typeof value.getChannelData === 'function') return value.length * value.numberOfChannels * 4; // AudioBuffer
   if ((typeof value.getContext === 'function' || typeof value.close === 'function') && value.width >= 0) return value.width * value.height * 4;
   return undefined;
 }
@@ -414,7 +415,7 @@ function weigh(value, parts) {
   return sum;
 }
 
-// Whether two states are equal. Canvases, bitmaps and blobs are compared by identity, not by content.
+// Whether two states are equal. Canvases, bitmaps, blobs and decoded sound are compared by identity, not by content.
 export function sameState(a, b) {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || !a || !b || a.constructor !== b.constructor) return false;
