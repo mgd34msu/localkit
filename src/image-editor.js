@@ -1,15 +1,28 @@
 import { icon } from './icons.js';
 import { canvasFile, contentOf, makeAutosaver, sameContent, watchedCanvas } from './autosave.js';
-import { drawFiltered, imageBlob, isOpaque } from './shared/canvas.js';
+import { canvasWorks, drawFiltered, imageBlob, isOpaque } from './shared/canvas.js';
+import { around, aroundPoints, cutPixels, mixPixels, overlap, pastePixels } from './shared/pixels.js';
 import { PIXEL_BLENDS, blendPixels, psdNotes, readPsdFile, trimPixels, writePsdFile } from './shared/psd.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
 // clone/heal, adjustments, pixel filters, history. Document model: raster
 // layer canvases plus vector text/shape descriptors, composited bottom-to-top
-// onto the stage. Raster canvases are doc-size, except layers from a PSD: they
-// keep their own size and offset until bakeOffset() makes them doc-size.
-const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return watchedCanvas(c); };
+// onto the stage. A raster layer has its own size and place, in whole pixels,
+// and can reach outside the document. Before something is painted on it, it
+// grows to cover the document.
+// Each finished action is one step of the history. It stores the document after
+// the action and shares all pixels that did not change with the step before.
+// Pixels are read and written all the time, so the canvases stay in memory instead of on the graphics card.
+const mkCanvas = (w, h) => {
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  c.getContext('2d', { willReadFrequently: true });
+  return watchedCanvas(c);
+};
+// A new canvas with what draw(ctx) puts on it. Its context is left as it was, because more can be drawn on it later.
+const drawn = (w, h, draw) => { const c = mkCanvas(w, h), ctx = c.getContext('2d'); ctx.save(); draw(ctx, c); ctx.restore(); return c; };
 const cloneCanvas = src => { const c = mkCanvas(src.width, src.height); c.getContext('2d').drawImage(src, 0, 0); return sameContent(c, src); };
 const BLENDS = ['source-over', 'dissolve', 'darken', 'multiply', 'color-burn', 'linear-burn', 'darker-color', 'lighten', 'screen', 'color-dodge', 'linear-dodge', 'lighter-color', 'overlay', 'soft-light', 'hard-light', 'vivid-light', 'linear-light', 'pin-light', 'hard-mix', 'difference', 'exclusion', 'subtract', 'divide', 'hue', 'saturation', 'color', 'luminosity'];
 const blendLabel = blend => blend === 'source-over' ? 'Normal' : blend === 'linear-dodge' ? 'Linear dodge (add)' : blend[0].toUpperCase() + blend.slice(1).replaceAll('-', ' ');
@@ -24,6 +37,7 @@ const EFFECTS = [
   ['Faded', { contrast: 80, brightness: 112, saturation: 68 }], ['Mono high-contrast', { gray: 65, contrast: 135, brightness: 105 }],
   ['Soft glow', { brightness: 108, contrast: 94, saturation: 92, blur: 1 }],
 ];
+const LONGEST = 4000; // pixels for a side of the document when it is resized
 let layerSeq = 0;
 
 export function mountImageEditor(host) {
@@ -94,10 +108,12 @@ export function mountImageEditor(host) {
             <div data-opt="crop" hidden>
               <p class="muted">Drag a rectangle on the image, then apply. Applies to every layer.</p>
               <button type="button" class="button secondary-button" data-apply-crop disabled>Apply crop</button>
+              <button type="button" class="button secondary-button" data-cancel-crop disabled>Cancel crop</button>
             </div>
           </div>
           <div class="editor-group"><strong>Adjust active layer</strong>
             <fieldset data-adjust-fieldset>
+              <p class="muted" data-adjust-area hidden>Only the selected area changes.</p>
               <label>Brightness <input type="range" data-adj="brightness" min="0" max="200" value="100"></label>
               <label>Contrast <input type="range" data-adj="contrast" min="0" max="200" value="100"></label>
               <label>Saturation <input type="range" data-adj="saturation" min="0" max="300" value="100"></label>
@@ -160,64 +176,67 @@ export function mountImageEditor(host) {
   const sctx = stage.getContext('2d', { willReadFrequently: true });
   const status = host.querySelector('[role=status]');
   const composite = mkCanvas(1, 1);
+  const cctx = composite.getContext('2d');
   let doc = { w: 640, h: 420 };
   let layers = [];
   let activeId = null;
   let tool = 'move';
-  let selection = null; // { mask: canvas }
-  let cropRect = null, cropAnchor = null;
-  let cloneSource = null, cloneStamp = null, cloneOffset = null;
-  let strokeLast = null;
-  let shapeDrag = null; // { layer, kind, x0, y0 }
-  let lassoPoints = null;
-  let moveDrag = null;
-  let gradDrag = null;
-  let panDrag = null, tfDrag = null;
+  let selection = null; // { mask }, a canvas as large as the document. It never changes: a new selection gets a new one.
+  let cropRect = null, marquee = null, lasso = null; // drawn over the picture: the crop, and a selection while it is dragged
+  let cloneSource = null;
+  let gesture = null; // what the pressed pointer does: { move(point, event), end() }
   let pointer = -1; // the last one pressed on the canvas
-  let projects = 0; // counts opened and created pictures
+  let projects = 0; // counts opened, created and restored pictures
   let drawMinimap = () => {};
+  let syncReadout = () => {}; // the place and size of the active layer beside the minimap
   let syncZoomReadout = () => {};
-  let hist = [], histIndex = -1;
-  let originalSnapshot = null;
-  let borderState = null;
-  let mode = 'studio';
+  let original = null; // the state that 'Reset to opened image' brings back
   let zoomFit = true, zoomScale = 1;
-  const clearProject = () => restore({ doc: { w: 640, h: 420 }, layers: [], activeId: null });
+  const clearProject = () => { startProject('Start', { w: 640, h: 420 }, []); original = null; };
   const autosave = makeAutosaver('autosave-image', {
     host, say: text => say(text),
     capture: file => layers.length ? {
       doc: { ...doc }, activeId,
-      layers: layers.map(({ canvas, _tf, ...meta }) => ({
+      layers: layers.map(({ canvas, _box, filterMask, ...meta }) => ({
         ...meta, filter: { ...meta.filter }, text: meta.text ? { ...meta.text } : null, shape: meta.shape ? { ...meta.shape } : null,
         ...(canvas && { file: file('layer', contentOf(canvas), canvasFile(canvas)) }),
+        ...(filterMask && { filterMask: { x: filterMask.x, y: filterMask.y, file: file('mask', contentOf(filterMask.canvas), canvasFile(filterMask.canvas)) } }),
       })),
     } : null,
     title: ({ layers: list, doc: size }) => list?.length ? `${list[0].name || 'Picture'}, ${size?.w} × ${size?.h}` : '',
     async restore(state, session) {
-      if (layers.length) { clearProject(); originalSnapshot = null; hist = []; histIndex = -1; syncHistory(); }
+      if (layers.length) clearProject();
       if (!state.layers?.length || !state.doc) return;
       const restored = [];
       let gone = 0;
-      for (const [i, { hasCanvas, file: name = hasCanvas && `image-layer-${i}`, ...meta }] of state.layers.entries()) {
-        let canvas = null;
-        if (name) {
-          const blob = await session.file(name);
-          const bitmap = blob && await createImageBitmap(blob).catch(() => null);
-          if (session.stopped) return;
-          if (bitmap) {
-            canvas = mkCanvas(bitmap.width, bitmap.height);
-            canvas.getContext('2d').drawImage(bitmap, 0, 0);
-            bitmap.close();
-            session.link(contentOf(canvas), name);
-          } else gone++;
-        }
-        if (canvas || !name) restored.push({ ...meta, canvas });
+      const pictureIn = async name => {
+        const blob = await session.file(name);
+        const bitmap = blob && await createImageBitmap(blob).catch(() => null);
+        if (!bitmap || session.stopped) return null;
+        const canvas = mkCanvas(bitmap.width, bitmap.height);
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        bitmap.close();
+        session.link(contentOf(canvas), name);
+        return canvas;
+      };
+      for (const [i, { hasCanvas, file: name = hasCanvas && `image-layer-${i}`, filterMask, ...meta }] of state.layers.entries()) {
+        const canvas = name ? await pictureIn(name) : null;
+        const mask = filterMask && await pictureIn(filterMask.file);
+        if (session.stopped) return;
+        if (!canvas && name) { gone++; continue; }
+        // Version 1.1.0 kept shapes with a negative size.
+        const { shape: s } = meta;
+        if (s?.w < 0) Object.assign(s, { x: s.x + s.w, w: -s.w });
+        if (s?.h < 0) Object.assign(s, { y: s.y + s.h, h: -s.h });
+        restored.push({
+          ...meta, x: Math.round(meta.x) || 0, y: Math.round(meta.y) || 0, canvas,
+          // Without the area that it was made for, an adjustment would change the whole layer.
+          filter: { ...DEFAULT_FILTER(), ...(!filterMask || mask) && meta.filter }, filterMask: mask ? { x: filterMask.x, y: filterMask.y, canvas: mask } : null,
+        });
       }
       if (!restored.length) { say('The layers of your autosaved image are no longer stored. Open it again.'); return; }
-      restore({ doc: state.doc, layers: restored, activeId: state.activeId ?? null, selectionMask: null, borderState: null });
-      layerSeq = layers.reduce((max, l) => Math.max(max, l.id || 0), layerSeq);
-      originalSnapshot = snapshot();
-      resetHistory('Restored autosave');
+      layerSeq = restored.reduce((max, l) => Math.max(max, l.id || 0), layerSeq);
+      startProject('Restored autosave', { ...state.doc }, restored, state.activeId);
       say(`Restored your autosaved image.${gone ? ` ${gone} layer${gone === 1 ? ' is' : 's are'} no longer stored.` : ''}`);
     },
   });
@@ -227,10 +246,11 @@ export function mountImageEditor(host) {
   const active = () => byId(activeId) || layers[layers.length - 1] || null;
   const newLayer = (name, kind, extra = {}) => ({
     id: ++layerSeq, name, kind, x: 0, y: 0, opacity: 1, blend: 'source-over', visible: true,
-    canvas: null, filter: DEFAULT_FILTER(), text: null, shape: null, ...extra,
+    canvas: null, filter: DEFAULT_FILTER(), filterMask: null, text: null, shape: null, ...extra,
   });
   const rasterLayer = (name, canvas, extra = {}) => { const l = newLayer(name, 'raster', extra); l.canvas = canvas; return l; };
-  const textLayer = (str) => newLayer('Text: ' + str.slice(0, 18), 'text', {
+  const textName = str => 'Text: ' + str.slice(0, 18);
+  const textLayer = (str) => newLayer(textName(str), 'text', {
     text: {
       str, x: doc.w / 2, y: doc.h / 2, size: Number($('[data-text-size]').value) || 64,
       color: $('[data-text-color]').value, font: $('[data-text-font]').value, weight: $('[data-text-weight]').value,
@@ -244,30 +264,90 @@ export function mountImageEditor(host) {
     },
   });
   const blankRaster = name => rasterLayer(name, mkCanvas(doc.w, doc.h));
+
+  // ---- Pixels
+  // Reads a canvas without telling the autosave that it may have changed.
+  const quiet = canvas => HTMLCanvasElement.prototype.getContext.call(canvas, '2d', { willReadFrequently: true });
+  const bytesAt = (canvas, { x, y, w, h }) => quiet(canvas).getImageData(x, y, w, h);
+  const moved = ({ x, y, w, h }, dx, dy) => ({ x: x + dx, y: y + dy, w, h });
+  const grown = ({ x, y, w, h }, by) => ({ x: x - by, y: y - by, w: w + by * 2, h: h + by * 2 });
+  const wholeOf = canvas => ({ x: 0, y: 0, w: canvas.width, h: canvas.height });
+  const wholeDocument = () => ({ x: 0, y: 0, w: doc.w, h: doc.h });
+  // A copy in another size. By default browsers skip pixels when they make a picture much smaller.
+  const scaled = (image, w, h) => drawn(w, h, (ctx, c) => { ctx.imageSmoothingQuality = 'high'; ctx.drawImage(image, 0, 0, c.width, c.height); });
+  const tooLarge = (w, h) => w > 16384 || h > 16384 || w * h > 120e6;
+
+  // What the history has of a canvas: { pixels, content, area }. `area` is where drawOn() has changed it since then.
+  const known = new WeakMap();
+  // The pixels of a canvas for the history: the same object as long as nothing changes.
+  const pixelsOf = canvas => {
+    const entry = known.get(canvas), sure = entry?.content === contentOf(canvas);
+    if (sure && !entry.area) return entry.pixels;
+    const pixels = cutPixels(quiet(canvas), entry?.pixels, sure ? entry.area : null);
+    if (pixels === entry?.pixels) sameContent(canvas, pixels); else sameContent(pixels, canvas);
+    known.set(canvas, { pixels, content: contentOf(canvas), area: null });
+    return pixels;
+  };
+  // A canvas that shows pixels of the history. `old` is one that may be drawn on for that.
+  const canvasOf = (pixels, old) => {
+    const entry = old && known.get(old), sure = entry && !entry.area && entry.content === contentOf(old);
+    if (sure && entry.pixels === pixels) return old;
+    const reused = sure && old.width === pixels.width && old.height === pixels.height;
+    const canvas = reused ? old : mkCanvas(pixels.width, pixels.height);
+    pastePixels(quiet(canvas), pixels, reused ? entry.pixels : null);
+    sameContent(canvas, pixels);
+    known.set(canvas, { pixels, content: contentOf(canvas), area: null });
+    return canvas;
+  };
+  // Changes a canvas with draw(ctx), but nothing outside of `area`.
+  const drawOn = (canvas, area, draw) => {
+    const entry = known.get(canvas), sure = entry?.content === contentOf(canvas);
+    draw(canvas.getContext('2d'));
+    if (sure) Object.assign(entry, { area: around(entry.area, area), content: contentOf(canvas) });
+  };
+
+  // ---- Selections
+  const bounds = new WeakMap(); // mask -> { area: where anything is selected, outline: where that can be seen }
+  const boundsOf = mask => {
+    if (!bounds.has(mask)) {
+      const { width, height } = mask, { data } = bytesAt(mask, wholeOf(mask));
+      const boxAbove = level => {
+        let left = width, top = height, right = -1, bottom = -1;
+        for (let y = 0, i = 3; y < height; y++) for (let x = 0; x < width; x++, i += 4) {
+          if (data[i] > level) { if (x < left) left = x; if (x > right) right = x; if (y < top) top = y; bottom = y; }
+        }
+        return right < 0 ? null : { x: left, y: top, w: right - left + 1, h: bottom - top + 1 };
+      };
+      bounds.set(mask, { area: boxAbove(0), outline: boxAbove(10) });
+    }
+    return bounds.get(mask);
+  };
+  const tintOf = chosen => {
+    if (!chosen.tint) {
+      chosen.tint = drawn(doc.w, doc.h, ctx => {
+        ctx.drawImage(chosen.mask, 0, 0);
+        ctx.globalCompositeOperation = 'source-in';
+        ctx.fillStyle = 'rgba(211,245,120,0.35)';
+        ctx.fillRect(0, 0, doc.w, doc.h);
+      });
+    }
+    return chosen.tint;
+  };
+
+  // ---- Drawing the document
   const drawTextInto = (ctx, l) => {
     const t = l.text;
     ctx.save();
-    if (l._tf) {
-      ctx.translate(t.x + l._tf.dx, t.y + l._tf.dy);
-      ctx.scale(l._tf.sx, l._tf.sy);
-    }
     ctx.font = `${t.weight} ${t.size}px ${t.font}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = t.color;
-    ctx.fillText(t.str, l._tf ? 0 : t.x, l._tf ? 0 : t.y);
+    ctx.fillText(t.str, t.x, t.y);
     ctx.restore();
   };
   const drawShapeInto = (ctx, l) => {
     const s = l.shape;
     ctx.save();
-    if (l._tf) {
-      const bb = bboxOfShape(l);
-      const cx = bb.x + bb.w / 2, cy = bb.y + bb.h / 2;
-      ctx.translate(cx + l._tf.dx, cy + l._tf.dy);
-      ctx.scale(l._tf.sx, l._tf.sy);
-      ctx.translate(-cx, -cy);
-    }
     ctx.fillStyle = s.fill;
     ctx.strokeStyle = s.stroke;
     ctx.lineWidth = s.strokeW;
@@ -279,160 +359,285 @@ export function mountImageEditor(host) {
   };
   const bboxOfShape = l => {
     const s = l.shape;
-    if (s.type === 'line') return { x: Math.min(s.x, s.x2), y: Math.min(s.y, s.y2), w: Math.abs(s.x2 - s.x), h: Math.abs(s.y2 - s.y) };
-    if (s.type === 'polygon') {
-      const xs = s.points.map(p => p.x), ys = s.points.map(p => p.y);
-      return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
-    }
-    return { x: s.x, y: s.y, w: s.w, h: s.h };
+    const xs = s.points ? s.points.map(p => p.x) : [s.x, s.type === 'line' ? s.x2 : s.x + s.w];
+    const ys = s.points ? s.points.map(p => p.y) : [s.y, s.type === 'line' ? s.y2 : s.y + s.h];
+    const x = Math.min(...xs), y = Math.min(...ys);
+    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+  };
+  const measure = mkCanvas(1, 1).getContext('2d');
+  // The frame of a layer. A raster layer can be larger than the document or lie outside of it.
+  const boxOf = l => {
+    if (l._box) return l._box;
+    if (l.kind === 'raster') return { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height };
+    if (l.kind !== 'text') return bboxOfShape(l);
+    measure.font = `${l.text.weight} ${l.text.size}px ${l.text.font}`;
+    const w = Math.max(10, measure.measureText(l.text.str).width);
+    return { x: l.text.x - w / 2, y: l.text.y - l.text.size / 2, w, h: l.text.size };
+  };
+  // Everything that a layer can draw on: letters and outlines reach beyond the frame.
+  const reachOf = l => {
+    const { x, y, w, h } = boxOf(l), margin = l.kind === 'text' ? l.text.size : l.kind === 'shape' ? l.shape.strokeW + 2 : 1;
+    return aroundPoints([{ x, y }, { x: x + w, y: y + h }], margin);
   };
   // Blurring a layer that fills the document must not make the borders of the document transparent.
-  const fillsDocument = (x, y, width, height) => x <= 0 && y <= 0 && x + width >= doc.w && y + height >= doc.h;
+  const fillsDocument = ({ x, y, w, h }) => x <= 0 && y <= 0 && x + w >= doc.w && y + h >= doc.h;
+  // Draws the adjustments of a layer on a canvas with its pixels, but only where something was selected for them:
+  // l.filterMask is { canvas, x, y }, the mask of that selection and its place on the layer.
+  const adjustInside = (canvas, l, repeatEdges = fillsDocument(boxOf(l))) => {
+    const { canvas: mask, x, y } = l.filterMask, whole = wholeOf(canvas), selected = boundsOf(mask).area;
+    const area = selected && overlap(whole, moved(selected, x, y));
+    if (!area) return;
+    const wide = overlap(whole, grown(area, l.filter.blur * 3 + 1)), work = mkCanvas(wide.w, wide.h);
+    drawFiltered(work.getContext('2d'), canvas, filterString(l.filter), [wide.x, wide.y, wide.w, wide.h, 0, 0, wide.w, wide.h], { repeatEdges });
+    const after = bytesAt(work, moved(area, -wide.x, -wide.y));
+    mixPixels(bytesAt(canvas, area).data, after.data, bytesAt(mask, moved(area, -x, -y)).data);
+    drawOn(canvas, area, ctx => ctx.putImageData(after, area.x, area.y));
+  };
+  const adjusted = new WeakMap(); // canvas -> the last result of adjustInside() for it
+  // The picture of a raster layer, and the adjustments that are still to be drawn with it.
+  const pictureOfLayer = l => {
+    if (!l.filterMask) return { image: l.canvas, filter: filterString(l.filter) };
+    const now = { content: contentOf(l.canvas), adjust: filterString(l.filter), mask: l.filterMask.canvas, x: l.filterMask.x, y: l.filterMask.y, fills: fillsDocument(boxOf(l)) };
+    const last = adjusted.get(l.canvas);
+    if (last && Object.keys(now).every(key => last[key] === now[key])) return last;
+    const image = cloneCanvas(l.canvas);
+    adjustInside(image, l, now.fills);
+    adjusted.set(l.canvas, { ...now, image, filter: '' });
+    return adjusted.get(l.canvas);
+  };
+  // Text and shapes as pixels. Edges that are drawn again within a smaller area can come out a little different, and a
+  // half transparent shape would show its fill through its outline. A finished picture has neither problem.
+  const drawings = new WeakMap(); // layer -> { key: what it was drawn from, area, image }
+  const drawingOf = l => {
+    const key = JSON.stringify([doc, l.text, l.shape]);
+    if (drawings.get(l)?.key !== key) {
+      const area = overlap(reachOf(l), wholeDocument()), image = area && drawn(area.w, area.h, ctx => {
+        ctx.translate(-area.x, -area.y);
+        if (l.kind === 'text') drawTextInto(ctx, l); else drawShapeInto(ctx, l);
+      });
+      drawings.set(l, { key, area, image });
+    }
+    return drawings.get(l);
+  };
   const renderLayerInto = (ctx, l) => {
     if (l.kind === 'raster' && l.canvas) {
-      const tf = l._tf;
-      const dw = l.canvas.width * (tf ? tf.sx : 1);
-      const dh = l.canvas.height * (tf ? tf.sy : 1);
-      const cx = (tf ? tf.cx : l.x + dw / 2) + (tf ? tf.dx : 0);
-      const cy = (tf ? tf.cy : l.y + dh / 2) + (tf ? tf.dy : 0);
-      const x = cx - dw / 2, y = cy - dh / 2;
-      drawFiltered(ctx, l.canvas, filterString(l.filter), [x, y, dw, dh], { repeatEdges: fillsDocument(x, y, dw, dh) });
-    } else if (l.kind === 'text') drawTextInto(ctx, l);
-    else if (l.kind === 'shape') drawShapeInto(ctx, l);
+      const box = boxOf(l), { image, filter } = pictureOfLayer(l);
+      drawFiltered(ctx, image, filter, [box.x, box.y, box.w, box.h], { repeatEdges: fillsDocument(box) });
+      return;
+    }
+    const { area, image } = drawingOf(l);
+    if (area) ctx.drawImage(image, area.x, area.y);
   };
   // Blend modes that Photoshop has and a canvas does not are calculated pixel by pixel. A small layer needs only its
-  // own area, but filters and transforms can draw outside it, and the speckle of Dissolve starts at the document's corner.
-  const drawPixelBlend = (ctx, l) => {
-    const small = l.kind === 'raster' && l.canvas && !l._tf && filterIsDefault(l.filter) && l.blend !== 'dissolve';
-    const [x, y, right, bottom] = small ? [Math.max(0, Math.floor(l.x)), Math.max(0, Math.floor(l.y)), Math.min(doc.w, Math.ceil(l.x + l.canvas.width)), Math.min(doc.h, Math.ceil(l.y + l.canvas.height))] : [0, 0, doc.w, doc.h];
-    const w = right - x, h = bottom - y;
-    if (w <= 0 || h <= 0) return;
-    const frame = mkCanvas(w, h).getContext('2d', { willReadFrequently: true });
+  // own area, but filters can draw outside it, and the speckle of Dissolve starts at the document's corner.
+  const drawPixelBlend = (ctx, l, part) => {
+    const small = l.kind === 'raster' && l.canvas && !l.filter.blur && l.blend !== 'dissolve';
+    const box = small ? overlap(part, aroundPoints([boxOf(l), { x: boxOf(l).x + boxOf(l).w, y: boxOf(l).y + boxOf(l).h }])) : part;
+    if (!box) return;
+    const { x, y, w, h } = box;
+    const frame = mkCanvas(w, h).getContext('2d');
     frame.translate(-x, -y);
     renderLayerInto(frame, l);
     const below = ctx.getImageData(x, y, w, h);
     blendPixels(below, frame.getImageData(0, 0, w, h), { opacity: l.opacity, blend: l.blend });
     ctx.putImageData(below, x, y);
   };
-  const checker = (ctx, w, h) => {
-    ctx.fillStyle = '#171a17';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#1f231f';
-    const s = 16;
-    for (let y = 0; y < h; y += s) for (let x = (y / s) % 2 ? s : 0; x < w; x += s * 2) ctx.fillRect(x, y, s, s);
+  const checkered = mkCanvas(32, 32);
+  for (const [color, ...squares] of [['#171a17', [0, 0, 32, 32]], ['#1f231f', [0, 0, 16, 16], [16, 16, 16, 16]]]) {
+    checkered.getContext('2d').fillStyle = color;
+    for (const square of squares) checkered.getContext('2d').fillRect(...square);
+  }
+  const clipped = (ctx, { x, y, w, h }, draw) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    draw();
+    ctx.restore();
   };
-  const render = () => {
-    const startPanel = $('[data-start-panel]');
-    if (startPanel) startPanel.hidden = layers.length > 0;
-    const navPanelEl = host.querySelector('.navigate-panel');
-    if (navPanelEl) navPanelEl.hidden = !layers.length;
-    composite.width = doc.w;
-    composite.height = doc.h;
-    const cctx = composite.getContext('2d', { willReadFrequently: true });
-    cctx.clearRect(0, 0, doc.w, doc.h);
-    for (const l of layers) {
-      if (!l.visible || l.opacity <= 0) continue;
-      if (PIXEL_BLENDS.includes(l.blend)) { drawPixelBlend(cctx, l); continue; }
-      cctx.save();
-      cctx.globalAlpha = l.opacity;
-      cctx.globalCompositeOperation = l.blend;
-      renderLayerInto(cctx, l);
-      cctx.restore();
-    }
-    stage.width = doc.w;
-    stage.height = doc.h;
-    checker(sctx, doc.w, doc.h);
-    sctx.drawImage(composite, 0, 0);
-    if (selection?.mask) {
-      const tint = mkCanvas(doc.w, doc.h);
-      const tctx = tint.getContext('2d');
-      tctx.drawImage(selection.mask, 0, 0);
-      tctx.globalCompositeOperation = 'source-in';
-      tctx.fillStyle = 'rgba(211,245,120,0.35)';
-      tctx.fillRect(0, 0, doc.w, doc.h);
-      sctx.drawImage(tint, 0, 0);
+  const drawOverlays = () => {
+    if (selection) {
+      sctx.drawImage(tintOf(selection), 0, 0);
+      const { outline } = boundsOf(selection.mask);
       sctx.save();
       sctx.strokeStyle = '#d3f578';
       sctx.lineWidth = Math.max(1, doc.w / 600);
       sctx.setLineDash([8, 6]);
-      const b = maskBounds(selection.mask);
-      if (b) sctx.strokeRect(b.x, b.y, b.w, b.h);
+      if (outline) sctx.strokeRect(outline.x, outline.y, outline.w, outline.h);
       sctx.restore();
     }
-    if (cropRect) {
-      const { x, y, width, height } = cropRect;
+    if (cropRect || marquee) {
+      const { x, y, w, h } = cropRect || marquee;
       sctx.fillStyle = 'rgba(8,10,8,0.55)';
       sctx.fillRect(0, 0, doc.w, y);
-      sctx.fillRect(0, y + height, doc.w, doc.h - y - height);
-      sctx.fillRect(0, y, x, height);
-      sctx.fillRect(x + width, y, doc.w - x - width, height);
+      sctx.fillRect(0, y + h, doc.w, doc.h - y - h);
+      sctx.fillRect(0, y, x, h);
+      sctx.fillRect(x + w, y, doc.w - x - w, h);
       sctx.strokeStyle = '#d3f578';
       sctx.lineWidth = 2;
-      sctx.strokeRect(x, y, width, height);
+      sctx.strokeRect(x, y, w, h);
     }
     if (cloneSource && (tool === 'clone' || tool === 'heal')) {
       sctx.strokeStyle = '#d3f578';
+      sctx.lineWidth = 1;
       sctx.beginPath();
       sctx.arc(cloneSource.x, cloneSource.y, Math.max(3, Number($('[data-brush-size]').value) / 2), 0, Math.PI * 2);
       sctx.stroke();
     }
+    if (lasso) {
+      sctx.strokeStyle = '#d3f578';
+      sctx.lineWidth = 2;
+      sctx.beginPath();
+      lasso.forEach((pt, i) => i ? sctx.lineTo(pt.x, pt.y) : sctx.moveTo(pt.x, pt.y));
+      sctx.stroke();
+    }
     if (tool === 'transform') drawTransformHandles();
+  };
+  // Shows the finished picture with the selection, the crop and the handles, all of it or a part.
+  const showStage = (part = wholeDocument()) => {
+    if (stage.width !== doc.w || stage.height !== doc.h) {
+      stage.width = doc.w;
+      stage.height = doc.h;
+      part = wholeDocument();
+    }
+    clipped(sctx, part, () => {
+      sctx.fillStyle = sctx.createPattern(checkered, 'repeat');
+      sctx.fillRect(part.x, part.y, part.w, part.h);
+      sctx.drawImage(composite, part.x, part.y, part.w, part.h, part.x, part.y, part.w, part.h);
+      drawOverlays();
+    });
+  };
+  let minimapFrame = 0;
+  // Draws the document again, or only the area that has changed.
+  const render = area => {
+    if (composite.width !== doc.w || composite.height !== doc.h) {
+      composite.width = doc.w;
+      composite.height = doc.h;
+      area = null;
+    }
+    // A blur reaches beyond the area, and the speckle of Dissolve starts at the corner of the document.
+    if (layers.some(l => l.visible && (l.filter.blur || l.blend === 'dissolve'))) area = null;
+    const part = overlap(area || wholeDocument(), wholeDocument());
+    if (part) {
+      clipped(cctx, part, () => {
+        cctx.clearRect(part.x, part.y, part.w, part.h);
+        for (const l of layers) {
+          if (!l.visible || l.opacity <= 0) continue;
+          if (PIXEL_BLENDS.includes(l.blend)) { drawPixelBlend(cctx, l, part); continue; }
+          cctx.save();
+          cctx.globalAlpha = l.opacity;
+          cctx.globalCompositeOperation = l.blend;
+          renderLayerInto(cctx, l);
+          cctx.restore();
+        }
+      });
+      showStage(tool === 'transform' ? undefined : part); // The handles lie around the area.
+    }
+    autosave.schedule();
+    if (area) {
+      syncReadout();
+      minimapFrame ||= requestAnimationFrame(() => { minimapFrame = 0; drawMinimap(); });
+      return;
+    }
+    const startPanel = $('[data-start-panel]');
+    if (startPanel) startPanel.hidden = layers.length > 0;
+    const navPanelEl = host.querySelector('.navigate-panel');
+    if (navPanelEl) navPanelEl.hidden = !layers.length;
     applyZoom();
     drawMinimap();
-    autosave.schedule();
   };
-  const maskBounds = mask => {
-    const { data } = mask.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, mask.width, mask.height);
-    let minX = mask.width, minY = mask.height, maxX = -1, maxY = -1;
-    for (let y = 0; y < mask.height; y++) for (let x = 0; x < mask.width; x++) {
-      if (data[(y * mask.width + x) * 4 + 3] > 10) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
-    }
-    return maxX < 0 ? null : { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
-  };
+
+  // ---- Undo and redo
   const cloneLayer = l => ({
     ...l, canvas: l.canvas ? cloneCanvas(l.canvas) : null,
     filter: { ...l.filter }, text: l.text ? { ...l.text } : null, shape: l.shape ? { ...l.shape } : null,
   });
-  const snapshot = () => ({
-    doc: { ...doc }, layers: layers.map(cloneLayer), activeId,
-    selectionMask: selection?.mask ? cloneCanvas(selection.mask) : null,
-    borderState: borderState ? { ...borderState } : null,
-  });
-  const restore = snap => {
-    doc = { ...snap.doc };
-    layers = snap.layers.map(cloneLayer);
-    activeId = snap.activeId;
-    selection = snap.selectionMask ? { mask: cloneCanvas(snap.selectionMask) } : null;
-    borderState = snap.borderState ? { ...snap.borderState } : null;
-    cropRect = null;
+  let captured = null; // the last result of capture()
+  const capture = () => captured = {
+    doc: { ...doc }, activeId, mask: selection && pixelsOf(selection.mask),
+    layers: layers.map(({ canvas, _box, filterMask, ...meta }) => ({
+      ...meta, filter: { ...meta.filter }, text: meta.text ? { ...meta.text } : null, shape: meta.shape ? { ...meta.shape } : null,
+      pixels: canvas ? pixelsOf(canvas) : null, filterMask: filterMask && { x: filterMask.x, y: filterMask.y, pixels: pixelsOf(filterMask.canvas) },
+    })),
+  };
+  // Shows a stored state. Layers and the selection keep their canvases as far as they show it already.
+  const showState = state => {
+    const canvases = new Map(layers.map(l => [l.id, l.canvas]));
+    selection = !state.mask ? null : selection && pixelsOf(selection.mask) === state.mask ? selection : { mask: canvasOf(state.mask) };
+    gesture = cropRect = marquee = lasso = null;
+    showProject({ ...state.doc }, state.layers.map(({ pixels, filterMask, ...meta }) => ({
+      ...meta, filter: { ...meta.filter }, text: meta.text ? { ...meta.text } : null, shape: meta.shape ? { ...meta.shape } : null,
+      canvas: pixels && canvasOf(pixels, canvases.get(meta.id)), filterMask: filterMask && { x: filterMask.x, y: filterMask.y, canvas: canvasOf(filterMask.pixels) },
+    })), state.activeId);
+  };
+  const showProject = (size, list, id) => {
+    doc = size;
+    layers = list;
+    activeId = id;
+    if (!layers.length) selection = null;
+    syncCrop();
     syncDocInputs();
     render();
-    renderLayers();
-    renderProps();
-    syncAdjustSliders();
-  };
-  const pushHistory = label => {
-    hist = hist.slice(0, histIndex + 1);
-    hist.push({ label, snap: snapshot() });
-    if (hist.length > 14) hist.shift();
-    histIndex = hist.length - 1;
+    syncPanels();
     syncHistory();
   };
-  const resetHistory = label => { hist = [{ label, snap: snapshot() }]; histIndex = 0; syncHistory(); };
+  // Which layer is active is stored with each step, but choosing another one is no step.
+  const history = createHistory({
+    capture, restore: showState, maxBytes: (navigator.deviceMemory < 4 ? 128 : 400) * 1024 ** 2, onChange: () => syncHistory(),
+    same: (a, b) => sameState({ ...a, activeId: 0 }, { ...b, activeId: 0 }),
+  });
+  const historyList = $('[data-history-list]');
   const syncHistory = () => {
-    const undoBtn = $('[data-undo]'); if (undoBtn) undoBtn.disabled = histIndex <= 0;
-    const redoBtn = $('[data-redo]'); if (redoBtn) redoBtn.disabled = histIndex >= hist.length - 1;
-    $('[data-history-list]').innerHTML = hist.map((h, i) =>
-      `<li><button type="button" class="${i === histIndex ? 'is-current' : ''}" data-hist="${i}">${esc(h.label)}<span class="hist-ico">${icon('file', 14)}</span></button></li>`).join('');
-    host.querySelectorAll('[data-hist]').forEach(btn => btn.addEventListener('click', () => {
-      histIndex = Number(btn.dataset.hist);
-      restore(hist[histIndex].snap);
-      syncHistory();
-      say('History: ' + hist[histIndex].label);
-    }));
+    const steps = layers.length ? history.steps : [], focused = historyList.contains(document.activeElement);
+    historyList.innerHTML = steps.map((label, i) =>
+      `<li><button type="button" class="${i === history.index ? 'is-current' : ''}" ${i === history.index ? 'aria-current="step"' : ''} data-hist="${i}">${esc(label)}<span class="hist-ico">${icon('file', 14)}</span></button></li>`).join('');
+    const current = historyList.querySelector('.is-current');
+    if (current) historyList.scrollTop = current.parentElement.offsetTop - historyList.offsetTop - historyList.clientHeight / 2;
+    if (focused) current?.focus({ preventScroll: true });
   };
-  const undo = () => { if (histIndex > 0) { histIndex--; restore(hist[histIndex].snap); syncHistory(); say('Undo: ' + hist[histIndex + 1].label); } };
-  const redo = () => { if (histIndex < hist.length - 1) { histIndex++; restore(hist[histIndex].snap); syncHistory(); say('Redo: ' + hist[histIndex].label); } };
+  historyList.addEventListener('click', event => {
+    const at = event.target.closest('[data-hist]')?.dataset.hist;
+    if (at === undefined) return;
+    history.goTo(Number(at));
+    say('History: ' + history.steps[history.index]);
+  });
+  const syncPanels = () => { renderLayers(); renderProps(); syncAdjustSliders(); };
+  // Ends an action: it becomes one step of the history, and the panels show the result.
+  const finish = (label, options) => {
+    const changed = history.commit(label, options);
+    syncPanels();
+    autosave.schedule();
+    return changed;
+  };
+  // An unfinished drag is dropped first.
+  const dropGesture = () => { const running = Boolean(gesture); if (running) showState(history.state); return running; };
+  const undo = () => {
+    if (dropGesture()) { say('Cancelled.'); return; }
+    const label = history.steps[history.index];
+    say(history.undo() ? 'Undo: ' + label : 'Nothing to undo.');
+  };
+  const redo = () => {
+    if (dropGesture()) { say('Cancelled.'); return; }
+    say(history.redo() ? 'Redo: ' + history.steps[history.index] : 'Nothing to redo.');
+  };
+  // A new document in place of the current one. Undo does not lead back to the one before.
+  const startProject = (label, size, list, id) => {
+    projects++;
+    selection = cropRect = cloneSource = gesture = marquee = lasso = null;
+    showProject(size, list, list.some(l => l.id === id) ? id : list.at(-1)?.id ?? null);
+    history.reset(label);
+    original = history.state;
+  };
+  // What is done with one control becomes one step until it is let go of, also while an arrow key is held.
+  const stepPerUse = box => {
+    let byArrows = false, used = null;
+    box.addEventListener('input', event => { used = event.target; });
+    box.addEventListener('keydown', event => { byArrows = /^(?:Arrow|Page|Home|End)/.test(event.key); });
+    box.addEventListener('pointerdown', () => { byArrows = false; history.seal(); });
+    box.addEventListener('change', () => { if (!byArrows) history.seal(); });
+    // A press on a slider changes its value first and moves the focus after that.
+    box.addEventListener('focusout', event => { if (event.target === used) history.seal(); });
+  };
   const applyZoom = () => {
     const wrap = $('[data-stage-wrap]');
     if (zoomFit) {
@@ -446,15 +651,21 @@ export function mountImageEditor(host) {
       stage.style.maxWidth = 'none';
     }
     syncZoomReadout();
+    if (tool === 'transform' && layers.length) showStage(); // The handles keep their size on the screen.
   };
+  // The longest side for a new size of the document. A larger document that was opened may stay as large as it is.
+  const longestSide = now => Math.max(LONGEST, now);
   const syncDocInputs = () => {
-    $('[data-doc-width]').value = doc.w;
-    $('[data-doc-height]').value = doc.h;
+    for (const [input, now] of [[$('[data-doc-width]'), doc.w], [$('[data-doc-height]'), doc.h]]) {
+      input.max = longestSide(now);
+      input.value = now;
+    }
     say(`${doc.w}×${doc.h}px · ${layers.length} layer${layers.length === 1 ? '' : 's'}`);
   };
-  const layerThumb = l => {
-    const c = mkCanvas(56, 40);
-    const ctx = c.getContext('2d');
+
+  // ---- Layers panel
+  const drawThumb = (canvas, l) => {
+    const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#10130f';
     ctx.fillRect(0, 0, 56, 40);
     const s = Math.min(56 / doc.w, 40 / doc.h);
@@ -466,7 +677,6 @@ export function mountImageEditor(host) {
     else if (l.kind === 'text') drawTextInto(ctx, l);
     else if (l.kind === 'shape') drawShapeInto(ctx, l);
     ctx.restore();
-    return c;
   };
   const moveLayer = (id, dir) => {
     const lockedLayer = byId(id);
@@ -474,85 +684,106 @@ export function mountImageEditor(host) {
     const i = layers.findIndex(l => l.id === id);
     const j = i + dir;
     if (i < 0 || j < 0 || j >= layers.length) return;
-    pushHistory('Reorder layers');
     [layers[i], layers[j]] = [layers[j], layers[i]];
     render();
-    renderLayers();
+    finish('Reorder layers');
   };
   const reverseLayers = () => {
     if (layers.length < 2) { say('Reversing the order needs at least two layers.'); return; }
     if (layers.some(l => l.locked)) { say('A layer is locked in position. Unlock it to reorder.'); return; }
-    pushHistory('Reverse layer order');
     layers.reverse();
     render();
-    renderLayers();
+    finish('Reverse layer order');
     say('Layer order reversed.');
+  };
+  // Puts layers on top, or above another one, and makes the last of them the active one.
+  const insertLayers = (added, label, above = layers[layers.length - 1]) => {
+    layers.splice(layers.indexOf(above) + 1, 0, ...added);
+    activeId = added.at(-1).id;
+    render();
+    finish(label);
   };
   const duplicateLayer = l => {
     if (!l) return;
-    pushHistory('Duplicate layer');
-    const copy = cloneLayer(l);
-    copy.locked = false;
-    copy.id = ++layerSeq;
-    copy.name = l.name + ' copy';
-    copy.x += 8;
-    copy.y += 8;
-    layers.splice(layers.indexOf(l) + 1, 0, copy);
-    activeId = copy.id;
-    render();
-    renderLayers();
-    renderProps();
-    syncAdjustSliders();
+    const copy = { ...cloneLayer(l), id: ++layerSeq, name: l.name + ' copy', locked: false };
+    placeLayer(copy, l, 8, 8);
+    insertLayers([copy], 'Duplicate layer', l);
   };
   const deleteLayer = id => {
     if (byId(id)?.locked) { say('Layer is locked. Unlock it to delete.'); return; }
     if (layers.length <= 1) { say('Keep at least one layer.'); return; }
-    pushHistory('Delete layer');
     layers = layers.filter(l => l.id !== id);
     if (activeId === id) activeId = layers[layers.length - 1].id;
     render();
-    renderLayers();
-    renderProps();
-    syncAdjustSliders();
+    finish('Delete layer');
+  };
+  // Makes a layer the active one. The step that is shown remembers it.
+  const activate = id => {
+    if (id === activeId || gesture) return;
+    history.seal();
+    activeId = id;
+    history.state.activeId = id;
+    autosave.schedule();
+    if (tool === 'transform') showStage();
+    syncPanels();
+    drawMinimap();
+  };
+  const listBox = $('[data-layer-list]');
+  const rows = new Map(); // layer id -> its row. Rows stay, so that the focus and a click that is under way are not lost.
+  let renaming = null; // the name field in which the user types
+  const makeRow = id => {
+    const row = document.createElement('div');
+    row.dataset.row = id;
+    row.innerHTML = `<span data-thumb="${id}"></span>
+      <span class="layer-meta"><input type="text" data-layer-name="${id}" aria-label="Layer name"><span class="layer-kind"></span></span>
+      <button type="button" data-layer-vis="${id}" title="Toggle visibility" aria-label="Toggle visibility"></button>`;
+    row.firstElementChild.append(mkCanvas(56, 40));
+    return row;
   };
   const renderLayers = () => {
     const lbSync = host.querySelector('[data-lock-btn]');
     if (lbSync) lbSync.textContent = active()?.locked ? 'Unlock layer' : 'Lock layer position';
-    const list = $('[data-layer-list]');
-    const ordered = [...layers].reverse();
-    list.innerHTML = ordered.map(l => `<div class="layer-row ${l.id === activeId ? 'is-active' : ''}" data-row="${l.id}">
-      <span data-thumb="${l.id}"></span>
-      <span class="layer-meta"><input type="text" data-layer-name="${l.id}" value="${esc(l.name)}" aria-label="Layer name"><span class="layer-kind">${l.kind === 'text' ? 'Text' : l.kind === 'shape' ? 'Shape' : 'Image'}${l.locked ? ' · Locked' : ''}${l.visible ? '' : ' · Hidden'}</span></span>
-      <button type="button" class="icon-button ${l.visible ? '' : 'is-off'}" data-layer-vis="${l.id}" title="Toggle visibility" aria-pressed="${l.visible}" aria-label="Toggle visibility">${icon(l.visible ? 'eye' : 'eyeoff', 17)}</button>
-    </div>`).join('') || '<p class="muted">No layers. Open an image to start.</p>';
-    list.querySelectorAll('[data-thumb]').forEach(span => {
-      const l = byId(Number(span.dataset.thumb));
-      if (l) span.append(layerThumb(l));
+    for (const id of [...rows.keys()]) if (!byId(id)) rows.delete(id);
+    const ordered = [...layers].reverse().map(l => {
+      if (!rows.has(l.id)) rows.set(l.id, makeRow(l.id));
+      const row = rows.get(l.id), name = row.querySelector('input'), eye = row.querySelector('button');
+      row.className = `layer-row ${l === active() ? 'is-active' : ''}`;
+      drawThumb(row.querySelector('canvas'), l);
+      if (name.value !== l.name && name !== renaming) name.value = l.name;
+      row.querySelector('.layer-kind').textContent = `${l.kind === 'text' ? 'Text' : l.kind === 'shape' ? 'Shape' : 'Image'}${l.locked ? ' · Locked' : ''}${l.visible ? '' : ' · Hidden'}`;
+      if (eye.getAttribute('aria-pressed') !== String(l.visible)) {
+        eye.className = `icon-button ${l.visible ? '' : 'is-off'}`;
+        eye.setAttribute('aria-pressed', l.visible);
+        eye.innerHTML = icon(l.visible ? 'eye' : 'eyeoff', 17);
+      }
+      return row;
     });
-    list.querySelectorAll('[data-row]').forEach(row => row.addEventListener('click', event => {
-      if (event.target.closest('button,input')) return;
-      activeId = Number(row.dataset.row);
-      renderLayers();
-      renderProps();
-      syncAdjustSliders();
-    }));
-    list.querySelectorAll('[data-layer-name]').forEach(input => input.addEventListener('focus', () => {
-      activeId = Number(input.dataset.layerName);
-      renderLayers();
-      renderProps();
-      syncAdjustSliders();
-    }));
-    list.querySelectorAll('[data-layer-name]').forEach(input => input.addEventListener('change', () => {
-      const l = byId(Number(input.dataset.layerName));
-      if (l) { l.name = input.value; }
-    }));
-    list.querySelectorAll('[data-layer-vis]').forEach(btn => btn.addEventListener('click', () => {
-      const l = byId(Number(btn.dataset.layerVis));
-      l.visible = !l.visible;
-      render();
-      renderLayers();
-    }));
+    if (!ordered.length) listBox.innerHTML = '<p class="muted">No layers. Open an image to start.</p>';
+    else if (listBox.children.length !== ordered.length || ordered.some((row, i) => row !== listBox.children[i])) {
+      const focused = listBox.contains(document.activeElement) ? document.activeElement : null;
+      listBox.replaceChildren(...ordered);
+      focused?.focus({ preventScroll: true });
+    }
   };
+  listBox.addEventListener('click', event => {
+    const id = Number(event.target.closest('[data-row]')?.dataset.row), l = byId(id);
+    if (!l || event.target.closest('input')) return;
+    if (!event.target.closest('button')) { activate(id); return; }
+    l.visible = !l.visible;
+    render();
+    finish(l.visible ? 'Show layer' : 'Hide layer');
+  });
+  listBox.addEventListener('focusin', event => { if (event.target.matches('[data-layer-name]')) activate(Number(event.target.dataset.layerName)); });
+  listBox.addEventListener('input', event => { renaming = event.target; });
+  listBox.addEventListener('focusout', () => { renaming = null; });
+  listBox.addEventListener('change', event => {
+    renaming = null;
+    const l = byId(Number(event.target.dataset.layerName));
+    if (!l) return;
+    l.name = event.target.value.trim() || l.name;
+    event.target.value = l.name;
+    finish('Rename layer');
+  });
   host.querySelectorAll('[data-layer-foot]').forEach(btn => btn.addEventListener('click', () => {
     const l = active();
     if (!l) { say('No layer selected.'); return; }
@@ -562,29 +793,70 @@ export function mountImageEditor(host) {
     else if (act === 'dup') duplicateLayer(l);
     else if (act === 'del') deleteLayer(l.id);
   }));
-  const renderProps = () => {
-    const box = $('[data-layer-props]');
-    const l = active();
-    if (!l) { box.innerHTML = `<div class="dock-head"><span class="dock-title">Layer</span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Layer panel">${icon('down', 15)}</button></div><div class="dock-body"><p class="muted">No layer selected.</p></div>`; return; }
-    const blendOpts = BLENDS.map(b => `<option value="${b}" ${l.blend === b ? 'selected' : ''}>${blendLabel(b)}</option>`).join('');
-    let extra = '';
-    if (l.kind === 'text') {
-      extra = `<label>Text <input type="text" data-prop-text value="${esc(l.text.str)}"></label>
-        <div class="dock-pair"><label>Size <input type="number" data-prop-text-size value="${esc(l.text.size)}" min="8" max="600"></label><label>Color <input type="color" data-prop-text-color value="${esc(l.text.color)}"></label></div>
-        <div class="dock-pair"><label>X <input type="number" data-prop-x value="${Math.round(l.text.x)}"></label><label>Y <input type="number" data-prop-y value="${Math.round(l.text.y)}"></label></div>`;
-    } else if (l.kind === 'shape') {
-      extra = `<label>Fill <input type="color" data-prop-shape-fill value="${esc(l.shape.fill)}"></label>
-        <label>Stroke <input type="color" data-prop-shape-stroke value="${esc(l.shape.stroke)}"></label>
-        <label>Stroke width <input type="number" data-prop-shape-width value="${esc(l.shape.strokeW)}" min="0" max="100"></label>
-        <div class="dock-pair"><label>X <input type="number" data-prop-shape-x value="${Math.round(l.shape.x)}"></label><label>Y <input type="number" data-prop-shape-y value="${Math.round(l.shape.y)}"></label></div>
-        <div class="dock-pair"><label>Width <input type="number" data-prop-shape-w value="${Math.round(l.shape.w)}"></label><label>Height <input type="number" data-prop-shape-h value="${Math.round(l.shape.h)}"></label></div>`;
-    } else {
-      extra = `<div class="dock-pair"><label>X <input type="number" data-prop-x value="${Math.round(l.x)}"></label><label>Y <input type="number" data-prop-y value="${Math.round(l.y)}"></label></div>`;
+
+  // ---- Layer properties
+  const shiftVectors = (l, dx, dy, sx = 1, sy = 1) => {
+    if (l.kind === 'text') { l.text.x = l.text.x * sx + dx; l.text.y = l.text.y * sy + dy; l.text.size *= Math.sqrt(sx * sy); }
+    else if (l.kind === 'shape') {
+      l.shape.x = l.shape.x * sx + dx; l.shape.y = l.shape.y * sy + dy;
+      l.shape.w *= sx; l.shape.h *= sy;
+      l.shape.x2 = l.shape.x2 * sx + dx; l.shape.y2 = l.shape.y2 * sy + dy;
+      l.shape.strokeW *= Math.sqrt(sx * sy);
     }
-    box.innerHTML = `<div class="dock-head"><span class="dock-title">Layer</span><span class="dock-sub">${esc(l.name)}</span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Layer panel">${icon('down', 15)}</button></div>
+  };
+  // Puts a layer dx, dy away from where it is in `start`, a copy of it or another layer.
+  const placeLayer = (l, start, dx, dy) => {
+    if (l.kind === 'raster') { l.x = start.x + dx; l.y = start.y + dy; return; }
+    if (l.kind === 'text') l.text = { ...l.text, x: start.text.x, y: start.text.y };
+    else l.shape = { ...l.shape, x: start.shape.x, y: start.shape.y, x2: start.shape.x2, y2: start.shape.y2 };
+    shiftVectors(l, dx, dy);
+  };
+  // A line runs from (x, y) to (x2, y2) in any direction. Its fields show the frame around it, like those of other shapes.
+  const setFrame = (s, side, length, value) => {
+    const end = side + '2';
+    if (s.type !== 'line') { s[length === null ? side : length] = value; return; }
+    const [low, high] = s[side] <= s[end] ? [side, end] : [end, side];
+    if (length === null) { s[high] += value - s[low]; s[low] = value; } else s[high] = s[low] + value;
+  };
+  const place = (axis, length = null) => ({
+    label: length ? 'Resize shape' : 'Move layer', place: true,
+    get: l => Math.round(l.kind === 'raster' ? l[axis] : l.kind === 'text' ? l.text[axis] : bboxOfShape(l)[length || axis]),
+    set: (l, value) => {
+      if (l.kind === 'raster') l[axis] = Math.round(value);
+      else if (l.kind === 'text') l.text[axis] = value;
+      else setFrame(l.shape, axis, length, length ? Math.max(l.shape.type === 'line' ? 0 : 1, value) : value);
+    },
+  });
+  const look = (label, part, key, change = value => value) => ({ label, get: l => typeof l[part][key] === 'number' ? Math.round(l[part][key] * 10) / 10 : l[part][key], set: (l, value) => { l[part][key] = change(value); } });
+  // The fields of the Layer panel by the end of their data-prop-… attribute. `place` marks those that a lock switches off.
+  const PROPS = {
+    opacity: { label: 'Opacity', get: l => Math.round(l.opacity * 100), set: (l, value) => { l.opacity = value / 100; } },
+    blend: { label: 'Blend mode', get: l => l.blend, set: (l, value) => { l.blend = value; } },
+    x: place('x'), y: place('y'), 'shape-x': place('x'), 'shape-y': place('y'), 'shape-w': place('x', 'w'), 'shape-h': place('y', 'h'),
+    text: {
+      label: 'Edit text', get: l => l.text.str,
+      set: (l, value) => { if (l.name === textName(l.text.str)) l.name = textName(value); l.text.str = value; },
+    },
+    'text-size': look('Text size', 'text', 'size', value => Math.max(8, value)), 'text-color': look('Text color', 'text', 'color'),
+    'shape-fill': look('Fill color', 'shape', 'fill'), 'shape-stroke': look('Stroke color', 'shape', 'stroke'),
+    'shape-width': look('Stroke width', 'shape', 'strokeW', value => Math.max(0, value)),
+  };
+  const propsBox = $('[data-layer-props]');
+  const dockHead = `<div class="dock-head"><span class="dock-title">Layer</span><span class="dock-sub"></span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Layer panel">${icon('down', 15)}</button></div>`;
+  const propsFor = l => {
+    const pair = (...labels) => `<div class="dock-pair">${labels.map(([label, key, more = '']) => `<label>${label} <input type="number" step="any" data-prop-${key} ${more}></label>`).join('')}</div>`;
+    const extra = l.kind === 'text' ? `<label>Text <input type="text" data-prop-text></label>
+        <div class="dock-pair"><label>Size <input type="number" step="any" data-prop-text-size min="8" max="600"></label><label>Color <input type="color" data-prop-text-color></label></div>
+        ${pair(['X', 'x'], ['Y', 'y'])}`
+      : l.kind === 'shape' ? `<label>Fill <input type="color" data-prop-shape-fill></label>
+        <label>Stroke <input type="color" data-prop-shape-stroke></label>
+        <label>Stroke width <input type="number" step="any" data-prop-shape-width min="0" max="100"></label>
+        ${pair(['X', 'shape-x'], ['Y', 'shape-y'])}${pair(['Width', 'shape-w', 'min="0"'], ['Height', 'shape-h', 'min="0"'])}`
+        : pair(['X', 'x'], ['Y', 'y']);
+    return `${dockHead}
       <div class="dock-body">
-      <label>Opacity <input type="range" data-prop-opacity min="0" max="100" value="${Math.round(l.opacity * 100)}"><span data-prop-opacity-value>${Math.round(l.opacity * 100)}%</span></label>
-      <label>Blend mode <select data-prop-blend>${blendOpts}</select></label>
+      <label>Opacity <input type="range" data-prop-opacity min="0" max="100"><span data-prop-opacity-value></span></label>
+      <label>Blend mode <select data-prop-blend>${BLENDS.map(b => `<option value="${b}">${blendLabel(b)}</option>`).join('')}</select></label>
       ${extra}
       <div class="dock-actions">
         <button type="button" class="button secondary-button" data-layer-flip="h">${icon('fliph', 14)} Flip H</button>
@@ -594,134 +866,216 @@ export function mountImageEditor(host) {
         <button type="button" class="button secondary-button" data-layer-clear>${icon('trash', 14)} Clear layer</button>
       </div>
       </div>`;
-    const on = (sel, fn) => box.querySelector(sel)?.addEventListener('input', fn);
-    on('[data-prop-opacity]', e => { l.opacity = Number(e.target.value) / 100; box.querySelector('[data-prop-opacity-value]').textContent = e.target.value + '%'; render(); });
-    on('[data-prop-blend]', e => { l.blend = e.target.value; render(); });
-    on('[data-prop-x]', e => { const v = Number(e.target.value) || 0; if (l.kind === 'text') l.text.x = v; else l.x = v; render(); });
-    on('[data-prop-y]', e => { const v = Number(e.target.value) || 0; if (l.kind === 'text') l.text.y = v; else l.y = v; render(); });
-    on('[data-prop-text]', e => { l.text.str = e.target.value; l.name = 'Text: ' + e.target.value.slice(0, 18); render(); });
-    on('[data-prop-text-size]', e => { l.text.size = Math.max(8, Number(e.target.value) || 64); render(); });
-    on('[data-prop-text-color]', e => { l.text.color = e.target.value; render(); });
-    on('[data-prop-shape-fill]', e => { l.shape.fill = e.target.value; render(); });
-    on('[data-prop-shape-stroke]', e => { l.shape.stroke = e.target.value; render(); });
-    on('[data-prop-shape-width]', e => { l.shape.strokeW = Math.max(0, Number(e.target.value) || 0); render(); });
-    on('[data-prop-shape-x]', e => { l.shape.x = Number(e.target.value) || 0; render(); });
-    on('[data-prop-shape-y]', e => { l.shape.y = Number(e.target.value) || 0; render(); });
-    on('[data-prop-shape-w]', e => { l.shape.w = Number(e.target.value) || 0; render(); });
-    on('[data-prop-shape-h]', e => { l.shape.h = Number(e.target.value) || 0; render(); });
-    box.querySelectorAll('[data-layer-flip]').forEach(btn => btn.addEventListener('click', () => {
-      if (l.kind !== 'raster') { say('Flip applies to raster layers.'); return; }
-      pushHistory('Flip layer');
-      bakeOffset(l);
-      const t = cloneCanvas(l.canvas);
-      const ctx = l.canvas.getContext('2d');
-      ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
-      ctx.save();
-      if (btn.dataset.layerFlip === 'h') { ctx.translate(l.canvas.width, 0); ctx.scale(-1, 1); } else { ctx.translate(0, l.canvas.height); ctx.scale(1, -1); }
-      ctx.drawImage(t, 0, 0);
-      ctx.restore();
-      render(); renderLayers();
-    }));
-    box.querySelectorAll('[data-layer-rot]').forEach(btn => btn.addEventListener('click', () => {
-      if (l.kind !== 'raster') { say('Rotate applies to raster layers.'); return; }
-      pushHistory('Rotate layer');
-      bakeOffset(l);
-      const src = l.canvas;
-      const out = mkCanvas(src.height, src.width);
-      const octx = out.getContext('2d');
-      octx.translate(out.width / 2, out.height / 2);
-      octx.rotate(Number(btn.dataset.layerRot) * Math.PI / 180);
-      octx.drawImage(src, -src.width / 2, -src.height / 2);
-      const fitted = mkCanvas(src.width, src.height);
-      const fctx = fitted.getContext('2d');
-      fctx.drawImage(out, (src.width - out.width) / 2, (src.height - out.height) / 2);
-      l.canvas.getContext('2d').clearRect(0, 0, src.width, src.height);
-      l.canvas.getContext('2d').drawImage(fitted, 0, 0);
-      render(); renderLayers();
-    }));
-    box.querySelector('[data-layer-clear]').addEventListener('click', () => {
-      if (l.kind !== 'raster') { say('Clear applies to raster layers.'); return; }
-      pushHistory('Clear layer');
-      l.canvas.getContext('2d').clearRect(0, 0, l.canvas.width, l.canvas.height);
-      render(); renderLayers();
-    });
   };
-  // Makes a raster layer doc-size with its pixels where they are shown, which every painting tool relies on.
-  const bakeOffset = l => {
-    if (!l.canvas || (l.x === 0 && l.y === 0 && l.canvas.width === doc.w && l.canvas.height === doc.h)) return;
-    const t = mkCanvas(doc.w, doc.h);
-    t.getContext('2d').drawImage(l.canvas, l.x, l.y);
-    l.canvas = t;
-    l.x = 0;
-    l.y = 0;
-  };
-  const syncAdjustSliders = () => {
+  // Fills in the fields, except the one that the user is changing.
+  const syncProps = editing => {
     const l = active();
-    const fieldset = $('[data-adjust-fieldset]');
-    const raster = l?.kind === 'raster';
-    fieldset.disabled = !raster;
-    host.querySelectorAll('[data-adj]').forEach(slider => {
-      slider.value = raster ? l.filter[slider.dataset.adj] : 100;
-    });
+    if (!l) return;
+    propsBox.querySelector('.dock-sub').textContent = l.name;
+    propsBox.querySelector('[data-prop-opacity-value]').textContent = Math.round(l.opacity * 100) + '%';
+    for (const [key, prop] of Object.entries(PROPS)) {
+      const input = propsBox.querySelector(`[data-prop-${key}]`);
+      if (!input) continue;
+      input.disabled = Boolean(prop.place && l.locked);
+      const value = String(prop.get(l));
+      if (input !== editing && input.value !== value) input.value = value;
+    }
   };
+  let propsShown = null;
+  const renderProps = () => {
+    const l = active(), wanted = l ? `${l.id} ${l.kind}` : '';
+    if (propsShown !== wanted) {
+      propsShown = wanted;
+      propsBox.innerHTML = l ? propsFor(l) : `${dockHead}<div class="dock-body"><p class="muted">No layer selected.</p></div>`;
+    }
+    syncProps();
+  };
+  stepPerUse(propsBox);
+  propsBox.addEventListener('input', event => {
+    const input = event.target, l = active();
+    const key = input.getAttributeNames().find(name => name.startsWith('data-prop-'))?.slice(10);
+    if (!l || !PROPS[key]) return;
+    const isNumber = /^(?:number|range)$/.test(input.type), value = isNumber ? Number(input.value) : input.value;
+    if (isNumber && (input.value === '' || !Number.isFinite(value))) return; // a number is being typed
+    if (PROPS[key].place && l.locked) { syncProps(); return; }
+    const before = reachOf(l);
+    PROPS[key].set(l, value);
+    render(around(before, reachOf(l)));
+    history.commit(PROPS[key].label, { merge: `${key} ${l.id}` });
+    syncProps(input);
+    renderLayers();
+  });
+  propsBox.addEventListener('change', () => syncProps());
+  // Changes the pixel grid of a layer. Adjustments for a part of it are applied first, because they are tied to its pixels.
+  const redrawLayer = (l, w, h, draw) => {
+    if (l.filterMask) bakeFilterInto(l);
+    l.canvas = drawn(w, h, ctx => draw(ctx, l.canvas));
+  };
+  propsBox.addEventListener('click', event => {
+    const btn = event.target.closest('[data-layer-flip], [data-layer-rot], [data-layer-clear]'), l = active();
+    if (!btn || !l) return;
+    const { layerFlip: flip, layerRot: turn } = btn.dataset, action = flip ? 'Flip' : turn ? 'Rotate' : 'Clear';
+    if (l.kind !== 'raster') { say(`${action} applies to raster layers.`); return; }
+    const { width, height } = l.canvas;
+    if (flip) {
+      redrawLayer(l, width, height, (ctx, image) => {
+        if (flip === 'h') { ctx.translate(width, 0); ctx.scale(-1, 1); } else { ctx.translate(0, height); ctx.scale(1, -1); }
+        ctx.drawImage(image, 0, 0);
+      });
+    } else if (turn) {
+      // The layer turns around its middle. Its sides swap, so nothing is cut off.
+      redrawLayer(l, height, width, (ctx, image) => {
+        ctx.translate(height / 2, width / 2);
+        ctx.transform(0, Math.sign(turn), -Math.sign(turn), 0, 0, 0);
+        ctx.drawImage(image, -width / 2, -height / 2);
+      });
+      l.x += Math.trunc((width - height) / 2);
+      l.y += Math.trunc((height - width) / 2);
+    } else {
+      drawOn(l.canvas, wholeOf(l.canvas), ctx => ctx.clearRect(0, 0, width, height));
+    }
+    render();
+    finish(action + ' layer');
+  });
+  // ---- Changing the pixels of a layer
   const requireRaster = action => {
     const l = active();
     if (!l) { say('Open an image first.'); return null; }
     if (l.kind !== 'raster') { say(`${action} needs a raster layer. Select the image layer or add a blank layer.`); return null; }
-    bakeOffset(l);
     return l;
   };
-  const bakeFilterInto = l => {
-    if (filterIsDefault(l.filter)) return;
-    const t = mkCanvas(l.canvas.width, l.canvas.height);
-    const tctx = t.getContext('2d');
-    drawFiltered(tctx, l.canvas, filterString(l.filter), [0, 0], { repeatEdges: fillsDocument(l.x, l.y, t.width, t.height) });
-    const ctx = l.canvas.getContext('2d');
-    ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
-    ctx.drawImage(t, 0, 0);
-    l.filter = DEFAULT_FILTER();
+  // Makes the canvas of a layer reach over the whole document, so that every spot can be painted. What lies outside stays.
+  const coverDocument = l => {
+    const now = boxOf(l), box = around(now, wholeDocument());
+    if (box.w === now.w && box.h === now.h) return true;
+    const c = tooLarge(box.w, box.h) ? null : mkCanvas(box.w, box.h);
+    if (!c || !canvasWorks(c)) { say(`“${l.name}” reaches too far outside the picture to be painted on. Move it closer first.`); return false; }
+    c.getContext('2d').drawImage(l.canvas, now.x - box.x, now.y - box.y);
+    if (l.filterMask) l.filterMask = { ...l.filterMask, x: l.filterMask.x + now.x - box.x, y: l.filterMask.y + now.y - box.y };
+    Object.assign(l, { canvas: c, x: box.x, y: box.y });
+    return true;
   };
-  host.querySelectorAll('[data-adj]').forEach(slider => slider.addEventListener('input', () => {
-    const l = active();
-    if (l?.kind !== 'raster') return;
-    l.filter[slider.dataset.adj] = Number(slider.value);
+  // Returns paint(area, draw) for a tool that draws on a layer, both in document coordinates, or null after a message.
+  // While something is selected, draw(ctx) works on a copy, and the layer gets the selected part of that. So a soft edge
+  // stays right however often a stroke crosses it.
+  const painterFor = (l, { erase = false } = {}) => {
+    if (!erase && !coverDocument(l)) return null;
+    if (l.filterMask) bakeFilterInto(l);
+    const box = boxOf(l), mask = selection?.mask, limit = mask ? overlap(box, boundsOf(mask).area) : box;
+    const { canvas } = l;
+    let before = null, copy = null;
+    if (mask && limit) {
+      before = mkCanvas(limit.w, limit.h);
+      before.getContext('2d').drawImage(canvas, box.x - limit.x, box.y - limit.y);
+      copy = cloneCanvas(before);
+    }
+    return (area, draw) => {
+      const part = overlap(limit, area);
+      if (!part) return;
+      const target = mask ? copy : canvas, corner = mask ? limit : box;
+      const shifted = ctx => { ctx.save(); ctx.translate(-corner.x, -corner.y); draw(ctx); ctx.restore(); };
+      if (!mask) drawOn(target, moved(part, -box.x, -box.y), shifted);
+      else {
+        shifted(target.getContext('2d'));
+        const place = moved(part, -limit.x, -limit.y), after = bytesAt(copy, place);
+        mixPixels(bytesAt(before, place).data, after.data, bytesAt(mask, part).data);
+        drawOn(canvas, moved(part, -box.x, -box.y), ctx => ctx.putImageData(after, part.x - box.x, part.y - box.y));
+      }
+      render(part);
+    };
+  };
+  // Replaces the pixels of a layer with change(image, area, mask), but only what is selected. `area` is where the image lies
+  // in the document. `reach` is how far a new pixel depends on others, and `within` can be a smaller area to work on.
+  const changePixels = (l, change, reach = 0, within = boxOf(l)) => {
+    const box = boxOf(l), mask = selection?.mask, wanted = overlap(box, mask ? boundsOf(mask).area : within);
+    if (!wanted) return;
+    const area = overlap(box, grown(wanted, reach)), place = moved(area, -box.x, -box.y);
+    const before = bytesAt(l.canvas, place), selected = mask && bytesAt(mask, area).data;
+    const after = change(new ImageData(new Uint8ClampedArray(before.data), area.w, area.h), area, selected);
+    if (mask) mixPixels(before.data, after.data, selected);
+    drawOn(l.canvas, place, ctx => ctx.putImageData(after, place.x, place.y));
+  };
+
+  // ---- Adjustments
+  const bakeFilterInto = l => {
+    if (!filterIsDefault(l.filter)) {
+      if (l.filterMask) adjustInside(l.canvas, l);
+      else {
+        const t = mkCanvas(l.canvas.width, l.canvas.height);
+        drawFiltered(t.getContext('2d'), l.canvas, filterString(l.filter), [0, 0], { repeatEdges: fillsDocument(boxOf(l)) });
+        const ctx = l.canvas.getContext('2d');
+        ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
+        ctx.drawImage(t, 0, 0);
+      }
+    }
+    l.filter = DEFAULT_FILTER();
+    l.filterMask = null;
+  };
+  // Whether the adjustments of a layer were made for what is selected now.
+  const adjustsSelection = l => {
+    const { filterMask } = l;
+    if (!filterMask || !selection) return !filterMask && !selection;
+    return filterMask.x === -l.x && filterMask.y === -l.y && pixelsOf(filterMask.canvas) === pixelsOf(selection.mask);
+  };
+  // Changes the adjustments of a layer. Those made for another selection become pixels first.
+  const adjust = (l, change, label, key) => {
+    if (!adjustsSelection(l)) bakeFilterInto(l);
+    change(l);
+    l.filterMask = selection && !filterIsDefault(l.filter) ? { canvas: selection.mask, x: -l.x, y: -l.y } : null;
     render();
+    history.commit(label, { merge: key });
+    if (history.state === captured) adjustSteps.set(captured, l.id);
+    syncPanels();
+  };
+  const adjustSteps = new WeakMap(); // the state of a step that adjusted a layer -> the id of the layer
+  const adjustForm = $('[data-adjust-fieldset]');
+  const syncAdjustSliders = () => {
+    const l = active();
+    const raster = l?.kind === 'raster';
+    adjustForm.disabled = !raster;
+    $('[data-adjust-area]').hidden = !raster || !selection;
+    const shown = raster && adjustsSelection(l) ? l.filter : DEFAULT_FILTER();
+    host.querySelectorAll('[data-adj]').forEach(slider => { slider.value = shown[slider.dataset.adj]; });
+  };
+  stepPerUse(adjustForm);
+  host.querySelectorAll('[data-adj]').forEach(slider => slider.addEventListener('input', () => {
+    const l = active(), key = slider.dataset.adj, value = Number(slider.value);
+    if (l?.kind !== 'raster') return;
+    adjust(l, () => { l.filter[key] = value; }, slider.closest('label').textContent.trim(), `${key} ${l.id}`);
   }));
   const presetBox = $('[data-presets]');
   presetBox.innerHTML = EFFECTS.map(([name]) => `<button type="button" class="button secondary-button" data-effect="${name}">${name}</button>`).join('');
-  const applyEffectTo = (l, name) => {
-    const spec = EFFECTS.find(([n]) => n === name)?.[1] || {};
-    l.filter = { ...DEFAULT_FILTER(), ...spec };
+  const clearAdjustments = (l, label) => {
+    l.filter = DEFAULT_FILTER();
+    l.filterMask = null;
+    render();
+    finish(label);
   };
   presetBox.querySelectorAll('[data-effect]').forEach(btn => btn.addEventListener('click', () => {
-    const l = active();
+    const l = active(), name = btn.dataset.effect, spec = EFFECTS.find(([n]) => n === name)[1];
     if (l?.kind !== 'raster') { say('Effects apply to the active raster layer.'); return; }
-    applyEffectTo(l, btn.dataset.effect);
-    syncAdjustSliders();
-    render();
-    say('Effect: ' + btn.dataset.effect + '. Apply adjustments to bake it in.');
+    if (Object.keys(spec).length) adjust(l, () => { l.filter = { ...DEFAULT_FILTER(), ...spec }; }, 'Effect: ' + name);
+    else clearAdjustments(l, 'Effect: ' + name);
+    say('Effect: ' + name + '. Apply adjustments to bake it in.');
   }));
   $('[data-apply-adjust]').addEventListener('click', () => {
     const l = requireRaster('Apply adjustments');
     if (!l) return;
-    pushHistory('Apply adjustments');
     bakeFilterInto(l);
-    syncAdjustSliders();
     render();
-    renderLayers();
+    // This looks the same as before, so one Undo takes back the last adjustment as well.
+    finish('Apply adjustments', { amend: adjustSteps.get(history.state) === l.id });
     say('Adjustments applied to ' + l.name + '.');
   });
-  const pixelData = l => l.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, l.canvas.width, l.canvas.height);
-  const putPixels = (l, img) => l.canvas.getContext('2d').putImageData(img, 0, 0);
   const convolve = (img, kernel) => {
     const { width: w, height: h, data } = img;
     const out = new ImageData(new Uint8ClampedArray(data), w, h);
-    const r = (kernel.length - 1) / 2;
+    const side = Math.sqrt(kernel.length), r = (side - 1) / 2;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       let R = 0, G = 0, B = 0;
       for (let ky = -r; ky <= r; ky++) for (let kx = -r; kx <= r; kx++) {
         const px = Math.min(w - 1, Math.max(0, x + kx)), py = Math.min(h - 1, Math.max(0, y + ky));
-        const i = (py * w + px) * 4, k = kernel[(ky + r) * kernel.length + (kx + r)];
+        const i = (py * w + px) * 4, k = kernel[(ky + r) * side + (kx + r)];
         R += data[i] * k; G += data[i + 1] * k; B += data[i + 2] * k;
       }
       const o = (y * w + x) * 4;
@@ -737,16 +1091,16 @@ export function mountImageEditor(host) {
     emboss(img) { return convolve(img, [-2, -1, 0, -1, 1, 1, 0, 1, 2]); },
   };
   host.querySelectorAll('[data-pixel-op]').forEach(btn => btn.addEventListener('click', () => {
-    const l = requireRaster('Pixel filters');
+    const l = requireRaster('Pixel filters'), name = btn.textContent.trim();
     if (!l) return;
-    pushHistory(btn.textContent.trim());
     bakeFilterInto(l);
-    putPixels(l, pixelOps[btn.dataset.pixelOp](pixelData(l)));
+    changePixels(l, pixelOps[btn.dataset.pixelOp], 1);
     render();
-    renderLayers();
-    say(btn.textContent.trim() + ' applied to ' + l.name + '.');
+    finish(name);
+    say(name + ' applied to ' + l.name + '.');
   }));
-  const floodMask = (img, sx, sy, tolerance) => {
+  // The connected pixels with a similar colour. `allowed` is a mask that the search does not leave.
+  const floodMask = (img, sx, sy, tolerance, allowed = null) => {
     const { width: w, height: h, data } = img;
     const mask = new Uint8Array(w * h);
     const si = (sy * w + sx) * 4;
@@ -758,6 +1112,7 @@ export function mountImageEditor(host) {
       const idx = y * w + x;
       if (mask[idx]) continue;
       const i = idx * 4;
+      if (allowed && !allowed[i + 3]) continue;
       const dr = data[i] - tr, dg = data[i + 1] - tg, db = data[i + 2] - tb, da = data[i + 3] - ta;
       if (dr * dr + dg * dg + db * db + da * da > tol2) continue;
       mask[idx] = 1;
@@ -768,80 +1123,72 @@ export function mountImageEditor(host) {
     }
     return mask;
   };
-  const maskCanvasFrom = maskArr => {
-    const c = mkCanvas(doc.w, doc.h);
-    const ctx = c.getContext('2d');
-    const img = ctx.createImageData(doc.w, doc.h);
-    for (let i = 0; i < maskArr.length; i++) if (maskArr[i]) { img.data[i * 4 + 3] = 255; img.data[i * 4] = 255; img.data[i * 4 + 1] = 255; img.data[i * 4 + 2] = 255; }
-    ctx.putImageData(img, 0, 0);
-    return c;
-  };
-  const rectMask = (x, y, w, h, ellipse = false) => {
-    const c = mkCanvas(doc.w, doc.h);
-    const ctx = c.getContext('2d');
+  // A mask canvas in white: from draw(ctx), or from one number per pixel.
+  const maskFrom = source => drawn(doc.w, doc.h, ctx => {
     ctx.fillStyle = '#fff';
-    if (ellipse) { ctx.beginPath(); ctx.ellipse(x + w / 2, y + h / 2, Math.abs(w / 2), Math.abs(h / 2), 0, 0, Math.PI * 2); ctx.fill(); }
-    else ctx.fillRect(x, y, w, h);
-    return c;
-  };
-  const maskedRegion = (sourceCanvas, mask) => {
-    const region = cloneCanvas(sourceCanvas);
-    const ctx = region.getContext('2d');
-    ctx.globalCompositeOperation = 'destination-in';
-    ctx.drawImage(mask, 0, 0);
-    return region;
+    if (typeof source === 'function') { source(ctx); return; }
+    const img = ctx.createImageData(doc.w, doc.h), words = new Uint32Array(img.data.buffer);
+    for (let i = 0; i < source.length; i++) if (source[i]) words[i] = 0xffffffff;
+    ctx.putImageData(img, 0, 0);
+  });
+  // Selects what a mask shows, or nothing. A mask without a pixel counts as nothing.
+  const choose = (mask, label) => {
+    selection = mask && boundsOf(mask).area ? { mask } : null;
+    showStage();
+    finish(label);
+    return Boolean(selection);
   };
   const applySelectionOp = op => {
-    if (!selection?.mask) { say('Make a selection first.'); return; }
+    if (!selection) { say('Make a selection first.'); return; }
+    const { mask } = selection;
+    if (op === 'Invert') {
+      const some = choose(maskFrom(ctx => {
+        ctx.fillRect(0, 0, doc.w, doc.h);
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.drawImage(mask, 0, 0);
+      }), 'Invert selection');
+      say(some ? 'Selection inverted.' : 'Everything was selected, so nothing is selected now.');
+      return;
+    }
+    if (op === 'Feather') {
+      choose(maskFrom(ctx => drawFiltered(ctx, mask, 'blur(6px)')), 'Feather selection');
+      say('Selection feathered.');
+      return;
+    }
     const l = requireRaster('Selection actions');
     if (!l) return;
-    const mask = selection.mask;
-    pushHistory(op);
-    const ctx = l.canvas.getContext('2d');
-    if (op === 'Fill with fill color') {
-      const fill = mkCanvas(doc.w, doc.h);
-      const fctx = fill.getContext('2d');
-      fctx.fillStyle = $('[data-fill-color]').value;
-      fctx.fillRect(0, 0, doc.w, doc.h);
-      fctx.globalCompositeOperation = 'destination-in';
-      fctx.drawImage(mask, 0, 0);
-      ctx.drawImage(fill, 0, 0);
-    } else if (op === 'Clear inside') {
-      ctx.save();
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.drawImage(mask, 0, 0);
-      ctx.restore();
-    } else if (op === 'Invert') {
-      const inv = mkCanvas(doc.w, doc.h);
-      const ictx = inv.getContext('2d');
-      ictx.fillStyle = '#fff';
-      ictx.fillRect(0, 0, doc.w, doc.h);
-      ictx.globalCompositeOperation = 'destination-out';
-      ictx.drawImage(mask, 0, 0);
-      selection = { mask: inv };
-    } else if (op === 'Feather') {
-      const soft = mkCanvas(doc.w, doc.h);
-      const sctx2 = soft.getContext('2d');
-      drawFiltered(sctx2, mask, 'blur(6px)');
-      selection = { mask: soft };
-    } else if (op === 'Copy to new layer') {
-      const copy = rasterLayer('Selection copy', maskedRegion(l.canvas, mask));
-      layers.splice(layers.indexOf(l) + 1, 0, copy);
-      activeId = copy.id;
+    if (op === 'Copy to new layer') {
+      const area = overlap(boundsOf(mask).area, boxOf(l));
+      if (!area) { say(`“${l.name}” has nothing in the selected area.`); return; }
+      const c = drawn(area.w, area.h, ctx => {
+        ctx.translate(-area.x, -area.y);
+        renderLayerInto(ctx, l);
+        ctx.globalCompositeOperation = 'destination-in';
+        ctx.drawImage(mask, 0, 0);
+      });
+      insertLayers([rasterLayer('Selection copy', c, { x: area.x, y: area.y })], op, l);
       say('Selection copied to a new layer above ' + l.name + '.');
+      return;
     }
-    render();
-    renderLayers();
-    renderProps();
-    syncAdjustSliders();
+    const erase = op === 'Clear inside', paint = painterFor(l, { erase }), { x, y, w, h } = wholeDocument();
+    if (!paint) return;
+    paint({ x, y, w, h }, ctx => { ctx.fillStyle = $('[data-fill-color]').value; ctx[erase ? 'clearRect' : 'fillRect'](x, y, w, h); });
+    finish(op);
   };
   host.querySelector('[data-sel-fill]').addEventListener('click', () => applySelectionOp('Fill with fill color'));
   host.querySelector('[data-sel-delete]').addEventListener('click', () => applySelectionOp('Clear inside'));
   host.querySelector('[data-sel-invert]').addEventListener('click', () => applySelectionOp('Invert'));
   host.querySelector('[data-sel-feather]').addEventListener('click', () => applySelectionOp('Feather'));
   host.querySelector('[data-sel-copy]').addEventListener('click', () => applySelectionOp('Copy to new layer'));
-  host.querySelector('[data-sel-none]').addEventListener('click', () => { selection = null; render(); say('Selection cleared.'); });
-  host.querySelector('[data-sel-all]').addEventListener('click', () => { selection = { mask: rectMask(0, 0, doc.w, doc.h) }; render(); say('Selected all.'); });
+  host.querySelector('[data-sel-none]').addEventListener('click', () => { if (selection) choose(null, 'Deselect'); say('Selection cleared.'); });
+  host.querySelector('[data-sel-all]').addEventListener('click', () => {
+    if (!layers.length) { say('Open an image first.'); return; }
+    choose(maskFrom(ctx => ctx.fillRect(0, 0, doc.w, doc.h)), 'Select all');
+    say('Selected all.');
+  });
+
+  // ---- Tools
+  // Places on the canvas: toDoc() also gives those outside of it, for a drag that leaves the canvas.
   const toDoc = event => {
     const rect = stage.getBoundingClientRect();
     return {
@@ -849,9 +1196,22 @@ export function mountImageEditor(host) {
       y: (event.clientY - rect.top) * doc.h / rect.height,
     };
   };
-  const clampPt = p => ({ x: Math.min(doc.w - 1, Math.max(0, p.x)), y: Math.min(doc.h - 1, Math.max(0, p.y)) });
+  // The nearest border between pixels, for frames, and the pixel under the pointer, for tools that read one.
+  const edgeAt = p => ({ x: Math.min(doc.w, Math.max(0, Math.round(p.x))), y: Math.min(doc.h, Math.max(0, Math.round(p.y))) });
+  const pixelAt = p => ({ x: Math.min(doc.w - 1, Math.max(0, Math.floor(p.x))), y: Math.min(doc.h - 1, Math.max(0, Math.floor(p.y))) });
+  const frameOf = (a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) });
+  const syncCrop = () => { $('[data-apply-crop]').disabled = $('[data-cancel-crop]').disabled = !cropRect; };
+  const cancelCrop = () => {
+    if (!cropRect) return;
+    cropRect = null;
+    syncCrop();
+    showStage();
+  };
   const setTool = next => {
+    endPointer();
     tool = next;
+    if (tool !== 'crop') cancelCrop();
+    if (layers.length) showStage(); // the handles of Transform and the source of Clone
     host.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === tool)));
     const group = { brush: 'paint', eraser: 'paint', clone: 'paint', heal: 'paint', bucket: 'fill', wand: 'fill', gradient: 'gradient', rect: 'shape', ellipse: 'shape', line: 'shape', text: 'text' }[tool];
     host.querySelectorAll('[data-opt]').forEach(el => { el.hidden = el.dataset.opt !== group && !(tool.startsWith('sel-') || tool === 'lasso' ? el.dataset.opt === 'select' : false) && !(tool === 'crop' ? el.dataset.opt === 'crop' : false); });
@@ -867,7 +1227,12 @@ export function mountImageEditor(host) {
     stage.style.cursor = ['brush', 'eraser', 'clone', 'heal', 'bucket', 'wand', 'lasso'].includes(tool) ? 'crosshair' : tool === 'move' ? 'move' : 'default';
   };
   host.querySelectorAll('[data-tool]').forEach(btn => btn.addEventListener('click', () => setTool(btn.dataset.tool)));
-  $('[data-brush-size]').addEventListener('input', e => { $('[data-brush-size-value]').textContent = e.target.value; });
+  const brushSize = () => Number($('[data-brush-size]').value);
+  const tolerance = () => { const { value } = $('[data-tolerance]'); return value === '' ? 40 : Math.min(255, Math.max(0, Number(value))); };
+  $('[data-brush-size]').addEventListener('input', e => {
+    $('[data-brush-size-value]').textContent = e.target.value;
+    if (cloneSource) showStage();
+  });
   const strokeSegment = (ctx, a, b, size, color, erase) => {
     ctx.save();
     ctx.strokeStyle = color;
@@ -881,339 +1246,278 @@ export function mountImageEditor(host) {
     ctx.stroke();
     ctx.restore();
   };
-  const stampClone = (l, from, to, size, heal) => {
-    const ctx = l.canvas.getContext('2d');
-    const r = size / 2;
-    ctx.save();
-    if (heal) ctx.globalAlpha = 0.55;
-    ctx.beginPath();
-    ctx.arc(to.x, to.y, r, 0, Math.PI * 2);
-    ctx.clip();
-    drawFiltered(ctx, cloneStamp, heal ? 'blur(3px)' : '', [from.x - cloneOffset.x - r, from.y - cloneOffset.y - r, size, size, to.x - r, to.y - r, size, size]);
-    ctx.restore();
+  // What a tool does from the press on the canvas until the pointer is let go of: { move(point, event), end(dragged) },
+  // or nothing when the press alone did it. The document changes at once, and end() makes that one step.
+  const stroke = (start, l, label, draw, options) => {
+    const paint = painterFor(l, options), margin = brushSize() / 2 + 2;
+    if (!paint) return null;
+    let last = start;
+    const move = p => { paint(aroundPoints([last, p], margin), ctx => draw(ctx, last, p)); last = p; };
+    move(start);
+    return { move, end: () => finish(label) };
   };
-  stage.addEventListener('pointerdown', event => {
-    if (!layers.length) return;
-    const p = clampPt(toDoc(event));
-    pointer = event.pointerId;
-    try { stage.setPointerCapture(pointer); } catch { /* synthetic or already-released pointer */ }
-    if (mode === 'studio' && tool === 'hand') { panDrag = { x: event.clientX, y: event.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop }; return; }
-    if (mode === 'studio' && tool === 'transform') { startTransform(p); return; }
-    if (tool === 'move') {
+  const paintWith = (label, step, erase) => p => {
+    const l = requireRaster(label);
+    return l && stroke(p, l, step, (ctx, from, to) => strokeSegment(ctx, from, to, brushSize(), $('[data-brush-color]').value, erase), { erase });
+  };
+  const cloneWith = (label, step, heal) => (p, event) => {
+    if (event.altKey) {
+      cloneSource = p;
+      say('Clone source set. Drag to paint from it.');
+      showStage();
+      return null;
+    }
+    const l = requireRaster(label);
+    if (!l) return null;
+    if (!cloneSource) { say('Alt-click the image to set the clone source first.'); return null; }
+    // The layer as it is before the stroke, so that the stroke does not copy itself.
+    const source = cloneCanvas(l.canvas), { x, y } = boxOf(l), away = { x: Math.round(p.x - cloneSource.x), y: Math.round(p.y - cloneSource.y) };
+    return stroke(p, l, step, (ctx, from, to) => {
+      const r = brushSize() / 2, wide = heal ? r + 10 : r, left = Math.floor(to.x - wide), top = Math.floor(to.y - wide), side = Math.ceil(wide * 2) + 1;
+      ctx.save();
+      if (heal) ctx.globalAlpha = 0.55;
+      ctx.beginPath();
+      ctx.arc(to.x, to.y, r, 0, Math.PI * 2);
+      ctx.clip();
+      drawFiltered(ctx, source, heal ? 'blur(3px)' : '', [left - away.x - x, top - away.y - y, side, side, left, top, side, side]);
+      ctx.restore();
+    });
+  };
+  const dragLayer = (l, from, label) => {
+    const start = { ...l };
+    return {
+      move(p) {
+        const before = reachOf(l);
+        placeLayer(l, start, Math.round(p.x - from.x), Math.round(p.y - from.y));
+        render(around(before, reachOf(l)));
+      },
+      end: () => finish(label),
+    };
+  };
+  const drawShape = p => {
+    const from = edgeAt(p), l = shapeLayer(tool), s = l.shape;
+    Object.assign(s, { ...from, x2: from.x, y2: from.y });
+    layers.push(l);
+    activeId = l.id;
+    return {
+      move(q) {
+        const to = edgeAt(q), before = reachOf(l);
+        Object.assign(s, s.type === 'line' ? { x2: to.x, y2: to.y } : frameOf(from, to));
+        render(around(before, reachOf(l)));
+      },
+      end(dragged) {
+        const { w, h } = boxOf(l);
+        if (dragged && (s.type === 'line' ? w || h : w && h)) { finish('Add shape'); return; }
+        showState(history.state); // without the empty layer
+        say('Drag on the picture to draw a shape.');
+      },
+    };
+  };
+  const dragFrame = use => p => {
+    const from = edgeAt(p);
+    cancelCrop();
+    return {
+      move(q) { marquee = frameOf(from, edgeAt(q)); showStage(); },
+      end() {
+        const frame = marquee;
+        marquee = null;
+        use(frame?.w >= 2 && frame.h >= 2 ? frame : null);
+      },
+    };
+  };
+  const selectFrame = ellipse => dragFrame(frame => {
+    const { x, y, w, h } = frame || {};
+    choose(frame && maskFrom(ctx => {
+      if (!ellipse) { ctx.fillRect(x, y, w, h); return; }
+      ctx.beginPath();
+      ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }), frame ? 'Select' : 'Deselect');
+    say(frame ? 'Selection made. Use the selection actions.' : 'Selection too small.');
+  });
+  const TOOLS = {
+    move(p) {
       const l = active();
-      if (!l) return;
-      if (l.locked) { say('Layer is locked in position. Unlock it to move or transform.'); return; }
-      const lx = l.kind === 'text' ? l.text.x : l.kind === 'shape' ? l.shape.x : l.x;
-      const ly = l.kind === 'text' ? l.text.y : l.kind === 'shape' ? l.shape.y : l.y;
-      moveDrag = { layer: l, dx: lx - p.x, dy: ly - p.y, pushed: false };
-    } else if (tool === 'brush' || tool === 'eraser') {
-      const l = requireRaster(tool === 'brush' ? 'Brush' : 'Eraser');
-      if (!l) return;
-      pushHistory(tool === 'brush' ? 'Brush stroke' : 'Erase stroke');
-      strokeLast = p;
-      strokeSegment(l.canvas.getContext('2d'), p, p, Number($('[data-brush-size]').value), $('[data-brush-color]').value, tool === 'eraser');
-      render();
-    } else if (tool === 'clone' || tool === 'heal') {
-      if (event.altKey) {
-        cloneSource = p;
-        say('Clone source set. Drag to paint from it.');
-        render();
-        return;
-      }
-      const l = requireRaster(tool === 'clone' ? 'Clone stamp' : 'Healing brush');
-      if (!l) return;
-      if (!cloneSource) { say('Alt-click the image to set the clone source first.'); return; }
-      pushHistory(tool === 'clone' ? 'Clone stamp' : 'Healing brush');
-      cloneStamp = cloneCanvas(l.canvas);
-      cloneOffset = { x: cloneSource.x - p.x, y: cloneSource.y - p.y };
-      strokeLast = p;
-      stampClone(l, cloneSource, p, Number($('[data-brush-size]').value), tool === 'heal');
-      render();
-    } else if (tool === 'bucket') {
-      const l = requireRaster('Fill');
-      if (!l) return;
-      pushHistory('Fill');
+      if (l.locked) { say('Layer is locked in position. Unlock it to move or transform.'); return null; }
+      return dragLayer(l, p, 'Move layer');
+    },
+    transform: (p, event) => startTransform(p, event),
+    hand(p, { clientX, clientY }) {
+      const { scrollLeft, scrollTop } = wrap;
+      return { move(q, event) { wrap.scrollLeft = scrollLeft - (event.clientX - clientX); wrap.scrollTop = scrollTop - (event.clientY - clientY); } };
+    },
+    brush: paintWith('Brush', 'Brush stroke', false), eraser: paintWith('Eraser', 'Erase stroke', true),
+    clone: cloneWith('Clone stamp', 'Clone stamp', false), heal: cloneWith('Healing brush', 'Healing brush', true),
+    bucket(p) {
+      const l = requireRaster('Fill'), at = pixelAt(p), hex = $('[data-fill-color]').value;
+      if (!l || !coverDocument(l)) return;
+      if (selection && !bytesAt(selection.mask, { ...at, w: 1, h: 1 }).data[3]) { say('Click inside the selection to fill there.'); return; }
       bakeFilterInto(l);
-      const img = pixelData(l);
-      const mask = floodMask(img, Math.round(p.x), Math.round(p.y), Number($('[data-tolerance]').value) || 40);
-      const hex = $('[data-fill-color]').value;
-      const fr = parseInt(hex.slice(1, 3), 16), fg = parseInt(hex.slice(3, 5), 16), fb = parseInt(hex.slice(5, 7), 16);
-      const d = img.data;
-      for (let i = 0; i < mask.length; i++) if (mask[i]) { d[i * 4] = fr; d[i * 4 + 1] = fg; d[i * 4 + 2] = fb; d[i * 4 + 3] = 255; }
-      putPixels(l, img);
+      changePixels(l, (img, area, selected) => {
+        const mask = floodMask(img, at.x - area.x, at.y - area.y, tolerance(), selected), d = img.data;
+        const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+        for (let i = 0; i < mask.length; i++) if (mask[i]) { d[i * 4] = r; d[i * 4 + 1] = g; d[i * 4 + 2] = b; d[i * 4 + 3] = 255; }
+        return img;
+      }, 0, wholeDocument());
       render();
-      renderLayers();
-    } else if (tool === 'gradient') {
+      finish('Fill');
+    },
+    gradient(from) {
       const l = requireRaster('Gradient');
-      if (!l) return;
-      gradDrag = { layer: l, from: p };
-    } else if (tool === 'eyedropper') {
-      const img = composite.getContext('2d', { willReadFrequently: true }).getImageData(Math.round(p.x), Math.round(p.y), 1, 1).data;
-      const hex = '#' + [img[0], img[1], img[2]].map(v => v.toString(16).padStart(2, '0')).join('');
+      if (!l) return null;
+      let to = from;
+      return {
+        move(p) { to = p; },
+        end(dragged) {
+          if (!dragged) { say('Drag across the picture to lay a gradient.'); return; }
+          painterFor(l)?.(wholeDocument(), ctx => {
+            ctx.fillStyle = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
+            ctx.fillStyle.addColorStop(0, $('[data-grad-a]').value);
+            ctx.fillStyle.addColorStop(1, $('[data-grad-b]').value);
+            ctx.fillRect(0, 0, doc.w, doc.h);
+          });
+          finish('Gradient');
+        },
+      };
+    },
+    eyedropper(p) {
+      const hex = '#' + [...bytesAt(composite, { ...pixelAt(p), w: 1, h: 1 }).data.subarray(0, 3)].map(v => v.toString(16).padStart(2, '0')).join('');
       $('[data-brush-color]').value = hex;
       $('[data-fill-color]').value = hex;
       say('Picked ' + hex + '.');
-    } else if (tool === 'text') {
+    },
+    text(p) {
       const str = $('[data-text-value]').value.trim();
       if (!str) { say('Type the text in the Text options first.'); return; }
-      pushHistory('Add text');
       const l = textLayer(str);
-      l.text.x = p.x;
-      l.text.y = p.y;
-      layers.push(l);
-      activeId = l.id;
+      Object.assign(l.text, edgeAt(p));
+      insertLayers([l], 'Add text');
       setTool('move');
-      render();
-      renderLayers();
-      renderProps();
-      syncAdjustSliders();
       say('Text placed. Drag with Move, edit in Layer properties.');
-    } else if (tool === 'rect' || tool === 'ellipse' || tool === 'line') {
-      pushHistory('Add shape');
-      const l = shapeLayer(tool);
-      l.shape.x = p.x;
-      l.shape.y = p.y;
-      l.shape.x2 = p.x;
-      l.shape.y2 = p.y;
-      layers.push(l);
-      activeId = l.id;
-      shapeDrag = { layer: l, x0: p.x, y0: p.y };
-      render();
-      renderLayers();
-    } else if (tool === 'crop') {
-      cropAnchor = p;
-      cropRect = { x: p.x, y: p.y, width: 0, height: 0 };
-      render();
-    } else if (tool === 'sel-rect' || tool === 'sel-ellipse') {
-      cropAnchor = p;
-      cropRect = { x: p.x, y: p.y, width: 0, height: 0, ellipse: tool === 'sel-ellipse' };
-      render();
-    } else if (tool === 'lasso') {
-      lassoPoints = [p];
-    } else if (tool === 'wand') {
-      const tol = Number($('[data-tolerance]').value) || 40;
-      const img = composite.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h);
-      selection = { mask: maskCanvasFrom(floodMask(img, Math.round(p.x), Math.round(p.y), tol)) };
-      render();
+    },
+    rect: drawShape, ellipse: drawShape, line: drawShape,
+    crop: dragFrame(frame => {
+      cropRect = frame;
+      syncCrop();
+      showStage();
+      say(frame ? 'Crop rectangle set. Apply crop when ready.' : 'Crop rectangle too small.');
+    }),
+    'sel-rect': selectFrame(false), 'sel-ellipse': selectFrame(true),
+    lasso(p) {
+      const inside = ({ x, y }) => ({ x: Math.min(doc.w, Math.max(0, x)), y: Math.min(doc.h, Math.max(0, y)) });
+      const points = lasso = [inside(p)];
+      return {
+        move(q) { points.push(inside(q)); showStage(); },
+        end() {
+          lasso = null;
+          if (points.length < 3) { showStage(); return; }
+          const some = choose(maskFrom(ctx => {
+            ctx.beginPath();
+            points.forEach(({ x, y }, i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+            ctx.closePath();
+            ctx.fill();
+          }), 'Lasso selection');
+          say(some ? 'Lasso selection made.' : 'Selection too small.');
+        },
+      };
+    },
+    wand(p) {
+      const { x, y } = pixelAt(p);
+      choose(maskFrom(floodMask(bytesAt(composite, wholeDocument()), x, y, tolerance())), 'Wand selection');
       say('Wand selection made. Actions are in the selection options.');
-    }
+    },
+  };
+  const endPointer = () => {
+    const ended = gesture;
+    gesture = null;
+    ended?.end?.(ended.dragged);
+  };
+  // One pointer at a time: a second finger or another mouse button does not disturb the drag.
+  stage.addEventListener('pointerdown', event => {
+    if (!layers.length || gesture || event.button) return;
+    pointer = event.pointerId;
+    try { stage.setPointerCapture(pointer); } catch { /* synthetic or already-released pointer */ }
+    const begun = TOOLS[tool]?.(toDoc(event), event);
+    if (begun) gesture = { ...begun, x: event.clientX, y: event.clientY, dragged: false };
   });
   stage.addEventListener('pointermove', event => {
-    if (!layers.length) return;
-    const p = clampPt(toDoc(event));
-    if (tfDrag) { updateTransform(p, event); return; }
-    if (panDrag) { wrap.scrollLeft = panDrag.sl - (event.clientX - panDrag.x); wrap.scrollTop = panDrag.st - (event.clientY - panDrag.y); return; }
-    if (moveDrag) {
-      const l = moveDrag.layer;
-      if (l.kind === 'text') { l.text.x = p.x + moveDrag.dx; l.text.y = p.y + moveDrag.dy; }
-      else if (l.kind === 'shape') { const dx = p.x + moveDrag.dx - l.shape.x, dy = p.y + moveDrag.dy - l.shape.y; l.shape.x += dx; l.shape.y += dy; l.shape.x2 += dx; l.shape.y2 += dy; }
-      else { l.x = Math.round(p.x + moveDrag.dx); l.y = Math.round(p.y + moveDrag.dy); }
-      render();
-      return;
-    }
-    if (tool === 'brush' || tool === 'eraser') {
-      if (!strokeLast) return;
-      const l = active();
-      if (l?.kind !== 'raster') return;
-      strokeSegment(l.canvas.getContext('2d'), strokeLast, p, Number($('[data-brush-size]').value), $('[data-brush-color]').value, tool === 'eraser');
-      strokeLast = p;
-      render();
-    } else if ((tool === 'clone' || tool === 'heal') && strokeLast && cloneStamp) {
-      const l = active();
-      if (l?.kind !== 'raster') return;
-      const from = { x: p.x + cloneOffset.x, y: p.y + cloneOffset.y };
-      stampClone(l, from, p, Number($('[data-brush-size]').value), tool === 'heal');
-      strokeLast = p;
-      render();
-    } else if (shapeDrag) {
-      const s = shapeDrag.layer.shape;
-      if (s.type === 'line') { s.x2 = p.x; s.y2 = p.y; }
-      else { s.x = Math.min(shapeDrag.x0, p.x); s.y = Math.min(shapeDrag.y0, p.y); s.w = Math.abs(p.x - shapeDrag.x0); s.h = Math.abs(p.y - shapeDrag.y0); }
-      render();
-    } else if ((tool === 'crop' || tool === 'sel-rect' || tool === 'sel-ellipse') && cropRect && cropAnchor) {
-      cropRect = {
-        ...cropRect,
-        x: Math.min(cropAnchor.x, p.x), y: Math.min(cropAnchor.y, p.y),
-        width: Math.abs(p.x - cropAnchor.x), height: Math.abs(p.y - cropAnchor.y),
-      };
-      render();
-    } else if (tool === 'lasso' && lassoPoints) {
-      lassoPoints.push(p);
-      render();
-      sctx.save();
-      sctx.strokeStyle = '#d3f578';
-      sctx.lineWidth = 2;
-      sctx.beginPath();
-      lassoPoints.forEach((pt, i) => i ? sctx.lineTo(pt.x, pt.y) : sctx.moveTo(pt.x, pt.y));
-      sctx.stroke();
-      sctx.restore();
-    }
+    if (!gesture || event.pointerId !== pointer) return;
+    gesture.dragged ||= Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) >= 3;
+    gesture.move(toDoc(event), event);
   });
-  const endPointer = () => {
-    if (tfDrag) { tfDrag = null; commitTransform(); }
-    if (panDrag) panDrag = null;
-    if (moveDrag) {
-      const l = moveDrag.layer;
-      if (l.kind === 'raster' && (l.x || l.y)) renderProps();
-      moveDrag = null;
-      renderLayers();
-    }
-    if (tool === 'brush' || tool === 'eraser' || tool === 'clone' || tool === 'heal') {
-      strokeLast = null;
-      cloneStamp = null;
-      renderLayers();
-    }
-    if (shapeDrag) { shapeDrag = null; renderProps(); renderLayers(); }
-    if (gradDrag) {
-      const { layer: l, from } = gradDrag;
-      gradDrag = null;
-      const to = l._gradTo || from;
-      delete l._gradTo;
-      pushHistory('Gradient');
-      bakeOffset(l);
-      const gradCanvas = mkCanvas(doc.w, doc.h);
-      const gctx = gradCanvas.getContext('2d');
-      const grad = gctx.createLinearGradient(from.x, from.y, to.x, to.y);
-      grad.addColorStop(0, $('[data-grad-a]').value);
-      grad.addColorStop(1, $('[data-grad-b]').value);
-      gctx.fillStyle = grad;
-      gctx.fillRect(0, 0, doc.w, doc.h);
-      const ctx = l.canvas.getContext('2d');
-      if (selection?.mask) {
-        const region = maskedRegion(gradCanvas, selection.mask);
-        ctx.drawImage(region, 0, 0);
-      } else ctx.drawImage(gradCanvas, 0, 0);
-      render();
-      renderLayers();
-    }
-    if ((tool === 'crop' || tool.startsWith('sel-')) && cropRect && cropAnchor) {
-      cropRect.x = Math.max(0, Math.round(cropRect.x));
-      cropRect.y = Math.max(0, Math.round(cropRect.y));
-      cropRect.width = Math.round(cropRect.width);
-      cropRect.height = Math.round(cropRect.height);
-      if (tool === 'crop') {
-        $('[data-apply-crop]').disabled = cropRect.width < 2 || cropRect.height < 2;
-        say('Crop rectangle set. Apply crop when ready.');
-      } else {
-        selection = cropRect.width >= 2 && cropRect.height >= 2 ? { mask: rectMask(cropRect.x, cropRect.y, cropRect.width, cropRect.height, !!cropRect.ellipse) } : null;
-        cropRect = null;
-        cropAnchor = null;
-        say(selection ? 'Selection made. Use the selection actions.' : 'Selection too small.');
-      }
-      render();
-    }
-    if (tool === 'lasso' && lassoPoints) {
-      if (lassoPoints.length > 2) {
-        const c = mkCanvas(doc.w, doc.h);
-        const ctx = c.getContext('2d');
-        ctx.fillStyle = '#fff';
-        ctx.beginPath();
-        lassoPoints.forEach((pt, i) => i ? ctx.lineTo(pt.x, pt.y) : ctx.moveTo(pt.x, pt.y));
-        ctx.closePath();
-        ctx.fill();
-        selection = { mask: c };
-        say('Lasso selection made.');
-      }
-      lassoPoints = null;
-      render();
-    }
-  };
-  stage.addEventListener('pointerup', endPointer);
-  stage.addEventListener('pointermove', event => { if (gradDrag) active()._gradTo = clampPt(toDoc(event)); });
-  stage.addEventListener('pointercancel', endPointer);
+  for (const type of ['pointerup', 'pointercancel']) stage.addEventListener(type, event => { if (event.pointerId === pointer) endPointer(); });
+  // A control that is used during a drag, such as with a key, finds the drag finished.
+  host.addEventListener('click', endPointer, true);
   setTool('move');
   const wrap = host.querySelector('[data-stage-wrap]');
-  const layerBBox = l => {
-    if (!l) return null;
-    let bb;
-    if (l.kind === 'raster' && l.canvas) { bakeOffset(l); bb = { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height }; }
-    else if (l.kind === 'text') {
-      const c = mkCanvas(2, 2), x = c.getContext('2d');
-      x.font = `${l.text.weight} ${l.text.size}px ${l.text.font}`;
-      const w = Math.max(10, x.measureText(l.text.str).width);
-      bb = { x: l.text.x - w / 2, y: l.text.y - l.text.size / 2, w, h: l.text.size };
-    } else bb = bboxOfShape(l);
-    if (l._tf) {
-      const cx = bb.x + bb.w / 2, cy = bb.y + bb.h / 2;
-      return { x: cx - (bb.w * l._tf.sx) / 2 + l._tf.dx, y: cy - (bb.h * l._tf.sy) / 2 + l._tf.dy, w: bb.w * l._tf.sx, h: bb.h * l._tf.sy };
-    }
-    return bb;
+
+  // ---- Transform
+  const perPixel = () => doc.w / (stage.getBoundingClientRect().width || doc.w); // document pixels for one on the screen
+  // The corners of a layer. One that lies outside of the document is shown at its border, so that it can be reached.
+  const handlesOf = l => {
+    const { x, y, w, h } = boxOf(l);
+    return [[0, 0], [1, 0], [0, 1], [1, 1]].map(([right, below]) => ({ right, below, x: Math.min(doc.w, Math.max(0, x + w * right)), y: Math.min(doc.h, Math.max(0, y + h * below)) }));
   };
-  const startTransform = p => {
-    const l = active();
-    if (!l) { say('Select a layer first.'); return; }
-    if (l.locked) { say('Layer is locked in position. Unlock it to transform.'); return; }
-    if (l.kind === 'raster') bakeOffset(l);
-    const bb = layerBBox(l);
-    const corners = { nw: [bb.x, bb.y], ne: [bb.x + bb.w, bb.y], sw: [bb.x, bb.y + bb.h], se: [bb.x + bb.w, bb.y + bb.h] };
-    const tol = Math.max(12, doc.w / 55);
-    let corner = null;
-    for (const [k, [cx, cy]] of Object.entries(corners)) if (Math.hypot(p.x - cx, p.y - cy) <= tol) corner = k;
-    const inside = p.x >= bb.x && p.x <= bb.x + bb.w && p.y >= bb.y && p.y <= bb.y + bb.h;
-    if (!corner && !inside) { say('Drag a corner handle to resize, or drag inside the layer to move it. Hold Shift for proportional scale.'); render(); return; }
-    pushHistory('Transform layer');
-    l._tf = { cx: bb.x + bb.w / 2, cy: bb.y + bb.h / 2, sx: 1, sy: 1, dx: 0, dy: 0 };
-    if (corner) {
-      const opp = { nw: 'se', ne: 'sw', sw: 'ne', se: 'nw' }[corner];
-      tfDrag = { mode: 'scale', corner, anchor: { x: corners[opp][0], y: corners[opp][1] }, start: { x: corners[corner][0], y: corners[corner][1] } };
-    } else tfDrag = { mode: 'tmove', x0: p.x, y0: p.y };
-    render();
+  const startTransform = (p, event) => {
+    const l = active(), { x, y, w, h } = boxOf(l);
+    if (l.locked) { say('Layer is locked in position. Unlock it to transform.'); return null; }
+    const near = (event.pointerType === 'touch' ? 24 : 14) * perPixel(), far = ({ x: hx, y: hy }) => Math.hypot(p.x - hx, p.y - hy);
+    const [corner] = handlesOf(l).filter(handle => far(handle) <= near).sort((a, b) => far(a) - far(b));
+    if (corner) return scaleLayer(l, p, corner);
+    if (p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h) return dragLayer(l, p, 'Transform layer');
+    say('Drag a corner handle to resize, or drag inside the layer to move it. Hold Shift for proportional scale.');
+    return null;
   };
-  const updateTransform = (p, event) => {
-    const l = active();
-    if (!l?._tf || !tfDrag) return;
-    if (tfDrag.mode === 'tmove') { l._tf.dx = p.x - tfDrag.x0; l._tf.dy = p.y - tfDrag.y0; }
-    else {
-      const a = tfDrag.anchor, s = tfDrag.start;
-      let sx = Math.abs(s.x - a.x) > 1 ? (p.x - a.x) / (s.x - a.x) : 1;
-      let sy = Math.abs(s.y - a.y) > 1 ? (p.y - a.y) / (s.y - a.y) : 1;
-      sx = Math.min(8, Math.max(0.05, sx)); sy = Math.min(8, Math.max(0.05, sy));
-      if (event.shiftKey) sy = sx;
-      l._tf.sx = sx; l._tf.sy = sy;
-    }
-    render();
-  };
-  const commitTransform = () => {
-    const l = active();
-    if (!l?._tf) return;
-    const tf = l._tf;
-    delete l._tf;
-    if (l.kind === 'raster' && l.canvas) {
-      const src = l.canvas;
-      const out = mkCanvas(src.width, src.height);
-      const o = out.getContext('2d');
-      o.translate(tf.cx + tf.dx, tf.cy + tf.dy);
-      o.scale(tf.sx, tf.sy);
-      o.translate(-tf.cx, -tf.cy);
-      o.drawImage(src, 0, 0);
-      l.canvas = out;
-    } else if (l.kind === 'text') {
-      l.text.x += tf.dx; l.text.y += tf.dy;
-      l.text.size = Math.max(6, Math.round(l.text.size * (tf.sx + tf.sy) / 2));
-    } else if (l.kind === 'shape') {
-      const s = l.shape;
-      const mp = pt => ({ x: tf.cx + (pt.x - tf.cx) * tf.sx + tf.dx, y: tf.cy + (pt.y - tf.cy) * tf.sy + tf.dy });
-      if (s.type === 'line') { const a = mp(s), b = mp({ x: s.x2, y: s.y2 }); s.x = a.x; s.y = a.y; s.x2 = b.x; s.y2 = b.y; }
-      else { const n = mp(s); s.x = n.x; s.y = n.y; if (s.points) s.points.forEach(pt => { const m = mp(pt); pt.x = m.x; pt.y = m.y; }); }
-      s.strokeW = Math.max(1, s.strokeW * (tf.sx + tf.sy) / 2);
-    }
-    render(); renderLayers(); renderProps();
-    say('Transform applied.');
+  // Moves one corner with the pointer. The opposite corner stays where it is.
+  const scaleLayer = (l, from, { right, below }) => {
+    const box = boxOf(l), { text, shape } = l, least = text ? 8 : 1;
+    return {
+      move(p, event) {
+        const before = reachOf(l);
+        let w = box.w + (p.x - from.x) * (right ? 1 : -1), h = box.h + (p.y - from.y) * (below ? 1 : -1);
+        if (text || event.shiftKey) {
+          // The point on the diagonal that is nearest to the pointer
+          const share = Math.max((w * box.w + h * box.h) / (box.w ** 2 + box.h ** 2 || 1), least / Math.max(box.h, 1));
+          w = box.w * share;
+          h = box.h * share;
+        }
+        if (l.kind === 'raster') { w = Math.round(w); h = Math.round(h); }
+        // A line that runs straight across or down has no size in the other direction.
+        w = box.w ? Math.max(1, w) : 0;
+        h = box.h ? Math.max(1, h) : 0;
+        if (tooLarge(w, h)) return;
+        const x = right ? box.x : box.x + box.w - w, y = below ? box.y : box.y + box.h - h;
+        const sx = box.w ? w / box.w : 1, sy = box.h ? h / box.h : 1;
+        const toX = value => x + (value - box.x) * sx, toY = value => y + (value - box.y) * sy;
+        if (l.kind === 'raster') l._box = { x, y, w, h };
+        else if (text) l.text = { ...text, x: x + w / 2, y: y + h / 2, size: text.size * sx };
+        else l.shape = { ...shape, x: toX(shape.x), y: toY(shape.y), x2: toX(shape.x2), y2: toY(shape.y2), w: shape.w * sx, h: shape.h * sy, strokeW: shape.strokeW * Math.sqrt(sx * sy) };
+        render(around(before, reachOf(l)));
+      },
+      end() {
+        const { _box } = l;
+        delete l._box;
+        if (_box && (_box.w !== box.w || _box.h !== box.h)) {
+          if (l.filterMask) bakeFilterInto(l);
+          Object.assign(l, { canvas: scaled(l.canvas, _box.w, _box.h), x: _box.x, y: _box.y });
+        }
+        render();
+        if (finish('Transform layer')) say('Transform applied.');
+      },
+    };
   };
   const drawTransformHandles = () => {
     const l = active();
     if (!l) return;
-    const bb = layerBBox(l);
-    if (!bb) return;
-    const s = Math.max(8, doc.w / 80);
+    const { x, y, w, h } = boxOf(l), unit = perPixel(), s = 10 * unit;
     sctx.save();
     sctx.strokeStyle = '#9fe870';
-    sctx.lineWidth = Math.max(2, doc.w / 500);
-    sctx.setLineDash([doc.w / 90, doc.w / 140]);
-    sctx.strokeRect(bb.x, bb.y, bb.w, bb.h);
+    sctx.lineWidth = 2 * unit;
+    sctx.setLineDash([10 * unit, 6 * unit]);
+    sctx.strokeRect(x, y, w, h);
     sctx.setLineDash([]);
     sctx.fillStyle = '#9fe870';
-    for (const [cx, cy] of [[bb.x, bb.y], [bb.x + bb.w, bb.y], [bb.x, bb.y + bb.h], [bb.x + bb.w, bb.y + bb.h]]) sctx.fillRect(cx - s / 2, cy - s / 2, s, s);
+    for (const handle of handlesOf(l)) sctx.fillRect(handle.x - s / 2, handle.y - s / 2, s, s);
     sctx.restore();
   };
   const panel = host.querySelector('.pixlr-editor');
@@ -1258,7 +1562,7 @@ export function mountImageEditor(host) {
     else if (act === 'apply-adjust') clickSel('[data-apply-adjust]');
     else if (act === 'clear-adjust') {
       const l = active();
-      if (l?.kind === 'raster') { l.filter = DEFAULT_FILTER(); syncAdjustSliders(); render(); say('Adjustments cleared on ' + l.name + '.'); }
+      if (l?.kind === 'raster') { clearAdjustments(l, 'Clear adjustments'); say('Adjustments cleared on ' + l.name + '.'); }
       else say('Select a raster layer to clear adjustments.');
     }
     else if (act === 'zoom-fit') { zoomFit = true; applyZoom(); }
@@ -1285,8 +1589,8 @@ export function mountImageEditor(host) {
     lockBtn.addEventListener('click', () => {
       const l = active();
       if (!l) { say('No layer selected.'); return; }
-      pushHistory(l.locked ? 'Unlock layer' : 'Lock layer');
-      l.locked = !l.locked; renderLayers();
+      l.locked = !l.locked;
+      finish(l.locked ? 'Lock layer' : 'Unlock layer');
       say(l.locked ? `Locked "${l.name}" in position. Painting still works.` : `Unlocked "${l.name}".`);
     });
     const dupBtn = document.createElement('button');
@@ -1354,8 +1658,11 @@ export function mountImageEditor(host) {
       mx.lineWidth = 1.5;
       mx.strokeRect(vx, vy, Math.max(4, (wr.width / eff) * sc), Math.max(4, (wr.height / eff) * sc));
     }
+    syncReadout();
+  };
+  syncReadout = () => {
     const l = active();
-    const bb = l ? layerBBox(l) : null;
+    const bb = l ? boxOf(l) : null;
     navPanel.querySelector('[data-nav-readout]').textContent = l && bb
       ? `${doc.w}×${doc.h} · ${l.name} · X ${Math.round(bb.x)} Y ${Math.round(bb.y)} W ${Math.round(bb.w)} H ${Math.round(bb.h)} · ${zoomFit ? 'Fit' : Math.round(zoomScale * 100) + '%'}`
       : `${doc.w}×${doc.h}`;
@@ -1469,23 +1776,14 @@ export function mountImageEditor(host) {
     const useBg = dialog.querySelector('[data-create-bg]').checked;
     const color = dialog.querySelector('[data-create-color]').value;
     autosave.startNew();
-    pushHistory('New image');
-    projects++;
-    doc.w = w; doc.h = h; syncDocInputs();
     const canvas = mkCanvas(w, h);
     if (useBg) { const x = canvas.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, w, h); }
-    layers = [rasterLayer(name, canvas)];
-    activeId = layers[0].id;
-    selection = null;
-    const sp = host.querySelector('[data-sel-preview]');
-    if (sp) { const x = sp.getContext('2d'); if (x) x.clearRect(0, 0, sp.width, sp.height); }
     zoomFit = true;
     setTool('move');
-    render(); renderLayers(); renderProps(); syncAdjustSliders(); applyZoom();
+    startProject('New image', { w, h }, [rasterLayer(name, canvas)]);
     closeCreateDialog();
     say(`Created "${name}" — ${w}×${h}px.`);
   });
-  const inStudio = () => mode === 'studio';
   const resizeBrush = step => {
     const slider = host.querySelector('[data-brush-size]');
     if (!slider) return;
@@ -1493,139 +1791,83 @@ export function mountImageEditor(host) {
     slider.dispatchEvent(new Event('input', { bubbles: true }));
   };
   const shortcuts = bindShortcuts(host, [
-    { keys: 'V', label: 'Move', when: inStudio, run: () => setTool('move') },
-    { keys: 'H', label: 'Hand', when: inStudio, run: () => setTool('hand') },
-    { keys: 'B', label: 'Brush', when: inStudio, run: () => setTool('brush') },
-    { keys: 'E', label: 'Eraser', when: inStudio, run: () => setTool('eraser') },
-    { keys: 'M', label: 'Crop', when: inStudio, run: () => setTool('crop') },
-    { keys: 'T', label: 'Text', when: inStudio, run: () => setTool('text') },
-    { keys: 'G', label: 'Shape', when: inStudio, run: () => setTool('shape') },
-    { keys: 'I', label: 'Picker', when: inStudio, run: () => setTool('picker') },
-    { keys: 'W', label: 'Wand', when: inStudio, run: () => setTool('sel-wand') },
-    { keys: 'L', label: 'Lasso', when: inStudio, run: () => setTool('lasso') },
+    { keys: 'V', label: 'Move', run: () => setTool('move') },
+    { keys: 'H', label: 'Hand', run: () => setTool('hand') },
+    { keys: 'B', label: 'Brush', run: () => setTool('brush') },
+    { keys: 'E', label: 'Eraser', run: () => setTool('eraser') },
+    { keys: 'M', label: 'Crop', run: () => setTool('crop') },
+    { keys: 'T', label: 'Text', run: () => setTool('text') },
+    { keys: 'G', label: 'Shape', run: () => setTool('rect') },
+    { keys: 'I', label: 'Picker', run: () => setTool('eyedropper') },
+    { keys: 'W', label: 'Wand', run: () => setTool('wand') },
+    { keys: 'L', label: 'Lasso', run: () => setTool('lasso') },
     { keys: '[', label: 'Smaller brush', run: () => resizeBrush(-4) },
     { keys: ']', label: 'Larger brush', run: () => resizeBrush(4) },
-    ...undoKeys(undo, redo),
+    ...undoKeys(undo, redo, { inFields: true }),
+    { keys: 'Escape', label: 'Cancel a drag or a crop', when: () => gesture || cropRect, run: () => { if (dropGesture()) say('Cancelled.'); else { cancelCrop(); say('Crop cancelled.'); } } },
     { keys: 'Ctrl+D', label: 'Deselect', run: () => clickSel('[data-sel-none]') },
     { keys: ['Delete', 'Backspace'], label: 'Clear inside the selection', when: () => selection, run: () => clickSel('[data-sel-delete]') },
   ]);
-  const shiftVectors = (l, dx, dy, sx = 1, sy = 1) => {
-    if (l.kind === 'text') { l.text.x = l.text.x * sx + dx; l.text.y = l.text.y * sy + dy; l.text.size *= Math.sqrt(sx * sy); }
-    else if (l.kind === 'shape') {
-      l.shape.x = l.shape.x * sx + dx; l.shape.y = l.shape.y * sy + dy;
-      l.shape.w *= sx; l.shape.h *= sy;
-      l.shape.x2 = l.shape.x2 * sx + dx; l.shape.y2 = l.shape.y2 * sy + dy;
-    }
+  // Keeps only the part of a layer inside a rectangle.
+  const cutLayer = (l, rect) => {
+    const now = boxOf(l), part = overlap(now, rect) || { x: rect.x, y: rect.y, w: 1, h: 1 };
+    if (part.w !== now.w || part.h !== now.h) redrawLayer(l, part.w, part.h, (ctx, image) => ctx.drawImage(image, now.x - part.x, now.y - part.y));
+    Object.assign(l, { x: part.x, y: part.y });
   };
-  const cropDocument = rect => {
-    const { x: cx, y: cy, width: cw, height: ch } = rect;
-    for (const l of layers) {
-      if (l.kind === 'raster' && l.canvas) {
-        bakeOffset(l);
-        const t = mkCanvas(cw, ch);
-        t.getContext('2d').drawImage(l.canvas, cx, cy, cw, ch, 0, 0, cw, ch);
-        l.canvas = t;
-      } else shiftVectors(l, -cx, -cy);
-    }
-    doc = { w: cw, h: ch };
-    selection = null;
-    borderState = null;
-    syncDocInputs();
-  };
+  $('[data-cancel-crop]').addEventListener('click', () => { cancelCrop(); say('Crop cancelled.'); });
   $('[data-apply-crop]').addEventListener('click', () => {
-    if (!cropRect || cropRect.width < 2 || cropRect.height < 2) return;
-    pushHistory('Crop document');
-    cropDocument(cropRect);
-    cropRect = null;
-    $('[data-apply-crop]').disabled = true;
-    render();
-    renderLayers();
-    renderProps();
+    if (!cropRect) return;
+    const { x, y, w, h } = cropRect;
+    for (const l of layers) {
+      if (l.kind === 'raster') cutLayer(l, cropRect);
+      placeLayer(l, l, -x, -y);
+    }
+    showNewSize({ w, h }, null, 'Crop document');
     say('Document cropped to ' + doc.w + '×' + doc.h + '.');
   });
-  $('[data-doc-resize]').addEventListener('click', () => {
-    const nw = Math.max(1, Math.round(Number($('[data-doc-width]').value) || doc.w));
-    const nh = Math.max(1, Math.round(Number($('[data-doc-height]').value) || doc.h));
-    if (nw === doc.w && nh === doc.h) return;
-    pushHistory('Resize document');
-    const sx = nw / doc.w, sy = nh / doc.h;
-    for (const l of layers) {
-      if (l.kind === 'raster' && l.canvas) {
-        bakeOffset(l);
-        const t = mkCanvas(nw, nh);
-        t.getContext('2d').drawImage(l.canvas, 0, 0, nw, nh);
-        l.canvas = t;
-      } else shiftVectors(l, 0, 0, sx, sy);
-    }
-    if (selection?.mask) {
-      const t = mkCanvas(nw, nh);
-      t.getContext('2d').drawImage(selection.mask, 0, 0, nw, nh);
-      selection = { mask: t };
-    }
-    doc = { w: nw, h: nh };
-    borderState = null;
+  const showNewSize = (size, mask, label) => {
+    doc = size;
+    selection = mask && { mask };
+    cropRect = cloneSource = null;
+    syncCrop();
+    syncDocInputs();
     render();
-    renderLayers();
-    renderProps();
-    say('Document resized to ' + nw + '×' + nh + '.');
-  });
-  const flattenDoc = () => {
-    if (!layers.length) return;
-    render();
-    const flat = rasterLayer('Flattened', cloneCanvas(composite));
-    layers = [flat];
-    activeId = flat.id;
-    selection = null;
-    borderState = null;
+    finish(label);
   };
+  $('[data-doc-resize]').addEventListener('click', () => {
+    if (!layers.length) { say('Open an image first.'); return; }
+    const wanted = (input, now) => input.value.trim() && Number.isFinite(Number(input.value)) ? Math.max(1, Math.round(Number(input.value))) : now;
+    const asked = { w: wanted($('[data-doc-width]'), doc.w), h: wanted($('[data-doc-height]'), doc.h) };
+    const size = { w: Math.min(asked.w, longestSide(doc.w)), h: Math.min(asked.h, longestSide(doc.h)) };
+    const reduced = size.w < asked.w || size.h < asked.h ? ` ${asked.w}×${asked.h} was asked for, but a side can have at most ${Math.max(longestSide(doc.w), longestSide(doc.h))} pixels here.` : '';
+    if (size.w === doc.w && size.h === doc.h) { syncDocInputs(); if (reduced) say(`The document stays at ${doc.w}×${doc.h}.${reduced}`); return; }
+    const sx = size.w / doc.w, sy = size.h / doc.h;
+    for (const l of layers) {
+      if (l.kind !== 'raster') { shiftVectors(l, 0, 0, sx, sy); continue; }
+      if (tooLarge(l.canvas.width * sx, l.canvas.height * sy)) cutLayer(l, wholeDocument());
+      const x = Math.round(l.x * sx), y = Math.round(l.y * sy);
+      const w = Math.max(1, Math.round((l.x + l.canvas.width) * sx) - x), h = Math.max(1, Math.round((l.y + l.canvas.height) * sy) - y);
+      if (l.filterMask) bakeFilterInto(l);
+      Object.assign(l, { canvas: scaled(l.canvas, w, h), x, y });
+    }
+    showNewSize(size, selection && scaled(selection.mask, size.w, size.h), 'Resize document');
+    say(`Document resized to ${doc.w}×${doc.h}.${reduced}`);
+  });
   $('[data-flatten]').addEventListener('click', () => {
     if (layers.length < 2) { say('Nothing to flatten yet.'); return; }
-    pushHistory('Flatten');
-    flattenDoc();
+    const c = mkCanvas(doc.w, doc.h);
+    c.getContext('2d').drawImage(composite, 0, 0);
+    layers = [rasterLayer('Flattened', c)];
+    activeId = layers[0].id;
+    selection = null;
     render();
-    renderLayers();
-    renderProps();
-    syncAdjustSliders();
+    finish('Flatten');
     say('Layers flattened into one.');
   });
-  const padDocument = (pads, color) => {
-    const { l: pl, t: pt, r: pr, b: pb } = pads;
-    const nw = doc.w + pl + pr, nh = doc.h + pt + pb;
-    const borderLayer = rasterLayer('Border', mkCanvas(nw, nh));
-    borderLayer.canvas.getContext('2d').fillStyle = color;
-    borderLayer.canvas.getContext('2d').fillRect(0, 0, nw, nh);
-    const moved = layers.map(l => {
-      if (l.kind === 'raster' && l.canvas) {
-        const t = mkCanvas(nw, nh);
-        t.getContext('2d').drawImage(l.canvas, l.x + pl, l.y + pt);
-        l.canvas = t;
-        l.x = 0; l.y = 0;
-      } else shiftVectors(l, pl, pt);
-      return l;
-    });
-    doc = { w: nw, h: nh };
-    layers = [borderLayer, ...moved];
-    borderState = { ...pads, layerId: borderLayer.id };
-  };
-  const unpadDocument = () => {
-    if (!borderState) return;
-    const { l: pl, t: pt, r: pr, b: pb, layerId } = borderState;
-    layers = layers.filter(l => l.id !== layerId);
-    cropDocument({ x: pl, y: pt, width: doc.w - pl - pr, height: doc.h - pt - pb });
-  };
-  const addLayer = (layer, label) => {
-    pushHistory(label);
-    layers.push(layer);
-    activeId = layer.id;
-    render();
-    renderLayers();
-    renderProps();
-    syncAdjustSliders();
-  };
   $('[data-add-text]').addEventListener('click', () => {
     if (!layers.length) { say('Open an image first.'); return; }
     const str = $('[data-text-value]').value.trim() || 'Text';
-    addLayer(textLayer(str), 'Add text layer');
+    insertLayers([textLayer(str)], 'Add text layer');
     say('Text layer added. Edit it in the layer properties, drag with Move.');
   });
   $('[data-add-fill]').addEventListener('click', () => {
@@ -1633,103 +1875,56 @@ export function mountImageEditor(host) {
     const c = mkCanvas(doc.w, doc.h);
     c.getContext('2d').fillStyle = $('[data-fill-color]').value;
     c.getContext('2d').fillRect(0, 0, doc.w, doc.h);
-    addLayer(rasterLayer('Color fill', c), 'Add fill layer');
+    insertLayers([rasterLayer('Color fill', c)], 'Add fill layer');
   });
   $('[data-add-blank]').addEventListener('click', () => {
     if (!layers.length) { say('Open an image first.'); return; }
-    addLayer(blankRaster('Layer ' + (layers.length + 1)), 'Add blank layer');
+    insertLayers([blankRaster('Layer ' + (layers.length + 1))], 'Add blank layer');
   });
   $('[data-add-image]').addEventListener('click', () => $('[data-add-image-file]').click());
   // A large photo takes seconds to open. What is done meanwhile must not be lost or split in two.
   const strokeEnd = async () => { while (stage.hasPointerCapture(pointer)) await new Promise(resolve => setTimeout(resolve, 50)); };
-  onFiles($('[data-add-image-file]'), async ([file]) => {
-    if (!layers.length) return;
-    const project = projects;
-    say(`Opening ${file.name}…`);
-    try {
-      const bitmap = await pictureOf(file);
-      await strokeEnd();
-      if (project !== projects) {
-        bitmap.close();
-        say(`${file.name} was not added, because another picture was opened in the meantime.`);
-        return;
-      }
-      const scale = Math.min(1, Math.max(doc.w, doc.h) / Math.max(bitmap.width, bitmap.height));
-      const w = Math.round(bitmap.width * scale), h = Math.round(bitmap.height * scale);
-      const c = mkCanvas(doc.w, doc.h);
-      c.getContext('2d').drawImage(bitmap, (doc.w - w) / 2, (doc.h - h) / 2, w, h);
-      bitmap.close?.();
-      addLayer(rasterLayer(file.name.replace(/\.[^.]+$/, ''), c), 'Add image layer');
-      say(`Added ${file.name} as a layer.`);
-    } catch (error) { say(error.message); }
-  });
-  const showBitmap = (bitmap, name) => {
+  const partMissing = name => `${name} is cut off or damaged, so a part of the picture is missing.`;
+  const nameOf = file => file.name.replace(/\.[^.]+$/, '');
+  const showBitmap = (bitmap, file) => {
     autosave.startNew();
-    projects++;
     const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
-    const w = Math.max(1, Math.round(bitmap.width * scale)), h = Math.max(1, Math.round(bitmap.height * scale));
-    const c = mkCanvas(w, h);
-    c.getContext('2d').drawImage(bitmap, 0, 0, w, h);
+    const c = scaled(bitmap, bitmap.width * scale, bitmap.height * scale), note = bitmap.incomplete && partMissing(file.name);
     bitmap.close?.();
-    doc = { w, h };
-    layers = [rasterLayer(name, c)];
-    activeId = layers[0].id;
-    selection = null;
-    cropRect = null;
-    cloneSource = null;
-    borderState = null;
-    originalSnapshot = snapshot();
-    resetHistory('Open image');
-    syncDocInputs();
-    render();
-    renderLayers();
-    renderProps();
-    syncAdjustSliders();
-    say(`Loaded ${w}×${h}px. Studio tools on the left, layers on the right.`);
+    startProject('Open image', { w: c.width, h: c.height }, [rasterLayer(nameOf(file), c)]);
+    say([`Loaded ${doc.w}×${doc.h}px. Studio tools on the left, layers on the right.`, note].filter(Boolean).join(' '));
     autosave.flush();
   };
+  const isPsd = file => /\.psd$/i.test(file.name) || (file.type || '').includes('photoshop');
   const openPsd = async file => {
     // Reading a large file blocks the page, so the message has to be drawn first.
     if (file.size > 4e6) await new Promise(resolve => setTimeout(resolve, 50));
     return { psd: await readPsdFile(await file.arrayBuffer()) };
   };
   const notShown = async problem => { await autosave.resume(); say(problem); };
+  const psdLayers = (psd, dx = 0, dy = 0) => psd.layers.map(({ name, left, top, width, height, data, opacity, blend, visible }) => {
+    const c = mkCanvas(width, height);
+    if (width && height) c.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
+    return rasterLayer(name, c, { x: left + dx, y: top + dy, opacity, blend, visible });
+  });
   const showPsd = psd => {
     if (!psd.layers.length) { notShown(psdNotes(psd).join(' ')); return; }
     try {
-      const imported = psd.layers.map(({ name, left, top, width, height, data, opacity, blend, visible }) => {
-        const c = mkCanvas(width, height);
-        if (width && height) c.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
-        return rasterLayer(name, c, { x: left, y: top, opacity, blend, visible });
-      });
+      if (!canvasWorks(mkCanvas(psd.width, psd.height))) throw new Error('too large');
+      const imported = psdLayers(psd);
       autosave.startNew();
-      projects++;
-      doc = { w: psd.width, h: psd.height };
-      layers = imported;
-      activeId = layers[layers.length - 1].id;
-      selection = null;
-      cropRect = null;
-      cloneSource = null;
-      borderState = null;
-      originalSnapshot = snapshot();
-      resetHistory('Open PSD');
-      syncDocInputs();
-      render();
-      renderLayers();
-      renderProps();
-      syncAdjustSliders();
+      startProject('Open PSD', { w: psd.width, h: psd.height }, imported);
       say([`Loaded PSD ${doc.w}×${doc.h}px with ${layers.length} layer${layers.length === 1 ? '' : 's'}.`, ...psdNotes(psd)].join(' '));
       autosave.flush();
     } catch { notShown('This PSD is too large to edit in this browser.'); }
   };
   const openFile = fileOpener(async file => {
-    const psd = /\.psd$/i.test(file.name) || (file.type || '').includes('photoshop');
-    const opened = await (psd ? openPsd(file) : pictureOf(file));
+    const opened = await (isPsd(file) ? openPsd(file) : pictureOf(file));
     await strokeEnd();
     return opened;
   }, say);
-  // What the user can have worked on. Pixels change with a new step in the history; other values change without one.
-  const work = () => [hist, histIndex, selection, cropRect, JSON.stringify([doc, layers.map(({ canvas, ...rest }) => rest)])];
+  // What the user can have worked on. Each change is a new step of the history, with a state of its own.
+  const work = () => [history.state, cropRect];
   let opens = 0;
   const loadFile = async file => {
     const own = ++opens;
@@ -1748,32 +1943,83 @@ export function mountImageEditor(host) {
       autosave.keepWork();
       say(`${file.name} was not opened, because you changed the picture in the meantime. Open it again to replace the picture.`);
     } else if (opened.psd) showPsd(opened.psd);
-    else showBitmap(opened, file.name.replace(/\.[^.]+$/, ''));
+    else showBitmap(opened, file);
   };
   onFiles($('[data-open]'), ([file]) => loadFile(file));
-  stage.addEventListener('dragover', event => event.preventDefault());
-  stage.addEventListener('drop', event => { event.preventDefault(); const f = event.dataTransfer.files[0]; if (f) loadFile(f); });
-  const onPaste = event => { const f = [...(event.clipboardData?.files || [])][0]; if (f && host.isConnected) loadFile(f); };
-  document.addEventListener('paste', onPaste);
+  // Adds pictures to the open document as layers of their own, in one step.
+  const addPictures = async files => {
+    const project = projects, names = files.map(file => file.name).join(', ');
+    say(`Opening ${names}…`);
+    const opened = [], problems = [];
+    for (const file of files) {
+      try { opened.push({ file, ...(isPsd(file) ? await openPsd(file) : { bitmap: await pictureOf(file) }) }); } catch (error) { problems.push(error.message); }
+    }
+    await strokeEnd();
+    const done = () => opened.forEach(({ bitmap }) => bitmap?.close?.());
+    if (project !== projects) {
+      done();
+      if (host.isConnected) say(`${names} ${files.length === 1 ? 'was' : 'were'} not added, because another picture was opened in the meantime.`);
+      return;
+    }
+    const added = [];
+    for (const { file, psd, bitmap } of opened) {
+      try {
+        if (psd) {
+          added.push(...psdLayers(psd, Math.round((doc.w - psd.width) / 2), Math.round((doc.h - psd.height) / 2)));
+          problems.push(...psdNotes(psd));
+          continue;
+        }
+        // In the middle, and small enough to be seen as a whole
+        const scale = Math.min(1, doc.w / bitmap.width, doc.h / bitmap.height), c = scaled(bitmap, bitmap.width * scale, bitmap.height * scale);
+        added.push(rasterLayer(nameOf(file), c, { x: Math.round((doc.w - c.width) / 2), y: Math.round((doc.h - c.height) / 2) }));
+        if (bitmap.incomplete) problems.push(partMissing(file.name));
+      } catch { problems.push(`${file.name} is too large to edit in this browser.`); }
+    }
+    done();
+    if (added.length) insertLayers(added, added.length === 1 ? 'Add image layer' : 'Add image layers');
+    say([added.length && `Added ${opened.map(({ file }) => file.name).join(', ')} as ${added.length === 1 ? 'a layer' : `${added.length} layers`}.`, ...problems].filter(Boolean).join(' '));
+  };
+  // Without an open document the first picture becomes one.
+  const takeFiles = async files => {
+    const rest = [...files];
+    while (rest.length && !layers.length) await loadFile(rest.shift());
+    if (rest.length) await addPictures(rest);
+  };
+  onFiles($('[data-add-image-file]'), takeFiles);
+  // Files that are dropped on the editor or pasted stay here. Otherwise the app opens them in a tool of their own.
+  host.addEventListener('dragover', event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); });
+  host.addEventListener('drop', event => {
+    if (!event.dataTransfer?.files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    takeFiles(event.dataTransfer.files);
+  });
+  const onPaste = event => {
+    const files = event.clipboardData?.files, { target } = event;
+    if (!files?.length || !host.isConnected || !(host.contains(target) || target.contains(host))) return;
+    // Text with a picture of it, such as cells of a table, belongs into a text field.
+    if (target.closest?.('input, textarea') && event.clipboardData.getData('text')) return;
+    event.preventDefault();
+    takeFiles(files);
+  };
+  document.addEventListener('paste', onPaste, true); // before the app's own listener
   const qualityInput = $('[data-quality]');
   qualityInput.addEventListener('input', () => { $('[data-quality-value]').textContent = qualityInput.value; });
   $('[data-format]').addEventListener('change', event => { $('[data-export-background]').hidden = event.target.value !== 'image/jpeg'; });
   $('[data-export]').addEventListener('click', async () => {
     if (!layers.length) { say('Open an image first.'); return; }
-    render();
     const format = $('[data-format]').value;
     let blob = null;
     let fileName = 'edited-image.png';
     let filled = false;
     if (format === 'psd') {
       try {
-        const pixelsOf = canvas => canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height);
         const bytes = await writePsdFile({
-          width: doc.w, height: doc.h, merged: pixelsOf(composite),
+          width: doc.w, height: doc.h, merged: bytesAt(composite, wholeDocument()),
           layers: layers.map(l => {
             const frame = mkCanvas(doc.w, doc.h);
             renderLayerInto(frame.getContext('2d'), l);
-            return { ...trimPixels(pixelsOf(frame)), name: l.name, opacity: l.opacity, blend: l.blend, visible: l.visible };
+            return { ...trimPixels(bytesAt(frame, wholeDocument())), name: l.name, opacity: l.opacity, blend: l.blend, visible: l.visible };
           }),
         });
         blob = new Blob([bytes], { type: 'image/vnd.adobe.photoshop' });
@@ -1781,7 +2027,7 @@ export function mountImageEditor(host) {
       } catch { say('PSD export failed in this browser.'); return; }
     } else {
       const type = { 'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP' }[format];
-      filled = type === 'JPEG' && !isOpaque(composite.getContext('2d').getImageData(0, 0, composite.width, composite.height).data);
+      filled = type === 'JPEG' && !isOpaque(bytesAt(composite, wholeDocument()).data);
       try { blob = await imageBlob(composite, type, Number(qualityInput.value), $('[data-export-background] input').value); }
       catch (error) { say('Export failed: ' + error.message); return; }
       const ext = format.split('/')[1].replace('jpeg', 'jpg');
@@ -1797,21 +2043,16 @@ export function mountImageEditor(host) {
     say(`Exported ${doc.w}×${doc.h} ${format === 'psd' ? 'PSD' : fileName.split('.').pop().toUpperCase()}.${filled ? ' Transparent parts have the background color.' : ''}`);
   });
   const doReset = () => {
-    if (!originalSnapshot) { say('Open an image first.'); return; }
-    restore(originalSnapshot);
-    resetHistory('Reset to opened image');
-    syncHistory();
-    say('Reset to the opened image.');
+    if (!original) { say('Open an image first.'); return; }
+    showState(original);
+    say(finish('Reset to opened image') ? 'Reset to the opened image. Undo brings your work back.' : 'Nothing has changed since the image was opened.');
   };
   const observer = new ResizeObserver(() => applyZoom());
   observer.observe($('[data-stage-wrap]'));
   syncDocInputs();
   render();
-  renderLayers();
-  renderProps();
-  syncHistory();
-  syncAdjustSliders();
+  syncPanels();
   say('Open an image, drop one onto the canvas, or paste one.');
   autosave.restore();
-  return () => { autosave.close(); openFile.close(); projects++; document.removeEventListener('paste', onPaste); observer.disconnect(); shortcuts.dispose(); links.clear(); wrap.removeEventListener('scroll', onWrapScroll); };
+  return () => { autosave.close(); openFile.close(); projects++; document.removeEventListener('paste', onPaste, true); cancelAnimationFrame(minimapFrame); observer.disconnect(); shortcuts.dispose(); links.clear(); wrap.removeEventListener('scroll', onWrapScroll); };
 }

@@ -241,8 +241,8 @@ export function tiffPixels(UTIF, buffer) {
 
 async function tiff(file) {
   const module = await import('utif');
-  const { data, width, height } = tiffPixels(module.default || module, await file.arrayBuffer());
-  return createImageBitmap(new ImageData(data, width, height));
+  const { data, width, height, incomplete } = tiffPixels(module.default || module, await file.arrayBuffer());
+  return Object.assign(await createImageBitmap(new ImageData(data, width, height)), { incomplete: Boolean(incomplete) });
 }
 
 async function heic(file) {
@@ -251,7 +251,8 @@ async function heic(file) {
 }
 
 // Opens a picture file as an ImageBitmap. Drawings (SVG) get their own size, or `side` pixels on the
-// longer side when that is more. The message of the error names the format.
+// longer side when that is more. The message of the error names the format. The bitmap has `incomplete: true` when a part
+// of the picture is missing in the file, as far as that is known: so far for TIFF.
 export async function pictureOf(file, { side } = {}) {
   const named = pictureFormat(file);
   const content = await contentFormat(file);

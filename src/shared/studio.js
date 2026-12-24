@@ -442,7 +442,9 @@ export function sameState(a, b) {
 // limit       number of undo steps kept
 // maxBytes    memory that all steps may hold besides the current one. One undo step always stays.
 // commit      returns false when nothing changed. Changes with the same `merge` key in a row become one
-//             step, and that step goes away when the value ends where it began.
+//             step, and that step goes away when the value ends where it began. With `amend: true` the change becomes
+//             part of the current step, for work that the user does not see as a step of its own.
+// state       the stored state of the current step
 export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 1024 * 1024, same = sameState, onChange = () => {} }) {
   let steps = [];
   let index = -1;
@@ -473,14 +475,15 @@ export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 
     sealed = true;
     onChange(history);
   }
-  function commit(label, { merge } = {}) {
+  function commit(label, { merge, amend = false } = {}) {
     if (inRestore || restoring) return false;
     if (index < 0) { reset(label); return true; }
     const state = capture();
     if (same(state, steps[index].state)) return false;
-    if (merge !== undefined && !sealed && index > 0 && steps[index].merge === merge) {
+    if (index > 0 && (amend || (merge !== undefined && !sealed && steps[index].merge === merge))) {
+      steps.length = index + 1;
       if (same(state, steps[index - 1].state)) { steps.length = index; index--; sealed = true; }
-      else steps[index] = makeStep(label, state, merge);
+      else { steps[index] = makeStep(label, state, merge); if (amend) sealed = true; }
     } else {
       steps.length = index + 1;
       steps.push(makeStep(label, state, merge));
@@ -524,6 +527,7 @@ export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 
     get canRedo() { return index < steps.length - 1; },
     get steps() { return steps.map(step => step.label); },
     get index() { return index; },
+    get state() { return steps[index]?.state; },
     get bytes() { return bytes(); },
   };
   return history;

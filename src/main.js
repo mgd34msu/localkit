@@ -4022,6 +4022,7 @@ addEventListener('mouseup', event => {
   setTimeout(() => { middleClick = false; });
 }, true);
 document.addEventListener('paste', event => {
+  if (event.defaultPrevented) return; // a Studio took it
   if (middleClick || event.target.closest?.('input, textarea, [contenteditable]')) return;
   if (event.clipboardData.files.length) {
     event.preventDefault();

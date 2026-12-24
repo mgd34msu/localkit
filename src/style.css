@@ -611,7 +611,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .editor-start-card svg { color: var(--accent); }
 .editor-start-card p { margin: 0; }
 .editor-start-card .button { min-width: 200px; justify-content: center; }
-.pixlr-editor [data-stage] { display: block; margin: 0 auto; height: auto; touch-action: none; }
+.pixlr-editor [data-stage] { display: block; margin: 0 auto; height: auto; touch-action: none; border: 0; border-radius: 0; }
 .editor-tool-grid { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
 .layer-row { display: flex; align-items: center; gap: 4px; padding: 5px; border: 1px solid var(--border); border-radius: 8px; margin: 6px 0; background: var(--panel); }
 .layer-row.is-active { border-color: var(--accent); background: var(--lift); }

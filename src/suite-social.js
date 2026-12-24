@@ -401,7 +401,8 @@ export function mountSocialStudio(host) {
   }
   onFiles($('[data-subject]'), ([file]) => loadSubject(file));
   stage.addEventListener('dragover', e => e.preventDefault());
-  stage.addEventListener('drop', e => { e.preventDefault(); loadSubject(e.dataTransfer?.files?.[0]); });
+  // The app must not open the file in another tool as well.
+  stage.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); loadSubject(e.dataTransfer?.files?.[0]); });
 
   for (const sel of ['[data-preset]', '[data-fit]', '[data-circle]', '[data-guides]', '[data-vignette]', '[data-bg-mode]', '[data-bg-a]', '[data-bg-b]', '[data-pattern]']) {
     $(sel).addEventListener('input', renderPreview);
