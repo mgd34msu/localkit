@@ -1,42 +1,37 @@
 import { text, field, number, choice, toggle, files, tool, lines, utf8, download, basename, localDate } from './schema.js';
 import { exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readableText, showMarkdown, tableGrid } from '../shared/render.js';
 import { markdownToDocx, xmlText } from '../shared/docx.js';
+import { characters, countCharacters, words, countWords, isKeyword, sentences, capitalize, titleCase, sentenceCase, stripAccents, nameParts, slug } from '../shared/words.js';
+import { findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, redact } from '../shared/extract.js';
 
 export const tools = {};
 const input = text();
-const words = input => input.match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) || [];
-const tokens = input => words(input.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2'));
-const cap = word => word.charAt(0).toLocaleUpperCase() + word.slice(1);
-const sentence = input => input.toLocaleLowerCase().replace(/(^\s*|[.!?]\s+)(\p{L})/gu, (_, separator, char) => separator + char.toLocaleUpperCase());
 const styles = {
-  'camel-case': input => tokens(input).map((word, i) => i ? cap(word.toLowerCase()) : word.toLowerCase()).join(''),
-  'pascal-case': input => tokens(input).map(word => cap(word.toLowerCase())).join(''),
-  'snake-case': input => tokens(input).join('_').toLowerCase(),
-  'kebab-case': input => tokens(input).join('-').toLowerCase(),
-  'constant-case': input => tokens(input).join('_').toUpperCase(),
-  'dot-case': input => tokens(input).join('.').toLowerCase(),
-  'path-case': input => tokens(input).join('/').toLowerCase(),
+  'camel-case': input => nameParts(input).map((word, i) => i ? capitalize(word.toLowerCase()) : word.toLowerCase()).join(''),
+  'pascal-case': input => nameParts(input).map(word => capitalize(word.toLowerCase())).join(''),
+  'snake-case': input => nameParts(input).join('_').toLowerCase(),
+  'kebab-case': input => nameParts(input).join('-').toLowerCase(),
+  'constant-case': input => nameParts(input).join('_').toUpperCase(),
+  'dot-case': input => nameParts(input).join('.').toLowerCase(),
+  'path-case': input => nameParts(input).join('/').toLowerCase(),
   lowercase: input => input.toLocaleLowerCase(),
   uppercase: input => input.toLocaleUpperCase(),
-  'title-case': input => input.toLocaleLowerCase().replace(/\p{L}[\p{L}\p{M}]*/gu, cap),
-  'sentence-case': sentence,
-  'slug-generator': input => input.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join('-') || '',
+  'title-case': titleCase,
+  'sentence-case': sentenceCase,
+  'slug-generator': input => slug(input),
 };
 for (const [id, run] of Object.entries(styles)) {
   tools[id] = tool(`Convert text to ${id.replaceAll('-', ' ')}.`, [input], ({ input }) => run(input), { live: true });
 }
 tools['case-converter'] = tool('Switch between common writing and identifier cases.', [input, choice('style', 'Case', Object.keys(styles))], ({ input, style }) => styles[style](input), { live: true });
 
-function count(value) {
-  const n = words(value).length;
-  return {
-    Words: n, Characters: [...value].length, 'Without spaces': [...value.replace(/\s/g, '')].length,
-    Sentences: value.trim().split(/(?<=[.!?])\s+/).filter(Boolean).length,
-    Paragraphs: value.trim().split(/\n\s*\n/).filter(Boolean).length,
-    Lines: value ? lines(value).length : 0, Bytes: utf8(value).length,
-    'Reading time': `${Math.ceil(n / 230)} min`, 'Speaking time': `${Math.ceil(n / 135)} min`,
-  };
-}
+const measures = {
+  Words: countWords, Characters: countCharacters, 'Without spaces': value => countCharacters(value.replace(/\s/g, '')),
+  Sentences: value => sentences(value).length,
+  Paragraphs: value => value.trim().split(/\n\s*\n/).filter(Boolean).length,
+  Lines: value => value ? lines(value).length : 0, Bytes: value => utf8(value).length,
+  'Reading time': value => `${Math.ceil(countWords(value) / 230)} min`, 'Speaking time': value => `${Math.ceil(countWords(value) / 135)} min`,
+};
 for (const [id, keys] of Object.entries({
   'word-counter': ['Words', 'Characters', 'Sentences', 'Reading time'],
   'character-counter': ['Characters', 'Without spaces', 'Bytes'],
@@ -44,14 +39,13 @@ for (const [id, keys] of Object.entries({
   'sentence-counter': ['Sentences', 'Words'],
   'paragraph-counter': ['Paragraphs', 'Sentences', 'Words'],
   'line-counter': ['Lines', 'Words'],
-  'text-analyzer': Object.keys(count('')),
+  'text-analyzer': Object.keys(measures),
 })) {
-  tools[id] = tool(`Measure ${keys.map(key => key.toLowerCase()).join(', ')}.`, [input], ({ input }) => {
-    const stats = count(input);
-    return { stats: Object.fromEntries(keys.map(key => [key, stats[key]])) };
-  }, { live: true });
+  tools[id] = tool(`Measure ${keys.map(key => key.toLowerCase()).join(', ')}.`, [input], ({ input }) => ({ stats: Object.fromEntries(keys.map(key => [key, measures[key](input)])) }), { live: true });
 }
 
+const values = found => found.map(item => item.text);
+const unique = found => [...new Set(values(found))].join('\n');
 const transforms = {
   'remove-duplicate-lines': ['Keep one copy of each line.', value => [...new Set(lines(value))].join('\n')],
   'reverse-lines': ['Reverse the order of lines.', value => lines(value).reverse().join('\n')],
@@ -70,17 +64,39 @@ const transforms = {
     }
     return result.join('\n');
   }],
-  'extract-urls': ['Collect web links from text.', value => [...new Set(value.match(/https?:\/\/[^\s<>"']+/gi) || [])].map(url => url.replace(/[.,;!?)]*$/, '')).join('\n')],
-  'extract-emails': ['Collect email addresses from text.', value => [...new Set(value.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g) || [])].join('\n')],
-  'extract-hashtags': ['Collect hashtags from text.', value => [...new Set(value.match(/#[\p{L}\p{N}_]+/gu) || [])].join('\n')],
-  'extract-mentions': ['Collect usernames marked with @.', value => [...new Set((value.match(/(?:^|\s)@[\p{L}\p{N}_.]+/gu) || []).map(value => value.trim()))].join('\n')],
-  'extract-numbers': ['Collect signed numbers and decimals.', value => (value.match(/[+-]?(?:\d+(?:\.\d+)?|\.\d+)/g) || []).join('\n')],
-  'extract-phone-numbers': ['Collect phone-like strings from text.', value => (value.match(/(?:\+?\d[\d(). -]{6,}\d)/g) || []).filter(value => value.replace(/\D/g, '').length >= 7).join('\n')],
-  'markdown-link-extractor': ['Collect link text and destinations from Markdown.', value => Array.from(value.matchAll(/(?<!!)\[([^\]]+)\]\(([^)]+)\)/g), match => `${match[1]}\t${match[2]}`).join('\n')],
+  'extract-urls': ['Collect web links from text.', value => unique(findLinks(value))],
+  'extract-emails': ['Collect email addresses from text.', value => unique(findEmails(value))],
+  'extract-hashtags': ['Collect hashtags from text.', value => [...new Set(value.normalize('NFC').match(/#[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*(?:[\u200c\u200d][\p{L}\p{N}\p{M}_]+)*/gu) || [])].join('\n')],
+  'extract-mentions': ['Collect usernames marked with @.', value => [...new Set(value.normalize('NFC').match(/(?<![^\s([{"'“‘«,;:])@[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*(?:\.[\p{L}\p{N}\p{M}_]+)*/gu) || [])].join('\n')],
+  'extract-numbers': ['Collect signed numbers and decimals.', value => values(findNumbers(value)).join('\n')],
+  'extract-phone-numbers': ['Collect phone-like strings from text.', value => values(findPhones(value)).join('\n')],
+  'markdown-link-extractor': ['Collect link text and destinations from Markdown.', value => markdownLinks(value).map(({ label, url }) => `${label}\t${url}`).join('\n')],
 };
 for (const [id, [description, run]] of Object.entries(transforms)) tools[id] = tool(description, [input], ({ input }) => run(input), { live: id !== 'shuffle-lines' });
-tools['sort-lines'] = tool('Sort lines alphabetically, numerically or by length.', [input, choice('sort', 'Sort by', ['Natural', 'Alphabetical', 'Length']), toggle('reverse', 'Descending')], ({ input, sort, reverse }) => {
-  const result = lines(input).sort((a, b) => sort === 'Length' ? a.length - b.length : a.localeCompare(b, undefined, { numeric: sort === 'Natural' }));
+// The number a line starts with, or nothing. Accepts thousands separators and a currency sign.
+function leadingNumber(line) {
+  const match = line.match(/^\s*([+\-−]?)\s*[$€£¥]?((?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?(?:e[+-]?\d+)?)\s*/i);
+  const value = Number(match[2].replaceAll(',', ''));
+  if (!/\d/.test(match[2]) || Number.isNaN(value)) return null;
+  return { value: match[1] && match[1] !== '+' ? -value : value, whole: match.index + match[0].length === line.length, raw: match[2], sign: match[1] };
+}
+// True when every line is a plain number. A list such as 1.9, 1.10 looks like version numbers and stays in natural order.
+function onlyNumbers(list) {
+  const numbers = list.filter(line => line.trim()).map(leadingNumber);
+  if (!numbers.length || !numbers.every(item => item?.whole)) return false;
+  const decimals = numbers.map(item => item.raw.split('.')[1] ?? '');
+  return numbers.some(item => item.sign) || new Set(decimals.map(value => value.length)).size < 2 || !decimals.some(value => value.endsWith('0'));
+}
+tools['sort-lines'] = tool('Sort lines alphabetically, numerically or by length.', [input, choice('sort', 'Sort by', ['Natural', 'Alphabetical', 'Numeric', 'Length']), toggle('reverse', 'Descending')], ({ input, sort, reverse }) => {
+  const list = lines(input), direction = reverse ? -1 : 1;
+  const collator = new Intl.Collator(undefined, { numeric: sort !== 'Alphabetical' });
+  if (sort === 'Numeric' || sort === 'Natural' && onlyNumbers(list)) {
+    // Lines without a number follow in natural order.
+    const keyed = list.map(line => ({ line, value: leadingNumber(line)?.value }));
+    return [...keyed.filter(item => item.value !== undefined).sort((a, b) => (a.value - b.value || collator.compare(a.line, b.line)) * direction),
+      ...keyed.filter(item => item.value === undefined).sort((a, b) => collator.compare(a.line, b.line) * direction)].map(item => item.line).join('\n');
+  }
+  const result = list.sort((a, b) => sort === 'Length' ? a.length - b.length : collator.compare(a, b));
   return (reverse ? result.reverse() : result).join('\n');
 }, { live: true });
 tools['text-cleaner'] = tool('Trim, deduplicate, remove blanks and sort lines.', [input, toggle('trim', 'Trim lines', true), toggle('blank', 'Remove blank lines', true), toggle('unique', 'Remove duplicates'), toggle('sort', 'Sort lines')], ({ input, trim, blank, unique, sort }) => {
@@ -108,16 +124,18 @@ tools['lorem-ipsum'] = tool('Generate placeholder paragraphs for a layout.', [nu
 const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 const mapAlphabet = (value, alphabet) => {
   const chars = [...alphabet];
-  return Array.from(value, char => chars[abc.indexOf(char)] || char).join('');
+  // Keycap emoji such as 1️⃣ contain a plain digit that has to stay.
+  return characters(value).map(char => char.length === 1 ? chars[abc.indexOf(char)] || char : char.includes('\u20e3') ? char : Array.from(char, part => chars[abc.indexOf(part)] || part).join('')).join('');
 };
 const range = (first, count) => Array.from({ length: count }, (_, i) => String.fromCodePoint(first + i)).join('');
+const upsideDown = 'ɐqɔpǝɟƃɥᴉɾʞlɯuodbɹsʇnʌʍxʎz0ƖᄅƐㄣϛ9ㄥ86', smallCaps = 'ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ';
 const fancy = {
   'Bold': value => mapAlphabet(value, range(0x1d400, 52) + range(0x1d7ce, 10)),
   'Italic': value => mapAlphabet(value, range(0x1d434, 52)).replaceAll(String.fromCodePoint(0x1d455), 'ℎ'),
   'Cursive': value => mapAlphabet(value, range(0x1d4d0, 52)),
-  'Strikethrough': value => Array.from(value, char => /\s/.test(char) ? char : char + '\u0336').join(''),
-  'Upside down': value => [...mapAlphabet(value.toLowerCase(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZɐqɔpǝɟƃɥᴉɾʞlɯuodbɹsʇnʌʍxʎz0ƖᄅƐㄣϛ9ㄥ86')].reverse().join(''),
-  'Small caps': value => mapAlphabet(value.toLowerCase(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ'),
+  'Strikethrough': value => characters(value).map(char => /^\s+$/.test(char) ? char : char + '\u0336').join(''),
+  'Upside down': value => characters(mapAlphabet(value.toLowerCase(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' + upsideDown)).reverse().join(''),
+  'Small caps': value => mapAlphabet(value.toLowerCase(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' + smallCaps),
   'Bubble': value => mapAlphabet(value, range(0x24b6, 52) + '⓪' + range(0x2460, 9)),
 };
 for (const [id, style] of Object.entries({
@@ -125,7 +143,25 @@ for (const [id, style] of Object.entries({
   'strikethrough-text': 'Strikethrough', 'upside-down-text': 'Upside down', 'small-caps-text': 'Small caps', 'bubble-text': 'Bubble',
 })) tools[id] = tool(`Apply ${style.toLowerCase()} Unicode lettering.`, [input], ({ input }) => fancy[style](input), { live: true });
 tools['fancy-text-generator'] = tool('Convert letters into alternate Unicode styles.', [input, choice('style', 'Style', Object.keys(fancy))], ({ input, style }) => fancy[style](input), { live: true });
-tools['fancy-to-plain-text'] = tool('Normalize styled Unicode letters and remove strike marks.', [input], ({ input }) => input.normalize('NFKC').replaceAll('\u0336', ''), { live: true });
+const reverseLetters = letters => new Map([...letters].map((char, i) => [char, abc[26 + i]]));
+const plainSmallCaps = reverseLetters(smallCaps).set('ғ', 'f'), plainUpsideDown = reverseLetters(upsideDown);
+// Styled letters and digits, also in circles and brackets, and joined letters such as ﬁ. Superscripts, fractions and signs keep their meaning and stay.
+const styledLetters = /[\u{1d400}-\u{1d7ff}\u{1ee00}-\u{1eeff}\u{1f130}-\u{1f149}\u{1ccd6}-\u{1ccf9}\u{1fbf0}-\u{1fbf9}\u2460-\u24ea\u2102\u210a-\u2113\u2115\u2119-\u211d\u2124\u2128\u212c\u212d\u212f-\u2134\u213c-\u213f\u2145-\u2149\ufb00-\ufb06\ufb20-\ufb28]/gu;
+const wideText = /[\uff01-\uff5e\u3000]+/g, wideLetter = /[\uff10-\uff19\uff21-\uff3a\uff41-\uff5a]/;
+const raisedWord = /[\u02b0-\u02b8\u02e0-\u02e4\u1d2c-\u1d6a\u1d78\u1d9b-\u1dbf\u2071\u207f\u2090-\u209c]{2,}/g;
+const smallCapsWord = new RegExp(`(?<![\\p{L}\\p{M}])[A-Zsxq${smallCaps}ғ]+(?![\\p{L}\\p{M}])`, 'gu');
+function plainLetters(value) {
+  const compatible = found => found.normalize('NFKC');
+  return value.replace(/[\u0335\u0336]/g, '')
+    .replace(styledLetters, compatible).replace(wideText, found => wideLetter.test(found) ? compatible(found) : found).replace(raisedWord, compatible)
+    // White letters in dark circles and squares. With U+FE0F they are emoji such as 🅰️.
+    .replace(/[\u{1f150}-\u{1f169}\u{1f170}-\u{1f189}](?!\ufe0f)/gu, char => abc[(char.codePointAt(0) - 0x1f150) % 32])
+    .replace(smallCapsWord, found => /[ᴀʙᴄᴅᴇꜰғɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ]/.test(found) ? Array.from(found, char => plainSmallCaps.get(char) ?? char).join('') : found);
+}
+tools['fancy-to-plain-text'] = tool('Turn styled Unicode letters back into plain ones and remove strike marks.', [input, toggle('upsideDown', 'Turn upside-down text back')], ({ input, upsideDown: flip }) => {
+  const plain = plainLetters(input);
+  return flip ? characters(plain).reverse().map(char => char.includes('\u20e3') ? char : Array.from(char, part => plainUpsideDown.get(part) ?? part).join('')).join('') : plain;
+}, { live: true });
 
 export const renderMarkdown = (source, { links = false } = {}) => links ? exportMarkdown(source) : showMarkdown(source);
 const markdownFields = [text('input', 'Markdown', '# Hello\n\nWrite **Markdown** here.'), files('.md,.markdown,.txt', false, 'Open Markdown file')];
@@ -159,83 +195,103 @@ export const diffTool = tool('Compare two versions and see additions and removal
 });
 for (const id of ['text-diff', 'diff-checker', 'markdown-diff']) tools[id] = diffTool;
 
-tools['text-redactor'] = tool('Replace common identifiers and specified names with redaction markers.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card number patterns', true)], ({ input, names, emails, phones, cards }) => {
-  let output = input;
-  for (const name of names.split(',').map(name => name.trim()).filter(Boolean)) output = output.replaceAll(name, '[redacted]');
-  if (emails) output = output.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '[email]');
-  if (cards) output = output.replace(/\b(?:\d[ -]?){12,18}\d\b/g, '[card]');
-  if (phones) output = output.replace(/\+?\b\d[\d(). -]{7,}\d\b/g, '[phone]');
-  return output;
-}, { live: true });
+tools['text-redactor'] = tool('Replace common identifiers and specified names with redaction markers. Names match as whole words in any letter case.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card number patterns', true)], ({ input, names, emails, phones, cards }) =>
+  redact(input, { names: names.split(/[,，、\n]/).map(name => name.trim()).filter(Boolean), emails, phones, cards }), { live: true });
 
 tools['character-metrics'] = tool('Count graphemes, code points, UTF-16 units, and UTF-8 bytes.', [input], ({ input: value }) => {
-  const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)].length : [...value].length;
   const codePoints = [...value].length;
   const utf8Bytes = utf8(value).length;
-  return { stats: { Graphemes: graphemes, 'Code points': codePoints, 'UTF-16 units': value.length, 'UTF-8 bytes': utf8Bytes, Words: words(value).length, Lines: value ? value.split('\n').length : 0, 'Surrogate pairs': codePoints < value.length ? (value.length - codePoints) : 0 } };
+  return { stats: { Graphemes: countCharacters(value), 'Code points': codePoints, 'UTF-16 units': value.length, 'UTF-8 bytes': utf8Bytes, Words: countWords(value), Lines: value ? value.split('\n').length : 0, 'Surrogate pairs': codePoints < value.length ? (value.length - codePoints) : 0 } };
 }, { live: true });
-const invisibleRanges = [
-  [0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x2064], [0xfeff, 0xfeff], [0x00ad, 0x00ad], [0x180e, 0x180e], [0xfff9, 0xfffb],
-];
-const invisibleName = code => ({
-  0x200b: 'Zero width space', 0x200c: 'Zero width non-joiner', 0x200d: 'Zero width joiner (ZWJ)', 0x200e: 'Left-to-right mark', 0x200f: 'Right-to-left mark',
+// Everything without a visible shape: format characters, line and paragraph separators, fillers, variation selectors
+// and control characters. The Arabic and Syriac number signs are format characters too, but they are visible.
+const invisible = /(?![\u0600-\u0605\u06dd\u070f\u0890\u0891\u08e2\u{110bd}\u{110cd}\n\r\t])[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+const invisibleNames = {
+  0x200b: 'Zero width space', 0x200c: 'Zero width non-joiner', 0x200d: 'Zero width joiner (ZWJ)', 0x200e: 'Left-to-right mark', 0x200f: 'Right-to-left mark', 0x061c: 'Arabic letter mark',
   0x202a: 'LRE bidi control', 0x202b: 'RLE bidi control', 0x202c: 'PDF bidi control', 0x202d: 'LRO bidi control', 0x202e: 'RLO bidi control (Trojan Source)',
-  0x2060: 'Word joiner', 0xfeff: 'Byte order mark', 0x00ad: 'Soft hyphen',
-}[code] || ('Format character (category Cf)'));
+  0x2066: 'LRI bidi isolate (Trojan Source)', 0x2067: 'RLI bidi isolate (Trojan Source)', 0x2068: 'FSI bidi isolate', 0x2069: 'PDI bidi isolate',
+  0x2028: 'Line separator', 0x2029: 'Paragraph separator', 0x2060: 'Word joiner', 0x2061: 'Function application', 0x2062: 'Invisible times', 0x2063: 'Invisible separator', 0x2064: 'Invisible plus',
+  0xfeff: 'Byte order mark', 0x00ad: 'Soft hyphen', 0x034f: 'Combining grapheme joiner', 0x115f: 'Hangul filler', 0x1160: 'Hangul filler', 0x3164: 'Hangul filler', 0xffa0: 'Hangul filler',
+  0x180e: 'Mongolian vowel separator', 0xe0001: 'Language tag', 0xe007f: 'Cancel tag',
+};
+const invisibleName = code => invisibleNames[code] || (code < 32 || code >= 0x7f && code < 0xa0 ? 'Control character'
+  : code >= 0xe0020 && code < 0xe007f ? `Hidden tag character "${String.fromCharCode(code - 0xe0000)}"`
+  : code >= 0xfe00 && code <= 0xfe0f || code >= 0xe0100 && code <= 0xe01ef ? 'Variation selector' : 'Format character (category Cf)');
+// Joiners that belong to the text: inside joined emoji, and between letters of scripts whose spelling needs them.
+const JOINING = '[\\p{Script=Arabic}\\p{Script=Syriac}\\p{Script=Mongolian}\\p{Script=Nko}\\p{Script=Devanagari}\\p{Script=Bengali}\\p{Script=Gurmukhi}\\p{Script=Gujarati}\\p{Script=Oriya}\\p{Script=Tamil}\\p{Script=Telugu}\\p{Script=Kannada}\\p{Script=Malayalam}\\p{Script=Sinhala}\\p{Script=Khmer}\\p{Script=Myanmar}\\p{Script=Tibetan}]';
+const VIRAMA = '[\\u094d\\u09cd\\u0a4d\\u0acd\\u0b4d\\u0bcd\\u0c4d\\u0ccd\\u0d4d\\u0dca]';
+const joiner = new RegExp(`(?<=[\\p{Extended_Pictographic}\\p{Emoji_Modifier}]\\ufe0f?)\\u200d(?=\\p{Extended_Pictographic})|(?<=${JOINING}\\p{M}*)[\\u200c\\u200d](?=${JOINING})|(?<=${VIRAMA})\\u200d`, 'gu');
+// One variation selector after a character chooses how it looks, and the flags of England, Scotland and Wales are spelled with tags.
+const wanted = /(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}])[\ufe0e\ufe0f]|(?<=[\d#*])\ufe0f(?=\u20e3)|(?<=[\p{Script=Han}\p{Sm}])[\ufe00-\ufe0f]|(?<=\p{Script=Han})[\u{e0100}-\u{e01ef}]|(?<=\p{Script=Mongolian})[\u180b-\u180d\u180f]|(?<=\u{1f3f4})\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}/gu;
 tools['invisible-char-inspector'] = tool('Find invisible and format characters, and download a cleaned copy.', [input], ({ input: value }) => {
+  const joiners = new Set(Array.from(value.matchAll(joiner), match => match.index));
+  const hidden = new Set();
+  for (const match of value.matchAll(wanted)) for (let i = 0; i < match[0].length; i++) hidden.add(match.index + i);
   const rows = [];
-  [...value].forEach((char, index) => {
-    const code = char.codePointAt(0);
-    const invisible = invisibleRanges.some(([lo, hi]) => code >= lo && code <= hi) || (code < 32 && !['\n', '\r', '\t'].includes(char));
-    if (invisible) rows.push([index, 'U+' + code.toString(16).toUpperCase().padStart(4, '0'), invisibleName(code), code < 32 ? 'Control' : 'Format/Other']);
-  });
-  const cleaned = [...value].filter(char => {
-    const code = char.codePointAt(0);
-    return !(invisibleRanges.some(([lo, hi]) => code >= lo && code <= hi));
-  }).join('');
-  return { stats: { Characters: [...value].length, Invisible: rows.length }, table: rows.length ? { headers: ['Position', 'Code point', 'Name', 'Kind'], rows } : undefined, text: cleaned, files: rows.length ? [download('cleaned.txt', cleaned, 'text/plain')] : [] };
+  let cleaned = '', last = 0, position = 0, kept = 0;
+  for (const { 0: char, index } of value.matchAll(invisible)) {
+    if (hidden.has(index)) continue;
+    const code = char.codePointAt(0), keep = joiners.has(index);
+    position += [...value.slice(last, index)].length;
+    rows.push([position, 'U+' + code.toString(16).toUpperCase().padStart(4, '0'), invisibleName(code), keep ? 'Joiner, kept' : code < 32 || code >= 0x7f && code < 0xa0 ? 'Control' : 'Format/Other']);
+    if (keep) kept++;
+    // Line and paragraph separators, vertical tabs and form feeds become ordinary line breaks.
+    cleaned += value.slice(last, index) + (keep ? char : /[\v\f\x85\u2028\u2029]/.test(char) ? '\n' : '');
+    last = index + char.length;
+    position++;
+  }
+  cleaned += value.slice(last);
+  return {
+    stats: { Characters: position + [...value.slice(last)].length, Invisible: rows.length },
+    ...(kept ? { note: `${kept === 1 ? 'One joiner stays' : kept + ' joiners stay'} in the cleaned copy, because an emoji or a word would change without ${kept === 1 ? 'it' : 'them'}.` } : {}),
+    table: rows.length ? { headers: ['Position', 'Code point', 'Name', 'Kind'], rows } : undefined, text: cleaned, files: cleaned !== value ? [download('cleaned.txt', cleaned, 'text/plain')] : [],
+  };
 }, { live: true });
 tools['unicode-normalizer'] = tool('Compare NFC, NFD, NFKC, and NFKD forms of text.', [input], ({ input: value }) => {
   const forms = ['NFC', 'NFD', 'NFKC', 'NFKD'].map(form => [form, value.normalize(form)]);
   const rows = forms.map(([form, text]) => [form, [...text].length, text === value ? 'Same as input' : 'Different']);
   return { stats: { Input: [...value].length }, table: { headers: ['Form', 'Code points', 'Result'], rows }, text: forms.map(([form, text]) => form + ':\n' + text).join('\n\n') };
 }, { live: true });
+// Words whose last syllable is spoken although they end like walked and called.
+const spokenEd = /^(?:hundred|sacred|hatred|kindred|infrared|naked|wicked|crooked|wretched|rugged|ragged|jagged|dogged|cragged|beloved|accursed|misled|moped|biped|ahmed|mohamm?ed|(?:al|wil|wini|man)fred|mildred|(?:in|cross|thorough|half)bred|(?:un|newly)wed|(?:em|im|death|feather|flat|hot|river|road|seed|sick|sun|test|water)bed|(?:blood|water|wood|cow)shed|bobsled)$/;
 function countSyllables(word) {
-  const cleaned = word.toLowerCase().replace(/[^a-z]/g, '');
-  if (!cleaned) return 0;
-  if (cleaned.length <= 3) return 1;
-  const groups = cleaned.replace(/(?:[^aeiouy]e|e)$/, '').match(/[aeiouy]+/g);
-  return Math.max(1, groups ? groups.length : 1);
+  // U.S.A. is spelled out, one syllable for each letter.
+  if (/^\p{L}(?:\.\p{L})+\.?$/u.test(word)) return word.match(/\p{L}/gu).length;
+  const cleaned = stripAccents(word.normalize('NFC').replace(/[éèêë]$/i, 'a')).toLowerCase().replace(/[^a-z]/g, '');
+  // A final e is silent, except after a consonant and l as in table and handled. So is the e in walked and makes, but not in wanted and boxes.
+  const spoken = /[^aeiouylrw]le[sd]?$/.test(cleaned) || spokenEd.test(cleaned) ? cleaned : cleaned.replace(/(?<=[^dt])ed$|(?<![sxzcg]|[cs]h)es$|e$/, '');
+  return Math.max(1, spoken.match(/[aeiouy]+/g)?.length ?? 0);
 }
-tools['readability-scorer'] = tool('Estimate Flesch reading ease, grade level, and sentence stats (heuristic syllables).', [input], ({ input: value }) => {
-  const wordList = words(value);
-  const sentences = (value.match(/[.!?]+/g) || []).length || (wordList.length ? 1 : 0);
+tools['readability-scorer'] = tool('Estimate Flesch reading ease, grade level, and sentence stats for English text (heuristic syllables).', [input], ({ input: value }) => {
+  const wordList = words(value).filter(word => /^[\p{Script=Latin}\p{M}\p{N}\p{P}\p{S}]+$/u.test(word));
+  if (!wordList.some(word => /\p{Script=Latin}/u.test(word))) return { note: value.trim() ? 'No words in Latin letters were found. The scores work for English text.' : 'Enter some English text to score it.' };
+  const sentenceCount = sentences(value).filter(sentence => /\p{Script=Latin}|\p{N}/u.test(sentence)).length || 1;
   const syllables = wordList.reduce((sum, word) => sum + countSyllables(word), 0);
-  const wordsPerSentence = sentences ? wordList.length / sentences : 0;
-  const syllablesPerWord = wordList.length ? syllables / wordList.length : 0;
+  const wordsPerSentence = wordList.length / sentenceCount;
+  const syllablesPerWord = syllables / wordList.length;
   const ease = 206.835 - 1.015 * wordsPerSentence - 84.6 * syllablesPerWord;
   const grade = 0.39 * wordsPerSentence + 11.8 * syllablesPerWord - 15.59;
   const complex = wordList.filter(word => countSyllables(word) >= 3).length;
-  const fog = sentences ? 0.4 * (wordsPerSentence + (wordList.length ? complex / sentences * 100 : 0)) : 0;
-  return { stats: { Words: wordList.length, Sentences: sentences, Syllables: syllables, 'Words per sentence': Math.round(wordsPerSentence * 10) / 10, 'Syllables per word': Math.round(syllablesPerWord * 100) / 100, 'Flesch reading ease': Math.round(ease * 10) / 10, 'Flesch-Kincaid grade': Math.round(grade * 10) / 10, 'Gunning fog': Math.round(fog * 10) / 10 } };
+  const fog = 0.4 * (wordsPerSentence + complex / wordList.length * 100);
+  return { stats: { Words: wordList.length, Sentences: sentenceCount, Syllables: syllables, 'Words per sentence': Math.round(wordsPerSentence * 10) / 10, 'Syllables per word': Math.round(syllablesPerWord * 100) / 100, 'Flesch reading ease': Math.round(ease * 10) / 10, 'Flesch-Kincaid grade': Math.round(grade * 10) / 10, 'Gunning fog': Math.round(fog * 10) / 10 } };
 }, { live: true });
 const stopwords = new Set('the be to of and a in that it was for on are as with his they i at be this have from or one had by but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like into time has look two more go see no way could people my than first water been call who oil its now find long down day did get come made may part is am are was were been being have has had will would shall should can could may might must do does did done i you he she it we they me him her us them my your his its our their mine yours hers ours theirs this that these those am is are was were not no nor but and or for so yet'.split(' '));
 tools['text-summarizer'] = tool('Extract the most important sentences by word frequency (offline, no AI).', [input, number('count', 'Sentences to keep', 3, { min: 1, max: 50 })], ({ input: value, count }) => {
-  const sentences = value.match(/[^.!?\n]+[.!?]+|[^.!?\n]+$/gm)?.map(sentence => sentence.trim()).filter(Boolean) || [];
-  if (!sentences.length) throw new Error('No sentences were found.');
+  const found = sentences(value).map(sentence => sentence.replace(/\s+/g, ' '));
+  if (!found.length) throw new Error('No sentences were found.');
   const frequencies = new Map();
-  for (const word of words(value.toLowerCase())) if (!stopwords.has(word) && word.length > 2) frequencies.set(word, (frequencies.get(word) || 0) + 1);
-  const scored = sentences.map((sentence, index) => {
+  for (const word of words(value.toLowerCase())) if (!stopwords.has(word) && isKeyword(word)) frequencies.set(word, (frequencies.get(word) || 0) + 1);
+  const scored = found.map((sentence, index) => {
     const tokens = words(sentence.toLowerCase()).filter(word => !stopwords.has(word));
     const score = tokens.reduce((sum, word) => sum + (frequencies.get(word) || 0), 0) / Math.max(1, tokens.length);
     return { sentence, index, score };
   });
   const chosen = [...scored].sort((a, b) => b.score - a.score).slice(0, Number(count)).sort((a, b) => a.index - b.index);
   const keywords = [...frequencies.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([word]) => word);
-  return { stats: { Sentences: sentences.length, Kept: chosen.length }, text: chosen.map(item => item.sentence).join(' '), note: 'Keywords: ' + (keywords.join(', ') || 'none') };
+  return { stats: { Sentences: found.length, Kept: chosen.length }, text: chosen.map(item => item.sentence).join(' ').replace(/(?<=[。！？][」』”’）]*) /g, ''), note: 'Keywords: ' + (keywords.join(', ') || 'none') };
 });
 tools['keyword-extractor'] = tool('Rank keywords by TF in one text, or TF-IDF across documents separated by ---DOC---.', [choice('mode', 'Mode', ['Single text (TF)', 'Multiple documents (TF-IDF)']), input, number('count', 'Keywords', 15, { min: 1, max: 100 })], ({ mode, input: value, count }) => {
-  const termsOf = text => words(text.toLowerCase()).filter(word => !stopwords.has(word) && word.length > 2);
+  const termsOf = text => words(text.toLowerCase()).filter(word => !stopwords.has(word) && isKeyword(word));
   if (mode === 'Single text (TF)') {
     const frequencies = new Map();
     for (const word of termsOf(value)) frequencies.set(word, (frequencies.get(word) || 0) + 1);
@@ -257,17 +313,20 @@ tools['keyword-extractor'] = tool('Rank keywords by TF in one text, or TF-IDF ac
   });
   return { stats: { Documents: documents.length }, table: { headers: ['Keyword', 'TF-IDF score', 'Document'], rows } };
 });
+const matching = pattern => value => value.match(pattern) || [];
 const extractorSpecs = [
-  ['extract-dates', 'Find dates (ISO and common written forms) in text.', /(?:\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b|\b\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}\b|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+\d{4}\b)/gi, 'Date'],
-  ['extract-ips', 'Extract IPv4 and IPv6 addresses from text.', /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b|\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*\b|\b::1\b|\bfe80:[^\s]*/gi, 'Address'],
-  ['extract-mac-addresses', 'Extract MAC addresses from text.', /\b(?:[0-9A-Fa-f]{2}[:.-]){5}[0-9A-Fa-f]{2}\b/g, 'MAC address'],
-  ['extract-uuids', 'Extract UUIDs from text.', /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, 'UUID'],
-  ['extract-hex-colors', 'Extract hex color codes (#RGB, #RRGGBB, #RGBA, #RRGGBBAA) from text.', /#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b/gi, 'Color'],
+  ['extract-dates', 'Find dates (ISO and common written forms) in text.', value => values(findDates(value)), 'Date', 'Dates'],
+  ['extract-ips', 'Extract IPv4 and IPv6 addresses from text.', value => values(findIPs(value)), 'Address', 'Addresses'],
+  ['extract-mac-addresses', 'Extract MAC addresses from text.', value => values(findMACs(value)), 'MAC address', 'MAC addresses'],
+  ['extract-uuids', 'Extract UUIDs from text.', matching(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi), 'UUID', 'UUIDs'],
+  ['extract-hex-colors', 'Extract hex color codes (#RGB, #RRGGBB, #RGBA, #RRGGBBAA) from text.', matching(/#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b/gi), 'Color', 'Colors'],
 ];
-for (const [id, description, pattern, label] of extractorSpecs) {
+for (const [id, description, find, label, plural] of extractorSpecs) {
   tools[id] = tool(description, [input], ({ input: value }) => {
-    const found = [...new Set(value.match(pattern) || [])];
-    return { stats: { [label + 's found']: found.length }, table: found.length ? { headers: [label, 'Count'], rows: found.map(item => [item, value.split(item).length - 1]) } : undefined, text: found.length ? found.join('\n') : `No ${label.toLowerCase()}s were found.` };
+    const counts = new Map();
+    for (const item of find(value)) counts.set(item, (counts.get(item) || 0) + 1);
+    const none = 'No ' + (/^[A-Z]{2}/.test(plural) ? plural : plural.toLowerCase()) + ' were found.';
+    return { stats: { [plural + ' found']: counts.size }, table: counts.size ? { headers: [label, 'Count'], rows: [...counts] } : undefined, text: counts.size ? [...counts.keys()].join('\n') : none };
   }, { live: true });
 }
 tools['bulk-replace-csv'] = tool('Apply many find-and-replace pairs (one "find => replacement" per line, or CSV pairs).', [input, text('pairs', 'Pairs, one per line', 'LocalKit => LocalKit Pro\nfast => rapid')], ({ input: value, pairs }) => {
@@ -402,7 +461,7 @@ tools['html-article-extractor'] = tool('Extract the main article from a saved HT
   const clean = purifier.sanitize(article.innerHTML, { USE_PROFILES: { html: true } });
   const markdown = (await htmlToMarkdown(clean, { codeBlockStyle: 'indented' })).trim() + '\n';
   if (!markdown.trim()) throw new Error('No article content was found in this HTML.');
-  return { text: markdown, files: [download('article.md', markdown, 'text/markdown')], stats: { 'Article words': words(markdown).length } };
+  return { text: markdown, files: [download('article.md', markdown, 'text/markdown')], stats: { 'Article words': countWords(markdown) } };
 });
 tools['html-table-extractor'] = tool('Extract every table from a saved HTML page as CSV files.', [text('input', 'HTML', '<table><tr><th>Name</th><th>Score</th></tr><tr><td>Ada</td><td>8</td></tr></table>'), files('.html,.htm', false, 'Open saved HTML file')], async ({ input, files: chosen }) => {
   const source = chosen?.[0] ? await chosen[0].text() : input;
