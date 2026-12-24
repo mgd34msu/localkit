@@ -16,25 +16,43 @@ export async function gunzipParts(bytes) {
   const out = { data: new Uint8Array(Math.max(1024, bytes.length * 4)), length: 0 };
   let at = 0, pausedAt = 0;
   while (isGzip(bytes.subarray(at))) {
-    const flags = bytes[at + 3], start = out.length;
-    if (flags & 0xe0) throw new Error(DAMAGED);
-    at += 10;
-    if (flags & 4) at += 2 + (bytes[at] | bytes[at + 1] << 8);
-    for (const flag of [8, 16]) if (flags & flag) { while (at < bytes.length && bytes[at]) at++; at++; }
-    if (flags & 2) at += 2;
-    at = inflate(bytes, at, out);
-    if (at + 8 > bytes.length) throw new Error(CUT);
-    const trailer = new DataView(bytes.buffer, bytes.byteOffset + at, 8);
-    if (trailer.getUint32(4, true) !== (out.length - start) % 2 ** 32 || trailer.getUint32(0, true) !== crc32(out.data.subarray(start, out.length))) throw new Error(DAMAGED);
-    at += 8;
+    at = gunzipPart(bytes, at, out);
     if (out.length - pausedAt > 2 ** 24) { pausedAt = out.length; await new Promise(resolve => setTimeout(resolve)); }
   }
   const rest = bytes.subarray(at);
   return { bytes: out.data.slice(0, out.length), ignored: rest.every(byte => byte === 0) ? 0 : rest.length };
 }
+// Reads one gzip part at `at`, appends its data to `out` and returns the position after it.
+function gunzipPart(bytes, at, out) {
+  const flags = bytes[at + 3], start = out.length;
+  if (flags & 0xe0) throw new Error(DAMAGED);
+  at += 10;
+  if (flags & 4) at += 2 + (bytes[at] | bytes[at + 1] << 8);
+  for (const flag of [8, 16]) if (flags & flag) { while (at < bytes.length && bytes[at]) at++; at++; }
+  if (flags & 2) at += 2;
+  at = inflate(bytes, at, out);
+  if (at + 8 > bytes.length) throw new Error(CUT);
+  const trailer = new DataView(bytes.buffer, bytes.byteOffset + at, 8);
+  if (trailer.getUint32(4, true) !== (out.length - start) % 2 ** 32 || trailer.getUint32(0, true) !== crc32(out.data.subarray(start, out.length))) throw new Error(DAMAGED);
+  return at + 8;
+}
+// The same without waiting, for small pieces such as the pages of a Parquet file.
+export function gunzipNow(bytes) {
+  const out = { data: new Uint8Array(Math.max(1024, bytes.length * 4)), length: 0 };
+  let at = 0;
+  if (!isGzip(bytes)) throw new Error('This is not a gzip file.');
+  while (isGzip(bytes.subarray(at))) at = gunzipPart(bytes, at, out);
+  return out.data.slice(0, out.length);
+}
+// Raw deflate data without a header, as in Avro files. Throws when it is cut off or followed by other bytes.
+export function inflateRaw(bytes) {
+  const out = { data: new Uint8Array(Math.max(1024, bytes.length * 4)), length: 0 };
+  if (inflate(bytes, 0, out) !== bytes.length) throw new Error('This compressed data is damaged.');
+  return out.data.slice(0, out.length);
+}
 
 let crcTable;
-function crc32(bytes) {
+export function crc32(bytes) {
   crcTable ??= Uint32Array.from({ length: 256 }, (_, n) => { for (let i = 0; i < 8; i++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n; });
   let crc = -1;
   for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 255] ^ crc >>> 8;

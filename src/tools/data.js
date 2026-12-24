@@ -1,5 +1,7 @@
-import { text, field, files, number, choice, color, toggle, tool, download, pretty, parseList, precision, lines, utf8, decoder, asHex, fromHex, bytesOf, requireFile } from './schema.js';
-import { comparableNumbers, exactNumber, ExactNumber, extent, isBlank, isNested, mapNumbers, meanNumbers, parseJSON as readJSON, parseYAML, readColumn, readNumber, shortInteger, shortIntegers, stringifyJSON, sumNumbers, tidyNumber } from '../shared/numbers.js';
+import { text, field, files, number, choice, color, toggle, tool, download, pretty, parseList, precision, lines, utf8, asHex, fromHex, bytesOf, requireFile } from './schema.js';
+import { commentNote, formatJSONC, formatTOML, formatYAML, joinNotes, jsonToTOMLData, listNames, readINI, tomlToData, writeINI } from '../shared/config-text.js';
+import { cborTags, dateFrom, messagePackTime, parquetValue, plainData, readAvro, readBSON } from '../shared/binary-records.js';
+import { comparableNumbers, exactNumber, ExactNumber, extent, isBlank, isNested, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, stringifyJSON, sumNumbers, tidyNumber } from '../shared/numbers.js';
 
 export const tools = {};
 const jsonInput = [text('input', 'JSON', '', '{"project":"LocalKit","local":true}'), files('.json,.jsonl', false, 'Open JSON file')];
@@ -11,7 +13,7 @@ async function parseJSON(values) {
   return /\.jsonl$/i.test(values.files?.[0]?.name || '') ?
     input.split(/\r?\n/).filter(line => line.trim()).map(line => readJSON(line, { exact: true })) : readJSON(input, { exact: true });
 }
-const json = (description, run, extra = [], options = {}) => tool(description, [...jsonInput, ...extra], async values => run(await parseJSON(values), values), options);
+const json = (description, run, extra = [], options = {}) => tool(description, [...jsonInput, ...extra], async (values, { signal } = {}) => run(await parseJSON(values), values, signal), options);
 const jsonType = value => typeof value === 'bigint' || value instanceof ExactNumber ? 'number' : typeof value;
 const jsonOutput = (data, spacing = 2) => {
   const content = stringifyJSON(data, spacing);
@@ -21,8 +23,8 @@ tools['json-formatter'] = json('Pretty-print JSON with the indentation you prefe
 tools['json-minifier'] = json('Remove unnecessary whitespace from valid JSON.', data => jsonOutput(data, 0));
 tools['json-validator'] = json('Check whether the input is valid JSON.', data => ({ stats: { Status: 'Valid JSON', Type: Array.isArray(data) ? 'Array' : data === null ? 'Null' : jsonType(data) } }));
 tools['json-viewer'] = json('Explore JSON as an expandable tree.', data => ({ tree: data, text: pretty(data) }));
-tools['json-studio'] = json('Inspect, search, format and download JSON.', async (data, { query, indent }) => {
-  const matches = query.trim() ? await jsonPath(data, query) : null;
+tools['json-studio'] = json('Inspect, search, format and download JSON.', async (data, { query, indent }, signal) => {
+  const matches = query.trim() ? await jsonPath(data, query, signal) : null;
   const result = matches ? (matches.length === 1 ? matches[0] : matches) : data;
   return { ...jsonOutput(result, Number(indent)), tree: result };
 }, [field('query', 'Path (optional)', '', 'text', { placeholder: '$.items[*].name' }), choice('indent', 'Indentation', ['2', '4'])]);
@@ -107,26 +109,53 @@ tools['json-unescape'] = tool('Decode a quoted JSON string into plain text.', [t
   if (typeof output !== 'string') throw new Error('Enter a quoted JSON string.');
   return output;
 });
-function jsonPath(source, input) {
+function typedPath(input) {
   const trimmed = input.trim();
-  const typed = trimmed.startsWith('$') ? trimmed : trimmed.startsWith('[') || trimmed.startsWith('.') ? '$' + trimmed : '$.' + trimmed;
-  const { data: value, path } = comparableNumbers(source, typed);
+  return !trimmed || trimmed.startsWith('$') ? trimmed || '$' : trimmed.startsWith('[') || trimmed.startsWith('.') ? '$' + trimmed : '$.' + trimmed;
+}
+// Runs a query in a worker, which stops when the user leaves the tool or when it finishes no record for 4 seconds.
+// Starting it and handing over a large file does not count.
+function pathWorker(request, signal, onProgress) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./jsonpath-worker.js', import.meta.url), { type: 'module' });
-    const timeout = setTimeout(() => finish(new Error('This JSONPath query ran out of time.')), 4000);
-    function finish(error, paths) {
+    let timeout;
+    const stop = () => finish(new Error('Stopped.'));
+    const wait = limit => { clearTimeout(timeout); timeout = setTimeout(() => finish(new Error('This JSONPath query ran out of time.')), limit); };
+    function finish(error, data) {
       clearTimeout(timeout);
       worker.terminate();
+      signal?.removeEventListener('abort', stop);
       if (error) reject(error);
-      else resolve(paths.map(keys => keys.reduce((item, key) => item[key], source)));
+      else resolve(data);
     }
-    worker.onmessage = ({ data }) => finish(data.error && new Error(data.error), data.paths);
+    if (signal?.aborted) { stop(); return; }
+    signal?.addEventListener('abort', stop);
+    worker.onmessage = ({ data }) => {
+      if (data.done === undefined) { finish(data.error && new Error(data.error), data); return; }
+      wait(4000);
+      if (data.done) onProgress?.(data.done);
+    };
     worker.onerror = () => finish(new Error('The JSONPath worker could not start.'));
-    worker.postMessage({ value, path });
+    worker.postMessage(request);
+    wait(60000);
   });
 }
-tools['json-path'] = json('Query JSON with indexes, wildcards, recursive selections and filters.', async (data, { path }) =>
-  jsonOutput(await jsonPath(data, path)), [field('path', 'JSONPath', '$')]);
+async function jsonPath(source, input, signal) {
+  const { data: value, path } = comparableNumbers(source, typedPath(input));
+  const { paths } = await pathWorker({ value, path }, signal);
+  return paths.map(keys => keys.reduce((item, key) => item[key], source));
+}
+// The indexes of the records in which the query finds something. $[?@.score > 8] tests the record itself, or each item
+// of a record that is a list. All other queries start inside the record.
+async function matchingRecords(records, input, signal, onProgress) {
+  const { data, path } = comparableNumbers(records, typedPath(input));
+  const filter = /^\$\s*\[\s*\?/.test(path);
+  // The worker puts each record into an object as `record`, so $ inside the filter has to point there.
+  const filterPath = filter ? '$' + path.slice(1).replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\$/g, token => token === '$' ? '$.record' : token) : '';
+  return (await pathWorker({ records: data, path, filterPath }, signal, onProgress)).kept;
+}
+tools['json-path'] = json('Query JSON with indexes, wildcards, recursive selections and filters.', async (data, { path }, signal) =>
+  jsonOutput(await jsonPath(data, path, signal)), [field('path', 'JSONPath', '$')]);
 function tsType(value, depth = 0) {
   if (value === null) return 'null';
   if (Array.isArray(value)) {
@@ -142,7 +171,7 @@ tools['json-schema'] = json('Validate a JSON payload against a schema.', async (
   const { Validator } = await import('@cfworker/json-schema');
   const rounded = new Set();
   const plain = value => mapNumbers(value, item => { if (typeof item !== 'number') rounded.add(String(item)); return Number(item); });
-  const result = new Validator(plain(readJSON(schema, { exact: true })), '2020-12').validate(plain(data));
+  const result = new Validator(plain(readJSON(schema, { exact: true })), '2020-12', false).validate(plain(data));
   return {
     text: result.valid ? 'Valid against schema.' : pretty(result.errors),
     note: rounded.size ? `Checked with rounded values, because these numbers have too many digits to compare exactly: ${[...rounded].slice(0, 5).join(', ')}${rounded.size > 5 ? ` and ${rounded.size - 5} more` : ''}.` : undefined,
@@ -561,219 +590,118 @@ tools['outlier-detector'] = csvTool('Flag outlier rows in a numeric column by IQ
   };
 }, [field('column', 'Numeric column', 'Score'), choice('method', 'Method', ['IQR', 'Z-score (3σ)'])], { extra: 'keep' });
 
-tools['ndjson-filter'] = tool('Filter JSON Lines records with a JSONPath expression.', [text('input', 'JSON Lines', '{"name":"Ada","score":8}\n{"name":"Lin","score":12}\n{"name":"Mo","score":4}'), files('.jsonl,.ndjson', false, 'Open JSON Lines file'), field('path', 'JSONPath (keep records with any match)', '$[?@.score > 8]')], async ({ input, files: chosen, path }) => {
-  const source = chosen?.[0] ? await chosen[0].text() : input;
-  const records = source.split(/\r?\n/).filter(line => line.trim()).map((line, index) => {
-    try { return readJSON(line, { exact: true }); } catch { throw new Error('Line ' + (index + 1) + ' is not valid JSON.'); }
+tools['ndjson-filter'] = tool('Filter JSON Lines records with a JSONPath expression.', [text('input', 'JSON Lines', '{"name":"Ada","score":8}\n{"name":"Lin","score":12}\n{"name":"Mo","score":4}'), files('.jsonl,.ndjson', false, 'Open JSON Lines file'), field('path', 'JSONPath (keep records with any match)', '$[?@.score > 8]')], async (values, { signal, progress } = {}) => {
+  const records = [];
+  (await getInput(values)).replace(/^\ufeff/, '').split(/\r?\n/).forEach((line, index) => {
+    if (!line.trim()) return;
+    try { records.push(readJSON(line, { exact: true })); } catch { throw new Error('Line ' + (index + 1) + ' is not valid JSON.'); }
   });
-  const kept = [];
-  for (const record of records) {
-    const query = path.trim() || '$';
-    let matches = await jsonPath(record, query);
-    if (!matches?.length && query.startsWith('$[')) matches = await jsonPath([record], query);
-    if (matches?.length) kept.push(record);
-  }
+  const count = value => value.toLocaleString('en');
+  const kept = (await matchingRecords(records, values.path, signal, done => progress?.(`${count(done)} of ${count(records.length)} records checked…`))).map(index => records[index]);
   const output = kept.map(record => stringifyJSON(record)).join('\n') + (kept.length ? '\n' : '');
-  return { stats: { Records: records.length, Kept: kept.length }, text: output, files: [download('filtered.jsonl', output, 'text/plain')], tree: records.length === 1 ? kept[0] : undefined };
+  return { stats: { Records: records.length, Kept: kept.length }, text: output, files: [download('filtered.jsonl', output, 'text/plain')], ...(records.length === 1 && kept.length ? { tree: kept[0] } : {}) };
 });
-tools['jsonc-formatter'] = tool('Format JSONC: JSON with comments and trailing commas.', [text('input', 'JSONC', '{\n  // application settings\n  "name": "LocalKit",\n  "features": [\n    "fast",\n    "offline",\n  ],\n}'), choice('mode', 'Mode', ['Format', 'Minify'])], ({ input, mode }) => {
-  let cleaned = '', inString = false, escaped = false;
-  for (let i = 0; i < input.length; i++) {
-    const char = input[i];
-    if (inString) {
-      cleaned += char;
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') inString = false;
-      continue;
-    }
-    if (char === '"') { inString = true; cleaned += char; continue; }
-    if (char === '/' && input[i + 1] === '/') { while (i < input.length && input[i] !== '\n') i++; cleaned += '\n'; continue; }
-    if (char === '/' && input[i + 1] === '*') { const end = input.indexOf('*/', i + 2); if (end < 0) throw new Error('Unterminated block comment.'); i = end + 1; continue; }
-    cleaned += char;
+tools['jsonc-formatter'] = tool('Format JSONC: JSON with comments and trailing commas. Comments stay, trailing commas are removed.', [text('input', 'JSONC', '{\n  // application settings\n  "name": "LocalKit",\n  "features": [\n    "fast",\n    "offline",\n  ],\n}'), choice('mode', 'Mode', ['Format', 'Minify'])], ({ input, mode }) => {
+  const { text, removed } = formatJSONC(input, { minify: mode === 'Minify' });
+  return { text, note: removed ? `Minified JSON is one line, so ${removed} ${removed === 1 ? 'comment was' : 'comments were'} left out.` : undefined };
+});
+tools['yaml-studio'] = tool('Inspect YAML as a tree, query it with JSONPath, and re-emit it formatted. Comments stay when no path is given.', [text('input', 'YAML', 'project: LocalKit\nfeatures:\n  - offline\n  - fast\nowner:\n  name: Ada\n  team: core\n'), files('.yaml,.yml', false, 'Open YAML file'), field('query', 'Path (optional)', '', 'text', { placeholder: '$.owner.name' }), choice('indent', 'Indent', ['2', '4'])], async (values, { signal } = {}) => {
+  const { query, indent } = values;
+  const { data, several, count, text: formatted, comments, lost } = await formatYAML(await getInput(values), { indent: Number(indent) });
+  let result = data, output = formatted, tree, note = lost ? `${lost} ${lost === 1 ? 'comment' : 'comments'} could not be kept.` : '';
+  if (query?.trim()) {
+    const matches = await jsonPath(data, query, signal);
+    result = matches.length === 1 ? matches[0] : matches;
+    output = (await import('yaml')).stringify(result, { indent: Number(indent) });
+    note = comments ? 'The result of a path has no comments. Leave the path empty to format the whole file with its comments.' : '';
   }
-  cleaned = cleaned.replace(/,(\s*[}\]])/g, '$1');
-  const data = readJSON(cleaned, { exact: true });
-  return mode === 'Minify' ? stringifyJSON(data) : pretty(data) + '\n';
+  try { tree = { tree: plainData(result, { loops: true }) }; } catch { note = joinNotes(note, 'The tree is left out, because this data is nested too deeply.'); }
+  return {
+    ...(several ? { stats: { Documents: count } } : {}), ...tree, text: output, files: [download('data.yaml', output, 'text/yaml')],
+    note: joinNotes(several && query?.trim() && `This file has ${count} documents. $[0] is the first one.`, note),
+  };
 });
-tools['yaml-studio'] = tool('Inspect YAML as a tree, query it with JSONPath, and re-emit it formatted.', [text('input', 'YAML', 'project: LocalKit\nfeatures:\n  - offline\n  - fast\nowner:\n  name: Ada\n  team: core\n'), files('.yaml,.yml', false, 'Open YAML file'), field('query', 'Path (optional)', '', 'text', { placeholder: '$.owner.name' }), choice('indent', 'Indent', ['2', '4'])], async ({ input, files: chosen, query, indent }) => {
-  const yaml = await import('yaml');
-  const source = chosen?.[0] ? await chosen[0].text() : input;
-  const data = await parseYAML(source, { maxAliasCount: 100 });
-  const matches = query?.trim() ? await jsonPath(data, query) : null;
-  const result = matches ? (matches.length === 1 ? matches[0] : matches) : data;
-  const output = yaml.stringify(result, { indent: Number(indent) });
-  return { tree: result, text: output, files: [download('data.yaml', output, 'text/yaml')] };
-});
-tools['toml-converter'] = tool('Convert between TOML and JSON, or format TOML.', [text('input', 'TOML', '[owner]\nname = "Ada"\nteam = "core"\n\n[server]\nhost = "127.0.0.1"\nport = 8080\ntls = true\n'), choice('mode', 'Mode', ['TOML to JSON', 'JSON to TOML', 'Format TOML']), files('.toml', false, 'Open TOML file')], async ({ input, mode, files: chosen }) => {
+tools['toml-converter'] = tool('Convert between TOML and JSON, or format TOML and keep its comments.', [text('input', 'TOML', '[owner]\nname = "Ada"\nteam = "core"\n\n[server]\nhost = "127.0.0.1"\nport = 8080\ntls = true\n'), choice('mode', 'Mode', ['TOML to JSON', 'JSON to TOML', 'Format TOML']), files('.toml', false, 'Open TOML file')], async values => {
   const { parse, stringify } = await import('smol-toml');
-  const source = chosen?.[0] ? await chosen[0].text() : input;
-  if (mode === 'JSON to TOML') {
-    const out = stringify(readJSON(source));
-    return { text: out, files: [download('data.toml', out, 'text/plain')] };
+  const source = await getInput(values);
+  const result = (name, output, type, more) => ({ text: output, files: [download(name, output, type)], ...more });
+  if (values.mode === 'JSON to TOML') {
+    const { data, missing, texts, finish } = jsonToTOMLData(source);
+    return result('data.toml', finish(stringify(data, { numbersAsFloat: true })), 'text/plain', { note: joinNotes(
+      missing.length && `TOML has no null, so these keys were left out: ${listNames(missing)}.`,
+      texts.length && `Whole numbers of more than 64 bits do not fit into TOML and were written as text: ${listNames(texts)}.`,
+    ) });
   }
-  const data = parse(source, { integersAsBigInt: 'asNeeded' });
-  if (mode === 'Format TOML') {
-    const out = stringify(data);
-    return { text: out, files: [download('data.toml', out, 'text/plain')] };
-  }
-  return { tree: data, text: pretty(data), files: [download('data.json', pretty(data), 'application/json')] };
+  const parsed = parse(source, { integersAsBigInt: true }), formatted = formatTOML(source);
+  if (values.mode === 'Format TOML') return result('data.toml', formatted.text, 'text/plain');
+  const texts = [], tree = tomlToData(parsed, texts);
+  return result('data.json', pretty(tree), 'application/json', { tree, note: joinNotes(
+    texts.length && `JSON has no inf and nan, so they were written as text: ${listNames(texts)}.`,
+    /\d:\d\d:\d\d\.\d{3}\d*[1-9]/.test(source) && 'Times are shown to the millisecond.',
+    commentNote(formatted.comments, 'JSON'),
+  ) });
 });
 tools['ini-converter'] = tool('Convert INI files to and from JSON.', [text('input', 'INI', '[server]\nhost = 127.0.0.1\nport = 8080\n\n[ui]\ntheme = dark\n'), choice('mode', 'Mode', ['INI to JSON', 'JSON to INI'])], ({ input, mode }) => {
   if (mode === 'JSON to INI') {
-    const data = readJSON(input);
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Enter a JSON object.');
-    const linesOut = [];
-    const scalars = Object.entries(data).filter(([, value]) => value === null || typeof value !== 'object');
-    for (const [key, value] of scalars) linesOut.push(`${key} = ${value}`);
-    for (const [section, values] of Object.entries(data).filter(([, value]) => value && typeof value === 'object' && !Array.isArray(value))) {
-      if (linesOut.length) linesOut.push('');
-      linesOut.push('[' + section + ']');
-      for (const [key, value] of Object.entries(values)) linesOut.push(`${key} = ${value && typeof value === 'object' ? stringifyJSON(value) : value}`);
-    }
-    const out = linesOut.join('\n') + '\n';
-    return { text: out, files: [download('config.ini', out, 'text/plain')] };
+    const { text: output, quoted, nulls } = writeINI(readJSON(input, { exact: true }));
+    return { text: output, files: [download('config.ini', output, 'text/plain')], note: joinNotes(
+      nulls.length && `INI has no null, so it was written as the word null: ${listNames(nulls)}.`,
+      quoted.length && `INI values are a single line, so these were written as JSON text, with \\n for a line break: ${listNames(quoted)}.`,
+    ) };
   }
-  const root = {};
-  let current = root;
-  for (const raw of lines(input)) {
-    const line = raw.trim();
-    if (!line || line.startsWith(';') || line.startsWith('#')) continue;
-    const section = line.match(/^\[(.+)\]$/);
-    if (section) { current = {}; root[section[1].trim()] = current; continue; }
-    const pair = line.match(/^([^=]+?)\s*=\s*(.*)$/);
-    if (!pair) throw new Error(`INI line is not KEY=value: "${line}"`);
-    const rawValue = pair[2].trim().replace(/^['"]|['"]$/g, '');
-    current[pair[1].trim()] = /^-?\d+$/.test(rawValue) ? exactNumber(rawValue) : rawValue === 'true' ? true : rawValue === 'false' ? false : rawValue;
-  }
-  return { tree: root, text: pretty(root), files: [download('config.json', pretty(root), 'application/json')] };
+  const { data, comments, repeated } = readINI(input);
+  return { tree: data, text: pretty(data), files: [download('config.json', pretty(data), 'application/json')], note: joinNotes(
+    repeated.length && `These keys appear more than once, and only the last value was kept: ${listNames(repeated)}.`,
+    commentNote(comments, 'JSON'),
+  ) };
 });
 
-tools['avro-inspector'] = tool('Decode an Avro object container file (.avro) to JSON. Supports primitive, record, enum, array, map, and union schemas.', [files('.avro', false, 'Choose an Avro file')], async ({ files: chosen }) => {
-  const file = requireFile(chosen, 'Avro file');
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  if (String.fromCharCode(...bytes.subarray(0, 4)) !== 'Obj\x01') throw new Error('Not an Avro object container file.');
-  let pos = 4;
-  const need = n => { if (pos + n > bytes.length) throw new Error('Unexpected end of Avro data.'); };
-  const readExactLong = () => {
-    let shift = 0n, result = 0n, byte;
-    do { need(1); byte = bytes[pos++]; result |= BigInt(byte & 0x7f) << shift; shift += 7n; } while (byte & 0x80);
-    return shortInteger((result >> 1n) ^ -(result & 1n));
-  };
-  const readLong = () => Number(readExactLong());
-  const readBytes = () => { const len = readLong(); need(len); const out = bytes.subarray(pos, pos + len); pos += len; return out; };
-  const readString = () => decoder.decode(readBytes());
-  const decode = schema => {
-    if (typeof schema === 'string') schema = { type: schema };
-    switch (schema.type) {
-      case 'null': return null;
-      case 'boolean': need(1); return bytes[pos++] === 1;
-      case 'int': case 'long': return readExactLong();
-      case 'float': { need(4); const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 4).getFloat32(0, true); pos += 4; return v; }
-      case 'double': { need(8); const v = new DataView(bytes.buffer, bytes.byteOffset + pos, 8).getFloat64(0, true); pos += 8; return v; }
-      case 'bytes': return asHex(readBytes());
-      case 'fixed': { need(schema.size); const out = bytes.subarray(pos, pos + schema.size); pos += schema.size; return asHex(out); }
-      case 'string': return readString();
-      case 'enum': { const idx = readLong(); return (schema.symbols || [])[idx] ?? idx; }
-      case 'array': {
-        const out = [];
-        let count = readLong();
-        while (count > 0) { for (let i = 0; i < count; i++) out.push(decode(schema.items)); count = readLong(); }
-        return out;
-      }
-      case 'map': {
-        const out = {};
-        let count = readLong();
-        while (count > 0) { for (let i = 0; i < count; i++) out[readString()] = decode(schema.values); count = readLong(); }
-        return out;
-      }
-      case 'union': { const idx = readLong(); return decode(schema[idx]); }
-      case 'record': { const out = {}; for (const entry of schema.fields) out[entry.name] = decode(entry.type); return out; }
-      default: throw new Error('Unsupported Avro type: ' + schema.type);
-    }
-  };
-  const meta = {};
-  let count = readLong();
-  while (count > 0) { for (let i = 0; i < count; i++) meta[readString()] = readBytes(); count = readLong(); }
-  if (!meta['avro.schema']) throw new Error('Avro header has no avro.schema metadata.');
-  const sync = bytes.subarray(pos, pos + 16); pos += 16;
-  const schema = JSON.parse(decoder.decode(meta['avro.schema']));
-  const records = [];
-  while (pos < bytes.length) {
-    const n = readLong(), size = readLong(), end = pos + size;
-    for (let i = 0; i < n; i++) records.push(decode(schema));
-    pos = end;
-    for (let i = 0; i < 16; i++) if (bytes[pos + i] !== sync[i]) throw new Error('Avro sync marker mismatch.');
-    pos += 16;
-  }
-  return { stats: { Records: records.length, 'Schema type': schema.type }, text: pretty(records) };
+tools['avro-inspector'] = tool('Decode an Avro object container file (.avro) to JSON. Supports primitive, record, enum, array, map, and union schemas, and files packed with deflate, snappy or zstandard.', [files('.avro', false, 'Choose an Avro file')], async ({ files: chosen }) => {
+  const { schema, codec, records } = await readAvro(await bytesOf(requireFile(chosen, 'Avro file')));
+  const type = Array.isArray(schema) ? 'union' : typeof schema === 'string' ? schema : typeof schema.type === 'string' ? schema.type : schema.type?.type;
+  return { stats: { Records: records.length, 'Schema type': type, ...(codec === 'null' ? {} : { Compression: codec }) }, text: pretty(plainData(records)) };
 });
-tools['bson-viewer'] = tool('Decode a BSON document to JSON.', [files('.bson', false, 'Choose a BSON file')], async ({ files: chosen }) => {
-  const file = requireFile(chosen, 'BSON file');
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let pos = 0;
-  const readCString = () => { let end = pos; while (end < bytes.length && bytes[end] !== 0) end++; const s = decoder.decode(bytes.subarray(pos, end)); pos = end + 1; return s; };
-  const readBsonString = () => { const len = view.getInt32(pos, true); pos += 4; const s = decoder.decode(bytes.subarray(pos, pos + len - 1)); pos += len; return s; };
-  const readValue = type => {
-    switch (type) {
-      case 0x01: { const v = view.getFloat64(pos, true); pos += 8; return v; }
-      case 0x02: case 0x0d: return readBsonString();
-      case 0x03: return readDocument();
-      case 0x04: { const sub = readDocument(); return Object.keys(sub).sort((a, b) => Number(a) - Number(b)).map(k => sub[k]); }
-      case 0x05: { const len = view.getInt32(pos, true); pos += 4; pos++; const out = bytes.subarray(pos, pos + len); pos += len; return asHex(out); }
-      case 0x06: return null;
-      case 0x07: { const out = bytes.subarray(pos, pos + 12); pos += 12; return asHex(out); }
-      case 0x08: return bytes[pos++] === 1;
-      case 0x09: { const v = new Date(Number(view.getBigInt64(pos, true))); pos += 8; return v.toISOString(); }
-      case 0x0a: return null;
-      case 0x0b: { const pattern = readCString(), flags = readCString(); return `/${pattern}/${flags}`; }
-      case 0x0f: { const startPos = pos; const total = view.getInt32(pos, true); pos += 4; const s = readBsonString(); pos = startPos + total; return s; }
-      case 0x10: { const v = view.getInt32(pos, true); pos += 4; return v; }
-      case 0x11: { const low = view.getUint32(pos, true), high = view.getUint32(pos + 4, true); pos += 8; return `${high}:${low}`; }
-      case 0x12: { const v = shortInteger(view.getBigInt64(pos, true)); pos += 8; return v; }
-      case 0x13: { const out = bytes.subarray(pos, pos + 16); pos += 16; return asHex(out); }
-      case 0xff: return 'MinKey';
-      case 0x7f: return 'MaxKey';
-      default: throw new Error('Unsupported BSON type 0x' + type.toString(16));
-    }
-  };
-  const readDocument = () => {
-    const len = view.getInt32(pos, true);
-    const end = pos + len;
-    pos += 4;
-    const out = {};
-    while (pos < end - 1) {
-      const type = bytes[pos++];
-      const name = readCString();
-      out[name] = readValue(type);
-    }
-    pos = end;
-    return out;
-  };
-  const document = readDocument();
-  return { stats: { Keys: Object.keys(document).length }, text: pretty(document) };
+tools['bson-viewer'] = tool('Decode a BSON file to JSON: one document, or several as mongodump writes them.', [files('.bson', false, 'Choose a BSON file')], async ({ files: chosen }) => {
+  const documents = readBSON(await bytesOf(requireFile(chosen, 'BSON file')));
+  if (!documents.length) return { stats: { Documents: 0 }, note: 'This file is empty. It holds no documents.', text: '[]' };
+  const single = documents.length === 1;
+  return { stats: single ? { Keys: Object.keys(documents[0]).length } : { Documents: documents.length }, text: pretty(plainData(single ? documents[0] : documents)) };
 });
-tools['msgpack-viewer'] = tool('Decode a MessagePack file or hex string to JSON.', [text('input', 'Hex (used when no file is chosen)', '82a46e616d65a3416461a573636f726508'), files('.msgpack,.mp,.bin', false, 'Open MessagePack file')], async ({ input, files: chosen }) => {
-  const { decode } = await import('@msgpack/msgpack');
+const decodedResult = (data, bytes) => {
+  const tree = plainData(data), content = pretty(tree);
+  return { tree, text: content, files: [download('data.json', content, 'application/json')], stats: { Bytes: bytes.length } };
+};
+async function hexOrFile({ input, files: chosen }) {
   const bytes = chosen?.[0] ? await bytesOf(chosen[0]) : fromHex(input);
-  let data;
-  const mapKeyConverter = key => {
-    if (typeof key === 'string' || typeof key === 'number') return key;
-    if (typeof key === 'bigint') return String(key);
-    throw new Error('The type of key must be string or number but ' + typeof key);
+  if (!bytes.length) throw new Error(chosen?.[0] ? 'This file is empty.' : 'Enter hexadecimal bytes or choose a file.');
+  return bytes;
+}
+tools['msgpack-viewer'] = tool('Decode a MessagePack file or hex string to JSON.', [text('input', 'Hex (used when no file is chosen)', '82a46e616d65a3416461a573636f726508'), files('.msgpack,.mp,.bin', false, 'Open MessagePack file')], async values => {
+  const { decode, ExtensionCodec, EXT_TIMESTAMP } = await import('@msgpack/msgpack');
+  // The package cuts times to milliseconds.
+  const extensionCodec = new ExtensionCodec();
+  extensionCodec.register({ type: EXT_TIMESTAMP, encode: () => null, decode: messagePackTime });
+  const bytes = await hexOrFile(values);
+  // The package puts maps into objects, where 1 and "1" are the same key. So each key gets its own name there: s and
+  // the text, or k and its place in `keys`. restore() makes a Map of each of these objects.
+  const keys = [], mapKeyConverter = key => typeof key === 'string' ? 's' + key : 'k' + (keys.push(key) - 1);
+  const restore = (value, depth = 0) => {
+    if (depth > 500) return value;
+    if (Array.isArray(value)) return value.map(item => restore(item, depth + 1));
+    if (!value || Object.getPrototypeOf(value) !== Object.prototype) return value;
+    return new Map(Object.entries(value).map(([name, item]) => [name[0] === 's' ? name.slice(1) : restore(keys[name.slice(1)], depth + 1), restore(item, depth + 1)]));
   };
-  try { data = shortIntegers(decode(bytes, { useBigInt64: true, mapKeyConverter })); } catch (error) { throw new Error('MessagePack decode failed: ' + error.message); }
-  const serializable = readJSON(stringifyJSON(data, 0, value => value instanceof Uint8Array ? asHex(value) : value));
-  return { tree: serializable, text: pretty(serializable), files: [download('data.json', pretty(serializable), 'application/json')], stats: { Bytes: bytes.length } };
-});
-tools['cbor-viewer'] = tool('Decode a CBOR file or hex string to JSON.', [text('input', 'Hex (used when no file is chosen)', 'a2646e616d65634164616573636f726508'), files('.cbor,.bin', false, 'Open CBOR file')], async ({ input, files: chosen }) => {
-  const { decode } = await import('cbor-x');
-  const bytes = chosen?.[0] ? await bytesOf(chosen[0]) : fromHex(input);
   let data;
-  try { data = decode(bytes); } catch (error) { throw new Error('CBOR decode failed: ' + error.message); }
-  const serializable = JSON.parse(JSON.stringify(data, (key, value) => typeof value === 'bigint' ? value.toString() + 'n' : value instanceof Uint8Array ? asHex(value) : value));
-  return { tree: serializable, text: pretty(serializable), files: [download('data.json', pretty(serializable), 'application/json')], stats: { Bytes: bytes.length } };
+  try { data = restore(decode(bytes, { useBigInt64: true, mapKeyConverter, extensionCodec })); } catch (error) { throw new Error('MessagePack decode failed: ' + error.message); }
+  return decodedResult(data, bytes);
+});
+tools['cbor-viewer'] = tool('Decode a CBOR file or hex string to JSON.', [text('input', 'Hex (used when no file is chosen)', 'a2646e616d65634164616573636f726508'), files('.cbor,.bin', false, 'Open CBOR file')], async values => {
+  const { Decoder, addExtension } = await import('cbor-x');
+  cborTags.forEach(addExtension);
+  const bytes = await hexOrFile(values);
+  let data;
+  try { data = new Decoder({ useRecords: false, mapsAsObjects: false }).decode(bytes); } catch (error) { throw new Error('CBOR decode failed: ' + error.message); }
+  return decodedResult(data, bytes);
 });
 function spreadsheetCell(cell) {
   if (cell === null || cell === undefined) return '';
@@ -816,40 +744,103 @@ tools['sqlite-viewer'] = tool('Open a SQLite database read-only, browse tables, 
   const file = requireFile(chosen, 'SQLite database');
   const [{ default: initSqlJs }, { default: wasmUrl }] = await Promise.all([import('sql.js'), import('sql.js/dist/sql-wasm.wasm?url')]);
   const SQL = await initSqlJs({ locateFile: () => wasmUrl });
-  const db = new SQL.Database(new Uint8Array(await file.arrayBuffer()));
+  const db = new SQL.Database(await bytesOf(file));
   try {
-    const tables = db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")[0]?.values.map(row => String(row[0])) || [];
-    if (!tables.length) throw new Error('The database contains no tables.');
-    const sql = query.trim() || `SELECT * FROM "${tables[0].replaceAll('"', '""')}" LIMIT 500`;
-    let results;
-    try { results = db.exec(sql, undefined, { useBigInt: true }); } catch (error) { throw new Error('SQL error: ' + error.message); }
-    const first = results[0];
-    const rows = (first?.values || []).map(row => row.map(cell => cell === null ? '' : String(cell)));
-    const allText = results.map(result => result.columns.join('\t') + '\n' + result.values.map(row => row.join('\t')).join('\n')).join('\n\n');
-    const { default: Papa } = await import('papaparse').catch(() => ({}));
-    const csv = Papa?.unparse ? Papa.unparse([first?.columns || [], ...rows]) : allText;
-    return { stats: { Tables: tables.length, 'Table list': tables.join(', '), Rows: rows.length }, table: first ? { headers: first.columns, rows } : undefined, text: first ? undefined : allText || 'Query executed with no result rows.', files: first ? [download('query-result.csv', csv, 'text/csv')] : [] };
+    let names;
+    try { names = db.exec("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name")[0]?.values || []; }
+    catch (error) { throw new Error('This file could not be read as a SQLite database: ' + error.message); }
+    const [tables, views] = ['table', 'view'].map(type => names.filter(row => row[0] === type).map(row => String(row[1])));
+    const typed = query.trim(), waiting = [...tables, ...views], unread = [];
+    if (!typed && !waiting.length) throw new Error('The database contains no tables or views.');
+    const execute = sql => { try { return db.exec(sql, undefined, { useBigInt: true }); } catch (error) { throw new Error('SQL error: ' + error.message); } };
+    let results = typed ? execute(typed) : null, opened;
+    while (!results && waiting.length) {
+      opened = waiting.shift();
+      try { results = execute(`SELECT * FROM "${opened.replaceAll('"', '""')}" LIMIT 501`); }
+      catch (error) {
+        // A virtual table can need a module that this SQLite lacks, such as fts5, and a view a table that is gone.
+        // Virtual tables keep internal data in tables such as name_config, so those come last.
+        const [, reason] = /^SQL error: (no such .*)/s.exec(error.message) || [], internal = name => name.startsWith(opened + '_');
+        if (!reason) throw error;
+        unread.push(`${opened} (${reason})`);
+        waiting.sort((a, b) => internal(a) - internal(b));
+      }
+    }
+    const first = results?.[0], limited = !typed && first?.values.length > 500;
+    if (limited) first.values.pop();
+    const rows = (first?.values || []).map(row => row.map(cell => cell === null ? '' : cell instanceof Uint8Array ? '0x' + asHex(cell) : String(cell)));
+    const stats = { Tables: tables.length, 'Table list': tables.join(', '), ...(views.length ? { Views: views.length, 'View list': views.join(', ') } : {}), Rows: rows.length };
+    const unreadNote = unread.length && `Cannot be read here: ${listNames(unread)}.${results ? ` ${opened} was opened instead.` : ''}`;
+    if (!first) return { stats, ...(results ? { text: 'Query executed with no result rows.' } : {}), files: [], note: unreadNote || undefined };
+    const { default: Papa } = await import('papaparse');
+    const note = joinNotes(
+      unreadNote,
+      limited && `Only the first 500 rows of ${opened} were read. Type a query to read others.`,
+      results.length > 1 && `The query gave ${results.length} results. Only the first one is shown.`,
+    );
+    return { stats, table: { headers: first.columns, rows }, files: [download('query-result.csv', Papa.unparse([first.columns, ...rows]), 'text/csv')], note };
   } finally { db.close(); }
 });
-tools['parquet-viewer'] = tool('Preview a Parquet file as a table and export CSV.', [files('.parquet,.pq', false, 'Choose a Parquet file')], async ({ files: chosen }) => {
+tools['parquet-viewer'] = tool('Preview a Parquet file as a table and export CSV. Reads files without compression and with Snappy, GZIP, ZSTD or LZ4.', [files('.parquet,.pq', false, 'Choose a Parquet file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'Parquet file');
-  const { parquetReadObjects, asyncBufferFromBlob } = await import('hyparquet');
-  let records;
-  try { records = await parquetReadObjects({ file: await asyncBufferFromBlob(file) }); } catch (error) { throw new Error('Parquet read failed: ' + error.message); }
-  const columns = [];
-  for (const record of records) for (const key of Object.keys(record)) if (!columns.includes(key)) columns.push(key);
-  const formatCell = value => {
-    if (value === null || value === undefined) return '';
-    if (typeof value === 'bigint') return value.toString();
-    if (value instanceof Date) return value.toISOString();
-    if (value instanceof Uint8Array) return '0x' + asHex(value);
-    if (typeof value === 'object') return JSON.stringify(value);
-    return String(value);
-  };
-  const rows = records.map(record => columns.map(column => formatCell(record[column])));
+  const [{ parquetRead, parquetMetadataAsync, parquetSchema, asyncBufferFromBlob }, { unzstd, unlz4 }, { gunzipNow }] = await Promise.all([import('hyparquet'), import('../shared/unpack.js'), import('../shared/gzip.js')]);
+  const compressors = { GZIP: gunzipNow, ZSTD: unzstd, LZ4: unlz4, LZ4_RAW: unlz4 };
+  let columns, count = 0;
+  try {
+    const buffer = await asyncBufferFromBlob(file);
+    // In a damaged file a column can claim -2 or billions of columns inside it, and the package would never finish.
+    const { schema } = await parquetMetadataAsync(buffer, { geoparquet: false });
+    if (schema.some(({ num_children }) => num_children < 0 || num_children > schema.length)) throw new Error('the list of columns is damaged.');
+    const metadata = await parquetMetadataAsync(buffer);
+    const leaves = ({ element, children }) => children.length ? children.flatMap(leaves) : [element];
+    const hasVariant = ({ element, children }) => element.logical_type?.type === 'VARIANT' || children.some(hasVariant);
+    const root = parquetSchema(metadata), isString = ({ converted_type, logical_type }) => converted_type === 'UTF8' || logical_type?.type === 'STRING';
+    // Bytes without a type are text in files of old programs, which never state that a column is text.
+    const statesText = leaves(root).some(isString);
+    columns = root.children.map(column => {
+      const maybeText = leaves(column).some(element => element.type === 'BYTE_ARRAY' && (!statesText || element.converted_type === 'ENUM'));
+      return { name: column.element.name, maybeText, variant: hasVariant(column), read: parquetValue(column) };
+    });
+    await parquetRead({
+      // The package cuts times to milliseconds.
+      file: buffer, metadata, compressors, utf8: false, parsers: { timestampFromMicroseconds: dateFrom(6), timestampFromNanoseconds: dateFrom(9) },
+      onComplete: records => {
+        count = records.length;
+        columns.forEach((column, i) => { column.values = records.map(record => column.read(record[i])); });
+      },
+    });
+  } catch (error) {
+    const [, codec] = /unsupported compression codec: (\S+)/.exec(error.message) || [];
+    throw new Error(codec ? `This Parquet file is compressed with ${codec}, which this tool cannot read. Save it again with Snappy, GZIP, ZSTD, LZ4 or no compression.` : 'Parquet read failed: ' + error.message);
+  }
+  const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  // A column of untyped bytes counts as text when all of it reads as text.
+  const isText = bytes => { try { return !/[\0-\x08\x0e-\x1f\x7f]/.test(strict.decode(bytes)); } catch { return false; } };
+  const isPlain = value => !value || typeof value !== 'object' || value instanceof Date || value instanceof ExactNumber;
+  const allText = value => value instanceof Uint8Array ? isText(value) : isPlain(value) || (value instanceof Map ? [...value].flat() : Object.values(value)).every(allText);
+  const cells = columns.map(({ values, maybeText }) => {
+    const asText = maybeText && values.every(allText);
+    const show = value => {
+      if (value instanceof Uint8Array) return asText ? strict.decode(value) : '0x' + asHex(value);
+      if (isPlain(value)) return value;
+      if (value instanceof Map) return new Map([...value].map(entry => entry.map(show)));
+      return Array.isArray(value) ? value.map(show) : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, show(item)]));
+    };
+    return values.map(value => {
+      const shown = show(value);
+      if (shown === null || shown === undefined) return '';
+      if (shown instanceof Date) return plainData(shown);
+      return typeof shown === 'object' ? stringifyJSON(plainData(shown)) : String(shown);
+    });
+  });
+  const names = columns.map(({ name }) => name), rows = Array.from({ length: count }, (_, i) => cells.map(column => column[i]));
+  const variants = columns.filter(({ variant }) => variant).map(({ name }) => name);
   const { default: Papa } = await import('papaparse');
-  const csv = Papa.unparse([columns, ...rows]);
-  return { stats: { Rows: records.length, Columns: columns.length }, table: { headers: columns, rows }, files: [download(file.name.replace(/\.[^.]+$/, '') + '.csv', csv, 'text/csv')] };
+  const csv = Papa.unparse([names, ...rows]);
+  return {
+    stats: { Rows: count, Columns: names.length }, table: { headers: names, rows }, files: [download(file.name.replace(/\.[^.]+$/, '') + '.csv', csv, 'text/csv')],
+    note: variants.length ? `In columns of the type VARIANT, decimals with more than 15 digits are rounded, and a time of day is shown as microseconds since midnight: ${listNames(variants)}.` : undefined,
+  };
 });
 
 function collectCoordinates(geometry, output) {

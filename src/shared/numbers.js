@@ -126,9 +126,10 @@ export const shortIntegers = value => mapNumbers(value, shortInteger);
 
 const longNumber = /[\d.]{16}|\d[eE][+-]?\d{3}/;
 // JSON.parse that keeps whole numbers above 2^53 as BigInt. Numbers out of range, such as 1e400, are refused.
-// With { exact: true } those, and decimals with too many digits, come back as ExactNumber instead.
-export function parseJSON(text, { exact = false } = {}) {
-  if (!longNumber.test(text)) return JSON.parse(text);
+// With { exact: true } those, and decimals with too many digits, come back as ExactNumber instead. With
+// { written: true } so does every number that JavaScript would write in another way, such as 1.0 or 1e3.
+export function parseJSON(text, { exact = false, written = false } = {}) {
+  if (!written && !longNumber.test(text)) return JSON.parse(text);
   let mark;
   do mark = '#' + Math.random().toString(36).slice(2) + ':'; while (text.includes(mark));
   const found = [], pieces = [], start = /["\d]/g, number = /(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y, colon = /\s*:/y;
@@ -148,14 +149,15 @@ export function parseJSON(text, { exact = false } = {}) {
     number.lastIndex = match.index;
     const digits = number.exec(text)[0];
     start.lastIndex = match.index + digits.length;
-    if (!longNumber.test(digits)) continue;
+    if (!written && !longNumber.test(digits)) continue;
     // A number before a colon would be a key. JSON has no such keys, so let JSON.parse say what is wrong.
     colon.lastIndex = start.lastIndex;
     if (colon.test(text)) return JSON.parse(text);
     const from = text[match.index - 1] === '-' ? match.index - 1 : match.index;
     const source = text.slice(from, start.lastIndex);
     let value = exactNumber(source);
-    if (value instanceof ExactNumber && !exact) {
+    if (written && typeof value === 'number' && String(value) !== source) value = new ExactNumber(source);
+    if (value instanceof ExactNumber && !exact && !written) {
       if (!Number.isFinite(Number(value))) value = new Error(`The number ${source.length > 40 ? source.slice(0, 40) + '…' : source} is too large to be read.`);
       else value = Number(value);
     }
@@ -182,15 +184,27 @@ export function stringifyJSON(value, indent, change) {
     found.push(String(original));
     return mark + (found.length - 1);
   }, indent);
-  return found.length ? output.replace(new RegExp(`"${mark}(\\d+)"`, 'g'), (_, index) => found[index]) : output;
+  if (!found.length) return output;
+  return output.split('"' + mark).map((piece, i) => i ? found[i - 1] + piece.slice(piece.indexOf('"') + 1) : piece).join('');
 }
 // yaml.parse that keeps whole numbers above 2^53 as BigInt. yaml.stringify writes them back unchanged.
 export async function parseYAML(text, options = {}) {
   const { parse, isScalar } = await import('yaml');
+  return shortIntegers(parse(text, { ...yamlOptions(isScalar), ...options, intAsBigInt: true }));
+}
+function yamlOptions(isScalar) {
   // 1 is a BigInt while reading and 1.0 is not, but both give the key "1", so compare them by value.
   const numeric = value => typeof value === 'number' || typeof value === 'bigint';
-  const uniqueKeys = (a, b) => a === b || isScalar(a) && isScalar(b) && (a.value === b.value || numeric(a.value) && numeric(b.value) && a.value == b.value);
-  return shortIntegers(parse(text, { uniqueKeys, ...options, intAsBigInt: true }));
+  return { uniqueKeys: (a, b) => a === b || isScalar(a) && isScalar(b) && (a.value === b.value || numeric(a.value) && numeric(b.value) && a.value == b.value) };
+}
+// Reads a YAML file with any number of documents, separated by ---. Each document keeps its comments: String(document)
+// writes it back with every number as it was typed. `data` holds the values, one per document.
+export async function parseYAMLDocuments(text, { maxAliasCount = 100, ...options } = {}) {
+  const { parseAllDocuments, isScalar } = await import('yaml');
+  const typedNumber = tag => /:(int|float)$/.test(tag.tag) ? { ...tag, stringify: (item, ...rest) => item.source ?? tag.stringify?.(item, ...rest) ?? String(item.value) } : tag;
+  const documents = parseAllDocuments(text, { ...yamlOptions(isScalar), customTags: tags => tags.map(tag => typeof tag === 'object' ? typedNumber(tag) : tag), ...options, intAsBigInt: true });
+  for (const { errors } of documents) if (errors.length) throw errors[0];
+  return { documents, data: documents.map(document => shortIntegers(document.toJS({ maxAliasCount }))) };
 }
 
 // JSONPath filters compare Numbers only. This replaces every number from 2^53 up, in the data and in the path, by

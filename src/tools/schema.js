@@ -35,6 +35,8 @@ export const lines = value => value.replace(/\r\n?/g, '\n').split('\n');
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 export const precision = value => Number.isFinite(value) ? Number(value.toPrecision(12)) : value;
 export const formatNumber = value => new Intl.NumberFormat('en', { maximumFractionDigits: 8 }).format(value);
+// False for text such as 2003-02-30 or 2003-02-30T18:30:02Z, which Date may read as a day in March.
+export const dayExists = text => new Date(text.slice(0, 10)).getUTCDate() === Number(text.slice(8, 10));
 // The calendar date in the user's own time zone, as 2026-01-31.
 export const localDate = (date = new Date()) => `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 export function requireFile(input, label = 'file') {

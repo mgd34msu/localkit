@@ -1,0 +1,341 @@
+// Configuration files as text: JSON with comments, YAML, TOML and INI. Formatting keeps comments and the way values
+// are written. No page access.
+import { ExactNumber, exactNumber, isNested, parseJSON, parseYAMLDocuments, shortInteger, stringifyJSON } from './numbers.js';
+import { dayExists } from '../tools/schema.js';
+
+export const listNames = (names, limit = 8) => names.slice(0, limit).join(', ') + (names.length > limit ? ` and ${names.length - limit} more` : '');
+const comments = count => `${count} ${count === 1 ? 'comment was' : 'comments were'}`;
+// Says how many comments were lost in a format that has none.
+export const commentNote = (count, format) => count ? `${format} has no comments, so ${comments(count)} left out.` : '';
+export const joinNotes = (...notes) => notes.filter(Boolean).join(' ') || undefined;
+const indented = depth => '  '.repeat(depth);
+
+// --- JSON with comments and trailing commas ---
+
+function readJSONC(source) {
+  const tokens = [], pieces = [];
+  const gap = /[ \t\r\n]+/y, line = /\/\/[^\n]*/y, block = /\/\*[^]*?\*\//y, word = /"[^"\\\n]*(?:\\[^][^"\\\n]*)*"|[^\s{}[\],:"/]+|[^]/y;
+  const read = pattern => { pattern.lastIndex = at; return pattern.exec(source)?.[0]; };
+  let at = 0, last, comma, afterComma, carried = 0;
+  while (at < source.length) {
+    const space = read(gap) || '', breaks = carried + space.split('\n').length - 1;
+    at += space.length;
+    pieces.push(space);
+    if (at === source.length) break;
+    const comment = read(line) ?? read(block);
+    if (comment === undefined && source.startsWith('/*', at)) throw new Error('Unterminated block comment.');
+    const text = comment ?? read(word);
+    // Commas are left out below, so a line break in front of one counts for the next token.
+    carried = text === ',' ? breaks : 0;
+    at += text.length;
+    tokens.push({ text: text.trimEnd(), comment: comment !== undefined, line: text.startsWith('//'), fresh: breaks > 0 || !tokens.length, blank: breaks > 1, afterComma });
+    // Comments and trailing commas become blanks, so that error messages give the right position.
+    pieces.push(comment === undefined ? text : text.replace(/[^\r\n]/g, ' '));
+    if (comment !== undefined) continue;
+    if (/^[}\]]$/.test(text) && comma) pieces[comma] = ' ';
+    comma = text === ',' && last && !/^[{[,:]$/.test(last) ? pieces.length - 1 : 0;
+    afterComma = text === ',';
+    last = text;
+  }
+  parseJSON(pieces.join(''), { exact: true });
+  return tokens.filter(token => token.text !== ',');
+}
+// Formats with two spaces per level. Comments, and blank lines next to them, stay. Trailing commas go.
+// { minify: true } writes one line without comments. Returns the text and the number of comments that were removed.
+export function formatJSONC(source, { minify = false } = {}) {
+  const tokens = readJSONC(source.replace(/^\ufeff/, ''));
+  let at = 0;
+  const next = () => tokens[at];
+  if (minify) {
+    const kept = tokens.filter(token => !token.comment);
+    const text = kept.map(({ text }, i) => (i && !/^[}\]:]$/.test(text) && !/^[{[:]$/.test(kept[i - 1].text) ? ',' : '') + text).join('');
+    return { text, removed: tokens.length - kept.length };
+  }
+  // A block comment whose lines all start with * moves with its place. Others stay as they are.
+  const shown = (text, depth) => {
+    const rows = text.split(/\r?\n/);
+    return rows.slice(1).every(row => /^\s*\*/.test(row)) ? rows.map((row, i) => i ? indented(depth) + ' ' + row.trim() : row).join('\n') : rows.join('\n');
+  };
+  // Comments between a name and its value.
+  const between = depth => {
+    let output = '';
+    for (; next().comment; at++) output += (/\n *$/.test(output) ? '' : ' ') + shown(next().text, depth) + (next().line ? '\n' + indented(depth) : '');
+    return output;
+  };
+  const closes = token => /^[}\]]$/.test(token.text);
+  // True for a comment that stands in front of an item on the same line.
+  const leads = i => {
+    do i++; while (tokens[i]?.comment && !tokens[i].fresh);
+    return Boolean(tokens[i]) && !tokens[i].fresh && !closes(tokens[i]);
+  };
+  // Reads items up to the closing bracket, or to the end of the text. Each item and each comment gets a line.
+  function rows(depth, inObject) {
+    const list = [];
+    let lead = '', head = '', gap = false;
+    const add = (text, item) => {
+      const near = list.at(-1);
+      list.push({ text, item, tail: '', blank: Boolean(near && gap && !(item && near.item && !lead)) });
+      lead = '';
+      gap = false;
+    };
+    for (; at < tokens.length && !closes(next()); ) {
+      const token = tokens[at++];
+      gap ||= token.blank;
+      if (token.comment) {
+        const text = shown(token.text, depth), near = list.at(-1);
+        if (!token.fresh && near?.item && !lead && (!token.afterComma || !leads(at - 1))) near.tail += ' ' + text;
+        else if (!token.fresh && !near && !lead && !leads(at - 1) && next()?.fresh) head += ' ' + text;
+        else if (leads(at - 1)) lead += text + ' ';
+        else add(text, false);
+        continue;
+      }
+      let text = token.text;
+      if (inObject) {
+        text += between(depth) + ':';
+        at++;
+        text += between(depth);
+        if (!/\n *$/.test(text)) text += ' ';
+        text += value(tokens[at++], depth);
+      } else text = value(token, depth);
+      add(lead + text, true);
+    }
+    return { list, head };
+  }
+  function value({ text }, depth) {
+    if (text !== '{' && text !== '[') return text;
+    const { list, head } = rows(depth + 1, text === '{'), close = tokens[at++].text;
+    if (!list.length && !head) return text + close;
+    return text + head + '\n' + written(list, depth + 1, ',') + indented(depth) + close;
+  }
+  function written(list, depth, separator) {
+    const last = list.findLastIndex(row => row.item);
+    return list.map((row, i) => (row.blank ? '\n' : '') + indented(depth) + row.text + (row.item && i < last ? separator : '') + row.tail + '\n').join('');
+  }
+  return { text: written(rows(0, false).list, 0, ''), removed: 0 };
+}
+
+// --- YAML ---
+
+async function countYAMLComments(text) {
+  const { Lexer } = await import('yaml');
+  let count = 0, previous;
+  // \x1f comes in front of the text of a block value, which can hold lines that start with #.
+  for (const token of new Lexer().lex(text)) { if (token[0] === '#' && previous !== '\x1f') count++; previous = token; }
+  return count;
+}
+// Returns the values and the formatted text of a YAML file. Several documents give a list and `several` is true.
+export async function formatYAML(source, { indent = 2 } = {}) {
+  const { documents, data } = await parseYAMLDocuments(source), several = documents.length > 1;
+  const texts = documents.map((document, i) => {
+    if (i) document.directives.docStart = true;
+    const text = document.toString({ indent, flowCollectionPadding: false });
+    return data[i] === null ? text.replace(/^[ \t]+#/gm, '#').trimEnd() + '\n' : text;
+  });
+  const found = await countYAMLComments(source);
+  // A file without any document can still hold comments.
+  const text = documents.length ? texts.join('') : found ? source.trim().replace(/^[ \t]+/gm, '') + '\n' : 'null\n';
+  return { data: several ? data : data[0] ?? null, several, count: documents.length, text, comments: found, lost: found - await countYAMLComments(text) };
+}
+
+// --- TOML ---
+
+const TOML_VALUE = /"""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\d{4}-\d\d-\d\d \d\d:[^\s,\]}#]*|[^\s,[\]{}#="']+/y;
+const TOML_KEY = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s.=\]"'#,{}]+/y;
+// Formats a TOML file that parses without errors: one space around =, two per level in lists, an empty line in front
+// of each table. Order, comments and the way values are written stay. Returns the text and the number of comments.
+// Refuses days that do not exist.
+export function formatTOML(source) {
+  source = source.replace(/^\ufeff/, '');
+  let at = 0, count = 0;
+  const skip = () => { while (/[ \t\r]/.test(source[at] ?? '')) at++; };
+  const read = pattern => {
+    pattern.lastIndex = at;
+    const found = pattern.exec(source)?.[0];
+    if (!found) throw new Error(`This TOML text could not be formatted near "${source.slice(at, at + 20)}".`);
+    at += found.length;
+    return found;
+  };
+  const comment = () => { count++; return read(/#[^\n]*/y).trimEnd(); };
+  const key = () => {
+    const parts = [];
+    for (;;) {
+      skip();
+      parts.push(read(TOML_KEY));
+      skip();
+      if (source[at] !== '.') return parts.join('.');
+      at++;
+    }
+  };
+  const pair = depth => { const name = key(); at++; return `${name} = ${value(depth)}`; };
+  function value(depth) {
+    skip();
+    const open = source[at];
+    if (open !== '[' && open !== '{') {
+      const text = read(TOML_VALUE);
+      // smol-toml reads 2003-02-30 as 2 March.
+      if (/^\d{4}-\d\d-\d\d/.test(text) && !dayExists(text)) throw new Error(`The day ${text.slice(0, 10)} on line ${source.slice(0, at).split('\n').length} does not exist.`);
+      return text;
+    }
+    const close = open === '[' ? ']' : '}', rows = [[]];
+    at++;
+    for (;;) {
+      skip();
+      const char = source[at], row = rows.at(-1);
+      if (char === close) { at++; break; }
+      if (char === undefined) throw new Error('This TOML text ends inside a list.');
+      if (char === '\n') { at++; rows.push([]); }
+      else if (char === '#') row.push(comment());
+      else if (char === ',') { at++; row.push((row.pop() ?? '') + ','); }
+      else row.push(open === '[' ? value(depth + 1) : pair(rows.length > 1 ? depth + 1 : depth));
+    }
+    if (rows.length === 1) return rows[0].length ? `${open} ${rows[0].join(' ')} ${close}` : open + close;
+    const head = rows[0][0]?.startsWith('#') ? ' ' + rows.shift()[0] : '';
+    const lines = rows.map(row => row.join(' ')).filter((line, i, all) => line || i && all[i - 1] && all.slice(i).some(Boolean));
+    if (!lines.length && !head) return open + close;
+    return `${open}${head}\n${lines.map(line => (line && indented(depth + 1)) + line + '\n').join('')}${indented(depth)}${close}`;
+  }
+  const lines = [];
+  while (at < source.length) {
+    skip();
+    if (at >= source.length) break;
+    if (source[at] === '\n') { at++; if (lines.length && lines.at(-1)) lines.push(''); continue; }
+    if (source[at] === '#') { lines.push(comment()); }
+    else {
+      let line;
+      if (source[at] === '[') {
+        const [open, close] = source[at + 1] === '[' ? ['[[', ']]'] : ['[', ']'];
+        at += open.length;
+        line = open + key() + close;
+        at += close.length;
+        // The empty line goes in front of the comments that belong to the table.
+        let place = lines.length;
+        while (lines[place - 1]?.startsWith('#')) place--;
+        if (place && lines[place - 1]) lines.splice(place, 0, '');
+      } else line = pair(0);
+      skip();
+      if (source[at] === '#') line += ' ' + comment();
+      lines.push(line);
+    }
+    if (source[at] === '\n') at++;
+  }
+  return { text: lines.join('\n').trimEnd() + '\n', comments: count };
+}
+
+const place = (path, key) => /^[\w-]+$/.test(key) ? (path ? path + '.' : '') + key : `${path}[${JSON.stringify(key)}]`;
+// Turns values read by smol-toml with { integersAsBigInt: true } into values for JSON. 1.0 stays 1.0. JSON has no inf
+// and nan, so they become text, and their places are added to `texts`.
+export function tomlToData(value, texts = [], path = '') {
+  if (typeof value === 'bigint') return shortInteger(value);
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) { texts.push(path); return Number.isNaN(value) ? 'nan' : value > 0 ? 'inf' : '-inf'; }
+    return Number.isInteger(value) && Math.abs(value) < 1e21 ? new ExactNumber((Object.is(value, -0) ? '-0' : String(value)) + '.0') : value;
+  }
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) return value.map((item, i) => tomlToData(item, texts, `${path}[${i}]`));
+  if (!isNested(value)) return value;
+  const copy = Object.create(null);
+  for (const [key, item] of Object.entries(value)) copy[key] = tomlToData(item, texts, place(path, key));
+  return copy;
+}
+// Reads JSON for smol-toml's stringify with { numbersAsFloat: true }: 1 is a BigInt and 1.0 a Number. TOML has no
+// null, so such keys are left out and listed in `missing`. Whole numbers of more than 64 bits become text, listed in `texts`.
+// smol-toml writes -0.0 as 0.0, so it is a marked text in the data. Pass the TOML text through finish() to get -0.0.
+export function jsonToTOMLData(source) {
+  let mark;
+  do mark = '#' + Math.random().toString(36).slice(2) + ':'; while (source.includes(mark));
+  // The first reading reports faults in the JSON at their right places.
+  parseJSON(source);
+  const input = parseJSON(source.replace(/"[^"\\]*(?:\\[^][^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, token => token[0] === '"' || /^-?\d+$/.test(token) ? token : `"${mark}${token}"`));
+  const missing = [], texts = [];
+  const read = (value, path) => {
+    if (typeof value === 'string') {
+      if (!value.startsWith(mark)) return value;
+      const number = Number(value.slice(mark.length));
+      return Object.is(number, -0) ? mark + '-0.0' : number;
+    }
+    if (typeof value === 'number' || typeof value === 'bigint') {
+      const whole = BigInt(value);
+      if (BigInt.asIntN(64, whole) === whole) return whole;
+      texts.push(path);
+      return String(whole);
+    }
+    if (value === null) throw new Error(`TOML has no null, and leaving it out of the list ${path.replace(/\[\d+\]$/, '')} would move the other values. Remove it or give it a value.`);
+    if (Array.isArray(value)) return value.map((item, i) => read(item, `${path}[${i}]`));
+    if (!isNested(value)) return value;
+    const copy = Object.create(null);
+    for (const [key, item] of Object.entries(value)) {
+      if (item === null) missing.push(place(path, key));
+      else copy[key] = read(item, place(path, key));
+    }
+    return copy;
+  };
+  if (!isNested(input) || Array.isArray(input)) throw new Error('Enter a JSON object. TOML files hold names with values.');
+  return { data: read(input, ''), missing, texts, finish: toml => toml.replaceAll(`"${mark}-0.0"`, '-0.0') };
+}
+
+// --- INI ---
+
+// Sections that appear twice are joined. Whole numbers and true or false get their type, unless they are quoted or
+// would look different as a number, such as 007. Returns the data and what was lost or replaced.
+export function readINI(source) {
+  const root = Object.create(null), sections = new Map(), repeated = new Set();
+  let current = root, name = '', count = 0;
+  for (const raw of source.split(/\r\n?|\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^[;#]/.test(line)) { count++; continue; }
+    const section = line.match(/^\[([^\]]+)\]\s*([;#].*)?$/) || line.match(/^\[(.+)\]$/);
+    if (section) {
+      name = section[1].trim();
+      if (section[2]) count++;
+      if (!sections.has(name)) {
+        if (name in root) throw new Error(`"${name}" is both a key and a section, and JSON can hold only one of them. Rename one.`);
+        sections.set(name, root[name] = Object.create(null));
+      }
+      current = sections.get(name);
+      continue;
+    }
+    const pair = line.match(/^([^=]+?)\s*=\s*(.*)$/);
+    if (!pair) throw new Error(`INI line is not KEY=value: "${line}"`);
+    const [, key, value] = pair;
+    if (key in current) repeated.add(name ? `${name}.${key}` : key);
+    current[key] = readINIValue(value);
+  }
+  return { data: root, comments: count, repeated: [...repeated] };
+}
+function readINIValue(value) {
+  const quote = value[0];
+  if (value.length > 1 && (quote === '"' || quote === "'") && value.endsWith(quote)) {
+    const inner = value.slice(1, -1);
+    // 'a' and 'b' is not one quoted text.
+    if (!inner.replace(/\\[^]/g, '').includes(quote)) return inner;
+  }
+  if (value === 'true' || value === 'false') return value === 'true';
+  return /^-?\d+$/.test(value) && value !== '-0' && String(exactNumber(value)) === value ? exactNumber(value) : value;
+}
+// Lists and nested objects become JSON text. So does text that INI cannot hold on one line, listed in `quoted`.
+export function writeINI(data) {
+  if (!isNested(data) || Array.isArray(data)) throw new Error('Enter a JSON object.');
+  const lines = [], quoted = [], nulls = [];
+  const write = (key, value, path) => {
+    if (key !== key.trim() || !key || /[=\r\n]|^[;#[]/.test(key)) throw new Error(`INI cannot hold the key ${JSON.stringify(path)}. Rename it.`);
+    if (value === null) nulls.push(path);
+    let shown = isNested(value) ? stringifyJSON(value) : String(value);
+    if (typeof value === 'string' && shown && readINIValue(shown.trim()) !== shown && String(readINIValue(shown.trim())) !== shown || /[\r\n]/.test(shown)) {
+      const quote = ['"', "'"].find(quote => !shown.includes(quote));
+      if (quote && !/[\r\n]/.test(shown)) shown = quote + shown + quote;
+      else { quoted.push(path); shown = JSON.stringify(shown); }
+    }
+    lines.push(`${key} = ${shown}`);
+  };
+  const isSection = value => isNested(value) && !Array.isArray(value);
+  for (const [key, value] of Object.entries(data)) if (!isSection(value)) write(key, value, key);
+  for (const [section, values] of Object.entries(data)) {
+    if (!isSection(values)) continue;
+    if (section !== section.trim() || !section || /[\r\n]/.test(section)) throw new Error(`INI cannot hold the section ${JSON.stringify(section)}. Rename it.`);
+    if (lines.length) lines.push('');
+    lines.push('[' + section + ']');
+    for (const [key, value] of Object.entries(values)) write(key, value, `${section}.${key}`);
+  }
+  return { text: lines.join('\n') + '\n', quoted, nulls };
+}
