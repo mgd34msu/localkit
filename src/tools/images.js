@@ -1,9 +1,11 @@
 import { readImageMetadata, removeImageMetadata } from '../image-metadata.js';
-import { canvasOf, drawFiltered, flattenCanvas, flattened, flattenPixels, imageBlob } from '../shared/canvas.js';
+import { canvasOf, drawFiltered, drawSmooth, flattenCanvas, flattened, flattenPixels, imageBlob, sizeInFile } from '../shared/canvas.js';
 import { applyCube, parseCube } from '../shared/cube-lut.js';
 import { drawFrame, frameSize, isDevice } from '../shared/frames.js';
 import { cornerMap, cornerSize, straighten } from '../shared/perspective.js';
 import { readSVG, rememberRemoved, svgText, withSize } from '../shared/svg.js';
+import { iconImages } from '../shared/icons.js';
+import { tiffPage, tiffPages } from '../shared/pictures.js';
 import { flattenLayers, psdNotes, readPsdFile } from '../shared/psd.js';
 import { text, field, files, lines, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64, asSecret } from './schema.js';
 
@@ -53,12 +55,13 @@ export function imageCanvas(image) {
 const ext = format => format === 'JPEG' ? 'jpg' : format.toLowerCase();
 export async function imageResult(canvas, name, format = 'PNG', quality = 90, original) {
   const output = await imageBlob(canvas, format, quality);
-  const stats = { Dimensions: `${canvas.width} × ${canvas.height}`, Bytes: output.size };
+  const { width, height } = sizeInFile(canvas.width, canvas.height, format);
+  const stats = { Dimensions: `${width} × ${height}`, Bytes: output.size };
   if (original) {
     stats['Original bytes'] = original.size;
     stats['Size change'] = `${Math.round((output.size / original.size - 1) * 100)}%`;
   }
-  return { stats, files: [download(`${name}.${ext(format)}`, output)] };
+  return { stats, files: [download(`${name}.${ext(format)}`, output)], ...(width !== canvas.width || height !== canvas.height) && { note: `A WebP file can have at most 16,383 pixels per side, so the picture was saved with ${width} × ${height} instead of ${canvas.width} × ${canvas.height} pixels.` } };
 }
 function resize(image, { width, height, keep = true, resizeMode, scale }) {
   if (resizeMode === 'Percentage') {
@@ -76,8 +79,7 @@ function resize(image, { width, height, keep = true, resizeMode, scale }) {
   if (w > 16384 || h > 16384 || w * h > 64000000) throw new Error(`These settings would turn this ${image.width} × ${image.height} image into ${w} × ${h} pixels. Choose a smaller size, up to 16,384 pixels per side and 64 megapixels.`);
   const canvas = canvasOf(w, h);
   const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  drawSmooth(ctx, image, 0, 0, canvas.width, canvas.height);
   return canvas;
 }
 // How much a result of this size has to shrink to stay within the limits of canvasOf(). 1 when it fits.
@@ -264,7 +266,8 @@ function imageTool(id, description, transform, fields = [], output = 'PNG', opti
     const image = await imageOf(file);
     try {
       const made = await transform(image, values);
-      return { ...await imageResult(made.canvas || made, basename(file.name) + '-localkit', values.format || output, values.quality ?? 90, file), ...made.note && { note: made.note } };
+      const result = await imageResult(made.canvas || made, basename(file.name) + '-localkit', values.format || output, values.quality ?? 90, file);
+      return { ...result, note: [made.note, result.note].filter(Boolean).join(' ') || undefined };
     } finally { image.close?.(); }
   }, options);
 }
@@ -491,7 +494,7 @@ tools['image-resize'].preview = async values => {
     const outScale = Math.min(1, 1200 / full.width);
     if (outScale === 1) return { canvas: full, visual: { kind: 'resize', srcW: image.width, srcH: image.height, outScale: 1 } };
     const canvas = canvasOf(Math.max(1, Math.round(full.width * outScale)), Math.max(1, Math.round(full.height * outScale)));
-    canvas.getContext('2d').drawImage(full, 0, 0, canvas.width, canvas.height);
+    drawSmooth(canvas.getContext('2d'), full, 0, 0, canvas.width, canvas.height);
     return { canvas, visual: { kind: 'resize', srcW: image.width, srcH: image.height, outScale } };
   } finally { image.close?.(); }
 };
@@ -861,7 +864,7 @@ for (const [id, [width, height]] of Object.entries(socialSizes)) {
       const img = await imageOf(files[0]);
       try {
         const scale = (fit === 'Cover' ? Math.max : Math.min)(width / img.width, height / img.height);
-        ctx.drawImage(img, (width - img.width * scale) / 2, (height - img.height * scale) / 2, img.width * scale, img.height * scale);
+        drawSmooth(ctx, img, (width - img.width * scale) / 2, (height - img.height * scale) / 2, img.width * scale, img.height * scale);
       } finally { img.close?.(); }
     }
     const output = label ? caption(canvas, { caption: label, fontSize: Math.round(Math.min(width, height) * .09), position: 'Center' }) : canvas;
@@ -1062,7 +1065,7 @@ tools['image-diff-heatmap'] = tool('Highlight pixel differences between two imag
   try {
     const first = imageCanvas(firstImage);
     const otherCanvas = canvasOf(first.width, first.height);
-    otherCanvas.getContext('2d').drawImage(secondImage, 0, 0, first.width, first.height);
+    drawSmooth(otherCanvas.getContext('2d'), secondImage, 0, 0, first.width, first.height);
     const fctx = first.getContext('2d', { willReadFrequently: true });
     const octx = otherCanvas.getContext('2d', { willReadFrequently: true });
     const fdata = fctx.getImageData(0, 0, first.width, first.height).data;
@@ -1086,61 +1089,65 @@ tools['image-diff-heatmap'] = tool('Highlight pixel differences between two imag
   } finally { firstImage.close?.(); secondImage.close?.(); }
 });
 
-tools['tiff-converter'] = tool('Convert TIFF pages to PNG images.', [files('.tiff,.tif', false, 'Choose a TIFF file')], async ({ files }) => {
+tools['tiff-converter'] = tool('Convert TIFF pages to PNG images.', [files('.tiff,.tif', false, 'Choose a TIFF file')], async ({ files }, { progress } = {}) => {
   const file = requireFile(files, 'TIFF file');
   const UTIFModule = await import('utif');
   const UTIF = UTIFModule.default || UTIFModule;
   const buffer = await file.arrayBuffer();
+  const unread = ({ detail, refused, message }, damaged) => detail ? `${detail} cannot be read here. Save the picture in another program as an ordinary TIFF or as PNG.` : refused ? message : damaged;
   let pages;
-  try { pages = UTIF.decode(buffer); } catch { throw new Error('This TIFF file could not be decoded.'); }
-  const outputs = [];
+  try { pages = tiffPages(UTIF, buffer); } catch (error) { throw new Error(unread(error, 'This TIFF file could not be decoded.')); }
+  if (!pages.length) throw new Error('This TIFF file holds no picture.');
+  const outputs = [], failed = [], cut = [];
   let firstCanvas = null;
   for (const [index, page] of pages.entries()) {
-    UTIF.decodeImage(buffer, page);
-    const rgba = UTIF.toRGBA8(page);
-    const canvas = canvasOf(page.width, page.height);
-    const ctx = canvas.getContext('2d');
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), page.width, page.height), 0, 0);
+    progress?.(`Converting page ${index + 1} of ${pages.length}…`);
+    let canvas;
+    try {
+      if (shrinkToFit(page.t256[0], page.t257[0]) < 1) { failed.push([`Page ${index + 1}`, `The picture has ${page.t256[0]} × ${page.t257[0]} pixels. ${limitText}.`]); continue; }
+      const { width, height, data, incomplete } = tiffPage(UTIF, buffer, page);
+      canvas = canvasOf(width, height);
+      canvas.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
+      if (incomplete) cut.push(index + 1);
+    } catch (error) { failed.push([`Page ${index + 1}`, unread(error, 'This page is damaged and could not be read.')]); continue; }
     if (!firstCanvas) firstCanvas = canvas;
     outputs.push(download(basename(file.name) + '-page-' + (index + 1) + '.png', await imageBlob(canvas, 'PNG', 100), 'image/png'));
   }
-  return { canvas: firstCanvas, stats: { Pages: pages.length }, files: outputs };
+  if (!outputs.length) throw new Error(failed.length === 1 ? failed[0][1] : 'None of the pages could be converted. ' + failed.map(row => row.join(': ')).join(' '));
+  return {
+    canvas: firstCanvas, stats: { Pages: pages.length, ...failed.length && { 'Not converted': failed.length } }, files: outputs,
+    ...failed.length && { table: { headers: ['Not converted', 'Reason'], rows: failed } },
+    ...cut.length && { note: `The file is cut off or damaged, so a part of the picture is missing on page ${cut.join(', ')}.` },
+  };
 });
-tools['ico-extractor'] = tool('Extract every image stored inside an .ico file.', [files('.ico', false, 'Choose an ICO file')], async ({ files }) => {
-  const file = requireFile(files, 'ICO file');
-  const bytes = await bytesOf(file);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (bytes.length < 6 || view.getUint16(0, true) !== 0 || ![1, 2].includes(view.getUint16(2, true))) throw new Error('This is not a valid ICO or CUR file.');
-  const count = view.getUint16(4, true);
-  const outputs = [], rows = [];
-  for (let i = 0; i < count; i++) {
-    const at = 6 + i * 16;
-    const width = bytes[at] || 256, height = bytes[at + 1] || 256;
-    const size = view.getUint32(at + 8, true);
-    const offset = view.getUint32(at + 12, true);
-    const data = bytes.subarray(offset, offset + size);
-    const isPng = data[0] === 0x89 && data[1] === 0x50;
-    if (isPng) {
-      outputs.push(download(`icon-${width}x${height}.png`, data, 'image/png'));
-      rows.push([`${width}x${height}`, 'PNG', size]);
-    } else {
-      const bmpHeader = new Uint8Array(14);
-      const bmpView = new DataView(bmpHeader.buffer);
-      const dibSize = new DataView(data.buffer, data.byteOffset, Math.min(16, data.length)).getUint32(0, true);
-      bmpHeader[0] = 66; bmpHeader[1] = 77;
-      bmpView.setUint32(2, 14 + data.length, true);
-      bmpView.setUint32(10, 14 + dibSize, true);
-      const dib = Uint8Array.from(data);
-      if (dib.length >= 12) {
-        const dibView = new DataView(dib.buffer, dib.byteOffset, dib.length);
-        dibView.setInt32(8, Math.floor(dibView.getInt32(8, true) / 2), true);
-      }
-      outputs.push(download(`icon-${width}x${height}.bmp`, Uint8Array.from([...bmpHeader, ...dib])));
-      rows.push([`${width}x${height}`, 'BMP', size]);
+tools['ico-extractor'] = tool('Extract every image stored inside an .ico file as a PNG.', [files('.ico,.cur', false, 'Choose an ICO file')], async ({ files }) => {
+  const icons = iconImages(await bytesOf(requireFile(files, 'ICO file')));
+  if (!icons.length) throw new Error('This file holds no icons.');
+  const outputs = [], rows = [], names = new Set();
+  for (const { width, height, size, png, depth, data, problem } of icons) {
+    const shape = width ? `${width}x${height}` : '—';
+    rows.push([shape, problem || (png ? 'PNG' : `Bitmap, ${depth}-bit`), size]);
+    if (problem) continue;
+    let blob = png;
+    if (!png) {
+      const canvas = canvasOf(width, height);
+      canvas.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
+      blob = await imageBlob(canvas);
     }
+    // Older files hold the same size several times, with 16, 256 and more colors.
+    const plain = `icon-${shape}`, name = names.has(plain) ? `${plain}-${png ? 'png' : `${depth}-bit`}` : plain;
+    let unique = name;
+    for (let count = 2; names.has(unique); count++) unique = `${name}-${count}`;
+    names.add(unique);
+    outputs.push(download(`${unique}.png`, blob, 'image/png'));
   }
+  const damaged = icons.length - outputs.length;
+  if (!outputs.length) throw new Error('None of the icons in this file could be read. ' + icons[0].problem);
   const { packageFiles } = await import('./files.js');
-  return { stats: { Icons: count }, table: { headers: ['Size', 'Encoding', 'Bytes'], rows }, files: outputs.length > 1 ? [await packageFiles(outputs, 'icons')] : outputs };
+  return {
+    stats: { Icons: icons.length, ...damaged && { 'Not extracted': damaged } }, table: { headers: ['Size', 'Encoding', 'Bytes'], rows }, files: outputs.length > 1 ? [await packageFiles(outputs, 'icons')] : outputs,
+    ...damaged && { note: `${damaged} of the ${icons.length} icons could not be read. The table shows ${damaged === 1 ? 'which one' : 'which ones'}.` },
+  };
 });
 tools['id-photo-sheet'] = tool('Tile passport-style copies of a portrait on a printable A4 sheet.', [imageFiles, choice('preset', 'Photo size', ['Passport 35x45 mm', 'US 2x2 inch', 'Square 40x40 mm']), number('copies', 'Copies', 6, { min: 1, max: 32 })], async ({ files, preset, copies }) => {
   const file = requireFile(files, 'image');
@@ -1165,7 +1172,7 @@ tools['id-photo-sheet'] = tool('Tile passport-style copies of a portrait on a pr
       const col = index % perRow, row = Math.floor(index / perRow);
       const x = 60 + col * (pxWidth + gap), y = 60 + row * (pxHeight + gap);
       if (y + pxHeight > sheet.height - 60) break;
-      ctx.drawImage(cropped, x, y, pxWidth, pxHeight);
+      drawSmooth(ctx, cropped, x, y, pxWidth, pxHeight);
       ctx.strokeStyle = '#999999'; ctx.lineWidth = 3;
       ctx.strokeRect(x, y, pxWidth, pxHeight);
       placed++;
@@ -1179,39 +1186,77 @@ tools['id-photo-sheet'] = tool('Tile passport-style copies of a portrait on a pr
     return { canvas: sheet, stats: { Preset: preset, Placed: placed, 'Photo px': `${pxWidth}x${pxHeight}` }, files: [download('id-photo-sheet.pdf', await doc.save(), 'application/pdf'), download('id-photo-sheet.png', png, 'image/png')] };
   } finally { image.close?.(); }
 });
-tools['logo-qr-generator'] = tool('Place a logo in the center of a QR code and verify it still scans.', [text('input', 'QR content', 'https://example.local'), files('image/*', false, 'Center logo (optional)'), choice('correction', 'Error correction', ['M', 'Q', 'H'])], async ({ input, files, correction }) => {
-  const { default: QRCode } = await import('qrcode');
-  const qr = QRCode.create(input, { errorCorrectionLevel: correction });
-  const modules = qr.modules;
-  const modulePx = 14, margin = 4;
-  const size = (modules.size + margin * 2) * modulePx;
-  const canvas = canvasOf(size, size);
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, size, size);
-  ctx.fillStyle = '#111111';
-  for (let y = 0; y < modules.size; y++) for (let x = 0; x < modules.size; x++) {
-    if (modules.data[y * modules.size + x]) ctx.fillRect((x + margin) * modulePx, (y + margin) * modulePx, modulePx, modulePx);
-  }
-  const logo = files?.[0];
-  if (logo) {
-    const logoImage = await imageOf(logo);
+// Whether the built-in scanner reads the text back from a drawn code. It misses some codes at one size and reads
+// them at another.
+async function scans(canvas, input) {
+  const { BrowserQRCodeReader } = await import('@zxing/browser');
+  let found = 'No';
+  for (const scale of [1, .5, .75, .3]) {
+    const copy = canvasOf(Math.max(1, canvas.width * scale), Math.max(1, canvas.height * scale));
+    drawSmooth(copy.getContext('2d'), canvas, 0, 0, copy.width, copy.height);
     try {
-      const logoSize = size * 0.22;
-      const at = (size - logoSize) / 2;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(at - 8, at - 8, logoSize + 16, logoSize + 16);
-      ctx.drawImage(logoImage, at, at, logoSize, logoSize);
-    } finally { logoImage.close?.(); }
+      if (new BrowserQRCodeReader().decodeFromCanvas(copy).getText() === input) return 'Yes';
+      found = 'Decoded to different text';
+    } catch { /* Tried at the next size. */ }
   }
-  let verified = 'Not checked';
-  try {
-    const { BrowserQRCodeReader } = await import('@zxing/browser');
-    const reader = new BrowserQRCodeReader();
-    const result = await reader.decodeFromCanvas(canvas);
-    verified = result.getText() === input ? 'Yes' : 'Decoded to different text';
-  } catch { verified = logo ? 'No — the logo may be obscuring too much. Use a smaller logo or level H.' : 'No'; }
+  return found;
+}
+tools['logo-qr-generator'] = tool('Place a logo in the center of a QR code and verify it still scans.', [text('input', 'QR content', 'https://example.local'), files('image/*', false, 'Center logo (optional)'), choice('correction', 'Error correction', [['Automatic', 'Automatic (H with a logo, M without)'], 'M', 'Q', 'H'])], async ({ input, files, correction }) => {
+  if (!input) throw new Error('Enter the content of the QR code.');
+  const { default: QRCode } = await import('qrcode');
+  const logo = files?.[0];
+  const levels = ['M', 'Q', 'H'].includes(correction) ? [correction] : logo ? ['H', 'Q', 'M', 'L'] : ['M', 'L'];
+  let code, level;
+  for (level of levels) {
+    try { code = QRCode.create(input, { errorCorrectionLevel: level }); break; }
+    catch { if (level === levels.at(-1)) throw new Error('This content is too long for a QR code. Shorten it' + (levels.length > 1 ? '.' : ' or choose automatic error correction.')); }
+  }
+  const modulePx = 14, margin = 4;
+  let canvas, ctx, size;
+  const drawCode = () => {
+    const { modules } = code;
+    size = (modules.size + margin * 2) * modulePx;
+    canvas = canvasOf(size, size);
+    ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#111111';
+    for (let y = 0; y < modules.size; y++) for (let x = 0; x < modules.size; x++) {
+      if (modules.data[y * modules.size + x]) ctx.fillRect((x + margin) * modulePx, (y + margin) * modulePx, modulePx, modulePx);
+    }
+  };
+  let verified, note;
+  if (logo) {
+    const image = await imageOf(logo);
+    try {
+      // The logo covers modules that the error correction has to restore. It shrinks until the code can be read even
+      // with a larger logo, which leaves something in reserve for dirt, folds and stricter scanners. The smallest
+      // codes can restore very little, so they get more modules before the logo becomes tiny. Version 1 is not used at all.
+      const drawWith = share => {
+        drawCode();
+        const scale = size * share / Math.max(image.width, image.height), width = image.width * scale, height = image.height * scale;
+        const x = (size - width) / 2, y = (size - height) / 2;
+        // White around the logo, up to the edge of a module: scanners take cut modules for a part of the pattern.
+        const [left, top, right, bottom] = [x - 5, y - 5, x + width + 5, y + height + 5].map((edge, i) => (i < 2 ? Math.floor : Math.ceil)(edge / modulePx) * modulePx);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(left, top, right - left, bottom - top);
+        drawSmooth(ctx, image, x, y, width, height);
+        return scans(canvas, input);
+      };
+      let share;
+      if (code.version === 1) code = QRCode.create(input, { errorCorrectionLevel: level, version: 2 });
+      for (const last = Math.min(40, code.version + 3); ;) {
+        for (share = .22; share > .11; share -= .02) {
+          if (await drawWith(share + .04) === 'Yes' && await drawWith(share) === 'Yes') break;
+        }
+        if (share > .11 || code.version >= last) break;
+        code = QRCode.create(input, { errorCorrectionLevel: level, version: code.version + 1 });
+      }
+      verified = await drawWith(share);
+      if (share < .21) note = `The logo was made smaller so that the code can be scanned.${level === 'H' ? '' : ' Error correction H leaves more room for it.'}`;
+    } finally { image.close?.(); }
+    if (verified !== 'Yes') note = `The code could not be read back, even with a small logo. ${level === 'H' ? 'Shorten the content' : 'Choose error correction H, shorten the content'} or leave out the logo.`;
+  } else { drawCode(); verified = await scans(canvas, input); }
   const result = await imageResult(canvas, 'qr-logo');
-  return { ...result, stats: { ...(result.stats || {}), Verified: verified } };
+  return { ...result, stats: { ...result.stats, Verified: verified, 'Error correction': level }, note };
 });
 tools['qr-art'] = tool('Generate a styled QR code: custom colors, a gradient across the modules, and square, rounded, or dot modules.', [text('input', 'Text or URL', 'https://example.local'), color('fg', 'Module color', '#5335e8'), color('fg2', 'Gradient end color', '#d6336c'), color('bg', 'Background', '#ffffff'), choice('style', 'Module style', ['Squares', 'Rounded', 'Dots']), choice('correction', 'Error correction', ['M', 'Q', 'H'])], async ({ input, fg, fg2, bg, style, correction }) => {
   if (!input.trim()) throw new Error('Enter text or a URL.');
@@ -1234,13 +1279,7 @@ tools['qr-art'] = tool('Generate a styled QR code: custom colors, a gradient acr
     else if (style === 'Rounded') { ctx.beginPath(); ctx.roundRect(px + modulePx * 0.08, py + modulePx * 0.08, modulePx * 0.84, modulePx * 0.84, modulePx * 0.28); ctx.fill(); }
     else ctx.fillRect(px, py, modulePx + 0.5, modulePx + 0.5);
   }
-  let verified = 'Not checked';
-  try {
-    const { BrowserQRCodeReader } = await import('@zxing/browser');
-    const reader = new BrowserQRCodeReader();
-    const result = await reader.decodeFromCanvas(canvas);
-    verified = result.getText() === input ? 'Yes' : 'Decoded to different text';
-  } catch { verified = 'No'; }
+  const verified = await scans(canvas, input);
   const result = await imageResult(canvas, 'qr-art');
   return { ...result, stats: { ...(result.stats || {}), Verified: verified, Modules: modules.size } };
 });
@@ -1256,13 +1295,16 @@ const decode83 = value => {
   return result;
 };
 const srgbToLinear = v => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
-const linearToSrgb = v => { const c = clamp(v, 0, 1); return Math.round((c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) * 255); };
+const linearToSrgb = v => { const c = clamp(v, 0, 1); return Math.floor((c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) * 255 + 0.5); };
+const signedPower = (value, power) => Math.sign(value) * Math.abs(value) ** power;
 tools['blurhash'] = tool('Encode an image to a BlurHash string, or decode a BlurHash string to a placeholder image.', [choice('mode', 'Mode', ['Encode image', 'Decode BlurHash']), files('image/*', false, 'Choose an image'), text('hash', 'BlurHash string', 'LEHV6nWB2yk8pyo0adR*.7kCMdnj'), number('componentsX', 'Components X (encode)', 4, { min: 1, max: 9 }), number('componentsY', 'Components Y (encode)', 3, { min: 1, max: 9 }), number('width', 'Width (decode)', 128, { min: 4, max: 4096 }), number('height', 'Height (decode)', 96, { min: 4, max: 4096 })], async ({ mode, files: chosen, hash, componentsX, componentsY, width, height }) => {
   if (mode === 'Decode BlurHash') {
     const value = hash.trim();
     if (value.length < 6) throw new Error('BlurHash string is too short.');
     const sizeFlag = decode83(value[0]);
-    const compX = (sizeFlag % 9) + 1, compY = Math.floor(sizeFlag / 9) + 1;
+    const compX = (sizeFlag % 9) + 1, compY = Math.floor(sizeFlag / 9) + 1, needed = 4 + 2 * compX * compY;
+    if (compY > 9) throw new Error('This is not a BlurHash string.');
+    if (value.length !== needed) throw new Error(`This BlurHash string should have ${needed} characters but has ${value.length}. Copy the whole string.`);
     const maxAC = (decode83(value[1]) + 1) / 166;
     const dc = decode83(value.slice(2, 6));
     const dcRgb = [srgbToLinear((dc >> 16) & 255), srgbToLinear((dc >> 8) & 255), srgbToLinear(dc & 255)];
@@ -1271,7 +1313,7 @@ tools['blurhash'] = tool('Encode an image to a BlurHash string, or decode a Blur
     for (let cy = 0; cy < compY; cy++) for (let cx = 0; cx < compX; cx++) {
       if (cx === 0 && cy === 0) continue;
       const n = decode83(value.slice(at, at + 2)); at += 2;
-      acValues.push([cx, cy, [(Math.floor(n / 361) - 9) / 9 * maxAC, (Math.floor(n / 19) % 19 - 9) / 9 * maxAC, (n % 19 - 9) / 9 * maxAC]]);
+      acValues.push([cx, cy, [Math.floor(n / 361), Math.floor(n / 19) % 19, n % 19].map(level => signedPower((level - 9) / 9, 2) * maxAC)]);
     }
     const basis = (c, coord, length) => Math.cos(Math.PI * c * coord / length);
     const canvas = canvasOf(width, height);
@@ -1296,7 +1338,7 @@ tools['blurhash'] = tool('Encode an image to a BlurHash string, or decode a Blur
     const w = Math.max(1, Math.round(source.width * scale)), h = Math.max(1, Math.round(source.height * scale));
     const canvas = canvasOf(w, h);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(source, 0, 0, w, h);
+    drawSmooth(ctx, source, 0, 0, w, h);
     const data = flattenPixels(ctx.getImageData(0, 0, w, h).data);
     const pixels = [];
     for (let i = 0; i < w * h; i++) pixels.push([srgbToLinear(data[i * 4]), srgbToLinear(data[i * 4 + 1]), srgbToLinear(data[i * 4 + 2])]);
@@ -1309,17 +1351,18 @@ tools['blurhash'] = tool('Encode an image to a BlurHash string, or decode a Blur
         const pixel = pixels[y * w + x];
         rgb[0] += basis * pixel[0]; rgb[1] += basis * pixel[1]; rgb[2] += basis * pixel[2];
       }
-      const factor = (cx === 0 ? 1 : 2) * (cy === 0 ? 1 : 2) / (w * h);
+      const factor = (cx || cy ? 2 : 1) / (w * h);
       const value = rgb.map(v => v * factor);
       components.push(value);
       if (!(cx === 0 && cy === 0)) maximumAC = Math.max(maximumAC, ...value.map(Math.abs));
     }
     const dc = components[0];
     let out = encode83((componentsX - 1) + (componentsY - 1) * 9, 1);
-    out += encode83(clamp(Math.floor(maximumAC * 166 - 0.5), 0, 82), 1);
+    const levelAC = clamp(Math.floor(maximumAC * 166 - 0.5), 0, 82), scaleAC = (levelAC + 1) / 166;
+    out += encode83(levelAC, 1);
     out += encode83(linearToSrgb(dc[0]) * 65536 + linearToSrgb(dc[1]) * 256 + linearToSrgb(dc[2]), 4);
     for (const value of components.slice(1)) {
-      const quant = channel => clamp(Math.floor((channel / (maximumAC || 1) + 1) * 9), 0, 18);
+      const quant = channel => clamp(Math.floor(signedPower(channel / scaleAC, 0.5) * 9 + 9.5), 0, 18);
       out += encode83(quant(value[0]) * 361 + quant(value[1]) * 19 + quant(value[2]), 2);
     }
     return { stats: { Hash: out, Length: out.length }, text: out };
@@ -1412,14 +1455,14 @@ async function packSprites(files, { columns, padding, cell = 0, background }) {
     const canvas = canvasOf(cols * cellW + padding * (cols + 1), rows * cellH + padding * (rows + 1));
     const ctx = canvas.getContext('2d');
     if (background) { ctx.fillStyle = background; ctx.fillRect(0, 0, canvas.width, canvas.height); }
-    const frames = {};
+    const frames = [];
     loaded.forEach((entry, i) => {
       const x = padding + (i % cols) * (cellW + padding), y = padding + Math.floor(i / cols) * (cellH + padding);
       ctx.drawImage(entry.img, x, y);
-      frames[entry.name] = { x, y, w: entry.img.width, h: entry.img.height };
+      frames.push([entry.name, { x, y, w: entry.img.width, h: entry.img.height }]);
     });
     const result = await imageResult(canvas, 'sprite-sheet');
-    return { ...result, stats: { ...result.stats, Frames: loaded.length, Columns: cols, Rows: rows }, text: JSON.stringify(frames, null, 2) };
+    return { ...result, stats: { ...result.stats, Frames: loaded.length, Columns: cols, Rows: rows }, text: JSON.stringify(Object.fromEntries(frames), null, 2) };
   } finally { for (const entry of loaded) entry.img.close?.(); }
 }
 tools['sprite-sheet'] = tool('Pack images into a sprite sheet grid. The frame map JSON is shown in the result text.', [files('image/*', true, 'Choose images'), number('columns', 'Columns (0 = automatic)', 0, { min: 0, max: 64 }), number('padding', 'Padding (px)', 0, { min: 0, max: 256 })],
@@ -1482,10 +1525,12 @@ async function sampledImage(file, columns) {
 tools['ansi-art-converter'] = tool('Convert an image to colored half-block ANSI art with a live preview.', [imageFiles, number('columns', 'Columns', 100, { min: 20, max: 240 })], async ({ files, columns }) => {
   const file = requireFile(files, 'image');
   const { image, cols, rowsFor } = await sampledImage(file, columns);
+  const most = Math.floor(200000 / cols);
   try {
-    const rows = rowsFor(2, Math.floor(200000 / cols));
+    // A half block is as high as it is wide. A line of text shows two rows of them.
+    const rows = Math.ceil(rowsFor(1, most) / 2) * 2;
     const small = canvasOf(cols, rows);
-    small.getContext('2d').drawImage(image, 0, 0, cols, rows);
+    drawSmooth(small.getContext('2d'), image, 0, 0, cols, rows);
     const data = flattenPixels(small.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cols, rows).data);
     const pixel = (x, y) => { const at = (y * cols + x) * 4; return [data[at], data[at + 1], data[at + 2]]; };
     const ansiLines = [], htmlLines = [];
@@ -1493,7 +1538,7 @@ tools['ansi-art-converter'] = tool('Convert an image to colored half-block ANSI 
       let ansi = '', html = '', style = '';
       for (let x = 0; x < cols; x++) {
         const top = pixel(x, y);
-        const bottom = y + 1 < rows ? pixel(x, y + 1) : top;
+        const bottom = pixel(x, y + 1);
         ansi += `\x1b[38;2;${top[0]};${top[1]};${top[2]}m\x1b[48;2;${bottom[0]};${bottom[1]};${bottom[2]}m▀`;
         const colors = `color:rgb(${top});background:rgb(${bottom})`;
         html += colors === style ? '▀' : `${style && '</span>'}<span style="${colors}">▀`;
@@ -1503,7 +1548,7 @@ tools['ansi-art-converter'] = tool('Convert an image to colored half-block ANSI 
       htmlLines.push(html + '</span>');
     }
     const ansiText = ansiLines.join('\n') + '\n';
-    return { html: `<pre style="font-family:monospace;font-size:10px;line-height:1;white-space:pre">${htmlLines.join('')}</pre>`, text: ansiText, files: [download(basename(file.name) + '.ans.txt', ansiText, 'text/plain')], stats: { Columns: cols, Rows: rows }, ...squeezedNote(image, cols, 2, Math.floor(200000 / cols)) };
+    return { html: `<pre style="font-family:monospace;font-size:10px;line-height:1;white-space:pre">${htmlLines.join('\n')}</pre>`, text: ansiText, files: [download(basename(file.name) + '.ans.txt', ansiText, 'text/plain')], stats: { Columns: cols, Rows: ansiLines.length }, ...squeezedNote(image, cols, 1, most) };
   } finally { image.close?.(); }
 });
 tools['braille-art-converter'] = tool('Convert an image to Unicode Braille art.', [imageFiles, number('columns', 'Columns', 100, { min: 20, max: 300 })], async ({ files, columns }) => {
@@ -1513,7 +1558,7 @@ tools['braille-art-converter'] = tool('Convert an image to Unicode Braille art.'
     const cellRows = Math.max(1, Math.round(rowsFor(2) / 4));
     const pixelRows = cellRows * 4;
     const small = canvasOf(cols * 2, pixelRows);
-    small.getContext('2d').drawImage(image, 0, 0, cols * 2, pixelRows);
+    drawSmooth(small.getContext('2d'), image, 0, 0, cols * 2, pixelRows);
     const data = flattenPixels(small.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cols * 2, pixelRows).data);
     const dark = (x, y) => {
       const at = (y * cols * 2 + x) * 4;
@@ -1554,7 +1599,7 @@ tools['social-safe-zone-checker'] = tool('Preview where platform UI will cover y
     let sx = 0, sy = 0, sw = image.width, sh = image.height;
     if (sourceAspect > targetAspect) { sw = Math.round(image.height * targetAspect); sx = Math.round((image.width - sw) / 2); }
     else { sh = Math.round(image.width / targetAspect); sy = Math.round((image.height - sh) / 2); }
-    ctx.drawImage(image, sx, sy, sw, sh, 0, 0, width, height);
+    drawSmooth(ctx, image, sx, sy, sw, sh, 0, 0, width, height);
     ctx.font = 'bold 17px sans-serif';
     for (const [label, zx, zy, zw, zh] of zoneSet.zones) {
       ctx.fillStyle = 'rgba(214, 40, 57, 0.42)';
@@ -1585,7 +1630,7 @@ tools['thumbnail-ab-sheet'] = tool('Lay thumbnail variants A, B, C… on one com
       let sx = 0, sy = 0, sw = image.width, sh = image.height;
       if (sourceAspect > targetAspect) { sw = Math.round(image.height * targetAspect); sx = Math.round((image.width - sw) / 2); }
       else { sh = Math.round(image.width / targetAspect); sy = Math.round((image.height - sh) / 2); }
-      ctx.drawImage(image, sx, sy, sw, sh, x, y, cellW, cellH);
+      drawSmooth(ctx, image, sx, sy, sw, sh, x, y, cellW, cellH);
       if (labels) {
         ctx.fillStyle = '#d3f578';
         ctx.beginPath(); ctx.arc(x + 34, y + 34, 24, 0, Math.PI * 2); ctx.fill();
@@ -1598,7 +1643,7 @@ tools['thumbnail-ab-sheet'] = tool('Lay thumbnail variants A, B, C… on one com
   return imageResult(canvas, 'thumbnail-ab-sheet');
 });
 
-tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local English engine (no uploads).', [choice('mode', 'Mode', ['Image', 'Scanned PDF']), imageFiles, files('application/pdf,.pdf', false, 'Or choose a scanned PDF', 'pdfFile'), toggle('upscale', 'Upscale small images 2x for accuracy', true)], async ({ mode, files, pdfFile, upscale }, { progress }) => {
+tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local English engine (no uploads).', [choice('mode', 'Mode', ['Image', 'Scanned PDF']), imageFiles, files('application/pdf,.pdf', false, 'Or choose a scanned PDF', 'pdfFile'), field('password', 'PDF password (if required)', '', 'password', { optional: true }), toggle('upscale', 'Upscale small images 2x for accuracy', true)], async ({ mode, files, pdfFile, password, upscale }, { progress }) => {
   const { default: Tesseract } = await import('tesseract.js');
   const worker = await Tesseract.createWorker('eng', 1, {
     workerPath: '/ocr/worker.min.js',
@@ -1613,7 +1658,7 @@ tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local Engl
     if (mode === 'Scanned PDF') {
       const file = requireFile(pdfFile, 'scanned PDF');
       const { pdfView, renderPage } = await import('./pdf.js');
-      const view = await pdfView(file);
+      const view = await pdfView(file, password);
       try {
         for (let index = 0; index < view.numPages; index++) {
           progress?.(`Rendering page ${index + 1} of ${view.numPages}…`);
@@ -1626,9 +1671,11 @@ tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local Engl
       const image = await imageOf(file);
       try {
         const source = flattenCanvas(imageCanvas(image));
-        if (upscale && source.width < 1600) {
-          const scaled = canvasOf(source.width * 2, source.height * 2);
-          scaled.getContext('2d').drawImage(source, 0, 0, scaled.width, scaled.height);
+        // Long screenshots are enlarged as far as a canvas allows.
+        const factor = upscale && source.width < 1600 ? 2 * shrinkToFit(source.width * 2, source.height * 2) : 1;
+        if (factor > 1) {
+          const scaled = canvasOf(Math.floor(source.width * factor), Math.floor(source.height * factor));
+          drawSmooth(scaled.getContext('2d'), source, 0, 0, scaled.width, scaled.height);
           pages.push(scaled);
         } else pages.push(source);
       } finally { image.close?.(); }

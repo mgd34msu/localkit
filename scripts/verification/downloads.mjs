@@ -491,7 +491,7 @@ export async function verifyDownloads(id, files, context) {
     const entries = await readEntries(bytes);
     assert.ok(entries.has('certificate.pem'), 'PEM bundle is missing certificate.pem');
   } else if (id === 'ico-extractor') {
-    assert.equal(bytes.subarray(0, 2).toString(), 'BM');
+    assert.equal(bytes.subarray(1, 4).toString(), 'PNG');
   } else if (id === 'wake-on-lan-builder') {
     assert.equal(bytes[0], 0xff);
   } else if (id === 'hosts-file-editor') {

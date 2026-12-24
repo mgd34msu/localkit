@@ -5,7 +5,8 @@ import { chromium } from 'playwright';
 // local network address: no crypto.subtle, clipboard, camera or private file storage.
 const LAN_HOST = 'lan.test';
 
-export function launchBrowser() {
+// `scrollbars` shows scrollbars, which a browser without a window hides otherwise.
+export function launchBrowser({ scrollbars = false } = {}) {
   const browserPath = [
     process.env.LOCALKIT_TEST_CHROMIUM,
     chromium.executablePath(),
@@ -15,6 +16,7 @@ export function launchBrowser() {
   ].find((path) => path && existsSync(path));
   return chromium.launch({
     headless: true,
+    ...(scrollbars ? { ignoreDefaultArgs: ['--hide-scrollbars'] } : {}),
     ...(browserPath ? { executablePath: browserPath } : {}),
     args: [
       '--no-sandbox',

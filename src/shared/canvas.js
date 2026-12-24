@@ -29,6 +29,14 @@ export function canvasWorks(canvas) {
   return works;
 }
 
+// drawImage() that keeps fine detail when a picture is made much smaller. By default browsers skip pixels.
+export function drawSmooth(ctx, image, ...area) {
+  const before = ctx.imageSmoothingQuality;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(image, ...area);
+  ctx.imageSmoothingQuality = before;
+}
+
 // The picture over a plain background, for file formats without transparency.
 export function flattened(canvas, background = '#ffffff') {
   const flat = anyCanvas(canvas.width, canvas.height);
@@ -48,11 +56,22 @@ export function formatOf(bytes) {
   if (text(4, 8) === 'ftyp' && /avi[fs]/.test(text(8, 32))) return 'AVIF';
   return '';
 }
+// The size a picture has in a file of this format. WebP allows one pixel per side less than canvasOf().
+export function sizeInFile(width, height, format) {
+  const scale = format === 'WebP' ? Math.min(1, 16383 / width, 16383 / height) : 1;
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
 // Saves a canvas as 'PNG', 'JPEG', 'WebP' or 'AVIF'. JPEG gets the background color behind transparent parts.
+// The file has the size that sizeInFile() gives.
 // Browsers answer with a PNG when they cannot write a format; the bundled encoders take over for WebP and AVIF.
 export async function imageBlob(canvas, format = 'PNG', quality = 90, background = '#ffffff') {
   const mime = 'image/' + format.toLowerCase();
-  const source = format === 'JPEG' ? flattened(canvas, background) : canvas;
+  const { width, height } = sizeInFile(canvas.width, canvas.height, format);
+  let source = format === 'JPEG' ? flattened(canvas, background) : canvas;
+  if (width !== canvas.width || height !== canvas.height) {
+    source = anyCanvas(width, height);
+    drawSmooth(source.getContext('2d'), canvas, 0, 0, width, height);
+  }
   let output = await new Promise(resolve => source.toBlob(resolve, mime, quality / 100));
   if (!output) throw new Error(`The browser could not save a ${format} picture of ${canvas.width} × ${canvas.height} pixels. Choose a smaller size.`);
   if (formatOf(new Uint8Array(await output.slice(0, 32).arrayBuffer())) !== format) {

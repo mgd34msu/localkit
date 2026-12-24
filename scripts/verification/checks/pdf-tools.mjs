@@ -336,9 +336,9 @@ export const checks = [
         assert.equal((await session.runTool(tool, { files: locked, password: 'wrong' })).error, 'The password is not correct for locked.pdf. Check it and try again.', tool);
       }
       for (const tool of ['pdf-compress', 'pdf-rotate', 'pdf-to-text']) assert.equal((await session.runTool(tool, { files: locked })).error, 'locked.pdf needs a password. Enter it in the password field, or remove it with Unlock PDF first.', tool);
-      // Each tool names only what can be done there: Unlock PDF is open already, and the OCR tool has no password field.
+      // Each tool names only what can be done there: Unlock PDF is open already.
       assert.equal((await session.runTool('pdf-unlock', { files: locked })).error, 'locked.pdf needs a password. Enter it in the password field.');
-      assert.equal((await session.runTool('ocr-studio', { mode: 'Scanned PDF', pdfFile: locked })).error, 'locked.pdf needs a password. Remove it with Unlock PDF first.');
+      assert.equal((await session.runTool('ocr-studio', { mode: 'Scanned PDF', pdfFile: locked })).error, 'locked.pdf needs a password. Enter it in the password field, or remove it with Unlock PDF first.');
       assert.match((await session.runTool('pdf-unlock', { files: file('note.pdf', 'just a text') })).error, /^note\.pdf could not be opened\. It is damaged or not a PDF\./);
     },
   },

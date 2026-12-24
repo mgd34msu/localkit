@@ -94,7 +94,7 @@ async function drawing(file, side) {
 }
 
 const OTHER_TIFF = 'This kind of TIFF file cannot be opened here. Save the picture as PNG and open that.';
-const refuse = message => { throw Object.assign(new Error(message), { refused: true }); };
+const refuse = (message, detail) => { throw Object.assign(new Error(message), { refused: true, detail }); };
 
 // Where a stored pixel belongs, by the orientation written in the file.
 const TURNED = {
@@ -105,34 +105,92 @@ const TURNED = {
 const TIFF_COLOURS = { 0: 1, 1: 1, 2: 3, 3: 1, 5: 4, 6: 3 };
 const TIFF_PACKINGS = [1, 3, 4, 5, 6, 7, 8, 32773, 32946];
 
-// The first full page of a TIFF file as { width, height, data }, with 8-bit RGBA pixels. `UTIF` is the utif
-// library. It misreads some kinds of TIFF without saying so; those are refused here.
-export function tiffPixels(UTIF, buffer) {
-  const head = new Uint8Array(buffer, 0, 4);
-  const bigEndian = head[0] === 0x4d;
-  if (head[bigEndian ? 3 : 2] === 43) refuse(OTHER_TIFF); // BigTIFF
-  const pages = UTIF.decode(buffer);
-  const page = pages.find(({ t254 }) => !(t254?.[0] & 1)) || pages[0]; // not a preview, if there is more
+const PACKING_NAMES = { 2: 'CCITT RLE compression', 34712: 'JPEG 2000 compression', 34887: 'LERC compression', 34925: 'LZMA compression', 50000: 'ZSTD compression', 50001: 'WebP compression' };
+const COLOUR_NAMES = { 6: 'YCbCr color', 8: 'CIE Lab color', 9: 'ICC Lab color', 10: 'ITU Lab color' };
+
+// The pages of a TIFF file, previews included, for tiffPage(). `UTIF` is the utif library.
+export function tiffPages(UTIF, buffer) {
+  const view = new DataView(buffer), size = view.byteLength;
+  const order = size > 7 && view.getUint16(0), little = order === 0x4949;
+  const version = (little || order === 0x4d4d) && view.getUint16(2, little);
+  if (version === 43) refuse(OTHER_TIFF, 'The BigTIFF format'); // for files above 4 GB
+  if (version !== 42) refuse('This is not a TIFF file.');
+  // The library would follow a list of pages that leads back to its start for ever.
+  const seen = new Set();
+  for (let at = view.getUint32(4, little); at; at = view.getUint32(at, little)) {
+    if (seen.has(at) || at + 6 > size) refuse('This TIFF file is damaged or cut off.');
+    seen.add(at);
+    at += 2 + view.getUint16(at, little) * 12;
+    if (at + 4 > size) refuse('This TIFF file is damaged or cut off.');
+  }
+  return UTIF.decode(buffer).filter(page => page.t256?.[0] && page.t257?.[0]);
+}
+
+// Unpacks the strips or tiles of a page one by one and puts their samples together, pixel by pixel. The library
+// itself would mix up tiles with a predictor or fax data, and pages that store each color on its own.
+function tiffSamples(UTIF, buffer, page, { samples, depth, packing, planar }) {
+  const [width] = page.t256, [height] = page.t257;
+  const offsets = page.t324 || page.t273, sizes = page.t325 || page.t279;
+  const wide = page.t322?.[0] || width, high = page.t322 ? page.t323[0] : Math.min(page.t278?.[0] || height, height);
+  const each = planar ? 1 : samples, across = Math.ceil(width / wide), down = Math.ceil(height / high);
+  const rowBytes = Math.ceil(width * samples * depth / 8), blockBytes = Math.ceil(wide * each * depth / 8), step = depth / 8;
+  const data = new Uint8Array(rowBytes * height);
+  const count = across * down * (samples / each);
+  let incomplete = false, found = 0;
+  for (let i = 0; i < count; i++) {
+    const plane = Math.floor(i / (across * down)), left = i % across * wide, top = Math.floor(i / across) % down * high;
+    const rows = page.t322 ? high : Math.min(high, height - top), full = blockBytes * rows;
+    // A part of length 0 was never written. Only for a single part the length can be told from the file.
+    const at = offsets[i], size = sizes?.[i] === 0 && count > 1 ? 0 : packing === 1 ? full : sizes?.[i] || buffer.byteLength - at;
+    if (!(at + size <= buffer.byteLength) || !at || !size) incomplete = true;
+    if (!(at < buffer.byteLength) || !at || !size) continue;
+    found++;
+    // The library copies data as it is when it is as long as the result, so the result gets one more row then.
+    const block = {
+      ...page, t256: [wide], t257: [rows + (packing !== 1 && size === full)], t258: Array(each).fill(depth), t262: [...page.t262],
+      t273: [at], t277: [each], t278: [rows], t279: [size], t284: [1], t322: undefined,
+    };
+    UTIF.decodeImage(buffer, block);
+    if (packing === 7 && page.t262[0] === 6) page.kind = 2; // The JPEG decoder has turned YCbCr into RGB.
+    const used = Math.min(rows, height - top);
+    for (let y = 0; y < used; y++) {
+      const from = y * blockBytes, to = (top + y) * rowBytes;
+      if (!planar) data.set(block.data.subarray(from, from + Math.min(blockBytes, rowBytes - left * each * step)), to + left * each * step);
+      else for (let x = Math.min(wide, width - left) - 1; x >= 0; x--) for (let b = 0; b < step; b++) data[to + ((left + x) * samples + plane) * step + b] = block.data[from + x * step + b];
+    }
+  }
+  if (!found) throw new Error('No picture data');
+  return { data, incomplete };
+}
+
+// One page of tiffPages() as { width, height, data, incomplete }, with 8-bit RGBA pixels. `incomplete` is true when
+// a part of the picture is missing in the file; without any part the page counts as damaged. The library misreads some kinds of TIFF without saying so; those
+// are refused here, and `detail` of the error names what cannot be read.
+export function tiffPage(UTIF, buffer, page) {
   const tag = (number, otherwise) => page[`t${number}`]?.[0] ?? otherwise;
   const samples = tag(277, 1), depth = tag(258, 1), packing = tag(259, 1), predictor = tag(317, 1), colour = tag(262);
-  const colours = TIFF_COLOURS[colour];
-  if (!tag(256) || !tag(257)) throw new Error('No picture');
-  if ((tag(254, 0) & 1 && page.t330) || !colours || samples < colours || !TIFF_PACKINGS.includes(packing)
-    || ![1, 2, 4, 8, 16].includes(depth) || (page.t258 || []).some(bits => bits !== depth) || (page.t339 || []).some(format => format !== 1)
+  const colours = TIFF_COLOURS[colour], planar = tag(284, 1) === 2 && samples > 1;
+  if (!TIFF_PACKINGS.includes(packing)) refuse(OTHER_TIFF, PACKING_NAMES[packing] || `Compression type ${packing}`);
+  if (!colours || (colour === 6 && ![6, 7].includes(packing))) refuse(OTHER_TIFF, COLOUR_NAMES[colour] || 'Its color type');
+  if (![1, 2, 4, 8, 16].includes(depth)) refuse(OTHER_TIFF, `Color with ${depth} bits per channel`);
+  if ((tag(254, 0) & 1 && page.t330) || samples < colours
+    || (page.t258 || []).some(bits => bits !== depth) || (page.t339 || []).some(format => format !== 1)
     || (depth < 8 && (samples > 1 || predictor > 1)) || predictor > 2
-    || (tag(284, 1) === 2 && samples > 1) || (tag(266, 1) === 2 && ![3, 4].includes(packing))
-    || (colour === 6 && ![6, 7].includes(packing)) || (colour === 5 && tag(332, 1) !== 1) || (colour === 3 && (!page.t320 || depth > 8))
-    || (page.t322 && (packing === 6 || predictor > 1 || (depth === 16 && bigEndian)))
-  ) refuse(OTHER_TIFF);
+    || (planar && [6, 7].includes(packing)) || (tag(266, 1) === 2 && ![3, 4].includes(packing))
+    || (colour === 5 && tag(332, 1) !== 1) || (colour === 3 && (!page.t320 || depth > 8)) || (page.t322 && packing === 6)
+  ) refuse(OTHER_TIFF, 'The way it stores its pixels');
   page.t258 = Array(samples).fill(depth);
   if (packing === 32946) page.t259 = [8];
+  // Whether lines of a fax refer to the line before. The library would guess this from the first line.
+  if (packing === 3) UTIF.decode._decodeG3.allow2D = Boolean(tag(292, 0) & 1);
   // Without this marker the library takes red, green and blue in JPEG data for YCbCr.
   if (packing === 7 && colour === 2) page.t347 = [0xff, 0xd8, 0xff, 0xee, 0, 14, 65, 100, 111, 98, 101, 0, 100, 0, 0, 0, 0, 0, ...(page.t347?.slice(2) || [0xff, 0xd9])];
-  UTIF.decodeImage(buffer, page);
+  page.kind = colour;
+  let bytes, incomplete = false;
+  if (packing === 6) { UTIF.decodeImage(buffer, page); bytes = page.data; page.kind = tag(262); }
+  else ({ data: bytes, incomplete } = tiffSamples(UTIF, buffer, page, { samples, depth, packing, planar }));
 
-  const { width, height, data: bytes } = page;
-  const pixels = width * height;
-  const kind = tag(262); // the library has turned YCbCr into RGB
+  const width = tag(256), height = tag(257), pixels = width * height, { kind } = page;
   let data = bytes; // one byte per sample from here on
   if (depth === 16) {
     data = new Uint8Array(pixels * samples);
@@ -164,14 +222,21 @@ export function tiffPixels(UTIF, buffer) {
     rgba[to] = red * share; rgba[to + 1] = green * share; rgba[to + 2] = blue * share; rgba[to + 3] = alpha;
   }
   const turn = TURNED[tag(274, 1)];
-  if (!turn) return { width, height, data: rgba };
+  if (!turn) return { width, height, data: rgba, incomplete };
   const sideways = tag(274, 1) > 4;
   const stored = new Uint32Array(rgba.buffer), shown = new Uint32Array(pixels);
   for (let i = 0; i < pixels; i++) {
     const [x, y] = turn(i % width, Math.floor(i / width), width, height);
     shown[y * (sideways ? height : width) + x] = stored[i];
   }
-  return { width: sideways ? height : width, height: sideways ? width : height, data: new Uint8ClampedArray(shown.buffer) };
+  return { width: sideways ? height : width, height: sideways ? width : height, data: new Uint8ClampedArray(shown.buffer), incomplete };
+}
+
+// The first full page of a TIFF file.
+export function tiffPixels(UTIF, buffer) {
+  const pages = tiffPages(UTIF, buffer);
+  if (!pages.length) throw new Error('No picture');
+  return tiffPage(UTIF, buffer, pages.find(({ t254 }) => !(t254?.[0] & 1)) || pages[0]); // not a preview, if there is more
 }
 
 async function tiff(file) {

@@ -40,7 +40,7 @@ const rasterSizes = {
   'scan-corrector': [346, 230],
   'social-safe-zone-checker': [506, 900],
   'barcode-preparer': [768, 512],
-  'logo-qr-generator': [462, 462],
+  'logo-qr-generator': [518, 518],
   'thumbnail-ab-sheet': [1304, 384],
   'video-to-webp': [480, 270],
   'sticker-maker': [512, 512],

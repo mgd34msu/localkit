@@ -202,7 +202,7 @@ const exactText = {
   'neumorphism-generator': /box-shadow: 8px 9px 20px #0003, -8px -9px 20px #fff9;/,
   'neo-brutalism-generator': /border: 3px solid #282c26;[\s\S]*box-shadow: 8px 9px 0 #282c26;/,
   'glassmorphism-generator': /background: rgb\(255 255 255 \/ 35%\);[\s\S]*backdrop-filter: blur\(12px\);/,
-  'font-pairing': /font-family: "Georgia", serif;[\s\S]*font-family: "system-ui", sans-serif;/,
+  'font-pairing': /font-family: "Georgia", serif;[\s\S]*font-family: system-ui, sans-serif;/,
   'type-scale': /--size-0: 16\.00px;[\s\S]*--size-3: 31\.25px;/,
   'spacing-calculator': /--space-1: 4px;[\s\S]*--space-10: 40px;/,
 };

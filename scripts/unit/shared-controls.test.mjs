@@ -157,7 +157,7 @@ test('LK-724: TIFF colours in 8 and 16 bits, CMYK, gray, palette, opacity and or
 test('LK-724: kinds of TIFF that would open with wrong colours are refused', () => {
   const plain = { width: 1, height: 1, pixels: [1, 2, 3] };
   assert.equal(tiffOf(plain).data[0], 1);
-  for (const tags of [{ 262: [8] }, { 262: [6] }, { 259: [50000] }, { 284: [2] }, { 339: [3, 3, 3] }, { 317: [3] }, { 262: [32803] }, { 262: [3] }]) {
+  for (const tags of [{ 262: [8] }, { 262: [6] }, { 259: [50000] }, { 259: [7], 284: [2] }, { 339: [3, 3, 3] }, { 317: [3] }, { 262: [32803] }, { 262: [3] }]) {
     assert.throws(() => tiffOf({ ...plain, ...tags }), /This kind of TIFF file cannot be opened here/, JSON.stringify(tags));
   }
   for (const start of [[0x49, 0x49, 43, 0, 8, 0, 0, 0], [0x4d, 0x4d, 0, 43, 0, 8, 0, 0]]) {
