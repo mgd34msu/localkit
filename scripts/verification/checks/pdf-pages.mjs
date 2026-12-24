@@ -342,10 +342,17 @@ export const checks = [
     },
   },
   {
-    tool: 'pdf-flatten', name: 'LK-128 a value that cannot be drawn is counted in the note',
+    tool: 'pdf-flatten', name: 'LK-128 LK-473 a value outside Western European is drawn, and characters without a font are named',
     async run({ open }) {
-      const { content } = await makePdf(open, 'pdf-flatten', { files: formPdf('\xfe\xff\x01\x41\x00w') });
-      assert.match(content, /1 form value could not be drawn and is missing\./);
+      const drawn = await makePdf(open, 'pdf-flatten', { files: formPdf('\xfe\xff\x01\x41\x00w') });
+      const { execFileSync } = await import('node:child_process');
+      assert.match(execFileSync('pdftotext', ['-', '-'], { input: drawn.bytes }).toString(), /Łw/);
+      assert.doesNotMatch(drawn.content, /could not be drawn/);
+      for (const tool of ['pdf-flatten', 'pdf-n-up', 'pdf-stamp-overlay']) {
+        const form = formPdf('\xfe\xff\x65\xe5\x00w');
+        const { content } = await makePdf(open, tool, tool === 'pdf-stamp-overlay' ? { files: manual, stamp: form } : { files: form });
+        assert.match(content, /The PDF shows \? instead of a character that the installed fonts do not have: 日/, tool);
+      }
     },
   },
   {

@@ -7,11 +7,14 @@
 //   drawOnView(page, draw)       draws on a page as the reader sees it
 //   embedView(document, from, index)   makes a page of another document drawable
 //   drawFormValues, flattenForm   draw the current values of form fields, and make them part of the page
+//   drawChangedFields(document)   draws the fields that were filled in, in any script; call it before saving
 //   removeMetadata, removeScripts, removeAttachments, removeUnused   take objects out of the file, not only their links
 //   attachedFiles, attachFiles    read the files inside a PDF, and add some
 //   encryptionOf(bytes)           how a file is encrypted, also without its password
 //
-// Documents and pages are those of pdf-lib. Nothing here needs a browser.
+// Documents and pages are those of pdf-lib. Nothing here needs a browser, except the fonts for form values with letters
+// outside Western European.
+import { missingNote, pdfText } from './pdf-text.js';
 
 const load = async () => {
   const lib = await import('pdf-lib');
@@ -826,6 +829,7 @@ export async function assemblePdf(entries, { main, part = false, info, names = t
     for (const set of copier.sets) set.whole = set.pages.size === copier.source.pages.length;
     const drawn = await drawFormValues(copier.source, pages.flatMap(page => page.place || []).filter(item => item.copier === copier && item.draw !== false).map(item => item.index));
     for (const name of ['lost', 'older', 'unformatted']) job.report[name] += drawn[name];
+    if (drawn.missing) job.report.missing = [...new Set([...job.report.missing || [], ...drawn.missing])];
   }
 
   // 2. Notes: number those that come along, then the fields that own boxes among them.
@@ -1331,11 +1335,12 @@ function fieldKind(source, node, flags) {
 // of the page. A form can ask readers to draw its values themselves (/NeedAppearances). What is stored in the file can then
 // be empty or show older values; LibreOffice, for example, writes fields without their text. A drawing that shows the
 // current value stays, because it can have an embedded font or a number format. Returns how many values are
-//   lost         not drawn, mostly because the standard font lacks some of their letters, and nothing in the file shows them
+//   lost         not drawn, because they are damaged or no font could be loaded, and nothing in the file shows them
 //   older        not drawn either, but the file has a drawing, which may show an older value
 //   unformatted  drawn as they are stored, although a script of the field gives them another form, such as $1,234.50
 //   ticked       ticks that had no drawing under the name the box asks for
-export async function drawFormValues(document, indices) {
+//   missing      characters that no installed font has, if there are any
+export async function drawFormValues(document, indices, { load: loadFont } = {}) {
   const source = await pdfSource(document);
   const { context, PDFName, PDFDict, PDFStream } = source;
   const key = name => PDFName.of(name);
@@ -1345,6 +1350,16 @@ export async function drawFormValues(document, indices) {
   const useFont = async name => {
     if (!fonts.has(name)) fonts.set(name, await source.document.embedFont(name));
     return fonts.get(name);
+  };
+  let type;
+  // Letters outside Western European come from the installed fonts.
+  const drawValue = async (node, box, parts) => {
+    const name = fieldFont(source, node), font = await useFont(name);
+    try { return drawBox(source, node, box, { ...parts, font }); }
+    catch {
+      type ??= await pdfText(source.document, loadFont ? { load: loadFont } : {});
+      return drawBox(source, node, box, { ...parts, font: await wideFont(source, type[/Bold/.test(name) ? 'bold' : 'regular'], font, [...parts.values, ...parts.options || []]) });
+    }
   };
   const store = (box, look) => box.set(key('AP'), context.obj({ N: look }));
   for (const index of new Set(indices)) for (const { value, dict: box, isField } of source.shownNotes(index)) {
@@ -1383,12 +1398,42 @@ export async function drawFormValues(document, indices) {
     if (stored && (kind === 'push' || !anew) && (shows || !hasValue || format)) continue;
     if (shows && kind !== 'list' && showsValue(shownText(source, stored), values[0], format)) continue;
     try {
-      store(box, drawBox(source, node, box, { kind, flags, options, values, font: await useFont(fieldFont(source, node)) }));
+      store(box, await drawValue(node, box, { kind, flags, options, values }));
       if (format && hasValue) found.unformatted++;
     } catch { if (shows) found.older++; else if (hasValue) found.lost++; }
   }
   if (fonts.size) await source.document.flush();
+  if (type?.missing.length) found.missing = type.missing;
   return found;
+}
+
+// Draws the fields that were changed with document.getForm(). pdf-lib does it when it saves, but stops at letters outside
+// Western European. Returns a report for assemblyNote.
+export async function drawChangedFields(document, options) {
+  const form = document.formCache.getValue();
+  if (!form) return {};
+  const { PDFName } = await load(), font = form.getDefaultFont(), others = [];
+  for (const field of form.getFields()) {
+    if (!field.needsAppearancesUpdate()) continue;
+    // pdf-lib changes the stated font before it finds out that it cannot write the text.
+    const dicts = [field.acroField, ...field.acroField.getWidgets()].map(item => item.dict), stated = dicts.map(dict => dict.get(PDFName.of('DA')));
+    try {
+      // It would also draw what a list stores, and not what it shows for that.
+      const held = field.acroField.getOptions && field.acroField.getValues().map(plain);
+      if (held && field.acroField.getOptions().some(({ value, display }) => held.includes(plain(value)) && plain(display) !== plain(value))) throw new Error('This list shows another text.');
+      field.defaultUpdateAppearances(font);
+    } catch {
+      dicts.forEach((dict, i) => { if (stated[i]) dict.set(PDFName.of('DA'), stated[i]); else dict.delete(PDFName.of('DA')); });
+      others.push(field);
+    }
+  }
+  if (!others.length) return {};
+  for (const field of others) {
+    for (const { dict } of field.acroField.getWidgets()) dict.delete(PDFName.of('AP'));
+    form.markFieldAsClean(field.ref);
+  }
+  const { missing, lost } = await drawFormValues(document, document.getPageIndices(), options);
+  return { lost, ...(missing ? { missing } : {}) };
 }
 
 const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -1444,6 +1489,38 @@ function shownValue(source, node, kind, flags) {
   return { options: options.map(([name, shown]) => shown ?? name), values };
 }
 
+// Stands in for a font of pdf-lib while it lays out a field. It measures with all installed fonts, and in place of each text
+// pdf-lib writes a number, which lettered() replaces by the letters.
+async function wideFont({ PDFHexString }, face, basic, values) {
+  await face.use(values);
+  const texts = [];
+  return {
+    face, texts, name: 'Text',
+    encodeText: text => PDFHexString.of((texts.push(text) - 1).toString(16).padStart(8, '0')),
+    widthOfTextAtSize: (text, size) => face.width(text, size),
+    heightAtSize: (size, options) => basic.heightAtSize(size, options),
+  };
+}
+// Returns the drawing with its letters and the fonts it uses.
+function lettered({ PDFName }, operators, { face, texts }) {
+  const fonts = {}, out = [];
+  let size = 0, drawn = [];
+  const page = {
+    node: { newFontDictionary(tag, ref) { const name = `F${Object.keys(fonts).length + 1}`; fonts[name] = ref; return PDFName.of(name); } },
+    pushOperators: (...list) => { drawn = list; },
+  };
+  for (const operator of operators) {
+    if (operator.name === 'Tf') size = operator.args[1].asNumber();
+    else if (operator.name === 'Tj') {
+      drawn = [];
+      face.draw(page, texts[parseInt(operator.args[0].asString(), 16)], { x: 0, y: 0, size });
+      // Without the start of the text, its place and the end, which the drawing has already.
+      out.push(...drawn.slice(2, -1));
+    } else out.push(operator);
+  }
+  return [out, fonts];
+}
+
 // Lets pdf-lib draw one box of a field and returns a reference to the drawing. pdf-lib reads from a single dictionary and
 // writes to it too, so it gets one with everything the field takes over from its parents and from the form.
 function drawBox(source, node, box, { kind, flags, options = [], values = [], part, font }) {
@@ -1467,7 +1544,8 @@ function drawBox(source, node, box, { kind, flags, options = [], values = [], pa
   const [field, model, provider] = fieldModels[kind], ref = PDFRef.of(0);
   const drawn = source[provider](source[field].of(source[model].fromDict(dict, ref), ref, document), PDFWidgetAnnotation.fromDict(dict), font);
   const { normal = drawn } = drawn;
-  return context.register(context.formXObject(part ? normal[part] : normal, { BBox: [0, 0, right - left, top - bottom], Resources: font ? { Font: { [font.name]: font.ref } } : {} }));
+  const [look, fonts] = font?.face ? lettered(source, normal, font) : [part ? normal[part] : normal, font ? { [font.name]: font.ref } : {}];
+  return context.register(context.formXObject(look, { BBox: [0, 0, right - left, top - bottom], Resources: font ? { Font: fonts } : {} }));
 }
 
 // The short names belong to pictures inside page contents, but readers know them everywhere.
@@ -1524,7 +1602,7 @@ function leavesMarks(source, look, letters = false) {
 export async function flattenForm(document) {
   const { pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject } = await load();
   const source = await pdfSource(document);
-  const { lost, older, unformatted } = await drawFormValues(source, source.pages.keys());
+  const { lost, older, unformatted, missing } = await drawFormValues(source, source.pages.keys());
   for (const [index, page] of source.pages.entries()) {
     const looks = source.looks(index).filter(note => note.isField && note.look);
     if (looks.length) ownContents(page, source);
@@ -1540,7 +1618,7 @@ export async function flattenForm(document) {
   // Tags can still refer to the fields. Without the objects nothing of the old values stays in the file.
   for (const ref of source.fields.keys()) source.context.delete(ref);
   source.catalog.delete(source.PDFName.of('AcroForm'));
-  return { lost, older, unformatted };
+  return { lost, older, unformatted, ...(missing ? { missing } : {}) };
 }
 
 // Makes a page of one document drawable on the pages of another, upright and as the reader sees it.
@@ -1556,9 +1634,9 @@ export async function embedView(document, from, index) {
   job.finish();
   mergeLayers(job, [copier], document.catalog);
   const view = pageView(source.pages[index]);
-  const { lost, older, unformatted, undrawn } = job.report;
+  const { lost, older, unformatted, undrawn, missing } = job.report;
   return {
-    width: view.width, height: view.height, report: { lost, older, unformatted, undrawn },
+    width: view.width, height: view.height, report: { lost, older, unformatted, undrawn, ...(missing ? { missing } : {}) },
     draw(page, { x = 0, y = 0, width = view.width, height = view.height } = {}) {
       if (!drawing) return;
       const matrix = chain(view.inverse, [width / view.width, 0, 0, height / view.height, x, y]);
@@ -1573,10 +1651,10 @@ export function assemblyNote(report) {
   if (Array.isArray(report)) {
     const total = name => report.reduce((sum, item) => sum + item[name], 0);
     // Every file lacks the bookmarks of the others, and each of them left the same attachments behind.
-    return report.length ? assemblyNote({ ...report[0], links: total('links'), bookmarks: 0, signatures: total('signatures'), renamed: total('renamed') }) : '';
+    return report.length ? assemblyNote({ ...report[0], links: total('links'), bookmarks: 0, signatures: total('signatures'), renamed: total('renamed'), lost: total('lost'), older: total('older'), unformatted: total('unformatted'), missing: [...new Set(report.flatMap(item => item.missing || []))] }) : '';
   }
   const count = (number, one, many = one + 's') => `${number} ${number === 1 ? one : many}`;
-  const { links = 0, bookmarks = 0, attachments, signatures, renamed, drawnFields, formLeft, undrawn, lost = 0, older = 0, unformatted = 0 } = report;
+  const { links = 0, bookmarks = 0, attachments, signatures, renamed, drawnFields, formLeft, undrawn, lost = 0, older = 0, unformatted = 0, missing = [] } = report;
   const dead = [links && count(links, 'link'), bookmarks && count(bookmarks, 'bookmark')].filter(Boolean);
   return [
     dead.length && `${dead.join(' and ')} to pages that are not in the new file ${links + bookmarks === 1 ? 'was' : 'were'} removed.`,
@@ -1586,6 +1664,7 @@ export function assemblyNote(report) {
     older && `${count(older, 'form value')} could not be drawn anew, so the page may show ${older === 1 ? 'an older one' : 'older ones'}.`,
     unformatted && `${count(unformatted, 'form value')} may be shown without ${unformatted === 1 ? 'its' : 'their'} number or date format.`,
     lost + older + unformatted && 'To keep every value as your PDF reader shows it, first print the form to a PDF file there.',
+    missingNote(missing),
     undrawn && `${count(undrawn, 'annotation')} could not be drawn and ${undrawn === 1 ? 'is' : 'are'} missing.`,
     signatures && `${count(signatures, 'digital signature')} ${signatures === 1 ? 'was' : 'were'} removed, because a signature is valid only for the original file.`,
     attachments && `${count(attachments, 'attached file')} ${attachments === 1 ? 'was' : 'were'} not copied.`,

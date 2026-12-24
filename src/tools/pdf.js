@@ -2,13 +2,16 @@ import { files, text, field, number, choice, toggle, color, tool, download, byte
 import { imageOf, canvasOf, imageBlob, imageResult, imageCanvas } from './images.js';
 import { drawFiltered } from '../shared/canvas.js';
 import { htmlToMarkdown, showHtml } from '../shared/render.js';
-import { brandFields, brandFrom } from './business.js';
-import { embedPicture } from '../shared/pdf-image.js';
-import { assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData } from '../shared/pdf-pages.js';
+import { brandFields, brandFrom, documentPDF } from './business.js';
+import { readOdt } from '../shared/odt.js';
+import { isRtf, readRtf } from '../shared/rtf.js';
+import { blocksForPDF, blocksMarkup, blocksText, blocksWords, leftOutNote } from '../shared/text-blocks.js';
+import { embedPicture, pictureForPDF } from '../shared/pdf-image.js';
+import { assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData } from '../shared/pdf-pages.js';
 import { damagedError, foreignError, needsPassword, openFile as loadPDF, passwordError, qpdfMessages, runQpdf, withPassword } from '../shared/pdf-open.js';
 import { eraseText } from '../shared/pdf-erase.js';
 import { breather, pdfText, splitLines } from '../shared/pdf-text.js';
-import { UNSPACED, countWords } from '../shared/words.js';
+import { UNSPACED, countWords, slug } from '../shared/words.js';
 import { diffTextLines } from '../shared/diff.js';
 
 export const tools = {};
@@ -106,11 +109,11 @@ function standIn({ document, index }, options) {
   return { size: [width, height], place: [{ document, index, draw: false, ...options }] };
 }
 async function savePDF(document, name, report, ...notes) {
-  // Draw changed form values now. save() would do it after the old ones were cleared away and leave them in the file.
-  document.formCache.getValue()?.updateFieldAppearances();
+  // Draw changed form values now. save() would do it after the old ones were cleared away and leave them in the file, and stops at letters outside Western European.
+  const drawn = await drawChangedFields(document);
   await removeUnused(document);
-  const note = [report && assemblyNote(report), ...notes].filter(Boolean).join(' ');
-  return { stats: { Pages: document.getPageCount() }, files: [pdfDownload(name, await document.save())], ...(note ? { note } : {}) };
+  const note = [report && assemblyNote(report), assemblyNote(drawn), ...notes].filter(Boolean).join(' ');
+  return { stats: { Pages: document.getPageCount() }, files: [pdfDownload(name, await document.save({ updateFieldAppearances: false }))], ...(note ? { note } : {}) };
 }
 tools['pdf-merge'] = tool('Combine PDFs in the order selected.', [pdfs, password, toggle('reverse', 'Reverse file order')], async ({ files, password, reverse }, { signal }) => {
   requireFile(files, 'PDF');
@@ -241,11 +244,8 @@ function setField(entry, value, pdfLib) {
   const place = [options.indexOf(value), stored.indexOf(value), options.findIndex(same)].find(at => at >= 0);
   if (place === undefined && !(type === 'Dropdown' && entry.isEditable())) throw new Error(`Choose one of ${quoted(options)}.`);
   entry.select(place === undefined ? value : options[place]);
-  // The form can store another value than the one it shows. pdf-lib draws and stores the shown one.
-  if (place !== undefined && stored[place] && stored[place] !== options[place]) {
-    entry.updateAppearances(entry.doc.getForm().getDefaultFont());
-    entry.acroField.dict.set(pdfLib.PDFName.of('V'), pdfLib.PDFHexString.fromText(stored[place]));
-  }
+  // The form can store another value than the one it shows. pdf-lib stores the shown one. drawChangedFields() draws it.
+  if (place !== undefined && stored[place] && stored[place] !== options[place]) entry.acroField.dict.set(pdfLib.PDFName.of('V'), pdfLib.PDFHexString.fromText(stored[place]));
   return 'Selected';
 }
 
@@ -285,7 +285,7 @@ function fitTurned(face, content, { width, height, size }) {
 // Draws on or changes the pages of a document. Returns { report, notes } for savePDF().
 async function annotate(document, indices, values, id, signal) {
   const pdfLib = await lib();
-  const { StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix } = pdfLib;
+  const { StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix, breakTextIntoLines } = pdfLib;
   if (id === 'pdf-remove-metadata') {
     await removeMetadata(document);
     return {};
@@ -313,7 +313,8 @@ async function annotate(document, indices, values, id, signal) {
   let signature;
   if (id === 'pdf-sign' && !illustration) {
     signature = await document.embedFont(StandardFonts.TimesRomanItalic);
-    try { signature.encodeText(splitLines(values.label).join('')); } catch { signature = null; }
+    // pdf-lib draws a tab as spaces.
+    try { signature.encodeText(splitLines(values.label).join('').replaceAll('\t', ' ')); } catch { signature = null; }
   }
   const cut = new Set(), replaced = [], pause = breather(signal);
   for (const [order, index] of indices.entries()) {
@@ -372,8 +373,14 @@ async function annotate(document, indices, values, id, signal) {
         page.drawRectangle({ x, y: y - values.height, width: values.width, height: values.height, ...(highlight ? { color: rgb(1, .9, .24), opacity: Math.min(.45, opacity) } : { borderColor: ink, borderWidth: 2, borderOpacity: faint }) });
       } else {
         if (values.action === 'Replace text') page.drawRectangle({ x, y: y - values.height, width: values.width, height: values.height, color: rgb(1, 1, 1) });
-        if (signature) page.drawText(splitLines(values.label).join('\n'), { font: signature, size, color: ink, x, y: y - size, lineHeight: leading, maxWidth: Math.max(1, width - 36 - x) });
-        else write(values.label, x, y - size);
+        if (signature) {
+          const wide = line => signature.widthOfTextAtSize(line, size), room = Math.max(1, width - 36 - x);
+          // As in write(), only a word that does not fit before the edge of the page is broken.
+          const rows = breakTextIntoLines(splitLines(values.label).join('\n'), [' '], room, wide)
+            .flatMap(line => (wide(line.trimEnd()) > Math.max(1, width - x) ? breakTextIntoLines(line.trimEnd(), [''], room, wide) : line));
+          page.drawText(rows.join('\n'), { font: signature, size, color: ink, x, y: y - size, lineHeight: leading });
+          if (y - size - (rows.length - 1) * leading < 0) cut.add(index + 1);
+        } else write(values.label, x, y - size);
       }
     });
   }
@@ -887,21 +894,25 @@ for (const id of ['pdf-n-up', 'pdf-booklet', 'pdf-resize', 'pdf-margins']) {
 }
 tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files('image/*,.heic,.heif,.svg', true, 'Choose images'), paper, margin, field('title', 'Title page text (optional)'), field('footer', 'Footer text (optional)')], async ({ files, paper, margin, title, footer }) => {
   requireFile(files, 'source image');
-  const { PDFDocument, StandardFonts, rgb } = await lib();
+  const { PDFDocument, rgb } = await lib();
   const output = await PDFDocument.create();
-  const font = await output.embedFont(StandardFonts.Helvetica);
-  const bold = await output.embedFont(StandardFonts.HelveticaBold);
+  const type = await pdfText(output, { regular: [footer], bold: [title] });
+  // Writes a text in the middle of a page, around the height `at`, or above it with `up`.
+  const centre = (page, face, content, { at, up, size, min, height, color }) => {
+    const width = page.getWidth() - 48, fitted = face.fit(content.trim(), { width, height, size, min });
+    if (!fitted) throw new Error(`The ${up ? 'footer' : 'title'} is too long for one page.`);
+    const { lines, leading } = fitted, top = up ? at + (lines.length - 1) * leading : at + ((lines.length - 1) * leading) / 2;
+    lines.forEach((line, i) => face.draw(page, line, { x: (page.getWidth() - face.width(line, fitted.size)) / 2, y: top - i * leading, size: fitted.size, color }));
+    return top + fitted.size;
+  };
+  // Returns how far up the page the footer reaches.
   const drawFooter = page => {
-    if (!footer?.trim()) return;
-    const text = footer.trim();
-    const width = font.widthOfTextAtSize(text, 9);
-    page.drawText(text, { x: (page.getWidth() - width) / 2, y: 14, size: 9, font, color: rgb(0.35, 0.35, 0.35) });
+    if (!footer?.trim()) return 0;
+    return centre(page, type.regular, footer, { at: 14, up: true, size: 9, min: 6, height: page.getHeight() / 4, color: rgb(0.35, 0.35, 0.35) }) + 1;
   };
   if (title?.trim()) {
     const page = output.addPage(pageSizes[paper]);
-    const text = title.trim();
-    const width = bold.widthOfTextAtSize(text, 28);
-    page.drawText(text, { x: (page.getWidth() - width) / 2, y: page.getHeight() / 2, size: 28, font: bold, color: rgb(0.1, 0.1, 0.1) });
+    centre(page, type.bold, title, { at: page.getHeight() / 2, size: 28, min: 9, height: page.getHeight() * .7, color: rgb(0.1, 0.1, 0.1) });
     drawFooter(page);
   }
   for (const file of files) {
@@ -909,9 +920,9 @@ tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files
     try {
       const image = await output.embedPng(await (await imageBlob(imageCanvas(source))).arrayBuffer());
       const page = output.addPage(pageSizes[paper]);
-      const size = image.scaleToFit(page.getWidth() - margin * 2, page.getHeight() - margin * 2);
-      page.drawImage(image, { x: (page.getWidth() - size.width) / 2, y: (page.getHeight() - size.height) / 2, ...size });
-      drawFooter(page);
+      const below = Math.max(margin, drawFooter(page)), room = page.getHeight() - margin - below;
+      const size = image.scaleToFit(page.getWidth() - margin * 2, room);
+      page.drawImage(image, { x: (page.getWidth() - size.width) / 2, y: below + (room - size.height) / 2, ...size });
     } finally { source.close?.(); }
   }
   return savePDF(output, 'images');
@@ -1224,215 +1235,61 @@ tools['crop-marks'] = tool('Add printer crop marks around each page. The sheet g
   return savePDF(doc, basename(file.name) + '-cropmarks', null, `The sheets are ${(grown / mm).toFixed(0)} mm wider and higher than the pages, to make room for the marks. Print them at 100% and cut along the marks.`);
 });
 
-async function renderPlainTextPdf(text, title, brand = null) {
-  const { PDFDocument, StandardFonts, degrees, rgb } = await lib();
-  const doc = await PDFDocument.create();
-  doc.setTitle(title);
-  const font = await doc.embedFont(StandardFonts.Helvetica);
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const safe = line => [...line].map(char => char.codePointAt(0) <= 255 ? char : '?').join('');
-  const accentRgb = brand?.accent && /^#[0-9a-f]{6}$/i.test(brand.accent) ? rgb(parseInt(brand.accent.slice(1, 3), 16) / 255, parseInt(brand.accent.slice(3, 5), 16) / 255, parseInt(brand.accent.slice(5, 7), 16) / 255) : null;
-  const [logoImage, watermarkImage] = await Promise.all([brand?.logo, brand?.watermark].map(image => image ? embedPicture(doc, image) : null));
-  const watermarkOpacity = Math.min(1, Math.max(0, brand?.watermarkOpacity ?? .08));
-  const drawWatermark = target => {
-    if (!watermarkOpacity) return;
-    if (watermarkImage) {
-      const scaled = watermarkImage.scaleToFit(595 * .72, 842 * .72);
-      target.drawImage(watermarkImage, { x: (595 - scaled.width) / 2, y: (842 - scaled.height) / 2, ...scaled, opacity: watermarkOpacity });
-    } else if (brand?.watermarkText) {
-      const size = 48;
-      const textWidth = bold.widthOfTextAtSize(brand.watermarkText, size);
-      target.drawText(brand.watermarkText, { x: (595 - textWidth) / 2, y: 421, size, font: bold, color: rgb(.5, .53, .5), opacity: watermarkOpacity, rotate: degrees(35) });
-    }
-  };
-  let page = doc.addPage([595, 842]);
-  let y = 790;
-  drawWatermark(page);
-  if (accentRgb) page.drawRectangle({ x: 0, y: 836, width: 595, height: 6, color: accentRgb });
-  if (brand?.headingText) {
-    page.drawText(safe(brand.headingText), { x: 48, y: 792, size: 20, font: bold, color: accentRgb || rgb(.1, .1, .1) });
-    y = 764;
+// Text or a PDF from the blocks that readOdt() or readRtf() found.
+async function documentResult(file, { blocks, stats = {}, note, preview }, { mode, docTitle, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, signal) {
+  const name = basename(file.name), notes = [note];
+  const result = { stats: { ...stats, Words: blocksWords(blocks) } };
+  if (mode === 'PDF') {
+    const title = (docTitle || '').trim(), header = (headerText || '').trim();
+    const bytes = await documentPDF([
+      { type: 'heading', text: title || name, size: 20 }, ...(header ? [{ type: 'muted', text: header }] : []), ...blocksForPDF(blocks),
+    ], { paper: 'A4', title: title || name, brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }), warn: message => notes.push(message), signal });
+    result.files = [download(name + '.pdf', bytes, 'application/pdf')];
+  } else {
+    const text = blocksText(blocks);
+    Object.assign(result, { text, files: [download(name + '.txt', text, 'text/plain')], ...(preview ? { html: blocksMarkup(blocks) } : {}) });
   }
-  if (brand?.headerText) {
-    page.drawText(safe(brand.headerText), { x: 48, y, size: 11, font, color: rgb(.35, .4, .35) });
-    y -= 18;
-  }
-  if (logoImage) {
-    const scaled = logoImage.scaleToFit(180, 54);
-    page.drawImage(logoImage, { x: 595 - 48 - scaled.width, y: 842 - 48 - scaled.height + 18, ...scaled });
-  }
-  const newPage = () => { page = doc.addPage([595, 842]); drawWatermark(page); y = 790; };
-  for (const line of text.split(/\r?\n/)) {
-    const chunks = [];
-    let current = '';
-    for (const word of safe(line).split(/\s+/).filter(Boolean)) {
-      if ((current + ' ' + word).trim().length > 92) { chunks.push(current.trim()); current = word; }
-      else current += ' ' + word;
-    }
-    if (current.trim() || !line.trim()) chunks.push(current.trim());
-    for (const chunk of chunks) {
-      if (y < 56) newPage();
-      if (chunk) page.drawText(chunk, { x: 48, y, size: 11, font, color: rgb(0, 0, 0) });
-      y -= 15;
-    }
-  }
-  doc.getPages().forEach((target, index) => {
-    if (brand?.footerText) target.drawText(safe(brand.footerText), { x: 48, y: 32, size: 9, font, color: rgb(.4, .4, .4) });
-    target.drawText(String(index + 1), { x: 595 - 48, y: 32, size: 9, font, color: rgb(.4, .4, .4) });
-  });
-  return doc.save();
+  const said = notes.filter(Boolean).join(' ');
+  return said ? { ...result, note: said } : result;
 }
-tools['odt-studio'] = tool('Read an OpenDocument (.odt) file as text or PDF.', [files('.odt', false, 'Choose an .odt file'), choice('mode', 'Mode', ['Text and preview', 'PDF']), field('docTitle', 'PDF title (blank for file name)'), ...brandFields], async ({ files, mode, docTitle, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) => {
+tools['odt-studio'] = tool('Read an OpenDocument (.odt) file as text or PDF.', [files('.odt', false, 'Choose an .odt file'), choice('mode', 'Mode', ['Text and preview', 'PDF']), field('docTitle', 'PDF title (blank for file name)'), ...brandFields], async ({ files, ...options }, { signal } = {}) => {
   const file = requireFile(files, 'ODT file');
   const { ZipReader, BlobReader, TextWriter } = await import('@zip.js/zip.js');
   const reader = new ZipReader(new BlobReader(file));
-  let contentXml;
+  const parts = {};
   try {
-    const entry = (await reader.getEntries()).find(item => item.filename === 'content.xml');
-    if (!entry) throw new Error('This ODT package has no content.xml.');
-    contentXml = await entry.getData(new TextWriter());
+    const entries = await reader.getEntries().catch(() => { throw new Error('This is not an ODT file.'); });
+    const part = async name => entries.find(item => item.filename === name)?.getData(new TextWriter(), { useWebWorkers: false });
+    if (/encryption-data/.test(await part('META-INF/manifest.xml') || '') || entries.some(item => item.filename === 'encrypted-package')) throw new Error('This ODT file is protected with a password. Save a copy without a password in your word processor and choose that.');
+    for (const name of ['content', 'styles']) {
+      const xml = await part(name + '.xml');
+      if (xml === undefined) { if (name === 'content') throw new Error('This ODT package has no content.xml.'); continue; }
+      const document = new DOMParser().parseFromString(xml, 'text/xml');
+      if (!document.querySelector('parsererror')) parts[name] = document;
+      else if (name === 'content') throw new Error('The ODT content.xml could not be parsed.');
+    }
   } finally { await reader.close(); }
-  const doc = new DOMParser().parseFromString(contentXml, 'text/xml');
-  if (doc.querySelector('parsererror')) throw new Error('The ODT content.xml could not be parsed.');
-  const blocks = [];
-  const textOf = node => [...node.childNodes].map(child => child.nodeType === 3 ? child.textContent : child.localName === 'tab' ? '\t' : child.localName === 'line-break' ? '\n' : textOf(child)).join('');
-  const textNs = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
-  for (const node of doc.getElementsByTagName('*')) {
-    if (!['h', 'p'].includes(node.localName) || node.namespaceURI !== textNs) continue;
-    let ancestor = node.parentElement;
-    let nested = false;
-    while (ancestor) {
-      if (['h', 'p'].includes(ancestor.localName) && ancestor.namespaceURI === textNs) { nested = true; break; }
-      ancestor = ancestor.parentElement;
-    }
-    if (nested) continue;
-    const value = textOf(node).trim();
-    if (value) blocks.push(value);
-  }
-  const text = blocks.join('\n\n') + '\n';
-  if (!text.trim()) throw new Error('No readable text was found in this ODT file.');
-  if (mode === 'PDF') {
-    const brand = await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent });
-    brand.headingText = (docTitle || '').trim() || basename(file.name);
-    brand.headerText = (headerText || '').trim();
-    const bytes = await renderPlainTextPdf(text, basename(file.name), brand);
-    return { stats: { Paragraphs: blocks.length, Words: text.split(/\s+/).filter(Boolean).length }, files: [download(basename(file.name) + '.pdf', bytes, 'application/pdf')] };
-  }
-  const html = blocks.map(block => '<p>' + block.replaceAll('&', '&amp;').replaceAll('<', '&lt;') + '</p>').join('\n');
-  return { html, text, stats: { Paragraphs: blocks.length, Words: text.split(/\s+/).filter(Boolean).length }, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
+  const { blocks, paragraphs, ...counts } = readOdt(parts.content, parts.styles);
+  if (!blocks.length) throw new Error('No readable text was found in this ODT file.');
+  return documentResult(file, { blocks, stats: { Paragraphs: paragraphs }, note: leftOutNote(counts), preview: true }, options, signal);
 });
-function rtfToText(source) {
-  const skipDestinations = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'object', 'header', 'footer', 'headerl', 'headerr', 'footerl', 'footerr', 'footnote', 'annotation', 'xe', 'tc', 'datastore', 'generator', 'themelang', 'xmlnstbl', 'listtable', 'listoverridetable', 'rsidtbl', 'mmathPr']);
-  let output = '';
-  let index = 0;
-  const stack = [];
-  let skipping = 0;
-  let raisedAt = -1;
-  while (index < source.length) {
-    const char = source[index];
-    if (char === '\\') {
-      const next = source[index + 1];
-      if (next === "'") {
-        const hex = source.slice(index + 2, index + 4);
-        if (!skipping && /^[0-9a-f]{2}$/i.test(hex)) output += new TextDecoder('windows-1252').decode(new Uint8Array([parseInt(hex, 16)]));
-        index += 4;
-        continue;
-      }
-      if (next === 'u' && /-?\d/.test(source[index + 2] || '')) {
-        const match = source.slice(index + 2).match(/^-?\d+/);
-        const code = Number(match[0]);
-        if (!skipping) output += String.fromCodePoint(code < 0 ? code + 65536 : code);
-        index += 2 + match[0].length;
-        if (source[index] === '?' || source[index] === '~') index++;
-        continue;
-      }
-      if (next && '\\{}~*'.includes(next)) {
-        if (!skipping) output += next === '~' ? '\u00a0' : next;
-        index += 2;
-        continue;
-      }
-      const word = source.slice(index + 1).match(/^[a-zA-Z]+-?\d*\s?/);
-      if (word) {
-        const command = word[0].trim();
-        const suppressSpace = /[a-zA-Z]-?\d+$/.test(command);
-        void suppressSpace;
-        if (skipDestinations.has(command.replace(/-?\d+$/, ''))) { skipping++; raisedAt = stack.length - 1; }
-        else if (!skipping) {
-          if (command.startsWith('par')) output += '\n\n';
-          else if (command.startsWith('line')) output += '\n';
-          else if (command.startsWith('tab')) output += '\t';
-          else if (command === 'bullet') output += '• ';
-        }
-        index += 1 + word[0].length;
-        continue;
-      }
-      index += 2;
-      continue;
-    }
-    if (char === '{') { stack.push(skipping); index++; continue; }
-    if (char === '}') { const depth = stack.length - 1; stack.pop(); if (raisedAt >= 0 && depth === raisedAt) { skipping = Math.max(0, skipping - 1); raisedAt = -1; } index++; continue; }
-    if (char === '\r' || char === '\n') { index++; continue; }
-    if (!skipping) output += char;
-    index++;
-  }
-  return output.replace(/[ \t]+(\n)/g, '$1').replace(/\n{3,}/g, '\n\n').trim() + '\n';
-}
-tools['rtf-converter'] = tool('Convert an RTF file to text or PDF.', [files('.rtf', false, 'Choose an RTF file'), choice('mode', 'Mode', ['Text', 'PDF']), field('docTitle', 'PDF title (blank for file name)'), ...brandFields], async ({ files, mode, docTitle, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) => {
+tools['rtf-converter'] = tool('Convert an RTF file to text or PDF.', [files('.rtf', false, 'Choose an RTF file'), choice('mode', 'Mode', ['Text', 'PDF']), field('docTitle', 'PDF title (blank for file name)'), ...brandFields], async ({ files, ...options }, { signal } = {}) => {
   const file = requireFile(files, 'RTF file');
-  const source = await file.text();
-  if (!source.startsWith('{\\rtf')) throw new Error('This file does not start with {\\rtf. It may not be an RTF file.');
-  const text = rtfToText(source);
-  if (mode === 'PDF') {
-    const brand = await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent });
-    brand.headingText = (docTitle || '').trim() || basename(file.name);
-    brand.headerText = (headerText || '').trim();
-    const bytes = await renderPlainTextPdf(text, basename(file.name), brand);
-    return { stats: { Words: text.split(/\s+/).filter(Boolean).length }, files: [download(basename(file.name) + '.pdf', bytes, 'application/pdf')] };
-  }
-  return { text, stats: { Words: text.split(/\s+/).filter(Boolean).length }, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
+  const bytes = await bytesOf(file);
+  if (!isRtf(bytes)) throw new Error('This file does not start with {\\rtf. It may not be an RTF file.');
+  const { blocks, unread, ...counts } = readRtf(bytes);
+  if (!blocks.length) throw new Error('No readable text was found in this RTF file.');
+  const note = [leftOutNote(counts), unread.length && `Some letters may be wrong, because this browser cannot read the character set ${unread.join(', ')} of this file.`].filter(Boolean).join(' ');
+  return documentResult(file, { blocks, note }, options, signal);
 });
-tools['epub-builder'] = tool('Build a valid EPUB 3 book from Markdown chapters and an optional cover image.', [text('title', 'Book title', 'My Book'), text('author', 'Author', 'LocalKit'), text('chapters', 'Chapters (Markdown, each # heading starts a chapter)', '# Chapter One\n\nHello from LocalKit.\n\n# Chapter Two\n\nA second chapter.'), files('.jpg,.jpeg,.png', false, 'Cover image (optional)', 'cover')], async ({ title, author, chapters, cover }) => {
-  const parts = chapters.split(/^# /m).map(part => part.trim()).filter(Boolean);
-  if (!parts.length) throw new Error('Add at least one chapter starting with "# ".');
-  const escape = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const inline = s => escape(s).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  const render = body => body.split(/\n{2,}/).map(chunk => {
-    const lines = chunk.split('\n').map(line => line.trim()).filter(Boolean);
-    if (!lines.length) return '';
-    if (lines.every(line => line.startsWith('- '))) return '<ul>' + lines.map(line => `<li>${inline(line.slice(2))}</li>`).join('') + '</ul>';
-    if (lines.length === 1 && lines[0].startsWith('## ')) return `<h2>${inline(lines[0].slice(3))}</h2>`;
-    return '<p>' + lines.map(inline).join(' ') + '</p>';
-  }).filter(Boolean).join('\n');
-  const book = parts.map(part => {
-    const nl = part.indexOf('\n');
-    return { head: (nl < 0 ? part : part.slice(0, nl)).trim(), body: nl < 0 ? '' : part.slice(nl + 1).trim() };
-  });
-  const bookTitle = title.trim() || 'Untitled';
-  const slug = bookTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'book';
-  const coverFile = Array.isArray(cover) ? cover[0] : cover || null;
-  const coverIsPng = coverFile?.type === 'image/png' || /\.png$/i.test(coverFile?.name || '');
-  const coverName = coverIsPng ? 'cover.png' : 'cover.jpg';
-  const xhtml = (head, body) => `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml"><head><title>${escape(head)}</title></head><body><h1>${escape(head)}</h1>\n${body}\n</body></html>`;
-  const chapterFiles = book.map((chapter, i) => ({ href: `chap${i + 1}.xhtml`, content: xhtml(chapter.head, render(chapter.body)) }));
-  const nav = `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><h1>Contents</h1><ol>${book.map((chapter, i) => `<li><a href="chap${i + 1}.xhtml">${escape(chapter.head)}</a></li>`).join('')}</ol></nav></body></html>`;
-  const manifest = [
-    '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
-    ...chapterFiles.map((chapter, i) => `<item id="chap${i + 1}" href="${chapter.href}" media-type="application/xhtml+xml"/>`),
-    ...(coverFile ? [`<item id="cover" href="${coverName}" media-type="${coverIsPng ? 'image/png' : 'image/jpeg'}" properties="cover-image"/>`] : []),
-  ].join('\n');
-  const spine = chapterFiles.map((_, i) => `<itemref idref="chap${i + 1}"/>`).join('\n');
-  const opf = `<?xml version="1.0" encoding="UTF-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">\n<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n<dc:identifier id="bookid">urn:localkit:${slug}</dc:identifier>\n<dc:title>${escape(bookTitle)}</dc:title>\n<dc:creator>${escape(author.trim() || 'Unknown')}</dc:creator>\n<dc:language>en</dc:language>\n<meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}</meta>\n</metadata>\n<manifest>\n${manifest}\n</manifest>\n<spine>\n${spine}\n</spine>\n</package>`;
-  const { ZipWriter, BlobWriter, BlobReader } = await import('@zip.js/zip.js');
-  const writer = new ZipWriter(new BlobWriter('application/epub+zip'));
-  await writer.add('mimetype', new BlobReader(new Blob(['application/epub+zip'], { type: 'text/plain' })), { useWebWorkers: false, compressionMethod: 0 });
-  const addText = async (name, content) => writer.add(name, new BlobReader(new Blob([content], { type: 'application/xhtml+xml' })), { useWebWorkers: false });
-  await addText('META-INF/container.xml', '<?xml version="1.0"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
-  await addText('OEBPS/content.opf', opf);
-  await addText('OEBPS/nav.xhtml', nav);
-  for (const chapter of chapterFiles) await addText(`OEBPS/${chapter.href}`, chapter.content);
-  if (coverFile) await writer.add(`OEBPS/${coverName}`, new BlobReader(coverFile), { useWebWorkers: false });
-  const blob = await writer.close();
-  return { stats: { Chapters: book.length, Title: bookTitle }, files: [download(`${slug}.epub`, blob, 'application/epub+zip')] };
+tools['epub-builder'] = tool('Build a valid EPUB 3 book from Markdown chapters and an optional cover image.', [text('title', 'Book title', 'My Book'), text('author', 'Author', 'LocalKit'), text('chapters', 'Chapters (Markdown, each # heading starts a chapter)', '# Chapter One\n\nHello from LocalKit.\n\n# Chapter Two\n\nA second chapter.'), files('image/*,.svg', false, 'Cover image (optional)', 'cover'), field('language', 'Language code (blank to go by the alphabet)', '', 'text', { placeholder: 'en, de, pt-BR' })], async ({ title, author, chapters, cover, language }) => {
+  const { languageOf, makeEpub } = await import('../shared/epub.js');
+  const name = title.replace(/\s+/g, ' ').trim() || 'Untitled', stated = (language || '').trim();
+  let tongue;
+  try { [tongue] = stated ? Intl.getCanonicalLocales(stated) : [languageOf(`${name} ${chapters}`)]; } catch { throw new Error('Enter the language as a short code such as en, de or pt-BR.'); }
+  const book = await makeEpub({ title: name, author: author.replace(/\s+/g, ' ').trim() || 'Unknown', language: tongue, markdown: chapters, cover: cover?.[0] ? await pictureForPDF(cover[0], 'The cover image') : null });
+  const note = book.missing && `${book.missing === 1 ? '1 picture is' : book.missing + ' pictures are'} left out. The book can only hold pictures that are part of the text as data: addresses.`;
+  return { ...(note ? { note } : {}), stats: { Chapters: book.titles.length, Title: name }, files: [download(`${slug(name, { fallback: 'book' })}.epub`, book.blob, 'application/epub+zip')] };
 });
 // Chapters are XHTML, where <title/> is a complete element. Damaged ones are read as HTML.
 function chapterBody(raw) {
@@ -1479,13 +1336,16 @@ tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full 
       }
       return pictures.get(path);
     };
-    const chaptersHtml = [], chaptersText = [];
+    const chaptersHtml = [], chaptersText = [], unread = [];
+    // Books from shops can be encrypted. Fonts often are, which does not matter here.
+    const encryption = byName.get('META-INF/encryption.xml');
+    const locked = new Set(encryption ? [...new DOMParser().parseFromString(await encryption.getData(new TextWriter()), 'text/xml').getElementsByTagNameNS('*', 'CipherReference')].map(node => inBook('x', node.getAttribute('URI') || '').path) : []);
     for (const [i, ref] of spineRefs.entries()) {
       const path = manifest.get(ref), entry = entryAt(path);
-      if (!entry) continue;
       progress?.(`Reading chapter ${i + 1} of ${spineRefs.length}…`);
-      const raw = await entry.getData(new TextWriter()).catch(() => '');
-      if (!raw.trim()) continue;
+      if (locked.has(path)) throw new Error('This book is copy-protected. Only the reading program of its shop can open it.');
+      const raw = await entry?.getData(new TextWriter()).catch(() => '') || '';
+      if (!raw.trim()) { unread.push(i + 1); continue; }
       const body = chapterBody(raw);
       if (mode === 'Export text') { chaptersText.push(await htmlToMarkdown(body, { plain: true })); continue; }
       const bodyHtml = await showHtml(body, {
@@ -1499,11 +1359,12 @@ tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full 
       chaptersHtml.push(`<section id="doc-c${i + 1}"><h2>Chapter ${i + 1}</h2>${bodyHtml}</section>`);
     }
     if (!chaptersHtml.length && !chaptersText.length) throw new Error('No readable spine chapters were found in this EPUB.');
+    const read = spineRefs.length - unread.length, note = unread.length && `Not found in the file or empty: chapter ${unread.join(', ')}.`;
     if (mode === 'Export text') {
-      const text = chaptersText.join('\n\n') + '\n';
-      return { stats: { Chapters: spineRefs.length, Words: text.split(/\s+/).filter(Boolean).length }, text, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
+      const text = chaptersText.filter(part => part.trim()).join('\n\n') + '\n';
+      return { ...(note ? { note } : {}), stats: { Chapters: read, Words: text.split(/\s+/).filter(Boolean).length }, text, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
     }
-    return { html: chaptersHtml.join('\n'), stats: { Chapters: spineRefs.length } };
+    return { ...(note ? { note } : {}), html: chaptersHtml.join('\n'), stats: { Chapters: read } };
   } finally { await reader.close(); }
 });
 const attachMime = name => {

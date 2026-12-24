@@ -392,6 +392,7 @@ export async function verifyDownloads(id, files, context) {
     assert.equal([...entries.keys()][0], 'mimetype');
     assert.equal(entries.get('mimetype').toString(), 'application/epub+zip');
     assert.ok(entries.size >= 4);
+    assert.deepEqual(entries.get('OEBPS/cover.png'), await source('chart.png'));
   } else if (id === 'cbz-creator') {
     const entries = await readEntries(bytes);
     assert.equal(entries.size, 2);
