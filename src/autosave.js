@@ -299,7 +299,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
   // its entry carries the `home` of the project.
   const projectAt = slot => {
     const known = textOf(slot);
-    return { slot, known, home: {}, body: null, savedAt: parse(known)?.savedAt || 0, leftAt: 0, leftBody: null, entries: new WeakMap(), written: new Map(), names: null };
+    return { slot, known, home: {}, body: null, savedAt: parse(known)?.savedAt || 0, leftAt: 0, leftBody: null, entries: new WeakMap(), written: new Map(), names: null, unused: '' };
   };
   let project = null;
   let isOpen = true;
@@ -345,7 +345,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     // Version 1.1.0 has stored something there, without a time. The copy of what was there before must not come back.
     if (textOf(old) && !parse(textOf(old))?.savedAt) deleteLeft(old);
     const slot = freeSlot(studio), waiting = [...new Set([job, current, ...jobs])].filter(other => other?.project === moved);
-    Object.assign(moved, { slot, known: textOf(slot), home: {}, body: null, leftAt: 0, leftBody: null, names: null });
+    Object.assign(moved, { slot, known: textOf(slot), home: {}, body: null, leftAt: 0, leftBody: null, names: null, unused: '' });
     setMark(slot, id);
     for (const entry of new Set(waiting.flatMap(other => other.files))) {
       const fresh = `${slot}${entry.id.slice(old.length).replace(/-[^-]*$/, '')}-${newId()}`;
@@ -362,10 +362,13 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     of.names ||= new Set(await autosaveBlobIds(of.slot + '-'));
     const isOld = () => of.savedAt !== savedAt || of.leftAt > savedAt;
     const isNeeded = name => used.has(name) || (isOpen && of === project && keep().some(source => of.entries.get(source)?.id === name));
-    if (isOld() || (!of.leftBody && [...of.names].every(isNeeded))) return;
+    const unused = [...of.names].filter(name => !used.has(name));
+    // A file that only Undo needs stays, but the lasting copy has to say once that the project is without it.
+    if (isOld() || (!of.leftBody && of.unused === unused.join() && unused.every(isNeeded))) return;
     await copyDescription(of.slot, isOld);
     if (isOld()) return;
     of.leftBody = null;
+    of.unused = unused.filter(isNeeded).join();
     for (const name of [...of.names]) {
       if (isOld()) return;
       if (isNeeded(name) || !of.names.delete(name)) continue;
@@ -580,7 +583,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       jobs = [];
       clearTimeout(timer);
       timer = null;
-      Object.assign(project, { known: textOf(project.slot), home: {}, names: null, body: null }); // the files may be gone
+      Object.assign(project, { known: textOf(project.slot), home: {}, names: null, unused: '', body: null }); // the files may be gone
       const job = take();
       if (job) project.body = job.body;
     },

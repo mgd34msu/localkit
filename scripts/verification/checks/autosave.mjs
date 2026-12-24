@@ -437,6 +437,25 @@ export const checks = [
     },
   },
   {
+    tool: 'video-suite',
+    name: 'LK-025 a crash after a clip was removed brings back the shorter list, although Undo still holds the file',
+    async run({ open, fixtures }) {
+      const session = await open(), page = await session.openTool('video-suite');
+      const buffer = await readFile(join(await fixtures(), 'video.mp4'));
+      await picker(page, '[data-add-clips]').setInputFiles(['first', 'second'].map((name) => ({ name: name + '.mp4', mimeType: 'video/mp4', buffer })));
+      await says(page, /^Added/);
+      await settled(page, 'video');
+      const older = await page.evaluate(() => localStorage.getItem('localkit:autosave-video'));
+      await click(page, '[data-clip-del]');
+      await settled(page, 'video');
+      // Browsers write localStorage to disk later than files. After a crash the older text is there again.
+      await page.addInitScript((text) => { if (!sessionStorage.getItem('crashed')) { sessionStorage.setItem('crashed', '1'); localStorage.setItem('localkit:autosave-video', text); } }, older);
+      await page.reload();
+      await says(page, /^Restored/);
+      assert.deepEqual((await clipNames(page)).map((name) => name.slice(3)), ['second.mp4']);
+    },
+  },
+  {
     tool: 'image-editor',
     name: 'LK-025 LK-707 an imported older project is the one that opens, although a newer one was here',
     async run({ open }) {
