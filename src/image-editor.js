@@ -4,6 +4,8 @@ import { canvasWorks, drawFiltered, imageBlob, isOpaque } from './shared/canvas.
 import { around, aroundPoints, cutPixels, mixPixels, overlap, pastePixels } from './shared/pixels.js';
 import { PIXEL_BLENDS, blendPixels, psdNotes, readPsdFile, trimPixels, writePsdFile } from './shared/psd.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
+import { convolvePixels, healPixels, posterizePixels, similarPixels } from './shared/retouch.js';
+import { pngOf } from './shared/png.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
 // clone/heal, adjustments, pixel filters, history. Document model: raster
@@ -23,11 +25,17 @@ const mkCanvas = (w, h) => {
 };
 // A new canvas with what draw(ctx) puts on it. Its context is left as it was, because more can be drawn on it later.
 const drawn = (w, h, draw) => { const c = mkCanvas(w, h), ctx = c.getContext('2d'); ctx.save(); draw(ctx, c); ctx.restore(); return c; };
+// Gives the memory of a canvas back at once. Browsers wait with that, and those of a large photo add up.
+const release = canvas => { canvas.width = canvas.height = 0; };
 const cloneCanvas = src => { const c = mkCanvas(src.width, src.height); c.getContext('2d').drawImage(src, 0, 0); return sameContent(c, src); };
 const BLENDS = ['source-over', 'dissolve', 'darken', 'multiply', 'color-burn', 'linear-burn', 'darker-color', 'lighten', 'screen', 'color-dodge', 'linear-dodge', 'lighter-color', 'overlay', 'soft-light', 'hard-light', 'vivid-light', 'linear-light', 'pin-light', 'hard-mix', 'difference', 'exclusion', 'subtract', 'divide', 'hue', 'saturation', 'color', 'luminosity'];
 const blendLabel = blend => blend === 'source-over' ? 'Normal' : blend === 'linear-dodge' ? 'Linear dodge (add)' : blend[0].toUpperCase() + blend.slice(1).replaceAll('-', ' ');
 const DEFAULT_FILTER = () => ({ brightness: 100, contrast: 100, saturation: 100, hue: 0, blur: 0, gray: 0, sepia: 0, invert: false });
-const filterString = f => filterIsDefault(f) ? '' : `brightness(${f.brightness}%) contrast(${f.contrast}%) saturate(${f.saturation}%) hue-rotate(${f.hue}deg) blur(${f.blur}px) grayscale(${f.gray}%) sepia(${f.sepia}%)${f.invert ? ' invert(100%)' : ''}`;
+// Only the parts that change something: the browser works through the whole picture for each one.
+const filterString = f => Object.entries({
+  brightness: `brightness(${f.brightness}%)`, contrast: `contrast(${f.contrast}%)`, saturation: `saturate(${f.saturation}%)`, hue: `hue-rotate(${f.hue}deg)`,
+  blur: `blur(${f.blur}px)`, gray: `grayscale(${f.gray}%)`, sepia: `sepia(${f.sepia}%)`, invert: 'invert(100%)',
+}).filter(([key]) => f[key] !== DEFAULT_FILTER()[key]).map(([, part]) => part).join(' ');
 const filterIsDefault = f => f.brightness === 100 && f.contrast === 100 && f.saturation === 100 && f.hue === 0 && f.blur === 0 && f.gray === 0 && f.sepia === 0 && !f.invert;
 const EFFECTS = [
   ['Original', {}], ['B&W', { gray: 100, contrast: 115 }], ['Sepia', { sepia: 85, contrast: 105 }],
@@ -37,7 +45,11 @@ const EFFECTS = [
   ['Faded', { contrast: 80, brightness: 112, saturation: 68 }], ['Mono high-contrast', { gray: 65, contrast: 135, brightness: 105 }],
   ['Soft glow', { brightness: 108, contrast: 94, saturation: 92, blur: 1 }],
 ];
-const LONGEST = 4000; // pixels for a side of the document when it is resized
+const LONGEST = 4000; // pixels for a side of the document when it is created or resized
+// Memory for undo steps. Browsers tell how much there is only over HTTPS, so other phones and tablets count as small.
+const undoBytes = () => (navigator.deviceMemory ? navigator.deviceMemory < 4 : matchMedia('(hover: none) and (pointer: coarse)').matches) ? 128 * 1024 ** 2 : 400 * 1024 ** 2;
+// A picture is opened with up to this many pixels, 52 or 16 million: two steps that change all of them fit into that memory.
+const mostPixels = () => undoBytes() / 8;
 let layerSeq = 0;
 
 export function mountImageEditor(host) {
@@ -54,8 +66,8 @@ export function mountImageEditor(host) {
               <button type="button" class="button secondary-button" data-tool="move" title="Move active layer">${icon('move', 20)}<span class="sr-only">Move</span></button>
               <button type="button" class="button secondary-button" data-tool="brush" title="Paint on the active layer">${icon('brush', 20)}<span class="sr-only">Brush</span></button>
               <button type="button" class="button secondary-button" data-tool="eraser" title="Erase on the active layer">${icon('eraser', 20)}<span class="sr-only">Eraser</span></button>
-              <button type="button" class="button secondary-button" data-tool="clone" title="Clone stamp: Alt-click sets the source, then drag to paint">${icon('stamp', 20)}<span class="sr-only">Clone</span></button>
-              <button type="button" class="button secondary-button" data-tool="heal" title="Healing brush: soft-blend clone">${icon('heal', 20)}<span class="sr-only">Heal</span></button>
+              <button type="button" class="button secondary-button" data-tool="clone" title="Clone stamp: choose where to copy from with Set source or Alt-click, then paint">${icon('stamp', 20)}<span class="sr-only">Clone</span></button>
+              <button type="button" class="button secondary-button" data-tool="heal" title="Healing brush: like the clone stamp, but the copied spot takes on the color and light around it">${icon('heal', 20)}<span class="sr-only">Heal</span></button>
               <button type="button" class="button secondary-button" data-tool="bucket" title="Fill a color region">${icon('bucket', 20)}<span class="sr-only">Fill</span></button>
               <button type="button" class="button secondary-button" data-tool="gradient" title="Drag to lay a gradient on the active layer">${icon('gradient', 20)}<span class="sr-only">Gradient</span></button>
               <button type="button" class="button secondary-button" data-tool="eyedropper" title="Pick a color from the image">${icon('picker', 20)}<span class="sr-only">Picker</span></button>
@@ -72,6 +84,7 @@ export function mountImageEditor(host) {
             <div data-opt="paint">
               <label>Brush color <input type="color" data-brush-color value="#d3f578"></label>
               <label>Brush size <input type="range" data-brush-size min="1" max="80" value="8"><span data-brush-size-value>8</span></label>
+              <button type="button" class="button secondary-button" data-clone-pick aria-pressed="false" hidden>Set source</button>
             </div>
             <div data-opt="fill" hidden>
               <label>Fill color <input type="color" data-fill-color value="#ff4fa3"></label>
@@ -183,7 +196,8 @@ export function mountImageEditor(host) {
   let tool = 'move';
   let selection = null; // { mask }, a canvas as large as the document. It never changes: a new selection gets a new one.
   let cropRect = null, marquee = null, lasso = null; // drawn over the picture: the crop, and a selection while it is dragged
-  let cloneSource = null;
+  let cloneSource = null; // where Clone and Heal copy from
+  let choosing = true; // whether the next click with Clone or Heal sets that place
   let gesture = null; // what the pressed pointer does: { move(point, event), end() }
   let pointer = -1; // the last one pressed on the canvas
   let projects = 0; // counts opened, created and restored pictures
@@ -192,6 +206,20 @@ export function mountImageEditor(host) {
   let syncZoomReadout = () => {};
   let original = null; // the state that 'Reset to opened image' brings back
   let zoomFit = true, zoomScale = 1;
+  let shown = { w: 0, h: 0, scale: 1 }; // the size of the document when it was last fitted into the panel, and how large a pixel of it is
+  // For the autosave. A worker takes care of large layers, and a small one is stored before a worker has started.
+  const layerFile = canvas => {
+    const file = canvasFile(canvas), content = contentOf(canvas);
+    if (canvas.width * canvas.height < 2e6) return file;
+    return {
+      ...file,
+      async blob() {
+        const same = () => contentOf(canvas) === content, blob = same() ? await pngOf(canvas, same) : null;
+        if (!blob && same()) throw new Error('This browser could not store a picture.');
+        return blob;
+      },
+    };
+  };
   const clearProject = () => { startProject('Start', { w: 640, h: 420 }, []); original = null; };
   const autosave = makeAutosaver('autosave-image', {
     host, say: text => say(text),
@@ -199,8 +227,8 @@ export function mountImageEditor(host) {
       doc: { ...doc }, activeId,
       layers: layers.map(({ canvas, _box, filterMask, ...meta }) => ({
         ...meta, filter: { ...meta.filter }, text: meta.text ? { ...meta.text } : null, shape: meta.shape ? { ...meta.shape } : null,
-        ...(canvas && { file: file('layer', contentOf(canvas), canvasFile(canvas)) }),
-        ...(filterMask && { filterMask: { x: filterMask.x, y: filterMask.y, file: file('mask', contentOf(filterMask.canvas), canvasFile(filterMask.canvas)) } }),
+        ...(canvas && { file: file('layer', contentOf(canvas), layerFile(canvas)) }),
+        ...(filterMask && { filterMask: { x: filterMask.x, y: filterMask.y, file: file('mask', contentOf(filterMask.canvas), layerFile(filterMask.canvas)) } }),
       })),
     } : null,
     title: ({ layers: list, doc: size }) => list?.length ? `${list[0].name || 'Picture'}, ${size?.w} × ${size?.h}` : '',
@@ -342,7 +370,9 @@ export function mountImageEditor(host) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = t.color;
-    ctx.fillText(t.str, t.x, t.y);
+    ctx.translate(t.x, t.y);
+    for (let i = 0; i < (t.turn || 0); i++) ctx.transform(0, 1, -1, 0, 0, 0);
+    ctx.fillText(t.str, 0, 0);
     ctx.restore();
   };
   const drawShapeInto = (ctx, l) => {
@@ -371,8 +401,8 @@ export function mountImageEditor(host) {
     if (l.kind === 'raster') return { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height };
     if (l.kind !== 'text') return bboxOfShape(l);
     measure.font = `${l.text.weight} ${l.text.size}px ${l.text.font}`;
-    const w = Math.max(10, measure.measureText(l.text.str).width);
-    return { x: l.text.x - w / 2, y: l.text.y - l.text.size / 2, w, h: l.text.size };
+    const length = Math.max(10, measure.measureText(l.text.str).width), [w, h] = l.text.turn % 2 ? [l.text.size, length] : [length, l.text.size];
+    return { x: l.text.x - w / 2, y: l.text.y - h / 2, w, h };
   };
   // Everything that a layer can draw on: letters and outlines reach beyond the frame.
   const reachOf = l => {
@@ -455,14 +485,16 @@ export function mountImageEditor(host) {
     draw();
     ctx.restore();
   };
+  const perPixel = () => 1 / shown.scale; // document pixels for one on the screen
   const drawOverlays = () => {
+    const unit = perPixel(); // Lines keep their width on the screen.
     if (selection) {
       sctx.drawImage(tintOf(selection), 0, 0);
       const { outline } = boundsOf(selection.mask);
       sctx.save();
       sctx.strokeStyle = '#d3f578';
-      sctx.lineWidth = Math.max(1, doc.w / 600);
-      sctx.setLineDash([8, 6]);
+      sctx.lineWidth = 2 * unit;
+      sctx.setLineDash([8 * unit, 6 * unit]);
       if (outline) sctx.strokeRect(outline.x, outline.y, outline.w, outline.h);
       sctx.restore();
     }
@@ -474,19 +506,19 @@ export function mountImageEditor(host) {
       sctx.fillRect(0, y, x, h);
       sctx.fillRect(x + w, y, doc.w - x - w, h);
       sctx.strokeStyle = '#d3f578';
-      sctx.lineWidth = 2;
+      sctx.lineWidth = 2 * unit;
       sctx.strokeRect(x, y, w, h);
     }
     if (cloneSource && (tool === 'clone' || tool === 'heal')) {
       sctx.strokeStyle = '#d3f578';
-      sctx.lineWidth = 1;
+      sctx.lineWidth = 1.5 * unit;
       sctx.beginPath();
-      sctx.arc(cloneSource.x, cloneSource.y, Math.max(3, Number($('[data-brush-size]').value) / 2), 0, Math.PI * 2);
+      sctx.arc(cloneSource.x, cloneSource.y, Math.max(3 * unit, Number($('[data-brush-size]').value) / 2), 0, Math.PI * 2);
       sctx.stroke();
     }
     if (lasso) {
       sctx.strokeStyle = '#d3f578';
-      sctx.lineWidth = 2;
+      sctx.lineWidth = 2 * unit;
       sctx.beginPath();
       lasso.forEach((pt, i) => i ? sctx.lineTo(pt.x, pt.y) : sctx.moveTo(pt.x, pt.y));
       sctx.stroke();
@@ -508,6 +540,7 @@ export function mountImageEditor(host) {
     });
   };
   let minimapFrame = 0;
+  const drawMinimapSoon = () => { minimapFrame ||= requestAnimationFrame(() => { minimapFrame = 0; drawMinimap(); }); };
   // Draws the document again, or only the area that has changed.
   const render = area => {
     if (composite.width !== doc.w || composite.height !== doc.h) {
@@ -536,7 +569,7 @@ export function mountImageEditor(host) {
     autosave.schedule();
     if (area) {
       syncReadout();
-      minimapFrame ||= requestAnimationFrame(() => { minimapFrame = 0; drawMinimap(); });
+      drawMinimapSoon();
       return;
     }
     const startPanel = $('[data-start-panel]');
@@ -583,7 +616,7 @@ export function mountImageEditor(host) {
   };
   // Which layer is active is stored with each step, but choosing another one is no step.
   const history = createHistory({
-    capture, restore: showState, maxBytes: (navigator.deviceMemory < 4 ? 128 : 400) * 1024 ** 2, onChange: () => syncHistory(),
+    capture, restore: showState, maxBytes: undoBytes(), onChange: () => syncHistory(),
     same: (a, b) => sameState({ ...a, activeId: 0 }, { ...b, activeId: 0 }),
   });
   const historyList = $('[data-history-list]');
@@ -623,7 +656,8 @@ export function mountImageEditor(host) {
   // A new document in place of the current one. Undo does not lead back to the one before.
   const startProject = (label, size, list, id) => {
     projects++;
-    selection = cropRect = cloneSource = gesture = marquee = lasso = null;
+    selection = cropRect = gesture = marquee = lasso = null;
+    setSource(null);
     showProject(size, list, list.some(l => l.id === id) ? id : list.at(-1)?.id ?? null);
     history.reset(label);
     original = history.state;
@@ -639,19 +673,27 @@ export function mountImageEditor(host) {
     box.addEventListener('focusout', event => { if (event.target === used) history.seal(); });
   };
   const applyZoom = () => {
-    const wrap = $('[data-stage-wrap]');
+    const wrap = $('[data-stage-wrap]'), { w, h, scale: before } = shown;
+    const middle = { x: (wrap.scrollLeft + wrap.clientWidth / 2 - stage.offsetLeft) / before, y: (wrap.scrollTop + wrap.clientHeight / 2 - stage.offsetTop) / before };
+    let scale = zoomScale;
     if (zoomFit) {
-      const w = Math.max(200, wrap.clientWidth - 4);
-      stage.style.width = w + 'px';
-      stage.style.height = 'auto';
-      stage.style.maxWidth = '';
-    } else {
-      stage.style.width = Math.round(doc.w * zoomScale) + 'px';
-      stage.style.height = 'auto';
-      stage.style.maxWidth = 'none';
+      const style = getComputedStyle(wrap), pixels = (...names) => names.reduce((sum, name) => sum + (parseFloat(style[name]) || 0), 0);
+      const wide = wrap.clientWidth - pixels('paddingLeft', 'paddingRight');
+      const high = (pixels('maxHeight') || Infinity) - pixels('paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth');
+      scale = Math.max(0.001, Math.min(wide / doc.w, high / doc.h));
     }
+    shown = { w: doc.w, h: doc.h, scale };
+    stage.style.width = doc.w * scale + 'px';
+    stage.style.maxWidth = 'none';
     syncZoomReadout();
-    if (tool === 'transform' && layers.length) showStage(); // The handles keep their size on the screen.
+    if (w === doc.w && h === doc.h && scale === before) return;
+    // What was in the middle of the panel stays there.
+    if (w === doc.w && h === doc.h) {
+      wrap.scrollLeft = middle.x * scale + stage.offsetLeft - wrap.clientWidth / 2;
+      wrap.scrollTop = middle.y * scale + stage.offsetTop - wrap.clientHeight / 2;
+    }
+    if (layers.length && (selection || cropRect || cloneSource || tool === 'transform')) showStage();
+    drawMinimapSoon();
   };
   // The longest side for a new size of the document. A larger document that was opened may stay as large as it is.
   const longestSide = now => Math.max(LONGEST, now);
@@ -660,6 +702,10 @@ export function mountImageEditor(host) {
       input.max = longestSide(now);
       input.value = now;
     }
+    // The brush can be as large in a large photo, compared with the photo, as in a small one.
+    const slider = $('[data-brush-size]');
+    slider.max = Math.max(80, Math.round(Math.max(doc.w, doc.h) / 25));
+    $('[data-brush-size-value]').textContent = slider.value;
     say(`${doc.w}×${doc.h}px · ${layers.length} layer${layers.length === 1 ? '' : 's'}`);
   };
 
@@ -911,12 +957,43 @@ export function mountImageEditor(host) {
     if (l.filterMask) bakeFilterInto(l);
     l.canvas = drawn(w, h, ctx => draw(ctx, l.canvas));
   };
+  const turned = (image, right) => drawn(image.height, image.width, ctx => {
+    if (right) ctx.transform(0, 1, -1, 0, image.height, 0); else ctx.transform(0, -1, 1, 0, 0, image.width);
+    ctx.drawImage(image, 0, 0);
+  });
+  // A quarter turn of a layer. `x` and `y` are the new corner of its frame.
+  const turnLayer = (l, right, { x, y }) => {
+    const box = boxOf(l), { text, shape: s } = l;
+    if (l.kind === 'raster') {
+      if (l.filterMask) bakeFilterInto(l);
+      Object.assign(l, { canvas: turned(l.canvas, right), x, y });
+    } else if (text) l.text = { ...text, x: x + box.h / 2, y: y + box.w / 2, turn: ((text.turn || 0) + (right ? 1 : 3)) % 4 };
+    else if (s.type !== 'line') l.shape = { ...s, x, y, w: s.h, h: s.w };
+    else {
+      const end = (px, py) => right ? [x + box.y + box.h - py, y + px - box.x] : [x + py - box.y, y + box.x + box.w - px];
+      const [from, to] = [end(s.x, s.y), end(s.x2, s.y2)];
+      l.shape = { ...s, x: from[0], y: from[1], x2: to[0], y2: to[1] };
+    }
+  };
+  const turnDocument = right => {
+    if (!layers.length) { say('Open an image first.'); return; }
+    const { w, h } = doc;
+    for (const l of layers) {
+      const box = boxOf(l);
+      turnLayer(l, right, right ? { x: h - box.y - box.h, y: box.x } : { x: box.y, y: w - box.x - box.w });
+    }
+    showNewSize({ w: h, h: w }, selection && turned(selection.mask, right), 'Rotate picture');
+    say(`Picture rotated. It is ${doc.w}×${doc.h}px now.`);
+  };
   propsBox.addEventListener('click', event => {
     const btn = event.target.closest('[data-layer-flip], [data-layer-rot], [data-layer-clear]'), l = active();
     if (!btn || !l) return;
     const { layerFlip: flip, layerRot: turn } = btn.dataset, action = flip ? 'Flip' : turn ? 'Rotate' : 'Clear';
-    if (l.kind !== 'raster') { say(`${action} applies to raster layers.`); return; }
-    const { width, height } = l.canvas;
+    if (turn && layers.length === 1) { turnDocument(turn > 0); return; }
+    if (!turn && l.kind !== 'raster') { say(`${action} applies to raster layers.`); return; }
+    if (turn && l.locked) { say('Layer is locked in position. Unlock it to rotate.'); return; }
+    const { width, height } = l.canvas || {};
+    let note = '';
     if (flip) {
       redrawLayer(l, width, height, (ctx, image) => {
         if (flip === 'h') { ctx.translate(width, 0); ctx.scale(-1, 1); } else { ctx.translate(0, height); ctx.scale(1, -1); }
@@ -924,18 +1001,15 @@ export function mountImageEditor(host) {
       });
     } else if (turn) {
       // The layer turns around its middle. Its sides swap, so nothing is cut off.
-      redrawLayer(l, height, width, (ctx, image) => {
-        ctx.translate(height / 2, width / 2);
-        ctx.transform(0, Math.sign(turn), -Math.sign(turn), 0, 0, 0);
-        ctx.drawImage(image, -width / 2, -height / 2);
-      });
-      l.x += Math.trunc((width - height) / 2);
-      l.y += Math.trunc((height - width) / 2);
+      const { x, y, w, h } = boxOf(l), half = l.kind === 'raster' ? Math.trunc : value => value;
+      turnLayer(l, turn > 0, { x: x + half((w - h) / 2), y: y + half((h - w) / 2) });
+      note = `“${l.name}” rotated. To rotate all layers with the picture, use Image > Rotate ${turn > 0 ? 'right' : 'left'}.`;
     } else {
       drawOn(l.canvas, wholeOf(l.canvas), ctx => ctx.clearRect(0, 0, width, height));
     }
     render();
     finish(action + ' layer');
+    if (note) say(note);
   });
   // ---- Changing the pixels of a layer
   const requireRaster = action => {
@@ -985,15 +1059,22 @@ export function mountImageEditor(host) {
     };
   };
   // Replaces the pixels of a layer with change(image, area, mask), but only what is selected. `area` is where the image lies
-  // in the document. `reach` is how far a new pixel depends on others, and `within` can be a smaller area to work on.
-  const changePixels = (l, change, reach = 0, within = boxOf(l)) => {
+  // in the document. `reach` is how far a new pixel depends on others, and `within` can be a smaller area to work on. With
+  // `rows` the work is done in strips, so that a large photo needs little memory for it.
+  const changePixels = (l, change, { reach = 0, within = boxOf(l), rows = Infinity } = {}) => {
     const box = boxOf(l), mask = selection?.mask, wanted = overlap(box, mask ? boundsOf(mask).area : within);
     if (!wanted) return;
-    const area = overlap(box, grown(wanted, reach)), place = moved(area, -box.x, -box.y);
-    const before = bytesAt(l.canvas, place), selected = mask && bytesAt(mask, area).data;
-    const after = change(new ImageData(new Uint8ClampedArray(before.data), area.w, area.h), area, selected);
-    if (mask) mixPixels(before.data, after.data, selected);
-    drawOn(l.canvas, place, ctx => ctx.putImageData(after, place.x, place.y));
+    let write = () => {}; // for the last strip. The one after it still has to read the old pixels.
+    for (let y = wanted.y; y < wanted.y + wanted.h; y += rows) {
+      const strip = { ...wanted, y, h: Math.min(rows, wanted.y + wanted.h - y) };
+      const area = overlap(box, grown(strip, reach)), place = moved(area, -box.x, -box.y);
+      const image = bytesAt(l.canvas, place), before = mask && new Uint8ClampedArray(image.data), selected = mask && bytesAt(mask, area).data;
+      const after = change(image, area, selected);
+      if (mask) mixPixels(before, after.data, selected);
+      write();
+      write = () => drawOn(l.canvas, moved(strip, -box.x, -box.y), ctx => ctx.putImageData(after, place.x, place.y, strip.x - area.x, strip.y - area.y, strip.w, strip.h));
+    }
+    write();
   };
 
   // ---- Adjustments
@@ -1006,6 +1087,7 @@ export function mountImageEditor(host) {
         const ctx = l.canvas.getContext('2d');
         ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
         ctx.drawImage(t, 0, 0);
+        release(t);
       }
     }
     l.filter = DEFAULT_FILTER();
@@ -1067,24 +1149,9 @@ export function mountImageEditor(host) {
     finish('Apply adjustments', { amend: adjustSteps.get(history.state) === l.id });
     say('Adjustments applied to ' + l.name + '.');
   });
-  const convolve = (img, kernel) => {
-    const { width: w, height: h, data } = img;
-    const out = new ImageData(new Uint8ClampedArray(data), w, h);
-    const side = Math.sqrt(kernel.length), r = (side - 1) / 2;
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      let R = 0, G = 0, B = 0;
-      for (let ky = -r; ky <= r; ky++) for (let kx = -r; kx <= r; kx++) {
-        const px = Math.min(w - 1, Math.max(0, x + kx)), py = Math.min(h - 1, Math.max(0, y + ky));
-        const i = (py * w + px) * 4, k = kernel[(ky + r) * side + (kx + r)];
-        R += data[i] * k; G += data[i + 1] * k; B += data[i + 2] * k;
-      }
-      const o = (y * w + x) * 4;
-      out.data[o] = R; out.data[o + 1] = G; out.data[o + 2] = B;
-    }
-    return out;
-  };
+  const convolve = ({ data, width, height }, kernel) => new ImageData(convolvePixels(data, width, height, kernel), width, height);
   const pixelOps = {
-    posterize(img) { const d = img.data; for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) d[i + c] = Math.round(d[i + c] / 64) * 64 + 32; return img; },
+    posterize(img) { posterizePixels(img.data); return img; },
     threshold(img) { const d = img.data; for (let i = 0; i < d.length; i += 4) { const v = (d[i] + d[i + 1] + d[i + 2]) / 3 > 128 ? 255 : 0; d[i] = d[i + 1] = d[i + 2] = v; } return img; },
     solarize(img) { const d = img.data; for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) if (d[i + c] > 128) d[i + c] = 255 - d[i + c]; return img; },
     sharpen(img) { return convolve(img, [0, -1, 0, -1, 5, -1, 0, -1, 0]); },
@@ -1094,35 +1161,11 @@ export function mountImageEditor(host) {
     const l = requireRaster('Pixel filters'), name = btn.textContent.trim();
     if (!l) return;
     bakeFilterInto(l);
-    changePixels(l, pixelOps[btn.dataset.pixelOp], 1);
+    changePixels(l, pixelOps[btn.dataset.pixelOp], { reach: 1, rows: 512 });
     render();
     finish(name);
     say(name + ' applied to ' + l.name + '.');
   }));
-  // The connected pixels with a similar colour. `allowed` is a mask that the search does not leave.
-  const floodMask = (img, sx, sy, tolerance, allowed = null) => {
-    const { width: w, height: h, data } = img;
-    const mask = new Uint8Array(w * h);
-    const si = (sy * w + sx) * 4;
-    const tr = data[si], tg = data[si + 1], tb = data[si + 2], ta = data[si + 3];
-    const stack = [sx, sy];
-    const tol2 = tolerance * tolerance * 3;
-    while (stack.length) {
-      const y = stack.pop(), x = stack.pop();
-      const idx = y * w + x;
-      if (mask[idx]) continue;
-      const i = idx * 4;
-      if (allowed && !allowed[i + 3]) continue;
-      const dr = data[i] - tr, dg = data[i + 1] - tg, db = data[i + 2] - tb, da = data[i + 3] - ta;
-      if (dr * dr + dg * dg + db * db + da * da > tol2) continue;
-      mask[idx] = 1;
-      if (x > 0) stack.push(x - 1, y);
-      if (x < w - 1) stack.push(x + 1, y);
-      if (y > 0) stack.push(x, y - 1);
-      if (y < h - 1) stack.push(x, y + 1);
-    }
-    return mask;
-  };
   // A mask canvas in white: from draw(ctx), or from one number per pixel.
   const maskFrom = source => drawn(doc.w, doc.h, ctx => {
     ctx.fillStyle = '#fff';
@@ -1211,6 +1254,9 @@ export function mountImageEditor(host) {
     endPointer();
     tool = next;
     if (tool !== 'crop') cancelCrop();
+    choosing = !cloneSource;
+    syncSource();
+    if (layers.length && choosing && (tool === 'clone' || tool === 'heal')) say('Click where to copy from, then paint. Alt-click chooses another place.');
     if (layers.length) showStage(); // the handles of Transform and the source of Clone
     host.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === tool)));
     const group = { brush: 'paint', eraser: 'paint', clone: 'paint', heal: 'paint', bucket: 'fill', wand: 'fill', gradient: 'gradient', rect: 'shape', ellipse: 'shape', line: 'shape', text: 'text' }[tool];
@@ -1233,7 +1279,8 @@ export function mountImageEditor(host) {
     $('[data-brush-size-value]').textContent = e.target.value;
     if (cloneSource) showStage();
   });
-  const strokeSegment = (ctx, a, b, size, color, erase) => {
+  // A line of a brush through points. `color` can be a pattern.
+  const strokeLine = (ctx, points, size, color, erase) => {
     ctx.save();
     ctx.strokeStyle = color;
     ctx.lineWidth = size;
@@ -1241,47 +1288,80 @@ export function mountImageEditor(host) {
     ctx.lineJoin = 'round';
     if (erase) ctx.globalCompositeOperation = 'destination-out';
     ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
+    const [{ x, y }] = points;
+    if (points.every(point => point.x === x && point.y === y)) { // A click. Canvases skip lines without a length.
+      ctx.fillStyle = color;
+      ctx.arc(x, y, size / 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      points.forEach((point, i) => i ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y));
+      ctx.stroke();
+    }
     ctx.restore();
   };
   // What a tool does from the press on the canvas until the pointer is let go of: { move(point, event), end(dragged) },
   // or nothing when the press alone did it. The document changes at once, and end() makes that one step.
-  const stroke = (start, l, label, draw, options) => {
-    const paint = painterFor(l, options), margin = brushSize() / 2 + 2;
+  const paintWith = (label, step, erase) => start => {
+    const l = requireRaster(label), paint = l && painterFor(l, { erase });
     if (!paint) return null;
     let last = start;
-    const move = p => { paint(aroundPoints([last, p], margin), ctx => draw(ctx, last, p)); last = p; };
+    const move = p => {
+      const points = [last, p];
+      paint(aroundPoints(points, brushSize() / 2 + 2), ctx => strokeLine(ctx, points, brushSize(), $('[data-brush-color]').value, erase));
+      last = p;
+    };
     move(start);
-    return { move, end: () => finish(label) };
+    return { move, end: () => finish(step) };
   };
-  const paintWith = (label, step, erase) => p => {
-    const l = requireRaster(label);
-    return l && stroke(p, l, step, (ctx, from, to) => strokeSegment(ctx, from, to, brushSize(), $('[data-brush-color]').value, erase), { erase });
+  const setSource = point => {
+    cloneSource = point;
+    choosing = !point;
+    syncSource();
   };
-  const cloneWith = (label, step, heal) => (p, event) => {
-    if (event.altKey) {
-      cloneSource = p;
-      say('Clone source set. Drag to paint from it.');
+  const syncSource = () => {
+    const button = $('[data-clone-pick]');
+    button.hidden = !(tool === 'clone' || tool === 'heal');
+    button.setAttribute('aria-pressed', choosing);
+  };
+  $('[data-clone-pick]').addEventListener('click', () => {
+    choosing = !choosing || !cloneSource;
+    syncSource();
+    say(choosing ? 'Click where to copy from.' : 'Paint where the copy belongs.');
+  });
+  // Each stroke begins with what is at the source. The healing brush shows a plain copy while it is drawn, and at the end
+  // fits it to its surroundings.
+  const cloneWith = (label, heal) => (start, event) => {
+    if (event.altKey || choosing) {
+      setSource(start);
+      say('Source set. Now paint where the copy belongs.');
       showStage();
       return null;
     }
-    const l = requireRaster(label);
-    if (!l) return null;
-    if (!cloneSource) { say('Alt-click the image to set the clone source first.'); return null; }
+    const l = requireRaster(label), paint = l && painterFor(l);
+    if (!paint) return null;
     // The layer as it is before the stroke, so that the stroke does not copy itself.
-    const source = cloneCanvas(l.canvas), { x, y } = boxOf(l), away = { x: Math.round(p.x - cloneSource.x), y: Math.round(p.y - cloneSource.y) };
-    return stroke(p, l, step, (ctx, from, to) => {
-      const r = brushSize() / 2, wide = heal ? r + 10 : r, left = Math.floor(to.x - wide), top = Math.floor(to.y - wide), side = Math.ceil(wide * 2) + 1;
-      ctx.save();
-      if (heal) ctx.globalAlpha = 0.55;
-      ctx.beginPath();
-      ctx.arc(to.x, to.y, r, 0, Math.PI * 2);
-      ctx.clip();
-      drawFiltered(ctx, source, heal ? 'blur(3px)' : '', [left - away.x - x, top - away.y - y, side, side, left, top, side, side]);
-      ctx.restore();
-    });
+    const image = cloneCanvas(l.canvas), box = boxOf(l), size = brushSize(), points = [start];
+    const away = { x: Math.round(start.x - cloneSource.x), y: Math.round(start.y - cloneSource.y) };
+    const copy = quiet(l.canvas).createPattern(image, 'no-repeat');
+    copy.setTransform(new DOMMatrix([1, 0, 0, 1, box.x + away.x, box.y + away.y]));
+    const draw = line => paint(aroundPoints(line, size / 2 + 2), ctx => strokeLine(ctx, line, size, copy));
+    draw(points);
+    return {
+      move(p) { points.push(p); draw(points.slice(-2)); },
+      end() {
+        // The pixels next to the stroke show how it has to fit in, so the area is a little larger.
+        const area = heal && overlap(aroundPoints(points, size / 2 + 4), box);
+        if (area) {
+          const { w, h } = area, place = moved(area, -box.x, -box.y);
+          const line = drawn(w, h, ctx => { ctx.translate(-area.x, -area.y); strokeLine(ctx, points, size, '#fff'); });
+          const healed = healPixels(bytesAt(image, place).data, bytesAt(image, moved(place, -away.x, -away.y)).data, bytesAt(line, wholeOf(line)).data, w, h);
+          const result = drawn(w, h, ctx => ctx.putImageData(new ImageData(healed, w, h), 0, 0));
+          paint(area, ctx => { ctx.clearRect(area.x, area.y, w, h); ctx.drawImage(result, area.x, area.y); });
+        }
+        release(image);
+        finish(label);
+      },
+    };
   };
   const dragLayer = (l, from, label) => {
     const start = { ...l };
@@ -1317,7 +1397,12 @@ export function mountImageEditor(host) {
     const from = edgeAt(p);
     cancelCrop();
     return {
-      move(q) { marquee = frameOf(from, edgeAt(q)); showStage(); },
+      move(q) {
+        const before = marquee;
+        marquee = frameOf(from, edgeAt(q));
+        // The shade around both frames stays as it is.
+        showStage(before ? overlap(grown(around(before, marquee), Math.ceil(3 * perPixel())), wholeDocument()) : undefined);
+      },
       end() {
         const frame = marquee;
         marquee = null;
@@ -1347,18 +1432,18 @@ export function mountImageEditor(host) {
       return { move(q, event) { wrap.scrollLeft = scrollLeft - (event.clientX - clientX); wrap.scrollTop = scrollTop - (event.clientY - clientY); } };
     },
     brush: paintWith('Brush', 'Brush stroke', false), eraser: paintWith('Eraser', 'Erase stroke', true),
-    clone: cloneWith('Clone stamp', 'Clone stamp', false), heal: cloneWith('Healing brush', 'Healing brush', true),
+    clone: cloneWith('Clone stamp', false), heal: cloneWith('Healing brush', true),
     bucket(p) {
       const l = requireRaster('Fill'), at = pixelAt(p), hex = $('[data-fill-color]').value;
       if (!l || !coverDocument(l)) return;
       if (selection && !bytesAt(selection.mask, { ...at, w: 1, h: 1 }).data[3]) { say('Click inside the selection to fill there.'); return; }
       bakeFilterInto(l);
       changePixels(l, (img, area, selected) => {
-        const mask = floodMask(img, at.x - area.x, at.y - area.y, tolerance(), selected), d = img.data;
+        const d = img.data, mask = similarPixels(d, img.width, img.height, at.x - area.x, at.y - area.y, tolerance(), selected);
         const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
         for (let i = 0; i < mask.length; i++) if (mask[i]) { d[i * 4] = r; d[i * 4 + 1] = g; d[i * 4 + 2] = b; d[i * 4 + 3] = 255; }
         return img;
-      }, 0, wholeDocument());
+      }, { within: wholeDocument() });
       render();
       finish('Fill');
     },
@@ -1407,7 +1492,7 @@ export function mountImageEditor(host) {
       const inside = ({ x, y }) => ({ x: Math.min(doc.w, Math.max(0, x)), y: Math.min(doc.h, Math.max(0, y)) });
       const points = lasso = [inside(p)];
       return {
-        move(q) { points.push(inside(q)); showStage(); },
+        move(q) { points.push(inside(q)); showStage(overlap(aroundPoints(points.slice(-2), 3 * perPixel()), wholeDocument())); },
         end() {
           lasso = null;
           if (points.length < 3) { showStage(); return; }
@@ -1423,7 +1508,7 @@ export function mountImageEditor(host) {
     },
     wand(p) {
       const { x, y } = pixelAt(p);
-      choose(maskFrom(floodMask(bytesAt(composite, wholeDocument()), x, y, tolerance())), 'Wand selection');
+      choose(maskFrom(similarPixels(bytesAt(composite, wholeDocument()).data, doc.w, doc.h, x, y, tolerance())), 'Wand selection');
       say('Wand selection made. Actions are in the selection options.');
     },
   };
@@ -1452,7 +1537,6 @@ export function mountImageEditor(host) {
   const wrap = host.querySelector('[data-stage-wrap]');
 
   // ---- Transform
-  const perPixel = () => doc.w / (stage.getBoundingClientRect().width || doc.w); // document pixels for one on the screen
   // The corners of a layer. One that lies outside of the document is shown at its border, so that it can be reached.
   const handlesOf = l => {
     const { x, y, w, h } = boxOf(l);
@@ -1525,6 +1609,7 @@ export function mountImageEditor(host) {
   const MENUS = {
     File: [['New…', 'create'], ['Open image…', 'open'], ['Export…', 'export'], ['Canvas size…', 'canvas-size'], ['Flatten image', 'flatten']],
     Edit: [['Undo', 'undo'], ['Redo', 'redo'], ['Reset to opened image', 'reset']],
+    Image: [['Rotate right', 'rotate-right'], ['Rotate left', 'rotate-left']],
     Layer: [['Add image layer…', 'add-image'], ['Add text layer', 'add-text'], ['Add fill layer', 'add-fill'], ['Add blank layer', 'add-blank'], ['Duplicate layer', 'dup'], ['Delete layer', 'del'], ['Bring forward', 'forward'], ['Send backward', 'backward'], ['Reverse layer order', 'reverse-layers']],
     Select: [['Select all', 'sel-all'], ['Deselect', 'sel-none'], ['Invert selection', 'sel-invert'], ['Feather selection…', 'sel-feather']],
     Adjustment: [['Adjustments…', 'adjustments'], ['Apply adjustments to layer', 'apply-adjust'], ['Clear adjustments', 'clear-adjust']],
@@ -1545,6 +1630,7 @@ export function mountImageEditor(host) {
     else if (act === 'undo') undo();
     else if (act === 'redo') redo();
     else if (act === 'reset') doReset();
+    else if (act === 'rotate-right' || act === 'rotate-left') turnDocument(act === 'rotate-right');
     else if (act === 'add-image') clickSel('[data-add-image]');
     else if (act === 'add-text') clickSel('[data-add-text]');
     else if (act === 'add-fill') clickSel('[data-add-fill]');
@@ -1573,11 +1659,12 @@ export function mountImageEditor(host) {
     else if (act === 'about') say('Image Editor: layered canvas editing with adjustments, selections, text, shapes and free transform, entirely in your browser. Files never leave this device.');
   };
   bindMenus(menubar, runMenuAction);
+  const zoomText = () => (zoomFit ? 'Fit, ' : '') + (shown.scale < 0.1 ? Math.round(shown.scale * 1000) / 10 : Math.round(shown.scale * 100)) + '%';
   syncZoomReadout = () => {
     const pct = host.querySelector('[data-zoom-pct]');
-    if (pct) pct.textContent = zoomFit ? 'Fit' : Math.round(zoomScale * 100) + '%';
+    if (pct) pct.textContent = zoomText();
     const sl = host.querySelector('[data-zoom-slider]');
-    if (sl && document.activeElement !== sl) sl.value = String(Math.round((zoomFit ? 1 : zoomScale) * 100));
+    if (sl && document.activeElement !== sl) sl.value = String(Math.round(shown.scale * 100));
   };
   if (topbar && !topbar.classList.contains('editor-contextbar')) {
     topbar.classList.add('editor-contextbar');
@@ -1631,11 +1718,14 @@ export function mountImageEditor(host) {
       <span class="sr-only" data-nav-readout>—</span>
     </div>`;
   if (layerGroup?.parentElement) layerGroup.parentElement.insertBefore(navPanel, layerGroup);
+  const ZOOMS = [0.05, 0.1, 0.15, 0.2, 0.25, 0.33, ...Array.from({ length: 15 }, (_, i) => 0.5 + i * 0.25)];
   const mini = navPanel.querySelector('[data-minimap]');
   navPanel.querySelector('[data-zoom-slider]').addEventListener('input', e => { zoomFit = false; zoomScale = Number(e.target.value) / 100; applyZoom(); });
   navPanel.querySelectorAll('[data-nav-step]').forEach(btn => btn.addEventListener('click', () => {
-    const dir = Number(btn.dataset.navStep);
-    zoomScale = Math.min(4, Math.max(0.05, (zoomFit ? 1 : zoomScale) + dir * 0.25));
+    const { scale } = shown;
+    const next = btn.dataset.navStep > 0 ? ZOOMS.find(zoom => zoom > scale * 1.001) : ZOOMS.findLast(zoom => zoom < scale * 0.999);
+    if (!next) return;
+    zoomScale = next;
     zoomFit = false;
     applyZoom();
   }));
@@ -1650,7 +1740,7 @@ export function mountImageEditor(host) {
     try { mx.drawImage(composite, (mw - dw) / 2, (mh - dh) / 2, dw, dh); } catch { /* composite not ready */ }
     const wr = wrap.getBoundingClientRect();
     const sr = stage.getBoundingClientRect();
-    const eff = zoomFit ? (wr.width || doc.w) / Math.max(1, doc.w) : zoomScale;
+    const eff = sr.width / doc.w;
     if (sr.width > 0 && eff > 0) {
       const vx = (mw - dw) / 2 + ((wr.left - sr.left) / eff) * sc;
       const vy = (mh - dh) / 2 + ((wr.top - sr.top) / eff) * sc;
@@ -1664,7 +1754,7 @@ export function mountImageEditor(host) {
     const l = active();
     const bb = l ? boxOf(l) : null;
     navPanel.querySelector('[data-nav-readout]').textContent = l && bb
-      ? `${doc.w}×${doc.h} · ${l.name} · X ${Math.round(bb.x)} Y ${Math.round(bb.y)} W ${Math.round(bb.w)} H ${Math.round(bb.h)} · ${zoomFit ? 'Fit' : Math.round(zoomScale * 100) + '%'}`
+      ? `${doc.w}×${doc.h} · ${l.name} · X ${Math.round(bb.x)} Y ${Math.round(bb.y)} W ${Math.round(bb.w)} H ${Math.round(bb.h)} · ${zoomText()}`
       : `${doc.w}×${doc.h}`;
     const box = l && bb ? bb : { x: 0, y: 0, w: doc.w, h: doc.h };
     const setCell = (sel, v) => { const el = navPanel.querySelector(sel); if (el) el.textContent = v; };
@@ -1678,11 +1768,10 @@ export function mountImageEditor(host) {
     const sc = Math.min(mini.width / Math.max(1, doc.w), mini.height / Math.max(1, doc.h));
     const dw = doc.w * sc, dh = doc.h * sc;
     const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
-    const eff = zoomFit ? (wrap.clientWidth || doc.w) / Math.max(1, doc.w) : zoomScale;
     const cx = (fx * mini.width - (mini.width - dw) / 2) / sc;
     const cy = (fy * mini.height - (mini.height - dh) / 2) / sc;
-    wrap.scrollLeft = cx * eff - wrap.clientWidth / 2;
-    wrap.scrollTop = cy * eff - wrap.clientHeight / 2;
+    wrap.scrollLeft = cx * shown.scale + stage.offsetLeft - wrap.clientWidth / 2;
+    wrap.scrollTop = cy * shown.scale + stage.offsetTop - wrap.clientHeight / 2;
   });
   const onWrapScroll = () => requestAnimationFrame(drawMinimap);
   wrap?.addEventListener('scroll', onWrapScroll);
@@ -1705,11 +1794,11 @@ export function mountImageEditor(host) {
     </div>
     <div>
       <label>Name <input type="text" data-create-name value="Untitled design"></label>
-      <label>Width (px) <input type="number" data-create-w min="1" max="2000" step="1" value="1920"></label>
-      <label>Height (px) <input type="number" data-create-h min="1" max="2000" step="1" value="1080"></label>
+      <label>Width (px) <input type="number" data-create-w min="1" max="${LONGEST}" step="1" value="1920"></label>
+      <label>Height (px) <input type="number" data-create-h min="1" max="${LONGEST}" step="1" value="1080"></label>
       <label><input type="checkbox" data-create-bg checked> Background layer</label>
       <label>Background color <input type="color" data-create-color value="#ffffff"></label>
-      <p class="hint">Canvas is capped at 2000×2000 px so editing stays smooth in the browser.</p>
+      <p class="hint">A new image can have up to ${LONGEST} px on each side.</p>
       <p class="hint" data-create-summary></p>
       <button type="button" class="button button-primary" data-create-go>Create</button>
     </div></div></div>`;
@@ -1770,8 +1859,8 @@ export function mountImageEditor(host) {
   dialog.querySelector('[data-create-w]').addEventListener('input', () => { renderPresets(); updateCreateSummary(); });
   dialog.querySelector('[data-create-h]').addEventListener('input', () => { renderPresets(); updateCreateSummary(); });
   dialog.querySelector('[data-create-go]').addEventListener('click', () => {
-    const w = Math.min(2000, Math.max(1, Math.round(Number(dialog.querySelector('[data-create-w]').value) || 1920)));
-    const h = Math.min(2000, Math.max(1, Math.round(Number(dialog.querySelector('[data-create-h]').value) || 1080)));
+    const asked = [['[data-create-w]', 1920], ['[data-create-h]', 1080]].map(([input, usual]) => Math.max(1, Math.round(Number(dialog.querySelector(input).value) || usual)));
+    const [w, h] = asked.map(side => Math.min(LONGEST, side));
     const name = dialog.querySelector('[data-create-name]').value.trim() || 'Untitled design';
     const useBg = dialog.querySelector('[data-create-bg]').checked;
     const color = dialog.querySelector('[data-create-color]').value;
@@ -1782,12 +1871,12 @@ export function mountImageEditor(host) {
     setTool('move');
     startProject('New image', { w, h }, [rasterLayer(name, canvas)]);
     closeCreateDialog();
-    say(`Created "${name}" — ${w}×${h}px.`);
+    say(`Created "${name}" — ${w}×${h}px.${w < asked[0] || h < asked[1] ? ` ${asked.join('×')} was asked for, but a side can have at most ${LONGEST} pixels.` : ''}`);
   });
   const resizeBrush = step => {
     const slider = host.querySelector('[data-brush-size]');
     if (!slider) return;
-    slider.value = String(Math.min(80, Math.max(1, Number(slider.value) + step)));
+    slider.value = String(Number(slider.value) + step * slider.max / 80);
     slider.dispatchEvent(new Event('input', { bubbles: true }));
   };
   const shortcuts = bindShortcuts(host, [
@@ -1828,7 +1917,8 @@ export function mountImageEditor(host) {
   const showNewSize = (size, mask, label) => {
     doc = size;
     selection = mask && { mask };
-    cropRect = cloneSource = null;
+    cropRect = null;
+    setSource(null);
     syncCrop();
     syncDocInputs();
     render();
@@ -1886,13 +1976,28 @@ export function mountImageEditor(host) {
   const strokeEnd = async () => { while (stage.hasPointerCapture(pointer)) await new Promise(resolve => setTimeout(resolve, 50)); };
   const partMissing = name => `${name} is cut off or damaged, so a part of the picture is missing.`;
   const nameOf = file => file.name.replace(/\.[^.]+$/, '');
+  // The picture on a canvas, in full size if this browser can work with it. Otherwise it is made smaller.
+  const canvasFor = bitmap => {
+    const { width, height } = bitmap;
+    for (let most = mostPixels(); most > 1e6; most /= 2) {
+      const scale = Math.min(1, 16384 / Math.max(width, height), Math.sqrt(most / (width * height)));
+      const c = mkCanvas(width * scale, height * scale), ctx = c.getContext('2d');
+      if (!canvasWorks(c)) { release(c); continue; }
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bitmap, 0, 0, c.width, c.height);
+      ctx.imageSmoothingQuality = 'low';
+      return c;
+    }
+    return null;
+  };
   const showBitmap = (bitmap, file) => {
-    autosave.startNew();
-    const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
-    const c = scaled(bitmap, bitmap.width * scale, bitmap.height * scale), note = bitmap.incomplete && partMissing(file.name);
+    const { width, height, incomplete } = bitmap, c = canvasFor(bitmap);
     bitmap.close?.();
+    if (!c) { notShown(`${file.name} is too large to edit in this browser.`); return; }
+    const note = incomplete && partMissing(file.name);
+    autosave.startNew();
     startProject('Open image', { w: c.width, h: c.height }, [rasterLayer(nameOf(file), c)]);
-    say([`Loaded ${doc.w}×${doc.h}px. Studio tools on the left, layers on the right.`, note].filter(Boolean).join(' '));
+    say([c.width === width && c.height === height ? `Loaded ${doc.w}×${doc.h}px.` : `Loaded ${doc.w}×${doc.h}px, reduced from ${width}×${height}px, because larger pictures need too much memory here.`, 'Studio tools on the left, layers on the right.', note].filter(Boolean).join(' '));
     autosave.flush();
   };
   const isPsd = file => /\.psd$/i.test(file.name) || (file.type || '').includes('photoshop');
@@ -1972,6 +2077,7 @@ export function mountImageEditor(host) {
         // In the middle, and small enough to be seen as a whole
         const scale = Math.min(1, doc.w / bitmap.width, doc.h / bitmap.height), c = scaled(bitmap, bitmap.width * scale, bitmap.height * scale);
         added.push(rasterLayer(nameOf(file), c, { x: Math.round((doc.w - c.width) / 2), y: Math.round((doc.h - c.height) / 2) }));
+        if (scale < 1) problems.push(`${file.name} was reduced from ${bitmap.width}×${bitmap.height} to ${c.width}×${c.height} to fit into the picture.`);
         if (bitmap.incomplete) problems.push(partMissing(file.name));
       } catch { problems.push(`${file.name} is too large to edit in this browser.`); }
     }
@@ -2049,10 +2155,11 @@ export function mountImageEditor(host) {
   };
   const observer = new ResizeObserver(() => applyZoom());
   observer.observe($('[data-stage-wrap]'));
+  window.addEventListener('resize', applyZoom); // The panel does not grow by itself when the window becomes taller.
   syncDocInputs();
   render();
   syncPanels();
   say('Open an image, drop one onto the canvas, or paste one.');
   autosave.restore();
-  return () => { autosave.close(); openFile.close(); projects++; document.removeEventListener('paste', onPaste, true); cancelAnimationFrame(minimapFrame); observer.disconnect(); shortcuts.dispose(); links.clear(); wrap.removeEventListener('scroll', onWrapScroll); };
+  return () => { autosave.close(); openFile.close(); projects++; document.removeEventListener('paste', onPaste, true); cancelAnimationFrame(minimapFrame); observer.disconnect(); window.removeEventListener('resize', applyZoom); shortcuts.dispose(); links.clear(); wrap.removeEventListener('scroll', onWrapScroll); };
 }
