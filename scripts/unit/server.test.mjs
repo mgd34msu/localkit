@@ -904,6 +904,26 @@ check('LK-706 the reason for refusing a certificate or key is named', async ({ s
   assert.equal((await started.send('/healthz')).json.httpsEnabled, false);
 });
 
+check('a new settings file can be read only by the account that runs the server', { skip: process.platform === 'win32' && 'needs file permissions' }, async ({ start }) => {
+  const server = await start();
+  assert.equal((await server.settings({ password: 'long password' })).status, 200);
+  assert.equal(statSync(join(server.dir, 'localkit-server.json')).mode & 0o777, 0o600);
+  assert.ok(server.saved().passwordHash);
+});
+
+check('the server goes on when the program that reads its output has ended', {}, async ({ start }) => {
+  const server = await start();
+  server.child.stdout.destroy();
+  server.child.stderr.destroy();
+  for (let round = 0; round < 3; round++) {
+    assert.equal((await server.settings({ password: 'long password' })).status, 200);
+    assert.equal((await server.settings({ clearPassword: true }, { user: 'me:long password' })).status, 200);
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  assert.equal((await server.send('/healthz')).status, 200);
+  assert.equal(server.code, null);
+});
+
 suite('server.mjs', { concurrency: true }, () => {
   for (const [name, options, run] of queue) {
     test(name, options, async (t) => {

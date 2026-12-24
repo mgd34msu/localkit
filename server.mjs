@@ -23,6 +23,9 @@ const types = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json',
 };
 
+// The program that reads what the server prints can end before it, as in `npm start | head`. LocalKit runs on without it.
+for (const output of [process.stdout, process.stderr]) output.on('error', () => {});
+
 // Settings, lowest to highest precedence:
 // defaults < saved settings (localkit-server.json) < .env file < environment variables.
 // An empty value counts as not set. A value that cannot be used ends the start with a message.
@@ -475,7 +478,8 @@ function canSave() {
 function save(changes) {
   saved = { ...saved, ...changes };
   try {
-    replaceFile(configFile, JSON.stringify(saved, null, 2), permissions(savedFile, 0o644));
+    // The file can hold the password hash, so a new one is only for the account that runs LocalKit.
+    replaceFile(configFile, JSON.stringify(saved, null, 2), permissions(savedFile, 0o600));
     return true;
   } catch (error) {
     console.error(`Server settings could not be saved and last only until LocalKit stops: ${configFile}: ${error.message}`);
