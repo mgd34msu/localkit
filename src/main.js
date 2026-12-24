@@ -10,6 +10,7 @@ import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
 import { datesToEvents, holdsDates, writeCalendar } from './shared/ics.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 import { openShownLink } from './shared/render.js';
+import { fileName, uniqueNames } from './shared/words.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
 import { withRemovedNotes } from './shared/svg.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
@@ -1547,7 +1548,7 @@ const STUDIO_ACCEPTS = {
   'image-editor': e => (e.mime || '').startsWith('image/') && !/\.gif$/i.test(e.name),
   'gif-editor': e => /\.gif$/i.test(e.name) || (e.mime || '').startsWith('image/'),
   'pdf-suite': e => /\.pdf$/i.test(e.name),
-  'data-suite': e => /\.(csv|tsv|xlsx|xls|json|ndjson)$/i.test(e.name),
+  'data-suite': e => /\.(csv|tsv|xlsx|json|ndjson)$/i.test(e.name),
   'video-suite': e => (e.mime || '').startsWith('video/'),
   'audio-suite': e => (e.mime || '').startsWith('audio/'),
   'text-suite': e => (e.mime || '').startsWith('text/') || /\.(md|txt|html?|log)$/i.test(e.name),
@@ -1563,7 +1564,7 @@ function defaultEditorFor(entry) {
   if ((entry.mime || '').startsWith('image/')) return 'image-editor';
   if ((entry.mime || '').startsWith('video/')) return 'video-suite';
   if ((entry.mime || '').startsWith('audio/')) return 'audio-suite';
-  if (/\.(csv|tsv|xlsx|xls)$/i.test(entry.name)) return 'data-suite';
+  if (/\.(csv|tsv|xlsx)$/i.test(entry.name)) return 'data-suite';
   if (/\.json$/i.test(entry.name)) return 'data-suite';
   if ((entry.mime || '').startsWith('text/') || /\.(md|markdown|txt|html?|log)$/i.test(entry.name)) return 'text-suite';
   return null;
@@ -2682,8 +2683,9 @@ app.addEventListener('click', async event => {
       if (!files.length) break;
       try {
         const directory = await window.showDirectoryPicker();
-        for (const file of files) {
-          const handle = await directory.getFileHandle(file.name.split('/').pop() || 'file', { create: true });
+        const names = uniqueNames(files.map(file => fileName(file.name.split('/').pop())));
+        for (const [index, file] of files.entries()) {
+          const handle = await directory.getFileHandle(names[index], { create: true });
           const writable = await handle.createWritable();
           await writable.write(file.blob);
           await writable.close();

@@ -1,5 +1,7 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
+import { extent, stringifyJSON } from './shared/numbers.js';
+import { excelFormula, readTableText, readWorkbook, typedRows, workbookKind, writeWorkbook } from './shared/sheets.js';
 import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 // Data Studio: a spreadsheet-grade table workbench in the house editor
 // chrome. Open CSV, TSV, JSON, NDJSON, or XLSX (all sheets become tabs),
@@ -206,19 +208,20 @@ export function mountDataStudio(host) {
   const snapshot = () => { undoStack.push(JSON.stringify({ headers, rows })); if (undoStack.length > 25) undoStack.shift(); redoStack = []; syncHistBtns(); autosave.schedule(); };
   const syncHistBtns = () => { $('[data-undo-btn]').disabled = !undoStack.length; $('[data-redo-btn]').disabled = !redoStack.length; };
   const displayRows = () => viewRows ? viewRows.map(i => rows[i]) : rows;
-  const cellAt = (r, c) => rows[r]?.[c] ?? '';
-  const evalCell = (r, c, seen = new Set()) => {
+  const cellAt = (r, c, data = rows) => data[r]?.[c] ?? '';
+  // `data` holds the rows of the sheet that the cell and its references belong to.
+  const evalCell = (r, c, seen = new Set(), data = rows) => {
     const key = r + ',' + c;
     if (seen.has(key)) return '#CYCLE!';
-    const raw = String(cellAt(r, c));
+    const raw = String(cellAt(r, c, data));
     if (!raw.startsWith('=')) return raw;
     seen.add(key);
-    try { return fmtNum(evaluate(raw.slice(1), seen)); }
+    try { return fmtNum(evaluate(raw.slice(1), seen, data)); }
     catch { return '#ERR!'; }
     finally { seen.delete(key); }
   };
-  const numVal = (r, c, seen) => { const v = evalCell(r, c, seen); const n = Number(v); return Number.isFinite(n) ? n : 0; };
-  const evaluate = (expr, seen) => {
+  const numVal = (r, c, seen, data) => { const v = evalCell(r, c, seen, data); const n = Number(v); return Number.isFinite(n) ? n : 0; };
+  const evaluate = (expr, seen, data) => {
     let pos = 0;
     const s = expr.trim();
     const skip = () => { while (pos < s.length && /\s/.test(s[pos])) pos++; };
@@ -254,7 +257,7 @@ export function mountDataStudio(host) {
     const rangeValues = rng => {
       const [r1, c1, r2, c2] = rng;
       const out = [];
-      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) out.push(numVal(r, c, seen));
+      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) out.push(numVal(r, c, seen, data));
       return out;
     };
     const parseFactor = () => {
@@ -272,7 +275,7 @@ export function mountDataStudio(host) {
           try {
             const ref = parseRange();
             if (ref.range) vals.push(...rangeValues(ref.range));
-            else vals.push(numVal(ref.single[0], ref.single[1], seen));
+            else vals.push(numVal(ref.single[0], ref.single[1], seen, data));
           } catch {
             pos = save;
             vals.push(parseExpr());
@@ -293,7 +296,7 @@ export function mountDataStudio(host) {
       const ref = s.slice(pos).match(/^[A-Za-z]+\d+/);
       if (ref) {
         const parsed = parseRange();
-        return parsed.single ? numVal(parsed.single[0], parsed.single[1], seen) : rangeValues(parsed.range)[0] ?? 0;
+        return parsed.single ? numVal(parsed.single[0], parsed.single[1], seen, data) : rangeValues(parsed.range)[0] ?? 0;
       }
       const num = s.slice(pos).match(/^\d*\.?\d+/);
       if (num) { pos += num[0].length; return Number(num[0]); }
@@ -304,7 +307,15 @@ export function mountDataStudio(host) {
     if (pos < s.length) throw new Error('trailing');
     return value;
   };
-  const computedRows = () => rows.map((_, r) => headers.map((__, c) => evalCell(r, c)));
+  const computedRows = (sheet = { headers, rows }) => sheet.rows.map((_, r) => sheet.headers.map((__, c) => evalCell(r, c, undefined, sheet.rows)));
+  // Rows for an .xlsx file: formulas that Excel can compute stay formulas, with the result shown here. Text that only
+  // starts with = and formulas that cannot be computed here are written as they were typed.
+  const workbookRows = sheet => computedRows(sheet).map((row, r) => row.map((shown, c) => {
+    const raw = String(sheet.rows[r][c] ?? '');
+    if (/^#(?:ERR|CYCLE)!$/.test(shown)) return raw;
+    const formula = raw.startsWith('=') ? excelFormula(raw) : null;
+    return formula ? { formula, result: shown === 'NaN' ? '#DIV/0!' : shown } : shown;
+  }));
   const csvEscape = v => /[",\n]/.test(String(v)) ? '"' + String(v).replaceAll('"', '""') + '"' : String(v);
   const toCsv = (hdrs, data, delim = ',') => [hdrs, ...data].map(row => row.map(csvEscape).join(delim)).join('\n');
   const parseDelimited = (text, delim) => {
@@ -336,7 +347,6 @@ export function mountDataStudio(host) {
     if (fc) fc.innerHTML = '<option value="-1">Any column</option>' + opts;
   };
   const columnStats = c => {
-    const vals = rows.map(row => String(evalCell(rows.indexOf(row), c) ?? ''));
     const all = rows.map((_, r) => String(evalCell(r, c) ?? ''));
     const nonEmpty = all.filter(v => v !== '');
     const numeric = nonEmpty.filter(isNum).map(Number);
@@ -350,10 +360,9 @@ export function mountDataStudio(host) {
       textCount: nonEmpty.length - numeric.length,
       sum: numeric.reduce((a, b) => a + b, 0),
       avg: numeric.length ? numeric.reduce((a, b) => a + b, 0) / numeric.length : null,
-      min: numeric.length ? Math.min(...numeric) : null,
-      max: numeric.length ? Math.max(...numeric) : null,
+      min: numeric.length ? extent(numeric)[0] : null,
+      max: numeric.length ? extent(numeric)[1] : null,
       median,
-      vals,
     };
   };
   const updateStats = () => {
@@ -824,8 +833,8 @@ export function mountDataStudio(host) {
     if (kind === 'csv') { const a = links.link(new Blob([toCsv(headers, computed)], { type: 'text/csv' }), name + '.csv'); a.textContent = ''; return a; }
     if (kind === 'tsv') return links.link(new Blob([toCsv(headers, computed, '\t')], { type: 'text/tab-separated-values' }), name + '.tsv');
     if (kind === 'json') {
-      const objs = computed.map(row => Object.fromEntries(headers.map((h, i) => [h || ('col' + i), row[i] ?? ''])));
-      return links.link(new Blob([JSON.stringify(objs, null, 2)], { type: 'application/json' }), name + '.json');
+      const objs = typedRows(computed).map(row => Object.fromEntries(headers.map((h, i) => [h || ('col' + i), row[i] ?? null])));
+      return links.link(new Blob([stringifyJSON(objs, 2)], { type: 'application/json' }), name + '.json');
     }
     if (kind === 'md') {
       const lines = ['| ' + headers.join(' | ') + ' |', '| ' + headers.map(() => '---').join(' | ') + ' |', ...computed.map(r => '| ' + r.map(v => String(v).replaceAll('|', '\\|')).join(' | ') + ' |')];
@@ -836,17 +845,8 @@ export function mountDataStudio(host) {
         computed.map(r => '<tr>' + r.map(v => `<td>${esc(v)}</td>`).join('') + '</tr>').join('') + '</tbody></table>';
       return links.link(new Blob([`<!doctype html><title>Data</title>${table}`], { type: 'text/html' }), name + '.html');
     }
-    const { default: ExcelJS } = await import('exceljs');
-    const wb = new ExcelJS.Workbook();
-    for (const s of sheets) {
-      const isActive = s === sheets[activeSheet];
-      const hdrs = isActive ? headers : s.headers;
-      const data = isActive ? computed : s.rows.map((_, r) => hdrs.map((__, c) => s.rows[r]?.[c] ?? ''));
-      const ws = wb.addWorksheet((s.name || 'Sheet').slice(0, 31));
-      ws.addRows([hdrs, ...data]);
-    }
-    if (!sheets.length) { const ws = wb.addWorksheet('Data'); ws.addRows([headers, ...computed]); }
-    const buf = await wb.xlsx.writeBuffer();
+    syncSheet();
+    const buf = await writeWorkbook(sheets.map(sheet => ({ name: sheet.name, headers: sheet.headers, rows: workbookRows(sheet) })));
     return links.link(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name + '.xlsx');
   };
   const doExport = async kind => {
@@ -861,7 +861,7 @@ export function mountDataStudio(host) {
       const visible = $('[data-export-result]');
       if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
       say('Export ready: ' + link.download);
-    } catch { say('Export failed.'); }
+    } catch (error) { say('Export failed. ' + (error?.message || '')); }
   };
   host.querySelectorAll('[data-export]').forEach(btn => btn.addEventListener('click', () => doExport(btn.dataset.export)));
   const adoptSheets = (list, label) => {
@@ -882,8 +882,8 @@ export function mountDataStudio(host) {
     say(label || `Loaded ${rows.length} rows × ${headers.length} columns.`);
   };
   const sheetFromRows = (name, all) => {
-    const width = Math.max(1, ...all.map(r => r.length));
-    const padded = all.map(r => [...r, ...Array(width - r.length).fill('')]);
+    const width = extent([1, ...all.map(r => r.length)])[1];
+    const padded = all.map(r => Array.from({ length: width }, (_, i) => String(r[i] ?? '')));
     return { name, headers: padded[0] || ['Column A'], rows: padded.slice(1).length ? padded.slice(1) : [Array(width).fill('')] };
   };
   let chosen = null; // of several files opened in a row, the last one counts
@@ -893,19 +893,12 @@ export function mountDataStudio(host) {
     if (work() === before) adoptSheets(list, label);
     else say(`${file.name} was not opened, because you changed the table in the meantime. Open it again to replace the table.`);
   };
-  const loadXlsx = async (file, before) => {
-    const { default: ExcelJS } = await import('exceljs');
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(await file.arrayBuffer());
-    const list = wb.worksheets.map(ws => {
-      const all = [];
-      ws.eachRow({ includeEmpty: false }, row => all.push(row.values.slice(1).map(v => {
-        if (v && typeof v === 'object') return v.text ?? v.result ?? (v instanceof Date ? v.toISOString() : '');
-        return String(v ?? '');
-      })));
-      return sheetFromRows(ws.name, all);
-    });
-    adoptFile(file, before, list, `Loaded ${file.name} — ${list.length} sheet${list.length === 1 ? '' : 's'}.`);
+  const loadXlsx = async (file, bytes, before) => {
+    const { sheets: found, uncomputed } = await readWorkbook(bytes);
+    // Rows without any content are left out, as they are when a CSV file is opened.
+    const list = found.map(sheet => sheetFromRows(sheet.name, sheet.rows.filter(row => row.some(cell => cell !== ''))));
+    adoptFile(file, before, list, `Loaded ${file.name} — ${list.length} sheet${list.length === 1 ? '' : 's'}.` +
+      (uncomputed ? ` Empty cells: ${uncomputed} formula${uncomputed === 1 ? ' was' : 's were'} saved without a result. Open the file in Excel or LibreOffice and save it again to get ${uncomputed === 1 ? 'it' : 'them'}.` : ''));
   };
   onFiles($('[data-open]'), async ([file]) => {
     const ext = file.name.split('.').at(-1).toLowerCase();
@@ -913,8 +906,9 @@ export function mountDataStudio(host) {
     const before = work();
     say(`Opening ${file.name}…`);
     try {
-      if (ext === 'xlsx') { await loadXlsx(file, before); return; }
-      const text = await file.text();
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (ext === 'xlsx' || workbookKind(bytes)) { await loadXlsx(file, bytes, before); return; }
+      const { text, note } = readTableText(bytes);
       let sheet;
       if (ext === 'json') {
         const parsed = JSON.parse(text);
@@ -924,7 +918,7 @@ export function mountDataStudio(host) {
           const keys = [...new Set(parsed.flatMap(r => r && typeof r === 'object' ? Object.keys(r) : []))];
           const hdrs = keys.length ? keys : ['value'];
           sheet = { name: file.name.replace(/\.[^.]+$/, ''), headers: hdrs, rows: parsed.map(r => hdrs.map(k => String(r?.[k] ?? ''))) };
-        } else throw new Error('JSON must be an array');
+        } else throw new Error('The JSON is not a list of records.');
       } else if (ext === 'ndjson' || ext === 'jsonl') {
         const objs = text.split('\n').filter(Boolean).map(line => JSON.parse(line));
         const keys = [...new Set(objs.flatMap(r => Object.keys(r)))];
@@ -932,11 +926,11 @@ export function mountDataStudio(host) {
       } else {
         const delim = ext === 'tsv' || text.split('\n')[0]?.includes('\t') ? '\t' : ',';
         const parsed = parseDelimited(text, delim);
-        if (!parsed.length) throw new Error('empty');
+        if (!parsed.length) throw new Error('The file is empty.');
         sheet = sheetFromRows(file.name.replace(/\.[^.]+$/, ''), parsed);
       }
-      adoptFile(file, before, [sheet], `Loaded ${file.name} — ${sheet.rows.length} rows × ${sheet.headers.length} columns.`);
-    } catch { if (file === chosen) say('Could not open that file as table data.'); }
+      adoptFile(file, before, [sheet], `Loaded ${file.name} — ${sheet.rows.length} rows × ${sheet.headers.length} columns.${note && ' ' + note}`);
+    } catch (error) { if (file === chosen) say('Could not open that file as table data.' + (error instanceof SyntaxError || !error?.message ? '' : ' ' + error.message)); }
   }, { keep: true });
   const TEMPLATES = {
     blank: null,
@@ -1121,7 +1115,8 @@ export function mountDataStudio(host) {
   if (savedData && Array.isArray(savedData.sheets) && savedData.sheets.length
     && savedData.sheets.every(s => s && Array.isArray(s.headers) && Array.isArray(s.rows))) {
     autosave.setRestoring(true);
-    sheets = savedData.sheets;
+    // Version 1.1.0 stored the name of a column without a header as null.
+    sheets = savedData.sheets.map(sheet => ({ ...sheet, headers: sheet.headers.map(header => header ?? '') }));
     activeSheet = Math.min(Math.max(0, savedData.activeSheet || 0), sheets.length - 1);
     headers = sheets[activeSheet].headers;
     rows = sheets[activeSheet].rows;

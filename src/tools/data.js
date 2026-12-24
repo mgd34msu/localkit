@@ -2,6 +2,9 @@ import { text, field, files, number, choice, color, toggle, tool, download, pret
 import { commentNote, formatJSONC, formatTOML, formatYAML, joinNotes, jsonToTOMLData, listNames, readINI, tomlToData, writeINI } from '../shared/config-text.js';
 import { cborTags, dateFrom, messagePackTime, parquetValue, plainData, readAvro, readBSON } from '../shared/binary-records.js';
 import { comparableNumbers, exactNumber, ExactNumber, extent, isBlank, isNested, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, stringifyJSON, sumNumbers, tidyNumber } from '../shared/numbers.js';
+import { imageBlob } from '../shared/canvas.js';
+import { readWorkbook } from '../shared/sheets.js';
+import { fileName, isKeyword, uniqueNames, words } from '../shared/words.js';
 
 export const tools = {};
 const jsonInput = [text('input', 'JSON', '', '{"project":"LocalKit","local":true}'), files('.json,.jsonl', false, 'Open JSON file')];
@@ -703,42 +706,25 @@ tools['cbor-viewer'] = tool('Decode a CBOR file or hex string to JSON.', [text('
   try { data = new Decoder({ useRecords: false, mapsAsObjects: false }).decode(bytes); } catch (error) { throw new Error('CBOR decode failed: ' + error.message); }
   return decodedResult(data, bytes);
 });
-function spreadsheetCell(cell) {
-  if (cell === null || cell === undefined) return '';
-  if (cell instanceof Date) return cell.toISOString();
-  if (typeof cell === 'object') {
-    if (Array.isArray(cell.richText)) return cell.richText.map(part => part.text || '').join('');
-    if (typeof cell.text === 'string') return cell.text;
-    if (cell.result !== undefined) return spreadsheetCell(cell.result);
-    if (cell.hyperlink) return cell.hyperlink.text || cell.hyperlink.hyperlink || '';
-    if (cell.error) return String(cell.error);
-    return '';
-  }
-  return String(cell);
-}
-const csvEscape = cell => /[",\n]/.test(cell) ? '"' + cell.replaceAll('"', '""') + '"' : cell;
+const csvEscape = cell => /[",\r\n]/.test(cell) ? '"' + String(cell).replaceAll('"', '""') + '"' : cell;
 const rowsToCsv = rows => rows.map(row => row.map(csvEscape).join(',')).join('\n') + '\n';
 tools['spreadsheet-studio'] = tool('Preview an Excel workbook as a table and export sheets as CSV.', [files('.xlsx', false, 'Choose an Excel (.xlsx) file'), field('sheet', 'Sheet name (blank for first sheet)'), choice('mode', 'Export', ['Preview only', 'CSV for every sheet'])], async ({ files: chosen, sheet, mode }) => {
   const file = requireFile(chosen, 'Excel file');
-  const { default: ExcelJS } = await import('exceljs');
-  const workbook = new ExcelJS.Workbook();
-  try {
-    await workbook.xlsx.load((await file.arrayBuffer()));
-  } catch { throw new Error('This file could not be read as an Excel workbook. Only modern .xlsx files are supported.'); }
-  const sheets = workbook.worksheets;
-  if (!sheets.length) throw new Error('The workbook has no sheets.');
-  const sheetRows = sheetName => {
-    const target = sheets.find(item => item.name === sheetName) || sheets[0];
-    const rows = [];
-    target.eachRow({ includeEmpty: false }, row => { rows.push(row.values.slice(1).map(spreadsheetCell)); });
-    const width = extent([1, ...rows.map(row => row.length)])[1];
-    return { name: target.name, rows: rows.map(row => [...row, ...Array(width - row.length).fill('')]) };
+  const { sheets, uncomputed } = await readWorkbook(await file.arrayBuffer());
+  for (const item of sheets) item.rows = item.rows.map(row => row.map(String));
+  const wanted = (sheet || '').trim();
+  const selected = !wanted ? sheets[0] : sheets.find(item => item.name.trim() === wanted) || sheets.find(item => item.name.trim().toLowerCase() === wanted.toLowerCase());
+  if (!selected) throw new Error(`This workbook has no sheet named "${wanted}". Its sheets: ${sheets.map(item => item.name).join(', ')}.`);
+  // The preview starts at the first row that is not empty. The CSV files keep empty rows, so that row numbers stay the same.
+  const first = Math.max(0, selected.rows.findIndex(row => row.some(cell => cell !== '')));
+  const headers = selected.rows[first] || [], exported = mode === 'CSV for every sheet' ? sheets : [selected];
+  const names = uniqueNames(exported.map(item => fileName(item.name + '.csv')));
+  return {
+    stats: { Sheets: sheets.length, 'Selected sheet': selected.name, Rows: selected.rows.length, Columns: headers.length },
+    table: { headers: headers.length ? headers : ['(empty sheet)'], rows: selected.rows.slice(first + 1) },
+    files: exported.map((item, index) => download(names[index], rowsToCsv(item.rows), 'text/csv')),
+    ...uncomputed && { note: `${uncomputed === 1 ? '1 cell is' : uncomputed + ' cells are'} empty because the workbook was saved without the result of ${uncomputed === 1 ? 'its formula' : 'their formulas'}. Open it in Excel or LibreOffice and save it again to get ${uncomputed === 1 ? 'it' : 'them'}.` },
   };
-  const selected = (sheet || '').trim() ? sheetRows(sheet.trim()) : sheetRows('');
-  const headers = selected.rows[0] || [];
-  const body = selected.rows.slice(1).map(row => row.map((cell, index) => index === 0 && headers[0] === '' ? cell : cell));
-  const exports = mode === 'CSV for every sheet' ? sheets.map(item => download(item.name.replaceAll(/[^\w.-]+/g, '_') + '.csv', rowsToCsv(sheetRows(item.name).rows), 'text/csv')) : [download(selected.name.replaceAll(/[^\w.-]+/g, '_') + '.csv', rowsToCsv(selected.rows), 'text/csv')];
-  return { stats: { Sheets: sheets.length, 'Selected sheet': selected.name, Rows: selected.rows.length, Columns: headers.length }, table: { headers: headers.length ? headers : ['(empty sheet)'], rows: body }, files: exports };
 });
 tools['sqlite-viewer'] = tool('Open a SQLite database read-only, browse tables, and run a query.', [files('.sqlite,.db,.sqlite3', false, 'Choose a SQLite database'), text('query', 'SQL query (blank reads the first table)', '')], async ({ files: chosen, query }) => {
   const file = requireFile(chosen, 'SQLite database');
@@ -758,11 +744,12 @@ tools['sqlite-viewer'] = tool('Open a SQLite database read-only, browse tables, 
       opened = waiting.shift();
       try { results = execute(`SELECT * FROM "${opened.replaceAll('"', '""')}" LIMIT 501`); }
       catch (error) {
-        // A virtual table can need a module that this SQLite lacks, such as fts5, and a view a table that is gone.
+        // A virtual table can need a module or tokenizer that this SQLite lacks, such as fts5 or icu, and a view a table that
+        // is gone. The other tables open all the same, unless the file is damaged.
+        if (/disk image is malformed|not a database|I\/O error|out of memory/.test(error.message)) throw error;
         // Virtual tables keep internal data in tables such as name_config, so those come last.
-        const [, reason] = /^SQL error: (no such .*)/s.exec(error.message) || [], internal = name => name.startsWith(opened + '_');
-        if (!reason) throw error;
-        unread.push(`${opened} (${reason})`);
+        const internal = name => name.startsWith(opened + '_');
+        unread.push(`${opened} (${error.message.replace(/^SQL error: /, '')})`);
         waiting.sort((a, b) => internal(a) - internal(b));
       }
     }
@@ -847,6 +834,7 @@ function collectCoordinates(geometry, output) {
   if (!geometry) return;
   if (geometry.type === 'FeatureCollection') { (geometry.features || []).forEach(feature => collectCoordinates(feature.type === 'Feature' ? feature.geometry : feature, output)); return; }
   if (geometry.type === 'Feature') { collectCoordinates(geometry.geometry, output); return; }
+  if (geometry.type === 'GeometryCollection') { (geometry.geometries || []).forEach(item => collectCoordinates(item, output)); return; }
   const walk = value => {
     if (!Array.isArray(value)) return;
     if (typeof value[0] === 'number' && typeof value[1] === 'number') output.push(value);
@@ -865,12 +853,28 @@ function decimateLine(line, tolerance) {
   kept.push(line[line.length - 1]);
   return kept;
 }
+const samePoint = (a, b) => a.length === b.length && a.every((value, index) => value === b[index]);
+// A line that starts and ends at the same place must not shrink to that place alone.
+function simplifyLine(line, tolerance) {
+  const cut = decimateLine(line, tolerance);
+  return cut.length === 2 && line.length > 2 && samePoint(cut[0], cut[1]) ? line : cut;
+}
+const ringArea = ring => ring.reduce((sum, [x, y], index) => sum + (x - ring[0][0]) * (ring[(index + 1) % ring.length][1] - y) - (y - ring[0][1]) * (ring[(index + 1) % ring.length][0] - x), 0);
+// A ring needs four positions, the last equal to the first, and an area. One that would lose them stays as it is.
+function simplifyRing(ring, tolerance) {
+  if (!ring.length) return ring;
+  const closed = samePoint(ring[0], ring.at(-1)) ? ring : [...ring, ring[0]];
+  const cut = decimateLine(closed, tolerance);
+  return cut.length < 4 || !ringArea(cut) ? closed : cut;
+}
 function simplifyGeometry(geometry, tolerance) {
   if (!geometry) return geometry;
-  if (geometry.type === 'LineString') return { ...geometry, coordinates: decimateLine(geometry.coordinates, tolerance) };
-  if (geometry.type === 'MultiLineString') return { ...geometry, coordinates: geometry.coordinates.map(line => decimateLine(line, tolerance)) };
-  if (geometry.type === 'Polygon') return { ...geometry, coordinates: geometry.coordinates.map(ring => { const cut = decimateLine(ring, tolerance); return cut[0] === ring[0] && cut.at(-1) !== ring[0] ? [...cut, ring[0]] : cut; }) };
-  if (geometry.type === 'MultiPolygon') return { ...geometry, coordinates: geometry.coordinates.map(polygon => polygon.map(ring => decimateLine(ring, tolerance))) };
+  const change = (depth, list, simplify) => depth ? (list || []).map(item => change(depth - 1, item, simplify)) : simplify(list || [], tolerance);
+  if (geometry.type === 'LineString') return { ...geometry, coordinates: change(0, geometry.coordinates, simplifyLine) };
+  if (geometry.type === 'MultiLineString') return { ...geometry, coordinates: change(1, geometry.coordinates, simplifyLine) };
+  if (geometry.type === 'Polygon') return { ...geometry, coordinates: change(1, geometry.coordinates, simplifyRing) };
+  if (geometry.type === 'MultiPolygon') return { ...geometry, coordinates: change(2, geometry.coordinates, simplifyRing) };
+  if (geometry.type === 'GeometryCollection') return { ...geometry, geometries: (geometry.geometries || []).map(item => simplifyGeometry(item, tolerance)) };
   if (geometry.type === 'Feature') return { ...geometry, geometry: simplifyGeometry(geometry.geometry, tolerance) };
   if (geometry.type === 'FeatureCollection') return { ...geometry, features: (geometry.features || []).map(feature => simplifyGeometry(feature, tolerance)) };
   return geometry;
@@ -902,6 +906,7 @@ tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or fl
       if (!geometry) return;
       if (geometry.type === 'Point') rows.push([name, geometry.coordinates[1], geometry.coordinates[0], '']);
       else if (geometry.type === 'MultiPoint') geometry.coordinates.forEach(point => rows.push([name, point[1], point[0], '']));
+      else if (geometry.type === 'GeometryCollection') (geometry.geometries || []).forEach(item => visit(item, name));
       else {
         const points = [];
         collectCoordinates(geometry, points);
@@ -921,12 +926,10 @@ tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or fl
   for (let y = 0; y <= canvas.height; y += 55) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke(); }
   const spanLon = (maxLon - minLon) || 0.01, spanLat = (maxLat - minLat) || 0.01;
   const project = ([lon, lat]) => [30 + (lon - minLon) / spanLon * (canvas.width - 60), canvas.height - 30 - (lat - minLat) / spanLat * (canvas.height - 60)];
-  const drawLine = line => {
-    if (!line.length) return;
-    ctx.beginPath();
-    line.forEach((point, index) => { const [x, y] = project(point); index ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-    ctx.stroke();
-  };
+  const trace = line => line.forEach((point, index) => { const [x, y] = project(point); index ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  const drawLine = line => { ctx.beginPath(); trace(line); ctx.stroke(); };
+  // The rings after the first are holes and stay empty.
+  const drawPolygon = rings => { ctx.beginPath(); rings.forEach(trace); ctx.stroke(); ctx.fill('evenodd'); };
   const drawGeometry = geometry => {
     if (!geometry) return;
     ctx.strokeStyle = '#87d8d2'; ctx.fillStyle = 'rgba(135,216,210,.18)'; ctx.lineWidth = 1.6;
@@ -934,8 +937,9 @@ tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or fl
     else if (geometry.type === 'MultiPoint') geometry.coordinates.forEach(point => drawGeometry({ type: 'Point', coordinates: point }));
     else if (geometry.type === 'LineString') drawLine(geometry.coordinates);
     else if (geometry.type === 'MultiLineString') geometry.coordinates.forEach(drawLine);
-    else if (geometry.type === 'Polygon') { geometry.coordinates.forEach(ring => { drawLine(ring); ctx.fill(); }); }
-    else if (geometry.type === 'MultiPolygon') geometry.coordinates.forEach(polygon => polygon.forEach(ring => { drawLine(ring); ctx.fill(); }));
+    else if (geometry.type === 'Polygon') drawPolygon(geometry.coordinates);
+    else if (geometry.type === 'MultiPolygon') geometry.coordinates.forEach(drawPolygon);
+    else if (geometry.type === 'GeometryCollection') (geometry.geometries || []).forEach(drawGeometry);
   };
   for (const feature of features) drawGeometry(feature.type === 'Feature' ? feature.geometry : feature);
   ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.font = '12px sans-serif';
@@ -948,37 +952,41 @@ tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits a
   const source = chosen?.[0] ? await chosen[0].text() : input;
   const doc = new DOMParser().parseFromString(source, 'text/xml');
   if (doc.querySelector('parsererror')) throw new Error('The input is not valid XML/GPX.');
-  const rawPoints = [...doc.getElementsByTagName('trkpt')];
+  const rawPoints = [...doc.getElementsByTagNameNS('*', 'trkpt')];
   if (!rawPoints.length) throw new Error('No track points (trkpt) were found in this GPX file.');
+  const valueOf = text => isBlank(text) ? NaN : Number(text);
+  const textOf = (node, name) => node.getElementsByTagNameNS('*', name)[0]?.textContent.trim() || '';
   const points = rawPoints.map(node => ({
-    lat: Number(node.getAttribute('lat')), lon: Number(node.getAttribute('lon')),
-    ele: Number(node.getElementsByTagName('ele')[0]?.textContent ?? NaN),
-    time: node.getElementsByTagName('time')[0]?.textContent || '',
+    lat: valueOf(node.getAttribute('lat')), lon: valueOf(node.getAttribute('lon')),
+    ele: valueOf(textOf(node, 'ele')), time: textOf(node, 'time'), segment: node.parentNode,
   })).filter(point => Number.isFinite(point.lat) && Number.isFinite(point.lon));
+  if (!points.length) throw new Error('No track point in this GPX file has both a latitude and a longitude.');
+  // Between two segments the recording was off, so that gap is neither distance nor climb.
+  points.forEach((point, index) => { point.starts = !index || point.segment !== points[index - 1].segment; });
   const haversine = (a, b) => {
     const radians = Math.PI / 180;
     const dLat = (b.lat - a.lat) * radians, dLon = (b.lon - a.lon) * radians;
     const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * radians) * Math.cos(b.lat * radians) * Math.sin(dLon / 2) ** 2;
-    return 6371000 * 2 * Math.asin(Math.sqrt(h));
+    return 6371000 * 2 * Math.asin(Math.sqrt(Math.min(1, h)));
   };
-  let total = 0, gain = 0, loss = 0;
-  const cumulative = [0];
+  let total = 0, gain = 0, loss = 0, height = NaN;
+  const cumulative = [];
   points.forEach((point, index) => {
-    if (!index) return;
-    total += haversine(points[index - 1], point);
-    if (Number.isFinite(point.ele) && Number.isFinite(points[index - 1].ele)) {
-      const delta = point.ele - points[index - 1].ele;
-      if (delta > 0) gain += delta; else loss -= delta;
-    }
+    if (point.starts) height = NaN;
+    else total += haversine(points[index - 1], point);
     cumulative.push(total);
+    if (!Number.isFinite(point.ele)) return;
+    if (point.ele > height) gain += point.ele - height; else if (point.ele < height) loss += height - point.ele;
+    height = point.ele;
   });
   const splits = [];
-  let nextKm = 1000;
+  let next = 1;
   points.forEach((point, index) => {
-    while (cumulative[index] >= nextKm) {
-      splits.push(['Split ' + Math.round(nextKm / 1000) + ' km', point.time || ('-' ), precision(cumulative[index] / 1000) + ' km']);
-      nextKm += 1000;
-    }
+    const reached = Math.floor(cumulative[index] / 1000);
+    if (reached < next) return;
+    // Points far apart can pass several kilometres at once. What happened in between is not known.
+    splits.push([`Split ${reached > next ? next + ' to ' : ''}${reached} km`, point.time || '-', precision(cumulative[index] / 1000) + ' km']);
+    next = reached + 1;
   });
   const canvas = document.createElement('canvas');
   canvas.width = 760; canvas.height = 300;
@@ -988,36 +996,58 @@ tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits a
   if (elevations.length > 1 && total > 0) {
     const [minEle, maxEle] = extent(elevations), span = (maxEle - minEle) || 1;
     ctx.strokeStyle = '#d3f578'; ctx.fillStyle = 'rgba(211,245,120,.15)'; ctx.lineWidth = 2;
-    ctx.beginPath();
+    let piece = [];
+    const drawPiece = () => {
+      if (piece.length > 1) {
+        ctx.beginPath();
+        for (const [x, y] of piece) ctx.lineTo(x, y);
+        ctx.stroke();
+        ctx.lineTo(piece.at(-1)[0], canvas.height - 30); ctx.lineTo(piece[0][0], canvas.height - 30); ctx.closePath(); ctx.fill();
+      }
+      piece = [];
+    };
     points.forEach((point, index) => {
-      const x = 30 + cumulative[index] / total * (canvas.width - 60);
-      const y = canvas.height - 30 - ((Number.isFinite(point.ele) ? point.ele : minEle) - minEle) / span * (canvas.height - 70);
-      index ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      if (point.starts) drawPiece();
+      if (Number.isFinite(point.ele)) piece.push([30 + cumulative[index] / total * (canvas.width - 60), canvas.height - 30 - (point.ele - minEle) / span * (canvas.height - 70)]);
     });
-    ctx.stroke();
-    ctx.lineTo(canvas.width - 30, canvas.height - 30); ctx.lineTo(30, canvas.height - 30); ctx.closePath(); ctx.fill();
+    drawPiece();
     ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.font = '12px sans-serif';
     ctx.fillText(`${minEle} m`, 34, canvas.height - 36);
     ctx.fillText(`${maxEle} m`, 34, 24);
-    ctx.fillText(`${precision(total / 1000)} km`, canvas.width - 90, canvas.height - 10);
+    ctx.textAlign = 'right';
+    ctx.fillText(`${(total / 1000).toFixed(2)} km`, canvas.width - 30, canvas.height - 10);
   } else {
     ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.font = '14px sans-serif';
     ctx.fillText('No elevation data in this track.', 30, 40);
   }
-  return { canvas, stats: { Points: points.length, 'Distance (km)': precision(total / 1000), 'Elevation gain (m)': precision(gain), 'Elevation loss (m)': precision(loss), 'Duration': points[0].time && points.at(-1).time ? `${points[0].time} to ${points.at(-1).time}` : '—' }, table: splits.length ? { headers: ['Split', 'Time at point', 'Cumulative'], rows: splits } : undefined };
+  const segments = points.filter(point => point.starts).length;
+  return { canvas, stats: { Points: points.length, ...segments > 1 && { Segments: segments }, 'Distance (km)': precision(total / 1000), 'Elevation gain (m)': precision(gain), 'Elevation loss (m)': precision(loss), 'Duration': points[0].time && points.at(-1).time ? `${points[0].time} to ${points.at(-1).time}` : '—' }, table: splits.length ? { headers: ['Split', 'Time at point', 'Cumulative'], rows: splits } : undefined };
 });
 const wordStopwords = new Set('the be to of and a in that it was for on are as with his they i at be this have from or one had by word but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part'.split(' '));
+const skippedLines = (numbers, form) => `Skipped ${numbers.length === 1 ? 'line' : numbers.length + ' lines:'} ${numbers.slice(0, 12).join(', ')}${numbers.length > 12 ? ' and more' : ''}. A line needs ${form}.`;
 tools['word-cloud-generator'] = tool('Render a word cloud from text or word,count lines.', [choice('mode', 'Mode', ['Text', 'CSV counts']), text('input', 'Text or CSV counts', 'LocalKit runs offline on your network. Your files stay on your device while LocalKit formats, converts and inspects them in the browser. Offline tools for images, PDFs, data and code, all local.'), number('maxWords', 'Max words', 60, { min: 5, max: 250 }), color('background', 'Background color', '#101512'), toggle('transparent', 'Transparent background', false)], async ({ mode, input, maxWords, background, transparent }) => {
-  const frequencies = new Map();
+  const frequencies = new Map(), skipped = [];
+  let joined = '';
   if (mode === 'CSV counts') {
-    for (const raw of lines(input)) {
-      const [word, count] = raw.split(',').map(part => part?.trim());
-      const value = Number(count);
-      if (word && Number.isFinite(value)) frequencies.set(word.toLowerCase(), (frequencies.get(word.toLowerCase()) || 0) + value);
-    }
+    const records = lines(input).map(raw => {
+      const [first, ...rest] = [...(',' + raw).matchAll(/,(?:\s*"((?:[^"]|"")*)"\s*(?=,|$)|([^,]*))/g)];
+      const textOf = ([, quoted, plain]) => quoted?.replaceAll('""', '"') ?? plain;
+      return { raw, word: textOf(first).trim().toLowerCase(), cells: rest.map(textOf), whole: rest.length > 1 && rest.every(cell => cell[1] === undefined) ? rest.map(cell => cell[2]).join(',').trim() : '' };
+    });
+    // apple,1,200 is a count of 1200, unless a line such as word,count,rank or pear,7,99 shows that a third column follows.
+    const columns = records.some(({ cells, whole }) => cells.length > 1 && readNumber(whole, { formatted: true }) === null);
+    records.forEach(({ raw, word, cells, whole }, index) => {
+      const value = readNumber(!columns && whole || cells[0], { formatted: true });
+      if (!columns && whole && word) joined ||= `Commas in counts are read as thousands separators: ${whole} is ${value}. For a file with further columns, add a line with the column names.`;
+      if (word && value > 0) frequencies.set(word, (frequencies.get(word) || 0) + value);
+      // The first line may hold the column names.
+      else if (raw.trim() && (index || value !== null)) skipped.push(index + 1);
+    });
   } else {
-    for (const word of input.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []) {
-      if (!wordStopwords.has(word)) frequencies.set(word, (frequencies.get(word) || 0) + 1);
+    for (const found of words(input.toLowerCase())) {
+      // "cat's" counts as cat, and "it's" and "we'll" are as common as "it" and "we".
+      const word = found.replace(/['’]s$/, '');
+      if (!wordStopwords.has(word.replace(/['’](?:t|d|m|ll|re|ve)$/, '')) && isKeyword(word)) frequencies.set(word, (frequencies.get(word) || 0) + 1);
     }
   }
   const entries = [...frequencies.entries()].sort((a, b) => b[1] - a[1]).slice(0, Number(maxWords));
@@ -1047,66 +1077,67 @@ tools['word-cloud-generator'] = tool('Render a word cloud from text or word,coun
     ctx.fillStyle = palette[placed.length % palette.length];
     ctx.fillText(word, spot.x, spot.y + size);
   }
-  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+  const blob = await imageBlob(canvas);
   const rows = entries.map(([word, count]) => [word, count]);
-  return { canvas, stats: { 'Unique words': frequencies.size, Placed: placed.length, Shown: entries.length }, table: { headers: ['Word', 'Count'], rows }, files: [download('word-cloud.png', blob, 'image/png')] };
+  return { canvas, stats: { 'Unique words': frequencies.size, Placed: placed.length, Shown: entries.length }, table: { headers: ['Word', 'Count'], rows }, files: [download('word-cloud.png', blob, 'image/png')], note: joinNotes(joined, skipped.length && skippedLines(skipped, 'a word, a comma and a count above 0')) };
 });
 tools['sankey-generator'] = tool('Draw a two-stage Sankey flow diagram from "source > target > value" lines.', [text('input', 'Flows', 'CSV uploads > cleaned data > 42\nPDF imports > extracted text > 17\nimage scans > resized > 9\nweb forms > cleaned data > 5'), ], ({ input }) => {
-  const links = [], sources = new Map(), targets = new Map();
-  for (const raw of lines(input)) {
-    const parts = raw.split('>').map(part => part.trim());
-    if (parts.length !== 3) continue;
-    const value = Number(parts[2]);
-    if (!parts[0] || !parts[1] || !Number.isFinite(value) || value <= 0) continue;
-    links.push({ source: parts[0], target: parts[1], value });
-    sources.set(parts[0], (sources.get(parts[0]) || 0) + value);
-    targets.set(parts[1], (targets.get(parts[1]) || 0) + value);
-  }
+  const links = [], sources = new Map(), targets = new Map(), skipped = [];
+  const flows = lines(input).map((raw, index) => ({ number: index + 1, blank: !raw.trim(), parts: raw.split(/[-=]*>|→/).map(part => part.trim()) }));
+  // 1,250 is 1250, but unclear next to values such as 0,5.
+  const values = readColumn(flows.map(({ parts }) => parts.length === 3 ? parts[2] : ''));
+  flows.forEach(({ number, blank, parts: [source, target] }, index) => {
+    const value = values[index];
+    if (!source || !target || !(value > 0)) { if (!blank) skipped.push(number); return; }
+    links.push({ source, target, value });
+    sources.set(source, (sources.get(source) || 0) + value);
+    targets.set(target, (targets.get(target) || 0) + value);
+  });
   if (!links.length) throw new Error('Enter lines in the form "source > target > value".');
+  const most = Math.max(sources.size, targets.size);
+  const total = [...sources.values()].reduce((sum, value) => sum + value, 0);
+  // One scale for bars and links. Nodes are 8 pixels apart and at least a line of text high, and the picture grows to hold them.
+  // Browsers draw pictures of up to about 16,000 pixels, so with more than 400 names the nodes move closer together.
+  const room = Math.min(1, 15600 / (most * 38)), GAP = 8 * room, LINE = 14 * room;
+  const scale = (Math.max(370, most * 24 * room) - GAP * (most - 1)) / total;
+  const heightOf = side => [...side.values()].reduce((sum, value) => sum + Math.max(LINE, value * scale) + GAP, -GAP);
   const canvas = document.createElement('canvas');
-  canvas.width = 760; canvas.height = 440;
+  canvas.width = 760; canvas.height = Math.max(440, Math.ceil(70 + Math.max(heightOf(sources), heightOf(targets))));
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const total = [...sources.values()].reduce((sum, value) => sum + value, 0);
   const palette = ['#d3f578', '#87d8d2', '#f2ada6', '#a5bcff', '#f2d982', '#e7add7', '#c9e981', '#f2a65a'];
-  const layout = (entries, x) => {
-    const sorted = [...entries].sort((a, b) => b[1] - a[1]);
-    const usable = canvas.height - 70;
+  const amount = value => tidyNumber(value).toLocaleString('en', { maximumFractionDigits: 6, useGrouping: false });
+  const layout = (side, x) => {
     let cursor = 35;
-    const boxes = new Map();
-    for (const [name, value] of sorted) {
-      const height = Math.max(3, value / total * usable);
-      boxes.set(name, { x, y: cursor, height, value, cursor: cursor });
-      cursor += height + 8;
-    }
-    return boxes;
+    return new Map([...side].sort((a, b) => b[1] - a[1]).map(([name, value], index) => {
+      const height = value * scale, box = { x, y: cursor, height, cursor, color: palette[index % palette.length], label: ` (${amount(value)})` };
+      cursor += Math.max(LINE, height) + GAP;
+      return [name, box];
+    }));
   };
-  const left = layout(sources, 170);
-  const right = layout(targets, canvas.width - 210);
+  const left = layout(sources, 170), right = layout(targets, canvas.width - 210);
   ctx.font = '13px sans-serif';
-  for (const [name, box] of left) {
-    ctx.fillStyle = palette[[...left.keys()].indexOf(name) % palette.length];
-    ctx.fillRect(box.x - 14, box.y, 14, box.height);
-    ctx.fillStyle = 'rgba(255,255,255,.9)';
-    ctx.fillText(name + ' (' + Math.round(box.value) + ')', 30, box.y + Math.min(box.height, 16));
-  }
-  for (const [name, box] of right) {
-    ctx.fillStyle = palette[[...right.keys()].indexOf(name) % palette.length];
-    ctx.fillRect(box.x, box.y, 14, box.height);
-    ctx.fillStyle = 'rgba(255,255,255,.9)';
-    ctx.fillText(name + ' (' + Math.round(box.value) + ')', box.x + 20, box.y + Math.min(box.height, 16));
-  }
-  const linkIndex = new Map();
+  const drawNodes = (side, barX, textX, space) => {
+    let last = 0;
+    for (const [name, box] of side) {
+      ctx.fillStyle = box.color;
+      ctx.fillRect(barX, box.y, 14, Math.max(3 * room, box.height));
+      const baseline = box.y + Math.min(Math.max(12, box.height), 16);
+      if (baseline - last < 12) continue;
+      last = baseline;
+      let shown = name;
+      while (shown.length > 1 && ctx.measureText(shown + (shown === name ? '' : '…') + box.label).width > space) shown = shown.slice(0, -1);
+      ctx.fillStyle = 'rgba(255,255,255,.9)';
+      ctx.fillText(shown + (shown === name ? '' : '…') + box.label, textX, baseline);
+    }
+  };
+  drawNodes(left, 156, 30, 120);
+  drawNodes(right, canvas.width - 210, canvas.width - 190, 180);
   for (const link of links) {
     const from = left.get(link.source), to = right.get(link.target);
-    if (!from || !to) continue;
-    const height = link.value / total * (canvas.height - 70);
-    const key = link.source + '>' + link.target;
-    const offset = linkIndex.get(key) || 0;
-    linkIndex.set(key, offset + height);
-    const y1 = from.cursor + offset, y2 = to.cursor + offset;
+    const height = link.value * scale, y1 = from.cursor, y2 = to.cursor;
     from.cursor += height; to.cursor += height;
-    ctx.fillStyle = palette[[...left.keys()].indexOf(link.source) % palette.length] + '55';
+    ctx.fillStyle = from.color + '55';
     ctx.beginPath();
     ctx.moveTo(from.x, y1);
     ctx.bezierCurveTo(from.x + 120, y1, to.x - 120, y2, to.x, y2);
@@ -1115,26 +1146,26 @@ tools['sankey-generator'] = tool('Draw a two-stage Sankey flow diagram from "sou
     ctx.closePath();
     ctx.fill();
   }
-  const rows = [...sources.entries()].map(([name, value]) => [name, Math.round(value)]).sort((a, b) => b[1] - a[1]);
-  return { canvas, stats: { Sources: sources.size, Targets: targets.size, Links: links.length, 'Total flow': Math.round(total) }, table: { headers: ['Source', 'Total'], rows } };
+  const rows = [...sources.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => [name, amount(value)]);
+  return { canvas, stats: { Sources: sources.size, Targets: targets.size, Links: links.length, 'Total flow': amount(total) }, table: { headers: ['Source', 'Total'], rows }, ...skipped.length && { note: skippedLines(skipped, 'the form "source > target > value", with a value above 0') } };
 });
 tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.', [text('input', 'JSON', '{"project":"LocalKit","owner":{"name":"Ada","team":"core"},"features":["offline","fast","private"],"limits":{"fileMB":25,"tools":549}}'), files('.json', false, 'Open JSON file')], async ({ input, files: chosen }) => {
   const source = chosen?.[0] ? await chosen[0].text() : input;
   const data = readJSON(source);
-  const nodes = [];
-  const visit = (value, label, depth, parent) => {
-    const node = { label: String(label).slice(0, 18), depth, parent, children: 0 };
-    nodes.push(node);
-    if (parent) parent.children++;
-    if (depth < 4 && value && typeof value === 'object') {
-      const entries = Object.entries(value).slice(0, 24);
-      for (const [key, child] of entries) visit(child, Array.isArray(value) ? `[${key}]` : key, depth + 1, node);
-      node.children = entries.length;
+  // Level by level, so that a limit cuts off the outermost nodes and not whole branches.
+  const LIMIT = 5000;
+  const nodes = [{ label: 'Root', value: data, depth: 0, children: [] }];
+  let complete = true;
+  for (const node of nodes) {
+    if (node.depth === 4 || !node.value || typeof node.value !== 'object') continue;
+    const list = Array.isArray(node.value);
+    for (const key of list ? node.value.slice(0, 24).keys() : Object.keys(node.value).slice(0, 24)) {
+      if (nodes.length === LIMIT) { complete = false; break; }
+      const child = { label: (list ? `[${key}]` : key).slice(0, 18), value: node.value[key], depth: node.depth + 1, parent: node, children: [] };
+      node.children.push(child);
+      nodes.push(child);
     }
-    return node;
-  };
-  const root = visit(data, 'Root', 0, null);
-  void root;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 760; canvas.height = 480;
   const ctx = canvas.getContext('2d');
@@ -1142,7 +1173,7 @@ tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.
   const centerX = canvas.width / 2, centerY = canvas.height / 2;
   const positions = new Map([[nodes[0], [centerX, centerY]]]);
   const place = (node, angleStart, angleEnd, depth) => {
-    const children = nodes.filter(candidate => candidate.parent === node);
+    const { children } = node;
     const radius = 58 + depth * 52;
     children.forEach((child, index) => {
       const angle = angleStart + (angleEnd - angleStart) * ((index + 0.5) / Math.max(1, children.length));
@@ -1163,10 +1194,10 @@ tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.
   ctx.font = '11px sans-serif';
   for (const node of nodes) {
     const [x, y] = positions.get(node);
-    ctx.fillStyle = node.depth === 0 ? '#d3f578' : node.children ? '#87d8d2' : '#f2d982';
+    ctx.fillStyle = node.depth === 0 ? '#d3f578' : node.children.length ? '#87d8d2' : '#f2d982';
     ctx.beginPath(); ctx.arc(x, y, node.depth === 0 ? 7 : 4.5, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,.88)';
     ctx.fillText(node.label, x + 7, y + 3);
   }
-  return { canvas, tree: data, stats: { Nodes: nodes.length, Depth: extent(nodes.map(node => node.depth))[1] }, note: 'Depth is capped at 4 and 24 children per node for legibility.' };
+  return { canvas, tree: data, stats: { Nodes: nodes.length, Depth: extent(nodes.map(node => node.depth))[1] }, note: 'Depth is capped at 4 and 24 children per node for legibility.' + (complete ? '' : ` Only the first ${LIMIT.toLocaleString('en')} nodes are drawn.`) };
 });
