@@ -86,7 +86,7 @@ export const numericalResults = {
   'length-converter': { Kilometer: 1 / 1000 },
   'logarithm-calculator': { Logarithm: 3 },
   'modulo-calculator': { Remainder: -2, Modulo: 3 },
-  'pace-calculator': { 'Pace per km': '00:05:00', 'Pace per mile': '00:08:02', 'Speed (km/h)': 12 },
+  'pace-calculator': { 'Pace per km': '00:05:00', 'Pace per mile': '00:08:03', 'Speed (km/h)': 12 },
   'percentage-calculator': { 'Percentage of whole': 37.5, 'Part as a percentage': '6.00000%' },
   'percentage-change': { Change: 25, 'Percent change': '25%' },
   'prime-checker': { Number: 97, Prime: 'Yes', 'Smallest factor': '—' },

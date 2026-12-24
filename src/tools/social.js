@@ -1,4 +1,5 @@
 import { text, field, files, number, choice, toggle, tool, download } from './schema.js';
+import { readLocal, writeCalendar } from '../shared/ics.js';
 
 export const tools = {};
 const limits = {
@@ -77,17 +78,9 @@ tools['content-calendar'] = tool('Turn "date | platform | idea" lines into a tab
   }
   if (!rows.length) throw new Error('Enter lines in the form "YYYY-MM-DD | Platform | Idea".');
   rows.sort((a, b) => a[0].localeCompare(b[0]));
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-  const events = rows.map(([date, platform, idea], index) => [
-    'BEGIN:VEVENT',
-    'UID:content-' + index + '-' + date + '@localkit',
-    'DTSTAMP:' + stamp,
-    'DTSTART;VALUE=DATE:' + date.replaceAll('-', ''),
-    'DTEND;VALUE=DATE:' + date.replaceAll('-', ''),
-    'SUMMARY:' + (platform + ': ' + idea).replaceAll(/[\n,;]/g, ' '),
-    'END:VEVENT',
-  ].join('\r\n')).join('\r\n');
-  const ics = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//LocalKit//Content Calendar//EN\r\n' + events + '\r\nEND:VCALENDAR\r\n';
+  const wrong = rows.find(([date]) => !readLocal(date));
+  if (wrong) throw new Error(`${wrong[0]} is not a date in the calendar. Correct the line "${wrong.join(' | ')}".`);
+  const ics = writeCalendar(rows.map(([date, platform, idea], index) => ({ uid: `content-${index}-${date}@localkit`, title: platform + ': ' + idea, start: date, end: date })), { product: 'Content Calendar' });
   return { stats: { Posts: rows.length, Platforms: new Set(rows.map(row => row[1])).size }, table: { headers: ['Date', 'Platform', 'Idea'], rows }, files: [download('content-calendar.ics', ics, 'text/calendar')] };
 });
 

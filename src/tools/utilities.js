@@ -1,11 +1,16 @@
-import { text, field, files, number, choice, toggle, tool, download, precision, parseList, randomInt, requireFile } from './schema.js';
+import { text, field, files, number, choice, toggle, tool, download, parseList, randomInt, requireFile } from './schema.js';
 import { statistics, mockNames } from './data.js';
 import { imageOf, imageCanvas } from './images.js';
 import { pdfText } from '../shared/pdf-text.js';
+import { decimalUnits, extent, fromUnits, isBlank, sumNumbers, tidyNumber } from '../shared/numbers.js';
+import { localZone, readCalendar, readLocal, toLocal, writeCalendar } from '../shared/ics.js';
 
 export const tools = {};
 const num = (key, label, value, min, max) => number(key, label, value, { min, max, step: 'any' });
-const stats = entries => ({ stats: Object.fromEntries(Object.entries(entries).map(([key, value]) => [key, typeof value === 'number' ? precision(value) : value])) });
+const stats = entries => ({ stats: Object.fromEntries(Object.entries(entries).map(([key, value]) => {
+  if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('These numbers have no result, or it is too large to show.');
+  return [key, tidyNumber(value)];
+})) });
 function calc(id, description, keys, run) {
   tools[id] = tool(description, keys.map(key => Array.isArray(key) ? num(...key) : key), values => stats(run(values)), { live: true, auto: true, action: 'Calculate' });
 }
@@ -18,12 +23,12 @@ const units = {
   Length: { Meter: 1, Kilometer: 1000, Centimeter: .01, Millimeter: .001, Micrometer: 1e-6, Inch: .0254, Foot: .3048, Yard: .9144, Mile: 1609.344, 'Nautical mile': 1852 },
   Weight: { Kilogram: 1, Gram: .001, Milligram: 1e-6, 'Metric ton': 1000, Ounce: .028349523125, Pound: .45359237, Stone: 6.35029318 },
   Temperature: { Celsius: 1, Fahrenheit: 1, Kelvin: 1 },
-  Speed: { 'Meters per second': 1, 'Kilometers per hour': 1 / 3.6, 'Miles per hour': .44704, Knot: .514444444, 'Feet per second': .3048 },
+  Speed: { 'Meters per second': 1, 'Kilometers per hour': 1 / 3.6, 'Miles per hour': .44704, Knot: 1852 / 3600, 'Feet per second': .3048 },
   Area: { 'Square meter': 1, 'Square kilometer': 1e6, 'Square centimeter': .0001, 'Square foot': .09290304, 'Square inch': .00064516, 'Square mile': 2589988.110336, Acre: 4046.8564224, Hectare: 10000 },
   Volume: { Liter: 1, Milliliter: .001, 'Cubic meter': 1000, 'US gallon': 3.785411784, 'US quart': .946352946, 'US cup': .2365882365, 'US fluid ounce': .0295735295625, 'Imperial gallon': 4.54609, 'US tablespoon': .01478676478125 },
   Data: { Byte: 1, Bit: .125, KB: 1000, MB: 1e6, GB: 1e9, TB: 1e12, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4 },
   Time: { Second: 1, Millisecond: .001, Minute: 60, Hour: 3600, Day: 86400, Week: 604800 },
-  Pressure: { Pascal: 1, Kilopascal: 1000, Bar: 100000, Atmosphere: 101325, PSI: 6894.757293 },
+  Pressure: { Pascal: 1, Kilopascal: 1000, Bar: 100000, Atmosphere: 101325, PSI: 6894.757293168361 },
   Energy: { Joule: 1, Kilojoule: 1000, Calorie: 4.184, Kilocalorie: 4184, 'Watt-hour': 3600, 'Kilowatt-hour': 3600000 },
 };
 for (const [id, category] of Object.entries({
@@ -37,13 +42,14 @@ for (const [id, category] of Object.entries({
     const [target, b] = category ? [category, to] : to.split('/');
     if (source !== target) throw new Error('Choose units from the same category.');
     const celsius = a === 'Fahrenheit' ? (value - 32) * 5 / 9 : a === 'Kelvin' ? value - 273.15 : value;
+    if (source === 'Temperature' && celsius < -273.15 - 1e-9) throw new Error('This is below absolute zero, the lowest possible temperature.');
     const result = source !== 'Temperature' ? value * units[source][a] / units[source][b] : b === 'Fahrenheit' ? celsius * 9 / 5 + 32 : b === 'Kelvin' ? celsius + 273.15 : celsius;
     return { [b]: result };
   });
 }
 
 calc('percentage-calculator', 'Find a percentage of a value, or the share one value represents.', [['of', 'Whole', 250], ['part', 'Percentage or part', 15]], ({ of, part }) => ({ 'Percentage of whole': of * part / 100, 'Part as a percentage': (100 * part / nonzero(of)).toFixed(5) + '%' }));
-calc('percentage-change', 'Calculate the absolute and percentage change between values.', [['from', 'Original', 100], ['to', 'New', 125]], ({ from, to }) => ({ Change: to - from, 'Percent change': 100 * (to - from) / Math.abs(nonzero(from)) + '%' }));
+calc('percentage-change', 'Calculate the absolute and percentage change between values.', [['from', 'Original', 100], ['to', 'New', 125]], ({ from, to }) => ({ Change: to - from, 'Percent change': tidyNumber(100 * (to - from) / Math.abs(nonzero(from))) + '%' }));
 const gcd = (a, b) => { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a; };
 calc('ratio-calculator', 'Reduce a ratio and show the corresponding proportions.', [['a', 'First part', 16], ['b', 'Second part', 9]], ({ a, b }) => {
   if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) throw new Error('Use whole numbers.');
@@ -74,56 +80,67 @@ const rate = ['rate', 'Annual rate (%)', 5, 0, 1000];
 const years = ['years', 'Years', 10, .01, 150];
 const principal = amount('principal', 'Starting amount', 1000);
 const interest = (p, r, n) => p * (1 + r) ** n;
+// The total of n payments of 1 that each earn the rate r per period afterwards.
+const annuity = (r, n) => r ? Math.expm1(n * Math.log1p(r)) / r : n;
 calc('compound-interest', 'Estimate balance growth with compound interest and periodic contributions.', [principal, rate, years, amount('contribution', 'Monthly contribution', 100), ['frequency', 'Compounds per year', 12, 1, 365]], ({ principal, rate, years, contribution, frequency }) => {
   const annual = rate / 100;
-  const aligned = (1 + annual / frequency) ** (frequency / 12) - 1;
-  const total = interest(principal, annual / frequency, years * frequency) + (aligned ? contribution * ((1 + aligned) ** (years * 12) - 1) / aligned : contribution * years * 12);
+  const aligned = Math.expm1(frequency / 12 * Math.log1p(annual / frequency));
+  const total = interest(principal, annual / frequency, years * frequency) + contribution * annuity(aligned, years * 12);
   const deposits = principal + contribution * years * 12;
   return { 'Final balance': total, 'Total deposits': deposits, Interest: total - deposits };
 });
 calc('simple-interest', 'Estimate interest without compounding.', [principal, rate, years], ({ principal, rate, years }) => ({ Interest: principal * rate / 100 * years, Balance: principal * (1 + rate / 100 * years) }));
-calc('cagr-calculator', 'Calculate the annualized growth rate between two values.', [amount('first', 'Starting value', 1000), amount('last', 'Ending value', 1800), years], ({ first, last, years }) => ({ CAGR: precision(100 * ((last / nonzero(first)) ** (1 / years) - 1)) + '%' }));
+calc('cagr-calculator', 'Calculate the annualized growth rate between two values.', [amount('first', 'Starting value', 1000), amount('last', 'Ending value', 1800), years], ({ first, last, years }) => ({ CAGR: tidyNumber(100 * ((last / nonzero(first)) ** (1 / years) - 1)) + '%' }));
 calc('sip-calculator', 'Estimate the future value of a monthly investment plan.', [amount('monthly', 'Monthly contribution', 100), rate, years], ({ monthly, rate, years }) => {
   const r = rate / 1200, n = years * 12;
-  const total = r ? monthly * ((1 + r) ** n - 1) / r : monthly * n;
+  const total = monthly * annuity(r, n);
   return { Contributions: monthly * n, 'Final balance': total, Growth: total - monthly * n };
 });
 calc('inflation-calculator', 'Compare future price and present purchasing power.', [principal, rate, years], ({ principal, rate, years }) => ({ 'Future price': interest(principal, rate / 100, years), 'Present purchasing power': principal / (1 + rate / 100) ** years }));
 calc('savings-goal', 'Estimate monthly deposits required to reach a savings goal.', [amount('target', 'Goal', 10000), principal, rate, years], ({ target, principal, rate, years }) => {
   const r = rate / 1200, n = years * 12;
   const remaining = Math.max(0, target - interest(principal, r, n));
-  return { 'Monthly deposit': r ? remaining * r / ((1 + r) ** n - 1) : remaining / n };
+  return { 'Monthly deposit': remaining / annuity(r, n) };
 });
-calc('rule-of-72', 'Estimate doubling time and compare with exact annual compounding.', [['rate', 'Annual rate (%)', 6, .001]], ({ rate }) => ({ 'Rule of 72 (years)': 72 / rate, 'Exact (years)': Math.log(2) / Math.log(1 + rate / 100) }));
+calc('rule-of-72', 'Estimate doubling time and compare with exact annual compounding.', [['rate', 'Annual rate (%)', 6, .001]], ({ rate }) => ({ 'Rule of 72 (years)': 72 / rate, 'Exact (years)': Math.log(2) / Math.log1p(rate / 100) }));
 for (const id of ['loan-calculator', 'emi-calculator', 'mortgage-calculator']) {
   calc(id, 'Calculate fixed loan repayments, interest and total cost.', [amount('principal', id === 'mortgage-calculator' ? 'Property price' : 'Loan amount', id === 'mortgage-calculator' ? 360000 : 20000), ...(id === 'mortgage-calculator' ? [amount('down', 'Down payment', 72000)] : []), rate, years], ({ principal, rate, years, down = 0 }) => {
-    const loan = Math.max(0, principal - down), r = rate / 1200, n = Math.max(1, Math.round(years * 12));
-    const payment = r ? loan * r / (1 - (1 + r) ** -n) : loan / n;
+    if (down > principal) throw new Error('The down payment is larger than the property price.');
+    const loan = principal - down, r = rate / 1200, n = Math.max(1, Math.round(years * 12));
+    const payment = r ? loan * r / -Math.expm1(-n * Math.log1p(r)) : loan / n;
     return { 'Monthly payment': payment, 'Total payments': n * payment, 'Total interest': n * payment - loan, Months: n };
   });
 }
 calc('discount-calculator', 'Apply a percentage discount and calculate the savings.', [amount('price', 'Original price', 100), ['rate', 'Discount (%)', 15, 0, 100]], ({ price, rate }) => ({ 'Final price': price * (1 - rate / 100), Savings: price * rate / 100 }));
-calc('tip-calculator', 'Calculate a tip and divide a bill among people.', [amount('price', 'Bill', 80), ['rate', 'Tip (%)', 18, 0], ['people', 'People', 2, 1]], ({ price, rate, people }) => ({ Tip: price * rate / 100, Total: price * (1 + rate / 100), 'Per person': price * (1 + rate / 100) / people }));
+calc('tip-calculator', 'Calculate a tip and divide a bill among people.', [amount('price', 'Bill', 80), ['rate', 'Tip (%)', 18, 0], ['people', 'People', 2, 1]], ({ price, rate, people }) => {
+  if (!Number.isSafeInteger(people)) throw new Error('Enter a whole number of people.');
+  return { Tip: price * rate / 100, Total: price * (1 + rate / 100), 'Per person': price * (1 + rate / 100) / people };
+});
 calc('split-bill', 'Divide a total among a group and show any remainder in cents.', [amount('price', 'Total', 100), ['people', 'People', 3, 1]], ({ price, people }) => {
   if (!Number.isSafeInteger(people)) throw new Error('Enter a whole number of people.');
   const cents = Math.round(price * 100);
   return { 'Base share': Math.floor(cents / people) / 100, 'People paying one extra cent': cents % people };
 });
-calc('unit-price', 'Compare cost per unit between two products.', [amount('a', 'First price', 7), ['aCount', 'First quantity', 4, .000001], amount('b', 'Second price', 12), ['bCount', 'Second quantity', 8, .000001]], ({ a, aCount, b, bCount }) => ({ 'First per unit': a / aCount, 'Second per unit': b / bCount, Lower: a / aCount === b / bCount ? 'Equal' : a / aCount < b / bCount ? 'First' : 'Second' }));
+calc('unit-price', 'Compare cost per unit between two products.', [amount('a', 'First price', 7), ['aCount', 'First quantity', 4, .000001], amount('b', 'Second price', 12), ['bCount', 'Second quantity', 8, .000001]], ({ a, aCount, b, bCount }) => {
+  const first = tidyNumber(a / aCount), second = tidyNumber(b / bCount);
+  return { 'First per unit': first, 'Second per unit': second, Lower: first === second ? 'Equal' : first < second ? 'First' : 'Second' };
+});
 calc('vat-calculator', 'Calculate VAT-inclusive and VAT-exclusive amounts.', [amount('price', 'Price', 100), ['rate', 'VAT (%)', 20, 0]], ({ price, rate }) => ({ 'Tax added': price * rate / 100, 'Gross from net': price * (1 + rate / 100), 'Net from gross': price / (1 + rate / 100) }));
 calc('fuel-cost-calculator', 'Estimate fuel consumption and trip cost.', [amount('distance', 'Distance (km)', 200), amount('economy', 'Liters per 100 km', 7.5), amount('price', 'Price per liter', 1.6)], ({ distance, economy, price }) => ({ Liters: distance * economy / 100, Cost: distance * economy * price / 100 }));
 calc('electricity-cost-calculator', 'Estimate energy use and electricity cost.', [amount('watts', 'Watts', 150), ['hours', 'Hours per day', 8, 0, 24], amount('days', 'Days', 30), amount('price', 'Price per kWh', .17)], ({ watts, hours, days, price }) => ({ kWh: watts * hours * days / 1000, Cost: watts * hours * days * price / 1000 }));
 
 const listField = text('input', 'Numbers', '10, 20, 30, 40');
 tools['average-calculator'] = tool('Calculate the mean, median and range of a number list.', [listField], ({ input }) => {
-  const list = parseList(input);
+  const list = parseList(input, { long: true });
   const result = statistics(list);
   return stats({ Count: list.length, Mean: result.mean, Median: result.percentile(50), Minimum: result.sorted[0], Maximum: result.sorted.at(-1) });
 }, { live: true, auto: true });
 tools['weighted-average'] = tool('Calculate a weighted mean from matching values and weights.', [listField, text('weights', 'Weights', '1, 1, 2, 1')], ({ input, weights }) => {
   const values = parseList(input), factors = parseList(weights);
   if (values.length !== factors.length) throw new Error('Use the same number of values and weights.');
-  return stats({ 'Weighted average': values.reduce((sum, value, i) => sum + value * factors[i], 0) / nonzero(factors.reduce((sum, value) => sum + value, 0)) });
+  const total = sumNumbers(factors);
+  if (Math.abs(total) <= extent(factors.map(Math.abs))[1] * 1e-14) throw new Error('The weights add up to zero, so there is no average.');
+  return stats({ 'Weighted average': sumNumbers(values.map((value, i) => value * factors[i])) / total });
 }, { live: true, auto: true });
 const integer = (id, label, value, min, max) => number(id, label, value, { min, max });
 tools['prime-checker'] = tool('Check whether a whole number is prime and show its smallest factor.', [integer('value', 'Whole number', 97, 0, 1e12)], ({ value }) => {
@@ -132,6 +149,7 @@ tools['prime-checker'] = tool('Check whether a whole number is prime and show it
   return stats({ Number: value, Prime: value >= 2 && factor === 0 ? 'Yes' : 'No', 'Smallest factor': factor >= 2 ? factor : '—' });
 }, { auto: true, live: true });
 tools['gcd-lcm'] = tool('Calculate the greatest common divisor and least common multiple exactly.', [field('a', 'First integer', '48'), field('b', 'Second integer', '18')], ({ a, b }) => {
+  if (![a, b].every(value => /^\s*[+-]?\d+\s*$/.test(value))) throw new Error('Enter two whole numbers without separators.');
   const first = BigInt(a), second = BigInt(b);
   let x = first < 0n ? -first : first;
   let y = second < 0n ? -second : second;
@@ -144,36 +162,89 @@ tools['factorial-calculator'] = tool('Calculate the factorial of a nonnegative i
   for (let i = 2; i <= value; i++) factorial *= BigInt(i);
   return factorial.toString();
 });
-calc('exponent-calculator', 'Raise a base to a power.', [['base', 'Base', 2], ['power', 'Exponent', 10]], ({ base, power }) => ({ Result: base ** power }));
-calc('logarithm-calculator', 'Find the logarithm of a positive value in any positive base other than one.', [['value', 'Number', 1000, .000001], ['base', 'Base', 10, .000001]], ({ value, base }) => ({ Logarithm: Math.log(value) / nonzero(Math.log(base)) }));
-calc('modulo-calculator', 'Calculate remainder and nonnegative modulo.', [['a', 'Dividend', -17], ['b', 'Divisor', 5]], ({ a, b }) => ({ Remainder: a % nonzero(b), Modulo: (a % Math.abs(b) + Math.abs(b)) % Math.abs(b) }));
-calc('quadratic-solver', 'Solve ax² + bx + c = 0, including complex roots.', [['a', 'A', 1], ['b', 'B', -5], ['c', 'C', 6]], ({ a, b, c }) => {
-  const d = b * b - 4 * nonzero(a) * c;
-  return d < 0 ? { Discriminant: d, Roots: `${precision(-b / (2 * a))} ± ${precision(Math.sqrt(-d) / Math.abs(2 * a))}i` } : { Discriminant: d, 'First root': (-b + Math.sqrt(d)) / (2 * a), 'Second root': (-b - Math.sqrt(d)) / (2 * a) };
+calc('exponent-calculator', 'Raise a base to a power.', [['base', 'Base', 2], ['power', 'Exponent', 10]], ({ base, power }) => {
+  const result = base ** power;
+  // Whole numbers above 2^53 with all their digits, as long as they are not shown as 1e+21 anyway.
+  const exact = Number.isSafeInteger(base) && Number.isSafeInteger(power) && power >= 0 && Math.abs(result) < 1e21;
+  return { Result: exact && !Number.isSafeInteger(result) ? BigInt(base) ** BigInt(power) : result };
 });
+calc('logarithm-calculator', 'Find the logarithm of a positive value in any positive base other than one.', [['value', 'Number', 1000, .000001], ['base', 'Base', 10, .000001]], ({ value, base }) => {
+  if (base === 1) throw new Error('The base must not be 1.');
+  return { Logarithm: Math.log(value) / Math.log(base) };
+});
+calc('modulo-calculator', 'Calculate remainder and nonnegative modulo.', [['a', 'Dividend', -17], ['b', 'Divisor', 5]], ({ a, b }) => {
+  // In whole units, because 0.3 % 0.1 is 0.09999999999999998.
+  const { units: [first, second], places } = decimalUnits(a, nonzero(b));
+  const size = second < 0n ? -second : second, rest = first % size;
+  return { Remainder: fromUnits(rest, places), Modulo: fromUnits(rest < 0n ? rest + size : rest, places) };
+});
+calc('quadratic-solver', 'Solve ax² + bx + c = 0, including complex roots.', [['a', 'A', 1], ['b', 'B', -5], ['c', 'C', 6]], ({ a, b, c }) => {
+  // The discriminant is calculated exactly, so that a double root is recognised.
+  const { units: [A, B, C], places } = decimalUnits(nonzero(a), b, c);
+  const discriminant = B * B - 4n * A * C, d = fromUnits(discriminant, 2 * places);
+  if (discriminant < 0n) return { Discriminant: d, Roots: `${tidyNumber(-b / (2 * a) || 0)} ± ${tidyNumber(Math.sqrt(-d) / Math.abs(2 * a))}i` };
+  // Adding two numbers of the same sign first keeps all digits of the smaller root.
+  const half = b < 0 ? (-b + Math.sqrt(d)) / 2 : (-b - Math.sqrt(d)) / 2;
+  const roots = half ? [half / a, c / half] : [0, 0];
+  if (b >= 0) roots.reverse();
+  return { Discriminant: d, 'First root': roots[0] || 0, 'Second root': roots[1] || 0 };
+});
+const gcdBig = (a, b) => { while (b) [a, b] = [b, a % b]; return a < 0n ? -a : a; };
+// Divides whole numbers of any length with the precision of an ordinary number.
+function quotient(a, b) {
+  const digits = 20 + String(b).length - String(a).length;
+  return fromUnits(digits > 0 ? a * 10n ** BigInt(digits) / b : a / b / 10n ** BigInt(-digits), digits);
+}
 tools['fraction-calculator'] = tool('Add, subtract, multiply or divide fractions and reduce the result.', [field('a', 'First fraction', '1/2'), choice('op', 'Operation', ['+', '−', '×', '÷']), field('b', 'Second fraction', '2/3')], ({ a, op, b }) => {
   const split = value => {
     if (!/^[+-]?\d+(?:\s*\/\s*[+-]?\d+)?$/.test(value.trim())) throw new Error('Enter fractions like 3/4.');
-    const [n, d = 1] = value.split('/').map(Number);
-    return [n, nonzero(d)];
+    const [n, d = 1n] = value.split('/').map(BigInt);
+    if (!d) throw new Error('The number under the line must not be zero.');
+    return [n, d];
   };
   const [n, d] = split(a), [m, e] = split(b);
+  if (op === '÷' && !m) throw new Error('Dividing by zero is not possible.');
   let numerator = op === '×' ? n * m : op === '÷' ? n * e : n * e + (op === '−' ? -m : m) * d;
-  let denominator = nonzero(op === '÷' ? d * m : d * e);
-  const factor = gcd(numerator, denominator);
+  let denominator = op === '÷' ? d * m : d * e;
+  const factor = gcdBig(numerator, denominator);
   numerator /= factor;
   denominator /= factor;
-  if (denominator < 0) { numerator = -numerator; denominator = -denominator; }
-  return stats({ Fraction: `${numerator}/${denominator}`, Decimal: numerator / denominator });
+  if (denominator < 0n) { numerator = -numerator; denominator = -denominator; }
+  const decimal = quotient(numerator, denominator);
+  return stats({ Fraction: `${numerator}/${denominator}`, Decimal: Number.isFinite(decimal) ? decimal : '—' });
 }, { auto: true, live: true });
+// Trigonometry in degrees, exact where the result is: sin(180) is 0 and not 1.22e-16.
+const sine = degrees => {
+  const angle = degrees % 360, exact = { 0: 0, 30: .5, 90: 1, 150: .5, 180: 0, 210: -.5, 270: -1, 330: -.5 };
+  const sign = angle < 0 ? -1 : 1;
+  return sign * (exact[Math.abs(angle)] ?? Math.sin(Math.abs(angle) * Math.PI / 180)) + 0;
+};
+const cosine = degrees => {
+  const angle = Math.abs(degrees % 360), exact = { 0: 1, 60: .5, 90: 0, 120: -.5, 180: -1, 240: -.5, 270: 0, 300: .5 };
+  return exact[angle] ?? Math.cos(angle * Math.PI / 180);
+};
+const inDegrees = {
+  sin: sine, cos: cosine,
+  tan: value => {
+    if (cosine(value) === 0) throw new Error(`tan(${value}) is not defined. In degrees, 90 and 270 have no tangent.`);
+    if (value % 180 === 0) return 0;
+    return value % 45 === 0 ? Math.sign(sine(value) / cosine(value)) : sine(value) / cosine(value);
+  },
+  asin: value => Math.asin(value) * 180 / Math.PI, acos: value => Math.acos(value) * 180 / Math.PI, atan: value => Math.atan(value) * 180 / Math.PI,
+};
 for (const id of ['scientific-calculator', 'scientific-calculator-pro']) {
   tools[id] = tool('Evaluate arithmetic with powers, parentheses and trigonometric functions.', [text('input', 'Expression', 'sqrt(64) + sin(PI / 2)'), toggle('degrees', 'Use degrees for trigonometry')], async ({ input, degrees }) => {
     const { Parser } = await import('expr-eval-fork');
     const parser = new Parser({ allowMemberAccess: false, operators: { assignment: false, comparison: false, in: false } });
     if (input.length > 5000) throw new Error('Shorten the expression.');
-    if (degrees) for (const key of ['sin', 'cos', 'tan']) parser.unaryOps[key] = value => Math[key](value * Math.PI / 180);
+    if (isBlank(input)) throw new Error('Enter an expression, such as sqrt(64) + 2.');
+    if (degrees) {
+      Object.assign(parser.unaryOps, inDegrees);
+      parser.functions.atan2 = (y, x) => Math.atan2(y, x) * 180 / Math.PI;
+    }
     const value = parser.evaluate(input);
-    return stats({ Result: String(precision(Number(value))) });
+    if (!Number.isFinite(Number(value))) throw new Error('This expression has no result, or it is too large to show.');
+    return stats({ Result: String(tidyNumber(Number(value))) });
   });
 }
 
@@ -201,7 +272,11 @@ tools['working-days'] = tool('Count weekdays in the inclusive date range, option
   }
   return stats({ Weekdays: count });
 });
-tools['add-days'] = tool('Add or subtract calendar days.', [dateField('start', 'Start date', today), integer('days', 'Days', 30, -100000, 100000)], ({ start, days }) => stats({ Date: new Date(+dateOnly(start) + days * dayMs).toISOString().slice(0, 10) }), { auto: true, live: true });
+tools['add-days'] = tool('Add or subtract calendar days.', [dateField('start', 'Start date', today), integer('days', 'Days', 30, -100000, 100000)], ({ start, days }) => {
+  const date = new Date(+dateOnly(start) + days * dayMs).toISOString();
+  if (!/^\d/.test(date)) throw new Error('The result is outside the years 0 to 9999.');
+  return stats({ Date: date.slice(0, 10) });
+}, { auto: true, live: true });
 tools['week-number'] = tool('Find the ISO week number and week-year for a calendar date.', [dateField('start', 'Date', today)], ({ start }) => {
   const date = dateOnly(start);
   date.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
@@ -218,7 +293,9 @@ tools['age-calculator'] = tool('Calculate elapsed years and calendar days betwee
 tools['relative-time'] = tool('Describe how far a timestamp is from the current time.', [field('date', 'Date and time (ISO)', today + 'T12:00:00Z')], ({ date }) => {
   const seconds = (new Date(date) - Date.now()) / 1000;
   if (!Number.isFinite(seconds)) throw new Error('Enter a valid date and time.');
-  const [unit, divisor] = [['year', 31557600], ['month', 2629800], ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]].find(([, scale]) => Math.abs(seconds) >= scale) || ['second', 1];
+  const units = [['year', 31557600], ['month', 2629800], ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]];
+  // 23.8 hours round to 24, which is one day.
+  const [unit, divisor] = units.find(([, scale], i) => Math.round(Math.abs(seconds) / (units[i + 1]?.[1] ?? 1)) * (units[i + 1]?.[1] ?? 1) >= scale) || ['second', 1];
   return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.round(seconds / divisor), unit);
 });
 const zones = ['UTC', ...Intl.supportedValuesOf('timeZone')];
@@ -239,8 +316,9 @@ for (const id of ['time-calculator', 'duration-calculator']) tools[id] = tool('A
   return stats({ Duration: clock(seconds), Seconds: seconds, Hours: seconds / 3600 });
 }, { auto: true, live: true });
 tools['pace-calculator'] = tool('Calculate pace and speed from elapsed time and distance.', [field('time', 'Elapsed (h:mm:ss)', '0:25:00'), num('distance', 'Distance (km)', 5, .000001)], ({ time, distance }) => {
-  const seconds = nonzero(parseClock(time));
-  return stats({ 'Pace per km': clock(seconds / distance), 'Pace per mile': clock(seconds / distance * 1.609344), 'Speed (km/h)': 3600 * distance / seconds });
+  const seconds = parseClock(time);
+  if (!seconds) throw new Error('Enter an elapsed time above zero.');
+  return stats({ 'Pace per km': clock(Math.round(seconds / distance)), 'Pace per mile': clock(Math.round(seconds / distance * 1.609344)), 'Speed (km/h)': 3600 * distance / seconds });
 }, { auto: true, live: true });
 calc('bmi-calculator', 'Calculate the body mass index formula for metric inputs.', [['weight', 'Weight (kg)', 70, 1], ['height', 'Height (cm)', 175, 1]], ({ weight, height }) => ({ BMI: weight / (height / 100) ** 2 }));
 calc('calorie-calculator', 'Estimate energy needs with the Mifflin–St Jeor equation and an activity multiplier.', [['weight', 'Weight (kg)', 70, 1], ['height', 'Height (cm)', 175, 1], ['age', 'Age (years)', 30, 18], choice('formula', 'Equation constant', [['-161', 'Female (−161)'], ['5', 'Male (+5)']]), ['activity', 'Activity multiplier', 1.2, 1, 3]], ({ weight, height, age, formula, activity }) => {
@@ -256,13 +334,17 @@ for (const [id, widget, description] of [
   ['metronome', 'metronome', 'Play an adjustable tempo click.'],
 ]) tools[id] = tool(description, [], null, { widget });
 
-tools['random-number'] = tool('Draw uniformly random whole numbers from an inclusive range.', [integer('min', 'Minimum', 1, -2e9, 2e9), integer('max', 'Maximum', 100, -2e9, 2e9), integer('count', 'Quantity', 5, 1, 1000)], ({ min, max, count }) => Array.from({ length: count }, () => min + randomInt(max - min + 1)).join('\n'));
+tools['random-number'] = tool('Draw uniformly random whole numbers from an inclusive range.', [integer('min', 'Minimum', 1, -2e9, 2e9), integer('max', 'Maximum', 100, -2e9, 2e9), integer('count', 'Quantity', 5, 1, 1000)], ({ min, max, count }) => {
+  if (max < min) throw new Error('Set the maximum at or above the minimum.');
+  return Array.from({ length: count }, () => min + randomInt(max - min + 1)).join('\n');
+});
 tools['random-color'] = tool('Generate random HEX colors.', [integer('count', 'Quantity', 6, 1, 100)], ({ count }) => {
   const swatches = Array.from({ length: count }, () => '#' + randomInt(16777216).toString(16).padStart(6, '0'));
   return { swatches, text: swatches.join('\n') };
 });
 tools['random-name'] = tool('Pick names from a sample pool or your own list.', [text('input', 'Name list', mockNames.join('\n')), integer('count', 'Quantity', 3, 1, 300)], ({ input, count }) => {
   const names = input.split('\n').map(value => value.trim()).filter(Boolean);
+  if (!names.length) throw new Error('Add at least one name to the list.');
   return Array.from({ length: count }, () => names[randomInt(names.length)]).join('\n');
 });
 tools['random-picker'] = tool('Select items at random from a list.', [text('input', 'Items, one per line'), integer('count', 'Picks', 1, 1, 1000), toggle('unique', 'Pick without replacement', true)], ({ input, count, unique }) => {
@@ -313,12 +395,23 @@ function spell(n) {
 for (const id of ['number-to-words', 'amount-in-words']) tools[id] = tool('Spell out a decimal number or currency amount in English.', [field('input', 'Amount', '1234.56'), ...(id === 'amount-in-words' ? [choice('currency', 'Currency', ['USD', 'EUR', 'GBP'])] : [])], ({ input, currency }) => {
   const value = input.trim();
   if (!/^[+-]?\d+(?:\.\d+)?$/.test(value)) throw new Error('Use digits and a decimal point.');
-  const [whole, decimals] = value.replace(/^[+-]/, '').split('.');
+  const names = { USD: ['dollar', 'cent'], EUR: ['euro', 'cent'], GBP: ['pound', 'penny'] }[currency];
+  let [whole, decimals] = value.replace(/^[+-]/, '').split('.');
+  let note;
+  if (names) {
+    // Amounts have two decimals. More are rounded, which can carry into the whole part: 19.999 is 20.00.
+    const extra = decimals?.slice(2) ?? '';
+    let cents = BigInt(whole + (decimals ?? '').slice(0, 2).padEnd(2, '0'));
+    if (extra >= '5') cents++;
+    const rounded = String(cents).padStart(3, '0');
+    [whole, decimals] = [rounded.slice(0, -2), rounded.slice(-2)];
+    if (/[1-9]/.test(extra)) note = `Rounded to ${whole}.${decimals}.`;
+  }
   const amount = Number(whole);
   if (!Number.isSafeInteger(amount)) throw new Error('Enter a whole portion below 9 quadrillion.');
-  const minor = Number((decimals || '').padEnd(2, '0').slice(0, 2));
-  const names = { USD: ['dollar', 'cent'], EUR: ['euro', 'cent'], GBP: ['pound', 'penny'] }[currency];
-  return (value.startsWith('-') ? 'minus ' : '') + spell(amount) + (names ? ` ${names[0]}${amount === 1 ? '' : 's'} and ${spell(minor)} ${currency === 'GBP' && minor !== 1 ? 'pence' : names[1] + (minor === 1 ? '' : 's')}` : decimals ? ' point ' + [...decimals].map(digit => basic[Number(digit)]).join(' ') : '');
+  const minor = Number(decimals);
+  const words = (value.startsWith('-') && !(names && !amount && !minor) ? 'minus ' : '') + spell(amount) + (names ? ` ${names[0]}${amount === 1 ? '' : 's'} and ${spell(minor)} ${currency === 'GBP' && minor !== 1 ? 'pence' : names[1] + (minor === 1 ? '' : 's')}` : decimals ? ' point ' + [...decimals].map(digit => basic[Number(digit)]).join(' ') : '');
+  return note ? { text: words, note } : words;
 }, { auto: true, live: true });
 
 async function qrResult(value, level, width) {
@@ -338,9 +431,11 @@ tools['wifi-qr'] = tool('Generate a QR code for joining a Wi-Fi network.', [fiel
   if (!ssid.trim()) throw new Error('Enter the network name.');
   return qrResult(`WIFI:T:${auth};S:${wifiEscape(ssid)};P:${wifiEscape(pass)};H:${hidden};;`, level, width);
 }, { secret: true });
+// vCard 3.0 has no escapes for colons and quotes, unlike the Wi-Fi code above.
+const cardEscape = value => value.replace(/\r\n?/g, '\n').replace(/[\\;,]/g, '\\$&').replaceAll('\n', '\\n');
 tools['vcard-qr'] = tool('Generate a QR code that saves contact information.', [field('name', 'Full name'), field('email', 'Email'), field('phone', 'Phone'), field('org', 'Organization'), ...qrOptions], ({ name, email, phone, org, level, width }) => {
   if (!name.trim()) throw new Error('Enter a name for the card.');
-  return qrResult(`BEGIN:VCARD\r\nVERSION:3.0\r\nN:${wifiEscape(name)};;;;\r\nFN:${wifiEscape(name)}\r\nORG:${wifiEscape(org)}\r\nTEL:${wifiEscape(phone)}\r\nEMAIL:${wifiEscape(email)}\r\nEND:VCARD\r\n`, level, width);
+  return qrResult(`BEGIN:VCARD\r\nVERSION:3.0\r\nN:${cardEscape(name)};;;;\r\nFN:${cardEscape(name)}\r\nORG:${cardEscape(org)}\r\nTEL:${cardEscape(phone)}\r\nEMAIL:${cardEscape(email)}\r\nEND:VCARD\r\n`, level, width);
 });
 tools['qr-scanner'] = tool('Read a QR code from a local image.', [files('image/*')], async ({ files }) => {
   const file = requireFile(files, 'QR image');
@@ -361,83 +456,66 @@ for (const [id, mode] of [['barcode-generator', 'code128'], ['ean-barcode', 'ean
   });
 }
 
-const icsEscape = value => String(value).replaceAll('\\', '\\\\').replaceAll(';', '\\;').replaceAll(',', '\\,').replaceAll('\n', '\\n');
-const icsFold = line => {
-  const parts = [];
-  let current = line;
-  while (current.length > 75) { parts.push(current.slice(0, 75)); current = ' ' + current.slice(75); }
-  parts.push(current);
-  return parts.join('\r\n');
-};
-const icsStamp = date => date.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-const parseIcsDate = value => {
-  const match = value.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?/);
-  if (!match) return null;
-  const [, y, mo, d, h = '0', mi = '0', s = '0', z] = match;
-  return z ? new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi, +s)) : new Date(y, +mo - 1, +d, +h, +mi, +s);
-};
 tools['ics-generator'] = tool('Generate an iCalendar (.ics) event file.', [field('title', 'Title', 'Team sync'), field('start', 'Start', '2026-01-15T09:00', 'datetime-local'), field('end', 'End', '2026-01-15T10:00', 'datetime-local'), field('location', 'Location'), text('description', 'Description', 'Weekly sync.'), toggle('allDay', 'All day'), choice('repeat', 'Repeat', ['None', 'Daily', 'Weekly', 'Monthly', 'Yearly'])], ({ title, start, end, location, description, allDay, repeat }) => {
-  const linesOut = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//LocalKit//Calendar//EN', 'BEGIN:VEVENT', 'UID:' + Date.now() + '@localkit', 'DTSTAMP:' + icsStamp(new Date())];
+  const first = readLocal(start), last = readLocal(end);
+  if (!first || !last || !allDay && (first.allDay || last.allDay)) throw new Error(allDay ? 'Enter valid start and end dates.' : 'Enter valid start and end times.');
+  let times, zone;
   if (allDay) {
-    const day = start.slice(0, 10).replaceAll('-', '');
-    linesOut.push('DTSTART;VALUE=DATE:' + day, 'DTEND;VALUE=DATE:' + day);
+    times = [start.trim().slice(0, 10), end.trim().slice(0, 10)];
+    if (times[1] < times[0]) throw new Error('The end date is before the start date.');
   } else {
-    const startDate = new Date(start), endDate = new Date(end);
-    if (Number.isNaN(startDate) || Number.isNaN(endDate)) throw new Error('Enter valid start and end times.');
-    linesOut.push('DTSTART:' + icsStamp(startDate), 'DTEND:' + icsStamp(endDate));
+    // An event that repeats keeps its local time after a clock change, so it names the time zone. A single one is a moment.
+    times = repeat === 'None' ? [start, end].map(value => new Date(value.trim().replace(' ', 'T'))) : [start, end];
+    zone = localZone();
+    if (last.local <= first.local || times[1] <= times[0]) throw new Error('The end must be after the start.');
   }
-  if (repeat !== 'None') linesOut.push('RRULE:FREQ=' + repeat.toUpperCase());
-  linesOut.push('SUMMARY:' + icsEscape(title), ...(location.trim() ? ['LOCATION:' + icsEscape(location)] : []), ...(description.trim() ? ['DESCRIPTION:' + icsEscape(description)] : []), 'END:VEVENT', 'END:VCALENDAR');
-  const ics = linesOut.map(icsFold).join('\r\n') + '\r\n';
-  return { text: ics, files: [download('event.ics', ics, 'text/calendar')] };
+  const ics = writeCalendar([{ title, start: times[0], end: times[1], zone, repeat: repeat === 'None' ? '' : repeat.toUpperCase(), location, description }]);
+  const day = Number(start.trim().slice(8, 10));
+  const notes = [
+    ...(repeat !== 'None' && !allDay ? [`Repeats at ${start.trim().slice(11, 16)} in the time zone ${zone}, also after clock changes.`] : []),
+    ...(repeat === 'Monthly' && day > 28 ? [`Calendar programs skip months without a day ${day}.`] : []),
+    ...(repeat === 'Yearly' && start.trim().slice(5, 10) === '02-29' ? ['Calendar programs show this event in leap years only.'] : []),
+  ];
+  return { text: ics, files: [download('event.ics', ics, 'text/calendar')], ...(notes.length ? { note: notes.join(' ') } : {}) };
 });
 tools['ics-parser'] = tool('List the events inside an .ics file.', [text('input', 'iCalendar text', 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1@localkit\r\nSUMMARY:Team sync\r\nDTSTART:20260115T090000Z\r\nDTEND:20260115T100000Z\r\nLOCATION:Room 1\r\nEND:VEVENT\r\nEND:VCALENDAR'), files('.ics', false, 'Open .ics file')], async ({ input, files: chosen }) => {
-  const source = chosen?.[0] ? await chosen[0].text() : input;
-  const unfolded = source.replace(/\r?\n[ \t]/g, '');
-  const events = [...unfolded.matchAll(/BEGIN:VEVENT([\s\S]*?)END:VEVENT/g)].map(block => {
-    const fields = {};
-    for (const line of block[1].split(/\r?\n/)) {
-      const colon = line.indexOf(':');
-      if (colon > 0) fields[line.slice(0, colon).split(';')[0].toUpperCase()] = line.slice(colon + 1);
-    }
-    return fields;
-  });
+  const events = readCalendar(chosen?.[0] ? await chosen[0].text() : input);
   if (!events.length) throw new Error('No VEVENT entries were found.');
-  const rows = events.map(event => [event.SUMMARY || '(untitled)', event.DTSTART || '—', event.DTEND || '—', event.LOCATION || '—', event.RRULE || '—']);
-  return { stats: { Events: rows.length }, table: { headers: ['Title', 'Start', 'End', 'Location', 'Repeat'], rows }, text: rows.map(row => `${row[1]}  ${row[0]}${row[3] !== '—' ? ' @ ' + row[3] : ''}`).join('\n') };
+  const time = at => at ? at.value + (at.zone ? ` (${at.zone})` : '') : '—';
+  const rows = events.map(event => [event.title || '(untitled)', time(event.start), time(event.end), event.location || '—', event.repeat || '—']);
+  const line = value => value.split('\n').map(part => part.trim()).filter(Boolean).join(' ');
+  return { stats: { Events: rows.length }, table: { headers: ['Title', 'Start', 'End', 'Location', 'Repeat'], rows }, text: rows.map(row => `${row[1]}  ${line(row[0])}${row[3] !== '—' ? ' @ ' + line(row[3]) : ''}`).join('\n') };
 });
 const allZones = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return ['UTC', 'Europe/London', 'America/New_York', 'Asia/Tokyo', 'Australia/Sydney']; } })();
-function zoneParts(date, zone) {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
-  const get = type => parts.find(part => part.type === type)?.value || '';
-  return { date: `${get('year')}-${get('month')}-${get('day')}`, hour: Number(get('hour')), minute: Number(get('minute')) };
-}
-tools['meeting-window-finder'] = tool('Find overlapping working hours across three time zones on one date.', [choice('zoneA', 'Zone 1', allZones, 'Europe/London'), choice('zoneB', 'Zone 2', allZones, 'America/New_York'), choice('zoneC', 'Zone 3', allZones, 'Asia/Tokyo'), field('date', 'Date', new Date().toISOString().slice(0, 10), 'date'), number('startHour', 'Workday starts (local hour)', 9, { min: 0, max: 23 }), number('endHour', 'Workday ends (local hour)', 17, { min: 1, max: 24 })], ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
+tools['meeting-window-finder'] = tool('Find overlapping working hours across three time zones on one date in the first zone.', [choice('zoneA', 'Zone 1', allZones, 'Europe/London'), choice('zoneB', 'Zone 2', allZones, 'America/New_York'), choice('zoneC', 'Zone 3', allZones, 'Asia/Tokyo'), field('date', 'Date in zone 1', new Date().toISOString().slice(0, 10), 'date'), number('startHour', 'Workday starts (local hour)', 9, { min: 0, max: 23 }), number('endHour', 'Workday ends (local hour)', 17, { min: 1, max: 24 })], ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
   const zones = [zoneA, zoneB, zoneC];
+  const from = Number(startHour), to = Number(endHour);
+  if (to <= from) throw new Error('Set the end of the workday after its start.');
+  const base = +dateOnly(date), step = 900000;
+  // The date counts in zone 1. In the other zones the same moment may fall on the day before or after.
+  const fits = instant => zones.every((zone, i) => {
+    const local = toLocal(instant, zone) - base, hour = (local % dayMs + dayMs) % dayMs / 3600000;
+    return hour >= from && hour < to && (i > 0 || local >= 0 && local < dayMs);
+  });
   const windows = [];
-  let runStart = null;
-  const base = new Date(date + 'T00:00:00Z').getTime();
-  for (let offset = -86400000; offset <= 172800000; offset += 900000) {
-    const instant = new Date(base + offset);
-    const ok = zones.every(zone => {
-      const parts = zoneParts(instant, zone);
-      return parts.date === date && parts.hour >= Number(startHour) && parts.hour + parts.minute / 60 < Number(endHour);
-    });
-    if (ok && runStart === null) runStart = instant;
-    if (!ok && runStart !== null) { windows.push([runStart, new Date(instant.getTime() - 900000)]); runStart = null; }
+  for (let instant = base - dayMs; instant < base + 2 * dayMs; instant += step) {
+    if (!fits(instant)) continue;
+    if (windows.at(-1)?.[1] === instant) windows.at(-1)[1] += step; else windows.push([instant, instant + step]);
   }
-  if (runStart) windows.push([runStart, new Date(base + 172800000)]);
-  const format = (instant, zone) => {
-    const parts = zoneParts(instant, zone);
-    return `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
+  const format = ([from, to], zone) => {
+    const [start, end] = [toLocal(from, zone), toLocal(to - step, zone) + step];
+    const clock = local => new Date(local).toISOString().slice(11, 16), days = Math.floor((start - base) / dayMs);
+    return `${clock(start)}–${end % dayMs ? clock(end) : '24:00'}${days ? ` (${days > 0 ? '+' : '−'}${Math.abs(days)} day${Math.abs(days) > 1 ? 's' : ''})` : ''}`;
   };
-  const rows = windows.map(([from, to]) => [format(from, 'UTC') + ' UTC', windows.length ? `${format(from, zoneA)}–${format(new Date(to.getTime() + 900000), zoneA)}` : '', `${format(from, zoneB)}–${format(new Date(to.getTime() + 900000), zoneB)}`, `${format(from, zoneC)}–${format(new Date(to.getTime() + 900000), zoneC)}`]);
-  const text = rows.length ? rows.map(row => `${row[0]} · ${row[1]} · ${row[2]} · ${row[3]}`).join('\n') : `No overlapping window on ${date} with ${startHour}:00-${endHour}:00 in all three zones.`;
+  const rows = windows.map(window => [format(window, 'UTC') + ' UTC', ...zones.map(zone => format(window, zone))]);
+  const text = rows.length ? rows.map(row => row.join(' · ')).join('\n') : `No overlapping window on ${date} with ${startHour}:00-${endHour}:00 in all three zones.`;
   return { stats: { Windows: rows.length }, table: rows.length ? { headers: ['Window (UTC)', zoneA, zoneB, zoneC], rows } : undefined, text };
 });
-tools['race-splits-generator'] = tool('Generate per-kilometer or per-mile split times for a target finish.', [num('distance', 'Distance (km)', 42.195), num('minutes', 'Target time (minutes)', 210), choice('unit', 'Split unit', ['Kilometers', 'Miles'])], ({ distance, minutes, unit }) => {
+tools['race-splits-generator'] = tool('Generate per-kilometer or per-mile split times for a target finish.', [num('distance', 'Distance (km)', 42.195, .000001), num('minutes', 'Target time (minutes)', 210, .000001), choice('unit', 'Split unit', ['Kilometers', 'Miles'])], ({ distance, minutes, unit }) => {
   const totalSeconds = Number(minutes) * 60;
   const stepKm = unit === 'Miles' ? 1.609344 : 1;
+  if (!(distance > 0 && minutes > 0)) throw new Error('Enter a distance and a target time above zero.');
+  if (distance / stepKm > 10000) throw new Error('Enter a distance with at most 10,000 splits.');
   const formatClock = seconds => {
     const total = Math.round(seconds);
     const h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
@@ -451,37 +529,37 @@ tools['race-splits-generator'] = tool('Generate per-kilometer or per-mile split 
   const csv = 'Point,Clock,Pace\n' + rows.map(row => row.join(',')).join('\n') + '\n';
   return { stats: { Splits: rows.length, ['Pace per ' + (unit === 'Miles' ? 'mile' : 'km')]: formatClock(totalSeconds * stepKm / Number(distance)) }, table: { headers: ['Point', 'Clock', 'Split time'], rows }, files: [download('race-splits.csv', csv, 'text/csv')] };
 });
-tools['sleep-calculator'] = tool('Suggest bedtimes or wake times from 90-minute sleep cycles.', [choice('mode', 'Anchor', ['Wake up at', 'Go to bed at']), field('time', 'Time (HH:MM)', '07:00'), num('fallAsleep', 'Minutes to fall asleep', 15)], ({ mode, time, fallAsleep }) => {
-  const match = time.match(/^(\d{1,2}):(\d{2})$/);
-  if (!match) throw new Error('Enter the time as HH:MM.');
+tools['sleep-calculator'] = tool('Suggest bedtimes or wake times from 90-minute sleep cycles.', [choice('mode', 'Anchor', ['Wake up at', 'Go to bed at']), field('time', 'Time (HH:MM)', '07:00'), num('fallAsleep', 'Minutes to fall asleep', 15, 0)], ({ mode, time, fallAsleep }) => {
+  const match = time.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match || match[1] > 23 || match[2] > 59) throw new Error('Enter the time as HH:MM, from 00:00 to 23:59.');
   const base = Number(match[1]) * 60 + Number(match[2]);
   const rows = [];
   for (const cycles of [6, 5, 4, 3, 2]) {
     const sleepMinutes = cycles * 90;
     const target = mode === 'Wake up at' ? base - sleepMinutes - Number(fallAsleep) : base + Number(fallAsleep) + sleepMinutes;
-    const normalized = ((target % 1440) + 1440) % 1440;
+    const normalized = ((Math.round(target) % 1440) + 1440) % 1440;
     rows.push([cycles + ' cycles (' + (sleepMinutes / 60).toFixed(1) + ' h)', `${String(Math.floor(normalized / 60)).padStart(2, '0')}:${String(normalized % 60).padStart(2, '0')}`]);
   }
   return { stats: { Anchor: mode + ' ' + time }, table: { headers: ['Sleep', mode === 'Wake up at' ? 'Go to bed' : 'Wake up'], rows }, note: 'Cycles are a simplification. Individual sleep varies widely.' };
 });
 const awgResistance = { 18: 20.95, 16: 13.17, 14: 8.28, 12: 5.21, 10: 3.28, 8: 2.06, 6: 1.30, 4: 0.82, 2: 0.52 };
-tools['voltage-drop-calculator'] = tool('Estimate voltage drop and size a wire gauge for a run.', [num('length', 'One-way length (m)', 25), choice('gauge', 'Wire gauge (AWG)', Object.keys(awgResistance).map(String), '12'), num('amps', 'Load (amps)', 10), choice('system', 'System voltage', ['12 V', '24 V', '120 V', '230 V'])], ({ length, gauge, amps, system }) => {
+tools['voltage-drop-calculator'] = tool('Estimate voltage drop and size a wire gauge for a run.', [num('length', 'One-way length (m)', 25, 0), choice('gauge', 'Wire gauge (AWG)', Object.keys(awgResistance).map(String), '12'), num('amps', 'Load (amps)', 10, 0), choice('system', 'System voltage', ['12 V', '24 V', '120 V', '230 V'])], ({ length, gauge, amps, system }) => {
   const resistance = awgResistance[gauge];
   const drop = 2 * Number(length) * (resistance / 1000) * Number(amps);
   const volts = Number(system.split(' ')[0]);
   const percent = drop / volts * 100;
   return stats({ 'Voltage drop (V)': Math.round(drop * 1000) / 1000, 'Drop (%)': Math.round(percent * 100) / 100, Verdict: percent <= 3 ? 'Within 3% (good practice)' : percent <= 5 ? 'Over 3%; acceptable in some designs' : 'Over 5%; choose thicker wire', 'Wire (AWG)': gauge });
 });
-tools['bandwidth-calculator'] = tool('Convert bitrate and duration into file size and download times.', [num('bitrate', 'Bitrate (Mbps)', 25), num('minutes', 'Duration (minutes)', 90)], ({ bitrate, minutes }) => {
-  const megabytes = Number(bitrate) * 60 * Number(minutes) / 8;
+tools['bandwidth-calculator'] = tool('Convert bitrate and duration into file size and download times.', [num('bitrate', 'Bitrate (Mbps)', 25, 0), num('minutes', 'Duration (minutes)', 90, 0)], ({ bitrate, minutes }) => {
+  const megabytes = Number(bitrate) * 60 * Number(minutes) / 8, round = value => Math.round(value * 1000) / 1000;
   const rows = [10, 25, 50, 100, 500, 1000].map(speed => {
     const seconds = megabytes * 8 / speed;
     return [speed + ' Mbps', seconds >= 3600 ? Math.round(seconds / 3600 * 10) / 10 + ' h' : Math.round(seconds) + ' s'];
   });
-  return { ...stats({ 'File size (MB)': Math.round(megabytes), 'File size (GB)': Math.round(megabytes / 1024 * 1000) / 1000 }), table: { headers: ['Connection', 'Download time'], rows } };
+  return { ...stats({ 'File size (MB)': round(megabytes), 'File size (GB)': round(megabytes / 1000), 'File size (GiB)': round(megabytes * 1e6 / 1024 ** 3) }), table: { headers: ['Connection', 'Download time'], rows } };
 });
 const cookingDensities = { 'Flour (plain)': 0.593, 'Sugar (granulated)': 0.85, Butter: 0.961, Water: 1, Rice: 0.85, 'Cocoa powder': 0.5, Honey: 1.42, 'Olive oil': 0.917, 'Milk': 1.03 };
-tools['cooking-converter'] = tool('Convert cooking measures through grams using ingredient densities.', [choice('ingredient', 'Ingredient', Object.keys(cookingDensities)), num('amount', 'Amount', 2), choice('from', 'From unit', ['cups', 'tablespoons', 'teaspoons', 'milliliters', 'grams', 'ounces'])], ({ ingredient, amount, from }) => {
+tools['cooking-converter'] = tool('Convert cooking measures through grams using ingredient densities.', [choice('ingredient', 'Ingredient', Object.keys(cookingDensities)), num('amount', 'Amount', 2, 0), choice('from', 'From unit', ['cups', 'tablespoons', 'teaspoons', 'milliliters', 'grams', 'ounces'])], ({ ingredient, amount, from }) => {
   const density = cookingDensities[ingredient];
   const milliliters = ({ cups: 236.588, tablespoons: 14.787, teaspoons: 4.929, milliliters: 1 })[from];
   const grams = milliliters ? Number(amount) * milliliters * density : from === 'grams' ? Number(amount) : Number(amount) * 28.35;
@@ -489,8 +567,9 @@ tools['cooking-converter'] = tool('Convert cooking measures through grams using 
   return stats({ Grams: Math.round(grams), Milliliters: Math.round(ml), Cups: Math.round(ml / 236.588 * 100) / 100, Tablespoons: Math.round(ml / 14.787 * 10) / 10, Ounces: Math.round(grams / 28.35 * 100) / 100, Ingredient: ingredient });
 });
 const shoeSizes = [
-  ['6', '5.5', '38.5', '24.0'], ['7', '6', '40', '25.0'], ['7.5', '6.5', '40.5', '25.4'], ['8', '7', '41', '25.7'], ['8.5', '7.5', '42', '26.0'],
-  ['9', '8', '42.5', '26.4'], ['9.5', '8.5', '43', '26.7'], ['10', '9', '44', '27.1'], ['11', '10', '45', '27.7'], ['12', '11', '46', '28.3'], ['13', '12', '47.5', '29.2'],
+  ['5.5', '5', '38', '23.6'], ['6', '5.5', '38.5', '24.0'], ['6.5', '6', '39', '24.5'], ['7', '6', '40', '25.0'], ['7.5', '6.5', '40.5', '25.4'], ['8', '7', '41', '25.7'],
+  ['8.5', '7.5', '42', '26.0'], ['9', '8', '42.5', '26.4'], ['9.5', '8.5', '43', '26.7'], ['10', '9', '44', '27.1'], ['10.5', '9.5', '44.5', '27.4'], ['11', '10', '45', '27.7'],
+  ['11.5', '10.5', '45.5', '28.0'], ['12', '11', '46', '28.3'], ['12.5', '11.5', '47', '28.8'], ['13', '12', '47.5', '29.2'],
 ];
 const clothingSizes = [
   ['XS', 'XS', '44', '33-35'], ['S', 'S', '46', '35-38'], ['M', 'M', '48-50', '38-41'], ['L', 'L', '52-54', '41-44'],
@@ -504,13 +583,19 @@ for (const id of ['shoe-size-converter', 'clothing-size-converter']) {
   ], ({ from, size }) => {
     if (isShoe) {
       const column = { US: 0, UK: 1, EU: 2, CM: 3 }[from];
-      const wanted = Number(size);
-      const row = shoeSizes.find(entry => Math.abs(Number(entry[column]) - wanted) < 0.251);
-      if (!row) throw new Error(`No ${from} size "${size}" in the table. Men's sizes are shown.`);
-      return { stats: { US: row[0], UK: row[1], EU: row[2], CM: row[3] }, table: { headers: ['US', 'UK', 'EU', 'CM'], rows: [row] } };
+      const wanted = isBlank(size) ? NaN : Number(size.trim().replace(',', '.').replace(/\s*½$/, '.5'));
+      const apart = entry => Math.abs(Number(entry[column]) - wanted), [nearest] = extent(shoeSizes.map(apart));
+      if (!(nearest < 0.251)) {
+        const [first, last] = extent(shoeSizes.map(entry => Number(entry[column])));
+        throw new Error(`No ${from} size "${size}" in the table. Men's sizes are shown${wanted >= first && wanted <= last ? '' : `, ${from} ${first} to ${last}`}.`);
+      }
+      // One size can stand for two in another system: UK 6 is US 6.5 or 7.
+      const rows = shoeSizes.filter(entry => apart(entry) - nearest < 1e-9);
+      const [US, UK, EU, CM] = rows[0].map((_, i) => [...new Set(rows.map(row => row[i]))].join(' or '));
+      return { stats: { US, UK, EU, CM }, table: { headers: ['US', 'UK', 'EU', 'CM'], rows } };
     }
     const column = { US: 0, UK: 1, EU: 2 }[from];
-    const wanted = size.trim().toUpperCase();
+    const wanted = size.trim().toUpperCase().replace(/^X{2,}L$/, letters => letters.length - 1 + 'XL');
     const row = clothingSizes.find(entry => entry[column].toUpperCase() === wanted || entry[column].split('-').includes(wanted));
     if (!row) throw new Error(`No ${from} size "${size}" in the table. Men's sizes are shown.`);
     return { stats: { US: row[0], UK: row[1], EU: row[2], Chest: row[3] + ' in' }, table: { headers: ['US', 'UK', 'EU', 'Chest'], rows: [row] } };
@@ -524,12 +609,13 @@ tools['qr-label-sheet'] = tool('Print a sheet of QR labels from a list of values
   const doc = await PDFDocument.create();
   const type = await pdfText(doc, { regular: [caption, footerText] });
   const { regular } = type;
-  const label = caption.trim() && regular.fit(caption.trim(), { width: 128, height: 33, size: 9, min: 5 });
+  const cols = Math.min(8, Math.max(1, Number(columns)));
+  // All columns fit between the margins of the page. The codes get smaller where there are more than four.
+  const cell = Math.min(140, (595 - 72) / cols), side = Math.min(110, cell - 12);
+  const label = caption.trim() && regular.fit(caption.trim(), { width: cell - 12, height: 143 - side, size: 9, min: 5 });
   if (label === null) throw new Error('The text under each QR code is too long for a label. Shorten it.');
   const footer = footerText?.trim() && regular.fit(footerText.trim(), { width: 523, height: 30, size: 9, min: 6 });
   if (footer === null) throw new Error('The footer text is too long for the bottom of a page. Shorten it.');
-  const cols = Math.min(8, Math.max(1, Number(columns)));
-  const cell = 140;
   const rowsPerPage = 5;
   let page = null, index = 0;
   for (const value of values) {
@@ -540,8 +626,8 @@ tools['qr-label-sheet'] = tool('Print a sheet of QR labels from a list of values
     const dataUrl = await QRCode.toDataURL(value, { width: 280, margin: 1, errorCorrectionLevel: 'M' });
     const bytes = Uint8Array.from(atob(dataUrl.split(',')[1]), char => char.charCodeAt(0));
     const image = await doc.embedPng(bytes);
-    const x = 36 + col * cell, y = 842 - 150 - r * 150;
-    page.drawImage(image, { x, y, width: 110, height: 110 });
+    const x = 36 + col * cell, y = 842 - 40 - side - r * 150;
+    page.drawImage(image, { x, y, width: side, height: side });
     if (label) for (const [i, line] of label.lines.entries()) regular.draw(page, line, { x, y: y - 5 - label.size - i * label.leading, size: label.size, color: rgb(0.2, 0.2, 0.2) });
     index++;
   }

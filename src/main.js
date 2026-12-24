@@ -7,6 +7,7 @@ import { groups, groupSections, quick, customIcons, aliases, referenceEntries, s
 import { load, save, clearPreferences, cachedFile, currentProfile, listProfiles, createProfile, setProfile, encryptText, decryptText } from './storage.js';
 import { packageFiles } from './tools/files.js';
 import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
+import { datesToEvents, holdsDates, writeCalendar } from './shared/ics.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 import { openShownLink } from './shared/render.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
@@ -220,7 +221,8 @@ function toast(message) {
   }
   node.textContent = message;
   node.hidden = false;
-  notifier = setTimeout(() => { node.hidden = true; }, 3800);
+  // Long messages need more time to read.
+  notifier = setTimeout(() => { node.hidden = true; }, Math.min(Math.max(3800, String(message).length * 60), 15000));
 }
 
 function glyph(group, name, extra = '') {
@@ -1658,20 +1660,6 @@ function guidePage() {
     <section><div><h2>Behind a proxy</h2><p>Put any reverse proxy in front of the Node server. Let it pass on the original Host header, and set <code>LOCALKIT_PASSWORD</code>, because LocalKit cannot tell visitors apart behind it. Prefer HTTPS or localhost origins when you need camera, microphone, serial, or clipboard APIs.</p></div>${icon('network')}</section>
   </div>`;
 }
-function resultDates(text) {
-  const found = [];
-  const months = { january: 0, february: 1, march: 2, april: 3, may: 4, june: 5, july: 6, august: 7, september: 8, october: 9, november: 10, december: 11 };
-  const push = (date, label) => { if (!Number.isNaN(date.getTime()) && found.length < 20) found.push({ date, label: label.trim().slice(0, 60) }); };
-  for (const match of text.matchAll(/(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/g)) push(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4] || 9), Number(match[5] || 0)), match[0]);
-  for (const match of text.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)) push(new Date(Number(match[3]), Number(match[1]) - 1, Number(match[2]), 9, 0), match[0]);
-  for (const match of text.matchAll(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),?\s+(\d{4})\b/gi)) push(new Date(Number(match[3]), months[match[1].toLowerCase()], Number(match[2]), 9, 0), match[0]);
-  return found.sort((a, b) => a.date - b.date);
-}
-function buildIcs(dates) {
-  const stamp = date => `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}T${String(date.getHours()).padStart(2, '0')}${String(date.getMinutes()).padStart(2, '0')}00`;
-  const events = dates.map((entry, i) => ['BEGIN:VEVENT', `UID:localkit-${Date.now()}-${i}@localkit`, `DTSTART:${stamp(entry.date)}`, `DTEND:${stamp(new Date(entry.date.getTime() + 3600000))}`, `SUMMARY:Found in result: ${entry.label.replace(/\r?\n/g, ' ')}`, 'END:VEVENT'].join('\r\n'));
-  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//LocalKit//Result Dates//EN', ...events, 'END:VCALENDAR'].join('\r\n') + '\r\n';
-}
 function enhanceTable(node) {
   const table = node.querySelector('table');
   if (!table) return;
@@ -1716,7 +1704,7 @@ function updateResultButtons(pane) {
   const visible = {
     copy: copyableText(pane.output) != null, 'copy-rich': text != null, 'qr-result': text != null,
     'download-all': files > 1, 'save-folder': files > 1 && 'showDirectoryPicker' in window,
-    'ics-export': Boolean(text && resultDates(text).length),
+    'ics-export': Boolean(text && holdsDates(text)),
   };
   for (const [action, show] of Object.entries(visible)) {
     const button = pane.root.querySelector(`.result-tools [data-action="${action}"]`);
@@ -2674,13 +2662,19 @@ app.addEventListener('click', async event => {
     }
     case 'ics-export': {
       const text = resultText(paneOf(control)?.output);
-      const dates = text ? resultDates(text) : [];
-      if (!dates.length) { toast('No dates found in the result.'); break; }
+      const { events, skipped, unclear, unzoned, shifted } = datesToEvents(text || '');
+      const left = skipped.length ? ` Left out, because the calendar has no such date or time: ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ''}.` : '';
+      if (!events.length) { toast('No dates found in the result.' + left); break; }
       const link = document.createElement('a');
-      link.href = resultURL(new Blob([buildIcs(dates)], { type: 'text/calendar' }));
+      link.href = resultURL(new Blob([writeCalendar(events, { product: 'Result Dates' })], { type: 'text/calendar' }));
       link.download = 'result-dates.ics';
       link.click();
-      toast(`Exported ${dates.length} date(s) as result-dates.ics.`);
+      const notes = [
+        unclear && ` Dates such as ${unclear} were read with the month first.`,
+        unzoned && ` Times such as ${unzoned} were taken as local time, because their zone is not known.`,
+        shifted && ` Times such as ${shifted} were read as one time with its offset from UTC, not as a time range.`,
+      ].filter(Boolean).join('');
+      toast(`Exported ${events.length} date(s) as result-dates.ics.${notes}${left}`);
       break;
     }
     case 'save-folder': {

@@ -108,6 +108,18 @@ export function tidyNumber(value) {
   return Number(value.toPrecision(Math.min(15, Math.max(12, whole + 6))));
 }
 
+// Decimal numbers as whole numbers in units of 10^-places, for sums and products without rounding: 0.1 and 0.25 give
+// { units: [10n, 25n], places: 2 }. fromUnits(10n, 2) is 0.1 again.
+export function decimalUnits(...values) {
+  const parts = values.map(value => {
+    const [digits, exponent = 0] = String(value).split('e'), [whole, fraction = ''] = digits.split('.');
+    return [BigInt(whole + fraction), fraction.length - exponent];
+  });
+  const places = Math.max(0, ...parts.map(([, length]) => length));
+  return { units: parts.map(([digits, length]) => digits * 10n ** BigInt(places - length)), places };
+}
+export const fromUnits = (units, places) => Number(`${units}e${-places}`);
+
 // Copies lists and plain objects and passes every number, BigInt and ExactNumber in them through change().
 export function mapNumbers(value, change, seen = new Map()) {
   if (typeof value === 'number' || typeof value === 'bigint' || value instanceof ExactNumber) return change(value);
