@@ -8,6 +8,7 @@ import { createSecureContext } from 'node:tls';
 import { createHmac, createPrivateKey, randomBytes, randomInt, scrypt, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { dirname, extname, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream';
+import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -122,7 +123,7 @@ const hosts = new Set(['127.0.0.1', '0.0.0.0', state.host]);
 const policy = [
   "default-src 'none'", `script-src 'self' 'wasm-unsafe-eval'${allowCustomTools ? " 'unsafe-eval'" : ''}`, "style-src 'self' 'unsafe-inline'",
   "img-src 'self' blob: data:", "media-src 'self' blob: data:", "font-src 'self' blob: data:",
-  "connect-src 'self' blob: data:", "worker-src 'self' blob:", "frame-src 'self' blob:",
+  "connect-src 'self' blob: data:", "worker-src 'self' blob:", "frame-src 'self' blob:", "manifest-src 'self'",
   "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "object-src 'none'",
 ].join('; ');
 // The page itself may contact only this server. Tools that contact other addresses do it in this worker.
@@ -251,6 +252,13 @@ async function answer(request, response) {
   if (pathname === '/api/bind' || pathname === '/api/server') {
     if (request.method !== 'POST') { response.writeHead(405, { Allow: 'POST' }).end(); return; }
     await answerSettings(request, response, pathname);
+    return;
+  }
+  if (pathname === '/share' && request.method === 'POST') {
+    // The service worker takes what other apps share. Without it, the page opens and asks to share again.
+    request.resume();
+    await finished(request, { writable: false });
+    response.writeHead(303, { Location: '/?shared' }).end();
     return;
   }
   if (!['GET', 'HEAD'].includes(request.method)) {

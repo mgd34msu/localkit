@@ -38,6 +38,8 @@ export const tools = {
     toggle('rerun', 'Run twice for cross references', true),
   ], async ({ input, files, engine, packages, bibliography, makeindex, rerun }, { signal, progress }) => {
     const url = '/busytex';
+    const { needFiles } = await import('../shared/loading.js');
+    await needFiles('TeX', [url + '/busytex_worker.js']);
     const { BusyTexRunner, PdfLatex, XeLatex, LuaLatex } = await import('texlyre-busytex');
     const packagePath = name => url + '/texlive-' + name + '.js';
     const basic = packagePath('basic');

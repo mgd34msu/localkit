@@ -1,77 +1,71 @@
+// The last step of a build: adds the files that Vite does not know, leaves the large engines out of a
+// slim build, removes files of earlier builds, and writes the service worker and build-profile.json.
+import { createReadStream } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { engineOf, engines } from '../src/shared/loading.js';
+
+const profile = process.env.LOCALKIT_PROFILE === 'slim' ? 'slim' : 'full';
+const isAsset = path => path.startsWith('/assets/');
+const list = async () => (await readdir('dist', { recursive: true, withFileTypes: true }))
+  .filter(entry => entry.isFile()).map(entry => `${entry.parentPath.replace(/\\/g, '/').replace(/^dist/, '')}/${entry.name}`).sort();
 
 await mkdir('dist/pdf-assets', { recursive: true });
 for (const directory of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
   await cp('node_modules/pdfjs-dist/' + directory, 'dist/pdf-assets/' + directory, { recursive: true });
 }
+await mkdir('dist/libarchive', { recursive: true });
+for (const name of ['worker-bundle.js', 'libarchive.wasm']) await cp('node_modules/libarchive.js/dist/' + name, 'dist/libarchive/' + name);
 
-const entry = await readFile('dist/index.html', 'utf8');
-const files = await readdir('dist/assets');
-const version = createHash('sha256').update(entry + files.sort().join('\n')).digest('hex').slice(0, 16);
-const preload = ['/', '/favicon.svg', '/manifest.webmanifest', ...Array.from(entry.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g), match => match[1])];
-await writeFile('dist/sw.js', `
-const cacheName = 'localkit-${version}';
-const preload = ${JSON.stringify(preload)};
-self.addEventListener('install', event => {
-  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(preload)).then(() => self.skipWaiting()));
-});
-self.addEventListener('activate', event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('localkit-') && key !== cacheName).map(key => caches.delete(key)))).then(() => self.clients.claim()));
-});
-self.addEventListener('fetch', event => {
-  if (event.request.method !== 'GET' || new URL(event.request.url).origin !== self.location.origin) return;
-  const pathname = new URL(event.request.url).pathname;
-  if (pathname === '/healthz' || pathname.startsWith('/api/')) return;
-  const navigation = event.request.mode === 'navigate';
-  event.respondWith((async () => {
-    const cache = await caches.open(cacheName);
-    const key = navigation ? '/' : event.request;
-    if (!navigation) {
-      const cached = await cache.match(key);
-      if (cached) return cached;
-    }
-    try {
-      const response = await fetch(event.request);
-      if (response.ok) await cache.put(key, response.clone());
-      return response;
-    } catch (error) {
-      return await cache.match(key) || Response.error();
-    }
-  })());
-});
-`);
-
-if (process.env.LOCALKIT_PROFILE !== 'slim') {
-  await mkdir('dist/libarchive', { recursive: true });
-  await cp('node_modules/libarchive.js/dist/worker-bundle.js', 'dist/libarchive/worker-bundle.js');
-  await cp('node_modules/libarchive.js/dist/libarchive.wasm', 'dist/libarchive/libarchive.wasm');
-}
-// Slim profile: drop heavy optional engines (TeX, OCR data, ffmpeg/DuckDB/SQLite wasm).
-// Tools needing them still load but report a load error when run.
-const profile = process.env.LOCALKIT_PROFILE === 'slim' ? 'slim' : 'full';
-const removedEngines = [];
+const removedEngines = profile === 'slim' ? Object.keys(engines) : [];
 if (profile === 'slim') {
-  await rm('dist/busytex', { recursive: true, force: true });
-  await rm('dist/ocr', { recursive: true, force: true });
-  await rm('dist/libarchive', { recursive: true, force: true });
-  for (const name of await readdir('dist/assets')) {
-    if (/ffmpeg-core|duckdb|sql-wasm|emscripten-module|libarchive-.*\.wasm/i.test(name)) {
-      await rm('dist/assets/' + name, { force: true });
-      removedEngines.push(name);
-    }
-  }
+  // The page says which engine is missing when a tool needs one.
+  for (const directory of ['busytex', 'ocr']) await rm('dist/' + directory, { recursive: true, force: true });
+  for (const path of await list()) if (engineOf(path)) await rm('dist' + path);
 }
+
+// Vite keeps the files of earlier builds (emptyOutDir: false) so that open tabs survive a new release.
+// This build consists of the files that its page and their scripts name.
+const present = new Set((await list()).filter(isAsset));
+const entry = (await readFile('dist/index.html', 'utf8')).replace(/\s*<meta name="localkit-build"[^>]*>/, '');
+const assets = [];
+const readNames = text => {
+  for (const [name] of text.matchAll(/[\w.@~-]+\.\w+/g)) {
+    const path = '/assets/' + name;
+    if (present.has(path) && !assets.includes(path)) assets.push(path);
+  }
+};
+readNames(entry);
+for (const path of assets) if (/\.(m?js|css)$/.test(path)) readNames(await readFile('dist' + path, 'utf8'));
+// Files of earlier builds are removed after a day.
+for (const path of present) {
+  if (!assets.includes(path) && (await stat('dist' + path)).mtimeMs < Date.now() - 24 * 60 * 60 * 1000) await rm('dist' + path, { force: true });
+}
+
+// Browsers load a new release when the version differs, so everything that is served counts.
+const others = (await list()).filter(path => !isAsset(path) && !['/index.html', '/sw.js', '/build-profile.json'].includes(path));
 const appVersion = JSON.parse(await readFile('package.json', 'utf8')).version || 'dev';
-await writeFile('dist/build-profile.json', JSON.stringify({ profile, version, appVersion, builtAt: new Date().toISOString(), removedEngines }, null, 2));
-// Builds keep previous hashed chunks (emptyOutDir: false) so open tabs survive a redeploy;
-// prune chunks older than a day so dist does not grow without bound.
-{
-  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  for (const name of await readdir('dist/assets')) {
-    try {
-      const info = await stat('dist/assets/' + name);
-      if (info.isFile() && info.mtimeMs < cutoff) await rm('dist/assets/' + name);
-    } catch { /* already gone */ }
-  }
+const worker = await readFile(new URL('./service-worker.js', import.meta.url), 'utf8');
+const hash = createHash('sha256').update(JSON.stringify([appVersion, entry, worker, [...assets].sort()]));
+const engineHashes = {};
+for (const path of others) {
+  const own = createHash('sha256');
+  for await (const part of createReadStream('dist' + path)) own.update(part);
+  const digest = own.digest('hex');
+  hash.update(`\n${path} ${digest}`);
+  if (engineOf(path)) engineHashes[path] = digest.slice(0, 16);
 }
+const version = hash.digest('hex').slice(0, 16);
+
+const shell = ['/', '/favicon.svg', '/manifest.webmanifest', ...assets.filter(path => entry.includes(path))];
+// Everything a browser keeps after the first visit: all but the large engines, single large files (AVIF
+// and HEIC) and what only an installation needs.
+const isLarge = async path => !['SQLite', undefined].includes(engineOf(path)) || (await stat('dist' + path)).size > 2e6;
+const keep = [];
+for (const path of [...assets, ...others]) {
+  if (!shell.includes(path) && !/\/(LICENSE[^/]*|icon-\d+\.png)$/.test(path) && !await isLarge(path)) keep.push(path);
+}
+const constants = { cacheName: 'localkit-' + version, shell, keep, assets, engines: engineHashes };
+await writeFile('dist/sw.js', Object.entries(constants).map(([name, value]) => `const ${name} = ${JSON.stringify(value)};\n`).join('') + worker);
+await writeFile('dist/index.html', entry.replace(/\s*<\/head>/, `\n  <meta name="localkit-build" content="${version}" data-left-out="${removedEngines}">$&`));
+await writeFile('dist/build-profile.json', JSON.stringify({ profile, version, appVersion, builtAt: new Date().toISOString(), removedEngines }, null, 2));

@@ -6,6 +6,7 @@ import { load, save, encryptText, decryptText } from './storage.js';
 import { makeAutosaver, stopAutosave, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { icon } from './icons.js';
 import { characters } from './shared/words.js';
+import { showLoadProblem } from './shared/loading.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, estimateTempo, guitarChord, pitchOf } from './shared/music.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
 import { bindMenus, copyAndSay, esc, fileLinks, fileOpener, layerOpen, onFiles, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
@@ -208,11 +209,13 @@ export function mountWidget(host, widget, pendingFiles) {
     return host => {
       let inner = null;
       let cancelled = false;
-      const restored = Promise.resolve()
-        .then(loadModule)
-        .then(module => { if (!cancelled) { inner = module[mountName](host); enhanceDockPanels(host); } })
-        .catch(error => { console.error('Studio failed to load', error); if (!cancelled) host.innerHTML = '<p role="alert">Studio failed to load.</p>'; })
-        .then(() => inner?.restored);
+      const restored = new Promise(done => {
+        const load = () => Promise.resolve()
+          .then(loadModule)
+          .then(module => { if (!cancelled) { host.replaceChildren(); inner = module[mountName](host); enhanceDockPanels(host); } done(inner?.restored); })
+          .catch(error => { console.error('Studio failed to load', error); if (!cancelled) showLoadProblem(host, error, load); });
+        load();
+      });
       const leave = () => {
         cancelled = true;
         const mounted = inner;

@@ -16,6 +16,7 @@ import { changedSettings, describeChange, lastingNotes, listensOn } from './shar
 import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, collectValues, customFields, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
 import { resultText, resultNotes, handover } from './shared/results.js';
+import { loadProblem, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = withRemovedNotes(Object.assign({}, ...Object.values(modules).filter(Boolean)));
@@ -533,7 +534,7 @@ function showServerInfo(info) {
   serverPage.info = info;
   const show = (name, text) => { const node = document.querySelector(`[data-${name}]`); if (node) node.textContent = text; };
   const change = (name, values) => { const node = document.querySelector(`[data-${name}]`); if (node) Object.assign(node, values); };
-  show('admin-status', `Version ${info.version} · profile ${info.profile} · listening on ${listensOn(info)} · up ${Math.floor(info.uptimeSec / 60)} min · ${info.requests} requests · ${(info.bytesServed / 1048576).toFixed(1)} MB served`);
+  show('admin-status', `Version ${info.appVersion || 'unknown'} (build ${info.version}) · profile ${info.profile} · listening on ${listensOn(info)} · up ${Math.floor(info.uptimeSec / 60)} min · ${info.requests} requests · ${(info.bytesServed / 1048576).toFixed(1)} MB served`);
   show('bind-current', `Currently listening on ${listensOn(info)}.`);
   const select = document.querySelector('[data-bind-select]');
   if (select) {
@@ -556,7 +557,7 @@ function showServerInfo(info) {
   show('tls-status', info.httpsProblem ? `HTTPS is switched on but could not start. ${info.httpsProblem}` : info.httpsEnabled ? `HTTPS on :${info.httpsPort}${info.tlsHasCert ? ' with certificate' : ''}.` : info.tlsHasCert ? 'Certificate saved; HTTPS is off.' : 'HTTPS is off; no certificate saved.');
   const paths = document.querySelector('[data-admin-paths]');
   if (paths) paths.innerHTML = info.topPaths?.length ? `<pre class="text-output">${esc(info.topPaths.map(([p, n]) => `${n}\t${p}`).join('\n'))}</pre>` : '<p>None yet.</p>';
-  show('admin-profile', info.removedEngines?.length ? `${info.profile} build. Engines not bundled: ${info.removedEngines.join(', ')}. Tools needing them report a load error.` : `${info.profile} build, all bundled engines present. Rebuild with LOCALKIT_PROFILE=slim npm run build for a lite instance.`);
+  show('admin-profile', info.removedEngines?.length ? `${info.profile} build. Engines not included: ${info.removedEngines.join(', ')}. Tools that need one of them say so when they run.` : `${info.profile} build, all bundled engines present. Rebuild with LOCALKIT_PROFILE=slim npm run build for a lite instance.`);
 }
 // After a new port, the link to the new address is the only way there, so it stays beside every later message.
 function showServerNotice(notice) {
@@ -907,8 +908,9 @@ function wireRecipesPage() {
       }
       toast(`Recipe finished: ${recipe.title || 'Untitled'}`);
     } catch (error) {
-      log(`Failed: ${error?.message || error}`);
-      toast(`Recipe failed: ${error?.message || error}`);
+      const message = explainFailure(error);
+      log(`Failed: ${message}`);
+      toast(`Recipe failed: ${message}`);
     } finally {
       recipeAbort = null;
       stopButton.hidden = true;
@@ -1649,10 +1651,10 @@ function galleryPage() {
 function guidePage() {
   return heading('Self-host guide', 'Run LocalKit on your own network.') + `<div class="settings-list info-list">
     <section><div><h2>Run it</h2><p><code>npm install</code>, then <code>npm run build</code> and <code>node server.mjs</code>. The server listens on <code>PORT</code> (default 8318) and <code>HOST</code> (default 0.0.0.0). Set <code>HTTPS_PORT</code> (default 443), <code>TLS_CERT</code>, and <code>TLS_KEY</code> to serve HTTPS too, or put the same keys in a <code>.env</code> file next to server.mjs. Bind, ports, and uploaded certificates can also be changed live in Settings under Server &amp; HTTPS. While no password is set, a change from another device needs the setup code from the server log. Check <code>/healthz</code> and the Server admin page in the sidebar for build profile and cache status.</p></div>${icon('server')}</section>
-    <section><div><h2>Slim builds</h2><p>Set <code>LOCALKIT_PROFILE=slim</code> before building to drop the TeX, OCR, libarchive, ffmpeg, DuckDB, and SQLite payloads for low-power hosts. Affected tools show a load error instead of failing silently.</p></div>${icon('zap')}</section>
+    <section><div><h2>Slim builds</h2><p>Set <code>LOCALKIT_PROFILE=slim</code> before building to leave out the TeX, OCR, FFmpeg, DuckDB, and SQLite engines on low-power hosts. Tools that need one of them say so when they run.</p></div>${icon('zap')}</section>
     <section><div><h2>Profiles and data</h2><p>Everything user-specific (favorites, presets, history, file copies) lives in browser storage for this origin, scoped by profile. Keep serving the same origin to keep data, or export a profile backup from Settings.</p></div>${icon('lock')}</section>
     <section><div><h2>Custom tools</h2><p>Tools you define run arbitrary JavaScript in the page, so they stay off unless the server starts with <code>LOCALKIT_ALLOW_CUSTOM_TOOLS=1</code>. Import definitions from the Custom tools section in Settings.</p></div>${icon('terminal')}</section>
-    <section><div><h2>Offline and PWA</h2><p>After the first load the service worker caches the app shell and engines. Install LocalKit as an app, or share a file or link straight into it from another app.</p></div>${icon('download')}</section>
+    <section><div><h2>Offline and PWA</h2><p>On localhost or HTTPS, the browser keeps LocalKit for offline use: after the first visit it loads the app, the tools and the Studios in the background (about 25 MB, if there is enough free space). The large engines (TeX, OCR, FFmpeg, DuckDB, HEIC, AVIF) are kept once you have used them. You can install LocalKit as an app from the browser's menu. In browsers that support it, other apps can then share files, links and text to LocalKit.</p></div>${icon('download')}</section>
     <section><div><h2>Behind a proxy</h2><p>Put any reverse proxy in front of the Node server. Let it pass on the original Host header, and set <code>LOCALKIT_PASSWORD</code>, because LocalKit cannot tell visitors apart behind it. Prefer HTTPS or localhost origins when you need camera, microphone, serial, or clipboard APIs.</p></div>${icon('network')}</section>
   </div>`;
 }
@@ -1926,17 +1928,22 @@ async function feedNextPane(pane, { pressed = false, keep = false, added = false
 // replace what is being edited there, and Studios save that by themselves. A widget that was only just added is empty.
 function wireWidget(pane, files) {
   const host = pane.root.querySelector('#tool-widget');
-  const mounted = import('./widgets.js').then(module => {
-    if (!pane.closed) pane.cleanup = module.mountWidget(host, pane.item.widget, pane.secretInput ? null : files);
-    return module;
+  // Ends when the widget is there, also if that takes a 'Try again'. What is given to it until then waits.
+  const mounted = new Promise(done => {
+    const load = () => import('./widgets.js').then(module => {
+      if (!pane.closed) {
+        host.replaceChildren();
+        pane.cleanup = module.mountWidget(host, pane.item.widget, pane.secretInput ? null : files);
+      }
+      done(module);
+    }).catch(error => { if (!pane.closed) showLoadProblem(host, error, load); });
+    load();
   });
-  mounted.catch(error => { if (!pane.closed) toast(error.message); });
   // Studios save what they hold by themselves. That stops before they open the result of a tool for passwords or keys.
   async function open(given, secret) {
     withdraw();
     pane.secretInput ||= secret;
-    const module = await mounted.catch(() => null);
-    if (!module) return true;
+    const module = await mounted;
     const opened = given.length > 0 && canReceive(pane.item) && await module.feedWidget(host, given, { closed: () => pane.closed, stopSaving: pane.secretInput ? pane.item.widget : '', restored: pane.cleanup?.restored });
     if (opened && pane.secretInput && pane.item.group === 'studios' && !pane.root.querySelector('.not-kept')) {
       host.insertAdjacentHTML('beforebegin', `<p class="muted not-kept" role="status">Autosave is off, because ${esc(pane.item.name)} was given the result of a tool for passwords, keys or encrypted data. Download your work to keep it.</p>`);
@@ -1952,9 +1959,9 @@ function wireWidget(pane, files) {
   async function offer(result) {
     const next = waiting = { ...result, line: waiting?.line };
     const over = () => pane.closed || waiting !== next;
-    const module = await mounted.catch(() => null);
-    const usable = Boolean(module && next.given.length && canReceive(pane.item) && await module.inputFor(host, next.given, over));
-    if (!module || over() || next.line?.dataset.offer === String(usable)) return;
+    const module = await mounted;
+    const usable = Boolean(next.given.length && canReceive(pane.item) && await module.inputFor(host, next.given, over));
+    if (over() || next.line?.dataset.offer === String(usable)) return;
     next.line?.remove();
     next.line = document.createElement('p');
     next.line.className = 'result-offer';
@@ -2027,16 +2034,6 @@ function wireForm(pane, pending) {
     if (files.length) pane.secretText = pane.secretInput; // Its text is shown in the box.
     fileChanged();
   }
-  // A redeploy replaces hashed chunks; an already-open tab can then fail a dynamic import.
-  // Reload once into the new build instead of leaving a dead tool error on screen.
-  const reloadForStaleChunk = error => {
-    if (!/dynamically imported module|error loading dynamically|Failed to fetch.*\.js/i.test(String(error?.message || error || ''))) return false;
-    const last = Number(sessionStorage.getItem('lk-chunk-reload') || 0);
-    if (Date.now() - last < 60000) return false;
-    sessionStorage.setItem('lk-chunk-reload', String(Date.now()));
-    location.reload();
-    return true;
-  };
   // The user can stop a run that takes long. What the tool still returns after that is ignored.
   stopButton?.addEventListener('click', () => {
     const unfinished = !shown;
@@ -2130,8 +2127,8 @@ function wireForm(pane, pending) {
         });
       }
     } catch (error) {
-      if (!current() || reloadForStaleChunk(error)) return;
-      showProblem(pane, error.message || error, pressed);
+      if (!current()) return;
+      showProblem(pane, explainFailure(error), pressed);
       shown = true;
       markOutdated(pane.index + 1, `${item.name} has no result for its current input. This result is for earlier input.`);
     } finally {
@@ -2723,7 +2720,7 @@ app.addEventListener('click', async event => {
           const { data } = await worker.recognize(blob);
           if (!pane.closed) pane.show({ text: data.text || '(no text recognized)' }, { pressed: true });
         } finally { await worker.terminate().catch(() => {}); }
-      } catch (error) { if (error?.name !== 'NotAllowedError') toast('Screen OCR failed: ' + (error?.message || error)); }
+      } catch (error) { if (error?.name !== 'NotAllowedError') toast('Screen OCR failed: ' + explainFailure(error)); }
       break;
     }
     case 'collapse':
@@ -3465,12 +3462,29 @@ addEventListener('beforeprint', () => {
   document.body.classList.remove('is-measured');
 });
 addEventListener('afterprint', () => { for (const node of document.querySelectorAll('.breaks-words')) node.classList.remove('breaks-words'); });
-window.addEventListener('vite:preloadError', () => {
-  const last = Number(sessionStorage.getItem('lk-chunk-reload') || 0);
-  if (Date.now() - last >= 60000) {
-    sessionStorage.setItem('lk-chunk-reload', String(Date.now()));
-    location.reload();
-  }
+// The text of an error. When a part of LocalKit could not be loaded, it names the part.
+function explainFailure(error) {
+  const problem = loadProblem(error, pageBuild().leftOut);
+  if (problem) void reloadIfReplaced();
+  return problem || String(error?.message || error);
+}
+// A new release can remove the files that an open tab still needs. Only then the page is loaded again,
+// because that clears the chosen files.
+async function reloadIfReplaced() {
+  if (Date.now() - Number(sessionStorage.getItem('lk-chunk-reload') || 0) < 60000 || !await isReplaced()) return;
+  sessionStorage.setItem('lk-chunk-reload', String(Date.now()));
+  sessionStorage.setItem('lk-reloaded', '1');
+  location.reload();
+}
+async function isReplaced() {
+  const { version } = pageBuild();
+  const offered = version && (await serverBuild())?.version;
+  return Boolean(offered && offered !== version);
+}
+// Vite reports every import that fails here before the code that asked for it gets the error.
+window.addEventListener('vite:preloadError', ({ payload }) => {
+  const message = explainFailure(payload);
+  try { payload.message = message; } catch { /* the original text stays */ }
 });
 let jkIndex = -1;
 window.addEventListener('keydown', event => {
@@ -3502,6 +3516,23 @@ document.addEventListener('click', event => {
   if (event.target.closest('[data-create-go], [data-create]')) setTimeout(() => window.scrollTo(0, 0), 80);
 });
 window.addEventListener('pagehide', () => { for (const pane of panes) pane.save?.(); });
+// What another app shared, from the service worker, or null.
+function takeShare() {
+  const worker = navigator.serviceWorker?.controller;
+  if (!worker) return Promise.resolve(null);
+  return new Promise(done => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => done(data);
+    worker.postMessage('shared', [port2]);
+  });
+}
+function openShare({ title = '', text = '', url = '', files = [] }) {
+  if (files.length) { void intake(files); return; }
+  if (url && !text.trim()) { navigate('url-parser', { text: url }); return; }
+  // Some apps repeat the title or the address in the text.
+  const all = [text.includes(title) ? '' : title, text, text.includes(url) ? '' : url].filter(part => part.trim()).join('\n');
+  if (all) navigate('text-analyzer', { text: all });
+}
 window.addEventListener('hashchange', () => {
   state.mobileNav = false;
   document.querySelector('.secrets-dialog')?.close('cancel');
@@ -3538,11 +3569,11 @@ try {
 render();
 if (secretsRemoved) toast('Passwords and keys are no longer stored. They were removed from your presets and recipes.');
 {
-  const shared = new URLSearchParams(location.search);
-  const sharedText = shared.get('text') || shared.get('title') || shared.get('url');
-  if (sharedText) {
+  const query = new URLSearchParams(location.search);
+  if (['shared', 'title', 'text', 'url'].some(name => query.has(name))) {
     history.replaceState({}, '', location.pathname + location.hash);
-    navigate(shared.get('url') && !shared.get('text') ? 'url-parser' : 'text-analyzer', { text: sharedText });
+    if (query.has('shared')) void takeShare().then(share => share ? openShare(share) : toast('Nothing arrived. Please share it again.'));
+    else openShare(Object.fromEntries(query));
   }
   if ('launchQueue' in window) {
     window.launchQueue.setConsumer(async params => {
@@ -3553,13 +3584,17 @@ if (secretsRemoved) toast('Passwords and keys are no longer stored. They were re
     });
   }
 }
+if (sessionStorage.getItem('lk-reloaded')) {
+  sessionStorage.removeItem('lk-reloaded');
+  toast('LocalKit was updated, so this page was loaded again. If you had chosen files, choose them again.');
+}
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  const hadController = Boolean(navigator.serviceWorker.controller);
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController || sessionStorage.getItem('lk-update-toast')) return;
-    sessionStorage.setItem('lk-update-toast', '1');
+  const keepForOffline = () => navigator.serviceWorker.ready.then(({ active }) => active.postMessage('keep'));
+  navigator.serviceWorker.addEventListener('controllerchange', async () => {
+    void keepForOffline();
+    if (!await isReplaced()) return;
     navigator.setAppBadge?.(1).catch(() => {});
     toast('LocalKit was updated. Reload the page to use the new version.');
   });
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker.register('/sw.js').then(keepForOffline).catch(() => {});
 }

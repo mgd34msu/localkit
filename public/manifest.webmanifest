@@ -8,24 +8,43 @@
   "background_color": "#131615",
   "theme_color": "#131615",
   "icons": [
-    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
   ],
   "share_target": {
-    "action": "/",
-    "method": "GET",
-    "params": { "title": "title", "text": "text", "url": "url" }
+    "action": "/share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": { "title": "title", "text": "text", "url": "url", "files": [{ "name": "files", "accept": ["*/*"] }] }
   },
   "file_handlers": [
     {
       "action": "/",
-      "accept": [
-        { "mimeType": "application/pdf", "extensions": [".pdf"] },
-        { "mimeType": "image/*", "extensions": [".png", ".jpg", ".jpeg", ".webp", ".avif", ".svg", ".gif"] },
-        { "mimeType": "text/*", "extensions": [".txt", ".md", ".csv", ".json", ".yaml", ".yml", ".xml", ".toml"] },
-        { "mimeType": "application/zip", "extensions": [".zip"] },
-        { "mimeType": "audio/*", "extensions": [".mp3", ".wav", ".ogg", ".m4a"] },
-        { "mimeType": "video/*", "extensions": [".mp4", ".webm", ".mov"] }
-      ]
+      "accept": {
+        "application/pdf": [".pdf"],
+        "image/png": [".png"],
+        "image/jpeg": [".jpg", ".jpeg"],
+        "image/webp": [".webp"],
+        "image/avif": [".avif"],
+        "image/svg+xml": [".svg"],
+        "image/gif": [".gif"],
+        "text/plain": [".txt"],
+        "text/markdown": [".md"],
+        "text/csv": [".csv"],
+        "application/json": [".json"],
+        "application/yaml": [".yaml", ".yml"],
+        "application/xml": [".xml"],
+        "application/toml": [".toml"],
+        "application/zip": [".zip"],
+        "audio/mpeg": [".mp3"],
+        "audio/wav": [".wav"],
+        "audio/ogg": [".ogg"],
+        "audio/mp4": [".m4a"],
+        "video/mp4": [".mp4"],
+        "video/webm": [".webm"],
+        "video/quicktime": [".mov"]
+      }
     }
   ],
   "shortcuts": [

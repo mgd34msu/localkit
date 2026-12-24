@@ -100,6 +100,8 @@ async function readArchive(file) {
     if (!end.some((byte, i) => byte === 0x50 && end[i + 1] === 0x4b && end[i + 2] === 5 && end[i + 3] === 6)) throw new Error('This ZIP archive is cut off: the list of files at its end is missing.');
     listed = await zipList(file);
   }
+  const { needFiles } = await import('../shared/loading.js');
+  await needFiles('The archive engine', ['/libarchive/worker-bundle.js', '/libarchive/libarchive.wasm']);
   const { Archive } = await import('libarchive.js');
   Archive.init({ workerUrl: '/libarchive/worker-bundle.js' });
   const archive = await Archive.open(file);
