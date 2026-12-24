@@ -7,7 +7,8 @@ import { readSVG, rememberRemoved, svgText, withSize } from '../shared/svg.js';
 import { iconImages } from '../shared/icons.js';
 import { tiffPage, tiffPages } from '../shared/pictures.js';
 import { flattenLayers, psdNotes, readPsdFile } from '../shared/psd.js';
-import { text, field, files, lines, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64, asSecret } from './schema.js';
+import { text, field, files, lines, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64, asSecret, usedWith } from './schema.js';
+import { untilStopped } from '../shared/stop.js';
 
 export const tools = {};
 const imageFiles = files('image/*,.heic,.heif,.avif,.svg,.ico');
@@ -1297,7 +1298,7 @@ const decode83 = value => {
 const srgbToLinear = v => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
 const linearToSrgb = v => { const c = clamp(v, 0, 1); return Math.floor((c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) * 255 + 0.5); };
 const signedPower = (value, power) => Math.sign(value) * Math.abs(value) ** power;
-tools['blurhash'] = tool('Encode an image to a BlurHash string, or decode a BlurHash string to a placeholder image.', [choice('mode', 'Mode', ['Encode image', 'Decode BlurHash']), files('image/*', false, 'Choose an image'), text('hash', 'BlurHash string', 'LEHV6nWB2yk8pyo0adR*.7kCMdnj'), number('componentsX', 'Components X (encode)', 4, { min: 1, max: 9 }), number('componentsY', 'Components Y (encode)', 3, { min: 1, max: 9 }), number('width', 'Width (decode)', 128, { min: 4, max: 4096 }), number('height', 'Height (decode)', 96, { min: 4, max: 4096 })], async ({ mode, files: chosen, hash, componentsX, componentsY, width, height }) => {
+tools['blurhash'] = tool('Encode an image to a BlurHash string, or decode a BlurHash string to a placeholder image.', [choice('mode', 'Mode', ['Encode image', 'Decode BlurHash']), usedWith({ mode: 'Encode image' }, files('image/*', false, 'Choose an image')), usedWith({ mode: 'Decode BlurHash' }, text('hash', 'BlurHash string', 'LEHV6nWB2yk8pyo0adR*.7kCMdnj')), number('componentsX', 'Components X (encode)', 4, { min: 1, max: 9 }), number('componentsY', 'Components Y (encode)', 3, { min: 1, max: 9 }), number('width', 'Width (decode)', 128, { min: 4, max: 4096 }), number('height', 'Height (decode)', 96, { min: 4, max: 4096 })], async ({ mode, files: chosen, hash, componentsX, componentsY, width, height }) => {
   if (mode === 'Decode BlurHash') {
     const value = hash.trim();
     if (value.length < 6) throw new Error('BlurHash string is too short.');
@@ -1643,9 +1644,9 @@ tools['thumbnail-ab-sheet'] = tool('Lay thumbnail variants A, B, C… on one com
   return imageResult(canvas, 'thumbnail-ab-sheet');
 });
 
-tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local English engine (no uploads).', [choice('mode', 'Mode', ['Image', 'Scanned PDF']), imageFiles, files('application/pdf,.pdf', false, 'Or choose a scanned PDF', 'pdfFile'), field('password', 'PDF password (if required)', '', 'password', { optional: true }), toggle('upscale', 'Upscale small images 2x for accuracy', true)], async ({ mode, files, pdfFile, password, upscale }, { progress }) => {
+tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local English engine (no uploads).', [choice('mode', 'Mode', ['Image', 'Scanned PDF']), usedWith({ mode: 'Image' }, imageFiles), usedWith({ mode: 'Scanned PDF' }, files('application/pdf,.pdf', false, 'Or choose a scanned PDF', 'pdfFile')), field('password', 'PDF password (if required)', '', 'password', { optional: true }), toggle('upscale', 'Upscale small images 2x for accuracy', true)], async ({ mode, files, pdfFile, password, upscale }, { signal, progress }) => {
   const { default: Tesseract } = await import('tesseract.js');
-  const worker = await Tesseract.createWorker('eng', 1, {
+  const starting = Tesseract.createWorker('eng', 1, {
     workerPath: '/ocr/worker.min.js',
     corePath: '/ocr',
     langPath: '/ocr',
@@ -1653,7 +1654,10 @@ tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local Engl
     cacheMethod: 'none',
     logger: message => { if (message.status) progress?.(`OCR: ${message.status} (${Math.round((message.progress || 0) * 100)}%)`); },
   });
+  // Recognition cannot be interrupted. Ending the engine is what stops it.
+  const read = work => untilStopped(work, signal);
   try {
+    const worker = await read(starting);
     const pages = [];
     if (mode === 'Scanned PDF') {
       const file = requireFile(pdfFile, 'scanned PDF');
@@ -1662,7 +1666,7 @@ tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local Engl
       try {
         for (let index = 0; index < view.numPages; index++) {
           progress?.(`Rendering page ${index + 1} of ${view.numPages}…`);
-          const { canvas } = await renderPage(view, index, 2.5);
+          const { canvas } = await read(renderPage(view, index, 2.5));
           pages.push(canvas);
         }
       } finally { await view.loadingTask.destroy().catch(() => {}); }
@@ -1684,14 +1688,14 @@ tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local Engl
     const confidences = [];
     for (const [index, canvas] of pages.entries()) {
       progress?.(`Reading page ${index + 1} of ${pages.length}…`);
-      const { data } = await worker.recognize(canvas);
+      const { data } = await read(worker.recognize(canvas));
       texts.push(data.text.trim());
       confidences.push(data.confidence);
     }
     const text = texts.join('\n\n') + '\n';
     const average = confidences.length ? Math.round(confidences.reduce((sum, value) => sum + value, 0) / confidences.length) : 0;
     return { stats: { Pages: pages.length, 'Mean confidence (%)': average }, text: text.trim() ? text : '(No text was recognized. Try a sharper scan or upscale.)', files: [download(((mode === 'Scanned PDF' ? pdfFile?.[0]?.name : files?.[0]?.name) || 'ocr-result').replace(/\.[^.]+$/, '') + '-ocr.txt', text.trim() ? text : '(No text was recognized. Try a sharper scan or upscale.)\n', 'text/plain')], note: 'English only. Language data and engines are served locally from /ocr.' };
-  } finally { await worker.terminate().catch(() => {}); }
+  } finally { void starting.then(worker => worker.terminate()).catch(() => {}); }
 });
 const pngCrcTable = (() => {
   const table = new Uint32Array(256);

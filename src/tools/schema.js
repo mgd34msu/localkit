@@ -11,6 +11,9 @@ export const color = (id, label, value = '#d3f578') => field(id, label, value, '
 export const choice = (id, label, options, value = Array.isArray(options[0]) ? options[0][0] : options[0]) => ({ id, label, options, value, type: 'select' });
 export const toggle = (id, label, value = false) => field(id, label, value, 'checkbox');
 export const files = (accept = '', multiple = false, label = multiple ? 'Choose files' : 'Choose a file', id = 'files') => ({ id, label, accept, multiple, type: 'files' });
+// A field that a tool uses only with a certain choice, such as { mode: 'ZIP archive' }. Choosing a file for the field, or
+// passing something on to it, sets that choice.
+export const usedWith = (when, entry) => ({ ...entry, when });
 export const asSecret = entry => ({ ...entry, secret: true });
 // run(values, { signal, progress }) returns a string or any of these parts:
 //   text, stats, table, tree, diff, swatches, html, preview, canvas, chart, files

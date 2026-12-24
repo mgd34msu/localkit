@@ -1,4 +1,4 @@
-import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, asHex, basename, encoder, fromHex } from './schema.js';
+import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, asHex, basename, encoder, fromHex, usedWith } from './schema.js';
 import { pathsInFolder, splitName, uniqueNames } from '../shared/file-names.js';
 
 export const tools = {};
@@ -413,7 +413,7 @@ tools['checksum-manifest'] = tool('Generate a SHA256SUMS manifest, or verify fil
   const rows = checked.map(row => [row.name, row.hash, row.status === 'Mismatch' ? 'MISMATCH' : row.status]);
   return { note, stats: { Entries: rows.length, OK: rows.filter(row => row[2] === 'OK').length, Problems: rows.filter(row => row[2] !== 'OK').length }, table: { headers: ['File', 'Expected SHA-256', 'Result'], rows }, text: rows.some(row => row[2] !== 'OK') ? undefined : 'Every file matches the manifest.' };
 });
-tools['tar-tool'] = tool('Create or browse TAR and TAR.GZ archives.', [choice('mode', 'Mode', ['Create', 'Browse']), multi, files('.tar,.tar.gz,.tgz', false, 'Archive to browse', 'archiveFile'), toggle('gzip', 'Gzip the archive (create mode)', true), field('name', 'Archive name', 'archive')], async ({ mode, files, archiveFile, gzip, name }, { progress }) => {
+tools['tar-tool'] = tool('Create or browse TAR and TAR.GZ archives.', [choice('mode', 'Mode', ['Create', 'Browse']), usedWith({ mode: 'Create' }, multi), usedWith({ mode: 'Browse' }, files('.tar,.tar.gz,.tgz', false, 'Archive to browse', 'archiveFile')), toggle('gzip', 'Gzip the archive (create mode)', true), field('name', 'Archive name', 'archive')], async ({ mode, files, archiveFile, gzip, name }, { progress }) => {
   if (mode === 'Browse') {
     const { entries, notes } = await readTarFile(requireFile(archiveFile, 'TAR archive'));
     const { kept, note } = withinLimit(entries.filter(entry => entry.read));

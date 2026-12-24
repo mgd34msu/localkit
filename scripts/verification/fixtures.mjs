@@ -227,6 +227,8 @@ export async function makeFixtures(directory) {
     'fixture.txt': 'Synthetic archive file',
     'folder/picture.png': new Blob([await readFile(path('chart.png'))]),
   });
+  // The example key from the AWS documentation.
+  await zip('leaked-key.zip', { 'settings.txt': 'aws_key = AKIAIOSFODNN7EXAMPLE\n', 'fixture.txt': 'Synthetic archive file' });
   await zip('word.docx', {
     '_rels/.rels':
       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',

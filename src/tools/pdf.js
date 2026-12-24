@@ -1282,7 +1282,7 @@ tools['rtf-converter'] = tool('Convert an RTF file to text or PDF.', [files('.rt
   const note = [leftOutNote(counts), unread.length && `Some letters may be wrong, because this browser cannot read the character set ${unread.join(', ')} of this file.`].filter(Boolean).join(' ');
   return documentResult(file, { blocks, note }, options, signal);
 });
-tools['epub-builder'] = tool('Build a valid EPUB 3 book from Markdown chapters and an optional cover image.', [text('title', 'Book title', 'My Book'), text('author', 'Author', 'LocalKit'), text('chapters', 'Chapters (Markdown, each # heading starts a chapter)', '# Chapter One\n\nHello from LocalKit.\n\n# Chapter Two\n\nA second chapter.'), files('image/*,.svg', false, 'Cover image (optional)', 'cover'), field('language', 'Language code (blank to go by the alphabet)', '', 'text', { placeholder: 'en, de, pt-BR' })], async ({ title, author, chapters, cover, language }) => {
+tools['epub-builder'] = tool('Build a valid EPUB 3 book from Markdown chapters and an optional cover image.', [text('title', 'Book title', 'My Book'), text('author', 'Author', 'LocalKit'), { ...text('chapters', 'Chapters (Markdown, each # heading starts a chapter)', '# Chapter One\n\nHello from LocalKit.\n\n# Chapter Two\n\nA second chapter.'), receives: true }, files('image/*,.svg', false, 'Cover image (optional)', 'cover'), field('language', 'Language code (blank to go by the alphabet)', '', 'text', { placeholder: 'en, de, pt-BR' })], async ({ title, author, chapters, cover, language }) => {
   const { languageOf, makeEpub } = await import('../shared/epub.js');
   const name = title.replace(/\s+/g, ' ').trim() || 'Untitled', stated = (language || '').trim();
   let tongue;

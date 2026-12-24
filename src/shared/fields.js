@@ -28,14 +28,17 @@ export function collectValues(fields, entered) {
 export const customFields = fields => Array.isArray(fields) ? fields.map(field => field?.type === 'number' && [undefined, null, ''].includes(field.value) ? { optional: true, ...field } : field) : [];
 
 const mapNumbers = (fields, values, change) => Object.fromEntries(Object.entries(values || {})
-  .map(([id, value]) => [id, fields?.find(field => field.id === id)?.type === 'number' ? change(value) : value]));
+  .map(([id]) => [id, fields?.find(field => field.id === id)]).map(([id, field]) => [id, field?.type === 'number' ? change(values[id], field) : values[id]]));
 // A recipe step stores a number that the user cleared as null, and running the step asks for it. Version 1.1.0 stored
-// '' and ran the step with 0, so '' in a stored step means 0. toStep() takes entered values, fromStep() returns them.
+// '' and ran the step with 0, so '' in a stored step means 0, or the default value where a tool needs more than 0.
+// toStep() takes entered values, fromStep() returns them.
 export const toStep = (fields, entered) => mapNumbers(fields, entered, value => value === '' ? null : value);
-export const fromStep = (fields, stored) => mapNumbers(fields, stored, value => value === '' ? 0 : value ?? '');
+export const fromStep = (fields, stored) => mapNumbers(fields, stored, (value, { min, value: standard }) => value === '' ? min > 0 && standard !== '' ? standard ?? '' : 0 : value ?? '');
 
-// The text field that receives text from another tool.
-export const mainTextField = fields => fields.find(field => field.type === 'textarea') || fields.find(field => field.type === 'text');
+// The text field that receives text from another tool: the one that says so with `receives`, the address or host that a
+// tool is about, or its first text area.
+const SUBJECTS = ['url', 'domain', 'host', 'commonName', 'endpoint'];
+export const mainTextField = fields => fields.find(field => field.receives) || fields.find(field => field.type === 'textarea' || field.type === 'text' && SUBJECTS.includes(field.id) && fields.some(other => other.type === 'textarea')) || fields.find(field => field.type === 'text');
 // The file field whose file a tool reads instead of the text in its main text field, such as 'Open Markdown file'.
 // Undefined if the tool uses both (a logo in a QR code), or if a choice such as 'File to Base64' decides.
 export function fileInsteadOfText(fields) {

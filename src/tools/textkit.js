@@ -1,4 +1,4 @@
-import { text, field, files, number, choice, toggle, tool, download, lines, utf8, toBase64, fromBase64 } from './schema.js';
+import { text, field, files, number, choice, toggle, tool, download, lines, utf8, toBase64, fromBase64, usedWith } from './schema.js';
 import { typed } from '../shared/quote.js';
 import { composeFile, readDockerRun } from '../shared/docker.js';
 import { characters, UNSPACED } from '../shared/words.js';
@@ -127,7 +127,7 @@ tools['string-escape'] = tool('Escape text into \\u, \\x, octal, or JSON-string 
 // --- Base64 file converter ---
 tools['base64-file-converter'] = tool('Convert a file to Base64 text, or decode Base64 back to a file.', [
   choice('mode', 'Direction', ['File to Base64', 'Base64 to File']),
-  text('input', 'Base64 (for decoding)', ''), files('', false, 'Choose a file (for encoding)'),
+  usedWith({ mode: 'Base64 to File' }, text('input', 'Base64 (for decoding)', '')), usedWith({ mode: 'File to Base64' }, files('', false, 'Choose a file (for encoding)')),
   field('fileName', 'Output file name (decoding)', 'decoded.bin'),
 ], async ({ mode, input, files: chosen, fileName }) => {
   if (mode === 'File to Base64') {

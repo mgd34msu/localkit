@@ -23,6 +23,7 @@ import { changedSettings, describeChange, lastingNotes, listensOn } from './shar
 import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, collectValues, customFields, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
 import { resultText, resultNotes, handover } from './shared/results.js';
+import { choiceFor, fillStep, place, resultFiles, runSteps, StepError, stepName, stepTextField, worksOnText } from './shared/recipes.js';
 import { loadProblem, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
 import { createToolSearch, fileTypeIndex } from './shared/search.js';
 
@@ -150,7 +151,7 @@ const storedState = () => ({
 const state = {
   ...storedState(),
   mobileNav: false, pending: null,
-  runHistory: [], pinned: null, pendingDiff: false, autoChain: null,
+  runHistory: [], pinned: null, pendingDiff: false,
 };
 
 const toolHref = id => '#/tool/' + encodeURIComponent(id);
@@ -166,7 +167,9 @@ const resultURLs = new Set();
 // The tools on a tool page. Pane 0 is the tool in the address, each following pane receives the output of the one
 // before it. A pane holds everything that belongs to its tool: element, form, result, run counter, download addresses.
 let panes = [];
-const paneOf = element => panes.find(pane => pane.root.contains(element)) || panes[0];
+// The results on the Recipes page, one for each file of a batch. They work like panes without a form.
+let recipePanes = [];
+const paneOf = element => [...panes, ...recipePanes].find(pane => pane.root.contains(element)) || panes[0];
 // Results of tools that make or decrypt secrets, and of tools that were given such a result, are never stored.
 const holdsSecret = pane => Boolean(pane?.item.secret || pane?.secretInput);
 
@@ -434,7 +437,7 @@ function home() {
   const simple = Boolean(state.prefs.simpleMode);
   const categoriesHtml = `<section class="section"><div class="section-head"><div><h2>${icon('grid', 22)} Browse by category</h2></div></div>
   <div class="category-grid">${Object.entries(groups).filter(([id]) => catalog.some(tool => tool.group === id)).map(([id, group]) => `<a class="category-card" href="${groupHref(id)}">${glyph(id)}<div><h3>${group.name}</h3><p>${group.summary}</p></div>${icon('chevron', 17)}</a>`).join('')}</div></section>`;
-  const pipelinesHtml = simple ? '' : `<section class="section"><div class="section-head"><div><h2>${icon('layers', 20)} Pipelines</h2><p>Chain tools together. Run the first step, then use Send to… on the result.</p></div></div>
+  const pipelinesHtml = simple ? '' : `<section class="section"><div class="section-head"><div><h2>${icon('layers', 20)} Pipelines</h2><p>Chain tools together. Run the first step, and the others follow with its result.</p></div></div>
   <div class="pipeline-grid">
     ${pipelineCards}
   </div>
@@ -572,25 +575,27 @@ function privacy() {
   </div>`;
 }
 
+const numberLimits = ({ min, max, step, type, value }) => `${min != null ? `min="${esc(min)}"` : ''} ${max != null ? `max="${esc(max)}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
 function fieldMarkup(field) {
-  const { id, label, type, value, options, accept, multiple, placeholder, min, max, step } = field;
+  const { id, label, type, value, options, accept, multiple, placeholder } = field;
   const secret = isSecret(field) ? 'data-secret autocomplete="off" spellcheck="false"' : '';
   if (type === 'files') return `<div class="form-field file-field"><label class="file-select">${icon('upload', 20)}<span>${esc(label)}</span><input name="${esc(id)}" type="file" ${accept ? `accept="${esc(accept)}"` : ''} ${multiple ? 'multiple' : ''} ${field.directory ? 'webkitdirectory multiple' : ''}></label><div class="selected-files" data-selected="${esc(id)}"></div></div>`;
   if (type === 'checkbox') return `<label class="check-field"><input name="${esc(id)}" type="checkbox" ${value ? 'checked' : ''}> <span>${esc(label)}</span></label>`;
-  const attrs = `${min != null ? `min="${esc(min)}"` : ''} ${max != null ? `max="${esc(max)}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
+  const attrs = numberLimits(field);
   return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${esc(id)}" placeholder="${esc(placeholder)}" ${secret || 'spellcheck="false"'}>${esc(value)}</textarea>` : type === 'select' ? `<select name="${esc(id)}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${esc(id)}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs} ${secret}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
 }
 const PIPELINES = [
   { id: 'pdf-text', title: 'PDF text to keywords', text: 'Extract PDF text, then send it to the keyword extractor.', glyph: 'rose', icon: 'pdf', steps: ['pdf-to-text', 'keyword-extractor'], kind: 'text' },
   { id: 'ocr-text', title: 'Scan to summary', text: 'OCR an image, then send the text to the summarizer.', glyph: 'violet', icon: 'scan', steps: ['ocr-studio', 'text-summarizer'], kind: 'text' },
-  { id: 'zip-secret', title: 'Archive secret scan', text: 'Browse a ZIP, then send extracted files to the secret scanner.', glyph: 'lime', icon: 'archive', steps: ['zip-tool', 'secret-scanner'], kind: 'files' },
+  { id: 'zip-secret', title: 'Archive secret scan', text: 'Look for keys, tokens and passwords in the files of a ZIP.', glyph: 'lime', icon: 'archive', steps: [{ id: 'secret-scanner', values: { mode: 'ZIP archive' }, kind: 'files' }] },
   { id: 'csv-sql', title: 'CSV to SQL query', text: 'Load CSV files into the SQL playground and chart the result.', glyph: 'cyan', icon: 'database', steps: ['sql-playground', 'csv-chart'], kind: 'text' },
 ];
 function allPipelines() { return [...PIPELINES, ...(state.prefs.recipes || [])]; }
+const recipeStep = (id = '', kind = 'auto', values = {}) => ({ id, values: { ...values, ...freshValues(byID.get(id)) }, kind, into: mainTextField(byID.get(id)?.fields || [])?.id });
 function recipeStepsOf(recipe) {
   return (recipe?.steps || []).map((step, index) => {
-    if (typeof step === 'string') return { id: step, values: {}, kind: index === 1 && recipe.kind ? recipe.kind : 'auto' };
-    return { id: step.id, values: currentValues(byID.get(step.id), step.values || {}), kind: step.kind || 'auto', ...(step.ask ? { ask: step.ask } : {}) };
+    if (typeof step === 'string') return recipeStep(step, index === 1 && recipe.kind ? recipe.kind : 'auto');
+    return { ...step, values: currentValues(byID.get(step.id), step.values || {}), kind: step.kind || 'auto' };
   }).filter(step => step.id);
 }
 function recipeTextOf(recipe) {
@@ -611,7 +616,7 @@ function dropBanner(item) {
   const buttons = alternatives.map(id => `<span class="drop-alt"><button type="button" class="button secondary-button" data-action="drop-alt" data-drop-tool="${esc(id)}">${esc(byID.get(id).name)}</button><button type="button" class="icon-button" data-action="drop-default" data-drop-tool="${esc(id)}" data-drop-ext="${esc(ext)}" title="Always open .${esc(ext)} files here" aria-label="Always open .${esc(ext)} files in ${esc(byID.get(id).name)}">${icon('star', 13)}</button></span>`).join('');
   const seen = files.length === 1 ? state.recent.find(row => row.name === files[0].name && row.size === files[0].size) : null;
   const seenText = seen && seen.tool !== item.id && byID.has(seen.tool) ? ` Last opened in ${esc(byID.get(seen.tool).name)}.` : '';
-  const pipelineButtons = allPipelines().filter(p => dropState.candidates.includes(p.steps[0])).map(p => `<button type="button" class="button secondary-button" data-action="drop-pipeline" data-recipe="${esc(p.id)}">Pipeline: ${esc(p.title)}</button>`).join('');
+  const pipelineButtons = allPipelines().filter(p => dropState.candidates.includes(recipeStepsOf(p)[0]?.id)).map(p => `<button type="button" class="button secondary-button" data-action="drop-pipeline" data-recipe="${esc(p.id)}">Pipeline: ${esc(p.title)}</button>`).join('');
   return `<div class="drop-banner">${icon('file', 16)}<span>Dropped <strong>${label}</strong> <span data-drop-preview></span>${alternatives.length ? ' — also works in:' : ' — no other tool accepts this file type.'}${seenText}</span><span class="drop-alts">${buttons}</span>${pipelineButtons}<button type="button" class="button secondary-button" data-action="drop-send-tab">Send to another tab</button><button type="button" class="icon-button" data-action="drop-dismiss" aria-label="Dismiss">${icon('close', 15)}</button></div>`;
 }
 function serverAdmin() {
@@ -797,7 +802,6 @@ function paneMarkup(item, index, nextId) {
   const page = toolPage(item, index, nextId);
   return index ? `<div class="section-head"><h2>Next tool</h2><button type="button" class="button secondary-button" data-action="split-close">Close</button></div>${page}` : page;
 }
-const recipeStep = (id = '', kind = 'auto') => ({ id, values: freshValues(byID.get(id)), kind });
 const emptyRecipe = () => ({ name: '', steps: [recipeStep()] });
 function storedDraft() {
   const draft = load('recipe-draft', null) || emptyRecipe();
@@ -805,8 +809,9 @@ function storedDraft() {
 }
 const draftToStore = () => ({ ...recipeDraft, steps: recipeDraft.steps.map(step => storedStep(step, byID.get(step.id)?.fields)) });
 let recipeDraft = storedDraft(), draftStored = true;
-let recipeAbort = null;
-let recipeResultURLs = [];
+// The input of the Recipes page and its latest run. Both stay when the page is left or drawn again.
+const recipeInput = { text: '', files: [], batch: false };
+let recipeRun = null;
 function detectKind(text) {
   const value = String(text || '').trim();
   if (!value) return null;
@@ -829,17 +834,17 @@ function detectKind(text) {
 const secretInput = (field, attributes, value = '') => (field.type === 'textarea'
   ? `<textarea ${attributes} data-secret rows="3" autocomplete="off" spellcheck="false">${esc(value ?? '')}</textarea>`
   : `<input type="password" ${attributes} data-secret autocomplete="off" value="${esc(value ?? '')}">`) + '<small class="muted">Not stored. You are asked for it when the recipe runs.</small>';
-// The field that receives the text of the step before it.
-const recipeTextField = fields => fields.find(field => field.type === 'textarea' || field.type === 'text');
-function recipeFieldEditors(item, values, index) {
-  const fields = item?.fields || [];
-  const primary = recipeTextField(fields);
-  return fields.filter(field => field.type !== 'files' && field !== primary).map(field => {
-    const current = Object.hasOwn(values, field.id) ? fromStep(fields, values)[field.id] : field.type === 'password' ? '' : field.value;
+function recipeFieldEditors(item, step, index) {
+  const fields = item.fields || [], values = step.values || {}, entered = fromStep(fields, values);
+  const receiver = stepTextField(step, fields), takesFiles = fields.some(field => field.type === 'files');
+  return fields.filter(field => field.type !== 'files' && (field !== receiver || takesFiles)).map(field => {
+    // Text that the step can also receive is not filled in with the example of the tool.
+    const optional = field === receiver && worksOnText(fields, receiver);
+    const current = Object.hasOwn(values, field.id) ? entered[field.id] : field.type === 'password' || optional ? '' : field.value;
     const key = `data-step-field="${index}:${esc(field.id)}"`;
     let control;
     if (field.type === 'checkbox') control = `<input type="checkbox" ${key} ${current ? 'checked' : ''}>`;
-    else if (field.type === 'number') control = `<input type="number" ${key} value="${esc(current ?? '')}">`;
+    else if (field.type === 'number') control = `<input type="number" ${key} ${numberLimits(field)} value="${esc(current ?? '')}">`;
     else if (field.type === 'select') {
       const options = (field.options || []).map(option => {
         const [value, label] = Array.isArray(option) ? option : [option, option];
@@ -848,8 +853,9 @@ function recipeFieldEditors(item, values, index) {
       control = `<select ${key}>${options}</select>`;
     } else if (field.type === 'color') control = `<input type="color" ${key} value="${esc(current || '#000000')}">`;
     else if (isSecret(field)) control = secretInput(field, key, current);
-    else control = `<input type="text" ${key} value="${esc(current ?? '')}">`;
-    return `<label class="recipe-field">${esc(field.label)}${control}</label>`;
+    else if (field.type === 'textarea') control = `<textarea ${key} rows="3" spellcheck="false">${esc(current ?? '')}</textarea>`;
+    else control = `<input type="${esc(field.type)}" ${key} value="${esc(current ?? '')}">`;
+    return `<label class="recipe-field">${esc(field.label)}${control}${optional ? '<small class="muted">Leave this empty to use what the step receives.</small>' : ''}</label>`;
   }).join('');
 }
 function recipeStepRows() {
@@ -858,7 +864,7 @@ function recipeStepRows() {
     const item = byID.get(step.id);
     const options = `<option value="">Choose a tool…</option>` + runnable.map(tool => `<option value="${esc(tool.id)}" ${tool.id === step.id ? 'selected' : ''}>${esc(tool.name)}</option>`).join('');
     const kindSelect = index > 0 ? `<select data-step-kind="${index}" aria-label="Step ${index + 1} input kind">${[['auto', 'Auto'], ['text', 'Text'], ['files', 'Files']].map(([value, label]) => `<option value="${value}" ${step.kind === value ? 'selected' : ''}>${label}</option>`).join('')}</select>` : '';
-    const editors = item ? `<details class="recipe-step-values"><summary>Step values</summary><div class="recipe-step-fields">${recipeFieldEditors(item, step.values || {}, index) || '<p class="muted">No extra values.</p>'}</div></details>` : '';
+    const editors = item ? `<details class="recipe-step-values"><summary>Step values</summary><div class="recipe-step-fields">${recipeFieldEditors(item, step, index) || '<p class="muted">No extra values.</p>'}</div></details>` : '';
     return `<div class="recipe-step-row"><span class="recipe-step-num">${index + 1}</span><select data-step-tool="${index}" aria-label="Step ${index + 1} tool">${options}</select>${kindSelect}<span class="recipe-step-actions"><button type="button" class="text-button" data-step-move="-1" data-step="${index}" aria-label="Move step up">↑</button><button type="button" class="text-button" data-step-move="1" data-step="${index}" aria-label="Move step down">↓</button><button type="button" class="text-button" data-step-remove="${index}" aria-label="Remove step">×</button></span>${editors}</div>`;
   }).join('');
 }
@@ -882,8 +888,8 @@ function recipesPage() {
       <div class="recipe-builder-actions"><button type="button" class="button secondary-button" data-recipe-add-step>+ Add step</button><button type="button" class="button secondary-button" data-recipe-save>Save recipe</button></div>
     </section>
     <section class="section"><div class="section-head"><h2>Input</h2><p>Paste text or pick files. Batch runs the recipe once per file and packs the results into a ZIP.</p></div>
-      <label class="recipe-field recipe-input-field">Text input<textarea id="recipe-input" rows="5" placeholder="Paste text, JSON, a URL…"></textarea></label>
-      <div class="recipe-input-row"><label class="recipe-field">Files<input type="file" id="recipe-files" multiple></label><label class="recipe-check"><input type="checkbox" id="recipe-batch"> Batch: run per file, ZIP the results</label></div>
+      <label class="recipe-field recipe-input-field">Text input<textarea id="recipe-input" rows="5" placeholder="Paste text, JSON, a URL…">${esc(recipeInput.text)}</textarea></label>
+      <div class="recipe-input-row"><label class="recipe-field">Files<input type="file" id="recipe-files" multiple></label><button type="button" class="button secondary-button" data-recipe-clear-files hidden>Remove files</button><label class="recipe-check"><input type="checkbox" id="recipe-batch" ${recipeInput.batch ? 'checked' : ''}> Batch: run per file, ZIP the results</label></div>
       <p class="muted" id="recipe-detect" role="status"></p>
       <div class="recipe-run-row"><button type="button" class="button primary-button" data-recipe-run-draft>Run recipe</button><button type="button" class="button secondary-button" data-recipe-stop hidden>Stop</button></div>
       <ol id="recipe-log" class="recipe-log"></ol>
@@ -897,7 +903,7 @@ function withSecrets(recipe) {
   const steps = recipeStepsOf(recipe).map(step => ({ ...step, values: { ...step.values } }));
   const needed = steps.flatMap((step, index) => {
     const fields = byID.get(step.id)?.fields || [];
-    return secretsToAsk(step, fields).filter(field => field !== recipeTextField(fields)).map(field => ({ index, field }));
+    return secretsToAsk(step, fields).filter(field => step.ask?.includes(field.id) || field !== stepTextField(step, fields)).map(field => ({ index, field }));
   });
   if (!needed.length) return Promise.resolve({ ...recipe, steps });
   const dialog = document.createElement('dialog');
@@ -911,64 +917,179 @@ function withSecrets(recipe) {
   document.body.append(dialog);
   return new Promise(resolve => {
     dialog.addEventListener('close', () => {
-      needed.forEach(({ index, field }, position) => { steps[index].values[field.id] = dialog.querySelector(`[name="secret-${position}"]`).value; });
+      needed.forEach(({ index, field }, position) => {
+        const { value } = dialog.querySelector(`[name="secret-${position}"]`);
+        if (value || field.type === 'password') steps[index].values[field.id] = value;
+      });
       dialog.remove();
       resolve(dialog.returnValue === 'run' ? { ...recipe, steps } : null);
     });
     dialog.showModal();
   });
 }
-async function runRecipe(recipe, input, hooks = {}) {
-  const steps = recipeStepsOf(recipe);
-  if (!steps.length) throw new Error('This recipe has no steps.');
-  let current = { text: input.text ?? null, files: input.files?.length ? input.files : [] };
-  let lastOutput = null;
-  for (let i = 0; i < steps.length; i++) {
-    if (hooks.signal?.aborted) throw new Error('Recipe stopped.');
-    const step = steps[i];
-    const item = byID.get(step.id);
-    if (!item?.run) throw new Error(`Step ${i + 1} (${step.id || 'empty'}) is not a runnable tool.`);
-    const fields = item.fields || [];
-    const entered = fromStep(fields, step.values);
-    const textField = recipeTextField(fields);
-    const fileField = fields.find(field => field.type === 'files');
-    const useFiles = Boolean(fileField && current.files.length && step.kind !== 'text');
-    const useText = Boolean(!useFiles && textField && current.text != null && !Object.hasOwn(entered, textField.id));
-    if (i > 0 && !useFiles && !useText && (fileField || textField && !Object.hasOwn(entered, textField.id))) {
-      throw new Error(`Step ${i + 1} (${item.name}) needs ${textField ? 'text' : 'a file'}, but step ${i} passed on ${current.files.length ? 'only files' : current.text != null ? 'only text' : 'nothing it can use'}.`);
-    }
-    if (useFiles) entered[fileField.id] = current.files;
-    if (useText) entered[textField.id] = current.text;
-    const { values, missing } = collectValues(fields, entered);
-    if (missing.length) throw new Error(`Step ${i + 1} (${item.name}): ${missing.map(entry => entry.message).join(' ')}`);
-    hooks.onLog?.(`Step ${i + 1}: ${item.name}`);
-    const progress = message => hooks.onLog?.(`  ${item.name}: ${message}`);
-    const output = await item.run(values, { signal: hooks.signal, progress });
-    lastOutput = output;
-    const { notes, skipped } = resultNotes(output);
-    for (const note of notes) progress(note);
-    if (skipped.length) progress(`${skipped.length} ${skipped.length === 1 ? 'entry' : 'entries'} could not be read.`);
-    current = await handover(output);
+// The message for a run that failed, with the step it failed in.
+const explainStep = error => error instanceof StepError ? `${error.step}: ${explainFailure(error.cause)}` : explainFailure(error);
+const recipesRoot = () => document.querySelector('[data-recipes-page]');
+function recipeLog(run, message) {
+  run.log = [...run.log, message].slice(-200);
+  if (run !== recipeRun) return;
+  const list = recipesRoot()?.querySelector('#recipe-log');
+  if (!list) return;
+  const entry = document.createElement('li');
+  entry.textContent = message;
+  list.append(entry);
+  while (list.children.length > 200) list.firstElementChild.remove();
+}
+function closeRecipeResults() {
+  for (const pane of recipePanes) { pane.takeEdits?.(); pane.entry.output = pane.output; revokeURLs(pane.urls); }
+  recipePanes = [];
+}
+// Shows one result of a run: the only one, or that of one file of a batch.
+function drawRecipeResult(run, entry) {
+  const host = recipesRoot()?.querySelector('#recipe-result');
+  if (!host || run !== recipeRun) return;
+  const box = document.createElement(run.batch ? 'details' : 'div');
+  box.className = 'recipe-file-result';
+  box.innerHTML = `${run.batch ? `<summary>${esc(entry.name)}${entry.error ? ': failed' : ''}</summary>` : ''}<div class="result"></div>`;
+  const result = box.querySelector('.result');
+  const show = () => {
+    if (result.childElementCount) return;
+    if (entry.error) { result.innerHTML = `<p class="error">${esc(entry.error)}</p>`; return; }
+    const pane = { index: -1, item: run.item, root: box, result, urls: new Set(), output: null, outdated: '', secretInput: run.secret, entry };
+    recipePanes.push(pane);
+    showResult(pane, entry.output);
+  };
+  const zip = host.querySelector('[data-recipe-zip]')?.parentElement;
+  if (zip) zip.before(box); else host.append(box);
+  if (!run.batch) { show(); return; }
+  // Hundreds of tables and pictures at once would stop the page, so later ones are drawn when they are opened.
+  box.addEventListener('toggle', () => { if (box.open) show(); });
+  if (run.results.indexOf(entry) < 10) { show(); box.open = true; }
+}
+// Offers all files of a run as one archive, and the results of a batch that are not files as files.
+function drawRecipeZip(run) {
+  const host = recipesRoot()?.querySelector('#recipe-result');
+  if (!host || run !== recipeRun || run.files < 2) return;
+  host.insertAdjacentHTML('afterbegin', `<p><button type="button" class="button secondary-button" data-recipe-zip>${icon('archive', 17)} Download all (${run.files} files, ZIP)</button></p>`);
+}
+function drawRecipeRun() {
+  const root = recipesRoot();
+  if (!root) return;
+  closeRecipeResults();
+  root.querySelector('[data-recipe-stop]').hidden = !recipeRun?.running;
+  root.querySelector('#recipe-log').innerHTML = (recipeRun?.log || []).map(line => `<li>${esc(line)}</li>`).join('');
+  root.querySelector('#recipe-result').innerHTML = '';
+  for (const entry of recipeRun?.results || []) drawRecipeResult(recipeRun, entry);
+  if (recipeRun) drawRecipeZip(recipeRun);
+}
+// A chart or drawing as a picture and a rendered document as a page, for the archive of a batch.
+async function shownAsFile(output, name) {
+  const title = name.replace(/(?!^)\.[^.]+$/, '');
+  const markup = output?.html || output?.preview;
+  if (markup) return [{ name: title + '.html', blob: new Blob([/<html[\s>]/i.test(markup) ? markup : `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title></head><body>${markup}</body></html>`], { type: 'text/html' }) }];
+  let { canvas } = output || {};
+  if (output?.chart) {
+    canvas = Object.assign(document.createElement('canvas'), { width: 720, height: 340 });
+    const context = canvas.getContext('2d');
+    context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim();
+    context.fillRect(0, 0, 720, 340);
+    drawChart(canvas, output.chart);
   }
-  return lastOutput;
+  const blob = canvas?.toBlob ? await new Promise(done => canvas.toBlob(done, 'image/png')) : null;
+  return blob ? [{ name: title + '.png', blob }] : [];
+}
+async function filesOfRun(run) {
+  if (!run.batch) return run.results[0]?.output?.files || [];
+  const lists = await Promise.all(run.results.filter(entry => !entry.error).map(async ({ output, name }) => {
+    const files = await resultFiles(output, name);
+    return files.length ? files : shownAsFile(output, name);
+  }));
+  return lists.flat();
+}
+async function downloadRecipeZip() {
+  for (const pane of recipePanes) { pane.takeEdits?.(); pane.entry.output = pane.output; }
+  const packed = await packageFiles(await filesOfRun(recipeRun), 'recipe-results');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(packed.blob);
+  link.download = packed.name;
+  link.dataset.noLibrary = '';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+async function keepRecipeResults(run) {
+  if (run.secret || !run.results.some(entry => !entry.error)) return;
+  const { item } = run;
+  if (!run.batch) { recordGallery({ item }, run.results[0].output); return; }
+  const files = await filesOfRun(run);
+  // A long batch would push everything else out of Your Files.
+  for (const { blob, name } of files.length > 20 ? [await packageFiles(files, 'recipe-results')] : files) await recordLibraryFile({ blob, name, toolId: item.id, toolName: item.name });
+}
+async function startRecipe(chosen) {
+  const busy = () => { if (recipeRun?.running) toast('A recipe is already running.'); return recipeRun?.running; };
+  if (busy()) return;
+  const recipe = await withSecrets(chosen);
+  if (!recipe || busy()) return;
+  const title = recipe.title || 'Untitled', { text, files } = recipeInput, batch = recipeInput.batch && files.length > 1;
+  const controller = new AbortController(), { signal } = controller;
+  const items = recipe.steps.map(step => byID.get(step.id));
+  const run = recipeRun = { title, batch, controller, running: true, secret: items.some(item => item?.secret), item: items.at(-1), log: [], results: [], files: 0 };
+  drawRecipeRun();
+  const log = message => { if (run.running) recipeLog(run, message); };
+  const runWith = input => runSteps(recipe.steps, input, { find: id => byID.get(id), accepts: fieldAccepts, signal, say: log });
+  const finish = entry => { run.results.push(entry); drawRecipeResult(run, entry); };
+  let failed = 0, message = '';
+  try {
+    log(`Recipe: ${title}`);
+    if (files.length && text.trim()) log('The text input is not used, because files are chosen.');
+    await Promise.all(files.map(async file => { if (!sniffedExts.has(file)) sniffedExts.set(file, await sniffExts(file)); }));
+    if (!batch) finish({ output: await runWith(files.length ? { files } : { text }) });
+    else for (const [index, file] of files.entries()) {
+      if (signal.aborted) break;
+      log(`File ${index + 1}/${files.length}: ${file.name}`);
+      try { finish({ name: file.name, output: await runWith({ files: [file] }) }); }
+      catch (error) {
+        if (signal.aborted) break;
+        failed++;
+        const reason = explainStep(error);
+        log(`  Failed: ${reason}`);
+        finish({ name: file.name, error: reason });
+      }
+    }
+  } catch (error) {
+    if (!signal.aborted) {
+      failed = 1;
+      message = `Failed: ${explainStep(error)}`;
+      finish({ error: message.slice(8) });
+    }
+  }
+  const done = run.results.length - failed;
+  if (signal.aborted) message = `Stopped.${batch ? ` ${done} of ${files.length} files were finished.` : ''}`;
+  else if (batch) message = done ? `Done. ${done} of ${files.length} files worked${failed ? `, ${failed} failed` : ''}.` : `Failed: none of the ${files.length} files worked.`;
+  log(message || 'Done.');
+  run.files = (await filesOfRun(run).catch(() => [])).length;
+  run.running = false;
+  if (run === recipeRun) {
+    const stop = recipesRoot()?.querySelector('[data-recipe-stop]');
+    if (stop) {
+      const focused = document.activeElement === stop;
+      stop.hidden = true;
+      if (focused) recipesRoot().querySelector('[data-recipe-run-draft]').focus({ preventScroll: true });
+    }
+    drawRecipeZip(run);
+  }
+  const outcome = signal.aborted ? `Recipe stopped: ${title}.` : message.startsWith('Failed') ? `Recipe failed: ${message.slice(8)}` : `Recipe finished: ${title}${failed ? `. ${failed} of ${files.length} files failed.` : ''}`;
+  toast(recipesRoot() ? outcome : `${outcome.replace(/[.]?$/, '.')} Open Recipes to see ${done ? 'the result' : 'what happened'}.`);
+  void keepRecipeResults(run).catch(() => {});
 }
 const refreshRecipes = (part = '.recipe-list') => keepFocus(() => refreshParts(recipesPage(), [part]));
 function wireRecipesPage() {
   const root = document.querySelector('[data-recipes-page]');
   if (!root) return;
   const stepsEl = root.querySelector('#recipe-steps');
-  const logEl = root.querySelector('#recipe-log');
-  const resultEl = root.querySelector('#recipe-result');
   const detectEl = root.querySelector('#recipe-detect');
-  const stopButton = root.querySelector('[data-recipe-stop]');
+  const fileInput = root.querySelector('#recipe-files'), clearButton = root.querySelector('[data-recipe-clear-files]');
   const persistDraft = () => { draftStored = save('recipe-draft', draftToStore()); };
   const renderSteps = () => keepFocus(() => { stepsEl.innerHTML = recipeStepRows(); }, '[data-recipe-add-step]');
-  const log = message => {
-    const entry = document.createElement('li');
-    entry.textContent = message;
-    logEl.append(entry);
-    while (logEl.children.length > 200) logEl.firstElementChild.remove();
-  };
   const showDetect = () => {
     const value = root.querySelector('#recipe-input')?.value || '';
     const detected = detectKind(value);
@@ -983,69 +1104,23 @@ function wireRecipesPage() {
     const buttons = candidates.map(id => `<button type="button" class="text-button" data-detect-pick="${esc(id)}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
     detectEl.innerHTML = `File looks like ${esc(files[0].name)} — start with: ${buttons}`;
   };
-  const renderOutput = async (output, batchTexts, secret) => {
-    const keep = secret ? 'data-no-library' : '';
-    for (const url of recipeResultURLs) URL.revokeObjectURL(url);
-    recipeResultURLs = [];
-    const parts = [];
-    const text = batchTexts?.length ? batchTexts.join('\n\n---\n\n') : resultText(output);
-    if (text) parts.push(`<pre class="recipe-result-text">${esc(text)}</pre>`);
-    const files = batchTexts ? (output || []) : (output?.files || []);
-    if (files.length > 1) {
-      const packed = await packageFiles(files, 'recipe-results');
-      const url = URL.createObjectURL(packed.blob);
-      recipeResultURLs.push(url);
-      parts.push(`<p><a class="button secondary-button" ${keep} href="${url}" download="${esc(packed.name)}">Download all (${files.length} files, ZIP)</a></p>`);
-    }
-    for (const file of files) {
-      const url = URL.createObjectURL(file.blob);
-      recipeResultURLs.push(url);
-      parts.push(`<p><a class="button secondary-button" ${keep} href="${url}" download="${esc(file.name)}">Download ${esc(file.name)}</a></p>`);
-    }
-    resultEl.innerHTML = parts.join('') || '<p class="muted">The recipe finished with no text or file output.</p>';
-  };
-  async function execute(chosen) {
-    if (recipeAbort) { toast('A recipe is already running.'); return; }
-    const recipe = await withSecrets(chosen);
-    if (!recipe || recipeAbort) return;
-    const secret = recipe.steps.some(step => byID.get(step.id)?.secret);
-    const text = root.querySelector('#recipe-input')?.value || '';
-    const files = [...(root.querySelector('#recipe-files')?.files || [])];
-    const batch = root.querySelector('#recipe-batch')?.checked && files.length > 1;
-    recipeAbort = new AbortController();
-    stopButton.hidden = false;
-    logEl.innerHTML = '';
-    resultEl.innerHTML = '';
-    const hooks = { signal: recipeAbort.signal, onLog: log };
-    try {
-      log(`Recipe: ${recipe.title || 'Untitled'}`);
-      if (batch) {
-        const allFiles = [];
-        const texts = [];
-        for (const [index, file] of files.entries()) {
-          if (recipeAbort.signal.aborted) throw new Error('Recipe stopped.');
-          log(`File ${index + 1}/${files.length}: ${file.name}`);
-          const output = await runRecipe(recipe, { files: [file] }, hooks);
-          allFiles.push(...(output?.files || []));
-          const outputText = resultText(output);
-          if (outputText) texts.push(`## ${file.name}\n${outputText}`);
-        }
-        await renderOutput(allFiles, texts.length ? texts : null, secret);
-        log(`Done. ${allFiles.length} file(s) produced.`);
-      } else {
-        const output = await runRecipe(recipe, files.length ? { files } : { text }, hooks);
-        await renderOutput(output, null, secret);
-        log('Done.');
-      }
-      toast(`Recipe finished: ${recipe.title || 'Untitled'}`);
-    } catch (error) {
-      const message = explainFailure(error);
-      log(`Failed: ${message}`);
-      toast(`Recipe failed: ${message}`);
-    } finally {
-      recipeAbort = null;
-      stopButton.hidden = true;
-    }
+  const showFiles = () => { clearButton.hidden = !recipeInput.files.length; };
+  if (recipeInput.files.length) {
+    const files = new DataTransfer();
+    for (const file of recipeInput.files) files.items.add(file);
+    fileInput.files = files.files;
+  }
+  showFiles();
+  if (recipeInput.files.length) showFileDetect(recipeInput.files); else showDetect();
+  drawRecipeRun();
+  function setStepValue(input) {
+    const [at, fieldId] = input.dataset.stepField.split(':'), step = recipeDraft.steps[at], fields = byID.get(step?.id)?.fields || [];
+    const field = fields.find(candidate => candidate.id === fieldId);
+    if (!field) return;
+    // Emptied text that the step can also receive counts as not set.
+    if (input.value === '' && field === stepTextField(step, fields) && worksOnText(fields, field)) delete step.values[fieldId];
+    else step.values[fieldId] = field.type === 'checkbox' ? input.checked : field.type === 'number' ? (input.value === '' ? null : input.valueAsNumber) : input.value;
+    persistDraft();
   }
   root.addEventListener('change', event => {
     if (drawing) return;
@@ -1060,28 +1135,18 @@ function wireRecipesPage() {
       recipeDraft.steps[Number(kindSelect.dataset.stepKind)].kind = kindSelect.value;
       persistDraft(); return;
     }
-    const fieldEl = event.target.closest('[data-step-field]');
-    if (fieldEl) {
-      const [indexRaw, fieldId] = fieldEl.dataset.stepField.split(':');
-      const index = Number(indexRaw);
-      const field = byID.get(recipeDraft.steps[index]?.id)?.fields?.find(candidate => candidate.id === fieldId);
-      recipeDraft.steps[index].values[fieldId] = fieldEl.type === 'checkbox' ? fieldEl.checked : field?.type === 'number' ? (fieldEl.value === '' ? null : fieldEl.valueAsNumber) : fieldEl.value;
-      persistDraft(); return;
+    if (event.target.matches('[data-step-field]')) { setStepValue(event.target); return; }
+    if (event.target.id === 'recipe-batch') recipeInput.batch = event.target.checked;
+    if (event.target.id === 'recipe-files') {
+      recipeInput.files = [...event.target.files];
+      showFiles();
+      if (recipeInput.files.length) showFileDetect(recipeInput.files); else showDetect();
     }
-    if (event.target.id === 'recipe-files') showFileDetect([...event.target.files]);
   });
   root.addEventListener('input', event => {
-    if (event.target.id === 'recipe-input') showDetect();
+    if (event.target.id === 'recipe-input') { recipeInput.text = event.target.value; showDetect(); }
     if (event.target.matches('[data-recipe-draft-name]')) { recipeDraft.name = event.target.value; persistDraft(); }
-    if (event.target.matches('[data-step-field]') && event.target.type !== 'checkbox') {
-      const [indexRaw, fieldId] = event.target.dataset.stepField.split(':');
-      const index = Number(indexRaw);
-      const field = byID.get(recipeDraft.steps[index]?.id)?.fields?.find(candidate => candidate.id === fieldId);
-      if (field?.type === 'text' || field?.type === 'password' || field?.type === 'textarea') {
-        recipeDraft.steps[index].values[fieldId] = event.target.value;
-        persistDraft();
-      }
-    }
+    if (event.target.matches('[data-step-field]:is(textarea, [type="text"], [type="password"])')) setStepValue(event.target);
   });
   root.addEventListener('click', event => {
     const remove = event.target.closest('[data-step-remove]');
@@ -1144,18 +1209,27 @@ function wireRecipesPage() {
       refreshRecipes();
       return;
     }
-    if (event.target.closest('[data-recipe-stop]')) { recipeAbort?.abort(); return; }
+    if (event.target.closest('[data-recipe-stop]')) { recipeRun?.controller.abort(); return; }
+    if (event.target.closest('[data-recipe-zip]')) { downloadRecipeZip().catch(error => toast(explainFailure(error))); return; }
+    if (event.target.closest('[data-recipe-clear-files]')) {
+      recipeInput.files = [];
+      fileInput.value = '';
+      showFiles();
+      showDetect();
+      fileInput.focus();
+      return;
+    }
     const runDraft = event.target.closest('[data-recipe-run-draft]');
     if (runDraft) {
       const steps = recipeDraft.steps.filter(step => step.id && byID.get(step.id)?.run);
       if (!steps.length) { toast('Pick at least one runnable tool first.'); return; }
-      void execute({ title: recipeDraft.name || 'Draft recipe', steps });
+      void startRecipe({ title: recipeDraft.name || 'Draft recipe', steps });
       return;
     }
     const runSaved = event.target.closest('[data-recipe-run]');
     if (runSaved) {
       const recipe = allRecipes().find(candidate => candidate.id === runSaved.dataset.recipeRun);
-      if (recipe) void execute(recipe);
+      if (recipe) void startRecipe(recipe);
     }
   });
 }
@@ -1342,12 +1416,22 @@ function routeChain() {
   return (params?.has('chain') ? params.get('chain').split(',') : [params?.get('second')]).filter(id => byID.has(id));
 }
 let openRoute = null;
+// The values of a link stay in the address, for a reload or a bookmark, until the user changes something. After that
+// they would replace what the user typed.
+function dropLinkValues() {
+  const [view, id, values, params] = currentRoute();
+  if (view !== 'tool' || !values) return;
+  params.delete('d');
+  const rest = String(params);
+  history.replaceState(history.state, '', toolHref(id) + (rest ? '?' + rest : ''));
+  openRoute.values = null;
+}
 function openPane(item, root, pending) {
   const pane = {
     index: panes.length, item, root, form: null, result: null, runID: 0, controller: null, urls: new Set(), output: null,
     // The draft belongs to the first pane of a tool, in case the tool is used twice in a chain.
     hasDraft: panes.every(open => open.item.id !== item.id), secretInput: Boolean(pending?.secret), secretText: false,
-    outdated: '', cleanup: null, closed: false, refocus: false, fed: 0,
+    outdated: '', cleanup: null, closed: false, refocus: false, fed: 0, pipeline: item.run && pending?.pipeline || null,
   };
   panes.push(pane);
   Object.assign(pane, item.run ? wireForm(pane, pending) : wireWidget(pane, pending?.files));
@@ -1379,7 +1463,8 @@ function resetPane(pane) {
   if (pane.hasDraft) save('draft:' + pane.item.id, null);
   const following = panes.splice(pane.index);
   pane.root.innerHTML = paneMarkup(pane.item, pane.index, following[1]?.item.id);
-  const fresh = openPane(pane.item, pane.root, null);
+  if (pane.index === 0) dropLinkValues();
+  const fresh = openPane(pane.item, pane.root, pane.pipeline && { pipeline: { ...pane.pipeline, given: null } });
   panes.push(...following.slice(1));
   markOutdated(pane.index + 1, `${pane.item.name} was reset. This result is for earlier input.`);
   fillDropPreview();
@@ -1446,6 +1531,32 @@ function navigate(id, payload = {}) {
   state.pending = { ...payload, id };
   if (location.hash === toolHref(id)) openPage();
   else location.hash = toolHref(id);
+}
+// Goes through the steps of a recipe on their own pages. The first step waits for the user, or runs at once with the
+// given files; each further step opens with the result of the one before it and runs. The recipe belongs to the opened
+// tool and ends when the user opens another one. Returns false if there is nothing to open.
+function startPipeline(recipe, { files, dropCandidates } = {}) {
+  const steps = recipeStepsOf(recipe);
+  if (!byID.get(steps[0]?.id)?.run) { toast(`The first tool of ${recipe.title} is not in this LocalKit build.`); return false; }
+  navigate(steps[0].id, { pipeline: { title: recipe.title, steps, index: 0, given: files ? { files } : null }, dropCandidates });
+  return true;
+}
+// Opens the tool of the next step. Returns false after the last one.
+function nextStep(pane, given) {
+  const { pipeline } = pane, index = pipeline.index + 1, step = pipeline.steps[index];
+  if (!step) { toast(`Recipe finished: ${pipeline.title}`); return false; }
+  const item = byID.get(step.id);
+  if (!item?.run) { toast(`The recipe ends here: step ${index + 1} (${step.id}) is not a runnable tool.`); return false; }
+  navigate(step.id, { pipeline: { ...pipeline, index, given }, secret: holdsSecret(pane) });
+  toast(`Next: ${item.name}`);
+  return true;
+}
+function pipelineBar({ pipeline: { title, steps, index }, item }) {
+  const next = steps[index + 1], name = byID.get(next?.id)?.name || next?.id;
+  const bar = document.createElement('div');
+  bar.className = 'drop-banner pipeline-bar';
+  bar.innerHTML = `${icon('layers', 16)}<span>Recipe <strong>${esc(title)}</strong>, step ${index + 1} of ${steps.length}. ${next ? `Press ${esc(item.action || 'Run tool')} to pass the result on to ${esc(name)}.` : 'This is the last step.'}</span><button type="button" class="button secondary-button" data-leave-recipe>Leave recipe</button>`;
+  return bar;
 }
 const { extensions: extIndex, mimes: mimeIndex } = fileTypeIndex(catalog);
 const multiTools = new Set(catalog.filter(entry => entry.fields?.some(field => field.type === 'files' && field.accept && field.multiple)).map(entry => entry.id));
@@ -1573,11 +1684,8 @@ async function handleWatchFile(file) {
   const action = watchRuleFor(file)?.action || 'drop';
   if (action.startsWith('recipe:')) {
     const recipe = allPipelines().find(p => p.id === action.slice(7));
-    const firstStep = recipe ? recipeStepsOf(recipe)[0] : null;
-    if (recipe && firstStep && byID.has(firstStep.id)) {
-      state.autoChain = recipe;
+    if (recipe && startPipeline(recipe, { files: [file], dropCandidates: dropCandidates([file]) })) {
       toast(`Watch: ${file.name} → ${recipe.title}`);
-      navigate(firstStep.id, { files: [file], autoRun: true, dropCandidates: dropCandidates([file]) });
       return;
     }
   } else if (action.startsWith('tool:')) {
@@ -2405,9 +2513,12 @@ function wireForm(pane, pending) {
     if (!file) form.elements.namedItem(openField.id).value = ''; // Lets the user choose the same file again.
     drawFiles(openField.id);
   });
+  // Some tools use a field only with a certain choice in another one, such as ZIP archive instead of Text.
+  const chooseFor = field => { for (const [id, choice] of Object.entries(choiceFor(field))) form.elements.namedItem(id).value = choice; };
   function setFiles(id, files) {
     reading.delete(id); // The last choice counts.
     selected.set(id, files);
+    if (files.length) chooseFor(item.fields.find(field => field.id === id));
     drawFiles(id);
     if (id !== openField?.id) return;
     if (files.length) pane.secretText = pane.secretInput; // Its text is shown in the box.
@@ -2476,19 +2587,9 @@ function wireForm(pane, pending) {
       if (keep && !preview) recordGallery(pane, output);
       if (document.hidden && isOn('notify')) notifyFinished(item);
       updatePresentation?.(output);
-      if (state.autoChain && pane.index === 0) {
-        const chain = state.autoChain;
-        state.autoChain = null;
-        const nextStep = recipeStepsOf(chain)[1];
-        const { text, files } = await handover(output);
-        if (!current()) return;
-        const useFiles = nextStep?.kind === 'files' || (nextStep?.kind !== 'text' && files.length > 0);
-        if (nextStep && byID.has(nextStep.id) && (useFiles ? files.length > 0 : text != null)) {
-          toast(`Next: ${byID.get(nextStep.id).name}`);
-          navigate(nextStep.id, { ...(useFiles ? { files } : { text }), secret: holdsSecret(pane) });
-          return;
-        }
-        if (byID.has(nextStep?.id)) toast(`${item.name} passed on no ${useFiles ? 'file' : 'text'} that ${byID.get(nextStep.id).name} can use.`);
+      if (pressed && !preview && pane.pipeline) {
+        const given = await handover(output);
+        if (!current() || nextStep(pane, given)) return;
       }
       if (!preview) await feedNextPane(pane, { pressed, keep });
       if ((preview || !pressed) && output?.visual) attachVisual(output);
@@ -2654,6 +2755,7 @@ function wireForm(pane, pending) {
   form.addEventListener('submit', event => { event.preventDefault(); run({ pressed: true }); });
   form.addEventListener('input', event => {
     if (event.target.type === 'file') return;
+    if (pane.index === 0) dropLinkValues();
     clearTimeout(draftTimer);
     draftTimer = setTimeout(saveDraft, 250);
     if (!item.live) return;
@@ -2742,9 +2844,38 @@ function wireForm(pane, pending) {
   }
   const fillText = (field, value) => {
     form.elements.namedItem(field.id).value = value;
+    chooseFor(field);
     pane.secretText = pane.secretInput;
   };
-  if (pending?.text != null && textField) fillText(textField, pending.text);
+  const receive = ({ field, value }) => { if (field.type === 'files') setFiles(field.id, value); else fillText(field, value); };
+  const placed = pending?.text != null && place(item.fields, { text: pending.text });
+  if (placed) receive(placed);
+  if (pane.pipeline) {
+    const { steps, index } = pane.pipeline, step = steps[index], receiver = stepTextField(step, item.fields);
+    // What an earlier visit left in the options of this tool does not belong to the recipe.
+    const defaults = Object.fromEntries(item.fields.filter(field => field.type !== 'files' && field !== receiver && field.value != null).map(field => [field.id, field.value]));
+    applyValues(item, form, { ...defaults, ...fromStep(item.fields, step.values), ...freshValues(item) });
+    const bar = pipelineBar(pane);
+    root.querySelector('#tool-widget').before(bar);
+    bar.querySelector('[data-leave-recipe]').addEventListener('click', () => { pane.pipeline = null; bar.remove(); button.focus({ preventScroll: true }); });
+  }
+  // Fills in what the step before made, or the files of the user, and runs the tool.
+  async function runStep({ steps, index, given }) {
+    try {
+      const { values } = await fillStep(item, steps[index], index, given, fieldAccepts);
+      if (pane.closed) return;
+      const chosen = item.fields.filter(field => field.type === 'files' && values[field.id]?.length);
+      if (chosen.includes(openField)) delete values.input; // The box shows the text of the opened file.
+      for (const field of chosen) setFiles(field.id, values[field.id]);
+      applyValues(item, form, values);
+      pane.secretText = pane.secretInput;
+      if (index === 0) for (const field of chosen) remember(values[field.id], item);
+    } catch (error) {
+      if (!pane.closed) showProblem(pane, explainFailure(error), true);
+      return;
+    }
+    await run({ pressed: true });
+  }
   let opening = item.auto || (pending?.text != null || pending?.values) && item.live ? {} : null;
   if (pending?.files?.length) {
     const first = fileFields[0];
@@ -2784,7 +2915,7 @@ function wireForm(pane, pending) {
       updatePresentation?.(output, true);
       return feedNextPane(pane, options);
     },
-    start() { if (opening) run(opening); },
+    start() { if (pane.pipeline?.given) void runStep(pane.pipeline); else if (opening) run(opening); },
     save() { if (draftTimer) saveDraft(); },
     stop() { clearTimeout(debounce); clearTimeout(draftTimer); draftTimer = null; },
     values: () => storableValues(pane),
@@ -2800,17 +2931,14 @@ function wireForm(pane, pending) {
     // Receives what the tool before this one in the chain made. It is not saved as a draft, because nobody typed it.
     feed({ text, files, keep, secret, from, outdated }) {
       pane.secretInput = secret;
-      const fits = field => files.filter(file => fieldAccepts(field, file));
       // A file of an unknown type is worth a try where there is no text to use instead.
-      const untyped = files.every(file => file.type === 'application/octet-stream');
-      const target = fileFields.find(field => fits(field).length) || (!textField || text == null && untyped ? fileFields[0] : null);
-      if (files.length && target) {
-        const usable = fits(target).length ? fits(target) : files;
-        setFiles(target.id, target.multiple || target.directory ? usable : usable.slice(0, 1));
-        if (keep && !pane.secretInput) remember(selected.get(target.id), item);
-      } else if (text != null && textField) {
+      const placed = place(item.fields, { text, files }, { accepts: fieldAccepts, anyFile: files.every(file => file.type === 'application/octet-stream') });
+      if (placed?.field.type === 'files') {
+        setFiles(placed.field.id, placed.value);
+        if (keep && !pane.secretInput && files.length) remember(placed.value, item);
+      } else if (placed) {
         replaceFile(from, keep);
-        fillText(textField, text);
+        fillText(placed.field, text);
       } else {
         cancel();
         showProblem(pane, `${from} passed on no text or file that ${item.name} can use.`, false);
@@ -3248,6 +3376,7 @@ app.addEventListener('click', async event => {
     case 'sample-tool': {
       const pane = paneOf(control);
       if (!pane.item.sample) break;
+      if (pane.index === 0) dropLinkValues();
       pane.fill(pane.item.sample);
       const empty = pane.item.fields.find(field => field.type === 'password' && !pane.form.elements.namedItem(field.id).value);
       if (empty) toast(`Sample loaded. Fill in "${empty.label}" and run the tool.`);
@@ -3310,14 +3439,11 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'pipeline': {
-      const recipe = allPipelines().find(p => p.id === control.dataset.recipe);
-      const steps = recipe ? recipeStepsOf(recipe) : [];
-      if (recipe && steps[0] && byID.has(steps[0].id)) {
-        onboardDone('pipeline');
-        state.autoChain = recipe;
-        navigate(steps[0].id);
-        toast(`Pipeline: run ${byID.get(steps[0].id).name}, then ${byID.get(steps[1]?.id)?.name || steps[1]?.id || 'done'} runs automatically.`);
-      }
+      const recipe = allPipelines().find(p => p.id === control.dataset.recipe), steps = recipe ? recipeStepsOf(recipe) : [];
+      if (!steps.length || !startPipeline(recipe)) break;
+      onboardDone('pipeline');
+      const [first, second] = steps.map(step => byID.get(step.id)?.name || step.id);
+      toast(steps.length === 1 ? `Pipeline: run ${first}.` : `Pipeline: run ${first}, then ${steps.length === 2 ? `${second} runs` : `the other ${steps.length - 1} steps run`} automatically.`);
       break;
     }
     case 'create-collection': {
@@ -3366,10 +3492,12 @@ app.addEventListener('click', async event => {
       const title = chain.map(pane => pane.item.name).join(' → ');
       const steps = chain.map(pane => {
         const { fields, id } = pane.item;
-        // The text a step works on comes from the step before it, or from the input of the Recipes page.
-        const fed = [recipeTextField(fields), mainTextField(fields)];
-        const values = enteredValues({ fields: fields.filter(field => field.type !== 'files' && !fed.includes(field)) }, pane.form);
-        return storedStep({ id, values: { ...toStep(fields, values), ...freshValues(pane.item) }, kind: 'auto' }, fields);
+        // The text a step works on comes from the step before it, or from the input of the Recipes page. That input also
+        // decides on choices such as Text or ZIP archive, unless the user made one.
+        const fed = worksOnText(fields) ? mainTextField(fields) : null, choices = fields.flatMap(field => Object.keys(field.when || {}));
+        const values = enteredValues({ fields: fields.filter(field => field.type !== 'files' && field !== fed) }, pane.form);
+        for (const field of fields) if (choices.includes(field.id) && values[field.id] === field.value) delete values[field.id];
+        return storedStep(recipeStep(id, 'auto', toStep(fields, values)), fields);
       });
       if (!changePrefs({ recipes: [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: title, steps, glyph: 'cyan', icon: 'layers' }] })) break;
       toast(`Saved as recipe "${title}". Rename or edit it on the Recipes page.`);
@@ -3380,7 +3508,7 @@ app.addEventListener('click', async event => {
       const stepIds = [document.querySelector('[data-recipe-step1]')?.value, document.querySelector('[data-recipe-step2]')?.value];
       const kind = document.querySelector('[data-recipe-kind]')?.value === 'files' ? 'files' : 'text';
       if (!title || stepIds.some(id => !byID.has(id))) { toast('Name the recipe and pick two tools.'); break; }
-      if (!changePrefs({ recipes: [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: `${byID.get(stepIds[0]).name} → ${byID.get(stepIds[1]).name}`, steps: [{ id: stepIds[0], values: {}, kind: 'auto' }, { id: stepIds[1], values: {}, kind }], glyph: 'cyan', icon: 'layers' }] })) break;
+      if (!changePrefs({ recipes: [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: `${byID.get(stepIds[0]).name} → ${byID.get(stepIds[1]).name}`, steps: [recipeStep(stepIds[0]), recipeStep(stepIds[1], kind)], glyph: 'cyan', icon: 'layers' }] })) break;
       toast(`Recipe "${title}" saved.`);
       emptyFields('[data-recipe-name], [data-recipe-step1], [data-recipe-step2], [data-recipe-kind]');
       redraw({ typed: true });
@@ -3391,11 +3519,8 @@ app.addEventListener('click', async event => {
       break;
     case 'drop-pipeline': {
       const recipe = allPipelines().find(p => p.id === control.dataset.recipe);
-      const firstStep = recipe ? recipeStepsOf(recipe)[0] : null;
-      if (!recipe || !dropState || !firstStep || !byID.has(firstStep.id)) break;
-      state.autoChain = recipe;
-      onboardDone('pipeline');
-      navigate(firstStep.id, { files: dropState.files, dropCandidates: dropState.candidates });
+      if (!recipe || !dropState) break;
+      if (startPipeline(recipe, { files: dropState.files, dropCandidates: dropState.candidates })) onboardDone('pipeline');
       break;
     }
     case 'watch-pick': {
@@ -3800,6 +3925,7 @@ app.addEventListener('change', async ({ target }) => {
   if (target.id === 'preset-select' && target.value) {
     const pane = paneOf(target);
     const preset = state.presets[pane.item.id]?.[target.value], opened = openedInTool(pane.form);
+    if (pane.index === 0) dropLinkValues();
     pane.fill(preset, { keepFile: true });
     const kept = opened && Object.hasOwn(preset || {}, 'input') ? ` ${opened.file.name} stays open, so its text is used.` : '';
     if (kept || !pane.item.live) toast(`Preset loaded.${kept}${pane.item.live ? '' : ' Run the tool.'}`);

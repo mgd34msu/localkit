@@ -1,0 +1,105 @@
+// Running the steps of a recipe, and which field of a tool receives what is passed on.
+import './asset-urls.mjs';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fromStep, mainTextField, toStep } from '../../src/shared/fields.js';
+import { choiceFor, fileText, fillStep, place, resultFiles, runSteps, StepError, stepTextField, textAsFile, worksOnText } from '../../src/shared/recipes.js';
+import { Stopped, untilStopped } from '../../src/shared/stop.js';
+import { tools as security } from '../../src/tools/security.js';
+import { tools as textkit } from '../../src/tools/textkit.js';
+
+const area = (id, value = '') => ({ id, label: id, type: 'textarea', value });
+const line = (id, value = '') => ({ id, label: id, type: 'text', value });
+const chooser = (accept = '', multiple = false, id = 'files') => ({ id, label: id, type: 'files', accept, multiple });
+const file = (name, content = 'x', type = '') => new File([content], name, { type });
+const accepts = (field, one) => !field.accept || field.accept.split(',').some(part => one.name.endsWith(part) || one.type === part);
+const tool = (name, fields, run) => ({ name, fields, run });
+const recipe = (tools, options = {}) => ({ find: id => tools[id], accepts, ...options });
+
+test('LK-040 a file for the ZIP field of Secret Scanner chooses the ZIP mode, unless the step sets one', async () => {
+  const { fields } = security['secret-scanner'], zip = file('a.zip', 'PK', 'application/zip');
+  const step = { id: 'secret-scanner', values: {}, kind: 'auto', into: 'input' };
+  const { values } = await fillStep({ name: 'Secret Scanner', fields }, step, 0, { files: [zip] }, () => true);
+  assert.equal(values.mode, 'ZIP archive');
+  assert.deepEqual(values.files, [zip]);
+  const field = fields.find(entry => entry.type === 'files');
+  assert.deepEqual(choiceFor(field), { mode: 'ZIP archive' });
+  assert.deepEqual(choiceFor(field, { mode: 'Text' }), {});
+});
+
+test('LK-041 the text of a file tool is a setting, not what the tool works on', () => {
+  assert.equal(worksOnText([chooser('.pdf'), line('pages')]), false);
+  assert.equal(worksOnText([area('input')]), true);
+  assert.equal(worksOnText([area('bio'), chooser('image/*', false, 'logoImage')]), true);
+  assert.equal(place([chooser('.pdf'), line('pages')], { files: [file('a.pdf')] }, { accepts }).field.id, 'files');
+});
+
+test('LK-043 files are read as the text of a tool without a file field', async () => {
+  const tools = { upper: tool('Upper', [area('input', 'SAMPLE')], ({ input }) => input.toUpperCase()) }, steps = [{ id: 'upper', values: {} }];
+  assert.equal(await runSteps(steps, { files: [file('a.txt', 'mine')] }, recipe(tools)), 'MINE');
+  assert.equal(await runSteps(steps, { files: [file('a.txt', new Uint8Array([0xff, 0xfe, 0x68, 0, 0x69, 0]))] }, recipe(tools)), 'HI');
+  await assert.rejects(runSteps(steps, { files: [file('a.bin', new Uint8Array([0, 1, 2, 0]))] }, recipe(tools)), /Step 1 \(Upper\) needs text, but a\.bin is not a text file\./);
+  assert.equal(await fileText(file('a.png', 'abc', 'image/png')), null);
+});
+
+test('LK-044 pasted text becomes a file for a tool that needs one', async () => {
+  const fields = [area('query', 'select 1'), chooser('.csv,.json')], placed = place(fields, { text: 'a,b\n1,2' });
+  assert.deepEqual([placed.field.id, placed.value[0].name], ['files', 'input.csv']);
+  assert.equal(textAsFile('{"a":1}', fields[1]).name, 'input.json');
+  assert.equal(textAsFile('a', chooser('.pdf')), null);
+});
+
+test('LK-044 text results of a batch are packed, figures beside a file are not', async () => {
+  assert.deepEqual((await resultFiles({ text: 'hello' }, 'in/report.pdf')).map(({ name }) => name), ['report.txt']);
+  const blob = new Blob(['same']);
+  assert.deepEqual((await resultFiles({ text: 'same', files: [{ name: 'a.txt', blob }] }, 'b')).map(({ name }) => name), ['a.txt']);
+  assert.deepEqual((await resultFiles({ stats: { Bytes: 4 }, files: [{ name: 'a.png', blob }] }, 'b')).map(({ name }) => name), ['a.png']);
+});
+
+test('LK-047 steps get the values, text and files of the step before', async () => {
+  const seen = [];
+  const tools = {
+    make: tool('Make', [area('input')], ({ input }) => ({ files: [{ name: 'made.pdf', blob: new Blob([input], { type: 'application/pdf' }) }] })),
+    read: tool('Read', [chooser('.pdf'), line('pages', 'all')], async ({ files, pages }) => { seen.push(files[0] instanceof File, files[0].name, pages); return files[0].text(); }),
+    count: tool('Count', [area('input'), { id: 'times', label: 'times', type: 'number', value: 1 }], ({ input, times }) => String(input.length * times)),
+  };
+  const steps = [{ id: 'make', values: {} }, { id: 'read', values: { pages: '2' }, kind: 'files', into: 'pages' }, { id: 'count', values: { times: 3 }, kind: 'text', into: 'input' }];
+  assert.equal(await runSteps(steps, { text: 'abcd' }, recipe(tools)), '12');
+  assert.deepEqual(seen, [true, 'made.pdf', '2']);
+  await assert.rejects(runSteps([steps[2], steps[1]], { text: 'abcd' }, recipe(tools)), /Step 2 \(Read\)/);
+});
+
+test('LK-734 a run ends when it is stopped, even if the tool goes on', async () => {
+  const controller = new AbortController(), said = [];
+  const tools = { slow: tool('Slow', [area('input')], (values, { progress }) => new Promise(done => { setTimeout(() => { progress('late'); done('done'); }, 60); })) };
+  const work = runSteps([{ id: 'slow', values: {} }], { text: 'a' }, recipe(tools, { signal: controller.signal, say: message => said.push(message) }));
+  setTimeout(() => controller.abort(), 10);
+  await assert.rejects(work, Stopped);
+  await new Promise(done => { setTimeout(done, 90); });
+  assert.deepEqual(said, ['Step 1: Slow']);
+  await assert.rejects(untilStopped(Promise.resolve(1), AbortSignal.abort()), Stopped);
+  assert.equal(await untilStopped(Promise.resolve(1)), 1);
+});
+
+test('LK-308 an error names the step and keeps its cause', async () => {
+  const cause = new Error('No password given');
+  const tools = { bad: tool('Bad', [area('input')], () => { throw cause; }) };
+  await assert.rejects(runSteps([{ id: 'bad', values: {} }], { text: 'a' }, recipe(tools)), error => error instanceof StepError && error.cause === cause && error.step === 'Step 1 (Bad)');
+});
+
+test('LK-735 a number that 1.1.0 stored as empty is 0, or the default where 0 is not allowed', () => {
+  const fields = [{ id: 'count', type: 'number', value: 15, min: 1 }, { id: 'height', type: 'number', value: 600, min: 0 }];
+  assert.deepEqual(fromStep(fields, { count: '', height: '' }), { count: 15, height: 0 });
+  assert.deepEqual(fromStep(fields, toStep(fields, { count: '', height: 3 })), { count: '', height: 3 });
+  assert.equal(fromStep(textkit['keyword-extractor']?.fields || fields, { count: '' }).count, 15);
+});
+
+test('recipes and chains fill the same text field, steps of 1.1.0 keep theirs', () => {
+  const curl = [line('url'), area('headers')], commit = [line('scope'), area('body')];
+  assert.equal(mainTextField(curl).id, 'url');
+  assert.equal(mainTextField(commit).id, 'body');
+  assert.equal(mainTextField([area('title'), { ...area('chapters'), receives: true }]).id, 'chapters');
+  assert.equal(stepTextField({ values: {} }, commit).id, 'scope');
+  assert.equal(stepTextField({ values: {}, into: 'body' }, commit).id, 'body');
+  assert.equal(stepTextField({ values: {}, into: 'gone' }, commit).id, 'body');
+});

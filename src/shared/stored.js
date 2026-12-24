@@ -36,7 +36,7 @@ const object = (needed, others = {}) => (value, report, at) => {
 };
 
 // Versions before 1.1.0 stored the steps of a recipe as tool ids.
-const step = (value, report, at) => typeof value === 'string' ? value : object({ id: text }, { values, kind: text, ask: listOf(text) })(value, report, at);
+const step = (value, report, at) => typeof value === 'string' ? value : object({ id: text }, { values, kind: text, into: text, ask: listOf(text) })(value, report, at);
 const SHAPES = {
   profiles: listOf(text),
   'active-profile': text,
@@ -58,7 +58,7 @@ const SHAPES = {
     services: listOf(object({ name: text, url: webAddress })),
     recipes: listOf(object({ id: text, title: text, steps: listOf(step) }, { text, kind: text, glyph: text, icon: text })),
   }),
-  'recipe-draft': object({ steps: listOf(object({ id: text }, { values, kind: text, ask: listOf(text) })) }, { name: text }),
+  'recipe-draft': object({ steps: listOf(object({ id: text }, { values, kind: text, into: text, ask: listOf(text) })) }, { name: text }),
   // A damaged vault is still handed on, so that its page can say so instead of offering a new one.
   vault: values,
   'vault-suite-blob': values,

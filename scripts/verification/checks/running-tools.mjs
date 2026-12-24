@@ -427,7 +427,7 @@ export const checks = [
       await page.locator('#recipe-input').fill(text);
       await page.locator('[data-recipe-run-draft]').click();
       const count = await until(() => page.locator('#recipe-result').innerText(), (value) => /Words/.test(value), 'the recipe shows no count');
-      assert.ok(Number(count.match(/Words: (\d+)/)[1]) > 10, count);
+      assert.ok(Number(count.match(/Words\s+(\d+)/)[1]) > 10, count);
     },
   },
   {

@@ -1,0 +1,463 @@
+// Recipes, pipelines, copied links, and what stays on a page when settings change.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(read, accept, label, timeout = 8000) {
+  const end = Date.now() + timeout;
+  let value;
+  do {
+    value = await read();
+    if (accept(value)) return value;
+    await pause(60);
+  } while (Date.now() < end);
+  assert.fail(`${label}; last seen: ${JSON.stringify(value)?.slice(0, 400)}`);
+}
+const textFile = (name, text, mimeType = 'text/plain') => ({ name, mimeType, buffer: Buffer.from(text) });
+const log = (page) => page.locator('#recipe-log').innerText();
+const shown = (page) => page.locator('#recipe-result').innerText();
+const row = (page, title) => page.locator('.recipe-row', { hasText: title }).first();
+const start = (page, title) => row(page, title).locator('[data-recipe-run]').click();
+const ended = (page, timeout = 15000) => until(() => log(page), (text) => /^(?:Done|Failed|Stopped)/m.test(text), 'the recipe does not end', timeout);
+const result = (page) => page.locator('#result').first();
+const field = (page, name) => page.locator(`#tool-form [name="${name}"]`).first();
+const hash = (page) => page.evaluate(() => location.hash);
+
+async function recipesPage(open, options) {
+  const session = await open(options);
+  await session.page.goto(`${session.origin}/#/recipes`);
+  await session.page.locator('[data-recipes-page]').waitFor();
+  return session;
+}
+async function runRecipe(page, title, { text, files } = {}) {
+  if (text != null) await page.locator('#recipe-input').fill(text);
+  if (files) await page.locator('#recipe-files').setInputFiles(files);
+  await start(page, title);
+  return ended(page);
+}
+// Stores recipes as version 1.1.0 did, and loads the page with them.
+async function withRecipes(session, recipes, address = '#/') {
+  await session.page.goto(session.origin);
+  await session.page.evaluate((list) => {
+    const prefs = JSON.parse(localStorage.getItem('localkit:preferences') || '{}');
+    localStorage.setItem('localkit:preferences', JSON.stringify({ ...prefs, recipes: list }));
+  }, recipes.map((recipe, index) => ({ id: 'custom-' + index, text: recipe.title, glyph: 'cyan', icon: 'layers', ...recipe })));
+  await session.page.goto('about:blank');
+  await session.page.goto(`${session.origin}/${address}`);
+}
+const card = (page, title) => page.locator('.pipeline-card').filter({ has: page.locator('h3', { hasText: new RegExp(`^${title}$`) }) });
+// Runs `work` in a new folder, which is deleted afterwards.
+async function inFolder(work) {
+  const folder = await mkdtemp(join(tmpdir(), 'localkit-recipes-'));
+  try { return await work(folder); } finally { await rm(folder, { recursive: true, force: true }); }
+}
+async function zipOf(folder, name, files) {
+  for (const [file, text] of Object.entries(files)) await writeFile(join(folder, file), text);
+  execFileSync('zip', ['-q', name, ...Object.keys(files)], { cwd: folder });
+  return join(folder, name);
+}
+const holdOCR = async (page) => {
+  const held = [];
+  let holding = true;
+  await page.route('**/ocr/**', (route) => { if (holding) held.push(route); else return route.continue(); });
+  return async () => { holding = false; for (const route of held) await route.continue().catch(() => {}); };
+};
+
+export const checks = [
+  {
+    tool: 'secret-scanner',
+    name: 'LK-040 Archive secret scan reads the files of the archive, on Recipes and from the drop banner',
+    run: ({ open }) => inFolder(async (folder) => {
+      const clean = await zipOf(folder, 'clean.zip', { 'list.txt': 'milk and bread\n' });
+      const leaky = await zipOf(folder, 'leaky.zip', { 'conf.txt': 'key = AKIAQWERTYUIOPASDFGH\n' });
+      const { page, origin } = await recipesPage(open);
+      await runRecipe(page, 'Archive secret scan', { files: clean });
+      assert.match(await shown(page), /Findings\s*0/);
+      await runRecipe(page, 'Archive secret scan', { files: leaky });
+      const found = await until(() => shown(page), (text) => /conf\.txt/.test(text), 'the file with the key is not named');
+      assert.match(found, /Findings\s*1/);
+      assert.doesNotMatch(found, /DATABASE_URL|input/);
+      await page.goto(`${origin}/#/`);
+      await page.locator('#universal-file').setInputFiles(leaky);
+      await page.locator('[data-action="drop-pipeline"]', { hasText: 'Archive secret scan' }).click();
+      await until(() => result(page).innerText(), (text) => /Findings\s*1[\s\S]*conf\.txt/.test(text), 'the pipeline does not scan the archive');
+    }),
+  },
+  {
+    tool: 'pdf-delete-pages',
+    name: 'LK-041 every text setting of a file tool can be entered in a recipe step',
+    async run({ open, fixtures }) {
+      const { page } = await recipesPage(open);
+      await page.locator('[data-step-tool="0"]').selectOption('pdf-delete-pages');
+      await page.locator('.recipe-step-values summary').click();
+      await page.locator('[data-step-field="0:pages"]').fill('1', { timeout: 3000 });
+      await page.locator('#recipe-files').setInputFiles(join(await fixtures(), 'document.pdf'));
+      await page.locator('[data-recipe-run-draft]').click();
+      assert.match(await ended(page), /Done\.$/);
+      await page.locator('#recipe-result a[download$=".pdf"]').waitFor();
+      await page.locator('[data-step-tool="0"]').selectOption('image-watermark');
+      await page.locator('.recipe-step-values summary').click();
+      await page.locator('[data-step-field="0:caption"]').waitFor({ timeout: 3000 });
+    },
+  },
+  {
+    tool: 'json-to-xml',
+    name: 'LK-043 a chosen file is the text of a tool without a file field, also in a batch',
+    async run({ open }) {
+      const { page } = await recipesPage(open);
+      await runRecipe(page, 'JSON to XML', { files: textFile('order.json', '{"order":{"ref":"ZQ-7781"}}', 'application/json') });
+      assert.match(await shown(page), /<ref>ZQ-7781<\/ref>/);
+      assert.doesNotMatch(await shown(page), /Ada/);
+      await page.locator('#recipe-batch').check();
+      await runRecipe(page, 'JSON to XML', { files: [textFile('a.json', '{"one":1}'), textFile('b.json', '{"two":2}')] });
+      await until(() => shown(page), (text) => /<one>1<\/one>[\s\S]*<two>2<\/two>/.test(text), 'a batch does not use both files');
+      await page.locator('#recipe-files').setInputFiles({ name: 'photo.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([0, 1, 2, 255, 254, 0, 0, 9]) });
+      await start(page, 'JSON to XML');
+      assert.match(await ended(page), /Failed: Step 1 \(JSON to XML\) needs text, but photo\.bin is not a text file\./);
+    },
+  },
+  {
+    tool: 'csv-chart',
+    name: 'LK-044 the Recipes page draws charts, takes pasted CSV and packs the text results of a batch',
+    run: ({ open, fixtures }) => inFolder(async (folder) => {
+      const files = await fixtures(), { page } = await recipesPage(open);
+      await runRecipe(page, 'CSV to SQL query', { files: join(files, 'data.csv') });
+      await page.locator('#recipe-result canvas').waitFor({ timeout: 4000 });
+      await page.locator('#recipe-files').setInputFiles([]);
+      assert.match(await runRecipe(page, 'CSV to SQL query', { text: 'name,score\nAda,3\nBob,9\n' }), /Done\.$/);
+      await page.locator('#recipe-result canvas').waitFor({ timeout: 4000 });
+      await page.locator('#recipe-batch').check();
+      await runRecipe(page, 'PDF text to keywords', { files: [join(files, 'document.pdf'), join(files, 'sample.pdf')] });
+      const [download] = await Promise.all([page.waitForEvent('download'), page.locator('[data-recipe-zip]').click({ timeout: 4000 })]);
+      await download.saveAs(join(folder, 'out.zip'));
+      const list = execFileSync('unzip', ['-Z1', join(folder, 'out.zip')], { encoding: 'utf8' }).trim().split('\n').sort();
+      assert.deepEqual(list, ['document.txt', 'sample.txt']);
+      assert.match(execFileSync('unzip', ['-p', join(folder, 'out.zip'), 'document.txt'], { encoding: 'utf8' }), /record\t1/);
+    }),
+  },
+  {
+    tool: 'svg-to-png',
+    name: 'LK-044 the notes of a tool are shown with the result of a recipe',
+    async run({ open }) {
+      const { page } = await recipesPage(open);
+      await page.locator('[data-step-tool="0"]').selectOption('svg-to-png');
+      await page.locator('#recipe-files').setInputFiles(textFile('a.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><script>1</script><rect width="40" height="40" fill="red"/></svg>', 'image/svg+xml'));
+      await page.locator('[data-recipe-run-draft]').click();
+      await ended(page);
+      await until(() => shown(page), (text) => /Left out of this SVG: scripts/.test(text), 'the note is missing', 4000);
+    },
+  },
+  {
+    tool: 'keyword-extractor',
+    name: 'LK-047 a pipeline goes through all steps of a saved recipe with their values',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await withRecipes(session, [{ title: 'Three steps', steps: [{ id: 'case-converter', values: { style: 'snake-case' }, kind: 'auto' }, { id: 'keyword-extractor', values: { count: 2 }, kind: 'text' }, { id: 'word-counter', values: {}, kind: 'auto' }] }]);
+      await card(page, 'Three steps').click();
+      await field(page, 'input').waitFor();
+      assert.equal(await field(page, 'style').inputValue(), 'snake-case');
+      await field(page, 'input').pressSequentially('one two', { delay: 120 });
+      await pause(700);
+      assert.equal(await hash(page), '#/tool/case-converter', 'typing in a live tool must not go on');
+      await page.locator('#run').click();
+      await until(() => hash(page), (value) => value === '#/tool/word-counter', 'the third step does not open');
+      await until(() => result(page).innerText(), (text) => /Words\s*\d/.test(text), 'the third step does not run');
+      assert.match(await field(page, 'input').inputValue(), /Keyword\tCount/);
+      await page.goBack();
+      assert.equal(await hash(page), '#/tool/keyword-extractor');
+    },
+  },
+  {
+    tool: 'keyword-extractor',
+    name: 'LK-047 the second step of a built-in pipeline runs by itself',
+    async run({ open, fixtures }) {
+      const session = await open(), { page } = session;
+      await page.goto(session.origin);
+      await card(page, 'PDF text to keywords').click();
+      await field(page, 'files').setInputFiles(join(await fixtures(), 'document.pdf'));
+      await page.locator('#run').click();
+      await until(() => hash(page), (value) => value === '#/tool/keyword-extractor', 'the second tool does not open');
+      await until(() => result(page).innerText(), (text) => /record\s+1/.test(text), 'the second tool does not run');
+    },
+  },
+  {
+    tool: 'recipes',
+    name: 'LK-053 theme, sidebar and other tabs leave the input, files and result of Recipes alone',
+    async run({ open }) {
+      const session = await recipesPage(open), { page } = session;
+      await runRecipe(page, 'JSON to XML', { files: textFile('mine.json', '{"mine":1}') });
+      const before = await shown(page);
+      const state = () => page.evaluate(() => [document.querySelector('#recipe-input').value, document.querySelector('#recipe-files').files.length, document.querySelector('#recipe-result').innerText, document.activeElement.id]);
+      await page.locator('#recipe-input').fill('typed text');
+      const other = await page.context().newPage();
+      await other.goto(`${session.origin}/#/tool/word-counter`);
+      await field(other, 'input').waitFor();
+      await pause(400);
+      assert.deepEqual(await state(), ['typed text', 1, before, 'recipe-input']);
+      for (const action of ['theme', 'collapse']) await page.locator(`[data-action="${action}"]`).click();
+      await pause(300);
+      assert.deepEqual((await state()).slice(0, 3), ['typed text', 1, before]);
+    },
+  },
+  {
+    tool: 'settings',
+    name: 'LK-053 a changed setting or another tab keeps what was typed in Settings, and the focus',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await page.goto(`${session.origin}/#/settings`);
+      await page.locator('[data-drop-rules]').fill('log=word-counter');
+      await page.locator('[data-service-name]').fill('NAS');
+      await page.locator('[data-tls-cert-file]').setInputFiles(textFile('cert.pem', 'x'));
+      const state = () => page.evaluate(() => [document.querySelector('[data-drop-rules]').value, document.querySelector('[data-service-name]').value, document.querySelector('[data-tls-cert-file]').files.length]);
+      const size = page.locator('[data-preference="uiScale"]');
+      await size.focus();
+      await page.keyboard.press('ArrowDown');
+      await pause(150);
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await size.inputValue(), '125');
+      await page.locator('[data-preference="simpleMode"]').focus();
+      await page.keyboard.press('Space');
+      await pause(200);
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.preference), 'simpleMode');
+      const other = await page.context().newPage();
+      await other.goto(`${session.origin}/#/tool/json-formatter`);
+      await field(other, 'input').waitFor();
+      await pause(400);
+      assert.deepEqual(await state(), ['log=word-counter', 'NAS', 1]);
+    },
+  },
+  {
+    tool: 'browse',
+    name: 'LK-053 a star keeps the filter of All tools',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await page.goto(`${session.origin}/#/browse`);
+      await page.locator('#catalog-filter').fill('watermark');
+      const count = await page.locator('#filter-count').innerText();
+      await page.locator('#catalog-items [data-star]').first().click();
+      const other = await page.context().newPage();
+      await other.goto(`${session.origin}/#/tool/uppercase`);
+      await field(other, 'input').waitFor();
+      await pause(400);
+      assert.deepEqual([await page.locator('#catalog-filter').inputValue(), await page.locator('#filter-count').innerText()], ['watermark', count]);
+      assert.equal(await page.locator('#catalog-items [data-star]').first().getAttribute('aria-pressed'), 'true');
+    },
+  },
+  {
+    tool: 'ocr-studio',
+    name: 'LK-307 a run goes on while another page is open, can be stopped there again, and shows its result',
+    async run({ open, fixtures }) {
+      const files = await fixtures(), { page, origin } = await recipesPage(open);
+      const release = await holdOCR(page);
+      await page.locator('#recipe-files').setInputFiles(join(files, 'contrast.png'));
+      await start(page, 'Scan to summary');
+      await page.goto(`${origin}/#/favorites`);
+      await page.goto(`${origin}/#/recipes`);
+      await page.locator('[data-recipe-stop]').waitFor({ timeout: 3000 });
+      assert.match(await log(page), /Step 1: OCR Studio/);
+      await page.goto(`${origin}/#/favorites`);
+      await release();
+      await until(() => page.locator('#notice').innerText(), (text) => /Recipe finished: Scan to summary\. Open Recipes/.test(text), 'the end is not announced', 15000);
+      await page.goto(`${origin}/#/recipes`);
+      assert.match(await log(page), /Done\.$/);
+      assert.match(await shown(page), /Sentences/);
+    },
+  },
+  {
+    tool: 'pdf-to-text',
+    name: 'LK-308 a bad file does not stop a batch, and the other results are shown',
+    async run({ open, fixtures }) {
+      const files = await fixtures(), { page } = await recipesPage(open);
+      await page.locator('#recipe-batch').check();
+      await page.locator('#recipe-files').setInputFiles(['document.pdf', 'protected.pdf', 'sample.pdf'].map((name) => join(files, name)));
+      await start(page, 'PDF text to keywords');
+      const text = await until(() => log(page), (value) => /^Done\. \d|\n(?:Done|Failed)[^\n]*$/.test(value) && !/Step 1 \(PDF to Text\)[^\n]*$/.test(value), 'the batch does not end', 15000);
+      assert.match(text, /Failed: Step 1 \(PDF to Text\)/);
+      assert.match(text, /Done\. 2 of 3 files worked, 1 failed\.$/);
+      assert.match(await shown(page), /document\.pdf[\s\S]*record[\s\S]*protected\.pdf: failed[\s\S]*sample\.pdf[\s\S]*record/);
+    },
+  },
+  {
+    tool: 'word-counter',
+    name: 'LK-309 the values of a copied link do not come back after an edit',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await page.goto(`${session.origin}/#/tool/word-counter`);
+      await field(page, 'input').fill('from the link');
+      await page.evaluate(() => { window.copied = ''; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.copied = text; } } }); });
+      await page.locator('[data-action="copy-link"], [data-action="share-tool"]').first().click();
+      const link = await until(() => page.evaluate(() => window.copied), Boolean, 'no link was copied');
+      const fresh = await open();
+      const address = fresh.origin + new URL(link).pathname + new URL(link).hash;
+      const input = field(fresh.page, 'input');
+      await fresh.page.goto(address);
+      await until(() => input.inputValue(), (value) => value === 'from the link', 'the link is not applied');
+      await fresh.page.reload();
+      await until(() => input.inputValue(), (value) => value === 'from the link', 'an unchanged link survives a reload');
+      await input.fill('my own text');
+      await pause(700);
+      await fresh.page.reload();
+      await input.waitFor();
+      assert.equal(await input.inputValue(), 'my own text');
+      await fresh.page.goto('about:blank');
+      await fresh.page.goto(address);
+      await until(() => input.inputValue(), (value) => value === 'from the link', 'the link is not applied again');
+      await fresh.page.locator('[data-action="reset-tool"]').first().click();
+      await until(() => input.inputValue(), (value) => value === '', 'Reset brings the link back');
+    },
+  },
+  {
+    tool: 'pdf-to-text',
+    name: 'LK-322 an abandoned pipeline does not take over the next tool',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await page.goto(session.origin);
+      await card(page, 'PDF text to keywords').click();
+      await field(page, 'files').waitFor();
+      // Without a reload, as a link in the menu does it.
+      await page.evaluate(() => { location.hash = '#/tool/word-counter'; });
+      await field(page, 'input').fill('one two three');
+      await page.locator('#run').click();
+      await until(() => result(page).innerText(), (text) => /Words\s*3/.test(text), 'Word Counter does not run');
+      await pause(500);
+      assert.equal(await hash(page), '#/tool/word-counter');
+    },
+  },
+  {
+    tool: 'pdf-compress',
+    name: 'LK-323 LK-730 a saved recipe is offered for a dropped file and passes real files on',
+    async run({ open, fixtures }) {
+      const session = await open(), { page } = session;
+      await withRecipes(session, [{ title: 'Smaller, then text', steps: [{ id: 'pdf-compress', values: {}, kind: 'auto' }, { id: 'pdf-to-text', values: {}, kind: 'files' }] }]);
+      await page.locator('#universal-file').setInputFiles(join(await fixtures(), 'document.pdf'));
+      await page.locator('[data-action="drop-pipeline"]', { hasText: 'Smaller, then text' }).click({ timeout: 5000 });
+      await until(() => result(page).innerText(), (text) => /My test record/.test(text), 'the second step gives no text');
+      assert.equal(await hash(page), '#/tool/pdf-to-text');
+      assert.doesNotMatch(await page.locator('#tool-form').innerText(), /NaN/);
+    },
+  },
+  {
+    tool: 'ocr-studio',
+    name: 'LK-734 Stop ends a step that cannot be interrupted, and a new run starts right after',
+    async run({ open, fixtures }) {
+      const files = await fixtures(), { page } = await recipesPage(open);
+      const release = await holdOCR(page);
+      await page.locator('[data-step-tool="0"]').selectOption('ocr-studio');
+      await page.locator('#recipe-files').setInputFiles(join(files, 'contrast.png'));
+      await page.locator('[data-recipe-run-draft]').click();
+      await until(() => log(page), (text) => /Step 1/.test(text), 'the recipe does not start');
+      await page.evaluate(() => document.querySelector('[data-recipe-stop]').click());
+      await until(() => log(page), (text) => /Stopped\.$/.test(text), 'the recipe does not stop', 3000);
+      await release();
+      await page.locator('#recipe-files').setInputFiles([]);
+      await runRecipe(page, 'JSON to XML', { text: '{"later":1}' });
+      await pause(1500);
+      assert.match(await shown(page), /<later>1<\/later>/);
+      assert.doesNotMatch(await log(page), /OCR/);
+    },
+  },
+  {
+    tool: 'keyword-extractor',
+    name: 'LK-735 a number that 1.1.0 stored as empty counts as the default where 0 is not possible',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await withRecipes(session, [{ title: 'Old keywords', steps: [{ id: 'keyword-extractor', values: { count: '' }, kind: 'auto' }] }], '#/recipes');
+      const text = await runRecipe(page, 'Old keywords', { text: 'apple pear apple plum' });
+      assert.match(text, /Done\.$/);
+      assert.match(await shown(page), /apple\s+2/);
+    },
+  },
+  {
+    tool: 'pdf-to-text',
+    name: 'LK-741 resuming a watched folder leaves the open tool and its file alone',
+    async run({ open, fixtures }) {
+      const session = await open(), { page } = session;
+      await page.goto(session.origin);
+      await page.evaluate(async () => {
+        const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('watched', { create: true });
+        for (let index = 0; index < 300; index++) await folder.getFileHandle(`file-${index}.txt`, { create: true });
+        const db = await new Promise((done) => { const request = indexedDB.open('localkit-handles', 1); request.onupgradeneeded = () => request.result.createObjectStore('handles'); request.onsuccess = () => done(request.result); });
+        await new Promise((done) => { const entry = db.transaction('handles', 'readwrite'); entry.objectStore('handles').put(folder, 'watch-folder'); entry.oncomplete = done; });
+        db.close();
+      });
+      // The folder is read once the file has been chosen.
+      await page.addInitScript(() => {
+        const read = FileSystemDirectoryHandle.prototype.values;
+        window.letGo = null;
+        const wait = new Promise((done) => { window.letGo = done; });
+        FileSystemDirectoryHandle.prototype.values = async function* () { await wait; yield* read.call(this); window.folderRead = true; };
+        FileSystemHandle.prototype.queryPermission ||= async () => 'granted';
+      });
+      await page.goto('about:blank');
+      await page.goto(`${session.origin}/#/tool/pdf-to-text`);
+      await field(page, 'files').setInputFiles(join(await fixtures(), 'document.pdf'));
+      await page.evaluate(() => { document.querySelector('#tool-form').mine = true; window.letGo(); });
+      await until(() => page.evaluate(() => window.folderRead), Boolean, 'the folder is not read');
+      await pause(500);
+      assert.ok(await page.evaluate(() => document.querySelector('#tool-form').mine), 'the page was drawn again');
+      assert.match(await page.locator('#tool-form').innerText(), /document\.pdf/);
+    },
+  },
+  {
+    tool: 'pdf-to-text',
+    name: 'LK-047 LK-322 a watch rule runs all steps of a recipe on a new file',
+    async run({ open, fixtures }) {
+      const session = await open(), { page } = session;
+      await page.goto(session.origin);
+      await page.evaluate(async () => {
+        const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('watched', { create: true });
+        const db = await new Promise((done) => { const request = indexedDB.open('localkit-handles', 1); request.onupgradeneeded = () => request.result.createObjectStore('handles'); request.onsuccess = () => done(request.result); });
+        await new Promise((done) => { const entry = db.transaction('handles', 'readwrite'); entry.objectStore('handles').put(folder, 'watch-folder'); entry.oncomplete = done; });
+        db.close();
+        localStorage.setItem('localkit:preferences', JSON.stringify({ watchRules: [{ ext: 'pdf', action: 'recipe:pdf-text' }] }));
+      });
+      await page.addInitScript(() => { FileSystemHandle.prototype.queryPermission ||= async () => 'granted'; });
+      await page.goto('about:blank');
+      await page.goto(session.origin);
+      await until(() => page.evaluate(() => JSON.parse(localStorage.getItem('localkit:preferences')).watchName), (name) => name === 'watched', 'the folder is not watched');
+      await pause(300);
+      await page.evaluate(async (bytes) => {
+        const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('watched');
+        const writer = await (await folder.getFileHandle('new.pdf', { create: true })).createWritable();
+        await writer.write(new Uint8Array(bytes));
+        await writer.close();
+      }, [...await readFile(join(await fixtures(), 'document.pdf'))]);
+      await until(() => hash(page), (value) => value === '#/tool/keyword-extractor', 'the second step does not open', 14000);
+      await until(() => result(page).innerText(), (text) => /record\s+1/.test(text), 'the second step does not run');
+    },
+  },
+  {
+    tool: 'recipes',
+    name: 'PDF text to keywords gives what its tools give one by one',
+    async run({ open, fixtures }) {
+      const files = await fixtures(), session = await recipesPage(open), { page } = session;
+      const lines = (text) => text.split('\n').map((line) => line.trim()).filter(Boolean).join('\n');
+      await runRecipe(page, 'PDF text to keywords', { files: join(files, 'document.pdf') });
+      const recipe = lines(await shown(page));
+      const pdf = await session.runTool('pdf-to-text', { files: join(files, 'document.pdf') });
+      const words = pdf.text.slice(pdf.text.indexOf('My test record'), pdf.text.indexOf('Last visible page') + 'Last visible page'.length);
+      await session.runTool('keyword-extractor', { input: words });
+      const byHand = lines(await result(page).innerText());
+      for (const word of ['test', 'record', 'last', 'visible', 'page']) {
+        const line = new RegExp(`^${word}\\s+1$`, 'm');
+        assert.match(recipe, line);
+        assert.match(byHand, line);
+      }
+    },
+  },
+  {
+    tool: 'recipes',
+    name: 'a recipe over plain HTTP runs, and results with keys are not kept',
+    async run({ open }) {
+      const { page } = await recipesPage(open, { plainHttp: true });
+      await page.locator('[data-step-tool="0"]').selectOption('password-generator');
+      await page.locator('[data-recipe-run-draft]').click();
+      assert.match(await ended(page), /Done\.$/);
+      await pause(500);
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').length), 0);
+    },
+  },
+];

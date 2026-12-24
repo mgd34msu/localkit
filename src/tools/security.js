@@ -1,4 +1,4 @@
-import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, lines, asSecret } from './schema.js';
+import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, lines, asSecret, usedWith } from './schema.js';
 import { packageFiles } from './files.js';
 import { parseJSON, stringifyJSON } from '../shared/numbers.js';
 import { derLabel, pemBlocks, pemBytes, readCertificate, readCertificateFile, sortChain, toPem as pem } from '../shared/certificates.js';
@@ -514,7 +514,7 @@ function scanText(source, location = 'input') {
   }
   return { findings, redacted };
 }
-tools['secret-scanner'] = tool('Scan text or a ZIP archive for leaked keys, tokens and passwords.', [choice('mode', 'Source', ['Text', 'ZIP archive']), asSecret(text('input', 'Text to scan', 'DATABASE_URL=postgres://app:s3cret@db.local/app\naws_key = AKIAIOSFODNN7EXAMPLE\nregular line\n')), files('application/zip,.zip', false, 'ZIP archive to scan')], async ({ mode, input, files: chosen }) => {
+tools['secret-scanner'] = tool('Scan text or a ZIP archive for leaked keys, tokens and passwords.', [choice('mode', 'Source', ['Text', 'ZIP archive']), asSecret(text('input', 'Text to scan', 'DATABASE_URL=postgres://app:s3cret@db.local/app\naws_key = AKIAIOSFODNN7EXAMPLE\nregular line\n')), usedWith({ mode: 'ZIP archive' }, files('application/zip,.zip', false, 'ZIP archive to scan'))], async ({ mode, input, files: chosen }) => {
   if (mode === 'ZIP archive') {
     const file = requireFile(chosen, 'ZIP archive');
     const { ZipReader, BlobReader, TextWriter } = await import('@zip.js/zip.js');
