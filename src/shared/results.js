@@ -1,12 +1,13 @@
 // What a tool's result says in text and what it passes on to the next tool.
 import { stringifyJSON } from './numbers.js';
+import { tableText } from './tables.js';
 
 // The result as text, or null when it has none (only files, a picture or a rendered page).
 export function resultText(result) {
   if (typeof result === 'string') return result;
   if (!result || typeof result !== 'object') return null;
   if (result.text != null) return String(result.text);
-  if (result.table) return [result.table.headers.join('\t'), ...result.table.rows.map(row => row.join('\t'))].join('\n');
+  if (result.table) return tableText(result.table.headers, result.table.rows);
   if (result.tree !== undefined) return stringifyJSON(result.tree, 2);
   if (result.stats) return Object.entries(result.stats).map(([key, val]) => key + ': ' + val).join('\n');
   if (result.diff) return result.diff.map(part => part.value).join('');

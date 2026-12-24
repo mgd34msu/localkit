@@ -6,6 +6,7 @@ import { imageBlob } from '../shared/canvas.js';
 import { readWorkbook } from '../shared/sheets.js';
 import { fileName, isKeyword, uniqueNames, words } from '../shared/words.js';
 import { diffTextLines } from '../shared/diff.js';
+import { sortedIndexes } from '../shared/tables.js';
 
 export const tools = {};
 const jsonInput = [text('input', 'JSON', '', '{"project":"LocalKit","local":true}'), files('.json,.jsonl', false, 'Open JSON file')];
@@ -264,18 +265,6 @@ function profiles({ headers, rows }) {
 // Files separated by semicolons usually come from places where the comma is the decimal separator.
 const columnNumbers = ({ rows, format }, index, options) => readColumn(rows.map(row => row[index]), { ...options, decimalComma: format === ';' });
 const commaHint = cells => cells.some(cell => /^[^\p{L}]*,\d[^\p{L}]*$/u.test(cell)) ? ' Write decimals with a point, and thousands without a comma.' : '';
-const missingCell = /^(?:n\/?a|null|none|nan|-|–|—)?$/i;
-const naturalOrder = new Intl.Collator(undefined, { numeric: true });
-// Orders numbers by value when the column has nothing else, with empty cells last in both directions.
-function sortRows(table, index, reverse) {
-  const direction = reverse ? -1 : 1;
-  const numbers = columnNumbers(table, index, { long: true });
-  const keyed = table.rows.map((row, i) => ({ row, cell: row[index] ?? '', value: numbers[i] }));
-  if (keyed.some(({ value }) => value !== null) && keyed.every(({ cell, value }) => value !== null || missingCell.test(cell.trim()))) {
-    keyed.sort((a, b) => a.value === null || b.value === null ? (a.value === null) - (b.value === null) : (a.value < b.value ? -1 : a.value > b.value ? 1 : 0) * direction);
-  } else keyed.sort((a, b) => naturalOrder.compare(a.cell, b.cell) * direction);
-  return keyed.map(({ row }) => row);
-}
 function filterData(table, { filter, sort, reverse, unique, trim }) {
   const headers = trim ? table.headers.map(header => header.trim()) : table.headers;
   const rows = trim ? table.rows.map(row => row.map(value => value.trim())) : [...table.rows];
@@ -284,7 +273,7 @@ function filterData(table, { filter, sort, reverse, unique, trim }) {
   if (sort) {
     const index = columnIndex(headers, sort);
     if (index < 0) throw new Error('The sort column does not exist.');
-    filtered = sortRows({ ...table, rows: filtered }, index, reverse);
+    filtered = sortedIndexes(filtered.map(row => row[index]), { descending: reverse, comma: table.format === ';' }).map(i => filtered[i]);
   }
   return { ...table, headers, rows: filtered };
 }

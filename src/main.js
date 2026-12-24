@@ -9,6 +9,8 @@ import { packageFiles } from './tools/files.js';
 import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
 import { datesToEvents, holdsDates, writeCalendar } from './shared/ics.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
+import { sortedIndexes, tableMarkup } from './shared/tables.js';
+import { base64url, utf8 } from './tools/schema.js';
 import { openShownLink } from './shared/render.js';
 import { fileName, uniqueNames } from './shared/words.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
@@ -57,6 +59,11 @@ const SAMPLES = {
   'semver-parser': { input: 'v1.4.2-beta.1+build.7' },
   'jwt-decoder': { token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkFkYSIsImlhdCI6MTc2NzIyMDgwMH0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c' },
   'toml-converter': { input: 'title = "fixture"\ncount = 3\n', mode: 'TOML to JSON' },
+  'ascii-table': { input: 'name,city,score\nAda,London,9\nBo,Oslo,7' },
+  'editorconfig-generator': { maxLine: '100' },
+  'git-commands': { query: 'branch' },
+  'http-headers-reference': { query: 'cache' },
+  'wifi-qr': { ssid: 'Home network' },
 };
 for (const [id, sample] of Object.entries(SAMPLES)) {
   const item = byID.get(id);
@@ -65,11 +72,27 @@ for (const [id, sample] of Object.entries(SAMPLES)) {
 // Auto-samples for single-text-input tools that ship with an empty field:
 // one click on "Try sample" loads input the tool can actually process.
 const AUTO_SAMPLE_PATTERNS = [
-  [/^jwt|jwt-/, '[REDACTED]'],
+  [/html-decode/, '&lt;p&gt;Fish &amp;amp; chips &copy; 2026&lt;/p&gt;'],
+  [/html-minifier/, '<!-- Greeting -->\n<p>\n  Hello   <b>World</b>\n</p>\n'],
+  [/url-decoder/, 'https%3A%2F%2Fexample.test%2Fsearch%3Fq%3Dhello%20world'],
+  [/(?:url|utm)-cleaner/, 'https://example.test/article?id=7&utm_source=newsletter&utm_medium=email&fbclid=abc123'],
+  [/query-string-builder/, 'q=hello world\nlang=en\npage=2'],
+  [/sql-minifier/, '-- Best scores\nSELECT name,\n       score\nFROM people\nWHERE score > 5;'],
+  [/markdown-formatter/, 'Shopping\n===\n* milk\n* bread\n\nSome __bold__ text.'],
+  [/duplicate-word|repeated-phrase/, 'The blue sky is clear today. We flew under the blue sky until noon.'],
+  [/duplicate-lines|sort-lines|random-picker/, 'pear\napple\nfig\napple\nbanana'],
+  [/extra-spaces|trim-whitespace|text-cleaner/, '  Too   many    spaces  \n\n\n  in  this   text.  '],
+  [/smart-quotes/, '“It’s ready,” she said.'],
+  [/invisible-char/, 'pass\u200bword and\u00a0a hidden space'],
+  [/unicode-normalizer/, 'Cafe\u0301 ﬁne №5'],
+  [/fancy-to-plain/, '𝐋𝐨𝐜𝐚𝐥𝐊𝐢𝐭 𝓇𝓊𝓃𝓈 ⓞⓕⓕⓛⓘⓝⓔ'],
+  [/jwt/, SAMPLES['jwt-decoder'].token],
+  [/github-url/, 'https://github.com/nodejs/node/tree/main/doc'],
+  [/markdown-(?:toc|link)/, '# Guide\n\n## Install\n\nRead the [manual](https://example.test/manual).\n\n## Use\n\nSee the [examples](https://example.test/examples "Examples").'],
   [/base64-decode/, 'SGVsbG8sIHdvcmxkIQ=='],
   [/hex-decoder/, '48656c6c6f'],
   [/sql-in-clause/, 'Ada\nGrace\nEdsger'],
-  [/extract-url|markdown-link/, 'See https://example.test/docs and https://localkit.dev/guide'],
+  [/extract-url/, 'See https://example.test/docs and https://localkit.dev/guide'],
   [/extract-emails/, 'Write to ada@example.test or grace@example.org'],
   [/extract-hashtags/, 'Shipping #offline and #privacy today'],
   [/extract-mentions/, 'Thanks @ada and @grace for the review'],
@@ -87,11 +110,11 @@ const AUTO_SAMPLE_PATTERNS = [
   [/html/, '<p>Hello <b>World</b></p>'],
   [/css/, 'body { color: #333; margin: 0; }'],
   [/json-escape/, '{"quote":"say \\"hi\\""}'],
-  [/json-unescape/, '\\"hello\\"'],
+  [/json-unescape/, '"He said \\"hello\\".\\nThen he left."'],
   [/timestamp|unix|iso-8601/, '2026-01-05T12:30:00Z'],
   [/mime-lookup/, 'image/png'],
   [/http-status/, '200'],
-  [/user-agent/, 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'],
+  [/user-agent/, 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'],
   [/curl-converter/, 'curl -X POST https://example.test/api -H "Content-Type: application/json" -d \'{"a":1}\''],
   [/git-branch/, 'fix/login-redirect'],
   [/morse/, 'HELLO WORLD'],
@@ -151,7 +174,12 @@ function currentRoute() {
   }
   catch { return ['', '', null, new URLSearchParams()]; }
 }
-const encodeState = value => btoa(String.fromCharCode(...new TextEncoder().encode(value))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+// The values of a form for its link, or null when they are too long for one.
+function encodeState(values) {
+  const json = JSON.stringify(values);
+  const encoded = json.length > 8000 ? '' : base64url(utf8(json));
+  return encoded && encoded.length <= 8000 ? encoded : null;
+}
 const decodeState = value => new TextDecoder().decode(Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/').padEnd(Math.ceil(value.length / 4) * 4, '=')), char => char.charCodeAt(0)));
 // What a form holds, by field id. A cleared number is ''. `files` is the map of chosen files.
 function enteredValues(item, form, files) {
@@ -667,7 +695,7 @@ function toolPage(item, paneIndex = 0, nextId = '') {
   <div id="tool-widget"></div>
   ${item.run ? `<div class="tool-layout"><section class="tool-panel"><div class="panel-heading"><h2>Input</h2><button data-action="reset-tool" class="text-button">Reset</button></div>
   <form id="tool-form" novalidate>${item.fields.map(fieldMarkup).join('')}<div class="form-actions"><button class="button primary-button" id="run" type="submit">${icon('zap', 17)} ${esc(item.action || 'Run tool')}</button>${item.preview ? `<button class="button secondary-button" data-tool-preview type="button">${icon('images', 16)} Preview</button>` : ''}<button class="button secondary-button" id="stop-run" type="button" hidden>Stop</button></div></form></section>
-  <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><span class="result-tools"><button data-action="speak-result" class="icon-button" aria-label="Listen to result" title="Listen to result">${icon('media', 17)}</button><button data-action="print-result" class="icon-button" aria-label="Print result" title="Print result">${icon('printer', 17)}</button><button data-action="send-to" class="icon-button" aria-label="Send result to another tool" title="Send result to another tool">${icon('arrow', 17)}</button><button data-action="pin-result" class="icon-button" aria-label="Pin this result for comparison" title="Pin this result for comparison">${icon('pin', 17)}</button><button data-action="copy-rich" class="icon-button" aria-label="Copy result as rich text" title="Copy as rich text" hidden>${icon('clipboard', 17)}</button><button data-action="qr-result" class="icon-button" aria-label="Show result as QR code" title="Result QR code" hidden>${icon('qr', 17)}</button><button data-action="ics-export" class="icon-button" aria-label="Export dates in the result as a calendar file" title="Export dates (.ics)" hidden>${icon('calendar', 17)}</button><button data-action="save-folder" class="icon-button" aria-label="Save all result files into a folder" title="Save all files to a folder" hidden>${icon('folder', 17)}</button><button data-action="screen-ocr" class="icon-button" aria-label="OCR text from a screen capture" title="OCR screen capture">${icon('scan', 17)}</button><button data-action="download-all" class="icon-button" aria-label="Download all files as a ZIP archive" title="Download all files as a ZIP archive" hidden>${icon('archive', 17)}</button><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></span></div><div id="send-to-panel" class="send-panel" hidden></div><div id="result" class="result" aria-live="polite"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div>${item.secret ? '<p class="muted not-kept">Results of this tool are not kept in Your Files.</p>' : ''}<details class="log-drawer"><summary>Progress log</summary><ol id="tool-log"></ol></details></section></div>
+  <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><span class="result-tools"><button data-action="speak-result" class="icon-button" aria-label="Listen to result" title="Listen to result">${icon('media', 17)}</button><button data-action="print-result" class="icon-button" aria-label="Print result" title="Print result">${icon('printer', 17)}</button><button data-action="send-to" class="icon-button" aria-label="Send result to another tool" title="Send result to another tool">${icon('arrow', 17)}</button><button data-action="pin-result" class="icon-button" aria-pressed="${pinnedIn({ item, index: paneIndex })}" aria-label="Pin this result for comparison" title="Pin this result for comparison">${icon('pin', 17)}</button><button data-action="copy-rich" class="icon-button" aria-label="Copy result as rich text" title="Copy as rich text" hidden>${icon('clipboard', 17)}</button><button data-action="qr-result" class="icon-button" aria-label="Show result as QR code" title="Result QR code" hidden>${icon('qr', 17)}</button><button data-action="ics-export" class="icon-button" aria-label="Export dates in the result as a calendar file" title="Export dates (.ics)" hidden>${icon('calendar', 17)}</button><button data-action="save-folder" class="icon-button" aria-label="Save all result files into a folder" title="Save all files to a folder" hidden>${icon('folder', 17)}</button><button data-action="screen-ocr" class="icon-button" aria-label="OCR text from a screen capture" title="OCR screen capture">${icon('scan', 17)}</button><button data-action="download-all" class="icon-button" aria-label="Download all files as a ZIP archive" title="Download all files as a ZIP archive" hidden>${icon('archive', 17)}</button><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></span></div><div id="send-to-panel" class="send-panel" hidden></div><div id="result" class="result" aria-live="polite"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div>${item.secret ? '<p class="muted not-kept">Results of this tool are not kept in Your Files.</p>' : ''}<details class="log-drawer"><summary>Progress log</summary><ol id="tool-log"></ol></details></section></div>
   <section id="run-history" class="section" hidden><div class="section-head"><h2>Run history</h2><p>Restore an earlier result from this visit.</p></div><div class="history-chips"></div></section>` : ''}
   <section class="section related"><div class="section-head"><h2>Related tools</h2><a class="subtle-link" href="${groupHref(item.group)}">${groups[item.group].name} ${icon('chevron', 15)}</a></div>
   ${cards(catalog.filter(tool => tool.group === item.group && tool.id !== item.id).slice(0, 6), true)}</section>`;
@@ -1430,6 +1458,7 @@ function revokeURLs(urls) {
   for (const url of urls) URL.revokeObjectURL(url);
   urls.clear();
 }
+const pinnedIn = pane => state.pinned?.pane === pane.index && state.pinned.tool === pane.item.id;
 // Copy also offers the names of result files when there is nothing else to copy.
 const copyableText = result => resultText(result) ?? (result?.files?.length && !result.html ? result.files.map(file => file.name).join('\n') : null);
 const HISTORY_LIMIT = 8;
@@ -1662,35 +1691,76 @@ function guidePage() {
     <section><div><h2>Behind a proxy</h2><p>Put any reverse proxy in front of the Node server. Let it pass on the original Host header, and set <code>LOCALKIT_PASSWORD</code>, because LocalKit cannot tell visitors apart behind it. Prefer HTTPS or localhost origins when you need camera, microphone, serial, or clipboard APIs.</p></div>${icon('network')}</section>
   </div>`;
 }
-function enhanceTable(node) {
-  const table = node.querySelector('table');
-  if (!table) return;
+const SHOWN_ROWS = 500;
+// Decides where a cell of a result table may break: not inside dates, numbers and codes, but inside very long words,
+// such as addresses, which would make the table endlessly wide.
+function cellClass(cell) {
+  const text = String(cell ?? '');
+  if (/\S{30}/.test(text)) return ' class="long-word"';
+  return text.length <= 30 && /\p{Nd}/u.test(text) && !/\p{Lo}|\p{L}\S*\s.*\p{L}/u.test(text) ? ' class="unbroken"' : '';
+}
+// Adds a filter, a row count and sorting by column to a table. `data` holds the rows of a result table, of which the
+// page shows the first 500. Without it the table is part of a shown document and all its rows are on the page.
+function enhanceTable(table, data) {
+  if (!data && !table.tBodies[0]?.rows.length) return;
+  const nodes = data ? null : [...table.tBodies].flatMap(part => [...part.rows]);
+  const rows = data ? data.rows : nodes.map(row => [...row.cells].map(cell => cell.textContent));
+  const body = table.tBodies[0];
   const tools = document.createElement('div');
   tools.className = 'table-tools';
-  tools.innerHTML = `<input type="search" data-table-filter placeholder="Filter rows…" aria-label="Filter table rows"><span data-table-count></span>`;
-  table.before(tools);
+  tools.innerHTML = '<input type="search" data-table-filter placeholder="Filter rows…" aria-label="Filter table rows"><span data-table-count></span>';
+  const box = table.closest('.table-wrap');
+  (data ? box : table).before(tools);
   const count = tools.querySelector('[data-table-count]');
-  const rows = [...table.querySelectorAll('tbody tr')];
-  const show = () => { const visible = rows.filter(row => !row.hidden).length; count.textContent = `${visible} of ${rows.length} rows`; };
-  show();
-  tools.querySelector('[data-table-filter]').addEventListener('input', event => {
-    const query = event.target.value.toLowerCase();
-    for (const row of rows) row.hidden = query !== '' && !row.textContent.toLowerCase().includes(query);
-    show();
+  const note = document.createElement('p');
+  note.className = 'muted';
+  if (data) box.after(note);
+  let order = rows.map((_, i) => i), query = '', texts;
+  function draw() {
+    // Cells are kept apart by a line break, which nobody can type into the filter.
+    if (query) texts ??= rows.map(row => row.map(cell => cell ?? '').join('\n').toLowerCase());
+    const found = query ? order.filter(i => texts[i].includes(query)) : order;
+    count.textContent = `${found.length} of ${rows.length} rows`;
+    if (data) {
+      body.innerHTML = found.slice(0, SHOWN_ROWS).map(i => `<tr>${rows[i].map(cell => `<td${cellClass(cell)}>${esc(cell)}</td>`).join('')}</tr>`).join('');
+      note.hidden = found.length <= SHOWN_ROWS;
+      note.textContent = note.hidden ? '' : `Preview shows the first ${SHOWN_ROWS} ${query ? 'matching ' : ''}rows.`;
+      box.scrollTop = 0;
+    } else {
+      const shown = new Set(found);
+      nodes.forEach((row, i) => { row.hidden = !shown.has(i); });
+    }
+  }
+  draw();
+  // A screen reader hears the new count, not all the rows again.
+  if (box) box.setAttribute('aria-live', 'off');
+  tools.querySelector('input').addEventListener('input', event => {
+    query = event.target.value.toLowerCase();
+    draw();
   });
-  table.querySelectorAll('thead th').forEach((cell, index) => {
+  const headings = [...table.querySelectorAll('thead th')];
+  headings.forEach((cell, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'sort-button';
+    button.title = 'Sort by this column';
+    // A heading with a link in it gets a button of its own beside the link.
+    if (cell.querySelector('a, button, input')) button.setAttribute('aria-label', 'Sort by ' + cell.textContent.trim());
+    else {
+      if (!cell.textContent.trim()) button.setAttribute('aria-label', `Column ${index + 1}`);
+      button.append(...cell.childNodes);
+    }
+    cell.append(button);
     cell.dataset.sortable = 'true';
-    cell.title = 'Sort by this column';
-    cell.addEventListener('click', () => {
-      const direction = cell.dataset.direction === 'asc' ? -1 : 1;
-      table.querySelectorAll('thead th').forEach(other => delete other.dataset.direction);
-      cell.dataset.direction = direction === 1 ? 'asc' : 'desc';
-      const body = table.querySelector('tbody');
-      [...body.rows].sort((a, b) => {
-        const left = a.cells[index]?.textContent ?? '', right = b.cells[index]?.textContent ?? '';
-        const numeric = Number(left) - Number(right);
-        return (Number.isFinite(numeric) && left.trim() !== '' && right.trim() !== '' ? numeric : left.localeCompare(right, undefined, { numeric: true })) * direction;
-      }).forEach(row => body.append(row));
+    // Reached with a click anywhere in the heading, and with Enter or Space on the button.
+    cell.addEventListener('click', event => {
+      if (event.target.closest('a, input')) return;
+      const descending = cell.getAttribute('aria-sort') === 'ascending';
+      for (const other of headings) other.removeAttribute('aria-sort');
+      cell.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
+      order = sortedIndexes(rows.map(row => row[index]), { descending, comma: data?.format === ';' });
+      if (nodes) body.append(...order.map(i => nodes[i]));
+      draw();
     });
   });
 }
@@ -1700,18 +1770,22 @@ function notesMarkup(result) {
   return notes.map(note => `<p class="result-note">${esc(note)}</p>`).join('') + (skipped.length
     ? `<div class="result-skipped"><p>${skipped.length === 1 ? 'One entry could not be read:' : `${skipped.length} entries could not be read:`}</p><ul>${shown.map(({ input, reason }) => `<li><code>${esc(input.length > 200 ? input.slice(0, 200) + '…' : input)}</code>${reason ? ` ${esc(reason)}` : ''}</li>`).join('')}</ul>${skipped.length > shown.length ? `<p>and ${skipped.length - shown.length} more</p>` : ''}</div>` : '');
 }
+function offerCalendar(pane, text) {
+  const button = pane.root.querySelector('.result-tools [data-action="ics-export"]');
+  if (button) button.hidden = !(text && holdsDates(text));
+}
 function updateResultButtons(pane) {
   const text = resultText(pane.output);
   const files = pane.output?.files?.length || 0;
   const visible = {
     copy: copyableText(pane.output) != null, 'copy-rich': text != null, 'qr-result': text != null,
     'download-all': files > 1, 'save-folder': files > 1 && 'showDirectoryPicker' in window,
-    'ics-export': Boolean(text && holdsDates(text)),
   };
   for (const [action, show] of Object.entries(visible)) {
     const button = pane.root.querySelector(`.result-tools [data-action="${action}"]`);
     if (button) button.hidden = !show;
   }
+  offerCalendar(pane, text);
   const panel = pane.root.querySelector('#send-to-panel');
   if (panel) { panel.hidden = true; panel.innerHTML = ''; }
 }
@@ -1746,6 +1820,50 @@ function showOutdated(pane) {
   }
   if (note.textContent !== pane.outdated) note.textContent = pane.outdated;
 }
+// The result text can be edited. pane.output then holds the edited text, so that copying, passing on and all other
+// actions use it, and files that held the same text get the new one. Returns a function that takes over the latest edits.
+function followEdits(pane, box, original) {
+  // Without pasted colours and fonts, where the browser offers that.
+  try { box.contentEditable = 'plaintext-only'; } catch { /* Stays an ordinary editable box. */ }
+  const text = String(original.text), files = original.files || [], sameText = new Set();
+  let changed = false, compared = false, timer;
+  async function compare() {
+    compared = true;
+    const length = new Blob([text]).size;
+    for (const file of files) if (file.blob.size === length && await file.blob.text() === text) sameText.add(file);
+    if (sameText.size && pane.output !== original) { changed = true; take(); }
+  }
+  function take() {
+    clearTimeout(timer);
+    if (!changed || !box.isConnected) return;
+    changed = false;
+    let edited = box.innerText;
+    // Browsers keep a last line break only to give the caret a place.
+    if (box.lastChild?.nodeName === 'BR' && edited.endsWith('\n')) edited = edited.slice(0, -1);
+    const links = pane.result.querySelectorAll('.download-list a.download-link');
+    pane.output = { ...original, text: edited, ...(files.length ? { files: files.map((file, i) => {
+      if (!sameText.has(file)) return file;
+      const blob = new Blob([edited], { type: file.blob.type }), before = links[i].getAttribute('href');
+      URL.revokeObjectURL(before);
+      pane.urls.delete(before);
+      links[i].href = resultURL(blob, pane.urls);
+      links[i].querySelector('small').textContent = size(blob.size);
+      const picture = links[i].parentElement.querySelector('img');
+      if (picture) picture.src = links[i].href;
+      return { ...file, blob };
+    }) } : {}) };
+    offerCalendar(pane, edited);
+    void feedNextPane(pane);
+  }
+  box.addEventListener('focus', () => { if (!compared) void compare(); });
+  box.addEventListener('input', () => {
+    changed = true;
+    if (!compared) void compare();
+    clearTimeout(timer);
+    timer = setTimeout(take, 400);
+  });
+  return take;
+}
 function showResult(pane, value) {
   const node = pane.result;
   revokeURLs(pane.urls);
@@ -1760,12 +1878,11 @@ function showResult(pane, value) {
   if (result.html) pieces.push(`<div class="prose-preview shown-document">${result.html}</div>`);
   if (result.preview) pieces.push('<iframe class="preview-frame" sandbox title="Local preview"></iframe>');
   if (result.table) {
-    const { headers, rows } = result.table;
-    pieces.push(`<div class="table-wrap"><table><thead><tr>${headers.map(cell => `<th>${esc(cell)}</th>`).join('')}</tr></thead><tbody>${rows.slice(0, 500).map(row => `<tr>${row.map(cell => `<td>${esc(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${rows.length > 500 ? '<p class="muted">Preview shows the first 500 rows.</p>' : ''}`);
+    pieces.push(`<div class="table-wrap" data-result-table><table><thead><tr>${result.table.headers.map(cell => `<th${cellClass(cell)}>${esc(cell)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>`);
   }
-  if (result.tree !== undefined) pieces.push(`<div class="tree">${tree(result.tree)}</div>`);
+  if (result.tree !== undefined) pieces.push('<div class="tree" data-result-tree></div>');
   if (result.diff) pieces.push(`<pre class="diff-output">${result.diff.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre>`);
-  if (result.text != null) pieces.push(`<pre class="text-output" contenteditable="true" spellcheck="false" aria-label="Result text. You can edit this copy before copying or downloading.">${esc(result.text)}</pre>`);
+  if (result.text != null) pieces.push(`<pre class="text-output" role="textbox" aria-multiline="true" contenteditable="true" spellcheck="false" aria-label="Result text. You can edit this copy before copying or downloading.">${esc(result.text)}</pre>`);
   if (result.files?.length) pieces.push(`<div class="download-list">${result.files.map((file, index) => {
     const url = resultURL(file.blob, pane.urls);
     const filename = esc(file.name);
@@ -1775,13 +1892,16 @@ function showResult(pane, value) {
     const saveBack = 'showSaveFilePicker' in window ? `<button type="button" class="button secondary-button" data-action="save-back" data-save-index="${index}">Save to file…</button>` : '';
     return `<div>${preview}<a class="button secondary-button download-link" data-no-library download="${filename}" href="${url}">${icon('download', 17)} <span>${filename}</span><small>${size(file.blob.size)}</small></a>${saveBack}</div>`;
   }).join('')}</div>`);
-  const pinned = state.pinned?.pane === pane.index ? state.pinned : null;
+  const pinned = pinnedIn(pane) ? state.pinned : null;
   if (pinned && resultText(result) != null) pieces.push('<div id="pinned-diff"></div>');
   node.innerHTML = pieces.join('') || '<p class="result-note">No output.</p>';
   const textNode = node.querySelector('.text-output');
   if (textNode) textNode.textContent = String(result.text);
   if (result.canvas) node.querySelector('.canvas-output').append(result.canvas);
-  enhanceTable(node);
+  if (result.table) enhanceTable(node.querySelector('[data-result-table] table'), result.table);
+  else if (result.html && node.querySelector('.shown-document table')) enhanceTable(node.querySelector('.shown-document table'));
+  if (result.tree !== undefined) showTree(node.querySelector('[data-result-tree]'), result.tree);
+  pane.takeEdits = textNode ? followEdits(pane, textNode, result) : null;
   if (result.chart) drawChart(node.querySelector('canvas'), result.chart);
   if (result.preview) node.querySelector('iframe').srcdoc = result.preview;
   showOutdated(pane);
@@ -1789,19 +1909,46 @@ function showResult(pane, value) {
   const copyable = resultText(result);
   if (pinned && copyable != null && pinned.text !== copyable) {
     const host = node.querySelector('#pinned-diff');
-    diffTextLines(pinned.text, copyable).then(parts => {
+    // Long results that have little in common would keep the page busy for minutes.
+    diffTextLines(pinned.text, copyable, { timeout: 2000 }).then(parts => {
       if (!host?.isConnected) return;
-      host.innerHTML = `<details><summary>Changes since pinned ${esc(pinned.tool)} run</summary><pre class="diff-output">${parts.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre></details>`;
+      if (!parts) host.innerHTML = '<p class="result-note">This result differs too much from the pinned one to list the changes.</p>';
+      else host.innerHTML = `<details><summary>Changes since pinned ${esc(pinned.tool)} run</summary><pre class="diff-output">${parts.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre></details>`;
     }).catch(() => {});
   }
 }
-function tree(value, name = 'Root', depth = 0, path = '$') {
-  const childPath = (key, parentIsArray) => parentIsArray ? `${path}[${key}]` : (/^[A-Za-z_$][\w$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`);
-  if (depth > 10) return '<div>…</div>';
-  if (!isNested(value)) return `<div><b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b> ${esc(stringifyJSON(value))}</div>`;
-  const entries = Object.entries(value);
-  const isArray = Array.isArray(value);
-  return `<details ${depth < 2 ? 'open' : ''}><summary><b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b> ${isArray ? 'Array' : 'Object'} · ${entries.length}</summary>${entries.slice(0, 250).map(([key, child]) => tree(child, key, depth + 1, childPath(key, isArray))).join('')}</details>`;
+const TREE_STEP = 250;
+// The markup of a JSON value as nested lists. Long lists and deep levels end in a button, and `more` receives what is
+// behind each of them.
+function tree(value, more, name = 'Root', depth = 0, path = '$') {
+  const key = `<b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b><button type="button" class="copy-path" data-path="${esc(path)}" aria-label="Copy the path ${esc(path)}" title="Copy JSONPath"></button>`;
+  if (!isNested(value)) return `<div>${key} ${esc(stringifyJSON(value))}</div>`;
+  const entries = Object.entries(value), isArray = Array.isArray(value);
+  const list = { entries, isArray, path, from: 0, depth: depth + 1 };
+  return `<details ${depth < 2 ? 'open' : ''}><summary>${key} ${isArray ? 'Array' : 'Object'} · ${entries.length}</summary>${depth < 10 ? treeEntries(list, more) : moreEntries({ ...list, depth: 0 }, more)}</details>`;
+}
+function treeEntries({ entries, isArray, path, from, depth }, more) {
+  const childPath = key => isArray ? `${path}[${key}]` : /^[A-Za-z_$][\w$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
+  return entries.slice(from, from + TREE_STEP).map(([key, child]) => tree(child, more, key, depth, childPath(key))).join('') + moreEntries({ entries, isArray, path, from: from + TREE_STEP, depth }, more);
+}
+function moreEntries(list, more) {
+  const { entries, isArray, from } = list, left = entries.length - from, kind = isArray ? ['item', 'items'] : ['key', 'keys'];
+  if (left <= 0) return '';
+  const next = Math.min(left, TREE_STEP);
+  return `<div class="tree-more">${from ? `${left} more ${kind[left === 1 ? 0 : 1]} not shown. ` : ''}<button type="button" class="text-button" data-tree-more="${more.push(list) - 1}">Show ${from && next < left ? 'the next ' : ''}${next} ${kind[next === 1 ? 0 : 1]}</button></div>`;
+}
+function showTree(box, value) {
+  const more = [];
+  box.innerHTML = tree(value, more);
+  box.addEventListener('click', event => {
+    const button = event.target.closest('[data-tree-more]');
+    if (!button) return;
+    const row = button.parentElement, part = document.createElement('template');
+    part.innerHTML = treeEntries(more[button.dataset.treeMore], more);
+    const first = part.content.firstElementChild;
+    row.replaceWith(part.content);
+    (first.matches('details') ? first.firstElementChild : first.querySelector('button')).focus({ preventScroll: true });
+  });
 }
 function drawChart(canvas, { mode, points, label }) {
   const ctx = canvas.getContext('2d');
@@ -1810,7 +1957,8 @@ function drawChart(canvas, { mode, points, label }) {
   const foreground = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
   const values = points.map(([, value]) => value);
   if (!values.length) return;
-  const [min, max] = extent([0, 1, ...values]);
+  let [min, max] = extent([0, ...values]);
+  if (min === max) max = 1;
   ctx.font = '14px sans-serif';
   ctx.fillStyle = foreground;
   ctx.fillText(label || '', 22, 24);
@@ -1827,16 +1975,24 @@ function drawChart(canvas, { mode, points, label }) {
     });
     return;
   }
-  const step = (width - 95) / values.length;
+  // The largest and the smallest value and the zero line are named on the left, where they do not overlap.
+  const largest = Math.max(max, -min), format = new Intl.NumberFormat('en', { notation: largest < 0.0001 || largest >= 1e15 ? 'scientific' : 'compact', maximumSignificantDigits: 3 });
+  const named = [...new Set([max, 0, min])].map(value => [value, value ? format.format(value) : '0']);
+  const left = Math.max(60, ...named.map(([, text]) => Math.ceil(ctx.measureText(text).width) + 14));
+  const step = (width - left - 35) / values.length;
   const y = value => height - 54 - (value - min) / (max - min) * (height - 102);
   ctx.strokeStyle = foreground;
   ctx.globalAlpha = 0.35;
-  ctx.beginPath(); ctx.moveTo(60, y(0)); ctx.lineTo(width - 20, y(0)); ctx.stroke(); ctx.globalAlpha = 1;
+  ctx.beginPath(); ctx.moveTo(left, y(0)); ctx.lineTo(width - 20, y(0)); ctx.stroke(); ctx.globalAlpha = 1;
+  ctx.fillStyle = foreground;
+  ctx.textAlign = 'right';
+  for (const [value, text] of named) if (value === 0 || Math.abs(y(value) - y(0)) > 14) ctx.fillText(text, left - 6, y(value) + 5);
+  ctx.textAlign = 'left';
   ctx.strokeStyle = ctx.fillStyle = color;
   ctx.lineWidth = 2;
   ctx.beginPath();
   values.forEach((value, i) => {
-    const x = 60 + (i + 0.5) * step;
+    const x = left + (i + 0.5) * step;
     if (mode === 'Line') { if (i) ctx.lineTo(x, y(value)); else ctx.moveTo(x, y(value)); }
     else if (mode === 'Scatter') { ctx.moveTo(x + 3, y(value)); ctx.arc(x, y(value), 3, 0, 2 * Math.PI); }
     else ctx.fillRect(x - step * .33, Math.min(y(value), y(0)), Math.max(1, step * .66), Math.abs(y(0) - y(value)));
@@ -1844,7 +2000,8 @@ function drawChart(canvas, { mode, points, label }) {
   if (mode === 'Line') ctx.stroke();
   if (mode === 'Scatter') ctx.fill();
   ctx.fillStyle = foreground;
-  points.forEach(([name], i) => { if (i % Math.ceil(points.length / 9) === 0) ctx.fillText(String(name).slice(0, 9), 53 + i * step, height - 23); });
+  ctx.textAlign = 'center';
+  points.forEach(([name], i) => { if (i % Math.ceil(points.length / 9) === 0) ctx.fillText(String(name).slice(0, 9), left + (i + 0.5) * step, height - 23); });
 }
 function presentationControls(panel, form, goToPage) {
   const controls = document.createElement('div');
@@ -1905,6 +2062,7 @@ function presentationControls(panel, form, goToPage) {
 async function feedNextPane(pane, { pressed = false, keep = false, added = false } = {}) {
   const next = panes[pane.index + 1];
   if (!next) return;
+  pane.takeEdits?.();
   const ticket = ++next.fed;
   const passed = await handover(pane.output);
   if (next.closed || ticket !== next.fed) return;
@@ -2585,6 +2743,7 @@ app.addEventListener('click', async event => {
   if (pathElement) copyText(pathElement.dataset.path);
   const control = event.target.closest('button, a');
   if (!control) return;
+  if (panes.length) paneOf(control)?.takeEdits?.();
   if (control.dataset.runHistory != null) {
     const entry = state.runHistory.find(run => run.id === Number(control.dataset.runHistory));
     if (entry) paneOf(control)?.show?.(entry.output);
@@ -2632,10 +2791,11 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'copy-rich': {
-      const text = resultText(paneOf(control)?.output);
+      const { output } = paneOf(control), text = resultText(output);
       if (text == null) break;
+      const markup = output.text == null && output.table ? tableMarkup(output.table.headers, output.table.rows) : '<pre>' + esc(text) + '</pre>';
       try {
-        await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<pre>' + esc(text) + '</pre>'], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })]);
+        await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([markup], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })]);
         toast('Copied as rich text.');
       } catch { copyText(text); }
       break;
@@ -2734,7 +2894,7 @@ app.addEventListener('click', async event => {
       break;
     case 'copy': {
       const pane = paneOf(control);
-      copyText(pane.result.querySelector('.text-output')?.textContent ?? copyableText(pane.output) ?? '');
+      copyText(copyableText(pane.output) ?? '');
       break;
     }
     case 'reset-tool': resetPane(paneOf(control)); break;
@@ -2742,10 +2902,10 @@ app.addEventListener('click', async event => {
       const pane = paneOf(control);
       if (!pane.form) { copyText(location.origin + location.pathname + toolHref(pane.item.id)); break; }
       const values = pane.values(), opened = 'input' in values && openedInTool(pane.form);
-      let encoded = encodeState(JSON.stringify(values));
-      const without = opened && (opened.file.loaded === undefined || encoded.length > 8000);
-      if (without) { delete values.input; encoded = encodeState(JSON.stringify(values)); }
-      if (encoded.length > 8000) { toast('These inputs are too large for a link.'); break; }
+      let encoded = encodeState(values);
+      const without = opened && (opened.file.loaded === undefined || !encoded);
+      if (without) { delete values.input; encoded = encodeState(values); }
+      if (!encoded) { toast('These inputs are too large for a link.'); break; }
       copyText(location.origin + location.pathname + toolHref(pane.item.id) + '?d=' + encoded, leftOut('Link copied', omittedSecrets(pane), without ? opened.file : null));
       break;
     }
@@ -2777,15 +2937,23 @@ app.addEventListener('click', async event => {
       const pane = paneOf(control);
       if (!pane.item.sample) break;
       pane.fill(pane.item.sample);
-      if (!pane.item.live) toast('Sample loaded. Run the tool.');
+      const empty = pane.item.fields.find(field => field.type === 'password' && !pane.form.elements.namedItem(field.id).value);
+      if (empty) toast(`Sample loaded. Fill in "${empty.label}" and run the tool.`);
+      else if (!pane.item.live) toast('Sample loaded. Run the tool.');
       break;
     }
     case 'pin-result': {
-      const text = resultText(paneOf(control)?.output);
-      if (text == null) { toast('Run the tool first, then pin its result.'); break; }
-      const pane = paneOf(control);
-      state.pinned = { tool: pane.item.id, pane: pane.index, text };
-      toast('Pinned. Run again to see changes since this run.');
+      const pane = paneOf(control), text = resultText(pane.output);
+      if (pinnedIn(pane)) {
+        state.pinned = null;
+        pane.result.querySelector('#pinned-diff')?.remove();
+        toast('Pin removed.');
+      } else if (text == null) toast('Run the tool first, then pin its result.');
+      else {
+        state.pinned = { tool: pane.item.id, pane: pane.index, text };
+        toast('Pinned. Run again to see changes since this run.');
+      }
+      for (const open of panes) open.root.querySelector('[data-action="pin-result"]')?.setAttribute('aria-pressed', String(pinnedIn(open)));
       break;
     }
     case 'download-all': {
@@ -3447,10 +3615,10 @@ document.addEventListener('paste', event => {
     showPasteSuggestions(element.value, form);
   }, 0);
 });
-// Browsers shrink a page that is too wide for the paper only up to a limit. Tables of rendered documents that
+// Browsers shrink a page that is too wide for the paper only up to a limit. Tables of results and of rendered documents that
 // would still be cut may break their long words, and those with very many columns every word.
 addEventListener('beforeprint', () => {
-  const tables = [...document.querySelectorAll('.shown-document table')];
+  const tables = [...document.querySelectorAll('.shown-document table, .table-wrap table')];
   const tooWide = () => tables.filter((table) => table.offsetWidth > 850);
   document.body.classList.add('is-measured');
   for (const table of tooWide()) for (const cell of table.querySelectorAll('td, th')) cell.classList.toggle('breaks-words', /\S{30}/.test(cell.textContent));

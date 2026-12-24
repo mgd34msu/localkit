@@ -428,12 +428,24 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .log-drawer { margin-top: 10px; color: var(--muted); font-size: .85rem; }
 .log-drawer ol { margin: 6px 0 0; padding-left: 20px; max-height: 140px; overflow: auto; }
 .table-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
-.table-tools input { max-width: 260px; }
-.table-wrap th[data-sortable] { cursor: pointer; }
-.text-output[contenteditable="true"] { outline: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 3px; }
+.table-tools input { max-width: 260px; min-width: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); }
+.table-wrap :is(td, th) { overflow-wrap: break-word; }
+.table-wrap .unbroken { white-space: nowrap; }
+.table-wrap .long-word { min-width: 30ch; overflow-wrap: anywhere; }
+th[data-sortable] { cursor: pointer; }
+.sort-button { position: relative; max-width: 100%; padding: 0 1.2em 0 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; overflow-wrap: inherit; }
+.sort-button::after { content: '↕'; content: '↕' / ''; position: absolute; right: 0; bottom: 0; width: 1em; text-align: center; color: var(--muted); font: 400 .85em var(--font); }
+[aria-sort="ascending"] > .sort-button::after { content: '▲'; content: '▲' / ''; color: inherit; }
+[aria-sort="descending"] > .sort-button::after { content: '▼'; content: '▼' / ''; color: inherit; }
+.text-output[contenteditable]:not([contenteditable="false"]) { outline: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 3px; }
 .pipeline-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
 .pipeline-card { text-align: left; }
 .tree b[data-path] { cursor: copy; }
+.copy-path { min-width: 24px; min-height: 24px; margin: 0 2px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); font: 1em/1 var(--font); vertical-align: middle; cursor: copy; }
+.copy-path::before { content: '⧉'; content: '⧉' / ''; }
+.copy-path:hover { background: var(--lift); color: var(--ink); }
+.tree-more { color: var(--muted); font-family: var(--font); }
+[data-action="pin-result"][aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .widget-panel canvas { max-width: 100%; height: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
 .emoji-grid { display: flex; flex-wrap: wrap; gap: 4px; max-height: 320px; overflow: auto; }
 .emoji-grid button { font-size: 1.35rem; line-height: 1; padding: 6px; background: none; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
@@ -953,11 +965,11 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .result-skipped p { margin: 0 0 4px; }
 .result-skipped ul { margin: 0 0 4px; padding-left: 18px; max-height: 180px; overflow: auto; }
 .result-skipped code { overflow-wrap: anywhere; }
-/* How rendered documents wrap on paper. src/main.js sets .is-measured for a moment to see how wide their tables will be. */
-@media print { .shown-document * { text-wrap-mode: wrap !important; } .shown-document :is(pre, .breaks-words) { overflow-wrap: anywhere; } table.breaks-words { font-size: .56rem; } table.breaks-words :is(td, th) { padding: 3px; } }
+/* How tables and rendered documents wrap on paper. src/main.js sets .is-measured for a moment to see how wide their tables will be. */
+@media print { .shown-document * { text-wrap-mode: wrap !important; } .shown-document :is(pre, .breaks-words) { overflow-wrap: anywhere; } table.breaks-words { font-size: .56rem; } table.breaks-words :is(td, th) { padding: 3px; } .table-wrap .breaks-words :is(td, th) { min-width: 0; white-space: normal; overflow-wrap: anywhere; } }
 .is-measured .shown-document * { text-wrap-mode: wrap !important; }
 .is-measured .shown-document :is(pre, .breaks-words) { overflow-wrap: anywhere; }
-.is-measured .shown-document table { width: min-content; }
+.is-measured :is(.shown-document, .table-wrap) table { width: min-content; }
 /* Last, so that it wins over the rules for the screen. */
 @media print {
   .sidebar, .topbar, .foot, .preset-bar, .drop-banner, .result-tools, .log-drawer, .related, #run-history, .form-actions, #tool-widget, .tool-panel:not(.output-panel), .second-tool:not(.is-printed), .second-tool > .section-head button, .print-pane #main > :not(.is-printed) { display: none !important; }
@@ -976,7 +988,9 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
   /* One wide part must not push the rest of the result off the paper. */
   .result { grid-template-columns: minmax(0, 1fr); }
   .tree details:not([open])::details-content { content-visibility: visible; }
-  .text-output[contenteditable="true"] { outline: 0; }
+  .text-output[contenteditable]:not([contenteditable="false"]) { outline: 0; }
+  .table-tools input, .copy-path, .tree-more button, .sort-button::after { display: none; }
+  .sort-button { padding: 0; }
   th { position: static; }
   /* A chart is drawn in the colours of the theme, which are pale in the dark ones. */
   :root:not([data-theme="light"]) .chart { filter: invert(1) hue-rotate(180deg); }

@@ -1,4 +1,5 @@
 import { text, field, files, number, choice, toggle, tool, download, pretty, requireFile, lines } from './schema.js';
+import { tableText } from '../shared/tables.js';
 
 export const tools = {};
 const cssSource = 'body { font-family: system-ui; padding: 2rem; }\nh1 { color: #416c20; }';
@@ -120,7 +121,7 @@ tools['sql-playground'] = tool('Run SQL over uploaded CSV and JSON files in a lo
     const first = results[0];
     const rows = (first?.values || []).map(row => row.map(sqlCell));
     const csv = first ? Papa.unparse([first.columns, ...rows]) : '';
-    const allText = results.map(result => result.columns.join('\t') + '\n' + result.values.map(row => row.map(sqlCell).join('\t')).join('\n')).join('\n\n');
+    const allText = results.map(result => tableText(result.columns, result.values)).join('\n\n');
     return { stats: { Tables: tableNames.join(', '), 'Result rows': rows.length }, table: first ? { headers: first.columns, rows } : undefined, text: first && !rows.length ? '(query returned no rows)' : allText || 'Statement executed.', files: first && rows.length ? [download('query-result.csv', csv, 'text/csv')] : [] };
   } finally { db.close(); }
 });
