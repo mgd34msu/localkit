@@ -337,7 +337,7 @@ tools['qr-generator'] = tool('Generate a QR code from text or a URL with PNG and
 tools['wifi-qr'] = tool('Generate a QR code for joining a Wi-Fi network.', [field('ssid', 'Network name'), field('pass', 'Network password', '', 'password'), choice('auth', 'Authentication', ['WPA', 'WEP', 'nopass']), toggle('hidden', 'Hidden network'), ...qrOptions], ({ ssid, pass, auth, hidden, level, width }) => {
   if (!ssid.trim()) throw new Error('Enter the network name.');
   return qrResult(`WIFI:T:${auth};S:${wifiEscape(ssid)};P:${wifiEscape(pass)};H:${hidden};;`, level, width);
-});
+}, { secret: true });
 tools['vcard-qr'] = tool('Generate a QR code that saves contact information.', [field('name', 'Full name'), field('email', 'Email'), field('phone', 'Phone'), field('org', 'Organization'), ...qrOptions], ({ name, email, phone, org, level, width }) => {
   if (!name.trim()) throw new Error('Enter a name for the card.');
   return qrResult(`BEGIN:VCARD\r\nVERSION:3.0\r\nN:${wifiEscape(name)};;;;\r\nFN:${wifiEscape(name)}\r\nORG:${wifiEscape(org)}\r\nTEL:${wifiEscape(phone)}\r\nEMAIL:${wifiEscape(email)}\r\nEND:VCARD\r\n`, level, width);
@@ -595,4 +595,4 @@ for (const [id, description, widget] of [
   ['document-suite', 'Document builder: templates, live line-item totals, branding kit, recurring packs, PDF export.', 'document-suite'],
   ['social-suite', 'One design to every platform size, with safe-area guides, caption kit, and ZIP export.', 'social-suite'],
   ['vault-suite', 'One master password for password entries, TOTP codes, encrypted files, and signing keys.', 'vault-suite'],
-]) tools[id] = tool(description, [], null, { widget });
+]) tools[id] = tool(description, [], null, { widget, ...(['secure-notes', 'vault-suite'].includes(id) ? { secret: true } : {}) });

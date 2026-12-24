@@ -3,7 +3,7 @@ import { drawFiltered } from './shared/canvas.js';
 import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf, videoArgs } from './shared/media.js';
 import { download } from './tools/schema.js';
 import { load, save, encryptText, decryptText } from './storage.js';
-import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
+import { makeAutosaver, stopAutosave, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { icon } from './icons.js';
 import { characters } from './shared/words.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, estimateTempo, guitarChord, pitchOf } from './shared/music.js';
@@ -103,6 +103,34 @@ function feedFilesToWidget(host, files) {
     input.dispatchEvent(new Event('change', { bubbles: true }));
     return true; // the input may be empty again by now
   } catch { return false; }
+}
+const takesFile = (input, file) => !input.accept || input.accept.toLowerCase().split(',').map(token => token.trim()).some(token => token.startsWith('.')
+  ? file.name.toLowerCase().endsWith(token) : token.endsWith('/*') ? file.type.startsWith(token.slice(0, -1)) : token === file.type.toLowerCase());
+// The file input of a widget or Studio, which may still be loading, that takes one of the files. Resolves to null if
+// there is none.
+export async function inputFor(host, files, closed = () => false) {
+  for (let tries = 0, loaded = 0; tries < 80 && loaded < 8 && !closed(); tries++) {
+    const inputs = [...host.querySelectorAll('input[type="file"]')];
+    const input = inputs.find(candidate => files.some(file => takesFile(candidate, file)));
+    if (input) return input;
+    if (inputs.length) loaded++;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return null;
+}
+// Hands files to a widget or Studio as if they had been chosen in its file input. Resolves to false if it has no input
+// that takes them. `restored` ends when the Studio shows its last session, which would replace files opened earlier.
+// `stopSaving` names a Studio whose autosave has to stop first.
+export async function feedWidget(host, files, { closed = () => false, stopSaving = '', restored } = {}) {
+  try { await restored; } catch { /* The files open without it. */ }
+  const input = await inputFor(host, files, closed);
+  if (!input) return closed();
+  if (stopSaving) await stopAutosave('autosave-' + stopSaving.replace(/-(?:suite|editor)$/, ''));
+  const transfer = new DataTransfer();
+  for (const file of files.filter(file => takesFile(input, file)).slice(0, input.multiple ? undefined : 1)) transfer.items.add(file);
+  input.files = transfer.files;
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
 }
 // Hands files over once: as soon as there is an input for them, and not before the Studio has restored its
 // last session, which would replace them.

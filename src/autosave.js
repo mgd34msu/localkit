@@ -6,6 +6,11 @@ import { load, save, cachedFile, currentProfile } from './storage.js';
 // accumulating document listeners. Saving is always best-effort.
 const flushers = new Map();
 let listening = false;
+// Stops saving what an open Studio holds until the Studio is opened again, for content that must not be stored, such
+// as a password passed on by another tool. Changes made before the call are still saved.
+const stoppers = new Map();
+export const stopAutosave = key => stoppers.get(key)?.();
+
 function ensureListener() {
   if (listening) return;
   listening = true;
@@ -22,6 +27,14 @@ export function makeAutosaver(key, capture, delay = 1200) {
   let timer = null;
   let firstDirtyAt = 0;
   let restoring = false;
+  let stopped = false, saving = null;
+  stoppers.set(key, async () => {
+    flush();
+    await saving;
+    clearTimeout(timer);
+    timer = null;
+    stopped = true;
+  });
   const run = async () => {
     timer = null;
     firstDirtyAt = 0;
@@ -33,17 +46,17 @@ export function makeAutosaver(key, capture, delay = 1200) {
   const flush = () => {
     if (!timer) return;
     clearTimeout(timer);
-    run();
+    saving = run();
   };
   flushers.set(key, flush);
   return {
     load: () => load(key, null),
     schedule() {
-      if (restoring) return;
+      if (restoring || stopped) return;
       const now = Date.now();
       if (!firstDirtyAt) firstDirtyAt = now;
       if (timer) clearTimeout(timer);
-      timer = setTimeout(run, now - firstDirtyAt > 10000 ? 0 : delay);
+      timer = setTimeout(() => { saving = run(); }, now - firstDirtyAt > 10000 ? 0 : delay);
     },
     flush,
     setRestoring(value) { restoring = value; },

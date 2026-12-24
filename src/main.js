@@ -13,6 +13,8 @@ import { withRemovedNotes } from './shared/svg.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
 import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
+import { isSecret, collectValues, customFields, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
+import { resultText, resultNotes, handover } from './shared/results.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = withRemovedNotes(Object.assign({}, ...Object.values(modules).filter(Boolean)));
@@ -24,7 +26,7 @@ function loadCustomTools() {
     let run;
     try { run = new Function('return (' + entry.run + ')')(); } catch { continue; }
     if (typeof run !== 'function') continue;
-    defs[entry.id] = { description: String(entry.description || ''), fields: Array.isArray(entry.fields) ? entry.fields : [], run };
+    defs[entry.id] = { description: String(entry.description || ''), fields: customFields(entry.fields), run };
     meta.set(entry.id, { name: String(entry.name || ''), group: String(entry.group || 'utilities') });
   }
   return { defs, meta };
@@ -105,13 +107,15 @@ for (const item of catalog) {
   const matched = AUTO_SAMPLE_PATTERNS.find(([pattern]) => pattern.test(item.id));
   item.sample = { [primary.id]: matched ? matched[1] : AUTO_SAMPLE_TEXT };
 }
+let secretsRemoved = false;
+try { secretsRemoved = removeStoredSecrets(localStorage, id => definitions[id]?.fields); } catch { /* storage unavailable */ }
 const app = document.querySelector('#app');
 const state = {
   favorites: load('favorites', []), history: load('history', []), recent: load('recent', []),
-  prefs: load('preferences', { theme: 'dark', remember: true, copies: false, collapsed: false, drafts: true, uiScale: '100', motion: 'auto', defaultTools: {}, homeOrder: 'default', simpleMode: false, focusMode: false, wakeLock: false, pinnedTools: [], dropRules: [] }),
+  prefs: load('preferences', { theme: 'dark', remember: true, copies: false, collapsed: false, drafts: true, uiScale: '100', motion: 'auto', defaultTools: {}, homeOrder: 'default', simpleMode: false, focusMode: false, wakeLock: false, pinnedTools: [], dropRules: [], keepResults: true }),
   presets: load('presets', {}),
-  mobileNav: false, pending: null, controller: null,
-  runHistory: [], pinned: null, lastOutput: null, pendingDiff: false, usage: load('usage', {}), autoChain: null,
+  mobileNav: false, pending: null,
+  runHistory: [], pinned: null, pendingDiff: false, usage: load('usage', {}), autoChain: null,
 };
 
 const toolHref = id => '#/tool/' + encodeURIComponent(id);
@@ -121,12 +125,15 @@ const hotkey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
 let notifier;
 let dropState = null;
 let lastCountedTool = null;
-let attachHandler = null;
 const sniffedExts = new WeakMap();
-let cleanupWidget;
-let runSequence = 0, releaseRun = null;
-let renderSequence = 0;
+// Download addresses made outside a tool's result, such as a profile export.
 const resultURLs = new Set();
+// The tools on a tool page. Pane 0 is the tool in the address, each following pane receives the output of the one
+// before it. A pane holds everything that belongs to its tool: element, form, result, run counter, download addresses.
+let panes = [];
+const paneOf = element => panes.find(pane => pane.root.contains(element)) || panes[0];
+// Results of tools that make or decrypt secrets, and of tools that were given such a result, are never stored.
+const holdsSecret = pane => Boolean(pane?.item.secret || pane?.secretInput);
 
 function currentRoute() {
   const [, rawView = '', raw = ''] = location.hash.split('/');
@@ -141,25 +148,27 @@ function currentRoute() {
 }
 const encodeState = value => btoa(String.fromCharCode(...new TextEncoder().encode(value))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 const decodeState = value => new TextDecoder().decode(Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/').padEnd(Math.ceil(value.length / 4) * 4, '=')), char => char.charCodeAt(0)));
-function gatherDomValues(item) {
-  const form = document.querySelector('#tool-form');
-  if (!form) return {};
-  return Object.fromEntries(item.fields.filter(field => field.type !== 'files').map(field => {
+// What a form holds, by field id. A cleared number is ''. `files` is the map of chosen files.
+function enteredValues(item, form, files) {
+  return Object.fromEntries(item.fields.map(field => {
+    if (field.type === 'files') return [field.id, files?.get(field.id) || []];
     const control = form.elements.namedItem(field.id);
-    if (!control) return [field.id, field.value];
-    return [field.id, field.type === 'checkbox' ? control.checked : field.type === 'number' ? (control.value === '' ? field.value : control.valueAsNumber) : control.value];
+    if (!control) return [field.id, undefined];
+    return [field.id, field.type === 'checkbox' ? control.checked : field.type === 'number' && control.value !== '' ? control.valueAsNumber : control.value];
   }));
 }
-const openedInTool = () => openedFile(document.querySelector('#tool-form')?.elements.namedItem('input'));
+// The file whose text a tool shows in its text box, or null.
+const openedInTool = form => openedFile(form?.elements.namedItem('input'));
+// Drafts, presets and links leave out secret fields and the text that a tool for passwords or keys passed on.
+const notStored = (pane, field) => isSecret(field) || pane.secretText && field === mainTextField(pane.item.fields);
+const storableValues = pane => enteredValues({ fields: pane.item.fields.filter(field => field.type !== 'files' && !notStored(pane, field)) }, pane.form);
 // keepFile: an opened file and its text stay, and the text among the values waits until the file is removed.
-function applyValues(item, values, { keepFile = false } = {}) {
-  const form = document.querySelector('#tool-form');
-  if (!form || !values) return;
-  const opened = keepFile && openedInTool();
-  for (const [key, value] of Object.entries(values)) {
+function applyValues(item, form, values, { keepFile = false } = {}) {
+  const opened = keepFile && openedInTool(form);
+  for (const [key, value] of Object.entries(values || {})) {
     const field = item.fields.find(itemField => itemField.id === key);
     const control = form.elements.namedItem(key);
-    if (!field || !control || field.type === 'files' || field.type === 'password') continue;
+    if (!field || !control || value == null || field.type === 'files' || field.type === 'password') continue;
     if (field.type === 'checkbox') control.checked = Boolean(value);
     else if (opened && key === 'input') opened.earlier = String(value);
     else {
@@ -384,7 +393,7 @@ function watchRulesHtml() {
   return (state.prefs.watchRules || []).map((rule, index) => `<div class="widget-controls watch-rule-row"><label class="settings-field">Extension<input data-rule-ext="${index}" value="${esc(rule.ext || '')}" placeholder="log"></label><label class="settings-field watch-rule-action">Then<select data-rule-action="${index}">${options(rule.action || 'drop')}</select></label><button type="button" class="text-button" data-action="delete-watch-rule" data-rule-index="${index}">Remove</button></div>`).join('');
 }
 function settings() {
-  const { theme, remember, copies, collapsed, drafts } = state.prefs;
+  const { theme, remember, copies, collapsed, drafts, keepResults } = state.prefs;
   return `${heading('Settings', 'Preferences and history belong to this browser profile.')}<div class="settings-list">
   <section><div><h2>Theme</h2><p>Choose the workspace appearance.</p></div><label><span class="sr-only">Theme</span><select data-preference="theme">${['dark', 'light', 'contrast', 'system'].map(option => `<option ${option === theme ? 'selected' : ''}>${option}</option>`).join('')}</select></label></section>
   <section class="watch-section"><div><h2>Server &amp; HTTPS</h2><p>Which interfaces and ports the LocalKit server listens on. <span data-bind-current>…</span> <span data-tls-status>…</span> “This machine only” keeps the server on 127.0.0.1 and disconnects other devices; “Local network” opens it on 0.0.0.0. Upload a PEM certificate and key to enable HTTPS. Favorites, files and drafts belong to the address you open, so export a profile backup before you change a port.</p><p data-server-saving></p><div data-setup-code-section hidden><p>No server password is set, so a change from another device needs the setup code. The server shows it in its log when it starts. In Docker, run <code>docker compose logs</code> or <code>docker logs</code> with the container name.</p><div class="settings-controls"><label class="settings-field">Setup code<input data-setup-code autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX"></label></div></div><div class="settings-controls"><label class="settings-field">Listen on<select data-bind-select aria-label="Network binding"><option value="127.0.0.1">This machine only (127.0.0.1)</option><option value="0.0.0.0">Local network (0.0.0.0)</option></select></label><label class="settings-field">HTTP port<input type="number" min="1" max="65535" value="8318" data-http-port aria-label="HTTP port"></label><label class="settings-field">HTTPS port<input type="number" min="1" max="65535" value="443" data-https-port aria-label="HTTPS port"></label><label class="switch"><input type="checkbox" data-https-enabled aria-label="Enable HTTPS"><span></span> HTTPS</label><label class="button secondary-button">Certificate<input type="file" accept=".pem,.crt,.cer,.cert" data-tls-cert-file hidden></label><label class="button secondary-button">Key<input type="file" accept=".pem,.key" data-tls-key-file hidden></label><button type="button" class="button secondary-button" data-action="save-server">Apply server settings</button></div><div class="settings-controls"><label class="settings-field">Server password<input type="password" data-server-password aria-label="New server password" autocomplete="new-password"></label><button type="button" class="button secondary-button" data-action="server-set-password">Set password</button><button type="button" class="button secondary-button" data-action="server-clear-password">Remove password</button><span data-password-status>…</span></div><p class="server-notice" data-server-notice role="status"></p><p class="muted">Optional password asks every visitor for credentials (any username). Prefer HTTPS or a trusted network with it, because Basic auth sends the password with each request. Set <code>LOCALKIT_PASSWORD</code> in the environment or <code>.env</code> instead to manage it outside Settings.</p></div></section>
@@ -395,10 +404,11 @@ function settings() {
   <section class="watch-section"><div><h2>Watch folder</h2><p>Open or auto-run tools on new files in a folder (Chromium). Status: ${watchState.handle ? `watching "${esc(watchState.handle.name)}"` : state.prefs.watchName ? `"${esc(state.prefs.watchName)}" saved, use Pick folder to resume` : 'not watching'}. Rules match by extension.</p><div data-watch-rules>${watchRulesHtml()}</div><div class="widget-controls"><button type="button" class="button secondary-button" data-action="watch-pick">Pick folder</button><button type="button" class="button secondary-button" data-action="watch-stop">Stop watching</button><button type="button" class="button secondary-button" data-action="add-watch-rule">Add rule</button></div></div></section>
   <section><div><h2>Recent files</h2><p>Remember file names, types and sizes.</p></div><label class="switch"><input aria-label="Remember recent files" data-preference="remember" type="checkbox" ${remember ? 'checked' : ''}><span></span></label></section>
   <section><div><h2>Keep file copies</h2><p>Save file copies in this browser for reopening.</p></div><label class="switch"><input aria-label="Keep file copies" data-preference="copies" type="checkbox" ${copies ? 'checked' : ''} ${remember ? '' : 'disabled'}><span></span></label></section>
+  <section><div><h2>Keep tool results</h2><p>Save the results of runs you start, and files you download, in Your Files. Results that hold passwords, keys or decrypted text are never kept. Turning this off keeps what is already there.</p></div><label class="switch"><input aria-label="Keep tool results" data-preference="keepResults" type="checkbox" ${keepResults === false ? '' : 'checked'}><span></span></label></section>
   <section><div><h2>Compact sidebar</h2><p>Show category icons on desktop.</p></div><label class="switch"><input aria-label="Compact sidebar" data-preference="collapsed" type="checkbox" ${collapsed ? 'checked' : ''}><span></span></label></section>
-  <section><div><h2>Autosave drafts</h2><p>Restore tool inputs after a refresh. Password fields are never saved.</p></div><label class="switch"><input aria-label="Autosave drafts" data-preference="drafts" type="checkbox" ${drafts === false ? '' : 'checked'}><span></span></label></section>
+  <section><div><h2>Autosave drafts</h2><p>Restore tool inputs after a refresh. Passwords, keys and recovery phrases are never saved.</p></div><label class="switch"><input aria-label="Autosave drafts" data-preference="drafts" type="checkbox" ${drafts === false ? '' : 'checked'}><span></span></label></section>
   <section class="watch-section"><div><h2>Services wall</h2><p>Shortcuts shown on the home page, with reachability dots. ${(state.prefs.services || []).length ? (state.prefs.services).map((service, index) => `${esc(service.name)} <button type="button" class="text-button" data-action="delete-service" data-service-index="${index}">remove</button>`).join(' · ') : 'None yet.'}</p><div class="settings-controls"><input data-service-name placeholder="Name" aria-label="Service name"><input data-service-url placeholder="https://…" aria-label="Service URL"><button type="button" class="button secondary-button" data-action="add-service">Add</button></div></div></section>
-  <section class="watch-section"><div><h2>Custom tools</h2><p>Definitions you provide live in this profile and join the catalog. They run JavaScript you supply, locally in this tab, so only import definitions you trust. Enabling this requires the server to run with LOCALKIT_ALLOW_CUSTOM_TOOLS=1, which relaxes the script policy for this origin. Each entry needs an id and a run function taking the field values object and a context with progress.</p><div class="widget-controls"><button type="button" class="button secondary-button" data-action="import-custom">Import definitions</button><button type="button" class="button secondary-button" data-action="export-custom">Export definitions</button></div><textarea class="settings-textarea" data-custom-json rows="7" aria-label="Custom tool definitions">${esc(CUSTOM_EXAMPLE)}</textarea><div data-custom-list>${customListHtml()}</div></div></section>
+  <section class="watch-section"><div><h2>Custom tools</h2><p>Definitions you provide live in this profile and join the catalog. They run JavaScript you supply, locally in this tab, so only import definitions you trust. Enabling this requires the server to run with LOCALKIT_ALLOW_CUSTOM_TOOLS=1, which relaxes the script policy for this origin. Each entry needs an id and a run function taking the field values object and a context with progress. A number field that has a value must be filled in, unless it has “optional”: true.</p><div class="widget-controls"><button type="button" class="button secondary-button" data-action="import-custom">Import definitions</button><button type="button" class="button secondary-button" data-action="export-custom">Export definitions</button></div><textarea class="settings-textarea" data-custom-json rows="7" aria-label="Custom tool definitions">${esc(CUSTOM_EXAMPLE)}</textarea><div data-custom-list>${customListHtml()}</div></div></section>
   <section class="watch-section"><div><h2>Profile backup</h2><p>Export favorites, presets, settings and history as JSON, optionally encrypted with a passphrase. Encrypted imports need the same passphrase in the field below.</p><div class="settings-controls"><input type="password" data-backup-pass placeholder="Backup passphrase" aria-label="Backup passphrase"><button type="button" class="button secondary-button" data-action="export-profile">Export profile</button><button type="button" class="button secondary-button" data-action="export-profile-enc">Export encrypted</button><label class="button secondary-button">Import<input id="profile-import" type="file" accept=".json,application/json" hidden></label></div></div></section>
   <section><div><h2>Home layout</h2><p>Order of sections on the home page.</p></div><label><span class="sr-only">Home section order</span><select data-preference="homeOrder">${[['default', 'Default order'], ['categories-first', 'Categories first'], ['recent-first', 'Recent first'], ['favorites-first', 'Favorites first']].map(([value, label]) => `<option value="${value}" ${(state.prefs.homeOrder || 'default') === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>
   <section><div><h2>Simple mode</h2><p>Hide onboarding, pipelines, collections, the file tray, and services on the home page.</p></div><label class="switch"><input aria-label="Simple mode" data-preference="simpleMode" type="checkbox" ${state.prefs.simpleMode ? 'checked' : ''}><span></span></label></section>
@@ -425,16 +435,17 @@ function privacy() {
   <div class="settings-list info-list">
     <section><div><h2>File processing</h2><p>The host serves LocalKit’s code and assets. Tools read your files in the tab and generate downloads on your device.</p></div>${icon('file')}</section>
     <section><div><h2>Local network</h2><p>Use LocalKit while connected to your homelab network, even when the internet is unavailable. On a secure origin, the browser can also cache the app and previously loaded engines for use away from the host.</p></div>${icon('network')}</section>
-    <section><div><h2>Browser storage</h2><p>Preferences, favorites and history are stored locally. File copies are optional and can be cleared in Settings.</p></div><a class="button secondary-button" href="#/settings">Settings</a></section>
+    <section><div><h2>Browser storage</h2><p>Preferences, favorites and history are stored in this browser. So are the inputs of tools you used, the work you have open in a Studio and the results of runs you started, which you find in Your Files. Copies of the files you open are only kept if you turn that on. Passwords, keys and recovery phrases that you enter in tools are not stored, and neither are the results of tools that make them. In Settings you can switch off tool results, tool inputs, recent files and file copies, clear the history, and erase everything.</p></div><a class="button secondary-button" href="#/settings">Settings</a></section>
   </div>`;
 }
 
 function fieldMarkup(field) {
   const { id, label, type, value, options, accept, multiple, placeholder, min, max, step } = field;
+  const secret = isSecret(field) ? 'data-secret autocomplete="off" spellcheck="false"' : '';
   if (type === 'files') return `<div class="form-field file-field"><label class="file-select">${icon('upload', 20)}<span>${esc(label)}</span><input name="${esc(id)}" type="file" ${accept ? `accept="${esc(accept)}"` : ''} ${multiple ? 'multiple' : ''} ${field.directory ? 'webkitdirectory multiple' : ''}></label><div class="selected-files" data-selected="${esc(id)}"></div></div>`;
   if (type === 'checkbox') return `<label class="check-field"><input name="${esc(id)}" type="checkbox" ${value ? 'checked' : ''}> <span>${esc(label)}</span></label>`;
   const attrs = `${min != null ? `min="${esc(min)}"` : ''} ${max != null ? `max="${esc(max)}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
-  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${esc(id)}" placeholder="${esc(placeholder)}" spellcheck="false">${esc(value)}</textarea>` : type === 'select' ? `<select name="${esc(id)}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${esc(id)}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
+  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${esc(id)}" placeholder="${esc(placeholder)}" ${secret || 'spellcheck="false"'}>${esc(value)}</textarea>` : type === 'select' ? `<select name="${esc(id)}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${esc(id)}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs} ${secret}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
 }
 const PIPELINES = [
   { id: 'pdf-text', title: 'PDF text to keywords', text: 'Extract PDF text, then send it to the keyword extractor.', glyph: 'rose', icon: 'pdf', steps: ['pdf-to-text', 'keyword-extractor'], kind: 'text' },
@@ -446,7 +457,7 @@ function allPipelines() { return [...PIPELINES, ...(state.prefs.recipes || [])];
 function recipeStepsOf(recipe) {
   return (recipe?.steps || []).map((step, index) => {
     if (typeof step === 'string') return { id: step, values: {}, kind: index === 1 && recipe.kind ? recipe.kind : 'auto' };
-    return { id: step.id, values: step.values || {}, kind: step.kind || 'auto' };
+    return { id: step.id, values: step.values || {}, kind: step.kind || 'auto', ...(step.ask ? { ask: step.ask } : {}) };
   }).filter(step => step.id);
 }
 function recipeTextOf(recipe) {
@@ -625,12 +636,11 @@ function fillDropPreview() {
     file.text().then(text => { if (host.isConnected) host.textContent = '"' + text.replace(/\s+/g, ' ').trim().slice(0, 70) + '"'; }).catch(() => {});
   }
 }
-const presetOptions = item => '<option value="">Choose a preset…</option>' + Object.keys(state.presets[item.id] || {}).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
-// Drawing the whole page again would discard an opened file and the result.
-function refreshPresets(item) {
-  document.querySelector('#preset-select').innerHTML = presetOptions(item);
-  document.querySelector('[data-action="delete-preset"]').disabled = !Object.keys(state.presets[item.id] || {}).length;
-}
+// Tools that can take the output of another tool: they have a text or file field, or are a widget that opens files.
+const FILE_WIDGETS = new Set(['barcode-scanner', 'font-specimen', 'm3u-player', 'audio-trim-widget', 'video-trim-widget', 'bpm-key-finder', 'colorblind-simulator', 'image-editor', 'gif-editor', 'pdf-suite', 'data-suite', 'video-suite', 'audio-suite', 'text-suite', 'vector-suite', 'document-suite', 'social-suite']);
+const canReceive = item => item.run ? item.fields.some(field => ['files', 'textarea', 'text'].includes(field.type)) : FILE_WIDGETS.has(item.widget);
+const receiverOptions = nextId => catalog.filter(item => canReceive(item) || item.id === nextId).map(item => `<option value="${esc(item.id)}" ${nextId === item.id ? 'selected' : ''}>${esc(item.name)}</option>`).join('');
+const presetOptions = item => `<option value="">Choose a preset…</option>${Object.keys(state.presets[item.id] || {}).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}`;
 function toolPage(item, paneIndex = 0, nextId = '') {
   const saved = state.favorites.includes(item.id);
   const pinnedTool = (state.prefs.pinnedTools || []).includes(item.id);
@@ -640,15 +650,19 @@ function toolPage(item, paneIndex = 0, nextId = '') {
     <button class="button secondary-button" data-action="pin-tool" aria-pressed="${pinnedTool}" title="Pin this tool to the home page">${icon('pin', 17)}<span>${pinnedTool ? 'Pinned' : 'Pin to home'}</span></button>
     <button class="button secondary-button" data-action="popout" title="Open this tool in a separate window">${icon('external', 17)}<span>Pop out</span></button>
     <button class="button secondary-button favorite ${saved ? 'is-favorite' : ''}" data-star="${esc(item.id)}" aria-pressed="${saved}">${icon('star', 18)}<span>${saved ? 'Saved' : 'Favorite'}</span></button></div>
-  ${item.run ? `<div class="preset-bar"><label>Preset <select id="preset-select" aria-label="Load a saved preset">${presetOptions(item)}</select></label><button type="button" class="button secondary-button" data-action="save-preset">Save preset</button><button type="button" class="button secondary-button" data-action="delete-preset" ${Object.keys(state.presets[item.id] || {}).length ? '' : 'disabled'}>Delete preset</button><label>Send output to <select data-send-output data-pane="${paneIndex}" aria-label="Send this tool's output to the next tool"><option value="">None</option>${catalog.map(t => `<option value="${esc(t.id)}" ${nextId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>${item.sample ? '<button type="button" class="button secondary-button" data-action="sample-tool">Try sample</button>' : ''}${nextId ? '<button type="button" class="button secondary-button" data-action="save-chain-recipe">Save chain as recipe</button>' : ''}</div>` : ''}
-  ${dropBanner(item)}
+  ${item.run ? `<div class="preset-bar"><label>Preset <select id="preset-select" aria-label="Load a saved preset">${presetOptions(item)}</select></label><button type="button" class="button secondary-button" data-action="save-preset">Save preset</button><button type="button" class="button secondary-button" data-action="delete-preset" ${Object.keys(state.presets[item.id] || {}).length ? '' : 'disabled'}>Delete preset</button><label>Send output to <select data-send-output data-pane="${paneIndex}" aria-label="Send this tool's output to the next tool"><option value="">None</option>${receiverOptions(nextId)}</select></label>${item.sample ? '<button type="button" class="button secondary-button" data-action="sample-tool">Try sample</button>' : ''}<button type="button" class="button secondary-button" data-action="save-chain-recipe" ${nextId ? '' : 'hidden'}>Save chain as recipe</button></div>` : ''}
+  ${paneIndex ? '' : dropBanner(item)}
   <div id="tool-widget"></div>
   ${item.run ? `<div class="tool-layout"><section class="tool-panel"><div class="panel-heading"><h2>Input</h2><button data-action="reset-tool" class="text-button">Reset</button></div>
   <form id="tool-form" novalidate>${item.fields.map(fieldMarkup).join('')}<div class="form-actions"><button class="button primary-button" id="run" type="submit">${icon('zap', 17)} ${esc(item.action || 'Run tool')}</button>${item.preview ? `<button class="button secondary-button" data-tool-preview type="button">${icon('images', 16)} Preview</button>` : ''}<button class="button secondary-button" id="stop-run" type="button" hidden>Stop</button></div></form></section>
-  <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><span class="result-tools"><button data-action="speak-result" class="icon-button" aria-label="Listen to result" title="Listen to result">${icon('media', 17)}</button><button data-action="print-result" class="icon-button" aria-label="Print result" title="Print result">${icon('printer', 17)}</button><button data-action="send-to" class="icon-button" aria-label="Send result to another tool" title="Send result to another tool">${icon('arrow', 17)}</button><button data-action="pin-result" class="icon-button" aria-label="Pin this result for comparison" title="Pin this result for comparison">${icon('pin', 17)}</button><button data-action="copy-rich" class="icon-button" aria-label="Copy result as rich text" title="Copy as rich text" hidden>${icon('clipboard', 17)}</button><button data-action="qr-result" class="icon-button" aria-label="Show result as QR code" title="Result QR code" hidden>${icon('qr', 17)}</button><button data-action="ics-export" class="icon-button" aria-label="Export dates in the result as a calendar file" title="Export dates (.ics)" hidden>${icon('calendar', 17)}</button><button data-action="save-folder" class="icon-button" aria-label="Save all result files into a folder" title="Save all files to a folder" hidden>${icon('folder', 17)}</button><button data-action="screen-ocr" class="icon-button" aria-label="OCR text from a screen capture" title="OCR screen capture">${icon('scan', 17)}</button><button data-action="download-all" class="icon-button" aria-label="Download all files as a ZIP archive" title="Download all files as a ZIP archive" hidden>${icon('archive', 17)}</button><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></span></div><div id="send-to-panel" class="send-panel" hidden></div><div id="result" class="result" aria-live="polite"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div><details class="log-drawer"><summary>Progress log</summary><ol id="tool-log"></ol></details></section></div>
+  <section class="tool-panel output-panel"><div class="panel-heading"><h2>Result</h2><span class="result-tools"><button data-action="speak-result" class="icon-button" aria-label="Listen to result" title="Listen to result">${icon('media', 17)}</button><button data-action="print-result" class="icon-button" aria-label="Print result" title="Print result">${icon('printer', 17)}</button><button data-action="send-to" class="icon-button" aria-label="Send result to another tool" title="Send result to another tool">${icon('arrow', 17)}</button><button data-action="pin-result" class="icon-button" aria-label="Pin this result for comparison" title="Pin this result for comparison">${icon('pin', 17)}</button><button data-action="copy-rich" class="icon-button" aria-label="Copy result as rich text" title="Copy as rich text" hidden>${icon('clipboard', 17)}</button><button data-action="qr-result" class="icon-button" aria-label="Show result as QR code" title="Result QR code" hidden>${icon('qr', 17)}</button><button data-action="ics-export" class="icon-button" aria-label="Export dates in the result as a calendar file" title="Export dates (.ics)" hidden>${icon('calendar', 17)}</button><button data-action="save-folder" class="icon-button" aria-label="Save all result files into a folder" title="Save all files to a folder" hidden>${icon('folder', 17)}</button><button data-action="screen-ocr" class="icon-button" aria-label="OCR text from a screen capture" title="OCR screen capture">${icon('scan', 17)}</button><button data-action="download-all" class="icon-button" aria-label="Download all files as a ZIP archive" title="Download all files as a ZIP archive" hidden>${icon('archive', 17)}</button><button data-action="copy" class="icon-button" aria-label="Copy result" title="Copy result" hidden>${icon('copy', 17)}</button></span></div><div id="send-to-panel" class="send-panel" hidden></div><div id="result" class="result" aria-live="polite"><div class="result-empty">${icon('layers', 25)}<p>Results appear here.</p></div></div>${item.secret ? '<p class="muted not-kept">Results of this tool are not kept in Your Files.</p>' : ''}<details class="log-drawer"><summary>Progress log</summary><ol id="tool-log"></ol></details></section></div>
   <section id="run-history" class="section" hidden><div class="section-head"><h2>Run history</h2><p>Restore an earlier result from this visit.</p></div><div class="history-chips"></div></section>` : ''}
   <section class="section related"><div class="section-head"><h2>Related tools</h2><a class="subtle-link" href="${groupHref(item.group)}">${groups[item.group].name} ${icon('chevron', 15)}</a></div>
   ${cards(catalog.filter(tool => tool.group === item.group && tool.id !== item.id).slice(0, 6), true)}</section>`;
+}
+function paneMarkup(item, index, nextId) {
+  const page = toolPage(item, index, nextId);
+  return index ? `<div class="section-head"><h2>Next tool</h2><button type="button" class="button secondary-button" data-action="split-close">Close</button></div>${page}` : page;
 }
 let recipeDraft = load('recipe-draft', null) || { name: '', steps: [{ id: '', values: {}, kind: 'auto' }] };
 let recipeAbort = null;
@@ -672,11 +686,16 @@ function detectKind(text) {
   }
   return { label: 'Plain text', ids: pick(['word-counter', 'text-analyzer', 'case-converter']) };
 }
+const secretInput = (field, attributes, value = '') => (field.type === 'textarea'
+  ? `<textarea ${attributes} data-secret rows="3" autocomplete="off" spellcheck="false">${esc(value ?? '')}</textarea>`
+  : `<input type="password" ${attributes} data-secret autocomplete="off" value="${esc(value ?? '')}">`) + '<small class="muted">Not stored. You are asked for it when the recipe runs.</small>';
+// The field that receives the text of the step before it.
+const recipeTextField = fields => fields.find(field => field.type === 'textarea' || field.type === 'text');
 function recipeFieldEditors(item, values, index) {
   const fields = item?.fields || [];
-  const primary = fields.find(field => field.type === 'textarea' || field.type === 'text');
+  const primary = recipeTextField(fields);
   return fields.filter(field => field.type !== 'files' && field !== primary).map(field => {
-    const current = Object.hasOwn(values, field.id) ? values[field.id] : field.value;
+    const current = Object.hasOwn(values, field.id) ? fromStep(fields, values)[field.id] : field.type === 'password' ? '' : field.value;
     const key = `data-step-field="${index}:${esc(field.id)}"`;
     let control;
     if (field.type === 'checkbox') control = `<input type="checkbox" ${key} ${current ? 'checked' : ''}>`;
@@ -688,6 +707,7 @@ function recipeFieldEditors(item, values, index) {
       }).join('');
       control = `<select ${key}>${options}</select>`;
     } else if (field.type === 'color') control = `<input type="color" ${key} value="${esc(current || '#000000')}">`;
+    else if (isSecret(field)) control = secretInput(field, key, current);
     else control = `<input type="text" ${key} value="${esc(current ?? '')}">`;
     return `<label class="recipe-field">${esc(field.label)}${control}</label>`;
   }).join('');
@@ -731,6 +751,33 @@ function recipesPage() {
     </section>
   </div>`;
 }
+// Asks for the passwords and keys that the steps need, for one run. Resolves to the completed recipe, or to null if
+// the user cancels.
+function withSecrets(recipe) {
+  const steps = recipeStepsOf(recipe).map(step => ({ ...step, values: { ...step.values } }));
+  const needed = steps.flatMap((step, index) => {
+    const fields = byID.get(step.id)?.fields || [];
+    return secretsToAsk(step, fields).filter(field => field !== recipeTextField(fields)).map(field => ({ index, field }));
+  });
+  if (!needed.length) return Promise.resolve({ ...recipe, steps });
+  const dialog = document.createElement('dialog');
+  dialog.className = 'lib-dialog secrets-dialog';
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-labelledby', 'secrets-title');
+  dialog.innerHTML = `<form method="dialog"><h3 id="secrets-title">Passwords and keys for this recipe</h3>
+    <p class="muted">They are used for this run and are not stored.</p>
+    ${needed.map(({ index, field }, position) => `<label class="recipe-field">Step ${index + 1}, ${esc(byID.get(steps[index].id).name)}: ${esc(field.label)}${secretInput(field, `name="secret-${position}"`).replace(/<small.*/, '')}</label>`).join('')}
+    <div class="create-actions"><button class="button primary-button" value="run">Run recipe</button><button class="button ghost-button" value="cancel" formnovalidate>Cancel</button></div></form>`;
+  document.body.append(dialog);
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => {
+      needed.forEach(({ index, field }, position) => { steps[index].values[field.id] = dialog.querySelector(`[name="secret-${position}"]`).value; });
+      dialog.remove();
+      resolve(dialog.returnValue === 'run' ? { ...recipe, steps } : null);
+    });
+    dialog.showModal();
+  });
+}
 async function runRecipe(recipe, input, hooks = {}) {
   const steps = recipeStepsOf(recipe);
   if (!steps.length) throw new Error('This recipe has no steps.');
@@ -741,28 +788,27 @@ async function runRecipe(recipe, input, hooks = {}) {
     const step = steps[i];
     const item = byID.get(step.id);
     if (!item?.run) throw new Error(`Step ${i + 1} (${step.id || 'empty'}) is not a runnable tool.`);
-    const values = {};
-    for (const field of item.fields || []) {
-      values[field.id] = field.type === 'files' ? [] : field.type === 'checkbox' ? !!field.value : field.type === 'number' ? (field.value ?? '') : (field.value ?? '');
-    }
-    for (const [key, value] of Object.entries(step.values || {})) {
-      const field = (item.fields || []).find(candidate => candidate.id === key);
-      values[key] = field?.type === 'number' ? Number(value) : field?.type === 'checkbox' ? !!value : value;
-    }
     const fields = item.fields || [];
-    const textField = fields.find(field => field.type === 'textarea' || field.type === 'text');
+    const entered = fromStep(fields, step.values);
+    const textField = recipeTextField(fields);
     const fileField = fields.find(field => field.type === 'files');
-    const preset = step.values || {};
-    if (fileField && current.files.length && step.kind !== 'text') values[fileField.id] = current.files;
-    if (textField && current.text != null && !Object.hasOwn(preset, textField.id)) {
-      if (step.kind === 'text' || !current.files.length || !fileField) values[textField.id] = current.text;
+    const useFiles = Boolean(fileField && current.files.length && step.kind !== 'text');
+    const useText = Boolean(!useFiles && textField && current.text != null && !Object.hasOwn(entered, textField.id));
+    if (i > 0 && !useFiles && !useText && (fileField || textField && !Object.hasOwn(entered, textField.id))) {
+      throw new Error(`Step ${i + 1} (${item.name}) needs ${textField ? 'text' : 'a file'}, but step ${i} passed on ${current.files.length ? 'only files' : current.text != null ? 'only text' : 'nothing it can use'}.`);
     }
+    if (useFiles) entered[fileField.id] = current.files;
+    if (useText) entered[textField.id] = current.text;
+    const { values, missing } = collectValues(fields, entered);
+    if (missing.length) throw new Error(`Step ${i + 1} (${item.name}): ${missing.map(entry => entry.message).join(' ')}`);
     hooks.onLog?.(`Step ${i + 1}: ${item.name}`);
     const progress = message => hooks.onLog?.(`  ${item.name}: ${message}`);
     const output = await item.run(values, { signal: hooks.signal, progress });
     lastOutput = output;
-    const files = (output?.files || []).map(file => new File([file.blob], file.name, { type: file.blob.type || 'application/octet-stream' }));
-    current = { text: resultText(output), files };
+    const { notes, skipped } = resultNotes(output);
+    for (const note of notes) progress(note);
+    if (skipped.length) progress(`${skipped.length} ${skipped.length === 1 ? 'entry' : 'entries'} could not be read.`);
+    current = await handover(output);
   }
   return lastOutput;
 }
@@ -774,7 +820,7 @@ function wireRecipesPage() {
   const resultEl = root.querySelector('#recipe-result');
   const detectEl = root.querySelector('#recipe-detect');
   const stopButton = root.querySelector('[data-recipe-stop]');
-  const persistDraft = () => save('recipe-draft', recipeDraft);
+  const persistDraft = () => save('recipe-draft', { ...recipeDraft, steps: recipeDraft.steps.map(step => storedStep(step, byID.get(step.id)?.fields)) });
   const renderSteps = () => { stepsEl.innerHTML = recipeStepRows(); };
   const log = message => {
     const entry = document.createElement('li');
@@ -796,7 +842,8 @@ function wireRecipesPage() {
     const buttons = candidates.map(id => `<button type="button" class="text-button" data-detect-pick="${esc(id)}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
     detectEl.innerHTML = `File looks like ${esc(files[0].name)} — start with: ${buttons}`;
   };
-  const renderOutput = async (output, batchTexts) => {
+  const renderOutput = async (output, batchTexts, secret) => {
+    const keep = secret ? 'data-no-library' : '';
     for (const url of recipeResultURLs) URL.revokeObjectURL(url);
     recipeResultURLs = [];
     const parts = [];
@@ -807,17 +854,20 @@ function wireRecipesPage() {
       const packed = await packageFiles(files, 'recipe-results');
       const url = URL.createObjectURL(packed.blob);
       recipeResultURLs.push(url);
-      parts.push(`<p><a class="button secondary-button" href="${url}" download="${esc(packed.name)}">Download all (${files.length} files, ZIP)</a></p>`);
+      parts.push(`<p><a class="button secondary-button" ${keep} href="${url}" download="${esc(packed.name)}">Download all (${files.length} files, ZIP)</a></p>`);
     }
     for (const file of files) {
       const url = URL.createObjectURL(file.blob);
       recipeResultURLs.push(url);
-      parts.push(`<p><a class="button secondary-button" href="${url}" download="${esc(file.name)}">Download ${esc(file.name)}</a></p>`);
+      parts.push(`<p><a class="button secondary-button" ${keep} href="${url}" download="${esc(file.name)}">Download ${esc(file.name)}</a></p>`);
     }
     resultEl.innerHTML = parts.join('') || '<p class="muted">The recipe finished with no text or file output.</p>';
   };
-  async function execute(recipe) {
+  async function execute(chosen) {
     if (recipeAbort) { toast('A recipe is already running.'); return; }
+    const recipe = await withSecrets(chosen);
+    if (!recipe || recipeAbort) return;
+    const secret = recipe.steps.some(step => byID.get(step.id)?.secret);
     const text = root.querySelector('#recipe-input')?.value || '';
     const files = [...(root.querySelector('#recipe-files')?.files || [])];
     const batch = root.querySelector('#recipe-batch')?.checked && files.length > 1;
@@ -839,11 +889,11 @@ function wireRecipesPage() {
           const outputText = resultText(output);
           if (outputText) texts.push(`## ${file.name}\n${outputText}`);
         }
-        await renderOutput(allFiles, texts.length ? texts : null);
+        await renderOutput(allFiles, texts.length ? texts : null, secret);
         log(`Done. ${allFiles.length} file(s) produced.`);
       } else {
         const output = await runRecipe(recipe, files.length ? { files } : { text }, hooks);
-        await renderOutput(output, null);
+        await renderOutput(output, null, secret);
         log('Done.');
       }
       toast(`Recipe finished: ${recipe.title || 'Untitled'}`);
@@ -872,7 +922,7 @@ function wireRecipesPage() {
       const [indexRaw, fieldId] = fieldEl.dataset.stepField.split(':');
       const index = Number(indexRaw);
       const field = byID.get(recipeDraft.steps[index]?.id)?.fields?.find(candidate => candidate.id === fieldId);
-      recipeDraft.steps[index].values[fieldId] = fieldEl.type === 'checkbox' ? fieldEl.checked : field?.type === 'number' ? (fieldEl.value === '' ? '' : fieldEl.valueAsNumber) : fieldEl.value;
+      recipeDraft.steps[index].values[fieldId] = fieldEl.type === 'checkbox' ? fieldEl.checked : field?.type === 'number' ? (fieldEl.value === '' ? null : fieldEl.valueAsNumber) : fieldEl.value;
       persistDraft(); return;
     }
     if (event.target.id === 'recipe-files') showFileDetect([...event.target.files]);
@@ -921,7 +971,7 @@ function wireRecipesPage() {
     if (loadButton) {
       const recipe = allRecipes().find(candidate => candidate.id === loadButton.dataset.recipeLoad);
       if (!recipe) return;
-      recipeDraft = { name: recipe.title, steps: recipeStepsOf(recipe).map(step => ({ id: step.id, values: { ...step.values }, kind: step.kind })) };
+      recipeDraft = { name: recipe.title, steps: recipeStepsOf(recipe).map(step => ({ ...step, values: { ...step.values } })) };
       if (!recipeDraft.steps.length) recipeDraft.steps.push({ id: '', values: {}, kind: 'auto' });
       const nameInput = root.querySelector('[data-recipe-draft-name]');
       if (nameInput) nameInput.value = recipeDraft.name;
@@ -941,7 +991,7 @@ function wireRecipesPage() {
       const steps = recipeDraft.steps.filter(step => step.id && byID.get(step.id)?.run);
       if (!name || !steps.length) { toast('Name the recipe and pick at least one runnable tool.'); return; }
       recipeDraft.name = name;
-      const recipe = { id: 'custom-' + Date.now(), title: name, text: steps.map(step => byID.get(step.id).name).join(' → '), steps: steps.map(step => ({ id: step.id, values: { ...step.values }, kind: step.kind || 'auto' })), glyph: 'cyan', icon: 'layers' };
+      const recipe = { id: 'custom-' + Date.now(), title: name, text: steps.map(step => byID.get(step.id).name).join(' → '), steps: steps.map(step => storedStep({ ...step, kind: step.kind || 'auto' }, byID.get(step.id).fields)), glyph: 'cyan', icon: 'layers' };
       state.prefs.recipes = [...(state.prefs.recipes || []), recipe];
       save('preferences', state.prefs);
       persistDraft();
@@ -965,14 +1015,8 @@ function wireRecipesPage() {
   });
 }
 function render() {
-  const renderID = ++renderSequence;
-  runSequence++;
-  releaseRun = null;
-  state.controller?.abort();
-  cleanupWidget?.();
-  cleanupWidget = null;
-  for (const url of resultURLs) URL.revokeObjectURL(url);
-  resultURLs.clear();
+  closePanes(0);
+  revokeURLs(resultURLs);
   const [view, arg, routeState] = currentRoute();
   document.body.classList.toggle('popout-mode', view === 'tool' && currentRoute()[3]?.get('popout') === '1');
   document.body.classList.toggle('studio-app', view === 'tool' && byID.get(arg)?.group === 'studios');
@@ -998,9 +1042,16 @@ function render() {
   else if (dropState && dropState.route !== location.hash) dropState = null;
   app.innerHTML = shell(view, arg, item);
   const main = document.querySelector('#main');
-  const chainIds = item ? routeChain() : [];
-  const chainItems = chainIds.map(id => byID.get(id)).filter(Boolean);
-  if (item) main.innerHTML = toolPage(item, 0, chainItems[0]?.id || '') + chainItems.map((chainItem, i) => `<section class="second-tool" data-pane="${i + 1}" ${i === 0 ? 'id="second-tool"' : ''}><div class="section-head"><h2>Next tool</h2><button type="button" class="button secondary-button" data-action="split-close" data-pane="${i + 1}">Close</button></div>${toolPage(chainItem, i + 1, chainItems[i + 1]?.id || '')}</section>`).join('');
+  if (item) {
+    const chain = routeChain();
+    main.innerHTML = `<div data-pane="0">${paneMarkup(item, 0, chain[0])}</div>`;
+    const pending = state.pending?.id === item.id ? state.pending : null;
+    state.pending = null;
+    openRoute = { id: item.id, values: routeState, popout: document.body.classList.contains('popout-mode') };
+    openPane(item, main.firstElementChild, pending);
+    chain.forEach((id, index) => addPane(id, chain[index + 1]));
+    for (const pane of [...panes]) pane.start?.();
+  }
   else if (view === 'browse' || view === 'category' && groups[arg]) main.innerHTML = browse(view === 'category' ? arg : '');
   else if (view === 'favorites') {
     const favorites = state.favorites.map(id => byID.get(id)).filter(Boolean);
@@ -1017,27 +1068,6 @@ function render() {
   else if (view === 'recipes') { main.innerHTML = recipesPage(); wireRecipesPage(); }
   else if (view) main.innerHTML = heading('Tool unavailable', 'Browse the tools that are available in this LocalKit build.') + '<a class="button primary-button" href="#/browse">Browse tools</a>';
   else main.innerHTML = home();
-  if (item) {
-    const pending = state.pending?.id === item.id ? state.pending : null;
-    state.pending = null;
-    paneApis = [];
-    if (item.run) paneApis[0] = wireForm(item, pending);
-    chainItems.forEach((chainItem, i) => {
-      const section = document.querySelector(`[data-pane="${i + 1}"]`);
-      if (!section) return;
-      const pendingN = i === 0 && dropState?.files ? { files: dropState.files, dropCandidates: dropState.candidates } : {};
-      if (chainItem.run) paneApis[i + 1] = wireForm(chainItem, pendingN, section);
-      else import('./widgets.js').then(({ mountWidget }) => { if (renderID === renderSequence) cleanupWidget = mountWidget(section.querySelector('#tool-widget'), chainItem.widget, pendingN.files); }).catch(error => { if (renderID === renderSequence) toast(error.message); });
-    });
-    if (chainItems.length && scrollToPane >= 0) {
-      const target = scrollToPane;
-      scrollToPane = -1;
-      requestAnimationFrame(() => document.querySelector(`[data-pane="${target}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
-    }
-    if (item.widget) import('./widgets.js').then(({ mountWidget }) => {
-      if (renderID === renderSequence) cleanupWidget = mountWidget(document.querySelector('#tool-widget'), item.widget, pending?.files);
-    }).catch(error => { if (renderID === renderSequence) toast(error.message); });
-  }
   fillDropPreview();
   pingServices();
   fillServerAdmin();
@@ -1045,10 +1075,96 @@ function render() {
 }
 function routeChain() {
   const params = currentRoute()[3];
-  if (params?.has('chain')) return params.get('chain').split(',').filter(Boolean);
-  const second = params?.get('second');
-  return second ? [second] : [];
+  return (params?.has('chain') ? params.get('chain').split(',') : [params?.get('second')]).filter(id => byID.has(id));
 }
+let openRoute = null;
+function openPane(item, root, pending) {
+  const pane = {
+    index: panes.length, item, root, form: null, result: null, runID: 0, controller: null, urls: new Set(), output: null,
+    // The draft belongs to the first pane of a tool, in case the tool is used twice in a chain.
+    hasDraft: panes.every(open => open.item.id !== item.id), secretInput: Boolean(pending?.secret), secretText: false,
+    outdated: '', cleanup: null, closed: false, refocus: false, fed: 0,
+  };
+  panes.push(pane);
+  Object.assign(pane, item.run ? wireForm(pane, pending) : wireWidget(pane, pending?.files));
+  return pane;
+}
+function addPane(id, nextId) {
+  const root = document.createElement('section');
+  root.className = 'second-tool';
+  root.dataset.pane = panes.length;
+  if (panes.length === 1) root.id = 'second-tool';
+  root.innerHTML = paneMarkup(byID.get(id), panes.length, nextId);
+  document.querySelector('#main').append(root);
+  return openPane(byID.get(id), root, null);
+}
+function closePane(pane) {
+  pane.save?.();
+  pane.stop?.();
+  pane.closed = true;
+  pane.controller?.abort();
+  pane.cleanup?.();
+  revokeURLs(pane.urls);
+}
+function closePanes(from) {
+  for (const pane of panes.splice(from)) { closePane(pane); pane.root.remove(); }
+}
+function resetPane(pane) {
+  pane.stop?.();
+  closePane(pane);
+  if (pane.hasDraft) save('draft:' + pane.item.id, null);
+  const following = panes.splice(pane.index);
+  pane.root.innerHTML = paneMarkup(pane.item, pane.index, following[1]?.item.id);
+  const fresh = openPane(pane.item, pane.root, null);
+  panes.push(...following.slice(1));
+  markOutdated(pane.index + 1, `${pane.item.name} was reset. This result is for earlier input.`);
+  fillDropPreview();
+  fresh.start?.();
+  pane.root.querySelector('[data-action="reset-tool"]')?.focus({ preventScroll: true });
+}
+const chainHref = ids => toolHref(panes[0].item.id) + (ids.length ? '?chain=' + ids.map(id => encodeURIComponent(id)).join(',') : '');
+// Adds and removes tools behind the first one without touching the tools that stay, so their files and results
+// remain. Returns false if the address now names something else and the page has to be drawn again.
+let chosenPane = 0;
+function updateChain() {
+  const [view, id, values, params] = currentRoute();
+  const chosen = chosenPane;
+  chosenPane = 0;
+  if (view !== 'tool' || !panes.length || state.pending || id !== openRoute.id || values && values !== openRoute.values || (params.get('popout') === '1') !== openRoute.popout) return false;
+  const chain = routeChain();
+  const open = panes.slice(1).map(pane => pane.item.id);
+  let same = 0;
+  while (same < chain.length && chain[same] === open[same]) same++;
+  const focusLost = panes.slice(same + 1).some(pane => pane.root.contains(document.activeElement));
+  closePanes(same + 1);
+  const added = chain.slice(same).map((next, index) => addPane(next, chain[same + index + 1]));
+  for (const pane of panes) {
+    const next = chain[pane.index] || '';
+    const select = pane.root.querySelector('[data-send-output]');
+    if (!select) continue;
+    if (![...select.options].some(option => option.value === next)) select.insertAdjacentHTML('beforeend', receiverOptions(next));
+    select.value = next;
+    pane.root.querySelector('[data-action="save-chain-recipe"]').hidden = !next;
+  }
+  if (focusLost) panes[same].root.querySelector('[data-send-output]')?.focus();
+  if (dropState) dropState.route = location.hash;
+  for (const pane of added) pane.start?.();
+  if (added.length && panes[same].output) feedNextPane(panes[same], { added: true });
+  if (chosen && panes[chosen]) requestAnimationFrame(() => panes[chosen]?.root.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  return true;
+}
+function refreshPresets(id) {
+  for (const pane of panes) {
+    if (pane.item.id !== id) continue;
+    const select = pane.root.querySelector('#preset-select');
+    select.innerHTML = presetOptions(pane.item);
+    pane.root.querySelector('[data-action="delete-preset"]').disabled = select.options.length < 2;
+  }
+}
+// Labels of the filled-in fields that are not stored, for telling the user.
+const omittedSecrets = pane => pane.item.fields.filter(field => notStored(pane, field) && ![undefined, '', field.value].includes(pane.form.elements.namedItem(field.id)?.value)).map(field => field.label);
+// Names what a preset or link leaves out, or returns undefined.
+const leftOut = (what, labels, file) => labels.length ? `${what} without: ${[...labels, ...(file ? [`text of ${file.name}`] : [])].join(', ')}.` : file ? `${what} without the text of ${file.name}.` : undefined;
 function navigate(id, payload = {}) {
   if (!byID.has(id)) id = 'file-inspector';
   state.pending = { ...payload, id };
@@ -1290,29 +1406,35 @@ async function remember(files, item) {
   for (const row of next.slice(24).filter(row => row.saved)) cachedFile('delete', row.id).catch(() => {});
 }
 
-function resultURL(blob) {
+function resultURL(blob, urls = resultURLs) {
   const url = URL.createObjectURL(blob);
-  resultURLs.add(url);
+  urls.add(url);
   return url;
 }
-function resultText(result) {
-  if (typeof result === 'string') return result;
-  if (!result || typeof result !== 'object') return null;
-  if (Object.hasOwn(result, 'text')) return String(result.text);
-  if (result.table) return [result.table.headers.join('\t'), ...result.table.rows.map(row => row.join('\t'))].join('\n');
-  if (Object.hasOwn(result, 'tree')) return stringifyJSON(result.tree, 2);
-  if (result.stats) return Object.entries(result.stats).map(([key, val]) => key + ': ' + val).join('\n');
-  if (result.diff) return result.diff.map(part => part.value).join('');
-  if (result.swatches) return result.swatches.join('\n');
-  if (result.files?.length) return result.files.map(file => file.name).join('\n');
-  return null;
+function revokeURLs(urls) {
+  for (const url of urls) URL.revokeObjectURL(url);
+  urls.clear();
 }
-function renderRunHistory(toolId, root = document) {
-  const section = root.querySelector('#run-history');
+// Copy also offers the names of result files when there is nothing else to copy.
+const copyableText = result => resultText(result) ?? (result?.files?.length && !result.html ? result.files.map(file => file.name).join('\n') : null);
+const HISTORY_LIMIT = 8;
+let historyID = 0;
+function rememberRun(pane, output, { durationMs, bytes, typed }) {
+  const own = entry => entry.pane === pane.index && entry.tool === pane.item.id;
+  const last = state.runHistory.find(own);
+  // One entry for a stretch of typing, not one for every pause.
+  if (typed && last?.typed && Date.now() - last.time < 10000) state.runHistory.splice(state.runHistory.indexOf(last), 1);
+  state.runHistory.unshift({ id: ++historyID, pane: pane.index, tool: pane.item.id, output, time: Date.now(), durationMs, bytes, typed });
+  let kept = 0;
+  state.runHistory = state.runHistory.filter(entry => !own(entry) || ++kept <= HISTORY_LIMIT).slice(0, HISTORY_LIMIT * panes.length);
+  renderRunHistory(pane);
+}
+function renderRunHistory(pane) {
+  const section = pane.root.querySelector('#run-history');
   if (!section) return;
-  const entries = state.runHistory.map((entry, index) => ({ ...entry, index })).filter(entry => entry.tool === toolId);
+  const entries = state.runHistory.filter(entry => entry.tool === pane.item.id && entry.pane === pane.index);
   section.hidden = entries.length < 2;
-  section.querySelector('.history-chips').innerHTML = entries.map(entry => `<button type="button" class="button secondary-button" data-run-history="${entry.index}" title="${entry.durationMs ? `${Math.round(entry.durationMs)} ms${entry.bytes ? ' · ' + size(entry.bytes) : ''}` : ''}">${new Date(entry.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}${entry.durationMs ? ` · ${Math.round(entry.durationMs)} ms` : ''}</button>`).join('');
+  section.querySelector('.history-chips').innerHTML = entries.map(entry => `<button type="button" class="button secondary-button" data-run-history="${entry.id}" title="${entry.durationMs ? `${Math.round(entry.durationMs)} ms${entry.bytes ? ' · ' + size(entry.bytes) : ''}` : ''}">${new Date(entry.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}${entry.durationMs ? ` · ${Math.round(entry.durationMs)} ms` : ''}</button>`).join('');
 }
 const LIBRARY_KINDS = [
   { id: 'images', label: 'Images', icon: 'imageplus', test: e => (e.mime || '').startsWith('image/') },
@@ -1343,6 +1465,7 @@ function loadLibrary() {
 }
 async function recordLibraryFile({ blob, name, toolId, toolName }) {
   try {
+    if (state.prefs.keepResults === false) return null;
     if (!blob || blob.size > LIBRARY_MAX_BLOB) return null;
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const blobId = `${currentProfile()}:${id}`;
@@ -1355,7 +1478,9 @@ async function recordLibraryFile({ blob, name, toolId, toolName }) {
     return entry;
   } catch { return null; }
 }
-function recordGallery(item, output, durationMs, bytes) {
+function recordGallery(pane, output) {
+  if (holdsSecret(pane)) return;
+  const { item } = pane;
   try {
     const text = resultText(output);
     const jobs = (output?.files || []).filter(file => file.blob).map(file => recordLibraryFile({ blob: file.blob, name: file.name, toolId: item.id, toolName: item.name }));
@@ -1380,8 +1505,9 @@ function recordBlobAnchor(link) {
   if (!href.startsWith('blob:') || recordedDownloadHrefs.has(href)) return;
   recordedDownloadHrefs.add(href);
   const name = link.getAttribute('download') || 'download';
-  const [view, arg] = currentRoute();
-  const tool = view === 'tool' ? byID.get(arg) : null;
+  const pane = paneOf(link);
+  if (holdsSecret(pane)) return;
+  const tool = pane?.item;
   fetch(href).then(r => r.blob()).then(blob => recordLibraryFile({ blob, name, toolId: tool?.id || 'download', toolName: tool?.name || 'Download' })).catch(() => {});
 }
 // Registered before every other click handler, so that shown documents cannot reach the app's actions.
@@ -1497,10 +1623,12 @@ function libraryRow(entry) {
 }
 function galleryPage() {
   const entries = loadLibrary();
+  // Version 1.1.0 also kept the results of these tools.
+  const secret = entries.filter(entry => byID.get(entry.tool)?.secret).length;
   const groups = LIBRARY_KINDS.map(kind => ({ ...kind, items: entries.filter(e => libraryKindOf(e) === kind.id) })).filter(g => g.items.length);
   const body = groups.length ? groups.map(g => `<section class="browse-section"><div class="browse-subhead"><h2>${g.label}</h2><span>${g.items.length} file${g.items.length === 1 ? '' : 's'}</span></div><div class="library-list">${g.items.map(libraryRow).join('')}</div></section>`).join('')
-    : `<section>${empty('archive', 'No files yet', 'Run any tool and its output files will be kept here, grouped by type.')}</section>`;
-  return heading('Your files', 'Every file your tools produced, kept in this browser profile.') + `<div class="settings-list"><section><div><h2>Library</h2><p>Newest ${LIBRARY_LIMIT} files are kept in this browser (up to 100 MB each). Large or failed saves are skipped. Clear them any time.</p></div><span class="recipe-row-actions"><button type="button" class="button secondary-button" data-action="backup-gallery" ${entries.length ? '' : 'disabled'}>Download backup (ZIP)</button><button type="button" class="button danger-button" data-action="clear-gallery" ${entries.length ? '' : 'disabled'}>Clear library</button></span></section>${body}</div>
+    : `<section>${empty('archive', 'No files yet', state.prefs.keepResults === false ? 'Keeping results is switched off in Settings.' : 'Run any tool and its results will be kept here, grouped by type.')}</section>`;
+  return heading('Your files', 'Results of the tools you ran, kept in this browser profile.') + `<div class="settings-list"><section><div><h2>Library</h2><p>Newest ${LIBRARY_LIMIT} files are kept in this browser (up to 100 MB each). Results that hold passwords, keys or decrypted text are not kept. Clear the list any time.${state.prefs.keepResults === false && entries.length ? ' Keeping results is switched off in <a href="#/settings">Settings</a>, so nothing new is added.' : ''}</p>${secret ? `<p data-old-secrets>${secret === 1 ? 'One file here comes' : `${secret} files here come`} from tools that make or decrypt passwords, keys or text. An earlier version kept them. Delete them if you do not need them.</p>` : ''}</div><span class="recipe-row-actions"><button type="button" class="button secondary-button" data-action="backup-gallery" ${entries.length ? '' : 'disabled'}>Download backup (ZIP)</button><button type="button" class="button danger-button" data-action="clear-gallery" ${entries.length ? '' : 'disabled'}>Clear library</button></span></section>${body}</div>
   <dialog id="lib-open-dialog" class="lib-dialog" aria-label="Open with">
     <form method="dialog">
       <h3 data-lib-dialog-title>Open with…</h3>
@@ -1565,13 +1693,65 @@ function enhanceTable(node) {
     });
   });
 }
-function showResult(node, value) {
-  for (const url of resultURLs) URL.revokeObjectURL(url);
-  resultURLs.clear();
+function notesMarkup(result) {
+  const { notes, skipped } = resultNotes(result);
+  const shown = skipped.slice(0, 20);
+  return notes.map(note => `<p class="result-note">${esc(note)}</p>`).join('') + (skipped.length
+    ? `<div class="result-skipped"><p>${skipped.length === 1 ? 'One entry could not be read:' : `${skipped.length} entries could not be read:`}</p><ul>${shown.map(({ input, reason }) => `<li><code>${esc(input.length > 200 ? input.slice(0, 200) + '…' : input)}</code>${reason ? ` ${esc(reason)}` : ''}</li>`).join('')}</ul>${skipped.length > shown.length ? `<p>and ${skipped.length - shown.length} more</p>` : ''}</div>` : '');
+}
+function updateResultButtons(pane) {
+  const text = resultText(pane.output);
+  const files = pane.output?.files?.length || 0;
+  const visible = {
+    copy: copyableText(pane.output) != null, 'copy-rich': text != null, 'qr-result': text != null,
+    'download-all': files > 1, 'save-folder': files > 1 && 'showDirectoryPicker' in window,
+    'ics-export': Boolean(text && resultDates(text).length),
+  };
+  for (const [action, show] of Object.entries(visible)) {
+    const button = pane.root.querySelector(`.result-tools [data-action="${action}"]`);
+    if (button) button.hidden = !show;
+  }
+  const panel = pane.root.querySelector('#send-to-panel');
+  if (panel) { panel.hidden = true; panel.innerHTML = ''; }
+}
+// Replaces a result with a message. `urgent` is for runs that the user started; it interrupts screen readers.
+function showProblem(pane, message, urgent, look = 'error') {
+  revokeURLs(pane.urls);
+  pane.output = null;
+  pane.result.innerHTML = `<p class="${look}" ${urgent ? 'role="alert"' : ''}>${esc(message)}</p>`;
+  showOutdated(pane);
+  updateResultButtons(pane);
+}
+// The panes from `index` on show results for input that has changed since. A tool that is still working gets the note
+// when it is done. `rest` is the message for the panes after the first of them.
+function markOutdated(index, message, rest = message) {
+  for (const pane of panes.slice(index)) {
+    pane.withdraw?.();
+    const busy = Boolean(pane.form?.hasAttribute('aria-busy'));
+    if (!pane.output && !pane.outdated && !busy) continue;
+    pane.outdated = pane.index === index ? message : rest;
+    if (!busy) showOutdated(pane);
+  }
+}
+function showOutdated(pane) {
+  pane.result.classList.toggle('outdated', Boolean(pane.outdated));
+  let note = pane.result.querySelector('[data-outdated]');
+  if (!pane.outdated) return note?.remove();
+  if (!note) {
+    note = document.createElement('p');
+    note.className = 'result-note';
+    note.dataset.outdated = '';
+    pane.result.prepend(note);
+  }
+  if (note.textContent !== pane.outdated) note.textContent = pane.outdated;
+}
+function showResult(pane, value) {
+  const node = pane.result;
+  revokeURLs(pane.urls);
   const result = typeof value === 'string' || typeof value === 'number' ? { text: String(value) } : value ?? {};
-  state.lastOutput = result;
+  pane.output = result;
   const pieces = [];
-  if (result.note) pieces.push(`<p class="result-note">${esc(result.note)}</p>`);
+  pieces.push(notesMarkup(result));
   if (result.stats) pieces.push(`<dl class="stats">${Object.entries(result.stats).map(([key, val]) => `<div><dt>${esc(key)}</dt><dd>${esc(val)}</dd></div>`).join('')}</dl>`);
   if (result.swatches) pieces.push(`<div class="swatches">${result.swatches.map(value => /^#[0-9a-f]{3,8}$/i.test(value) ? `<button data-copy-value="${esc(value)}" class="swatch" style="--swatch:${esc(value)}">${esc(value)}</button>` : '').join('')}</div>`);
   if (result.canvas) pieces.push('<div class="canvas-output"></div>');
@@ -1582,11 +1762,11 @@ function showResult(node, value) {
     const { headers, rows } = result.table;
     pieces.push(`<div class="table-wrap"><table><thead><tr>${headers.map(cell => `<th>${esc(cell)}</th>`).join('')}</tr></thead><tbody>${rows.slice(0, 500).map(row => `<tr>${row.map(cell => `<td>${esc(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${rows.length > 500 ? '<p class="muted">Preview shows the first 500 rows.</p>' : ''}`);
   }
-  if (Object.hasOwn(result, 'tree')) pieces.push(`<div class="tree">${tree(result.tree)}</div>`);
+  if (result.tree !== undefined) pieces.push(`<div class="tree">${tree(result.tree)}</div>`);
   if (result.diff) pieces.push(`<pre class="diff-output">${result.diff.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre>`);
-  if (Object.hasOwn(result, 'text')) pieces.push(`<pre class="text-output" contenteditable="true" spellcheck="false" aria-label="Result text. You can edit this copy before copying or downloading.">${esc(result.text)}</pre>`);
+  if (result.text != null) pieces.push(`<pre class="text-output" contenteditable="true" spellcheck="false" aria-label="Result text. You can edit this copy before copying or downloading.">${esc(result.text)}</pre>`);
   if (result.files?.length) pieces.push(`<div class="download-list">${result.files.map((file, index) => {
-    const url = resultURL(file.blob);
+    const url = resultURL(file.blob, pane.urls);
     const filename = esc(file.name);
     const preview = file.blob.type.startsWith('image/') ? `<img src="${url}" alt="${filename}" loading="lazy">`
       : file.blob.type.startsWith('audio/') ? `<audio src="${url}" controls></audio>`
@@ -1594,36 +1774,24 @@ function showResult(node, value) {
     const saveBack = 'showSaveFilePicker' in window ? `<button type="button" class="button secondary-button" data-action="save-back" data-save-index="${index}">Save to file…</button>` : '';
     return `<div>${preview}<a class="button secondary-button download-link" data-no-library download="${filename}" href="${url}">${icon('download', 17)} <span>${filename}</span><small>${size(file.blob.size)}</small></a>${saveBack}</div>`;
   }).join('')}</div>`);
-  if (state.pinned && resultText(result) != null) pieces.push('<div id="pinned-diff"></div>');
+  const pinned = state.pinned?.pane === pane.index ? state.pinned : null;
+  if (pinned && resultText(result) != null) pieces.push('<div id="pinned-diff"></div>');
   node.innerHTML = pieces.join('') || '<p class="result-note">No output.</p>';
   const textNode = node.querySelector('.text-output');
-  if (textNode && Object.hasOwn(result, 'text')) textNode.textContent = String(result.text);
+  if (textNode) textNode.textContent = String(result.text);
   if (result.canvas) node.querySelector('.canvas-output').append(result.canvas);
   enhanceTable(node);
   if (result.chart) drawChart(node.querySelector('canvas'), result.chart);
   if (result.preview) node.querySelector('iframe').srcdoc = result.preview;
+  showOutdated(pane);
+  updateResultButtons(pane);
   const copyable = resultText(result);
-  const copy = document.querySelector('[data-action="copy"]');
-  if (copy) {
-    copy.hidden = copyable === null;
-    copy.dataset.value = copyable ?? '';
-  }
-  const downloadAll = document.querySelector('[data-action="download-all"]');
-  if (downloadAll) downloadAll.hidden = !(result.files?.length > 1);
-  const copyableText = resultText(result);
-  for (const action of ['copy-rich', 'qr-result']) { const button = document.querySelector(`[data-action="${action}"]`); if (button) button.hidden = copyableText == null; }
-  const saveFolder = document.querySelector('[data-action="save-folder"]');
-  if (saveFolder) saveFolder.hidden = !(result.files?.length > 1) || !('showDirectoryPicker' in window);
-  const icsButton = document.querySelector('[data-action="ics-export"]');
-  if (icsButton) icsButton.hidden = !(copyableText && resultDates(copyableText).length);
-  const panel = document.querySelector('#send-to-panel');
-  if (panel) { panel.hidden = true; panel.innerHTML = ''; }
-  if (state.pinned && copyable != null && state.pinned.text !== copyable) {
+  if (pinned && copyable != null && pinned.text !== copyable) {
     const host = node.querySelector('#pinned-diff');
     import('diff').then(({ diffLines }) => {
       if (!host?.isConnected) return;
-      const parts = diffLines(state.pinned.text, copyable);
-      host.innerHTML = `<details><summary>Changes since pinned ${esc(state.pinned.tool)} run</summary><pre class="diff-output">${parts.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre></details>`;
+      const parts = diffLines(pinned.text, copyable);
+      host.innerHTML = `<details><summary>Changes since pinned ${esc(pinned.tool)} run</summary><pre class="diff-output">${parts.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre></details>`;
     }).catch(() => {});
   }
 }
@@ -1722,34 +1890,98 @@ function presentationControls(panel, form, goToPage) {
     event.preventDefault();
     jump(target);
   });
-  return output => {
+  return (output, restored) => {
     current = output?.presentation;
     controls.hidden = !current;
     if (!current) return;
+    if (restored) form.elements.namedItem('page').value = current.page;
     label.textContent = `Page ${current.page} of ${current.pages}`;
     previous.disabled = current.page <= 1;
     next.disabled = current.page >= current.pages;
   };
 }
-let paneApis = [], scrollToPane = -1;
-function feedNextPane(root, output) {
-  const index = root === document ? 0 : Number(root?.dataset?.pane || 0);
-  const api = paneApis[index + 1];
-  if (!api) return;
-  const section = document.querySelector(`[data-pane="${index + 1}"]`);
-  if (!section) return;
-  const fed = api.feed({ text: resultText(output), files: output?.files || [] });
-  if (fed) section.scrollIntoView({ behavior: 'auto', block: 'start' });
+// Passes a finished result on to the next tool. `pressed` is true when the user started the run in this pane, `keep`
+// when the user started a run anywhere before it in the chain, `added` when the next tool has only just been added.
+async function feedNextPane(pane, { pressed = false, keep = false, added = false } = {}) {
+  const next = panes[pane.index + 1];
+  if (!next) return;
+  const ticket = ++next.fed;
+  const passed = await handover(pane.output);
+  if (next.closed || ticket !== next.fed) return;
+  // Not awaited: this tool can run again while the next one is still working.
+  void next.feed({ ...passed, keep, added, secret: holdsSecret(pane), from: pane.item.name, outdated: Boolean(pane.outdated) });
+  if (pressed) next.root.scrollIntoView({ behavior: 'auto', block: 'start' });
 }
-function wireForm(item, pending, root = document) {
+// Studios and widgets take files. They open the result of a run that the user started. Any other result, for example
+// after typing or choosing the Studio in 'Send output to', is offered in a line above them, because opening it can
+// replace what is being edited there, and Studios save that by themselves. A widget that was only just added is empty.
+function wireWidget(pane, files) {
+  const host = pane.root.querySelector('#tool-widget');
+  const mounted = import('./widgets.js').then(module => {
+    if (!pane.closed) pane.cleanup = module.mountWidget(host, pane.item.widget, pane.secretInput ? null : files);
+    return module;
+  });
+  mounted.catch(error => { if (!pane.closed) toast(error.message); });
+  // Studios save what they hold by themselves. That stops before they open the result of a tool for passwords or keys.
+  async function open(given, secret) {
+    withdraw();
+    pane.secretInput ||= secret;
+    const module = await mounted.catch(() => null);
+    if (!module) return true;
+    const opened = given.length > 0 && canReceive(pane.item) && await module.feedWidget(host, given, { closed: () => pane.closed, stopSaving: pane.secretInput ? pane.item.widget : '', restored: pane.cleanup?.restored });
+    if (opened && pane.secretInput && pane.item.group === 'studios' && !pane.root.querySelector('.not-kept')) {
+      host.insertAdjacentHTML('beforebegin', `<p class="muted not-kept" role="status">Autosave is off, because ${esc(pane.item.name)} was given the result of a tool for passwords, keys or encrypted data. Download your work to keep it.</p>`);
+    }
+    return opened;
+  }
+  const openOrSay = async ({ given, from, secret }) => { if (!await open(given, secret)) toast(`${pane.item.name} cannot open the result of ${from}.`); };
+  let waiting = null;
+  function withdraw() {
+    waiting?.line?.remove();
+    waiting = null;
+  }
+  async function offer(result) {
+    const next = waiting = { ...result, line: waiting?.line };
+    const over = () => pane.closed || waiting !== next;
+    const module = await mounted.catch(() => null);
+    const usable = Boolean(module && next.given.length && canReceive(pane.item) && await module.inputFor(host, next.given, over));
+    if (!module || over() || next.line?.dataset.offer === String(usable)) return;
+    next.line?.remove();
+    next.line = document.createElement('p');
+    next.line.className = 'result-offer';
+    next.line.dataset.offer = usable;
+    next.line.setAttribute('role', 'status');
+    next.line.innerHTML = usable
+      ? `<span>The result of ${esc(next.from)} is not open here yet. Opening it can replace what is in ${esc(pane.item.name)}.</span> <button type="button" class="button secondary-button">Open it here</button>`
+      : `<span>${esc(pane.item.name)} cannot open the result of ${esc(next.from)}.</span>`;
+    next.line.querySelector('button')?.addEventListener('click', () => {
+      void openOrSay(waiting);
+      // The button that had the keyboard focus is gone.
+      host.tabIndex = -1;
+      host.addEventListener('blur', () => host.removeAttribute('tabindex'), { once: true });
+      host.focus({ preventScroll: true });
+    });
+    host.before(next.line);
+  }
+  if (pane.secretInput && files?.length) void open(files, true);
+  return {
+    withdraw,
+    feed({ text, files, keep, added, secret, from }) {
+      const result = { given: files.length || text == null ? files : [new File([text], 'result.txt', { type: 'text/plain' })], from, secret };
+      return keep || added && pane.item.group !== 'studios' ? openOrSay(result) : offer(result);
+    },
+  };
+}
+function wireForm(pane, pending) {
+  const { item, root } = pane;
   const form = root.querySelector('#tool-form');
   const result = root.querySelector('#result');
   const button = root.querySelector('#run');
   const stopButton = root.querySelector('#stop-run');
-  let stopTimer;
-  const showStop = shown => {
+  let stopTimer, shown = true; // `shown` is false until the latest run has a result or an error
+  const showStop = running => {
     clearTimeout(stopTimer);
-    if (shown) stopTimer = setTimeout(() => { stopButton.hidden = false; }, 400);
+    if (running) stopTimer = setTimeout(() => { stopButton.hidden = false; }, 400);
     else {
       if (document.activeElement === stopButton) { button.disabled = false; button.focus(); }
       stopButton.hidden = true;
@@ -1759,20 +1991,22 @@ function wireForm(item, pending, root = document) {
   const updatePresentation = item.id === 'pdf-presentation'
     ? presentationControls(result.closest('.output-panel'), form, () => run())
     : null;
-  let debounce;
-  const textField = textFileField(item.fields);
+  let debounce, draftTimer = null;
+  const openField = textFileField(item.fields);
   function drawFiles(id) {
     form.querySelector(`[data-selected="${id}"]`).innerHTML = selected.get(id).map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${file.edited ? 'Edited · ' : ''}${size(file.size)}</small><button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove">${icon('close', 15)}</button></div>`).join('');
   }
-  const fileChanged = textField && followTextFile(form.elements.namedItem('input'), () => selected.get(textField.id)?.[0], file => {
-    selected.set(textField.id, file ? [file] : []);
-    if (!file) form.elements.namedItem(textField.id).value = ''; // Lets the user choose the same file again.
-    drawFiles(textField.id);
+  const fileChanged = openField && followTextFile(form.elements.namedItem('input'), () => selected.get(openField.id)?.[0], file => {
+    selected.set(openField.id, file ? [file] : []);
+    if (!file) form.elements.namedItem(openField.id).value = ''; // Lets the user choose the same file again.
+    drawFiles(openField.id);
   });
   function setFiles(id, files) {
     selected.set(id, files);
     drawFiles(id);
-    if (id === textField?.id) fileChanged();
+    if (id !== openField?.id) return;
+    if (files.length) pane.secretText = pane.secretInput; // Its text is shown in the box.
+    fileChanged();
   }
   // A redeploy replaces hashed chunks; an already-open tab can then fail a dynamic import.
   // Reload once into the new build instead of leaving a dead tool error on screen.
@@ -1784,91 +2018,86 @@ function wireForm(item, pending, root = document) {
     location.reload();
     return true;
   };
-  // Puts the form back to rest when its run ends or another one takes its place.
-  // `shown` is false while the result area holds progress text.
-  let shown = true;
-  const release = () => {
-    button.disabled = false;
-    form.removeAttribute('aria-busy');
-    showStop(false);
-    if (!shown) result.innerHTML = '<p class="result-note">Stopped.</p>';
-    shown = true;
-    if (releaseRun === release) releaseRun = null;
-  };
+  // The user can stop a run that takes long. What the tool still returns after that is ignored.
   stopButton?.addEventListener('click', () => {
-    if (releaseRun !== release) return;
-    // Tools that watch the signal end at once. The result of any other one is ignored.
-    runSequence++;
-    state.controller?.abort();
-    release();
+    const unfinished = !shown;
+    pane.refocus = false;
+    cancel();
+    if (!unfinished) return;
+    showProblem(pane, 'Stopped.', false, 'result-note');
+    markOutdated(pane.index + 1, `${item.name} was stopped. This result is for earlier input.`);
   });
-  async function run(reportErrors = true, preview = false) {
-    if (!form.isConnected) return;
-    if (!form.checkValidity()) {
-      if (reportErrors) form.reportValidity();
-      return;
-    }
-    const values = Object.fromEntries(item.fields.map(field => {
-      const control = form.elements.namedItem(field.id);
-      return [field.id, field.type === 'files' ? selected.get(field.id) || [] :
-        field.type === 'checkbox' ? control.checked : field.type === 'number' ? (control.value === '' ? field.value : control.valueAsNumber) : control.value];
-    }));
-    const runID = ++runSequence;
-    state.controller?.abort();
-    // Only one tool runs at a time, also when a page shows several.
-    if (releaseRun !== release) releaseRun?.();
-    releaseRun = release;
-    shown = true;
-    state.controller = new AbortController();
-    const signal = state.controller.signal;
-    button.disabled = !item.live;
-    form.setAttribute('aria-busy', 'true');
-    if (reportErrors) showStop(true);
-    const progress = message => {
-      const log = root.querySelector('#tool-log');
-      if (log) {
-        const entry = document.createElement('li');
-        entry.textContent = message;
-        log.append(entry);
-        while (log.children.length > 100) log.firstElementChild.remove();
-      }
-      if (runID !== runSequence) return;
-      result.innerHTML = `<p class="result-note">${esc(message)}</p>`;
-      shown = false;
-    };
-    const runStarted = performance.now();
-    if (reportErrors) progress('Working…');
+  // `pressed` is a run that the user started here: it reports problems at once and scrolls to the next tool. Other runs
+  // follow typing, a chained result, a turned page or the opening of the page. Only results with `keep` go to Your
+  // Files. `outdated` says that the input came from a result which is itself outdated.
+  async function run({ pressed = false, keep = pressed, preview = false, outdated = false } = {}) {
+    if (pane.closed) return;
+    clearTimeout(debounce);
+    pane.outdated = outdated ? 'This result is for earlier input.' : '';
+    const runID = ++pane.runID;
+    pane.controller?.abort();
+    pane.controller = new AbortController();
+    const signal = pane.controller.signal;
+    const current = () => runID === pane.runID && !pane.closed;
+    pane.refocus ||= pressed && document.activeElement === button;
     try {
+      const invalid = [...form.elements].find(control => control.willValidate && !control.validity.valid);
+      const { values, missing } = collectValues(item.fields, enteredValues(item, form, selected));
+      const unusable = invalid?.name || missing[0]?.id;
+      if (unusable) {
+        const label = item.fields.find(field => field.id === unusable)?.label;
+        if (pressed) form.elements.namedItem(unusable)?.focus();
+        if (pressed && invalid) invalid.reportValidity();
+        pane.refocus = false;
+        throw new Error(invalid ? `${label ? label + ': ' : ''}${invalid.validationMessage}` : missing.map(entry => entry.message).join(' '));
+      }
+      button.disabled = !item.live;
+      form.setAttribute('aria-busy', 'true');
+      shown = false;
+      if (keep) showStop(true);
+      const progress = message => {
+        const log = root.querySelector('#tool-log');
+        if (log) {
+          const entry = document.createElement('li');
+          entry.textContent = message;
+          log.append(entry);
+          while (log.children.length > 100) log.firstElementChild.remove();
+        }
+        if (!current()) return;
+        result.classList.remove('outdated');
+        result.innerHTML = `<p class="result-note">${esc(message)}</p>`;
+      };
+      const runStarted = performance.now();
+      if (pressed) progress('Working…');
       const output = await (preview ? item.preview : item.run)(values, { signal, progress });
-      if (runID !== runSequence) return;
-      showResult(result, output);
+      if (!current()) return;
+      showResult(pane, output);
       shown = true;
       const durationMs = Math.round(performance.now() - runStarted);
-      const outputBytes = (output?.files || []).reduce((sum, file) => sum + (file.blob?.size || 0), 0);
-      state.runHistory.unshift({ tool: item.id, output, time: Date.now(), durationMs, bytes: outputBytes });
-      recordGallery(item, output, durationMs, outputBytes);
-      state.runHistory = state.runHistory.slice(0, 8);
-      renderRunHistory(item.id, root);
+      const bytes = (output?.files || []).reduce((sum, file) => sum + (file.blob?.size || 0), 0);
+      rememberRun(pane, output, { durationMs, bytes, typed: !keep });
+      if (keep && !preview) recordGallery(pane, output);
       if (state.prefs.notify && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
         const note = new Notification(`LocalKit: ${item.name} finished`, { body: 'Open LocalKit to see the result.', tag: 'localkit-' + item.id });
         note.onclick = () => { window.focus(); note.close(); };
       }
       updatePresentation?.(output);
-      if (state.autoChain && runID === runSequence) {
+      if (state.autoChain && pane.index === 0) {
         const chain = state.autoChain;
         state.autoChain = null;
         const nextStep = recipeStepsOf(chain)[1];
-        const files = output.files || [];
-        const text = resultText(output);
+        const { text, files } = await handover(output);
+        if (!current()) return;
         const useFiles = nextStep?.kind === 'files' || (nextStep?.kind !== 'text' && files.length > 0);
         if (nextStep && byID.has(nextStep.id) && (useFiles ? files.length > 0 : text != null)) {
           toast(`Next: ${byID.get(nextStep.id).name}`);
-          navigate(nextStep.id, useFiles ? { files } : { text });
+          navigate(nextStep.id, { ...(useFiles ? { files } : { text }), secret: holdsSecret(pane) });
           return;
         }
+        if (byID.has(nextStep?.id)) toast(`${item.name} passed on no ${useFiles ? 'file' : 'text'} that ${byID.get(nextStep.id).name} can use.`);
       }
-      if (reportErrors) feedNextPane(root, output);
-      if ((preview || !reportErrors) && output?.visual) attachVisual(output);
+      if (!preview) await feedNextPane(pane, { pressed, keep });
+      if ((preview || !pressed) && output?.visual) attachVisual(output);
       if (output?.placement) {
         const canvas = output.canvas;
         canvas.classList.add('placement-canvas');
@@ -1876,19 +2105,24 @@ function wireForm(item, pending, root = document) {
           const box = canvas.getBoundingClientRect();
           form.elements.namedItem('x').value = Math.max(0, Math.round((event.clientX - box.left) / box.width * canvas.width / output.placement.scale));
           form.elements.namedItem('y').value = Math.max(0, Math.round((event.clientY - box.top) / box.height * canvas.height / output.placement.scale));
-          run(true, true);
+          run({ pressed: true, preview: true });
         });
       }
     } catch (error) {
-      if (runID === runSequence && reloadForStaleChunk(error)) return;
-      if (runID === runSequence && reportErrors) {
-        shown = true;
-        const copy = document.querySelector('[data-action="copy"]');
-        if (copy) copy.hidden = true;
-        result.innerHTML = `<p class="error" role="alert">${esc(error.message || error)}</p>`;
-      }
+      if (!current() || reloadForStaleChunk(error)) return;
+      showProblem(pane, error.message || error, pressed);
+      shown = true;
+      markOutdated(pane.index + 1, `${item.name} has no result for its current input. This result is for earlier input.`);
     } finally {
-      if (runID === runSequence) release();
+      if (current()) {
+        button.disabled = false;
+        form.removeAttribute('aria-busy');
+        showStop(false);
+        showOutdated(pane);
+        // Disabling the button took the keyboard focus away from it.
+        if (pane.refocus && [null, document.body].includes(document.activeElement)) button.focus({ preventScroll: true });
+        pane.refocus = false;
+      }
     }
   }
   function attachVisual(output) {
@@ -2018,33 +2252,37 @@ function wireForm(item, pending, root = document) {
       if (!drag) return;
       drag = null;
       snapshot = null;
-      run(false, true);
+      run({ preview: true });
     };
     canvas.addEventListener('pointerup', finish);
     canvas.addEventListener('pointercancel', finish);
   }
-  form.querySelector('[data-tool-preview]')?.addEventListener('click', () => { clearTimeout(debounce); run(true, true); });
-  form.addEventListener('submit', event => { event.preventDefault(); clearTimeout(debounce); run(); });
-  form.addEventListener('input', event => {
-    if (!item.live || event.target.type === 'file') return;
-    clearTimeout(debounce);
-    debounce = setTimeout(() => run(false), 160);
-  });
-  form.addEventListener('input', () => {
-    if (state.prefs.drafts === false) return;
-    const values = gatherDomValues(item), opened = openedInTool();
-    for (const field of item.fields) if (field.type === 'password') delete values[field.id];
+  function saveDraft() {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+    if (state.prefs.drafts === false || pane.secretInput || !pane.hasDraft) return;
+    const values = storableValues(pane), opened = openedInTool(form);
     if (opened && !opened.file.edited && 'input' in values) values.input = opened.earlier; // Only text that the user wrote is a draft.
     if (JSON.stringify(values).length <= 200000) save('draft:' + item.id, values);
+  }
+  form.querySelector('[data-tool-preview]')?.addEventListener('click', () => run({ pressed: true, preview: true }));
+  form.addEventListener('submit', event => { event.preventDefault(); run({ pressed: true }); });
+  form.addEventListener('input', event => {
+    if (event.target.type === 'file') return;
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(saveDraft, 250);
+    if (!item.live) return;
+    clearTimeout(debounce);
+    debounce = setTimeout(run, 160);
   });
+  function chooseFiles(field, files) {
+    setFiles(field.id, field.multiple || field.directory ? files : files.slice(0, 1));
+    remember(selected.get(field.id), item);
+    if (item.live) run({ pressed: true });
+  }
   for (const fileField of item.fields.filter(field => field.type === 'files')) {
     const control = form.elements.namedItem(fileField.id);
-    function accept(input) {
-      const chosen = Array.from(input);
-      setFiles(fileField.id, fileField.multiple || fileField.directory ? chosen : chosen.slice(0, 1));
-      remember(selected.get(fileField.id), item);
-      if (item.live) run();
-    }
+    const accept = input => chooseFiles(fileField, Array.from(input));
     onFiles(control, accept, { keep: !fileField.directory });
     form.querySelector(`[data-selected="${fileField.id}"]`).addEventListener('click', event => {
       const index = event.target.closest('[data-remove-file]')?.dataset.removeFile;
@@ -2052,7 +2290,7 @@ function wireForm(item, pending, root = document) {
       setFiles(fileField.id, selected.get(fileField.id).filter((_, i) => i !== Number(index)));
       control.value = '';
       control.focus();
-      if (item.live) run(false);
+      if (item.live) run();
     });
     control.closest('.file-select').addEventListener('dragover', event => { event.preventDefault(); });
     control.closest('.file-select').addEventListener('drop', event => {
@@ -2061,80 +2299,106 @@ function wireForm(item, pending, root = document) {
       accept(event.dataTransfer.files);
     });
   }
-  if (state.prefs.drafts !== false) {
-    const draft = load('draft:' + item.id, null);
-    if (draft) applyValues(item, draft);
+  if (state.prefs.drafts !== false && pane.hasDraft) applyValues(item, form, load('draft:' + item.id, null));
+  applyValues(item, form, pending?.values);
+  const textField = mainTextField(item.fields);
+  const fileFields = item.fields.filter(field => field.type === 'files');
+  // Text from another tool takes the place of a chosen file that this tool would read instead of the text.
+  function replaceFile(from, keep) {
+    const field = fileInsteadOfText(item.fields);
+    const chosen = field && selected.get(field.id) || [];
+    if (field?.multiple) {
+      // A LaTeX project: its files belong together, so they stay.
+      const main = chosen.find(file => /\.tex$/i.test(file.name));
+      if (main && keep) toast(`${item.name} uses ${main.name}, not the text from ${from}. Press Reset there to use the text.`);
+    } else if (chosen.length) {
+      setFiles(field.id, []);
+      form.elements.namedItem(field.id).value = '';
+      toast(`${item.name} now uses the text from ${from} instead of ${chosen[0].name}.`);
+    }
   }
-  if (pending?.values) applyValues(item, pending.values);
-  if (pending?.text != null) {
-    const first = item.fields.find(field => field.type === 'textarea') || item.fields.find(field => field.type === 'text');
-    if (first) form.elements.namedItem(first.id).value = pending.text;
-  }
+  const fillText = (field, value) => {
+    form.elements.namedItem(field.id).value = value;
+    pane.secretText = pane.secretInput;
+  };
+  if (pending?.text != null && textField) fillText(textField, pending.text);
+  let opening = item.auto || (pending?.text != null || pending?.values) && item.live ? {} : null;
   if (pending?.files?.length) {
-    const first = item.fields.find(field => field.type === 'files');
+    const first = fileFields[0];
     if (first) {
       setFiles(first.id, pending.files);
-      remember(pending.files, item);
-      if (pending.autoRun || item.live || ['image-viewer', 'file-inspector', 'audio-inspector', 'video-inspector', 'font-inspector'].includes(item.id)) run();
+      if (!pane.secretInput) remember(pending.files, item);
+      if (pending.autoRun || item.live || ['image-viewer', 'file-inspector', 'audio-inspector', 'video-inspector', 'font-inspector'].includes(item.id)) opening = { pressed: true };
     } else {
       const editor = item.fields.find(field => field.type === 'textarea');
       const [file] = pending.files;
       if (editor && file.size <= 25 * 1024 ** 2) {
         file.text().then(value => {
-          if (!form.isConnected) return;
-          form.elements.namedItem(editor.id).value = value;
-          remember([file], item);
-          if (item.live) run();
+          if (pane.closed) return;
+          fillText(editor, value);
+          if (!pane.secretInput) remember([file], item);
+          if (item.live) run({ pressed: true });
         }).catch(() => toast('The browser could not read that text file.'));
       } else toast('Choose a file supported by this tool.');
     }
   }
-  if (attachHandler) document.removeEventListener('lk-attach', attachHandler);
-  attachHandler = event => {
-    if (!form.isConnected || !Array.isArray(event.detail)) return;
-    const first = item.fields.find(f => f.type === 'files');
-    if (first) { setFiles(first.id, event.detail); remember(event.detail, item); }
-  };
-  document.addEventListener('lk-attach', attachHandler);
-  if (item.auto || (pending?.text != null || pending?.values) && item.live) run(false);
-  function feed({ text, files }) {
-    let fed = false;
-    const asFiles = (files || []).map(file => file instanceof File ? file : new File([file.blob], file.name, { type: file.blob.type || 'application/octet-stream' }));
-    if (asFiles.length) {
-      const first = item.fields.find(field => field.type === 'files');
-      if (first) {
-        setFiles(first.id, asFiles);
-        remember(asFiles, item);
-        fed = true;
-        if (item.live) run(false);
-      }
-    }
-    if (!fed && text != null) {
-      const first = item.fields.find(field => field.type === 'textarea') || item.fields.find(field => field.type === 'text');
-      if (first) {
-        const control = form.elements.namedItem(first.id);
-        control.value = text;
-        control.dispatchEvent(new Event('input', { bubbles: true }));
-        fed = true;
-      }
-    }
-    if (!fed && asFiles.length) {
-      const editor = item.fields.find(field => field.type === 'textarea');
-      const [file] = asFiles;
-      if (editor && file.size <= 25 * 1024 ** 2) {
-        file.text().then(value => {
-          if (!form.isConnected) return;
-          const control = form.elements.namedItem(editor.id);
-          control.value = value;
-          control.dispatchEvent(new Event('input', { bubbles: true }));
-          remember([file], item);
-        }).catch(() => {});
-        fed = true;
-      }
-    }
-    return fed;
+  function cancel() {
+    clearTimeout(debounce);
+    pane.outdated = '';
+    pane.runID++;
+    pane.controller?.abort();
+    button.disabled = false;
+    form.removeAttribute('aria-busy');
+    shown = true;
+    showStop(false);
   }
-  return { feed };
+  return {
+    form, result, run,
+    // Shows a result that did not come from a run of this form, such as one from the run history.
+    show(output, options) {
+      cancel();
+      showResult(pane, output);
+      updatePresentation?.(output, true);
+      return feedNextPane(pane, options);
+    },
+    start() { if (opening) run(opening); },
+    save() { if (draftTimer) saveDraft(); },
+    stop() { clearTimeout(debounce); clearTimeout(draftTimer); draftTimer = null; },
+    values: () => storableValues(pane),
+    // Fills the form with stored values, as if they had been typed.
+    fill(values, options) {
+      applyValues(item, form, values, options);
+      form.dispatchEvent(new Event('input', { bubbles: true }));
+    },
+    attach(files) {
+      const target = fileFields.find(field => files.every(file => fieldAccepts(field, file))) || fileFields[0];
+      if (target) chooseFiles(target, files);
+    },
+    // Receives what the tool before this one in the chain made. It is not saved as a draft, because nobody typed it.
+    feed({ text, files, keep, secret, from, outdated }) {
+      pane.secretInput = secret;
+      const fits = field => files.filter(file => fieldAccepts(field, file));
+      // A file of an unknown type is worth a try where there is no text to use instead.
+      const untyped = files.every(file => file.type === 'application/octet-stream');
+      const target = fileFields.find(field => fits(field).length) || (!textField || text == null && untyped ? fileFields[0] : null);
+      if (files.length && target) {
+        const usable = fits(target).length ? fits(target) : files;
+        setFiles(target.id, target.multiple || target.directory ? usable : usable.slice(0, 1));
+        if (keep && !pane.secretInput) remember(selected.get(target.id), item);
+      } else if (text != null && textField) {
+        replaceFile(from, keep);
+        fillText(textField, text);
+      } else {
+        cancel();
+        showProblem(pane, `${from} passed on no text or file that ${item.name} can use.`, false);
+        markOutdated(pane.index + 1, 'This result is for earlier input.');
+        return undefined;
+      }
+      if (item.live) return run({ keep, outdated });
+      markOutdated(pane.index, `${from} has a new result. Press ${item.action || 'Run tool'} to use it here.`, 'This result is for earlier input.');
+      return undefined;
+    },
+  };
 }
 
 const SYNONYM_GROUPS = [
@@ -2286,15 +2550,15 @@ app.addEventListener('click', async event => {
   const control = event.target.closest('button, a');
   if (!control) return;
   if (control.dataset.runHistory != null) {
-    const entry = state.runHistory[Number(control.dataset.runHistory)];
-    const node = document.querySelector('#result');
-    if (entry && node) { showResult(node, entry.output); renderRunHistory(entry.tool); }
+    const entry = state.runHistory.find(run => run.id === Number(control.dataset.runHistory));
+    if (entry) paneOf(control)?.show?.(entry.output);
   }
   if (control.dataset.sendTo) {
     const target = byID.get(control.dataset.sendTo);
     if (!target) return;
-    if (control.dataset.kind === 'files') navigate(target.id, { files: (state.lastOutput?.files || []).map(file => new File([file.blob], file.name, { type: file.blob.type })) });
-    else navigate(target.id, { text: resultText(state.lastOutput) ?? '' });
+    const pane = paneOf(control);
+    const { files, text } = await handover(pane.output);
+    navigate(target.id, { ...(control.dataset.kind === 'files' ? { files } : { text: text ?? '' }), secret: holdsSecret(pane) });
     return;
   }
   const dialog = document.querySelector('#search-dialog');
@@ -2314,7 +2578,7 @@ app.addEventListener('click', async event => {
     case 'shortcuts': openShortcuts(); break;
     case 'random-tool': openRandomTool(); break;
     case 'pin-tool': {
-      const [, routeId] = currentRoute();
+      const routeId = paneOf(control).item.id;
       const pinned = new Set(state.prefs.pinnedTools || []);
       if (pinned.has(routeId)) pinned.delete(routeId); else pinned.add(routeId);
       state.prefs.pinnedTools = [...pinned];
@@ -2327,12 +2591,12 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'popout': {
-      const [, routeId] = currentRoute();
+      const routeId = paneOf(control).item.id;
       window.open(location.pathname + '#/tool/' + encodeURIComponent(routeId) + '?popout=1', '_blank', 'width=920,height=760');
       break;
     }
     case 'copy-rich': {
-      const text = resultText(state.lastOutput);
+      const text = resultText(paneOf(control)?.output);
       if (text == null) break;
       try {
         await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<pre>' + esc(text) + '</pre>'], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })]);
@@ -2341,7 +2605,7 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'qr-result': {
-      const text = resultText(state.lastOutput);
+      const text = resultText(paneOf(control)?.output);
       if (text == null) break;
       if (text.length > 1200) { toast('Result is too long for a QR code.'); break; }
       try {
@@ -2362,7 +2626,7 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'ics-export': {
-      const text = resultText(state.lastOutput);
+      const text = resultText(paneOf(control)?.output);
       const dates = text ? resultDates(text) : [];
       if (!dates.length) { toast('No dates found in the result.'); break; }
       const link = document.createElement('a');
@@ -2373,7 +2637,7 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'save-folder': {
-      const files = state.lastOutput?.files || [];
+      const files = paneOf(control)?.output?.files || [];
       if (!files.length) break;
       try {
         const directory = await window.showDirectoryPicker();
@@ -2389,6 +2653,7 @@ app.addEventListener('click', async event => {
     }
     case 'screen-ocr': {
       if (!navigator.mediaDevices?.getDisplayMedia) { toast(whyUnavailable('This browser cannot capture the screen.')); break; }
+      const pane = paneOf(control);
       try {
         toast('Choose a screen or window to OCR…');
         const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
@@ -2406,8 +2671,7 @@ app.addEventListener('click', async event => {
         try {
           const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
           const { data } = await worker.recognize(blob);
-          const node = document.querySelector('#result');
-          if (node) showResult(node, { text: data.text || '(no text recognized)' });
+          if (!pane.closed) pane.show({ text: data.text || '(no text recognized)' }, { pressed: true });
         } finally { await worker.terminate().catch(() => {}); }
       } catch (error) { if (error?.name !== 'NotAllowedError') toast('Screen OCR failed: ' + (error?.message || error)); }
       break;
@@ -2426,70 +2690,63 @@ app.addEventListener('click', async event => {
       if (currentRoute()[0] === 'settings') document.querySelector('[data-preference="theme"]').value = state.prefs.theme;
       break;
     case 'copy': {
-      const edited = document.querySelector('.text-output');
-      copyText(edited ? edited.textContent : control.dataset.value);
+      const pane = paneOf(control);
+      copyText(pane.result.querySelector('.text-output')?.textContent ?? copyableText(pane.output) ?? '');
       break;
     }
-    case 'reset-tool': {
-      const [, routeId] = currentRoute();
-      save('draft:' + routeId, null);
-      render();
-      break;
-    }
+    case 'reset-tool': resetPane(paneOf(control)); break;
     case 'copy-link': {
-      const item = byID.get(currentRoute()[1]);
-      if (!item) break;
-      const values = gatherDomValues(item), opened = openedInTool();
-      for (const field of item.fields) if (field.type === 'password') delete values[field.id];
+      const pane = paneOf(control);
+      if (!pane.form) { copyText(location.origin + location.pathname + toolHref(pane.item.id)); break; }
+      const values = pane.values(), opened = 'input' in values && openedInTool(pane.form);
       let encoded = encodeState(JSON.stringify(values));
       const without = opened && (opened.file.loaded === undefined || encoded.length > 8000);
       if (without) { delete values.input; encoded = encodeState(JSON.stringify(values)); }
       if (encoded.length > 8000) { toast('These inputs are too large for a link.'); break; }
-      copyText(location.origin + location.pathname + '#/tool/' + encodeURIComponent(item.id) + '?d=' + encoded, without ? `Link copied without the text of ${opened.file.name}.` : undefined);
+      copyText(location.origin + location.pathname + toolHref(pane.item.id) + '?d=' + encoded, leftOut('Link copied', omittedSecrets(pane), without ? opened.file : null));
       break;
     }
     case 'save-preset': {
-      const item = byID.get(currentRoute()[1]);
-      if (!item) break;
+      const pane = paneOf(control);
+      const { item } = pane;
       const name = prompt('Preset name for ' + item.name + ':')?.trim();
       if (!name) break;
-      const values = gatherDomValues(item), opened = openedInTool();
-      for (const field of item.fields) if (field.type === 'password') delete values[field.id];
+      const omitted = omittedSecrets(pane), values = pane.values(), opened = 'input' in values && openedInTool(pane.form);
       if (opened) delete values.input;
       state.presets[item.id] = { ...(state.presets[item.id] || {}), [name]: values };
       save('presets', state.presets);
       onboardDone('preset');
-      refreshPresets(item);
-      toast(opened ? `Preset saved without the text of ${opened.file.name}.` : 'Preset saved.');
+      refreshPresets(item.id);
+      toast(leftOut('Preset saved', omitted, opened?.file) || 'Preset saved.');
       break;
     }
     case 'delete-preset': {
-      const item = byID.get(currentRoute()[1]);
-      const name = document.querySelector('#preset-select')?.value;
-      if (!item || !name) break;
-      delete state.presets[item.id]?.[name];
+      const pane = paneOf(control);
+      const name = pane.root.querySelector('#preset-select').value;
+      if (!name) { toast('Choose a preset first.'); break; }
+      delete state.presets[pane.item.id]?.[name];
       save('presets', state.presets);
-      refreshPresets(item);
+      refreshPresets(pane.item.id);
       toast('Preset deleted.');
       break;
     }
     case 'sample-tool': {
-      const item = byID.get(currentRoute()[1]);
-      if (!item?.sample) break;
-      applyValues(item, item.sample);
-      if (item.live) document.querySelector('#tool-form')?.dispatchEvent(new Event('input', { bubbles: true }));
-      else toast('Sample loaded. Run the tool.');
+      const pane = paneOf(control);
+      if (!pane.item.sample) break;
+      pane.fill(pane.item.sample);
+      if (!pane.item.live) toast('Sample loaded. Run the tool.');
       break;
     }
     case 'pin-result': {
-      const text = resultText(state.lastOutput);
+      const text = resultText(paneOf(control)?.output);
       if (text == null) { toast('Run the tool first, then pin its result.'); break; }
-      state.pinned = { tool: currentRoute()[1], text };
+      const pane = paneOf(control);
+      state.pinned = { tool: pane.item.id, pane: pane.index, text };
       toast('Pinned. Run again to see changes since this run.');
       break;
     }
     case 'download-all': {
-      const files = state.lastOutput?.files || [];
+      const files = paneOf(control)?.output?.files || [];
       if (!files.length) break;
       const packed = await packageFiles(files, 'results');
       const url = resultURL(packed.blob);
@@ -2500,7 +2757,7 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'save-back': {
-      const file = state.lastOutput?.files?.[Number(control.dataset.saveIndex)];
+      const file = paneOf(control)?.output?.files?.[Number(control.dataset.saveIndex)];
       if (!file || !window.showSaveFilePicker) break;
       try {
         const handle = await window.showSaveFilePicker({ suggestedName: file.name });
@@ -2514,14 +2771,14 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'send-to': {
-      const panel = document.querySelector('#send-to-panel');
-      if (!panel) break;
+      const pane = paneOf(control);
+      const panel = pane.root.querySelector('#send-to-panel');
       if (!panel.hidden) { panel.hidden = true; break; }
-      const current = currentRoute()[1];
-      const text = resultText(state.lastOutput);
+      const { files, text } = await handover(pane.output);
       const byFavorite = (a, b) => Number(state.favorites.includes(b.id)) - Number(state.favorites.includes(a.id));
-      const textTools = text != null ? catalog.filter(tool => tool.id !== current && tool.fields?.some(field => field.type === 'textarea')).sort(byFavorite).slice(0, 14) : [];
-      const fileTools = state.lastOutput?.files?.length ? catalog.filter(tool => tool.id !== current && tool.fields?.some(field => field.type === 'files')).sort(byFavorite).slice(0, 14) : [];
+      const withField = type => catalog.filter(tool => tool.id !== pane.item.id && tool.fields?.some(field => field.type === type)).sort(byFavorite).slice(0, 14);
+      const textTools = text != null ? withField('textarea') : [];
+      const fileTools = files.length ? withField('files') : [];
       panel.innerHTML = [
         ...textTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${esc(tool.id)}" data-kind="text">${esc(tool.name)}</button>`),
         ...fileTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${esc(tool.id)}" data-kind="files">${esc(tool.name)}</button>`),
@@ -2585,11 +2842,17 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'save-chain-recipe': {
-      const [, routeId] = currentRoute();
-      const ids = [routeId, ...routeChain()].filter(id => byID.get(id)?.run);
-      if (ids.length < 2) { toast('Recipes need at least two runnable tools in the chain.'); break; }
-      const title = ids.map(id => byID.get(id).name).join(' → ');
-      state.prefs.recipes = [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: title, steps: ids.map(id => ({ id, values: {}, kind: 'auto' })), glyph: 'cyan', icon: 'layers' }];
+      const chain = panes.filter(pane => pane.item.run);
+      if (chain.length < 2) { toast('Recipes need at least two runnable tools in the chain.'); break; }
+      const title = chain.map(pane => pane.item.name).join(' → ');
+      const steps = chain.map(pane => {
+        const { fields, id } = pane.item;
+        // The text a step works on comes from the step before it, or from the input of the Recipes page.
+        const fed = [recipeTextField(fields), mainTextField(fields)];
+        const values = enteredValues({ fields: fields.filter(field => field.type !== 'files' && !fed.includes(field)) }, pane.form);
+        return storedStep({ id, values: toStep(fields, values), kind: 'auto' }, fields);
+      });
+      state.prefs.recipes = [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: title, steps, glyph: 'cyan', icon: 'layers' }];
       save('preferences', state.prefs);
       toast(`Saved as recipe "${title}". Rename or edit it on the Recipes page.`);
       break;
@@ -2682,7 +2945,7 @@ app.addEventListener('click', async event => {
       break;
     case 'speak-result': {
       if (speechSynthesis.speaking) { speechSynthesis.cancel(); break; }
-      const text = resultText(state.lastOutput);
+      const text = resultText(paneOf(control)?.output);
       if (!text) { toast('Nothing to read yet. Run the tool first.'); break; }
       speechSynthesis.cancel();
       speechSynthesis.speak(new SpeechSynthesisUtterance(text.slice(0, 5000)));
@@ -2718,10 +2981,7 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'split-close': {
-      const [, arg] = currentRoute();
-      const pane = Number(control.dataset.pane || 1);
-      const updated = routeChain().slice(0, pane - 1);
-      location.hash = toolHref(arg) + (updated.length ? '?chain=' + updated.map(id => encodeURIComponent(id)).join(',') : '');
+      location.hash = chainHref(panes.slice(1, paneOf(control).index).map(pane => pane.item.id));
       break;
     }
     case 'qr-page': navigate('qr-generator', { text: location.href }); break;
@@ -2967,12 +3227,16 @@ app.addEventListener('change', async ({ target }) => {
   if (target.id === 'universal-file') intake(takeFiles(target));
   if (target.matches?.('#recipe-files, [data-tls-cert-file], [data-tls-key-file]')) takeFiles(target, { keep: true });
   if (target.hasAttribute?.('data-send-output')) {
-    const [, arg] = currentRoute();
-    const pane = Number(target.dataset.pane || 0);
-    const updated = target.value ? [...routeChain().slice(0, pane), target.value] : routeChain().slice(0, pane);
-    if (updated.length > 6) { toast('Six chained tools is the limit.'); render(); return; }
-    scrollToPane = target.value ? pane + 1 : -1;
-    location.hash = toolHref(arg) + (updated.length ? '?chain=' + updated.map(id => encodeURIComponent(id)).join(',') : '');
+    const pane = paneOf(target);
+    const chain = panes.slice(1, pane.index + 1).map(open => open.item.id);
+    if (target.value) chain.push(target.value);
+    if (chain.length > 6) {
+      toast('Six chained tools is the limit.');
+      target.value = '';
+      return;
+    }
+    chosenPane = target.value ? pane.index + 1 : 0;
+    location.hash = chainHref(chain);
     return;
   }
   if (target.hasAttribute?.('data-profile-select')) {
@@ -2982,12 +3246,11 @@ app.addEventListener('change', async ({ target }) => {
     return;
   }
   if (target.id === 'preset-select' && target.value) {
-    const item = byID.get(currentRoute()[1]);
-    const preset = state.presets[item.id]?.[target.value], opened = openedInTool();
-    applyValues(item, preset, { keepFile: true });
-    if (item.live) document.querySelector('#tool-form')?.dispatchEvent(new Event('input', { bubbles: true }));
+    const pane = paneOf(target);
+    const preset = state.presets[pane.item.id]?.[target.value], opened = openedInTool(pane.form);
+    pane.fill(preset, { keepFile: true });
     const kept = opened && Object.hasOwn(preset || {}, 'input') ? ` ${opened.file.name} stays open, so its text is used.` : '';
-    if (kept || !item.live) toast(`Preset loaded.${kept}${item.live ? '' : ' Run the tool.'}`);
+    if (kept || !pane.item.live) toast(`Preset loaded.${kept}${pane.item.live ? '' : ' Run the tool.'}`);
     return;
   }
   if (target.id === 'profile-import') {
@@ -3074,12 +3337,11 @@ document.addEventListener('paste', event => {
   if (event.clipboardData.files.length) {
     event.preventDefault();
     const pasted = [...event.clipboardData.files];
-    const [view, arg] = currentRoute();
-    const tool = view === 'tool' ? byID.get(arg) : null;
-    const field = tool?.fields?.find(f => f.type === 'files');
-    if (tool && field && pasted.every(file => fieldAccepts(field, file))) {
-      document.dispatchEvent(new CustomEvent('lk-attach', { detail: pasted }));
-      toast(`Added to ${tool.name}`);
+    const takesFiles = pane => pane?.attach && pasted.every(file => pane.item.fields.some(field => field.type === 'files' && fieldAccepts(field, file)));
+    const pane = [paneOf(event.target), ...panes].find(takesFiles);
+    if (pane) {
+      pane.attach(pasted);
+      toast(`Added to ${pane.item.name}`);
     } else intake(pasted);
     return;
   }
@@ -3089,7 +3351,7 @@ document.addEventListener('paste', event => {
     const [view] = currentRoute();
     if (view === 'tool') {
       event.preventDefault();
-      showPasteSuggestions(text, document.querySelector('#tool-form'));
+      showPasteSuggestions(text, panes[0]?.form);
       return;
     }
     event.preventDefault();
@@ -3106,8 +3368,8 @@ function showPasteSuggestions(text, anchorEl) {
   document.querySelector('.clipboard-suggest-bar')?.remove();
   const detected = detectKind(text);
   if (!detected) return;
-  const [, arg] = currentRoute();
-  const ids = detected.ids.filter(id => id !== arg).slice(0, 3);
+  const current = anchorEl ? paneOf(anchorEl)?.item.id : currentRoute()[1];
+  const ids = detected.ids.filter(id => id !== current).slice(0, 3);
   if (!ids.length) return;
   const bar = document.createElement('div');
   bar.className = 'clipboard-suggest-bar';
@@ -3135,7 +3397,7 @@ document.addEventListener('paste', event => {
   const form = event.target.closest?.('#tool-form');
   if (!form) return;
   const element = event.target;
-  if (element.type === 'password') return;
+  if (element.hasAttribute('data-secret')) return;
   setTimeout(() => {
     if (!element.isConnected || !element.value?.trim()) return;
     showPasteSuggestions(element.value, form);
@@ -3188,8 +3450,11 @@ window.addEventListener('keydown', event => {
 document.addEventListener('click', event => {
   if (event.target.closest('[data-create-go], [data-create]')) setTimeout(() => window.scrollTo(0, 0), 80);
 });
+window.addEventListener('pagehide', () => { for (const pane of panes) pane.save?.(); });
 window.addEventListener('hashchange', () => {
   state.mobileNav = false;
+  document.querySelector('.secrets-dialog')?.close('cancel');
+  if (updateChain()) { document.querySelector('.shell').classList.remove('nav-open'); return; }
   render();
   window.scrollTo(0, 0);
 });
@@ -3220,6 +3485,7 @@ try {
   } catch { /* no saved watch folder */ }
 })();
 render();
+if (secretsRemoved) toast('Passwords and keys are no longer stored. They were removed from your presets and recipes.');
 {
   const shared = new URLSearchParams(location.search);
   const sharedText = shared.get('text') || shared.get('title') || shared.get('url');

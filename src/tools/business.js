@@ -265,7 +265,7 @@ export const brandFields = [
   files('image/*,.png,.jpg,.jpeg,.webp', false, 'Header logo image (optional)', 'logoImage'),
   files('image/*,.png,.jpg,.jpeg,.webp', false, 'Watermark image (optional)', 'watermarkImage'),
   field('watermarkText', 'Watermark text (optional)'),
-  num('watermarkOpacity', 'Watermark opacity (%)', 10),
+  number('watermarkOpacity', 'Watermark opacity (%)', 10, { min: 0, step: 'any', optional: true }), // empty: as strong as the PDF decides
   field('footerText', 'Footer text (every page)'),
   color('accent', 'Accent color', '#2f5d3a'),
 ];

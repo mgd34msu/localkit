@@ -2,7 +2,7 @@ import { removeImageMetadata } from '../image-metadata.js';
 import { canvasOf, drawFiltered, flattenCanvas, flattenPixels, imageBlob } from '../shared/canvas.js';
 import { readSVG, rememberRemoved, svgText } from '../shared/svg.js';
 import { flattenLayers, psdNotes, readPsdFile } from '../shared/psd.js';
-import { text, field, files, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64 } from './schema.js';
+import { text, field, files, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64, asSecret } from './schema.js';
 
 export const tools = {};
 const imageFiles = files('image/*,.heic,.heif,.avif,.svg,.ico');
@@ -1270,7 +1270,7 @@ async function checkHidden(blob, message) {
     if (found?.text !== message.toWellFormed?.() && found?.text !== message) throw new Error('The message could not be read back from this image, so no file was made. Try another image.');
   } finally { image.close?.(); }
 }
-tools['stego-tool'] = tool('Hide a message in an image using LSB encoding, or reveal a message hidden with this tool.', [files('image/*', false, 'Choose an image (PNG works best)'), choice('mode', 'Mode', ['Hide message', 'Reveal message']), text('message', 'Message to hide', 'Secret message')], async ({ files: chosen, mode, message }) => {
+tools['stego-tool'] = tool('Hide a message in an image using LSB encoding, or reveal a message hidden with this tool.', [files('image/*', false, 'Choose an image (PNG works best)'), choice('mode', 'Mode', ['Hide message', 'Reveal message']), asSecret(text('message', 'Message to hide', 'Secret message'))], async ({ files: chosen, mode, message }) => {
   const file = requireFile(chosen, 'image');
   const source = await imageOf(file);
   try {
@@ -1289,7 +1289,7 @@ tools['stego-tool'] = tool('Hide a message in an image using LSB encoding, or re
     if (!found) throw new Error('No hidden message found in this image.');
     return { text: found.text, stats: { Bytes: found.size } };
   } finally { source.close?.(); }
-});
+}, { secret: true });
 tools['sprite-sheet'] = tool('Pack images into a sprite sheet grid. The frame map JSON is shown in the result text.', [files('image/*', true, 'Choose images'), number('columns', 'Columns (0 = automatic)', 0, { min: 0, max: 64 }), number('padding', 'Padding (px)', 0, { min: 0, max: 256 })], async ({ files: chosen, columns, padding }) => {
   const list = Array.isArray(chosen) ? chosen : chosen ? [chosen] : [];
   if (!list.length) throw new Error('Choose at least one image.');
@@ -1335,7 +1335,7 @@ tools['barcode-preparer'] = tool('Upscale and threshold a barcode photo so scann
     return { ...result, stats: { ...(result.stats || {}), 'Dark pixels (%)': Math.round(dark / (data.length / 4) * 1000) / 10 } };
   } finally { image.close?.(); }
 });
-tools['steganography-tool'] = tool('Hide text in image pixels (LSB), or extract hidden text. Not encryption.', [choice('mode', 'Mode', ['Embed text', 'Extract text']), imageFiles, text('secret', 'Secret text (embed mode)', 'Meet at the lab at noon')], async ({ mode, files, secret }) => {
+tools['steganography-tool'] = tool('Hide text in image pixels (LSB), or extract hidden text. Not encryption.', [choice('mode', 'Mode', ['Embed text', 'Extract text']), imageFiles, asSecret(text('secret', 'Secret text (embed mode)', 'Meet at the lab at noon'))], async ({ mode, files, secret }) => {
   const file = requireFile(files, 'image');
   const image = await imageOf(file);
   try {
@@ -1353,7 +1353,7 @@ tools['steganography-tool'] = tool('Hide text in image pixels (LSB), or extract 
     if (!found) throw new Error('No valid hidden message header was found in this image (or it was recompressed, which destroys the data).');
     return { text: found.text, stats: { 'Message bytes': found.size } };
   } finally { image.close?.(); }
-});
+}, { secret: true });
 async function sampledImage(file, columns) {
   const image = await imageOf(file);
   try {

@@ -1,12 +1,23 @@
 import { exactNumber, stringifyJSON } from '../shared/numbers.js';
 
 export const text = (id = 'input', label = 'Input', value = '', placeholder = '') => ({ id, label, value, placeholder, type: 'textarea' });
-export const field = (id, label, value = '', type = 'text', extra = {}) => ({ id, label, value, type, ...extra });
+// Field options besides min, max and step:
+//   secret    holds a password, key, recovery phrase or text to encrypt. It is never stored in drafts, presets, links,
+//             recipes or profile exports. Set for every password field.
+//   optional  may stay empty: an empty number reaches the tool as '', and recipes do not ask for an empty password.
+export const field = (id, label, value = '', type = 'text', extra = {}) => ({ id, label, value, type, ...(type === 'password' ? { secret: true } : {}), ...extra });
 export const number = (id, label, value = 0, extra) => field(id, label, value, 'number', extra);
 export const color = (id, label, value = '#d3f578') => field(id, label, value, 'color');
 export const choice = (id, label, options, value = Array.isArray(options[0]) ? options[0][0] : options[0]) => ({ id, label, options, value, type: 'select' });
 export const toggle = (id, label, value = false) => field(id, label, value, 'checkbox');
 export const files = (accept = '', multiple = false, label = multiple ? 'Choose files' : 'Choose a file', id = 'files') => ({ id, label, accept, multiple, type: 'files' });
+export const asSecret = entry => ({ ...entry, secret: true });
+// run(values, { signal, progress }) returns a string or any of these parts:
+//   text, stats, table, tree, diff, swatches, html, preview, canvas, chart, files
+//   notes    lines shown above the result, such as 'Showing 150 of 365 rows'
+//   skipped  input that could not be read, as [{ input: 'line 4: abc', reason: 'not a number' }]
+// The option `secret: true` marks tools that make or show passwords, keys, recovery phrases or decrypted text.
+// Their results are never kept in Your Files.
 export const tool = (description, fields, run, options = {}) => ({ description, fields, run, ...options });
 export const download = (name, contents, type = 'application/octet-stream') => ({ name, blob: contents instanceof Blob ? contents : new Blob([contents], { type }) });
 export const encoder = new TextEncoder();

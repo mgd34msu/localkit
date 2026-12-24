@@ -49,7 +49,7 @@ tools['basic-auth-header'] = tool('Build an HTTP Basic authorization header from
     text: `Authorization: ${header}\n\ncurl example:\ncurl -H "Authorization: ${header}" https://example.com`,
     stats: { Username: username, 'Header length': header.length },
   };
-});
+}, { secret: true });
 
 // --- Crontab generator ---
 function parseCronField(expr, min, max) {

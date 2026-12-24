@@ -941,6 +941,18 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .recipe-run-row { display: flex; gap: 10px; margin-top: 12px; }
 .clipboard-suggest-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); font-size: .88rem; }
 .password-toggle { align-self: flex-end; padding: 2px 4px; font-size: .8rem; }
+.result.outdated > :not([data-outdated]) { opacity: .5; }
+.not-kept { margin: 0; padding: 0 16px 10px; }
+.result-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0; padding: 0 0 12px; color: var(--muted); font-size: .88rem; }
+.result-offer .button { flex: none; }
+.secrets-dialog h3 { margin-bottom: 4px; }
+.secrets-dialog p { margin: 0 0 14px; }
+.secrets-dialog .recipe-field { margin-bottom: 12px; }
+.secrets-dialog .create-actions { display: flex; gap: 8px; margin-top: 16px; }
+.result-skipped { margin: 0 0 12px; color: var(--muted); font-size: .88rem; }
+.result-skipped p { margin: 0 0 4px; }
+.result-skipped ul { margin: 0 0 4px; padding-left: 18px; max-height: 180px; overflow: auto; }
+.result-skipped code { overflow-wrap: anywhere; }
 /* How rendered documents wrap on paper. src/main.js sets .is-measured for a moment to see how wide their tables will be. */
 @media print { .shown-document * { text-wrap-mode: wrap !important; } .shown-document :is(pre, .breaks-words) { overflow-wrap: anywhere; } table.breaks-words { font-size: .56rem; } table.breaks-words :is(td, th) { padding: 3px; } }
 .is-measured .shown-document * { text-wrap-mode: wrap !important; }
@@ -960,7 +972,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
   .second-tool { margin: 0; padding: 0; border: 0; }
   .tool-panel, .tool-card { border-color: #999 !important; background: #fff !important; color: #000 !important; }
   /* A scroll box would print only the part that is visible on the screen. */
-  .text-output, .diff-output, .tree, .table-wrap, .prose-preview, .shown-document pre { max-height: none; overflow: visible; }
+  .text-output, .diff-output, .tree, .table-wrap, .prose-preview, .result-skipped ul, .shown-document pre { max-height: none; overflow: visible; }
   /* One wide part must not push the rest of the result off the paper. */
   .result { grid-template-columns: minmax(0, 1fr); }
   .tree details:not([open])::details-content { content-visibility: visible; }

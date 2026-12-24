@@ -531,14 +531,16 @@ export const checks = [
       const page = await session.openTool('markdown-to-pdf');
       const box = page.locator('#tool-form [name="input"]'), footer = page.locator('[name="footerText"]'), files = page.locator('#tool-form [name="files"]');
       const stored = (key) => page.evaluate((name) => JSON.parse(localStorage.getItem('localkit:' + name)), key);
+      // Drafts are saved a moment after the last change.
+      const draft = () => page.waitForTimeout(500).then(() => stored('draft:markdown-to-pdf'));
       const waitForText = (start) => page.waitForFunction((value) => document.querySelector('[name="input"]').value.startsWith(value), start);
       await box.fill('Written before');
       await files.setInputFiles(upload('report.md', '# Quarterly report ' + 'word '.repeat(3000)));
       await waitForText('# Quarterly');
       await footer.fill('ACME Ltd');
       // The draft keeps what the user wrote, as before the file was opened.
-      assert.equal((await stored('draft:markdown-to-pdf')).input, 'Written before');
-      assert.equal((await stored('draft:markdown-to-pdf')).footerText, 'ACME Ltd');
+      assert.equal((await draft()).input, 'Written before');
+      assert.equal((await draft()).footerText, 'ACME Ltd');
       await page.locator('[data-action="save-preset"]').click();
       await page.getByText('Preset saved without the text of report.md.').waitFor();
       const preset = (await stored('presets'))['markdown-to-pdf'].letterhead;
@@ -570,7 +572,7 @@ export const checks = [
       assert.equal((await copied()).input, '# Short');
       // Text typed into an opened file is the user's own and becomes the draft.
       await box.fill('# Short and edited');
-      assert.equal((await stored('draft:markdown-to-pdf')).input, '# Short and edited');
+      assert.equal((await draft()).input, '# Short and edited');
       // Without a file, a preset holds the text as before.
       await page.getByRole('button', { name: 'Remove short.md' }).click();
       await page.locator('[data-action="save-preset"]').click();

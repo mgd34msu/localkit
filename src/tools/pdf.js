@@ -10,7 +10,7 @@ export const tools = {};
 const pdf = files('application/pdf,.pdf', false, 'Choose a PDF');
 const pdfs = { ...pdf, multiple: true, label: 'Choose PDFs' };
 const pageField = field('pages', 'Pages or ranges (blank for all)', '', 'text', { placeholder: '1, 3–5, 8' });
-const password = field('password', 'PDF password (if required)', '', 'password');
+const password = field('password', 'PDF password (if required)', '', 'password', { optional: true });
 const pageNumber = number('page', 'Page number', 1, { min: 1 });
 const press = { action: 'Process PDF' };
 const lib = () => import('pdf-lib');
@@ -290,8 +290,8 @@ for (const [id, action] of Object.entries({
     'Change password': 'Replace an existing PDF password with a new password.',
     'Restrict permissions': 'Encrypt a PDF and set printing and editing permission flags.',
   }[action], [pdf, password, ...(['pdf-protect', 'pdf-change-password', 'pdf-restrict'].includes(id) ? [
-    field('newKey', id === 'pdf-restrict' ? 'Open password (optional)' : 'New reader password', '', 'password'),
-    field('owner', id === 'pdf-restrict' ? 'Owner password' : 'Owner password (optional)', '', 'password'),
+    field('newKey', id === 'pdf-restrict' ? 'Open password (optional)' : 'New reader password', '', 'password', { optional: id === 'pdf-restrict' }),
+    field('owner', id === 'pdf-restrict' ? 'Owner password' : 'Owner password (optional)', '', 'password', { optional: id !== 'pdf-restrict' }),
   ] : []), ...(id === 'pdf-restrict' ? [toggle('print', 'Allow printing'), toggle('modify', 'Allow editing'), toggle('copy', 'Allow copying')] : [])], async (values, { signal, progress }) => {
     const file = requireFile(values.files, 'PDF');
     const args = [...(values.password ? [`--password=${values.password}`] : []), '/input.pdf'];

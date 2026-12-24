@@ -4,7 +4,7 @@ export const tools = {};
 const single = files();
 const multi = files('', true);
 const archive = files('application/zip,.zip', false, 'Choose a ZIP archive');
-const key = field('password', 'Password (optional)', '', 'password');
+const key = field('password', 'Password (optional)', '', 'password', { optional: true });
 const namesOnly = value => value.replaceAll('\\', '/').split('/').map(part => part.replace(/[<>:"|?*\u0000-\u001f]/g, '_')).filter(part => part && part !== '.' && part !== '..').join('/');
 const EXTRACT_LIMIT = 536870912;
 const plural = (count, word) => count === 1 ? `1 ${word}` : `${count} ${word.replace(/y$/, 'ie')}s`;

@@ -1,4 +1,4 @@
-import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, pretty, bytesOf, requireFile, randomInt } from './schema.js';
+import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, pretty, bytesOf, requireFile, randomInt, asSecret } from './schema.js';
 import { parseJSON, readYAMLStream, shortIntegers } from '../shared/numbers.js';
 import { readCommand, shellPath, shellQuote, shellSingle, unquoted } from '../shared/quote.js';
 import { displayWidth, slug } from '../shared/words.js';
@@ -798,7 +798,7 @@ tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and ti
   const totalTime = entries.reduce((sum, entry) => sum + (entry.time || 0), 0);
   return { stats: { Requests: entries.length, Shown: rows.length, Errors: entries.filter(entry => entry.response?.status >= 400).length, 'Total time (ms)': Math.round(totalTime) }, table: { headers: ['Method', 'URL', 'Status', 'Type', 'Size', 'Time ms'], rows } };
 });
-tools['cookie-inspector'] = tool('Parse Set-Cookie lines and audit security attributes.', [text('input', 'Set-Cookie lines', 'session=abc123; Domain=example.local; Path=/; Secure; HttpOnly; SameSite=Lax\nprefs=dark; Path=/\nlegacy=1; Expires=Wed, 01 Jan 2020 00:00:00 GMT')], ({ input }) => {
+tools['cookie-inspector'] = tool('Parse Set-Cookie lines and audit security attributes.', [asSecret(text('input', 'Set-Cookie lines', 'session=abc123; Domain=example.local; Path=/; Secure; HttpOnly; SameSite=Lax\nprefs=dark; Path=/\nlegacy=1; Expires=Wed, 01 Jan 2020 00:00:00 GMT'))], ({ input }) => {
   const rows = [], issues = [];
   for (const line of lines(input)) {
     const trimmed = line.trim();
@@ -816,7 +816,7 @@ tools['cookie-inspector'] = tool('Parse Set-Cookie lines and audit security attr
   if (!rows.length) throw new Error('No cookies were found. Paste one Set-Cookie line per cookie.');
   return { stats: { Cookies: rows.length, 'With issues': issues.length }, table: { headers: ['Name', 'Domain', 'Path', 'Secure', 'HttpOnly', 'SameSite', 'Expires', 'Issues'], rows }, text: issues.length ? issues.join('\n') : 'No attribute issues found.' };
 });
-tools['jwks-viewer'] = tool('Inspect JWKS documents and JWK thumbprints, and convert an RSA JWK to PEM.', [text('input', 'JWKS or JWK JSON', '{"keys":[{"kty":"RSA","kid":"local-1","use":"sig","alg":"RS256","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB"}]}'), choice('mode', 'Output', ['Inspect', 'RSA JWK to PEM (first key)'])], async ({ input, mode }) => {
+tools['jwks-viewer'] = tool('Inspect JWKS documents and JWK thumbprints, and convert an RSA JWK to PEM.', [asSecret(text('input', 'JWKS or JWK JSON', '{"keys":[{"kty":"RSA","kid":"local-1","use":"sig","alg":"RS256","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB"}]}')), choice('mode', 'Output', ['Inspect', 'RSA JWK to PEM (first key)'])], async ({ input, mode }) => {
   const [{ base64url }, forge] = await Promise.all([import('@noble/hashes/utils.js').catch(() => ({})), import('node-forge').then(module => module.default || module).catch(() => null)]);
   void base64url;
   const doc = JSON.parse(input);

@@ -1,4 +1,4 @@
-import { text, field, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, bytesOf, requireFile, files, precision } from './schema.js';
+import { text, field, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, bytesOf, requireFile, files, precision, asSecret } from './schema.js';
 import { parseJSON, stringifyJSON } from '../shared/numbers.js';
 import { braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, sshWholeLine, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } from '../shared/quote.js';
 import { composeFile, composePort, dockerOptions, readDockerRun } from '../shared/docker.js';
@@ -172,8 +172,8 @@ const envRun = forced => ({ input, action: requested }) => {
   const output = envText(sorted.map(({ prefix, key, raw }) => `${prefix}${key}=${redact ? '' : raw}`));
   return { stats: { Entries: entries.length, Problems: problems.length }, text: output, files: [download(action === 'Redact values' ? '.env.example' : '.env', output, 'text/plain')], note: problems.join('\n') || undefined };
 };
-tools['env-studio'] = tool('Parse, sort, validate and redact .env files, and convert to and from JSON.', [text('input', '.env content', 'APP_URL=https://example.local\n# database\nDATABASE_URL=postgres://localhost/app\nEMPTY=\nBROKEN LINE\n'), choice('action', 'Action', ['Validate', 'Sort by key', 'Redact values', 'To JSON', 'From JSON'])], envRun());
-tools['env-example-generator'] = tool('Generate a safe .env.example with every value removed.', [text('input', '.env content', 'API_KEY=secret\nDATABASE_URL=postgres://localhost/app\n')], envRun('Redact values'));
+tools['env-studio'] = tool('Parse, sort, validate and redact .env files, and convert to and from JSON.', [asSecret(text('input', '.env content', 'APP_URL=https://example.local\n# database\nDATABASE_URL=postgres://localhost/app\nEMPTY=\nBROKEN LINE\n')), choice('action', 'Action', ['Validate', 'Sort by key', 'Redact values', 'To JSON', 'From JSON'])], envRun(), { secret: true });
+tools['env-example-generator'] = tool('Generate a safe .env.example with every value removed.', [asSecret(text('input', '.env content', 'API_KEY=secret\nDATABASE_URL=postgres://localhost/app\n'))], envRun('Redact values'));
 
 for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-generator', 'Nginx'], ['caddyfile-generator', 'Caddy']]) {
   tools[id] = tool('Generate a reverse-proxy snippet for a LAN service.', [choice('server', 'Server', ['Nginx', 'Caddy'], server), field('domain', 'Public name', 'app.example.local'), field('upstreamHost', 'Upstream host', '127.0.0.1'), number('upstreamPort', 'Upstream port', 3000, { min: 1, max: 65535 }), toggle('tls', 'Terminate TLS here', true), toggle('websocket', 'WebSocket upgrade headers', true)], ({ server: which, domain, upstreamHost, upstreamPort, tls, websocket }) => {
@@ -545,7 +545,7 @@ tools['wireguard-generator'] = tool('Generate a WireGuard server and peer config
   const server = `[Interface]\nPrivateKey = ${toBase64(serverPrivate)}\nAddress = 10.8.0.1/24\nListenPort = ${listenPort}\n\n# ${peerName}\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(peerPrivate))}\nAllowedIPs = ${peerSubnet}`;
   const peer = `[Interface]\nPrivateKey = ${toBase64(peerPrivate)}\nAddress = ${peerSubnet}${dns.trim() ? `\nDNS = ${dns.trim()}` : ''}\n\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(serverPrivate))}\nEndpoint = ${endpoint.trim()}\nAllowedIPs = ${peerAllowed.trim() || '0.0.0.0/0, ::/0'}\nPersistentKeepalive = 25`;
   return { stats: { Peers: 1 }, text: `# wg0.conf (server)\n${server}\n\n# ${peerName}.conf (peer)\n${peer}` };
-});
+}, { secret: true });
 tools['fail2ban-builder'] = tool('Build a fail2ban jail.local for common services with ban thresholds.', [choice('service', 'Service', ['sshd', 'nginx-http-auth', 'nginx-limit-req', 'apache-auth', 'postfix']), number('maxretry', 'Max retries before ban', 5, { min: 1, max: 1000 }), number('findtime', 'Find time window (seconds)', 600, { min: 1, max: 31536000 }), number('bantime', 'Ban time (seconds, -1 = permanent)', 3600, { min: -1, max: 31536000 }), field('ignoreip', 'Ignore IP list', '127.0.0.1/8 ::1')], ({ service, maxretry, findtime, bantime, ignoreip }) => {
   const services = { sshd: ['ssh', 'sshd', '/var/log/auth.log'], 'nginx-http-auth': ['http,https', 'nginx-http-auth', '/var/log/nginx/error.log'], 'nginx-limit-req': ['http,https', 'nginx-limit-req', '/var/log/nginx/error.log'], 'apache-auth': ['http,https', 'apache-auth', '/var/log/apache2/error_log'], postfix: ['smtp', 'postfix-sasl', '/var/log/mail.log'] };
   const [port, filter, logpath] = services[service];

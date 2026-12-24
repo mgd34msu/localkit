@@ -395,11 +395,14 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       await first.locator('#run').click();
       await page.waitForFunction(() => /\d%/.test(document.querySelector('#result').textContent), null, { timeout: 60000 });
       await second.locator('#run').click();
+      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-pane="1"] #result').textContent), null, { timeout: 60000 });
+      // The first tool goes on until its own Stop button is pressed.
+      assert.ok(await first.locator('#run').isDisabled());
+      await first.locator('#stop-run').click();
       assert.ok(await first.locator('#stop-run').isHidden());
       assert.ok(await first.locator('#run').isEnabled());
       assert.equal(await page.locator('#result').first().textContent(), 'Stopped.');
-      await first.locator('#stop-run').evaluate((button) => button.click());
-      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-pane="1"] #result').textContent), null, { timeout: 60000 });
+      assert.ok(await second.locator('#run').isDisabled());
       await second.locator('#stop-run').click();
       assert.equal(await results.textContent(), 'Stopped.');
       assert.ok(await second.locator('#run').isEnabled());
