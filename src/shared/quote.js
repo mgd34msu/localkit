@@ -15,8 +15,8 @@ export const shellParts = word => pieces(word).filter(piece => piece.live && pie
 
 // --- Reading ---
 const escapes = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
-// The text between $' and ', with escapes such as \n, \x41 and \u00e9 replaced.
-function ansiText(source) {
+/** The text between $' and ', with escapes such as \n, \x41, \303\274 and \u00e9 replaced. Octal and \x codes are UTF-8 bytes. */
+export function ansiText(source) {
   let out = '', bytes = [];
   const flush = () => { if (bytes.length) out += new TextDecoder('utf-8', { ignoreBOM: true }).decode(Uint8Array.from(bytes)); bytes = []; };
   for (const [part, octal, hex, short, long, control, other] of source.matchAll(/\\([0-7]{1,3})|\\x([\da-f]{1,2})|\\u([\da-f]{1,4})|\\U([\da-f]{1,8})|\\c([^])|\\([^])|[^\\]+|\\/gi)) {

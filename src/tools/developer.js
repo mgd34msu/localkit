@@ -1,8 +1,9 @@
-import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, pretty, bytesOf, requireFile, randomInt, asSecret } from './schema.js';
+import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, base64url, pretty, bytesOf, requireFile, randomInt, asSecret } from './schema.js';
 import { parseJSON, readYAMLStream, shortIntegers } from '../shared/numbers.js';
-import { readCommand, shellPath, shellQuote, shellSingle, unquoted } from '../shared/quote.js';
+import { ansiText, readCommand, shellPath, shellQuote, shellSingle, unquoted } from '../shared/quote.js';
 import { displayWidth, slug } from '../shared/words.js';
 import { formatXML, minifyCSS, minifyHTML, minifySQL } from '../shared/code-format.js';
+import { readAddress, readCidr, readCron } from '../shared/readers.js';
 
 export const tools = {};
 const editor = text();
@@ -189,65 +190,6 @@ function regexWork(values) {
   });
 }
 const regexFields = [text('input', 'Test text'), field('pattern', 'Pattern', '\\d+', 'text', { placeholder: '\\d+' }), field('flags', 'Flags', 'g')];
-function explainRegex(pattern) {
-  const lines = [];
-  let literal = '';
-  const flush = () => { if (literal) { lines.push(`Literal text "${literal}"`); literal = ''; } };
-  const escapes = { d: 'Digit (0-9)', D: 'Non-digit', w: 'Word character (letter, digit, underscore)', W: 'Non-word character', s: 'Whitespace', S: 'Non-whitespace', b: 'Word boundary', B: 'Non-word boundary', n: 'Newline', t: 'Tab', r: 'Carriage return' };
-  for (let i = 0; i < pattern.length; i++) {
-    const char = pattern[i];
-    if (char === '\\') {
-      flush();
-      const next = pattern[i + 1] || '';
-      i++;
-      lines.push(escapes[next] ? `${escapes[next]} (\\${next})` : `Literal character "${next}" (\\${next})`);
-    } else if (char === '[') {
-      flush();
-      const end = pattern.indexOf(']', i + 1);
-      const body = end === -1 ? pattern.slice(i + 1) : pattern.slice(i + 1, end);
-      lines.push(`Character class [${body}]${body.startsWith('^') ? ' (negated: anything except these)' : ''}`);
-      i = end === -1 ? pattern.length : end;
-    } else if (char === '(') {
-      flush();
-      if (pattern.startsWith('(?:', i)) { lines.push('Opening of a non-capturing group'); i += 2; }
-      else if (pattern.startsWith('(?=', i)) { lines.push('Opening of a lookahead group'); i += 2; }
-      else if (pattern.startsWith('(?!', i)) { lines.push('Opening of a negative lookahead group'); i += 2; }
-      else lines.push('Opening of a capturing group');
-    } else if (char === ')') { flush(); lines.push('End of group'); }
-    else if (char === '*') { flush(); lines.push('Quantifier: zero or more of the previous element'); if (pattern[i + 1] === '?') { lines[lines.length - 1] += ' (lazy)'; i++; } }
-    else if (char === '+') { flush(); lines.push('Quantifier: one or more of the previous element'); if (pattern[i + 1] === '?') { lines[lines.length - 1] += ' (lazy)'; i++; } }
-    else if (char === '?') { flush(); lines.push('Quantifier: zero or one of the previous element'); }
-    else if (char === '{') {
-      const match = pattern.slice(i).match(/^\{(\d+)(,(\d*))?\}/);
-      if (match) {
-        flush();
-        lines.push(match[2] === undefined ? `Quantifier: exactly ${match[1]} of the previous element` : `Quantifier: between ${match[1]} and ${match[3] || 'unlimited'} of the previous element`);
-        i += match[0].length - 1;
-        if (pattern[i + 1] === '?') { lines[lines.length - 1] += ' (lazy)'; i++; }
-      } else literal += char;
-    }
-    else if (char === '^') { flush(); lines.push('Start of string (or line with the m flag)'); }
-    else if (char === '$') { flush(); lines.push('End of string (or line with the m flag)'); }
-    else if (char === '.') { flush(); lines.push('Any character except a newline'); }
-    else if (char === '|') { flush(); lines.push('Or: match either side'); }
-    else literal += char;
-  }
-  flush();
-  return lines;
-}
-tools['regex-explainer'] = tool('Explain a regular expression pattern part by part and test it on sample text.', [text('pattern', 'Regular expression', '[A-Z][a-z]+\\s\\d{4}'), text('input', 'Sample text', 'Ada Lovelace in 1842 and Bo in 2026'), field('flags', 'Flags (i, m, s, g, y, u)', 'g')], ({ pattern, input, flags }) => {
-  const cleanFlags = [...new Set(String(flags || '').replaceAll(/[^gimsuy]/g, ''))].join('');
-  let regex;
-  try { regex = new RegExp(pattern, cleanFlags.includes('g') ? cleanFlags : cleanFlags + 'g'); }
-  catch (error) { throw new Error('Invalid regular expression: ' + error.message); }
-  const rows = [];
-  let match;
-  while ((match = regex.exec(input)) && rows.length < 25) {
-    rows.push([match[0], match.index]);
-    if (!match[0]) regex.lastIndex++;
-  }
-  return { text: explainRegex(pattern).join('\n'), stats: { Matches: rows.length }, table: rows.length ? { headers: ['Match', 'Index'], rows } : undefined };
-});
 tools['regex-tester'] = tool('Test matches and capture groups or preview replacements.', [...regexFields, choice('mode', 'Action', ['Match', 'Replace', 'Split']), field('replacement', 'Replacement')], regexWork);
 tools['regex-splitter'] = tool('Split text around regular expression matches.', regexFields, values => regexWork({ ...values, mode: 'Split' }));
 tools['regex-match-extractor'] = tool('Extract matching text with positions and capture groups.', regexFields, values => regexWork({ ...values, mode: 'Match' }));
@@ -698,9 +640,20 @@ tools['browser-info'] = tool('Inspect the features your browser reports.', [], (
   'CPU threads': navigator.hardwareConcurrency, 'Screen size': `${screen.width} × ${screen.height}`,
   'Secure context': String(window.isSecureContext), 'Time zone': Intl.DateTimeFormat().resolvedOptions().timeZone,
 } }), { auto: true });
+// Most browsers name the engines they are built on as well, so the order matters. The second name is the one shown.
+const browserTokens = [['EdgiOS', 'Edg'], ['EdgA', 'Edg'], ['Edg'], ['OPiOS', 'OPR'], ['OPT', 'OPR'], ['OPR'], ['SamsungBrowser'], ['Vivaldi'], ['YaBrowser'], ['FxiOS', 'Firefox'], ['CriOS', 'Chrome'], ['Firefox'], ['Chrome']];
+function browserName(userAgent) {
+  for (const [token, name = token] of browserTokens) {
+    const version = new RegExp(token + '/([\\d.]+)').exec(userAgent)?.[1];
+    if (version) return `${name}/${version}`;
+  }
+  const version = /Version\/([\d.]+)/.exec(userAgent)?.[1];
+  // Safari gives its version as "Version/17.4". Old Opera did the same.
+  return version ? (/Safari\//.test(userAgent) ? 'Safari/' : /^Opera\//.test(userAgent) ? 'Opera/' : 'Version/') + version : 'Unknown';
+}
 map('user-agent', 'Identify the major components in a browser user-agent string.', input => {
   const userAgent = input || navigator.userAgent;
-  const browser = userAgent.match(/(?:Edg|OPR|Firefox|Chrome|Version)\/[\d.]+/g)?.at(-1) || 'Unknown';
+  const browser = browserName(userAgent);
   const platform = userAgent.match(/\(([^)]+)\)/)?.[1] || 'Unknown';
   return { stats: { Browser: browser, Platform: platform, Mobile: /Mobile|Android/i.test(userAgent) ? 'Yes' : 'No' }, text: userAgent };
 });
@@ -717,11 +670,9 @@ function ipString(ipaddr, number, bits) {
 const cidrInput = [field('cidr', 'CIDR block', '192.168.1.0/24')];
 async function cidr(value) {
   const ipaddr = await iplib();
-  const [address, prefix] = ipaddr.parseCIDR(value.trim());
-  const bits = address.kind() === 'ipv4' ? 32 : 128;
-  const size = 1n << BigInt(bits - prefix);
-  const first = ipNumber(address) / size * size;
-  return { ipaddr, address, prefix, bits, size, first };
+  // readCidr() takes only four decimal numbers for IPv4. ipaddr.js also reads "192.168.1" and octal "010".
+  const range = readCidr(value);
+  return { ipaddr, prefix: range.prefix, bits: range.version === 4 ? 32 : 128, size: range.size, first: range.start };
 }
 for (const id of ['subnet-calculator', 'ipv6-calculator']) tools[id] = tool('Inspect the network boundary and address range of a CIDR block.', id === 'ipv6-calculator' ? [field('cidr', 'IPv6 CIDR block', '2001:db8::/48')] : cidrInput, async ({ cidr: input }) => {
   const { ipaddr, prefix, bits, size, first } = await cidr(input);
@@ -735,8 +686,8 @@ tools['cidr-splitter'] = tool('Divide a network into equal smaller subnets.', [.
 });
 tools['ip-range-to-cidr'] = tool('Cover an inclusive address range with the smallest set of CIDR blocks.', [field('start', 'First address', '192.168.1.0'), field('end', 'Last address', '192.168.1.255')], async ({ start, end }) => {
   const ipaddr = await iplib();
-  const first = ipaddr.parse(start);
-  const last = ipaddr.parse(end);
+  const first = ipaddr.parse(readAddress(start).text);
+  const last = ipaddr.parse(readAddress(end).text);
   const bits = first.kind() === 'ipv4' ? 32 : 128;
   if (first.kind() !== last.kind()) throw new Error('Use matching address families.');
   let cursor = ipNumber(first);
@@ -753,29 +704,25 @@ tools['ip-range-to-cidr'] = tool('Cover an inclusive address range with the smal
 });
 tools['ip-converter'] = tool('Convert IP addresses to integer, hex and expanded forms.', [field('input', 'IP address', '192.168.1.1')], async ({ input }) => {
   const ipaddr = await iplib();
-  const address = ipaddr.parse(input.trim());
+  // One whole number, such as the Decimal result, has only one reading, unlike a dotted address with a part left out.
+  const whole = /^\s*(0x[\da-f]+|[1-9]\d*|0)\s*$/i.exec(input)?.[1];
+  const address = ipaddr.parse(whole && Number(whole) <= 0xffffffff ? whole : readAddress(input).text);
   const value = ipNumber(address);
   return { stats: { Address: address.toString(), Expanded: address.toNormalizedString(), Decimal: value.toString(), Hexadecimal: value.toString(16) } };
 });
 
+// Five fields or a shortcut such as @daily.
+function cronSchedule(input) {
+  if (/^\s*@reboot\b/i.test(input)) throw new Error('@reboot runs once when the computer starts, so it has no five fields. A systemd timer uses OnBootSec= for this.');
+  return readCron(input);
+}
 tools['cron-helper'] = tool('Build or inspect a five-field cron schedule.', [field('input', 'Cron expression', '0 8 * * 1-5')], ({ input }) => {
-  const values = input.trim().split(/\s+/);
+  const schedule = cronSchedule(input);
+  const values = schedule.text.split(' ');
   const names = ['Minute', 'Hour', 'Day of month', 'Month', 'Day of week'];
-  const ranges = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];
-  if (values.length !== 5) throw new Error('Enter the five cron fields.');
-  const descriptions = values.map((value, i) => {
-    const [min, max] = ranges[i];
-    const valid = value.split(',').every(part => {
-      const match = part.match(/^(\*|\d+(?:-\d+)?)(?:\/(\d+))?$/);
-      if (!match || match[2] === '0') return false;
-      if (match[1] === '*') return true;
-      const [from, to = from] = match[1].split('-').map(Number);
-      return from >= min && to <= max && from <= to;
-    });
-    if (!valid) throw new Error('Invalid ' + names[i].toLowerCase() + ' field.');
-    return value === '*' ? 'Every value' : value.startsWith('*/') ? 'Every ' + value.slice(2) + ' values' : value;
-  });
-  return { stats: Object.fromEntries(names.map((name, i) => [name, descriptions[i]])), text: values.join(' ') };
+  const descriptions = values.map(value => value === '*' ? 'Every value' : /^\*\/\d+$/.test(value) ? 'Every ' + value.slice(2) + ' values' : value);
+  const note = !schedule.day.any && !schedule.weekday.any ? 'Runs when either the day of the month or the weekday matches.' : undefined;
+  return { stats: Object.fromEntries(names.map((name, i) => [name, descriptions[i]])), text: schedule.text, note };
 });
 
 const sampleHar = JSON.stringify({ log: { version: '1.2', entries: [
@@ -784,11 +731,13 @@ const sampleHar = JSON.stringify({ log: { version: '1.2', entries: [
 ] } }, null, 2);
 tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and timings, filterable by text.', [text('input', 'HAR JSON', sampleHar), files('.har,.json', false, 'Open HAR file'), field('filter', 'URL contains (optional)'), toggle('errorsOnly', 'Errors only (4xx and 5xx)')], async ({ input, files: chosen, filter, errorsOnly }) => {
   const file = chosen?.[0];
-  const source = file && /\.(har|json)$/i.test(file.name) ? await file.text() : input;
+  // A chosen file is read whatever it is called, so that the figures never belong to the sample instead.
+  const source = file ? await file.text() : input;
   let doc;
-  try { doc = JSON.parse(source); } catch { throw new Error('The input is not valid JSON. Export a HAR file from your browser developer tools.'); }
+  try { doc = JSON.parse(source); } catch { throw new Error(`${file ? file.name : 'The input'} is not valid JSON. Export a HAR file from your browser developer tools.`); }
   const entries = doc?.log?.entries;
   if (!Array.isArray(entries)) throw new Error('No log.entries array was found. This does not look like a HAR file.');
+  if (entries.some(entry => !entry || typeof entry !== 'object')) throw new Error('log.entries holds something that is not a request. This does not look like a HAR file.');
   const rows = entries.map(entry => {
     const url = entry.request?.url || '';
     let path = url;
@@ -817,55 +766,166 @@ tools['cookie-inspector'] = tool('Parse Set-Cookie lines and audit security attr
   return { stats: { Cookies: rows.length, 'With issues': issues.length }, table: { headers: ['Name', 'Domain', 'Path', 'Secure', 'HttpOnly', 'SameSite', 'Expires', 'Issues'], rows }, text: issues.length ? issues.join('\n') : 'No attribute issues found.' };
 });
 tools['jwks-viewer'] = tool('Inspect JWKS documents and JWK thumbprints, and convert an RSA JWK to PEM.', [asSecret(text('input', 'JWKS or JWK JSON', '{"keys":[{"kty":"RSA","kid":"local-1","use":"sig","alg":"RS256","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB"}]}')), choice('mode', 'Output', ['Inspect', 'RSA JWK to PEM (first key)'])], async ({ input, mode }) => {
-  const [{ base64url }, forge] = await Promise.all([import('@noble/hashes/utils.js').catch(() => ({})), import('node-forge').then(module => module.default || module).catch(() => null)]);
-  void base64url;
   const doc = JSON.parse(input);
   const keys = Array.isArray(doc?.keys) ? doc.keys : doc?.kty ? [doc] : null;
-  if (!keys) throw new Error('Expected a JWKS object with a keys array, or a single JWK object.');
+  if (!keys || keys.some(key => !key || typeof key !== 'object')) throw new Error('Expected a JWKS object with a keys array, or a single JWK object.');
   const { sha256 } = await import('@noble/hashes/sha2.js');
-  const b64url = bytes => toBase64(bytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   const thumbprints = keys.map(key => {
     const required = { RSA: ['e', 'kty', 'n'], EC: ['crv', 'kty', 'x', 'y'], OKP: ['crv', 'kty', 'x'], oct: ['k', 'kty'] }[key.kty];
     if (!required) return '—';
     const canonical = '{' + required.slice().sort().map(name => JSON.stringify(name) + ':' + JSON.stringify(key[name] ?? '')).join(',') + '}';
-    return b64url(sha256(utf8(canonical)));
+    return base64url(sha256(utf8(canonical)));
   });
   const rows = keys.map((key, index) => [key.kid || '—', key.kty || '—', key.use || '—', key.alg || '—', thumbprints[index]]);
-  let pemOut;
-  if (mode.startsWith('RSA')) {
-    const rsa = keys.find(key => key.kty === 'RSA');
-    if (!rsa || !forge) throw new Error('No RSA key was found, or the conversion library is unavailable.');
-    const decode = value => Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/').padEnd(Math.ceil(value.length / 4) * 4, '=')), char => char.charCodeAt(0));
-    const bigInt = bytes => forge.util.createBigInteger([...bytes].map(byte => byte.toString(16).padStart(2, '0')).join(''), 16);
-    const publicKey = forge.pki.setRsaPublicKey(bigInt(decode(rsa.n)), bigInt(decode(rsa.e)));
-    pemOut = forge.pki.publicKeyToPem(publicKey);
-  }
-  return { stats: { Keys: keys.length }, table: { headers: ['kid', 'kty', 'use', 'alg', 'Thumbprint (RFC 7638)'], rows }, text: pemOut, files: pemOut ? [download('jwks-public.pem', pemOut, 'text/plain')] : [] };
+  const result = { stats: { Keys: keys.length }, table: { headers: ['kid', 'kty', 'use', 'alg', 'Thumbprint (RFC 7638)'], rows } };
+  if (!mode.startsWith('RSA')) return result;
+  const rsa = keys.find(key => key.kty === 'RSA');
+  if (!rsa) throw new Error('No RSA key was found. Only a key with "kty": "RSA" can be written as PEM here.');
+  const forge = await import('node-forge').then(module => module.default || module);
+  const bigInt = name => {
+    let bytes;
+    try { bytes = fromBase64(rsa[name]); } catch { bytes = []; }
+    if (!bytes.length) throw new Error(`The RSA key has no readable "${name}" value. It must be Base64URL text.`);
+    return new forge.jsbn.BigInteger(asHex(bytes), 16);
+  };
+  const pem = forge.pki.publicKeyToPem(forge.pki.setRsaPublicKey(bigInt('n'), bigInt('e')));
+  return { ...result, text: pem, files: [download('jwks-public.pem', pem, 'text/plain')] };
 });
-tools['lockfile-analyzer'] = tool('Summarize an npm package-lock or Yarn lockfile.', [text('input', 'Lockfile excerpt', JSON.stringify({ name: 'app', lockfileVersion: 3, packages: { '': { name: 'app', version: '1.0.0' }, 'node_modules/lodash': { version: '4.17.21', license: 'MIT' }, 'node_modules/react': { version: '18.3.1', license: 'MIT' } } }, null, 2))], ({ input }) => {
-  const trimmed = input.trim();
-  if (trimmed.startsWith('# yarn') || /^__metadata:/m.test(trimmed) || /^\S+@\S+:\n/m.test(trimmed)) {
-    const rows = [...trimmed.matchAll(/^([^@\s][^:\n]*?)@[^:\n]*:\n(?:.*\n)*?\s+version:\s*(\S+)/gm)].map(match => [match[1], match[2], '—']);
-    if (rows.length) return { stats: { Packages: rows.length, Format: 'Yarn lock' }, table: { headers: ['Package', 'Version', 'License'], rows } };
+// Each lockfile reader returns [name, version, license] rows. Yarn and pnpm record no licenses.
+// "name@range", where the name may start with "@". Yarn writes an alias as "other@npm:name@range".
+function lockedName(descriptor) {
+  const at = descriptor.indexOf('@', 1);
+  if (at < 0) return descriptor;
+  const range = descriptor.slice(at + 1), inner = range.startsWith('npm:') ? range.indexOf('@', 5) : -1;
+  return inner < 0 ? descriptor.slice(0, at) : range.slice(4, inner);
+}
+function yarnRows(source) {
+  const rows = [];
+  let name;
+  for (const line of source.split('\n')) {
+    if (/^\S/.test(line)) name = !line.startsWith('#') && line.endsWith(':') ? lockedName(line.slice(0, -1).split(',')[0].replaceAll('"', '')) : null;
+    else {
+      const version = name && /^ {2}version "?([^"\s]+)"?\s*$/.exec(line)?.[1];
+      if (version) { rows.push([name, version, '—']); name = null; }
+    }
   }
-  const doc = JSON.parse(trimmed);
-  const packages = doc.packages || doc.dependencies;
-  if (!packages || typeof packages !== 'object') throw new Error('Expected an npm package-lock JSON document.');
-  const rows = Object.entries(packages).filter(([path]) => path !== '').map(([path, info]) => {
-    const name = path.replace(/^node_modules\//, '').split('/node_modules/').at(-1);
-    return [name, info.version || '—', info.license || '—'];
-  }).sort((a, b) => a[0].localeCompare(b[0]));
+  return rows;
+}
+// Yarn 2 and later write YAML.
+function berryRows(doc) {
+  const rows = new Map();
+  for (const [key, info] of Object.entries(doc)) {
+    if (key === '__metadata' || !info?.version) continue;
+    const resolution = info.resolution || key.split(', ')[0];
+    // The project itself. A patched package is listed beside the package it is made from.
+    if (resolution.endsWith('@workspace:.')) continue;
+    const row = [lockedName(resolution), info.version, '—'];
+    rows.set(row.join('\n'), row);
+  }
+  return [...rows.values()];
+}
+// pnpm names a package "/name/1.0.0" (version 5), "/name@1.0.0" (6) or "name@1.0.0" (9), with peers behind it.
+function pnpmRows(documents) {
+  const rows = new Map();
+  for (const doc of documents) {
+    for (const [key, info] of Object.entries(doc?.packages || {})) {
+      const id = key.replace(/^\//, '').replace(/\(.*$/, '');
+      // pnpm 7 can write "5.4-inlineSpecifiers".
+      const old = parseFloat(doc.lockfileVersion) < 6 ? /^((?:@[^/]+\/)?[^/@]+)\/([^/_]+)/.exec(id) : null;
+      const at = id.indexOf('@', 1);
+      const name = info?.name || old?.[1] || (at < 0 ? id : id.slice(0, at));
+      const version = info?.version || old?.[2] || (at < 0 ? '—' : id.slice(at + 1));
+      rows.set(name + '\n' + version, [name, version, '—']);
+    }
+  }
+  return [...rows.values()];
+}
+function npmRows(doc) {
+  if (doc.packages && typeof doc.packages === 'object') {
+    const entries = Object.entries(doc.packages);
+    const nameIn = path => path.replace(/^node_modules\//, '').split('/node_modules/').at(-1);
+    // A "link" entry only points to a workspace folder, which has an entry of its own. npm leaves the name out of
+    // that entry when the folder is called like the package, and then only the link has it.
+    const linked = new Map(entries.filter(([, info]) => info?.link).map(([path, info]) => [info.resolved, nameIn(path)]));
+    return entries.filter(([path, info]) => path !== '' && !info?.link)
+      .map(([path, info]) => [info.name || linked.get(path) || nameIn(path), info.version || '—', info.license || '—']);
+  }
+  if (!doc.dependencies || typeof doc.dependencies !== 'object') throw new Error('Expected an npm package-lock JSON document.');
+  // Version 1 nests the packages that only one other package uses.
+  const walk = dependencies => Object.entries(dependencies).flatMap(([name, info]) => [[name, info.version || '—', info.license || '—'], ...walk(info.dependencies || {})]);
+  return walk(doc.dependencies);
+}
+tools['lockfile-analyzer'] = tool('Summarize an npm, Yarn or pnpm lockfile.', [text('input', 'Lockfile excerpt', JSON.stringify({ name: 'app', lockfileVersion: 3, packages: { '': { name: 'app', version: '1.0.0' }, 'node_modules/lodash': { version: '4.17.21', license: 'MIT' }, 'node_modules/react': { version: '18.3.1', license: 'MIT' } } }, null, 2))], async ({ input }) => {
+  const source = input.replace(/\r\n?/g, '\n').trim();
+  const byName = rows => rows.sort((a, b) => a[0].localeCompare(b[0]));
+  const table = rows => ({ headers: ['Package', 'Version', 'License'], rows });
+  if (!source.startsWith('{')) {
+    const pnpm = /^lockfileVersion:/m.test(source);
+    const classic = !pnpm && !/^__metadata:/m.test(source) && /^# yarn lockfile|^ {2}version "?[^":\s]+"?$/m.test(source);
+    let rows = [];
+    if (classic) rows = yarnRows(source);
+    else if (pnpm || /^__metadata:|^ {2}version:/m.test(source)) {
+      const yaml = await import('yaml');
+      // Every value stays text, so that a version such as 1.10 keeps its last digit. The search for repeated keys
+      // compares each key with every other, which takes many seconds with thousands of packages.
+      const documents = yaml.parseAllDocuments(source, { schema: 'failsafe', uniqueKeys: false }).map(document => { if (document.errors.length) throw document.errors[0]; return document.toJS({ maxAliasCount: 100 }); });
+      rows = pnpm ? pnpmRows(documents) : documents.flatMap(document => berryRows(document || {}));
+    }
+    if (!rows.length && !pnpm) throw new Error('No packages were found. Paste a package-lock.json, yarn.lock or pnpm-lock.yaml file.');
+    return { stats: { Packages: rows.length, Format: pnpm ? 'pnpm lock' : 'Yarn lock' }, table: table(byName(rows)) };
+  }
+  const doc = JSON.parse(source);
+  const rows = byName(npmRows(doc));
   const licenses = [...new Set(rows.map(row => row[2]))].filter(value => value !== '—');
-  return { stats: { Packages: rows.length, Licenses: licenses.length, 'Lockfile version': doc.lockfileVersion ?? '—' }, table: { headers: ['Package', 'Version', 'License'], rows }, text: 'Licenses seen: ' + (licenses.join(', ') || 'none recorded'), files: [download('licenses.csv', 'Package,Version,License\n' + rows.map(row => row.map(cell => '"' + String(cell).replaceAll('"', '""') + '"').join(',')).join('\n') + '\n', 'text/csv')] };
+  return { stats: { Packages: rows.length, Licenses: licenses.length, 'Lockfile version': doc.lockfileVersion ?? '—' }, table: table(rows), text: 'Licenses seen: ' + (licenses.join(', ') || 'none recorded'), files: [download('licenses.csv', 'Package,Version,License\n' + rows.map(row => row.map(cell => '"' + String(cell).replaceAll('"', '""') + '"').join(',')).join('\n') + '\n', 'text/csv')] };
 });
+const commitType = /^(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)[(!:]/;
+// The branch and tag names that git shows in a terminal, such as "(HEAD -> main, tag: v1)".
+const refNames = /^\((?:HEAD -> |tag: )?[^\s,()]+(?:, (?:HEAD -> |tag: )?[^\s,()]+)*\)\s+/;
+// What "git log --graph" draws in front of a commit. "*-." starts a merge of three or more branches.
+const graphDrawing = /^[|\\/_ ]*\*[*|\\/_ .-]*/;
+// What a line of "git log --oneline" holds behind the drawing: a word that can be the hash, and the message.
+function logLine(line) {
+  const bare = line.replace(graphDrawing, '');
+  const [start, hash] = /^([0-9a-f]{4,40})\s+/.exec(bare) || [];
+  if (!hash) return { line };
+  const rest = bare.slice(start.length);
+  const names = refNames.exec(rest)?.[0] || '';
+  const after = rest.slice(names.length);
+  // git's own names or a commit type appear behind a hash, not behind a word of a message.
+  return { line, hash, rest, after, sure: commitType.test(after) || /\bHEAD\b|tag: |origin\/| -> /.test(names) };
+}
+// The message of every commit line, without drawing, hash and names. "decade" and "e2ee" are also made of the letters
+// a to f, so the lines are judged together: in a log, every one of them starts with a hash.
+function commitSubjects(commitLines, drawn) {
+  const commits = commitLines.map(logLine);
+  const digit = hash => /\d/.test(hash), mixed = hash => digit(hash) && /[a-f]/.test(hash);
+  // Lines of the graph, git's names, a commit type or a long hash show that it is a log. Without them it takes several
+  // different words, one of them with both digits and letters.
+  const log = commits.every(commit => commit.hash) && (drawn
+    || commits.some(({ hash, sure }) => sure || hash.length >= 7 && digit(hash))
+    || commits.length > 1 && new Set(commits.map(commit => commit.hash)).size === commits.length && commits.some(commit => mixed(commit.hash)));
+  // git shortens the hashes of a log to one length, and makes one longer only where that would be ambiguous.
+  const lengths = new Map();
+  for (const { hash } of commits) if (hash) lengths.set(hash.length, (lengths.get(hash.length) || 0) + 1);
+  const shortest = Math.min(...lengths.keys());
+  const likeTheOthers = ({ hash }) => lengths.get(hash.length) > 1 || hash.length > shortest && mixed(hash);
+  return commits.map(commit => {
+    const { line, hash, rest, after, sure } = commit;
+    if (!hash) return line;
+    const known = sure || log && likeTheOthers(commit);
+    if (hash.length < 7 && !known) return line;
+    // Behind a long word without a digit, "(…)" may be part of the message.
+    return known || digit(hash) ? after : rest;
+  });
+}
 tools['changelog-generator'] = tool('Turn git log lines into a grouped Markdown changelog.', [text('input', 'git log --oneline output', '9f3a1b2 feat(auth): add passkey sign-in\n77aa10c fix(api): stop retry storm\n02bc991 docs: write README\n')], ({ input }) => {
   const groups = { Added: [], Changed: [], Deprecated: [], Removed: [], Fixed: [], Security: [], Other: [] };
-  let total = 0;
-  for (const raw of lines(input)) {
-    const line = raw.trim();
-    if (!line) continue;
-    total++;
-    const subject = line.replace(/^[0-9a-f]{7,40}\s+/, '');
+  const all = lines(input).map(line => line.trim()).filter(Boolean);
+  // Some lines of "git log --graph" are nothing but the drawing.
+  const commitLines = all.filter(line => !/^[*|\\/_ ]*[|\\/][*|\\/_ ]*$/.test(line));
+  const total = commitLines.length;
+  for (const subject of commitSubjects(commitLines, total < all.length)) {
     const conventional = subject.match(/^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(?:\(([^)]+)\))?(!)?:\s*(.+)$/);
     const breaking = conventional?.[3] === '!';
     if (!conventional) { groups.Other.push(subject); continue; }
@@ -879,77 +939,86 @@ tools['changelog-generator'] = tool('Turn git log lines into a grouped Markdown 
     else groups.Changed.push(entry);
   }
   if (!total) throw new Error('Paste git log output, one commit per line.');
-  const securityHint = groups.Added.some(entry => /security|auth|token|password/i.test(entry));
-  void securityHint;
   const sections = Object.entries(groups).filter(([, entries]) => entries.length).map(([name, entries]) => `### ${name}\n\n` + entries.map(entry => '- ' + entry).join('\n'));
   const output = '## Unreleased\n\n' + sections.join('\n\n') + '\n';
   return { stats: { Commits: total, Sections: sections.length }, text: output, files: [download('CHANGELOG.md', output, 'text/markdown')] };
 });
 
 function applyUnifiedPatch(source, patch) {
-  const out = [];
-  const sourceLines = source.split('\n');
-  let cursor = 0, hunks = 0, added = 0, removed = 0;
+  // The line break at the end is kept apart, so that it does not count as an empty line.
+  const newline = source.endsWith('\n');
+  const sourceLines = source ? source.slice(0, newline ? -1 : undefined).split('\n') : [];
   const patchLines = patch.split('\n');
-  let i = 0;
+  const fileHeader = at => patchLines[at].startsWith('--- ') && patchLines[at + 1]?.startsWith('+++ ');
+  const out = [], additions = [], removals = [];
+  let cursor = 0, hunks = 0, files = 0, i = 0, ending = newline;
   while (i < patchLines.length) {
-    const header = patchLines[i].match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
-    if (!header) { i++; continue; }
+    if (fileHeader(i) && ++files > 1) throw new Error('This diff changes more than one file. Paste the part for one file.');
+    const header = patchLines[i++].match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+    if (!header) continue;
     hunks++;
-    const start = Number(header[1]) - 1;
+    let oldLeft = Number(header[2] ?? 1), newLeft = Number(header[4] ?? 1);
+    // A hunk that only adds lines names the line they go after, any other the first line it covers.
+    const start = Number(header[1]) - (oldLeft ? 1 : 0);
     if (start < cursor) throw new Error('Hunks overlap or are out of order near line ' + (start + 1) + '.');
-    while (cursor < start) { out.push(sourceLines[cursor]); cursor++; }
-    i++;
-    while (i < patchLines.length && !patchLines[i].startsWith('@@ ')) {
+    if (start > sourceLines.length) throw new Error(`The patch starts a hunk at line ${start + 1}, but the text has ${sourceLines.length} lines.`);
+    while (cursor < start) out.push(sourceLines[cursor++]);
+    let last = '', oldOpen = false, newOpen = false;
+    for (; i < patchLines.length && !patchLines[i].startsWith('@@ '); i++) {
       const line = patchLines[i];
-      if (line.startsWith('\\')) { i++; continue; }
-      const marker = line[0] || ' ';
-      const content = line.slice(1);
-      if (marker === ' ') {
-        if (sourceLines[cursor] !== content) throw new Error(`Context mismatch at line ${cursor + 1}: expected "${content}", found "${sourceLines[cursor] ?? ''}".`);
-        out.push(content); cursor++;
-      } else if (marker === '-') {
-        if (sourceLines[cursor] !== content) throw new Error(`Removed line mismatch at line ${cursor + 1}: expected "${content}", found "${sourceLines[cursor] ?? ''}".`);
-        cursor++; removed++;
-      } else if (marker === '+') {
-        out.push(content); added++;
+      // "\ No newline at end of file" is about the line above it.
+      if (line.startsWith('\\')) { oldOpen ||= last !== '+'; newOpen ||= last !== '-'; continue; }
+      // What split() leaves behind the last line break is no line of the patch.
+      if (line === '' && i === patchLines.length - 1) continue;
+      // The counts in the header tell where the hunk ends, before the next file or a mail signature.
+      if (oldLeft <= 0 && newLeft <= 0 && (line === '' || line === '-- ' || fileHeader(i) || !/^[ +-]/.test(line))) break;
+      const marker = line[0] || ' ', content = line.slice(1);
+      if (!' +-'.includes(marker)) throw new Error(`Line ${i + 1} of the patch starts with neither a space, "+" nor "-".`);
+      last = marker;
+      if (marker !== '+') {
+        if (sourceLines[cursor] !== content) throw new Error(`${marker === ' ' ? 'Context' : 'Removed line'} mismatch at line ${cursor + 1}: expected "${content}", found "${sourceLines[cursor] ?? ''}".`);
+        cursor++; oldLeft--;
       }
-      i++;
+      if (marker !== '-') { out.push(content); newLeft--; }
+      if (marker === '+') additions.push(content);
+      if (marker === '-') removals.push(content);
     }
+    if (cursor === sourceLines.length) ending = newOpen ? false : oldOpen || !sourceLines.length ? true : newline;
   }
-  while (cursor < sourceLines.length) { out.push(sourceLines[cursor]); cursor++; }
   if (!hunks) throw new Error('No @@ hunks were found. Paste a unified diff.');
-  return { text: out.join('\n'), hunks, added, removed };
+  while (cursor < sourceLines.length) out.push(sourceLines[cursor++]);
+  return { text: out.join('\n') + (ending && out.length ? '\n' : ''), hunks, additions, removals };
 }
 for (const [id, mode] of [['patch-applier', 'Apply'], ['patch-viewer', 'Preview']]) {
   tools[id] = tool(id === 'patch-applier' ? 'Apply a unified diff to the original text.' : 'Preview a unified diff as hunks, additions, and removals, or apply it.', [text('input', 'Original text', 'alpha\nbravo\ncharlie\n'), text('patch', 'Unified diff', '--- a/file.txt\n+++ b/file.txt\n@@ -1,3 +1,3 @@\n alpha\n-bravo\n+bravo two\n charlie\n'), choice('mode', 'Mode', ['Apply', 'Preview'], mode)], ({ input, patch, mode: chosen }) => {
-    const targetLine = patch.split('\n').find(line => line.startsWith('+++ '));
-    const target = targetLine ? targetLine.slice(4).trim().replace(/^"(.*)"$/, '$1').replace(/^b\//, '').split('/').pop() : '';
-    const outName = target && target !== '/dev/null' ? target : 'patched.txt';
-    const applied = applyUnifiedPatch(input, patch);
-    if (chosen === 'Preview') {
-      const rows = patch.split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => ['+', line.slice(1)])
-        .concat(patch.split('\n').filter(line => line.startsWith('-') && !line.startsWith('---')).map(line => ['-', line.slice(1)]));
-      return { stats: { Hunks: applied.hunks, Added: applied.added, Removed: applied.removed }, table: { headers: ['Change', 'Line'], rows }, text: applied.text, files: [download(outName, applied.text, 'text/plain')] };
-    }
-    return { stats: { Hunks: applied.hunks, Added: applied.added, Removed: applied.removed }, text: applied.text, files: [download(outName, applied.text, 'text/plain')] };
+    const patchLines = patch.split('\n'), at = patchLines.findIndex(line => line.startsWith('+++ '));
+    // "diff -u" writes the time of the file behind a tab. A patch that deletes a file has /dev/null as the new one,
+    // so the name comes from the "---" line above. git quotes a name with letters outside ASCII and writes their
+    // UTF-8 bytes as octal codes, such as \303\274.
+    const paths = [patchLines[at], patchLines[at - 1]].map(line => /^(?:\+\+\+|---) ([^\t]*)/.exec(line || '')?.[1].trim().replace(/^"(.*)"$/, (_, quoted) => ansiText(quoted)));
+    const outName = paths.find(path => path && path !== '/dev/null')?.split('/').pop() || 'patched.txt';
+    const { text: patched, hunks, additions, removals } = applyUnifiedPatch(input, patch);
+    const result = { stats: { Hunks: hunks, Added: additions.length, Removed: removals.length }, text: patched, files: [download(outName, patched, 'text/plain')] };
+    if (chosen !== 'Preview') return result;
+    return { ...result, table: { headers: ['Change', 'Line'], rows: [...additions.map(line => ['+', line]), ...removals.map(line => ['-', line])] } };
   });
 }
 tools['graphql-formatter'] = tool('Format or minify a GraphQL document.', [text('input', 'GraphQL', 'query GetUser($id:ID!){user(id:$id){id name email friends{name}}}'), choice('mode', 'Mode', ['Format', 'Minify'])], async ({ input, mode }) => {
-  const { parse, print, lex } = await import('graphql');
-  let doc;
-  try { doc = parse(input); } catch (error) { throw new Error('GraphQL parse error: ' + error.message); }
-  if (mode === 'Format') return print(doc) + '\n';
-  const tokens = [];
-  const lexer = lex(input);
-  let token;
-  while ((token = lexer.advance()).kind !== 'EOF') tokens.push(input.slice(token.start, token.end));
-  const isWord = value => /^[\w$"]/.test(value);
-  let output = '';
-  tokens.forEach((value, index) => {
-    if (index > 0 && isWord(tokens[index - 1].at(-1)) && isWord(value[0])) output += ' ';
-    output += value;
-  });
+  const { parse, Lexer, Source, TokenKind } = await import('graphql');
+  try { parse(input); } catch (error) { throw new Error('GraphQL parse error: ' + error.message); }
+  if (mode === 'Format') {
+    // Printing the parsed tree would lose every comment, which Prettier keeps.
+    const [prettier, plugin] = await Promise.all([import('prettier/standalone'), import('prettier/plugins/graphql')]);
+    return prettier.format(input, { parser: 'graphql', plugins: [plugin] });
+  }
+  const lexer = new Lexer(new Source(input));
+  let output = '', previous = '';
+  for (let token = lexer.advance(); token.kind !== TokenKind.EOF; token = lexer.advance()) {
+    const value = input.slice(token.start, token.end);
+    // Names, numbers and strings that follow each other need a space, or they would be read as one.
+    if (/[\w"]$/.test(previous) && /^[\w"$-]/.test(value)) output += ' ';
+    output += previous = value;
+  }
   return output;
 });
 tools['hmac-signer'] = tool('Compute an HMAC digest of text or a file, with a shared secret.', [text('input', 'Message', 'LocalKit HMAC test'), files('', false, 'Or sign a file instead'), field('secret', 'Secret', '', 'password'), choice('algorithm', 'Algorithm', ['SHA-256', 'SHA-512']), choice('format', 'Output encoding', ['Hex', 'Base64', 'Base64URL'])], async ({ input, files: chosen, secret, algorithm, format }) => {
@@ -1071,7 +1140,9 @@ tools['ksuid-generator'] = tool('Generate KSUID identifiers (timestamp plus rand
 });
 const base58Alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 function base58Encode(bytes) {
-  const zeros = bytes.filter(byte => byte === 0).length;
+  // Only the zero bytes at the start are written as "1". The number below holds all others.
+  let zeros = 0;
+  while (bytes[zeros] === 0) zeros++;
   let value = bytes.reduce((acc, byte) => (acc << 8n) | BigInt(byte), 0n);
   let output = '';
   while (value > 0n) { output = base58Alphabet[Number(value % 58n)] + output; value /= 58n; }
@@ -1117,6 +1188,17 @@ function convertBits(data, from, to, pad) {
   else if (bits >= from || (accumulator << (to - bits)) & ((1 << to) - 1)) throw new Error('Invalid padding in the data part.');
   return output;
 }
+// A Bitcoin address: the first 5-bit value is the witness version and only the rest is the program (BIP 141, 173, 350).
+const segwitPrefixes = ['bc', 'tb', 'bcrt'];
+function segwitProgram([version, ...words], variant) {
+  if (version === undefined || version > 16) throw new Error('This is not a Bitcoin address: the witness version after the "1" must be 0 to 16.');
+  const program = Uint8Array.from(convertBits(words, 5, 8, false));
+  if (program.length < 2 || program.length > 40) throw new Error(`This is not a Bitcoin address: the witness program has ${program.length} bytes instead of 2 to 40.`);
+  if (version === 0 && ![20, 32].includes(program.length)) throw new Error(`This is not a Bitcoin address: a version 0 program has 20 or 32 bytes, not ${program.length}.`);
+  const needed = version === 0 ? 'Bech32' : 'Bech32m';
+  if (variant !== needed) throw new Error(`This is not a Bitcoin address: version ${version} needs a ${needed} checksum, and this one is ${variant}.`);
+  return { version, program };
+}
 tools['bech32-decoder'] = tool('Decode and verify a Bech32 or Bech32m string.', [text('input', 'Bech32 string', 'A12UEL5L')], ({ input }) => {
   const value = input.trim();
   const lower = value.toLowerCase();
@@ -1124,15 +1206,25 @@ tools['bech32-decoder'] = tool('Decode and verify a Bech32 or Bech32m string.', 
   const separator = lower.lastIndexOf('1');
   if (separator < 1 || separator + 7 > lower.length) throw new Error('The separator position is invalid.');
   const hrp = lower.slice(0, separator);
+  if (/[^!-~]/.test(hrp)) throw new Error('The part before the "1" may only hold printable ASCII characters without spaces.');
   const data = [...lower.slice(separator + 1)].map(char => bech32Charset.indexOf(char));
   if (data.some(digit => digit < 0)) throw new Error('The data part contains a character outside the Bech32 charset.');
   const polymod = bech32Polymod([...hrp.split('').map(char => char.charCodeAt(0) >> 5), 0, ...hrp.split('').map(char => char.charCodeAt(0) & 31), ...data]);
   const variant = polymod === 1 ? 'Bech32' : polymod === 0x2bc830a3 ? 'Bech32m' : null;
   if (!variant) throw new Error('Checksum verification failed. This is not a valid Bech32 or Bech32m string.');
-  const payload = convertBits(data.slice(0, -6), 5, 8, false);
-  const bytes = Uint8Array.from(payload);
+  const words = data.slice(0, -6);
+  if (segwitPrefixes.includes(hrp)) {
+    const { version, program } = segwitProgram(words, variant);
+    const script = asHex([version && version + 0x50, program.length]) + asHex(program);
+    return { stats: { HRP: hrp, Variant: variant, 'Witness version': version, 'Payload bytes': program.length, Hex: asHex(program) }, text: 'scriptPubKey: ' + script };
+  }
+  let bytes;
+  try { bytes = Uint8Array.from(convertBits(words, 5, 8, false)); }
+  catch {
+    return { stats: { HRP: hrp, Variant: variant, 'Data characters': words.length }, text: '5-bit values: ' + words.join(' '), note: 'The checksum is correct, but the data is not a whole number of bytes, so it is shown as 5-bit values.' };
+  }
   let text = '';
-  try { text = decoder.decode(bytes, { fatal: true }); } catch { text = '(binary data)'; }
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { text = '(binary data)'; }
   return { stats: { HRP: hrp, Variant: variant, 'Payload bytes': bytes.length, Hex: asHex(bytes) }, text };
 });
 tools['base85-codec'] = tool('Encode text as ASCII85, or decode ASCII85 back to text.', [choice('mode', 'Direction', ['Encode', 'Decode']), text('input', 'Input', 'Hello, World!')], ({ mode, input }) => {
@@ -1149,17 +1241,26 @@ tools['base85-codec'] = tool('Encode text as ASCII85, or decode ASCII85 back to 
     }
     return { text: output + '~>' };
   }
-  const clean = input.trim().replace(/^<~/, '').replace(/~>$/, '').replace(/\s/g, '');
+  const clean = input.replace(/\s/g, '').replace(/^<~/, '').replace(/~>$/, '');
   const bytes = [];
-  for (let i = 0; i < clean.length; i += 5) {
-    const group = clean.slice(i, i + 5);
-    if (group.length === 1) throw new Error('ASCII85 data ends mid-group.');
+  let group = '';
+  const take = () => {
     let value = 0;
     for (const char of group.padEnd(5, 'u')) value = value * 85 + (char.charCodeAt(0) - 33);
     if (value > 0xffffffff) throw new Error('ASCII85 group exceeds 32 bits.');
-    const full = [(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255];
-    bytes.push(...full.slice(0, group.length - 1));
+    bytes.push(...[24, 16, 8, 0].map(shift => (value >>> shift) & 255).slice(0, group.length - 1));
+    group = '';
+  };
+  for (const char of clean) {
+    // "z" is short for a group of five "!", which is four zero bytes.
+    if (char === 'z' && !group) { bytes.push(0, 0, 0, 0); continue; }
+    if (char === 'z') throw new Error('In ASCII85, "z" stands for a whole group and cannot be inside one.');
+    if (char < '!' || char > 'u') throw new Error(`"${char}" is not an ASCII85 character.`);
+    group += char;
+    if (group.length === 5) take();
   }
+  if (group.length === 1) throw new Error('ASCII85 data ends mid-group.');
+  if (group) take();
   return { text: decoder.decode(Uint8Array.from(bytes)) };
 });
 
@@ -1210,21 +1311,40 @@ function punycodeDecodeLabel(label) {
   }
   return output.join('');
 }
-function domainToAscii(domain) {
-  return domain.split('.').map(label => {
-    if (!label) return label;
-    if (/^xn--/i.test(label)) return label.toLowerCase();
-    const ascii = new URL('https://' + label + '.localkit.invalid').hostname.split('.')[0];
-    return ascii;
-  }).join('.');
+// The four characters that separate the labels of a domain name (UTS 46).
+const fullStops = /[.\u3002\uFF0E\uFF61]/;
+function labelToAscii(label) {
+  if (!label) return label;
+  if (/^xn--/i.test(label)) return label.toLowerCase();
+  let host = '';
+  try { host = new URL(`https://${label}.localkit.invalid`).hostname; } catch { /* Reported below. */ }
+  if (!host || host.includes('%')) throw new Error(`"${label}" cannot be part of a domain name.`);
+  return host.slice(0, -'.localkit.invalid'.length);
 }
-function domainToUnicode(domain) {
-  return domain.split('.').map(label => /^xn--/i.test(label) ? punycodeDecodeLabel(label) : label).join('.');
+function convertDomain(domain, convert) {
+  const labels = domain.split(fullStops);
+  // These characters end a host name in an address, so converting around them would lose a part of the text.
+  if (labels.some(label => /[/:@?#\\%]/.test(label))) throw new Error(domain.includes('@') && !domain.includes('/') ? `"${domain}" is an email address. Enter only the domain, the part after @.` : `"${domain}" is more than a domain name. Enter only the domain, such as münchen.de.`);
+  return labels.map(convert).join('.');
+}
+// The host name of a full address such as https://münchen.de:8080/path.
+function addressHost(word) {
+  const authority = /^[a-z][a-z\d+.-]*:\/\/([^/?#\\]*)/i.exec(word)?.[1];
+  if (authority === undefined) return null;
+  const host = authority.slice(authority.lastIndexOf('@') + 1).replace(/:\d*$/, '');
+  if (!host || host.startsWith('[')) throw new Error(`The address "${word}" names no domain.`);
+  try { return decodeURIComponent(host); } catch { return host; }
 }
 tools['punycode-converter'] = tool('Convert internationalized domains to and from Punycode (IDNA).', [choice('mode', 'Direction', ['Unicode to Punycode', 'Punycode to Unicode']), text('input', 'Domain', 'münchen.de')], ({ mode, input }) => {
-  const convert = mode.startsWith('Unicode') ? domainToAscii : domainToUnicode;
-  const output = input.trim().split(/\s+/).filter(Boolean).map(convert);
-  return { text: output.join('\n'), stats: { Domains: output.length } };
+  const convert = mode.startsWith('Unicode') ? labelToAscii : label => /^xn--/i.test(label) ? punycodeDecodeLabel(label) : label;
+  let fromAddress = false;
+  const output = input.trim().split(/\s+/).filter(Boolean).map(word => {
+    const host = addressHost(word);
+    fromAddress ||= host !== null;
+    return convertDomain(host ?? word, convert);
+  });
+  const result = { text: output.join('\n'), stats: { Domains: output.length } };
+  return fromAddress ? { ...result, note: 'Only the domain name of each full address was converted.' } : result;
 });
 const confusables = new Map(Object.entries({
   'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'і': 'i', 'ј': 'j', 'ѕ': 's', 'һ': 'h',
@@ -1287,8 +1407,13 @@ function skipBalanced(value, index, open, close) {
   }
   return value.length;
 }
+// Escapes and strings are kept, so that "/*" inside them is not taken for a comment.
+const withoutComments = css => css.replace(/(\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*')|\/\*[^]*?(?:\*\/|$)/g, (all, kept) => kept || '');
+// The specificity of the most specific selector in a list.
+const mostSpecific = list => splitTopLevel(list).map(part => specificityOf(part)).sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2])[0] || [0, 0, 0];
 function specificityOf(selector) {
   const totals = [0, 0, 0];
+  const add = list => mostSpecific(list).forEach((count, i) => { totals[i] += count; });
   const isIdent = char => /[A-Za-z0-9_-]/.test(char) || char.codePointAt(0) >= 128;
   const readIdent = index => {
     let end = index;
@@ -1314,30 +1439,40 @@ function specificityOf(selector) {
       if (selector[i] === '(') {
         const close = skipBalanced(selector, i, '(', ')');
         const args = selector.slice(i + 1, close - 1);
-        if (!element && ['not', 'is', 'matches', 'has', 'global', 'local'].includes(name)) {
-          const best = splitTopLevel(args).map(part => specificityOf(part)).sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2])[0] || [0, 0, 0];
-          totals[0] += best[0]; totals[1] += best[1]; totals[2] += best[2];
-        } else if (element || pseudoElements.has(name)) totals[2]++;
-        else if (name !== 'where') totals[1]++;
+        if (!element && ['not', 'is', 'matches', 'has', 'global', 'local'].includes(name)) add(args);
+        else if (element || pseudoElements.has(name)) {
+          totals[2]++;
+          if (name === 'slotted') add(args);
+        } else if (name !== 'where') {
+          // These count as a class of their own, and their argument counts as well.
+          totals[1]++;
+          if (['host', 'host-context'].includes(name)) add(args);
+          const of = ['nth-child', 'nth-last-child'].includes(name) && /\sof\b([^]*)$/i.exec(args)?.[1];
+          if (of) add(of);
+        }
         i = close;
       } else if (element || pseudoElements.has(name)) totals[2]++;
       else totals[1]++;
     }
     else if (char === '*') i++;
-    else if (/[A-Za-z_-]/.test(char) || char.codePointAt(0) >= 128 || char === '\\') { totals[2]++; i = readIdent(i); }
+    else if (/[A-Za-z_-]/.test(char) || char.codePointAt(0) >= 128 || char === '\\') {
+      i = readIdent(i);
+      // In "svg|a" the name before the bar is a namespace, which does not count.
+      if (!(selector[i] === '|' && selector[i + 1] !== '|')) totals[2]++;
+    }
     else i++;
   }
   return totals;
 }
 tools['css-specificity'] = tool('Calculate CSS selector specificity (a, b, c) for each selector.', [text('input', 'CSS selectors, one per line or a comma list', '#nav .item:hover > a[href^="/"]\nul li.active::before')], ({ input }) => {
-  const selectors = input.split('\n').flatMap(line => splitTopLevel(line)).map(value => value.trim()).filter(Boolean);
+  const selectors = withoutComments(input).split('\n').flatMap(line => splitTopLevel(line)).map(value => value.trim()).filter(Boolean);
   if (!selectors.length) throw new Error('Enter at least one selector.');
   const rows = selectors.map(selector => {
     const [a, b, c] = specificityOf(selector);
     return [selector, a, b, c, `${a}-${b}-${c}`];
   });
   const winner = rows.reduce((best, row) => (row[1] - best[1] || row[2] - best[2] || row[3] - best[3]) > 0 ? row : best, rows[0]);
-  return { stats: { Selectors: rows.length, Highest: winner[0] }, table: { headers: ['Selector', 'IDs (a)', 'Classes (b)', 'Elements (c)', 'Specificity'], rows }, note: ':where() contributes nothing. :not(), :is(), and :has() take the most specific argument.' };
+  return { stats: { Selectors: rows.length, Highest: winner[0] }, table: { headers: ['Selector', 'IDs (a)', 'Classes (b)', 'Elements (c)', 'Specificity'], rows }, note: ':where() contributes nothing. :not(), :is(), and :has() take the most specific argument. :nth-child(… of …), :host() and ::slotted() add it to their own.' };
 });
 const tailwindOrder = [
   /^(container)$/, /^(static|fixed|absolute|relative|sticky)$/, /^(visible|invisible|collapse)$/, /^z-/, /^(block|inline-block|inline|flex|inline-flex|table|grid|inline-grid|contents|list-item|hidden)$/,
@@ -1348,19 +1483,23 @@ const tailwindOrder = [
   /^fill-/, /^stroke-/, /^object-/, /^p-/, /^shadow/, /^opacity-/, /^mix-blend-/, /^blur/, /^brightness/, /^contrast/, /^drop-shadow/, /^grayscale/, /^invert/, /^sepia/,
   /^ring/, /^outline/, /^translate-/, /^rotate-/, /^scale/, /^transform/, /^transition/, /^duration-/, /^ease-/, /^delay-/, /^animate-/, /^cursor-/, /^select-/, /^pointer-events-/, /^resize/, /^scroll-/, /^appearance-/,
 ];
+// "md:hover:p-4" as its variants and utility. A colon inside brackets belongs to an arbitrary value.
+const tailwindParts = token => splitTopLevel(token, ':');
 const tailwindRank = token => {
-  const base = token.split(':').at(-1).replace(/^-/, '');
+  const base = tailwindParts(token).at(-1).replace(/^-/, '');
   const index = tailwindOrder.findIndex(pattern => pattern.test(base));
   return index < 0 ? 90 : index;
 };
 function tailwindFamily(token) {
-  const variants = token.split(':').slice(0, -1).join(':');
-  const base = token.split(':').at(-1).replace(/^-/, '');
+  const parts = tailwindParts(token);
+  const variants = parts.slice(0, -1).join(':');
+  const base = parts.at(-1).replace(/^-/, '');
   const families = [
     [/^m([trblxyse])?-/, match => 'margin' + (match[1] || '')], [/^p([trblxyse])?-/, match => 'padding' + (match[1] || '')],
     [/^(min-w|max-w|min-h|max-h|w|h|size)-/, match => match[1]], [/^text-(left|center|right|justify|start|end)$/, () => 'text-align'],
     [/^text-(xs|sm|base|lg|xl|[0-9]+xl)$/, () => 'font-size'], [/^font-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/, () => 'font-weight'],
-    [/^gap-/, () => 'gap'], [/^rounded($|-)/, () => 'rounded'], [/^opacity-/, () => 'opacity'], [/^justify-/, () => 'justify'], [/^items-/, () => 'items'],
+    [/^gap(-[xy])?-/, match => 'gap' + (match[1] || '')], [/^rounded(-(?:tl|tr|br|bl|ss|se|ee|es|t|r|b|l|s|e))?(?=$|-)/, match => 'rounded' + (match[1] || '')],
+    [/^opacity-/, () => 'opacity'], [/^justify-(items|self)-/, match => 'justify-' + match[1]], [/^justify-/, () => 'justify'], [/^items-/, () => 'items'],
     [/^flex-(row|col|row-reverse|col-reverse)$/, () => 'flex-direction'], [/^bg-(fixed|local|scroll)$/, () => 'bg-attachment'],
   ];
   for (const [pattern, key] of families) {
@@ -1447,72 +1586,60 @@ tools['regex-generator'] = tool('Infer a regular expression from positive (+) an
   const falsePositives = negatives.filter(value => regex.test(value)).length;
   return { stats: { Positives: positives.length, 'Positives matched': matched, 'Negatives matched (bad)': falsePositives }, text: pattern, note: 'Inferred from ' + positives.length + ' positive and ' + negatives.length + ' negative examples. Unseen inputs may differ.' };
 });
+// What a group starts with. A label is a text, or null for a group that captures.
+const regexGroups = [
+  [/^\(\?:/, 'Non-capturing group'], [/^\(\?=/, 'Positive lookahead'], [/^\(\?!/, 'Negative lookahead'], [/^\(\?<=/, 'Positive lookbehind'], [/^\(\?<!/, 'Negative lookbehind'],
+  [/^\(\?P?<([^<>=!()]*)>/, null], [/^\(\?>/, 'Atomic group (not supported by JavaScript)'], [/^\(\?#[^)]*\)?/, 'Comment (not supported by JavaScript)'],
+  [/^\(\?[a-z]*(?:-[a-z]*)?:/, 'Non-capturing group with its own flags'], [/^\(\?[a-z-]+\)/, 'Flags for the rest of the pattern (not supported by JavaScript)'],
+  [/^\(\?/, 'Group with a prefix that is not known'], [/^\(/, null],
+];
+const regexEscapes = { d: 'digit [0-9]', D: 'non-digit', w: 'word character [A-Za-z0-9_]', W: 'non-word character', s: 'whitespace', S: 'non-whitespace', b: 'word boundary', B: 'non-word boundary', n: 'newline', t: 'tab', r: 'carriage return', f: 'form feed', v: 'vertical tab', 0: 'the NUL character' };
+function regexEscape(rest) {
+  let match;
+  if ((match = /^\\k<([^>]*)>/.exec(rest))) return [match[0], `Backreference to the group named ${match[1]}`];
+  if ((match = /^\\([1-9]\d*)/.exec(rest))) return [match[0], `Backreference to group ${match[1]}`];
+  if ((match = /^\\([pP])\{([^}]*)\}/.exec(rest))) return [match[0], `${match[1] === 'p' ? 'A' : 'Any character but a'} character with the Unicode property ${match[2]} (needs the u or v flag)`];
+  if ((match = /^\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2}))/.exec(rest))) return [match[0], 'The character U+' + (match[1] || match[2] || match[3]).toUpperCase().padStart(4, '0')];
+  if ((match = /^\\c([A-Za-z])/.exec(rest))) return [match[0], `The control character Ctrl+${match[1].toUpperCase()}`];
+  const next = rest[1] || '';
+  return ['\\' + next, regexEscapes[next] || `Literal "${next}"`];
+}
 tools['regex-explainer'] = tool('Explain the common tokens in a regular expression.', [text('input', 'Regular expression', '^(\\w+)@([\\w.]+)\\.(com|org)$')], ({ input }) => {
   const pattern = input;
   const rows = [];
   let groups = 0, alternations = 0, quantifiers = 0;
   for (let i = 0; i < pattern.length;) {
-    const char = pattern[i];
-    if (char === '\\') {
-      const next = pattern[i + 1] || '';
-      const meanings = { d: 'digit [0-9]', D: 'non-digit', w: 'word character [A-Za-z0-9_]', W: 'non-word character', s: 'whitespace', S: 'non-whitespace', b: 'word boundary', B: 'non-word boundary', n: 'newline', t: 'tab', r: 'carriage return' };
-      if (/[1-9]/.test(next)) rows.push(['\\' + next, `Backreference to group ${next}`]);
-      else if (meanings[next]) rows.push(['\\' + next, meanings[next]]);
-      else rows.push(['\\' + next, 'Literal "' + next + '"']);
-      i += 2;
-    } else if (char === '[') {
-      let end = i + 1;
-      if (pattern[end] === '^') end++;
-      if (pattern[end] === ']') end++;
-      while (end < pattern.length && pattern[end] !== ']') { if (pattern[end] === '\\') end++; end++; }
-      const body = pattern.slice(i + 1, end);
-      rows.push([pattern.slice(i, end + 1), 'Character class ' + body]);
-      i = end + 1;
+    const rest = pattern.slice(i), char = rest[0];
+    let token = char, meaning = `Literal "${char}"`, match;
+    if (char === '\\') [token, meaning] = regexEscape(rest);
+    else if (char === '[') {
+      let end = rest[1] === '^' ? 2 : 1;
+      while (end < rest.length && rest[end] !== ']') end += rest[end] === '\\' ? 2 : 1;
+      token = rest.slice(0, end + 1);
+      meaning = 'Character class ' + rest.slice(1, end);
     } else if (char === '(') {
-      groups++;
-      let label = 'Capturing group ' + groups;
-      if (pattern.startsWith('(?:', i)) label = 'Non-capturing group';
-      else if (pattern.startsWith('(?=', i)) label = 'Positive lookahead';
-      else if (pattern.startsWith('(?!', i)) label = 'Negative lookahead';
-      else if (pattern.startsWith('(?<=', i)) label = 'Positive lookbehind';
-      else if (pattern.startsWith('(?<!', i)) label = 'Negative lookbehind';
-      else if (pattern.startsWith('(?<', i)) label = 'Named group';
-      else if (pattern.startsWith('(?', i)) label = 'Group with flags';
-      rows.push(['(', label]);
-      i++;
-    } else if (char === '*') { rows.push(['*', 'Zero or more of the previous token']); quantifiers++; i++; if (pattern[i] === '?') { rows.push(['*?', 'Lazy zero or more']); i++; } }
-    else if (char === '+') { rows.push(['+', 'One or more of the previous token']); quantifiers++; i++; if (pattern[i] === '?') { rows.push(['+?', 'Lazy one or more']); i++; } }
-    else if (char === '?') { rows.push(['?', 'Zero or one of the previous token (optional)']); quantifiers++; i++; }
-    else if (char === '{') {
-      const match = pattern.slice(i).match(/^\{(\d+)(?:,(\d*))?\}/);
-      if (match) { rows.push([match[0], match[2] === undefined ? `Exactly ${match[1]} of the previous token` : `Between ${match[1]} and ${match[2] || 'unbounded'} of the previous token`]); quantifiers++; i += match[0].length; }
-      else { rows.push(['{', 'Literal "{"']); i++; }
-    } else if (char === '|') { rows.push(['|', 'Alternation: match the left or right side']); alternations++; i++; }
-    else if (char === '^') { rows.push(['^', 'Start of string (or line in multiline mode)']); i++; }
-    else if (char === '$') { rows.push(['$', 'End of string (or line in multiline mode)']); i++; }
-    else if (char === '.') { rows.push(['.', 'Any character except newline']); i++; }
-    else if (char === ')') { rows.push([')', 'End of group']); i++; }
-    else { rows.push([char, `Literal "${char}"`]); i++; }
+      const [prefix, label] = regexGroups.find(([start]) => start.test(rest));
+      match = prefix.exec(rest);
+      token = match[0];
+      meaning = label ?? (match[1] === undefined ? `Capturing group ${++groups}` : `Named group ${match[1]}, capturing group ${++groups}`);
+    } else if ((match = /^(?:([*+?])|\{(\d+)(,(\d*))?\})(\??)/.exec(rest))) {
+      const [all, sign, from, comma, to, lazy] = match;
+      token = all;
+      meaning = (sign ? { '*': 'Zero or more of the previous token', '+': 'One or more of the previous token', '?': 'Zero or one of the previous token (optional)' }[sign]
+        : comma === undefined ? `Exactly ${from} of the previous token` : `Between ${from} and ${to || 'unbounded'} of the previous token`) + (lazy ? ', as few as possible (lazy)' : '');
+      quantifiers++;
+    } else if (char === '|') { meaning = 'Alternation: match the left or right side'; alternations++; }
+    else if (char === '^') meaning = 'Start of string (or line in multiline mode)';
+    else if (char === '$') meaning = 'End of string (or line in multiline mode)';
+    else if (char === '.') meaning = 'Any character except newline';
+    else if (char === ')') meaning = 'End of group';
+    rows.push([token, meaning]);
+    i += token.length;
   }
-  return { stats: { Groups: groups, Alternations: alternations, Quantifiers: quantifiers }, table: { headers: ['Token', 'Meaning'], rows }, note: 'This explains the most common tokens. Full parsing (prohibited backreferences, nested class set operations) is out of scope.' };
+  let invalid = '';
+  try { new RegExp(pattern); } catch (error) { invalid = ` JavaScript does not accept this pattern: ${error.message}.`; }
+  return { stats: { Groups: groups, Alternations: alternations, Quantifiers: quantifiers }, table: { headers: ['Token', 'Meaning'], rows }, note: 'This explains the most common tokens. Full parsing (prohibited backreferences, nested class set operations) is out of scope.' + invalid };
 });
-const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-function expandCronField(field, min, max) {
-  if (field === '*') return null;
-  const values = new Set();
-  for (const part of field.split(',')) {
-    const [range, stepText] = part.split('/');
-    const step = stepText ? Number(stepText) : 1;
-    let lo = min, hi = max;
-    if (range !== '*') {
-      const [a, b] = range.split('-').map(Number);
-      lo = a;
-      hi = b === undefined ? (stepText ? max : a) : b;
-    }
-    for (let value = lo; value <= hi; value += step) values.add(value);
-  }
-  return [...values].sort((a, b) => a - b);
-}
 tools['wasm-inspector'] = tool('Inspect a WebAssembly binary: sections, imports, exports, and function types.', [files('.wasm', false, 'Choose a .wasm file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'WebAssembly file');
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -1573,39 +1700,110 @@ tools['wasm-inspector'] = tool('Inspect a WebAssembly binary: sections, imports,
   ];
   return { stats: { Sections: sections, Types: types.length, Imports: imports.length, Functions: definedFunctions, Exports: exportsList.length, Memories: memories, Globals: globals }, table: { headers: ['Export', 'Kind', 'Index'], rows: exportsList.map(entry => [entry.name, entry.kind, entry.index]) }, text: lines.join('\n') };
 });
-tools['cron-systemd-translator'] = tool('Translate between cron expressions and systemd OnCalendar values.', [choice('mode', 'Direction', ['Cron to systemd', 'Systemd to cron']), text('input', 'Expression', '30 3 * * 1')], ({ mode, input }) => {
-  if (mode === 'Cron to systemd') {
-    const fields = input.trim().split(/\s+/);
-    if (fields.length !== 5) throw new Error('Enter a five-field cron expression: minute hour day-of-month month day-of-week.');
-    const [minute, hour, dom, month, dow] = fields;
-    const format = (field, min, max) => {
-      if (field === '*') return '*';
-      const values = expandCronField(field, min, max);
-      return values.join(',');
-    };
-    const minutes = format(minute, 0, 59);
-    const hours = format(hour, 0, 23);
-    const dayOfMonth = format(dom, 1, 31);
-    const months = format(month, 1, 12);
-    let dowText = '';
-    if (dow !== '*') {
-      const days = expandCronField(dow, 0, 7).map(day => weekdayNames[day % 7]);
-      dowText = [...new Set(days)].join(',') + ' ';
-    }
-    const out = `${dowText}*-${months}-${dayOfMonth} ${hours}:${minutes}`;
-    return { text: out, note: 'Months by name (jan, feb) and steps on months are expanded or approximated. Check weekday numbering: cron 0 and 7 are both Sunday.' };
+const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+function cronToSystemd(input) {
+  const { minute, hour, day, month, weekday } = cronSchedule(input);
+  const list = (field, count) => field.values.length === count ? '*' : field.values.join(',');
+  const time = `${list(hour, 24)}:${list(minute, 60)}`, months = list(month, 12), days = list(day, 31);
+  const names = weekday.values.length === 7 ? '' : weekday.values.map(value => weekdayNames[value]).join(',') + ' ';
+  const notes = ['Names, ranges and steps are expanded into lists. Cron 0 and 7 are both Sunday.'];
+  // Cron runs on either day when neither day field starts with *. systemd needs both in one line, so there are two.
+  if (!day.any && !weekday.any) {
+    if (days === '*' || !names) return { text: `*-${months}-* ${time}`, note: notes[0] };
+    notes.unshift('Cron runs the job when either the day of the month or the weekday matches, so there are two OnCalendar= lines. Put both into the [Timer] section.');
+    return { text: `OnCalendar=*-${months}-${days} ${time}\nOnCalendar=${names}*-${months}-* ${time}`, note: notes.join(' ') };
   }
-  const value = input.trim();
-  const named = { daily: '0 0 * * *', weekly: '0 0 * * 1', monthly: '0 0 1 * *', yearly: '0 0 1 1 *', hourly: '0 * * * *', minutely: '* * * * *' };
-  if (named[value.toLowerCase()]) return { text: named[value.toLowerCase()] };
-  const match = value.match(/^(?:(\w{3}(?:,\w{3})*)\s+)?(?:(\d{4}|\*)-(\d{2}|\*)-(\d{2}|\*)\s+)?(\d{1,2}|\*):(\d{1,2}|\*)/);
-  if (!match) throw new Error('Unsupported OnCalendar form. Try daily, weekly, monthly, or "Mon *-*-* 02:30".');
-  const [, days, , month, dom, hour, minute] = match;
-  const dowField = days ? days.split(',').map(day => weekdayNames.findIndex(name => name.toLowerCase() === day.toLowerCase())).join(',') : '*';
-  if (days && dowField.includes('-1')) throw new Error('Unknown weekday name in the expression.');
-  const cron = `${minute} ${hour} ${dom} ${month} ${dowField}`;
-  return { text: cron, note: 'Seconds in the systemd value are dropped; cron has no seconds field.' };
-});
+  return { text: `${names}*-${months}-${days} ${time}`, note: notes[0] };
+}
+// The forms of systemd.time(7) that have a meaning in cron. Everything else is refused with the reason.
+const calendarShorthands = { minutely: '*-*-* *:*', hourly: '*-*-* *:00', daily: '*-*-* 00:00', weekly: 'Mon *-*-* 00:00', monthly: '*-*-01 00:00', quarterly: '*-01,04,07,10-01 00:00', semiannually: '*-01,07-01 00:00', yearly: '*-01-01 00:00', annually: '*-01-01 00:00' };
+const calendarDays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+// Weekdays as cron numbers. systemd counts a range from Monday to Sunday.
+function calendarWeekdays(spec) {
+  const values = new Set();
+  for (const item of spec.split(',')) {
+    const ends = item.toLowerCase().split(/\.\.|-/).map(name => calendarDays.findIndex(day => day === name || day.slice(0, 3) === name));
+    if (ends.length > 2 || ends.includes(-1) || ends.at(-1) < ends[0]) throw new Error(`"${item}" is not a weekday or a range of weekdays. Write Mon, Mon,Fri or Mon..Fri. A range runs from Monday towards Sunday.`);
+    for (let day = ends[0]; day <= ends.at(-1); day++) values.add((day + 1) % 7);
+  }
+  return [...values].sort((a, b) => a - b);
+}
+// One part of a date or time: values, ranges such as 1..5, lists, and repetitions such as 0/15.
+function calendarValues(spec, name, min, max) {
+  const fail = why => new Error(`The ${name} "${spec}" cannot be read: ${why}.`);
+  const values = new Set();
+  for (const item of spec.split(',')) {
+    const match = /^(?:(\*)|(\d+)(?:\.\.(\d+))?(?:\/(\d+))?)$/.exec(item);
+    if (!match) throw fail(/^\*\/\d+$/.test(item) ? `systemd writes "every ${item.slice(2)}" as ${min}/${item.slice(2)}` : `write numbers, ranges such as ${min}..${min + 5} or steps such as ${min}/5`);
+    const [, any, from, to, step = '1'] = match;
+    const first = any ? min : Number(from), last = any || (to === undefined && match[4] !== undefined) ? max : Number(to ?? from);
+    if (first < min || first > max || last > max) throw fail(`values go from ${min} to ${max}`);
+    if (last < first) throw fail(`the range ${from}..${to} runs backwards`);
+    if (!Number(step)) throw fail('the step must be above 0');
+    for (let value = first; value <= last; value += Number(step)) values.add(value);
+  }
+  return [...values].sort((a, b) => a - b);
+}
+function readOnCalendar(line) {
+  let value = line.trim().replace(/^OnCalendar\s*=\s*/i, '');
+  const [first, ...after] = value.split(/\s+/), short = calendarShorthands[first.toLowerCase()];
+  if (short) value = [short, ...after].join(' ');
+  const parts = value.split(/\s+/);
+  const weekdayPart = /^[a-z]/i.test(parts[0]) ? parts.shift() : '';
+  const datePart = parts[0] && !parts[0].includes(':') && /[-~]/.test(parts[0]) ? parts.shift() : '*-*-*';
+  const timePart = parts[0]?.includes(':') ? parts.shift() : '00:00';
+  if (parts.length) {
+    if (/^[a-z]/i.test(parts[0])) throw new Error(`A crontab line cannot name a time zone such as ${parts[0]}. Translate the value without it, and set the time zone for cron, for example with CRON_TZ=${parts[0]} where your cron supports it.`);
+    throw new Error(`"${line.trim()}" is not an OnCalendar value. Try daily, weekly, monthly or "Mon *-*-* 02:30".`);
+  }
+  if (datePart.includes('~')) throw new Error('Cron cannot count days from the end of the month, so "~" cannot be expressed.');
+  const date = datePart.split('-'), time = timePart.split(':');
+  if (date.length < 2 || date.length > 3 || time.length > 3) throw new Error(`"${line.trim()}" is not an OnCalendar value. Write the date as *-*-* and the time as 02:30.`);
+  if (date.length === 3 && date.shift() !== '*') throw new Error(`Cron has no year field, so the year in "${datePart}" cannot be expressed. Write * for the year.`);
+  const [hours, minutes, seconds = '00'] = time;
+  if (!/^0{1,2}(\.0*)?$/.test(seconds)) throw new Error(`Cron starts jobs at second 0 only, so the seconds "${seconds}" cannot be expressed. Leave them out or write :00.`);
+  const job = {
+    weekday: weekdayPart ? calendarWeekdays(weekdayPart) : [0, 1, 2, 3, 4, 5, 6],
+    month: calendarValues(date[0], 'month', 1, 12), day: calendarValues(date[1], 'day', 1, 31),
+    hour: calendarValues(hours, 'hour', 0, 23), minute: calendarValues(minutes, 'minute', 0, 59),
+  };
+  if (job.weekday.length < 7 && job.day.length < 31) throw new Error('systemd runs this only on days that match both the weekday and the day of the month. Cron runs a job when either of them matches, so it cannot express this. Run it on the weekday and check the date inside the command.');
+  return job;
+}
+// A cron field for a sorted list of values. "*/n" counts as * when cron combines the two day fields, so star: false avoids it.
+function cronList(values, min, max, star = true) {
+  if (values.length === max - min + 1) return '*';
+  const step = values[1] - values[0];
+  if (values.length > 2 && step > 1 && values.every((value, i) => value === values[0] + i * step))
+    return star && values[0] === min && values.at(-1) + step > max ? '*/' + step : `${values[0]}-${values.at(-1)}/${step}`;
+  const runs = [];
+  for (const value of values) { if (runs.at(-1)?.at(-1) === value - 1) runs.at(-1).push(value); else runs.push([value]); }
+  return runs.map(run => run.length > 2 ? `${run[0]}-${run.at(-1)}` : run.join(',')).join(',');
+}
+function systemdToCron(input) {
+  const given = lines(input).filter(line => line.trim() && !line.trim().startsWith('#'));
+  if (!given.length) throw new Error('Enter an OnCalendar value, such as "Mon *-*-* 02:30".');
+  // Lines for the same months and times become one crontab line, so that the command does not start twice.
+  const jobs = new Map();
+  for (const job of given.map(readOnCalendar)) {
+    const time = [cronList(job.minute, 0, 59), cronList(job.hour, 0, 23)].join(' '), month = cronList(job.month, 1, 12);
+    const key = time + ' ' + month;
+    if (!jobs.has(key)) jobs.set(key, { time, month, every: false, days: new Set(), weekdays: new Set() });
+    const merged = jobs.get(key);
+    if (job.day.length < 31) job.day.forEach(value => merged.days.add(value));
+    else if (job.weekday.length < 7) job.weekday.forEach(value => merged.weekdays.add(value));
+    else merged.every = true;
+  }
+  const sorted = set => [...set].sort((a, b) => a - b);
+  const cron = [...jobs.values()].map(({ time, month, every, days, weekdays }) => {
+    const all = every || days.size === 31 || weekdays.size === 7;
+    const day = all || !days.size ? '*' : cronList(sorted(days), 1, 31, !weekdays.size);
+    const weekday = all || !weekdays.size ? '*' : cronList(sorted(weekdays), 0, 6, false);
+    return `${time} ${day} ${month} ${weekday}`;
+  });
+  return { text: cron.join('\n'), note: 'Cron starts jobs at second 0, in the time zone of the cron service.' + (cron.length > 1 ? ' Where two of these lines name the same minute, cron starts the command for each, and systemd only once.' : '') };
+}
+tools['cron-systemd-translator'] = tool('Translate between cron expressions and systemd OnCalendar values.', [choice('mode', 'Direction', ['Cron to systemd', 'Systemd to cron']), text('input', 'Expression', '30 3 * * 1')], ({ mode, input }) => mode === 'Cron to systemd' ? cronToSystemd(input) : systemdToCron(input));
 tools['git-command-builder'] = tool('Build a git command from an operation and options.', [choice('operation', 'Operation', ['Create branch', 'Switch branch', 'Commit', 'Push', 'Pull', 'Log', 'Stash push', 'Worktree add']), field('branch', 'Branch', 'feat/new-thing'), field('message', 'Commit message (for Commit and Stash)', 'Add the thing'), field('remote', 'Remote', 'origin'), field('path', 'Path (for Worktree)', '../new-thing'), toggle('all', 'Include all changes (-a) / force (-f)', false)], ({ operation, branch, message, remote, path, all }) => {
   const name = unquoted(branch.trim()), needs = { 'Create branch': name, 'Switch branch': name, 'Worktree add': path.trim() }[operation];
   if (['Push', 'Pull'].includes(operation) && name && !unquoted(remote.trim())) throw new Error('Enter a remote, such as origin, or leave the branch empty too.');

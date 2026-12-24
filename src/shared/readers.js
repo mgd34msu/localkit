@@ -109,7 +109,7 @@ export function readCronField(input, field) {
     if (ends?.length > 2) throw fail(`${shown(range)} has more than one -`);
     const from = ends ? one(ends[0]) : field.min;
     const last = field.name === 'weekday' ? 6 : field.max;
-    let to = !ends ? last : ends.length === 2 ? one(ends[1]) : stepText === undefined ? from : last;
+    let to = !ends ? last : ends.length === 2 ? one(ends[1]) : stepText === undefined ? from : Math.max(from, last);
     if (field.name === 'weekday' && ends?.length === 2 && to === 0 && from > 0) to = 7; // FRI-SUN
     if (ends?.length === 2 && to < from) throw fail(`the range ${range} runs backwards`);
     for (let value = from; value <= to; value += Number(stepText || 1)) values.add(field.name === 'weekday' ? value % 7 : value);
