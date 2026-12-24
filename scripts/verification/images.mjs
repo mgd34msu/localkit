@@ -310,6 +310,10 @@ export async function verifyImages(id, exports, values, fixture, origin) {
   if (same.has(id) && source && !['gif-to-png', 'avif-to-png'].includes(id)) {
     closeColor(sampleImage(bytes, 120, 100), sampleImage(source, 120, 100), id === 'webp-to-png' ? 8 : 2);
   }
+  if (id === 'psd-to-png') {
+    closeColor(sampleImage(bytes, 5, 5), [255, 0, 0, 255]);
+    closeColor(sampleImage(bytes, 20, 20), [127, 0, 128, 255]);
+  }
   if (id === 'image-crop') closeColor(sampleImage(bytes, 5, 5), sampleImage(source, 35, 55));
   if (id === 'image-rotate') closeColor(sampleImage(bytes, 220, 25), sampleImage(source, 25, 35));
   if (id === 'image-flip') closeColor(sampleImage(bytes, 25, 25), sampleImage(source, 25, 230));

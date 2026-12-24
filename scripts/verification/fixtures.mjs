@@ -193,11 +193,12 @@ export async function makeFixtures(directory) {
       for (let i = 0; i < w * h; i++) { data[i * 4] = r; data[i * 4 + 1] = g; data[i * 4 + 2] = b; data[i * 4 + 3] = a; }
       return { width: w, height: h, data };
     };
+    // ag-psd writes the first child as the bottom layer, although its README says the opposite. The file gets no merged picture.
     const psdBytes = writePsd({
       width: 40, height: 40,
       children: [
-        { name: 'TopBlue', left: 10, top: 10, width: 20, height: 20, opacity: 0.5, imageData: solid(20, 20, [0, 0, 255, 255]) },
         { name: 'BottomRed', left: 0, top: 0, width: 40, height: 40, opacity: 1, imageData: solid(40, 40, [255, 0, 0, 255]) },
+        { name: 'TopBlue', left: 10, top: 10, width: 20, height: 20, opacity: 0.5, imageData: solid(20, 20, [0, 0, 255, 255]) },
       ],
     }, { generateThumbnail: false });
     await writeFile(path('sample.psd'), Buffer.from(psdBytes));

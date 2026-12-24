@@ -1,17 +1,16 @@
 import { icon } from './icons.js';
 import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { drawFiltered, imageBlob, isOpaque } from './shared/canvas.js';
+import { PIXEL_BLENDS, blendPixels, psdNotes, readPsdFile, trimPixels, writePsdFile } from './shared/psd.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
-// clone/heal, adjustments, pixel filters, history. Document model: doc-size
-// raster layer canvases plus vector text/shape descriptors, composited
-// bottom-to-top onto the stage.
+// clone/heal, adjustments, pixel filters, history. Document model: raster
+// layer canvases plus vector text/shape descriptors, composited bottom-to-top
+// onto the stage. Raster canvases are doc-size, except layers from a PSD: they
+// keep their own size and offset until bakeOffset() makes them doc-size.
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const cloneCanvas = src => { const c = mkCanvas(src.width, src.height); c.getContext('2d').drawImage(src, 0, 0); return c; };
-const BLENDS = ['source-over', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'];
-const PSD_BLEND_FROM = { normal: 'source-over', 'pass through': 'source-over', 'color dodge': 'color-dodge', 'linear dodge': 'color-dodge', 'color burn': 'color-burn', 'linear burn': 'color-burn', 'hard light': 'hard-light', 'soft light': 'soft-light', 'vivid light': 'hard-light', 'pin light': 'hard-light', 'linear light': 'hard-light', 'hard mix': 'hard-light' };
-const psdBlendToEditor = mode => PSD_BLEND_FROM[String(mode || '').toLowerCase()] || (BLENDS.includes(mode) ? mode : 'source-over');
-const editorBlendToPsd = blend => blend === 'source-over' ? 'normal' : String(blend || 'source-over').replace(/-/g, ' ');
-const BLEND_LABELS = { 'source-over': 'Normal', 'color-dodge': 'Color dodge', 'color-burn': 'Color burn', 'hard-light': 'Hard light', 'soft-light': 'Soft light' };
+const BLENDS = ['source-over', 'dissolve', 'darken', 'multiply', 'color-burn', 'linear-burn', 'darker-color', 'lighten', 'screen', 'color-dodge', 'linear-dodge', 'lighter-color', 'overlay', 'soft-light', 'hard-light', 'vivid-light', 'linear-light', 'pin-light', 'hard-mix', 'difference', 'exclusion', 'subtract', 'divide', 'hue', 'saturation', 'color', 'luminosity'];
+const blendLabel = blend => blend === 'source-over' ? 'Normal' : blend === 'linear-dodge' ? 'Linear dodge (add)' : blend[0].toUpperCase() + blend.slice(1).replaceAll('-', ' ');
 const DEFAULT_FILTER = () => ({ brightness: 100, contrast: 100, saturation: 100, hue: 0, blur: 0, gray: 0, sepia: 0, invert: false });
 const filterString = f => filterIsDefault(f) ? '' : `brightness(${f.brightness}%) contrast(${f.contrast}%) saturate(${f.saturation}%) hue-rotate(${f.hue}deg) blur(${f.blur}px) grayscale(${f.gray}%) sepia(${f.sepia}%)${f.invert ? ' invert(100%)' : ''}`;
 const filterIsDefault = f => f.brightness === 100 && f.contrast === 100 && f.saturation === 100 && f.hue === 0 && f.blur === 0 && f.gray === 0 && f.sepia === 0 && !f.invert;
@@ -273,6 +272,20 @@ export function mountImageEditor(host) {
     } else if (l.kind === 'text') drawTextInto(ctx, l);
     else if (l.kind === 'shape') drawShapeInto(ctx, l);
   };
+  // Blend modes that Photoshop has and a canvas does not are calculated pixel by pixel. A small layer needs only its
+  // own area, but filters and transforms can draw outside it, and the speckle of Dissolve starts at the document's corner.
+  const drawPixelBlend = (ctx, l) => {
+    const small = l.kind === 'raster' && l.canvas && !l._tf && filterIsDefault(l.filter) && l.blend !== 'dissolve';
+    const [x, y, right, bottom] = small ? [Math.max(0, Math.floor(l.x)), Math.max(0, Math.floor(l.y)), Math.min(doc.w, Math.ceil(l.x + l.canvas.width)), Math.min(doc.h, Math.ceil(l.y + l.canvas.height))] : [0, 0, doc.w, doc.h];
+    const w = right - x, h = bottom - y;
+    if (w <= 0 || h <= 0) return;
+    const frame = mkCanvas(w, h).getContext('2d', { willReadFrequently: true });
+    frame.translate(-x, -y);
+    renderLayerInto(frame, l);
+    const below = ctx.getImageData(x, y, w, h);
+    blendPixels(below, frame.getImageData(0, 0, w, h), { opacity: l.opacity, blend: l.blend });
+    ctx.putImageData(below, x, y);
+  };
   const checker = (ctx, w, h) => {
     ctx.fillStyle = '#171a17';
     ctx.fillRect(0, 0, w, h);
@@ -291,6 +304,7 @@ export function mountImageEditor(host) {
     cctx.clearRect(0, 0, doc.w, doc.h);
     for (const l of layers) {
       if (!l.visible || l.opacity <= 0) continue;
+      if (PIXEL_BLENDS.includes(l.blend)) { drawPixelBlend(cctx, l); continue; }
       cctx.save();
       cctx.globalAlpha = l.opacity;
       cctx.globalCompositeOperation = l.blend;
@@ -437,6 +451,15 @@ export function mountImageEditor(host) {
     render();
     renderLayers();
   };
+  const reverseLayers = () => {
+    if (layers.length < 2) { say('Reversing the order needs at least two layers.'); return; }
+    if (layers.some(l => l.locked)) { say('A layer is locked in position. Unlock it to reorder.'); return; }
+    pushHistory('Reverse layer order');
+    layers.reverse();
+    render();
+    renderLayers();
+    say('Layer order reversed.');
+  };
   const duplicateLayer = l => {
     if (!l) return;
     pushHistory('Duplicate layer');
@@ -515,7 +538,7 @@ export function mountImageEditor(host) {
     const box = $('[data-layer-props]');
     const l = active();
     if (!l) { box.innerHTML = `<div class="dock-head"><span class="dock-title">Layer</span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Layer panel">${icon('down', 15)}</button></div><div class="dock-body"><p class="muted">No layer selected.</p></div>`; return; }
-    const blendOpts = BLENDS.map(b => `<option value="${b}" ${l.blend === b ? 'selected' : ''}>${BLEND_LABELS[b] || b}</option>`).join('');
+    const blendOpts = BLENDS.map(b => `<option value="${b}" ${l.blend === b ? 'selected' : ''}>${blendLabel(b)}</option>`).join('');
     let extra = '';
     if (l.kind === 'text') {
       extra = `<label>Text <input type="text" data-prop-text value="${l.text.str.replaceAll('"', '&quot;')}"></label>
@@ -595,12 +618,12 @@ export function mountImageEditor(host) {
       render(); renderLayers();
     });
   };
+  // Makes a raster layer doc-size with its pixels where they are shown, which every painting tool relies on.
   const bakeOffset = l => {
-    if (!l.canvas || (l.x === 0 && l.y === 0)) return;
-    const t = cloneCanvas(l.canvas);
-    const ctx = l.canvas.getContext('2d');
-    ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
-    ctx.drawImage(t, l.x, l.y);
+    if (!l.canvas || (l.x === 0 && l.y === 0 && l.canvas.width === doc.w && l.canvas.height === doc.h)) return;
+    const t = mkCanvas(doc.w, doc.h);
+    t.getContext('2d').drawImage(l.canvas, l.x, l.y);
+    l.canvas = t;
     l.x = 0;
     l.y = 0;
   };
@@ -1169,7 +1192,7 @@ export function mountImageEditor(host) {
   const MENUS = {
     File: [['New…', 'create'], ['Open image…', 'open'], ['Export…', 'export'], ['Canvas size…', 'canvas-size'], ['Flatten image', 'flatten']],
     Edit: [['Undo', 'undo'], ['Redo', 'redo'], ['Reset to opened image', 'reset']],
-    Layer: [['Add image layer…', 'add-image'], ['Add text layer', 'add-text'], ['Add fill layer', 'add-fill'], ['Add blank layer', 'add-blank'], ['Duplicate layer', 'dup'], ['Delete layer', 'del'], ['Bring forward', 'forward'], ['Send backward', 'backward']],
+    Layer: [['Add image layer…', 'add-image'], ['Add text layer', 'add-text'], ['Add fill layer', 'add-fill'], ['Add blank layer', 'add-blank'], ['Duplicate layer', 'dup'], ['Delete layer', 'del'], ['Bring forward', 'forward'], ['Send backward', 'backward'], ['Reverse layer order', 'reverse-layers']],
     Select: [['Select all', 'sel-all'], ['Deselect', 'sel-none'], ['Invert selection', 'sel-invert'], ['Feather selection…', 'sel-feather']],
     Adjustment: [['Adjustments…', 'adjustments'], ['Apply adjustments to layer', 'apply-adjust'], ['Clear adjustments', 'clear-adjust']],
     View: [['Zoom to fit', 'zoom-fit'], ['Zoom 100%', 'zoom-100'], ['Zoom 200%', 'zoom-200'], ['Hand tool', 'hand']],
@@ -1199,6 +1222,7 @@ export function mountImageEditor(host) {
     else if (act === 'del') { if (activeId != null) clickSel('[data-layer-foot="del"]'); }
     else if (act === 'forward') { if (activeId != null) clickSel('[data-layer-foot="up"]'); }
     else if (act === 'backward') { if (activeId != null) clickSel('[data-layer-foot="down"]'); }
+    else if (act === 'reverse-layers') reverseLayers();
     else if (act === 'sel-all') clickSel('[data-sel-all]');
     else if (act === 'sel-none') clickSel('[data-sel-none]');
     else if (act === 'sel-invert') clickSel('[data-sel-invert]');
@@ -1635,30 +1659,18 @@ export function mountImageEditor(host) {
     say(`Loaded ${w}×${h}px. Studio tools on the left, layers on the right.`);
   };
   const loadPsdFile = async file => {
+    let psd;
+    // Reading a large file blocks the page, so the message has to be drawn first.
+    if (file.size > 4e6) { say(`Opening ${file.name}…`); await new Promise(resolve => setTimeout(resolve, 50)); }
+    try { psd = await readPsdFile(await file.arrayBuffer()); }
+    catch (error) { say(error.message); return; }
+    if (!psd.layers.length) { say(psdNotes(psd).join(' ')); return; }
     try {
-      const { readPsd } = await import('ag-psd');
-      const psd = readPsd(await file.arrayBuffer(), { useImageData: true });
-      if (!psd.width || !psd.height) throw new Error('Empty PSD.');
-      const flat = [];
-      const walk = nodes => { for (const node of nodes || []) { if (node.children) walk(node.children); else flat.push(node); } };
-      walk(psd.children);
-      flat.reverse(); // ag-psd lists top-to-bottom; the editor stacks bottom-to-top.
-      const imported = [];
-      let skipped = 0;
-      for (const node of flat) {
-        const nodeW = node.width ?? ((node.right ?? 0) - (node.left || 0));
-        const nodeH = node.height ?? ((node.bottom ?? 0) - (node.top || 0));
-        if (!node.imageData || !nodeW || !nodeH) { skipped++; continue; }
-        const c = mkCanvas(nodeW, nodeH);
-        c.getContext('2d').putImageData(node.imageData, 0, 0);
-        imported.push(rasterLayer(node.name || 'Layer', c, {
-          x: node.left || 0, y: node.top || 0,
-          opacity: node.opacity == null ? 1 : Math.max(0, Math.min(1, node.opacity > 1 ? node.opacity / 255 : node.opacity)),
-          blend: psdBlendToEditor(node.blendMode),
-          visible: !node.hidden,
-        }));
-      }
-      if (!imported.length) { say('That PSD has no readable raster layers.'); return; }
+      const imported = psd.layers.map(({ name, left, top, width, height, data, opacity, blend, visible }) => {
+        const c = mkCanvas(width, height);
+        if (width && height) c.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
+        return rasterLayer(name, c, { x: left, y: top, opacity, blend, visible });
+      });
       doc = { w: psd.width, h: psd.height };
       layers = imported;
       activeId = layers[layers.length - 1].id;
@@ -1673,8 +1685,8 @@ export function mountImageEditor(host) {
       renderLayers();
       renderProps();
       syncAdjustSliders();
-      say(`Loaded PSD ${doc.w}×${doc.h}px with ${layers.length} layer${layers.length === 1 ? '' : 's'}${skipped ? ` (${skipped} unreadable layer${skipped === 1 ? '' : 's'} skipped)` : ''}.`);
-    } catch { say('Could not read that PSD file.'); }
+      say([`Loaded PSD ${doc.w}×${doc.h}px with ${layers.length} layer${layers.length === 1 ? '' : 's'}.`, ...psdNotes(psd)].join(' '));
+    } catch { say('This PSD is too large to edit in this browser.'); }
   };
   const loadFile = async file => {
     if (/\.psd$/i.test(file.name) || (file.type || '').includes('photoshop')) { await loadPsdFile(file); return; }
@@ -1698,37 +1710,15 @@ export function mountImageEditor(host) {
     let filled = false;
     if (format === 'psd') {
       try {
-        const { writePsd } = await import('ag-psd');
-        const children = [];
-        // Editor layers stack bottom-to-top; PSD children are top-to-bottom.
-        for (let i = layers.length - 1; i >= 0; i--) {
-          const l = layers[i];
-          const frame = mkCanvas(doc.w, doc.h);
-          renderLayerInto(frame.getContext('2d'), l);
-          const data = frame.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, doc.w, doc.h);
-          let minX = doc.w; let minY = doc.h; let maxX = -1; let maxY = -1;
-          for (let y = 0; y < doc.h; y++) for (let x = 0; x < doc.w; x++) {
-            if (data.data[(y * doc.w + x) * 4 + 3] > 0) {
-              if (x < minX) minX = x;
-              if (x > maxX) maxX = x;
-              if (y < minY) minY = y;
-              if (y > maxY) maxY = y;
-            }
-          }
-          if (maxX < 0) continue;
-          const trimmed = mkCanvas(maxX - minX + 1, maxY - minY + 1);
-          trimmed.getContext('2d').putImageData(data, -minX, -minY);
-          children.push({
-            name: l.name || 'Layer',
-            left: minX, top: minY, width: trimmed.width, height: trimmed.height,
-            opacity: Math.max(0, Math.min(1, l.opacity ?? 1)),
-            blendMode: editorBlendToPsd(l.blend),
-            hidden: !l.visible,
-            imageData: trimmed.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, trimmed.width, trimmed.height),
-          });
-        }
-        if (!children.length) throw new Error('No visible layer content.');
-        const bytes = writePsd({ width: doc.w, height: doc.h, children }, { generateThumbnail: false });
+        const pixelsOf = canvas => canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height);
+        const bytes = await writePsdFile({
+          width: doc.w, height: doc.h, merged: pixelsOf(composite),
+          layers: layers.map(l => {
+            const frame = mkCanvas(doc.w, doc.h);
+            renderLayerInto(frame.getContext('2d'), l);
+            return { ...trimPixels(pixelsOf(frame)), name: l.name, opacity: l.opacity, blend: l.blend, visible: l.visible };
+          }),
+        });
         blob = new Blob([bytes], { type: 'image/vnd.adobe.photoshop' });
         fileName = 'edited-image.psd';
       } catch { say('PSD export failed in this browser.'); return; }

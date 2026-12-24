@@ -1,6 +1,7 @@
 import { removeImageMetadata } from '../image-metadata.js';
 import { canvasOf, drawFiltered, flattenCanvas, flattenPixels, imageBlob } from '../shared/canvas.js';
 import { readSVG, rememberRemoved, svgText } from '../shared/svg.js';
+import { flattenLayers, psdNotes, readPsdFile } from '../shared/psd.js';
 import { text, field, files, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64 } from './schema.js';
 
 export const tools = {};
@@ -1646,73 +1647,43 @@ tools['png-quantize'] = tool('Quantize an image to a PNG-8 indexed palette (at m
   return { stats: { 'Colors used': palette.length, 'Input bytes': file.size, 'Output bytes': blob.size, 'Saved (%)': file.size ? Math.round((1 - blob.size / file.size) * 100) : 0, Dimensions: width + ' × ' + height }, files: [download(basename(file.name) + '-png8.png', blob, 'image/png')] };
 });
 const psdField = files('.psd', false, 'Choose a PSD file');
-const psdLeaves = psd => {
-  const leaves = [];
-  const walk = (nodes, depth) => { for (const node of nodes || []) { if (node.children) walk(node.children, depth + 1); else leaves.push({ node, depth }); } };
-  walk(psd.children, 0);
-  return leaves;
-};
-const psdLayerSize = node => [node.width ?? ((node.right ?? 0) - (node.left || 0)), node.height ?? ((node.bottom ?? 0) - (node.top || 0))];
-tools['psd-info'] = tool('Inspect a Photoshop PSD: dimensions, layer stack, opacity, blend modes, and visibility. Groups are listed by their member layers.', [
+tools['psd-info'] = tool('Inspect a Photoshop PSD: dimensions, layer stack from bottom to top, groups, opacity, blend modes, masks, and visibility.', [
   psdField,
 ], async ({ files: chosen }) => {
-  const file = requireFile(chosen);
-  const { readPsd } = await import('ag-psd');
-  let psd;
-  try { psd = readPsd(await bytesOf(file), { useImageData: true }); }
-  catch { throw new Error('Could not read that PSD file.'); }
-  const leaves = psdLeaves(psd);
-  const groupCount = (psd.children || []).filter(node => node.children).length;
+  const { width, height, depth, entries, merged, cut, notes } = await readPsdFile(await bytesOf(requireFile(chosen)), { need: 'list' });
+  const layers = entries.filter(entry => !entry.group).length, groups = entries.length - layers, stored = cut ? 'Incomplete' : merged ? 'Yes' : 'No';
   const lines = [
-    `Document: ${psd.width} × ${psd.height}px`,
-    `Layers: ${leaves.length}${groupCount ? ` (${groupCount} top-level group${groupCount === 1 ? '' : 's'} flattened in this list)` : ''}`,
-    `Stored composite: ${psd.imageData ? 'yes' : 'no'}`,
+    `Document: ${width} × ${height}px, ${depth} bits per channel`,
+    `Layers: ${layers}${groups ? ` in ${groups} group${groups === 1 ? '' : 's'}` : ''}`,
+    `Stored composite: ${stored.toLowerCase()}`,
     '',
-    ...leaves.map(({ node, depth }) => {
-      const [w, h] = psdLayerSize(node);
-      const opacity = node.opacity == null ? 1 : Math.max(0, Math.min(1, node.opacity > 1 ? node.opacity / 255 : node.opacity));
-      return `${'  '.repeat(depth + 1)}${node.name || 'Layer'} — ${w}×${h} at ${node.left || 0},${node.top || 0} · opacity ${Math.round(opacity * 100)}% · ${node.blendMode || 'normal'}${node.hidden ? ' · hidden' : ''}${node.imageData ? '' : ' · no raster data'}`;
-    }),
+    ...entries.map(entry => [
+      '  '.repeat(entry.depth + 1) + entry.name + (entry.group ? ' (group)' : ` — ${entry.width}×${entry.height} at ${entry.left},${entry.top}`),
+      `opacity ${Math.round(entry.opacity * 100)}%`, entry.blend, entry.clipped && 'clipped to the layer below', entry.masked && 'mask', entry.hidden && 'hidden', !entry.group && !entry.pixels && 'no raster data',
+    ].filter(Boolean).join(' · ')),
   ];
   return {
     text: lines.join('\n'),
-    stats: { Width: psd.width, Height: psd.height, Layers: leaves.length, Groups: groupCount, 'Stored composite': psd.imageData ? 'Yes' : 'No' },
+    stats: { Width: width, Height: height, Layers: layers, Groups: groups, 'Stored composite': stored },
+    note: psdNotes({ notes: notes.nothing ? notes : { reversed: notes.reversed } }).join(' ') || undefined,
   };
 });
-const PSD_FLATTEN_BLEND = { normal: 'source-over', 'pass through': 'source-over', 'color dodge': 'color-dodge', 'linear dodge': 'color-dodge', 'color burn': 'color-burn', 'linear burn': 'color-burn', 'hard light': 'hard-light', 'soft light': 'soft-light', 'vivid light': 'hard-light', 'pin light': 'hard-light', 'linear light': 'hard-light', 'hard mix': 'hard-light' };
-tools['psd-to-png'] = tool('Flatten a Photoshop PSD to a PNG using its stored composite when present, otherwise compositing the layers in order.', [
+tools['psd-to-png'] = tool('Flatten a Photoshop PSD to a PNG using its stored composite when present, otherwise compositing the visible layers in order.', [
   psdField,
 ], async ({ files: chosen }) => {
-  const file = requireFile(chosen);
-  const { readPsd } = await import('ag-psd');
-  let psd;
-  try { psd = readPsd(await bytesOf(file), { useImageData: true }); }
-  catch { throw new Error('Could not read that PSD file.'); }
-  const canvas = canvasOf(psd.width, psd.height);
-  const ctx = canvas.getContext('2d');
-  if (psd.imageData) {
-    ctx.putImageData(psd.imageData, 0, 0);
-  } else {
-    const leaves = psdLeaves(psd).reverse(); // stored top-to-bottom; draw bottom first.
-    for (const { node } of leaves) {
-      if (!node.imageData) continue;
-      const [w, h] = psdLayerSize(node);
-      if (!w || !h) continue;
-      const layerCanvas = canvasOf(w, h);
-      layerCanvas.getContext('2d').putImageData(node.imageData, 0, 0);
-      ctx.save();
-      ctx.globalAlpha = node.opacity == null ? 1 : Math.max(0, Math.min(1, node.opacity > 1 ? node.opacity / 255 : node.opacity));
-      ctx.globalCompositeOperation = PSD_FLATTEN_BLEND[String(node.blendMode || 'normal').toLowerCase()] || node.blendMode || 'source-over';
-      if (!['source-over', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'].includes(ctx.globalCompositeOperation)) ctx.globalCompositeOperation = 'source-over';
-      ctx.drawImage(layerCanvas, node.left || 0, node.top || 0);
-      ctx.restore();
-    }
-  }
+  const file = requireFile(chosen), psd = await readPsdFile(await bytesOf(file), { need: 'picture' });
+  if (psd.notes.nothing) throw new Error(psdNotes(psd).join(' '));
+  const { width, height } = psd, { data } = psd.merged || flattenLayers(psd.layers, width, height);
+  const canvas = canvasOf(width, height);
+  canvas.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
   if (!blob) throw new Error('Could not render the PSD composite.');
-  const leaves = psdLeaves(psd);
   return {
     files: [download(basename(file.name) + '-flattened.png', blob, 'image/png')],
-    stats: { Layers: leaves.length, Width: psd.width, Height: psd.height, 'Stored composite': psd.imageData ? 'Yes' : 'No' },
+    stats: { Layers: psd.entries.filter(entry => !entry.group).length, Width: width, Height: height, 'Stored composite': psd.cut ? 'Incomplete' : psd.merged ? 'Yes' : 'No' },
+    note: [
+      !psd.merged && `${psd.cut ? 'The merged picture in this file is cut off' : 'This file holds no merged picture'}, so its visible layers were drawn over each other.`,
+      ...psdNotes({ depth: psd.depth, notes: psd.merged ? { incomplete: psd.notes.incomplete } : { ...psd.notes, merged: [] } }),
+    ].filter(Boolean).join(' ') || undefined,
   };
 });
