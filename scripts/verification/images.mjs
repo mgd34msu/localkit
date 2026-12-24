@@ -20,15 +20,16 @@ const socialSizes = {
   'youtube-thumbnail-image': [1280, 720],
 };
 const frame = [448, 359];
+const browser = [448, 400];
 const cells = [730, 360];
 const generated = [900, 550];
 const rasterSizes = {
   ...socialSizes,
-  'browser-mockup': frame,
+  'browser-mockup': browser,
   'macos-window-frame': frame,
   'windows-window-frame': frame,
-  'laptop-mockup': frame,
-  'screenshot-studio': frame,
+  'laptop-mockup': [520, 359],
+  'screenshot-studio': browser,
   'pdf-contact-sheet': [708, 168],
   'dicom-viewer': [128, 128],
   'psd-to-png': [40, 40],
@@ -44,7 +45,7 @@ const rasterSizes = {
   'video-to-webp': [480, 270],
   'sticker-maker': [512, 512],
   'filmstrip-sheet': [1296, 556],
-  'phone-mockup': [448, 354],
+  'phone-mockup': [546, 342],
   'image-border': [448, 320],
   'circle-crop': [90, 90],
   'image-resize': [192, 128],
@@ -54,9 +55,9 @@ const rasterSizes = {
   'placeholder-image': [800, 600],
   'image-combine': cells,
   'contact-sheet': cells,
-  'sprite-sheet-generator': cells,
-  'screenshot-stitch-horizontal': cells,
-  'screenshot-stitch-vertical': [360, 730],
+  'sprite-sheet-generator': [768, 256],
+  'screenshot-stitch-horizontal': [768, 256],
+  'screenshot-stitch-vertical': [384, 512],
   'background-generator': generated,
   'gradient-generator': generated,
   'mesh-gradient-generator': generated,
@@ -65,7 +66,6 @@ const rasterSizes = {
   'noise-texture-generator': generated,
   'pattern-generator': generated,
   'svg-to-png': [120, 50],
-  'code-to-image': [313, 115],
   'audio-waveform': [1100, 280],
   'audio-spectrogram': [640, 256],
   'video-frames': [640, 360],
@@ -283,9 +283,15 @@ export async function verifyImages(id, exports, values, fixture, origin) {
   }
   if (!imageExtensions.test(name)) return false;
   if (id === 'qr-generator' || id === 'wifi-qr' || id === 'vcard-qr') return false;
+  const frames = imageDimensions(bytes);
+  if (id === 'code-to-image') {
+    // The width follows the text, so it depends on the installed font.
+    assert.equal(frames[0][1], 115);
+    assert.ok(frames[0][0] >= 300 && frames[0][0] <= 330, 'width ' + frames[0][0]);
+    return true;
+  }
   const expected = rasterSizes[id] || (id === 'webcam-photo' ? null : size);
   assert.ok(expected, id + ' has no specified raster dimensions');
-  const frames = imageDimensions(bytes);
   if (name.endsWith('.gif')) {
     assert.ok(frames.length >= 2);
     if (id === 'gif-maker' || id === 'gif-maker-media') {

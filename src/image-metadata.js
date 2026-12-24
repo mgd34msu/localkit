@@ -213,3 +213,136 @@ export async function removeImageMetadata(file) {
   if (bytes.length >= 12 && ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 12) === 'WEBP') return stripWebP(bytes, view);
   throw new Error('Choose a JPEG, PNG or WebP image for metadata removal without re-encoding.');
 }
+
+// Reading metadata. exifr handles JPEG, PNG and TIFF. In WebP, HEIC and AVIF files it finds no block or only some,
+// so the EXIF and XMP blocks are looked up here and passed on: EXIF as it is, XMP as the only entry of a TIFF header.
+function webpBlocks(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length), blocks = {};
+  for (let offset = 12; offset + 8 <= bytes.length;) {
+    const length = view.getUint32(offset + 4, true), type = ascii(bytes, offset, offset + 4);
+    if (type === 'EXIF' || type === 'XMP ') blocks[type.trim()] ??= bytes.slice(offset + 8, offset + 8 + length);
+    offset += 8 + length + (length & 1);
+  }
+  if (blocks.EXIF && ascii(blocks.EXIF, 0, 4) === 'Exif') blocks.EXIF = blocks.EXIF.slice(6);
+  return blocks;
+}
+function positionOf(bytes, word, from = 0) {
+  const codes = [...word].map(char => char.charCodeAt(0));
+  for (let at = bytes.indexOf(codes[0], from); at >= 0; at = bytes.indexOf(codes[0], at + 1)) if (codes.every((code, i) => bytes[at + i] === code)) return at;
+  return -1;
+}
+// HEIC and AVIF list their contents in a "meta" box: "iinf" names the kind of every item, "iloc" says where its bytes are.
+function heifBoxes(bytes, from, to) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length), boxes = {};
+  for (let at = from; at + 8 <= to;) {
+    let size = view.getUint32(at), head = 8;
+    if (size === 1 && at + 16 <= to) { size = Number(view.getBigUint64(at + 8)); head = 16; }
+    const end = size ? at + size : to;
+    if (end < at + head || end > to) break;
+    (boxes[ascii(bytes, at + 4, at + 8)] ??= []).push([at + head, end]);
+    at = end;
+  }
+  return boxes;
+}
+function heifItems(bytes, [start, end]) {
+  const { iinf: [info] = [], iloc: [places] = [], idat: [inside] = [] } = heifBoxes(bytes, start + 4, end);
+  if (!info || !places) return [];
+  let at = places[0] + 4;
+  const next = size => { let value = 0; for (const last = at + size; at < last; at++) value = value * 256 + bytes[at]; return value; };
+  const version = bytes[places[0]], sizes = next(2), wide = version < 2 ? 2 : 4;
+  const [offsetSize, lengthSize, baseSize, indexSize] = [sizes >> 12, sizes >> 8 & 15, sizes >> 4 & 15, version ? sizes & 15 : 0];
+  const contents = new Map();
+  for (let count = next(wide); count > 0 && at < places[1]; count--) {
+    const id = next(wide), method = version ? next(2) & 15 : 0, elsewhere = next(2), base = next(baseSize), parts = [];
+    for (let extents = next(2); extents > 0 && at < places[1]; extents--) {
+      next(indexSize);
+      const from = base + next(offsetSize) + (method === 1 && inside ? inside[0] : 0), length = next(lengthSize);
+      parts.push([from, length ? from + length : method === 1 && inside ? inside[1] : bytes.length]);
+    }
+    const total = parts.reduce((sum, [from, to]) => sum + to - from, 0);
+    const whole = !elsewhere && (!method || method === 1 && inside) && total > 0 && total <= bytes.length && parts.every(([, to]) => to <= bytes.length);
+    if (whole) contents.set(id, () => {
+      const out = new Uint8Array(total);
+      let done = 0;
+      for (const [from, to] of parts) { out.set(bytes.subarray(from, to), done); done += to - from; }
+      return out;
+    });
+  }
+  const entries = heifBoxes(bytes, info[0] + (bytes[info[0]] ? 8 : 6), info[1]).infe || [];
+  return entries.filter(([from]) => bytes[from] >= 2).map(([from, to]) => {
+    at = from + 4;
+    const id = next(bytes[from] === 2 ? 2 : 4), locked = next(2), detail = ascii(bytes, at + 4, Math.min(to, at + 260));
+    const packed = /application\/rdf\+xml\0[^\0]/.test(detail);
+    return { type: ascii(bytes, at, at + 4), detail, read: locked || packed ? null : contents.get(id) };
+  });
+}
+const startsTIFF = (bytes, at) => ['II*\0', 'MM\0*'].includes(ascii(bytes, at, at + 4));
+// `unread` is set when the file has a block that could not be taken out, `unlisted` when it has no usable list of contents.
+function heifBlocks(bytes) {
+  const { meta: [meta] = [], moov } = heifBoxes(bytes, 0, bytes.length), items = meta ? heifItems(bytes, meta) : [], blocks = { unlisted: !items.length };
+  for (const { type, detail, read } of items) {
+    const kind = type === 'Exif' ? 'EXIF' : type === 'mime' && detail.includes('application/rdf+xml') ? 'XMP' : '';
+    if (!kind || blocks[kind]) continue;
+    const data = read?.() || new Uint8Array();
+    // Four bytes say how far behind them the TIFF header stands. "Exif\0\0" may come in between, also when they say 0.
+    const at = kind === 'XMP' ? positionOf(data, '<') : [data.length > 8 ? new DataView(data.buffer).getUint32(0) + 4 : 4, 4, 10].find(at => startsTIFF(data, at)) ?? -1;
+    if (at < 0) blocks.unread = true;
+    else blocks[kind] = data.slice(at);
+  }
+  // Without a list that can be relied on, and in image sequences, the blocks can still be found by how they begin.
+  if (!blocks.unlisted && !blocks.unread && !moov) return blocks;
+  if (!blocks.EXIF) {
+    let at = positionOf(bytes, 'Exif\0\0');
+    while (at >= 0 && !startsTIFF(bytes, at + 6)) at = positionOf(bytes, 'Exif\0\0', at + 1);
+    if (at >= 0) blocks.EXIF = bytes.slice(at + 6);
+  }
+  if (!blocks.XMP) {
+    const start = positionOf(bytes, '<x:xmpmeta'), end = start < 0 ? -1 : positionOf(bytes, '</x:xmpmeta>', start);
+    if (end >= 0) blocks.XMP = bytes.slice(start, end + 12);
+  }
+  return blocks;
+}
+function xmpTIFF(xmp) {
+  const out = new Uint8Array(26 + xmp.length);
+  out.set([77, 77, 0, 42, 0, 0, 0, 8, 0, 1, 0x02, 0xbc, 0, 1]);
+  new DataView(out.buffer).setUint32(14, xmp.length);
+  out[21] = 26;
+  out.set(xmp, 26);
+  return out;
+}
+const pngFacts = new Set(['ImageWidth', 'ImageHeight', 'BitDepth', 'ColorType', 'Compression', 'Filter', 'Interlace', 'ProfileName']);
+
+// Returns { metadata, note }. `metadata` holds the tags by name, or is null. `note` says in plain words when
+// nothing was found, when the format cannot be read, or when a block is damaged.
+export async function readImageMetadata(file, options = { tiff: true, exif: true, gps: true, xmp: true, iptc: true }) {
+  const exifr = await import('exifr');
+  const parse = exifr.parse || exifr.default.parse;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const webp = ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 12) === 'WEBP';
+  const heif = ascii(bytes, 4, 8) === 'ftyp';
+  let failed = false, unknown = false;
+  const read = async part => {
+    if (!part) return null;
+    try {
+      const { errors, ApplicationNotes, ...found } = await parse(part, options) || {};
+      failed ||= Boolean(errors);
+      return found;
+    } catch (error) {
+      if (part === bytes && /unknown file format/i.test(error.message)) unknown = true;
+      else failed = true;
+      return null;
+    }
+  };
+  let metadata;
+  if (webp || heif) {
+    const { EXIF, XMP, unread, unlisted } = webp ? webpBlocks(bytes) : heifBlocks(bytes);
+    failed = Boolean(unread);
+    unknown = Boolean(unlisted && !EXIF && !XMP);
+    metadata = { ...options.xmp && await read(XMP && xmpTIFF(XMP)), ...await read(EXIF) };
+  } else metadata = await read(bytes);
+  if (!Object.keys(metadata || {}).length) metadata = null;
+  const note = unknown ? 'Metadata in this kind of file cannot be read here, so the file may still contain some.'
+    : failed ? 'This file has a metadata block that could not be read, so it may contain more than is shown here.'
+    : Object.keys(metadata || {}).some(key => !pngFacts.has(key)) ? undefined : 'No EXIF, GPS, XMP or IPTC data was found in this file.';
+  return { metadata, note };
+}

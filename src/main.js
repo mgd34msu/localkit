@@ -157,13 +157,19 @@ function enteredValues(item, form, files) {
     return [field.id, field.type === 'checkbox' ? control.checked : field.type === 'number' && control.value !== '' ? control.valueAsNumber : control.value];
   }));
 }
+// A tool with `upgrade` converts the values that version 1.1.0 stored in drafts, presets, recipes and links.
+// Values stored since then carry this mark, because fields with the same name can mean the same old default or a choice.
+const upToDate = '@form';
+const freshValues = item => item?.upgrade ? { [upToDate]: 2 } : {};
+const currentValues = (item, values) => item?.upgrade && values && !values[upToDate] ? { ...item.upgrade(values), ...freshValues(item) } : values;
 // The file whose text a tool shows in its text box, or null.
 const openedInTool = form => openedFile(form?.elements.namedItem('input'));
 // Drafts, presets and links leave out secret fields and the text that a tool for passwords or keys passed on.
 const notStored = (pane, field) => isSecret(field) || pane.secretText && field === mainTextField(pane.item.fields);
-const storableValues = pane => enteredValues({ fields: pane.item.fields.filter(field => field.type !== 'files' && !notStored(pane, field)) }, pane.form);
+const storableValues = pane => ({ ...enteredValues({ fields: pane.item.fields.filter(field => field.type !== 'files' && !notStored(pane, field)) }, pane.form), ...freshValues(pane.item) });
 // keepFile: an opened file and its text stay, and the text among the values waits until the file is removed.
 function applyValues(item, form, values, { keepFile = false } = {}) {
+  values = currentValues(item, values);
   const opened = keepFile && openedInTool(form);
   for (const [key, value] of Object.entries(values || {})) {
     const field = item.fields.find(itemField => itemField.id === key);
@@ -457,7 +463,7 @@ function allPipelines() { return [...PIPELINES, ...(state.prefs.recipes || [])];
 function recipeStepsOf(recipe) {
   return (recipe?.steps || []).map((step, index) => {
     if (typeof step === 'string') return { id: step, values: {}, kind: index === 1 && recipe.kind ? recipe.kind : 'auto' };
-    return { id: step.id, values: step.values || {}, kind: step.kind || 'auto', ...(step.ask ? { ask: step.ask } : {}) };
+    return { id: step.id, values: currentValues(byID.get(step.id), step.values || {}), kind: step.kind || 'auto', ...(step.ask ? { ask: step.ask } : {}) };
   }).filter(step => step.id);
 }
 function recipeTextOf(recipe) {
@@ -664,7 +670,9 @@ function paneMarkup(item, index, nextId) {
   const page = toolPage(item, index, nextId);
   return index ? `<div class="section-head"><h2>Next tool</h2><button type="button" class="button secondary-button" data-action="split-close">Close</button></div>${page}` : page;
 }
-let recipeDraft = load('recipe-draft', null) || { name: '', steps: [{ id: '', values: {}, kind: 'auto' }] };
+const recipeStep = (id = '', kind = 'auto') => ({ id, values: freshValues(byID.get(id)), kind });
+let recipeDraft = load('recipe-draft', null) || { name: '', steps: [recipeStep()] };
+if (Array.isArray(recipeDraft.steps)) recipeDraft.steps = recipeDraft.steps.map(step => ({ ...step, values: currentValues(byID.get(step?.id), step?.values || {}) }));
 let recipeAbort = null;
 let recipeResultURLs = [];
 function detectKind(text) {
@@ -909,7 +917,7 @@ function wireRecipesPage() {
     const toolSelect = event.target.closest('[data-step-tool]');
     if (toolSelect) {
       const index = Number(toolSelect.dataset.stepTool);
-      recipeDraft.steps[index] = { id: toolSelect.value, values: {}, kind: recipeDraft.steps[index]?.kind || 'auto' };
+      recipeDraft.steps[index] = recipeStep(toolSelect.value, recipeDraft.steps[index]?.kind);
       persistDraft(); renderSteps(); return;
     }
     const kindSelect = event.target.closest('[data-step-kind]');
@@ -944,7 +952,7 @@ function wireRecipesPage() {
     const remove = event.target.closest('[data-step-remove]');
     if (remove) {
       recipeDraft.steps.splice(Number(remove.dataset.stepRemove), 1);
-      if (!recipeDraft.steps.length) recipeDraft.steps.push({ id: '', values: {}, kind: 'auto' });
+      if (!recipeDraft.steps.length) recipeDraft.steps.push(recipeStep());
       persistDraft(); renderSteps(); return;
     }
     const move = event.target.closest('[data-step-move]');
@@ -956,13 +964,13 @@ function wireRecipesPage() {
       persistDraft(); renderSteps(); return;
     }
     if (event.target.closest('[data-recipe-add-step]')) {
-      recipeDraft.steps.push({ id: '', values: {}, kind: 'auto' });
+      recipeDraft.steps.push(recipeStep());
       persistDraft(); renderSteps(); return;
     }
     const pick = event.target.closest('[data-detect-pick]');
     if (pick) {
-      if (!recipeDraft.steps[0] || recipeDraft.steps[0].id) recipeDraft.steps.unshift({ id: pick.dataset.detectPick, values: {}, kind: 'auto' });
-      else recipeDraft.steps[0] = { id: pick.dataset.detectPick, values: {}, kind: 'auto' };
+      if (!recipeDraft.steps[0] || recipeDraft.steps[0].id) recipeDraft.steps.unshift(recipeStep(pick.dataset.detectPick));
+      else recipeDraft.steps[0] = recipeStep(pick.dataset.detectPick);
       persistDraft(); renderSteps();
       root.querySelector('#recipe-steps')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
@@ -972,7 +980,7 @@ function wireRecipesPage() {
       const recipe = allRecipes().find(candidate => candidate.id === loadButton.dataset.recipeLoad);
       if (!recipe) return;
       recipeDraft = { name: recipe.title, steps: recipeStepsOf(recipe).map(step => ({ ...step, values: { ...step.values } })) };
-      if (!recipeDraft.steps.length) recipeDraft.steps.push({ id: '', values: {}, kind: 'auto' });
+      if (!recipeDraft.steps.length) recipeDraft.steps.push(recipeStep());
       const nameInput = root.querySelector('[data-recipe-draft-name]');
       if (nameInput) nameInput.value = recipeDraft.name;
       persistDraft(); renderSteps();
@@ -2141,11 +2149,15 @@ function wireForm(pane, pending) {
     const field = id => form.elements.namedItem(id);
     const numField = id => { const c = field(id); const v = c ? Number(c.value) : 0; return Number.isFinite(v) ? v : 0; };
     const setField = (id, value) => { const c = field(id); if (c) c.value = String(value); };
-    const clampRect = rect => {
-      rect.x = Math.max(0, Math.min(rect.x, visual.srcW - 1));
-      rect.y = Math.max(0, Math.min(rect.y, visual.srcH - 1));
-      rect.width = Math.max(8, Math.min(rect.width, visual.srcW - rect.x));
-      rect.height = Math.max(8, Math.min(rect.height, visual.srcH - rect.y));
+    // Whole pixels inside the picture. A drawn area is at least 8 pixels large, or less where a pixel is shown larger.
+    const drawnLeast = Math.max(1, Math.min(8, Math.round(8 / visual.scale)));
+    const clampRect = (rect, least = 1) => {
+      const span = (from, length, limit) => {
+        const start = Math.max(0, Math.min(Math.round(from), limit - Math.min(least, limit)));
+        return [start, Math.max(Math.min(least, limit), Math.min(Math.round(from + length), limit) - start)];
+      };
+      [rect.x, rect.width] = span(rect.x, rect.width, visual.srcW);
+      [rect.y, rect.height] = span(rect.y, rect.height, visual.srcH);
       return rect;
     };
     const currentRect = () => clampRect({
@@ -2153,22 +2165,9 @@ function wireForm(pane, pending) {
       width: numField('width') || visual.srcW - numField('x'),
       height: numField('height') || visual.srcH - numField('y'),
     });
-    const drawCrop = rect => {
-      const s = visual.scale;
-      const rx = rect.x * s, ry = rect.y * s, rw = rect.width * s, rh = rect.height * s;
-      ctx.fillStyle = 'rgba(8,10,8,0.55)';
-      ctx.fillRect(0, 0, canvas.width, ry);
-      ctx.fillRect(0, ry + rh, canvas.width, canvas.height - ry - rh);
-      ctx.fillRect(0, ry, rx, rh);
-      ctx.fillRect(rx + rw, ry, canvas.width - rx - rw, rh);
-      ctx.strokeStyle = '#d3f578';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(rx, ry, rw, rh);
-      ctx.fillStyle = '#d3f578';
-      for (const [hx, hy] of [[rx, ry], [rx + rw / 2, ry], [rx + rw, ry], [rx + rw, ry + rh / 2], [rx + rw, ry + rh], [rx + rw / 2, ry + rh], [rx, ry + rh], [rx, ry + rh / 2]]) ctx.fillRect(hx - 4, hy - 4, 8, 8);
-    };
     const hitHandle = (sp, rect) => {
       const t = 14 / visual.scale;
+      if (sp.x < rect.x - t || sp.x > rect.x + rect.width + t || sp.y < rect.y - t || sp.y > rect.y + rect.height + t) return '';
       const nearX = Math.abs(sp.x - rect.x) <= t ? 'w' : Math.abs(sp.x - (rect.x + rect.width)) <= t ? 'e' : '';
       const nearY = Math.abs(sp.y - rect.y) <= t ? 'n' : Math.abs(sp.y - (rect.y + rect.height)) <= t ? 's' : '';
       if (nearX && nearY) return nearY + nearX === 'ns' || nearY + nearX === 'sn' ? '' : (nearY === 'n' ? 'n' : 's') + nearX;
@@ -2208,19 +2207,19 @@ function wireForm(pane, pending) {
         const sp = { x: p.x / visual.scale, y: p.y / visual.scale };
         let rect;
         if (drag.mode === 'new') {
-          rect = clampRect({ x: Math.min(drag.anchor.x, sp.x), y: Math.min(drag.anchor.y, sp.y), width: Math.abs(sp.x - drag.anchor.x), height: Math.abs(sp.y - drag.anchor.y) });
+          rect = clampRect({ x: Math.min(drag.anchor.x, sp.x), y: Math.min(drag.anchor.y, sp.y), width: Math.abs(sp.x - drag.anchor.x), height: Math.abs(sp.y - drag.anchor.y) }, drawnLeast);
         } else if (drag.mode === 'move') {
-          rect = clampRect({ ...drag.rect, x: drag.rect.x + sp.x - drag.start.x, y: drag.rect.y + sp.y - drag.start.y });
+          rect = clampRect({ ...drag.rect, x: Math.max(0, Math.min(drag.rect.x + sp.x - drag.start.x, visual.srcW - drag.rect.width)), y: Math.max(0, Math.min(drag.rect.y + sp.y - drag.start.y, visual.srcH - drag.rect.height)) });
         } else {
           rect = { ...drag.rect };
           if (drag.handle.includes('e')) rect.width = sp.x - rect.x;
           if (drag.handle.includes('s')) rect.height = sp.y - rect.y;
           if (drag.handle.includes('w')) { rect.width = rect.x + rect.width - sp.x; rect.x = sp.x; }
           if (drag.handle.includes('n')) { rect.height = rect.y + rect.height - sp.y; rect.y = sp.y; }
-          rect = clampRect(rect);
+          rect = clampRect(rect, drawnLeast);
         }
         applyCropRect(rect);
-        drawCrop(rect);
+        visual.paint(rect);
       } else if (visual.kind === 'resize') {
         const outScale = visual.outScale || 1;
         let newW = Math.max(1, Math.round(p.x / outScale));
@@ -2850,7 +2849,7 @@ app.addEventListener('click', async event => {
         // The text a step works on comes from the step before it, or from the input of the Recipes page.
         const fed = [recipeTextField(fields), mainTextField(fields)];
         const values = enteredValues({ fields: fields.filter(field => field.type !== 'files' && !fed.includes(field)) }, pane.form);
-        return storedStep({ id, values: toStep(fields, values), kind: 'auto' }, fields);
+        return storedStep({ id, values: { ...toStep(fields, values), ...freshValues(pane.item) }, kind: 'auto' }, fields);
       });
       state.prefs.recipes = [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: title, steps, glyph: 'cyan', icon: 'layers' }];
       save('preferences', state.prefs);

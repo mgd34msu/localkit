@@ -296,6 +296,19 @@ export async function readSVG(source, { still = false } = {}) {
   if ([...root.querySelectorAll('*')].some(node => node.hasAttributeNS(XLINK, 'href'))) root.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:xlink', XLINK);
   return { markup: new XMLSerializer().serializeToString(root), removed: [...removed] };
 }
+// Without a width and height in the file, browsers draw an SVG at the size of the canvas, so that parts cut from it are
+// wrong. This gives such markup the size that browsers report for it: as large as fits into 300 × 150.
+export function withSize(markup) {
+  const root = new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement;
+  if (['width', 'height'].some(side => /^\s*\+?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?(px|pt|pc|in|cm|mm|q|r?em|r?ex|ch)?\s*$/i.test(root.getAttribute(side)))) return markup;
+  const [, , width, height] = (root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+  const shape = width > 0 && height > 0 ? width / height : 2;
+  root.setAttribute('width', Math.max(1, Math.round(Math.min(300, 150 * shape))));
+  root.setAttribute('height', Math.max(1, Math.round(Math.min(150, 300 / shape))));
+  // Whole pixels change the proportions a little. The drawing still has to reach all edges.
+  if (!root.hasAttribute('preserveAspectRatio')) root.setAttribute('preserveAspectRatio', 'none');
+  return new XMLSerializer().serializeToString(root);
+}
 export const removedNote = (removed, name = 'this SVG') => removed.length ? `Left out of ${name}: ${removed.join(', ')}.` : undefined;
 
 // What imageOf() had to leave out of each SVG file, so that every tool can say it, whatever else its result holds.
