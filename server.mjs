@@ -1,5 +1,5 @@
 import { accessSync, chmodSync, chownSync, constants, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { isIP } from 'node:net';
@@ -11,6 +11,7 @@ import { pipeline } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { brotliCompress, constants as zlib, gzip } from 'node:zlib';
 
 const serverDir = dirname(fileURLToPath(import.meta.url));
 const root = resolve(serverDir, 'dist');
@@ -305,21 +306,124 @@ async function answerFile(request, response, pathname) {
   stats.paths.set(name, (stats.paths.get(name) || 0) + 1);
   if (name === requestWorker) response.setHeader('Content-Security-Policy', requestWorkerPolicy);
   if (name === previewFrame) response.setHeader('Content-Security-Policy', previewFramePolicy);
+  if (filename === startPage) prepareStartPage(details);
+  const hasForms = canCompress(filename, details);
+  const codings = hasForms ? codingsFor(request) : [];
+  if (hasForms) response.setHeader('Vary', 'Accept-Encoding');
   const modified = Math.floor(details.mtimeMs / 1000) * 1000;
-  const tag = `"${details.size.toString(16)}-${Math.floor(details.mtimeMs).toString(16)}"`;
+  // Every form of a file has a tag of its own. A browser may keep any form that it can read.
+  const tagOf = coding => `"${versionOf(details)}${coding ? '-' + coding : ''}"`;
+  const known = request.headers['if-none-match']?.split(',').map(value => value.trim().replace(/^W\//, ''));
+  let tag = known && [undefined, ...codings].map(tagOf).find(value => known.includes(value));
+  let unchanged = Boolean(tag);
+  let body = null;
+  if (!unchanged) {
+    if (codings.length) body = await compressedCopy(filename, details, codings[0]);
+    if (response.destroyed) return;
+    tag = tagOf(body && codings[0]);
+    unchanged = known ? known.includes('*') : modified <= Date.parse(request.headers['if-modified-since']);
+  }
   response.setHeader('ETag', tag);
   response.setHeader('Last-Modified', new Date(modified).toUTCString());
   response.setHeader('Cache-Control', name.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
-  const known = request.headers['if-none-match'];
-  const unchanged = known === undefined
-    ? modified <= Date.parse(request.headers['if-modified-since'])
-    : known.split(',').some(value => ['*', tag].includes(value.trim().replace(/^W\//, '')));
   if (unchanged) { response.writeHead(304).end(); return; }
-  response.writeHead(200, { 'Content-Type': types[extname(filename)] || 'application/octet-stream', 'Content-Length': details.size });
+  if (body) response.setHeader('Content-Encoding', codings[0]);
+  response.writeHead(200, { 'Content-Type': types[extname(filename)] || 'application/octet-stream', 'Content-Length': body ? body.length : details.size });
   if (request.method === 'HEAD') { response.end(); return; }
-  const file = createReadStream(filename);
   // pipeline() closes the file when the visitor cancels the download.
+  if (body) {
+    let sent = 0;
+    const parts = function* () {
+      for (; sent < body.length; sent += 65536) yield body.subarray(sent, sent + 65536);
+    };
+    pipeline(parts, response, () => { stats.bytes += Math.min(sent, body.length); });
+    return;
+  }
+  const file = createReadStream(filename);
   pipeline(file, response, () => { stats.bytes += file.bytesRead; });
+}
+
+// Text and WebAssembly files are sent compressed to browsers that allow it. Browsers offer Brotli on localhost and
+// HTTPS only, so other devices on the network usually get gzip. The first visitor to ask for a file waits until it is
+// compressed. On a Raspberry Pi, the quick levels take about as long as sending the file at 100 Mbit/s. Larger files,
+// the biggest engines, would keep the visitor waiting for seconds and fill the memory: they are sent as they are.
+const compressible = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.webmanifest', '.txt', '.wasm']);
+const canCompress = (filename, { size }) => compressible.has(extname(filename)) && size >= 1024 && size <= 8e6;
+const versionOf = ({ size, mtimeMs }) => `${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}`;
+const [toBrotli, toGzip] = [promisify(brotliCompress), promisify(gzip)];
+const compress = {
+  br: (contents, thorough) => toBrotli(contents, { params: { [zlib.BROTLI_PARAM_QUALITY]: thorough ? 7 : 2, [zlib.BROTLI_PARAM_SIZE_HINT]: contents.length } }),
+  gzip: (contents, thorough) => toGzip(contents, { level: thorough ? 9 : 1 }),
+};
+// What the browser accepts, best first. The header looks like "gzip, br;q=0.5, *;q=0".
+function codingsFor({ headers }) {
+  const weights = new Map((headers['accept-encoding'] || '').toLowerCase().split(',').map(entry => {
+    const [coding, ...parameters] = entry.split(';').map(part => part.trim());
+    const weight = parameters.find(part => part.startsWith('q='));
+    return [coding, weight ? Number(weight.slice(2)) : 1];
+  }));
+  const weightOf = coding => weights.get(coding) ?? weights.get('*') ?? 0;
+  return Object.keys(compress)
+    .filter(coding => weightOf(coding) > 0 && weightOf(coding) >= (weights.get('identity') ?? 0))
+    .sort((a, b) => weightOf(b) - weightOf(a));
+}
+// The compressed copies, the one used last at the end. Together they take no more memory than the limit.
+// Those of the start page stay when others have to make room.
+const copies = new Map();
+const copiesLimit = 32 * 1024 * 1024;
+let copiesSize = 0;
+function forget(key) {
+  copiesSize -= copies.get(key)?.size || 0;
+  copies.delete(key);
+}
+// Resolves to null when the file is not smaller compressed or cannot be read.
+function compressedCopy(filename, details, coding, thorough = false) {
+  const key = `${coding} ${filename}`;
+  let copy = copies.get(key);
+  if (copy?.version === versionOf(details) && copy.thorough >= thorough) copies.delete(key);
+  else {
+    forget(key);
+    copy = { version: versionOf(details), size: 0, thorough };
+    copy.body = makeCopy(filename, details, coding, thorough).then(body => {
+      if (copies.get(key) !== copy) return body;
+      copy.size = body?.length || 0;
+      copiesSize += copy.size;
+      for (const [other, { size, thorough }] of copies) {
+        if (copiesSize <= copiesLimit) break;
+        if (size && !thorough) forget(other);
+      }
+      return body;
+    }).catch(() => {
+      if (copies.get(key) === copy) forget(key);
+      return null;
+    });
+  }
+  copies.set(key, copy);
+  return copy.body;
+}
+async function makeCopy(filename, details, coding, thorough) {
+  const contents = await readFile(filename);
+  if (contents.length !== details.size) throw new Error('The file was replaced meanwhile.');
+  const body = await compress[coding](contents, thorough);
+  return body.length < contents.length ? body : null;
+}
+// Everybody loads the start page and the files that it names. They are compressed well when the server starts, and
+// again after a new build, before most visitors come.
+const startPage = resolve(root, 'index.html');
+let preparedVersion;
+async function prepareStartPage(details) {
+  if (versionOf(details) === preparedVersion) return;
+  preparedVersion = versionOf(details);
+  // The copies of an earlier build may go.
+  for (const copy of copies.values()) copy.thorough = false;
+  const page = await readFile(startPage, 'utf8').catch(() => '');
+  for (const coding of ['gzip', 'br']) {
+    for (const name of new Set(['/index.html', ...page.match(/\/assets\/[\w.@~-]+/g) || []])) {
+      const filename = resolve(root, '.' + name);
+      const found = await stat(filename).catch(() => null);
+      if (found && canCompress(filename, found)) await compressedCopy(filename, found, coding, true);
+    }
+  }
 }
 
 // A page on another site or port can make the browser send a request here, with the saved password.
@@ -586,7 +690,7 @@ async function moveListeners(next, credentials) {
   return true;
 }
 
-if (!existsSync(resolve(root, 'index.html'))) stop('The build is missing. Run npm run build first.');
+if (!existsSync(startPage)) stop('The build is missing. Run npm run build first.');
 await listen(state.httpServer = createHttpServer(handler), state.httpPort, state.host).catch(error => stop(`${error.message} Change HOST (${state.host}) or PORT (${state.httpPort}).`));
 console.log(`LocalKit listening on ${listening()}`);
 if (inContainer && state.host === '127.0.0.1') console.error('HOST=127.0.0.1 inside a container: ports published by Docker cannot reach LocalKit. Remove HOST and set LOCALKIT_BIND=127.0.0.1 for docker compose instead.');
@@ -600,5 +704,6 @@ if (state.httpsEnabled) {
   }
 }
 newSetupCode();
+stat(startPage).then(prepareStartPage, () => {});
 // The first process of a container gets no default handling for these.
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(0));
