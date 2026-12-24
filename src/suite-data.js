@@ -1,7 +1,10 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
-import { columnName as colLetter, createCalculator, ERROR_NOTES, fitNumber, moveReferences, numberIn, removing, reordering, showValue } from './shared/formulas.js';
-import { extent, meanNumbers, readNumber, stringifyJSON, sumNumbers } from './shared/numbers.js';
+import { drawChart as paintChart } from './shared/charts.js';
+import { asKind, columnName as colLetter, createCalculator, ERROR_NOTES, fitNumber, moveReferences, numberIn, removing, reordering, showValue, sorting } from './shared/formulas.js';
+import { loadProblem, pageBuild } from './shared/loading.js';
+import { extent, meanNumbers, stringifyJSON, sumNumbers } from './shared/numbers.js';
+import { nameInQuery, previewText, resultTexts, sheetColumns } from './shared/sheet-sql.js';
 import { excelFormula, readTableText, readWorkbook, typedRows, workbookKind, writeWorkbook } from './shared/sheets.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 // Data Studio: a spreadsheet-grade table workbench in the house editor
@@ -15,7 +18,6 @@ import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, on
 const amountIn = value => value?.kind === 'date' || value?.kind === 'time' ? null : numberIn(value);
 const LINE_BREAK = /\r\n?|\n/g;
 const EXPONENT = /^-?\d(?:\.\d+)?e[-+]?\d{1,3}$/i; // 4.28571428571429e-7, as programs write it
-const byText = new Intl.Collator(undefined, { numeric: true }).compare;
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 const MENUS = [
   ['File', [['New sheet…', 'create'], ['Open data…', 'open'], ['Add row', 'add-row'], ['Add column', 'add-col'], ['Open / export…', 'doc-panel'], ['Export CSV', 'exp:csv'], ['Export TSV', 'exp:tsv'], ['Export JSON', 'exp:json'], ['Export Markdown', 'exp:md'], ['Export HTML', 'exp:html'], ['Export XLSX', 'exp:xlsx']]],
@@ -64,7 +66,7 @@ export function mountDataStudio(host) {
           </div>
         </div>
         <div class="editor-group" data-chart-panel hidden><strong>Chart</strong>
-          <canvas data-chart width="760" height="340" aria-label="Chart"></canvas>
+          <canvas data-chart width="760" height="340" role="img" aria-label="Chart"></canvas>
           <div class="widget-controls"><button type="button" class="button secondary-button" data-chart-png>Download chart PNG</button></div>
         </div>
       </div>
@@ -88,7 +90,7 @@ export function mountDataStudio(host) {
               <button type="button" class="button secondary-button" data-sort-asc>Sort A to Z</button>
               <button type="button" class="button secondary-button" data-sort-desc>Sort Z to A</button>
             </div>
-            <p class="hint">Numeric columns sort numerically; other columns sort alphabetically.</p>
+            <p class="hint">Numbers and dates come first, in their order, then text in alphabetical order. Empty cells stay at the end.</p>
           </div>
           <div data-opt-data="filter" hidden>
             <label>Filter contains <input type="text" data-filter-text placeholder="text"></label>
@@ -134,6 +136,7 @@ export function mountDataStudio(host) {
             </select></label>
             <label>Query over the current grid as table <code>data</code> <textarea data-sql rows="4" spellcheck="false" style="width:100%">SELECT * FROM data LIMIT 100</textarea></label>
             <label class="switch"><input type="checkbox" data-sql-replace checked><span></span> Replace grid with result</label>
+            <p class="hint" data-sql-columns></p>
             <div class="widget-controls"><button type="button" class="button secondary-button" data-sql-run>Run SQL</button></div>
             <pre class="text-output" data-sql-out hidden></pre>
           </div>
@@ -201,7 +204,8 @@ export function mountDataStudio(host) {
   let viewRows = null; // the rows that the filter shows, in ascending order
   let sel = { r: 0, c: 0 };
   let sortState = null; // {c, dir}
-  let pivotData = null;
+  let pivotData = null; // of the open sheet
+  let chartDrawn = false;
   let dataTool = 'select';
   const syncSheet = () => { const s = sheets[activeSheet]; if (s && (s.headers !== headers || s.rows !== rows)) sheets = sheets.with(activeSheet, { ...s, headers, rows }); };
   const isTable = state => Array.isArray(state.sheets) && state.sheets.length > 0 && state.sheets.every(s => s && Array.isArray(s.headers) && Array.isArray(s.rows));
@@ -249,6 +253,7 @@ export function mountDataStudio(host) {
       dropResults(shown);
       if (!stays || !still) [viewRows, sortState] = stays && viewRows ? [to.view, to.sort] : [null, to.sort];
       if (viewRows && !viewRows.includes(to.r)) viewRows = null;
+      if (!stays || shown.length !== sheets.length) closePivot(); // it belongs to another sheet
       activeSheet = to.sheet;
       ({ headers, rows } = sheets[activeSheet]);
       sel = { r: to.r, c: to.c };
@@ -397,8 +402,10 @@ export function mountDataStudio(host) {
     }));
     bar.querySelector('[data-sheet-add]')?.addEventListener('click', openCreateDialog);
   };
+  const closePivot = () => { pivotData = null; $('[data-pivot-result]').hidden = true; };
   // Shows a sheet from its first cell on.
   const openSheet = i => {
+    closePivot();
     activeSheet = i;
     ({ headers, rows } = sheets[i]);
     viewRows = null;
@@ -441,18 +448,18 @@ export function mountDataStudio(host) {
     return viewRows[low] === r ? low : -1;
   };
   const inputAt = (r, c) => drawn.get(r)?.cells[c + 1]?.firstElementChild;
-  // Whether a text fits into a cell. measureCells() finds out how much room there is, in pixels.
+  // Whether a text fits into a cell of a column. measureCells() finds out how much room there is, in pixels.
   const ruler = document.createElement('canvas').getContext('2d');
-  let room = Infinity, digitsWide = 0;
-  const fits = text => text.length < 8 || text.length < 100 && ruler.measureText(text).width <= room;
+  let rooms = [], digitsWide = 0;
+  const fits = (text, c) => text.length < 8 || text.length < 1000 && ruler.measureText(text).width <= (rooms[c] ?? Infinity);
   const filled = new WeakMap(); // field -> the text that was put into it
   const isTyped = input => filled.has(input) && input.value !== filled.get(input);
   // Fills the field of a cell. A number that has no room there is shown with fewer digits, but not while it is edited.
   // A cell with several lines cannot be edited in a field with one line, which would drop the line breaks.
   const fillCell = (input, r, c) => {
     const own = calc(), text = own.shown(r, c), several = /[\r\n]/.test(text), line = several ? text.replace(LINE_BREAK, ' ↵ ') : text;
-    const whole = fits(line), value = whole ? null : own.value(r, c), formula = own.isFormula(r, c);
-    const shown = typeof value === 'number' && (formula || EXPONENT.test(text) && input !== document.activeElement) ? fitNumber(value, fits) : line;
+    const whole = fits(line, c), value = whole ? null : own.value(r, c), formula = own.isFormula(r, c);
+    const shown = typeof value === 'number' && (formula || EXPONENT.test(text) && input !== document.activeElement) ? fitNumber(value, text => fits(text, c)) : line;
     if (input.value !== shown) input.value = shown;
     filled.set(input, input.value);
     input.readOnly = several;
@@ -515,13 +522,14 @@ export function mountDataStudio(host) {
     for (const line of lines) if (line === at) at = at.nextSibling; else gridBody.insertBefore(line, at);
   };
   const measureCells = () => {
-    const input = gridBody.querySelector('input');
+    const fields = [...gridBody.querySelector('tr:not(.grid-gap)')?.querySelectorAll('input') ?? []], [input] = fields;
     if (!input?.clientWidth || isTyped(document.activeElement)) return;
-    const { fontStyle, fontWeight, fontSize, fontFamily, paddingLeft, paddingRight } = getComputedStyle(input), before = [room, digitsWide].join();
+    const { fontStyle, fontWeight, fontSize, fontFamily, paddingLeft, paddingRight } = getComputedStyle(input), before = [rooms, digitsWide].join();
     ruler.font = `${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`;
     digitsWide = ruler.measureText('-0123456789.e').width;
-    room = input.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - .5;
-    if ([room, digitsWide].join() !== before) refreshCells();
+    const padding = parseFloat(paddingLeft) + parseFloat(paddingRight) + .5;
+    rooms = fields.map(field => field.clientWidth - padding);
+    if ([rooms, digitsWide].join() !== before) refreshCells();
   };
   const measureRows = () => {
     measureCells();
@@ -566,10 +574,12 @@ export function mountDataStudio(host) {
     drawRows();
     measureRows();
     showSelection();
+    showSqlColumns();
     autosave.schedule();
   };
   scroller.addEventListener('scroll', drawRows, { passive: true });
-  addEventListener('resize', drawRows);
+  const onResize = () => { measureCells(); drawRows(); };
+  addEventListener('resize', onResize);
   document.fonts.addEventListener('loadingdone', measureCells);
 
   // ---- The selected cell
@@ -748,17 +758,8 @@ export function mountDataStudio(host) {
     rows = rows.map(row => kept.map(c => row[c])).map(follow({ columns: removing(removed) }));
     sortState = kept.includes(sortState?.c) ? { ...sortState, c: kept.indexOf(sortState.c) } : null;
   };
-  // Numbers, dates and codes come first, then text, then errors. Empty cells stay at the end in both directions.
   const sortByCol = (c, dir) => edit('Sort', () => {
-    const keys = calc().column(c).map(value => {
-      const number = numberIn(value), text = showValue(value);
-      return number !== null ? [0, number] : !text.trim() ? [3] : [value.kind === 'error' ? 2 : 1, text];
-    });
-    const order = keys.map((_, r) => r).sort((a, b) => {
-      const [rank, key] = keys[a], [otherRank, otherKey] = keys[b];
-      if (rank !== otherRank) return (rank - otherRank) * (rank === 3 || otherRank === 3 ? 1 : dir);
-      return rank === 0 ? (key - otherKey) * dir : rank === 1 ? byText(key, otherKey) * dir : 0;
-    });
+    const values = calc().column(c), compare = sorting(dir), order = rows.map((_, r) => r).sort((a, b) => compare(values[a], values[b]));
     if (order.some((from, to) => from !== to)) moveRows(order);
     sortState = { c, dir };
     return `Sorted ${dir > 0 ? 'A to Z' : 'Z to A'} by ${headers[c]}.`;
@@ -840,7 +841,7 @@ export function mountDataStudio(host) {
     const trimmed = rows.map(row => row.some(v => String(v ?? '').trim() !== v) ? row.map(v => String(v ?? '').trim()) : row);
     if (trimmed.some((row, r) => row !== rows[r])) rows = trimmed;
     const order = rows.map((_, r) => r).filter(r => rows[r].some(v => v !== ''));
-    if (!order.length) [headers, rows, viewRows] = [['Column A'], [['']], null];
+    if (!order.length) [headers, rows, viewRows, sortState] = [['Column A'], [['']], null, null];
     else {
       if (order.length < rows.length) moveRows(order);
       const kept = headers.map((_, c) => c).filter(c => rows.some(row => row[c] !== ''));
@@ -849,21 +850,29 @@ export function mountDataStudio(host) {
     return 'Trimmed cells and dropped empty rows and columns.';
   }));
   const buildPivotData = () => {
-    const g = Number($('[data-pivot-group]').value || 0);
-    const v = Number($('[data-pivot-value]').value || 0);
-    const agg = $('[data-pivot-agg]').value;
-    const groups = new Map(), own = calc();
-    own.column(v).forEach((value, r) => {
-      const key = own.shown(r, g), amount = amountIn(value);
-      if (!groups.has(key)) groups.set(key, { count: 0, nums: [] });
-      groups.get(key).count++;
-      if (amount !== null) groups.get(key).nums.push(amount);
+    const g = Number($('[data-pivot-group]').value || 0), v = Number($('[data-pivot-value]').value || 0), agg = $('[data-pivot-agg]').value;
+    const groups = new Map(), own = calc(), names = own.column(g), values = own.column(v);
+    const isFilled = r => own.shown(r, v).trim() !== '';
+    // Dates and times are calculated only in a column that has nothing else to calculate with.
+    const kinds = new Set(values.filter(value => numberIn(value) !== null).map(value => value.kind === 'date' || value.kind === 'time' ? value.kind : 'number'));
+    const kind = kinds.size === 1 ? [...kinds][0] : 'number', canAdd = kind !== 'date' || agg !== 'sum';
+    let left = 0;
+    values.forEach((value, r) => {
+      const key = own.shown(r, g);
+      if (!groups.has(key)) groups.set(key, { name: names[r], count: 0, nums: [] });
+      if (!isFilled(r)) return;
+      const group = groups.get(key), number = kind === 'number' ? amountIn(value) : value.kind === kind ? value.number : null;
+      group.count++;
+      if (number !== null && canAdd) group.nums.push(number); else left++;
     });
-    const outRows = [...groups.entries()].map(([key, { count, nums }]) => {
-      const val = agg === 'count' ? count : agg === 'sum' ? sumNumbers(nums) : !nums.length ? 0 : agg === 'avg' ? meanNumbers(nums) : extent(nums)[agg === 'min' ? 0 : 1];
-      return [key, showValue(Number(val))];
-    }).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-    return { headers: [headers[g] || 'Group', `${agg}(${headers[v] || 'value'})`], rows: outRows.length ? outRows : [['', '0']], agg, g, v };
+    const compare = sorting(), outRows = [...groups].sort(([, a], [, b]) => compare(a.name, b.name)).map(([key, { count, nums }]) => {
+      if (agg === 'count') return [key, String(count)];
+      if (!nums.length) return [key, '']; // nothing to calculate with is not zero
+      const number = Number(agg === 'sum' ? sumNumbers(nums) : agg === 'avg' ? meanNumbers(nums) : extent(nums)[agg === 'min' ? 0 : 1]);
+      return [key, showValue(asKind(number, kind))];
+    });
+    const note = agg === 'count' || !left ? '' : canAdd ? ` ${left} cell${left === 1 ? '' : 's'} without a number ${left === 1 ? 'is' : 'are'} left out.` : ' Dates cannot be added up. Choose count, avg, min or max.';
+    return { headers: [headers[g] || 'Group', `${agg}(${headers[v] || 'value'})`], rows: outRows, agg, g, v, note };
   };
   // Puts another table in the place of the open sheet.
   const replaceTable = (label, table, message) => edit(label, () => {
@@ -872,10 +881,11 @@ export function mountDataStudio(host) {
     sortState = null;
     return message;
   });
+  const PIVOT_ROWS = 1000; // in the preview
   const renderPivotResult = () => {
     if (!pivotData) return;
     $('[data-pivot-head]').innerHTML = '<tr>' + pivotData.headers.map(h => `<th>${esc(h)}</th>`).join('') + '</tr>';
-    $('[data-pivot-body]').innerHTML = pivotData.rows.map(r => '<tr>' + r.map(v => `<td>${esc(v)}</td>`).join('') + '</tr>').join('');
+    $('[data-pivot-body]').innerHTML = pivotData.rows.slice(0, PIVOT_ROWS).map(r => '<tr>' + r.map(v => `<td>${esc(v)}</td>`).join('') + '</tr>').join('');
     $('[data-pivot-result]').hidden = false;
   };
   $('[data-pivot]').addEventListener('click', () => {
@@ -883,114 +893,43 @@ export function mountDataStudio(host) {
     if ($('[data-pivot-replace]').checked) {
       const pd = pivotData;
       pivotData = null;
-      replaceTable('Load pivot', pd, `Pivot loaded into grid: ${pd.agg} by ${colLetter(pd.g)}. Undo restores the source grid.`);
+      replaceTable('Load pivot', pd, `Pivot loaded into grid: ${pd.agg} by ${colLetter(pd.g)}. Undo restores the source grid.${pd.note}`);
     } else {
       renderPivotResult();
-      say(`Pivot built: ${pivotData.agg} of ${colLetter(pivotData.v)} by ${colLetter(pivotData.g)} (${pivotData.rows.length} groups). Preview below the grid.`);
+      const many = pivotData.rows.length > PIVOT_ROWS ? ` It shows the first ${PIVOT_ROWS.toLocaleString('en')}.` : '';
+      say(`Pivot built: ${pivotData.agg} of ${colLetter(pivotData.v)} by ${colLetter(pivotData.g)} (${pivotData.rows.length} groups). Preview below the grid.${many}${pivotData.note}`);
     }
   });
   $('[data-pivot-load]').addEventListener('click', () => {
     if (!pivotData) return;
     const pd = pivotData;
-    pivotData = null;
-    $('[data-pivot-result]').hidden = true;
+    closePivot();
     replaceTable('Load pivot', pd, 'Pivot loaded into grid. Undo restores the source grid.');
   });
-  $('[data-pivot-close]').addEventListener('click', () => { pivotData = null; $('[data-pivot-result]').hidden = true; });
+  $('[data-pivot-close]').addEventListener('click', closePivot);
   const drawChart = () => {
-    const type = $('[data-chart-type]').value;
-    const catC = Number($('[data-chart-cat]').value || 0);
-    const valC = Number($('[data-chart-val]').value || 0);
-    const title = $('[data-chart-title]').value.trim();
-    const color = $('[data-chart-color]').value;
-    const labels = rows.map((_, r) => calc().shown(r, catC));
-    const values = calc().column(valC).map(value => amountIn(value) ?? 0);
-    const canvas = $('[data-chart]');
-    const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#10130f';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const max = Math.max(extent(values.map(Math.abs))[1], 1);
-    const pad = 44;
-    const plotW = canvas.width - pad * 2;
-    const plotH = canvas.height - pad * 2 - (title ? 22 : 0);
-    const top = pad * 0.4 + (title ? 22 : 0);
-    ctx.strokeStyle = '#3a4038';
-    ctx.strokeRect(pad, top, plotW, plotH);
-    ctx.fillStyle = '#cfd6c8';
-    ctx.font = '11px sans-serif';
-    ctx.textAlign = 'center';
-    if (title) {
-      ctx.font = 'bold 15px sans-serif';
-      ctx.fillText(title, canvas.width / 2, 24);
-      ctx.font = '11px sans-serif';
-    }
-    if (type === 'pie') {
-      const total = values.reduce((a, b) => a + b, 0) || 1;
-      let angle = -Math.PI / 2;
-      const cx = canvas.width / 2, cy = canvas.height / 2 + (title ? 10 : 0), r = Math.min(plotW, plotH) / 2;
-      values.forEach((v, i) => {
-        const slice = Math.max(0, v) / total * Math.PI * 2;
-        ctx.fillStyle = `hsl(${Math.round(80 + i * 47 % 280)} 65% 55%)`;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.arc(cx, cy, r, angle, angle + slice);
-        ctx.closePath();
-        ctx.fill();
-        angle += slice;
-      });
-    } else if (type === 'line') {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      values.forEach((v, i) => {
-        const x = pad + (values.length <= 1 ? plotW / 2 : i * plotW / (values.length - 1));
-        const y = top + plotH - ((v / max) * 0.5 + 0.5) * plotH;
-        i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-      });
-      ctx.stroke();
-      ctx.fillStyle = color;
-      values.forEach((v, i) => {
-        const x = pad + (values.length <= 1 ? plotW / 2 : i * plotW / (values.length - 1));
-        const y = top + plotH - ((v / max) * 0.5 + 0.5) * plotH;
-        ctx.beginPath();
-        ctx.arc(x, y, 3, 0, Math.PI * 2);
-        ctx.fill();
-      });
-      ctx.strokeStyle = '#3a4038';
-      ctx.beginPath(); ctx.moveTo(pad, top + plotH / 2); ctx.lineTo(pad + plotW, top + plotH / 2); ctx.stroke();
-    } else {
-      const bw = Math.min(56, plotW / Math.max(1, values.length) * 0.7);
-      const midY = top + plotH / 2;
-      values.forEach((v, i) => {
-        const x = pad + (i + 0.5) * plotW / Math.max(1, values.length) - bw / 2;
-        const norm = v / max;
-        const h = Math.abs(norm) * plotH / 2;
-        ctx.fillStyle = color;
-        if (norm >= 0) ctx.fillRect(x, midY - h, bw, h);
-        else ctx.fillRect(x, midY, bw, h);
-      });
-      ctx.strokeStyle = '#5a6257';
-      ctx.beginPath(); ctx.moveTo(pad, midY); ctx.lineTo(pad + plotW, midY); ctx.stroke();
-    }
-    if (type !== 'pie') {
-      ctx.fillStyle = '#cfd6c8';
-      const step = Math.max(1, Math.floor(labels.length / 8));
-      labels.forEach((label, i) => {
-        if (i % step) return;
-        const x = type === 'line' ? pad + (values.length <= 1 ? plotW / 2 : i * plotW / (values.length - 1)) : pad + (i + 0.5) * plotW / Math.max(1, values.length);
-        ctx.fillText(String(label).slice(0, 10), x, canvas.height - 12);
-      });
-    }
+    const type = $('[data-chart-type]').value, catC = Number($('[data-chart-cat]').value || 0), valC = Number($('[data-chart-val]').value || 0);
+    const own = calc(), values = own.column(valC).map(amountIn), labels = rows.map((_, r) => own.shown(r, catC)), title = $('[data-chart-title]').value.trim();
+    const column = headers[valC] || 'Column ' + colLetter(valC), negative = values.findIndex(value => value < 0);
+    if (values.every(value => value === null)) { say(`No chart was drawn, because "${column}" has no numbers. Choose another column for the values.`); return; }
+    if (type === 'pie' && negative >= 0) { say(`No pie chart was drawn, because "${column}" has values below zero, such as ${showValue(values[negative])} in row ${negative + 1}, and a slice cannot show them. Choose Bar or Line.`); return; }
+    if (type === 'pie' && !values.some(value => value > 0)) { say(`No pie chart was drawn, because every value in "${column}" is zero.`); return; }
     $('[data-chart-panel]').hidden = false;
-    say('Chart drawn: ' + type + ' of ' + headers[valC] + ' by ' + headers[catC] + '.');
+    // On a narrow screen the picture is shown smaller, so its letters are larger.
+    const canvas = $('[data-chart]'), size = clampN(Math.round(11 * canvas.width / (canvas.clientWidth || canvas.width)), 11, 20);
+    const slices = paintChart(canvas.getContext('2d'), { type, labels, values, title, color: $('[data-chart-color]').value, write: showValue, size });
+    const said = `${type} of ${headers[valC]} by ${headers[catC]}`, filled = values.flatMap((value, r) => value === null ? [] : [`${labels[r]} ${showValue(value)}`]), left = values.length - filled.length;
+    canvas.setAttribute('aria-label', `Chart: ${title && title + ', '}${said}. ${filled.slice(0, 30).join(', ')}${filled.length > 30 ? ` and ${filled.length - 30} more` : ''}`);
+    chartDrawn = true;
+    const others = slices?.at(-1).others;
+    say(`Chart drawn: ${said}.` + (left ? ` ${left} row${left === 1 ? ' has' : 's have'} no number there and ${left === 1 ? 'is' : 'are'} left out.` : '') + (others ? ` The ${others} smallest values are one slice.` : ''));
   };
   $('[data-chart-draw]').addEventListener('click', drawChart);
   $('[data-chart-show]').addEventListener('click', () => { $('[data-chart-panel]').hidden = false; });
   const downloadChartPng = () => {
-    const canvas = $('[data-chart]');
-    canvas.toBlob(blob => {
-      if (!blob) { say('Draw a chart first.'); return; }
+    if (!chartDrawn) { say('Draw a chart first.'); return; }
+    $('[data-chart]').toBlob(blob => {
+      if (!blob) { say('The browser could not make an image of the chart.'); return; }
       const a = links.link(blob, 'chart.png', 'chart');
       a.textContent = 'Download chart.png';
       a.className = 'button primary-button';
@@ -1003,66 +942,72 @@ export function mountDataStudio(host) {
     }, 'image/png');
   };
   $('[data-chart-png]').addEventListener('click', downloadChartPng);
-  let duckDb = null;
-  const loadDuckDb = async () => {
-    if (duckDb) return duckDb;
-    const [{ AsyncDuckDB, ConsoleLogger, selectBundle, createWorker }, { default: wasmUrl }, { default: workerUrl }, { default: ehWasmUrl }, { default: ehWorkerUrl }] = await Promise.all([
-      import('@duckdb/duckdb-wasm'),
-      import('@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url'),
-      import('@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?url'),
-      import('@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url'),
-      import('@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url'),
-    ]);
-    const bundle = await selectBundle({
-      mvp: { mainModule: new URL(wasmUrl, location.href).href, mainWorker: new URL(workerUrl, location.href).href },
-      eh: { mainModule: new URL(ehWasmUrl, location.href).href, mainWorker: new URL(ehWorkerUrl, location.href).href },
-    });
-    const worker = await createWorker(bundle.mainWorker);
-    const db = new AsyncDuckDB(new ConsoleLogger(), worker);
-    await db.instantiate(bundle.mainModule);
-    await db.open({});
-    duckDb = db;
-    return db;
+
+  // ---- SQL, over a copy of the open sheet
+  let sqlTable = {}, sqlRun = null, duck = null, loaded = null; // the engine and the columns that it has as the table
+  // What a query with such a word leaves behind may be another table.
+  const CHANGES = /\b(?:alter|attach|begin|copy|create|delete|drop|insert|merge|set|truncate|update|use)\b/i;
+  const sqlColumns = () => {
+    if (sqlTable.rows !== rows || sqlTable.headers !== headers) { const own = calc(); sqlTable = { rows, headers, columns: sheetColumns(headers, own.column, own.shown) }; }
+    return sqlTable.columns;
   };
+  const showSqlColumns = () => {
+    if ($('[data-opt-data="sql"]').hidden) return;
+    const columns = sqlColumns(), odd = columns.filter(column => column.odd !== null).slice(0, 3), failed = columns.filter(({ errors }) => errors).slice(0, 3), short = text => text.length > 30 ? text.slice(0, 30) + '…' : text;
+    $('[data-sql-columns]').textContent = `Columns: ${columns.slice(0, 40).map(({ name, words }) => `${nameInQuery(name)} (${words})`).join(', ')}${columns.length > 40 ? ` and ${columns.length - 40} more` : ''}.` +
+      odd.map(column => ` ${column.name} is text because of cells such as ${short(column.odd)}.`).join('') + failed.map(({ name, errors }) => ` ${name} has ${errors} cell${errors === 1 ? '' : 's'} with an error, which count${errors === 1 ? 's' : ''} as empty.`).join('');
+  };
+  $('[data-opt-data="sql"]').addEventListener('focusin', showSqlColumns);
   $('[data-sql-example]').addEventListener('change', e => {
-    const kind = e.target.value;
-    const first = String(headers[0] || 'col').replaceAll('"', '""');
-    const numericIdx = headers.findIndex((_, c) => rows.some((_, r) => readNumber(calc().exact(r, c)) !== null));
-    const numCol = String(headers[numericIdx >= 0 ? numericIdx : 0] || 'col').replaceAll('"', '""');
-    if (kind === 'all') $('[data-sql]').value = 'SELECT * FROM data LIMIT 100';
-    else if (kind === 'count') $('[data-sql]').value = 'SELECT COUNT(*) AS rows FROM data';
-    else if (kind === 'group') $('[data-sql]').value = `SELECT "${first}" AS grp, COUNT(*) AS n FROM data GROUP BY 1 ORDER BY n DESC`;
-    else if (kind === 'sum') $('[data-sql]').value = `SELECT SUM(CAST("${numCol}" AS DOUBLE)) AS total FROM data`;
+    const kind = e.target.value, columns = sqlColumns(), quoted = column => '"' + column.name.replaceAll('"', '""') + '"';
+    const isNumeric = ({ type }) => type.sql === 'BIGINT' || type.sql === 'DOUBLE', numeric = columns.find(isNumeric) || columns.find(column => column.odd !== null);
+    if (kind === 'sum' && !numeric) { say('No column has numbers to add up.'); return; }
+    const query = {
+      all: 'SELECT * FROM data LIMIT 100',
+      count: 'SELECT COUNT(*) AS rows FROM data',
+      group: `SELECT ${quoted(columns[0])} AS grp, COUNT(*) AS n FROM data GROUP BY 1 ORDER BY n DESC`,
+      sum: numeric && `SELECT SUM(${isNumeric(numeric) ? quoted(numeric) : `TRY_CAST(${quoted(numeric)} AS DOUBLE)`}) AS total FROM data`,
+    }[kind];
+    if (query) $('[data-sql]').value = query;
   });
-  $('[data-sql-run]').addEventListener('click', async () => {
-    const source = rows;
+  const runSql = async button => {
+    const source = [rows, headers], columns = sqlColumns(), query = $('[data-sql]').value.trim(), limit = 1000000, out = $('[data-sql-out]');
+    if (!query) { say('Type a query first.'); return; }
+    const run = sqlRun = new AbortController();
+    button.textContent = 'Stop';
     say('Loading DuckDB…');
+    let explain = String;
+    const print = text => { out.hidden = false; out.textContent = text; };
     try {
-      const db = await loadDuckDb();
-      const conn = await db.connect();
-      try {
-        const csvText = toCsv(headers, computedRows());
-        await db.registerFileText('data.csv', csvText);
-        await conn.query(`CREATE OR REPLACE VIEW data AS SELECT * FROM read_csv_auto('data.csv', header=true, all_varchar=true)`);
-        const result = await conn.query($('[data-sql]').value);
-        const cols = result.schema.fields.map(f => f.name);
-        const outRows = result.toArray().map(row => cols.map(c => {
-          const v = row[c];
-          return v === null || v === undefined ? '' : String(v);
-        }));
-        const out = $('[data-sql-out]');
-        out.hidden = false;
-        out.textContent = `${outRows.length} rows × ${cols.length} columns\n` + [cols.join(' | '), ...outRows.slice(0, 20).map(r => r.join(' | '))].join('\n');
-        if ($('[data-sql-replace]').checked && rows !== source) {
-          say(`SQL returned ${outRows.length} rows. The grid stays as it is, because you changed the table or the sheet in the meantime.`);
-        } else if ($('[data-sql-replace]').checked) {
-          replaceTable('Run SQL', { headers: cols, rows: outRows.length ? outRows : [Array(cols.length).fill('')] }, `SQL returned ${outRows.length} rows. Grid updated (Undo restores).`);
-        } else {
-          say(`SQL returned ${outRows.length} rows. Grid unchanged; result shown in the SQL panel.`);
+      const { cellText, duckProblem, keepDuckDB, loadTable } = await import('./shared/duck-tables.js');
+      explain = duckProblem;
+      duck ??= keepDuckDB();
+      const { headers: names, rows: found, more } = await duck.run(async (engine, isNew) => {
+        if (isNew || loaded !== columns) {
+          loaded = null;
+          try { await loadTable(engine, columns, source[0].length, { again: !isNew }); } catch (error) { duck.close(); throw error; }
         }
-      } finally { await conn.close(); }
-    } catch (error) { say('SQL failed: ' + (error.message || error).toString().slice(0, 160)); }
-  });
+        loaded = CHANGES.test(query) ? null : columns;
+        say('Running the query…');
+        return engine.read(query, limit);
+      }, { signal: run.signal, seconds: 600, late: 'The query was still running after 10 minutes and was stopped.' });
+      const texts = resultTexts(names, found, columns, cellText), cut = more ? ' Only the first 1,000,000 rows were read. Add LIMIT to the query to choose others.' : '';
+      print(`${texts.length} rows × ${names.length} columns\n` + previewText(names, found, texts));
+      if (!$('[data-sql-replace]').checked) say(`SQL returned ${texts.length} rows. Grid unchanged; result shown in the SQL panel.${cut}`);
+      else if (!names.length) say('The query returned no table. The grid stays as it is.');
+      else if (rows !== source[0] || headers !== source[1]) say(`SQL returned ${texts.length} rows. The grid stays as it is, because you changed the table or the sheet in the meantime.${cut}`);
+      else replaceTable('Run SQL', { headers: names, rows: texts.length ? texts : [Array(names.length).fill('')] }, `SQL returned ${texts.length} rows. Grid updated (Undo restores).${cut}`);
+    } catch (error) {
+      if (run.signal.aborted) { say('The query was stopped.'); return; }
+      const message = loadProblem(error, pageBuild().leftOut) || explain(String(error.message || error));
+      print(message);
+      say('SQL failed: ' + (message.length > 160 ? message.slice(0, 160) + '…' : message));
+    } finally {
+      sqlRun = null;
+      button.textContent = 'Run SQL';
+    }
+  };
+  $('[data-sql-run]').addEventListener('click', event => { if (sqlRun) sqlRun.abort(); else runSql(event.target); });
   const exportBase = () => ($('[data-export-name]').value.trim() || 'data-studio').replace(/[^\w\- ]+/g, '').trim() || 'data-studio';
   const exportGrid = async kind => {
     // Tables to look at show numbers as the grid does. The other files keep every digit.
@@ -1108,8 +1053,6 @@ export function mountDataStudio(host) {
       rows: data.map(row => row.length === names.length && row.every(cell => typeof cell === 'string') ? row : names.map((_, c) => String(row[c] ?? ''))),
     });
     sheets = list.length ? list.map(whole) : [{ name: 'Sheet1', headers: ['Column A'], rows: [['']] }];
-    pivotData = null;
-    $('[data-pivot-result]').hidden = true;
     openSheet(clampN(active, 0, sheets.length - 1));
     resetHistory();
     say(label || `Loaded ${rows.length} rows × ${headers.length} columns.`);
@@ -1271,6 +1214,7 @@ export function mountDataStudio(host) {
     host.querySelectorAll('[data-data-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.dataTool === next)));
     host.querySelectorAll('[data-opt-data]').forEach(el => { el.hidden = el.dataset.optData !== next; });
     if (next === 'chart') $('[data-chart-panel]').hidden = false;
+    showSqlColumns();
   };
   host.querySelectorAll('[data-data-tool]').forEach(btn => btn.addEventListener('click', () => setDataTool(btn.dataset.dataTool)));
   $('[data-grid-zoom]').addEventListener('input', e => {
@@ -1353,7 +1297,9 @@ export function mountDataStudio(host) {
   autosave.restore();
   return () => {
     chosen = null; // a file that is still being read is not opened any more
-    removeEventListener('resize', drawRows);
+    sqlRun?.abort();
+    duck?.close();
+    removeEventListener('resize', onResize);
     document.fonts.removeEventListener('loadingdone', measureCells);
     autosave.close(); shortcuts.dispose(); links.clear();
   };

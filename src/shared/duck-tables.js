@@ -160,6 +160,24 @@ async function csvSource(query, file) {
   return { from: using(kinds), skipped };
 }
 
+// For what the user types. `stored` are the names of the files that queries may still read.
+async function readyForQueries(engine, stored) {
+  // DuckDB keeps these two in the extension for time zones. The date is that of the browser's zone.
+  for (const name of ['current_date', 'today']) await engine.query(`CREATE MACRO ${name}() AS CAST(CAST(now() AS TIMESTAMP) + INTERVAL '${-new Date().getTimezoneOffset()} minutes' AS DATE)`);
+  await stayLocal(engine.query, stored);
+}
+/**
+ * Makes the table `data` of columns [{ name, type, values }] with `count` values each, all of which fit their type.
+ * With `again` it takes the place of the one that an earlier call has made in the same engine.
+ */
+export async function loadTable(engine, columns, count, { again = false } = {}) {
+  const file = 'data.csv', { text, select } = tableText(columns, count, file);
+  await engine.register(file, new TextEncoder().encode(text));
+  await engine.query(`CREATE OR REPLACE TABLE data AS ${select}`);
+  await engine.drop(file);
+  if (!again) await readyForQueries(engine, [file]);
+}
+
 /**
  * Makes a table or view of every file. `engine` has query(sql) => { headers, rows } and register(name, bytes).
  * Returns { names, notes }. The first file is also called data.
@@ -199,9 +217,7 @@ export async function loadFiles(engine, files) {
       }
     } catch (error) { throw new Error(`DuckDB could not read ${file.name}: ${error.message}`); }
   }
-  // DuckDB keeps these two in the extension for time zones. The date is that of the browser's zone.
-  for (const name of ['current_date', 'today']) await engine.query(`CREATE MACRO ${name}() AS CAST(CAST(now() AS TIMESTAMP) + INTERVAL '${-new Date().getTimezoneOffset()} minutes' AS DATE)`);
-  await stayLocal(engine.query, stored);
+  await readyForQueries(engine, stored);
   if (!names.some(name => name.toLowerCase() === 'data')) await engine.query(`CREATE VIEW data AS SELECT * FROM ${identifier(names[0])}`);
   return { names, notes };
 }
@@ -233,6 +249,11 @@ function interval(months, days, nanos) {
 }
 const wide = (words, at, count) => { let value = 0n; for (let i = count - 1; i >= 0; i--) value = value << 32n | BigInt(words[at + i] >>> 0); return BigInt.asIntN(count * 32, value); };
 const utf8 = new TextDecoder('utf-8', { ignoreBOM: true });
+// A FLOAT has 32 bits. As a JavaScript number 0.1 would be 0.10000000149011612.
+function shortFloat(value) {
+  for (let digits = 6; digits < 9; digits++) if (Math.fround(Number(value.toPrecision(digits))) === value) return Number(value.toPrecision(digits));
+  return value;
+}
 const digitsOf = [0, 3, 6, 9]; // The units of Arrow: seconds, milliseconds, microseconds, nanoseconds.
 /** One value of an Arrow column as DuckDB sends it. The methods of Arrow round times and lose the point of decimals. */
 export function arrowValue(data, i) {
@@ -241,7 +262,8 @@ export function arrowValue(data, i) {
   switch (type.typeId) {
     case -1: return arrowRow(data.dictionary, Number(values[i]));
     case 1: return null;
-    case 2: case 3: return values[i];
+    case 2: return values[i];
+    case 3: return type.precision === 1 ? shortFloat(values[i]) : values[i];
     case 5: case 20: return utf8.decode(values.subarray(Number(valueOffsets[i]), Number(valueOffsets[i + 1])));
     case 6: return (values[data.offset + i >> 3] >> (data.offset + i) % 8 & 1) === 1;
     case 4: case 19: return '0x' + Array.from(values.subarray(Number(valueOffsets[i]), Number(valueOffsets[i + 1])), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -351,6 +373,38 @@ export async function withDuckDB(work, { signal, seconds, late } = {}) {
   };
   try { return await Promise.race([run(), ended]); }
   finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); worker.terminate(); }
+}
+// After other errors than these, such as "memory access out of bounds", the engine cannot be trusted any more.
+const QUERY_ERROR = /^(?:\{"exception_type":"(?!INTERNAL|FATAL)|(?!INTERNAL|FATAL)[\w ]+ Error: )/;
+/**
+ * One engine for several calls, because its start takes a while. run(work, { signal, seconds, late }) calls
+ * work(engine, isNew) and starts the engine if necessary. The signal, the time limit, close() and an error that is not
+ * about the query end the engine, and the next run() starts another.
+ */
+export function keepDuckDB() {
+  let open = null;
+  const start = () => {
+    const own = { control: new AbortController(), used: false };
+    own.engine = new Promise((resolve, reject) => {
+      own.ended = withDuckDB(engine => { resolve(engine); return new Promise(() => {}); }, { signal: own.control.signal });
+      own.ended.catch(reject);
+    });
+    return own;
+  };
+  const close = () => { open?.control.abort(); open = null; };
+  const run = async (work, { signal, seconds, late } = {}) => {
+    if (signal?.aborted) throw new Error('Stopped.');
+    const own = open ??= start(), isNew = !own.used;
+    own.used = true;
+    let isLate = false;
+    const timer = seconds && setTimeout(() => { isLate = true; close(); }, seconds * 1000);
+    signal?.addEventListener('abort', close, { once: true });
+    try { return await Promise.race([own.engine.then(engine => work(engine, isNew)), own.ended]); } catch (error) {
+      if (!QUERY_ERROR.test(error.message) && open === own) close();
+      throw isLate ? new Error(late) : error;
+    } finally { clearTimeout(timer); signal?.removeEventListener('abort', close); }
+  };
+  return { run, close };
 }
 /** Says in plain words what an error of DuckDB means here. */
 export function duckProblem(message) {

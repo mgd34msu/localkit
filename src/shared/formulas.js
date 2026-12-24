@@ -11,6 +11,7 @@
 //   { kind: 'error', text }   such as #DIV/0!
 import { extent, readColumn, readNumber, sumNumbers } from './numbers.js';
 import { clock, excelCell } from './sheets.js';
+import { dayExists } from '../tools/schema.js';
 
 const DAY = 86400, FIRST_DAY = 61, LAST_DAY = 2958465; // 1900-03-01 and 9999-12-31, counted as Excel does
 const LAST_ROW = 1048575, LAST_COLUMN = 16383; // a range that ends here means the whole column or row
@@ -61,8 +62,9 @@ function parse(text) {
     for (let sign = token.sign; sign === '*' || sign === '/'; sign = token.sign) { next(); factor(); steps.push({ operator: sign }); }
   };
   const factor = () => {
-    let negative = false;
-    while (token.sign === '-' || token.sign === '+') { negative = negative !== (token.sign === '-'); next(); }
+    // Each minus sign is a step of its own: two of them turn text into an error and true into 1.
+    let minus = 0;
+    while (token.sign === '-' || token.sign === '+') { if (token.sign === '-') minus++; next(); }
     const { name, area, deleted, number } = token;
     if (name) {
       const known = Object.hasOwn(FUNCTIONS, name.toUpperCase()) && FUNCTIONS[name.toUpperCase()];
@@ -86,7 +88,7 @@ function parse(text) {
       if (area) areas.push(area);
       steps.push(area ? { area } : { value: deleted ? DELETED : Number(number) });
     } else throw new Error('A value is missing.');
-    if (negative) steps.push({ operator: 'negative' });
+    for (; minus > 0; minus--) steps.push({ operator: 'negative' });
   };
   next();
   sum();
@@ -174,14 +176,15 @@ const timeValue = number => {
   const seconds = Math.round(Math.abs(number) * DAY);
   return { kind: 'time', number, text: (number < 0 && seconds ? '-' : '') + clock(seconds) };
 };
-const asKind = (number, kind) => kind === 'date' ? dateValue(number) : kind === 'time' ? timeValue(number) : number;
+// A number as a date, a time or itself.
+export const asKind = (number, kind) => kind === 'date' ? dateValue(number) : kind === 'time' ? timeValue(number) : number;
 
 const PLAIN = /^-?(?:0|[1-9]\d{0,14})(?:\.\d+)?$/, MARKED = /[,(\u2212$€£¥₹]/;
 // `amount` is the number in a cell with a comma, a bracket or a currency sign.
 function readCell(text, amount) {
   if (text === '') return null;
   if (PLAIN.test(text)) return Number(text);
-  if (!/\d/.test(text) && !/^(?:true|false|#.*)$/.test(text)) return text;
+  if (!/\d/.test(text) && !/^(?:true|false|#.*)$/i.test(text)) return text;
   const [value, format = ''] = excelCell(text, amount);
   if (typeof value === 'number') return /^(?:hh|\[h\]):mm/.test(format) ? { kind: 'time', number: value, text } : value;
   if (typeof value === 'boolean') return { kind: 'boolean', number: Number(value), text };
@@ -189,6 +192,34 @@ function readCell(text, amount) {
   if (value?.error) return error(text);
   const number = text.includes(',') ? amount ?? null : readNumber(text, { formatted: true });
   return number === null ? text : { kind: 'code', number, text };
+}
+
+// A date with or without a time that a cell keeps as text, because Excel knows no dates before March 1900 and no T between
+// both, as the number it would be. null for all other text.
+const ISO_DATE = /^(?!0000)\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?Z?)?$/;
+export function calendarNumber(text) {
+  if (!ISO_DATE.test(text)) return null;
+  const days = Date.parse(text.slice(0, 10)), time = Date.parse(`${text.slice(0, 10)}T${text.slice(11).replace('Z', '') || '00:00'}Z`);
+  return dayExists(text) && !Number.isNaN(time) && time - days < DAY * 1000 ? time / 1000 / DAY + 25569 : null;
+}
+// Sorts values, forwards with 1 and backwards with -1. In both directions numbers, dates, times and codes come first,
+// then text, errors and at the end what is empty.
+const byText = new Intl.Collator(undefined, { numeric: true }).compare;
+export function sorting(direction = 1) {
+  const known = new Map();
+  const read = value => {
+    const text = showValue(value), number = numberIn(value) ?? (typeof value === 'string' ? calendarNumber(text) : null);
+    if (number === null) return { rank: !text.trim() ? 3 : value.kind === 'error' ? 2 : 1, text };
+    // Long codes differ in digits that a number does not have.
+    return { rank: 0, number, long: Math.abs(number) >= 1e15 ? /^-?\d+$/.test(text) ? BigInt(text) : BigInt(Math.round(number)) : 0n };
+  };
+  const keyOf = value => { if (!known.has(value)) known.set(value, read(value)); return known.get(value); };
+  return (a, b) => {
+    const x = keyOf(a), y = keyOf(b);
+    if (x.rank !== y.rank) return x.rank - y.rank;
+    if (x.rank === 0) return (x.number - y.number || (x.long > y.long ? 1 : x.long < y.long ? -1 : 0)) * direction;
+    return x.rank === 1 ? byText(x.text, y.text) * direction : 0;
+  };
 }
 
 // ---- Calculating

@@ -13,7 +13,7 @@ const check = (name, csv, test, { timeout, ...options } = {}) => checks.push({ t
   await test(studio, page);
 } });
 
-function driver(page) {
+export function driver(page) {
   const place = name => { const [, column, row] = /^([A-Z]+)(\d+)$/.exec(name); return `[data-cell-r="${row - 1}"][data-cell-c="${columnIndex(column)}"]`; };
   const cell = name => page.locator(place(name));
   const status = () => page.locator('#tool-widget [role=status]').textContent();
@@ -26,6 +26,8 @@ function driver(page) {
     },
     // The result in a cell. A number that has no room there is shown with fewer digits, and its title has them all.
     shown: name => cell(name).evaluate(input => Number(input.title) ? input.title : input.value),
+    // Leaves so little room for the table that every column has its smallest width.
+    narrow: () => page.evaluate(() => { document.querySelector('[data-grid-scroll]').style.width = '180px'; dispatchEvent(new Event('resize')); }),
     // The cells on the page, up to 12 rows.
     grid: () => page.evaluate(() => [...document.querySelectorAll('[data-grid-body] tr')].map(line => [...line.querySelectorAll('input')].map(input => input.value)).filter(line => line.length).slice(0, 12)),
     heads: () => page.evaluate(() => [...document.querySelectorAll('[data-header]')].map(field => field.value)),
@@ -162,6 +164,7 @@ check('LK-062 formula results keep their digits on screen, in other formulas and
 });
 const small = 'a,b\n3,=A1/7000000\n-3,=A2/7000000\n2,=A3/7\n9007199254,=A4*A4*A4\n123456789012345,=A5\n1,=A6/30000\n-1234567,=A7/7\n';
 check('LK-062 a result that has no room in its cell has fewer digits and still its exponent', small, async (studio, page) => {
+  await studio.narrow();
   const values = [3 / 7e6, -3 / 7e6, 2 / 7, 9007199254 ** 3, 123456789012345, 1 / 30000, -1234567 / 7];
   for (const zoom of [100, 80, 160]) {
     await page.locator('[data-grid-zoom]').fill(String(zoom));
@@ -196,6 +199,7 @@ check('LK-062 a result that has no room in its cell has fewer digits and still i
   assert.deepEqual((await studio.text('csv')).split('\n').slice(2, 4), ['-176366.714285714,-0.025195244897959143', '0.285714285714286,']);
 });
 check('LK-062 a stored number with an exponent is shown with it and edited with all its digits', 'a,b\n1,4.285714285714286e-7\n2,123456789012345678901\n3,a long text without room\n', async (studio, page) => {
+  await studio.narrow();
   const shown = () => studio.cell('B1').inputValue();
   assert.match(await shown(), /^4\.28571\d*e-7$/);
   assert.equal(await studio.cell('B1').getAttribute('title'), '4.285714285714286e-7');

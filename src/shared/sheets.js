@@ -209,7 +209,7 @@ const needsFormat = (text, number, decimals) => /\.\d*0$/.test(text) || signific
 // `amount` is what readColumn() gives for the cell. The formulas of Data Studio read their cells with it as well.
 export function excelCell(text, amount) {
   if (text === '') return [null];
-  if (text === 'true' || text === 'false') return [text === 'true'];
+  if (/^(?:true|false)$/i.test(text)) return [text.toLowerCase() === 'true'];
   if (ERRORS.test(text)) return [{ error: text }];
   const trimmed = text.trim(), number = cellNumber(text);
   const decimals = (/^[^e]*\.(\d+)$/i.exec(trimmed)?.[1] ?? '').length;
