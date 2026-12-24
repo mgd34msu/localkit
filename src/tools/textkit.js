@@ -140,7 +140,11 @@ tools['base64-file-converter'] = tool('Convert a file to Base64 text, or decode 
   }
   const trimmed = input.trim();
   if (!trimmed) throw new Error('Paste Base64 text to decode.');
-  const bytes = fromBase64(trimmed);
+  const [head = ''] = /^data:[^,]*,/i.exec(trimmed) || [];
+  if (head && !/;base64,$/i.test(head)) throw new Error('This data URL is not Base64. Its start has to end in ";base64,".');
+  let bytes;
+  try { bytes = fromBase64(trimmed.slice(head.length)); }
+  catch { throw new Error('This is not valid Base64 text. Check that it was copied completely.'); }
   const name = (fileName || 'decoded.bin').trim() || 'decoded.bin';
   return { text: `${bytes.length} bytes decoded.`, files: [download(name, new Blob([bytes])), ], stats: { Bytes: bytes.length } };
 });

@@ -1,6 +1,7 @@
-import { text, field, files, number, choice, color, toggle, tool, download, pretty, lines, utf8, toBase64, asHex, randomInt } from './schema.js';
-import { parseJSON, parseYAML } from '../shared/numbers.js';
+import { text, field, files, number, choice, color, toggle, tool, download, pretty, lines, utf8, toBase64, asHex, randomInt, fromBase64, dayExists } from './schema.js';
+import { parseJSON, stringifyJSON, isNested, readYAMLStream, shortIntegers, ExactNumber, exactNumber } from '../shared/numbers.js';
 import { cronFields, formatIPv6, readCidr, readCronField, readIPv4 } from '../shared/readers.js';
+import { commentNote, joinNotes, listNames, countYAMLComments, dataToTOML, formatTOML } from '../shared/config-text.js';
 
 export const tools = {};
 
@@ -43,12 +44,14 @@ tools['ascii-art'] = tool('Draw text as block-letter banner art.', [
 
 // --- Basic auth header ---
 tools['basic-auth-header'] = tool('Build an HTTP Basic authorization header from a username and password.', [
-  field('username', 'Username', 'user'), field('password', 'Password', 'secret', 'password'),
+  // Empty, because a password that shows as dots and was never typed would go into the header unnoticed.
+  field('username', 'Username', 'user'), field('password', 'Password', '', 'password'),
 ], ({ username, password }) => {
   const header = 'Basic ' + toBase64(utf8(`${username}:${password}`));
   return {
     text: `Authorization: ${header}\n\ncurl example:\ncurl -H "Authorization: ${header}" https://example.com`,
     stats: { Username: username, 'Header length': header.length },
+    note: joinNotes(!password && 'The password is empty.', username.includes(':') && 'A user name cannot contain a colon: the server reads what follows it as part of the password.'),
   };
 }, { secret: true });
 
@@ -324,8 +327,10 @@ tools['og-schemas'] = tool('Generate JSON-LD structured data (schema.org) for a 
   if (schemaType === 'Article') data.headline = name;
   if (schemaType === 'FAQPage') data.mainEntity = [{ '@type': 'Question', name: 'What is this?', acceptedAnswer: { '@type': 'Answer', text: description } }];
   if (schemaType === 'BreadcrumbList') data.itemListElement = [{ '@type': 'ListItem', position: 1, name, item: url }];
-  const out = `<script type="application/ld+json">\n${JSON.stringify(data, null, 2)}\n</script>`;
-  return { text: out, files: [download('schema.jsonld', out + '\n', 'text/html')] };
+  const json = JSON.stringify(data, null, 2);
+  // Written as \u003c, a < cannot end the script element, and the JSON means the same.
+  const out = `<script type="application/ld+json">\n${json.replaceAll('<', '\\u003c')}\n</script>`;
+  return { text: out, files: [download('schema.jsonld', json + '\n', 'application/ld+json')] };
 });
 
 // --- Safelink decoder ---
@@ -340,13 +345,15 @@ tools['safelink-decoder'] = tool('Unwrap redirect ("safelink") URLs from Google,
       const u = new URL(current);
       const host = u.hostname.replace(/^www\./, '');
       const q = u.searchParams;
-      if (host.endsWith('google.com') && u.pathname === '/url') next = q.get('q') || q.get('url');
+      if (/(^|\.)google\.(com?\.)?[a-z]{2,3}$/.test(host) && u.pathname === '/url') next = q.get('q') || q.get('url');
       else if (host.endsWith('duckduckgo.com') && u.pathname === '/l/') next = q.get('uddg');
       else if (host === 'facebook.com' && u.pathname === '/l.php') next = q.get('u');
       else if (host.endsWith('bing.com') && u.pathname === '/ck/a') {
-        const raw = q.get('u') || '';
-        const b64 = raw.replace(/^a1/, '').replace(/-/g, '+').replace(/_/g, '/');
-        try { next = decodeURIComponent(atob(b64)); } catch { next = null; }
+        // "a1" and the address in Base64URL, as UTF-8. Its own percent codes are part of the address.
+        try {
+          next = new TextDecoder('utf-8', { fatal: true }).decode(fromBase64((q.get('u') || '').replace(/^a1/, '')));
+          if (/^https?%3a/i.test(next)) next = decodeURIComponent(next);
+        } catch { next = null; }
       }
       if (!next) {
         for (const key of ['url', 'u', 'target', 'redirect', 'to', 'dest', 'continue']) {
@@ -366,133 +373,422 @@ tools['safelink-decoder'] = tool('Unwrap redirect ("safelink") URLs from Google,
 });
 
 // --- JSON <-> XML ---
-function xmlToValue(node) {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent.trim() ? { '#text': node.textContent.trim() } : null;
-  if (node.nodeType !== Node.ELEMENT_NODE) return null;
-  const obj = {};
+// XML's own white space. Around text it is indentation when it holds a line break, and part of the text when not.
+const unindent = value => value.replace(/^[ \t\r\n]+/, space => space.includes('\n') ? '' : space).replace(/[ \t\r\n]+$/, space => space.includes('\n') ? '' : space);
+// The text of an element without child elements. CDATA stays as it is, also with text or indentation around it.
+function leafText(nodes) {
+  if (!nodes.some(node => node.nodeType === Node.CDATA_SECTION_NODE)) return unindent(nodes.map(node => node.data).join(''));
+  return nodes.filter(node => node.nodeType === Node.CDATA_SECTION_NODE || !/^[ \t\r]*\n[ \t\r\n]*$/.test(node.data)).map(node => node.data).join('');
+}
+// `lost` collects what JSON cannot hold.
+function xmlToValue(node, lost) {
+  // Without inherited names, so that elements such as <constructor> and <__proto__> are ordinary keys.
+  const obj = Object.create(null);
   for (const attr of node.attributes) obj['@' + attr.name] = attr.value;
-  const kids = [...node.children];
-  if (!kids.length) {
-    const text = node.textContent.trim();
-    if (!Object.keys(obj).length) return text ? autoValue(text) : null;
+  const attributed = node.attributes.length > 0;
+  // The text in front of the first child element, between two of them and after the last one.
+  const runs = [[]];
+  for (const child of node.childNodes) {
+    if (child.nodeType === Node.ELEMENT_NODE) runs.push([]);
+    else if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE) runs.at(-1).push(child);
+    else countNode(child, lost);
+  }
+  if (!node.children.length) {
+    const text = leafText(runs[0]);
+    if (!attributed) return text ? autoValue(text) : null;
     if (text) obj['#text'] = autoValue(text);
     return obj;
   }
-  for (const kid of kids) {
+  let previous;
+  const seen = new Set();
+  for (const kid of node.children) {
     const key = kid.tagName;
-    const val = xmlToValue(kid);
-    if (key in obj) obj[key] = Array.isArray(obj[key]) ? [...obj[key], val] : [obj[key], val];
+    const val = xmlToValue(kid, lost);
+    if (seen.has(key) && previous !== key) lost.order.add(node.tagName);
+    seen.add(previous = key);
+    if (key in obj) obj[key] = Array.isArray(obj[key]) ? (obj[key].push(val), obj[key]) : [obj[key], val];
     else obj[key] = val;
   }
-  const directText = [...node.childNodes].filter(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim()).map(n => n.textContent.trim()).join(' ');
-  if (directText) obj['#text'] = autoValue(directText);
+  const directText = runs.map(run => leafText(run).replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '')).filter(Boolean).join(' ');
+  if (directText) {
+    obj['#text'] = autoValue(directText);
+    lost.mixed.add(node.tagName);
+  }
   return obj;
 }
+function countNode(node, lost) {
+  if (node.nodeType === Node.COMMENT_NODE) lost.comments++;
+  else if (node.nodeType === Node.PROCESSING_INSTRUCTION_NODE) lost.instructions++;
+}
+// A number only where JSON writes the same digits back, so that 007, 1.10, -0 and long IDs stay text.
 const autoValue = s => {
   if (s === 'true') return true;
   if (s === 'false') return false;
-  if (s !== '' && Number.isFinite(Number(s)) && /^-?\d+(\.\d+)?$/.test(s)) return Number(s);
-  return s;
+  const exact = /^-?\d+(\.\d+)?$/.test(s) && String(Number(s)) === s && (s.includes('.') || Number.isSafeInteger(Number(s)));
+  return exact ? Number(s) : s;
 };
+const elements = names => listNames([...names].map(name => `<${name}>`));
 tools['xml-to-json'] = tool('Convert XML to JSON (attributes become @name keys).', [
   text('input', 'XML', '<person id="1"><name>Ada</name><tags><tag>x</tag><tag>y</tag></tags></person>'),
 ], ({ input }) => {
   const doc = new DOMParser().parseFromString(input, 'text/xml');
   const err = doc.querySelector('parsererror');
   if (err) throw new Error('XML parse error: ' + err.textContent.slice(0, 200));
-  const data = { [doc.documentElement.tagName]: xmlToValue(doc.documentElement) };
-  return { tree: data, text: pretty(data), files: [download('data.json', pretty(data), 'application/json')] };
+  const lost = { comments: 0, instructions: 0, mixed: new Set(), order: new Set() };
+  for (const node of doc.childNodes) countNode(node, lost);
+  const data = Object.create(null);
+  data[doc.documentElement.tagName] = xmlToValue(doc.documentElement, lost);
+  const note = joinNotes(
+    lost.mixed.size && `Text stood between elements in ${elements(lost.mixed)}. JSON cannot keep its place, so the pieces were joined in "#text".`,
+    lost.order.size && `JSON puts elements with the same name into one list, so their order among other elements in ${elements(lost.order)} is not kept.`,
+    commentNote(lost.comments, 'JSON'),
+    lost.instructions && `Processing instructions were left out: ${lost.instructions}.`,
+  );
+  return { tree: data, text: pretty(data), files: [download('data.json', pretty(data), 'application/json')], note };
 });
-function escapeXml(s) { return String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'); }
-function valueToXml(key, value, depth) {
-  const pad = '  '.repeat(depth);
-  if (Array.isArray(value)) return value.map(v => valueToXml(key, v, depth)).join('\n');
-  if (value === null || value === undefined) return `${pad}<${key}/>`;
-  if (typeof value === 'object') {
-    let attrs = '', text = '', inner = [];
-    for (const [k, v] of Object.entries(value)) {
-      if (k.startsWith('@')) attrs += ` ${k.slice(1)}="${escapeXml(v)}"`;
-      else if (k === '#text') text = String(v);
-      else inner.push(valueToXml(k, v, depth + 1));
+// --- JSON to XML ---
+// The characters of XML 1.0 names, without the colon that separates a namespace prefix. Of these, only letters, marks,
+// digits and . _ - · are kept: many readers follow an older edition of XML, which refuses symbols and emoji in names.
+const NAME_START = String.raw`A-Z_a-z\xC0-\xD6\xD8-\xF6\xF8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD`;
+const NAME_CHAR = new RegExp(`^(?=[\\p{L}\\p{M}\\p{Nd}._·-])[${NAME_START}\\-.0-9\\xB7\\u0300-\\u036F\\u203F-\\u2040]$`, 'u');
+const STARTS_NAME = new RegExp(`^(?=[\\p{L}_])[${NAME_START}]`, 'u');
+// Characters that XML cannot hold at all, not even written as &#1;.
+const NOT_XML = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|\p{Surrogate}/u;
+const localName = part => {
+  const name = Array.from(part, char => NAME_CHAR.test(char) ? char : '_').join('');
+  return STARTS_NAME.test(name) ? name : '_' + name;
+};
+// 'soap:Body' keeps its colon where the prefix is declared. Parsers refuse a prefix that is not.
+function xmlName(raw, prefixes) {
+  const parts = raw.split(':');
+  return parts.length === 2 && prefixes.has(parts[0]) && parts.every(part => localName(part) === part) ? raw : localName(raw.replaceAll(':', '_'));
+}
+const XML_NS = 'http://www.w3.org/XML/1998/namespace', XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
+// The prefix that an attribute declares ('' for the default namespace), or null when it is no declaration.
+const declares = name => name === 'xmlns' ? '' : name.startsWith('xmlns:') ? name.slice(6) : null;
+// Declarations that parsers refuse: an empty address behind a prefix, the prefix xmlns, and the two reserved
+// addresses, except the first one behind the prefix xml.
+function refused(name, value) {
+  const prefix = declares(name);
+  if (prefix === null || value === null || isNested(value)) return false;
+  const address = String(value);
+  return prefix === 'xmlns' || address === XMLNS_NS || (prefix === 'xml') !== (address === XML_NS) || prefix !== '' && !address;
+}
+// The namespace prefixes that an element declares itself, with their addresses.
+const declarations = value => new Map(!isNested(value) || Array.isArray(value) ? [] : Object.entries(value)
+  .filter(([key, item]) => key.startsWith('@xmlns:') && item !== null && !isNested(item) && !refused(key.slice(1), item))
+  .map(([key, item]) => [key.slice(7), String(item)]));
+// For the name of an element, or of each element of a list: only what every one of them declares.
+function declaredByAll(value) {
+  const [first = new Map(), ...rest] = (Array.isArray(value) ? value : [value]).map(declarations);
+  return first.size ? new Map([...first].filter(([prefix]) => rest.every(own => own.has(prefix)))) : first;
+}
+const withPrefixes = (outer, own) => own.size ? new Map([...outer, ...own]) : outer;
+// The XML name of each [key, value]. Keys that are names already keep theirs, so a changed one never takes their place.
+function xmlNames(entries, prefixes, renamed, nameOf = (key, value) => xmlName(key, withPrefixes(prefixes, declaredByAll(value)))) {
+  const names = new Map(entries.map(([key, value]) => [key, nameOf(key, value)]));
+  const used = new Set([...names].filter(([key, name]) => key === name).map(([key]) => key));
+  // The next number to try for each name, so that thousands of keys with one name are not counted through again.
+  const next = new Map();
+  for (const [key, name] of names) {
+    if (name === key) continue;
+    let free = name;
+    if (used.has(free)) {
+      let n = next.get(name) || 2;
+      while (used.has(free = `${name}_${n}`)) n++;
+      next.set(name, n + 1);
     }
-    if (!inner.length) return `${pad}<${key}${attrs}>${escapeXml(text)}</${key}>`;
-    const body = inner.join('\n');
-    return text ? `${pad}<${key}${attrs}>${escapeXml(text)}\n${body}\n${pad}</${key}>` : `${pad}<${key}${attrs}>\n${body}\n${pad}</${key}>`;
+    used.add(free);
+    names.set(key, free);
+    renamed.set(key, free);
   }
-  return `${pad}<${key}>${escapeXml(value)}</${key}>`;
+  return names;
+}
+// The XML names of an element's attributes. A declaration that parsers refuse keeps its value as an ordinary
+// attribute. Two prefixes for one address make p:a and q:a the same attribute, so the second one loses its colon.
+function attributeXmlNames(attributes, prefixes, renamed) {
+  const scope = new Map([...prefixes, ['xmlns', XMLNS_NS]]);
+  const names = xmlNames(attributes, scope, renamed, (name, value) => {
+    if (!refused(name, value)) return xmlName(name, scope);
+    const plain = localName(name.replaceAll(':', '_'));
+    return plain === 'xmlns' ? '_xmlns' : plain;
+  });
+  const taken = new Set(names.values()), written = new Set();
+  for (const [key, name] of names) {
+    const [prefix, local] = name.split(':');
+    if (!local || prefix === 'xmlns') continue;
+    const expanded = JSON.stringify([scope.get(prefix), local]);
+    if (!written.has(expanded)) { written.add(expanded); continue; }
+    let free = `${prefix}_${local}`;
+    for (let n = 2; taken.has(free); n++) free = `${prefix}_${local}_${n}`;
+    taken.add(free);
+    names.set(key, free);
+    renamed.set(key, free);
+  }
+  return names;
+}
+function escapeXml(value, path, attribute) {
+  const string = String(value);
+  const bad = NOT_XML.exec(string);
+  if (bad) throw new Error(`XML cannot hold the character U+${bad[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}, found in ${path}. Remove it and convert again.`);
+  // A reader turns line breaks and tabs in attributes into spaces, and \r in text into \n, unless written as numbers.
+  return string.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+    .replace(attribute ? /[\t\n\r]/g : /\r/g, char => `&#${char.charCodeAt(0)};`);
+}
+// An element for each value, several for a list. `name` is already an XML name.
+function valueToXml(name, value, depth, state, path, prefixes) {
+  const pad = '  '.repeat(depth);
+  if (Array.isArray(value)) {
+    if (!value.length) state.empty.push(path);
+    // A list in a list keeps its bounds: each inner list is one element that holds <item> elements.
+    return value.flatMap((item, i) => valueToXml(name, Array.isArray(item) ? { item } : item, depth, state, `${path}[${i}]`, prefixes) || []).join('\n');
+  }
+  if (value === null || value === undefined) return `${pad}<${name}/>`;
+  if (!isNested(value)) return `${pad}<${name}>${escapeXml(value, path)}</${name}>`;
+  const entries = Object.entries(value);
+  const attributes = entries.filter(([key]) => key.startsWith('@')), children = entries.filter(([key]) => key !== '#text' && !key.startsWith('@'));
+  const scope = withPrefixes(prefixes, declarations(value));
+  // Attributes with null are not written, so they take no name.
+  const attributeNames = attributeXmlNames(attributes.filter(([, item]) => item !== null).map(([key, item]) => [key.slice(1), item]), scope, state.renamed);
+  const childNames = xmlNames(children, scope, state.renamed);
+  let attrs = '', body = '';
+  for (const [key, item] of attributes) {
+    if (isNested(item)) throw new Error(`The attribute ${path}.${key} holds an object or a list. An XML attribute holds only text.`);
+    if (item === null) state.nulls.push(`${path}.${key}`);
+    else attrs += ` ${attributeNames.get(key.slice(1))}="${escapeXml(item, `${path}.${key}`, true)}"`;
+  }
+  const text = Object.hasOwn(value, '#text') ? value['#text'] : null;
+  if (isNested(text)) throw new Error(`${path}.#text holds an object or a list. It must be text.`);
+  const content = text === null ? '' : escapeXml(text, `${path}.#text`);
+  for (const [key, item] of children) {
+    const xml = valueToXml(childNames.get(key), item, depth + 1, state, `${path}.${key}`, scope);
+    if (xml) body += '\n' + xml;
+  }
+  return body ? `${pad}<${name}${attrs}>${content}${body}\n${pad}</${name}>` : `${pad}<${name}${attrs}>${content}</${name}>`;
 }
 tools['json-to-xml'] = tool('Convert JSON to pretty XML (use @name keys for attributes, #text for text).', [
   text('input', 'JSON', '{"person":{"@id":"1","name":"Ada"}}'), field('root', 'Root element (when JSON is not an object with one key)', 'root'),
 ], ({ input, root }) => {
-  const data = parseJSON(input);
-  const single = data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data).length === 1;
-  const xml = single ? valueToXml(Object.keys(data)[0], Object.values(data)[0], 0) : valueToXml(root || 'root', data, 0);
+  // Numbers are written as they were typed, so that 1.50 and very long ones keep all their digits.
+  let data = parseJSON(input, { written: true });
+  const keys = isNested(data) && !Array.isArray(data) ? Object.keys(data) : [];
+  // One key names the root element, unless it is an attribute or text, or a list that needs several elements.
+  const single = keys.length === 1 && keys[0] !== '#text' && !keys[0].startsWith('@') && !(Array.isArray(data[keys[0]]) && data[keys[0]].length !== 1);
+  const state = { renamed: new Map(), empty: [], nulls: [] };
+  const key = single ? keys[0] : root.trim() || 'root';
+  if (single) data = [data[key]].flat(1)[0];
+  // A list directly in the root element, or at the top, has no name for its elements: each becomes an <item>.
+  if (Array.isArray(data)) {
+    if (!data.length) state.empty.push(single ? key : 'the list');
+    data = data.length ? { item: data } : {};
+  }
+  const prefixes = new Map([['xml', XML_NS]]);
+  const name = xmlNames([[key, data]], prefixes, state.renamed).get(key);
+  const xml = valueToXml(name, data, 0, state, single ? key : '$', prefixes);
   const out = `<?xml version="1.0" encoding="UTF-8"?>\n${xml}\n`;
-  return { text: out, files: [download('data.xml', out, 'text/xml')] };
+  const note = joinNotes(
+    state.renamed.size && `XML does not allow these keys as they are, so they were changed: ${listNames([...state.renamed].map(([from, to]) => `${JSON.stringify(from)} to ${to}`))}.`,
+    state.empty.length && `XML has no empty list, so nothing was written for: ${listNames(state.empty)}.`,
+    state.nulls.length && `An XML attribute cannot be null, so these were left out: ${listNames(state.nulls)}.`,
+  );
+  return { text: out, files: [download('data.xml', out, 'text/xml')], note };
 });
 
 // --- TOML <-> YAML and YAML outline ---
+// TOML times with more digits than the milliseconds of a Date, outside texts and comments.
+const LONG_TIME = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?<![\w-])(\d{4}-\d\d-\d\d[Tt ])?(\d\d:\d\d:\d\d\.\d{4,})([Zz]|[+-]\d\d:\d\d)?/g;
+// A TOML decimal that is written without a point, such as 1.0 or 5e22. YAML would read it as a whole number, and
+// readers of YAML 1.1 would read 5e+22 as text.
+class Decimal { constructor(number) { this.number = number; } }
+const decimalTag = { identify: value => value instanceof Decimal, default: true, tag: 'tag:yaml.org,2002:float', test: /^-?\d+\.0(e[-+]\d+)?$/, resolve: Number, stringify: ({ value: { number } }) => (Object.is(number, -0) ? '-0' : String(number)).replace(/(?=e)|$/, '.0') };
+// A date or date-time, written without quotes so that it stays one for readers that know dates.
+class Stamp { constructor(text) { this.text = text; } }
+const stampTag = { identify: value => value instanceof Stamp, default: true, tag: 'tag:yaml.org,2002:timestamp', test: /^\d{4}-\d\d-\d\d(T[\d:.]+(Z|[+-]\d\d:\d\d)?)?$/, resolve: String, stringify: ({ value }) => value.text };
+// Times of day are text: unquoted, readers of YAML 1.1 take 12:30:00 for a number.
+const dated = text => /^\d{4}-/.test(text) ? new Stamp(text) : text;
+// TOML decimals with more digits than a Number holds, in the place of a value, outside texts and comments.
+const LONG_DECIMAL = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?<=[=[,]\s*)[+-]?\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?![\w.:+-])(?!\s*=)/g;
+// The digits as they were typed, with the point and the signed exponent that readers of YAML 1.1 need.
+const longDecimal = text => new Stamp(text.replace(/^\+/, '').replace(/^(-?\d+)(?=[eE]|$)/, '$1.0').replace(/[eE](?=\d)/, 'e+'));
+// Text that readers of YAML 1.1 refuse or change unless it is in double quotes: the signs = and <<, a tab in text of
+// one line, and control characters and line separators, which are also written as \u escapes.
+const NOT_PRINTED = /[\x7F-\x9F\u2028\u2029\uFFFE\uFFFF]/g;
+const needsQuotes = value => value === '=' || value === '<<' || value.search(NOT_PRINTED) >= 0 || value.includes('\t') && !value.includes('\n');
 tools['toml-to-yaml'] = tool('Convert TOML to YAML.', [
   text('input', 'TOML', '[owner]\nname = "Ada"\n'),
 ], async ({ input }) => {
-  const [{ parse }, { stringify }] = await Promise.all([import('smol-toml'), import('yaml')]);
-  const out = stringify(parse(input, { integersAsBigInt: 'asNeeded' }));
-  return { text: out, files: [download('data.yaml', out, 'text/yaml')] };
+  const [{ parse }, { Document, visit }] = await Promise.all([import('smol-toml'), import('yaml')]);
+  const options = { integersAsBigInt: true };
+  let parsed = parse(input, options);
+  // Refuses days that do not exist, which the reader above takes for days of the next month.
+  const { comments } = formatTOML(input);
+  // Times and decimals that the reader would cut short are set aside and put back into the result as typed.
+  const mark = '#' + Math.random().toString(36).slice(2) + ':', kept = [];
+  const keep = value => `"${mark}${kept.push(value) - 1}"`;
+  const source = input
+    .replace(LONG_TIME, (all, other, date = '', time, zone = '') => other ? all : keep(dated((date && date.slice(0, 10) + 'T') + time + zone.toUpperCase())))
+    .replace(LONG_DECIMAL, (all, other) => {
+      const typed = all.replaceAll('_', '');
+      return !other && /[.eE]/.test(typed) && exactNumber(typed) instanceof ExactNumber ? keep(longDecimal(typed)) : all;
+    });
+  if (kept.length) parsed = parse(source, options);
+  const forYAML = value => {
+    // Whole numbers arrive as BigInt, so a Number is a decimal.
+    if (typeof value === 'number' && Number.isFinite(value) && !String(value).includes('.') && (Number.isInteger(value) || String(value).includes('e'))) return new Decimal(value);
+    if (typeof value === 'string') return value.startsWith(mark) ? kept[value.slice(mark.length)] : value;
+    if (Array.isArray(value)) return value.map(forYAML);
+    if (value instanceof Date) return dated(value.toISOString());
+    if (!isNested(value)) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, forYAML(item)]));
+  };
+  // Quoted also where only YAML 1.1 readers, such as Python's, would not read text as text: yes, on, 07:32:00.
+  const style = { customTags: tags => [decimalTag, stampTag, ...tags], compat: 'yaml-1.1' };
+  const document = new Document(forYAML(parsed), style);
+  visit(document, { Scalar(_, node) { if (typeof node.value === 'string' && needsQuotes(node.value)) node.type = 'QUOTE_DOUBLE'; } });
+  const out = document.toString(style).replace(NOT_PRINTED, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  return { text: out, files: [download('data.yaml', out, 'text/yaml')], note: leftOutComments(comments) };
 });
+const leftOutComments = count => count ? `${count} ${count === 1 ? 'comment was' : 'comments were'} left out.` : undefined;
+// Keys become names, and the number 1 and the text "1" become the same one: one of the two values would be lost.
+function checkNames(document, { isAlias, isCollection, visit }) {
+  const check = (_, mapping) => {
+    // A set keeps both.
+    if (mapping.tag === 'tag:yaml.org,2002:set') return;
+    const names = new Set();
+    for (const { key } of mapping.items) {
+      const node = isAlias(key) ? key.resolve(document) : key;
+      // "<<" of YAML 1.1 takes the names of other mappings and is none itself.
+      if (typeof node?.value === 'symbol') continue;
+      const name = isCollection(node) ? stringifyJSON(node.toJS(document)) : String(node?.value ?? '');
+      if (names.has(name)) throw new Error(`Two keys in the YAML become the same name, “${name}”, so one value would be lost. Rename one of them.`);
+      names.add(name);
+    }
+  };
+  visit(document, { Map: check, Seq: (key, node) => node.tag === 'tag:yaml.org,2002:omap' ? check(key, node) : undefined });
+}
+// The documents of a YAML file that hold something, with whole numbers as BigInt. A decimal or time with more digits
+// than JavaScript holds is an ExactNumber with the typed text, and a day without a time stays one. `tags` names the
+// tags that say nothing to the reader, such as !Ref: their values are kept as they stand.
+async function yamlValues(input) {
+  const [documents, yaml, { TomlDate }] = await Promise.all([readYAMLStream(input), import('yaml'), import('smol-toml')]);
+  const tags = new Set(), own = tag => tag?.startsWith('tag:yaml.org,2002:') ? '!!' + tag.slice(18) : tag;
+  const asTyped = (key, node) => {
+    const { source = '', tag } = node, digits = source.replaceAll('_', '');
+    const decimal = /^[+-]?(\.\d+|\d+(\.\d*)?)([eE][+-]?\d+)?$/.test(digits);
+    let { value } = node;
+    // The reader takes !!float 3 for text, because it has no point.
+    if (decimal && tag === 'tag:yaml.org,2002:float' && typeof value === 'string') value = node.value = Number(digits);
+    if (typeof value === 'number') {
+      if (decimal && typeof exactNumber(digits) !== 'number') node.value = key === 'key' ? source : new ExactNumber(digits);
+    } else if (value instanceof Date) {
+      if (/^\d{4}-\d\d-\d\d/.test(source) && !dayExists(source)) throw new Error(`The day ${source.slice(0, 10)} does not exist. Correct it and convert again.`);
+      // As a name, a date would be written out in words and in local time.
+      if (key === 'key') node.value = source;
+      else if (/:\d\d\.\d{3}\d*[1-9]/.test(source)) node.value = new ExactNumber(source);
+      else if (/^\d{4}-\d\d-\d\d$/.test(source)) node.value = new TomlDate(source);
+    } else if (typeof value === 'string' && tag && tag !== '!' && tag !== 'tag:yaml.org,2002:str') tags.add(own(tag));
+  };
+  const custom = (_, node) => { if (node.tag && !node.tag.startsWith('tag:yaml.org,2002:')) tags.add(node.tag); };
+  for (const document of documents) if (document.errors.length) throw document.errors[0];
+  const values = documents.filter(document => document.contents && !(document.contents.value === null && document.contents.source === ''))
+    .map(document => {
+      yaml.visit(document, { Scalar: asTyped, Collection: custom });
+      checkNames(document, yaml);
+      return document.toJS({ maxAliasCount: 100 });
+    });
+  return { values, tags: [...tags] };
+}
 tools['yaml-to-toml'] = tool('Convert YAML to TOML (tables and scalars only).', [
   text('input', 'YAML', 'owner:\n  name: Ada\nport: 8080\n'),
 ], async ({ input }) => {
-  const { stringify } = await import('smol-toml');
-  const out = stringify(await parseYAML(input));
-  return { text: out, files: [download('data.toml', out, 'text/plain')] };
+  const [{ stringify }, { values, tags }] = await Promise.all([import('smol-toml'), yamlValues(input)]);
+  if (values.length > 1) throw new Error(`This YAML has ${values.length} documents, and a TOML file holds one. Convert one at a time.`);
+  const [value] = values;
+  if (!isNested(value) || Array.isArray(value) || value instanceof Set || value instanceof Date || value instanceof Uint8Array) throw new Error('Enter YAML with names and values, such as port: 8080. A TOML file cannot hold a list or a single value on its own.');
+  const { data, missing, texts, inexact, binary, finish } = dataToTOML(value);
+  const out = finish(stringify(data, { numbersAsFloat: true }));
+  const note = joinNotes(
+    missing.length && `TOML has no null, so these keys were left out: ${listNames(missing)}.`,
+    texts.length && `Whole numbers of more than 64 bits do not fit into TOML and were written as text: ${listNames(texts)}.`,
+    inexact.length && `TOML cannot hold every digit of these values, so they were written as text: ${listNames(inexact)}.`,
+    binary.length && `TOML has no binary data, so it was written as Base64 text: ${listNames(binary)}.`,
+    tags.length && `These YAML tags were left out, and their values kept as they stand: ${listNames(tags)}.`,
+    leftOutComments(await countYAMLComments(input)),
+  );
+  return { text: out, files: [download('data.toml', out, 'text/plain')], note };
 });
 tools['yaml-outline'] = tool('Show a YAML document as an indented outline of keys, types, and counts.', [
   text('input', 'YAML', 'server:\n  host: example.com\n  ports: [80, 443]\nusers:\n  - name: Ada\n'),
 ], async ({ input }) => {
-  const data = await parseYAML(input);
-  const outLines = [];
-  const walk = (value, indent, label) => {
-    const pad = '  '.repeat(indent);
-    if (Array.isArray(value)) {
+  const documents = shortIntegers((await yamlValues(input)).values);
+  const outLines = [], parents = new Set();
+  // Line breaks in a text would break the outline, so such a text is shown in quotes.
+  const show = value => {
+    if (value instanceof Date) return value.toISOString();
+    if (value instanceof Uint8Array) return `binary data, ${value.length} ${value.length === 1 ? 'byte' : 'bytes'}`;
+    return typeof value === 'string' && /[\r\n]/.test(value) ? JSON.stringify(value) : String(value);
+  };
+  // Lists and names with values. A date, bytes and a long number are single values.
+  const nested = value => isNested(value) && !(value instanceof Date || value instanceof Uint8Array);
+  const plain = value => value instanceof Set ? [...value] : value instanceof Map ? Object.fromEntries(value) : value;
+  const walk = (node, indent, label) => {
+    const pad = '  '.repeat(indent), value = plain(node);
+    if (parents.has(node)) outLines.push(`${pad}${label}: (refers to itself)`);
+    else if (Array.isArray(value)) {
+      parents.add(node);
       outLines.push(`${pad}${label}: list (${value.length})`);
       value.slice(0, 50).forEach((v, i) => {
-        if (v && typeof v === 'object') walk(v, indent + 1, `[${i}]`);
-        else outLines.push(`${'  '.repeat(indent + 1)}[${i}] ${String(v)}`);
+        if (nested(v)) walk(v, indent + 1, `[${i}]`);
+        else outLines.push(`${'  '.repeat(indent + 1)}[${i}] ${show(v)}`);
       });
       if (value.length > 50) outLines.push(`${pad}  … and ${value.length - 50} more`);
-    } else if (value && typeof value === 'object') {
+      parents.delete(node);
+    } else if (nested(value)) {
+      parents.add(node);
       outLines.push(indent ? `${pad}${label}:` : label);
       for (const [k, v] of Object.entries(value)) {
-        if (v && typeof v === 'object') walk(v, indent + 1, k);
-        else outLines.push(`${'  '.repeat(indent + 1)}${k}: ${String(v)}`);
+        if (nested(v)) walk(v, indent + 1, k);
+        else outLines.push(`${'  '.repeat(indent + 1)}${k}: ${show(v)}`);
       }
+      parents.delete(node);
     } else {
-      outLines.push(`${pad}${label}: ${String(value)}`);
+      outLines.push(`${pad}${label}: ${show(value)}`);
     }
   };
-  if (data && typeof data === 'object' && !Array.isArray(data)) {
-    for (const [k, v] of Object.entries(data)) {
-      if (v && typeof v === 'object') walk(v, 0, k);
-      else outLines.push(`${k}: ${String(v)}`);
-    }
-  } else walk(data, 0, 'document');
+  const outline = data => {
+    if (nested(data) && !Array.isArray(data)) {
+      for (const [k, v] of Object.entries(plain(data))) {
+        parents.add(data);
+        if (nested(v)) walk(v, 0, k);
+        else outLines.push(`${k}: ${show(v)}`);
+      }
+      parents.clear();
+    } else walk(data, 0, 'document');
+  };
+  if (documents.length < 2) outline(documents.length ? documents[0] : null);
+  else documents.forEach((data, i) => { outLines.push(`document ${i + 1}`); outline(data); });
   const out = outLines.join('\n');
   return { text: out, files: [download('yaml-outline.txt', out + '\n', 'text/plain')] };
 });
+// Bytes written as hex: "de ad", "0xDE, 0xA", "\\xde\\xad" or "de:ad". Anything else is refused.
+function hexBytes(input) {
+  const tokens = input.replace(/\\x/gi, ' $&').replace(/(?<![0-9a-z])0x/gi, ' $&').split(/[\s,;:_.|'"<>()[\]{}-]+/).filter(Boolean);
+  return Uint8Array.from(tokens.flatMap(token => {
+    const [, prefix, digits] = /^(0x|\\x)?([0-9a-f]+)$/i.exec(token) || [];
+    // Only a prefix says that 0xA is the byte 0A. Without one a lost digit would shift all that follows.
+    if (!digits || digits.length % 2 && !prefix) throw new Error(digits ? `"${token}" has an odd number of hex digits. Write two digits for every byte.` : `"${token.slice(0, 20)}" is not hex. Use the digits 0-9 and A-F, with or without 0x.`);
+    if (prefix === '\\x' && digits.length > 2) throw new Error(`"${token.slice(0, 20)}" has more than two digits after \\x. Write each byte as \\x and two digits.`);
+    return (digits.length % 2 ? '0' + digits : digits).match(/../g).map(pair => Number.parseInt(pair, 16));
+  }));
+}
 tools['hexdump-viewer'] = tool('Canonical hex dump with offset, hex bytes, and ASCII gutter. Input is text bytes or a hex string.', [
   text('input', 'Text or hex', 'Hello, hexdump!'), choice('mode', 'Input is', ['Text bytes', 'Hex bytes']),
   number('perLine', 'Bytes per line', 16, { min: 1, max: 64 }),
 ], ({ input, mode, perLine }) => {
-  let bytes;
-  if (mode === 'Hex bytes') {
-    const hex = String(input).replace(/[^0-9a-fA-F]/g, '');
-    if (!hex) throw new Error('Enter hexadecimal bytes.');
-    if (hex.length % 2) throw new Error('Hex input must have an even number of digits.');
-    bytes = Uint8Array.from({ length: hex.length / 2 }, (_, i) => Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16));
-  } else {
-    bytes = utf8(String(input));
-  }
-  if (!bytes.length) throw new Error('Nothing to dump.');
+  // A recipe or link can hold any number, and 0 would never reach the end.
+  if (!Number.isInteger(perLine) || perLine < 1 || perLine > 64) throw new Error('Bytes per line must be a whole number from 1 to 64.');
+  const bytes = mode === 'Hex bytes' ? hexBytes(String(input)) : utf8(String(input));
+  if (!bytes.length) throw new Error(mode === 'Hex bytes' ? 'Enter hexadecimal bytes.' : 'Nothing to dump.');
   const rows = [];
   for (let offset = 0; offset < bytes.length; offset += perLine) {
     const slice = bytes.subarray(offset, offset + perLine);

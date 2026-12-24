@@ -1,4 +1,5 @@
 import { text, files, choice, toggle, tool, download, bytesOf, basename } from './schema.js';
+import { explainTeXError, jobName, mainFile, missingNote, nameIn, pathOf, wantedFiles } from '../shared/tex.js';
 
 const sample = String.raw`\documentclass{article}
 \usepackage{amsmath}
@@ -14,19 +15,12 @@ Compile LaTeX using the TeX Live engine in your browser.
 `;
 const source = text('input', 'LaTeX source', sample);
 const texFiles = files('', true, 'Open .tex files and dependencies');
-// Files of a dropped folder keep their paths, so that \input{chapters/one} finds them.
-const pathOf = file => file.webkitRelativePath || file.name;
-const nameIn = path => path.slice(path.lastIndexOf('/') + 1);
-// The main file is main.tex, else the first file with a \documentclass, else the first .tex file. In a
-// folder, the files closest to its top count first.
-async function mainFile(files) {
-  const depth = file => pathOf(file).split('/').length;
-  const sources = files.filter(file => /\.tex$/i.test(file.name)).sort((a, b) => depth(a) - depth(b));
-  const named = sources.find(file => /^main\.tex$/i.test(nameIn(pathOf(file))));
-  if (named || sources.length < 2) return named || sources[0];
-  for (const file of sources) if (/^[^%\n]*\\documentclass\b/m.test(await file.text())) return file;
-  return sources[0];
+// Each collection comes with a list of its files. null if it cannot be read.
+async function fileList(url) {
+  const response = await fetch(url).catch(() => null);
+  return response?.ok ? response.text().catch(() => null) : null;
 }
+const holds = (list, names) => names.some(name => list.includes(`/${name}\n`));
 
 export const tools = {
   'latex-editor': tool('Compile LaTeX locally with a bundled TeX Live engine.', [
@@ -41,19 +35,6 @@ export const tools = {
     const { needFiles } = await import('../shared/loading.js');
     await needFiles('TeX', [url + '/busytex_worker.js']);
     const { BusyTexRunner, PdfLatex, XeLatex, LuaLatex } = await import('texlyre-busytex');
-    const packagePath = name => url + '/texlive-' + name + '.js';
-    const basic = packagePath('basic');
-    const recommended = packagePath('recommended');
-    const extra = packagePath('extra');
-    const catalog = [basic, recommended, extra];
-    const chosen = packages === 'Extra' ? catalog : packages === 'Recommended' ? [basic, recommended] : [basic];
-    const runner = new BusyTexRunner({
-      busytexBasePath: url,
-      preloadDataPackages: chosen,
-      catalogDataPackages: packages === 'Automatic' ? catalog : chosen,
-      initRetries: 0,
-      onDownloadProgress: ({ percent }) => progress(`Loading TeX Live… ${Math.round(percent)}%`),
-    });
     const primary = await mainFile(files);
     const mainPath = primary ? basename(pathOf(primary)) : 'main', name = nameIn(mainPath), folder = mainPath.slice(0, -name.length);
     const additionalFiles = [];
@@ -66,23 +47,67 @@ export const tools = {
     }
     const source = primary ? await primary.text() : input;
     if (!source.trim()) throw new Error('Enter LaTeX source or open a main .tex file.');
-    const stop = () => runner.terminate();
-    signal.addEventListener('abort', stop, { once: true });
-    try {
-      progress('Loading the local TeX Live engine…');
-      await runner.initialize(true);
-      if (signal.aborted) throw new Error('Compilation was cancelled.');
-      progress('Compiling LaTeX…');
-      const Engine = { pdfLaTeX: PdfLatex, XeLaTeX: XeLatex, LuaLaTeX: LuaLatex }[engine];
-      const result = await new Engine(runner).compile({
-        input: source, mainTexPath: mainPath + '.tex', additionalFiles,
-        bibtex: bibliography === 'BibTeX', biber: bibliography === 'Biber', makeindex, rerun, shellEscape: false,
+    const job = jobName(name, additionalFiles.filter(file => file.path.startsWith(folder)).map(file => file.path.slice(folder.length)));
+    // An earlier PDF under the output name would be handed back as the result when TeX makes none.
+    const projectFiles = additionalFiles.filter(file => file.path !== folder + job + '.pdf');
+    const Engine = { pdfLaTeX: PdfLatex, XeLaTeX: XeLatex, LuaLaTeX: LuaLatex }[engine];
+    const compile = async (collection, loading) => {
+      // Each collection holds everything of the smaller ones, and its own index of files and fonts under the same
+      // names. Only one is loaded: of two, the download that ends last would replace the other's index.
+      const only = [`${url}/texlive-${collection}.js`];
+      const runner = new BusyTexRunner({
+        busytexBasePath: url,
+        preloadDataPackages: only,
+        catalogDataPackages: only,
+        initRetries: 0,
+        onDownloadProgress: ({ percent }) => progress(`Loading TeX Live… ${Math.round(percent)}%`),
       });
-      if (!result.success || !result.pdf?.length) throw new Error((result.log || 'TeX Live could not compile this document.').slice(-8000));
-      return { files: [download(name + '.pdf', result.pdf, 'application/pdf')], ...(result.log ? { text: result.log.slice(-8000) } : {}) };
-    } finally {
-      stop();
-      signal.removeEventListener('abort', stop);
+      const stop = () => runner.terminate();
+      signal.addEventListener('abort', stop, { once: true });
+      try {
+        progress(loading);
+        await runner.initialize(true);
+        if (signal.aborted) throw new Error('Compilation was cancelled.');
+        progress('Compiling LaTeX…');
+        return await new Engine(runner).compile({
+          input: source, mainTexPath: folder + job + '.tex', additionalFiles: projectFiles,
+          bibtex: bibliography === 'BibTeX', biber: bibliography === 'Biber', makeindex, rerun, shellEscape: false,
+        });
+      } catch (error) {
+        // An engine that gives up is a failed compilation like any other, with its report as the log.
+        if (!error.message?.startsWith('Exception during compilation:')) throw error;
+        return { success: false, log: error.message };
+      } finally {
+        stop();
+        signal.removeEventListener('abort', stop);
+      }
+    };
+    let loaded = { Recommended: 'recommended', Extra: 'extra' }[packages] || 'basic', result = await compile(loaded, 'Loading the local TeX Live engine…');
+    // Without the second run the library reports success even when TeX made no PDF.
+    const failed = () => !result.success || !result.pdf?.length;
+    // Automatic starts small. The library only reads \usepackage lines, so a class, or a package named another way,
+    // is first missed here. Recommended is tried before Extra, which takes much longer to load. BibTeX goes on
+    // without a style that it does not find.
+    while (packages === 'Automatic' && loaded !== 'extra' && !signal.aborted && (failed() || /I couldn't open style file/.test(result.log))) {
+      const wanted = wantedFiles(result.log, files.map(file => file.name));
+      if (!wanted.length) break;
+      let list = loaded === 'basic' ? await fileList(url + '/texlive-recommended.txt') : null;
+      if (list && wanted.every(names => holds(list, names))) loaded = 'recommended';
+      else {
+        list = await fileList(url + '/texlive-extra.txt');
+        if (list && !wanted.some(names => holds(list, names))) break;
+        loaded = 'extra';
+      }
+      result = await compile(loaded, 'Loading more TeX packages…');
     }
+    if (failed()) {
+      const why = explainTeXError(result.log, { packages }) || 'TeX Live could not compile this document.';
+      throw new Error(result.log ? `${why}\n\nThe end of the TeX log:\n${result.log.slice(-8000)}` : why);
+    }
+    return {
+      files: [download(name + '.pdf', result.pdf, 'application/pdf')],
+      ...(result.log ? { text: result.log.slice(-8000) } : {}),
+      note: missingNote(result.log, { packages }) || undefined,
+    };
   }, { action: 'Compile PDF' }),
 };

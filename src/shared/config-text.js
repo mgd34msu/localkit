@@ -116,7 +116,7 @@ export function formatJSONC(source, { minify = false } = {}) {
 
 // --- YAML ---
 
-async function countYAMLComments(text) {
+export async function countYAMLComments(text) {
   const { Lexer } = await import('yaml');
   let count = 0, previous;
   // \x1f comes in front of the text of a block value, which can hold lines that start with #.
@@ -237,40 +237,51 @@ export function tomlToData(value, texts = [], path = '') {
   for (const [key, item] of Object.entries(value)) copy[key] = tomlToData(item, texts, place(path, key));
   return copy;
 }
-// Reads JSON for smol-toml's stringify with { numbersAsFloat: true }: 1 is a BigInt and 1.0 a Number. TOML has no
-// null, so such keys are left out and listed in `missing`. Whole numbers of more than 64 bits become text, listed in `texts`.
-// smol-toml writes -0.0 as 0.0, so it is a marked text in the data. Pass the TOML text through finish() to get -0.0.
+// Turns data into what smol-toml's stringify with { numbersAsFloat: true } needs: a BigInt is a whole number, a Number
+// is a decimal. TOML has no null, so such keys are left out and listed in `missing`. Whole numbers of more than 64 bits
+// become text, listed in `texts`, and so does an ExactNumber, listed in `inexact`. Bytes become Base64 text, listed in
+// `binary`. Sets and ordered maps become lists and tables. smol-toml writes -0.0 as 0.0, so it is a marked text in the
+// data. Pass the TOML text through finish() to get -0.0.
+export function dataToTOML(input, { mark = '#' + Math.random().toString(36).slice(2) + ':', asNumber = value => value } = {}) {
+  const missing = [], texts = [], inexact = [], binary = [], parents = new Set();
+  const read = (value, path) => {
+    value = asNumber(value);
+    if (typeof value === 'number') return Object.is(value, -0) ? mark + '-0.0' : value;
+    if (typeof value === 'bigint') {
+      if (BigInt.asIntN(64, value) === value) return value;
+      texts.push(path);
+      return String(value);
+    }
+    if (value instanceof ExactNumber) { inexact.push(path); return value.text; }
+    if (value instanceof Uint8Array) { binary.push(path); return btoa(Array.from(value, byte => String.fromCharCode(byte)).join('')); }
+    if (value === null || value === undefined) throw new Error(`TOML has no null, and leaving it out of the list ${path.replace(/\[\d+\]$/, '')} would move the other values. Remove it or give it a value.`);
+    if (!isNested(value) || value instanceof Date) return value;
+    if (parents.has(value)) throw new Error(`${path} refers to a value that contains it, and TOML cannot hold that.`);
+    parents.add(value);
+    let copy;
+    if (Array.isArray(value) || value instanceof Set) copy = [...value].map((item, i) => read(item, `${path}[${i}]`));
+    else {
+      copy = Object.create(null);
+      for (const [key, item] of value instanceof Map ? value : Object.entries(value)) {
+        if (item === null) missing.push(place(path, key));
+        else copy[key] = read(item, place(path, key));
+      }
+    }
+    parents.delete(value);
+    return copy;
+  };
+  return { data: read(input, ''), missing, texts, inexact, binary, finish: toml => toml.replaceAll(`"${mark}-0.0"`, '-0.0') };
+}
+// Reads JSON for dataToTOML, so that 1 stays a whole number and 1.0 a decimal.
 export function jsonToTOMLData(source) {
   let mark;
   do mark = '#' + Math.random().toString(36).slice(2) + ':'; while (source.includes(mark));
   // The first reading reports faults in the JSON at their right places.
   parseJSON(source);
   const input = parseJSON(source.replace(/"[^"\\]*(?:\\[^][^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, token => token[0] === '"' || /^-?\d+$/.test(token) ? token : `"${mark}${token}"`));
-  const missing = [], texts = [];
-  const read = (value, path) => {
-    if (typeof value === 'string') {
-      if (!value.startsWith(mark)) return value;
-      const number = Number(value.slice(mark.length));
-      return Object.is(number, -0) ? mark + '-0.0' : number;
-    }
-    if (typeof value === 'number' || typeof value === 'bigint') {
-      const whole = BigInt(value);
-      if (BigInt.asIntN(64, whole) === whole) return whole;
-      texts.push(path);
-      return String(whole);
-    }
-    if (value === null) throw new Error(`TOML has no null, and leaving it out of the list ${path.replace(/\[\d+\]$/, '')} would move the other values. Remove it or give it a value.`);
-    if (Array.isArray(value)) return value.map((item, i) => read(item, `${path}[${i}]`));
-    if (!isNested(value)) return value;
-    const copy = Object.create(null);
-    for (const [key, item] of Object.entries(value)) {
-      if (item === null) missing.push(place(path, key));
-      else copy[key] = read(item, place(path, key));
-    }
-    return copy;
-  };
   if (!isNested(input) || Array.isArray(input)) throw new Error('Enter a JSON object. TOML files hold names with values.');
-  return { data: read(input, ''), missing, texts, finish: toml => toml.replaceAll(`"${mark}-0.0"`, '-0.0') };
+  const asNumber = value => typeof value === 'number' ? BigInt(value) : typeof value === 'string' && value.startsWith(mark) ? Number(value.slice(mark.length)) : value;
+  return dataToTOML(input, { mark, asNumber });
 }
 
 // --- INI ---
