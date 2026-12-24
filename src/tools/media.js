@@ -166,7 +166,7 @@ for (const id of ['gif-maker', 'gif-maker-media']) tools[id] = tool('Combine loc
   const encoder = GIFEncoder();
   let height;
   for (const [index, file] of files.entries()) {
-    const source = await imageOf(file);
+    const source = await imageOf(file).catch(error => { throw new Error(`${file.name}: ${error.message}`); });
     try {
       height ??= Math.max(1, Math.round(width * source.height / source.width));
       const canvas = canvasOf(width, height);

@@ -8,10 +8,25 @@
 //   embedView(document, from, index)   makes a page of another document drawable
 //   drawFormValues, flattenForm   draw the current values of form fields, and make them part of the page
 //   removeMetadata, removeScripts, removeAttachments, removeUnused   take objects out of the file, not only their links
+//   attachedFiles, attachFiles    read the files inside a PDF, and add some
+//   encryptionOf(bytes)           how a file is encrypted, also without its password
 //
 // Documents and pages are those of pdf-lib. Nothing here needs a browser.
 
-const load = () => import('pdf-lib');
+const load = async () => {
+  const lib = await import('pdf-lib');
+  readLowercaseNames(lib.PDFName);
+  return lib;
+};
+// Names can hold any byte as two hexadecimal digits. pdf-lib knows only capital ones, so /F#c4 became another name, and
+// the page did not find its font any more.
+let namesRead = false;
+function readLowercaseNames(PDFName) {
+  if (namesRead) return;
+  namesRead = true;
+  const { of } = PDFName;
+  PDFName.of = name => of(name.replace(/#[\da-f]{2}/gi, code => code.toUpperCase()));
+}
 
 // ---- Opening ----
 
@@ -30,6 +45,43 @@ export async function openPdf(bytes) {
   if (context.lookup(stated('Encrypt'))) throw new lib.EncryptedPDFError();
   for (const name of ['Info', 'ID']) context.trailerInfo[name] ||= stated(name);
   return document;
+}
+
+// Tells how a file is encrypted: null if it is not, or else for example 'AES-256', and '' if that cannot be told.
+export async function encryptionOf(bytes) {
+  const lib = await load();
+  const held = (lastTrailer(lib, bytes) ?? encryptedTrailer(lib, bytes))?.get(lib.PDFName.of('Encrypt'));
+  if (!held || held === lib.PDFNull) return null;
+  const dict = held instanceof lib.PDFRef ? storedObject(lib, bytes, held) : held;
+  if (!(dict instanceof lib.PDFDict)) return '';
+  const number = name => { const value = dict.get(lib.PDFName.of(name)); return value instanceof lib.PDFNumber ? value.asNumber() : 0; };
+  const name = (from, key) => { const value = from?.get?.(lib.PDFName.of(key)); return value instanceof lib.PDFName ? value.decodeText() : ''; };
+  if (name(dict, 'Filter') !== 'Standard') return 'certificate or another program';
+  const version = number('V');
+  if (version < 4) return `RC4, ${version === 1 ? 40 : number('Length') || 40} bits`;
+  const kind = name(dict.get(lib.PDFName.of('CF'))?.get?.(lib.PDFName.of(name(dict, 'StmF') || 'StdCF')), 'CFM');
+  return { V2: 'RC4, 128 bits', AESV2: 'AES-128', AESV3: 'AES-256' }[kind] || '';
+}
+// The last trailer that names an encryption, for files whose end does not lead to one.
+function encryptedTrailer({ PDFContext, PDFDict, PDFName, PDFObjectParser, PDFStream }, bytes) {
+  const places = [...new TextDecoder('latin1').decode(bytes).matchAll(/\btrailer\b|\bobj(?=\s*<<[^>]{0,300}\/XRef\b)/g)].map(match => match.index + match[0].length);
+  for (const at of places.reverse()) {
+    try {
+      const found = PDFObjectParser.forBytes(bytes.subarray(at), PDFContext.create()).parseObject(), dict = found instanceof PDFStream ? found.dict : found;
+      if (dict instanceof PDFDict && dict.has(PDFName.of('Encrypt'))) return dict;
+    } catch { /* Damaged as well. */ }
+  }
+  return null;
+}
+// The last object with this number that is not inside another object.
+function storedObject({ PDFContext, PDFObjectParser }, bytes, ref) {
+  const head = `${ref.objectNumber} ${ref.generationNumber} obj`;
+  for (let i = bytes.length - head.length; i > 0; i--) {
+    if (bytes[i] !== head.charCodeAt(0) || (bytes[i - 1] >= 48 && bytes[i - 1] <= 57)) continue;
+    if (![...head].every((char, at) => bytes[i + at] === char.charCodeAt(0))) continue;
+    try { return PDFObjectParser.forBytes(bytes.subarray(i + head.length), PDFContext.create()).parseObject(); } catch { return null; }
+  }
+  return null;
 }
 
 // The dictionary behind the last "startxref", or null if the file is damaged there.
@@ -122,6 +174,14 @@ export async function drawOnView(page, draw) {
   try { await draw(view); } finally { page.pushOperators(popGraphicsState()); }
 }
 
+// Hides everything of a page outside an area, which is given in the coordinates of the file. Later drawings are not affected.
+export async function clipPage(page, { x, y, width, height }) {
+  ownContents(page, await load());
+  const { context } = page.node;
+  page.node.normalize();
+  page.node.wrapContentStreams(context.register(context.stream(`q ${numbers([x, y, width, height])} re W n`)), context.register(context.stream('Q')));
+}
+
 // Pages can share one list of content streams. This gives a page its own before something is added to it.
 function ownContents({ node }, { PDFArray, PDFName, PDFRef }) {
   const key = PDFName.of('Contents');
@@ -142,6 +202,7 @@ const plain = held => {
     return value?.decodeText?.() ?? value?.asString?.() ?? '';
   } catch { return ''; }
 };
+export { plain as storedText };
 const rawText = value => {
   if (!value?.asBytes) return plain(value);
   let text = '';
@@ -149,12 +210,12 @@ const rawText = value => {
   return text;
 };
 
-// The title, author, subject and keywords of a document. An entry that is missing is empty.
-export function documentInfo(document) {
+// The title, author, subject and keywords of a document, or other entries. An entry that is missing is empty.
+export function documentInfo(document, names = ['Title', 'Author', 'Subject', 'Keywords']) {
   const { context } = document;
   const entries = context.lookup(context.trailerInfo.Info)?.entries?.() || [];
   const found = Object.fromEntries(entries.map(([name, value]) => [name.decodeText(), plain(context.lookup(value))]));
-  return Object.fromEntries(['Title', 'Author', 'Subject', 'Keywords'].map(name => [name, found[name] || '']));
+  return Object.fromEntries(names.map(name => [name, found[name] || '']));
 }
 
 // Reads a document once so that several files can be made from it. assemblePdf accepts this or the document itself.
@@ -674,7 +735,7 @@ function pageContent(source, node, context) {
     }
     return made;
   }
-  const parts = streams.map(stream => (stream instanceof source.PDFRawStream ? source.decodePDFRawStream(stream).decode() : stream.getUnencodedContents()));
+  const parts = streams.map(stream => streamBytes(source, stream));
   const joined = new Uint8Array(parts.reduce((sum, part) => sum + part.length + 1, 0));
   let offset = 0;
   for (const part of parts) { joined.set(part, offset); joined[offset + part.length] = 10; offset += part.length + 1; }
@@ -1409,7 +1470,30 @@ function drawBox(source, node, box, { kind, flags, options = [], values = [], pa
   return context.register(context.formXObject(part ? normal[part] : normal, { BBox: [0, 0, right - left, top - bottom], Resources: font ? { Font: { [font.name]: font.ref } } : {} }));
 }
 
-const streamBytes = ({ PDFRawStream, decodePDFRawStream }, stream) => (stream instanceof PDFRawStream ? decodePDFRawStream(stream).decode() : stream.getUnencodedContents());
+// The short names belong to pictures inside page contents, but readers know them everywhere.
+const shortFilters = { Fl: 'FlateDecode', LZW: 'LZWDecode', A85: 'ASCII85Decode', AHx: 'ASCIIHexDecode', RL: 'RunLengthDecode' };
+// What a stream holds. `lib` is pdf-lib or a Source.
+function streamBytes(lib, stream) {
+  const { PDFRawStream, PDFDict, PDFArray, PDFName, PDFNull, decodePDFRawStream } = lib;
+  if (!(stream instanceof PDFRawStream)) return stream.getUnencodedContents();
+  const { context } = stream.dict;
+  const entry = name => context.lookup(stream.dict.get(PDFName.of(name)));
+  const listed = held => (held instanceof PDFArray ? held.asArray().map(item => context.lookup(item)) : [held]);
+  const filters = listed(entry('Filter')).filter(item => item && item !== PDFNull), held = entry('DecodeParms'), settings = listed(held);
+  let data = stream.contents;
+  try {
+    for (const [i, filter] of filters.entries()) {
+      const name = shortFilters[filter.decodeText()] || filter.decodeText();
+      // Some programs name a filter although they have nothing to store. pdf-lib looks for the start of the packed bytes.
+      if (!data.length || (name === 'FlateDecode' && data.every(byte => byte === 10 || byte === 13 || byte === 32))) return new Uint8Array();
+      const step = PDFDict.withContext(context), own = held instanceof PDFArray ? settings[i] : i === filters.length - 1 && held;
+      step.set(PDFName.of('Filter'), PDFName.of(name));
+      if (own instanceof PDFDict) step.set(PDFName.of('DecodeParms'), own);
+      data = undoPredictor(lib, decodePDFRawStream(PDFRawStream.of(step, data)).decode(), own);
+    }
+  } catch (cause) { throw new Error('A damaged part of this PDF cannot be read. Validate PDF can tell more.', { cause }); }
+  return data;
+}
 
 const contentText = (source, stream) => Array.from(streamBytes(source, stream), byte => String.fromCharCode(byte)).join('');
 // Strings in the contents of a drawing, and the brackets of dictionaries, which are not part of a string.
@@ -1508,6 +1592,88 @@ export function assemblyNote(report) {
   ].filter(Boolean).join(' ');
 }
 
+// ---- Attached files ----
+
+export const streamData = async (document, stream) => streamBytes(await load(), stream);
+// Bytes can be stored as differences to their neighbours. pdf-lib leaves out this last step of reading them.
+function undoPredictor({ PDFDict, PDFName }, data, settings) {
+  const number = (name, otherwise) => (settings instanceof PDFDict && settings.lookup(PDFName.of(name))?.asNumber?.()) || otherwise;
+  const kind = number('Predictor', 1), depth = number('BitsPerComponent', 8);
+  if (kind < 2) return data;
+  const step = Math.max(1, number('Colors', 1) * depth >> 3), row = Math.ceil(number('Colors', 1) * depth * number('Columns', 1) / 8);
+  if (kind === 2) {
+    if (depth !== 8) throw new Error('This stream cannot be read.');
+    const out = data.slice();
+    for (let i = 0; i < out.length; i++) if (i % row >= step) out[i] += out[i - step];
+    return out;
+  }
+  const rows = Math.ceil(data.length / (row + 1)), out = new Uint8Array(data.length - rows);
+  for (let y = 0; y < rows; y++) {
+    const filter = data[y * (row + 1)];
+    for (let x = 0; x < row && y * row + x < out.length; x++) {
+      const at = y * row + x;
+      const left = x >= step ? out[at - step] : 0, up = y ? out[at - row] : 0, corner = y && x >= step ? out[at - row - step] : 0;
+      const near = left + up - corner, [a, b, c] = [left, up, corner].map(value => Math.abs(near - value));
+      out[at] = data[y * (row + 1) + 1 + x] + [0, left, up, (left + up) >> 1, a <= b && a <= c ? left : b <= c ? up : corner][filter];
+    }
+  }
+  return out;
+}
+
+const fileKeys = ['UF', 'F', 'Unix', 'Mac', 'DOS'];
+// The files inside a PDF: those in its list of attachments, those pinned to a page, and files linked to the document or a
+// page. Each is { name, page, data } with `page` for pinned files and `data` null if it cannot be read.
+export async function attachedFiles(document) {
+  const source = await pdfSource(document);
+  const found = [], seen = new Set();
+  const add = async (value, page, title = '') => {
+    const dict = source.dict(value), held = source.dict(source.raw(dict, 'EF'));
+    const stream = fileKeys.map(key => source.get(held, key)).find(item => item instanceof source.PDFStream);
+    if (!held || seen.has(stream || held)) return;
+    seen.add(stream || held);
+    const stated = fileKeys.map(key => plain(source.get(dict, key))).find(Boolean) || title;
+    found.push({ name: stated.split(/[\\/]/).at(-1) || 'attachment', page, data: stream ? await streamData(document, stream).catch(() => null) : null });
+  };
+  for (const [title, value] of source.nameTree('EmbeddedFiles')) await add(value, undefined, plain(title));
+  for (const [index, notes] of source.notes.entries()) {
+    for (const note of notes) if (source.name(source.dict(note), 'Subtype') === 'FileAttachment') await add(source.raw(source.dict(note), 'FS'), index + 1);
+  }
+  for (const owner of [source.catalog, ...source.pages.map(page => page.node)]) for (const value of source.list(owner, 'AF')) await add(value);
+  return found;
+}
+
+// A file name that is not in `taken` yet: notes.txt, notes (2).txt. Adds it there, in small letters.
+export function freeFileName(name, taken) {
+  const [, stem, ending] = name.match(/^(.+?)((?:\.tar)?\.[^.]*)?$/s) || ['', name, ''];
+  let free = name;
+  for (let i = 2; taken.has(free.toLowerCase()); i++) free = `${stem} (${i})${ending || ''}`;
+  taken.add(free.toLowerCase());
+  return free;
+}
+
+// Adds files to the attachments of a document. Each is { name, data, type }. Returns their names, which get a number if
+// they are taken. Readers look names up as in a dictionary, so the list has to be sorted. pdf-lib does not do that.
+export async function attachFiles(document, files) {
+  const list = async () => (await pdfSource(document)).nameTree('EmbeddedFiles');
+  const taken = new Set((await list()).map(([title]) => plain(title).toLowerCase()));
+  const names = [];
+  for (const { name, data, type } of files) {
+    names.push(freeFileName(name, taken));
+    await document.attach(data, names.at(-1), { mimeType: type });
+  }
+  await document.flush();
+  const { PDFDict, PDFName, PDFString } = await load();
+  const entries = await list();
+  // pdf-lib writes the plain name without a look at brackets, and one without its partner breaks the file.
+  for (const [title, value] of entries) {
+    const dict = names.includes(plain(title)) && document.context.lookup(value);
+    if (dict instanceof PDFDict) dict.set(PDFName.of('F'), PDFString.of(plain(title).replace(/[^ -~]/g, '_').replace(/[\\()]/g, '\\$&')));
+  }
+  const sorted = nameTree(document.context, entries.map(([title, value]) => [rawText(title), title, value]));
+  document.catalog.lookup(PDFName.of('Names'), PDFDict).set(PDFName.of('EmbeddedFiles'), document.context.register(sorted));
+  return names;
+}
+
 // ---- Removing objects ----
 
 // Calls visit(dictionary, object) for every dictionary in the file, also for those inside other objects.
@@ -1573,7 +1739,7 @@ const blockedActions = { JavaScript: 'scripts', Launch: 'programs', SubmitForm: 
 // Removes JavaScript, program starts, form submissions and everything that runs by itself, wherever it is attached: the
 // document, pages, bookmarks, links, form fields, and actions that follow another action. Other actions stay.
 export async function removeScripts(document) {
-  const { PDFDict, PDFArray, PDFStream, PDFName, PDFRef, PDFString, PDFHexString, decodePDFRawStream, PDFRawStream } = await load();
+  const lib = await load(), { PDFDict, PDFArray, PDFStream, PDFName, PDFRef, PDFString, PDFHexString, PDFRawStream } = lib;
   const { context, catalog } = document;
   const key = name => PDFName.of(name);
   const read = value => context.lookup(value);
@@ -1646,7 +1812,7 @@ export async function removeScripts(document) {
   if (form instanceof PDFDict && form.has(key('XFA'))) {
     const parts = read(form.get(key('XFA')));
     const text = (parts instanceof PDFArray ? parts.asArray() : [parts]).map(item => read(item)).filter(item => item instanceof PDFRawStream)
-      .map(stream => { try { return new TextDecoder().decode(decodePDFRawStream(stream).decode()); } catch { return '<script'; } }).join('');
+      .map(stream => { try { return new TextDecoder().decode(streamBytes(lib, stream)); } catch { return '<script'; } }).join('');
     if (/<(?:\w+:)?script\b/i.test(text)) { form.delete(key('XFA')); removed.scripts++; }
   }
   await eachDictionary(document, dict => {

@@ -296,3 +296,40 @@ export function oddActionsPdf() {
     ...Object.fromEntries(links.map((entries, i) => [20 + i, `<< /Type /Annot /Subtype /Link /Rect [40 ${140 - i * 20} 140 ${155 - i * 20}] ${entries} >>`])),
   });
 }
+
+// A PDF from a list of pages. Each is a text, or { text or content, size: [width, height], extra: more page entries }.
+// `bookmarks` is a list of [title as written in the file, page number from 1]. Numbers 6 to 99 are free for `more` objects.
+export function textPdf(pages, { more = {}, catalog = '', bookmarks = [] } = {}) {
+  const objects = {
+    2: `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => `${100 + i} 0 R`).join(' ')}] >>`,
+    4: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>', 5: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>', ...more,
+  };
+  const first = 100 + 2 * pages.length;
+  if (bookmarks.length) objects[first] = `<< /Type /Outlines /First ${first + 1} 0 R /Last ${first + bookmarks.length} 0 R /Count ${bookmarks.length} >>`;
+  bookmarks.forEach(([title, page], i) => {
+    objects[first + 1 + i] = `<< /Title ${title} /Parent ${first} 0 R /Dest [${99 + page} 0 R /Fit] ${i ? `/Prev ${first + i} 0 R` : ''} ${i < bookmarks.length - 1 ? `/Next ${first + 2 + i} 0 R` : ''} >>`;
+  });
+  objects[1] = `<< /Type /Catalog /Pages 2 0 R ${bookmarks.length ? `/Outlines ${first} 0 R` : ''} ${catalog} >>`;
+  pages.forEach((entry, i) => {
+    const { text, content, size: [width, height] = [612, 792], extra = '' } = typeof entry === 'string' ? { text: entry } : entry;
+    objects[100 + i] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] ${extra.includes('/Resources') ? '' : '/Resources << /Font << /F 4 0 R /B 5 0 R >> >>'} /Contents ${100 + pages.length + i} 0 R ${extra} >>`;
+    objects[100 + pages.length + i] = ['<< >>', content ?? `BT /F 12 Tf 72 ${height - 72} Td (${text}) Tj ET`];
+  });
+  return pdfFile(objects);
+}
+export const numberedPages = (count, word = 'Body of page') => Array.from({ length: count }, (_, i) => `${word} ${i + 1}`);
+// A text field, two checkboxes, a dropdown whose second choice is stored as BE, a radio group and an empty signature box.
+export function contractPdf() {
+  const box = (more, top) => `<< /Type /Annot /Subtype /Widget /F 4 /Rect [72 ${top - 20} ${/Btn/.test(more) ? 92 : 272} ${top}] ${more} >>`;
+  const states = (on) => `/AP << /N << /${on} 8 0 R /Off 9 0 R >> >>`;
+  return textPdf([{ text: 'Contract', extra: '/Annots [20 0 R 21 0 R 22 0 R 23 0 R 24 0 R 26 0 R 27 0 R]' }], {
+    catalog: '/AcroForm << /Fields [20 0 R 21 0 R 22 0 R 23 0 R 24 0 R 25 0 R] /DR << /Font << /Helv 4 0 R >> >> /DA (/Helv 12 Tf 0 g) >>',
+    more: {
+      8: ['<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] >>', '0 0 20 20 re f'], 9: ['<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] >>', ''],
+      20: box('/FT /Tx /T (a=b) /V (Old name) /DA (/Helv 12 Tf 0 g)', 620), 21: box(`/FT /Btn /T (agree) /V /Off /AS /Off ${states('Yes')}`, 580),
+      22: box(`/FT /Btn /T (news) /V /Yes /AS /Yes ${states('Yes')}`, 540), 23: box('/FT /Ch /Ff 131072 /T (city) /Opt [(Oslo) [(BE) (Bergen)]] /DA (/Helv 12 Tf 0 g)', 500),
+      24: box('/FT /Sig /T (signature)', 460), 25: '<< /FT /Btn /Ff 49152 /T (size) /V /Off /Kids [26 0 R 27 0 R] >>',
+      26: box(`/FT /Btn /Parent 25 0 R /AS /Off ${states('Small')}`, 420), 27: box(`/FT /Btn /Parent 25 0 R /AS /Off ${states('Large')}`, 380),
+    },
+  });
+}

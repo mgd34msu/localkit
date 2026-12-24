@@ -1,10 +1,14 @@
-import { files, text, field, number, choice, toggle, color, tool, download, bytesOf, basename, requireFile, formatNumber, clamp } from './schema.js';
+import { files, text, field, number, choice, toggle, color, tool, download, bytesOf, basename, requireFile, formatNumber, localDate, clamp } from './schema.js';
 import { imageOf, canvasOf, imageBlob, imageResult, imageCanvas } from './images.js';
 import { drawFiltered } from '../shared/canvas.js';
 import { htmlToMarkdown, showHtml } from '../shared/render.js';
 import { brandFields, brandFrom } from './business.js';
 import { embedPicture } from '../shared/pdf-image.js';
-import { assemblePdf, assemblyNote, documentInfo, drawFormValues, drawOnView, embedView, flattenForm, openPdf, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused } from '../shared/pdf-pages.js';
+import { assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData } from '../shared/pdf-pages.js';
+import { damagedError, foreignError, needsPassword, openFile as loadPDF, passwordError, qpdfMessages, runQpdf, withPassword } from '../shared/pdf-open.js';
+import { eraseText } from '../shared/pdf-erase.js';
+import { breather, pdfText, splitLines } from '../shared/pdf-text.js';
+import { UNSPACED, countWords } from '../shared/words.js';
 import { diffTextLines } from '../shared/diff.js';
 
 export const tools = {};
@@ -28,16 +32,26 @@ function pages(value, count) {
 }
 const safeName = file => basename(file.name) || 'document';
 const pdfDownload = (name, bytes) => download(name + '.pdf', bytes, 'application/pdf');
-export async function pdfView(file, password = '') {
+// Tools without a password field leave `password` out.
+export async function pdfView(file, password) {
   const [pdfjs, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')]);
   pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
-  const request = pdfjs.getDocument({
-    data: await bytesOf(file), password, isEvalSupported: false, enableXfa: false,
-    cMapUrl: '/pdf-assets/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdf-assets/standard_fonts/',
-    wasmUrl: '/pdf-assets/wasm/', iccUrl: '/pdf-assets/iccs/',
+  return withPassword(password, async key => {
+    const request = pdfjs.getDocument({
+      data: await bytesOf(file), password: key, isEvalSupported: false, enableXfa: false,
+      cMapUrl: '/pdf-assets/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdf-assets/standard_fonts/',
+      wasmUrl: '/pdf-assets/wasm/', iccUrl: '/pdf-assets/iccs/',
+    });
+    try { return await request.promise; }
+    catch (error) {
+      await request.destroy().catch(() => {});
+      if (error.name === 'PasswordException') throw passwordError(file, key, { field: password !== undefined });
+      if (error.name === 'InvalidPDFException') throw damagedError(file);
+      if (/unknown encryption method|unsupported encryption algorithm/.test(error.message)) throw foreignError(file);
+      // pdf.js gives this name to every other error that it meets while it reads a file.
+      throw error.name === 'UnknownErrorException' ? Object.assign(error, { unreadable: true }) : error;
+    }
   });
-  try { return await request.promise; }
-  catch (error) { await request.destroy().catch(() => {}); throw error; }
 }
 export async function renderPage(document, index, scale = 1.25) {
   const page = await document.getPage(index + 1);
@@ -49,8 +63,12 @@ export async function renderPage(document, index, scale = 1.25) {
 async function getText(document, index) {
   const page = await document.getPage(index + 1);
   const content = await page.getTextContent();
-  return content.items.map(item => item.str != null ? item.str + (item.hasEOL ? '\n' : ' ') : '').join('').trim();
+  // pdf.js lists the spaces between words as items of their own. A bold part of a word is an item too.
+  return content.items.map(item => item.str != null ? item.str + (item.hasEOL ? '\n' : '') : '').join('').trim();
 }
+// Text for comparing: line breaks count as spaces, and as nothing in scripts that do not put spaces between words.
+const besideSpace = new RegExp(`(?<=[${UNSPACED}\\p{P}])\\s+(?=[${UNSPACED}])|(?<=[${UNSPACED}])\\s+(?=\\p{P})`, 'gu');
+const searchable = value => value.normalize('NFKC').toLowerCase().replace(besideSpace, '').replace(/\s+/g, ' ').trim();
 async function documentText(document, indices) {
   const output = [];
   for (const index of indices) output.push(await getText(document, index));
@@ -61,27 +79,6 @@ async function zipOutputs(name, items) {
   const writer = new ZipWriter(new BlobWriter('application/zip'));
   for (const file of items) await writer.add(file.name, new BlobReader(file.blob), { useWebWorkers: false });
   return download(name + '.zip', await writer.close());
-}
-async function qpdf(file, args, signal) {
-  const bytes = await bytesOf(file);
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./qpdf-worker.js', import.meta.url), { type: 'module' });
-    const cancel = () => finish(new Error('PDF task cancelled.'));
-    function finish(error, output) {
-      worker.terminate();
-      signal?.removeEventListener('abort', cancel);
-      if (error) reject(error);
-      else resolve(output);
-    }
-    if (signal?.aborted) { cancel(); return; }
-    signal?.addEventListener('abort', cancel, { once: true });
-    worker.onmessage = ({ data }) => finish(data.error && new Error(data.error), data.output);
-    worker.onerror = () => finish(new Error('The PDF engine could not start.'));
-    worker.postMessage({ bytes, args }, [bytes.buffer]);
-  });
-}
-async function loadPDF(file, key, signal) {
-  return openPdf(key ? await qpdf(file, [`--password=${key}`, '--decrypt', '/input.pdf', '/output.pdf'], signal) : await bytesOf(file));
 }
 const subset = (document, indices, options) => assemblePdf(indices.map(index => ({ document, index })), options);
 const everyPage = document => document.getPageIndices().map(index => ({ document, index }));
@@ -100,7 +97,7 @@ async function pictureView(file, password) {
   if (!boxes.some(box => box.value === 'Off')) return view;
   let document;
   // pdf.js opens some files that pdf-lib does not. They are shown as they are.
-  try { document = await loadPDF(file, password); } catch { return view; }
+  try { document = await loadPDF(file, password); } catch (error) { if (error.unreadable) return view; throw error; }
   return withTicks(view, document, document.getPageIndices());
 }
 // A new page in place of one that is turned into a picture. Bookmarks, and links unless told otherwise, still lead to it.
@@ -108,24 +105,24 @@ function standIn({ document, index }, options) {
   const { width, height } = pageView(document.getPage(index));
   return { size: [width, height], place: [{ document, index, draw: false, ...options }] };
 }
-async function savePDF(document, name, report) {
+async function savePDF(document, name, report, ...notes) {
   // Draw changed form values now. save() would do it after the old ones were cleared away and leave them in the file.
   document.formCache.getValue()?.updateFieldAppearances();
   await removeUnused(document);
-  const note = report ? assemblyNote(report) : '';
+  const note = [report && assemblyNote(report), ...notes].filter(Boolean).join(' ');
   return { stats: { Pages: document.getPageCount() }, files: [pdfDownload(name, await document.save())], ...(note ? { note } : {}) };
 }
-tools['pdf-merge'] = tool('Combine PDFs in the order selected.', [pdfs, toggle('reverse', 'Reverse file order')], async ({ files, reverse }) => {
+tools['pdf-merge'] = tool('Combine PDFs in the order selected.', [pdfs, password, toggle('reverse', 'Reverse file order')], async ({ files, password, reverse }, { signal }) => {
   requireFile(files, 'PDF');
   const entries = [];
-  for (const file of reverse ? [...files].reverse() : files) entries.push(...everyPage(await loadPDF(file)));
+  for (const file of reverse ? [...files].reverse() : files) entries.push(...everyPage(await loadPDF(file, password, signal)));
   const { document, report } = await assemblePdf(entries);
   return savePDF(document, 'merged', report);
 }, press);
-tools['pdf-interleave'] = tool('Alternate pages from two or more PDFs.', [pdfs], async ({ files }) => {
+tools['pdf-interleave'] = tool('Alternate pages from two or more PDFs.', [pdfs, password], async ({ files, password }, { signal }) => {
   if (files.length < 2) throw new Error('Select at least two PDFs.');
   const inputs = [];
-  for (const file of files) inputs.push(everyPage(await loadPDF(file)));
+  for (const file of files) inputs.push(everyPage(await loadPDF(file, password, signal)));
   const entries = Array.from({ length: Math.max(...inputs.map(item => item.length)) }, (_, i) => inputs.map(group => group[i]).filter(Boolean)).flat();
   const { document, report } = await assemblePdf(entries);
   return savePDF(document, 'interleaved', report);
@@ -192,39 +189,135 @@ const layoutOps = {
   'pdf-flatten': ['Flatten interactive PDF form fields into the page.', []],
   'pdf-annotate': ['Add text, a rectangle, or a highlight to selected pages.', [choice('action', 'Annotation', ['Text', 'Highlight', 'Rectangle']), note, ...rectangle, sizeField, inkField, opacityField]],
   'pdf-sign': ['Place a typed or image signature onto a PDF.', [text('label', 'Typed signature'), optionalImage, ...positions, sizeField, inkField]],
-  'pdf-editor': ['Add text, a signature image, a highlight or a form value.', [choice('action', 'Edit', ['Text', 'Image', 'Highlight', 'Rectangle', 'Replace text', 'Redact', 'Fill form field', 'Rotate', 'Organize', 'Insert blank page']), note, optionalImage, field('formField', 'Form field name'), ...rectangle, sizeField, inkField, opacityField]],
-  'pdf-studio': ['Organize pages, stamp a document, draw annotations, or fill a form field.', [choice('action', 'Edit', ['Organize', 'Text', 'Image', 'Highlight', 'Rectangle', 'Replace text', 'Redact', 'Fill form field', 'Rotate', 'Insert blank page']), note, optionalImage, field('formField', 'Form field name'), ...rectangle, sizeField, inkField, opacityField]],
+  'pdf-editor': ['Add text, a signature image, a highlight or a form value. “Replace text” takes the old text out of the file, but words inside a picture, as in a scan, are only covered. “Redact” removes both.', [choice('action', 'Edit', ['Text', 'Image', 'Highlight', 'Rectangle', 'Replace text', 'Redact', 'Fill form field', 'Rotate', 'Organize', 'Insert blank page']), note, optionalImage, field('formField', 'Form field name'), ...rectangle, sizeField, inkField, opacityField]],
+  'pdf-studio': ['Organize pages, stamp a document, draw annotations, or fill a form field. “Replace text” takes the old text out of the file, but words inside a picture, as in a scan, are only covered. “Redact” removes both.', [choice('action', 'Edit', ['Organize', 'Text', 'Image', 'Highlight', 'Rectangle', 'Replace text', 'Redact', 'Fill form field', 'Rotate', 'Insert blank page']), note, optionalImage, field('formField', 'Form field name'), ...rectangle, sizeField, inkField, opacityField]],
 };
 function pdfColor(value, rgb) {
   const [r, g, b] = value.match(/[a-f\d]{2}/gi).map(part => parseInt(part, 16) / 255);
   return rgb(r, g, b);
 }
-async function annotate(document, indices, values, id) {
-  const { StandardFonts, rgb, degrees } = await lib();
+const fieldTypes = [['Text', 'PDFTextField'], ['Checkbox', 'PDFCheckBox'], ['Dropdown', 'PDFDropdown'], ['Radio group', 'PDFRadioGroup'], ['List box', 'PDFOptionList'], ['Signature', 'PDFSignature'], ['Button', 'PDFButton']];
+const fieldType = (entry, pdfLib) => fieldTypes.find(([, name]) => entry instanceof pdfLib[name])?.[0] || 'Other';
+const quoted = (list, most = 20) => list.slice(0, most).map(item => `“${item}”`).join(', ') + (list.length > most ? ' …' : '');
+// What the boxes of a checkbox field stand for, as { name, label }. Boxes that are ticked together count once.
+function boxValues(entry, { PDFName, PDFArray }) {
+  const { dict } = entry.acroField, shown = dict.lookup(PDFName.of('Opt')), found = [];
+  for (const [i, widget] of entry.acroField.getWidgets().entries()) {
+    const name = widget.getOnValue();
+    if (name && !found.some(box => box.name === name)) found.push({ name, label: (shown instanceof PDFArray && storedText(dict.context.lookup(shown.get(i)))) || name.decodeText() });
+  }
+  return found;
+}
+// The field with this name, or else the one whose name differs only in the spaces around it.
+const namedField = (fields, name) => fields.find(entry => entry.getName() === name) || (name.trim() ? fields.find(entry => entry.getName().trim() === name.trim()) : undefined);
+// Fills one form field and returns what was done.
+function setField(entry, value, pdfLib) {
+  const type = fieldType(entry, pdfLib);
+  if (type === 'Text') {
+    const most = entry.getMaxLength();
+    if (most !== undefined && value.length > most) throw new Error(`This field takes at most ${most} characters.`);
+    entry.setText(value);
+    return value ? 'Filled' : 'Emptied';
+  }
+  if (type === 'Checkbox') {
+    const boxes = boxValues(entry, pdfLib), same = text => text.toLowerCase() === value.toLowerCase();
+    const yes = /^(?:yes|y|on|true|1|x|checked)$/i.test(value), no = /^(?:no|n|off|false|0|unchecked|)$/i.test(value);
+    let box = boxes.find(({ label }) => label === value);
+    if (!box && no) { entry.uncheck(); return 'Unchecked'; }
+    if (!box && !yes) box = boxes.find(({ label, name }) => same(label) || name.decodeText() === value);
+    if (!box && !yes) throw new Error(boxes.length > 1 ? `Choose one of ${quoted(boxes.map(({ label }) => label))}, or no.` : 'Use yes or no for a checkbox.');
+    entry.check();
+    if (boxes.length < 2) return 'Checked';
+    box ??= boxes[0];
+    // pdf-lib can only tick the first of several boxes.
+    entry.acroField.dict.set(pdfLib.PDFName.of('V'), box.name);
+    for (const widget of entry.acroField.getWidgets()) widget.setAppearanceState(widget.getOnValue() === box.name ? box.name : pdfLib.PDFName.of('Off'));
+    return `Checked “${box.label}”`;
+  }
+  if (!['Dropdown', 'Radio group', 'List box'].includes(type)) throw new Error(`A ${type.toLowerCase()} field cannot be filled in here.`);
+  if (!value) { entry.clear(); return 'Emptied'; }
+  const options = entry.getOptions(), same = text => text.toLowerCase() === value.toLowerCase();
+  const stored = type === 'Radio group' ? [] : entry.acroField.getOptions().map(option => storedText(option.value));
+  const place = [options.indexOf(value), stored.indexOf(value), options.findIndex(same)].find(at => at >= 0);
+  if (place === undefined && !(type === 'Dropdown' && entry.isEditable())) throw new Error(`Choose one of ${quoted(options)}.`);
+  entry.select(place === undefined ? value : options[place]);
+  // The form can store another value than the one it shows. pdf-lib draws and stores the shown one.
+  if (place !== undefined && stored[place] && stored[place] !== options[place]) {
+    entry.updateAppearances(entry.doc.getForm().getDefaultFont());
+    entry.acroField.dict.set(pdfLib.PDFName.of('V'), pdfLib.PDFHexString.fromText(stored[place]));
+  }
+  return 'Selected';
+}
+
+const counted = (count, one, many = one + 's') => `${count} ${count === 1 ? one : many}`;
+const onPages = list => `on page${list.length === 1 ? '' : 's'} ${list.join(', ')}`;
+// Tells what "Replace text" did, or would do, with the old text. found: [page number, what eraseText() returned]
+function replacedNote(found, planned = false) {
+  const pagesWith = test => found.filter(([, item]) => test(item)).map(([page]) => page);
+  const letters = found.reduce((sum, [, item]) => sum + item.letters, 0);
+  const none = pagesWith(item => !item.letters && !item.unread), unread = pagesWith(item => item.unread), pictures = pagesWith(item => item.pictures), notes = pagesWith(item => item.notes);
+  const remains = [
+    none.length && `No text ${planned ? 'is' : 'was'} found in this area ${onPages(none)}. What can be seen there ${planned ? 'will be' : 'is'} only covered.`,
+    unread.length && `Some of the text ${onPages(unread)} cannot be taken out by this tool. It ${planned ? 'will be' : 'is'} only covered and can still be copied and searched.`,
+    pictures.length && `A picture lies in this area ${onPages(pictures)}. Words inside a picture ${planned ? 'will be' : 'are'} only covered.`,
+  ].filter(Boolean);
+  return [
+    letters && (planned ? `“Replace text” will take ${counted(letters, 'character')} out of the marked area.` : `${counted(letters, 'character')} of the old text ${letters === 1 ? 'was' : 'were'} taken out of the file.`),
+    ...remains,
+    remains.length && 'To remove everything in an area from the file, use the action “Redact” or the tool Redact PDF.',
+    notes.length && `Form fields and notes in this area ${onPages(notes)} ${planned ? 'will stay' : 'were left'} as they are.`,
+  ].filter(Boolean).join(' ');
+}
+
+const watermarkAngle = 32;
+// Breaks a text into lines that fit on a page when they are turned, and makes them smaller only if there is no other way.
+function fitTurned(face, content, { width, height, size }) {
+  const turn = watermarkAngle * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
+  for (let now = size; ; now = Math.max(4, now * .94)) {
+    for (let count = splitLines(content).length; ; count++) {
+      const tall = count * now * 1.2, room = Math.min((width - tall * sin) / cos, (height - tall * cos) / sin);
+      if (now > 4 && (room <= 0 || face.widestWord(content, now) > room)) break;
+      const rows = face.wrap(content, Math.max(room, 10), now);
+      if (rows.length <= count || now <= 4) return { rows, size: now };
+    }
+  }
+}
+// Draws on or changes the pages of a document. Returns { report, notes } for savePDF().
+async function annotate(document, indices, values, id, signal) {
+  const pdfLib = await lib();
+  const { StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix } = pdfLib;
   if (id === 'pdf-remove-metadata') {
     await removeMetadata(document);
-    return;
+    return {};
   }
-  if (id === 'pdf-flatten') return flattenForm(document);
-  const font = await document.embedFont(id === 'pdf-sign' ? StandardFonts.TimesRomanItalic : StandardFonts.Helvetica);
-  const ink = pdfColor(values.ink || '#222222', rgb);
-  const size = values.size || 14;
+  if (id === 'pdf-flatten') return { report: await flattenForm(document) };
   if (values.action === 'Fill form field') {
-    const form = document.getForm();
-    const field = form.getField(values.formField);
-    if (typeof field.setText === 'function') field.setText(values.label);
-    else if (typeof field.select === 'function') field.select(values.label);
-    else if (typeof field.check === 'function') /^(?:yes|on|true|1)$/i.test(values.label) ? field.check() : field.uncheck();
-    else throw new Error('This form field type requires another editor.');
-    return;
+    const fields = document.getForm().getFields(), entry = namedField(fields, values.formField || '');
+    if (!entry) throw new Error(fields.length ? `There is no form field named “${values.formField}”. This PDF has ${quoted(fields.map(item => item.getName()))}.` : 'This PDF has no form fields.');
+    const done = setField(entry, values.label, pdfLib);
+    // Only a field with several boxes needs to tell which one was ticked.
+    return done.includes('“') ? { notes: [`${done} in the field “${entry.getName()}”.`] } : {};
   }
+  const ink = pdfColor(values.ink || '#222222', rgb);
+  const size = values.size || 14, opacity = (values.opacity ?? 100) / 100, faint = opacity < 1 ? opacity : undefined, leading = size * 1.2;
+  const stampOf = order => (id === 'pdf-bates' ? values.prefix + String(values.start + order).padStart(values.digits, '0') : String(values.start + order));
+  const date = values.date || localDate();
+  const type = await pdfText(document, { regular: [values.label, values.header, values.footer, date, ...(id === 'pdf-bates' || id === 'pdf-page-numbers' ? [values.prefix, '0123456789-.'] : [])] });
+  const face = type.regular;
   let illustration;
   if (values.overlay?.length && (id === 'pdf-sign' || values.action === 'Image')) {
     const source = await imageOf(values.overlay[0]);
     try { illustration = await document.embedPng(await (await imageBlob(imageCanvas(source))).arrayBuffer()); }
     finally { source.close?.(); }
   } else if (values.action === 'Image') throw new Error('Choose an image for the overlay.');
+  let signature;
+  if (id === 'pdf-sign' && !illustration) {
+    signature = await document.embedFont(StandardFonts.TimesRomanItalic);
+    try { signature.encodeText(splitLines(values.label).join('')); } catch { signature = null; }
+  }
+  const cut = new Set(), replaced = [], pause = breather(signal);
   for (const [order, index] of indices.entries()) {
+    await pause();
     const page = document.getPage(index);
     const view = pageView(page);
     if (id === 'pdf-rotate' || values.action === 'Rotate') {
@@ -237,30 +330,54 @@ async function annotate(document, indices, values, id) {
       page.setCropBox(area.x, area.y, area.width, area.height);
       continue;
     }
+    if (values.action === 'Replace text') replaced.push([index + 1, await eraseText(document, index, values)]);
     await drawOnView(page, ({ width, height }) => {
       const y = height - (values.y || 0);
       const x = values.x || 0;
-      const draw = (content, options) => page.drawText(content, { font, size, color: ink, opacity: (values.opacity ?? 100) / 100, maxWidth: Math.max(1, width - 36 - (options.x || 0)), ...options });
-      if (id === 'pdf-watermark') draw(values.label, { x: Math.max(15, (width - font.widthOfTextAtSize(values.label, size) * .82) / 2), y: height * .43, rotate: degrees(32) });
-      else if (id === 'pdf-page-numbers' || id === 'pdf-bates') {
-        const stamp = id === 'pdf-bates' ? values.prefix + String(values.start + order).padStart(values.digits, '0') : String(values.start + order);
-        draw(stamp, { x: Math.max(10, width - 36 - font.widthOfTextAtSize(stamp, size)), y: 21 });
+      // Writes a text whose first line starts at x, y, or with `up` its last one. Lines end 36 points before the edge of the
+      // page. Only a word that does not fit before the edge itself is broken.
+      const write = (content, x, y, up = false) => {
+        if (!content) return;
+        const room = Math.max(width - 36 - x, Math.min(face.widestWord(content, size), width - x), 1);
+        const rows = face.wrap(content, room, size);
+        rows.forEach((row, i) => {
+          const at = { size, color: ink, opacity }, place = y + (up ? rows.length - 1 - i : -i) * leading;
+          if (id !== 'pdf-sign') { face.draw(page, row, { ...at, x, y: place }); return; }
+          // The installed fonts for other alphabets have no slanted letters.
+          page.pushOperators(pushGraphicsState(), concatTransformationMatrix(1, 0, .21, 1, x, place));
+          face.draw(page, row, { ...at, x: 0, y: 0 });
+          page.pushOperators(popGraphicsState());
+        });
+        if (y - (up ? 0 : rows.length - 1) * leading < 0) cut.add(index + 1);
+      };
+      if (id === 'pdf-watermark') {
+        const { rows, size: fitted } = fitTurned(face, values.label, { width: width - 24, height: height - 24, size });
+        const turn = watermarkAngle * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
+        rows.forEach((row, i) => {
+          const along = -face.width(row, fitted) / 2, up = ((rows.length - 1) / 2 - i) * fitted * 1.2 - fitted * .357;
+          face.draw(page, row, { x: width / 2 + along * cos - up * sin, y: height / 2 + along * sin + up * cos, size: fitted, angle: watermarkAngle, color: ink, opacity });
+        });
+      } else if (id === 'pdf-page-numbers' || id === 'pdf-bates') {
+        const stamp = stampOf(order), fitted = face.shrink(stamp, width - 46, size, 1);
+        face.draw(page, stamp, { x: Math.max(10, width - 36 - face.width(stamp, fitted)), y: 21, size: fitted, color: ink });
       } else if (id === 'pdf-header-footer') {
-        if (values.header) draw(values.header, { x: 36, y: height - 36 });
-        if (values.footer) draw(values.footer, { x: 36, y: 24 });
-      } else if (id === 'pdf-add-date') draw(values.date || new Date().toISOString().split('T')[0], { x, y: y - size });
+        write(values.header, 36, height - 36);
+        write(values.footer, 36, 24, true);
+      } else if (id === 'pdf-add-date') write(date, x, y - size);
       else if (illustration) {
         const scaled = illustration.scaleToFit(values.width || 180, values.height || 100);
-        page.drawImage(illustration, { x, y: y - scaled.height, ...scaled });
+        page.drawImage(illustration, { x, y: y - scaled.height, ...scaled, opacity: faint });
       } else if (['Rectangle', 'Highlight'].includes(values.action)) {
         const highlight = values.action === 'Highlight';
-        page.drawRectangle({ x, y: y - values.height, width: values.width, height: values.height, ...(highlight ? { color: rgb(1, .9, .24), opacity: Math.min(.45, (values.opacity ?? 100) / 100) } : { borderColor: ink, borderWidth: 2 }) });
-      } else if (values.action === 'Replace text') {
-        page.drawRectangle({ x, y: y - values.height, width: values.width, height: values.height, color: rgb(1, 1, 1) });
-        if (values.label) draw(values.label, { x, y: y - size });
-      } else if (values.label) draw(values.label, { x, y: y - size });
+        page.drawRectangle({ x, y: y - values.height, width: values.width, height: values.height, ...(highlight ? { color: rgb(1, .9, .24), opacity: Math.min(.45, opacity) } : { borderColor: ink, borderWidth: 2, borderOpacity: faint }) });
+      } else {
+        if (values.action === 'Replace text') page.drawRectangle({ x, y: y - values.height, width: values.width, height: values.height, color: rgb(1, 1, 1) });
+        if (signature) page.drawText(splitLines(values.label).join('\n'), { font: signature, size, color: ink, x, y: y - size, lineHeight: leading, maxWidth: Math.max(1, width - 36 - x) });
+        else write(values.label, x, y - size);
+      }
     });
   }
+  return { notes: [replaced.length && replacedNote(replaced), cut.size && `Some text runs over the bottom edge ${onPages([...cut])}.`, type.note()] };
 }
 for (const [id, [description, fields]] of Object.entries(layoutOps)) tools[id] = tool(description, [pdf, password, ...(['pdf-flatten', 'pdf-remove-metadata'].includes(id) ? [] : [pageField]), ...fields], async (values, context) => {
   const { signal } = context;
@@ -277,15 +394,15 @@ for (const [id, [description, fields]] of Object.entries(layoutOps)) tools[id] =
     document.insertPage(indices.at(-1) + 1, [width, height]);
     return savePDF(document, safeName(file) + '-edited');
   }
-  const report = await annotate(document, [...new Set(indices)], values, id);
-  return savePDF(document, safeName(file) + '-edited', report);
+  const { report, notes = [] } = await annotate(document, [...new Set(indices)], values, id, signal);
+  return savePDF(document, safeName(file) + '-edited', report, ...notes);
 }, press);
 
 for (const [id, action] of Object.entries({
   'pdf-compress': 'Compress', 'pdf-unlock': 'Unlock', 'pdf-protect': 'Protect', 'pdf-change-password': 'Change password', 'pdf-restrict': 'Restrict permissions',
 })) {
   tools[id] = tool({
-    Compress: 'Recompress PDF streams and pack structural objects into smaller object streams.',
+    Compress: 'Recompress PDF streams and pack structural objects into smaller object streams. Images can also be stored as JPEG where that is smaller.',
     Unlock: 'Remove encryption using the current document password.',
     Protect: 'Encrypt a PDF with AES-256 using a new password.',
     'Change password': 'Replace an existing PDF password with a new password.',
@@ -293,21 +410,21 @@ for (const [id, action] of Object.entries({
   }[action], [pdf, password, ...(['pdf-protect', 'pdf-change-password', 'pdf-restrict'].includes(id) ? [
     field('newKey', id === 'pdf-restrict' ? 'Open password (optional)' : 'New reader password', '', 'password', { optional: id === 'pdf-restrict' }),
     field('owner', id === 'pdf-restrict' ? 'Owner password' : 'Owner password (optional)', '', 'password', { optional: id !== 'pdf-restrict' }),
-  ] : []), ...(id === 'pdf-restrict' ? [toggle('print', 'Allow printing'), toggle('modify', 'Allow editing'), toggle('copy', 'Allow copying')] : [])], async (values, { signal, progress }) => {
+  ] : []), ...(id === 'pdf-restrict' ? [toggle('print', 'Allow printing'), toggle('modify', 'Allow editing'), toggle('copy', 'Allow copying')] : []), ...(id === 'pdf-compress' ? [toggle('images', 'Also recompress images as JPEG (some quality loss)', true)] : [])], async (values, { signal, progress }) => {
     const file = requireFile(values.files, 'PDF');
     const args = [...(values.password ? [`--password=${values.password}`] : []), '/input.pdf'];
-    if (id === 'pdf-compress') args.push('--recompress-flate', '--compression-level=9', '--object-streams=generate', '--optimize-images');
+    if (id === 'pdf-compress') args.push('--recompress-flate', '--compression-level=9', '--object-streams=generate', ...(values.images === false ? [] : ['--optimize-images']));
     else if (id === 'pdf-unlock') args.push('--decrypt');
     else {
       if (id === 'pdf-restrict') {
         if (!values.owner || values.owner === values.newKey) throw new Error('Enter an owner password that differs from the open password.');
       } else if (!values.newKey && !values.owner) throw new Error('Enter a new reader or owner password.');
-      args.push('--encrypt', values.newKey, values.owner || values.newKey, '256');
+      args.push('--encrypt', `--user-password=${values.newKey}`, `--owner-password=${values.owner || values.newKey}`, '--bits=256');
       if (id === 'pdf-restrict') args.push(`--print=${values.print ? 'full' : 'none'}`, `--modify=${values.modify ? 'all' : 'none'}`, `--extract=${values.copy ? 'y' : 'n'}`);
       args.push('--');
     }
     progress('Processing PDF streams…');
-    const output = await qpdf(file, [...args, '/output.pdf'], signal);
+    const { output } = await runQpdf(file, [...args, '/output.pdf'], { signal, unlock: id !== 'pdf-unlock' });
     return { stats: { Original: formatNumber(file.size) + ' bytes', Result: formatNumber(output.length) + ' bytes' }, files: [pdfDownload(safeName(file) + '-' + id.slice(4), output)] };
   }, press);
 }
@@ -327,9 +444,9 @@ for (const id of ['pdf-viewer', 'pdf-presentation', 'pdf-screenshot', 'pdf-to-im
         const { canvas } = await renderPage(view, index, values.scale);
         if (slides) return { canvas, stats: { Page: index + 1, Pages: view.numPages }, presentation: { page: index + 1, pages: view.numPages } };
         if (id === 'pdf-viewer') {
-          const query = values.query.trim().toLowerCase();
+          const query = searchable(values.query);
           const matches = [];
-          if (query) for (let i = 0; i < view.numPages; i++) if ((await getText(view, i)).toLowerCase().includes(query)) matches.push(i + 1);
+          if (query) for (let i = 0; i < view.numPages; i++) if (searchable(await getText(view, i)).includes(query)) matches.push(i + 1);
           return { canvas, stats: { Page: index + 1, Pages: view.numPages, ...(query ? { 'Matching pages': matches.join(', ') || 'None' } : {}) } };
         }
         const rendered = await imageResult(canvas, `${safeName(file)}-page-${index + 1}`, values.format || format);
@@ -354,10 +471,35 @@ for (const [id, description] of Object.entries(pdfTextTools)) tools[id] = tool(d
     const output = chunks.join('\n\n');
     const format = id === 'pdf-to-html' ? 'html' : 'txt';
     const exported = format === 'html' ? '<!doctype html><meta charset="utf-8"><title>PDF text</title>' + chunks.map((value, i) => `<section><h2>Page ${indices[i] + 1}</h2><pre>${escape(value)}</pre></section>`).join('\n') : output;
-    return { stats: { Pages: indices.length, Words: output.trim() ? output.trim().split(/\s+/).length : 0 }, ...(id === 'pdf-word-counter' ? {} : { text: exported, files: [download(safeName(file) + '.' + format, exported, format === 'html' ? 'text/html' : 'text/plain')] }) };
+    return { stats: { Pages: indices.length, Words: countWords(output) }, ...(id === 'pdf-word-counter' ? {} : { text: exported, files: [download(safeName(file) + '.' + format, exported, format === 'html' ? 'text/html' : 'text/plain')] }) };
   } finally { await document.loadingTask.destroy(); }
 }, press);
 
+// The attachments of a damaged file that pdf-lib and QPDF do not open. pdf.js finds the objects of many of them.
+async function salvagedFiles(file, password) {
+  const view = await pdfView(file, password);
+  try {
+    const found = [...await view.getAttachments() ?? []].map(([id, { filename, content }]) => ({ id, name: filename, content }));
+    for (let i = 1; i <= view.numPages; i++) {
+      const notes = await view.getPage(i).then(page => page.getAnnotations()).catch(() => []);
+      for (const note of notes) if (note.subtype === 'FileAttachment' && note.file) found.push({ id: note.fileId, name: note.file.filename, content: note.file.content });
+    }
+    const files = [];
+    for (const { id, name, content } of found) {
+      const data = content ?? await view.getAttachmentContent(id).catch(() => null) ?? null;
+      const known = data && files.some(item => item.name === name && item.data?.length === data.length && item.data.every((byte, at) => byte === data[at]));
+      if (!known) files.push({ name: name.split(/[\\/]/).at(-1) || 'attachment', data });
+    }
+    return files;
+  } finally { await view.loadingTask.destroy(); }
+}
+
+const accessWords = { password: 'A password is needed to open it.', free: 'It opens without a password, but restricts what readers may do.', foreign: 'Only the program it was made for can open it.' };
+// What it takes to open an encrypted file.
+const openedBy = async (file, signal) => {
+  try { return accessWords[await needsPassword(file, signal) ? 'password' : 'free']; }
+  catch (error) { if (error.foreign) return accessWords.foreign; throw error; }
+};
 const inspections = {
   'pdf-inspector': 'Inspect metadata and document dimensions.',
   'pdf-size-analyzer': 'Break down stored PDF stream bytes by images, fonts and page content.',
@@ -369,7 +511,7 @@ const inspections = {
   'pdf-color-space': 'Inspect named and embedded image color spaces and annotation types.',
   'pdf-attachments': 'Extract files embedded as PDF attachments.',
 };
-for (const [id, description] of Object.entries(inspections)) tools[id] = tool(description, [id === 'pdf-page-counter' ? pdfs : pdf, password], async ({ files, password }) => {
+for (const [id, description] of Object.entries(inspections)) tools[id] = tool(description, [id === 'pdf-page-counter' ? pdfs : pdf, password], async ({ files, password }, { signal }) => {
   const file = requireFile(files, 'PDF');
   if (id === 'pdf-page-counter') {
     const rows = [];
@@ -381,20 +523,30 @@ for (const [id, description] of Object.entries(inspections)) tools[id] = tool(de
     return { stats: { 'Total pages': rows.reduce((sum, row) => sum + row[1], 0) }, table: { headers: ['File', 'Pages'], rows } };
   }
   if (id === 'pdf-attachments') {
-    const view = await pdfView(file, password);
-    try {
-      const attachments = await view.getAttachments();
-      const entries = attachments ? [...attachments] : [];
-      const downloads = [];
-      for (const [id, item] of entries) {
-        const content = item.content ?? await view.getAttachmentContent(id);
-        if (!content) throw new Error(`Unable to read attachment "${item.filename}".`);
-        downloads.push(download(item.filename.split(/[\\/]/).at(-1), content));
-      }
-      return { stats: { Attachments: entries.length }, files: downloads };
-    } finally { await view.loadingTask.destroy(); }
+    let found, rest = '';
+    try { found = await attachedFiles(await loadPDF(file, password, signal)); } catch (error) {
+      if (!error.unreadable || error.password || error.foreign) throw error;
+      found = await salvagedFiles(file, password).catch(other => { throw other.unreadable && !other.password ? error : other; });
+      rest = `This PDF is damaged. ${found.length ? 'These are the attachments that can still be found in it' : 'No attachments could be found in it'}.`;
+    }
+    const taken = new Set(), unread = found.filter(item => !item.data);
+    const note = [rest, unread.length && `${counted(unread.length, 'attachment')} could not be read: ${quoted(unread.map(item => item.name))}.`].filter(Boolean).join(' ');
+    return {
+      stats: { Attachments: found.length }, files: found.filter(item => item.data).map(item => download(freeFileName(item.name, taken), item.data)),
+      ...(note ? { note } : {}),
+    };
   }
-  const document = await loadPDF(file, password);
+  // null: not encrypted.
+  const encryption = await encryptionOf(await bytesOf(file)), kind = encryption ? ` (${encryption})` : '';
+  const version = (await file.slice(0, 1024).text()).match(/%PDF-([\d.]+)/)?.[1] || 'Unknown';
+  let access = '';
+  if (id === 'pdf-version' && encryption !== null) {
+    access = await openedBy(file, signal);
+    const closed = { stats: { Bytes: file.size, Version: version, Encrypted: `Yes${kind}. ${access}` } };
+    if (access === accessWords.foreign) return closed;
+    if (access === accessWords.password && !password) return { ...closed, note: 'Enter the password to see the pages as well.' };
+  }
+  const document = await loadPDF(file, password, signal);
   const { PDFName, PDFDict, PDFRawStream, PDFArray } = await lib();
   const stats = { Pages: document.getPageCount(), Bytes: file.size };
   if (id === 'pdf-size-analyzer') {
@@ -466,32 +618,40 @@ for (const [id, description] of Object.entries(inspections)) tools[id] = tool(de
     return { stats: { ...stats, Resources: found.size }, table: { headers: ['Resource', 'Pages'], rows: [...found].map(([name, indices]) => [name, [...indices].join(', ')]) } };
   }
   if (['pdf-structure', 'pdf-inspector', 'pdf-version'].includes(id)) {
-    const header = await file.slice(0, 1024).text();
-    stats.Version = header.match(/%PDF-([\d.]+)/)?.[1] || 'Unknown';
+    // A file that was changed later can state a newer version in its catalog.
+    const later = document.catalog.lookup(PDFName.of('Version'))?.decodeText?.();
+    stats.Version = later && !(Number(later) <= Number(version)) ? later : version;
     if (id === 'pdf-structure') stats.Objects = document.context.enumerateIndirectObjects().length;
-    if (id !== 'pdf-version') {
-      stats.Title = document.getTitle() || '—';
-      stats.Author = document.getAuthor() || '—';
-      stats.Producer = document.getProducer() || '—';
-    }
+    if (id === 'pdf-version') stats.Encrypted = encryption === null ? 'No' : `Yes${kind}. ${access}`;
+    else for (const [name, value] of Object.entries(documentInfo(document, ['Title', 'Author', 'Producer']))) stats[name] = value || '—';
   }
   return { stats, table: { headers: ['Page', 'Width (pt)', 'Height (pt)', 'Rotation'], rows: document.getPages().map((page, i) => [i + 1, page.getWidth(), page.getHeight(), page.getRotation().angle]) } };
 }, press);
-tools['pdf-delete-blank'] = tool('Detect visually blank pages and remove them.', [pdf, password, numbers('threshold', 'Maximum marked area (%)', .08, 0, 10)], async ({ files, password, threshold }, { progress }) => {
+// A page with text or form fields is not blank, however little there is of it.
+async function hasWords(document, index) {
+  if (await getText(document, index)) return true;
+  return (await (await document.getPage(index + 1)).getAnnotations()).some(note => note.subtype === 'Widget');
+}
+tools['pdf-delete-blank'] = tool('Find pages without text, form fields and visible marks, and remove them. The result lists the removed pages.', [pdf, password, numbers('threshold', 'Maximum marked area (%)', .08, 0, 10)], async ({ files, password, threshold }, { signal, progress }) => {
   const file = requireFile(files, 'PDF');
   const view = await pictureView(file, password);
   try {
-    const keep = [];
+    const keep = [], blank = [];
     for (let i = 0; i < view.numPages; i++) {
+      signal?.throwIfAborted();
       progress(`Checking page ${i + 1} of ${view.numPages}…`);
-      const { canvas } = await renderPage(view, i, .25);
+      if (await hasWords(view, i)) { keep.push(i); continue; }
+      const { width, height } = (await view.getPage(i + 1)).getViewport({ scale: 1 });
+      const { canvas } = await renderPage(view, i, Math.min(1, 2400 / Math.max(width, height)));
       const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
       let marked = 0;
       for (let n = 0; n < data.length; n += 4) if (data[n] + data[n + 1] + data[n + 2] < 690) marked++;
-      if (100 * marked / (data.length / 4) > threshold) keep.push(i);
+      if (100 * marked / (data.length / 4) > threshold) keep.push(i); else blank.push(i + 1);
     }
-    const { document, report } = await subset(await loadPDF(file, password), keep);
-    return savePDF(document, 'without-blank-pages', report);
+    if (!keep.length) throw new Error('Every page of this PDF is blank, so no file was made.');
+    const { document, report } = await subset(await loadPDF(file, password, signal), keep);
+    const made = await savePDF(document, 'without-blank-pages', report, blank.length ? `Removed as blank: page${blank.length === 1 ? '' : 's'} ${blank.join(', ')}.` : 'No blank pages were found.');
+    return { ...made, stats: { ...made.stats, 'Removed pages': blank.join(', ') || 'None' } };
   } finally { await view.loadingTask.destroy(); }
 }, press);
 async function comparisonPage(document, index) {
@@ -615,54 +775,77 @@ tools['pdf-redact'] = tool('Permanently redact a rectangular region by rasterizi
       const page = output.getPage(i);
       page.drawImage(image, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
     }
-    const kept = [output.getTitle() && 'title', output.catalog.has(PDFName.of('Outlines')) && 'bookmarks'].filter(Boolean).join(' and ');
+    const kept = [output.getTitle() && 'title', output.catalog.has(PDFName.of('Outlines')) && 'bookmarks'].filter(Boolean);
     return {
       ...await savePDF(output, safeName(file) + '-redacted'),
-      note: [`Rasterized ${selected.size} pages. ${safePages} pages were copied without redaction.`, kept && `The ${kept} of the file stay readable.`, assemblyNote(report)].filter(Boolean).join(' '),
+      note: [`Rasterized ${counted(selected.size, 'page')}. ${counted(safePages, 'page was', 'pages were')} copied without redaction.`, kept.length && `The ${kept.join(' and ')} of the file ${kept.join() === 'title' ? 'stays' : 'stay'} readable.`, assemblyNote(report)].filter(Boolean).join(' '),
     };
   } finally { await view.loadingTask.destroy(); }
 }, press);
 
-tools['pdf-images'] = tool('Extract embedded raster images from selected PDF pages.', [pdf, password, pageField], async ({ files, password, pages: range }) => {
+// The pictures that one drawing operation of pdf.js shows: { id, image, mask, area }, with a reference or the pixels.
+function drawnPictures(OPS, operation, args) {
+  const held = (data, mask) => (typeof data === 'string' ? { id: data, mask } : { image: data, mask });
+  if ([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageXObjectRepeat].includes(operation)) return [held(args[0])];
+  if (operation === OPS.paintInlineImageXObjectGroup) return args[1].map(area => ({ image: args[0], area }));
+  // Scans are often stored as one bit for each point, which says where the page gets ink.
+  const stencils = [OPS.paintImageMaskXObject, OPS.paintImageMaskXObjectRepeat].includes(operation) ? [args[0]] : operation === OPS.paintImageMaskXObjectGroup ? args[0] : [];
+  return stencils.map(item => held(typeof item.data === 'string' ? item.data : item, true));
+}
+function pictureCanvas(source, { mask, area }, ImageKind) {
+  const canvas = canvasOf(source.width, source.height);
+  const ctx = canvas.getContext('2d');
+  if (mask) { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+  if (source.bitmap) ctx.drawImage(source.bitmap, 0, 0);
+  else {
+    const pixels = ctx.createImageData(source.width, source.height);
+    const colors = mask ? 0 : source.kind === ImageKind.RGBA_32BPP ? 4 : source.kind === ImageKind.RGB_24BPP ? 3 : 0;
+    for (let n = 0; n < pixels.data.length / 4; n++) {
+      if (colors) {
+        pixels.data[n * 4] = source.data[n * colors]; pixels.data[n * 4 + 1] = source.data[n * colors + 1]; pixels.data[n * 4 + 2] = source.data[n * colors + 2];
+        pixels.data[n * 4 + 3] = colors === 4 ? source.data[n * colors + 3] : 255;
+      } else {
+        const x = n % source.width, y = Math.floor(n / source.width);
+        const shade = source.data[y * Math.ceil(source.width / 8) + (x >> 3)] >> (7 - x % 8) & 1 ? 255 : 0;
+        pixels.data.set([shade, shade, shade, 255], n * 4);
+      }
+    }
+    ctx.putImageData(pixels, 0, 0);
+  }
+  if (!area) return canvas;
+  const part = canvasOf(area.w, area.h);
+  part.getContext('2d').drawImage(canvas, -area.x, -area.y);
+  return part;
+}
+tools['pdf-images'] = tool('Extract embedded raster images from selected PDF pages.', [pdf, password, pageField], async ({ files, password, pages: range }, { signal, progress }) => {
   const file = requireFile(files, 'PDF');
   const document = await pdfView(file, password);
   const { OPS, ImageKind } = await import('pdfjs-dist');
-  const extracted = [];
+  const extracted = [], unread = new Set();
   const seen = new Set();
   try {
     for (const i of pages(range, document.numPages)) {
+      signal?.throwIfAborted();
+      progress?.(`Reading page ${i + 1} of ${document.numPages}…`);
       const page = await document.getPage(i + 1);
       const operators = await page.getOperatorList();
       for (const [index, fn] of operators.fnArray.entries()) {
-        if (![OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageXObjectRepeat].includes(fn)) continue;
-        const payload = operators.argsArray[index][0];
-        if (typeof payload === 'string' && seen.has(payload)) continue;
-        const pool = typeof payload === 'string' && payload.startsWith('g_') ? page.commonObjs : page.objs;
-        const source = typeof payload === 'string' ? await new Promise(resolve => pool.get(payload, resolve)) : payload;
-        if (!source?.width || !source?.height) continue;
-        if (typeof payload === 'string') seen.add(payload);
-        const canvas = canvasOf(source.width, source.height);
-        const ctx = canvas.getContext('2d');
-        if (source.bitmap) ctx.drawImage(source.bitmap, 0, 0);
-        else if (source.data) {
-          const pixels = ctx.createImageData(source.width, source.height);
-          const colors = source.kind === ImageKind.RGBA_32BPP ? 4 : source.kind === ImageKind.RGB_24BPP ? 3 : 0;
-          for (let n = 0; n < pixels.data.length / 4; n++) {
-            if (colors) {
-              pixels.data[n * 4] = source.data[n * colors]; pixels.data[n * 4 + 1] = source.data[n * colors + 1]; pixels.data[n * 4 + 2] = source.data[n * colors + 2];
-              pixels.data[n * 4 + 3] = colors === 4 ? source.data[n * colors + 3] : 255;
-            } else {
-              const x = n % source.width, y = Math.floor(n / source.width);
-              const shade = source.data[y * Math.ceil(source.width / 8) + (x >> 3)] >> (7 - x % 8) & 1 ? 255 : 0;
-              pixels.data.set([shade, shade, shade, 255], n * 4);
-            }
-          }
-          ctx.putImageData(pixels, 0, 0);
-        } else continue;
-        extracted.push(download(`page-${i + 1}-image-${extracted.length + 1}.png`, await imageBlob(canvas)));
+        for (const picture of drawnPictures(OPS, fn, operators.argsArray[index])) {
+          const { id } = picture;
+          if (id && seen.has(id)) continue;
+          if (id) seen.add(id);
+          const pool = id?.startsWith('g_') ? page.commonObjs : page.objs;
+          const source = id ? await new Promise(resolve => pool.get(id, resolve)) : picture.image;
+          if (!source?.width || !source?.height || !(source.bitmap || source.data)) { unread.add(i + 1); continue; }
+          extracted.push(download(`page-${i + 1}-image-${extracted.length + 1}.png`, await imageBlob(pictureCanvas(source, picture, ImageKind))));
+        }
       }
+      page.cleanup();
     }
-    return { stats: { Images: extracted.length }, files: extracted.length > 4 ? [await zipOutputs('embedded-images', extracted)] : extracted };
+    return {
+      stats: { Images: extracted.length }, files: extracted.length > 4 ? [await zipOutputs('embedded-images', extracted)] : extracted,
+      ...(unread.size ? { note: `A picture ${onPages([...unread])} could not be read.` } : {}),
+    };
   } finally { await document.loadingTask.destroy(); }
 }, press);
 
@@ -722,7 +905,7 @@ tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files
     drawFooter(page);
   }
   for (const file of files) {
-    const source = await imageOf(file);
+    const source = await imageOf(file).catch(error => { throw new Error(`${file.name}: ${error.message}`); });
     try {
       const image = await output.embedPng(await (await imageBlob(imageCanvas(source))).arrayBuffer());
       const page = output.addPage(pageSizes[paper]);
@@ -741,6 +924,7 @@ for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-r
     try {
       const index = pages(values.pages || '', document.numPages)[0];
       const { canvas, viewport } = await renderPage(document, index, 1.1);
+      const planned = values.action === 'Replace text' && await loadPDF(file, values.password).then(async origin => replacedNote([[index + 1, await eraseText(origin, index, values, { try: true })]], true));
       if (values.width && values.height) {
         const ctx = canvas.getContext('2d');
         ctx.setLineDash([6, 4]);
@@ -750,7 +934,7 @@ for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-r
       }
       return {
         canvas,
-        note: `Page ${index + 1} preview. Click the page to set a new position, then run the tool to export.`,
+        note: `Page ${index + 1} preview. Click the page to set a new position, then run the tool to export.${planned ? ' ' + planned : ''}`,
         placement: { scale: viewport.scale },
       };
     } finally { await document.loadingTask.destroy(); }
@@ -759,53 +943,59 @@ for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-r
 
 tools['pdf-form-inspector'] = tool('List every AcroForm field in a PDF: name, type, current value, and options.', [pdf, password], async ({ files, password: key }, { signal }) => {
   const file = requireFile(files, 'PDF');
-  const { PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList, PDFButton } = await lib();
+  const pdfLib = await lib();
   const doc = await loadPDF(file, key, signal);
   const form = doc.getForm();
   const rows = form.getFields().map(entry => {
-    let type = 'Other', value = '', options = '';
-    if (entry instanceof PDFTextField) { type = 'Text'; value = entry.getText() || ''; }
-    else if (entry instanceof PDFCheckBox) { type = 'Checkbox'; value = entry.isChecked() ? 'Checked' : 'Unchecked'; }
-    else if (entry instanceof PDFDropdown) { type = 'Dropdown'; value = entry.getSelected().join(', '); options = entry.getOptions().join(', '); }
-    else if (entry instanceof PDFRadioGroup) { type = 'Radio group'; value = entry.getSelected() || ''; options = entry.getOptions().join(', '); }
-    else if (entry instanceof PDFOptionList) { type = 'List box'; value = entry.getSelected().join(', '); options = entry.getOptions().join(', '); }
-    else if (entry instanceof PDFButton) { type = 'Button'; }
+    const type = fieldType(entry, pdfLib);
+    let value = '', options = '';
+    if (type === 'Text') value = storedText(entry.acroField.getValue());
+    else if (type === 'Checkbox') {
+      const boxes = boxValues(entry, pdfLib), ticked = boxes.find(box => box.name === entry.acroField.getValue());
+      value = !ticked ? 'Unchecked' : boxes.length > 1 ? ticked.label : 'Checked';
+      if (boxes.length > 1) options = boxes.map(box => box.label).join(', ');
+    }
+    else if (type === 'Radio group') value = entry.getSelected() || '';
+    else if (type === 'Dropdown' || type === 'List box') value = entry.acroField.getValues().map(storedText).join(', ');
+    if (['Dropdown', 'Radio group', 'List box'].includes(type)) options = entry.getOptions().join(', ');
     return { name: entry.getName(), type, value, options };
   });
   const json = JSON.stringify(rows, null, 2);
   return { stats: { Fields: rows.length }, table: { headers: ['Field', 'Type', 'Value', 'Options'], rows: rows.map(row => [row.name, row.type, row.value, row.options]) }, text: json, files: [download('form-fields.json', json, 'application/json')] };
 });
-tools['pdf-form-filler'] = tool('Fill AcroForm text and checkbox fields from "name=value" lines.', [pdf, password, text('valuesToFill', 'Field values, one name=value per line', 'name=LocalKit User\ncity=Chicago')], async ({ files, password: key, valuesToFill }, { signal }) => {
+tools['pdf-form-filler'] = tool('Fill the form fields of a PDF from "name=value" lines. Use yes or no for checkboxes, and one of the options for lists and for fields with several boxes.', [pdf, password, text('valuesToFill', 'Field values, one name=value per line', 'name=LocalKit User\ncity=Chicago')], async ({ files, password: key, valuesToFill }, { signal }) => {
   const file = requireFile(files, 'PDF');
   const doc = await loadPDF(file, key, signal);
-  const form = doc.getForm();
-  const assignments = new Map();
+  const pdfLib = await lib();
+  const fields = doc.getForm().getFields();
+  if (!fields.length) return { stats: { Fields: 0 }, text: 'This PDF has no AcroForm fields to fill.' };
+  const names = fields.map(entry => entry.getName()).sort((a, b) => b.length - a.length);
+  // What stands behind the equals sign, if the line begins with this name.
+  const valueOf = (line, name) => (name && line.startsWith(name) ? line.slice(name.length).match(/^\s*=(.*)$/s)?.[1] : undefined);
+  const assignments = new Map(), unknown = [];
   for (const raw of (valuesToFill || '').split(/\r?\n/)) {
-    const eq = raw.indexOf('=');
-    if (eq > 0) assignments.set(raw.slice(0, eq).trim(), raw.slice(eq + 1).trim());
+    const line = raw.trim();
+    if (!line) continue;
+    // A name can hold an equals sign itself, so the names of the form are tried first.
+    // Then without the spaces around them, which the table does not show.
+    const [known, given] = [[raw, name => name], [line, name => name], [line, name => name.trim()]]
+      .flatMap(([from, form]) => names.map(name => [name, valueOf(from, form(name))])).find(([, value]) => value !== undefined) || [];
+    const eq = line.indexOf('=');
+    if (known) assignments.set(known, given.trim());
+    else unknown.push([eq > 0 ? line.slice(0, eq).trim() : line, '—', eq > 0 ? 'No field has this name' : 'Not in the form name=value']);
   }
-  const rows = [];
-  for (const field of form.getFields()) {
-    const value = assignments.get(field.getName());
+  const rows = fields.map(entry => {
+    const name = entry.getName();
     let state = 'Not provided';
-    try {
-      if (value !== undefined) {
-        if (field.constructor.name === 'PDFCheckBox') { field.check(); state = 'Checked'; }
-        else if (typeof field.setText === 'function') { field.setText(value); state = 'Filled'; }
-        else if (typeof field.select === 'function') { field.select(value); state = 'Selected'; }
-        else state = 'Unsupported field type';
-      }
-    } catch (error) { state = 'Failed: ' + error.message; }
-    rows.push([field.getName(), field.constructor.name.replace('PDF', ''), state]);
-  }
-  if (!rows.length) return { stats: { Fields: 0 }, text: 'This PDF has no AcroForm fields to fill.' };
-  try { await form.updateFieldAppearances((await lib()).StandardFonts.Helvetica); } catch { /* Appearances regenerate in most readers anyway. */ }
-  return { ...await savePDF(doc, basename(file.name) + '-filled'), table: { headers: ['Field', 'Type', 'Result'], rows } };
+    try { if (assignments.has(name)) state = setField(entry, assignments.get(name), pdfLib); } catch (error) { state = 'Failed: ' + error.message; }
+    return [name, fieldType(entry, pdfLib), state];
+  });
+  const note = unknown.length && `${counted(unknown.length, 'line')} did not match a field: ${quoted(unknown.map(([name]) => name))}.`;
+  return { ...await savePDF(doc, basename(file.name) + '-filled', null, note), table: { headers: ['Field', 'Type', 'Result'], rows: [...rows, ...unknown] } };
 });
 tools['pdf-metadata-editor'] = tool('Set or clear document information (title, author, subject, keywords) and remove XMP.', [pdf, password, choice('mode', 'Mode', ['Set provided values', 'Clear all']), field('title', 'Title'), field('author', 'Author'), field('subject', 'Subject'), field('keywords', 'Keywords (comma-separated)')], async ({ files, password: key, mode, title, author, subject, keywords }, { signal }) => {
   const file = requireFile(files, 'PDF');
   const doc = await loadPDF(file, key, signal);
-  const before = Object.fromEntries(Object.entries(documentInfo(doc)).map(([name, value]) => [name, value || '—']));
   const pageCount = doc.getPageCount();
   await removeMetadata(doc, { info: mode === 'Clear all' });
   if (mode !== 'Clear all') {
@@ -814,77 +1004,79 @@ tools['pdf-metadata-editor'] = tool('Set or clear document information (title, a
     if (subject.trim()) doc.setSubject(subject);
     if (keywords.trim()) doc.setKeywords([keywords.split(',').map(value => value.trim()).filter(Boolean).join(', ')]);
   }
-  return { ...await savePDF(doc, basename(file.name) + '-metadata'), stats: { ...before, Mode: mode, Pages: pageCount } };
+  const now = Object.fromEntries(Object.entries(documentInfo(doc)).map(([name, value]) => [name, value || '—']));
+  return { ...await savePDF(doc, basename(file.name) + '-metadata'), stats: { ...now, Mode: mode, Pages: pageCount } };
 });
-tools['pdf-linearize'] = tool('Rebuild a PDF for fast web viewing with QPDF linearization.', [pdf], async ({ files }, { signal }) => {
+tools['pdf-linearize'] = tool('Rebuild a PDF for fast web viewing with QPDF linearization.', [pdf, password], async ({ files, password: key }, { signal }) => {
   const file = requireFile(files, 'PDF');
-  const bytes = await qpdf(file, ['--linearize', '/input.pdf', '/output.pdf'], signal);
+  const { output: bytes } = await runQpdf(file, [...(key ? [`--password=${key}`] : []), '--linearize', '/input.pdf', '/output.pdf'], { signal });
   return { stats: { 'Input bytes': file.size, 'Output bytes': bytes.length }, files: [pdfDownload(basename(file.name) + '-linearized', bytes)] };
 });
+// The parts of a PDF between its top-level bookmarks as { title, from, to, front }, with page numbers from 0. Pages before
+// the first bookmark form a part of their own.
+async function bookmarkParts(file, key) {
+  const view = await pdfView(file, key);
+  try {
+    const outline = await view.getOutline();
+    if (!outline?.length) throw new Error('This PDF has no bookmarks to split on.');
+    const starts = [];
+    for (const item of outline) {
+      const dest = typeof item.dest === 'string' ? await view.getDestination(item.dest).catch(() => null) : item.dest;
+      const page = typeof dest?.[0] === 'number' ? dest[0] : dest?.[0] ? await view.getPageIndex(dest[0]).catch(() => -1) : -1;
+      if (page >= 0 && page < view.numPages) starts.push({ title: item.title.trim() || `Page ${page + 1}`, from: page });
+    }
+    if (!starts.length) throw new Error('None of the bookmarks point at pages in this PDF.');
+    const parts = starts.sort((a, b) => a.from - b.from).filter((item, i) => !i || item.from !== starts[i - 1].from);
+    if (parts[0].from) parts.unshift({ title: 'front-matter', from: 0, front: true });
+    const skipped = outline.length - starts.length;
+    return {
+      parts: parts.map((item, i) => ({ ...item, to: (parts[i + 1]?.from ?? view.numPages) - 1 })), bookmarks: starts.length, total: view.numPages,
+      notes: [parts[0].front && `The first bookmark leads to page ${parts[1].from + 1}. The pages before it are in the file that starts with 00.`, skipped && `${counted(skipped, 'bookmark leads', 'bookmarks lead')} to no page of this PDF and ${skipped === 1 ? 'was' : 'were'} not used.`],
+    };
+  } finally { await view.loadingTask.destroy().catch(() => {}); }
+}
+// The number of a part and its title in a form that file names can have, in any alphabet.
+const partName = ({ title, front }, i, first) => `${String(i + (first.front ? 0 : 1)).padStart(2, '0')}-${[...title.normalize('NFC').replaceAll(/[^\p{L}\p{M}\p{N}_.-]+/gu, '-')].slice(0, 40).join('') || (front ? '' : 'part')}`;
 tools['pdf-split-outline'] = tool('Split a PDF into one file per top-level bookmark.', [pdf, password], async ({ files, password: key }, { signal }) => {
   const file = requireFile(files, 'PDF');
-  const view = await pdfView(file, key);
-  let outline;
-  try { outline = await view.getOutline(); } finally { await view.loadingTask.destroy().catch(() => {}); }
-  if (!outline?.length) throw new Error('This PDF has no bookmarks (outline) to split on.');
-  const starts = outline;
-  const doc = await loadPDF(file, key, signal);
-  const count = doc.getPageCount();
-  const pageOf = async item => {
-    const view2 = await pdfView(file, key);
-    try {
-      const dest = typeof item.dest === 'string' ? await view2.getDestination(item.dest) : item.dest;
-      if (!dest?.length) return null;
-      const ref = dest[0];
-      if (typeof ref === 'object' && ref !== null && 'num' in ref) return await view2.getPageIndex(ref);
-      if (typeof ref === 'number') return ref;
-      return null;
-    } finally { await view2.loadingTask.destroy().catch(() => {}); }
-  };
-  const boundaries = [];
-  for (const item of starts) {
-    const page = await pageOf(item);
-    if (page !== null && page >= 0 && page < count) boundaries.push({ title: item.title || 'Section', page });
-  }
-  boundaries.sort((a, b) => a.page - b.page);
-  const unique = boundaries.filter((entry, index) => index === 0 || entry.page !== boundaries[index - 1].page);
-  if (!unique.length) throw new Error('Bookmark destinations could not be resolved to pages.');
+  const { parts, notes } = await bookmarkParts(file, key);
+  const source = await pdfSource(await loadPDF(file, key, signal));
   const outputs = [], reports = [];
-  const source = await pdfSource(doc);
-  for (const [index, entry] of unique.entries()) {
-    const end = index + 1 < unique.length ? unique[index + 1].page - 1 : count - 1;
-    const indices = Array.from({ length: end - entry.page + 1 }, (_, i) => entry.page + i);
-    const { document: part, report } = await subset(source, indices, { part: true });
+  for (const [index, entry] of parts.entries()) {
+    const { document: part, report } = await subset(source, Array.from({ length: entry.to - entry.from + 1 }, (_, i) => entry.from + i), { part: true });
     reports.push(report);
-    outputs.push({ name: `${String(index + 1).padStart(2, '0')}-${entry.title.replaceAll(/[^\w.-]+/g, '-').slice(0, 40)}.pdf`, blob: new Blob([await part.save()], { type: 'application/pdf' }) });
+    outputs.push({ name: partName(entry, index, parts[0]) + '.pdf', blob: new Blob([await part.save()], { type: 'application/pdf' }) });
   }
-  const note = assemblyNote(reports);
-  return { ...(note ? { note } : {}), stats: { Sections: outputs.length }, table: { headers: ['Section', 'Starts page'], rows: unique.map((entry, i) => [outputs[i].name, entry.page + 1]) }, files: [await zipOutputs('split-by-outline', outputs)] };
+  const note = [assemblyNote(reports), ...notes].filter(Boolean).join(' ');
+  return { ...(note ? { note } : {}), stats: { Sections: outputs.length }, table: { headers: ['Section', 'Starts page'], rows: parts.map((entry, i) => [outputs[i].name, entry.from + 1]) }, files: [await zipOutputs('split-by-outline', outputs)] };
 });
-tools['pdf-insert-pages'] = tool('Insert pages from a second PDF at a chosen position.', [pdf, { ...pdf, id: 'insert', label: 'Choose PDF to insert' }, number('position', 'Insert before page (1 = start)', 1, { min: 1 })], async ({ files, insert, position }, { signal }) => {
-  const base = await loadPDF(requireFile(files, 'PDF'), '', signal);
-  const extra = await loadPDF(requireFile(insert, 'PDF to insert'), '', signal);
+tools['pdf-insert-pages'] = tool('Insert pages from a second PDF at a chosen position.', [pdf, { ...pdf, id: 'insert', label: 'Choose PDF to insert' }, password, number('position', 'Insert before page (1 = start)', 1, { min: 1 })], async ({ files, insert, password: key, position }, { signal }) => {
+  const base = await loadPDF(requireFile(files, 'PDF'), key, signal);
+  const extra = await loadPDF(requireFile(insert, 'PDF to insert'), key, signal);
   const at = Math.min(base.getPageCount(), Math.max(0, Number(position) - 1));
   const own = everyPage(base);
   const { document, report } = await assemblePdf([...own.slice(0, at), ...everyPage(extra), ...own.slice(at)], { main: base });
   return savePDF(document, basename(files[0].name) + '-inserted', report);
 });
-tools['pdf-stamp-overlay'] = tool('Stamp the first page of one PDF onto every page of another.', [pdf, { ...pdf, id: 'stamp', label: 'Choose stamp PDF (first page)' }], async ({ files, stamp }, { signal }) => {
-  const base = await loadPDF(requireFile(files, 'PDF'), '', signal);
-  const stampDoc = await loadPDF(requireFile(stamp, 'stamp PDF'), '', signal);
+tools['pdf-stamp-overlay'] = tool('Stamp the first page of one PDF onto every page of another. On pages of another shape the stamp keeps its proportions and is centered.', [pdf, { ...pdf, id: 'stamp', label: 'Choose stamp PDF (first page)' }, password], async ({ files, stamp, password: key }, { signal }) => {
+  const base = await loadPDF(requireFile(files, 'PDF'), key, signal);
+  const stampDoc = await loadPDF(requireFile(stamp, 'stamp PDF'), key, signal);
   const stamped = await embedView(base, stampDoc, 0);
-  for (const page of base.getPages()) await drawOnView(page, ({ width, height }) => stamped.draw(page, { width, height }));
+  for (const page of base.getPages()) await drawOnView(page, view => {
+    const scale = Math.min(view.width / stamped.width, view.height / stamped.height), width = stamped.width * scale, height = stamped.height * scale;
+    stamped.draw(page, { x: (view.width - width) / 2, y: (view.height - height) / 2, width, height });
+  });
   return savePDF(base, basename(files[0].name) + '-stamped', stamped.report);
 });
 function setOutline(doc, entries, pages, pdfLib) {
-  const { PDFDict, PDFArray, PDFName, PDFNumber, PDFString } = pdfLib;
+  const { PDFDict, PDFArray, PDFName, PDFNumber, PDFHexString } = pdfLib;
   const context = doc.context;
   const outlineDict = PDFDict.withContext(context);
   const outlineRef = context.register(outlineDict);
   const items = entries.map((entry, index) => {
     const dict = PDFDict.withContext(context);
     const ref = context.register(dict);
-    dict.set(PDFName.of('Title'), PDFString.of(entry.title));
+    dict.set(PDFName.of('Title'), PDFHexString.fromText(entry.title));
     const dest = PDFArray.withContext(context);
     const [left, top] = pageView(pages[entry.page]).toFile(0, 0);
     dest.push(pages[entry.page].ref);
@@ -907,17 +1099,24 @@ function setOutline(doc, entries, pages, pdfLib) {
   doc.catalog.set(PDFName.of('Outlines'), outlineRef);
   return items.length;
 }
-tools['pdf-outline-editor'] = tool('Replace the bookmarks of a PDF from "Title | page" lines.', [pdf, text('outline', 'Bookmarks', 'Introduction | 1\nGetting started | 2\nAppendix | 3')], async ({ files, outline }, { signal }) => {
+tools['pdf-outline-editor'] = tool('Replace the bookmarks of a PDF from "Title | page" lines.', [pdf, password, text('outline', 'Bookmarks', 'Introduction | 1\nGetting started | 2\nAppendix | 3')], async ({ files, password: key, outline }, { signal }) => {
   const file = requireFile(files, 'PDF');
-  const doc = await loadPDF(file, '', signal);
+  const doc = await loadPDF(file, key, signal);
   const pdfLib = await lib();
-  const entries = (outline || '').split(/\r?\n/).map(line => {
-    const [title, pageText] = line.split('|').map(part => part?.trim());
-    return title && pageText ? { title, page: Number(pageText) - 1 } : null;
-  }).filter(Boolean);
-  if (!entries.length) throw new Error('Enter bookmark lines in the form "Title | page".');
   const count = doc.getPageCount();
-  for (const entry of entries) if (entry.page < 0 || entry.page >= count) throw new Error(`Bookmark "${entry.title}" points past the last page (${count}).`);
+  const entries = (outline || '').split(/\r?\n/).flatMap((line, i) => {
+    if (!line.trim()) return [];
+    // The title can hold the sign itself, so the last one counts.
+    const bar = line.lastIndexOf('|'), title = line.slice(0, Math.max(0, bar)).trim(), pageText = line.slice(bar + 1).trim();
+    const fail = reason => { throw new Error(`Line ${i + 1}, “${line.trim()}”: ${reason}`); };
+    if (bar < 0) fail('write the title, then | and the page number.');
+    if (!title) fail('the title is missing.');
+    if (!/^\d+$/.test(pageText)) fail(`“${pageText}” is not a page number. Use a whole number after the last |.`);
+    const page = Number(pageText);
+    if (page < 1 || page > count) fail(`this PDF has ${counted(count, 'page')}.`);
+    return [{ title, page: page - 1 }];
+  });
+  if (!entries.length) throw new Error('Enter bookmark lines in the form "Title | page".');
   const made = setOutline(doc, entries, doc.getPages(), pdfLib);
   return { ...await savePDF(doc, basename(file.name) + '-bookmarked'), stats: { Pages: count, Bookmarks: made } };
 });
@@ -932,7 +1131,7 @@ tools['pdf-text-diff'] = tool('Diff the extracted text of two PDFs word by word.
   const [left, right] = await Promise.all([extract(leftFile), extract(rightFile)]);
   const { diffWords } = await import('diff');
   const parts = diffWords(left, right);
-  return { diff: parts, stats: { 'First words': left.split(/\s+/).filter(Boolean).length, 'Second words': right.split(/\s+/).filter(Boolean).length }, files: [download('first.txt', left, 'text/plain'), download('second.txt', right, 'text/plain')] };
+  return { diff: parts, stats: { 'First words': countWords(left), 'Second words': countWords(right) }, files: [download('first.txt', left, 'text/plain'), download('second.txt', right, 'text/plain')] };
 });
 tools['pdf-security-sanitizer'] = tool('Remove JavaScript, launch actions, and auto-open actions from a PDF.', [pdf, password, toggle('removeAttachments', 'Also remove attached files', true)], async ({ files, password: key, removeAttachments: dropFiles = true }, { signal }) => {
   const file = requireFile(files, 'PDF');
@@ -946,51 +1145,83 @@ tools['pdf-security-sanitizer'] = tool('Remove JavaScript, launch actions, and a
     note: `${parts.length ? `Removed: ${parts.join(', ')}.` : 'Nothing had to be removed.'} Document information${dropFiles ? ' was' : ' and attached files were'} left in place. Use the metadata editor or remover for ${dropFiles ? 'it' : 'the information'}.`,
   };
 });
-tools['pdf-contact-sheet'] = tool('Tile page thumbnails of a PDF onto one sheet image.', [pdf, password, number('columns', 'Columns', 4, { min: 1, max: 12 }), number('scale', 'Thumbnail scale', 0.45, { min: 0.05, max: 2, step: 'any' })], async ({ files, password: key, columns, scale }) => {
+const sheetSide = 16384, sheetPixels = 64000000, sheetPad = 12, sheetLabel = 22;
+tools['pdf-contact-sheet'] = tool('Tile page thumbnails of a PDF onto one sheet image, or onto several if there are many pages.', [pdf, password, number('columns', 'Columns', 4, { min: 1, max: 12 }), number('scale', 'Thumbnail scale', 0.45, { min: 0.05, max: 2, step: 'any' })], async ({ files, password: key, columns, scale }, { signal, progress }) => {
   const file = requireFile(files, 'PDF');
   const view = await pictureView(file, key);
   try {
     const cols = Math.min(Number(columns), 12);
-    const cells = [];
-    let cellW = 0, cellH = 0;
-    for (let index = 0; index < view.numPages; index++) {
-      const { canvas } = await renderPage(view, index, Number(scale));
-      cells.push(canvas);
-      cellW = Math.max(cellW, canvas.width);
-      cellH = Math.max(cellH, canvas.height);
+    const sizes = [];
+    for (let index = 0; index < view.numPages; index++) { const { width, height } = (await view.getPage(index + 1)).getViewport({ scale: 1 }); sizes.push([width, height]); }
+    const layout = scale => {
+      const cellW = Math.ceil(Math.max(...sizes.map(size => size[0])) * scale), cellH = Math.ceil(Math.max(...sizes.map(size => size[1])) * scale);
+      const width = cols * (cellW + sheetPad) + sheetPad, row = cellH + sheetPad + sheetLabel;
+      return { scale, cellW, cellH, width, row, rows: width > sheetSide ? 0 : Math.floor((Math.min(sheetSide, sheetPixels / width) - sheetPad) / row) };
+    };
+    // A sheet has at least one row. If not even that fits, the thumbnails get smaller.
+    let plan = layout(Number(scale));
+    while (plan.rows < 1) plan = layout(plan.scale * .95);
+    const { cellW, cellH, width, row } = plan, perSheet = plan.rows * cols;
+    const name = basename(file.name) + '-contact-sheet', sheets = Math.ceil(sizes.length / perSheet), results = [];
+    let first;
+    for (let sheet = 0; sheet < sheets; sheet++) {
+      const from = sheet * perSheet, count = Math.min(perSheet, sizes.length - from);
+      const canvas = canvasOf(width, Math.ceil(count / cols) * row + sheetPad);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < count; i++) {
+        const index = from + i;
+        signal?.throwIfAborted();
+        progress?.(`Drawing page ${index + 1} of ${sizes.length}…`);
+        const { canvas: thumb, page } = await renderPage(view, index, plan.scale);
+        const x = sheetPad + i % cols * (cellW + sheetPad), y = sheetPad + Math.floor(i / cols) * row;
+        const left = x + Math.floor((cellW - thumb.width) / 2), top = y + Math.floor((cellH - thumb.height) / 2);
+        ctx.drawImage(thumb, left, top);
+        ctx.strokeStyle = '#cccccc'; ctx.strokeRect(left, top, thumb.width, thumb.height);
+        ctx.fillStyle = '#333333'; ctx.font = 'bold 15px sans-serif';
+        const label = 'Page ' + (index + 1);
+        ctx.fillText(ctx.measureText(label).width < cellW ? label : String(index + 1), x + 4, y + cellH + 17, cellW);
+        page.cleanup();
+      }
+      results.push(await imageResult(canvas, sheets > 1 ? `${name}-${sheet + 1}` : name));
+      first ??= canvas;
     }
-    const rows = Math.ceil(cells.length / cols);
-    const pad = 12;
-    const canvas = canvasOf(cols * (cellW + pad) + pad, rows * (cellH + pad + 22) + pad);
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-    cells.forEach((cell, index) => {
-      const col = index % cols, row = Math.floor(index / cols);
-      const x = pad + col * (cellW + pad), y = pad + row * (cellH + pad + 22);
-      ctx.drawImage(cell, x, y, cellW, cellH);
-      ctx.strokeStyle = '#cccccc'; ctx.strokeRect(x, y, cellW, cellH);
-      ctx.fillStyle = '#333333'; ctx.font = 'bold 15px sans-serif';
-      ctx.fillText('Page ' + (index + 1), x + 4, y + cellH + 17);
-    });
-    const result = await imageResult(canvas, basename(file.name) + '-contact-sheet');
-    return { ...result, stats: { ...(result.stats || {}), Pages: cells.length } };
+    const notes = [
+      sheets > 1 && `One image cannot hold all pages at this size, so there are ${sheets} sheets. For fewer sheets choose a smaller thumbnail scale.`,
+      plan.scale < Number(scale) && `The thumbnails were drawn at scale ${plan.scale.toFixed(2)}, because larger ones would not fit into one image. Fewer columns leave more room.`,
+    ].filter(Boolean).join(' ');
+    return {
+      ...(sheets > 1 ? { canvas: first } : {}), stats: { ...results[0].stats, ...(sheets > 1 ? { Sheets: sheets } : {}), Pages: sizes.length },
+      files: results.flatMap(result => result.files), ...(notes ? { note: notes } : {}),
+    };
   } finally { await view.loadingTask.destroy().catch(() => {}); }
 });
-tools['crop-marks'] = tool('Add printer crop marks outside the page margins.', [pdf, number('length', 'Mark length (mm)', 8, { min: 2, max: 40, step: 'any' }), number('offset', 'Offset from trim (mm)', 3, { min: 0, max: 20, step: 'any' })], async ({ files, length, offset }, { signal }) => {
+tools['crop-marks'] = tool('Add printer crop marks around each page. The sheet grows to make room for them, and the page keeps its size.', [pdf, password, number('length', 'Mark length (mm)', 8, { min: 2, max: 40, step: 'any' }), number('offset', 'Offset from trim (mm)', 3, { min: 0, max: 20, step: 'any' })], async ({ files, password: key, length, offset }, { signal }) => {
   const file = requireFile(files, 'PDF');
-  const doc = await loadPDF(file, '', signal);
+  const doc = await loadPDF(file, key, signal);
   const { rgb } = await lib();
-  const mm = 72 / 25.4;
-  const markLength = Number(length) * mm, markOffset = Number(offset) * mm;
-  for (const page of doc.getPages()) await drawOnView(page, ({ width, height }) => {
-    const corners = [[0, 0], [width, 0], [0, height], [width, height]];
-    for (const [cx, cy] of corners) {
-      const dx = cx === 0 ? 1 : -1, dy = cy === 0 ? 1 : -1;
-      page.drawLine({ start: { x: cx + dx * markOffset, y: cy }, end: { x: cx + dx * (markOffset + markLength), y: cy }, color: rgb(0, 0, 0), thickness: 0.5 });
-      page.drawLine({ start: { x: cx, y: cy + dy * markOffset }, end: { x: cx, y: cy + dy * (markOffset + markLength) }, color: rgb(0, 0, 0), thickness: 0.5 });
-    }
-  });
-  return savePDF(doc, basename(file.name) + '-cropmarks');
+  const mm = 72 / 25.4, markLength = Number(length) * mm;
+  let grown = 0;
+  for (const page of new Map(doc.getPages().map(page => [page.node, page])).values()) {
+    const seen = pageView(page), shown = { x: 0, y: 0, width: seen.width, height: seen.height };
+    // A page made for print can already say where it is cut. What lies outside of that is the bleed, and stays free of marks.
+    const box = page.getTrimBox(), [a, b] = [seen.toView(box.x, box.y), seen.toView(box.x + box.width, box.y + box.height)];
+    const [left, right] = [a[0], b[0]].sort((m, n) => m - n).map(value => clamp(value, 0, seen.width)), [top, bottom] = [a[1], b[1]].sort((m, n) => m - n).map(value => clamp(value, 0, seen.height));
+    const trim = right - left > 1 && bottom - top > 1 ? { x: left, y: top, width: right - left, height: bottom - top } : shown;
+    const gap = Math.max(Number(offset) * mm, trim.x, trim.y, seen.width - trim.x - trim.width, seen.height - trim.y - trim.height), room = gap + markLength;
+    grown = Math.max(grown, trim.width + 2 * room - seen.width);
+    await clipPage(page, seen.areaToFile(shown));
+    const outer = { x: trim.x - room, y: trim.y - room, width: trim.width + 2 * room, height: trim.height + 2 * room };
+    for (const [name, area] of [['MediaBox', outer], ['CropBox', outer], ['BleedBox', shown], ['TrimBox', trim]]) { const { x, y, width, height } = seen.areaToFile(area); page[`set${name}`](x, y, width, height); }
+    await drawOnView(page, () => {
+      const line = (x, y, x2, y2) => page.drawLine({ start: { x, y }, end: { x: x2, y: y2 }, color: rgb(0, 0, 0), thickness: .5 });
+      for (const [x, outwardX] of [[room, -1], [room + trim.width, 1]]) for (const [y, outwardY] of [[room, -1], [room + trim.height, 1]]) {
+        line(x + outwardX * gap, y, x + outwardX * room, y);
+        line(x, y + outwardY * gap, x, y + outwardY * room);
+      }
+    });
+  }
+  return savePDF(doc, basename(file.name) + '-cropmarks', null, `The sheets are ${(grown / mm).toFixed(0)} mm wider and higher than the pages, to make room for the marks. Print them at 100% and cut along the marks.`);
 });
 
 async function renderPlainTextPdf(text, title, brand = null) {
@@ -1276,8 +1507,12 @@ tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full 
   } finally { await reader.close(); }
 });
 const attachMime = name => {
-  const ext = name.split('.').pop()?.toLowerCase();
-  return { txt: 'text/plain', md: 'text/markdown', html: 'text/html', json: 'application/json', xml: 'application/xml', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', csv: 'text/csv', zip: 'application/zip' }[ext] || 'application/octet-stream';
+  const ext = name.split('.').pop()?.toLowerCase(), office = 'application/vnd.openxmlformats-officedocument.', open = 'application/vnd.oasis.opendocument.';
+  return {
+    txt: 'text/plain', md: 'text/markdown', html: 'text/html', json: 'application/json', xml: 'application/xml', pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', csv: 'text/csv', zip: 'application/zip',
+    docx: office + 'wordprocessingml.document', xlsx: office + 'spreadsheetml.sheet', pptx: office + 'presentationml.presentation', odt: open + 'text', ods: open + 'spreadsheet', odp: open + 'presentation', rtf: 'application/rtf', doc: 'application/msword', xls: 'application/vnd.ms-excel',
+    yaml: 'application/yaml', yml: 'application/yaml', ics: 'text/calendar', eml: 'message/rfc822', mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', tif: 'image/tiff', tiff: 'image/tiff',
+  }[ext] || 'application/octet-stream';
 };
 tools['pdf-attach-files'] = tool('Embed files into a PDF as attachments (like Stirling PDF “Attach files”), readable by any PDF viewer.', [
   pdf, password, files('*/*', true, 'Files to attach', 'attachments'),
@@ -1286,15 +1521,12 @@ tools['pdf-attach-files'] = tool('Embed files into a PDF as attachments (like St
   const list = attachments?.length ? attachments : [];
   if (!list.length) throw new Error('Choose at least one file to attach.');
   const document = await loadPDF(file, key, signal);
-  const names = [];
-  for (const item of list) {
-    const name = basename(item.name) || 'attachment';
-    await document.attach(await bytesOf(item), name, { mimeType: attachMime(name) });
-    names.push(name);
-  }
-  const out = await document.save();
+  const added = [];
+  for (const item of list) added.push({ name: item.name || 'attachment', data: await bytesOf(item), type: attachMime(item.name) });
+  const names = await attachFiles(document, added);
+  const renamed = names.flatMap((name, i) => (name === added[i].name ? [] : [`“${added[i].name}” is attached as “${name}”`]));
   return {
-    files: [pdfDownload(safeName(file).replace(/\.pdf$/i, '') + '-attached', out)],
+    ...await savePDF(document, safeName(file).replace(/\.pdf$/i, '') + '-attached', null, renamed.length && `The name was taken, so ${renamed.join(', and ')}.`),
     stats: { Pages: document.getPageCount(), Attached: list.length, Files: names.join(', ') },
   };
 });
@@ -1306,7 +1538,7 @@ tools['pdf-scale-pages'] = tool('Scale page content up or down inside the origin
   const count = source.getPageCount();
   const selected = new Set(pages(range, count));
   const factor = scale / 100;
-  progress?.(0, `Scaling ${selected.size} of ${count} pages`);
+  progress?.(`Scaling ${selected.size} of ${counted(count, 'page')}…`);
   const { document, report } = await assemblePdf(everyPage(source).map(entry => {
     if (!selected.has(entry.index)) return entry;
     const { width, height } = pageView(source.getPage(entry.index));
@@ -1321,69 +1553,86 @@ tools['pdf-split-bookmarks'] = tool('Split a PDF into one file per top-level boo
   pdf, password,
 ], async ({ files: chosen, password: key }, { signal }) => {
   const file = requireFile(chosen);
-  const view = await pdfView(file, key);
-  const outline = await view.getOutline().catch(() => null);
-  if (!outline?.length) throw new Error('This PDF has no bookmarks to split by.');
-  const starts = [];
-  for (const item of outline) {
-    const dest = typeof item.dest === 'string' ? await view.getDestination(item.dest) : item.dest;
-    if (!dest?.length) continue;
-    const pageIndex = await view.getPageIndex(dest[0]).catch(() => -1);
-    if (pageIndex >= 0) starts.push({ title: item.title || `Page ${pageIndex + 1}`, pageIndex });
-  }
-  if (!starts.length) throw new Error('None of the bookmarks point at pages in this PDF.');
-  starts.sort((a, b) => a.pageIndex - b.pageIndex);
+  const { parts, bookmarks, total, notes } = await bookmarkParts(file, key);
   const source = await pdfSource(await loadPDF(file, key, signal));
-  const total = source.pages.length;
   const base = safeName(file).replace(/\.pdf$/i, '');
   const items = [], reports = [];
-  for (let i = 0; i < starts.length; i++) {
-    const from = starts[i].pageIndex;
-    const to = (starts[i + 1]?.pageIndex ?? total) - 1;
-    if (to < from) continue;
-    const indices = Array.from({ length: to - from + 1 }, (_, k) => from + k);
-    const { document: part, report } = await subset(source, indices, { part: true });
+  for (const [i, entry] of parts.entries()) {
+    const { document: part, report } = await subset(source, Array.from({ length: entry.to - entry.from + 1 }, (_, k) => entry.from + k), { part: true });
     reports.push(report);
-    part.setTitle(starts[i].title);
-    const bytes = await part.save();
-    const slug = starts[i].title.replace(/[^\w.-]+/g, '-').replace(/^-|-$/g, '') || `part-${i + 1}`;
-    items.push({ name: `${base}-${String(i + 1).padStart(2, '0')}-${slug}.pdf`, blob: new Blob([bytes], { type: 'application/pdf' }) });
+    if (!entry.front) part.setTitle(entry.title);
+    items.push({ name: `${base}-${partName(entry, i, parts[0]).replace(/-+$/, '')}.pdf`, blob: new Blob([await part.save()], { type: 'application/pdf' }) });
   }
-  if (!items.length) throw new Error('No bookmark ranges could be built.');
-  const note = assemblyNote(reports);
+  const note = [assemblyNote(reports), ...notes].filter(Boolean).join(' ');
   return {
     ...(note ? { note } : {}),
     files: [await zipOutputs(`${base}-by-bookmarks`, items)],
-    stats: { Bookmarks: starts.length, Parts: items.length, Pages: total },
+    stats: { Bookmarks: bookmarks, Parts: items.length, Pages: total },
   };
 });
-tools['pdf-validate'] = tool('Check that a PDF parses cleanly and report its version, page count, encryption, and metadata.', [
+// Pages whose drawing instructions cannot be read completely.
+async function damagedPages(document) {
+  const { PDFName, PDFArray, PDFStream } = await lib();
+  const found = [];
+  for (const [i, { node }] of document.getPages().entries()) {
+    try {
+      const held = document.context.lookup(node.get(PDFName.of('Contents')));
+      for (const item of held instanceof PDFArray ? held.asArray() : held ? [held] : []) {
+        const stream = document.context.lookup(item);
+        if (!(stream instanceof PDFStream)) throw new Error('missing');
+        await streamData(document, stream);
+      }
+    } catch { found.push(i + 1); }
+  }
+  return found;
+}
+tools['pdf-validate'] = tool('Check that a PDF and its pages can be read, and report its version, page count, encryption, and metadata.', [
   pdf, password,
-], async ({ files: chosen, password: key }, { signal }) => {
+], async ({ files: chosen, password: key }, { signal, progress }) => {
   const file = requireFile(chosen);
-  const header = new TextDecoder().decode((await bytesOf(file)).subarray(0, 8)).trim();
-  const fail = error => ({
-    text: `Invalid PDF\n\n${error.message || String(error)}`,
-    stats: { Valid: 'No', Header: header || 'none' },
-    files: [download(safeName(file).replace(/\.pdf$/i, '') + '-validation.txt', `Invalid PDF\n${error.message || String(error)}\n`, 'text/plain')],
-  });
-  let document;
-  try { document = await loadPDF(file, key, signal); } catch (error) { return fail(error); }
-  const title = document.getTitle();
-  const lines = [
-    'Valid PDF',
-    `Header: ${header}`,
-    `Pages: ${document.getPageCount()}`,
-    `Title: ${title || '(none)'}`,
-    `Author: ${document.getAuthor() || '(none)'}`,
-    `Creator: ${document.getCreator() || '(none)'}`,
-    `Encrypted: ${document.isEncrypted ? 'yes (opened with the supplied password)' : 'no'}`,
-  ];
-  return {
-    text: lines.join('\n'),
-    stats: { Valid: 'Yes', Pages: document.getPageCount(), 'PDF version': header.replace('%PDF-', '') || 'unknown' },
-    files: [download(safeName(file).replace(/\.pdf$/i, '') + '-validation.txt', lines.join('\n') + '\n', 'text/plain')],
+  const bytes = await bytesOf(file);
+  const start = new TextDecoder('latin1').decode(bytes.subarray(0, 1024)), header = start.match(/%PDF-[\d.]+/)?.[0] || '';
+  const result = (verdict, valid, lines, stats = {}) => {
+    const text = [verdict, ...lines].join('\n');
+    return { text, stats: { Valid: valid, ...stats, ...(header ? { 'PDF version': header.replace('%PDF-', '') } : { Header: start.slice(0, 8).replace(/[^ -~]/g, '') || 'none' }) }, files: [download(safeName(file).replace(/\.pdf$/i, '') + '-validation.txt', text + '\n', 'text/plain')] };
   };
+  const encryption = await encryptionOf(bytes), kind = encryption ? ` (${encryption})` : '';
+  progress?.('Checking the structure of the file…');
+  const closed = error => {
+    if (!error.foreign && (!error.password || key)) throw error;
+    return result('Encrypted PDF', 'Not checked', [`Header: ${header}`, `Encrypted: yes${kind}. ${accessWords[error.foreign ? 'foreign' : 'password']}`, '', error.foreign ? 'The contents cannot be checked here.' : 'Enter the password to check the contents as well.'], { Encrypted: 'Yes' });
+  };
+  let check;
+  try { check = await withPassword(key, given => runQpdf(file, [...(given ? [`--password=${given}`] : []), '--check', '/input.pdf'], { signal, output: false })); }
+  catch (error) { return closed(error); }
+  // Only what is wrong with the file counts here. A part of LocalKit that cannot be loaded says nothing about it.
+  const unless = value => error => { if (error.unreadable) return value; throw error; };
+  const document = await loadPDF(file, key, signal).catch(unless(null));
+  // Readers put up with more than pdf-lib does.
+  let count = document?.getPageCount() ?? 0;
+  if (!document) {
+    try { const view = await pdfView(file, key); count = view.numPages; await view.loadingTask.destroy(); }
+    catch (error) { if (error.foreign || error.password) return closed(error); unless(0)(error); }
+  }
+  const problems = qpdfMessages(check.problems);
+  if (!count) return result('Invalid PDF', 'No', ['', header ? 'The file starts like a PDF, but no pages could be found in it.' : 'The file does not start like a PDF.', ...problems.map(line => 'QPDF: ' + line)]);
+  const pages = document ? await damagedPages(document) : [];
+  const facts = document ? documentInfo(document, ['Title', 'Author', 'Creator']) : {};
+  // QPDF does not come as far as the password in a file that it cannot open.
+  const locked = encryption !== null && (document ? await needsPassword(file, signal) : await pdfView(file, '').then(view => view.loadingTask.destroy(), error => error.password));
+  const lines = [
+    `Header: ${header || '(none)'}`,
+    `Pages: ${count}`,
+    `Title: ${facts.Title || '(none)'}`,
+    `Author: ${facts.Author || '(none)'}`,
+    `Creator: ${facts.Creator || '(none)'}`,
+    `Encrypted: ${encryption === null ? 'no' : `yes${kind}, ${locked ? 'opened with the supplied password' : 'opens without a password, but restricts what readers may do'}`}`,
+  ];
+  const stats = { Pages: count, ...(encryption === null ? {} : { Encrypted: 'Yes' }) };
+  if (!problems.length && !pages.length && document) return result('Valid PDF', 'Yes', lines, stats);
+  const found = [pages.length && `The contents ${onPages(pages)} cannot be read completely.`, !document && 'The structure of the file has faults that not every program can handle.', ...problems.slice(0, 20).map(line => 'QPDF: ' + line)].filter(Boolean);
+  if (check.exit === 2 || pages.length || !document) return result('Damaged PDF. It can be opened, but parts of it are faulty.', 'No, damaged', [...lines, '', ...found], stats);
+  return result('Valid PDF with warnings', 'Yes, with warnings', [...lines, '', ...found], stats);
 });
 tools['pdf-color-adjust'] = tool('Rasterize pages and adjust colors: grayscale, invert, or black-and-white threshold (Stirling PDF “Adjust colors”).', [
   pdf, password, pageField, choice('mode', 'Adjustment', ['Grayscale', 'Invert', 'Black and white']),
@@ -1393,31 +1642,45 @@ tools['pdf-color-adjust'] = tool('Rasterize pages and adjust colors: grayscale, 
   const source = await loadPDF(file, key, signal);
   const count = source.getPageCount();
   const selected = new Set(pages(range, count));
-  const view = await withTicks(await pdfView(file, key), source, selected);
   const { document: out, report } = await assemblePdf(everyPage(source).map(entry => (selected.has(entry.index) ? standIn(entry) : entry)));
-  for (const i of selected) {
-    progress?.(i / count, `Adjusting page ${i + 1} of ${count}`);
-    const { canvas } = await renderPage(view, i, 1.5);
-    const ctx = canvas.getContext('2d');
-    if (mode === 'Black and white') {
-      const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const data = image.data;
-      for (let p = 0; p < data.length; p += 4) {
-        const lum = Math.round(0.2126 * data[p] + 0.7152 * data[p + 1] + 0.0722 * data[p + 2]);
-        const v = lum > threshold ? 255 : 0;
-        data[p] = data[p + 1] = data[p + 2] = v;
+  const view = await withTicks(await pdfView(file, key), source, selected);
+  try {
+    for (const i of selected) {
+      signal?.throwIfAborted();
+      progress?.(`Adjusting page ${i + 1} of ${count}…`);
+      const { canvas } = await renderPage(view, i, 1.5);
+      const ctx = canvas.getContext('2d');
+      if (mode === 'Black and white') {
+        const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const data = image.data;
+        for (let p = 0; p < data.length; p += 4) {
+          const lum = Math.round(0.2126 * data[p] + 0.7152 * data[p + 1] + 0.0722 * data[p + 2]);
+          const v = lum > threshold ? 255 : 0;
+          data[p] = data[p + 1] = data[p + 2] = v;
+        }
+        ctx.putImageData(image, 0, 0);
+      } else {
+        drawFiltered(ctx, canvas, mode === 'Grayscale' ? 'grayscale(1)' : 'invert(1)');
       }
-      ctx.putImageData(image, 0, 0);
-    } else {
-      drawFiltered(ctx, canvas, mode === 'Grayscale' ? 'grayscale(1)' : 'invert(1)');
+      const blob = await imageBlob(canvas, 'JPEG', 90);
+      const image = await out.embedJpg(new Uint8Array(await blob.arrayBuffer()));
+      const page = out.getPage(i);
+      page.drawImage(image, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
     }
-    const blob = await imageBlob(canvas, 'JPEG', 90);
-    const image = await out.embedJpg(new Uint8Array(await blob.arrayBuffer()));
-    const page = out.getPage(i);
-    page.drawImage(image, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
-  }
+  } finally { await view.loadingTask.destroy(); }
   return {
     ...await savePDF(out, safeName(file).replace(/\.pdf$/i, '') + '-adjusted', report),
     stats: { Pages: count, Adjusted: selected.size, Mode: mode },
   };
 });
+
+// pdf-lib and pdf.js answer damaged objects with messages for programmers.
+for (const id of Object.keys(tools).filter(id => id.startsWith('pdf-') || id === 'crop-marks')) {
+  const { run } = tools[id];
+  tools[id].run = async (...args) => {
+    try { return await run(...args); } catch (error) {
+      const raw = (error instanceof TypeError && !/fetch|import|module|\bload/i.test(error.message)) || (error instanceof RangeError && /stack/i.test(error.message)) || /^(?:Expected instance of|Attempted to convert)/.test(error?.message);
+      throw raw ? new Error('This PDF has damaged parts that this tool cannot handle. Validate PDF can tell more.', { cause: error }) : error;
+    }
+  };
+}

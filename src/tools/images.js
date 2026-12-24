@@ -1613,7 +1613,7 @@ tools['ocr-studio'] = tool('OCR images or scanned PDFs to text with a local Engl
     if (mode === 'Scanned PDF') {
       const file = requireFile(pdfFile, 'scanned PDF');
       const { pdfView, renderPage } = await import('./pdf.js');
-      const view = await pdfView(file, '');
+      const view = await pdfView(file);
       try {
         for (let index = 0; index < view.numPages; index++) {
           progress?.(`Rendering page ${index + 1} of ${view.numPages}…`);

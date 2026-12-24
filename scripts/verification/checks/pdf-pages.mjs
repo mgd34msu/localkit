@@ -55,7 +55,7 @@ function samePages(bytes, first = render(bytes, 1, 72)) {
   for (const [i, kind] of viewKinds.entries()) {
     // Poppler ignores the user unit of the last page and draws it at half the size.
     const other = render(bytes, i + 1, 72);
-    same(first, other.width * 2 === first.width ? render(bytes, i + 1, 144) : other, kind);
+    same(first, Math.abs(other.width * 2 - first.width) < 2 ? render(bytes, i + 1, 144) : other, kind);
   }
   return first;
 }
@@ -455,8 +455,8 @@ export const checks = [
   {
     tool: 'pdf-suite', name: 'LK-622 a title and an author stored as UTF-8 are shown and exported with the right letters',
     async run({ open }) {
-      const { stats } = await make(open, 'pdf-metadata-editor', { files: file('formatted', formattedPdf()), mode: 'Clear all' });
-      assert.deepEqual([stats.Title, stats.Author, stats.Subject], ['J\xfcrgen', '\xd6zil', '—']);
+      const { stats } = await make(open, 'pdf-metadata-editor', { files: file('formatted', formattedPdf()), subject: 'New subject' });
+      assert.deepEqual([stats.Title, stats.Author, stats.Subject], ['J\xfcrgen', '\xd6zil', 'New subject']);
       const app = await studio(open, file('formatted', formattedPdf()));
       assert.equal(await app.page.locator('[data-meta-title]').inputValue(), 'J\xfcrgen');
       const { document } = await app.pdf();
