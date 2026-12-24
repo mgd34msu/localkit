@@ -1,4 +1,4 @@
-import { text, field, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, bytesOf, requireFile, files, precision, asSecret } from './schema.js';
+import { text, field, number, choice, toggle, tool, download, pretty, lines, toBase64, fromBase64, bytesOf, requireFile, files, precision, asSecret } from './schema.js';
 import { parseJSON, stringifyJSON } from '../shared/numbers.js';
 import { braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } from '../shared/quote.js';
 import { lintDockerfile } from '../shared/dockerfile.js';
@@ -7,6 +7,7 @@ import { checkNginx } from '../shared/nginx.js';
 import { readAuthorizedKey, resolveSshConfig } from '../shared/ssh.js';
 import { readAddress, readHostName, readIPv4, readIPv6 } from '../shared/readers.js';
 import { checkAddresses } from '../shared/requests.js';
+import { hmac } from '../shared/crypto.js';
 
 export const tools = {};
 const sampleCompose = `services:\n  app:\n    image: nginx:latest\n    ports:\n      - "8080:80"\n      - "0.0.0.0:8443:443"\n    volumes:\n      - ./site:/usr/share/nginx/html:ro\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: secret\n`;
@@ -537,20 +538,16 @@ tools['authorized-keys-linter'] = tool('Inspect authorized_keys lines: fingerpri
 });
 tools['known-hosts-hasher'] = tool('Hash a hostname for known_hosts, or verify a host against a hashed entry.', [choice('mode', 'Mode', ['Hash host', 'Verify host']), field('host', 'Hostname or IP', '192.168.1.20'), text('entry', 'Hashed known_hosts entry (verify mode)', '')], async ({ mode, host, entry }) => {
   const target = host.trim().toLowerCase();
-  const hmac = async (salt, value) => {
-    const key = await crypto.subtle.importKey('raw', salt, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
-    return new Uint8Array(await crypto.subtle.sign('HMAC', key, utf8(value)));
-  };
   if (mode === 'Hash host') {
     const salt = crypto.getRandomValues(new Uint8Array(20));
-    const digest = await hmac(salt, target);
+    const digest = await hmac('SHA-1', salt, target);
     return { text: `|1|${toBase64(salt)}|${toBase64(digest)}`, note: 'The salt is random per entry. The same host hashed twice produces different lines, by design.' };
   }
   const match = entry.trim().match(/^\|1\|([^|]+)\|(\S+)/);
   if (!match) throw new Error('Paste a hashed entry that starts with |1|.');
   const salt = fromBase64(match[1]);
   const expected = fromBase64(match[2]);
-  const actual = await hmac(salt, target);
+  const actual = await hmac('SHA-1', salt, target);
   const matches = actual.length === expected.length && actual.every((byte, i) => byte === expected[i]);
   return { stats: { Host: target, Match: matches ? 'Yes' : 'No' }, text: matches ? 'This host matches the hashed entry.' : 'This host does not match the hashed entry.' };
 });

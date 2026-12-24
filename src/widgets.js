@@ -2,8 +2,8 @@ import { canvasOf, imageBlob } from './tools/images.js';
 import { drawFiltered } from './shared/canvas.js';
 import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf, videoArgs } from './shared/media.js';
 import { download } from './tools/schema.js';
-import { load, save, encryptText, decryptText } from './storage.js';
-import { makeAutosaver, stopAutosave, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
+import { load, save, saveProblem, encryptText, decryptText } from './storage.js';
+import { makeAutosaver, prepareAutosave, stopAutosave, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
 import { icon } from './icons.js';
 import { characters } from './shared/words.js';
 import { showLoadProblem } from './shared/loading.js';
@@ -211,8 +211,8 @@ export function mountWidget(host, widget, pendingFiles) {
       let cancelled = false;
       const restored = new Promise(done => {
         const load = () => Promise.resolve()
-          .then(loadModule)
-          .then(module => { if (!cancelled) { host.replaceChildren(); inner = module[mountName](host); enhanceDockPanels(host); } done(inner?.restored); })
+          .then(() => Promise.all([loadModule(), prepareAutosave('autosave-' + widget.replace(/-(suite|editor)$/, ''))]))
+          .then(([module]) => { if (!cancelled) { host.replaceChildren(); inner = module[mountName](host); enhanceDockPanels(host); } done(inner?.restored); })
           .catch(error => { console.error('Studio failed to load', error); if (!cancelled) showLoadProblem(host, error, load); });
         load();
       });
@@ -407,11 +407,12 @@ function mountScratchpad(host) {
   area.value = load('scratchpad', '');
   let debounce = null;
   const counts = () => { status.textContent = `${area.value.trim() ? area.value.trim().split(/\s+/).length : 0} words · ${[...area.value].length} chars`; };
+  const store = () => { if (!save('scratchpad', area.value)) status.textContent += ' · Not saved. ' + saveProblem(); };
   counts();
   area.addEventListener('input', () => {
     counts();
     clearTimeout(debounce);
-    debounce = setTimeout(() => save('scratchpad', area.value), 300);
+    debounce = setTimeout(store, 300);
   });
   host.querySelector('[data-download]').addEventListener('click', () => {
     const url = URL.createObjectURL(new Blob([area.value], { type: 'text/markdown' }));
@@ -420,7 +421,7 @@ function mountScratchpad(host) {
     link.href = url; link.download = baseName.endsWith('.md') ? baseName : baseName + '.md'; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
-  host.querySelector('[data-clear]').addEventListener('click', () => { area.value = ''; save('scratchpad', ''); counts(); area.focus(); });
+  host.querySelector('[data-clear]').addEventListener('click', () => { area.value = ''; counts(); store(); area.focus(); });
   return () => clearTimeout(debounce);
 }
 function mountWhiteboard(host) {
@@ -546,7 +547,8 @@ function mountBarcodeScanner(host) {
 function mountSecureNotes(host) {
   let passive = '', notes = [];
   const vault = () => load('vault', null);
-  const persist = async () => { if (passive) save('vault', await encryptText(JSON.stringify(notes), passive)); };
+  // Returns false when the notes could not be stored.
+  const persist = async () => save('vault', await encryptText(JSON.stringify(notes), passive));
   function showLocked(message = '') {
     passive = '';
     notes = [];
@@ -557,8 +559,8 @@ function mountSecureNotes(host) {
         if (value.length < 8) { showLocked('Use at least 8 characters.'); return; }
         passive = value;
         notes = [];
-        await persist();
-        showOpen();
+        if (await persist()) showOpen();
+        else showLocked('The vault was not created. ' + saveProblem());
       });
       return;
     }
@@ -569,23 +571,38 @@ function mountSecureNotes(host) {
         notes = JSON.parse(await decryptText(vault(), value));
         passive = value;
         showOpen();
-      } catch { showLocked('Wrong passphrase.'); }
+      } catch (error) { showLocked(error.name === 'DecryptError' ? 'Wrong passphrase.' : 'The stored notes are damaged and cannot be read.'); }
     });
-    host.querySelector('[data-forget]').addEventListener('click', () => { save('vault', null); showLocked('Vault erased.'); });
+    host.querySelector('[data-forget]').addEventListener('click', () => showLocked(save('vault', null) ? 'Vault erased.' : 'The vault was not erased. ' + saveProblem()));
   }
   function showOpen() {
     host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-title placeholder="Note title" aria-label="Note title"><button type="button" class="button primary-button" data-add>Add note</button><button type="button" class="button secondary-button" data-lock>Lock vault</button></div><textarea data-body rows="3" placeholder="Note body" aria-label="Note body"></textarea><p role="status"></p><div data-list>${notes.map((note, index) => `<div class="snippet-row"><strong>${esc(note.title)}</strong><p>${esc(note.body)}</p><span><button type="button" class="text-button" data-copy="${index}">Copy</button> <button type="button" class="text-button" data-del="${index}">Delete</button></span></div>`).join('') || '<p class="muted">No notes yet.</p>'}</div></div>`;
-    host.querySelector('[data-add]').addEventListener('click', async () => {
+    const status = host.querySelector('[role=status]');
+    host.querySelector('[data-add]').addEventListener('click', async event => {
       const title = host.querySelector('[data-title]').value.trim() || 'Untitled';
       const body = host.querySelector('[data-body]').value;
       if (!body.trim()) return;
-      notes.push({ title, body });
-      await persist();
-      showOpen();
+      const note = { title, body }, button = event.currentTarget;
+      button.disabled = true;
+      notes.push(note);
+      const stored = await persist();
+      if (!passive) return;
+      if (stored) { showOpen(); return; }
+      notes = notes.filter(other => other !== note);
+      button.disabled = false;
+      status.textContent = 'The note was not added. ' + saveProblem();
     });
     host.querySelector('[data-lock]').addEventListener('click', () => showLocked());
-    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => copyAndSay(notes[Number(btn.dataset.copy)].body, text => { host.querySelector('[role=status]').textContent = text; })));
-    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', async () => { notes.splice(Number(btn.dataset.del), 1); await persist(); showOpen(); }));
+    host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => copyAndSay(notes[Number(btn.dataset.copy)].body, text => { status.textContent = text; })));
+    host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', async () => {
+      const before = notes;
+      notes = notes.toSpliced(Number(btn.dataset.del), 1);
+      const stored = await persist();
+      if (!passive) return;
+      if (stored) { showOpen(); return; }
+      notes = before;
+      status.textContent = 'The note was not deleted. ' + saveProblem();
+    }));
   }
   showLocked();
   return () => { passive = ''; notes = []; };
@@ -660,8 +677,8 @@ function mountClipboardManager(host) {
           if (blob.size <= 200 * 1024) next.unshift({ image: await blobToDataUrl(blob) });
         } else if (item.types.includes('text/plain')) next.unshift({ text: await (await item.getType('text/plain')).text() });
       }
-      store(next);
-      render();
+      if (store(next)) render();
+      else status.textContent = 'The capture was not kept. ' + saveProblem();
     } catch { if (status) status.textContent = whyUnavailable('Clipboard read was denied. Click the page first, then capture.'); }
   }
   function render() {
@@ -693,8 +710,8 @@ function mountSnippets(host) {
       const name = host.querySelector('[data-name]').value.trim();
       const body = host.querySelector('[data-body]').value;
       if (!name || !body.trim()) return;
-      save(key, [...all(), { name, body }]);
-      render();
+      // Keep the typed text when it could not be stored.
+      if (save(key, [...all(), { name, body }])) render();
     });
     host.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', () => copyAndSay(all()[Number(btn.dataset.copy)].body, text => { host.querySelector('[role=status]').textContent = text; })));
     host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => { const next = all(); next.splice(Number(btn.dataset.del), 1); save(key, next); render(); }));
@@ -704,7 +721,7 @@ function mountSnippets(host) {
 }
 function mountHabitTracker(host) {
   const key = 'habits';
-  const stateOf = () => load(key, { list: [], checks: {} });
+  const stateOf = () => ({ list: [], checks: {}, ...load(key, {}) });
   const dayKey = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   function render() {
     const data = stateOf();
@@ -720,8 +737,7 @@ function mountHabitTracker(host) {
       if (!name) return;
       const data2 = stateOf();
       data2.list.push({ id: 'h' + Date.now(), name });
-      save(key, data2);
-      render();
+      if (save(key, data2)) render();
     });
     host.querySelectorAll('[data-day]').forEach(btn => btn.addEventListener('click', () => {
       const data2 = stateOf();
@@ -754,8 +770,7 @@ function mountBudgetTracker(host) {
       const label = host.querySelector('[data-label]').value.trim();
       const amount = Number(host.querySelector('[data-amount]').value);
       if (!label || !Number.isFinite(amount) || amount <= 0) return;
-      save(key, [...entries(), { id: Date.now(), label, amount, kind: host.querySelector('[data-kind]').value, date: new Date().toISOString().slice(0, 10) }]);
-      render();
+      if (save(key, [...entries(), { id: Date.now(), label, amount, kind: host.querySelector('[data-kind]').value, date: new Date().toISOString().slice(0, 10) }])) render();
     });
     host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => { save(key, entries().filter(e => e.id !== Number(btn.dataset.del))); render(); }));
   }
@@ -1046,7 +1061,8 @@ function mountCountdownBoard(host) {
     const when = host.querySelector('[data-when]').value;
     if (!when) { status.textContent = 'Choose a date and time.'; return; }
     items.push({ name, at: new Date(when).toISOString() });
-    persist(); render();
+    if (!persist()) { items.pop(); status.textContent = 'The countdown was not added. ' + saveProblem(); return; }
+    render();
     status.textContent = 'Added ' + name + '.';
   });
   const interval = setInterval(render, 60000);
@@ -1323,9 +1339,11 @@ function mountKanban(host) {
     const input = host.querySelector('[data-card]');
     const text = input.value.trim();
     if (!text) return;
-    board[host.querySelector('[data-column]').value].push(text);
+    const cards = board[host.querySelector('[data-column]').value];
+    cards.push(text);
+    if (!persist()) { cards.pop(); status.textContent = 'The card was not added. ' + saveProblem(); return; }
     input.value = '';
-    persist(); render();
+    render();
     status.textContent = 'Card added.';
   });
   host.querySelector('[data-export]').addEventListener('click', () => {
@@ -2123,7 +2141,7 @@ function mountSubscriptions(host) {
     const periodsPerYear = Number(periodSelect.value);
     const label = periodSelect.selectedOptions[0].textContent;
     items.push({ name, cost, periodsPerYear, label });
-    save('widget:subscriptions', items);
+    if (!save('widget:subscriptions', items)) { items.pop(); status.textContent = 'The subscription was not added. ' + saveProblem(); return; }
     nameInput.value = '';
     costInput.value = '';
     render();
@@ -2172,7 +2190,7 @@ function mountCalendarPlanner(host) {
   noteArea.addEventListener('change', () => {
     if (!selected) return;
     if (noteArea.value.trim()) notes[selected] = noteArea.value; else delete notes[selected];
-    save('widget:calendar-notes', notes);
+    if (!save('widget:calendar-notes', notes)) status.textContent = 'The note was not saved. ' + saveProblem();
     render();
   });
   render();
@@ -2700,6 +2718,7 @@ function mountGifEditor(host) {
     else if (act === 'playpause') host.querySelector('[data-playpause]')?.click();
   });
   (async () => {
+    await prepareAutosave('autosave-gif');
     const savedGif = autosave.load();
     if (!savedGif?.delays?.length) return;
     autosave.setRestoring(true);

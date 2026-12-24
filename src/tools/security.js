@@ -5,6 +5,7 @@ import { derLabel, pemBlocks, pemBytes, readCertificate, readCertificateFile, so
 import { readHostName, readIPv4, readIPv6 } from '../shared/readers.js';
 import { readRecoveryPhrase } from '../shared/recovery-phrase.js';
 import { pdfText } from '../shared/pdf-text.js';
+import { aesDecrypt, aesEncrypt, aesUnwrapKey, aesWrapKey, requireWebCrypto } from '../shared/crypto.js';
 
 export const tools = {};
 const tokenField = asSecret(text('token', 'JWT'));
@@ -471,6 +472,7 @@ tools['mnemonic-backup-sheet'] = tool('Render a printable numbered backup sheet 
 }, { secret: true });
 
 tools['openpgp-tool'] = tool('Encrypt and decrypt PGP messages with a passphrase, or inspect an OpenPGP key.', [choice('mode', 'Operation', ['Encrypt', 'Decrypt', 'Inspect key']), asSecret(text('input', 'Message or armored key', 'Meet at the lab at noon.')), field('passphrase', 'Passphrase', '', 'password'), asSecret(text('key', 'Armored public or private key (inspect mode)', ''))], async ({ mode, input, passphrase, key }) => {
+  requireWebCrypto();
   const openpgp = await import('openpgp');
   if (mode === 'Inspect key') {
     const armored = key.trim();
@@ -1028,47 +1030,35 @@ const parseAesKey = value => {
   if (![16, 24, 32].includes(bytes.length)) throw new Error(`Key is ${bytes.length} bytes; AES needs 16, 24, or 32 bytes (32, 48, or 64 hex characters).`);
   return bytes;
 };
-tools['aes-cipher'] = tool('AES with WebCrypto: CBC, GCM, and CTR encryption, plus AES key wrap. Keys are hex or base64 (16, 24, or 32 bytes).', [
+tools['aes-cipher'] = tool('AES encryption in CBC, GCM and CTR mode, plus AES key wrap. Keys are hex or base64 (16, 24, or 32 bytes).', [
   asSecret(text('input', 'Text (or base64 ciphertext / hex key when wrapping)', 'Meet me at the park')),
   choice('mode', 'Mode', ['Encrypt CBC', 'Decrypt CBC', 'Encrypt GCM', 'Decrypt GCM', 'Encrypt CTR', 'Decrypt CTR', 'Wrap key', 'Unwrap key']),
   asSecret(field('key', 'Key (hex or base64)', '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f')),
   field('iv', 'IV / nonce (hex; blank on encrypt generates one)', ''),
 ], async ({ input, mode, key, iv }) => {
   const keyBytes = parseAesKey(key);
-  const wrapping = mode.includes('Wrap') || mode.includes('Unwrap');
-  const algorithmName = wrapping ? 'AES-KW' : `AES-${mode.split(' ')[1]}`;
-  const encrypting = mode.startsWith('Encrypt') || mode === 'Wrap key';
-  const usage = wrapping ? (mode === 'Wrap key' ? ['wrapKey'] : ['unwrapKey']) : (encrypting ? ['encrypt'] : ['decrypt']);
-  const cryptoKey = await crypto.subtle.importKey('raw', keyBytes, algorithmName, false, usage);
-  if (wrapping) {
-    if (mode === 'Wrap key') {
-      const raw = fromHex(String(input).replace(/\s+/g, ''));
-      if (!raw.length || raw.length % 8) throw new Error('The key to wrap must be hex with a length that is a multiple of 8 bytes.');
-      const wrapped = new Uint8Array(await crypto.subtle.wrapKey('raw', await crypto.subtle.importKey('raw', raw, 'AES-KW', true, []), cryptoKey, 'AES-KW'));
-      return { text: asHex(wrapped), stats: { Mode: mode, 'Wrapped bytes': wrapped.length } };
-    }
-    const wrapped = fromHex(String(input).replace(/\s+/g, ''));
-    const unwrappedKey = await crypto.subtle.unwrapKey('raw', wrapped, cryptoKey, 'AES-KW', 'AES-KW', true, []);
-    const unwrapped = new Uint8Array(await crypto.subtle.exportKey('raw', unwrappedKey));
-    return { text: asHex(unwrapped), stats: { Mode: mode, 'Key bytes': unwrapped.length } };
+  if (mode.endsWith('key')) {
+    const source = fromHex(String(input).replace(/\s+/g, ''));
+    const output = await (mode === 'Wrap key' ? aesWrapKey : aesUnwrapKey)(keyBytes, source);
+    return { text: asHex(output), stats: { Mode: mode, [mode === 'Wrap key' ? 'Wrapped bytes' : 'Key bytes']: output.length } };
   }
+  const [action, cipherMode] = mode.split(' ');
+  const algorithmName = 'AES-' + cipherMode;
   const gcm = algorithmName === 'AES-GCM';
   let ivBytes = iv && String(iv).trim() ? fromHex(String(iv).replace(/^0x/i, '').trim()) : null;
-  let payload = String(input);
+  const payload = String(input);
   const ivLine = payload.match(/IV \(hex\):\s*([0-9a-fA-F]+)/);
   if (!ivBytes && ivLine) ivBytes = fromHex(ivLine[1]);
-  if (encrypting) {
+  if (action === 'Encrypt') {
     if (!ivBytes) ivBytes = random(gcm ? 12 : 16);
-    const params = algorithmName === 'AES-CTR' ? { name: algorithmName, counter: ivBytes, length: 128 } : { name: algorithmName, iv: ivBytes };
-    const cipher = new Uint8Array(await crypto.subtle.encrypt(params, cryptoKey, utf8(payload)));
+    const cipher = await aesEncrypt(algorithmName, keyBytes, ivBytes, payload);
     const textOut = `Mode: ${algorithmName} encrypt\nIV (hex): ${asHex(ivBytes)}\nKey bits: ${keyBytes.length * 8}\n\n${toBase64(cipher)}`;
     return { text: textOut, stats: { Mode: mode, 'Key bits': keyBytes.length * 8, 'IV (hex)': asHex(ivBytes) } };
   }
   if (!ivBytes) throw new Error('Enter the IV (hex), or paste the full encrypt output which includes it.');
-  const body = payload.split(/\n\s*\n/).pop().replace(/\s+/g, '');
+  const body = payload.trim().split(/\n\s*\n/).pop().replace(/\s+/g, '');
   let cipher;
   try { cipher = fromBase64(body); } catch { throw new Error('The ciphertext is not valid base64.'); }
-  const params = algorithmName === 'AES-CTR' ? { name: algorithmName, counter: ivBytes, length: 128 } : { name: algorithmName, iv: ivBytes };
-  const plain = new Uint8Array(await crypto.subtle.decrypt(params, cryptoKey, cipher));
+  const plain = await aesDecrypt(algorithmName, keyBytes, ivBytes, cipher);
   return { text: decoder.decode(plain), stats: { Mode: mode, 'Key bits': keyBytes.length * 8, 'Plaintext bytes': plain.length } };
 }, { secret: true });

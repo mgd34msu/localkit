@@ -14,6 +14,8 @@
   --danger: #f5a59e;
   --header-height: 70px;
   --rail-width: 226px;
+  /* What the storage notice covers at the bottom of the window. src/main.js measures it. */
+  --notice-room: 0px;
   /* The interface size is a zoom on body, which also multiplies vh. These stay one hundredth of the window. */
   --ui-zoom: 1;
   --vh: calc(1vh / var(--ui-zoom));
@@ -61,8 +63,8 @@
 }
 :root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after { transition: none !important; animation: none !important; }
 * { box-sizing: border-box; }
-/* Keeps what gets the focus or is scrolled to clear of the sticky top bar. */
-html { scroll-padding-top: calc(var(--header-height) * var(--ui-zoom) + 8px); }
+/* Keeps what gets the focus or is scrolled to clear of the sticky top bar and of the storage notice. */
+html { scroll-padding: calc(var(--header-height) * var(--ui-zoom) + 8px) 0 calc(var(--notice-room) * var(--ui-zoom)); }
 [hidden] { display: none !important; }
 body { margin: 0; min-width: calc(300px / var(--ui-zoom)); background: var(--bg); color: var(--ink); font: 500 16px/1.5 var(--font); }
 button, input, select, textarea { font: inherit; }
@@ -104,7 +106,7 @@ svg { flex-shrink: 0; vertical-align: middle; }
 .collapsed .identity { padding: 0; gap: 4px; flex-direction: column; justify-content: center; height: 90px; }
 .collapsed .rail-toggle { width: 26px; height: 24px; }
 .collapsed .nav-link { justify-content: center; padding: 5px; }
-.workspace { min-width: 0; display: flex; flex-direction: column; }
+.workspace { min-width: 0; display: flex; flex-direction: column; padding-bottom: var(--notice-room); }
 .topbar { position: sticky; top: 0; z-index: 4; min-height: var(--header-height); display: grid; grid-template-columns: minmax(100px, 1fr) minmax(200px, 360px) minmax(155px, 1fr); align-items: center; padding: 0 clamp(18px, 3.3vw, 55px); gap: 16px; background: color-mix(in srgb, var(--bg) 94%, transparent); backdrop-filter: blur(14px); border-bottom: 1px solid var(--border); }
 .breadcrumb { display: flex; align-items: center; min-width: 0; gap: 7px; font: 650 .94rem var(--display); }
 .breadcrumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -301,7 +303,13 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .search-item small { display: block; color: var(--muted); line-height: 1.25; }
 .search-category { text-align: right; }
 .search-footer { display: flex; gap: 12px; padding: 9px 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: .78rem; }
-.toast { position: fixed; bottom: 16px; right: 16px; z-index: 30; max-width: min(360px, calc(100% - 32px)); padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--lift); color: var(--ink); font-size: .9rem; box-shadow: 0 4px 20px var(--shadow); }
+#notices { position: fixed; bottom: 16px; right: 16px; z-index: 30; display: grid; gap: 8px; justify-items: end; max-width: min(360px, calc(100% - 32px)); }
+.toast { padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--lift); color: var(--ink); font-size: .9rem; box-shadow: 0 4px 20px var(--shadow); }
+.settings-list .check-field { margin-top: 10px; }
+#storage-info p { margin-top: 10px; }
+#storage-notice { border-color: var(--danger); }
+#storage-notice p { margin: 0; }
+#storage-notice .widget-controls { margin-bottom: 0; }
 .widget-panel .clock-face { font: 700 clamp(2rem, 7vw, 5rem)/1.2 var(--mono); color: var(--accent); margin: 6px 0 16px; }
 .widget-controls { display: flex; align-items: center; flex-wrap: wrap; margin: 10px 0; gap: 8px; }
 .widget-controls input { width: 110px; }
@@ -320,6 +328,7 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
   .nav-open .scrim { display: block; position: fixed; inset: 0; z-index: 11; border: 0; background: #050805aa; }
   .menu-toggle { display: grid; }
   .rail-toggle { display: none; }
+  .rail-foot { padding-bottom: calc(16px + var(--notice-room)); }
   .collapsed.nav-open .brand-name, .collapsed.nav-open .nav-link span:not(.glyph), .collapsed.nav-open .nav-link small, .collapsed.nav-open .rail-label { display: initial; }
   .collapsed.nav-open .identity { flex-direction: row; justify-content: flex-start; height: var(--header-height); }
   .collapsed.nav-open .nav-link { justify-content: flex-start; padding: 6px 10px; }
@@ -977,7 +986,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
   :root, :root[data-theme] { --bg: #fff; --rail: #fff; --panel: #fff; --lift: #fff; --border: #999; --ink: #000; --muted: #333; --subtle: #333; --accent: #000; --accent-ink: #fff; --accent-soft: #fff; --danger: #8f1d1d; --added: #14602f; --removed: #8f1d1d; color-scheme: light; }
   :root[data-theme] .shown-document { --shown-ink: .45; --shown-paper: .92; }
   body { background: #fff !important; color: #000 !important; zoom: 1 !important; }
-  .shell, .workspace, .tool-layout { display: block !important; min-height: 0; }
+  .shell, .workspace, .tool-layout { display: block !important; min-height: 0; padding-bottom: 0; }
   #main { width: auto; padding: 0; }
   .tool-heading > button, .toast, .scrim, dialog { display: none !important; }
   .tool-panel { overflow: visible; }

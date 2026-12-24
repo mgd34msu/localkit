@@ -6,7 +6,7 @@
 // sets the canvas aspect the timeline is letterboxed to. Undo history
 // covers clip operations and edits. Preview uses <video>; rendering is ffmpeg.
 import { icon } from './icons.js';
-import { makeAutosaver, autosaveBlobPut, autosaveBlobGet } from './autosave.js';
+import { makeAutosaver, autosaveBlobPut, autosaveBlobGet, autosaveBlobDelete, autosaveBlobIds } from './autosave.js';
 import { engineTask, playableDuration, pictureArgs, audioArgs } from './shared/media.js';
 import { burnSubtitles } from './shared/subtitles.js';
 import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
@@ -218,21 +218,47 @@ export function mountVideoStudio(host) {
     clips = s.clips.map(c => ({ ...c, crop: c.crop ? { ...c.crop } : null, text: c.text ? { ...c.text } : null }));
     selected = clampN(s.selected, -1, clips.length - 1);
   };
+  // Each source file is stored once, under an id that its clips share, and never written again: a restored clip reads the
+  // stored file. Version 1.1.0 stored the clips by position and without a fileId.
+  const fileIds = new Map(); // File -> id
+  let storedSubs = null;
+  const storedId = (meta, i) => meta.fileId || `video-clip-${i}`;
+  const storeFile = async file => {
+    if (!fileIds.has(file)) fileIds.set(file, `video-clip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    const id = fileIds.get(file);
+    if ((await autosaveBlobGet(id).catch(() => null))?.size !== file.size) await autosaveBlobPut(id, file);
+    return id;
+  };
+  // Deletes files that neither the timeline, nor Undo and Redo, nor the stored project, nor the one that is about to
+  // replace it needs. The first time it also looks for files that earlier visits left behind: those older than a day,
+  // because a new one may belong to another tab.
+  let lookedForOld = false;
+  const deleteUnused = async next => {
+    const saved = autosave.load()?.clips;
+    if (!saved) return;
+    const old = lookedForOld ? [] : (await autosaveBlobIds('video-clip-')).filter(id => Date.now() - id.split('-')[2] > 86400000);
+    lookedForOld = true;
+    const kept = [clips, ...[...past, ...future].map(step => step.snap.clips)].flat();
+    const used = new Set([...[...saved, ...next].map(storedId), ...kept.map(c => fileIds.get(c.file))]);
+    const mine = [...fileIds].filter(([, id]) => !used.has(id));
+    mine.forEach(([file]) => fileIds.delete(file));
+    await Promise.all([...old.filter(id => !used.has(id)), ...mine.map(([, id]) => id)].map(autosaveBlobDelete));
+  };
   const autosave = makeAutosaver('autosave-video', async () => {
     if (!clips.length) return null;
     const metas = [];
     for (let i = 0; i < clips.length; i++) {
       const c = clips[i];
-      await autosaveBlobPut(`video-clip-${i}`, c.file);
       metas.push({
-        name: c.name, duration: c.duration, w: c.w, h: c.h,
+        fileId: await storeFile(c.file), name: c.name, duration: c.duration, w: c.w, h: c.h,
         trimStart: c.trimStart, trimEnd: c.trimEnd, speed: c.speed, volume: c.volume,
         fadeIn: c.fadeIn, fadeOut: c.fadeOut, mute: c.mute, rot: c.rot,
         flipH: c.flipH, flipV: c.flipV,
         crop: c.crop ? { ...c.crop } : null, text: c.text ? { ...c.text } : null,
       });
     }
-    if (subFile) await autosaveBlobPut('video-subs', subFile);
+    if (subFile && subFile !== storedSubs) { const file = subFile; await autosaveBlobPut('video-subs', file); storedSubs = file; }
+    await deleteUnused(metas).catch(() => {});
     const val = sel => $(sel)?.value;
     return {
       clips: metas, selected, subName: subFile ? subFile.name : null,
@@ -970,11 +996,12 @@ export function mountVideoStudio(host) {
     try {
       const restored = [];
       for (let i = 0; i < savedVideo.clips.length; i++) {
-        const blob = await autosaveBlobGet(`video-clip-${i}`).catch(() => null);
-        if (!blob) continue;
+        const blob = await autosaveBlobGet(storedId(savedVideo.clips[i], i)).catch(() => null);
+        if (!blob?.size) continue;
         const meta = savedVideo.clips[i];
         const file = new File([blob], meta.name || `clip-${i + 1}`, { type: blob.type || 'video/mp4' });
         const c = { ...meta, file, url: links.url(file, 'clip ' + (++clipCount)), thumb: '' };
+        fileIds.set(file, storedId(meta, i));
         // Version 1.1.0 stored browser recordings without their length and the end that follows from it.
         if (!(c.duration > 0)) {
           c.duration = (await probeVideo(file).catch(() => null))?.duration || 0;
@@ -988,7 +1015,7 @@ export function mountVideoStudio(host) {
         selected = clampN(savedVideo.selected ?? -1, -1, clips.length - 1);
         if (savedVideo.subName) {
           const sb = await autosaveBlobGet('video-subs').catch(() => null);
-          if (sb) subFile = new File([sb], savedVideo.subName, { type: sb.type || 'text/plain' });
+          if (sb) storedSubs = subFile = new File([sb], savedVideo.subName, { type: sb.type || 'text/plain' });
         }
         const f = savedVideo.fields || {};
         const setVal = (sel, v) => { const el = $(sel); if (el && v !== undefined && v !== null) el.value = v; };
@@ -1000,8 +1027,9 @@ export function mountVideoStudio(host) {
         if (burn) burn.checked = !!f.burnSubs;
         renderTimeline();
         if (clips.length) selectClip(Math.max(0, selected));
-        say('Restored your autosaved timeline.');
-      }
+        const gone = savedVideo.clips.length - restored.length;
+        say(`Restored your autosaved timeline.${gone ? ` The ${gone === 1 ? 'file of 1 clip is' : `files of ${gone} clips are`} no longer stored.` : ''}`);
+      } else say('The clips of your autosaved timeline are no longer stored. Add them again.');
     } catch { /* stale autosave */ }
     autosave.setRestoring(false);
   })();

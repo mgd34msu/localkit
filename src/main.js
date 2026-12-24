@@ -4,7 +4,9 @@ import '@fontsource-variable/jetbrains-mono/wght.css';
 import './style.css';
 import { icon } from './icons.js';
 import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
-import { load, save, clearPreferences, cachedFile, currentProfile, listProfiles, createProfile, setProfile, encryptText, decryptText } from './storage.js';
+import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, rowsOf, setProfile, splitKey, storedFiles, encryptText, decryptText } from './storage.js';
+import { BACKUP_FILES_LIMIT, createBackup, restoreBackup } from './backup.js';
+import { discardAutosaves, finishAutosaves } from './autosave.js';
 import { packageFiles } from './tools/files.js';
 import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
 import { datesToEvents, holdsDates, writeCalendar } from './shared/ics.js';
@@ -138,12 +140,16 @@ for (const item of catalog) {
 let secretsRemoved = false;
 try { secretsRemoved = removeStoredSecrets(localStorage, id => definitions[id]?.fields); } catch { /* storage unavailable */ }
 const app = document.querySelector('#app');
+const DEFAULT_PREFS = { theme: 'dark', remember: true, copies: false, collapsed: false, drafts: true, uiScale: '100', motion: 'auto', defaultTools: {}, homeOrder: 'default', simpleMode: false, focusMode: false, wakeLock: false, pinnedTools: [], dropRules: [], keepResults: true };
+// Everything that the pages show from browser storage.
+const storedState = () => ({
+  favorites: load('favorites', []), history: load('history', []), recent: rowsOf('recent'),
+  prefs: { ...DEFAULT_PREFS, ...load('preferences', {}) }, presets: load('presets', {}), usage: load('usage', {}),
+});
 const state = {
-  favorites: load('favorites', []), history: load('history', []), recent: load('recent', []),
-  prefs: load('preferences', { theme: 'dark', remember: true, copies: false, collapsed: false, drafts: true, uiScale: '100', motion: 'auto', defaultTools: {}, homeOrder: 'default', simpleMode: false, focusMode: false, wakeLock: false, pinnedTools: [], dropRules: [], keepResults: true }),
-  presets: load('presets', {}),
+  ...storedState(),
   mobileNav: false, pending: null,
-  runHistory: [], pinned: null, pendingDiff: false, usage: load('usage', {}), autoChain: null,
+  runHistory: [], pinned: null, pendingDiff: false, autoChain: null,
 };
 
 const toolHref = id => '#/tool/' + encodeURIComponent(id);
@@ -230,16 +236,48 @@ function applyTheme() {
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', applyTheme);
 applyTheme();
 
-function exportProfile() {
-  const profile = {};
-  for (const key of Object.keys(localStorage).filter(key => key.startsWith('localkit:'))) profile[key] = localStorage.getItem(key);
-  const url = resultURL(new Blob([JSON.stringify(profile, null, 2)], { type: 'application/json' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'localkit-profile.json';
-  link.click();
+// Names of the Studios as their autosave keys spell them.
+const STUDIO_NAMES = { image: 'Image Editor', pdf: 'PDF Studio', audio: 'Audio Studio', video: 'Video Studio', gif: 'GIF Editor', social: 'Social Studio', data: 'Data Studio', text: 'Text Studio', vector: 'Vector Studio', document: 'Document Studio' };
+const studioList = studios => studios.map(studio => STUDIO_NAMES[studio] || studio).join(', ');
+// Names what a backup does not hold, such as '2 files and the project in Image Editor'.
+const missingText = (files, { projects, pictures }) => [files, projects.length && `the project in ${studioList(projects)}`, pictures.length && `the picture in ${studioList(pictures)}`].filter(Boolean).join(' and ');
+async function exportProfile(passphrase) {
+  toast('Preparing the backup…');
+  try {
+    await finishAutosaves();
+    const withFiles = document.querySelector('[data-backup-files]')?.checked ?? true;
+    const { profile, left } = await createBackup(withFiles);
+    const content = passphrase ? await encryptText(JSON.stringify(profile), passphrase) : profile;
+    const link = document.createElement('a');
+    link.href = resultURL(new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }));
+    link.download = passphrase ? 'localkit-profile.enc.json' : 'localkit-profile.json';
+    link.click();
+    const missing = missingText(left.files && `${left.files} stored file${left.files === 1 ? '' : 's'}`, left);
+    toast(missing ? `Profile exported without ${missing}${withFiles ? `: a backup holds up to ${size(BACKUP_FILES_LIMIT)} of files` : ''}.` : 'Profile exported.', missing ? 12000 : undefined);
+  } catch (error) {
+    console.error('Profile export failed', error);
+    toast('The profile could not be exported. Try again without the stored files.', 8000);
+  }
 }
-function toast(message) {
+// The storage notice stays, so pages and the side menu end above it (--notice-room in src/style.css).
+const noticeRoom = new ResizeObserver(() => {
+  const node = document.querySelector('#storage-notice');
+  document.documentElement.style.setProperty('--notice-room', node ? `calc(${getComputedStyle(node).height} + 24px)` : '0px');
+});
+// Toasts and the storage notice stack in one corner, so that neither covers the other. Toasts come first, so that the
+// notice keeps its place.
+function noticeArea() {
+  let area = document.querySelector('#notices');
+  if (!area) {
+    area = document.createElement('div');
+    area.id = 'notices';
+    document.body.append(area);
+    noticeRoom.observe(area);
+  }
+  return area;
+}
+// Long messages need more time to read.
+function toast(message, duration = Math.min(Math.max(3800, String(message).length * 60), 15000)) {
   clearTimeout(notifier);
   let node = document.querySelector('#notice');
   if (!node) {
@@ -247,12 +285,39 @@ function toast(message) {
     node.id = 'notice';
     node.className = 'toast';
     node.setAttribute('role', 'status');
-    document.body.append(node);
+    noticeArea().prepend(node);
   }
   node.textContent = message;
   node.hidden = false;
-  // Long messages need more time to read.
-  notifier = setTimeout(() => { node.hidden = true; }, Math.min(Math.max(3800, String(message).length * 60), 15000));
+  notifier = setTimeout(() => { node.hidden = true; }, duration);
+}
+// Stays until it is dismissed or everything is saved again.
+onSaveProblem(message => {
+  document.querySelector('#storage-notice')?.remove();
+  if (!message) return;
+  const node = document.createElement('div');
+  node.id = 'storage-notice';
+  node.className = 'toast';
+  node.innerHTML = `<p>${esc(message)} Your last change or file copy was not saved.</p><div class="widget-controls"><a class="button secondary-button" href="#/settings">Open Settings</a><button type="button" class="button secondary-button">Dismiss</button></div>`;
+  node.querySelector('button').addEventListener('click', () => node.remove());
+  node.setAttribute('role', 'alert');
+  noticeArea().append(node);
+});
+// Changes preferences and stores them. If that fails, the user is told, and the change is taken back. With `keep` it
+// stays in use until the page closes.
+let prefsStored = true;
+function changePrefs(values, keep = false) {
+  const before = state.prefs;
+  state.prefs = { ...before, ...values };
+  if (save('preferences', state.prefs)) { prefsStored = true; return true; }
+  if (keep) {
+    prefsStored = false;
+    toast(`Not saved. ${saveProblem()} The change lasts until you close this page.`, 8000);
+  } else {
+    state.prefs = before;
+    toast('Not saved. ' + saveProblem());
+  }
+  return false;
 }
 
 function glyph(group, name, extra = '') {
@@ -449,15 +514,25 @@ function settings() {
   <section><div><h2>Autosave drafts</h2><p>Restore tool inputs after a refresh. Passwords, keys and recovery phrases are never saved.</p></div><label class="switch"><input aria-label="Autosave drafts" data-preference="drafts" type="checkbox" ${drafts === false ? '' : 'checked'}><span></span></label></section>
   <section class="watch-section"><div><h2>Services wall</h2><p>Shortcuts shown on the home page, with reachability dots. ${(state.prefs.services || []).length ? (state.prefs.services).map((service, index) => `${esc(service.name)} <button type="button" class="text-button" data-action="delete-service" data-service-index="${index}">remove</button>`).join(' · ') : 'None yet.'}</p><div class="settings-controls"><input data-service-name placeholder="Name" aria-label="Service name"><input data-service-url placeholder="https://…" aria-label="Service URL"><button type="button" class="button secondary-button" data-action="add-service">Add</button></div></div></section>
   <section class="watch-section"><div><h2>Custom tools</h2><p>Definitions you provide live in this profile and join the catalog. They run JavaScript you supply, locally in this tab, so only import definitions you trust. Enabling this requires the server to run with LOCALKIT_ALLOW_CUSTOM_TOOLS=1, which relaxes the script policy for this origin. Each entry needs an id and a run function taking the field values object and a context with progress. A number field that has a value must be filled in, unless it has “optional”: true.</p><div class="widget-controls"><button type="button" class="button secondary-button" data-action="import-custom">Import definitions</button><button type="button" class="button secondary-button" data-action="export-custom">Export definitions</button></div><textarea class="settings-textarea" data-custom-json rows="7" aria-label="Custom tool definitions">${esc(CUSTOM_EXAMPLE)}</textarea><div data-custom-list>${customListHtml()}</div></div></section>
-  <section class="watch-section"><div><h2>Profile backup</h2><p>Export favorites, presets, settings and history as JSON, optionally encrypted with a passphrase. Encrypted imports need the same passphrase in the field below.</p><div class="settings-controls"><input type="password" data-backup-pass placeholder="Backup passphrase" aria-label="Backup passphrase"><button type="button" class="button secondary-button" data-action="export-profile">Export profile</button><button type="button" class="button secondary-button" data-action="export-profile-enc">Export encrypted</button><label class="button secondary-button">Import<input id="profile-import" type="file" accept=".json,application/json" hidden></label></div></div></section>
+  <section class="watch-section"><div><h2>Profile backup</h2><p>Export everything in all profiles as JSON, optionally encrypted with a passphrase: favorites, presets, settings, history, notes and the vault. With stored files it also holds Your Files, saved copies and Studio projects, up to ${size(BACKUP_FILES_LIMIT)}. Encrypted imports need the same passphrase in the field below.</p><label class="check-field"><input type="checkbox" data-backup-files checked> <span>Include stored files</span></label><div class="settings-controls"><input type="password" data-backup-pass placeholder="Backup passphrase" aria-label="Backup passphrase"><button type="button" class="button secondary-button" data-action="export-profile">Export profile</button><button type="button" class="button secondary-button" data-action="export-profile-enc">Export encrypted</button><label class="button secondary-button">Import<input id="profile-import" type="file" accept=".json,application/json" hidden></label></div></div></section>
   <section><div><h2>Home layout</h2><p>Order of sections on the home page.</p></div><label><span class="sr-only">Home section order</span><select data-preference="homeOrder">${[['default', 'Default order'], ['categories-first', 'Categories first'], ['recent-first', 'Recent first'], ['favorites-first', 'Favorites first']].map(([value, label]) => `<option value="${value}" ${(state.prefs.homeOrder || 'default') === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>
   <section><div><h2>Simple mode</h2><p>Hide onboarding, pipelines, collections, the file tray, and services on the home page.</p></div><label class="switch"><input aria-label="Simple mode" data-preference="simpleMode" type="checkbox" ${state.prefs.simpleMode ? 'checked' : ''}><span></span></label></section>
   <section><div><h2>Focus mode</h2><p>Fade the sidebar and footer so the current tool gets the stage.</p></div><label class="switch"><input aria-label="Focus mode" data-preference="focusMode" type="checkbox" ${state.prefs.focusMode ? 'checked' : ''}><span></span></label></section>
   <section><div><h2>Keep screen awake</h2><p>Request a screen wake lock while LocalKit is open (best effort, Chromium).</p></div><label class="switch"><input aria-label="Keep screen awake" data-preference="wakeLock" type="checkbox" ${state.prefs.wakeLock ? 'checked' : ''}><span></span></label></section>
   <section class="watch-section"><div><h2>Drop rules</h2><p>Force a tool for a file type when dropped, one rule per line as extension=tool-id. Rules beat the automatic routing. Find tool ids in the catalog or search.</p><div class="settings-controls"><textarea class="settings-textarea" data-drop-rules rows="3" aria-label="Drop rules">${esc((state.prefs.dropRules || []).map(rule => `${rule.ext}=${rule.tool}`).join('\n'))}</textarea><button type="button" class="button secondary-button" data-action="save-drop-rules">Save rules</button></div></div></section>
-  <section><div><h2>Browser storage</h2><p>Every LocalKit key in this profile, by size. Deleting a key removes that data.</p></div><div class="settings-controls"><button class="button secondary-button" data-action="storage-info">Show storage inventory</button></div><div id="storage-info" role="status"></div></section>
-  <section><div><h2>History</h2><p>Clear recent tools and file history.</p></div><button class="button secondary-button" data-action="clear-history">Clear history</button></section>
-  <section><div><h2>Local data</h2><p>Clear favorites, settings, history and saved file copies.</p></div><button class="button danger-button" data-action="erase">Erase local data</button></section></div>`;
+  <section class="watch-section"><div><h2>Browser storage</h2><p>Everything stored in this profile, by size, with the files that belong to it. Deleting a key removes that data and its files.</p><div class="settings-controls"><button class="button secondary-button" data-action="storage-info">Show storage inventory</button></div><div id="storage-info" role="status"></div></div></section>
+  <section><div><h2>History</h2><p>Clear recent tools and recent files, with their saved copies. Your Files and Studio projects stay.</p></div><button class="button secondary-button" data-action="clear-history">Clear history</button></section>
+  <section class="watch-section"><div><h2>Local data</h2><p>Delete everything stored in ${listProfiles().length > 1 ? `the profile “${esc(currentProfile())}”` : 'this browser'}: favorites, presets, settings, history, notes, the vault, Your Files, saved copies and Studio projects.</p><div class="settings-controls"><button class="button danger-button" data-action="erase">Erase local data</button>${listProfiles().length > 1 ? '<button class="button danger-button" data-action="erase-all">Erase all profiles</button>' : ''}</div></section></div>`;
+}
+// What is typed or ticked on the Settings page but not saved yet. Returns functions that put it back after the page is
+// drawn again.
+function typedSettings() {
+  return [...document.querySelectorAll('.settings-list :is(input:not([type=file], [data-preference], [data-rule-ext]), textarea)')].flatMap(node => {
+    const name = node.getAttributeNames().find(attribute => attribute.startsWith('data-'));
+    const part = node.type === 'checkbox' ? 'checked' : 'value', value = node[part];
+    if (!name || value === node[part === 'checked' ? 'defaultChecked' : 'defaultValue']) return [];
+    return () => { const next = document.querySelector(`.settings-list [${name}="${node.getAttribute(name)}"]`); if (next) next[part] = value; };
+  });
 }
 function whatsNew() {
   return `${heading("What's new", 'Recent additions to this LocalKit build.')}
@@ -705,8 +780,11 @@ function paneMarkup(item, index, nextId) {
   return index ? `<div class="section-head"><h2>Next tool</h2><button type="button" class="button secondary-button" data-action="split-close">Close</button></div>${page}` : page;
 }
 const recipeStep = (id = '', kind = 'auto') => ({ id, values: freshValues(byID.get(id)), kind });
-let recipeDraft = load('recipe-draft', null) || { name: '', steps: [recipeStep()] };
-if (Array.isArray(recipeDraft.steps)) recipeDraft.steps = recipeDraft.steps.map(step => ({ ...step, values: currentValues(byID.get(step?.id), step?.values || {}) }));
+function storedDraft() {
+  const draft = load('recipe-draft', null) || { name: '', steps: [recipeStep()] };
+  return { ...draft, steps: draft.steps.map(step => ({ ...step, values: currentValues(byID.get(step.id), step.values || {}) })) };
+}
+let recipeDraft = storedDraft(), draftStored = true;
 let recipeAbort = null;
 let recipeResultURLs = [];
 function detectKind(text) {
@@ -862,7 +940,7 @@ function wireRecipesPage() {
   const resultEl = root.querySelector('#recipe-result');
   const detectEl = root.querySelector('#recipe-detect');
   const stopButton = root.querySelector('[data-recipe-stop]');
-  const persistDraft = () => save('recipe-draft', { ...recipeDraft, steps: recipeDraft.steps.map(step => storedStep(step, byID.get(step.id)?.fields)) });
+  const persistDraft = () => { draftStored = save('recipe-draft', { ...recipeDraft, steps: recipeDraft.steps.map(step => storedStep(step, byID.get(step.id)?.fields)) }); };
   const renderSteps = () => { stepsEl.innerHTML = recipeStepRows(); };
   const log = message => {
     const entry = document.createElement('li');
@@ -1024,9 +1102,7 @@ function wireRecipesPage() {
     }
     const deleteButton = event.target.closest('[data-recipe-delete]');
     if (deleteButton) {
-      state.prefs.recipes = (state.prefs.recipes || []).filter(recipe => recipe.id !== deleteButton.dataset.recipeDelete);
-      save('preferences', state.prefs);
-      render();
+      if (changePrefs({ recipes: (state.prefs.recipes || []).filter(recipe => recipe.id !== deleteButton.dataset.recipeDelete) })) render();
       return;
     }
     if (event.target.closest('[data-recipe-save]')) {
@@ -1035,8 +1111,7 @@ function wireRecipesPage() {
       if (!name || !steps.length) { toast('Name the recipe and pick at least one runnable tool.'); return; }
       recipeDraft.name = name;
       const recipe = { id: 'custom-' + Date.now(), title: name, text: steps.map(step => byID.get(step.id).name).join(' → '), steps: steps.map(step => storedStep({ ...step, kind: step.kind || 'auto' }, byID.get(step.id).fields)), glyph: 'cyan', icon: 'layers' };
-      state.prefs.recipes = [...(state.prefs.recipes || []), recipe];
-      save('preferences', state.prefs);
+      if (!changePrefs({ recipes: [...(state.prefs.recipes || []), recipe] })) return;
       persistDraft();
       toast(`Recipe "${name}" saved.`);
       render();
@@ -1083,6 +1158,7 @@ function render() {
   document.title = item ? item.name + ' · LocalKit' : 'LocalKit — Local toolbox';
   if (state.pending?.dropCandidates) dropState = { files: state.pending.files || [], candidates: state.pending.dropCandidates, route: location.hash };
   else if (dropState && dropState.route !== location.hash) dropState = null;
+  const typed = view === 'settings' ? typedSettings() : [];
   app.innerHTML = shell(view, arg, item);
   const main = document.querySelector('#main');
   if (item) {
@@ -1102,7 +1178,7 @@ function render() {
   } else if (view === 'recent') {
     const history = state.history.map(id => byID.get(id)).filter(Boolean);
     main.innerHTML = heading('Recent', 'Pick up with a recent tool or file.') + (history.length || state.recent.length ? `${state.recent.length ? `<section class="section"><h2>Files</h2>${recentFiles(state.recent)}</section>` : ''}${history.length ? `<section class="section"><h2>Tools</h2>${cards(history, true)}</section>` : ''}` : empty('clock', 'Nothing here yet', 'Opened tools and files will appear here.'));
-  } else if (view === 'settings') main.innerHTML = settings();
+  } else if (view === 'settings') { main.innerHTML = settings(); typed.forEach(restore => restore()); }
   else if (view === 'privacy') main.innerHTML = privacy();
   else if (view === 'whats-new') main.innerHTML = whatsNew();
   else if (view === 'admin') main.innerHTML = serverAdmin();
@@ -1400,8 +1476,7 @@ async function startWatching(handle, announce = true) {
   watchState.handle = handle;
   watchState.seen = new Map();
   watchState.pending = new Map();
-  state.prefs.watchName = handle.name;
-  save('preferences', state.prefs);
+  changePrefs({ watchName: handle.name }, true);
   try {
     for await (const entry of handle.values()) {
       if (entry.kind !== 'file') continue;
@@ -1430,23 +1505,39 @@ async function watchIdb(action, value) {
     request.onerror = () => reject(request.error);
   });
 }
+// Files that savedCopy() gave to a tool, each with the name of its stored copy.
+const reopened = new WeakMap();
 async function remember(files, item) {
   if (!state.prefs.remember || !files.length) return;
   const rows = [];
   for (const file of files) {
     const id = [file.name, file.size, file.lastModified].join('~');
-    let saved = false;
+    const row = { id, name: file.name, size: file.size, type: file.type, lastModified: file.lastModified, time: Date.now(), saved: false, tool: item.id };
     if (state.prefs.copies && file.size <= (navigator.storage?.getDirectory ? 200 : 25) * 1024 ** 2) {
-      try { await cachedFile('put', id, file); saved = true; }
+      const known = reopened.get(file), there = known && await cachedFile('get', known).catch(() => null);
+      const copy = there ? known : storedName('recent', id);
+      try { if (!there) await cachedFile('put', copy, file); Object.assign(row, { saved: true, copy }); }
       catch { toast('This browser could not save a file copy.'); }
     }
-    rows.push({ id, name: file.name, size: file.size, time: Date.now(), saved, tool: item.id });
+    rows.push(row);
   }
-  if (!state.prefs.remember) return;
-  const next = [...new Map([...state.recent, ...rows].map(row => [row.id, row])).values()].sort((a, b) => b.time - a.time);
-  state.recent = next.slice(0, 24);
-  save('recent', state.recent);
-  for (const row of next.slice(24).filter(row => row.saved)) cachedFile('delete', row.id).catch(() => {});
+  const before = state.recent;
+  // Both switches may have been turned off while the copies were written.
+  if (state.prefs.remember) {
+    const kept = state.prefs.copies ? rows : rows.map(({ copy, ...row }) => ({ ...row, saved: false }));
+    state.recent = [...new Map([...before, ...kept].map(row => [row.id, row])).values()].sort((a, b) => b.time - a.time).slice(0, RECENT_LIMIT);
+    if (!save('recent', state.recent)) state.recent = before;
+  }
+  await releaseCopies([...before, ...rows]);
+}
+// The saved copy of a recent file under its own name, type and date, or null when it is gone.
+async function savedCopy(row) {
+  const copy = row.saved && await fileCopy(copyName(row)).catch(() => null);
+  if (!copy || (!copy.size && row.size)) return null;
+  // Version 1.1.0 kept the date only at the end of the id.
+  const file = new File([copy], row.name, { type: row.type ?? copy.type, lastModified: row.lastModified ?? (Number(row.id.split('~').at(-1)) || Date.now()) });
+  reopened.set(file, copyName(row));
+  return file;
 }
 
 function resultURL(blob, urls = resultURLs) {
@@ -1491,7 +1582,6 @@ const LIBRARY_KINDS = [
   { id: 'other', label: 'Other files', icon: 'file', test: () => true },
 ];
 const libraryKindOf = entry => LIBRARY_KINDS.find(kind => kind.test(entry))?.id || 'other';
-const LIBRARY_LIMIT = 100;
 const LIBRARY_MAX_BLOB = 100 * 1024 * 1024;
 function loadLibrary() {
   let entries = load('your-files', []);
@@ -1502,8 +1592,7 @@ function loadLibrary() {
       time: e.time, size: e.text.length, mime: 'text/plain', text: e.text, blobId: null,
     }));
     entries = [...migrated, ...entries].slice(0, LIBRARY_LIMIT);
-    save('your-files', entries);
-    save('result-gallery', []);
+    if (save('your-files', entries)) save('result-gallery', []);
   }
   return entries;
 }
@@ -1512,12 +1601,12 @@ async function recordLibraryFile({ blob, name, toolId, toolName }) {
     if (state.prefs.keepResults === false) return null;
     if (!blob || blob.size > LIBRARY_MAX_BLOB) return null;
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const blobId = `${currentProfile()}:${id}`;
+    const blobId = storedName('library', id);
     await cachedFile('put', blobId, blob);
     const entry = { id, name: name || 'download', tool: toolId || 'download', toolName: toolName || 'Download', time: Date.now(), size: blob.size, mime: blob.type || '', blobId };
     const entries = [entry, ...load('your-files', [])];
     const evicted = entries.slice(LIBRARY_LIMIT);
-    save('your-files', entries.slice(0, LIBRARY_LIMIT));
+    if (!save('your-files', entries.slice(0, LIBRARY_LIMIT))) { await cachedFile('delete', blobId).catch(() => {}); return null; }
     for (const old of evicted) if (old.blobId) cachedFile('delete', old.blobId).catch(() => {});
     return entry;
   } catch { return null; }
@@ -1532,11 +1621,11 @@ function recordGallery(pane, output) {
     Promise.all(jobs).catch(() => {});
   } catch { /* library recording is best-effort */ }
 }
-async function libraryBlob(entry) {
+async function libraryBlob(entry, read = id => cachedFile('get', id)) {
   try {
     if (entry.blobId) {
-      const blob = await cachedFile('get', entry.blobId);
-      if (blob) return blob;
+      const blob = await read(entry.blobId);
+      if (blob?.size || (blob && !entry.size)) return blob;
     }
     if (entry.text != null) return new Blob([entry.text], { type: entry.mime || 'text/plain' });
   } catch { /* missing blob */ }
@@ -1613,7 +1702,8 @@ function compatibleTools(entry) {
   }).slice(0, 14);
 }
 async function openLibraryEntry(entry, targetId) {
-  const blob = await libraryBlob(entry);
+  // The row can leave the list, and its file with it, while the tool still uses the file.
+  const blob = await libraryBlob(entry, fileCopy);
   if (!blob) { toast('That file is no longer stored. Re-run its tool to regenerate it.'); return; }
   const target = targetId || defaultEditorFor(entry);
   if (!target) {
@@ -1685,7 +1775,7 @@ function guidePage() {
   return heading('Self-host guide', 'Run LocalKit on your own network.') + `<div class="settings-list info-list">
     <section><div><h2>Run it</h2><p><code>npm install</code>, then <code>npm run build</code> and <code>node server.mjs</code>. The server listens on <code>PORT</code> (default 8318) and <code>HOST</code> (default 0.0.0.0). Set <code>HTTPS_PORT</code> (default 443), <code>TLS_CERT</code>, and <code>TLS_KEY</code> to serve HTTPS too, or put the same keys in a <code>.env</code> file next to server.mjs. Bind, ports, and uploaded certificates can also be changed live in Settings under Server &amp; HTTPS. While no password is set, a change from another device needs the setup code from the server log. Check <code>/healthz</code> and the Server admin page in the sidebar for build profile and cache status.</p></div>${icon('server')}</section>
     <section><div><h2>Slim builds</h2><p>Set <code>LOCALKIT_PROFILE=slim</code> before building to leave out the TeX, OCR, FFmpeg, DuckDB, and SQLite engines on low-power hosts. Tools that need one of them say so when they run.</p></div>${icon('zap')}</section>
-    <section><div><h2>Profiles and data</h2><p>Everything user-specific (favorites, presets, history, file copies) lives in browser storage for this origin, scoped by profile. Keep serving the same origin to keep data, or export a profile backup from Settings.</p></div>${icon('lock')}</section>
+    <section><div><h2>Profiles and data</h2><p>Everything user-specific (favorites, presets, history, file copies) lives in browser storage for this origin, scoped by profile. Keep serving the same origin to keep data, or export a profile backup from Settings and import it elsewhere. A backup can include up to ${size(BACKUP_FILES_LIMIT)} of stored files.</p></div>${icon('lock')}</section>
     <section><div><h2>Custom tools</h2><p>Tools you define run arbitrary JavaScript in the page, so they stay off unless the server starts with <code>LOCALKIT_ALLOW_CUSTOM_TOOLS=1</code>. Import definitions from the Custom tools section in Settings.</p></div>${icon('terminal')}</section>
     <section><div><h2>Offline and PWA</h2><p>On localhost or HTTPS, the browser keeps LocalKit for offline use: after the first visit it loads the app, the tools and the Studios in the background (about 25 MB, if there is enough free space). The large engines (TeX, OCR, FFmpeg, DuckDB, HEIC, AVIF) are kept once you have used them. You can install LocalKit as an app from the browser's menu. In browsers that support it, other apps can then share files, links and text to LocalKit.</p></div>${icon('download')}</section>
     <section><div><h2>Behind a proxy</h2><p>Put any reverse proxy in front of the Node server. Let it pass on the original Host header, and set <code>LOCALKIT_PASSWORD</code>, because LocalKit cannot tell visitors apart behind it. Prefer HTTPS or localhost origins when you need camera, microphone, serial, or clipboard APIs.</p></div>${icon('network')}</section>
@@ -2679,9 +2769,9 @@ function openRandomTool() {
 }
 function updateStar(button) {
   const id = button.dataset.star;
-  const saved = state.favorites.includes(id);
-  state.favorites = saved ? state.favorites.filter(value => value !== id) : [id, ...state.favorites];
-  save('favorites', state.favorites);
+  const saved = state.favorites.includes(id), before = state.favorites;
+  state.favorites = saved ? before.filter(value => value !== id) : [id, ...before];
+  if (!save('favorites', state.favorites)) { state.favorites = before; toast('Favorites were not changed. ' + saveProblem()); return; }
   if (!saved) onboardDone('star');
   if (currentRoute()[0] === 'favorites') { render(); return; }
   for (const match of document.querySelectorAll(`[data-star="${id}"]`)) {
@@ -2695,10 +2785,9 @@ function updateStar(button) {
 }
 function onboardDone(key) {
   state.prefs.onboard = { ...(state.prefs.onboard || {}), [key]: true };
-  save('preferences', state.prefs);
+  prefsStored = save('preferences', state.prefs);
 }
-function preference() {
-  save('preferences', state.prefs);
+function showPrefs() {
   applyTheme();
   applyChromePrefs();
   render();
@@ -2712,31 +2801,78 @@ async function applyChromePrefs() {
   } catch { /* wake lock unsupported */ }
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') applyChromePrefs(); });
-function renderStorageInventory() {
+// Which stored files belong to a key.
+function filesOfKey(name) {
+  if (name === 'your-files') return { kind: 'library', start: '' };
+  if (name === 'recent') return { kind: 'recent', start: '' };
+  return name.startsWith('autosave-') ? { kind: 'autosave', start: name.slice(9) + '-' } : null;
+}
+async function renderStorageInventory() {
   const host = document.querySelector('#storage-info');
   if (!host) return;
-  const profileName = currentProfile();
-  const pfx = profileName === 'main' ? 'localkit:' : `localkit:p:${profileName}:`;
-  const entries = Object.keys(localStorage).filter(key => key.startsWith(pfx)).map(key => ({ key, short: key.slice(pfx.length), bytes: (localStorage.getItem(key) || '').length })).sort((a, b) => b.bytes - a.bytes);
+  const [files, leftover] = await Promise.all([storedFiles(), leftoverFiles()]);
+  const copies = state.recent.filter(row => row.saved).map(copyName);
+  const mine = file => file.profile === currentProfile() || (!file.profile && copies.includes(file.name));
+  const bytesOf = list => list.reduce((sum, file) => sum + file.size, 0);
+  const about = list => `${list.length} file${list.length === 1 ? '' : 's'}, ${size(bytesOf(list))}`;
+  const free = files.filter(file => leftover.some(other => other.name === file.name));
+  const entries = profileKeys().map(key => {
+    const short = splitKey(key).name, text = (localStorage.getItem(key) || '').length;
+    const which = filesOfKey(short);
+    const own = which ? files.filter(file => mine(file) && file.kind === which.kind && file.id.startsWith(which.start) && !free.includes(file)) : [];
+    return { key, short, text, own, bytes: text + bytesOf(own) };
+  }).sort((a, b) => b.bytes - a.bytes);
   const total = entries.reduce((sum, entry) => sum + entry.bytes, 0);
-  host.innerHTML = `<p class="muted">${entries.length} keys · ${size(total)} in this profile.</p>` + entries.map(entry => `<div class="storage-row"><span><code>${esc(entry.short)}</code> · ${size(entry.bytes)}</span><button type="button" class="text-button" data-action="delete-storage-key" data-key="${esc(entry.key)}">Delete</button></div>`).join('');
+  host.innerHTML = `<p class="muted">${entries.length} keys · ${size(total)} in the profile “${esc(currentProfile())}”.</p>`
+    + entries.map(entry => `<div class="storage-row"><span><code>${esc(entry.short)}</code> · ${size(entry.text)}${entry.own.length ? ` and ${about(entry.own)}` : ''}</span><button type="button" class="text-button" data-action="delete-storage-key" data-key="${esc(entry.key)}" aria-label="Delete ${esc(entry.short)}">Delete</button></div>`).join('')
+    + (free.length ? `<div class="storage-row"><span>Left-over files that no list shows · ${about(free)}</span><button type="button" class="text-button" data-action="delete-leftover-files" aria-label="Delete left-over files">Delete</button></div>` : '');
 }
-async function purgeHistory(all = false) {
-  if (!confirm(all ? 'Erase LocalKit data saved in this browser?' : 'Clear recent tools and file history?')) return;
+async function clearHistory() {
+  if (!confirm('Clear recent tools and recent files, with their saved copies?')) return;
   state.history = [];
   state.recent = [];
-  if (all) {
-    clearPreferences();
-    state.favorites = [];
-    state.presets = {};
-    state.prefs = { theme: 'dark', remember: true, copies: false, collapsed: false, drafts: true, uiScale: '100', motion: 'auto', defaultTools: {} };
-    state.usage = {};
-  }
   save('history', []);
   save('recent', []);
-  await cachedFile('clear').catch(() => {});
-  preference();
-  toast(all ? 'Local data erased.' : 'History cleared.');
+  const left = await deleteFiles({ profile: currentProfile(), kind: 'recent' }).catch(() => [null]);
+  render();
+  toast(left.length ? 'History cleared, but some saved copies could not be deleted.' : 'History cleared.');
+}
+async function eraseData(everything) {
+  const profile = currentProfile(), profiles = listProfiles();
+  const whose = everything ? `all profiles (${profiles.join(', ')})` : profiles.length > 1 ? `the profile “${profile}”` : 'this browser';
+  if (!confirm(`Erase everything LocalKit stores in ${whose}? This deletes favorites, presets, settings, history, notes, the vault, Your Files, saved copies and Studio projects.${!everything && profiles.length > 1 ? ' Other profiles stay.' : ''} It cannot be undone.`)) return;
+  await finishAutosaves();
+  stopWatching();
+  if (everything || state.prefs.watchName) await watchIdb('delete').catch(() => {});
+  clearPreferences(everything ? null : profile);
+  const left = await deleteFiles(everything ? {} : { profile }).catch(() => [null]);
+  discardAutosaves();
+  announceChange();
+  const message = left.length ? 'Settings and texts were erased, but some stored files could not be deleted. Close other LocalKit tabs and erase again.' : everything ? 'All profiles erased.' : profiles.length > 1 ? `Profile “${profile}” erased.` : 'Local data erased.';
+  // The reload also drops what the page still holds in memory.
+  reloadWith(message);
+}
+async function importProfile(file) {
+  let backup;
+  try { backup = JSON.parse(await file.text()); } catch { throw new Error('That file is not a LocalKit profile.'); }
+  if (backup?.app === 'localkit-backup') {
+    const passphrase = document.querySelector('[data-backup-pass]')?.value || '';
+    if (!passphrase) throw new Error('Enter the backup passphrase above, then import again.');
+    try { backup = JSON.parse(await decryptText(backup, passphrase)); }
+    catch (error) { throw new Error(error.name === 'DecryptError' ? 'Wrong passphrase for that backup.' : 'That backup is damaged and cannot be read.'); }
+  }
+  await finishAutosaves();
+  const result = await restoreBackup(backup), { missing, tooMany } = result;
+  discardAutosaves();
+  announceChange();
+  const files = count => `${count} file${count === 1 ? '' : 's'}`;
+  const without = missingText(missing && `${files(missing)} of Your Files`, result);
+  reloadWith(`Profile imported.${without ? ` The backup does not contain ${without}.` : ''}${tooMany ? ` ${files(tooMany)} did not fit into Your Files, which holds ${LIBRARY_LIMIT}.` : ''}`);
+}
+// Shows the message after the reload.
+function reloadWith(message) {
+  try { sessionStorage.setItem('lk-message', message); } catch { /* no message then */ }
+  location.reload();
 }
 app.addEventListener('click', async event => {
   const pathElement = event.target.closest('[data-path]');
@@ -2763,8 +2899,9 @@ app.addEventListener('click', async event => {
   if (control.dataset.reopen) {
     const entry = state.recent.find(file => file.id === control.dataset.reopen);
     if (!entry) return;
-    const file = entry.saved && await cachedFile('get', entry.id).catch(() => null);
+    const file = await savedCopy(entry);
     navigate(entry.tool, file ? { files: [file] } : {});
+    if (entry.saved && !file) toast(`The saved copy of ${entry.name} is no longer in this browser.`);
   }
   switch (control.dataset.action) {
     case 'search': openSearch(); break;
@@ -2776,8 +2913,7 @@ app.addEventListener('click', async event => {
       const routeId = paneOf(control).item.id;
       const pinned = new Set(state.prefs.pinnedTools || []);
       if (pinned.has(routeId)) pinned.delete(routeId); else pinned.add(routeId);
-      state.prefs.pinnedTools = [...pinned];
-      save('preferences', state.prefs);
+      if (!changePrefs({ pinnedTools: [...pinned] })) break;
       const on = pinned.has(routeId);
       control.setAttribute('aria-pressed', String(on));
       const label = control.querySelector('span');
@@ -2880,14 +3016,12 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'collapse':
-      state.prefs.collapsed = !state.prefs.collapsed;
-      save('preferences', state.prefs);
+      changePrefs({ collapsed: !state.prefs.collapsed }, true);
       document.querySelector('.shell').classList.toggle('collapsed', state.prefs.collapsed);
       break;
     case 'mobile': state.mobileNav = !state.mobileNav; document.querySelector('.shell').classList.toggle('nav-open', state.mobileNav); break;
     case 'theme':
-      state.prefs.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-      save('preferences', state.prefs);
+      changePrefs({ theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' }, true);
       applyTheme();
       control.innerHTML = icon(state.prefs.theme === 'dark' ? 'sun' : 'moon', 18);
       if (currentRoute()[0] === 'settings') document.querySelector('[data-preference="theme"]').value = state.prefs.theme;
@@ -2916,8 +3050,9 @@ app.addEventListener('click', async event => {
       if (!name) break;
       const omitted = omittedSecrets(pane), values = pane.values(), opened = 'input' in values && openedInTool(pane.form);
       if (opened) delete values.input;
-      state.presets[item.id] = { ...(state.presets[item.id] || {}), [name]: values };
-      save('presets', state.presets);
+      const before = state.presets;
+      state.presets = { ...before, [item.id]: { ...(before[item.id] || {}), [name]: values } };
+      if (!save('presets', state.presets)) { state.presets = before; toast('Preset not saved. ' + saveProblem()); break; }
       onboardDone('preset');
       refreshPresets(item.id);
       toast(leftOut('Preset saved', omitted, opened?.file) || 'Preset saved.');
@@ -3011,45 +3146,40 @@ app.addEventListener('click', async event => {
     case 'create-collection': {
       const name = document.querySelector('[data-collection-name]')?.value?.trim();
       if (!name) { toast('Give the collection a name first.'); break; }
-      state.prefs.collections = { ...(state.prefs.collections || {}), [name]: [...state.favorites] };
-      save('preferences', state.prefs);
+      if (!changePrefs({ collections: { ...(state.prefs.collections || {}), [name]: [...state.favorites] } })) break;
       toast(`Collection "${name}" saved from your favorites.`);
       render();
       break;
     }
     case 'delete-collection': {
-      state.prefs.collections = { ...(state.prefs.collections || {}) };
-      delete state.prefs.collections[control.dataset.collectionName];
-      save('preferences', state.prefs);
-      render();
+      const { [control.dataset.collectionName]: removed, ...collections } = state.prefs.collections || {};
+      if (removed && changePrefs({ collections })) render();
       break;
     }
     case 'add-service': {
       const name = document.querySelector('[data-service-name]')?.value?.trim();
       const url = document.querySelector('[data-service-url]')?.value?.trim();
       if (!name || !/^https?:\/\//i.test(url || '')) { toast('Give the service a name and an http(s) URL.'); break; }
-      state.prefs.services = [...(state.prefs.services || []), { name, url }];
-      save('preferences', state.prefs);
+      if (!changePrefs({ services: [...(state.prefs.services || []), { name, url }] })) break;
       toast('Service added.');
+      document.querySelectorAll('[data-service-name], [data-service-url]').forEach(input => { input.value = ''; });
       render();
       break;
     }
     case 'delete-service':
-      state.prefs.services = (state.prefs.services || []).filter((_, index) => index !== Number(control.dataset.serviceIndex));
-      save('preferences', state.prefs);
-      render();
+      if (changePrefs({ services: (state.prefs.services || []).filter((_, index) => index !== Number(control.dataset.serviceIndex)) })) render();
       break;
     case 'onboard-dismiss':
-      state.prefs.onboardDismissed = true;
-      save('preferences', state.prefs);
+      changePrefs({ onboardDismissed: true }, true);
       render();
       break;
     case 'tray-open': {
       const ids = [...document.querySelectorAll('[data-tray-check]:checked')].map(input => input.value);
       if (!ids.length) { toast('Tick at least one saved file first.'); break; }
-      const files = (await Promise.all(ids.map(id => cachedFile('get', id).catch(() => null)))).filter(Boolean);
-      if (!files.length) { toast('Those saved copies are no longer in this browser.'); break; }
-      await intake(files);
+      const files = [];
+      for (const row of state.recent.filter(entry => ids.includes(entry.id))) files.push(await savedCopy(row));
+      if (!files.some(Boolean)) { toast('Those saved copies are no longer in this browser.'); break; }
+      await intake(files.filter(Boolean));
       break;
     }
     case 'save-chain-recipe': {
@@ -3063,8 +3193,7 @@ app.addEventListener('click', async event => {
         const values = enteredValues({ fields: fields.filter(field => field.type !== 'files' && !fed.includes(field)) }, pane.form);
         return storedStep({ id, values: { ...toStep(fields, values), ...freshValues(pane.item) }, kind: 'auto' }, fields);
       });
-      state.prefs.recipes = [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: title, steps, glyph: 'cyan', icon: 'layers' }];
-      save('preferences', state.prefs);
+      if (!changePrefs({ recipes: [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: title, steps, glyph: 'cyan', icon: 'layers' }] })) break;
       toast(`Saved as recipe "${title}". Rename or edit it on the Recipes page.`);
       break;
     }
@@ -3073,16 +3202,13 @@ app.addEventListener('click', async event => {
       const stepIds = [document.querySelector('[data-recipe-step1]')?.value, document.querySelector('[data-recipe-step2]')?.value];
       const kind = document.querySelector('[data-recipe-kind]')?.value === 'files' ? 'files' : 'text';
       if (!title || stepIds.some(id => !byID.has(id))) { toast('Name the recipe and pick two tools.'); break; }
-      state.prefs.recipes = [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: `${byID.get(stepIds[0]).name} → ${byID.get(stepIds[1]).name}`, steps: [{ id: stepIds[0], values: {}, kind: 'auto' }, { id: stepIds[1], values: {}, kind }], glyph: 'cyan', icon: 'layers' }];
-      save('preferences', state.prefs);
+      if (!changePrefs({ recipes: [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: `${byID.get(stepIds[0]).name} → ${byID.get(stepIds[1]).name}`, steps: [{ id: stepIds[0], values: {}, kind: 'auto' }, { id: stepIds[1], values: {}, kind }], glyph: 'cyan', icon: 'layers' }] })) break;
       toast(`Recipe "${title}" saved.`);
       render();
       break;
     }
     case 'delete-recipe':
-      state.prefs.recipes = (state.prefs.recipes || []).filter(r => r.id !== control.dataset.recipeId);
-      save('preferences', state.prefs);
-      render();
+      if (changePrefs({ recipes: (state.prefs.recipes || []).filter(r => r.id !== control.dataset.recipeId) })) render();
       break;
     case 'drop-pipeline': {
       const recipe = allPipelines().find(p => p.id === control.dataset.recipe);
@@ -3114,13 +3240,11 @@ app.addEventListener('click', async event => {
       render();
       break;
     case 'add-watch-rule':
-      state.prefs.watchRules = [...(state.prefs.watchRules || []), { ext: '', action: 'drop' }];
-      save('preferences', state.prefs);
+      changePrefs({ watchRules: [...(state.prefs.watchRules || []), { ext: '', action: 'drop' }] }, true);
       render();
       break;
     case 'delete-watch-rule':
-      state.prefs.watchRules = (state.prefs.watchRules || []).filter((_, i) => i !== Number(control.dataset.ruleIndex));
-      save('preferences', state.prefs);
+      changePrefs({ watchRules: (state.prefs.watchRules || []).filter((_, i) => i !== Number(control.dataset.ruleIndex)) }, true);
       render();
       break;
     case 'import-custom': {
@@ -3136,7 +3260,7 @@ app.addEventListener('click', async event => {
         valid.push({ id: String(entry.id), name: String(entry.name || ''), group: String(entry.group || 'utilities'), description: String(entry.description || ''), fields: Array.isArray(entry.fields) ? entry.fields : [], run: String(entry.run) });
       }
       if (!valid.length) { toast('No valid tool definitions found. Each entry needs an id and a run function.'); break; }
-      save('custom-tools', [...load('custom-tools', []).filter(e => !valid.some(v => v.id === e.id)), ...valid]);
+      if (!save('custom-tools', [...load('custom-tools', []).filter(e => !valid.some(v => v.id === e.id)), ...valid])) { toast('The tools were not imported. ' + saveProblem()); break; }
       toast(`Imported ${valid.length} custom tool${valid.length === 1 ? '' : 's'}. Reloading…`);
       setTimeout(() => location.reload(), 400);
       break;
@@ -3173,8 +3297,7 @@ app.addEventListener('click', async event => {
     }
     case 'palette-theme':
       document.querySelector('#search-dialog')?.close();
-      state.prefs.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-      save('preferences', state.prefs);
+      changePrefs({ theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' }, true);
       applyTheme();
       break;
     case 'palette-export':
@@ -3200,9 +3323,7 @@ app.addEventListener('click', async event => {
       const ext = control.dataset.dropExt;
       const tool = byID.get(control.dataset.dropTool);
       if (ext && tool) {
-        state.prefs.defaultTools = { ...(state.prefs.defaultTools || {}), [ext]: tool.id };
-        save('preferences', state.prefs);
-        toast(`Default for .${ext}: ${tool.name}`);
+        if (changePrefs({ defaultTools: { ...(state.prefs.defaultTools || {}), [ext]: tool.id } })) toast(`Default for .${ext}: ${tool.name}`);
       }
       break;
     }
@@ -3240,7 +3361,8 @@ app.addEventListener('click', async event => {
     case 'create-profile': {
       const name = createProfile(document.querySelector('[data-profile-name]')?.value);
       if (!name) { toast('Use 1–24 letters, numbers or dashes, and not "main".'); break; }
-      setProfile(name);
+      await finishAutosaves();
+      if (!setProfile(name)) { toast('The profile was not created. ' + saveProblem()); break; }
       toast(`Profile "${name}" created. Reloading…`);
       setTimeout(() => location.reload(), 300);
       break;
@@ -3253,25 +3375,36 @@ app.addEventListener('click', async event => {
     case 'export-profile-enc': {
       const passphrase = document.querySelector('[data-backup-pass]')?.value || '';
       if (passphrase.length < 6) { toast('Enter a backup passphrase of at least 6 characters first.'); break; }
-      const profile = {};
-      for (const key of Object.keys(localStorage).filter(key => key.startsWith('localkit:'))) profile[key] = localStorage.getItem(key);
-      const payload = await encryptText(JSON.stringify(profile), passphrase);
-      const url = resultURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = 'localkit-profile.enc.json';
-      link.click();
+      await exportProfile(passphrase);
       break;
     }
     case 'storage-info': renderStorageInventory(); break;
     case 'delete-storage-key': {
-      const key = control.dataset.key;
-      if (!key || !confirm(`Delete everything stored under "${key.replace(/^localkit:(?:p:[^:]*:)?/, '')}"? This cannot be undone.`)) break;
+      const { key } = control.dataset, name = splitKey(key).name;
+      if (!confirm(`Delete everything stored under "${name}"? This cannot be undone.`)) break;
+      const files = filesOfKey(name), rowButtons = () => [...document.querySelectorAll('.storage-row button')], position = rowButtons().indexOf(control);
+      await finishAutosaves();
       localStorage.removeItem(key);
-      renderStorageInventory();
-      toast('Storage key deleted. Reload if the page looks stale.');
+      const left = files ? await deleteFiles({ profile: currentProfile(), ...files }).catch(() => [null]) : [];
+      discardAutosaves(name);
+      announceChange();
+      const part = name === 'preferences' ? 'prefs' : name, fresh = storedState();
+      if (Object.hasOwn(fresh, part)) state[part] = fresh[part];
+      if (name === 'recipe-draft') { recipeDraft = storedDraft(); draftStored = true; }
+      if (part === 'prefs') prefsStored = true;
+      // There may be room now for a setting that could not be stored before.
+      else if (!prefsStored) changePrefs({}, true);
+      if (part === 'prefs' || name === 'custom-tools') showPrefs();
+      await renderStorageInventory();
+      (rowButtons()[position] || rowButtons().at(-1))?.focus();
+      toast(left.length ? `Deleted ${name}, but some of its files could not be deleted.` : files ? `Deleted ${name} and its files.` : `Deleted ${name}.`);
       break;
     }
+    case 'delete-leftover-files':
+      await Promise.all((await leftoverFiles()).map(file => cachedFile('delete', file.name).catch(() => {})));
+      await renderStorageInventory();
+      toast('Left-over files deleted.');
+      break;
     case 'save-drop-rules': {
       const area = document.querySelector('[data-drop-rules]');
       const rules = [];
@@ -3282,8 +3415,8 @@ app.addEventListener('click', async event => {
         if (match && byID.has(match[2])) rules.push({ ext: match[1].toLowerCase().replace(/^\./, ''), tool: match[2] });
         else toast('Skipped invalid rule: ' + trimmed);
       }
-      state.prefs.dropRules = rules;
-      save('preferences', state.prefs);
+      if (!changePrefs({ dropRules: rules })) break;
+      area.defaultValue = area.value;
       toast(`Saved ${rules.length} drop rule(s).`);
       break;
     }
@@ -3346,9 +3479,9 @@ app.addEventListener('click', async event => {
     case 'clear-gallery': {
       const count = loadLibrary().length;
       if (!count || !confirm(`Delete ${count === 1 ? 'the file' : `all ${count} files`} in Your Files? This cannot be undone.`)) break;
-      for (const entry of loadLibrary()) if (entry.blobId) cachedFile('delete', entry.blobId).catch(() => {});
       save('your-files', []);
       save('result-gallery', []);
+      await deleteFiles({ profile: currentProfile(), kind: 'library' }).catch(() => {});
       render();
       break;
     }
@@ -3399,7 +3532,7 @@ app.addEventListener('click', async event => {
         if (committed) return;
         committed = true;
         const name = input.value.trim() || entry.name;
-        save('your-files', loadLibrary().map(e => e.id === id ? { ...e, name } : e));
+        if (!save('your-files', loadLibrary().map(e => e.id === id ? { ...e, name } : e))) toast('Not renamed. ' + saveProblem());
         render();
       };
       input.addEventListener('keydown', e => { if (e.key === 'Enter') commit(); else if (e.key === 'Escape') { committed = true; render(); } });
@@ -3430,8 +3563,9 @@ app.addEventListener('click', async event => {
       } catch (error) { showServerNotice({ text: [error.message] }); }
       break;
     }
-    case 'clear-history': purgeHistory(); break;
-    case 'erase': purgeHistory(true); break;
+    case 'clear-history': clearHistory(); break;
+    case 'erase': eraseData(false); break;
+    case 'erase-all': eraseData(true); break;
   }
 });
 app.addEventListener('change', async ({ target }) => {
@@ -3451,7 +3585,8 @@ app.addEventListener('change', async ({ target }) => {
     return;
   }
   if (target.hasAttribute?.('data-profile-select')) {
-    setProfile(target.value);
+    await finishAutosaves();
+    if (!setProfile(target.value)) { toast('The profile was not changed. ' + saveProblem()); render(); return; }
     toast(`Profile "${target.value}" active. Reloading…`);
     setTimeout(() => location.reload(), 300);
     return;
@@ -3467,41 +3602,30 @@ app.addEventListener('change', async ({ target }) => {
   if (target.id === 'profile-import') {
     const [file] = takeFiles(target);
     if (!file) return;
-    try {
-      let parsed = JSON.parse(await file.text());
-      if (parsed?.app === 'localkit-backup') {
-        const passphrase = document.querySelector('[data-backup-pass]')?.value || '';
-        if (!passphrase) { toast('Enter the backup passphrase above, then import again.'); return; }
-        parsed = JSON.parse(await decryptText(parsed, passphrase));
-      }
-      const profile = parsed;
-      const entries = Object.entries(profile).filter(([key, value]) => key.startsWith('localkit:') && typeof value === 'string');
-      if (!entries.length) throw new Error('No LocalKit data found in that file.');
-      for (const [key, value] of entries) localStorage.setItem(key, value);
-      toast('Profile imported. Reloading…');
-      setTimeout(() => location.reload(), 400);
-    } catch { toast('That profile file could not be imported.'); }
+    try { await importProfile(file); }
+    catch (error) { toast(error.message, 8000); }
+    target.value = '';
     return;
   }
   if (target.hasAttribute?.('data-rule-ext') || target.hasAttribute?.('data-rule-action')) {
-    state.prefs.watchRules = (state.prefs.watchRules || []).map((rule, index) => ({
+    changePrefs({ watchRules: (state.prefs.watchRules || []).map((rule, index) => ({
       ext: document.querySelector(`[data-rule-ext="${index}"]`)?.value.trim().toLowerCase().replace(/^\./, '') || rule.ext || '',
       action: document.querySelector(`[data-rule-action="${index}"]`)?.value || rule.action || 'drop',
-    }));
-    save('preferences', state.prefs);
+    })) }, true);
     return;
   }
   const key = target.dataset.preference;
   if (!key) return;
-  state.prefs[key] = target.type === 'checkbox' ? target.checked : target.value;
-  if ((key === 'copies' || key === 'remember') && !target.checked) {
-    if (key === 'remember') state.prefs.copies = false;
-    state.recent = key === 'remember' ? [] : state.recent.map(row => ({ ...row, saved: false }));
+  const value = target.type === 'checkbox' ? target.checked : target.value;
+  const forget = (key === 'copies' || key === 'remember') && !value;
+  if (forget) {
+    state.recent = key === 'remember' ? [] : state.recent.map(({ copy, ...row }) => ({ ...row, saved: false }));
     save('recent', state.recent);
-    await cachedFile('clear').catch(() => {});
   }
+  changePrefs({ [key]: value, ...(key === 'remember' && !value && { copies: false }) }, true);
+  if (forget) await deleteFiles({ profile: currentProfile(), kind: 'recent' }).catch(() => {});
   if (key === 'notify' && target.checked && 'Notification' in window) Notification.requestPermission().catch(() => {});
-  preference();
+  showPrefs();
 });
 app.addEventListener('input', ({ target }) => {
   if (target.id === 'search-input') { searchIndex = 0; drawSearch(); }
@@ -3704,19 +3828,32 @@ window.addEventListener('hashchange', () => {
   render();
   window.scrollTo(0, 0);
 });
-try {
-  const syncChannel = new BroadcastChannel('localkit-state');
-  syncChannel.addEventListener('message', event => {
-    const { key, profile } = event.data || {};
-    if (!key || profile !== currentProfile()) return;
-    if (key === 'favorites') state.favorites = load('favorites', []);
-    else if (key === 'history') state.history = load('history', []);
-    else if (key === 'recent') state.recent = load('recent', []);
-    else if (key === 'presets') state.presets = load('presets', {});
-    else if (key === 'usage') state.usage = load('usage', {});
-    else if (key === 'preferences') { state.prefs = { ...state.prefs, ...load('preferences', {}) }; applyTheme(); }
-    else return;
+// Shows what another tab has stored. This tab can read a new value once the storage event has come; a message can come
+// before that. '*' stands for an import or for erasing, which can change everything.
+const SHARED_VALUES = ['favorites', 'history', 'recent', 'presets', 'usage', 'preferences'];
+const changedValues = new Set();
+let everythingUntil = 0;
+function takeOver(name) {
+  if (!changedValues.size) setTimeout(() => {
+    const fresh = storedState(), everything = changedValues.has('*');
+    if (everything) { Object.assign(state, fresh); if (draftStored) recipeDraft = storedDraft(); }
+    else for (const value of changedValues) { const part = value === 'preferences' ? 'prefs' : value; state[part] = fresh[part]; }
+    if (everything || changedValues.has('preferences')) applyTheme();
+    changedValues.clear();
     if (currentRoute()[0] !== 'tool') render();
+  }, 50);
+  changedValues.add(name);
+}
+window.addEventListener('storage', ({ key }) => {
+  if (!key?.startsWith('localkit:') || splitKey(key).profile !== currentProfile()) return;
+  if (Date.now() < everythingUntil) takeOver('*');
+  else if (SHARED_VALUES.includes(splitKey(key).name)) takeOver(splitKey(key).name);
+});
+try {
+  new BroadcastChannel('localkit-state').addEventListener('message', ({ data }) => {
+    if (data?.key !== '*' || data.page === pageId) return;
+    everythingUntil = Date.now() + 5000;
+    takeOver('*');
   });
 } catch { /* BroadcastChannel unavailable */ }
 try {
@@ -3731,7 +3868,12 @@ try {
   } catch { /* no saved watch folder */ }
 })();
 render();
-if (secretsRemoved) toast('Passwords and keys are no longer stored. They were removed from your presets and recipes.');
+const news = secretsRemoved ? ['Passwords and keys are no longer stored. They were removed from your presets and recipes.'] : [];
+try {
+  const message = sessionStorage.getItem('lk-message');
+  if (message) { sessionStorage.removeItem('lk-message'); news.unshift(message); }
+} catch { /* no session storage */ }
+if (news.length) toast(news.join(' '), news.join(' ').length > 40 ? 12000 : undefined);
 {
   const query = new URLSearchParams(location.search);
   if (['shared', 'title', 'text', 'url'].some(name => query.has(name))) {

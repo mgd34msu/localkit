@@ -1,0 +1,175 @@
+// Profile backups. A backup is one JSON object that holds every 'localkit:' key with its stored text and, since
+// version 1.2, files: [{ name, type, lastModified, data }] with the stored files in base64. Version 1.1.0 ignores
+// that field, and its own backups have no files.
+import { toBase64, fromBase64 } from './tools/schema.js';
+import { faultIn, usablePart } from './shared/stored.js';
+import { cachedFile, copyName, fileInfo, isStorageFull, LIBRARY_LIMIT, listProfiles, localKitKeys, RECENT_LIMIT, rowsOf, splitKey, storedFiles } from './storage.js';
+
+// More would need over a gigabyte of memory while an encrypted backup is read.
+export const BACKUP_FILES_LIMIT = 50 * 1024 ** 2;
+// Studios whose autosave is useless without its files.
+const FILE_STUDIOS = ['image', 'pdf', 'audio', 'video', 'gif'];
+const parse = text => { try { return JSON.parse(text); } catch { return undefined; } };
+const studioOf = name => name.startsWith('autosave-') ? name.slice(9) : null;
+const ofStudio = (files, profile, studio) => files.filter(file => file.profile === profile && file.kind === 'autosave' && file.id.startsWith(studio + '-'));
+// An empty file belongs only to a row that says so; version 1.1.0 left others behind when a browser could not write.
+const isFileOf = (row, size) => size > 0 || (size === 0 && !row.size);
+// Leaves out files whose content is gone. Video Studio of version 1.1.0 left such files behind.
+async function readableFiles(files) {
+  const blobs = await Promise.all(files.map(({ name }) => cachedFile('get', name).catch(() => null)));
+  return files.filter((_, index) => blobs[index]);
+}
+const bytesOf = files => files.reduce((sum, file) => sum + file.size, 0);
+// What the autosave of a Studio needs from its files: the whole 'project', the 'picture' of a design, or nothing.
+function needsFiles(studio, text) {
+  const state = parse(text);
+  if (FILE_STUDIOS.includes(studio) || state?.inFile) return 'project';
+  return state?.hasSubject ? 'picture' : '';
+}
+
+// Returns { profile, left }. `left` counts the stored files, and names the Studio projects and pictures, that are not
+// in the backup.
+export async function createBackup(withFiles = true) {
+  const profile = {}, files = [], left = { files: 0, projects: [], pictures: [] };
+  const stored = await readableFiles(await storedFiles());
+  const byName = new Map(stored.map(file => [file.name, file]));
+  let room = BACKUP_FILES_LIMIT;
+  // Adds all of the files or none of them.
+  const add = async group => {
+    const bytes = bytesOf(group);
+    if (!withFiles || !group.length || bytes > room) return false;
+    const read = [];
+    for (const { name } of group) {
+      const blob = await cachedFile('get', name).catch(() => null);
+      if (!blob) return false;
+      read.push({ name, type: blob.type, lastModified: blob.lastModified, data: toBase64(new Uint8Array(await blob.arrayBuffer())) });
+    }
+    room -= bytes;
+    files.push(...read);
+    return true;
+  };
+  const keys = localKitKeys().map(key => ({ key, ...splitKey(key) })).filter(({ key, name }) => {
+    const text = localStorage.getItem(key), value = parse(text);
+    // An import refuses damaged data, so it does not go into a backup.
+    const usable = faultIn(name, value) ? usablePart(name, value) : value;
+    if (usable === undefined || faultIn(name, usable)) return false;
+    profile[key] = usable === value ? text : JSON.stringify(usable);
+    return true;
+  });
+  for (const { key, name, profile: owner } of keys.filter(entry => studioOf(entry.name))) {
+    const studio = studioOf(name), group = ofStudio(stored, owner, studio), needed = needsFiles(studio, profile[key]);
+    if (!needed || await add(group)) continue;
+    // A design keeps the note that it had a picture, so that the import can say what is missing, and the size of the
+    // picture, so that the import can recognise it.
+    if (needed === 'project') delete profile[key];
+    else profile[key] = JSON.stringify({ ...parse(profile[key]), pictureSize: bytesOf(group) });
+    if (group.length) left[needed + 's'].push(studio);
+  }
+  for (const { key, profile: owner } of keys.filter(entry => entry.name === 'your-files')) {
+    const rows = [];
+    for (const row of rowsOf('your-files', owner)) {
+      const file = byName.get(row.blobId), usable = isFileOf(row, file?.size);
+      if (row.text != null || (usable && await add([file]))) rows.push(row);
+      else if (usable) left.files++;
+    }
+    profile[key] = JSON.stringify(rows);
+  }
+  for (const { key, profile: owner } of keys.filter(entry => entry.name === 'recent')) {
+    const rows = [];
+    for (const { copy, ...row } of rowsOf('recent', owner)) {
+      const file = row.saved && byName.get(copy || row.id);
+      if (file && await add([file])) rows.push(copy ? { ...row, copy } : row);
+      else { rows.push({ ...row, saved: false }); if (file) left.files++; }
+    }
+    profile[key] = JSON.stringify(rows);
+  }
+  if (files.length) profile.files = files;
+  return { profile, left };
+}
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+// Rows that are already here stay. Imported rows fill the list up to its limit.
+function mergeRows(local, imported, limit) {
+  const here = new Set(local.map(row => row.id)), newer = new Map(imported.map(row => [row.id, row]));
+  const kept = local.map(row => newer.get(row.id) || row), added = imported.filter(row => !here.has(row.id));
+  return [...kept, ...added.slice(0, Math.max(0, limit - kept.length))].sort((a, b) => (b.time || 0) - (a.time || 0));
+}
+
+// Checks a whole backup first and then stores it. If anything cannot be stored, everything is put back and an
+// error is thrown. Returns { missing, projects, pictures, tooMany }: how many files and which Studio projects and
+// pictures were not in the backup, and how many files did not fit into the list of Your Files.
+export async function restoreBackup(backup) {
+  const entries = Object.entries(isObject(backup) ? backup : {})
+    .filter(([key, value]) => key.startsWith('localkit:') && typeof value === 'string' && value !== 'undefined')
+    .map(([key, value]) => ({ key, value, content: parse(value), ...splitKey(key) }));
+  if (!entries.length) throw new Error('That file is not a LocalKit profile.');
+  for (const { name, content } of entries) {
+    const fault = content === undefined ? `"${name}" is not readable` : faultIn(name, content);
+    if (fault) throw new Error(`That profile file is damaged: ${fault}. Nothing was imported.`);
+  }
+  const attached = backup.files ?? [];
+  if (!Array.isArray(attached) || !attached.every(file => typeof file?.name === 'string' && typeof file.data === 'string')) throw new Error('That profile file is damaged: its stored files are not readable. Nothing was imported.');
+  const files = new Map(attached.map(file => [file.name, { ...file, ...fileInfo(file.name) }]));
+  const stored = await storedFiles(), here = new Map((await readableFiles(stored)).map(file => [file.name, file.size]));
+  const values = new Map(), names = new Set(), replaced = [], result = { missing: 0, projects: [], pictures: [], tooMany: 0 };
+  for (const { key, name, value, content, profile } of entries) {
+    const studio = studioOf(name);
+    if (name === 'profiles' && !profile) values.set(key, JSON.stringify([...new Set([...listProfiles(), ...(content || [])])]));
+    else if (studio) {
+      const own = ofStudio([...files.values()], profile, studio), old = ofStudio(stored, profile, studio);
+      const missing = own.length ? '' : needsFiles(studio, value);
+      own.forEach(file => names.add(file.name));
+      if (missing) result[missing + 's'].push(studio);
+      if (missing === 'project') continue;
+      // The picture of the design stays when this browser still has it. Backups of version 1.1.0 name only its file.
+      const { pictureSize, ...design } = content || {};
+      const local = parse(localStorage.getItem(key));
+      const keepsPicture = missing === 'picture' && old.length > 0 && Boolean(local?.hasSubject)
+        && (pictureSize ? bytesOf(old) === pictureSize : local.state?.subjectName === design.state?.subjectName);
+      if (!keepsPicture) replaced.push(...old);
+      values.set(key, missing ? JSON.stringify({ ...design, hasSubject: keepsPicture }) : value);
+    } else if (name === 'your-files') {
+      const listed = content || [], readable = listed.filter(row => row.text != null || files.has(row.blobId) || isFileOf(row, here.get(row.blobId)));
+      const rows = mergeRows(rowsOf(name, profile), readable, LIBRARY_LIMIT);
+      result.tooMany += readable.filter(row => !rows.includes(row)).length;
+      result.missing += listed.length - readable.length;
+      rows.forEach(row => files.has(row.blobId) && names.add(row.blobId));
+      values.set(key, JSON.stringify(rows));
+    } else if (name === 'recent') {
+      const local = rowsOf(name, profile);
+      // A copy that is already in this browser stays, whatever the backup says about that file.
+      const copies = new Map(local.filter(row => row.saved && isFileOf(row, here.get(copyName(row)))).map(row => [row.id, copyName(row)]));
+      const rows = (content || []).map(({ copy, ...row }) => {
+        const file = copies.get(row.id) || copy || row.id;
+        return copies.has(row.id) || (row.saved && (files.has(file) || isFileOf(row, here.get(file)))) ? { ...row, saved: true, copy: file } : { ...row, saved: false };
+      });
+      const merged = mergeRows(local, rows, RECENT_LIMIT);
+      merged.forEach(row => row.saved && !copies.has(row.id) && files.has(copyName(row)) && names.add(copyName(row)));
+      values.set(key, JSON.stringify(merged));
+    } else values.set(key, value);
+  }
+  let blobs;
+  try { blobs = [...names].map(name => [name, new Blob([fromBase64(files.get(name).data)], { type: String(files.get(name).type || '') })]); }
+  catch { throw new Error('That profile file is damaged: its stored files are not readable. Nothing was imported.'); }
+
+  const oldFiles = new Map(), oldValues = new Map([...values.keys()].map(key => [key, localStorage.getItem(key)]));
+  const writeValues = map => {
+    for (const key of map.keys()) localStorage.removeItem(key);
+    for (const [key, value] of map) if (value != null) localStorage.setItem(key, value);
+  };
+  try {
+    for (const [name, blob] of blobs) {
+      const old = here.has(name) && await cachedFile('get', name);
+      oldFiles.set(name, old && new Blob([await old.arrayBuffer()], { type: old.type }));
+      await cachedFile('put', name, blob);
+    }
+    writeValues(values);
+  } catch (error) {
+    writeValues(oldValues);
+    for (const [name, old] of oldFiles) await (old ? cachedFile('put', name, old) : cachedFile('delete', name)).catch(() => {});
+    throw new Error(isStorageFull(error) ? 'Browser storage does not have enough space for this backup. Nothing was imported.' : 'This browser could not store the backup. Nothing was imported.');
+  }
+  // Files of Studio projects that the backup has replaced.
+  await Promise.all(replaced.filter(file => !names.has(file.name)).map(file => cachedFile('delete', file.name).catch(() => {})));
+  return result;
+}

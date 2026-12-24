@@ -8,7 +8,7 @@
 // documents zipped), JSON spec save/load, and undo history over the spec.
 import { documentPDF, brandFrom } from './tools/business.js';
 import { packageFiles } from './tools/files.js';
-import { load, save } from './storage.js';
+import { load, save, saveProblem } from './storage.js';
 import { makeAutosaver } from './autosave.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
 import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
@@ -470,7 +470,7 @@ export function mountDocumentStudio(host) {
     }
   };
   $('[data-preview]').addEventListener('click', renderPreviewPdf);
-  $('[data-save-spec]').addEventListener('click', () => { save('document-studio-spec', collectSpec()); say('Document saved in this browser profile.'); });
+  $('[data-save-spec]').addEventListener('click', () => { say(save('document-studio-spec', collectSpec()) ? 'Document saved in this browser profile.' : 'The document was not saved. ' + saveProblem()); });
   $('[data-load-spec]').addEventListener('click', () => {
     const spec = load('document-studio-spec', null);
     if (!spec) { say('No saved document in this profile yet.'); return; }

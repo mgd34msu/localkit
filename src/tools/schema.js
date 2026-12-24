@@ -36,7 +36,10 @@ export function toBase64(bytes) {
   return btoa(binary);
 }
 export function fromBase64(input) {
-  return Uint8Array.from(atob(input.trim().replace(/^data:[^,]*,/, '').replace(/-/g, '+').replace(/_/g, '/')), value => value.charCodeAt(0));
+  const binary = atob(input.trim().replace(/^data:[^,]*,/, '').replace(/-/g, '+').replace(/_/g, '/'));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 export const base64url = bytes => toBase64(bytes).replace(/=+$/, '').replaceAll('+', '-').replaceAll('/', '_');
 export const basename = name => name.replace(/\.[^.]+$/, '');

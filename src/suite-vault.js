@@ -2,8 +2,12 @@
 // encrypted files, and a keyring (Ed25519 with RSA fallback, sign/verify).
 // The whole vault is a single AES-GCM encrypted JSON blob in the profile
 // storage (encryptText from storage.js). Auto-locks after 5 idle minutes.
-import { load, save, encryptText, decryptText } from './storage.js';
+import { load, save, saveProblem, encryptText, decryptText } from './storage.js';
+import { ed25519Keys, ed25519Sign, ed25519Verify, hmac, needsSecurePage, requireWebCrypto } from './shared/crypto.js';
 import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+// The encrypted vault when it did not fit into browser storage. It stays here until the page closes, so that it
+// can still be unlocked, downloaded, or stored once there is space.
+let unsaved = null;
 const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
 const b64encode = buf => { const bytes = new Uint8Array(buf); let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
 const b64decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -61,12 +65,13 @@ const base32Decode = s => {
 };
 const totpCode = async (secret, at = Date.now()) => {
   const key = base32Decode(secret);
+  // HMAC would accept it and give a code that belongs to no account.
+  if (!key.length) throw new Error('empty secret');
   const counter = Math.floor(at / 1000 / 30);
   const msg = new DataView(new ArrayBuffer(8));
   msg.setUint32(0, Math.floor(counter / 2 ** 32));
   msg.setUint32(4, counter >>> 0);
-  const cryptoKey = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
-  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, msg.buffer));
+  const sig = await hmac('SHA-1', key, msg.buffer);
   const offset = sig[19] & 0x0f;
   const code = ((sig[offset] & 0x7f) << 24) | (sig[offset + 1] << 16) | (sig[offset + 2] << 8) | sig[offset + 3];
   return String(code % 1000000).padStart(6, '0');
@@ -150,7 +155,7 @@ export function mountVaultSuite(host) {
             <div>
               <div class="widget-controls">
                 <label>Add file <input type="file" data-add-file></label>
-                <span class="muted">Files up to about 2 MB fit comfortably in the vault blob.</span>
+                <span class="muted">Up to 2 MB per file and about 2.5 MB for the whole vault.</span>
               </div>
             </div>
             <div data-file-list></div>
@@ -198,6 +203,7 @@ export function mountVaultSuite(host) {
           <label>Master password <input type="password" data-new-master autocomplete="new-password"></label>
           <label>Confirm <input type="password" data-confirm-master autocomplete="new-password"></label>
         </div>
+        <p data-dialog-note></p>
         <div class="create-actions">
           <button type="button" class="button ghost-button" data-create-cancel>Cancel</button>
           <button type="button" class="button primary-button" data-create>Create vault</button>
@@ -212,6 +218,7 @@ export function mountVaultSuite(host) {
           <label>New master password <input type="password" data-change-new autocomplete="new-password"></label>
           <label>Confirm <input type="password" data-change-confirm autocomplete="new-password"></label>
         </div>
+        <p data-dialog-note></p>
         <div class="create-actions">
           <button type="button" class="button ghost-button" data-change-cancel>Cancel</button>
           <button type="button" class="button primary-button" data-change-go>Change password</button>
@@ -252,7 +259,8 @@ export function mountVaultSuite(host) {
   const $ = sel => host.querySelector(sel);
   const $$ = sel => [...host.querySelectorAll(sel)];
   const status = host.querySelector('[role=status]');
-  const say = text => { status.textContent = text; };
+  // The dialogs cover the status line, so an open dialog shows the message too.
+  const say = text => { status.textContent = text; $$('[data-dialog-note]').forEach(note => { note.textContent = text; }); };
   const links = fileLinks();
   let vault = null; // { label, entries, files, keys }
   let master = null;
@@ -260,11 +268,27 @@ export function mountVaultSuite(host) {
   let totpTimer = null;
   let selectedEntryId = null;
   let undoStack = [], redoStack = [];
-  const hasVault = () => Boolean(load('vault-suite-blob', null));
-  const persist = async () => {
-    if (!vault || !master) return;
-    const payload = await encryptText(JSON.stringify(vault), master);
-    save('vault-suite-blob', payload);
+  const hasVault = () => Boolean(currentBlob());
+  let saving = Promise.resolve(true), notStored = '';
+  const currentBlob = () => unsaved || load('vault-suite-blob', null);
+  // Saves run in order. Returns false, and says why in notStored, when the vault could not be stored.
+  const persist = () => {
+    if (!vault || !master) return Promise.resolve(false);
+    const text = JSON.stringify(vault), password = master;
+    saving = saving.then(async () => {
+      const payload = await encryptText(text, password).catch(() => null);
+      if (!payload) { notStored = 'The vault could not be encrypted. Reload the page and try again.'; return false; }
+      const stored = save('vault-suite-blob', payload);
+      unsaved = stored ? null : payload;
+      notStored = stored ? '' : saveProblem();
+      return stored;
+    });
+    return saving;
+  };
+  // Reports success only when the vault was stored.
+  const persistAndSay = async text => {
+    if (!await persist()) say(notStored + (unsaved ? ' Your last changes are kept only until this page closes. Download an encrypted backup, or free up space in Settings under Browser storage.' : ''));
+    else if (text && vault) say(text);
   };
   const snapshot = () => vault ? JSON.stringify(vault) : '';
   function syncUndoButtons() {}
@@ -283,18 +307,16 @@ export function mountVaultSuite(host) {
     redoStack.push(snapshot());
     vault = JSON.parse(undoStack.pop());
     if (!vault.entries.some(e => e.id === selectedEntryId)) selectedEntryId = vault.entries[0]?.id || null;
-    await persist();
     renderEntries(); renderFiles(); renderKeys(); renderTotp(); syncSummary();
-    say('Undone. The vault was re-saved.');
+    await persistAndSay('Undone. The vault was re-saved.');
   }
   async function redo() {
     if (!vault || !redoStack.length) { say('Nothing to redo.'); return; }
     undoStack.push(snapshot());
     vault = JSON.parse(redoStack.pop());
     if (!vault.entries.some(e => e.id === selectedEntryId)) selectedEntryId = vault.entries[0]?.id || null;
-    await persist();
     renderEntries(); renderFiles(); renderKeys(); renderTotp(); syncSummary();
-    say('Redone. The vault was re-saved.');
+    await persistAndSay('Redone. The vault was re-saved.');
   }
   const armLock = () => {
     clearTimeout(lockTimer);
@@ -343,28 +365,32 @@ export function mountVaultSuite(host) {
     say('Vault unlocked. ' + vault.entries.length + ' entries, ' + vault.files.length + ' files, ' + vault.keys.length + ' keys.');
   };
   $('[data-unlock]').addEventListener('click', async () => {
-    const blob = load('vault-suite-blob', null);
+    await saving;
+    const blob = currentBlob();
     if (!blob) { say('No vault exists yet. Create one below.'); return; }
     const password = $('[data-master]').value;
     if (!password) { say('Type the master password.'); return; }
     try {
       const text = await decryptText(blob, password);
+      if (unsaved && save('vault-suite-blob', unsaved)) unsaved = null;
       openVault(JSON.parse(text), password);
-    } catch { say('Wrong master password.'); }
+    } catch (error) { say(error.name === 'DecryptError' ? 'Wrong master password.' : 'The stored vault is damaged and cannot be read. Import a backup to replace it.'); }
   });
   $('[data-master]').addEventListener('keydown', e => { if (e.key === 'Enter') $('[data-unlock]').click(); });
   onFiles($('[data-import-backup]'), async ([file]) => {
     try {
       const payload = JSON.parse(await file.text());
       if (payload?.app !== 'localkit-backup') throw new Error('not a backup');
-      save('vault-suite-blob', payload);
+      if (!save('vault-suite-blob', payload)) { say('The backup was not imported. ' + saveProblem()); return; }
+      unsaved = null;
       showVaultState();
       say('Backup imported. Unlock with its master password.');
     } catch { say('That file is not a LocalKit encrypted backup.'); }
   });
   const doLock = () => lockNow('Locked.');
   const doBackup = async () => {
-    const blob = load('vault-suite-blob', null);
+    await saving;
+    const blob = currentBlob();
     if (!blob) { say('Nothing to export.'); return; }
     const name = backupName();
     const link = links.link(new Blob([JSON.stringify(blob, null, 2)], { type: 'application/json' }), name);
@@ -415,9 +441,9 @@ export function mountVaultSuite(host) {
           const s = strengthOf(input.value);
           strengthEl.textContent = `${s.bits} bits · ${s.label}`;
         }
-        await persist();
         renderTotp();
         syncSummary();
+        await persistAndSay();
       }));
       const strengthEl = card.querySelector('[data-strength]');
       if (strengthEl && entry.password) {
@@ -434,19 +460,17 @@ export function mountVaultSuite(host) {
       card.querySelector('[data-gen-for]')?.addEventListener('click', async () => {
         pushHistory();
         entry.password = generatePassword({ length: Number($('[data-gen-length]').value) || 20, symbols: $('[data-gen-symbols]').checked, memorable: $('[data-gen-memorable]').checked });
-        await persist();
         renderEntries();
-        say('New password generated for ' + entry.title + '.');
+        await persistAndSay('New password generated for ' + entry.title + '.');
       });
       card.querySelector('[data-del-entry]')?.addEventListener('click', async () => {
         pushHistory();
         vault.entries = vault.entries.filter(e => e.id !== entry.id);
         if (selectedEntryId === entry.id) selectedEntryId = vault.entries[0]?.id || null;
-        await persist();
         renderEntries();
         renderTotp();
         syncSummary();
-        say('Entry deleted.');
+        await persistAndSay('Entry deleted.');
       });
     });
   };
@@ -457,10 +481,9 @@ export function mountVaultSuite(host) {
     const entry = { id: uid(), title: 'New entry', username: '', password: '', url: '', category: '', notes: '', totpSecret: '' };
     vault.entries.unshift(entry);
     selectedEntryId = entry.id;
-    await persist();
     renderEntries();
     syncSummary();
-    say('Entry added.');
+    await persistAndSay('Entry added.');
   });
   const runGenerator = () => {
     const pw = generatePassword({ length: Number($('[data-gen-length]').value) || 20, symbols: $('[data-gen-symbols]').checked, memorable: $('[data-gen-memorable]').checked });
@@ -479,9 +502,8 @@ export function mountVaultSuite(host) {
     const pw = $('[data-gen-out]').value || runGenerator();
     pushHistory();
     target.password = pw;
-    await persist();
     renderEntries();
-    say('Password for ' + target.title + ' set from the generator.');
+    await persistAndSay('Password for ' + target.title + ' set from the generator.');
   });
   const renderTotp = async () => {
     const box = $('[data-totp-list]');
@@ -514,51 +536,51 @@ export function mountVaultSuite(host) {
     host.querySelectorAll('[data-file-del]').forEach(btn => btn.addEventListener('click', async () => {
       pushHistory();
       vault.files = vault.files.filter(x => x.id !== btn.dataset.fileDel);
-      await persist();
       renderFiles();
       syncSummary();
-      say('File removed from vault.');
+      await persistAndSay('File removed from vault.');
     }));
   };
   onFiles($('[data-add-file]'), async ([file]) => {
     if (!vault) return;
-    if (file.size > 2 * 1024 * 1024) { say('File is over 2 MB. The vault blob holds small files comfortably.'); return; }
+    if (file.size > 2 * 1024 * 1024) { say('File is over 2 MB. The vault only holds small files.'); return; }
     pushHistory();
     const data = b64encode(await file.arrayBuffer());
-    vault.files.push({ id: uid(), name: file.name, type: file.type || 'application/octet-stream', data });
-    await persist();
+    const added = { id: uid(), name: file.name, type: file.type || 'application/octet-stream', data };
+    vault.files.push(added);
+    const stored = await persist();
+    const why = notStored;
+    if (!vault) return;
+    // Keep a file that does not fit out of the vault, or nothing entered after it could be stored either.
+    if (!stored) { vault.files = vault.files.filter(f => f.id !== added.id); undoStack.pop(); }
     renderFiles();
     syncSummary();
-    say('Stored ' + file.name + ' in the vault.');
+    if (stored) say('Stored ' + file.name + ' in the vault.');
+    else await persistAndSay(`${file.name} was not added. ${why}`);
   });
-  const importPublic = async (entry) => {
-    if (entry.type === 'Ed25519') return crypto.subtle.importKey('raw', b64decode(entry.publicKey), { name: 'Ed25519' }, false, ['verify']);
-    return crypto.subtle.importKey('spki', b64decode(entry.publicKey), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+  // Version 1.1.0 made RSA keys in browsers whose Web Crypto had no Ed25519.
+  const rsa = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+  const signWith = async (entry, message) => {
+    if (entry.type === 'Ed25519') return ed25519Sign(b64decode(entry.privateKey), message);
+    const subtle = requireWebCrypto();
+    return subtle.sign(rsa.name, await subtle.importKey('pkcs8', b64decode(entry.privateKey), rsa, false, ['sign']), new TextEncoder().encode(message));
   };
-  const importPrivate = async (entry) => {
-    if (entry.type === 'Ed25519') return crypto.subtle.importKey('pkcs8', b64decode(entry.privateKey), { name: 'Ed25519' }, false, ['sign']);
-    return crypto.subtle.importKey('pkcs8', b64decode(entry.privateKey), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const verifyWith = async (entry, signature, message) => {
+    if (entry.type === 'Ed25519') return ed25519Verify(b64decode(entry.publicKey), signature, message);
+    const subtle = requireWebCrypto();
+    return subtle.verify(rsa.name, await subtle.importKey('spki', b64decode(entry.publicKey), rsa, false, ['verify']), signature, new TextEncoder().encode(message));
   };
   $('[data-gen-key]').addEventListener('click', async () => {
     if (!vault) return;
     const name = $('[data-key-name]').value.trim() || 'Signing key';
     try {
-      let pair, type = 'Ed25519', pub;
-      try {
-        pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
-        pub = b64encode(await crypto.subtle.exportKey('raw', pair.publicKey));
-      } catch {
-        pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) }, true, ['sign', 'verify']);
-        type = 'RSA-2048';
-        pub = b64encode(await crypto.subtle.exportKey('spki', pair.publicKey));
-      }
-      const priv = b64encode(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
+      const { publicKey, privateKey } = await ed25519Keys();
+      if (!vault) return;
       pushHistory();
-      vault.keys.push({ id: uid(), name, type, publicKey: pub, privateKey: priv, createdAt: new Date().toISOString() });
-      await persist();
+      vault.keys.push({ id: uid(), name, type: 'Ed25519', publicKey: b64encode(publicKey), privateKey: b64encode(privateKey), createdAt: new Date().toISOString() });
       renderKeys();
       syncSummary();
-      say('Generated ' + type + ' key: ' + name + '. The private key stays inside the encrypted vault.');
+      await persistAndSay('Generated Ed25519 key: ' + name + '. The private key stays inside the encrypted vault.');
     } catch { say('Key generation failed in this browser.'); }
   });
   const renderKeys = () => {
@@ -575,10 +597,9 @@ export function mountVaultSuite(host) {
     host.querySelectorAll('[data-key-del]').forEach(btn => btn.addEventListener('click', async () => {
       pushHistory();
       vault.keys = vault.keys.filter(x => x.id !== btn.dataset.keyDel);
-      await persist();
       renderKeys();
       syncSummary();
-      say('Key deleted.');
+      await persistAndSay('Key deleted.');
     }));
   };
   $('[data-sign]').addEventListener('click', async () => {
@@ -587,11 +608,9 @@ export function mountVaultSuite(host) {
     if (!keyEntry) { say('Generate a key first.'); return; }
     if (!message) { say('Type a message to sign.'); return; }
     try {
-      const priv = await importPrivate(keyEntry);
-      const sig = await crypto.subtle.sign(priv.algorithm.name, priv, new TextEncoder().encode(message));
-      $('[data-sign-out]').value = b64encode(sig);
+      $('[data-sign-out]').value = b64encode(await signWith(keyEntry, message));
       say('Signed with ' + keyEntry.name + ' (' + keyEntry.type + ').');
-    } catch { say('Signing failed.'); }
+    } catch (error) { say(error.message === needsSecurePage ? 'RSA keys: ' + needsSecurePage : 'Signing failed.'); }
   });
   $('[data-verify]').addEventListener('click', async () => {
     const keyEntry = vault?.keys[vault.keys.length - 1];
@@ -600,16 +619,15 @@ export function mountVaultSuite(host) {
     const out = $('[data-verify-out]');
     if (!keyEntry) { out.textContent = 'Generate a key first.'; return; }
     try {
-      const pub = await importPublic(keyEntry);
-      const valid = await crypto.subtle.verify(pub.algorithm.name, pub, b64decode(sigB64), new TextEncoder().encode(message));
+      const valid = await verifyWith(keyEntry, b64decode(sigB64), message);
       out.textContent = valid ? 'Signature VALID for ' + keyEntry.name + '.' : 'Signature does not match.';
-    } catch { out.textContent = 'Verification error (bad signature encoding?).'; }
+    } catch (error) { out.textContent = error.message === needsSecurePage ? 'RSA keys: ' + needsSecurePage : 'Verification error (bad signature encoding?).'; }
   });
 
 
   // dialogs
   const createDialog = makeDialog($('[data-create-backdrop]'), { closer: '[data-create-cancel]', first: '[data-new-label]' });
-  const openCreate = () => { if (hasVault()) { say('A vault already exists. Unlock it, or import a backup over it on the lock screen.'); return; } createDialog.open(); };
+  const openCreate = () => { if (hasVault()) { say('A vault already exists. Unlock it, or import a backup over it on the lock screen.'); return; } say(''); createDialog.open(); };
   const closeCreate = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreate);
   $('[data-create]').addEventListener('click', async () => {
@@ -620,7 +638,7 @@ export function mountVaultSuite(host) {
     if (hasVault()) { say('A vault already exists. Unlock it, or import a backup over it below.'); return; }
     vault = { label: $('[data-new-label]').value.trim(), entries: [], files: [], keys: [] };
     master = password;
-    await persist();
+    if (!await persist()) { vault = null; master = null; unsaved = null; say('The vault was not created. ' + notStored); return; }
     $('[data-new-master]').value = '';
     $('[data-confirm-master]').value = '';
     closeCreate();
@@ -628,7 +646,7 @@ export function mountVaultSuite(host) {
     showVaultState();
   });
   const changeDialog = makeDialog($('[data-change-backdrop]'), { closer: '[data-change-cancel]', first: '[data-change-new]' });
-  const openChange = () => { if (!vault) { say('Unlock the vault first.'); return; } changeDialog.open(); };
+  const openChange = () => { if (!vault) { say('Unlock the vault first.'); return; } say(''); changeDialog.open(); };
   const closeChange = changeDialog.close;
   $('[data-change-pw-open]').addEventListener('click', openChange);
   $('[data-change-go]').addEventListener('click', async () => {
@@ -637,8 +655,9 @@ export function mountVaultSuite(host) {
     const confirm = $('[data-change-confirm]').value;
     if (password.length < 8) { say('New master password needs at least 8 characters.'); return; }
     if (password !== confirm) { say('Passwords do not match.'); return; }
+    const previous = master, kept = unsaved;
     master = password;
-    await persist();
+    if (!await persist()) { if (vault) master = previous; unsaved = kept; say('The master password was not changed. ' + notStored); return; }
     $('[data-change-new]').value = '';
     $('[data-change-confirm]').value = '';
     closeChange();
@@ -660,9 +679,8 @@ export function mountVaultSuite(host) {
       pushHistory();
       vault.entries = vault.entries.filter(e => e.id !== target.id);
       selectedEntryId = vault.entries[0]?.id || null;
-      await persist();
       renderEntries(); renderTotp(); syncSummary();
-      say('Entry deleted.');
+      await persistAndSay('Entry deleted.');
     }
     else if (act === 'gen-run') runGenerator();
     else if (act === 'gen-copy') $('[data-gen-copy]').click();
