@@ -1464,7 +1464,7 @@ export const checks = [
         const page = await session.openTool(tool);
         if (file) {
           await page.locator(input).setInputFiles(join(folder, file));
-          await says(page, /^(?:Loaded|Added|Imported|Opened|Subject loaded|\d+ frames)/);
+          await says(page, /^(?:Loaded|Added|Imported|Opened|Subject loaded|\d+ frames?)/);
         }
         await page.waitForTimeout(700);
         for (const action of exports.filter(Boolean)) {

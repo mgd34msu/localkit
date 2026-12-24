@@ -1,6 +1,8 @@
 import { canvasOf, imageBlob } from './tools/images.js';
 import { drawFiltered, drawSmooth } from './shared/canvas.js';
 import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf, videoArgs } from './shared/media.js';
+import { gifColors, hasClearPixels, isGif, LONGEST_DELAY, MOST_REPEATS, readGif, SHORTEST_DELAY, shownDelay } from './shared/gif.js';
+import { breather } from './shared/pdf-text.js';
 import { download, localDate, localDateTime } from './tools/schema.js';
 import { changeStored, currentProfile, load, save, saveProblem, encryptText, decryptText, watchStored } from './storage.js';
 import { canvasFile, makeAutosaver, prepareAutosave, saveSoon, stopAutosave } from './autosave.js';
@@ -2916,37 +2918,6 @@ function mountColorblind(host) {
   select.addEventListener('change', draw);
   return () => { openPicture.close(); sourceImage?.close?.(); sourceImage = null; };
 }
-function parseGifDelays(bytes) {
-  const delays = [];
-  if (bytes[0] !== 0x47 || bytes[1] !== 0x49 || bytes[2] !== 0x46) return delays;
-  let pos = 13;
-  const packed = bytes[10];
-  if (packed & 0x80) pos += 3 * 2 ** ((packed & 0x07) + 1);
-  const skipSubBlocks = () => { while (pos < bytes.length) { const size = bytes[pos++]; if (!size) break; pos += size; } };
-  let pendingDelay = 100;
-  while (pos < bytes.length) {
-    const marker = bytes[pos++];
-    if (marker === 0x3b) break;
-    if (marker === 0x21) {
-      const label = bytes[pos++];
-      if (label === 0xf9) {
-        const size = bytes[pos++];
-        if (size >= 3) pendingDelay = Math.max(10, (bytes[pos + 1] | (bytes[pos + 2] << 8)) * 10);
-        pos += size;
-        skipSubBlocks();
-      } else skipSubBlocks();
-    } else if (marker === 0x2c) {
-      pos += 8;
-      const ipacked = bytes[pos++];
-      if (ipacked & 0x80) pos += 3 * 2 ** ((ipacked & 0x07) + 1);
-      pos++;
-      skipSubBlocks();
-      delays.push(pendingDelay);
-      pendingDelay = 100;
-    } else break;
-  }
-  return delays;
-}
 function mountGifEditor(host) {
   host.innerHTML = `<div class="widget-panel gif-editor gif-studio">
     <div class="editor-menubar" data-menubar>
@@ -2966,7 +2937,7 @@ function mountGifEditor(host) {
       <button type="button" class="button primary-button" data-export>Export GIF</button>
     </div>
     <div class="editor-contextbar">
-      <button type="button" class="button secondary-button" data-playpause>Pause</button>
+      <button type="button" class="button secondary-button" data-playpause>Play</button>
       <span data-export-link></span>
     </div>
     <p role="status">Open a GIF to edit its frames, or add still images to build one.</p>
@@ -2982,21 +2953,21 @@ function mountGifEditor(host) {
         </section>
         <section class="gif-card">
           <h4>Size</h4>
-          <label>Width (px) <input type="number" data-width min="16" placeholder="Same"></label>
-          <label>Height (px) <input type="number" data-height min="16" placeholder="Same"></label>
+          <label>Width (px) <input type="number" data-width min="16" placeholder="Auto"></label>
+          <label>Height (px) <input type="number" data-height min="16" placeholder="Auto"></label>
           <button type="button" class="button secondary-button" data-apply-width>Resize frames</button>
         </section>
         <section class="gif-card">
           <h4>Frame delay</h4>
           <label>FPS <select data-fps><option value="5">5 fps</option><option value="10" selected>10 fps</option><option value="15">15 fps</option><option value="20">20 fps</option><option value="25">25 fps</option><option value="50">50 fps</option></select></label>
-          <label>All delays (ms) <input type="number" data-all-delay value="100" min="10" max="5000"></label>
+          <label>All delays (ms) <input type="number" data-all-delay value="100" min="${SHORTEST_DELAY}" max="${LONGEST_DELAY}"></label>
           <button type="button" class="button secondary-button" data-apply-delay>Apply to all frames</button>
         </section>
         <section class="gif-card">
           <h4>Loop</h4>
           <label class="switch"><input type="checkbox" data-loop checked><span></span> Loop animation</label>
-          <label>Repetitions <input type="number" data-loop-count value="0" min="0" max="1000"></label>
-          <p class="muted">0 means loop forever.</p>
+          <label>Repetitions <input type="number" data-loop-count value="0" min="0" max="${MOST_REPEATS}"></label>
+          <p class="muted">0 means loop forever, 1 plays it twice.</p>
         </section>
         <section class="gif-card">
           <h4>Effects</h4>
@@ -3013,12 +2984,13 @@ function mountGifEditor(host) {
     <style>
       .gif-studio .gif-stage { display: grid; place-items: center; background: #10130f; border: 1px solid var(--border); border-radius: 10px; padding: 14px; max-height: calc(54 * var(--vh)); overflow: auto; }
       .gif-studio [data-preview] { max-width: 100%; height: auto; }
+      .gif-studio canvas[data-preview], .gif-studio .frame-card canvas { background: repeating-conic-gradient(#7d827d 0% 25%, #989d98 0% 50%) 0 0 / 16px 16px; }
       .gif-studio .filmstrip { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; }
       .gif-studio .gif-studio-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 12px; align-items: start; }
       .gif-studio .gif-options { display: flex; flex-direction: column; gap: 12px; }
       .gif-studio .gif-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: grid; gap: 8px; }
       .gif-studio .gif-card h4 { margin: 0; }
-      .gif-studio .gif-card label { display: grid; gap: 4px; }
+      .gif-studio .gif-card label:not(.switch) { display: grid; gap: 4px; }
       .gif-studio .gif-card .button { justify-content: center; }
       .gif-studio .gif-frames-title { margin: 14px 0 6px; }
       .gif-studio .editor-menubar { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; position: relative; z-index: 30; }
@@ -3044,6 +3016,7 @@ function mountGifEditor(host) {
   let turn = Promise.resolve(); // pictures are added in the order they were chosen, after a GIF chosen before them
   const links = fileLinks();
   const stopPlay = () => { playing = false; clearTimeout(playTimer); playButton.textContent = 'Play'; };
+  const contextOf = canvas => canvas.getContext('2d', { willReadFrequently: true }); // of a frame: saving and exporting read it
   const drawFrame = index => {
     const frame = frames[index];
     if (!frame) return;
@@ -3054,6 +3027,7 @@ function mountGifEditor(host) {
   };
   const stepPlay = () => {
     if (!playing || !frames.length) return;
+    if (playIndex >= frames.length) playIndex = 0;
     drawFrame(playIndex);
     const delay = frames[playIndex].delay;
     playIndex++;
@@ -3064,11 +3038,13 @@ function mountGifEditor(host) {
     playTimer = setTimeout(stepPlay, delay);
   };
   const startPlay = () => { if (!frames.length) return; clearTimeout(playTimer); playing = true; playButton.textContent = 'Pause'; stepPlay(); };
+  const countOf = number => `${number} frame${number === 1 ? '' : 's'}`;
   const summary = () => {
     const total = frames.reduce((sum, f) => sum + f.delay, 0);
-    status.textContent = frames.length ? `${frames.length} frames · ${frames[0].canvas.width}×${frames[0].canvas.height} · ${(total / 1000).toFixed(1)}s loop` : 'No frames yet.';
+    status.textContent = frames.length ? `${countOf(frames.length)} · ${frames[0].canvas.width}×${frames[0].canvas.height} · ${(total / 1000).toFixed(1)}s loop` : 'No frames yet.';
   };
   let gifName = '', restored; // `restored` ends when the frames of the stored project are there
+  const MOST_PIXELS = 5e8; // of all frames together after resizing: they take 2 GB
   const FIELDS = { fps: '[data-fps]', allDelay: '[data-all-delay]', loopCount: '[data-loop-count]', width: '[data-width]', height: '[data-height]' };
   const autosave = makeAutosaver('autosave-gif', {
     host, say: text => { status.textContent = text; },
@@ -3076,7 +3052,7 @@ function mountGifEditor(host) {
       files: frames.map(({ canvas }) => file('frame', canvas, canvasFile(canvas))), delays: frames.map(frame => frame.delay), name: gifName,
       ...Object.fromEntries(Object.entries(FIELDS).map(([name, sel]) => [name, host.querySelector(sel).value])), loop: host.querySelector('[data-loop]').checked,
     }),
-    title: ({ delays = [], name }) => delays.length ? `${name || 'Animation'}, ${delays.length} frame${delays.length === 1 ? '' : 's'}` : '',
+    title: ({ delays = [], name }) => delays.length ? `${name || 'Animation'}, ${countOf(delays.length)}` : '',
     restore: (state, session) => restored = (async () => {
       const list = state.delays || [], found = new Map(); // a frame can be there more than once
       const own = ++gifs;
@@ -3084,6 +3060,7 @@ function mountGifEditor(host) {
       stopPlay();
       frames = [];
       renderFilmstrip();
+      status.textContent = 'Opening your autosaved GIF…';
       for (let i = 0; i < list.length; i++) {
         const name = state.files?.[i] || `gif-frame-${i}`;
         if (found.has(name)) continue;
@@ -3092,25 +3069,33 @@ function mountGifEditor(host) {
         if (session.stopped || own !== gifs) return;
         if (!bitmap) continue;
         const canvas = canvasOf(bitmap.width, bitmap.height);
-        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        contextOf(canvas).drawImage(bitmap, 0, 0);
         bitmap.close();
         session.link(canvas, name);
         found.set(name, canvas);
       }
-      frames = list.map((delay, i) => ({ canvas: found.get(state.files?.[i] || `gif-frame-${i}`), delay: delay ?? 100 })).filter(frame => frame.canvas);
+      frames = list.map((delay, i) => ({ canvas: found.get(state.files?.[i] || `gif-frame-${i}`), delay: shownDelay(delay ?? 100) })).filter(frame => frame.canvas);
       gifName = state.name || '';
       for (const [name, sel] of Object.entries(FIELDS)) if (state[name] != null) host.querySelector(sel).value = state[name];
       if (typeof state.loop === 'boolean') host.querySelector('[data-loop]').checked = state.loop;
       renderFilmstrip();
       if (frames.length) drawFrame(0); else pctx.clearRect(0, 0, preview.width, preview.height);
       const gone = list.length - frames.length;
-      status.textContent = frames.length ? `Restored your autosaved GIF (${frames.length} frames).${gone ? ` ${gone} more ${gone === 1 ? 'is' : 'are'} no longer stored.` : ''}` : 'The frames of your autosaved GIF are no longer stored. Open it again.';
+      status.textContent = frames.length ? `Restored your autosaved GIF (${countOf(frames.length)}).${gone ? ` ${gone} more ${gone === 1 ? 'is' : 'are'} no longer stored.` : ''}` : 'The frames of your autosaved GIF are no longer stored. Open it again.';
     })(),
   });
-  const renderFilmstrip = () => {
+  const addNote = text => { if (text) status.textContent += '. ' + text; }; // behind the summary
+  // The delay typed into a field, in milliseconds. The field shows what is used.
+  const delayIn = input => {
+    const typed = Math.round(Number(input.value)) || 100;
+    input.value = Math.min(LONGEST_DELAY, Math.max(SHORTEST_DELAY, typed));
+    return { delay: Number(input.value), note: typed < SHORTEST_DELAY ? `Browsers slow shorter frames down to 100 ms, so ${SHORTEST_DELAY} ms is the shortest delay.` : '' };
+  };
+  // The strip is made again after each change. `focus` is the button that gets the focus then.
+  const renderFilmstrip = focus => {
     filmstrip.innerHTML = frames.map((frame, i) => `<div class="frame-card" role="listitem" data-frame="${i}">
       <canvas width="96" height="${Math.max(1, Math.round(96 * frame.canvas.height / frame.canvas.width))}"></canvas>
-      <label>Delay ms <input type="number" data-delay="${i}" value="${frame.delay}" min="10" max="5000"></label>
+      <label>Delay ms <input type="number" data-delay="${i}" value="${frame.delay}" min="${SHORTEST_DELAY}" max="${LONGEST_DELAY}"></label>
       <div class="widget-controls">
         <button type="button" class="button secondary-button" data-move="${i}" data-dir="-1" aria-label="Move frame ${i + 1} earlier">◀</button>
         <button type="button" class="button secondary-button" data-move="${i}" data-dir="1" aria-label="Move frame ${i + 1} later">▶</button>
@@ -3123,39 +3108,81 @@ function mountGifEditor(host) {
       thumb.getContext('2d').drawImage(frame.canvas, 0, 0, thumb.width, thumb.height);
     });
     filmstrip.querySelectorAll('[data-delay]').forEach(input => input.addEventListener('change', () => {
-      frames[Number(input.dataset.delay)].delay = Math.max(10, Math.round(Number(input.value) || 100));
+      const { delay, note } = delayIn(input);
+      frames[Number(input.dataset.delay)].delay = delay;
       summary();
+      addNote(note);
     }));
     filmstrip.querySelectorAll('[data-move]').forEach(button => button.addEventListener('click', () => {
       const i = Number(button.dataset.move), j = i + Number(button.dataset.dir);
       if (j < 0 || j >= frames.length) return;
       [frames[i], frames[j]] = [frames[j], frames[i]];
-      renderFilmstrip(); drawFrame(0); summary();
+      renderFilmstrip(`[data-move="${j}"][data-dir="${button.dataset.dir}"]`); drawFrame(0); summary();
     }));
     filmstrip.querySelectorAll('[data-duplicate]').forEach(button => button.addEventListener('click', () => {
       const i = Number(button.dataset.duplicate);
       const copy = canvasOf(frames[i].canvas.width, frames[i].canvas.height);
-      copy.getContext('2d').drawImage(frames[i].canvas, 0, 0);
+      contextOf(copy).drawImage(frames[i].canvas, 0, 0);
       frames.splice(i + 1, 0, { canvas: copy, delay: frames[i].delay });
-      renderFilmstrip(); summary();
+      renderFilmstrip(`[data-duplicate="${i}"]`); summary();
     }));
     filmstrip.querySelectorAll('[data-delete]').forEach(button => button.addEventListener('click', () => {
-      frames.splice(Number(button.dataset.delete), 1);
+      const i = Number(button.dataset.delete);
+      frames.splice(i, 1);
       if (!frames.length) { stopPlay(); pctx.clearRect(0, 0, preview.width, preview.height); }
-      renderFilmstrip(); drawFrame(0); summary();
+      renderFilmstrip(`[data-delete="${Math.min(i, frames.length - 1)}"]`); drawFrame(0); summary();
     }));
+    if (focus) (filmstrip.querySelector(focus) || host.querySelector('[data-upload-gif]')).focus({ preventScroll: true });
     summary();
     autosave.schedule();
   };
   const frameCanvas = (bitmap, targetW, targetH) => {
     const canvas = canvasOf(targetW, targetH);
-    const fctx = canvas.getContext('2d');
+    const fctx = contextOf(canvas);
     fctx.fillStyle = '#ffffff';
     fctx.fillRect(0, 0, targetW, targetH);
     const scale = Math.min(targetW / bitmap.width, targetH / bitmap.height);
     const w = bitmap.width * scale, h = bitmap.height * scale;
-    fctx.drawImage(bitmap, (targetW - w) / 2, (targetH - h) / 2, w, h);
+    drawSmooth(fctx, bitmap, (targetW - w) / 2, (targetH - h) / 2, w, h);
     return canvas;
+  };
+  // Goes through many frames and lets the page react now and then. Returns false when another GIF was opened meanwhile.
+  const eachFrame = async (list, step) => {
+    const own = gifs, pause = breather();
+    let i = 0;
+    for (const item of list) {
+      step(item, i++);
+      await pause();
+      if (own !== gifs) return false;
+    }
+    return true;
+  };
+  // The frames of a chosen file, or null when another GIF was opened meanwhile. The media engine opens what is not a GIF.
+  const framesOf = async (file, signal) => {
+    const bytes = new Uint8Array(await file.arrayBuffer()), found = [];
+    if (signal.aborted) return null;
+    if (isGif(bytes)) {
+      const { width, height, loop, cut, frames: list, pictures } = readGif(bytes);
+      canvasOf(width, height); // refuses sizes that no canvas can have, before pictures() takes the memory
+      const complete = await eachFrame(pictures(), (data, i) => {
+        const canvas = canvasOf(width, height);
+        contextOf(canvas).putImageData(new ImageData(data, width, height), 0, 0);
+        found.push({ canvas, delay: list[i].delay });
+      });
+      return complete ? { found, loop, cut } : null;
+    }
+    await engineTask([file], async job => {
+      await job.exec(['-i', job.names[0], '-fps_mode', 'passthrough', 'frame-%04d.png']);
+      const entries = (await job.ffmpeg.listDir('/')).filter(entry => /^frame-\d+\.png$/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        const bitmap = await createImageBitmap(new Blob([await job.ffmpeg.readFile(entry.name)], { type: 'image/png' }));
+        const canvas = canvasOf(bitmap.width, bitmap.height);
+        contextOf(canvas).drawImage(bitmap, 0, 0);
+        bitmap.close();
+        found.push({ canvas, delay: 100 });
+      }
+    }, { signal });
+    return { found };
   };
   const openGif = async file => {
     const own = ++gifs;
@@ -3163,33 +3190,23 @@ function mountGifEditor(host) {
     status.textContent = 'Extracting frames…';
     stopPlay();
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const delays = parseGifDelays(bytes);
       controller.abort();
       controller = new AbortController();
-      const extracted = await engineTask([file], async job => {
-        await job.exec(['-i', job.names[0], '-fps_mode', 'passthrough', 'frame-%04d.png']);
-        const entries = (await job.ffmpeg.listDir('/')).filter(entry => /^frame-\d+\.png$/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name));
-        const out = [];
-        for (const entry of entries) {
-          const data = await job.ffmpeg.readFile(entry.name);
-          out.push(await createImageBitmap(new Blob([data], { type: 'image/png' })));
-        }
-        return out;
-      }, { signal: controller.signal, progress: () => {} });
-      if (own !== gifs) { extracted.forEach(bitmap => bitmap.close()); return; }
+      const opened = await framesOf(file, controller.signal);
+      if (!opened || own !== gifs) return;
+      if (!opened.found.length) throw new Error('No frames');
       autosave.startNew();
       gifName = file.name;
-      frames = extracted.map((bitmap, i) => {
-        const canvas = canvasOf(bitmap.width, bitmap.height);
-        canvas.getContext('2d').drawImage(bitmap, 0, 0);
-        bitmap.close?.();
-        return { canvas, delay: delays[i] ?? 100 };
-      });
+      frames = opened.found;
+      if (opened.loop !== undefined) {
+        host.querySelector('[data-loop]').checked = opened.loop !== null;
+        host.querySelector('[data-loop-count]').value = opened.loop || 0;
+      }
       renderFilmstrip();
       playIndex = 0;
       drawFrame(0);
       startPlay();
+      if (opened.cut) addNote('The file ends too early, so frames may be missing.');
       autosave.flush();
     } catch {
       if (own !== gifs) return;
@@ -3201,22 +3218,27 @@ function mountGifEditor(host) {
   const addPictures = async (files, own) => {
     if (own !== gifs) return;
     stopPlay();
-    try {
-      for (const file of files) {
-        status.textContent = `Opening ${file.name}…`;
-        const bitmap = await pictureOf(file);
-        if (own === gifs) {
-          const { width, height } = frames[0]?.canvas || bitmap;
-          if (!frames.length) gifName = file.name;
-          frames.push({ canvas: frameCanvas(bitmap, width, height), delay: frames.at(-1)?.delay || 100 });
-        }
-        bitmap.close();
+    const failed = [];
+    for (const file of files) {
+      status.textContent = `Opening ${file.name}…`;
+      let bitmap;
+      try {
+        bitmap = await pictureOf(file);
         if (own !== gifs) return;
-      }
-      renderFilmstrip();
-      if (frames.length) { drawFrame(0); startPlay(); }
-      autosave.flush();
-    } catch (error) { if (own === gifs) status.textContent = error.message; }
+        const { width, height } = frames[0]?.canvas || bitmap;
+        const canvas = frameCanvas(bitmap, width, height);
+        if (!frames.length) gifName = file.name;
+        frames.push({ canvas, delay: frames.at(-1)?.delay || 100 });
+      } catch (error) {
+        if (own !== gifs) return;
+        failed.push({ name: file.name, reason: error.message });
+      } finally { bitmap?.close(); }
+    }
+    renderFilmstrip();
+    if (frames.length) { drawFrame(0); startPlay(); }
+    const more = failed.length - 5;
+    if (failed.length) addNote(`Could not add ${failed.slice(0, 5).map(({ name }) => name).join(', ')}${more > 0 ? ` and ${more} more` : ''}. ${failed.length === 1 ? failed[0].reason : 'These files may be damaged, or their format cannot be opened here.'}`);
+    autosave.flush();
   };
   onFiles(host.querySelector('[data-gif-file]'), ([file]) => { turn = openGif(file); });
   onFiles(host.querySelector('[data-add-frames]'), files => {
@@ -3224,9 +3246,10 @@ function mountGifEditor(host) {
   });
   playButton.addEventListener('click', () => { if (playing) stopPlay(); else startPlay(); });
   host.querySelector('[data-apply-delay]').addEventListener('click', () => {
-    const value = Math.max(10, Math.round(Number(host.querySelector('[data-all-delay]').value) || 100));
-    frames.forEach(frame => { frame.delay = value; });
+    const { delay, note } = delayIn(host.querySelector('[data-all-delay]'));
+    frames.forEach(frame => { frame.delay = delay; });
     renderFilmstrip();
+    addNote(note);
   });
   host.querySelector('[data-reverse]').addEventListener('click', () => { frames.reverse(); renderFilmstrip(); drawFrame(0); });
   host.querySelector('[data-pingpong]').addEventListener('click', () => {
@@ -3235,32 +3258,46 @@ function mountGifEditor(host) {
     renderFilmstrip(); summary();
   });
   host.querySelector('[data-apply-width]').addEventListener('click', () => {
-    const widthIn = Math.round(Number(host.querySelector('[data-width]').value));
-    const heightIn = Math.round(Number(host.querySelector('[data-height]').value));
-    if (!frames.length || !((widthIn >= 16) || (heightIn >= 16))) return;
-    frames = frames.map(frame => {
-      const w = widthIn >= 16 ? widthIn : frame.canvas.width;
-      const h = heightIn >= 16 ? heightIn : Math.max(1, Math.round(w * frame.canvas.height / frame.canvas.width));
-      const canvas = canvasOf(w, h);
-      canvas.getContext('2d').drawImage(frame.canvas, 0, 0, w, h);
-      return { canvas, delay: frame.delay };
-    });
+    const [widthIn, heightIn] = ['width', 'height'].map(name => Math.round(Number(host.querySelector(`[data-${name}]`).value)));
+    if (!frames.length) { status.textContent = 'Add frames first.'; return; }
+    if (!widthIn && !heightIn) { status.textContent = 'Enter a width or a height in pixels. An empty one follows in proportion.'; return; }
+    if ((widthIn && widthIn < 16) || (heightIn && heightIn < 16)) { status.textContent = 'Enter a width and a height of at least 16 pixels, or leave one of them empty.'; return; }
+    try {
+      frames = frames.map(({ canvas: old, delay }) => {
+        const w = widthIn || Math.max(1, Math.round(heightIn * old.width / old.height));
+        const h = heightIn || Math.max(1, Math.round(widthIn * old.height / old.width));
+        const canvas = canvasOf(w, h);
+        if (w * h > old.width * old.height && w * h * frames.length > MOST_PIXELS) throw new Error(`${w} × ${h} pixels are too much for ${countOf(frames.length)}. Choose a smaller size or delete frames.`);
+        drawSmooth(contextOf(canvas), old, 0, 0, w, h);
+        return { canvas, delay };
+      });
+    } catch (error) { status.textContent = error.message; return; }
     renderFilmstrip(); drawFrame(0);
   });
+  let exporting = false;
   host.querySelector('[data-export]').addEventListener('click', async () => {
     if (!frames.length) { status.textContent = 'Add frames first.'; return; }
+    if (exporting) return;
+    exporting = true;
+    const list = frames.map(frame => ({ ...frame })), number = Math.round(Number(host.querySelector('[data-loop-count]').value)) || 0;
+    const repeat = host.querySelector('[data-loop]').checked ? Math.min(MOST_REPEATS, Math.max(0, number)) : -1;
+    const pixelsOf = ({ canvas }) => contextOf(canvas).getImageData(0, 0, canvas.width, canvas.height).data;
     status.textContent = 'Encoding GIF…';
     try {
       const module = await import('gifenc');
       const { GIFEncoder, quantize, applyPalette } = module.default || module;
       const encoder = GIFEncoder();
-      const loopCount = host.querySelector('[data-loop]').checked ? (Math.max(0, Math.round(Number(host.querySelector('[data-loop-count]').value) || 0))) : -1;
-      frames.forEach((frame, index) => {
+      let transparent = false;
+      if (!await eachFrame(list, frame => { transparent ||= hasClearPixels(pixelsOf(frame)); })) return;
+      // The frame before must not show through the transparent parts, so each frame is cleared after its time.
+      const clearing = transparent ? { transparent, transparentIndex: 0, dispose: 2 } : {};
+      const complete = await eachFrame(list, (frame, i) => {
         const { width, height } = frame.canvas;
-        const { data } = frame.canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, width, height);
-        const palette = quantize(data, 256);
-        encoder.writeFrame(applyPalette(data, palette), width, height, { palette, delay: frame.delay, repeat: index === 0 ? loopCount : undefined });
+        const { index, palette } = gifColors(pixelsOf(frame), { quantize, applyPalette }, transparent);
+        encoder.writeFrame(index, width, height, { palette, delay: frame.delay, repeat, ...clearing });
+        status.textContent = `Encoding GIF… ${i + 1} of ${list.length}`;
       });
+      if (!complete) return;
       encoder.finish();
       const blob = new Blob([encoder.bytes()], { type: 'image/gif' });
       const link = links.link(blob, 'edited-animation.gif');
@@ -3269,8 +3306,8 @@ function mountGifEditor(host) {
       const holder = host.querySelector('[data-export-link]');
       holder.innerHTML = '';
       holder.append(link);
-      status.textContent = `Exported ${frames.length} frames.`;
-    } catch { status.textContent = 'GIF export failed in this browser.'; }
+      status.textContent = `Exported ${countOf(list.length)}.`;
+    } catch { status.textContent = 'GIF export failed in this browser.'; } finally { exporting = false; }
   });
   host.querySelector('[data-upload-gif]')?.addEventListener('click', () => host.querySelector('[data-gif-file]')?.click());
   host.querySelector('[data-upload-frames]')?.addEventListener('click', () => host.querySelector('[data-add-frames]')?.click());
