@@ -145,17 +145,15 @@ export function mountSocialStudio(host) {
     .social-editor [data-opt-social="background"] label { flex: 1 1 42%; }
     .social-editor [data-opt-social="background"] input[type="color"] { width: 100%; }
     .social-editor .social-studio-layout { display: grid; grid-template-columns: 84px 320px minmax(0, 1fr); gap: 12px; align-items: start; }
-    .social-editor .social-toolbar { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 8px; }
-    .social-editor .social-toolbar button { width: 100%; font-size: 11px; padding: 6px 2px; }
     .social-editor .social-center-col { min-width: 0; grid-column: 3; grid-row: 1; }
     .social-editor .social-inspector { grid-column: 2; grid-row: 1; }
-    .social-editor .stage-scroll { overflow: auto; max-height: 560px; background: var(--rail); border-radius: 8px; padding: 10px; display: grid; place-items: center; }
+    .social-editor .stage-scroll { overflow: auto; max-height: 560px; background: var(--rail); border-radius: 8px; padding: 10px; display: grid; place-items: safe center; }
     .social-editor [data-stage] { max-width: none; border-radius: 6px; box-shadow: 0 2px 14px rgba(0,0,0,.35); cursor: grab; touch-action: none; }
     .social-editor [data-stage].panning { cursor: grabbing; }
     .social-editor .social-inspector { display: flex; flex-direction: column; gap: 12px; }
     .social-editor .create-backdrop { position: fixed; inset: 0; background: rgba(8,10,16,.72); display: grid; place-items: center; z-index: 120; }
     .social-editor .create-backdrop[hidden] { display: none; }
-    .social-editor .create-dialog { background: var(--panel); border-radius: 12px; padding: 22px; width: min(560px, calc(100vw - 32px)); }
+    .social-editor .create-dialog { position: static; display: block; place-items: normal; background: var(--panel); border-radius: 12px; padding: 22px; width: min(560px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }
     .social-editor .create-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
     .social-studio .editor-menubar { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; position: relative; z-index: 30; }
     .social-studio .menu { position: relative; }
@@ -166,7 +164,7 @@ export function mountSocialStudio(host) {
     .social-studio .menu-list button:hover { background: var(--rail); }
     .social-studio .editor-contextbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; }
     .social-studio .spacer { flex: 1; }
-    @media (max-width: 900px) { .social-editor .social-studio-layout { grid-template-columns: 1fr; } .social-editor .social-center-col, .social-editor .social-inspector { grid-column: auto; } .social-editor .social-toolbar { flex-direction: row; flex-wrap: wrap; position: static; } }
+    @media (max-width: 900px) { .social-editor .social-studio-layout { grid-template-columns: 1fr; } .social-editor .social-center-col, .social-editor .social-inspector { grid-area: auto; } .social-editor .is-fit { max-width: 100%; max-height: 538px; } }
   </style>`;
   const $ = (s, r = host) => r.querySelector(s);
   const $$ = (s, r = host) => [...r.querySelectorAll(s)];
@@ -279,6 +277,7 @@ export function mountSocialStudio(host) {
     if (pw * scale > 2600 || ph * scale > 2600) scale = Math.min(2600 / pw, 2600 / ph);
     const off = mkCanvas(pw, ph);
     paintDesign(off.getContext('2d'), pw, ph);
+    stage.classList.toggle('is-fit', zoomFactor === 1);
     stage.width = Math.round(pw * scale); stage.height = Math.round(ph * scale);
     const ctx = stage.getContext('2d');
     ctx.imageSmoothingEnabled = true;

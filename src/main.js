@@ -175,7 +175,9 @@ function applyTheme() {
   document.documentElement.dataset.theme = value === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : value;
   document.querySelector('meta[name="theme-color"]').content = document.documentElement.dataset.theme === 'light' ? '#f2f3ee' : '#131615';
   document.documentElement.dataset.motion = state.prefs.motion || 'auto';
-  if (document.body) document.body.style.zoom = (Number(state.prefs.uiScale) || 100) / 100;
+  const zoom = (Number(state.prefs.uiScale) || 100) / 100;
+  document.documentElement.style.setProperty('--ui-zoom', zoom);
+  if (document.body) document.body.style.zoom = zoom;
 }
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', applyTheme);
 applyTheme();
@@ -388,7 +390,7 @@ function settings() {
   <section class="watch-section"><div><h2>Server &amp; HTTPS</h2><p>Which interfaces and ports the LocalKit server listens on. <span data-bind-current>…</span> <span data-tls-status>…</span> “This machine only” keeps the server on 127.0.0.1 and disconnects other devices; “Local network” opens it on 0.0.0.0. Upload a PEM certificate and key to enable HTTPS. Favorites, files and drafts belong to the address you open, so export a profile backup before you change a port.</p><p data-server-saving></p><div data-setup-code-section hidden><p>No server password is set, so a change from another device needs the setup code. The server shows it in its log when it starts. In Docker, run <code>docker compose logs</code> or <code>docker logs</code> with the container name.</p><div class="settings-controls"><label class="settings-field">Setup code<input data-setup-code autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX"></label></div></div><div class="settings-controls"><label class="settings-field">Listen on<select data-bind-select aria-label="Network binding"><option value="127.0.0.1">This machine only (127.0.0.1)</option><option value="0.0.0.0">Local network (0.0.0.0)</option></select></label><label class="settings-field">HTTP port<input type="number" min="1" max="65535" value="8318" data-http-port aria-label="HTTP port"></label><label class="settings-field">HTTPS port<input type="number" min="1" max="65535" value="443" data-https-port aria-label="HTTPS port"></label><label class="switch"><input type="checkbox" data-https-enabled aria-label="Enable HTTPS"><span></span> HTTPS</label><label class="button secondary-button">Certificate<input type="file" accept=".pem,.crt,.cer,.cert" data-tls-cert-file hidden></label><label class="button secondary-button">Key<input type="file" accept=".pem,.key" data-tls-key-file hidden></label><button type="button" class="button secondary-button" data-action="save-server">Apply server settings</button></div><div class="settings-controls"><label class="settings-field">Server password<input type="password" data-server-password aria-label="New server password" autocomplete="new-password"></label><button type="button" class="button secondary-button" data-action="server-set-password">Set password</button><button type="button" class="button secondary-button" data-action="server-clear-password">Remove password</button><span data-password-status>…</span></div><p class="server-notice" data-server-notice role="status"></p><p class="muted">Optional password asks every visitor for credentials (any username). Prefer HTTPS or a trusted network with it, because Basic auth sends the password with each request. Set <code>LOCALKIT_PASSWORD</code> in the environment or <code>.env</code> instead to manage it outside Settings.</p></div></section>
   <section class="watch-section"><div><h2>Profile</h2><p>Separate favorites, presets, settings and history per profile. Stored only in this browser.</p><div class="settings-controls"><label class="settings-field">Active<select data-profile-select aria-label="Active profile">${listProfiles().map(name => `<option ${name === currentProfile() ? 'selected' : ''} value="${esc(name)}">${esc(name)}</option>`).join('')}</select></label> <input data-profile-name placeholder="New profile name" aria-label="New profile name"><button type="button" class="button secondary-button" data-action="create-profile">Create and switch</button></div></div></section>
   <section><div><h2>Interface size</h2><p>Scale text and controls.</p></div><label><span class="sr-only">Interface size</span><select data-preference="uiScale">${['90', '100', '110', '125'].map(value => `<option value="${value}" ${String(state.prefs.uiScale || '100') === value ? 'selected' : ''}>${value}%</option>`).join('')}</select></label></section>
-  <section><div><h2>Motion</h2><p>Reduce animation regardless of the system setting.</p></div><label><span class="sr-only">Motion</span><select data-preference="motion">${[['auto', 'Follow system'], ['full', 'Full motion'], ['reduce', 'Reduced']].map(([value, label]) => `<option value="${value}" ${state.prefs.motion === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>
+  <section><div><h2>Motion</h2><p>Follow the system, or always show or reduce animation.</p></div><label><span class="sr-only">Motion</span><select data-preference="motion">${[['auto', 'Follow system'], ['full', 'Full motion'], ['reduce', 'Reduced']].map(([value, label]) => `<option value="${value}" ${state.prefs.motion === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>
   <section><div><h2>Job notifications</h2><p>Notify when a tool finishes while this tab is in the background.</p></div><label class="switch"><input aria-label="Job notifications" data-preference="notify" type="checkbox" ${state.prefs.notify ? 'checked' : ''}><span></span></label></section>
   <section class="watch-section"><div><h2>Watch folder</h2><p>Open or auto-run tools on new files in a folder (Chromium). Status: ${watchState.handle ? `watching "${esc(watchState.handle.name)}"` : state.prefs.watchName ? `"${esc(state.prefs.watchName)}" saved, use Pick folder to resume` : 'not watching'}. Rules match by extension.</p><div data-watch-rules>${watchRulesHtml()}</div><div class="widget-controls"><button type="button" class="button secondary-button" data-action="watch-pick">Pick folder</button><button type="button" class="button secondary-button" data-action="watch-stop">Stop watching</button><button type="button" class="button secondary-button" data-action="add-watch-rule">Add rule</button></div></div></section>
   <section><div><h2>Recent files</h2><p>Remember file names, types and sizes.</p></div><label class="switch"><input aria-label="Remember recent files" data-preference="remember" type="checkbox" ${remember ? 'checked' : ''}><span></span></label></section>
@@ -2686,7 +2688,15 @@ app.addEventListener('click', async event => {
       speechSynthesis.speak(new SpeechSynthesisUtterance(text.slice(0, 5000)));
       break;
     }
-    case 'print-result': window.print(); break;
+    case 'print-result': {
+      // With several tools on the page, only the one whose button was pressed is printed.
+      const pane = control.closest('.second-tool');
+      pane?.classList.add('is-printed');
+      document.body.classList.toggle('print-pane', Boolean(pane));
+      addEventListener('afterprint', () => { pane?.classList.remove('is-printed'); document.body.classList.remove('print-pane'); }, { once: true });
+      window.print();
+      break;
+    }
     case 'palette-theme':
       document.querySelector('#search-dialog')?.close();
       state.prefs.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -3131,6 +3141,17 @@ document.addEventListener('paste', event => {
     showPasteSuggestions(element.value, form);
   }, 0);
 });
+// Browsers shrink a page that is too wide for the paper only up to a limit. Tables of rendered documents that
+// would still be cut may break their long words, and those with very many columns every word.
+addEventListener('beforeprint', () => {
+  const tables = [...document.querySelectorAll('.shown-document table')];
+  const tooWide = () => tables.filter((table) => table.offsetWidth > 850);
+  document.body.classList.add('is-measured');
+  for (const table of tooWide()) for (const cell of table.querySelectorAll('td, th')) cell.classList.toggle('breaks-words', /\S{30}/.test(cell.textContent));
+  for (const table of tooWide()) table.classList.add('breaks-words');
+  document.body.classList.remove('is-measured');
+});
+addEventListener('afterprint', () => { for (const node of document.querySelectorAll('.breaks-words')) node.classList.remove('breaks-words'); });
 window.addEventListener('vite:preloadError', () => {
   const last = Number(sessionStorage.getItem('lk-chunk-reload') || 0);
   if (Date.now() - last >= 60000) {

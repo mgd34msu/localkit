@@ -1022,6 +1022,10 @@ function mountCountdownBoard(host) {
   render();
   return () => clearInterval(interval);
 }
+// Browsers leave a key or cell that is partly visible where it is when it gets the focus. Clicks are left alone, because the strip must not move under the pointer.
+function showFocused(strip) {
+  strip.addEventListener('focusin', event => { if (event.target.matches(':focus-visible')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
+}
 function mountPiano(host) {
   const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const keys = [];
@@ -1029,18 +1033,19 @@ function mountPiano(host) {
     const name = names[midi % 12] + (Math.floor(midi / 12) - 1);
     keys.push({ name, midi, black: name.includes('#'), freq: 440 * 2 ** ((midi - 69) / 12) });
   }
-  host.innerHTML = `<div class="widget-panel"><div data-keys style="display:flex;align-items:flex-start;gap:2px"></div><div class="widget-controls"><button class="button secondary-button" data-record>Record notes</button><button class="button secondary-button" data-copy>Copy sequence</button></div><div class="clock-face" data-face>—</div><pre class="text-output" data-seq></pre><p role="status">Click keys to play.</p></div>`;
+  host.innerHTML = `<div class="widget-panel"><div class="piano-keys" data-keys></div><div class="widget-controls"><button class="button secondary-button" data-record>Record notes</button><button class="button secondary-button" data-copy>Copy sequence</button></div><div class="clock-face" data-face>—</div><pre class="text-output" data-seq></pre><p role="status">Click keys to play.</p></div>`;
   const keysHost = host.querySelector('[data-keys]');
   const face = host.querySelector('[data-face]');
   const seq = host.querySelector('[data-seq]');
   const status = host.querySelector('[role=status]');
   let recording = false;
   const played = [];
+  showFocused(keysHost);
   for (const key of keys) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = key.name;
-    button.style.cssText = key.black ? 'flex:1;height:84px;background:#222;color:#fff;border-radius:0 0 6px 6px;font-size:.65rem' : 'flex:1;height:140px;background:#f4f1e6;color:#222;border-radius:0 0 6px 6px;font-size:.65rem';
+    button.style.cssText = key.black ? 'height:84px;background:#222;color:#fff;border-radius:0 0 6px 6px;font-size:.65rem' : 'height:140px;background:#f4f1e6;color:#222;border-radius:0 0 6px 6px;font-size:.65rem';
     button.addEventListener('click', () => {
       playTone(key.freq, 0.5);
       face.textContent = `${key.name} · ${Math.round(key.freq)} Hz`;
@@ -1653,6 +1658,7 @@ function mountChordLibrary(host) {
   const qualitySelect = host.querySelector('[data-quality]');
   const diagram = host.querySelector('.chord-diagram');
   const piano = host.querySelector('.piano-strip');
+  showFocused(piano);
   const status = host.querySelector('[role=status]');
   const render = () => {
     const root = rootSelect.value;
@@ -1674,7 +1680,7 @@ function mountChordLibrary(host) {
       const x = 30 + s * 28;
       if (fret === null) svg += `<text x="${x}" y="22" text-anchor="middle" fill="currentColor">×</text>`;
       else if (fret === 0) svg += `<circle cx="${x}" cy="16" r="6" fill="none" stroke="currentColor"/>`;
-      else svg += `<circle cx="${x}" cy="${top + (fret - firstFret + 0.5) * row}" r="9" fill="#d3f578" stroke="currentColor" data-fret="${fret}"/>`;
+      else svg += `<circle cx="${x}" cy="${top + (fret - firstFret + 0.5) * row}" r="9" fill="var(--accent)" stroke="currentColor" data-fret="${fret}"/>`;
     });
     if (base > 0) svg += `<text x="184" y="${top + 22}" fill="currentColor">Fret ${base}</text>`;
     svg += GUITAR_STRINGS.map((name, s) => `<text x="${30 + s * 28}" y="${bottom + 20}" text-anchor="middle" fill="currentColor">${name}</text>`).join('');
@@ -1928,6 +1934,7 @@ function mountMinesweeper(host) {
     cell.tabIndex = 0;
     cell.focus();
   };
+  showFocused(grid);
   const cellOf = event => event.target.closest('.mine-cell');
   grid.addEventListener('focusin', event => { const cell = cellOf(event); if (cell && Number(cell.dataset.index) !== current) goTo(Number(cell.dataset.index)); });
   grid.addEventListener('click', event => { const cell = cellOf(event); if (cell) { goTo(Number(cell.dataset.index)); reveal(current); } });
@@ -2009,7 +2016,7 @@ function mountGame2048(host) {
     tiles[open[Math.floor(Math.random() * open.length)]] = Math.random() < 0.9 ? 2 : 4;
   };
   const render = () => {
-    boardEl.innerHTML = tiles.map(v => `<div class="tile2048" style="background:${v ? colors[v] || '#5335e8' : '#1b221e'}">${v || ''}</div>`).join('');
+    boardEl.innerHTML = tiles.map(v => `<div class="tile2048" style="background:${v ? colors[v] || '#5335e8' : '#1b221e'};color:${v < 8 || v >= 2048 ? '#f3f6ef' : '#101512'}">${v || ''}</div>`).join('');
     boardEl.setAttribute('aria-label', '2048 board. ' + [0, 1, 2, 3].map(row => `Row ${row + 1}: ${tiles.slice(row * 4, row * 4 + 4).map(v => v || 'empty').join(', ')}.`).join(' '));
     scoreEl.textContent = 'Score ' + score;
   };
@@ -2421,7 +2428,7 @@ function mountGifEditor(host) {
       </div>
     </div>
     <style>
-      .gif-studio .gif-stage { display: grid; place-items: center; background: #10130f; border: 1px solid var(--border); border-radius: 10px; padding: 14px; max-height: 54vh; overflow: auto; }
+      .gif-studio .gif-stage { display: grid; place-items: center; background: #10130f; border: 1px solid var(--border); border-radius: 10px; padding: 14px; max-height: calc(54 * var(--vh)); overflow: auto; }
       .gif-studio [data-preview] { max-width: 100%; height: auto; }
       .gif-studio .filmstrip { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; }
       .gif-studio .gif-studio-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 12px; align-items: start; }

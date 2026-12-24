@@ -48,7 +48,7 @@ export function mountPdfStudio(host) {
           <div data-opt-pdf="shape" hidden>
             <label>Stroke color <input type="color" data-shape-color value="#2563eb"></label>
             <label>Stroke width <input type="number" data-shape-size value="2" min="1" max="24"></label>
-            <label class="switch"><input type="checkbox" data-shape-fill> Fill shape</label>
+            <label class="switch"><input type="checkbox" data-shape-fill><span></span> Fill shape</label>
             <p class="hint">Drag on the page to draw. Rectangles and ellipses fill at 25% when Fill is on; hold Shift while dragging a rectangle or ellipse for a square or circle.</p>
           </div>
           <div data-opt-pdf="highlight" hidden>
@@ -81,7 +81,7 @@ export function mountPdfStudio(host) {
             <p class="hint">Hand tool: drag the page view to pan when zoomed in.</p>
           </div>
       </span>
-      <label style="margin:0;white-space:nowrap;display:inline-flex;align-items:center;gap:6px">Zoom <input type="range" min="10" max="400" value="100" data-zoom-slider aria-label="Zoom level" style="width:170px"> <span data-zoom-pct>Fit</span></label>
+      <label style="margin:0;min-width:0;white-space:nowrap;display:inline-flex;align-items:center;gap:6px">Zoom <input type="range" min="10" max="400" value="100" data-zoom-slider aria-label="Zoom level" style="flex:0 1 170px;width:170px;min-width:60px"> <span data-zoom-pct>Fit</span></label>
       <button type="button" class="button secondary-button" data-zoom-fit>Fit</button>
       <button type="button" class="button secondary-button" data-zoom-actual>100%</button>
     </div>
@@ -152,7 +152,7 @@ export function mountPdfStudio(host) {
             <label>Align <select data-stamp-hf-align><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
           </div>
           <div class="widget-controls">
-            <label class="switch"><input type="checkbox" data-stamp-numbers> Page numbers</label>
+            <label class="switch"><input type="checkbox" data-stamp-numbers><span></span> Page numbers</label>
             <label>Format <select data-number-format><option value="plain">1</option><option value="of">1 of 12</option><option value="page">Page 1</option></select></label>
             <label>Start at <input type="number" data-stamp-num-start value="1" min="0" max="9999"></label>
             <label>Position <select data-stamp-num-pos><option value="br">Bottom right</option><option value="bc">Bottom center</option><option value="tr">Top right</option><option value="bl">Bottom left</option></select></label>

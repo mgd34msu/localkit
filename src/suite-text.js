@@ -305,6 +305,12 @@ export function mountTextStudio(host) {
     const lh = parseFloat(getComputedStyle(editor).lineHeight) || parseFloat(getComputedStyle(editor).fontSize) * 1.5;
     editor.scrollTop = Math.max(0, idx * lh - 40);
     updateCursor();
+    // Where the outline is below the text, the page has to go back up to the line as well.
+    const { top, height } = editor.getBoundingClientRect();
+    const zoom = height / editor.offsetHeight;
+    const y = top + (idx * lh - editor.scrollTop) * zoom;
+    const bar = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    if (y < bar || y + 2 * lh * zoom > innerHeight) scrollBy(0, y - bar - 40);
   };
   const updateStatsPanel = () => {
     const text = editor.value;

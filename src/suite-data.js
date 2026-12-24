@@ -100,14 +100,14 @@ export function mountDataStudio(host) {
           <div data-opt-data="find" hidden>
             <label>Find <input type="text" data-find-text></label>
             <label>Replace <input type="text" data-replace-text></label>
-            <label class="switch"><input type="checkbox" data-replace-col> Selected column only</label>
+            <label class="switch"><input type="checkbox" data-replace-col><span></span> Selected column only</label>
             <div class="widget-controls"><button type="button" class="button secondary-button" data-replace-all>Replace all</button></div>
           </div>
           <div data-opt-data="pivot" hidden>
             <label>Group by <select data-pivot-group></select></label>
             <label>Values from <select data-pivot-value></select></label>
             <label>Aggregate <select data-pivot-agg><option>sum</option><option>count</option><option>avg</option><option>min</option><option>max</option></select></label>
-            <label class="switch"><input type="checkbox" data-pivot-replace> Replace grid with pivot</label>
+            <label class="switch"><input type="checkbox" data-pivot-replace><span></span> Replace grid with pivot</label>
             <div class="widget-controls"><button type="button" class="button secondary-button" data-pivot>Build pivot</button></div>
             <p class="hint">By default the pivot previews below the grid. Load it into the grid from there, or tick Replace to swap the grid directly (Undo restores).</p>
           </div>
@@ -131,7 +131,7 @@ export function mountDataStudio(host) {
               <option value="sum">Sum of first numeric column</option>
             </select></label>
             <label>Query over the current grid as table <code>data</code> <textarea data-sql rows="4" spellcheck="false" style="width:100%">SELECT * FROM data LIMIT 100</textarea></label>
-            <label class="switch"><input type="checkbox" data-sql-replace checked> Replace grid with result</label>
+            <label class="switch"><input type="checkbox" data-sql-replace checked><span></span> Replace grid with result</label>
             <div class="widget-controls"><button type="button" class="button secondary-button" data-sql-run>Run SQL</button></div>
             <pre class="text-output" data-sql-out hidden></pre>
           </div>
