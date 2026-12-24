@@ -1,6 +1,6 @@
 import { files, text, field, number, choice, toggle, color, tool, download, bytesOf, basename, requireFile, formatNumber, clamp } from './schema.js';
 import { imageOf, canvasOf, imageBlob, imageResult, imageCanvas } from './images.js';
-import { renderMarkdown } from './text.js';
+import { htmlToMarkdown, showHtml } from '../shared/render.js';
 import { brandFields, brandFrom } from './business.js';
 
 export const tools = {};
@@ -1198,9 +1198,19 @@ tools['epub-builder'] = tool('Build a valid EPUB 3 book from Markdown chapters a
   const blob = await writer.close();
   return { stats: { Chapters: book.length, Title: bookTitle }, files: [download(`${slug}.epub`, blob, 'application/epub+zip')] };
 });
+// Chapters are XHTML, where <title/> is a complete element. Damaged ones are read as HTML.
+function chapterBody(raw) {
+  const page = new DOMParser().parseFromString('', 'text/html');
+  const strict = new DOMParser().parseFromString(raw, 'application/xhtml+xml');
+  const body = strict.getElementsByTagName('parsererror').length ? null : strict.getElementsByTagNameNS('*', 'body')[0];
+  if (!body) return new DOMParser().parseFromString(raw.replace(/<(title|script|style|textarea|iframe|noscript|a|div|span|p)\b([^>]*)\/>/gi, '<$1$2></$1>'), 'text/html').body;
+  page.body.append(...[...body.childNodes].map(node => page.importNode(node, true)));
+  if (body.id) { const anchor = page.createElement('a'); anchor.id = body.id; page.body.prepend(anchor); }
+  return page.body;
+}
 tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full text.', [files('.epub', false, 'Choose an EPUB file'), choice('mode', 'Mode', ['Read preview', 'Export text'])], async ({ files, mode }, { progress }) => {
   const file = requireFile(files, 'EPUB file');
-  const { ZipReader, BlobReader, TextWriter } = await import('@zip.js/zip.js');
+  const { ZipReader, BlobReader, TextWriter, Data64URIWriter } = await import('@zip.js/zip.js');
   const reader = new ZipReader(new BlobReader(file));
   try {
     const entries = await reader.getEntries();
@@ -1211,33 +1221,48 @@ tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full 
     const containerDoc = new DOMParser().parseFromString(containerText, 'text/xml');
     const rootfile = containerDoc.querySelector('rootfile')?.getAttribute('full-path');
     if (!rootfile || !byName.get(rootfile)) throw new Error('The EPUB package document was not found.');
-    const basePath = rootfile.includes('/') ? rootfile.slice(0, rootfile.lastIndexOf('/') + 1) : '';
     const opfDoc = new DOMParser().parseFromString(await byName.get(rootfile).getData(new TextWriter()), 'text/xml');
-    const manifest = new Map([...opfDoc.querySelectorAll('manifest item')].map(item => [item.getAttribute('id'), item.getAttribute('href')]));
+    const inBook = (from, address) => {
+      const base = 'http://book.invalid/' + from.split('/').map(encodeURIComponent).join('/');
+      const url = URL.canParse(address, base) && new URL(address, base);
+      if (!url || url.host !== 'book.invalid') return {};
+      let path = url.pathname.slice(1);
+      try { path = decodeURIComponent(path); } catch { /* Keep the raw path. */ }
+      return { path, fragment: url.hash.slice(1) };
+    };
+    const items = [...opfDoc.querySelectorAll('manifest item')].map(item => ({ id: item.getAttribute('id'), type: item.getAttribute('media-type') || '', path: inBook(rootfile, item.getAttribute('href') || '').path }));
+    const manifest = new Map(items.map(item => [item.id, item.path])), typeOf = new Map(items.map(item => [item.path, item.type]));
     const spineRefs = [...opfDoc.querySelectorAll('spine itemref')].map(item => item.getAttribute('idref')).filter(Boolean);
-    const { default: purifier } = await import('dompurify');
-    const TurndownService = (await import('turndown')).default;
-    const turndown = new TurndownService({ headingStyle: 'atx' });
+    const chapterOf = new Map(spineRefs.map((ref, i) => [manifest.get(ref), i + 1]));
+    const pictures = new Map();
+    const entryAt = path => path && (byName.get(path) || byName.get(encodeURI(path)));
+    const picture = path => {
+      if (!pictures.has(path)) {
+        const entry = entryAt(path), type = (typeOf.get(path) || attachMime(path || '')).toLowerCase();
+        pictures.set(path, entry && type.startsWith('image/') ? entry.getData(new Data64URIWriter(type)).catch(() => '') : '');
+      }
+      return pictures.get(path);
+    };
     const chaptersHtml = [], chaptersText = [];
-    let chapterIndex = 0;
-    for (const ref of spineRefs) {
-      const href = manifest.get(ref);
-      if (!href) continue;
-      chapterIndex++;
-      progress?.(`Reading chapter ${chapterIndex} of ${spineRefs.length}…`);
-      let decodedHref = href;
-      try { decodedHref = decodeURIComponent(href); } catch { /* Keep the raw href. */ }
-      const path = decodedHref.startsWith('/') ? decodedHref.slice(1) : basePath + decodedHref;
-      const entry = byName.get(path) || byName.get(basePath + href);
+    for (const [i, ref] of spineRefs.entries()) {
+      const path = manifest.get(ref), entry = entryAt(path);
       if (!entry) continue;
+      progress?.(`Reading chapter ${i + 1} of ${spineRefs.length}…`);
       const raw = await entry.getData(new TextWriter()).catch(() => '');
       if (!raw.trim()) continue;
-      const chapterDoc = new DOMParser().parseFromString(raw, 'text/html');
-      const bodyHtml = purifier.sanitize(chapterDoc.body?.innerHTML || raw, { USE_PROFILES: { html: true } });
-      chaptersHtml.push(`<section><h2>Chapter ${chapterIndex}</h2>${bodyHtml}</section>`);
-      if (mode === 'Export text') chaptersText.push(turndown.turndown(bodyHtml));
+      const body = chapterBody(raw);
+      if (mode === 'Export text') { chaptersText.push(await htmlToMarkdown(body, { plain: true })); continue; }
+      const bodyHtml = await showHtml(body, {
+        ids: `c${i + 1}-`,
+        link: href => {
+          const { path: target, fragment } = inBook(path, href), chapter = chapterOf.get(target);
+          return chapter && `#c${chapter}${fragment ? '-' + fragment : ''}`;
+        },
+        picture: address => picture(inBook(path, address).path),
+      });
+      chaptersHtml.push(`<section id="doc-c${i + 1}"><h2>Chapter ${i + 1}</h2>${bodyHtml}</section>`);
     }
-    if (!chaptersHtml.length) throw new Error('No readable spine chapters were found in this EPUB.');
+    if (!chaptersHtml.length && !chaptersText.length) throw new Error('No readable spine chapters were found in this EPUB.');
     if (mode === 'Export text') {
       const text = chaptersText.join('\n\n') + '\n';
       return { stats: { Chapters: spineRefs.length, Words: text.split(/\s+/).filter(Boolean).length }, text, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };

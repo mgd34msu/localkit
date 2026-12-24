@@ -132,7 +132,7 @@ const exactText = {
   'sql-in-clause': "IN ('one', 'two', 'O''Reilly')",
   'html-minifier': '<section><h1>Local title</h1><p>Test <strong>body</strong>.</p></section>',
   'html-to-markdown': '# Local title\n\nTest **body**.',
-  'strip-html-tags': 'Local titleTest body.',
+  'strip-html-tags': 'Local title\n\nTest body.',
   'markdown-toc': '- [Local title](#local-title)\n  - [Subheading](#subheading)',
   'markdown-link-extractor': 'Example\thttps://example.test/',
   'markdown-formatter': '# Local title\n\n## Subheading\n\n[Example](https://example.test/) and **bold**.\n',

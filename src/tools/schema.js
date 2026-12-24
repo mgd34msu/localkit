@@ -35,6 +35,8 @@ export const lines = value => value.replace(/\r\n?/g, '\n').split('\n');
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 export const precision = value => Number.isFinite(value) ? Number(value.toPrecision(12)) : value;
 export const formatNumber = value => new Intl.NumberFormat('en', { maximumFractionDigits: 8 }).format(value);
+// The calendar date in the user's own time zone, as 2026-01-31.
+export const localDate = (date = new Date()) => `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 export function requireFile(input, label = 'file') {
   if (!input?.length) throw new Error(`Choose a ${label} to continue.`);
   return input[0];

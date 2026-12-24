@@ -461,7 +461,7 @@ export async function verifyDownloads(id, files, context) {
   } else if (markdownExports.has(id)) {
     assert.match(
       bytes.toString(),
-      /<h1>Local title<\/h1>[\s\S]*<h2>Subheading<\/h2>[\s\S]*<a href="https:\/\/example.test\/">Example<\/a>[\s\S]*<strong>bold<\/strong>/,
+      /<h1 id="local-title">Local title<\/h1>[\s\S]*<h2 id="subheading">Subheading<\/h2>[\s\S]*<a href="https:\/\/example.test\/">Example<\/a>[\s\S]*<strong>bold<\/strong>/,
     );
   } else if (id === 'html-playground' || id === 'css-playground') {
     assert.match(bytes.toString(), /<h1>(?:Hello from )?LocalKit<\/h1>/);

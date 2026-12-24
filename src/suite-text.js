@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
+import { exportMarkdown, showMarkdown } from './shared/render.js';
 // Text Studio: a writing workbench in the house editor chrome. Line-numbered
 // editor with live statistics and a heading outline, Markdown preview, line
 // diff, find and replace with case and whole-word options, case and line
@@ -79,7 +80,7 @@ export function mountTextStudio(host) {
             <span>UTF-8</span>
           </div>
         </div>
-        <div data-preview-view class="markdown-body" hidden></div>
+        <div data-preview-view class="markdown-body shown-document" hidden></div>
         <div data-diff-view hidden>
           <label>Compare against <textarea data-diff-other rows="8" spellcheck="false" placeholder="Paste the other version here (the editor text is the new version)"></textarea></label>
           <button type="button" class="button secondary-button" data-run-diff>Run diff</button>
@@ -200,7 +201,7 @@ export function mountTextStudio(host) {
   let fontSize = 13;
   let tabSize = 4;
   let typewriter = false;
-  let previewTimer = null;
+  let previewTimer = null, previewRun = 0;
   let syncingScroll = false;
   const syncHistBtns = () => {};
   const flushTyping = () => {
@@ -414,8 +415,8 @@ export function mountTextStudio(host) {
   $('[data-mode-diff]').addEventListener('click', () => setMode('diff'));
   const renderMarkdown = async () => {
     try {
-      const [{ marked }, { default: purifier }] = await Promise.all([import('marked'), import('dompurify')]);
-      const html = purifier.sanitize(await marked.parse(editor.value));
+      const run = ++previewRun, html = await showMarkdown(editor.value);
+      if (run !== previewRun) return;
       $('[data-preview-view]').innerHTML = html || '<p class="muted">Nothing to preview.</p>';
     } catch { $('[data-preview-view]').textContent = editor.value; }
   };
@@ -656,8 +657,7 @@ export function mountTextStudio(host) {
     else {
       let html = editor.value.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
       try {
-        const [{ marked }, { default: purifier }] = await Promise.all([import('marked'), import('dompurify')]);
-        html = purifier.sanitize(await marked.parse(editor.value));
+        html = await exportMarkdown(editor.value);
       } catch { /* plain pre fallback */ }
       blob = new Blob([`<!doctype html><html><head><meta charset="utf-8"><title>${base}</title></head><body>${html}</body></html>`], { type: 'text/html' });
       name = base + '.html';

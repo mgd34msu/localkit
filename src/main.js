@@ -7,6 +7,8 @@ import { groups, groupSections, quick, customIcons, aliases, referenceEntries, s
 import { load, save, clearPreferences, cachedFile, currentProfile, listProfiles, createProfile, setProfile, encryptText, decryptText } from './storage.js';
 import { packageFiles } from './tools/files.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
+import { openShownLink } from './shared/render.js';
+import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = Object.assign({}, ...Object.values(modules).filter(Boolean));
@@ -145,15 +147,23 @@ function gatherDomValues(item) {
     return [field.id, field.type === 'checkbox' ? control.checked : field.type === 'number' ? (control.value === '' ? field.value : control.valueAsNumber) : control.value];
   }));
 }
-function applyValues(item, values) {
+const openedInTool = () => openedFile(document.querySelector('#tool-form')?.elements.namedItem('input'));
+// keepFile: an opened file and its text stay, and the text among the values waits until the file is removed.
+function applyValues(item, values, { keepFile = false } = {}) {
   const form = document.querySelector('#tool-form');
   if (!form || !values) return;
+  const opened = keepFile && openedInTool();
   for (const [key, value] of Object.entries(values)) {
     const field = item.fields.find(itemField => itemField.id === key);
     const control = form.elements.namedItem(key);
     if (!field || !control || field.type === 'files' || field.type === 'password') continue;
     if (field.type === 'checkbox') control.checked = Boolean(value);
-    else control.value = value;
+    else if (opened && key === 'input') opened.earlier = String(value);
+    else {
+      const before = control.value;
+      control.value = value;
+      if (control.value !== before) control.dispatchEvent(new Event('lk-filled'));
+    }
   }
 }
 
@@ -534,17 +544,22 @@ function fillDropPreview() {
     file.text().then(text => { if (host.isConnected) host.textContent = '"' + text.replace(/\s+/g, ' ').trim().slice(0, 70) + '"'; }).catch(() => {});
   }
 }
+const presetOptions = item => '<option value="">Choose a preset…</option>' + Object.keys(state.presets[item.id] || {}).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+// Drawing the whole page again would discard an opened file and the result.
+function refreshPresets(item) {
+  document.querySelector('#preset-select').innerHTML = presetOptions(item);
+  document.querySelector('[data-action="delete-preset"]').disabled = !Object.keys(state.presets[item.id] || {}).length;
+}
 function toolPage(item, paneIndex = 0, nextId = '') {
   const saved = state.favorites.includes(item.id);
   const pinnedTool = (state.prefs.pinnedTools || []).includes(item.id);
-  const presets = Object.keys(state.presets[item.id] || {});
   return `<div class="tool-heading">${heading(item.name, item.description, item.group)}
     <button class="button secondary-button" data-action="copy-link" title="Copy a link with these inputs">${icon('share', 17)}<span>Copy link</span></button>
     <button class="button secondary-button" data-action="qr-page" title="QR code for this page">${icon('qr', 17)}<span>QR</span></button>
     <button class="button secondary-button" data-action="pin-tool" aria-pressed="${pinnedTool}" title="Pin this tool to the home page">${icon('pin', 17)}<span>${pinnedTool ? 'Pinned' : 'Pin to home'}</span></button>
     <button class="button secondary-button" data-action="popout" title="Open this tool in a separate window">${icon('external', 17)}<span>Pop out</span></button>
     <button class="button secondary-button favorite ${saved ? 'is-favorite' : ''}" data-star="${item.id}" aria-pressed="${saved}">${icon('star', 18)}<span>${saved ? 'Saved' : 'Favorite'}</span></button></div>
-  ${item.run ? `<div class="preset-bar"><label>Preset <select id="preset-select" aria-label="Load a saved preset"><option value="">Choose a preset…</option>${presets.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}</select></label><button type="button" class="button secondary-button" data-action="save-preset">Save preset</button><button type="button" class="button secondary-button" data-action="delete-preset" ${presets.length ? '' : 'disabled'}>Delete preset</button><label>Send output to <select data-send-output data-pane="${paneIndex}" aria-label="Send this tool's output to the next tool"><option value="">None</option>${catalog.map(t => `<option value="${t.id}" ${nextId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>${item.sample ? '<button type="button" class="button secondary-button" data-action="sample-tool">Try sample</button>' : ''}${nextId ? '<button type="button" class="button secondary-button" data-action="save-chain-recipe">Save chain as recipe</button>' : ''}</div>` : ''}
+  ${item.run ? `<div class="preset-bar"><label>Preset <select id="preset-select" aria-label="Load a saved preset">${presetOptions(item)}</select></label><button type="button" class="button secondary-button" data-action="save-preset">Save preset</button><button type="button" class="button secondary-button" data-action="delete-preset" ${Object.keys(state.presets[item.id] || {}).length ? '' : 'disabled'}>Delete preset</button><label>Send output to <select data-send-output data-pane="${paneIndex}" aria-label="Send this tool's output to the next tool"><option value="">None</option>${catalog.map(t => `<option value="${t.id}" ${nextId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>${item.sample ? '<button type="button" class="button secondary-button" data-action="sample-tool">Try sample</button>' : ''}${nextId ? '<button type="button" class="button secondary-button" data-action="save-chain-recipe">Save chain as recipe</button>' : ''}</div>` : ''}
   ${dropBanner(item)}
   <div id="tool-widget"></div>
   ${item.run ? `<div class="tool-layout"><section class="tool-panel"><div class="panel-heading"><h2>Input</h2><button data-action="reset-tool" class="text-button">Reset</button></div>
@@ -1287,6 +1302,8 @@ function recordBlobAnchor(link) {
   const tool = view === 'tool' ? byID.get(arg) : null;
   fetch(href).then(r => r.blob()).then(blob => recordLibraryFile({ blob, name, toolId: tool?.id || 'download', toolName: tool?.name || 'Download' })).catch(() => {});
 }
+// Registered before every other click handler, so that shown documents cannot reach the app's actions.
+for (const type of ['click', 'auxclick']) document.addEventListener(type, openShownLink, true);
 document.addEventListener('click', event => recordBlobAnchor(event.target.closest?.('a[download]')), true);
 // Library download anchors keep href="#" until their blob URL is hydrated;
 // stop a click in that window from downloading the page itself under the file name.
@@ -1477,7 +1494,7 @@ function showResult(node, value) {
   if (result.swatches) pieces.push(`<div class="swatches">${result.swatches.map(value => /^#[0-9a-f]{3,8}$/i.test(value) ? `<button data-copy-value="${esc(value)}" class="swatch" style="--swatch:${esc(value)}">${esc(value)}</button>` : '').join('')}</div>`);
   if (result.canvas) pieces.push('<div class="canvas-output"></div>');
   if (result.chart) pieces.push('<canvas class="chart" width="720" height="340" aria-label="Chart of the result"></canvas>');
-  if (result.html) pieces.push(`<div class="prose-preview">${result.html}</div>`);
+  if (result.html) pieces.push(`<div class="prose-preview shown-document">${result.html}</div>`);
   if (result.preview) pieces.push('<iframe class="preview-frame" sandbox title="Local preview"></iframe>');
   if (result.table) {
     const { headers, rows } = result.table;
@@ -1651,9 +1668,19 @@ function wireForm(item, pending, root = document) {
     ? presentationControls(result.closest('.output-panel'), form, () => run())
     : null;
   let debounce;
+  const textField = textFileField(item.fields);
+  function drawFiles(id) {
+    form.querySelector(`[data-selected="${id}"]`).innerHTML = selected.get(id).map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${file.edited ? 'Edited · ' : ''}${size(file.size)}</small><button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove">${icon('close', 15)}</button></div>`).join('');
+  }
+  const fileChanged = textField && followTextFile(form.elements.namedItem('input'), () => selected.get(textField.id)?.[0], file => {
+    selected.set(textField.id, file ? [file] : []);
+    if (!file) form.elements.namedItem(textField.id).value = ''; // Lets the user choose the same file again.
+    drawFiles(textField.id);
+  });
   function setFiles(id, files) {
     selected.set(id, files);
-    form.querySelector(`[data-selected="${id}"]`).innerHTML = files.map(file => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${size(file.size)}</small></div>`).join('');
+    drawFiles(id);
+    if (id === textField?.id) fileChanged();
   }
   // A redeploy replaces hashed chunks; an already-open tab can then fail a dynamic import.
   // Reload once into the new build instead of leaving a dead tool error on screen.
@@ -1889,8 +1916,9 @@ function wireForm(item, pending, root = document) {
   });
   form.addEventListener('input', () => {
     if (state.prefs.drafts === false) return;
-    const values = gatherDomValues(item);
+    const values = gatherDomValues(item), opened = openedInTool();
     for (const field of item.fields) if (field.type === 'password') delete values[field.id];
+    if (opened && !opened.file.edited && 'input' in values) values.input = opened.earlier; // Only text that the user wrote is a draft.
     if (JSON.stringify(values).length <= 200000) save('draft:' + item.id, values);
   });
   for (const fileField of item.fields.filter(field => field.type === 'files')) {
@@ -1902,6 +1930,14 @@ function wireForm(item, pending, root = document) {
       if (item.live) run();
     }
     control.addEventListener('change', () => accept(control.files));
+    form.querySelector(`[data-selected="${fileField.id}"]`).addEventListener('click', event => {
+      const index = event.target.closest('[data-remove-file]')?.dataset.removeFile;
+      if (index === undefined) return;
+      setFiles(fileField.id, selected.get(fileField.id).filter((_, i) => i !== Number(index)));
+      control.value = '';
+      control.focus();
+      if (item.live) run(false);
+    });
     control.closest('.file-select').addEventListener('dragover', event => { event.preventDefault(); });
     control.closest('.file-select').addEventListener('drop', event => {
       event.preventDefault();
@@ -2055,7 +2091,7 @@ function openSearch() {
   drawSearch();
   input.focus();
 }
-async function copyText(value) {
+async function copyText(value, message = 'Copied to clipboard.') {
   try {
     if (navigator.clipboard && isSecureContext) await navigator.clipboard.writeText(value);
     else {
@@ -2068,7 +2104,7 @@ async function copyText(value) {
       element.remove();
       if (!copied) throw new Error('Clipboard unavailable.');
     }
-    toast('Copied to clipboard.');
+    toast(message);
   } catch {
     toast('Clipboard unavailable. Select and copy the result.');
   }
@@ -2296,11 +2332,13 @@ app.addEventListener('click', async event => {
     case 'copy-link': {
       const item = byID.get(currentRoute()[1]);
       if (!item) break;
-      const values = gatherDomValues(item);
+      const values = gatherDomValues(item), opened = openedInTool();
       for (const field of item.fields) if (field.type === 'password') delete values[field.id];
-      const encoded = encodeState(JSON.stringify(values));
+      let encoded = encodeState(JSON.stringify(values));
+      const without = opened && (opened.file.loaded === undefined || encoded.length > 8000);
+      if (without) { delete values.input; encoded = encodeState(JSON.stringify(values)); }
       if (encoded.length > 8000) { toast('These inputs are too large for a link.'); break; }
-      copyText(location.origin + location.pathname + '#/tool/' + encodeURIComponent(item.id) + '?d=' + encoded);
+      copyText(location.origin + location.pathname + '#/tool/' + encodeURIComponent(item.id) + '?d=' + encoded, without ? `Link copied without the text of ${opened.file.name}.` : undefined);
       break;
     }
     case 'save-preset': {
@@ -2308,13 +2346,14 @@ app.addEventListener('click', async event => {
       if (!item) break;
       const name = prompt('Preset name for ' + item.name + ':')?.trim();
       if (!name) break;
-      const values = gatherDomValues(item);
+      const values = gatherDomValues(item), opened = openedInTool();
       for (const field of item.fields) if (field.type === 'password') delete values[field.id];
+      if (opened) delete values.input;
       state.presets[item.id] = { ...(state.presets[item.id] || {}), [name]: values };
       save('presets', state.presets);
       onboardDone('preset');
-      render();
-      toast('Preset saved.');
+      refreshPresets(item);
+      toast(opened ? `Preset saved without the text of ${opened.file.name}.` : 'Preset saved.');
       break;
     }
     case 'delete-preset': {
@@ -2323,7 +2362,7 @@ app.addEventListener('click', async event => {
       if (!item || !name) break;
       delete state.presets[item.id]?.[name];
       save('presets', state.presets);
-      render();
+      refreshPresets(item);
       toast('Preset deleted.');
       break;
     }
@@ -2637,7 +2676,8 @@ app.addEventListener('click', async event => {
     case 'storage-info': renderStorageInventory(); break;
     case 'delete-storage-key': {
       const key = control.dataset.key;
-      if (key) localStorage.removeItem(key);
+      if (!key || !confirm(`Delete everything stored under "${key.replace(/^localkit:(?:p:[^:]*:)?/, '')}"? This cannot be undone.`)) break;
+      localStorage.removeItem(key);
       renderStorageInventory();
       toast('Storage key deleted. Reload if the page looks stale.');
       break;
@@ -2712,6 +2752,8 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'clear-gallery': {
+      const count = loadLibrary().length;
+      if (!count || !confirm(`Delete ${count === 1 ? 'the file' : `all ${count} files`} in Your Files? This cannot be undone.`)) break;
       for (const entry of loadLibrary()) if (entry.blobId) cachedFile('delete', entry.blobId).catch(() => {});
       save('your-files', []);
       save('result-gallery', []);
@@ -2776,6 +2818,7 @@ app.addEventListener('click', async event => {
       const input = document.querySelector('[data-server-password]');
       const password = input?.value || '';
       if (password.length < 8) { toast('Password must be at least 8 characters.'); break; }
+      if (!confirm('Set this server password? Everyone who uses this LocalKit will have to sign in with it.')) break;
       fetch('/api/server', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) })
         .then(r => r.ok ? r.json() : r.json().catch(() => null))
         .then(info => {
@@ -2789,6 +2832,7 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'server-clear-password': {
+      if (!confirm('Remove the server password? Everyone who can reach this LocalKit can then open it.')) break;
       fetch('/api/server', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clearPassword: true }) })
         .then(r => r.ok ? r.json() : r.json().catch(() => null))
         .then(info => {
@@ -2856,9 +2900,11 @@ app.addEventListener('change', async ({ target }) => {
   }
   if (target.id === 'preset-select' && target.value) {
     const item = byID.get(currentRoute()[1]);
-    applyValues(item, state.presets[item.id]?.[target.value]);
+    const preset = state.presets[item.id]?.[target.value], opened = openedInTool();
+    applyValues(item, preset, { keepFile: true });
     if (item.live) document.querySelector('#tool-form')?.dispatchEvent(new Event('input', { bubbles: true }));
-    else toast('Preset loaded. Run the tool.');
+    const kept = opened && Object.hasOwn(preset || {}, 'input') ? ` ${opened.file.name} stays open, so its text is used.` : '';
+    if (kept || !item.live) toast(`Preset loaded.${kept}${item.live ? '' : ' Run the tool.'}`);
     return;
   }
   if (target.id === 'profile-import') {

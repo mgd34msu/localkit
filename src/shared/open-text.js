@@ -1,0 +1,62 @@
+// Keeps a tool's text box and its "Open file" field in step: the file's text appears in the box, and
+// whatever the user did last, opening a file, typing, or loading a sample, is what the tool works on.
+// A preset sets the options and leaves an opened file in place.
+
+const TEXT_TYPES = /^(?:text\/(?:plain|markdown|html|csv)|image\/svg\+xml|\.(?:txt|md|markdown|html?|csv|tsv|jsonl?|ndjson|ya?ml|toml|geojson|gpx|har|ics|svg))$/i;
+const MOST_CHARACTERS = 500_000;
+
+// The file field that replaces the text box "input", or undefined if the tool uses both or takes other files.
+export function textFileField(fields) {
+  if (!fields.some(field => field.id === 'input' && field.type === 'textarea')) return undefined;
+  const found = fields.filter(field => field.id === 'files' && field.type === 'files');
+  return found.find(field => !field.multiple && !field.directory && field.accept && field.accept.split(',').every(type => TEXT_TYPES.test(type.trim())));
+}
+
+const followed = new WeakMap();
+// The file behind a text box, or null: { file, earlier }. earlier is the text that returns to the box when the
+// file is removed. file.loaded is undefined while the box does not show the file, file.edited is true after typing.
+export function openedFile(box) {
+  const state = followed.get(box);
+  return state?.file ? state : null;
+}
+
+// box: the textarea. getFile() and setFile(file or null) read and replace the chosen file.
+// Call the returned function after the user has chosen or removed a file, and send the box the event
+// "lk-filled" after the app has put other text into it.
+export function followTextFile(box, getFile, setFile) {
+  const hint = box.placeholder;
+  let shown = null;
+  const state = { get file() { return getFile(); }, earlier: '' };
+  followed.set(box, state);
+  const changed = async () => {
+    const file = getFile();
+    if (file === shown) return;
+    if (!shown) state.earlier = box.value;
+    box.placeholder = hint;
+    if (!file) {
+      if (shown && !shown.edited && box.value === (shown.loaded ?? '')) box.value = state.earlier;
+      shown = null;
+      return;
+    }
+    shown = file;
+    const text = file.size <= MOST_CHARACTERS * 3 ? await file.text().catch(() => null) : null;
+    if (getFile() !== file || !box.isConnected) return;
+    // Long files and files in another encoding stay out of the box.
+    const fits = text !== null && text.length <= MOST_CHARACTERS && !text.includes('\uFFFD') && !text.includes('\0');
+    box.value = fits ? text : '';
+    if (fits) file.loaded = box.value;
+    else box.placeholder = `Using ${file.name}. Type here to use your own text instead.`;
+  };
+  const dropFile = () => { if (!getFile()) return; shown = null; box.placeholder = hint; setFile(null); };
+  box.addEventListener('lk-filled', dropFile);
+  box.addEventListener('input', () => {
+    const file = getFile();
+    if (!file) return;
+    if (file.loaded === undefined) { dropFile(); return; }
+    shown = new File([box.value], file.name, { type: file.type });
+    shown.loaded = box.value;
+    shown.edited = true;
+    setFile(shown);
+  });
+  return changed;
+}
