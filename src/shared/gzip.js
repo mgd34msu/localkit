@@ -12,6 +12,15 @@ export async function gunzip(bytes) {
   try { return { bytes: await viaStream(bytes, new DecompressionStream('gzip')), ignored: 0 }; }
   catch { return gunzipParts(bytes); }
 }
+// Raw deflate data that other bytes may follow. They are ignored; the browser's own reader stops at them.
+export async function inflateStart(bytes) {
+  try { return await viaStream(bytes, new DecompressionStream('deflate-raw')); }
+  catch {
+    const out = { data: new Uint8Array(Math.max(1024, bytes.length * 4)), length: 0 };
+    inflate(bytes, 0, out);
+    return out.data.slice(0, out.length);
+  }
+}
 export async function gunzipParts(bytes) {
   const out = { data: new Uint8Array(Math.max(1024, bytes.length * 4)), length: 0 };
   let at = 0, pausedAt = 0;

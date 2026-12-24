@@ -14,6 +14,19 @@ Compile LaTeX using the TeX Live engine in your browser.
 `;
 const source = text('input', 'LaTeX source', sample);
 const texFiles = files('', true, 'Open .tex files and dependencies');
+// Files of a dropped folder keep their paths, so that \input{chapters/one} finds them.
+const pathOf = file => file.webkitRelativePath || file.name;
+const nameIn = path => path.slice(path.lastIndexOf('/') + 1);
+// The main file is main.tex, else the first file with a \documentclass, else the first .tex file. In a
+// folder, the files closest to its top count first.
+async function mainFile(files) {
+  const depth = file => pathOf(file).split('/').length;
+  const sources = files.filter(file => /\.tex$/i.test(file.name)).sort((a, b) => depth(a) - depth(b));
+  const named = sources.find(file => /^main\.tex$/i.test(nameIn(pathOf(file))));
+  if (named || sources.length < 2) return named || sources[0];
+  for (const file of sources) if (/^[^%\n]*\\documentclass\b/m.test(await file.text())) return file;
+  return sources[0];
+}
 
 export const tools = {
   'latex-editor': tool('Compile LaTeX locally with a bundled TeX Live engine.', [
@@ -39,12 +52,14 @@ export const tools = {
       initRetries: 0,
       onDownloadProgress: ({ percent }) => progress(`Loading TeX Live… ${Math.round(percent)}%`),
     });
-    const primary = files.find(file => /^main\.tex$/i.test(file.name)) || files.find(file => /\.tex$/i.test(file.name));
-    const name = primary ? basename(primary.name) : 'main';
+    const primary = await mainFile(files);
+    const mainPath = primary ? basename(pathOf(primary)) : 'main', name = nameIn(mainPath), folder = mainPath.slice(0, -name.length);
     const additionalFiles = [];
     for (const file of files.filter(file => file !== primary)) {
-      const path = file.name;
-      if (!path || path === '.' || path === '..' || /[\\/]/.test(path)) throw new Error('Use local project files with simple filenames.');
+      const path = pathOf(file);
+      if (path.includes('\\') || path.split('/').some(part => ['', '.', '..'].includes(part))) throw new Error('Use local project files with simple filenames.');
+      // Biber gets all .bib files in one folder, so only the one beside the main file may use its name.
+      if (bibliography === 'Biber' && path.endsWith('.bib') && files.some(other => other !== file && pathOf(other) === folder + nameIn(path))) continue;
       additionalFiles.push({ path, content: await bytesOf(file) });
     }
     const source = primary ? await primary.text() : input;
@@ -58,7 +73,7 @@ export const tools = {
       progress('Compiling LaTeX…');
       const Engine = { pdfLaTeX: PdfLatex, XeLaTeX: XeLatex, LuaLaTeX: LuaLatex }[engine];
       const result = await new Engine(runner).compile({
-        input: source, mainTexPath: name + '.tex', additionalFiles,
+        input: source, mainTexPath: mainPath + '.tex', additionalFiles,
         bibtex: bibliography === 'BibTeX', biber: bibliography === 'Biber', makeindex, rerun, shellEscape: false,
       });
       if (!result.success || !result.pdf?.length) throw new Error((result.log || 'TeX Live could not compile this document.').slice(-8000));

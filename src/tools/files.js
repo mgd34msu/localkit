@@ -1,4 +1,5 @@
-import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, asHex, basename, fromHex } from './schema.js';
+import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, asHex, basename, encoder, fromHex } from './schema.js';
+import { pathsInFolder, splitName, uniqueNames } from '../shared/file-names.js';
 
 export const tools = {};
 const single = files();
@@ -37,6 +38,12 @@ function repeatedNote(entries, ending) {
   const [[name, count]] = repeated;
   return (repeated.length === 1 ? `"${name}" is in this archive ${count} times. ` : `${repeated.length} paths are in this archive more than once, for example "${name}". `) + ending;
 }
+// Says that files with the same name were given different ones.
+function repeatNote(wanted, names) {
+  const changed = names.filter((name, i) => name !== wanted[i]).length;
+  return changed ? `${changed === 1 ? '1 file has' : `${changed} files have`} a number added to the name, because the name was already taken.` : '';
+}
+const ROWS_SHOWN = 2000;
 const entryKind = entry => ({ file: 'File', folder: 'Directory', symlink: entry.link ? 'Link to ' + entry.link : 'Link', hardlink: entry.link ? 'Same file as ' + entry.link : 'Hard link', other: 'Device or other special file' })[entry.type];
 async function readTarFile(file) {
   const { readTar } = await import('../shared/tar.js');
@@ -180,119 +187,93 @@ tools['archive-converter'] = tool('Convert an archive between ZIP and TAR withou
   const { writeTar } = await import('../shared/tar.js');
   return { stats: { Entries: items.length }, files: [download(`${base}.tar`, new Blob(writeTar(items), { type: 'application/x-tar' }))], note };
 });
+const relativePath = file => file.webkitRelativePath || file.name;
+const pageName = /\.(?:jpe?g|jpe|jfif|png|gif|webp|avif|bmp|tiff?|jxl|jp2|heic|heif)$/i;
 tools['cbz-reader'] = tool('Read a comic archive (CBZ): page count, sizes, and dimensions.', [files('.cbz,.zip', false, 'Choose a CBZ file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'CBZ file');
   const { ZipReader, BlobReader, BlobWriter } = await import('@zip.js/zip.js');
   const reader = new ZipReader(new BlobReader(file));
   try {
-    const entries = (await reader.getEntries()).filter(entry => !entry.directory);
-    const rows = [];
+    const { compare } = new Intl.Collator('en', { numeric: true });
+    const entries = (await reader.getEntries()).filter(entry => !entry.directory).sort((a, b) => compare(a.filename, b.filename));
+    const rows = [], pages = [], others = [];
     let total = 0;
-    for (const [index, entry] of entries.entries()) {
-      total += entry.uncompressedSize || 0;
+    for (const entry of entries) {
+      const name = entry.filename.split('/').at(-1);
+      // macOS adds a hidden "._" file for each page. CBZ Creator in LocalKit 1.1.0 left out the
+      // extension of its pages, so files without one are pages when they show a picture.
+      const named = pageName.test(name) && !name.startsWith('._') && !entry.filename.startsWith('__MACOSX/');
+      if (!named && name.includes('.')) { others.push(entry.filename); continue; }
       let dims = '—';
       try {
-        const blob = await entry.getData(new BlobWriter());
-        const bitmap = await createImageBitmap(blob);
+        const bitmap = await createImageBitmap(await entry.getData(new BlobWriter()));
         dims = `${bitmap.width}x${bitmap.height}`;
         bitmap.close?.();
-      } catch { /* not an image entry */ }
-      rows.push([index + 1, basename(entry.filename), entry.uncompressedSize, dims]);
+      } catch { if (!named) { others.push(entry.filename); continue; } }
+      total += entry.uncompressedSize || 0;
+      pages.push(entry.filename);
+      rows.push([pages.length, entry.filename, entry.uncompressedSize, dims]);
     }
-    return { stats: { Pages: entries.length, 'Total bytes': total }, table: { headers: ['Page', 'Entry', 'Bytes', 'Dimensions'], rows }, text: entries.map(entry => entry.filename).join('\n') };
+    return { stats: { Pages: pages.length, 'Total bytes': total }, table: { headers: ['Page', 'Entry', 'Bytes', 'Dimensions'], rows }, text: pages.join('\n'),
+      note: others.length ? `Not counted as ${others.length === 1 ? 'a page' : 'pages'}: ${others.slice(0, 5).join(', ')}${others.length > 5 ? ` and ${others.length - 5} more files` : ''}.` : '' };
   } finally { await reader.close(); }
 });
-tools['cbz-creator'] = tool('Pack page images into a CBZ comic archive.', [files('image/*', true, 'Choose page images'), field('name', 'Archive name', 'comic')], async ({ files: chosen, name }) => {
+tools['cbz-creator'] = tool('Pack page images into a CBZ comic archive.', [{ ...files('image/*', true, 'Choose page images'), folders: true }, field('name', 'Archive name', 'comic')], async ({ files: chosen, name }) => {
   const list = Array.isArray(chosen) ? chosen : chosen ? [chosen] : [];
   if (!list.length) throw new Error('Choose at least one page image.');
   const { ZipWriter, BlobWriter, BlobReader } = await import('@zip.js/zip.js');
   const writer = new ZipWriter(new BlobWriter('application/x-cbz'));
-  const seen = new Map();
-  for (const file of list) {
-    let entryName = basename(file.name) || 'page';
-    if (seen.has(entryName)) { const n = seen.get(entryName) + 1; seen.set(entryName, n); entryName = entryName.replace(/(\.[^.]+)$/, `-${n}$1`); }
-    else seen.set(entryName, 1);
-    await writer.add(entryName, new BlobReader(file), { useWebWorkers: false });
-  }
+  // Comic readers find the pages by their extension.
+  const typed = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp', 'image/avif': '.avif', 'image/bmp': '.bmp' };
+  const wanted = list.map(file => { const page = namesOnly(relativePath(file)) || 'page'; return splitName(page).extension ? page : page + (typed[file.type] || ''); });
+  const names = uniqueNames(wanted);
+  for (const [index, file] of list.entries()) await writer.add(names[index], new BlobReader(file), { useWebWorkers: false });
   const blob = await writer.close();
-  return { stats: { Pages: list.length }, files: [download(`${name.trim() || 'comic'}.cbz`, blob, 'application/x-cbz')] };
+  return { stats: { Pages: list.length }, files: [download(`${namesOnly(name.trim()).split('/').at(-1) || 'comic'}.cbz`, blob, 'application/x-cbz')], note: repeatNote(wanted, names) };
 });
 tools['dicom-viewer'] = tool('Inspect a DICOM file: metadata elements and a pixel preview image.', [files('.dcm,.dicom', false, 'Choose a DICOM file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'DICOM file');
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const tag4 = offset => String.fromCharCode(...bytes.subarray(offset, offset + 4));
-  if (bytes.length < 132 || tag4(128) !== 'DICM') throw new Error('Not a DICOM file (missing DICM preamble).');
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const textDecoder = new TextDecoder();
-  const tagName = (g, e) => ({ '00080060': 'Modality', '00080020': 'StudyDate', '00080030': 'StudyTime', '00100010': 'PatientName', '00100020': 'PatientID', '00100030': 'PatientBirthDate', '00100040': 'PatientSex', '0020000d': 'StudyInstanceUID', '00280010': 'Rows', '00280011': 'Columns', '00280100': 'BitsAllocated', '00280103': 'PixelRepresentation', '00280002': 'SamplesPerPixel' }[`${g.toString(16).padStart(4, '0')}${e.toString(16).padStart(4, '0')}`] || '');
-  const longVR = new Set(['OB', 'OW', 'OF', 'SQ', 'UC', 'UR', 'UT', 'UN']);
-  const textVR = new Set(['PN', 'LO', 'CS', 'DA', 'TM', 'UI', 'SH', 'ST', 'LT', 'UT', 'AS', 'IS', 'DS', 'AE']);
-  const display = (vr, start, len) => {
-    if (vr === 'US') return String(view.getUint16(start, true));
-    if (vr === 'UL') return String(view.getUint32(start, true));
-    if (vr === 'OW' || vr === 'OB' || vr === 'OF') return `<${len} bytes>`;
-    if (textVR.has(vr)) return textDecoder.decode(bytes.subarray(start, start + len)).replace(/[\0 ]+$/, '');
-    return asHex(bytes.subarray(start, Math.min(start + len, start + 16))) + (len > 16 ? '…' : '');
-  };
-  const elements = [];
-  let pixel = null, bigEndian = false;
-  let pos = 132, explicit = true;
-  while (pos + 8 <= bytes.length && elements.length < 2000) {
-    const group = view.getUint16(pos, true), elem = view.getUint16(pos + 2, true);
-    let vr = '', len, headerLen;
-    if (explicit) {
-      vr = String.fromCharCode(bytes[pos + 4], bytes[pos + 5]);
-      if (longVR.has(vr)) { len = view.getUint32(pos + 8, true); headerLen = 12; }
-      else { len = view.getUint16(pos + 6, true); headerLen = 8; }
-    } else { len = view.getUint32(pos + 4, true); headerLen = 8; }
-    if (len === 0xffffffff) throw new Error('DICOM element with undefined length is not supported.');
-    const start = pos + headerLen;
-    if (start + len > bytes.length) throw new Error('DICOM file is truncated.');
-    elements.push({ tag: `${group.toString(16).padStart(4, '0')},${elem.toString(16).padStart(4, '0')}`, name: tagName(group, elem), vr, value: display(vr, start, len) });
-    if (group === 2 && elem === 0x0010) {
-      const ts = textDecoder.decode(bytes.subarray(start, start + len)).replace(/\0+$/, '');
-      if (ts === '1.2.840.10008.1.2') explicit = false;
-      else if (ts === '1.2.840.10008.1.2.2') bigEndian = true;
-    }
-    if (group === 0x7fe0 && elem === 0x0010) pixel = { start, len };
-    pos = start + len;
-  }
-  const byName = name => elements.find(entry => entry.name === name)?.value;
-  const filesOut = [];
-  const rows = Number(byName('Rows')), cols = Number(byName('Columns')), bits = Number(byName('BitsAllocated')) || 8, samples = Math.max(1, Number(byName('SamplesPerPixel')) || 1);
-  if (pixel && rows > 0 && cols > 0) {
-    const canvas = document.createElement('canvas');
-    canvas.width = cols; canvas.height = rows;
-    const ctx = canvas.getContext('2d');
-    const image = ctx.createImageData(cols, rows);
-    for (let i = 0; i < rows * cols; i++) {
-      let gray;
-      if (bits === 16) gray = view.getUint16(pixel.start + i * samples * 2, !bigEndian) >> 8;
-      else gray = bytes[pixel.start + i * samples] || 0;
-      const out = i * 4;
-      image.data[out] = gray; image.data[out + 1] = gray; image.data[out + 2] = gray; image.data[out + 3] = 255;
-    }
-    ctx.putImageData(image, 0, 0);
+  const [{ readDicom, dicomPicture }, { canvasOf, imageBlob }] = await Promise.all([import('../shared/dicom.js'), import('../shared/canvas.js')]);
+  const dicom = await readDicom(await bytesOf(file));
+  const { elements, format, cut } = dicom;
+  const notes = [cut ? 'The file is cut off or damaged, so elements are missing.' : ''], filesOut = [];
+  let picture = null;
+  try {
+    picture = await dicomPicture(dicom, async jpeg => {
+      const bitmap = await createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }), { colorSpaceConversion: 'none' });
+      const canvas = canvasOf(bitmap.width, bitmap.height), ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close?.();
+      return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    });
+    if (!picture) notes.push('The file holds no picture.');
+  } catch (error) { notes.push(`No preview: ${error.message[0].toLowerCase()}${error.message.slice(1)} The details of the file are listed below.`); }
+  if (picture) {
+    const { width, height, data, frames, gaps } = picture;
+    const canvas = canvasOf(width, height);
+    canvas.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
     let outCanvas = canvas;
-    const scale = Math.max(1, Math.min(64, Math.floor(512 / Math.max(rows, cols)) || 1));
+    const scale = Math.max(1, Math.min(64, Math.floor(512 / Math.max(height, width)) || 1));
     if (scale > 1) {
-      const big = document.createElement('canvas');
-      big.width = cols * scale; big.height = rows * scale;
-      const bctx = big.getContext('2d');
-      bctx.imageSmoothingEnabled = false;
-      bctx.drawImage(canvas, 0, 0, big.width, big.height);
-      outCanvas = big;
+      outCanvas = canvasOf(width * scale, height * scale);
+      const ctx = outCanvas.getContext('2d');
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(canvas, 0, 0, outCanvas.width, outCanvas.height);
     }
-    const blob = await new Promise(resolve => outCanvas.toBlob(resolve, 'image/png'));
-    if (blob) filesOut.push(download('dicom-preview.png', blob, 'image/png'));
+    filesOut.push(download('dicom-preview.png', await imageBlob(outCanvas), 'image/png'));
+    if (frames > 1) notes.push(`The preview is the first of ${frames} pictures in this file.`);
+    if (gaps) notes.push('Part of the picture data is missing and shown in one colour.');
   }
   const stats = {};
   for (const key of ['Modality', 'PatientName', 'PatientID', 'StudyDate', 'Rows', 'Columns', 'BitsAllocated']) {
-    const value = byName(key);
+    const value = elements.find(entry => entry.name === key && !entry.depth)?.value;
     if (value !== undefined) stats[key] = value;
   }
+  if (format) stats.Compression = format;
+  if (picture?.range) stats['Black to white'] = picture.range;
   stats.Elements = elements.length;
-  return { stats, table: { headers: ['Tag', 'Element', 'VR', 'Value'], rows: elements.map(entry => [entry.tag, entry.name || '—', entry.vr || '—', entry.value]) }, files: filesOut };
+  if (elements.length > ROWS_SHOWN) notes.push(`The table shows the first ${ROWS_SHOWN} of ${elements.length} elements.`);
+  return { stats, table: { headers: ['Tag', 'Element', 'VR', 'Value'], rows: elements.slice(0, ROWS_SHOWN).map(entry => ['>'.repeat(entry.depth) + entry.tag, entry.name || '—', entry.vr || '—', entry.value]) }, files: filesOut, note: notes.filter(Boolean).join(' ') };
 });
 export async function packageFiles(items, title = 'archive', password = '') {
   const { ZipWriter, BlobWriter, BlobReader } = await import('@zip.js/zip.js');
@@ -352,16 +333,19 @@ for (const id of ['folder-inspector', 'file-size-analyzer']) tools[id] = tool('L
   const table = files.map(file => [file.webkitRelativePath || file.name, file.size, file.type || 'Unknown']).sort((a, b) => b[1] - a[1]);
   return { stats: { Files: files.length, Bytes: files.reduce((sum, file) => sum + file.size, 0) }, table: { headers: ['Name', 'Bytes', 'Type'], rows: table } };
 });
+// The table has the names that the files have in the ZIP.
+async function renamedFiles(files, wanted, names, heading, title) {
+  return { table: { headers: ['Original', heading], rows: files.map((file, i) => [relativePath(file), names[i]]) }, files: [await packageFiles(files.map((blob, i) => ({ name: names[i], blob })), title)], note: repeatNote(wanted, names) };
+}
 tools['batch-rename'] = tool('Rename a group of files and download the renamed copies in a ZIP archive.', [multi, field('find', 'Replace text'), field('replace', 'Replacement'), field('prefix', 'Prefix'), field('suffix', 'Suffix'), toggle('sequence', 'Add sequence numbers'), choice('letterCase', 'Filename case', ['Keep', 'Lowercase', 'Uppercase'])], async ({ files, find, replace, prefix, suffix, sequence, letterCase }) => {
   requireFile(files);
-  const items = files.map((blob, index) => {
-    const name = basename(blob.name);
-    const extension = blob.name.slice(name.length);
-    const renamed = prefix + (sequence ? String(index + 1).padStart(3, '0') + '-' : '') + (find ? name.replaceAll(find, () => replace) : name) + suffix;
+  const wanted = files.map((file, index) => {
+    const { folder, stem, extension } = splitName(relativePath(file));
+    const renamed = prefix + (sequence ? String(index + 1).padStart(3, '0') + '-' : '') + (find ? stem.replaceAll(find, () => replace) : stem) + suffix;
     const output = letterCase === 'Lowercase' ? renamed.toLowerCase() : letterCase === 'Uppercase' ? renamed.toUpperCase() : renamed;
-    return { name: output + extension, blob };
+    return namesOnly(folder + (output || 'file') + extension) || 'file';
   });
-  return { table: { headers: ['Original', 'Renamed'], rows: items.map(item => [item.blob.name, item.name]) }, files: [await packageFiles(items, 'renamed')] };
+  return renamedFiles(files, wanted, uniqueNames(wanted), 'Renamed', 'renamed');
 });
 async function fileHash(file) {
   const { sha256 } = await import('@noble/hashes/sha2.js');
@@ -382,7 +366,7 @@ tools['duplicate-files'] = tool('Find files with the same content using SHA-256.
     progress(`Hashing file ${i + 1} of ${files.length}…`);
     const hash = await fileHash(file);
     if (!groups.has(hash)) groups.set(hash, []);
-    groups.get(hash).push(file.name);
+    groups.get(hash).push(relativePath(file));
   }
   const rows = [...groups].filter(([, names]) => names.length > 1).map(([hash, names]) => [names.join(', '), names.length, hash]);
   return { stats: { 'Duplicate groups': rows.length }, table: { headers: ['Files', 'Count', 'SHA-256'], rows } };
@@ -404,6 +388,14 @@ tools['file-compare'] = tool('Compare two files by size, SHA-256 and first diffe
   return { stats: { Identical: aHash === bHash && a.size === b.size ? 'Yes' : 'No', 'First difference': aHash === bHash ? '—' : offset, 'First bytes': a.size, 'Second bytes': b.size }, table: { headers: ['File', 'SHA-256'], rows: [[a.name, aHash], [b.name, bHash]] } };
 });
 
+async function verifyManifest(manifest, files, progress) {
+  const { readManifest, checkManifest } = await import('../shared/checksums.js');
+  const { entries, skipped } = readManifest(manifest);
+  if (!entries.length) throw new Error('No SHA-256 entries were found. Each line needs a checksum of 64 characters and a file name.');
+  let hashed = 0;
+  const checked = await checkManifest(entries, files, file => { progress?.(`Hashing file ${++hashed}…`); return fileHash(file); });
+  return { checked, note: skipped ? `${skipped === 1 ? '1 line is' : `${skipped} lines are`} not a SHA-256 entry and ${skipped === 1 ? 'was' : 'were'} skipped.` : '' };
+}
 tools['checksum-manifest'] = tool('Generate a SHA256SUMS manifest, or verify files against one.', [choice('mode', 'Mode', ['Generate manifest', 'Verify manifest']), multi, text('manifest', 'Manifest to verify (one "hash  filename" per line)', '361047ceaff1adbef29551ac6f99b950615581fb4a83f36ae5cea10e82f2b220  alpha.txt')], async ({ mode, files, manifest }, { progress }) => {
   requireFile(files, 'file');
   if (mode === 'Generate manifest') {
@@ -415,21 +407,9 @@ tools['checksum-manifest'] = tool('Generate a SHA256SUMS manifest, or verify fil
     const text = linesOut.join('\n') + '\n';
     return { stats: { Files: files.length }, text, files: [download('SHA256SUMS', text, 'text/plain')] };
   }
-  const expected = new Map();
-  for (const raw of manifest.split(/\r?\n/)) {
-    const match = raw.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
-    if (match) expected.set(match[2].trim().replace(/^\.\//, ''), match[1].toLowerCase());
-  }
-  if (!expected.size) throw new Error('No SHA-256 entries were found in the manifest.');
-  const present = new Map(files.map(file => [file.webkitRelativePath || file.name, file]));
-  const rows = [];
-  for (const [name, hash] of expected) {
-    const file = present.get(name) || present.get(name.split('/').at(-1));
-    if (!file) { rows.push([name, hash, 'Missing']); continue; }
-    const actual = await fileHash(file);
-    rows.push([name, hash, actual === hash ? 'OK' : 'MISMATCH']);
-  }
-  return { stats: { Entries: rows.length, OK: rows.filter(row => row[2] === 'OK').length, Problems: rows.filter(row => row[2] !== 'OK').length }, table: { headers: ['File', 'Expected SHA-256', 'Result'], rows }, text: rows.some(row => row[2] !== 'OK') ? undefined : 'Every file matches the manifest.' };
+  const { checked, note } = await verifyManifest(manifest, files, progress);
+  const rows = checked.map(row => [row.name, row.hash, row.status === 'Mismatch' ? 'MISMATCH' : row.status]);
+  return { note, stats: { Entries: rows.length, OK: rows.filter(row => row[2] === 'OK').length, Problems: rows.filter(row => row[2] !== 'OK').length }, table: { headers: ['File', 'Expected SHA-256', 'Result'], rows }, text: rows.some(row => row[2] !== 'OK') ? undefined : 'Every file matches the manifest.' };
 });
 tools['tar-tool'] = tool('Create or browse TAR and TAR.GZ archives.', [choice('mode', 'Mode', ['Create', 'Browse']), multi, files('.tar,.tar.gz,.tgz', false, 'Archive to browse', 'archiveFile'), toggle('gzip', 'Gzip the archive (create mode)', true), field('name', 'Archive name', 'archive')], async ({ mode, files, archiveFile, gzip, name }, { progress }) => {
   if (mode === 'Browse') {
@@ -493,73 +473,95 @@ tools['decompress-tool'] = tool('Compress or decompress files with gzip, deflate
 });
 tools['zip-doctor'] = tool('Verify every entry in a ZIP archive and report corrupt files.', [archive, key], async ({ files, password }, { progress }) => {
   const file = requireFile(files, 'ZIP archive');
-  const { ZipReader, BlobReader, BlobWriter } = await import('@zip.js/zip.js');
+  const { ZipReader, BlobReader, BlobWriter, ERR_ENCRYPTED, ERR_INVALID_PASSWORD, ERR_UNSUPPORTED_COMPRESSION, ERR_UNSUPPORTED_ENCRYPTION } = await import('@zip.js/zip.js');
   const reader = new ZipReader(new BlobReader(file));
   try {
     const entries = await reader.getEntries();
-    const rows = [];
-    let ok = 0;
+    const checked = [];
     for (const [index, entry] of entries.entries()) {
       progress?.(`Checking ${index + 1} of ${entries.length}…`);
-      if (entry.directory) { rows.push([entry.filename, 'OK (directory)']); ok++; continue; }
+      const locked = entry.encrypted;
+      if (entry.directory) { checked.push({ status: 'OK', shown: 'OK (directory)' }); continue; }
       try {
         const data = await entry.getData(new BlobWriter(), { password: password || undefined, checkSignature: true, useWebWorkers: false });
-        const status = data.size === entry.uncompressedSize ? 'OK' : `Size mismatch (${data.size} of ${entry.uncompressedSize})`;
-        if (status === 'OK') ok++;
-        rows.push([entry.filename, status]);
-      } catch (error) { rows.push([entry.filename, 'Corrupt: ' + error.message]); }
+        checked.push(data.size === entry.uncompressedSize ? { status: 'OK', shown: 'OK', locked } : { status: 'Corrupt', shown: `Size mismatch (${data.size} of ${entry.uncompressedSize})` });
+      } catch (error) {
+        const reason = { [ERR_ENCRYPTED]: 'password needed', [ERR_INVALID_PASSWORD]: 'wrong password', [ERR_UNSUPPORTED_COMPRESSION]: 'this kind of compression cannot be read here', [ERR_UNSUPPORTED_ENCRYPTION]: 'this kind of encryption cannot be read here' }[error.message];
+        checked.push(reason ? { status: 'Not checked', shown: 'Not checked: ' + reason } : { status: 'Corrupt', shown: 'Corrupt: ' + error.message, locked });
+      }
     }
-    return { stats: { Entries: entries.length, OK: ok, Corrupt: entries.length - ok }, table: { headers: ['Entry', 'Status'], rows }, text: entries.length === ok ? 'Every entry passed verification.' : undefined };
+    // The older ZIP encryption lets one wrong password in 256 pass, and the data then looks damaged. Only
+    // a password that opened another entry shows that the data is.
+    const opened = checked.some(entry => entry.status === 'OK' && entry.locked);
+    for (const entry of checked) if (entry.status === 'Corrupt' && entry.locked && !opened) Object.assign(entry, { status: 'Not checked', shown: 'Not checked: the password is wrong or the data is damaged' });
+    const count = status => checked.filter(entry => entry.status === status).length, left = count('Not checked');
+    return { stats: { Entries: entries.length, OK: count('OK'), Corrupt: count('Corrupt'), ...(left ? { 'Not checked': left } : {}) }, table: { headers: ['Entry', 'Status'], rows: checked.map((entry, i) => [entries[i].filename, entry.shown]) }, text: count('OK') === entries.length ? 'Every entry passed verification.' : undefined };
   } finally { await reader.close(); }
 });
 const folderList = value => Array.isArray(value) ? value : value ? [value] : [];
-const relativePath = file => file.webkitRelativePath || file.name;
-tools['folder-compare'] = tool('Compare two folders by path, size, and modification time.', [{ ...files('', true, 'Choose first folder', 'folderA'), directory: true }, { ...files('', true, 'Choose second folder', 'folderB'), directory: true }, field('labelA', 'First folder label', 'A'), field('labelB', 'Second folder label', 'B')], ({ folderA, folderB, labelA, labelB }) => {
+// Files by their path inside the chosen folder. Two copies of a folder often have different names.
+function byInsidePath(files) {
+  const paths = pathsInFolder(files) || files.map(relativePath);
+  return new Map(files.map((file, i) => [paths[i], file]));
+}
+async function sameBytes(a, b) {
+  const step = 4 * 1024 * 1024;
+  for (let at = 0; at < a.size; at += step) {
+    const [left, right] = await Promise.all([bytesOf(a.slice(at, at + step)), bytesOf(b.slice(at, at + step))]);
+    if (left.some((byte, i) => byte !== right[i])) return false;
+  }
+  return true;
+}
+tools['folder-compare'] = tool('Compare two folders by path, size, and modification time. Files that differ only in their time are compared byte by byte.', [{ ...files('', true, 'Choose first folder', 'folderA'), directory: true }, { ...files('', true, 'Choose second folder', 'folderB'), directory: true }, field('labelA', 'First folder label', 'A'), field('labelB', 'Second folder label', 'B')], async ({ folderA, folderB, labelA, labelB }, { progress }) => {
   requireFile(folderA, 'first folder');
   requireFile(folderB, 'second folder');
-  const mapA = new Map(folderList(folderA).map(file => [relativePath(file), file]));
-  const mapB = new Map(folderList(folderB).map(file => [relativePath(file), file]));
+  const mapA = byInsidePath(folderList(folderA));
+  const mapB = byInsidePath(folderList(folderB));
   const rows = [];
-  let same = 0, changed = 0, onlyA = 0, onlyB = 0;
+  let same = 0, changed = 0, onlyA = 0, onlyB = 0, redated = 0, done = 0;
   for (const [path, fileA] of mapA) {
+    if (++done % 100 === 0) progress?.(`Comparing file ${done} of ${mapA.size}…`);
     const fileB = mapB.get(path);
-    if (!fileB) { onlyA++; rows.push([path, fileA.size, '—', `Only in ${labelA}`]); }
-    else if (fileA.size === fileB.size && Math.round(fileA.lastModified / 1000) === Math.round(fileB.lastModified / 1000)) { same++; rows.push([path, fileA.size, fileB.size, 'Same']); }
+    if (!fileB) { onlyA++; rows.push([path, fileA.size, '—', `Only in ${labelA}`]); continue; }
+    const sameTime = Math.round(fileA.lastModified / 1000) === Math.round(fileB.lastModified / 1000);
+    if (fileA.size === fileB.size && (sameTime || await sameBytes(fileA, fileB))) { same++; if (!sameTime) redated++; rows.push([path, fileA.size, fileB.size, 'Same']); }
     else { changed++; rows.push([path, fileA.size, fileB.size, 'Changed']); }
   }
   for (const [path, fileB] of mapB) if (!mapA.has(path)) { onlyB++; rows.push([path, '—', fileB.size, `Only in ${labelB}`]); }
   rows.sort((x, y) => String(x[0]).localeCompare(String(y[0])));
-  return { stats: { [`Only in ${labelA}`]: onlyA, [`Only in ${labelB}`]: onlyB, Changed: changed, Same: same }, table: { headers: ['Path', `${labelA} bytes`, `${labelB} bytes`, 'Status'], rows: rows.slice(0, 500) }, text: rows.map(row => `${row[3]}: ${row[0]}`).join('\n') };
+  return { stats: { [`Only in ${labelA}`]: onlyA, [`Only in ${labelB}`]: onlyB, Changed: changed, Same: same }, table: { headers: ['Path', `${labelA} bytes`, `${labelB} bytes`, 'Status'], rows: rows.slice(0, 500) }, text: rows.map(row => `${row[3]}: ${row[0]}`).join('\n'),
+    note: [redated ? `${redated === 1 ? '1 file counts' : `${redated} files count`} as the same with another modification time, because the contents are equal.` : '', rows.length > 500 ? `The table shows the first 500 of ${rows.length} files. The text lists all of them.` : ''].filter(Boolean).join(' ') };
 });
-tools['empty-folders'] = tool('List folders in a picked tree that hold no files directly, only subfolders.', [{ ...files('', true, 'Choose a folder'), directory: true }], ({ files: chosen }) => {
-  requireFile(chosen, 'folder');
+tools['empty-folders'] = tool('List the folders in a tree that are empty or hold only subfolders.', [{ ...files('', true, 'Choose or drop a folder'), directory: true, foldersOnly: true }], ({ files: chosen }) => {
+  // The page reads the folders themselves where the browser allows it. Its simple folder picker gives
+  // only a list of files.
+  const complete = Boolean(chosen.folders);
+  if (!complete) requireFile(chosen, 'folder');
   const dirs = new Map();
-  const ensure = dir => { if (!dirs.has(dir)) dirs.set(dir, { direct: 0, total: 0 }); return dirs.get(dir); };
-  for (const file of folderList(chosen)) {
-    const parts = relativePath(file).split('/').filter(Boolean);
-    for (let i = 1; i < parts.length; i++) ensure(parts.slice(0, i).join('/')).total++;
-    if (parts.length > 1) ensure(parts.slice(0, -1).join('/')).direct++;
+  const ensure = dir => { if (!dirs.has(dir)) dirs.set(dir, { direct: 0, total: 0, folders: 0, unread: false }); return dirs.get(dir); };
+  const parents = path => { const parts = path.split('/'); return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join('/')); };
+  if (complete) for (const { path, files: count, folders, unread } of chosen.folders) {
+    Object.assign(ensure(path), { direct: count, folders, unread });
+    for (const dir of [...parents(path), path]) ensure(dir).total += count;
   }
-  const rows = [...dirs.entries()].filter(([, v]) => v.direct === 0).map(([dir, v]) => [dir, v.total]).sort((a, b) => a[0].localeCompare(b[0]));
-  return { stats: { Folders: dirs.size, 'No direct files': rows.length }, table: { headers: ['Folder', 'Files beneath'], rows } };
+  else for (const file of folderList(chosen)) {
+    const above = parents(relativePath(file));
+    for (const dir of above) ensure(dir).total++;
+    if (above.length) ensure(above.at(-1)).direct++;
+  }
+  if (!dirs.size) throw new Error('Choose or drop a folder, not single files.');
+  const kind = ({ total, folders }) => total || !complete ? 'Only subfolders' : folders ? 'Only empty subfolders' : 'Empty';
+  const found = [...dirs].filter(([, dir]) => !dir.direct && !dir.unread).sort((a, b) => a[0].localeCompare(b[0]));
+  const unread = [...dirs].filter(([, dir]) => dir.unread).map(([dir]) => dir);
+  return { stats: { Folders: dirs.size, ...(complete ? { Empty: found.filter(([, dir]) => kind(dir) === 'Empty').length } : {}), 'No direct files': found.length }, table: { headers: ['Folder', 'Contents', 'Files beneath'], rows: found.map(([dir, info]) => [dir, kind(info), info.total]) },
+    note: [complete ? '' : 'This folder picker reports only files, so folders without any file in them are missing here. To find them, drop the folder onto the field above.', unread.length ? `${unread.length === 1 ? '1 folder' : `${unread.length} folders`} could not be read completely, for example "${unread[0]}".` : ''].filter(Boolean).join(' ') };
 });
-tools['sums-verifier'] = tool('Verify files against a SHA-256 checksum manifest in sha256sum format.', [files('.sha256sum,.sha256,.txt', false, 'Choose checksum file'), files('', true, 'Choose the files to check', 'data')], async ({ files: chosen, data }) => {
+tools['sums-verifier'] = tool('Verify files against a SHA-256 checksum manifest in sha256sum format.', [files('.sha256sum,.sha256,.txt', false, 'Choose checksum file'), files('', true, 'Choose the files to check', 'data')], async ({ files: chosen, data }, { progress }) => {
   const sumsFile = requireFile(chosen, 'checksum file');
-  const available = new Map(folderList(data).map(file => [basename(file.name), file]));
-  const rows = [];
-  let verified = 0, failed = 0, missing = 0;
-  for (const line of (await sumsFile.text()).split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
-    const m = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
-    if (!m) continue;
-    const [, expectedRaw, name] = m;
-    const file = available.get(basename(name.trim()));
-    if (!file) { missing++; rows.push([name, expectedRaw, '—', 'Missing']); continue; }
-    const actual = asHex(new Uint8Array(await crypto.subtle.digest('SHA-256', await bytesOf(file))));
-    const ok = actual.toLowerCase() === expectedRaw.toLowerCase();
-    if (ok) verified++; else failed++;
-    rows.push([name, expectedRaw, actual, ok ? 'OK' : 'Mismatch']);
-  }
-  return { stats: { Verified: verified, Failed: failed, Missing: missing }, table: { headers: ['File', 'Expected SHA-256', 'Actual', 'Status'], rows } };
+  const { decodeText } = await import('../shared/decode.js');
+  const { checked, note } = await verifyManifest(decodeText(await bytesOf(sumsFile)).text, folderList(data), progress);
+  const count = status => checked.filter(row => row.status === status).length;
+  return { stats: { Verified: count('OK'), Failed: count('Mismatch'), Missing: count('Missing') }, table: { headers: ['File', 'Expected SHA-256', 'Actual', 'Status'], rows: checked.map(row => [row.name, row.hash, row.actual || '—', row.status]) }, note };
 });
 tools['encoding-detector'] = tool('Detect a text file encoding from its byte order mark and UTF-8 validity.', [files('', false, 'Choose a text file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'text file');
@@ -580,22 +582,25 @@ tools['folder-size-report'] = tool('Report the largest files, the folder tree, o
   const totalBytes = named.reduce((sum, file) => sum + file.size, 0);
   if (mode === 'Largest files') {
     const rows = [...named].sort((a, b) => b.size - a.size).slice(0, 25).map(file => [file.path, file.size, totalBytes ? Math.round(file.size / totalBytes * 1000) / 10 + '%' : '—']);
-    return { stats: { Files: named.length, 'Total bytes': totalBytes }, table: { headers: ['Path', 'Bytes', 'Share'], rows } };
+    return { stats: { Files: named.length, 'Total bytes': totalBytes }, table: { headers: ['Path', 'Bytes', 'Share'], rows }, note: named.length > rows.length ? `The table shows the ${rows.length} largest of ${named.length} files.` : '' };
   }
   if (mode === 'Tree') {
-    const linesOut = [];
-    const root = new Map();
-    for (const file of [...named].sort((a, b) => a.path.localeCompare(b.path))) {
-      const parts = file.path.split('/');
+    const newFolder = () => ({ folders: new Map(), files: [] }), root = newFolder();
+    for (const { path, size } of named) {
+      const parts = path.split('/'), name = parts.pop();
       let node = root;
-      parts.forEach((part, depth) => {
-        if (!node.has(part)) node.set(part, new Map());
-        node = node.get(part);
-        if (depth === parts.length - 1) linesOut.push('  '.repeat(depth) + part + '  (' + file.size + ' B)');
-        else if (!linesOut.some(line => line.startsWith('  '.repeat(depth) + part + '/'))) linesOut.push('  '.repeat(depth) + part + '/');
-      });
+      for (const part of parts) { if (!node.folders.has(part)) node.folders.set(part, newFolder()); node = node.folders.get(part); }
+      node.files.push([name, size]);
     }
-    const text = [...new Set(linesOut)].join('\n') + '\n';
+    const linesOut = [], { compare } = new Intl.Collator();
+    const print = (node, depth) => {
+      for (const [name, inside] of [...node.folders, ...node.files].sort(([a], [b]) => compare(a, b))) {
+        linesOut.push('  '.repeat(depth) + name + (typeof inside === 'number' ? `  (${inside} B)` : '/'));
+        if (typeof inside !== 'number') print(inside, depth + 1);
+      }
+    };
+    print(root, 0);
+    const text = linesOut.join('\n') + '\n';
     return { stats: { Files: named.length }, text, files: [download('folder-tree.txt', text, 'text/plain')] };
   }
   const canvas = document.createElement('canvas');
@@ -604,11 +609,12 @@ tools['folder-size-report'] = tool('Report the largest files, the folder tree, o
   ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   const palette = ['#d3f578', '#87d8d2', '#f2ada6', '#a5bcff', '#f2d982', '#e7add7', '#c9e981', '#f2a65a'];
   const sorted = [...named].sort((a, b) => b.size - a.size).slice(0, 60);
-  let x = 8, y = 8, rowWidth = 0, rowHeight = 0, rowSum = 0;
-  const flushRow = () => { x = 8; y += rowHeight + 4; rowWidth = 0; rowHeight = 0; rowSum = 0; };
+  let x = 8, y = 8, rowWidth = 0, rowHeight = 0, shown = 0;
+  const flushRow = () => { x = 8; y += rowHeight + 4; rowWidth = 0; rowHeight = 0; };
   for (const [index, file] of sorted.entries()) {
-    const w = Math.max(26, file.size / totalBytes * (canvas.width - 16));
+    const w = Math.max(26, file.size / (totalBytes || 1) * (canvas.width - 16));
     if (x + w > canvas.width - 8 && rowWidth > 0) flushRow();
+    if (y > canvas.height - 30) break;
     const h = Math.max(22, Math.min(90, 22 + file.size / Math.max(1, sorted[0].size) * 60));
     ctx.fillStyle = palette[index % palette.length];
     ctx.globalAlpha = 0.85;
@@ -618,11 +624,10 @@ tools['folder-size-report'] = tool('Report the largest files, the folder tree, o
     ctx.font = 'bold 11px sans-serif';
     const label = file.path.split('/').at(-1);
     if (w > 70) ctx.fillText(label.slice(0, Math.floor(w / 7)), x + 5, y + 16);
-    x += w; rowWidth += w; rowSum += file.size;
+    x += w; rowWidth += w; shown++;
     rowHeight = Math.max(rowHeight, h);
-    if (y > canvas.height - 30) break;
   }
-  return { canvas, stats: { Files: named.length, 'Total bytes': totalBytes, Shown: sorted.length }, note: 'Strip packing, largest first. File names show when a block is wide enough.' };
+  return { canvas, stats: { Files: named.length, 'Total bytes': totalBytes, Shown: shown }, note: 'Strip packing, largest first. File names show when a block is wide enough.' };
 });
 
 async function averageHash(file) {
@@ -639,12 +644,12 @@ async function averageHash(file) {
     return luminance.map(value => value > mean ? 1 : 0);
   } finally { image.close?.(); }
 }
-tools['perceptual-duplicate-finder'] = tool('Find visually similar images with an average-hash fingerprint.', [{ ...files('image/*', true, 'Choose images') }, number('threshold', 'Max Hamming distance (0-16)', 8, { min: 0, max: 32 })], async ({ files, threshold }, { progress }) => {
+tools['perceptual-duplicate-finder'] = tool('Find visually similar images with an average-hash fingerprint.', [{ ...files('image/*', true, 'Choose images'), folders: true }, number('threshold', 'Max Hamming distance (0-32)', 8, { min: 0, max: 32 })], async ({ files, threshold }, { progress }) => {
   requireFile(files, 'image');
   const hashes = [];
   for (const [index, file] of files.entries()) {
     progress?.(`Fingerprinting ${index + 1} of ${files.length}…`);
-    hashes.push({ name: file.name, hash: await averageHash(file).catch(() => null) });
+    hashes.push({ name: relativePath(file), hash: await averageHash(file).catch(() => null) });
   }
   const rows = [];
   for (let i = 0; i < hashes.length; i++) {
@@ -658,39 +663,30 @@ tools['perceptual-duplicate-finder'] = tool('Find visually similar images with a
 });
 tools['hex-patcher'] = tool('Patch bytes in a file at an offset, or insert bytes there.', [single, number('offset', 'Offset (bytes)', 0, { min: 0 }), text('patch', 'Replacement bytes as hex', 'deadbeef'), choice('mode', 'Mode', ['Replace', 'Insert'])], async ({ files, offset, patch, mode }) => {
   const file = requireFile(files, 'file');
-  const original = await bytesOf(file);
   const replacement = fromHex(patch.replace(/\s+/g, ''));
-  const at = Math.min(Number(offset), original.length);
-  const output = mode === 'Replace'
-    ? Uint8Array.from([...original.subarray(0, at), ...replacement, ...original.subarray(Math.min(original.length, at + replacement.length))])
-    : Uint8Array.from([...original.subarray(0, at), ...replacement, ...original.subarray(at)]);
-  return { stats: { Offset: at, 'Patched bytes': replacement.length, 'New size': output.length }, files: [download(file.name, output)] };
+  const at = Math.min(Number(offset), file.size);
+  // The unchanged parts are taken from the file itself, so its size does not matter.
+  const output = new Blob([file.slice(0, at), replacement, file.slice(mode === 'Replace' ? at + replacement.length : at)], { type: 'application/octet-stream' });
+  return { stats: { Offset: at, 'Patched bytes': replacement.length, 'New size': output.size }, files: [download(file.name, output)], note: at < Number(offset) ? `The file has only ${plural(file.size, 'byte')}, so the bytes were added at its end.` : '' };
 });
-tools['binary-diff'] = tool('Show the differing byte ranges between two files.', [single, { ...single, id: 'other', label: 'Choose comparison file' }], async ({ files, other }) => {
+const DIFF_ROWS = 200, DIFF_LIMIT = 1000000;
+tools['binary-diff'] = tool('Show the differing byte ranges between two files.', [single, { ...single, id: 'other', label: 'Choose comparison file' }], async ({ files, other }, { progress }) => {
   const a = requireFile(files, 'first file'), b = requireFile(other, 'second file');
-  const [left, right] = await Promise.all([bytesOf(a), bytesOf(b)]);
-  const limit = Math.max(left.length, right.length);
-  const ranges = [];
-  let start = -1;
-  for (let i = 0; i < limit; i++) {
-    const differs = left[i] !== right[i];
-    if (differs && start < 0) start = i;
-    if (!differs && start >= 0) { ranges.push([start, i - start]); start = -1; }
-  }
-  if (start >= 0) ranges.push([start, limit - start]);
-  const merged = [];
-  for (const range of ranges) {
-    const last = merged.at(-1);
-    if (last && range[0] - (last[0] + last[1]) <= 4) last[1] = range[0] + range[1] - last[0];
-    else merged.push([...range]);
-  }
-  const rows = merged.slice(0, 200).map(([offset, length]) => [offset, length, asHex(left.subarray(offset, offset + Math.min(length, 16))) || '(missing)', asHex(right.subarray(offset, offset + Math.min(length, 16))) || '(missing)']);
-  const sameBytes = left.filter((byte, i) => byte === right[i]).length;
+  const { differingRanges } = await import('../shared/byte-ranges.js');
+  const { differing, ranges, count } = await differingRanges(a, b, { limit: DIFF_LIMIT, progress: (at, size) => progress?.(`Comparing ${Math.round(at / size * 100)} %…`) });
+  const size = Math.max(a.size, b.size), similarity = size ? Math.round((size - differing) / size * 1000) / 10 : 100;
+  const joined = ranges.reduce((sum, range) => sum + range[1], 0) > differing;
+  const report = [];
+  if (!count) report.push('The two files are byte-identical.\n');
+  for (let i = 0; i < ranges.length; i += 10000) report.push(ranges.slice(i, i + 10000).map(range => range.join('\t') + '\n').join(''));
+  if (count > ranges.length) report.push(`${count - ranges.length} more ranges are not listed.\n`);
   return {
-    stats: { 'First bytes': left.length, 'Second bytes': right.length, 'Differing bytes': merged.reduce((sum, range) => sum + range[1], 0), Similarity: limit ? Math.round(sameBytes / limit * 1000) / 10 + '%' : '100%' },
-    table: rows.length ? { headers: ['Offset', 'Length', 'First (max 16 bytes)', 'Second (max 16 bytes)'], rows } : undefined,
-    text: rows.length ? undefined : 'The two files are byte-identical.',
-    files: [download('binary-diff.txt', (rows.length ? rows.map(row => `${row[0]}\t${row[1]}\t${row[2]}\t${row[3]}`).join('\n') : 'The two files are byte-identical.') + '\n', 'text/plain')],
+    stats: { 'First bytes': a.size, 'Second bytes': b.size, 'Differing bytes': differing, Ranges: count, Similarity: differing && similarity === 100 ? 'over 99.9%' : similarity + '%' },
+    table: count ? { headers: ['Offset', 'Length', 'First (max 16 bytes)', 'Second (max 16 bytes)'], rows: ranges.slice(0, DIFF_ROWS) } : undefined,
+    text: count ? undefined : 'The two files are byte-identical.',
+    files: [download('binary-diff.txt', new Blob(report, { type: 'text/plain' }))],
+    note: [joined ? 'Differences with up to 4 equal bytes between them are listed as one range, so the lengths add up to more than the differing bytes.' : '',
+      count > DIFF_ROWS ? `The table shows the first ${DIFF_ROWS} of ${count} ranges. The file binary-diff.txt has ${count > ranges.length ? `the first ${ranges.length}` : 'all of them'}.` : ''].filter(Boolean).join(' '),
   };
 });
 tools['encoding-converter'] = tool('Normalize a text file to UTF-8, detecting BOM and common legacy encodings.', [single], async ({ files }) => {
@@ -709,8 +705,8 @@ tools['line-ending-converter'] = tool('Convert line endings to LF, CRLF, or CR a
   const rows = [], outputs = [];
   for (const file of files) {
     const { bytes, lf, crlf, cr } = rewriteLines(await bytesOf(file), { ending });
-    rows.push([file.name, lf, crlf, cr]);
-    outputs.push(download(file.name, bytes, 'text/plain'));
+    rows.push([relativePath(file), lf, crlf, cr]);
+    outputs.push(download(namesOnly(relativePath(file)) || 'file', bytes, 'text/plain'));
   }
   return { stats: { Files: files.length, Target: target }, table: { headers: ['File', 'LF', 'CRLF', 'CR'], rows }, files: outputs.length > 5 ? [await packageFiles(outputs, 'line-endings')] : outputs };
 });
@@ -721,85 +717,73 @@ tools['mojibake-fixer'] = tool('Repair double-encoded UTF-8 text (mojibake).', [
   return { text, stats: { Changed: repaired ? 'Yes' : 'No' } };
 });
 const windowsReserved = new Set(['CON', 'PRN', 'AUX', 'NUL', ...Array.from({ length: 9 }, (_, i) => 'COM' + (i + 1)), ...Array.from({ length: 9 }, (_, i) => 'LPT' + (i + 1))]);
-function sanitizeFilename(name, mode) {
-  const dot = name.lastIndexOf('.');
-  const stem = dot > 0 ? name.slice(0, dot) : name;
-  const ext = dot > 0 ? name.slice(dot) : '';
-  let clean = stem;
-  if (mode === 'Slugify') clean = clean.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'file';
-  else if (mode === 'Spaces to dashes') clean = clean.trim().replace(/\s+/g, '-');
-  else clean = clean.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim().replace(/\.+$/, '');
-  if (windowsReserved.has(clean.toUpperCase())) clean += '_';
-  const maxStem = Math.max(10, 200 - ext.length);
-  clean = clean.slice(0, maxStem);
-  return clean + ext;
+const unsafe = part => part.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_');
+function sanitizePart(name, mode, { characters, slug }) {
+  let { stem, extension } = splitName(name.trim());
+  if (mode === 'Slugify') stem = slug(stem, { fallback: 'file' });
+  else if (mode === 'Spaces to dashes') stem = stem.trim().replace(/\s+/g, '-');
+  else { stem = unsafe(stem).trim().replace(/[. ]+$/, ''); extension = unsafe(extension); }
+  // Windows also refuses these names with an extension, as in "con.tar.gz".
+  if (windowsReserved.has(stem.split('.')[0].trim().toUpperCase())) stem = stem.replace(/^[^.]*/, '$&_');
+  // Most file systems take 255 bytes or characters.
+  const size = value => encoder.encode(value).length;
+  if (size(stem + extension) > 200) {
+    let short = '';
+    for (const char of characters(stem)) { if (size(short + char + extension) > 200) break; short += char; }
+    stem = short;
+  }
+  return (stem || 'file') + extension;
 }
+const sanitizeFilename = (path, mode, words) => path.split('/').filter(part => part && part !== '.' && part !== '..').map(part => sanitizePart(part, mode, words)).join('/') || 'file';
 tools['filename-sanitizer'] = tool('Sanitize file names for Windows, slugs, or dash spacing, and download the renamed copies.', [multi, choice('mode', 'Sanitizing', ['Windows-safe', 'Slugify', 'Spaces to dashes'])], async ({ files, mode }) => {
   requireFile(files, 'file');
-  const items = files.map(file => ({ name: sanitizeFilename(file.name, mode), blob: file }));
-  return { stats: { Files: items.length, Changed: items.filter(item => item.name !== item.blob.name).length }, table: { headers: ['Original', 'Sanitized'], rows: items.map(item => [item.blob.name, item.name]) }, files: [await packageFiles(items, 'sanitized-names')] };
+  const words = await import('../shared/words.js');
+  const wanted = files.map(file => namesOnly(sanitizeFilename(relativePath(file), mode, words)));
+  const names = uniqueNames(wanted, { ignoreCase: true });
+  return { stats: { Files: files.length, Changed: files.filter((file, i) => relativePath(file) !== names[i]).length }, ...await renamedFiles(files, wanted, names, 'Sanitized', 'sanitized-names') };
 });
-tools['exif-date-renamer'] = tool('Rename photos by capture date from a filename template, delivered as a ZIP.', [files('image/*,.heic,.heif', true, 'Choose photos'), field('template', 'Name template', '{date}_{name}'), choice('fallback', 'Missing date', ['Use file date', 'Keep original name'])], async ({ files, template, fallback }) => {
+tools['exif-date-renamer'] = tool('Rename photos by capture date from a filename template, delivered as a ZIP.', [{ ...files('image/*,.heic,.heif', true, 'Choose photos'), folders: true }, field('template', 'Name template ({date}, {name} and {ext})', '{date}_{name}'), choice('fallback', 'Missing date', ['Use file date', 'Keep original name'])], async ({ files, template, fallback }) => {
   requireFile(files, 'photo');
   const { parse } = await import('exifr');
-  const used = new Map();
-  const items = [];
+  const wanted = [];
   for (const file of files) {
     const meta = await parse(file, { tiff: true, exif: true }).catch(() => null);
     const taken = meta?.DateTimeOriginal || meta?.CreateDate || meta?.ModifyDate;
-    const date = taken instanceof Date ? taken : fallback === 'Use file date' ? new Date(file.lastModified) : null;
+    const date = taken instanceof Date && !Number.isNaN(taken.getTime()) ? taken : fallback === 'Use file date' ? new Date(file.lastModified) : null;
+    if (!date && template.includes('{date}')) { wanted.push(namesOnly(relativePath(file)) || 'photo'); continue; }
     const stamp = date ? `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}_${String(date.getHours()).padStart(2, '0')}${String(date.getMinutes()).padStart(2, '0')}${String(date.getSeconds()).padStart(2, '0')}` : '';
-    const ext = file.name.slice(file.name.lastIndexOf('.'));
-    let name = template.replaceAll('{date}', stamp).replaceAll('{name}', basename(file.name)).replaceAll('{ext}', ext.replace(/^\./, ''));
-    if (!name.includes('.')) name += ext;
-    const count = used.get(name) || 0;
-    used.set(name, count + 1);
-    if (count) { const dot = name.lastIndexOf('.'); name = name.slice(0, dot) + '-' + (count + 1) + name.slice(dot); }
-    items.push({ name: namesOnly(name), blob: file });
+    const { folder, stem, extension } = splitName(relativePath(file));
+    const parts = { date: stamp, name: stem, ext: extension.slice(1) };
+    const complete = Boolean(extension) && template.replaceAll('{ext}', () => parts.ext).toLowerCase().endsWith(extension.toLowerCase());
+    let name = template.replace(/\{(date|name|ext)\}/g, (_, part) => parts[part]);
+    if (!extension && template.endsWith('.{ext}')) name = name.slice(0, -1);
+    if (!complete) name += extension;
+    wanted.push(namesOnly(folder + (name && name !== extension ? name : stem + extension)) || 'photo');
   }
-  return { stats: { Files: files.length }, table: { headers: ['Original', 'Renamed'], rows: items.map(item => [item.blob.name, item.name]) }, files: [await packageFiles(items, 'by-date')] };
+  return { stats: { Files: files.length }, ...await renamedFiles(files, wanted, uniqueNames(wanted), 'Renamed', 'by-date') };
 });
-function parseIsoDirectory(bytes, extent, size) {
-  const decoder = new TextDecoder();
-  const entries = [];
-  let offset = extent * 2048;
-  const end = offset + size;
-  while (offset + 34 <= end) {
-    const recordLength = bytes[offset];
-    if (!recordLength) { offset = offset - extent * 2048; offset = extent * 2048 + Math.ceil((offset + 1) / 2048) * 2048; continue; }
-    const view = new DataView(bytes.buffer, bytes.byteOffset + offset, recordLength);
-    const dataExtent = view.getUint32(2, true);
-    const dataSize = view.getUint32(10, true);
-    const flags = bytes[offset + 25];
-    const nameLength = bytes[offset + 32];
-    const rawName = decoder.decode(bytes.subarray(offset + 33, offset + 33 + nameLength));
-    const name = rawName === '\x00' ? '.' : rawName === '\x01' ? '..' : rawName.replace(/;1$/, '');
-    entries.push({ name, size: dataSize, extent: dataExtent, directory: Boolean(flags & 2), hidden: Boolean(flags & 1) });
-    offset += recordLength;
-  }
-  return entries;
-}
-tools['iso-browser'] = tool('Browse files inside an ISO9660 image and extract entries.', [files('.iso', false, 'Choose an ISO image'), toggle('extract', 'Extract listed files', true)], async ({ files, extract }) => {
+tools['iso-browser'] = tool('Browse files inside an ISO9660 image and extract entries.', [files('.iso', false, 'Choose an ISO image'), field('filter', 'Path contains (optional)'), toggle('extract', 'Extract listed files', true)], async ({ files, filter = '', extract }) => {
   const file = requireFile(files, 'ISO image');
-  const bytes = await bytesOf(file);
-  const sectorSize = 2048;
-  const volumeOffset = 16 * sectorSize;
-  if (bytes.length < volumeOffset + sectorSize || new TextDecoder().decode(bytes.subarray(volumeOffset + 1, volumeOffset + 6)) !== 'CD001') throw new Error('This does not look like an ISO9660 image (no primary volume descriptor).');
-  const rootRecord = bytes.subarray(volumeOffset + 156, volumeOffset + 190);
-  const view = new DataView(rootRecord.buffer, rootRecord.byteOffset, rootRecord.length);
-  const rootExtent = view.getUint32(2, true);
-  const rootSize = view.getUint32(10, true);
-  const entries = parseIsoDirectory(bytes, rootExtent, rootSize).filter(entry => entry.name !== '.' && entry.name !== '..');
-  const outputs = [];
-  let note = '';
+  const { readIso } = await import('../shared/iso.js');
+  const { entries: all, root, names, udf, cut } = await readIso(file);
+  const entries = all.filter(entry => entry.name.toLowerCase().includes(filter.toLowerCase()));
+  if (all.length && !entries.length) throw new Error(`No path contains "${filter}".`);
+  const kinds = { file: 'File', folder: 'Directory', other: 'Device or other special file' };
+  const count = test => entries.filter(test).length;
+  const packed = count(entry => entry.zisofs), links = count(entry => entry.type === 'link' || entry.type === 'other'), split = count(entry => entry.interleaved && entry.type === 'file');
+  const notes = [udf ? 'This image also has a UDF file system, which is not read. Files that are only there are missing.' : '',
+    cut ? `The image is cut off or damaged: the data of ${plural(cut, 'entry')} is missing.` : '',
+    packed ? `${packed === 1 ? '1 file is' : `${packed} files are`} stored compressed (zisofs) and stay${packed === 1 ? 's' : ''} so when extracted.` : '',
+    extract && links ? `${links === 1 ? '1 link or special file is' : `${links} links or special files are`} listed but cannot be extracted.` : '',
+    extract && split ? `${split === 1 ? '1 file is' : `${split} files are`} stored in interleaved form, which cannot be read here, and ${split === 1 ? 'was' : 'were'} not extracted.` : ''];
+  let outputs = [];
   if (extract) {
-    const chosen = withinLimit(entries.filter(item => !item.directory));
-    note = chosen.note;
-    for (const entry of chosen.kept) {
-      outputs.push(download(namesOnly(entry.name) || 'file', bytes.subarray(entry.extent * 2048, entry.extent * 2048 + entry.size)));
-    }
+    const { kept, note } = withinLimit(entries.filter(entry => entry.read));
+    if (note) notes.unshift(note + ' Use the path field to extract a smaller group.');
+    const paths = numberCopies(kept.map(entry => entry.name));
+    outputs = kept.map((entry, i) => download(namesOnly(paths[i]) || 'file', entry.read()));
   }
-  return { stats: { Entries: entries.length, 'Root extent': rootExtent }, table: { headers: ['Name', 'Bytes', 'Kind', 'Extent'], rows: entries.map(entry => [entry.name, entry.size, entry.directory ? 'Directory' : 'File', entry.extent]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'iso-extract')] : outputs, note };
+  return { stats: { Entries: entries.length, Files: count(entry => entry.type === 'file'), Folders: count(entry => entry.type === 'folder'), Names: names, 'Root extent': root }, table: { headers: ['Name', 'Bytes', 'Kind', 'Extent'], rows: entries.map(entry => [entry.name, entry.size, entry.type === 'link' ? 'Link to ' + entry.link : kinds[entry.type], entry.size ? entry.extent : '—']) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'iso-extract')] : outputs, note: notes.filter(Boolean).join(' ') };
 });
 
 // Bencode parser shared by the torrent viewer (values keep raw byte spans for hashing).
@@ -849,7 +833,8 @@ tools['torrent-viewer'] = tool('Inspect a .torrent file: trackers, files, piece 
   if (!root || typeof root !== 'object' || Array.isArray(root) || !root.info) throw new Error('That file is not a torrent metainfo dictionary.');
   const info = root.info;
   const infoSpan = parsed.spans?.info;
-  const infoHash = infoSpan ? asHex(new Uint8Array(await crypto.subtle.digest('SHA-1', bytes.subarray(infoSpan[0], infoSpan[1])))) : '';
+  const { sha1 } = await import('@noble/hashes/legacy.js');
+  const infoHash = infoSpan ? asHex(sha1(bytes.subarray(infoSpan[0], infoSpan[1]))) : '';
   const fileRows = [];
   let total = 0;
   const visit = (node, prefix) => {

@@ -1,0 +1,31 @@
+// File names: parts, and names that do not repeat.
+
+// "a/b/photo.tar.gz" gives { folder: 'a/b/', stem: 'photo', extension: '.tar.gz' }. Names such as
+// ".gitignore" and "v1.2 notes" have no extension.
+export function splitName(path) {
+  const folder = path.slice(0, path.lastIndexOf('/') + 1), name = path.slice(folder.length);
+  const found = name.match(/(?:\.tar)?\.[^.\s]+$/i);
+  const extension = found && !/^\.*$/.test(name.slice(0, found.index)) ? found[0] : '';
+  return { folder, stem: name.slice(0, name.length - extension.length), extension };
+}
+// Gives a repeated name a number in front of its extension: photo.jpg, photo-2.jpg.
+export function uniqueNames(names, { ignoreCase = false } = {}) {
+  const key = name => ignoreCase ? name.toLowerCase() : name;
+  const taken = new Set(names.map(key)), used = new Set(), numbers = new Map();
+  return names.map(name => {
+    const wanted = key(name);
+    if (!used.has(wanted)) { used.add(wanted); return name; }
+    const { folder, stem, extension } = splitName(name);
+    let number = numbers.get(wanted) || 1, result;
+    do result = `${folder}${stem}-${++number}${extension}`; while (taken.has(key(result)));
+    numbers.set(wanted, number);
+    taken.add(key(result));
+    return result;
+  });
+}
+// Paths of files inside the one folder that all of them come from, without the name of that folder.
+// Returns null when they come from several folders or were chosen one by one.
+export function pathsInFolder(files) {
+  const parts = files.map(file => (file.webkitRelativePath || '').split('/'));
+  return files.length && parts.every(path => path.length > 1 && path[0] === parts[0][0]) ? parts.map(path => path.slice(1).join('/')) : null;
+}

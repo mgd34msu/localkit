@@ -550,20 +550,21 @@ tools['metadata-scrubber'] = tool('Remove metadata from images, PDFs and Office 
   const items = chosen;
   const outputs = [], rows = [];
   for (const file of items) {
+    const path = file.webkitRelativePath || file.name; // Set when a folder was dropped.
     const ext = file.name.split('.').at(-1).toLowerCase();
     try {
       if (file.type.startsWith('image/') && !file.name.toLowerCase().endsWith('.svg')) {
         const { removeImageMetadata } = await import('../image-metadata.js');
         const stripped = await removeImageMetadata(file);
         const blob = stripped.blob || stripped;
-        outputs.push(download(file.name, blob));
-        rows.push([file.name, 'Image metadata stripped']);
+        outputs.push(download(path, blob));
+        rows.push([path, 'Image metadata stripped']);
       } else if (ext === 'pdf' || file.type === 'application/pdf') {
         const { PDFDocument } = await import('pdf-lib');
         const doc = await PDFDocument.load(await bytesOf(file), { ignoreCreationDate: true });
         doc.setTitle(''); doc.setAuthor(''); doc.setSubject(''); doc.setKeywords([]); doc.setProducer(''); doc.setCreator('');
-        outputs.push(download(file.name, await doc.save(), 'application/pdf'));
-        rows.push([file.name, 'Document information cleared']);
+        outputs.push(download(path, await doc.save(), 'application/pdf'));
+        rows.push([path, 'Document information cleared']);
       } else if (['docx', 'xlsx', 'pptx', 'odt'].includes(ext)) {
         const { ZipReader, BlobReader, ZipWriter, BlobWriter, TextReader, Uint8ArrayReader } = await import('@zip.js/zip.js');
         const reader = new ZipReader(new BlobReader(file));
@@ -578,15 +579,15 @@ tools['metadata-scrubber'] = tool('Remove metadata from images, PDFs and Office 
         }
         await reader.close();
         const packed = await writer.close();
-        outputs.push(download(file.name, packed, file.type || 'application/zip'));
-        rows.push([file.name, 'Core properties cleared']);
+        outputs.push(download(path, packed, file.type || 'application/zip'));
+        rows.push([path, 'Core properties cleared']);
         void Uint8ArrayReader;
       } else {
-        outputs.push(download(file.name, file));
-        rows.push([file.name, 'Passed through (no stripper for this type)']);
+        outputs.push(download(path, file));
+        rows.push([path, 'Passed through (no stripper for this type)']);
       }
     } catch (error) {
-      rows.push([file.name, 'Failed: ' + error.message]);
+      rows.push([path, 'Failed: ' + error.message]);
     }
   }
   return { stats: { Files: items.length, Scrubbed: rows.filter(([, state]) => !state.startsWith('Failed') && !state.startsWith('Passed')).length }, table: { headers: ['File', 'Result'], rows }, files: outputs };

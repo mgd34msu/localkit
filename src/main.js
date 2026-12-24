@@ -6,6 +6,7 @@ import { icon } from './icons.js';
 import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
 import { load, save, clearPreferences, cachedFile, currentProfile, listProfiles, createProfile, setProfile, encryptText, decryptText } from './storage.js';
 import { packageFiles } from './tools/files.js';
+import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 import { openShownLink } from './shared/render.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
@@ -2001,8 +2002,17 @@ function wireForm(pane, pending) {
     : null;
   let debounce, draftTimer = null;
   const openField = textFileField(item.fields);
+  const reading = new Map(); // The folder that is still being read, for each file field.
+  // What was read from folders that were dropped or opened. The other picker gives only files. Tools
+  // that need just the folders show how many there are, the others how many listed files are from them.
+  function folderLine(files, foldersOnly) {
+    if (!files.folders) return '';
+    const { folders } = files, names = folders.filter(folder => !folder.path.includes('/')).map(folder => folder.path).join(', ');
+    const count = foldersOnly ? folders.reduce((sum, folder) => sum + folder.files, 0) : files.filter(file => file.webkitRelativePath).length;
+    return `<div>${icon('folder', 15)} <span>${esc(names)}</span><small>${foldersOnly ? `${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} · ` : ''}${count} ${count === 1 ? 'file' : 'files'}</small><button type="button" class="icon-button" data-remove-file="all" aria-label="Remove ${esc(names)}" title="Remove">${icon('close', 15)}</button></div>`;
+  }
   function drawFiles(id) {
-    form.querySelector(`[data-selected="${id}"]`).innerHTML = selected.get(id).map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${file.edited ? 'Edited · ' : ''}${size(file.size)}</small><button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove">${icon('close', 15)}</button></div>`).join('');
+    form.querySelector(`[data-selected="${id}"]`).innerHTML = folderLine(selected.get(id), item.fields.find(field => field.id === id).foldersOnly) + selected.get(id).map((file, i) => `<div>${icon('file', 15)} <span>${esc(file.name)}</span><small>${file.edited ? 'Edited · ' : ''}${size(file.size)}</small><button type="button" class="icon-button" data-remove-file="${i}" aria-label="Remove ${esc(file.name)}" title="Remove">${icon('close', 15)}</button></div>`).join('');
   }
   const fileChanged = openField && followTextFile(form.elements.namedItem('input'), () => selected.get(openField.id)?.[0], file => {
     selected.set(openField.id, file ? [file] : []);
@@ -2010,6 +2020,7 @@ function wireForm(pane, pending) {
     drawFiles(openField.id);
   });
   function setFiles(id, files) {
+    reading.delete(id); // The last choice counts.
     selected.set(id, files);
     drawFiles(id);
     if (id !== openField?.id) return;
@@ -2048,6 +2059,8 @@ function wireForm(pane, pending) {
     const signal = pane.controller.signal;
     const current = () => runID === pane.runID && !pane.closed;
     pane.refocus ||= pressed && document.activeElement === button;
+    while (reading.size) await Promise.allSettled(reading.values());
+    if (!current()) return;
     try {
       const invalid = [...form.elements].find(control => control.willValidate && !control.validity.valid);
       const { values, missing } = collectValues(item.fields, enteredValues(item, form, selected));
@@ -2281,12 +2294,46 @@ function wireForm(pane, pending) {
   }
   for (const fileField of item.fields.filter(field => field.type === 'files')) {
     const control = form.elements.namedItem(fileField.id);
-    const accept = input => chooseFiles(fileField, Array.from(input));
+    const accept = input => {
+      const chosen = Array.from(input);
+      if (input.folders) chosen.folders = input.folders;
+      chooseFiles(fileField, chosen);
+    };
+    const takesFolders = fileField.directory || fileField.folders || (fileField.multiple && !fileField.accept);
+    async function acceptFolder(folder) {
+      const { id } = fileField, shown = form.querySelector(`[data-selected="${id}"]`);
+      shown.innerHTML = '<div><span>Reading the folder…</span></div>';
+      reading.set(id, folder);
+      const found = await folder.catch(() => null);
+      if (reading.get(id) !== folder) return;
+      reading.delete(id);
+      if (pane.closed) return;
+      const fitting = found?.filter(file => !file.webkitRelativePath || fieldAccepts(fileField, file)) || [], left = found ? found.length - fitting.length : 0;
+      if (!found || (left && !fitting.length)) {
+        if (selected.has(id)) drawFiles(id); else shown.replaceChildren();
+        toast(found ? 'No file in that folder fits here.' : 'The browser could not read that folder.');
+        return;
+      }
+      accept(Object.assign(fitting, { folders: found.folders }));
+      if (left) toast(left === 1 ? '1 file of the folder does not fit here and was left out.' : `${left} files of the folder do not fit here and were left out.`);
+    }
     onFiles(control, accept, { keep: !fileField.directory });
+    // Tools that need the folders themselves use the picker that reports empty ones, where there is one.
+    if (fileField.foldersOnly && window.showDirectoryPicker) control.addEventListener('click', async event => {
+      event.preventDefault();
+      const folder = await window.showDirectoryPicker({ mode: 'read' }).catch(error => { if (error.name !== 'AbortError') toast('The browser could not open a folder. Drop it here instead.'); });
+      if (folder) acceptFolder(openedFolder(folder, fileField));
+    });
     form.querySelector(`[data-selected="${fileField.id}"]`).addEventListener('click', event => {
       const index = event.target.closest('[data-remove-file]')?.dataset.removeFile;
       if (index === undefined) return;
-      setFiles(fileField.id, selected.get(fileField.id).filter((_, i) => i !== Number(index)));
+      const { folders } = selected.get(fileField.id), left = index === 'all' ? [] : selected.get(fileField.id).filter((_, i) => i !== Number(index));
+      if (folders && index !== 'all') {
+        // A folder is named as long as one of its files is in the list.
+        const roots = new Set(left.map(file => file.webkitRelativePath.split('/')[0])), remaining = fileField.foldersOnly ? folders : folders.filter(folder => roots.has(folder.path.split('/')[0]));
+        if (remaining.length) left.folders = remaining;
+      }
+      setFiles(fileField.id, left);
       control.value = '';
       control.focus();
       if (item.live) run();
@@ -2295,7 +2342,11 @@ function wireForm(pane, pending) {
     control.closest('.file-select').addEventListener('drop', event => {
       event.preventDefault();
       event.stopPropagation();
-      accept(event.dataTransfer.files);
+      if (!hasFolder(event.dataTransfer)) {
+        // Marked text and links come without files and change nothing.
+        if (event.dataTransfer.files.length) accept(event.dataTransfer.files);
+      } else if (takesFolders) acceptFolder(droppedFolders(event.dataTransfer, fileField));
+      else toast(`A folder cannot be used here. Drop ${fileField.multiple ? 'the files in it' : 'a file'} instead.`);
     });
   }
   if (state.prefs.drafts !== false && pane.hasDraft) applyValues(item, form, load('draft:' + item.id, null));
@@ -3329,7 +3380,8 @@ document.addEventListener('drop', event => {
   if (!event.dataTransfer.files.length) return;
   event.preventDefault();
   document.querySelector('#universal-drop')?.classList.remove('dragging');
-  intake(event.dataTransfer.files);
+  if (hasFolder(event.dataTransfer)) toast('To use a folder, drop it on the file field of a tool, such as Folder Size Report.');
+  else intake(event.dataTransfer.files);
 });
 document.addEventListener('paste', event => {
   if (event.target.closest?.('input, textarea, [contenteditable]')) return;
