@@ -9,21 +9,22 @@
 import { documentPDF, brandFrom } from './tools/business.js';
 import { packageFiles } from './tools/files.js';
 import { load, save, saveProblem } from './storage.js';
-import { makeAutosaver } from './autosave.js';
+import { makeAutosaver, storedAs } from './autosave.js';
+import { localDate } from './tools/schema.js';
+import { CURRENCIES, documentBlocks, documentSpec, documentTotals, moneyText, PAPERS, readItems, TEMPLATES } from './shared/invoice.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { fileName, slug } from './shared/words.js';
 
-const TEMPLATES = {
-  invoice: { label: 'Invoice', priced: true },
-  bill: { label: 'Bill', priced: true },
-  receipt: { label: 'Receipt', priced: true },
-  quote: { label: 'Quote', priced: true },
-  proforma: { label: 'Pro forma invoice', priced: true },
-  'credit-note': { label: 'Credit note', priced: true },
-  'purchase-order': { label: 'Purchase order', priced: true },
-  'expense-report': { label: 'Expense report', priced: true },
-  'packing-slip': { label: 'Packing slip', priced: false },
+const optionsOf = names => names.map(name => `<option>${name}</option>`).join('');
+// Where the parts of a document are on the page: <part>: 'data-<name>'. The items and Landscape are apart.
+const CONTROLS = {
+  template: 'template', docTitle: 'doc-title', identifier: 'identifier', date: 'date', currency: 'currency', paper: 'paper',
+  sender: 'sender', recipient: 'recipient', discount: 'discount', tax: 'tax', notes: 'notes',
+  headerText: 'header-text', watermarkText: 'watermark-text', watermarkOpacity: 'watermark-opacity', footerText: 'footer-text', accent: 'accent',
+  startMonth: 'start-month', months: 'months', prefix: 'prefix',
 };
+const PICTURE_PARTS = { logo: 'logo', watermark: 'watermark image' };
 const MENUS = [
   ['File', [['New document…', 'create'], ['Save spec (browser)', 'save-spec'], ['Load saved spec', 'load-spec'], ['Download spec (.json)', 'exp-spec'], ['Open spec…', 'open-spec']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Add item', 'add-item']]],
@@ -54,8 +55,8 @@ export function mountDocumentStudio(host) {
           <label>Number <input type="text" data-identifier value="001"></label>
           <label>Date <input type="date" data-date></label>
           <span>
-            <label>Currency <select data-currency><option>USD</option><option>EUR</option><option>GBP</option><option>CAD</option><option>AUD</option><option>JPY</option><option>INR</option><option>CHF</option></select></label>
-            <label>Paper <select data-paper><option>Letter</option><option>A4</option><option>Legal</option></select></label>
+            <label>Currency <select data-currency>${optionsOf(CURRENCIES)}</select></label>
+            <label>Paper <select data-paper>${optionsOf(PAPERS)}</select></label>
             <label class="switch"><input type="checkbox" data-landscape><span></span> Landscape</label>
           </span>
         </div>
@@ -81,14 +82,16 @@ export function mountDocumentStudio(host) {
               <label>Discount % <input type="number" data-discount value="0" min="0" max="100"></label>
               <label>Tax % <input type="number" data-tax value="0" min="0" max="100"></label>
             </div>
-            <p class="hint">Use the row buttons to duplicate, move, or delete an item. Discount applies before tax.</p>
+            <p class="hint">Use the row buttons to duplicate, move, or delete an item. Discount applies before tax. Every line, the discount and the tax are rounded, and the total adds them up.</p>
           </div>
         </div>
         <div class="editor-group"><strong>Branding</strong>
           <div>
             <label>Header text <input type="text" data-header-text placeholder="Shown under the title"></label>
             <label>Header logo image <input type="file" accept="${PICTURES}" data-logo-image></label>
+            <button type="button" class="text-button" data-remove-picture="logo" hidden>Remove logo</button>
             <label>Watermark image <input type="file" accept="${PICTURES}" data-watermark-image></label>
+            <button type="button" class="text-button" data-remove-picture="watermark" hidden>Remove watermark image</button>
             <label>Watermark text <input type="text" data-watermark-text placeholder="DRAFT"></label>
             <label>Watermark opacity % <input type="number" data-watermark-opacity value="10" min="0" max="100"></label>
             <label>Footer text <input type="text" data-footer-text placeholder="Shown on every page"></label>
@@ -120,7 +123,7 @@ export function mountDocumentStudio(host) {
             <label>Open spec <input type="file" accept=".json,application/json" data-open-spec></label>
             <span data-export-link></span>
           </div>
-          <p class="hint">Spec files include every field and line item, but not logo or watermark images.</p>
+          <p class="hint">Spec files include every field and line item, but not logo or watermark images. LocalKit keeps those with your work in this browser.</p>
         </div>
       </aside>
     </div>
@@ -139,8 +142,8 @@ export function mountDocumentStudio(host) {
           <label>Template <select data-create-template>${Object.entries(TEMPLATES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select></label>
           <label>Title <input type="text" data-create-title placeholder="Blank uses the template name"></label>
           <label>Number <input type="text" data-create-id value="001"></label>
-          <label>Currency <select data-create-currency><option>USD</option><option>EUR</option><option>GBP</option><option>CAD</option><option>AUD</option><option>JPY</option><option>INR</option><option>CHF</option></select></label>
-          <label>Paper <select data-create-paper><option>Letter</option><option>A4</option><option>Legal</option></select></label>
+          <label>Currency <select data-create-currency>${optionsOf(CURRENCIES)}</select></label>
+          <label>Paper <select data-create-paper>${optionsOf(PAPERS)}</select></label>
           <label class="switch"><input type="checkbox" data-create-landscape><span></span> Landscape</label>
           <label class="switch"><input type="checkbox" data-create-sample checked><span></span> Prefill sample content</label>
           <p class="hint">Creating replaces the current document. Undo brings it back.</p>
@@ -154,121 +157,129 @@ export function mountDocumentStudio(host) {
   const say = text => { status.textContent = text; };
   const links = fileLinks();
   let items = [{ description: 'Example item', qty: '1', price: '25.00' }];
-  $('[data-date]').value = new Date().toISOString().slice(0, 10);
-  $('[data-start-month]').value = new Date().toISOString().slice(0, 7);
-  const moneyFmt = () => new Intl.NumberFormat('en-US', { style: 'currency', currency: $('[data-currency]').value });
-  const totals = () => {
-    const subtotal = items.reduce((sum, it) => sum + (Number(it.qty) || 0) * (Number(it.price) || 0), 0);
-    const discountPct = Math.min(100, Math.max(0, Number($('[data-discount]').value) || 0));
-    const taxPct = Math.max(0, Number($('[data-tax]').value) || 0);
-    const taxed = subtotal * (1 - discountPct / 100);
-    const total = taxed * (1 + taxPct / 100);
-    return { subtotal, discounted: subtotal - taxed, tax: total - taxed, total, discountPct, taxPct };
+  const pictures = { logo: null, watermark: null }; // the chosen files
+  $('[data-date]').value = localDate();
+  $('[data-start-month]').value = localDate().slice(0, 7);
+  const priced = () => TEMPLATES[$('[data-template]').value].priced;
+  const collectSpec = () => {
+    const spec = Object.fromEntries(Object.entries(CONTROLS).map(([part, name]) => [part, $(`[data-${name}]`).value]));
+    return { ...spec, landscape: $('[data-landscape]').checked, items: items.map(it => ({ ...it })) };
   };
-  const collectSpec = () => ({
-    template: $('[data-template]').value, docTitle: $('[data-doc-title]').value,
-    identifier: $('[data-identifier]').value, date: $('[data-date]').value,
-    currency: $('[data-currency]').value, paper: $('[data-paper]').value, landscape: $('[data-landscape]').checked,
-    sender: $('[data-sender]').value, recipient: $('[data-recipient]').value,
-    items: items.map(it => ({ ...it })), discount: $('[data-discount]').value, tax: $('[data-tax]').value, notes: $('[data-notes]').value,
-    headerText: $('[data-header-text]').value, watermarkText: $('[data-watermark-text]').value,
-    watermarkOpacity: $('[data-watermark-opacity]').value, footerText: $('[data-footer-text]').value,
-    accent: $('[data-accent]').value,
-  });
   const applySpec = spec => {
-    if (!spec || typeof spec !== 'object') throw new Error('bad spec');
-    if (spec.template && TEMPLATES[spec.template]) $('[data-template]').value = spec.template;
-    $('[data-doc-title]').value = spec.docTitle || '';
-    $('[data-identifier]').value = spec.identifier || '001';
-    if (spec.date) $('[data-date]').value = spec.date;
-    if (spec.currency) $('[data-currency]').value = spec.currency;
-    if (spec.paper) $('[data-paper]').value = spec.paper;
-    $('[data-landscape]').checked = !!spec.landscape;
-    $('[data-sender]').value = spec.sender || '';
-    $('[data-recipient]').value = spec.recipient || '';
-    if (Array.isArray(spec.items) && spec.items.length) items = spec.items.map(it => ({ description: String(it.description || ''), qty: String(it.qty ?? '1'), price: String(it.price ?? '0.00') }));
-    $('[data-discount]').value = spec.discount ?? 0;
-    $('[data-tax]').value = spec.tax ?? 0;
-    $('[data-notes]').value = spec.notes || '';
-    $('[data-header-text]').value = spec.headerText || '';
-    $('[data-watermark-text]').value = spec.watermarkText || '';
-    $('[data-watermark-opacity]').value = spec.watermarkOpacity ?? 10;
-    $('[data-footer-text]').value = spec.footerText || '';
-    if (spec.accent) $('[data-accent]').value = spec.accent;
+    for (const [part, name] of Object.entries(CONTROLS)) $(`[data-${name}]`).value = spec[part];
+    $('[data-landscape]').checked = spec.landscape;
+    items = spec.items.map(it => ({ ...it }));
     renderItems();
     autosave.schedule();
   };
-  let past = [], future = [];
-  const snap = () => JSON.parse(JSON.stringify(collectSpec()));
+  const setPictures = chosen => {
+    for (const [part, name] of Object.entries(PICTURE_PARTS)) {
+      if (!(part in chosen)) continue;
+      const file = chosen[part], input = $(`[data-${part}-image]`);
+      pictures[part] = file;
+      $(`[data-remove-picture=${part}]`).hidden = !file;
+      if ((input.files[0]?.name || '') === (file?.name || '')) continue;
+      input.value = '';
+      if (!file) continue;
+      try { const shown = new DataTransfer(); shown.items.add(file); input.files = shown.files; } catch { input.title = `The ${name} is ${file.name}`; }
+    }
+  };
+  const syncHistBtns = () => { $('[data-undo-btn]').disabled = !history.canUndo; $('[data-redo-btn]').disabled = !history.canRedo; };
+  const history = createHistory({
+    capture: () => ({ spec: collectSpec(), ...pictures }),
+    restore({ spec, ...chosen }) { applySpec(spec); setPictures(chosen); },
+    onChange: syncHistBtns,
+  });
+  // Text that was typed and not confirmed yet is a step of its own.
+  const commitEdit = merge => history.commit('Edit document', { merge });
+  const change = (label, act) => {
+    commitEdit();
+    act();
+    history.commit(label);
+    autosave.schedule();
+  };
   const autosave = makeAutosaver('autosave-document', {
     host, say,
-    capture: collectSpec,
+    capture(file) {
+      const state = collectSpec();
+      for (const part of Object.keys(PICTURE_PARTS)) {
+        const picture = pictures[part];
+        if (picture) state[part] = { id: file(part, picture, storedAs(picture)), name: picture.name, type: picture.type };
+      }
+      return state;
+    },
     title: ({ docTitle, template, identifier }) => docTitle?.trim() || `${TEMPLATES[template]?.label || 'Document'} ${identifier || ''}`,
-    restore(spec) {
-      applySpec(spec);
-      past = [];
-      future = [];
-      syncHistBtns();
-      say('Restored your autosaved document.');
+    async restore(state, session) {
+      setPictures({ logo: null, watermark: null });
+      applySpec(documentSpec(state, { repair: true }));
+      history.reset();
+      const lost = [];
+      for (const [part, name] of Object.entries(PICTURE_PARTS)) {
+        if (!state[part]?.id) continue;
+        const stored = await session.file(state[part].id);
+        // A copy in memory, so that Undo does not depend on the stored file.
+        const bytes = await stored?.arrayBuffer().catch(() => null);
+        if (session.stopped) return;
+        if (!bytes) { lost.push(name); continue; }
+        const picture = new File([bytes], state[part].name || part, { type: state[part].type || stored.type });
+        session.link(picture, state[part].id);
+        if (!pictures[part]) setPictures({ [part]: picture });
+      }
+      if (history.canUndo) history.commit('Restore pictures'); else history.reset();
+      say('Restored your autosaved document.' + (lost.length ? ` The ${lost.join(' and the ')} could not be read. Choose ${lost.length > 1 ? 'them' : 'it'} again.` : ''));
     },
   });
-  const syncHistBtns = () => { $('[data-undo-btn]').disabled = !past.length; $('[data-redo-btn]').disabled = !future.length; };
-  const pushHistory = (label, preSnap = null) => {
-    past.push({ label, snap: preSnap || snap() });
-    if (past.length > 25) past.shift();
-    future = [];
-    syncHistBtns();
-  };
   const undo = () => {
-    if (!past.length) { say('Nothing to undo.'); return; }
-    const prev = past.pop();
-    future.push({ label: prev.label, snap: snap() });
-    applySpec(prev.snap);
-    syncHistBtns();
-    say('Undo: ' + prev.label);
+    commitEdit();
+    if (!history.canUndo) { say('Nothing to undo.'); return; }
+    const label = history.steps[history.index];
+    history.undo();
+    say('Undo: ' + label);
   };
   const redo = () => {
-    if (!future.length) { say('Nothing to redo.'); return; }
-    const nxt = future.pop();
-    past.push({ label: nxt.label, snap: snap() });
-    applySpec(nxt.snap);
-    syncHistBtns();
-    say('Redo: ' + nxt.label);
+    commitEdit();
+    if (!history.canRedo) { say('Nothing to redo.'); return; }
+    history.redo();
+    say('Redo: ' + history.steps[history.index]);
   };
-  let pendingSnap = null;
-  host.addEventListener('focusin', event => {
-    if (!pendingSnap && event.target.closest?.('input,select,textarea')) pendingSnap = snap();
-  });
+  host.addEventListener('focusin', () => history.seal());
+  host.addEventListener('input', () => { $('[data-undo-btn]').disabled = false; });
+  // The arrows of a number field report every step. Until the field is left they are one change.
   host.addEventListener('change', event => {
-    if (pendingSnap && host.contains(event.target)) {
-      pushHistory('Edit document', pendingSnap);
-      pendingSnap = null;
-    }
+    if (event.target.closest('[data-create-dialog]')) return;
+    commitEdit(event.target.type === 'number' ? event.target : undefined);
+    syncHistBtns();
   });
   const updateTotals = () => {
-    const priced = TEMPLATES[$('[data-template]').value].priced;
-    const t = totals();
-    const m = moneyFmt();
-    $('[data-totals]').textContent = priced ? `Subtotal ${m.format(t.subtotal)} · Discount ${m.format(t.discounted)} · Tax ${m.format(t.tax)} · Total ${m.format(t.total)}` : `${items.length} lines to pack`;
-    const panel = $('[data-totals-panel]');
-    if (panel) {
-      panel.innerHTML = priced
-        ? `<div><span>Subtotal</span><strong>${m.format(t.subtotal)}</strong></div><div><span>Discount (${t.discountPct}%)</span><strong>− ${m.format(t.discounted)}</strong></div><div><span>Tax (${t.taxPct}%)</span><strong>${m.format(t.tax)}</strong></div><div><span>Total</span><strong>${m.format(t.total)}</strong></div>`
-        : `<div>${items.length} lines to pack (no prices on a packing slip)</div>`;
-    }
-    const tplLabel = TEMPLATES[$('[data-template]').value].label;
-    $('[data-doc-summary]').textContent = `${tplLabel} · ${items.length} item${items.length === 1 ? '' : 's'}${priced ? ` · Total ${m.format(t.total)}` : ''} · ${$('[data-paper]').value}${$('[data-landscape]').checked ? ' landscape' : ''}`;
-    items.forEach((it, i) => {
-      const span = host.querySelector(`[data-item-amount="${i}"]`);
-      if (span) span.textContent = m.format((Number(it.qty) || 0) * (Number(it.price) || 0));
+    const spec = collectSpec(), currency = spec.currency, shown = priced();
+    const read = readItems(items, shown);
+    const discount = Math.min(100, Math.max(0, Number(spec.discount) || 0)), tax = Math.max(0, Number(spec.tax) || 0);
+    const totals = documentTotals(read, { currency, discount, tax }), money = units => moneyText(units, currency);
+    const unread = read.filter(item => item.quantityProblem || item.priceProblem).length, left = unread ? ` · ${unread} item${unread === 1 ? '' : 's'} not counted` : '';
+    $('[data-totals]').textContent = shown ? `Subtotal ${money(totals.subtotal)} · Discount ${money(totals.discount)} · Tax ${money(totals.tax)} · Total ${money(totals.total)}${left}` : `${items.length} lines to pack`;
+    $('[data-totals-panel]').innerHTML = shown
+      ? `<div><span>Subtotal</span><strong>${money(totals.subtotal)}</strong></div><div><span>Discount (${discount}%)</span><strong>− ${money(totals.discount)}</strong></div><div><span>Tax (${tax}%)</span><strong>${money(totals.tax)}</strong></div><div><span>Total</span><strong>${money(totals.total)}</strong></div>`
+      : `<div>${items.length} lines to pack (no prices on a packing slip)</div>`;
+    $('[data-doc-summary]').textContent = `${TEMPLATES[spec.template].label} · ${items.length} item${items.length === 1 ? '' : 's'}${shown ? ` · Total ${money(totals.total)}` : ''} · ${spec.paper}${spec.landscape ? ' landscape' : ''}`;
+    read.forEach((item, i) => {
+      for (const [input, problem] of [[$(`[data-item-qty="${i}"]`), item.quantityProblem], [$(`[data-item-price="${i}"]`), item.priceProblem]]) {
+        if (!input) continue;
+        input.setAttribute('aria-invalid', String(Boolean(problem)));
+        input.title = problem ? problem[0].toUpperCase() + problem.slice(1) + '.' : '';
+      }
+      const amount = $(`[data-item-amount="${i}"]`);
+      if (amount) amount.textContent = item.quantityProblem || item.priceProblem ? '—' : money(totals.lines[i]);
     });
   };
+  const ITEM_PARTS = { itemDesc: 'description', itemQty: 'qty', itemPrice: 'price' };
+  const itemPart = input => Object.keys(ITEM_PARTS).find(key => key in (input?.dataset || {}));
+  const list = $('[data-items]');
   const renderItems = () => {
-    const priced = TEMPLATES[$('[data-template]').value].priced;
-    $('[data-items]').innerHTML = items.map((it, i) => `<div class="item-row" data-item-row="${i}">
+    const shown = priced(), focused = list.contains(document.activeElement) ? document.activeElement : null, part = itemPart(focused);
+    list.innerHTML = items.map((it, i) => `<div class="item-row" data-item-row="${i}">
       <input type="text" data-item-desc="${i}" value="${esc(it.description)}" placeholder="Description" aria-label="Description">
-      <input type="number" data-item-qty="${i}" value="${esc(it.qty)}" min="0" step="any" aria-label="Quantity">
-      ${priced ? `<input type="number" data-item-price="${i}" value="${esc(it.price)}" min="0" step="any" aria-label="Unit price"><span data-item-amount="${i}">${moneyFmt().format((Number(it.qty) || 0) * (Number(it.price) || 0))}</span>` : '<span>—</span><span>—</span>'}
+      <input type="text" inputmode="decimal" autocomplete="off" data-item-qty="${i}" value="${esc(it.qty)}" aria-label="Quantity">
+      ${shown ? `<input type="text" inputmode="decimal" autocomplete="off" data-item-price="${i}" value="${esc(it.price)}" aria-label="Unit price"><span data-item-amount="${i}"></span>` : '<span>—</span><span>—</span>'}
       <span class="item-btns">
         <button type="button" class="icon-button" data-item-up="${i}" title="Move up" aria-label="Move item up">↑</button>
         <button type="button" class="icon-button" data-item-down="${i}" title="Move down" aria-label="Move item down">↓</button>
@@ -277,40 +288,56 @@ export function mountDocumentStudio(host) {
       </span>
     </div>`).join('');
     updateTotals();
-    host.querySelectorAll('[data-item-desc]').forEach(inp => inp.addEventListener('input', () => { items[Number(inp.dataset.itemDesc)].description = inp.value; }));
-    host.querySelectorAll('[data-item-qty]').forEach(inp => inp.addEventListener('input', () => { items[Number(inp.dataset.itemQty)].qty = inp.value; updateTotals(); }));
-    host.querySelectorAll('[data-item-price]').forEach(inp => inp.addEventListener('input', () => { items[Number(inp.dataset.itemPrice)].price = inp.value; updateTotals(); }));
-    host.querySelectorAll('[data-item-del]').forEach(btn => btn.addEventListener('click', () => {
-      pushHistory('Remove item');
-      items.splice(Number(btn.dataset.itemDel), 1);
-      if (!items.length) items = [{ description: '', qty: '1', price: '0.00' }];
-      renderItems();
-    }));
-    host.querySelectorAll('[data-item-dup]').forEach(btn => btn.addEventListener('click', () => {
-      pushHistory('Duplicate item');
-      const i = Number(btn.dataset.itemDup);
-      items.splice(i + 1, 0, { ...items[i] });
-      renderItems();
-    }));
-    const moveItem = (btn, dir) => {
-      const i = Number(dir > 0 ? btn.dataset.itemDown : btn.dataset.itemUp);
-      const j = i + dir;
-      if (j < 0 || j >= items.length) return;
-      pushHistory('Reorder item');
-      [items[i], items[j]] = [items[j], items[i]];
-      renderItems();
-    };
-    host.querySelectorAll('[data-item-up]').forEach(btn => btn.addEventListener('click', () => moveItem(btn, -1)));
-    host.querySelectorAll('[data-item-down]').forEach(btn => btn.addEventListener('click', () => moveItem(btn, 1)));
+    if (part) focusItem(part, Math.min(Number(focused.dataset[part]), items.length - 1));
   };
-  $('[data-add-item]').addEventListener('click', () => { pushHistory('Add item'); items.push({ description: '', qty: '1', price: '0.00' }); renderItems(); });
-  $('[data-template]').addEventListener('change', renderItems);
-  $('[data-currency]').addEventListener('change', renderItems);
-  $('[data-discount]').addEventListener('input', updateTotals);
-  $('[data-tax]').addEventListener('input', updateTotals);
-  $('[data-paper]').addEventListener('change', updateTotals);
-  $('[data-landscape]').addEventListener('change', updateTotals);
-  for (const input of [$('[data-logo-image]'), $('[data-watermark-image]')]) onFiles(input, () => {}, { keep: true });
+  const focusItem = (key, i) => $(`[data-${key.replace(/[A-Z]/, letter => '-' + letter.toLowerCase())}="${i}"]`)?.focus({ preventScroll: true });
+  list.addEventListener('input', ({ target }) => {
+    const key = itemPart(target);
+    if (!key) return;
+    items[Number(target.dataset[key])][ITEM_PARTS[key]] = target.value;
+    if (key !== 'itemDesc') updateTotals();
+  });
+  // Quantities and prices are text fields, because number fields drop the comma of 7,25 or refuse 1,899.00.
+  list.addEventListener('keydown', event => {
+    const key = itemPart(event.target), step = { ArrowUp: 1, ArrowDown: -1 }[event.key];
+    if (!step || !['itemQty', 'itemPrice'].includes(key) || event.ctrlKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    const item = readItems(items, priced())[Number(event.target.dataset[key])];
+    if (key === 'itemQty' ? item.quantityProblem : item.priceProblem) return;
+    const [whole, decimals = ''] = (key === 'itemQty' ? item.quantity : item.price).split('.');
+    if (step < 0 && whole === '0') return;
+    event.target.value = Number(whole) + step + (decimals && '.' + decimals);
+    event.target.dispatchEvent(new Event('input', { bubbles: true }));
+    commitEdit(event.target);
+  });
+  const newItem = () => ({ description: '', qty: '1', price: '0.00' });
+  const move = (i, by) => {
+    if (i + by < 0 || i + by >= items.length) return;
+    change('Reorder item', () => { [items[i], items[i + by]] = [items[i + by], items[i]]; renderItems(); });
+  };
+  const ITEM_ACTIONS = {
+    itemUp: i => { move(i, -1); focusItem('itemUp', Math.max(0, i - 1)); },
+    itemDown: i => { move(i, 1); focusItem('itemDown', Math.min(items.length - 1, i + 1)); },
+    itemDup: i => { change('Duplicate item', () => { items.splice(i + 1, 0, { ...items[i] }); renderItems(); }); focusItem('itemDup', i + 1); },
+    itemDel: i => { change('Remove item', () => { items.splice(i, 1); if (!items.length) items = [newItem()]; renderItems(); }); focusItem('itemDel', Math.min(i, items.length - 1)); },
+  };
+  list.addEventListener('click', event => {
+    const button = event.target.closest('button'), key = Object.keys(ITEM_ACTIONS).find(name => name in (button?.dataset || {}));
+    if (key) ITEM_ACTIONS[key](Number(button.dataset[key]));
+  });
+  $('[data-add-item]').addEventListener('click', () => { change('Add item', () => { items.push(newItem()); renderItems(); }); });
+  for (const name of ['template', 'currency']) $(`[data-${name}]`).addEventListener('change', renderItems);
+  for (const name of ['discount', 'tax']) $(`[data-${name}]`).addEventListener('input', updateTotals);
+  for (const name of ['paper', 'landscape']) $(`[data-${name}]`).addEventListener('change', updateTotals);
+  // The change event reaches the Studio after this, and then the choice becomes a step.
+  for (const part of Object.keys(PICTURE_PARTS)) onFiles($(`[data-${part}-image]`), ([file]) => { pictures[part] = file; $(`[data-remove-picture=${part}]`).hidden = false; }, { keep: true });
+  host.addEventListener('click', event => {
+    const part = event.target.closest('[data-remove-picture]')?.dataset.removePicture;
+    if (!part) return;
+    change(`Remove ${PICTURE_PARTS[part]}`, () => setPictures({ [part]: null }));
+    $(`[data-${part}-image]`).focus();
+    say(`Removed the ${PICTURE_PARTS[part]}.`);
+  });
   // A PDF holds PNG and JPEG pictures. Photos in HEIC become a JPEG, which is much smaller; every other format a PNG.
   const pdfPicture = async file => {
     const format = await contentFormat(file);
@@ -328,62 +355,32 @@ export function mountDocumentStudio(host) {
     return new File([await new Promise(resolve => canvas.toBlob(resolve, made, 0.92))], file.name, { type: made });
   };
   const pdfPictures = new WeakMap(); // by chosen file, because a large photo takes seconds
-  const brandPicture = async input => {
-    const [file] = input.files;
+  const brandPicture = async file => {
     if (!file) return [];
     if (!pdfPictures.has(file)) pdfPictures.set(file, pdfPicture(file));
     return [await pdfPictures.get(file)];
   };
   const brand = async () => brandFrom({
-    logoImage: await brandPicture($('[data-logo-image]')),
-    watermarkImage: await brandPicture($('[data-watermark-image]')),
+    logoImage: await brandPicture(pictures.logo),
+    watermarkImage: await brandPicture(pictures.watermark),
     watermarkText: $('[data-watermark-text]').value,
     watermarkOpacity: $('[data-watermark-opacity]').value,
     footerText: $('[data-footer-text]').value,
     accent: $('[data-accent]').value,
   });
-  const buildBlocks = (titleText, identifier, dateValue, pricedOnly) => {
-    const tpl = TEMPLATES[$('[data-template]').value];
-    const priced = pricedOnly ?? tpl.priced;
-    const m = moneyFmt();
-    const t = totals();
-    const rows = items.map(it => priced
-      ? [it.description, Number(it.qty) || 0, m.format(Number(it.price) || 0), m.format((Number(it.qty) || 0) * (Number(it.price) || 0))]
-      : [it.description, Number(it.qty) || 0]);
-    const table = {
-      type: 'table',
-      headers: priced ? ['Item', 'Qty', 'Unit amount', 'Amount'] : ['Item', 'Qty'],
-      rows,
-      widths: priced ? [0.47, 0.1, 0.21, 0.22] : [0.8, 0.2],
-    };
-    const sender = $('[data-sender]').value.trim();
-    const recipient = $('[data-recipient]').value.trim();
-    const notes = $('[data-notes]').value.trim();
-    const headerText = $('[data-header-text]').value.trim();
-    return {
-      titleText,
-      blocks: [
-        { text: titleText, type: 'heading', size: 30 },
-        { text: [identifier && '#' + identifier, dateValue].filter(Boolean).join(' · '), type: 'muted' },
-        ...(headerText ? [{ text: headerText, type: 'muted' }] : []),
-        ...(sender ? [{ type: 'heading', text: 'From', size: 13 }, { text: sender }] : []),
-        ...(recipient ? [{ type: 'heading', text: 'To', size: 13 }, { text: recipient }] : []),
-        table,
-        ...(priced ? [
-          { text: `Subtotal  ${m.format(t.subtotal)}\nDiscount  ${m.format(t.discounted)}\nTax  ${m.format(t.tax)}` },
-          { type: 'heading', text: `Total  ${m.format(t.total)}`, size: 16 },
-        ] : []),
-        ...(notes ? [{ type: 'heading', text: 'Notes', size: 13 }, { text: notes }] : []),
-      ],
-    };
-  };
-  const validateItems = priced => {
-    if (!items.length) throw new Error('Add at least one line item.');
-    for (const it of items) {
-      if (!it.description.trim()) throw new Error('Every item needs a description.');
-      if (!Number.isFinite(Number(it.qty)) || Number(it.qty) < 0) throw new Error('Quantities must be nonnegative numbers.');
-      if (priced && (!Number.isFinite(Number(it.price)) || Number(it.price) < 0)) throw new Error('Unit prices must be nonnegative numbers.');
-    }
+  // The document as it is printed. `number` and `date` are given for the documents of a pack.
+  const buildDocument = (number, date) => {
+    const spec = collectSpec(), { label } = TEMPLATES[spec.template];
+    const read = readItems(items, priced()), wrong = read.findIndex(item => item.problem);
+    if (wrong >= 0) throw new Error(`Item ${wrong + 1}${items[wrong].description.trim() ? ` (${items[wrong].description.trim().slice(0, 60)})` : ''}: ${read[wrong].problem}.`);
+    for (const [name, title] of [['discount', 'Discount'], ['tax', 'Tax']]) if ($(`[data-${name}]`).validity.badInput || Number(spec[name]) < 0) throw new Error(`${title} is not a percentage.`);
+    const title = spec.docTitle.trim() || label, shownNumber = number ?? spec.identifier.trim();
+    const { blocks } = documentBlocks({
+      title, number: [shownNumber && '#' + shownNumber, date ?? spec.date].filter(Boolean).join(' · '),
+      headerText: spec.headerText, sender: spec.sender.trim(), recipient: spec.recipient.trim(), notes: spec.notes.trim(),
+      items: read, priced: priced(), currency: spec.currency, discount: Math.min(100, Number(spec.discount)), tax: Number(spec.tax),
+    });
+    return { title, blocks, page: { title, paper: spec.paper, landscape: spec.landscape } };
   };
   const showDownload = (blob, name) => {
     const link = links.link(blob, name);
@@ -397,56 +394,37 @@ export function mountDocumentStudio(host) {
     const visible = $('[data-export-result]');
     if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
   };
-  const buildCurrentPdf = async (identifierOverride = null, dateOverride = null) => {
-    const tpl = TEMPLATES[$('[data-template]').value];
-    const custom = $('[data-doc-title]').value.trim();
-    const titleText = custom || tpl.label;
-    validateItems(tpl.priced);
-    const { blocks } = buildBlocks(titleText, identifierOverride ?? $('[data-identifier]').value.trim(), dateOverride ?? $('[data-date]').value, tpl.priced);
+  const buildCurrentPdf = async () => {
+    const { title, blocks, page } = buildDocument();
     let note = '';
-    const pdf = await documentPDF(blocks, {
-      title: titleText,
-      paper: $('[data-paper]').value,
-      landscape: $('[data-landscape]').checked,
-      brand: await brand(),
-      warn: message => { note = message; },
-    });
-    return { pdf, titleText, note };
+    const pdf = await documentPDF(blocks, { ...page, brand: await brand(), warn: message => { note = message; } });
+    return { pdf, title, note };
   };
   const doGenerate = async () => {
     say('Generating the PDF…');
     try {
-      const { pdf, titleText, note } = await buildCurrentPdf();
-      const slug = titleText.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'document';
-      showDownload(new Blob([pdf], { type: 'application/pdf' }), slug + '.pdf');
-      say(['Generated ' + titleText + ' PDF.', note].filter(Boolean).join(' '));
+      const { pdf, title, note } = await buildCurrentPdf();
+      showDownload(new Blob([pdf], { type: 'application/pdf' }), fileName(slug(title, { accents: true, max: 80, fallback: 'document' }) + '.pdf'));
+      say(['Generated ' + title + ' PDF.', note].filter(Boolean).join(' '));
     } catch (error) { say('Could not generate: ' + (error.message || error)); }
   };
   $('[data-generate]').addEventListener('click', doGenerate);
   $('[data-export-pack]').addEventListener('click', async () => {
     say('Generating the PDFs…');
     try {
-      validateItems(TEMPLATES[$('[data-template]').value].priced);
-      const startMonth = $('[data-start-month]').value || new Date().toISOString().slice(0, 7);
-      const count = Math.min(60, Math.max(1, Number($('[data-months]').value) || 1));
+      const [startYear, startMonth] = ($('[data-start-month]').value || localDate().slice(0, 7)).split('-').map(Number);
+      if (!(startMonth >= 1 && startMonth <= 12 && startYear > 999)) throw new Error('The start month must look like 2026-01.');
+      const count = Math.min(60, Math.max(1, Math.floor(Number($('[data-months]').value)) || 1));
       const prefix = ($('[data-prefix]').value.trim() || 'INV').toUpperCase();
-      const [startYear, startMo] = startMonth.split('-').map(Number);
-      const brandObj = await brand();
-      const files = [];
+      const documents = Array.from({ length: count }, (_, i) => {
+        const month = localDate(new Date(startYear, startMonth - 1 + i, 1)).slice(0, 7), number = `${prefix}-${month}`;
+        return { number, ...buildDocument(number, `${month}-01`) };
+      });
+      const branding = await brand(), files = [];
       let note = '';
-      for (let i = 0; i < count; i++) {
-        const d = new Date(startYear, startMo - 1 + i, 1);
-        const label = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-        const identifier = `${prefix}-${label}`;
-        const dateStr = `${label}-01`;
-        const savedItems = items;
-        const tpl = TEMPLATES[$('[data-template]').value];
-        const custom = $('[data-doc-title]').value.trim();
-        const titleText = custom || tpl.label;
-        const { blocks } = buildBlocks(titleText, identifier, dateStr, tpl.priced);
-        const pdf = await documentPDF(blocks, { title: titleText, paper: $('[data-paper]').value, landscape: $('[data-landscape]').checked, brand: brandObj, warn: message => { note = message; } });
-        void savedItems;
-        files.push({ name: identifier.toLowerCase() + '.pdf', blob: new Blob([pdf], { type: 'application/pdf' }) });
+      for (const { number, blocks, page } of documents) {
+        const pdf = await documentPDF(blocks, { ...page, brand: branding, warn: message => { note = message; } });
+        files.push({ name: fileName(number.toLowerCase() + '.pdf'), blob: new Blob([pdf], { type: 'application/pdf' }) });
       }
       const packed = await packageFiles(files, 'document-pack');
       showDownload(packed.blob, packed.name);
@@ -481,26 +459,32 @@ export function mountDocumentStudio(host) {
   $('[data-preview]').addEventListener('click', renderPreviewPdf);
   $('[data-save-spec]').addEventListener('click', () => { say(save('document-studio-spec', collectSpec()) ? 'Document saved in this browser profile.' : 'The document was not saved. ' + saveProblem()); });
   $('[data-load-spec]').addEventListener('click', () => {
-    const spec = load('document-studio-spec', null);
-    if (!spec) { say('No saved document in this profile yet.'); return; }
+    const saved = load('document-studio-spec', null);
+    if (!saved) { say('No saved document in this profile yet.'); return; }
+    commitEdit();
     autosave.startNew();
-    pushHistory('Load saved document');
-    applySpec(spec);
+    change('Load saved document', () => applySpec(documentSpec(saved, { repair: true })));
     say('Saved document loaded.');
   });
   $('[data-export-spec]').addEventListener('click', () => {
     showDownload(new Blob([JSON.stringify(collectSpec(), null, 2)], { type: 'application/json' }), 'document-spec.json');
     say('Spec downloaded. Logo and watermark images are not included in the spec file.');
   });
-  onFiles($('[data-open-spec]'), async ([file]) => {
+  const openSpec = fileOpener(async file => {
     try {
-      const spec = JSON.parse(await file.text());
-      if (!spec || typeof spec !== 'object') throw new Error('bad spec');
-      autosave.startNew();
-      pushHistory('Open spec');
-      applySpec(spec);
-      say('Spec loaded from ' + file.name + '.');
-    } catch { say('Could not read that spec file.'); }
+      const text = await file.text();
+      let value;
+      try { value = JSON.parse(text); } catch { throw new Error('This is not a JSON file.'); }
+      return documentSpec(value);
+    } catch (error) { throw new Error(`Could not open ${file.name}. ${error.message} Your document is unchanged.`); }
+  }, say);
+  onFiles($('[data-open-spec]'), async ([file]) => {
+    const spec = await openSpec(file);
+    if (!spec) return;
+    commitEdit();
+    autosave.startNew();
+    change('Open spec', () => applySpec(spec));
+    say('Spec loaded from ' + file.name + '.');
   });
   $('[data-undo-btn]').addEventListener('click', undo);
   $('[data-redo-btn]').addEventListener('click', redo);
@@ -533,32 +517,16 @@ export function mountDocumentStudio(host) {
   $('[data-create-go]').addEventListener('click', () => {
     const tmpl = $('[data-create-template]').value;
     const sample = $('[data-create-sample]').checked;
+    commitEdit();
     autosave.startNew();
-    pushHistory('New document');
-    $('[data-template]').value = tmpl;
-    $('[data-doc-title]').value = $('[data-create-title]').value.trim();
-    $('[data-identifier]').value = $('[data-create-id]').value.trim() || '001';
-    $('[data-currency]').value = $('[data-create-currency]').value;
-    $('[data-paper]').value = $('[data-create-paper]').value;
-    $('[data-landscape]').checked = $('[data-create-landscape]').checked;
-    $('[data-date]').value = new Date().toISOString().slice(0, 10);
-    if (sample) {
-      $('[data-sender]').value = 'Your Studio\n123 Main Street\nSpringfield';
-      $('[data-recipient]').value = 'Example Client\n456 Oak Avenue\nSpringfield';
-      items = [
-        { description: 'Design services', qty: '1', price: '500.00' },
-        { description: 'Hosting (monthly)', qty: '2', price: '25.00' },
-      ];
-      $('[data-notes]').value = 'Payment due within 14 days. Thank you.';
-    } else {
-      $('[data-sender]').value = '';
-      $('[data-recipient]').value = '';
-      items = [{ description: '', qty: '1', price: '0.00' }];
-      $('[data-notes]').value = '';
-    }
-    $('[data-discount]').value = 0;
-    $('[data-tax]').value = 0;
-    renderItems();
+    change('New document', () => applySpec({
+      ...collectSpec(), // The branding and the recurring pack stay.
+      template: tmpl, docTitle: $('[data-create-title]').value.trim(), identifier: $('[data-create-id]').value.trim() || '001', date: localDate(),
+      currency: $('[data-create-currency]').value, paper: $('[data-create-paper]').value, landscape: $('[data-create-landscape]').checked,
+      sender: sample ? 'Your Studio\n123 Main Street\nSpringfield' : '', recipient: sample ? 'Example Client\n456 Oak Avenue\nSpringfield' : '',
+      items: sample ? [{ description: 'Design services', qty: '1', price: '500.00' }, { description: 'Hosting (monthly)', qty: '2', price: '25.00' }] : [newItem()],
+      notes: sample ? 'Payment due within 14 days. Thank you.' : '', discount: '0', tax: '0',
+    }));
     closeCreateDialog();
     say(`Created ${TEMPLATES[tmpl].label} document.`);
   });
@@ -585,9 +553,7 @@ export function mountDocumentStudio(host) {
     else if (act.startsWith('tpl:')) {
       const key = act.slice(4);
       if (TEMPLATES[key] && $('[data-template]').value !== key) {
-        pushHistory('Switch template');
-        $('[data-template]').value = key;
-        renderItems();
+        change('Switch template', () => { $('[data-template]').value = key; renderItems(); });
         say('Template: ' + TEMPLATES[key].label + '.');
       }
     }
@@ -598,8 +564,8 @@ export function mountDocumentStudio(host) {
     else if (act === 'about') say('Document Studio: invoices, bills, receipts, quotes, and more with live totals, branding, PDF preview, recurring packs, and spec save/load, entirely in your browser.');
   };
   bindMenus($('[data-menubar]'), runMenuAction);
-  syncHistBtns();
   renderItems();
+  history.reset();
   autosave.restore();
-  return () => { autosave.close(); shortcuts.dispose(); links.clear(); };
+  return () => { autosave.close(); openSpec.close(); shortcuts.dispose(); links.clear(); };
 }

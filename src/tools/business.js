@@ -1,26 +1,30 @@
-import { text, field, number, files, choice, color, toggle, tool, download, precision, basename, requireFile } from './schema.js';
+import { text, field, number, files, choice, color, toggle, tool, download, basename, requireFile, freshField, localDate, todayField } from './schema.js';
 import { renderMarkdown } from './text.js';
 import { beginning, breather, expandTabs, lineHeight, pdfText, splitLines } from '../shared/pdf-text.js';
 import { embedPicture, pictureForPDF } from '../shared/pdf-image.js';
 import { numberWordLists, roman, wordMarker } from '../shared/word-lists.js';
+import { CURRENCIES, csvTable, documentBlocks, moneyText, moneyUnits, plainMoney, readItemList } from '../shared/invoice.js';
+import { decimalUnits, fromUnits, readAmounts, sumDecimals, tidyNumber, toDecimal } from '../shared/numbers.js';
+import { fileName } from '../shared/words.js';
 
 export const tools = {};
 const num = (id, label, value, min = 0) => number(id, label, value, { min, step: 'any' });
 const nonzero = value => { if (!value) throw new Error('A divisor must be nonzero.'); return value; };
-const percent = value => precision(value * 100) + '%';
+const percent = value => tidyNumber(value * 100) + '%';
 const metric = {
   'profit-margin': ['Calculate net profit, margin and markup from cost and selling price.', [['cost', 'Cost', 60], ['price', 'Selling price', 100]], ({ cost, price }) => ({ Profit: price - cost, Margin: percent((price - cost) / nonzero(price)), Markup: percent((price - cost) / nonzero(cost)) })],
   'markup-calculator': ['Calculate selling price and margin after a percentage markup.', [['cost', 'Cost', 60], ['rate', 'Markup (%)', 35]], ({ cost, rate }) => ({ Price: cost * (1 + rate / 100), Profit: cost * rate / 100, Margin: percent(rate / (100 + rate)) })],
   'break-even-calculator': ['Calculate the units and revenue needed to cover fixed costs.', [['cost', 'Fixed cost', 1000], ['variable', 'Variable cost per unit', 16], ['price', 'Selling price', 25]], ({ cost, variable, price }) => {
     if (price <= variable) throw new Error('Price must exceed variable cost.');
-    const units = Math.ceil(cost / (price - variable));
-    return { Units: units, Revenue: units * price, 'Per-unit contribution': price - variable };
+    const { units: [fixed, each, sold], places } = decimalUnits(cost, variable, price), margin = sold - each;
+    const units = (fixed + margin - 1n) / margin;
+    return { Units: Number(units), Revenue: fromUnits(units * sold, places), 'Per-unit contribution': fromUnits(margin, places) };
   }],
   'revenue-calculator': ['Project sales revenue and net revenue after refunds.', [['price', 'Price per unit', 49], ['count', 'Units sold', 100], ['refund', 'Refund share (%)', 4]], ({ price, count, refund }) => ({ Revenue: price * count, 'After refunds': price * count * (1 - refund / 100) })],
   'commission-calculator': ['Calculate commission from sales and rate.', [['sales', 'Sales', 5000], ['rate', 'Commission (%)', 8], ['base', 'Base pay', 0]], ({ sales, rate, base }) => ({ Commission: sales * rate / 100, 'Total pay': base + sales * rate / 100 })],
   'salary-calculator': ['Convert gross hourly, weekly, monthly and annual pay.', [['hourly', 'Hourly rate', 35], ['hours', 'Weekly hours', 40], ['weeks', 'Paid weeks per year', 52]], ({ hourly, hours, weeks }) => ({ Weekly: hourly * hours, Monthly: hourly * hours * weeks / 12, Annual: hourly * hours * weeks })],
   'roi-calculator': ['Measure return on investment from initial and final values.', [['cost', 'Investment', 10000], ['value', 'Final value', 13000]], ({ cost, value }) => ({ Gain: value - cost, ROI: percent((value - cost) / nonzero(cost)) })],
-  'roas-calculator': ['Measure revenue per unit of advertising spend.', [['sales', 'Attributed revenue', 4500], ['cost', 'Ad spend', 1000]], ({ sales, cost }) => ({ ROAS: precision(sales / nonzero(cost)) + '×', 'Revenue less spend': sales - cost })],
+  'roas-calculator': ['Measure revenue per unit of advertising spend.', [['sales', 'Attributed revenue', 4500], ['cost', 'Ad spend', 1000]], ({ sales, cost }) => ({ ROAS: tidyNumber(sales / nonzero(cost)) + '×', 'Revenue less spend': sales - cost })],
   'conversion-rate': ['Measure conversions as a percentage of visits.', [['visits', 'Visits', 5000], ['count', 'Conversions', 125]], ({ visits, count }) => ({ 'Conversion rate': percent(count / nonzero(visits)) })],
   'ctr-calculator': ['Calculate clicks as a percentage of impressions.', [['impressions', 'Impressions', 25000], ['clicks', 'Clicks', 874]], ({ impressions, clicks }) => ({ CTR: percent(clicks / nonzero(impressions)) })],
   'cpm-calculator': ['Calculate advertising cost per thousand impressions.', [['impressions', 'Impressions', 25000], ['cost', 'Cost', 150]], ({ impressions, cost }) => ({ CPM: cost * 1000 / nonzero(impressions) })],
@@ -28,13 +32,13 @@ const metric = {
   'freelance-rate-calculator': ['Estimate the billable rate needed to cover income and overhead.', [['salary', 'Annual income goal', 72000], ['overhead', 'Annual expenses', 6500], ['billable', 'Annual billable hours', 1300]], ({ salary, overhead, billable }) => ({ 'Minimum hourly rate': (salary + overhead) / nonzero(billable), 'Annual revenue goal': salary + overhead })],
 };
 for (const [id, [description, fields, calculate]] of Object.entries(metric)) tools[id] = tool(description, fields.map(params => num(...params)), values => ({
-  stats: Object.fromEntries(Object.entries(calculate(values)).map(([key, value]) => [key, typeof value === 'number' ? precision(value) : value])),
+  stats: Object.fromEntries(Object.entries(calculate(values)).map(([key, value]) => [key, tidyNumber(value)])),
 }), { auto: true, live: true, action: 'Calculate' });
 
 const paperSizes = { Letter: [612, 792], A4: [595.28, 841.89], A5: [419.53, 595.28], Legal: [612, 1008] };
 // Blocks: { text, type?: 'heading' | 'muted' | 'code', size?, indent?, marker? }, { type: 'page' },
 // { type: 'image', source, width?, height? } with the size in CSS pixels, and
-// { type: 'table', headers, rows, widths? } where a cell is a value or { text, span }.
+// { type: 'table', headers, rows, widths? } where a cell is a value or { text, span, align } with align 'right' or 'center'.
 // `warn` receives a sentence when something could not be printed as entered.
 export async function documentPDF(blocks, { paper = 'Letter', title = '', margin = 48, landscape = false, brand = null, warn, signal } = {}) {
   const { PDFDocument, rgb } = await import('pdf-lib');
@@ -145,7 +149,7 @@ export async function documentPDF(blocks, { paper = 'Letter', title = '', margin
         for (const at of wanted) {
           const item = starts[at];
           if (item && item === starts[at - 1] && out.at(-1)?.item === item) out.at(-1).span++;
-          else out.push({ item, text: item?.text ?? '', span: 1 });
+          else out.push({ item, text: item?.text ?? '', span: 1, align: item?.align });
         }
         return out;
       };
@@ -160,15 +164,20 @@ export async function documentPDF(blocks, { paper = 'Letter', title = '', margin
     const leading = size * 1.3;
     const lay = (row, face) => {
       let at = 0;
-      return row.map(({ text, span }) => {
+      return row.map(({ text, span, align }) => {
         const left = widths.slice(0, at).reduce((sum, value) => sum + value, 0), room = widths.slice(at, at + span).reduce((sum, value) => sum + value, 0);
         at += span;
-        return { x: margin + left + padding, lines: face.wrap(text, room - padding * 2, size) };
+        return { x: margin + left + padding, room: room - padding * 2, align, lines: face.wrap(text, room - padding * 2, size) };
       });
     };
     const tint = accentRgb ? rgb(.85 + .15 * accentRgb.red, .85 + .15 * accentRgb.green, .85 + .15 * accentRgb.blue) : rgb(.91, .94, .88);
     const heading = lay(headers, bold), headingLines = Math.max(1, ...heading.map(({ lines }) => lines.length)), headingHeight = headingLines * leading + 12;
-    const drawCells = (cells, i, face) => { for (const { x, lines } of cells) drawLine(lines[i] || '', x, size, face); };
+    const drawCells = (cells, i, face) => {
+      for (const { x, room, align, lines } of cells) {
+        const line = align ? (lines[i] || '').trim() : lines[i] || '';
+        drawLine(line, align ? x + Math.max(0, room - face.width(line, size)) / (align === 'center' ? 2 : 1) : x, size, face);
+      }
+    };
     const drawHeader = () => {
       page.drawRectangle({ x: margin, y: cursor - headingHeight, width: pageWidth, height: headingHeight, color: tint });
       const top = cursor;
@@ -288,126 +297,134 @@ const docTypes = {
   'proforma-invoice': 'Pro forma invoice', 'credit-note': 'Credit note',
 };
 for (const [id, title] of Object.entries(docTypes)) {
-  const price = id !== 'packing-slip';
+  const priced = id !== 'packing-slip';
   tools[id] = tool(`Prepare a printable ${title.toLowerCase()} with line items and optional notes.`, [
     field('docTitle', 'Document title (blank for ' + title + ')'),
-    field('identifier', 'Document number', '001'), field('date', 'Date', new Date().toISOString().slice(0, 10), 'date'),
-    text('sender', 'From'), text('recipient', 'To'), text('items', price ? 'Items CSV (description, quantity, unit price)' : 'Items CSV (description, quantity)', price ? 'Example item,1,25.00' : 'Example item,1'),
-    ...(price ? [choice('currency', 'Currency', ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'INR', 'CHF']), num('tax', 'Tax (%)', 0), num('discount', 'Discount (%)', 0)] : []),
+    field('identifier', 'Document number', '001'), todayField('date', 'Date'),
+    text('sender', 'From'), text('recipient', 'To'), text('items', priced ? 'Items CSV (description, quantity, unit price)' : 'Items CSV (description, quantity)', priced ? 'Example item,1,25.00' : 'Example item,1'),
+    ...(priced ? [choice('currency', 'Currency', CURRENCIES), num('tax', 'Tax (%)', 0), num('discount', 'Discount (%)', 0)] : []),
     text('notes', 'Notes or payment terms'),
     ...brandFields,
-  ], async ({ docTitle, identifier, date, sender, recipient, items, currency, tax = 0, discount = 0, notes, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) => {
+  ], async ({ docTitle, identifier, date, sender, recipient, items, currency = 'USD', tax = 0, discount = 0, notes, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) => {
     if (discount > 100) throw new Error('Discount must be at most 100%.');
-    const { default: Papa } = await import('papaparse');
-    const parsed = Papa.parse(items, { delimiter: ',', skipEmptyLines: 'greedy' });
-    if (parsed.errors.length || !parsed.data.length) throw new Error('Enter one or more item rows.');
-    const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: currency || 'USD' });
-    const rows = parsed.data.map(row => {
-      const [description, qty, value] = row;
-      const quantity = Number(qty), rate = price ? Number(value) : 0;
-      if (!description?.trim() || !qty?.trim() || price && !value?.trim() || !Number.isFinite(quantity) || !Number.isFinite(rate) || quantity < 0 || rate < 0) throw new Error('Each item needs a description, nonnegative quantity, and a unit price where applicable.');
-      return [description, quantity, rate, quantity * rate];
-    });
-    const table = { type: 'table', headers: price ? ['Item', 'Qty', 'Unit amount', 'Amount'] : ['Item', 'Qty'], rows: rows.map(([description, qty, rate, total]) => price ? [description, qty, money.format(rate), money.format(total)] : [description, qty]), widths: price ? [.47, .1, .21, .22] : [.8, .2] };
-    const subtotal = rows.reduce((sum, row) => sum + row[3], 0);
-    const taxed = subtotal * (1 - discount / 100);
-    const total = taxed * (1 + tax / 100);
-    const docTitleText = (docTitle || '').trim() || title;
-    const blocks = [
-      { text: docTitleText, type: 'heading', size: 30 }, { text: [identifier && '#' + identifier, date].filter(Boolean).join(' · '), type: 'muted' },
-      ...((headerText || '').trim() ? [{ text: headerText.trim(), type: 'muted' }] : []),
-      ...(sender.trim() ? [{ type: 'heading', text: 'From', size: 13 }, { text: sender }] : []),
-      ...(recipient.trim() ? [{ type: 'heading', text: 'To', size: 13 }, { text: recipient }] : []),
-      table,
-      ...(price ? [{ text: `Subtotal  ${money.format(subtotal)}\nDiscount  ${money.format(subtotal - taxed)}\nTax  ${money.format(total - taxed)}` }, { type: 'heading', text: `Total  ${money.format(total)}`, size: 16 }] : []),
-      ...(notes.trim() ? [{ type: 'heading', text: 'Notes', size: 13 }, { text: notes }] : []),
-    ];
+    const rows = await readItemList(items, priced), name = (docTitle || '').trim() || title;
+    const { blocks, totals } = documentBlocks({ title: name, number: [identifier && '#' + identifier, date].filter(Boolean).join(' · '), headerText, sender, recipient, notes, items: rows, priced, currency, discount, tax });
     let note;
-    const pdf = await documentPDF(blocks, { title: docTitleText, brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }), warn: message => { note = message; } });
-    return { ...(note ? { note } : {}), stats: { Items: rows.length, ...(price ? { Total: money.format(total) } : {}) }, files: [download(id + '.pdf', pdf, 'application/pdf')] };
+    const pdf = await documentPDF(blocks, { title: name, brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }), warn: message => { note = message; } });
+    return { ...(note ? { note } : {}), stats: { Items: rows.length, ...(priced ? { Total: moneyText(totals.total, currency) } : {}) }, files: [download(id + '.pdf', pdf, 'application/pdf')] };
   }, { action: 'Create PDF' });
 }
-
-const moneyFmt = currency => new Intl.NumberFormat('en-US', { style: 'currency', currency: currency || 'USD' });
 tools['late-fee-calculator'] = tool('Estimate late fees and interest on an overdue invoice.', [num('amount', 'Invoice amount', 1200), num('days', 'Days overdue', 45), num('rate', 'Annual rate (%)', 8), num('grace', 'Grace days', 0), choice('mode', 'Accrual', ['Simple', 'Daily compounding'])], ({ amount, days, rate, grace, mode }) => {
-  const overdue = Math.max(0, Number(days) - Number(grace));
-  const daily = Number(rate) / 100 / 365;
-  const fee = mode === 'Daily compounding' ? amount * ((1 + daily) ** overdue - 1) : amount * daily * overdue;
-  const formatted = moneyFmt('USD');
-  return { stats: { 'Days charged': overdue, 'Late fee': Math.round(fee * 100) / 100, Total: Math.round((Number(amount) + fee) * 100) / 100, 'Fee text': formatted.format(fee) + ' at ' + rate + '% per year' } };
+  const overdue = Math.max(0, tidyNumber(days - grace));
+  const compounded = tidyNumber(amount * ((1 + rate / 36500) ** overdue - 1));
+  if (!Number.isFinite(compounded)) throw new Error('The fee is too large to calculate. Check the rate and the days.');
+  const fee = mode === 'Daily compounding' ? moneyUnits('USD', [compounded]) : moneyUnits('USD', [amount, overdue, rate], 36500n);
+  return { stats: { 'Days charged': overdue, 'Late fee': fromUnits(fee, 2), Total: fromUnits(moneyUnits('USD', [amount]) + fee, 2), 'Fee text': `${moneyText(fee, 'USD')} at ${rate}% per year` } };
 });
-tools['recurring-invoice-pack'] = tool('Generate a run of monthly invoices as PDFs in a ZIP.', [field('docTitle', 'Document title (blank for Invoice)'), text('sender', 'From'), text('recipient', 'Bill to', 'Example client'), text('description', 'Monthly service', 'Hosting and maintenance'), num('amount', 'Monthly amount', 150), num('tax', 'Tax (%)', 0), field('startMonth', 'Start month (YYYY-MM)', new Date().toISOString().slice(0, 7)), num('count', 'Invoices to generate', 6, 1, 60), choice('currency', 'Currency', ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'INR', 'CHF']), field('prefix', 'Invoice prefix', 'INV'), ...brandFields], async ({ docTitle, sender, recipient, description, amount, tax, startMonth, count, currency, prefix, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) => {
+tools['recurring-invoice-pack'] = tool('Generate a run of monthly invoices as PDFs in a ZIP.', [field('docTitle', 'Document title (blank for Invoice)'), text('sender', 'From'), text('recipient', 'Bill to', 'Example client'), text('description', 'Monthly service', 'Hosting and maintenance'), num('amount', 'Monthly amount', 150), num('tax', 'Tax (%)', 0), freshField('startMonth', 'Start month (YYYY-MM)', () => localDate().slice(0, 7)), num('count', 'Invoices to generate', 6, 1), choice('currency', 'Currency', CURRENCIES), field('prefix', 'Invoice prefix', 'INV'), ...brandFields], async ({ docTitle, sender, recipient, description, amount, tax, startMonth, count, currency, prefix, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) => {
+  const [, startYear, startMo] = /^\s*(\d{4})-(0?[1-9]|1[0-2])(?:-\d{1,2})?\s*$/.exec(startMonth) || [];
+  if (!startYear) throw new Error('Start month must look like 2026-01.');
   const brand = await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent });
-  const docTitleText = (docTitle || '').trim() || 'Invoice';
-  const money = moneyFmt(currency);
-  const totalAmount = Number(amount) * (1 + Number(tax) / 100);
-  const [startYear, startMo] = startMonth.split('-').map(Number);
-  if (!startYear || !startMo) throw new Error('Start month must look like 2026-01.');
+  const title = (docTitle || '').trim() || 'Invoice';
   const items = [];
-  let grandTotal = 0, note;
-  for (let index = 0; index < Number(count); index++) {
-    const date = new Date(startYear, startMo - 1 + index, 1);
-    const label = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-    const blocks = [
-      { text: docTitleText, type: 'heading', size: 30 },
-      { text: `${prefix}-${label} · ${label}-01`, type: 'muted' },
-      ...((headerText || '').trim() ? [{ text: headerText.trim(), type: 'muted' }] : []),
-      ...(sender.trim() ? [{ type: 'heading', text: 'From', size: 13 }, { text: sender }] : []),
-      { type: 'heading', text: 'To', size: 13 }, { text: recipient },
-      { type: 'table', headers: ['Item', 'Qty', 'Unit amount', 'Amount'], rows: [[description, 1, money.format(Number(amount)), money.format(Number(amount))]], widths: [.47, .1, .21, .22] },
-      { text: `Subtotal  ${money.format(Number(amount))}\nTax  ${money.format(totalAmount - Number(amount))}` },
-      { type: 'heading', text: `Total  ${money.format(totalAmount)}`, size: 16 },
-    ];
-    const pdf = await documentPDF(blocks, { title: `${prefix}-${label}`, brand, warn: message => { note = message; } });
-    items.push({ name: `${prefix}-${label}.pdf`, blob: new Blob([pdf], { type: 'application/pdf' }) });
-    grandTotal += totalAmount;
+  let packTotal = 0n, note;
+  for (let index = 0; index < count; index++) {
+    const label = localDate(new Date(startYear, startMo - 1 + index, 1)).slice(0, 7), name = `${prefix}-${label}`;
+    const { blocks, totals } = documentBlocks({ title, number: `${name} · ${label}-01`, headerText, sender, recipient, items: [{ description, quantity: 1, price: amount }], currency, tax });
+    const pdf = await documentPDF(blocks, { title: name, brand, warn: message => { note = message; } });
+    items.push({ name: fileName(name + '.pdf'), blob: new Blob([pdf], { type: 'application/pdf' }) });
+    packTotal += totals.total;
   }
   const { packageFiles } = await import('./files.js');
-  return { ...(note ? { note } : {}), stats: { Invoices: items.length, 'Pack total': money.format(Math.round(grandTotal * 100) / 100) }, files: [await packageFiles(items, 'invoices')] };
+  return { ...(note ? { note } : {}), stats: { Invoices: items.length, 'Pack total': moneyText(packTotal, currency) }, files: [await packageFiles(items, 'invoices')] };
 });
-tools['bank-statement-normalizer'] = tool('Normalize a bank CSV export to date, description, amount, balance columns.', [text('input', 'Bank CSV export', 'Date,Description,Amount,Balance\n2026-01-01,Opening balance,1000.00,1000.00\n2026-01-02,Coffee,-4.50,995.50'), field('dateCol', 'Date column', 'Date'), field('descCol', 'Description column', 'Description'), field('amountCol', 'Amount column', 'Amount'), field('balanceCol', 'Balance column (optional)'), toggle('debitCredit', 'Separate debit and credit columns')], async ({ input, dateCol, descCol, amountCol, balanceCol, debitCredit }) => {
-  const { default: Papa } = await import('papaparse');
-  const parsed = Papa.parse(input, { header: true, skipEmptyLines: 'greedy' });
-  const rowsIn = parsed.data;
-  if (!rowsIn.length) throw new Error('No data rows were found.');
-  const has = name => name && name in (rowsIn[0] || {});
-  const amountOf = row => {
-    if (debitCredit) {
-      const debit = Number(String(row[amountCol] || '').replace(/[^0-9.\-]/g, ''));
-      const credit = Number(String(row[balanceCol] || '').replace(/[^0-9.\-]/g, ''));
-      return (Number.isFinite(credit) ? credit : 0) - (Number.isFinite(debit) ? debit : 0);
-    }
-    return Number(String(row[amountCol] || '').replace(/[^0-9.\-]/g, ''));
-  };
-  if (!has(dateCol) || !has(descCol) || !has(amountCol)) throw new Error(`Columns ${dateCol}, ${descCol} and ${amountCol} must exist. Found: ${Object.keys(rowsIn[0] || {}).join(', ')}`);
-  const rows = rowsIn.map(row => {
-    const amount = amountOf(row);
-    return [String(row[dateCol] ?? ''), String(row[descCol] ?? ''), Number.isFinite(amount) ? Math.round(amount * 100) / 100 : '', has(balanceCol) && !debitCredit ? String(row[balanceCol] ?? '') : ''];
+const shownRow = ({ line, cells }) => `Line ${line}: ${cells.join(', ')}`;
+tools['bank-statement-normalizer'] = tool('Normalize a bank CSV export to date, description, amount, balance columns. Money out is negative.', [
+  text('input', 'Bank CSV export', 'Date,Description,Amount,Balance\n2026-01-01,Opening balance,1000.00,1000.00\n2026-01-02,Coffee,-4.50,995.50'),
+  field('dateCol', 'Date column', 'Date'), field('descCol', 'Description column', 'Description'),
+  toggle('debitCredit', 'Separate debit and credit columns'),
+  field('amountCol', 'Amount column, or the debit column if they are separate', 'Amount'), field('creditCol', 'Credit column, if they are separate', 'Credit'),
+  field('balanceCol', 'Balance column (optional)'),
+  choice('decimal', 'Decimal separator', [['', 'Detect from the amounts'], ['.', 'Point, as in 1,234.56'], [',', 'Comma, as in 1.234,56']]),
+], async ({ input, dateCol, descCol, amountCol, creditCol = 'Credit', balanceCol, debitCredit, decimal = '' }) => {
+  const { headers, rows, column, delimiter } = await csvTable(input);
+  if (!rows.length) throw new Error('No data rows were found.');
+  const wanted = [[dateCol, 'date'], [descCol, 'description'], [amountCol, debitCredit ? 'debit' : 'amount'], ...(debitCredit ? [[creditCol, 'credit']] : []), ...((balanceCol || '').trim() ? [[balanceCol, 'balance']] : [])];
+  const missing = wanted.filter(([name]) => column(name) < 0);
+  if (missing.length) throw new Error(`${missing.map(([name, use]) => (name || '').trim() ? `There is no column "${name}" for the ${use}.` : `Enter the name of the ${use} column.`).join(' ')} Found: ${headers.join(', ')}`);
+  const at = Object.fromEntries(wanted.map(([name, use]) => [use, column(name)]));
+  if (debitCredit && at.debit === at.credit) throw new Error('Choose two different columns for debit and credit.');
+  // Rows that a comma without quotes has moved are not read, and their cells do not count as examples either.
+  const kinds = ['amount', 'debit', 'credit', 'balance'].filter(kind => kind in at);
+  const all = readAmounts(kinds.flatMap(kind => rows.map(row => row.extra ? '' : row.cells[at[kind]])), { decimal, usual: delimiter === ';' ? ',' : '' });
+  const read = Object.fromEntries(kinds.map((kind, i) => [kind, all.slice(i * rows.length, (i + 1) * rows.length)]));
+  // Some banks write a minus sign in front of every debit. If they do, it does not mean a refund.
+  const signedDebits = debitCredit && read.debit.every(({ value, mark }) => !value || mark || value === '0' || value.startsWith('-'));
+  const negate = value => value === '0' ? value : value.startsWith('-') ? value.slice(1) : '-' + value;
+  const skipped = [];
+  const amounts = rows.map((row, i) => {
+    const leave = reason => { skipped.push({ input: shownRow(row), reason }); return null; };
+    if (row.extra) { leave(`It has more cells than the header. Put quotes around a cell that contains the separator "${delimiter}".`); return {}; }
+    const problem = kinds.map(kind => ({ kind, typed: row.cells[at[kind]], ...read[kind][i] })).find(cell => cell.problem && cell.problem !== 'empty');
+    let amount = null;
+    if (problem && problem.kind !== 'balance') leave(problem.problem === 'unclear' ? `${problem.typed} can be read in two ways. Choose the decimal separator.` : `${problem.typed} is not an amount.`);
+    else if (debitCredit) {
+      const debit = read.debit[i], credit = read.credit[i];
+      if (!debit.value && !credit.value) leave('It has no amount.');
+      else {
+        amount = sumDecimals([debit.value ? debit.mark || signedDebits ? debit.value : negate(debit.value) : 0, credit.value || 0]);
+      }
+    } else if (!read.amount[i].value) leave('It has no amount.');
+    else amount = sumDecimals([read.amount[i].value]);
+    if (problem?.kind === 'balance') leave(problem.problem === 'unclear' ? `The balance ${problem.typed} can be read in two ways. Choose the decimal separator.` : `The balance ${problem.typed} is not an amount.`);
+    return { amount, balance: read.balance?.[i].value };
   });
-  const headers = ['date', 'description', 'amount', 'balance'];
-  const csv = Papa.unparse([headers, ...rows]);
-  const credits = rows.reduce((sum, row) => sum + (row[2] > 0 ? row[2] : 0), 0);
-  const debits = rows.reduce((sum, row) => sum + (row[2] < 0 ? row[2] : 0), 0);
-  return { stats: { Rows: rows.length, Credits: Math.round(credits * 100) / 100, Debits: Math.round(debits * 100) / 100 }, table: { headers, rows }, files: [download('statement-normalized.csv', csv, 'text/csv')] };
+  const out = rows.map(({ cells }, i) => [cells[at.date] ?? '', cells[at.description] ?? '', amounts[i].amount ? fromUnits(amounts[i].amount.units, amounts[i].amount.places) : '', amounts[i].balance ?? '']);
+  const sum = wantedSign => {
+    const { units, places } = sumDecimals(out.map(row => row[2]).filter(value => Math.sign(value) === wantedSign));
+    return fromUnits(units, places);
+  };
+  const { default: Papa } = await import('papaparse'), names = ['date', 'description', 'amount', 'balance'];
+  return {
+    ...(skipped.length ? { note: 'The amounts that could not be read are empty in the table and not in the totals.', skipped } : {}),
+    stats: { Rows: out.length, Credits: sum(1), Debits: sum(-1) }, table: { headers: names, rows: out }, files: [download('statement-normalized.csv', Papa.unparse([names, ...out]), 'text/csv')],
+  };
+}, {
+  // Version 1.1.0 read the credits from the balance column when the columns were separate, and gave no balance then.
+  upgrade: values => values.debitCredit && !('creditCol' in values) && values.balanceCol && !/balance|saldo/i.test(values.balanceCol) ? { ...values, creditCol: values.balanceCol, balanceCol: '' } : values,
 });
-tools['billable-report'] = tool('Summarize billable time by client from a Client,Date,Hours,Rate CSV.', [text('input', 'Billable CSV', 'Client,Date,Hours,Rate\nAda,2026-01-05,2,80\nAda,2026-01-06,1.5,80\nLin,2026-01-05,3,65'), choice('currency', 'Currency', ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'INR', 'CHF'])], async ({ input, currency }) => {
-  const { default: Papa } = await import('papaparse');
-  const parsed = Papa.parse(input, { header: true, skipEmptyLines: 'greedy' });
-  if (!parsed.data.length || !('Client' in parsed.data[0])) throw new Error('Expected a CSV with Client, Date, Hours, Rate columns.');
+tools['billable-report'] = tool('Summarize billable time by client from a Client,Date,Hours,Rate CSV.', [text('input', 'Billable CSV', 'Client,Date,Hours,Rate\nAda,2026-01-05,2,80\nAda,2026-01-06,1.5,80\nLin,2026-01-05,3,65'), choice('currency', 'Currency', CURRENCIES)], async ({ input, currency }) => {
+  const { headers, rows, column, delimiter } = await csvTable(input);
+  const [client, hours, rate] = ['Client', 'Hours', 'Rate'].map(name => {
+    if (column(name) < 0) throw new Error(`There is no ${name} column. Expected a CSV with the columns Client, Date, Hours, Rate. Found: ${headers.join(', ') || 'nothing'}`);
+    return column(name);
+  });
+  if (!rows.length) throw new Error('No data rows were found.');
+  const usual = delimiter === ';' ? ',' : '';
+  const read = { hours: readAmounts(rows.map(row => row.cells[hours]), { plain: true, usual }), rate: readAmounts(rows.map(row => row.cells[rate]), { usual }) };
+  const problems = rows.flatMap((row, i) => row.extra ? [`Line ${row.line} has more cells than the header. Put quotes around a cell that contains the separator "${delimiter}".`]
+    : [['hours', hours], ['rate', rate]].filter(([kind]) => read[kind][i].problem).map(([kind, at]) => read[kind][i].problem === 'empty' ? `Line ${row.line} has no ${kind}.`
+      : read[kind][i].problem === 'unclear' ? `Line ${row.line}: the ${kind} "${row.cells[at]}" can be read in two ways. Write it without a separator between thousands.`
+        : `Line ${row.line}: "${row.cells[at]}" is not a number for the ${kind}.`));
+  if (problems.length) throw new Error(problems.slice(0, 5).join(' ') + (problems.length > 5 ? ` ${problems.length - 5} more cannot be read.` : ''));
   const byClient = new Map();
-  for (const row of parsed.data) {
-    const client = String(row.Client || '—');
-    const hours = Number(row.Hours) || 0;
-    const rate = Number(row.Rate) || 0;
-    const entry = byClient.get(client) || { hours: 0, amount: 0, entries: 0 };
-    entry.hours += hours; entry.amount += hours * rate; entry.entries++;
-    byClient.set(client, entry);
+  for (const [i, row] of rows.entries()) {
+    const name = row.cells[client]?.trim() || '—';
+    if (!byClient.has(name)) byClient.set(name, []);
+    byClient.get(name).push(i);
   }
-  const money = moneyFmt(currency);
-  const rows = [...byClient.entries()].sort((a, b) => b[1].amount - a[1].amount).map(([client, entry]) => [client, entry.entries, Math.round(entry.hours * 100) / 100, money.format(Math.round(entry.amount * 100) / 100)]);
-  const total = [...byClient.values()].reduce((sum, entry) => sum + entry.amount, 0);
-  const csv = 'Client,Entries,Hours,Amount\n' + rows.map(row => row.join(',')).join('\n') + '\n';
-  return { stats: { Clients: rows.length, 'Total billable': money.format(Math.round(total * 100) / 100) }, table: { headers: ['Client', 'Entries', 'Hours', 'Amount'], rows }, files: [download('billable-summary.csv', csv, 'text/csv')] };
+  // The exact sum of a client's rows, rounded once. The total adds up the rounded amounts, as they are shown.
+  const summary = [...byClient].map(([name, own]) => {
+    const worked = sumDecimals(own.map(i => read.hours[i].value));
+    const exact = sumDecimals(own.map(i => { const { units: [time, rate], places } = decimalUnits(read.hours[i].value, read.rate[i].value); return toDecimal(time * rate, places * 2); }));
+    return { name, entries: own.length, hours: fromUnits(worked.units, worked.places), amount: moneyUnits(currency, [toDecimal(exact.units, exact.places)]) };
+  }).sort((a, b) => a.amount < b.amount ? 1 : a.amount > b.amount ? -1 : 0);
+  const { default: Papa } = await import('papaparse'), names = ['Client', 'Entries', 'Hours', 'Amount'];
+  const csv = Papa.unparse([names, ...summary.map(row => [row.name, row.entries, row.hours, plainMoney(row.amount, currency)])], { newline: '\n' }) + '\n';
+  return {
+    stats: { Clients: summary.length, 'Total billable': moneyText(summary.reduce((sum, row) => sum + row.amount, 0n), currency) },
+    table: { headers: names, rows: summary.map(row => [row.name, row.entries, row.hours, moneyText(row.amount, currency)]) }, files: [download('billable-summary.csv', csv, 'text/csv')],
+  };
 });
 tools['address-labels'] = tool('Lay out address blocks on a printable label sheet (3 x 10 per Letter page).', [text('input', 'Addresses, blocks separated by blank lines', 'Ada Lovelace\n12 Analytical Way\nLondon\n\nLin Tech\nPO Box 4\nOslo'), field('footerText', 'Footer text (optional)')], async ({ input, footerText }) => {
   const { PDFDocument, rgb } = await import('pdf-lib');
@@ -441,10 +458,10 @@ tools['address-labels'] = tool('Lay out address blocks on a printable label shee
 
 tools['invoice-hours'] = tool('Turn billable hours, an hourly rate and tax into a downloadable invoice.', [
   field('docTitle', 'Document title (blank for Invoice)'),
-  field('identifier', 'Invoice number', '001'), field('date', 'Date', new Date().toISOString().slice(0, 10), 'date'),
+  field('identifier', 'Invoice number', '001'), todayField('date', 'Date'),
   text('sender', 'From'), text('recipient', 'Bill to'), field('description', 'Service', 'Billable work'),
   num('hours', 'Hours', 25), num('rate', 'Hourly rate', 80), num('tax', 'Tax (%)', 0),
-  choice('currency', 'Currency', ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'INR', 'CHF']), text('notes', 'Notes or payment terms'),
+  choice('currency', 'Currency', CURRENCIES), text('notes', 'Notes or payment terms'),
   ...brandFields,
 ], async ({ description, hours, rate, ...values }) => {
   const { default: Papa } = await import('papaparse');
@@ -514,6 +531,15 @@ function pictureSize(node, name) {
   const value = node.style?.[name] || node.getAttribute(name) || '';
   return /^\s*\d*\.?\d+\s*(px)?\s*$/i.test(value) ? parseFloat(value) || undefined : undefined;
 }
+// 'right', 'center' or undefined: the text alignment of the cell, of the only paragraph in it, or of what it stands in.
+function cellAlign(cell) {
+  const inside = cell.children.length === 1 && cell.textContent.trim() === cell.firstElementChild.textContent.trim() ? cell.firstElementChild : null;
+  const row = cell.parentNode, places = [...(inside ? [inside] : []), cell, row, row.parentNode];
+  const own = node => node.style?.textAlign || node.getAttribute('align') || '';
+  // The align attribute of a table places the table itself.
+  const align = (places.map(own).find(Boolean) || cell.closest('table')?.style.textAlign || '').toLowerCase();
+  return align === 'right' || align === 'end' ? 'right' : align === 'center' ? 'center' : undefined;
+}
 // A table with its merged cells: every row lists its cells from left to right, each with the columns it covers.
 function tableBlock(node, spaces) {
   const rows = [], held = [], pictures = [];
@@ -525,7 +551,7 @@ function tableBlock(node, spaces) {
       holdOver();
       const blocks = blocksIn(item, spaces), span = Math.min(1000, item.colSpan || 1);
       pictures.push(...blocks.filter(block => block.type === 'image'));
-      cells.push({ at, span, text: blocksText(blocks), own: true });
+      cells.push({ at, span, text: blocksText(blocks), align: cellAlign(item), own: true });
       if (item.rowSpan !== 1) held[at] = { rows: item.rowSpan === 0 ? Infinity : item.rowSpan - 1, span };
       at += span;
     }
@@ -538,11 +564,11 @@ function tableBlock(node, spaces) {
   const table = rows.map(cells => {
     const out = [];
     let next = 0;
-    for (const { at, span, text } of cells) {
+    for (const { at, span, text, align } of cells) {
       const from = starts.findIndex(start => start >= at), covered = starts.filter(start => start >= at && start < at + span).length;
       if (!covered) continue;
       for (; next < from; next++) out.push('');
-      out.push(covered > 1 ? { text, span: covered } : text);
+      out.push(covered > 1 || align ? { text, span: covered, align } : text);
       next += covered;
     }
     for (; next < starts.length; next++) out.push('');
@@ -658,6 +684,8 @@ async function slideOrder(entries, read) {
 // Word paragraphs in a fixed-width font become PRE, so that text lined up with spaces stays lined up.
 const typewriter = 'LocalKit typewriter', fixedWidth = /\bmono\b|^(?:andale mono|cascadia (?:code|mono)|consolas|courier|fira code|inconsolata|lucida console|menlo|monaco|source code)/i;
 // mammoth itself follows lists five levels deep. Word has nine.
+// Its own rules for headings come after ours, and a heading can be numbered on any level.
+const headings = [1, 2, 3, 4, 5, 6].flatMap(level => [`p.Heading${level}`, `p[style-name='Heading ${level}']`, `p[style-name='heading ${level}']`].map(style => `${style} => h${level}:fresh`));
 const deepLists = [6, 7, 8, 9].flatMap(level => [['ordered', 'ol'], ['unordered', 'ul']].map(([kind, tag]) => `p:${kind}-list(${level}) => ${'ul|ol > li > '.repeat(level - 1)}${tag} > li:fresh`));
 const wordParts = element => (element.children || []).flatMap(child => [child, ...wordParts(child)]);
 function markTypewriter(element) {
@@ -696,7 +724,7 @@ for (const [id, [format, mime]] of Object.entries(documentTypes)) {
     if (format === 'DOCX') {
       const { default: mammoth } = await import('mammoth/mammoth.browser.js');
       const { bytes, failed } = await numberWordLists(requireFile(files, 'DOCX'));
-      const content = await mammoth.convertToHtml({ arrayBuffer: bytes }, { transformDocument: markTypewriter, styleMap: [`p[style-name='${typewriter}'] => pre:separator('\\n')`, ...deepLists] });
+      const content = await mammoth.convertToHtml({ arrayBuffer: bytes }, { transformDocument: markTypewriter, styleMap: [`p[style-name='${typewriter}'] => pre:separator('\\n')`, ...headings, ...deepLists] });
       blocks = htmlBlocks(content.value, { spaces: true });
       note = 'This export preserves document content and basic structure. Complex Word layout may change.' + (failed ? ' The list numbers in this file could not be read, so every list is counted from 1.' : '');
     } else if (format === 'PPTX') {

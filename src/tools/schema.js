@@ -56,6 +56,11 @@ export const formatNumber = value => new Intl.NumberFormat('en', { maximumFracti
 export const dayExists = text => new Date(text.slice(0, 10)).getUTCDate() === Number(text.slice(8, 10));
 // The calendar date in the user's own time zone, as 2026-01-31.
 export const localDate = (date = new Date()) => `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+// The same with the time, as 2026-01-31T18:30:05.
+export const localDateTime = (date = new Date()) => `${localDate(date)}T${[date.getHours(), date.getMinutes(), date.getSeconds()].map(part => String(part).padStart(2, '0')).join(':')}`;
+// A field whose default value is made each time it is read. localDate gives today, also in a tab that stays open overnight.
+export const freshField = (id, label, makeValue, type = 'text') => Object.defineProperty(field(id, label, '', type), 'value', { get: () => makeValue(), enumerable: true });
+export const todayField = (id, label) => freshField(id, label, localDate, 'date');
 export function requireFile(input, label = 'file') {
   if (!input?.length) throw new Error(`Choose a ${label} to continue.`);
   return input[0];

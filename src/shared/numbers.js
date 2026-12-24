@@ -71,6 +71,70 @@ export function readColumn(cells, { long = false, decimalComma = false } = {}) {
   return cells.map((cell, i) => unclear && uses[i] === 'unclear' ? null : readNumber(cell, { formatted: true, long }));
 }
 
+// Amounts of money as banks, invoices and people write them: -1,200.50  1.200,50  1 200,50  1'200.50  (12.00)  12.00-
+// $12  12 EUR  12.00 DR (money out)  12.00 CR (money in). `plain` cells are quantities: digits and a minus sign only.
+let codes;
+const CURRENCY = String.raw`[A-Z]{0,3}\p{Sc}|kr\.?|zł|Kč|Fr\.|Ft|Rs\.?|lei`;
+const AMOUNT_PARTS = [
+  ['currency', new RegExp(`^(?:${CURRENCY})`, 'u')], ['currency', new RegExp(`(?:${CURRENCY})$`, 'u')],
+  ['code', /^[A-Z]{3}(?![A-Za-z])/], ['code', /(?<![A-Za-z])[A-Z]{3}$/],
+  ['mark', /^(?:dr|cr)\b\.?/i], ['mark', /(?<![a-z])(?:dr|cr|d|c)\.?$/i],
+  ['sign', /^[+-]/], ['sign', /[+-]$/],
+];
+function amountParts(input, plain) {
+  let text = String(input).normalize('NFKC').replace(/[\u2010-\u2015\u2212]/g, '-').trim();
+  const found = {};
+  for (let before; before !== text && !/^[\d.,]*$/.test(text);) {
+    before = text;
+    const inner = /^\(([^()]*)\)$/.exec(text)?.[1];
+    if (inner !== undefined && !found.brackets) { found.brackets = '('; text = inner.trim(); continue; }
+    for (const [kind, pattern] of AMOUNT_PARTS) {
+      const part = pattern.exec(text)?.[0], name = kind === 'code' ? 'currency' : kind;
+      if (!part || found[name] || kind === 'code' && !(codes ??= new Set(Intl.supportedValuesOf('currency'))).has(part)) continue;
+      found[name] = part;
+      text = (text.startsWith(part) ? text.slice(part.length) : text.slice(0, -part.length)).trim();
+      break;
+    }
+  }
+  if (plain && (found.currency || found.mark || found.brackets)) return null;
+  const mark = /^d/i.test(found.mark) ? 'DR' : found.mark ? 'CR' : '';
+  const negative = found.sign === '-' || Boolean(found.brackets) || mark === 'DR';
+  if (negative && (mark === 'CR' || found.sign === '+')) return null;
+  // Groups of three digits after a space or an apostrophe. What follows them is the decimal separator.
+  const grouped = /^\d{1,3}(?:([ '’])\d{3})(?:\1\d{3})*(?=[.,]\d*$|$)/.exec(text);
+  if (grouped) text = text.replace(/[ '’]/g, '');
+  const sign = negative ? '-' : '';
+  if (/^(?:\d+\.?\d*|\.\d+)e[+-]?\d{1,3}$/i.test(text)) return { sign, mark, whole: text.toLowerCase().replace(/^\./, '0.'), fraction: '' };
+  if (!/^[\d.,]*\d[.,]?$/.test(text)) return null;
+  const at = Math.max(text.lastIndexOf('.'), text.lastIndexOf(',')), last = text[at], whole = text.slice(0, Math.max(at, 0)), fraction = text.slice(at + 1);
+  const other = last === ',' ? '.' : ',', inGroups = (value, between) => new RegExp(`^(?:\\d{1,3}(?:\\${between}\\d{3})+|\\d{1,2}(?:\\${between}\\d{2})+\\${between}\\d{3})$`).test(value);
+  if (at < 0) return { sign, mark, whole: text, fraction: '' };
+  if (whole.includes(last)) return inGroups(text, last) ? { sign, mark, whole: text.replaceAll(last, ''), fraction: '', decimal: other } : null;
+  if (whole.includes(other)) return inGroups(whole, other) ? { sign, mark, whole: whole.replaceAll(other, ''), fraction, decimal: last } : null;
+  if (!fraction && last === ',') return null;
+  if (!grouped && fraction.length === 3 && /^[1-9]\d{0,2}$/.test(whole)) return { sign, mark, whole, fraction, unclear: last };
+  return { sign, mark, whole: whole || '0', fraction, decimal: last };
+}
+// Reads such cells together and returns { value, mark } for each: `value` is a decimal text with a point, such as
+// '-1200.5', and `mark` 'DR', 'CR' or ''. Without `value`, `problem` is 'empty', 'unreadable' or 'unclear'.
+// 1,250 and 1.250 can both be 1250 and 1.25. The other cells decide, then `usual`, the decimal separator that the
+// file probably has. Without both, a comma stands between thousands and a point before decimals. Next to cells of
+// both kinds they are 'unclear'. `decimal` is for when the user has said which it is.
+export function readAmounts(cells, { decimal = '', usual = '', plain = false } = {}) {
+  const parts = cells.map(cell => isBlank(cell) ? undefined : amountParts(cell, plain));
+  const seen = new Set(parts.map(part => part?.decimal).filter(Boolean));
+  const style = decimal || (seen.size > 1 ? 'both' : [...seen][0] || usual || '.');
+  return parts.map(part => {
+    if (!part) return { problem: part === undefined ? 'empty' : 'unreadable' };
+    const { sign, mark, whole, unclear } = part;
+    if (decimal && part.decimal && part.decimal !== decimal) return { problem: 'unreadable' };
+    if (unclear && style === 'both') return { problem: 'unclear' };
+    const text = unclear && unclear !== style ? whole + part.fraction : whole + (part.fraction && '.' + part.fraction);
+    const value = text.replace(/^0+(?=\d)/, '');
+    return { value: /^[0.]*$/.test(value) ? '0' : sign + value, mark };
+  });
+}
+
 // Smallest and largest value as [min, max]. Works for lists of any length, unlike Math.min(...values).
 export function extent(values) {
   let min = Infinity, max = -Infinity;
@@ -109,7 +173,7 @@ export function tidyNumber(value) {
 }
 
 // Decimal numbers as whole numbers in units of 10^-places, for sums and products without rounding: 0.1 and 0.25 give
-// { units: [10n, 25n], places: 2 }. fromUnits(10n, 2) is 0.1 again.
+// { units: [10n, 25n], places: 2 }. fromUnits(10n, 2) is 0.1 again, and toDecimal(10n, 2) the text '0.10'.
 export function decimalUnits(...values) {
   const parts = values.map(value => {
     const [digits, exponent = 0] = String(value).split('e'), [whole, fraction = ''] = digits.split('.');
@@ -118,7 +182,21 @@ export function decimalUnits(...values) {
   const places = Math.max(0, ...parts.map(([, length]) => length));
   return { units: parts.map(([digits, length]) => digits * 10n ** BigInt(places - length)), places };
 }
+// The exact sum of such numbers, as { units, places }.
+export function sumDecimals(values) {
+  let sum = 0n, most = 0;
+  for (const value of values) {
+    const { units: [units], places } = decimalUnits(value);
+    if (places > most) { sum *= 10n ** BigInt(places - most); most = places; }
+    sum += units * 10n ** BigInt(most - places);
+  }
+  return { units: sum, places: most };
+}
 export const fromUnits = (units, places) => Number(`${units}e${-places}`);
+export function toDecimal(units, places) {
+  const text = String(units < 0n ? -units : units).padStart(places + 1, '0');
+  return (units < 0n ? '-' : '') + (places ? text.slice(0, -places) + '.' + text.slice(-places) : text);
+}
 
 // Copies lists and plain objects and passes every number, BigInt and ExactNumber in them through change().
 export function mapNumbers(value, change, seen = new Map()) {

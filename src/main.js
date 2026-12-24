@@ -12,7 +12,7 @@ import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
 import { datesToEvents, holdsDates, writeCalendar } from './shared/ics.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 import { sortedIndexes, tableMarkup } from './shared/tables.js';
-import { base64url, utf8 } from './tools/schema.js';
+import { base64url, localDateTime, utf8 } from './tools/schema.js';
 import { openShownLink } from './shared/render.js';
 import { fileName, uniqueNames } from './shared/words.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
@@ -3658,7 +3658,7 @@ app.addEventListener('click', async event => {
         canvas.width = video.videoWidth || 1280;
         canvas.height = video.videoHeight || 720;
         canvas.getContext('2d').drawImage(video, 0, 0);
-        canvas.toBlob(blob => finish(blob ? new File([blob], `camera-${new Date().toISOString().slice(0, 19).replaceAll(':', '-')}.png`, { type: 'image/png' }) : null), 'image/png');
+        canvas.toBlob(blob => finish(blob ? new File([blob], `camera-${localDateTime().replaceAll(':', '-')}.png`, { type: 'image/png' }) : null), 'image/png');
       });
       break;
     }

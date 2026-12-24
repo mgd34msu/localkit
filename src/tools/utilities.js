@@ -1,4 +1,4 @@
-import { text, field, files, number, choice, toggle, tool, download, parseList, randomInt, requireFile } from './schema.js';
+import { text, field, files, number, choice, toggle, tool, download, parseList, randomInt, requireFile, freshField, localDate, todayField } from './schema.js';
 import { statistics, mockNames } from './data.js';
 import { imageOf, imageCanvas } from './images.js';
 import { pdfText } from '../shared/pdf-text.js';
@@ -255,8 +255,7 @@ const dateOnly = value => {
   if (Number.isNaN(+date) || date.toISOString().slice(0, 10) !== value) throw new Error('Enter a valid calendar date.');
   return date;
 };
-const today = new Date().toISOString().slice(0, 10);
-const dateRange = [dateField('start', 'Start date', '2026-01-01'), dateField('end', 'End date', today)];
+const dateRange = [dateField('start', 'Start date', '2026-01-01'), todayField('end', 'End date')];
 tools['date-difference'] = tool('Measure the calendar days and weeks between dates.', dateRange, ({ start, end }) => {
   const diff = (dateOnly(end) - dateOnly(start)) / dayMs;
   return stats({ Days: diff, Weeks: diff / 7 });
@@ -272,25 +271,25 @@ tools['working-days'] = tool('Count weekdays in the inclusive date range, option
   }
   return stats({ Weekdays: count });
 });
-tools['add-days'] = tool('Add or subtract calendar days.', [dateField('start', 'Start date', today), integer('days', 'Days', 30, -100000, 100000)], ({ start, days }) => {
+tools['add-days'] = tool('Add or subtract calendar days.', [todayField('start', 'Start date'), integer('days', 'Days', 30, -100000, 100000)], ({ start, days }) => {
   const date = new Date(+dateOnly(start) + days * dayMs).toISOString();
   if (!/^\d/.test(date)) throw new Error('The result is outside the years 0 to 9999.');
   return stats({ Date: date.slice(0, 10) });
 }, { auto: true, live: true });
-tools['week-number'] = tool('Find the ISO week number and week-year for a calendar date.', [dateField('start', 'Date', today)], ({ start }) => {
+tools['week-number'] = tool('Find the ISO week number and week-year for a calendar date.', [todayField('start', 'Date')], ({ start }) => {
   const date = dateOnly(start);
   date.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
   const year = date.getUTCFullYear();
   return stats({ Year: year, Week: Math.ceil(((date - Date.UTC(year, 0, 1)) / dayMs + 1) / 7) });
 }, { auto: true, live: true });
-tools['age-calculator'] = tool('Calculate elapsed years and calendar days between two dates.', [dateField('start', 'Birth date', '1990-01-01'), dateField('end', 'As of', today)], ({ start, end }) => {
+tools['age-calculator'] = tool('Calculate elapsed years and calendar days between two dates.', [dateField('start', 'Birth date', '1990-01-01'), todayField('end', 'As of')], ({ start, end }) => {
   const birth = dateOnly(start), when = dateOnly(end);
   if (when < birth) throw new Error('The ending date precedes the birth date.');
   let years = when.getUTCFullYear() - birth.getUTCFullYear();
   if (end.slice(5) < start.slice(5)) years--;
   return stats({ 'Completed years': years, 'Total days': (when - birth) / dayMs });
 }, { auto: true, live: true });
-tools['relative-time'] = tool('Describe how far a timestamp is from the current time.', [field('date', 'Date and time (ISO)', today + 'T12:00:00Z')], ({ date }) => {
+tools['relative-time'] = tool('Describe how far a timestamp is from the current time.', [freshField('date', 'Date and time (ISO)', () => localDate() + 'T12:00:00Z')], ({ date }) => {
   const seconds = (new Date(date) - Date.now()) / 1000;
   if (!Number.isFinite(seconds)) throw new Error('Enter a valid date and time.');
   const units = [['year', 31557600], ['month', 2629800], ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]];
@@ -487,7 +486,7 @@ tools['ics-parser'] = tool('List the events inside an .ics file.', [text('input'
   return { stats: { Events: rows.length }, table: { headers: ['Title', 'Start', 'End', 'Location', 'Repeat'], rows }, text: rows.map(row => `${row[1]}  ${line(row[0])}${row[3] !== '—' ? ' @ ' + line(row[3]) : ''}`).join('\n') };
 });
 const allZones = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return ['UTC', 'Europe/London', 'America/New_York', 'Asia/Tokyo', 'Australia/Sydney']; } })();
-tools['meeting-window-finder'] = tool('Find overlapping working hours across three time zones on one date in the first zone.', [choice('zoneA', 'Zone 1', allZones, 'Europe/London'), choice('zoneB', 'Zone 2', allZones, 'America/New_York'), choice('zoneC', 'Zone 3', allZones, 'Asia/Tokyo'), field('date', 'Date in zone 1', new Date().toISOString().slice(0, 10), 'date'), number('startHour', 'Workday starts (local hour)', 9, { min: 0, max: 23 }), number('endHour', 'Workday ends (local hour)', 17, { min: 1, max: 24 })], ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
+tools['meeting-window-finder'] = tool('Find overlapping working hours across three time zones on one date in the first zone.', [choice('zoneA', 'Zone 1', allZones, 'Europe/London'), choice('zoneB', 'Zone 2', allZones, 'America/New_York'), choice('zoneC', 'Zone 3', allZones, 'Asia/Tokyo'), todayField('date', 'Date in zone 1'), number('startHour', 'Workday starts (local hour)', 9, { min: 0, max: 23 }), number('endHour', 'Workday ends (local hour)', 17, { min: 1, max: 24 })], ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
   const zones = [zoneA, zoneB, zoneC];
   const from = Number(startHour), to = Number(endHour);
   if (to <= from) throw new Error('Set the end of the workday after its start.');

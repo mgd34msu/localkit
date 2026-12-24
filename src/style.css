@@ -800,6 +800,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 @media (max-width: 1100px) { .document-studio-layout { grid-template-columns: minmax(0, 1fr); } }
 .document-side .editor-group label { display: block; margin: 8px 0; }
 .document-side label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 8px 8px 8px 0; }
+.item-row [aria-invalid=true] { border-color: var(--danger); }
 .item-btns { display: inline-flex; gap: 2px; }
 .item-btns .icon-button { width: 26px; height: 30px; padding: 0; font-size: 11px; }
 .document-studio .items-head, .document-studio .item-row { grid-template-columns: minmax(0, 1fr) 84px 118px 104px 118px; }

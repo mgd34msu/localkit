@@ -1,7 +1,7 @@
 import { canvasOf, imageBlob } from './tools/images.js';
 import { drawFiltered } from './shared/canvas.js';
 import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf, videoArgs } from './shared/media.js';
-import { download } from './tools/schema.js';
+import { download, localDate, localDateTime } from './tools/schema.js';
 import { load, save, saveProblem, encryptText, decryptText } from './storage.js';
 import { canvasFile, makeAutosaver, prepareAutosave, stopAutosave } from './autosave.js';
 import { icon } from './icons.js';
@@ -349,7 +349,7 @@ function mountRecorder(host, widget) {
         recorder = new MediaRecorder(stream);
         const type = recorder.mimeType;
         recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-        recorder.onstop = () => show(new Blob(chunks, { type }), (screen ? 'screen' : camera ? 'camera' : 'audio') + '-recording-' + new Date().toISOString().slice(0, 19).replaceAll(':', '-') + '.' + (type.includes('mp4') ? 'mp4' : type.includes('ogg') ? 'ogg' : 'webm'));
+        recorder.onstop = () => show(new Blob(chunks, { type }), (screen ? 'screen' : camera ? 'camera' : 'audio') + '-recording-' + localDateTime().replaceAll(':', '-') + '.' + (type.includes('mp4') ? 'mp4' : type.includes('ogg') ? 'ogg' : 'webm'));
         recorder.start(200);
       }
       end.disabled = false;
@@ -362,7 +362,7 @@ function mountRecorder(host, widget) {
     const canvas = canvasOf(preview.videoWidth, preview.videoHeight);
     canvas.getContext('2d').drawImage(preview, 0, 0);
     stop();
-    show(await imageBlob(canvas), 'camera-photo-' + new Date().toISOString().slice(0, 19).replaceAll(':', '-') + '.png');
+    show(await imageBlob(canvas), 'camera-photo-' + localDateTime().replaceAll(':', '-') + '.png');
   });
   return () => { disposed = true; stop(); if (objectURL) URL.revokeObjectURL(objectURL); };
 }
@@ -722,10 +722,9 @@ function mountSnippets(host) {
 function mountHabitTracker(host) {
   const key = 'habits';
   const stateOf = () => ({ list: [], checks: {}, ...load(key, {}) });
-  const dayKey = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   function render() {
     const data = stateOf();
-    const days = Array.from({ length: 14 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - (13 - i)); return dayKey(d); });
+    const days = Array.from({ length: 14 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - (13 - i)); return localDate(d); });
     host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name placeholder="New habit" aria-label="New habit"><button type="button" class="button primary-button" data-add>Add habit</button></div><div data-list>${data.list.map(habit => {
       const done = new Set(data.checks[habit.id] || []);
       let streak = 0;
@@ -770,7 +769,7 @@ function mountBudgetTracker(host) {
       const label = host.querySelector('[data-label]').value.trim();
       const amount = Number(host.querySelector('[data-amount]').value);
       if (!label || !Number.isFinite(amount) || amount <= 0) return;
-      if (save(key, [...entries(), { id: Date.now(), label, amount, kind: host.querySelector('[data-kind]').value, date: new Date().toISOString().slice(0, 10) }])) render();
+      if (save(key, [...entries(), { id: Date.now(), label, amount, kind: host.querySelector('[data-kind]').value, date: localDate() }])) render();
     });
     host.querySelectorAll('[data-del]').forEach(btn => btn.addEventListener('click', () => { save(key, entries().filter(e => e.id !== Number(btn.dataset.del))); render(); }));
   }
@@ -1033,7 +1032,7 @@ function mountIntervalTimer(host) {
   return () => stop();
 }
 function mountCountdownBoard(host) {
-  const defaultAt = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 16);
+  const defaultAt = localDateTime(new Date(Date.now() + 7 * 86400000)).slice(0, 16);
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name value="Trip" aria-label="Event name"><input type="datetime-local" data-when value="${defaultAt}" aria-label="Event date and time"><button class="button primary-button" data-start>Add countdown</button></div><div data-list></div><p role="status"></p></div>`;
   const list = host.querySelector('[data-list]');
   const status = host.querySelector('[role=status]');
