@@ -29,6 +29,22 @@ export function countCharacters(text) {
   return count;
 }
 
+// How many columns a text takes in a fixed-width font: two for Chinese, Japanese, Korean and emoji, none for
+// marks and invisible characters that sit on the character before them.
+const wideEmoji = /^(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\ufe0f|\p{Regional_Indicator}{2}|[#*0-9]\ufe0f\u20e3)/u;
+const wide = /[\u1100-\u115f\u2329\u232a\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4dc0-\u4dff\u4e00-\u9fff\ua000-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{16fe0}-\u{16fe4}\u{17000}-\u{18cff}\u{1aff0}-\u{1b2ff}\u{1f200}-\u{1f2ff}\u{20000}-\u{2fffd}\u{30000}-\u{3fffd}]/u;
+const noWidth = /[\p{Mn}\p{Me}\p{Cf}\p{Cc}\u1160-\u11ff]/u;
+export function displayWidth(text) {
+  if (/^[\x20-\x7e]*$/.test(text)) return text.length;
+  let width = 0;
+  // Only emoji are made of several signs that show as one, so only they need the slower split.
+  for (const part of /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(text) ? characters(text) : [text]) {
+    if (wideEmoji.test(part)) { width += 2; continue; }
+    for (const char of part) if (!noWidth.test(char)) width += wide.test(char) ? 2 : 1;
+  }
+  return width;
+}
+
 // ---- Words ----
 
 const plainWords = new RegExp(`${PLAIN_WORD}(?:['’]${PLAIN_WORD})*`, 'gu');

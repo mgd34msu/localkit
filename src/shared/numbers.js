@@ -206,6 +206,12 @@ export async function parseYAMLDocuments(text, { maxAliasCount = 100, ...options
   for (const { errors } of documents) if (errors.length) throw errors[0];
   return { documents, data: documents.map(document => shortIntegers(document.toJS({ maxAliasCount }))) };
 }
+// Every document of a YAML stream, read like parseYAML reads one, with comments. Unlike parseYAMLDocuments() it leaves
+// mistakes in each document's errors. Whole numbers in toJS() are BigInt: pass the result through shortIntegers().
+export async function readYAMLStream(text, options = {}) {
+  const { parseAllDocuments, isScalar } = await import('yaml');
+  return parseAllDocuments(text, { ...yamlOptions(isScalar), ...options, intAsBigInt: true });
+}
 
 // JSONPath filters compare Numbers only. This replaces every number from 2^53 up, in the data and in the path, by
 // a Number that keeps equality and order, so that $[?@.id == 9007199254740993] finds that record and no other.

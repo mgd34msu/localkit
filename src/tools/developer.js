@@ -1,6 +1,8 @@
 import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, pretty, bytesOf, requireFile, randomInt } from './schema.js';
-import { parseJSON, parseYAML } from '../shared/numbers.js';
+import { parseJSON, readYAMLStream, shortIntegers } from '../shared/numbers.js';
 import { readCommand, shellPath, shellQuote, shellSingle, unquoted } from '../shared/quote.js';
+import { displayWidth, slug } from '../shared/words.js';
+import { formatXML, minifyCSS, minifyHTML, minifySQL } from '../shared/code-format.js';
 
 export const tools = {};
 const editor = text();
@@ -22,9 +24,29 @@ function parseBytes(value, base) {
   if (parts.some(part => !pattern.test(part) || parseInt(part, base) > 255)) throw new Error('Enter valid byte values.');
   return decoder.decode(Uint8Array.from(parts, part => parseInt(part, base)));
 }
+function decodeURL(input) {
+  try { return decodeURIComponent(input.replaceAll('+', ' ')); }
+  catch { throw new Error('This is not valid percent encoding. Every % needs two hexadecimal digits after it, and the bytes must be UTF-8.'); }
+}
+// A data URL without ";base64" holds percent-encoded text.
+function base64Bytes(input) {
+  const source = input.trim(), head = /^data:[^,]*,/i.exec(source)?.[0];
+  if (head && !/;base64\s*,$/i.test(head)) {
+    const data = utf8(source.slice(head.length));
+    const bytes = [];
+    for (let i = 0; i < data.length; i++) {
+      const hex = data[i] === 37 ? String.fromCharCode(data[i + 1], data[i + 2]) : '';
+      if (/^[\da-f]{2}$/i.test(hex)) { bytes.push(parseInt(hex, 16)); i += 2; } else bytes.push(data[i]);
+    }
+    return Uint8Array.from(bytes);
+  }
+  // fromBase64() knows the head only in lower case, so it is removed here.
+  try { return fromBase64(source.slice(head?.length || 0)); }
+  catch { throw new Error('This is not valid Base64. Check for characters that do not belong there, and that nothing is missing at the end.'); }
+}
 const codecs = [
   ['url-encoder', 'Percent-encode text for a URL.', encodeURIComponent],
-  ['url-decoder', 'Decode percent escapes into readable text.', input => decodeURIComponent(input.replaceAll('+', ' '))],
+  ['url-decoder', 'Decode percent escapes into readable text.', decodeURL],
   ['html-entities', 'Escape special characters as HTML entities.', escapeHTML],
   ['html-decode', 'Decode named and numeric HTML entities.', decodeHTML],
   ['hex-encoder', 'Encode Unicode text as hexadecimal UTF-8 bytes.', input => asHex(utf8(input))],
@@ -37,13 +59,58 @@ for (const [id, desc, run] of codecs) map(id, desc, run);
 for (const [id, base, pad] of [['binary-converter', 2, 8], ['octal-converter', 8, 3], ['ascii-converter', 10, 1]]) {
   map(id, 'Convert text to byte values or decode the bytes as UTF-8.', (input, { mode }) => mode === 'Encode' ? byteFormat(input, base, pad) : parseBytes(input, base), [choice('mode', 'Direction', ['Encode', 'Decode'])]);
 }
+// One item of a list: \u{1F600}, \U0001F600, \u00E9, U+00E9, 0xE9 or E9. Items with a prefix may follow each other
+// without a space. Bare hexadecimal needs one on both sides, so that "caf\u00E9" is not read as a list. A long
+// escape such as \u1F600 is a code point only when it stands alone, because \u00E9e in a text is "ée".
+const codeToken = /[\s,]*(?:(?:\\u\{([\da-fA-F]{1,6})\}|\\U([\da-fA-F]{8})|\\u([\da-fA-F]{4})|(?:[Uu]\+|0[Xx])([\da-fA-F]{1,6}))(?=$|[\s,\\]|[Uu]\+)|(?<=^|[\s,])(?:\\u([1-9a-fA-F][\da-fA-F]{4,5})|([\da-fA-F]{1,6}))(?=$|[\s,]))/y;
+const textEscape = /\\\\|\\u\{([\da-fA-F]{1,6})\}|\\U([\da-fA-F]{8})|\\u([\da-fA-F]{4})/g;
+function codeList(source) {
+  const codes = [], notes = [], words = [];
+  let at = 0, escaped = false;
+  while (!/^[\s,]*$/.test(source.slice(at))) {
+    codeToken.lastIndex = at;
+    const match = codeToken.exec(source);
+    if (!match) return;
+    at = codeToken.lastIndex;
+    const [, braced, eight, four, prefixed, long, bare] = match;
+    const code = fromCode(Number.parseInt(braced || eight || four || prefixed || long || bare, 16));
+    codes.push(code);
+    escaped ||= match[0].includes('\\');
+    if (long) notes.push(`\\u${long} was read as the one code point U+${long.toUpperCase()}. In source code \\u takes four digits, so there it means \\u${long.slice(0, 4)} followed by ${long.slice(4)}.`);
+    if (bare && /[a-f]/i.test(bare)) words.push(`${bare} was read as the code point U+${bare.toUpperCase().padStart(4, '0')}.`);
+  }
+  return { text: codes.join(''), notes: escaped ? [...notes, ...words] : notes };
+}
+// Text copied from source code, such as caf\u00E9: the escapes are decoded and the rest stays.
+function escapedText(source) {
+  const notes = [];
+  let found = false;
+  const text = source.replace(textEscape, (escape, braced, eight, four, at) => {
+    const hex = braced || eight || four;
+    if (!hex) return escape;
+    found = true;
+    const next = source[at + escape.length] || '';
+    if (four && four[0] !== '0' && /[\da-f]/i.test(next)) notes.push(`Only four digits belong to ${escape}, so the ${next} after it is kept as text. Write a code point above U+FFFF as \\u{1F600}.`);
+    return fromCode(Number.parseInt(hex, 16));
+  });
+  if (!found) throw new Error('Enter hexadecimal code points such as U+1F600 or escapes such as \\u00E9.');
+  return { text, notes };
+}
+function readCodePoints(input) {
+  let source = input.trim();
+  // Quotes around the whole text, as copied from source code.
+  const quote = source[0];
+  if (source.length > 1 && '"\'`'.includes(quote) && source.endsWith(quote) && !source.slice(1, -1).replace(/\\[^]/g, '').includes(quote)) source = source.slice(1, -1);
+  const { text, notes } = codeList(source) || escapedText(source);
+  // Two halves of a surrogate pair, such as \uD83D\uDE00, have joined into one character by now.
+  const half = /\p{Cs}/u.exec(text)?.[0];
+  if (half) throw new Error(`U+${half.charCodeAt(0).toString(16).toUpperCase()} is one half of a surrogate pair. Enter both halves, such as \\uD83D\\uDE00.`);
+  return notes.length ? { text, note: [...new Set(notes)].join(' ') } : text;
+}
 for (const id of ['unicode-converter', 'code-point-converter']) {
   map(id, 'Convert between Unicode characters and code point numbers.', (input, { mode }) => mode === 'Encode' ?
     [...input].map(char => 'U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')).join(' ') :
-    input.trim().split(/[\s,]+/).filter(Boolean).map(value => {
-      if (!/^(?:U\+|0x|\\u)?[A-Fa-f0-9]{1,6}$/.test(value)) throw new Error('Enter hexadecimal code points such as U+1F600.');
-      return fromCode(Number.parseInt(value.replace(/^(?:U\+|0x|\\u)/i, ''), 16));
-    }).join(''), [choice('mode', 'Direction', ['Encode', 'Decode'])]);
+    readCodePoints(input), [choice('mode', 'Direction', ['Encode', 'Decode'])]);
 }
 tools.base64 = tool('Encode text or a file as Base64 or a data URL.', [editor, files('', false, 'Open file'), choice('format', 'Output', ['Base64', 'Data URL', 'Base64URL'])], async ({ input, files, format }) => {
   const file = files[0];
@@ -52,7 +119,7 @@ tools.base64 = tool('Encode text or a file as Base64 or a data URL.', [editor, f
   return format === 'Base64URL' ? content.replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') : content;
 });
 map('base64-decode', 'Decode Base64, Base64URL or a data URL to text or a file.', input => {
-  const bytes = fromBase64(input);
+  const bytes = base64Bytes(input);
   return { text: decoder.decode(bytes), files: [download('decoded.bin', bytes)] };
 });
 map('base32-encoder', 'Encode text as RFC 4648 Base32 or decode Base32 back to text.', (input, { mode }) => {
@@ -68,8 +135,24 @@ map('base32-encoder', 'Encode text as RFC 4648 Base32 or decode Base32 back to t
   return value.padEnd(Math.ceil(value.length / 8) * 8, '=');
 }, [choice('mode', 'Direction', ['Encode', 'Decode'])]);
 const morse = Object.fromEntries(Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', (char, i) => [char, '.- -... -.-. -.. . ..-. --. .... .. .--- -.- .-.. -- -. --- .--. --.- .-. ... - ..- ...- .-- -..- -.-- --.. ----- .---- ..--- ...-- ....- ..... -.... --... ---.. ----.'.split(' ')[i]]));
-map('morse-code', 'Translate letters and digits to and from Morse code.', (input, { mode }) => mode === 'Encode' ?
-  [...input.toUpperCase()].map(char => /\s/.test(char) ? '/' : morse[char] || char).join(' ') :
+Object.assign(morse, {
+  '.': '.-.-.-', ',': '--..--', '?': '..--..', "'": '.----.', '!': '-.-.--', '/': '-..-.', '(': '-.--.', ')': '-.--.-', '&': '.-...', ':': '---...', ';': '-.-.-.',
+  '=': '-...-', '+': '.-.-.', '-': '-....-', _: '..--.-', '"': '.-..-.', $: '...-..-', '@': '.--.-.', É: '..-..',
+});
+function encodeMorse(input) {
+  const missing = new Set();
+  // Curly quotes, long dashes and the ellipsis stand for the plain signs that have a code.
+  const plain = input.normalize('NFC').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replaceAll('…', '...');
+  const text = Array.from(plain, char => {
+    if (/\s/.test(char)) return '/';
+    const code = morse[char.toUpperCase()] || [...char.toUpperCase()].map(part => morse[part]).join(' ');
+    if (!code.trim()) missing.add(char);
+    return code.trim();
+  }).filter(Boolean).join(' ');
+  return missing.size ? { text, note: `Morse code has no sign for ${[...missing].join(' ')}. ${missing.size > 1 ? 'They are' : 'It is'} left out.` } : text;
+}
+map('morse-code', 'Translate letters, digits and punctuation to and from Morse code.', (input, { mode }) => mode === 'Encode' ?
+  encodeMorse(input) :
   input.trim().split(/\s+/).map(symbol => symbol === '/' ? ' ' : Object.keys(morse).find(char => morse[char] === symbol) || symbol).join(''), [choice('mode', 'Direction', ['Encode', 'Decode'])]);
 tools['uuid-generator'] = tool('Generate cryptographically random UUID v4 or time-ordered UUID v7 values.', [choice('version', 'Version', ['v4', 'v7']), number('count', 'Quantity', 5, { min: 1, max: 1000 })], ({ version, count }) => Array.from({ length: count }, () => {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -174,40 +257,90 @@ tools['regex-library'] = tool('Look up practical regular expression examples.', 
   'Hex color': '#(?:[A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})\\b', Integer: String.raw`[+-]?\d+`,
 })[key]);
 
+// Date() turns 30 February into 2 March, and reads a date in many forms. So each number that could be such a day is
+// changed: where the result then moves by whole days, that number was the day.
+function checkDay(source) {
+  const day = 864e5, about = (milliseconds, days) => Math.abs(milliseconds - days * day) <= 36e5 * 2;
+  for (const match of source.matchAll(/\d+/g)) {
+    const typed = Number(match[0]);
+    if (typed < 29 || typed > 31) continue;
+    const instead = value => new Date(source.slice(0, match.index) + value + source.slice(match.index + match[0].length));
+    const middle = instead(15);
+    if (!about(middle - instead(14), 1) || !about(new Date(source) - middle, typed - 15)) continue;
+    const last = new Date(middle);
+    last.setUTCMonth(middle.getUTCMonth() + 1, 0);
+    const days = last.getUTCDate();
+    if (typed > days) throw new Error(`There is no ${typed} ${last.toLocaleString('en', { month: 'long', timeZone: 'UTC' })} ${last.getUTCFullYear()}. That month has ${days} days.`);
+  }
+}
 for (const id of ['timestamp-converter', 'unix-timestamp', 'iso-8601-formatter']) {
   tools[id] = tool('Convert dates between ISO 8601 and Unix seconds or milliseconds.', [field('value', 'Timestamp or date', '', 'text', { placeholder: '2026-01-01T00:00:00Z or 1767225600' })], ({ value }) => {
     const source = value.trim();
     const date = !source ? new Date() : /^-?\d+(?:\.\d+)?$/.test(source) ? new Date(Number(source) * (Math.abs(Number(source)) < 1e11 ? 1000 : 1)) : new Date(source);
     if (Number.isNaN(+date)) throw new Error('Enter a valid date or timestamp.');
+    checkDay(source);
     return { stats: { 'ISO 8601': date.toISOString(), 'Unix seconds': Math.floor(+date / 1000), 'Unix milliseconds': +date, Local: date.toLocaleString() } };
   });
 }
 const urlInput = [field('url', 'URL', '', 'text', { placeholder: 'https://example.test/page?utm_source=newsletter' })];
+function readURL(value) {
+  try { return new URL(value); }
+  catch { throw new Error('Enter a full address, such as https://example.test/page.'); }
+}
 tools['url-parser'] = tool('Break a URL into its origin, path, query and fragment.', urlInput, ({ url }) => {
-  const parsed = new URL(url);
+  const parsed = readURL(url);
   return { stats: { Origin: parsed.origin, Protocol: parsed.protocol, Host: parsed.hostname, Port: parsed.port || 'Default', Path: parsed.pathname, Fragment: parsed.hash || '—' }, table: { headers: ['Query key', 'Value'], rows: [...parsed.searchParams] } };
 });
 for (const id of ['url-cleaner', 'utm-cleaner']) tools[id] = tool('Strip common tracking parameters from a URL.', urlInput, ({ url }) => {
-  const parsed = new URL(url);
-  for (const key of [...parsed.searchParams.keys()]) {
-    if (/^utm_|^(?:fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|_ga)$/i.test(key)) parsed.searchParams.delete(key);
-  }
+  const parsed = readURL(url);
+  // The other parameters keep their exact spelling, which signed links depend on.
+  const parts = parsed.search.slice(1).split('&');
+  const kept = parts.filter(part => !/^utm_|^(?:fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|_ga)$/i.test([...new URLSearchParams(part).keys()][0] ?? ''));
+  if (kept.length < parts.length) parsed.search = kept.length ? '?' + kept.join('&') : '';
   return parsed.toString();
 });
-map('query-string-parser', 'Decode a query string into its key-value pairs.', input => ({ table: { headers: ['Key', 'Value'], rows: [...new URLSearchParams(input.includes('?') ? input.split('?').slice(1).join('?').split('#')[0] : input)] } }));
-map('query-string-builder', 'Encode one key=value pair per line into a query string.', input => new URLSearchParams(lines(input).filter(line => line.includes('=')).map(line => [line.slice(0, line.indexOf('=')).trim(), line.slice(line.indexOf('=') + 1)])).toString());
+map('query-string-parser', 'Decode a query string into its key-value pairs.', input => {
+  const source = input.trim(), mark = source.indexOf('?'), before = source.slice(0, Math.max(mark, 0));
+  // Text in front of the first "?" is an address unless it looks like parameters, as in a=1&next=/b?c=2.
+  const address = mark >= 0 && (!/[=&]/.test(before) || /^(?:[a-z][a-z\d+.-]*:\/\/|\/|(?:localhost|[\w-]+(?:\.[\w-]+)+)(?::\d+)?\/)/i.test(before));
+  const bare = mark < 0 && /^https?:\/\/[^=&\s]*$/i.test(source);
+  const rows = bare ? [] : [...new URLSearchParams(address ? source.slice(mark + 1).split('#')[0] : source)];
+  return { table: { headers: ['Key', 'Value'], rows }, ...(bare ? { note: 'This address has no query string.' } : {}) };
+});
+map('query-string-builder', 'Encode one key=value pair per line into a query string.', input => {
+  const given = lines(input), skipped = given.filter(line => line.trim() && !line.includes('='));
+  const query = new URLSearchParams(given.filter(line => line.includes('=')).map(line => [line.slice(0, line.indexOf('=')).trim(), line.slice(line.indexOf('=') + 1)])).toString();
+  return skipped.length ? { text: query, note: `Left out, because there is no "=": ${skipped.map(line => line.trim()).join(', ')}. Write name= for an empty value.` } : query;
+});
 tools['utm-builder'] = tool('Build a campaign URL with UTM parameters.', [...urlInput, ...['source', 'medium', 'campaign', 'term', 'content'].map(key => field(key, 'UTM ' + key))], values => {
-  const url = new URL(values.url);
+  const url = readURL(values.url);
   for (const key of ['source', 'medium', 'campaign', 'term', 'content']) if (values[key]) url.searchParams.set('utm_' + key, values[key]);
   return url.toString();
 });
 tools['github-url-parser'] = tool('Extract repository information and clone or raw-file URLs.', urlInput, ({ url }) => {
-  const parsed = new URL(url);
+  const parsed = readURL(url);
   if (parsed.hostname !== 'github.com') throw new Error('Enter a github.com repository URL.');
-  const [owner, repoName, kind, branch = 'HEAD', ...file] = parsed.pathname.split('/').filter(Boolean);
+  const [owner, repoName, kind, ...rest] = parsed.pathname.split('/').filter(Boolean);
   if (!owner || !repoName) throw new Error('Enter a repository URL.');
   const repo = repoName.replace(/\.git$/, '');
-  return { stats: { Owner: owner, Repository: repo, Branch: branch, Path: file.join('/') || '—' }, text: `Clone: https://github.com/${owner}/${repo}.git\nArchive: https://github.com/${owner}/${repo}/archive/${branch}.zip` + (kind === 'blob' && file.length ? `\nRaw: https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${file.join('/')}` : '') };
+  // Only these pages name a branch, tag or commit. /pull/5 and /issues/12 do not.
+  const tag = kind === 'releases' && ['tag', 'download'].includes(rest[0]);
+  let named = ['tree', 'blob', 'raw', 'blame', 'commits', 'commit', 'edit', 'new', 'find', 'delete', 'upload', 'zipball', 'tarball', 'archive'].includes(kind) ? rest : tag ? rest.slice(1) : [];
+  // Raw links and some branch links give the full name of the ref, as in refs/heads/main.
+  if (named[0] === 'refs' && ['heads', 'tags'].includes(named[1]) && named[2]) named = named.slice(2);
+  // Behind these pages there is nothing but the name of the ref, slashes included.
+  if (named.length && (['zipball', 'tarball'].includes(kind) || tag && rest[0] === 'tag')) named = [named.join('/')];
+  if (named.length && kind === 'archive') {
+    const path = named.join('/').replace(/\.(?:zip|tar\.gz)$/, '');
+    // Package build files use <ref>/<repository>-<version>.tar.gz. There the file name is no part of the ref. A
+    // branch such as fix/<repository>-server has no version in it and does not repeat what stands before it.
+    const file = named.length > 1 && path !== named.join('/') ? path.slice(path.lastIndexOf('/') + 1) : '';
+    const ref = named.slice(0, -1).join('/'), version = file.toLowerCase().startsWith(`${repo.toLowerCase()}-`) ? file.slice(repo.length + 1) : '';
+    named = [version && (/\d/.test(version) || version === ref.replaceAll('/', '-')) ? ref : path];
+  }
+  const [ref, ...file] = named;
+  const branch = ref ?? 'HEAD';
+  return { stats: { Owner: owner, Repository: repo, Branch: ref ?? (kind ? '—' : 'HEAD'), Path: file.join('/') || '—' }, text: `Clone: https://github.com/${owner}/${repo}.git\nArchive: https://github.com/${owner}/${repo}/archive/${branch}.zip` + (kind === 'blob' && file.length ? `\nRaw: https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${file.join('/')}` : '') };
 });
 
 const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
@@ -229,13 +362,20 @@ function requestCode({ url, method, headers, body }, target) {
   const pairs = requestHeaders(headers);
   // A semicolon instead of the colon sends the header with an empty value. "Name:" would leave it out.
   const header = (key, val, colon) => shellSingle(val ? key + colon + val : key + ';');
-  if (target === 'cURL') return ['curl', '-X ' + shellQuote(method), shellSingle(url), ...pairs.map(([key, val]) => '-H ' + header(key, val, ': ')), ...(body ? ['--data-raw ' + shellSingle(body)] : [])].join(' ');
-  if (target === 'HTTPie') return ['http', shellQuote(method), shellSingle(url), ...pairs.map(([key, val]) => header(key, val, ':')), ...(body ? ['--raw ' + shellSingle(body)] : [])].join(' ');
-  const config = { method, ...(pairs.length ? { headers: joinedHeaders(pairs) } : {}), ...(body ? { [target === 'Axios' ? 'data' : 'body']: body } : {}) };
-  return target === 'Axios' ? `const response = await axios(${pretty({ url, ...config })});\nconsole.log(response.data);` : `const response = await fetch(${JSON.stringify(url)}, ${pretty(config)});\nconsole.log(await response.text());`;
+  // "curl -X HEAD" waits for a body that never comes, and fetch() throws for a GET or HEAD request with one.
+  const head = target === 'cURL' && method === 'HEAD';
+  const refused = body && (head || target === 'Fetch' && ['GET', 'HEAD'].includes(method));
+  const sent = refused ? '' : body;
+  const note = refused ? `${head ? 'curl' : 'fetch()'} cannot send a body with ${method}, so it is left out. Choose POST or another method to send it.` : '';
+  const config = { method, ...(pairs.length ? { headers: joinedHeaders(pairs) } : {}), ...(sent ? { [target === 'Axios' ? 'data' : 'body']: sent } : {}) };
+  const code = target === 'cURL' ? ['curl', head ? '--head' : '-X ' + shellQuote(method), shellSingle(url), ...pairs.map(([key, val]) => '-H ' + header(key, val, ': ')), ...(sent ? ['--data-raw ' + shellSingle(sent)] : [])].join(' ')
+    : target === 'HTTPie' ? ['http', shellQuote(method), shellSingle(url), ...pairs.map(([key, val]) => header(key, val, ':')), ...(sent ? ['--raw ' + shellSingle(sent)] : [])].join(' ')
+      : target === 'Axios' ? `const response = await axios(${pretty({ url, ...config })});\nconsole.log(response.data);` : `const response = await fetch(${JSON.stringify(url)}, ${pretty(config)});\nconsole.log(await response.text());`;
+  return { code, note };
 }
+const withNotes = (code, notes) => notes.filter(Boolean).length ? { text: code, note: notes.filter(Boolean).join(' ') } : code;
 for (const [id, target] of Object.entries({ 'curl-generator': 'cURL', 'fetch-generator': 'Fetch', 'axios-generator': 'Axios', 'httpie-generator': 'HTTPie' })) {
-  tools[id] = tool(`Generate a ${target} request from a URL, headers and body.`, requestFields, values => requestCode(values, target));
+  tools[id] = tool(`Generate a ${target} request from a URL, headers and body.`, requestFields, values => { const { code, note } = requestCode(values, target); return withNotes(code, [note]); });
 }
 const curlShort = { X: 'request', H: 'header', d: 'data', G: 'get', I: 'head', A: 'user-agent', e: 'referer', b: 'cookie', u: 'user', s: 'silent', S: 'show-error', L: 'location', k: 'insecure', v: 'verbose', i: 'include', f: 'fail', N: 'no-buffer', g: 'globoff', '#': 'progress-bar', o: 'output', O: 'remote-name', m: 'max-time', F: 'form', T: 'upload-file', x: 'proxy', K: 'config', c: 'cookie-jar', w: 'write-out', 0: 'http1.0', 4: 'ipv4', 6: 'ipv6' };
 const curlValues = new Set(['request', 'header', 'data', 'data-ascii', 'data-raw', 'data-binary', 'data-urlencode', 'json', 'url', 'user-agent', 'referer', 'cookie', 'user', 'oauth2-bearer', 'output', 'max-time', 'connect-timeout', 'retry', 'retry-delay', 'retry-max-time', 'write-out', 'cookie-jar', 'max-redirs']);
@@ -321,10 +461,10 @@ function readCurl(input) {
 }
 tools['curl-converter'] = tool('Convert a common cURL invocation into Fetch, Axios or HTTPie code.', [text('input', 'cURL command'), choice('target', 'Target', ['Fetch', 'Axios', 'HTTPie'])], ({ input, target }) => {
   const { url, method, headers, body, notes } = readCurl(input);
-  const text = requestCode({ url, method, headers: headers.map(([key, value]) => `${key}: ${value}`).join('\n'), body }, target);
-  return notes.length ? { text, note: notes.join(' ') } : text;
+  const { code, note } = requestCode({ url, method, headers: headers.map(([key, value]) => `${key}: ${value}`).join('\n'), body }, target);
+  return withNotes(code, [note, ...notes]);
 });
-const status = { 100: 'Continue', 101: 'Switching Protocols', 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 410: 'Gone', 413: 'Content Too Large', 415: 'Unsupported Media Type', 418: "I'm a teapot", 422: 'Unprocessable Content', 429: 'Too Many Requests', 500: 'Internal Server Error', 501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout' };
+const status = { 100: 'Continue', 101: 'Switching Protocols', 102: 'Processing', 103: 'Early Hints', 200: 'OK', 201: 'Created', 202: 'Accepted', 203: 'Non-Authoritative Information', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 207: 'Multi-Status', 208: 'Already Reported', 226: 'IM Used', 300: 'Multiple Choices', 301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified', 305: 'Use Proxy', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized', 402: 'Payment Required', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 406: 'Not Acceptable', 407: 'Proxy Authentication Required', 408: 'Request Timeout', 409: 'Conflict', 410: 'Gone', 411: 'Length Required', 412: 'Precondition Failed', 413: 'Content Too Large', 414: 'URI Too Long', 415: 'Unsupported Media Type', 416: 'Range Not Satisfiable', 417: 'Expectation Failed', 418: "I'm a teapot", 421: 'Misdirected Request', 422: 'Unprocessable Content', 423: 'Locked', 424: 'Failed Dependency', 425: 'Too Early', 426: 'Upgrade Required', 428: 'Precondition Required', 429: 'Too Many Requests', 431: 'Request Header Fields Too Large', 451: 'Unavailable For Legal Reasons', 500: 'Internal Server Error', 501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout', 505: 'HTTP Version Not Supported', 506: 'Variant Also Negotiates', 507: 'Insufficient Storage', 508: 'Loop Detected', 510: 'Not Extended', 511: 'Network Authentication Required' };
 const mime = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', xml: 'application/xml', csv: 'text/csv', txt: 'text/plain', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', pdf: 'application/pdf', zip: 'application/zip', mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', webm: 'video/webm', wasm: 'application/wasm', woff2: 'font/woff2' };
 function lookup(description, headers, items) {
   return tool(description, [field('query', 'Filter')], ({ query }) => ({ table: { headers, rows: Object.entries(items).filter(row => row.join(' ').toLowerCase().includes(query.toLowerCase())) } }), { auto: true, live: true });
@@ -343,7 +483,13 @@ tools['gitignore-generator'] = tool('Compose common ignore rules for development
   node: 'node_modules/\ndist/\ncoverage/', python: '.venv/\n__pycache__/\n*.py[cod]\n.pytest_cache/', rust: 'target/', ide: '.idea/\n.vscode/', os: '.DS_Store\nThumbs.db\n.env\n.env.local',
 }).filter(([key]) => options[key]).map(([, value]) => value).join('\n\n') + '\n');
 tools['conventional-commit'] = tool('Compose a Conventional Commit message.', [choice('type', 'Type', ['feat', 'fix', 'docs', 'refactor', 'test', 'chore', 'perf', 'build', 'ci', 'style']), field('scope', 'Scope'), field('subject', 'Summary'), text('body', 'Details'), toggle('breaking', 'Breaking change')], ({ type, scope, subject, body, breaking }) => `${type}${scope ? '(' + scope + ')' : ''}${breaking ? '!' : ''}: ${subject.trim()}${body.trim() ? '\n\n' + body.trim() : ''}`);
-tools['git-branch-name'] = tool('Convert an issue title into a Git branch name.', [field('title', 'Issue title'), choice('prefix', 'Prefix', ['feature', 'fix', 'chore', 'docs', 'none'])], ({ title, prefix }) => (prefix === 'none' ? '' : prefix + '/') + (title.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/[a-z0-9]+/g) || []).join('-'));
+tools['git-branch-name'] = tool('Convert an issue title into a Git branch name.', [field('title', 'Issue title'), choice('prefix', 'Prefix', ['feature', 'fix', 'chore', 'docs', 'none'])], ({ title, prefix }) => {
+  let name = slug(title.replace(/[ßẞ]/g, 'ss'));
+  // A file system allows 255 bytes for the file that Git keeps a branch in, so very long titles are shortened.
+  while (utf8(name).length > 240) name = name.includes('-') ? name.slice(0, name.lastIndexOf('-')) : [...name].slice(0, -1).join('');
+  if (!name) throw new Error('Enter a title with letters or digits to name the branch after.');
+  return (prefix === 'none' ? '' : prefix + '/') + name;
+});
 map('semver-parser', 'Inspect the parts of a semantic version.', async input => {
   const semver = await import('semver');
   const value = semver.parse(input.trim());
@@ -353,58 +499,190 @@ map('semver-parser', 'Inspect the parts of a semantic version.', async input => 
 tools['semver-calculator'] = tool('Increment or compare semantic versions and check ranges.', [field('version', 'Version', '1.2.3'), choice('action', 'Action', ['major', 'minor', 'patch', 'prerelease', 'Compare', 'Satisfies range']), field('other', 'Second version or range')], async ({ version, action, other }) => {
   const semver = await import('semver');
   if (!semver.valid(version)) throw new Error('Enter a valid semantic version.');
-  if (action === 'Compare') return ['Previous version', 'Same version', 'Later version'][semver.compare(version, other) + 1];
-  if (action === 'Satisfies range') return String(semver.satisfies(version, other));
+  if (action === 'Compare') {
+    if (!semver.valid(other)) throw new Error('Enter a second version to compare with, such as 1.2.0.');
+    return ['Previous version', 'Same version', 'Later version'][semver.compare(version, other) + 1];
+  }
+  if (action === 'Satisfies range') {
+    // satisfies() takes an empty range for "any version" and answers false for one it cannot read.
+    if (!other.trim() || semver.validRange(other) === null) throw new Error('Enter a version range, such as ^1.2.0 or >=2.0.0 <3.0.0.');
+    return String(semver.satisfies(version, other));
+  }
   return semver.inc(version, action);
 });
 tools['ascii-table'] = tool('Make a fixed-width text table from comma-separated rows.', [text('input', 'CSV')], async ({ input }) => {
   const { default: Papa } = await import('papaparse');
   const { data } = Papa.parse(input, { skipEmptyLines: true });
-  const widths = data.reduce((widths, row) => { row.forEach((cell, i) => { widths[i] = Math.max(widths[i] || 0, cell.length); }); return widths; }, []);
+  const rows = data.map(row => row.map(cell => cell.replaceAll('\t', '    ').split(/\r\n?|\n/)));
+  // Loops, because a list of this length cannot be spread into Math.max.
+  const widest = (values, start) => values.reduce((most, value) => Math.max(most, value), start);
+  const widths = rows.reduce((widths, row) => { row.forEach((cell, i) => { widths[i] = widest(cell.map(displayWidth), widths[i] || 0); }); return widths; }, []);
   const rule = '+' + widths.map(width => '-'.repeat(width + 2)).join('+') + '+';
-  return [rule, ...data.flatMap((row, i) => ['| ' + widths.map((width, j) => (row[j] || '').padEnd(width)).join(' | ') + ' |', ...(i === 0 ? [rule] : [])]), rule].join('\n');
+  const pad = (value, width) => value + ' '.repeat(width - displayWidth(value));
+  // A row is as tall as its tallest cell.
+  const draw = row => Array.from({ length: widest(row.map(cell => cell.length), 1) }, (_, line) => '| ' + widths.map((width, j) => pad(row[j]?.[line] || '', width)).join(' | ') + ' |');
+  return [rule, ...rows.flatMap((row, i) => [...draw(row), ...(i === 0 ? [rule] : [])]), rule].join('\n');
 });
-tools['chmod-calculator'] = tool('Convert octal Unix permissions to symbolic mode and back.', [field('mode', 'Mode', '755', 'text', { placeholder: '755 or rwxr-xr-x' })], ({ mode }) => {
-  if (/^[0-7]{3}$/.test(mode)) return { stats: { Octal: mode, Symbolic: [...mode].map(n => [4, 2, 1].map((bit, i) => Number(n) & bit ? 'rwx'[i] : '-').join('')).join('') } };
-  if (!/^(?:[r-][w-][x-]){3}$/.test(mode)) throw new Error('Enter three octal digits or nine symbolic permission characters.');
-  return { stats: { Symbolic: mode, Octal: mode.match(/.{3}/g).map(part => [...part].reduce((sum, char, i) => sum + (char !== '-' ? 4 >> i : 0), 0)).join('') } };
+// setuid, setgid and sticky, each written in the execute place of its group: s and S, s and S, t and T.
+const specialBits = [[4, 's'], [2, 's'], [1, 't']];
+tools['chmod-calculator'] = tool('Convert octal Unix permissions to symbolic mode and back.', [field('mode', 'Mode', '755', 'text', { placeholder: '755, 4755, rwxr-xr-x or -rwsr-xr-x' })], ({ mode }) => {
+  const source = mode.trim();
+  if (/^[0-7]{3,4}$/.test(source)) {
+    const special = source.length === 4 ? Number(source[0]) : 0;
+    const symbolic = [...source.slice(-3)].map((digit, group) => {
+      const [bit, letter] = specialBits[group];
+      const [read, write, run] = [4, 2, 1].map(value => Number(digit) & value);
+      return (read ? 'r' : '-') + (write ? 'w' : '-') + (special & bit ? (run ? letter : letter.toUpperCase()) : run ? 'x' : '-');
+    }).join('');
+    return { stats: { Octal: source, Symbolic: symbolic } };
+  }
+  // ls -l puts the file type in front, and "." or "+" behind for extended attributes.
+  const symbolic = /^[-bcdlps]?((?:[r-][w-][xsS-]){2}[r-][w-][xtT-])[.+@]?$/.exec(source)?.[1];
+  if (!symbolic) throw new Error('Enter three or four octal digits, or symbolic permissions such as rwxr-xr-x.');
+  let special = 0;
+  const digits = symbolic.match(/.{3}/g).map(([read, write, run], group) => {
+    if ('sStT'.includes(run)) special += specialBits[group][0];
+    return (read === 'r' ? 4 : 0) + (write === 'w' ? 2 : 0) + ('xst'.includes(run) ? 1 : 0);
+  }).join('');
+  return { stats: { Symbolic: symbolic, Octal: (special || '') + digits } };
 });
+const sqlDialect = choice('dialect', 'SQL dialect', ['sql', 'postgresql', 'mysql', 'sqlite', 'bigquery', 'tsql']);
 for (const id of ['sql-formatter', 'sql-minifier']) {
   map(id, id === 'sql-formatter' ? 'Format SQL with your preferred dialect.' : 'Compact SQL while preserving quoted strings.', async (input, { dialect }) => {
-    if (id === 'sql-minifier') {
-      const tokens = input.match(/--[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\$([A-Za-z_]\w*|)\$[\s\S]*?\$\1\$|\s+|[^\s]/g) || [];
-      return tokens.map(token => /^--/.test(token) ? token + '\n' : /^\s+$/.test(token) ? ' ' : token).join('').replace(/\n +/g, '\n').trim();
-    }
+    if (id === 'sql-minifier') return minifySQL(input, dialect);
     const { format } = await import('sql-formatter');
     return format(input, { language: dialect, keywordCase: 'upper' });
-  }, id === 'sql-formatter' ? [choice('dialect', 'SQL dialect', ['sql', 'postgresql', 'mysql', 'sqlite', 'bigquery', 'tsql'])] : [], false);
+  }, [sqlDialect], false);
+}
+// Numbers, dates and binary data are written the way they were typed, so that 1.10, 007, 1e400 and time zones stay
+// as they are. A tag that does not fit its content, such as !!str on a map or !!bool on "maybe", leaves the content
+// as it was too: the writer for that tag would put "undefined", "true" or ".nan" in its place.
+function asWritten(tags) {
+  const string = tags.find(tag => tag.tag === 'tag:yaml.org,2002:str');
+  return tags.map(tag => tag.collection ? tag : { ...tag, stringify(node, ...rest) {
+    if (node.items) return node.toString(...rest);
+    if (typeof node.value === 'string' && !tag.identify?.(node.value)) return string.stringify(node, ...rest);
+    if (node.source !== undefined) {
+      if (/:(?:int|float|timestamp|merge)$/.test(tag.tag)) return node.source;
+      if (tag.tag.endsWith(':binary')) return string.stringify({ type: node.type, comment: node.comment, value: node.source }, ...rest);
+    }
+    return (tag.stringify ?? string.stringify)(node, ...rest);
+  } });
+}
+// A document that holds nothing, such as what follows a last "---".
+const emptyDocument = document => !document.contents || document.contents.value === null && document.contents.source === '';
+// The parser gives a comment to the deepest block that is still open, also when it is written further left, such as a
+// heading for the next section. This moves those comments out, in the syntax tree, and says whether there were any.
+function outdentComments(block) {
+  if (!['block-map', 'block-seq'].includes(block?.type)) return false;
+  let moved = false;
+  for (let i = 0; i < block.items.length; i++) {
+    const { key, value } = block.items[i];
+    if (outdentComments(key)) moved = true;
+    if (outdentComments(value)) moved = true;
+    const last = value?.items?.at(-1);
+    if (!last?.start || last.key !== undefined || last.value !== undefined || last.sep || !['block-map', 'block-seq'].includes(value.type)) continue;
+    // A list may start in the same column as the name above it. A comment in that column is about the next name.
+    const limit = value.indent > block.indent ? value.indent : value.indent + 1;
+    // An empty item also holds its "-" or "?" sign, an anchor or a tag. Those, and what stands before them, stay.
+    const own = last.start.findLastIndex(token => !['space', 'newline', 'comment'].includes(token.type));
+    let from = last.start.findIndex((token, at) => at > own && token.type === 'comment' && token.indent < limit);
+    if (from < 0) continue;
+    // Blank lines in front of the comment go with it, the end of the line before stays.
+    while (from && ['space', 'newline'].includes(last.start[from - 1].type)) from--;
+    if (from) from = last.start.findIndex((token, at) => at >= from && token.type === 'newline') + 1;
+    const comments = last.start.splice(from);
+    if (block.items[i + 1]) block.items[i + 1].start = comments.concat(block.items[i + 1].start);
+    else block.items.push({ start: comments });
+    moved = true;
+  }
+  return moved;
+}
+// What each document begins with: its %YAML and %TAG lines, and the tag and anchor on its "---" line.
+function documentHeads(tokens) {
+  const found = [];
+  let lines = [];
+  for (const token of tokens) {
+    if (token.type === 'directive') lines.push(token.source.trimEnd());
+    else if (token.type === 'document') {
+      const marker = token.start.findIndex(part => part.type === 'doc-start');
+      const rest = marker < 0 ? [] : token.start.slice(marker + 1), end = rest.findIndex(part => !['space', 'tag', 'anchor'].includes(part.type));
+      found.push({ directives: lines.join('\n'), properties: rest.slice(0, end < 0 ? rest.length : end).filter(part => part.type !== 'space').map(part => part.source) });
+      lines = [];
+    }
+  }
+  return found;
+}
+function formatYAML(yaml, documents, heads, input) {
+  // Only comments, or nothing at all.
+  if (!documents.length) return input.trim() ? input.trimEnd() + '\n' : '';
+  return documents.map((document, i) => {
+    // Not while reading: the package adds tags such as !!binary to this list as it meets them.
+    document.schema.tags = asWritten(document.schema.tags);
+    // Indented blocks instead of [a, b] and {a: 1}. Empty ones stay as they are.
+    // A key left empty, as in "? ", is written as ~. The package would write ": null", which other readers refuse.
+    // A block text with nothing in it cannot carry a comment behind its "|" or ">": the package puts the comment on
+    // the next line, where it becomes the text. It is written as "" instead.
+    yaml.visit(document, {
+      Scalar: (_, node) => { if (node.source === '' && node.comment && /^BLOCK_/.test(node.type)) node.type = 'QUOTE_DOUBLE'; },
+      Collection: (_, node) => { if (node.items.length) node.flow = false; },
+      Pair: (_, { key }) => { if (yaml.isScalar(key) && key.value === null && !key.source) key.source = '~'; },
+    });
+    // A block text that is a whole document would be written without indentation, which other readers take for an
+    // empty text. Written as the item of a list it is indented, and then the "- " goes.
+    // With no visible line it has nothing to take an indentation from, and a comment below it would become its text.
+    const root = document.contents;
+    if (yaml.isScalar(root) && /^BLOCK_/.test(root.type) && !root.source.trim()) root.type = 'QUOTE_DOUBLE';
+    const block = yaml.isScalar(root) && /^BLOCK_/.test(root.type);
+    if (block) (document.contents = new yaml.YAMLSeq()).items.push(root);
+    let output = document.toString();
+    if (block) output = output.replace(/^- (?=(?:[&!]\S* )*[|>])/m, '');
+    // The package writes directives of its own: again in front of later YAML 1.1 documents, where they need a
+    // "..." line first, and without a %TAG that only a later document uses. The lines of the input replace them.
+    const written = document.directives.toString(document), { directives, properties } = heads[i];
+    if (written) output = output.replace(written + '\n', '');
+    // Some readers, such as Unity's, expect the tag and anchor of a document beside its "---", in the typed order.
+    if (properties.length) output = output.replace(/^---\n((?:[&!]\S* )*[&!]\S*)$/m, (all, own) => own.split(' ').length === properties.length ? '--- ' + properties.join(' ') : all);
+    if (directives) output = output.replace(/^---(?=[ \n])/m, () => directives + '\n---');
+    return emptyDocument(document) ? output.replace(/\n{2,}$/, '\n') : output;
+  }).join('');
 }
 for (const id of ['yaml-formatter', 'yaml-json']) {
   map(id, 'Parse YAML and convert between YAML and JSON.', async (input, { mode }) => {
     const yaml = await import('yaml');
     if (mode === 'JSON to YAML') return yaml.stringify(parseJSON(input));
-    const data = await parseYAML(input, { maxAliasCount: 100 });
-    return mode === 'YAML to JSON' ? pretty(data) : yaml.stringify(data);
+    const documents = await readYAMLStream(input);
+    for (const document of documents) if (document.errors.length) throw document.errors[0];
+    if (mode !== 'YAML to JSON') {
+      const tokens = [...new yaml.Parser().parse(input)];
+      const moved = tokens.filter(token => token.type === 'document' && outdentComments(token.value)).length;
+      // The mistakes are reported above, so this second reading only has to place the comments. Should it fail
+      // all the same, the comments stay where the first reading put them.
+      const placed = moved ? [...new yaml.Composer({ intAsBigInt: true, uniqueKeys: false }).compose(tokens, true, input.length)] : documents;
+      return formatYAML(yaml, placed.some(document => document.errors.length) ? documents : placed, documentHeads(tokens), input);
+    }
+    const data = documents.filter(document => !emptyDocument(document)).map(document => shortIntegers(document.toJS({ maxAliasCount: 100 })));
+    if (data.length < 2) return pretty(data[0] ?? null);
+    return { text: pretty(data), note: `The input holds ${data.length} documents. The JSON is a list with one entry for each.` };
   }, [choice('mode', 'Conversion', id === 'yaml-formatter' ? ['Format YAML', 'YAML to JSON'] : ['YAML to JSON', 'JSON to YAML'])], false);
 }
+// The browser's XML parser is the judge. Its message names the line and column of the first mistake.
+function checkXML(source) {
+  const parsed = new DOMParser().parseFromString(source, 'application/xml');
+  const found = ['http://www.w3.org/1999/xhtml', 'http://www.mozilla.org/newlayout/xml/parsererror.xml'].map(space => parsed.getElementsByTagNameNS(space, 'parsererror')[0]).find(Boolean);
+  if (!found) return;
+  // Chromium puts the message in an element of its own, between two headings that are no part of it.
+  const report = (found.getElementsByTagName('div')[0] || found).textContent;
+  const chromium = /error on line (\d+) at column (\d+): ([^]*?)(?=error on line \d+ at column |$)/.exec(report);
+  const firefox = /XML Parsing Error: ([^\n]*)[^]*?Line Number (\d+), Column (\d+)/.exec(report);
+  const [message, line, column] = chromium ? [chromium[3].replace(/\s+/g, ' ').trim(), chromium[1], chromium[2]] : firefox ? firefox.slice(1) : [report.split('\n')[0]];
+  const external = /entity/i.test(message) && /<!DOCTYPE[^>[]*\s(?:SYSTEM|PUBLIC)\s/.test(source);
+  throw new Error(message.replace(/\.$/, '') + (line ? ` (line ${line}, column ${column})` : '') + (external ? '. The DTD that DOCTYPE names is not loaded here.' : ''));
+}
 for (const id of ['xml-formatter', 'xml-validator']) {
-  map(id, id === 'xml-validator' ? 'Check whether XML is well formed.' : 'Indent and format XML markup.', async input => {
-    const { XMLValidator } = await import('fast-xml-parser');
-    const result = XMLValidator.validate(input);
-    if (result !== true) throw new Error(result.err.msg + ' (line ' + result.err.line + ')');
-    if (id === 'xml-validator') return 'Valid XML.';
-    // Formatting mixed content changes the underlying document. Preserve those subtrees.
-    const doc = new DOMParser().parseFromString(input, 'application/xml');
-    if (doc.querySelector('parsererror')) throw new Error('The XML document could not be parsed.');
-    const serializer = new XMLSerializer();
-    function indent(node, depth) {
-      const pad = '  '.repeat(depth);
-      if (node.nodeType !== 1 || !node.children.length || [...node.childNodes].some(child => child.nodeType === 4 || child.nodeType === 3 && child.nodeValue.trim())) return pad + serializer.serializeToString(node);
-      const tag = serializer.serializeToString(node.cloneNode(false)).replace(/\s*\/>$/, '>');
-      const content = [...node.childNodes].filter(child => child.nodeType !== 3 || child.nodeValue.trim()).map(child => indent(child, depth + 1)).join('\n');
-      return `${pad}${tag}\n${content}\n${pad}</${node.tagName}>`;
-    }
-    return [...doc.childNodes].map(node => indent(node, 0)).join('\n');
+  map(id, id === 'xml-validator' ? 'Check whether XML is well formed.' : 'Indent and format XML markup.', input => {
+    checkXML(input);
+    return id === 'xml-validator' ? 'Valid XML.' : formatXML(input);
   }, [], false);
 }
 for (const lang of ['html', 'css']) {
@@ -413,11 +691,8 @@ for (const lang of ['html', 'css']) {
     return prettier.format(input, { parser: lang, plugins: [plugin] });
   }, [], false);
 }
-map('html-minifier', 'Remove comments and formatting whitespace between block elements.', input => input.replace(/<!--[\s\S]*?-->|<(?:pre|textarea|script|style)\b[^>]*>[\s\S]*?<\/(?:pre|textarea|script|style)>/gi, match => match.startsWith('<!--') ? '' : match).replace(/(<\/(?:div|section|article|header|footer|main|ul|ol|li|p|h[1-6])>)\s+(?=<)/gi, '$1').trim());
-map('css-minifier', 'Remove CSS comments and compact safe whitespace.', input => {
-  const tokens = input.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|[^"'/]+|./gs) || [];
-  return tokens.map(token => /^['"]/.test(token) ? token : token.startsWith('/*') ? ' ' : token.replace(/\s+/g, ' ').replace(/ *([{}:;,]) */g, '$1')).join('').trim();
-}, [], false);
+map('html-minifier', 'Remove comments and formatting whitespace between block elements.', minifyHTML);
+map('css-minifier', 'Remove CSS comments and compact safe whitespace.', minifyCSS, [], false);
 tools['browser-info'] = tool('Inspect the features your browser reports.', [], () => ({ stats: {
   Browser: navigator.userAgent, Languages: navigator.languages.join(', '), Platform: navigator.platform,
   'CPU threads': navigator.hardwareConcurrency, 'Screen size': `${screen.width} × ${screen.height}`,
@@ -1335,8 +1610,10 @@ tools['git-command-builder'] = tool('Build a git command from an operation and o
   const name = unquoted(branch.trim()), needs = { 'Create branch': name, 'Switch branch': name, 'Worktree add': path.trim() }[operation];
   if (['Push', 'Pull'].includes(operation) && name && !unquoted(remote.trim())) throw new Error('Enter a remote, such as origin, or leave the branch empty too.');
   if (needs === '') throw new Error(operation === 'Worktree add' ? 'Enter a path for the worktree.' : 'Enter a branch name.');
+  const split = value => (/^\s*(?:"[^"]*"|'[^']*')\s*$/.test(value) ? [value.trim()] : value.trim().split(/\s+/)).map(unquoted);
   // A path that starts with a dash would be read as an option.
-  const folder = shellPath(path.trim().replace(/^-/, './-')), words = (...values) => values.map(value => unquoted(value.trim())).filter(Boolean).map(value => ' ' + shellQuote(value)).join('');
+  const folder = shellPath(path.trim().replace(/^-/, './-')), words = (...values) => values.flatMap(split).filter(Boolean).map(value => ' ' + shellQuote(value)).join('');
+  // A field may hold more than one word, such as "-u origin" or "main --tags". Git names have no spaces.
   const target = words(remote, branch);
   const commands = {
     'Create branch': `git switch -c${words(branch)}`,
