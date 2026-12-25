@@ -1,6 +1,7 @@
 // Bar, line and pie charts on a canvas, with numbers on the axis and names for the slices. axisSteps() and pieSlices()
 // need no page, and drawChart() needs only the 2D context of a canvas.
 import { strokeLine } from './chart-line.js';
+import { fittingText, writeNames } from './chart-names.js';
 import { extent } from './numbers.js';
 
 const BACKGROUND = '#10130f', INK = '#cfd6c8', GRID = '#2b3029', ZERO = '#7d857a';
@@ -51,13 +52,7 @@ const percent = share => share > 0 && share < .001 ? '<0.1%' : (share * 100).toF
 export function drawChart(ctx, { type, labels, values, title = '', color, write = String, size = 11 }) {
   const { width, height } = ctx.canvas, plain = `${size}px sans-serif`, top = title ? 18 + 2 * size : 18;
   const names = labels.map(label => String(label).replace(/\s+/g, ' ').trim());
-  // Cuts a text that has no room.
-  const cut = (text, room) => {
-    if (ctx.measureText(text).width <= room) return text;
-    let low = 0, high = Math.min(text.length, 300);
-    while (low < high) { const middle = (low + high + 1) >> 1; if (ctx.measureText(text.slice(0, middle).trimEnd() + '…').width <= room) low = middle; else high = middle - 1; }
-    return low ? text.slice(0, low).replace(/[\ud800-\udbff]$/, '').trimEnd() + '…' : '';
-  };
+  const cut = (text, room) => fittingText(ctx, text, room);
   const words = (text, x, y, align) => { ctx.textAlign = align; ctx.fillText(text, x, y); };
   const across = (y, from, to, style) => { ctx.fillStyle = style; ctx.fillRect(from, Math.round(y), to - from, 1); };
   ctx.clearRect(0, 0, width, height);
@@ -130,12 +125,5 @@ export function drawChart(ctx, { type, labels, values, title = '', color, write 
   }
   if (low <= 0 && high >= 0) across(placeOf(0), left, right, ZERO);
   ctx.fillStyle = INK;
-  // Every name if about six letters of each have room. Otherwise some are left out, and the others get more room.
-  const [, longest] = extent(names.slice(0, 2000).map(name => ctx.measureText(name.slice(0, 40)).width)), stepFor = room => Math.max(1, Math.ceil((Math.min(longest, room) + 8) / slot));
-  const every = stepFor(4 * size) > 1 ? stepFor(12 * size) : 1;
-  names.forEach((name, i) => {
-    if (i % every) return;
-    const x = middleOf(i);
-    words(cut(name, Math.min(every * slot - 8, 2 * x - 8, 2 * (width - x) - 8)), x, bottom + size + 6, 'center');
-  });
+  writeNames(ctx, names, { left, step: slot, y: bottom + size + 6, size, most: Infinity });
 }

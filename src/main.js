@@ -1811,11 +1811,17 @@ function wireForm(pane, pending) {
     return values;
   }
   let fedText = null; // The text that the tool before this one put into a field
+  // What is stored as the draft: without text that this tool was only given.
+  function ownDraft() {
+    const values = draft();
+    if (fedText && values[fedText.id] === fedText.text) delete values[fedText.id];
+    return values;
+  }
   function saveDraft() {
     clearTimeout(draftTimer);
     draftTimer = null;
     if (state.prefs.drafts === false || pane.secretInput || !pane.hasDraft) return;
-    storeDraft(draft());
+    storeDraft(ownDraft());
   }
   function storeDraft(values) {
     const fits = JSON.stringify(values).length <= DRAFT_LIMIT;
@@ -2082,12 +2088,10 @@ function wireForm(pane, pending) {
     },
     save() { if (draftTimer) saveDraft(); },
     draft,
-    // This tool has taken the draft over from an equal one. Text that it was only given is not stored.
+    // This tool has taken the draft over from an equal one.
     keepDraft() {
       if (state.prefs.drafts === false) return;
-      const values = pane.secretInput ? null : draft();
-      if (values && fedText && values[fedText.id] === fedText.text) delete values[fedText.id];
-      if (values) storeDraft(values); else save('draft:' + item.id, null);
+      if (!pane.secretInput) storeDraft(ownDraft()); else save('draft:' + item.id, null);
     },
     stop() { ended('left'); clearTimeout(debounce); clearTimeout(draftTimer); draftTimer = null; },
     values: () => storableValues(pane),
@@ -2154,7 +2158,7 @@ function redrawSearches() {
   const filter = document.querySelector('#catalog-filter');
   if (!filter?.value.trim()) return;
   // The list keeps its place. It may have been too short for the one that Back returned to.
-  const top = window.scrollY === placed?.seen ? placed.top : window.scrollY;
+  const top = held?.top ?? window.scrollY;
   keepFocus(() => filterListing(filter.value));
   window.scrollTo(0, top);
 }
@@ -3257,15 +3261,35 @@ document.addEventListener('click', event => {
   const link = event.target.closest?.('a[href^="#"]');
   if (link?.getAttribute('href') === location.hash && !link.target && !(event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) event.preventDefault();
 });
-window.addEventListener('scroll', () => { if (!leaving) notePlace({ top: window.scrollY }); }, { passive: true });
+window.addEventListener('scroll', () => {
+  if (leaving) return;
+  holdPlace();
+  if (held && window.scrollY === held.seen) return;
+  held = null;
+  notePlace({ top: window.scrollY });
+}, { passive: true });
 // A tool can be loaded again before the user goes back from it.
 window.addEventListener('pagehide', () => { tabStore.put('lk-places', JSON.stringify([...places].slice(-50))); });
 // Brings back what was noted when the user left the open page: the filter of a list and how far the page was scrolled.
-let placed = null; // The place that the page was put to, and the one that it had room for
+// Parts of a page that are read or asked for after it is drawn can move what stands below them. So the page is held at
+// its place until the user does something or scrolls, for half a minute at most.
+let held = null; // The place, the one that the page had room for, and the size of the page at that time
+function putToPlace() {
+  window.scrollTo(0, held.top);
+  Object.assign(held, { seen: window.scrollY, height: app.offsetHeight });
+}
+function holdPlace() {
+  if (!held || leaving || app.offsetHeight === held.height) return;
+  if (window.innerWidth !== held.width || performance.now() > held.until) held = null;
+  else putToPlace();
+}
+new ResizeObserver(holdPlace).observe(app);
+for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown', 'input']) window.addEventListener(type, () => { held = null; }, { capture: true, passive: true });
 function goTo({ top = 0, filter } = {}) {
   showFiltered(filter);
-  window.scrollTo(0, top);
-  placed = { top, seen: window.scrollY };
+  held = { top, width: window.innerWidth, until: performance.now() + 30000 };
+  putToPlace();
+  if (!top) held = null;
   if (filter) void loadSearchWords(); // This can find other tools, see redrawSearches().
 }
 // Shows the page that the address names. The focus moves to its start, unless a control outside the page or on the

@@ -2,6 +2,7 @@ import { text, field, files, number, choice, color, toggle, tool, download, pret
 import { commasInList, comparableNumbers, decimalMarks, decimalNote, exactNumber, ExactNumber, extent, groupsRead, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, readNumberList, separatorNote, stringifyJSON, sumNumbers, tidyNumber, withMarks, withoutGroups, withPoint } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
 import { linePoints, strokeLine } from '../shared/chart-line.js';
+import { fittingText } from '../shared/chart-names.js';
 import { withFileText } from '../shared/decode.js';
 import { evenLineEnds, namedSeparator } from '../shared/delimited.js';
 import { uniqueNames } from '../shared/file-names.js';
@@ -1279,10 +1280,9 @@ tools['sankey-generator'] = tool('Draw a two-stage Sankey flow diagram from "sou
       const baseline = box.y + Math.min(Math.max(12, box.height), 16);
       if (baseline - last < 12) continue;
       last = baseline;
-      let shown = name;
-      while (shown.length > 1 && ctx.measureText(shown + (shown === name ? '' : '…') + box.label).width > space) shown = shown.slice(0, -1);
+      const shown = fittingText(ctx, name, space - ctx.measureText(box.label).width) || '…';
       ctx.fillStyle = 'rgba(255,255,255,.9)';
-      ctx.fillText(shown + (shown === name ? '' : '…') + box.label, textX, baseline);
+      ctx.fillText(shown + box.label, textX, baseline);
     }
   };
   drawNodes(left, 156, 30, 120);

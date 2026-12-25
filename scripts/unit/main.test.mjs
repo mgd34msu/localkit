@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import './asset-urls.mjs';
 import { ownDirection } from '../../src/shared/direction.js';
-import { writeNames } from '../../src/shared/chart-names.js';
+import { fittingText, writeNames } from '../../src/shared/chart-names.js';
+import { drawChart } from '../../src/shared/charts.js';
 import { contentTypes, fieldFit, fitText, typeOf, typesInFile } from '../../src/shared/file-routing.js';
 import { readHolidays } from '../../src/shared/holidays.js';
 import * as lib from 'pdf-lib';
@@ -275,6 +276,42 @@ test('names with a number are cut under a chart when they stay clear, dates and 
     assert.equal(whole.length, 1, `${text}: ${whole}`);
     if (text !== start) assert.ok(!/\d$/.test(start) || !/^[.\d]/.test(whole[0].slice(start.length)), text);
   }
+});
+
+test('no chart writes a part of a number as if it were the whole one', () => {
+  const paper = (width = 720) => { const written = [], nothing = () => {}; return { written, canvas: { width, height: 330 }, measureText: (text) => ({ width: text.length * 6.5 }), fillText: (text) => written.push(text), clearRect: nothing, fillRect: nothing, beginPath: nothing, moveTo: nothing, arc: nothing, closePath: nothing, fill: nothing, stroke: nothing }; };
+  const list = (count, name) => Array.from({ length: count }, (_, i) => name(i + 1));
+  const forms = [
+    (i) => `Umsatz ${i} 250 000 Euro`, (i) => `Haus ${i}2 450 000 Euro Kaufpreis`, (i) => `Umsatz ${i}'250'000 CHF`, (i) => `Umsatz ${i}\u2019250\u2019000 CHF`, (i) => `Umsatz ${i}\u202f250\u202f000 Euro`,
+    (i) => `Umsatz ${i}.250.000 Euro Ertrag`, (i) => `Tel 030 12 34 ${i + 10} Mustermann`, (i) => `Order ${i}_200 delivered`,
+  ];
+  for (const form of forms) for (let count = 4; count <= 26; count++) {
+    const all = list(count, form), own = paper(), studio = paper();
+    writeNames(own, all, { left: 60, step: (720 - 95) / count, y: 300 });
+    drawChart(studio, { type: 'bar', labels: all, values: all.map((_, i) => i + 1), color: '#fff' });
+    for (const texts of [own.written, studio.written.filter((text) => !/^[\d.,]+K?$/.test(text))]) {
+      assert.ok(texts.length > 1 && new Set(texts).size === texts.length, `${count}: ${texts}`);
+      for (const text of texts) {
+        const start = text.replace(/\u2026$/, ''), whole = all.map((name) => name.replace(/\s/g, ' ')).filter((name) => name.startsWith(start));
+        assert.equal(whole.length, 1, `${text}: ${whole}`);
+        assert.doesNotMatch(whole[0].slice(start.length), /^[ '\u2019._]?\d/, text);
+      }
+    }
+  }
+  // Names that need more than the usual room get it, so that they do not all look the same.
+  const wide = paper();
+  writeNames(wide, list(7, (i) => `Umsatz Filiale S\u00fcd ${i} 250 000 Euro netto`), { left: 60, step: 625 / 7, y: 300 });
+  assert.deepEqual(wide.written.map((text) => text.slice(0, 28)), ['Umsatz Filiale S\u00fcd 1 250 000', 'Umsatz Filiale S\u00fcd 4 250 000']);
+  // A legend or a title shows the words alone when the number has no room. An address of a computer is cut as before.
+  assert.equal(fittingText(paper(), 'Umsatz 1 250 000 Euro', 85), 'Umsatz\u2026');
+  assert.equal(fittingText(paper(), 'Umsatz 1 250 000,50 Euro', 125), 'Umsatz\u2026');
+  assert.equal(fittingText(paper(), 'Umsatz 1 250 000 Euro', 120), 'Umsatz 1 250 000\u2026');
+  assert.equal(fittingText(paper(), 'Host 192.168.100.200', 85), 'Host 192.168\u2026');
+  assert.equal(fittingText(paper(), '1 250 000 inhabitants', 40), '1 250\u2026');
+  // Ten short names stand under a chart of Data Studio, as many as have room.
+  const studio = paper();
+  drawChart(studio, { type: 'bar', labels: list(20, (i) => 'Q' + i), values: list(20, (i) => i), color: '#fff' });
+  assert.equal(studio.written.filter((text) => text.startsWith('Q')).length, 20);
 });
 
 test('a very short text with a stray zero byte is a text', async () => {

@@ -947,6 +947,12 @@ export const checks = [
       await until(() => names(page), (now) => now.length === 2, 'no tool is closed');
       const draft = await until(() => stored(page, 'draft:case-converter'), (values) => values?.style === 'kebab-case', 'the draft is not that of the tool that stays');
       assert.ok(!draft.input, 'text that nobody typed is in the draft');
+      // Also not after a change in that tool, or when the change was made right before the other tool was closed.
+      await field(page, 'style', 1).selectOption('camel-case');
+      const changed = await until(() => stored(page, 'draft:case-converter'), (values) => values?.style === 'camel-case', 'the change is not in the draft');
+      assert.ok(!changed.input, 'text that nobody typed is in the draft after a change');
+      await field(page, 'style', 1).selectOption('kebab-case');
+      await until(() => stored(page, 'draft:case-converter'), (values) => values?.style === 'kebab-case', 'the change is not in the draft');
       await page.reload();
       await until(() => field(page, 'style', 1).inputValue(), (style) => style === 'kebab-case', 'the tool has the settings of the closed one');
       await shows(page, 1, /^one-two$/);
@@ -1197,6 +1203,64 @@ export const checks = [
       await page.locator('[data-preference="theme"]').waitFor();
       await list();
       await at(0);
+    },
+  },
+  {
+    tool: 'workspace',
+    name: 'Back returns to the same place of Settings, Server status and Home, also when a part above it is filled in later',
+    async run({ open, origin }) {
+      const { page, openTool } = await open({ plainHttp: true });
+      await openTool('word-counter');
+      let late = 0;
+      await page.route('**/api/**', async (route) => { await new Promise((done) => setTimeout(done, late)); await route.fallback(); });
+      const go = async (hash) => { await page.evaluate((hash) => { location.hash = hash; }, hash); await until(() => page.evaluate(() => document.title), (title) => /Word Counter/.test(title) === /word-counter/.test(hash), 'the page does not change'); };
+      // The page is ready when its height has been the same for a while.
+      const calm = () => page.evaluate(async () => {
+        for (let same = 0, last = 0, end = performance.now() + 30000; same < 15 && performance.now() < end;) { await new Promise((done) => setTimeout(done, 60)); const now = document.querySelector('#app').offsetHeight; same = now === last ? same + 1 : 0; last = now; }
+      });
+      // The text in the upper half of the window, and where it stands
+      const seen = () => page.evaluate(() => {
+        const at = [...document.querySelectorAll('#main :is(h1, h2, h3, label, p)')].find((node) => node.getBoundingClientRect().height && node.getBoundingClientRect().top > 120);
+        return [Math.round(scrollY), at.textContent.trim().slice(0, 40), Math.round(at.getBoundingClientRect().top)];
+      });
+      for (const [hash, tops] of [['#/settings', [600, 1500]], ['#/', [600]], ['#/admin', [60]]]) for (const top of tops) {
+        late = 0;
+        await go(hash);
+        await calm();
+        await page.evaluate((top) => scrollTo(0, top), top);
+        await until(() => page.evaluate(() => scrollY), (now) => now > 0, 'the page does not scroll');
+        const before = await seen();
+        for (const reload of [false, true, true]) {
+          await go('#/tool/word-counter');
+          if (reload) { await page.reload(); await pane(page, 0).waitFor(); }
+          late = 700;
+          await page.goBack();
+          await until(() => route(page), (now) => now === hash, 'Back does not leave the tool');
+          await page.waitForTimeout(900);
+          await calm();
+          assert.deepEqual(await seen(), before, `${hash} at ${top}${reload ? ', reloaded in the tool' : ''}`);
+        }
+      }
+      // Whoever scrolls before the answer comes stays where they are.
+      late = 0;
+      await go('#/settings');
+      await calm();
+      await page.evaluate(() => scrollTo(0, 1500));
+      await until(() => page.evaluate(() => scrollY), (now) => now === 1500, 'the page does not scroll');
+      await go('#/tool/word-counter');
+      await page.reload();
+      await pane(page, 0).waitFor();
+      late = 2500;
+      await page.goBack();
+      await until(() => page.evaluate(() => scrollY), (now) => now === 1500, 'the page is not at its place');
+      await page.mouse.move(700, 400);
+      await page.mouse.wheel(0, 700);
+      await until(() => page.evaluate(() => scrollY), (now) => now > 2100, 'the wheel does not scroll');
+      const text = (await seen())[1];
+      await page.waitForTimeout(2600);
+      await calm();
+      assert.equal((await seen())[1], text);
+      assert.ok(await page.evaluate(() => scrollY) > 2100);
     },
   },
   {
