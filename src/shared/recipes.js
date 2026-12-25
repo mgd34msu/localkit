@@ -121,7 +121,8 @@ export async function fillStep(item, step, index, { text = null, files = [] }, a
   let entered = fromStep(item.fields || [], step.values);
   const offered = (item.fields || []).filter(field => fitsChoice(field, entered)), receiver = stepTextField(step, offered), works = worksOnText(offered, receiver);
   // A logo or a watermark is of no use without the text, so a picture is no input for a tool that needs one.
-  const fields = receiver?.id === 'input' && works && !own(entered, receiver) ? offered.filter(field => field.type !== 'files' || !/^image\//.test(field.accept)) : offered;
+  // A tool that the user added may work on the picture: customFields() marks its file fields as optional.
+  const fields = receiver?.id === 'input' && works && !own(entered, receiver) ? offered.filter(field => field.type !== 'files' || field.optional || !/^image\//.test(field.accept)) : offered;
   const fileFields = filesOf(fields), readable = work => work.catch(error => { throw new StepError(name, error); });
   const chosen = index === 0 && files.length > 0;
   let kind = index ? step.kind : 'auto';

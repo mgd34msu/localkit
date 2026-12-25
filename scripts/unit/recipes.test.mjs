@@ -2,7 +2,7 @@
 import './asset-urls.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fromStep, mainTextField, takesOnlyText, toStep } from '../../src/shared/fields.js';
+import { customFields, fromStep, mainTextField, takesOnlyText, toStep } from '../../src/shared/fields.js';
 import { batchLabels, choiceFor, fillStep, freeTitle, kindOfFiles, missingTool, namedAfter, place, resultFiles, runSteps, secretsAsked, StepError, stepTextField, textAsFile, worksOnText } from '../../src/shared/recipes.js';
 import { fileText } from '../../src/shared/results.js';
 import { Stopped, untilStopped } from '../../src/shared/stop.js';
@@ -193,6 +193,9 @@ test('a picture is no input for a tool that needs text, although it could be its
     const logo = await fill({ files: [png] }, 0, { values: { input: 'mine' } });
     assert.deepEqual([logo.values.input, Object.values(logo.values).filter(Array.isArray)], ['mine', [[png]]]);
   }
+  // A tool that the user added may work on the picture and leave the text empty.
+  const mine = await fillStep({ name: 'Mine', fields: customFields([area('input'), chooser('image/*')]) }, { id: 'mine', values: {}, into: 'input' }, 0, { files: [png] }, takes);
+  assert.deepEqual(mine.values, { files: [png], input: '' });
 });
 
 test('a file that can no longer be read is reported with its step', async () => {
