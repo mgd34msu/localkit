@@ -257,15 +257,15 @@ export function readCalendar(text) {
 const anyDate = /\d{4}-\d\d-\d\d|\d{1,2}([/-])\d{1,2}\1\d{2}|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d(?:st|nd|rd|th)?\s+(?:of\s+)?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?,?\s+\d{4}/i;
 // Whether datesToEvents() is worth offering. In a text of several MB this only looks for something like a date.
 export const holdsDates = text => anyDate.test(text) && (text.length > 300000 || readDates(text).dates.length > 0);
-// One event for every date in a text: an hour from the time that is given, or from 09:00.
+// One event for every date in a text: a time range as it is given, otherwise an hour from the time that is given, or from 09:00.
 export function datesToEvents(text) {
   const { dates, ...reading } = readDates(text);
-  const later = local => { const end = new Date(local + HOUR).toISOString(); return end.startsWith('+') ? undefined : end.slice(0, 19); };
-  const events = dates.map(({ text: label, day, time, instant }) => {
-    const title = 'Found in result: ' + label;
-    if (instant) return { title, start: instant, end: new Date(+instant + HOUR), order: +instant };
+  const later = (local, length) => { const end = new Date(local + length).toISOString(); return end.startsWith('+') ? undefined : end.slice(0, 19); };
+  const events = dates.map(({ text: label, day, time, minutes, instant }) => {
+    const title = 'Found in result: ' + label, length = minutes ? minutes * 60000 : HOUR;
+    if (instant) return { title, start: instant, end: new Date(+instant + length), order: +instant };
     const start = `${day}T${time || '09:00:00'}`;
-    return { title, start, end: later(readLocal(start).local), order: +new Date(start) };
+    return { title, start, end: later(readLocal(start).local, length), order: +new Date(start) };
   });
   return { ...reading, events: events.sort((a, b) => a.order - b.order) };
 }

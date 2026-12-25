@@ -128,11 +128,14 @@ function sheetRows(sheet, base) {
     rows.push(cells);
   });
   const width = extent([0, ...rows.map(row => row.length)])[1];
-  for (const row of rows) while (row.length < width) row.push('');
-  return rows;
+  // One stray value far to the right would add hundreds of millions of empty cells, which no browser holds.
+  const uneven = width * rows.length > 2e7;
+  if (!uneven) for (const row of rows) while (row.length < width) row.push('');
+  return { rows, ...uneven && { uneven } };
 }
 // Reads the bytes of an .xlsx file. Each sheet is { name, rows } with rows of equal length, from cell A1 to the last cell
-// that holds something. Empty rows in between are kept. Cells are numbers, true, false or text, and '' when empty:
+// that holds something. Empty rows in between are kept. A sheet that would have more than 20 million cells that way has
+// `uneven: true`, and its rows end at their last value. Cells are numbers, true, false or text, and '' when empty:
 //   dates and times   2024-03-05, 09:30, 2024-03-05 09:30, durations 30:15, never shifted by a time zone
 //   formulas          their saved result. `uncomputed` counts the formulas that were saved without one
 //   merged cells      the value in the first cell, '' in the others
@@ -153,7 +156,7 @@ export async function readWorkbook(input) {
   } catch { throw new Error(REFUSED['']); }
   if (!workbook.worksheets.length) throw new Error(REFUSED['']);
   const base = workbook.properties.date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
-  return { sheets: workbook.worksheets.map(sheet => ({ name: sheet.name, rows: sheetRows(sheet, base) })), uncomputed };
+  return { sheets: workbook.worksheets.map(sheet => ({ name: sheet.name, ...sheetRows(sheet, base) })), uncomputed };
 }
 
 // ---- Text files ----

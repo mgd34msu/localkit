@@ -213,7 +213,7 @@ tools['scrollbar-generator'] = tool('Generate styled scrollbar CSS for WebKit an
   const out = `/* WebKit (Chrome, Edge, Safari) */\n::-webkit-scrollbar {\n  width: ${width}px;\n  height: ${width}px;\n}\n::-webkit-scrollbar-track {\n  background: ${track};\n}\n::-webkit-scrollbar-thumb {\n  background: ${thumb};\n  border-radius: ${radius}px;\n}\n${hover ? `::-webkit-scrollbar-thumb:hover {\n  background: ${hoverColor};\n}\n` : ''}\n/* Firefox. Other browsers would ignore the rules above if they saw these. */\n@supports not selector(::-webkit-scrollbar) {\n  * {\n    scrollbar-width: ${width > 12 ? 'auto' : 'thin'};\n    scrollbar-color: ${thumb} ${track};\n  }\n}\n`;
   return { text: out, files: [download('scrollbar.css', out, 'text/css')] };
 });
-tools['cursor-generator'] = tool('Turn an image into a CSS custom cursor with a hotspot.', [files('image/*'), number('x', 'Hotspot X (px)', 0, { min: 0, max: 256 }), number('y', 'Hotspot Y (px)', 0, { min: 0, max: 256 }), choice('fallback', 'Fallback cursor', ['auto', 'pointer', 'default', 'crosshair'])], async ({ files, x, y, fallback }) => {
+tools['cursor-generator'] = tool('Turn an image into a CSS custom cursor with a hotspot.', [files('image/*'), number('x', 'Hotspot X (px in your image)', 0, { min: 0 }), number('y', 'Hotspot Y (px in your image)', 0, { min: 0 }), choice('fallback', 'Fallback cursor', ['auto', 'pointer', 'default', 'crosshair'])], async ({ files, x, y, fallback }) => {
   const file = requireFile(files, 'image');
   const { imageOf } = await import('./images.js');
   const image = await imageOf(file);
@@ -223,9 +223,10 @@ tools['cursor-generator'] = tool('Turn an image into a CSS custom cursor with a 
     drawSmooth(canvas.getContext('2d'), image, 0, 0, canvas.width, canvas.height);
     const dataUrl = canvas.toDataURL('image/png');
     const hx = Math.min(canvas.width - 1, Math.round(Number(x) * scale)), hy = Math.min(canvas.height - 1, Math.round(Number(y) * scale));
+    const outside = Number(x) >= image.width || Number(y) >= image.height;
     const out = `cursor: url("${dataUrl}") ${hx} ${hy}, ${fallback};\n`;
     const classOut = `.custom-cursor {\n  ${out}}\n`;
-    return { text: classOut, files: [download('cursor.css', classOut, 'text/css')], stats: { Size: `${canvas.width}x${canvas.height}`, Hotspot: `${hx} ${hy}` }, note: 'Browsers cap custom cursors at 128x128. The data URL is inlined in the CSS file.' };
+    return { text: classOut, files: [download('cursor.css', classOut, 'text/css')], stats: { Size: `${canvas.width}x${canvas.height}`, Hotspot: `${hx} ${hy}` }, note: 'Browsers cap custom cursors at 128x128. The data URL is inlined in the CSS file.' + (outside ? ` The hotspot lies outside of the image, which has ${image.width}x${image.height} pixels, so the nearest edge was used.` : '') };
   } finally { image.close?.(); }
 });
 function srgbToLab([r, g, b]) {

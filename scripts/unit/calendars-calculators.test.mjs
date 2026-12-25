@@ -205,7 +205,7 @@ test('LK-315 LK-743 dates in a text', () => {
   ]) assert.deepEqual(starts(text), [expected], text);
   assert.equal(datesToEvents('from 2026-01-05 02:30 PM on').events[0].title, 'Found in result: 2026-01-05 02:30 PM');
   assert.deepEqual(datesToEvents('2026-02-30 02:30 PM').skipped, ['2026-02-30 02:30 PM']);
-  assert.deepEqual(datesToEvents('2026-02-30, 2026-13-45, 2026-01-05 25:00, 29/02/2027'), { events: [], skipped: ['2026-02-30', '2026-01-05 25:00', '29/02/2027'], unclear: undefined, unzoned: undefined, shifted: undefined });
+  assert.deepEqual(datesToEvents('2026-02-30, 2026-13-45, 2026-01-05 25:00, 29/02/2027'), { events: [], skipped: ['2026-02-30', '2026-01-05 25:00', '29/02/2027'], unclear: undefined, unzoned: undefined, shifted: undefined, endless: undefined });
   assert.equal(datesToEvents('03/04/2026').unclear, '03/04/2026');
   assert.equal(datesToEvents('03/04/2026 31/12/2026').unclear, undefined);
   assert.deepEqual(['on 2026-02-30', 'no date', '1/2/26', 'May 6, 2026'].map(holdsDates), [false, false, true, true]);

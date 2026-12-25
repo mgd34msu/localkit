@@ -1,5 +1,6 @@
 import { text, field, number, choice, toggle, files, tool, lines, utf8, download, basename, localDate } from './schema.js';
 import { exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readableText, showMarkdown, tableGrid } from '../shared/render.js';
+import { withFileText } from '../shared/decode.js';
 import { markdownToDocx, xmlText } from '../shared/docx.js';
 import { splitFrontmatter } from '../shared/frontmatter.js';
 import { diffTextLines } from '../shared/diff.js';
@@ -169,14 +170,13 @@ tools['fancy-to-plain-text'] = tool('Turn styled Unicode letters back into plain
 
 const markdownFields = [text('input', 'Markdown', '# Hello\n\nWrite **Markdown** here.'), files('.md,.markdown,.txt', false, 'Open Markdown file')];
 for (const id of ['markdown-editor', 'markdown-preview', 'markdown-to-html']) {
-  tools[id] = tool('Render Markdown and export a standalone HTML document.', markdownFields, async ({ input, files }) => {
-    const source = files.length ? await files[0].text() : input;
+  tools[id] = tool('Render Markdown and export a standalone HTML document.', markdownFields, withFileText(async ({ input: source, files }) => {
     const [exported, html] = await Promise.all([exportMarkdown(source), showMarkdown(source)]);
     const [data, body] = await splitFrontmatter(source);
     const titleText = (typeof data?.title === 'string' && data.title.trim()) || (body.match(/^#\s+(.+)$/m)?.[1] || '').trim() || (files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') : 'LocalKit document');
     const standalone = '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>' + xmlText(titleText) + '</title>\n<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#17201a;background:#fdfefb}h1,h2,h3{line-height:1.25}code{background:#eef1ea;padding:.15em .35em;border-radius:4px}pre{background:#101512;color:#e8f2e4;padding:14px 16px;border-radius:8px;overflow:auto}pre code{background:none;padding:0;color:inherit}table{border-collapse:collapse}td,th{border:1px solid #ccd4c6;padding:6px 10px}blockquote{border-left:4px solid #b9c9ae;margin-left:0;padding-left:14px;color:#43503f}img{max-width:100%}a{color:#2f5d3a}</style>\n</head>\n<body>\n' + exported + '\n</body>\n</html>\n';
     return { html, ...(id === 'markdown-to-html' ? { text: exported } : {}), files: [download(files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') + '.html' : 'document.html', standalone, 'text/html')] };
-  }, { live: true });
+  }), { live: true });
 }
 tools['html-to-markdown'] = tool('Convert headings, lists, links and tables into Markdown.', [input], ({ input }) => htmlToMarkdown(input));
 tools['markdown-formatter'] = tool('Format Markdown consistently using Prettier.', [input], async ({ input }) => {
@@ -475,9 +475,8 @@ tools['markdown-frontmatter'] = tool('Add, replace, or remove YAML frontmatter i
   data.date = new YAMLText(localDate());
   return `---\n${await writeYAML(data)}---\n${body}`;
 });
-tools['html-article-extractor'] = tool('Extract the main article from a saved HTML page as Markdown.', [text('input', 'HTML', '<article><h1>Lab notes</h1><p>LocalKit runs offline.</p><p>Files stay on the device.</p></article><footer>Copyright</footer>'), files('.html,.htm', false, 'Open saved HTML file')], async ({ input, files: chosen }) => {
-  const source = chosen?.[0] ? await chosen[0].text() : input;
-  const doc = new DOMParser().parseFromString(source, 'text/html');
+tools['html-article-extractor'] = tool('Extract the main article from a saved HTML page as Markdown.', [text('input', 'HTML', '<article><h1>Lab notes</h1><p>LocalKit runs offline.</p><p>Files stay on the device.</p></article><footer>Copyright</footer>'), files('.html,.htm', false, 'Open saved HTML file')], withFileText(async ({ input }) => {
+  const doc = new DOMParser().parseFromString(input, 'text/html');
   doc.querySelectorAll('script, style, nav, footer, aside, iframe, noscript, svg, button, input, select, textarea, datalist').forEach(node => node.remove());
   // Some sites wrap the whole page in one form. Search, comment and sign-up forms are not part of the article.
   const length = node => node.textContent.trim().length;
@@ -508,10 +507,9 @@ tools['html-article-extractor'] = tool('Extract the main article from a saved HT
   const markdown = (await htmlToMarkdown(clean, { codeBlockStyle: 'indented' })).trim() + '\n';
   if (!markdown.trim()) throw new Error('No article content was found in this HTML.');
   return { text: markdown, files: [download('article.md', markdown, 'text/markdown')], stats: { 'Article words': countWords(markdown) } };
-});
-tools['html-table-extractor'] = tool('Extract every table from a saved HTML page as CSV files.', [text('input', 'HTML', '<table><tr><th>Name</th><th>Score</th></tr><tr><td>Ada</td><td>8</td></tr></table>'), files('.html,.htm', false, 'Open saved HTML file')], async ({ input, files: chosen }) => {
-  const source = chosen?.[0] ? await chosen[0].text() : input;
-  const doc = new DOMParser().parseFromString(source, 'text/html');
+}));
+tools['html-table-extractor'] = tool('Extract every table from a saved HTML page as CSV files.', [text('input', 'HTML', '<table><tr><th>Name</th><th>Score</th></tr><tr><td>Ada</td><td>8</td></tr></table>'), files('.html,.htm', false, 'Open saved HTML file')], withFileText(async ({ input }) => {
+  const doc = new DOMParser().parseFromString(input, 'text/html');
   const tables = [...doc.querySelectorAll('table')];
   if (!tables.length) throw new Error('No tables were found in this HTML.');
   const escapeCell = cell => /[",\n]/.test(cell) ? '"' + cell.replaceAll('"', '""') + '"' : cell;
@@ -523,7 +521,7 @@ tools['html-table-extractor'] = tool('Extract every table from a saved HTML page
   });
   const { packageFiles } = await import('./files.js');
   return { stats: { Tables: tables.length }, table: { headers: ['Table', 'Rows', 'Columns'], rows: tables.map((table, index) => [index + 1, table.rows.length, grids[index][0]?.length || 0]) }, files: outputs.length > 1 ? [await packageFiles(outputs, 'tables')] : outputs };
-});
+}));
 tools['text-pagination'] = tool('Lay long text out as numbered pages in a printable PDF.', [text('input', 'Text to paginate', 'LocalKit prints this page.\n\nSecond paragraph stays together where possible.\n\n' + 'Pack my box with five dozen liquor jugs. '.repeat(4)), field('title', 'Title', 'Notes'), text('headerText', 'Header text (shown under the title)'), field('watermarkText', 'Watermark text (optional)'), field('footerText', 'Footer text (every page)'), number('lines', 'Lines per page', 45, { min: 10, max: 120 }), toggle('join', 'Join wrapped lines into paragraphs')], async ({ input, title, headerText, watermarkText, footerText, lines: linesPerPage, join }, { signal } = {}) => {
   const { PDFDocument, rgb } = await import('pdf-lib');
   const doc = await PDFDocument.create();

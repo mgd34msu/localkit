@@ -1,8 +1,11 @@
-import { text, field, files, number, choice, color, toggle, tool, download, pretty, parseList, precision, lines, utf8, asHex, fromHex, bytesOf, requireFile } from './schema.js';
+import { text, field, files, number, choice, color, toggle, tool, download, pretty, parseList, precision, lines, asHex, fromHex, bytesOf, requireFile } from './schema.js';
 import { commentNote, formatJSONC, formatTOML, formatYAML, joinNotes, jsonToTOMLData, listNames, readINI, readTOML, tomlToData, writeINI, writeYAML } from '../shared/config-text.js';
 import { cborTags, messagePackTime, plainData, readAvro, readBSON } from '../shared/binary-records.js';
 import { comparableNumbers, exactNumber, ExactNumber, extent, isBlank, isNested, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, stringifyJSON, sumNumbers, tidyNumber } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
+import { withFileText } from '../shared/decode.js';
+import { evenLineEnds } from '../shared/delimited.js';
+import { jsonRecords } from '../shared/table-files.js';
 import { readWorkbook } from '../shared/sheets.js';
 import { uniqueNames } from '../shared/file-names.js';
 import { fileName, isKeyword, words } from '../shared/words.js';
@@ -13,13 +16,9 @@ export const tools = {};
 const jsonInput = [text('input', 'JSON', '', '{"project":"LocalKit","local":true}'), files('.json,.jsonl', false, 'Open JSON file')];
 const csvSample = 'Name,City,Quantity\nAda,Chicago,12\nLin,Oslo,8\nMo,Rome,21';
 const csvInput = [text('input', 'Delimited data', '', csvSample), files('.csv,.tsv,.txt', false, 'Open data file')];
-const getInput = ({ files, input }) => files?.length ? files[0].text() : input;
-async function parseJSON(values) {
-  const input = await getInput(values);
-  return /\.jsonl$/i.test(values.files?.[0]?.name || '') ?
-    input.split(/\r?\n/).filter(line => line.trim()).map(line => readJSON(line, { exact: true })) : readJSON(input, { exact: true });
-}
-const json = (description, run, extra = [], options = {}) => tool(description, [...jsonInput, ...extra], async (values, { signal } = {}) => run(await parseJSON(values), values, signal), options);
+// A .jsonl file has one value per line.
+const parseJSON = ({ files, input }) => /\.jsonl$/i.test(files?.[0]?.name || '') ? jsonRecords(input, { byLine: true, exact: true }) : readJSON(input, { exact: true });
+const json = (description, run, extra = [], options = {}) => tool(description, [...jsonInput, ...extra], withFileText(async (values, { signal } = {}) => run(parseJSON(values), values, signal)), options);
 const jsonType = value => typeof value === 'bigint' || value instanceof ExactNumber ? 'number' : typeof value;
 const jsonOutput = (data, spacing = 2) => {
   const content = stringifyJSON(data, spacing);
@@ -193,7 +192,7 @@ const longer = rows => `${listRows(rows)} ${rows.length === 1 ? 'has' : 'have'} 
 async function readTable(input, delimiter = '', pad = true) {
   const { default: Papa } = await import('papaparse');
   if (!input.trim()) throw new Error('Enter delimited data or choose a file.');
-  input = input.replace(/^\ufeff/, '');
+  input = evenLineEnds(input.replace(/^\ufeff/, ''));
   const records = [], errors = [], widths = [], positions = [], longRows = [];
   const format = delimiter || Papa.parse(input, { preview: 1, skipEmptyLines: 'greedy' }).meta.delimiter;
   let from = 0, headers, position = 0;
@@ -218,8 +217,8 @@ async function readTable(input, delimiter = '', pad = true) {
 // `extra` says what happens to rows that are longer than the header: 'refuse' stops, because the tool would lose or
 // misplace those cells, 'keep' writes them unchanged, 'ignore' leaves them out of the figures.
 function csvTool(description, run, extra = [], { forced, extra: mode = 'keep', pad } = {}) {
-  return tool(description, [...csvInput, ...(forced === undefined ? [choice('delimiter', 'Delimiter', delimiters)] : []), ...extra], async values => {
-    const table = await readTable(await getInput(values), forced ?? delimiter(values.delimiter) ?? '', pad);
+  return tool(description, [...csvInput, ...(forced === undefined ? [choice('delimiter', 'Delimiter', delimiters)] : []), ...extra], withFileText(async values => {
+    const table = await readTable(values.input, forced ?? delimiter(values.delimiter) ?? '', pad);
     const { longRows, headers } = table;
     if (mode === 'refuse') {
       if (longRows.length) throw new Error(longer(longRows) + ' Put quotes around values that contain the delimiter, or add the missing column name.');
@@ -231,7 +230,7 @@ function csvTool(description, run, extra = [], { forced, extra: mode = 'keep', p
       result.note = result.note ? note + ' ' + result.note : note;
     }
     return result;
-  });
+  }));
 }
 function csvResult(table, format = ',', more = {}) {
   // In a table with one column an empty cell needs quotes, or it reads as an empty line.
@@ -306,16 +305,19 @@ tools['csv-duplicates'] = csvTool('Find repeated rows and download a deduplicate
 tools['csv-split-column'] = csvTool('Split one column into several columns on a literal separator.', (table, { column, separator }) => {
   const index = columnIndex(table.headers, column);
   if (index < 0 || !separator) throw new Error('Enter an existing column and a separator.');
-  const parts = table.rows.map(row => (row[index] || '').split(separator));
+  const parts = table.rows.map(row => (row[index] || '').split(separator)), others = table.headers.filter((_, i) => i !== index), added = [];
   const count = parts.reduce((max, value) => Math.max(max, value.length), 1);
-  const headers = [...table.headers.slice(0, index), ...Array.from({ length: count }, (_, i) => `${column}_${i + 1}`), ...table.headers.slice(index + 1)];
+  for (let i = 1; i <= count; i++) added.push(freeName(`${column}_${i}`, [...others, ...added]));
+  const headers = [...table.headers.slice(0, index), ...added, ...table.headers.slice(index + 1)];
   const rows = table.rows.map((row, i) => [...row.slice(0, index), ...Array.from({ length: count }, (_, j) => parts[i][j] || ''), ...row.slice(index + 1)]);
-  return csvResult({ ...table, headers, rows }, table.format);
+  const renamed = added.filter((name, i) => name !== `${column}_${i + 1}`);
+  return csvResult({ ...table, headers, rows }, table.format, { note: renamed.length ? `The table has columns with these names already, so the new ones are called ${renamed.join(', ')}.` : undefined });
 }, [field('column', 'Column name'), field('separator', 'Split on', ' ')], { extra: 'refuse' });
 tools['csv-merge-columns'] = csvTool('Join selected columns into a new column.', (table, { columns, separator, title }) => {
   const indexes = columns.split(',').map(name => columnIndex(table.headers, name.trim()));
   if (!title || indexes.some(index => index < 0)) throw new Error('Enter existing column names and a name for the result.');
-  return csvResult({ ...table, headers: [...table.headers, title], rows: table.rows.map(row => [...row, indexes.map(index => row[index] ?? '').join(separator)]) }, table.format);
+  const name = freeName(title, table.headers);
+  return csvResult({ ...table, headers: [...table.headers, name], rows: table.rows.map(row => [...row, indexes.map(index => row[index] ?? '').join(separator)]) }, table.format, { note: name === title ? undefined : `The table has a column "${title}" already, so the new one is called ${name}.` });
 }, [field('columns', 'Column names, separated by commas'), field('separator', 'Join with', ' '), field('title', 'New column name', 'Combined')], { extra: 'refuse' });
 tools['csv-to-json'] = csvTool('Convert CSV records to a JSON array.', table => jsonOutput(rowObjects(table)), [], { extra: 'refuse' });
 tools['json-to-csv'] = json('Convert an array of JSON objects into a CSV table.', async values => {
@@ -570,22 +572,23 @@ tools['outlier-detector'] = csvTool('Flag outlier rows in a numeric column by IQ
   cells.forEach((value, rowIndex) => {
     if (value === null) return;
     const isOutlier = method === 'IQR' ? value < q1 - 1.5 * iqr || value > q3 + 1.5 * iqr : sd > 0 && Math.abs(value - mean) / sd > 3;
-    if (isOutlier) flagged.push({ rowIndex, value, score: method === 'IQR' ? precision(iqr ? Math.abs(value - (q1 + q3) / 2) / iqr : 0) : precision(Math.abs(value - mean) / sd) });
+    if (isOutlier) flagged.push({ rowIndex, value, score: method === 'IQR' ? iqr ? precision(Math.abs(value - (q1 + q3) / 2) / iqr) : '—' : precision(Math.abs(value - mean) / sd) });
   });
   const flaggedIndexes = new Set(flagged.map(item => item.rowIndex));
   const csv = rows => csvResult({ ...table, rows }, table.format).text;
   const skipped = cells.length - values.length;
+  const notes = method === 'IQR' && !iqr && flagged.length ? ['The middle half of the values is all the same, so the interquartile range (IQR) is 0. Every other value counts as an outlier, and its distance cannot be given in IQRs.'] : [];
   return {
-    stats: { Rows: table.rows.length, Outliers: flagged.length, Method: method },
+    notes, stats: { Rows: table.rows.length, Outliers: flagged.length, Method: method },
     table: { headers: ['Row', 'Value', method === 'IQR' ? 'IQR distance' : 'Z-score'], rows: flagged.map(item => [table.positions[item.rowIndex], item.value, item.score]) },
     note: skipped ? `${skipped} ${skipped === 1 ? 'row has' : 'rows have'} no number in this column. ${skipped === 1 ? 'It was' : 'They were'} not checked and ${skipped === 1 ? 'stays' : 'stay'} in clean.csv.${hint}` : undefined,
     files: [download('clean.csv', csv(table.rows.filter((_, i) => !flaggedIndexes.has(i))), 'text/csv'), download('outliers.csv', csv(flagged.map(item => table.rows[item.rowIndex])), 'text/csv')],
   };
 }, [field('column', 'Numeric column', 'Score'), choice('method', 'Method', ['IQR', 'Z-score (3σ)'])], { extra: 'keep' });
 
-tools['ndjson-filter'] = tool('Filter JSON Lines records with a JSONPath expression.', [text('input', 'JSON Lines', '{"name":"Ada","score":8}\n{"name":"Lin","score":12}\n{"name":"Mo","score":4}'), files('.jsonl,.ndjson', false, 'Open JSON Lines file'), field('path', 'JSONPath (keep records with any match)', '$[?@.score > 8]')], async (values, { signal, progress } = {}) => {
+tools['ndjson-filter'] = tool('Filter JSON Lines records with a JSONPath expression.', [text('input', 'JSON Lines', '{"name":"Ada","score":8}\n{"name":"Lin","score":12}\n{"name":"Mo","score":4}'), files('.jsonl,.ndjson', false, 'Open JSON Lines file'), field('path', 'JSONPath (keep records with any match)', '$[?@.score > 8]')], withFileText(async (values, { signal, progress } = {}) => {
   const records = [];
-  (await getInput(values)).replace(/^\ufeff/, '').split(/\r?\n/).forEach((line, index) => {
+  values.input.replace(/^\ufeff/, '').split(/\r?\n/).forEach((line, index) => {
     if (!line.trim()) return;
     try { records.push(readJSON(line, { exact: true })); } catch { throw new Error('Line ' + (index + 1) + ' is not valid JSON.'); }
   });
@@ -593,14 +596,14 @@ tools['ndjson-filter'] = tool('Filter JSON Lines records with a JSONPath express
   const kept = (await matchingRecords(records, values.path, signal, done => progress?.(`${count(done)} of ${count(records.length)} records checked…`))).map(index => records[index]);
   const output = kept.map(record => stringifyJSON(record)).join('\n') + (kept.length ? '\n' : '');
   return { stats: { Records: records.length, Kept: kept.length }, text: output, files: [download('filtered.jsonl', output, 'text/plain')], ...(records.length === 1 && kept.length ? { tree: kept[0] } : {}) };
-});
+}));
 tools['jsonc-formatter'] = tool('Format JSONC: JSON with comments and trailing commas. Comments stay, trailing commas are removed.', [text('input', 'JSONC', '{\n  // application settings\n  "name": "LocalKit",\n  "features": [\n    "fast",\n    "offline",\n  ],\n}'), choice('mode', 'Mode', ['Format', 'Minify'])], ({ input, mode }) => {
   const { text, removed } = formatJSONC(input, { minify: mode === 'Minify' });
   return { text, note: removed ? `Minified JSON is one line, so ${removed} ${removed === 1 ? 'comment was' : 'comments were'} left out.` : undefined };
 });
-tools['yaml-studio'] = tool('Inspect YAML as a tree, query it with JSONPath, and re-emit it formatted. Comments stay when no path is given.', [text('input', 'YAML', 'project: LocalKit\nfeatures:\n  - offline\n  - fast\nowner:\n  name: Ada\n  team: core\n'), files('.yaml,.yml', false, 'Open YAML file'), field('query', 'Path (optional)', '', 'text', { placeholder: '$.owner.name' }), choice('indent', 'Indent', ['2', '4'])], async (values, { signal } = {}) => {
+tools['yaml-studio'] = tool('Inspect YAML as a tree, query it with JSONPath, and re-emit it formatted. Comments stay when no path is given.', [text('input', 'YAML', 'project: LocalKit\nfeatures:\n  - offline\n  - fast\nowner:\n  name: Ada\n  team: core\n'), files('.yaml,.yml', false, 'Open YAML file'), field('query', 'Path (optional)', '', 'text', { placeholder: '$.owner.name' }), choice('indent', 'Indent', ['2', '4'])], withFileText(async (values, { signal } = {}) => {
   const { query, indent } = values;
-  const { data, several, count, text: formatted, comments, lost } = await formatYAML(await getInput(values), { indent: Number(indent) });
+  const { data, several, count, text: formatted, comments, lost } = await formatYAML(values.input, { indent: Number(indent) });
   let result = data, output = formatted, tree, note = lost ? `${lost} ${lost === 1 ? 'comment' : 'comments'} could not be kept.` : '';
   if (query?.trim()) {
     const matches = await jsonPath(data, query, signal);
@@ -613,10 +616,10 @@ tools['yaml-studio'] = tool('Inspect YAML as a tree, query it with JSONPath, and
     ...(several ? { stats: { Documents: count } } : {}), ...tree, text: output, files: [download('data.yaml', output, 'text/yaml')],
     note: joinNotes(several && query?.trim() && `This file has ${count} documents. $[0] is the first one.`, note),
   };
-});
-tools['toml-converter'] = tool('Convert between TOML and JSON, or format TOML and keep its comments.', [text('input', 'TOML', '[owner]\nname = "Ada"\nteam = "core"\n\n[server]\nhost = "127.0.0.1"\nport = 8080\ntls = true\n'), choice('mode', 'Mode', ['TOML to JSON', 'JSON to TOML', 'Format TOML']), files('.toml', false, 'Open TOML file')], async values => {
+}));
+tools['toml-converter'] = tool('Convert between TOML and JSON, or format TOML and keep its comments.', [text('input', 'TOML', '[owner]\nname = "Ada"\nteam = "core"\n\n[server]\nhost = "127.0.0.1"\nport = 8080\ntls = true\n'), choice('mode', 'Mode', ['TOML to JSON', 'JSON to TOML', 'Format TOML']), files('.toml', false, 'Open TOML file')], withFileText(async values => {
   const { stringify } = await import('smol-toml');
-  const source = await getInput(values);
+  const source = values.input;
   const result = (name, output, type, more) => ({ text: output, files: [download(name, output, type)], ...more });
   if (values.mode === 'JSON to TOML') {
     const { data, missing, texts, inexact, finish } = jsonToTOMLData(source);
@@ -633,7 +636,7 @@ tools['toml-converter'] = tool('Convert between TOML and JSON, or format TOML an
     texts.length && `JSON has no inf and nan, so they were written as text: ${listNames(texts)}.`,
     commentNote(formatted.comments, 'JSON'),
   ) });
-});
+}));
 tools['ini-converter'] = tool('Convert INI files to and from JSON.', [text('input', 'INI', '[server]\nhost = 127.0.0.1\nport = 8080\n\n[ui]\ntheme = dark\n'), choice('mode', 'Mode', ['INI to JSON', 'JSON to INI'])], ({ input, mode }) => {
   if (mode === 'JSON to INI') {
     const { text: output, quoted, nulls } = writeINI(readJSON(input, { exact: true }));
@@ -696,7 +699,7 @@ tools['cbor-viewer'] = tool('Decode a CBOR file or hex string to JSON.', [text('
   try { data = new Decoder({ useRecords: false, mapsAsObjects: false }).decode(bytes); } catch (error) { throw new Error('CBOR decode failed: ' + error.message); }
   return decodedResult(data, bytes);
 });
-const csvEscape = cell => /[",\r\n]/.test(cell) ? '"' + String(cell).replaceAll('"', '""') + '"' : cell;
+const csvEscape = cell => cell !== '' && /[",\r\n]/.test(cell) ? '"' + String(cell).replaceAll('"', '""') + '"' : cell;
 const rowsToCsv = rows => rows.map(row => row.map(csvEscape).join(',')).join('\n') + '\n';
 tools['spreadsheet-studio'] = tool('Preview an Excel workbook as a table and export sheets as CSV.', [files('.xlsx', false, 'Choose an Excel (.xlsx) file'), field('sheet', 'Sheet name (blank for first sheet)'), choice('mode', 'Export', ['Preview only', 'CSV for every sheet'])], async ({ files: chosen, sheet, mode }) => {
   const file = requireFile(chosen, 'Excel file');
@@ -707,12 +710,14 @@ tools['spreadsheet-studio'] = tool('Preview an Excel workbook as a table and exp
   if (!selected) throw new Error(`This workbook has no sheet named "${wanted}". Its sheets: ${sheets.map(item => item.name).join(', ')}.`);
   // The preview starts at the first row that is not empty. The CSV files keep empty rows, so that row numbers stay the same.
   const first = Math.max(0, selected.rows.findIndex(row => row.some(cell => cell !== '')));
+  const widest = item => extent([0, ...item.rows.map(row => row.length)])[1];
   const headers = selected.rows[first] || [], exported = mode === 'CSV for every sheet' ? sheets : [selected];
   const names = uniqueNames(exported.map(item => fileName(item.name + '.csv')), { ignoreCase: true });
   return {
-    stats: { Sheets: sheets.length, 'Selected sheet': selected.name, Rows: selected.rows.length, Columns: headers.length },
+    stats: { Sheets: sheets.length, 'Selected sheet': selected.name, Rows: selected.rows.length, Columns: widest(selected) },
     table: { headers: headers.length ? headers : ['(empty sheet)'], rows: selected.rows.slice(first + 1) },
     files: exported.map((item, index) => download(names[index], rowsToCsv(item.rows), 'text/csv')),
+    notes: exported.filter(item => item.uneven).map(item => `The sheet ${item.name} is ${widest(item).toLocaleString('en')} columns wide, so its rows end at their last value and are not filled up with empty cells. Look for a stray value in the last column.`),
     ...uncomputed && { note: `${uncomputed === 1 ? '1 cell is' : uncomputed + ' cells are'} empty because the workbook was saved without the result of ${uncomputed === 1 ? 'its formula' : 'their formulas'}. Open it in Excel or LibreOffice and save it again to get ${uncomputed === 1 ? 'it' : 'them'}.` },
   };
 });
@@ -837,11 +842,10 @@ const sampleGeoJson = JSON.stringify({ type: 'FeatureCollection', features: [
   { type: 'Feature', properties: { name: 'Route' }, geometry: { type: 'LineString', coordinates: [[-87.6298, 41.8781], [-87.6244, 41.8679], [-87.6169, 41.8810]] } },
   { type: 'Feature', properties: { name: 'Campus' }, geometry: { type: 'Polygon', coordinates: [[[-87.64, 41.87], [-87.60, 41.87], [-87.60, 41.90], [-87.64, 41.90], [-87.64, 41.87]]] } },
 ] }, null, 2);
-tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or flatten points to CSV.', [choice('mode', 'Mode', ['Plot', 'Simplify', 'Points to CSV']), text('input', 'GeoJSON', sampleGeoJson), files('.geojson,.json', false, 'Open GeoJSON file'), number('tolerance', 'Simplify tolerance (degrees)', 0.001, { min: 0, max: 5, step: 'any' })], async ({ mode, input, files: chosen, tolerance }) => {
+tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or flatten points to CSV.', [choice('mode', 'Mode', ['Plot', 'Simplify', 'Points to CSV']), text('input', 'GeoJSON', sampleGeoJson), files('.geojson,.json', false, 'Open GeoJSON file'), number('tolerance', 'Simplify tolerance (degrees)', 0.001, { min: 0, max: 5, step: 'any' })], withFileText(async ({ mode, input, files: chosen, tolerance }) => {
   const stem = chosen?.[0] ? chosen[0].name.replace(/\.[^.]+$/, '') : '';
-  const source = chosen?.[0] ? await chosen[0].text() : input;
   let data;
-  try { data = readJSON(source); } catch (error) { throw error instanceof SyntaxError ? new Error('The input is not valid GeoJSON (JSON parse failed).') : error; }
+  try { data = readJSON(input); } catch (error) { throw error instanceof SyntaxError ? new Error('The input is not valid GeoJSON (JSON parse failed).') : error; }
   if (!['FeatureCollection', 'Feature', 'Point', 'MultiPoint', 'LineString', 'MultiLineString', 'Polygon', 'MultiPolygon', 'GeometryCollection'].includes(data?.type)) throw new Error('The input does not look like GeoJSON (missing a geometry type).');
   if (mode === 'Simplify') {
     const simplified = simplifyGeometry(data, Number(tolerance) || 0);
@@ -899,11 +903,10 @@ tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or fl
   ctx.fillText(`${minLat.toFixed(4)}, ${minLon.toFixed(4)}`, 30, canvas.height - 10);
   ctx.fillText(`${maxLat.toFixed(4)}, ${maxLon.toFixed(4)}`, canvas.width - 190, 22);
   return { canvas, stats: { Features: features.length, Coordinates: coordinates.length, 'Bounds': `${minLat.toFixed(4)},${minLon.toFixed(4)} to ${maxLat.toFixed(4)},${maxLon.toFixed(4)}` } };
-});
+}));
 const sampleGpx = `<?xml version="1.0"?>\n<gpx version="1.1" creator="LocalKit"><trk><name>Morning loop</name><trkseg>\n<trkpt lat="41.8781" lon="-87.6298"><ele>180</ele></trkpt>\n<trkpt lat="41.8810" lon="-87.6244"><ele>186</ele></trkpt>\n<trkpt lat="41.8950" lon="-87.6180"><ele>172</ele></trkpt>\n<trkpt lat="41.9000" lon="-87.6100"><ele>190</ele></trkpt>\n</trkseg></trk></gpx>\n`;
-tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits and an elevation profile.', [text('input', 'GPX', sampleGpx), files('.gpx', false, 'Open GPX file')], async ({ input, files: chosen }) => {
-  const source = chosen?.[0] ? await chosen[0].text() : input;
-  const doc = new DOMParser().parseFromString(source, 'text/xml');
+tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits and an elevation profile.', [text('input', 'GPX', sampleGpx), files('.gpx', false, 'Open GPX file')], withFileText(async ({ input }) => {
+  const doc = new DOMParser().parseFromString(input, 'text/xml');
   if (doc.querySelector('parsererror')) throw new Error('The input is not valid XML/GPX.');
   const rawPoints = [...doc.getElementsByTagNameNS('*', 'trkpt')];
   if (!rawPoints.length) throw new Error('No track points (trkpt) were found in this GPX file.');
@@ -975,7 +978,7 @@ tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits a
   }
   const segments = points.filter(point => point.starts).length;
   return { canvas, stats: { Points: points.length, ...segments > 1 && { Segments: segments }, 'Distance (km)': precision(total / 1000), 'Elevation gain (m)': precision(gain), 'Elevation loss (m)': precision(loss), 'Duration': points[0].time && points.at(-1).time ? `${points[0].time} to ${points.at(-1).time}` : '—' }, table: splits.length ? { headers: ['Split', 'Time at point', 'Cumulative'], rows: splits } : undefined };
-});
+}));
 const wordStopwords = new Set('the be to of and a in that it was for on are as with his they i at be this have from or one had by word but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part'.split(' '));
 const skippedLines = (numbers, form) => `Skipped ${numbers.length === 1 ? 'line' : numbers.length + ' lines:'} ${numbers.slice(0, 12).join(', ')}${numbers.length > 12 ? ' and more' : ''}. A line needs ${form}.`;
 tools['word-cloud-generator'] = tool('Render a word cloud from text or word,count lines.', [choice('mode', 'Mode', ['Text', 'CSV counts']), text('input', 'Text or CSV counts', 'LocalKit runs offline on your network. Your files stay on your device while LocalKit formats, converts and inspects them in the browser. Offline tools for images, PDFs, data and code, all local.'), number('maxWords', 'Max words', 60, { min: 5, max: 250 }), color('background', 'Background color', '#101512'), toggle('transparent', 'Transparent background', false)], async ({ mode, input, maxWords, background, transparent }) => {
@@ -1102,9 +1105,8 @@ tools['sankey-generator'] = tool('Draw a two-stage Sankey flow diagram from "sou
   const rows = [...sources.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => [name, amount(value)]);
   return { canvas, stats: { Sources: sources.size, Targets: targets.size, Links: links.length, 'Total flow': amount(total) }, table: { headers: ['Source', 'Total'], rows }, ...skipped.length && { note: skippedLines(skipped, 'the form "source > target > value", with a value above 0') } };
 });
-tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.', [text('input', 'JSON', '{"project":"LocalKit","owner":{"name":"Ada","team":"core"},"features":["offline","fast","private"],"limits":{"fileMB":25,"tools":549}}'), files('.json', false, 'Open JSON file')], async ({ input, files: chosen }) => {
-  const source = chosen?.[0] ? await chosen[0].text() : input;
-  const data = readJSON(source);
+tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.', [text('input', 'JSON', '{"project":"LocalKit","owner":{"name":"Ada","team":"core"},"features":["offline","fast","private"],"limits":{"fileMB":25,"tools":549}}'), files('.json', false, 'Open JSON file')], withFileText(async ({ input }) => {
+  const data = readJSON(input);
   // Level by level, so that a limit cuts off the outermost nodes and not whole branches.
   const LIMIT = 5000;
   const nodes = [{ label: 'Root', value: data, depth: 0, children: [] }];
@@ -1153,4 +1155,4 @@ tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.
     ctx.fillText(node.label, x + 7, y + 3);
   }
   return { canvas, tree: data, stats: { Nodes: nodes.length, Depth: extent(nodes.map(node => node.depth))[1] }, note: 'Depth is capped at 4 and 24 children per node for legibility.' + (complete ? '' : ` Only the first ${LIMIT.toLocaleString('en')} nodes are drawn.`) };
-});
+}));

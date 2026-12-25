@@ -539,61 +539,63 @@ function attributeXmlNames(attributes, prefixes, renamed) {
   }
   return names;
 }
-function escapeXml(value, path, attribute) {
+function escapeXml(value, place, attribute) {
   const string = String(value);
   if (/^[\w .,:;/+()-]*$/.test(string)) return string;
   const bad = NOT_XML.exec(string);
-  if (bad) throw new Error(`XML cannot hold the character U+${bad[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}, found in ${path}. Remove it and convert again.`);
+  if (bad) throw new Error(`XML cannot hold the character U+${bad[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}, found in ${place()}. Remove it and convert again.`);
   // A reader turns line breaks and tabs in attributes into spaces, and \r in text into \n, unless written as numbers.
   return string.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
     .replace(attribute ? /[\t\n\r]/g : /\r/g, char => `&#${char.charCodeAt(0)};`);
 }
-// An element for each value, several for a list. `name` is already an XML name. The values still to be written wait in
-// a list, and not in calls of this function, so that deeply nested data does not exceed the depth a browser allows.
+// An element for each value, several for a list. `name` is already an XML name. The lists and objects that are being
+// written wait in `open`, and not in calls of this function, so that deeply nested data does not exceed the depth a
+// browser allows. Places such as $.item[3].name are only put together where a message or a nested value needs them.
 function valueToXml(name, value, state, path, prefixes) {
-  const lines = [], waiting = [{ name, value, depth: 0, path, prefixes }];
+  const lines = [], open = [{ names: [name], items: [value], at: 0, depth: 0, prefixes, end: '', place: () => path }];
   let length = 0;
   const write = line => {
     lines.push(line);
     length += line.length;
     if (length > 5e8) throw new Error('The XML would have more than 500 million characters, which is more than a browser can hold. Deeply nested data takes this much because each level is indented. Convert an inner part on its own.');
   };
-  while (waiting.length) {
-    const next = waiting.pop();
-    if (typeof next === 'string') { write(next); continue; }
-    const { name, value, depth, path, prefixes } = next, pad = '  '.repeat(depth);
+  while (open.length) {
+    const from = open.at(-1), i = from.at++, { depth, prefixes, place } = from;
+    if (i === from.items.length) { open.pop(); if (from.end) write(from.end); continue; }
+    // A list in a list keeps its bounds: each inner list is one element that holds <item> elements.
+    const name = from.list ?? from.names[i], value = from.list && Array.isArray(from.items[i]) ? { item: from.items[i] } : from.items[i], pad = '  '.repeat(depth);
     if (Array.isArray(value)) {
-      if (!value.length) state.empty.push(path);
-      // A list in a list keeps its bounds: each inner list is one element that holds <item> elements.
-      for (let i = value.length - 1; i >= 0; i--) waiting.push({ name, value: Array.isArray(value[i]) ? { item: value[i] } : value[i], depth, path: `${path}[${i}]`, prefixes });
+      const path = place(i);
+      if (value.length) open.push({ list: name, items: value, at: 0, depth, prefixes, end: '', place: n => `${path}[${n}]` }); else state.empty.push(path);
       continue;
     }
     if (value === null || value === undefined) { write(`${pad}<${name}/>`); continue; }
-    if (!isNested(value)) { write(`${pad}<${name}>${escapeXml(value, path)}</${name}>`); continue; }
-    const attributes = [], children = [];
-    for (const entry of Object.entries(value)) if (entry[0][0] === '@') attributes.push(entry); else if (entry[0] !== '#text') children.push(entry);
+    if (!isNested(value)) { write(`${pad}<${name}>${escapeXml(value, () => place(i))}</${name}>`); continue; }
+    const path = place(i), attributes = [];
+    let keys = Object.keys(value);
+    // Most objects have neither attributes nor text of their own, which saves much time for large files.
+    if (keys.some(key => key[0] === '@' || key === '#text')) {
+      for (const key of keys) if (key[0] === '@') attributes.push([key, value[key]]);
+      keys = keys.filter(key => key[0] !== '@' && key !== '#text');
+    }
+    const items = keys.map(key => value[key]);
     const scope = attributes.length ? withPrefixes(prefixes, declarations(value)) : prefixes;
     // Attributes with null are not written, so they take no name.
-    const attributeNames = attributeXmlNames(attributes.filter(([, item]) => item !== null).map(([key, item]) => [key.slice(1), item]), scope, state.renamed);
-    // Most keys are names already, which saves much time for large files.
-    const childNames = children.every(([key]) => PLAIN_NAME.test(key)) ? null : xmlNames(children, scope, state.renamed);
+    const attributeNames = attributes.length && attributeXmlNames(attributes.filter(([, item]) => item !== null).map(([key, item]) => [key.slice(1), item]), scope, state.renamed);
+    const childNames = keys.every(key => PLAIN_NAME.test(key)) ? null : xmlNames(keys.map((key, n) => [key, items[n]]), scope, state.renamed);
     let attrs = '';
     for (const [key, item] of attributes) {
       if (isNested(item)) throw new Error(`The attribute ${path}.${key} holds an object or a list. An XML attribute holds only text.`);
       if (item === null) state.nulls.push(`${path}.${key}`);
-      else attrs += ` ${attributeNames.get(key.slice(1))}="${escapeXml(item, `${path}.${key}`, true)}"`;
+      else attrs += ` ${attributeNames.get(key.slice(1))}="${escapeXml(item, () => `${path}.${key}`, true)}"`;
     }
     const text = Object.hasOwn(value, '#text') ? value['#text'] : null;
     if (isNested(text)) throw new Error(`${path}.#text holds an object or a list. It must be text.`);
-    const start = `${pad}<${name}${attrs}>${text === null ? '' : escapeXml(text, `${path}.#text`)}`;
+    const start = `${pad}<${name}${attrs}>${text === null ? '' : escapeXml(text, () => `${path}.#text`)}`;
     // Nothing is written for an empty list, so an element with nothing else closes on the same line.
-    const filled = children.some(([, item]) => !Array.isArray(item) || item.length);
+    const filled = items.some(item => !Array.isArray(item) || item.length);
     write(filled ? start : `${start}</${name}>`);
-    if (filled) waiting.push(`${pad}</${name}>`);
-    for (let i = children.length - 1; i >= 0; i--) {
-      const [key, item] = children[i];
-      waiting.push({ name: childNames ? childNames.get(key) : key, value: item, depth: depth + 1, path: `${path}.${key}`, prefixes: scope });
-    }
+    open.push({ names: childNames ? keys.map(key => childNames.get(key)) : keys, items, at: 0, depth: depth + 1, prefixes: scope, end: filled ? `${pad}</${name}>` : '', place: n => `${path}.${keys[n]}` });
   }
   return lines.join('\n');
 }

@@ -7,6 +7,7 @@ import { checkNginx } from '../shared/nginx.js';
 import { readAuthorizedKey, resolveSshConfig } from '../shared/ssh.js';
 import { asciiHost, cronFields, formatHostPort, formatIPv6, readAddress, readCidr, readCronField, readHostName, readHostPort, readIPv4, readIPv6, readPort } from '../shared/readers.js';
 import { checkAddresses } from '../shared/requests.js';
+import { withFileText } from '../shared/decode.js';
 import { hmac } from '../shared/crypto.js';
 
 export const tools = {};
@@ -14,13 +15,9 @@ const sampleCompose = `services:\n  app:\n    image: nginx:latest\n    ports:\n 
 const sampleDockerfile = `FROM ubuntu:latest\nCOPY app /app\nRUN curl -fsSL https://example.com/install.sh | sh\nCMD ["./app"]\n`;
 const sampleNginx = `server {\n  listen 80;\n  server_name example.local;\n  location / {\n    proxy_pass http://127.0.0.1:3000;\n  }\n}\nserver {\n  listen 80;\n  server_name example.local;\n}\n`;
 const sampleSshConfig = `Host dev\n  HostName 192.168.1.20\n  User ada\n  Port 2222\nHost *\n  User defaultuser\n  IdentityFile ~/.ssh/id_ed25519\n`;
-async function inputText({ files: chosen, input }) {
-  const file = chosen?.[0];
-  return file ? file.text() : input;
-}
-tools['compose-analyzer'] = tool('Inspect a Compose file: services, ports, volumes and common risks.', [text('input', 'Compose YAML', sampleCompose), files('.yaml,.yml', false, 'Open Compose file')], async values => {
+tools['compose-analyzer'] = tool('Inspect a Compose file: services, ports, volumes and common risks.', [text('input', 'Compose YAML', sampleCompose), files('.yaml,.yml', false, 'Open Compose file')], withFileText(async ({ input }) => {
   let doc;
-  try { doc = await parseYAML(await inputText(values), { merge: true }); } catch (error) { throw new Error('Compose YAML could not be parsed: ' + error.message); }
+  try { doc = await parseYAML(input, { merge: true }); } catch (error) { throw new Error('Compose YAML could not be parsed: ' + error.message); }
   const services = doc?.services;
   if (!services || typeof services !== 'object') return { stats: { Services: 0 }, text: 'No services found. Paste a Compose file with a top-level "services" mapping.' };
   const warnings = [];
@@ -37,7 +34,7 @@ tools['compose-analyzer'] = tool('Inspect a Compose file: services, ports, volum
     return [name, valueText(service?.image || '—'), ports.join(', ') || '—', valueText(restart || '—'), String([].concat(service?.volumes ?? []).length)];
   });
   return { stats: { Services: rows.length, Warnings: warnings.length }, table: { headers: ['Service', 'Image', 'Ports', 'Restart', 'Volumes'], rows }, text: warnings.length ? 'Warnings:\n' + warnings.map(warning => '- ' + warning).join('\n') : 'No issues found by these checks.' };
-});
+}));
 
 const listed = value => lines(value || '').map(line => line.trim()).filter(Boolean);
 // The form as words of a docker run command. The Compose file is built from the same words, so both files agree.

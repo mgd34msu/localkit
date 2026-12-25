@@ -83,6 +83,8 @@ const AMOUNT_PARTS = [
 ];
 function amountParts(input, plain) {
   let text = String(input).normalize('NFKC').replace(/[\u2010-\u2015\u2212]/g, '-').trim();
+  // 120.- and 120,-- are whole amounts: the dashes stand for the cents. In 1.200.- the first point stands between thousands.
+  if (/\d[.,]\s?-/.test(text)) text = text.replace(/(\d[\d.,]*)[.,]\s?--?(?!\d)/, (_, whole) => /[.,]/.test(whole) ? `${whole}${whole.includes('.') ? ',' : '.'}00` : whole);
   const found = {};
   for (let before; before !== text && !/^[\d.,]*$/.test(text);) {
     before = text;
@@ -265,12 +267,12 @@ export function parseJSON(text, { exact = false, written = false } = {}) {
   if (refused) throw refused;
   return data;
 }
-// JSON.stringify that writes BigInt and ExactNumber as plain digits. change() may replace other values first.
-export function stringifyJSON(value, indent, change) {
+// JSON.stringify that writes BigInt and ExactNumber as plain digits.
+export function stringifyJSON(value, indent) {
   const mark = '#' + Math.random().toString(36).slice(2) + ':', found = [];
   const output = JSON.stringify(value, function (key, item) {
     const original = this[key];
-    if (typeof original !== 'bigint' && !(original instanceof ExactNumber)) return change ? change(item) : item;
+    if (typeof original !== 'bigint' && !(original instanceof ExactNumber)) return item;
     found.push(String(original));
     return mark + (found.length - 1);
   }, indent);

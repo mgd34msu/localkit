@@ -1,14 +1,16 @@
 // Reads CSV, TSV, JSON and JSONL files as tables whose column types follow the data. No page access.
 import { bytesOf } from '../tools/schema.js';
 import { decodeText, encodingNote } from './decode.js';
+import { evenLineEnds } from './delimited.js';
 import { exactNumber, ExactNumber, isBlank, isNested, parseJSON, readNumber, stringifyJSON } from './numbers.js';
 import { typedRows } from './sheets.js';
 
 /** The records of a JSON file: a list, one value, or one value per line. exact: true keeps every digit, see parseJSON(). */
 export function jsonRecords(text, { byLine = false, exact = false } = {}) {
   const whole = () => { const data = parseJSON(text, { exact }); return Array.isArray(data) ? data : [data]; };
-  const lines = () => text.split(/\r?\n/).filter(line => line.trim()).map((line, i) => {
-    try { return parseJSON(line, { exact }); } catch (error) { throw new Error(`Line ${i + 1}: ${error.message}`); }
+  const lines = () => text.split(/\r?\n/).flatMap((line, i) => {
+    if (!line.trim()) return [];
+    try { return [parseJSON(line, { exact })]; } catch (error) { throw new Error(`Line ${i + 1}: ${error.message}`); }
   });
   const [first, second] = byLine ? [lines, whole] : [whole, lines];
   try { return first(); } catch (error) { try { return second(); } catch { throw error; } }
@@ -109,7 +111,7 @@ export async function readTable(file) {
     return { columns: valueColumns(columnNames(headers), rows), count: rows.length, notes };
   }
   const { default: Papa } = await import('papaparse');
-  const { data, errors } = Papa.parse(found.text, { header: false, skipEmptyLines: 'greedy', ...(/\.tsv$/i.test(file.name) ? { delimiter: '\t' } : {}) });
+  const { data, errors } = Papa.parse(evenLineEnds(found.text), { header: false, skipEmptyLines: 'greedy', ...(/\.tsv$/i.test(file.name) ? { delimiter: '\t' } : {}) });
   if (!data.length) throw new Error(`"${file.name}" has no header row or records.`);
   const [first, ...rows] = data, width = data.reduce((most, row) => Math.max(most, row.length), 0);
   const quote = errors.find(error => error.type === 'Quotes');

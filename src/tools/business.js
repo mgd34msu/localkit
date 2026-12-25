@@ -5,6 +5,7 @@ import { numberWordLists, roman, wordMarker } from '../shared/word-lists.js';
 import { CURRENCIES, csvTable, documentBlocks, moneyText, moneyUnits, plainMoney, readItemList } from '../shared/invoice.js';
 import { decimalUnits, fromUnits, readAmounts, sumDecimals, tidyNumber, toDecimal } from '../shared/numbers.js';
 import { showMarkdown } from '../shared/render.js';
+import { withFileText } from '../shared/decode.js';
 import { fileName } from '../shared/words.js';
 
 export const tools = {};
@@ -311,12 +312,12 @@ for (const [id, title] of Object.entries(docTypes)) {
     ...(priced ? [choice('currency', 'Currency', CURRENCIES), num('tax', 'Tax (%)', 0), num('discount', 'Discount (%)', 0)] : []),
     text('notes', 'Notes or payment terms'),
     ...brandFields,
-  ], async ({ docTitle, identifier, date, sender, recipient, items, currency = 'USD', tax = 0, discount = 0, notes, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) => {
+  ], async ({ docTitle, identifier, date, sender, recipient, items, currency = 'USD', tax = 0, discount = 0, notes, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
     if (discount > 100) throw new Error('Discount must be at most 100%.');
     const rows = await readItemList(items, priced), name = (docTitle || '').trim() || title;
     const { blocks, totals } = documentBlocks({ title: name, number: [identifier && '#' + identifier, date].filter(Boolean).join(' · '), headerText, sender, recipient, notes, items: rows, priced, currency, discount, tax });
     let note;
-    const pdf = await documentPDF(blocks, { title: name, brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }), warn: message => { note = message; } });
+    const pdf = await documentPDF(blocks, { title: name, brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }), warn: message => { note = message; }, signal });
     return { ...(note ? { note } : {}), stats: { Items: rows.length, ...(priced ? { Total: moneyText(totals.total, currency) } : {}) }, files: [download(id + '.pdf', pdf, 'application/pdf')] };
   }, { action: 'Create PDF' });
 }
@@ -327,7 +328,7 @@ tools['late-fee-calculator'] = tool('Estimate late fees and interest on an overd
   const fee = mode === 'Daily compounding' ? moneyUnits('USD', [compounded]) : moneyUnits('USD', [amount, overdue, rate], 36500n);
   return { stats: { 'Days charged': overdue, 'Late fee': fromUnits(fee, 2), Total: fromUnits(moneyUnits('USD', [amount]) + fee, 2), 'Fee text': `${moneyText(fee, 'USD')} at ${rate}% per year` } };
 });
-tools['recurring-invoice-pack'] = tool('Generate a run of monthly invoices as PDFs in a ZIP.', [field('docTitle', 'Document title (blank for Invoice)'), text('sender', 'From'), text('recipient', 'Bill to', 'Example client'), text('description', 'Monthly service', 'Hosting and maintenance'), num('amount', 'Monthly amount', 150), num('tax', 'Tax (%)', 0), freshField('startMonth', 'Start month (YYYY-MM)', () => localDate().slice(0, 7)), num('count', 'Invoices to generate', 6, 1), choice('currency', 'Currency', CURRENCIES), field('prefix', 'Invoice prefix', 'INV'), ...brandFields], async ({ docTitle, sender, recipient, description, amount, tax, startMonth, count, currency, prefix, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }) => {
+tools['recurring-invoice-pack'] = tool('Generate a run of monthly invoices as PDFs in a ZIP.', [field('docTitle', 'Document title (blank for Invoice)'), text('sender', 'From'), text('recipient', 'Bill to', 'Example client'), text('description', 'Monthly service', 'Hosting and maintenance'), num('amount', 'Monthly amount', 150), num('tax', 'Tax (%)', 0), freshField('startMonth', 'Start month (YYYY-MM)', () => localDate().slice(0, 7)), num('count', 'Invoices to generate', 6, 1), choice('currency', 'Currency', CURRENCIES), field('prefix', 'Invoice prefix', 'INV'), ...brandFields], async ({ docTitle, sender, recipient, description, amount, tax, startMonth, count, currency, prefix, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
   const [, startYear, startMo] = /^\s*(\d{4})-(0?[1-9]|1[0-2])(?:-\d{1,2})?\s*$/.exec(startMonth) || [];
   if (!startYear) throw new Error('Start month must look like 2026-01.');
   const brand = await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent });
@@ -337,7 +338,7 @@ tools['recurring-invoice-pack'] = tool('Generate a run of monthly invoices as PD
   for (let index = 0; index < count; index++) {
     const label = localDate(new Date(startYear, startMo - 1 + index, 1)).slice(0, 7), name = `${prefix}-${label}`;
     const { blocks, totals } = documentBlocks({ title, number: `${name} · ${label}-01`, headerText, sender, recipient, items: [{ description, quantity: 1, price: amount }], currency, tax });
-    const pdf = await documentPDF(blocks, { title: name, brand, warn: message => { note = message; } });
+    const pdf = await documentPDF(blocks, { title: name, brand, warn: message => { note = message; }, signal });
     items.push({ name: fileName(name + '.pdf'), blob: new Blob([pdf], { type: 'application/pdf' }) });
     packTotal += totals.total;
   }
@@ -433,11 +434,11 @@ tools['billable-report'] = tool('Summarize billable time by client from a Client
     table: { headers: names, rows: summary.map(row => [row.name, row.entries, row.hours, moneyText(row.amount, currency)]) }, files: [download('billable-summary.csv', csv, 'text/csv')],
   };
 });
-tools['address-labels'] = tool('Lay out address blocks on a printable label sheet (3 x 10 per Letter page).', [text('input', 'Addresses, blocks separated by blank lines', 'Ada Lovelace\n12 Analytical Way\nLondon\n\nLin Tech\nPO Box 4\nOslo'), field('footerText', 'Footer text (optional)')], async ({ input, footerText }) => {
+tools['address-labels'] = tool('Lay out address blocks on a printable label sheet (3 x 10 per Letter page).', [text('input', 'Addresses, blocks separated by blank lines', 'Ada Lovelace\n12 Analytical Way\nLondon\n\nLin Tech\nPO Box 4\nOslo'), field('footerText', 'Footer text (optional)')], async ({ input, footerText }, { signal } = {}) => {
   const { PDFDocument, rgb } = await import('pdf-lib');
   const addresses = splitLines(input).map(line => line.trim()).join('\n').split(/\n{2,}/).map(block => block.trim()).filter(Boolean);
   if (!addresses.length) throw new Error('Enter at least one address block.');
-  const doc = await PDFDocument.create(), breathe = breather();
+  const doc = await PDFDocument.create(), breathe = breather(signal);
   const type = await pdfText(doc, { regular: [addresses, footerText] });
   const { regular } = type;
   const pageWidth = 612, pageHeight = 792, marginX = 36, marginTop = 36, perPage = 30;
@@ -470,10 +471,10 @@ tools['invoice-hours'] = tool('Turn billable hours, an hourly rate and tax into 
   num('hours', 'Hours', 25), num('rate', 'Hourly rate', 80), num('tax', 'Tax (%)', 0),
   choice('currency', 'Currency', CURRENCIES), text('notes', 'Notes or payment terms'),
   ...brandFields,
-], async ({ description, hours, rate, ...values }) => {
+], async ({ description, hours, rate, ...values }, context) => {
   const { default: Papa } = await import('papaparse');
   const items = Papa.unparse([[description, hours, rate]]);
-  const invoice = await tools['invoice-generator'].run({ ...values, discount: 0, items });
+  const invoice = await tools['invoice-generator'].run({ ...values, discount: 0, items }, context);
   invoice.files[0].name = 'timesheet-invoice.pdf';
   return invoice;
 }, { action: 'Create PDF' });
@@ -512,9 +513,35 @@ function listStyle(node) {
 }
 // The marker of an item from a Word file, without those of the lists inside it.
 const wordLabel = item => [...item.childNodes].filter(node => !/^[OU]L$/.test(node.nodeName)).map(node => node.textContent).join('').match(wordMarker);
+// What the page itself does not show. Rules in stylesheets are not read.
+const isHidden = node => node.hasAttribute('hidden') && node.getAttribute('hidden').toLowerCase() !== 'until-found' || node.style?.display === 'none' || node.tagName === 'DIALOG' && !node.hasAttribute('open')
+  || node.tagName === 'NOSCRIPT' || node.style?.visibility === 'collapse' && /^T(?:R|BODY|HEAD|FOOT)$/.test(node.tagName);
+const holdsMore = node => /\S/.test(node.textContent) || Boolean(node.querySelector('img'));
+// Elements with "visibility: hidden" keep their place, so a table keeps its columns and a list its numbers, but everything
+// in them goes, except for parts that are visible again. `left` counts them.
+function blankInvisible(body, left) {
+  const done = new Set(), blank = node => {
+    done.add(node);
+    if (/^(?:IMG|INPUT|TEXTAREA)$/.test(node.tagName)) { node.remove(); return node.tagName !== 'INPUT'; }
+    if (node.tagName === 'LI') node.style.listStyleType = 'none';
+    let gone = false;
+    for (const child of [...node.childNodes]) {
+      if (child.nodeType === 3) { gone ||= /\S/.test(child.data); child.data = child.data && ' '; }
+      else if (child.nodeType === 1 && child.style?.visibility !== 'visible' && !isHidden(child)) gone = blank(child) || gone;
+    }
+    return gone;
+  };
+  for (const node of body.querySelectorAll('[style*="visibility" i]')) {
+    if (done.has(node) || !/^(?:hidden|collapse)$/.test(node.style?.visibility)) continue;
+    let outer = node;
+    while (outer && !isHidden(outer)) outer = outer.parentElement;
+    if (!outer && blank(node)) left.hidden++;
+  }
+  return body;
+}
 // Every item of a list with its marker, and how far to indent them. `word` is set for lists from a Word file.
 function listMarkers(list, word) {
-  const items = [...list.children].filter(item => item.tagName === 'LI');
+  const items = [...list.children].filter(item => item.tagName === 'LI' && !isHidden(item));
   const reversed = list.hasAttribute('reversed'), first = parseInt(list.getAttribute('start'), 10), usual = listStyle(list) || (list.tagName === 'OL' ? '1' : '•');
   let count = Number.isNaN(first) ? reversed ? items.length : 1 : first;
   let longest = 0;
@@ -548,15 +575,18 @@ function cellAlign(cell) {
   return align === 'right' || align === 'end' ? 'right' : align === 'center' ? 'center' : undefined;
 }
 // A table with its merged cells: every row lists its cells from left to right, each with the columns it covers.
-function tableBlock(node, spaces) {
+function tableBlock(node, spaces, left) {
   const rows = [], held = [], pictures = [];
   for (const row of node.rows) {
+    const outer = [row, row.parentNode].find(isHidden);
+    if (outer) { if (holdsMore(row)) left.hidden++; continue; }
     const cells = [];
     let at = 0;
     const holdOver = () => { while (held[at]?.rows > 0) { const { span } = held[at]; held[at].rows--; cells.push({ at, span, text: '' }); at += span; } };
     for (const item of row.cells) {
+      if (isHidden(item)) { if (holdsMore(item)) left.hidden++; continue; }
       holdOver();
-      const blocks = blocksIn(item, spaces), span = Math.min(1000, item.colSpan || 1);
+      const blocks = blocksIn(item, spaces, left), span = Math.min(1000, item.colSpan || 1);
       pictures.push(...blocks.filter(block => block.type === 'image'));
       cells.push({ at, span, text: blocksText(blocks), align: cellAlign(item), own: true });
       if (item.rowSpan !== 1) held[at] = { rows: item.rowSpan === 0 ? Infinity : item.rowSpan - 1, span };
@@ -587,8 +617,9 @@ const blocksText = blocks => blocks.map(block => block.type === 'image' ? null
   : block.type === 'table' ? [block.headers, ...block.rows].map(row => row.map(value => value?.text ?? value).filter(Boolean).join('  ')).join('\n')
   : ' '.repeat(Math.max(0, (block.depth || 0) - (block.marker ? 1 : 0)) * 2) + (block.marker ? block.marker + ' ' : '') + block.text).filter(text => text !== null).join('\n');
 // `spaces` keeps tabs and repeated spaces, which are visible in a Word document but not in a page.
-export const htmlBlocks = (markup, { spaces = false } = {}) => blocksIn(new DOMParser().parseFromString(markup, 'text/html').body, spaces);
-function blocksIn(root, spaces) {
+// `left` counts what the document does not get: pictures that are only linked, those of them without a description, and hidden parts.
+export const htmlBlocks = (markup, { spaces = false, left = { pictures: 0, nameless: 0, hidden: 0 } } = {}) => blocksIn(blankInvisible(new DOMParser().parseFromString(markup, 'text/html').body, left), spaces, left);
+function blocksIn(root, spaces, left) {
   const blocks = [];
   let inline = '', pictures = [], marker = '', style = {}, indent = 0, depth = 0;
   // Ends a paragraph: neighbouring text and inline elements become one block. Pictures inside a sentence follow it.
@@ -623,12 +654,18 @@ function blocksIn(root, spaces) {
     if (node.nodeType !== 1) return;
     const tag = node.tagName.toUpperCase(), block = startsLine(node, tag);
     if (['SCRIPT', 'STYLE', 'TEMPLATE'].includes(tag)) return;
+    if (isHidden(node)) { if (holdsMore(node)) left.hidden++; return; }
     if (tag === 'BR') { inline += '\v'; return; }
     if (tag === 'IMG') {
       const source = node.getAttribute('src') || '';
       if (block && (pending() || pictures.length)) flush();
       inline += '\x1f';
-      if (!/^data:image\//i.test(source)) return;
+      if (!/^data:image\//i.test(source)) {
+        const description = node.getAttribute('alt')?.trim();
+        left.pictures++;
+        if (description) inline += description + '\x1f'; else left.nameless++;
+        return;
+      }
       const width = pictureSize(node, 'width'), height = pictureSize(node, 'height');
       const picture = { type: 'image', source, ...(width ? { width } : {}), ...(height ? { height } : {}) };
       if (pending() || marker) pictures.push(picture); else blocks.push(picture);
@@ -645,13 +682,13 @@ function blocksIn(root, spaces) {
     if (pending() || pictures.length || marker && ['UL', 'OL', 'MENU', 'TABLE', 'TEXTAREA', 'HR', ...preTags].includes(tag)) flush();
     inline = '';
     if (tag === 'TABLE') {
-      if (node.caption) within({}, () => children(node.caption));
-      blocks.push(...tableBlock(node, spaces));
+      if (node.caption) within({}, () => visit(node.caption));
+      blocks.push(...tableBlock(node, spaces, left));
     } else if (tag === 'TEXTAREA') {
       const text = node.defaultValue.replace(/\s+$/, '');
       if (text) blocks.push({ ...(usesColumns(text) ? { type: 'code' } : {}), text, ...(indent ? { indent, depth } : {}) });
     } else if (preTags.includes(tag)) {
-      const text = [...node.childNodes].map(function read(child) { return child.nodeType === 3 ? child.data : child.nodeName === 'BR' ? '\n' : [...child.childNodes].map(read).join(''); }).join('').replace(/\s+$/, '');
+      const text = [...node.childNodes].map(function read(child) { return child.nodeType === 3 ? child.data : child.nodeName === 'BR' ? '\n' : child.nodeType !== 1 ? '' : isHidden(child) ? (holdsMore(child) && left.hidden++, '') : [...child.childNodes].map(read).join(''); }).join('').replace(/\s+$/, '');
       // In a Word document, lines in a typewriter font that are not lined up stay ordinary paragraphs.
       if (spaces && !usesColumns(text)) blocks.push(...text.split('\n').filter(line => line.trim()).map(line => ({ text: line.trim(), ...(indent ? { indent, depth } : {}) })));
       else if (text) blocks.push({ type: 'code', text, ...(indent ? { indent, depth } : {}) });
@@ -725,9 +762,9 @@ const documentTypes = {
 };
 for (const [id, [format, mime]] of Object.entries(documentTypes)) {
   const office = format === 'DOCX' || format === 'PPTX';
-  tools[id] = tool(`Convert local ${format} content to a paginated PDF.`, [...(office ? [] : [text('input', format)]), files(mime, false, 'Open ' + format + ' file'), paper, field('title', 'Document title (optional)'), ...brandFields], async ({ input, files, paper, title, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
+  tools[id] = tool(`Convert local ${format} content to a paginated PDF.`, [...(office ? [] : [text('input', format)]), files(mime, false, 'Open ' + format + ' file'), paper, field('title', 'Document title (optional)'), ...brandFields], (office ? run => run : withFileText)(async ({ input, files, paper, title, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
     let blocks, note;
-    const file = files[0];
+    const file = files[0], left = { pictures: 0, nameless: 0, hidden: 0 };
     if (format === 'DOCX') {
       const { default: mammoth } = await import('mammoth/mammoth.browser.js');
       const { bytes, failed } = await numberWordLists(requireFile(files, 'DOCX'));
@@ -749,16 +786,18 @@ for (const [id, [format, mime]] of Object.entries(documentTypes)) {
       } finally { await reader.close(); }
       note = 'This export preserves slide order and text using a simple layout. Artwork and presentation effects require a desktop presentation app.';
     } else {
-      const source = file ? await file.text() : input;
-      if (!source.trim()) throw new Error('Enter content or choose a file.');
-      blocks = format === 'Text' ? [{ text: source, ...(usesColumns(source) ? { type: 'code' } : {}) }] : htmlBlocks(format === 'Markdown' ? await showMarkdown(source) : source);
-      if (format === 'HTML') note = 'This export uses the document structure and supported embedded images. Stylesheets and scripts are excluded.';
+      if (!input.trim()) throw new Error('Enter content or choose a file.');
+      blocks = format === 'Text' ? [{ text: input, ...(usesColumns(input) ? { type: 'code' } : {}) }] : htmlBlocks(format === 'Markdown' ? await showMarkdown(input) : input, { left });
+      const { pictures, nameless, hidden } = left, one = pictures === 1;
+      note = [format === 'HTML' && 'This export uses the document structure and supported embedded images. Stylesheets and scripts are excluded.',
+        pictures && `${one ? '1 picture is' : pictures + ' pictures are'} only linked and not part of the file. ${nameless === pictures ? `${one ? 'It has' : 'They have'} no description and ${one ? 'was' : 'were'} left out.` : `The PDF shows ${one ? 'its description' : 'their descriptions'} instead.${nameless ? ` ${nameless} without one ${nameless === 1 ? 'was' : 'were'} left out.` : ''}`}`,
+        hidden && `${hidden === 1 ? '1 part' : hidden + ' parts'} that the page hides ${hidden === 1 ? 'was' : 'were'} left out.`].filter(Boolean).join(' ');
     }
-    if (!blocks.length) throw new Error('There was no readable content to export.');
+    if (!blocks.length) throw new Error(left.hidden ? 'The page hides all of its text, so there is nothing to export.' : 'There was no readable content to export.');
     const heading = title.trim();
     if (heading) blocks.unshift({ type: 'heading', text: heading, size: 30 });
     if ((headerText || '').trim()) blocks.splice(heading ? 1 : 0, 0, { text: headerText.trim(), type: 'muted' });
     const pdf = await documentPDF(blocks, { paper, title: heading, landscape: format === 'PPTX', brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }), warn: message => { note = [note, message].filter(Boolean).join(' '); }, signal });
     return { ...(note ? { note } : {}), files: [download((file ? basename(file.name) : 'document') + '.pdf', pdf, 'application/pdf')] };
-  }, { action: 'Create PDF' });
+  }), { action: 'Create PDF' });
 }

@@ -981,7 +981,7 @@ export function mountDataStudio(host) {
   // ---- SQL, over a copy of the open sheet
   let sqlTable = {}, sqlRun = null, duck = null, loaded = null; // the engine and the columns that it has as the table
   // What a query with such a word leaves behind may be another table.
-  const CHANGES = /\b(?:alter|attach|begin|copy|create|delete|drop|insert|merge|set|truncate|update|use)\b/i;
+  const CHANGES = /\b(?:alter|attach|begin|copy|create|delete|drop|execute|insert|merge|set|truncate|update|use)\b/i;
   const sqlColumns = () => {
     if (sqlTable.rows !== rows || sqlTable.headers !== headers) { const own = calc(); sqlTable = { rows, headers, columns: sheetColumns(headers, own.column, own.shown) }; }
     return sqlTable.columns;
@@ -1017,7 +1017,7 @@ export function mountDataStudio(host) {
       const { cellText, duckProblem, keepDuckDB, loadTable } = await import('./shared/duck-tables.js');
       explain = duckProblem;
       duck ??= keepDuckDB();
-      const { headers: names, rows: found, more } = await duck.run(async (engine, isNew) => {
+      const { headers: names, rows: found, more, results } = await duck.run(async (engine, isNew) => {
         if (isNew || loaded !== columns) {
           loaded = null;
           try { await loadTable(engine, columns, source[0].length, { again: !isNew }); } catch (error) { duck.close(); throw error; }
@@ -1026,7 +1026,7 @@ export function mountDataStudio(host) {
         say('Running the query…');
         return engine.read(query, limit);
       }, { signal: run.signal, seconds: 600, late: 'The query was still running after 10 minutes and was stopped.' });
-      const texts = resultTexts(names, found, columns, cellText), cut = more ? ' Only the first 1,000,000 rows were read. Add LIMIT to the query to choose others.' : '';
+      const texts = resultTexts(names, found, columns, cellText), cut = (more ? ' Only the first 1,000,000 rows were read. Add LIMIT to the query to choose others.' : '') + (results.length > 1 ? ` The query gave ${results.length} results, and this is the last one.` : '');
       print(`${texts.length} rows × ${names.length} columns\n` + previewText(names, found, texts));
       if (!$('[data-sql-replace]').checked) say(`SQL returned ${texts.length} rows. Grid unchanged; result shown in the SQL panel.${cut}`);
       else if (!names.length) say('The query returned no table. The grid stays as it is.');
@@ -1136,6 +1136,8 @@ export function mountDataStudio(host) {
   const loadXlsx = async (file, bytes) => {
     const { sheets: found, uncomputed } = await readWorkbook(bytes);
     if (closed) return;
+    const wide = found.find(({ rows, uneven }) => uneven && rows.length * extent(rows.map(row => row.length))[1] > 1e8);
+    if (wide) throw new Error(`The sheet ${wide.name} would have more than 100 million cells, because a value stands far to the right. Delete it in Excel or LibreOffice, or save the sheet as CSV with Spreadsheet Studio.`);
     const list = found.map(sheet => sheetFromRows(sheet.name, withoutOuterBlanks(sheet.rows)));
     addSheets(list, `Loaded ${file.name} — ${list.length} sheet${list.length === 1 ? '' : 's'}.` +
       (uncomputed ? ` Empty cells: ${uncomputed} formula${uncomputed === 1 ? ' was' : 's were'} saved without a result. Open the file in Excel or LibreOffice and save it again to get ${uncomputed === 1 ? 'it' : 'them'}.` : ''));

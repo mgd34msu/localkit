@@ -303,18 +303,33 @@ const nameBehind = named(`${NAMES}|${PLACE}|${CALLED}`), smallNameBehind = named
 // "+5:30", "+05" and "+10" are offsets too. "+5", "+1230" and "-1130" are only pointed out: no zone has the last two today.
 const shortOffset = new RegExp(`^${SPACE}?(\\+(?:\\d:(?:00|15|30|45)|(?:0\\d|1[0-4])(?!${SPACE}?[\\p{L}%])))(?![\\d:]|[ .-]?\\d)`, 'u');
 const oddOffset = new RegExp(`^${SPACE}?(?:\\+\\d(?!${SPACE}?[\\p{L}%])|\\+(?:\\d|1[0-4]):[0-5]\\d|[+\\u2212-](?:0\\d|1[0-4])[0-5]\\d)(?![\\d:]|[ .-]?\\d)`, 'u');
+// The length of a range from `start`, in minutes of the day, to a time such as "3:30". Without AM or PM it ends at the next
+// such time after the start: "2:00 PM – 3:30" and "9:00 – 5:00" are 90 minutes and 8 hours, "22:00 – 06:00" 8 hours.
+// "00:00 – 24:00" is the whole day and "00:00 – 12:00" half of it. `shift` is how many minutes the clocks at the end are ahead.
+function rangeLength(start, last, half, lastHalf, shift = 0) {
+  const [hours, rest] = [Math.floor(minutesOf(last) / 60), minutesOf(last) % 60], open = !lastHalf && hours > 0 && hours <= 12 && (half || start < 780);
+  const until = (lastHalf && hours <= 12 ? hours % 12 + (lastHalf === 'p' ? 12 : 0) : hours) * 60 + rest, day = open ? 720 : 1440, from = (start + shift + 2880) % 1440;
+  return ((until - from) % day + day) % day || (until === from ? null : day);
+}
 const minutesOf = time => { const [hour, minute = 0] = time.split(':').map(Number); return hour * 60 + minute; };
 
+// The minutes of an offset such as "-05:00", "+5" or "UTC".
+function offsetMinutes(zone) {
+  const [, sign, hours = 0, minutes = 0] = /^([+-])(\d\d?):?(\d\d)?$/.exec(zone) || [];
+  return (sign === '-' ? -1 : 1) * (Number(hours) * 60 + Number(minutes));
+}
+
 // Reads the time behind a date that ends at the given place. written is the time and the zone that findDates()
-// took along. Gives { end, clock: [hour, minute, second] or null, zone, foreign, twofold }: where the text of the time ends,
-// "Z", "UTC" or an offset such as "-05:00", whether a zone was found that has no known offset, and whether the offset
-// could also be the end of a time range.
+// took along. Gives { end, clock: [hour, minute, second] or null, minutes, zone, foreign, twofold, endless }: where the text of the
+// time ends, the length of a time range, "Z", "UTC" or an offset such as "-05:00", whether a zone was found that has no known offset, and whether the offset
+// could also be the end of a time range. endless says that a range has no length, because its ends stand in different zones
+// and not both offsets are known.
 function readTime(all, end, written) {
   const behind = pattern => pattern.exec(all.slice(end, end + 40));
   const next = pattern => { const match = behind(pattern); end += match?.[0].length ?? 0; return match; };
   const time = (written || next(timeBehind))?.[1];
   if (!time) return { end, clock: null, zone: '' };
-  let [hour, minute = 0, second = 0] = time.split(':').map(part => Math.floor(part)), zone = written?.[2] || '', foreign = false, twofold = false;
+  let [hour, minute = 0, second = 0] = time.split(':').map(part => Math.floor(part)), zone = written?.[2] || '', foreign = false, twofold = false, minutes = null, half;
   // "10:30:00-11:30 AM", "10:30:00-11:30:00" and "10:30:00-11:30" are time ranges. No zone is 11:30 behind.
   if (/^-\d\d:\d\d$/.test(zone) && (!zoneBehind.test(zone) || behind(/^:\d/) || behind(halfBehind))) { end -= zone.length; zone = ''; }
   const readHalf = () => next(halfBehind)?.[1].toLowerCase();
@@ -344,7 +359,7 @@ function readTime(all, end, written) {
     return foreign ? '' : (hours < 0 ? '-0' : '+0') + Math.abs(hours);
   };
   if (!zone) {
-    const half = readHalf();
+    half = readHalf();
     hour = inHalf(hour, half);
     zone = readZone(half);
     const last = zone || foreign ? null : next(rangeBehind)?.[1];
@@ -355,27 +370,41 @@ function readTime(all, end, written) {
         hour = inHalf(hour, lastHalf);
         if (hour * 60 + minute > inHalf(lastHour, lastHalf) * 60 + minutesOf(last) % 60) hour = (hour + 12) % 24;
       }
+      minutes = rangeLength(hour * 60 + minute, last, half, lastHalf);
       zone = readZone(half || lastHalf, true);
     }
   }
-  if (/^(?:UTC|GMT)$/i.test(zone)) zone = next(offsetBehind)?.[0].trim().replace(/[\u2212\u2013]/, '-') || zone;
-  return { end, clock: [hour, minute, second], zone, foreign, twofold };
+  const withOffset = zone => /^(?:UTC|GMT)$/i.test(zone) && next(offsetBehind)?.[0].trim().replace(/[\u2212\u2013]/, '-') || zone;
+  zone = withOffset(zone);
+  let endless = false;
+  // "10:30 UTC - 11:30 UTC" and "10:30 UTC - 11:30 PST": a zone stands behind both times.
+  const last = minutes === null && !twofold && (zone || foreign) && behind(rangeBehind);
+  if (last) {
+    const known = [zone, foreign], back = end;
+    end += last[0].length;
+    foreign = false;
+    const lastHalf = readHalf(), before = end, own = withOffset(readZone(lastHalf, true));
+    if (own ? zone : !foreign || known[1] && all.slice(0, back).endsWith(all.slice(before, end).trim())) minutes = rangeLength(hour * 60 + minute, last[1], half, lastHalf, own ? offsetMinutes(own) - offsetMinutes(zone) : 0);
+    else endless = true;
+    [zone, foreign] = known;
+  }
+  return { end, clock: [hour, minute, second], minutes, zone, foreign, twofold, endless };
 }
 
 // Reads the dates that findDates() finds, with the time behind them. Each is { index, text, day: '2026-01-31',
-// time: '14:30:00' or null, instant }. A date with a time and a zone, such as 2026-01-05T14:30:00Z, has its moment as a
+// time: '14:30:00' or null, minutes: the length of a time range or null, instant }. A date with a time and a zone, such as 2026-01-05T14:30:00Z, has its moment as a
 // Date in instant.
 // 03/04/2026 is March 4, unless another date in the text, such as 31/12/2026, shows that the day comes first.
 // skipped lists the texts that no calendar has, such as 2026-02-30. unclear is one that can be read both ways, if any.
 // unzoned is one whose zone is left out of the time, such as 10:30 CET, and shifted one whose offset could also be the
-// end of a time range, such as 04:30 -05:00, if any.
+// end of a time range, such as 04:30 -05:00, if any. endless is a time range without a length, such as 10:30 UTC - 11:30 CET.
 export function readDates(all) {
   const found = findDates(all).map(entry => ({ ...entry, date: entry.text, short: /^(\d{1,2})[/-](\d{1,2})[/-](\d+)$/.exec(entry.text)?.slice(1).map(Number) }));
   const shorts = found.flatMap(entry => entry.short ? [entry.short] : []);
   const dayLeads = shorts.some(([a, b]) => a > 12 && b <= 12), monthLeads = shorts.some(([a, b]) => b > 12 && a <= 12);
   const dayFirst = dayLeads && !monthLeads;
   const dates = [], skipped = [];
-  let unzoned, shifted;
+  let unzoned, shifted, endless;
   for (const { index, date, short } of found) {
     let year, month, day;
     if (short) {
@@ -390,24 +419,23 @@ export function readDates(all) {
     }
     // findDates() takes the time and the zone along only where they are written the ISO way.
     const written = /^\d{4}-/.test(date) ? /^[T ](\d\d:\d\d(?::\d\d)?)(?:[.,]\d+)?\s*(.*)$/.exec(date.slice(10)) : null;
-    const { end, clock, zone, foreign, twofold } = readTime(all, index + date.length, written);
+    const { end, clock, minutes = null, zone, foreign, twofold, endless: isEndless } = readTime(all, index + date.length, written);
     const text = all.slice(index, end).trimEnd(), [hour, minute, second] = clock || [0, 0, 0];
     const dayExists = year > 0 && month >= 1 && month <= 12 && day >= 1 && day <= lastDay(year, month);
     if (!dayExists || hour > 23 || minute > 59 || second > 59) { skipped.push(text); continue; }
     const two = value => String(value).padStart(2, '0');
-    const entry = { index, text, day: `${String(year).padStart(4, '0')}-${two(month)}-${two(day)}`, time: clock && `${two(hour)}:${two(minute)}:${two(second)}`, instant: null };
+    const entry = { index, text, day: `${String(year).padStart(4, '0')}-${two(month)}-${two(day)}`, time: clock && `${two(hour)}:${two(minute)}:${two(second)}`, minutes, instant: null };
     if (zone) {
-      const [, sign, hours = 0, minutes = 0] = /^([+-])(\d\d?):?(\d\d)?$/.exec(zone) || [];
-      const shift = (sign === '-' ? -1 : 1) * (Number(hours) * 60 + Number(minutes));
-      entry.instant = new Date(Date.parse(`${entry.day}T${entry.time}Z`) - shift * 60000);
+      entry.instant = new Date(Date.parse(`${entry.day}T${entry.time}Z`) - offsetMinutes(zone) * 60000);
       if (!/^\d/.test(entry.instant.toISOString())) { skipped.push(text); continue; }
     }
     if (foreign) unzoned ??= text;
     if (twofold) shifted ??= text;
+    if (isEndless) endless ??= text;
     dates.push(entry);
   }
   const unclear = dayLeads === monthLeads ? found.find(({ short }) => short && short[0] <= 12 && short[1] <= 12 && short[0] !== short[1])?.text : undefined;
-  return { dates, skipped, unclear, unzoned, shifted };
+  return { dates, skipped, unclear, unzoned, shifted, endless };
 }
 
 // ---- Bank account, card and phone numbers ----

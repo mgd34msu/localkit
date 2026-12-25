@@ -81,18 +81,19 @@ tools['duckdb-explorer'] = tool('Query CSV, TSV, JSON and Parquet files with Duc
   progress?.('Loading the DuckDB engine…');
   const [{ cellText, duckProblem, loadFiles, withDuckDB }, { default: Papa }] = await Promise.all([import('../shared/duck-tables.js'), import('papaparse')]);
   const limit = 1000000;
-  const { names, notes, headers, rows, more } = await withDuckDB(async engine => {
+  const { names, notes, results } = await withDuckDB(async engine => {
     const loaded = await loadFiles(engine, [...chosen]);
     progress?.('Running query…');
     try { return { ...loaded, ...await engine.read(query.trim() || 'SELECT * FROM data LIMIT 100', limit) }; }
     catch (error) { throw new Error('DuckDB error: ' + duckProblem(error.message)); }
   }, { signal, seconds: 600, late: 'The query was still running after 10 minutes and was stopped.' });
-  const cells = rows.map(row => row.map(cellText));
-  if (more) notes.push('Only the first 1,000,000 rows of the result were read. Add LIMIT to the query to choose others.');
+  const tables = results.map(({ headers, rows }) => ({ headers, rows: rows.map(row => row.map(cellText)) })), { headers, rows: cells } = tables[0] || { headers: [], rows: [] };
+  if (results.some(({ more }) => more)) notes.push('Only the first 1,000,000 rows of the result were read. Add LIMIT to the query to choose others.');
+  if (tables.length > 1) notes.push(`The query gave ${tables.length} results. The table and the file hold the first one, and the text holds all of them.`);
   return {
-    stats: { Engine: 'DuckDB (WASM)', Tables: names.join(', '), 'Result rows': rows.length, Columns: headers.length },
-    table: headers.length ? { headers, rows: cells } : undefined, text: headers.length ? undefined : 'Statement executed with no result columns.',
-    files: rows.length ? [download('duckdb-result.csv', Papa.unparse([headers, ...cells], { newline: '\n' }) + '\n', 'text/csv')] : [], notes,
+    stats: { Engine: 'DuckDB (WASM)', Tables: names.join(', '), 'Result rows': cells.length, Columns: headers.length },
+    table: headers.length ? { headers, rows: cells } : undefined, text: tables.length > 1 ? tables.map(({ headers, rows }) => tableText(headers, rows)).join('\n\n') : headers.length ? undefined : 'Statement executed with no result columns.',
+    files: cells.length ? [download('duckdb-result.csv', Papa.unparse([headers, ...cells], { newline: '\n' }) + '\n', 'text/csv')] : [], notes,
   };
 });
 const sampleOpenApi = JSON.stringify({ openapi: '3.0.3', info: { title: 'Items API', version: '1.2.0' }, servers: [{ url: 'http://127.0.0.1:8080' }], paths: {

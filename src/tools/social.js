@@ -1,6 +1,7 @@
 import { text, field, files, number, choice, toggle, tool, download, asHex } from './schema.js';
 import { digest } from '../shared/crypto.js';
 import { readLocal, writeCalendar } from '../shared/ics.js';
+import { withFileText } from '../shared/decode.js';
 import { countCharacters, countWords } from '../shared/words.js';
 import { findHashtags, limitsUsed, smsInfo, splitThread } from '../shared/social-text.js';
 
@@ -42,9 +43,8 @@ tools['hashtag-analytics'] = tool('Rank hashtags by frequency in a block of soci
   const rows = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30).map(([tag, count]) => [tag, count]);
   return { stats: { Hashtags: tags.length, Unique: counts.size }, table: rows.length ? { headers: ['Hashtag', 'Count'], rows } : undefined, text: rows.length ? rows.map(([tag]) => tag).join(' ') : 'No hashtags were found.' };
 }, { live: true });
-tools['alt-text-checker'] = tool('Flag images with missing or empty alt text in an HTML file.', [text('input', 'HTML', '<img src="chart.png">\n<img src="logo.png" alt="LocalKit logo">\n<img src="photo.jpg" alt="">'), files('.html,.htm', false, 'Open HTML file')], async ({ input, files: chosen }) => {
-  const source = chosen?.[0] ? await chosen[0].text() : input;
-  const doc = new DOMParser().parseFromString(source, 'text/html');
+tools['alt-text-checker'] = tool('Flag images with missing or empty alt text in an HTML file.', [text('input', 'HTML', '<img src="chart.png">\n<img src="logo.png" alt="LocalKit logo">\n<img src="photo.jpg" alt="">'), files('.html,.htm', false, 'Open HTML file')], withFileText(async ({ input }) => {
+  const doc = new DOMParser().parseFromString(input, 'text/html');
   const images = [...doc.querySelectorAll('img')];
   if (!images.length) throw new Error('No <img> elements were found in this HTML.');
   const rows = images.map((image, index) => {
@@ -54,7 +54,7 @@ tools['alt-text-checker'] = tool('Flag images with missing or empty alt text in 
   });
   const problems = rows.filter(row => row[2] === 'Missing alt' || row[2] === 'Empty alt').length;
   return { stats: { Images: images.length, Problems: problems }, table: { headers: ['#', 'Source', 'Alt / status'], rows } };
-});
+}));
 const escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 tools['link-in-bio-generator'] = tool('Generate a single-file link-in-bio page.', [field('name', 'Name', 'Ada Lovelace'), field('handle', 'Handle', '@ada'), text('bio', 'Bio', 'Building offline tools.'), text('links', 'Links as Label | URL per line', 'Website | https://example.local\nCode | https://github.com/example'), field('accent', 'Accent color', '#7c5cff'), files('image/*,.png,.jpg,.jpeg,.webp,.svg', false, 'Avatar image (optional)', 'logoImage'), files('image/*,.png,.jpg,.jpeg,.webp', false, 'Background image (optional)', 'backgroundImage'), field('footerText', 'Footer text (optional)')], async ({ name, handle, bio, links, accent, logoImage, backgroundImage, footerText }) => {
   const accentValue = CSS.supports('color', accent) ? accent : '#7c5cff';

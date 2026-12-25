@@ -233,7 +233,7 @@ test('LK-527 the address tools agree with Python about good addresses', { skip: 
 
 test('LK-528 the HAR Viewer reads the chosen file under any name', async () => {
   const har = JSON.stringify({ log: { entries: [1, 2, 3].map((n) => ({ time: n, request: { method: 'GET', url: `https://mine.test/${n}` }, response: { status: 200 } })) } });
-  const file = (name, contents) => ({ name, text: async () => contents });
+  const file = (name, contents) => new File([contents], name);
   for (const name of ['capture.har', 'capture.txt', 'session.har.txt', 'capture']) assert.equal((await run('har-viewer', { files: [file(name, har)] })).stats.Requests, 3, name);
   await assert.rejects(run('har-viewer', { files: [file('notes.txt', 'hello')] }), /notes\.txt is not valid JSON/);
   await assert.rejects(run('har-viewer', { files: [file('empty.har', '')] }), /empty\.har/);

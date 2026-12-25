@@ -543,7 +543,9 @@ export const checks = [
         ['<svg viewBox="0 0 100 20"><style>text { fill: red }</style><text x="0">Jan</text><text x="30">Feb <tspan>28</tspan></text><text><tspan x="60">Mar</tspan><tspan x="60" dy="9">31</tspan></text></svg>', ['Jan', 'Feb 28', 'Mar', '31']],
         ['<div><button>Save</button><button>Cancel</button></div><p>Press <button>Save</button>, (<button>x</button>) or <button>Quit</button>.</p>', ['Save Cancel', 'Press Save, (x) or Quit.']],
         ['<textarea>line one\nline two</textarea><textarea>second</textarea>', ['line one', 'line two', 'second']],
-        ['<video>fallback</video><noscript>Enable</noscript>', ['fallback', 'Enable']],
+        ['<video>fallback</video><main>Enable</main>', ['fallback', 'Enable']],
+        // Pages show this only without JavaScript.
+        ['<p>before</p><noscript>Enable</noscript><p>after</p>', ['before', 'after']],
         ['<label>Name</label><input><label>City</label><select><option>Oslo</option><option>Bern</option></select>', ['Name City', 'Oslo', 'Bern']],
         ['<span style="display:block">One</span><span style="display:block">Two</span><div style="display:flex"><span>Total</span><span>$5</span></div>', ['One', 'Two', 'Total $5']],
         ['<div>H<sub>2</sub>O, <b>bo</b>ld and <a href="#">link</a>s</div>', ['H2O, bold and links']],

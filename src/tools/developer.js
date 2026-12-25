@@ -1,5 +1,6 @@
 import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, base64url, pretty, bytesOf, requireFile, randomInt, asSecret } from './schema.js';
 import { parseJSON, readYAMLStream } from '../shared/numbers.js';
+import { withFileText } from '../shared/decode.js';
 import { dataToJSON, joinNotes, leadingZeros, listNames, readYAMLValues, writeYAML } from '../shared/config-text.js';
 import { ansiText, curlStart, readCommand, shellPath, shellQuote, shellSingle, unquoted } from '../shared/quote.js';
 import { displayWidth, slug } from '../shared/words.js';
@@ -732,12 +733,11 @@ const sampleHar = JSON.stringify({ log: { version: '1.2', entries: [
   { startedDateTime: '2026-01-01T00:00:00Z', time: 42, request: { method: 'GET', url: 'https://example.local/api/items' }, response: { status: 200, content: { mimeType: 'application/json', size: 512 } } },
   { startedDateTime: '2026-01-01T00:00:01Z', time: 230, request: { method: 'POST', url: 'https://example.local/api/items' }, response: { status: 500, content: { mimeType: 'text/html', size: 96 } } },
 ] } }, null, 2);
-tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and timings, filterable by text.', [asSecret(text('input', 'HAR JSON', sampleHar)), files('.har,.json', false, 'Open HAR file'), field('filter', 'URL contains (optional)'), toggle('errorsOnly', 'Errors only (4xx and 5xx)')], async ({ input, files: chosen, filter, errorsOnly }) => {
+tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and timings, filterable by text.', [asSecret(text('input', 'HAR JSON', sampleHar)), files('.har,.json', false, 'Open HAR file'), field('filter', 'URL contains (optional)'), toggle('errorsOnly', 'Errors only (4xx and 5xx)')], withFileText(async ({ input, files: chosen, filter, errorsOnly }) => {
   const file = chosen?.[0];
   // A chosen file is read whatever it is called, so that the figures never belong to the sample instead.
-  const source = file ? await file.text() : input;
   let doc;
-  try { doc = JSON.parse(source); } catch { throw new Error(`${file ? file.name : 'The input'} is not valid JSON. Export a HAR file from your browser developer tools.`); }
+  try { doc = JSON.parse(input); } catch { throw new Error(`${file ? file.name : 'The input'} is not valid JSON. Export a HAR file from your browser developer tools.`); }
   const entries = doc?.log?.entries;
   if (!Array.isArray(entries)) throw new Error('No log.entries array was found. This does not look like a HAR file.');
   if (entries.some(entry => !entry || typeof entry !== 'object')) throw new Error('log.entries holds something that is not a request. This does not look like a HAR file.');
@@ -749,7 +749,7 @@ tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and ti
   }).filter(([, url, status]) => (!filter || url.toLowerCase().includes(filter.toLowerCase())) && (!errorsOnly || Number(status) >= 400));
   const totalTime = entries.reduce((sum, entry) => sum + (entry.time || 0), 0);
   return { stats: { Requests: entries.length, Shown: rows.length, Errors: entries.filter(entry => entry.response?.status >= 400).length, 'Total time (ms)': Math.round(totalTime) }, table: { headers: ['Method', 'URL', 'Status', 'Type', 'Size', 'Time ms'], rows } };
-});
+}));
 tools['cookie-inspector'] = tool('Parse Set-Cookie lines and audit security attributes.', [asSecret(text('input', 'Set-Cookie lines', 'session=abc123; Domain=example.local; Path=/; Secure; HttpOnly; SameSite=Lax\nprefs=dark; Path=/\nlegacy=1; Expires=Wed, 01 Jan 2020 00:00:00 GMT'))], ({ input }) => {
   const rows = [], issues = [];
   let headers = false, body = false;

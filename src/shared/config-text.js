@@ -156,7 +156,8 @@ export async function writeYAML(data, { indent = 2 } = {}) {
   const { Document, visit } = await import('yaml');
   const written = mapNumbers(data, value => value instanceof ExactNumber || typeof value === 'number' && /^[^.]*e/.test(value) ? new YAMLText(yamlDecimal(value)) : value);
   const document = new Document(written, { customTags: tags => [textTag, ...tags, 'binary'], compat: 'yaml-1.1' });
-  visit(document, { Scalar(_, node) { if (typeof node.value === 'string' && needsQuotes(node.value)) node.type = 'QUOTE_DOUBLE'; } });
+  // Lines of a text that is the whole document would stand without indentation, which some readers refuse.
+  visit(document, { Scalar(key, node) { if (typeof node.value === 'string' && (needsQuotes(node.value) || key === null && /[\r\n]/.test(node.value))) node.type = 'QUOTE_DOUBLE'; } });
   return document.toString({ indent }).replace(NOT_PRINTED, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
@@ -258,7 +259,7 @@ const jsonNumber = text => new ExactNumber(text.replace(/^\+/, '').replace(/^(-?
 // Times with more digits than the milliseconds of a Date, and decimals with more digits than a Number holds, both in
 // the place of a value and outside texts and comments.
 const LONG_TIME = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?<![\w-])(\d{4}-\d\d-\d\d[Tt ])?(\d\d:\d\d:\d\d\.\d{4,})([Zz]|[+-]\d\d:\d\d)?/g;
-const LONG_DECIMAL = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?=[+-]?\d)(?<=[=[,]\s*)[+-]?\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?![\w.:+-])(?!\s*=)/g;
+const LONG_DECIMAL = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?=[+-]?\d)(?<=[=[,](?:\s|#[^\n]*\n)*)[+-]?\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?![\w.:+-])(?!\s*=)/g;
 // Reads TOML with whole numbers as BigInt. Times and decimals that JavaScript would cut short are ExactNumber.
 export async function readTOML(input) {
   const { parse } = await import('smol-toml'), options = { integersAsBigInt: true }, parsed = parse(input, options);

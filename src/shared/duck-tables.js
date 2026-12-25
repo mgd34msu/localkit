@@ -7,6 +7,7 @@ import { uniqueNames } from './file-names.js';
 import { decimalText } from './binary-records.js';
 import { needFiles } from './loading.js';
 import { ExactNumber, isNested, stringifyJSON } from './numbers.js';
+import { readSeparated, writeDelimited } from './delimited.js';
 import { columnNames, jsonRecords, recordTable, tableName } from './table-files.js';
 
 const identifier = name => '"' + name.replaceAll('"', '""') + '"';
@@ -22,15 +23,43 @@ const dateText = (date, type) => {
   const text = date.toISOString().replace('T', ' ');
   return type.sql === 'DATE' ? text.slice(0, text.indexOf(' ')) : text.replace('Z', '');
 };
-/** A value as the text that DuckDB turns back into it with a cast. */
-export function valueText(value, type) {
-  const inside = (item, inner) => item === null || item === undefined ? 'NULL' : inner.sql ? quoted(valueText(item, inner)) : valueText(item, inner);
+/** A value as the text that DuckDB turns back into it with a cast. `spell` changes the texts inside of lists and objects. */
+export function valueText(value, type, spell = text => text) {
+  const inside = (item, inner) => item === null || item === undefined ? 'NULL' : inner.sql ? quoted(inner === TEXT ? spell(valueText(item, inner)) : valueText(item, inner)) : valueText(item, inner, spell);
   if (type.list) return `[${Array.from(value, item => inside(item, type.list)).join(', ')}]`;
   if (type.map) return `{${Array.from(value, ([key, item]) => `${inside(key, type.map[0])}=${inside(item, type.map[1])}`).join(', ')}}`;
-  if (type.struct) return `{${type.struct.map(([name, inner]) => `${quoted(name)}: ${inside(value[name], inner)}`).join(', ')}}`;
+  if (type.struct) return `{${type.struct.map(([name, inner]) => `${quoted(spell(name))}: ${inside(value[name], inner)}`).join(', ')}}`;
   if (value instanceof Date) return type === TEXT ? value.toISOString() : dateText(value, type);
   if (value instanceof Uint8Array) return Array.from(value, byte => '\\x' + byte.toString(16).padStart(2, '0')).join('');
   return typeof value === 'object' && !(value instanceof ExactNumber) ? stringifyJSON(value instanceof Map ? Object.fromEntries(value) : value) : String(value);
+}
+
+// The cast loses its place at brackets and quotes in the texts of nested values. So they travel as characters for private
+// use that the column does not have, and `restored` is the SQL that puts them back after the cast.
+const SIGNS = '{}[]()\'"\\', anySign = /[{}[\]()'"\\]/, everySign = /[{}[\]()'"\\]/g, isPrivate = /[\ue000-\uf8ff]/g;
+const renamedFields = (type, spell) => type.list ? { list: renamedFields(type.list, spell) } : type.map ? { map: type.map.map(part => renamedFields(part, spell)) }
+  : type.struct ? { struct: type.struct.map(([name, inner]) => [spell(name), renamedFields(inner, spell)]) } : type;
+function restored(value, type, spell, marks, depth = 0) {
+  const inner = (item, part) => restored(item, part, spell, marks, depth + 1), whole = sql => `CASE WHEN ${value} IS NULL THEN NULL ELSE ${sql} END`;
+  if (type.list) return `list_transform(${value}, lambda x${depth}: ${inner('x' + depth, type.list)})`;
+  if (type.map) return whole(`map_from_entries(list_transform(map_entries(${value}), lambda x${depth}: struct_pack(key := ${inner(`x${depth}.key`, type.map[0])}, value := ${inner(`x${depth}.value`, type.map[1])})))`);
+  if (type.struct) return whole(`struct_pack(${type.struct.map(([name, part]) => `${identifier(name)} := ${inner(`struct_extract(${value}, ${literal(spell(name))})`, part)}`).join(', ')})`);
+  return type === TEXT ? `translate(${value}, '${marks}', ${literal(SIGNS)})` : value;
+}
+// How the values of a column are written, and the SQL for the column `from`.
+function cellWriter({ type, values }) {
+  const plain = { write: value => valueText(value, type), cast: `CAST(from AS ${typeSql(type)})` };
+  if (type === TEXT) return { ...plain, cast: 'from' };
+  if (type.sql) return plain;
+  const taken = new Set();
+  let needed = false;
+  const look = text => { needed ||= anySign.test(text); for (const char of text.match(isPrivate) || []) taken.add(char); return text; };
+  for (const value of values) if (value !== null && value !== undefined) valueText(value, type, look);
+  if (!needed) return plain;
+  const free = [];
+  for (let code = 0xe000; free.length < SIGNS.length && code < 0xf900; code++) if (!taken.has(String.fromCharCode(code))) free.push(String.fromCharCode(code));
+  const spell = text => text.replace(everySign, char => free[SIGNS.indexOf(char)]);
+  return { write: value => valueText(value, type, spell), cast: `CAST(from AS ${typeSql(renamedFields(type, spell))})`, restore: value => restored(value, type, spell, free.join('')) };
 }
 
 // The kind of one JSON value. null stands for a type that is not known yet.
@@ -110,21 +139,20 @@ function nullMark(columns) {
   return mark;
 }
 /** Columns [{ name, type, values }] as CSV text and the SELECT that reads it. `file` is the name it gets in DuckDB. */
-export function tableText(columns, count, file, mark = nullMark(columns)) {
-  const rows = [];
+export function tableText(columns, count, file) {
+  const rows = [], mark = nullMark(columns), writers = columns.map(cellWriter), casts = writers.map(({ cast }, i) => cast.replace('from', 'c' + i));
   let longest = 0;
   for (let i = 0; i < count; i++) {
-    const row = columns.map(({ type, values }) => values[i] === null || values[i] === undefined ? mark : `"${valueText(values[i], type).replaceAll('"', '""')}"`).join(',');
+    const row = columns.map(({ values }, at) => values[i] === null || values[i] === undefined ? mark : `"${writers[at].write(values[i]).replaceAll('"', '""')}"`).join(',');
     longest = Math.max(longest, row.length);
     rows.push(row + '\n');
   }
-  const list = columns.map(({ name, type }, i) => type === TEXT ? `c${i} AS ${identifier(name)}` : `CAST(c${i} AS ${typeSql(type)}) AS ${identifier(name)}`).join(', ');
+  // Each cast is written once, although restore() names its value many times.
+  const inner = casts.map((cast, i) => `${cast} AS c${i}`).join(', '), list = columns.map(({ name }, i) => `${writers[i].restore?.('c' + i) ?? 'c' + i} AS ${identifier(name)}`).join(', ');
   const fields = columns.map((_, i) => `'c${i}': 'VARCHAR'`).join(', ');
-  return {
-    text: rows.join(''), mark,
-    // A character has at most 3 bytes for each unit of a JavaScript string.
-    select: `SELECT ${list} FROM read_csv(${literal(file)}, auto_detect=false, header=false, delim=',', quote='"', escape='"', new_line='\\n', nullstr='${mark}', max_line_size=${Math.max(2097152, longest * 3 + 16)}, columns={${fields}})`,
-  };
+  // A character has at most 3 bytes for each unit of a JavaScript string.
+  const from = `FROM read_csv(${literal(file)}, auto_detect=false, header=false, delim=',', quote='"', escape='"', new_line='\\n', nullstr='${mark}', max_line_size=${Math.max(2097152, longest * 3 + 16)}, columns={${fields}})`;
+  return { text: rows.join(''), from, casts, select: `SELECT ${list} FROM (SELECT ${inner} ${from})` };
 }
 const hasZone = type => Boolean(type.zone || [type.list, ...type.map || [], ...(type.struct || []).map(([, inner]) => inner)].some(inner => inner && hasZone(inner)));
 function inUTC(columns) {
@@ -144,20 +172,97 @@ async function readFile(file) {
   return { count: rows.length, columns, notes: [encodingNote(found)].filter(Boolean) };
 }
 // The SELECT for a CSV file with the settings that DuckDB finds. Among decimals, whole numbers with many digits would
-// be rounded, so such a column becomes HUGEINT, or text when it also has other numbers.
-async function csvSource(query, file) {
+// be rounded, so such a column becomes HUGEINT, or text when it also has other numbers. `known` are settings as SQL.
+async function csvSource(query, file, known = '') {
   const [[delimiter, quote, escape, lineEnd, comment, skipped, header, dates, times, names, types]] = (await query(`SELECT Delimiter, Quote, Escape, NewLineDelimiter, Comment, SkipRows, HasHeader, DateFormat, TimestampFormat,
-    Columns.list_transform(c -> c.name), Columns.list_transform(c -> c.type) FROM sniff_csv(${literal(file)}, sample_size=-1)`)).rows;
+    Columns.list_transform(c -> c.name), Columns.list_transform(c -> c.type) FROM sniff_csv(${literal(file)}, sample_size=-1${known})`)).rows;
   // The Prompt column of sniff_csv has all this as finished SQL, but with names that contain quotes it is not valid.
-  const found = Object.entries({ delim: delimiter, quote, escape, new_line: lineEnd, comment }).map(([name, value]) => `${name}=${literal(value === '(empty)' ? '' : value)}`);
-  for (const [name, value] of [['dateformat', dates], ['timestampformat', times]]) if (value) found.push(`${name}=${literal(value)}`);
-  const using = kinds => `FROM read_csv(${literal(file)}, auto_detect=false, ${found.join(', ')}, skip=${skipped}, header=${header}, columns={${names.map((name, i) => `${literal(name)}: ${literal(kinds[i])}`).join(', ')}})`;
+  const settings = Object.entries({ delim: delimiter, quote, escape, new_line: lineEnd, comment }).map(([name, value]) => `${name}=${literal(value === '(empty)' ? '' : value)}`);
+  for (const [name, value] of [['dateformat', dates], ['timestampformat', times]]) if (value) settings.push(`${name}=${literal(value)}`);
+  const using = kinds => `FROM read_csv(${literal(file)}, auto_detect=false, ${settings.join(', ')}, skip=${skipped}, header=${header}, columns={${names.map((name, i) => `${literal(name)}: ${literal(kinds[i])}`).join(', ')}})`;
   const decimals = names.flatMap((name, i) => types[i] === 'DOUBLE' ? [i] : []);
-  if (!decimals.length) return { from: using(types), skipped };
+  const found = { names, types, dates, times, skipped, header, delimiter, comment: comment === '(empty)' ? '' : comment };
+  if (!decimals.length) return { ...found, from: using(types) };
   const all = (i, pattern) => `regexp_full_match(trim(${identifier(names[i])}), '${pattern}')`;
   const [seen] = (await query(`SELECT ${decimals.map(i => `count(*) FILTER (${all(i, '[-+]?[0-9]{16,}')}) > 0, count(*) FILTER (NOT ${all(i, '-?[1-9][0-9]{0,37}|0')}) > 0`).join(', ')} ${using(names.map(() => 'VARCHAR'))}`)).rows;
   const kinds = types.map((type, i) => { const at = 2 * decimals.indexOf(i); return at < 0 || !seen[at] ? type : seen[at + 1] ? 'VARCHAR' : 'HUGEINT'; });
-  return { from: using(kinds), skipped };
+  return { ...found, types: kinds, from: using(kinds) };
+}
+// DuckDB finds no columns in a file whose rows differ in length or in their line ends, and it can take data for comments.
+// From the text of such a file this makes { notes, rows, separator } with the rows of its table. Without `rows`, what
+// DuckDB has found stays as it is. `source` is that, or undefined after an error.
+const SEPARATORS = { ',': 'commas', ';': 'semicolons', '\t': 'tabs', '|': 'vertical bars' };
+const lineCount = count => count === 1 ? '1 line' : count + ' lines';
+const leftOut = count => `DuckDB left out the first ${count === 1 ? 'line' : count + ' lines'}, because the columns differ from the lines below.`;
+const filled = rows => rows.filter(row => row.length);
+function ownRows(text, name, source) {
+  if (source?.comment) return commentRows(readSeparated(text, source.delimiter).rows, source);
+  const separator = /\.tsv$/i.test(name) ? '\t' : '', sampleAt = from => filled(readSeparated(text.slice(from, from + 65536), separator).rows);
+  const most = (rows, test) => rows.filter(test).length * 2 >= rows.length;
+  // The table begins with the first line that has several cells, if most lines below have several too. Above it can be a
+  // title. A sentence with a comma is no such line, unless a blank line stands in front of it.
+  // Where DuckDB has columns, but only below some lines that it skips, those lines are taken back if most rows are as long
+  // as the first one, if what comes behind them is no header, or if hardly any row is left below.
+  const skipping = source?.names.length > 1;
+  let start = 0;
+  for (let line = 0; skipping && line < source.skipped; line++) start = text.indexOf('\n', start) + 1;
+  const below = sampleAt(start).length, trusted = skipping && source.header && below > 1 && below * 2 >= source.skipped;
+  for (let from = 0, tries = 0; tries < 20; tries++) {
+    const blank = /^(?:[ \t]*\r?\n)+/.exec(text.slice(from, from + 1000))?.[0] || '', above = text.slice(0, from + blank.length).split('\n').length - 1;
+    if (skipping && above >= source.skipped) break;
+    const [head, ...rest] = sampleAt(from);
+    if (head?.length > 1 && rest.length && most(rest, row => trusted ? row.length === head.length : row.length > 1) && (!from || blank || !head.some((cell, i) => i && /^\s/.test(cell)))) {
+      const even = evenRows(readSeparated(text.slice(from), separator));
+      return from ? { ...even, notes: [leftOut(above), ...even.notes] } : even;
+    }
+    from = text.indexOf('\n', from) + 1;
+    if (!from) break;
+  }
+  if (skipping && below > 1) return { notes: [] };
+  const { rows, separator: used } = readSeparated(text, separator), all = filled(rows);
+  if (skipping || !source && all.every(row => row.length < 2)) return { notes: [], rows: filled(readSeparated(text, '\0').rows), separator: ',' };
+  if (!source) return { notes: [] };
+  const apart = row => row.length > 1 && row.some((cell, i) => i && /^\S/.test(cell)), [head = [], ...rest] = all, count = rest.filter(apart).length;
+  if (!apart(head) && (!count || count * 2 < rest.length)) return { notes: [] };
+  return { notes: [`DuckDB found only one column, although ${apart(head) ? 'the first line holds' : count === 1 ? '1 line holds' : count + ' lines hold'} ${SEPARATORS[used]}. To get columns, give every line as many ${SEPARATORS[used]} as the first one.`] };
+}
+// Fills short rows. Cells beyond the first row get columns of their own, if a table with them is not far too large.
+function evenRows({ rows: read, separator }) {
+  const rows = filled(read), [head] = rows, width = rows.reduce((most, row) => Math.max(most, row.length), 0);
+  if (width - head.length > 1000 || rows.reduce((sum, row) => sum + width - row.length, 0) > 2e7) throw new Error(`One row has ${width.toLocaleString('en')} cells, and the first one ${head.length.toLocaleString('en')}. Shorten the long row, so that every row has as many cells as the first one.`);
+  const count = test => rows.filter(test).length, short = count(row => row.length < head.length), long = count(row => row.length > head.length);
+  const notes = [[short, 'fewer', 'The missing cells are empty.'], [long, 'more', 'The extra cells are in columns of their own.']].filter(([number]) => number)
+    .map(([number, amount, result]) => `${number === 1 ? '1 row has' : number + ' rows have'} ${amount} cells than the first one. ${result}`);
+  return { notes, rows: rows.map(row => [...row, ...Array(width - row.length).fill('')]), separator, extra: width - head.length };
+}
+// DuckDB takes # for the start of a comment when that gives columns. If a row that starts with it has all the cells of the
+// table, or the sign stands inside of a cell, it is data. Then only the lines above the table and lines such as "# note"
+// with another number of cells are comments.
+function commentRows(rows, { comment, names }) {
+  const starts = row => row[0]?.startsWith(comment), first = rows.findIndex(row => row.length && !starts(row));
+  let from = Math.max(first, 0);
+  while (from && rows[from - 1].length === rows[first].length && !/^.\s/.test(rows[from - 1][0])) from--;
+  const table = rows.slice(from), isData = table.some(row => starts(row) ? row.length === names.length : row.some(cell => cell.includes(comment)));
+  const isNote = (row, i) => starts(row) && (!isData || i < from || row.length !== names.length && /^.(?:\s|$)/.test(row[0]));
+  const count = rows.filter(isNote).length, even = isData ? evenRows({ rows: rows.filter((row, i) => !isNote(row, i)) }) : { notes: [] };
+  return { ...even, separator: ',', notes: [...count ? [`${lineCount(count)} starting with ${comment} ${count === 1 ? 'was' : 'were'} left out as ${count === 1 ? 'a comment' : 'comments'}.`] : [], ...even.notes] };
+}
+// Says how dates such as 02/01/2024 were read when all of them also fit another order.
+async function orderNotes(query, { names, types, dates, times, from }) {
+  const notes = [], words = { d: 'day', m: 'month', y: 'year' };
+  for (const [format, kind] of [[dates, 'DATE'], [times, 'TIMESTAMP']]) {
+    // With points the day comes first everywhere. Four digits in front are a year.
+    const [, first, sign, second, third] = /^%([dmy])([/-])%([dm])\2%([dmyY])/.exec(format || '') || [], own = names.filter((_, i) => types[i].startsWith(kind)).map(identifier);
+    if (!first || !own.length) continue;
+    // Another reading is possible as long as the first two numbers of a date are no larger than 12, or 31 for a year.
+    const other = name => first === 'y' ? `year(${name}) % 100 NOT BETWEEN 1 AND 31` : `day(${name}) > 12`, differs = name => first === 'y' ? `${name} IS NOT NULL` : `day(${name}) <> month(${name})`;
+    const found = (await query(own.map(name => `SELECT count(*) FILTER (${other(name)}) > 0, min(${name}) FILTER (${differs(name)}), strftime(min(${name}) FILTER (${differs(name)}), ${literal(format)}) ${from}`).join(' UNION ALL '))).rows;
+    const at = found.findIndex(([, value]) => value !== null);
+    if (at < 0 || found.some(([clear]) => clear)) continue;
+    const order = [first, second, third.toLowerCase()].map(part => words[part]).join(sign);
+    notes.push(`dates such as ${found[at][2]} can be read in more than one order. They were read as ${order}, here as ${found[at][1]}.${first !== 'y' && kind === 'DATE' ? ` If day and month are the wrong way round, write make_date(year(${own[at]}), day(${own[at]}), month(${own[at]})) in the query.` : ''}`);
+  }
+  return notes;
 }
 
 // For what the user types. `stored` are the names of the files that queries may still read.
@@ -190,15 +295,18 @@ export async function loadFiles(engine, files) {
         const { columns, count, notes: found } = await readFile(file);
         const unique = columnNames(columns.map(({ name }) => name));
         const typed = columns.map((column, at) => ({ ...column, name: unique[at] }));
-        const { text, select, mark } = tableText(typed, count, stored[i]);
+        const { text, select, from, casts } = tableText(typed, count, stored[i]);
         await engine.register(stored[i], new TextEncoder().encode(text));
         try { await engine.query(`CREATE TABLE ${identifier(names[i])} AS ${select}`); } catch (error) {
           // A value outside of what the type can hold, such as a time of day of 25 hours.
           if (!/Conversion|Out of Range/.test(error.message)) throw error;
-          const checks = typed.map(({ type }, at) => `count(*) FILTER (c${at} IS NOT NULL AND TRY_CAST(c${at} AS ${typeSql(type)}) IS NULL) > 0`);
-          const [failed] = (await engine.query(`SELECT ${checks.join(', ')} ${select.slice(select.lastIndexOf('FROM read_csv('))}`)).rows;
+          const checks = casts.map((cast, at) => `count(*) FILTER (c${at} IS NOT NULL AND ${cast.replace(/^CAST/, 'TRY_CAST')} IS NULL) > 0`);
+          const [failed] = (await engine.query(`SELECT ${checks.join(', ')} ${from}`)).rows;
           if (!failed.includes(true)) throw error;
-          await engine.query(`CREATE TABLE ${identifier(names[i])} AS ${tableText(typed.map((column, at) => failed[at] ? { ...column, type: TEXT } : column), 0, stored[i], mark).select}`);
+          const second = tableText(typed.map((column, at) => failed[at] ? { ...column, type: TEXT, values: column.type.sql ? column.values.map(value => value === null || value === undefined ? null : valueText(value, column.type)) : column.values } : column), count, stored[i]);
+          await engine.drop(stored[i]);
+          await engine.register(stored[i], new TextEncoder().encode(second.text));
+          await engine.query(`CREATE TABLE ${identifier(names[i])} AS ${second.select}`);
           notes.push(`${file.name}: DuckDB cannot hold all values of ${typed.filter((_, at) => failed[at]).map(({ name }) => name).join(', ')} in the type of the file, so they are text.`);
         }
         await engine.drop(stored[i]);
@@ -211,9 +319,31 @@ export async function loadFiles(engine, files) {
           bytes = new TextEncoder().encode(found.text);
         }
         await engine.register(stored[i], bytes);
-        const { from, skipped } = await csvSource(engine.query, stored[i]);
+        let source, problem;
+        try { source = await csvSource(engine.query, stored[i]); } catch (error) { problem = error; }
+        if (!source || source.skipped || source.comment || source.names.length === 1) {
+          // The bytes themselves have gone to the worker of the engine.
+          const { notes: found, rows, separator, extra } = ownRows(decodeText(await bytesOf(file)).text, file.name, source);
+          if (rows) {
+            const read = async (list, known = '') => {
+              await engine.drop(stored[i]);
+              await engine.register(stored[i], new TextEncoder().encode(writeDelimited(list, separator)));
+              return csvSource(engine.query, stored[i], `, delim=${literal(separator)}, quote='"', escape='"', comment=''${known}`);
+            };
+            if (extra) {
+              // The first row has no names for the extra columns. Whether it has names at all shows without them.
+              const [head] = rows, own = head.length - extra, { header } = await read(rows.map(row => row.slice(0, own)));
+              if (header) rows[0] = [...head.slice(0, own), ...columnNames(head).slice(own)];
+              source = await read(rows, `, header=${header}`);
+            } else source = await read(rows);
+          }
+          notes.push(...found.map(note => `${file.name}: ${note}`));
+        }
+        if (!source) throw /sniffing/.test(problem.message) ? new Error('Its rows do not form a table. Check that all lines use the same separator and that every quotation mark has a partner.') : problem;
+        const { from, skipped } = source;
         await engine.query(`CREATE VIEW ${identifier(names[i])} AS ${from}`);
-        if (skipped) notes.push(`${file.name}: DuckDB left out the first ${skipped === 1 ? 'line' : skipped + ' lines'}, because the columns differ from the lines below.`);
+        notes.push(...(await orderNotes(engine.query, source)).map(note => `${file.name}: ${note}`));
+        if (skipped) notes.push(`${file.name}: ${leftOut(skipped)}`);
       }
     } catch (error) { throw new Error(`DuckDB could not read ${file.name}: ${error.message}`); }
   }
@@ -316,13 +446,60 @@ export async function stayLocal(query, files) {
   await query(`SET allowed_paths = [${files.map(literal).join(', ')}]`);
   await query('SET enable_external_access = false');
 }
+// The texts, quoted names and comments of a query, and the semicolons outside of them.
+// A text, comment or name that is not closed reaches to the end, and DuckDB names the error.
+const SPAN = /\be'(?:[^'\\]|\\[^]|'')*(?:'|$)|'[^']*(?:'|$)|"[^"]*(?:"|$)|\$(\w*)\$[^]*?(?:\$\1\$|$)|--[^\n]*|\/\*|;/gi;
+function* spansOf(sql) {
+  const span = new RegExp(SPAN), edge = /\/\*|\*\//g;
+  for (let match; (match = span.exec(sql));) {
+    if (match[0] === '/*') {
+      // A comment can hold others.
+      edge.lastIndex = span.lastIndex;
+      for (let depth = 1, found; depth;) { found = edge.exec(sql); depth += !found ? -depth : found[0] === '/*' ? 1 : -1; }
+      span.lastIndex = edge.lastIndex || sql.length;
+    }
+    yield { from: match.index, to: span.lastIndex, sign: match[0][0] };
+  }
+}
+// The query without its comments, and with "" for its texts and quoted names.
+function codeOf(sql) {
+  let code = '', at = 0;
+  for (const { from, to, sign } of spansOf(sql)) { code += sql.slice(at, from) + (/[-/]/.test(sign) ? ' ' : ' "" '); at = to; }
+  return code + sql.slice(at);
+}
+/** The statements of a query without the semicolons between them. */
+export function statementsOf(sql) {
+  const list = [];
+  let at = 0;
+  for (const { from, to, sign } of spansOf(sql)) if (sign === ';') { list.push(sql.slice(at, from)); at = to; }
+  return [...list, sql.slice(at)].filter(statement => codeOf(statement).trim());
+}
+const READS = /^(?:select|from|values|table|describe|desc|show|summarize|pivot|unpivot|pivot_wider|pivot_longer)$/i;
+/**
+ * What a statement gives: 'read' is a table, and the statement changes nothing. 'table' is one too, but the statement must
+ * not run twice. 'open' can be a table or an answer such as Count or Success, and '' is always such an answer.
+ * Words in texts, comments and quoted names do not count, and neither do columns that are called update or delete.
+ */
+export function statementKind(sql) {
+  const code = codeOf(sql);
+  let [, word = ''] = /^[\s(]*(\w+)/.exec(code) || [];
+  if (/^with$/i.test(word)) {
+    // Without what stands in brackets this is: with a as (), b() as () select ...
+    let depth = 0;
+    const outer = code.replace(/[()]|[^()]+/g, part => part === '(' ? depth++ ? '' : part : part === ')' ? --depth ? '' : part : depth ? '' : part);
+    word = /\(\)\s*(?!as\b|using\b)(\w+)/i.exec(outer)?.[1] || 'select';
+  }
+  return READS.test(word) ? 'read' : /^(?:insert|update|delete|merge)$/i.test(word) && /\breturning\b/i.test(code) ? 'table' : /^(?:explain|execute|call|pragma)$/i.test(word) ? 'open' : '';
+}
+const isAnswer = ({ headers }) => !headers.length || headers.length === 1 && /^(?:Count|Success)$/.test(headers[0]);
 const hasWords = type => type.typeId === -1 || (type.children || []).some(field => hasWords(field.type));
 
 /**
  * Starts DuckDB and calls work({ query, read, register, drop }). It ends with the work, an error, the signal or the
  * time limit in seconds, and the worker with it.
  *   query(sql)        { headers, rows } with values
- *   read(sql, limit)  the same for at most `limit` rows, with `more` when there are others
+ *   read(sql, limit)  the same for at most `limit` rows, with `more` when there are others. With several statements it is
+ *                     the last table, and `results` has the tables of all statements that ask for one.
  */
 export async function withDuckDB(work, { signal, seconds, late } = {}) {
   const [{ AsyncDuckDB, VoidLogger, selectBundle, createWorker }, ...urls] = await Promise.all([
@@ -352,10 +529,10 @@ export async function withDuckDB(work, { signal, seconds, late } = {}) {
       const table = await connection.query(sql), columns = arrowColumns(table);
       return { headers: table.schema.fields.map(({ name }) => name), rows: Array.from({ length: table.numRows }, (_, i) => columns.map(column => column[i])) };
     };
-    const read = async (sql, limit) => {
+    const readOne = async (sql, limit, kind) => {
       // Results that arrive in parts come without the words of ENUM columns, so those queries are read in one piece.
       const whole = async () => { const { headers, rows } = await query(sql); return { headers, rows: rows.slice(0, limit), more: rows.length > limit }; };
-      if (/\benum\b/i.test(sql)) return whole();
+      if (/\benum\b/i.test(sql) || kind !== 'read') return whole();
       const batches = await (await connection.send(sql, true)).open(), rows = [];
       // The reader forgets this when it reaches the end.
       const headers = batches.schema.fields.map(({ name }) => name);
@@ -367,6 +544,16 @@ export async function withDuckDB(work, { signal, seconds, late } = {}) {
         if (more) break;
       }
       return { headers, rows, more };
+    };
+    const read = async (sql, limit) => {
+      const all = [];
+      for (const statement of statementsOf(sql)) {
+        const kind = statementKind(statement), result = await readOne(statement, limit, kind);
+        all.push({ ...result, asked: kind === 'open' ? !isAnswer(result) : kind && result.headers.length });
+      }
+      if (!all.length) return { headers: [], rows: [], more: false, results: [] };
+      const asked = all.filter(({ asked }) => asked), results = asked.length ? asked : all.slice(-1);
+      return { ...results.at(-1), results };
     };
     await stayLocal(query);
     return work({ query, read, register: (name, bytes) => db.registerFileBuffer(name, bytes), drop: name => db.dropFile(name) });

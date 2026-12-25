@@ -3,6 +3,7 @@ import { statistics, mockNames } from './data.js';
 import { imageOf, imageCanvas } from './images.js';
 import { pdfText } from '../shared/pdf-text.js';
 import { decimalUnits, extent, fromUnits, isBlank, sumNumbers, tidyNumber } from '../shared/numbers.js';
+import { withFileText } from '../shared/decode.js';
 import { localZone, readCalendar, readLocal, toLocal, writeCalendar } from '../shared/ics.js';
 
 export const tools = {};
@@ -495,14 +496,14 @@ tools['ics-generator'] = tool('Generate an iCalendar (.ics) event file.', [field
   ];
   return { text: ics, files: [download('event.ics', ics, 'text/calendar')], ...(notes.length ? { note: notes.join(' ') } : {}) };
 });
-tools['ics-parser'] = tool('List the events inside an .ics file.', [text('input', 'iCalendar text', 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1@localkit\r\nSUMMARY:Team sync\r\nDTSTART:20260115T090000Z\r\nDTEND:20260115T100000Z\r\nLOCATION:Room 1\r\nEND:VEVENT\r\nEND:VCALENDAR'), files('.ics', false, 'Open .ics file')], async ({ input, files: chosen }) => {
-  const events = readCalendar(chosen?.[0] ? await chosen[0].text() : input);
+tools['ics-parser'] = tool('List the events inside an .ics file.', [text('input', 'iCalendar text', 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1@localkit\r\nSUMMARY:Team sync\r\nDTSTART:20260115T090000Z\r\nDTEND:20260115T100000Z\r\nLOCATION:Room 1\r\nEND:VEVENT\r\nEND:VCALENDAR'), files('.ics', false, 'Open .ics file')], withFileText(async ({ input }) => {
+  const events = readCalendar(input);
   if (!events.length) throw new Error('No VEVENT entries were found.');
   const time = at => at ? at.value + (at.zone ? ` (${at.zone})` : '') : '—';
   const rows = events.map(event => [event.title || '(untitled)', time(event.start), time(event.end), event.location || '—', event.repeat || '—']);
   const line = value => value.split('\n').map(part => part.trim()).filter(Boolean).join(' ');
   return { stats: { Events: rows.length }, table: { headers: ['Title', 'Start', 'End', 'Location', 'Repeat'], rows }, text: rows.map(row => `${row[1]}  ${line(row[0])}${row[3] !== '—' ? ' @ ' + line(row[3]) : ''}`).join('\n') };
-});
+}));
 const allZones = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return ['UTC', 'Europe/London', 'America/New_York', 'Asia/Tokyo', 'Australia/Sydney']; } })();
 tools['meeting-window-finder'] = tool('Find overlapping working hours across three time zones on one date in the first zone.', [choice('zoneA', 'Zone 1', allZones, 'Europe/London'), choice('zoneB', 'Zone 2', allZones, 'America/New_York'), choice('zoneC', 'Zone 3', allZones, 'Asia/Tokyo'), todayField('date', 'Date in zone 1'), number('startHour', 'Workday starts (local hour, 8.5 for 8:30)', 9, { min: 0, max: 23.75, step: 0.25 }), number('endHour', 'Workday ends (local hour)', 17, { min: 0.25, max: 24, step: 0.25 })], ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
   const zones = [zoneA, zoneB, zoneC];

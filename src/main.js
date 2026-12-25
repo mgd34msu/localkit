@@ -2104,7 +2104,7 @@ function guidePage() {
     <section><div><h2>Behind a proxy</h2><p>Put any reverse proxy in front of the Node server. Let it pass on the original Host header, and set <code>LOCALKIT_PASSWORD</code>, because LocalKit cannot tell visitors apart behind it. Prefer HTTPS or localhost origins when you need camera, microphone, serial, or clipboard APIs.</p></div>${icon('network')}</section>
   </div>`;
 }
-const SHOWN_ROWS = 500;
+const SHOWN_ROWS = 500, SHOWN_COLUMNS = 200;
 // Decides where a cell of a result table may break: not inside dates, numbers, codes and shortened words, but inside
 // very long words, such as addresses, which would make the table endlessly wide.
 function cellClass(cell) {
@@ -2113,7 +2113,7 @@ function cellClass(cell) {
   return text.length <= 30 && /[\p{Nd}…]/u.test(text) && !/\p{Lo}|\p{L}\S*\s.*\p{L}/u.test(text) ? ' class="unbroken"' : '';
 }
 // Adds a filter, a row count and sorting by column to a table. `data` holds the rows of a result table, of which the
-// page shows the first 500. Without it the table is part of a shown document and all its rows are on the page.
+// page shows the first 500, or fewer when they are wide, and of those the first 200 cells. Without it the table is part of a shown document and all its rows are on the page.
 function enhanceTable(table, data) {
   if (!data && !table.tBodies[0]?.rows.length) return;
   const nodes = data ? null : [...table.tBodies].flatMap(part => [...part.rows]);
@@ -2128,6 +2128,7 @@ function enhanceTable(table, data) {
   const note = document.createElement('p');
   note.className = 'muted';
   if (data) box.after(note);
+  const width = data ? rows.reduce((most, row) => Math.max(most, row.length), data.headers.length) : 0, columns = Math.min(width, SHOWN_COLUMNS), limit = Math.min(SHOWN_ROWS, Math.floor((width > SHOWN_COLUMNS ? 20000 : 50000) / Math.max(1, columns)));
   let order = rows.map((_, i) => i), query = '', texts;
   function draw() {
     // Cells are kept apart by a line break, which nobody can type into the filter.
@@ -2135,9 +2136,10 @@ function enhanceTable(table, data) {
     const found = query ? order.filter(i => texts[i].includes(query)) : order;
     count.textContent = `${found.length} of ${rows.length} rows`;
     if (data) {
-      body.innerHTML = found.slice(0, SHOWN_ROWS).map(i => `<tr>${rows[i].map(cell => `<td${cellClass(cell)}>${esc(cell)}</td>`).join('')}</tr>`).join('');
-      note.hidden = found.length <= SHOWN_ROWS;
-      note.textContent = note.hidden ? '' : `Preview shows the first ${SHOWN_ROWS} ${query ? 'matching ' : ''}rows.`;
+      body.innerHTML = found.slice(0, limit).map(i => `<tr>${rows[i].slice(0, SHOWN_COLUMNS).map(cell => `<td${cellClass(cell)}>${esc(cell)}</td>`).join('')}</tr>`).join('');
+      const parts = [found.length > limit && `${limit} ${query ? 'matching ' : ''}rows`, width > columns && `${columns} of ${width.toLocaleString('en')} columns`].filter(Boolean);
+      note.hidden = !parts.length;
+      note.textContent = note.hidden ? '' : `Preview shows the first ${parts.join(' and the first ')}.`;
       box.scrollTop = 0;
     } else {
       const shown = new Set(found);
@@ -2191,7 +2193,7 @@ function updateResultButtons(pane) {
   const text = resultText(pane.output);
   const files = pane.output?.files?.length || 0;
   const visible = {
-    copy: copyableText(pane.output) != null, 'copy-rich': text != null, 'qr-result': text != null,
+    copy: text != null || copyableText(pane.output) != null, 'copy-rich': text != null, 'qr-result': text != null,
     'download-all': files > 1, 'save-folder': files > 1 && 'showDirectoryPicker' in window,
   };
   for (const [action, show] of Object.entries(visible)) {
@@ -2300,7 +2302,7 @@ function showResult(pane, value) {
   const live = result.preview instanceof Element ? result.preview : null, place = pieces.length;
   if (result.preview) pieces.push(live ? '<div data-live></div>' : '<iframe class="preview-frame" sandbox title="Local preview"></iframe>');
   if (result.table) {
-    pieces.push(`<div class="table-wrap" data-result-table><table><thead><tr>${result.table.headers.map(cell => `<th${cellClass(cell)}>${esc(cell)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>`);
+    pieces.push(`<div class="table-wrap" data-result-table><table><thead><tr>${result.table.headers.slice(0, SHOWN_COLUMNS).map(cell => `<th${cellClass(cell)}>${esc(cell)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>`);
   }
   if (result.tree !== undefined) pieces.push('<div class="tree" data-result-tree></div>');
   if (result.diff) pieces.push(`<pre class="diff-output">${result.diff.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre>`);
@@ -3468,7 +3470,7 @@ app.addEventListener('click', async event => {
     }
     case 'ics-export': {
       const text = resultText(paneOf(control)?.output);
-      const { events, skipped, unclear, unzoned, shifted } = datesToEvents(text || '');
+      const { events, skipped, unclear, unzoned, shifted, endless } = datesToEvents(text || '');
       const left = skipped.length ? ` Left out, because the calendar has no such date or time: ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ''}.` : '';
       if (!events.length) { toast('No dates found in the result.' + left); break; }
       const link = document.createElement('a');
@@ -3479,6 +3481,7 @@ app.addEventListener('click', async event => {
         unclear && ` Dates such as ${unclear} were read with the month first.`,
         unzoned && ` Times such as ${unzoned} were taken as local time, because their zone is not known.`,
         shifted && ` Times such as ${shifted} were read as one time with its offset from UTC, not as a time range.`,
+        endless && ` Events such as ${endless} last one hour, because the zones of the start and the end are not both known.`,
       ].filter(Boolean).join('');
       toast(`Exported ${events.length} date(s) as result-dates.ics.${notes}${left}`);
       break;

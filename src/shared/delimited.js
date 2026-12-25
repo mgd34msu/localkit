@@ -5,7 +5,7 @@
 //   limit    stops after so many rows
 //   pasted   for a copied block, in which "five" stars is a text with quotes: they count only around a whole cell
 export function readDelimited(text, separator, { limit = Infinity, pasted = false } = {}) {
-  const rows = [], plain = new RegExp(`[^\\${separator}\\r\\n]*`, 'y');
+  const rows = [], plain = new RegExp(`[^${separator.replace(/[\\\]^-]/, '\\$&')}\\r\\n]*`, 'y');
   let row = [], at = 0;
   const quoted = () => {
     let end = text.indexOf('"', at + 1);
@@ -41,8 +41,8 @@ export function writeDelimited(rows, separator = ',') {
   return rows.map(row => single && row[0] === '' ? '""' : row.map(written).join(separator)).join('\n');
 }
 
-// Excel writes a first line such as sep=; into some files.
-const NAMED = /^sep=([^\r\n])(?:\r\n?|\n)/i;
+// Excel writes a first line such as sep=; into some files. A letter or a digit there is no separator but part of the text.
+const NAMED = /^sep=([^\p{L}\p{N}\u{10000}-\u{10ffff}"\r\n])(?:\r\n?|\n)/iu;
 // The separator of a file: it is in the first row and gives most of the other rows the same number of cells. Where the
 // comma and another one do that, commas in numbers and in front of spaces, as in 1,50 and Smith, Ann, do not count.
 export function findSeparator(text) {
@@ -61,6 +61,12 @@ export function readSeparated(text, separator = '') {
   const [line, named] = NAMED.exec(text) || ['', ''], source = text.slice(line.length), used = separator || named || findSeparator(source);
   const rows = readDelimited(source, used);
   return { rows: withoutOuterBlanks(rows, row => !row.length), separator: used };
+}
+// The Papa reader takes only one kind of line end. In a file with several, such as one that two programs have written,
+// every row ends with \n afterwards. Cells in quotes stay as they are.
+export function evenLineEnds(text) {
+  const kinds = [/\r\n/, /(?<!\r)\n/, /\r(?!\n)/].filter(kind => kind.test(text));
+  return kinds.length < 2 ? text : text.replace(/(?<=^|[,;|\t\r\n])"[^"]*(?:""[^"]*)*"(?=[,;|\t\r\n]|$)|\r\n?/g, found => found[0] === '"' ? found : '\n');
 }
 // Leaves out blank rows at the start and at the end.
 export function withoutOuterBlanks(rows, isBlank = row => row.every(cell => cell === '')) {

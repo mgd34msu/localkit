@@ -192,11 +192,14 @@ export function decodeText(bytes, declared = '') {
   const lost = text.includes('\ufffd') && strict(body, encoding) === null ? (text.match(/\ufffd/g) || []).length : 0;
   return { text, encoding, label: LABELS[encoding] || encoding.toUpperCase(), bom, certain, lost };
 }
-// The text of a file. An XML file names its encoding, but files that were saved as UTF-8 later often keep the old name.
-export function decodeFile(bytes) {
-  const [, declared = ''] = bytesToBinary(bytes.subarray(0, 200)).match(/^(?:\xef\xbb\xbf)?\s*<\?xml[^>]*?\sencoding\s*=\s*["']([\w.:-]+)["']/) || [];
-  return decodeText(bytes, declared && (/2022/.test(declared) || !isUtf8(bytes)) ? declared : '').text;
+// The same for a file. XML and HTML files name their encoding, but files that were saved as UTF-8 later often keep the old name.
+export function decodeNamed(bytes) {
+  const start = bytesToBinary(bytes.subarray(0, 1024));
+  const [, declared = ''] = start.match(/^(?:\xef\xbb\xbf)?\s*<\?xml[^>]{0,200}?\sencoding\s*=\s*["']([\w.:-]+)["']/)
+    || (/^\s*</.test(start) && start.match(/<meta\s[^>]*?charset\s*=\s*["']?([\w.:-]+)/i)) || [];
+  return decodeText(bytes, declared && (/2022/.test(declared) || !isUtf8(bytes)) ? declared : '');
 }
+export const decodeFile = bytes => decodeNamed(bytes).text;
 export const readText = async file => decodeFile(new Uint8Array(await file.arrayBuffer()));
 // A sentence for the user when characters were lost or the encoding was only assumed, else ''.
 export function encodingNote({ encoding, label, certain, lost }) {
@@ -205,6 +208,15 @@ export function encodingNote({ encoding, label, certain, lost }) {
   if (encoding.startsWith('utf-')) return `The file does not say in which order its bytes are stored, so it was read as ${label}. If the text makes no sense, the order is the other one.`;
   return `The text is not valid UTF-8 and does not name its encoding, so it was read as ${label}.`;
 }
+// For a tool with the text box "input" and an "Open file" field. run() gets the text of a chosen file as `input`, whatever
+// its encoding is, and the result says when characters were lost or the encoding was only assumed.
+export const withFileText = run => async (values, ...rest) => {
+  const file = values.files?.[0];
+  if (!file) return run(values, ...rest);
+  const found = decodeNamed(new Uint8Array(await file.arrayBuffer())), note = encodingNote(found);
+  const result = await run({ ...values, input: found.text }, ...rest);
+  return note ? { ...(typeof result === 'string' ? { text: result } : result), notes: [note, result.notes ?? []].flat() } : result;
+};
 
 // The opposite of decodeText(): writes a text in the encoding that a file had. `bom` adds a byte order mark.
 // `missing` lists characters that Windows-1252 does not have. They are written as "?".

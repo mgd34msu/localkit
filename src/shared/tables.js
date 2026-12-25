@@ -141,7 +141,7 @@ export function sortedIndexes(cells, { descending = false, comma = false, dayFir
 
 // A table as text that spreadsheets and CSV readers split into the same rows and cells again: cells are separated by
 // tabs, and those with a tab, a line break or a quote at the start stand in quotes.
-const tabbedCell = cell => { const text = String(cell ?? ''); return /[\t\r\n]|^"/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text; };
+const tabbedCell = cell => { if (cell === '') return cell; const text = String(cell ?? ''); return /[\t\r\n]|^"/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text; };
 export const tableText = (headers, rows) => [headers, ...rows].map(row => row.length === 1 && String(row[0] ?? '') === '' ? '""' : row.map(tabbedCell).join('\t')).join('\n');
 
 // The same table as markup for the clipboard. Excel starts a new row at a line break unless it is marked.
