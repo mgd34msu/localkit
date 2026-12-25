@@ -122,9 +122,10 @@ test('a phone number directly in front of a card is hidden whole and apart from 
   scanAll({ '06 1 136 5726 6011 8908 7734 6005': '[phone] [card]', '812 3497 2467 5188 5735 8409 2737': '[phone] [card]', '2132 4761 5130 2822 6242 9125': '[card]', '9722 4722-4016-2669-5372 35': '9722 [card]', '1800 795 653 4541 3943 2932 2395 812 4614 5528': '[phone] [card] [phone]' });
 });
 test('a row that is a card by chance leaves no digit of the phone number open that it cuts', () => {
-  for (const line of ['Fax 99578 06494 0171 4225565', 'Fax 3646 089 435 215 35 6196', 'Fax 97160 14196 333 5525992', 'Fax 90630 04460 98765 86293', 'Fax 95369 05718 312-555-5115', 'Fax 812 3468 8975 68602']) assert.equal(scan(line), 'Fax [card]', line);
-  // A postcode beside the number stays. 93647 07769 is written like a mobile number in India, so the 93647 is hidden too.
-  scanAll({ 'Fax 98186 08985 06 1 117 4380 2024': 'Fax [card]', 'Fax 93647 07769 06 1 942 4555 99851 14554': 'Fax [card]', 'Fax 3735 0171 397 65 87 44651': 'Fax [card] 44651', '41111 11111 111111 12/27': '[card] 12/27' });
+  scanAll({ 'Fax 99578 06494 0171 4225565': 'Fax [phone] [phone]' });
+  for (const line of ['Fax 3646 089 435 215 35 6196', 'Fax 97160 14196 333 5525992', 'Fax 90630 04460 98765 86293', 'Fax 95369 05718 312-555-5115', 'Fax 812 3468 8975 68602']) assert.equal(scan(line), 'Fax [card]', line);
+  // The number beside it stays. 93647 07769 is written like a mobile number in India, so the 93647 is hidden too.
+  scanAll({ 'Fax 98186 08985 06 1 117 4380 2024': 'Fax [phone] [phone] 2024', 'Fax 93647 07769 06 1 942 4555 99851 14554': 'Fax [phone] [phone] [phone]', 'Fax 3735 0171 397 65 87 44651': 'Fax [card] 44651', '41111 11111 111111 12/27': '[card] 12/27' });
 });
 test('a phone number with another number on both sides, behind a year with a hyphen or in front of an amount is hidden', () => {
   scanAll({

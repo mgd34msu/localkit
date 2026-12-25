@@ -317,3 +317,110 @@ test('amounts with full stops stay with the names of currencies, in brackets and
   for (const line of ['1.234.567 Euro', '1.234.567 euros', '(1.234.567,89 €)', '(1.234.567) €', '+1.234.567,89 €', '+1.234.567 €', '-1.234.567,89 €', '1.234.567 US$', 'US$ 1.234.567', 'A$ 1.234.567', '12.500.000 đ', '12.500.000 đồng', '1.234.567 Dollar', '1.234.567 Franken', '+1.234.567,89']) compare({ [line]: [line] });
   compare({ '+34.612.345.678 €': ['[phone] €', '+34.612.345.678'], '1.234.567 Euro 0171 1234567': ['1.234.567 Euro [phone]', '0171 1234567'], '1.234.567 € 0171 1234567': ['1.234.567 € [phone]', '0171 1234567'], '612.345.678 Eurostar': ['[phone] Eurostar', '612.345.678'] });
 });
+
+// Random lines: whether a digit of the phone number stays readable, and how many are listed whole
+function readable(count, make) {
+  const open = [];
+  let listed = 0;
+  for (let i = 0; i < count; i += 1) {
+    const [lead, layout, tail] = make(), phone = written(layout), end = written(tail), line = lead + phone + end, shown = redact(line, {});
+    const kept = shown.endsWith(end) ? shown.slice(0, shown.length - end.length) : shown.replace(/ \p{L}+$/u, '');
+    if (!shown.startsWith(lead) || /\d/.test(kept.slice(lead.length))) open.push(`${line}: ${shown}`);
+    listed += phones(line).includes(phone);
+  }
+  return { open, listed };
+}
+
+test('the first half of a phone number in front of a postcode or year is hidden and listed with it', () => {
+  compare({
+    'Raj 98765 04321 400001 Mumbai': ['Raj [phone] Mumbai', '98765 04321'], 'Mobile: 90699 68956 400044 Mumbai': ['Mobile: [phone] Mumbai', '90699 68956'], 'Raj 98765 04321 2024': ['Raj [phone]', '98765 04321'], '91 98765 04321 400001': ['[phone] 400001', '91 98765 04321'],
+    'Ana 912 034 567 28001 Madrid': ['Ana [phone] Madrid', '912 034 567'], 'Ana 912 034 567 28001': ['Ana [phone]', '912 034 567'], 'Jan 501 023 456 00-950 Warszawa': ['Jan [phone] 00-950 Warszawa', '501 023 456'],
+    // A postcode in Germany and a number whose area code belongs to its region
+    '69115 06221 543210': ['69115 [phone]', '06221 543210'], '88212 07511 234567': ['88212 [phone]', '07511 234567'], '10115 03012 345678': ['10115 [phone]', '03012 345678'],
+  });
+  for (const lead of ['Raj ', 'Mobile: ']) for (const [layout, tail] of [['9XXXX XXXXX', ' 4000XX Mumbai'], ['7XXXX 0XXXX', ' 1100XX Delhi'], ['91N XXX XXX', ' 280XX Madrid'], ['6XX 0XX XXX', ' 280XX'], ['50X XXX XXX', ' 00-XXX Warszawa']]) {
+    const { open, listed } = readable(150, () => [lead, layout, tail]);
+    assert.deepEqual(open, [], layout + tail);
+    assert.equal(listed, 150, layout + tail);
+  }
+});
+
+test('the 24 of a phone number that is not complete without it does not count as hours', () => {
+  compare({
+    'Tel. 06 12 34 56 24 H. Martin': ['Tel. [phone] H. Martin', '06 12 34 56 24'], 'Tel. 06 12 34 56 24 Hélène Martin': ['Tel. [phone] Hélène Martin', '06 12 34 56 24'], 'Tel 0212 345 67 24 Höfer': ['Tel [phone] Höfer', '0212 345 67 24'], '01 42 68 53 24 Hôtel du Nord': ['[phone] Hôtel du Nord', '01 42 68 53 24'],
+    '+34 612 34 56 24 H. Ruiz': ['[phone] H. Ruiz', '+34 612 34 56 24'], '+41 79 123 45 24 H. Meier': ['[phone] H. Meier', '+41 79 123 45 24'], '612 34 56 24 H. Ruiz': ['[phone] H. Ruiz', '612 34 56 24'], '8 (495) 123-45-24 Хасан': ['[phone] Хасан', '8 (495) 123-45-24'], 'Tel. 0800-24-7': ['Tel. [phone]', '0800-24-7'],
+  });
+  for (const phone of ['0800 123 456', '0171 1234567', '01 42 68 53 00', '+34 612 345 678', '+33 6 12 34 56 78', '312-555-0147', '612 345 678', '0171 123 45 67']) for (const hours of ['24 h', '24h', '24 H', '24 hours', '24 Std.', '24/7', '24 / 7', '24 x 7', '24x7', '24-7', '24h/24', '24h/24 7j/7', '7j/7', '24/24', '7/7', '24時間', '24小时', '24 часа', '24 ore', '24/7/365']) compare({ [`Tel. ${phone} ${hours}`]: [`Tel. [phone] ${hours}`, phone] });
+});
+
+test('the currency of an amount with ,- or Mio. or % is not the sign of the phone number behind it', () => {
+  compare({
+    'Preis 25,- € 612.345.678': ['Preis 25,- € [phone]', '612.345.678'], '25,-- EUR 612.345.678 2024': ['25,-- EUR [phone] 2024', '612.345.678'], '12 Mio. € 612.345.678': ['12 Mio. € [phone]', '612.345.678'], '3 Mrd. EUR 612.345.678': ['3 Mrd. EUR [phone]', '612.345.678'], '25% € 612.345.678': ['25% € [phone]', '612.345.678'],
+    '612.345.678 € (25)': ['[phone] € (25)', '612.345.678'], '612.345.678 EUR  25': ['[phone] EUR  25', '612.345.678'],
+  });
+  for (const line of ['612.345.678 €', '€ 612.345.678', 'Umsatz 612.345.678 € (2023)', '612.345.678 €  512.345.678 €', '612.345.678 €  25,3 %', '1.234.567 € (12)']) compare({ [line]: [line] });
+});
+
+test('numbers without separators are found behind a counted phone field and on the lines below its label', () => {
+  for (const label of ['Phone 1: ', 'Phone 2: ', 'phone1=', 'Phone (2): ', 'Phone no. 2: ', 'Fax #2: ', 'Tel. nr. 3 = ', 'Phone 1 (home): ', 'Phone:\n', 'Phone 1:\r\n', 'Phone numbers:\n', 'Telefon\n']) for (const phone of ['4917612345678', '12345678', '1712345678']) compare({ [label + phone]: [`${label}[phone]`, phone] });
+  const many = Array.from({ length: 30 }, (_, i) => String(12345600 + i));
+  assert.deepEqual(phones(`Phone numbers:\n${many.join('\n')}`), many);
+  for (const line of ['iPhone 15: 12345678', 'Phone:\n\n12345678', 'Phone:\nID 12345678', 'Mobile\n1234567 users', 'Phone:\n20240105', 'Phone 1: 1712345678901']) compare({ [line]: [line] });
+  // A long list whose end does not fit is given up at once.
+  const start = processorTime();
+  for (const sign of [' ', '\n', ', ']) for (const count of [8, 45]) phones(`Phone: ${`1234567${sign}`.repeat(count)}7: 12345678`);
+  assert.ok(processorTime() - start < 500);
+});
+
+test('amounts with ,-- and in dong stay', () => {
+  for (const line of ['1.234.567,-- EUR', '1.234.567,- €', '1.234.567,— €', '12.500.000 VNĐ', 'VNĐ 12.500.000', '12.500.000 vnđ', '1.234.567 EURO']) compare({ [line]: [line] });
+});
+
+test('a full-width colon and the hyphens, minus signs and long signs of other keyboards are read between digits', () => {
+  compare({
+    '０９０－１２３４－５６７８　１０：３０': ['[phone]　１０：３０', '０９０－１２３４－５６７８'], 'Tel：０３－１２３４－５６７８　１０：３０': ['Tel：[phone]　１０：３０', '０３－１２３４－５６７８'], '会議 １０：３０－１１：３０': ['会議 １０：３０－１１：３０'],
+    '4111−1111−1111−1111': ['[card]'], '2024−01−05 10:30': ['2024−01−05 10:30'], 'コード ー12345678': ['コード ー12345678'],
+  });
+  for (const sign of ['−', '‐', '‒', '―', 'ー', 'ｰ', '﹣']) for (const phone of ['090-1234-5678', '03-1234-5678', '0120-123-456']) {
+    const usual = phone.replaceAll('-', sign), wide = usual.replace(/\d/g, (digit) => String.fromCharCode(digit.charCodeAt(0) + 0xfee0));
+    compare({ [`Tel：${usual}`]: ['Tel：[phone]', usual], [`スーパー${wide}`]: ['スーパー[phone]', wide] });
+  }
+  // Every sign keeps its place.
+  assert.equal(plainDigits('a−1−2ー３：４ ー－'), 'a−1-2-3:4 ー-');
+});
+
+test('a date behind words such as call and SMS stays, and words that only begin like a phone word are none', () => {
+  for (const line of ['last contact 20240105', 'Next call: 20261225', 'Call on 20240105 at 10:30', 'SMS 20240105 10:30', 'contact 19991231, 20240229', 'Phone call 20240105']) compare({ [line]: [line] });
+  compare({ 'Tel 20240105': ['Tel [phone]', '20240105'], 'Phone: 20240105': ['Phone: [phone]', '20240105'], 'call 20240230': ['call [phone]', '20240230'], 'call 21000105': ['call [phone]', '21000105'], 'Contact mobile 20240105': ['Contact mobile [phone]', '20240105'] });
+  for (const word of ['telemetry', 'callId:', 'cellId', 'cellar', 'contactless']) for (const digits of ['4912345678903', '12345678']) compare({ [`${word} ${digits}`]: [`${word} ${digits}`] });
+});
+
+test('rows of a dump stay when they are indented or quoted, or have four digits or 0x in front', () => {
+  const bytes = '97 01 02 69 08 63 10 40  10 47 03 17 92 63 78 83', words = '9701 0269 0863 1040 1047 0317 9263 7883', characters = '...i.c.@.G...cx.';
+  const rows = [`00000050  ${bytes}  |${characters}|`, `00000050: ${words}  ${characters}`, `0050   ${bytes}   ${characters}`, `0050  ${bytes}  ${characters}`, `0x0050:  ${words}  ${characters}`, '0x0060:  1047 0317 92                             .G...', '0060   10 47 03 17 92 63 78 83   .G...cx.'];
+  for (const margin of ['', '    ', '\t', '> ', '> > ', '>']) for (const row of rows) compare({ [margin + row]: [margin + row] });
+  const dump = `> ${rows[4]}\n> ${rows[5]}`;
+  compare({ [`Tel. 0171 1234567\n${dump}\nTel. 0171 1234568`]: [`Tel. [phone]\n${dump}\nTel. [phone]`, '0171 1234567', '0171 1234568'] });
+  // Phone numbers in lines like these are found.
+  compare({
+    '    0171 1234567 Anna': ['    [phone] Anna', '0171 1234567'], '> 0171 1234567': ['> [phone]', '0171 1234567'], '0170  12 34 56 78  Anna': ['[phone]  Anna', '0170  12 34 56 78'], '  0171  12 34 56 78  Anna': ['  [phone]  Anna', '0171  12 34 56 78'], '0x0050: 0171 1234567': ['0x0050: [phone]', '0171 1234567'],
+  });
+});
+
+test('a row that is a card by chance leaves no digit of the phone numbers that it cuts', () => {
+  compare({
+    'Fax 99578 06494 0171 4225565': ['Fax [phone] [phone]', '99578 06494', '0171 4225565'], 'Fax 97160 14196 333 5525992': ['Fax [card]', '97160 14196', '333 5525992'], 'Fax 138 6866 8011 62619 57791': ['Fax [card]', '138 6866 8011', '62619 57791'],
+  });
+  for (const line of ['06 1 136 5726 6011 8908 7734 6005', 'Fax 4538 8649 9550 8282 333 9198697', 'Fax 4888 0217 0063 9540 651 153 844']) assert.doesNotMatch(redact(line, {}), /\d/, line);
+  // Two phone numbers side by side of which some groups have the check digit of a card
+  const layouts = ['9XXXX XXXXX', '6XX XXX XXX', '0171 NXXXXXX', '06 XX XX XX XX', '333 NXXXXXX', '06 1 NXX XXXX', '138 XXXX XXXX', '020 7XXX XXXX', '11 9XXXX-XXXX', '312 NXX XXXX'];
+  const isCard = (digits) => digits.length > 12 && digits.length < 20 && [...digits].reverse().reduce((sum, digit, i) => sum + (i % 2 ? digit * 2 - (digit > 4 ? 9 : 0) : Number(digit)), 0) % 10 === 0;
+  const open = [];
+  for (let found = 0; found < 400;) {
+    const line = `${written(layouts[random(10)])} ${written(layouts[random(10)])}`, groups = line.split(/\D/);
+    if (!groups.some((_, from) => groups.some((__, to) => isCard(groups.slice(from, to + 1).join(''))))) continue;
+    found += 1;
+    if (/\d/.test(redact(`Fax ${line}`, {}))) open.push(`${line}: ${redact(line, {})}`);
+  }
+  assert.deepEqual(open, []);
+});
