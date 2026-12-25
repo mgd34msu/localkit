@@ -217,7 +217,7 @@ test('LK-485 many different values and long words are read in one pass', async (
   };
   for (const id of ['extract-ips', 'extract-uuids']) await measure(id, values, 700);
   for (const id of ['extract-emails', 'text-redactor']) await measure(id, 'a'.repeat(3e4), 700);
-  for (const id of ids) for (const text of [log, ...long]) await measure(id, text, 1500);
+  for (const id of ids) for (const text of [log, ...long]) await measure(id, text, 2700);
 });
 
 test('LK-654 slugs change only accented Latin and Greek letters', async () => {

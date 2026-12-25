@@ -75,6 +75,29 @@ const storedKinds = (page) =>
 
 export const checks = [
   {
+    tool: 'settings',
+    name: 'a backup that is as large as what is stored is imported although the storage is full',
+    async run({ open }) {
+      // The first value gets as much shorter as the others together get longer.
+      const keys = ['word-counter', 'csv-studio', 'json-formatter', 'markdown-preview', 'text-diff', 'regex-tester', 'case-converter', 'slugify', 'line-sorter', 'base64-text'].map((id) => 'localkit:draft:' + id);
+      const backup = Object.fromEntries(keys.map((key, i) => [key, JSON.stringify({ input: 'back ' + 'b'.repeat(i ? 250 : 150) })]));
+      for (const free of [0, 5, 60, 400]) {
+        const session = await open({ plainHttp: true }), page = await settings(session);
+        await page.evaluate(([keys, free]) => {
+          keys.forEach((key, i) => localStorage.setItem(key, JSON.stringify({ input: 'mine ' + 'm'.repeat(i ? 100 : 1500) })));
+          const fits = (size) => { try { localStorage.setItem('localkit:draft:filler', JSON.stringify('x'.repeat(size))); return true; } catch { return false; } };
+          let size = 0;
+          for (let step = 4 << 20; step >= 1; step >>= 1) while (fits(size + step)) size += step;
+          fits(size - free);
+        }, [keys, free]);
+        assert.equal(await importProfile(session, JSON.stringify(backup)), 'Profile imported.', `${free} characters free`);
+        const held = await page.evaluate((keys) => Object.fromEntries(keys.map((key) => [key, localStorage.getItem(key)?.trimEnd()])), keys);
+        assert.deepEqual(held, backup, `${free} characters free`);
+        await session.close?.();
+      }
+    },
+  },
+  {
     name: 'a backup names the damaged values that it does not hold',
     async run({ open }) {
       const session = await open({ plainHttp: true }), page = await settings(session);

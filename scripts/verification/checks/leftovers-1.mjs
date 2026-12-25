@@ -236,19 +236,28 @@ export const checks = [
   },
   {
     tool: 'gallery',
-    name: 'the library backup numbers repeated names like the file tools',
+    name: 'the library backup numbers repeated names like the file tools and keeps the time of each file',
     async run({ open }) {
       const session = await open(), { page } = session;
       for (const [i, input] of ['[1]', '[2]', '[3]'].entries()) {
         await session.runTool('json-formatter', { input });
         await page.waitForFunction((count) => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').length === count, i + 1);
       }
-      await page.evaluate(() => { location.hash = '#/gallery'; });
+      // As if the files had been made on other days
+      const made = await page.evaluate(() => {
+        const rows = JSON.parse(localStorage.getItem('localkit:your-files'));
+        rows.forEach((row, i) => { row.time = new Date(2025, 2 + i, 4 + i, 5, 6, 8).getTime(); });
+        localStorage.setItem('localkit:your-files', JSON.stringify(rows));
+        return rows.map(({ time }) => { const at = new Date(time); return [at.getFullYear(), at.getMonth(), at.getDate(), at.getHours(), at.getMinutes(), at.getSeconds()].join(); });
+      });
+      await page.goto('about:blank');
+      await page.goto(`${session.origin}/#/gallery`);
       const [file] = await Promise.all([page.waitForEvent('download'), page.locator('[data-action="backup-gallery"]').click()]);
       const parts = [];
       for await (const part of await file.createReadStream()) parts.push(part);
       const entries = await new ZipReader(new Uint8ArrayReader(new Uint8Array(Buffer.concat(parts))), { useWebWorkers: false }).getEntries();
       assert.deepEqual(entries.map((entry) => entry.filename).sort(), ['data-2.json', 'data-3.json', 'data.json']);
+      assert.deepEqual(entries.map(({ rawLastModDate: raw }) => [(raw >>> 25) + 1980, (raw >>> 21 & 15) - 1, raw >>> 16 & 31, raw >>> 11 & 31, raw >>> 5 & 63, (raw & 31) * 2].join()), made);
     },
   },
   {

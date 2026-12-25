@@ -6,7 +6,7 @@ import { decodeText, encodingNote, isUtf8 } from './decode.js';
 import { uniqueNames } from './file-names.js';
 import { decimalText } from './binary-records.js';
 import { objectFrom } from './key-order.js';
-import { needFiles, workerProblem } from './loading.js';
+import { needFiles, ofEngine, workerProblem } from './loading.js';
 import { ExactNumber, isNested, stringifyJSON } from './numbers.js';
 import { namedSeparator, readSeparated, writeDelimited } from './delimited.js';
 import { repeatedNote } from './repeated-keys.js';
@@ -198,7 +198,7 @@ const lineCount = count => count === 1 ? '1 line' : count + ' lines';
 const leftOut = count => `DuckDB left out the first ${count === 1 ? 'line' : count + ' lines'}, because the columns differ from the lines below.`;
 const filled = rows => rows.filter(row => row.length);
 function ownRows(text, name, source, named) {
-  if (source?.comment) return commentRows(readSeparated(text, source.delimiter).rows, source);
+  if (source?.comment) return commentRows(readSeparated(text, source.delimiter).rows, source, text.includes('"') && !/["']/.test(source.quote));
   const separator = named || (/\.tsv$/i.test(name) ? '\t' : ''), sampleAt = from => filled(readSeparated(text.slice(from, from + 65536), separator).rows);
   const most = (rows, test) => rows.filter(test).length * 2 >= rows.length;
   // The table begins with the first line that has several cells, if most lines below have several too. Above it can be a
@@ -239,14 +239,15 @@ function evenRows({ rows: read, separator }) {
 }
 // DuckDB takes # for the start of a comment when that gives columns. If a row that starts with it has all the cells of the
 // table, or the sign stands inside of a cell, it is data. Then only the lines above the table and lines such as "# note"
-// with another number of cells are comments.
-function commentRows(rows, { comment, names, delimiter }) {
+// with another number of cells are comments. A quotation mark in the file (`isQuoted`) can be one that DuckDB takes for a
+// character of the cells, as it does below a comment, so the rows are handed over then.
+function commentRows(rows, { comment, names, delimiter }, isQuoted) {
   const starts = row => row[0]?.startsWith(comment), first = rows.findIndex(row => row.length && !starts(row));
   let from = Math.max(first, 0);
   while (from && rows[from - 1].length === rows[first].length && !/^.\s/.test(rows[from - 1][0])) from--;
   const table = rows.slice(from), isData = table.some(row => starts(row) ? row.length === names.length : row.some(cell => cell.includes(comment)));
   const isNote = (row, i) => starts(row) && (!isData || i < from || row.length !== names.length && /^.(?:\s|$)/.test(row[0]));
-  const count = rows.filter(isNote).length, even = isData ? evenRows({ rows: rows.filter((row, i) => !isNote(row, i)) }) : { notes: [] };
+  const count = rows.filter(isNote).length, even = isData || isQuoted ? evenRows({ rows: rows.filter((row, i) => !isNote(row, i)) }) : { notes: [] };
   return { ...even, separator: delimiter, notes: [...count ? [`${lineCount(count)} starting with ${comment} ${count === 1 ? 'was' : 'were'} left out as ${count === 1 ? 'a comment' : 'comments'}.`] : [], ...even.notes] };
 }
 // Hands the UTF-8 bytes of a CSV file over to the engine under the name `stored`. Returns { source, notes }, see csvSource().
@@ -535,11 +536,11 @@ const hasWords = type => type.typeId === -1 || (type.children || []).some(field 
  *                     the last table, `sql` its statement, and `results` has the tables of all statements that ask for one.
  */
 export async function withDuckDB(work, { signal, seconds, late } = {}) {
-  const [{ AsyncDuckDB, VoidLogger, selectBundle, createWorker }, ...urls] = await Promise.all([
+  const [{ AsyncDuckDB, VoidLogger, selectBundle, createWorker }, ...urls] = await ofEngine('DuckDB', Promise.all([
     import('@duckdb/duckdb-wasm'),
     ...[import('@duckdb/duckdb-wasm/dist/duckdb-mvp.wasm?url'), import('@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?url'),
       import('@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url'), import('@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url')].map(async part => new URL((await part).default, location.href).href),
-  ]);
+  ]));
   if (signal?.aborted) throw new Error('Stopped.');
   const bundle = await selectBundle({ mvp: { mainModule: urls[0], mainWorker: urls[1] }, eh: { mainModule: urls[2], mainWorker: urls[3] } });
   await needFiles('DuckDB', [bundle.mainModule, bundle.mainWorker]);

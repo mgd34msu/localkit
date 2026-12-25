@@ -189,6 +189,27 @@ test('a page that closes adds the last change to a long description at once, and
   await studio.leave();
 });
 
+test('a description that was long, then short and then long again is whole at the next visit', async () => {
+  const long = 'n'.repeat(300000), hide = () => listeners.pagehide.forEach((run) => run());
+  for (const between of [hide, () => {}]) {
+    clear();
+    let studio = await openStudio('text');
+    studio.add('a' + long);
+    await studio.saver.flush();
+    // A page that is hidden stores a short description at once. The next save deletes the file of the long one.
+    studio.items[0].name = 'short';
+    hide();
+    await studio.saver.flush();
+    assert.deepEqual([description('text').inFile, names().filter((name) => name.includes('-state-'))], [undefined, []]);
+    studio.items[0].name = 'b' + long;
+    between();
+    await studio.leave();
+    studio = await openStudio('text');
+    assert.equal(studio.items[0]?.name, 'b' + long);
+    await studio.leave();
+  }
+});
+
 test('a long title of a project ends with a whole character', async () => {
   clear();
   const studio = await openStudio('text'), family = '\u{1f469}\u200d\u{1f469}\u200d\u{1f467}';

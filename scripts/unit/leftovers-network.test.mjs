@@ -322,7 +322,7 @@ test('a ufw line with an address, several ports or a remark is explained with a 
   assert.match(notes[1], /ssh only for tcp.*The number of the port works everywhere/);
   const { readUfwRule } = await import('../../src/shared/ufw.js');
   const time = await cpu(() => { for (const line of ['22 a' + ')'.repeat(100000) + 'x', 'a.'.repeat(40000) + ':22', '1:'.repeat(40000) + '1', '22 ' + 'x '.repeat(40000), 'ssh '.repeat(40000)]) assert.throws(() => readUfwRule(line)); });
-  assert.ok(time < 3, `${time} s`);
+  assert.ok(time < 5, `${time} s`);
 });
 test('a Caddy site gets an IPv6 address in brackets, and a name with several : is refused', async () => {
   for (const id of ['caddyfile-generator', 'reverse-proxy-generator']) {

@@ -173,7 +173,11 @@ test('ranges of holidays are refused in many words and signs, and lists of singl
   }
   assert.throws(() => readHolidays('2026-12-24 > 28'), /"28" is not a date/);
   // The time grows with the length of a line and not with its square.
-  const time = (words, count) => processorTime(() => { try { readHolidays(`2026-12-24 ${words.repeat(count)}x 2026-12-28 y`); } catch { /* a range */ } });
+  const time = (words, count) => {
+    const start = processorTime();
+    try { readHolidays(`2026-12-24 ${words.repeat(count)}x 2026-12-28 y`); } catch { /* a range */ }
+    return processorTime() - start;
+  };
   for (const words of [' ', 'Do, ', '>', 'to and ']) assert.ok(time(words, 100000) < 2000, words);
 });
 

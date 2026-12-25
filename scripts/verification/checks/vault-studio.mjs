@@ -110,6 +110,17 @@ const check = (name, run, options = {}) => ({
 });
 
 export const checks = [
+  check('a shown password of 20 characters is seen whole at every width of the window from 390 pixels on', async (page) => {
+    await create(page);
+    await add(page, { password: 'WmM3$Kd9!mQz7@Lp2#Wx' });
+    await page.locator('.vault-entry [data-show]').first().click();
+    for (const width of [390, 601, 768, 901, 1024, 1280, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      await wait(200);
+      const [seen, needed] = await field(page, 'password').evaluate((node) => [node.clientWidth, node.scrollWidth]);
+      assert.ok(needed <= seen, `${needed} pixels of text in a field of ${seen} at ${width}`);
+    }
+  }),
   check('LK-088 a memorable phrase has six words and its strength comes from the number of choices', async (page) => {
     await create(page);
     await page.locator('[data-gen-memorable]').evaluate((node) => node.click());

@@ -151,9 +151,9 @@ for (const count of [2, 3]) {
     // The last one is a text that was there before.
     const isErased = round % 3 === 0, imported = round % 3 === 1 || round % 2 === 0 ? ['imported'] : [old[0]];
     let gone;
-    user.at(0, ({ announceChange, storeImported }) => {
+    user.at(0, ({ announceChange, storeImported, withMark }) => {
       gone = JSON.parse(localStorage.getItem(KEY) || '[]').filter((name) => isErased || !imported.includes(name));
-      if (isErased) { localStorage.removeItem(KEY); announceChange(); } else storeImported(KEY, JSON.stringify(imported));
+      if (isErased) { localStorage.removeItem(KEY); announceChange(); } else storeImported(KEY, withMark(KEY, JSON.stringify(imported)));
       // The page is loaded again after an import.
       if (round % 5 === 0) user.close();
     });
@@ -175,7 +175,7 @@ for (const count of [2, 3]) {
 const erase = ({ announceChange }) => { localStorage.removeItem(KEY); announceChange(); };
 test('what was added between two erasures or two imports of the same backup does not come back', () => rounds(async (round) => {
   const all = await browser(3), [one, two, three] = all.tabs, isErased = round % 2 === 0, first = isErased ? [] : ['imported'];
-  const reset = isErased ? erase : ({ storeImported }) => storeImported(KEY, '["imported"]');
+  const reset = isErased ? erase : ({ storeImported, withMark }) => storeImported(KEY, withMark(KEY, '["imported"]'));
   burst([two], 2, 10);
   await all.wait(300);
   one.at(0, reset);
@@ -192,7 +192,7 @@ test('what was added between two erasures or two imports of the same backup does
 test('an import that failed and was taken back leaves what other tabs have changed right before it, and what they add afterwards', () => rounds(async (round) => {
   const all = await browser(2 + round % 2), [one, ...others] = all.tabs, wanted = burst(others, 2, 10);
   await all.wait(random(700, 3000));
-  one.at(0, ({ storeAgain, storeImported }) => { const old = localStorage.getItem(KEY); storeImported(KEY, '["imported"]'); storeAgain(KEY, old); });
+  one.at(0, ({ storeImported, withMark }) => { const old = localStorage.getItem(KEY); for (const text of ['["imported"]', old]) storeImported(KEY, withMark(KEY, text)); });
   if (round % 4 === 1) {
     // In the same moment only what was there before the import is sure to stay.
     burst(others.slice(0, 1), 2, 10);
@@ -213,7 +213,7 @@ test('an entry that is added again after erasing is there once after an import i
   one.at(0, erase);
   await all.wait(300);
   two.at(random(0, 30), again);
-  one.at(random(0, 30), ({ storeImported }) => storeImported(KEY, '["imported"]'));
+  one.at(random(0, 30), ({ storeImported, withMark }) => storeImported(KEY, withMark(KEY, '["imported"]')));
   await all.wait(9000);
   assert.deepEqual(all.read().slice(0, 1), ['imported'], `round ${round}`);
   assert.ok(all.read().length <= 2, `round ${round}: ${all.read()}`);

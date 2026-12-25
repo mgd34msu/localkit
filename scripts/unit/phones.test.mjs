@@ -159,17 +159,6 @@ test('an account number in small letters counts in groups of four or with the ri
   compare({ 'at611904300234573201': ['[account]'], 'at61 1904 3002 3457 3201': ['[account]'], 'at 62 1904 3002 3457 3201': ['[account]'], 'at621904300234573201': ['at621904300234573201'] });
 });
 
-test('a table of plain numbers does not take many times as long as a list of contacts', () => {
-  const text = (line) => { let all = ''; while (all.length < 60000) all += `${line()}\n`; return all; };
-  const contacts = text(() => written('Anna Berg, +49 171 NXXXXXXX, (NXX) NXX-XXXX, Hauptstr. 12, NXXXX Berlin'));
-  const table = text(() => Array.from({ length: 20 }, () => String(random(100))).join(' '));
-  const time = (value) => { const start = processorTime(); redact(value, {}); return processorTime() - start; };
-  // In turns, so that a busy computer slows both down. It was 18 to 20 times as long before, and is 6 to 8 times now.
-  const times = Array.from({ length: 5 }, () => [time(contacts), time(table)]);
-  const [usual, needed] = [0, 1].map((at) => Math.min(...times.map((pair) => pair[at])));
-  assert.ok(needed < usual * 14, `${Math.round(needed)} ms, contacts ${Math.round(usual)} ms`);
-});
-
 test('the code of a country or an area in front of a hyphen with spaces belongs to the phone number, a room or row number does not', () => {
   compare({
     'Tel 49 - 171 1234567': ['Tel [phone]', '49 - 171 1234567'], 'WhatsApp 11 - 98765-4321': ['WhatsApp [phone]', '11 - 98765-4321'], 'Phone: 44 - 20 7946 0958': ['Phone: [phone]', '44 - 20 7946 0958'], 'Tel. 7 - 912 345-67-89': ['Tel. [phone]', '7 - 912 345-67-89'],

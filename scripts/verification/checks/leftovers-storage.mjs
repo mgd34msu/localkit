@@ -123,6 +123,38 @@ export const checks = [
       }
     },
   },
+  // A tab that is hidden stores at once, and so does Safari after every change. Only Safari knows GestureEvent.
+  ...['in a tab that is hidden after each change', 'in Safari'].map((where, i) => ({
+    tool: 'text-suite',
+    name: `a long text that became short and then long again is whole after a reload ${where}`,
+    async run({ open }) {
+      const session = await open({ plainHttp: true, init: i ? () => { window.GestureEvent = class extends UIEvent {}; } : undefined }), page = await session.openTool('text-suite');
+      const hide = () => page.evaluate(() => {
+        for (const state of ['hidden', 'visible']) {
+          Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+          document.dispatchEvent(new Event('visibilitychange'));
+        }
+      });
+      const held = () => page.evaluate(() => JSON.parse(localStorage.getItem('localkit:autosave-text') || 'null'));
+      // Typing that much takes minutes.
+      const write = (text) => editor(page).evaluate((node, value) => { node.value = value; node.dispatchEvent(new InputEvent('input', { bubbles: true })); }, text);
+      const long = Array.from({ length: 6000 }, (_, i) => `The quick brown fox jumps over the lazy dog, line ${i}`).join('\n');
+      const until = async (test, text) => { for (let tries = 0; tries < 200; tries++, await wait(100)) if (await test(await held())) return; assert.fail(text); };
+      await write(long);
+      await until((project) => project?.inFile, 'the long text should be in a file');
+      await write('short');
+      if (!i) await hide();
+      await until((project) => project && !project.inFile, 'the short text should be stored without a file');
+      await wait(3000);
+      await write(long + '\nmy last line');
+      if (!i) await hide();
+      await until((project) => project?.inFile, 'the long text should be in a file again');
+      await wait(3000);
+      await page.reload();
+      await says(page, /^Restored/);
+      assert.equal(await editor(page).inputValue(), long + '\nmy last line');
+    },
+  })),
   {
     tool: 'document-suite',
     name: 'a backup without files names the logo, and importing it here keeps the logo that is stored',

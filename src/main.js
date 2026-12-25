@@ -37,12 +37,12 @@ import { activeShortcuts, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUna
 import { isSecret, isSecretValue, collectValues, storedStep, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
 import { fileText } from './shared/results.js';
 import { amount, choiceFor, fillStep, freeTitle, keepsDefault, place, runSteps, stepTextField, worksOnText } from './shared/recipes.js';
-import { loadProblem, needFiles, showLoading, showLoadProblem } from './shared/loading.js';
+import { loadProblem, needFiles, ofEngine, showLoading, showLoadProblem } from './shared/loading.js';
 import { createToolSearch, useSearchWords } from './shared/search.js';
 import searchWordsUrl from './search-words.json?url';
 import { currentId, RETIRED } from './shared/retired.js';
 import { freshValues, currentValues, toast, resultURL, size, showNotice, groupHref, glyph, toolHref, currentRoute, heading, numberLimits, typesOf, shownType, revokeURLs, resultURLs, app, empty, keepFocus, updateChildren, refreshParts, holdsSecret, learnAll, fieldAccepts, numberProblem, explainFailure, learnTypes, copyText, drawing, isReplaced, offerReload } from './page-parts.js';
-import { router, canReceive, galleryPage, hydrateLibrary, dropCandidates, handedOver, recordGallery, createYourFiles, passedOn, recordLibraryFile, libraryAction, STUDIO_TAKES, detectKind } from './your-files.js';
+import { router, canReceive, galleryPage, hydrateLibrary, dropCandidates, handedOver, openedBy, recordGallery, createYourFiles, passedOn, recordLibraryFile, libraryAction, STUDIO_TAKES, detectKind } from './your-files.js';
 import { pinnedIn, markOutdated, createResultView, presentationControls, showProblem, showResult, showOutdated, resultAction, loadsUnasked } from './result-view.js';
 import { recipePanes, allPipelines, allRecipes, recipeStepsOf, createRecipesPage, closeRecipeResults, recipesPage, wireRecipesPage, recipeRun, withSecrets, explainStep, takeStoredDraft, recipeStep, draftErased, recipesRoot, refreshRecipes } from './recipes-page.js';
 
@@ -2417,8 +2417,9 @@ app.addEventListener('click', async event => {
     if (!target) return;
     const pane = paneOf(control), given = await passedOn(pane);
     if (!given) return;
-    const { files, text } = given;
-    navigate(target.id, { ...(control.dataset.kind === 'files' ? { files } : { text: text ?? '' }), secret: holdsSecret(pane) });
+    const { files, text } = given, used = control.dataset.kind === 'files' && openedBy(target.id, files);
+    navigate(target.id, { ...(used ? { files: used } : { text: text ?? '' }), secret: holdsSecret(pane) });
+    if (used && used.length < files.length) toast(`${target.name} uses ${amount(used)} of the ${files.length} files.`);
     return;
   }
   const dialog = document.querySelector('#search-dialog');
@@ -2475,8 +2476,8 @@ app.addEventListener('click', async event => {
         }
         const blob = await picture.catch(() => { throw new Error('The browser could not save a picture of the screen. Choose a smaller window.'); });
         const [{ default: Tesseract }, { pageText }] = await Promise.all([import('tesseract.js'), import('./tools/images.js')]);
-        await needFiles('OCR', ['/ocr/worker.min.js']);
-        const worker = await Tesseract.createWorker('eng', 1, { workerPath: '/ocr/worker.min.js', corePath: '/ocr', langPath: '/ocr', gzip: true, cacheMethod: 'none' });
+        await needFiles('OCR', ['/ocr/worker.min.js', '/ocr/eng.traineddata.gz']);
+        const worker = await ofEngine('OCR', Tesseract.createWorker('eng', 1, { workerPath: '/ocr/worker.min.js', corePath: '/ocr', langPath: '/ocr', gzip: true, cacheMethod: 'none' }));
         try {
           // As in ocr-studio: the engine looks for the places with text, and takes the picture for one block only if it sees none.
           const read = async mode => {

@@ -3,7 +3,7 @@ import { cornerMap, cornerSize, straighten } from '../shared/perspective.js';
 import { rememberNote, rememberRemoved, removedNote } from '../shared/removed-notes.js';
 import { text, field, files, lines, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64, asSecret, usedWith } from './schema.js';
 import { checkStop, untilStopped } from '../shared/stop.js';
-import { isMissingPart } from '../shared/loading.js';
+import { isMissingPart, needFiles, ofEngine } from '../shared/loading.js';
 import { nextTurn } from '../shared/turns.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
@@ -1939,16 +1939,16 @@ export function pageNotes(pages) {
     poor.length && `The text on ${named(poor)} is hard to read, so many of its words are probably wrong. A sharper scan helps.`].filter(Boolean);
 }
 tools['ocr-studio'] = tool('Read the English text out of an image or a scanned PDF (OCR) without uploading it.', [choice('mode', 'Mode', ['Image', 'Scanned PDF']), usedWith({ mode: 'Image' }, imageFiles), usedWith({ mode: 'Scanned PDF' }, files('application/pdf,.pdf', false, 'Or choose a scanned PDF', 'pdfFile')), field('password', 'PDF password (if required)', '', 'password', { optional: true }), toggle('upscale', 'Upscale small images 2x for accuracy', true)], async ({ mode, files, pdfFile, password, upscale }, { signal, progress }) => {
-  const [{ default: Tesseract }, { needFiles }] = await Promise.all([import('tesseract.js'), import('../shared/loading.js')]);
+  const { default: Tesseract } = await ofEngine('OCR', import('tesseract.js'));
   await needFiles('OCR', ['/ocr/worker.min.js', '/ocr/eng.traineddata.gz']);
-  const starting = Tesseract.createWorker('eng', 1, {
+  const starting = ofEngine('OCR', Tesseract.createWorker('eng', 1, {
     workerPath: '/ocr/worker.min.js',
     corePath: '/ocr',
     langPath: '/ocr',
     gzip: true,
     cacheMethod: 'none',
     logger: message => { if (message.status) progress?.(`OCR: ${message.status} (${Math.round((message.progress || 0) * 100)}%)`); },
-  });
+  }));
   // Recognition cannot be interrupted. Ending the engine is what stops it.
   const read = work => untilStopped(work, signal);
   try {

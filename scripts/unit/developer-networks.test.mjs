@@ -436,7 +436,8 @@ test('LK-530 reading a large pnpm lockfile takes time in step with its size', as
     assert.equal((await run('lockfile-analyzer', { input })).stats.Packages, count);
     return processorTime() - before;
   };
-  await cpu(200);
+  // Without this the first measurement also holds the time in which Node compiles the code.
+  for (let i = 0; i < 2; i++) await cpu(2000);
   const small = await cpu(2000), large = await cpu(16000);
   // Eight times the packages: about 4 to 8 times as long, and over 30 times where every key is compared with every other.
   assert.ok(large < 16 * small, `${large} ms for 16000 packages, ${small} ms for 2000`);

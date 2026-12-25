@@ -183,15 +183,23 @@ export function toolsForText(text, from) {
   const worksOn = ({ fields }) => fields && mainTextField(fields)?.type === 'textarea' && worksOnText(fields);
   return offered([...(detectKind(text)?.ids || []), ...catalog.filter(worksOn).map(tool => tool.id)], from).slice(0, SEND_LIMIT);
 }
-// The Studios that open several files together. The others open the first one.
-const TAKES_SEVERAL = ['video-suite', 'audio-suite'];
-// Whether several files are one result in different formats, such as data.csv and data.json. Then the first one is enough.
+// The Studios that open several files together: clips, sounds, and pictures that become the frames of a GIF.
+const TAKES_SEVERAL = { 'video-suite': () => true, 'audio-suite': () => true, 'gif-editor': files => !files.some(({ name }) => /\.gif$/i.test(name)) };
+// The files of a result that this tool gets. The other Studios open one file, and would drop the rest without a word.
+export function openedBy(id, files) {
+  const fitting = STUDIO_ACCEPTS[id] ? files.filter(file => studiosFor(file).includes(id)) : [];
+  if (!fitting.length) return files;
+  return TAKES_SEVERAL[id]?.(fitting) ? fitting : fitting.slice(0, 1);
+}
+// Whether several files are one result in different formats, such as data.csv and data.json.
 const isOneResult = files => new Set(files.map(file => file.name)).size === files.length && new Set(files.map(file => file.name.replace(/\.[^.]*$/, ''))).size === 1;
+// First the tools for all of the files, then the Studios that open only some of them.
 export async function toolsForFiles(files, from) {
   await learnAll(files);
-  const opens = files.map(file => studiosFor(file)), firstIsEnough = isOneResult(files);
-  const studios = opens[0].filter(id => canReceive(byID.get(id)) && opens.every(ids => ids.includes(id)) && (firstIsEnough || TAKES_SEVERAL.includes(id)));
-  return offered([...studios, ...dropCandidates(files)], from).slice(0, SEND_LIMIT);
+  const studios = [...new Set(files.flatMap(file => studiosFor(file)))].filter(id => canReceive(byID.get(id)));
+  const isWhole = id => openedBy(id, files).length === files.length || isOneResult(files) && files.every(file => studiosFor(file).includes(id));
+  const others = offered(studios.filter(id => !isWhole(id)), from);
+  return [...offered([...studios.filter(isWhole), ...dropCandidates(files)], from).slice(0, SEND_LIMIT - others.length), ...others];
 }
 // The file of a row with its types learned, or null after saying why there is none.
 async function storedFile(entry, read) {
@@ -293,7 +301,7 @@ export async function libraryAction(control) {
       for (const entry of entries) {
         const blob = await libraryBlob(entry);
         if (!blob) { skipped++; continue; }
-        files.push({ name: entry.name || 'file', blob });
+        files.push({ name: entry.name || 'file', blob, time: entry.time });
       }
       if (!files.length) { toast('No readable files in the library to back up.'); break; }
       const packed = await packageFiles(files, 'localkit-library-backup');

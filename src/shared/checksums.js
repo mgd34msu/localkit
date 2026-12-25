@@ -50,8 +50,8 @@ function starts(path) {
   return found;
 }
 // Finds the folder that the list describes. Returns { front, cut, most, guess }: files are found under `front` +
-// the path in the list without its first `cut` characters. `most` is 0 when no entry fits. `guess` says that nothing but
-// names of files speaks for the place. The folder is
+// the path in the list without its first `cut` characters. `most` is 0 when no entry fits. `guess` says that only the names of
+// a few files speak for the place. The folder is
 // the chosen one itself or the one around it, also with another name than in the list, because copies
 // often have one. A folder further down counts only when more than twice as many entries fit there: a list
 // is usually for the whole folder, and an equal copy further down must not stand in for a missing file.
@@ -70,7 +70,10 @@ function placeOf(root, paths, wanted, common) {
   for (const [path, count] of fits) if (path.length > root.length && (count > most || (count === most && front.length > root.length && path.length < front.length))) [front, cut, most] = [path, 0, count];
   // A copy of the folder often has another name. More folders that differ are only plausible when the last one has the same name.
   const left = cut ? common.slice(0, cut) : '';
-  return { front, cut, most, guess: front.length > root.length || (starts(left).length > 2 && !left.endsWith('/' + root)) };
+  const isBelow = front.length > root.length, isFar = isBelow || (starts(left).length > 2 && !left.endsWith('/' + root));
+  // Where most files of the list and of the folder have each other's names, it is a copy, even if every file in it differs.
+  const fitting = isBelow ? most : most / 2, isCopy = fitting * 2 > Math.max(wanted.size, paths.filter(path => path.startsWith(front)).length);
+  return { front, cut, most, guess: isFar && !isCopy };
 }
 // Returns `find`, a function that gives { far, files, named } for a path in the list: the files that it can mean,
 // the number of folders by which the two paths differ, and whether another entry names these files exactly. `guessed` holds

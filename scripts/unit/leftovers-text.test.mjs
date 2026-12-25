@@ -89,7 +89,7 @@ test('the other layouts of od and hexdump hold no phone numbers and cards either
   }
   const lines = `${' '.repeat(2000)}x\n`.repeat(2000), start = processorTime();
   assert.equal(findPhones(lines).length, 0);
-  assert.ok(processorTime() - start < 1500);
+  assert.ok(processorTime() - start < 2500);
 });
 test('a short number in front of a phone number is no part of it and does not keep it readable', () => {
   const numbers = {

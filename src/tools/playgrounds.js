@@ -1,5 +1,5 @@
 import { text, field, files, choice, tool, download, pretty, bytesOf, asSecret } from './schema.js';
-import { needFiles, workerProblem } from '../shared/loading.js';
+import { needFiles, ofEngine, workerProblem } from '../shared/loading.js';
 import { workerJob } from '../shared/worker-job.js';
 import { tableText } from '../shared/tables.js';
 import { addressHasLogin, requestHasLogin, textHasLogin } from '../shared/logins.js';
@@ -69,7 +69,7 @@ tools['http-client'] = tool('Send a request to a LAN or loopback IP address and 
 const lateQuery = 'The query was still running after 2 minutes and was stopped. Look for a WITH RECURSIVE without a limit or a join without a condition.';
 tools['sql-playground'] = tool('Run SQL over uploaded CSV and JSON files in a local in-memory SQLite database. Each file becomes a table named after it, and the first one is also called data.', [files('.csv,.tsv,.json,.jsonl', true, 'Data files (CSV or JSON arrays)'), text('query', 'SQL query', 'SELECT * FROM data LIMIT 5')], async ({ files: chosen, query }, { signal } = {}) => {
   if (!chosen?.length) throw new Error('Choose a data file to continue.');
-  const { default: wasmUrl } = await import('sql.js/dist/sql-wasm.wasm?url');
+  const { default: wasmUrl } = await ofEngine('SQLite', import('sql.js/dist/sql-wasm.wasm?url'));
   await needFiles('SQLite', [wasmUrl]);
   const worker = new Worker(new URL('./sql-worker.js', import.meta.url), { type: 'module' });
   const { names, results, notes, csv } = await workerJob(worker, { files: [...chosen], query, wasmUrl: new URL(wasmUrl, location.href).href }, { signal, seconds: 120, late: lateQuery, name: 'The SQL engine' });

@@ -127,6 +127,12 @@ test('DuckDB keeps rows and cells with # and says how many comments it leaves ou
   assert.deepEqual(await table('id,name\n1,"Ada #1"\n#2,"x"\n'), [['id', 'name'], [['1', 'Ada #1'], ['#2', 'x']], []]);
   const out = 'were left out as comments.';
   assert.deepEqual(await table('# note, one, two\n# b\nid,name\n1,Ada\n#2,Lin\n# end\n'), [['id', 'name'], [['1', 'Ada'], ['#2', 'Lin']], [`a.csv: 3 lines starting with # ${out}`]]);
+  // With a comment below the first line DuckDB takes quotation marks for characters of the cells.
+  for (const csv of ['"name","town"\n"Ada","Oslo"\n# c\n"Lin","Rome"\n', '"name","town"\n"Ada","Oslo"\n"Lin","Rome"\n# c\n', 'name,town\n"Ada",Oslo\n# c\nLin,"Rome"\n', '"name","town"\r\n"Ada","Oslo"\r\n# c\r\n"Lin","Rome"\r\n']) {
+    assert.deepEqual(await table(csv), [['name', 'town'], [['Ada', 'Oslo'], ['Lin', 'Rome']], ['a.csv: 1 line starting with # was left out as a comment.']], csv);
+    assert.deepEqual((await duckSql({ 'a.csv': csv }, `SELECT "town" FROM data WHERE "name" = 'Lin'`)).rows, [['Rome']], csv);
+  }
+  assert.deepEqual((await table('size,n\n3" pipe,1\n# c\n4" pipe,2\n'))[1], [['3" pipe', '1'], ['4" pipe', '2']]);
   assert.deepEqual((await duckSql({ 'a.csv': 'a,b\n1,2\n# c\n3,4\n# d, e, f\n5,6\n' }, 'SELECT sum(a), sum(b) FROM data')), { notes: [`a.csv: 2 lines starting with # ${out}`], headers: ['sum(a)', 'sum(b)'], rows: [['9', '12']] });
 });
 test('DuckDB names the order of dates that can be read in two ways', async () => {

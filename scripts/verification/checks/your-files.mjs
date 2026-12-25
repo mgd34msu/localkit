@@ -119,10 +119,35 @@ export const checks = [
     await page.click('[data-send-to="data-suite"]');
     await page.waitForFunction(() => [...document.querySelectorAll('#tool-widget input')].some((field) => field.value === 'ü') || document.querySelector('#tool-widget')?.innerText.includes('ü'));
   }),
-  check('pdf-to-images', 'several different pictures are not sent to a Studio that opens only one', async (session, folder) => {
-    await session.runTool('pdf-to-images', { files: join(folder, 'sample.pdf') });
-    const ids = await offeredFor(session.page);
-    assert.ok(ids.includes('batch-images'), ids.join());
-    assert.ok(!ids.includes('image-editor'), ids.join());
+  check('pdf-to-images', 'a Studio gets the first file of a result that it opens, and a message names it', async (session, folder) => {
+    const { page } = session, rows = [...Array(30)].map((_, i) => `r${i},${i % 7}`).join('\n');
+    const cases = [
+      ['pdf-to-images', { files: join(folder, 'sample.pdf') }, { 'image-editor': ['Image Editor uses sample-page-1.png of the 3 files.', /^Loaded/] }],
+      ['outlier-detector', { input: `name,n\n${rows}\nbig,900\n`, column: 'n' }, { 'data-suite': ['Data Studio uses clean.csv of the 2 files.', /^Loaded clean\.csv/] }],
+      ['id-photo-sheet', { files: join(folder, 'chart.png') }, { 'pdf-suite': ['PDF Studio uses id-photo-sheet.pdf of the 2 files.', /^Loaded id-photo-sheet\.pdf/], 'social-suite': ['Social Studio uses id-photo-sheet.png of the 2 files.', /^Subject loaded: id-photo-sheet\.png/] }],
+      ['remove-metadata', { files: [join(folder, 'photo.png'), join(folder, 'photo.jpg')] }, { 'image-editor': ['Image Editor uses photo-clean.png of the 2 files.', /^Loaded/] }],
+    ];
+    for (const [tool, values, studios] of cases) for (const [studio, [message, status]] of Object.entries(studios)) {
+      await session.runTool(tool, values);
+      const ids = await offeredFor(page);
+      assert.ok(ids.includes(studio), `${tool}: ${ids.join()}`);
+      await page.click(`[data-send-to="${studio}"]`);
+      await page.waitForFunction((source) => [...document.querySelectorAll('#tool-widget [role=status]')].some((node) => new RegExp(source).test(node.textContent.trim())), status.source);
+      assert.equal(await page.locator('#notice').textContent(), message);
+    }
+  }),
+  check('pdf-to-images', 'several pictures become the frames of a GIF, and one result with one file says nothing', async (session, folder) => {
+    const { page } = session, send = async (studio, files) => {
+      await session.runTool('pdf-to-images', { files });
+      await offeredFor(page);
+      await page.evaluate(() => { const notice = document.querySelector('#notice'); if (notice) notice.textContent = ''; });
+      await page.click(`[data-send-to="${studio}"]`);
+    };
+    await send('gif-editor', join(folder, 'sample.pdf'));
+    await page.waitForFunction(() => /^3 frames/.test(document.querySelector('#tool-widget [role=status]')?.textContent.trim() || ''));
+    assert.doesNotMatch(await page.evaluate(() => document.querySelector('#notice')?.textContent || ''), / uses /);
+    await send('image-editor', join(folder, 'letter.pdf'));
+    await page.waitForFunction(() => [...document.querySelectorAll('#tool-widget [role=status]')].some((node) => /^Loaded/.test(node.textContent.trim())));
+    assert.doesNotMatch(await page.evaluate(() => document.querySelector('#notice')?.textContent || ''), / uses /);
   }),
 ];

@@ -123,29 +123,26 @@ export function announceChange() {
   for (const key of [...ownChanges.keys()]) if (textOf(key) === null) resetHere(key, null);
   try { channel?.postMessage({ key: '*', page: pageId }); } catch { /* no channel */ }
 }
-// Stores a text from a backup under its full key. The white space at its end tells the other tabs that this text counts, and
-// not what they have just changed in the old one. It is another one each time, so that a second import of the same backup is
-// no repetition of the first. A Studio compares the texts of its projects, so those stay as they are.
+// The text of a backup as it is stored. The white space at its end tells the other tabs that this text counts, and not what
+// they have just changed in the old one. It is another one each time, so that a second import of the same backup is no
+// repetition of the first. A Studio compares the texts of its projects, so those stay as they are.
 const isImported = text => /\s/.test(text?.at(-1) || '');
 const newMark = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => ' \n\t\r'[byte % 4]).join('');
+export const withMark = (name, text) => text === null || splitKey(name).name.startsWith('autosave-') ? text : text.trimEnd() + newMark();
+// Stores such a text under its full key, or takes the value away with null.
 export function storeImported(name, text) {
-  const { profile, name: key } = splitKey(name), changed = key.startsWith('autosave-') ? text : text.trimEnd() + newMark();
-  localStorage.setItem(name, changed);
-  if (profile === profileName) resetHere(key, changed);
-}
-// Puts a value back after an import that has failed. For the other tabs it counts like an imported one, because they would
-// take the bare old text for a change that has overwritten the import. The mark may have no room.
-export function storeAgain(name, text) {
   if (text === null) { localStorage.removeItem(name); return; }
-  try { storeImported(name, text); } catch { localStorage.setItem(name, text); }
+  localStorage.setItem(name, text);
+  const { profile, name: key } = splitKey(name);
+  if (profile === profileName) resetHere(key, text);
 }
-// Throws when the values, [[full key, text]], do not fit. Nothing is replaced, so the other tabs notice nothing. Browsers
+// Throws when the values, [[full key, text or null]], do not fit. Nothing is replaced, so the other tabs notice nothing. Browsers
 // count one or two bytes for a character, and the smaller sum is tried, so that nothing is refused that fits.
 export function checkRoom(values) {
   const bytes = text => text.length * (/[^\0-\xff]/.test(text) ? 2 : 1), name = 'localkit-room';
   let characters = 0, size = 0;
   for (const [key, text] of values) {
-    const old = localStorage.getItem(key), now = key + text, before = old === null ? '' : key + old;
+    const old = localStorage.getItem(key), [now, before] = [text, old].map(value => value === null ? '' : key + value);
     characters += now.length - before.length;
     size += bytes(now) - bytes(before);
   }

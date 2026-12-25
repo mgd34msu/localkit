@@ -552,7 +552,8 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
       const missing = job.files.filter(entry => !entry.stored), description = describe(job);
       if (!missing.length) {
         const put = text => text.length <= LARGE_STATE && saveText(keyOf(of.slot), text, true), { base } = of;
-        if (put(description.text)) { stored(job); continue; }
+        // The file of the longer description before is no longer needed, so work() deletes it and nothing may build on it.
+        if (put(description.text)) { stored(job); of.base = null; continue; }
         // Of a description that is in a file only the change.
         if (base && put(JSON.stringify({ savedAt: job.savedAt, projectTitle: job.title, inFile: base.id, change: changeBetween(base.rest, job.body) }))) {
           stored(job);

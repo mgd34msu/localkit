@@ -7,7 +7,7 @@ import { evenLineEnds, namedSeparator } from '../shared/delimited.js';
 import { uniqueNames } from '../shared/file-names.js';
 import { fileName, isKeyword, words } from '../shared/words.js';
 import { emptyObject, objectFrom, packOrder } from '../shared/key-order.js';
-import { workerProblem } from '../shared/loading.js';
+import { needFiles, ofEngine, workerProblem } from '../shared/loading.js';
 import { sortedIndexes } from '../shared/tables.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
@@ -871,7 +871,8 @@ tools['spreadsheet-studio'] = tool('Preview an Excel workbook as a table and exp
 tools['sqlite-viewer'] = tool('Open a SQLite database read-only, browse tables, and run a query.', [files('.sqlite,.db,.sqlite3', false, 'Choose a SQLite database'), text('query', 'SQL query (blank reads the first table)', '')], async ({ files: chosen, query }) => {
   await needConfigText();
   const file = requireFile(chosen, 'SQLite database');
-  const [{ default: initSqlJs }, { default: wasmUrl }] = await Promise.all([import('sql.js'), import('sql.js/dist/sql-wasm.wasm?url')]);
+  const [{ default: initSqlJs }, { default: wasmUrl }] = await ofEngine('SQLite', Promise.all([import('sql.js'), import('sql.js/dist/sql-wasm.wasm?url')]));
+  await needFiles('SQLite', [wasmUrl]);
   const SQL = await initSqlJs({ locateFile: () => wasmUrl });
   const db = new SQL.Database(await bytesOf(file));
   try {

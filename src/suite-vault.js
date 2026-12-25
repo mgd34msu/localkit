@@ -243,7 +243,7 @@ export function mountVaultSuite(host) {
     .vault-editor .widget-controls > label:not(.switch) { margin: 0; }
     .vault-editor [data-gen-strength]:empty { display: none; }
     .vault-editor .vault-studio-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
-    .vault-editor .vault-center-col { min-width: 0; }
+    .vault-editor .vault-center-col { min-width: 0; container-type: inline-size; }
     .vault-editor .vault-inspector { display: flex; flex-direction: column; gap: 12px; }
     .vault-editor .vault-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
     .vault-editor .vault-entry { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 10px 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-items: start; }
@@ -276,9 +276,15 @@ export function mountVaultSuite(host) {
     .vault-suite .editor-contextbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; }
     .vault-suite .spacer { flex: 1; }
     @media (max-width: 900px) { .vault-editor .vault-studio-layout { grid-template-columns: 1fr; } }
+    /* So a shown password of 20 characters is not cut. */
+    @container (max-width: 820px) {
+      .vault-editor .vault-entry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .vault-editor .vault-entry > div { grid-column: 1 / -1; }
+      .vault-editor .vault-entry [data-f="url"] { grid-column: auto; }
+    }
     @media (max-width: 600px) {
       .vault-editor :is([data-locked-panel], .vault-center-col) .widget-controls > label { flex-basis: 100%; }
-      .vault-editor .vault-entry { grid-template-columns: minmax(0, 1fr); }
+      .vault-editor .vault-entry { grid-template-columns: minmax(0, 1fr); padding: 8px; }
       .vault-editor .vault-entry [data-f="url"] { grid-column: auto; }
     }
   </style>`;

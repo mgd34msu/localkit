@@ -50,6 +50,18 @@ test('a file with the same name in another folder is not taken for a missing one
   assert.equal((await verify([['a/index.js', 'x']], [inFolder('repo/a/index.js', 'other'), inFolder('repo/b', 'b')])).table.rows[0][2], 'MISMATCH');
   assert.equal((await verify([['a/c/index.js', 'x']], [inFolder('repo/index.js', 'x'), inFolder('repo/LICENSE', 'l')])).table.rows[0][2], 'OK');
 });
+test('in a copy with another name every damaged file is a mismatch, also when none is right', async () => {
+  const names = Array.from({ length: 20 }, (_, i) => `src/file${i}.txt`), states = ({ table }) => table.rows.map((row) => row[2]);
+  for (const [front, root] of [['release/v1/', 'v1-copy/'], ['./out/dist/', 'dist-2/'], ['release/v1/', 'v1/']]) {
+    const list = names.map((name, i) => [front + name, `line ${i}\n`]), copy = (end) => names.map((name, i) => inFolder(root + name, `line ${i}${end(i)}`));
+    assert.deepEqual(states(await verify(list, copy(() => '\r\n'))), names.map(() => 'MISMATCH'), front + root);
+    assert.deepEqual(states(await verify(list, copy((i) => (i ? '\n' : 'x')))), names.map((_, i) => (i ? 'OK' : 'MISMATCH')), front + root);
+  }
+  assert.deepEqual(states(await verify([['release/v1/app.bin', 'a']], [inFolder('v1-copy/app.bin', 'b')])), ['MISMATCH']);
+  // Two names of many are no copy.
+  const few = await verify([['a/b/index.js', '1'], ['a/b/README', '2'], ...names.map((name) => ['a/b/' + name, name])], [inFolder('other/index.js', 'x'), inFolder('other/README', 'y')]);
+  assert.ok(states(few).every((state) => state === 'Missing'), states(few).join());
+});
 
 test('empty settings with a digit in the name are kept below a long secret', async () => {
   const secret = 'aB3xY7kLmN0pQrStUvWx9zA1bC2dE3fG4hI5jK6l';
