@@ -168,6 +168,19 @@ export const checks = [
     assert.deepEqual([stats.Owner, stats.Repository], ['a', 'b']);
     assert.match(text, /^Clone: https:\/\/github\.com\/a\/b\.git/);
   }),
+  check('har-viewer', 'shows a blob: address as it is', async (run) => {
+    const { table } = await run({ input: JSON.stringify({ log: { entries: [{ request: { url: 'blob:https://a.b/5a-6' } }] } }) });
+    assert.equal(table[0][1], 'blob:https://a.b/5a-6');
+  }),
+  check('regex-explainer', 'says that \\u{…} and \\p{…} in brackets need the u or v flag', async (run) => {
+    for (const [input, needed] of [['/\\u{1F600}/g', true], ['/[\\p{L}]/g', true], ['/\\u{1F600}/gu', false], ['/[\\p{L}]/v', false]]) assert.equal(/needs the u or v flag/.test(JSON.stringify((await run({ input })).table)), needed, input);
+  }),
+  check('url-cleaner', 'removes tags behind #', async (run) => {
+    for (const id of ['url-cleaner', 'utm-cleaner']) {
+      assert.equal((await run({ url: 'https://x.com/#utm_source=a&utm_medium=b' }, id)).text, 'https://x.com/', id);
+      assert.equal((await run({ url: 'https://x.com/#/page?id=1&utm_source=a' }, id)).text, 'https://x.com/#/page?id=1', id);
+    }
+  }),
   check('url-cleaner', 'removes gbraid, ttclid and other click IDs, and says when there is nothing to remove', async (run) => {
     for (const id of ['url-cleaner', 'utm-cleaner']) {
       assert.equal((await run({ url: 'https://x.com/?id=1&gbraid=a&wbraid=b&ttclid=c&twclid=d&yclid=e' }, id)).text, 'https://x.com/?id=1', id);
@@ -186,6 +199,10 @@ export const checks = [
   check('hex-decoder', 'reads \\xC3\\xA9 and lists with commas', async (run) => {
     for (const input of ['\\xC3\\xA9', 'C3,A9', '0xc3, 0xa9']) assert.equal((await run({ input })).text, 'é', input);
   }),
+  check('hex-decoder', 'refuses text right behind a byte such as \\x43', async (run) => {
+    assert.match((await run({ input: '\\x43af' })).error ?? '', /^"\\x43af" has more than two digits after \\x\./);
+    assert.equal((await run({ input: '\\x43 \\x61' })).text, 'Ca');
+  }),
   check('binary-converter', 'names a group of nine bits and reads bytes without spaces', async (run) => {
     assert.match((await run({ mode: 'Decode', input: '010000011' })).error ?? '', /has 9 digits.*with a space between the bytes/);
     assert.equal((await run({ mode: 'Decode', input: '0100000101000010' })).text, 'AB');
@@ -200,4 +217,32 @@ export const checks = [
     const height = await session.page.evaluate(() => document.documentElement.scrollHeight);
     assert.ok(height < 5000, String(height));
   }),
+  check('sql-formatter', 'a bracket in a quoted text with \\\' is not called open', async (run) => {
+    assert.match((await run({ input: "select 'it\\'s (x', b from t limit" })).error ?? '', /column 34\. Something is missing there\./);
+    assert.match((await run({ input: "select 'it\\'s', (a from t" })).error ?? '', /The bracket \( at line 1, column 17 is not closed\./);
+  }),
+  // The draft of a field and Your Files, over plain HTTP as on another device.
+  check('url-status-batch', 'addresses with a token and bodies with a password stay out of the storage', async (run, { page }) => {
+    const stored = () => page.evaluate(async () => {
+      const all = [JSON.stringify({ ...localStorage })], read = (request) => new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      for (const { name, version } of await indexedDB.databases()) {
+        const base = await read(indexedDB.open(name, version));
+        for (const store of base.objectStoreNames) for (const row of await read(base.transaction(store).objectStore(store).getAll())) {
+          all.push(JSON.stringify(row));
+          for (const blob of [row, ...Object.values(row ?? {})].filter((item) => item instanceof Blob)) all.push(await blob.text());
+        }
+        base.close();
+      }
+      return all.join('\n');
+    });
+    const appears = async (word) => { for (const end = Date.now() + 30000; Date.now() < end; await new Promise((resolve) => setTimeout(resolve, 200))) if ((await stored()).includes(word)) return true; return false; };
+    // The one without a login comes last and is stored, so the ones before it had the same time.
+    await run({ url: 'http://x.example/', method: 'POST', body: '{"credentials":{"password":{"value":"oktaAAA7"}}}' }, 'curl-generator');
+    await run({ urls: new URL('/healthz?token=tokAAAe', page.url()).href, timeout: 5 });
+    await run({ url: 'http://x.example/', method: 'POST', body: '{"callback":"https://x.example/hook?token=geheim9"}' }, 'fetch-generator');
+    await run({ url: 'http://x.example/', method: 'POST', body: '{"callback":"https://x.example/hook?page=plainAAA"}' }, 'axios-generator');
+    assert.ok(await appears('plainAAA'), 'A body without login data is not stored');
+    const all = await stored();
+    for (const word of ['tokAAAe', 'oktaAAA7', 'geheim9']) assert.ok(!all.includes(word), word + ' is stored');
+  }, { plainHttp: true }),
 ];

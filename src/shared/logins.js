@@ -50,42 +50,62 @@ function decoded(text) {
   return forms;
 }
 const hasUserInfo = (text, address) => [...text.matchAll(userInfo)].some(([, password]) => !isBlank(password)) || keyAsUser.test(text) || address && !isBlank(bareUserInfo.exec(text)?.[1] ?? '');
-// name=value and name: value in a form, in GraphQL and in any other text, <name>value</name>, and two forms that keep the
-// name and the value apart: <param name="password" value="..."> and the parts of a multipart form.
+// name=value and name: value in a form, in GraphQL and in any other text. The start of a long value is enough.
+const pairs = /(?<![\p{L}\d_$.[\]-])([\p{L}_$][\p{L}\d_$.[\]-]{0,100})["'\\]{0,3}\s{0,20}[=:]\s{0,20}["'\\]{0,3}(<[^<>\n]{0,100}>|[^\s&;,"'<>\\]{1,300})/gu;
+function inPairs(text) {
+  pairs.lastIndex = 0;
+  for (let match; (match = pairs.exec(text));) {
+    const [, name, value] = match;
+    if (!isBlank(value) && isLoginName(name, value)) return true;
+    // A value can hold the next name, as in note:password=abc and https://host/?token=abc.
+    pairs.lastIndex -= value.length;
+  }
+  return false;
+}
+// <name>value</name>, and two forms that keep the name and the value apart: <param name="password" value="..."> and the
+// parts of a multipart form.
 const patterns = [
-  /(?<![\p{L}\d_$.[\]-])([\p{L}_$][\p{L}\d_$.[\]-]{0,100})["'\\]{0,3}\s{0,20}[=:]\s{0,20}["'\\]{0,3}(<[^<>\n]{0,100}>|[^\s&;,"'<>\\]+)/gu,
   /<(?:[\p{L}\d_.-]{1,60}:)?([\p{L}_][\p{L}\d_.-]{0,100})(?:\s[^<>]{0,300})?>\s*(?:<!\[CDATA\[)?([^<\s][^<]{0,200})/gu,
   /\b(?:name|key|id)=["']([^"'\n]{1,100})["'][^<>]{0,200}?(?:\bvalue=["']([^"']+)|>\s*([^<\s][^<]{0,200}))/giu,
   /\bname="?([^"\r\n;]{1,100})"?[^\n]{0,300}\r?\n(?:[^\r\n]+\r?\n){0,5}\r?\n([^\r\n]+)/giu,
 ];
-const inPatterns = text => patterns.some(pattern => [...text.matchAll(pattern)].some(([, name, ...values]) => { const value = values.find(Boolean) ?? ''; return !isBlank(value) && isLoginName(name, value); }));
-function inData(data) {
+const inPatterns = text => inPairs(text) || patterns.some(pattern => [...text.matchAll(pattern)].some(([, name, ...values]) => { const value = values.find(Boolean) ?? ''; return !isBlank(value) && isLoginName(name, value); }));
+function inData(data, depth) {
   // The values still to look at, with the name that each belongs to. A list of its own, because data can be nested deeply.
   const open = [['', data]];
   while (open.length) {
     const [name, value] = open.pop();
     if (value !== null && typeof value === 'object') {
-      // { "name": "password", "value": "..." }
+      // { "name": "password", "value": "..." } and { "password": { "value": "..." } }
       const title = Array.isArray(value) ? name : [value.name, value.key, value.id, value.field].find(item => typeof item === 'string');
-      for (const [key, item] of Object.entries(value)) open.push([Array.isArray(value) || key !== 'value' ? Array.isArray(value) || isLoginName(name, '') ? name : key : title ?? key, item]);
-    } else if (!['', null, true, false].includes(value) && (!isBlank(String(value)) && isLoginName(name, String(value)) || typeof value === 'string' && textHasLogin(value))) return true;
+      for (const [key, item] of Object.entries(value)) {
+        const own = !Array.isArray(value) && key === 'value' && title !== undefined && (isLoginName(title, '') || !isLoginName(name, ''));
+        open.push([own ? title : Array.isArray(value) || isLoginName(name, '') ? name : key, item]);
+      }
+    } else if (!['', null, true, false].includes(value) && (!isBlank(String(value)) && isLoginName(name, String(value)) || typeof value === 'string' && inText(value, depth))) return true;
   }
   return false;
 }
-function hasLoginField(text) {
-  if (/^\s*[[{"]/.test(text)) try { return inData(JSON.parse(text)); } catch { /* Read as other text. */ }
+function hasLoginField(text, depth) {
+  if (/^\s*[[{"]/.test(text)) try { return inData(JSON.parse(text), depth); } catch { /* Read as other text. */ }
   return inPatterns(text);
 }
 
-export const textHasLogin = text => decoded(String(text ?? '')).some(form => knownForms.test(form) || hasUserInfo(form) || hasLoginField(form));
+// The parts of an address between ?, &, ; and #, also when it lacks one of the others.
+const inQuery = (address, depth) => address.split(/[?&;#]/).slice(1).some(part => {
+  const at = part.indexOf('='), [name, value] = [part.slice(0, at), part.slice(at + 1)].map(text => decoded(text.replaceAll('+', ' ')).at(-1));
+  return at > 0 && !isBlank(value) && (isLoginName(name, value) || inText(value, depth));
+});
+// Every address inside of a text is read like an address: https://host/?x=https://host/?token=...
+const addresses = /\b[a-z][a-z\d+.-]{0,30}:\/\/[^\s"'<>\\?#]{0,500}[?#][^\s"'<>\\]+/gi;
+const inText = (text, depth) => decoded(text).some(form => knownForms.test(form) || hasUserInfo(form) || hasLoginField(form, depth)
+  // Addresses inside of addresses a few times over are enough.
+  || depth < 3 && (form.match(addresses) ?? []).some(address => inQuery(address, depth + 1)));
+
+export const textHasLogin = text => inText(String(text ?? ''), 0);
 export function addressHasLogin(url) {
-  const address = String(url ?? '').trim(), query = address.search(/[?#]/);
-  return decoded(address).some(form => knownForms.test(form) || hasUserInfo(form, true))
-    // The parts between ?, &, ; and #, also of an address without one of its parts.
-    || query >= 0 && address.slice(query + 1).split(/[?&;#]/).some(part => {
-      const at = part.indexOf('='), [name, value] = [part.slice(0, at), part.slice(at + 1)].map(text => decoded(text.replaceAll('+', ' ')).at(-1));
-      return at > 0 && !isBlank(value) && (isLoginName(name, value) || textHasLogin(value));
-    });
+  const address = String(url ?? '').trim();
+  return decoded(address).some(form => knownForms.test(form) || hasUserInfo(form, true)) || inQuery(address, 0);
 }
 // A header that identifies the sender, whatever its value looks like.
 const loginHeader = /auth|cookie|token|secret|password|key|session|credential|signature/i;

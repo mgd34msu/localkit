@@ -12,7 +12,9 @@ process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
 // Every call gets a folder of its own: checks run side by side, and a browser refuses a file that changed after it was chosen.
 let made = 0;
 const file = (name, contents) => { const path = join(folder, String(++made), name); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, contents); return path; };
-const pageErrors = (session) => assert.deepEqual(session.log.filter((line) => line.startsWith('pageerror')), []);
+// Safari also notes there that a result was replaced while the page still read it. The page has caught that.
+const pageErrors = (session) => assert.deepEqual(session.log.filter((line) => line.startsWith('pageerror') && !/blob:.*due to access control checks/.test(line)), []);
+const engineOf = (page) => page.context().browser()?.browserType().name() ?? 'chromium';
 // `mistakes`: the typed page makes mistakes on purpose, which are page errors too.
 const check = (id, tool, name, run, { mistakes = false, ...options } = {}) => ({
   tool, name: `LK-${id} ${name}`,
@@ -114,8 +116,9 @@ console.log(getComputedStyle(item).color, item.getBoundingClientRect().width > 1
     tool: 'html-playground', name: 'LK-219 mistakes, endless loops and blocked addresses are reported, and nothing outside the frame is within reach',
     async run({ open, origin }) {
       const session = await open(), run = (script, html = '<p>hi</p>') => session.runTool('html-playground', { html, script });
-      assert.equal((await run('console.log("a");\n\nnull.foo')).text, "a\nUncaught TypeError: Cannot read properties of null (reading 'foo') (line 3)");
-      assert.equal((await run('let x = ;')).text, "Uncaught SyntaxError: Unexpected token ';' (line 1)");
+      // In the words of Chromium, Safari or Firefox.
+      assert.match((await run('console.log("a");\n\nnull.foo')).text, /^a\nUncaught TypeError: (?:Cannot read properties of null \(reading 'foo'\)|null is not an object \(evaluating 'null\.foo'\)|can't access property "foo" of null) \(line 3\)$/);
+      assert.match((await run('let x = ;')).text, /^Uncaught SyntaxError: (?:Unexpected token|expected expression, got) ';' \(line 1\)$/);
       assert.match((await run('console.log("s"); while (true) {}')).text, /^s\nThe script was still running after 5 seconds and was stopped/);
       const reach = await run(`const tries = { page: () => parent.document.title, cookie: () => document.cookie, top: () => { top.location = 'https://example.test/'; } };
 for (const [name, go] of Object.entries(tries)) try { go(); console.log(name, 'open'); } catch (error) { console.log(name, error.name); }
@@ -145,13 +148,15 @@ fetch('/api/stats').then(() => console.log('fetch open'), () => console.log('fet
     const lines = async (count) => { await until(async () => (await page.locator('.text-output').allTextContents()).join().split('\n').length >= count, 'Output is missing. The page shows: ' + await page.locator('#result').textContent()); return (await page.locator('.text-output').textContent()).split('\n'); };
     await run({
       html: `<h1>Mine</h1><button onclick="if (1 && true) location.href='https://example.test/'">Go</button><form action="https://example.test/form" method="post" onsubmit="event.stopPropagation()"><input name="a"><input type="submit"></form><a href="#end">end</a><p id="end">`,
-      script: "document.forms[0].submit();\nwindow.location = '/api/stats';\nlocation.reload();\nconst a = document.createElement('a'); a.href = '/api/stats'; a.click(); a.dispatchEvent(new MouseEvent('click'));\nconst s = document.createElement('script'); s.textContent = \"location.assign('/api/stats')\"; document.body.append(s); eval('1');\nhistory.pushState({}, '', '/other'); console.log(location.pathname);\nonhashchange = () => console.log(location.hash);",
+      script: "document.forms[0].submit();\nwindow.location = '/api/stats';\nlocation.reload();\nconst a = document.createElement('a'); a.href = '/api/stats'; a.click(); a.dispatchEvent(new MouseEvent('click'));\nconst s = document.createElement('script'); s.textContent = \"location.assign('/api/stats')\"; document.body.append(s); eval('1');\ntry { history.pushState({}, '', '/other'); } catch { console.log('refused'); } console.log(location.pathname);\nonhashchange = () => console.log(location.hash);",
     });
     await frame.locator('button').click();
     await frame.locator('input[type=submit]').click();
     await frame.locator('a').click();
     const notSent = 'The form was not sent, because this preview has no network access.', link = 'The link was not opened, because this preview has no network access: /api/stats';
-    assert.deepEqual(await lines(10), [notSent, refused + '/api/stats', 'The page was not loaded again, because it was still loading.', link, link, refused + '/api/stats', '/other', refused + 'https://example.test/', notSent, '#end']);
+    // Safari does not let a page without an origin change its path.
+    const paths = engineOf(page) === 'webkit' ? ['refused', '/preview-frame.html'] : ['/other'];
+    assert.deepEqual(await lines(9 + paths.length), [notSent, refused + '/api/stats', 'The page was not loaded again, because it was still loading.', link, link, refused + '/api/stats', ...paths, refused + 'https://example.test/', notSent, '#end']);
     assert.equal(await frame.locator('h1').textContent(), 'Mine');
     // Later, a page can load itself again.
     await run({ html: '<button onclick="location.reload()">Again</button><i></i>', script: "document.querySelector('i').textContent = Math.random(); console.log('run')" });
@@ -248,7 +253,7 @@ setTimeout(() => { d.firstChild.click(); console.log(location.hash); location.no
     assert.equal(await frame.locator('#demo').textContent(), code);
     assert.ok(text.startsWith(`function greet(name) {\n  return "Hi " + name;\n}\ntrue\n${button}location.hash='z'`), text);
     assert.ok(text.includes(`<script id="demo">${code}</script><script>${own}</script></body></html>`), text);
-    assert.match(text, /\n#z\nUncaught TypeError: location\.nope is not a function \(line 9\)$/);
+    assert.match(text, /\n#z\nUncaught TypeError: location\.nope is not a function\.?(?: \(In '[^']*', '[^']*' is undefined\))? \(line 9\)$/);
     assert.doesNotMatch(text, /__guard|__place|lk\[|data-closed|sourceURL|<meta/);
   }, { mistakes: true, plainHttp: true }),
   check('219', 'html-playground', 'localStorage works like that of a browser', async (run) => {
@@ -260,12 +265,38 @@ delete localStorage.a; localStorage.removeItem('b'); console.log(localStorage.le
     assert.equal(text, 'false [object Storage] true\ntrue a,b 2 21 null {"a":"1","b":"21"}\na 1\nb 21\n0 undefined false 0');
   }, { plainHttp: true }),
   check('219', 'html-playground', 'mistakes that the page handles itself are not reported, others are, in the right order', async (run, { page }) => {
-    const shows = async (values, expected) => { await run(values); await until(async () => (await page.locator('.text-output').allTextContents()).join() === expected, 'Expected: ' + expected); };
-    await shows({ script: "window.onerror = (m, s, l) => { console.log('oe', m, l); return true };\nsetTimeout(() => { throw new Error('q') }, 0);\nwindow.addEventListener('unhandledrejection', e => { e.preventDefault(); console.log('ur', e.reason) }); setTimeout(() => Promise.reject(4), 20)" }, 'oe Uncaught Error: q 2\nur 4');
+    // Only Chromium puts "Uncaught" into the text of the event. In Firefox its line is that of the whole page.
+    const shown = async () => (await page.locator('.text-output').allTextContents()).join().replace(/^oe (?:Uncaught )?(Error: q) \d+$/m, 'oe $1');
+    const shows = async (values, expected) => { await run(values); await until(async () => await shown() === expected, 'Expected: ' + expected); };
+    await shows({ script: "window.onerror = (m, s, l) => { console.log('oe', m, l); return true };\nsetTimeout(() => { throw new Error('q') }, 0);\nwindow.addEventListener('unhandledrejection', e => { e.preventDefault(); console.log('ur', e.reason) }); setTimeout(() => Promise.reject(4), 20)" }, 'oe Error: q\nur 4');
     await shows({ script: "addEventListener('error', e => console.log('seen'));\nsetTimeout(() => { throw new Error('q') }, 0); setTimeout(() => console.log('next'), 0)" }, 'seen\nUncaught Error: q (line 2)\nnext');
     await shows({ script: "addEventListener('error', e => { console.log('kept'); e.stopImmediatePropagation() });\nsetTimeout(() => { throw new Error('q') }, 0)" }, 'kept\nUncaught Error: q (line 2)');
-    await shows({ html: '<body onerror="console.log(\'body\'); return true">', script: "setTimeout(() => { throw new Error('q') }, 0)" }, 'body');
+    // In Safari the answer of this attribute, unlike that of window.onerror, does not count as an answer.
+    if (engineOf(page) !== 'webkit') await shows({ html: '<body onerror="console.log(\'body\'); return true">', script: "setTimeout(() => { throw new Error('q') }, 0)" }, 'body');
   }, { mistakes: true }),
+  check('219', 'html-playground', 'mistakes are named with their line wherever they happen, in the words of any browser', async (run, { page }) => {
+    const shown = async () => (await page.locator('.text-output').allTextContents()).join();
+    const image = 'src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="', nothing = '<p>x</p>';
+    for (const [name, expected, script, html = nothing] of [
+      ['syntax', /^Uncaught SyntaxError: .+ \(line 2\)$/, 'let a = 1;\nlet b = ;\nlet c = 3;'],
+      ['listener', /^Uncaught ReferenceError: .*missing.* \(line 2\)$/, "addEventListener('load', () => {\n  missing.x = 1;\n});"],
+      ['value', /^Uncaught "text" \(line 3\)$/, "\nfunction f() {\n  throw 'text';\n}\nf()"],
+      ['made before', /^Uncaught Error: made \(line 1\)$/, "const e = new Error('made');\n\nsetTimeout(() => {\n  throw e;\n})"],
+      ['second mistake', /^Uncaught TypeError: .*null.* \(line 2\)$/, 'try { missing() } catch {}\nconst { a } = null;'],
+      ['class', /^Uncaught ReferenceError: .*Missing.* \(line 2\)$/, '\nclass A extends Missing {}'],
+      ['reported', /^Uncaught Error: mine \(line 2\)$/, "\nreportError(new Error('mine'))"],
+      ['handler', /^Uncaught ReferenceError: .*greet[^(]*$/, '', `<img onload="greet()" ${image}>`],
+      ['address', /^Uncaught TypeError: location\.nope is not a function(?:\. \(In 'location\.nope\(\)', 'location\.nope' is undefined\))? \(line 1\)$/, 'location.nope()'],
+      ['promise', /^Uncaught TypeError: late$/, "Promise.reject(new TypeError('late'))"],
+      ['page and script', /^Uncaught TypeError: [^\n]*null[^\n]*\nhi$/, "console.log('hi')", '<script>\nnull.y\n</script>' + nothing],
+    ]) {
+      await run({ html, css: '', script });
+      await until(async () => expected.test(await shown()), `${name} is not named as expected`);
+    }
+    // What the page sees of it.
+    await run({ html: nothing, css: '', script: "onerror = (message, file, line, column, error) => { console.log(/null/.test(message), error.name); return true; };\nfunction go(a, a) { 'x'; return this === window && a }\nconst own = () => {};\nconsole.log(go(1, 2), own.name, go.length, String(own));\nnull.b;" });
+    await until(async () => await shown() === '2 own 2 () => {}\ntrue TypeError', 'The page gets other values');
+  }, { mistakes: true, plainHttp: true }),
   check('219', 'html-playground', 'text that only looks like a handler stays as typed', async (run, { page }) => {
     await run({ html: `<textarea>on x="for" onclick="for(;;){}"</textarea><p title='a > onclick="for(;;){}"'>t</p><button onclick='for (one = 1; one &lt; 3; one++); this.title = "&amp;amp; " + one; for(;;){}'>loop</button>`, script: '' });
     const frame = page.frameLocator('#result iframe');
@@ -284,6 +315,8 @@ delete localStorage.a; localStorage.removeItem('b'); console.log(localStorage.le
     await page.locator('[data-run-history]').nth(1).click();
     await shows('run 1');
     assert.equal(await page.locator('#result iframe').count(), 1);
+    // In Firefox and Safari a frame shares its thread with the page around it, so nobody can press a button meanwhile.
+    if (engineOf(page) !== 'chromium') return;
     // The engine for this pattern cannot be interrupted from inside.
     await page.locator('[name=script]').fill('/(a+)+$/.test("a".repeat(40) + "b")');
     await page.locator('#run').click();

@@ -10,9 +10,11 @@ const sqlPieces = {
   plain: quoted("'", "'"), name: quoted('"', '"'), tick: quoted('`', '`'),
   escaped: quoted("'", "'\\\\"), escapedName: quoted('"', '"\\\\'), escapedTick: quoted('`', '`\\\\'),
   eString: "(?<![\\w$])[eE]" + quoted("'", "'\\\\"), dollar: '(?<![\\w$])\\$(?:[A-Za-z_\\u0080-\\uffff][\\w\\u0080-\\uffff]*)?\\$',
-  triple: "'''|\"\"\"",
+  triple: "'''|\"\"\"", xString: "(?<![\\w$])[xX]'[^']*'",
 };
 const sqlDialects = {
+  // Read as the package sql-formatter does without a chosen database. The minifier compares several readings instead.
+  sql: 'dash block xString escaped name tick',
   standard: 'dash block plain name tick',
   postgresql: 'dash nested eString plain name dollar',
   mysql: 'hash dash block escaped escapedName tick',

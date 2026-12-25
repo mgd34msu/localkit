@@ -49,17 +49,11 @@ function parseBytes(value, base) {
   });
   return decoder.decode(Uint8Array.from(parts, part => parseInt(part, base)));
 }
-// Bytes as in a dump (48 65 or 48:65), a list (0x48, 0x65) or program code (\x48\x65). Spaces, colons and dashes may
-// stand anywhere, but a comma or a prefix ends a byte. Only a prefix says that 0xA is the byte 0A.
+// In program code \x takes two digits, and what follows is ordinary text: \x43af is "Caf".
 function hexBytes(input) {
-  const parts = input.split(/(0x|\\x|[,;|'"()[\]{}]+)/i);
-  let hex = '';
-  for (let i = 0; i < parts.length; i += 2) {
-    const digits = parts[i].replace(/[\s:-]/g, ''), single = digits.length === 1 && /x$/i.test(parts[i - 1] ?? '');
-    if (digits.length % 2 && !single || /[^a-f\d]/i.test(digits)) throw new Error('Enter complete hexadecimal bytes with two digits each, such as 48 65, 0x48, 0x65 or \\x48\\x65.');
-    hex += single ? '0' + digits : digits;
-  }
-  return fromHex(hex);
+  const [long] = /\\x[\da-f]{3,}/i.exec(input) ?? [];
+  if (long) throw new Error(`"${long.length > 20 ? long.slice(0, 19) + '…' : long}" has more than two digits after \\x. Write each byte as \\x and two digits.`);
+  return fromHex(input);
 }
 function decodeURL(input) {
   try { return decodeURIComponent(input.replaceAll('+', ' ')); }
@@ -261,16 +255,23 @@ tools['url-parser'] = tool('Break a URL into its origin, user name, path, query 
 // Added by newsletters and by the ad services and apps of Google, Meta, Microsoft, TikTok, X, LinkedIn, Pinterest, Snapchat,
 // Reddit, Yandex, Mailchimp, HubSpot and Marketo.
 const trackers = /^utm_|^(?:gclid|gclsrc|gbraid|wbraid|dclid|gad_source|gad_campaignid|srsltid|_ga|_gl|fbclid|igshid|igsh|mibextid|msclkid|ttclid|twclid|li_fat_id|epik|sccid|rdt_cid|yclid|ysclid|mc_cid|mc_eid|_hsenc|_hsmi|mkt_tok)$/i;
+// The parameters without the tags, or undefined when there are none. The others keep their exact spelling, which signed
+// links depend on. Behind #, a word without "=" is the name of a place in the page.
+function withoutTags(query, named = false) {
+  const parts = query.split('&'), others = parts.filter(part => named && !part.includes('=') || !trackers.test([...new URLSearchParams(part).keys()][0] ?? ''));
+  return others.length < parts.length ? others.join('&') : undefined;
+}
 for (const [id, about] of Object.entries({
   'url-cleaner': 'Remove tracking parameters such as fbclid, gclid, igshid and utm_ from a link.',
   'utm-cleaner': 'Remove UTM campaign tags and click IDs from a link, and keep its other parameters.',
 })) tools[id] = tool(about, urlInput, ({ url }) => {
-  const parsed = readURL(url);
-  // The other parameters keep their exact spelling, which signed links depend on.
-  const parts = parsed.search.slice(1).split('&');
-  const others = parts.filter(part => !trackers.test([...new URLSearchParams(part).keys()][0] ?? ''));
-  if (others.length < parts.length) parsed.search = others.length ? '?' + others.join('&') : '';
-  return kept(addressHasLogin(parsed.href), others.length < parts.length ? parsed.href : { text: parsed.href, note: 'This address has none of the known tracking parameters.' });
+  const parsed = readURL(url), search = withoutTags(parsed.search.slice(1));
+  // Tags can also stand behind #, as in #utm_source=a and #/page?utm_source=a. A ? inside of a value is no such start.
+  const [, route = '', query, rest] = /^#([^=?]*\?)?([^#]*)([^]*)$/.exec(parsed.hash) ?? [], fragment = query && withoutTags(query, true);
+  const found = search !== undefined || fragment !== undefined;
+  if (search !== undefined) parsed.search = search;
+  if (fragment !== undefined) parsed.hash = (fragment ? route + fragment : route.slice(0, -1)) + rest;
+  return kept(addressHasLogin(parsed.href), found ? parsed.href : { text: parsed.href, note: 'This address has none of the known tracking parameters.' });
 });
 const queryInput = { ...editor, secretWhen: value => addressHasLogin(value) || textHasLogin(value) };
 tools['query-string-parser'] = tool('Decode the parameters of a query string or URL into a list of names and values.', [queryInput], ({ input }) => {
@@ -865,7 +866,7 @@ tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and ti
   const shown = entries.map(entry => {
     let address = String(entry.request?.url ?? '');
     // Without the name and password that can stand before the host.
-    try { const { origin, pathname, search, hash } = new URL(address); if (origin !== 'null') address = origin + pathname + search + hash; } catch { /* Keep the raw text. */ }
+    try { const parsed = new URL(address); if (parsed.username || parsed.password) { parsed.username = parsed.password = ''; address = parsed.href; } } catch { /* Keep the raw text. */ }
     return { entry, address };
   }).filter(({ entry, address }) => [address, String(entry.request?.url ?? '')].some(text => text.toLowerCase().includes(wanted)) && (!errorsOnly || Number(entry.response?.status) >= 400));
   const rows = shown.map(({ entry, address }) => [entry.request?.method || '—', address.length > 500 ? `${address.slice(0, 500)}… (${address.length - 500} more characters)` : address, entry.response?.status ?? '—', entry.response?.content?.mimeType || '—', entry.response?.content?.size ?? '—', Math.round(entry.time || 0)]);
@@ -1742,19 +1743,20 @@ function regexLiteral(input) {
   if (unknown.length) return { pattern: input, flags: '', note: ` The slashes are read as text, because ${unknown.join(', ')} ${unknown.length > 1 ? 'are no flags' : 'is no flag'} of JavaScript. Leave them out if they only enclose the expression.` };
   return { pattern, flags, note: ` The slashes around the expression${flags ? ' and the flags after it' : ''} are not part of the pattern. To look for the slashes themselves, write \\/ for each.` };
 }
+const wholeOnly = ' (needs the u or v flag)';
 function regexEscape(rest) {
   let match;
   if ((match = /^\\k<([^>]*)>/.exec(rest))) return [match[0], `Backreference to the group named ${match[1]}`];
   if ((match = /^\\([1-9]\d*)/.exec(rest))) return [match[0], `Backreference to group ${match[1]}`];
-  if ((match = /^\\([pP])\{([^}]*)\}/.exec(rest))) return [match[0], `${match[1] === 'p' ? 'A' : 'Any character but a'} character with the Unicode property ${match[2]} (needs the u or v flag)`];
-  if ((match = /^\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2}))/.exec(rest))) return [match[0], 'The character U+' + (match[1] || match[2] || match[3]).toUpperCase().padStart(4, '0')];
+  if ((match = /^\\([pP])\{([^}]*)\}/.exec(rest))) return [match[0], `${match[1] === 'p' ? 'A' : 'Any character but a'} character with the Unicode property ${match[2]}${wholeOnly}`];
+  if ((match = /^\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2}))/.exec(rest))) return [match[0], 'The character U+' + (match[1] || match[2] || match[3]).toUpperCase().padStart(4, '0') + (match[1] ? wholeOnly : '')];
   if ((match = /^\\c([A-Za-z])/.exec(rest))) return [match[0], `The control character Ctrl+${match[1].toUpperCase()}`];
   const next = [...rest.slice(1, 3)][0] || '';
   return ['\\' + next, regexEscapes[next] || `Literal "${next}"`];
 }
 // Without these flags, JavaScript reads such a character as two halves. A quantifier then repeats only the second one, and
-// a class matches a half.
-const emoji = /[\u{10000}-\u{10ffff}]/u, wholeOnly = ' (needs the u or v flag)';
+// a class matches a half. \p{L} and \u{61} are then the letters p{L} and u{61}.
+const emoji = /[\u{10000}-\u{10ffff}]/u, wholeEscape = /(?<!\\)(?:\\\\)*\\(?:[pP]\{[^}]*\}|u\{[\da-fA-F]+\})/;
 tools['regex-explainer'] = tool('Explain a regular expression token by token in plain words.', [text('input', 'Regular expression', '^(\\w+)@([\\w.]+)\\.(com|org)$')], ({ input }) => {
   const { pattern, flags, note = '' } = regexLiteral(input);
   const rows = [], whole = /[uv]/.test(flags);
@@ -1767,7 +1769,7 @@ tools['regex-explainer'] = tool('Explain a regular expression token by token in 
       let end = rest[1] === '^' ? 2 : 1;
       while (end < rest.length && rest[end] !== ']') end += rest[end] === '\\' ? 2 : 1;
       token = rest.slice(0, end + 1);
-      meaning = 'Character class ' + rest.slice(1, end) + (emoji.test(token) ? wholeOnly : '');
+      meaning = 'Character class ' + rest.slice(1, end) + (emoji.test(token) || wholeEscape.test(token) ? wholeOnly : '');
     } else if (char === '(') {
       const [prefix, label] = regexGroups.find(([start]) => start.test(rest));
       match = prefix.exec(rest);

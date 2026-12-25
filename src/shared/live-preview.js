@@ -6,7 +6,7 @@ import { scriptEditor, typedCode } from './script-guard.js';
 
 const BUSY = 5000; // Milliseconds a script may keep the page busy without a pause.
 const LOADING = 20000;
-const scriptName = 'script.js';
+const scriptName = 'script.js', OWN_LINE = 100000;
 // For the saved file, which shows the same as the preview.
 const filePolicy = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'";
 
@@ -180,13 +180,14 @@ function closeContacts(withoutContacts, print, makeEditor) {
 
 // Runs inside the frame before the typed page. It prints what the console gets and what goes wrong, ends endless loops
 // and keeps the page in the frame. It uses nothing from outside its own body.
-function frameScript({ createConsole, createLines, withoutContacts, closeContacts, scriptEditor, typedCode, pageEditor, parser, busy, scriptName, found }) {
+function frameScript({ createConsole, createLines, withoutContacts, closeContacts, scriptEditor, typedCode, pageEditor, parser, busy, scriptName, found, thrown, firstLine, linesBefore }) {
   const page = parent, post = page.postMessage.bind(page), now = performance.now.bind(performance), later = setTimeout.bind(window);
   const lines = createLines();
   let waiting = false, settled = false;
   const send = extra => { waiting = false; post({ lines: lines.list(), settled, ...extra }, '*'); };
-  // Browsers write the call that stands in for the address into their messages.
-  const print = text => { lines.add(text.replaceAll('__place(...).', '')); if (!waiting) { waiting = true; later(send, 50); } };
+  // Browsers write parts of the code into their messages, with the additions, and sometimes from the middle of one.
+  const asTyped = text => typedCode(text).replaceAll('__place(...).', '').replace(/__place\((?:window\)\.)?\/\*\]lk\*\//g, '');
+  const print = text => { lines.add(asTyped(text)); if (!waiting) { waiting = true; later(send, 50); } };
   const { console: methods, inspect } = createConsole(print);
   Object.assign(console, methods);
   // document.open(), which document.write() calls on a page that is complete, removes all listeners.
@@ -213,12 +214,76 @@ function frameScript({ createConsole, createLines, withoutContacts, closeContact
     window[name] = (...args) => { const from = now(); try { return open(...args); } finally { if (started) started += now() - from; } };
   }
 
+  // Safari says only "Script error." about a mistake in a page without an origin. There the scripts hand over what they
+  // throw, see scriptEditor(), and an event that says what happened takes the place of the empty one.
+  // Its events about failed promises do not count as its own, too.
+  const told = new WeakSet(), isReal = event => event.isTrusted || told.has(event) || thrown && event.type === 'unhandledrejection';
+  // The name at the end of the typed script is not known yet when Chromium cannot read the lines before it.
+  const { get: codeOf } = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'text'), unreadable = new WeakSet();
+  const isTyped = () => Boolean(document.currentScript) && codeOf.call(document.currentScript).endsWith('sourceURL=' + scriptName);
+  if (thrown) {
+    const dispatch = dispatchEvent.bind(window), { reportError: reportNative } = window;
+    // Safari counts the lines of each script from its start. This one begins far down, so that its own calls stand out.
+    const lineOf = error => String(error?.stack ?? '').split('\n').map(call => Number(/:(\d+):\d+$/.exec(call)?.[1])).find(line => line && line < firstLine) ?? 0;
+    let known = null, forgets = false;
+    const receive = named => (...args) => {
+      const [error] = args;
+      if (!args.length) known = null;
+      // It passes through every function that is left. The first one is the closest to the mistake.
+      else if (!known || known.error !== error) {
+        known = { error, named, line: lineOf(error) || lineOf(new Error()) };
+        if (!forgets) { forgets = true; later(() => { forgets = false; known = null; }); }
+      }
+      return error;
+    };
+    Object.defineProperty(window, thrown, { value: Object.assign(receive(false), { named: receive(true) }) });
+    if (reportNative) window.reportError = { reportError(error) { known = null; receive(true)(error); reportNative.call(window, error); } }.reportError;
+    // A script that the browser cannot read throws nothing. Function() reads the code once more, without running it, and
+    // puts two lines in front of it.
+    const mistakeIn = code => { try { new Function(code); } catch (error) { return { error, line: error.line - 2 }; } return null; };
+    const unread = () => {
+      const code = document.currentScript && codeOf.call(document.currentScript);
+      if (code) {
+        const found = mistakeIn(code), last = code.trimEnd().split('\n').length - 1;
+        return found && { ...found, named: isTyped(), line: Math.max(1, Math.min(found.line, last)) };
+      }
+      for (const { attributes } of document.querySelectorAll('*')) for (const { name, value } of attributes) {
+        const found = /^on\w/.test(name) && mistakeIn(value);
+        if (found) return found;
+      }
+      return null;
+    };
+    on('error', event => {
+      if (event.target !== window || !event.isTrusted || event.error) return;
+      const mistake = known ?? unread();
+      known = null;
+      if (!mistake) return;
+      const { error, named, line } = mistake;
+      let message = event.message;
+      try { message = asTyped(String(error)); } catch { /* An object without a text. */ }
+      const full = new ErrorEvent('error', { message, filename: named && line ? scriptName : '', lineno: line, error, cancelable: true });
+      told.add(full);
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      dispatch(full);
+    }, true);
+  }
+  // The line of the typed script, or 0 for a mistake in another place. Firefox counts from the start of the page, and one more.
+  const countsPage = 'lineNumber' in new Error();
+  const lineIn = event => {
+    const isNamed = event.filename.endsWith(scriptName) || unreadable.has(event);
+    if (!countsPage) return isNamed ? event.lineno : 0;
+    const stack = unreadable.has(event) ? '' : event.error?.stack, call = stack && String(stack).split('\n').map(line => line.split('@').at(-1).split(':')).find(([name]) => name === scriptName);
+    return Math.max(0, (stack ? Number(call?.[1]) || 0 : isNamed ? event.lineno : 0) - linesBefore - 1);
+  };
   const problem = (error, message, place = '') => { if (error !== stop) print('Uncaught ' + (error === undefined || error === null ? message : inspect(error)) + place); };
   const failures = {
     // The page is written by a script, which some browsers mention in their message about a mistake.
     error(event) {
-      const mistake = event.error instanceof SyntaxError && /^Failed to execute 'write' on 'Document': (.*)/s.exec(event.error.message);
-      problem(mistake ? null : event.error, mistake ? 'SyntaxError: ' + mistake[1] : String(event.message).replace(/^Uncaught /, ''), event.filename.endsWith(scriptName) ? ` (line ${event.lineno})` : '');
+      const line = lineIn(event), mistake = event.error instanceof SyntaxError && /^Failed to execute 'write' on 'Document': (.*)/s.exec(event.error.message);
+      // Without a known mistake, Safari has not told it.
+      if (thrown && !event.error && event.isTrusted) { print('A script of the page failed, and this browser does not say why.'); return; }
+      problem(mistake ? null : event.error, mistake ? 'SyntaxError: ' + mistake[1] : String(event.message).replace(/^Uncaught /, ''), line ? ` (line ${line})` : '');
     },
     unhandledrejection: event => problem(event.reason, String(event.reason)),
   };
@@ -236,7 +301,8 @@ function frameScript({ createConsole, createLines, withoutContacts, closeContact
     handlers[type] = null;
     if (handler?.configurable) Object.defineProperty(window, name, { ...handler, set(value) { handler.set.call(window, value); handlers[type] = window[name]; last(type); } });
     on(type, event => {
-      if (event.target !== window || !event.isTrusted) { shown.add(event); return; }
+      if (event.target !== window || !isReal(event)) { shown.add(event); return; }
+      if (type === 'error' && event.error instanceof SyntaxError && event.filename === location.href && isTyped()) unreadable.add(event);
       // <body onerror="..."> comes later without a notice. A listener may also keep the event from those after it.
       if (window[name] !== handlers[type]) leave(type, fail);
       later(() => { fail(event); last(type); });
@@ -256,7 +322,7 @@ function frameScript({ createConsole, createLines, withoutContacts, closeContact
   const makeEditor = parse => {
     const module = { exports: {} };
     try { new Function('module', 'exports', parser)(module, module.exports); } catch (error) { blocked.add('eval'); throw error; }
-    return pageEditor(scriptEditor(module.exports.parsers.acorn.parse), parse);
+    return pageEditor(scriptEditor(module.exports.parsers.acorn.parse), parse, thrown);
   };
   closeContacts(withoutContacts, print, makeEditor);
   // Wherever the page reads code, its own or that of a frame inside it, it gets what was typed.
@@ -423,13 +489,14 @@ const parseHTML = html => new DOMParser().parseFromString(html.replace(/([\s"'\/
  * Adds the guard and the address to scripts, to handlers such as onclick="..." and to javascript: links. `edit` is the
  * function that scriptEditor() returns, `parse` makes a document of HTML. Returns { script, html }, which return their
  * text with the additions, or as it is when it has a mistake. Runs in the app, for the typed page, and in the frame, for
- * what its scripts add. It uses nothing from outside its own body.
+ * what its scripts add. `thrown` names the function that receives what scripts throw, where the browser hides it. It uses
+ * nothing from outside its own body.
  */
-function pageEditor(edit, parse) {
+function pageEditor(edit, parse, thrown = '') {
   const added = { guard: '__guard', place: '__place' };
   // Other code needs no additions.
   const matters = /\b(?:for|while|do|function|class|get|set|location)\b|=>|\)\s*\{/;
-  const script = (code, isModule) => !matters.test(code) ? code : (isModule ? null : edit(code, added)) ?? edit(code, { ...added, module: true }) ?? code;
+  const script = (code, isModule, by = thrown) => !by && !matters.test(code) ? code : (isModule ? null : edit(code, { ...added, thrown: by })) ?? edit(code, { ...added, module: true }) ?? code;
   // `parse` may give attributes that start with on another name. In a value, where "once = 1" looks the same, the o is written as a code.
   const readAttribute = text => parse(`<p title="${text.replaceAll('"', '&quot;')}">`.replace(/(?<=[\s"'\/])o(?=n\w+\s*=)/gi, letter => `&#${letter.charCodeAt()};`)).querySelector('p').title;
   const isScript = type => /^\s*(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|module)?\s*$/i.test(type);
@@ -465,7 +532,7 @@ function pageEditor(edit, parse) {
     const replace = (start, end, part) => { page += text.slice(from, start) + part; from = end; };
     for (const { name: tag, attributes, end, content } of startTags(text)) {
       for (const { name, value, from: start, to } of attributes) {
-        if (!matters.test(value) || !/^on\w/.test(name) && !/^\s*javascript:/i.test(value)) continue;
+        if (!thrown && !matters.test(value) || !/^on\w/.test(name) && !/^\s*javascript:/i.test(value)) continue;
         const code = readAttribute(value), [scheme] = name.startsWith('on') ? [''] : /^\s*javascript:/i.exec(code) || [];
         if (scheme === undefined || scheme && code.includes('%')) continue;
         const edited = scheme + script(code.slice(scheme.length));
@@ -481,6 +548,8 @@ function pageEditor(edit, parse) {
   };
   return { script, html };
 }
+// Only Safari hides the mistakes of the frame, and only there do errors have a property "line".
+const hidesMistakes = () => 'line' in new Error();
 /**
  * Returns { page, file }: the page as the frame gets it, and the page to save, without additions. The typed HTML may be
  * a whole document: browsers ignore a second doctype or head and take over the attributes of html and body.
@@ -492,10 +561,11 @@ export async function previewPages({ html, css = '', script = '' }) {
   const code = text => script.trim() ? `${body}<script>${insideScript(text)}</script>` : '';
   const { text, found } = withoutContacts(html, parseHTML);
   const [{ parsers }, { default: parserText }] = await Promise.all([import('prettier/plugins/acorn'), import('prettier/plugins/acorn.js?raw')]);
-  const editor = pageEditor(scriptEditor(parsers.acorn.parse), parseHTML);
-  const own = insideScript(`(${frameScript})({ createConsole: ${createConsole}, createLines: ${createLines}, withoutContacts: ${withoutContacts}, closeContacts: ${closeContacts}, scriptEditor: ${scriptEditor}, typedCode: ${typedCode}, pageEditor: ${pageEditor}, parser: ${JSON.stringify(parserText)}, busy: ${BUSY}, scriptName: '${scriptName}', found: ${JSON.stringify(found)} })`);
+  const thrown = hidesMistakes() ? '__thrown' : '', editor = pageEditor(scriptEditor(parsers.acorn.parse), parseHTML, thrown);
+  const own = lines => insideScript(`(${frameScript})({ createConsole: ${createConsole}, createLines: ${createLines}, withoutContacts: ${withoutContacts}, closeContacts: ${closeContacts}, scriptEditor: ${scriptEditor}, typedCode: ${typedCode}, pageEditor: ${pageEditor}, parser: ${JSON.stringify(parserText)}, busy: ${BUSY}, scriptName: '${scriptName}', found: ${JSON.stringify(found)}, thrown: '${thrown}', firstLine: ${OWN_LINE}, linesBefore: ${lines} })`);
+  const shown = editor.html(text.replaceAll('localkit-on', 'on')), front = lines => `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'"><script>${thrown && '\n'.repeat(OWN_LINE)}${own(lines)}</script>${style}${shown}`;
   return {
-    page: `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'"><script>${own}</script>${style}${editor.html(text.replaceAll('localkit-on', 'on'))}${code(`${editor.script(script)}\n//# sourceURL=${scriptName}`)}`,
+    page: `${front(front(0).split(/\r\n?|\n/).length - 1)}${code(`${editor.script(script, false, thrown && thrown + '.named')}\n//# sourceURL=${scriptName}`)}`,
     file: `<!doctype html>\n<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="${filePolicy}">\n${style && style + '\n'}${html}${script.trim() && '\n' + code(script)}\n`,
   };
 }
@@ -509,6 +579,11 @@ function listen() {
   addEventListener('message', ({ source, data }) => {
     const frame = [...document.querySelectorAll('iframe[data-live-preview]')].find(({ contentWindow }) => contentWindow === source);
     if (frame && data && typeof data === 'object') frames.get(frame)?.(data);
+  });
+  // Safari refuses the other address without a word to the page, which then never ends its loading. Its last lines still arrive.
+  if (hidesMistakes()) document.addEventListener('securitypolicyviolation', ({ effectiveDirective }) => {
+    if (effectiveDirective !== 'frame-src') return;
+    for (const frame of document.querySelectorAll('iframe[data-live-preview]')) setTimeout(() => frames.get(frame)?.({ refused: true }), 200);
   });
 }
 const leftText = 'The page opened another address, which this preview cannot show, because it has no network access.';
@@ -544,6 +619,7 @@ export async function runPreview(page, { signal, stage } = {}) {
     signal?.addEventListener('abort', abort, { once: true });
     frames.set(element, data => {
       if (data.ready) { answered = true; reloads = false; element.contentWindow.postMessage({ page }, '*'); return; }
+      if (data.refused) { if (page === leftPage) return; data = { lines: latest, left: true }; }
       if (!Array.isArray(data.lines) || reloads) return;
       latest = data.lines.slice(0, 1001).map(String);
       if (data.again && finished) { reloads = true; load(); return; }

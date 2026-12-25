@@ -223,6 +223,48 @@ out`;
   assert.equal(await editScript('let x = ;', { guard: 'g' }), null);
 });
 
+test('LK-219 scripts hand over what they throw, and do the same as before', async () => {
+  // In Safari, which hides the mistakes of a page without an origin.
+  const handed = [], hand = (...args) => { handed.push(args.length ? args[0] : 'caught'); return args[0]; };
+  const names = { guard: '__guard', place: '__place', thrown: '__thrown' };
+  const code = `'use strict';
+var a = 1, b, { c, d = c } = { c: 2 }, [e] = [3];
+let named = () => {}, other = function () {}, Kind = class {}, text = 'x', sum = a + c
+const out = [named.name, other.name, Kind.name, text, sum, d, e]
+class A { #p = 4; constructor() { this.q = 5 } get p() { return this.#p } set p(v) { this.#p = v } static s = 6; static { out.push(this.s) } }
+class B extends (class extends A {}) { constructor(...all) { super(); this.all = all } }
+const made = new B(7, 8); made.p = 9; out.push(made.p, made.q, made.all.length)
+function first() { return second(); function second() { return typeof first } }
+function* list(n) { try { while (n--) yield n } finally { out.push('end') } }
+for (const v of list(2)) out.push(v)
+label: for (;;) { for (;;) break label }
+if (a) { out.push(first()) } else out.push('no')
+const pick = ({ x }, y = x) => ({ x, y }), many = (...z) => z.length
+out.push(pick({ x: 1 }).y, many(1, 2), pick.length, (() => { try { throw 'v' } catch (w) { return w } finally { out.push('f') } })())
+switch (a) { case 1: out.push('one') }
+do out.push(a++); while (a < 3)`;
+  const edited = await editScript(code, names);
+  assert.equal(typedCode(edited), code);
+  assert.equal(edited.split('\n').length, code.split('\n').length);
+  const plain = new Function(code + '\nreturn out')();
+  assert.deepEqual(new Function('__guard', '__thrown', edited + '\nreturn out')(() => {}, hand), plain);
+  assert.deepEqual(handed, ['v', 'caught']);
+  // The function closest to the mistake hears of it first, and whatever is thrown stays the same.
+  for (const [code, error] of [
+    ['null.x', TypeError], ['const x = missing', ReferenceError], ['const { x } = null', TypeError], ['let [x] = undefined', TypeError], ['class A extends missing {}', ReferenceError], ['if (missing) {}', ReferenceError],
+    ['function f() { null.x }\nconst g = () => f(), h = { get y() { return g() } };\nh.y', TypeError], ['const f = x => x.y.z;\n[{}].map(f)', TypeError], ['class A { x = null.y }\nnew A()', TypeError], ['throw new RangeError("a")', RangeError],
+  ]) {
+    handed.length = 0;
+    const made = await editScript(code, names);
+    let thrown;
+    try { new Function('__guard', '__place', '__thrown', made)(() => {}, () => ({}), hand); } catch (caught) { thrown = caught; }
+    assert.ok(thrown instanceof error, code);
+    assert.ok(handed.length && handed.every((item) => item === thrown), code);
+    assert.equal(typedCode(made), code);
+  }
+  // Inside of a block, a function with the name of a var is not allowed, so such a body stays outside of one.
+  assert.match(await editScript('function f() { var g = 1; function g() {} return typeof g }', { thrown: 't' }), /^function f\(\) \{ var g = 1; /);
+});
 test('LK-219 only the address of the page is replaced, not other things called location', async () => {
   const edit = async (code) => (await editScript(code, { place: 'at' })).replace(/ \/\*lk\[\+\*\/|\/\*\]?lk\[?\*\//g, '');
   for (const [code, expected] of [

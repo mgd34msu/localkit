@@ -31,7 +31,7 @@ export function scriptEditor(parse) {
   const loops = new Set(['WhileStatement', 'DoWhileStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement']);
   const pages = new Set(['window', 'self', 'globalThis', 'document', 'frames']);
   const isNamed = (node, name) => node?.type === 'Identifier' && node.name === name;
-  return (code, { guard, place, watch, handled, each, failed, result, enter, module = false }) => {
+  return (code, { guard, place, thrown, watch, handled, each, failed, result, enter, module = false }) => {
     let tree;
     try { tree = parse(code, { filepath: module ? 'script.mjs' : 'script.cjs' }); } catch { return null; }
     // The same text with blank comments, for places that the syntax tree does not name.
@@ -46,18 +46,19 @@ export function scriptEditor(parse) {
       const directive = body.body.findLast(statement => statement.directive);
       insert(directive?.range[1] ?? body.range[0] + 1, (directive ? ';' : '') + text);
     };
-    // The promise of an async function is not within reach inside of it, but what makes it fail is.
-    const report = (node, variables = []) => {
+    // The promise of an async function is not within reach inside of it, but what makes it fail is. With `sync` it is what
+    // another function throws. Its parameters stay as they are, because a setter, for one, must have exactly one.
+    const report = (node, variables = [], sync = false) => {
       const { body, params } = node, arrow = node.type === 'ArrowFunctionExpression' ? plain.lastIndexOf('=>', body.range[0]) : -1;
-      const first = ' try {' + (enter ? ` ${enter}();` : ''), last = `} catch (__error) { throw ${failed}(__error); }`, block = body.type === 'BlockStatement';
+      const first = ' try {' + (enter && !sync ? ` ${enter}();` : ''), last = `} catch (__error) { throw ${sync ? thrown : failed}(__error); }`, block = body.type === 'BlockStatement';
       // Inside of a block, a function may not have the name of a var or of another function.
       if (block && body.body.some(({ type, id }) => type === 'FunctionDeclaration' && variables.filter(name => name === id.name).length > 1)) return;
       const close = () => { if (block) insert(body.range[1] - 1, last); else ends.unshift({ at: node.range[1], text: `)); ${last} }`, skip: 0 }); };
       const names = params.flatMap(param => [...nodesOf(param)]).filter(({ type }) => type === 'Identifier');
       // Parameters with patterns or defaults can fail too, so they are read inside. Where the function declares one of
       // them again, or is a generator, which reports this at once, they stay.
-      if (params.every(({ type }) => type === 'Identifier') || node.generator || names.some(({ name }) => variables.includes(name))) {
-        if (block) begin(body, first); else insert(arrow + 2, ` {${first} return ${result}((`);
+      if (sync || params.every(({ type }) => type === 'Identifier') || node.generator || names.some(({ name }) => variables.includes(name))) {
+        if (block) begin(body, first); else insert(arrow + 2, ` {${first} return ${sync ? '' : result}((`);
         close();
         return;
       }
@@ -74,7 +75,7 @@ export function scriptEditor(parse) {
     const nodes = [...nodesOf(tree)], known = new Set();
     // The names of var, and of functions, that belong to each function, and the function that each return and yield ends.
     const variables = new Map(), owners = new Map(), around = [];
-    if (watch) for (const node of nodes) {
+    if (watch || thrown) for (const node of nodes) {
       while (around.length && !holds(around.at(-1), node)) around.pop();
       const names = node.type === 'FunctionDeclaration' ? [node.id] : node.type === 'VariableDeclaration' && node.kind === 'var' ? node.declarations.flatMap(({ id }) => [...nodesOf(id)]) : [];
       for (const name of names.filter(name => name?.type === 'Identifier').map(({ name }) => name)) if (around.length) { if (!variables.has(around.at(-1))) variables.set(around.at(-1), []); variables.get(around.at(-1)).push(name); }
@@ -91,6 +92,18 @@ export function scriptEditor(parse) {
       return has(names) ? [functions.findLast(outer => outer !== node && holds(outer, node)) || tree] : [];
     });
     const isPage = node => place && isNamed(node, 'location') && !known.has(node) && !scopes.some(scope => holds(scope, node));
+    // The statements outside of functions. A declaration has to stay outside of a block, so only its values stand in one.
+    if (thrown) for (const node of tree.body) {
+      const last = `} catch (__error) { throw ${thrown}(__error); }`, value = part => wrap(part, '(() => { try { return ((', `)); ${last} })()`);
+      // A function gets its name from the declaration. A pattern would fail outside of the block when there is no value.
+      if (node.type === 'VariableDeclaration') {
+        for (const { id, init } of node.declarations) {
+          if (init && id.type !== 'Identifier') wrap(init, '(() => { try { const __value = (', `); if (__value == null) { const {} = __value; } return __value; ${last} })()`);
+          else if (init && !/Function|Class|^Literal/.test(init.type)) value(init);
+        }
+      } else if (node.type === 'ClassDeclaration') { if (node.superClass) value(node.superClass); }
+      else if (!node.directive && !/^(?:Function|Import|Export|Empty)/.test(node.type)) wrap(node, 'try {', last);
+    }
     for (const node of nodes) {
       // A name after a dot or in front of a colon is not a variable.
       if (node.label) known.add(node.label);
@@ -116,6 +129,11 @@ export function scriptEditor(parse) {
         if (owner?.async) wrap(node.argument, (node.delegate ? each : owner.generator ? handled : result) + '((', '))');
         if (node.type === 'ForOfStatement' && node.await) wrap(node.right, each + '((', '))');
       }
+      if (thrown) {
+        if (/Function/.test(node.type) && !node.async) report(node, variables.get(node), true);
+        if (node.type === 'ThrowStatement') wrap(node.argument, thrown + '((', '))');
+        if (node.type === 'CatchClause') insert(node.body.range[0] + 1, thrown + '();');
+      }
       if (!guard) continue;
       if (loops.has(node.type)) {
         if (node.body.type === 'BlockStatement') insert(node.body.range[0] + 1, guard + '();');
@@ -139,6 +157,8 @@ export function scriptEditor(parse) {
  * Returns the script with calls of the functions named by these options, or null when the script has a mistake.
  *   guard   called at the start of every function and of every round of a loop, so that it can end the script
  *   place   receives window or document wherever the script uses its property location, and returns what is used instead
+ *   thrown  receives and returns what a function that is not async, or a statement outside of functions, throws. Without
+ *           an argument it hears that the script caught something
  * These five belong together. They are for finding failed promises that nothing handles:
  *   watch   receives and returns what new Promise() makes, and with a second argument what new makes of other classes
  *   failed  receives and returns every value that an async function throws

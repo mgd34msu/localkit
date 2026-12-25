@@ -76,7 +76,8 @@ export const checks = [
     const frame = () => page.locator('#result iframe').contentFrame(), empty = { css: '', script: '' };
     await run({ ...empty, html: `<ul id="list"></ul><button id="add" onclick="for (const name of ['Milk', 'Bread']) list.innerHTML += '<li onclick=this.remove()>' + name + '</li>'">Add</button>` });
     await frame().locator('#add').click();
-    assert.equal(await frame().locator('#list').innerHTML(), '<li onclick="this.remove()">Milk</li><li onclick="this.remove()">Bread</li>');
+    // Read as a script of the page reads it. In Safari the handler holds additions that no script gets to see.
+    assert.equal(await frame().locator('#list').evaluate((list) => list.innerHTML), '<li onclick="this.remove()">Milk</li><li onclick="this.remove()">Bread</li>');
     await frame().locator('#list li').first().click();
     assert.equal(await frame().locator('#list li').count(), 1);
     await run({ ...empty, html: `<p id="out">no</p><script>var once = 1;</script><button id="go" onclick="once == 1 && [1, 2].forEach(n => { out.textContent = 'turn One = ' + n + &quot; on /on=&copy; &quot; })">Go</button>` });

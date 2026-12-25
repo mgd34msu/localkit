@@ -7,10 +7,12 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { addressHasLogin, textHasLogin } from '../../src/shared/logins.js';
 import { looksLike } from '../../src/shared/look-alikes.js';
 import { readTimestamp } from '../../src/shared/timestamps.js';
 import { tools as developer } from '../../src/tools/developer.js';
 import { tools as playgrounds } from '../../src/tools/playgrounds.js';
+import { processorTime } from './processor-time.mjs';
 
 const run = async (id, values = {}, tools = developer) => {
   const result = await tools[id].run({ ...Object.fromEntries(tools[id].fields.map((field) => [field.id, field.type === 'files' ? [] : field.value])), ...values }, {});
@@ -274,6 +276,11 @@ test('HAR Viewer shows the query of an address and searches in it', async () => 
   assert.deepEqual(await list({ input: har(long + '&api_key=s3cr3tk3y1') }), [[long.slice(0, 500) + '… (140 more characters)'], true]);
   assert.deepEqual(await list({ input: har('https://ada:pw1@a.b/x?y=1', 'data:image/png;base64,AAAA', 'Köln', '') }), [['https://a.b/x?y=1', 'data:image/png;base64,AAAA', 'Köln', ''], false]);
 });
+test('HAR Viewer shows blob: and data: addresses as they are, and no address with its password', async () => {
+  const urls = ['blob:https://a.b/5a-6', 'data:text/plain,a', 'https://a.b:8443/x?q=1#h', 'wss://a.b/s', 'https://ada:pw@a.b/x?q=1', 'ftp://ada:pw@a.b/x'];
+  const { table } = await run('har-viewer', { input: JSON.stringify({ log: { entries: urls.map((url) => ({ request: { url } })) } }) });
+  assert.deepEqual(table.rows.map((row) => row[1]), [...urls.slice(0, 4), 'https://a.b/x?q=1', 'ftp://a.b/x']);
+});
 test('Base64 Encoder writes a data URL without a made-up type for a file of an unknown kind', async () => {
   const url = async (values) => (await run('base64', { format: 'Data URL', ...values })).text;
   assert.equal(await url({ files: [new File([Uint8Array.of(0, 255, 254, 1)], 'x.dat7')] }), 'data:application/octet-stream;base64,AP/+AQ==');
@@ -340,6 +347,15 @@ test('Regex Explainer reads /…/ with flags as an expression in JavaScript code
   for (const input of ['/usr/local/bin', '\\/api\\/', '//g', '/a', 'a/b/g', '/* x */']) assert.doesNotMatch((await explain(input)).note, /slashes/, input);
   assert.deepEqual((await explain('\\/api\\/')).rows.slice(0, 2), ['\\/ Literal "/"', 'a Literal "a"']);
 });
+test('Regex Explainer says what needs the u or v flag, also inside of brackets', async () => {
+  const hint = async (input) => JSON.stringify((await run('regex-explainer', { input })).table.rows).includes('needs the u or v flag');
+  for (const part of ['\\u{1F600}', '\\u{61}', '\\p{L}', '[\\p{L}]', '[^a\\P{Lu}]', '[\\u{61}x]', '[\\\\\\p{L}]', '[😀]']) {
+    assert.deepEqual([await hint(`/${part}/g`), await hint(part), await hint(`/${part}/gu`), await hint(`/${part}/v`)], [true, true, false, false], part);
+  }
+  for (const part of ['\\u0061', '\\x61', '[\\u0061]', '[\\\\p{L}]', '[\\\\u{61}]', 'u{61}']) assert.equal(await hint(`/${part}/g`), false, part);
+  // What JavaScript makes of them.
+  assert.deepEqual([/\u{61}/.test('a'), new RegExp('^\\u{3}$').test('uuu'), new RegExp('[\\p{L}]').test('é'), new RegExp('[\\p{L}]', 'u').test('é')], [false, true, false, true]);
+});
 test('patch tools find a hunk that has moved, and say where', async () => {
   const patch = '--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n', apply = (input, diff = patch) => run('patch-applier', { input, patch: diff });
   for (const id of ['patch-applier', 'patch-viewer']) {
@@ -401,6 +417,22 @@ test('URL Cleaner and UTM Cleaner remove the click IDs of the common ad services
   }
   assert.equal((await run('url-cleaner', { url: 'https://u:p@x.com/?gbraid=a' })).secret, true);
 });
+test('URL Cleaner and UTM Cleaner remove tags behind #, and nothing else there', async () => {
+  for (const [url, clean] of [
+    ['https://x.com/#utm_source=a&utm_medium=b', 'https://x.com/'], ['https://x.com/a?b=1#utm_source=a&c=%20d', 'https://x.com/a?b=1#c=%20d'], ['https://x.com/?gclid=1&b=2#utm_source=a', 'https://x.com/?b=2'],
+    ['https://x.com/#/page?utm_source=a', 'https://x.com/#/page'], ['https://x.com/#!/page?id=1&fbclid=a#top', 'https://x.com/#!/page?id=1#top'], ['https://x.com/#top&utm_source=a', 'https://x.com/#top'],
+    ['https://x.com/#a=1&utm_source=b&next=/c?d=2', 'https://x.com/#a=1&next=/c?d=2'], ['https://x.com/#?utm_source=a', 'https://x.com/'],
+  ]) for (const id of ['url-cleaner', 'utm-cleaner']) {
+    const { text, note } = await run(id, { url });
+    assert.deepEqual([text, note], [clean, undefined], id + ' ' + url);
+  }
+  // A place in the page can be called like a tag, and a part of a text or of a value is no tag.
+  for (const url of ['https://x.com/#gclid', 'https://x.com/#/docs?gclid', 'https://x.com/#:~:text=utm_source%3Da', 'https://x.com/#', 'https://x.com/#/a?b=utm_source', 'https://x.com/#next=/c?utm_source=a']) {
+    const { text, note } = await run('url-cleaner', { url });
+    assert.equal(text, url);
+    assert.match(note, /none of the known tracking parameters/);
+  }
+});
 test('EditorConfig Generator writes a whole number or off as the line length', async () => {
   const line = async (maxLine) => /^max_line_length = (.*)$/m.exec((await run('editorconfig-generator', { maxLine })).text)?.[1];
   assert.deepEqual([await line(' 100 '), await line('OFF'), await line(''), await line(undefined)], ['100', 'off', undefined, undefined]);
@@ -421,6 +453,9 @@ test('Hex Decoder reads bytes as in program code and in lists', async () => {
   for (const input of ['\\xC3\\xA9', 'C3,A9', '0xc3, 0xa9', '{0xC3, 0xA9}', '"\\xc3" "\\xa9"', '0xC3 0xA9', '0xC30xA9', 'C3:A9', 'c3-a9', 'c3a9', '0xC3A9', 'C\n3 A9', 'C3, A9,\n']) assert.equal(await decode(input), 'é', input);
   // One digit after a prefix is a byte. Without one a lost digit would shift all that follows.
   assert.deepEqual([await decode('0xD, 0xA'), await decode('0xD 0xA'), await decode('\\x9\\x41'), await decode('')], ['\r\n', '\r\n', '\tA', '']);
+  // In program code \\x takes two digits: b'\\x43af' is "Caf" in Python.
+  for (const [input, named] of [['\\x43af', '\\x43af'], ['\\x43\\x61fe', '\\x61fe'], ['\\X414', '\\X414']]) await assert.rejects(decode(input), ({ message }) => message === `"${named}" has more than two digits after \\x. Write each byte as \\x and two digits.`, input);
+  assert.equal(await decode('\\x43 \\x61\n66'), 'Caf');
   for (const input of ['C3,A', 'd,a', '80x4', '0x48, 0x656', 'C3 A', '\\xZZ', 'hello', 'é']) await assert.rejects(decode(input), /two digits each/, input);
 });
 test('Text ⇄ Binary, octal and ASCII codes name a group that is no byte', async () => {
@@ -450,7 +485,37 @@ test('SQL Formatter names the place of a mistake in one line', async () => {
   assert.equal(await mistake('select (\n case when a then b) from t', 'bigquery'), 'Unexpected “)” at line 2, column 20. Something before it is missing or not finished, inside of the bracket ( at line 1, column 8.');
   assert.equal(await mistake("select 'x", 'mysql'), "Unexpected “'x” at line 1, column 8. Is a quote not closed?");
   assert.equal(await mistake('select @'), 'Unexpected “@” at line 1, column 8.' + own);
+  // Without a chosen database, \\' does not end a quoted text, and x'...' knows no such escape.
+  assert.equal(await mistake("select 'it\\'s (x', b from t limit"), 'Unexpected end at line 1, column 34. Something is missing there.' + own);
+  assert.equal(await mistake("select 'it\\'s', (a from t"), 'Unexpected end at line 1, column 26. The bracket ( at line 1, column 17 is not closed.' + own);
+  assert.equal(await mistake("insert into t values ('it\\'s', (1, 2"), 'Unexpected end at line 1, column 37. The bracket ( at line 1, column 32 is not closed.' + own);
+  assert.equal(await mistake("select x'\\', (a"), 'Unexpected end at line 1, column 16. The bracket ( at line 1, column 14 is not closed.' + own);
+  assert.equal(await mistake("select 'it\\', (a from t", 'sqlite'), 'Unexpected end at line 1, column 24. The bracket ( at line 1, column 15 is not closed.');
   const long = await mistake(`select a between 1 '${'\\"x'.repeat(5000)}'`);
   assert.ok(long.length < 250, long.slice(0, 300));
   assert.equal(await mistake('select a from b where c = (1)'), undefined);
+});
+test('a password or key is found in every address of a text, in a value that holds another name, and under a login name', async () => {
+  for (const text of [
+    'https://x.example/?api_key=k2', 'http://127.0.0.1/healthz?token=abc&a=1', 'https://x.example/#access_token=abc', '{"callback":"https://x.example/?token=abc"}', 'see https://x.example/?access_token=abc for more',
+    '<a href="https://x.example/?token=abc">', 'http://a/?q=1\nhttp://b/?token=y', 'https://x.example/?2fa_token=abc', 'u=https%3A%2F%2Fx.example%2F%3Ftoken%3Dabc', 'note:password=abc', 'a=b=password=c',
+    '{"credentials":{"password":{"value":"abc"}}}', '{"password":{"value":"abc"}}', '{"password":[{"value":"abc"}]}', '{"token":{"name":"main","value":"abc"}}', '{"name":"password","value":"abc"}', '{"x":[{"key":"api_key","value":{"raw":"abc"}}]}',
+  ]) assert.equal(textHasLogin(text), true, text);
+  for (const text of [
+    'https://x.example/?q=1&page=2', 'https://x.example/?token=<token>', '{"callback":"https://x.example/?token={token}"}', 'see https://x.example/a:b?page=2', '12:30:01 GET https://x.example/ 200', 'https://x.example/#token',
+    '{"color":{"value":"red"}}', '{"name":"color","value":"red"}', 'note:color=red', '', null,
+  ]) assert.equal(textHasLogin(text), false, String(text));
+  assert.deepEqual(['https://x.example/?token=abc', 'https://x.example/?next=https%3A%2F%2Fy.example%2F%3Ftoken%3Dabc', 'https://x.example/?q=1'].map(addressHasLogin), [true, true, false]);
+  const secret = async (id, values) => Boolean((await run(id, values)).secret);
+  assert.equal(await secret('curl-generator', { url: 'https://x.example/', method: 'POST', body: '{"callback":"https://x.example/hook?token=abc"}' }), true);
+  assert.equal(await secret('curl-converter', { input: `curl https://x.example/ -d '{"webhook":"https://x.example/hook?api_key=k2"}'` }), true);
+  assert.equal(await secret('curl-converter', { input: `curl https://x.example/ -d '{"webhook":"https://x.example/hook?page=2"}'` }), false);
+});
+test('looking for logins takes time in proportion to the length', () => {
+  for (const part of ['a=', 'https://a.example/?b=c&d=e ', 'http://a?b=', '{"a":"https://a.example/?b=c"},']) {
+    const time = (length) => { const text = part.repeat(length / part.length); const start = processorTime(); textHasLogin(text); return processorTime() - start; };
+    time(1e5);
+    const [short, long] = [time(1e5), time(8e5)];
+    assert.ok(long < Math.max(short, 20) * 24, `${part}: ${short} and ${long} ms`);
+  }
 });
