@@ -123,18 +123,22 @@ export function specificity(selector) {
 
 // Limits rules to what lies in elements of a class, so that they do not reach other parts of the page. `:root` becomes the
 // elements right below. `renamed` lists new names of ids, as { id: new id }: rules for the old ones count for these too.
-export function limitedCSS(css, className, renamed = []) {
+// With `reused`, rules also begin at an element that has the class itself, see reusedInClass().
+export function limitedCSS(css, className, renamed = [], reused = false) {
   const near = `.${className}`;
   // Every selector weighs one class more than before, so all of them stay as they are to each other.
   const limited = selector => {
     const lead = selector.match(/^((?:\\[\s\S]|[^\s>+~\\:([]|:(?!root\b)[\w-]*|\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])*):root\b/i);
-    if (!lead) return `${near} ${selector.replace(/:root\b/gi, `${near}>*`)}`;
+    if (!lead) {
+      const own = reused && !/:root\b/i.test(selector) ? ',' + selector.replace(/^(?:(?:(?:\\[\s\S]|[\w-]|[^\0-\x7f])+|\*)?\|)?(?:(?:\\[\s\S]|[\w-]|[^\0-\x7f])+|\*)?/, type => type + near) : '';
+      return `${near} ${selector.replace(/:root\b/gi, `${near}>*`)}${own}`;
+    }
     const rest = selector.slice(lead[0].length), more = rest.match(/^(?:\\[\s\S]|[^\s>+~\\([]|\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])*/)[0];
     return `${near}${near}>${lead[1] + more || '*'}${rest.slice(more.length)}`;
   };
   return styleRules(css).map(([start, body]) => {
     if (body === ';') return start + body;
-    if (/^@(?:media|supports|layer|container|starting-style|(?:-moz-)?document)\b/i.test(start)) return `${start}{${limitedCSS(body.slice(1, body.endsWith('}') ? -1 : undefined), className, renamed)}}`;
+    if (/^@(?:media|supports|layer|container|starting-style|(?:-moz-)?document)\b/i.test(start)) return `${start}{${limitedCSS(body.slice(1, body.endsWith('}') ? -1 : undefined), className, renamed, reused)}}`;
     if (/^@scope\b/i.test(start)) return start.replace(/^(@scope\s*\()([^)]*)/i, (_, before, limits) => before + splitCSS(limits, ',').map(limited).join(',')) + body;
     if (start[0] === '@') return start + body;
     const list = splitCSS(start, ',');
@@ -149,6 +153,16 @@ const entities = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;
 const read = text => text.replace(/&(?:amp|lt|gt|quot|#39);/g, all => entities[all]), written = text => text.replace(/[&<>"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]);
 // The ids in a piece of SVG markup as browsers write it.
 export const idsOf = markup => [...markup.matchAll(/<[a-z][^>]*>/gi)].flatMap(([tag]) => [...tag.matchAll(/ id="([^"]*)"/g)].map(match => read(match[1])));
+// Browsers style the copy that a <use> makes only by the copy itself and what is in it, so a class around it does not count.
+// This gives the class to the elements that are reused. Returns the markup as it was if there are none.
+export function reusedInClass(markup, className) {
+  const wanted = new Set([...markup.matchAll(/<use\b[^>]*>/g)].flatMap(([tag]) => [...tag.matchAll(/ (?:xlink:)?href="#([^"]*)"/g)].map(match => match[1])));
+  if (!wanted.size) return markup;
+  return markup.replace(/<[a-z][^>]*>/gi, tag => {
+    if (!wanted.has(tag.match(/ id="([^"]*)"/)?.[1])) return tag;
+    return / class="/.test(tag) ? tag.replace(/ class="/, all => all + className + ' ') : tag.replace(/^<[^\s/>]+/, name => `${name} class="${className}"`);
+  });
+}
 // Gives elements in such markup other ids, `names` being { id: new id }, and adapts what refers to them.
 export function withOtherIds(markup, names) {
   const to = id => Object.hasOwn(names, id) ? names[id] : id;
@@ -464,13 +478,52 @@ function heldRules(document, css, read) {
 }
 // Whether two properties set the same thing, such as a shorthand and one of its parts.
 const sameProperty = (a, b) => a === b || a === 'all' || b === 'all' || a.startsWith(b + '-') || b.startsWith(a + '-');
+const linkIn = node => node.getAttribute('href') ?? node.getAttributeNS(XLINK, 'href') ?? '';
+// What a <use> shows is styled as if nothing were around it: '#icons .a' does not reach a shape there that lies in
+// <defs id="icons">. For documents with such selectors this returns a copy of each reused element in a place of its own,
+// as [{ target, nodes, scope, twins }], for the rules to be matched there too.
+const RELATIVE = /[^\s>+~,][\s>+~]+[^\s>+~,]|:(?:root|not|is|where|nth-|first-|last-|only-)/i;
+function reusedCopies(document, blocks) {
+  const uses = [...document.querySelectorAll('use')];
+  if (!uses.length || !blocks.some(block => [...styleRules(block.textContent)].some(([start]) => RELATIVE.test(start.trim())))) return [];
+  const targets = new Set(uses.map(node => document.getElementById(linkIn(node).slice(1))).filter(target => target && target !== document.documentElement)), copies = [];
+  let room = 50000; // Uses of groups with uses in them could be copied without end.
+  for (const target of targets) {
+    const nodes = [target, ...target.querySelectorAll('*')];
+    if ((room -= nodes.length) < 0) break;
+    const scope = document.createDocumentFragment();
+    scope.append(target.cloneNode(true));
+    copies.push({ target, nodes, scope, twins: [...scope.querySelectorAll('*')] });
+  }
+  return copies;
+}
+// Puts those copies into the document that other rules reach than their originals. An original that is only there to be
+// reused is replaced. Any other stays, and the copy gets an id of its own.
+function placeCopies(document, copies, matched) {
+  const rulesOf = node => (matched.get(node) ?? []).map(({ order }) => order).join();
+  const changed = copies.filter(({ nodes, twins }) => nodes.some((node, i) => rulesOf(node) !== rulesOf(twins[i])));
+  for (const { target, twins } of changed) {
+    const [twin] = twins, isAlone = target.parentNode.closest('defs,symbol') && !copies.some(other => other.target !== target && (other.target.contains(target) || target.contains(other.target)));
+    if (isAlone) { target.replaceWith(twin); continue; }
+    let number = 2;
+    while (document.getElementById(`${target.id}-${number}`)) number++;
+    for (const node of twins) node.removeAttribute('id');
+    twin.id = `${target.id}-${number}`;
+    const uses = [...document.querySelectorAll('use')].filter(node => linkIn(node).slice(1) === target.id), place = document.createElementNS(SVG, 'defs');
+    place.append(twin);
+    document.documentElement.append(place);
+    for (const node of [...uses, ...changed.flatMap(copy => copy.twins).filter(node => node.localName === 'use' && linkIn(node).slice(1) === target.id)]) {
+      if (node.hasAttribute('href')) node.setAttribute('href', '#' + twin.id); else node.setAttributeNS(XLINK, 'xlink:href', '#' + twin.id);
+    }
+  }
+}
 // Turns style blocks and style attributes of a document into plain attributes. Returns the font rules to put back, and
 // whether everything could be turned. Hover rules, media queries, animations and variables cannot, and nothing changes
 // then. With `partly` everything else is turned, `rest` holds the rules that have to stay in a style block, and
 // `changing` the elements that these can change.
 function* styleSteps(document, partly = false) {
   const blocks = [...document.querySelectorAll('style')];
-  const styled = [...document.querySelectorAll('[style]')];
+  const copies = reusedCopies(document, blocks), styled = [document, ...copies.map(({ scope }) => scope)].flatMap(scope => [...scope.querySelectorAll('[style]')]);
   const probe = new CSSStyleSheet();
   probe.insertRule('x{}');
   // The browser reads the values, so that mistakes are dropped as they are on screen. A style attribute of an SVG
@@ -484,13 +537,7 @@ function* styleSteps(document, partly = false) {
   // The rules that stay are { order, css }, and `held` has those of each element.
   const held = new Map(), changing = new Set();
   let order = 0, namespaces = '';
-  const hold = css => {
-    rest.push({ order: ++order, css });
-    for (const { nodes, ...rule } of heldRules(document, namespaces + css, read)) {
-      order++;
-      for (const node of nodes) { changing.add(node); held.set(node, [...held.get(node) ?? [], { ...rule, order }]); }
-    }
-  };
+  const hold = css => { rest.push({ order: ++order, css, namespaces }); };
   for (const block of blocks) {
     const media = block.getAttribute('media')?.trim();
     namespaces = '';
@@ -525,7 +572,7 @@ function* styleSteps(document, partly = false) {
         order++;
         // querySelectorAll() knows no namespace prefixes. The browser that shows the file does, so the block stays.
         let nodes;
-        try { nodes = document.querySelectorAll(selector); }
+        try { nodes = [document, ...copies.map(({ scope }) => scope)].flatMap(scope => [...scope.querySelectorAll(selector)]); }
         catch {
           if (!partly) return incomplete;
           hold(selector + body);
@@ -544,6 +591,10 @@ function* styleSteps(document, partly = false) {
     yield;
     if (!matched.has(node)) matched.set(node, []);
     matched.get(node).push({ weight: Infinity, order: 0, values: read(node.getAttribute('style'), node.style) });
+  }
+  placeCopies(document, copies, matched);
+  for (const { order, css, namespaces } of rest) for (const { nodes, ...rule } of heldRules(document, namespaces + css, read)) {
+    for (const node of nodes) { changing.add(node); held.set(node, [...held.get(node) ?? [], { ...rule, order }]); }
   }
   let complete = !rest.length;
   // What an element gets: the last value of every property, and the rule that it comes from.
@@ -642,15 +693,28 @@ const mergeable = node => ![node, ...node.children].some(part => Object.entries(
   && !(node.children.length === 1 && ['opacity', 'mask'].some(name => node.attributes[name] != null && node.children[0].attributes?.[name] != null));
 const carefully = {
   collapseGroups: ({ exit }) => ({ exit: (node, parent) => { if (!Object.keys(node.attributes).length || mergeable(node)) exit(node, parent); } }),
-  moveElemsAttrsToGroup: ({ exit }) => ({ exit: (node, parent) => { if (mergeable(node)) exit(node, parent); } }),
-  // Takes out attributes that repeat a value of the parent, so it must not see these. It also knows no href on links.
-  removeUnknownsAndDefaults: ({ enter }) => ({ enter(node, parent) {
-    const kept = Object.entries(node.attributes).filter(entry => depends(entry) || node.name === 'a' && entry[0] === 'href');
-    for (const [name] of kept) delete node.attributes[name];
-    const answer = enter(node, parent);
-    Object.assign(node.attributes, Object.fromEntries(kept));
-    return answer;
-  } }),
+  // An element with an id may be shown elsewhere as well, where it does not get what this group would have for it.
+  moveElemsAttrsToGroup: ({ exit }) => ({ exit: (node, parent) => { if (mergeable(node) && node.children.every(child => child.attributes?.id == null)) exit(node, parent); } }),
+  // Takes out attributes that repeat a value of the parent, so it must not see these. It also knows no href on links. In
+  // an element with an id only the values that this element or one below it sets are the same wherever it is shown.
+  removeUnknownsAndDefaults: ({ enter, exit }) => {
+    const around = [];
+    const isElsewhere = name => {
+      const from = around.findLastIndex(({ attributes }) => attributes.id != null);
+      return from > 0 && presentation.has(name) && !around.slice(from).some(({ attributes }) => attributes[name] != null);
+    };
+    return {
+      enter(node, parent) {
+        const kept = Object.entries(node.attributes).filter(entry => depends(entry) || node.name === 'a' && entry[0] === 'href' || isElsewhere(entry[0]));
+        for (const [name] of kept) delete node.attributes[name];
+        const answer = enter(node, parent);
+        Object.assign(node.attributes, Object.fromEntries(kept));
+        if (!answer) around.push(node);
+        return answer;
+      },
+      exit(node, parent) { around.pop(); return exit?.(node, parent); },
+    };
+  },
 };
 // The matrix of a transform attribute, computed by the browser.
 function matrixOf(value) {

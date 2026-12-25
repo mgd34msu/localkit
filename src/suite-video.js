@@ -8,10 +8,10 @@
 // come from shared/timeline.js. Rendering is ffmpeg.
 import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
-import { imageBlob } from './shared/canvas.js';
+import { drawSmooth, imageBlob } from './shared/canvas.js';
 import { audioArgs, engineTask, needTrack, pictureArgs, pictureSize, pixelAspect, playableDuration, storedDuration, tracksOf } from './shared/media.js';
 import { hasSound } from './shared/sound-tracks.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, keptRows, makeDialog, onFiles, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
 import { burnSubtitles, readSubtitleText } from './shared/subtitles.js';
 import { encodingNote } from './shared/decode.js';
 import { areaInFile, areaOnScreen, clipLength, colorArgs, endOf, engineLead, exportRate, frameSize, placeInFrame, shownSize, soundLevel, startOf, RATE, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
@@ -222,7 +222,8 @@ export function mountVideoStudio(host) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
-  const links = fileLinks();
+  // The export settings are in a dialog that is mostly closed, so the menu bar shows the link as well.
+  const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   const video = $('[data-preview]');
   const stage = $('[data-stage]');
   const wrap = $('[data-preview-wrap]');
@@ -276,6 +277,7 @@ export function mountVideoStudio(host) {
       select(changed >= 0 ? changed : same >= 0 ? same : clampN(selected, 0, clips.length - 1));
       if (clip()?.key === shown?.key && at >= startOf(clip() || {})) goTo(at);
     },
+    onChange: () => offer.clear(),
   });
   const undo = () => { const label = history.steps[history.index]; if (history.canUndo && history.undo()) say('Undo: ' + label); else say('Nothing to undo.'); };
   const redo = () => { if (history.canRedo && history.redo()) say('Redo: ' + history.steps[history.index]); else say('Nothing to redo.'); };
@@ -425,7 +427,7 @@ export function mountVideoStudio(host) {
       await event('seeked', 8000);
       if (v.videoWidth) {
         const canvas = mkCanvas(160, 160 * v.videoHeight / v.videoWidth);
-        canvas.getContext('2d').drawImage(v, 0, 0, canvas.width, canvas.height);
+        drawSmooth(canvas.getContext('2d'), v, 0, 0, canvas.width, canvas.height);
         thumbs.set(file, canvas.toDataURL('image/jpeg', 0.7));
         showCards(clips);
       }
@@ -712,12 +714,13 @@ export function mountVideoStudio(host) {
   // ---- Clips
   // Why a file could not be added. Only a file in which the engine finds a picture is worth converting.
   const whyNot = async (file, problem, signal) => {
+    if (await isGone(file)) return 'gone';
     if (!file.size) return 'empty';
     if (/no video track/.test(problem)) return 'noPicture';
     try { return tracksOf(await engineTask([file], job => job.probe(), { signal, inPlace: true })).video.length ? 'failed' : 'noPicture'; } catch (error) { if (loadProblem(error)) throw error; return 'unknown'; }
   };
   const addFiles = async (files, { signal }) => {
-    const added = [], failed = [], empty = [], unknown = [], noPicture = [], notLoaded = [];
+    const added = [], failed = [], empty = [], unknown = [], noPicture = [], notLoaded = [], gone = [];
     let missing = '';
     for (const [i, file] of files.entries()) {
       if (signal.aborted) return;
@@ -730,7 +733,7 @@ export function mountVideoStudio(host) {
       if (!entry) {
         const kind = await whyNot(file, problem, signal).catch(error => { missing ||= loadProblem(error); return 'notLoaded'; });
         if (signal.aborted) return;
-        ({ empty, unknown, noPicture, failed, notLoaded })[kind].push(file.name);
+        ({ empty, unknown, noPicture, failed, notLoaded, gone })[kind].push(file.name);
         continue;
       }
       added.push(entry);
@@ -742,6 +745,7 @@ export function mountVideoStudio(host) {
     say([
       added.length && `Added ${added.length} clip${added.length === 1 ? '' : 's'} — timeline ${clock(timelineLength(clips))}.`,
       notLoaded.length && `${nameList(notLoaded)} ${notLoaded.length === 1 ? 'was' : 'were'} not added. ${missing}`,
+      gone.length && goneNote(nameList(gone), { many: gone.length > 1, again: 'Add' }),
       empty.length && `Could not read ${nameList(empty)}. ${empty.length === 1 ? 'The file is' : 'The files are'} empty.`,
       unknown.length && `Could not read ${nameList(unknown)}. ${unknown.length === 1 ? 'It is no video, or it is' : 'They are no videos, or they are'} damaged.`,
       failed.length && `Could not read ${nameList(failed)}. This browser cannot play ${failed.length === 1 ? 'it' : 'them'}. Convert ${failed.length === 1 ? 'it' : 'them'} with Video Converter first.`,
@@ -775,7 +779,7 @@ export function mountVideoStudio(host) {
     if (!chosen) { say('Subtitles cleared.'); return; }
     const loaded = `Subtitles loaded: ${chosen.name}.${$('[data-burn-subs]').checked ? '' : ' Tick Burn subtitles to render them in.'}`;
     say(loaded);
-    const { read, count, notes, problem } = await readSubtitleFile(chosen).catch(error => ({ problem: loadProblem(error) }));
+    const { read, count, notes, problem } = await readSubtitleFile(chosen).catch(async error => ({ problem: loadProblem(error) || await isGone(chosen) && goneNote('The file', { again: 'Choose' }) }));
     if (problem && chosen === subFile) say(`${loaded} Its lines were not checked. ${problem}`);
     if (!read || chosen !== subFile) return;
     const note = encodingNote(read);
@@ -1014,21 +1018,9 @@ export function mountVideoStudio(host) {
   };
   // A new project does not show the download of the one before.
   const forgetDownload = () => {
-    $('[data-export-link]').replaceChildren();
-    $('[data-export-result]').replaceChildren();
+    offer.clear();
     $('[data-export-progress]').hidden = true;
     exportStatus('Exports render on this device with ffmpeg.');
-  };
-  const showDownload = (blob, name) => {
-    const link = links.link(blob, name);
-    link.className = 'button primary-button';
-    link.textContent = 'Download ' + name;
-    const holder = $('[data-export-link]');
-    holder.innerHTML = '';
-    holder.append(link);
-    const visible = $('[data-export-result]');
-    if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
-    return link;
   };
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'video-studio').replace(/\.(mp4|webm|mkv|gif|mp3)$/i, '').trim() || 'video-studio');
   const reason = error => error.name === 'NotReadableError' ? 'The file of a clip can no longer be read, because it was changed, moved or deleted. Add the clip again.' : String(error.message || error).slice(0, 300);
@@ -1069,13 +1061,21 @@ export function mountVideoStudio(host) {
     }
     return [...notes.values()].join('');
   };
+  // Shows the link to a finished file. When something was changed since it was begun, the file is saved at once, because the
+  // work of minutes should not be lost. Returns whether nothing was changed.
+  const offerFile = (blob, name, since) => {
+    const isCurrent = since === offer.changes;
+    offer.show(blob, name, { save: !isCurrent, since });
+    return isCurrent;
+  };
+  for (const name of ['resolution', 'format', 'fps', 'crf', 'export-name', 'burn-subs', 'sub-file']) $(`[data-${name}]`).addEventListener('input', offer.clear);
   const FORMATS = { mp4: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', gif: 'image/gif', mp3: 'audio/mpeg' };
   const runExport = async ({ audioOnly = false } = {}) => {
     if (!clips.length) { say('Add clips first.'); return; }
     // Everything as it is now. Changes to the timeline while the export runs do not reach it.
     const list = clips.map(copyOf), frame = frameNow(), fps = $('[data-fps]').value;
     const format = audioOnly ? 'mp3' : $('[data-format]').value, name = exportBaseName() + '.' + format;
-    const crf = clampN(read('crf', 23), 0, 51), burn = !audioOnly && $('[data-burn-subs]').checked, subtitles = burn ? subFile : null;
+    const since = offer.changes, crf = clampN(read('crf', 23), 0, 51), burn = !audioOnly && $('[data-burn-subs]').checked, subtitles = burn ? subFile : null;
     report('Rendering with ffmpeg…');
     let damaged = '', rate = RATE;
     $('[data-export-progress]').hidden = false;
@@ -1110,10 +1110,10 @@ export function mountVideoStudio(host) {
         return new Blob([data], { type: FORMATS[format] });
       }, { picture: !audioOnly, signal: run.signal, progress: text => { report(text); setExportProgress(text); } });
       $('[data-export-progress]').value = 100;
-      showDownload(result, name);
+      const isCurrent = offerFile(result, name, since);
       const note = damaged + await subtitleNote(burn, subtitles);
       exportStatus(`Exported ${name} (${(result.size / 1024).toFixed(0)} KB${audioOnly ? '' : `, ${tenth(rate)} pictures per second`}).${note}`);
-      say('Export ready: ' + name + (note && '.' + note));
+      say((isCurrent ? 'Export ready: ' + name : `Downloaded ${name}. It is the video from before your last changes`) + (note || !isCurrent ? '.' : '') + note);
     } catch (error) {
       if (run !== controller) return;
       if (error.name === 'AbortError') { $('[data-export-progress]').hidden = true; report('Export stopped.'); }
@@ -1131,7 +1131,7 @@ export function mountVideoStudio(host) {
     if (!c) { say('Select a clip first.'); return; }
     await pictureThere();
     if (clip()?.key !== c.key) return;
-    const interrupted = exporting ? ' The export was stopped.' : '';
+    const interrupted = exporting ? ' The export was stopped.' : '', since = offer.changes;
     const at = video.currentTime || 0, frame = frameNow(), burn = $('[data-burn-subs]').checked && at >= startOf(c) && at <= endOf(c), subtitles = burn ? subFile : null;
     const passed = timelineLength(clips.slice(0, selected)) + (at - startOf(c)) / c.speed;
     // The picture on the screen, from just after its beginning on, so that its time may be rounded.
@@ -1150,7 +1150,7 @@ export function mountVideoStudio(host) {
         const data = await job.ffmpeg.readFile('frame.png');
         return new Blob([data], { type: 'image/png' });
       }, { signal: run.signal, progress: report });
-      showDownload(blob, 'frame.png');
+      offerFile(blob, 'frame.png', since);
       report('Frame saved at ' + clock(at, true) + '.' + await subtitleNote(burn, subtitles) + interrupted);
     } catch (error) {
       if (run !== controller) return;

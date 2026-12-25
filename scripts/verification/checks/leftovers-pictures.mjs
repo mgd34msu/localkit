@@ -386,7 +386,7 @@ export const checks = [
 ];
 
 // For pages: the browser ignores the wish for a high quality of smaller pictures.
-function withoutSmoothing() {
+export function withoutSmoothing() {
   for (const kind of [CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D]) Object.defineProperty(kind.prototype, 'imageSmoothingQuality', { get: () => 'low', set() {} });
 }
 

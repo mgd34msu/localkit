@@ -8,6 +8,8 @@
 //
 // A page that closes cannot finish files. If all files are there, it writes the description. If not, the description and
 // the missing files go into the database in one transaction, as '<slot>-leaving', and the next visit turns them into files.
+// A small project that was just begun is stored nowhere, and a busy computer may end a tab before it can do anything. So
+// it is stored like this right away, and as usual a moment later.
 //
 // Browsers write localStorage to disk some seconds later, so after a crash an older description is back, but deleted files
 // stay deleted. That is why '<slot>-leaving' also gets a copy of the new description before files are deleted. The next
@@ -32,6 +34,8 @@ const LEAVING_BYTES = 64 * 1024 ** 2;
 const LEAVING_MOST = 3 * LEAVING_BYTES;
 // Bytes of files from disk that the browser copies on its own while the tab closes.
 const LEAVING_FILES = 256 * 1024 ** 2;
+// Bytes of a project just begun that are handed over at once, and not only when the page closes.
+const BEGUN_BYTES = 16 * 1024 ** 2;
 // Projects that stay stored besides those that are open.
 const EARLIER = 5;
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -515,12 +519,21 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     // What was just begun is stored nowhere yet.
     const isBegun = project.body === null ? project.known === null : project.body === EMPTY;
     timer = setTimeout(flush, now - firstDirtyAt > LONGEST_DELAY ? 0 : isBegun ? FIRST_DELAY : DELAY);
+    if (isBegun) connect().then(handOver);
+  };
+  // Once, and again when there are more files, because it reads every picture.
+  const handOver = () => {
+    const files = take()?.files.length ?? -1;
+    if (files <= (project.handedOver ?? -1)) return;
+    project.handedOver = files;
+    leave(BEGUN_BYTES, BEGUN_BYTES);
   };
 
   // What is not stored yet. The state of the open project is captured again.
   const unsaved = () => [...[current, ...jobs].filter(job => job && (job.project !== project || !isOpen || isStopped)), take()].filter(job => job && job.savedAt > job.project.savedAt);
   const missingBytes = (job, of = 'size') => job.files.reduce((sum, entry) => sum + (entry.stored ? 0 : entry.how[of] || 0), 0);
-  const leave = most => {
+  // Stores it at once, except for more bytes than `most`, or than `mostOnDisk` in files from disk.
+  const leave = (most, mostOnDisk = Infinity) => {
     for (const job of unsaved()) {
       const { project: of } = job;
       if (isTaken(of)) moveAway(job);
@@ -537,7 +550,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
         }
       }
       const bytes = missingBytes(job);
-      if (!database || bytes > most || (refusesBlobs && missingBytes(job, 'onDisk'))) continue;
+      if (!database || bytes > most || missingBytes(job, 'onDisk') > (refusesBlobs ? 0 : mostOnDisk)) continue;
       try {
         writeLeft(of.slot, { ...description, over: of.over, files: missing.map(entry => ({ id: entry.id, ...entry.how.now() })) });
         Object.assign(of, { leftAt: job.savedAt, leftBody: job.body });

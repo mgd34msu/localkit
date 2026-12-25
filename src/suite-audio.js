@@ -10,7 +10,8 @@ import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving, downloadFile, recordingName, rescue } from './shared/recordings.js';
 import { channelsOf, decibels, edgeFades, fitFades, gainOf, peakOf, stereoOf, waveform, wavBlob, wavParts } from './shared/sound.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, keptRows, makeDialog, onFiles, sameState, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, sameState, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
+import { nextTurn } from './shared/turns.js';
 import { slug } from './shared/words.js';
 // A thousandth is added, so that a second that lacks a few samples is not shown as 0.9.
 const fmtT = s => { const t = Math.max(0, s) + 0.001; return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}.${Math.floor((t % 1) * 10)}`; };
@@ -176,7 +177,8 @@ export function mountAudioStudio(host, app) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
-  const links = fileLinks();
+  // The export settings are in a dialog that is mostly closed, so the menu bar shows the link as well.
+  const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   let actx = null;
   let left = false;
   const endAsking = askBeforeLeaving(() => Boolean(recording || unsaved));
@@ -217,7 +219,7 @@ export function mountAudioStudio(host, app) {
     },
     same: (a, b) => a.normalize === b.normalize && sameState(stepTracks(a), stepTracks(b)),
     maxBytes: 1024 ** 3,
-    onChange: now => { hearChanges(); $('[data-undo-btn]').disabled = !now.canUndo; $('[data-redo-btn]').disabled = !now.canRedo; },
+    onChange: now => { hearChanges(); offer.clear(); $('[data-undo-btn]').disabled = !now.canUndo; $('[data-redo-btn]').disabled = !now.canRedo; },
   });
   const undo = () => { finishTyping(); const label = history.steps[history.index]; say(history.undo() ? 'Undo: ' + label : 'Nothing to undo.'); };
   const redo = () => { finishTyping(); say(history.redo() ? 'Redo: ' + history.steps[history.index] : 'Nothing to redo.'); };
@@ -275,6 +277,7 @@ export function mountAudioStudio(host, app) {
       tracks = [...restored, ...tracks];
       before.push(...restored.map(copyTrack));
       loading = null;
+      offer.clear();
       selected = added ? Math.max(0, selected) + restored.length : clampN(state.selected ?? -1, -1, tracks.length - 1);
       renderTrackList();
       if (tracks.length) selectTrack(selected);
@@ -574,17 +577,18 @@ export function mountAudioStudio(host, app) {
     return names.length ? ` Not added, because ${one ? 'it was' : 'they were'} still being read: ${andMore(names)}. Add ${one ? 'it' : 'them'} again.` : '';
   };
   onFiles($('[data-add-tracks]'), async files => {
-    const added = [], unread = [], { signal } = reading;
+    const added = [], unread = [], gone = [], { signal } = reading;
     unfinished.push(...files);
     say(files.length === 1 ? `Opening ${files[0].name}…` : `Opening ${files.length} files…`);
     for (const file of files) {
-      try { added.push(newTrack(file.name.replace(/\.[^.]+$/, ''), await decode(await file.arrayBuffer()), file)); } catch { unread.push(file.name); }
+      try { added.push(newTrack(file.name.replace(/\.[^.]+$/, ''), await decode(await file.arrayBuffer()), file)); } catch { (await isGone(file) ? gone : unread).push(file.name); }
       if (signal.aborted) return;
     }
     unfinished = unfinished.filter(file => !files.includes(file));
     if (added.length) addTracks(added, 'Add tracks');
     say([
       added.length && `Added ${added.length} track${added.length === 1 ? '' : 's'}.`,
+      gone.length && goneNote(gone.join(', '), { many: gone.length > 1, again: 'Add' }),
       unread.length && `Could not decode ${unread.join(', ')}. Audio Converter can turn many other formats into WAV.`,
     ].filter(Boolean).join(' '));
   });
@@ -760,6 +764,7 @@ export function mountAudioStudio(host, app) {
   $('[data-normalize]').addEventListener('change', event => setNormalize(event.target.checked));
   $('[data-master-volume]').addEventListener('input', syncLevel);
   $('[data-master-mute]').addEventListener('change', syncLevel);
+  for (const name of ['master-volume', 'master-mute', 'export-name']) $(`[data-${name}]`).addEventListener('input', offer.clear);
   $('[data-view-window]').addEventListener('change', e => { viewWindow = e.target.value; renderTrackList(); });
   // What a track plays: two channels where the browser would drop some, and backwards if chosen.
   const soundOf = t => {
@@ -968,16 +973,6 @@ export function mountAudioStudio(host, app) {
     const m = String(text || '').match(/(\d+(?:\.\d+)?)\s*%/);
     if (m) { bar.hidden = false; bar.value = Math.round(Number(m[1])); }
   };
-  const showDownload = (blob, name) => {
-    const link = links.link(blob, name);
-    link.className = 'button primary-button';
-    link.textContent = 'Download ' + name;
-    const holder = $('[data-export-link]');
-    holder.innerHTML = '';
-    holder.append(link);
-    const visible = $('[data-export-result]');
-    if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
-  };
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'mixdown').replace(/\.(wav|mp3)$/i, '').trim() || 'mixdown');
   // The mix as a WAV file at its level, made in parts so that the page stays usable and Stop works.
   const mixWav = async signal => {
@@ -985,7 +980,7 @@ export function mountAudioStudio(host, app) {
     const note = levelNote(mix), seconds = mix.buffer.duration;
     for (const part of wavParts(channelsOf(mix.buffer), SR, levelOf(mix))) {
       parts.push(new Blob([part]));
-      if (parts.length % 8 === 0) await new Promise(resolve => setTimeout(resolve));
+      if (parts.length % 8 === 0) await nextTurn();
       if (signal.aborted) throw stopped();
     }
     return { wav: new File(parts, 'mixdown.wav', { type: 'audio/wav' }), note, seconds };
@@ -994,7 +989,7 @@ export function mountAudioStudio(host, app) {
     if (!tracks.length) { say('Add tracks first.'); return; }
     controller?.abort();
     const run = controller = new AbortController(), { signal } = run;
-    const bar = $('[data-export-progress]'), name = `${exportBaseName()}.${format.toLowerCase()}`;
+    const bar = $('[data-export-progress]'), name = `${exportBaseName()}.${format.toLowerCase()}`, since = offer.changes;
     const report = text => { exportStatus(text); say(text); };
     bar.hidden = exportStop.hidden = false;
     bar.value = 10;
@@ -1007,9 +1002,11 @@ export function mountAudioStudio(host, app) {
       }, { signal, inPlace: true, progress: text => { report(text); setExportProgress(text); } });
       if (signal.aborted) throw stopped();
       bar.value = 100;
-      showDownload(blob, name);
+      // When something was changed meanwhile, the file is saved at once, because the work of minutes should not be lost.
+      const isCurrent = since === offer.changes;
+      offer.show(blob, name, { save: !isCurrent, since });
       exportStatus(`${format} exported (${fmtT(seconds)}).${note}`);
-      say(`Export ready: ${name}.${note}`);
+      say(isCurrent ? `Export ready: ${name}.${note}` : `Downloaded ${name}. It is the mix from before your last changes.${note}`);
     } catch (error) {
       if (run !== controller) return;
       bar.hidden = true;

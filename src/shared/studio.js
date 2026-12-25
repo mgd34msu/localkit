@@ -393,6 +393,13 @@ export function showFiles(input, files) {
   } catch { /* Only the shown name is missing. */ }
 }
 
+// Whether the content of a chosen file is gone. A file from disk cannot be read any more after another program has changed,
+// moved or deleted it. Programs that read the whole file then report all kinds of errors, so this asks for one byte.
+export async function isGone(file) {
+  try { if (file instanceof Blob) await file.slice(0, 1).arrayBuffer(); return false; } catch { return true; }
+}
+export const goneNote = (names, { many = false, again = 'Open' } = {}) => `${names} can no longer be read, because ${many ? 'they were' : 'it was'} changed, moved or deleted. ${again} ${many ? 'them' : 'it'} again.`;
+
 // Calls `use(files)` for every choice in a file input, also when the same file is chosen again.
 export function onFiles(input, use, options) {
   input.addEventListener('change', () => {
@@ -416,7 +423,10 @@ export function fileOpener(read, say) {
       const result = await read(file);
       if (counts()) return result;
       result?.close?.();
-    } catch (error) { if (counts()) say(error.message); }
+    } catch (error) {
+      const gone = await isGone(file);
+      if (counts()) say(gone ? goneNote(file.name) : error.message);
+    }
     return null;
   };
   return Object.assign(open, { close() { closed = true; } });

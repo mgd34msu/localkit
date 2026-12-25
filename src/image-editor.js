@@ -556,8 +556,7 @@ export function mountImageEditor(host) {
       const small = drawn(Math.min(64, area.w), Math.min(64, area.h), (ctx, c) => {
         ctx.fillStyle = ctx.createPattern(checkered, 'repeat');
         ctx.fillRect(0, 0, c.width, c.height);
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(composite, area.x, area.y, area.w, area.h, 0, 0, c.width, c.height);
+        drawSmooth(ctx, composite, area.x, area.y, area.w, area.h, 0, 0, c.width, c.height);
       });
       const { data } = bytesAt(small, wholeOf(small));
       let light = 0;
@@ -567,19 +566,20 @@ export function mountImageEditor(host) {
     l.text.color = field.value;
     return l;
   };
-  let minimapFrame = 0;
+  let minimapFrame = 0, outdated = null; // the area that has changed since the minimap was drawn
   const drawMinimapSoon = () => { minimapFrame ||= requestAnimationFrame(() => { minimapFrame = 0; drawMinimap(); }); };
   // Draws the document again, or only the area that has changed.
   const render = area => {
     if (composite.width !== doc.w || composite.height !== doc.h) {
       composite.width = doc.w;
       composite.height = doc.h;
-      area = null;
+      area = outdated = null;
     }
     // A blur reaches beyond the area, and the speckle of Dissolve starts at the corner of the document.
     if (layers.some(l => l.visible && (l.filter.blur || l.blend === 'dissolve'))) area = null;
     const part = overlap(area || wholeDocument(), wholeDocument());
     if (part) {
+      outdated = around(outdated, part);
       clipped(cctx, part, () => {
         cctx.clearRect(part.x, part.y, part.w, part.h);
         for (const l of layers) {
@@ -1850,6 +1850,22 @@ export function mountImageEditor(host) {
     zoomFit = false;
     applyZoom();
   }));
+  // The document in the size of the minimap. Only what has changed is made smaller again, because that takes time.
+  const small = mkCanvas(mini.width, mini.height);
+  const drawSmall = (sc, left, top) => {
+    const ctx = small.getContext('2d'), whole = wholeDocument(), { x, y, w, h } = outdated, isWhole = w >= doc.w && h >= doc.h;
+    const placed = margin => [{ x: left + x * sc - margin, y: top + y * sc - margin }, { x: left + (x + w) * sc + margin, y: top + (y + h) * sc + margin }];
+    const area = isWhole ? { x: 0, y: 0, w: small.width, h: small.height } : aroundPoints(placed(1));
+    // A little more than the area is read, because smoothing uses the pixels around it. drawSmooth() may halve the picture
+    // several times, and with this step the same pixels come together as in the whole document.
+    const step = 2 ** Math.max(0, Math.ceil(-Math.log2(sc))), [from, to] = placed(4).map(point => [(point.x - left) / sc / step, (point.y - top) / sc / step]);
+    const [fromX, fromY] = from.map(value => Math.floor(value) * step), read = isWhole ? whole : overlap({ x: fromX, y: fromY, w: Math.ceil(to[0]) * step - fromX, h: Math.ceil(to[1]) * step - fromY }, whole);
+    clipped(ctx, area, () => {
+      ctx.clearRect(area.x, area.y, area.w, area.h);
+      if (read) drawSmooth(ctx, composite, read.x, read.y, read.w, read.h, left + read.x * sc, top + read.y * sc, read.w * sc, read.h * sc);
+    });
+    outdated = null;
+  };
   drawMinimap = () => {
     if (!layers.length || !wrap) return;
     const mw = mini.width, mh = mini.height;
@@ -1858,7 +1874,8 @@ export function mountImageEditor(host) {
     const mx = mini.getContext('2d');
     mx.fillStyle = '#10130f';
     mx.fillRect(0, 0, mw, mh);
-    try { mx.drawImage(composite, (mw - dw) / 2, (mh - dh) / 2, dw, dh); } catch { /* composite not ready */ }
+    if (outdated) drawSmall(sc, (mw - dw) / 2, (mh - dh) / 2);
+    mx.drawImage(small, 0, 0);
     const wr = wrap.getBoundingClientRect();
     const sr = stage.getBoundingClientRect();
     const eff = sr.width / doc.w;

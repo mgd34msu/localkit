@@ -2,8 +2,8 @@ import { icon } from './icons.js';
 import { characters, slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
-import { idsOf, limitedCSS, removedNote, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { idsOf, limitedCSS, removedNote, reusedInClass, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
 import { loadProblem } from './shared/loading.js';
 import { readDrawing, readKept } from './shared/svg-drawing.js';
 import { ellipsePoints, handlesOf, IDENTITY, mappedBox, mappedPoints, movedPoint, pathBox, pathText, pointOn, rectPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
@@ -164,7 +164,8 @@ export function mountVectorStudio(host) {
   const sctx = stage.getContext('2d');
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
-  const links = fileLinks();
+  // The export settings are in a dialog that is mostly closed, so the menu bar shows the link as well.
+  const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   let board = { w: 800, h: 600 };
   let boardBg = 'dark';
   // Elements are never changed in place, because the undo steps hold the same objects: change() and replace() put a copy there.
@@ -320,7 +321,7 @@ export function mountVectorStudio(host) {
     },
   });
   // One drag or one change of a property is one step, and what changes nothing is none.
-  const history = createHistory({ capture: snap, restore: restoreSnap, same: isSameArt });
+  const history = createHistory({ capture: snap, restore: restoreSnap, same: isSameArt, onChange: () => offer.clear() });
   const showAll = () => { renderElements(); renderProps(); render(); };
   // The step before a change remembers what was selected, so that Undo selects it again.
   const select = id => { selectedId = id; history.state.selectedId = id; };
@@ -416,15 +417,16 @@ export function mountVectorStudio(host) {
       image.onerror = () => end('failed');
     });
     const { defs = {}, sheet = '' } = from, kept = classFor(sheet, [el]), inKept = kept ? ` class="${kept}"` : '';
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${wide}" height="${high}" viewBox="${x} ${y} ${wide / scale} ${high / scale}">${styleBlock(kept ? limitedTo(kept, sheet) : sheet)}<defs${inKept}>${(el.needs ?? []).map(id => defs[id] ?? '').join('')}</defs><g${inKept}>${el.rawInner}</g></svg>`);
+    const plain = `<defs${inKept}>${(el.needs ?? []).map(id => defs[id] ?? '').join('')}</defs><g${inKept}>${el.rawInner}</g>`, drawn = kept ? reusedInClass(plain, kept) : plain;
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${wide}" height="${high}" viewBox="${x} ${y} ${wide / scale} ${high / scale}">${styleBlock(kept ? limitedTo(kept, sheet, drawn !== plain) : sheet)}${drawn}</svg>`);
     known.set(el.rawInner, picture);
     return picture;
   };
   // Rules of the opened file are for the parts that came with them, and not for other shapes or the background. So these
   // parts are in groups of a class that nothing else has. Without such rules there is none.
   let limited = {}; // the rules that were used last, because every kept part needs the same ones
-  const limitedTo = (name, sheet) => {
-    if (limited.name !== name || limited.sheet !== sheet) limited = { name, sheet, css: limitedCSS(sheet, name) };
+  const limitedTo = (name, sheet, reused = false) => {
+    if (limited.name !== name || limited.sheet !== sheet || limited.reused !== reused) limited = { name, sheet, reused, css: limitedCSS(sheet, name, [], reused) };
     return limited.css;
   };
   const classFor = (sheet, raws) => {
@@ -1165,16 +1167,6 @@ export function mountVectorStudio(host) {
     }
     return '';
   };
-  const showDownload = (blob, name) => {
-    const link = links.link(blob, name);
-    link.className = 'button primary-button';
-    link.textContent = 'Download ' + name;
-    const holder = $('[data-export-link]');
-    holder.innerHTML = '';
-    holder.append(link);
-    const visible = $('[data-export-result]');
-    if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
-  };
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'vector-artwork').replace(/\.(svg|png)$/i, '').trim() || 'vector-artwork');
   const unfinishedNote = () => wholeOnes() === elements ? '' : ' The shape that is still being drawn is not in it.';
   const doExportSvg = async () => {
@@ -1182,7 +1174,13 @@ export function mountVectorStudio(host) {
     const px = board.px ?? 1, bg = boardBg === 'white' ? `<rect width="${board.w}" height="${board.h}" fill="#ffffff"/>\n` : '';
     const list = wholeOnes(), raws = list.filter(el => el.type === 'raw'), { defs = {}, sheet = '', about = '', names = {} } = extras;
     const inside = new Set(raws.flatMap(el => idsOf(el.rawInner)));
-    const ids = [...new Set(raws.flatMap(el => el.needs ?? []))].filter(id => Object.hasOwn(defs, id) && !inside.has(id));
+    // Rules can need the id of a group whose parts became several elements. It stands around each of them then, with only
+    // that part, and what reuses the group needs the whole one. The definition can have groups around it for the rules.
+    const isPart = id => {
+      const tag = sheet && [...defs[id].matchAll(/<(?:g|a|svg|switch)\b[^>]*>/g)].find(([text]) => idsOf(text).includes(id));
+      return Boolean(tag) && !raws.some(el => el.rawInner.includes(defs[id].slice(tag.index, defs[id].length - '</g>'.length * (defs[id].slice(0, tag.index).match(/<g\b/g)?.length ?? 0))));
+    };
+    const ids = [...new Set(raws.flatMap(el => el.needs ?? []))].filter(id => Object.hasOwn(defs, id) && (!inside.has(id) || isPart(id)));
     // Every id is in the file once. The first element keeps it, and copies get new ones.
     const usedIds = new Set(), all = new Set([...inside, ...Object.keys(defs), ...idsOf(about), ...list.map(el => el.svgId)]), renamed = [];
     const unique = markup => {
@@ -1200,12 +1198,14 @@ export function mountVectorStudio(host) {
     const kept = classFor(sheet, raws);
     const id = inside.has(names.id) || usedIds.has(names.id) ? undefined : names.id;
     if (id) usedIds.add(id);
-    const body = list.map(el => serializeEl(el, usedIds, unique, kept)).join('\n');
-    const rules = raws.length ? styleBlock(kept ? limitedCSS(sheet, kept, renamed) : sheet) : '';
-    const head = [describes, rules, needed && `<defs${attributes({ class: kept })}>${needed}</defs>`].filter(Boolean).map(part => part + '\n').join('');
+    const shapes = list.map(el => serializeEl(el, usedIds, unique, kept)).join('\n'), reusable = needed && `<defs${attributes({ class: kept })}>${needed}</defs>`;
+    // Both at once, because a part can reuse something in the definitions, and the other way round.
+    const plain = `${reusable}\0${shapes}`, drawn = kept ? reusedInClass(plain, kept) : plain, [definitions, body] = drawn.split('\0');
+    const rules = raws.length ? styleBlock(kept ? limitedCSS(sheet, kept, renamed, drawn !== plain) : sheet) : '';
+    const head = [describes, rules, definitions].filter(Boolean).map(part => part + '\n').join('');
     const xlink = /\sxlink:/.test(head + body) ? ' xmlns:xlink="http://www.w3.org/1999/xlink"' : '';
     const svg = `<svg xmlns="http://www.w3.org/2000/svg"${xlink} viewBox="0 0 ${board.w} ${board.h}" width="${rounded(board.w * px, 3)}" height="${rounded(board.h * px, 3)}"${attributes({ ...names, id })}>\n${head}${bg}${body}\n</svg>`;
-    showDownload(new Blob([svg], { type: 'image/svg+xml' }), exportBaseName() + '.svg');
+    offer.show(new Blob([svg], { type: 'image/svg+xml' }), exportBaseName() + '.svg');
     say(`SVG exported with ${count(list.length, 'element')}.${unfinishedNote()}`);
   };
   const doExportPng = async () => {
@@ -1219,17 +1219,19 @@ export function mountVectorStudio(host) {
       say(`This browser cannot create a PNG of ${canvas.width}×${canvas.height} pixels. Choose a smaller ${scale > 1 ? 'PNG scale' : 'artboard'}.`);
       return;
     }
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d'), before = offer.changes;
     ctx.scale(canvas.width / board.w, canvas.height / board.h);
     if (boardBg === 'white') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, board.w, board.h); }
     drawAll(ctx, list);
     let blob;
     try { blob = await imageBlob(canvas); }
     catch (error) { say(error.message); return; }
-    showDownload(blob, exportBaseName() + '.png');
+    if (before !== offer.changes) { say('The drawing was changed while the file was being made. Export it again.'); return; }
+    offer.show(blob, exportBaseName() + '.png');
     const missing = waiting.filter(({ failed }) => failed).length;
     say('PNG exported at ' + scale + '× (' + canvas.width + '×' + canvas.height + ').' + left + (missing ? ` This browser could not draw ${missing} of the kept parts.` : ''));
   };
+  for (const name of ['export-name', 'png-scale']) $(`[data-${name}]`).addEventListener('input', offer.clear);
   $('[data-export-svg]').addEventListener('click', doExportSvg);
   $('[data-export-svg2]').addEventListener('click', doExportSvg);
   $('[data-export-png]').addEventListener('click', doExportPng);

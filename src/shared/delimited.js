@@ -35,10 +35,10 @@ export function readDelimited(text, separator, { limit = Infinity, pasted = fals
 
 // Rows of texts for a CSV or TSV file, which readDelimited() and other programs split into the same cells again. A table
 // with one column has no separator of its own, so cells with one of the usual separators stand in quotes there.
-export function writeDelimited(rows, separator = ',') {
+export function writeDelimited(rows, separator = ',', width = 0) {
   const single = rows[0]?.length === 1, special = single ? /[",;|\t\r\n]/ : /["\r\n]/;
   const written = cell => special.test(cell) || cell.includes(separator) ? '"' + cell.replaceAll('"', '""') + '"' : cell;
-  return rows.map(row => single && row[0] === '' ? '""' : row.map(written).join(separator)).join('\n');
+  return rows.map(row => single && !row[0] ? '""' : row.map(written).join(separator) + separator.repeat(Math.max(0, width - Math.max(1, row.length)))).join('\n');
 }
 
 // Excel writes a first line such as sep=; into some files. A letter or a digit there is no separator but part of the text.

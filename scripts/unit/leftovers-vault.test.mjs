@@ -32,6 +32,7 @@ const FINE = {
     'catch { /* library recording is best-effort */ }', "() => refuse('The browser could not read that text file.')", "catch { toast('Folder pick cancelled.'); }", 'catch { /* no saved watch folder */ }',
   ], // these are about the server, a folder or the storage, and draw the page only afterwards, or a button of a result
   'suite-text.js': ['() => [null, text]'], // the outline is made from the whole text then
+  'suite-vault.js': ['catch { continue; }'], // the note of a closed tab stays stored, and the next unlocking reads it
   'suite-video.js': ['() => null'], // the next file is tried, and its message counts
   'widgets.js': ['() => {}', 'catch { /* Ignore foreign drops. */ }', '() => { allow.hidden = false; }'], // drags, serial ports and motion sensors
   'shared/document-metadata.js': ["catch { left.add('an embedded file"], // the ZIP reader is loaded by then

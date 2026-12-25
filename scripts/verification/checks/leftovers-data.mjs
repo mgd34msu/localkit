@@ -166,7 +166,7 @@ export const checks = [
       await page.waitForFunction(() => /^(?:Loaded|Could not)/.test(document.querySelector('#tool-widget [role=status]').textContent));
       return page.locator('#tool-widget [role=status]').textContent();
     };
-    assert.match(await status(files), /^Could not open .* The sheet Data would have more than 100 million cells/);
+    assert.match(await status(files), /^Loaded a\.xlsx/);
     assert.match(await status(file('x.ndjson', '{"a":1}\n\n{bad}')), /Line 3: /);
   }),
   check('address-labels', 'Stop ends a long run', async (run, session) => {

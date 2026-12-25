@@ -5,7 +5,7 @@ import test from 'node:test';
 
 const load = path => import(path).catch(() => ({}));
 const { readPath, strokeBox } = await load('../../src/shared/svg-path.js');
-const { idsOf, limitedCSS, withOtherIds, withoutForbidden } = await load('../../src/shared/svg.js');
+const { idsOf, limitedCSS, reusedInClass, withOtherIds, withoutForbidden } = await load('../../src/shared/svg.js');
 const { decodedSVG, svgText } = await load('../../src/shared/pictures.js');
 
 const box = (d, width, options) => { const { points, closed } = readPath(d), found = strokeBox(points, closed, width, options); return found && [found.x, found.y, found.x + found.w, found.y + found.h].map(value => Math.round(value * 1000) / 1000); };
@@ -37,6 +37,22 @@ test('rules are limited to a class and keep their weight to each other', () => {
   assert.equal(limitedCSS('svg:root > g{fill:red}', 'k'), '.k.k>svg > g{fill:red}');
   assert.equal(limitedCSS('rect:is(a,b){fill:red}', 'k'), '.k rect:is(a,b){fill:red}');
   for (const css of ['@keyframes a{from{fill:red}to{fill:blue}}', '@font-face{font-family:a;src:url(a)}', '@import "a";']) assert.equal(limitedCSS(css, 'k'), css, css);
+});
+
+test('limited rules also reach shapes that are reused, because the copy of a <use> has no groups around it', () => {
+  const both = (selector) => limitedCSS(selector + '{fill:red}', 'k', [], true).replace('{fill:red}', '');
+  assert.equal(both('rect.a > b'), '.k rect.a > b,rect.k.a > b');
+  assert.equal(both('#a .y'), '.k #a .y,.k#a .y');
+  assert.equal(both('*|rect:hover'), '.k *|rect:hover,*|rect.k:hover');
+  assert.equal(both('*'), '.k *,*.k');
+  assert.equal(both('[id="a"]'), '.k [id="a"],.k[id="a"]');
+  assert.equal(both('a\\.b-ü x'), '.k a\\.b-ü x,a\\.b-ü.k x');
+  assert.equal(both(':root'), '.k.k>*');
+  assert.equal(both('g:not(:root)'), '.k g:not(.k>*)');
+  assert.equal(limitedCSS('@media (min-width:1px){rect{fill:red}}', 'k', [], true), '@media (min-width:1px){.k rect,rect.k{fill:red}}');
+  const markup = '<g id="a" class="b"><path id="c"/></g><rect id="d"/><use href="#a"/><use xlink:href="#c"/>';
+  assert.equal(reusedInClass(markup, 'k'), '<g id="a" class="k b"><path class="k" id="c"/></g><rect id="d"/><use href="#a"/><use xlink:href="#c"/>');
+  assert.equal(reusedInClass('<g id="a"><text>&lt;use href="#a"/&gt;</text></g>', 'k'), '<g id="a"><text>&lt;use href="#a"/&gt;</text></g>');
 });
 
 test('ids are found and changed in tags, and not in the text between them', () => {

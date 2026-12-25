@@ -804,6 +804,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .data-grid :is(input, textarea) { width: 100%; min-width: calc(118px * var(--grid-zoom, 1)); }
 .data-grid textarea { display: block; background: transparent; border: 1px solid transparent; color: inherit; padding: 3px; border-radius: 4px; resize: vertical; }
 .data-grid .grid-gap td { padding: 0; border-block: 0; }
+.data-grid .grid-side { padding: 0; border-inline: 0; }
 .formula-bar { flex: 1; min-width: 160px; position: relative; height: 42px; }
 .formula-bar textarea { position: absolute; inset: 0 0 auto; z-index: 3; width: 100%; line-height: 24px; background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; resize: none; }
 .formula-bar textarea:not(:focus) { overflow: hidden; }

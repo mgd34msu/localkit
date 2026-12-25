@@ -16,19 +16,34 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 export class NotAVault extends Error {
   name = 'NotAVault';
 }
+// Tabs that still run version 1.1.0 store only the lists of a vault, but every item as they have read it. So while a vault
+// is stored, the first items hold a copy of `seen`, which says what such a tab has read.
+const STAMPED = 20, STAMP_TABS = 10;
+const stampOf = ({ seen }) => Object.fromEntries(Object.entries(seen || {}).slice(-STAMP_TABS));
+export function vaultText(vault) {
+  const seen = stampOf(vault);
+  if (!Object.keys(seen).length) return JSON.stringify(vault);
+  return JSON.stringify({ ...vault, ...Object.fromEntries(Object.keys(FIELDS).map(name => [name, vault[name].map((item, index) => index < STAMPED ? { ...item, seen } : item)])) });
+}
+const byOldTab = new WeakSet();
 // The vault in a decrypted text. Everything that is missing or has the wrong type becomes empty text or an empty list.
-export function readVault(text) {
+// Items that `like`, another vault, has as well are taken from there, so that they are in memory only once.
+export function readVault(text, like) {
   const value = JSON.parse(text);
   if (isObject(value) && Object.keys(value).some(key => key.startsWith('localkit:'))) throw new NotAVault('This is a profile backup from Settings, not a vault. Import it in Settings.');
   if (!isObject(value) || !Array.isArray(value.entries)) throw new NotAVault('This does not hold a vault.');
-  const vault = { ...value, label: String(value.label ?? ''), seen: Object.fromEntries(Object.entries(isObject(value.seen) ? value.seen : {}).filter(([, count]) => Number.isInteger(count))) };
+  const stamped = Object.keys(FIELDS).flatMap(name => Array.isArray(value[name]) ? value[name] : []).find(item => isObject(item?.seen));
+  const seen = isObject(value.seen) ? value.seen : stamped?.seen || {};
+  const vault = { ...value, label: String(value.label ?? ''), seen: Object.fromEntries(Object.entries(seen).filter(([, count]) => Number.isInteger(count))) };
+  if (!isObject(value.seen)) byOldTab.add(vault);
   for (const [name, fields] of Object.entries(FIELDS)) {
-    const used = new Set();
-    vault[name] = (Array.isArray(value[name]) ? value[name] : []).filter(isObject).map((item, index) => {
+    const used = new Set(), known = new Map(like?.[name].map(item => [item.id, item]));
+    vault[name] = (Array.isArray(value[name]) ? value[name] : []).filter(isObject).map(({ seen, ...item }, index) => {
       let id = String(item.id || `${name}-${index}`);
       while (used.has(id)) id += '-2';
       used.add(id);
-      return { ...item, id, ...Object.fromEntries(fields.map(field => [field, String(item[field] ?? '')])) };
+      const made = { ...item, id, ...Object.fromEntries(fields.map(field => [field, String(item[field] ?? '')])) };
+      return sameState(known.get(id), made) ? known.get(id) : made;
     });
   }
   return vault;
@@ -81,6 +96,34 @@ export function mergeVaults(before, theirs, mine, undoing = false) {
   if (mine.label !== before.label && (theirs.label === before.label || !undoing)) result.label = mine.label;
   for (const name of Object.keys(FIELDS)) result[name] = mergeList(before[name], theirs[name], mine[name], undoing);
   return result;
+}
+const stampText = vault => JSON.stringify(Object.entries(stampOf(vault)).sort(([a], [b]) => a < b ? -1 : 1));
+// How many items and fields differ.
+function distance(a, b) {
+  let count = Number(a.label !== b.label);
+  for (const name of Object.keys(FIELDS)) {
+    const rest = new Map(b[name].map(item => [item.id, item]));
+    for (const item of a[name]) {
+      const other = rest.get(item.id);
+      rest.delete(item.id);
+      if (!other) count++;
+      else if (item !== other) for (const field of new Set([...Object.keys(item), ...Object.keys(other)])) if (!sameState(item[field], other[field])) count++;
+    }
+    count += rest.size;
+  }
+  return count;
+}
+// A tab with version 1.1.0 always stores what it has once read, with its own changes, and drops everything that others
+// have stored since. Returns null for a vault of a newer tab, and else the vault that such a tab has changed, for
+// mergeVaults(): the one of `versions`, the vaults that were stored before, with the same `seen` and the fewest
+// differences. When none of them is that vault, an empty one is returned, so that everything on both sides is kept.
+export function startOfOldTab(theirs, versions) {
+  if (!byOldTab.has(theirs)) return null;
+  const mark = stampText(theirs), near = versions.filter(version => stampText(version) === mark).map(version => ({ version, away: distance(version, theirs) }));
+  // It stores only after a change. Of several that are as near, the last one is most likely its own.
+  const changed = near.some(({ away }) => away) ? near.filter(({ away }) => away) : near;
+  const best = changed.reduce((found, next) => !found || next.away <= found.away ? next : found, null);
+  return best?.version || { ...theirs, ...Object.fromEntries(Object.keys(FIELDS).map(name => [name, []])) };
 }
 // The vault with other values in one entry. A value that is undefined removes the field.
 export const withEntry = (vault, id, values) => ({ ...vault, entries: vault.entries.map(entry => {

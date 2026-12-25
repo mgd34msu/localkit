@@ -367,7 +367,7 @@ export const checks = [
     async run({ open }) {
       const session = await open({ plainHttp }), page = await session.openTool('vault-suite');
       const stored = () => page.evaluate(() => localStorage.getItem('localkit:vault-suite-blob'));
-      const left = () => page.evaluate(() => sessionStorage.getItem('localkit-vault-left'));
+      const left = () => page.evaluate(() => { const key = Object.keys(localStorage).find((name) => name.startsWith('localkit-left:')); return key ? localStorage.getItem(key) : null; });
       const change = (text) => page.evaluate((notes) => {
         const [first, second] = document.querySelectorAll('[data-entry]'), type = (name, value) => {
           const field = first.querySelector(`[data-f=${name}]`);
@@ -403,14 +403,14 @@ export const checks = [
       await change('and again');
       await page.reload();
       assert.deepEqual(await unlock(), ['and again']);
-      // An import or erasing in another tab counts too.
+      // Erasing in another tab counts too.
       await change('third');
       await page.click('[data-lock-top]');
       assert.notEqual(await left(), null);
       await (await session.context.newPage()).goto(session.origin + '/healthz').catch(() => {});
       const other = session.context.pages().at(-1);
-      await other.evaluate(() => new BroadcastChannel('localkit-state').postMessage({ key: '*', page: 1 }));
-      await page.waitForFunction(() => sessionStorage.getItem('localkit-vault-left') === null);
+      await other.evaluate(() => { localStorage.removeItem('localkit:vault-suite-blob'); new BroadcastChannel('localkit-state').postMessage({ key: '*', page: 1 }); });
+      await page.waitForFunction(() => !Object.keys(localStorage).some((name) => name.startsWith('localkit-left:')), null, { timeout: 4000 });
       assert.deepEqual(errors(session), []);
     },
   })),

@@ -399,6 +399,8 @@ const list = [
       const { page } = await enter(open);
       await add(page, 'red.mp4', 'blue.mp4');
       await set(page, '[data-trim-end]', '1');
+      // The file no longer belongs to the timeline when it is ready, so it is saved at once and gets no link.
+      const saved = page.waitForEvent('download', { timeout: 120000 });
       await page.evaluate(() => {
         const press = (name) => document.querySelector(name).click(), enter = (name, value) => { const field = document.querySelector(name); field.value = value; field.dispatchEvent(new Event('change', { bubbles: true })); };
         press('[data-export2]');
@@ -407,7 +409,9 @@ const list = [
         enter('[data-resolution]', '480');
         press('[data-clip-del]');
       });
-      const name = await result(page), { size, picture } = streams(name);
+      const name = path('changed.mp4');
+      await (await saved).saveAs(name);
+      const { size, picture } = streams(name);
       assert.equal(size, '320x240');
       near(picture, 3, 0.04, 'length');
       assert.deepEqual([15, 45, 80].map((number) => at(frameOf(name, number, 32, 24), 32, 16, 12)), ['red', 'blue', 'blue']);

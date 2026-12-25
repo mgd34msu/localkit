@@ -142,6 +142,53 @@ function turned({ board, m, space }, root) {
   return { board, space, m: [[1, 0, 0, 1, x, y], [...own.slice(0, 4), own[4] / px, own[5] / px], [1, 0, 0, 1, -x, -y], m].reduce(multiply) };
 }
 
+// The dashes or dots of a border line, with gaps that end the line with a dash, as in Chromium.
+function dashes(kind, width, length) {
+  const [dash, gap] = kind === 'dotted' ? [width, width] : [2 * width, width];
+  const count = Math.max(2, Math.floor((length + gap) / (dash + gap))), [wide, narrow] = [count, count + 1].map(parts => (length - parts * dash) / (parts - 1));
+  const best = narrow <= 0 || Math.abs(wide - gap) < Math.abs(narrow - gap) ? wide : narrow;
+  return kind === 'dotted' ? { 'stroke-dasharray': `0 ${width + best}`, 'stroke-linecap': 'round' } : { 'stroke-dasharray': `${dash} ${best}` };
+}
+// Browsers draw the padding and the border of the svg element at the left and at the top, and move the drawing by that, without
+// making the picture larger. Then the drawing becomes one part of a new root, moved and cut off at its edges, with the
+// border as shapes below it. Returns that { root, size }, or null when there is no padding and no border.
+function framed(size, root) {
+  const page = root.ownerDocument, look = page.defaultView.getComputedStyle(root), { board } = size, px = board.px ?? 1;
+  const sides = ['Top', 'Right', 'Bottom', 'Left'], border = sides.map(side => parseFloat(look[`border${side}Width`]) / px || 0), padding = sides.map(side => parseFloat(look['padding' + side]) / px || 0);
+  const [x, y] = [border[3] + padding[3], border[0] + padding[0]];
+  if (![...border, ...padding].some(Boolean)) return null;
+  const make = (name, attributes) => { const node = page.createElementNS(SVG, name); for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value); return node; };
+  const w = x + board.w + padding[1] + border[1], h = y + board.h + padding[2] + border[2], outer = make('svg', {}), group = make('g', {});
+  const own = look.transform?.match(/^matrix\((.+)\)$/)?.[1].split(',').map(Number);
+  if (own && own[0] * own[3] - own[1] * own[2]) {
+    const [left, top] = look.transformOrigin.split(' ').map(value => parseFloat(value) / px);
+    group.setAttribute('transform', `matrix(${[[1, 0, 0, 1, left, top], [...own.slice(0, 4), own[4] / px, own[5] / px], [1, 0, 0, 1, -left, -top]].reduce(multiply).join(' ')})`);
+  }
+  const colors = sides.map(side => look[`border${side}Color`]), kinds = sides.map(side => look[`border${side}Style`]), alike = list => list.every(item => item === list[0]);
+  if (border.some(Boolean)) {
+    const [t, r, b, l] = border, [rx, ry = rx] = look.borderTopLeftRadius.split(' ').map((value, i) => value.endsWith('%') ? parseFloat(value) / 100 * [w, h][i] : parseFloat(value) / px);
+    const isBroken = kind => kind === 'dashed' || kind === 'dotted';
+    if (alike(border) && alike(colors) && alike(kinds) && (rx * ry || !isBroken(kinds[0]))) {
+      group.append(make('rect', { x: t / 2, y: t / 2, width: w - t, height: h - t, rx: Math.max(0, rx - t / 2), ry: Math.max(0, ry - t / 2), fill: 'none', stroke: colors[0], 'stroke-width': t, opacity: look.opacity, ...isBroken(kinds[0]) && dashes(kinds[0], t, 2 * (w + h - 2 * t)) }));
+    } else {
+      const corners = [[0, 0], [w, 0], [w, h], [0, h]], inside = [[l, t], [w - r, t], [w - r, h - b], [l, h - b]];
+      const lines = [[0, t / 2, w, t / 2], [w - r / 2, 0, w - r / 2, h], [0, h - b / 2, w, h - b / 2], [l / 2, 0, l / 2, h]];
+      border.forEach((width, i) => {
+        if (!own && (i === 1 && w - r >= board.w || i === 2 && h - b >= board.h)) return; // outside of the picture
+        const next = (i + 1) % 4, [x1, y1, x2, y2] = lines[i], dot = kinds[i] === 'dotted' ? width / 2 : 0, [ax, ay] = i % 2 ? [0, dot] : [dot, 0];
+        if (width && isBroken(kinds[i])) group.append(make('line', { x1: x1 + ax, y1: y1 + ay, x2: x2 - ax, y2: y2 - ay, stroke: colors[i], 'stroke-width': width, opacity: look.opacity, ...dashes(kinds[i], width, i % 2 ? h : w) }));
+        else if (width) group.append(make('polygon', { points: [corners[i], corners[next], inside[next], inside[i]].join(' '), fill: colors[i], stroke: 'none', opacity: look.opacity }));
+      });
+    }
+  }
+  root.replaceWith(outer);
+  outer.append(...[...root.children].filter(part => /^(?:title|desc|style)$/.test(part.localName)), group);
+  group.append(root);
+  for (const [name, value] of Object.entries({ x, y, width: board.w, height: board.h, overflow: 'hidden' })) root.setAttribute(name, value);
+  root.style.removeProperty('overflow');
+  return { root: outer, size: { board, m: IDENTITY, space: { w: board.w, h: board.h } } };
+}
+
 // Puts what a <use> shows in its place, so that it can be edited, and returns that group. Returns null when the <use>
 // has to stay, and false when it shows itself, which browsers leave out. `room` counts the elements and the characters
 // that may still be added, and `sources` holds what each group was made from.
@@ -525,8 +572,9 @@ function painter({ page, window, rest, space, matrixOf, innerMatrix, unit, isMov
   return painted;
 }
 
-function* drawingSteps({ root, removed, fonts, rest, changing, board, m: base, space, length }) {
-  const page = root.ownerDocument, window = page.defaultView;
+// `paper` is the svg element of the file, which is not the root when framed() has made another.
+function* drawingSteps({ root, paper, removed, fonts, rest, changing, board, m: base, space, length }) {
+  const page = root.ownerDocument, window = page.defaultView, isOuter = node => node === root || node === paper;
   const back = root.getScreenCTM().inverse();
   const matrixOf = node => { const { a, b, c, d, e, f } = back.multiply(node.getScreenCTM()); return [a, b, c, d, e, f]; };
   // Browsers need longer for getScreenCTM() the deeper an element lies, so plain transforms are added up here.
@@ -610,12 +658,12 @@ function* drawingSteps({ root, removed, fonts, rest, changing, board, m: base, s
     if (look.clipPath !== 'none' && !cutsNothing(node, look, m)) return 'clipping';
     if (!/^none/.test(look.mask || 'none') || node.hasAttribute('mask') && node.getAttribute('mask') !== 'none') return 'masks';
     if (look.filter !== 'none') return 'filters';
-    if (look.mixBlendMode !== 'normal' && node !== root) return 'blending';
+    if (look.mixBlendMode !== 'normal' && !isOuter(node)) return 'blending';
     if (node.parentNode.localName !== 'switch' && (node.hasAttribute('systemLanguage') || node.hasAttribute('requiredExtensions'))) return 'language choices';
     return '';
   };
 
-  const background = paintOf(window.getComputedStyle(root).backgroundColor, root), hasBackground = background?.[1] > 0;
+  const background = paintOf(window.getComputedStyle(paper).backgroundColor, root), hasBackground = background?.[1] > 0;
   let items = [], hasNames = false;
   const unseen = new Set();
   // Whether parts of an element that blend with others lie above something that is not in the element.
@@ -644,7 +692,7 @@ function* drawingSteps({ root, removed, fonts, rest, changing, board, m: base, s
     if (group === false) continue;
     if (group) { open.push({ node: group, m: outer, opacity: above }); continue; }
     // What stays as it is and holds a part that blends with what is below cannot be a picture of its own.
-    const stay = () => items.push({ node, m, reason, blend: node === root ? 'normal' : look.mixBlendMode, isThrough: node !== root && !isolates(look) && mixesBelow(blendedIn(node), node, m) });
+    const stay = () => items.push({ node, m, reason, blend: isOuter(node) ? 'normal' : look.mixBlendMode, isThrough: node !== root && !isolates(look) && mixesBelow(blendedIn(node), node, m) });
     if (!holds) {
       const made = reason || (name === 'text' ? textFrom : shapeFrom)(node, look, multiply(base, m), { root, window, opacity, embedded });
       if (made && typeof made === 'object' && isWhole(made)) items.push({ node, m, element: made });
@@ -670,7 +718,7 @@ function* drawingSteps({ root, removed, fonts, rest, changing, board, m: base, s
     }
     if (reason) { stay(); continue; }
     // An id that is only there for a <use> names nothing.
-    if (node !== root && (node.id && !uses.has('#' + node.id) || Object.keys(namesOf(node)).length || parts.some(part => /^(?:title|desc)$/.test(part.localName)))) hasNames = true;
+    if (!isOuter(node) && (node.id && !uses.has('#' + node.id) || Object.keys(namesOf(node)).length || parts.some(part => /^(?:title|desc)$/.test(part.localName)))) hasNames = true;
     for (const part of parts.reverse()) open.push({ node: part, m, opacity });
   }
   if (hasNames) removed.push('names and labels of groups');
@@ -734,7 +782,7 @@ function* drawingSteps({ root, removed, fonts, rest, changing, board, m: base, s
       if (node !== root || !notOnGroups.has(key)) copy.setAttribute(key, value);
     }
     // What is left of a group that blends or keeps things apart does neither.
-    for (const key of node === root ? ['isolation', 'mix-blend-mode'] : ['isolation']) if (copy.style.getPropertyValue(key)) copy.style.removeProperty(key);
+    for (const key of isOuter(node) ? ['isolation', 'mix-blend-mode'] : ['isolation']) if (copy.style.getPropertyValue(key)) copy.style.removeProperty(key);
     if (!copy.getAttribute('style')) copy.removeAttribute('style');
     if (isFrame) for (const [key, value] of Object.entries({ width: tidy(space.w), height: tidy(space.h), overflow: 'visible' })) copy.setAttribute(key, value);
     return toMarkup(copy).replace(/\s*\/>$/, '>');
@@ -791,9 +839,9 @@ function* drawingSteps({ root, removed, fonts, rest, changing, board, m: base, s
   for (const item of items) {
     yield;
     const [node] = item.nodes, element = item.element ?? (yield* rawFrom(item));
-    const labels = item.nodes.length > 1 || node === root ? [] : [...node.children].filter(part => /^(?:title|desc)$/.test(part.localName));
+    const labels = item.nodes.length > 1 || isOuter(node) ? [] : [...node.children].filter(part => /^(?:title|desc)$/.test(part.localName));
     const title = labels.find(part => part.localName === 'title')?.textContent.trim();
-    const name = item.nodes.length > 1 || node === root ? '' : (title || node.id).slice(0, 60);
+    const name = item.nodes.length > 1 || isOuter(node) ? '' : (title || node.id).slice(0, 60);
     if (name) element.name = name;
     if (title && element.type !== 'raw') element.title = title;
     if (element.type !== 'raw') {
@@ -807,7 +855,7 @@ function* drawingSteps({ root, removed, fonts, rest, changing, board, m: base, s
   return {
     elements, board, defs, sheet: Object.keys(defs).length || elements.some(element => element.type === 'raw') ? sheet : '',
     about: [...root.children].filter(part => /^(?:title|desc)$/.test(part.localName)).map(toMarkup).join(''),
-    names: { ...root.id ? { id: root.id } : {}, ...namesOf(root) }, removed, fixed: [...fixed].map(([reason, count]) => ({ reason, count })),
+    names: { ...paper.id ? { id: paper.id } : {}, ...namesOf(paper) }, removed, fixed: [...fixed].map(([reason, count]) => ({ reason, count })),
   };
 }
 // Puts raw elements together that follow each other, when there are very many. If shapes stand between them, those go along.
@@ -841,7 +889,8 @@ export async function readDrawing(text) {
   const link = URL.createObjectURL(new Blob([`<svg xmlns="${SVG}"/>`], { type: 'image/svg+xml' }));
   try {
     await new Promise((resolve, reject) => { frame.onload = resolve; frame.onerror = reject; frame.src = link; document.body.append(frame); });
-    const page = frame.contentDocument, file = await openSVG(text, page), { root, removed, fonts, rest } = file;
+    const page = frame.contentDocument, file = await openSVG(text, page), { root: paper, removed, fonts, rest } = file;
+    let root = paper;
     if (fonts || rest) {
       const block = page.createElementNS(SVG, 'style');
       block.textContent = [fonts, rest].filter(Boolean).join('\n');
@@ -853,22 +902,27 @@ export async function readDrawing(text) {
       outside.replaceSync(`@layer{:root{color:${PAGE_COLOR}}}`);
       page.adoptedStyleSheets = [outside];
     }
-    const size = turned(boardOf(root, removed), root), px = size.board.px ?? 1;
-    // With the size of its own units the drawing has no scale of its own, and lengths in percent stay the same.
-    for (const name of ['viewBox', 'preserveAspectRatio', 'transform', 'x', 'y']) root.removeAttribute(name);
-    for (const name of ['width', 'height', 'overflow', 'min-width', 'max-width', 'min-height', 'max-height', 'margin', 'padding', 'transform']) root.style.removeProperty(name);
-    if (!root.getAttribute('style')) root.removeAttribute('style');
-    root.setAttribute('width', size.space.w);
-    root.setAttribute('height', size.space.h);
+    let size = boardOf(root, removed);
+    const px = size.board.px ?? 1;
     frame.style.width = Math.min(4000, Math.max(1, size.board.w * px)) + 'px';
     frame.style.height = Math.min(4000, Math.max(1, size.board.h * px)) + 'px';
+    const moved = framed(size, root);
+    if (moved) ({ root, size } = moved);
+    else size = turned(size, root);
+    // With the size of its own units the drawing has no scale of its own, and lengths in percent stay the same.
+    for (const name of ['viewBox', 'preserveAspectRatio', 'transform', 'x', 'y']) root.removeAttribute(name);
+    if (moved) paper.removeAttribute('transform');
+    for (const name of ['width', 'height', 'overflow', 'min-width', 'max-width', 'min-height', 'max-height', 'margin', 'padding', 'border', 'transform']) paper.style.removeProperty(name);
+    if (!paper.getAttribute('style')) paper.removeAttribute('style');
+    root.setAttribute('width', size.space.w);
+    root.setAttribute('height', size.space.h);
     root.pauseAnimations?.();
     root.setCurrentTime?.(0);
     if (fonts) {
       root.getBBox();
       await Promise.race([page.fonts.ready, new Promise(resolve => setTimeout(resolve, 3000))]);
     }
-    return await inTurns(drawingSteps({ ...file, ...size, length: text.length }));
+    return await inTurns(drawingSteps({ ...file, ...size, root, paper, length: text.length }));
   } finally {
     frame.remove();
     URL.revokeObjectURL(link);

@@ -104,11 +104,20 @@ export function saveText(key, text, quiet = false, profile = profileName) {
 }
 // After an import or after erasing: the other tabs read all values again. A page also gets its own messages.
 export const pageId = Math.random();
-// In sessionStorage: what the Vault keeps for the next unlocking in this tab. It belongs to the values from before.
+// A tab in which a vault was open notes its last changes under 'localkit-left:<profile>:<tab>', encrypted like the vault,
+// because another tab may replace them in the same moment. The next unlocking or another open tab adds what is missing.
+// Where localStorage has no room, the note is in sessionStorage.
+export const LEFT = `localkit-left:${profileName}:`;
 export const VAULT_LEFT = 'localkit-vault-left';
 // What a widget could not store when the user left it, by key. The page keeps it until the tool is opened again.
 export const unstored = new Map();
-const dropLeft = () => { unstored.clear(); try { sessionStorage.removeItem(VAULT_LEFT); } catch { /* storage is blocked */ } };
+export const leftKeys = (start = LEFT) => { try { return Object.keys(localStorage).filter(key => key.startsWith(start)); } catch { return []; } };
+// These notes belong to the values from before. Those of a vault that is gone go too.
+const dropLeft = () => {
+  unstored.clear();
+  try { sessionStorage.removeItem(VAULT_LEFT); } catch { /* storage is blocked */ }
+  for (const key of leftKeys('localkit-left:')) try { if (localStorage.getItem(prefixFor(key.split(':')[1]) + 'vault-suite-blob') === null) localStorage.removeItem(key); } catch { /* storage is blocked */ }
+};
 export function announceChange() { dropLeft(); forgetAll(); try { channel?.postMessage({ key: '*', page: pageId }); } catch { /* no channel */ } }
 // Removes the settings and texts of one profile, or of all profiles with clearPreferences(null).
 export function clearPreferences(name = profileName) {
