@@ -133,7 +133,7 @@ for (const [id, about] of Object.entries({
 tools.base64 = tool('Encode text or a file as Base64 or a data URL.', [editor, files('', false, 'Open file'), choice('format', 'Output', ['Base64', 'Data URL', 'Base64URL'])], async ({ input, files, format }) => {
   const file = files[0];
   const content = toBase64(file ? await bytesOf(file) : utf8(input));
-  if (format === 'Data URL') return 'data:' + (file?.type || 'text/plain;charset=utf-8') + ';base64,' + content;
+  if (format === 'Data URL') return 'data:' + (file ? file.type || 'application/octet-stream' : 'text/plain;charset=utf-8') + ';base64,' + content;
   return format === 'Base64URL' ? content.replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') : content;
 });
 map('base64-decode', 'Decode Base64, Base64URL or a data URL to text or a file.', input => {
@@ -281,7 +281,9 @@ tools['utm-builder'] = tool('Build a campaign URL with UTM parameters.', [...url
   return kept(addressHasLogin(url.href), url.href);
 });
 tools['github-url-parser'] = tool('Extract repository information and clone or raw-file URLs.', urlInput, ({ url }) => {
-  const parsed = readURL(url);
+  // git@github.com:owner/repository.git, the SSH address that GitHub offers for cloning.
+  const ssh = /^\s*[^@\s/:]+@github\.com:(\S+)\s*$/i.exec(url);
+  const parsed = readURL(ssh ? 'https://github.com/' + ssh[1] : url);
   if (parsed.hostname !== 'github.com') throw new Error('Enter a github.com repository URL.');
   const [owner, repoName, kind, ...rest] = parsed.pathname.split('/').filter(Boolean);
   if (!owner || !repoName) throw new Error('Enter a repository URL.');
@@ -309,7 +311,12 @@ tools['github-url-parser'] = tool('Extract repository information and clone or r
 const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 const requestFields = [...urlInput, choice('method', 'Method', methods), asSecret(text('headers', 'Headers (one per line)')), { ...text('body', 'Request body'), secretWhen: textHasLogin }];
 function requestHeaders(value) {
-  return lines(value).filter(line => line.includes(':')).map(line => [line.slice(0, line.indexOf(':')).trim(), line.slice(line.indexOf(':') + 1).trim()]);
+  return lines(value).flatMap((line, i) => {
+    if (!line.trim()) return [];
+    const at = line.indexOf(':'), name = line.slice(0, Math.max(at, 0)).trim();
+    if (!name) throw new Error(`Enter headers as one Name: value pair per line. Line ${i + 1} ${at < 0 ? 'has no colon' : 'has no name before the colon'}.`);
+    return [[name, line.slice(at + 1).trim()]];
+  });
 }
 // One entry per name, because an object keeps only the last value of a repeated header.
 function joinedHeaders(pairs) {
@@ -322,7 +329,8 @@ function joinedHeaders(pairs) {
 }
 function requestCode({ url, method, headers, body }, target) {
   if (!url.trim()) throw new Error('Enter the request URL.');
-  const pairs = requestHeaders(headers);
+  // cURL Converter gives [name, value] pairs, the generators the text of the field.
+  const pairs = Array.isArray(headers) ? headers : requestHeaders(headers);
   // A semicolon instead of the colon sends the header with an empty value. "Name:" would leave it out.
   const header = (key, val, colon) => shellSingle(val ? key + colon + val : key + ';');
   // "curl --head" takes no body, and fetch() throws for a GET or HEAD request with one.
@@ -429,7 +437,7 @@ function readCurl(input) {
 tools['curl-converter'] = tool('Convert a cURL command into JavaScript code for Fetch or Axios, or into an HTTPie command.', [asSecret(text('input', 'cURL command')), choice('target', 'Target', ['Fetch', 'Axios', 'HTTPie'])], async ({ input, target }) => {
   await needQuote();
   const { url, method, headers, body, notes } = readCurl(input);
-  const { note, ...result } = requestCode({ url, method, headers: headers.map(([key, value]) => `${key}: ${value}`).join('\n'), body }, target);
+  const { note, ...result } = requestCode({ url, method, headers: headers.map(([key, value]) => [key, value]), body }, target);
   return { ...result, note: [note, ...notes].filter(Boolean).join(' ') };
 });
 const status = { 100: 'Continue', 101: 'Switching Protocols', 102: 'Processing', 103: 'Early Hints', 200: 'OK', 201: 'Created', 202: 'Accepted', 203: 'Non-Authoritative Information', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 207: 'Multi-Status', 208: 'Already Reported', 226: 'IM Used', 300: 'Multiple Choices', 301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified', 305: 'Use Proxy', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized', 402: 'Payment Required', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 406: 'Not Acceptable', 407: 'Proxy Authentication Required', 408: 'Request Timeout', 409: 'Conflict', 410: 'Gone', 411: 'Length Required', 412: 'Precondition Failed', 413: 'Content Too Large', 414: 'URI Too Long', 415: 'Unsupported Media Type', 416: 'Range Not Satisfiable', 417: 'Expectation Failed', 418: "I'm a teapot", 421: 'Misdirected Request', 422: 'Unprocessable Content', 423: 'Locked', 424: 'Failed Dependency', 425: 'Too Early', 426: 'Upgrade Required', 428: 'Precondition Required', 429: 'Too Many Requests', 431: 'Request Header Fields Too Large', 451: 'Unavailable For Legal Reasons', 500: 'Internal Server Error', 501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout', 505: 'HTTP Version Not Supported', 506: 'Variant Also Negotiates', 507: 'Insufficient Storage', 508: 'Loop Detected', 510: 'Not Extended', 511: 'Network Authentication Required' };
@@ -477,7 +485,13 @@ tools['git-commands'] = lookup('Find common Git commands and their purposes.', [
 tools['gitignore-generator'] = tool('Create a .gitignore file for Node.js, Python, Rust, editors and operating systems.', [toggle('node', 'Node.js', true), toggle('python', 'Python'), toggle('rust', 'Rust'), toggle('ide', 'IDE settings', true), toggle('os', 'OS and environment files', true)], options => Object.entries({
   node: 'node_modules/\ndist/\ncoverage/', python: '.venv/\n__pycache__/\n*.py[cod]\n.pytest_cache/', rust: 'target/', ide: '.idea/\n.vscode/', os: '.DS_Store\nThumbs.db\n.env\n.env.local',
 }).filter(([key]) => options[key]).map(([, value]) => value).join('\n\n') + '\n');
-tools['conventional-commit'] = tool('Compose a Conventional Commit message.', [choice('type', 'Type', ['feat', 'fix', 'docs', 'refactor', 'test', 'chore', 'perf', 'build', 'ci', 'style']), field('scope', 'Scope'), field('subject', 'Summary'), text('body', 'Details'), toggle('breaking', 'Breaking change')], ({ type, scope, subject, body, breaking }) => `${type}${scope ? '(' + scope + ')' : ''}${breaking ? '!' : ''}: ${subject.trim()}${body.trim() ? '\n\n' + body.trim() : ''}`);
+tools['conventional-commit'] = tool('Compose a Conventional Commit message.', [choice('type', 'Type', ['feat', 'fix', 'docs', 'refactor', 'test', 'chore', 'perf', 'build', 'ci', 'style']), field('scope', 'Scope'), field('subject', 'Summary'), text('body', 'Details'), toggle('breaking', 'Breaking change')], values => {
+  const { type, breaking } = values, [scope, subject, body] = [values.scope, values.subject, values.body].map(value => value.trim());
+  if (!subject) throw new Error('Enter a summary. A commit message needs a short description after the type.');
+  if (/[\r\n]/.test(subject)) throw new Error('The summary is one line. Put the other lines into Details.');
+  if (/[()\r\n]/.test(scope)) throw new Error('The scope is one name without parentheses, such as parser. They are added around it.');
+  return `${type}${scope ? '(' + scope + ')' : ''}${breaking ? '!' : ''}: ${subject}${body ? '\n\n' + body : ''}`;
+});
 tools['git-branch-name'] = tool('Convert an issue title into a Git branch name.', [field('title', 'Issue title'), choice('prefix', 'Prefix', ['feature', 'fix', 'chore', 'docs', 'none'])], ({ title, prefix }) => {
   let name = slug(title.replace(/[ßẞ]/g, 'ss'));
   // A file system allows 255 bytes for the file that Git keeps a branch in, so very long titles are shortened.
@@ -809,14 +823,16 @@ tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and ti
   const entries = doc?.log?.entries;
   if (!Array.isArray(entries)) throw new Error('No log.entries array was found. This does not look like a HAR file.');
   if (entries.some(entry => !entry || typeof entry !== 'object')) throw new Error('log.entries holds something that is not a request. This does not look like a HAR file.');
-  const rows = entries.map(entry => {
-    const url = entry.request?.url || '';
-    let path = url;
-    try { const parsed = new URL(url); path = parsed.origin + parsed.pathname; } catch { /* Keep the raw text. */ }
-    return [entry.request?.method || '—', path, entry.response?.status ?? '—', entry.response?.content?.mimeType || '—', entry.response?.content?.size ?? '—', Math.round(entry.time || 0)];
-  }).filter(([, url, status]) => (!filter || url.toLowerCase().includes(filter.toLowerCase())) && (!errorsOnly || Number(status) >= 400));
+  const wanted = (filter || '').trim().toLowerCase();
+  const shown = entries.map(entry => {
+    let address = String(entry.request?.url ?? '');
+    // Without the name and password that can stand before the host.
+    try { const { origin, pathname, search, hash } = new URL(address); if (origin !== 'null') address = origin + pathname + search + hash; } catch { /* Keep the raw text. */ }
+    return { entry, address };
+  }).filter(({ entry, address }) => [address, String(entry.request?.url ?? '')].some(text => text.toLowerCase().includes(wanted)) && (!errorsOnly || Number(entry.response?.status) >= 400));
+  const rows = shown.map(({ entry, address }) => [entry.request?.method || '—', address.length > 500 ? `${address.slice(0, 500)}… (${address.length - 500} more characters)` : address, entry.response?.status ?? '—', entry.response?.content?.mimeType || '—', entry.response?.content?.size ?? '—', Math.round(entry.time || 0)]);
   const totalTime = entries.reduce((sum, entry) => sum + (entry.time || 0), 0);
-  return { stats: { Requests: entries.length, Shown: rows.length, Errors: entries.filter(entry => entry.response?.status >= 400).length, 'Total time (ms)': Math.round(totalTime) }, table: { headers: ['Method', 'URL', 'Status', 'Type', 'Size', 'Time ms'], rows }, ...rows.some(([, url]) => addressHasLogin(url)) ? { secret: true } : {} };
+  return { stats: { Requests: entries.length, Shown: rows.length, Errors: entries.filter(entry => entry.response?.status >= 400).length, 'Total time (ms)': Math.round(totalTime) }, table: { headers: ['Method', 'URL', 'Status', 'Type', 'Size', 'Time ms'], rows }, ...shown.some(({ address }) => addressHasLogin(address)) ? { secret: true } : {} };
 }));
 tools['cookie-inspector'] = tool('Parse Set-Cookie lines and audit security attributes.', [asSecret(text('input', 'Set-Cookie lines', 'session=abc123; Domain=example.local; Path=/; Secure; HttpOnly; SameSite=Lax\nprefs=dark; Path=/\nlegacy=1; Expires=Wed, 01 Jan 2020 00:00:00 GMT'))], ({ input }) => {
   const rows = [], issues = [];
@@ -1022,14 +1038,31 @@ tools['changelog-generator'] = tool('Turn git log lines into a grouped Markdown 
   return { stats: { Commits: total, Sections: sections.length }, text: output, files: [download('CHANGELOG.md', output, 'text/markdown')] };
 });
 
+// Finds the lines of a hunk in the text, the way GNU patch does: `guess` is where its header and the hunks before it put
+// it, and nothing before `from` can match. `at` is -1 when they stand nowhere, `places` tells for a hunk that is not where
+// it was expected how many places fit.
+function findHunk(source, old, { guess, from, atStart, atEnd }) {
+  if (!old.length) return { at: guess <= source.length ? guess : -1 };
+  const last = source.length - old.length, fits = at => at >= from && at <= last && old.every((line, i) => source[at + i] === line);
+  // Fewer unchanged lines on one side than on the other mean that the text begins or ends there.
+  const edge = atStart ? 0 : atEnd ? last : guess, sure = [edge, guess].find(fits);
+  if (sure === guess) return { at: guess };
+  let at = -1, places = 0;
+  for (let place = from; place <= last; place++) {
+    if (!fits(place)) continue;
+    places++;
+    if (at < 0 || Math.abs(place - guess) <= Math.abs(at - guess)) at = place;
+  }
+  return { at: sure ?? at, places };
+}
 function applyUnifiedPatch(source, patch) {
   // The line break at the end is kept apart, so that it does not count as an empty line.
   const newline = source.endsWith('\n');
   const sourceLines = source ? source.slice(0, newline ? -1 : undefined).split('\n') : [];
   const patchLines = patch.split('\n');
   const fileHeader = at => patchLines[at].startsWith('--- ') && patchLines[at + 1]?.startsWith('+++ ');
-  const out = [], additions = [], removals = [];
-  let cursor = 0, hunks = 0, files = 0, i = 0, ending = newline;
+  const out = [], additions = [], removals = [], moved = [];
+  let cursor = 0, hunks = 0, files = 0, i = 0, ending = newline, offset = 0;
   while (i < patchLines.length) {
     if (fileHeader(i) && ++files > 1) throw new Error('This diff changes more than one file. Paste the part for one file.');
     const header = patchLines[i++].match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
@@ -1038,9 +1071,7 @@ function applyUnifiedPatch(source, patch) {
     let oldLeft = Number(header[2] ?? 1), newLeft = Number(header[4] ?? 1);
     // A hunk that only adds lines names the line they go after, any other the first line it covers.
     const start = Number(header[1]) - (oldLeft ? 1 : 0);
-    if (start < cursor) throw new Error('Hunks overlap or are out of order near line ' + (start + 1) + '.');
-    if (start > sourceLines.length) throw new Error(`The patch starts a hunk at line ${start + 1}, but the text has ${sourceLines.length} lines.`);
-    while (cursor < start) out.push(sourceLines[cursor++]);
+    const changes = [];
     let last = '', oldOpen = false, newOpen = false;
     for (; i < patchLines.length && !patchLines[i].startsWith('@@ '); i++) {
       const line = patchLines[i];
@@ -1053,11 +1084,25 @@ function applyUnifiedPatch(source, patch) {
       const marker = line[0] || ' ', content = line.slice(1);
       if (!' +-'.includes(marker)) throw new Error(`Line ${i + 1} of the patch starts with neither a space, "+" nor "-".`);
       last = marker;
-      if (marker !== '+') {
-        if (sourceLines[cursor] !== content) throw new Error(`${marker === ' ' ? 'Context' : 'Removed line'} mismatch at line ${cursor + 1}: expected "${content}", found "${sourceLines[cursor] ?? ''}".`);
-        cursor++; oldLeft--;
-      }
-      if (marker !== '-') { out.push(content); newLeft--; }
+      changes.push([marker, content]);
+      if (marker !== '+') oldLeft--;
+      if (marker !== '-') newLeft--;
+    }
+    const guess = start + offset, old = changes.filter(([marker]) => marker !== '+');
+    if (guess < cursor) throw new Error('Hunks overlap or are out of order near line ' + (start + 1) + '.');
+    const before = changes.findIndex(([marker]) => marker !== ' '), after = changes.length - 1 - changes.findLastIndex(([marker]) => marker !== ' ');
+    const { at, places } = findHunk(sourceLines, old.map(([, content]) => content), { guess, from: cursor, atStart: before >= 0 && before < after && start <= 0, atEnd: before >= 0 && after < before });
+    if (at < 0) {
+      if (guess >= sourceLines.length) throw new Error(`The patch starts a hunk at line ${start + 1}, but the text has ${sourceLines.length} lines${old.length ? ', and the lines of the hunk stand nowhere in it' : ''}.`);
+      const wrong = old.findIndex(([, content], n) => sourceLines[guess + n] !== content), [marker, content] = old[wrong];
+      throw new Error(`${marker === ' ' ? 'Context' : 'Removed line'} mismatch at line ${guess + wrong + 1}: expected "${content}", found "${sourceLines[guess + wrong] ?? ''}". The lines of hunk ${hunks} stand nowhere else in the text either.`);
+    }
+    if (at !== start) moved.push({ hunk: hunks, line: at + 1, by: at - start, places });
+    offset = at - start;
+    while (cursor < at) out.push(sourceLines[cursor++]);
+    for (const [marker, content] of changes) {
+      if (marker !== '+') cursor++;
+      if (marker !== '-') out.push(content);
       if (marker === '+') additions.push(content);
       if (marker === '-') removals.push(content);
     }
@@ -1065,7 +1110,9 @@ function applyUnifiedPatch(source, patch) {
   }
   if (!hunks) throw new Error('No @@ hunks were found. Paste a unified diff.');
   while (cursor < sourceLines.length) out.push(sourceLines[cursor++]);
-  return { text: out.join('\n') + (ending && out.length ? '\n' : ''), hunks, additions, removals };
+  const notes = moved.slice(0, 5).map(({ hunk, line, by, places }) => `Hunk ${hunk} was applied at line ${line}, ${Math.abs(by)} ${Math.abs(by) === 1 ? 'line' : 'lines'} ${by > 0 ? 'below' : 'above'} the one that the patch names.${places > 1 ? ` Its lines stand in ${places} places, so check that this is the right one.` : ''}`);
+  if (moved.length > 5) notes.push(`${moved.length - 5} more hunks were moved as well.`);
+  return { text: out.join('\n') + (ending && out.length ? '\n' : ''), hunks, additions, removals, note: notes.join(' ') };
 }
 for (const [id, mode] of [['patch-applier', 'Apply'], ['patch-viewer', 'Preview']]) {
   tools[id] = tool(id === 'patch-applier' ? 'Apply a unified diff to the original text.' : 'Preview a unified diff as hunks, additions, and removals, or apply it.', [text('input', 'Original text', 'alpha\nbravo\ncharlie\n'), text('patch', 'Unified diff', '--- a/file.txt\n+++ b/file.txt\n@@ -1,3 +1,3 @@\n alpha\n-bravo\n+bravo two\n charlie\n'), choice('mode', 'Mode', ['Apply', 'Preview'], mode)], async ({ input, patch, mode: chosen }) => {
@@ -1076,8 +1123,8 @@ for (const [id, mode] of [['patch-applier', 'Apply'], ['patch-viewer', 'Preview'
     // UTF-8 bytes as octal codes, such as \303\274.
     const paths = [patchLines[at], patchLines[at - 1]].map(line => /^(?:\+\+\+|---) ([^\t]*)/.exec(line || '')?.[1].trim().replace(/^"(.*)"$/, (_, quoted) => ansiText(quoted)));
     const outName = paths.find(path => path && path !== '/dev/null')?.split('/').pop() || 'patched.txt';
-    const { text: patched, hunks, additions, removals } = applyUnifiedPatch(input, patch);
-    const result = { stats: { Hunks: hunks, Added: additions.length, Removed: removals.length }, text: patched, files: [download(outName, patched, 'text/plain')] };
+    const { text: patched, hunks, additions, removals, note } = applyUnifiedPatch(input, patch);
+    const result = { ...note ? { note } : {}, stats: { Hunks: hunks, Added: additions.length, Removed: removals.length }, text: patched, files: [download(outName, patched, 'text/plain')] };
     if (chosen !== 'Preview') return result;
     return { ...result, table: { headers: ['Change', 'Line'], rows: [...additions.map(line => ['+', line]), ...removals.map(line => ['-', line])] } };
   });
@@ -1146,12 +1193,28 @@ tools['crc32-tool'] = tool('Compute CRC-32 or Adler-32 checksums of text.', [cho
   const hex = value.toString(16).padStart(8, '0');
   return { stats: { Algorithm: algorithm, Bytes: bytes.length, Value: value, Hex: hex, Signed: value | 0 }, text: hex };
 });
+// Password formats that end in a fixed number of characters after the last "$": the beginning, the name, that number, how many
+// "$" the value has, and a note. The formats of crypt(3) can have the part "rounds=5000$" before the salt.
+const cryptFormats = [
+  [/^\$1\$/, 'MD5 crypt', 22, 3, 'Password hashing of old Linux and BSD systems. Quick to guess today.'], [/^\$apr1\$/, 'Apache MD5 crypt (apr1)', 22, 3, 'Password hashing of htpasswd files. Quick to guess today.'],
+  [/^\$5\$/, 'SHA-256 crypt', 43, 3, 'Password hashing of Linux systems.'], [/^\$6\$/, 'SHA-512 crypt', 86, 3, 'Password hashing of Linux systems.'],
+  [/^\$y\$/, 'yescrypt', 43, 4, 'Password hashing of newer Linux systems.'], [/^\$gy\$/, 'GOST-yescrypt', 43, 4, 'Password hashing.'], [/^\$7\$/, 'scrypt', 43, 3, 'Password hashing.'],
+];
+function cryptFormat(value) {
+  const format = cryptFormats.find(([start]) => start.test(value));
+  if (!format) return null;
+  const [, name, size, marks, note] = format, parts = value.replace(/^(\$[56]\$)rounds=\d+\$/, '$1').split('$'), hash = parts.at(-1);
+  const wrong = parts.length - 1 < marks || hash.length < size ? 'Incomplete.' : parts.length - 1 > marks || hash.length > size ? 'Too long.' : '';
+  return [name, wrong ? `${wrong} After the salt and a $, this format has ${size} characters.` : /^[./A-Za-z0-9]+$/.test(hash) ? note : 'Not valid. After the last $, this format has only letters, digits, . and /.'];
+}
 tools['hash-identifier'] = tool('Identify likely hash algorithms from hash strings.', [text('input', 'Hashes, one per line', '5d41402abc4b2a76b9719d911017c592\n$2b$12$abcdefghijklmnopqrstuutwZ1IOTtu3SsEBT5lI/LFncP31tIybm\n5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8\n550e8400-e29b-41d4-a716-446655440000')], ({ input }) => {
   const classify = value => {
     if (/^\$2[aby]\$\d{2}\$/.test(value)) return ['bcrypt', value.length < 60 ? 'Incomplete. A bcrypt value has 60 characters.'
       : value.length > 60 ? 'Too long. A bcrypt value has 60 characters.'
       : /^.{7}[./A-Za-z0-9]{53}$/.test(value) ? 'Password hashing.' : 'Not valid. After the last $, a bcrypt value has only letters, digits, . and /.'];
     if (/^\$argon2/.test(value)) return ['Argon2', 'Password hashing.'];
+    if (value[0] === '$' && cryptFormat(value)) return cryptFormat(value);
+    if (/^\*[0-9a-f]{40}$/i.test(value)) return ['MySQL password (mysql_native_password)', 'SHA-1 applied twice, without a salt. Quick to guess today.'];
     if (/^[0-9a-f]{32}$/i.test(value)) return ['MD5 (or another 128-bit hash)', 'Broken for security use.'];
     if (/^[0-9a-f]{40}$/i.test(value)) return ['SHA-1', 'Broken for security use.'];
     if (/^[0-9a-f]{56}$/i.test(value)) return ['SHA-224', ''];
@@ -1626,6 +1689,16 @@ const regexGroups = [
   [/^\(\?/, 'Group with a prefix that is not known'], [/^\(/, null],
 ];
 const regexEscapes = { d: 'digit [0-9]', D: 'non-digit', w: 'word character [A-Za-z0-9_]', W: 'non-word character', s: 'whitespace', S: 'non-whitespace', b: 'word boundary', B: 'non-word boundary', n: 'newline', t: 'tab', r: 'carriage return', f: 'form feed', v: 'vertical tab', 0: 'the NUL character' };
+// What a flag behind /…/ does in JavaScript.
+const regexFlags = { d: 'Note where each group begins and ends', g: 'Find every match, not only the first one', i: 'Upper and lower case count as the same', m: '^ and $ also match at the start and end of every line', s: '. also matches a line break', u: 'Read the text as whole Unicode characters', v: 'Read the text as whole Unicode characters, with extended character classes', y: 'Match only where the last match ended' };
+// An expression as it stands in JavaScript code, such as /ab+/gi. A slash inside of it has a backslash or stands in brackets.
+function regexLiteral(input) {
+  const match = /^\/((?!\*)(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+)\/([a-z]*)$/i.exec(input.trim());
+  if (!match) return { pattern: input, flags: '' };
+  const [, pattern, flags] = match, unknown = [...new Set(flags)].filter(flag => !regexFlags[flag]);
+  if (unknown.length) return { pattern: input, flags: '', note: ` The slashes are read as text, because ${unknown.join(', ')} ${unknown.length > 1 ? 'are no flags' : 'is no flag'} of JavaScript. Leave them out if they only enclose the expression.` };
+  return { pattern, flags, note: ` The slashes around the expression${flags ? ' and the flags after it' : ''} are not part of the pattern. To look for the slashes themselves, write \\/ for each.` };
+}
 function regexEscape(rest) {
   let match;
   if ((match = /^\\k<([^>]*)>/.exec(rest))) return [match[0], `Backreference to the group named ${match[1]}`];
@@ -1640,8 +1713,8 @@ function regexEscape(rest) {
 // a class matches a half.
 const emoji = /[\u{10000}-\u{10ffff}]/u, wholeOnly = ' (needs the u or v flag)';
 tools['regex-explainer'] = tool('Explain a regular expression token by token in plain words.', [text('input', 'Regular expression', '^(\\w+)@([\\w.]+)\\.(com|org)$')], ({ input }) => {
-  const pattern = input;
-  const rows = [];
+  const { pattern, flags, note = '' } = regexLiteral(input);
+  const rows = [], whole = /[uv]/.test(flags);
   let groups = 0, alternations = 0, quantifiers = 0;
   for (let i = 0; i < pattern.length;) {
     const rest = pattern.slice(i), char = String.fromCodePoint(rest.codePointAt(0));
@@ -1664,17 +1737,18 @@ tools['regex-explainer'] = tool('Explain a regular expression token by token in 
         : comma === undefined ? `Exactly ${from} of the previous token` : `Between ${from} and ${to || 'unbounded'} of the previous token`) + (lazy ? ', as few as possible (lazy)' : '');
       quantifiers++;
     } else if (char === '|') { meaning = 'Alternation: match the left or right side'; alternations++; }
-    else if (char === '^') meaning = 'Start of string (or line in multiline mode)';
-    else if (char === '$') meaning = 'End of string (or line in multiline mode)';
-    else if (char === '.') meaning = 'Any character except newline';
+    else if (char === '^') meaning = flags.includes('m') ? 'Start of string or of any line' : 'Start of string (or line in multiline mode)';
+    else if (char === '$') meaning = flags.includes('m') ? 'End of string or of any line' : 'End of string (or line in multiline mode)';
+    else if (char === '.') meaning = flags.includes('s') ? 'Any character, also a newline' : 'Any character except newline';
     else if (char === ')') meaning = 'End of group';
     else if (emoji.test(char) && /^(?:[*+?]|\{\d+(?:,\d*)?\})/.test(rest.slice(char.length))) meaning += wholeOnly;
-    rows.push([token, meaning]);
+    rows.push([token, whole ? meaning.replace(wholeOnly, '') : meaning]);
     i += token.length;
   }
+  for (const flag of flags) rows.push([`Flag ${flag}`, regexFlags[flag]]);
   let invalid = '';
-  try { new RegExp(pattern); } catch (error) { invalid = ` JavaScript does not accept this pattern: ${error.message}.`; }
-  return { stats: { Groups: groups, Alternations: alternations, Quantifiers: quantifiers }, table: { headers: ['Token', 'Meaning'], rows }, note: 'This explains the most common tokens. Full parsing (prohibited backreferences, nested class set operations) is out of scope.' + invalid };
+  try { new RegExp(pattern, flags); } catch (error) { invalid = ` JavaScript does not accept this pattern: ${error.message}.`; }
+  return { stats: { Groups: groups, Alternations: alternations, Quantifiers: quantifiers }, table: { headers: ['Token', 'Meaning'], rows }, note: 'This explains the most common tokens. Full parsing (prohibited backreferences, nested class set operations) is out of scope.' + note + invalid };
 });
 tools['wasm-inspector'] = tool('Inspect a WebAssembly binary: sections, imports, exports, and function types.', [files('.wasm', false, 'Choose a .wasm file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'WebAssembly file');

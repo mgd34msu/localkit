@@ -699,7 +699,7 @@ test('patch tools name the output file, count changes and refuse several files',
   assert.equal((await run('patch-applier', { input: 'x\ny\nz\n', patch: '@@ -1,3 +1,3 @@\n x\n-y\n+w\n' })).text, 'x\nw\nz\n');
   const two = '--- a\n+++ a\n@@ -1 +1 @@\n-x\n+y\n--- b\n+++ b\n@@ -1 +1 @@\n-x\n+y\n';
   await assert.rejects(run('patch-applier', { input: 'x\n', patch: two }), /more than one file/);
-  await assert.rejects(run('patch-applier', { input: 'x\n', patch: '@@ -9 +9 @@\n-x\n+y\n' }), /has 1 lines/);
+  await assert.rejects(run('patch-applier', { input: 'x\n', patch: '@@ -9 +9 @@\n-q\n+y\n' }), /has 1 lines/);
   await assert.rejects(run('patch-applier', { input: 'x\n', patch: '@@ -1 +1 @@\n-z\n+y\n' }), /mismatch at line 1/);
 });
 

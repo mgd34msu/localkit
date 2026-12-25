@@ -1,7 +1,8 @@
 // Developer tools: look-alike characters, requests from an OpenAPI document, lookup tables, the Tailwind sorter and git commands.
+// Also commits, request headers, password hashes, HAR files, data URLs, moved patches, expressions with flags and SSH addresses.
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -156,4 +157,123 @@ test('git runs the branch commands of the builder', { skip: !has('git') }, async
   const sh = (command) => { const { status, stderr } = spawnSync('sh', ['-c', command], { cwd: folder, encoding: 'utf8', timeout: 30000, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@example.test', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@example.test' } }); assert.equal(status, 0, command + '\n' + stderr); };
   sh('git init -q -b main . && git commit -q --allow-empty -m one && git branch dev/x');
   for (const [operation, branch] of [['Create branch', 'a dev/x'], ['Create branch', 'b --no-track main'], ['Switch branch', 'a'], ['Switch branch', '-'], ['Switch branch', '-c c main'], ['Switch branch', '--detach main'], ['Worktree add', '-b d main']]) sh((await run('git-command-builder', { operation, branch, path: './tree' })).text);
+});
+
+test('Conventional Commit Builder asks for a summary of one line and a scope without parentheses', async () => {
+  for (const subject of ['', ' \t']) await assert.rejects(run('conventional-commit', { subject }), /Enter a summary/);
+  await assert.rejects(run('conventional-commit', { subject: 'line1\nline2' }), /The summary is one line/);
+  for (const scope of ['a b)', '(a', 'a\nb']) await assert.rejects(run('conventional-commit', { scope, subject: 'x' }), /without parentheses/);
+  assert.equal((await run('conventional-commit', { scope: ' ', subject: ' add x\n' })).text, 'feat: add x');
+  assert.equal((await run('conventional-commit', { type: 'fix', scope: ' api ', subject: 'stop it', body: 'why\nso\n', breaking: true })).text, 'fix(api)!: stop it\n\nwhy\nso');
+});
+test('request generators name a header line that has no colon or no name', async () => {
+  for (const id of ['curl-generator', 'fetch-generator', 'axios-generator', 'httpie-generator']) {
+    await assert.rejects(run(id, { url: 'https://x.com', headers: 'X-A: 1\n\nX-Bad header' }), /Enter headers as one Name: value pair per line\. Line 3 has no colon\./, id);
+    await assert.rejects(run(id, { url: 'https://x.com', headers: ' : 1' }), /Line 1 has no name before the colon\./, id);
+    assert.match((await run(id, { url: 'https://x.com', headers: '\n X-A : a:b \n\n' })).text, /X-A(?:": "|: ?)a:b/, id);
+  }
+  // Headers that curl takes from an option were never typed as lines.
+  assert.match((await run('curl-converter', { input: "curl http://x/ -H 'X-A: 1' -H 'X-E;'", target: 'Fetch' })).text, /"X-A": "1",\s+"X-E": ""/);
+});
+test('Hash Identifier knows the password formats of Linux, web servers and MySQL', async () => {
+  const rows = async (input) => (await run('hash-identifier', { input })).table.rows.map(([, name, , note]) => [name, note.split('.')[0]]);
+  const hashes = [
+    // openssl passwd -6, -5, -1 and -apr1
+    ['$6$saltsalt$8RWsOfwR6M6PpnoeQiEiWzNTPo1f0HjVYjDnLZhGx16aBFRkeqiHAzfXP/LgrOWMBMXqiU2pLrXsSOHNUyUm91', 'SHA-512 crypt'], ['$5$saltsalt$hcyDOxdIg0p3xyqtpHh/v8Ph.am06tQaovp1KpEklb7', 'SHA-256 crypt'],
+    ['$1$salt$9GHNWvCB1UrDZjPi7uags0', 'MD5 crypt'], ['$apr1$salt$X4t4GieilutI/LKL4ggXg1', 'Apache MD5 crypt (apr1)'],
+    // crypt() of libxcrypt
+    ['$6$rounds=5000$ab$jnZj29NS/hK2GaouP6AGMIBwD6owZFRejcn9QRdlwSjZaVr.fR9dH2TXrKL/PaacUXwtGfI.4O9zxvy2k6fbE1', 'SHA-512 crypt'], ['$y$j9T$F5Jx5fExrKuPp53xLKQ..1$6foLM1JhGupouWKMU70wxK61Kw9ZnecbACjJwRadqM2', 'yescrypt'],
+    ['$gy$j9T$F5Jx5fExrKuPp53xLKQ..1$swDwqc9roxMj9t43.TdN6v6uEgFlLv6oDhMVx4g6bhA', 'GOST-yescrypt'], ['$7$CU..../....2Q9obwLhin8qvQl6sisAO/$.bP7HtD2HP.OKbRurZTdgkP/04.gFdcR2KR0sT1oqh9', 'scrypt'],
+  ];
+  for (const [hash, name] of hashes) {
+    const [[found, note], [, short], [, long], [, bad]] = await rows([hash, hash.slice(0, -1), hash + 'x', hash.slice(0, -1) + '!'].join('\n'));
+    assert.equal(found, name, hash);
+    assert.match(note, /^Password hashing/, hash);
+    assert.deepEqual([short, long, bad], ['Incomplete', 'Too long', 'Not valid'], hash);
+  }
+  // PASSWORD('password') of MySQL
+  assert.deepEqual(await rows('*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19\n$1$abc$x\n$6$\n$z$a\n*2470'), [['MySQL password (mysql_native_password)', 'SHA-1 applied twice, without a salt'], ['MD5 crypt', 'Incomplete'], ['SHA-512 crypt', 'Incomplete'], ...Array(2).fill(['Unrecognized', 'Length and charset match no well-known format'])]);
+});
+test('HAR Viewer shows the query of an address and searches in it', async () => {
+  const har = (...urls) => JSON.stringify({ log: { entries: urls.map((url) => ({ request: { method: 'GET', url }, response: { status: 200 } })) } });
+  const list = async (values) => { const { table, secret } = await run('har-viewer', values); return [table.rows.map((row) => row[1]), Boolean(secret)]; };
+  const pages = har('https://a.b/list?page=1', 'https://a.b/list?page=2#x');
+  assert.deepEqual(await list({ input: pages }), [['https://a.b/list?page=1', 'https://a.b/list?page=2#x'], false]);
+  assert.deepEqual(await list({ input: pages, filter: ' PAGE=2' }), [['https://a.b/list?page=2#x'], false]);
+  const long = 'https://a.b/?q=' + 'x'.repeat(600) + '&end=1';
+  assert.deepEqual(await list({ input: har(long), filter: 'end=1' }), [[long.slice(0, 500) + '… (121 more characters)'], false]);
+  // A result with a key in an address is not kept, also when the key stands in the part that is cut off.
+  assert.deepEqual(await list({ input: har(long + '&api_key=s3cr3tk3y1') }), [[long.slice(0, 500) + '… (140 more characters)'], true]);
+  assert.deepEqual(await list({ input: har('https://ada:pw1@a.b/x?y=1', 'data:image/png;base64,AAAA', 'Köln', '') }), [['https://a.b/x?y=1', 'data:image/png;base64,AAAA', 'Köln', ''], false]);
+});
+test('Base64 Encoder writes a data URL without a made-up type for a file of an unknown kind', async () => {
+  const url = async (values) => (await run('base64', { format: 'Data URL', ...values })).text;
+  assert.equal(await url({ files: [new File([Uint8Array.of(0, 255, 254, 1)], 'x.dat7')] }), 'data:application/octet-stream;base64,AP/+AQ==');
+  assert.equal(await url({ files: [new File(['a'], 'a.css', { type: 'text/css' })] }), 'data:text/css;base64,YQ==');
+  assert.equal(await url({ input: 'a' }), 'data:text/plain;charset=utf-8;base64,YQ==');
+});
+test('GitHub URL Parser reads the SSH address for cloning', async () => {
+  for (const url of ['git@github.com:a/b.git', ' git@github.com:a/b\n', 'org-12@GitHub.com:/a/b.git', 'ssh://git@github.com/a/b.git']) {
+    const { stats, text } = await run('github-url-parser', { url });
+    assert.deepEqual([stats.Owner, stats.Repository, stats.Branch], ['a', 'b', 'HEAD'], url);
+    assert.match(text, /^Clone: https:\/\/github\.com\/a\/b\.git\n/);
+  }
+  await assert.rejects(run('github-url-parser', { url: 'git@github.com:a' }), /Enter a repository URL/);
+  await assert.rejects(run('github-url-parser', { url: 'git@example.test:a/b.git' }), /Enter a full address/);
+});
+test('Regex Explainer reads /…/ with flags as an expression in JavaScript code', async () => {
+  const explain = async (input) => { const { table, note } = await run('regex-explainer', { input }); return { rows: table.rows.map(([token, meaning]) => `${token} ${meaning}`), note }; };
+  const { rows, note } = await explain(' /a[/]\\/b+/gi\n');
+  assert.deepEqual(rows, ['a Literal "a"', '[/] Character class /', '\\/ Literal "/"', 'b Literal "b"', '+ One or more of the previous token', 'Flag g Find every match, not only the first one', 'Flag i Upper and lower case count as the same']);
+  assert.match(note, /The slashes around the expression and the flags after it are not part of the pattern\./);
+  assert.deepEqual((await explain('/^.$/ms')).rows.slice(0, 3), ['^ Start of string or of any line', '. Any character, also a newline', '$ End of string or of any line']);
+  // With the flag, an emoji and \p{L} work as they stand.
+  assert.doesNotMatch((await explain('/😀+\\p{L}[😀]/u')).rows.join(), /needs the u or v flag/);
+  assert.match((await explain('/\\p{L}/')).rows[0], /needs the u or v flag/);
+  assert.match((await explain('/(/g')).note, /does not accept/);
+  assert.doesNotMatch((await explain('/(?<a>x)\\k<a>/g')).note, /does not accept/);
+  // Paths and other text with slashes stay text.
+  const path = await explain('/home/user');
+  assert.equal(path.rows.length, 10);
+  assert.match(path.note, /The slashes are read as text, because e, r are no flags of JavaScript/);
+  for (const input of ['/usr/local/bin', '\\/api\\/', '//g', '/a', 'a/b/g', '/* x */']) assert.doesNotMatch((await explain(input)).note, /slashes/, input);
+  assert.deepEqual((await explain('\\/api\\/')).rows.slice(0, 2), ['\\/ Literal "/"', 'a Literal "a"']);
+});
+test('patch tools find a hunk that has moved, and say where', async () => {
+  const patch = '--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n', apply = (input, diff = patch) => run('patch-applier', { input, patch: diff });
+  for (const id of ['patch-applier', 'patch-viewer']) {
+    const { text, note } = await run(id, { input: 'x\na\nb\n', patch });
+    assert.deepEqual([text, note], ['x\na\nc\n', 'Hunk 1 was applied at line 2, 1 line below the one that the patch names.']);
+  }
+  assert.equal('note' in await apply('a\nb\n'), false);
+  assert.deepEqual([(await apply('x\na\nb\nz\n')).text, (await apply('y\n', '@@ -9 +9 @@\n-y\n+z\n')).note], ['x\na\nc\nz\n', 'Hunk 1 was applied at line 1, 8 lines above the one that the patch names.']);
+  assert.match((await apply('x\na\nb\na\nb\nz\n')).note, /Its lines stand in 2 places, so check that this is the right one\.$/);
+  await assert.rejects(apply('x\na\nd\n'), /^Error: Context mismatch at line 1: expected "a", found "x"\. The lines of hunk 1 stand nowhere else in the text either\.$/);
+  await assert.rejects(apply('b\n', '@@ -7,0 +8 @@\n+z\n'), /starts a hunk at line 8, but the text has 1 lines\.$/);
+});
+test('patch tools put moved hunks where GNU patch puts them', { skip: !has('patch') || !has('diff') }, async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'lk-patch-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  let seed = 5;
+  const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
+  const words = ['a', 'b', 'c', '', '}'], word = () => words[random(words.length)];
+  const change = (list, from, to, times) => { const next = [...list]; for (; times; times--) next.splice(from + random(to - from + 1), random(3), ...Array.from({ length: random(3) }, word)); return next; };
+  const write = (name, list) => writeFileSync(join(folder, name), list.map((line) => line + '\n').join(''));
+  let moved = 0;
+  for (let n = 0; n < 250; n++) {
+    const before = Array.from({ length: 12 + random(20) }, word);
+    write('a', before);
+    write('b', change(before, 4, 12, 1 + random(3)));
+    // The text has changed at its beginning since the patch was made.
+    const text = change(before, 0, 3, 1 + random(2));
+    write('f', text);
+    const patch = spawnSync('diff', ['-U' + (1 + random(3)), 'a', 'b'], { cwd: folder, encoding: 'utf8', timeout: 30000 }).stdout;
+    if (!patch) continue;
+    const { status, stdout } = spawnSync('patch', ['-F0', '-s', '--no-backup-if-mismatch', '-r', '-', '-o', '-', 'f'], { cwd: folder, input: patch, encoding: 'utf8', timeout: 30000 });
+    if (status !== 0) continue;
+    const result = await run('patch-applier', { input: text.map((line) => line + '\n').join(''), patch });
+    assert.equal(result.text, stdout, JSON.stringify({ text, patch }));
+    if (result.note) moved++;
+  }
+  assert.ok(moved > 50, String(moved));
 });

@@ -1,7 +1,11 @@
 // Developer tools through the page: look-alike characters, OpenAPI requests, answers in other encodings, lookup tables,
-// the Tailwind sorter and git commands.
+// the Tailwind sorter, git commands, commit messages, request headers, password hashes, HAR files, data URLs, moved patches,
+// expressions with flags and SSH addresses.
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const check = (tool, name, run, options) => ({ tool, name, async run({ open }) {
   const session = await open(options);
@@ -58,5 +62,49 @@ export const checks = [
     assert.match((await run({ operation: 'Create branch', branch: 'my new feature' })).error ?? '', /Write my-new-feature instead/);
     assert.match((await run({ operation: 'Commit', message: '' })).error ?? '', /Enter a commit message/);
     assert.equal((await run({ operation: 'Create branch', branch: 'feat/x origin/main' })).text, 'git switch -c feat/x origin/main');
+  }),
+  check('conventional-commit', 'asks for a summary', async (run) => {
+    assert.match((await run({})).error ?? '', /Enter a summary/);
+    assert.match((await run({ scope: 'a b)', subject: 'x' })).error ?? '', /without parentheses/);
+    assert.equal((await run({ scope: 'api', subject: 'add x' })).text, 'feat(api): add x');
+  }),
+  check('curl-generator', 'names a header line without a colon', async (run) => {
+    for (const id of ['curl-generator', 'fetch-generator', 'axios-generator', 'httpie-generator']) assert.match((await run({ url: 'https://x.com', headers: 'X-A: 1\nX-Bad header' }, id)).error ?? '', /one Name: value pair per line\. Line 2 has no colon/, id);
+  }),
+  check('hash-identifier', 'knows the password formats of Linux, web servers and MySQL', async (run) => {
+    const { table } = await run({ input: `$6$salt$${'a'.repeat(86)}\n$y$j9T$a$b\n$apr1$salt$X4t4GieilutI/LKL4ggXg1\n*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19` });
+    assert.deepEqual(table.map((row) => row[1]), ['SHA-512 crypt', 'yescrypt', 'Apache MD5 crypt (apr1)', 'MySQL password (mysql_native_password)']);
+    assert.match(table[1][3], /^Incomplete/);
+  }),
+  check('har-viewer', 'shows the query of an address and searches in it', async (run) => {
+    const input = JSON.stringify({ log: { entries: [1, 2].map((page) => ({ request: { method: 'GET', url: 'https://a.b/list?page=' + page }, response: { status: 200 } })) } });
+    assert.deepEqual((await run({ input })).table.map((row) => row[1]), ['https://a.b/list?page=1', 'https://a.b/list?page=2']);
+    assert.deepEqual((await run({ input, filter: 'page=2' })).table.map((row) => row[1]), ['https://a.b/list?page=2']);
+  }),
+  check('base64', 'a file of an unknown kind gets a data URL of plain bytes', async (run) => {
+    // Only a file from the disk comes without a type.
+    const folder = await mkdtemp(join(tmpdir(), 'lk-base64-')), file = join(folder, 'x.dat7');
+    try {
+      await writeFile(file, Uint8Array.of(0, 255, 254, 1));
+      assert.equal((await run({ files: [file], format: 'Data URL' })).text, 'data:application/octet-stream;base64,AP/+AQ==');
+    } finally { await rm(folder, { recursive: true, force: true }); }
+  }),
+  check('patch-applier', 'finds a hunk that has moved and says where', async (run) => {
+    const values = { input: 'x\na\nb\n', patch: '--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n' };
+    for (const id of ['patch-applier', 'patch-viewer']) {
+      const { text, content } = await run({ ...values, mode: 'Apply' }, id);
+      assert.equal(text, 'x\na\nc\n', id);
+      assert.match(content, /Hunk 1 was applied at line 2, 1 line below/, id);
+    }
+  }),
+  check('regex-explainer', 'reads /…/ with flags as an expression in JavaScript code', async (run) => {
+    const { table, content } = await run({ input: '/ab+/gi' });
+    assert.deepEqual(table.map((row) => row[0]), ['a', 'b', '+', 'Flag g', 'Flag i']);
+    assert.match(content, /The slashes around the expression and the flags after it are not part of the pattern/);
+  }),
+  check('github-url-parser', 'reads the SSH address for cloning', async (run) => {
+    const { stats, text } = await run({ url: 'git@github.com:a/b.git' });
+    assert.deepEqual([stats.Owner, stats.Repository], ['a', 'b']);
+    assert.match(text, /^Clone: https:\/\/github\.com\/a\/b\.git/);
   }),
 ];
