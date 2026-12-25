@@ -1061,6 +1061,122 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
     },
   },
   {
+    tool: 'video-crop', name: 'odd sizes keep their last column and row, also when a video is only converted', timeout,
+    async run({ open }) {
+      // Gray everywhere, so that a missing column or row is black.
+      const gray = once('gray.webm', () => [...source('color=0xAEAEAE:s=642x362:r=25:d=1'), '-vf', odd, '-c:v', 'libvpx', '-b:v', '1M']);
+      const edges = (made, width, height) => {
+        const raw = toolCommand('ffmpeg', ['-v', 'error', '-i', made, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
+        assert.equal(raw.length, width * height);
+        return [raw[20 * width + width - 2], raw[20 * width + width - 1], raw[(height - 2) * width + 20], raw[(height - 1) * width + 20]].map((value) => value > 140 ? 'gray' : value < 40 ? 'black' : value);
+      };
+      const both = ['gray', 'black', 'gray', 'black'];
+      for (const [w, h, x, y, expected] of [[101, 101, 0, 0, both], [101, 100, 10, 10, ['gray', 'black', 'gray', 'gray']], [100, 101, 0, 0, ['gray', 'gray', 'gray', 'black']], [100, 100, 0, 0, ['gray', 'gray', 'gray', 'gray']]]) {
+        const { path: made } = (await run(open, 'video-crop', { files: gray, w, h, x, y })).read();
+        assert.deepEqual(edges(made, w + w % 2, h + h % 2), expected, `${w} x ${h} at ${x}, ${y}`);
+      }
+      for (const [id, values] of [['video-converter', {}], ['video-converter', { format: 'WebM' }], ['video-rotate', { angle: '180°' }], ['subtitle-muxer', { subs: srt('gray.srt', 'Hello') }]]) assert.deepEqual(edges((await run(open, id, { files: gray, ...values })).read().path, 642, 362), both, id);
+    },
+  },
+  {
+    tool: 'subtitle-extractor', name: 'sound that really begins before the picture does not move the subtitles', timeout,
+    async run({ open }) {
+      const film = (codec, sound, picture) => once(`before-${codec}.mkv`, () => ['-itsoffset', String(sound), ...tone(440, 4), '-itsoffset', String(picture), ...moving('160x90', 4), '-itsoffset', String(picture), '-i', cueFile, '-copyts', '-map', '1', '-map', '0', '-map', '2', ...h264, '-c:a', codec, '-c:s', 'srt']);
+      const cueFile = text('before.srt', cueList([[1, 2, 'One'], [3, 4, 'Two']]));
+      const first = (result) => result.files[0].bytes.toString().match(/[\d:,]+ -->/)[0];
+      assert.equal(first(await run(open, 'subtitle-extractor', { files: film('flac', 1, 1.04), index: 0 })), '00:00:01,040 -->');
+      // The silence in front of coded sound is no such beginning, whatever the codec.
+      for (const codec of ['aac', 'libmp3lame', 'ac3', 'mp2', 'libvorbis']) {
+        const plain = once(`lead-${codec}.mkv`, () => [...tone(440, 4), ...moving('160x90', 4), '-i', cueFile, '-map', '1', '-map', '0', '-map', '2', ...h264, '-c:a', codec, '-c:s', 'srt']);
+        const late = once(`lead-late-${codec}.mkv`, () => ['-copyts', '-i', plain, '-map', '0', '-c', 'copy', '-output_ts_offset', '1']);
+        assert.equal(first(await run(open, 'subtitle-extractor', { files: late, index: 0 })), '00:00:01,000 -->', codec);
+      }
+    },
+  },
+  {
+    tool: 'subtitle-muxer', name: 'drawings that are left out of an ASS file are named, and no time is called unreadable', timeout,
+    async run({ open }) {
+      const events = [['1', '2', 'Words here'], ['3', '4', '{\\p1}m 0 0 l 100 0 100 100{\\p0}And words'], ['5', '6', '{\\p1}m 0 0 l 100 0 100 100{\\p0}']];
+      const ass = text('mixed.ass', `[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${events.map(([from, to, words]) => `Dialogue: 0,0:00:0${from}.00,0:00:0${to}.00,Default,,0,0,0,,${words}\n`).join('')}`);
+      for (const [format, note] of [['WebM', 'Left out, because WebM cannot hold it: the drawings in the subtitle file. Choose MKV to keep everything.'], ['MP4', 'Left out, because MP4 cannot hold it: the drawings in the subtitle file. Choose MKV to keep everything.'], ['MKV', undefined]]) {
+        assert.equal((await run(open, 'subtitle-muxer', { files: file('clip.mp4'), subs: ass, format })).note, note, format);
+      }
+      // A cue whose time cannot be read is still counted.
+      const broken = text('mixed-time.vtt', 'WEBVTT\n\n00:01.000 --> 00:02.000\nGood\n\n00:03.000 --> 00:0x.000\nBad\n');
+      assert.equal((await run(open, 'subtitle-muxer', { files: file('clip.mp4'), subs: broken, format: 'WebM' })).note, 'Left out 1 cue whose times could not be read.');
+    },
+  },
+  {
+    tool: 'subtitle-burner', name: 'marks for the direction set the side of a WebVTT cue, and signs written as numbers are drawn', timeout,
+    async run({ open }) {
+      const boxes = async (name, lines) => {
+        const subs = text(name, 'WEBVTT\n\n' + lines.map((words, i) => `00:00.000 --> 00:03.000 line:${20 + 30 * i}% align:start\n${words}\n`).join('\n'));
+        const { path: made } = (await run(open, 'subtitle-burner', { files: file('black.mp4'), subs })).read();
+        const gray = toolCommand('ffmpeg', ['-v', 'error', '-ss', '1', '-i', made, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
+        return lines.map((_, i) => {
+          const from = Math.round(360 * (0.18 + 0.3 * i)), lit = [];
+          for (let y = from; y < from + 60; y++) for (let x = 0; x < 640; x++) if (gray[y * 640 + x] > 120) lit.push(x);
+          return [lit.reduce((least, x) => Math.min(least, x), 640), lit.reduce((most, x) => Math.max(most, x), 0)];
+        });
+      };
+      // With a Japanese sign the browser draws the cues instead of the engine.
+      for (const [name, more] of [['marks.vtt', ''], ['marks-drawn.vtt', ' \u65e5']]) {
+        const [arabic, latin, plain] = await boxes(name, ['&lrm;\u0633\u0644\u0627\u0645' + more, '&rlm;Hello!', '&#72;&#x65;llo']);
+        near(arabic[0], 17, 5, name + ': left side of the Arabic text');
+        near(latin[1], 623, 5, name + ': right side of the Latin text');
+        near(plain[0], 17, 5, name + ': left side of the text without a mark');
+        assert.ok(plain[1] - plain[0] < 60, `${name}: Hello is ${plain[1] - plain[0]} pixels wide`);
+      }
+    },
+  },
+  {
+    tool: 'filmstrip-sheet', name: 'pictures get smaller where so many rows would make the sheet too high', timeout,
+    async run({ open }) {
+      const upright = once('many.mp4', () => [...moving('180x320', 4, 25), ...h264]);
+      const size = ({ error, files: [sheet] }) => { assert.equal(error, undefined); return [sheet.bytes.readUInt32BE(16), sheet.bytes.readUInt32BE(20)]; };
+      assert.deepEqual(size(await run(open, 'filmstrip-sheet', { files: upright, frames: 60, columns: 1 })), [171, 60 * 272 + 16]);
+      assert.deepEqual(size(await run(open, 'filmstrip-sheet', { files: upright, frames: 60, columns: 2 })), [2 * 182 + 16, 30 * 320 + 16]);
+      assert.deepEqual(size(await run(open, 'video-thumbnails', { files: upright, count: 100, interval: 0.04, columns: 1 })), [92, 16300]);
+    },
+  },
+  {
+    tool: 'silence-splitter', name: 'parts of 16-bit sound are exact copies, also with six channels and where the browser reads it as Safari does', timeout,
+    async run({ open }) {
+      // Every value of 16 bits, one after the other.
+      const all = Buffer.from(Int16Array.from({ length: 65536 * 2 }, (_, i) => (i >> 1) - 32768).buffer), raw = path('all.raw');
+      writeFileSync(raw, all);
+      const two = once('all.wav', () => ['-f', 's16le', '-ar', '44100', '-ac', '2', '-i', raw]), six = once('all-six.wav', () => ['-i', two, '-af', 'pan=5.1|c0=c0|c1=c1|c2=c0|c3=c1|c4=c0|c5=c1']);
+      const sums = (from) => toolCommand('ffmpeg', ['-v', 'error', '-i', from, '-c:a', 'pcm_s16le', '-f', 'md5', '-']).toString();
+      const safari = () => {
+        const decode = OfflineAudioContext.prototype.decodeAudioData;
+        OfflineAudioContext.prototype.decodeAudioData = async function (...rest) {
+          const sound = await decode.apply(this, rest);
+          for (let i = 0; i < sound.numberOfChannels; i++) { const data = sound.getChannelData(i); for (let at = 0; at < data.length; at++) if (data[at] > 0) data[at] *= 32767 / 32768; }
+          return sound;
+        };
+      };
+      for (const [from, options] of [[two], [six], [two, { init: safari }]]) {
+        const { files: [archive], error } = await run(open, 'silence-splitter', { files: from, threshold: -120 }, options), saved = path(`exact-${++count}.zip`), part = path(`exact-${count}.wav`);
+        assert.equal(error, undefined);
+        writeFileSync(saved, archive.bytes);
+        writeFileSync(part, toolCommand('bsdtar', ['-xOf', saved, 'segment-01.wav']));
+        assert.equal(sums(part), sums(from), `${from}${options ? ' as in Safari' : ''}`);
+      }
+    },
+  },
+  {
+    tool: 'video-joiner', name: 'a clip of another shape stands in the middle and is not cut', timeout,
+    async run({ open }) {
+      // In the frame of the first clip, 320 x 240, it would be 181 pixels high.
+      const gray = once('gray-wide.mp4', () => [...source('color=0xAEAEAE:s=640x362:r=24:d=1'), ...h264]);
+      const { path: made } = (await run(open, 'video-joiner', { files: [file('silent.mp4'), gray] })).read();
+      const raw = toolCommand('ffmpeg', ['-v', 'error', '-ss', '2.5', '-i', made, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
+      const rows = Array.from({ length: 240 }, (_, y) => y).filter((y) => raw[y * 320 + 160] > 140);
+      assert.equal(rows.length % 2, 0);
+      assert.equal(rows[0], 239 - rows.at(-1));
+    },
+  },
+  {
     tool: 'subtitle-extractor', name: 'subtitles come out with their stored times, and a track that is not there is an error', timeout,
     async run({ open }) {
       const film = withSubtitles('extract.mkv');

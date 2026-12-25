@@ -1,6 +1,6 @@
 // Reads SRT, WebVTT and ASS subtitles, converts them into each other and shifts their times. No page access.
 // Within one format everything but the times stays as it is: styles, comments, positions and unknown tags.
-import { cueLines, cueSpans, cueTags, readAss, withoutJoiners } from './subtitles.js';
+import { cueLines, cueSpans, cueTags, decodeEntities, readAss, withoutJoiners } from './subtitles.js';
 
 const CLOCK = '(?:\\d+:)?\\d{1,2}:\\d{2}(?:[,.]\\d{1,3})?';
 const TIMING = new RegExp(`^\\s*(${CLOCK})\\s*-->\\s*(${CLOCK})(?:\\s+(.*?))?\\s*$`);
@@ -78,11 +78,6 @@ export function readSubtitles(source, name = '') {
 // ---- Text of a cue, as pieces { text, bold, italic, underline, strike } ----
 
 const LOOKS = { b: 'bold', i: 'italic', u: 'underline', s: 'strike' };
-const ENTITIES = new Map(Object.entries({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', lrm: '\u200e', rlm: '\u200f' }));
-const decodeEntities = text => text.replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi, (whole, decimal, hex, name) => {
-  const code = decimal ? Number(decimal) : Number.parseInt(hex, 16);
-  return name ? ENTITIES.get(name) ?? whole : code > 0 && code < 0x110000 ? String.fromCodePoint(code) : whole;
-});
 // SRT files can hold style commands of ASS, which players know, such as {\pos(160,60)} or {\fad(200,200)}. In an ASS file
 // they keep working. A private character that the text does not have stands for each until the text around it is written.
 // The writer sets the place and looks such as italics itself.

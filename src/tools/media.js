@@ -7,8 +7,8 @@ import { isMissingPart } from '../shared/loading.js';
 import { nextTurn } from '../shared/turns.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
-let audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, playedSize, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec;
-const needMedia = async () => { ({ audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, playedSize, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec } = await import('../shared/media.js')); };
+let audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, evenSizeOf, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, playedSize, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec;
+const needMedia = async () => { ({ audioArgs, audioTypes, canCopy, chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, evenSizeOf, extension, flagArgs, frameRate, frameRateText, h264Name, hevcMark, keepOff, lengthFrom, mediaType, moveChapters, needTrack, openChapters, orderKnown, pictureArgs, pictureSize, pixelAspect, playedSize, rotationOf, samePixels, segmentRates, squarePixels, stereoFilter, stopped, tagArgs, tagsOf, tempoFilter, tracksOf, videoArgs, videoTypes, wavCodec } = await import('../shared/media.js')); };
 let contentFormat, isAnimated, isPicture, pictureFormat, pictureOf;
 const needPictures = async () => { ({ contentFormat, isAnimated, isPicture, pictureFormat, pictureOf } = await import('../shared/pictures.js')); };
 let flattenLayers, psdNotes, readPsdFile;
@@ -189,8 +189,8 @@ tools['audio-joiner'] = tool('Join audio files in selection order and export a s
   return { files: [download(filename, bytes, audioTypes[values.format])], ...(note ? { note } : {}) };
 }, context); });
 
-// Cuts at the very pixels. Most videos store colours for two by two pixels, so an odd place needs them for every pixel.
-const cropFilter = ({ w, h, x, y }) => `${x % 2 || y % 2 ? 'format=yuv444p,' : ''}crop=${w}:${h}:${x}:${y}:exact=1`;
+// Cuts at the very pixels. Most videos store colours for two by two pixels, so odd numbers need them for every pixel.
+const cropFilter = ({ w, h, x, y }) => `${[w, h, x, y].some(value => value % 2) ? 'format=yuv444p,' : ''}crop=${w}:${h}:${x}:${y}:exact=1`;
 const nextEven = value => value + value % 2;
 const videoOps = {
   'video-trim': ['Cut a segment from a video file.', span, () => ''],
@@ -266,6 +266,13 @@ async function collectFrames(values, job) {
   for (const entry of list) results.push(download(entry.name, await job.ffmpeg.readFile(entry.name), 'image/png'));
   return results;
 }
+// Size of the pictures on a contact sheet: `scale` times that of the first one, or less where so many rows would go past the
+// longest side that a picture can have. `gap` stands between the pictures and `border` around them.
+const longestSide = 16384;
+function cellSize({ width, height }, scale, count, columns, gap = 0, border = 0) {
+  const room = Math.floor((longestSide - border) / Math.ceil(count / columns)) - gap, fit = Math.min(scale, room / height);
+  return { width: Math.max(1, Math.round(width * fit)), height: Math.max(1, Math.round(height * fit)) };
+}
 tools['video-frames'] = tool('Save still frames at the selected time and interval.', frameFields, async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   const results = await collectFrames(values, job);
   return { stats: { Frames: results.length }, files: results.length > 3 ? [await packageFiles(results, 'frames')] : [...results], ...(results.note ? { note: results.note } : {}) };
@@ -274,8 +281,7 @@ tools['video-thumbnails'] = tool('Build a contact sheet of evenly sampled video 
   const frames = await collectFrames(values, job);
   const columns = Math.min(values.columns, frames.length);
   const first = await imageOf(frames[0].blob);
-  const width = Math.min(320, first.width);
-  const height = Math.round(width * first.height / first.width);
+  const { width, height } = cellSize(first, Math.min(1, 320 / first.width), frames.length, columns);
   first.close?.();
   const canvas = canvasOf(columns * width, Math.ceil(frames.length / columns) * height);
   const ctx = canvas.getContext('2d');
@@ -504,12 +510,18 @@ const drawnSubtitle = stream => /pgs|dvd|dvb|xsub|vobsub/.test(stream.codec_name
 const subtitleCodec = (format, stream) => format === 'MP4' ? (stream?.codec_name === 'mov_text' ? 'copy' : 'mov_text') : format === 'WebM' ? (stream?.codec_name === 'webvtt' ? 'copy' : 'webvtt') : stream?.codec_name === 'mov_text' ? 'srt' : 'copy';
 // Arguments that give a subtitle track the language and title of another one.
 const namesOf = (tags, track) => ['language', 'title'].flatMap(key => tags?.[key] ? ['-metadata:s:s:' + track, `${key}=${tags[key]}`] : []);
-// How far behind their stored times the engine reads the cues of a file: it counts from the first sound, and AAC and Opus
-// begin a few hundredths of a second before the picture with sound that players leave out. A file whose picture begins at
-// 10 s counts from there, as in players. The tools that keep picture and sound beside the cues need the engine's own times.
+// Samples in front of the sound that encoders add at most and players leave out.
+const leadIn = { aac: 2112, opus: 2400, mp3: 1105, mp2: 481, vorbis: 1024, ac3: 256, eac3: 256 };
+// How far behind their stored times the engine reads the cues of a file: it counts from the first sound, and in formats such as
+// AAC that begins a few hundredths of a second before the picture with sound that players leave out. A file whose picture begins
+// at 10 s counts from there, as in players. The tools that keep picture and sound beside the cues need the engine's own times.
 function lateBy(info) {
-  const begin = Number(info.format.start_time) || 0, ahead = Number(tracksOf(info).video[0]?.start_time) - begin;
-  return begin < 0 ? -begin : begin && ahead > 0 && ahead < .05 ? ahead : 0;
+  const begin = Number(info.format.start_time) || 0, { video, audio } = tracksOf(info), ahead = Number(video[0]?.start_time) - begin;
+  if (begin <= 0) return -begin;
+  // MKV rounds times to milliseconds.
+  const isSilent = stream => ahead < (leadIn[stream.codec_name] || 0) / Number(stream.sample_rate) + .002;
+  const first = audio.filter(stream => Number(stream.start_time) < begin + .001);
+  return ahead > 0 && first.length && first.every(isSilent) ? ahead : 0;
 }
 // Text of a subtitle track, as it is stored where a subtitle file can hold it, or else as SRT. `late` moves the times back.
 async function trackText(job, stream, name = job.names[0], late = 0) {
@@ -531,7 +543,9 @@ async function storeSubtitles(job, source, format, name, given = '') {
   const target = !cues.length ? from : format === 'WebM' ? 'VTT' : format === 'MP4' && from === 'VTT' ? 'SRT' : from;
   // The engine adds a cue whose times it cannot read to the text of the one before.
   const taken = target === from && !(cues.length && unread) ? source : convertSubtitles(source, { name: given, target }).text, file = `${name}.${target.toLowerCase()}`;
-  const text = format === 'MP4' && cues.length ? joinOverlaps(taken, file) : taken, stored = text === taken ? cues : readSubtitles(text, file).cues;
+  const text = format === 'MP4' && cues.length ? joinOverlaps(taken, file) : taken;
+  // Drawings are left out of other formats, so the cues are counted in the text that is stored.
+  const stored = text === source ? cues : readSubtitles(text, file).cues;
   const own = !cues.length ? text : target === 'VTT' ? bareVtt(text) : target === 'ASS' ? engineAss(text) : text;
   await job.ffmpeg.writeFile(file, new TextEncoder().encode(target !== 'ASS' ? engineText(own) : format === 'MP4' ? bareBraces(own) : own), { signal: job.signal });
   const found = (await job.cueTimes(file).catch(error => { if (job.signal?.aborted) throw error; return []; })).length;
@@ -626,6 +640,7 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   const tracks = tracksOf(info);
   const { inputs, subtitles, drawn, notes } = await keepSubtitles(job, info, format), before = subtitles.length;
   const read = readSubtitleText(await bytesOf(subtitle), values.encoding), source = read.text, added = await storeSubtitles(job, source, format, 'subs', subtitle.name);
+  const signs = format !== 'MKV' && leaveOutDrawings(source, subtitle.name) !== source;
   if (!added) throw new Error(`This subtitle file holds only drawings and no text, which ${format} cannot hold. Choose MKV as the output format.`);
   inputs.push('-i', added.file);
   subtitles.push({ map: inputs.length / 2 + ':0', args: track => ['-c:s:' + track, added.codec, ...flagArgs('s:' + track)] });
@@ -634,7 +649,7 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   const args = ['-fflags', '+genpts', '-i', job.names[0], ...inputs, ...tracks.video.flatMap(stream => ['-map', '0:' + stream.index]), ...tracks.audio.flatMap(stream => ['-map', '0:' + stream.index]), ...subtitles.flatMap(({ map }) => ['-map', map])];
   // Fonts and other attachments belong to styled subtitles.
   if (format === 'MKV') args.push('-map', '0:t?', '-c:t', 'copy');
-  tracks.video.forEach((stream, track) => args.push(...(canCopy(format, stream) && orderKnown(info, stream) ? ['-c:v:' + track, 'copy', ...hevcMark(format, stream, track)] : ['-filter:v:' + track, evenSize, ...pictureArgs(format, undefined, track)])));
+  tracks.video.forEach((stream, track) => args.push(...(canCopy(format, stream) && orderKnown(info, stream) ? ['-c:v:' + track, 'copy', ...hevcMark(format, stream, track)] : ['-filter:v:' + track, evenSizeOf(stream), ...pictureArgs(format, undefined, track)])));
   tracks.audio.forEach((stream, track) => args.push(...(canCopy(format, stream) ? ['-c:a:' + track, 'copy'] : audioArgs(format, { channels: stream.channels, layout: stream.channel_layout, track }))));
   tracks.audio.forEach((stream, track) => args.push(...flagArgs('a:' + track, stream)));
   subtitles.forEach((subtitle, track) => args.push(...subtitle.args(track)));
@@ -644,7 +659,7 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   const bytes = await keepOff(job, output, await job.result(output, { video: true }), [...tracks.video, ...tracks.audio, ...subtitles.map(({ stream }) => stream)]);
   const count = tracksOf(await job.probe(output)).subtitle.length;
   if (count !== before + 1) throw new Error('The subtitle track could not be stored in this file. Choose MKV as the output format.');
-  return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [drawn, covers.lost && coverName(covers.lost)], [await job.brokenOff(undefined, output), ...notes, opened.note, encodingHint(read), ...subtitleNotes(source, subtitle.name, added.missing)]) };
+  return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [drawn, signs && 'the drawings in the subtitle file', covers.lost && coverName(covers.lost)], [await job.brokenOff(undefined, output), ...notes, opened.note, encodingHint(read), ...subtitleNotes(source, subtitle.name, added.missing)]) };
 }, context); });
 tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes the picture).', [video, subtitleFile, videoFormat, encodingField], async (values, context) => { await Promise.all([needMedia(), needSubtitleFiles(), needSubtitles()]); return engineTask(values.files, async job => {
   const subtitle = requireFile(values.subs, 'subtitle file'), read = readSubtitleText(await bytesOf(subtitle), values.encoding), source = read.text;
@@ -821,7 +836,7 @@ tools['video-joiner'] = tool('Concatenate video clips in order (stream copy when
     const shown = playedSize(first), [width, height] = [shown.width, shown.height].map(value => Math.max(2, Math.ceil(value / 2) * 2));
     const rate = Math.min(60, Math.max(...clips.map(clip => frameRate(clip.picture))));
     const parts = clips.flatMap((clip, i) => [
-      `[${i}:${clip.picture.index}]scale='if(gt(sar,0),iw*sar,iw)':ih,scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${rate}:start_time=0,format=yuv420p[v${i}]`,
+      `[${i}:${clip.picture.index}]scale='if(gt(sar,0),iw*sar,iw)':ih,scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${rate}:start_time=0,format=yuv420p[v${i}]`,
       ...(!sound ? [] : [clip.sound ? `[${i}:${clip.sound.index}]aresample=48000:async=1:first_pts=0,${stereoFilter(clip.sound)}[a${i}]` : `anullsrc=r=48000:cl=stereo,atrim=duration=${clip.seconds}[a${i}]`]),
     ]);
     const join = clips.map((_, i) => `[v${i}]` + (sound ? `[a${i}]` : '')).join('') + `concat=n=${clips.length}:v=1:a=${sound ? 1 : 0}[v]` + (sound ? '[a]' : '');
@@ -870,7 +885,7 @@ tools['filmstrip-sheet'] = tool('Sample frames evenly over the whole video and t
   await job.exec(['-i', job.names[0], '-vf', `fps=1/${duration / count},${squarePixels}`, '-frames:v', String(count), 'frame-%04d.png']);
   const frameList = (await job.ffmpeg.listDir('/')).filter(entry => /^frame-\d+\.png$/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name));
   if (!frameList.length) throw new Error('No frames could be extracted from this video.');
-  // Every picture is shown whole, 316 pixels on its longer side, with a gap of 4 pixels.
+  // Every picture is shown whole, 316 pixels on its longer side if they fit, with a gap of 4 pixels.
   let canvas, ctx, width, height;
   for (const [index, entry] of frameList.entries()) {
     const bytes = await job.ffmpeg.readFile(entry.name);
@@ -878,8 +893,7 @@ tools['filmstrip-sheet'] = tool('Sample frames evenly over the whole video and t
     const image = await imageOf(frameFile);
     try {
       if (!canvas) {
-        const scale = 316 / Math.max(image.width, image.height);
-        [width, height] = [image.width, image.height].map(side => Math.max(1, Math.round(side * scale)));
+        ({ width, height } = cellSize(image, 316 / Math.max(image.width, image.height), count, columns, 4, 16));
         canvas = canvasOf(columns * (width + 4) + 16, Math.ceil(count / columns) * (height + 4) + 16);
         ctx = canvas.getContext('2d');
         ctx.fillStyle = '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -940,7 +954,7 @@ async function filterVideo(job, filter, format, output, { start = 0, duration = 
   const opened = openChapters(format, moveChapters(chapters, time => time / speed), start, duration || undefined);
   const marks = chapters.length && (speed !== 1 || opened.note) ? await chapterArgs(job, opened.chapters, 1 + first + count(inputs)) : { inputs: [], args: [] };
   const args = [...pictures, ...sound].flatMap((stream, track) => ['-map', '0:' + stream.index, ...flagArgs(track, stream)]);
-  pictures.forEach((stream, i) => args.push('-filter:v:' + i, [filter(stream, i), evenSize].filter(Boolean).join(',')));
+  pictures.forEach((stream, i) => args.push('-filter:v:' + i, [filter(stream, i), evenSizeOf(stream)].filter(Boolean).join(',')));
   if (speed !== 1) args.push('-fps_mode', 'vfr', '-enc_time_base', '1:1000');
   // Subtitles are read from files that stand behind those with the covers.
   for (const [track, subtitle] of subtitles.entries()) args.push('-map', subtitle.map.replace(/^[1-9]\d*/, input => Number(input) + first), ...subtitle.args(track));
@@ -1158,10 +1172,10 @@ tools['silence-splitter'] = tool('Split audio into segments at silences and down
   await needSound();
   const source = requireFile(files, 'audio file');
   const sound = await decodeSound(source, context);
-  const { sampleRate, channels, speakers, bits } = sound;
+  const { sampleRate, channels, speakers, bits, full } = sound;
   const bounds = [0, ...pauses(channels, 10 ** (threshold / 20), Math.round(minSilence * sampleRate)), channels[0].length];
   const items = [];
-  for (let s = 0; s < bounds.length - 1; s++) items.push({ name: `segment-${String(s + 1).padStart(2, '0')}.wav`, blob: wavBlob(channels.map(channel => channel.subarray(bounds[s], bounds[s + 1])), sampleRate, 1, speakers, bits) });
+  for (let s = 0; s < bounds.length - 1; s++) items.push({ name: `segment-${String(s + 1).padStart(2, '0')}.wav`, blob: wavBlob(channels.map(channel => channel.subarray(bounds[s], bounds[s + 1])), sampleRate, 1, speakers, bits, full) });
   const archive = await packageFiles(items, basename(source.name) + '-segments');
   return { stats: { Segments: items.length, 'Sample rate': sampleRate }, files: [archive] };
 });

@@ -56,6 +56,16 @@ export const cueTags = {
   SRT: /<(\/?)([bius]|font)(?:[ \t][^<>\r\n]*)?>|\{\\[^{}]+\}|<br\s*\/?>/gi,
   VTT: /<(\/?)([biu]|c|v|lang|ruby|rt)(?:[.\s][^<>]*)?>|<(?:\d+:)?\d\d:\d\d\.\d{3}>/g,
 };
+// The signs that WebVTT files spell with their names or numbers.
+const ENTITIES = new Map(Object.entries({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', lrm: '\u200e', rlm: '\u200f' }));
+export const decodeEntities = text => text.replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi, (whole, decimal, hex, name) => {
+  const code = decimal ? Number(decimal) : Number.parseInt(hex, 16);
+  return name ? ENTITIES.get(name) ?? whole : code > 0 && code < 0x110000 ? String.fromCodePoint(code) : whole;
+});
+// The engine knows only some of the names and draws the others as text. This leaves those of signs that it would read as
+// something else, and a line break would end the cue.
+const named = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '\n': ' ', '\r': ' ' };
+const plainEntities = text => text.replace(/&#?\w+;/g, found => { const sign = decodeEntities(found); return named[sign] || sign; });
 // The media engine drops everything in angle brackets that looks like a tag, <> too, and words in braces that look like a
 // command, for which a brace at the end of a line is enough. It takes \N, \n and \h for commands, and a backslash before a
 // tag for part of the command that it writes there. This marks such signs in the text of an SRT or WebVTT file as text:
@@ -184,13 +194,14 @@ export function cueLines(raw, style = {}, styles = new Map()) {
   }
   return lines;
 }
-const rightToLeft = text => /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(text);
+// The first letter decides, or a mark in front of it that is there to set the direction.
+const marks = /[\u200e\u200f]/g, rightToLeft = text => /^[^\p{L}\u200e\u200f]*[\u200f\p{Script=Arabic}\p{Script=Hebrew}]/u.test(text);
 // Pieces of one line in the order they are seen, left to right.
 export function inOrder(pieces) {
   const base = rightToLeft(pieces.map(piece => piece.text).join(''));
   // Spaces between two pieces belong to neither.
   const parts = pieces.flatMap(piece => piece.text.split(/^(\s+)|(\s+)$/).filter(Boolean).map(text => ({ ...piece, text })));
-  const turned = parts.map(({ text }) => /[\p{L}\p{N}]/u.test(text) ? rightToLeft(text) !== base : null);
+  const turned = parts.map(({ text }) => /[\p{L}\p{N}]/u.test(text) ? rightToLeft(text.replace(marks, '')) !== base : null);
   const groups = [];
   parts.forEach((part, i) => {
     // Spaces and signs follow the letters around them.
@@ -337,8 +348,8 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
 // The files that the engine makes from WebVTT are 384 units wide and 288 high, with letters of size 16 and margins of 10.
 // A line of WebVTT in a player is as high as this part of the picture, in percent.
 const vttWide = 384, vttHigh = 288, vttLine = 16 * enlarge, vttRow = 16 / 3;
-// The words of a WebVTT cue without tags, with one sign for each entity.
-const vttWords = text => text.replace(cueTags.VTT, '').replace(/&(?:#\w+|\w+);/g, '\u00a0').trim();
+// The words of a WebVTT cue without tags.
+const vttWords = text => decodeEntities(text.replace(cueTags.VTT, '')).trim();
 const wideSign = new RegExp(`[${UNSPACED}]|\\p{Extended_Pictographic}`, 'gu');
 // Where the settings of a WebVTT cue put it, or nothing for vertical text, for which they mean something else: `side` of the
 // text as in the bottom row of a number pad, the margins `left` and `right`, `y` and `tall` of its lines, and `from` and `to`,
@@ -348,7 +359,7 @@ function vttBox({ settings = '', text = '' }) {
   const set = new Map(Array.from(settings.matchAll(/(?:^|\s)(line|position|size|align|vertical):(\S+)/g), ([, key, value]) => [key, value]));
   if (set.has('vertical')) return;
   const percent = key => { const [, value] = set.get(key)?.match(/^(\d+(?:\.\d+)?)%(?:,|$)/) || []; return value <= 100 ? Number(value) : undefined; };
-  const words = vttWords(text), rtl = rightToLeft(words), lines = words.split('\n');
+  const words = vttWords(text), rtl = rightToLeft(words), lines = words.replace(marks, '').split('\n');
   const side = { start: rtl ? 3 : 1, end: rtl ? 1 : 3, left: 1, right: 3 }[set.get('align')] || 2;
   const at = percent('position'), size = percent('size'), top = percent('line'), [, row] = set.get('line')?.match(/^(-?\d+)(?:,|$)/) || [];
   // Across: the box of the cue begins, ends or has its middle at the position and is as wide as the picture allows.
@@ -415,7 +426,7 @@ export async function burnSubtitles(job, file, { width, height, name = 'cue', en
       source = bareVtt([...placed.keys()], cue => {
         const place = placed.get(cue), key = place && String([place.align, place.margins]);
         if (place && !known.has(key)) known.set(key, places.push(place) - 1);
-        return place ? String.fromCodePoint(0xf0000 + known.get(key)) + cue.text : cue.text;
+        return (place ? String.fromCodePoint(0xf0000 + known.get(key)) : '') + plainEntities(cue.text);
       });
     }
     source = name === 'burn.srt' ? plainBraces(engineText(source)) : engineText(source.replace(/\\(?=[{}])/g, '\\' + joiner));

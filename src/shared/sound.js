@@ -158,15 +158,17 @@ export function channelWeights(count, speakers = 0) {
   return Array.from({ length: count }, (_, i) => bits[i] === 8 ? 0 : bits[i] & 0x730 ? 1.41 : 1);
 }
 
-// Samples of the first sound track as { sampleRate, channels, speakers, bits }: one Float32Array per channel, at the file's own
-// sample rate or, when that is lower, at `lowest`. `bits` is the depth for a WAV file that is to keep that of the recording.
+// Samples of the first sound track as { sampleRate, channels, speakers, bits, full }: one Float32Array per channel, at the file's own
+// sample rate or, when that is lower, at `lowest`. `bits` is the depth for a WAV file that is to keep that of the recording, and
+// with `full` wavParts() writes its samples as they were.
 export async function decodeSound(file, context, { lowest = 0 } = {}) {
   // The browser converts the sound to the rate it is asked for. It does not tell which channel is which, so for more than
   // two the media engine is asked first.
   const decode = async (data, rate, most = 2) => {
     const sound = await new OfflineAudioContext(1, 1, rate).decodeAudioData(data);
     if (sound.numberOfChannels > most) return undefined;
-    return { sampleRate: rate, channels: Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i)), speakers: speakersOf(sound.numberOfChannels) };
+    await knownFull;
+    return { full: browserFull, sampleRate: rate, channels: Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i)), speakers: speakersOf(sound.numberOfChannels) };
   };
   const data = await file.arrayBuffer();
   const stated = sampleRateOf(new Uint8Array(data));
@@ -195,7 +197,7 @@ export async function decodeSound(file, context, { lowest = 0 } = {}) {
       length += frames;
     }
     if (!length) throw new Error('This file has no sound.');
-    return { sampleRate, channels: channels.map(channel => channel.subarray(0, length)), speakers: speakersOf(count, track.channel_layout), bits };
+    return { full: 32768, sampleRate, channels: channels.map(channel => channel.subarray(0, length)), speakers: speakersOf(count, track.channel_layout), bits };
   };
   try { return await engineTask([file], read, context); }
   catch (error) {
@@ -333,7 +335,8 @@ export function edgeFades({ from, to, length, reverse = false }) {
 const FRAMES = 2 ** 20;
 // The parts of a WAV file: the header and then about a million samples of every channel at a time. For more than two
 // channels it can name the `speakers`, as speakersOf() returns them. `bits` is 16, 24 or 32, which stands for decimals.
-export function* wavParts(channels, rate, gain = 1, speakers = 0, bits = 16) {
+// `full` is the number of a 16-bit sample that the reader of the sound took for 1.
+export function* wavParts(channels, rate, gain = 1, speakers = 0, bits = 16, full = browserFull) {
   const size = bits / 8, kind = bits === 32 ? 3 : 1;
   const count = channels.length, length = channels[0].length, bytes = length * count * size, padding = bytes % 2, named = count > 2 && speakers > 0, head = named ? 68 : 44;
   if (bytes + padding + head - 8 > 0xffffffff) throw new Error(`A WAV file holds up to 4 GB, which is ${Math.floor(0xffffffff / (rate * count * size) / 3600)} hours of this sound.`);
@@ -356,8 +359,7 @@ export function* wavParts(channels, rate, gain = 1, speakers = 0, bits = 16) {
     channels.forEach((data, channel) => {
       for (let i = 0, at = channel; i < frames; i++, at += count) {
         const value = data[from + i] * gain;
-        // Chromium reads 16-bit sound with these two factors, so that it leaves as it came.
-        part[at] = value >= 1 ? 32767 : value <= -1 ? -32768 : Math.round(value * (value < 0 ? 32768 : 32767));
+        part[at] = value < 0 ? Math.max(-32768, Math.round(value * 32768)) : Math.min(32767, Math.round(value * full));
       }
     });
     yield part;
@@ -378,6 +380,14 @@ function deepPart(channels, from, frames, gain, bits) {
   return view;
 }
 export const wavBlob = (...sound) => new Blob([...wavParts(...sound)], { type: 'audio/wav' });
+// Chromium and Firefox divide 16-bit samples below 0 by 32,768 and others by 32,767. WebKit divides all by 32,768, as the media
+// engine does. Sound that is written with the number of its reader leaves as it came. A short loud sound shows which it is here.
+let browserFull = 32767;
+const knownFull = (async () => {
+  if (!globalThis.OfflineAudioContext) return;
+  const loud = await wavBlob([new Float32Array(64).fill(1)], 44100).arrayBuffer(), read = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(loud);
+  if (read.getChannelData(0)[32] < 1) browserFull = 32768;
+})().catch(() => {});
 
 // ---- Frequencies
 

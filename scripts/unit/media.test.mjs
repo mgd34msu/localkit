@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
-  audioArgs, canCopy, engineMessage, frameRate, frameRateText, h264Name, headerLength, hevcMark, mediaType, needTrack, openChapters, pictureArgs, pictureSize, pixelAspect, playedSize, progressText, rotationOf, samePixels, statedLength, storedDuration, tagArgs, tagsOf, tracksOf, videoArgs, wavCodec,
+  audioArgs, canCopy, engineMessage, evenSizeOf, frameRate, frameRateText, h264Name, headerLength, hevcMark, mediaType, needTrack, openChapters, pictureArgs, pictureSize, pixelAspect, playedSize, progressText, rotationOf, samePixels, statedLength, storedDuration, tagArgs, tagsOf, tracksOf, videoArgs, wavCodec,
 } from '../../src/shared/media.js';
 import { depthOf, fft, spectrum, wavBlob } from '../../src/shared/sound.js';
 import { joinOverlaps, leaveOutDrawings, onlyDrawings, readSubtitles } from '../../src/shared/subtitle-files.js';
@@ -45,6 +45,19 @@ test('encoder settings can be limited to one video track', () => {
 });
 test('LK-470 H.264 output uses the common colour format', () => {
   assert.match(videoArgs('MP4', { audio: [] }).join(' '), /libx264 .*-pix_fmt yuv420p -movflags \+faststart$/);
+});
+test('a picture of an odd size gets colours for every pixel before it is made even', () => {
+  const pad = 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
+  assert.deepEqual([[640, 360], [641, 360], [640, 361]].map(([width, height]) => evenSizeOf({ width, height })), [pad, 'format=yuv444p,' + pad, 'format=yuv444p,' + pad]);
+});
+test('16-bit sound is written with the number that its reader took for 1', async () => {
+  const all = Int16Array.from({ length: 65536 }, (_, i) => i - 32768);
+  for (const full of [32767, 32768]) {
+    const read = Float32Array.from(all, (value) => value / (value < 0 ? 32768 : full));
+    const written = new Int16Array(await wavBlob([read], 44100, 1, 0, 16, full).slice(44).arrayBuffer());
+    assert.deepEqual(written, all, String(full));
+  }
+  assert.deepEqual([...new Int16Array(await wavBlob([Float32Array.of(2, 1, 0.99999, -2)], 44100, 1, 0, 16, 32768).slice(44).arrayBuffer())], [32767, 32767, 32767, -32768]);
 });
 test('LK-611 only tracks that the container can hold are copied', () => {
   const track = (codec_type, codec_name) => ({ codec_type, codec_name });
@@ -139,6 +152,10 @@ test('LK-122 pieces of a line keep their order in both directions of writing', (
   assert.deepEqual(seen('one ', 'two'), ['one', ' ', 'two']);
   assert.deepEqual(seen('one ', 'א ', 'ב', ' two'), ['one', ' ', 'ב', ' ', 'א', ' ', 'two']);
   assert.deepEqual(seen('א ', 'one ', 'two', ' ב'), ['ב', ' ', 'one', ' ', 'two', ' ', 'א']);
+  // A mark sets the direction of the line and not that of the words behind it.
+  assert.deepEqual(seen('\u200fone ', 'two'), ['\u200fone', ' ', 'two']);
+  assert.deepEqual(seen('\u200fone ', 'א'), ['א', ' ', '\u200fone']);
+  assert.deepEqual(seen('\u200eא ', 'one'), ['\u200eא', ' ', 'one']);
 });
 test('LK-122 subtitle text is read in the usual encodings', () => {
   assert.equal(subtitleText(new TextEncoder().encode('Żółć')), 'Żółć');
@@ -232,6 +249,10 @@ test('the settings of a WebVTT cue give its place and margins in the burned pict
   // Tags and entities say nothing about the direction, the letters behind them do.
   for (const text of ['<i>שלום</i>', '<v Dan>שלום', '&nbsp;<c.big>שלום</c>']) assert.equal(place('align:start', text), '3 0 0 0', text);
   assert.equal(place('align:start', '<lang he>Hello</lang>'), '1 0 0 0');
+  // Marks for the direction count as letters, by name, by number and as they are.
+  for (const text of ['&lrm;سلام', '&lrm;<b>سلام</b>', '\u200eسلام', '&#8206;سلام', '... &#x200E;سلام']) assert.equal(place('align:start', text), '1 0 0 0', text);
+  for (const text of ['&rlm;Hello!', '<i>&rlm;</i>Hello', '\u200fHello', '&#8207;Hello']) assert.equal(place('align:start', text), '3 0 0 0', text);
+  assert.equal(place('align:start', 'Hello &rlm;سلام'), '1 0 0 0');
 });
 test('WebVTT cues that are shown together keep their order from top to bottom and leave room for each other', () => {
   // Each cue as [settings, text, start, end], and the result as the text with its place and margin, in the order of drawing.

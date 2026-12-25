@@ -26,8 +26,11 @@ export const canCopy = (format, stream) => !copyable[format] || Boolean(copyable
 // AVI does not state when a picture is shown. For H.264 with pictures stored out of order only a decoder can tell,
 // and a copy in another container would play them in the wrong order.
 export const orderKnown = (info, stream) => !(info.format.format_name === 'avi' && /^(h264|hevc)$/.test(stream.codec_name) && stream.has_b_frames);
-// H.264 with the common 4:2:0 colour format needs even sizes.
+// H.264 with the common 4:2:0 colour format needs even sizes. Where a picture stores colours for two by two pixels, the filter
+// rounds its size down first and would replace the last column or row as well. evenSizeOf() keeps those for a track, or for a
+// picture of a given width and height.
 export const evenSize = 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
+export const evenSizeOf = ({ width, height }) => (width % 2 || height % 2 ? 'format=yuv444p,' : '') + evenSize;
 
 // The speakers of each layout, in the order of its channels. The engine writes others as "8 channels (FL+FR+...)".
 const layouts = Object.fromEntries(`mono FC|stereo FL+FR|2.1 FL+FR+LFE|3.0 FL+FR+FC|3.0(back) FL+FR+BC|4.0 FL+FR+FC+BC|quad FL+FR+BL+BR|quad(side) FL+FR+SL+SR|3.1 FL+FR+FC+LFE
