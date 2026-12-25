@@ -87,7 +87,16 @@ const beforeDouble = /(?:[([{=+?|&]|=>|<<|["'\]]\s*:|(?:^|[\n{,])[ \t-]*[\w.-]+:
 const spacedBracket = /([^\s([{]*[\p{L}\p{N}"'”)\].,;:])[ \t]+\((?:[^()[\]{}]*,)?$/u;
 const codeWord = /^(?:[fsv]?n?printf?|echo|puts|write|writeln|log|die|exit|raise|throw|return|yield|await|if|elif|else|while|for|foreach|switch|case|when|match|until|unless|in|is|and|or|not|typeof|new|assert|defined?)$|[\p{L}\p{N}]_|_[\p{L}\p{N}]|\p{Ll}\p{Lu}/u;
 const codeBehind = /^"(?:[^"\\\n]|\\.){0,2000}"[ \t]*(?:[+%]|(?:,[^\n]{0,500})?\)[ \t]*(?:;[ \t]*(?:\r?\n|$)|[{+]|\.\w))/;
-const inSentence = (before, text, at) => { const [, word] = spacedBracket.exec(before) ?? []; return word !== undefined && !codeWord.test(word) && !codeBehind.test(text.slice(at, at + 2600)); };
+// In ("CORP\nina@corp.com") logged in, the bracket is the first sign of its line, and what follows it tells. Alone in its line it goes on from the line
+// above where that ends with a sign such as =.
+const firstBracket = /(?:^|\n)[ \t]*\((?:[^()[\]{}\n]*,)?$/, openEnd = /[=+,([{&|?\\]\s*$/;
+const behindBracket = /^"(?:[^"\\\n]|\\.){0,2000}"(?:,[^()\n]{0,500})?\)(?:[ \t]+(?!(?:if|else)\b)[^\s+%{}=|&?*.;,)#/]|;[ \t]+\p{L}|([.:!?]?)(?=\s|$))/u;
+function inSentence(before, text, at) {
+  const rest = text.slice(at, at + 2600), [, word] = spacedBracket.exec(before) ?? [];
+  if (word !== undefined) return !codeWord.test(word) && !codeBehind.test(rest);
+  const first = firstBracket.exec(before), behind = first && !/\n[ \t]*$/.test(text.slice(Math.max(0, at - 80), at)) && behindBracket.exec(rest);
+  return Boolean(behind) && (behind[1] === undefined || !openEnd.test(before.slice(0, first.index)));
+}
 const beforeSingle = /(?:[\w$]\((?:[^()\n]*,)?|[{,]\s*[\w$]+:|\b(?:print|return|yield))$/;
 // @"..." is a string with escapes in Objective-C. In C# it is one without them, so that a backslash stands for itself in it.
 const objectiveC = /\b(?:NS|UI)[A-Z]|@[[{]|\[[\w.]+ \w+[^"\n]*:$/;
@@ -101,19 +110,33 @@ function stringStart(text, end) {
   }
   return -1;
 }
+// In event="logon" "CORP\nina@corp.com", as log files write it, two texts stand side by side. In a program, a string goes on from such a value where the
+// statement, the call or the list ends behind it. Gives what has to follow, or true where a string goes on in any case.
+function valueEnd(before) {
+  if (/(?:^|[^=])=$/.test(before)) return /[\w.]\([^()\n]*$/.test(before) ? /^\s*[;,)]/ : /^\s*;/;
+  return !before.endsWith(':') || (/["'\]]\s*:$/.test(before) ? /^\s*[;,)}\]]/ : /^\s*[;}]/);
+}
+const nextString = /\s*(?:\.{1,2}\s*)?(?:"(?:[^"\\\n]|\\.){0,2000}"|'(?:[^'\\\n]|\\.){0,2000}')/y;
+function behindStrings(text, from) {
+  let end = from;
+  for (let i = 0; i < 50; i++) { nextString.lastIndex = end; if (!nextString.test(text)) break; end = nextString.lastIndex; }
+  return text.slice(end, end + 200);
+}
 function isCodeString(text, from, known) {
+  if (from < 0) return false;
   const passed = [];
-  let result = false;
+  let result = false, first = -1;
   for (let at = from; at >= 0;) {
-    if (known.has(at)) { result = known.get(at); break; }
+    if (known.has(at)) { ({ result, first } = known.get(at)); break; }
     passed.push(at);
     let before = text.slice(Math.max(0, at - 200), at);
+    first = at;
     if (stringPrefix.test(before)) { result = true; break; }
     const [signs] = /[$@]*$/.exec(before);
     before = before.slice(0, before.length - signs.length);
     if (signs.includes('@') && (signs.length > 1 || !objectiveC.test(before))) break;
     before = before.trimEnd();
-    if ((text[at] === "'" ? beforeSingle : beforeDouble).test(before)) { result = !accountKey.test(before) && !(text[at] === '"' && inSentence(before, text, at)); break; }
+    if ((text[at] === "'" ? beforeSingle : beforeDouble).test(before)) { result = !accountKey.test(before) && !(text[at] === '"' && inSentence(before, text, at)) && valueEnd(before); break; }
     // "a" "b", also over several lines, or joined with a full stop: the string goes on from the one in front of it.
     before = before.replace(/(?<=["'])\s*\.{1,2}$/, '');
     if (!/["']$/.test(before)) break;
@@ -121,8 +144,9 @@ function isCodeString(text, from, known) {
     while (!/["']/.test(text[end])) end--;
     at = stringStart(text, end);
   }
-  for (const at of passed) known.set(at, result);
-  return result;
+  for (const at of passed) known.set(at, { result, first });
+  const entry = known.get(from);
+  return entry.isCode ??= typeof result === 'boolean' ? result : first === from || result.test(behindStrings(text, from));
 }
 // Other written line breaks, quotation marks or doubled backslashes. Line breaks stand behind a sign or a mail address, or in front of a capital, a space or the end. The
 // first letter of a folder does not.
@@ -135,7 +159,7 @@ function writtenBreak(text, at, quoted) {
   if (!(slashes % 2)) return false;
   const start = at - slashes, { double, single } = quoted(start), inside = Math.max(double, single);
   const before = text.slice(Math.max(0, start - 500, inside + 1), start);
-  const isEscape = () => isCodeString(text, double, quoted.known) || isCodeString(text, single, quoted.known)
+  const isEscape = () => inCode(text, start, quoted)
     || otherBreak.test(before) || otherBreak.test(text.slice(at + 1, at + 200).split(inside < 0 ? '\n' : text[inside], 1)[0]);
   // In "DRIVE C:\nbob@x.com", a line may end behind the name of the drive. "C:\nbob@x.com" is the path of a file.
   if (rootedPath.test(before + '\\')) return inside >= 0 && /.[A-Za-z]:$/.test(before) && isEscape();
@@ -152,11 +176,19 @@ const isWholeLine = (text, from) => /(?:^|\n)[ \t]*$/.test(text.slice(Math.max(0
 const knownSign = /^(?:u(?:00(?=.?[a-f])(?:0[ad]|[2-7a-f][\da-f])|20[0-6][a-f]|30[01][a-f]|feff|ff[0-6][a-f])|x(?:0[ad]|2[cf]|3[a-f]|5[b-e]|7[b-e]|a0))$/i;
 // The name of a domain or a folder in front of a backslash, in JSON also with two of them
 const accountPlace = /(?:(?<![^\s"'(<=,;\\])(?=[\p{N}_-]*\p{Lu})[\p{Lu}\p{N}_-]{2,}|(?<![\p{L}\p{N}])[A-Za-z]:(?:\\+[^\\\n"<>|,;:]+)*|(?<![^\s"'(<=])\\\\[\p{L}\p{N}_.$-]+(?:\\+[^\\\n"<>|,;:]+)*)$/u;
+const unspacedSign = new RegExp(`[${UNSPACED}]|[^\\p{L}\\p{M}\\p{N}]`, 'u');
+const inCode = (text, at, quoted) => { const { double, single } = quoted(at); return isCodeString(text, double, quoted.known) || isCodeString(text, single, quoted.known); };
+// name="CORP\ub1234@corp.com" is a field of a log file. A program has spaces around the sign, or another sign behind the string.
+const isField = (text, from) => /(?:^|[\s,;|])[\w.-]+=$/.test(text.slice(Math.max(0, from - 80), from)) && /^(["'])(?:(?!\1)[^\\\n]|\\.){0,2000}\1(?:[\s,]|$)/.test(text.slice(from, from + 2010));
 function isMailSign(text, { 0: written, 1: more, index }, sign, quoted) {
   const digits = written.slice(1 + more.length), end = index + written.length, next = text[end] ?? '';
   if (digits === '/') return false;
   const isBreak = () => writtenBreak(text, index + 1 + more.length, quoted), behindPlace = () => accountPlace.test(text.slice(Math.max(0, index - 200), index));
   if (knownSign.test(digits)) return /^u/i.test(digits) || !behindPlace() || next !== '@' && (/^x3[ce]/i.test(digits) && !/\d/.test(next) || isBreak());
+  // In a string of JSON or of a program one backslash begins a sign, whatever stands beside it. Accounts have two there. Some programs forget the second one,
+  // and "CORP\u1234567" would hold a letter of Ethiopia.
+  if (/^u/i.test(digits) && !more && inCode(text, index, quoted)
+    && !(behindPlace() && (/^u\d+$/i.test(digits) && !unspacedSign.test(sign) || isField(text, Math.max(quoted(index).double, quoted(index).single))))) return true;
   const beside = /\\(?:u[\da-f]{4}|x[\da-f]{2})$/i.test(text.slice(Math.max(0, index - 6), index)) || /^\\+[ux][\da-f]{2}/i.test(text.slice(end, end + 12));
   if (/^u(?=.*\d)(?=.*[a-f])/i.test(digits)) {
     if (/^u0[1-5]/i.test(digits)) return !behindPlace() || isBreak();
@@ -170,8 +202,8 @@ function isMailSign(text, { 0: written, 1: more, index }, sign, quoted) {
   return (!/[\p{L}\p{N}]/u.test(sign) || /^u0[0-5]/i.test(digits) || beside) && isBreak();
 }
 // Signs written as %XX, as in %3Cbob@x.com%3E, also %253C. Gives the name with the signs themselves, and where each character stands in the name as it is
-// written. "user%10.0.0.1" and "%dean" hold none: a byte that is no UTF-8 counts only at the start and with a digit or a capital letter.
-const webSign = /%((?:25)*)([\da-f]{2})/gi;
+// written. "user%10.0.0.1", "%dean" and "%Admin" hold none: a byte that is no UTF-8 counts only at the start, with a digit or in capitals in front of a small letter.
+const webSign = /%((?:25)*)([\da-f]{2})/gi, oldByte = /^(?:\d[\da-fA-F]|[a-fA-F]\d|[A-F]{2}(?=\p{Ll}|%[\da-fA-F]{2}))/u;
 function readWebSigns(name) {
   const places = [];
   let plain = '', last = 0;
@@ -185,7 +217,7 @@ function readWebSigns(name) {
       size += count * length;
       try { sign = decodeURIComponent(name.slice(index, index + size).replaceAll(`%${nested}`, '%')); } catch {
         size = length;
-        if (index && last !== index || !/[\dA-F]/.test(hex)) { if (!nested) continue; sign = '%'; size = 3; }
+        if (index && last !== index || !oldByte.test(name.slice(index + length - 2, index + length + 3))) { if (!nested) continue; sign = '%'; size = 3; }
       }
       if ([...sign].length > 1) continue;
     }
@@ -292,22 +324,28 @@ export function findEmails(source) {
 
 // ---- Web links ----
 
-const link = /https?:\/\/(?:(?!\]\(|[,;|]https?:\/\/)[^\s\x00-\x1f\x7f<>"'`\\“”„«»\u3001\u3002\u3008-\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]|'(?=[\p{L}\p{N}]))+/giu;
+const linkSign = String.raw`(?:(?!\]\(|[,;|]https?:\/\/|\)\*+https?:\/\/)[^\s\x00-\x1f\x7f<>"'\x60\\“”„«»\u3001\u3002\u3008-\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]|'(?=[\p{L}\p{N}]))`;
+const link = new RegExp(`https?:\\/\\/${linkSign}+`, 'giu');
 const partner = { ')': '(', ']': '[', '}': '{' };
 // Tells how many of the stars behind the link at a position end bold or slanted text that begins in front of it, as in "**see https://a.com/x**", at most 1000
 // characters before and in the same paragraph. Stars begin such text in front of a letter and end it behind one, by the rules of Markdown, but "*.txt" and
 // "a/*" begin none, and stars inside of a link are its own. In https://a.com/* the star behind the slash is one of the address, unless the text begins right at
 // the link or in the same line behind a space. The text is read once, so the positions have to come in order.
-const starsOrLink = /https?:\/\/[^\s*]*(?:\*+(?=\.?[\w/?&=#%-])[^\s*]+)*|\*+|\n(?:[^\S\n]*\n)?/gi, freeSign = /[\s\p{P}\p{S}]/u;
+const starsOrLink = new RegExp(String.raw`https?:\/\/(?:(?!\*)${linkSign})*(?:\*+(?=\.?[\w/?&=#%-])(?:(?!\*)${linkSign})+)*|\*+|\n(?:[^\S\n]*\n)?`, 'giu'), freeSign = /[\s\p{P}\p{S}]/u;
 function starReader(text) {
   let open = [], from = 0, line = 0, linkEnd = -1;
   return (at, count, behindSlash) => {
-    for (const { 0: part, index: offset } of text.slice(from, at).matchAll(starsOrLink)) {
-      const index = from + offset, end = index + part.length;
+    // The next link may be what ends the one in front of it.
+    for (const { 0: part, index: offset } of text.slice(from, at + 8).matchAll(starsOrLink)) {
+      let index = from + offset;
+      if (index >= at) break;
+      const end = index + part.length;
       if (part[0] === '\n') { line = end; if (part.length > 1) open = []; continue; }
       if (part[0] !== '*') { linkEnd = end; continue; }
+      // A star behind a backslash stands for itself.
+      if (text[index - 1] === '\\' && /(?<!\\)(?:\\\\)*\\$/.test(text.slice(Math.max(0, index - 50), index)) && ++index === end) continue;
       const left = text[index - 1] ?? ' ', right = text[end] ?? ' ', free = freeSign.test(left);
-      let size = part.length;
+      let size = end - index;
       if (/\S/.test(left) && (!free || freeSign.test(right))) while (open.length && open.at(-1).size <= size) size -= open.pop().size;
       if (size && index !== linkEnd && !/[\s./,;:)\]}]/.test(right) && (!freeSign.test(right) || free && !/[/.]/.test(left))) open.push({ index, end, size, free });
     }

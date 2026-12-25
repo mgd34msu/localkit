@@ -41,18 +41,24 @@ const ipv4 = new RegExp(`(?<![\\w]|\\d\\.)${IPV4}(?:(?=\\.([1-9]\\d{0,4})(?!\\w|
 // with a sure port, an arrow with an address behind it, "*.*" or another address with a port. The ">" of a tag, of a quoted line or of "a > 1.2.3.4.5" is no arrow.
 const SURE_PORT = '(?!(?:1?\\d?\\d|2[0-4]\\d|25[0-5])(?!\\d))\\d{3,5}(?!\\w|\\.\\d)';
 const surePort = new RegExp(`(?<![\\w.])${IPV4}\\.${SURE_PORT}`);
-const versionWord = /(?:\b(?:v|ver|release|build)|(?<!con|di|in|per|re)versions?)(?:\.?|[^<>\n]*>)[\s:="']*$/i, versionLine = /(?<!con|di|in|per|re)version|\b(?:release|build)/i;
+// "version 1.2.3.4.5" and <FileVersion>1.2.3.4.5. The arrow in "build-host.22 > 10.0.0.5.51234" ends no tag.
+const versionWord = /(?:(?:\b(?:v|ver|release|build)|(?<!con|di|in|per|re)versions?)\.?|<(?=[^<>\n]*(?:\b(?:ve?r?\b|release|build)|(?<!con|di|in|per|re)version))[a-z][^<>\n]*(?<![\s=-])>)[\s:="']*$/i, versionLine = /(?<!con|di|in|per|re)version|\b(?:release|build)/i;
 const netstatLine = /^\s*(?:tcp|udp)\d{0,2}\s+\d+\s+\d+\s/i;
-// An address, an address with a port, or the name of a computer with a port or a service, as tcpdump writes them
-const HOST = `(?:${IPV4}(?:\\.\\d{1,5})?(?!\\w|\\.\\d)|[\\da-f:]*:[\\da-f:]+(?:\\.\\d{1,5})?(?!\\w)|(?:[a-z\\d_-]+\\.)+(?:${SURE_PORT}|(?:https?|domain|ssh|ftp|smtp|submission|imaps?|pop3s?|ntp|snmp|mdns|telnet|ldaps?|bootp[cs]|rtsp|sip)\\b))`;
+// An address, an address with a port, or the name of a computer with a port or a service, as tcpdump writes them. A number up to 255 is a port behind
+// a letter: python3.11 and log4j-2.17 are versions.
+const HOST = `(?:${IPV4}(?:\\.\\d{1,5})?(?!\\w|\\.\\d)|[\\da-f:]*:[\\da-f:]+(?:\\.\\d{1,5})?(?!\\w)|(?:[a-z\\d_-]+\\.)+(?:${SURE_PORT}|(?:https?|http-alt|domain(?:-s)?|ssh|ftp(?:-data)?|smtps?|submissions?|imap2?|imaps|pop3s?|ntp|snmp|mdns|telnet|ldaps?|bootp[cs]|rtsp|sips?|postgresql|mysql|ms-sql-[sm]|ms-wbt-server|microsoft-ds|netbios-(?:ns|dgm|ssn)|redis|mongodb|amqps?|kerberos|nfs|sunrpc|syslog|tftp|x11)\\b)`
+  + '|(?:[a-z\\d_-]+\\.)*[a-z_](?:[a-z\\d_-]*[a-z])?\\.\\d{1,5}(?!\\w|\\.\\d))';
 const ARROW = '(?: ?(?:<?[-=]>|<[-=]|[→←↔]) ?| [<>] ?| ?[<>] )';
 const arrowBefore = new RegExp(`(?<![^\\s([])${HOST}${ARROW}$`, 'i'), arrowAfter = new RegExp(`^\\.\\d+${ARROW}${HOST}`, 'i');
 const pairBefore = new RegExp(`(?:(?<![\\w.])(${IPV4})|(?<!\\S)\\*)\\.\\d{1,5}\\s+$`), pairAfter = new RegExp(`^\\.\\d+\\s+(?:\\*\\.(?:\\*|\\d{1,5})(?!\\S)|(${IPV4})\\.\\d{1,5}(?!\\w|\\.\\d))`);
+// A line of tcpdump says what it is at its start or behind the receiver: "10:30:00 eth0 In IP a.80 > b.90: Flags [S]". There any name may stand beside the arrow.
+const packetStart = /^[\d\s:.-]*(?:\S+\s+(?:In|Out|[BMP])\s+)?IP\s+(?:\S+ > )?$/, packetEnd = /^\.\d+(?: > \S+)?: (?:Flags \[|(?:UDP|SCTP)\b|\[)/;
+const isPacket = (before, after) => (/\S > $/.test(before) || /^\.\d+ > \S/.test(after)) && (packetStart.test(before) || packetEnd.test(after));
 function isPort(text, start, end, port) {
   if (port > 65535) return false;
   const before = text.slice(Math.max(0, start - 200), start).replace(/^[^]*\n/, ''), after = text.slice(end, end + 200).split('\n', 1)[0], address = text.slice(start, end);
   if (versionWord.test(before)) return false;
-  if (port > 255 || /^(?:192\.168\.|127\.0\.0\.1$)/.test(address) || arrowBefore.test(before) || arrowAfter.test(after) || surePort.test(before) || surePort.test(after.slice(1 + String(port).length)) || netstatLine.test(before)) return true;
+  if (port > 255 || /^(?:192\.168\.|127\.0\.0\.1$)/.test(address) || arrowBefore.test(before) || arrowAfter.test(after) || isPacket(before, after) || surePort.test(before) || surePort.test(after.slice(1 + String(port).length)) || netstatLine.test(before)) return true;
   // "1.2.3.4.5 1.2.3.4.6" is a row of versions.
   return !versionLine.test(before) && [pairBefore.exec(before), pairAfter.exec(after)].some((pair) => pair && pair[1] !== address);
 }
@@ -179,6 +185,7 @@ export const TIME = '(?:[01]\\d|2[0-3])(?::[0-5]\\d(?::[0-5]\\d)?|\\.[0-5]\\d(?:
 const ANY_DAY = `(?:\\d{4}${ISO_DAY}|${SLASHED}|${DASHED})`;
 // The time behind a date written year first, with its zone. A date may be joined to it by "/" or "-".
 const WITH_TIME = '(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:[.,]\\d+)?)?(?:Z|[+-]\\d{2}(?::?\\d{2})?)?)';
+const LOCAL_DATE = `(?<![\\da-zà-ÿ]|\\d\\.)${LOCAL_DAY}${LOCAL_MONTH},?\\s+(?:del?\\s+)?${LOCAL_YEAR}(?:\\b|(?=r\\b))`;
 const date = new RegExp([
   `(?<!\\d)\\d{4}${ISO_DAY}(?!\\d)${clock(FRACTION)}?`,
   // A slash may join a date written year first, also one with a time, and one written otherwise: 2024-01-05/12/03/2026.
@@ -188,7 +195,7 @@ const date = new RegExp([
   `\\b${MONTH}\\s+${DAY}(?:st|nd|rd|th)?,?\\s+\\d{4}\\b`,
   `(?<!\\d)${DAY}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH},?\\s+\\d{4}\\b`,
   // "2024r." is short for the year in Polish.
-  `(?<![\\da-zà-ÿ]|\\d\\.)${LOCAL_DAY}${LOCAL_MONTH},?\\s+(?:del?\\s+)?${LOCAL_YEAR}(?:\\b|(?=r\\b))`,
+  LOCAL_DATE,
   // 24.12.2026 and 24. 12. 2026. With a year of two digits, 20.10.14 is more often the version of a program.
   `(?<![a-z\\d.])${DAY}\\.[ \\u00a0\\u202f]?(?:0?[1-9]|1[0-2])\\.[ \\u00a0\\u202f]?${USUAL_YEAR}(?!\\d|\\.\\d)`,
   // 2026/12/24 as in Japan and in log files, and 2026.12.24
@@ -196,15 +203,25 @@ const date = new RegExp([
   `(?<![a-z\\d.])${USUAL_YEAR}\\.(?:0[1-9]|1[0-2])\\.(?:0[1-9]|[12]\\d|3[01])(?!\\d|\\.\\d)`,
 ].join('|'), 'gi');
 // These short names are words of other languages too: "GTA 6 out 2026", "pick 3 set 2025 goals", "Ryzen 5 Gen 2024", "les 3 des 2024 candidats". Each stands
-// with the signs of its own languages: words in front of a date, and words or letters anywhere in the text.
+// with the signs of its own languages: words in front of a date or behind it, and words or letters anywhere in the text. foreign are words that show another one.
 const WORD = '(?<![\\p{L}\\p{M}\\d])', NO_WORD = '(?![\\p{L}\\p{M}])';
-const languageSigns = (before, words, letters) => ({ before: new RegExp(`${WORD}(?:${before})\\.?,?\\s+$`, 'iu'), anywhere: new RegExp(`${WORD}(?:${words})${NO_WORD}|[${letters}]`, 'u') });
-const ROMANCE = languageSigns('il|al|dal|del|nel|entro|em|dia|até|desde|lun(?:edì)?|mar(?:tedì)?|mer(?:coledì)?|gio(?:vedì)?|ven(?:erdì)?|sab(?:ato)?|dom(?:enica|ingo)?|seg(?:unda)?|ter(?:ça)?|qua(?:rta)?|qui(?:nta)?|sex(?:ta)?|sáb(?:ado)?|(?:segunda|terça|quarta|quinta|sexta)-feira',
+const FOREIGN = 'the|of|and|with|you|your|our|that|this|goals?|colou?rs?|wheels?|rims?|nuts?|bolts?|patterns?|rounds?|rifles?|gloss|balm|und|nicht|noch|ich|ist|wer|wir|auch|haben?|hat';
+const languageSigns = (before, behind, words, letters, foreign) => ({
+  before: new RegExp(`${WORD}(?:${before})\\.?,?\\s+$`, 'iu'), behind: new RegExp(`^\\.?,?\\s+(?:${behind})${NO_WORD}`, 'u'),
+  anywhere: new RegExp(`${WORD}(?:${words})${NO_WORD}|[${letters}]`, 'u'), foreign: new RegExp(`${WORD}(?:${FOREIGN}|${foreign})${NO_WORD}`, 'iu'),
+});
+const ROMANCE = languageSigns('il|al|dal|del|nel|entro|ed?|em|dia|até|desde|lun(?:edì)?|mar(?:tedì)?|mer(?:coledì)?|gio(?:vedì)?|ven(?:erdì)?|sab(?:ato)?|dom(?:enica|ingo)?|seg(?:unda)?|ter(?:ça)?|qua(?:rta)?|qui(?:nta)?|sex(?:ta)?|sáb(?:ado)?|(?:segunda|terça|quarta|quinta|sexta)-feira',
+  'alle|dalle|ore|às|al|dal|di|da|del|della|nel|ed?|con|presso|em|por|para|até|a\\s+\\p{Lu}[\\p{L}\\p{M}]*',
   '[Gg]ennaio|[Ff]ebbraio|[Mm]arzo|[Aa]prile|[Mm]aggio|[Gg]iugno|[Ll]uglio|[Aa]gosto|[Ss]ettembre|[Oo]ttobre|[Dd]icembre|[Jj]aneiro|[Ff]evereiro|[Mm]arço|[Aa]bril|[Mm]aio|[Jj]unho|[Jj]ulho|[Ss]etembro|[Oo]utubro|[Nn]ovembro|[Dd]ezembro|'
-  + '\\d{1,2}[º°]?\\s+(?:de\\s+)?(?:giu|ott|dic|fev|abr|ago|dez)\\.?,?\\s+(?:de\\s+)?\\d{4}|della|delle|dello|degli|dalla|nella|giorno|scadenza|sono|gli|una|uma|você|às|é|è|pelo|pela', 'ãõìòÃÕ');
-const POLISH = languageSigns('dnia|od|do|z|w', 'dnia|roku|godz|\\d{1,2}\\s+(?:sty|lut|kwi|maj|cze|wrz|paź|gru)\\.?\\s+\\d{4}', 'ąęłńśźżŁŚŹŻ');
-const NORDIC = languageSigns('den|til|fra|fre|man|tir|ons|tor|lør|søn', '[Dd]esember|ikke|og', 'øåØÅ');
+  + '\\d{1,2}[º°]?\\s+(?:de\\s+)?(?:[Gg]iu|[Oo]tt|[Dd]ic|[Ff]ev|[Aa]br|[Aa]go|[Dd]ez)\\.?,?\\s+(?:de\\s+)?\\d{4}|della|delle|dello|degli|dalla|nella|giorno|sono|gli|una|uma|você|às|é|è|pelo|pela|alle ore|hoje|foi|'
+  + '[Ss]caden[zç]a|[Rr]iunione|[Aa]ppuntamento|[Cc]onsegna|[Ff]attura|[Pp]agamento|[Bb]onifico|[Pp]relievo|[Aa]ddebito|[Aa]ccredito|[Vv]ersamento|[Ss]tipendio|[Aa]ffitto|[Cc]ompleanno|[Ii]ncontro|[Pp]artenza|[Aa]rrivo|[Ee]ntrega|[Vv]encimento|[Cc]omprado|[Rr]ecebido|[Ff]atura', 'ãõìòÃÕ',
+  'is|are|was|for|we|they|new|pick|top|die|der');
+const POLISH = languageSigns('dnia|od|do|z|w|we|i', 'roku|godz|o|i|w|we|na|do', 'dnia|roku|godz|\\d{1,2}\\s+(?:sty|lut|kwi|maj|cze|wrz|paź|gru)\\.?\\s+\\d{4}', 'ąęłńśźżŁŚŹŻ', 'is|are|was|for|die|der|das|es|sie');
+const NORDIC = languageSigns('den|til|fra|fre|man|tir|ons|tor|lør|søn', 'kl|klokken|og|i|til|fra|på', '[Dd]esember|ikke|og', 'øåØÅ', 'les|la|le|sur|une|pour|die|das|des');
 const WORD_MONTHS = { set: ROMANCE, out: ROMANCE, gen: ROMANCE, mag: ROMANCE, lug: ROMANCE, lip: POLISH, sie: POLISH, des: NORDIC };
+// These four are no words of English, so they count unless their line has a foreign word. "13 Gen 2024" beside the name of a device is its generation.
+const CLEAR_NAMES = /^(?:mag|lug|lip|sie)$/i;
+const device = /(?<!\p{L})(?:Intel|AMD|Ryzen|Core|Xeon|Epyc|Celeron|Pentium|[CG]PU|[RG]TX|SSD|NVMe|PCIe|RAM|DDR\d|i[3579]|iPad|iPhone|AirPods?|Apple|Lenovo|ThinkPad|Dell|XPS|Surface|Laptops?|Notebooks?|Tablets?|Kindle|Processors?|Prozessor)(?!\p{L})|\d ?[GT]B(?!\p{L})/iu;
 // The short name between a day and a year. A full stop behind it, "de" and "º" are no English. "10. Gen 2024" is German for a tenth generation.
 const wordMonth = /^\d{1,2}(?:(?:\.|er|o|:?e|:a)?\s*(gen)\.?|\s*(set|out|mag|lug|lip|sie|des)),?\s+(\d{4})$/i;
 // Nothing else stands with the date in its line, cell or brackets, except a time or a second date.
@@ -213,6 +230,35 @@ const aloneBefore = /(?:^|[\n\r\t,;|:("'«“[>/–-]|\d{4}\s+(?:a|al|e|do))\s*$
 // "vom" in German, and "Release: 24.12.2026" names a day.
 const versionBefore = /(?:(?<![\p{L}\p{N}])(?:ver|release|build|v(?!\.\s))|(?<!con|di|in|per|re)(?:versi(?:on(?:s|e|en)?|ón|e)|versão|wersja))(?:\.|[ _-](?:number|no\.?|nr\.?|is)|[^<>\n]{0,80}(?<!-)>)?[^\S\n]*[:=]?[^\S\n]*["'_/-]?$/iu;
 const releaseDay = /(?<![\p{L}\p{N}])release[^\S\n]*:[^\S\n]*$/iu;
+// What stands on the same line beside a date
+const besideDate = (text, index, end) => `${text.slice(Math.max(0, index - 80), index).replace(/^[^]*\n/, '')} | ${text.slice(end, end + 80).split('\n', 1)[0]}`;
+const localDate = new RegExp(LOCAL_DATE, 'gi');
+// Whether the dates of a text show one of these languages: by a word beside one of them, by a second one with another month or on another line, or by a second
+// date of this kind at the start of a line, as in the list of a bank.
+function hasLanguageDates(text, language) {
+  const months = new Set(), days = new Map(), firsts = new Set();
+  let line = 0, last = 0, starts = false;
+  for (const { 0: found, index } of text.matchAll(localDate)) {
+    if (text.slice(last, index).includes('\n')) line++;
+    last = index;
+    const isFirst = /(?:^|\n)[ \t]*$/.test(text.slice(Math.max(0, index - 20), index)), [, gen, other, year] = wordMonth.exec(found) ?? [], name = (gen ?? other ?? '').toLowerCase();
+    if (WORD_MONTHS[name] === language && year >= 1800) {
+      const end = index + found.length, beside = besideDate(text, index, end);
+      if (name === 'gen' && device.test(beside)) continue;
+      if (language.before.test(text.slice(Math.max(0, index - 30), index)) || language.behind.test(text.slice(end, end + 30))) return true;
+      if (!language.foreign.test(beside) || isFirst && language !== NORDIC) {
+        const day = days.get(name + year), known = months.size && !months.has(name) || day && day.line !== line && day.found !== found;
+        if (known) return true;
+        months.add(name);
+        if (!day) days.set(name + year, { line, found });
+        starts ||= isFirst;
+      }
+    } else if (name) continue;
+    if (isFirst) firsts.add(found);
+    if (starts && firsts.size > 1) return true;
+  }
+  return false;
+}
 function isDate(text, index, found, signs) {
   if (/^[\d.\s]+$/.test(found)) {
     const before = text.slice(Math.max(0, index - 120), index);
@@ -221,9 +267,11 @@ function isDate(text, index, found, signs) {
   const [, gen, other, year] = wordMonth.exec(found) ?? [], name = gen ?? other;
   if (!name) return true;
   if (year < 1800) return false;
-  const language = WORD_MONTHS[name.toLowerCase()], before = text.slice(Math.max(0, index - 30), index);
-  if (!/^\p{Lu}\p{Ll}/u.test(name) && aloneBefore.test(before) && aloneBehind.test(text.slice(index + found.length, index + found.length + 30)) || language.before.test(before)) return true;
-  if (!signs.has(language)) signs.set(language, language.anywhere.test(text));
+  const language = WORD_MONTHS[name.toLowerCase()], end = index + found.length, before = text.slice(Math.max(0, index - 30), index), behind = text.slice(end, end + 30);
+  if (language.before.test(before)) return true;
+  const beside = besideDate(text, index, end), isDevice = gen && device.test(beside);
+  if (aloneBefore.test(before) && aloneBehind.test(behind) && !isDevice && !(gen && /\.\s*\p{Lu}/u.test(found)) || language.behind.test(behind) && !isDevice || CLEAR_NAMES.test(name) && !language.foreign.test(beside)) return true;
+  if (!signs.has(language)) signs.set(language, language.anywhere.test(text) || hasLanguageDates(text, language));
   return signs.get(language);
 }
 export function findDates(text) {

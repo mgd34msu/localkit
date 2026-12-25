@@ -6,6 +6,7 @@ import { marked } from 'marked';
 import { splitFrontmatter } from '../../src/shared/frontmatter.js';
 import { datesToEvents } from '../../src/shared/ics.js';
 import { findPersonalData } from '../../src/shared/personal-data.js';
+import { readTimestamp } from '../../src/shared/timestamps.js';
 import { processorTime } from './processor-time.mjs';
 
 const texts = (found) => found.map(({ text }) => text);
@@ -331,10 +332,68 @@ test('names in program code behind the number of a line or a word are no IP addr
   ]);
 });
 
+test('names of computers such as build-host and any name beside the arrow of tcpdump leave the addresses there', () => {
+  compare(addresses, [
+    ...['10:30:00.123 IP build-host.example.com.22 > ', 'IP release.corp.com.443 > ', 'IP subversion.corp.com.3690 > ', 'IP v.example.com.443 > ', 'Build output -> ', 'build => ', 'a <b> build > '].map((before) => [`${before}10.0.0.5.51234: Flags [P.]`, '10.0.0.5']), ['build agent 10.0.0.1.5000 -> 10.0.0.2.443', '10.0.0.1', '10.0.0.2'],
+    ...['IP localhost.80 > 10.0.0.2.90: x', 'IP 10.0.0.2.80 > ws.lan.postgresql: x', 'IP 10.0.0.2.53 > router.lan.80: x', 'a.b.example.com.80 > 10.0.0.2.90: Flags', '10:30:00.1 IP 10.0.0.2.80 > ws: x', '2026-01-05 10:30:00.1 eth0  In  IP ws.80 > 10.0.0.2.90: x', '    web1.80 > 10.0.0.2.90: Flags [S]', '10.0.0.2.80 > web1.90: UDP, length 5', 'localhost.80 > 10.0.0.2.90'].map((text) => [text, '10.0.0.2']),
+    ...['foo > 1.2.3.4.5', 'python3.11 > 1.2.3.4.5', 'log4j-2.17 > 1.2.3.4.5', 'IP 1.2.3.4.5', 'x.y > 1.2.3.4.5', '<version x="1">10.2.0.4.5000', '<buildNumber>10.2.0.4.5000</buildNumber>', 'build 1.2.3.4.5000'].map((text) => [text]), ['<value>10.0.0.5.51234</value>', '10.0.0.5'],
+  ]);
+});
+
+test('one backslash in a string of JSON or of a program begins a written sign, whatever stands beside it', () => {
+  compare(mails, [
+    ...['{"text":"QQ \\u7ed912345@qq.com"}', '{"a":"Mail \\u2b5012345@qq.com"}', '{"t":"\\u260e12345@qq.com"}', '{"t":"QQ \\u516912345@qq.com"}'].map((text) => [text, '12345@qq.com']),
+    ...['{"text":"EMAIL\\u7ed9bob@x.com"}', '{"t":"MAIL\\u27a1bob@x.com"}', '{"t":"\\u5173bob@x.com"}', 'x = "EMAIL\\u7ed9bob@x.com";', 'f("EMAIL\\u7ed9bob@x.com")'].map((text) => [text, 'bob@x.com']),
+    ['{"user":"CORP\\u1234567@corp.com"}', 'u1234567@corp.com'], ['{"t":"QQ\\u516912345@qq.com"}', '12345@qq.com'],
+    // Fields of a log file, and accounts in JSON
+    ...['name="CORP\\ub1234@corp.com" ip=1', 'src_user="CORP\\ub1234@corp.com"', '{"user":"CORP\\\\ub1234@corp.com"}', 'locked ("CORP\\ub1234@corp.com")'].map((text) => [text, 'ub1234@corp.com']),
+  ]);
+  // Every sign that JSON.parse() reads
+  for (let code = 0x2010; code < 0xfffe; code += 61) if (!/[\p{L}\p{M}\p{N}\p{Cs}]/u.test(String.fromCharCode(code))) for (const [before, name] of [['QQ', '12345'], ['a ', 'bob'], ['EMAIL', 'eve']]) {
+    assert.deepEqual(mails(`{"t":"${before}\\u${code.toString(16).padStart(4, '0')}${name}@x.com"}`), [`${name}@x.com`]);
+  }
+});
+
+test('an account behind another text in quotation marks or in brackets at the start of a line keeps its first letter', () => {
+  compare(mails, [
+    ...['event="logon" "CORP\\nina@corp.com"', 'msg="login" "CORP\\nina@corp.com"', 'status: "ok" "CORP\\nina@corp.com"', 'level="info"\n"CORP\\nina@corp.com"', '"status": "ok" "CORP\\nina@corp.com"', '("CORP\\nina@corp.com") logged in', 'Members:\n("CORP\\nina@corp.com")', '("CORP\\nina@corp.com") is offline', '("CORP\\nina@corp.com"); try again'].map((text) => [text, 'nina@corp.com']),
+    ['event="a" "b" "CORP\\nina@corp.com" "CORP\\tim@corp.com"', 'nina@corp.com', 'tim@corp.com'], ['  ("CORP\\nina@corp.com", "CORP\\tim@corp.com") left', 'nina@corp.com', 'tim@corp.com'],
+    // Strings of programs
+    ...['const char *s = "a"\n  "NAME\\nbob@x.com"\n  "c";', 's = ("a"\n  "NAME\\nbob@x.com")', 'f(msg="a" "NAME\\nbob@x.com")', '{"k": "a" "NAME\\nbob@x.com"}', '$x = "a" . "NAME\\nbob@x.com";', 'x =\n  ("NAME\\nbob@x.com")', 'x = [\n  ("NAME\\nbob@x.com"),\n]', '(\n  "NAME\\nbob@x.com"\n)', '("NAME\\nbob@x.com" + x)', '("NAME\\nbob@x.com").strip()', 'f\n("NAME\\nbob@x.com");'].map((text) => [text, 'bob@x.com']),
+  ]);
+  assert.equal(redact('event="logon" "CORP\\nina@corp.com"\n("CORP\\tim@corp.com") logged in'), 'event="logon" "CORP\\[email]"\n("CORP\\[email]") logged in');
+});
+
+test('a % in front of a name that begins with letters from A to F is no written byte', () => {
+  compare(mails, [
+    ['%Admin@x.com', 'Admin@x.com'], ['%25Admin@x.com', 'Admin@x.com'], ['%ADMIN%@corp.com', 'ADMIN%@corp.com'], ['%ABEL@X.COM', 'ABEL@X.COM'], ['%BC12@x.com', 'BC12@x.com'], ['%Debbie@x.com', 'Debbie@x.com'],
+    ['%ABbob@x.com', 'bob@x.com'], ['%AB%20bob@x.com', 'bob@x.com'], ['%A0Bob@x.com', 'Bob@x.com'], ['%FCnal@x.com', '%FCnal@x.com'],
+  ]);
+  assert.equal(redact('%Admin@x.com'), '%[email]');
+});
+
+test('stars behind another link open bold text, and one behind a backslash opens none', () => {
+  compare(links, [
+    ...['<https://a.com/x>**https://b.com/y**', '<https://a.com/x>，**see https://b.com/y**', 'https://a.com/x。**https://b.com/y**', '"https://a.com/x"**https://b.com/y**', '[a](https://a.com/x)**https://b.com/y**'].map((text) => [text, 'https://a.com/x', 'https://b.com/y']),
+    ['\\*https://a.com/x*', 'https://a.com/x*'], ['\\\\*https://a.com/x*', 'https://a.com/x'], ['\\**https://a.com/x*', 'https://a.com/x'], ['**<https://a.com/x>** https://b.com/y**', 'https://a.com/x', 'https://b.com/y**'],
+  ]);
+});
+
+test('dates with short Italian, Portuguese, Polish and Norwegian names are found in statements, sentences and cells', () => {
+  compare(dates, [
+    ['13 Gen 2024  Bonifico 100,00\n15 Mag 2024  Prelievo 50,00\n3 Lug 2024  Stipendio 900,00\n9 Set 2024  Affitto 700,00', '13 Gen 2024', '15 Mag 2024', '3 Lug 2024', '9 Set 2024'],
+    // A second date: another month, another line, or another date at the start of a line
+    ['13 gen 2024 Aaa\n15 mag 2024 Bbb', '13 gen 2024', '15 mag 2024'], ['Aaa 9 set 2025 bbb 3 out 2025', '9 set 2025', '3 out 2025'], ['Aaa 13 Gen 2024 1\nBbb 15 Gen 2024 2', '13 Gen 2024', '15 Gen 2024'], ['13 Gen 2024 Aaa\n15 Nov 2024 Bbb', '13 Gen 2024', '15 Nov 2024'], ['3 Ago 2024 Aaa\n9 Set 2024 Bbb', '3 Ago 2024', '9 Set 2024'], ['3 Des 2024 Aaa\n15 Des 2024 Bbb', '3 Des 2024', '15 Des 2024'],
+    ...['Appuntamento 9 set 2025 alle 10', 'Scadenza 9 set 2025', 'Riunione 13 gen 2024 a Roma', 'Xyz 13 gen 2024 alle 10', 'Xyz 9 set 2025 às 10h', 'Xyz 9 set 2025 a Roma', '9 Set 2025', '13 Gen 2024 14:30', 'Conto;13 Gen 2024;100,00', '| 9 Set 2025 | x |', 'Xyz 5 mag 2024 klm', 'Xyz 5 Lug 2024 klm', 'Zakupy 5 Lip 2024 abc', 'Xyz 5 sie 2024 abc', '3 Des 2024', 'Conto;13 GEN 2024;100'].map((text) => [text, /\d+ \p{L}+ \d{4}/u.exec(text)[0]]),
+    ...['GTA 6 out 2026 and we pick 3 set 2025 goals', 'Core i7 (13 Gen 2024)', '13 Gen 2024 Intel laptop\n14 Gen 2024 Intel laptop', 'wer 5 mag 2024 noch', 'iPad\n10. Gen 2024', 'ich habe 5 sie 2024', 'the 3 lip 2024 colors', '5 lug 2019 wheels', 'Top 5 set 2025 goals for the team'].map((text) => [text]),
+  ]);
+  for (const [text, month] of [['9 Set 2025', 9], ['3 Out 2025', 10], ['13 Gen 2024 14:30', 1], ['5 Mag 2024', 5], ['5 Lug 2024', 7], ['5 Lip 2024', 7], ['5 SIE 2024', 8]]) assert.equal(readTimestamp(text).date.getMonth() + 1, month, text);
+});
+
 test('the search for addresses, links and numbers takes time in proportion to the length', () => {
   const units = [
-    [findEmails, ['a@b.1.1.', '关注@bob.smith@x.com', '"\\u0020a@b.co', '%25', '\\', 'a@b.co.csv ', 'a@b.co\\n', '"a(b,"C\\nd@x.co",', '"C\\nina@x.co ', '%20', '%E2%80%9C', '\\ub123', 'CORP\\ub1234@x.co ', '"C\\nd@x.co"\n', 'a@b.com_x.csv ', 'a (b, "C\\nd@x.co" ', 'a (', 'user_']], [findLinks, ['http://a.b/x*,', 'http://a.b/x*\n', '**a http://a.b/x**\n', '*', '\\', '\\/', 'http://a.b/\\u0026']],
-    [markdownLinks, ['[a](', '[a](<b>', '[a](b ', '(', '[a][b] ', '<a "', '&#1', '<a x=y', '[`a` &copy;](b) ', '---\n#']], [readDates, ['5 mai 2024 14', '5 mai 2024 um 14 Uhr - ', '3 set 2025 x ', 'Version 1.2.2024 ', '3 set 2025 – ']], [findDates, ['5. ', '24.12.', '2026/12/', '5. de ', '5       ']], [findNumbers, ['1,234,', '1.234.', '0,', '1']], [findIPs, ['10.0.0.1.443 > ', '10.0.0.1.70 1.2.3.4.9999 ', '[ab::cd]', 'a::', '1.2.3.4.5  *.*', '1.2.3.4.5->', '<version>1.2.3.4.5', 'a.a.', '12:DB::add ', '1:']],
+    [findEmails, ['a@b.1.1.', '关注@bob.smith@x.com', '"\\u0020a@b.co', '%25', '\\', 'a@b.co.csv ', 'a@b.co\\n', '"a(b,"C\\nd@x.co",', '"C\\nina@x.co ', '%20', '%E2%80%9C', '\\ub123', 'CORP\\ub1234@x.co ', '"C\\nd@x.co"\n', 'a@b.com_x.csv ', 'a (b, "C\\nd@x.co" ', 'a (', 'user_', '"a" "C\\nd@x.co" ', 'a="b" "C\\nd@x.co" ', '{"a":"C\\u7ed91a@x.co"} ', '("C\\nd@x.co") a\n', '%ABa']], [findLinks, ['http://a.b/x*,', 'http://a.b/x*\n', '**a http://a.b/x**\n', '*', '\\', '\\/', 'http://a.b/\\u0026', '\\*http://a.b/x*', '<http://a.b/x>**', '\\\\*']],
+    [markdownLinks, ['[a](', '[a](<b>', '[a](b ', '(', '[a][b] ', '<a "', '&#1', '<a x=y', '[`a` &copy;](b) ', '---\n#']], [readDates, ['5 mai 2024 14', '5 mai 2024 um 14 Uhr - ', '3 set 2025 x ', 'Version 1.2.2024 ', '3 set 2025 – ', '3 Set 2025 the x\n', '13 Gen 2024 GB ']], [findDates, ['5. ', '24.12.', '2026/12/', '5. de ', '5       ']], [findNumbers, ['1,234,', '1.234.', '0,', '1']], [findIPs, ['10.0.0.1.443 > ', '10.0.0.1.70 1.2.3.4.9999 ', '[ab::cd]', 'a::', '1.2.3.4.5  *.*', '1.2.3.4.5->', '<version>1.2.3.4.5', 'a.a.', '12:DB::add ', '1:', 'IP a.80 > 10.0.0.1.90: x\n', 'a.80 > ', '<build ']],
   ];
   const measure = (find, text) => { const start = processorTime(); find(text); return processorTime() - start; };
   for (const [find, rows] of units) for (const unit of rows) {

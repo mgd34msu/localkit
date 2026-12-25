@@ -109,4 +109,30 @@ export const checks = [
   check('extract-ips', 'leaves names in program code behind the number of a line', async (run, session) => {
     assert.deepEqual((await session.runTool('extract-ips', { input: 'grep a.rb:12:DB::add(x) at 5:DB::add Bad:DB::add\nfrom 2001:db8::1 and 10.0.0.1.443' })).table, [['2001:db8::1', '1'], ['10.0.0.1', '1']]);
   }),
+  check('extract-ips', 'finds the addresses beside computers named build-host or localhost', async (run, session) => {
+    const { table } = await session.runTool('extract-ips', { input: '10:30:00.123 IP build-host.example.com.22 > 10.0.0.5.51234: Flags [P.]\nbuild agent 10.0.0.1.5000 -> 10.0.0.2.443\nIP localhost.80 > 10.0.0.3.90: x\nfoo > 1.2.3.4.5' });
+    assert.deepEqual(table.map(([address]) => address), ['10.0.0.5', '10.0.0.1', '10.0.0.2', '10.0.0.3']);
+  }),
+  check('extract-emails', 'reads written signs in JSON in front of digits and behind capitals', async (run) => {
+    assert.equal(await run({ input: '{"text":"QQ \\u7ed912345@qq.com"}\n{"text":"EMAIL\\u7ed9bob@x.com"}\n{"user":"CORP\\\\ub1234@corp.com"}' }), '12345@qq.com\nbob@x.com\nub1234@corp.com');
+  }),
+  check('text-redactor', 'hides accounts whole behind another text, in brackets at the start of a line and behind %', async (run) => {
+    const input = 'event="logon" "CORP\\nina@corp.com"\n("CORP\\tim@corp.com") logged in\n%Admin@x.com';
+    assert.equal(await run({ input }), 'event="logon" "CORP\\[email]"\n("CORP\\[email]") logged in\n%[email]');
+    assert.equal(await run({ input }, 'extract-emails'), 'nina@corp.com\ntim@corp.com\nAdmin@x.com');
+  }),
+  check('extract-urls', 'leaves the stars of bold text directly behind another link', async (run, session) => {
+    const input = '<https://a.com/x>**https://b.com/y**\n\n\\*https://c.com/x*';
+    assert.equal(await run({ input }), 'https://a.com/x\nhttps://b.com/y\nhttps://c.com/x*');
+    const page = await session.openTool('text-suite');
+    await page.locator('textarea[data-editor]').first().fill(input);
+    await page.locator('[data-extract="urls"]').evaluate((button) => button.click());
+    assert.ok((await page.locator('[data-extract-out]').textContent()).split('\n').includes('https://b.com/y'));
+  }),
+  check('extract-dates', 'finds the dates of Italian and Portuguese statements', async (run, session) => {
+    assert.equal(await run({ input: '13 Gen 2024  Bonifico 100,00\n15 Mag 2024  Prelievo 50,00\n3 Lug 2024  Stipendio 900,00\n9 Set 2024  Affitto 700,00' }), '13 Gen 2024\n15 Mag 2024\n3 Lug 2024\n9 Set 2024');
+    assert.equal(await run({ input: 'Comprado 9 set 2025 e pago 3 out 2025' }), '9 set 2025\n3 out 2025');
+    assert.equal(await run({ input: 'GTA 6 out 2026\nThe board in Q3 set 2025 targets\nRyzen 5 Gen 2024\nIntel, 13 Gen 2024, 16GB\n24.12.2026' }), '24.12.2026');
+    assert.match((await session.runTool('timestamp-converter', { value: '9 Set 2025' })).stats['ISO 8601'], /^2025-09-0[89]T/);
+  }),
 ];
