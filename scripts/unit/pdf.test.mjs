@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { deflateSync } from 'node:zlib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { statedTexts } from '../../src/shared/pdf-erase.js';
 import { readOdt } from '../../src/shared/odt.js';
+import { pngState } from '../../src/shared/pdf-image.js';
 import { checkEnd, isCutOff } from '../../src/shared/pdf-open.js';
 import { openPdf } from '../../src/shared/pdf-pages.js';
 import { hasLetters, pageStrings, readPage, usualLetters } from '../../src/shared/pdf-reading.js';
 import { readRtf } from '../../src/shared/rtf.js';
 import { blocksForPDF, blocksMarkup, blocksText, blocksWords } from '../../src/shared/text-blocks.js';
-import { textStyles } from '../../src/shared/text-styles.js';
+import { textStyles, withoutMarks } from '../../src/shared/text-styles.js';
 import { pdfFile, textPdf } from '../verification/pdf-samples.mjs';
 import { scriptLines, scriptsText, stated, writtenPdf } from '../verification/pdf-script-samples.mjs';
 
@@ -96,7 +98,7 @@ test('a PDF for fast web view, or one that was changed later, has an end in its 
 // Texts as [text, style] with only the settings that are on.
 const shown = (styles, text) => styles.split(text).map(({ text, style }) => [text, Object.fromEntries(Object.entries(style).filter(([, value]) => value))]);
 const rtf = (source, styles) => readRtf(Buffer.from(`{\\rtf1\\ansi ${source}}`, 'latin1'), styles);
-const plainText = (blocks) => blocksText(blocks).trim();
+const plainText = (blocks) => withoutMarks(blocksText(blocks)).trim();
 
 test('RTF for a PDF: struck-out, raised, bold and linked text is marked, and counts and plain texts stay the same', () => {
   const source = String.raw`The price is {\strike 100} 80 Euro, x{\super 2}, H{\sub 2}O, {\b bold \i both\b0  one}{\ul line}{\uldb two}{\ulnone none}{\striked1 gone}{\b\plain not}.\par`;
@@ -108,7 +110,8 @@ test('RTF for a PDF: struck-out, raised, bold and linked text is marked, and cou
   assert.equal(struck, 2);
   const plain = rtf(source).blocks;
   assert.equal(plain[0].text, 'The price is 100 80 Euro, x2, H2O, bold both onelinetwononegonenot.');
-  for (const what of [blocksText, blocksWords, blocksMarkup]) assert.deepEqual(what(blocks), what(plain));
+  assert.equal(blocksWords(blocks), blocksWords(plain));
+  assert.equal(withoutMarks(blocksText(blocks)), blocksText(plain));
 });
 
 test('RTF for a PDF: raised letters as LibreOffice writes them, initials, characters in two parts, tabs, cells and footnotes', () => {
@@ -136,7 +139,59 @@ test('RTF for a PDF: links to addresses and places are kept, and links to other 
 });
 
 const { DOMParser } = createRequire(createRequire(import.meta.url).resolve('mammoth'))('@xmldom/xmldom');
-const names = [...['office', 'text', 'table', 'style', 'draw'].map((name) => [name, name]), ['svg', 'svg-compatible'], ['fo', 'xsl-fo-compatible']].map(([name, space]) => `xmlns:${name}="urn:oasis:names:tc:opendocument:xmlns:${space}:1.0"`).join(' ');
+const names = [...['office', 'text', 'table', 'style'].map((name) => [name, name]), ['draw', 'drawing'], ['svg', 'svg-compatible'], ['fo', 'xsl-fo-compatible']].map(([name, space]) => `xmlns:${name}="urn:oasis:names:tc:opendocument:xmlns:${space}:1.0"`).join(' ');
+const odt = (body, styles = '') => new DOMParser().parseFromString(`<office:document-content ${names} xmlns:xlink="http://www.w3.org/1999/xlink"><office:automatic-styles>${styles}</office:automatic-styles><office:body><office:text>${body}</office:text></office:body></office:document-content>`, 'text/xml');
+const link = (href, text = 'go') => `<text:p><text:a xlink:href="${href}">${text}</text:a></text:p>`;
+const footnote = '<text:note><text:note-body><text:p>note text</text:p></text:note-body></text:note>';
+// The texts of the blocks that each link leads to
+const ends = (blocks) => Object.fromEntries(blocks.flatMap(({ ids = [], text, rows }) => ids.map((id) => [id, rows ? 'table' : withoutMarks(text)])));
+
+test('ODT and RTF as text: the signs that choose the form of a Japanese character stay', () => {
+  const text = '\u845b\u{e0100}\u57ce\u5e02 \u845b\u57ce\u5e02', { blocks } = readOdt(odt(`<text:p>${text}</text:p>`));
+  assert.equal(blocksText(blocks), text + '\n');
+  assert.ok(blocksMarkup(blocks).includes(text));
+  const written = rtf(String.raw`\uc0 ` + Array.from({ length: text.length }, (_, i) => `\\u${text.charCodeAt(i) << 16 >> 16} `).join('') + String.raw`\par`).blocks;
+  assert.equal(blocksText(written), text + '\n');
+});
+
+test('ODT for a PDF: a bookmark belongs to the paragraph it stands in, not to a footnote or text box there', () => {
+  const read = (body) => ends(readOdt(odt(body), undefined, textStyles()).blocks);
+  const box = (text) => `<draw:frame><draw:text-box><text:p>${text}</text:p></draw:text-box></draw:frame>`, mark = (name) => `<text:bookmark-start text:name="${name}"/>`;
+  assert.deepEqual(read(`<text:h>${mark('a')}Chapter${footnote}</text:h><text:p>${mark('b')}${box('In it')}Beside</text:p>`), { a: 'Chapter[1]', b: 'Beside' });
+  assert.deepEqual(read(`<text:p>${mark('a')}${box('In it')}</text:p><text:p>Next</text:p>`), { a: 'In it' });
+  assert.deepEqual(read(`<text:p>${mark('a')}</text:p><text:p>Next</text:p><text:p>${mark('end')}</text:p>`), { a: 'Next', end: 'Next' });
+  assert.deepEqual(read(`<text:p>One<text:note><text:note-body><text:p>${mark('n')}small</text:p></text:note-body></text:note></text:p>`), { n: '[1] small' });
+});
+
+test('ODT and RTF for a PDF: links lead to headings, tables, sections and frames by name, and those that lead nowhere are counted', () => {
+  const head = (level, text) => `<text:h text:outline-level="${level}">${text}</text:h>`, styles = textStyles();
+  const wanted = ['Intro|outline', '2.Intro|outline', '1.1.Second part|outline', 'Second%20part%7Coutline', 'Sec|outline', '9.9.Second part|outline', 'With note|outline', 'Prices|table', 'Part|region', 'Box|frame'];
+  const { blocks, lost, links } = readOdt(odt(`${[...wanted, 'Nowhere|outline', 'gone'].map((name) => link('#' + name)).join('')}${link('../a.odt')}<text:p text:style-name="H"><text:a xlink:href="#hidden">x</text:a></text:p>${head(1, 'Intro')}${head(2, 'Second <text:span>part</text:span>')}${head(1, 'Intro')}${head(1, 'With note' + footnote)}
+<table:table table:name="Prices"><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell></table:table-row></table:table><text:section text:name="Part"><text:p>In the part</text:p></text:section><text:p><draw:frame draw:name="Box"><draw:text-box><text:p>In the box</text:p></draw:text-box></draw:frame>Beside</text:p>`,
+  '<style:style style:name="H" style:family="paragraph"><style:text-properties text:display="none"/></style:style>'), undefined, styles);
+  assert.deepEqual([lost, links], [2, 1]);
+  const at = (name) => blocks.findIndex(({ ids = [] }) => ids.includes(decodeURIComponent(name))), heads = blocks.flatMap(({ heading }, i) => (heading ? [i] : []));
+  assert.deepEqual(wanted.slice(0, 7).map((name) => heads.indexOf(at(name))), [0, 2, 1, 1, 1, 1, 3]);
+  const { 'Prices|table': table, 'Part|region': part, 'Box|frame': box } = ends(blocks);
+  assert.deepEqual([table, part, box], ['table', 'In the part', 'In the box']);
+  assert.deepEqual([styles.leads('#Prices|table'), styles.leads('#gone')], [true, false]);
+
+  const field = (address) => String.raw`{\field{\*\fldinst HYPERLINK "${address}"}{\fldrslt go {\b on}}}\par `;
+  const read = rtf(String.raw`${field('#Chapter one|outline')}${field('#2.1.Same|outline')}${field('#Prices|table')}${field('other.rtf')}{\field{\*\fldinst HYPERLINK "#gone"}{\fldrslt {\v go}}}\pard\outlinelevel0 Chapter one{\footnote note}\par\outlinelevel1 Same\par\outlinelevel0 Two\par\outlinelevel1 Same\par`, textStyles());
+  assert.deepEqual([read.lost, read.links], [1, 1]);
+  assert.deepEqual(read.blocks.flatMap(({ heading, ids }) => (heading ? [ids] : [])), [['Chapter one|outline'], undefined, undefined, ['2.1.Same|outline']]);
+  assert.equal('lost' in rtf('Text\\par'), false);
+});
+
+test('a PNG whose pixels cannot be unpacked from the start is known as damaged', async () => {
+  const chunk = (name, data) => { const size = Buffer.alloc(4); size.writeUInt32BE(data.length); return Buffer.concat([size, Buffer.from(name), data, Buffer.alloc(4)]); };
+  const head = Buffer.alloc(13), pixels = deflateSync(Buffer.from(Array.from({ length: 40 * 181 }, (_, i) => (i % 181 ? i * i * 31 % 65537 % 251 : 0))));
+  head.writeUInt32BE(60, 0); head.writeUInt32BE(40, 4); head.set([8, 2], 8);
+  const state = (at) => { const data = Buffer.from(pixels); if (at !== undefined) data[at] ^= 255; return pngState(Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head), chunk('IDAT', data), chunk('IEND', Buffer.alloc(0))])); };
+  // The last bytes are only a checksum.
+  assert.deepEqual([await state(), await state(0), await state(2), await state(pixels.length - 2)], ['whole', 'damaged', 'damaged', 'odd']);
+});
+
 test('ODT for a PDF: the formatting of styles, the styles they are based on, and links are marked', () => {
   const style = (name, look, parent = '', family = 'text') => `<style:style style:name="${name}" style:family="${family}" style:parent-style-name="${parent}"><style:text-properties ${look}/></style:style>`;
   const looks = [style('S', 'style:text-line-through-style="solid" style:text-line-through-type="single"'), style('S2', '', 'S'), style('Off', 'style:text-line-through-style="none" fo:font-weight="normal"'), style('B', 'fo:font-weight="bold"', '', 'paragraph'),

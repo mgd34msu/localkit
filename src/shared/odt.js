@@ -1,12 +1,13 @@
 // Reads the document inside an OpenDocument text file (.odt).
 //
 //   const { blocks, paragraphs, pictures, comments, deleted, hidden, struck, links } = readOdt(content, styles);   // blocks as in text-blocks.js
-//   const { blocks } = readOdt(content, styles, textStyles());   // their texts are marked, see text-styles.js
+//   const { blocks, lost } = readOdt(content, styles, textStyles());   // their texts are marked, see text-styles.js
 //
 // `content` and `styles` are the parsed content.xml and styles.xml; styles may be missing. Footnotes become [1] in the text
 // and are listed at the end. Text boxes follow their paragraph. `struck` counts pieces of
-// struck-out text, and `links` those links to other files that have no address in a PDF. No page access.
-import { bulletChar, cellText, symbolChar, symbolFont } from './text-blocks.js';
+// struck-out text, `links` those links to other files that have no address in a PDF, and `lost` the links to places that the
+// document does not have. No page access.
+import { bulletChar, cellText, connectLinks, endPlaces, symbolChar, symbolFont } from './text-blocks.js';
 import { linkTarget } from './text-styles.js';
 import { roman } from './word-lists.js';
 
@@ -107,9 +108,11 @@ export function readOdt(content, styles, marks) {
     const own = Object.keys(looks).map(name => [name, fromStyle(node, family, name)]).filter(([, value]) => value !== undefined);
     return own.length ? { ...outer, ...Object.fromEntries(own) } : outer;
   };
-  const linked = (node, outer) => {
-    const href = read(node, 'xlink:href'), link = linkTarget(href);
-    if (href && !link && !href.startsWith('#') && /\S/.test(node.textContent)) counts.links++;
+  const targets = [];
+  const linked = (node, outer, hidden) => {
+    const href = read(node, 'xlink:href'), link = linkTarget(href), seen = !hidden && /\S/.test(node.textContent);
+    if (seen && link.startsWith('#')) targets.push(link.slice(1));
+    if (seen && href && !link && !href.startsWith('#')) counts.links++;
     return link ? { ...outer, link } : outer;
   };
   const marked = (text, look) => (marks ? marks.mark(text, look) : text);
@@ -129,8 +132,17 @@ export function readOdt(content, styles, marks) {
   });
   const counts = { paragraphs: 0, pictures: 0, comments: 0, deleted: 0, hidden: 0, struck: 0, links: 0 };
   const notes = [], headings = [], listsById = new Map();
-  // `places` holds the names of the bookmarks since the last paragraph.
+  // `places` holds the names of the bookmarks since the last paragraph, and what else connectLinks() can find.
   let lastList = null, places = [];
+  const place = found => { if (marks) places.push(found); };
+  // Reads a text of its own: the document, a footnote or a text box. The places around it are not in it.
+  const ownText = read => {
+    const around = places;
+    places = [];
+    const blocks = read();
+    places = [...around, ...endPlaces(blocks, places)];
+    return blocks;
+  };
 
   // The text of a paragraph. White space in the file counts as one space; \x01, \x02 and \x03 stand for the spaces, tabs and
   // line breaks that are written as elements. `boxes` receives the blocks of text boxes. Hidden text can contain visible text.
@@ -146,17 +158,17 @@ export function readOdt(content, styles, marks) {
       const kind = kindOf(child);
       if (!kind || skipped.has(kind)) continue;
       if (kind === 'text:span') out += inline(child, boxes, isHidden(child, 'text', hidden), fromStyle(child, 'text', 'font') || font, lookOf(child, 'text', look));
-      else if (kind === 'text:a') out += inline(child, boxes, hidden, font, linked(child, lookOf(child, 'text', look)));
-      else if (kind === 'text:bookmark' || kind === 'text:bookmark-start') places.push(read(child, 'text:name'));
+      else if (kind === 'text:a') out += inline(child, boxes, hidden, font, linked(child, lookOf(child, 'text', look), hidden));
+      else if (kind === 'text:bookmark' || kind === 'text:bookmark-start') place(read(child, 'text:name'));
       else if (hidden && (/^text:(?:s|tab|line-break|note)$/.test(kind) || (kind.startsWith('draw:') && kind !== 'draw:a'))) { if (child.textContent.trim()) counts.hidden++; }
       else if (kind === 'text:s') out += '\x01'.repeat(Math.min(10000, whole(read(child, 'text:c'), 1)));
       else if (kind === 'text:tab') out += '\x02';
       else if (kind === 'text:line-break') out += '\x03';
       else if (kind === 'office:annotation') counts.comments++;
       else if (kind === 'text:note') {
-        const place = notes.push([]);
-        out += marked(`[${place}]`, { ...look, rise: 'super' });
-        notes[place - 1] = all(child, 'text:note-body').slice(0, 1).flatMap(body => walk(body));
+        const number = notes.push([]);
+        out += marked(`[${number}]`, { ...look, rise: 'super' });
+        notes[number - 1] = ownText(() => all(child, 'text:note-body').slice(0, 1).flatMap(body => walk(body)));
       } else if (kind === 'text:ruby') {
         const [base] = all(child, 'text:ruby-base'), [reading] = all(child, 'text:ruby-text');
         const above = reading ? inline(reading, boxes, hidden, font, look) : '';
@@ -169,15 +181,15 @@ export function readOdt(content, styles, marks) {
   const finish = text => text.replace(/[ \t\r\n]+/g, ' ').replace(/ ?([\x03]) ?/g, '$1').replace(/^ | $/g, '').replaceAll('\x01', ' ').replaceAll('\x02', '\t').replaceAll('\x03', '\n').replace(/^\n+/, '').trimEnd();
   // Text inside a drawing or a frame. One without text is a picture.
   function drawing(node) {
-    const inside = walk(node, true);
+    const inside = ownText(() => { place({ kind: 'frame', name: read(node, 'draw:name') }); return walk(node, true); });
     if (!inside.length) counts.pictures++;
     return inside;
   }
-  function paragraph(node, place) {
+  function paragraph(node, inList) {
     const heading = kindOf(node) === 'text:h' ? Math.max(1, Math.min(9, whole(read(node, 'text:outline-level'), 1))) : 0;
     if (hiddenByField(node)) { if (node.textContent.trim()) counts.hidden++; return []; }
     const boxes = [], text = finish(inline(node, boxes, isHidden(node, 'paragraph'), fromStyle(node, 'paragraph', 'font'), lookOf(node, 'paragraph', {})));
-    let { marker = '', level } = place;
+    let { marker = '', level } = inList;
     if (heading && level === undefined) {
       const levels = lists.get('outline');
       const plain = read(node, 'text:is-list-header') === 'true' || listOfParagraph(node) === '' || !text.trim();
@@ -188,11 +200,13 @@ export function readOdt(content, styles, marks) {
         if (levels[heading - 1]) marker = labelOf(levels, headings, heading - 1);
       }
     }
-    if (!text.trim()) return boxes;
-    counts.paragraphs++;
+    if (!text.trim() && !boxes.length) return boxes;
     const ids = places;
     places = [];
-    return [{ text, ...(heading ? { heading } : {}), ...(marker ? { marker } : {}), ...(level !== undefined && !heading ? { level } : {}), ...(marks && ids.length ? { ids } : {}) }, ...boxes];
+    if (!text.trim()) { if (ids.length) boxes[0].ids = [...ids, ...(boxes[0].ids || [])]; return boxes; }
+    counts.paragraphs++;
+    if (marks && heading) ids.push({ kind: 'outline', name: text, level: heading });
+    return [{ text, ...(heading ? { heading } : {}), ...(marker ? { marker } : {}), ...(level !== undefined && !heading ? { level } : {}), ...(ids.length ? { ids } : {}) }, ...boxes];
   }
   function list(node, level, outer) {
     const items = Array.from(node.childNodes).filter(child => ['text:list-item', 'text:list-header'].includes(kindOf(child)));
@@ -226,6 +240,7 @@ export function readOdt(content, styles, marks) {
   }
   function table(node) {
     const rows = [], ids = [];
+    place({ kind: 'table', name: read(node, 'table:name') });
     const visit = parent => {
       for (const child of Array.from(parent.childNodes)) {
         const kind = kindOf(child);
@@ -266,15 +281,16 @@ export function readOdt(content, styles, marks) {
       else if (kind === 'office:annotation') counts.comments++;
       else if (kind === 'text:section' && hiddenSection(node)) { if (node.textContent.trim()) counts.hidden++; }
       else if (kind.startsWith('draw:') && !drawn) blocks.push(...drawing(node));
+      else if (kind === 'text:section') { place({ kind: 'region', name: read(node, 'text:name') }); blocks.push(...walk(node, drawn)); }
       else blocks.push(...walk(node, drawn));
     }
     return blocks;
   }
-  const blocks = walk(all(content, 'office:text')[0] || content.documentElement);
+  const blocks = ownText(() => walk(all(content, 'office:text')[0] || content.documentElement));
   notes.forEach((found, i) => {
     const [first, ...rest] = found;
     if (!first || first.rows) blocks.push({ text: `[${i + 1}]` }, ...found);
     else blocks.push({ text: `[${i + 1}] ${[first.marker, first.text.trim()].filter(Boolean).join(' ')}`, ...(first.ids ? { ids: first.ids } : {}) }, ...rest);
   });
-  return { blocks, ...counts };
+  return { blocks, ...counts, ...(marks ? { lost: connectLinks(blocks, targets, marks) } : {}) };
 }

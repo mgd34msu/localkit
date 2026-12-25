@@ -130,17 +130,19 @@ async function documentText(document, indices, signal) {
   for (const index of indices) { signal?.throwIfAborted(); output.push(await getText(document, index)); }
   return output;
 }
-// What stands on top of a page: 'fields' of a form, or 'notes' such as a comment, a stamp or a line that was drawn on it.
-// A digital signature that nobody sees is a field without a size.
+// What stands on top of a page: 'fields' of a form, 'notes' such as a stamp or a line that was drawn on it, or 'comments',
+// of which the page shows an icon or a mark but not the text. A digital signature that nobody sees is a field without a
+// size. The flags 2 and 32 hide a field or a note.
+const COMMENTS = ['Text', 'FileAttachment', 'Sound', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Caret'];
 async function onTop(document, page) {
-  const seen = (await (await document.getPage(page)).getAnnotations()).filter(({ rect }) => rect[2] > rect[0] && rect[3] > rect[1]);
-  const kinds = new Set(seen.map(({ subtype }) => (subtype === 'Widget' ? 'fields' : ['Link', 'Popup'].includes(subtype) ? '' : 'notes')));
-  return ['fields', 'notes'].find(kind => kinds.has(kind));
+  const seen = (await (await document.getPage(page)).getAnnotations()).filter(({ rect, annotationFlags }) => rect[2] > rect[0] && rect[3] > rect[1] && !(annotationFlags & 34));
+  const kinds = new Set(seen.map(({ subtype }) => (subtype === 'Widget' ? 'fields' : ['Link', 'Popup'].includes(subtype) ? '' : COMMENTS.includes(subtype) ? 'comments' : 'notes')));
+  return ['fields', 'notes', 'comments'].find(kind => kinds.has(kind));
 }
 // Tells which pages show something but have no text to read. texts: [page number, text]; `name` where there are several files.
 async function noTextNote(document, texts, name = '') {
   await needPdfReading();
-  const empty = texts.filter(([, text]) => !text).map(([page]) => page), all = empty.length === texts.length, found = { drawn: [], fields: [], notes: [] };
+  const empty = texts.filter(([, text]) => !text).map(([page]) => page), all = empty.length === texts.length, found = { drawn: [], fields: [], notes: [], comments: [] };
   // A blank page is no scan. A file that only pdf.js can read does not tell.
   const origin = empty.length && await origins.get(document)?.().catch(() => null);
   let filled = '';
@@ -152,7 +154,8 @@ async function noTextNote(document, texts, name = '') {
   const sentence = text => text[0].toUpperCase() + text.slice(1), kinds = Object.entries(found).filter(([, pages]) => pages.length);
   const about = {
     fields: one => `What ${one ? 'it shows' : 'they show'} stands in form fields. PDF Form Inspector lists them with their values.`,
-    notes: one => `What ${one ? 'it shows' : 'they show'} was put on ${one ? 'it' : 'them'} later, such as a comment, a stamp or a drawing. OCR Studio can read text in ${one ? 'it' : 'them'}.`,
+    notes: one => `What ${one ? 'it shows' : 'they show'} was put on ${one ? 'it' : 'them'} later, such as a text, a stamp or a drawing. OCR Studio can read text in ${one ? 'it' : 'them'}.`,
+    comments: one => `${one ? 'It holds' : 'They hold'} only comments. A PDF reader opens their text.`,
   };
   if (all && empty.length && kinds.length < 2) {
     const one = texts.length === 1, start = `${sentence(one ? `page ${empty[0]}${name && ` of ${name}`}` : name || 'this PDF')} has no selectable text.`, [[kind] = []] = kinds;
@@ -327,14 +330,25 @@ function pdfColor(value, rgb) {
 const fieldTypes = [['Text', 'PDFTextField'], ['Checkbox', 'PDFCheckBox'], ['Dropdown', 'PDFDropdown'], ['Radio group', 'PDFRadioGroup'], ['List box', 'PDFOptionList'], ['Signature', 'PDFSignature'], ['Button', 'PDFButton']];
 const fieldType = (entry, pdfLib) => fieldTypes.find(([, name]) => entry instanceof pdfLib[name])?.[0] || 'Other';
 const quoted = (list, most = 20) => list.slice(0, most).map(item => `“${item}”`).join(', ') + (list.length > most ? ' …' : '');
-// What the boxes of a checkbox field stand for, as { name, label, state }, where `state` is what the box shows now. Boxes that are ticked together count once.
+// What the boxes of a checkbox field or a radio group stand for, as { name, label }. Boxes that are ticked together count once.
 function boxValues(entry, { PDFName, PDFArray }) {
   const { dict } = entry.acroField, shown = dict.lookup(PDFName.of('Opt')), found = [];
   for (const [i, widget] of entry.acroField.getWidgets().entries()) {
     const name = widget.getOnValue();
-    if (name && !found.some(box => box.name === name)) found.push({ name, state: widget.getAppearanceState(), label: (shown instanceof PDFArray && storedText(dict.context.lookup(shown.get(i)))) || name.decodeText() });
+    if (name && !found.some(box => box.name === name)) found.push({ name, label: (shown instanceof PDFArray && storedText(dict.context.lookup(shown.get(i)))) || name.decodeText() });
   }
   return found;
+}
+// What readers show as ticked in a checkbox field or a radio group, as labels. They follow the state of each box, and the
+// stored value only where a box has no state. LibreOffice can give a state another name than the one of its drawing.
+function tickedBoxes(entry, pdfLib) {
+  const off = pdfLib.PDFName.of('Off'), boxes = boxValues(entry, pdfLib), value = entry.acroField.getValue(), ticked = new Set();
+  const held = value instanceof pdfLib.PDFName && value !== off ? value : null;
+  for (const widget of entry.acroField.getWidgets()) {
+    const name = widget.getOnValue(), state = widget.getAppearanceState();
+    if (state ? state !== off : held && (held === name || boxes.length < 2)) ticked.add(boxes.find(box => box.name === name)?.label ?? (state || held).decodeText());
+  }
+  return [...ticked];
 }
 // The field with this name, or else the one whose name differs only in the spaces around it.
 const namedField = (fields, name) => fields.find(entry => entry.getName() === name) || (name.trim() ? fields.find(entry => entry.getName().trim() === name.trim()) : undefined);
@@ -460,9 +474,11 @@ async function annotate(document, indices, values, id, signal) {
     await drawOnView(page, ({ width, height }) => {
       const y = height - (values.y || 0);
       const x = values.x || 0;
+      // On a narrow page the usual texts stand nearer to its edges.
+      const margin = Math.min(36, width / 8), least = Math.min(10, margin);
       // Writes a text whose first line starts at x, y, or with `up` its last one. Lines end 36 points before the edge of the
-      // page. Only a word that does not fit before the edge itself is broken.
-      const rowsOf = (content, x, size) => face.wrap(content, Math.max(width - 36 - x, Math.min(face.widestWord(content, size), width - x), 1), size);
+      // page, or less on a narrow page. Only a word that does not fit before the edge itself is broken.
+      const rowsOf = (content, x, size) => face.wrap(content, Math.max(width - margin - x, Math.min(face.widestWord(content, size), width - x), 1), size);
       const write = (content, x, y, up = false, high = size) => {
         if (!content) return;
         const rows = rowsOf(content, x, high), leading = high * 1.2;
@@ -484,18 +500,18 @@ async function annotate(document, indices, values, id, signal) {
           face.draw(page, row, { x: width / 2 + along * cos - up * sin, y: height / 2 + along * sin + up * cos, size: fitted, angle: watermarkAngle, color: ink, opacity });
         });
       } else if (id === 'pdf-page-numbers' || id === 'pdf-bates') {
-        const stamp = stampOf(order), [, bottom, high] = linePlaces(height, size, [0, 1], { bottom: 21 }), fitted = face.shrink(stamp, width - 46, high, Math.min(1, high));
-        face.draw(page, stamp, { x: Math.max(10, width - 36 - face.width(stamp, fitted)), y: bottom, size: fitted, color: ink });
+        const stamp = stampOf(order), [, bottom, high] = linePlaces(height, size, [0, 1], { bottom: 21 }), fitted = face.shrink(stamp, width - margin - least, high, Math.min(1, high));
+        face.draw(page, stamp, { x: Math.max(least, width - margin - face.width(stamp, fitted)), y: bottom, size: fitted, color: ink });
       } else if (id === 'pdf-header-footer') {
         // Smaller letters can need fewer lines, so they are made smaller step by step.
         let high = size, top, bottom;
         for (let fits; ;) {
-          [top, bottom, fits] = linePlaces(height, high, [values.header, values.footer].map(content => (content ? rowsOf(content, 36, high).length : 0)), { top: 36 });
+          [top, bottom, fits] = linePlaces(height, high, [values.header, values.footer].map(content => (content ? rowsOf(content, margin, high).length : 0)), { top: 36 });
           if (fits === high) break;
           high = Math.max(fits, high * .95);
         }
-        write(values.header, 36, top, false, high);
-        write(values.footer, 36, bottom, true, high);
+        write(values.header, margin, top, false, high);
+        write(values.footer, margin, bottom, true, high);
       } else if (id === 'pdf-add-date') write(date, x, y - size);
       else if (illustration) {
         const scaled = illustration.scaleToFit(values.width || 180, values.height || 100);
@@ -506,7 +522,7 @@ async function annotate(document, indices, values, id, signal) {
       } else {
         if (values.action === 'Replace text') page.drawRectangle({ x, y: y - values.height, width: values.width, height: values.height, color: rgb(1, 1, 1) });
         if (signature) {
-          const wide = line => signature.widthOfTextAtSize(line, size), room = Math.max(1, width - 36 - x);
+          const wide = line => signature.widthOfTextAtSize(line, size), room = Math.max(1, width - margin - x);
           // As in write(), only a word that does not fit before the edge of the page is broken.
           const rows = breakTextIntoLines(splitLines(values.label).join('\n'), [' '], room, wide)
             .flatMap(line => (wide(line.trimEnd()) > Math.max(1, width - x) ? breakTextIntoLines(line.trimEnd(), [''], room, wide) : line));
@@ -1170,13 +1186,11 @@ tools['pdf-form-inspector'] = tool('List every AcroForm field in a PDF: name, ty
     let value = '', options = '';
     if (type === 'Text') value = storedText(entry.acroField.getValue());
     else if (type === 'Checkbox') {
-      const boxes = boxValues(entry, pdfLib), held = entry.acroField.getValue();
-      // LibreOffice ticks a box under another name than the one of its drawing. Readers show the tick.
-      const ticked = boxes.find(box => box.name === held) || (held !== pdfLib.PDFName.of('Off') && (boxes.find(box => box.state === held) || boxes.length < 2));
-      value = !ticked ? 'Unchecked' : boxes.length > 1 ? ticked.label : 'Checked';
+      const boxes = boxValues(entry, pdfLib), ticked = tickedBoxes(entry, pdfLib);
+      value = !ticked.length ? 'Unchecked' : boxes.length > 1 ? ticked.join(', ') : 'Checked';
       if (boxes.length > 1) options = boxes.map(box => box.label).join(', ');
     }
-    else if (type === 'Radio group') value = entry.getSelected() || '';
+    else if (type === 'Radio group') value = tickedBoxes(entry, pdfLib).join(', ');
     else if (type === 'Dropdown' || type === 'List box') value = entry.acroField.getValues().map(storedText).join(', ');
     if (['Dropdown', 'Radio group', 'List box'].includes(type)) options = entry.getOptions().join(', ');
     return { name: entry.getName(), type, value, options };
@@ -1441,12 +1455,13 @@ tools['crop-marks'] = tool('Add printer crop marks around each page. The sheet g
 });
 
 // Text or a PDF from the blocks that readOdt() or readRtf() found, with the textStyles() that has marked them for a PDF.
-async function documentResult(file, { blocks, stats = {}, note, preview, styles, struck, links }, { mode, docTitle, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, signal) {
+async function documentResult(file, { blocks, stats = {}, note, preview, styles, struck, links, lost }, { mode, docTitle, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, signal) {
   const name = basename(file.name), notes = [note];
   const result = { stats: { ...stats, Words: blocksWords(blocks) } };
   if (mode === 'PDF') {
     const [title, header, heading, watermark, footer] = [docTitle, headerText, name, watermarkText, footerText].map(text => withoutMarks(text || '').trim());
     if (links) notes.push(`${links === 1 ? '1 link to another file is' : links + ' links to other files are'} ordinary text in the PDF.`);
+    if (lost) notes.push(`${lost === 1 ? '1 link leads to a place that was not found in the document and is' : lost + ' links lead to places that were not found in the document and are'} ordinary text in the PDF.`);
     const bytes = await documentPDF([
       { type: 'heading', text: title || heading, size: 20 }, ...(header ? [{ type: 'muted', text: header }] : []), ...blocksForPDF(blocks),
     ], { paper: 'A4', title: title || heading, styles, brand: await brandFrom({ logoImage, watermarkImage, watermarkText: watermark, watermarkOpacity, footerText: footer, accent }, { paper: 'A4' }), warn: message => notes.push(message), signal });

@@ -120,6 +120,79 @@ export const checks = [
     },
   },
   {
+    tool: 'pdf-form-inspector', name: 'a box whose value and state differ is listed as readers show it',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      // [name, value, state, name of the drawing]
+      const boxes = [['noValue', '', '/Yes', 'Yes'], ['stateOff', '/Yes', '/Off', 'on'], ['textValue', '(Yes)', '/Yes', 'Yes'], ['valueOff', '/Off', '/Yes', 'Yes'], ['same', '/Yes', '/Off', 'Yes'], ['usual', '/Yes', '/Yes', 'Yes'], ['off', '/Off', '/Off', 'Yes']];
+      const button = (value, state, drawing, x) => `/Type /Annot /Subtype /Widget ${value && `/V ${value}`} /AS ${state} /AP << /N << /${drawing} 8 0 R /Off 9 0 R >> >> /Rect [${x} 100 ${x + 20} 120] /P 3 0 R /F 4`, at = (i) => 20 + i * 40;
+      const own = boxes.map((_, i) => `${20 + i} 0 R`).join(' '), radio = boxes.length;
+      const form = file('form.pdf', pdfFile({
+        1: `<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [${own} 40 0 R] /DA (/Helv 12 Tf 0 g) >> >>`, 2: '<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 600 200] >>',
+        3: `<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R /Annots [${own} 41 0 R 42 0 R] >>`, 4: ['<< >>', ''],
+        8: ['<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] >>', '0 0 20 20 re f'], 9: ['<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] >>', ''],
+        ...Object.fromEntries(boxes.map(([name, ...box], i) => [20 + i, `<< /FT /Btn /T (${name}) ${button(...box, at(i))} >>`])),
+        // The value of this group is the first button, and the second one is shown.
+        40: '<< /FT /Btn /Ff 49152 /T (choice) /V /one /Kids [41 0 R 42 0 R] >>', 41: `<< /Parent 40 0 R ${button('', '/Off', 'one', at(radio))} >>`, 42: `<< /Parent 40 0 R ${button('', '/two', 'two', at(radio + 1))} >>`,
+      }));
+      const page = render(form.buffer, 1), scale = page.width / 600;
+      const isTicked = (i) => page.pixels[(Math.round(90 * scale) * page.width + Math.round((at(i) + 10) * scale)) * 3] < 128;
+      const drawn = boxes.map(([name], i) => [name, isTicked(i) ? 'Checked' : 'Unchecked']);
+      assert.deepEqual(drawn.map(([, state]) => state), ['Checked', 'Unchecked', 'Checked', 'Checked', 'Unchecked', 'Checked', 'Unchecked']);
+      const { table } = await run(session, 'pdf-form-inspector', { files: form });
+      assert.deepEqual([isTicked(radio), isTicked(radio + 1)], [false, true]);
+      assert.deepEqual(table.map(([name, , value]) => [name, value]), [...drawn, ['choice', 'two']]);
+    },
+  },
+  {
+    tool: 'pdf-header-footer', name: 'headers, footers and page numbers stand on narrow pages, not beside them',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), sizes = [[612, 792], [30, 792], [100, 400]];
+      const pages = file('narrow.pdf', textPdf(sizes.map((size) => ({ content: '', size }))));
+      for (const [tool, values, words] of [['pdf-header-footer', { header: 'one two three four five six', footer: 'aa bb cc dd ee', size: 24 }, 11], ['pdf-page-numbers', {}, 1], ['pdf-bates', {}, 1]]) {
+        const { files, note } = await run(session, tool, { files: pages, ...values });
+        assert.equal(note, '', tool);
+        const found = execFileSync('pdftotext', ['-bbox', '-', '-'], { input: Buffer.from(files[0].bytes) }).toString().split('<page ').slice(1)
+          .map((page) => [...page.matchAll(/xMin="([\d.-]+)" yMin="[\d.-]+" xMax="([\d.-]+)"/g)].map(([, left, right]) => [Number(left), Number(right)]));
+        for (const [i, [width]] of sizes.entries()) {
+          assert.ok(found[i].length >= words, `${tool} on a page of ${width}: ${found[i].length} words`);
+          for (const [left, right] of found[i]) assert.ok(left >= 0 && right <= width && right - left > 1, `${tool} on a page of ${width}: ${left} to ${right}`);
+        }
+        // Wide pages keep their usual edge of half an inch.
+        assert.ok(tool === 'pdf-header-footer' ? Math.abs(found[0][0][0] - 36) < 1 : Math.abs(found[0][0][1] - 576) < 1, tool);
+      }
+    },
+  },
+  {
+    tool: 'odt-studio', name: 'links to headings by name and to a bookmark in a heading with a footnote lead there, others are named, and rare characters stay in the text',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), names = ['office', 'text', 'style'].map((name) => `xmlns:${name}="urn:oasis:names:tc:opendocument:xmlns:${name}:1.0"`).join(' ');
+      const written = async (body) => {
+        const writer = new ZipWriter(new Uint8ArrayWriter());
+        await writer.add('content.xml', new TextReader(`<office:document-content ${names} xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text>${body}</office:text></office:body></office:document-content>`), { useWebWorkers: false });
+        return file('a.odt', await writer.close(), 'application/vnd.oasis.opendocument.text');
+      };
+      // The pages that the links of a PDF lead to, and those on which a word stands
+      const ends = async (bytes, word) => {
+        const document = await PDFDocument.load(bytes), pages = document.getPages();
+        const links = pages.flatMap((page) => page.node.Annots()?.asArray().map((ref) => pages.findIndex((other) => other.ref === document.context.lookup(ref).lookup(PDFName.of('Dest')).get(0)) + 1) || []);
+        return [links, execFileSync('pdftotext', ['-', '-'], { input: Buffer.from(bytes) }).toString().split('\f').flatMap((text, i) => (text.includes(word) ? [i + 1] : []))];
+      };
+      const link = (name) => `<text:p><text:a xlink:href="#${name}">Go there</text:a></text:p>`, filler = '<text:p>filler</text:p>'.repeat(60);
+      const files = await written(`${link('1.Chapter one|outline')}${link('mark')}${link('Gone|outline')}${filler}<text:h text:outline-level="1"><text:bookmark-start text:name="mark"/>Chapter one<text:note><text:note-body><text:p>note text</text:p></text:note-body></text:note></text:h>${filler}`);
+      const made = await run(session, 'odt-studio', { files, mode: 'PDF' }), [links, pages] = await ends(made.files[0].bytes, 'Chapter one');
+      assert.deepEqual([pages.length, links], [1, [pages[0], pages[0]]]);
+      assert.ok(pages[0] > 1);
+      assert.equal(made.note, '1 link leads to a place that was not found in the document and is ordinary text in the PDF.');
+      const field = (name) => String.raw`{\field{\*\fldinst HYPERLINK "#${name}"}{\fldrslt Go there}}\par `;
+      const other = await run(session, 'rtf-converter', { files: file('a.rtf', String.raw`{\rtf1\ansi ${field('Chapter one|outline')}${field('Prices|table')}${'filler\\par '.repeat(60)}\pard\outlinelevel0 Chapter one\par}`, 'application/rtf'), mode: 'PDF' });
+      assert.deepEqual(await ends(other.files[0].bytes, 'Chapter one'), [[2], [2]]);
+      assert.equal(other.note, made.note);
+      const text = '\u845b\u{e0100}\u57ce\u5e02 \u845b\u57ce\u5e02', read = await run(session, 'odt-studio', { files: await written(`<text:p>${text}</text:p>`), mode: 'Text and preview' });
+      assert.equal(Buffer.from(read.files[0].bytes).toString(), text + '\n');
+    },
+  },
+  {
     tool: 'pdf-to-png', name: 'a PDF without its end opens in every tool, with the same note',
     async run({ open }) {
       const session = await open({ plainHttp: true }), whole = textPdf(['First sheet', 'Second sheet']);
@@ -211,8 +284,12 @@ export const checks = [
       assert.match(execFileSync('pdftotext', ['-', '-'], { input: field.buffer }).toString(), /Filled in name/);
       for (const [pdf, said] of [
         [field, 'Page 1 has no selectable text. What it shows stands in form fields. PDF Form Inspector lists them with their values.'],
-        [made(over('/Subtype /FreeText /Contents (Filled in name)')), 'Page 1 has no selectable text. What it shows was put on it later, such as a comment, a stamp or a drawing. OCR Studio can read text in it.'],
+        [made(over('/Subtype /FreeText /Contents (Filled in name)')), 'Page 1 has no selectable text. What it shows was put on it later, such as a text, a stamp or a drawing. OCR Studio can read text in it.'],
         [made(over(name), scan), 'Page 1 has no selectable text. It is probably a picture, such as a scan. OCR Studio can read it. PDF Form Inspector lists the form fields with their values.'],
+        // The page shows an icon of a sticky note, but not its text.
+        [made(over('/Subtype /Text /Contents (Read me)', '20 100 40 120')), 'Page 1 has no selectable text. It holds only comments. A PDF reader opens their text.'],
+        // Fields and notes can be hidden from every page or from the screen.
+        ...[2, 32].flatMap((flag) => [name, '/Subtype /FreeText /Contents (Filled in name)'].map((kind) => [made(over(kind).replace('/F 4', `/F ${flag}`)), 'Page 1 has no selectable text. It is blank.'])),
         // Nobody sees a link without a frame or a signature without a size.
         [made(over('/Subtype /Link /Border [0 0 0]')), 'Page 1 has no selectable text. It is blank.'], [made(over('/Subtype /Widget /FT /Sig /T (s)', '0 0 0 0')), 'Page 1 has no selectable text. It is blank.'],
       ]) assert.equal((await run(session, 'pdf-to-text', { files: pdf })).note, said);

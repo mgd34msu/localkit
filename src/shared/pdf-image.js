@@ -37,7 +37,23 @@ export function jpegEnds(bytes) {
   }
   return false;
 }
-// What is known about a PNG: 'cut off' when parts are missing, 'odd' when its pixels do not unpack cleanly, else 'whole'.
+// The number of bytes that come out of packed data before a mistake in it. What was unpacked from a piece together with the
+// mistake is lost, so the pieces are small at the start.
+async function unpackedBefore(blob, enough) {
+  const packed = new Uint8Array(await blob.arrayBuffer());
+  const stream = new DecompressionStream('deflate'), writer = stream.writable.getWriter(), reader = stream.readable.getReader();
+  let count = 0;
+  const reading = (async () => { for (let part; !(part = await reader.read()).done;) count += part.value.length; })().catch(() => {});
+  try {
+    for (let at = 0, step = 16; at < packed.length && count < enough; at += step, step = Math.min(step * 2, 65536)) await writer.write(packed.subarray(at, at + step));
+    if (count >= enough) { reader.cancel().catch(() => {}); return count; }
+    await writer.close();
+  } catch { /* The mistake */ }
+  await reading;
+  return count;
+}
+// What is known about a PNG: 'cut off' when parts are missing, 'damaged' when not even its first row of pixels can be
+// unpacked, 'odd' when its pixels do not unpack cleanly, else 'whole'. Firefox shows a damaged one as a black area.
 // pdf-lib never returns from a file that was cut off.
 export async function pngState(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), packed = [];
@@ -49,11 +65,16 @@ export async function pngState(bytes) {
     if (name === 0x49454e44) break;
     if (name === 0x49444154) packed.push(bytes.subarray(at + 8, at + 8 + size));
   }
+  if (!packed.length) return 'odd';
+  const pixels = new Blob(packed);
   try {
-    const reader = new Blob(packed).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+    const reader = pixels.stream().pipeThrough(new DecompressionStream('deflate')).getReader();
     while (!(await reader.read()).done);
-    return packed.length ? 'whole' : 'odd';
-  } catch { return 'odd'; }
+    return 'whole';
+  } catch {
+    const samples = { 2: 3, 4: 2, 6: 4 }[bytes[25]] || 1, row = bytes[28] ? 2 : 1 + Math.ceil(view.getUint32(16) * bytes[24] * samples / 8);
+    return await unpackedBefore(pixels, row) < row ? 'damaged' : 'odd';
+  }
 }
 // Whether an ICC profile describes sRGB, judged by its primaries and its curves, because names differ from program to program.
 function isSRGBProfile(profile) {
@@ -135,17 +156,24 @@ export async function pictureForPDF(blob, name, { keepProfile = false, room } = 
   const data = await blob.arrayBuffer(), bytes = new Uint8Array(data), kind = pictureKind(bytes);
   const unreadable = () => { throw new Error(`${name || 'The picture'} could not be read. Choose a PNG, JPEG, WebP, GIF, BMP or SVG picture.`); };
   const state = kind === 'image/png' ? await pngState(bytes) : kind && jpegOrientation(bytes) === 1 && jpegEnds(bytes) ? 'whole' : '';
-  if (state === 'cut off') unreadable();
+  if (state === 'cut off' || state === 'damaged') unreadable();
   const vector = !kind && (/svg/i.test(blob.type) || /^[^<]*<(?:\?xml|svg|!--|!doctype svg)/i.test(new TextDecoder().decode(bytes.subarray(0, 300))));
   // Browsers read a picture of this kind as UTF-8, whatever encoding it names.
   const { svgText, withViewBox } = vector ? await import('./svg.js') : {}, markup = vector && await svgText(blob);
   let url = URL.createObjectURL(vector ? new Blob([markup], { type: 'image/svg+xml' }) : blob);
   try {
-    const image = new Image();
-    image.src = url;
-    await image.decode().catch(unreadable);
+    const isCut = kind === 'image/jpeg' && !jpegEnds(bytes);
+    // Safari draws what is there of a cut-off JPEG, but decode() refuses the file.
+    const shown = async () => {
+      const image = new Image();
+      const loaded = isCut && new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; });
+      image.src = url;
+      await (loaded || image.decode()).catch(unreadable);
+      return image;
+    };
+    let image = await shown();
     // Browsers show a JPEG as far as it goes. The tool says what is missing.
-    if (kind === 'image/jpeg' && !jpegEnds(bytes)) {
+    if (isCut) {
       const { pictureNote, pictureOf } = await import('./pictures.js'), opened = await pictureOf(blob), note = pictureNote(opened);
       opened.close();
       if (note) rememberNote(blob, note);
@@ -156,8 +184,9 @@ export async function pictureForPDF(blob, name, { keepProfile = false, room } = 
       const drawing = withViewBox(markup, width, height);
       if (drawing !== markup) {
         URL.revokeObjectURL(url);
-        image.src = url = URL.createObjectURL(new Blob([drawing], { type: 'image/svg+xml' }));
-        await image.decode().catch(unreadable);
+        url = URL.createObjectURL(new Blob([drawing], { type: 'image/svg+xml' }));
+        // Firefox goes on drawing the first file of an element that gets another one.
+        image = await shown();
       }
     }
     const redraw = async () => {

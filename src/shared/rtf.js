@@ -1,14 +1,14 @@
 // Reads RTF files by the rules of the published format, version 1.9.1, as Word, LibreOffice, WordPad and TextEdit write them.
 //
 //   const { blocks, pictures, comments, deleted, hidden, struck, links, unread } = readRtf(bytes);   // blocks as in text-blocks.js
-//   const { blocks } = readRtf(bytes, textStyles());   // their texts are marked, see text-styles.js
+//   const { blocks, lost } = readRtf(bytes, textStyles());   // their texts are marked, see text-styles.js
 //
 // Text is stored as bytes in the character set of the current font, as \uN codes with a replacement for old programs, or as
 // words such as \rquote. Footnotes become [1] in the text and are listed at the end. Text boxes follow their paragraph.
-// `unread` lists character sets that cannot be read, `struck` counts pieces of struck-out text, and `links` those links to
-// other files that have no address in a PDF. No page access.
+// `unread` lists character sets that cannot be read, `struck` counts pieces of struck-out text, `links` those links to
+// other files that have no address in a PDF, and `lost` the links to places that the document does not have. No page access.
 import { bytesToBinary, isUtf8 } from './decode.js';
-import { bulletChar, cellText, symbolChar, symbolFont, trimmed } from './text-blocks.js';
+import { bulletChar, cellText, connectLinks, endPlaces, symbolChar, symbolFont, trimmed } from './text-blocks.js';
 import { linkTarget } from './text-styles.js';
 
 export const isRtf = bytes => /^(?:\xef\xbb\xbf)?\s*\{\s*\\rtf/.test(bytesToBinary(bytes.subarray(0, 200)));
@@ -49,7 +49,7 @@ const read = new Set('bkmkstart cs do dptxbxtext fldinst footnote moMath moMathP
 const underlines = 'ul uld uldash uldashd uldashdd uldb ulhwave ulldash ulth ulthd ulthdash ulthdashd ulthdashdd ulthldash ululdbwave ulw ulwave'.split(' ');
 // The settings of a run of letters. Styles do not count: programs repeat at the letters what their style says, and where
 // they do not, Word and LibreOffice show the letters without it.
-const unformatted = { bold: false, italic: false, rightBold: false, rightItalic: false, struck: false, twice: false, underline: false, rise: '', link: '' };
+const unformatted = { bold: false, italic: false, rightBold: false, rightItalic: false, struck: false, twice: false, underline: false, rise: '', link: '', leading: null };
 // What the code of a link leads to: HYPERLINK "address" \l "place" \o "tip"
 function linkOf(code) {
   const parts = /^\s*HYPERLINK\b([^]*)/i.exec(code);
@@ -67,6 +67,7 @@ export function readRtf(bytes, marks) {
   // Bytes above 127 that are not written as \'xx belong to the character set too, but some programs write UTF-8.
   const plainPage = /[\x80-\xff]/.test(source) && isUtf8(bytes) ? 65001 : 0;
   const fonts = new Map(), styles = new Map(), decoders = new Map(), unread = new Set(), notes = [];
+  const targets = [];
   const counts = { pictures: 0, comments: 0, deleted: 0, hidden: 0, struck: 0, links: 0 };
   let page = 1252, usualFont = 0, font, waiting = 0;
   // What a run of text belongs to: the document, a footnote or a text box.
@@ -130,6 +131,12 @@ export function readRtf(bytes, marks) {
     if (state.deleted) { counts.deleted++; return; }
     if (isHidden()) { if (text.trim()) counts.hidden++; return; }
     if ((state.struck || state.twice) && text.trim()) counts.struck++;
+    // A link counts once, with its first letters.
+    if (state.leading?.full && text.trim()) {
+      const { full, target } = state.leading;
+      state.leading.full = '';
+      if (target.startsWith('#')) targets.push(target.slice(1)); else if (!target && !full.startsWith('#')) counts.links++;
+    }
     if (marks) { const look = lookOf(state); if (context.looks.at(-1)?.look !== look) context.looks.push({ at: context.text.length, look }); }
     context.text += text;
   };
@@ -184,12 +191,14 @@ export function readRtf(bytes, marks) {
     const { context } = state;
     const text = trimmed(marked(context)).trimEnd(), marker = context.marker.replace(/\s+/g, ' ').trim(), { boxes, ids } = context;
     Object.assign(context, { text: '', looks: [], marker: '', boxes: [] });
-    if (!text.trim()) return boxes;
+    if (!text.trim() && !boxes.length) return boxes;
     context.ids = [];
+    if (!text.trim()) { if (ids.length) boxes[0].ids = [...ids, ...(boxes[0].ids || [])]; return boxes; }
     const heading = (state.outline ?? ofParagraph('outline') ?? -1) + 1, indent = Math.max(0, (state.left || 0) / 20);
+    if (marks && heading > 0 && heading < 10) ids.push({ kind: 'outline', name: text, level: heading });
     return [{
       text, ...(heading > 0 && heading < 10 ? { heading } : {}), ...(marker ? { marker } : {}),
-      ...(marker && !(heading > 0) ? { level: Math.min(8, state.depth || 0) } : {}), ...(indent ? { indent } : {}), ...(marks && ids.length ? { ids } : {}),
+      ...(marker && !(heading > 0) ? { level: Math.min(8, state.depth || 0) } : {}), ...(indent ? { indent } : {}), ...(ids.length ? { ids } : {}),
     }, ...boxes];
   };
   const endCell = level => {
@@ -252,6 +261,7 @@ export function readRtf(bytes, marks) {
     if (context !== outer.context) {
       Object.assign(state, { inTable: false, nested: 0 });
       endParagraph(); endTable();
+      outer.context.ids.push(...endPlaces(context.blocks, context.ids));
       if (state.opened === 'note') notes[state.note] = context.blocks; else outer.context.boxes.push(...context.blocks);
     }
     state = outer;
@@ -269,7 +279,7 @@ export function readRtf(bytes, marks) {
       fonts.set(value, font = { name: '' });
     },
     fcharset: value => { if (font && state.sink === 'font') font.charset = value; }, cpg: value => { if (font && state.sink === 'font') font.page = value; },
-    plain: () => Object.assign(state, { font: usualFont, letters: undefined, hidden: undefined, deleted: false, ...unformatted, link: state.link }),
+    plain: () => Object.assign(state, { font: usualFont, letters: undefined, hidden: undefined, deleted: false, ...unformatted, link: state.link, leading: state.leading }),
     v: value => { (state.sheet || state).hidden = value !== 0; }, deleted: value => { state.deleted = value !== 0; }, mvf: value => { state.deleted = value !== 0; },
     pard: () => Object.assign(state, { inTable: false, nested: 0, depth: 0, left: 0, style: undefined, outline: undefined, dropped: false }),
     b: value => { state.bold = value !== 0; }, ab: value => { state.rightBold = value !== 0; }, i: value => { state.italic = value !== 0; }, ai: value => { state.rightItalic = value !== 0; },
@@ -303,9 +313,7 @@ export function readRtf(bytes, marks) {
     field: () => { state.field = { code: '', outer: state.field }; }, fldinst: () => { if (state.field) state.sink = 'field'; else state.skip = true; },
     fldrslt() {
       const link = state.field && linkOf(state.field.code);
-      if (!link) return;
-      if (!link.target && !link.full.startsWith('#')) counts.links++;
-      state.link = link.target;
+      if (link) Object.assign(state, { link: link.target, leading: link });
     },
     bkmkstart: () => { if (marks) { state.context.ids.push(''); state.sink = 'place'; } else state.skip = true; },
     footnote: () => open('note'), shptxt: () => open('box'), dptxbxtext: () => open('box'),
@@ -377,12 +385,13 @@ export function readRtf(bytes, marks) {
   }
   while (stack.length) closeGroup();
   endParagraph(); endTable();
+  endPlaces(main.blocks, main.ids);
   notes.forEach((blocks, i) => {
     const [first, ...rest] = blocks;
     if (first?.rows || !first) main.blocks.push({ text: `[${i + 1}]` }, ...blocks);
     else main.blocks.push({ text: `[${i + 1}] ${first.text.trim()}`, ...(first.ids ? { ids: first.ids } : {}) }, ...rest);
   });
-  return { blocks: main.blocks, ...counts, unread: [...unread] };
+  return { blocks: main.blocks, ...counts, ...(marks ? { lost: connectLinks(main.blocks, targets, marks) } : {}), unread: [...unread] };
 
   // Fields that programs compute, for which the file holds no result: signs, such as SYMBOL 252 \f "Wingdings", and readings
   // above Japanese characters, such as EQ \* jc2 \o\al(\s\up 9(かんじ),漢字).

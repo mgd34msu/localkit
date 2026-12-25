@@ -4,8 +4,8 @@
 //                                              level its depth from 0, indent the distance from the left edge in points
 //   { rows: [[{ text, span }]] }               a table. span is the number of columns a cell covers
 //
-// Both can have `ids`, the names that links inside the document use for them. Only blocksForPDF() keeps the formatting of
-// texts that textStyles() of text-styles.js has marked. No page access.
+// Both can have `ids`, the names that links inside the document use for them. Texts that textStyles() of text-styles.js has
+// marked are for blocksForPDF() and blocksWords(). The others take the texts as they are. No page access.
 import { withoutMarks } from './text-styles.js';
 import { countWords } from './words.js';
 
@@ -40,7 +40,7 @@ export function blocksText(blocks) {
     out += text;
     before = block;
   }
-  return withoutMarks(out).replace(/^\n+/, '') + '\n';
+  return out.replace(/^\n+/, '') + '\n';
 }
 // The words themselves, without list numbers, for counting.
 export const blocksWords = blocks => countWords(withoutMarks(blocks.map(block => (isText(block) ? block.text : block.rows.flat().map(({ text }) => text).join(' '))).join(' ')));
@@ -72,7 +72,7 @@ export function blocksForPDF(blocks) {
   });
 }
 
-const escaped = text => withoutMarks(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const escaped = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 // A simple page for the preview.
 export function blocksMarkup(blocks) {
   const indents = listIndents(blocks);
@@ -85,6 +85,56 @@ export function blocksMarkup(blocks) {
     const indent = Math.max(indents.get(block) || 0, block.indent || 0);
     return `<p style="white-space:pre-wrap${indent ? `;padding-left:${Math.round(Math.min(indent, 240))}pt` : ''}">${text}</p>`;
   }).join('\n');
+}
+
+// ---- Links inside a document ----
+
+// Gives what is left in `ids`, the names of places behind the last paragraph of a text, to its last block. Returns the names
+// if there is no block.
+export function endPlaces(blocks, ids) {
+  const last = blocks.at(-1);
+  if (!last || !ids.length) return ids;
+  last.ids = [...(last.ids || []), ...ids];
+  return [];
+}
+const placeName = text => withoutMarks(text).replace(/\[\d+\]/g, '').replace(/\s+/g, ' ').trim();
+// Connects the links of a document with the blocks they lead to, and returns how many links lead nowhere. `targets` has the
+// target of each link without its "#". Most are names of bookmarks, which stand in `ids` of a block. LibreOffice also names
+// headings, tables, sections and frames: "1.2.Chapter|outline", "Prices|table", "Section1|region", "Frame1|frame". For these
+// a reader puts { kind, name, level } into `ids`, and here the targets take their place. The number is the position of the
+// heading, also where the document shows none, and the start of a heading is enough. `styles` are the textStyles().
+export function connectLinks(blocks, targets, styles) {
+  const known = new Map(), headings = [], position = [];
+  for (const place of blocks.flatMap(({ ids = [] }) => ids.filter(id => id.kind))) {
+    place.links = [];
+    place.name = placeName(place.name);
+    if (place.kind === 'outline') {
+      headings.push(place);
+      position[place.level - 1] = (position[place.level - 1] || 0) + 1;
+      position.length = place.level;
+      place.number = Array.from(position, count => `${count || 0}.`).join('');
+    }
+    const key = `${place.kind} ${place.name}`;
+    if (known.has(key)) known.get(key).push(place); else known.set(key, [place]);
+  }
+  for (const target of new Set(targets)) {
+    const [, stated, kind] = /^([^]*)\|(outline|table|region|frame)$/.exec(target) || [];
+    if (!kind) continue;
+    const name = placeName(stated), named = name => known.get(`${kind} ${name}`) || [];
+    let [found] = named(name);
+    if (!found && kind === 'outline') {
+      const [, number, text] = /^((?:\d+\.)*) ?([^]*)$/.exec(name);
+      if (text) found = named(text).find(place => place.number === number) || named(text)[0] || headings.find(place => place.name.startsWith(text));
+    }
+    found?.links.push(target);
+  }
+  for (const block of blocks) {
+    if (!block.ids) continue;
+    block.ids = block.ids.flatMap(id => id.links || [id]);
+    if (!block.ids.length) delete block.ids;
+  }
+  styles.places = new Set(blocks.flatMap(({ ids = [] }) => ids));
+  return targets.filter(target => !styles.leads('#' + target)).length;
 }
 
 // A sentence about the parts of a file that are not shown, or ''. counts: { pictures, comments, deleted, hidden }
