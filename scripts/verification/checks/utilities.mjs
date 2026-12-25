@@ -191,3 +191,53 @@ check('ascii-art', 'common signs are drawn, letters lose only their accent, and 
   assert.match(content, /É as E/);
   assert.match(content, /There is no drawing for 東/);
 });
+check('working-days', 'a further day or a range beside a full date is refused, and a number in a name is shown', async ({ open }) => {
+  const session = await open(), dates = { start: '2026-12-21', end: '2027-01-03' };
+  for (const [holidays, message] of [['2026-12-25, 28', /line 1: "28" is not a date/], ['2026-12-25, 28 December', /"28 December" is not a date/], ['2026-12-24 -> 2026-12-28', /each day of a range/], ['2026-12-24 (Thu) - 2026-12-28 (Mon)', /each day of a range/]]) {
+    assert.match((await session.runTool('working-days', { ...dates, holidays })).error || '', message, holidays);
+  }
+  const { stats, content } = await session.runTool('working-days', { ...dates, holidays: '2026-12-25 Day 2 of 3' });
+  assert.equal(stats.Weekdays, '9');
+  assert.match(content, /Read as names and not as further dates: "Day 2 of 3"\./);
+});
+check('ascii-art', 'a sign such as ≠ or an icon is not drawn as another sign or left out', async ({ open }) => {
+  const session = await open(), question = (await session.runTool('ascii-art', { input: 'A?B' })).text;
+  for (const sign of ['≠', '\uf8ff']) {
+    const { text, content } = await session.runTool('ascii-art', { input: `A${sign}B` });
+    assert.equal(text, question);
+    assert.ok(content.includes(`There is no drawing for ${sign}`));
+  }
+});
+check('oklch-converter', 'a hue of nearly 360 degrees is 0', async ({ open }) => {
+  const session = await open(), row = ({ table }, name) => table.find(([space]) => space === name)[1];
+  assert.equal(row(await session.runTool('oklch-converter', { color: '#ff0001' }), 'HSL'), '0, 100%, 50%');
+  // The hue of this one is 360.000 in OKLCH.
+  assert.match(row(await session.runTool('oklch-converter', { color: '#af2160' }), 'OKLCH'), / 0$/);
+  assert.match((await session.runTool('color-tools', { value: '#af2160' })).stats.OKLCH, / 0\.0\)$/);
+});
+check('svg-optimizer', 'a drawing that is cut off is refused when nothing is left, and otherwise named as damaged', async ({ open }) => {
+  const session = await open(), head = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">', square = '<path fill="red" d="M0 0h50v50H0z"/>';
+  for (const tool of ['svg-optimizer', 'svg-tools', 'svg-inspector']) {
+    assert.match((await session.runTool(tool, { input: head + '<rect width="50' })).error || '', /Nothing of this drawing could be read/, tool);
+    for (const values of [{ input: `${head}${square}<circle cx="50` }, { files: { name: 'cut.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(`${head}${square}<circle cx="50`) } }]) {
+      const { error, text, content } = await session.runTool(tool, values);
+      assert.equal(error, undefined);
+      assert.ok(text.includes('<path') && !text.includes('<circle'));
+      assert.match(content, /The SVG is cut off or damaged/, tool);
+    }
+  }
+  // Complete drawings, among them markup as pages have it
+  const bare = '<path d="M0 0h9v9z"/></svg>';
+  for (const input of [head + square + '</svg>', head + '</svg>', `<svg width="9">&nbsp;<use xlink:href="#a"/>${bare}`, `<p>One<br>two</p><svg width="9">${bare}<p>Three`, `<svg width="9">${bare}<svg width="8">${bare}`,
+    `<svg width=9 hidden><path fill=red d="M0 0h9v9z"></path></svg>`, `<br><svg width="9"><svg width="3">${bare}${bare}`, `<svg width="9"><foreignObject width="9" height="9"><div>One<br>two</div></foreignObject>${bare}`]) {
+    const { error, content } = await session.runTool('svg-tools', { input });
+    assert.equal(error, undefined, input);
+    assert.doesNotMatch(content, /cut off or damaged/, input);
+  }
+});
+check('ics-generator', 'the note about a repeating event has the present name of the time zone', async ({ open }) => {
+  const session = await open({ plainHttp: true, context: { timezoneId: 'Asia/Kolkata' } });
+  const { text, content } = await session.runTool('ics-generator', { repeat: 'Weekly' });
+  assert.match(content, /Repeats at 09:00 in the time zone Asia\/Kolkata, also after clock changes\./);
+  assert.match(text, /^TZID:Asia\/(?:Kolkata|Calcutta)\s*$/m);
+});

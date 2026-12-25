@@ -4,8 +4,11 @@ import { drawSmooth } from '../shared/canvas.js';
 import { removedNote } from '../shared/removed-notes.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
-let readSVG, shrinkSVG, svgText;
-const needSvg = async () => { ({ readSVG, shrinkSVG, svgText } = await import('../shared/svg.js')); };
+let parseDrawing, readSVG, shrinkSVG, svgText;
+const needSvg = async () => {
+  ({ readSVG, shrinkSVG, svgText } = await import('../shared/svg.js'));
+  ({ parseDrawing } = await import('../shared/pictures.js'));
+};
 
 export const tools = {};
 const num = (key, label, value, min = 0, max = 10000) => number(key, label, value, { min, max, step: 'any' });
@@ -32,6 +35,8 @@ const opacityOf = alpha => [100, 1000].map(steps => Math.round(alpha / 255 * ste
 const colorList = input => (input.match(/(?:[^\n,()]|\((?:[^\n()]|\([^\n()]*\))*\)|[()])+/g) || []).map(value => value.trim()).filter(Boolean);
 const notRead = names => names.length ? `Not read as a color: ${names.join(', ')}.` : '';
 const hex = values => '#' + asHex(values.map(value => Math.round(clamp(value, 0, 255))));
+// An angle rounded for display. 359.8 rounds to 360, which is 0.
+const degreesOf = (hue, places = 0) => (Number(hue.toFixed(places)) % 360).toFixed(places);
 function rgbToHSL([r, g, b]) {
   r /= 255; g /= 255; b /= 255;
   const max = Math.max(r, g, b), min = Math.min(r, g, b), diff = max - min;
@@ -67,7 +72,7 @@ tools['color-tools'] = tool('Pick a color or type one and get its HEX, RGB, HSL,
   const label = hex(alpha === 255 ? rgba.slice(0, 3) : rgba), clear = alpha === 255 ? '' : ` / ${opacityOf(alpha)}`;
   // Somebody who changed only the picker expects its color.
   const unused = source !== 'Picker' && value.trim() === '#d3f578' && picker !== '#d3f578';
-  return { ...unused && { note: `This is the color of the CSS color field. For ${picker} from the picker, set Use color from to Picker.` }, swatches: [label], stats: { HEX: label, RGB: `rgb(${r} ${g} ${b} / ${opacityOf(alpha)})`, HSL: `hsl(${h.toFixed(1)} ${(s * 100).toFixed(1)}% ${(l * 100).toFixed(1)}%${clear})`, HSV: `${h.toFixed(1)}° ${(max ? (max - min) / max * 100 : 0).toFixed(1)}% ${(max * 100).toFixed(1)}%`, OKLCH: `oklch(${(L * 100).toFixed(2)}% ${C.toFixed(4)} ${H.toFixed(1)}${clear})` } };
+  return { ...unused && { note: `This is the color of the CSS color field. For ${picker} from the picker, set Use color from to Picker.` }, swatches: [label], stats: { HEX: label, RGB: `rgb(${r} ${g} ${b} / ${opacityOf(alpha)})`, HSL: `hsl(${degreesOf(h, 1)} ${(s * 100).toFixed(1)}% ${(l * 100).toFixed(1)}%${clear})`, HSV: `${degreesOf(h, 1)}° ${(max ? (max - min) / max * 100 : 0).toFixed(1)}% ${(max * 100).toFixed(1)}%`, OKLCH: `oklch(${(L * 100).toFixed(2)}% ${C.toFixed(4)} ${degreesOf(H, 1)}${clear})` } };
 }, { auto: true, live: true });
 tools['palette-generator'] = tool('Build a palette with harmonies, tints or shades of a base color.', [color('base', 'Base color'), choice('mode', 'Harmony', ['Analogous', 'Complementary', 'Triadic', 'Tints', 'Shades', 'Monochrome'])], ({ base, mode }) => {
   const [h, s, l] = rgbToHSL(parseColor(base));
@@ -206,6 +211,22 @@ for (const [id, about] of Object.entries({
 }, { auto: true, live: true });
 
 const svgFields = [text('input', 'SVG markup', '', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">…</svg>'), files('.svg,image/svg+xml', false, 'Open SVG file')];
+// The first drawing in the markup of a page, written as a file has it: quotes around the value of
+// every attribute, and an end for tags such as <br>.
+function drawingIn(source) {
+  let start, open = 0;
+  for (const { 0: tag, 1: closing, 2: single, index } of source.matchAll(/<!--[\s\S]*?-->|<(\/?)svg(?![\w:.-])(?:"[^"]*"|'[^']*'|[^"'>])*?(\/?)>/gi)) {
+    if (tag.startsWith('<!')) continue;
+    start ??= index;
+    open += closing ? -1 : single ? 0 : 1;
+    if (open < 1) return source.slice(start, index + tag.length).replace(/<[a-z](?:"[^"]*"|'[^']*'|[^"'<>])*>/gi, part => part
+      .replace(/(\s)([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+))?(?=[\s/>])/g, (all, space, name, value = '""') => `${space}${name}=${/^["']/.test(value) ? value : `"${value}"`}`)
+      .replace(/^(<(?:br|hr|img|input|wbr|col)(?=[\s>])[^]*?)\s*>$/i, (all, inner) => inner.endsWith('/') ? all : inner + '/>'));
+  }
+  return '';
+}
+const isDamaged = source => !parseDrawing(source) && !parseDrawing(drawingIn(source));
+const drawn = 'path, rect, circle, ellipse, line, polyline, polygon, text, image, use';
 for (const [id, description] of [
   ['svg-tools', 'Open an SVG file or pasted code, see the drawing and save a copy cleaned of scripts.'],
   ['svg-optimizer', 'Minify an SVG file by removing markup that it does not need.'],
@@ -213,13 +234,14 @@ for (const [id, description] of [
 ]) tools[id] = tool(description, svgFields, async ({ input, files }) => {
   await needSvg();
   const original = files.length ? await svgText(files[0]) : input;
-  const clean = await readSVG(original);
+  const clean = await readSVG(original), damaged = isDamaged(original);
   const markup = id === 'svg-optimizer' ? await shrinkSVG(clean.markup) : clean.markup;
   const parsed = new DOMParser().parseFromString(markup, 'image/svg+xml');
   const root = parsed.documentElement;
+  if (damaged && !root.querySelector(drawn)) throw new Error('Nothing of this drawing could be read. The SVG is cut off or damaged.');
   const counts = new Map();
   for (const element of root.querySelectorAll('*')) counts.set(element.localName, (counts.get(element.localName) || 0) + 1);
-  return { stats: { Width: root.getAttribute('width') || '—', Height: root.getAttribute('height') || '—', ViewBox: root.getAttribute('viewBox') || '—', 'Output bytes': new Blob([markup]).size }, table: { headers: ['Element', 'Count'], rows: [...counts] }, note: removedNote(clean.removed), text: markup, files: [download('graphic.svg', markup, 'image/svg+xml')] };
+  return { stats: { Width: root.getAttribute('width') || '—', Height: root.getAttribute('height') || '—', ViewBox: root.getAttribute('viewBox') || '—', 'Output bytes': new Blob([markup]).size }, table: { headers: ['Element', 'Count'], rows: [...counts] }, note: [removedNote(clean.removed), damaged && 'The SVG is cut off or damaged, so a part of the drawing can be missing.'].filter(Boolean).join(' ') || undefined, text: markup, files: [download('graphic.svg', markup, 'image/svg+xml')] };
 });
 
 // Words with a meaning of their own in the animation property, which cannot name an animation.
@@ -288,11 +310,11 @@ tools['oklch-converter'] = tool('Convert a color to HEX, RGB, HSL, OKLCH, OKLab,
   const fmt = number => Math.round(number * 1000) / 1000;
   const rows = [
     ['HEX', hexValue], ['RGB', `${r}, ${g}, ${b}`], ['RGBA', rgba.join(', ')],
-    ['HSL', `${Math.round(hsl[0])}, ${Math.round(hsl[1] * 100)}%, ${Math.round(hsl[2] * 100)}%`],
-    ['OKLCH', `${fmt(L)} ${fmt(C)} ${Math.round(H)}`],
+    ['HSL', `${degreesOf(hsl[0])}, ${Math.round(hsl[1] * 100)}%, ${Math.round(hsl[2] * 100)}%`],
+    ['OKLCH', `${fmt(L)} ${fmt(C)} ${degreesOf(H)}`],
     ['OKLab', `${fmt(L)} ${fmt(a)} ${fmt(bAxis)}`],
     ['CIE Lab', `${fmt(labL)} ${fmt(labA)} ${fmt(labB)}`],
-    ['CIE LCH', `${fmt(labL)} ${fmt(lchC)} ${Math.round(lchH)}`],
+    ['CIE LCH', `${fmt(labL)} ${fmt(lchC)} ${degreesOf(lchH)}`],
     ['Display P3', p3.join(', ')],
   ];
   return { table: { headers: ['Space', 'Value'], rows }, swatches: [hexValue], stats: { Hex: hexValue, 'Alpha': rgba[3] ?? 255 } };

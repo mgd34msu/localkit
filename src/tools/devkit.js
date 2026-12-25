@@ -47,14 +47,19 @@ tools['ascii-art'] = tool('Draw text as block-letter banner art.', [
 ], async ({ input, mode }) => {
   const { characters } = await import('../shared/words.js');
   const plainer = new Map(), missing = new Set();
+  // Signs that only some fonts have get their number, because the note cannot show them everywhere.
+  const nameOf = character => /^[\p{Co}\p{Cn}\p{Cs}]/u.test(character) ? `${character} (U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')})` : character;
   const drawing = character => {
-    if (/^\s+$/.test(character)) return ' ';
-    if (/^\p{C}+$/u.test(character)) return '';
-    const upper = character.normalize('NFC').toUpperCase(), drawn = text => text && [...text].every(part => Object.hasOwn(FONT, part));
+    if (/^[^\S\ufeff]+$/.test(character)) return ' ';
+    // Control characters and those that no font shows, such as a soft hyphen
+    if (/^[\p{Cc}\p{DI}\ufff9-\ufffb]+$/u.test(character)) return '';
+    const upper = character.normalize('NFC').toUpperCase().replaceAll('ẞ', 'SS'), drawn = text => text && [...text].every(part => Object.hasOwn(FONT, part));
     if (drawn(upper)) return upper;
-    const plain = [...upper.normalize('NFD').replace(/\p{M}+/gu, '')].map(part => DRAWN_AS[part] ?? part).join('');
-    if (!drawn(plain)) { missing.add(character); return '?'; }
-    if (/\p{L}/u.test(character)) plainer.set(upper, plain);
+    // Only letters and digits stay the same without their marks: ≠ would become =.
+    const letter = /[\p{L}\p{N}]/u.test(character);
+    const plain = [...(letter ? upper.normalize('NFD').replace(/\p{M}+/gu, '') : upper)].map(part => DRAWN_AS[part] ?? part).join('');
+    if (!drawn(plain)) { missing.add(nameOf(character)); return '?'; }
+    if (letter) plainer.set(upper, plain);
     return plain;
   };
   const renderLine = line => {

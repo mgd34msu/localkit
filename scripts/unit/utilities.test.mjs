@@ -319,14 +319,24 @@ test('the logarithm of every number above 0 is calculated, in every base above 0
 test('holidays are read with commas, spaces and names, and a line that cannot be read is named', async () => {
   const days = async (holidays) => (await run('working-days', { start: '2026-12-21', end: '2027-01-03', holidays })).stats.Weekdays;
   assert.equal(await days(''), 10);
-  for (const holidays of ['2026-12-25\n2027-01-01', '2026-12-25, 2027-01-01', '2026-12-25; 2027-1-1', '2026-12-25 2027-01-01', '2026-12-25 Christmas\r\n\r\nNew Year 2027: 2027-01-01', '2026-12-25 Christmas, 2027-01-01 New Year', '2026-12-25 - 1st day of Christmas\n2027-01-01']) {
+  for (const holidays of ['2026-12-25\n2027-01-01', '2026-12-25, 2027-01-01', '2026-12-25; 2027-1-1', '2026-12-25 2027-01-01', '2026-12-25 Christmas\r\n\r\nNew Year 2027: 2027-01-01', '2026-12-25 Christmas, 2027-01-01 New Year', '2026-12-25 - 1st day of Christmas\n2027-01-01',
+    '1. 2026-12-25\n\n2. 2027-01-01', '1,2026-12-25,Christmas\n2,2027-01-01,New Year', 'Christmas - 2026-12-25, New Year - 2027-01-01', '2026-12-25T00:00:00+01:00 and 2027-01-01', '2026-12-25 December 25, 2027-01-01 (1er janvier)', '2026-12-25 (Fri), 2027-01-01 (Fri)', '- 2026-12-25 Covid-19 day\n- 2027-01-01 Day 2 of 3']) {
     assert.equal(await days(holidays), 8, holidays);
   }
   for (const [holidays, message] of [
     ['2026-12-25\nChristmas', /line 2: "Christmas" is not a date such as/], ['2026-12-25, 2026-02-30', /line 1: 2026-02-30 is not in the calendar/], ['2026-13-01', /2026-13-01 is not in the calendar/],
     ['2026-12-25, 01/01/2027', /line 1: "01\/01\/2027" is not a date/], ['2026-12-25, 1.1.2027', /"1\.1\.2027"/], ['2026-12-25, 1 January 2027', /"1 January 2027"/], ['2026-12-25, January 1, 2027', /"January 1, 2027"/],
     ['20261225', /"20261225"/], ['2026-12-24 - 2026-12-31', /each day of a range/], ['2026-12-24 to 2026-12-31', /each day of a range/],
+    // A further day beside a full date
+    ...[[', 28'], [' 28'], [', 28 December', '28 December'], [', Dec 28', 'Dec 28'], ['/28'], [' - 28'], ['-28'], [' -> 28'], [' Christmas, 28'], [' and 28'], [', Mon 28'], [', 28, 29'], [', the 28th', '28th'], [', 28. Dezember', '28. Dezember'], [', 28 décembre', '28 décembre'], [', 28 de diciembre', '28 de diciembre'], [', 28-Dec', '28-Dec'], [', 12月28日', '12月28']].map(([more, named = '28']) => ['2026-12-25' + more, new RegExp(`"${named}" is not a date`)]),
+    ['24, 2026-12-25', /"24" is not a date/], ['2026-07-03 4th of July', /"4th of July" is not a date/],
+    // Other ways to write a range
+    ...['2026-12-24 -> 2026-12-28', '2026-12-24 → 2026-12-28', '2026-12-24 bis 2026-12-28', '2026-12-24 through to 2026-12-28', '2026-12-24 (Thu) - 2026-12-28 (Mon)', '2026-12-24, Thursday – 2026-12-28, Monday', '2026-12-24 Thu to Mon 2026-12-28', '2026-12-24 Break - 2026-12-28', '2026-12-24/2026-12-28', '2026-12-24T00:00 - 2026-12-28T00:00', 'between 2026-12-24 and 2026-12-28', '2026-12-24 until 28', '2026-12-24 until Monday', 'from 2026-12-24'].map(holidays => [holidays, /each day of a range/]),
   ]) await assert.rejects(days(holidays), (error) => message.test(error.message) && error.message.startsWith('Holiday dates, line '), holidays);
+  // A number that stays in a name could be meant as a day, so a note shows it.
+  const note = async (holidays) => (await run('working-days', { start: '2026-12-21', end: '2027-01-03', holidays })).note;
+  assert.equal(await note('2026-12-25 Day 2 of 3\n2027-01-01 New Year 2027'), 'Read as names and not as further dates: "Day 2 of 3".');
+  assert.equal(await note('2026-07-04 4th of July\n2026-12-25T00:00:00Z Christmas'), undefined);
   await assert.rejects(run('working-days', { start: '2026-02-30' }), /^Error: Start date: enter a valid calendar date/);
   await assert.rejects(run('date-difference', { end: '' }), /^Error: End date: enter a valid calendar date/);
 });
@@ -381,4 +391,13 @@ test('the banner draws common signs and letters with accents, and names what it 
   const missing = await banner('A東👩‍👩‍👧東');
   assert.equal(missing.text, (await banner('A???')).text);
   assert.match(missing.note, /no drawing for 東, 👩‍👩‍👧\./);
+  assert.deepEqual(await banner('ẞ'), await banner('ß'));
+  assert.equal((await banner('1\ufe0f\u20e3')).text, (await banner('1')).text);
+  // Signs whose meaning depends on their mark, and characters that only some fonts have
+  for (const [sign, name] of [['≠', '≠'], ['=\u0338', '=\u0338'], ['≮', '≮'], ['\uf8ff', '\uf8ff (U+F8FF)'], ['\u{f0001}', '\u{f0001} (U+F0001)'], ['\u0378', '\u0378 (U+0378)'], ['\ud83d', '\ud83d (U+D83D)']]) {
+    const { text, note } = await banner(`A${sign}B`);
+    assert.equal(text, (await banner('A?B')).text, name);
+    assert.equal(note, `There is no drawing for ${name}. A question mark stands for each.`);
+  }
+  for (const hidden of ['\0', '\x07', '\u200b', '\ufeff', '\u202e']) assert.deepEqual(await banner(`A${hidden}B`), await banner('AB'));
 });

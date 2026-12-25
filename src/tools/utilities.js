@@ -286,40 +286,22 @@ const dateOnly = (value, label) => {
   if (Number.isNaN(+date) || date.toISOString().slice(0, 10) !== value) throw new Error(`${label}: enter a valid calendar date, such as 2026-01-31.`);
   return date;
 };
-// Reads dates such as 2026-12-25, several to a line if wanted and with names beside them. Returns their times in UTC.
-function readHolidays(input) {
-  const found = [], isoDate = /(?<!\d)(\d{4})-(\d\d?)-(\d\d?)(?!\d)/g;
-  input.split(/\r\n?|\n/).forEach((text, i) => {
-    if (!text.trim()) return;
-    const wrong = message => new Error(`Holiday dates, line ${i + 1}: ${message}`);
-    const beside = text.replace(isoDate, '\n').split('\n');
-    if (beside.slice(1, -1).some(between => /^\s*(?:[-–—/~]|\.{2,}|…|to|until|till|through)\s*$/i.test(between))) throw wrong('write each day of a range as a date of its own.');
-    // A date in another form is no name of a holiday, and would not be counted.
-    const other = beside.map(name => /\d+[-/.]\d+(?:[-/.]\d+)?|\d{6,}|\d{1,2}(?:\.|st|nd|rd|th)? \p{L}+\.?,? \d{4}|\p{L}+\.? \d{1,2}(?:st|nd|rd|th)?,? \d{4}/u.exec(name)?.[0]).find(Boolean);
-    if (other || beside.length < 2) throw wrong(`"${(other || text.trim()).slice(0, 60)}" is not a date such as 2026-12-25.`);
-    for (const [typed, ...parts] of text.matchAll(isoDate)) {
-      const [year, month, day] = parts, date = new Date(`${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}T00:00:00Z`);
-      if (Number.isNaN(+date) || date.getUTCDate() !== Number(day)) throw wrong(`${typed} is not in the calendar.`);
-      found.push(+date);
-    }
-  });
-  return found;
-}
 const dateRange = [dateField('start', 'Start date', '2026-01-01'), todayField('end', 'End date')];
 tools['date-difference'] = tool('Count the days and weeks between two dates.', dateRange, ({ start, end }) => {
   const diff = (dateOnly(end, 'End date') - dateOnly(start, 'Start date')) / dayMs;
   return stats({ Days: diff, Weeks: diff / 7 });
 }, { auto: true, live: true });
-tools['working-days'] = tool('Count the business days between two dates, without weekends and optionally without holidays.', [...dateRange, text('holidays', 'Holiday dates, one per line', '', '2026-12-25 Christmas')], ({ start, end, holidays }) => {
+tools['working-days'] = tool('Count the business days between two dates, without weekends and optionally without holidays.', [...dateRange, text('holidays', 'Holiday dates, one per line', '', '2026-12-25 Christmas')], async ({ start, end, holidays }) => {
   let cursor = +dateOnly(start, 'Start date'), limit = +dateOnly(end, 'End date');
   if (cursor > limit || (limit - cursor) / dayMs > 100000) throw new Error('Enter an ordered date range under 100,000 days.');
-  const skip = new Set(readHolidays(holidays));
+  const { readHolidays } = await import('../shared/holidays.js');
+  const { times, note } = readHolidays(holidays), skip = new Set(times);
   let count = 0;
   for (; cursor <= limit; cursor += dayMs) {
     const weekday = new Date(cursor).getUTCDay();
     if (weekday !== 0 && weekday !== 6 && !skip.has(cursor)) count++;
   }
-  return stats({ Weekdays: count });
+  return { ...stats({ Weekdays: count }), ...note && { note } };
 });
 tools['add-days'] = tool('Find the date a number of days after or before a given date.', [todayField('start', 'Start date'), integer('days', 'Days', 30, -100000, 100000)], ({ start, days }) => {
   const date = new Date(+dateOnly(start, 'Start date') + days * dayMs).toISOString();
@@ -703,7 +685,8 @@ tools['ics-generator'] = tool('Create an .ics event file for Google Calendar, Ou
   const ics = writeCalendar([{ title, start: times[0], end: times[1], zone, repeat: repeat === 'None' ? '' : repeat.toUpperCase(), location, description }]);
   const day = Number(start.trim().slice(8, 10));
   const notes = [
-    ...(repeat !== 'None' && !allDay ? [`Repeats at ${start.trim().slice(11, 16)} in the time zone ${zone}, also after clock changes.`] : []),
+    // The file keeps the name that the browser gives, because calendar programs know the older names for longer.
+    ...(repeat !== 'None' && !allDay ? [`Repeats at ${start.trim().slice(11, 16)} in the time zone ${currentZone(zone)}, also after clock changes.`] : []),
     ...(repeat === 'Monthly' && day > 28 ? [`Calendar programs skip months without a day ${day}.`] : []),
     ...(repeat === 'Yearly' && start.trim().slice(5, 10) === '02-29' ? ['Calendar programs show this event in leap years only.'] : []),
   ];
