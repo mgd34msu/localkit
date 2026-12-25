@@ -1,7 +1,6 @@
 // The programs that test LocalKit: what they do when a copy, a program or a server does not behave.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -301,9 +300,10 @@ test('NaN, undefined and [object Object] are found in every value that a tool sh
     { text: 'NaN' }, { text: 'Total NaN kg' }, { text: 'First\nNaN' }, { text: 'Result: undefined' }, { text: 'a [object Object]' },
     { stats: { BMI: 'NaN', Category: 'Normal' }, content: 'BMINaNCategoryNormal' }, { stats: { Name: 'undefined' } }, { stats: { undefined: '1' } },
     { table: [['a', '1'], ['b', 'NaN%']] }, { headers: ['undefined'], table: [['1']] }, { note: 'Saved as undefined.' }, { html: '<b>NaN</b>' }, { error: 'undefined is not a file' },
+    { text: '$NaN' }, { text: '-$NaN' }, { stats: { Total: '$NaN' }, content: 'Total$NaN' }, { stats: { Time: 'NaNh NaNm' } }, { text: 'width: NaNpx' }, { table: [['NaNMB']] }, { note: '3 files, NaNMbps' }, { text: 'height: undefinedpx' },
   ];
   for (const change of wrong) assert.match(String(await accepts('no-tool', change)), /^Shows "(NaN|undefined|\[object Object\])" in /, JSON.stringify(change));
-  assert.equal(await accepts('no-tool', { text: 'if (Number.isNaN(x)) return window.undefined; // Banana', stats: { Name: 'Nan' } }), true);
+  assert.equal(await accepts('no-tool', { text: 'if (Number.isNaN(x) || isNaN(y)) return window.undefined; // Banana, NaNotechnology\nqNaNh/8+NaNxyzab12==', stats: { Name: 'Nan' } }), true);
 });
 
 const failing = (id, entry, change, since = Date.now()) => {

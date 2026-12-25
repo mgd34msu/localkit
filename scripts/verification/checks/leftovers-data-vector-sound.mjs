@@ -407,10 +407,11 @@ export const checks = [
       await change('third');
       await page.click('[data-lock-top]');
       assert.notEqual(await left(), null);
-      await (await session.context.newPage()).goto(session.origin + '/healthz').catch(() => {});
-      const other = session.context.pages().at(-1);
-      await other.evaluate(() => { localStorage.removeItem('localkit:vault-suite-blob'); new BroadcastChannel('localkit-state').postMessage({ key: '*', page: 1 }); });
-      await page.waitForFunction(() => !Object.keys(localStorage).some((name) => name.startsWith('localkit-left:')), null, { timeout: 30000 });
+      const other = await session.context.newPage();
+      other.on('dialog', (dialog) => dialog.accept());
+      await other.goto(session.origin + '/#/settings');
+      await other.click('[data-action="erase"]');
+      await page.waitForFunction(() => !Object.keys(localStorage).some((name) => name.startsWith('localkit-left:') || name === 'localkit:vault-suite-blob'));
       assert.deepEqual(errors(session), []);
     },
   })),

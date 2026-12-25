@@ -681,6 +681,8 @@ export const checks = [
       await page.fill('[data-rule-ext="0"]', '');
       await page.press('[data-rule-ext="0"]', 'Tab');
       assert.deepEqual(await rules(), [{ ext: '', action: 'drop' }, { ext: 'csv2', action: 'drop' }], 'an extension can be removed');
+      // The other tab shows the new list a moment later.
+      await until(async () => (await other.locator('[data-rule-ext]').evaluateAll((fields) => fields.map((field) => field.value))).join() === ',csv2', 'the list in the other tab');
       // The other tab removes a rule while one is typed here: no other rule may get the text.
       await page.focus('[data-rule-ext="0"]');
       await page.keyboard.type('half');

@@ -1,7 +1,7 @@
 // Image Editor: crops, selections and shapes with the keyboard, proportions of a transformed picture, and use on a phone.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { blocks, blue, editor, near, none, plain, red, white } from '../image-editor-page.mjs';
+import { blue, editor, near, none, plain, red, white } from '../image-editor-page.mjs';
 import { withoutSmoothing } from './leftovers-pictures.mjs';
 
 const phone = { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } };

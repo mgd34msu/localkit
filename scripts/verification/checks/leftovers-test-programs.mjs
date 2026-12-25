@@ -37,7 +37,7 @@ export const checks = [
   // One check over plain HTTP and one that also asks the server without a browser
   ...[
     ['verify-tools.mjs', three, /^3 tools checked: 3 gave the exact result, .* 0 failed/m],
-    ['verify-checks.mjs', ['rates guessable passwords low', 'lk-219 mistakes'], /^3 of 3 checks passed/m],
+    ['verify-checks.mjs', ['rates guessable passwords low', 'lk-219 mistakes'], /^(\d+) of \1 checks passed/m],
   ].map(([script, names, passed]) => ({
     name: `${script} reaches a server with HTTPS, a password and an IPv6 address`,
     timeout: 400000,

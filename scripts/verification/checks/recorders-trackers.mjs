@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import bwip from 'bwip-js';
+import { openedTool } from '../browser.mjs';
 
 const run = promisify(execFile);
 const pause = (time) => new Promise((done) => setTimeout(done, time));
@@ -27,7 +28,7 @@ async function secondTab(session, id) {
   page.setDefaultTimeout(15000);
   page.on('dialog', (dialog) => dialog.accept().catch(() => {}));
   await page.goto(`${session.origin}/#/tool/${id}`);
-  await page.waitForSelector(widget + ' > *');
+  await page.waitForSelector(openedTool);
   return page;
 }
 const kept = (page) => page.evaluate(async () => {

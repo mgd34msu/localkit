@@ -1,5 +1,4 @@
 // Opens one tool after another in a browser, runs it with sample input and checks the result.
-import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -65,7 +64,8 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
   const formPage = async () => (await open({ context: { permissions: ['camera', 'microphone'] } })).page;
   const start = async () => (browser = await launchBrowser({ origin, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }));
   const page = await firstPage(start, formPage);
-  let last;
+  // The last tool, and the last one in the page for the tools with a form
+  let last, lastForm;
 
   // Says why the page can no longer be used, or nothing, also when the whole browser has ended. An endless loop in a tool
   // blocks its page for good. A new copy with a new browser does the next tool then.
@@ -75,6 +75,24 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
     const reply = await Promise.race([ask().catch(ask).catch(() => 'gone'), new Promise((resolve) => setTimeout(resolve, patienceAfter, false))]);
     if (reply === true || (reply && (await hasEnded(browser, 'crashed')))) return;
     return reply ? 'The tab of the browser crashed or was closed.' : 'The page does not answer any more.';
+  }
+
+  // Waits for `work`, but not when the page can no longer be used. The time limits of Playwright do not end a wait for
+  // something in the page while that is blocked.
+  async function whileUsable(work) {
+    let over = false;
+    const watch = async () => {
+      while (!over) {
+        const problem = await pageProblem();
+        if (problem && !over) throw Object.assign(new Error('The tool did not open.'), { problem });
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    };
+    try {
+      return await Promise.race([work, watch()]);
+    } finally {
+      over = true;
+    }
   }
 
   async function fill(tool, values) {
@@ -176,16 +194,19 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
     }
   }
 
-  // An error that comes after the result belongs to the tool before. Without an id the last tool gets its time.
+  // An error that comes after the result belongs to the tool before. Without an id the last tool gets its time. The page for
+  // the tools with a form can also end while another tool runs in a page of its own.
   async function run(id, tell) {
     if (!id) await new Promise((resolve) => setTimeout(resolve, 500));
-    const problem = definitions[last]?.run && (await pageProblem());
-    if (problem) errors.push(problem);
+    const problem = (!id || definitions[last]?.run || definitions[id].run) && (await pageProblem());
+    if (problem && last === lastForm) errors.push(problem);
+    else if (problem && lastForm) tell({ id: lastForm, error: `After the result, while ${last} ran: ${problem}` });
     if (errors.length && last) tell({ id: last, error: 'After the result: ' + errors[0].slice(0, 400) });
     errors = [];
     external = new Set();
     const before = definitions[last]?.run ? last : undefined;
     last = id;
+    if (definitions[id]?.run) lastForm = id;
     if (!id) return {};
     if (problem || !browser.isConnected()) return { undone: true };
     const [, name] = catalog.find((row) => row[0] === id);
@@ -196,8 +217,11 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
     try {
       const tool = definitions[id];
       if (tool.run) {
-        await page.goto(`${origin}/#/tool/${id}`, { waitUntil: 'domcontentloaded' });
-        await page.waitForFunction((name) => document.querySelector('main h1')?.textContent === name, name);
+        const opened = async () => {
+          await page.goto(`${origin}/#/tool/${id}`, { waitUntil: 'domcontentloaded' });
+          await page.waitForFunction((name) => document.querySelector('main h1')?.textContent === name, name);
+        };
+        await whileUsable(opened());
         const runs = [];
         for (const wanted of [exact[id]].flat()) {
           // Every run starts with an empty form and the values that the tool begins with.
@@ -215,7 +239,7 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
       if (openFaults[id] && row.status === 'pass') row.fixed = true;
     } catch (error) {
       row.ended = await hasEnded(browser, error.message);
-      const problem = !row.ended && definitions[id].run && (await pageProblem());
+      const problem = !row.ended && definitions[id].run && (error.problem ?? (await pageProblem()));
       row.ended ||= !browser.isConnected();
       row.renew = row.ended || Boolean(problem);
       row.fault = row.ended ? undefined : knownFault(id, error.message);

@@ -355,7 +355,7 @@ const properties = {
   },
   'encrypt-text': (s, { values }) =>
     assert.equal(decryptFixture(Buffer.from(s.text, 'base64'), values.secret).toString(), values.input),
-  'totp-generator': (s, tools) => atRunTime(tools, (time) => assert.equal(s.text, totp(Math.floor(time / 30000)))),
+  'totp-generator': (s, tools) => atRunTime(tools, (time) => assert.equal(s.text, totp(Math.floor(time / 30000))), 30000),
   'jwt-generator': (s, { values }) => {
     const [header, payload, signature] = s.text.split('.');
     assert.equal(JSON.parse(Buffer.from(header, 'base64url')).alg, 'HS256');

@@ -1,10 +1,12 @@
 // The programs that test LocalKit: what the log of a page leaves out, how the unit tests measure time, and samples that
-// are the same in every run, and which checks cannot work in Firefox and WebKit.
+// are the same in every run, results that depend on the clock, and which checks cannot work in Firefox and WebKit.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { tools } from '../../src/tools/devkit.js';
 import { openSession } from '../verification/browser.mjs';
+import { checkResult, exact } from '../verification/check-result.mjs';
 import { cannotWork, needsChromium, whyNot } from '../verification/other-browsers.mjs';
 
 test('a request that the page canceled is no fault, whatever the browser calls it, and every other failed request is', async () => {
@@ -12,13 +14,35 @@ test('a request that the page canceled is no fault, whatever the browser calls i
   const context = { setDefaultTimeout() {}, newPage: async () => page };
   const browser = Object.assign(new EventEmitter(), { newContext: async () => context });
   const { log } = await openSession(browser, 'http://127.0.0.1:1');
-  const failed = (reason) => page.emit('requestfailed', { url: () => 'http://127.0.0.1:1/words.json', failure: () => reason && { errorText: reason } });
+  const failed = (reason) => page.emit('requestfailed', { url: () => 'http://127.0.0.1:1/words.json', resourceType: () => 'fetch', failure: () => reason && { errorText: reason } });
   // Chromium, Firefox, and WebKit on macOS and Linux
   for (const reason of ['net::ERR_ABORTED', 'NS_BINDING_ABORTED', 'cancelled', 'Load request cancelled']) failed(reason);
   assert.deepEqual(log, []);
   const faults = ['net::ERR_CONNECTION_REFUSED', 'net::ERR_CONNECTION_ABORTED', 'net::ERR_EMPTY_RESPONSE', 'net::ERR_FAILED', 'csp', 'NS_ERROR_CONNECTION_REFUSED', 'NS_ERROR_NET_RESET', 'Could not connect to the server.', 'The network connection was lost.', undefined];
   faults.forEach(failed);
   assert.deepEqual(log, faults.map((reason) => `requestfailed: http://127.0.0.1:1/words.json ${reason}`));
+});
+
+test('a script that Chromium gives up is a fault, unless the news of another page follow at once', async () => {
+  const main = {}, inner = {}, page = Object.assign(new EventEmitter(), { mainFrame: () => main });
+  const browser = Object.assign(new EventEmitter(), { newContext: async () => ({ setDefaultTimeout() {}, newPage: async () => page }) });
+  const { log } = await openSession(browser, 'http://127.0.0.1:1');
+  const failed = (name, frame) => page.emit('requestfailed', { url: () => 'http://127.0.0.1:1/' + name, resourceType: () => 'script', frame: () => frame, failure: () => ({ errorText: 'net::ERR_ABORTED' }) });
+  const line = (name) => `requestfailed: http://127.0.0.1:1/${name} net::ERR_ABORTED`;
+  failed('worker.js', main);
+  assert.deepEqual(log, [line('worker.js')]);
+  await new Promise((done) => setTimeout(done, 200));
+  failed('late.js', main);
+  failed('frame.js', inner);
+  page.emit('framenavigated', inner);
+  assert.deepEqual(log, [line('worker.js'), line('late.js')]);
+  page.emit('framenavigated', main);
+  assert.deepEqual(log, [line('worker.js')]);
+  // A check may empty the log in between.
+  failed('late.js', main);
+  log.splice(0, 2, 'another');
+  page.emit('framenavigated', main);
+  assert.deepEqual(log, ['another']);
 });
 
 test('what WebKit writes about a file in memory that the page took back is no fault, and other refused addresses are', async () => {
@@ -30,6 +54,30 @@ test('what WebKit writes about a file in memory that the page took back is no fa
   const refused = 'Fetch API cannot load http://127.0.0.1:2/words.json due to access control checks.';
   say(refused);
   assert.deepEqual(log, ['pageerror: ' + refused, 'console.error: ' + refused]);
+});
+
+test('the check of ETA Calculator takes the right answer on every day of the month, also at midnight', async (t) => {
+  const { check } = exact['eta-calculator'], input = { distance: 120, distanceUnit: 'km', speed: 80, speedKind: 'Speed (km/h or mph)' };
+  t.mock.timers.enable({ apis: ['Date'] });
+  for (const start of [[2027, 0, 5, 12], [2027, 8, 9, 23, 30], [2027, 0, 15, 12], [2026, 11, 31, 22, 45]]) {
+    const since = new Date(...start).getTime();
+    t.mock.timers.setTime(since);
+    const result = await tools['eta-calculator'].run(input);
+    check(result, { since });
+    assert.throws(() => check({ ...result, text: result.text.replace(/\d+(?= \w+, )/, (day) => String(Number(day) + 1).padStart(2, '0')) }, { since }), 'Another day');
+  }
+});
+
+test('the check of TOTP Generator takes the code of any half minute between the start of the run and now, and no other', async (t) => {
+  // RFC 6238, appendix B: the last six digits for the key 12345678901234567890 at this many seconds
+  const [at, code] = [1111111109, '081804'], begin = Math.floor(at / 30) * 30, shown = { pictures: [], files: [], stats: {}, table: [], text: code, content: code };
+  const refused = (since, now) => {
+    t.mock.timers.setTime((begin + now) * 1000);
+    return checkResult('totp-generator', shown, { values: {}, since: (begin + since) * 1000 }).then(() => false, () => true);
+  };
+  t.mock.timers.enable({ apis: ['Date'] });
+  for (const [since, now] of [[1, 3], [-1, 1], [-1, 31], [-5, 32], [-20, 45], [-59, 59], [29, 200]]) assert.equal(await refused(since, now), false, `${since} to ${now}`);
+  for (const [since, now] of [[-40, -1], [30, 31], [31, 95]]) assert.equal(await refused(since, now), true, `${since} to ${now}`);
 });
 
 const textsIn = async (folder) => {
@@ -58,6 +106,12 @@ test('checks do not take "Opening two.png…" for the answer about that file', a
       const [, pattern] = /\bsays\((?:\w+, )?\/((?:[^/\\]|\\.)+)\//.exec(line) || [], file = pattern && /([\w-]+)\\\.(\w{3,4})\b/.exec(pattern);
       if (file && !pattern.includes('Opening') && new RegExp(pattern).test(`Opening ${file[1]}.${file[2]}…`)) early.push(`${name}:${i + 1} ${pattern}`);
     });
+  assert.deepEqual(early, []);
+});
+
+test('checks do not take the placeholder "Loading…" for the tool', async () => {
+  const early = [], first = /waitFor\w*\((?:widget \+ '|'#tool-widget) > \*'/;
+  for (const { name, text } of await textsIn('../verification/checks/')) text.split('\n').forEach((line, i) => { if (first.test(line)) early.push(`${name}:${i + 1}`); });
   assert.deepEqual(early, []);
 });
 

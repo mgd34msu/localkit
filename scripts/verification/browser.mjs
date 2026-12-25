@@ -272,9 +272,22 @@ export async function openSession(browser, origin, options = {}) {
   page.on('console', (message) => {
     if (['error', 'warning'].includes(message.type()) && !takenBack.test(message.text())) log.push(`console.${message.type()}: ${message.text().slice(0, 400)}`);
   });
+  // Chromium says ERR_ABORTED, too, when the server does not deliver the file of a worker. When a script is given up because
+  // the page is left, the news of the next page come in the same moment, and its line is taken out again.
+  const doubtful = new Set();
   page.on('requestfailed', (request) => {
-    const reason = request.failure()?.errorText;
-    if (!givenUp.test(reason)) log.push(`requestfailed: ${request.url().slice(0, 200)} ${reason}`);
+    const reason = request.failure()?.errorText, line = `requestfailed: ${request.url().slice(0, 200)} ${reason}`;
+    if (givenUp.test(reason)) {
+      if (reason !== 'net::ERR_ABORTED' || request.resourceType() !== 'script' || request.frame() !== page.mainFrame()) return;
+      doubtful.add(line);
+      setTimeout(() => doubtful.delete(line), 100);
+    }
+    log.push(line);
+  });
+  page.on('framenavigated', (frame) => {
+    if (frame !== page.mainFrame()) return;
+    for (const line of doubtful) if (log.includes(line)) log.splice(log.lastIndexOf(line), 1);
+    doubtful.clear();
   });
   page.on('dialog', (dialog) => {
     log.push(`dialog ${dialog.type()}: ${dialog.message().slice(0, 300)}`);

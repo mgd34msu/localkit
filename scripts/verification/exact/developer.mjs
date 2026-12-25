@@ -400,8 +400,8 @@ export const exact = {
       const arrival = new Date(year, month - 1, day, hour, minute);
       madeInRun(arrival - 90 * 60000, { since }, 60000);
       const [weekday, name] = [{ weekday: 'short' }, { month: 'short' }].map((part) => arrival.toLocaleDateString('en-GB', part));
-      const clock = [hour, minute].map((part) => String(part).padStart(2, '0')).join(':');
-      assert.equal(text, `Travel time: 1h 30m\nArrival: ${weekday} ${day} ${name}, ${clock}`);
+      const [date, ...clock] = [day, hour, minute].map((part) => String(part).padStart(2, '0'));
+      assert.equal(text, `Travel time: 1h 30m\nArrival: ${weekday} ${date} ${name}, ${clock.join(':')}`);
     },
   },
   'iban-validator': {

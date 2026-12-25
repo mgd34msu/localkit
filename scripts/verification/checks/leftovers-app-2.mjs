@@ -127,10 +127,10 @@ export const checks = [
   },
   {
     tool: 'settings',
-    name: 'importing a profile with a sheet of 13,000 rows does not freeze the page',
+    name: 'importing a profile with a sheet of 26,000 rows does not freeze the page',
     alone: true,
     async run({ open }) {
-      const session = await open({ plainHttp: true }), sheet = JSON.stringify({ savedAt: 5, projectTitle: 'Sheet', sheets: [{ name: 'Sheet', columns: ['a', 'b'], rows: Array.from({ length: 13000 }, (_, at) => [String(at), 'x' + (at % 7)]) }], activeSheet: 0 });
+      const session = await open({ plainHttp: true }), sheet = JSON.stringify({ savedAt: 5, projectTitle: 'Sheet', sheets: [{ name: 'Sheet', columns: ['a', 'b'], rows: Array.from({ length: 26000 }, (_, at) => [String(at), 'x' + (at % 7)]) }], activeSheet: 0 });
       let page = await show(session);
       await page.evaluate((text) => localStorage.setItem('localkit:autosave-data', text), sheet);
       page = await show(session, 'settings');
@@ -149,7 +149,8 @@ export const checks = [
       await page.waitForFunction(() => document.querySelector('#notice:not([hidden])')?.textContent.includes('Profile imported.'));
       const { asked, longest } = await page.evaluate(() => ({ asked: sessionStorage.getItem('asked'), longest: Number(sessionStorage.getItem('longest')) }));
       assert.equal(asked, null);
-      assert.ok(longest < 3000, `the page stood still for ${Math.round(longest)} ms`);
+      // Comparing the two sheets row by row with each other stopped the page for 8 s, now it takes less than 0.1 s.
+      assert.ok(longest < 1500, `the page stood still for ${Math.round(longest)} ms`);
     },
   },
 ];

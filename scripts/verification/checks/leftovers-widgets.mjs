@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { processorTime } from '../browser.mjs';
+import { openedTool, processorTime } from '../browser.mjs';
 
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 const widget = '#tool-widget';
@@ -21,7 +21,7 @@ async function withData(session, id, values) {
 async function secondTab(session, id) {
   const page = await session.context.newPage();
   await page.goto(`${session.origin}/#/tool/${id}`);
-  await page.waitForSelector(widget + ' > *');
+  await page.waitForSelector(openedTool);
   return page;
 }
 // Leaves the tool and comes back without loading the page again.
@@ -29,7 +29,7 @@ async function leaveAndReturn(page, id) {
   await goTo(page, '#/browse');
   await page.waitForFunction(() => !document.querySelector('#tool-widget'));
   await goTo(page, '#/tool/' + id);
-  await page.waitForSelector(widget + ' > *');
+  await page.waitForSelector(openedTool);
 }
 // While `window.full` is set, nothing can be stored.
 const canBeFull = () => {
