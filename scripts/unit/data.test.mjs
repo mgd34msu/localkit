@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { emptyObject, objectFrom, packOrder, unpackOrder } from '../../src/shared/key-order.js';
 import { parseJSON, parseYAML, parseYAMLDocuments, readNumberList, stringifyJSON, withoutGroups } from '../../src/shared/numbers.js';
+import { repeatedKeys } from '../../src/shared/repeated-keys.js';
 import { readTable } from '../../src/shared/table-files.js';
 import { placeWords, tools } from '../../src/tools/data.js';
 import { processorTime } from './processor-time.mjs';
@@ -165,4 +166,82 @@ test('data 2: every word gets a place in the word cloud, and none covers another
   assert.ok(left.length > 0);
   // About 0.75 seconds on a quiet computer.
   assert.ok(processorTime() - start < 8000);
+});
+
+test('u-data 11: amounts with thousands separators are numbers in a profile and a table definition', async () => {
+  const input = 'Item,Amount\na,"1,250.50"\nb,99.90\nc,-15.00';
+  const { table, note } = await run('csv-analyzer', { input });
+  assert.deepEqual(table.rows[1], ['Amount', 'Number', 0, 3, -15, 1250.5, 445.133333333]);
+  assert.equal(note, 'Commas were read as thousands separators in Amount, so 1,250.50 is 1250.50.');
+  const ddl = await run('csv-to-ddl', { input });
+  assert.match(ddl.text, /"Amount" DOUBLE PRECISION[^]*\('a', 1250\.50\);/);
+  assert.equal(ddl.note, note);
+  // The notes say why a column of amounts is text.
+  for (const [cells, expected] of [
+    ['"1,50"\n"2,25"', '"v" counts as text because of 1,50. Write decimals with a point, and thousands without a comma.'],
+    ['"0,5"\n"1,250"', '"v" counts as text because of 0,5. Write decimals with a point, and thousands without a comma.'],
+    ['1\n2\nn/a', '"v" counts as text because of n/a.'], ['$5\n$6', '"v" counts as text because of $5.'],
+    ['00501\n10001\n10002', undefined], ['+15551234567\n12', undefined], ['Ada\nLin\n5', undefined], ['1\n2', undefined],
+  ]) for (const tool of ['csv-analyzer', 'csv-to-ddl']) assert.equal((await run(tool, { input: 'v\n' + cells })).note, expected, cells);
+  const comma = await run('csv-analyzer', { input: 'Item;Price\na;1,50\nb;1,250' });
+  assert.deepEqual(comma.table.rows[1], ['Price', 'Number', 0, 2, 1.25, 1.5, 1.375]);
+  assert.equal(comma.note, 'The comma in the numbers of Price is the decimal sign: 1,250 is 1.250.');
+});
+
+test('u-data 14: unpivoted columns get names that the table does not have yet', async () => {
+  const { text, note } = await run('csv-unpivot', { input: 'id,value,Jan,Feb\n1,x,2,3', keep: 'id,value' });
+  assert.equal(text, 'id,value,variable,value_2\n1,x,Jan,2\n1,x,Feb,3');
+  assert.match(note, /called variable and value_2\.$/);
+  assert.equal((await run('csv-to-json', { input: text })).text.match(/value_2/g).length, 2);
+  assert.equal((await run('csv-unpivot', { input: 'id,a\n1,2', keep: 'id,id' })).text, 'id,variable,value\n1,a,2');
+  assert.equal((await run('csv-unpivot', { input: 'id,a\n1,2', keep: 'id' })).note, undefined);
+});
+
+test('u-data 15: values with commas stay together in an IN list', async () => {
+  const list = async (input, values) => run('sql-in-clause', { input, ...values });
+  const lines = await list('Washington, D.C.\nLondon');
+  assert.equal(lines.text, "IN ('Washington, D.C.', 'London')");
+  assert.match(lines.note, /^Each line is one value, so Washington, D\.C\. stays together\. Choose "Commas and line breaks"/);
+  for (const [input, expected, values] of [
+    ['Washington, D.C.\nLondon', "'Washington', 'D.C.', 'London'", { separator: 'Commas and line breaks' }],
+    ['"Washington, D.C.", London', "'Washington, D.C.', 'London'"], ["'O''Reilly, Tim', 'b'", "'O''Reilly, Tim', 'b'"], ['"a ""b"", c",d', "'a \"b\", c', 'd'"],
+    ['"a","b"\n"c","d"', "'a', 'b', 'c', 'd'"], ['a, b,\nc, d', "'a', 'b', 'c', 'd'"], ['a, b,,c', "'a', 'b', 'c'"], ["'tis, O'Reilly", "'''tis', 'O''Reilly'"],
+    ['a,b', "'a,b'", { separator: 'Line breaks' }], ['a\r\nb,\n\nc', "'a', 'b', 'c'"], ['a,b', "'a', 'b'", { separator: undefined }],
+    ['1,250.50\n2,000', '1250.5, 2000', { numeric: true }], ['1,2\n3,4', '1, 2, 3, 4', { numeric: true }], ['1,2,3', '1, 2, 3', { numeric: true }],
+    ['100,200\n300,400', '100, 200, 300, 400', { numeric: true, separator: 'Commas and line breaks' }],
+  ]) assert.equal((await list(input, values)).text, `IN (${expected})`, input);
+  assert.match((await list('1,250\n2,000', { numeric: true })).note, /1,250 is 1250\. Choose/);
+  assert.equal((await list('one\ntwo')).note, undefined);
+  await assert.rejects(list(' ,\n,'), /Enter at least one value/);
+});
+
+test('u-data 16: repeated keys in JSON are named', async () => {
+  for (const [text, keys] of [
+    ['{"a":1,"a":2}', ['a']], ['{"b":1,"\\u0062":2}', ['b']], ['{"x":{"a":1},"y":{"a":2},"a":"a"}', []], ['["a","a",{"b":["b","b"]}]', []],
+    ['{"items":[{"id":1,"id":2},{"id":3,"id":1}],"o":{"p":{"q":"{\\"q\\":","q" : 1}}}', ['items[].id', 'o.p.q']], ['{"a\\\\":1,"a\\\\":2}', ['a\\']],
+    ['{"__proto__":1,"__proto__":2}', ['__proto__']], ['{"a":1}\n{"a":2}\n{"b":2,"b":3}', ['b']], ['"a"', []],
+    [`{${Array.from({ length: 40 }, (_, i) => `"k${i}":{"k${i}":1}`)},"k3":1,"k39":1}`, ['k3', 'k39']],
+  ]) assert.deepEqual(repeatedKeys(text), keys, text);
+  const input = '{"b":1,"404":2,"200":3,"b":9}', kept = 'This key appears more than once in the same object: b. Only the last value was kept.';
+  for (const tool of ['json-formatter', 'json-minifier', 'json-viewer', 'json-sort-keys', 'json-flatten', 'json-to-typescript', 'json-schema']) assert.equal((await run(tool, { input })).note, kept, tool);
+  assert.equal(tight((await run('json-formatter', { input })).text), '{"b":9,"404":2,"200":3}');
+  const checked = await run('json-validator', { input: '{"a":1,"a":2,"c":0,"c":1}' });
+  assert.equal(checked.stats.Status, 'Valid JSON');
+  assert.equal(checked.note, 'These keys appear more than once in the same object: a, c. Most programs read only the last value of each.');
+  assert.equal((await run('toml-converter', { input, mode: 'JSON to TOML' })).note, kept);
+  assert.equal((await run('ini-converter', { input, mode: 'JSON to INI' })).note, kept);
+  assert.equal((await run('json-diff', { before: input, after: '{"b":1}' })).note, 'Original JSON: ' + kept);
+  assert.equal((await run('json-validator', { input: '{"a":{"b":1},"b":1}' })).note, undefined);
+  // About 30 ms for 2 MB on a quiet computer.
+  const long = JSON.stringify(Array.from({ length: 30000 }, (_, i) => ({ id: i, name: 'Name ' + i, tags: ['a', 'b'], more: { id: i } })));
+  const start = processorTime();
+  assert.deepEqual(repeatedKeys(long), []);
+  assert.ok(processorTime() - start < 1000);
+});
+
+test('u-data 19, u-developer 20: SQL needs a table name', async () => {
+  for (const tableName of ['', '  ']) await assert.rejects(run('csv-to-ddl', { input: 'a\n1', tableName }), /^Error: Enter a table name\.$/);
+  for (const [tool, input] of [['csv-to-sql', 'a\n1'], ['sql-insert-generator', 'a\n1'], ['json-to-sql', '[{"a":1}]']]) await assert.rejects(run(tool, { input, table: '' }), /^Error: Enter a table name\.$/, tool);
+  await assert.rejects(run('csv-to-sql', { input: 'a,\n1,2' }), /Column 2 has no name/);
+  assert.match((await run('csv-to-sql', { input: 'a\n1', table: 'my t' })).text, /^INSERT INTO "my t" \("a"\)/);
 });

@@ -116,4 +116,40 @@ check('csv-transpose', 'data 10 the first column becomes the header', async (ses
   assert.deepEqual([headers, table, text, files[0].bytes.toString()], [['Name', 'Ada', 'Lin'], [['City', 'Rome', 'Oslo']], 'Name,Ada,Lin\nCity,Rome,Oslo', 'Name,Ada,Lin\nCity,Rome,Oslo']);
 });
 
+check('gpx-analyzer', 'u-data 17 the duration of a track is a length of time', async (session) => {
+  const track = (times) => `<gpx><trk><trkseg>${times.map((time, i) => `<trkpt lat="${50 + i / 1000}" lon="8">${time && `<time>${time}</time>`}</trkpt>`).join('')}</trkseg></trk></gpx>`;
+  const figures = async (times) => { const { stats, error } = await session.runTool('gpx-analyzer', { input: track(times) }); assert.equal(error, undefined); return [stats.Duration, stats.Start, stats.End]; };
+  const minutes = Array.from({ length: 100 }, (_, i) => new Date(Date.UTC(2024, 4, 1, 23, i)).toISOString().replace('.000', ''));
+  assert.deepEqual(await figures(minutes), ['1 h 39 min', '2024-05-01T23:00:00Z', '2024-05-02T00:39:00Z']);
+  // Times without a zone are in UTC as well, and points without a time do not count.
+  assert.deepEqual(await figures(['', '2024-03-31T00:30:00', '2024-03-31T03:30:05Z', '']), ['3 h 5 s', '2024-03-31T00:30:00', '2024-03-31T03:30:05Z']);
+  assert.deepEqual(await figures(['2024-01-03T00:00:00Z', '2024-01-01T00:00:00+01:00']), ['2 d 1 h', '2024-01-01T00:00:00+01:00', '2024-01-03T00:00:00Z']);
+  assert.deepEqual(await figures(['', '2024-01-03T00:00:00Z']), ['—', undefined, undefined]);
+});
+
+check('json-formatter', 'u-data 16 a repeated key is named in the page', async (session) => {
+  const { text, note } = await session.runTool('json-formatter', { input: '{"b":1,"404":2,"200":3,"b":9}' });
+  assert.equal(tight(text), '{"b":9,"404":2,"200":3}');
+  assert.match(note ?? '', /more than once in the same object: b\. Only the last value was kept/);
+  const { stats, note: checked } = await session.runTool('json-validator', { files: file('a.jsonl', '{"a":1}\n{"a":1,"a":2}\n') });
+  assert.equal(stats.Status, 'Valid JSON');
+  assert.match(checked ?? '', /same object: a\./);
+  const map = await session.runTool('geojson-studio', { mode: 'Points to CSV', input: '{"type":"Point","coordinates":[1,2],"coordinates":[3,4]}' });
+  assert.match(map.note ?? '', /same object: coordinates\./);
+  assert.match((await session.runTool('json-graph-viewer', { input: '{"a":1,"a":2}' })).note, /same object: a\..*capped at 4/);
+  assert.match((await session.runTool('ndjson-filter', { input: '{"a":1,"a":9}', path: '$[?@.a > 8]' })).note ?? '', /same object: a\./);
+});
+
+check('csv-analyzer', 'u-data 11 14 15 19 u-developer 20 amounts, names and lists in the page', async (session) => {
+  const input = 'Item,Amount\na,"1,250.50"\nb,99.90\nc,-15.00';
+  const profile = await session.runTool('csv-analyzer', { input });
+  assert.deepEqual(profile.table[1], ['Amount', 'Number', '0', '3', '-15', '1250.5', '445.133333333']);
+  assert.match(profile.note, /1,250\.50 is 1250\.50/);
+  assert.match((await session.runTool('csv-to-ddl', { input })).text, /"Amount" DOUBLE PRECISION/);
+  assert.match((await session.runTool('csv-unpivot', { input: 'id,value,Jan\n1,x,2', keep: 'id,value' })).text, /^id,value,variable,value_2\n/);
+  assert.equal((await session.runTool('sql-in-clause', { input: 'Washington, D.C.\nLondon' })).text, "IN ('Washington, D.C.', 'London')");
+  assert.equal((await session.runTool('sql-in-clause', { input: 'a, b\nc', separator: 'Commas and line breaks' })).text, "IN ('a', 'b', 'c')");
+  for (const [id, values] of [['csv-to-ddl', { input: 'a\n1', tableName: '' }], ['csv-to-sql', { input: 'a\n1', table: '' }]]) assert.match((await session.runTool(id, values)).error ?? '', /Enter a table name/, id);
+});
+
 export { checks };

@@ -1,5 +1,5 @@
 import { text, field, files, number, choice, color, toggle, tool, download, pretty, precision, lines, asHex, fromHex, bytesOf, requireFile } from './schema.js';
-import { comparableNumbers, decimalMarks, decimalNote, exactNumber, ExactNumber, extent, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, readNumberList, stringifyJSON, sumNumbers, tidyNumber, withMarks, withPoint } from '../shared/numbers.js';
+import { comparableNumbers, decimalMarks, decimalNote, exactNumber, ExactNumber, extent, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, readNumberList, stringifyJSON, sumNumbers, tidyNumber, withMarks, withoutGroups, withPoint } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
 import { linePoints, strokeLine } from '../shared/chart-line.js';
 import { withFileText } from '../shared/decode.js';
@@ -26,7 +26,14 @@ const csvSample = 'Name,City,Quantity\nAda,Chicago,12\nLin,Oslo,8\nMo,Rome,21';
 const csvInput = [text('input', 'Delimited data', '', csvSample), files('.csv,.tsv,.txt', false, 'Open data file')];
 // A .jsonl file has one value per line.
 const parseJSON = ({ files, input }) => /\.jsonl$/i.test(files?.[0]?.name || '') ? jsonRecords(input, { byLine: true, exact: true }) : readJSON(input, { exact: true });
-const json = (description, run, extra = [], options = {}) => tool(description, [...jsonInput, ...extra], withFileText(async (values, { signal } = {}) => run(parseJSON(values), values, signal)), options);
+// Adds a note about keys that an object in the JSON text has more than once. `kept` says what happens to their values.
+async function sayRepeated(result, text, kept) {
+  const { repeatedNote } = await import('../shared/repeated-keys.js'), note = repeatedNote(text, kept);
+  if (!note) return result;
+  const parts = typeof result === 'string' ? { text: result } : result;
+  return { ...parts, note: parts.note ? note + ' ' + parts.note : note };
+}
+const json = (description, run, extra = [], { kept, ...options } = {}) => tool(description, [...jsonInput, ...extra], withFileText(async (values, { signal } = {}) => sayRepeated(await run(parseJSON(values), values, signal), values.input, kept)), options);
 const jsonType = value => typeof value === 'bigint' || value instanceof ExactNumber ? 'number' : typeof value;
 const jsonOutput = (data, spacing = 2) => {
   const content = stringifyJSON(data, spacing);
@@ -34,7 +41,7 @@ const jsonOutput = (data, spacing = 2) => {
 };
 tools['json-formatter'] = json('Pretty-print JSON with the indentation you prefer.', (data, { indent }) => jsonOutput(data, indent === 'Tab' ? '\t' : Number(indent)), [choice('indent', 'Indentation', ['2', '4', 'Tab'])]);
 tools['json-minifier'] = json('Remove unnecessary whitespace from valid JSON.', data => jsonOutput(data, 0));
-tools['json-validator'] = json('Check whether the input is valid JSON.', data => ({ stats: { Status: 'Valid JSON', Type: Array.isArray(data) ? 'Array' : data === null ? 'Null' : jsonType(data) } }));
+tools['json-validator'] = json('Check whether the input is valid JSON.', data => ({ stats: { Status: 'Valid JSON', Type: Array.isArray(data) ? 'Array' : data === null ? 'Null' : jsonType(data) } }), [], { kept: 'Most programs read only the last value of each.' });
 tools['json-viewer'] = json('Explore JSON as an expandable tree.', data => ({ tree: data, text: pretty(data) }));
 tools['json-studio'] = json('Inspect, search, format and download JSON.', async (data, { query, indent }, signal) => {
   const matches = query.trim() ? await jsonPath(data, query, signal) : null;
@@ -67,7 +74,9 @@ tools['json-diff'] = tool('Compare two JSON documents while ignoring whitespace 
     if (!part.added) before += part.count;
     if (!part.removed) after += part.count;
   }
-  return { diff: parts, stats, ...note && { note } };
+  const result = await sayRepeated({ note: '' }, second), found = await sayRepeated({ note: '' }, first);
+  const notes = [note, found.note && 'Original JSON: ' + found.note, result.note && 'Changed JSON: ' + result.note].filter(Boolean).join(' ');
+  return { diff: parts, stats, ...notes && { note: notes } };
 }, { live: true });
 function flat(data, prefix = null, output = emptyObject()) {
   if (isNested(data) && Object.keys(data).length) {
@@ -262,10 +271,37 @@ function columnIndex(headers, name) {
   return exact >= 0 ? exact : headers.findIndex(header => header.trim() === name.trim());
 }
 const filledCells = (rows, index) => rows.map(row => row[index]?.trim()).filter(Boolean);
+// The text of a cell without commas between thousands and with a point before the decimals.
+const plainCell = (cell, marks) => withoutGroups(withPoint(cell.trim(), marks));
 // The numbers of a column that has nothing else, or null. Codes with leading zeros and long IDs count as text here.
 function numericColumn(values, marks) {
-  const numbers = values.map(value => readNumber(withPoint(value, marks)));
+  const numbers = values.map(value => readNumber(plainCell(value, marks)));
   return numbers.length && !numbers.includes(null) ? numbers : null;
+}
+// Says how the commas in such columns were read, and why a column that has mostly amounts is text.
+function numberNotes({ headers, rows, marks }) {
+  const grouped = [], decimal = [], texts = [], hints = [];
+  let example;
+  headers.forEach((name, index) => {
+    const values = filledCells(rows, index), title = isBlank(name) ? `column ${index + 1}` : name;
+    if (numericColumn(values, marks)) {
+      const cell = values.find(value => withoutGroups(withPoint(value, marks)) !== withPoint(value, marks)), note = decimalNote(values, marks);
+      if (cell) { grouped.push(title); example ??= cell; }
+      if (note) decimal.push(note.replace('its numbers', `the numbers of ${title}`));
+      return;
+    }
+    const isAmount = value => readNumber(value, { formatted: true }) !== null || /^-?(?:\d+|\d{1,3}(?:\.\d{3})+),\d+$/.test(value);
+    if (values.filter(isAmount).length * 2 <= values.length) return;
+    const other = values.filter(value => readNumber(plainCell(value, marks)) === null);
+    // Codes such as 00501, phone numbers and long IDs are text for good.
+    if (/^\+?\d+$/.test(plainCell(other[0], marks))) return;
+    texts.push(`${isBlank(name) ? 'Column ' + (index + 1) : `"${name}"`} counts as text because of ${other[0].length > 40 ? other[0].slice(0, 40) + '…' : other[0]}.`);
+    hints.push(commaHint(other));
+  });
+  return [
+    grouped.length && `Commas were read as thousands separators in ${grouped.slice(0, 8).join(', ')}${grouped.length > 8 ? ` and ${grouped.length - 8} more` : ''}, so ${example} is ${plainCell(example, marks)}.`,
+    decimal[0], ...texts.slice(0, 5), texts.length > 5 && `The same is true for ${texts.length - 5} more columns.`, hints.find(Boolean)?.trim(),
+  ].filter(Boolean).join(' ') || undefined;
 }
 function profiles({ headers, rows, marks }) {
   return headers.map((key, index) => {
@@ -304,7 +340,7 @@ tools['csv-validator'] = csvTool('Check row widths and duplicate column names.',
   stats: { Rows: rows.length, Columns: headers.length, 'Duplicate headers': headers.length - new Set(headers).size },
   table: { headers: ['Row', 'Expected cells', 'Actual cells'], rows: rows.flatMap((row, i) => widths[i] === headers.length ? [] : [[positions[i], headers.length, widths[i]]]) },
 }), [], { extra: 'report' });
-tools['csv-analyzer'] = csvTool('Profile each column with types, missing values and numeric summaries.', table => ({ table: { headers: ['Column', 'Type', 'Missing', 'Unique', 'Minimum', 'Maximum', 'Mean'], rows: profiles(table) } }), [], { extra: 'ignore' });
+tools['csv-analyzer'] = csvTool('Profile each column with types, missing values and numeric summaries.', table => ({ table: { headers: ['Column', 'Type', 'Missing', 'Unique', 'Minimum', 'Maximum', 'Mean'], rows: profiles(table) }, note: numberNotes(table) }), [], { extra: 'ignore' });
 tools['csv-missing'] = csvTool('Count missing values per column.', table => ({ table: { headers: ['Column', 'Missing', 'Percentage'], rows: table.headers.map((key, index) => {
   const missing = table.rows.length - filledCells(table.rows, index).length;
   return [key, missing, `${precision(100 * missing / (table.rows.length || 1))}%`];
@@ -382,6 +418,10 @@ tools['csv-chart'] = csvTool('Draw a CSV column as a bar, line, scatter or pie c
 
 const sqlFields = [field('table', 'Table name', 'records')];
 function sqlIdentifier(key) { return '"' + String(key).replaceAll('"', '""') + '"'; }
+function tableIdentifier(name) {
+  if (isBlank(name)) throw new Error('Enter a table name.');
+  return sqlIdentifier(name);
+}
 function sqlLiteral(value) {
   if (value == null) return 'NULL';
   if (typeof value === 'number' || typeof value === 'bigint' || value instanceof ExactNumber) return String(value);
@@ -391,22 +431,60 @@ function sqlLiteral(value) {
 function toSQL({ headers, rows }, { table }) {
   if (!headers.length || !rows.length) throw new Error('Add at least one record.');
   if (!uniqueHeaders(headers)) throw new Error('Column names must be unique.');
-  const output = `INSERT INTO ${sqlIdentifier(table)} (${headers.map(sqlIdentifier).join(', ')}) VALUES\n${rows.map(row => '  (' + headers.map((_, i) => sqlLiteral(row[i])).join(', ') + ')').join(',\n')};`;
+  const unnamed = headers.findIndex(isBlank);
+  if (unnamed >= 0) throw new Error(`Column ${unnamed + 1} has no name. A database needs one for each column.`);
+  const output = `INSERT INTO ${tableIdentifier(table)} (${headers.map(sqlIdentifier).join(', ')}) VALUES\n${rows.map(row => '  (' + headers.map((_, i) => sqlLiteral(row[i])).join(', ') + ')').join(',\n')};`;
   return { text: output, files: [download('insert.sql', output, 'text/plain')] };
 }
 tools['csv-to-sql'] = csvTool('Turn CSV records into SQL INSERT statements to import them into a database table.', toSQL, sqlFields, { extra: 'refuse', pad: false });
 tools['json-to-sql'] = json('Turn a list of JSON objects into SQL INSERT statements for a database table.', (data, values) => toSQL(objectTable(data), values), sqlFields);
 tools['sql-insert-generator'] = { ...tools['csv-to-sql'], description: 'Write INSERT INTO statements for a table you name, one row for each CSV record.' };
-tools['sql-in-clause'] = tool('Quote a list of values for a SQL IN expression.', [text(), toggle('numeric', 'Treat values as numbers')], ({ input, numeric }) => {
-  const values = input.split(/[\n,]/).map(value => value.trim()).filter(Boolean);
+// The values of a line, separated by commas, as [{ value, quoted }]. One in quotation marks, "Washington, D.C." or
+// 'O''Reilly, Tim', may have commas in it.
+function commaValues(line) {
+  const values = [], part = /[ \t]*(?:"([^"]*(?:""[^"]*)*)"|'([^']*(?:''[^']*)*)')[ \t]*(?:,|$)|([^,]*)(?:,|$)/y;
+  for (let from = 0; from <= line.length; from = part.lastIndex) {
+    part.lastIndex = from;
+    const [all, double, single, plain] = part.exec(line);
+    if (plain === undefined) values.push({ value: double?.replaceAll('""', '"') ?? single.replaceAll("''", "'"), quoted: true });
+    else if (plain.trim()) values.push({ value: plain.trim(), quoted: false });
+    if (!all.endsWith(',')) break;
+  }
+  return values;
+}
+const BY_LINES = 'Line breaks', BY_COMMAS = 'Commas and line breaks';
+tools['sql-in-clause'] = tool('Quote a list of values for a SQL IN expression. A value in quotation marks may have commas in it.', [text(), choice('separator', 'Values are separated by', ['Auto', BY_LINES, BY_COMMAS]), toggle('numeric', 'Treat values as numbers')], ({ input, separator = 'Auto', numeric }) => {
+  const rows = lines(input).map(row => row.trim()).filter(Boolean), read = rows.map(commaValues), auto = separator === 'Auto';
+  // With commas at the ends of the lines it is one list of values that goes over several lines.
+  const oneList = separator === BY_COMMAS || auto && (rows.length < 2 || rows.slice(0, -1).every(row => row.endsWith(',')));
+  const inGroups = numeric && rows.length > 1 && rows.every(row => /^[-+]?\d[\d,]*(?:\.\d*)?$/.test(row) && !withoutGroups(row).includes(','));
+  let split = false, joined;
+  const values = rows.flatMap((row, i) => {
+    const found = read[i];
+    if (oneList || auto && (found.every(({ quoted }) => quoted) || numeric && !inGroups)) {
+      split ||= rows.length > 1 && found.length > 1 && !found.every(({ quoted }) => quoted);
+      return found.map(({ value }) => value);
+    }
+    if (found.length === 1) return found[0].value;
+    joined ??= row;
+    return row.replace(/,$/, '').trimEnd() || [];
+  });
   if (!values.length) throw new Error('Enter at least one value.');
-  if (!numeric) return 'IN (' + values.map(sqlLiteral).join(', ') + ')';
-  const numbers = values.map(value => {
+  if (!numeric) return {
+    text: 'IN (' + values.map(sqlLiteral).join(', ') + ')',
+    note: joined ? `Each line is one value, so ${joined.length > 60 ? joined.slice(0, 60) + '…' : joined} stays together.${auto ? ` Choose "${BY_COMMAS}" if the commas separate values.` : ''}`
+      : split && auto ? 'The values were separated at commas and line breaks. Put quotation marks around a value that has a comma in it.' : undefined,
+  };
+  const numbers = values.map(typed => {
+    const value = withoutGroups(typed);
     if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value)) return exactNumber(value);
     if (/^0(?:x[\da-f]+|o[0-7]+|b[01]+)$/i.test(value)) return BigInt(value);
     throw new Error('Enter only numeric values in numeric mode.');
   });
-  return 'IN (' + numbers.map(sqlLiteral).join(', ') + ')';
+  return {
+    text: 'IN (' + numbers.map(sqlLiteral).join(', ') + ')',
+    note: joined ? `Commas were read as thousands separators: ${joined} is ${withoutGroups(joined)}.${auto ? ` Choose "${BY_COMMAS}" if they separate values.` : ''}` : undefined,
+  };
 });
 export const mockNames = ['Ada Brooks', 'Lin Chen', 'Mo Patel', 'Avery Reed', 'Maya Khan', 'Jules Rivera', 'Noah Ellis', 'Sana Park', 'Remy Singh', 'Rafa Silva'];
 function mockRecords(count, fields) {
@@ -517,15 +595,19 @@ tools['csv-transpose'] = csvTool('Swap the rows and the columns of a CSV table.'
 }, [], { extra: 'refuse' });
 tools['csv-unpivot'] = csvTool('Unpivot value columns into variable and value pairs (melt).', (table, { keep }) => {
   const keepNames = keep.split(',').map(value => value.trim()).filter(Boolean);
-  const keepIndexes = keepNames.map(name => {
+  const kept = new Map(keepNames.map(name => {
     const index = columnIndex(table.headers, name);
     if (index < 0) throw new Error(`Keep column "${name}" is not in the headers.`);
-    return index;
-  });
+    return [index, name];
+  }));
+  const keepIndexes = [...kept.keys()], ids = [...kept.values()], added = ['variable', 'value'].map(name => freeName(name, ids));
   const valueIndexes = table.headers.map((_, index) => index).filter(index => !keepIndexes.includes(index));
   if (!valueIndexes.length) throw new Error('Add at least one value column to unpivot.');
   const rows = table.rows.flatMap(row => valueIndexes.map(index => [...keepIndexes.map(keepIndex => row[keepIndex] ?? ''), table.headers[index], row[index] ?? '']));
-  return csvResult({ Papa: table.Papa, headers: [...keepNames, 'variable', 'value'], rows, marks: table.marks }, table.format, { stats: { 'Output rows': rows.length } });
+  return csvResult({ Papa: table.Papa, headers: [...ids, ...added], rows, marks: table.marks }, table.format, {
+    stats: { 'Output rows': rows.length },
+    note: added.join() === 'variable,value' ? undefined : `The kept columns use these names already, so the new ones are called ${added.join(' and ')}.`,
+  });
 }, [field('keep', 'Keep ID columns (comma-separated)', 'Name')], { extra: 'refuse' });
 
 // The name itself, or name_2, name_3 and so on when it is used already.
@@ -570,6 +652,7 @@ tools['csv-join'] = tool('Join two CSV tables on a shared key column.', [
 });
 tools['csv-to-ddl'] = csvTool('Generate a CREATE TABLE statement with inferred column types.', (table, { tableName, sampleRows }) => {
   if (!table.headers.length) throw new Error('The table has no header row.');
+  const target = tableIdentifier(tableName);
   const numeric = table.headers.map((_, index) => numericColumn(filledCells(table.rows, index), table.marks) !== null);
   // Databases compare column names without regard to case.
   const wanted = table.headers.map((header, i) => isBlank(header) ? `column_${i + 1}` : header);
@@ -581,10 +664,10 @@ tools['csv-to-ddl'] = csvTool('Generate a CREATE TABLE statement with inferred c
   }
   const renamed = names.filter((name, i) => name !== table.headers[i]);
   const columns = names.map((name, i) => `  ${sqlIdentifier(name)} ${numeric[i] ? 'DOUBLE PRECISION' : 'TEXT'}`).join(',\n');
-  const literal = (cell, i) => !numeric[i] ? sqlLiteral(cell) : isBlank(cell) ? 'NULL' : withPoint(cell.trim(), table.marks).replace(/^\+/, '').replace(/\.(?=e|$)/i, '');
-  const samples = table.rows.slice(0, Math.max(0, Number(sampleRows))).map(row => `INSERT INTO ${sqlIdentifier(tableName)} VALUES (${row.map(literal).join(', ')});`).join('\n');
-  const ddl = `CREATE TABLE ${sqlIdentifier(tableName)} (\n${columns}\n);\n${samples ? '\n' + samples + '\n' : ''}`;
-  return { text: ddl, files: [download('schema.sql', ddl, 'text/plain')], stats: { Columns: table.headers.length }, note: renamed.length ? `Empty or repeated column names were changed to ${renamed.join(', ')}.` : undefined };
+  const literal = (cell, i) => !numeric[i] ? sqlLiteral(cell) : isBlank(cell) ? 'NULL' : plainCell(cell, table.marks).replace(/^\+/, '').replace(/\.(?=e|$)/i, '');
+  const samples = table.rows.slice(0, Math.max(0, Number(sampleRows))).map(row => `INSERT INTO ${target} VALUES (${row.map(literal).join(', ')});`).join('\n');
+  const ddl = `CREATE TABLE ${target} (\n${columns}\n);\n${samples ? '\n' + samples + '\n' : ''}`;
+  return { text: ddl, files: [download('schema.sql', ddl, 'text/plain')], stats: { Columns: table.headers.length }, note: [renamed.length && `Empty or repeated column names were changed to ${renamed.join(', ')}.`, numberNotes(table)].filter(Boolean).join(' ') || undefined };
 }, [field('tableName', 'Table name', 'data'), number('sampleRows', 'Sample INSERT rows', 3, { min: 0, max: 100 })], { extra: 'refuse' });
 tools['outlier-detector'] = csvTool('Flag outlier rows in a numeric column by IQR or z-score.', async (table, { column, method }) => {
   await needConfigText();
@@ -624,7 +707,7 @@ tools['ndjson-filter'] = tool('Filter JSON Lines records with a JSONPath express
   const count = value => value.toLocaleString('en');
   const kept = (await matchingRecords(records, values.path, signal, done => progress?.(`${count(done)} of ${count(records.length)} records checked…`))).map(index => records[index]);
   const output = kept.map(record => stringifyJSON(record)).join('\n') + (kept.length ? '\n' : '');
-  return { stats: { Records: records.length, Kept: kept.length }, text: output, files: [download('filtered.jsonl', output, 'text/plain')], ...(records.length === 1 && kept.length ? { tree: kept[0] } : {}) };
+  return sayRepeated({ stats: { Records: records.length, Kept: kept.length }, text: output, files: [download('filtered.jsonl', output, 'text/plain')], ...(records.length === 1 && kept.length ? { tree: kept[0] } : {}) }, values.input);
 }));
 tools['jsonc-formatter'] = tool('Format or minify JSON with comments (JSONC). Comments stay, trailing commas are removed.', [text('input', 'JSONC', '{\n  // application settings\n  "name": "LocalKit",\n  "features": [\n    "fast",\n    "offline",\n  ],\n}'), choice('mode', 'Mode', ['Format', 'Minify'])], async ({ input, mode }) => {
   await needConfigText();
@@ -655,11 +738,11 @@ tools['toml-converter'] = tool('Convert between TOML and JSON, or format TOML an
   const result = (name, output, type, more) => ({ text: output, files: [download(name, output, type)], ...more });
   if (values.mode === 'JSON to TOML') {
     const { data, missing, texts, inexact, finish } = jsonToTOMLData(source);
-    return result('data.toml', finish(stringify(data, { numbersAsFloat: true })), 'text/plain', { note: joinNotes(
+    return sayRepeated(result('data.toml', finish(stringify(data, { numbersAsFloat: true })), 'text/plain', { note: joinNotes(
       missing.length && `TOML has no null, so these keys were left out: ${listNames(missing)}.`,
       texts.length && `Whole numbers of more than 64 bits do not fit into TOML and were written as text: ${listNames(texts)}.`,
       inexact.length && `TOML cannot hold every digit of these values, so they were written as text: ${listNames(inexact)}.`,
-    ) });
+    ) }), source);
   }
   const parsed = await readTOML(source), formatted = formatTOML(source);
   if (values.mode === 'Format TOML') return result('data.toml', formatted.text, 'text/plain');
@@ -673,10 +756,10 @@ tools['ini-converter'] = tool('Convert INI files to and from JSON.', [text('inpu
   await needConfigText();
   if (mode === 'JSON to INI') {
     const { text: output, quoted, nulls } = writeINI(readJSON(input, { exact: true }));
-    return { text: output, files: [download('config.ini', output, 'text/plain')], note: joinNotes(
+    return sayRepeated({ text: output, files: [download('config.ini', output, 'text/plain')], note: joinNotes(
       nulls.length && `INI has no null, so it was written as the word null: ${listNames(nulls)}.`,
       quoted.length && `INI values are a single line, so these were written as JSON text, with \\n for a line break: ${listNames(quoted)}.`,
-    ) };
+    ) }, input);
   }
   const { data, comments, repeated } = readINI(input);
   return { tree: data, text: pretty(data), files: [download('config.json', pretty(data), 'application/json')], note: joinNotes(
@@ -882,7 +965,8 @@ const sampleGeoJson = JSON.stringify({ type: 'FeatureCollection', features: [
   { type: 'Feature', properties: { name: 'Route' }, geometry: { type: 'LineString', coordinates: [[-87.6298, 41.8781], [-87.6244, 41.8679], [-87.6169, 41.8810]] } },
   { type: 'Feature', properties: { name: 'Campus' }, geometry: { type: 'Polygon', coordinates: [[[-87.64, 41.87], [-87.60, 41.87], [-87.60, 41.90], [-87.64, 41.90], [-87.64, 41.87]]] } },
 ] }, null, 2);
-tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or flatten points to CSV.', [choice('mode', 'Mode', ['Plot', 'Simplify', 'Points to CSV']), text('input', 'GeoJSON', sampleGeoJson), files('.geojson,.json', false, 'Open GeoJSON file'), number('tolerance', 'Simplify tolerance (degrees)', 0.001, { min: 0, max: 5, step: 'any' })], withFileText(async ({ mode, input, files: chosen, tolerance }) => {
+tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or flatten points to CSV.', [choice('mode', 'Mode', ['Plot', 'Simplify', 'Points to CSV']), text('input', 'GeoJSON', sampleGeoJson), files('.geojson,.json', false, 'Open GeoJSON file'), number('tolerance', 'Simplify tolerance (degrees)', 0.001, { min: 0, max: 5, step: 'any' })], withFileText(async values => sayRepeated(await drawGeoJson(values), values.input)));
+async function drawGeoJson({ mode, input, files: chosen, tolerance }) {
   const stem = chosen?.[0] ? chosen[0].name.replace(/\.[^.]+$/, '') : '';
   let data;
   try { data = readJSON(input); } catch (error) { throw error instanceof SyntaxError ? new Error('The input is not valid GeoJSON (JSON parse failed).') : error; }
@@ -948,7 +1032,12 @@ tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or fl
   ctx.textAlign = 'right';
   ctx.fillText(`${maxLat.toFixed(4)}, ${maxLon.toFixed(4)}`, right, top - 10);
   return { canvas, files: [await pictureFile(canvas, (stem || 'map') + '.png')], stats: { Features: features.length, Coordinates: coordinates.length, 'Bounds': `${minLat.toFixed(4)},${minLon.toFixed(4)} to ${maxLat.toFixed(4)},${maxLon.toFixed(4)}` } };
-}));
+}
+// 1 h 39 min, 45 s, or 2 d 4 h 5 s
+function timeSpan(milliseconds) {
+  const seconds = Math.round(milliseconds / 1000);
+  return [[Math.floor(seconds / 86400), 'd'], [Math.floor(seconds / 3600) % 24, 'h'], [Math.floor(seconds / 60) % 60, 'min'], [seconds % 60, 's']].filter(([count]) => count).map(part => part.join(' ')).join(' ') || '0 s';
+}
 const sampleGpx = `<?xml version="1.0"?>\n<gpx version="1.1" creator="LocalKit"><trk><name>Morning loop</name><trkseg>\n<trkpt lat="41.8781" lon="-87.6298"><ele>180</ele></trkpt>\n<trkpt lat="41.8810" lon="-87.6244"><ele>186</ele></trkpt>\n<trkpt lat="41.8950" lon="-87.6180"><ele>172</ele></trkpt>\n<trkpt lat="41.9000" lon="-87.6100"><ele>190</ele></trkpt>\n</trkseg></trk></gpx>\n`;
 tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits and an elevation profile.', [text('input', 'GPX', sampleGpx), files('.gpx', false, 'Open GPX file')], withFileText(async ({ input, files: chosen }) => {
   const doc = new DOMParser().parseFromString(input, 'text/xml');
@@ -1022,8 +1111,12 @@ tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits a
     ctx.fillText('No elevation data in this track.', 30, 40);
   }
   const segments = points.filter(point => point.starts).length;
+  // GPX times are in UTC, also where the Z is missing. The parts of a joined file may stand in any order.
+  const stamps = points.map(({ time }) => ({ time, at: Date.parse(/T[\d:.]+$/.test(time) ? time + 'Z' : time) })).filter(({ at }) => Number.isFinite(at));
+  const [first, last] = extent(stamps.map(({ at }) => at)), timed = stamps.length > 1;
+  const times = timed ? { Duration: timeSpan(last - first), Start: stamps.find(({ at }) => at === first).time, End: stamps.find(({ at }) => at === last).time } : { Duration: '—' };
   const name = chosen?.[0] ? chosen[0].name.replace(/\.[^.]+$/, '') + '-elevation.png' : 'elevation.png';
-  return { canvas, files: [await pictureFile(canvas, name)], stats: { Points: points.length, ...segments > 1 && { Segments: segments }, 'Distance (km)': precision(total / 1000), 'Elevation gain (m)': precision(gain), 'Elevation loss (m)': precision(loss), 'Duration': points[0].time && points.at(-1).time ? `${points[0].time} to ${points.at(-1).time}` : '—' }, table: splits.length ? { headers: ['Split', 'Time at point', 'Cumulative'], rows: splits } : undefined };
+  return { canvas, files: [await pictureFile(canvas, name)], stats: { Points: points.length, ...segments > 1 && { Segments: segments }, 'Distance (km)': precision(total / 1000), 'Elevation gain (m)': precision(gain), 'Elevation loss (m)': precision(loss), ...times }, table: splits.length ? { headers: ['Split', 'Time at point', 'Cumulative'], rows: splits } : undefined };
 }));
 const wordStopwords = new Set('the be to of and a in that it was for on are as with his they i at be this have from or one had by word but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part'.split(' '));
 // Finds a place for each word, the most frequent ones near the centre, and makes all letters smaller until every word
@@ -1222,5 +1315,5 @@ tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.
     ctx.fillText(node.label, x + 7, y + 3);
   }
   const name = chosen?.[0] ? chosen[0].name.replace(/\.[^.]+$/, '') + '-graph.png' : 'json-graph.png';
-  return { canvas, files: [await pictureFile(canvas, name)], tree: data, stats: { Nodes: nodes.length, Depth: extent(nodes.map(node => node.depth))[1] }, note: 'Depth is capped at 4 and 24 children per node for legibility.' + (complete ? '' : ` Only the first ${LIMIT.toLocaleString('en')} nodes are drawn.`) };
+  return sayRepeated({ canvas, files: [await pictureFile(canvas, name)], tree: data, stats: { Nodes: nodes.length, Depth: extent(nodes.map(node => node.depth))[1] }, note: 'Depth is capped at 4 and 24 children per node for legibility.' + (complete ? '' : ` Only the first ${LIMIT.toLocaleString('en')} nodes are drawn.`) }, input);
 }));

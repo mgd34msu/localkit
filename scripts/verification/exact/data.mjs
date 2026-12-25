@@ -133,7 +133,7 @@ export const exact = {
   },
   'gpx-analyzer': {
     // (51.5, -0.12) to (51.501, -0.119) on a globe of 6371 km
-    stats: { Points: '2', 'Distance (km)': /^0\.13097969/, 'Elevation gain (m)': '3', 'Elevation loss (m)': '0', Duration: '2026-01-01T09:00:00Z to 2026-01-01T09:01:00Z' },
+    stats: { Points: '2', 'Distance (km)': /^0\.13097969/, 'Elevation gain (m)': '3', 'Elevation loss (m)': '0', Duration: '1 min', Start: '2026-01-01T09:00:00Z', End: '2026-01-01T09:01:00Z' },
     pictures(picture) {
       const [line] = areas(picture, '#d3f578', 40);
       assert.ok(line.right - line.left > picture.size[0] * 0.8 && line.bottom - line.top > picture.size[1] * 0.6);
