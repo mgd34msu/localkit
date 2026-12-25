@@ -3,6 +3,7 @@ import { bytesOf } from '../tools/schema.js';
 import { decodeText, encodingNote } from './decode.js';
 import { evenLineEnds, namedSeparator } from './delimited.js';
 import { decimalMarks, decimalNote, exactNumber, ExactNumber, isBlank, isNested, jsonRecords, readNumber, stringifyJSON, withoutGroups, withPoint } from './numbers.js';
+import { repeatedNote } from './repeated-keys.js';
 import { typedRows } from './sheets.js';
 
 export { jsonRecords };
@@ -136,6 +137,8 @@ export async function readTable(file) {
     try { records = jsonRecords(found.text, { byLine: !/\.json$/i.test(file.name) }); } catch (error) { throw new Error(`${file.name} is not valid JSON. ${error.message}`); }
     const { headers, rows } = recordTable(records);
     if (!headers.length) throw new Error(`"${file.name}" has no records.`);
+    const repeated = repeatedNote(found.text);
+    if (repeated) notes.push(`${file.name}: ${repeated}`);
     return { columns: valueColumns(columnNames(headers), rows), count: rows.length, notes };
   }
   const { default: Papa } = await import('papaparse');

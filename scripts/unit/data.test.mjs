@@ -232,6 +232,8 @@ test('u-data 16: repeated keys in JSON are named', async () => {
   assert.equal((await run('ini-converter', { input, mode: 'JSON to INI' })).note, kept);
   assert.equal((await run('json-diff', { before: input, after: '{"b":1}' })).note, 'Original JSON: ' + kept);
   assert.equal((await run('json-validator', { input: '{"a":{"b":1},"b":1}' })).note, undefined);
+  const table = await readTable(new File(['[{"a":1,"a":2},{"a":3}]'], 'x.json'));
+  assert.deepEqual([table.columns[0].values, table.notes], [[2, 3], ['x.json: This key appears more than once in the same object: [].a. Only the last value was kept.']]);
   // About 30 ms for 2 MB on a quiet computer.
   const long = JSON.stringify(Array.from({ length: 30000 }, (_, i) => ({ id: i, name: 'Name ' + i, tags: ['a', 'b'], more: { id: i } })));
   const start = processorTime();
