@@ -182,7 +182,7 @@ tools['7z-browser'] = tool('Browse and extract 7z and other libarchive archives 
   return { stats: { Files: found.length, ...(folders ? { Folders: folders } : {}) }, table: { headers: ['Path', 'Size (bytes)', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: found.map((entry, i) => download(names[i], entry.read())),
     note: [note, repeatedNote(entries, COPIES), safeNote(entries), hardLinkNote(entries)].filter(Boolean).join(' ') };
 });
-tools['archive-converter'] = tool('Convert an archive between ZIP and TAR without leaving the browser.', [files('.zip,.tar,.tgz,.tar.gz,.7z,.rar', false, 'Choose an archive'), choice('target', 'Convert to', ['ZIP', 'TAR'])], async ({ files: chosen, target }, { signal } = {}) => {
+tools['archive-converter'] = tool('Turn a ZIP, TAR, TGZ, 7Z or RAR archive into a ZIP or TAR archive.', [files('.zip,.tar,.tgz,.tar.gz,.7z,.rar', false, 'Choose an archive'), choice('target', 'Convert to', ['ZIP', 'TAR'])], async ({ files: chosen, target }, { signal } = {}) => {
   const file = requireFile(chosen, 'archive');
   const { entries: listed, note: namesNote } = await readArchive(file, signal);
   // Other programs refuse names that lead out of the folder they unpack into.
@@ -219,7 +219,7 @@ tools['archive-converter'] = tool('Convert an archive between ZIP and TAR withou
 });
 const relativePath = file => file.webkitRelativePath || file.name;
 const pageName = /\.(?:jpe?g|jpe|jfif|png|gif|webp|avif|bmp|tiff?|jxl|jp2|heic|heif)$/i;
-tools['cbz-reader'] = tool('Read a comic archive (CBZ): page count, sizes, and dimensions.', [files('.cbz,.zip', false, 'Choose a CBZ file')], async ({ files: chosen }) => {
+tools['cbz-reader'] = tool('List the pages of a comic archive (CBZ) with their sizes and dimensions.', [files('.cbz,.zip', false, 'Choose a CBZ file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'CBZ file');
   const { BlobWriter } = await import('@zip.js/zip.js');
   const zip = await (await import('../shared/zip.js')).openZip(file);
@@ -327,7 +327,10 @@ tools['zip-create'] = tool('Bundle files into a ZIP archive with optional AES en
   return { stats: { Files: items.length }, files: [await packageFiles(items.map((blob, i) => ({ name: paths[i], blob })), namesOnly(name).split('/').at(-1) || 'archive', password, { keepCase: true })],
     note: pairs.length ? `These names differ only in capital letters: ${pairs.slice(0, 5).join(', ')}${pairs.length > 5 ? ` and ${pairs.length - 5} more` : ''}. Windows and macOS keep only one of them when the ZIP is unpacked.` : undefined };
 });
-for (const id of ['zip-tool', 'zip-browser']) tools[id] = tool('Inspect ZIP entries and extract matching files.', [archive, key, field('filter', 'Filename contains (optional)'), toggle('extract', 'Extract matching files', id === 'zip-tool')], async ({ files, password, filter, extract }, { progress }) => {
+for (const [id, about] of Object.entries({
+  'zip-tool': 'Unpack all files of a ZIP archive, or only those with a certain name, also with a password.',
+  'zip-browser': 'List the files in a ZIP archive with their sizes without unpacking it, and extract some if you want.',
+})) tools[id] = tool(about, [archive, key, field('filter', 'Filename contains (optional)'), toggle('extract', 'Extract matching files', id === 'zip-tool')], async ({ files, password, filter, extract }, { progress }) => {
   const file = requireFile(files, 'ZIP archive');
   const { BlobWriter } = await import('@zip.js/zip.js');
   const zip = await (await import('../shared/zip.js')).openZip(file);
@@ -358,8 +361,12 @@ function hexGrid(bytes, offset = 0) {
   }
   return rows.join('\n');
 }
-for (const id of ['file-inspector', 'file-type-detector', 'hex-viewer']) {
-  tools[id] = tool(id === 'file-type-detector' ? 'Identify recognized file signatures independently of the filename.' : 'Inspect file metadata and view raw bytes in hexadecimal.', [single, ...(id !== 'file-type-detector' ? [number('offset', 'Start byte', 0, { min: 0 }), number('length', 'Bytes to show', 512, { min: 1, max: 65536 })] : [])], async ({ files, offset = 0, length }) => {
+for (const [id, about] of Object.entries({
+  'file-inspector': 'Show the name, size, date and detected type of a file together with its first bytes.',
+  'file-type-detector': 'Find out the real type of a file from its first bytes, even when its extension is wrong.',
+  'hex-viewer': 'Show the raw bytes of any part of a file in hexadecimal and as characters.',
+})) {
+  tools[id] = tool(about, [single, ...(id !== 'file-type-detector' ? [number('offset', 'Start byte', 0, { min: 0 }), number('length', 'Bytes to show', 512, { min: 1, max: 65536 })] : [])], async ({ files, offset = 0, length }) => {
     const file = requireFile(files);
     const { fileTypeFromBlob } = await import('file-type');
     const signature = await fileTypeFromBlob(file).catch(() => null);
@@ -367,7 +374,10 @@ for (const id of ['file-inspector', 'file-type-detector', 'hex-viewer']) {
       ...(length ? { text: hexGrid(await bytesOf(file.slice(offset, offset + length)), offset) } : {}) };
   });
 }
-for (const id of ['folder-inspector', 'file-size-analyzer']) tools[id] = tool('List file sizes, relative paths and the combined total.', [id === 'folder-inspector' ? { ...files('', true, 'Choose a folder'), directory: true } : multi], async ({ files }) => {
+for (const [id, about] of Object.entries({
+  'folder-inspector': 'List all files of a folder with their paths, sizes and types, and the total size.',
+  'file-size-analyzer': 'List the sizes of the chosen files, the largest first, and add them up.',
+})) tools[id] = tool(about, [id === 'folder-inspector' ? { ...files('', true, 'Choose a folder'), directory: true } : multi], async ({ files }) => {
   requireFile(files);
   const { typeOfName } = await import('../shared/results.js');
   const table = files.map(file => [file.webkitRelativePath || file.name, file.size, file.type || typeOfName(file.name) || 'Unknown']).sort((a, b) => b[1] - a[1]);
@@ -377,7 +387,7 @@ for (const id of ['folder-inspector', 'file-size-analyzer']) tools[id] = tool('L
 async function renamedFiles(files, wanted, names, heading, title) {
   return { table: { headers: ['Original', heading], rows: files.map((file, i) => [relativePath(file), names[i]]) }, files: [await packageFiles(files.map((blob, i) => ({ name: names[i], blob })), title)], note: repeatNote(wanted, names) };
 }
-tools['batch-rename'] = tool('Rename a group of files and download the renamed copies in a ZIP archive.', [multi, field('find', 'Replace text'), field('replace', 'Replacement'), field('prefix', 'Prefix'), field('suffix', 'Suffix'), toggle('sequence', 'Add sequence numbers'), choice('letterCase', 'Filename case', ['Keep', 'Lowercase', 'Uppercase'])], async ({ files, find, replace, prefix, suffix, sequence, letterCase }) => {
+tools['batch-rename'] = tool('Rename many files at once: replace text, add a prefix, a suffix or numbers, or change the case.', [multi, field('find', 'Replace text'), field('replace', 'Replacement'), field('prefix', 'Prefix'), field('suffix', 'Suffix'), toggle('sequence', 'Add sequence numbers'), choice('letterCase', 'Filename case', ['Keep', 'Lowercase', 'Uppercase'])], async ({ files, find, replace, prefix, suffix, sequence, letterCase }) => {
   requireFile(files);
   const wanted = files.map((file, index) => {
     const { folder, stem, extension } = splitName(relativePath(file));
@@ -411,7 +421,7 @@ tools['duplicate-files'] = tool('Find files with the same content using SHA-256.
   const rows = [...groups].filter(([, names]) => names.length > 1).map(([hash, names]) => [names.join(', '), names.length, hash]);
   return { stats: { 'Duplicate groups': rows.length }, table: { headers: ['Files', 'Count', 'SHA-256'], rows } };
 });
-tools['file-compare'] = tool('Compare two files by size, SHA-256 and first differing byte.', [single, { ...single, id: 'other', label: 'Choose comparison file' }], async ({ files, other }) => {
+tools['file-compare'] = tool('Check whether two files are identical, and show the first byte that differs and both SHA-256 sums.', [single, { ...single, id: 'other', label: 'Choose comparison file' }], async ({ files, other }) => {
   const a = requireFile(files, 'first file'), b = requireFile(other, 'second file');
   const [aHash, bHash] = await Promise.all([fileHash(a), fileHash(b)]);
   let offset = 0;
@@ -494,7 +504,7 @@ tools['tar-browser'] = tool('List and extract entries from a TAR or TAR.GZ archi
   }
   return { stats: { Entries: entries.length, Compressed: compressed ? 'gzip' : 'none' }, table: { headers: ['Entry', 'Bytes', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'extracted')] : outputs, note: [extract && repeatedNote(entries, COPIES), extract && safeNote(entries), ...notes].filter(Boolean).join(' ') };
 });
-tools['decompress-tool'] = tool('Compress or decompress files with gzip, deflate, or raw deflate streams.', [choice('mode', 'Mode', ['Decompress', 'Compress']), choice('format', 'Format', ['gzip', 'deflate', 'deflate-raw']), files('', false, 'Choose a file')], async ({ mode, format, files }, { signal } = {}) => {
+tools['decompress-tool'] = tool('Compress a single file to GZ, or unpack a GZ or deflate file.', [choice('mode', 'Mode', ['Decompress', 'Compress']), choice('format', 'Format', ['gzip', 'deflate', 'deflate-raw']), files('', false, 'Choose a file')], async ({ mode, format, files }, { signal } = {}) => {
   const file = requireFile(files, 'file');
   const bytes = await bytesOf(file);
   let output, ignored = 0;
@@ -553,7 +563,7 @@ async function sameBytes(a, b, progress) {
   }
   return true;
 }
-tools['folder-compare'] = tool('Compare two folders by path, size, and modification time. Files that differ only in their time are compared byte by byte, or every file if you want.', [{ ...files('', true, 'Choose first folder', 'folderA'), directory: true }, { ...files('', true, 'Choose second folder', 'folderB'), directory: true }, field('labelA', 'First folder label', 'A'), field('labelB', 'Second folder label', 'B'), toggle('contents', 'Compare the contents of every file')], async ({ folderA, folderB, labelA, labelB, contents }, { progress }) => {
+tools['folder-compare'] = tool('Compare two folders: which files are missing, changed or the same. Files that differ only in their time are compared byte by byte, or every file if you want.', [{ ...files('', true, 'Choose first folder', 'folderA'), directory: true }, { ...files('', true, 'Choose second folder', 'folderB'), directory: true }, field('labelA', 'First folder label', 'A'), field('labelB', 'Second folder label', 'B'), toggle('contents', 'Compare the contents of every file')], async ({ folderA, folderB, labelA, labelB, contents }, { progress }) => {
   requireFile(folderA, 'first folder');
   requireFile(folderB, 'second folder');
   const mapA = byInsidePath(folderList(folderA));
@@ -615,14 +625,14 @@ tools['sums-verifier'] = tool('Verify files against a SHA-256 checksum manifest 
   const count = status => checked.filter(row => row.status === status).length;
   return { stats: { Verified: count('OK'), Failed: count('Mismatch'), Missing: count('Missing') }, table: { headers: ['File', 'Expected SHA-256', 'Actual', 'Status'], rows: checked.map(row => [row.name, row.hash, row.actual || '—', row.status]) }, note };
 });
-tools['encoding-detector'] = tool('Detect a text file encoding from its byte order mark and UTF-8 validity.', [files('', false, 'Choose a text file')], async ({ files: chosen }) => {
+tools['encoding-detector'] = tool('Find out whether a text file is UTF-8, UTF-16 or an older encoding, and whether it has a BOM.', [files('', false, 'Choose a text file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'text file');
   const bytes = await bytesOf(file);
   const { decodeText, encodingNote, isUtf8 } = await import('../shared/decode.js');
   const found = decodeText(bytes);
   return { stats: { Encoding: found.certain ? found.label : found.label + ' (likely)', 'Byte order mark': found.bom ? found.label : 'None', 'Valid UTF-8': isUtf8(bytes) ? 'Yes' : 'No', Bytes: bytes.length }, text: found.text.slice(0, 400).toWellFormed(), note: encodingNote(found) };
 });
-tools['eol-fixer'] = tool('Normalize line endings and trailing whitespace in a text file.', [files('.txt,.md,.js,.ts,.py,.rb,.sh,.csv,.json,.yaml,.yml,.xml,.html,.css', false, 'Choose a text file'), choice('eol', 'Line endings', ['LF', 'CRLF', 'CR']), toggle('trim', 'Trim trailing whitespace', true), toggle('finalNewline', 'End with a single newline', true)], async ({ files: chosen, eol, trim, finalNewline }) => {
+tools['eol-fixer'] = tool('Set the line endings of a text file to LF, CRLF or CR and trim trailing spaces.', [files('.txt,.md,.js,.ts,.py,.rb,.sh,.csv,.json,.yaml,.yml,.xml,.html,.css', false, 'Choose a text file'), choice('eol', 'Line endings', ['LF', 'CRLF', 'CR']), toggle('trim', 'Trim trailing whitespace', true), toggle('finalNewline', 'End with a single newline', true)], async ({ files: chosen, eol, trim, finalNewline }) => {
   const file = requireFile(chosen, 'text file');
   const { rewriteLines } = await import('../shared/decode.js');
   const { bytes } = rewriteLines(await bytesOf(file), { ending: { LF: '\n', CRLF: '\r\n', CR: '\r' }[eol], trim, finalNewline });
@@ -692,7 +702,7 @@ async function averageHash(file) {
     return gray.map(value => value > mean ? 1 : 0);
   } finally { image.close?.(); }
 }
-tools['perceptual-duplicate-finder'] = tool('Find visually similar images with an average-hash fingerprint.', [{ ...files('image/*', true, 'Choose images'), folders: true }, number('threshold', 'Max Hamming distance (0-32)', 8, { min: 0, max: 32 })], async ({ files, threshold }, { progress }) => {
+tools['perceptual-duplicate-finder'] = tool('Find pairs of images that look alike, with an adjustable limit for the difference.', [{ ...files('image/*', true, 'Choose images'), folders: true }, number('threshold', 'Max Hamming distance (0-32)', 8, { min: 0, max: 32 })], async ({ files, threshold }, { progress }) => {
   requireFile(files, 'image');
   const hashes = [], unread = [];
   for (const [index, file] of files.entries()) {
@@ -742,7 +752,7 @@ tools['binary-diff'] = tool('Show the differing byte ranges between two files.',
       count > DIFF_ROWS ? `The table shows the first ${DIFF_ROWS} of ${count} ranges. The file binary-diff.txt has ${count > ranges.length ? `the first ${ranges.length}` : 'all of them'}.` : ''].filter(Boolean).join(' '),
   };
 });
-tools['encoding-converter'] = tool('Normalize a text file to UTF-8, detecting BOM and common legacy encodings.', [single], async ({ files }) => {
+tools['encoding-converter'] = tool('Convert a text file from UTF-16, Windows-1252 or another old encoding to UTF-8.', [single], async ({ files }) => {
   const file = requireFile(files, 'text file');
   const bytes = await bytesOf(file);
   const { decodeText, encodingNote } = await import('../shared/decode.js');
@@ -763,7 +773,7 @@ tools['line-ending-converter'] = tool('Convert line endings to LF, CRLF, or CR a
   }
   return { stats: { Files: files.length, Target: target }, table: { headers: ['File', 'LF', 'CRLF', 'CR'], rows }, files: outputs.length > 5 ? [await packageFiles(outputs, 'line-endings')] : outputs };
 });
-tools['mojibake-fixer'] = tool('Repair double-encoded UTF-8 text (mojibake).', [text('input', 'Mangled text', 'caf\u00c3\u00a9 \u00e2\u0080\u0094 d\u00c3\u00a9j\u00c3\u00a0vu')], async ({ input }) => {
+tools['mojibake-fixer'] = tool('Repair text with broken characters such as "Ã©" instead of "é" (UTF-8 read in a wrong encoding).', [text('input', 'Mangled text', 'caf\u00c3\u00a9 \u00e2\u0080\u0094 d\u00c3\u00a9j\u00c3\u00a0vu')], async ({ input }) => {
   const { repairMojibake } = await import('../shared/decode.js');
   const { text, repaired } = repairMojibake(input);
   if (!repaired && /[^\0-\x7f]/.test(input)) throw new Error('This text could not be repaired as double-encoded UTF-8. It may already be correct.');
@@ -788,7 +798,7 @@ function sanitizePart(name, mode, { characters, slug }) {
   return (stem || 'file') + extension;
 }
 const sanitizeFilename = (path, mode, words) => path.split('/').filter(part => part && part !== '.' && part !== '..').map(part => sanitizePart(part, mode, words)).join('/') || 'file';
-tools['filename-sanitizer'] = tool('Sanitize file names for Windows, slugs, or dash spacing, and download the renamed copies.', [multi, choice('mode', 'Sanitizing', ['Windows-safe', 'Slugify', 'Spaces to dashes'])], async ({ files, mode }) => {
+tools['filename-sanitizer'] = tool('Remove characters from file names that Windows forbids, or turn the names into slugs, in a ZIP.', [multi, choice('mode', 'Sanitizing', ['Windows-safe', 'Slugify', 'Spaces to dashes'])], async ({ files, mode }) => {
   requireFile(files, 'file');
   const words = await import('../shared/words.js');
   const wanted = files.map(file => namesOnly(sanitizeFilename(relativePath(file), mode, words)));

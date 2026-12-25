@@ -55,10 +55,10 @@ async function timesAfterSilence(values, job) {
 // Description, fields and filter of each tool. Where the timing changes, a function returns another one that gives the new
 // time for an old one, for the chapters.
 const mediaAudio = {
-  'audio-trimmer': ['Trim a region of an audio recording.', [...span], () => ''],
-  'extract-audio': ['Extract the audio track from a local video.', [...span], () => ''],
-  'audio-volume': ['Adjust audio volume by a percentage.', [percent('gain', 'Volume (%)', 125)], ({ gain }) => 'volume=' + gain / 100],
-  'audio-fade': ['Fade in and out using the file duration.', [dec('from', 'Fade-in seconds', 2), dec('to', 'Fade-out seconds', 2)], async ({ from, to }, { duration }) => fades(from, to, await duration('audio'))],
+  'audio-trimmer': ['Cut a part out of an audio file by start time and duration.', [...span], () => ''],
+  'extract-audio': ['Save the sound of a video as an MP3, WAV, FLAC, OGG, M4A or Opus file.', [...span], () => ''],
+  'audio-volume': ['Make an audio file louder or quieter by a percentage.', [percent('gain', 'Volume (%)', 125)], ({ gain }) => 'volume=' + gain / 100],
+  'audio-fade': ['Let an audio file start softly and end softly, with the seconds you set.', [dec('from', 'Fade-in seconds', 2), dec('to', 'Fade-out seconds', 2)], async ({ from, to }, { duration }) => fades(from, to, await duration('audio'))],
   'audio-speed': ['Change playback speed and pitch together.', [dec('speed', 'Speed multiplier', 1.25, .1, 5)], ({ speed }) => `aresample=48000,asetrate=${Math.round(48000 * speed)},aresample=48000`, ({ speed }) => time => time / (Math.round(48000 * speed) / 48000)],
   'audio-tempo': ['Change audio tempo while keeping pitch stable.', [dec('speed', 'Tempo multiplier', 1.25, .1, 5)], ({ speed }) => tempoFilter(speed), ({ speed }) => time => time / speed],
   'audio-pitch': ['Shift the pitch in semitones while preserving the duration.', [dec('semitones', 'Semitones', 3, -24, 24)], ({ semitones }) => {
@@ -145,7 +145,7 @@ const videoOps = {
   'video-crop': ['Crop video to a rectangle in pixel coordinates.', [integer('w', 'Width', 640, 2), integer('h', 'Height', 360, 2), integer('x', 'Left', 0), integer('y', 'Top', 0)], ({ w, h, x, y }) => `crop=${w}:${h}:${x}:${y}`],
   'video-compress': ['Reduce video dimensions or quality for a smaller file.', [integer('w', 'Maximum width', 1280, 2)], ({ w }) => `scale='min(${w},iw)':-2`],
   'video-resize': ['Resize video, preserving the aspect ratio when height is zero.', [integer('w', 'Output width', 1280, 2), integer('h', 'Output height, 0 for automatic', 0)], ({ w, h }) => `scale=${w}:${h || -2}`],
-  'mute-video': ['Remove the audio stream from a video.', [], () => ''],
+  'mute-video': ['Mute a video: its sound is removed and the picture stays.', [], () => ''],
   'video-rotate': ['Turn a video a quarter or half turn, mirror it, or both.', [choice('angle', 'Rotation', ['90° clockwise', '180°', '90° counterclockwise', 'No turn']), choice('flip', 'Flip (after the turn)', ['No flip', 'Left to right', 'Top to bottom'])], ({ angle, flip }) => [
     { '90° clockwise': 'transpose=1', '180°': 'hflip,vflip', '90° counterclockwise': 'transpose=2' }[angle],
     { 'Left to right': 'hflip', 'Top to bottom': 'vflip' }[flip],
@@ -167,8 +167,11 @@ for (const [id, [description, fields, filter]] of Object.entries(videoOps)) {
   }, context); });
 }
 tools['video-rotate'].upgrade = values => ({ flip: 'No flip', ...values });
-for (const [id, kind] of [['audio-inspector', 'audio'], ['video-inspector', 'video']]) {
-  tools[id] = tool('Inspect media streams, codecs, dimensions and available tags.', [kind === 'audio' ? audio : video], async ({ files }, context) => { await needMedia(); return engineTask(files, async job => {
+for (const [id, kind, about] of [
+  ['audio-inspector', 'audio', 'Show codec, bit rate, sample rate, channels, length and tags of an audio file.'],
+  ['video-inspector', 'video', 'Show codec, resolution, frame rate, bit rate, length and tags of a video file.'],
+]) {
+  tools[id] = tool(about, [kind === 'audio' ? audio : video], async ({ files }, context) => { await needMedia(); return engineTask(files, async job => {
     const info = await job.probe();
     const common = { Name: files[0].name, Format: info.format.format_long_name || info.format.format_name, 'Duration (s)': precision(await job.duration().catch(() => NaN)) || '—', Bytes: files[0].size, 'Bit rate': info.format.bit_rate || '—' };
     const rows = info.streams.map(stream => [stream.index, stream.codec_type, stream.codec_name, stream.width ? `${stream.width} × ${stream.height}` : '—', stream.sample_rate || '—', stream.channels || '—', stream.avg_frame_rate || '—']);
@@ -223,14 +226,14 @@ tools['video-thumbnails'] = tool('Build a contact sheet of evenly sampled video 
   }
   return { files: [download(basename(values.files[0].name) + '-thumbnails.png', await imageBlob(canvas))] };
 }, context); });
-tools['video-to-gif'] = tool('Encode a local video clip as an animated GIF.', [video, start, dec('duration', 'Duration (seconds)', 4, .1, 45), dec('fps', 'Frames per second', 12, 1, 30), integer('width', 'Maximum width', 480, 32, 1280)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
+tools['video-to-gif'] = tool('Turn up to 45 seconds of a video into an animated GIF with your frame rate and width.', [video, start, dec('duration', 'Duration (seconds)', 4, .1, 45), dec('fps', 'Frames per second', 12, 1, 30), integer('width', 'Maximum width', 480, 32, 1280)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   needTrack(await job.probe(), 'video');
   const { before, filter } = await picturesFrom(job, values.start);
   const animated = `${filter}fps=${values.fps},scale='min(${values.width},iw)':-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse`;
   await job.exec([...before, '-i', job.names[0], '-t', String(values.duration), '-filter_complex', animated, '-an', '-loop', '0', 'clip.gif'], { seconds: values.duration });
   return { files: [download(basename(values.files[0].name) + '.gif', await job.result('clip.gif', { video: true }), 'image/gif')] };
 }, context); });
-tools['gif-frames'] = tool('Extract rendered frames from an animated GIF.', [files('image/gif,.gif', false, 'Choose GIF'), integer('count', 'Maximum frames', 100, 1, 500)], async ({ files, count }, { signal, progress }) => {
+tools['gif-frames'] = tool('Save the frames of an animated GIF, 500 at most, as PNG pictures in a ZIP file.', [files('image/gif,.gif', false, 'Choose GIF'), integer('count', 'Maximum frames', 100, 1, 500)], async ({ files, count }, { signal, progress }) => {
   await Promise.all([needMedia(), needGif()]);
   // The media engine paints cleared parts in the background color of the file. Browsers show them transparent.
   const { width, height, frames, cut, pictures } = readGif(await bytesOf(requireFile(files, 'GIF')));
@@ -244,7 +247,10 @@ tools['gif-frames'] = tool('Extract rendered frames from an animated GIF.', [fil
   }
   return { stats: { Frames: outputs.length }, files: [await packageFiles(outputs, 'gif-frames')], ...(cut ? { note: 'This GIF file ends too early, so frames or parts of the last one can be missing.' } : {}) };
 });
-for (const id of ['gif-maker', 'gif-maker-media']) tools[id] = tool('Combine local images into an animated GIF.', [image, integer('width', 'Width (px)', 480, 16, 1600), integer('delay', 'Milliseconds per frame', 270, 20, 60000), toggle('loop', 'Repeat animation', true)], async ({ files, width, delay, loop }, { signal, progress }) => {
+for (const [id, about] of Object.entries({
+  'gif-maker': 'Turn a series of images into an animated GIF with a chosen width and time per frame.',
+  'gif-maker-media': 'Turn several pictures into one animated GIF, shown one after another with the pause you set.',
+})) tools[id] = tool(about, [image, integer('width', 'Width (px)', 480, 16, 1600), integer('delay', 'Milliseconds per frame', 270, 20, 60000), toggle('loop', 'Repeat animation', true)], async ({ files, width, delay, loop }, { signal, progress }) => {
   await Promise.all([needMedia(), needGif()]);
   requireFile(files, 'image');
   const module = await import('gifenc');
@@ -396,7 +402,7 @@ function toneOf(shape, frequency, rate, volume) {
 }
 const kinds = {
   'tone-generator': ['Generate a sine, square, sawtooth or triangle tone.', [frequency, choice('shape', 'Waveform', ['Sine', 'Square', 'Sawtooth', 'Triangle'])], ({ frequency, shape, volume }) => toneOf(shape, frequency, 44100, volume / 100)],
-  'noise-generator': ['Generate white, pink or brown noise as a WAV file.', [choice('shape', 'Noise', ['White', 'Pink', 'Brown'])], ({ shape }) => {
+  'noise-generator': ['Generate white, pink or brown noise as a WAV file of up to 90 seconds.', [choice('shape', 'Noise', ['White', 'Pink', 'Brown'])], ({ shape }) => {
     let a = 0, b = 0, c = 0;
     return () => {
       const white = Math.random() * 2 - 1;
@@ -430,7 +436,7 @@ tools['dtmf-generator'] = tool('Generate standard telephone keypad tones.', [fie
   return { files: [download('dtmf-' + (sequence.toLowerCase().replaceAll(/[^0-9a-z]/g, '').slice(0, 24) || 'tones') + '.wav', wave(sequence.length * step, 22050, shape), 'audio/wav')] };
 });
 for (const [id, description] of Object.entries({
-  'screen-recorder': 'Capture a screen or window and save a local recording.',
+  'screen-recorder': 'Record the screen, a window or a browser tab, with its sound where the browser allows it.',
   'webcam-recorder': 'Record and download video from the camera.',
   'voice-recorder': 'Record and download audio from the microphone.',
   'webcam-photo': 'Capture a still image from the camera.',
@@ -786,7 +792,7 @@ tools['video-compare'] = tool('Place two videos side by side or stacked for comp
   const lost = [tracksOf(infos[1]).audio.length && 'the sound of the second video', infos.some(info => tracksOf(info).subtitle.length) && 'the subtitles'].filter(Boolean);
   return { files: [download(basename(values.files[0].name) + '-compare.' + values.format.toLowerCase(), await job.result(output, { video: true }), videoTypes[values.format])], ...(lost.length ? { note: `Left out: ${lost.join(' and ')}.` } : {}) };
 }, context); });
-tools['filmstrip-sheet'] = tool('Tile frames sampled across a video into one contact sheet.', [video, integer('frames', 'Frames to sample', 12, 1, 96), integer('columns', 'Columns', 4, 1, 12)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
+tools['filmstrip-sheet'] = tool('Sample frames evenly over the whole video and tile them into one contact sheet.', [video, integer('frames', 'Frames to sample', 12, 1, 96), integer('columns', 'Columns', 4, 1, 12)], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   needTrack(await job.probe(), 'video');
   const duration = await job.duration('video');
   const count = Math.min(Number(values.frames), 96);
@@ -1068,7 +1074,7 @@ tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as 
   const further = [['further sound track', tracksOf(info).audio.length - 1], [subtitle ? 'further subtitle track' : 'subtitle track', tracksOf(info).subtitle.length - (subtitle ? 1 : 0)]].filter(([, count]) => count > 0);
   return { stats: { Variants: heights.length, Segments: segments }, text: master, files: [packed], ...(further.length ? { note: `Left out: ${further.map(([kind, count]) => plural(count, kind)).join(' and ')}.` } : {}) };
 }, context); });
-tools['loudness-meter'] = tool('Measure integrated loudness (BS.1770 LUFS) and peak level of an audio file.', [audio], async ({ files }, context) => {
+tools['loudness-meter'] = tool('Measure the integrated and highest momentary loudness (LUFS), peak and RMS level of an audio file.', [audio], async ({ files }, context) => {
   await needSound();
   const file = requireFile(files, 'audio file');
   let sound = await decodeSound(file, context);
@@ -1092,7 +1098,7 @@ tools['silence-splitter'] = tool('Split audio into segments at silences and down
   const archive = await packageFiles(items, basename(source.name) + '-segments');
   return { stats: { Segments: items.length, 'Sample rate': sampleRate }, files: [archive] };
 });
-tools['deshake'] = tool('Stabilize a shaky video with the ffmpeg deshake filter.', [video, integer('block', 'Search block size (px)', 16, 8, 64)], async ({ files, block }, context) => {
+tools['deshake'] = tool('Steady a shaky, hand-held video with the FFmpeg deshake filter.', [video, integer('block', 'Search block size (px)', 16, 8, 64)], async ({ files, block }, context) => {
   await needMedia();
   const source = requireFile(files, 'video file');
   return engineTask([source], async job => {

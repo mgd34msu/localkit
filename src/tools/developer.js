@@ -62,13 +62,17 @@ const codecs = [
   ['html-decode', 'Decode named and numeric HTML entities.', decodeHTML],
   ['hex-encoder', 'Encode Unicode text as hexadecimal UTF-8 bytes.', input => asHex(utf8(input))],
   ['hex-decoder', 'Decode hexadecimal bytes as UTF-8 text.', input => decoder.decode(fromHex(input))],
-  ['rot13', 'Rotate Latin letters by thirteen positions.', input => input.replace(/[A-Za-z]/g, char => String.fromCharCode((char.charCodeAt(0) - (char < 'a' ? 65 : 97) + 13) % 26 + (char < 'a' ? 65 : 97)))],
-  ['unicode-inspector', 'Inspect each Unicode character and its UTF-8 bytes.', input => ({ table: { headers: ['Character', 'Code point', 'UTF-8 bytes'], rows: [...input].map(char => [char, 'U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0'), asHex(utf8(char)).match(/../g).join(' ')]) } })],
+  ['rot13', 'Hide or read text with ROT13, which moves each Latin letter by thirteen places.', input => input.replace(/[A-Za-z]/g, char => String.fromCharCode((char.charCodeAt(0) - (char < 'a' ? 65 : 97) + 13) % 26 + (char < 'a' ? 65 : 97)))],
+  ['unicode-inspector', 'Show the code point and UTF-8 bytes of each character in a text.', input => ({ table: { headers: ['Character', 'Code point', 'UTF-8 bytes'], rows: [...input].map(char => [char, 'U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0'), asHex(utf8(char)).match(/../g).join(' ')]) } })],
   ['regex-escape', 'Escape special characters for a literal regular expression.', input => input.replace(/[.*+?${}()|[\]\\]/g, '\\$&')],
 ];
 for (const [id, desc, run] of codecs) map(id, desc, run);
-for (const [id, base, pad] of [['binary-converter', 2, 8], ['octal-converter', 8, 3], ['ascii-converter', 10, 1]]) {
-  map(id, 'Convert text to byte values or decode the bytes as UTF-8.', (input, { mode }) => mode === 'Encode' ? byteFormat(input, base, pad) : parseBytes(input, base), [choice('mode', 'Direction', ['Encode', 'Decode'])]);
+for (const [id, base, pad, about] of [
+  ['binary-converter', 2, 8, 'Turn text into binary code (zeros and ones, 8 bits per byte), or binary code back into text.'],
+  ['octal-converter', 8, 3, 'Turn text into octal byte codes (base 8) such as 110 151, or octal codes back into text.'],
+  ['ascii-converter', 10, 1, 'Turn text into decimal ASCII and UTF-8 byte codes such as 72 105, or codes back into text.'],
+]) {
+  map(id, about, (input, { mode }) => mode === 'Encode' ? byteFormat(input, base, pad) : parseBytes(input, base), [choice('mode', 'Direction', ['Encode', 'Decode'])]);
 }
 // One item of a list: \u{1F600}, \U0001F600, \u00E9, U+00E9, 0xE9 or E9. Items with a prefix may follow each other
 // without a space. Bare hexadecimal needs one on both sides, so that "caf\u00E9" is not read as a list. A long
@@ -118,8 +122,11 @@ function readCodePoints(input) {
   if (half) throw new Error(`U+${half.charCodeAt(0).toString(16).toUpperCase()} is one half of a surrogate pair. Enter both halves, such as \\uD83D\\uDE00.`);
   return notes.length ? { text, note: [...new Set(notes)].join(' ') } : text;
 }
-for (const id of ['unicode-converter', 'code-point-converter']) {
-  map(id, 'Convert between Unicode characters and code point numbers.', (input, { mode }) => mode === 'Encode' ?
+for (const [id, about] of Object.entries({
+  'unicode-converter': 'Decode escapes such as \\u00E9 or U+1F600 into characters, or write text as U+ numbers.',
+  'code-point-converter': 'List the U+ code point of every character in a text, or turn code points back into text.',
+})) {
+  map(id, about, (input, { mode }) => mode === 'Encode' ?
     [...input].map(char => 'U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')).join(' ') :
     readCodePoints(input), [choice('mode', 'Direction', ['Encode', 'Decode'])]);
 }
@@ -165,7 +172,7 @@ function encodeMorse(input) {
 map('morse-code', 'Translate letters, digits and punctuation to and from Morse code.', (input, { mode }) => mode === 'Encode' ?
   encodeMorse(input) :
   input.trim().split(/\s+/).map(symbol => symbol === '/' ? ' ' : Object.keys(morse).find(char => morse[char] === symbol) || symbol).join(''), [choice('mode', 'Direction', ['Encode', 'Decode'])]);
-tools['uuid-generator'] = tool('Generate cryptographically random UUID v4 or time-ordered UUID v7 values.', [choice('version', 'Version', ['v4', 'v7']), number('count', 'Quantity', 5, { min: 1, max: 1000 })], ({ version, count }) => Array.from({ length: count }, () => {
+tools['uuid-generator'] = tool('Generate random UUIDs (GUIDs), version 4 or the time-ordered version 7.', [choice('version', 'Version', ['v4', 'v7']), number('count', 'Quantity', 5, { min: 1, max: 1000 })], ({ version, count }) => Array.from({ length: count }, () => {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   if (version === 'v7') {
     let now = BigInt(Date.now());
@@ -194,10 +201,10 @@ async function regexWork(values, { signal } = {}) {
   return output;
 }
 const regexFields = [text('input', 'Test text'), field('pattern', 'Pattern', '\\d+', 'text', { placeholder: '\\d+' }), field('flags', 'Flags', 'g')];
-tools['regex-tester'] = tool('Test matches and capture groups or preview replacements.', [...regexFields, choice('mode', 'Action', ['Match', 'Replace', 'Split']), field('replacement', 'Replacement')], regexWork);
+tools['regex-tester'] = tool('Test a regular expression on a text: show matches and capture groups, or preview a replacement or split.', [...regexFields, choice('mode', 'Action', ['Match', 'Replace', 'Split']), field('replacement', 'Replacement')], regexWork);
 tools['regex-splitter'] = tool('Split text around regular expression matches.', regexFields, values => regexWork({ ...values, mode: 'Split' }));
 tools['regex-match-extractor'] = tool('Extract matching text with positions and capture groups.', regexFields, values => regexWork({ ...values, mode: 'Match' }));
-tools['regex-library'] = tool('Look up practical regular expression examples.', [choice('key', 'Pattern', ['Email-like address', 'ISO date', 'HTTP URL', 'IPv4-like address', 'UUID', 'Hex color', 'Integer'])], ({ key }) => ({
+tools['regex-library'] = tool('Copy a ready-made regular expression for email addresses, dates, URLs, IPv4 addresses, UUIDs and more.', [choice('key', 'Pattern', ['Email-like address', 'ISO date', 'HTTP URL', 'IPv4-like address', 'UUID', 'Hex color', 'Integer'])], ({ key }) => ({
   'Email-like address': String.raw`[^\s@]+@[^\s@]+\.[^\s@]+`, 'ISO date': String.raw`\b\d{4}-\d{2}-\d{2}\b`,
   'HTTP URL': String.raw`https?:\/\/[^\s<>]+`, 'IPv4-like address': String.raw`\b(?:\d{1,3}\.){3}\d{1,3}\b`, UUID: '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',
   'Hex color': '#(?:[A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})\\b', Integer: String.raw`[+-]?\d+`,
@@ -219,8 +226,12 @@ function checkDay(source) {
     if (typed > days) throw new Error(`There is no ${typed} ${last.toLocaleString('en', { month: 'long', timeZone: 'UTC' })} ${last.getUTCFullYear()}. That month has ${days} days.`);
   }
 }
-for (const id of ['timestamp-converter', 'unix-timestamp', 'iso-8601-formatter']) {
-  tools[id] = tool('Convert dates between ISO 8601 and Unix seconds or milliseconds.', [field('value', 'Timestamp or date', '', 'text', { placeholder: '2026-01-01T00:00:00Z or 1767225600' })], ({ value }) => {
+for (const [id, about] of Object.entries({
+  'timestamp-converter': 'Turn a Unix or epoch timestamp into a readable date, or a date into seconds and milliseconds.',
+  'unix-timestamp': 'Convert Unix time (seconds or milliseconds since 1970) to a date, or a date to Unix time.',
+  'iso-8601-formatter': 'Write a date or Unix timestamp in ISO 8601 format, such as 2026-01-01T00:00:00Z.',
+})) {
+  tools[id] = tool(about, [field('value', 'Timestamp or date', '', 'text', { placeholder: '2026-01-01T00:00:00Z or 1767225600' })], ({ value }) => {
     const source = value.trim();
     const date = !source ? new Date() : /^-?\d+(?:\.\d+)?$/.test(source) ? new Date(Number(source) * (Math.abs(Number(source)) < 1e11 ? 1000 : 1)) : new Date(source);
     if (Number.isNaN(+date)) throw new Error('Enter a valid date or timestamp.');
@@ -239,7 +250,10 @@ tools['url-parser'] = tool('Break a URL into its origin, path, query and fragmen
   const parsed = readURL(url);
   return kept(addressHasLogin(url), { stats: { Origin: parsed.origin, Protocol: parsed.protocol, Host: parsed.hostname, Port: parsed.port || 'Default', Path: parsed.pathname, Fragment: parsed.hash || '—' }, table: { headers: ['Query key', 'Value'], rows: [...parsed.searchParams] } });
 });
-for (const id of ['url-cleaner', 'utm-cleaner']) tools[id] = tool('Strip common tracking parameters from a URL.', urlInput, ({ url }) => {
+for (const [id, about] of Object.entries({
+  'url-cleaner': 'Remove tracking parameters such as fbclid, gclid, igshid and utm_ from a link.',
+  'utm-cleaner': 'Remove UTM campaign tags and click IDs from a link, and keep its other parameters.',
+})) tools[id] = tool(about, urlInput, ({ url }) => {
   const parsed = readURL(url);
   // The other parameters keep their exact spelling, which signed links depend on.
   const parts = parsed.search.slice(1).split('&');
@@ -248,7 +262,7 @@ for (const id of ['url-cleaner', 'utm-cleaner']) tools[id] = tool('Strip common 
   return kept(addressHasLogin(parsed.href), parsed.href);
 });
 const queryInput = { ...editor, secretWhen: value => addressHasLogin(value) || textHasLogin(value) };
-tools['query-string-parser'] = tool('Decode a query string into its key-value pairs.', [queryInput], ({ input }) => {
+tools['query-string-parser'] = tool('Decode the parameters of a query string or URL into a list of names and values.', [queryInput], ({ input }) => {
   const source = input.trim(), mark = source.indexOf('?'), before = source.slice(0, Math.max(mark, 0));
   // Text in front of the first "?" is an address unless it looks like parameters, as in a=1&next=/b?c=2.
   const address = mark >= 0 && (!/[=&]/.test(before) || /^(?:[a-z][a-z\d+.-]*:\/\/|\/|(?:localhost|[\w-]+(?:\.[\w-]+)+)(?::\d+)?\/)/i.test(before));
@@ -322,8 +336,13 @@ function requestCode({ url, method, headers, body }, target) {
       : target === 'Axios' ? `const response = await axios(${pretty({ url, ...config })});\nconsole.log(response.data);` : `const response = await fetch(${JSON.stringify(url)}, ${pretty(config)});\nconsole.log(await response.text());`;
   return { text: code, note, secret: requestHasLogin({ url, headers: pairs, body: sent }) };
 }
-for (const [id, target] of Object.entries({ 'curl-generator': 'cURL', 'fetch-generator': 'Fetch', 'axios-generator': 'Axios', 'httpie-generator': 'HTTPie' })) {
-  tools[id] = tool(`Generate a ${target} request from a URL, headers and body.`, requestFields, async values => { await needQuote(); return requestCode(values, target); });
+for (const [id, target, about] of [
+  ['curl-generator', 'cURL', 'Generate a cURL request from a URL, headers and body.'],
+  ['fetch-generator', 'Fetch', 'Generate JavaScript fetch() code for a request from a URL, headers and body.'],
+  ['axios-generator', 'Axios', 'Generate JavaScript code for an Axios request from a URL, headers and body.'],
+  ['httpie-generator', 'HTTPie', 'Generate an HTTPie command for the terminal from a URL, headers and body.'],
+]) {
+  tools[id] = tool(about, requestFields, async values => { await needQuote(); return requestCode(values, target); });
 }
 const curlShort = { X: 'request', H: 'header', d: 'data', G: 'get', I: 'head', A: 'user-agent', e: 'referer', b: 'cookie', u: 'user', s: 'silent', S: 'show-error', L: 'location', k: 'insecure', v: 'verbose', i: 'include', f: 'fail', N: 'no-buffer', g: 'globoff', '#': 'progress-bar', o: 'output', O: 'remote-name', m: 'max-time', F: 'form', T: 'upload-file', x: 'proxy', K: 'config', c: 'cookie-jar', w: 'write-out', 0: 'http1.0', 4: 'ipv4', 6: 'ipv6' };
 const curlValues = new Set(['request', 'header', 'data', 'data-ascii', 'data-raw', 'data-binary', 'data-urlencode', 'json', 'url', 'user-agent', 'referer', 'cookie', 'user', 'oauth2-bearer', 'output', 'max-time', 'connect-timeout', 'retry', 'retry-delay', 'retry-max-time', 'write-out', 'cookie-jar', 'max-redirs']);
@@ -407,7 +426,7 @@ function readCurl(input) {
   if (variables.length) notes.push(`${variables.join(', ')} is filled in by the shell. Replace it with its value.`);
   return { url, method: method || (head ? 'HEAD' : data !== null && !get ? 'POST' : 'GET'), headers: headers.filter(([name, value, fromOption]) => value !== null && !(fromOption && typed.has(name.toLowerCase()))), body, notes };
 }
-tools['curl-converter'] = tool('Convert a common cURL invocation into Fetch, Axios or HTTPie code.', [asSecret(text('input', 'cURL command')), choice('target', 'Target', ['Fetch', 'Axios', 'HTTPie'])], async ({ input, target }) => {
+tools['curl-converter'] = tool('Convert a cURL command into JavaScript code for Fetch or Axios, or into an HTTPie command.', [asSecret(text('input', 'cURL command')), choice('target', 'Target', ['Fetch', 'Axios', 'HTTPie'])], async ({ input, target }) => {
   await needQuote();
   const { url, method, headers, body, notes } = readCurl(input);
   const { note, ...result } = requestCode({ url, method, headers: headers.map(([key, value]) => `${key}: ${value}`).join('\n'), body }, target);
@@ -419,7 +438,7 @@ function lookup(description, headers, items) {
   return tool(description, [field('query', 'Filter')], ({ query }) => ({ table: { headers, rows: Object.entries(items).filter(row => row.join(' ').toLowerCase().includes(query.toLowerCase())) } }), { auto: true, live: true });
 }
 tools['http-status'] = lookup('Look up standard HTTP status codes.', ['Code', 'Meaning'], status);
-tools['mime-lookup'] = lookup('Look up media types by extension.', ['Extension', 'Media type'], mime);
+tools['mime-lookup'] = lookup('Look up the MIME type (content type) that belongs to a file extension.', ['Extension', 'Media type'], mime);
 tools['http-headers-reference'] = lookup('Look up commonly used HTTP headers.', ['Header', 'Purpose'], {
   Accept: 'Preferred response media types', Authorization: 'Request credentials', 'Cache-Control': 'Caching directives', 'Content-Type': 'Body media type', 'Content-Length': 'Body size in bytes',
   Cookie: 'Request cookies', ETag: 'Entity validator', 'If-None-Match': 'Conditional request validator', Location: 'Redirect or new resource URL', Origin: 'Request origin', Referer: 'Referring page', 'Set-Cookie': 'Store a cookie', 'User-Agent': 'Client description', Vary: 'Cache key dimensions',
@@ -428,7 +447,7 @@ tools['git-commands'] = lookup('Find common Git commands and their purposes.', [
   'git status --short': 'Show working tree changes', 'git log --oneline --graph': 'Inspect history', 'git diff --staged': 'Review staged changes', 'git switch -c <branch>': 'Create and switch to a branch',
   'git restore --staged <file>': 'Unstage a file', 'git revert <commit>': 'Record an inverse commit', 'git fetch --prune': 'Refresh remote-tracking branches', 'git stash push -u': 'Temporarily store changes', 'git bisect start': 'Start narrowing down a regression',
 });
-tools['gitignore-generator'] = tool('Compose common ignore rules for development projects.', [toggle('node', 'Node.js', true), toggle('python', 'Python'), toggle('rust', 'Rust'), toggle('ide', 'IDE settings', true), toggle('os', 'OS and environment files', true)], options => Object.entries({
+tools['gitignore-generator'] = tool('Create a .gitignore file for Node.js, Python, Rust, editors and operating systems.', [toggle('node', 'Node.js', true), toggle('python', 'Python'), toggle('rust', 'Rust'), toggle('ide', 'IDE settings', true), toggle('os', 'OS and environment files', true)], options => Object.entries({
   node: 'node_modules/\ndist/\ncoverage/', python: '.venv/\n__pycache__/\n*.py[cod]\n.pytest_cache/', rust: 'target/', ide: '.idea/\n.vscode/', os: '.DS_Store\nThumbs.db\n.env\n.env.local',
 }).filter(([key]) => options[key]).map(([, value]) => value).join('\n\n') + '\n');
 tools['conventional-commit'] = tool('Compose a Conventional Commit message.', [choice('type', 'Type', ['feat', 'fix', 'docs', 'refactor', 'test', 'chore', 'perf', 'build', 'ci', 'style']), field('scope', 'Scope'), field('subject', 'Summary'), text('body', 'Details'), toggle('breaking', 'Breaking change')], ({ type, scope, subject, body, breaking }) => `${type}${scope ? '(' + scope + ')' : ''}${breaking ? '!' : ''}: ${subject.trim()}${body.trim() ? '\n\n' + body.trim() : ''}`);
@@ -439,7 +458,7 @@ tools['git-branch-name'] = tool('Convert an issue title into a Git branch name.'
   if (!name) throw new Error('Enter a title with letters or digits to name the branch after.');
   return (prefix === 'none' ? '' : prefix + '/') + name;
 });
-map('semver-parser', 'Inspect the parts of a semantic version.', async input => {
+map('semver-parser', 'Split a semantic version into major, minor, patch, prerelease and build.', async input => {
   const semver = await import('semver');
   const value = semver.parse(input.trim());
   if (!value) throw new Error('Enter a valid semantic version.');
@@ -459,7 +478,7 @@ tools['semver-calculator'] = tool('Increment or compare semantic versions and ch
   }
   return semver.inc(version, action);
 });
-tools['ascii-table'] = tool('Make a fixed-width text table from comma-separated rows.', [text('input', 'CSV')], async ({ input }) => {
+tools['ascii-table'] = tool('Draw CSV rows as a plain-text table with borders for consoles, comments and emails.', [text('input', 'CSV')], async ({ input }) => {
   const { default: Papa } = await import('papaparse');
   const { data } = Papa.parse(input, { skipEmptyLines: true });
   const rows = data.map(row => row.map(cell => cell.replaceAll('\t', '    ').split(/\r\n?|\n/)));
@@ -597,8 +616,11 @@ function formatYAML(yaml, documents, heads, input) {
     return emptyDocument(document) ? output.replace(/\n{2,}$/, '\n') : output;
   }).join('');
 }
-for (const id of ['yaml-formatter', 'yaml-json']) {
-  map(id, 'Parse YAML and convert between YAML and JSON.', async (input, { mode }) => {
+for (const [id, about] of Object.entries({
+  'yaml-formatter': 'Format YAML and report its syntax errors, or convert it to JSON.',
+  'yaml-json': 'Convert YAML to JSON or JSON to YAML.',
+})) {
+  map(id, about, async (input, { mode }) => {
     await needConfigText();
     const yaml = await import('yaml');
     if (mode === 'JSON to YAML') return writeYAML(parseJSON(input, { exact: true }));
@@ -649,9 +671,9 @@ for (const lang of ['html', 'css']) {
     return prettier.format(input, { parser: lang, plugins: [plugin] });
   }, [], false);
 }
-map('html-minifier', 'Remove comments and formatting whitespace between block elements.', async input => { await needCodeFormat(); return minifyHTML(input); });
-map('css-minifier', 'Remove CSS comments and compact safe whitespace.', async input => { await needCodeFormat(); return minifyCSS(input); }, [], false);
-tools['browser-info'] = tool('Inspect the features your browser reports.', [], () => ({ stats: {
+map('html-minifier', 'Minify HTML: remove comments and the formatting whitespace between block elements.', async input => { await needCodeFormat(); return minifyHTML(input); });
+map('css-minifier', 'Minify CSS: remove comments and the whitespace that is not needed.', async input => { await needCodeFormat(); return minifyCSS(input); }, [], false);
+tools['browser-info'] = tool('Show your browser\'s version, languages, platform, screen size and time zone.', [], () => ({ stats: {
   Browser: navigator.userAgent, Languages: navigator.languages.join(', '), Platform: navigator.platform,
   'CPU threads': navigator.hardwareConcurrency, 'Screen size': `${screen.width} × ${screen.height}`,
   'Secure context': String(window.isSecureContext), 'Time zone': Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -667,13 +689,13 @@ function browserName(userAgent) {
   // Safari gives its version as "Version/17.4". Old Opera did the same.
   return version ? (/Safari\//.test(userAgent) ? 'Safari/' : /^Opera\//.test(userAgent) ? 'Opera/' : 'Version/') + version : 'Unknown';
 }
-map('user-agent', 'Identify the major components in a browser user-agent string.', input => {
+map('user-agent', 'Read the browser, platform and mobile flag from a user-agent string.', input => {
   const userAgent = input || navigator.userAgent;
   const browser = browserName(userAgent);
   const platform = userAgent.match(/\(([^)]+)\)/)?.[1] || 'Unknown';
   return { stats: { Browser: browser, Platform: platform, Mobile: /Mobile|Android/i.test(userAgent) ? 'Yes' : 'No' }, text: userAgent };
 });
-tools['keyboard-tester'] = tool('Press keys to inspect key codes and modifier states.', [], null, { widget: 'keyboard' });
+tools['keyboard-tester'] = tool('Test a keyboard: press keys to see their key codes and modifier states.', [], null, { widget: 'keyboard' });
 
 const iplib = async () => (await import('ipaddr.js')).default;
 function ipNumber(address) {
@@ -691,7 +713,10 @@ async function cidr(value) {
   const range = readCidr(value);
   return { ipaddr, prefix: range.prefix, bits: range.version === 4 ? 32 : 128, size: range.size, first: range.start };
 }
-for (const id of ['subnet-calculator', 'ipv6-calculator']) tools[id] = tool('Inspect the network boundary and address range of a CIDR block.', id === 'ipv6-calculator' ? [field('cidr', 'IPv6 CIDR block', '2001:db8::/48')] : cidrInput, async ({ cidr: input }) => {
+for (const [id, about] of Object.entries({
+  'subnet-calculator': 'Show the network, address range, subnet mask and usable hosts of a CIDR block.',
+  'ipv6-calculator': 'Show the network, first and last address and address count of an IPv6 prefix.',
+})) tools[id] = tool(about, id === 'ipv6-calculator' ? [field('cidr', 'IPv6 CIDR block', '2001:db8::/48')] : cidrInput, async ({ cidr: input }) => {
   const { ipaddr, prefix, bits, size, first } = await cidr(input);
   return { stats: { Network: ipString(ipaddr, first, bits) + '/' + prefix, First: ipString(ipaddr, first, bits), Last: ipString(ipaddr, first + size - 1n, bits), Addresses: size.toString(), ...(bits === 32 ? { 'Subnet mask': ipString(ipaddr, (1n << 32n) - size, 32), 'Usable hosts': (prefix >= 31 ? size : size - 2n).toString() } : {}) } };
 });
@@ -735,7 +760,7 @@ function cronSchedule(input) {
   if (/^\s*@reboot\b/i.test(input)) throw new Error('@reboot runs once when the computer starts, so it has no five fields. A systemd timer uses OnBootSec= for this.');
   return readCron(input);
 }
-tools['cron-helper'] = tool('Build or inspect a five-field cron schedule.', [field('input', 'Cron expression', '0 8 * * 1-5')], async ({ input }) => {
+tools['cron-helper'] = tool('Explain a five-field cron expression field by field, such as 0 8 * * 1-5.', [field('input', 'Cron expression', '0 8 * * 1-5')], async ({ input }) => {
   await needReaders();
   const schedule = cronSchedule(input);
   const values = schedule.text.split(' ');
@@ -881,7 +906,7 @@ function npmRows(doc) {
   const walk = dependencies => Object.entries(dependencies).flatMap(([name, info]) => [[name, info.version || '—', info.license || '—'], ...walk(info.dependencies || {})]);
   return walk(doc.dependencies);
 }
-tools['lockfile-analyzer'] = tool('Summarize an npm, Yarn or pnpm lockfile.', [text('input', 'Lockfile excerpt', JSON.stringify({ name: 'app', lockfileVersion: 3, packages: { '': { name: 'app', version: '1.0.0' }, 'node_modules/lodash': { version: '4.17.21', license: 'MIT' }, 'node_modules/react': { version: '18.3.1', license: 'MIT' } } }, null, 2))], async ({ input }) => {
+tools['lockfile-analyzer'] = tool('List the packages, versions and licenses in an npm, Yarn or pnpm lockfile.', [text('input', 'Lockfile excerpt', JSON.stringify({ name: 'app', lockfileVersion: 3, packages: { '': { name: 'app', version: '1.0.0' }, 'node_modules/lodash': { version: '4.17.21', license: 'MIT' }, 'node_modules/react': { version: '18.3.1', license: 'MIT' } } }, null, 2))], async ({ input }) => {
   const source = input.replace(/\r\n?/g, '\n').trim();
   const byName = rows => rows.sort((a, b) => a[0].localeCompare(b[0]));
   const table = rows => ({ headers: ['Package', 'Version', 'License'], rows });
@@ -1117,7 +1142,7 @@ tools['hash-identifier'] = tool('Identify likely hash algorithms from hash strin
   if (!rows.length) throw new Error('Enter at least one hash string.');
   return { table: { headers: ['Value', 'Likely algorithm', 'Length', 'Note'], rows } };
 });
-tools['snowflake-decoder'] = tool('Decode Twitter or Discord snowflake IDs into timestamps and worker fields.', [field('input', 'Snowflake ID', '1724551110456258602'), choice('layout', 'Layout', ['Twitter/X', 'Discord', 'Custom epoch']), number('epoch', 'Custom epoch ms (custom layout only)', 1288834974657, { min: 0 })], ({ input, layout, epoch }) => {
+tools['snowflake-decoder'] = tool('Find the creation time and worker fields in a Twitter/X or Discord snowflake ID.', [field('input', 'Snowflake ID', '1724551110456258602'), choice('layout', 'Layout', ['Twitter/X', 'Discord', 'Custom epoch']), number('epoch', 'Custom epoch ms (custom layout only)', 1288834974657, { min: 0 })], ({ input, layout, epoch }) => {
   let value;
   try { value = BigInt(input.trim()); } catch { throw new Error('Enter a decimal integer snowflake ID.'); }
   if (layout === 'Discord') {
@@ -1551,7 +1576,7 @@ tools['tailwind-sorter'] = tool('Sort Tailwind classes into the conventional ord
   const conflicts = [...groupsByFamily.entries()].filter(([, members]) => new Set(members).size > 1);
   return { stats: { Classes: tokens.length, Conflicts: conflicts.length }, text: sorted.join(' '), table: conflicts.length ? { headers: ['Utility family', 'Conflicting classes'], rows: conflicts.map(([family, members]) => [family.split('|')[1], [...new Set(members)].join(', ')]) } : undefined, note: conflicts.length ? undefined : 'No conflicting utilities found.' };
 });
-tools['package-json-editor'] = tool('Inspect or format a package.json file.', [text('input', 'package.json', JSON.stringify({ name: 'app', version: '1.0.0', type: 'module', scripts: { dev: 'vite', test: 'node --test' }, dependencies: { react: '^18.3.1' }, devDependencies: { vite: '^5.0.0' } }, null, 2)), choice('mode', 'Mode', ['Inspect', 'Format'])], ({ input, mode }) => {
+tools['package-json-editor'] = tool('List the dependencies and scripts of a package.json file, or format the file.', [text('input', 'package.json', JSON.stringify({ name: 'app', version: '1.0.0', type: 'module', scripts: { dev: 'vite', test: 'node --test' }, dependencies: { react: '^18.3.1' }, devDependencies: { vite: '^5.0.0' } }, null, 2)), choice('mode', 'Mode', ['Inspect', 'Format'])], ({ input, mode }) => {
   let doc;
   try { doc = parseJSON(input); } catch (error) { throw error instanceof SyntaxError ? new Error('package.json is not valid JSON: ' + error.message) : error; }
   if (mode === 'Format') return { text: pretty(doc) + '\n' };
@@ -1563,13 +1588,13 @@ tools['package-json-editor'] = tool('Inspect or format a package.json file.', [t
   const scripts = Object.entries(doc.scripts || {}).map(([name, command]) => `- ${name}: ${command}`).join('\n');
   return { stats: { Name: doc.name || '—', Version: doc.version || '—', Packages: rows.length, Scripts: Object.keys(doc.scripts || {}).length, Type: doc.type || 'commonjs (default)' }, table: rows.length ? { headers: ['Kind', 'Package', 'Range'], rows } : undefined, text: scripts ? 'Scripts:\n' + scripts : 'No scripts defined.' };
 });
-tools['prettier-config-builder'] = tool('Build a Prettier configuration from common options.', [number('printWidth', 'Print width', 100, { min: 40, max: 1000 }), number('tabWidth', 'Tab width', 2, { min: 1, max: 16 }), toggle('useTabs', 'Use tabs', false), toggle('semi', 'Semicolons', true), toggle('singleQuote', 'Single quotes', false), choice('trailingComma', 'Trailing commas', ['all', 'es5', 'none']), toggle('bracketSpacing', 'Space inside brackets', true), choice('arrowParens', 'Arrow parens', ['always', 'avoid'])], values => {
+tools['prettier-config-builder'] = tool('Create a .prettierrc configuration from options such as print width, quotes and tabs.', [number('printWidth', 'Print width', 100, { min: 40, max: 1000 }), number('tabWidth', 'Tab width', 2, { min: 1, max: 16 }), toggle('useTabs', 'Use tabs', false), toggle('semi', 'Semicolons', true), toggle('singleQuote', 'Single quotes', false), choice('trailingComma', 'Trailing commas', ['all', 'es5', 'none']), toggle('bracketSpacing', 'Space inside brackets', true), choice('arrowParens', 'Arrow parens', ['always', 'avoid'])], values => {
   const config = { printWidth: values.printWidth, tabWidth: values.tabWidth, useTabs: values.useTabs, semi: values.semi, singleQuote: values.singleQuote, trailingComma: values.trailingComma, bracketSpacing: values.bracketSpacing, arrowParens: values.arrowParens };
   const json = JSON.stringify(config, null, 2) + '\n';
   const js = 'export default ' + JSON.stringify(config, null, 2) + ';\n';
   return { text: json, files: [download('.prettierrc.json', json, 'application/json'), download('prettier.config.js', js, 'text/javascript')] };
 });
-tools['editorconfig-generator'] = tool('Generate an .editorconfig file.', [choice('charset', 'Charset', ['utf-8', 'utf-8-bom', 'latin1']), choice('indentStyle', 'Indent style', ['space', 'tab']), number('indentSize', 'Indent size', 2, { min: 1, max: 16 }), choice('endOfLine', 'End of line', ['lf', 'crlf', 'cr']), toggle('finalNewline', 'Final newline', true), toggle('trim', 'Trim trailing whitespace', true), field('maxLine', 'Max line length (blank for off)', '')], ({ charset, indentStyle, indentSize, endOfLine, finalNewline, trim, maxLine }) => {
+tools['editorconfig-generator'] = tool('Create an .editorconfig file with indentation, line endings and charset for a project.', [choice('charset', 'Charset', ['utf-8', 'utf-8-bom', 'latin1']), choice('indentStyle', 'Indent style', ['space', 'tab']), number('indentSize', 'Indent size', 2, { min: 1, max: 16 }), choice('endOfLine', 'End of line', ['lf', 'crlf', 'cr']), toggle('finalNewline', 'Final newline', true), toggle('trim', 'Trim trailing whitespace', true), field('maxLine', 'Max line length (blank for off)', '')], ({ charset, indentStyle, indentSize, endOfLine, finalNewline, trim, maxLine }) => {
   const out = `# EditorConfig is awesome: https://EditorConfig.org\n\nroot = true\n\n[*]\ncharset = ${charset}\nend_of_line = ${endOfLine}\nindent_style = ${indentStyle}\n${indentStyle === 'space' ? 'indent_size = ' + indentSize + '\n' : ''}insert_final_newline = ${finalNewline}\ntrim_trailing_whitespace = ${trim}\n${maxLine?.trim() ? 'max_line_length = ' + maxLine.trim() + '\n' : ''}`;
   return { text: out, files: [download('.editorconfig', out, 'text/plain')] };
 });
@@ -1636,7 +1661,7 @@ function regexEscape(rest) {
 // Without these flags, JavaScript reads such a character as two halves. A quantifier then repeats only the second one, and
 // a class matches a half.
 const emoji = /[\u{10000}-\u{10ffff}]/u, wholeOnly = ' (needs the u or v flag)';
-tools['regex-explainer'] = tool('Explain the common tokens in a regular expression.', [text('input', 'Regular expression', '^(\\w+)@([\\w.]+)\\.(com|org)$')], ({ input }) => {
+tools['regex-explainer'] = tool('Explain a regular expression token by token in plain words.', [text('input', 'Regular expression', '^(\\w+)@([\\w.]+)\\.(com|org)$')], ({ input }) => {
   const pattern = input;
   const rows = [];
   let groups = 0, alternations = 0, quantifiers = 0;
@@ -1837,7 +1862,7 @@ function systemdToCron(input) {
   return { text: cron.join('\n'), note: 'Cron starts jobs at second 0, in the time zone of the cron service.' + (cron.length > 1 ? ' Where two of these lines name the same minute, cron starts the command for each, and systemd only once.' : '') };
 }
 tools['cron-systemd-translator'] = tool('Translate between cron expressions and systemd OnCalendar values.', [choice('mode', 'Direction', ['Cron to systemd', 'Systemd to cron']), text('input', 'Expression', '30 3 * * 1')], async ({ mode, input }) => { await needReaders(); return mode === 'Cron to systemd' ? cronToSystemd(input) : systemdToCron(input); });
-tools['git-command-builder'] = tool('Build a git command from an operation and options.', [choice('operation', 'Operation', ['Create branch', 'Switch branch', 'Commit', 'Push', 'Pull', 'Log', 'Stash push', 'Worktree add']), field('branch', 'Branch', 'feat/new-thing'), field('message', 'Commit message (for Commit and Stash)', 'Add the thing'), field('remote', 'Remote', 'origin'), field('path', 'Path (for Worktree)', '../new-thing'), toggle('all', 'Include all changes (-a) / force (-f)', false)], async ({ operation, branch, message, remote, path, all }) => {
+tools['git-command-builder'] = tool('Build a git command to branch, commit, push, pull, stash, show the log or add a worktree.', [choice('operation', 'Operation', ['Create branch', 'Switch branch', 'Commit', 'Push', 'Pull', 'Log', 'Stash push', 'Worktree add']), field('branch', 'Branch', 'feat/new-thing'), field('message', 'Commit message (for Commit and Stash)', 'Add the thing'), field('remote', 'Remote', 'origin'), field('path', 'Path (for Worktree)', '../new-thing'), toggle('all', 'Include all changes (-a) / force (-f)', false)], async ({ operation, branch, message, remote, path, all }) => {
   await needQuote();
   const name = unquoted(branch.trim()), needs = { 'Create branch': name, 'Switch branch': name, 'Worktree add': path.trim() }[operation];
   if (['Push', 'Pull'].includes(operation) && name && !unquoted(remote.trim())) throw new Error('Enter a remote, such as origin, or leave the branch empty too.');

@@ -1,7 +1,9 @@
 // Lets tests in Node run tools that load files through Vite's '?url' imports: the address is then a data: URL, which
 // fetch() can read. Import this file before the tool is run.
+// It also gives the search its words: the page loads src/search-words.json by itself, but Node cannot import JSON like Vite.
 import { readFileSync } from 'node:fs';
 import module from 'node:module';
+import { useSearchWords } from '../../src/shared/search.js';
 
 const source = url => `export default ${JSON.stringify(`data:application/octet-stream;base64,${readFileSync(new URL(url)).toString('base64')}`)};`;
 
@@ -23,3 +25,5 @@ export async function resolve(specifier, context, next) {
 }
 export const load = async (url, context, next) => url.endsWith('?url') ? { format: 'module', source: source(url), shortCircuit: true } : next(url, context);
 `));
+
+useSearchWords(JSON.parse(readFileSync(new URL('../../src/search-words.json', import.meta.url), 'utf8')));

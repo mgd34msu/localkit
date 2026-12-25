@@ -90,7 +90,7 @@ export const checks = [
         await page.waitForSelector('#main:not(:has(#tool-form))');
         await page.evaluate(() => window.finishCopy());
         await until(async () => (await page.locator('#main').innerText()).includes('late.bin'), `${hash} does not show the file`);
-        if (hash === '#/') assert.ok((await headings(page)).some((text) => /File tray/.test(text)));
+        if (hash === '#/') await until(async () => (await headings(page)).some((text) => /File tray/.test(text)), 'the file tray does not show');
       }
     },
   },

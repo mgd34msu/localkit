@@ -282,7 +282,8 @@ export const checks = [
       assert.equal(await count('ext:zzzz'), 0);
       assert.ok(await count('ext:csv convert') < await count('convert'));
       assert.equal(await count('ext:'), all, 'nothing is typed behind it yet');
-      assert.equal(await count('sudoku image'), 0);
+      assert.equal(await count('xyzzyx'), 0);
+      assert.ok(await count('xyzzyx image') <= 20, 'a word that no tool knows leaves the best tools for the others');
       await search(page, 'ext:zzzz');
       assert.match(await page.locator('#search-results').textContent(), /No matching tools/);
     },
@@ -460,6 +461,10 @@ export const checks = [
       const page = await visit(session, '#/privacy');
       await page.focus('.global-search');
       await page.keyboard.press('Enter');
+      // The list changes once, when the words of the search have been loaded.
+      await page.keyboard.type('photoshop');
+      await page.waitForSelector('#search-results a.search-item[href^="#/tool/image-editor"]');
+      await page.keyboard.press('Control+a');
       await page.keyboard.type('pdf');
       const heard = async () => {
         const nodes = await accessible(session);

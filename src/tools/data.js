@@ -94,7 +94,7 @@ function addPath(container, key, value, path) {
   if (!Array.isArray(value)) node.object = true;
   for (const [name, item] of Object.entries(value)) addPath(node, name, item, path);
 }
-tools['json-flatten'] = json('Convert nested values into dotted keys.', data => jsonOutput(flat(data)));
+tools['json-flatten'] = json('Flatten nested JSON into one level with dotted keys such as user.name.', data => jsonOutput(flat(data)));
 tools['json-unflatten'] = json('Rebuild nested objects and arrays from dotted keys.', data => {
   if (!isNested(data) || Array.isArray(data)) throw new Error('Enter a JSON object with dotted keys.');
   const root = new Map();
@@ -109,8 +109,8 @@ tools['json-unflatten'] = json('Rebuild nested objects and arrays from dotted ke
   for (const [key, value] of root) output[key] = withLists(value);
   return jsonOutput(output);
 });
-tools['json-escape'] = tool('Encode a string as a quoted JSON string.', [text()], ({ input }) => JSON.stringify(input), { live: true });
-tools['json-unescape'] = tool('Decode a quoted JSON string into plain text.', [text()], ({ input }) => {
+tools['json-escape'] = tool('Escape quotes, line breaks and backslashes to make text a JSON string.', [text()], ({ input }) => JSON.stringify(input), { live: true });
+tools['json-unescape'] = tool('Remove the backslash escapes from a quoted JSON string and show plain text.', [text()], ({ input }) => {
   const output = JSON.parse(input);
   if (typeof output !== 'string') throw new Error('Enter a quoted JSON string.');
   return output;
@@ -280,7 +280,7 @@ function filterData(table, { filter, sort, reverse, unique, trim }) {
   return { ...table, headers, rows: filtered };
 }
 const filterFields = [field('filter', 'Search cells'), field('sort', 'Sort column name'), toggle('reverse', 'Sort descending'), toggle('trim', 'Trim cells'), toggle('unique', 'Remove identical rows')];
-tools['csv-studio'] = csvTool('Explore and filter a table, then export the edited data.', (table, options) => {
+tools['csv-studio'] = csvTool('Open a CSV file as a table, search, sort and clean it, then export it as CSV or JSON.', (table, options) => {
   const next = filterData(table, options);
   const result = csvResult(next, table.format, { stats: { Rows: next.rows.length, Columns: table.headers.length } });
   const problem = !uniqueHeaders(next.headers) ? 'two columns have the same name' : table.longRows.length ? 'JSON has no name for cells beyond the header' : '';
@@ -289,7 +289,7 @@ tools['csv-studio'] = csvTool('Explore and filter a table, then export the edite
   return result;
 }, filterFields);
 tools['csv-cleaner'] = csvTool('Trim cells, remove duplicate rows and filter a table.', (table, options) => csvResult(filterData(table, options), table.format), filterFields.map(item => ({ ...item, value: ['trim', 'unique'].includes(item.id) ? true : item.value })));
-tools['csv-sort-filter'] = tools['csv-studio'];
+tools['csv-sort-filter'] = { ...tools['csv-studio'], description: 'Sort a CSV table by a column, keep only the rows that contain a word, and export the result.' };
 tools['csv-formatter'] = csvTool('Normalize quoting and line endings in delimited data.', table => csvResult(table, table.format));
 tools['csv-validator'] = csvTool('Check row widths and duplicate column names.', ({ headers, rows, widths, positions }) => ({
   stats: { Rows: rows.length, Columns: headers.length, 'Duplicate headers': headers.length - new Set(headers).size },
@@ -304,7 +304,7 @@ tools['csv-duplicates'] = csvTool('Find repeated rows and download a deduplicate
   const unique = filterData(table, { unique: true });
   return csvResult(unique, table.format, { stats: { 'Duplicate rows': table.rows.length - unique.rows.length, 'Unique rows': unique.rows.length } });
 });
-tools['csv-split-column'] = csvTool('Split one column into several columns on a literal separator.', (table, { column, separator }) => {
+tools['csv-split-column'] = csvTool('Split one CSV column into several at a separator, such as full names into first and last names.', (table, { column, separator }) => {
   const index = columnIndex(table.headers, column);
   if (index < 0 || !separator) throw new Error('Enter an existing column and a separator.');
   const parts = table.rows.map(row => (row[index] || '').split(separator)), others = table.headers.filter((_, i) => i !== index), added = [];
@@ -338,7 +338,7 @@ const textTable = ({ headers, rows }) => ({ headers, rows: rows.map(row => row.m
 tools['tsv-to-csv'] = csvTool('Convert tab-separated text to CSV.', table => csvResult(table), [], { forced: '\t' });
 tools['csv-to-tsv'] = csvTool('Convert CSV to tab-separated text.', table => csvResult(table, '\t'), [], { forced: ',' });
 tools['csv-delimiter-converter'] = csvTool('Change the delimiter without altering cell values.', (table, values) => csvResult(table, delimiter(values.target)), [choice('target', 'Output delimiter', delimiters.slice(1))]);
-tools['csv-chart'] = csvTool('Graph a numeric column as a bar, line, scatter, histogram or pie chart.', (table, { column, label, mode }) => {
+tools['csv-chart'] = csvTool('Draw a CSV column as a bar, line, scatter or pie chart, or as a histogram.', (table, { column, label, mode }) => {
   const index = column ? columnIndex(table.headers, column) : table.headers.findIndex((_, i) => columnNumbers(table, i).some(value => value !== null));
   if (index < 0) throw new Error(column ? `Column "${column}" is not in the headers (${table.headers.join(', ')}).` : 'The table has no numeric column.');
   const labelIndex = label ? columnIndex(table.headers, label) : 0;
@@ -379,9 +379,9 @@ function toSQL({ headers, rows }, { table }) {
   const output = `INSERT INTO ${sqlIdentifier(table)} (${headers.map(sqlIdentifier).join(', ')}) VALUES\n${rows.map(row => '  (' + headers.map((_, i) => sqlLiteral(row[i])).join(', ') + ')').join(',\n')};`;
   return { text: output, files: [download('insert.sql', output, 'text/plain')] };
 }
-tools['csv-to-sql'] = csvTool('Generate SQL INSERT statements from CSV records.', toSQL, sqlFields, { extra: 'refuse', pad: false });
-tools['json-to-sql'] = json('Generate SQL INSERT statements from JSON objects.', (data, values) => toSQL(objectTable(data), values), sqlFields);
-tools['sql-insert-generator'] = tools['csv-to-sql'];
+tools['csv-to-sql'] = csvTool('Turn CSV records into SQL INSERT statements to import them into a database table.', toSQL, sqlFields, { extra: 'refuse', pad: false });
+tools['json-to-sql'] = json('Turn a list of JSON objects into SQL INSERT statements for a database table.', (data, values) => toSQL(objectTable(data), values), sqlFields);
+tools['sql-insert-generator'] = { ...tools['csv-to-sql'], description: 'Write INSERT INTO statements for a table you name, one row for each CSV record.' };
 tools['sql-in-clause'] = tool('Quote a list of values for a SQL IN expression.', [text(), toggle('numeric', 'Treat values as numbers')], ({ input, numeric }) => {
   const values = input.split(/[\n,]/).map(value => value.trim()).filter(Boolean);
   if (!values.length) throw new Error('Enter at least one value.');
@@ -403,8 +403,12 @@ function mockRecords(count, fields) {
     return Object.fromEntries(columns.map(key => [key, Object.hasOwn(generators, key.toLowerCase()) ? generators[key.toLowerCase()] : `${key} ${i + 1}`]));
   });
 }
-for (const id of ['mock-data-generator', 'mock-json', 'mock-csv']) {
-  tools[id] = tool('Generate local sample records for tests or demos.', [field('columns', 'Columns', 'id,name,email,active'), number('count', 'Records', 10, { min: 1, max: 10000 }), choice('format', 'Output format', ['JSON', 'CSV'], id === 'mock-csv' ? 'CSV' : 'JSON')], async ({ count, columns, format }) => {
+for (const [id, about] of Object.entries({
+  'mock-data-generator': 'Generate fake sample records with names, emails and dates, as JSON or CSV.',
+  'mock-json': 'Generate a JSON list of fake sample objects with the columns you name.',
+  'mock-csv': 'Generate a CSV file of fake sample rows with the columns you name.',
+})) {
+  tools[id] = tool(about, [field('columns', 'Columns', 'id,name,email,active'), number('count', 'Records', 10, { min: 1, max: 10000 }), choice('format', 'Output format', ['JSON', 'CSV'], id === 'mock-csv' ? 'CSV' : 'JSON')], async ({ count, columns, format }) => {
     const values = mockRecords(count, columns);
     if (format === 'JSON') return jsonOutput(values);
     const { default: Papa } = await import('papaparse');
@@ -432,8 +436,12 @@ export function statistics(values) {
   };
   return { sum, mean, squared, sorted, percentile };
 }
-for (const id of ['statistics-calculator', 'standard-deviation', 'percentile-calculator']) {
-  tools[id] = tool('Compute descriptive statistics for a list of numbers.', [text('input', 'Numbers', '', '8, 12, 21, 24, 40'), ...(id === 'percentile-calculator' ? [number('percent', 'Percentile', 90, { min: 0, max: 100, step: 'any' })] : [])], ({ input, percent }) => {
+for (const [id, about] of Object.entries({
+  'statistics-calculator': 'Compute count, sum, mean, median, minimum, maximum and standard deviation of a list of numbers.',
+  'standard-deviation': 'Compute the population and the sample standard deviation of a list of numbers.',
+  'percentile-calculator': 'Find the value at a chosen percentile, such as the 90th, in a list of numbers.',
+})) {
+  tools[id] = tool(about, [text('input', 'Numbers', '', '8, 12, 21, 24, 40'), ...(id === 'percentile-calculator' ? [number('percent', 'Percentile', 90, { min: 0, max: 100, step: 'any' })] : [])], ({ input, percent }) => {
     const list = parseList(input, { long: true });
     const { sum, mean, squared, sorted, percentile } = statistics(list);
     const stats = id === 'percentile-calculator' ? { Percentile: percent, Value: percentile(percent) } : {
@@ -488,7 +496,7 @@ tools['csv-pivot'] = csvTool('Pivot a table: group rows by one column and aggreg
   return csvResult({ Papa: table.Papa, headers, rows, marks: table.marks }, table.format, { stats: { Groups: rows.length, 'Pivot values': pivotValues.length || 1 }, note: joinNotes(aggregate !== 'Count' && decimalNote(table.rows.map(row => row[valueIndex] ?? ''), table.marks), unread && `${unread} ${unread === 1 ? 'cell' : 'cells'} in "${value}" could not be read as a number and ${unread === 1 ? 'was' : 'were'} left out.${commaHint(unreadCells)}`) });
 }, [field('group', 'Group column', 'Name'), field('pivot', 'Pivot column (optional)'), field('value', 'Value column', 'Score'), choice('aggregate', 'Aggregate', ['Sum', 'Count', 'Average', 'Min', 'Max'])], { extra: 'ignore' });
 
-tools['csv-transpose'] = csvTool('Transpose rows and columns.', table => {
+tools['csv-transpose'] = csvTool('Swap the rows and the columns of a CSV table.', table => {
   const rows = table.headers.map((header, column) => [header, ...table.rows.map(row => row[column] ?? '')]);
   return csvResult({ Papa: table.Papa, headers: [table.headers[0] || 'Field', ...table.rows.map((_, i) => 'Row ' + (i + 1))], rows, marks: table.marks }, table.format, { stats: { 'New rows': rows.length, 'New columns': table.rows.length + 1 } });
 }, [], { extra: 'refuse' });
@@ -603,7 +611,7 @@ tools['ndjson-filter'] = tool('Filter JSON Lines records with a JSONPath express
   const output = kept.map(record => stringifyJSON(record)).join('\n') + (kept.length ? '\n' : '');
   return { stats: { Records: records.length, Kept: kept.length }, text: output, files: [download('filtered.jsonl', output, 'text/plain')], ...(records.length === 1 && kept.length ? { tree: kept[0] } : {}) };
 }));
-tools['jsonc-formatter'] = tool('Format JSONC: JSON with comments and trailing commas. Comments stay, trailing commas are removed.', [text('input', 'JSONC', '{\n  // application settings\n  "name": "LocalKit",\n  "features": [\n    "fast",\n    "offline",\n  ],\n}'), choice('mode', 'Mode', ['Format', 'Minify'])], async ({ input, mode }) => {
+tools['jsonc-formatter'] = tool('Format or minify JSON with comments (JSONC). Comments stay, trailing commas are removed.', [text('input', 'JSONC', '{\n  // application settings\n  "name": "LocalKit",\n  "features": [\n    "fast",\n    "offline",\n  ],\n}'), choice('mode', 'Mode', ['Format', 'Minify'])], async ({ input, mode }) => {
   await needConfigText();
   const { text, removed } = formatJSONC(input, { minify: mode === 'Minify' });
   return { text, note: removed ? `Minified JSON is one line, so ${removed} ${removed === 1 ? 'comment was' : 'comments were'} left out.` : undefined };
@@ -998,7 +1006,7 @@ tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits a
 }));
 const wordStopwords = new Set('the be to of and a in that it was for on are as with his they i at be this have from or one had by word but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part'.split(' '));
 const skippedLines = (numbers, form) => `Skipped ${numbers.length === 1 ? 'line' : numbers.length + ' lines:'} ${numbers.slice(0, 12).join(', ')}${numbers.length > 12 ? ' and more' : ''}. A line needs ${form}.`;
-tools['word-cloud-generator'] = tool('Render a word cloud from text or word,count lines.', [choice('mode', 'Mode', ['Text', 'CSV counts']), text('input', 'Text or CSV counts', 'LocalKit runs offline on your network. Your files stay on your device while LocalKit formats, converts and inspects them in the browser. Offline tools for images, PDFs, data and code, all local.'), number('maxWords', 'Max words', 60, { min: 5, max: 250 }), color('background', 'Background color', '#101512'), toggle('transparent', 'Transparent background', false)], async ({ mode, input, maxWords, background, transparent }) => {
+tools['word-cloud-generator'] = tool('Make a word cloud picture from a text, or from lines with a word and its count.', [choice('mode', 'Mode', ['Text', 'CSV counts']), text('input', 'Text or CSV counts', 'LocalKit runs offline on your network. Your files stay on your device while LocalKit formats, converts and inspects them in the browser. Offline tools for images, PDFs, data and code, all local.'), number('maxWords', 'Max words', 60, { min: 5, max: 250 }), color('background', 'Background color', '#101512'), toggle('transparent', 'Transparent background', false)], async ({ mode, input, maxWords, background, transparent }) => {
   await needConfigText();
   const frequencies = new Map(), skipped = [];
   let joined = '';

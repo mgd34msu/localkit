@@ -164,7 +164,7 @@ async function savePDF(document, name, report, ...notes) {
   const note = [report && assemblyNote(report), assemblyNote(drawn), ...notes].filter(Boolean).join(' ');
   return { stats: { Pages: document.getPageCount() }, files: [pdfDownload(name, await document.save({ updateFieldAppearances: false }))], ...(note ? { note } : {}) };
 }
-tools['pdf-merge'] = tool('Combine PDFs in the order selected.', [pdfs, password, toggle('reverse', 'Reverse file order')], async ({ files, password, reverse }, { signal }) => {
+tools['pdf-merge'] = tool('Merge several PDFs into one file, in the order selected.', [pdfs, password, toggle('reverse', 'Reverse file order')], async ({ files, password, reverse }, { signal }) => {
   await Promise.all([needPdfPages(), needPdfOpen()]);
   requireFile(files, 'PDF');
   const entries = [];
@@ -172,7 +172,7 @@ tools['pdf-merge'] = tool('Combine PDFs in the order selected.', [pdfs, password
   const { document, report } = await assemblePdf(entries);
   return savePDF(document, 'merged', report);
 }, press);
-tools['pdf-interleave'] = tool('Alternate pages from two or more PDFs.', [pdfs, password], async ({ files, password }, { signal }) => {
+tools['pdf-interleave'] = tool('Put a scan of the front sides and one of the back sides together, page by page.', [pdfs, password], async ({ files, password }, { signal }) => {
   await Promise.all([needPdfPages(), needPdfOpen()]);
   if (files.length < 2) throw new Error('Select at least two PDFs.');
   const inputs = [];
@@ -204,11 +204,11 @@ tools['pdf-split'] = tool('Split a PDF by explicit page ranges or a fixed number
 const subsetOptions = {
   'pdf-extract': ['Save the selected pages as a new PDF.', pageField],
   'pdf-delete-pages': ['Remove pages while retaining the original order.', { ...pageField, label: 'Pages to delete' }],
-  'pdf-reorder': ['Provide the output page sequence, including descending ranges.', { ...pageField, label: 'New page sequence', placeholder: '4, 2, 1, 3' }],
-  'pdf-reverse': ['Reverse every page in a PDF.'],
+  'pdf-reorder': ['Put the pages of a PDF in a new order by typing the page sequence.', { ...pageField, label: 'New page sequence', placeholder: '4, 2, 1, 3' }],
+  'pdf-reverse': ['Put the pages of a PDF in reverse order, the last page first.'],
   'pdf-duplicate': ['Copy selected pages immediately after their originals.', { ...pageField, label: 'Pages to duplicate' }],
   'pdf-organizer': ['Reorder, extract and duplicate pages with a page sequence.', { ...pageField, label: 'New page sequence', placeholder: '4, 2, 2, 1' }],
-  'pdf-extract-odd-even': ['Extract odd or even pages from a PDF.', choice('parity', 'Keep pages', ['Odd', 'Even'])],
+  'pdf-extract-odd-even': ['Save only the odd or only the even pages of a PDF as a new file.', choice('parity', 'Keep pages', ['Odd', 'Even'])],
 };
 for (const [id, [description, extra]] of Object.entries(subsetOptions)) tools[id] = tool(description, [pdf, password, ...(extra ? [extra] : [])], async values => {
   await Promise.all([needPdfPages(), needPdfOpen()]);
@@ -237,10 +237,10 @@ const sizeField = numbers('size', 'Font size (points)', 16, 4, 420);
 const opacityField = numbers('opacity', 'Opacity (%)', 100, 0, 100);
 const optionalImage = files('image/*', false, 'Optional PNG, JPEG or signature image', 'overlay');
 const layoutOps = {
-  'pdf-rotate': ['Rotate selected PDF pages.', [choice('rotation', 'Rotation', ['90', '180', '270'])]],
-  'pdf-watermark': ['Place a centered, rotated watermark on selected pages.', [{ ...note, value: 'DRAFT' }, { ...sizeField, value: 48 }, { ...opacityField, value: 25 }, inkField]],
+  'pdf-rotate': ['Turn selected PDF pages by 90, 180 or 270 degrees.', [choice('rotation', 'Rotation', ['90', '180', '270'])]],
+  'pdf-watermark': ['Print a slanted text watermark such as DRAFT across the middle of selected PDF pages.', [{ ...note, value: 'DRAFT' }, { ...sizeField, value: 48 }, { ...opacityField, value: 25 }, inkField]],
   'pdf-page-numbers': ['Add page numbers in the footer.', [number('start', 'First number', 1), { ...sizeField, value: 11 }, inkField]],
-  'pdf-header-footer': ['Add running headers and footers.', [field('header', 'Header text'), field('footer', 'Footer text'), { ...sizeField, value: 11 }, inkField]],
+  'pdf-header-footer': ['Add a line of text at the top or the bottom of selected PDF pages.', [field('header', 'Header text'), field('footer', 'Footer text'), { ...sizeField, value: 11 }, inkField]],
   'pdf-add-date': ['Stamp a chosen date or the current date on each selected page.', [field('date', 'Date override', '', 'date'), ...positions, sizeField, inkField]],
   'pdf-bates': ['Number documents with a fixed-width Bates stamp.', [field('prefix', 'Prefix', 'DOC-'), number('start', 'First number', 1), number('digits', 'Digits', 6, { min: 1, max: 16 }), { ...sizeField, value: 11 }, inkField]],
   'pdf-crop': ['Set the visible page crop box in PDF points.', rectangle],
@@ -249,7 +249,7 @@ const layoutOps = {
   'pdf-annotate': ['Add text, a rectangle, or a highlight to selected pages.', [choice('action', 'Annotation', ['Text', 'Highlight', 'Rectangle']), note, ...rectangle, sizeField, inkField, opacityField]],
   'pdf-sign': ['Place a typed or image signature onto a PDF.', [text('label', 'Typed signature'), optionalImage, ...positions, sizeField, inkField]],
   'pdf-editor': ['Add text, a signature image, a highlight or a form value. “Replace text” takes the old text out of the file, but words inside a picture, as in a scan, are only covered. “Redact” removes both.', [choice('action', 'Edit', ['Text', 'Image', 'Highlight', 'Rectangle', 'Replace text', 'Redact', 'Fill form field', 'Rotate', 'Organize', 'Insert blank page']), note, optionalImage, field('formField', 'Form field name'), ...rectangle, sizeField, inkField, opacityField]],
-  'pdf-studio': ['Organize pages, stamp a document, draw annotations, or fill a form field. “Replace text” takes the old text out of the file, but words inside a picture, as in a scan, are only covered. “Redact” removes both.', [choice('action', 'Edit', ['Organize', 'Text', 'Image', 'Highlight', 'Rectangle', 'Replace text', 'Redact', 'Fill form field', 'Rotate', 'Insert blank page']), note, optionalImage, field('formField', 'Form field name'), ...rectangle, sizeField, inkField, opacityField]],
+  'pdf-studio': ['Organize or rotate pages, add text, pictures or highlights, or fill a form field. “Replace text” takes the old text out of the file, but words inside a picture, as in a scan, are only covered. “Redact” removes both.', [choice('action', 'Edit', ['Organize', 'Text', 'Image', 'Highlight', 'Rectangle', 'Replace text', 'Redact', 'Fill form field', 'Rotate', 'Insert blank page']), note, optionalImage, field('formField', 'Form field name'), ...rectangle, sizeField, inkField, opacityField]],
 };
 function pdfColor(value, rgb) {
   const [r, g, b] = value.match(/[a-f\d]{2}/gi).map(part => parseInt(part, 16) / 255);
@@ -473,11 +473,11 @@ for (const [id, action] of Object.entries({
   'pdf-compress': 'Compress', 'pdf-unlock': 'Unlock', 'pdf-protect': 'Protect', 'pdf-change-password': 'Change password', 'pdf-restrict': 'Restrict permissions',
 })) {
   tools[id] = tool({
-    Compress: 'Recompress PDF streams and pack structural objects into smaller object streams. Images can also be stored as JPEG where that is smaller.',
-    Unlock: 'Remove encryption using the current document password.',
-    Protect: 'Encrypt a PDF with AES-256 using a new password.',
+    Compress: 'Make a PDF file smaller: recompress its data and, if wanted, store its images as JPEG where that is smaller.',
+    Unlock: 'Remove the password from a PDF you can open, so that it opens without one.',
+    Protect: 'Lock a PDF with a password (AES-256 encryption), so that only people who know it can open it.',
     'Change password': 'Replace an existing PDF password with a new password.',
-    'Restrict permissions': 'Encrypt a PDF and set printing and editing permission flags.',
+    'Restrict permissions': 'Encrypt a PDF and forbid printing, editing or copying its text.',
   }[action], [pdf, password, ...(['pdf-protect', 'pdf-change-password', 'pdf-restrict'].includes(id) ? [
     field('newKey', id === 'pdf-restrict' ? 'Open password (optional)' : 'New reader password', '', 'password', { optional: id === 'pdf-restrict' }),
     field('owner', id === 'pdf-restrict' ? 'Owner password' : 'Owner password (optional)', '', 'password', { optional: id !== 'pdf-restrict' }),
@@ -501,11 +501,19 @@ for (const [id, action] of Object.entries({
   }, press);
 }
 
-for (const id of ['pdf-viewer', 'pdf-presentation', 'pdf-screenshot', 'pdf-to-images', 'pdf-to-png', 'pdf-to-jpg', 'pdf-to-webp']) {
+for (const [id, about] of Object.entries({
+  'pdf-viewer': 'View a page of a PDF at a chosen zoom and find the pages that contain a word.',
+  'pdf-presentation': 'Present PDF pages full screen and navigate with the keyboard.',
+  'pdf-screenshot': 'Save one page of a PDF as a PNG picture at the scale you choose.',
+  'pdf-to-images': 'Save selected PDF pages as PNG, JPEG or WebP pictures.',
+  'pdf-to-png': 'Save selected PDF pages as PNG pictures, without quality loss.',
+  'pdf-to-jpg': 'Save selected PDF pages as JPG (JPEG) pictures.',
+  'pdf-to-webp': 'Save selected PDF pages as WebP pictures, for small files on web pages.',
+})) {
   const all = id.startsWith('pdf-to-');
   const slides = id === 'pdf-presentation';
   const format = id === 'pdf-to-jpg' ? 'JPEG' : id === 'pdf-to-webp' ? 'WebP' : 'PNG';
-  tools[id] = tool(slides ? 'Present PDF pages full screen and navigate with the keyboard.' : all ? 'Render selected PDF pages as image files.' : 'Render a selected PDF page with zoom and optional text search.', [pdf, password, all ? pageField : pageNumber, numbers('scale', 'Render scale', 1.25, .25, 4), ...(!all && !slides ? [field('query', 'Search text (optional)')] : []), ...(id === 'pdf-to-images' ? [choice('format', 'Output format', ['PNG', 'JPEG', 'WebP'])] : [])], async (values, { progress, signal }) => {
+  tools[id] = tool(about, [pdf, password, all ? pageField : pageNumber, numbers('scale', 'Render scale', 1.25, .25, 4), ...(!all && !slides ? [field('query', 'Search text (optional)')] : []), ...(id === 'pdf-to-images' ? [choice('format', 'Output format', ['PNG', 'JPEG', 'WebP'])] : [])], async (values, { progress, signal }) => {
     const file = requireFile(values.files, 'PDF');
     const view = await pictureView(file, values.password);
     try {
@@ -839,7 +847,7 @@ tools['pdf-compare'] = tool('Compare PDF pages side by side, overlaid, blinking,
     return { canvas, stats, table: { headers: ['Page', 'Changed pixels'], rows }, ...(note ? { note } : {}) };
   } finally { await first.loadingTask.destroy(); await second?.loadingTask.destroy(); }
 }, press);
-tools['pdf-redact'] = tool('Permanently redact a rectangular region by rasterizing selected pages.', [pdf, password, pageField, ...rectangle, color('ink', 'Redaction color', '#000000')], async ({ files, password, pages: range, x, y, width, height, ink }, { progress, signal }) => {
+tools['pdf-redact'] = tool('Black out a rectangular area for good: the selected pages become pictures, so nothing is left under it.', [pdf, password, pageField, ...rectangle, color('ink', 'Redaction color', '#000000')], async ({ files, password, pages: range, x, y, width, height, ink }, { progress, signal }) => {
   await Promise.all([needPdfPages(), needPdfOpen()]);
   const file = requireFile(files, 'PDF');
   let view = await pdfView(file, password);
@@ -983,7 +991,7 @@ for (const [id, about] of Object.entries({
     return savePDF(document, safeName(file) + '-layout', report);
   }, press);
 }
-tools['images-to-pdf'] = tool('Combine images as pages in a single PDF.', [files('image/*,.heic,.heif,.svg', true, 'Choose images'), paper, margin, field('title', 'Title page text (optional)'), field('footer', 'Footer text (optional)')], async ({ files, paper, margin, title, footer }, { signal } = {}) => {
+tools['images-to-pdf'] = tool('Put images on the pages of one PDF, with paper size, margins, a title page and a footer.', [files('image/*,.heic,.heif,.svg', true, 'Choose images'), paper, margin, field('title', 'Title page text (optional)'), field('footer', 'Footer text (optional)')], async ({ files, paper, margin, title, footer }, { signal } = {}) => {
   await needPdfText();
   requireFile(files, 'source image');
   const { PDFDocument, rgb } = await lib();
@@ -1217,7 +1225,7 @@ tools['pdf-outline-editor'] = tool('Replace the bookmarks of a PDF from "Title |
   const made = setOutline(doc, entries, doc.getPages(), pdfLib);
   return { ...await savePDF(doc, basename(file.name) + '-bookmarked'), stats: { Pages: count, Bookmarks: made } };
 });
-tools['pdf-text-diff'] = tool('Diff the extracted text of two PDFs word by word.', [pdf, { ...pdf, id: 'other', label: 'Choose second PDF' }, password], async ({ files, other, password: key }, { signal }) => {
+tools['pdf-text-diff'] = tool('Compare the text of two PDFs word by word and mark what was added and removed.', [pdf, { ...pdf, id: 'other', label: 'Choose second PDF' }, password], async ({ files, other, password: key }, { signal }) => {
   const [leftFile, rightFile] = [requireFile(files, 'first PDF'), requireFile(other, 'second PDF')];
   const extract = async file => {
     const view = await pdfView(file, key);
@@ -1371,7 +1379,7 @@ tools['rtf-converter'] = tool('Convert an RTF file to text or PDF.', [files('.rt
   const note = [leftOutNote(counts), unread.length && `Some letters may be wrong, because this browser cannot read the character set ${unread.join(', ')} of this file.`].filter(Boolean).join(' ');
   return documentResult(file, { blocks, note }, options, signal);
 });
-tools['epub-builder'] = tool('Build a valid EPUB 3 book from Markdown chapters and an optional cover image.', [text('title', 'Book title', 'My Book'), text('author', 'Author', 'LocalKit'), { ...text('chapters', 'Chapters (Markdown, each # heading starts a chapter)', '# Chapter One\n\nHello from LocalKit.\n\n# Chapter Two\n\nA second chapter.'), receives: true }, files('image/*,.svg', false, 'Cover image (optional)', 'cover'), field('language', 'Language code (blank to go by the alphabet)', '', 'text', { placeholder: 'en, de, pt-BR' })], async ({ title, author, chapters, cover, language }) => {
+tools['epub-builder'] = tool('Make an EPUB 3 e-book from Markdown chapters and an optional cover image.', [text('title', 'Book title', 'My Book'), text('author', 'Author', 'LocalKit'), { ...text('chapters', 'Chapters (Markdown, each # heading starts a chapter)', '# Chapter One\n\nHello from LocalKit.\n\n# Chapter Two\n\nA second chapter.'), receives: true }, files('image/*,.svg', false, 'Cover image (optional)', 'cover'), field('language', 'Language code (blank to go by the alphabet)', '', 'text', { placeholder: 'en, de, pt-BR' })], async ({ title, author, chapters, cover, language }) => {
   await needPdfImage();
   const { languageOf, makeEpub } = await import('../shared/epub.js');
   const name = title.replace(/\s+/g, ' ').trim() || 'Untitled', stated = (language || '').trim();
@@ -1391,7 +1399,7 @@ function chapterBody(raw) {
   if (body.id) { const anchor = page.createElement('a'); anchor.id = body.id; page.body.prepend(anchor); }
   return page.body;
 }
-tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full text.', [files('.epub', false, 'Choose an EPUB file'), choice('mode', 'Mode', ['Read preview', 'Export text'])], async ({ files, mode }, { progress }) => {
+tools['epub-reader'] = tool('Read an EPUB e-book in a preview, or export its full text.', [files('.epub', false, 'Choose an EPUB file'), choice('mode', 'Mode', ['Read preview', 'Export text'])], async ({ files, mode }, { progress }) => {
   await Promise.all([needRender(), needZip()]);
   const file = requireFile(files, 'EPUB file');
   const zip = await openZip(file, { kind: 'an EPUB file' }), { TextWriter, Data64URIWriter } = await import('@zip.js/zip.js');

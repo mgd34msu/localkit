@@ -30,7 +30,8 @@ import { isSecret, isSecretValue, collectValues, storedStep, secretsToAsk, remov
 import { anyDate, fileText, resultText, resultNotes, handover } from './shared/results.js';
 import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepTextField, worksOnText } from './shared/recipes.js';
 import { loadProblem, needFiles, pageBuild, serverBuild, showLoading, showLoadProblem } from './shared/loading.js';
-import { createToolSearch } from './shared/search.js';
+import { createToolSearch, useSearchWords } from './shared/search.js';
+import searchWordsUrl from './search-words.json?url';
 import { currentId, RETIRED } from './shared/retired.js';
 
 // Counts the parts that load without a wish of the user. When one of them is missing, the page stays as it is.
@@ -3228,6 +3229,24 @@ function wireForm(pane, pending) {
 let findTools;
 // The tools for a query, the best first, or null if the query says nothing yet.
 const searchTools = query => (findTools ??= createToolSearch(catalog, { groupName: id => groups[id]?.name || '', opens: aliases }))(query, state);
+// The words that people use for each tool are loaded when a search is used for the first time, or before that when the
+// browser has nothing else to do. Until then, and when they cannot be loaded, names and descriptions answer alone.
+let searchWords;
+const loadSearchWords = () => searchWords ??= fetch(searchWordsUrl).then(response => response.ok ? response.json() : Promise.reject(new Error(String(response.status)))).then(words => {
+  useSearchWords(words);
+  redrawSearches();
+}).catch(() => { searchWords = undefined; }); // The next use of a search tries again.
+// Searches that are on the page now are answered again. A result that was chosen with the arrow keys stays chosen.
+function redrawSearches() {
+  if (document.querySelector('#search-dialog')?.open && document.querySelector('#search-input').value.trim()) {
+    const chosen = searchIndex > 0 && document.querySelector('#search-results .highlight strong')?.textContent;
+    drawSearch();
+    const at = chosen ? [...document.querySelectorAll('#search-results .search-item')].findIndex(item => item.querySelector('strong').textContent === chosen) : 0;
+    if (at > 0) chooseSearchItem(at);
+  }
+  const filter = document.querySelector('#catalog-filter');
+  if (filter?.value.trim()) keepFocus(() => filterListing(filter.value));
+}
 const suggestedTools = () => [...new Set([...state.favorites, ...state.history, ...quick, ...catalog.map(item => item.id)])].map(id => byID.get(id)).filter(Boolean).slice(0, 12);
 let searchIndex = 0;
 const PALETTE_ACTIONS = [
@@ -3244,14 +3263,15 @@ function drawSearch() {
   const input = document.querySelector('#search-input');
   const found = searchTools(input.value);
   const items = found ? found.slice(0, SEARCH_SHOWN) : suggestedTools();
-  const query = input.value.toLowerCase().trim();
+  const query = input.value.toLowerCase().trim().replace(/\s+/g, ' ');
   const actions = PALETTE_ACTIONS.filter(action => !query || query.split(/\s+/).every(term => `${action.label} ${action.keywords}`.toLowerCase().includes(term)));
   const rows = [
     ...items.map(item => ({ html: `<a href="${toolHref(item.id)}" class="search-item"`, body: `${glyph(item.group, customIcons[item.id])}<span><strong>${esc(item.name)}</strong><small>${esc(item.description)}</small></span><small class="search-category">${groups[item.group].name}</small></a>` })),
     ...actions.map(action => ({ action: true, html: `<button type="button" data-action="${action.id}" class="search-item"`, body: `${icon(action.icon, 17)}<span><strong>${esc(action.label)}</strong><small>${esc(action.hint)}</small></span><small class="search-category">Action</small></button>` })),
   ];
-  // "settings" or "theme" means the page or action of that name, unless a tool is called that too.
-  if (actions.some(action => action.keywords.split(' ').includes(query)) && !items.some(item => item.name.toLowerCase().includes(query))) rows.sort((a, b) => Boolean(b.action) - Boolean(a.action));
+  // "settings", "open recent files" or "theme" means the page or action of that name, unless a tool is called that too.
+  const topic = query.replace(/^open /, '');
+  if (actions.some(action => action.label.toLowerCase() === query || topic.split(' ').every(word => action.keywords.split(' ').includes(word))) && !items.some(item => item.name.toLowerCase().includes(topic))) rows.sort((a, b) => Boolean(b.action) - Boolean(a.action));
   document.querySelector('#search-results').innerHTML = rows.map(({ html, body }, at) => `${html} id="search-item-${at}" role="option" tabindex="-1">${body}`).join('') || '<p class="result-note" role="option" aria-disabled="true">No matching tools.</p>';
   input.setAttribute('aria-expanded', String(rows.length > 0));
   document.querySelector('#search-status').textContent = !rows.length ? 'No matching tools' : found ? [countTools(found.length) + (found.length > items.length ? `, first ${items.length} shown` : ''), ...(actions.length ? [`${actions.length} action${actions.length === 1 ? '' : 's'}`] : [])].join(' · ') : `${countTools(items.length)} suggested`;
@@ -4289,7 +4309,9 @@ app.addEventListener('change', async ({ target }) => {
   showPreferences();
   if (key === 'drafts' && !value) await askAboutDrafts();
 });
+app.addEventListener('focusin', ({ target }) => { if (['search-input', 'catalog-filter'].includes(target.id)) void loadSearchWords(); });
 app.addEventListener('input', ({ target }) => {
+  if (['search-input', 'catalog-filter'].includes(target.id)) void loadSearchWords();
   if (target.id === 'search-input') drawSearch();
   if (target.id === 'catalog-filter') filterListing(target.value);
 });
@@ -4604,6 +4626,7 @@ if (news.length) toast(news.join(' '), news.join(' ').length > 40 ? 12000 : unde
     });
   }
 }
+(window.requestIdleCallback || (action => setTimeout(action, 2000)))(loadSearchWords);
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   const keepForOffline = () => navigator.serviceWorker.ready.then(({ active }) => active.postMessage('keep'));
   navigator.serviceWorker.addEventListener('controllerchange', async () => {

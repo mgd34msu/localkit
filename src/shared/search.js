@@ -1,64 +1,166 @@
-// Finds tools for what someone types: exact names first, then names, file types, other words for the same
-// thing, and descriptions. A word that fits no tool is read as a typing mistake.
-// No page access, so Node can test it.
+// Finds tools for what someone types. No page access, so Node can test it.
+//
+// How a search is answered:
+// 1. Every typed word is looked for in the name of a tool, in the words that people use for it (search-words.json), in
+//    the file types it takes and makes, in its description and in its category. The best of these places counts.
+// 2. A word that few tools have counts much, a word that many have counts little. Words such as "the" or "online"
+//    count only when nothing else was typed.
+// 3. Other forms of a word ("compression") count like the word itself. Other words for the same thing ("photo"), its
+//    beginning and, when nothing else fits, a typing mistake count a little less.
+// 4. A tool whose name, or one of whose expressions, is just what was typed comes first.
+// 5. In "x to y" tools come first that take x and make y, then those that make y, and last those that turn y into x.
+// 6. A word that does not fit costs points and rules no tool out. The list ends where the tools fit much worse than
+//    the best one. Filters ("phrases", -word, group:, ext:) are strict.
 
-const SYNONYMS = [
-  ['photo', 'image', 'picture', 'pic', 'jpg', 'jpeg'], ['compress', 'shrink', 'minify', 'optimize', 'optimise'],
-  ['merge', 'combine', 'join'], ['split', 'separate'], ['password', 'passphrase', 'secret'],
-  ['hash', 'digest', 'checksum'], ['ocr', 'scan', 'recognise', 'recognize'],
-  ['video', 'movie', 'film'], ['audio', 'sound', 'mp3'], ['zip', 'archive'],
-  ['spreadsheet', 'excel'], ['qr', 'barcode'], ['color', 'colour', 'palette'],
-  ['font', 'typeface'], ['timer', 'countdown'], ['convert', 'transform'],
-  ['remove', 'delete', 'strip', 'clean'], ['background', 'transparent'],
-  ['resize', 'scale', 'thumbnail'], ['email', 'mail'], ['calendar', 'schedule'],
-  ['word', 'docx'], ['powerpoint', 'pptx'], ['xlsx', 'spreadsheet'], ['subtitle', 'captions', 'srt'],
-  ['watermark', 'stamp'], ['loan', 'mortgage'], ['prettify', 'beautify', 'formatter'], ['trim', 'cut', 'shorten'],
-];
-// Other words for something that does not go by them in names or descriptions.
-const ALSO = new Map(Object.entries({ guid: ['uuid'], unzip: ['zip', 'archive'], untar: ['tar'], doc: ['word'] }));
-const otherWords = word => [...(SYNONYMS.find(group => group.includes(word)) || []).filter(other => other !== word), ...(ALSO.get(word) || [])];
-// Words for a tool that its name does not say: formats, units and other names. They count like words of the name.
-const hashNames = ['md5', 'sha', 'sha1', 'sha256', 'sha384', 'sha512'];
-const CALLED = new Map(Object.entries({
-  'video-converter': ['mp4', 'webm', 'mov', 'mkv', 'matroska', 'avi'],
-  'audio-converter': ['wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac', 'opus', 'aiff'],
-  'hash-generator': hashNames, 'file-hash': hashNames,
-  'temperature-converter': ['celsius', 'fahrenheit', 'kelvin'],
-  'length-converter': ['cm', 'mm', 'km', 'inch', 'inches', 'mile', 'miles'],
-  'weight-converter': ['kg', 'lb', 'lbs'],
-  'subnet-calculator': ['mask', 'netmask'],
-  'image-combine': ['collage'],
-  'image-redact': ['censor'],
-  'decompress-tool': ['gzip', 'gunzip'],
-  'kanban-board': ['todo'],
-}));
-// Everyday searches whose words say too little one by one. These tools come first for the whole search, written
-// with or without spaces and hyphens, and with or without "convert" before it.
-const SEARCHED = new Map(Object.entries({
-  'image-convert': ['heic to jpg', 'heic to jpeg'],
-  'image-compress': ['reduce image size', 'make image smaller'],
-  'image-redact': ['blur face'],
-  'ocr-studio': ['image to text', 'picture to text'],
-  'pdf-compress': ['reduce pdf size', 'make pdf smaller'],
-  'video-compress': ['reduce video size', 'make video smaller'],
-  '7z-browser': ['open rar'],
-  'decompress-tool': ['open gz'],
-  'kanban-board': ['to-do list'],
-  'data-suite': ['csv to excel', 'csv to xlsx'],
-  'grid-calculator': ['8px grid'], 'spacing-calculator': ['8px grid'],
-}));
+// What a word counts in each place.
+const NAME = 1, WORDS = 0.85, OPENS = 0.8, ID = 0.7, ABOUT = 0.45, TYPES = 0.4, CATEGORY = 0.3;
+// The places of a word, as bits, and what a word in several of them counts.
+const IN_NAME = 1, IN_WORDS = 2, IN_TYPES = 4, IN_ABOUT = 8, IN_CATEGORY = 16;
+const SEVERAL = Array.from({ length: 32 }, (_, bits) => [1, 2, 4, 8, 16].filter(bit => bits & bit).length * 0.06 + 0.94);
+// What other readings of a typed word count.
+const ALIKE = 0.8, BEGINNING = 0.8, BEGINNING_INSIDE = 0.5, MISTAKE = 0.6;
+// A tool is shown when it covers this much of what was typed, or half of that when no tool covers more and there is no
+// filter, and this much of what the best tool covers: when one word was typed, when all words fit, and when one is missing.
+const COVERED = 0.3, ONE_WORD = 0.4, ALL_WORDS = 0.5, SOME_WORDS = 0.7;
+// How many are shown when no tool knows one of the words.
+const MOST_WITH_UNKNOWN = 20;
+// In "x to y": what a tool gets that makes y from x, what a tool covers whose file types fit, how many are shown that
+// fit only by their file types, and how well a PNG tool answers "jpg".
+const TURN = 0.9, BY_TYPES = 0.7, MOST_BY_TYPES = 10, SAME_KIND = 0.4;
+// Of a pasted text only this many words are read, and typing mistakes are looked for in shorter searches only.
+const MOST_WORDS = 60, MOST_WITH_MISTAKES = 12;
+
+// Words that people use for the same thing. A word may stand in several lines.
+const ALIKE_WORDS = `photo picture image pic
+movie film video clip
+sound audio music song
+shrink compress reduce smaller minify downsize optimize optimise
+merge join combine together concatenate concat stitch
+split cut separate divide
+trim cut shorten clip
+delete remove strip erase
+clean cleanup tidy scrub
+make create generate build
+view open read show display
+change edit modify
+edit studio
+check validate verify test
+find search
+convert transform turn
+rotate turn
+resize scale
+mirror flip
+replace substitute
+insert add
+extract get
+hide conceal
+reorder rearrange sort order
+encrypt lock
+decrypt unlock
+encode escape
+decode unescape
+identify detect guess
+compare diff difference
+duplicate dedupe deduplicate dupe
+graph chart plot
+format beautify prettify pretty tidy
+calculate calculator calc compute
+bulk batch many multiple mass several
+spreadsheet excel xlsx
+word docx doc
+powerpoint pptx ppt slides
+password passphrase
+hash digest checksum
+color colour
+gray grey grayscale greyscale
+invert negative
+transparent transparency
+background backdrop
+font typeface
+email mail
+subtitle caption srt
+stamp watermark
+list table
+info information metadata details
+website webpage web
+folder directory
+timer countdown
+certificate cert
+qr qrcode
+icon ico
+tar tarball
+markdown md
+javascript js
+typescript ts
+regex regexp`;
+// Forms that the rule in rootOf() does not see, by their root.
+const FORMS = { conversion: 'convert', removal: 'remov', bigger: 'big', larger: 'larg', smaller: 'small', jpeg: 'jpg', tiff: 'tif', yml: 'yaml' };
+// Words that only look as if they had an ending.
+const NO_ENDING = new Set(('number letter paper header layer user corner border order folder filter buffer server water timer poster color error mirror vector '
+  + 'either other over under after never ever power super factor motor monitor author minor major browser cover character master '
+  + 'offer river silver docker router printer newsletter chapter computer meter liter centimeter kilometer center tier barrier twitter discover '
+  + 'string ring king thing during morning evening ping spring red bed need feed seed speed embed led hundred exceed '
+  + 'banner butter matter station million guide footer customer').split(' '));
+// Words that say nothing about the tool.
+const FILLER = new Set(('a an the my your our this that these those it its i me we you is are am be was do does did can could should will would '
+  + 'how what which who whose when where why to into from of in on at by for with and or as if than then so two some any there '
+  + 'have has had been being something someone thing things stuff just please need want using use used via 2 '
+  + 'way free online offline tool tools app apps application program software site best simple easy quick quickly fast').split(' '));
+// These say nothing more next to the "to" of "convert mp4 file to mp3".
+const TURNING = new Set(['convert', 'converter', 'converting', 'conversion', 'file', 'files', 'change', 'turn', 'save', 'export', 'transform']);
+// These ask for a tool that takes many files at once.
+const BATCH = new Set(['bulk', 'many', 'multiple', 'mass', 'several', 'all', 'folder', 'photos', 'images', 'pictures']);
 // What browsers open from a field that takes image/*, audio/* or video/*.
 const KINDS = {
   'image/*': ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'svg', 'ico'],
   'audio/*': ['mp3', 'wav', 'ogg', 'oga', 'opus', 'flac', 'm4a', 'aac', 'weba'],
   'video/*': ['mp4', 'm4v', 'mov', 'mkv', 'webm', 'ogv'],
 };
-// Words that join others. They never rule a tool out.
-const JOINING = new Set(['a', 'an', 'the', 'to', 'into', 'for', 'of', 'in', 'on', 'from', 'with', 'and', 'or', 'my', 'how', '2']);
 
-const fold = text => String(text ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
-const wordsOf = text => text.match(/[\p{L}\p{N}]+/gu) || [];
-const compact = text => wordsOf(text).join('');
+const plain = text => /^[\n\x20-\x7e]*$/.test(text);
+const fold = text => {
+  const written = String(text ?? '');
+  return plain(written) ? written.toLowerCase() : written.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
+};
+// "how many words" asks for a word count.
+const counting = text => text.replace(/\b(?:how many|number of|amount of)\b/g, 'count');
+const wordsOf = text => counting(text).match(plain(text) ? /[a-z0-9]+/g : /[\p{L}\p{N}]+/gu) || [];
+
+// The same text for all forms of a word: "resize", "resizes", "resizing", "resized" and "resizer" become "resiz".
+const ENDINGS = ['ing', 'ed', 'er', 'or', 'ion'];
+const roots = new Map();
+function rootOf(word) {
+  if (!roots.has(word)) {
+    if (roots.size > 20000) roots.clear();
+    roots.set(word, findRoot(word));
+  }
+  return roots.get(word);
+}
+function findRoot(word) {
+  if (word.length < 4 || /[^a-z]/.test(word)) return word;
+  const one = !word.endsWith('s') ? word : /(?:ss|sh|ch|x|z)es$/.test(word) ? word.slice(0, -2) : /[^aeiou]ies$/.test(word) ? `${word.slice(0, -3)}y` : /[^siu]s$/.test(word) ? word.slice(0, -1) : word;
+  if (NO_ENDING.has(one)) return one;
+  if (Object.hasOwn(FORMS, one)) return FORMS[one];
+  const ending = 'gdrn'.includes(one.at(-1)) ? ENDINGS.find(letters => one.endsWith(letters)) || '' : '';
+  const bare = one.slice(0, one.length - ending.length).replace(/i$/, 'y');
+  if (ending && bare.length > 2 && /[aeiouy]/.test(bare) && !bare.endsWith('e')) {
+    if (bare.length > 3 && bare.at(-1) === bare.at(-2) && !'aeiouls'.includes(bare.at(-1))) return bare.slice(0, -1);
+    return /^[^aeiou]*[aeiou][^aeiouwxy]$/.test(bare) ? `${bare}e` : bare;
+  }
+  // The e of "make" stays: "mod" is not "mode".
+  return one.endsWith('e') && !/^[^aeiou]*[aeiou][^aeiou]e$/.test(one) ? one.slice(0, -1) : one;
+}
+const ALIKE_ROOTS = new Map();
+for (const line of ALIKE_WORDS.split('\n')) {
+  const list = line.split(' ').map(rootOf);
+  for (const root of list) ALIKE_ROOTS.set(root, [...ALIKE_ROOTS.get(root) || [], ...list.filter(other => other !== root)]);
+}
+const TYPE_OF = new Map(Object.entries(KINDS).flatMap(([type, list]) => list.map(extension => [extension, type.slice(0, 5)])));
+// Whether a word is about pictures, sound, video or PDF files.
+const KIND_OF = new Map(TYPE_OF);
+for (const [kind, words] of Object.entries({ image: 'photo picture image pic', audio: 'sound audio music song', video: 'movie film video', pdf: 'pdf' })) for (const word of words.split(' ')) KIND_OF.set(rootOf(word), kind);
+const ONE_OF = { image: 'png', audio: 'mp3', video: 'mp4', pdf: 'pdf' };
+const kindOf = word => KIND_OF.get(word) || KIND_OF.get(rootOf(word));
 
 // Which tools take which file types: Maps from extension and MIME type to tool ids.
 export function fileTypeIndex(items) {
@@ -68,8 +170,9 @@ export function fileTypeIndex(items) {
     if (field.type !== 'files' || !field.accept) continue;
     for (const token of field.accept.toLowerCase().split(',').map(part => part.trim()).filter(Boolean)) {
       const [map, key] = token.startsWith('.') ? [extensions, token.slice(1)] : [mimes, token];
-      if (!map.has(key)) map.set(key, []);
-      if (!map.get(key).includes(item.id)) map.get(key).push(item.id);
+      const ids = map.get(key);
+      if (!ids) map.set(key, [item.id]);
+      else if (ids.at(-1) !== item.id) ids.push(item.id);
     }
   }
   return { extensions, mimes };
@@ -92,6 +195,18 @@ function mistakes(from, to, most) {
   return last[to.length];
 }
 
+// The longer words that begin with this one, from a sorted list.
+function beginningWith(list, word) {
+  let from = 0;
+  for (let to = list.length; from < to;) {
+    const middle = (from + to) >> 1;
+    if (list[middle] <= word) from = middle + 1; else to = middle;
+  }
+  let end = from;
+  while (end < list.length && list[end].startsWith(word)) end++;
+  return list.slice(from, end);
+}
+
 // Reads a query: words, "exact phrases", -left-out words, group:pdf and ext:pdf.
 function parse(query) {
   const found = { phrases: [], excluded: [], groups: [], extensions: [], words: [] };
@@ -105,6 +220,21 @@ function parse(query) {
   return found;
 }
 
+// What comes before and after the "to" in "png to jpg", or null. "text from image" is read as "image to text", and
+// the "to" of "how to" and of "add text to image" is not one.
+const ADDING = /^(?:add|insert|attach|apply|put)(?:s|ing)?$/;
+function sidesOf(typed) {
+  const at = typed.findIndex((word, i) => i && i < typed.length - 1 && ['to', '2', 'into', 'as'].includes(word) && typed[i - 1] !== 'how' && !typed.slice(0, i).some(before => ADDING.test(before)));
+  const back = typed.lastIndexOf('from');
+  const sides = at > 0 ? [typed.slice(0, at), typed.slice(at + 1)] : back > 0 && back < typed.length - 1 ? [typed.slice(back + 1), typed.slice(0, back)] : null;
+  const [from, to] = sides?.map(side => side.filter(word => !FILLER.has(word) && !TURNING.has(word))) || [];
+  return to?.length ? { from, to, back: !(at > 0) } : null;
+}
+
+let searchWords = {};
+// The content of search-words.json. Until it is given, searches are answered from names and descriptions.
+export const useSearchWords = words => { searchWords = words; };
+
 // `items` are the tools with id, name, group, description and fields; `groupName(id)` names a category.
 // `opens` names one more tool per extension, for tools that have no file field.
 // The returned function takes a query and gives the matching tools, the best first, or null if the query says
@@ -115,109 +245,299 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
   const add = (extension, ids) => takes.set(extension, new Set([...(takes.get(extension) || []), ...ids]));
   for (const [mime, list] of Object.entries(KINDS)) for (const extension of list) add(extension, mimes.get(mime) || []);
   for (const [extension, id] of Object.entries(opens)) add(extension, [id]);
-  const tools = items.map(item => {
-    const name = fold(item.name);
-    return {
-      item, name, words: wordsOf(name), category: fold(groupName(item.group)),
-      // The name and the id without spaces, from every word on: 'wordcount' and 'qrcode' are typed too.
-      joined: [wordsOf(name), wordsOf(item.id)].flatMap(words => words.map((_, i) => words.slice(i).join(''))),
-      whole: [compact(name), compact(item.id)],
-      called: new Set(CALLED.get(item.id)),
-      searched: new Set((SEARCHED.get(item.id) || []).map(compact)),
-      text: `${name} ${item.id} ${fold(item.description)} ${fold(item.tags)} ${fold(groupName(item.group))}`,
-    };
-  });
-  const vocabulary = new Set([...tools.flatMap(tool => [...wordsOf(tool.text), ...tool.called]), ...SYNONYMS.flat(), ...takes.keys()].filter(word => word.length > 3));
+  // What a word counts by the number of tools that have it.
+  const telling = tools => Math.log(1 + items.length / (1 + tools));
+  let index;
 
-  // How well a word fits a tool by its name or description, 0 if not at all.
-  function literal(tool, word, joined) {
-    if (tool.name === word) return 12;
-    if (tool.name.startsWith(word)) return 8;
-    if (tool.called.has(word) || tool.called.has(joined)) return 7;
-    if (tool.name.includes(word)) return tool.words.includes(word) ? 7 : tool.words.some(part => part.startsWith(word)) ? 6 : 4;
-    if (tool.text.includes(word)) return 1;
-    return joined.length < 3 ? 0 : tool.joined[0].startsWith(joined) ? 6 : tool.joined.some(rest => rest.startsWith(joined)) ? 4 : 0;
-  }
-  // The points of every tool for one word, 0 where it does not fit.
-  function points(word) {
-    const joined = word.startsWith('.') ? '' : compact(word);
-    const fileType = takes.get(word.replace(/^\./, ''));
-    const others = otherWords(word);
-    const singular = word.length > 4 && word.endsWith('s') ? word.slice(0, -1) : '';
-    return tools.map(tool => {
-      const own = literal(tool, word, joined);
-      const similar = others.some(other => tool.name.includes(other)) ? 3 : others.some(other => tool.text.includes(other)) ? 2 : 0;
-      // Among the tools for a file type, those named after it come first and the others stay in catalog order.
-      if (fileType?.has(tool.item.id)) return own > 1 || tool.category === word ? 12 : similar === 3 ? 9 : 8;
-      if (own || similar) return Math.max(own, similar) + (fileType && own > 6 ? 2 : 0);
-      return singular ? Math.max(0, literal(tool, singular, singular) - 1) : 0;
+  function build(words) {
+    const known = new Map(); // from every word to its tools (number, what it counts there, the places it stands in) and its expressions
+    const expressions = []; // names, ids and the entries of search-words.json
+    const sizes = {};
+    const knownWord = word => {
+      let one = known.get(word);
+      if (!one) known.set(word, one = { tools: [], expressions: [], tells: 0 });
+      return one;
+    };
+    const tools = items.map((item, at) => {
+      const { words: called = [], makes = [], takes: used = [], formerly = [] } = words[item.id] || {};
+      const name = fold(item.name), category = fold(groupName(item.group)), about = `${fold(item.description)} ${fold(item.tags)}`;
+      const inName = wordsOf(name), inId = wordsOf(item.id), categories = [...wordsOf(category), item.group];
+      const put = (word, count, place) => {
+        const one = knownWord(word), { tools } = one, last = tools.length - 3;
+        if (tools[last] !== at) tools.push(at, count, place);
+        else {
+          if (count > tools[last + 1]) tools[last + 1] = count;
+          tools[last + 2] |= place;
+        }
+        return one;
+      };
+      const from = new Set(), to = new Set();
+      const express = (list, count, place, named) => {
+        const turn = list.indexOf('to');
+        for (let i = 0; i < list.length; i++) {
+          const found = put(list[i], named && TYPE_OF.has(list[i]) ? count * 0.7 : count, place).expressions;
+          if (found.at(-1) !== expressions.length) found.push(expressions.length);
+          if (turn > 0 && i !== turn) (i < turn ? from : to).add(rootOf(list[i]));
+        }
+        expressions.push({ at, count, list, isName: place === IN_NAME, tells: 0 });
+      };
+      const addType = (word, side) => {
+        put(word, TYPES, IN_TYPES);
+        side.add(rootOf(word));
+        if (KIND_OF.has(word)) side.add(KIND_OF.get(word));
+      };
+      express(inName, NAME, IN_NAME, name.includes(' to '));
+      express(inId, ID, IN_NAME);
+      // All expressions in one go, which is much faster than one by one.
+      let list = [];
+      for (const word of counting(fold([...called, ...formerly, ''].join('\n'))).match(/[\p{L}\p{N}]+|\n/gu) || []) {
+        if (word !== '\n') list.push(word);
+        else { express(list, WORDS, IN_WORDS); list = []; }
+      }
+      for (const text of used) for (const word of wordsOf(fold(text))) addType(word, from);
+      for (const text of makes) for (const word of wordsOf(fold(text))) addType(word, to);
+      for (const word of wordsOf(about)) put(word, ABOUT, IN_ABOUT);
+      for (const word of categories) put(word, CATEGORY, IN_CATEGORY);
+      sizes[item.group] = (sizes[item.group] || 0) + 1;
+      // For a name such as "HTML to PDF": what stands on each side, with other words for it such as "webpage".
+      const adds = ADDING.test(inName[0]), sides = name.includes(' to ') && !adds ? name.split(' to ', 2).map(wordsOf) : null;
+      const named = sides?.map((side, i) => new Set([...side, ...wordsOf(fold([used, makes][i].join(' '))).filter(word => !kindOf(word))]
+        .map(word => TYPE_OF.has(word) ? rootOf(word) : kindOf(word) || rootOf(word))));
+      return {
+        item, name, category, from, to, place: sizes[item.group],
+        about: `${name} ${item.id} ${about} ${category}`.replaceAll(' & ', ' and '),
+        adds, categories: new Set(categories.map(rootOf)),
+        named,
+        kinds: new Set([...inName, ...inId].map(kindOf).filter(Boolean)),
+        batch: inName.includes('batch'),
+        whole: [inName.join(''), inId.join('')],
+      };
     });
-  }
-  // The words that somebody may have meant by one that fits no tool, or by its beginning while it is being typed.
-  function meant(word) {
-    if (word.length < 4 || !/^[\p{L}\p{N}]+$/u.test(word)) return [];
-    const most = word.length < 8 ? 1 : 2;
-    const near = read => {
-      const found = [...vocabulary].map(candidate => [candidate, mistakes(word, read(candidate), most)]).filter(([, count]) => count <= most);
-      const least = Math.min(...found.map(([, count]) => count));
-      return found.filter(([, count]) => count === least).map(([candidate]) => candidate);
-    };
-    const whole = near(candidate => candidate);
-    return whole.length ? whole : near(candidate => candidate.slice(0, word.length));
+    const numbers = new Map(items.map((item, at) => [item.id, at]));
+    for (const [extension, ids] of takes) {
+      const one = knownWord(extension), places = new Map();
+      for (let i = 0; i < one.tools.length; i += 3) places.set(one.tools[i], i);
+      for (const id of ids) {
+        const at = numbers.get(id), old = places.get(at), count = opens[extension] === id ? OPENS : TYPES;
+        if (at === undefined) continue;
+        if (old === undefined) one.tools.push(at, count, IN_TYPES);
+        else {
+          one.tools[old + 1] = Math.max(one.tools[old + 1], count);
+          one.tools[old + 2] |= IN_TYPES;
+        }
+      }
+    }
+    const forms = new Map(); // from every root to its words
+    for (const [word, one] of known) {
+      let sum = 0;
+      // A word that stands in several places of a tool counts a little more.
+      for (let i = 0; i < one.tools.length; i += 3) sum += one.tools[i + 1] *= SEVERAL[one.tools[i + 2]];
+      one.tells = FILLER.has(word) ? 0.15 : telling(sum);
+      for (const at of one.expressions) expressions[at].tells += one.tells;
+      const root = rootOf(word), list = forms.get(root);
+      if (list) list.push(word); else forms.set(root, [word]);
+    }
+    for (const tool of tools) tool.early = 1 - tool.place / sizes[tool.item.group];
+    // Sorted, to find all words with one beginning quickly.
+    return { words, known, forms, tools, expressions, sorted: [...known.keys()].sort(), pairs: null };
   }
 
-  // The points for each of these words. A pasted text can have thousands, so it ends when no tool fits those so far.
-  // `kept` marks the tools that are an answer even when a word does not fit them.
-  function pointsForAll(words, read, kept = []) {
-    const lists = [];
-    let left = tools.map((_, at) => at);
-    for (const word of new Set(words)) {
-      const list = read(word);
-      lists.push(list);
-      left = left.filter(at => list[at] || kept[at]);
-      if (!left.length) break;
+  // Two words of a name or an expression that were typed as one, such as "wordcount". Few searches need them.
+  function pairsWith(word) {
+    const { known, expressions } = index;
+    if (!index.pairs) {
+      index.pairs = new Map();
+      expressions.forEach(({ at, count, list }, expression) => list.forEach((second, i) => {
+        const pair = list[i - 1] + second;
+        if (!i || FILLER.has(second) || FILLER.has(list[i - 1]) || known.has(pair)) return;
+        if (!index.pairs.has(pair)) index.pairs.set(pair, { tools: [], expressions: [], tells: telling(1) });
+        const one = index.pairs.get(pair);
+        one.expressions.push(expression);
+        if (one.tools.at(-3) !== at) one.tools.push(at, count, 0);
+      }));
     }
-    return lists;
+    return [...index.pairs.keys()].filter(pair => pair.startsWith(word));
+  }
+
+  // The known words, or those with a beginning, that differ least from a word, by up to `least` letters.
+  function nearest(word, least, beginning = false) {
+    let near = [];
+    for (const other of index.sorted) {
+      if (other.length < 4) continue;
+      const count = mistakes(word, beginning ? other.slice(0, word.length) : other, least);
+      if (count < least) [least, near] = [count, []];
+      if (count === least) near.push(other);
+    }
+    return near;
+  }
+
+  // Several words that were typed as one, such as "csvtoexcel": the fewest known words that make it up, or null.
+  function apart(word) {
+    const { known, sorted } = index;
+    if (word.length < 6 || known.has(word) || index.forms.has(rootOf(word)) || beginningWith(sorted, word).length || pairsWith(word).length || nearest(word, 1).length) return null;
+    const best = [[]];
+    for (let end = 2; end <= word.length; end++) for (let from = Math.max(0, end - 12); from <= end - 2; from++) {
+      const part = word.slice(from, end);
+      if (best[from]?.length < Math.min(4, best[end]?.length ?? 5) && (part.length > 2 && known.has(part) || part === 'to' || part === 'do' || end === word.length && from > 3 && beginningWith(sorted, part).length)) best[end] = [...best[from], part];
+    }
+    return best[word.length] || null;
+  }
+
+  // The words of the index that a typed word may stand for, and what they count then.
+  function readings(word, before, after, typed) {
+    const { known, forms, sorted } = index, found = new Map(), root = rootOf(word);
+    const read = (other, count) => { if ((known.has(other) || index.pairs?.has(other)) && !(found.get(other) >= count)) found.set(other, count); };
+    read(word, 1);
+    for (const other of forms.get(root) || []) read(other, 1);
+    for (const joined of [before + word, word + after]) if (joined !== word && joined.length > 4) for (const other of forms.get(rootOf(joined)) || []) read(other, 0.95);
+    for (const like of ALIKE_ROOTS.get(root) || []) for (const other of forms.get(like) || []) read(other, ALIKE);
+    // The last word may still be growing.
+    const whole = found.size > 0;
+    if (!after || word.length > 2 && !whole) {
+      const count = after || whole ? BEGINNING_INSIDE : BEGINNING;
+      const longer = beginningWith(sorted, word);
+      for (const other of whole || longer.length || word.length < 4 ? longer : pairsWith(word)) read(other, count - 0.01 * Math.min(10, other.length - word.length));
+    }
+    if (found.size || word.length < 4 || typed.length > MOST_WITH_MISTAKES || /[^\p{L}]/u.test(word)) return found;
+    // A typing mistake, in the whole word or in its beginning.
+    const most = word.length < 8 ? 1 : 2, near = nearest(word, most);
+    for (const other of near.length ? near : nearest(word, most, true)) read(other, MISTAKE);
+    return found;
   }
 
   return function find(query, { usage = {}, favorites = [] } = {}) {
     const { phrases, excluded, groups, extensions: wanted, words } = parse(query);
-    if (!phrases.length && !excluded.length && !groups.length && !wanted.length && !words.length) return null;
+    const filtered = phrases.length + excluded.length + groups.length + wanted.length > 0;
+    if (!filtered && !words.length) return null;
+    if (index?.words !== searchWords) index = build(searchWords);
+    const { known, tools, expressions } = index;
     const asked = fold(query).trim().replace(/\s+/g, ' ');
-    const joined = phrases.length + excluded.length + groups.length + wanted.length ? '' : compact(asked);
-    const typed = words.length > 1 ? words.join(' ') : '';
-    // "convert png to jpg", "photo to pdf": what comes before and after the "to".
-    const turn = words.findIndex(word => word === 'to' || word === '2');
-    const sides = turn > 0 && turn < words.length - 1 ? [words.slice(0, turn).filter(word => word !== 'convert'), words.slice(turn + 1)].map(side => side.flatMap(word => [word, ...otherWords(word)])) : null;
-    const required = words.filter(word => !JOINING.has(word) && !(sides && word === 'convert'));
-    const searched = joined.replace(/^convert/, '');
-    // 3 for the tool of this very name, 2 for a tool this search is known to mean, 1 for the name without spaces.
-    const exactness = tools.map(tool => tool.name === asked ? 3 : tool.searched.has(searched) ? 2 : joined && tool.whole.includes(joined) ? 1 : 0);
-    const scores = pointsForAll(required.length ? required : words, word => {
-      const own = points(word);
-      if (own.some(Boolean)) return own;
-      const parts = wordsOf(word);
-      const read = parts.length > 1 ? pointsForAll(parts, points) : meant(word).map(points);
-      return own.map((_, at) => parts.length > 1 ? Math.min(...read.map(list => list[at])) : Math.max(0, ...read.map(list => list[at])));
-    }, exactness);
+    const sentence = asked.replaceAll(' & ', ' and '), typed = [];
+    const read = wordsOf(words.slice(0, MOST_WORDS).join(' ')).slice(0, MOST_WORDS);
+    for (const word of read) {
+      // "sha 256" is sha256, and "to do" is todo, but not in "how to do".
+      const before = typed.at(-1), joined = before + word;
+      if (before && known.has(joined) && (/^[a-z]+\d+$/.test(joined) || joined === 'todo' && typed.at(-2) !== 'how')) typed.splice(-1, 1, joined);
+      else typed.push(...read.length <= MOST_WITH_MISTAKES && apart(word) || [word]);
+    }
+    const together = filtered || read.length === MOST_WORDS ? '' : typed.join('');
+    const turn = sidesOf(typed);
+    const idle = word => FILLER.has(word) || Boolean(turn) && TURNING.has(word);
+    const own = [...new Set(typed)], main = own.filter(word => !idle(word));
+    const kinds = new Set(main.map(kindOf).filter(Boolean));
+
+    // What each tool covers of the words, how many of them it has, and how well its best expression fits.
+    const covered = new Float64Array(tools.length), has = new Float64Array(tools.length), said = new Float64Array(tools.length);
+    const fits = new Float64Array(expressions.length), filled = new Float64Array(expressions.length);
+    const readAs = new Map(), touched = new Set();
+    let total = 0, unknown = false;
+    for (const word of own) {
+      const counts = !main.length || !idle(word), at = typed.indexOf(word);
+      const found = counts ? readings(word, typed[at - 1] || '', typed[at + 1] || '', typed) : new Map(known.has(word) ? [[word, 1]] : []);
+      readAs.set(word, found);
+      unknown ||= counts && !found.size;
+      const inTools = new Map(), inExpressions = new Map();
+      for (const [other, count] of found) {
+        const one = known.get(other) || index.pairs.get(other);
+        if (counts) for (let i = 0; i < one.tools.length; i += 3) {
+          const [tool, here] = [one.tools[i], one.tools[i + 1] * count];
+          if (!(inTools.get(tool) >= here)) inTools.set(tool, here);
+        }
+        for (const expression of one.expressions) {
+          const best = inExpressions.get(expression);
+          if (!best || best[0] * best[1] < count * one.tells) inExpressions.set(expression, [count, one.tells]);
+        }
+      }
+      let sum = 0;
+      for (const count of inTools.values()) sum += count;
+      const tells = !counts ? 0 : found.size ? telling(sum) : telling(0) / 2;
+      total += tells;
+      for (const [tool, count] of inTools) { covered[tool] += tells * count; has[tool] += tells; }
+      for (const [expression, [count, share]] of inExpressions) { fits[expression] += tells * count; filled[expression] += share * count; touched.add(expression); }
+    }
+    for (const at of touched) {
+      const one = expressions[at], share = Math.min(1, filled[at] / one.tells);
+      // A name with one more word such as "Generator" is still what was typed.
+      said[one.at] = Math.max(said[one.at], one.count * fits[at] / (total || 1) * (one.isName ? Math.sqrt(share) : share));
+    }
+    // How well the words of one side of a "to" fit what a tool makes or takes. The files that it opens count too.
+    const [from, to] = [turn?.from || [], turn?.to || []].map(side => side.map(word => {
+      const counts = new Map();
+      for (const [other, count] of readAs.get(word)) counts.set(rootOf(other), Math.max(count, counts.get(rootOf(other)) || 0));
+      // A tool that makes PNG files is a good answer to "photos", and only a fair one to "jpg".
+      const kind = kindOf(word);
+      if (kind && !counts.has(kind)) counts.set(kind, TYPE_OF.has(word) ? SAME_KIND : 0.9);
+      return [...counts].map(([root, count]) => ({ root, count, files: takes.get(root) || takes.get(ONE_OF[KIND_OF.get(root)]) }));
+    }));
+    const sideFits = (side, set, id) => {
+      let sum = 0;
+      for (const roots of side) {
+        let best = 0;
+        for (const { root, count, files } of roots) if (count > best && (set.has(root) || id && files?.has(id))) best = count;
+        sum += best;
+      }
+      return sum / (side.length || 1);
+    };
+
+    // For "x to y": the points of a tool that makes y this well and opens x this well, whether it is named after
+    // turning x into y, and whether it turns y into something else.
+    const direction = (tool, makes, opens) => {
+      const way = TURN * (!from.length ? makes : turn.back ? opens * (1 + 3 * makes) / 4 : makes * (1 + opens) / 2) - (makes ? 0 : 0.2);
+      if (tool.adds) return { way: way - 0.3, wrongWay: false, turns: false };
+      if (!tool.named) {
+        const wrongWay = from.length > 0 && sideFits(to, tool.from, tool.item.id) * sideFits(from, tool.to) > makes * opens + 0.3;
+        const makesSource = turn.from.some((word, i) => tool.to.has(rootOf(word)) && !sideFits([from[i]], tool.from, tool.item.id));
+        return { way: way - (wrongWay || makesSource ? 0.25 : 0), wrongWay, turns: false };
+      }
+      // "SVG to PNG" is no answer to "png to svg", and "HTML to PDF" none to "pdf to web page".
+      const [source, target] = tool.named, made = sideFits(to, target);
+      if (sideFits(to, source) > made || sideFits(from, target) > Math.max(made, sideFits(from, source))) return { way: way - 1, wrongWay: true, turns: false };
+      // "WebP to JPG" is a poor answer to "pdf to jpg" and to "webp to png", and "PDF to JPG" one to "convert to jpg".
+      // "GIF to Frames" does not say in its name that it makes pictures.
+      if (makes > SAME_KIND && ![...target].some(kindOf) && sideFits(from, source)) return { way: way + 0.1, wrongWay: false, turns: true };
+      const kind = kindOf(turn.to[0]), fits = from.length ? sideFits(from, source) > 0 : kind === 'pdf' || [...source].some(word => kindOf(word) === kind);
+      const turns = fits && made > SAME_KIND;
+      return { way: way + (!turns ? -0.3 : from.length ? 0.1 : 0), wrongWay: false, turns: turns && from.length > 0 };
+    };
+
     const results = [];
+    let most = 0;
     for (const [at, tool] of tools.entries()) {
-      const { item, name, text } = tool;
-      const exact = exactness[at];
+      const { item, name, about } = tool;
+      const exact = name === asked ? 2 : together && tool.whole.includes(together) ? 1 : 0;
       if (!exact) {
         if (groups.length && !groups.some(group => item.group.toLowerCase().includes(group) || tool.category.includes(group))) continue;
         if (wanted.length && !wanted.some(extension => takes.get(extension)?.has(item.id))) continue;
-        if (excluded.some(word => text.includes(word)) || phrases.some(phrase => !text.includes(phrase))) continue;
+        if (excluded.some(word => about.includes(word)) || phrases.some(phrase => !about.includes(phrase.replaceAll(' & ', ' and ')))) continue;
       }
-      let rank = phrases.reduce((sum, phrase) => sum + (name === phrase ? 12 : name.includes(phrase) ? 9 : 6), 0);
-      if (!exact && scores.some(list => !list[at])) continue;
-      for (const list of scores) rank += list[at];
-      const parts = sides && name.split(' to ');
-      if (parts?.length === 2 && sides.every((side, i) => !side.length || side.some(word => parts[i].includes(word)))) rank += 14;
-      if (typed) rank += name.startsWith(typed) ? 10 : name.includes(typed) ? 6 : 0;
-      rank += Math.min(Number(usage?.[item.id]) || 0, 25) * 0.4 + (favorites.includes(item.id) ? 3 : 0);
-      results.push([item, exact, rank]);
+      // One word that is a category or a file type lists all tools of it.
+      const listed = main.length === 1 && (tool.categories.has(rootOf(main[0])) || takes.get(main[0])?.has(item.id));
+      const makes = turn ? sideFits(to, tool.to) : 0, opens = turn ? sideFits(from, tool.from, item.id) : 0;
+      const byTypes = makes && opens ? BY_TYPES * (makes + opens) / 2 : 0, byWords = total ? covered[at] / total : 1;
+      const cover = Math.max(byWords, byTypes);
+      if (!exact && !listed && cover < COVERED / 2) continue;
+      let rank = cover + 0.7 * said[at], wrongWay = false, turns = false;
+      if (turn) {
+        let way;
+        ({ way, wrongWay, turns } = direction(tool, makes, opens));
+        rank += way;
+      } else if (tool.named) rank -= 0.05;
+      // Something for videos is not for photos.
+      if (kinds.size && tool.kinds.size && ![...kinds].some(kind => tool.kinds.has(kind))) rank -= 0.2;
+      if (typed.length > 1 && about.includes(sentence)) rank += 0.2;
+      for (const phrase of phrases) rank += name === phrase ? 2 : name.includes(phrase) ? 1.5 : 1;
+      // Tools for many files at once are for those who ask for them.
+      if (tool.batch && !readAs.has('batch') && !main.some(word => BATCH.has(word))) rank -= 0.1;
+      // The first tools of a category are the everyday ones.
+      if (main.length === 1) rank += (tool.categories.has(rootOf(main[0])) ? 0.5 : 0.05) * tool.early;
+      rank += Math.min(Number(usage?.[item.id]) || 0, 25) * 0.004 + (favorites.includes(item.id) ? 0.05 : 0);
+      if (cover > most && !wrongWay) most = cover;
+      const least = main.length < 2 ? ONE_WORD : !turn && has[at] > 0.99 * total ? ALL_WORDS : SOME_WORDS;
+      results.push({ item, exact, rank, cover, least, byTypes: byTypes > byWords, stays: exact || listed || turns });
     }
-    return results.sort((a, b) => b[1] - a[1] || b[2] - a[2]).map(([item]) => item);
+    let byTypes = 0;
+    const enough = main.length > 1 && (filtered || most >= COVERED) ? COVERED : 0;
+    return results.filter(({ stays, cover, least }) => stays || cover >= Math.max(most * least, enough)).sort((a, b) => b.exact - a.exact || b.rank - a.rank)
+      .filter(found => found.stays || !found.byTypes || ++byTypes <= MOST_BY_TYPES).slice(0, unknown ? MOST_WITH_UNKNOWN : undefined).map(({ item }) => item);
   };
 }

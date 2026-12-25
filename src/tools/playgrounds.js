@@ -151,7 +151,7 @@ async function drawingResult(markup, { name, output, sheet, finish }) {
   const { canvas, blob } = await drawingPicture(clean, { sheet });
   return { canvas, html: clean, files: [download(name + '.png', blob, 'image/png'), svg] };
 }
-tools['mermaid-studio'] = tool('Render a Mermaid diagram to SVG, preview it, and optionally download a PNG.', [text('input', 'Mermaid diagram', 'flowchart LR\n  A[Files] --> B{Valid?}\n  B -->|yes| C[Process]\n  B -->|no| D[Report error]'), choice('output', 'Output', ['SVG preview', 'PNG download'])], async ({ input, output }) => {
+tools['mermaid-studio'] = tool('Draw flowcharts, sequence, Gantt and other diagrams from Mermaid code and save them as SVG or PNG.', [text('input', 'Mermaid diagram', 'flowchart LR\n  A[Files] --> B{Valid?}\n  B -->|yes| C[Process]\n  B -->|no| D[Report error]'), choice('output', 'Output', ['SVG preview', 'PNG download'])], async ({ input, output }) => {
   const [{ default: mermaid }, { finishMermaid, plainBrackets }] = await Promise.all([import('mermaid'), import('../shared/diagram.js')]);
   // HTML labels are not part of SVG files and get lost in them. "secure" keeps settings inside a diagram from turning them on again.
   mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'default', htmlLabels: false, flowchart: { htmlLabels: false }, secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'suppressErrorRendering', 'maxEdges', 'htmlLabels'] });

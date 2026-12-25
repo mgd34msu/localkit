@@ -391,7 +391,7 @@ tools['recurring-invoice-pack'] = tool('Generate a run of monthly invoices as PD
   return { ...(note ? { note } : {}), stats: { Invoices: items.length, 'Pack total': moneyText(packTotal, currency) }, files: [await packageFiles(items, 'invoices')] };
 });
 const shownRow = ({ line, cells }) => `Line ${line}: ${cells.join(', ')}`;
-tools['bank-statement-normalizer'] = tool('Normalize a bank CSV export to date, description, amount, balance columns. Money out is negative.', [
+tools['bank-statement-normalizer'] = tool('Bring a bank CSV export into date, description, amount and balance columns, with money out negative.', [
   text('input', 'Bank CSV export', 'Date,Description,Amount,Balance\n2026-01-01,Opening balance,1000.00,1000.00\n2026-01-02,Coffee,-4.50,995.50'),
   field('dateCol', 'Date column', 'Date'), field('descCol', 'Description column', 'Description'),
   toggle('debitCredit', 'Separate debit and credit columns'),
@@ -802,16 +802,15 @@ function markTypewriter(element) {
     : kinds[i] === 'empty line' ? { ...child, ...marked, children: space } : markTypewriter(child)) };
 }
 const paper = choice('paper', 'Page size', Object.keys(paperSizes));
-const documentTypes = {
-  'text-to-pdf': ['Text', '.txt,text/plain'],
-  'markdown-to-pdf': ['Markdown', '.md,.markdown,text/markdown'],
-  'html-to-pdf': ['HTML', '.html,.htm,text/html'],
-  'docx-to-pdf': ['DOCX', '.docx'],
-  'pptx-to-pdf': ['PPTX', '.pptx'],
-};
-for (const [id, [format, mime]] of Object.entries(documentTypes)) {
+for (const [id, format, mime, about] of [
+  ['text-to-pdf', 'Text', '.txt,text/plain', 'Turn plain text or a TXT file into a PDF with pages, with an optional title, logo and footer.'],
+  ['markdown-to-pdf', 'Markdown', '.md,.markdown,text/markdown', 'Convert local Markdown content to a paginated PDF.'],
+  ['html-to-pdf', 'HTML', '.html,.htm,text/html', 'Convert local HTML content to a paginated PDF.'],
+  ['docx-to-pdf', 'DOCX', '.docx', 'Turn a Word document (DOCX) into a PDF with its text, lists and tables; complex layout may change.'],
+  ['pptx-to-pdf', 'PPTX', '.pptx', 'Turn the text of PowerPoint slides (PPTX) into a PDF, in slide order and without the artwork.'],
+]) {
   const office = format === 'DOCX' || format === 'PPTX';
-  tools[id] = tool(`Convert local ${format} content to a paginated PDF.`, [...(office ? [] : [text('input', format)]), files(mime, false, 'Open ' + format + ' file'), paper, field('title', 'Document title (optional)'), ...brandFields], (office ? run => run : withFileText)(async ({ input, files, paper, title, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
+  tools[id] = tool(about, [...(office ? [] : [text('input', format)]), files(mime, false, 'Open ' + format + ' file'), paper, field('title', 'Document title (optional)'), ...brandFields], (office ? run => run : withFileText)(async ({ input, files, paper, title, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
     await Promise.all([needWordLists(), needRender(), ...(office ? [needZip()] : [])]);
     let blocks, note;
     const file = files[0], left = { pictures: 0, nameless: 0, hidden: 0 };

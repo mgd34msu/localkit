@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { faultIn, usablePart } from '../../src/shared/stored.js';
+import './asset-urls.mjs';
 
 const source = new URL('../../src/', import.meta.url);
 const read = (path) => readFileSync(new URL(path, source), 'utf8');

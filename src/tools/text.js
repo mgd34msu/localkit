@@ -34,10 +34,23 @@ const styles = {
   'sentence-case': sentenceCase,
   'slug-generator': input => slug(input),
 };
-for (const [id, run] of Object.entries(styles)) {
-  tools[id] = tool(id === 'slug-generator' ? 'Turn text into a slug for a web address.' : `Convert text to ${id.replaceAll('-', ' ')}.`, [input], ({ input }) => run(input), { live: true });
+for (const [id, about] of Object.entries({
+  'camel-case': 'Convert text to camelCase, as in userName.',
+  'pascal-case': 'Convert text to PascalCase, as in UserName.',
+  'snake-case': 'Convert text to snake_case, as in user_name.',
+  'kebab-case': 'Convert text to kebab-case, as in user-name.',
+  'constant-case': 'Convert text to CONSTANT_CASE, as in USER_NAME.',
+  'dot-case': 'Convert text to dot.case, as in user.name.',
+  'path-case': 'Convert text to path/case, as in user/name.',
+  'lowercase': 'Convert all letters to small letters.',
+  'uppercase': 'Convert all letters to capital letters.',
+  'title-case': 'Capitalize the words of a title or headline.',
+  'sentence-case': 'Capitalize only the first letter of each sentence.',
+  'slug-generator': 'Turn text into a slug for a web address.',
+})) {
+  tools[id] = tool(about, [input], ({ input }) => styles[id](input), { live: true });
 }
-tools['case-converter'] = tool('Switch between common writing and identifier cases.', [input, choice('style', 'Case', Object.keys(styles))], ({ input, style }) => styles[style](input), { live: true });
+tools['case-converter'] = tool('Change text to upper, lower, title or sentence case, or to camelCase, snake_case, kebab-case and more.', [input, choice('style', 'Case', Object.keys(styles))], ({ input, style }) => styles[style](input), { live: true });
 
 const measures = {
   Words: countWords, Characters: countCharacters, 'Without spaces': value => countCharacters(value.replace(/\s/g, '')),
@@ -64,12 +77,12 @@ const transforms = {
   'remove-duplicate-lines': ['Keep one copy of each line.', value => [...new Set(lines(value))].join('\n')],
   'reverse-lines': ['Reverse the order of lines.', value => lines(value).reverse().join('\n')],
   'remove-empty-lines': ['Remove blank and whitespace-only lines.', value => lines(value).filter(line => line.trim()).join('\n')],
-  'trim-whitespace': ['Trim whitespace from the edges of each line.', value => lines(value).map(line => line.trim()).join('\n')],
-  'remove-extra-spaces': ['Collapse repeated horizontal whitespace.', value => value.replace(/[\t ]+/g, ' ')],
-  'strip-html-tags': ['Extract readable text from HTML markup.', async value => { await needRender(); return readableText(value); }],
-  'line-numbers': ['Prefix every line with its line number.', value => lines(value).map((line, i) => `${i + 1}  ${line}`).join('\n')],
+  'trim-whitespace': ['Remove spaces and tabs from the start and end of each line.', value => lines(value).map(line => line.trim()).join('\n')],
+  'remove-extra-spaces': ['Turn double and multiple spaces or tabs into a single space.', value => value.replace(/[\t ]+/g, ' ')],
+  'strip-html-tags': ['Remove HTML tags and keep the readable plain text.', async value => { await needRender(); return readableText(value); }],
+  'line-numbers': ['Add line numbers in front of every line.', value => lines(value).map((line, i) => `${i + 1}  ${line}`).join('\n')],
   'whitespace-visualizer': ['Reveal spaces, tabs, and line endings.', value => value.replaceAll(' ', '·').replaceAll('\t', '⇥').replaceAll('\r', '␍').replaceAll('\n', '↵\n')],
-  'smart-quotes': ['Replace typographic quotes and apostrophes with straight ones.', value => value.replace(/[‘’‚‛]/g, "'").replace(/[“”„‟]/g, '"')],
+  'smart-quotes': ['Replace curly quotation marks and apostrophes with straight ones.', value => value.replace(/[‘’‚‛]/g, "'").replace(/[“”„‟]/g, '"')],
   'shuffle-lines': ['Randomize the order of lines.', value => {
     const result = lines(value);
     for (let i = result.length - 1; i > 0; i--) {
@@ -83,7 +96,7 @@ const transforms = {
   'extract-hashtags': ['Collect hashtags from text.', async value => { await needSocialText(); return unique(findHashtags(value.normalize('NFC'))); }],
   'extract-mentions': ['Collect usernames marked with @.', value => [...new Set(value.normalize('NFC').match(/(?<![^\s([{"'“‘«,;:])@[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*(?:\.[\p{L}\p{N}\p{M}_]+)*/gu) || [])].join('\n')],
   'extract-numbers': ['Collect signed numbers and decimals.', async value => { await needExtract(); return values(findNumbers(value)).join('\n'); }],
-  'extract-phone-numbers': ['Collect phone-like strings from text.', async value => { await needExtract(); return values(findPhones(value)).join('\n'); }],
+  'extract-phone-numbers': ['Collect phone numbers from text.', async value => { await needExtract(); return values(findPhones(value)).join('\n'); }],
   'markdown-link-extractor': ['Collect link text and destinations from Markdown.', async value => { await needExtract(); return markdownLinks(value).map(({ label, url }) => `${label}\t${url}`).join('\n'); }],
 };
 for (const [id, [description, run]] of Object.entries(transforms)) tools[id] = tool(description, [input], ({ input }) => run(input), { live: id !== 'shuffle-lines' });
@@ -122,7 +135,7 @@ tools['text-cleaner'] = tool('Trim, deduplicate, remove blanks and sort lines.',
   return result.join('\n');
 }, { live: true });
 tools['find-replace'] = tool('Find literal text and replace every occurrence.', [input, field('find', 'Find'), field('replace', 'Replace with')], ({ input, find, replace }) => find ? input.replaceAll(find, () => replace) : input, { live: true });
-tools['duplicate-word-finder'] = tool('Count repeated words without regard to case.', [input], ({ input }) => repetitions(words(input.toLocaleLowerCase()), 1), { live: true });
+tools['duplicate-word-finder'] = tool('List the words that occur more than once, with how often each is used.', [input], ({ input }) => repetitions(words(input.toLocaleLowerCase()), 1), { live: true });
 tools['repeated-phrase-finder'] = tool('Find repeated phrases of a chosen length.', [input, number('length', 'Words per phrase', 3, { min: 2, max: 10 })], ({ input, length }) => repetitions(words(input.toLocaleLowerCase()), length));
 function repetitions(parts, length) {
   const counts = new Map();
@@ -134,7 +147,7 @@ function repetitions(parts, length) {
 }
 
 const lorem = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Integer bibendum justo vel magna vehicula, quis blandit nunc fermentum. Vivamus laoreet dui sit amet velit feugiat, vitae interdum eros malesuada. Suspendisse potenti. Mauris sollicitudin nisi sed nisl tincidunt, in placerat orci dictum.';
-tools['lorem-ipsum'] = tool('Generate placeholder paragraphs for a layout.', [number('count', 'Paragraphs', 3, { min: 1, max: 100 })], ({ count }) => Array.from({ length: count }, () => lorem).join('\n\n'));
+tools['lorem-ipsum'] = tool('Generate paragraphs of dummy placeholder text for a layout.', [number('count', 'Paragraphs', 3, { min: 1, max: 100 })], ({ count }) => Array.from({ length: count }, () => lorem).join('\n\n'));
 const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 const mapAlphabet = (value, alphabet) => {
   const chars = [...alphabet];
@@ -152,11 +165,16 @@ const fancy = {
   'Small caps': value => mapAlphabet(value.toLowerCase(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' + smallCaps),
   'Bubble': value => mapAlphabet(value, range(0x24b6, 52) + '⓪' + range(0x2460, 9)),
 };
-for (const [id, style] of Object.entries({
-  'bold-text-generator': 'Bold', 'italic-text-generator': 'Italic', 'cursive-text-generator': 'Cursive',
-  'strikethrough-text': 'Strikethrough', 'upside-down-text': 'Upside down', 'small-caps-text': 'Small caps', 'bubble-text': 'Bubble',
-})) tools[id] = tool(`Apply ${style.toLowerCase()} Unicode lettering.`, [input], ({ input }) => fancy[style](input), { live: true });
-tools['fancy-text-generator'] = tool('Convert letters into alternate Unicode styles.', [input, choice('style', 'Style', Object.keys(fancy))], ({ input, style }) => fancy[style](input), { live: true });
+for (const [id, style, about] of [
+  ['bold-text-generator', 'Bold', 'Turn text into bold Unicode letters to paste where formatting is not possible.'],
+  ['italic-text-generator', 'Italic', 'Turn text into italic Unicode letters to paste where formatting is not possible.'],
+  ['cursive-text-generator', 'Cursive', 'Turn text into cursive script letters in Unicode to copy and paste.'],
+  ['strikethrough-text', 'Strikethrough', 'Draw a line through text with Unicode characters, to copy and paste.'],
+  ['upside-down-text', 'Upside down', 'Turn text upside down with Unicode letters.'],
+  ['small-caps-text', 'Small caps', 'Turn text into small capital letters in Unicode to copy and paste.'],
+  ['bubble-text', 'Bubble', 'Put every letter and digit in a circle with Unicode characters.'],
+]) tools[id] = tool(about, [input], ({ input }) => fancy[style](input), { live: true });
+tools['fancy-text-generator'] = tool('Turn text into bold, cursive, bubble, upside-down and other Unicode lettering to copy and paste.', [input, choice('style', 'Style', Object.keys(fancy))], ({ input, style }) => fancy[style](input), { live: true });
 const reverseLetters = letters => new Map([...letters].map((char, i) => [char, abc[26 + i]]));
 const plainSmallCaps = reverseLetters(smallCaps).set('ғ', 'f'), plainUpsideDown = reverseLetters(upsideDown);
 // Styled letters and digits, also in circles and brackets, and joined letters such as ﬁ. Superscripts, fractions and signs keep their meaning and stay.
@@ -183,8 +201,12 @@ const withSettingsNote = async (source, result) => {
   return note ? { ...(typeof result === 'string' ? { text: result } : result), note: [note, result.note].filter(Boolean).join(' ') } : result;
 };
 const markdownFields = [text('input', 'Markdown', '# Hello\n\nWrite **Markdown** here.'), files('.md,.markdown,.txt', false, 'Open Markdown file')];
-for (const id of ['markdown-editor', 'markdown-preview', 'markdown-to-html']) {
-  tools[id] = tool('Render Markdown and export a standalone HTML document.', markdownFields, withFileText(async ({ input: source, files }) => {
+for (const [id, about] of Object.entries({
+  'markdown-editor': 'Write Markdown or open an .md file, see it rendered while you type, and save it as an HTML page.',
+  'markdown-preview': 'View an .md file or pasted Markdown as a formatted page.',
+  'markdown-to-html': 'Convert Markdown to HTML code to copy, and to a standalone web page to download.',
+})) {
+  tools[id] = tool(about, markdownFields, withFileText(async ({ input: source, files }) => {
     await Promise.all([needRender(), needDocx()]);
     const [exported, html] = await Promise.all([exportMarkdown(source), showMarkdown(source)]);
     const [data, body] = await splitFrontmatter(source);
@@ -193,7 +215,7 @@ for (const id of ['markdown-editor', 'markdown-preview', 'markdown-to-html']) {
     return withSettingsNote(source, { html, ...(id === 'markdown-to-html' ? { text: exported } : {}), files: [download(files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') + '.html' : 'document.html', standalone, 'text/html')] });
   }), { live: true });
 }
-tools['html-to-markdown'] = tool('Convert headings, lists, links and tables into Markdown.', [input], async ({ input }) => { await needRender(); return htmlToMarkdown(input); });
+tools['html-to-markdown'] = tool('Convert HTML code with headings, lists, links and tables into Markdown.', [input], async ({ input }) => { await needRender(); return htmlToMarkdown(input); });
 tools['markdown-formatter'] = tool('Format Markdown consistently using Prettier.', [input], async ({ input }) => {
   const [prettier, markdown] = await Promise.all([import('prettier/standalone'), import('prettier/plugins/markdown')]);
   return prettier.format(input, { parser: 'markdown', plugins: [markdown] });
@@ -208,14 +230,18 @@ tools['markdown-toc'] = tool('Build a linked table of contents from Markdown hea
     return '  '.repeat(open.length - 1) + `- [${label}](#${id})`;
   }).join('\n'));
 }, { live: true });
-export const diffTool = tool('Compare two versions and see additions and removals.', [text('before', 'Original'), text('after', 'Changed'), choice('mode', 'Compare by', ['Lines', 'Words', 'Characters'])], async ({ before, after, mode }, { signal } = {}) => {
+export const diffTool = tool('Compare two texts by line, word or character and highlight what was added and removed.', [text('before', 'Original'), text('after', 'Changed'), choice('mode', 'Compare by', ['Lines', 'Words', 'Characters'])], async ({ before, after, mode }, { signal } = {}) => {
   await needCompare();
   const { parts, stats, note } = await compareTexts(before, after, { mode, signal });
   return { diff: parts, stats, ...note && { note } };
 });
-for (const id of ['text-diff', 'diff-checker', 'markdown-diff']) tools[id] = diffTool;
+for (const [id, description] of Object.entries({
+  'text-diff': 'Compare two texts by line, word or character and highlight what was added and removed.',
+  'diff-checker': 'Compare two pieces of code or text and mark what was added and removed, by line, word or character.',
+  'markdown-diff': 'Compare the source of two Markdown documents and highlight what was added and removed.',
+})) tools[id] = { ...diffTool, description };
 
-tools['text-redactor'] = tool('Replace common identifiers and specified names with redaction markers. Names match as whole words in any letter case.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card and bank account numbers', true)], async ({ input, names, emails, phones, cards }) => { await needExtract(); return redact(input, { names: names.split(/[,，、\n]/).map(name => name.trim()).filter(Boolean), emails, phones, cards }); }, { live: true });
+tools['text-redactor'] = tool('Replace names you list, emails, phone, card and bank account numbers in text with markers. Names match as whole words, in any letter case.', [input, field('names', 'Names to remove (comma-separated)'), toggle('emails', 'Email addresses', true), toggle('phones', 'Phone numbers', true), toggle('cards', 'Card and bank account numbers', true)], async ({ input, names, emails, phones, cards }) => { await needExtract(); return redact(input, { names: names.split(/[,，、\n]/).map(name => name.trim()).filter(Boolean), emails, phones, cards }); }, { live: true });
 
 tools['character-metrics'] = tool('Count graphemes, code points, UTF-16 units, and UTF-8 bytes.', [input], ({ input: value }) => {
   const codePoints = [...value].length;
@@ -281,7 +307,7 @@ function countSyllables(word) {
   const spoken = /[^aeiouylrw]le[sd]?$/.test(cleaned) || spokenEd.test(cleaned) ? cleaned : cleaned.replace(/(?<=[^dt])ed$|(?<![sxzcg]|[cs]h)es$|e$/, '');
   return Math.max(1, spoken.match(/[aeiouy]+/g)?.length ?? 0);
 }
-tools['readability-scorer'] = tool('Estimate Flesch reading ease, grade level, and sentence stats for English text (heuristic syllables).', [input], ({ input: value }) => {
+tools['readability-scorer'] = tool('Score how easy English text is to read: Flesch reading ease, grade level and Gunning fog index.', [input], ({ input: value }) => {
   const wordList = words(value).filter(word => /^[\p{Script=Latin}\p{M}\p{N}\p{P}\p{S}]+$/u.test(word));
   if (!wordList.some(word => /\p{Script=Latin}/u.test(word))) return { note: value.trim() ? 'No words in Latin letters were found. The scores work for English text.' : 'Enter some English text to score it.' };
   const sentenceCount = sentences(value).filter(sentence => /\p{Script=Latin}|\p{N}/u.test(sentence)).length || 1;
@@ -366,7 +392,7 @@ function replacePair(line) {
   const pair = fields ? fields.length === 2 && fields : arrow >= 0 && [line.slice(0, arrow).trim(), line.slice(arrow + 2).trim()];
   return pair && pair[0] ? pair : null;
 }
-tools['bulk-replace-csv'] = tool('Apply many find-and-replace pairs (one "find => replacement" per line, or CSV pairs).', [input, text('pairs', 'Pairs, one per line', 'LocalKit => LocalKit Pro\nfast => rapid')], async ({ input: value, pairs }) => {
+tools['bulk-replace-csv'] = tool('Replace many words at once: one "find => replacement" pair per line, or CSV pairs.', [input, text('pairs', 'Pairs, one per line', 'LocalKit => LocalKit Pro\nfast => rapid')], async ({ input: value, pairs }) => {
   await needPdfText();
   let output = value;
   const rows = [], unused = [];
@@ -615,7 +641,7 @@ tools['markdown-slides'] = tool('Turn Markdown sections into a self-contained HT
   return withSettingsNote(input, { text: deck, files: [download('slides.html', deck, 'text/html')], stats: { Slides: slides.length } });
 });
 
-tools['markdown-to-docx'] = tool('Convert Markdown to a basic DOCX document with heading styles.', [text('input', 'Markdown', '# Project notes\n\nLocalKit runs **offline**.\n\n- Fast\n- Private\n\n## Code\n\n```\nconst local = true;\n```')], async ({ input }) => {
+tools['markdown-to-docx'] = tool('Convert Markdown to a Word document (DOCX) with headings, lists, tables and links.', [text('input', 'Markdown', '# Project notes\n\nLocalKit runs **offline**.\n\n- Fast\n- Private\n\n## Code\n\n```\nconst local = true;\n```')], async ({ input }) => {
   await needDocx();
   const { files: parts, paragraphs } = await markdownToDocx(input);
   const { ZipWriter, BlobWriter, TextReader } = await import('@zip.js/zip.js');

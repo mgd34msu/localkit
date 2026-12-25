@@ -235,6 +235,9 @@ export const checks = [
     async run({ open }) {
       const session = await open(), { page } = session;
       await page.goto(`${session.origin}/#/browse`);
+      // The words of the search are loaded with its first use, which can make the list longer.
+      await page.locator('#catalog-filter').fill('photoshop');
+      await page.locator('#catalog-items a[href^="#/tool/image-editor"]').waitFor();
       await page.locator('#catalog-filter').fill('watermark');
       const count = await page.locator('#filter-count').innerText();
       await page.locator('#catalog-items [data-star]').first().click();

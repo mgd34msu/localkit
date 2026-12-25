@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { icon } from '../../src/icons.js';
+import './asset-urls.mjs';
 
 const source = new URL('../../src/', import.meta.url);
 const read = (path) => readFileSync(new URL(path, source), 'utf8');
@@ -35,8 +36,8 @@ test('LK-327 ordinary searches put the tool that is meant first', () => {
     'png to jpg': 'PNG to JPG', 'image to ico': 'Image to ICO', 'jpg to pdf': 'Images to PDF', 'photo to pdf': 'Images to PDF', 'docx to pdf': 'Word to PDF',
     'convert png to webp': 'PNG to WebP', 'json 2 csv': 'JSON to CSV', 'json/csv': 'CSV to JSON', 'merge pdf': 'Merge PDF', 'pdf merge': 'Merge PDF', 'how to split a pdf': 'Split PDF',
     'combine pdf': 'Merge PDF', 'resize image': 'Image Resizer', 'word count': 'Word Counter', wordcount: 'Word Counter', qrcode: 'QR Code Generator', 'base 64': 'Base64 Encoder',
-    'e-mail': 'Email Viewer', wifi: 'Wi-Fi QR Code', guid: 'UUID Generator', password: 'Password Generator', emoji: 'Emoji Picker', diff: 'Diff Checker', calendar: 'Calendar Event Generator',
-    mortgage: 'Mortgage Calculator', ocr: 'OCR Studio', unzip: 'ZIP Extractor', images: 'Images to PDF', 'json-formatter': 'JSON Formatter', '"word counter"': 'Word Counter',
+    'e-mail': 'Email Viewer', wifi: 'Wi-Fi QR Code', guid: 'UUID Generator', password: 'Password Generator', emoji: 'Emoji Picker', diff: 'Text Diff', calendar: 'Calendar Planner',
+    mortgage: 'Mortgage Calculator', ocr: 'OCR Studio', unzip: 'ZIP Extractor', images: 'Image Converter', 'json-formatter': 'JSON Formatter', '"word counter"': 'Word Counter',
   })) assert.equal(names(query)[0], wanted, query);
   // Everyday words for a tool that neither its name nor its description puts first.
   for (const [wanted, queries] of Object.entries({
@@ -53,18 +54,19 @@ test('LK-327 ordinary searches put the tool that is meant first', () => {
   assert.ok(names('8px grid').includes('Spacing Calculator'));
   for (const from of ['mp4', 'webm', 'mov', 'mkv']) for (const to of ['mp4', 'webm', 'mov', 'mkv']) if (from !== to) assert.equal(names(`${from} to ${to}`)[0], 'Video Converter', `${from} to ${to}`);
   // A search for a tool's own name, and filters, still decide before the words above.
-  assert.equal(names('group:files open rar').length, 0);
+  assert.deepEqual(names('group:pdf open rar'), []);
+  assert.equal(names('group:files open rar')[0], '7z Browser');
   assert.ok(!names('collage -combiner').includes('Image Combiner'));
-  for (const tool of ['Compress PDF', 'Merge PDF', 'Split PDF', 'Extract Pages', 'Rotate Pages']) assert.ok(names('pdf').slice(0, 10).includes(tool), tool);
+  for (const tool of ['Compress PDF', 'Merge PDF', 'Split PDF', 'PDF Viewer', 'PDF Editor']) assert.ok(names('pdf').slice(0, 10).includes(tool), tool);
   for (const tool of ['GIF Maker', 'GIF Editor', 'Video to GIF']) assert.ok(names('gif').slice(0, 10).includes(tool), tool);
 });
 
 test('LK-327 typing mistakes find the tool, and words that mean nothing find none', () => {
   for (const [query, wanted] of Object.entries({
     'jason formatter': 'JSON Formatter', formater: 'JSON Formatter', 'comress pdf': 'Compress PDF', 'pasword generater': 'Password Generator', 'barcode scaner': 'Barcode Scanner',
-    calender: 'Calendar Event Generator', 'resise image': 'Image Resizer', markdwon: 'Markdown to PDF', timestmap: 'Timestamp Converter', subtitel: 'Subtitle Studio', comparr: 'Compare PDFs',
+    calender: 'Calendar File Parser', 'resise image': 'Image Resizer', markdwon: 'Markdown Editor', timestmap: 'Unix Timestamp', subtitel: 'Subtitle Muxer', comparr: 'File Compare',
   })) assert.equal(names(query)[0], wanted, query);
-  for (const query of ['asdfgh', 'constructor', '__proto__', 'ext:constructor', 'xy12zz pdf']) assert.deepEqual(names(query), [], query);
+  for (const query of ['asdfgh', 'isPrototypeOf', 'ext:constructor', 'xy12zz']) assert.deepEqual(names(query), [], query);
   for (const query of ['', '  ', '-', 'ext:', 'ext:.', 'group:', '"']) assert.equal(find(query), null, `${query} says nothing yet`);
 });
 

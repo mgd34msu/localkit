@@ -34,14 +34,18 @@ tools['passphrase-generator'] = tool('Generate a passphrase from randomly select
   const { wordlist } = await import('@scure/bip39/wordlists/english.js');
   return { stats: { Words: count, 'Random bits': 11 * count }, text: Array.from({ length: count }, () => wordlist[randomInt(wordlist.length)]).join(separator) };
 }, { secret: true });
-tools['random-string'] = tool('Generate uniformly random strings from a custom alphabet.', [lengthField, field('alphabet', 'Alphabet', 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'), countField], ({ length, alphabet, count }) => {
+tools['random-string'] = tool('Generate random strings of any length from letters, digits or your own set of characters.', [lengthField, field('alphabet', 'Alphabet', 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'), countField], ({ length, alphabet, count }) => {
   const chars = [...new Set(alphabet)];
   if (chars.length < 2) throw new Error('Enter at least two different characters.');
   return Array.from({ length: count }, () => gen(chars, length)).join('\n');
 }, { secret: true });
 tools['pin-generator'] = tool('Generate secure random numeric PINs, including leading zeroes.', [{ ...lengthField, value: 6, max: 30 }, countField], ({ length, count }) => Array.from({ length: count }, () => gen(alphabetSets.digits, length)).join('\n'), { secret: true });
-for (const [id, format] of [['random-hex', 'Hex'], ['random-base64', 'Base64'], ['secret-generator', 'Base64URL']]) {
-  tools[id] = tool('Generate random bytes and encode them for local use.', [number('count', 'Random bytes', 32, { min: 1, max: 4096 }), choice('format', 'Encoding', ['Hex', 'Base64', 'Base64URL'], format)], ({ count, format }) => {
+for (const [id, format, about] of [
+  ['random-hex', 'Hex', 'Generate random bytes and write them as a hex string, like openssl rand -hex.'],
+  ['random-base64', 'Base64', 'Generate random bytes and write them as Base64, for encryption keys and salts.'],
+  ['secret-generator', 'Base64URL', 'Generate a random secret for an app or a signing key, as Base64URL, hex or Base64.'],
+]) {
+  tools[id] = tool(about, [number('count', 'Random bytes', 32, { min: 1, max: 4096 }), choice('format', 'Encoding', ['Hex', 'Base64', 'Base64URL'], format)], ({ count, format }) => {
     const bytes = random(count);
     return { stats: { Bytes: count, 'Random bits': count * 8 }, text: format === 'Hex' ? asHex(bytes) : format === 'Base64' ? toBase64(bytes) : base64url(bytes) };
   }, { secret: true });
@@ -53,8 +57,11 @@ async function hashFunctions() {
   ]);
   return { hashes: { 'SHA-256': sha256, 'SHA-512': sha512, 'SHA-384': sha384, 'SHA-224': sha224, 'SHA-1': sha1, MD5: md5, 'SHA3-256': sha3_256, 'SHA3-512': sha3_512 }, hmac };
 }
-for (const id of ['hash-generator', 'file-hash']) {
-  tools[id] = tool('Generate a checksum or HMAC from local data.', [id === 'file-hash' ? files() : text(), choice('algorithm', 'Algorithm', ['SHA-256', 'SHA-512', 'SHA-384', 'SHA-224', 'SHA-1', 'MD5', 'SHA3-256', 'SHA3-512']), { ...secretField, optional: true }, field('expected', 'Expected hex digest (optional)')], async ({ files, input, algorithm, secret, expected }) => {
+for (const [id, about] of Object.entries({
+  'hash-generator': 'Compute the MD5, SHA-1, SHA-256, SHA-512 or SHA-3 hash of a text, or an HMAC with a secret.',
+  'file-hash': 'Compute the SHA-256, MD5, SHA-1 or another checksum of a file and compare it with an expected one.',
+})) {
+  tools[id] = tool(about, [id === 'file-hash' ? files() : text(), choice('algorithm', 'Algorithm', ['SHA-256', 'SHA-512', 'SHA-384', 'SHA-224', 'SHA-1', 'MD5', 'SHA3-256', 'SHA3-512']), { ...secretField, optional: true }, field('expected', 'Expected hex digest (optional)')], async ({ files, input, algorithm, secret, expected }) => {
     const { hashes, hmac } = await hashFunctions();
     const engine = secret ? hmac.create(hashes[algorithm], utf8(secret)) : hashes[algorithm].create();
     if (id === 'file-hash') {
@@ -81,8 +88,11 @@ function readToken(token) {
   if (!header || typeof header !== 'object' || Array.isArray(header)) throw new Error('This is not a JWT: its first part does not name an algorithm.');
   return { parts, header, payload };
 }
-for (const id of ['jwt-decoder', 'jwt-inspect']) {
-  tools[id] = tool('Decode JWT claims and optionally verify an HMAC signature.', [tokenField, { ...secretField, label: 'Verification secret (optional)', optional: true }], async ({ token, secret }) => {
+for (const [id, about] of Object.entries({
+  'jwt-decoder': 'Decode the header and the claims of a JSON Web Token (JWT) and optionally check its HMAC signature.',
+  'jwt-inspect': 'Look into a JWT: header, claims and expiry, with an optional check of its HMAC signature.',
+})) {
+  tools[id] = tool(about, [tokenField, { ...secretField, label: 'Verification secret (optional)', optional: true }], async ({ token, secret }) => {
     const { parts, header, payload } = readToken(token);
     const stats = { Algorithm: header.alg || 'Unknown', Signature: 'Unverified' };
     if (['number', 'bigint'].includes(typeof payload?.exp)) {
@@ -115,7 +125,7 @@ function base32(secret) {
   const words = [...value].map(char => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(char).toString(2).padStart(5, '0')).join('');
   return Uint8Array.from(words.match(/.{8}/g) || [], part => parseInt(part, 2));
 }
-tools['totp-generator'] = tool('Generate the current time-based one-time password.', [secretField, choice('algorithm', 'Algorithm', ['SHA-1', 'SHA-256', 'SHA-512']), number('period', 'Period (seconds)', 30, { min: 5, max: 300 }), number('digits', 'Digits', 6, { min: 6, max: 8 })], async ({ secret, algorithm, period, digits }) => {
+tools['totp-generator'] = tool('Show the current login code for a two-factor (2FA) secret, like an authenticator app.', [secretField, choice('algorithm', 'Algorithm', ['SHA-1', 'SHA-256', 'SHA-512']), number('period', 'Period (seconds)', 30, { min: 5, max: 300 }), number('digits', 'Digits', 6, { min: 6, max: 8 })], async ({ secret, algorithm, period, digits }) => {
   const { hashes, hmac } = await hashFunctions();
   const now = Math.floor(Date.now() / 1000);
   const counter = new Uint8Array(8);
@@ -151,9 +161,14 @@ async function unlock(payload, secret) {
   try { return cipher.decrypt(payload.slice(offset + 28)); }
   catch { throw new Error('The passphrase is incorrect or the encrypted data was changed.'); }
 }
-for (const id of ['encrypt-text', 'decrypt-text', 'encrypt-file', 'decrypt-file']) {
+for (const [id, about] of Object.entries({
+  'encrypt-text': 'Lock a message with a passphrase (AES-256-GCM) and get Base64 text to send.',
+  'decrypt-text': 'Read a message that LocalKit encrypted as Base64 text, using its passphrase.',
+  'encrypt-file': 'Lock a file with a passphrase (AES-256-GCM). LocalKit is needed to open it again.',
+  'decrypt-file': 'Open a .lkit file that LocalKit encrypted, using its passphrase.',
+})) {
   const encrypt = id.startsWith('encrypt'), fileMode = id.endsWith('file');
-  tools[id] = tool(encrypt ? 'Encrypt private data with AES-256-GCM and a passphrase.' : 'Decrypt data created by LocalKit using its passphrase.', [fileMode ? files() : { ...text('input', encrypt ? 'Plaintext' : 'Encrypted Base64'), secret: encrypt }, { ...secretField, label: 'Passphrase' }], async ({ input, files, secret }, { progress }) => {
+  tools[id] = tool(about, [fileMode ? files() : { ...text('input', encrypt ? 'Plaintext' : 'Encrypted Base64'), secret: encrypt }, { ...secretField, label: 'Passphrase' }], async ({ input, files, secret }, { progress }) => {
     const source = fileMode ? requireFile(files) : null;
     if (!secret) throw new Error('Enter the passphrase.');
     progress('Deriving the encryption key…');
@@ -180,7 +195,7 @@ async function ed25519Pair() {
   const secret = random(32);
   return [secret, ed25519.getPublicKey(secret)];
 }
-tools['ssh-key-generator'] = tool('Generate an Ed25519 key pair in OpenSSH format.', [field('comment', 'Key comment', 'localkit')], async ({ comment }) => {
+tools['ssh-key-generator'] = tool('Generate an Ed25519 key pair for SSH logins and Git, in OpenSSH format.', [field('comment', 'Key comment', 'localkit')], async ({ comment }) => {
   await needCertificates();
   comment = comment.replace(/[\r\n]/g, ' ').trim();
   const [secret, publicKey] = await ed25519Pair();
@@ -218,8 +233,11 @@ async function rsa(bits, signal, progress) {
     worker.postMessage(bits);
   });
 }
-for (const id of ['key-pair-generator', 'rsa-key-generator']) {
-  tools[id] = tool('Generate a local public and private key pair in PEM format.', [choice('algorithm', 'Key type', ['Ed25519', 'RSA 2048', 'RSA 3072', 'RSA 4096'], id === 'rsa-key-generator' ? 'RSA 2048' : 'Ed25519')], async ({ algorithm }, { progress, signal }) => {
+for (const [id, about] of Object.entries({
+  'key-pair-generator': 'Generate a public and a private key as PEM files, Ed25519 at first, or RSA.',
+  'rsa-key-generator': 'Generate an RSA key pair of 2048, 3072 or 4096 bits as PEM files.',
+})) {
+  tools[id] = tool(about, [choice('algorithm', 'Key type', ['Ed25519', 'RSA 2048', 'RSA 3072', 'RSA 4096'], id === 'rsa-key-generator' ? 'RSA 2048' : 'Ed25519')], async ({ algorithm }, { progress, signal }) => {
     await needCertificates();
     progress('Generating key material…');
     let pair;
@@ -294,7 +312,7 @@ const joinNotes = (...notes) => notes.filter(Boolean).join(' ') || undefined;
 const isoDay = date => date.toISOString().split('T')[0];
 const daysLeft = cert => Math.floor((cert.notAfter - Date.now()) / 86400000);
 // PKCS#12 and PKCS#7 files and requests are explained, not read.
-tools['cert-inspector'] = tool('Inspect X.509 certificates: subject, issuer, validity, SANs and fingerprints.', [certFields[0], { ...certFields[1], accept: certFields[1].accept + ',.p12,.pfx,.p7b,.p7c,.csr' }], async values => {
+tools['cert-inspector'] = tool('Read SSL/TLS certificates and signing requests: subject, issuer, validity, SANs, fingerprints.', [certFields[0], { ...certFields[1], accept: certFields[1].accept + ',.p12,.pfx,.p7b,.p7c,.csr' }], async values => {
   const { certs, blocks, note } = await loadCerts(values);
   const { hashes } = await hashFunctions();
   const [first] = certs, fingerprint = algorithm => asHex(hashes[algorithm](first.der)).match(/../g).join(':').toUpperCase();
@@ -420,7 +438,7 @@ const certSubjectFields = [
   text('sans', 'Subject alternative names, one per line', 'example.local\n192.168.1.20'),
   choice('bits', 'Key size', ['2048', '4096']),
 ];
-tools['csr-generator'] = tool('Generate an RSA key pair and a certificate signing request.', certSubjectFields, async ({ commonName, organization, sans, bits }, { progress, signal } = {}) => {
+tools['csr-generator'] = tool('Create a certificate signing request (CSR) to order an SSL certificate, with a new RSA key.', certSubjectFields, async ({ commonName, organization, sans, bits }, { progress, signal } = {}) => {
   await needReaders();
   const forge = await forgeModule();
   const altNames = parseSanList(sans), subject = certSubject(forge, commonName, organization, altNames);
@@ -597,7 +615,7 @@ tools['secret-scanner'] = tool('Scan text or a ZIP archive for leaked keys, toke
     stats: { Findings: found.length }, table: found.length ? { headers, rows: rowsOf(found, 'input') } : undefined, text: redacted, files: found.length ? [download('redacted.txt', redacted, 'text/plain')] : [],
   };
 }, { secret: true });
-tools['breach-corpus-checker'] = tool('Check passwords or hashes against a SHA-256 hash corpus you supply locally.', [asSecret(text('input', 'Passwords or SHA-256 hashes, one per line', 'password\nhunter2\n5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8')), text('corpus', 'Known-breached SHA-256 hashes, one per line', '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8')], async ({ input, corpus }) => {
+tools['breach-corpus-checker'] = tool('Check whether passwords or their hashes stand in a SHA-256 list of leaked ones that you supply.', [asSecret(text('input', 'Passwords or SHA-256 hashes, one per line', 'password\nhunter2\n5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8')), text('corpus', 'Known-breached SHA-256 hashes, one per line', '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8')], async ({ input, corpus }) => {
   const { sha256 } = await import('@noble/hashes/sha2.js');
   const known = new Set(lines(corpus).map(line => line.trim().toLowerCase()).filter(line => /^[0-9a-f]{64}$/.test(line)));
   if (!known.size) throw new Error('The corpus contains no SHA-256 hashes. One hash per line is required.');
@@ -610,7 +628,7 @@ tools['breach-corpus-checker'] = tool('Check passwords or hashes against a SHA-2
   return { stats: { Checked: rows.length, Found: rows.filter(row => row[2].startsWith('Found')).length }, table: { headers: ['Entry', 'SHA-256', 'Result'], rows }, note: 'No corpus ships with LocalKit. Breach means the exact string appears in the list you supplied.' };
 }, { secret: true });
 
-tools['metadata-scrubber'] = tool('Remove metadata from images, PDFs and Office files in one pass.', [files('', true, 'Choose files to scrub')], async ({ files: chosen }, { progress, signal } = {}) => {
+tools['metadata-scrubber'] = tool('Remove author, dates, GPS and other metadata from pictures, PDFs and Office files in one go.', [files('', true, 'Choose files to scrub')], async ({ files: chosen }, { progress, signal } = {}) => {
   if (!chosen?.length) throw new Error('Choose a file to continue.');
   const { isPdf } = await import('../shared/file-routing.js');
   const items = chosen;
@@ -757,7 +775,7 @@ async function readShare(line, row) {
   if (extra.length !== 9 || line !== `${base64url(body)}.${base64url(extra)}` || !sameBytes(extra.slice(5), await checkBytes(concat(facts, body)))) throw broken;
   return { row, need: facts[0], set: asHex(facts.slice(1)), x: body[0], data: body.slice(1) };
 }
-tools['shamir-secret-sharing'] = tool('Split a secret into shares where any k of n reconstruct it (Shamir over GF(256)), or combine shares back.', [choice('mode', 'Mode', ['Split secret', 'Combine shares']), asSecret(text('secret', 'Secret', 'Correct horse battery staple')), number('shares', 'Total shares', 5, { min: 2, max: 255 }), number('threshold', 'Minimum to reconstruct', 3, { min: 2, max: 255 }), asSecret(text('shareInput', 'Shares, one per line (combine mode)', ''))], async ({ mode, secret, shares, threshold, shareInput }) => {
+tools['shamir-secret-sharing'] = tool('Split a secret into shares, of which a chosen number restore it, or combine shares again.', [choice('mode', 'Mode', ['Split secret', 'Combine shares']), asSecret(text('secret', 'Secret', 'Correct horse battery staple')), number('shares', 'Total shares', 5, { min: 2, max: 255 }), number('threshold', 'Minimum to reconstruct', 3, { min: 2, max: 255 }), asSecret(text('shareInput', 'Shares, one per line (combine mode)', ''))], async ({ mode, secret, shares, threshold, shareInput }) => {
   if (mode === 'Split secret') {
     const total = Math.floor(shares), need = Math.floor(threshold);
     if (need > total) throw new Error('Threshold cannot exceed total shares.');
@@ -800,7 +818,7 @@ tools['shamir-secret-sharing'] = tool('Split a secret into shares where any k of
     note: 'These shares were made by LocalKit 1.1.0 or older. They do not say how many are needed, so LocalKit cannot tell whether this is the right secret. Too few shares or a mistyped character give a wrong text. To get shares that are checked, split the secret again.',
   };
 }, { secret: true });
-tools['bip39-generator'] = tool('Generate a fresh BIP39 mnemonic recovery phrase.', [
+tools['bip39-generator'] = tool('Generate a new BIP39 recovery phrase (seed phrase) of 12 to 24 words for a crypto wallet.', [
   choice('words', 'Phrase length (words)', ['12', '15', '18', '21', '24']),
 ], async ({ words }) => {
   const [{ generateMnemonic }, { wordlist }] = await Promise.all([
@@ -827,7 +845,7 @@ tools['token-generator'] = tool('Generate bulk random machine tokens (hex, alpha
   }
   return { text: out.join('\n'), stats: { Tokens: count, 'Characters each': length } };
 }, { secret: true });
-tools['password-strength'] = tool('Estimate password entropy, crack time, and weak patterns. Nothing leaves this browser.', [
+tools['password-strength'] = tool('Check how strong a password is: entropy, time to crack and weak parts. It stays in this browser.', [
   field('password', 'Password to analyse', '', 'password'),
 ], async ({ password }) => {
   const value = String(password || '');

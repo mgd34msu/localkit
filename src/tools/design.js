@@ -60,7 +60,7 @@ function oklch([r, g, b]) {
   const chroma = Math.hypot(a, B);
   return [L, chroma, chroma < 1e-6 ? 0 : (360 + Math.atan2(B, a) * 180 / Math.PI) % 360];
 }
-tools['color-tools'] = tool('Convert CSS colors between HEX, RGB, HSL, HSV and OKLCH.', [field('value', 'CSS color', '#d3f578'), color('picker', 'Picker', '#d3f578'), choice('source', 'Use color from', ['CSS color field', 'Picker'])], ({ value, picker, source }) => {
+tools['color-tools'] = tool('Pick a color or type one and get its HEX, RGB, HSL, HSV and OKLCH codes.', [field('value', 'CSS color', '#d3f578'), color('picker', 'Picker', '#d3f578'), choice('source', 'Use color from', ['CSS color field', 'Picker'])], ({ value, picker, source }) => {
   const rgba = parseColor(source === 'Picker' ? picker : value);
   const [r, g, b, alpha] = rgba, [h, s, l] = rgbToHSL(rgba), [L, C, H] = oklch(rgba);
   const max = Math.max(r, g, b) / 255, min = Math.min(r, g, b) / 255;
@@ -89,8 +89,12 @@ tools['contrast-checker'] = tool('Measure WCAG contrast for two solid colors.', 
   return { stats: { 'Contrast ratio': ratio.toFixed(2) + ':1', 'AA normal text': ratio >= 4.5 ? 'Pass' : 'Fail', 'AA large text': ratio >= 3 ? 'Pass' : 'Fail', 'AAA normal text': ratio >= 7 ? 'Pass' : 'Fail' }, preview: preview(`.sample{background:${background};color:${foreground};}`, '<p class="sample">Readable sample text</p>') };
 }, { auto: true, live: true });
 
-for (const [id, shape] of [['gradient-generator', 'Linear'], ['background-generator', 'Radial'], ['mesh-gradient-generator', 'Mesh']]) {
-  tools[id] = tool('Generate a CSS gradient and a raster background image.', [...palette, choice('shape', 'Gradient type', ['Linear', 'Radial', 'Conic', 'Mesh'], shape), num('angle', 'Angle (degrees)', 130, -360, 360), ...cssSize], async ({ first, second, third, shape, angle, width, height }) => {
+for (const [id, shape, about] of [
+  ['gradient-generator', 'Linear', 'Blend three colors into a CSS gradient (linear at first) and a background picture as PNG.'],
+  ['background-generator', 'Radial', 'Make a three-color background (a radial gradient at first) as CSS and as a PNG of any size.'],
+  ['mesh-gradient-generator', 'Mesh', 'Melt three soft color spots into a mesh gradient, as CSS and as a PNG background.'],
+]) {
+  tools[id] = tool(about, [...palette, choice('shape', 'Gradient type', ['Linear', 'Radial', 'Conic', 'Mesh'], shape), num('angle', 'Angle (degrees)', 130, -360, 360), ...cssSize], async ({ first, second, third, shape, angle, width, height }) => {
     const canvas = canvasOf(width, height);
     const ctx = canvas.getContext('2d');
     const theta = (angle - 90) * Math.PI / 180;
@@ -135,9 +139,14 @@ for (const [id, [description, fields, run]] of Object.entries(cssRecipes)) tools
   return { text: `.sample {\n  ${result.replaceAll('\n', '\n  ')}\n}`, preview: preview(`.sample{background:#f8f8f4;color:#18221c;${result}}`) };
 }, { auto: true, live: true });
 
-for (const id of ['pattern-generator', 'css-pattern-generator', 'css-noise-generator', 'noise-texture-generator']) {
+for (const [id, about] of Object.entries({
+  'pattern-generator': 'Make a seamless picture of dots, stripes or checks in two colors, as PNG and CSS.',
+  'css-pattern-generator': 'Make a repeating dot, stripe or checker background for a web page and copy its CSS.',
+  'css-noise-generator': 'Make a grainy background and copy it as CSS, with the tile inside the code, or save a PNG.',
+  'noise-texture-generator': 'Make a seamless grain picture from random dots in two colors, as PNG and CSS.',
+})) {
   const noise = id.includes('noise');
-  tools[id] = tool('Make a repeating pattern or noise texture and export its CSS and PNG.', [choice('mode', 'Pattern', ['Dots', 'Stripes', 'Checkerboard', 'Noise'], noise ? 'Noise' : 'Dots'), color('bg', 'Base color', '#313a33'), color('ink', 'Pattern color', '#b7d873'), num('tile', 'Tile size (px)', 24, 2, 300), ...cssSize], async ({ mode, bg, ink, tile, width, height }) => {
+  tools[id] = tool(about, [choice('mode', 'Pattern', ['Dots', 'Stripes', 'Checkerboard', 'Noise'], noise ? 'Noise' : 'Dots'), color('bg', 'Base color', '#313a33'), color('ink', 'Pattern color', '#b7d873'), num('tile', 'Tile size (px)', 24, 2, 300), ...cssSize], async ({ mode, bg, ink, tile, width, height }) => {
     const patternCanvas = canvasOf(tile, tile);
     const pattern = patternCanvas.getContext('2d');
     pattern.fillStyle = bg; pattern.fillRect(0, 0, tile, tile); pattern.fillStyle = ink;
@@ -164,11 +173,11 @@ const generic = ['system-ui', 'monospace', 'serif', 'sans-serif'];
 // Only names of real fonts are quoted. A browser looks up "monospace" in quotes as a font of that name.
 const fontStack = (name, fallback) => [...new Set([generic.includes(name) ? name : `"${name}"`, fallback])].join(', ');
 const families = ['Georgia', 'Times New Roman', 'Arial', 'Trebuchet MS', 'Verdana', ...generic];
-tools['font-pairing'] = tool('Preview headings and body text with local font stacks.', [choice('heading', 'Heading font', families), choice('body', 'Body font', families, 'system-ui'), text('sample', 'Text', 'A local toolkit\nSample body text for testing the proportion and rhythm of the paired fonts.')], ({ heading, body, sample }) => {
+tools['font-pairing'] = tool('Try a heading font with a body font and copy the CSS. Uses fonts that computers already have.', [choice('heading', 'Heading font', families), choice('body', 'Body font', families, 'system-ui'), text('sample', 'Text', 'A local toolkit\nSample body text for testing the proportion and rhythm of the paired fonts.')], ({ heading, body, sample }) => {
   const [title, ...lines] = sample.split('\n');
   return { text: `h1, h2 { font-family: ${fontStack(heading, 'serif')}; }\nbody { font-family: ${fontStack(body, 'sans-serif')}; }`, preview: preview(`article{width:100%;text-align:left;font:18px/1.6 ${fontStack(body, 'sans-serif')};}h1{font:700 34px ${fontStack(heading, 'serif')};}`, '<article><h1>' + escape(title) + '</h1><p>' + escape(lines.join(' ')) + '</p></article>') };
 }, { auto: true, live: true });
-tools['font-inspector'] = tool('Inspect local OpenType, TrueType or WOFF font metadata and glyph coverage.', [files('.otf,.ttf,.woff,.woff2,font/*'), text('sample', 'Preview text', 'Sphinx of black quartz, judge my vow.')], async ({ files, sample }) => {
+tools['font-inspector'] = tool('Open a font file (TTF, OTF, WOFF) to see its name, glyph count, metadata and a text sample.', [files('.otf,.ttf,.woff,.woff2,font/*'), text('sample', 'Preview text', 'Sphinx of black quartz, judge my vow.')], async ({ files, sample }) => {
   if (!files.length) throw new Error('Choose a font.');
   const [file] = files;
   const { parse } = await import('opentype.js');
@@ -179,7 +188,10 @@ tools['font-inspector'] = tool('Inspect local OpenType, TrueType or WOFF font me
   return { stats: { Name: family, Glyphs: font?.numGlyphs || '—', 'Units per em': font?.unitsPerEm || '—', Bytes: file.size }, ...(font ? { tree: font.names } : {}), preview: preview(`@font-face{font-family:LocalPreview;src:url(data:font/woff2;base64,${encoded});}.sample{font-family:LocalPreview,system-ui;}`, '<div class="sample">' + escape(sample) + '</div>') };
 });
 const responsive = [num('minWidth', 'Small viewport (px)', 360, 1), num('maxWidth', 'Large viewport (px)', 1440, 1), num('min', 'Minimum size (px)', 16, 1), num('max', 'Maximum size (px)', 28, 1)];
-for (const id of ['clamp-generator', 'responsive-font-calculator']) tools[id] = tool('Generate a CSS clamp that scales smoothly between two viewport widths.', responsive, ({ minWidth, maxWidth, min, max }) => {
+for (const [id, about] of Object.entries({
+  'clamp-generator': 'Write a CSS clamp() font size that grows between two screen widths and stops at both ends.',
+  'responsive-font-calculator': 'Get a font size that grows from phone to desktop width, as one line of CSS.',
+})) tools[id] = tool(about, responsive, ({ minWidth, maxWidth, min, max }) => {
   if (minWidth >= maxWidth || min > max) throw new Error('Enter increasing viewport widths and ordered sizes.');
   const slope = (max - min) / (maxWidth - minWidth);
   const offset = min - slope * minWidth;
@@ -188,8 +200,8 @@ for (const id of ['clamp-generator', 'responsive-font-calculator']) tools[id] = 
 
 const svgFields = [text('input', 'SVG markup', '', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">…</svg>'), files('.svg,image/svg+xml', false, 'Open SVG file')];
 for (const [id, description] of [
-  ['svg-tools', 'Sanitize, inspect and export SVG markup.'],
-  ['svg-optimizer', 'Minify SVG markup and remove unnecessary markup.'],
+  ['svg-tools', 'Open an SVG file or pasted code, see the drawing and save a copy cleaned of scripts.'],
+  ['svg-optimizer', 'Minify an SVG file by removing markup that it does not need.'],
   ['svg-inspector', 'Inspect the SVG view box, dimensions and element types.'],
 ]) tools[id] = tool(description, svgFields, async ({ input, files }) => {
   await needSvg();
@@ -350,6 +362,6 @@ tools['design-tokens-exporter'] = tool('Export CSS variables or a palette as des
 for (const [id, description, widget] of [
   ['box-model-visualizer', 'See margin, border, padding, and content interact live.', 'box-model'],
   ['flexbox-playground', 'Arrange flex items visually and copy the CSS.', 'flex-playground'],
-  ['grid-playground', 'Arrange grid tracks visually and copy the CSS.', 'grid-playground'],
+  ['grid-playground', 'Set columns, gap and row height of a CSS grid with sliders and copy the CSS.', 'grid-playground'],
   ['easing-editor', 'Drag cubic-bezier handles and copy the timing function.', 'easing-editor'],
 ]) tools[id] = tool(description, [], null, { widget });

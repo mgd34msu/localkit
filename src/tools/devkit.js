@@ -167,7 +167,7 @@ tools['eta-calculator'] = tool('Estimate arrival time from distance and speed or
 });
 
 const IBAN_LENGTHS = { AD: 24, AE: 23, AL: 28, AT: 20, AZ: 28, BA: 20, BE: 16, BG: 22, BH: 22, BR: 29, BY: 28, CH: 21, CR: 22, CY: 28, CZ: 24, DE: 22, DJ: 27, DK: 18, DO: 28, EE: 20, EG: 29, ES: 24, FI: 18, FO: 18, FR: 27, GB: 22, GE: 22, GI: 23, GL: 18, GR: 27, GT: 28, HR: 21, HU: 28, IE: 22, IL: 23, IS: 26, IT: 27, JO: 30, KW: 30, KZ: 20, LB: 28, LC: 32, LI: 21, LT: 20, LU: 20, MC: 27, MD: 24, ME: 22, MK: 19, MR: 27, MT: 31, MU: 30, NL: 18, NO: 15, PK: 24, PL: 28, PS: 29, PT: 25, QA: 29, RO: 24, RS: 22, RU: 33, SA: 24, SC: 31, SE: 24, SG: 27, SI: 19, SK: 24, SM: 27, ST: 25, SV: 28, TL: 23, TN: 24, TR: 26, UA: 29, VA: 22, VG: 24, XK: 20 };
-tools['iban-validator'] = tool('Validate an IBAN with the mod-97 check and show its parts.', [
+tools['iban-validator'] = tool('Check whether an IBAN (international bank account number) is valid and show its parts.', [
   text('input', 'IBAN', 'DE89370400440532013000'),
 ], ({ input }) => {
   const iban = input.replaceAll(/[\s-]/g, '').toUpperCase();
@@ -242,7 +242,7 @@ tools['ipv6-ula-generator'] = tool('Generate random IPv6 Unique Local Addresses 
 });
 
 // --- Math evaluator ---
-tools['math-evaluator'] = tool('Evaluate an arithmetic expression safely (no code execution).', [
+tools['math-evaluator'] = tool('Calculate the result of a math expression with parentheses, powers and functions such as sqrt.', [
   text('input', 'Expression', '(1.25 + 2.75) * 3 ^ 2 - sqrt(16)'),
 ], ({ input }) => {
   const tokens = [];
@@ -351,7 +351,7 @@ tools['og-schemas'] = tool('Generate JSON-LD structured data (schema.org) for a 
 });
 
 // --- Safelink decoder ---
-tools['safelink-decoder'] = tool('Unwrap redirect ("safelink") URLs from Google, Bing, DuckDuckGo, and Facebook.', [
+tools['safelink-decoder'] = tool('Find the real address in a redirect link from Outlook, Google, Bing, DuckDuckGo or Facebook.', [
   text('input', 'Safelink URL', 'https://www.google.com/url?q=https%3A%2F%2Fexample.com%2Fpage&sa=D'),
 ], ({ input }) => {
   let current = input.trim();
@@ -762,7 +762,7 @@ function hexBytes(input) {
     return (digits.length % 2 ? '0' + digits : digits).match(/../g).map(pair => Number.parseInt(pair, 16));
   }));
 }
-tools['hexdump-viewer'] = tool('Canonical hex dump with offset, hex bytes, and ASCII gutter. Input is text bytes or a hex string.', [
+tools['hexdump-viewer'] = tool('Show text or a hex string as a hex dump with offsets, hex bytes and an ASCII column.', [
   text('input', 'Text or hex', 'Hello, hexdump!'), choice('mode', 'Input is', ['Text bytes', 'Hex bytes']),
   number('perLine', 'Bytes per line', 16, { min: 1, max: 64 }),
 ], ({ input, mode, perLine }) => {

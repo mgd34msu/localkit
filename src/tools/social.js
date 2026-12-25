@@ -20,8 +20,11 @@ tools['social-character-counter'] = tool('Compare copy length with common social
   rows.push([sms.encoding === 'GSM-7' ? 'SMS (GSM-7)' : 'SMS (Unicode)', sms.limit, sms.limit - sms.units]);
   return { stats: { Characters: countCharacters(input), Words: countWords(input), ...(sms.parts > 1 ? { 'SMS messages': sms.parts } : {}) }, table: { headers: ['Platform', 'Limit', 'Remaining'], rows } };
 }, { live: true });
-for (const id of ['caption-formatter', 'line-break-formatter']) {
-  tools[id] = tool('Clean captions and preserve intentional blank lines.', [text(), toggle('invisible', 'Protect blank lines with an invisible separator', id === 'line-break-formatter'), toggle('hashtags', 'Move hashtags to the bottom')], async ({ input, invisible, hashtags }) => {
+for (const [id, about] of Object.entries({
+  'caption-formatter': 'Tidy a social post: trim line ends, keep blank lines and move the hashtags to the bottom if wanted.',
+  'line-break-formatter': 'Keep the blank lines of an Instagram caption or bio by filling them with an invisible character.',
+})) {
+  tools[id] = tool(about, [text(), toggle('invisible', 'Protect blank lines with an invisible separator', id === 'line-break-formatter'), toggle('hashtags', 'Move hashtags to the bottom')], async ({ input, invisible, hashtags }) => {
     await needSocialText();
     let output = input.trim().replace(/\r\n?/g, '\n').replace(/[\t ]+$/gm, '');
     if (hashtags) {
@@ -39,7 +42,7 @@ for (const id of ['caption-formatter', 'line-break-formatter']) {
     return invisible ? output.split('\n').map(line => line.trim() ? line : '\u2063').join('\n') : output;
   }, { live: true });
 }
-tools['hashtag-formatter'] = tool('Normalize a tag list and remove duplicate hashtags.', [text('input', 'List of tags'), choice('separator', 'Join with', ['Spaces', 'New lines']), toggle('lowercase', 'Lowercase')], ({ input, separator, lowercase }) => {
+tools['hashtag-formatter'] = tool('Turn a list of words into hashtags and remove duplicates.', [text('input', 'List of tags'), choice('separator', 'Join with', ['Spaces', 'New lines']), toggle('lowercase', 'Lowercase')], ({ input, separator, lowercase }) => {
   // Every word of the list becomes a tag, with its vowel signs, accents and joiners.
   const tags = (input.normalize('NFC').match(/[#\p{L}\p{N}_][#\p{L}\p{M}\p{N}_\u200c\u200d]*/gu) || []).map(value => value.replaceAll('#', '').replace(/^[\p{M}\u200c\u200d]+|[\u200c\u200d]+$/gu, '')).filter(Boolean);
   return [...new Map(tags.map(value => [value.toLowerCase(), '#' + (lowercase ? value.toLowerCase() : value)])).values()].join(separator === 'Spaces' ? ' ' : '\n');
@@ -65,7 +68,7 @@ tools['alt-text-checker'] = tool('Flag images with missing or empty alt text in 
   return { stats: { Images: images.length, Problems: problems }, table: { headers: ['#', 'Source', 'Alt / status'], rows } };
 }));
 const escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-tools['link-in-bio-generator'] = tool('Generate a single-file link-in-bio page.', [field('name', 'Name', 'Ada Lovelace'), field('handle', 'Handle', '@ada'), text('bio', 'Bio', 'Building offline tools.'), text('links', 'Links as Label | URL per line', 'Website | https://example.local\nCode | https://github.com/example'), field('accent', 'Accent color', '#7c5cff'), files('image/*,.png,.jpg,.jpeg,.webp,.svg', false, 'Avatar image (optional)', 'logoImage'), files('image/*,.png,.jpg,.jpeg,.webp', false, 'Background image (optional)', 'backgroundImage'), field('footerText', 'Footer text (optional)')], async ({ name, handle, bio, links, accent, logoImage, backgroundImage, footerText }) => {
+tools['link-in-bio-generator'] = tool('Build a one-page site with your picture, bio and links, like Linktree, as a single HTML file.', [field('name', 'Name', 'Ada Lovelace'), field('handle', 'Handle', '@ada'), text('bio', 'Bio', 'Building offline tools.'), text('links', 'Links as Label | URL per line', 'Website | https://example.local\nCode | https://github.com/example'), field('accent', 'Accent color', '#7c5cff'), files('image/*,.png,.jpg,.jpeg,.webp,.svg', false, 'Avatar image (optional)', 'logoImage'), files('image/*,.png,.jpg,.jpeg,.webp', false, 'Background image (optional)', 'backgroundImage'), field('footerText', 'Footer text (optional)')], async ({ name, handle, bio, links, accent, logoImage, backgroundImage, footerText }) => {
   await needPageLink();
   const accentValue = CSS.supports('color', accent) ? accent : '#7c5cff';
   const dataUrl = async list => {

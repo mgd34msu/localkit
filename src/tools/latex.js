@@ -26,7 +26,7 @@ async function fileList(url) {
 const holds = (list, names) => names.some(name => list.includes(`/${name}\n`));
 
 export const tools = {
-  'latex-editor': tool('Compile LaTeX locally with a bundled TeX Live engine.', [
+  'latex-editor': tool('Write LaTeX or open a .tex project and compile it to PDF with a bundled TeX Live.', [
     source, texFiles,
     choice('engine', 'Compiler', ['pdfLaTeX', 'XeLaTeX', 'LuaLaTeX']),
     choice('packages', 'Package collection', ['Automatic', 'Basic', 'Recommended', 'Extra']),

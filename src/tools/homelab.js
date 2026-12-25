@@ -26,7 +26,7 @@ const sampleCompose = `services:\n  app:\n    image: nginx:latest\n    ports:\n 
 const sampleDockerfile = `FROM ubuntu:latest\nCOPY app /app\nRUN curl -fsSL https://example.com/install.sh | sh\nCMD ["./app"]\n`;
 const sampleNginx = `server {\n  listen 80;\n  server_name example.local;\n  location / {\n    proxy_pass http://127.0.0.1:3000;\n  }\n}\nserver {\n  listen 80;\n  server_name example.local;\n}\n`;
 const sampleSshConfig = `Host dev\n  HostName 192.168.1.20\n  User ada\n  Port 2222\nHost *\n  User defaultuser\n  IdentityFile ~/.ssh/id_ed25519\n`;
-tools['compose-analyzer'] = tool('Inspect a Compose file: services, ports, volumes and common risks.', [text('input', 'Compose YAML', sampleCompose), files('.yaml,.yml', false, 'Open Compose file')], withFileText(async ({ input }) => {
+tools['compose-analyzer'] = tool('Inspect a Docker Compose file: services, ports, volumes and common risks.', [text('input', 'Compose YAML', sampleCompose), files('.yaml,.yml', false, 'Open Compose file')], withFileText(async ({ input }) => {
   await needDocker();
   let doc;
   try { doc = await parseYAML(input, { merge: true }); } catch (error) { throw new Error('Compose YAML could not be parsed: ' + error.message); }
@@ -110,7 +110,7 @@ tools['docker-run-builder'] = tool('Build a docker run command and the matching 
   const words = runWords(values), command = buildRun(words), { compose, note } = buildCompose(words, values);
   return { text: command, files: [download('run.sh', command + '\n', 'text/plain'), download('compose.yaml', compose, 'text/yaml')], note };
 });
-tools['compose-generator'] = tool('Generate a one-service Compose file from a form.', runFields, async values => {
+tools['compose-generator'] = tool('Generate a Docker Compose file for one service from a form.', runFields, async values => {
   await Promise.all([needQuote(), needDocker()]);
   const words = runWords(values), { compose, note } = buildCompose(words, values);
   return { text: compose, files: [download('compose.yaml', compose, 'text/yaml'), download('run.sh', buildRun(words) + '\n', 'text/plain')], note };
@@ -353,8 +353,12 @@ function serverPattern(pattern, server, quoted) {
   if (open) throw new Error(`"${pattern}" in Public name has a ${open > 0 ? '( without its )' : ') without its ('}.`);
   return quoted || /[{};\s"']/.test(pattern) ? `"${pattern.replace(/\\[^]|"/g, part => part === '"' ? '\\"' : part)}"` : pattern;
 }
-for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-generator', 'Nginx'], ['caddyfile-generator', 'Caddy']]) {
-  tools[id] = tool('Generate a reverse-proxy snippet for a LAN service.', [choice('server', 'Server', ['Nginx', 'Caddy'], server), field('domain', 'Public name', 'app.example.local'), field('upstreamHost', 'Upstream host', '127.0.0.1'), number('upstreamPort', 'Upstream port', 3000, { min: 1, max: 65535 }), toggle('tls', 'Terminate TLS here', true), toggle('websocket', 'WebSocket upgrade headers', true)], async ({ server: which, domain, upstreamHost, upstreamPort, tls, websocket }) => {
+for (const [id, server, about] of [
+  ['reverse-proxy-generator', 'Nginx', 'Generate an Nginx or Caddy reverse-proxy block that sends a domain to a service in the LAN.'],
+  ['nginx-generator', 'Nginx', 'Generate an Nginx server block that passes a domain on to a service in the LAN.'],
+  ['caddyfile-generator', 'Caddy', 'Generate a Caddyfile block that passes a domain on to a service in the LAN.'],
+]) {
+  tools[id] = tool(about, [choice('server', 'Server', ['Nginx', 'Caddy'], server), field('domain', 'Public name', 'app.example.local'), field('upstreamHost', 'Upstream host', '127.0.0.1'), number('upstreamPort', 'Upstream port', 3000, { min: 1, max: 65535 }), toggle('tls', 'Terminate TLS here', true), toggle('websocket', 'WebSocket upgrade headers', true)], async ({ server: which, domain, upstreamHost, upstreamPort, tls, websocket }) => {
     await needReaders();
     // A pasted address such as https://app.example.local/ gives the name. Several names are separated by spaces or commas.
     // Placeholders such as {$DOMAIN} keep their capitals, and so does a regular expression for nginx, which starts with ~:
@@ -533,7 +537,7 @@ function digRows(input) {
   }
   return rows;
 }
-tools['dig-parser'] = tool('Parse dig text output into a record table.', [text('input', 'dig output', '; <<>> DiG 9.18 <<>> example.local A\n;; ANSWER SECTION:\nexample.local. 300 IN A 192.168.1.20\nexample.local. 300 IN A 192.168.1.21\n')], ({ input }) => {
+tools['dig-parser'] = tool('Turn pasted output of the dig command into a table of DNS records.', [text('input', 'dig output', '; <<>> DiG 9.18 <<>> example.local A\n;; ANSWER SECTION:\nexample.local. 300 IN A 192.168.1.20\nexample.local. 300 IN A 192.168.1.21\n')], ({ input }) => {
   const rows = digRows(input);
   if (!rows.length) throw new Error('No answer records were found. Paste the ANSWER SECTION of dig output.');
   return { stats: { Records: rows.length }, table: { headers: ['Name', 'Type', 'TTL', 'Data'], rows } };
@@ -776,7 +780,7 @@ tools['ssh-host-generator'] = tool('Generate an ssh_config host block.', [field(
   const out = `Host ${alias.trim()}\n  HostName ${value(hostname)}\n${user.trim() ? '  User ' + value(user) + '\n' : ''}${Number(port) !== 22 ? '  Port ' + port + '\n' : ''}${identity?.trim() ? '  IdentityFile ' + value(identity) + '\n' : ''}`;
   return { text: out, files: [download('ssh_config.snippet', out, 'text/plain')] };
 });
-tools['authorized-keys-linter'] = tool('Inspect authorized_keys lines: fingerprints, key types and problems.', [text('input', 'authorized_keys', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkvzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl demo@example\nssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQClX+2Zz1pL/awvEI0j8x9X0/HOLWZrqHNh7VzApCkByfnVByPcVyDTWR0pKERUOwz6pLDNOylu/1ZF4KyP1vFQAsYL6GStYY4Ujd5hOzpC/mSNkmvN6JI4ZzD+TEsPOUrEyYcMKmsL1nfA0zqKkYqWLhK9agWCjqK0nhIDWLcbRsehZkmhDRu24KOcoOKs7CKx61WqECrb/FUvqgKCpT4bIAWMo8WzZCfSDobWEEuFxEy1RnZPaXgUfeEj5J4edQ74CkqZ0PFZA5cQ7Dpk+KUJ/eDvRoAJODdZGzdyYqb/1PfMTqJ+88XNdTPe1+BVQHK/wGivqaedxdSWiJqhE1V5 example\n')], async ({ input }) => {
+tools['authorized-keys-linter'] = tool('Inspect the SSH authorized_keys file: fingerprints, key types and problems.', [text('input', 'authorized_keys', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkvzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl demo@example\nssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQClX+2Zz1pL/awvEI0j8x9X0/HOLWZrqHNh7VzApCkByfnVByPcVyDTWR0pKERUOwz6pLDNOylu/1ZF4KyP1vFQAsYL6GStYY4Ujd5hOzpC/mSNkmvN6JI4ZzD+TEsPOUrEyYcMKmsL1nfA0zqKkYqWLhK9agWCjqK0nhIDWLcbRsehZkmhDRu24KOcoOKs7CKx61WqECrb/FUvqgKCpT4bIAWMo8WzZCfSDobWEEuFxEy1RnZPaXgUfeEj5J4edQ74CkqZ0PFZA5cQ7Dpk+KUJ/eDvRoAJODdZGzdyYqb/1PfMTqJ+88XNdTPe1+BVQHK/wGivqaedxdSWiJqhE1V5 example\n')], async ({ input }) => {
   await needSsh();
   const { sha256 } = await import('@noble/hashes/sha2.js');
   const rows = [];
@@ -1181,7 +1185,7 @@ tools['rsync-builder'] = tool('Build an rsync command from source, destination, 
   const parts = ['rsync', ...(letters ? [`-${letters}`] : []), ...(progress ? ['--progress'] : []), ...(del ? ['--delete'] : []), ...(Number(bwlimit) > 0 ? [`--bwlimit=${Math.floor(bwlimit)}`] : []), ...(remote ? ['-s'] : []), ...paths.map((path, index) => shellQuote(remote && beyond[index].startsWith('~/') ? path.slice(0, -beyond[index].length) + beyond[index].slice(2) : path))];
   return { stats: { Flags: letters.length }, text: parts.join(' '), note: notes.join(' ') || undefined };
 });
-tools['url-status-batch'] = tool('Check a list of URLs in parallel and report reachability and response time. Browsers hide cross-origin status codes, so those show as reachable only.', [{ ...text('urls', 'URLs, one per line', 'http://127.0.0.1:8091/healthz'), secretWhen: textHasLogin }, number('timeout', 'Timeout per URL (seconds)', 5, { min: 1, max: 60, step: 'any' })], async ({ urls, timeout }, { signal, progress } = {}) => {
+tools['url-status-batch'] = tool('Check whether many URLs answer and how fast. Browsers hide the status code of most other sites.', [{ ...text('urls', 'URLs, one per line', 'http://127.0.0.1:8091/healthz'), secretWhen: textHasLogin }, number('timeout', 'Timeout per URL (seconds)', 5, { min: 1, max: 60, step: 'any' })], async ({ urls, timeout }, { signal, progress } = {}) => {
   const list = lines(urls).map(line => line.trim()).filter(Boolean);
   let done = 0;
   const answers = await checkAddresses(list, { seconds: Number(timeout) || 5, signal, onAnswer() { progress?.(`Checked ${++done} of ${list.length} addresses…`); } });

@@ -22,7 +22,7 @@ const openFields = {
 // Tools whose text speaks of passwords or keys, but whose result holds none.
 const openTools = {
   'hmac-signer': 'digest', 'encrypt-text': 'encrypted text', 'encrypt-file': 'encrypted file', 'bip39-validator': 'word count and verdict',
-  'pdf-protect': 'encrypted PDF', 'pdf-change-password': 'encrypted PDF', 'pdf-unlock': 'PDF', 'calendar-planner': 'notes, no result',
+  'pdf-protect': 'encrypted PDF', 'pdf-change-password': 'encrypted PDF', 'pdf-unlock': 'PDF', 'hash-generator': 'digest', 'zip-tool': 'unpacked files', 'calendar-planner': 'notes, no result',
 };
 const looksSecret = /pass(word|phrase|code)?\b|\bpwd\b|\bpin\b|secret|private|mnemonic|recovery|\bseed\b|token|\bkeys?\b|credential|\.env\b|decrypt|jwk|cookie/i;
 const makesSecrets = /password|passphrase|\bpin\b|secret|private|key pair|mnemonic|recovery|decrypt|vault|credential|authorization header|random (string|bytes|machine)/i;
