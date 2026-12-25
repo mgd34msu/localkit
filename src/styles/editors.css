@@ -79,7 +79,7 @@
 .create-dialog > .widget-controls :is(input, select) { width: 100%; min-width: 0; }
 .create-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 12px; flex-wrap: wrap; }
 .create-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; color: inherit; font: inherit; padding: 8px 10px; cursor: pointer; }
-.create-tabs button:is([aria-selected="true"], [aria-pressed="true"]) { border-bottom-color: var(--accent); font-weight: 700; }
+.create-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); font-weight: 700; }
 .create-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; }
 .create-preset { background: var(--lift); border: 1px solid var(--border); border-radius: 10px; padding: 14px 8px; color: inherit; font: inherit; cursor: pointer; text-align: center; }
 .create-preset:hover { border-color: var(--accent); }

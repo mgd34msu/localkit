@@ -346,7 +346,8 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .widget-panel .clock-face { font: 700 clamp(2rem, 7vw, 5rem)/1.2 var(--mono); color: var(--accent); margin: 6px 0 16px; }
 .widget-controls { display: flex; align-items: center; flex-wrap: wrap; margin: 10px 0; gap: 8px; }
 .widget-controls input { width: 110px; }
-.widget-controls input:where(:not([type])) { width: 180px; }
+/* Fields for words and passwords. The width above is for numbers. */
+.widget-controls input:where(:not([type]), [type="text"], [type="password"], [type="search"], [type="email"], [type="url"], [type="tel"]):where(:not([inputmode="numeric"], [inputmode="decimal"])) { width: 180px; }
 .widget-controls input:where([type="date"], [type="datetime-local"], [type="month"], [type="time"], [type="week"]) { width: auto; }
 .widget-panel > [role="status"], .widget-controls > span, .snippet-row, .subs-list { overflow-wrap: anywhere; }
 /* Room for the name of the chosen file beside the button of the browser. */

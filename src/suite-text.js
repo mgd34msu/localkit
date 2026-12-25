@@ -203,8 +203,8 @@ export function mountTextStudio(host) {
         <div class="create-head"><strong>New document</strong><button type="button" class="icon-button" data-create-close aria-label="Close">✕</button></div>
         <div class="create-body"><div>
           <div class="create-tabs" role="tablist">
-            <button type="button" role="tab" data-create-tab="templates" aria-pressed="true">Templates</button>
-            <button type="button" role="tab" data-create-tab="blank" aria-pressed="false">Blank</button>
+            <button type="button" role="tab" data-create-tab="templates" aria-selected="true">Templates</button>
+            <button type="button" role="tab" data-create-tab="blank" aria-selected="false">Blank</button>
           </div>
           <div class="create-presets" data-create-presets></div>
           <p class="hint" data-create-summary></p>
@@ -1078,7 +1078,7 @@ export function mountTextStudio(host) {
   const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
-    host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-selected', String(b === btn)));
     if (btn.dataset.createTab === 'blank') {
       $('[data-create-template]').value = 'blank';
       $('[data-create-presets]').style.display = 'none';

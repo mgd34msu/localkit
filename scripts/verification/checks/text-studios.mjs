@@ -491,6 +491,78 @@ export const checks = [
       for (let i = 1; i < 3; i++) assert.ok(rows[i].top - rows[i - 1].bottom >= 7.9, JSON.stringify(rows));
     },
   },
+  ...[['text-suite', 'Blank'], ['document-suite', 'Custom']].map(([tool, second]) => ({
+    tool,
+    name: 'the tabs of the New dialog say which one is chosen',
+    async run({ open }) {
+      const page = await (await open()).openTool(tool);
+      await page.locator('[data-create-open]').first().evaluate((node) => node.click());
+      const chosen = () => page.getByRole('tab', { selected: true }).allTextContents();
+      const shown = () => page.locator('[data-create-presets]').isVisible();
+      assert.deepEqual([await chosen(), await shown()], [['Templates'], true]);
+      await page.getByRole('tab', { name: second, exact: true }).click();
+      assert.deepEqual([await chosen(), await shown()], [[second], false]);
+      await page.getByRole('tab', { name: 'Templates', exact: true }).click();
+      assert.deepEqual([await chosen(), await shown()], [['Templates'], true]);
+      assert.equal(await page.locator('[role=tab][aria-pressed]').count(), 0, 'a tab cannot be pressed');
+    },
+  })),
+  {
+    tool: 'text-suite',
+    name: 'the rows of the Find bar stand 8 pixels apart or more in windows of every width',
+    async run({ open }) {
+      const page = await (await open({ viewport: { width: 768, height: 844 } })).openTool('text-suite');
+      await editorOf(page).fill('some words');
+      await page.locator('[data-text-tool=find]').click();
+      await page.locator('[data-find]').fill('word');
+      for (const width of [768, 600, 390, 320]) {
+        await page.setViewportSize({ width, height: 844 });
+        const rows = await page.locator('.find-above').evaluate((bar) => {
+          const all = [...bar.querySelectorAll('input[type=text], .switch, .button, [data-find-count]')].map((node) => node.getBoundingClientRect()).filter((box) => box.height).sort((a, b) => a.top - b.top), rows = [];
+          for (const { top, bottom } of all) { const row = rows.at(-1); if (row && top < row.bottom) row.bottom = Math.max(row.bottom, bottom); else rows.push({ top, bottom }); }
+          return rows;
+        });
+        assert.ok(rows.length > 1, `one row at ${width}`);
+        for (let i = 1; i < rows.length; i++) assert.ok(rows[i].top - rows[i - 1].bottom >= 7.9, `${width}: ${JSON.stringify(rows)}`);
+      }
+    },
+  },
+  {
+    tool: 'document-suite',
+    name: 'Title and Number of Document Studio have room for what is usually typed, and Title takes the whole row of a phone',
+    async run({ open }) {
+      const page = await (await open({ viewport: { width: 1280, height: 844 } })).openTool('document-suite');
+      const title = page.locator('[data-doc-title]'), number = page.locator('[data-identifier]');
+      // The width of the hint cannot be read from the field, so the same words are typed.
+      const hint = await title.getAttribute('placeholder');
+      const fits = async (field, text) => { await field.fill(text); return field.evaluate((node) => node.scrollWidth <= node.clientWidth); };
+      for (const width of [1440, 1280, 768, 390, 320]) {
+        await page.setViewportSize({ width, height: 844 });
+        for (const text of [hint, 'Invoice for the garden house']) assert.ok(await fits(title, text), `${text} at ${width}`);
+        assert.ok(await fits(number, 'INV-2026-0001'), `the number at ${width}`);
+        const free = await title.evaluate((node) => { const row = node.closest('.widget-controls'); return row.clientWidth - node.offsetWidth; });
+        if (width < 700) assert.equal(free, 0, `room beside Title at ${width}`);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `the page is wider than ${width}`);
+      }
+    },
+  },
+  {
+    tool: 'secure-notes',
+    name: 'fields for words and passwords in a row of controls have more room than fields for numbers',
+    async run({ open }) {
+      const page = await (await open()).openTool('secure-notes');
+      const field = page.locator('[data-pass]');
+      await field.waitFor();
+      assert.equal(await field.evaluate((node) => node.offsetWidth), 180);
+      const widths = await page.evaluate(() => {
+        const row = Object.assign(document.createElement('div'), { className: 'widget-controls' });
+        row.innerHTML = '<label>A <input></label>' + ['text', 'password', 'search', 'email', 'url', 'tel', 'number', 'text" inputmode="decimal', 'text" inputmode="numeric'].map((type) => `<label>A <input type="${type}"></label>`).join('');
+        document.querySelector('#tool-widget').append(row);
+        return [...row.querySelectorAll('input')].map((node) => node.offsetWidth);
+      });
+      assert.deepEqual(widths, [180, 180, 180, 180, 180, 180, 180, 110, 110, 110]);
+    },
+  },
   ...[1280, 390].map((width) => ({
     tool: 'text-suite',
     name: `the text boxes of Diff and Text Snippets take the whole width of ${width} pixels and look like the others`,

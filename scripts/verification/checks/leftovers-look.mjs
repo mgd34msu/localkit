@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { openStudio } from '../studio.mjs';
 
-const WIDE = { viewport: { width: 1280, height: 900 } }, PHONE = { viewport: { width: 390, height: 844 } };
+const WIDE = { viewport: { width: 1280, height: 900 } }, TABLET = { viewport: { width: 768, height: 844 } }, PHONE = { viewport: { width: 390, height: 844 } };
 const boxes = (page, selectors) => page.evaluate((all) => all.map((selector) => {
   const { left, top, right, bottom, width, height } = document.querySelector(selector).getBoundingClientRect();
   return { left, top, right, bottom, width, height };
@@ -107,7 +107,7 @@ const faults = (page) => page.evaluate(() => {
 });
 
 async function vaultRows({ open }) {
-  for (const size of [WIDE, PHONE]) {
+  for (const size of [WIDE, TABLET, PHONE]) {
     const session = await open(size), page = await session.openTool('vault-suite');
     assert.deepEqual(await faults(page), []);
     await page.locator('[data-create-open]').click();
@@ -150,7 +150,7 @@ async function everyTool(page, kind) {
 }
 
 async function toolBar({ open }) {
-  for (const size of [WIDE, PHONE]) {
+  for (const size of [WIDE, TABLET, PHONE]) {
     const session = await open(size), page = await session.openTool('image-editor');
     await page.locator('.editor-menubar').waitFor();
     assert.deepEqual(await everyTool(page, 'tool'), []);
@@ -159,7 +159,7 @@ async function toolBar({ open }) {
 
 async function otherStudios({ open }) {
   const wrong = {};
-  for (const size of [WIDE, PHONE]) {
+  for (const size of [WIDE, TABLET, PHONE]) {
     const session = await open(size);
     for (const [id, kind] of Object.entries({
       'pdf-suite': 'pdf-tool', 'video-suite': 'video-tool', 'audio-suite': 'audio-tool', 'data-suite': 'data-tool', 'text-suite': 'text-tool',

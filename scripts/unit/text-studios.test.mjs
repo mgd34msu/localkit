@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { marked } from 'marked';
 import { findHashtags, findXLinks, linePieces, splitThread, xLength } from '../../src/shared/social-text.js';
 import { createHistory } from '../../src/shared/studio.js';
@@ -188,4 +189,16 @@ test('The last word of a Chinese text is a place to break also in Firefox, which
   Intl.Segmenter = class { constructor(...options) { this.by = new own(...options); } segment(part) { const all = [...this.by.segment(part)]; return all.map((found, i) => ({ ...found, isWordLike: found.isWordLike && Boolean(all[i + 1]?.isWordLike) })); } };
   try { assert.deepEqual(linePieces(text), expected); } finally { Intl.Segmenter = own; }
   assert.ok(expected.includes('散步。'), expected.join('|'));
+});
+
+test('Every tab says whether it is chosen with aria-selected, and none says aria-pressed, which only buttons have', () => {
+  const source = new URL('../../src/', import.meta.url), wrong = [], names = new Set();
+  const files = readdirSync(source, { recursive: true }).filter(name => name.endsWith('.js')).map(name => [name, readFileSync(new URL(name, source), 'utf8')]);
+  for (const [name, code] of files) for (const [tag] of code.matchAll(/<[a-z]+\b[^<]*\brole="tab"[^<]*/g)) {
+    names.add(tag.match(/\bdata-[\w-]+/)[0]);
+    if (!tag.includes('aria-selected=') || tag.includes('aria-pressed')) wrong.push(`${name}: ${tag}`);
+  }
+  assert.ok(names.has('data-create-tab'));
+  for (const [name, code] of files) for (const line of code.split('\n')) if (line.includes("'aria-pressed'") && [...names].some(tab => line.includes(`[${tab}]`))) wrong.push(`${name}: ${line.trim()}`);
+  assert.deepEqual(wrong, []);
 });

@@ -58,7 +58,7 @@ export function mountDocumentStudio(host) {
       <div class="document-center-col">
         <div class="widget-controls">
           <label>Template <select data-template>${Object.entries(TEMPLATES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select></label>
-          <label>Title <input type="text" data-doc-title placeholder="Custom title (blank uses template name)"></label>
+          <label>Title <input type="text" data-doc-title placeholder="Blank uses the template name"></label>
           <label>Number <input type="text" data-identifier value="001"></label>
           <label>Date <input type="date" data-date></label>
           <span>
@@ -143,8 +143,8 @@ export function mountDocumentStudio(host) {
         <div class="create-head"><strong>New document</strong><button type="button" class="icon-button" data-create-close aria-label="Close">✕</button></div>
         <div class="create-body"><div>
           <div class="create-tabs" role="tablist">
-            <button type="button" role="tab" data-create-tab="templates" aria-pressed="true">Templates</button>
-            <button type="button" role="tab" data-create-tab="custom" aria-pressed="false">Custom</button>
+            <button type="button" role="tab" data-create-tab="templates" aria-selected="true">Templates</button>
+            <button type="button" role="tab" data-create-tab="custom" aria-selected="false">Custom</button>
           </div>
           <div class="create-presets" data-create-presets></div>
           <p class="hint" data-create-summary></p>
@@ -649,7 +649,7 @@ export function mountDocumentStudio(host) {
   const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
-    host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-selected', String(b === btn)));
     $('[data-create-presets]').style.display = btn.dataset.createTab === 'custom' ? 'none' : '';
   }));
   $('[data-create-template]').addEventListener('change', () => { renderPresets(); updateCreateSummary(); });
