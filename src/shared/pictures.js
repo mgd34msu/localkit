@@ -49,7 +49,7 @@ export const contentFormat = async file => formatOfBytes(new Uint8Array(await fi
 // What the bytes of a picture file say about its content, for each format as { animated, incomplete, short, later, opaque }.
 //   animated    the file holds further pictures behind the first one, which is the only one that is opened
 //   incomplete  a part of this first picture is missing in the file
-//   short       the file ends too early, but this does not tell whether the first picture is hit
+//   short       the file ends too early, but this does not tell whether the first picture is hit. For PNG hasAllPixels() can say it.
 //   later       the file ends too early, but behind the first picture. Chromium then draws nothing of a moving WebP.
 //   opaque      the picture has no transparent parts
 const INSPECTED = {
@@ -63,7 +63,8 @@ const INSPECTED = {
       if (name === 0x74524e53) clear = true; // tRNS
       if (name === 0x49444154) { // IDAT
         data = true;
-        if (at + 8 + size > bytes.length) return { animated, incomplete: true, opaque: !clear };
+        // The last four bytes are only a checksum.
+        if (at + 4 + size > bytes.length) return { animated, incomplete: true, opaque: !clear };
       } else if (data) { behind = true; break; }
     }
     // Without a part behind them, further pixels can be missing.
@@ -102,7 +103,8 @@ const INSPECTED = {
     const old = view.getUint32(14, true) === 12;
     const [width, height, depth] = old ? [view.getUint16(18, true), view.getUint16(20, true), view.getUint16(24, true)] : [view.getInt32(18, true), Math.abs(view.getInt32(22, true)), view.getUint16(28, true)];
     const start = view.getUint32(10, true);
-    // The room for packed pixels is only known from what the file says about its own length and theirs.
+    if (!old && (depth === 8 && view.getUint32(30, true) === 1 || depth === 4 && view.getUint32(30, true) === 2)) return { incomplete: packedEnds(bytes, start, width, height, depth) };
+    // The room for pixels packed in another way is only known from what the file says about its own length and theirs.
     if (!old && ![0, 3, 6].includes(view.getUint32(30, true))) return { short: Math.max(view.getUint32(2, true), start + view.getUint32(34, true)) > bytes.length };
     return { incomplete: start + Math.ceil(width * depth / 32) * 4 * height > bytes.length };
   },
@@ -114,6 +116,24 @@ const INSPECTED = {
     return { incomplete: shown?.end > bytes.length };
   },
 };
+// Whether the file ends before the last packed pixel of a BMP (RLE). The end mark behind the pixels does not count.
+function packedEnds(bytes, at, width, height, depth) {
+  let x = 0, y = 0;
+  while (at + 1 < bytes.length) {
+    const count = bytes[at], value = bytes[at + 1];
+    at += 2;
+    if (count) x += count;
+    else if (value === 0) { x = 0; y++; }
+    else if (value === 1) return false;
+    else if (value === 2) { x += bytes[at]; y += bytes[at + 1]; at += 2; }
+    else {
+      at += Math.ceil(value * depth / 16) * 2;
+      if (at > bytes.length) return true;
+      x += value;
+    }
+  }
+  return !(y >= height || y === height - 1 && x >= width);
+}
 function boxes(bytes, view) {
   let short = false;
   for (let at = 0, size; at + 8 <= bytes.length && !short; at += size) {
@@ -127,6 +147,50 @@ function boxes(bytes, view) {
 export function inspectPicture(bytes) {
   try { return INSPECTED[formatOfBytes(bytes)]?.(bytes, new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)) || {}; }
   catch { return { short: true }; } // The file ends inside its header.
+}
+// The parts of a PNG file with the packed pixels, each with the checksum that the file names for it (NaN where it is cut off).
+function pixelParts(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), parts = [];
+  for (let at = 8, size; at + 8 < bytes.length; at += size + 12) {
+    size = view.getUint32(at);
+    const end = at + 8 + size;
+    if (view.getUint32(at + 4) === 0x49444154) parts.push({ data: bytes.subarray(at + 8, end), named: bytes.subarray(at + 4, end), sum: end + 4 > bytes.length ? NaN : view.getUint32(end) }); // IDAT
+    else if (parts.length) break;
+  }
+  return parts;
+}
+// Whether every pixel of a PNG file can be read. Marks and checksums behind them can be missing or wrong.
+export async function hasAllPixels(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), parts = pixelParts(bytes).map(({ data }) => data);
+  if (view.getUint32(12) !== 0x49484452) return true; // Not IHDR: a kind of its own that Apple's programs write
+  const width = view.getUint32(16), height = view.getUint32(20), bits = bytes[24] * [1, 0, 3, 1, 2, 0, 4][bytes[25]];
+  // The first pixel and the distances of the pixels in each round. An interlaced picture is stored in seven.
+  const rounds = bytes[28] ? [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]] : [[0, 0, 1, 1]];
+  const wanted = rounds.reduce((sum, [x, y, across, down]) => {
+    const columns = Math.ceil((width - x) / across), rows = Math.ceil((height - y) / down);
+    return columns > 0 && rows > 0 ? sum + rows * (1 + Math.ceil(columns * bits / 8)) : sum;
+  }, 0);
+  try {
+    const reader = new Blob(parts).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+    for (let count = 0, step; !(step = await reader.read()).done;) {
+      count += step.value.length;
+      if (count >= wanted) { reader.cancel().catch(() => {}); return true; }
+    }
+    return false;
+  } catch { /* Cut off, damaged, or followed by other bytes. The browser does not say how far it came. */ }
+  const { gunzipParts, inflateStart } = await import('./gzip.js');
+  // The packed data with the start of a gzip file instead of its own. The length at the end of one is missing, so the
+  // reader stops behind the data of a cut-off file and hands over what it has read.
+  const data = new Uint8Array(await new Blob([new Uint8Array([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0]), ...parts]).arrayBuffer());
+  if ((data[10] & 15) !== 8 || (data[10] << 8 | data[11]) % 31) return false;
+  data.copyWithin(10, 12);
+  const read = await gunzipParts(data.subarray(0, -2)).then(({ bytes }) => bytes, error => error.data || inflateStart(data.subarray(10, -2)).catch(() => null));
+  return read?.length >= wanted;
+}
+// Safari draws nothing of a PNG file with a wrong checksum.
+async function checksumsFit(bytes) {
+  const { crc32 } = await import('./gzip.js');
+  return pixelParts(bytes).every(({ named, sum }) => Number.isNaN(sum) || crc32(named) === sum);
 }
 // Whether the file holds a moving picture, of which only the first frame is opened.
 export const isAnimated = async file => Boolean(inspectPicture(new Uint8Array(await file.arrayBuffer())).animated);
@@ -172,29 +236,57 @@ export const decodedSVG = bytes => decodeFile(bytes).replace(/^(\s*<\?xml[^>]*?)
 export const svgText = async file => decodedSVG(new Uint8Array(await file.arrayBuffer()));
 // Markup copied from a web page lacks what an XML file must have: the namespaces, and `&` and special characters written in
 // the way of XML.
-const asXML = source => source.trim().replace(/[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
-  .replace(/&(?!#\d+;|#x[\da-f]+;|(?:amp|lt|gt|quot|apos);)([a-z]\w*;)?/gi, (whole, name) => !name ? '&amp;' : source.includes('<!ENTITY') ? whole : '\u00a0')
-  .replace(/<svg\b[^>]*/, tag => {
-    const known = new Set(['xml', 'xmlns', ...[...tag.matchAll(/\sxmlns:([\w.-]+)\s*=/g)].map(match => match[1])]);
-    const used = new Set([...source.matchAll(/[\s<]([a-z_][\w.-]*):[a-z_][\w.-]*(?=[\s=/>])/gi)].map(match => match[1]).filter(name => !known.has(name)));
-    const names = [...used].map(name => ` xmlns:${name}="${name === 'xlink' ? 'http://www.w3.org/1999/xlink' : 'urn:' + name}"`);
-    return (/\sxmlns\s*=/.test(tag) ? '<svg' : '<svg xmlns="http://www.w3.org/2000/svg"') + names.join('') + tag.slice(4);
-  });
-// The root element of an SVG file, or null when the file ends too early or has a mistake that browsers do not get over.
+const asXML = source => {
+  // The file can give names to texts of its own.
+  const own = new Set([...source.matchAll(/<!ENTITY\s+([\w.:-]+)/g)].map(match => match[1]));
+  return source.trim().replace(/[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
+    .replace(/&(?!#\d+;|#x[\da-fA-F]+;|(?:amp|lt|gt|quot|apos);)(?:(#X[\da-fA-F]+|[a-zA-Z][\w.:-]*);)?/g, (whole, name) => !name ? '&amp;' : own.has(name) ? whole : named(whole))
+    .replace(/<svg\b[^>]*/, tag => {
+      const known = new Set(['xml', 'xmlns', ...[...tag.matchAll(/\sxmlns:([\w.-]+)\s*=/g)].map(match => match[1])]);
+      const used = new Set([...source.matchAll(/[\s<]([a-z_][\w.-]*):[a-z_][\w.-]*(?=[\s=/>])/gi)].map(match => match[1]).filter(name => !known.has(name)));
+      const names = [...used].map(name => ` xmlns:${name}="${name === 'xlink' ? 'http://www.w3.org/1999/xlink' : 'urn:' + name}"`);
+      return (/\sxmlns\s*=/.test(tag) ? '<svg' : '<svg xmlns="http://www.w3.org/2000/svg"') + names.join('') + tag.slice(4);
+    });
+};
+// The characters that HTML means by a name such as '&eacute;', as XML writes them. A name that HTML does not know stays text.
+const named = name => [...new DOMParser().parseFromString(name, 'text/html').body.textContent].map(letter => `&#${letter.codePointAt(0)};`).join('');
+// The first drawing in the markup of a page, written as a file has it: quotes around the value of every attribute, and an
+// end for tags such as <br>. Or '' when the drawing has no end.
+function drawingIn(source) {
+  let start, open = 0;
+  for (const { 0: tag, 1: closing, 2: single, index } of source.matchAll(/<!--[\s\S]*?-->|<(\/?)svg(?![\w:.-])(?:"[^"]*"|'[^']*'|[^"'>])*?(\/?)>/gi)) {
+    if (tag.startsWith('<!') || start === undefined && closing) continue;
+    start ??= index;
+    open += closing ? -1 : single ? 0 : 1;
+    if (open < 1) return source.slice(start, index + tag.length).replace(/<[a-z](?:"[^"]*"|'[^']*'|[^"'<>])*>/gi, part => part
+      .replace(/(\s)([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+))?(?=[\s/>])/g, (all, space, name, value = '""') => `${space}${name}=${/^["']/.test(value) ? value : `"${value}"`}`)
+      .replace(/^(<(?:br|hr|img|input|wbr|col)(?=[\s>])[^]*?)\s*>$/i, (all, inner) => inner.endsWith('/') ? all : inner + '/>'));
+  }
+  return '';
+}
+// The root element of an SVG file, or null when the file ends too early or has a mistake that browsers do not get over. What
+// browsers accept in a page is no mistake: missing namespaces and quotes, and other markup around the drawing.
 export function parseDrawing(source) {
   const read = text => { const file = new DOMParser().parseFromString(text, 'image/svg+xml'); return file.getElementsByTagName('parsererror').length ? null : file.documentElement; };
-  const root = read(source);
-  return root && (root.localName !== 'svg' || root.namespaceURI) ? root : read(asXML(source));
+  const isDrawing = root => root?.localName === 'svg' && root.namespaceURI, root = read(source);
+  if (isDrawing(root)) return root;
+  const other = read(asXML(source));
+  if (isDrawing(other)) return other;
+  const inside = read(asXML(drawingIn(source)));
+  return isDrawing(inside) ? inside : other || root;
 }
-// Whether nothing at all can be seen on a picture
-export function isClear(image) {
+// A picture as RGBA bytes, with at most 1024 pixels on its longer side
+function smallPixels(image) {
   const canvas = document.createElement('canvas'), scale = Math.min(1, 1024 / Math.max(image.width, image.height));
   canvas.width = Math.max(1, Math.round(image.width * scale));
   canvas.height = Math.max(1, Math.round(image.height * scale));
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return ctx.getImageData(0, 0, canvas.width, canvas.height).data.every((value, i) => i % 4 !== 3 || !value);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
 }
+// Whether nothing at all can be seen on a picture
+export const isClear = image => smallPixels(image).every((value, i) => i % 4 !== 3 || !value);
+const isPlain = pixels => pixels.every((value, i) => value === pixels[i & 3]);
 // The browser runs no scripts and loads nothing from outside for a drawing shown as an image.
 async function drawing(file, side) {
   const root = parseDrawing(await svgText(file));
@@ -376,14 +468,17 @@ export const pictureNote = ({ animated, incomplete, short, pages }) => [
   pages > 1 && `The file has ${pages} pages and only the first one is used. TIFF Converter turns every page into a PNG picture.`,
 ].filter(Boolean).join(' ');
 
-// Whether the last row of pixels is empty. Browsers draw a damaged picture down to the place where its data ends.
-function endsEmpty(image, opaque) {
+function lastRow(image) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.min(image.width, 16384);
   canvas.height = 1;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(image, 0, image.height - 1, canvas.width, 1, 0, 0, canvas.width, 1);
-  const opacity = ctx.getImageData(0, 0, canvas.width, 1).data.filter((_, i) => i % 4 === 3);
+  return ctx.getImageData(0, 0, canvas.width, 1).data;
+}
+// Whether the last row of pixels is empty. Browsers draw a damaged picture down to the place where its data ends.
+function endsEmpty(image, opaque) {
+  const opacity = lastRow(image).filter((_, i) => i % 4 === 3);
   return opaque ? opacity.includes(0) : !opacity.some(Boolean);
 }
 
@@ -397,13 +492,21 @@ export async function pictureOf(file, { side } = {}) {
   const content = await contentFormat(file);
   let image = await opened(file, side, content);
   if (!INSPECTED[content]) return image;
-  const { animated, incomplete, short, later, opaque } = inspectPicture(new Uint8Array(await file.arrayBuffer()));
-  // Safari makes an empty bitmap of a cut-off file, although it draws the part that is there when it shows the file.
-  if ((incomplete || short || later) && isClear(image)) {
-    image.close();
-    image = await throughElement(file, { cutOff: true }).catch(() => null);
-    if (!image || isClear(image)) throw new Error(`This ${content} file is cut off or damaged, and there is nothing to see in the part that could be read.`);
+  const bytes = new Uint8Array(await file.arrayBuffer()), { animated, later, opaque, ...state } = inspectPicture(bytes);
+  let { incomplete, short } = state, whole = false;
+  // Where the pixels of a PNG cannot be read, the rest is empty, or white or black in Firefox.
+  if (content === 'PNG' && !incomplete && (short || isPlain(lastRow(image)))) {
+    whole = await hasAllPixels(bytes).catch(error => { if (isMissingPart(error)) throw error; return false; });
+    incomplete = !whole;
+    short = false;
   }
+  const nothing = () => { image.close(); throw new Error(`This ${content} file is cut off or damaged, and there is nothing to see in the part that could be read.`); };
+  if ((incomplete || short || later || whole) && isClear(image)) {
+    // Safari makes an empty bitmap of a cut-off file, although it draws the part that is there when it shows the file.
+    const shown = await throughElement(file, { cutOff: true }).catch(() => null);
+    if (shown && !isClear(shown)) { image.close(); image = shown; }
+    else if (!whole || !await checksumsFit(bytes)) nothing();
+  } else if (incomplete && content === 'PNG' && isPlain(smallPixels(image))) nothing();
   const missing = Boolean(incomplete || (short || opaque) && endsEmpty(image, opaque));
   return Object.assign(image, { animated: Boolean(animated), incomplete: missing, short: Boolean(short && !missing) });
 }

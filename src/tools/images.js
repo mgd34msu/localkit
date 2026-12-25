@@ -439,45 +439,54 @@ for (const [id, about] of Object.entries({
 })) imageTool(id, about, filtered, [choice('filter', 'Simulation', ['Protanopia', 'Deuteranopia', 'Tritanopia'])]);
 // Breaks a text into lines for a box, and makes the letters smaller until the lines fit into its height. A single word that is
 // too wide makes them smaller too, down to half the size, before it is cut. Leaves the font set. `whole` is false when the text
-// is too long for the box even then, and `lines` holds those that fit.
-export function fitText(ctx, fontOf, text, wanted, width, height, lineHeight = 1.22) {
+// is too long for the box even then, and `lines` holds those that fit. `own` gives the height that the lines need besides
+// the steps from one to the next.
+export function fitText(ctx, fontOf, text, wanted, width, height, lineHeight = 1.22, own = size => size * lineHeight) {
   const words = linePieces(text).filter(piece => piece.trim());
   for (let size = wanted; ;) {
     ctx.font = fontOf(size);
     const measure = part => ctx.measureText(part).width;
-    const lines = wrapLines(text, Math.max(1, width), measure), room = Math.floor(height / (size * lineHeight) + 1e-6);
+    const lines = wrapLines(text, Math.max(1, width), measure), high = own(size, lines), room = Math.floor((height - high) / (size * lineHeight) + 1 + 1e-6);
     if (lines.length <= room && (size <= wanted / 2 || words.every(word => measure(word) <= width))) return { size, lines, whole: true };
     if (size <= 4) return { size, lines: lines.slice(0, Math.max(1, room)), whole: false };
     // Letters of half the size need a quarter of the room, so a long text comes close to its size at once.
     // Where not even one line fits, the height says how large it can be.
-    size = Math.max(4, room ? size * Math.min(.95, 1.05 * Math.sqrt(room / lines.length)) : height / lineHeight);
+    size = Math.max(4, size * (room > 0 ? Math.min(.95, 1.05 * Math.sqrt(room / lines.length)) : Math.min(.99, height / high)));
   }
 }
-async function caption(image, { caption, position = 'Bottom', ink = '#ffffff', fontSize = 42, opacity = 100, background }) {
+async function caption(image, { caption, position = 'Bottom', ink: color = '#ffffff', fontSize = 42, opacity = 100 }) {
   const canvas = imageCanvas(image);
   const ctx = canvas.getContext('2d');
   await needTextLines();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  const step = 1.22, outline = px => Math.max(1, px / 15);
+  // Where the ink of the lines begins and ends, seen from the upper edge of the first line. Dots and accents on capital
+  // letters stand above that edge.
+  const inkOf = (px, rows) => rows.reduce((ink, row, i) => {
+    const { actualBoundingBoxAscent: up, actualBoundingBoxDescent: down } = ctx.measureText(row), at = i * px * step;
+    return { from: Math.min(ink.from, at - up - outline(px) / 2), to: Math.max(ink.to, at + down + outline(px) / 2) };
+  }, { from: rows.length ? Infinity : 0, to: 0 });
+  const own = (px, rows) => { const { from, to } = inkOf(px, rows); return to - from - (rows.length - 1) * px * step; };
   // The space around the text gives way before the letters become smaller.
   const usual = Math.min(Math.max(10, fontSize / 3), canvas.width / 4, canvas.height / 4), least = Math.min(usual, Math.max(2, Math.min(canvas.width, canvas.height) * .04));
-  const within = space => fitText(ctx, px => `bold ${px}px system-ui`, caption, fontSize, canvas.width - space * 2, canvas.height - space * 2);
+  const within = space => fitText(ctx, px => `bold ${px}px system-ui`, caption, fontSize, canvas.width - space * 2, canvas.height - space * 2, step, own);
   let inset = usual, fitted = within(inset);
   if (fitted.size < fontSize) fitted = within(inset = least);
   const { size, lines: rows, whole } = fitted;
-  const blockHeight = rows.length * (size * 1.22) + inset * 2;
-  const top = position === 'Top' ? 0 : position === 'Center' ? (canvas.height - blockHeight) / 2 : canvas.height - blockHeight;
+  const height = rows.length * size * step, ink = inkOf(size, rows), edge = Math.min(least, Math.max(2, size / 15));
+  // On a low picture only the ink counts, and not the free room above and below the letters.
+  const tight = height + usual * 2 > canvas.height, [from, to] = tight ? [ink.from, ink.to] : [0, height];
+  if (tight) inset = least;
+  const top = Math.max(edge - ink.from, Math.min(canvas.height - edge - ink.to,
+    position === 'Top' ? inset - from : position === 'Center' ? (canvas.height - from - to) / 2 : canvas.height - inset - to));
   ctx.globalAlpha = opacity / 100;
-  if (background) {
-    ctx.fillStyle = background;
-    ctx.fillRect(0, top, canvas.width, blockHeight);
-  }
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  ctx.fillStyle = ink;
-  ctx.lineWidth = Math.max(1, size / 15);
+  ctx.fillStyle = color;
+  ctx.lineWidth = outline(size);
   ctx.strokeStyle = '#000';
   rows.forEach((row, i) => {
-    ctx.strokeText(row, canvas.width / 2, top + inset + i * size * 1.22);
-    ctx.fillText(row, canvas.width / 2, top + inset + i * size * 1.22);
+    ctx.strokeText(row, canvas.width / 2, top + i * size * step);
+    ctx.fillText(row, canvas.width / 2, top + i * size * step);
   });
   const note = !whole ? 'The text is too long for this picture, so its end is missing.' : size < fontSize ? `The text was made smaller, from ${fontSize} to ${Math.max(1, Math.round(size))} px, so that it fits on the picture.` : undefined;
   return { canvas, note, smaller: size < fontSize, whole };
@@ -1011,15 +1020,35 @@ function letterIcon({ label, background, foreground }, size = 256) {
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = background; ctx.fillRect(0, 0, size, size);
   ctx.fillStyle = foreground;
-  const ink = px => {
-    ctx.font = `bold ${px}px system-ui, sans-serif`;
+  const nothing = 'This text cannot be drawn. Enter one or more letters or an emoji.', room = size * .86;
+  const font = px => `bold ${px}px system-ui, sans-serif`;
+  const said = px => {
+    ctx.font = font(px);
     const box = ctx.measureText(text);
     return { left: box.actualBoundingBoxLeft, top: box.actualBoundingBoxAscent, width: box.actualBoundingBoxLeft + box.actualBoundingBoxRight, height: box.actualBoundingBoxAscent + box.actualBoundingBoxDescent };
   };
-  const first = ink(100), room = size * .86;
-  if (!(first.width > 0 && first.height > 0)) throw new Error('This text cannot be drawn. Enter one or more letters or an emoji.');
-  const box = ink(100 * Math.min(room / first.width, room / first.height));
-  ctx.fillText(text, (size - box.width) / 2 + box.left, (size - box.height) / 2 + box.top);
+  const first = said(100);
+  if (!(first.width > 0 && first.height > 0)) throw new Error(nothing);
+  // Firefox and Safari know the size of the ink only roughly, so the letters are drawn once and their pixels looked for.
+  const trial = canvasOf(size * 2, size * 2), pen = trial.getContext('2d', { willReadFrequently: true });
+  const drawn = px => {
+    const box = said(px), x = Math.round(size - box.width / 2 + box.left), y = Math.round(size - box.height / 2 + box.top);
+    pen.clearRect(0, 0, size * 2, size * 2);
+    pen.font = font(px);
+    pen.fillText(text, x, y);
+    const { data } = pen.getImageData(0, 0, size * 2, size * 2);
+    let left = size * 2, right = 0, top = size * 2, bottom = 0;
+    for (let i = 3, at = 0; i < data.length; i += 4, at++) if (data[i] > 20) {
+      const column = at % (size * 2), row = Math.floor(at / size / 2);
+      left = Math.min(left, column); right = Math.max(right, column + 1); top = Math.min(top, row); bottom = row + 1;
+    }
+    if (!right) throw new Error(nothing);
+    return { width: right - left, height: bottom - top, x: x + Math.round((size - left - right) / 2), y: y + Math.round((size - top - bottom) / 2) };
+  };
+  let px = 100 * Math.min(room / first.width, room / first.height), place = drawn(px);
+  px *= Math.min(room / place.width, room / place.height);
+  place = drawn(px);
+  ctx.fillText(text, place.x, place.y);
   return canvas;
 }
 for (const [id, about] of Object.entries({

@@ -15,7 +15,7 @@ function notesOn(files, several) {
   }
   const lists = [...groups.values()], more = lists.slice(5).flat().length;
   const notes = lists.slice(0, 5).map(list => {
-    const kept = leftOut.get(list[0]), names = several ? list.slice(0, 5).map(file => file.name).join(', ') + (list.length > 5 ? ` and ${list.length - 5} more files` : '') : undefined;
+    const kept = leftOut.get(list[0]), names = several ? list.slice(0, 5).map(file => file.name).join(', ') + (list.length > 5 ? ` and ${list.length - 5} more ${list.length === 6 ? 'file' : 'files'}` : '') : undefined;
     return typeof kept === 'string' ? (names ? names + ': ' : '') + kept : removedNote(kept, names);
   });
   return more ? [...notes, `${more} more ${more === 1 ? 'file was' : 'files were'} not used completely either.`] : notes;

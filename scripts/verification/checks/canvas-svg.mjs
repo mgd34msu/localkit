@@ -20,6 +20,8 @@ function picture(name, ...args) {
   return at(name);
 }
 function file(name, contents) { writeFileSync(at(name), contents); return at(name); }
+// Whether two pictures have the same pixels. assert.deepEqual() would need minutes and gigabytes to list what differs.
+const sameRgba = (a, b) => rgba(a).equals(rgba(b));
 const rgba = bytes => magick(['-', '-alpha', 'on', '-colorspace', 'sRGB', '-depth', '8', 'rgba:-'], bytes);
 const sizeOf = bytes => magick(['identify', '-format', '%w %h\n', '-'], bytes).toString().trim().split('\n')[0].split(' ').map(Number);
 const pixel = (bytes, x, y) => { const data = rgba(bytes), at = (y * sizeOf(bytes)[0] + x) * 4; return [...data.subarray(at, at + 4)]; };
@@ -100,7 +102,7 @@ export const checks = [
       assert.equal(result.files.length, 3);
       for (const [i, { name, bytes }] of result.files.entries()) {
         assert.ok(!bytes.includes('SECRETNOTE'), name + ' still contains the marker');
-        assert.deepEqual(rgba(bytes), rgba(readFileSync(files[i])), name + ' pixels changed');
+        assert.ok(sameRgba(bytes, readFileSync(files[i])), name + ' pixels changed');
       }
     },
   },
@@ -136,7 +138,7 @@ export const checks = [
       const session = await open();
       const result = await session.runTool('remove-metadata', { files: file('cut.jpg', source.subarray(0, -2)) });
       assert.deepEqual([...only(result).subarray(-2)], [255, 217]);
-      assert.deepEqual(rgba(only(result)), rgba(source));
+      assert.ok(sameRgba(only(result), source), 'the pixels changed');
       assert.match(result.content, /cut\.jpg/);
     },
   },
@@ -455,7 +457,7 @@ export const checks = [
         assert.ok(sum / a.length < 1.5, `mean difference from ImageMagick ${sum / a.length}`);
       }
       const source = picture('cells.png', '-size', '160x120', 'gradient:#d04020-#2060c0', '-depth', '8');
-      assert.deepEqual(rgba(only(await session.runTool('blur-image', { files: source, amount: 0 }))), rgba(readFileSync(source)));
+      assert.ok(sameRgba(only(await session.runTool('blur-image', { files: source, amount: 0 })), readFileSync(source)), 'the pixels changed');
     },
   },
   {

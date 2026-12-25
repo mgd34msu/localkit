@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { crc32, deflateSync, inflateSync } from 'node:zlib';
 import { toolCommand } from '../fixtures.mjs';
 import { heicSample } from '../heif-samples.mjs';
+import { editor } from '../image-editor-page.mjs';
 
 let folder;
 const path = (name) => {
@@ -22,6 +24,8 @@ const good = (result) => { assert.equal(result.error, undefined); return result;
 const saved = (result, name = 'result.png') => file(name, good(result).files[0].bytes);
 const colorAt = (from, x, y) => [...toolCommand('magick', [from, '-crop', `1x1+${x}+${y}`, '-depth', '8', 'rgba:-'])];
 const pixels = (from) => toolCommand('magick', [from, '-depth', '8', 'rgba:-']);
+// assert.deepEqual() would need minutes and gigabytes to list what differs between two pictures.
+const samePixels = (one, other, about) => assert.ok(pixels(one).equals(pixels(other)), `${about}: the pixels differ`);
 const photo = () => magick('photo.jpg', '-size', '640x480', '-seed', '3', 'plasma:tomato-steelblue');
 const start = (name, from, share) => { const bytes = readFileSync(from); return file(name, bytes.subarray(0, Math.floor(bytes.length * share))); };
 const part = 'a part of the picture is missing', first = 'Only the first picture of the animation was used.';
@@ -40,6 +44,18 @@ function letters(from, background, width, height) {
   };
 }
 
+// A BMP with two colors in stripes whose rows are packed with 4 bits for each pixel (RLE4)
+function fourBits(width, height) {
+  const head = Buffer.alloc(62), row = [], rows = [];
+  for (let left = width; left; left -= Math.min(left, 100)) row.push(Math.min(left, 100), left % 200 ? 0x11 : 0);
+  for (let y = 0; y < height; y++) rows.push(...row, 0, y === height - 1 ? 1 : 0);
+  head.write('BM');
+  for (const [at, value] of [[2, 62 + rows.length], [10, 62], [14, 40], [18, width], [22, height], [30, 2], [34, rows.length], [46, 2], [54, 0xff0000], [58, 0x0000ff]]) head.writeUInt32LE(value, at);
+  head.writeUInt16LE(1, 26);
+  head.writeUInt16LE(4, 28);
+  return Buffer.concat([head, Buffer.from(rows)]);
+}
+
 export const checks = [
   {
     tool: 'image-convert', name: 'opens pictures by their content, whatever their names say',
@@ -48,7 +64,7 @@ export const checks = [
       const jpeg = photo(), wrong = file('IMG_2.HEIC', readFileSync(jpeg)), phone = file('IMG_1.jpg', heicSample);
       assert.equal(good(await session.runTool('image-convert', { files: phone })).stats.Dimensions, '64 × 48');
       const same = saved(await session.runTool('image-convert', { files: wrong }));
-      assert.deepEqual(pixels(same), pixels(saved(await session.runTool('image-convert', { files: jpeg }), 'plain.png')));
+      samePixels(same, saved(await session.runTool('image-convert', { files: jpeg }), 'plain.png'), 'IMG_2.HEIC');
       assert.equal(good(await session.runTool('image-metadata', { files: wrong })).stats.Width, '640');
       assert.equal(good(await session.runTool('images-to-pdf', { files: [phone, wrong] })).stats.Pages, '2');
       const drawing = file('logo.png', '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><rect width="60" height="40" fill="lime"/></svg>');
@@ -128,6 +144,81 @@ export const checks = [
     },
   },
   {
+    tool: 'image-convert', name: 'a cut-off file is only said to lack a part when pixels are missing, and then every tool says it',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      // A logo and an empty picture with a clear border, without the end mark, and without the checksums in front of it too
+      const logo = magick('logo.png', '-size', '300x200', '-seed', '3', 'plasma:tomato-steelblue', '(', '-size', '300x200', 'xc:black', '-fill', 'white', '-draw', 'circle 150,100 150,20', ')', '-alpha', 'off', '-compose', 'CopyOpacity', '-composite');
+      const stages = magick('stages.png', logo, '-interlace', 'PNG'), blank = magick('blank.png', '-size', '30x20', 'xc:none', '-define', 'png:color-type=6');
+      for (const [name, from] of Object.entries({ logo, stages, blank })) for (const end of [12, 14, 18]) {
+        const result = good(await session.runTool('image-convert', { files: file('no-end.png', readFileSync(from).subarray(0, -end)) }));
+        assert.equal(result.note, undefined, `${name} without ${end} bytes`);
+        samePixels(saved(result), saved(await session.runTool('image-convert', { files: from }), 'whole.png'), `${name} without ${end} bytes`);
+      }
+      const half = start('half.png', logo, .6), missing = new RegExp(`cut off or damaged, so ${part}`);
+      assert.match(good(await session.runTool('image-convert', { files: half })).note || '', missing);
+      // The upper rows of a BMP stand at its end. These are packed, with 8 and 4 bits for each pixel.
+      const cut = [], disc = magick('rows8.bmp', '-size', '300x200', 'xc:white', '-fill', 'red', '-draw', 'circle 150,100 150,10', '-type', 'Palette', '-compress', 'RLE', '-define', 'bmp:format=bmp3');
+      for (const [name, from, kind] of [['rows8', disc, 1], ['rows4', file('rows4.bmp', fourBits(300, 200)), 2]]) {
+        assert.equal(readFileSync(from).readUInt32LE(30), kind, name);
+        assert.equal(good(await session.runTool('image-convert', { files: from })).note, undefined, name);
+        assert.equal(good(await session.runTool('image-convert', { files: file('no-mark.bmp', readFileSync(from).subarray(0, -2)) })).note, undefined, `${name} without its end mark`);
+        cut.push(start(`${name}-cut.bmp`, from, .6));
+        assert.match(good(await session.runTool('image-convert', { files: cut.at(-1) })).note || '', missing, name);
+      }
+      const it = await editor(open, null);
+      for (const from of [...cut, half]) {
+        await it.page.setInputFiles('[data-open]', from);
+        await it.says(new RegExp(`${from.split(/[/\\]/).at(-1).replace('.', '\\.')} is cut off or damaged, so ${part}`));
+      }
+      await it.page.setInputFiles('[data-open]', path('no-end.png'));
+      await it.says(/^Loaded 30×20px\./);
+      assert.doesNotMatch(await it.status(), /cut off/);
+    },
+  },
+  {
+    tool: 'image-convert', name: 'a PNG with damaged pixels is named, also when it has transparent parts',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      // The same file with other packed pixels and the right checksums
+      const changed = (name, from, change) => {
+        const bytes = readFileSync(from), parts = [], packed = [];
+        for (let at = 8; at < bytes.length; at += bytes.readUInt32BE(at) + 12) {
+          const part = bytes.subarray(at, at + bytes.readUInt32BE(at) + 12);
+          if (part.toString('latin1', 4, 8) !== 'IDAT') { parts.push(part); continue; }
+          if (!packed.length) parts.push(null);
+          packed.push(part.subarray(8, -4));
+        }
+        const data = Buffer.concat([Buffer.from('IDAT'), change(Buffer.concat(packed))]), size = Buffer.alloc(4), sum = Buffer.alloc(4);
+        size.writeUInt32BE(data.length - 4);
+        sum.writeUInt32BE(crc32(data));
+        return file(name, Buffer.concat([bytes.subarray(0, 8), ...parts.map((part) => part || Buffer.concat([size, data, sum]))]));
+      };
+      const convert = (from) => session.runTool('image-convert', { files: from });
+      const plasma = ['-size', '300x200', '-seed', '3', 'plasma:tomato-steelblue', '-depth', '8'];
+      const opaque = magick('opaque.png', ...plasma, '-define', 'png:color-type=2'), white = magick('white.png', '-size', '300x200', 'xc:white', '-define', 'png:color-type=2');
+      const logo = magick('logo.png', '-size', '300x200', 'xc:none', '-fill', 'red', '-draw', 'circle 150,100 150,20', '(', ...plasma, ')', '-compose', 'atop', '-composite', '-define', 'png:color-type=6');
+      for (const [name, from] of Object.entries({ opaque, logo })) {
+        const { error, files } = await convert(changed('start.png', from, (bytes) => bytes.fill(0xff, 2, 40)));
+        assert.equal(error, 'start.png could not be opened. This PNG file is cut off or damaged, and there is nothing to see in the part that could be read.', name);
+        assert.equal(files.length, 0);
+        // The lower rows are not in the file.
+        const some = await convert(changed('some.png', from, (bytes) => { const raw = inflateSync(bytes); return deflateSync(raw.subarray(0, raw.length * .6)); }));
+        assert.match(good(some).note || '', new RegExp(`cut off or damaged, so ${part}`), name);
+      }
+      // Whole files with a last row of one color, and one with further bytes behind its pixels
+      for (const from of [white, logo, changed('more.png', logo, (bytes) => Buffer.concat([bytes, Buffer.alloc(40, 7)]))]) assert.equal(good(await convert(from)).note, undefined, from);
+    },
+  },
+  {
+    tool: 'batch-convert', name: 'the note about six files counts one more file',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), films = [film('a1.gif')];
+      for (let i = 2; i < 7; i++) films.push(file(`a${i}.gif`, readFileSync(films[0])));
+      assert.equal(good(await session.runTool('batch-convert', { files: films })).note, `a1.gif, a2.gif, a3.gif, a4.gif, a5.gif and 1 more file: ${first}`);
+    },
+  },
+  {
     tool: 'image-optimizer', name: 'a moving picture that becomes a still one is named',
     async run({ open }) {
       const session = await open({ plainHttp: true });
@@ -151,7 +242,7 @@ export const checks = [
       const screen = magick('screen.png', '-size', '2000x2000', 'xc:white', '-fill', 'black', '-draw', 'rectangle 0,0 1999,99', ...spot('#d00000', 1003), ...spot('#00d000', 1103), ...spot('#0000d0', 1203));
       for (const dither of [true, false]) {
         const result = await session.runTool('png-quantize', { files: screen, dither }), out = saved(result);
-        assert.deepEqual(pixels(out), pixels(screen));
+        samePixels(out, screen, `dither ${dither}`);
         assert.equal(result.stats['Colors used'], '5');
         assert.equal(ask(out, '-format', '%k', 'info:'), '5');
       }
@@ -165,7 +256,7 @@ export const checks = [
       for (const [count, width] of [[2, 13], [4, 7], [9, 5]]) {
         const strip = file('strip.ppm', Buffer.concat([Buffer.from(`P6 ${width} 9 255\n`), Buffer.from(Array.from({ length: width * 9 }, (_, i) => [i % count * 25, 10, 200 - i % count]).flat())]));
         const from = magick(`strip-${count}.png`, strip), out = saved(await session.runTool('png-quantize', { files: from }));
-        assert.deepEqual(pixels(out), pixels(from), `${count} colors`);
+        samePixels(out, from, `${count} colors`);
       }
     },
   },
@@ -287,6 +378,55 @@ export const checks = [
     },
   },
   {
+    tool: 'image-watermark', name: 'rest-49 011 dots and accents on capital letters stay on a low picture, at the place that was chosen',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      // How high the ink of the text is where it has all the room it wants
+      const free = magick('free.png', '-size', '900x900', 'xc:#336699');
+      const inkOf = async (from, [width, height], values, id = 'image-watermark') => {
+        const result = good(await session.runTool(id, { files: from, ...values })), { top, bottom } = letters(saved(result), '#336699', width, height);
+        return { top, bottom, high: height - top - bottom, note: result.note || '' };
+      };
+      for (const [size, caption, fontSize] of [['600x200', 'ÄÖÜ', 150], ['600x200', 'ÉCOLE', 150], ['600x200', 'Ågjpqy', 150], ['600x60', 'MÜLLER', 42]]) {
+        const sides = size.split('x').map(Number), low = magick('low.png', '-size', size, 'xc:#336699'), whole = await inkOf(free, [900, 900], { caption, fontSize, position: 'Center' }), places = [];
+        for (const position of ['Top', 'Center', 'Bottom']) places.push(await inkOf(low, sides, { caption, fontSize, position }));
+        const [above, middle, below] = places;
+        for (const place of places) {
+          const about = `${caption}: ${JSON.stringify(place)}, whole: ${whole.high}`;
+          assert.ok(Math.abs(place.high - whole.high) <= 1 && place.top >= 1 && place.bottom >= 1, about);
+          assert.equal(place.note, '', about);
+        }
+        assert.ok(above.top <= above.bottom && Math.abs(middle.top - middle.bottom) <= 4 && below.bottom <= below.top, `${caption}: ${JSON.stringify(places)}`);
+      }
+      const low = magick('low.png', '-size', '600x200', 'xc:#336699');
+      const { top, high } = await inkOf(low, [600, 200], { caption: 'ÄÖÜ', fontSize: 150, position: 'Top' }, 'meme-generator');
+      assert.ok(top >= 1 && high >= 130, `${high} rows from row ${top}`);
+      // Letters that are too large use the room that is there.
+      const large = await inkOf(low, [600, 200], { caption: 'ÄÖÜ', fontSize: 400, position: 'Bottom' });
+      assert.match(large.note, /made smaller, from 400/);
+      assert.ok(large.top >= 1 && large.bottom >= 1 && large.high >= 165, JSON.stringify(large));
+    },
+  },
+  {
+    tool: 'text-favicon', name: 'LK-197 the letters stand in the middle where the browser measures them only roughly',
+    async run({ open }) {
+      // Safari names the place that a letter takes in a line, and a larger box for an emoji than it draws.
+      const session = await open({ plainHttp: true, init: () => {
+        const { measureText } = CanvasRenderingContext2D.prototype;
+        CanvasRenderingContext2D.prototype.measureText = function (text) {
+          const box = measureText.call(this, text), size = Number(/([\d.]+)px/.exec(this.font)[1]);
+          return { width: box.width, actualBoundingBoxLeft: 0, actualBoundingBoxRight: box.width + size * .1, actualBoundingBoxAscent: box.actualBoundingBoxAscent + size * .1, actualBoundingBoxDescent: box.actualBoundingBoxDescent };
+        };
+      } });
+      for (const label of ['g', '1', 'ABC', '🚀']) {
+        const { files } = good(await session.runTool('text-favicon', { label, background: '#ffffff', foreground: '#000000' }));
+        const { left, right, top, bottom } = letters(file('icon.png', files.find(({ name }) => name === 'icon-256.png').bytes), 'white', 256, 256);
+        assert.ok(Math.abs(left - right) <= 3 && Math.abs(top - bottom) <= 3, `${label}: ${[left, right, top, bottom]}`);
+        assert.ok(Math.abs(Math.min(left, top) - 18) <= 3, `${label} fills the icon: ${[left, right, top, bottom]}`);
+      }
+    },
+  },
+  {
     tool: 'image-watermark', name: 'rest-49 015 a watermark without a text is asked for',
     async run({ open }) {
       const session = await open({ plainHttp: true }), from = photo();
@@ -341,6 +481,41 @@ export const checks = [
       await page.getByText('This SVG file could not be read. It may be damaged.').first().waitFor();
       await choose('copied.svg', `<svg width="100" height="100"><defs><g id="a">${square}</g></defs><use xlink:href="#a"/><text y="90">R&D</text></svg>`);
       await page.getByText('copied', { exact: true }).first().waitFor();
+    },
+  },
+  {
+    tool: 'image-convert', name: 'rest-49 016 names of characters keep their meaning, and markup as pages have it is not called damaged',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), it = await editor(open, null), square = '<path fill="red" d="M0 0h50v50H0z"/>';
+      const drawn = async (name, source) => {
+        await it.page.setInputFiles('[data-open]', { name: `${name}.svg`, mimeType: 'image/svg+xml', buffer: Buffer.from(source) });
+        await it.page.waitForFunction((name) => document.querySelector('[data-layer-name]')?.value === name, name);
+        return it.out();
+      };
+      for (const [name, source] of Object.entries({
+        unquoted: '<svg width=100 height=100 viewBox="0 0 100 100"><path fill=red d="M0 0h50v50H0z"/></svg>',
+        valueless: `<svg width="100" height="100" focusable>${square}</svg>`,
+        behind: `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">${square}</svg>\n</div>\nMore text`,
+        inside: `<div class="logo"><svg width="100" height="100">${square}</svg></div>`,
+        breaks: `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">${square}<foreignObject width="9" height="9"><p xmlns="http://www.w3.org/1999/xhtml">a<br>b</p></foreignObject></svg>`,
+      })) {
+        const from = file(`${name}.svg`, source), result = await session.runTool('image-convert', { files: from });
+        assert.deepEqual([colorAt(saved(result), 20, 20), colorAt(saved(result), 70, 70)], [[255, 0, 0, 255], [0, 0, 0, 0]], name);
+        assert.equal(result.note, name === 'breaks' ? 'Left out of this SVG: embedded HTML.' : undefined, name);
+        assert.doesNotMatch(good(await session.runTool('svg-optimizer', { files: from })).note || '', /damaged/, name);
+        assert.deepEqual((await drawn(name, source)).at(20, 20), [255, 0, 0, 255], `${name} in the Image Editor`);
+      }
+      // The Studios read these names in another way than Image Converter. Named characters, one of the file itself and one without a meaning.
+      const drawing = (text, before = '') => `${before}<svg xmlns="http://www.w3.org/2000/svg" width="600" height="80"><rect width="600" height="80" fill="white"/><text x="10" y="60" font-size="50" font-family="sans-serif">${text}</text></svg>`;
+      const shown = async (name, source) => {
+        const out = await drawn(name, source);
+        return Buffer.from(Array.from({ length: out.width * out.height }, (_, i) => out.at(i % out.width, Math.floor(i / out.width))[0]));
+      };
+      const wanted = await shown('plain', drawing('Café © 5€♥ &lt;R&amp;D&gt; &amp;what;'));
+      assert.ok(wanted.filter((value) => value < 128).length > 2000);
+      assert.ok((await shown('names', drawing('Caf&eacute; &copy; 5&euro;&hearts; &LT;R&D&#X3e; &what;'))).equals(wanted), 'the names are drawn as other characters');
+      const own = await shown('own', drawing('&firm; &copy;', '<!DOCTYPE svg [<!ENTITY firm "Ada">]>'));
+      assert.ok(own.equals(await shown('meant', drawing('Ada ©'))), 'a name that the file explains itself');
     },
   },
   {

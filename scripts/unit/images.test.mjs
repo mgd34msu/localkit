@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deflateSync } from 'node:zlib';
-import { formatOfBytes, inspectPicture, pictureNote } from '../../src/shared/pictures.js';
+import { formatOfBytes, hasAllPixels, inspectPicture, pictureNote } from '../../src/shared/pictures.js';
 import { indexedPicture } from '../../src/shared/png.js';
 import { rememberNote, rememberRemoved, withRemovedNotes } from '../../src/shared/removed-notes.js';
 import { pageNotes, pageText } from '../../src/tools/images.js';
@@ -74,16 +74,26 @@ test('a picture file tells whether it ends too early', () => {
     // Something behind the end, such as the clip of a moving photo, is no fault.
     if (!['avif', 'heic'].includes(name)) assert.equal(state(join(bytes, [1, 2, 3])), 'whole', name);
   }
-  assert.equal(state(whole.png, -20), 'incomplete');
+  assert.equal(state(whole.png, -21), 'incomplete');
+  assert.equal(state(whole.png, -20), 'short', 'only checksums and the end mark are missing');
   assert.equal(state(whole.png, -12), 'short', 'the pixels can go on in a further part');
   assert.equal(state(whole.png, -8), 'short', 'the name of the next part is missing');
   const parts = png({ more: [chunk('IDAT', Buffer.alloc(40))] }), next = parts.length - 12 - chunk('IDAT', deflateSync(Buffer.alloc(14))).length;
   for (const end of [next, next + 4]) assert.equal(state(parts, end), 'short', 'cut between two parts with pixels');
-  // The rows of this BMP are packed. It says how long the file and the packed pixels are, or only one of both.
-  for (const [length, room] of [[62, 8], [62, 0], [0, 8]]) {
-    const packed = join('BM', little(length), little(0), little(54), little(40), little(4), little(2), little(1, 2), little(8, 2), little(1), little(room), Buffer.alloc(16), [4, 1, 0, 0, 4, 2, 0, 1]);
-    assert.deepEqual([state(packed), state(packed, -1), state(join(packed, [1, 2]))], ['whole', 'short', 'whole']);
+  // The rows of these BMP files are packed: 4 × 2 pixels. What the file says about its own length does not matter.
+  const packed = (depth, packing, ...rows) => join('BM', little(0), little(0), little(54), little(40), little(4), little(2), little(1, 2), little(depth, 2), little(packing), little(0), Buffer.alloc(16), rows);
+  for (const [name, bytes, needless] of [
+    ['runs', packed(8, 1, 4, 1, 0, 0, 4, 2, 0, 1), 2],
+    ['single pixels', packed(8, 1, 0, 4, 1, 2, 3, 4, 0, 0, 0, 3, 5, 6, 7, 0, 1, 8, 0, 0, 0, 1), 4],
+    ['two pixels in a byte', packed(4, 2, 0, 4, 0x12, 0x34, 0, 0, 4, 0x56, 0, 1), 2],
+    ['a gap', packed(8, 1, 1, 9, 0, 2, 0, 1, 3, 2, 0, 1), 2],
+  ]) {
+    assert.deepEqual([state(bytes), state(join(bytes, [1, 2])), state(bytes, -needless)], ['whole', 'whole', 'whole'], name);
+    for (let end = needless + 1; end <= bytes.length - 54; end++) assert.equal(state(bytes, -end), 'incomplete', `${name} without ${end} bytes`);
   }
+  // Packed in a way that is not looked into
+  const other = join('BM', little(62), little(0), little(54), little(40), little(4), little(2), little(1, 2), little(24, 2), little(4), little(8), Buffer.alloc(24));
+  assert.deepEqual([state(other), state(other, -1)], ['whole', 'short']);
   assert.equal(state(whole.gif, -4), 'incomplete');
   assert.equal(state(whole.film, -4), 'whole', 'the first picture is complete');
   assert.equal(state(whole.webp, -4), 'incomplete');
@@ -105,6 +115,41 @@ test('a picture file tells whether it ends too early', () => {
   assert.equal(pictureNote({}), '');
 });
 
+test('a PNG file that is cut off or damaged tells whether pixels are missing', async () => {
+  // Pixels that cannot be packed, 9 × 7 in every kind that a PNG can have, in one or two parts
+  const file = (size, raw, { depth = 8, colour = 2, rounds = 0, cut = 0, change = (bytes) => bytes }) => {
+    const packed = change(deflateSync(raw)), parts = cut ? [packed.subarray(0, cut), packed.subarray(cut)] : [packed];
+    return join('\x89PNG\r\n\x1a\n', chunk('IHDR', Buffer.concat([big(size[0]), big(size[1]), Buffer.from([depth, colour, 0, 0, rounds])])), ...parts.map((bytes) => chunk('IDAT', bytes)), chunk('IEND', Buffer.alloc(0)));
+  };
+  const mixed = (length) => Buffer.from(Array.from({ length }, (_, i) => (i * i * 7919 + i * 31) >> 3 & 255));
+  const check = async (bytes, about) => {
+    // The last pixels stand in front of the end of the packed data, two checksums and the end mark.
+    for (const end of [0, 8, 12, 13, 16, 20]) assert.equal(await hasAllPixels(bytes.subarray(0, bytes.length - end)), true, `${about}, without ${end} bytes`);
+    for (const end of [24, 30, 60]) assert.equal(await hasAllPixels(bytes.subarray(0, bytes.length - end)), false, `${about}, without ${end} bytes`);
+  };
+  for (const [colour, depth, row] of [[0, 1, 2], [0, 16, 18], [2, 8, 27], [2, 16, 54], [3, 2, 3], [3, 8, 9], [4, 8, 18], [6, 8, 36], [6, 16, 72]]) {
+    const raw = mixed(40 * (row + 1));
+    await check(file([9, 40], raw, { colour, depth }), `kind ${colour}, ${depth} bits`);
+    assert.equal(await hasAllPixels(file([9, 41], raw, { colour, depth })), false, 'one row more');
+  }
+  // 5 × 5 pixels in seven rounds: 1 × 1, 1 × 1, 2 × 1, 1 × 2, 3 × 1, 2 × 3 and 5 × 2
+  await check(file([5, 5], mixed(4 + 4 + 7 + 8 + 10 + 21 + 32), { rounds: 1 }), 'interlaced');
+  assert.equal(await hasAllPixels(file([5, 5], mixed(85), { rounds: 1 })), false);
+  const two = file([9, 40], mixed(40 * 28), { cut: 300 }), second = Buffer.from(two).lastIndexOf('IDAT');
+  await check(two, 'two parts');
+  for (const end of [second - 4, second, second + 4]) assert.equal(await hasAllPixels(two.subarray(0, end)), false, 'cut between the parts');
+  // Damaged at the start, in the header and in the middle, a wrong checksum, further bytes, and files of Apple's programs
+  let seed = 7;
+  const rows = Buffer.from(Array.from({ length: 40 * 28 }, () => (seed = seed * 48271 % 0x7fffffff) >> 9 & 7)), changed = (change) => hasAllPixels(file([9, 40], rows, { change }));
+  const fill = (from, count) => (bytes) => bytes.fill(0xff, from, from + count);
+  assert.deepEqual([await changed(), await changed(fill(2, 20)), await changed(fill(0, 1)), await changed(fill(200, 40))], [true, false, false, false]);
+  assert.equal(await changed((bytes) => bytes.fill(bytes.at(-1) ^ 1, bytes.length - 1)), true);
+  assert.equal(await changed((bytes) => Buffer.concat([bytes, Buffer.alloc(40, 7)])), true);
+  const apple = join(two.subarray(0, 8), chunk('CgBI', Buffer.alloc(4)), two.subarray(8));
+  assert.equal(await hasAllPixels(apple), true);
+  for (let end = 0; end < 80; end++) await hasAllPixels(two.subarray(0, end)).catch((error) => assert.ok(error instanceof RangeError));
+});
+
 test('the same note about several files is said once, with their names', async () => {
   const files = Array.from({ length: 8 }, (_, i) => new File(['x'], `${i + 1}.gif`));
   const { all, mixed, many } = withRemovedNotes({
@@ -113,6 +158,7 @@ test('the same note about several files is said once, with their names', async (
     many: { fields: [{ type: 'files' }], run: ({ files }) => { files.forEach((file, i) => rememberNote(file, `Note ${i}.`)); return {}; } },
   });
   assert.equal((await all.run({ files })).note, '1.gif, 2.gif, 3.gif, 4.gif, 5.gif and 3 more files: Only the first picture was used.');
+  assert.equal((await all.run({ files: files.slice(0, 6) })).note, '1.gif, 2.gif, 3.gif, 4.gif, 5.gif and 1 more file: Only the first picture was used.');
   assert.equal((await all.run({ files: files.slice(0, 1) })).note, 'Only the first picture was used.');
   assert.equal((await mixed.run({ files })).note, 'Done. 1.gif: It is cut off. Left out of 2.gif, 3.gif: scripts.');
   assert.match((await many.run({ files })).note, /^1\.gif: Note 0\. .*5\.gif: Note 4\. 3 more files were not used completely either\.$/);
