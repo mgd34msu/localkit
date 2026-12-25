@@ -59,10 +59,10 @@ const pointsOf = path => path.d.match(/[MLC][^MLCZ]*/g).map(part => part.match(/
 // Opens an SVG file of 200 by 200 units and counts the pixels, of 200 by 200, in which the exported SVG, the PNG and the artboard
 // are clearly different from the browser's own drawing of the file. `shown` counts those that are not transparent there.
 // Firefox and Safari put the edges of pictures inside of pictures up to one pixel beside those of shapes, so there a neighbour may match.
-async function compared(s, inner, attributes = 'viewBox="0 0 200 200" width="200" height="200"') {
+async function compared(s, inner, attributes = 'viewBox="0 0 200 200" width="200" height="200"', opened = '') {
   const { page } = s, markup = `<svg xmlns="http://www.w3.org/2000/svg" ${attributes}>${inner}</svg>`;
   await page.evaluate(() => { document.querySelector('.vector-studio [role=status]').textContent = ''; });
-  await page.locator('[data-open]').setInputFiles({ name: 'a.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(markup) });
+  await page.locator('[data-open]').setInputFiles({ name: 'a.svg', mimeType: 'image/svg+xml', buffer: opened ? Buffer.from(opened.split(',')[1], 'base64') : Buffer.from(markup) });
   await page.waitForFunction(() => /^Imported/.test(document.querySelector('.vector-studio [role=status]').textContent));
   const said = await s.said(), links = [];
   for (const kind of ['svg', 'png']) {
@@ -74,7 +74,7 @@ async function compared(s, inner, attributes = 'viewBox="0 0 200 200" width="200
       return new Promise(resolve => { reader.onload = () => resolve(reader.result); reader.readAsDataURL(blob); });
     }));
   }
-  return { said, ...await page.evaluate(async ([original, svg, png]) => {
+  return { said, out: links[0], ...await page.evaluate(async ([original, svg, png]) => {
     const drawn = async from => {
       const image = typeof from === 'string' ? Object.assign(new Image(), { src: from }) : from, to = Object.assign(document.createElement('canvas'), { width: 200, height: 200 }).getContext('2d', { willReadFrequently: true });
       await image.decode?.();
@@ -89,14 +89,16 @@ async function compared(s, inner, attributes = 'viewBox="0 0 200 200" width="200
     return { shown: places.filter(i => wanted[i + 3] > 40).length, svg: count(await drawn(svg)), png: count(await drawn(png)), stage: count(await drawn(document.querySelector('[data-stage]')), i => wanted[i + 3] === 255) };
   }, ['data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup), ...links]) };
 }
-async function allAlike(s, files) {
+async function allAlike(s, files, again = false) { // With `again`, the exported SVG is opened as well and has to look the same.
   const said = {};
   for (const [name, file] of Object.entries(files)) {
-    const { shown, ...seen } = await compared(s, ...[file].flat());
-    assert.ok(shown > 100, `${name}: the file shows something`);
-    // A turned edge can be one pixel off on the artboard, which has a selection frame as well.
-    for (const [where, most] of [['svg', 60], ['png', 60], ['stage', 400]]) assert.ok(seen[where] <= most, `${name}: ${seen[where]} of ${shown} pixels are different in the ${where}. ${seen.said}`);
-    said[name] = seen.said;
+    const [inner, attributes] = [file].flat(), first = await compared(s, inner, attributes);
+    for (const [round, { shown, ...seen }] of [first, ...again ? [await compared(s, inner, attributes, first.out)] : []].entries()) {
+      assert.ok(shown > 100, `${name}: the file shows something`);
+      // A turned edge can be one pixel off on the artboard, which has a selection frame as well.
+      for (const [where, most] of [['svg', 60], ['png', 60], ['stage', 400]]) assert.ok(seen[where] <= most, `${name}${round ? ', opened again' : ''}: ${seen[where]} of ${shown} pixels are different in the ${where}. ${seen.said}`);
+    }
+    said[name] = first.said;
   }
   return said;
 }
@@ -437,6 +439,107 @@ export const checks = [
     });
     assert.match(edited.apart, /: 2 elements (?!.*stay)/);
     assert.match(edited.twice, /: 3 elements .*1 part stays .*transparent groups/);
+  }),
+  vector('icons without a width and a height keep their size in parts that stay as in the file', async s => {
+    const lines = '<path d="M4 12H20"/><path d="M12 4V20"/>', icon = `<symbol id="x" viewBox="0 0 24 24">${lines}</symbol>`, red = 'stroke="#c00" stroke-width="4" fill="none"', small = 'viewBox="0 0 24 24" width="200" height="200"', faded = `opacity=".5" ${red}`;
+    const said = await allAlike(s, {
+      symbol: [`${icon}<g ${faded}><use href="#x"/></g>`, small],
+      'larger drawing': `${icon}<g ${faded}><use href="#x"/></g>`,
+      'only a width': [`${icon}<g ${faded}><use href="#x" width="24"/></g>`, small],
+      'svg element': [`<defs><svg id="x" viewBox="0 0 24 24">${lines}</svg></defs><g ${faded}><use href="#x"/></g>`, small],
+      'svg in the group': [`<g ${faded}><svg viewBox="0 0 24 24">${lines}</svg></g>`, small],
+      'svg around the group': [`<svg viewBox="0 0 24 24"><g ${faded}>${lines}</g></svg>`, small],
+      'opacity on the use': [`${icon}<use href="#x" ${faded}/>`, small],
+      'use of a group': [`${icon}<defs><g id="y"><use href="#x"/></g></defs><g ${faded}><use href="#y"/></g>`, small],
+      'clip path': [`${icon}<clipPath id="c"><circle cx="12" cy="12" r="8"/></clipPath><g clip-path="url(#c)" ${red}><use href="#x"/></g>`, small],
+      mask: [`${icon}<mask id="k" stroke="#fff" stroke-width="4"><use href="#x"/></mask><rect width="24" height="24" fill="#c00" mask="url(#k)"/>`, small],
+      pattern: [`${icon}<pattern id="k" width="24" height="24" patternUnits="userSpaceOnUse" ${red}><use href="#x"/></pattern><rect width="24" height="24" fill="url(#k)"/>`, small],
+      marker: [`${icon}<marker id="k" markerWidth="24" markerHeight="24" refX="12" refY="12" markerUnits="userSpaceOnUse" ${red}><use href="#x"/></marker><path d="M2 12H12" stroke="#00c" marker-end="url(#k)"/>`, small],
+      'percent in what is reused': '<defs><rect id="x" width="50%" height="50%"/></defs><use href="#x" filter="opacity(.5)"/>',
+    });
+    assert.match(said.symbol, /: 1 element .*transparent groups/);
+  }),
+  vector('rules that name groups count for the same elements in parts that stay as in the file, also when the export is opened', async s => {
+    const media = css => `<style>@media (min-width:1px){${css}}</style>`, circle = '<defs><circle id="k" r="10"/></defs>', use = '<use href="#k" x="150" y="40"/>', square = '<rect x="20" y="20" width="80" height="80"/>';
+    const colors = '<linearGradient id="g"><stop stop-color="#c00"/><stop offset="1" stop-color="#00c"/></linearGradient>', filled = '<rect x="20" y="20" width="80" height="80" fill="url(#g)"/>', size = 'viewBox="0 0 200 200" width="200" height="200"';
+    await allAlike(s, {
+      'not in a group': `${media('rect:not(g rect){fill:#0a0}')}${square}<g><rect x="120" y="20" width="60" height="60"/></g>`,
+      'not in a group, with a use': `${media('rect:not(g rect){fill:#0a0}')}${circle}${square}${use}`,
+      'in a group': `${media('g rect{fill:#0a0}')}${colors}${circle}${filled}${use}`,
+      'for everything': `${media('*{opacity:.7}g{opacity:.3}')}${circle}${square}${use}`,
+      'for the drawing': `${media(':root{fill:#c00}:root>g{stroke:#00c}')}<defs><g id="k"><circle r="10"/><g><circle cx="20" r="10"/></g></g></defs><g id="j" fill="#0a0"><rect width="40" height="40"/></g>${use}<use href="#j" x="60" y="60"/>`,
+      'not for the drawing': `${media('g:not(:root) rect{fill:#c00}g:not(:root){stroke:#00c;stroke-width:5px}')}<defs><g id="k"><rect width="30" height="30"/></g></defs><use href="#k" x="50" y="50"/>`,
+      'a gradient in a group': `${media('g stop{stop-color:#0a0}')}<g>${colors}</g>${filled}`,
+      'blending over the whole drawing': [`${media('rect:not(g rect){fill:#0a0}')}<rect width="90" height="90" style="mix-blend-mode:multiply"/><rect x="40" y="40" width="90" height="90" fill="#fc0" style="mix-blend-mode:multiply"/>`, `${size} opacity=".8"`],
+    }, true);
+  }),
+  vector('elements stay together when a rule that stays asks for their neighbors or their position', async s => {
+    const media = css => `<style>@media (min-width:1px){${css}}</style>`, two = '<circle cx="50" cy="50" r="30"/><circle cx="140" cy="50" r="30"/>', below = `<g transform="translate(0 100)">${two}</g>`;
+    const said = await allAlike(s, {
+      neighbor: `${media('rect+circle{fill:#0a0}')}<rect x="20" y="20" width="60" height="60"/><circle cx="140" cy="50" r="30"/>`,
+      'neighbor of what the pointer is on': `<style>rect:hover~circle{fill:red}@media (min-width:1px){rect+circle{fill:#0a0}}</style><rect x="20" y="20" width="60" height="60"/><circle cx="140" cy="50" r="30"/>`,
+      number: `${media('circle:nth-child(2){fill:#0a0}')}${two}`, // The style block is the first child.
+      'number behind a title': `<title>t</title><desc>d</desc>${two}${media('circle:nth-child(3){fill:#0a0}circle:nth-last-child(2){stroke:#c00;stroke-width:9px}')}`,
+      'number behind a script': `<script>1</script>${two}${media('circle:nth-child(3){fill:#0a0}')}`,
+      'thick line': `${media('circle:nth-child(3){stroke:#0a0;stroke-width:50px}')}${two}`,
+      'number of a group': `${media('g:nth-of-type(2) circle{fill:#0a0}')}<g>${two}</g>${below}`,
+      'one of several': `${media(':is(g:last-of-type circle, rect):not(:hover){fill:#0a0}')}<g>${two}</g>${below}`,
+      'what is in a group': `${media('g:has(rect) circle{fill:#0a0}')}<g>${two}<rect x="10" y="100" width="20" height="20"/></g>${below}`,
+      'an id with a digit in front': `${media('#\\31 0 circle:last-child{fill:#0a0}')}<g id="10">${two}</g>`,
+      padding: [`${media('circle:nth-child(3){fill:#0a0}')}<title>t</title>${two}`, 'viewBox="0 0 200 200" width="200" height="200" style="padding:20px"'],
+      'one group': `${media('.a>:last-child{fill:#0a0}')}<g class="a">${two}</g><rect x="20" y="100" width="50" height="50"/><rect x="120" y="100" width="50" height="50" fill="#c00"/>`,
+      'no neighbors': `${media('circle{fill:#0a0}')}${two}`,
+    }, true);
+    assert.match(said.neighbor, /: 1 element .*style rules that look at neighbors\./);
+    assert.match(said['one group'], /: 3 elements .*1 part stays/, 'what the rule cannot mean can be edited');
+    assert.match(said['no neighbors'], /: 2 elements/);
+  }),
+  vector('names of groups are said to be left out only when they are', async s => {
+    const file = async (inner, opened) => { const { said, out } = await compared(s, inner, undefined, opened); return [/names and labels of groups/.test(said), Buffer.from(out.split(',')[1], 'base64').toString(), out]; };
+    const rule = '<style>@media (min-width:1px){.w rect{fill:red}}</style>', group = '<g class="w"><rect width="50" height="50"/></g>';
+    const [isSaid, out, link] = await file(rule + group);
+    assert.ok(!isSaid && out.includes('<g class="w"><rect'), out);
+    const [isSaidAgain, again] = await file(rule + group, link);
+    assert.ok(!isSaidAgain && again.includes('<g class="w"><rect'), again);
+    assert.ok((await file(`${rule}${group}<g aria-label="Sun"><circle cx="100" cy="100" r="20"/></g>`))[0], 'a label is not in the export');
+    assert.ok((await file(`${rule}<g class="w"><title>Sun</title><rect width="50" height="50"/></g>`))[0], 'a title is not in the export');
+    assert.ok((await file(group))[0], 'without a rule the class is not in the export');
+  }),
+  vector('a file with a far too large width or height gets a usual artboard, also without a viewBox', async s => {
+    const { page } = s, lost = /Left out of a\.svg: a width or height that is too large\./;
+    const file = async (attributes, inner = '<rect width="50" height="50"/>') => {
+      await page.evaluate(() => { document.querySelector('.vector-studio [role=status]').textContent = ''; });
+      await page.locator('[data-open]').setInputFiles({ name: 'a.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" ${attributes}>${inner}</svg>`) });
+      await page.waitForFunction(() => /^Imported/.test(document.querySelector('.vector-studio [role=status]').textContent));
+      return [await s.said(), await Promise.all(['w', 'h'].map(async side => Number(await page.locator(`[data-board-${side}]`).inputValue())))];
+    };
+    for (const [attributes, board] of [['width="1e9" height="1e9"', [800, 600]], ['width="1e400" height="10"', [800, 10]], ['style="width:1e9px;height:50px"', [800, 50]], ['width="1e9" height="1e9" viewBox="0 0 100 100"', [100, 100]]]) {
+      const [said, seen] = await file(attributes);
+      assert.deepEqual(seen, board, attributes);
+      assert.match(said, lost, attributes);
+    }
+    for (const attributes of ['width="50000" height="40000"', 'viewBox="0 0 50000 40000"']) {
+      const [said, seen] = await file(attributes);
+      assert.deepEqual(seen, [500, 400], attributes);
+      assert.doesNotMatch(said, lost);
+      const [shape] = await s.svg();
+      assert.deepEqual([shape.width, shape.height], ['0.5', '0.5']);
+    }
+    assert.deepEqual((await file('width="5" height="5"'))[1], [5, 5]);
+    // The drawing keeps its proportions, and a PNG can be made.
+    await allAlike(s, {
+      large: ['<rect width="50%" height="50%" fill="#c00"/><rect x="50%" width="50%" height="20%" filter="opacity(.5)"/>', 'width="20000" height="20000"'],
+      padding: ['<rect width="5000" height="5000" fill="#c00"/>', 'width="20000" height="20000" style="padding:1000px"'],
+    });
+  }),
+  vector('the tabs of the New dialog say which one is chosen', async s => {
+    const { page } = s, tab = name => page.getByRole('tab', { name, exact: true });
+    await page.locator('[data-create-open]').first().click();
+    const chosen = () => page.getByRole('tab', { selected: true }).allTextContents();
+    assert.deepEqual(await chosen(), ['Artboard sizes']);
+    await tab('Custom').click();
+    assert.deepEqual(await chosen(), ['Custom']);
+    assert.equal(await page.locator('.create-tabs [aria-pressed]').count(), 0);
   }),
   vector('icons and inner pictures keep their size and place where the browser gives an inner svg element the matrix of its parent', async s => {
     // Firefox does that. Here the page that the drawing is laid out in does it too.

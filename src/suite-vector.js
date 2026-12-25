@@ -146,8 +146,8 @@ export function mountVectorStudio(host) {
         <div class="create-head"><strong>New artboard</strong><button type="button" class="icon-button" data-create-close aria-label="Close">✕</button></div>
         <div class="create-body"><div>
           <div class="create-tabs" role="tablist">
-            <button type="button" role="tab" data-create-tab="sizes" aria-pressed="true">Artboard sizes</button>
-            <button type="button" role="tab" data-create-tab="custom" aria-pressed="false">Custom</button>
+            <button type="button" role="tab" data-create-tab="sizes" aria-selected="true">Artboard sizes</button>
+            <button type="button" role="tab" data-create-tab="custom" aria-selected="false">Custom</button>
           </div>
           <div class="create-presets" data-create-presets></div>
           <p class="hint" data-create-summary></p>
@@ -426,16 +426,17 @@ export function mountVectorStudio(host) {
       image.onload = () => end('loaded');
       image.onerror = () => end('failed');
     });
-    const { defs = {}, sheet = '' } = from, kept = classFor(sheet, [el]), inKept = kept ? ` class="${kept}"` : '';
-    const plain = `<defs${inKept}>${(el.needs ?? []).map(id => defs[id] ?? '').join('')}</defs><g${inKept}>${el.rawInner}</g>`, drawn = kept ? reusedInClass(plain, kept) : plain;
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${wide}" height="${high}" viewBox="${x} ${y} ${wide / scale} ${high / scale}">${styleBlock(kept ? limitedTo(kept, sheet, drawn !== plain) : sheet)}${drawn}</svg>`);
+    const { defs = {}, sheet = '' } = from, kept = classFor(sheet, [el]), reused = kept && kept + '-reused', holder = holderOf(el, kept);
+    const needed = neededBy([el], defs, sheet).ids.map(id => defs[id]).join(''), plain = `${kept ? inDefs(needed, kept) : `<defs>${needed}</defs>`}<${holder}${kept ? ` class="${kept}"` : ''}>${el.rawInner}</${holder}>`, drawn = kept ? reusedInClass(plain, reused) : plain;
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${wide}" height="${high}" viewBox="${x} ${y} ${wide / scale} ${high / scale}">${styleBlock(kept ? limitedTo(kept, sheet, drawn === plain ? '' : reused) : sheet)}${drawn}</svg>`);
     known.set(el.rawInner, picture);
     return picture;
   };
   // Rules of the opened file are for the parts that came with them, and not for other shapes or the background. So these
-  // parts are in groups of a class that nothing else has. Without such rules there is none.
+  // parts are in an element of a class that nothing else has, and what a <use> shows has another class. Without such rules
+  // there is none.
   let limited = {}; // the rules that were used last, because every kept part needs the same ones
-  const limitedTo = (name, sheet, reused = false) => {
+  const limitedTo = (name, sheet, reused = '') => {
     if (limited.name !== name || limited.sheet !== sheet || limited.reused !== reused) limited = { name, sheet, reused, css: limitedCSS(sheet, name, [], reused) };
     return limited.css;
   };
@@ -445,6 +446,22 @@ export function mountVectorStudio(host) {
     while (sheet.includes(name) || raws.some(el => el.rawInner.includes(name))) name += '-part';
     return name;
   };
+  // The element around such a part. The file does not have it, so it is none that its rules name, as they do with g: a
+  // switch, which shows its first part, or a link without an address for stored drawings that have several.
+  const holderOf = (el, kept) => !kept ? 'g' : /<\/svg>\s*<svg\b/.test(el.rawInner) ? 'a' : 'switch';
+  // The ids of the definitions that kept parts need and do not hold themselves. Rules can need the id of a group whose parts
+  // became several elements. It stands around each of them then, with only that part, and what reuses the group needs the
+  // whole one. The definition can have groups around it for the rules.
+  const neededBy = (raws, defs, sheet) => {
+    const inside = new Set(raws.flatMap(el => idsOf(el.rawInner)));
+    const isPart = id => {
+      const tag = sheet && [...defs[id].matchAll(/<(?:g|a|svg|switch)\b[^>]*>/g)].find(([text]) => idsOf(text).includes(id));
+      return Boolean(tag) && !raws.some(el => el.rawInner.includes(defs[id].slice(tag.index, defs[id].length - [...defs[id].slice(0, tag.index).matchAll(/<([\w:]+)/g)].reduce((sum, [, name]) => sum + `</${name}>`.length, 0))));
+    };
+    return { inside, ids: [...new Set(raws.flatMap(el => el.needs ?? []))].filter(id => Object.hasOwn(defs, id) && (!inside.has(id) || isPart(id))) };
+  };
+  // The definitions of such parts, in a picture as the parts themselves are, so that rules for the drawing reach them.
+  const inDefs = (markup, kept) => markup && `<defs class="${kept}"><svg>${markup}</svg></defs>`;
   const styleBlock = sheet => sheet ? `<style>${sheet.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</style>` : '';
   // Draws on a layer of its own and lays that over the rest, for an opacity that counts for a fill and its outline together.
   const asGroup = (ctx, box, opacity, paint) => {
@@ -1346,7 +1363,7 @@ export function mountVectorStudio(host) {
     });
   };
   const titleOf = el => el.title ? `<title>${esc(withoutForbidden(el.title))}</title>` : '';
-  // `unique` gives markup whose ids are not in the file yet. Kept parts are in a group of the class `kept`, if there is one.
+  // `unique` gives markup whose ids are not in the file yet. Kept parts are in an element of the class `kept`, if there is one.
   const serializeEl = (el, usedIds, unique, kept) => {
     const id = el.type === 'raw' || usedIds.has(el.svgId) ? undefined : el.svgId;
     if (id) usedIds.add(id);
@@ -1370,7 +1387,8 @@ export function mountVectorStudio(host) {
       // some stored artwork has.
       const isApart = opacity !== undefined || /isolation:\s*isolate/.test(el.rawInner);
       const around = attributes({ class: kept, transform, opacity, style: isApart && el.blend ? `mix-blend-mode:${el.blend}` : undefined });
-      return around ? `<g${around}>${inner}</g>` : inner;
+      const holder = holderOf(el, kept);
+      return around ? `<${holder}${around}>${inner}</${holder}>` : inner;
     }
     return '';
   };
@@ -1380,14 +1398,7 @@ export function mountVectorStudio(host) {
     if (reading) await reading;
     const px = board.px ?? 1, bg = boardBg === 'white' ? `<rect width="${board.w}" height="${board.h}" fill="#ffffff"/>\n` : '';
     const list = wholeOnes(), raws = list.filter(el => el.type === 'raw'), { defs = {}, sheet = '', about = '', names = {} } = extras;
-    const inside = new Set(raws.flatMap(el => idsOf(el.rawInner)));
-    // Rules can need the id of a group whose parts became several elements. It stands around each of them then, with only
-    // that part, and what reuses the group needs the whole one. The definition can have groups around it for the rules.
-    const isPart = id => {
-      const tag = sheet && [...defs[id].matchAll(/<(?:g|a|svg|switch)\b[^>]*>/g)].find(([text]) => idsOf(text).includes(id));
-      return Boolean(tag) && !raws.some(el => el.rawInner.includes(defs[id].slice(tag.index, defs[id].length - '</g>'.length * (defs[id].slice(0, tag.index).match(/<g\b/g)?.length ?? 0))));
-    };
-    const ids = [...new Set(raws.flatMap(el => el.needs ?? []))].filter(id => Object.hasOwn(defs, id) && (!inside.has(id) || isPart(id)));
+    const { inside, ids } = neededBy(raws, defs, sheet);
     // Every id is in the file once. The first element keeps it, and copies get new ones.
     const usedIds = new Set(), all = new Set([...inside, ...Object.keys(defs), ...idsOf(about), ...list.map(el => el.svgId)]), renamed = [];
     const unique = markup => {
@@ -1402,13 +1413,13 @@ export function mountVectorStudio(host) {
       return twice.length ? withOtherIds(markup, changes) : markup;
     };
     const describes = unique(about), needed = ids.map(id => usedIds.has(id) ? '' : unique(defs[id])).join('');
-    const kept = classFor(sheet, raws);
+    const kept = classFor(sheet, raws), reused = kept && kept + '-reused';
     const id = inside.has(names.id) || usedIds.has(names.id) ? undefined : names.id;
     if (id) usedIds.add(id);
-    const shapes = list.map(el => serializeEl(el, usedIds, unique, kept)).join('\n'), reusable = needed && `<defs${attributes({ class: kept })}>${needed}</defs>`;
+    const shapes = list.map(el => serializeEl(el, usedIds, unique, kept)).join('\n'), reusable = kept ? inDefs(needed, kept) : needed && `<defs>${needed}</defs>`;
     // Both at once, because a part can reuse something in the definitions, and the other way round.
-    const plain = `${reusable}\0${shapes}`, drawn = kept ? reusedInClass(plain, kept) : plain, [definitions, body] = drawn.split('\0');
-    const rules = raws.length ? styleBlock(kept ? limitedCSS(sheet, kept, renamed, drawn !== plain) : sheet) : '';
+    const plain = `${reusable}\0${shapes}`, drawn = kept ? reusedInClass(plain, reused) : plain, [definitions, body] = drawn.split('\0');
+    const rules = raws.length ? styleBlock(kept ? limitedCSS(sheet, kept, renamed, drawn === plain ? '' : reused) : sheet) : '';
     const head = [describes, rules, definitions].filter(Boolean).map(part => part + '\n').join('');
     const xlink = /\sxlink:/.test(head + body) ? ' xmlns:xlink="http://www.w3.org/1999/xlink"' : '';
     const svg = `<svg xmlns="http://www.w3.org/2000/svg"${xlink} viewBox="0 0 ${board.w} ${board.h}" width="${rounded(board.w * px, 3)}" height="${rounded(board.h * px, 3)}"${attributes({ ...names, id })}>\n${head}${bg}${body}\n</svg>`;
@@ -1515,7 +1526,7 @@ export function mountVectorStudio(host) {
   const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
-    host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    host.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-selected', String(b === btn)));
     $('[data-create-presets]').style.display = btn.dataset.createTab === 'custom' ? 'none' : '';
   }));
   $('[data-create-w]').addEventListener('input', () => { renderPresets(); updateCreateSummary(); });

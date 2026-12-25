@@ -40,16 +40,16 @@ test('rules are limited to a class and keep their weight to each other', () => {
 });
 
 test('limited rules also reach shapes that are reused, because the copy of a <use> has no groups around it', () => {
-  const both = (selector) => limitedCSS(selector + '{fill:red}', 'k', [], true).replace('{fill:red}', '');
-  assert.equal(both('rect.a > b'), '.k rect.a > b,rect.k.a > b');
-  assert.equal(both('#a .y'), '.k #a .y,.k#a .y');
-  assert.equal(both('*|rect:hover'), '.k *|rect:hover,*|rect.k:hover');
-  assert.equal(both('*'), '.k *,*.k');
-  assert.equal(both('[id="a"]'), '.k [id="a"],.k[id="a"]');
-  assert.equal(both('a\\.b-ü x'), '.k a\\.b-ü x,a\\.b-ü.k x');
+  const both = (selector) => limitedCSS(selector + '{fill:red}', 'k', [], 'r').replace('{fill:red}', '');
+  assert.equal(both('rect.a > b'), '.k rect.a > b,.r rect.a > b,rect.r.a > b');
+  assert.equal(both('#a .y'), '.k #a .y,.r #a .y,.r#a .y');
+  assert.equal(both('*|rect:hover'), '.k *|rect:hover,.r *|rect:hover,*|rect.r:hover');
+  assert.equal(both('*'), '.k *,.r *,*.r');
+  assert.equal(both('[id="a"]'), '.k [id="a"],.r [id="a"],.r[id="a"]');
+  assert.equal(both('a\\.b-ü x'), '.k a\\.b-ü x,.r a\\.b-ü x,a\\.b-ü.r x');
   assert.equal(both(':root'), '.k.k>*');
-  assert.equal(both('g:not(:root)'), '.k g:not(.k>*)');
-  assert.equal(limitedCSS('@media (min-width:1px){rect{fill:red}}', 'k', [], true), '@media (min-width:1px){.k rect,rect.k{fill:red}}');
+  assert.equal(both('g:not(:root)'), '.k g:not(.k>*),.r g:not(.k>*),g.r:not(.k>*)');
+  assert.equal(limitedCSS('@media (min-width:1px){rect{fill:red}}', 'k', [], 'r'), '@media (min-width:1px){.k rect,.r rect,rect.r{fill:red}}');
   const markup = '<g id="a" class="b"><path id="c"/></g><rect id="d"/><use href="#a"/><use xlink:href="#c"/>';
   assert.equal(reusedInClass(markup, 'k'), '<g id="a" class="k b"><path class="k" id="c"/></g><rect id="d"/><use href="#a"/><use xlink:href="#c"/>');
   assert.equal(reusedInClass('<g id="a"><text>&lt;use href="#a"/&gt;</text></g>', 'k'), '<g id="a"><text>&lt;use href="#a"/&gt;</text></g>');
