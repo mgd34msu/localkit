@@ -13,6 +13,7 @@ import { audioArgs, engineTask, needTrack, pictureArgs, pictureSize, pixelAspect
 import { hasSound } from './shared/sound-tracks.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, onFiles, sameState, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
 import { burnSubtitles } from './shared/subtitles.js';
+import { decodeText, encodingNote } from './shared/decode.js';
 import { areaInFile, areaOnScreen, clipLength, colorArgs, endOf, frameSize, placeInFrame, shownSize, soundLevel, startOf, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
 import { slug } from './shared/words.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
@@ -590,7 +591,12 @@ export function mountVideoStudio(host) {
   });
   $('[data-sub-file]').addEventListener('change', event => {
     [subFile = null] = takeFiles(event.target, { keep: true });
-    say(subFile ? 'Subtitles loaded: ' + subFile.name + '. Tick Burn subtitles to render them in.' : 'Subtitles cleared.');
+    const chosen = subFile, loaded = chosen && 'Subtitles loaded: ' + chosen.name + '. Tick Burn subtitles to render them in.';
+    say(loaded || 'Subtitles cleared.');
+    if (chosen) chosen.arrayBuffer().then(data => {
+      const note = encodingNote(decodeText(new Uint8Array(data)));
+      if (note && chosen === subFile) say(`${loaded} ${note} If letters are wrong, open the file in Subtitle Studio, choose its text encoding there and load the result here.`);
+    }, () => {});
   });
   const moveClipTo = (from, to) => {
     if (from === to || from < 0 || to < 0 || from >= clips.length || to >= clips.length) return;

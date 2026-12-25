@@ -1,7 +1,7 @@
 // Subtitles in the picture. The media engine has no fonts of its own, so this gives it Noto Sans for
 // Latin, Greek, Cyrillic and Vietnamese. Cues with other characters are drawn by the browser, which uses the
 // fonts of the device, and laid over the video as pictures. subtitle-files.js converts and shifts subtitle files.
-import { decodeText } from './decode.js';
+import { decodeText, isUtf8 } from './decode.js';
 import { UNSPACED } from './words.js';
 
 const fontFiles = [
@@ -27,8 +27,16 @@ const loadFonts = () => Promise.all(fontFiles.map(async ([subset, weight, load])
   return { name: `${subset}-${weight}.woff`, subset, weight, bytes: new Uint8Array(await response.arrayBuffer()) };
 }));
 
-// Text of a subtitle file: UTF-8, UTF-16, or else Windows-1252.
-export const subtitleText = bytes => decodeText(bytes).text;
+// Encodings of old subtitle files, for a list to choose from. The files do not name theirs.
+export const subtitleEncodings = [
+  ['Automatic', 'Western European (Windows-1252)'], ['windows-1250', 'Central European (Windows-1250)'], ['windows-1251', 'Cyrillic (Windows-1251)'], ['koi8-r', 'Cyrillic (KOI8-R)'],
+  ['windows-1253', 'Greek (Windows-1253)'], ['windows-1254', 'Turkish (Windows-1254)'], ['windows-1255', 'Hebrew (Windows-1255)'], ['windows-1256', 'Arabic (Windows-1256)'], ['windows-1257', 'Baltic (Windows-1257)'],
+  ['windows-1258', 'Vietnamese (Windows-1258)'], ['windows-874', 'Thai (Windows-874)'], ['gbk', 'Simplified Chinese (GBK)'], ['big5', 'Traditional Chinese (Big5)'], ['shift_jis', 'Japanese (Shift JIS)'], ['euc-kr', 'Korean (EUC-KR)'],
+];
+// Reads the text of a subtitle file, as decodeText() returns it: UTF-8, UTF-16, or else one of these encodings. The choice
+// stays in the form for the next file, so a file that is UTF-8 is read as such whatever is chosen.
+export const readSubtitleText = (bytes, encoding = '') => decodeText(bytes, isUtf8(bytes) ? '' : encoding);
+export const subtitleText = (bytes, encoding) => readSubtitleText(bytes, encoding).text;
 const seconds = text => { const [h, m, s] = text.trim().split(':').map(Number); return h * 3600 + m * 60 + s; };
 // Braces that belong to the text of an ASS cue are written \{ and \}. Two private characters stand for them while the
 // style blocks in braces are taken apart. A word joiner keeps a backslash in the text apart from the letter after it.
@@ -313,8 +321,8 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
 // Prepares a subtitle file inside an engineTask job for a picture of the given size and returns the video filter
 // that draws it. The filter takes one picture stream and gives one, so other filters and labels can surround it.
 // When one job draws on several pictures, each needs its own `name` for the files it writes.
-export async function burnSubtitles(job, file, { width, height, name = 'cue' }) {
-  const text = subtitleText(new Uint8Array(await file.arrayBuffer()));
+export async function burnSubtitles(job, file, { width, height, name = 'cue', encoding }) {
+  const text = subtitleText(new Uint8Array(await file.arrayBuffer()), encoding);
   const { bareVtt, readSubtitles } = await import('./subtitle-files.js');
   const { format } = readSubtitles(text, file.name), styled = format === 'ASS';
   let source = text.replace(/^\uFEFF/, '');
@@ -333,7 +341,7 @@ export async function burnSubtitles(job, file, { width, height, name = 'cue' }) 
   }
   const ass = readAss(source);
   const cues = ass.cues.filter(cue => cue.text.trim() && cue.end > cue.start);
-  if (!cues.length) throw new Error('No subtitle cues were found in this file.');
+  if (!cues.length) throw new Error('No subtitle cues were found in the subtitle file.');
   const [{ parse }, fonts] = await Promise.all([import('opentype.js'), loadFonts()]);
   const known = fonts.filter(font => font.weight === '400').map(font => parse(font.bytes.slice().buffer));
   const has = new Map();

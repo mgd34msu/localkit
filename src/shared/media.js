@@ -20,15 +20,18 @@ export const orderKnown = (info, stream) => !(info.format.format_name === 'avi' 
 // H.264 with the common 4:2:0 colour format needs even sizes.
 export const evenSize = 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
 
-// Opus knows one speaker layout per number of channels. Any other one goes into the smallest that has all its parts.
+// Opus knows one speaker layout per number of channels. Any other one goes into the smallest that has all its parts. Sound
+// for one speaker behind the listener goes to the two behind in quad and 5.1. Only 6.1 has it besides those at the sides.
 const opusLayouts = ['', 'mono', 'stereo', '3.0', 'quad', '5.0', '5.1', '6.1', '7.1'];
-const opusLayout = (channels, layout) => /^[234]\.1/.test(layout) ? '5.1' : /^7\.0/.test(layout) ? '7.1' : opusLayouts[Math.min(channels, 8)];
+const opusLayout = (channels, layout) => /^(?:6\.0|hexagonal)$/.test(layout) ? '6.1' : /^[234]\.1/.test(layout) ? '5.1' : /^7\.0/.test(layout) ? '7.1' : opusLayouts[Math.min(channels, 8)];
 // Encoder arguments for one audio track. `track` numbers the audio tracks of the output. `channels` and `layout`
 // describe the sound, as ffprobe reports them in `channels` and `channel_layout`.
 export function audioArgs(format, { channels = 2, layout = '', track = 0 } = {}) {
   const at = ':a:' + track;
   // libopus above -compression_level 4 stops this engine with a memory error on ordinary stereo sound.
-  if (audioCodecs[format] === 'libopus') return ['-c' + at, 'libopus', '-compression_level' + at, '0', '-b' + at, (channels > 1 ? channels * 64 : 80) + 'k', ...(channels > 2 ? ['-channel_layout' + at, opusLayout(channels, layout)] : [])];
+  // Without the mapping family the engine mixes up the channels of 6.1.
+  const speakers = channels > 2 && opusLayout(channels, layout);
+  if (audioCodecs[format] === 'libopus') return ['-c' + at, 'libopus', '-compression_level' + at, '0', '-b' + at, (channels > 1 ? channels * 64 : 80) + 'k', ...(speakers ? ['-channel_layout' + at, speakers] : []), ...(speakers === '6.1' ? ['-mapping_family' + at, '1'] : [])];
   return ['-c' + at, audioCodecs[format]];
 }
 // Filters for another speed at the same pitch. One filter alone goes from half to double speed without artefacts.
@@ -145,12 +148,14 @@ export function storedDuration(info, kind) {
   return [track?.duration, clockSeconds(track?.tags?.DURATION), info.format.duration].map(Number).find(seconds => seconds > 0 && Number.isFinite(seconds)) || 0;
 }
 
+const damaged = 'The file is damaged or not in a format this tool can read.';
 // One or two readable sentences from the engine's log.
 export function engineMessage(logs) {
   const text = logs.map(String);
   const all = text.join('\n');
   if (/memory access out of bounds|table index|out of memory|cannot enlarge memory|bad_alloc|Cannot allocate memory/i.test(all)) return 'The media engine ran out of memory or stopped at this file. Try a shorter clip, a smaller size or another output format.';
-  if (/moov atom not found|EBML header parsing failed|Invalid data found when processing input/i.test(all)) return 'The file is damaged or not in a format this tool can read.';
+  // The last ones stand for files that hold something else than their name says, or nothing.
+  if (/moov atom not found|EBML header parsing failed|Invalid data found when processing input|Failed to read frame size|Cannot determine format of input stream|^(?:inputs\/)?input-\d+\.\w+: (?:Invalid argument|End of file)/im.test(all)) return damaged;
   if (/matches no streams|does not contain any stream/i.test(all)) return 'This file has no track of the kind this tool needs.';
   const lines = text.map(line => line.replace(/^\s*(\[[^\]]*\]\s*)+/, '').trim()).filter(line => line && !/^(Conversion failed!|Aborted\(\))/.test(line));
   const cause = lines.find(line => /error|invalid|cannot|could not|unable|fail|unsupported|unknown|undefined|not (supported|divisible|found|valid|within|a )|too (big|small|large)|\bonly\b/i.test(line)) || lines.at(-1);
@@ -230,6 +235,8 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
       if (known.has(name)) return known.get(name);
       const info = await readInfo(name, ['-show_format', '-show_streams', '-show_chapters', '-show_data_hash', 'md5']);
       if (!info.format || !info.streams?.length) throw new Error(logs.length ? engineMessage(logs) : 'No supported media stream was found.');
+      // The engine takes any file named .flac for sound.
+      if (info.streams.every(stream => stream.codec_type === 'audio' && !(stream.sample_rate > 0))) throw new Error(damaged);
       if (names.includes(name)) known.set(name, info);
       return info;
     };

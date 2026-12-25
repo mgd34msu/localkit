@@ -1,6 +1,6 @@
 // Pictures for the PDFs LocalKit writes. PDF files take PNG and JPEG, so every other picture the browser can show is
 // redrawn as PNG, and photos that carry a rotation tag are turned upright.
-import { imageBlob } from './canvas.js';
+import { drawSmooth, imageBlob } from './canvas.js';
 
 export function pictureKind(bytes) {
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
@@ -132,7 +132,7 @@ export async function pictureForPDF(blob, name, { keepProfile = false } = {}) {
       canvas.width = Math.max(1, Math.round(width * scale));
       canvas.height = Math.max(1, Math.round(height * scale));
       const context = canvas.getContext('2d');
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      drawSmooth(context, image, 0, 0, canvas.width, canvas.height);
       // Browsers accept a picture with damaged pixels and draw nothing. Transparent GIFs inside documents are only spacers.
       if ((kind || name) && isBlank(canvas, context)) unreadable();
       const type = kind || 'image/png';

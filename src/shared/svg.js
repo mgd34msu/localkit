@@ -2,6 +2,7 @@
 // attributes, reused shapes and embedded pictures, and takes out scripts, embedded HTML and everything that
 // points outside the file. openSVG() does the same for programs that work with the elements of the file. cleanCSS(),
 // styleRules(), specificity(), declarations() and withRemovedNotes() can be tested in Node.
+import { drawingSize } from './pictures.js';
 import { inTurns } from './turns.js';
 
 const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink', XML = 'http://www.w3.org/XML/1998/namespace';
@@ -330,14 +331,15 @@ export async function readSVG(source, { still = false } = {}) {
   return { markup: new XMLSerializer().serializeToString(root), removed: [...removed] };
 }
 // Without a width and height in the file, browsers draw an SVG at the size of the canvas, so that parts cut from it are
-// wrong. This gives such markup the size that browsers report for it: as large as fits into 300 × 150.
+// wrong. This gives such markup the size of its viewBox. Small ones, such as icons of 24 × 24, get the size at which
+// browsers show them, as large as fits into 300 × 150, and huge ones what fits on a canvas.
 export function withSize(markup) {
   const root = new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement;
   if (['width', 'height'].some(side => /^\s*\+?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?(px|pt|pc|in|cm|mm|q|r?em|r?ex|ch)?\s*$/i.test(root.getAttribute(side)))) return markup;
-  const [, , width, height] = (root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
-  const shape = width > 0 && height > 0 ? width / height : 2;
-  root.setAttribute('width', Math.max(1, Math.round(Math.min(300, 150 * shape))));
-  root.setAttribute('height', Math.max(1, Math.round(Math.min(150, 300 / shape))));
+  const { width, height } = drawingSize({ viewBox: root.getAttribute('viewBox') });
+  const scale = Math.min(Math.max(1, Math.min(300 / width, 150 / height)), 8192 / Math.max(width, height), Math.sqrt(64000000 / (width * height)));
+  root.setAttribute('width', Math.max(1, Math.round(width * scale)));
+  root.setAttribute('height', Math.max(1, Math.round(height * scale)));
   // Whole pixels change the proportions a little. The drawing still has to reach all edges.
   if (!root.hasAttribute('preserveAspectRatio')) root.setAttribute('preserveAspectRatio', 'none');
   return new XMLSerializer().serializeToString(root);
@@ -347,6 +349,8 @@ export const removedNote = (removed, name = 'this SVG') => removed.length ? `Lef
 // What imageOf() had to leave out of each SVG file, so that every tool can say it, whatever else its result holds.
 const leftOut = new WeakMap();
 export const rememberRemoved = (file, removed) => { if (removed.length) leftOut.set(file, removed); };
+// The same for a sentence about another kind of file, such as a TIFF that ends early.
+export const rememberNote = (file, note) => { leftOut.set(file, note); };
 // Returns the tools with a run() that adds the note about left-out parts to the result.
 export const withRemovedNotes = tools => Object.fromEntries(Object.entries(tools).map(([id, item]) => [id, !item.run || !item.fields?.some(field => field.type === 'files') ? item : { ...item, async run(values, ...rest) {
   const chosen = Object.values(values).flat().filter(value => value instanceof Blob);
@@ -354,8 +358,9 @@ export const withRemovedNotes = tools => Object.fromEntries(Object.entries(tools
   const result = await item.run(values, ...rest);
   const changed = [...new Set(chosen)].filter(file => leftOut.has(file));
   if (!changed.length) return result;
-  const notes = changed.slice(0, 5).map(file => removedNote(leftOut.get(file), chosen.length > 1 ? file.name : undefined));
-  if (changed.length > 5) notes.push(`Parts were also left out of ${changed.length - 5} more SVG files.`);
+  const several = chosen.length > 1;
+  const notes = changed.slice(0, 5).map(file => typeof leftOut.get(file) === 'string' ? (several ? file.name + ': ' : '') + leftOut.get(file) : removedNote(leftOut.get(file), several ? file.name : undefined));
+  if (changed.length > 5) notes.push(`Parts are also missing from ${changed.length - 5} more files.`);
   const shown = result && typeof result === 'object' ? result : { text: String(result ?? '') };
   return { ...shown, note: [shown.note, ...notes].filter(Boolean).join(' ') };
 } }]));
@@ -513,6 +518,25 @@ const carefully = {
     return answer;
   } }),
 };
+// The matrix of a transform attribute, computed by the browser.
+function matrixOf(value) {
+  const shape = document.createElementNS(SVG, 'g');
+  shape.setAttribute('transform', value ?? '');
+  const { a = 1, b = 0, c = 0, d = 1, e = 0, f = 0 } = shape.transform.baseVal.consolidate()?.matrix ?? {};
+  return [a, b, c, d, e, f];
+}
+// svgo gives the product of several transforms only as many digits as the numbers in it have, so matrix(1.5 0 0 1.5 0 0)
+// times a rotation comes out turned and scaled wrongly. Where that is visible, the exact product is written instead.
+function exactTransforms(node, enter, parent) {
+  const before = ['transform', 'gradientTransform', 'patternTransform'].filter(name => node.attributes[name] != null).map(name => [name, node.attributes[name]]);
+  const answer = enter(node, parent);
+  for (const [name, value] of before) {
+    const exact = matrixOf(value), made = matrixOf(node.attributes[name]), size = Math.max(...exact.slice(0, 4).map(Math.abs));
+    if (exact.some((number, i) => Math.abs(number - made[i]) > (i < 4 ? size / 5000 : .01))) node.attributes[name] = `matrix(${exact.map((number, i) => Number(i < 4 ? number.toPrecision(6) : number.toFixed(3))).join(' ').replace(/\b0\./g, '.')})`;
+  }
+  return answer;
+}
+carefully.convertTransform = ({ enter }) => ({ enter: (node, parent) => exactTransforms(node, enter, parent) });
 const carefulPlugins = preset => preset.plugins.map(plugin => !carefully[plugin.name] ? plugin : { name: plugin.name, fn: (...input) => {
   const visitor = plugin.fn(...input);
   return { ...visitor, element: { ...visitor.element, ...carefully[plugin.name](visitor.element) } };

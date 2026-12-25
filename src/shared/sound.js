@@ -12,7 +12,64 @@ function mp3Frame(bytes, at) {
   const version = b >> 3 & 3, rate = MP3_RATES[version]?.[c >> 2 & 3], kilobits = MP3_BITS[version === 3 ? 1 : 0][c >> 4];
   return rate && kilobits ? { rate, size: Math.floor((version === 3 ? 144000 : 72000) * kilobits / rate) + (c >> 1 & 1) } : undefined;
 }
-// Sample rate stated at the start of a WAV, FLAC, Ogg or MP3 file, or 0 for other files.
+// Files made of parts with a length in front of each: MP4 and MOV files with their boxes, WebM and MKV files with their
+// elements. These return the content of the parts with a name, or number, inside `data`.
+const viewOf = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+const nameAt = (bytes, at) => String.fromCharCode(...bytes.subarray(at, at + 4));
+function boxes(data, name) {
+  const view = viewOf(data), found = [];
+  for (let at = 0; at + 8 <= data.length;) {
+    const long = view.getUint32(at) === 1 && at + 16 <= data.length, head = long ? 16 : 8;
+    const size = long ? Number(view.getBigUint64(at + 8)) : view.getUint32(at) || data.length - at;
+    if (size < head) break;
+    if (nameAt(data, at + 4) === name) found.push(data.subarray(at + head, at + size));
+    at += size;
+  }
+  return found;
+}
+function elements(data, wanted) {
+  const found = [];
+  for (let at = 0; at < data.length;) {
+    // The zeros in front of the first bit that is set tell how many bytes follow.
+    const idLength = Math.clz32(data[at]) - 23, sizeAt = at + idLength, sizeLength = Math.clz32(data[sizeAt]) - 23;
+    if (idLength > 4 || sizeLength > 8 || sizeAt + sizeLength > data.length) break;
+    let id = 0, size = data[sizeAt] & (1 << 8 - sizeLength) - 1, open = size === (1 << 8 - sizeLength) - 1;
+    for (let i = at; i < sizeAt; i++) id = id * 256 + data[i];
+    for (let i = 1; i < sizeLength; i++) { size = size * 256 + data[sizeAt + i]; open &&= data[sizeAt + i] === 255; }
+    const from = sizeAt + sizeLength, end = open ? data.length : from + size;
+    if (id === wanted) found.push(data.subarray(from, end));
+    at = end;
+  }
+  return found;
+}
+const AAC_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+// AAC at a low rate can hold a part that doubles the rate, which often shows only when it is decoded.
+const plainAac = rate => rate > 24000 ? rate : 0;
+function mp4Rate(bytes) {
+  const inside = (data, ...path) => path.reduce((list, name) => list.flatMap(data => boxes(data, name)), [data]);
+  const track = inside(bytes, 'moov', 'trak', 'mdia').find(data => boxes(data, 'hdlr').some(box => nameAt(box, 8) === 'soun'));
+  const [table] = track ? inside(track, 'minf', 'stbl', 'stsd') : [];
+  if (!table || table.length < 44) return 0;
+  const codec = nameAt(table, 12), rate = viewOf(table).getUint16(40);
+  return codec === 'Opus' ? 48000 : codec === 'mp4a' ? plainAac(rate) : codec === 'fLaC' ? rate : 0;
+}
+function webmRate(bytes) {
+  const inside = (data, ...path) => path.reduce((list, id) => list.flatMap(data => elements(data, id)), [data]);
+  // The segment, its list of tracks and each track. Kind 2 is sound.
+  const track = inside(bytes, 0x18538067, 0x1654ae6b, 0xae).find(data => elements(data, 0x83)[0]?.at(-1) === 2);
+  if (!track) return 0;
+  const codec = String.fromCharCode(...elements(track, 0x86)[0] ?? []);
+  if (codec.startsWith('A_OPUS')) return 48000;
+  const [stated, played] = [0xb5, 0x78b5].map(id => { const [value] = inside(track, 0xe1, id); return value?.length === 4 ? viewOf(value).getFloat32(0) : value?.length === 8 ? viewOf(value).getFloat64(0) : 0; });
+  return Math.round(played || (codec.startsWith('A_AAC') ? plainAac(stated) : stated));
+}
+// Rate and length in bytes of the raw AAC frame that starts at a position, or undefined when there is none.
+function aacFrame(bytes, at) {
+  if (bytes[at] !== 0xff || (bytes[at + 1] & 0xf6) !== 0xf0) return undefined;
+  const size = (bytes[at + 3] & 3) << 11 | bytes[at + 4] << 3 | bytes[at + 5] >> 5, rate = AAC_RATES[bytes[at + 2] >> 2 & 15];
+  return rate && size > 7 ? { rate, size } : undefined;
+}
+// Sample rate stated in a WAV, FLAC, Ogg, MP3, MP4, WebM or raw AAC file. 0 for other files and where it is not certain.
 export function sampleRateOf(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const text = (from, length) => String.fromCharCode(...bytes.subarray(from, from + length));
@@ -20,6 +77,8 @@ export function sampleRateOf(bytes) {
     for (let at = 12; at + 16 <= bytes.length; at += 8 + view.getUint32(at + 4, true) + view.getUint32(at + 4, true) % 2) if (text(at, 4) === 'fmt ') return view.getUint32(at + 12, true);
     return 0;
   }
+  if (/^(?:ftyp|moov|mdat|wide|free|skip)$/.test(text(4, 4))) return mp4Rate(bytes);
+  if (view.byteLength > 4 && view.getUint32(0) === 0x1a45dfa3) return webmRate(bytes);
   if (text(0, 4) === 'OggS') {
     const at = 27 + bytes[26];
     if (text(at, 8) === 'OpusHead') return 48000;
@@ -29,6 +88,8 @@ export function sampleRateOf(bytes) {
   let at = 0;
   while (text(at, 3) === 'ID3') at += 10 + (bytes[at + 6] << 21 | bytes[at + 7] << 14 | bytes[at + 8] << 7 | bytes[at + 9]) + (bytes[at + 5] & 16 ? 10 : 0);
   if (text(at, 4) === 'fLaC') return at + 21 <= bytes.length ? bytes[at + 18] << 12 | bytes[at + 19] << 4 | bytes[at + 20] >> 4 : 0;
+  const raw = aacFrame(bytes, at);
+  if (raw && aacFrame(bytes, at + raw.size)?.rate === raw.rate) return plainAac(raw.rate);
   for (const end = Math.min(bytes.length, at + 65536); at < end; at++) {
     const frame = mp3Frame(bytes, at);
     if (frame && mp3Frame(bytes, at + frame.size)?.rate === frame.rate) return frame.rate;
@@ -54,10 +115,11 @@ export function channelWeights(count, speakers = 0) {
 // Samples of the first sound track as { sampleRate, channels, speakers }: one Float32Array per channel, at the file's own
 // sample rate or, when that is lower, at `lowest`.
 export async function decodeSound(file, context, { lowest = 0 } = {}) {
-  // The browser converts the sound to the rate it is asked for. It does not tell which channel is which.
-  const decode = async (data, rate) => {
+  // The browser converts the sound to the rate it is asked for. It does not tell which channel is which, so for more than
+  // two the media engine is asked first.
+  const decode = async (data, rate, most = 2) => {
     const sound = await new OfflineAudioContext(1, 1, rate).decodeAudioData(data);
-    if (sound.numberOfChannels > 2) return undefined;
+    if (sound.numberOfChannels > most) return undefined;
     return { sampleRate: rate, channels: Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i)), speakers: speakersOf(sound.numberOfChannels) };
   };
   const data = await file.arrayBuffer();
@@ -65,7 +127,7 @@ export async function decodeSound(file, context, { lowest = 0 } = {}) {
   if (stated) {
     try { const sound = await decode(data, Math.max(stated, lowest)); if (sound) return sound; } catch { /* The media engine reads more formats. */ }
   }
-  return engineTask([file], async job => {
+  const read = async job => {
     const info = await job.probe(), track = needTrack(info, 'audio');
     const sampleRate = Math.max(Number(track.sample_rate), lowest), count = track.channels;
     if (!stated && count < 3) {
@@ -87,7 +149,13 @@ export async function decodeSound(file, context, { lowest = 0 } = {}) {
     }
     if (!length) throw new Error('This file has no sound.');
     return { sampleRate, channels: channels.map(channel => channel.subarray(0, length)), speakers: speakersOf(count, track.channel_layout) };
-  }, context);
+  };
+  try { return await engineTask([file], read, context); }
+  catch (error) {
+    if (context?.signal?.aborted) throw error;
+    // The slim edition has no media engine, and files above its limit do not go in. Browsers read many formats themselves.
+    try { return await decode(await file.arrayBuffer(), Math.max(stated || 48000, lowest), 32); } catch { throw error; }
+  }
 }
 
 // A WAV file with 16 bits per sample. With more than two channels it names the speakers.

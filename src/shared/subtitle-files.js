@@ -83,7 +83,13 @@ const decodeEntities = text => text.replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi,
   const code = decimal ? Number(decimal) : Number.parseInt(hex, 16);
   return name ? ENTITIES[name] ?? whole : code > 0 && code < 0x110000 ? String.fromCodePoint(code) : whole;
 });
-function markedPieces(text, format) {
+// SRT files can hold style commands of ASS, which players know, such as {\pos(160,60)} or {\fad(200,200)}. In an ASS file
+// they keep working. A private character stands for each until the text around it is written. The writer sets the place and
+// looks such as italics itself.
+const commandsOf = block => block.slice(1, -1).replace(/\\(?:an?\d+|[bius]\d+)(?![\w.])/g, '');
+const stand = at => String.fromCharCode(0xe100 + at);
+// `commands`, a list, collects them. Without it they are left out.
+function markedPieces(text, format, commands) {
   const pieces = [], open = { bold: 0, italic: 0, underline: 0, strike: 0 };
   const add = value => { if (value) pieces.push({ text: format === 'VTT' ? decodeEntities(value) : withoutJoiners(value), ...Object.fromEntries(Object.entries(open).map(([key, depth]) => [key, depth > 0])) }); };
   let from = 0;
@@ -92,7 +98,12 @@ function markedPieces(text, format) {
     from = match.index + match[0].length;
     if (/^<br/i.test(match[0])) add('\n');
     // SRT files can hold style blocks of ASS, such as {\an8} or {\i1}.
-    for (const [, key, on] of match[0].startsWith('{') ? match[0].matchAll(/\\([bius])(\d+)/g) : []) open[LOOKS[key]] = Number(on) ? 1 : 0;
+    for (const [, key, on] of match[0].startsWith('{') ? match[0].matchAll(/\\(?:([bius])(\d+)|r(?![a-z]))/g) : []) {
+      if (key) open[LOOKS[key]] = Number(on) ? 1 : 0;
+      else for (const look in open) open[look] = 0;
+    }
+    const command = commands && match[0].startsWith('{') && commandsOf(match[0]);
+    if (command && commands.length < 0x1700) add(stand(commands.push(`{${command}}`) - 1));
     const look = LOOKS[match[2]?.toLowerCase()];
     if (look) open[look] = Math.max(0, open[look] + (match[1] ? -1 : 1));
   }
@@ -111,8 +122,8 @@ function placeOf(cue, { format, ass }) {
   const style = ass.styles.get(cue.style) || ass.styles.get('Default');
   return numpad(cue.raw) || (style?.legacy ? numpad(`\\a${(style.Alignment || '').trim()}`) : Number(style?.Alignment)) || 2;
 }
-function piecesOf(cue, subtitles) {
-  if (subtitles.format !== 'ASS') return markedPieces(cue.text, subtitles.format);
+function piecesOf(cue, subtitles, commands) {
+  if (subtitles.format !== 'ASS') return markedPieces(cue.text, subtitles.format, subtitles.format === 'SRT' ? commands : undefined);
   const { styles } = subtitles.ass;
   return cueLines(cue.raw, styles.get(cue.style) || styles.get('Default'), styles).flatMap((line, i) => [...(i ? [{ text: '\n' }] : []), ...line]);
 }
@@ -179,9 +190,11 @@ function rewriteAss({ lines, cues, comments }, shift, keep) {
 // What the target cannot take over from the texts of the cues.
 function leftBehind({ format, cues }, target) {
   const all = cues.map(cue => cue.raw ?? cue.text).join('\n');
+  const commands = target !== 'ASS' && format !== 'VTT' ? (all.match(/\{[^{}]*\\[^{}]+\}/g) || []).join('') : '';
   return [
-    /<font\s|<c\.|\\(?:\d?c&|fn|fs\d)/i.test(all) && 'colours and fonts',
-    format === 'ASS' && /\\(?:pos|move)\s*\(/.test(all) && 'exact positions',
+    (/<font\s|<c\./i.test(all) || /\\(?:\d?c&|fn|fs\d)/i.test(commands)) && 'colours and fonts',
+    /\\(?:pos|move)\s*\(/.test(commands) && 'exact positions',
+    /\\(?:move|fade?|t)\s*\(|\\[kK][fo]?\d/.test(commands) && 'fades, movement and karaoke timing',
     format === 'VTT' && /<v[.\s]/.test(all) && 'speaker names',
     format === 'ASS' && target !== 'ASS' && /\\p[1-9]/.test(all) && 'drawings',
   ].filter(Boolean);
@@ -210,9 +223,9 @@ export function convertSubtitles(source, { name = '', target, shift = 0 }) {
   }
   let struck = 0; // WebVTT has no tag for it.
   let converted = moved.map(cue => {
-    const place = placeOf(cue, subtitles), pieces = piecesOf(cue, subtitles);
+    const place = placeOf(cue, subtitles), commands = target === 'ASS' ? [] : undefined, pieces = piecesOf(cue, subtitles, commands);
     if (target === 'VTT' && !struck && pieces.some(piece => piece.strike && piece.text.trim())) struck = report.lost.push('strikethrough');
-    return { start: cue.start, end: cue.end, settings: target === 'VTT' ? (place > 6 ? 'line:0' : place > 3 ? 'line:50%' : '') : '', text: writeText(pieces, target, place) };
+    return { start: cue.start, end: cue.end, settings: target === 'VTT' ? (place > 6 ? 'line:0' : place > 3 ? 'line:50%' : '') : '', text: writeText(pieces, target, place).replace(/[\ue100-\uf7ff]/g, char => commands?.[char.charCodeAt(0) - 0xe100] ?? char) };
   });
   // ASS files need not be in the order of time, and drawings leave nothing.
   if (format === 'ASS') {

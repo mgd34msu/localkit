@@ -1,6 +1,6 @@
 import { icon } from './icons.js';
 import { canvasFile, contentOf, makeAutosaver, sameContent, watchedCanvas } from './autosave.js';
-import { canvasWorks, drawFiltered, imageBlob, isOpaque } from './shared/canvas.js';
+import { canvasWorks, drawFiltered, drawSmooth, imageBlob, isOpaque } from './shared/canvas.js';
 import { around, aroundPoints, cutPixels, mixPixels, overlap, pastePixels } from './shared/pixels.js';
 import { PIXEL_BLENDS, blendPixels, psdNotes, readPsdFile, trimPixels, writePsdFile } from './shared/psd.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
@@ -302,7 +302,7 @@ export function mountImageEditor(host) {
   const wholeOf = canvas => ({ x: 0, y: 0, w: canvas.width, h: canvas.height });
   const wholeDocument = () => ({ x: 0, y: 0, w: doc.w, h: doc.h });
   // A copy in another size. By default browsers skip pixels when they make a picture much smaller.
-  const scaled = (image, w, h) => drawn(w, h, (ctx, c) => { ctx.imageSmoothingQuality = 'high'; ctx.drawImage(image, 0, 0, c.width, c.height); });
+  const scaled = (image, w, h) => drawn(w, h, (ctx, c) => drawSmooth(ctx, image, 0, 0, c.width, c.height));
   const tooLarge = (w, h) => w > 16384 || h > 16384 || w * h > 120e6;
 
   // What the history has of a canvas: { pixels, content, area }. `area` is where drawOn() has changed it since then.
@@ -1984,9 +1984,7 @@ export function mountImageEditor(host) {
       const scale = Math.min(1, 16384 / Math.max(width, height), Math.sqrt(most / (width * height)));
       const c = mkCanvas(width * scale, height * scale), ctx = c.getContext('2d');
       if (!canvasWorks(c)) { release(c); continue; }
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(bitmap, 0, 0, c.width, c.height);
-      ctx.imageSmoothingQuality = 'low';
+      drawSmooth(ctx, bitmap, 0, 0, c.width, c.height);
       return c;
     }
     return null;

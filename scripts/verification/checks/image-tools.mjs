@@ -125,8 +125,8 @@ export const checks = [
       let between = 0;
       for (let i = 0; i < edge.length; i += 4) if (edge[i] > 5 && edge[i] < 250) between++;
       assert.ok(between <= 3, `${between} blurred pixels at the edge of the circle`);
-      const uneven = only(await session.runTool('image-crop', { files: file('uneven.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 301"><rect width="700" height="301" fill="#0a0"/></svg>'), x: 0, y: 0, width: 0, height: 0 }));
-      assert.deepEqual([sizeOf(uneven), colorsOf(uneven)(150, 0), colorsOf(uneven)(299, 128)], [[300, 129], [0, 170, 0, 255], [0, 170, 0, 255]]);
+      const uneven = only(await session.runTool('image-crop', { files: file('uneven.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 300.7"><rect width="700" height="300.7" fill="#0a0"/></svg>'), x: 0, y: 0, width: 0, height: 0 }));
+      assert.deepEqual([sizeOf(uneven), colorsOf(uneven)(350, 0), colorsOf(uneven)(699, 300)], [[700, 301], [0, 170, 0, 255], [0, 170, 0, 255]]);
     },
   },
   {

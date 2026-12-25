@@ -9,7 +9,7 @@
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
 import { makeAutosaver, storedAs } from './autosave.js';
-import { canvasOf, imageBlob, isOpaque } from './shared/canvas.js';
+import { canvasOf, drawSmooth, imageBlob, isOpaque } from './shared/canvas.js';
 import { loadProblem } from './shared/loading.js';
 import { pageStamps, paintText, prepareText, styleText, textFonts, textWidth, textWriter } from './shared/page-text.js';
 import { embedPicture, pictureForPDF } from './shared/pdf-image.js';
@@ -1158,7 +1158,7 @@ export function mountPdfStudio(host) {
       }
       const draw = scale => {
         const canvas = canvasOf(bitmap.width * scale, bitmap.height * scale);
-        canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        drawSmooth(canvas.getContext('2d'), bitmap, 0, 0, canvas.width, canvas.height);
         return canvas;
       };
       const longest = Math.max(bitmap.width, bitmap.height), full = draw(1);

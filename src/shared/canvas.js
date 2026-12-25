@@ -29,12 +29,45 @@ export function canvasWorks(canvas) {
   return works;
 }
 
-// drawImage() that keeps fine detail when a picture is made much smaller. By default browsers skip pixels.
+// drawImage() that keeps fine detail when a picture is made much smaller. By default browsers skip pixels, and Firefox and
+// Safari do so with the setting for high quality too. There the picture is halved until less than a factor of 2 is left,
+// because halving uses every pixel. `area` is the same as for drawImage().
 export function drawSmooth(ctx, image, ...area) {
   const before = ctx.imageSmoothingQuality;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(image, ...area);
+  const [wide, high] = sizeOf(image);
+  let from = area.length === 8 ? area.slice(0, 4) : [0, 0, wide, high];
+  const [x, y, width = wide, height = high] = area.length === 8 ? area.slice(4) : area;
+  const { a, b, c, d } = ctx.getTransform(), across = Math.abs(width) * Math.hypot(a, b), down = Math.abs(height) * Math.hypot(c, d);
+  let source = image;
+  while (across && down && (from[2] >= across * 2 || from[3] >= down * 2) && !averages()) {
+    const half = halved(source, from, from[2] >= across * 2, from[3] >= down * 2);
+    if (source !== image) source.width = source.height = 0;
+    source = half;
+    from = [0, 0, half.width, half.height];
+  }
+  if (source === image) ctx.drawImage(image, ...area);
+  else ctx.drawImage(source, ...from, x, y, width, height);
   ctx.imageSmoothingQuality = before;
+}
+const sizeOf = image => [image.videoWidth || image.naturalWidth || image.width, image.videoHeight || image.naturalHeight || image.height];
+// Whether this browser uses every pixel by itself: a white square of 4 × 4 pixels on 16 × 16 gives 16 in one pixel, or 255
+// when only the pixels in the middle count.
+let averaging;
+function averages() {
+  if (averaging !== undefined) return averaging;
+  const large = anyCanvas(16, 16), small = anyCanvas(1, 1).getContext('2d'), ctx = large.getContext('2d');
+  ctx.fillRect(0, 0, 16, 16);
+  ctx.fillStyle = '#fff'; ctx.fillRect(6, 6, 4, 4);
+  small.imageSmoothingQuality = 'high';
+  small.drawImage(large, 0, 0, 1, 1);
+  return averaging = small.getImageData(0, 0, 1, 1).data[0] < 128;
+}
+// A part of a picture in half the width, half the height, or both.
+function halved(image, [x, y, width, height], across, down) {
+  const canvas = anyCanvas(across ? Math.ceil(width / 2) : width, down ? Math.ceil(height / 2) : height);
+  canvas.getContext('2d').drawImage(image, x, y, width, height, 0, 0, canvas.width, canvas.height);
+  return canvas;
 }
 
 // The picture over a plain background, for file formats without transparency.
@@ -100,7 +133,7 @@ export function drawFiltered(ctx, image, filter, area = [0, 0], { repeatEdges = 
     return;
   }
   if (!steps.length) { ctx.drawImage(image, ...area); return; }
-  const imageWidth = image.videoWidth || image.naturalWidth || image.width, imageHeight = image.videoHeight || image.naturalHeight || image.height;
+  const [imageWidth, imageHeight] = sizeOf(image);
   const from = area.length === 8 ? area.slice(0, 4) : [0, 0, imageWidth, imageHeight];
   let [x, y, width = imageWidth, height = imageHeight] = area.length === 8 ? area.slice(4) : area;
   if (width < 0) { x += width; width = -width; }

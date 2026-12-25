@@ -2997,9 +2997,9 @@ function mountColorblind(host) {
     const width = Math.max(1, Math.round(sourceImage.width * scale)), height = Math.max(1, Math.round(sourceImage.height * scale));
     for (const canvas of [original, simulated]) { canvas.width = width; canvas.height = height; }
     const octx = original.getContext('2d', { willReadFrequently: true });
-    octx.drawImage(sourceImage, 0, 0, width, height);
+    drawSmooth(octx, sourceImage, 0, 0, width, height);
     const sctx = simulated.getContext('2d', { willReadFrequently: true });
-    sctx.drawImage(sourceImage, 0, 0, width, height);
+    drawSmooth(sctx, sourceImage, 0, 0, width, height);
     const matrix = matrices[select.value];
     if (matrix) {
       const image = sctx.getImageData(0, 0, width, height);
@@ -3220,7 +3220,7 @@ function mountGifEditor(host) {
       <small>Frame ${i + 1}</small></div>`).join('');
     frames.forEach((frame, i) => {
       const thumb = filmstrip.querySelector(`[data-frame="${i}"] canvas`);
-      thumb.getContext('2d').drawImage(frame.canvas, 0, 0, thumb.width, thumb.height);
+      drawSmooth(thumb.getContext('2d'), frame.canvas, 0, 0, thumb.width, thumb.height);
     });
     filmstrip.querySelectorAll('[data-delay]').forEach(input => input.addEventListener('change', () => {
       const { delay, note } = delayIn(input);

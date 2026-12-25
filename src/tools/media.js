@@ -1,13 +1,13 @@
 import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, basename, clamp, precision } from './schema.js';
-import { canvasOf, imageOf, imageBlob, imageCanvas } from './images.js';
+import { canvasOf, imageOf, imageBlob } from './images.js';
 import { packageFiles } from './files.js';
 import { audioArgs, audioTypes, canCopy, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, keepOff, lengthFrom, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, segmentRates, stopped, tempoFilter, tracksOf, videoArgs, videoTypes } from '../shared/media.js';
-import { decodeText, encodingNote } from '../shared/decode.js';
+import { encodingNote } from '../shared/decode.js';
 import { contentFormat, isAnimated, isPicture, pictureFormat, pictureOf } from '../shared/pictures.js';
 import { flattenLayers, psdNotes, readPsdFile } from '../shared/psd.js';
 import { bareVtt, convertSubtitles, hasStyleBlocks, readSubtitles } from '../shared/subtitle-files.js';
 import { channelWeights, decodeSound, levels, loudness, pauses, wavFile } from '../shared/sound.js';
-import { bareBraces, burnSubtitles, engineAss, engineText, plainBraces, subtitleText, withoutJoiners } from '../shared/subtitles.js';
+import { bareBraces, burnSubtitles, engineAss, engineText, plainBraces, readSubtitleText, subtitleEncodings, withoutJoiners } from '../shared/subtitles.js';
 import { drawSmooth } from '../shared/canvas.js';
 import { gifColors, hasClearPixels, readGif, softShare, solidOnWhite } from '../shared/gif.js';
 
@@ -185,13 +185,14 @@ tools['gif-frames'] = tool('Extract rendered frames from an animated GIF.', [fil
   }
   return { stats: { Frames: outputs.length }, files: [await packageFiles(outputs, 'gif-frames')], ...(cut ? { note: 'This GIF file ends too early, so frames or parts of the last one can be missing.' } : {}) };
 });
-for (const id of ['gif-maker', 'gif-maker-media']) tools[id] = tool('Combine local images into an animated GIF.', [image, integer('width', 'Width (px)', 480, 16, 1600), integer('delay', 'Milliseconds per frame', 270, 20, 60000), toggle('loop', 'Repeat animation', true)], async ({ files, width, delay, loop }, { progress }) => {
+for (const id of ['gif-maker', 'gif-maker-media']) tools[id] = tool('Combine local images into an animated GIF.', [image, integer('width', 'Width (px)', 480, 16, 1600), integer('delay', 'Milliseconds per frame', 270, 20, 60000), toggle('loop', 'Repeat animation', true)], async ({ files, width, delay, loop }, { signal, progress }) => {
   requireFile(files, 'image');
   const module = await import('gifenc');
   const { GIFEncoder, quantize, applyPalette } = module.default || module;
   const encoder = GIFEncoder(), frames = [];
   let height, soft = false;
   for (const [index, file] of files.entries()) {
+    if (signal?.aborted) throw stopped();
     const source = await imageOf(file).catch(error => { throw new Error(`${file.name}: ${error.message}`); });
     try {
       height ??= Math.max(1, Math.round(width * source.height / source.width));
@@ -352,13 +353,15 @@ for (const [id, description] of Object.entries({
   'webcam-photo': 'Capture a still image from the camera.',
 })) tools[id] = tool(description, [], null, { widget: id });
 
-tools['subtitle-studio'] = tool('Convert subtitles between SRT, VTT, and ASS, and shift all timings.', [files('.srt,.vtt,.ass', false, 'Choose a subtitle file'), choice('target', 'Convert to', ['SRT', 'VTT', 'ASS']), dec('shift', 'Shift all timings (seconds)', 0, -3600, 3600)], async ({ files, target, shift }) => {
+const encodingField = choice('encoding', 'Text encoding of subtitle files that are not UTF-8', subtitleEncodings);
+const encodingHint = read => { const note = encodingNote(read); return note + (note && read.encoding === 'windows-1252' ? ' If letters are wrong, choose the text encoding of the file and run the tool again.' : ''); };
+tools['subtitle-studio'] = tool('Convert subtitles between SRT, VTT, and ASS, and shift all timings.', [files('.srt,.vtt,.ass', false, 'Choose a subtitle file'), choice('target', 'Convert to', ['SRT', 'VTT', 'ASS']), dec('shift', 'Shift all timings (seconds)', 0, -3600, 3600), encodingField], async ({ files, target, shift, encoding }) => {
   const file = requireFile(files, 'subtitle file');
-  const source = decodeText(await bytesOf(file)), ms = Math.round(Number(shift) * 1000);
+  const source = readSubtitleText(await bytesOf(file), encoding), ms = Math.round(Number(shift) * 1000);
   const { text, count, dropped, unread, lost } = convertSubtitles(source.text, { name: file.name, target, shift: ms });
   const cues = number => `${number} cue${number > 1 ? 's' : ''}`;
   const note = [
-    encodingNote(source),
+    encodingHint(source),
     dropped && `Left out ${cues(dropped)} that would end before the start of the video.`,
     unread && `Left out ${cues(unread)} whose times could not be read.`,
     lost.length && `Not carried over to ${target}: ${lost.join(', ')}.`,
@@ -383,13 +386,14 @@ async function trackText(job, stream, name = job.names[0]) {
 // the codec for it, with `missing`, the number of cues that the engine does not find in it. `given` is the name of a file
 // that the user chose. The engine writes no signs such as < into WebM as text, so WebVTT is made here and copied.
 async function storeSubtitles(job, source, format, name, given = '') {
-  const { format: from, cues } = readSubtitles(source, given);
+  const { format: from, cues, unread } = readSubtitles(source, given);
   const target = !cues.length ? from : format === 'WebM' ? 'VTT' : format === 'MP4' && from === 'VTT' ? 'SRT' : from;
-  const text = target === from ? source : convertSubtitles(source, { name: given, target }).text, file = `${name}.${target.toLowerCase()}`;
+  // The engine adds a cue whose times it cannot read to the text of the one before.
+  const text = target === from && !(cues.length && unread) ? source : convertSubtitles(source, { name: given, target }).text, file = `${name}.${target.toLowerCase()}`;
   const own = !cues.length ? text : target === 'VTT' ? bareVtt(text) : target === 'ASS' ? engineAss(text) : text;
   await job.ffmpeg.writeFile(file, new TextEncoder().encode(target !== 'ASS' ? engineText(own) : format === 'MP4' ? bareBraces(own) : own), { signal: job.signal });
-  const found = (await job.cueTimes(file)).length;
-  if (!found) throw new Error('No subtitle cues were found in this file. Choose an SRT, VTT or ASS file with cues and their times.');
+  const found = (await job.cueTimes(file).catch(error => { if (job.signal?.aborted) throw error; return []; })).length;
+  if (!found) throw new Error('No subtitle cues were found in the subtitle file. Choose an SRT, VTT or ASS file with cues and their times.');
   // The engine takes a cue that is there twice only once.
   const missing = Math.max(0, new Set(cues.filter(cue => cue.end > cue.start && cue.text.trim()).map(cue => [cue.start, cue.end, cue.text].join())).size - found);
   return { file, codec: format === 'WebM' && target === 'VTT' ? 'copy' : subtitleCodec(format), missing };
@@ -428,7 +432,7 @@ const leftOut = (format, parts, notes = []) => {
 const styleNote = (source, name) => hasStyleBlocks(source, name) && 'The colors and places that this WebVTT file sets in STYLE and REGION blocks were left out.';
 const cueNote = count => count > 0 && `Left out ${count} cue${count > 1 ? 's' : ''} whose times could not be read.`;
 const subtitleFile = files('.srt,.vtt,.ass', false, 'Choose subtitle file', 'subs');
-tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectable track.', [video, subtitleFile, videoFormat], (values, context) => engineTask(values.files, async job => {
+tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectable track.', [video, subtitleFile, videoFormat, encodingField], (values, context) => engineTask(values.files, async job => {
   const subtitle = requireFile(values.subs, 'subtitle file');
   const { format } = values, output = 'output.' + format.toLowerCase();
   const info = await job.probe();
@@ -447,7 +451,7 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
     inputs.push(file);
     subtitles.push({ map: inputs.length + ':0', codec, stream, names: namesOf(stream.tags, track) });
   }
-  const source = subtitleText(await bytesOf(subtitle)), added = await storeSubtitles(job, source, format, 'subs', subtitle.name);
+  const read = readSubtitleText(await bytesOf(subtitle), values.encoding), source = read.text, added = await storeSubtitles(job, source, format, 'subs', subtitle.name);
   inputs.push(added.file);
   subtitles.push({ map: inputs.length + ':0', codec: added.codec });
   const covers = await coverArgs(job, info, format, { first: tracks.video.length, attached: info.streams.filter(stream => stream.codec_type === 'attachment').length });
@@ -463,16 +467,16 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   const bytes = await keepOff(job, output, await job.result(output, { video: true }), [...tracks.video, ...tracks.audio, ...subtitles.map(({ stream }) => stream)]);
   const count = tracksOf(await job.probe(output)).subtitle.length;
   if (count !== kept.length + 1) throw new Error('The subtitle track could not be stored in this file. Choose MKV as the output format.');
-  return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [lost && `${lost} subtitle track${lost > 1 ? 's' : ''} stored as pictures`, covers.lost && coverName(covers.lost)], [styleNote(source, subtitle.name), cueNote(added.missing + readSubtitles(source, subtitle.name).unread)]) };
+  return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [lost && `${lost} subtitle track${lost > 1 ? 's' : ''} stored as pictures`, covers.lost && coverName(covers.lost)], [encodingHint(read), styleNote(source, subtitle.name), cueNote(added.missing + readSubtitles(source, subtitle.name).unread)]) };
 }, context));
-tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes the picture).', [video, subtitleFile, videoFormat], (values, context) => engineTask(values.files, async job => {
-  const subtitle = requireFile(values.subs, 'subtitle file'), source = subtitleText(await bytesOf(subtitle));
+tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes the picture).', [video, subtitleFile, videoFormat, encodingField], (values, context) => engineTask(values.files, async job => {
+  const subtitle = requireFile(values.subs, 'subtitle file'), read = readSubtitleText(await bytesOf(subtitle), values.encoding), source = read.text;
   const info = await job.probe();
   needTrack(info, 'video');
   const filters = [];
-  for (const [i, picture] of tracksOf(info).video.entries()) filters.push(await burnSubtitles(job, subtitle, { ...pictureSize(picture), name: 'cue' + i }));
+  for (const [i, picture] of tracksOf(info).video.entries()) filters.push(await burnSubtitles(job, subtitle, { ...pictureSize(picture), name: 'cue' + i, encoding: values.encoding }));
   const { bytes, left } = await filterVideo(job, filters, values.format, 'output.' + values.format.toLowerCase());
-  return { files: [download(basename(values.files[0].name) + '-subtitled.' + values.format.toLowerCase(), bytes, videoTypes[values.format])], ...leftOut(values.format, [left], [styleNote(source, subtitle.name), cueNote(readSubtitles(source, subtitle.name).unread)]) };
+  return { files: [download(basename(values.files[0].name) + '-subtitled.' + values.format.toLowerCase(), bytes, videoTypes[values.format])], ...leftOut(values.format, [left], [encodingHint(read), styleNote(source, subtitle.name), cueNote(readSubtitles(source, subtitle.name).unread)]) };
 }, context));
 tools['chapter-editor'] = tool('Embed chapters into a media file, or list the chapters already inside.', [files('video/*,audio/*,.mkv,.mov,.m4a,.mp4', false, 'Choose media'), choice('mode', 'Mode', ['Embed chapters', 'List chapters']), text('chapters', 'Chapters as HH:MM:SS Title per line', '00:00:00 Intro\n00:02:30 Main part\n00:05:00 Outro')], (values, context) => engineTask(values.files, async job => {
   const name = job.names[0];
@@ -693,6 +697,7 @@ tools['filmstrip-sheet'] = tool('Tile frames sampled across a video into one con
   return { canvas, stats: { Frames: frameList.length, Duration: Math.round(duration) + ' s' }, files: [download(basename(values.files[0].name) + '-filmstrip.png', blob, 'image/png')] };
 }, context));
 tools['scene-detector'] = tool('List timestamps where the picture cuts (scene changes).', [video, dec('threshold', 'Scene threshold (0-1)', 0.4, 0.01, 1)], (values, context) => engineTask(values.files, async job => {
+  needTrack(await job.probe(), 'video');
   const times = [];
   const handler = ({ message }) => {
     const match = String(message).match(/pts_time:([\d.]+)/);
@@ -765,6 +770,7 @@ for (const [id, description, filterOf] of [
   }, context));
 }
 tools['video-to-webp'] = tool('Convert a video clip to a looping animated WebP.', [video, dec('fps', 'Frames per second', 12, 1, 30), integer('width', 'Width (px)', 480, 16, 1920), integer('quality', 'Quality (0-100)', 80, 1, 100)], (values, context) => engineTask(values.files, async job => {
+  needTrack(await job.probe(), 'video');
   await job.exec(['-i', job.names[0], '-vf', `fps=${values.fps},scale=${values.width}:-2`, '-c:v', 'libwebp', '-quality', String(values.quality), '-loop', '0', 'output.webp']);
   const bytes = await job.ffmpeg.readFile('output.webp');
   return { files: [download(basename(values.files[0].name) + '.webp', bytes, 'image/webp')] };
@@ -945,7 +951,7 @@ tools['deshake'] = tool('Stabilize a shaky video with the ffmpeg deshake filter.
   const source = requireFile(files, 'video file');
   return engineTask([source], async job => {
     const { bytes, left } = await filterVideo(job, `deshake=rx=${block}:ry=${block}`, 'MP4', 'output.mp4');
-    return { stats: { 'Block size': block }, files: [download(basename(source.name).replace(/\.[^.]+$/, '') + '-stable.mp4', bytes, 'video/mp4')], ...(left ? { note: `MP4 cannot hold ${left} of this file, so that part was left out.` } : {}) };
+    return { stats: { 'Block size': block }, files: [download(basename(source.name) + '-stable.mp4', bytes, 'video/mp4')], ...(left ? { note: `MP4 cannot hold ${left} of this file, so that part was left out.` } : {}) };
   }, context);
 });
 tools['timelapse'] = tool('Turn a sequence of photos into a timelapse MP4, frames ordered by filename.', [image, dec('fps', 'Frames per second', 5, 1, 120)], async ({ files, fps }, context) => {
@@ -955,6 +961,7 @@ tools['timelapse'] = tool('Turn a sequence of photos into a timelapse MP4, frame
     const pngs = [];
     let width, height;
     for (const file of list) {
+      if (job.signal?.aborted) throw stopped();
       const img = await imageOf(file);
       try {
         width ??= img.width; height ??= img.height;
