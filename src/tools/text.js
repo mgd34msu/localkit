@@ -109,8 +109,9 @@ const transforms = {
   'extract-phone-numbers': ['Collect phone numbers from text.', async value => { await needExtract(); return values(findPhones(value)).join('\n'); }, 'Phone numbers'],
   'markdown-link-extractor': ['Collect link text and destinations from Markdown.', async value => { await needExtract(); return markdownLinks(value).map(({ label, url }) => `${label}\t${url}`).join('\n'); }, 'Links'],
 };
-// What a tool that looks for something shows when there is none of it. `plural` names it, as in "Email addresses".
-const nothingFound = plural => ({ stats: { [plural + ' found']: 0 }, text: `No ${/^[A-Z]{2}/.test(plural) ? plural : plural.toLowerCase()} were found.` });
+// What a tool that looks for something shows when there is none of it. `plural` names it, as in "Email addresses". The
+// sentence is a note, because the text goes on to the next step of a recipe.
+const nothingFound = plural => ({ stats: { [plural + ' found']: 0 }, text: '', note: `No ${/^[A-Z]{2}/.test(plural) ? plural : plural.toLowerCase()} were found.` });
 for (const [id, [description, run, plural]] of Object.entries(transforms)) {
   tools[id] = tool(description, [input], plural ? async ({ input }) => await run(input) || nothingFound(plural) : ({ input }) => run(input), { live: id !== 'shuffle-lines' });
 }
@@ -214,11 +215,16 @@ const withSettingsNote = async (source, result) => {
   const note = await frontmatterNote(source);
   return note ? { ...(typeof result === 'string' ? { text: result } : result), note: [note, result.note].filter(Boolean).join(' ') } : result;
 };
-// The text of the main heading of a page, without the signs of Markdown. Only a page without <h1> uses another heading.
+// The text of the main heading of a page, without the signs of Markdown. Only a page without <h1> uses another heading, and
+// only one without any heading of its own uses those in quotes and lists.
 function headingText(html) {
-  const headings = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('h1, h2, h3, h4, h5, h6')].map(({ localName, textContent }) => ({ localName, text: textContent.replace(/\s+/g, ' ').trim() })).filter(({ text }) => text);
-  return (headings.find(({ localName }) => localName === 'h1') ?? headings[0])?.text ?? '';
+  const page = new DOMParser().parseFromString(html, 'text/html');
+  page.querySelectorAll('br').forEach(node => node.replaceWith(' '));
+  const headings = [...page.querySelectorAll('h1, h2, h3, h4, h5, h6')].map(node => ({ main: node.localName === 'h1', inside: Boolean(node.closest('blockquote, li')), text: node.textContent.replace(/\s+/g, ' ').trim() })).filter(({ text }) => text);
+  const own = headings.filter(({ inside }) => !inside), usable = own.length ? own : headings;
+  return (usable.find(({ main }) => main) ?? usable[0])?.text ?? '';
 }
+const settingsTitle = data => typeof data?.title === 'string' ? data.title.trim() : '';
 const markdownFields = [text('input', 'Markdown', '# Hello\n\nWrite **Markdown** here.'), files('.md,.markdown,.txt', false, 'Open Markdown file')];
 for (const [id, about] of Object.entries({
   'markdown-editor': 'Write Markdown or open an .md file, see it rendered while you type, and save it as an HTML page.',
@@ -229,7 +235,7 @@ for (const [id, about] of Object.entries({
     await Promise.all([needRender(), needDocx()]);
     const [exported, html] = await Promise.all([exportMarkdown(source), showMarkdown(source)]);
     const [data] = await splitFrontmatter(source);
-    const titleText = (typeof data?.title === 'string' && data.title.trim()) || headingText(exported) || (files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') : 'LocalKit document');
+    const titleText = settingsTitle(data) || headingText(exported) || (files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') : 'LocalKit document');
     const standalone = '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>' + xmlText(titleText) + '</title>\n<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#17201a;background:#fdfefb}h1,h2,h3{line-height:1.25}code{background:#eef1ea;padding:.15em .35em;border-radius:4px}pre{background:#101512;color:#e8f2e4;padding:14px 16px;border-radius:8px;overflow:auto}pre code{background:none;padding:0;color:inherit}table{border-collapse:collapse}td,th{border:1px solid #ccd4c6;padding:6px 10px}blockquote{border-left:4px solid #b9c9ae;margin-left:0;padding-left:14px;color:#43503f}img{max-width:100%}a{color:#2f5d3a}</style>\n</head>\n<body>\n' + exported + '\n</body>\n</html>\n';
     return withSettingsNote(source, { html, ...(id === 'markdown-to-html' ? { text: exported } : {}), files: [download(files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') + '.html' : 'document.html', standalone, 'text/html')] });
   }), { live: true });
@@ -569,7 +575,8 @@ tools['markdown-frontmatter'] = tool('Add, replace, or remove YAML frontmatter i
 tools['html-article-extractor'] = tool('Extract the main article from a saved HTML page as Markdown.', [text('input', 'HTML', '<article><h1>Lab notes</h1><p>LocalKit runs offline.</p><p>Files stay on the device.</p></article><footer>Copyright</footer>'), files('.html,.htm', false, 'Open saved HTML file')], withFileText(async ({ input }) => {
   await needRender();
   const doc = new DOMParser().parseFromString(input, 'text/html');
-  doc.querySelectorAll('script, style, nav, footer, aside, iframe, noscript, svg, button, input, select, textarea, datalist').forEach(node => node.remove());
+  // The checkboxes of a list say which of its tasks are done.
+  doc.querySelectorAll('script, style, nav, footer, aside, iframe, noscript, svg, button, input:not(li input[type=checkbox i]), select, textarea, datalist').forEach(node => node.remove());
   // Some sites wrap the whole page in one form. Search, comment and sign-up forms are not part of the article.
   const length = node => node.textContent.trim().length;
   for (const form of doc.querySelectorAll('form')) {
@@ -681,7 +688,7 @@ tools['markdown-slides'] = tool('Turn Markdown sections into a self-contained HT
   const [data, body] = await splitFrontmatter(input);
   const slides = await exportMarkdownParts(slideSections(body));
   if (!slides.length) throw new Error('Enter some Markdown for the slides.');
-  const title = (typeof data?.title === 'string' && data.title) || headingText(slides.join('\n')) || 'Slides';
+  const title = settingsTitle(data) || headingText(slides.join('\n')) || 'Slides';
   const footerNote = (footerText || '').trim() ? `<div class="footer">${xmlText(footerText.trim())}</div>` : '';
   const deck = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${xmlText(title)}</title><style>body{font-family:system-ui,sans-serif;margin:0;background:#101512;background:linear-gradient(135deg,#101512 55%,${accentValue}38);color:#eef2e9;min-height:100vh}body>.slide{display:none;min-height:100vh;box-sizing:border-box;padding:10vh 10vw}body>.slide.active{display:block}.inner{max-width:920px;margin:0 auto}h1{font-size:3.2rem;line-height:1.1;margin:.2em 0 .5em}h2{color:${accentValue};font-size:2.2rem}p,li{font-size:1.25rem;line-height:1.6}code{background:#232a24;padding:.15em .35em;border-radius:4px}pre{background:#0a0d0a;padding:16px 18px;border-radius:10px;overflow:auto}pre code{background:none;padding:0}table{border-collapse:collapse;font-size:1.05rem}td,th{border:1px solid #3a443a;padding:8px 12px}blockquote{border-left:4px solid ${accentValue};margin-left:0;padding-left:16px;color:#c8d4bd}img{max-width:100%}a{color:${accentValue}}body>nav{position:fixed;bottom:16px;right:20px;display:flex;gap:.4em;align-items:center}button{font-size:1rem;padding:.5em 1em;border-radius:8px;border:1px solid #3a443a;background:#1d2320;color:#fff;cursor:pointer}button:hover{background:${accentValue}}body>nav>span{opacity:.75;font-size:.95rem;margin-right:.4em}body>.progress{position:fixed;top:0;left:0;height:4px;background:${accentValue};width:0}body>.footer{position:fixed;left:20px;bottom:20px;opacity:.65;font-size:.9rem}</style></head><body><div class="progress"></div>\n${slides.map((slide, i) => `<section class="slide${i === 0 ? ' active' : ''}"><div class="inner">${slide}</div></section>`).join('\n')}\n${footerNote}<nav><span></span><button onclick="step(-1)">Prev</button><button onclick="step(1)">Next</button></nav><script>let current=0;const all=[...document.querySelectorAll('body>.slide')];const counter=document.querySelector('body>nav>span'),bar=document.querySelector('body>.progress');function show(){counter.textContent=(current+1)+' / '+all.length;bar.style.width=((current+1)/all.length*100)+'%'}function step(d){all[current].classList.remove('active');current=Math.max(0,Math.min(all.length-1,current+d));all[current].classList.add('active');show()}show();addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key===' '&&!e.target.closest('button,a,summary'))step(1);if(e.key==='ArrowLeft')step(-1)});function find(){const id=decodeURIComponent(location.hash.slice(1)),to=id?document.getElementById(id):null,i=all.findIndex(s=>s.contains(to));if(i>=0){step(i-current);to.scrollIntoView()}}addEventListener('hashchange',find);find()</script></body></html>\n`;
   return withSettingsNote(input, { text: deck, files: [download('slides.html', deck, 'text/html')], stats: { Slides: slides.length } });
@@ -703,21 +710,49 @@ const fractionSigns = { '½': 1 / 2, '⅓': 1 / 3, '⅔': 2 / 3, '¼': 1 / 4, '�
 const sign = `[${Object.keys(fractionSigns).join('')}]`;
 // What stands between a whole number and its fraction, as in "1 and 1/2".
 const fractionJoint = '\\s*[&+]\\s*|\\s+(?:and|und|et|y|e)\\s+';
+// "1 and a half"
+const andPart = '\\s+and\\s+a\\s+(?:half|third|quarter)(?!\\p{L})', spokenParts = { half: 1 / 2, third: 1 / 3, quarter: 1 / 4 };
 // "1 1/2", "1-1/2", "1 & 1/2", "1½", "3/4", "½", "1,000", "1.5", "1,5", ".5" and "12".
-const amount = `(?:\\d+(?:${fractionJoint}|\\s+|-)\\d+[/⁄]\\d+|\\d+(?:${fractionJoint}|\\s*)${sign}|\\d+[/⁄]\\d+|${sign}|[1-9]\\d{0,2}(?:(?:,\\d{3})+(?:\\.\\d+)?|(?:[\\u00a0\\u2009\\u202f]\\d{3}| 000)+(?![\\d]))|\\d*\\.\\d+|\\d+,\\d+|\\d+)`;
+const amount = `(?:\\d+${andPart}|\\d+(?:${fractionJoint}|\\s+|-)\\d+[/⁄]\\d+|\\d+(?:${fractionJoint}|\\s*)${sign}|\\d+[/⁄]\\d+|${sign}|[1-9]\\d{0,2}(?:(?:,\\d{3})+(?:\\.\\d+)?|(?:[\\u00a0\\u2009\\u202f]\\d{3}| 000)+(?![\\d]))|\\d*\\.\\d+|\\d+,\\d+|\\d+)`;
 // Units that may follow without a space, as in "200g". Temperatures, percentages and sizes of pans are not amounts.
 const unitWord = '(?:kg|kilos?|kilograms?|mg|milligrams?|g|gr|grams?|lbs?|pounds?|oz|ounces?|fl\\.? ?oz|ml|millilit(?:er|re)s?|cl|centilit(?:er|re)s?|dl|decilit(?:er|re)s?|l|lit(?:er|re)s?|tsps?|teaspoons?|tbsps?|tbs|tablespoons?|cups?|c|pts?|pints?|qts?|quarts?|gal|gallons?|sticks?|el|tl|г|гр|кг|мг|мл|л|шт)(?![\\p{L}\\p{N}])';
+// Times, temperatures and sizes, which stay the same when more is cooked. "2 minute steaks" and "2 day-old rolls" are amounts, and so is "20 dag".
+const timeWord = 'mins?|minut(?:e|es|en|os?|i)(?!\\s+steaks?(?!\\p{L}))|h(?:\\d{1,2})?|hrs?|hours?|std|stunden?|heures?|horas?|or[ae]|uur|uren|secs?|seconds?|sek|sekunden?|secondes?|segundos?|second[oi]|days?|nights?|weeks?|tagen?|wochen?|jours?|semaines?|d[ií]as?|semanas?|giorn[oi]|dagen|months?|years?|monat(?:en?)?|jahren?|mois|mes(?:es|[ei])?|maand(?:en)?|мин|минут[аы]?|час(?:а|ов)?|сек|секунд[аы]?|день|дн(?:я|ей)|месяц(?:а|ев)?';
+// "350 F", but not "2 c", which are cups
+const degrees = '(?:deg(?:rees?|\\.)?|grad|degr[ée]s|graden|grados?|gradi|graus?|градус(?:а|ов)?|(?<=(?<![\\d.,/⁄])[1-9]\\d{1,2}\\s?)f|(?<=(?<![\\d.,/⁄])(?:[6-9]\\d|[1-3]\\d\\d)\\s?)c)';
+const pan = '(?:(?:sauce|frying )?pan|tin|tray|skillet|mou?ld|casserole|ramekin|(?:baking|cookie) sheet|dish(?=es))(?:e?s)?|dish';
+const sizeWord = `inch(?:es)?|in\\.|in(?=\\s+(?:round|square|deep|cake|pie|tart|loaf|baking|spring|pan|tin|dish|skillet|piece)|(?:\\s+[\\p{L}-]+){0,2}\\s+(?:${pan})(?!\\p{L})|\\s*(?:[x×-]|(?:by|to|or)\\s)\\s*\\d|\\s*\\(\\s*\\d)|cm|mm|(?:centi|milli)met(?:er|re)s?|zoll|pouces?|pulgadas?|pollic[ei]|см|мм`;
+const wordEnd = '(?![\\p{L}\\p{M}\\p{N}]|[- ]old(?!\\p{L}))';
+// An inch sign, and not the start of a quoted word as in 2 "large" eggs
+const quoted = '(?!(?:x|by|to|or)\\s?\\d)[\\p{L}\\p{N}].*';
+const inchSign = `["″”](?!${quoted}["″”])|''(?!${quoted}'')`;
+const wideTime = '分(?:钟|鐘|間)?(?!の)|小时|小時|時間|秒|[个個か]月|ヶ月|분(?!의)|시간|개월|นาที|ชั่วโมง|[°º℃℉度도]|องศา', wideSize = '厘米|公分|センチ';
+const size = `(?:-?(?:${sizeWord})${wordEnd}|${inchSign}|${wideSize})`;
+// In "2x eggs" the x belongs to the number, in "9x13" it does not.
 const unit = `(?:${unitWord}|x(?![\\p{L}\\p{N}]| ?\\d)|(?=[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\p{Script=Thai}]))`;
-// Times and sizes, which stay the same when more is cooked. "2 minute steaks" and "2 day-old rolls" are amounts, and so is "20 dag".
-const timeWord = 'mins?|minut(?:e|es|en|os?|i)(?!\\s+steaks?(?!\\p{L}))|h(?:\\d{1,2})?|hrs?|hours?|std|stunden?|heures?|horas?|or[ae]|uur|uren|secs?|seconds?|sek|sekunden?|secondes?|segundos?|second[oi]|days?|nights?|weeks?|tagen?|wochen?|jours?|semaines?|d[ií]as?|semanas?|giorn[oi]|dagen|мин|минут[аы]?|час(?:а|ов)?|сек|секунд[аы]?|день|дн(?:я|ей)';
-const sizeWord = 'inch(?:es)?|in\\.|in(?=\\s+(?:round|square|deep|cake|pie|tart|loaf|baking|spring|pan|tin|dish|skillet|piece))|cm|mm|(?:centi|milli)met(?:er|re)s?|zoll|pouces?|pulgadas?|pollic[ei]|см|мм';
-const wideTimeOrSize = '分(?:钟|鐘|間)?(?!の)|小时|小時|時間|秒|厘米|公分|センチ|분(?!의)|시간|นาที|ชั่วโมง';
+// The x in "2x400g cans" and "2x20cm tins"
+const piecesOf = `x(?=\\s?${amount}(?:[\\s-]?${unitWord}|\\s?${size}))`;
 // What stands between the two amounts of a range.
 const rangeJoint = '\\s*(?:[-‒–—―~〜]|(?:to|or|oder|ou|o|bis|à|a\\u0300)(?![\\p{L}]))\\s*|\\s+a\\s+';
 const lineStart = '^(\\s*(?:[-*•‣▪◦]\\s+)?)';
-// Also a range and the sides of a pan: "10 to 12 minutes", "20 x 30 cm"
-const timeOrSizeLine = once(() => new RegExp(`${lineStart}${amount}(?:(?:${rangeJoint}|\\s?[x×]\\s?)${amount})*\\s?(?:-?(?:${timeWord}|${sizeWord})(?![\\p{L}\\p{M}\\p{N}]|[- ]old(?!\\p{L}))|["″”]|''|${wideTimeOrSize})`, 'iu'));
-const amountLine = once(() => new RegExp(`${lineStart}(${amount})(?:(${rangeJoint})(${amount}))?(?=$|\\s(?!\\s*[%°])|\\(|;|\\+(?=\\s|$)|,(?!\\d)|${unit})(.*)$`, 'iu'));
+// Also a range: "10 to 12 minutes"
+const timeOrSizeLine = once(() => new RegExp(`${lineStart}${amount}(?:(?:(?:${rangeJoint}|\\s?[x×]\\s?)${amount})*\\s?(?:-?(?:${timeWord}|${degrees})${wordEnd}|${wideTime})|(?:(?:${rangeJoint})${amount})*\\s?${size})`, 'iu'));
+// The sides of a pan, as in "20 x 30 cm dish", or a number of pieces and their size, as in "4 x 25 cm tortillas"
+const sideJoint = '\\s?[x×]\\s?|[\\s-]+by[\\s-]+';
+const sidesLine = once(() => new RegExp(`${lineStart}(${amount})(?:(?:${rangeJoint})${amount})*(?:${sideJoint})(${amount})(?:(?:${rangeJoint}|${sideJoint})${amount})*(?:\\s?(${size}))?(.*)$`, 'iu'));
+const panName = once(() => new RegExp(`(?<![\\p{L}-])(?:(${pan})|(\\p{L}*(?:form|blech|vorm)(?:en?|er)?|(?:moule|plat|plaque|molde|bandeja|fuente)s?|tegli[ae]|stamp[oi]|форм[аыу]|противень)|(?:cake|loaf|rectangle|square)(?=\\P{L}*$))(?![\\p{L}-])`, 'iu'));
+const unitStart = once(() => new RegExp(`^[\\s-]?${unitWord}`, 'iu'));
+function panSides(line) {
+  const [, , first, second, unit = '', rest] = line.match(sidesLine()) ?? [];
+  if (!first || !unit && unitStart().test(rest)) return false;
+  const name = rest.replace(/\([^()]*\)/g, ' ').match(/^[^,;]*/)[0], known = name.match(panName());
+  if (!known && /[\p{L}\p{N}]/u.test(name)) return false;
+  const inches = unit ? /in|["″”']|zoll|pouce|pulg|poll/i.test(unit) : parseAmount(second) < 20;
+  const [side, other] = [first, second].map(token => parseAmount(token) * (inches ? 2.54 : /^-?(?:mm|milli|мм)/i.test(unit) ? .1 : 1));
+  // Nobody bakes in a pan with a side below 10 cm. "6 x 15 cm tins" and "12 x 8 cm tins" are numbers of small ones.
+  return side >= 20 || side >= 10 && (!/s$/i.test(known?.[1] ?? '') || !inches && other >= side);
+}
+const amountLine = once(() => new RegExp(`${lineStart}(${amount})(?:(${rangeJoint})(${amount}))?(?=$|\\s(?!\\s*[%°])|\\(|;|\\+(?=\\s|$)|,(?!\\d)|${unit}|${piecesOf})(.*)$`, 'iu'));
 // A range that repeats the unit, as in "200 g to 250 g". The first unit is part of what stands between the amounts.
 const unitRangeLine = once(() => new RegExp(`${lineStart}(${amount})(\\s?${unitWord}\\.?(?:${rangeJoint}))(${amount})(?=\\s?${unitWord})(.*)$`, 'iu'));
 // A range with the unit behind its first number only, as in "1 cup to 2", or with a thing behind both, as in "1 egg to 2 eggs".
@@ -736,10 +771,12 @@ function sameThing(before, after) {
   });
 }
 // What follows shows that only a part of an amount was read: a fraction, as in "1 1/2-pound", or the end of a range.
-const cutShort = once(() => new RegExp(`^(?:\\s*[/⁄]\\s*\\d|\\s*(?:(?:${fractionJoint})\\s*|-\\s*)?(?:\\d+\\s*[/⁄]\\s*\\d|${sign})|(?:${rangeJoint})[\\s-]*(?:\\d|${sign}))`, 'iu'));
+const cutShort = once(() => new RegExp(`^(?:\\s*[/⁄]\\s*\\d|\\s*(?:(?:${fractionJoint})\\s*|-\\s*)?(?:\\d+\\s*[/⁄]\\s*\\d|${sign})|${andPart}|(?:${rangeJoint})[\\s-]*(?:\\d|${sign}))`, 'iu'));
 const laterAmount = once(() => new RegExp(`(?<![\\p{L}\\p{N}])(?:${amount})\\s?${unit}`, 'iu'));
 function parseAmount(token) {
-  let match = token.match(new RegExp(`^(\\d*)(?:${fractionJoint}|\\s*)(${sign})$`, 'iu'));
+  let match = token.match(new RegExp(`^(\\d+)${andPart}$`, 'iu'));
+  if (match) return Number(match[1]) + spokenParts[token.match(/\p{L}+$/u)[0].toLowerCase()];
+  match = token.match(new RegExp(`^(\\d*)(?:${fractionJoint}|\\s*)(${sign})$`, 'iu'));
   if (match) return Number(match[1]) + fractionSigns[match[2]];
   match = token.match(new RegExp(`^(?:(\\d+)(${fractionJoint}|\\s+|-))?(\\d+)[/⁄](\\d+)$`, 'iu'));
   if (match) {
@@ -786,7 +823,7 @@ tools['recipe-scaler'] = tool('Scale ingredient quantities in a recipe by a fact
   let scaled = 0;
   const skipped = [], fixed = [], partly = [];
   const out = lines(recipe).map(line => {
-    if (timeOrSizeLine().test(line)) { fixed.push(line.trim()); return line; }
+    if (timeOrSizeLine().test(line) || panSides(line)) { fixed.push(line.trim()); return line; }
     let match = line.match(unitRangeLine()) ?? line.match(openRangeLine);
     if (!match) {
       const [, start, first, joint, thing, second, rest] = line.match(thingRangeLine) ?? [];
@@ -808,7 +845,7 @@ tools['recipe-scaler'] = tool('Scale ingredient quantities in a recipe by a fact
   const list = found => found.slice(0, 3).map(line => `“${line.length > 40 ? beginning(line, 40) + '…' : line}”`).join(', ') + (found.length > 3 ? ` and ${found.length - 3} more` : '');
   const unscaled = skipped.length + fixed.length;
   const note = [
-    fixed.length && `Not scaled, because a time or a size stays the same: ${list(fixed)}.`,
+    fixed.length && `Not scaled, because a time, a temperature or a size stays the same: ${list(fixed)}.`,
     skipped.length && `Not scaled, because no amount at the start of the line was recognised: ${list(skipped)}.`,
     partly.length && `Only the first amount was scaled in ${list(partly)}. Check the others.`,
   ].filter(Boolean).join(' ');

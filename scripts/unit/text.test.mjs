@@ -14,8 +14,9 @@ test('every tool that looks for something says when there is none of it', async 
     'markdown-link-extractor': 'links', 'extract-dates': 'dates', 'extract-ips': 'addresses', 'extract-mac-addresses': 'MAC addresses', 'extract-uuids': 'UUIDs', 'extract-hex-colors': 'colors',
   };
   for (const [id, name] of Object.entries(names)) {
-    const { text, stats, table } = await run(id, 'nothing here');
-    assert.equal(text, `No ${name} were found.`, id);
+    // The sentence is a note. As text it would go on to the next step of a recipe.
+    const { text, note, stats, table } = await run(id, 'nothing here');
+    assert.deepEqual([text, note], ['', `No ${name} were found.`], id);
     assert.deepEqual(Object.values(stats), [0], id);
     assert.equal(table, undefined, id);
   }
@@ -83,7 +84,7 @@ test('the line break at the end of a text is not one more line', async () => {
 });
 
 test('hex colors are not mistaken for numbered characters and web addresses', async () => {
-  assert.equal((await run('extract-hex-colors', '<p>Don&#8217;t &#169; 2026 &#1234; &amp;#8217;</p> see page.html#add')).text, 'No colors were found.');
+  assert.equal((await run('extract-hex-colors', '<p>Don&#8217;t &#169; 2026 &#1234; &amp;#8217;</p> see page.html#add')).note, 'No colors were found.');
   const cases = {
     'https://a.org/#add www.a.org/#add a.org/x/#fade /docs/#add docs/a.html#add "/#add" https://a.org/x#abc': '',
     '<a href="#add">x</a> <use xlink:href=\'#fade\'/> <a href=#add> url(#add) url( "#fade" ) {"href":"#add"}': '',
@@ -131,17 +132,26 @@ test('a CSV with semicolons becomes a table with the right columns', async () =>
 
 test('times and sizes in a recipe stay as they are and are named', async () => {
   const fixed = ['10 min rest', '30 minutes at 180 °C', '9 inch pan', '2 hours in the fridge', '10-12 minutes', '1 to 2 hours', '1 1/2 hours', '½ hour', '10 min. Ruhezeit', '2 Std. kühlen', '1 Stunde', '45 Minuten', '2 heures', '1h30 de repos', '2 horas', '2 ore', '3 days',
-    '- 20 x 30 cm dish', '20cm x 30cm tin', '23cm springform', '9x13 inch pan', '9" pan', '9 in. pan', '9 in round tin', '1 hour to 2 hours', '30 секунд', '30 минут', '30分钟', '2時間', '10분'];
+    '- 20 x 30 cm dish', '20cm x 30cm tin', '23cm springform', '9x13 inch pan', '9" pan', '9 in. pan', '9 in round tin', '1 hour to 2 hours', '30 секунд', '30 минут', '30分钟', '2時間', '10분',
+    '9 " pan', '9" x 13" pan', '9"x13" pan', "9''x13'' pan", '20 x 30 cm', '20 x 30 cm (8 x 12 inch) baking dish', '20 x 30 x 5 cm tin', '9 x 13-inch nonstick pan', '9 x 5-inch loaf pans', '25 x 11 cm loaf tins', '200 x 300 mm tray', '20 x 30 cm Backform', '20x30厘米',
+    '9 x 13 pan', '9x13 pan', '9 in x 13 in pan', '9 by 13 pan', '9-by-13-inch pan', '9 in (23 cm) pan', '9 in cast-iron skillet', '2 x 10 minute rests',
+    '2 months in the freezer', '3 Monate', '2 mois', '3个月', '1 year', '1 and a half hours', '1 and a half to 2 hours', '350 F oven', '350 degrees F', '350F', '350°F oven', '180 °C', '180 C fan', '180C/160C fan', '350-375 F', '180 to 200 C', '180 Grad', '180度'];
   const result = await run('recipe-scaler', { recipe: [...fixed, '2 eggs'].join('\n'), factor: 2 });
   assert.equal(result.text, [...fixed, '4 eggs'].join('\n'));
   assert.deepEqual(result.stats, { Scaled: 1, 'Not scaled': fixed.length });
-  assert.match(result.note, /^Not scaled, because a time or a size stays the same: “10 min rest”, “30 minutes at 180 °C”, “9 inch pan” and \d+ more\.$/);
-  const scaled = { '2 minute steaks': '4 minute steaks', '1 day-old loaf': '2 day-old loaf', '20 dag mąki': '40 dag mąki', '2 in Scheiben geschnittene Äpfel': '4 in Scheiben geschnittene Äpfel', '2 x 400 g cans': '4 x 400 g cans', '2 10-inch tortillas': '4 10-inch tortillas', '1 or 2 onions': '2 or 4 onions', '2 minced cloves': '4 minced cloves', '2 hot dogs': '4 hot dogs', '1 (5 cm) stick': '2 (5 cm) stick', '3 cm3': '6 cm3', '1 horseradish': '2 horseradish' };
+  assert.match(result.note, /^Not scaled, because a time, a temperature or a size stays the same: “10 min rest”, “30 minutes at 180 °C”, “9 inch pan” and \d+ more\.$/);
+  const scaled = { '2 minute steaks': '4 minute steaks', '1 day-old loaf': '2 day-old loaf', '20 dag mąki': '40 dag mąki', '2 in Scheiben geschnittene Äpfel': '4 in Scheiben geschnittene Äpfel', '2 x 400 g cans': '4 x 400 g cans', '2 10-inch tortillas': '4 10-inch tortillas', '1 or 2 onions': '2 or 4 onions', '2 minced cloves': '4 minced cloves', '2 hot dogs': '4 hot dogs', '1 (5 cm) stick': '2 (5 cm) stick', '3 cm3': '6 cm3', '1 horseradish': '2 horseradish',
+    '2 "large" eggs': '4 "large" eggs', '3 "Knorr" cubes': '6 "Knorr" cubes', '1 "heaping" tbsp flour': '2 "heaping" tbsp flour', '30 to 40 "large" prawns': '60 to 80 "large" prawns', "1 ''big'' onion": "2 ''big'' onion", '2 "00" flour bags': '4 "00" flour bags', '2 10" tortillas': '4 10" tortillas',
+    '2 x 10-inch tortillas': '4 x 10-inch tortillas', '4 x 25 cm tortillas': '8 x 25 cm tortillas', '6 x 15cm wooden skewers': '12 x 15cm wooden skewers', '2 x 20 cm round cake tins': '4 x 20 cm round cake tins', '2 x 10" tortillas': '4 x 10" tortillas', '2 x 9-inch pans': '4 x 9-inch pans', '12 x 8cm tartlet tins': '24 x 8cm tartlet tins',
+    '12 x 400 g tins tomatoes': '24 x 400 g tins tomatoes', '2x400g cans': '4x400g cans', '2x20cm tins': '4x20cm tins', '2 x 20 x 30 cm tins': '4 x 20 x 30 cm tins',
+    '1 and a half cups milk': '3 cups milk', '2 and a quarter cups': '4 1/2 cups', '2 c flour': '4 c flour', '3 figs': '6 figs', '2 grated carrots': '4 grated carrots' };
   assert.equal((await run('recipe-scaler', { recipe: Object.keys(scaled).join('\n'), factor: 2 })).text, Object.values(scaled).join('\n'));
   const both = await run('recipe-scaler', { recipe: '10 min rest\nBake at 180 °C\n2 eggs', factor: 2 });
   assert.match(both.note, /: “10 min rest”\. Not scaled, because no amount at the start of the line was recognised: “Bake at 180 °C”\.$/);
+  assert.match((await run('recipe-scaler', { recipe: '1 and a half-pound chicken', factor: 2 })).note, /no amount at the start of the line was recognised/);
+  assert.equal((await run('recipe-scaler', { recipe: '2 x 20 x 30 cm tins', factor: 2 })).note, undefined);
   const start = processorTime();
-  for (const line of ['1 x '.repeat(3e4), '1-'.repeat(5e4), '1'.repeat(3e4)]) await run('recipe-scaler', { recipe: line, factor: 2 });
+  for (const line of ['1 x '.repeat(3e4), '9 x 13 ' + 'pan '.repeat(3e4), '9 ' + '"a '.repeat(3e4), '1 and a '.repeat(2e4), '9 in' + ' a'.repeat(3e4), '9 x 13 ' + '('.repeat(3e4), '1-'.repeat(5e4), '1'.repeat(3e4)]) await run('recipe-scaler', { recipe: line, factor: 2 });
   assert.ok(processorTime() - start < 1000);
 });
 

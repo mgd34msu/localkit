@@ -140,7 +140,7 @@ test('LK-652 the part of a link behind "#" is no hashtag', async () => {
   for (const link of ['https://example.com/docs#install', 'https://x.org/p/#top', 'example.com/a#b', 'x.com/#top', 'https://a.org/?q=#x']) {
     const input = `Read ${link} today`;
     assert.equal(await run('caption-formatter', { input, hashtags: true }), input);
-    assert.equal((await run('extract-hashtags', { input })).text, 'No hashtags were found.');
+    assert.equal((await run('extract-hashtags', { input })).note, 'No hashtags were found.');
     assert.equal((await run('hashtag-analytics', { input })).stats.Hashtags, 0);
   }
   assert.equal(await run('caption-formatter', { input: 'Guide: https://x.org/p#setup now #tips', hashtags: true }), 'Guide: https://x.org/p#setup now\n\n#tips');
@@ -404,7 +404,7 @@ test('LK-658 a fixed space does not make the first groups of a phone number an a
 test('a range of amounts behind a fixed space is no phone number', async () => {
   for (const value of [`Budget 2${nbsp}500-3500 €`, `1${nbsp}200–1500 kr`, `1${nbsp}250-1500 kg`, `18${nbsp}500-2400 kr`, `ca. 12${nbsp}500-1200 Einwohner`, `€ 2${nbsp}500-3500`, `2${nbsp}500-3500 visitors`, `2${narrow}500-3500 per year`]) {
     assert.equal(await read('text-redactor', value), value, JSON.stringify(value));
-    assert.equal(await read('extract-phone-numbers', value), 'No phone numbers were found.', JSON.stringify(value));
+    assert.equal(await read('extract-phone-numbers', value), '', JSON.stringify(value));
   }
   for (const number of [`1${nbsp}800${nbsp}555-0199`, `8${nbsp}800${nbsp}555-3535`]) assert.equal(await read('text-redactor', number), '[phone]', JSON.stringify(number));
 });

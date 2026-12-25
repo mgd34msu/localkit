@@ -170,7 +170,7 @@ test('LK-245 IPv6 addresses stay whole, times and hardware addresses are left ou
   const real = ['2001:db8:85a3::8a2e:370:7334', '2001:db8::1', '::1', '2606:4700:4700::1111', 'fe80::1%eth0', '::ffff:10.0.0.1', '2001:db8:0:0:0:0:2:1', '192.168.1.20'];
   assert.deepEqual(await list('extract-ips', real.join(' ')), real);
   assert.deepEqual(await list('extract-ips', '[2001:db8::2]:443, addr:fe80::1/64. 10.0.0.1:80'), ['2001:db8::2', 'fe80::1', '10.0.0.1']);
-  assert.equal((await run('extract-ips', '09:15:00 12:30:45 00:1A:2B:3C:4D:5E 00:11:22:33:44:55:66:77 std::string 1::2::3 1.2.3.4.5')).text, 'No addresses were found.');
+  assert.equal((await run('extract-ips', '09:15:00 12:30:45 00:1A:2B:3C:4D:5E 00:11:22:33:44:55:66:77 std::string 1::2::3 1.2.3.4.5')).note, 'No addresses were found.');
   for (const value of ['::', '1::', '1:2:3:4:5:6:7::', '::2:3:4:5:6:7:8']) assert.ok(X.isIPv6(value), value);
   for (const value of ['', ':', '1:2', '1:2:3:4:5:6:7:8:9', '1::2:3:4:5:6:7:8', '12345::', 'g::1', '::1.2.3.256', '1.2.3.4::']) assert.ok(!X.isIPv6(value), value);
 });
@@ -191,12 +191,12 @@ test('LK-485 extractors count whole values once and name them correctly', async 
   assert.deepEqual(ips.table.rows, [['10.0.0.1', 1], ['10.0.0.10', 2], ['10.0.0.11', 1]]);
   assert.deepEqual(ips.stats, { 'Addresses found': 3 });
   assert.deepEqual((await run('extract-hex-colors', '#abcd and #abcdef01 #abcdef')).table.rows, [['#abcd', 1], ['#abcdef01', 1], ['#abcdef', 1]]);
-  assert.equal((await run('extract-mac-addresses', '')).text, 'No MAC addresses were found.');
-  assert.equal((await run('extract-uuids', '')).text, 'No UUIDs were found.');
+  assert.equal((await run('extract-mac-addresses', '')).note, 'No MAC addresses were found.');
+  assert.equal((await run('extract-uuids', '')).note, 'No UUIDs were found.');
   assert.deepEqual(await list('extract-mac-addresses', '00:11:22:33:44:55 AA:BB:CC:DD:EE:FF:00:11'), ['00:11:22:33:44:55']);
   for (const label of ['mac:', 'eth0:', 'device:', 'node:', 'bssid:', 'iface-', 'face:', 'mac_', '(']) assert.deepEqual(await list('extract-mac-addresses', `${label}00:1a:2b:3c:4d:5e`), ['00:1a:2b:3c:4d:5e'], label);
   assert.deepEqual(await list('extract-mac-addresses', 'IN=eth0 MAC=00:1a:2b:3c:4d:5e:ff:ee:dd:cc:bb:aa:08:00 SRC=10.0.0.1'), ['00:1a:2b:3c:4d:5e', 'ff:ee:dd:cc:bb:aa']);
-  assert.equal((await run('extract-mac-addresses', '2001:db8:00:11:22:33:44:55')).text, 'No MAC addresses were found.');
+  assert.equal((await run('extract-mac-addresses', '2001:db8:00:11:22:33:44:55')).note, 'No MAC addresses were found.');
 });
 
 // 1.1.0 searched the whole text again for every value it had found, and its mail pattern tried every position of a long
@@ -427,7 +427,7 @@ test('LK-660 joiners inside emoji and words stay', async () => {
 test('LK-662 dates keep seconds and time zone, and month names are whole words', async () => {
   const dates = ['2024-01-05T10:30:00Z', '2025-06-07T08:09:10+05:30', '2025-06-07T08:09:10.250Z', '2024-01-05 10:30:00 +0200', '2024-01-05', '12/03/2026', 'March 5, 2024', '5th Sept 2024'];
   assert.deepEqual(await list('extract-dates', dates.join('; ')), dates);
-  assert.equal((await run('extract-dates', 'decades 12, 2024 Marching 5 2024 Junk 12, 2024')).text, 'No dates were found.');
+  assert.equal((await run('extract-dates', 'decades 12, 2024 Marching 5 2024 Junk 12, 2024')).note, 'No dates were found.');
   assert.deepEqual(await list('extract-dates', '2024-01-05 10:30-11:30'), ['2024-01-05 10:30']);
   for (const stamp of ['2024-01-05 10:30+02:00', '2024-01-05 10:30 +0200', '2024-01-05 10:30Z', '2024-01-05 10:30:00-05:00']) assert.deepEqual(await list('extract-dates', `at ${stamp}.`), [stamp]);
   for (const [first, second] of [['12/03/2026', '12/04/2026'], ['01/01/24', '01/02/24'], ['01-01-24', '02-02-24'], ['05-01-2024', '06-01-2024'], ['2024-01-05', '2024-01-06']]) assert.deepEqual(await list('extract-dates', `${first}-${second}`), [first, second]);
@@ -435,13 +435,13 @@ test('LK-662 dates keep seconds and time zone, and month names are whole words',
   for (const next of ['21.5,OK', '250,OK', '250', '5551234567', '555-123-4567', '612 345 678', '12/03/24']) assert.equal((await list('extract-dates', `2024-01-05 10:30:00,${next}`))[0], '2024-01-05 10:30:00', next);
   assert.deepEqual(await list('extract-dates', '2024-01-05 10:30:00,123 INFO 2024-01-05T10:30:00,123+0100 2024-01-05 10:30:00.123456-05:00'), ['2024-01-05 10:30:00,123', '2024-01-05T10:30:00,123+0100', '2024-01-05 10:30:00.123456-05:00']);
   for (const time of ['10:30', '10.30.00', '10-30-00', '103000']) assert.deepEqual(await list('extract-dates', `2024-01-05-${time}`), ['2024-01-05']);
-  assert.equal((await run('extract-dates', 'March 45, 2024; 45 March 2024; 01-02-03-04-05')).text, 'No dates were found.');
+  assert.equal((await run('extract-dates', 'March 45, 2024; 45 March 2024; 01-02-03-04-05')).note, 'No dates were found.');
 });
 
 test('LK-662 month names of other languages that begin like the English ones', async () => {
   const dates = ['15 juli 2024', '5 Januar 2024', '15 januari 2024', '3 Februar 2024', '15 juni 2024', '15 augustus 2024', '1 augusti 2024', '2 marts 2024', '1 mars 2024', '15 septembre 2024', '3 novembre 2024', '4 febrero 2024', '4 octubre 2024'];
   assert.deepEqual(await list('extract-dates', dates.join('; ')), dates);
-  assert.equal((await run('extract-dates', 'decades 12, 2024 Marching 5 2024 Junk 12, 2024 Marketing 5 2024 Mayor 5 2024 Decent 5 2024 Mary 5 2024 12 months 2024')).text, 'No dates were found.');
+  assert.equal((await run('extract-dates', 'decades 12, 2024 Marching 5 2024 Junk 12, 2024 Marketing 5 2024 Mayor 5 2024 Decent 5 2024 Mary 5 2024 12 months 2024')).note, 'No dates were found.');
 });
 
 test('LK-931 numbers sort by value', async () => {
