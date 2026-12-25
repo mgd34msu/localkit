@@ -105,6 +105,7 @@ export function mountImageEditor(host) {
               <label>Color <input type="color" data-text-color value="#ffffff"></label>
               <label>Font <select data-text-font><option>sans-serif</option><option>serif</option><option>monospace</option><option>cursive</option><option>Impact, sans-serif</option><option>Georgia, serif</option></select></label>
               <label>Weight <select data-text-weight><option value="400">Regular</option><option value="700" selected>Bold</option><option value="900">Black</option></select></label>
+              <p class="hint">New text is black on light places and white on dark ones, until you choose a color.</p>
             </div>
             <div data-opt="select" hidden>
               <p class="muted">Drag to select, or click (Wand). Selection actions:</p>
@@ -539,6 +540,27 @@ export function mountImageEditor(host) {
       drawOverlays();
     });
   };
+  const brightness = (r, g, b) => r * .299 + g * .587 + b * .114;
+  // Until a color is chosen for the Text tool, a new text is black where the picture is light and white where it is dark.
+  let textColorChosen = false;
+  const colorText = l => {
+    const field = $('[data-text-color]');
+    if (!textColorChosen) {
+      const { x, y, w, h } = boxOf(l), all = wholeDocument(), area = overlap(aroundPoints([{ x, y }, { x: x + w, y: y + h }]), all) || all;
+      const small = drawn(Math.min(64, area.w), Math.min(64, area.h), (ctx, c) => {
+        ctx.fillStyle = ctx.createPattern(checkered, 'repeat');
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(composite, area.x, area.y, area.w, area.h, 0, 0, c.width, c.height);
+      });
+      const { data } = bytesAt(small, wholeOf(small));
+      let light = 0;
+      for (let i = 0; i < data.length; i += 4) light += brightness(data[i], data[i + 1], data[i + 2]);
+      field.value = light / (data.length / 4) > 127.5 ? '#000000' : '#ffffff';
+    }
+    l.text.color = field.value;
+    return l;
+  };
   let minimapFrame = 0;
   const drawMinimapSoon = () => { minimapFrame ||= requestAnimationFrame(() => { minimapFrame = 0; drawMinimap(); }); };
   // Draws the document again, or only the area that has changed.
@@ -712,7 +734,9 @@ export function mountImageEditor(host) {
   // ---- Layers panel
   const drawThumb = (canvas, l) => {
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#10130f';
+    // Dark text could not be seen on the dark ground of the other layers.
+    const dark = l.kind === 'text' && brightness(...[1, 3, 5].map(i => parseInt(l.text.color.slice(i, i + 2), 16))) < 64;
+    ctx.fillStyle = dark ? '#e6e9e2' : '#10130f';
     ctx.fillRect(0, 0, 56, 40);
     const s = Math.min(56 / doc.w, 40 / doc.h);
     ctx.save();
@@ -1477,7 +1501,7 @@ export function mountImageEditor(host) {
       if (!str) { say('Type the text in the Text options first.'); return; }
       const l = textLayer(str);
       Object.assign(l.text, edgeAt(p));
-      insertLayers([l], 'Add text');
+      insertLayers([colorText(l)], 'Add text');
       setTool('move');
       say('Text placed. Drag with Move, edit in Layer properties.');
     },
@@ -1955,10 +1979,12 @@ export function mountImageEditor(host) {
     finish('Flatten');
     say('Layers flattened into one.');
   });
+  // Choosing the color that the field already shows sends no input event, only the click that opens the colors.
+  for (const type of ['input', 'click']) $('[data-text-color]').addEventListener(type, () => { textColorChosen = true; });
   $('[data-add-text]').addEventListener('click', () => {
     if (!layers.length) { say('Open an image first.'); return; }
     const str = $('[data-text-value]').value.trim() || 'Text';
-    insertLayers([textLayer(str)], 'Add text layer');
+    insertLayers([colorText(textLayer(str))], 'Add text layer');
     say('Text layer added. Edit it in the layer properties, drag with Move.');
   });
   $('[data-add-fill]').addEventListener('click', () => {

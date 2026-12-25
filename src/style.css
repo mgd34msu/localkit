@@ -239,6 +239,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .result { min-height: 185px; padding: 15px; display: grid; align-content: start; gap: 10px; overflow-wrap: anywhere; }
 .result-empty { min-height: 130px; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--subtle); gap: 10px; font-size: .87rem; }
 .result-note, .muted { color: var(--muted); font-size: .88rem; }
+.hint { color: var(--muted); font-size: 12px; }
 .error { color: var(--danger); font-size: .91rem; white-space: pre-wrap; border: 1px solid color-mix(in srgb, var(--danger) 36%, var(--border)); padding: 10px; border-radius: 8px; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 7px; margin: 0; }
 .stats > div { padding: 8px 9px; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; }
@@ -253,6 +254,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .download-list img, .download-list video, .canvas-output canvas, .chart { display: block; max-width: 100%; height: auto; }
 .download-list img, .download-list video, .canvas-output canvas { max-height: 480px; object-fit: contain; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); margin-bottom: 8px; }
 .download-list audio { display: block; width: 100%; margin-bottom: 8px; }
+.download-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .download-link { max-width: 100%; text-align: left; }
 .download-link small { color: var(--muted); white-space: nowrap; }
 .table-wrap { max-height: 430px; overflow: auto; }
@@ -444,7 +446,7 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .send-panel { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
 .send-panel[hidden] { display: none; }
 .history-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.log-drawer { margin-top: 10px; color: var(--muted); font-size: .85rem; }
+.log-drawer { margin: 10px 15px 15px; color: var(--muted); font-size: .85rem; }
 .log-drawer ol { margin: 6px 0 0; padding-left: 20px; max-height: 140px; overflow: auto; }
 .table-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
 .table-tools input { max-width: 260px; min-width: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); }
@@ -706,6 +708,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .pdf-studio .editor-contextbar [data-context-slot] label { margin: 0; }
 .pdf-pages-rail { position: sticky; top: 8px; max-height: calc(80 * var(--vh)); overflow: auto; border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--panel); }
 .pdf-rail-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+.pdf-pages-rail .hint { margin-top: 8px; }
 .pdf-page-grid { flex-direction: column; flex-wrap: nowrap; margin-top: 8px; }
 @media (max-width: 1100px) { .pdf-pages-rail { position: static; } }
 .pdf-pages-rail .page-card { width: 100%; }
@@ -869,7 +872,6 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .dock-panel.is-collapsed .dock-head { border-bottom: 0; }
 .dock-body { padding: 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; align-content: start; }
 .dock-body > p, .dock-body > .hint, .dock-body > .muted { margin: 0; }
-.dock-body .hint { font-size: 12px; color: var(--muted); }
 .dock-body .widget-controls { margin: 0; gap: 6px; }
 .dock-body .button { min-height: 32px; padding: 6px 10px; font-size: 12.5px; }
 /* Inline property rows: label left, one control right, like every counterpart panel. */

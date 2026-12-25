@@ -2269,7 +2269,7 @@ function followEdits(pane, box, original) {
       pane.urls.delete(before);
       links[i].href = resultURL(blob, pane.urls);
       links[i].querySelector('small').textContent = size(blob.size);
-      const picture = links[i].parentElement.querySelector('img');
+      const picture = links[i].closest('.download-list > div').querySelector('img');
       if (picture) picture.src = links[i].href;
       return { ...file, blob };
     }) } : {}) };
@@ -2312,7 +2312,7 @@ function showResult(pane, value) {
       : file.blob.type.startsWith('audio/') ? `<audio src="${url}" controls></audio>`
       : file.blob.type.startsWith('video/') ? `<video src="${url}" controls playsinline></video>` : '';
     const saveBack = 'showSaveFilePicker' in window ? `<button type="button" class="button secondary-button" data-action="save-back" data-save-index="${index}">Save to file…</button>` : '';
-    return `<div>${preview}<a class="button secondary-button download-link" data-no-library download="${filename}" href="${url}">${icon('download', 17)} <span>${filename}</span><small>${size(file.blob.size)}</small></a>${saveBack}</div>`;
+    return `<div>${preview}<div class="download-row"><a class="button secondary-button download-link" data-no-library download="${filename}" href="${url}">${icon('download', 17)} <span>${filename}</span><small>${size(file.blob.size)}</small></a>${saveBack}</div></div>`;
   }).join('')}</div>`);
   const pinned = pinnedIn(pane) ? state.pinned : null;
   if (pinned && resultText(result) != null) pieces.push('<div id="pinned-diff"></div>');

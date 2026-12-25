@@ -228,6 +228,10 @@ export function mountVaultSuite(host) {
   </div>
   <style>
     .vault-editor { font-size: 14px; }
+    .vault-editor :is([data-locked-panel], .vault-center-col) .widget-controls > label { flex: 0 1 260px; min-width: 0; }
+    .vault-editor :is([data-locked-panel], .vault-center-col) .widget-controls > label > input { width: 100%; }
+    .vault-editor .vault-inspector .widget-controls > input { flex: 1 1 100%; }
+    .vault-editor [data-gen-strength]:empty { display: none; }
     .vault-editor .vault-studio-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
     .vault-editor .vault-center-col { min-width: 0; }
     .vault-editor .vault-inspector { display: flex; flex-direction: column; gap: 12px; }
@@ -257,6 +261,12 @@ export function mountVaultSuite(host) {
     .vault-suite .editor-contextbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; }
     .vault-suite .spacer { flex: 1; }
     @media (max-width: 900px) { .vault-editor .vault-studio-layout { grid-template-columns: 1fr; } }
+    @media (max-width: 600px) {
+      .vault-editor :is([data-locked-panel], .vault-center-col) .widget-controls > label { flex-basis: 100%; }
+      .vault-editor .vault-entry { grid-template-columns: minmax(0, 1fr); }
+      .vault-editor .vault-entry [data-f="totpSecret"] { grid-column: auto; }
+      .vault-editor .vault-entry [data-strength]:empty { display: none; }
+    }
   </style>`;
   const $ = sel => host.querySelector(sel);
   const $$ = sel => [...host.querySelectorAll(sel)];

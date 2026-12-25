@@ -103,6 +103,7 @@ export const checks = [
       await it.zoom(100);
       await it.click('[data-add-text]');
       await it.set('[data-prop-text]', 'Long word');
+      await it.set('[data-prop-text-color]', '#ffffff');
       await it.set('[data-prop-text-size]', 30);
       await it.set('[data-prop-x]', 120);
       await it.set('[data-prop-y]', 50);
