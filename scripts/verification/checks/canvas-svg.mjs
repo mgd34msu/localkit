@@ -537,7 +537,7 @@ export const checks = [
       for (const [id, expected] of [['batch-convert', ['circle.png', 'bar.png']], ['batch-watermark', ['circle-watermarked.png', 'bar-watermarked.png']]]) {
         const result = await session.runTool(id, { files });
         assert.deepEqual([...(await readEntries(only(result))).keys()], expected);
-        assert.match(result.table.flat().join(' '), /broken\.png.*could not decode/);
+        assert.match(result.table.flat().join(' '), /broken\.png This PNG file could not be read\. It may be damaged\./);
       }
       const cleaned = await session.runTool('remove-metadata', { files: [circle(), broken(), photo()] });
       assert.deepEqual(cleaned.files.map(entry => entry.name), ['circle-clean.png', 'photo-clean.jpg']);

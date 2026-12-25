@@ -25,6 +25,10 @@ let breather;
 const needPdfText = async () => { ({ breather } = await import('../shared/pdf-text.js')); };
 let flattenLayers, psdNotes, readPsdFile;
 const needPsd = async () => { ({ flattenLayers, psdNotes, readPsdFile } = await import('../shared/psd.js')); };
+let indexedPicture;
+const needPng = async () => { ({ indexedPicture } = await import('../shared/png.js')); };
+let linePieces, wrapLines;
+const needTextLines = async () => { [{ linePieces }, { wrapLines }] = await Promise.all([import('../shared/social-text.js'), import('../shared/text-lines.js')]); };
 let simulateVision, VISION;
 const needVision = async () => { ({ simulateVision, VISION } = await import('../shared/color-vision.js')); };
 
@@ -43,36 +47,34 @@ const ink = color('ink', 'Color', '#7678ed');
 const effects = [choice('filter', 'Filter', filterChoices), { ...strength, label: 'Strength (%, for Gamma 50 changes nothing)' }, { ...ink, label: 'Color (for Duotone and Colorize)' }, color('light', 'Highlight (for Duotone)', '#f8ecbe')];
 
 export { canvasOf, imageBlob };
+// Why something failed, for a sentence that names the file itself. Libraries can throw values that say nothing.
+const reasonOf = error => error?.reason || error?.message || 'This file could not be read. It may be damaged.';
+// Opens a picture by its content, whatever its name says. What is missing from it is remembered for the note of the tool.
 export async function imageOf(file) {
-  await Promise.all([needSvg(), needPictures()]);
-  let payload = file;
-  if (/\.svg$/i.test(file.name || '') || file.type === 'image/svg+xml') {
+  await needPictures();
+  const named = `${file.name || 'This image'} could not be opened. `;
+  const content = await contentFormat(file);
+  if (content === 'SVG' || !content && (/\.svg$/i.test(file.name || '') || file.type === 'image/svg+xml')) {
+    await needSvg();
     const clean = await readSVG(await svgText(file), { still: true });
-    payload = new Blob([withSize(clean.markup)], { type: 'image/svg+xml' });
     rememberRemoved(file, clean.removed);
-  }
-  if (/\.hei[cf]$/i.test(file.name || '') || /^image\/hei[cf]$/.test(file.type)) {
-    const { heicTo } = await import('heic-to/csp');
-    payload = await heicTo({ blob: file, type: 'image/png' });
-  }
-  // Only a few browsers read TIFF files.
-  if (await contentFormat(payload) === 'TIFF') {
-    const image = await pictureOf(payload).catch(error => { throw isMissingPart(error) ? error : new Error(`"${file.name || 'This image'}" could not be opened. ${error.message}`); });
-    const note = pictureNote(image);
-    if (note) rememberNote(file, note);
-    return image;
-  }
-  try { return await createImageBitmap(payload); }
-  catch {
-    const url = URL.createObjectURL(payload);
+    const url = URL.createObjectURL(new Blob([withSize(clean.markup)], { type: 'image/svg+xml' }));
     try {
       const img = new Image();
       img.src = url;
       await img.decode();
       return img;
-    } catch { throw new Error(`The browser could not decode ${file.name ? `"${file.name}"` : 'this image'}.`); }
+    } catch { throw new Error(`${named}The browser cannot draw this SVG file.`); }
     finally { URL.revokeObjectURL(url); }
   }
+  const image = await pictureOf(file).catch(error => {
+    if (isMissingPart(error)) throw error;
+    const reason = reasonOf(error);
+    throw Object.assign(new Error(named + reason), { reason });
+  });
+  const note = pictureNote(image);
+  if (note) rememberNote(file, note);
+  return image;
 }
 // For a size that follows from the chosen pictures. `what` names the result, `advice` says how to make it smaller.
 function sizedCanvas(width, height, what, advice) {
@@ -206,7 +208,9 @@ function applyFilter(image, { filter, amount = 50, gamma, ink = '#7678ed', light
     gradient.addColorStop(0, 'transparent');
     gradient.addColorStop(1, `rgba(0,0,0,${strength})`);
     ctx.fillStyle = gradient;
+    ctx.globalCompositeOperation = 'source-atop'; // Transparent parts stay transparent.
     ctx.fillRect(0, 0, width, height);
+    ctx.globalCompositeOperation = 'source-over';
     return canvas;
   }
   const pixels = ctx.getImageData(0, 0, width, height);
@@ -282,7 +286,7 @@ async function eachImage(selected, progress, work, signal) {
     try { await work(file, i); }
     catch (error) {
       if (isMissingPart(error)) throw error;
-      failed.push([file.name, error.message]);
+      failed.push([file.name, reasonOf(error)]);
     }
   }
   checkStop(signal);
@@ -299,7 +303,7 @@ const withFailures = (result, failed) => failed.length ? {
 async function namedImage(file, signal) {
   checkStop(signal);
   try { return await imageOf(file); }
-  catch (error) { throw isMissingPart(error) ? error : new Error(`${file.name}: ${error.message}`); }
+  catch (error) { throw isMissingPart(error) ? error : new Error(`${file.name}: ${reasonOf(error)}`); }
 }
 // The `upgrade` option of a tool turns values that version 1.1.0 stored into today's. main.js calls it for those only.
 // Recipe steps hold only the fields that the user changed, all others hold every field. A value that is only the
@@ -431,29 +435,45 @@ for (const [id, about] of Object.entries({
   'image-color-blindness': 'Show how an image looks to people with protanopia, deuteranopia or tritanopia.',
   'color-blindness-simulator': 'Show a picture as people with red, green or blue color blindness see it.',
 })) imageTool(id, about, filtered, [choice('filter', 'Simulation', ['Protanopia', 'Deuteranopia', 'Tritanopia'])]);
-function caption(image, { caption, position = 'Bottom', ink = '#ffffff', fontSize = 42, opacity = 100, background }) {
+// Breaks a text into lines for a box, and makes the letters smaller until the lines fit into its height. A single word that is
+// too wide makes them smaller too, down to half the size, before it is cut. Leaves the font set. `whole` is false when the text
+// is too long for the box even then, and `lines` holds those that fit.
+export function fitText(ctx, fontOf, text, wanted, width, height, lineHeight = 1.22) {
+  const words = linePieces(text).filter(piece => piece.trim());
+  for (let size = wanted; ;) {
+    ctx.font = fontOf(size);
+    const measure = part => ctx.measureText(part).width;
+    const lines = wrapLines(text, Math.max(1, width), measure), room = Math.floor(height / (size * lineHeight) + 1e-6);
+    if (lines.length <= room && (size <= wanted / 2 || words.every(word => measure(word) <= width))) return { size, lines, whole: true };
+    if (size <= 4) return { size, lines: lines.slice(0, Math.max(1, room)), whole: false };
+    // Letters of half the size need a quarter of the room, so a long text comes close to its size at once.
+    size = Math.max(4, size * Math.min(.95, 1.05 * Math.sqrt(room / lines.length) || .5));
+  }
+}
+async function caption(image, { caption, position = 'Bottom', ink = '#ffffff', fontSize = 42, opacity = 100, background }) {
   const canvas = imageCanvas(image);
   const ctx = canvas.getContext('2d');
-  const inset = Math.max(10, fontSize / 3);
-  const rows = caption.split('\n');
-  const blockHeight = rows.length * (fontSize * 1.22) + inset * 2;
+  await needTextLines();
+  const inset = Math.min(Math.max(10, fontSize / 3), canvas.width / 4, canvas.height / 4);
+  const { size, lines: rows, whole } = fitText(ctx, px => `bold ${px}px system-ui`, caption, fontSize, canvas.width - inset * 2, canvas.height - inset * 2);
+  const blockHeight = rows.length * (size * 1.22) + inset * 2;
   const top = position === 'Top' ? 0 : position === 'Center' ? (canvas.height - blockHeight) / 2 : canvas.height - blockHeight;
   ctx.globalAlpha = opacity / 100;
   if (background) {
     ctx.fillStyle = background;
     ctx.fillRect(0, top, canvas.width, blockHeight);
   }
-  ctx.font = `bold ${fontSize}px system-ui`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   ctx.fillStyle = ink;
-  ctx.lineWidth = Math.max(1, fontSize / 15);
+  ctx.lineWidth = Math.max(1, size / 15);
   ctx.strokeStyle = '#000';
   rows.forEach((row, i) => {
-    ctx.strokeText(row, canvas.width / 2, top + inset + i * fontSize * 1.22, Math.max(1, canvas.width - inset * 2));
-    ctx.fillText(row, canvas.width / 2, top + inset + i * fontSize * 1.22, Math.max(1, canvas.width - inset * 2));
+    ctx.strokeText(row, canvas.width / 2, top + inset + i * size * 1.22);
+    ctx.fillText(row, canvas.width / 2, top + inset + i * size * 1.22);
   });
-  return canvas;
+  const note = !whole ? 'The text is too long for this picture, so its end is missing.' : size < fontSize ? `The text was made smaller, from ${fontSize} to ${Math.max(1, Math.round(size))} px, so that it fits on the picture.` : undefined;
+  return { canvas, note, smaller: size < fontSize, whole };
 }
 const captionFields = [text('caption', 'Text'), choice('position', 'Position', ['Bottom', 'Top', 'Center']), color('ink', 'Text color', '#ffffff'), number('fontSize', 'Text size', 42, { min: 5, max: 512 }), number('opacity', 'Opacity (%)', 100, { min: 1, max: 100, step: 'any' })];
 for (const [id, about] of Object.entries({
@@ -480,7 +500,7 @@ const photoShape = [
   color('shapeInk', 'Annotation color', '#ef6f62'), number('stroke', 'Annotation line width', 4, { min: 1, max: 50 }),
 ];
 async function editPhoto(image, values) {
-  let result = values.x || values.y || values.cropWidth || values.cropHeight ? crop(image, { x: values.x, y: values.y, width: values.cropWidth, height: values.cropHeight }) : imageCanvas(image);
+  let note, result = values.x || values.y || values.cropWidth || values.cropHeight ? crop(image, { x: values.x, y: values.y, width: values.cropWidth, height: values.cropHeight }) : imageCanvas(image);
   if (values.angle || values.horizontal || values.vertical) result = turn(result, values);
   if (values.width || values.height) result = resize(result, values);
   if ([values.brightness, values.contrast, values.saturation].some(value => value !== 100)) {
@@ -511,8 +531,8 @@ async function editPhoto(image, values) {
     else { ctx.moveTo(x, y); ctx.lineTo(x + width, y + height); }
     ctx.stroke();
   }
-  if (values.caption) result = caption(result, { ...values, ink: '#ffffff' });
-  return result;
+  if (values.caption) ({ canvas: result, note } = await caption(result, { ...values, ink: '#ffffff' }));
+  return { canvas: result, note };
 }
 imageTool('photo-editor', 'Crop, rotate, flip, adjust colors, add layers and annotate an image before export.', editPhoto,
   [...rotateFields.map(field => ({ ...field, value: field.id === 'angle' ? 0 : field.value })), ...dimensions(0, 0), toggle('keep', 'Preserve aspect ratio', true),
@@ -521,7 +541,7 @@ imageTool('photo-editor', 'Crop, rotate, flip, adjust colors, add layers and ann
 tools['photo-editor'].preview = async values => {
   const image = await imageOf(requireFile(values.files, 'source image'));
   try {
-    const canvas = await editPhoto(image, values);
+    const { canvas } = await editPhoto(image, values);
     // A JPEG has no transparent parts, so the preview shows the white that the file gets.
     return { canvas: values.format === 'JPEG' ? flattened(canvas) : canvas, note: 'Preview only. Run the tool to download the image.' };
   }
@@ -932,16 +952,17 @@ tools['image-to-ascii'] = tool('Turn an image into a picture made of keyboard ch
   } finally { image.close?.(); }
 });
 
-function placeholder({ width, height, label, background, foreground }) {
+async function placeholder({ width, height, label, background, foreground }) {
   const canvas = canvasOf(width, height);
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = background; ctx.fillRect(0, 0, width, height);
   ctx.fillStyle = foreground; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = `bold ${Math.max(10, Math.round(Math.min(width, height) * .21))}px system-ui`;
-  ctx.fillText(label || `${width} × ${height}`, width / 2, height / 2, width * .88);
+  await needTextLines();
+  const { size, lines } = fitText(ctx, px => `bold ${px}px system-ui`, label || `${width} × ${height}`, Math.max(10, Math.round(Math.min(width, height) * .21)), width * .88, height * .94);
+  lines.forEach((line, i) => ctx.fillText(line, width / 2, height / 2 + (i - (lines.length - 1) / 2) * size * 1.22));
   return canvas;
 }
-tools['placeholder-image'] = tool('Generate a placeholder image with custom colors and a label.', [...dimensions(), field('label', 'Label'), tint, color('foreground', 'Text color', '#263229')], async values => imageResult(placeholder(values), 'placeholder'));
+tools['placeholder-image'] = tool('Generate a placeholder image with custom colors and a label.', [...dimensions(), field('label', 'Label'), tint, color('foreground', 'Text color', '#263229')], async values => imageResult(await placeholder(values), 'placeholder'));
 async function iconSet(image, sizes, name, withIco) {
   const images = [];
   for (const dimension of sizes) {
@@ -1025,8 +1046,10 @@ for (const [id, width, height, about] of [
         drawSmooth(ctx, img, (width - img.width * scale) / 2, (height - img.height * scale) / 2, img.width * scale, img.height * scale);
       } finally { img.close?.(); }
     }
-    const output = label ? caption(canvas, { caption: label, fontSize: Math.round(Math.min(width, height) * .09), position: 'Center' }) : canvas;
-    return imageResult(output, id);
+    if (!label) return imageResult(canvas, id);
+    const { canvas: output, note, whole } = await caption(canvas, { caption: label, fontSize: Math.round(Math.min(width, height) * .09), position: 'Center' });
+    const result = await imageResult(output, id);
+    return whole ? result : { ...result, note: [note, result.note].filter(Boolean).join(' ') };
   });
 }
 tools['code-to-image'] = tool('Turn source code into a PNG picture with your own colors and font size.', [text('source', 'Code'), color('background', 'Background', '#1f2529'), color('ink', 'Text color', '#d3f578'), number('fontSize', 'Font size', 20, { min: 8, max: 72 })], async ({ source, background, ink, fontSize }) => {
@@ -1194,14 +1217,18 @@ tools['batch-watermark'] = tool('Print the same watermark text on many images at
   requireFile(files, 'image');
   const { packageFiles } = await import('./files.js');
   const items = [];
+  let smaller = 0, short = 0;
   const failed = await eachImage(files, index => progress?.(`Watermarking ${index + 1} of ${files.length}…`), async file => {
     const image = await imageOf(file);
     try {
-      const marked = caption(image, { caption: watermark, position, fontSize: size, opacity });
-      items.push((await imageResult(marked, basename(file.name) + '-watermarked', format, quality)).files[0]);
+      const marked = await caption(image, { caption: watermark, position, fontSize: size, opacity });
+      if (!marked.whole) short++; else if (marked.smaller) smaller++;
+      items.push((await imageResult(marked.canvas, basename(file.name) + '-watermarked', format, quality)).files[0]);
     } finally { image.close?.(); }
   }, signal);
-  return withFailures({ stats: { Files: items.length }, files: [await packageFiles(items, 'watermarked')] }, failed);
+  const on = count => count === 1 ? 'one picture' : `${count} pictures`;
+  const note = [smaller && `The text was made smaller on ${on(smaller)} so that it fits.`, short && `The text is too long for ${on(short)}, so its end is missing there.`].filter(Boolean).join(' ');
+  return withFailures({ stats: { Files: items.length }, files: [await packageFiles(items, 'watermarked')], ...note && { note } }, failed);
 });
 tools['alpha-flattener'] = tool('Fill the transparent parts of an image with a background color of your choice.', [imageFiles, color('background', 'Background', '#ffffff'), formatField, qualityField], async ({ files, background, format, quality }) => {
   const file = requireFile(files, 'image');
@@ -1327,17 +1354,16 @@ tools['id-photo-sheet'] = tool('Print several passport or visa photos (35x45 mm,
     const sheet = canvasOf(2480, 3508);
     const ctx = sheet.getContext('2d');
     ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, sheet.width, sheet.height);
-    const gap = 60;
-    const perRow = Math.max(1, Math.floor((sheet.width - 120) / (pxWidth + gap)));
-    let placed = 0;
-    for (let index = 0; index < Number(copies); index++) {
+    const gap = 60, margin = 60;
+    // There are gaps only between the photos, one fewer than photos.
+    const [perRow, rows] = [[sheet.width, pxWidth], [sheet.height, pxHeight]].map(([side, photo]) => Math.floor((side - 2 * margin + gap) / (photo + gap)));
+    const placed = Math.min(Number(copies), perRow * rows);
+    for (let index = 0; index < placed; index++) {
       const col = index % perRow, row = Math.floor(index / perRow);
-      const x = 60 + col * (pxWidth + gap), y = 60 + row * (pxHeight + gap);
-      if (y + pxHeight > sheet.height - 60) break;
+      const x = margin + col * (pxWidth + gap), y = margin + row * (pxHeight + gap);
       drawSmooth(ctx, cropped, x, y, pxWidth, pxHeight);
       ctx.strokeStyle = '#999999'; ctx.lineWidth = 3;
       ctx.strokeRect(x, y, pxWidth, pxHeight);
-      placed++;
     }
     const png = await imageBlob(sheet, 'PNG', 100);
     const { PDFDocument } = await import('pdf-lib');
@@ -1345,7 +1371,8 @@ tools['id-photo-sheet'] = tool('Print several passport or visa photos (35x45 mm,
     const embedded = await doc.embedPng(new Uint8Array(await png.arrayBuffer()));
     const page = doc.addPage([595.28, 841.89]);
     page.drawImage(embedded, { x: 0, y: 0, width: 595.28, height: 841.89 });
-    return { canvas: sheet, stats: { Preset: preset, Placed: placed, 'Photo px': `${pxWidth}x${pxHeight}` }, files: [download('id-photo-sheet.pdf', await doc.save(), 'application/pdf'), download('id-photo-sheet.png', png, 'image/png')] };
+    return { canvas: sheet, stats: { Preset: preset, Placed: placed, 'Photo px': `${pxWidth}x${pxHeight}` }, files: [download('id-photo-sheet.pdf', await doc.save(), 'application/pdf'), download('id-photo-sheet.png', png, 'image/png')],
+      ...placed < copies && { note: `The sheet has room for ${placed} photos of this size, so ${copies - placed} of the ${copies} copies ${copies - placed === 1 ? 'is' : 'are'} missing. Print the sheet more than once for the rest.` } };
   } finally { image.close?.(); }
 });
 // Whether the built-in scanner reads the text back from a drawn code. It misses some codes at one size and reads
@@ -1773,15 +1800,16 @@ tools['braille-art-converter'] = tool('Convert an image to Unicode Braille art.'
   } finally { image.close?.(); }
 });
 const safeZones = {
-  'TikTok (9:16)': { w: 9, h: 16, zones: [['Top bar / tabs', 0, 0, 1, 0.09], ['Right action rail', 0.82, 0.3, 0.18, 0.45], ['Caption and buttons', 0, 0.78, 1, 0.22]] },
-  'Reels (9:16)': { w: 9, h: 16, zones: [['Top bar / tabs', 0, 0, 1, 0.08], ['Caption and audio row', 0, 0.82, 0.85, 0.18]] },
-  'Shorts (9:16)': { w: 9, h: 16, zones: [['Top bar / tabs', 0, 0, 1, 0.07], ['Title and actions', 0, 0.8, 1, 0.2]] },
+  'TikTok (9:16)': { w: 9, h: 16, zones: [['Top bar / tabs', 0, 0, 1, 0.09], ['Like, comment and share', 0.82, 0.3, 0.18, 0.48], ['Caption and buttons', 0, 0.78, 1, 0.22]] },
+  'Reels (9:16)': { w: 9, h: 16, zones: [['Top bar / tabs', 0, 0, 1, 0.08], ['Like, comment and share', 0.84, 0.44, 0.16, 0.38], ['Caption and audio row', 0, 0.82, 1, 0.18]] },
+  'Shorts (9:16)': { w: 9, h: 16, zones: [['Top bar / tabs', 0, 0, 1, 0.07], ['Like, comment and share', 0.84, 0.4, 0.16, 0.4], ['Title and channel', 0, 0.8, 1, 0.2]] },
   'Feed post (4:5)': { w: 4, h: 5, zones: [['Header row', 0, 0, 1, 0.1], ['Caption area', 0, 0.9, 1, 0.1]] },
 };
 tools['social-safe-zone-checker'] = tool('Show which parts of an image TikTok, Reels, Shorts or a feed post cover with their own buttons.', [imageFiles, choice('platform', 'Platform', Object.keys(safeZones))], async ({ files, platform }) => {
   const file = requireFile(files, 'image');
   const image = await imageOf(file);
   try {
+    await needTextLines();
     const zoneSet = safeZones[platform];
     const height = 900, width = Math.round(height * zoneSet.w / zoneSet.h);
     const canvas = canvasOf(width, height);
@@ -1791,14 +1819,13 @@ tools['social-safe-zone-checker'] = tool('Show which parts of an image TikTok, R
     if (sourceAspect > targetAspect) { sw = Math.round(image.height * targetAspect); sx = Math.round((image.width - sw) / 2); }
     else { sh = Math.round(image.width / targetAspect); sy = Math.round((image.height - sh) / 2); }
     drawSmooth(ctx, image, sx, sy, sw, sh, 0, 0, width, height);
-    ctx.font = 'bold 17px sans-serif';
     for (const [label, zx, zy, zw, zh] of zoneSet.zones) {
       ctx.fillStyle = 'rgba(214, 40, 57, 0.42)';
       ctx.fillRect(zx * width, zy * height, zw * width, zh * height);
       ctx.strokeStyle = '#ff5a5a'; ctx.lineWidth = 2;
       ctx.strokeRect(zx * width, zy * height, zw * width, zh * height);
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(label, zx * width + 10, zy * height + 26);
+      fitText(ctx, px => `bold ${px}px sans-serif`, label, 17, zw * width - 20, zh * height - 26).lines.forEach((line, i) => ctx.fillText(line, zx * width + 10, zy * height + 26 + i * 21));
     }
     const result = await imageResult(canvas, 'safe-zones-' + platform.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-'));
     return { ...result, note: 'Red areas are where the app draws its own interface. Keep faces and text out of them.', stats: { Platform: platform, Zones: zoneSet.zones.length } };
@@ -1918,80 +1945,18 @@ tools['png-quantize'] = tool('Quantize an image to a PNG-8 indexed palette (at m
   try { canvas = imageCanvas(image); } finally { image.close?.(); }
   const { width, height } = canvas;
   const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
-  const total = width * height;
-  const stride = Math.max(1, Math.floor(total / 120000));
-  // Opaque, half-transparent and fully transparent pixels get separate palette entries, so that opaque ones stay opaque.
-  const solid = [], sheer = [];
-  let clear = false, firstSolid = -1, firstSheer = -1;
-  for (let i = 0; i < total; i++) {
-    const alpha = pixels[i * 4 + 3];
-    if (!alpha) { clear = true; continue; }
-    if (alpha === 255) { if (firstSolid < 0) firstSolid = i; } else if (firstSheer < 0) firstSheer = i;
-    if (i % stride === 0) (alpha === 255 ? solid : sheer).push([pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], alpha]);
-  }
-  for (const [list, first] of [[solid, firstSolid], [sheer, firstSheer]]) if (!list.length && first >= 0) list.push([...pixels.subarray(first * 4, first * 4 + 4)]);
-  let boxes = [solid, sheer].filter(box => box.length);
-  while (boxes.length && boxes.length < Number(colors) - Number(clear)) {
-    let best = -1, bestRange = -1, bestChannel = 0;
-    boxes.forEach((box, index) => {
-      if (box.length < 2) return;
-      for (let channel = 0; channel < 4; channel++) {
-        let min = 255, max = 0;
-        for (const point of box) { if (point[channel] < min) min = point[channel]; if (point[channel] > max) max = point[channel]; }
-        if (max - min > bestRange) { bestRange = max - min; best = index; bestChannel = channel; }
-      }
-    });
-    if (best < 0 || bestRange === 0) break;
-    const box = boxes.splice(best, 1)[0].sort((a, b) => a[bestChannel] - b[bestChannel]);
-    const middle = Math.floor(box.length / 2);
-    boxes.push(box.slice(0, middle), box.slice(middle));
-  }
-  const palette = boxes.map(box => [0, 1, 2, 3].map(channel => Math.round(box.reduce((sum, point) => sum + point[channel], 0) / box.length)));
-  if (clear) palette.push([0, 0, 0, 0]);
-  const solidEntries = [], sheerEntries = [];
-  palette.forEach((color, index) => { if (color[3] === 255) solidEntries.push(index); else if (color[3]) sheerEntries.push(index); });
-  const bayer = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-  const indexes = new Uint8Array(total);
-  const nearestCache = new Map();
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const index = y * width + x;
-      const offset = index * 4;
-      let r = pixels[offset], g = pixels[offset + 1], b = pixels[offset + 2];
-      const alpha = pixels[offset + 3];
-      if (!alpha) { indexes[index] = palette.length - 1; continue; }
-      if (dither) {
-        const shift = (bayer[y % 4][x % 4] - 7.5) * 3;
-        r = clamp(Math.round(r + shift), 0, 255);
-        g = clamp(Math.round(g + shift), 0, 255);
-        b = clamp(Math.round(b + shift), 0, 255);
-      }
-      const key = alpha * 0x1000000 + (r << 16 | g << 8 | b);
-      let nearest = nearestCache.get(key);
-      if (nearest === undefined) {
-        let bestDistance = Infinity;
-        for (const candidate of alpha === 255 ? solidEntries : sheerEntries) {
-          const color = palette[candidate];
-          const dr = r - color[0], dg = g - color[1], db = b - color[2], da = alpha - color[3];
-          const distance = dr * dr + dg * dg + db * db + da * da;
-          if (distance < bestDistance) { bestDistance = distance; nearest = candidate; }
-        }
-        nearestCache.set(key, nearest);
-      }
-      indexes[index] = nearest;
-    }
-  }
+  await needPng();
+  const { palette, indexes } = indexedPicture(pixels, width, Number(colors), dither);
   const alphas = palette.map(color => color[3]);
-  const raw = new Uint8Array(height * (width + 1));
-  for (let y = 0; y < height; y++) {
-    raw[y * (width + 1)] = 0;
-    raw.set(indexes.subarray(y * width, (y + 1) * width), y * (width + 1) + 1);
-  }
+  // Few colors need only 1, 2 or 4 bits for each pixel. A row begins with a byte that names its filter, here none.
+  const depth = [1, 2, 4].find(bits => palette.length <= 2 ** bits) || 8, each = 8 / depth, row = 1 + Math.ceil(width / each);
+  const raw = new Uint8Array(height * row);
+  for (let y = 0, i = 0; y < height; y++) for (let x = 0; x < width; x++, i++) raw[y * row + 1 + Math.floor(x / each)] |= indexes[i] << 8 - depth * (x % each + 1);
   const compressed = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
   const ihdr = new DataView(new ArrayBuffer(13));
   ihdr.setUint32(0, width);
   ihdr.setUint32(4, height);
-  ihdr.setUint8(8, 8);
+  ihdr.setUint8(8, depth);
   ihdr.setUint8(9, 3);
   const plte = new Uint8Array(palette.length * 3);
   palette.forEach((color, index) => plte.set(color.slice(0, 3), index * 3));

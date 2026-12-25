@@ -611,7 +611,7 @@ export const checks = [
     tool: 'images-to-pdf', name: 'An image that cannot be read is named (found while fixing LK-619)', async run({ open }) {
       const good = file('good.png', execFileSync('magick', ['-size', '9x9', 'xc:red', 'png:-']), 'image/png');
       const session = await open();
-      for (const tool of ['images-to-pdf', 'gif-maker']) assert.match((await session.runTool(tool, { files: [good, file('broken.png', 'text', 'image/png')] })).error, /^broken\.png: /, tool);
+      for (const tool of ['images-to-pdf', 'gif-maker']) assert.match((await session.runTool(tool, { files: [good, file('broken.png', 'text', 'image/png')] })).error, /^broken\.png(?:: | could not be opened)/, tool);
     },
   },
   {

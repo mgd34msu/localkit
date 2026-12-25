@@ -1,6 +1,7 @@
 // Opens picture files for the Studios and widgets, including formats that createImageBitmap() cannot read.
 import { isMissingPart } from './loading.js';
 import { decodeFile } from './decode.js';
+import { jpegEnds } from './pdf-image.js';
 
 // For file inputs: the formats that pictureOf() opens, JPEG XL where the browser reads it. (`image/*` would
 // also offer PSD, RAW and others.)
@@ -32,7 +33,10 @@ export function formatOfBytes(bytes) {
   if (text.startsWith('GIF8')) return 'GIF';
   if (text.startsWith('RIFF') && text.slice(8, 12) === 'WEBP') return 'WebP';
   if (/^(?:II[*+]\0|MM\0[*+])/.test(text)) return 'TIFF';
-  if (text.startsWith('\0\0\x01\0')) return 'ICO';
+  // Icons and pointers. A TGA file can begin like a pointer file that holds no picture.
+  if (/^\0\0(?:\x01\0|\x02\0(?!\0\0))/.test(text)) return 'ICO';
+  if (/^BM[^]{4}\0{4}/.test(text)) return 'BMP';
+  if (/^(?:\xff\x0a|\0\0\0\x0cJXL )/.test(text)) return 'JXL';
   if (text.startsWith('8BPS')) return 'PSD';
   if (text.slice(4, 8) === 'ftyp') {
     const brands = text.slice(8, Math.min(64, text.charCodeAt(2) * 256 + text.charCodeAt(3)));
@@ -42,21 +46,87 @@ export function formatOfBytes(bytes) {
 }
 export const contentFormat = async file => formatOfBytes(new Uint8Array(await file.slice(0, 4096).arrayBuffer().catch(() => new ArrayBuffer(0))));
 
-// Whether a WebP, AVIF or PNG file holds a moving picture. (GIF files do not state it.)
-export async function isAnimated(file) {
-  const bytes = new Uint8Array(await file.slice(0, 65536).arrayBuffer()), format = formatOfBytes(bytes);
-  const text = String.fromCharCode(...bytes.subarray(0, 32));
-  if (format === 'WebP') return text.slice(12, 16) === 'VP8X' && Boolean(bytes[20] & 2);
-  if (format === 'AVIF') return text.slice(8, 12) === 'avis';
-  if (format !== 'PNG') return false;
-  // The part that announces the frames comes before the first picture data.
-  const view = new DataView(bytes.buffer);
-  for (let at = 8; at + 8 <= bytes.length; at += 12 + view.getUint32(at)) {
-    const part = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
-    if (part === 'acTL' || part === 'IDAT') return part === 'acTL';
+// What the bytes of a picture file say about its content, for each format as { animated, incomplete, short, opaque }.
+//   animated    the file holds further pictures behind the first one, which is the only one that is opened
+//   incomplete  a part of this first picture is missing in the file
+//   short       the file ends too early, but this does not tell whether the first picture is hit
+//   opaque      the picture has no transparent parts
+const INSPECTED = {
+  JPEG: bytes => ({ opaque: true, short: !jpegEnds(bytes) }),
+  PNG(bytes, view) {
+    let animated = false, data = false, clear = [4, 6].includes(bytes[25]);
+    for (let at = 8, size; at + 8 <= bytes.length; at += size + 12) {
+      const name = view.getUint32(at + 4);
+      size = view.getUint32(at);
+      if (name === 0x6163544c) animated = view.getUint32(at + 8) > 1; // acTL, the number of frames
+      if (name === 0x74524e53) clear = true; // tRNS
+      if (name === 0x49444154) { // IDAT
+        data = true;
+        if (at + 8 + size > bytes.length) return { animated, incomplete: true, opaque: !clear };
+      } else if (data) break;
+    }
+    return { animated, incomplete: !data, opaque: !clear };
+  },
+  GIF(bytes) {
+    const table = flags => flags & 128 ? 3 << (flags & 7) + 1 : 0;
+    // The place behind a row of blocks, or Infinity when the file ends before.
+    const behind = at => { while (bytes[at]) at += bytes[at] + 1; return at < bytes.length ? at + 1 : Infinity; };
+    let first = false;
+    for (let at = 13 + table(bytes[10]); at < bytes.length;) {
+      if (bytes[at] === 0x21) at = behind(at + 2);
+      else if (bytes[at] !== 0x2c) break;
+      else if (first) return { animated: true };
+      else {
+        at = behind(at + 11 + table(bytes[at + 9]));
+        if (at === Infinity) break;
+        first = true;
+      }
+    }
+    return { incomplete: !first };
+  },
+  WebP(bytes, view) {
+    let frames = 0;
+    for (let at = 12, size; at + 8 <= bytes.length; at += 8 + size + (size & 1)) {
+      const name = String.fromCharCode(...bytes.subarray(at, at + 4)), picture = name === 'VP8 ' || name === 'VP8L';
+      size = view.getUint32(at + 4, true);
+      if (name === 'ANMF' && ++frames > 1) return { animated: true };
+      if ((picture || name === 'ANMF' || name === 'ALPH') && at + 8 + size > bytes.length) return { incomplete: true };
+      if (picture) return {};
+    }
+    return { incomplete: !frames };
+  },
+  AVIF: boxes, HEIC: boxes,
+  BMP(bytes, view) {
+    const old = view.getUint32(14, true) === 12;
+    const [width, height, depth] = old ? [view.getUint16(18, true), view.getUint16(20, true), view.getUint16(24, true)] : [view.getInt32(18, true), Math.abs(view.getInt32(22, true)), view.getUint16(28, true)];
+    // The room for the pixels is only known when they are not packed.
+    const plain = old || [0, 3, 6].includes(view.getUint32(30, true));
+    return { incomplete: plain && view.getUint32(10, true) + Math.ceil(width * depth / 32) * 4 * height > bytes.length };
+  },
+  // Browsers show the largest picture of an icon, and of several the one with the most colors.
+  ICO(bytes, view) {
+    const entries = Array.from({ length: view.getUint16(4, true) }, (_, i) => 6 + i * 16).filter(at => at + 16 <= bytes.length)
+      .map(at => ({ area: (bytes[at] || 256) * (bytes[at + 1] || 256), depth: view.getUint16(at + 6, true), end: view.getUint32(at + 8, true) + view.getUint32(at + 12, true) }));
+    const [shown] = entries.sort((a, b) => b.area - a.area || b.depth - a.depth);
+    return { incomplete: shown?.end > bytes.length };
+  },
+};
+function boxes(bytes, view) {
+  let short = false;
+  for (let at = 0, size; at + 8 <= bytes.length && !short; at += size) {
+    size = view.getUint32(at);
+    if (size === 1 && at + 16 <= bytes.length) size = Number(view.getBigUint64(at + 8));
+    if (size < 8) break; // 0: up to the end of the file
+    short = view.getUint32(at + 4) === 0x6d646174 && at + size > bytes.length; // mdat
   }
-  return false;
+  return { animated: /^(?:avis|msf1|hevc|hevx)/.test(String.fromCharCode(...bytes.subarray(8, 12))), short };
 }
+export function inspectPicture(bytes) {
+  try { return INSPECTED[formatOfBytes(bytes)]?.(bytes, new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)) || {}; }
+  catch { return { short: true }; } // The file ends inside its header.
+}
+// Whether the file holds a moving picture, of which only the first frame is opened.
+export const isAnimated = async file => Boolean(inspectPicture(new Uint8Array(await file.arrayBuffer())).animated);
 
 export const isPicture = file => (file?.type || '').startsWith('image/') || `${PICTURES},.psd`.split(',').includes('.' + endingOf(file));
 
@@ -273,19 +343,39 @@ async function heic(file) {
   return heicTo({ blob: file, type: 'bitmap' });
 }
 
-// What to say about a bitmap of pictureOf(), or ''.
-export const pictureNote = ({ incomplete, pages }) => [
-  incomplete && 'The file is cut off or damaged, so a part of the picture is missing.',
+// What to say about a bitmap of pictureOf(), or ''. The sentences also fit several files.
+export const pictureNote = ({ animated, incomplete, short, pages }) => [
+  incomplete ? 'The file is cut off or damaged, so a part of the picture is missing.' : short && 'The file is cut off, so a part of the picture can be missing or blurred.',
+  animated && 'Only the first picture of the animation was used.',
   pages > 1 && `The file has ${pages} pages and only the first one is used. TIFF Converter turns every page into a PNG picture.`,
 ].filter(Boolean).join(' ');
 
+// Whether the last row of pixels is empty. Browsers draw a damaged picture down to the place where its data ends.
+function endsEmpty(image, opaque) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.min(image.width, 16384);
+  canvas.height = 1;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(image, 0, image.height - 1, canvas.width, 1, 0, 0, canvas.width, 1);
+  const opacity = ctx.getImageData(0, 0, canvas.width, 1).data.filter((_, i) => i % 4 === 3);
+  return opaque ? opacity.includes(0) : !opacity.some(Boolean);
+}
+
 // Opens a picture file as an ImageBitmap. Drawings (SVG) get their own size, or `side` pixels on the
 // longer side when that is more. The message of the error names the format. The bitmap has `incomplete: true` when a part
-// of the picture is missing in the file, as far as that is known: so far for TIFF. `pages` is the number of pages of a
-// TIFF file, of which only the first is opened.
+// of the picture is missing in the file, `short: true` when the file ends too early but the picture may be whole, and
+// `animated: true` when it is the first picture of an animation. `pages` is the number of pages of a TIFF file, of which
+// only the first is opened.
 export async function pictureOf(file, { side } = {}) {
+  if (file.size === 0) throw new Error('This file is empty.');
+  const content = await contentFormat(file), image = await opened(file, side, content);
+  if (!INSPECTED[content]) return image;
+  const { animated, incomplete, short, opaque } = inspectPicture(new Uint8Array(await file.arrayBuffer()));
+  const missing = Boolean(incomplete || (short || opaque) && endsEmpty(image, opaque));
+  return Object.assign(image, { animated: Boolean(animated), incomplete: missing, short: Boolean(short && !missing) });
+}
+async function opened(file, side, content) {
   const named = pictureFormat(file);
-  const content = await contentFormat(file);
   const format = !content || (content === 'TIFF' && RAW.test(named)) ? named : content;
   const read = { SVG: drawing, TIFF: tiff, HEIC: heic }[format];
   let refusal = '';
@@ -295,7 +385,7 @@ export async function pictureOf(file, { side } = {}) {
   if (read) {
     try { return await read(file, side); } catch (error) {
       if (isMissingPart(error)) throw error;
-      if (error.refused) refusal = error.message;
+      if (error?.refused) refusal = error.message;
     }
   }
   try { return await createImageBitmap(file); } catch { /* Tried in another way below. */ }

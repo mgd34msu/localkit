@@ -6,6 +6,20 @@ const leftOut = new WeakMap();
 export const rememberRemoved = (file, removed) => { if (removed.length) leftOut.set(file, removed); };
 // The same for a sentence about another kind of file, such as a TIFF that ends early.
 export const rememberNote = (file, note) => { leftOut.set(file, note); };
+// One sentence for all files with the same note, with the names of the first five.
+function notesOn(files, several) {
+  const groups = new Map();
+  for (const file of files) {
+    const about = String(leftOut.get(file));
+    groups.set(about, [...groups.get(about) || [], file]);
+  }
+  const lists = [...groups.values()], more = lists.slice(5).flat().length;
+  const notes = lists.slice(0, 5).map(list => {
+    const kept = leftOut.get(list[0]), names = several ? list.slice(0, 5).map(file => file.name).join(', ') + (list.length > 5 ? ` and ${list.length - 5} more files` : '') : undefined;
+    return typeof kept === 'string' ? (names ? names + ': ' : '') + kept : removedNote(kept, names);
+  });
+  return more ? [...notes, `${more} more ${more === 1 ? 'file was' : 'files were'} not used completely either.`] : notes;
+}
 // Returns the tools with a run() that adds the note about left-out parts to the result.
 export const withRemovedNotes = tools => Object.fromEntries(Object.entries(tools).map(([id, item]) => [id, !item.run || !item.fields?.some(field => field.type === 'files') ? item : { ...item, async run(values, ...rest) {
   const chosen = Object.values(values).flat().filter(value => value instanceof Blob);
@@ -13,9 +27,6 @@ export const withRemovedNotes = tools => Object.fromEntries(Object.entries(tools
   const result = await item.run(values, ...rest);
   const changed = [...new Set(chosen)].filter(file => leftOut.has(file));
   if (!changed.length) return result;
-  const several = chosen.length > 1;
-  const notes = changed.slice(0, 5).map(file => typeof leftOut.get(file) === 'string' ? (several ? file.name + ': ' : '') + leftOut.get(file) : removedNote(leftOut.get(file), several ? file.name : undefined));
-  if (changed.length > 5) notes.push(`Parts are also missing from ${changed.length - 5} more files.`);
   const shown = result && typeof result === 'object' ? result : { text: String(result ?? '') };
-  return { ...shown, note: [shown.note, ...notes].filter(Boolean).join(' ') };
+  return { ...shown, note: [shown.note, ...notesOn(changed, chosen.length > 1)].filter(Boolean).join(' ') };
 } }]));
