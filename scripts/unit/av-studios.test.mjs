@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inflateRawSync } from 'node:zlib';
+import { reportEveryNumber } from '../../src/shared/number-fields.js';
 import { pictureAt, pictureTimes } from '../../src/shared/picture-times.js';
 
 // Files from FFmpeg with pictures of 32 × 32, compressed, the pictures of the MP4 files blanked out. The times are those that
@@ -123,4 +124,54 @@ test('rest-40 021 the lists of a film of three hours are read in a moment', asyn
   const track = box('trak', box('tkhd', long(0), long(0), long(0), long(1)), box('mdia', box('mdhd', long(0), long(0), long(0), long(60)), box('hdlr', long(0), long(0), text('vide')), box('minf', box('stbl', box('stts', long(0), long(1), long(648000), long(1))))));
   const { times, end } = await pictureTimes(new Blob([Uint8Array.from([...box('ftyp', text('isom')), ...box('moov', box('mvhd', long(0), long(0), long(0), long(1000)), track)])]));
   assert.deepEqual([times.length, times.at(-1), end], [648000, 647999 / 60, 10800]);
+});
+
+test('a number field tells every value once, also in a browser that sends no change for the value of the last one', async () => {
+  // A page with one field. `silent` is Firefox: it compares with the value of its last `change`, not with what the page wrote.
+  const page = (silent, type = 'number') => {
+    const listeners = {}, field = { type, value: '0' }, told = [];
+    const send = (name, more = {}) => (listeners[name] || []).forEach((listener) => listener({ target: field, ...more }));
+    field.dispatchEvent = ({ type: name }) => { if (name === 'change') told.push(field.value); send(name); };
+    reportEveryNumber({ addEventListener: (name, listener) => (listeners[name] ||= []).push(listener) });
+    let last = '0';
+    const change = () => { if (field.value === last) return; last = field.value; field.dispatchEvent({ type: 'change' }); };
+    return {
+      told,
+      write: (value) => { field.value = value; if (!silent) last = value; },
+      press: (value) => { send('keydown', { key: 'ArrowUp' }); field.value = value; send('input'); change(); send('keyup', { key: 'ArrowUp' }); },
+      type: (value) => { send('keydown', { key: '1' }); field.value = value; send('input'); send('keyup', { key: '1' }); },
+      enter: () => { send('keydown', { key: 'Enter' }); change(); send('keyup', { key: 'Enter' }); },
+      leave: () => { change(); send('focusout'); },
+      click: (value) => { send('pointerdown'); if (value) { field.value = value; send('input'); } send('pointerup'); if (value) change(); },
+    };
+  };
+  for (const silent of [true, false]) {
+    const one = page(silent);
+    for (const value of ['1', '2', '3']) one.press(value);
+    one.write('2');
+    for (const value of ['3', '4']) one.press(value);
+    assert.deepEqual(one.told, ['1', '2', '3', '3', '4']);
+    // What is typed is told when it is finished, not letter by letter, and not by a click into the field.
+    one.write('0');
+    one.type('4');
+    one.click();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(one.told.length, 5);
+    one.leave();
+    one.write('0');
+    one.type('4');
+    one.enter();
+    one.write('0');
+    one.click('4');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    one.leave();
+    assert.deepEqual(one.told.slice(5), ['4', '4', '4']);
+  }
+  const words = page(true, 'text');
+  words.type('a');
+  words.enter();
+  words.write('b');
+  words.type('a');
+  words.leave();
+  assert.deepEqual(words.told, ['a']);
 });

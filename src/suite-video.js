@@ -13,6 +13,7 @@ import { audioArgs, av1Problem, engineTask, needTrack, pictureArgs, playableDura
 import { pictureAt, pictureTimes } from './shared/picture-times.js';
 import { hasSound } from './shared/sound-tracks.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
+import { reportEveryNumber } from './shared/number-fields.js';
 import { burnSubtitles, readSubtitleText } from './shared/subtitles.js';
 import { encodingNote } from './shared/decode.js';
 import { areaInFile, areaOnScreen, clipLength, colorArgs, endOf, engineLead, exportRate, frameSize, placeInFrame, shownSize, soundLevel, startOf, RATE, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
@@ -247,6 +248,7 @@ export function mountVideoStudio(host) {
   const timeline = $('[data-timeline]');
   let clips = [];
   let selected = -1;
+  const recent = new Set(); // the keys of the clips that were shown, the last one at the end
   let lastKey = 0; // of the clips: tells them apart when Undo brings back an older state
   let subFile = null;
   let controller = new AbortController();
@@ -255,6 +257,7 @@ export function mountVideoStudio(host) {
   let placingText = false;
   let cropArmed = false;
   let typing = null; // the field of the clip panel that the user is typing in
+  reportEveryNumber(host);
   let videoTool = 'select';
   let project = null; // {name, aspect: number|null, shape: '16:9'}
   const clip = () => clips[selected] || null;
@@ -289,9 +292,10 @@ export function mountVideoStudio(host) {
       if (subtitles !== subFile) setSubtitles(subtitles);
       const before = new Map(clips.map(c => [c.key, c])), shown = clip(), at = video.currentTime;
       clips = state.clips.map(copyOf);
-      // The clip that changed or came back is shown, otherwise the one that was shown before.
-      const changed = clips.findIndex(c => !sameState(before.get(c.key), c)), same = clips.findIndex(c => c.key === shown?.key);
-      select(changed >= 0 ? changed : same >= 0 ? same : clampN(selected, 0, clips.length - 1));
+      // The clip that changed or came back is shown, of several the one that was shown last, otherwise the one that is shown now.
+      const changed = clips.filter(c => !sameState(before.get(c.key), c)).map(c => c.key), last = [...recent].findLast(key => changed.includes(key)) ?? changed[0] ?? shown?.key;
+      const place = clips.findIndex(c => c.key === last);
+      select(place >= 0 ? place : clampN(selected, 0, clips.length - 1));
       if (clip()?.key === shown?.key && at >= startOf(clip() || {})) goTo(at);
     },
     onChange: () => offer.clear(),
@@ -640,6 +644,8 @@ export function mountVideoStudio(host) {
     if (c?.key !== before) typing = null;
     showFile(c?.file || null);
     if (c) {
+      recent.delete(c.key);
+      recent.add(c.key);
       goTo(startOf(c));
       setSound();
     }
@@ -1008,7 +1014,28 @@ export function mountVideoStudio(host) {
   const onChange = (name, label, change) => $(`[data-${name}]`).addEventListener('change', () => edit(label, change));
   onChange('trim-start', 'Trim start', c => { setStart(c, read('trim-start', c.trimStart)); if (!playing) goTo(c.trimStart); });
   onChange('trim-end', 'Trim end', c => setEnd(c, read('trim-end', endOf(c))));
-  $('[data-trim-set-start]').addEventListener('click', () => edit('Trim start at playhead', c => { setStart(c, playhead()); say('Trim start set at ' + clock(c.trimStart) + '.'); }));
+  // The playhead in whole milliseconds, so that a clip that starts there begins with the picture on the screen: rounded down,
+  // but not to a place before the beginning of that picture.
+  const startHere = async c => {
+    const at = playhead(), told = shownAt ?? 0, below = Math.floor(at * 1000 + 0.01) / 1000, now = await pictureNow(c);
+    const begin = now ? now.times[now.at] + now.shift : Math.min(told, at);
+    // The first picture is on the screen before it begins, and while the clip plays, the picture may be a later one by now.
+    if (below >= begin || begin - at > 0.1 || now?.at === 0 && at < begin) return below;
+    return Math.ceil(begin * 1000 - 0.001) / 1000;
+  };
+  $('[data-trim-set-start]').addEventListener('click', async () => {
+    const c = clip();
+    if (!c) return;
+    const start = await startHere(c);
+    if (clip()?.key !== c.key) return;
+    edit('Trim start at playhead', c => {
+      setStart(c, start);
+      // Not for less than a millisecond back, because Safari would then show the next picture.
+      const ahead = playhead() - c.trimStart;
+      if (!playing && (ahead < 0 || ahead > 0.001)) goTo(c.trimStart);
+      say('Trim start set at ' + clock(c.trimStart) + '.');
+    });
+  });
   $('[data-trim-set-end]').addEventListener('click', () => edit('Trim end at playhead', c => { setEnd(c, playhead()); say('Trim end set at ' + clock(c.trimEnd) + '.'); }));
   onChange('speed', 'Change speed', c => { c.speed = clampN(read('speed', c.speed), 0.1, 4); });
   onChange('volume', 'Change volume', c => { c.volume = clampN(read('volume', c.volume * 100), 0, 400) / 100; });
@@ -1178,7 +1205,13 @@ export function mountVideoStudio(host) {
     exportStatus('Exports render on this device with ffmpeg.');
   };
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'video-studio').replace(/\.(mp4|webm|mkv|gif|mp3)$/i, '').trim() || 'video-studio');
-  const reason = error => error.name === 'NotReadableError' ? 'The file of a clip can no longer be read, because it was changed, moved or deleted. Add the clip again.' : String(error.message || error).slice(0, 300);
+  // Why a job failed. When one of its files is gone, that is the reason, whatever the error says.
+  const reason = async (error, list, subtitles) => {
+    const gone = [];
+    for (const file of new Set(list.map(c => c.file))) if (await isGone(file)) gone.push(file.name);
+    const notes = [gone.length && goneNote(nameList(gone), { many: gone.length > 1, again: 'Add' }), await isGone(subtitles) && goneNote(subtitles.name, { again: 'Choose' })];
+    return notes.filter(Boolean).join(' ') || String(error.message || error).slice(0, 300);
+  };
   // One job runs at a time, and a new one ends the one before.
   let exporting = false; // whether that job is an export, not a saved frame
   const startJob = kind => {
@@ -1292,8 +1325,10 @@ export function mountVideoStudio(host) {
       say((isCurrent ? 'Export ready: ' + name : `Downloaded ${name}. It is the video from before your last changes`) + (note || !isCurrent ? '.' : '') + note);
     } catch (error) {
       if (run !== controller) return;
-      if (error.name === 'AbortError') { $('[data-export-progress]').hidden = true; report('Export stopped.'); }
-      else { $('[data-export-progress]').hidden = true; report('Export failed: ' + reason(error)); }
+      const message = error.name === 'AbortError' ? 'Export stopped.' : 'Export failed: ' + await reason(error, list, subtitles);
+      if (run !== controller) return;
+      $('[data-export-progress]').hidden = true;
+      report(message);
     } finally { endJob(run); }
   };
   exportStop.addEventListener('click', () => controller.abort());
@@ -1327,11 +1362,12 @@ export function mountVideoStudio(host) {
         const data = await job.ffmpeg.readFile('frame.png');
         return new Blob([data], { type: 'image/png' });
       }, { signal: run.signal, progress: report });
-      offerFile(blob, 'frame.png', since);
-      report('Frame saved at ' + clock(at, true) + '.' + await subtitleNote(burn, subtitles) + interrupted);
+      const isCurrent = offerFile(blob, 'frame.png', since), time = clock(at, true);
+      report((isCurrent ? `Frame saved at ${time}.` : `Downloaded frame.png. It is the picture at ${time} from before your last changes.`) + await subtitleNote(burn, subtitles) + interrupted);
     } catch (error) {
       if (run !== controller) return;
-      report((error.name === 'AbortError' ? 'Frame grab stopped.' : 'Frame grab failed: ' + reason(error)) + interrupted);
+      const message = error.name === 'AbortError' ? 'Frame grab stopped.' : 'Frame grab failed: ' + await reason(error, [c], subtitles);
+      if (run === controller) report(message + interrupted);
     } finally {
       if (run === controller) $('[data-export-progress]').hidden = true;
       endJob(run);
@@ -1407,7 +1443,8 @@ export function mountVideoStudio(host) {
     { keys: ['Left', 'Right'], label: 'Select another clip, on a card of the timeline' },
     { keys: ['Shift+Left', 'Shift+Right'], label: 'Move the clip, on a card of the timeline' },
     { keys: 'Delete', label: 'Remove the clip, on a card of the timeline' },
-    ...undoKeys(undo, redo),
+    // The fields of a new project are no part of what can be undone.
+    ...undoKeys(undo, redo, { inFields: field => !dialog.contains(field) }),
   ]);
   const dockModal = document.createElement('div');
   dockModal.className = 'create-dialog dock-dialog';

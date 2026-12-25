@@ -11,6 +11,7 @@ import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving, downloadFile, recordingName, rescue } from './shared/recordings.js';
 import { channelsOf, decibels, edgeFades, fitFades, gainOf, peakOf, stereoOf, waveform, wavBlob, wavParts } from './shared/sound.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, sameState, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
+import { reportEveryNumber } from './shared/number-fields.js';
 import { nextTurn } from './shared/turns.js';
 import { slug } from './shared/words.js';
 // A thousandth is added, so that a second that lacks a few samples is not shown as 0.9.
@@ -190,6 +191,7 @@ export function mountAudioStudio(host, app) {
   const audioCtx = () => actx ||= new (window.AudioContext || window.webkitAudioContext)();
   let tracks = [];
   let selected = -1;
+  const recent = new Set(); // the keys of the tracks that were selected, the last one at the end
   let playing = null;
   let preparing = false;
   let playRun = 0; // counts starts and stops, so that a mix that was rendered for an earlier one does not play
@@ -224,9 +226,11 @@ export function mountAudioStudio(host, app) {
       const before = new Map(tracks.map(t => [t.key, t])), shown = track();
       drag = null;
       tracks = stepTracks(step).map(copyTrack);
-      // The track that changed or came back is selected, otherwise the one that was selected before.
-      const changed = tracks.findIndex(t => !sameState(before.get(t.key), t)), same = tracks.findIndex(t => t.key === shown?.key);
-      selected = changed >= 0 ? changed : same >= 0 ? same : clampN(selected, 0, tracks.length - 1);
+      // The track that changed or came back is selected, of several the one that was selected last, otherwise the one that is
+      // selected now.
+      const changed = tracks.filter(t => !sameState(before.get(t.key), t)).map(t => t.key), last = [...recent].findLast(key => changed.includes(key)) ?? changed[0] ?? shown?.key;
+      const at = tracks.findIndex(t => t.key === last);
+      selected = at >= 0 ? at : clampN(selected, 0, tracks.length - 1);
       normalize = step.normalize;
       setMaster(step.master);
       if (!tracks.length) stopPlayback();
@@ -272,6 +276,7 @@ export function mountAudioStudio(host, app) {
       history.reset();
       syncLevel();
       renderTrackList();
+      syncTrackFields(null);
       const restored = [];
       for (const [i, { file: name = `audio-track-${i}`, ...t }] of list.entries()) {
         const known = restored.find(other => other.file === name); // a duplicated track
@@ -384,6 +389,7 @@ export function mountAudioStudio(host, app) {
   let typing = null; // the number field whose new value is not reported yet
   host.addEventListener('input', ({ target }) => { if (target.matches('[type=number]')) typing = target; }, true);
   for (const name of ['change', 'focusout']) host.addEventListener(name, ({ target }) => { if (target === typing) typing = null; }, true);
+  reportEveryNumber(host);
   const NO_TRACK = newTrack('', { duration: 0 });
   // Without a track they show what a new one begins with, and cannot be used.
   const syncTrackFields = t => {
@@ -402,6 +408,7 @@ export function mountAudioStudio(host, app) {
     host.querySelectorAll('[data-eq]').forEach(s => { s.value = eq[s.dataset.eq]; });
     host.querySelectorAll('[data-eq-value]').forEach(s => { s.textContent = eq[s.dataset.eqValue]; });
     if (t && typing) typing.value = written;
+    if (t) { recent.delete(t.key); recent.add(t.key); }
     const fields = [...host.querySelectorAll('[data-opt-audio] input')];
     // A field that is disabled would lose the focus to the page, for example after Ctrl+Z.
     if (!t && fields.includes(document.activeElement)) $('[data-audio-tool][aria-pressed=true]').focus({ preventScroll: true });
@@ -413,8 +420,8 @@ export function mountAudioStudio(host, app) {
     if (!t) { $('[data-track-info]').textContent = 'No track selected.'; return; }
     $('[data-track-info]').textContent = `${t.name} · trim ${fmtT(t.trimStart)} → ${fmtT(t.trimEnd)} (${fmtT(t.trimEnd - t.trimStart)}) · offset ${t.offset.toFixed(1)}s · total mix ${fmtT(totalLength())}`;
   };
-  // A value that is still being typed belongs to the track that is selected now. The field reports it when it loses the focus.
-  const finishTyping = () => typing?.blur();
+  // A value that is still being typed belongs to the track that is selected now.
+  const finishTyping = () => typing?.dispatchEvent(new Event('change', { bubbles: true }));
   const selectTrack = (i, soft = false) => {
     if (i !== selected) finishTyping();
     selected = i;
@@ -1175,7 +1182,8 @@ export function mountAudioStudio(host, app) {
     { keys: 'F', label: 'Fades', run: () => openAudioTool('fades') },
     { keys: 'M', label: 'Mute the track', run: () => toggleTrack('mute') },
     { keys: 'S', label: 'Solo the track', run: () => toggleTrack('solo') },
-    ...undoKeys(undo, redo),
+    // The fields of a new project are no part of what can be undone.
+    ...undoKeys(undo, redo, { inFields: field => !dialog.contains(field) }),
   ]);
   const dockModal = document.createElement('div');
   dockModal.className = 'create-dialog dock-dialog';

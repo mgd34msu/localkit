@@ -2,7 +2,7 @@
 // pictures on the clip cards, clips whose pictures stand for seconds or begin late, and what belongs to one project, clip
 // or recording.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { av1Problem } from '../../../src/shared/media.js';
 import { toolCommand } from '../fixtures.mjs';
@@ -724,4 +724,240 @@ export const checks = [
       assert.deepEqual(await crop(), ['', 'Crop 0%,0% → 50%,100%']);
     },
   },
+  {
+    tool: 'audio-suite',
+    name: 'Undo of Clear tracks selects the track that was selected before, not the first one',
+    async run({ open }) {
+      const page = await (await open({ plainHttp: true })).openTool('audio-suite');
+      const active = () => page.locator('[data-track-row].is-active [data-track-name]').evaluateAll((list) => list.map((field) => field.value));
+      const go = async (...actions) => { for (const action of actions) await choose(page, action); return active(); };
+      await addSounds(page, ...['a.wav', 'b.wav', 'c.wav'].map((name) => sound(name)));
+      await page.locator('[data-track-row="2"]').click();
+      assert.deepEqual(await active(), ['c']);
+      assert.deepEqual(await go('clear', 'undo'), ['c']);
+      // The next change goes to that track.
+      await page.locator('[data-audio-tool="fx"]').click();
+      await setField(page, 'gain', 6);
+      assert.deepEqual(await page.locator('[data-track-row] small').evaluateAll((list) => list.map((node) => /6 ?dB/.test(node.textContent))), [false, false, true]);
+      await page.locator('[data-track-row="1"]').click();
+      assert.deepEqual(await go('clear', 'undo'), ['b']);
+      // Also when another track was there in the meantime.
+      await go('clear');
+      await addSounds(page, sound('d.wav'));
+      assert.deepEqual(await active(), ['d']);
+      assert.deepEqual(await go('undo', 'undo'), ['b']);
+      // A single track that changes or comes back is selected, as before.
+      assert.deepEqual(await go('undo'), ['c']);
+      assert.deepEqual(await go('undo'), []);
+      assert.deepEqual(await go('redo'), ['c']);
+      await page.locator('[data-track-row="0"]').click();
+      await choose(page, 'del');
+      await page.locator('[data-track-row="1"]').click();
+      assert.deepEqual(await go('undo'), ['a']);
+    },
+  },
+  {
+    tool: 'audio-suite',
+    name: 'rest-34 029 A project whose files are gone, or are still being read, does not show the settings of the project before it',
+    async run({ open }) {
+      const init = () => {
+        const { decodeAudioData } = BaseAudioContext.prototype;
+        window.decoding = 'as usual';
+        BaseAudioContext.prototype.decodeAudioData = async function (...values) {
+          while (window.decoding === 'waits') await new Promise((resolve) => setTimeout(resolve, 20));
+          if (window.decoding === 'fails') throw new DOMException('No sound', 'EncodingError');
+          return decodeAudioData.apply(this, values);
+        };
+      };
+      const page = await (await open({ init, plainHttp: true })).openTool('audio-suite');
+      const fields = () => page.locator('[data-opt-audio] input').evaluateAll((list) => list.map((field) => [field.type === 'checkbox' ? field.checked : field.value, field.disabled]));
+      const blank = await fields(), info = () => page.locator('[data-track-info]').textContent(), opens = (name) => page.locator('.earlier-projects button', { hasText: name }).first().click();
+      for (const name of ['First', 'Second']) { await newMix(page, name); await addSounds(page, sound(name + '.wav')); }
+      await page.locator('[data-audio-tool="fx"]').click();
+      await setField(page, 'speed', 2);
+      await setField(page, 'gain', 5);
+      await page.evaluate(() => { window.decoding = 'waits'; });
+      await opens('First');
+      await page.waitForFunction(() => !document.querySelector('[data-track-row]'));
+      assert.deepEqual([await fields(), await info()], [blank, 'No track selected.']);
+      await page.evaluate(() => { window.decoding = 'fails'; });
+      await says(page, /^The tracks of your autosaved session are no longer stored\. Add them again\.$/);
+      assert.deepEqual([await fields(), await info()], [blank, 'No track selected.']);
+      await page.evaluate(() => { window.decoding = 'as usual'; });
+      await opens('Second');
+      await says(page, /^Restored your autosaved session\.$/);
+      assert.deepEqual([await valueOf(page, 'speed'), await valueOf(page, 'gain'), await page.locator('[data-speed]').isDisabled()], ['2', '5', false]);
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'Undo of Clear timeline shows the clip that was shown before, not the first one',
+    async run({ open, fixtures }) {
+      const page = await (await open({ plainHttp: true })).openTool('video-suite'), { buffer } = redThenGreen();
+      const active = () => page.locator('.clip-card.is-active strong').allTextContents();
+      const go = async (...actions) => { for (const action of actions) await choose(page, action); return active(); };
+      await addClips(page, ...['a.mp4', 'b.mp4', 'c.mp4'].map((name) => ({ name, mimeType: 'video/mp4', buffer })));
+      const [, second, third] = await page.locator('.clip-card strong').allTextContents();
+      await page.locator('[data-clip="2"]').click();
+      assert.deepEqual(await go('clear', 'undo'), [third]);
+      await page.locator('[data-clip="1"]').click();
+      assert.deepEqual(await go('clear', 'undo'), [second]);
+      assert.deepEqual(await go('undo'), []);
+      assert.deepEqual(await go('redo'), [second]);
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'Set start at playhead begins the clip with the picture on the screen, also right behind its beginning and right before its end',
+    async run({ open, fixtures }) {
+      const page = await (await open({ plainHttp: true })).openTool('video-suite'), folder = await fixtures();
+      await addClips(page, numbered(folder, 'thirty.mp4', 30, 15));
+      const seek = (seconds) => page.evaluate((at) => new Promise((resolve) => {
+        const video = document.querySelector('[data-preview]');
+        video.addEventListener('seeked', () => setTimeout(resolve, 400), { once: true });
+        video.currentTime = at;
+      }), seconds);
+      const setStart = async () => {
+        await page.evaluate(() => { document.querySelector('#tool-widget [role=status]').textContent = ''; document.querySelector('[data-trim-set-start]').click(); });
+        await says(page, /^Trim start set/);
+        await page.waitForTimeout(400); // until the picture is on the screen
+      };
+      // Picture 10 begins at 0.33333 and ends at 0.36667. Rounded to milliseconds, the first place lies before it and the
+      // last one behind it.
+      for (const [at, wanted] of [[0.3334, '0.334'], [0.35, '0.35'], [0.3666, '0.366']]) {
+        await setField(page, 'trim-start', 0);
+        await seek(at);
+        assert.equal(await page.evaluate(numberShown), 10, String(at));
+        await setStart();
+        assert.deepEqual([await valueOf(page, 'trim-start'), await page.evaluate(numberShown)], [wanted, 10], String(at));
+        assert.equal(numbersIn((await exported(page, folder)).path)[0], 10, String(at));
+      }
+      // A clip keeps a tenth of a second. The preview goes to where it begins then.
+      await setField(page, 'trim-start', 0);
+      await seek(0.48);
+      await setStart();
+      assert.deepEqual([await valueOf(page, 'trim-start'), await page.evaluate(numberShown)], ['0.4', 12]);
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'An export or a frame names the clip or the subtitles that were changed or deleted on the disk',
+    timeout: 60000,
+    async run({ open, fixtures }) {
+      const page = await (await open()).openTool('video-suite'), folder = await fixtures(), clip = redThenGreen().buffer;
+      const film = join(folder, 'av-gone.mp4'), lines = join(folder, 'av-gone.srt'), cue = '1\n00:00:00,000 --> 00:00:03,000\nHello\n';
+      // The page gets the file on the disk, as when somebody chooses it, and has read it once before it changes.
+      const choosing = async (field, path, said) => {
+        utimesSync(path, 1.7e9, 1.7e9); // Chromium compares whole seconds.
+        await page.locator(field).setInputFiles(path);
+        await says(page, said);
+        await page.locator(field).evaluate((node) => node.files[0]?.arrayBuffer());
+      };
+      const fails = async (action) => {
+        await page.evaluate(() => { document.querySelector('#tool-widget [role=status]').textContent = ''; });
+        await choose(page, action);
+        await says(page, /^(Export (ready|failed)|Frame (saved|grab failed))/);
+        return statusOf(page);
+      };
+      const gone = (name, again) => `${name} can no longer be read, because it was changed, moved or deleted. ${again} it again.`;
+      for (const end of [(path) => rmSync(path), (path) => writeFileSync(path, 'something else')]) {
+        writeFileSync(film, clip);
+        await choosing('[data-add-clips]', film, /^Added 1/);
+        end(film);
+        assert.equal(await fails('export'), 'Export failed: ' + gone('av-gone.mp4', 'Add'));
+        assert.equal(await fails('frame'), 'Frame grab failed: ' + gone('av-gone.mp4', 'Add'));
+        await choose(page, 'clear');
+        await addClips(page, { name: 'whole.mp4', mimeType: 'video/mp4', buffer: clip });
+        writeFileSync(lines, cue);
+        await choosing('[data-sub-file]', lines, /^Subtitles loaded/);
+        end(lines);
+        await choose(page, 'burn-subs');
+        assert.equal(await fails('export'), 'Export failed: ' + gone('av-gone.srt', 'Choose'));
+        assert.equal(await fails('frame'), 'Frame grab failed: ' + gone('av-gone.srt', 'Choose'));
+        await choose(page, 'burn-subs');
+        await choose(page, 'clear');
+      }
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'A frame that was saved while the project was changed says that it is from before the changes',
+    async run({ open }) {
+      const page = await (await open({ plainHttp: true })).openTool('video-suite');
+      await addClips(page, redThenGreen());
+      const saved = page.waitForEvent('download');
+      await page.evaluate(() => {
+        const status = document.querySelector('#tool-widget [role=status]'), press = (action) => document.querySelector(`[data-menu-action="${action}"]`).click();
+        const flip = new MutationObserver(() => { if (status.textContent.startsWith('Grabbing')) { flip.disconnect(); press('flipv'); } });
+        flip.observe(status, { childList: true, characterData: true, subtree: true });
+        press('frame');
+      });
+      assert.equal((await saved).suggestedFilename(), 'frame.png');
+      await says(page, /^(Downloaded|Frame saved)/);
+      assert.equal(await statusOf(page), 'Downloaded frame.png. It is the picture at 0:00.0 from before your last changes.');
+      assert.equal(await page.locator('#tool-widget a[download]').count(), 0);
+      await choose(page, 'frame');
+      await says(page, /^Frame saved/);
+      assert.equal(await statusOf(page), 'Frame saved at 0:00.0.');
+      assert.equal(await page.locator('#tool-widget a[download]').count() > 0, true);
+    },
+  },
+  ...[['audio-suite', '[data-audio-tool="fx"]', 'gain', 0], ['video-suite', '[data-video-tool="transform"]', 'volume', 100]].flatMap(([tool, panel, name, start]) => [false, true].map((silent) => ({
+    tool,
+    name: `Undo works in a number field, one press is one step${silent ? ', also in a browser that sends no change for the value of its last one' : ''}`,
+    async run({ open }) {
+      // Firefox compares with the value of its last `change`, not with what the page has written since then.
+      const init = () => {
+        const last = new WeakMap();
+        window.addEventListener('change', (event) => {
+          if (!event.isTrusted || event.target.type !== 'number') return;
+          if (last.get(event.target) === event.target.value) event.stopImmediatePropagation(); else last.set(event.target, event.target.value);
+        }, true);
+      };
+      const page = await (await open({ plainHttp: true, ...(silent && { init }) })).openTool(tool), isSound = tool === 'audio-suite';
+      if (isSound) await addSounds(page, sound('a.wav')); else await addClips(page, video('-f', 'lavfi', '-i', 'color=red:s=64x64:r=10:d=1', '-f', 'lavfi', '-i', 'sine=d=1'));
+      await page.locator(panel).click();
+      const field = page.locator(`[data-${name}]`), values = [], presses = async (key, times) => { for (let i = 0; i < times; i++) { await page.keyboard.press(key); values.push(Number(await field.inputValue()) - start); } };
+      const isThere = () => field.evaluate((node) => node === document.activeElement);
+      // What the Studio holds, not only the field.
+      const held = async () => isSound ? Number(/(-?\d+)dB/.exec(await page.locator('[data-track-row="0"]').textContent())?.[1] ?? 0) : Math.round(Number(await valueOf(page, name)) - start);
+      await field.focus();
+      await presses('ArrowUp', 3);
+      await presses('Control+z', 1);
+      await presses('ArrowUp', 3);
+      await presses('Control+z', 5);
+      await presses('Control+y', 2);
+      assert.deepEqual(values, [1, 2, 3, 2, 3, 4, 5, 4, 3, 2, 1, 0, 1, 2]);
+      assert.equal(await isThere(), true);
+      if (isSound) assert.equal(await held(), 2);
+      // The same value typed again after Undo counts too, and what is being typed belongs to the browser.
+      for (const end of ['Enter', 'Tab']) {
+        await field.fill('9');
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Control+z');
+        assert.deepEqual([await field.inputValue(), await isThere()], [String(start + 2), true]);
+        await page.keyboard.press('Control+a');
+        await page.keyboard.type('9');
+        await page.keyboard.press(end);
+        assert.equal(await field.inputValue(), '9');
+        if (isSound) assert.equal(await held(), 9);
+        await choose(page, 'undo');
+        assert.equal(await field.inputValue(), String(start + 2), end);
+        await field.focus();
+      }
+      await page.keyboard.press('Control+a');
+      await page.keyboard.type('7');
+      await page.keyboard.press('Control+z');
+      assert.notEqual(await field.inputValue(), '7');
+      assert.equal(await isThere(), true);
+      // Nothing of the project changes from the fields of a new one.
+      await field.blur();
+      const before = await valueOf(page, name);
+      await choose(page, 'create');
+      await page.evaluate(() => { document.querySelector('#tool-widget [role=status]').textContent = '-'; });
+      await page.locator('[data-create-name]').focus();
+      await page.keyboard.press('Control+z');
+      assert.deepEqual([await valueOf(page, name), await statusOf(page)], [before, '-']);
+    },
+  }))),
 ];
