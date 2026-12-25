@@ -162,14 +162,15 @@ function keepDraft(id, controls) {
   const key = 'draft:' + id, names = Object.keys(controls);
   const values = () => Object.fromEntries(names.map(name => [name, controls[name].value]));
   let first = values();
-  const wanted = load('preferences', {}).drafts !== false;
-  const stored = wanted && load(key, null) || {};
+  // Asked each time, because the setting can be changed in another tab.
+  const wanted = () => load('preferences', {}).drafts !== false;
+  const stored = wanted() && load(key, null) || {};
   for (const name of names) if (typeof stored[name] === 'string') controls[name].value = stored[name];
   const typed = () => {
     const now = values(), changed = names.filter(name => now[name] !== first[name]);
     return changed.length ? Object.fromEntries(changed.map(name => [name, now[name]])) : null;
   };
-  const store = () => { if (wanted && (typed() || load(key, null))) save(key, typed()); };
+  const store = () => { if (wanted() && (typed() || load(key, null))) save(key, typed()); };
   const soon = saveSoon(store);
   for (const name of names) controls[name].addEventListener('input', soon.later);
   // Another tab has added its own entry and removed the draft, but this one is still there.

@@ -21,7 +21,8 @@ function percentages(cells) {
   });
 }
 // 20 B, 900 KB, 1.5 MB, 10 Mbps, and any other unit that all cells share, such as 16px. A 0 needs no unit.
-// In lists such as those of du and ls -lh, 900K and 1.5M stand next to 512 for 512 bytes.
+// In lists such as those of du and ls -lh, 900K and 1.5M stand next to 512 for 512 bytes, or next to 700B.
+// In counts such as 1.2M, 900K and 15, a B stands for billions.
 function quantities(cells) {
   const parts = cells.map(cell => {
     const [, digits, unit] = /^(.*\d\.?)\s*([\p{L}°µ][\p{L}°µ/²³]*)$/u.exec(cell) || [, cell];
@@ -29,14 +30,17 @@ function quantities(cells) {
   });
   if (parts.some(({ value }) => value === null)) return null;
   const units = new Set(parts.map(({ unit }) => unit)), short = [...units].every(unit => unit === undefined || /^[kKMGTP]i?$/.test(unit));
+  const counts = units.has('B') && [...units].every(unit => unit === undefined || /^[kKMBT]$/.test(unit)) && parts.some(({ value, unit }) => unit === undefined ? value !== 0 : unit === 'B' && !Number.isInteger(value));
+  if (counts) return parts.map(({ value, unit = '' }) => value * 1000 ** ['', 'K', 'M', 'B', 'T'].indexOf(unit.toUpperCase()));
   if (!short && parts.some(({ value, unit }) => unit === undefined && value !== 0)) return null;
   units.delete(undefined);
   if (short) return parts.map(({ value, unit = '' }) => value * 1024 ** PREFIXES.indexOf(unit.slice(0, 1).toLowerCase()));
   if (units.size === 1) return parts.map(({ value }) => value);
+  // Next to KB or MB, a K or M alone means the same.
   let base;
   const scaled = parts.map(({ value, unit }) => {
     if (unit === undefined) return 0;
-    const [, prefix, end] = /^([kmgtpe]?)i?(b|bytes?|bps|bits?|bit\/s|b\/s|hz|w|wh)$/i.exec(unit) || [];
+    const [, prefix, end] = /^([kmgtpe]?)i?(b|bytes?|bps|bits?|bit\/s|b\/s|hz|w|wh)$/i.exec(/^[kKMGTP]i?$/.test(unit) ? unit + 'B' : unit) || [];
     const kind = /^bytes?$|^b$/i.test(end) ? 'b' : end?.toLowerCase().replace(/^bits$/, 'bit');
     if (!kind || (base ??= kind) !== kind) return null;
     return value * (kind === 'b' ? 1024 : 1000) ** PREFIXES.indexOf(prefix.toLowerCase());

@@ -166,7 +166,7 @@ kbd { border: 1px solid var(--border); background: var(--lift); border-radius: 5
 .tool-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; display: flex; align-items: center; gap: 0; min-width: 0; position: relative; }
 .tool-card:hover, .category-card:hover { border-color: color-mix(in srgb, var(--accent) 44%, var(--border)); background: var(--lift); }
 .card-link { display: flex; flex: 1; align-items: center; gap: 11px; padding: 13px 32px 13px 12px; min-height: 77px; min-width: 0; height: 100%; border-radius: inherit; }
-.card-link > div { min-width: 0; overflow-wrap: anywhere; }
+:is(.card-link, .category-card, .recipe-row) > :is(div, .glyph + span) { min-width: 0; overflow-wrap: anywhere; }
 .compact-card .card-link { min-height: 62px; }
 .tool-card h3, .category-card h3 { font-size: .96rem; font-weight: 700; line-height: 1.25; letter-spacing: -.035em; }
 .tool-card p, .category-card p { margin-top: 4px; color: var(--muted); font-size: .81rem; line-height: 1.35; }
@@ -239,7 +239,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .result { min-height: 185px; padding: 15px; display: grid; align-content: start; gap: 10px; overflow-wrap: anywhere; }
 .result-empty { min-height: 130px; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--subtle); gap: 10px; font-size: .87rem; }
 .result-note, .muted { color: var(--muted); font-size: .88rem; }
-.error { color: var(--danger); font-size: .91rem; border: 1px solid color-mix(in srgb, var(--danger) 36%, var(--border)); padding: 10px; border-radius: 8px; }
+.error { color: var(--danger); font-size: .91rem; white-space: pre-wrap; border: 1px solid color-mix(in srgb, var(--danger) 36%, var(--border)); padding: 10px; border-radius: 8px; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 7px; margin: 0; }
 .stats > div { padding: 8px 9px; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; }
 .stats dt { color: var(--muted); font-size: .78rem; }
@@ -311,7 +311,7 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .search-footer [role="status"] { margin: 0 0 0 auto; }
 .search-hint code { color: var(--ink); font-size: .95em; }
 #notices { position: fixed; bottom: 16px; right: 16px; z-index: 30; display: grid; gap: 8px; justify-items: end; max-width: min(360px, calc(100% - 32px)); }
-.toast { padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--lift); color: var(--ink); font-size: .9rem; box-shadow: 0 4px 20px var(--shadow); }
+.toast { min-width: 0; overflow-wrap: anywhere; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--lift); color: var(--ink); font-size: .9rem; box-shadow: 0 4px 20px var(--shadow); }
 .settings-list .check-field { margin-top: 10px; }
 #storage-info p { margin-top: 10px; }
 #storage-notice { border-color: var(--danger); }
@@ -332,10 +332,11 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
   .shell { grid-template-columns: minmax(0, 1fr); }
   .sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: 225px; z-index: 12; transform: translateX(-105%); transition: transform .18s; visibility: hidden; }
   .nav-open .sidebar { transform: translateX(0); visibility: visible; }
+  /* The open menu lies over the notices. */
+  body:has(.nav-open) #notices { z-index: 10; }
   .nav-open .scrim { display: block; position: fixed; inset: 0; z-index: 11; border: 0; background: #050805aa; outline-offset: -4px; }
   .menu-toggle { display: grid; }
   .rail-toggle { display: none; }
-  .rail-foot { padding-bottom: calc(16px + var(--notice-room)); }
   .collapsed.nav-open .brand-name, .collapsed.nav-open .nav-link span:not(.glyph), .collapsed.nav-open .nav-link small, .collapsed.nav-open .rail-label { display: initial; }
   .collapsed.nav-open .identity { flex-direction: row; justify-content: flex-start; height: var(--header-height); }
   .collapsed.nav-open .nav-link { justify-content: flex-start; padding: 6px 10px; }
@@ -394,6 +395,7 @@ th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .tray-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
 .tray-row { display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; cursor: pointer; }
 .tray-row small { color: var(--muted); margin-left: 8px; }
+:is(.tray-row, .drop-banner) > span, .collection-row h3, .recipe-builder ~ p { min-width: 0; overflow-wrap: anywhere; }
 .collection-row { margin-top: 16px; }
 .onboard-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; }
 .onboard-list li { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }

@@ -166,6 +166,20 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
     return whole.length ? whole : near(candidate => candidate.slice(0, word.length));
   }
 
+  // The points for each of these words. A pasted text can have thousands, so it ends when no tool fits those so far.
+  // `kept` marks the tools that are an answer even when a word does not fit them.
+  function pointsForAll(words, read, kept = []) {
+    const lists = [];
+    let left = tools.map((_, at) => at);
+    for (const word of new Set(words)) {
+      const list = read(word);
+      lists.push(list);
+      left = left.filter(at => list[at] || kept[at]);
+      if (!left.length) break;
+    }
+    return lists;
+  }
+
   return function find(query, { usage = {}, favorites = [] } = {}) {
     const { phrases, excluded, groups, extensions: wanted, words } = parse(query);
     if (!phrases.length && !excluded.length && !groups.length && !wanted.length && !words.length) return null;
@@ -176,19 +190,20 @@ export function createToolSearch(items, { groupName = id => id, opens = {} } = {
     const turn = words.findIndex(word => word === 'to' || word === '2');
     const sides = turn > 0 && turn < words.length - 1 ? [words.slice(0, turn).filter(word => word !== 'convert'), words.slice(turn + 1)].map(side => side.flatMap(word => [word, ...otherWords(word)])) : null;
     const required = words.filter(word => !JOINING.has(word) && !(sides && word === 'convert'));
-    const scores = (required.length ? required : words).map(word => {
+    const searched = joined.replace(/^convert/, '');
+    // 3 for the tool of this very name, 2 for a tool this search is known to mean, 1 for the name without spaces.
+    const exactness = tools.map(tool => tool.name === asked ? 3 : tool.searched.has(searched) ? 2 : joined && tool.whole.includes(joined) ? 1 : 0);
+    const scores = pointsForAll(required.length ? required : words, word => {
       const own = points(word);
       if (own.some(Boolean)) return own;
       const parts = wordsOf(word);
-      const read = (parts.length > 1 ? parts : meant(word)).map(points);
+      const read = parts.length > 1 ? pointsForAll(parts, points) : meant(word).map(points);
       return own.map((_, at) => parts.length > 1 ? Math.min(...read.map(list => list[at])) : Math.max(0, ...read.map(list => list[at])));
-    });
+    }, exactness);
     const results = [];
-    const searched = joined.replace(/^convert/, '');
     for (const [at, tool] of tools.entries()) {
       const { item, name, text } = tool;
-      // 3 for the tool of this very name, 2 for a tool this search is known to mean, 1 for the name without spaces.
-      const exact = name === asked ? 3 : tool.searched.has(searched) ? 2 : joined && tool.whole.includes(joined) ? 1 : 0;
+      const exact = exactness[at];
       if (!exact) {
         if (groups.length && !groups.some(group => item.group.toLowerCase().includes(group) || tool.category.includes(group))) continue;
         if (wanted.length && !wanted.some(extension => takes.get(extension)?.has(item.id))) continue;

@@ -28,7 +28,7 @@ import { changedSettings, describeChange, lastingNotes, listensOn } from './shar
 import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText } from './shared/fields.js';
 import { resultText, resultNotes, handover } from './shared/results.js';
-import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepName, stepTextField, worksOnText } from './shared/recipes.js';
+import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepTextField, worksOnText } from './shared/recipes.js';
 import { loadProblem, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
 import { createToolSearch } from './shared/search.js';
 import { currentId, RETIRED } from './shared/retired.js';
@@ -151,6 +151,17 @@ for (const item of catalog) {
   const matched = AUTO_SAMPLE_PATTERNS.find(([pattern]) => pattern.test(item.id));
   item.sample = { [primary.id]: matched ? matched[1] : AUTO_SAMPLE_TEXT };
 }
+// What this tab keeps until it is closed. A browser that blocks site data refuses every access.
+const tabStore = {
+  take(key) {
+    try {
+      const value = sessionStorage.getItem(key);
+      sessionStorage.removeItem(key);
+      return value;
+    } catch { return null; }
+  },
+  put(key, value) { try { sessionStorage.setItem(key, value); return true; } catch { return false; } },
+};
 let secretsRemoved = false;
 try { secretsRemoved = removeStoredSecrets(localStorage, id => definitions[id]?.fields); } catch { /* storage unavailable */ }
 const app = document.querySelector('#app');
@@ -163,7 +174,7 @@ const storedState = () => ({
 const state = {
   ...storedState(),
   mobileNav: false, pending: null,
-  runHistory: [], pinned: null, pendingDiff: false,
+  runHistory: [], pinned: null,
 };
 
 const toolHref = id => '#/tool/' + encodeURIComponent(id);
@@ -424,18 +435,19 @@ function browseSection(label, items) {
   return `<section class="browse-section"><div class="browse-subhead"><h2>${esc(label)}</h2><span>${countTools(items.length)}</span></div>${cards(items)}</section>`;
 }
 // Grouped rendering for category pages (by subcategory) and All tools (by category).
-// Studios and collections stay on the flat grid.
-function browseItemsHtml(items, group, flat = false) {
+// Studios and collections stay on the flat grid. `ranked` items come best first, and so do their sections.
+function browseItemsHtml(items, group, flat = false, ranked = false) {
   if (!items.length) return '<p class="result-note">No matching tools.</p>';
   if (flat || group === 'studios') return cards(items);
+  const inOrder = sections => ranked ? sections.sort(([, a], [, b]) => items.indexOf(a[0]) - items.indexOf(b[0])) : sections;
   if (group) {
     const rules = subcategoryRules[group];
     if (!rules) return cards(items);
     const buckets = new Map(rules.map(rule => [rule.label, []]));
     for (const item of items) { const label = subcategoryOf(item); if (!buckets.has(label)) buckets.set(label, []); buckets.get(label).push(item); }
-    return [...buckets.entries()].filter(([, list]) => list.length).map(([label, list]) => browseSection(label, list)).join('');
+    return inOrder([...buckets.entries()].filter(([, list]) => list.length)).map(([label, list]) => browseSection(label, list)).join('');
   }
-  return Object.keys(groups).map(id => [id, items.filter(item => item.group === id)]).filter(([, list]) => list.length).map(([id, list]) => browseSection(groups[id].name, list)).join('') || cards(items);
+  return inOrder(Object.keys(groups).map(id => [id, items.filter(item => item.group === id)]).filter(([, list]) => list.length)).map(([id, list]) => browseSection(groups[id].name, list)).join('') || cards(items);
 }
 
 function home() {
@@ -522,8 +534,8 @@ function browse() {
 }
 function filterListing(query) {
   const { group, collection, items } = listing();
-  const shown = searchTools(query)?.filter(item => items.includes(item)) || items;
-  document.querySelector('#catalog-items').innerHTML = browseItemsHtml(shown, group, collection != null);
+  const found = searchTools(query)?.filter(item => items.includes(item)), shown = found || items;
+  document.querySelector('#catalog-items').innerHTML = browseItemsHtml(shown, group, collection != null, Boolean(found));
   document.querySelector('#filter-count').textContent = countTools(shown.length);
 }
 function empty(symbol, title, description) {
@@ -564,7 +576,7 @@ function settings() {
   <section><div><h2>Keep file copies</h2><p>Save file copies in this browser for reopening.</p></div><label class="switch"><input aria-label="Keep file copies" data-preference="copies" type="checkbox" ${copies ? 'checked' : ''} ${remember ? '' : 'disabled'}><span></span></label></section>
   <section><div><h2>Keep tool results</h2><p>Save the results of runs you start, and files you download, in Your Files. Results that hold passwords, keys or decrypted text are never kept. Turning this off keeps what is already there.</p></div><label class="switch"><input aria-label="Keep tool results" data-preference="keepResults" type="checkbox" ${keepResults === false ? '' : 'checked'}><span></span></label></section>
   <section><div><h2>Compact sidebar</h2><p>Show category icons on desktop.</p></div><label class="switch"><input aria-label="Compact sidebar" data-preference="collapsed" type="checkbox" ${collapsed ? 'checked' : ''}><span></span></label></section>
-  <section><div><h2>Autosave drafts</h2><p>Restore tool inputs after a refresh. Fields for passwords, keys and recovery phrases are never saved.</p></div><label class="switch"><input aria-label="Autosave drafts" data-preference="drafts" type="checkbox" ${drafts === false ? '' : 'checked'}><span></span></label></section>
+  <section><div><h2>Autosave drafts</h2><p>Restore tool inputs after a refresh. Fields for passwords, keys and recovery phrases are never saved. When you turn this off, LocalKit asks whether to delete the inputs stored so far.</p></div><label class="switch"><input aria-label="Autosave drafts" data-preference="drafts" type="checkbox" ${drafts === false ? '' : 'checked'}><span></span></label></section>
   <section class="watch-section"><div><h2>Services wall</h2><p>Shortcuts shown on the home page, with reachability dots. <span data-services>${services.map((service, index) => `${esc(service.name)} <button type="button" class="text-button" data-action="delete-service" data-service-index="${index}" aria-label="Remove ${esc(service.name)}">remove</button>`).join(' · ') || 'None yet.'}</span></p><div class="settings-controls"><input data-service-name placeholder="Name" aria-label="Service name"><input data-service-url placeholder="https://…" aria-label="Service URL"><button type="button" class="button secondary-button" data-action="add-service">Add</button></div></div></section>
   <section class="watch-section"><div><h2>Custom tools</h2><p>Definitions you provide live in this profile and join the catalog. They run JavaScript you supply, locally in this tab, so only import definitions you trust. Enabling this requires the server to run with LOCALKIT_ALLOW_CUSTOM_TOOLS=1, which relaxes the script policy for this origin. Each entry needs an id and a run function taking the field values object and a context with progress. A number field that has a value must be filled in, unless it has “optional”: true.</p><div class="widget-controls"><button type="button" class="button secondary-button" data-action="import-custom">Import definitions</button><button type="button" class="button secondary-button" data-action="export-custom">Export definitions</button></div><textarea class="settings-textarea" data-custom-json rows="7" aria-label="Custom tool definitions">${esc(CUSTOM_EXAMPLE)}</textarea><div data-custom-list>${customListHtml()}</div></div></section>
   <section class="watch-section"><div><h2>Profile backup</h2><p>Export everything in all profiles as JSON, optionally encrypted with a passphrase: favorites, presets, settings, history, notes and the vault. With stored files it also holds Your Files, saved copies and Studio projects, up to ${size(BACKUP_FILES_LIMIT)}. Encrypted imports need the same passphrase in the field below.</p><label class="check-field"><input type="checkbox" data-backup-files checked> <span>Include stored files</span></label><div class="settings-controls"><input type="password" data-backup-pass placeholder="Backup passphrase" aria-label="Backup passphrase"><button type="button" class="button secondary-button" data-action="export-profile">Export profile</button><button type="button" class="button secondary-button" data-action="export-profile-enc">Export encrypted</button><label class="button secondary-button upload-button"><span>Import<span data-chosen></span></span><input id="profile-import" type="file" accept=".json,application/json"></label></div></div></section>
@@ -574,7 +586,7 @@ function settings() {
   <section><div><h2>Keep screen awake</h2><p>Keep the screen on while LocalKit is open and visible. The browser can still turn it off to save power.</p>${blockedNote('wakeLock')}</div><label class="switch"><input aria-label="Keep screen awake" data-preference="wakeLock" type="checkbox" ${isOn('wakeLock') ? 'checked' : ''}><span></span></label></section>
   <section class="watch-section"><div><h2>Drop rules</h2><p>Force a tool for a file type when dropped, one rule per line as extension=tool-id. Rules beat the automatic routing. Several files dropped together follow a rule if it fits all of them and its tool takes several files. Find tool ids in the catalog or search.</p><div class="settings-controls"><textarea class="settings-textarea" data-drop-rules rows="3" aria-label="Drop rules">${esc(dropRulesText())}</textarea><button type="button" class="button secondary-button" data-action="save-drop-rules">Save rules</button></div></div></section>
   <section class="watch-section"><div><h2>Browser storage</h2><p>Everything stored in this profile, by size, with the files that belong to it. Deleting a key removes that data and its files.</p><div class="settings-controls"><button class="button secondary-button" data-action="storage-info">Show storage inventory</button></div><div id="storage-info" role="status"></div></div></section>
-  <section><div><h2>History</h2><p>Clear recent tools and recent files, with their saved copies. Your Files and Studio projects stay.</p></div><button class="button secondary-button" data-action="clear-history">Clear history</button></section>
+  <section><div><h2>History</h2><p>Clear recent tools, most used tools and recent files, with their saved copies. Your Files and Studio projects stay.</p></div><button class="button secondary-button" data-action="clear-history">Clear history</button></section>
   <section class="watch-section"><div><h2>Local data</h2><p>Delete everything stored in ${listProfiles().length > 1 ? `the profile “${esc(currentProfile())}”` : 'this browser'}: favorites, presets, settings, history, notes, the vault, Your Files, saved copies and Studio projects.</p><div class="settings-controls"><button class="button danger-button" data-action="erase">Erase local data</button>${listProfiles().length > 1 ? '<button class="button danger-button" data-action="erase-all">Erase all profiles</button>' : ''}</div></section></div>`;
 }
 function whatsNew() {
@@ -667,7 +679,18 @@ function fillServerAdmin() {
   if (serverPage.info) showServerInfo(serverPage.info);
   showServerNotice(serverPage.moved || (serverPage.notice?.links?.length ? serverPage.notice : { text: [] }));
   const known = serverPage.info;
-  fetch('/api/stats').then(r => r.ok ? r.json() : null).then(info => {
+  // Without an answer now or earlier, nothing on the page is known.
+  const showUnknown = (reason, settingsReason = reason) => {
+    if (status) status.textContent = reason;
+    if (current) current.textContent = settingsReason;
+    if (serverPage.info) return;
+    for (const [name, text] of [['admin-paths', reason], ['admin-profile', reason], ['tls-status', ''], ['password-status', '']]) {
+      const node = document.querySelector(`[data-${name}]`);
+      if (node) (node.querySelector('p') || node).textContent = text;
+    }
+  };
+  // A static host can answer with its start page.
+  fetch('/api/stats').then(r => r.ok ? r.json().catch(() => null) : null).then(info => {
     // A change that was applied meanwhile is newer than this answer.
     if (known && serverPage.info !== known) return;
     if (info && serverPage.moved) {
@@ -675,12 +698,8 @@ function fillServerAdmin() {
       showServerNotice({ text: [] });
     }
     if (info) { showServerInfo(info); return; }
-    if (status) status.textContent = 'No stats endpoint on this server (static hosting?).';
-    if (current) current.textContent = 'This server does not report its settings (static hosting?).';
-  }).catch(() => {
-    if (status) status.textContent = 'Could not reach this server stats endpoint.';
-    if (current) current.textContent = 'Could not reach the server at this address.';
-  });
+    showUnknown('This server does not report its status, as with static hosting.', 'This server does not report its settings, as with static hosting.');
+  }).catch(() => showUnknown('Could not reach the server.', 'Could not reach the server at this address.'));
 }
 function showServerInfo(info) {
   serverPage.info = info;
@@ -831,6 +850,7 @@ function storedDraft() {
 }
 const draftToStore = () => ({ ...recipeDraft, steps: recipeDraft.steps.map(step => storedStep(step, byID.get(step.id)?.fields)) });
 let recipeDraft = storedDraft(), draftStored = true;
+const isEmptyDraft = () => !recipeDraft.name && recipeDraft.steps.every(step => !step.id);
 // The input of the Recipes page and its latest run. Both stay when the page is left or drawn again.
 const recipeInput = { text: '', files: [], batch: false };
 let recipeRun = null;
@@ -1771,7 +1791,8 @@ const reopened = new WeakMap();
 async function remember(files, item) {
   if (!state.prefs.remember || !files.length) return;
   const rows = [];
-  for (const file of files) {
+  // More would leave the list again at once, after their copies were written for nothing.
+  for (const file of files.slice(-RECENT_LIMIT)) {
     const id = [file.name, file.size, file.lastModified].join('~');
     const row = { id, name: file.name, size: file.size, type: file.type, lastModified: file.lastModified, time: Date.now(), saved: false, tool: item.id };
     if (state.prefs.copies && file.size <= (navigator.storage?.getDirectory ? 200 : 25) * 1024 ** 2) {
@@ -1788,6 +1809,8 @@ async function remember(files, item) {
     const kept = state.prefs.copies ? rows : rows.map(({ copy, ...row }) => ({ ...row, saved: false }));
     state.recent = [...new Map([...before, ...kept].map(row => [row.id, row])).values()].sort((a, b) => b.time - a.time).slice(0, RECENT_LIMIT);
     if (!save('recent', state.recent)) state.recent = before;
+    // The user may have gone there while the copies were written.
+    showStored('recent');
   }
   await releaseCopies([...before, ...rows]);
 }
@@ -2538,7 +2561,7 @@ function wireWidget(pane, files) {
     next.line.dataset.offer = usable;
     next.line.setAttribute('role', 'status');
     next.line.innerHTML = usable
-      ? `<span>The result of ${esc(next.from)} is not open here yet. Opening it can replace what is in ${esc(pane.item.name)}.</span> <button type="button" class="button secondary-button">Open it here</button>`
+      ? `<span>The result of ${esc(next.from)} is not open here yet. ${pane.item.widget === 'data-suite' ? 'Data Studio adds it as a new sheet.' : `Opening it can replace what is in ${esc(pane.item.name)}.`}</span> <button type="button" class="button secondary-button">Open it here</button>`
       : `<span>${esc(pane.item.name)} cannot open the result of ${esc(next.from)}.</span>`;
     next.line.querySelector('button')?.addEventListener('click', () => {
       void openOrSay(waiting);
@@ -2559,6 +2582,7 @@ function wireWidget(pane, files) {
     },
   };
 }
+const DRAFT_LIMIT = 200000;
 function wireForm(pane, pending) {
   const { item, root } = pane;
   const form = root.querySelector('#tool-form');
@@ -2578,7 +2602,7 @@ function wireForm(pane, pending) {
   const updatePresentation = item.id === 'pdf-presentation'
     ? presentationControls(result.closest('.output-panel'), form, () => run())
     : null;
-  let debounce, draftTimer = null;
+  let debounce, draftTimer = null, tooLong = false;
   // Tells the watched folder how the run of its file ended.
   let report = pending?.onEnd;
   const ended = outcome => { report?.(outcome); report = null; };
@@ -2854,7 +2878,11 @@ function wireForm(pane, pending) {
     if (state.prefs.drafts === false || pane.secretInput || !pane.hasDraft) return;
     const values = storableValues(pane), opened = openedInTool(form);
     if (opened && !opened.file.edited && 'input' in values) values.input = opened.earlier; // Only text that the user wrote is a draft.
-    if (JSON.stringify(values).length <= 200000) save('draft:' + item.id, values);
+    const fits = JSON.stringify(values).length <= DRAFT_LIMIT;
+    // Otherwise an older text would come back as if it were the last one.
+    save('draft:' + item.id, fits ? values : null);
+    if (!fits && !tooLong) toast(`This input is too long to be kept as a draft (more than ${DRAFT_LIMIT.toLocaleString()} characters). It is gone after a reload.`, 8000);
+    tooLong = !fits;
   }
   form.querySelector('[data-tool-preview]')?.addEventListener('click', () => run({ pressed: true, preview: true }));
   form.addEventListener('submit', event => { event.preventDefault(); run({ pressed: true }); });
@@ -3152,7 +3180,7 @@ function setNav(open) {
   const shell = document.querySelector('.shell');
   const inside = shell.querySelector('.sidebar').contains(document.activeElement) || document.activeElement?.matches('.scrim');
   shell.classList.toggle('nav-open', open);
-  for (const behind of [shell.querySelector('.workspace'), document.querySelector('.skip')]) behind.inert = open;
+  for (const behind of [shell.querySelector('.workspace'), document.querySelector('.skip'), document.querySelector('#notices')]) if (behind) behind.inert = open;
   const toggle = shell.querySelector('.menu-toggle');
   toggle.setAttribute('aria-expanded', String(open));
   if (open) shell.querySelector('.sidebar a').focus(); else if (inside) toggle.focus();
@@ -3176,7 +3204,8 @@ function updateStar(button) {
   state.favorites = saved ? before.filter(value => value !== id) : [id, ...before];
   if (!save('favorites', state.favorites)) { state.favorites = before; toast('Favorites were not changed. ' + saveProblem()); return; }
   if (!saved) onboardDone('star');
-  if (currentRoute()[0] === 'favorites') redraw(); else showStars();
+  showStars();
+  showStored('favorites');
   toast(saved ? 'Removed from favorites.' : 'Saved to favorites.');
 }
 // Brings the star buttons on the page up to date.
@@ -3221,7 +3250,8 @@ function takeStored(name, fresh = storedState()) {
   else if (name === 'presets') for (const id of new Set(panes.map(pane => pane.item.id))) refreshPresets(id, true);
   else if (name === 'preferences') { prefsStored = true; showPreferences(); showPins(); }
   // A draft that could not be stored exists only on this page.
-  else if (name === 'recipe-draft' && draftStored && JSON.stringify(load(name, null)) !== JSON.stringify(draftToStore())) {
+  // Each tab has its own draft of a recipe, so another one never takes the place of what is filled in here.
+  else if (name === 'recipe-draft' && draftStored && (!load(name, null) || isEmptyDraft())) {
     recipeDraft = storedDraft();
     const field = document.querySelector('[data-recipe-draft-name]');
     if (field) { field.value = recipeDraft.name; keepFocus(() => { document.querySelector('#recipe-steps').innerHTML = recipeStepRows(); }); }
@@ -3282,12 +3312,25 @@ async function renderStorageInventory() {
     + entries.map(entry => `<div class="storage-row"><span><code>${esc(entry.short)}</code> · ${size(entry.text)}${entry.own.length ? ` and ${about(entry.own)}` : ''}</span><button type="button" class="text-button" data-action="delete-storage-key" data-key="${esc(entry.key)}" aria-label="Delete ${esc(entry.short)}">Delete</button></div>`).join('')
     + (free.length ? `<div class="storage-row"><span>Left-over files that no list shows · ${about(free)}</span><button type="button" class="text-button" data-action="delete-leftover-files" aria-label="Delete left-over files">Delete</button></div>` : '');
 }
+// Called when 'Autosave drafts' is turned off.
+async function askAboutDrafts() {
+  const keys = profileKeys().filter(key => { const { name } = splitKey(key); return name.startsWith('draft:') && load(name, null); });
+  if (!keys.length) return;
+  const count = keys.length === 1 ? 'The input of 1 tool is' : `The inputs of ${keys.length} tools are`;
+  if (!confirm(`${count} still stored in this browser. Delete ${keys.length === 1 ? 'it' : 'them'}? If you cancel, ${keys.length === 1 ? 'it stays and comes' : 'they stay and come'} back when you turn drafts on again.`)) { toast('No new drafts are saved. The stored ones stay.'); return; }
+  for (const key of keys) localStorage.removeItem(key);
+  if (document.querySelector('.storage-row')) await renderStorageInventory();
+  toast('The stored drafts were deleted.');
+}
 async function clearHistory() {
-  if (!confirm('Clear recent tools and recent files, with their saved copies?')) return;
+  if (!confirm('Clear recent tools, most used tools and recent files, with their saved copies?')) return;
   state.history = [];
   state.recent = [];
+  state.usage = {};
+  lastCountedTool = null;
   save('history', []);
   save('recent', []);
+  save('usage', {});
   const left = await deleteFiles({ profile: currentProfile(), kind: 'recent' }).catch(() => [null]);
   if (document.querySelector('.storage-row')) await renderStorageInventory();
   toast(left.length ? 'History cleared, but some saved copies could not be deleted.' : 'History cleared.');
@@ -3335,7 +3378,7 @@ async function importProfile(file) {
 }
 // Shows the message after the reload.
 function reloadWith(message) {
-  try { sessionStorage.setItem('lk-message', message); } catch { /* no message then */ }
+  tabStore.put('lk-message', message);
   location.reload();
 }
 app.addEventListener('click', async event => {
@@ -3401,7 +3444,8 @@ app.addEventListener('click', async event => {
     case 'qr-result': {
       const text = resultText(paneOf(control)?.output);
       if (text == null) break;
-      if (text.length > 1200) { toast('Result is too long for a QR code.'); break; }
+      const tooLong = 'Result is too long for a QR code.';
+      if (text.length > 1200) { toast(tooLong); break; }
       try {
         const { default: QRCode } = await import('qrcode');
         const url = await QRCode.toDataURL(text, { width: 320, margin: 2 });
@@ -3416,7 +3460,10 @@ app.addEventListener('click', async event => {
         }
         qrDialog.querySelector('img').src = url;
         qrDialog.showModal();
-      } catch { toast('Could not build the QR code.'); }
+      } catch (error) {
+        // How many characters fit depends on the script, so the package decides.
+        toast(/too big/.test(error?.message) ? tooLong : 'Could not build the QR code.');
+      }
       break;
     }
     case 'ics-export': {
@@ -4128,6 +4175,7 @@ app.addEventListener('change', async ({ target }) => {
   changePrefs({ [key]: value, ...(key === 'remember' && !value && { copies: false }) }, true);
   if (forget) await deleteFiles({ profile: currentProfile(), kind: 'recent' }).catch(() => {});
   showPreferences();
+  if (key === 'drafts' && !value) await askAboutDrafts();
 });
 app.addEventListener('input', ({ target }) => {
   if (target.id === 'search-input') drawSearch();
@@ -4282,10 +4330,10 @@ function explainFailure(error) {
 // A new release can remove the files that an open tab still needs. Only then the page is loaded again,
 // because that clears the chosen files.
 async function reloadIfReplaced() {
-  if (Date.now() - Number(sessionStorage.getItem('lk-chunk-reload') || 0) < 60000 || !await isReplaced()) return;
-  sessionStorage.setItem('lk-chunk-reload', String(Date.now()));
-  sessionStorage.setItem('lk-reloaded', '1');
-  location.reload();
+  let last = 0;
+  try { last = Number(sessionStorage.getItem('lk-chunk-reload')); } catch { return; } // Nothing would stop it from loading again and again.
+  if (Date.now() - last < 60000 || !await isReplaced()) return;
+  if (tabStore.put('lk-chunk-reload', String(Date.now())) && tabStore.put('lk-reloaded', '1')) location.reload();
 }
 async function isReplaced() {
   const { version } = pageBuild();
@@ -4363,8 +4411,10 @@ document.querySelector('.skip').addEventListener('click', event => {
   event.preventDefault();
   document.querySelector('#main').focus();
 });
-// The pages that show what another tab stored. Star buttons are brought up to date everywhere.
+// The pages that show a stored value. Star buttons are brought up to date everywhere.
 const SHOWN_ON = { favorites: ['', 'favorites'], history: ['recent'], recent: ['', 'recent'], usage: [''], preferences: ['', 'browse', 'gallery'], 'your-files': ['gallery'] };
+// Draws the open page again if it shows one of these values.
+function showStored(...names) { if (names.some(name => SHOWN_ON[name]?.includes(currentRoute()[0]))) drawWhenFree(); }
 // Shows what another tab has stored. This tab can read a new value once the storage event has come; a message can come
 // before that. '*' stands for an import or for erasing, which can change everything.
 const SHARED_VALUES = ['favorites', 'history', 'recent', 'presets', 'usage', 'preferences', 'your-files', 'recipe-draft'];
@@ -4375,8 +4425,8 @@ function takeOver(name) {
     const names = changedValues.has('*') ? SHARED_VALUES : [...changedValues], fresh = storedState(), [view] = currentRoute();
     changedValues.clear();
     for (const name of names) takeStored(name, fresh);
-    if (names.some(name => SHOWN_ON[name]?.includes(view))) drawWhenFree();
-    else if (view === 'recipes' && names.includes('preferences')) refreshRecipes();
+    showStored(...names);
+    if (view === 'recipes' && names.includes('preferences')) refreshRecipes();
   }, 50);
   changedValues.add(name);
 }
@@ -4404,10 +4454,8 @@ try {
 })();
 render();
 const news = secretsRemoved ? ['Passwords and keys are no longer stored. They were removed from your presets and recipes.'] : [];
-try {
-  const message = sessionStorage.getItem('lk-message');
-  if (message) { sessionStorage.removeItem('lk-message'); news.unshift(message); }
-} catch { /* no session storage */ }
+const message = tabStore.take('lk-message');
+if (message) news.unshift(message);
 if (news.length) toast(news.join(' '), news.join(' ').length > 40 ? 12000 : undefined);
 {
   const query = new URLSearchParams(location.search);
@@ -4425,10 +4473,7 @@ if (news.length) toast(news.join(' '), news.join(' ').length > 40 ? 12000 : unde
     });
   }
 }
-if (sessionStorage.getItem('lk-reloaded')) {
-  sessionStorage.removeItem('lk-reloaded');
-  toast('LocalKit was updated, so this page was loaded again. If you had chosen files, choose them again.');
-}
+if (tabStore.take('lk-reloaded')) toast('LocalKit was updated, so this page was loaded again. If you had chosen files, choose them again.');
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   const keepForOffline = () => navigator.serviceWorker.ready.then(({ active }) => active.postMessage('keep'));
   navigator.serviceWorker.addEventListener('controllerchange', async () => {
