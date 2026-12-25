@@ -10,7 +10,7 @@ import { embedPicture, pictureForPDF } from '../shared/pdf-image.js';
 import { assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData } from '../shared/pdf-pages.js';
 import { damagedError, foreignError, needsPassword, openFile as loadPDF, passwordError, qpdfMessages, runQpdf, withPassword } from '../shared/pdf-open.js';
 import { eraseText } from '../shared/pdf-erase.js';
-import { viewFiles } from '../shared/pdf-view.js';
+import { loadPdfjs, viewFiles } from '../shared/pdf-view.js';
 import { breather, pdfText, splitLines } from '../shared/pdf-text.js';
 import { UNSPACED, countWords, slug } from '../shared/words.js';
 import { diffTextLines } from '../shared/diff.js';
@@ -38,8 +38,7 @@ const safeName = file => basename(file.name) || 'document';
 const pdfDownload = (name, bytes) => download(name + '.pdf', bytes, 'application/pdf');
 // Tools without a password field leave `password` out.
 export async function pdfView(file, password) {
-  const [pdfjs, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')]);
-  pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+  const pdfjs = await loadPdfjs();
   return withPassword(password, async key => {
     const request = pdfjs.getDocument({
       data: await bytesOf(file), password: key, isEvalSupported: false, enableXfa: false, ...viewFiles,
@@ -826,7 +825,7 @@ function pictureCanvas(source, { mask, area }, ImageKind) {
 tools['pdf-images'] = tool('Extract embedded raster images from selected PDF pages.', [pdf, password, pageField], async ({ files, password, pages: range }, { signal, progress }) => {
   const file = requireFile(files, 'PDF');
   const document = await pdfView(file, password);
-  const { OPS, ImageKind } = await import('pdfjs-dist');
+  const { OPS, ImageKind } = await loadPdfjs();
   const extracted = [], unread = new Set();
   const seen = new Set();
   try {

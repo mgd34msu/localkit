@@ -491,7 +491,9 @@ export const checks = [
       for (const [what, lost, runs, message] of [
         ['pdf-lib', (path, code) => code().then((text) => text.includes('You can use `PDFDocument.load(')), [['pdf-rotate', { files: letter }], ['pdf-merge', { files: letter }], ['pdf-validate', { files: letter }], ['pdf-to-png', { files: ticked }]], part],
         ['pdf.js', (path, code) => code().then((text) => text.includes('Setting up fake worker failed')), [['pdf-to-text', { files: letter }], ['pdf-validate', { files: note }]], part],
-        ['the worker of pdf.js', (path) => /\/pdf\.worker\.min[^/]*\.m?js$/.test(path), [['pdf-to-text', { files: letter }], ['pdf-validate', { files: note }]], part],
+        // Two files have this name: the worker, and a small one with its address.
+        ['the address of the worker of pdf.js', (path, code) => /\/pdf-worker-[^/]*\.js$/.test(path) && code().then((text) => text.length < 1000), [['pdf-to-text', { files: letter }], ['pdf-validate', { files: note }]], part],
+        ['the worker of pdf.js', (path, code) => /\/pdf-worker-[^/]*\.js$/.test(path) && code().then((text) => text.length > 1000), [['pdf-to-text', { files: letter }], ['pdf-validate', { files: note }]], part],
         ['QPDF', (path) => /\/qpdf-[^/]*\.wasm$/.test(path), [['pdf-compress', { files: letter }], ['pdf-rotate', key], ['pdf-validate', { files: letter }]], engine],
         ['the worker of QPDF', (path) => /\/qpdf-worker-[^/]*\.js$/.test(path), [['pdf-compress', { files: letter }], ['pdf-rotate', key]], engine],
       ]) {

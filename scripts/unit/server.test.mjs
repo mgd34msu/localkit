@@ -286,6 +286,8 @@ check('LK-002 only JSON from LocalKit\'s own page can change settings', async ({
 check('LK-020 LK-332 the page policy stays strict and only the request worker may contact other addresses', async ({ start }) => {
   const server = await start();
   assert.match(await policyOf(server), /connect-src 'self' blob: data:;/);
+  // Safari 17 applies this rule to the frame in which Vector Studio opens a file, and 'none' keeps the file out.
+  assert.match(await policyOf(server), /frame-ancestors 'self';/);
   for (const path of ['/lan-request.js', '/lan-request.js?v=2', '/assets%2F..%2Flan-request.js']) {
     assert.match((await server.send(path)).headers['content-security-policy'], /connect-src http: https:/, path);
   }

@@ -1,5 +1,6 @@
 // Shows pages of PDF files with pdf.js.
 //
+//   loadPdfjs              the library itself, for tools that need more of it than a shown file.
 //   viewFiles              where pdf.js finds the files it needs for Asian text, fonts that are not embedded, JPEG 2000
 //                          pictures and colour profiles. Without them it leaves such parts of a page out and says nothing.
 //   viewPdf(data, password)   opens a file for display. Every open document has a worker of its own, which runs until
@@ -10,9 +11,15 @@ export const viewFiles = {
   wasmUrl: '/pdf-assets/wasm/', iccUrl: '/pdf-assets/iccs/',
 };
 
-export async function viewPdf(data, password = '') {
-  const [pdfjs, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')]);
+// The usual build of the library calls functions that only the newest browsers have. This one brings its own.
+export async function loadPdfjs() {
+  const [pdfjs, worker] = await Promise.all([import('pdfjs-dist/legacy/build/pdf.mjs'), import('./pdf-worker.js?worker&url')]);
   pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+  return pdfjs;
+}
+
+export async function viewPdf(data, password = '') {
+  const pdfjs = await loadPdfjs();
   const task = pdfjs.getDocument({ data, password, isEvalSupported: false, enableXfa: false, ...viewFiles });
   try { return await task.promise; }
   catch (error) { await task.destroy().catch(() => {}); throw error; }

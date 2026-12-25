@@ -97,15 +97,16 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
 
   async function runForm(id, tool, wanted) {
     const values = await fill(tool, { ...valuesFor(id, tool), ...wanted?.input });
-    // Click the real button. The page may already show a result from filling the form.
+    // Click the real button. The page may already show a result from filling the form, which does not count.
+    await page.locator('#result').evaluate((result) => {
+      for (const part of result.children) part.dataset.earlier = '';
+    });
     await page.locator('#tool-form #run').click({ timeout: 10000 });
     await page.waitForFunction(
       () => {
         const form = document.querySelector('#tool-form');
-        const result = document.querySelector('#result');
-        return (
-          form && !form.hasAttribute('aria-busy') && result?.firstElementChild && !result.querySelector('.result-empty')
-        );
+        const part = document.querySelector('#result')?.firstElementChild;
+        return form && !form.hasAttribute('aria-busy') && part && !part.matches('[data-earlier], .result-empty');
       },
       null,
       { timeout: patience(id, categoryOf(id)) },

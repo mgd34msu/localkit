@@ -124,11 +124,12 @@ const state = {
 };
 const hosts = new Set(['127.0.0.1', '0.0.0.0', state.host]);
 
+// Browsers of early 2024 apply frame-ancestors to the frames that a page fills itself as well. Vector Studio opens files in one.
 const policy = [
   "default-src 'none'", `script-src 'self' 'wasm-unsafe-eval'${allowCustomTools ? " 'unsafe-eval'" : ''}`, "style-src 'self' 'unsafe-inline'",
   "img-src 'self' blob: data:", "media-src 'self' blob: data:", "font-src 'self' blob: data:",
   "connect-src 'self' blob: data:", "worker-src 'self' blob:", "frame-src 'self' blob:", "manifest-src 'self'",
-  "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "object-src 'none'",
+  "base-uri 'none'", "form-action 'none'", "frame-ancestors 'self'", "object-src 'none'",
 ].join('; ');
 // The page itself may contact only this server. Tools that contact other addresses do it in this worker.
 const requestWorker = '/lan-request.js';

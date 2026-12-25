@@ -1056,7 +1056,7 @@ function mountClipboardManager(host) {
       }
       if (!added.length) say(skipped ? 'The image is larger than 200 KB and was skipped.' : 'The clipboard holds no text or image.');
       else say(changeStored(key, [], entries => [...added, ...entries].slice(0, limit)) ? 'Captured.' : 'The capture was not kept. ' + saveProblem());
-    } catch { say(whyUnavailable('Clipboard read was denied. Click the page first, then capture.')); }
+    } catch { say(whyUnavailable(navigator.clipboard?.read ? 'Clipboard read was denied. Click the page first, then capture.' : 'This browser does not let a page read the clipboard.')); }
   });
   host.querySelector('[data-clear]').addEventListener('click', () => {
     if (shown.length && !confirm('Delete all captured entries? This cannot be undone.')) return;

@@ -2,6 +2,7 @@
 // Latin, Greek, Cyrillic and Vietnamese. Cues with other characters are drawn by the browser, which uses the
 // fonts of the device, and laid over the video as pictures. subtitle-files.js converts and shifts subtitle files.
 import { decodeText } from './decode.js';
+import { UNSPACED } from './words.js';
 
 const fontFiles = [
   ['latin', '400', () => import('@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff?url')],
@@ -181,6 +182,10 @@ export function cueSpans(cues) {
   const times = [...new Set([0, ...shown.flatMap(cue => [cue.start, cue.end])])].sort((a, b) => a - b);
   return times.slice(0, -1).map((from, i) => ({ from, to: times[i + 1], cues: shown.filter(cue => cue.start <= from && cue.end > from) }));
 }
+// The pieces between which a line may be broken. Browsers without Intl.Segmenter break lines at spaces, and behind every
+// character of a script that is written without spaces.
+const simplePieces = new RegExp(`[${UNSPACED}]\\p{M}*|[^\\s${UNSPACED}]+|\\s+`, 'gu');
+const linePieces = text => Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text) : Array.from(text.matchAll(simplePieces), ({ 0: segment, index }) => ({ segment, index }));
 async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) {
   const faces = fonts.map((font, i) => new FontFace(`LocalKit subtitle ${i >> 1}`, font.bytes.slice().buffer, { weight: font.weight }));
   await Promise.all(faces.map(face => face.load()));
@@ -190,7 +195,6 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
     const scale = height / (ass.size.height || 288), scaleX = width / (ass.size.width || 384);
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
-    const words = new Intl.Segmenter(undefined, { granularity: 'word' });
     const fontOf = piece => `${piece.italic ? 'italic ' : ''}${piece.bold ? 700 : 400} ${piece.line / lineHeight}px ${families}`;
     const measure = pieces => pieces.reduce((total, piece) => { ctx.font = fontOf(piece); return total + ctx.measureText(piece.text).width; }, 0);
     // The part of a line between two positions in its text.
@@ -215,7 +219,7 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
       const rows = lines.flatMap(pieces => {
         const text = pieces.map(piece => piece.text).join('');
         const ranges = [[0, 0]];
-        for (const { index, segment } of words.segment(text)) {
+        for (const { index, segment } of linePieces(text)) {
           const [from] = ranges.at(-1), to = index + segment.length;
           if (text.slice(from, index).trim() && measure(cut(pieces, from, to)) > width - left - right) ranges.push([index, to]);
           else ranges.at(-1)[1] = to;

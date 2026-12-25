@@ -171,12 +171,16 @@ export async function openSession(browser, origin, options = {}) {
       else if (tag === 'SELECT') await control.selectOption(String(value));
       else await control.fill(String(value));
     }
+    // Filling the form may already have shown a result, which does not count.
+    await page.locator('#result').evaluate((result) => {
+      for (const part of result.children) part.dataset.earlier = '';
+    });
     await page.locator('#tool-form #run').click();
     await page.waitForFunction(
       () => {
         const form = document.querySelector('#tool-form');
-        const result = document.querySelector('#result');
-        return form && !form.hasAttribute('aria-busy') && result?.firstElementChild && !result.querySelector('.result-empty');
+        const part = document.querySelector('#result')?.firstElementChild;
+        return form && !form.hasAttribute('aria-busy') && part && !part.matches('[data-earlier], .result-empty');
       },
       null,
       { timeout },
