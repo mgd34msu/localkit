@@ -65,6 +65,31 @@ export const checks = [
   check('9 and 10', 'dockerfile-generator', 'copies the files behind the install step and reads single quotes', async (run) => {
     assert.match((await run({ copyAll: false, cmd: "['node','server.js']" })).text, /\nCOPY package\*\.json \.\/\nRUN npm ci --omit=dev\nCOPY \. \.\n[^]*\nCMD \["node","server\.js"\]\n$/);
   }),
+  check('c1', 'dockerfile-generator', 'reads an install step as a shell does, and escapes in an array that is nearly JSON', async (run) => {
+    const text = async (values) => (await run({ copyAll: false, ...values })).text;
+    assert.match(await text({ install: 'pip install -r https://example.com/requirements.txt' }), /\nWORKDIR \/app\nRUN pip install -r https:/);
+    assert.match(await text({ install: 'uv pip install --system -r "requirements.txt"' }), /\nWORKDIR \/app\nCOPY requirements\.txt \.\/\nRUN uv pip/);
+    assert.match(await text({ install: '--mount=type=cache,target=/root/.npm npm ci' }), /\nWORKDIR \/app\nCOPY package\*\.json \.\/\nRUN --mount/);
+    assert.ok((await text({ install: 'npm ci', cmd: String.raw`["sh","-c","printf 'a\nb'",]` })).endsWith(String.raw`CMD ["sh","-c","printf 'a\nb'"]` + '\n'));
+  }),
+  check('c1', 'wireguard-generator', 'picks the server among several addresses, and refuses a prefix length of 0', async (run) => {
+    const address = async (values) => /\nAddress = (.*)/.exec(file(await run(values), 'wg0.conf'))[1];
+    assert.equal(await address({ peerAllowed: '10.8.0.7/32, 10.8.0.1/32' }), '10.8.0.1/24');
+    assert.equal(await address({ peerAllowed: '10.8.0.255/32, 192.168.1.0/24' }), '10.8.0.1/24');
+    const several = await run({ peerAllowed: '10.8.0.7/32, 10.8.0.9/32', peerName: 'wg0' });
+    assert.match(several.content, /names several addresses in 10\.8\.0\.0\/24\. The server got 10\.8\.0\.7\./);
+    assert.match(several.content, /wg0-peer\.conf, because wg0\.conf is the file of the server/);
+    assert.match((await run({ peerSubnet: '10.8.0.2/0' })).error ?? '', /Peer address: 10\.8\.0\.2\/0 makes a network that reaches into the internet/);
+  }),
+  check('c1', 'systemd-unit-generator', 'names the right spelling of a time zone, and takes the instance of a template as folder', async (run) => {
+    const refused = async (zone) => (await run({ timer: true, onCalendar: `daily ${zone}` })).error ?? '';
+    assert.match(await refused('Europe/berlin'), /than the time zone Europe\/Berlin\.$/);
+    // Browsers may give another name back for these.
+    assert.match(await refused('us/eastern'), /than the time zone US\/Eastern\.$/);
+    assert.match(await refused('Asia/kolkata'), /than the time zone Asia\/Kolkata\.$/);
+    for (const zone of ['US/Eastern', 'Asia/Kolkata', 'Etc/GMT+5']) assert.match(file(await run({ timer: true, onCalendar: `daily ${zone}` }), 'myapp.timer'), /\nOnCalendar=daily /);
+    assert.match(file(await run({ timer: false, name: 'app@', workdir: '%I' }), 'app@.service'), /\nWorkingDirectory=%I\n/);
+  }),
   check('11', 'ansible-inventory-builder', 'writes a group name without spaces', async (run) => {
     const { text, content } = await run({ input: 'web servers: web1,web2' });
     assert.equal(text, '[web_servers]\nweb1\nweb2\n');

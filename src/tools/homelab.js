@@ -10,8 +10,8 @@ let braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, sh
 const needQuote = async () => { ({ braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } = await import('../shared/quote.js')); };
 let lintDockerfile, runsDownload;
 const needDockerfile = async () => { ({ lintDockerfile, runsDownload } = await import('../shared/dockerfile.js')); };
-let checkVolume, composeFile, composePort, dockerOptions, readDockerRun, readImage, readPublished;
-const needDocker = async () => { ({ checkVolume, composeFile, composePort, dockerOptions, readDockerRun, readImage, readPublished } = await import('../shared/docker.js')); };
+let checkVolume, composeFile, composePort, dockerCommand, dockerOptions, installFiles, readDockerRun, readImage, readPublished;
+const needDocker = async () => { ({ checkVolume, composeFile, composePort, dockerCommand, dockerOptions, installFiles, readDockerRun, readImage, readPublished } = await import('../shared/docker.js')); };
 let checkNginx;
 const needNginx = async () => { ({ checkNginx } = await import('../shared/nginx.js')); };
 let readAuthorizedKey, resolveSshConfig;
@@ -131,47 +131,8 @@ tools['dockerfile-linter'] = tool('Lint a Dockerfile for unpinned bases, cache w
   const issues = lintDockerfile(input);
   return { stats: { Issues: issues.length }, table: { headers: ['Where', 'Severity', 'Message'], rows: issues }, ...(issues.length ? {} : { text: 'No issues found by these checks.' }) };
 });
-// A CMD as Docker reads it. Only JSON with double quotes is an array for Docker. It runs anything else in a shell, where
-// ['node','server.js'] is a command that does not exist.
-function dockerCommand(typedText) {
-  const source = typedText.trim();
-  // "[ -f x ] && run" is a command for the shell, which needs the blank behind the bracket.
-  if (!/^\[(?:[^\s[]|[^\]]*,[^]*\]$|\s*(?:'[^']*'|"[^"]*")\s*\]$)/.test(source)) return { command: source };
-  let list;
-  try { list = JSON.parse(source); } catch {
-    const words = straight(source).replace(/[‘’‚‛′]/g, "'"), item = /\s*(?:'((?:[^'\\]|\\[^])*)'|"((?:[^"\\]|\\[^])*)")\s*(?:,|(?=\]$))/y;
-    list = [];
-    for (let at = item.lastIndex = 1, found; at < words.length && !/^\s*\]$/.test(words.slice(at)); at = item.lastIndex) {
-      found = item.exec(words);
-      if (!found) { list = null; break; }
-      list.push((found[1] ?? found[2]).replace(/\\([\\'"])/g, '$1'));
-    }
-  }
-  if (!Array.isArray(list) || list.some(word => typeof word !== 'string' && typeof word !== 'number')) throw new Error(`CMD ${source} is not a complete JSON array of texts. Write it as ["node","server.js"], or as a command without brackets.`);
-  const command = JSON.stringify(list.map(String));
-  return { command, note: command.replace(/\s/g, '') === source.replace(/\s/g, '') ? '' : 'CMD was written with double quotes, because Docker runs any other array as a shell command.' };
-}
-// The files that an install command reads, as the words of COPY lines. A name with * may be missing, but one file has to be there.
-function installFiles(command) {
-  const found = [], add = names => { if (!found.includes(names)) found.push(names); };
-  for (const [, program, step, rest] of command.matchAll(/(?:^|[;&|])\s*(?:\w+=\S*\s+)*(?:python[\d.]*\s+-m\s+)?(?:[\w./-]*\/)?(npm|yarn|pnpm|bun|pip3?|go|composer|bundle|poetry|uv)(?=[\s;&|]|$)\s*(\w[\w-]*|)([^;&|]*)/g)) {
-    // Installed for the whole image, not for the project.
-    if (/(?:^|\s)(?:-g|--global)(?=\s|$)/.test(rest)) continue;
-    if (program === 'npm' && /^(?:ci|i|install|clean-install)$/.test(step)) add('package*.json ./');
-    else if (program === 'yarn' && /^(?:install|)$/.test(step)) add('package.json yarn.lock* .yarnrc.yml* ./');
-    else if (program === 'pnpm' && /^(?:i|install|fetch)$/.test(step)) add('package.json pnpm-lock.yaml* pnpm-workspace.yaml* ./');
-    else if (program === 'bun' && /^(?:i|install)$/.test(step)) add('package.json bun.lock* ./');
-    else if (program.startsWith('pip') && step === 'install') {
-      for (const [, name] of rest.matchAll(/(?:^|\s)(?:-[rc]|--(?:requirement|constraint)[\s=])\s*([\w./-]+)/g)) add(name.includes('/') && !name.startsWith('./') ? `${name} ${name}` : `${name.replace(/^\.\//, '')} ./`);
-    } else if (program === 'go' && step === 'mod') add('go.mod go.sum* ./');
-    else if (program === 'composer' && step === 'install') add('composer.json composer.lock* ./');
-    else if (program === 'bundle' && /^(?:install|)$/.test(step)) add('Gemfile Gemfile.lock* ./');
-    else if (program === 'poetry' && step === 'install') add('pyproject.toml poetry.lock* ./');
-    else if (program === 'uv' && step === 'sync') add('pyproject.toml uv.lock* ./');
-  }
-  return found;
-}
-tools['dockerfile-generator'] = tool('Generate a Dockerfile from common choices.', [field('base', 'Base image', 'node:22-alpine'), field('workdir', 'Workdir', '/app'), toggle('copyAll', 'COPY . . before install', true), field('install', 'Install command (optional)', 'npm ci --omit=dev'), field('expose', 'Expose port (0 to skip)', '8080'), field('cmd', 'CMD (JSON array)', '["node","server.js"]'), field('user', 'User (optional)', 'node')], ({ base, workdir, copyAll, install, expose, cmd, user }) => {
+tools['dockerfile-generator'] = tool('Generate a Dockerfile from common choices.', [field('base', 'Base image', 'node:22-alpine'), field('workdir', 'Workdir', '/app'), toggle('copyAll', 'COPY . . before install', true), field('install', 'Install command (optional)', 'npm ci --omit=dev'), field('expose', 'Expose port (0 to skip)', '8080'), field('cmd', 'CMD (JSON array)', '["node","server.js"]'), field('user', 'User (optional)', 'node')], async ({ base, workdir, copyAll, install, expose, cmd, user }) => {
+  await needDocker();
   if (!base.trim()) throw new Error('Enter a base image, such as node:22-alpine.');
   const ports = String(expose ?? '').trim().split(/[\s,]+/).filter(port => port && port !== '0');
   const wrong = ports.find(port => !/^\d+(?:-\d+)?(?:\/(?:tcp|udp))?$/.test(port) || port.match(/\d+/g).some(number => number < 1 || number > 65535));
@@ -180,7 +141,7 @@ tools['dockerfile-generator'] = tool('Generate a Dockerfile from common choices.
   const out = [`FROM ${base.trim()}`];
   if (workdir.trim()) out.push('WORKDIR ' + workdir.trim());
   if (install?.trim() && !copyAll) {
-    const needed = installFiles(install);
+    const needed = installFiles(install, workdir);
     out.push(...needed.map(names => 'COPY ' + names), 'RUN ' + install.trim());
     notes.push(needed.length ? 'Only the files with the list of packages are copied before the install step, so Docker repeats it only when they change. If it needs other files, switch on COPY . . before install.' : 'The install step runs before COPY . ., so it finds none of your files. If it needs some, switch on COPY . . before install.');
     out.push('COPY . .');
@@ -491,7 +452,9 @@ tools['systemd-unit-generator'] = tool('Generate a systemd service and optional 
   for (const time of times) if (calendarFault(time)) throw new Error(calendarFault(time));
   const workdir = unquoted(values.workdir.trim());
   // systemd takes an absolute path, ~ for the home folder of the user, and - in front of a folder that may be missing.
-  if (!/^-?(?:~?$|\/|%[CDELSTVYdfhty])/.test(workdir)) throw new Error(`"${workdir}" in Working directory is not a full path. Write it from the / on${/^[\w.]/.test(workdir) ? `, such as /${workdir.replace(/^(?:\.\.?\/)+/, '')}` : ''}.`);
+  // %I is the instance of a template, which can be a path: app@-srv-site.service stands for /srv/site.
+  const instance = /@(?:-|$)/.test(name) && /^-?%I/.test(workdir);
+  if (!instance && !/^-?(?:~?$|\/|%[CDELSTVYdfhty])/.test(workdir)) throw new Error(`"${workdir}" in Working directory is not a full path. Write it from the / on${/^[\w.]/.test(workdir) ? `, such as /${workdir.replace(/^(?:\.\.?\/)+/, '')}` : ''}.`);
   if (/(?:^|\/)\.\.(?:\/|$)/.test(workdir)) throw new Error(`Write the folder "${workdir}" in Working directory without "..", which systemd does not take.`);
   const program = /^[@:+!|-]*(?:"([^"]*)"|'([^']*)'|(\S*))/.exec(values.exec.trim()).slice(1).find(word => word !== undefined);
   if (program.includes('/') && !/^[/%]/.test(program)) throw new Error(`"${program}" in ExecStart is not a full path. Write it from the / on, such as /usr/local/bin/${program.split('/').at(-1) || 'myapp'}.`);
@@ -1231,7 +1194,7 @@ tools['wireguard-generator'] = tool('Generate a WireGuard server and peer config
   // wg-quick names the interface after the file and takes up to 15 of these characters.
   const name = peerName.trim().replace(/\s+/g, ' '), short = name.normalize('NFKD').replace(/\p{M}+/gu, '').replace(/[^\w=+.-]+/g, '-').replace(/^[-.]+/, '').slice(0, 15).replace(/[-.]+$/, '') || 'peer';
   const file = short.toLowerCase() === 'wg0' ? 'wg0-peer' : short;
-  if (name && file !== name) notes.push(`The file of the peer is named ${file}.conf, because wg-quick takes only names of up to 15 letters, digits and _=+.- signs.`);
+  if (name && file !== name) notes.push(`The file of the peer is named ${file}.conf, because ${file === short ? 'wg-quick takes only names of up to 15 letters, digits and _=+.- signs' : 'wg0.conf is the file of the server'}.`);
   const { x25519 } = await import('@noble/curves/ed25519.js');
   const serverPrivate = crypto.getRandomValues(new Uint8Array(32));
   const peerPrivate = crypto.getRandomValues(new Uint8Array(32));

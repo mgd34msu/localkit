@@ -144,6 +144,19 @@ export function readCron(input) {
   return { minute, hour, day, month, weekday, text: parts.join(' ') };
 }
 
+// The names of the time zone database: Europe/Berlin, US/East-Indiana, Etc/GMT+5, America/Port_of_Spain.
+const zoneWords = new Map('ACT CET CHAT EET EST GB HST IN LHI MET MST NSW NZ PRC ROC ROK SU UCT US UTC WET of au es McMurdo DumontDUrville ComodRivadavia BajaNorte BajaSur DeNoronha EasterIsland'.split(' ').map(word => [word.toLowerCase(), word]));
+// The time zone that a browser finds for a name, spelled as its file is, or ''. Browsers do not tell capital letters from
+// small ones, and older ones give another name back for the older of two names, so that one is put together from its words.
+function zoneName(zone) {
+  const small = zone.toLowerCase();
+  // Browsers also know old names of three letters, which are no files of the time zone database.
+  if (/^(?:act|aet|agt|art|ast|bet|bst|cat|cnt|cst|ctt|eat|ect|iet|ist|jst|mit|net|nst|plt|pnt|prt|pst|sst|vst)$/.test(small)) return '';
+  let found;
+  try { found = new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone; } catch { return ''; }
+  if (found.toLowerCase() === small) return found;
+  return small.replace(/[^/_-]+/g, word => zoneWords.get(word) ?? (/^gmt|\d/.test(word) ? word.toUpperCase() : word[0].toUpperCase() + word.slice(1)));
+}
 const calendarWords = /^(?:minutely|hourly|daily|weekly|monthly|quarterly|(?:bi|semi)-?annually|ann?ually|yearly)$/i;
 const calendarDays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 // What is wrong with one part of a date or time, or ''. A step without an end, as in 0/15, has to reach a second value.
@@ -168,9 +181,9 @@ export function calendarFault(input) {
   if (/^@[a-z]+$/i.test(source) || (parts.length === 5 || parts.length === 6) && parts.every(part => /^[\w*?,/#-]+$/.test(part)) && /^[\d*]/.test(source)) return `${shown(source)} is written for cron. Cron to Systemd Translator turns it into a value for OnCalendar, such as *-*-* 06:00.`;
   const zone = parts.length > 1 && /^[a-z]/i.test(parts.at(-1)) ? parts.pop() : '';
   if (zone && !/^utc$/i.test(zone)) {
-    // Browsers also know old names of three letters, which are no files of the time zone database.
-    const known = /^[A-Z]/.test(zone) && !/^(?:ACT|AET|AGT|ART|AST|BET|BST|CAT|CNT|CST|CTT|EAT|ECT|IET|IST|JST|MIT|NET|NST|PLT|PNT|PRT|PST|SST|VST)$/.test(zone) && (() => { try { return Boolean(new Intl.DateTimeFormat('en', { timeZone: zone })); } catch { return false; } })();
-    if (!known) return fail(`"${zone}" is no time zone such as UTC or Europe/Berlin`);
+    const name = zoneName(zone);
+    if (!name) return fail(`"${zone}" is no time zone such as UTC or Europe/Berlin`);
+    if (zone !== name) return fail(`"${zone}" has other capital letters than the time zone ${name}`);
   }
   if (parts.length === 1 && (calendarWords.test(parts[0]) || /^@\d+$/.test(parts[0]))) return '';
   let days = false, date = false;
@@ -220,16 +233,29 @@ function tunnelNetworks(hosts, allowed) {
   }
   return networks;
 }
-// The first free address of each network, or the one that AllowedIPs names alone.
-const freeAddresses = (networks, hosts, allowed) => networks.map(network => {
+// The first free address of each network, or one that AllowedIPs names alone.
+const freeAddresses = (networks, hosts, allowed, notes) => networks.map(network => {
   const free = value => !hosts.some(host => host.version === network.version && host.address.value === value);
-  const alone = allowed.find(range => range.prefix === bitsOf(range) && holds(network, range.address) && free(range.start));
-  const edge = network.size > 2n ? 1n : 0n;
-  let value = alone ? alone.start : network.start + edge;
+  const text = value => addressText(network.version, value), name = `${text(network.start)}/${network.prefix}`;
+  // The first and last address of a network belong to no computer.
+  const edge = network.size > 2n ? 1n : 0n, last = network.end - (network.version === 4 ? edge : 0n);
+  let value = network.start + edge;
   while (!free(value)) value++;
-  if (value > network.end - (network.version === 4 ? edge : 0n)) throw new Error(`The network ${addressText(network.version, network.start)}/${network.prefix} has no address left for the server. Fill in Server address.`);
-  return `${addressText(network.version, value)}/${network.prefix}`;
+  const alone = new Set(allowed.filter(range => range.prefix === bitsOf(range) && holds(network, range.address) && range.start >= network.start + edge && range.start <= last && free(range.start)).map(range => range.start));
+  if (alone.size && !alone.has(value)) {
+    [value] = alone;
+    if (alone.size > 1) notes.push(`Peer AllowedIPs names several addresses in ${name}. The server got ${text(value)}. If it has another one, fill in Server address.`);
+  }
+  if (value > last) throw new Error(`The network ${name} has no address left for the server. Fill in Server address.`);
+  return `${text(value)}/${network.prefix}`;
 });
+// With 10.8.0.2/0 the network of the tunnel would be the whole internet. The widest private ranges are 10.0.0.0/8 and fc00::/7.
+function refuseWide(ranges, what, usual) {
+  const wide = ranges.find(range => range.prefix < (range.version === 4 ? 8 : 7));
+  if (!wide) return;
+  const example = wide.exact ? (wide.version === 4 ? '10.8.0.' : 'fd00::') + (usual ? 1 : 2) : wide.address.text;
+  throw new Error(`${what}: ${wide.entry} makes a network that reaches into the internet. Write an address with a longer prefix length, such as ${example}/${usual ? wide.version === 4 ? 24 : 64 : bitsOf(wide)}.`);
+}
 /**
  * The addresses of both ends of a WireGuard tunnel, from lists of addresses that are already checked. Without `typed` the
  * server gets one in each network of the peer. Returns { routed, own, notes }: AllowedIPs and Address of the server.
@@ -238,12 +264,15 @@ export function tunnelAddresses(peer, allowed, typed = '') {
   const ranges = readRanges(peer), reached = readRanges(allowed), notes = [];
   // The server sends a whole range to one peer when AllowedIPs has the prefix length of the network, as in 10.8.0.2/24.
   const routed = ranges.map(range => !range.entry.includes('/') || !isHost(range) ? range.entry : `${range.entry.split('/')[0]}/${bitsOf(range)}`).join(', ');
-  const hosts = ranges.some(isHost) ? ranges.filter(isHost) : ranges, networks = tunnelNetworks(hosts, reached);
+  const hosts = ranges.some(isHost) ? ranges.filter(isHost) : ranges;
+  refuseWide(hosts, 'Peer address');
+  if (typed) refuseWide(readRanges(typed), 'Server address', true);
+  const networks = tunnelNetworks(hosts, reached);
   const own = typed ? readRanges(typed).map(range => {
     if (hosts.some(host => host.version === range.version && host.address.value === range.address.value)) throw new Error(`The server and the peer both have the address ${range.address.text}. Each needs its own.`);
     if (!isHost(range)) throw new Error(`Server address: ${range.entry} is a whole network. Enter one address in it, such as ${addressText(range.version, range.start + 1n)}/${range.prefix}.`);
     return range.entry.includes('/') ? range.entry : `${range.entry}/${networks.find(network => holds(network, range.address))?.prefix ?? bitsOf(range)}`;
-  }).join(', ') : freeAddresses(networks, hosts, reached).join(', ');
+  }).join(', ') : freeAddresses(networks, hosts, reached, notes).join(', ');
   const server = readRanges(own), kind = range => range.version === 4 ? 'IPv4' : 'IPv6';
   if (!server.some(range => hosts.some(host => host.version === range.version))) throw new Error(`The server has only an ${kind(server[0])} address and the peer only an ${kind(hosts[0])} address. Give both the same kind.`);
   if (!server.some(range => reached.some(other => holds(other, range.address)))) notes.push(`Peer AllowedIPs does not hold ${server.map(range => range.address.text).join(' or ')}, so the peer cannot reach the server at this address.`);

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { domainToASCII } from 'node:url';
@@ -56,6 +56,38 @@ test('u-homelab 1 addresses that cannot work together are refused or named', asy
   assert.match((await run('wireguard-generator', { peerAllowed: '192.168.1.0/24' })).notes.join(' '), /AllowedIPs does not hold 10\.8\.0\.1/);
   assert.doesNotMatch((await run('wireguard-generator', { peerAllowed: '10.8.0.0/24' })).notes.join(' '), /does not hold/);
 });
+test('homelab c1 of several addresses in AllowedIPs the server gets the first usable one, or the choice is named', async () => {
+  const named = /names several addresses in/;
+  for (const [values, expected, several] of [
+    [{ peerAllowed: '10.8.0.7/32, 10.8.0.1/32' }, '10.8.0.1/24', false],
+    [{ peerAllowed: '10.8.0.7/32, 10.8.0.9' }, '10.8.0.7/24', true],
+    [{ peerAllowed: '10.8.0.7/32, 10.8.0.7' }, '10.8.0.7/24', false],
+    [{ peerAllowed: '10.8.0.2/32, 10.8.0.7/32' }, '10.8.0.7/24', false],
+    [{ peerAllowed: '10.8.0.7/32, 10.8.0.9/32', serverAddress: '10.8.0.9' }, '10.8.0.9/24', false],
+    [{ peerSubnet: 'fd00::2/128', peerAllowed: 'fd00::9/128, fd00::1/128' }, 'fd00::1/64', false],
+    // The first and last address of a network belong to no computer.
+    [{ peerAllowed: '10.8.0.255/32, 192.168.1.0/24' }, '10.8.0.1/24', false],
+    [{ peerAllowed: '10.8.0.0/32, 10.8.0.9/32' }, '10.8.0.9/24', false],
+    [{ peerSubnet: '10.8.0.0/31', peerAllowed: '10.8.0.1/32' }, '10.8.0.1/31', false],
+  ]) {
+    const result = await run('wireguard-generator', values), notes = result.notes.join(' ');
+    assert.equal(all(await file(result, 'wg0.conf'), 'Address')[0], expected, JSON.stringify(values));
+    assert.equal(named.test(notes), several, notes);
+  }
+  assert.match((await run('wireguard-generator', { peerAllowed: '10.8.0.7/32, 10.8.0.9' })).notes.join(' '), /in 10\.8\.0\.0\/24\. The server got 10\.8\.0\.7\. .*Server address/);
+});
+test('homelab c1 a prefix length that reaches into the internet is refused', async () => {
+  for (const [values, message] of [
+    [{ peerSubnet: '10.8.0.2/0' }, /^Error: Peer address: 10\.8\.0\.2\/0 .* such as 10\.8\.0\.2\/32\./],
+    [{ peerSubnet: '10.8.0.2/1', serverAddress: '10.8.0.1/24' }, /Peer address: 10\.8\.0\.2\/1 /],
+    [{ peerSubnet: '0.0.0.0/0' }, /such as 10\.8\.0\.2\/32\./],
+    [{ peerSubnet: 'fd00::2/0' }, /such as fd00::2\/128\./],
+    [{ serverAddress: '10.8.0.1/0' }, /Server address: 10\.8\.0\.1\/0 .* such as 10\.8\.0\.1\/24\./],
+  ]) await assert.rejects(run('wireguard-generator', values), message, JSON.stringify(values));
+  assert.equal(await serverAddress({ peerSubnet: '10.8.0.2/8' }), '10.0.0.1/8');
+  // A peer may route everything next to its own address.
+  assert.equal(await serverAddress({ peerSubnet: '10.8.0.2/32, 0.0.0.0/0' }), '10.8.0.1/24');
+});
 test('u-homelab 2 WireGuard gives one file for each side, and the text is the config of the peer', async () => {
   const result = await run('wireguard-generator', { peerName: 'laptop' });
   const server = await file(result, 'wg0.conf'), peer = await file(result, 'laptop.conf');
@@ -73,6 +105,10 @@ test('u-homelab 2 the file of the peer has a name that wg-quick takes', async ()
     assert.equal(await name(typed), expected, typed);
     assert.match(expected, /^[\w=+.-]{1,15}\.conf$/);
   }
+  const reason = async (peerName) => (await run('wireguard-generator', { peerName })).notes.filter((note) => note.startsWith('The file of the peer')).join();
+  assert.equal(await reason('wg0'), 'The file of the peer is named wg0-peer.conf, because wg0.conf is the file of the server.');
+  assert.match(await reason('Büro PC'), /named Buro-PC\.conf, because wg-quick takes only names of up to 15/);
+  assert.equal(await reason('laptop'), '');
   assert.match((await run('wireguard-generator', { peerName: '<img src=x>' })).html, /# &lt;img src=x>/);
 });
 
@@ -92,12 +128,30 @@ test('u-homelab 3 names in other scripts are written as DNS servers read them', 
 
 // --- Systemd Unit Generator ---
 const calendars = ['daily', 'Weekly', 'semi-annually', 'daily UTC', 'daily Europe/Berlin', 'Mon', 'Mon,Fri 9:00', 'Mon..Fri 09:00', '*:0/15', '0/2:00', '*-*-1/2', '*-*~3', '12-24', '2030-1-1', '30-1-1', '9:00:0.5', '@1395716396', '*-*-1..7 8:0', '*-*', '2024/2-*-*', '1..3/5:00', '*-*-01,15 *:*', '9:00 EST5EDT', 'mon  *-*-*  02:30:00 utc',
-  'fortnightly', 'daily +01:00', 'daily europe/berlin', 'Mon, Fri 9:00', 'Fri..Mon', '9', '*/2:00', '*:*/5', '*-13-1', '*-*-32', '24:00', '9:60', '*-*-* 9am', 'every day', '0 6 * * *', '*/5 * * * 1-5', '@daily', '*-*-7..1', '2030', '*-*-*T9:00', '9:00 PST', '9:00 Mars/Base', 'daily 9:00', 'Mon Tue', '*', '*-*-01,', '0/0:00', '0/70:00', '5/23:00', '1:2:3:4', '1-2-3-4'];
+  'fortnightly', 'daily +01:00', 'daily europe/berlin', 'daily Europe/berlin', '9:00 US/eastern', '9:00 Etc/Gmt+5', '9:00 America/Port_Of_Spain', '9:00 America/Port_of_Spain', '9:00 US/Eastern', '9:00 Etc/GMT+5', '9:00 Antarctica/McMurdo', '9:00 pst', 'Mon, Fri 9:00', 'Fri..Mon', '9', '*/2:00', '*:*/5', '*-13-1', '*-*-32', '24:00', '9:60', '*-*-* 9am', 'every day', '0 6 * * *', '*/5 * * * 1-5', '@daily', '*-*-7..1', '2030', '*-*-*T9:00', '9:00 PST', '9:00 Mars/Base', 'daily 9:00', 'Mon Tue', '*', '*-*-01,', '0/0:00', '0/70:00', '5/23:00', '1:2:3:4', '1-2-3-4'];
 test('u-homelab 4 OnCalendar values are read as systemd reads them', { skip: !systemd && 'systemd-analyze is not installed' }, () => {
   for (const value of calendars) {
     const { status } = spawnSync('systemd-analyze', ['calendar', '--iterations=0', '--', value], { env: { ...process.env, LC_ALL: 'C' } });
     assert.equal(calendarFault(value) === '', status === 0, `${value}: ${calendarFault(value)}`);
   }
+});
+const zones = '/usr/share/zoneinfo';
+test('homelab c1 a time zone needs the capital letters of its file, and the message gives them', { skip: !existsSync(zones) && 'there is no time zone database' }, () => {
+  assert.match(calendarFault('daily Europe/berlin'), /"Europe\/berlin" .*Europe\/Berlin\.$/);
+  assert.match(calendarFault('daily Mars/Base'), /is no time zone/);
+  const names = readdirSync(zones, { recursive: true }).filter((name) => !/^(?:posix|right)\//.test(name) && !/^(?:Factory|posixrules|localtime)$/.test(name) && statSync(join(zones, name)).isFile() && readFileSync(join(zones, name)).toString('latin1', 0, 4) === 'TZif');
+  assert.ok(names.length > 300);
+  let checked = 0;
+  for (const name of names) {
+    // The time zones that an older engine does not have yet
+    if (/is no time zone/.test(calendarFault(`daily ${name}`))) continue;
+    checked++;
+    assert.equal(calendarFault(`daily ${name}`), '');
+    const small = name.toLowerCase(), capital = name.toUpperCase();
+    if (!/^utc$/.test(small)) assert.ok(calendarFault(`daily ${small}`).endsWith(` ${name}.`), calendarFault(`daily ${small}`));
+    if (name !== capital) assert.ok(calendarFault(`daily ${capital}`).endsWith(` ${name}.`), name);
+  }
+  assert.ok(checked > names.length - 5, `${names.length - checked} zones are not known`);
 });
 test('u-homelab 4 a timer or folder that systemd refuses is an error', async () => {
   const unit = (values) => run('systemd-unit-generator', values);
@@ -108,6 +162,9 @@ test('u-homelab 4 a timer or folder that systemd refuses is an error', async () 
   assert.equal((await unit({ onCalendar: '0 6 * * *' })).files.length, 1);
   await assert.rejects(unit({ workdir: 'srv/app' }), /"srv\/app" in Working directory is not a full path.*such as \/srv\/app\./);
   for (const workdir of ['~/app', '$HOME', './app', '-srv', '%n', '~root']) await assert.rejects(unit({ workdir }), /not a full path/, workdir);
+  // Only the instance of a template can hold a full path.
+  for (const name of ['app', 'app@web', 'web@']) await (name === 'web@' ? unit({ name, workdir: '-%I/public' }) : assert.rejects(unit({ name, workdir: '%I' }), /not a full path/, name));
+  await assert.rejects(unit({ name: 'app@', workdir: '%i' }), /not a full path/);
   await assert.rejects(unit({ workdir: '/srv/../x' }), /without "\.\."/);
   for (const exec of ['~/bin/app', 'srv/app --x', './run', '-bin/x']) await assert.rejects(unit({ exec }), /ExecStart is not a full path/, exec);
   assert.match((await unit({ workdir: '"/srv/my app"' })).text, /^WorkingDirectory=\/srv\/my app$/m);
@@ -118,10 +175,10 @@ test('u-homelab 4 a timer or folder that systemd refuses is an error', async () 
 test('u-homelab 4 systemd takes the units that are written', { skip: !systemd && 'systemd-analyze is not installed' }, async () => {
   const folder = mkdtempSync(join(tmpdir(), 'localkit-units-'));
   try {
-    for (const [index, values] of [{ workdir: '~' }, { workdir: '' }, { workdir: '-/srv/lk' }, { workdir: '%h/app' }, { workdir: '%S/app' }, { exec: 'true --x' }, { exec: '-"/usr/bin/true" x' }, { onCalendar: 'Mon..Fri 6:00' }].entries()) {
-      const name = `lk-homelab-${index}`, result = await run('systemd-unit-generator', { name, exec: '/usr/bin/true', user: 'root', workdir: '/', timer: true, ...values });
+    for (const [index, values] of [{ workdir: '~' }, { workdir: '' }, { workdir: '-/srv/lk' }, { workdir: '%h/app' }, { workdir: '%S/app' }, { workdir: '%I', instance: '-usr-share' }, { exec: 'true --x' }, { exec: '-"/usr/bin/true" x' }, { onCalendar: 'Mon..Fri 6:00' }].entries()) {
+      const { instance = '', ...fields } = values, name = `lk-homelab-${index}${instance && '@'}`, result = await run('systemd-unit-generator', { name, exec: '/usr/bin/true', user: 'root', workdir: '/', timer: true, ...fields });
       for (const item of result.files) writeFileSync(join(folder, item.name), await item.blob.text());
-      const { stdout, stderr } = spawnSync('systemd-analyze', ['verify', '--man=no', join(folder, `${name}.timer`)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+      const { stdout, stderr } = spawnSync('systemd-analyze', ['verify', '--man=no', join(folder, `${name}${instance}.timer`)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
       assert.doesNotMatch(stdout + stderr, new RegExp(`${name}.*(?:not absolute|Failed to parse|bad unit|Refusing|valid executable)`), JSON.stringify(values));
     }
   } finally { rmSync(folder, { recursive: true }); }
@@ -194,6 +251,63 @@ test('u-homelab 9 without COPY before the install step the files are copied behi
     ['apt-get update && NODE_ENV=production npm ci', ['package*.json ./']],
   ]) assert.deepEqual(await copied(install), expected, install);
   assert.match((await run('dockerfile-generator', { copyAll: false, install: 'make' })).notes.join(' '), /finds none of your files/);
+});
+test('homelab c1 an install step is read as a shell reads it', async () => {
+  const copied = async (install, values) => { const list = await docker({ copyAll: false, install, ...values }); return list.slice(list.findIndex((line) => line.startsWith('WORKDIR')) + 1, list.lastIndexOf('RUN ' + install)).map((line) => line.slice(5)); };
+  const packages = 'package*.json ./', requirements = 'requirements.txt ./';
+  for (const [install, ...expected] of [
+    // A web address, a variable, a file above the project and one that the step makes itself cannot be copied.
+    ['pip install -r https://example.com/requirements.txt'],
+    ['pip install -r https://example.com/a.txt -r requirements.txt', requirements],
+    ['pip install -r file:///srv/requirements.txt'],
+    ['pip install -r requirements-${STAGE}.txt'],
+    ['curl -o /tmp/requirements.txt http://nas/r.txt && pip install -r /tmp/requirements.txt'],
+    ['--mount=type=bind,source=requirements.txt,target=/tmp/requirements.txt pip install -r /tmp/requirements.txt'],
+    ['pip install -r /tmp/requirements.txt', 'requirements.txt /tmp/requirements.txt'],
+    ['pip install -r ../requirements.txt'],
+    ['uv pip install --system -r -'],
+    ['pip install -r /app/requirements.txt', requirements],
+    // Options may stand in front of the step, with their values.
+    ['uv pip install --system -r requirements.txt', requirements],
+    ['uv pip sync --python 3.12 requirements.txt', requirements],
+    ['uv --no-cache sync --frozen', 'pyproject.toml uv.lock* ./'],
+    ['pip --no-cache-dir install -r requirements.txt', requirements],
+    ['pip --cache-dir /tmp/pip install -r requirements.txt', requirements],
+    ['pip3.12 install -Ur requirements.txt', requirements],
+    ['pip wheel --wheel-dir /wheels -rrequirements.txt', requirements],
+    ['python3 -u -m pip --no-cache-dir install --requirement=requirements.txt', requirements],
+    ['npm --loglevel warn ci', packages],
+    ['yarn --network-timeout 100000', 'package.json yarn.lock* .yarnrc.yml* ./'],
+    ['bundle --jobs 4', 'Gemfile Gemfile.lock* ./'],
+    ['bundle --without development test', 'Gemfile Gemfile.lock* ./'],
+    ['yarn --silent build'],
+    // Quotes, options of RUN, variables and brackets
+    ['pip install -r "requirements.txt"', requirements],
+    ["pip install -r 'my list.txt'", '["my list.txt","./"]'],
+    ['--mount=type=cache,target=/root/.npm npm ci', packages],
+    ['--mount=type=cache,target=/root/.npm --network=default npm ci', packages],
+    ['A="1 2" npm ci', packages],
+    ['(npm ci && npm cache clean --force) || exit 1', packages],
+    ['["npm", "ci"]', packages],
+    ['echo "a; npm ci"'],
+    ['npm run install'],
+    ['npm --silent run install'],
+    ['npm --global install pm2'],
+    // The folder of the project
+    ['npm --prefix web ci', 'web/package*.json web/'],
+    ['npm ci --prefix=./web/', 'web/package*.json web/'],
+    ['npm ci --prefix /app', packages],
+    ['uv sync --project api', 'api/pyproject.toml api/uv.lock* api/'],
+  ]) assert.deepEqual(await copied(install), expected, install);
+  assert.deepEqual(await copied('npm ci --prefix /srv/web'), ['package*.json /srv/web/']);
+  assert.deepEqual(await copied('pip install -r /srv/requirements.txt', { workdir: '/srv/' }), [requirements]);
+  assert.match((await run('dockerfile-generator', { copyAll: false, install: 'pip install -r https://example.com/requirements.txt' })).notes.join(' '), /finds none of your files/);
+});
+test('homelab c1 escapes in the double quotes of an array keep their meaning', async () => {
+  const cmd = async (typed) => JSON.parse((await docker({ cmd: typed })).at(-1).slice(4));
+  // The same array without the comma at its end is JSON.
+  for (const array of [String.raw`["sh","-c","printf 'a\nb'"]`, String.raw`["\n\t\u0041\/\b\\n\"","x"]`, String.raw`["\ud83d\ude00","C:\\new"]`]) assert.deepEqual(await cmd(array.replace(/\]$/, ',]')), JSON.parse(array), array);
+  assert.deepEqual(await cmd(String.raw`['a\nb', "a\nb", "it\'s \d"]`), ['a\\nb', 'a\nb', "it's \\d"]);
 });
 test('u-homelab 10 CMD is an array with double quotes or a shell command', async () => {
   const cmd = async (typed) => (await docker({ cmd: typed })).at(-1);

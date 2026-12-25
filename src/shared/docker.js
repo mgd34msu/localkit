@@ -1,5 +1,6 @@
 // Reading docker run commands and writing the matching Compose file. Used by Docker Run Builder,
-// Compose Generator, Compose Analyzer and Docker Run to Compose. No page access.
+// Compose Generator, Compose Analyzer and Docker Run to Compose. At the end are the CMD and COPY lines of
+// Dockerfile Generator. No page access.
 import { composeQuote, composeText, readCommand, shellOnly, shellParts, shellQuote, typed, yamlQuote } from './quote.js';
 import { valueText } from './numbers.js';
 import { readIPv4, readIPv6 } from './readers.js';
@@ -384,4 +385,127 @@ export function composePort(entry) {
   }
   const text = String(entry), parts = withDefaults(text).replace(/\/\w+$/, '').split(':');
   return { text, open: everyAddress(parts.length > 2 ? parts.slice(0, -2).join(':') : parts[0].includes('.') ? parts[0] : '') };
+}
+
+// --- Dockerfile ---
+/**
+ * A typed CMD as { command, note }. Docker takes only JSON with double quotes as an array. It runs anything else in a
+ * shell, where ['node','server.js'] is a command that does not exist.
+ */
+export function dockerCommand(typedText) {
+  const source = typedText.trim();
+  // "[ -f x ] && run" is a command for the shell, which needs the blank behind the bracket.
+  if (!/^\[(?:[^\s[]|[^\]]*,[^]*\]$|\s*(?:'[^']*'|"[^"]*")\s*\]$)/.test(source)) return { command: source };
+  let list;
+  try { list = JSON.parse(source); } catch {
+    const words = source.replace(/[“”„‟″]/g, '"').replace(/[‘’‚‛′]/g, "'"), item = /\s*(?:'((?:[^'\\]|\\[^])*)'|"((?:[^"\\]|\\[^])*)")\s*(?:,|(?=\]$))/y;
+    list = [];
+    for (let at = item.lastIndex = 1, found; at < words.length && !/^\s*\]$/.test(words.slice(at)); at = item.lastIndex) {
+      found = item.exec(words);
+      if (!found) { list = null; break; }
+      // Double quotes have the escapes of JSON, such as \n and \u0041. In single quotes only quotes and backslashes have one.
+      list.push(found[1]?.replace(/\\([\\'"])/g, '$1') ?? found[2].replace(/\\(?:u[\da-fA-F]{4}|[\\/bfnrt'"])/g, escape => escape === "\\'" ? "'" : JSON.parse(`"${escape}"`)));
+    }
+  }
+  if (!Array.isArray(list) || list.some(word => typeof word !== 'string' && typeof word !== 'number')) throw new Error(`CMD ${source} is not a complete JSON array of texts. Write it as ["node","server.js"], or as a command without brackets.`);
+  const command = JSON.stringify(list.map(String));
+  return { command, note: command.replace(/\s/g, '') === source.replace(/\s/g, '') ? '' : 'CMD was written as JSON with double quotes, because Docker runs any other array as a shell command.' };
+}
+// The words of each command in a script. A quote without its partner ends the reading.
+function* scriptCommands(script) {
+  let rest = script;
+  while ((rest = rest.replace(/^[\s;&|()]+/, ''))) {
+    let read;
+    try { read = readCommand(rest, { variables: true, groups: true }); } catch { return; }
+    yield read.words;
+    if (read.rest.length >= rest.length) return;
+    rest = read.rest;
+  }
+}
+// For each program its step, the files that the step reads, and the options that name another folder of the project.
+// A name with * may be missing, but one file has to be there.
+const installers = {
+  npm: [/^(?:ci|i|install|clean-install)$/, 'package*.json', /^(?:--prefix|-C)$/],
+  yarn: [/^(?:install|)$/, 'package.json yarn.lock* .yarnrc.yml*', /^--cwd$/],
+  pnpm: [/^(?:i|install|fetch)$/, 'package.json pnpm-lock.yaml* pnpm-workspace.yaml*', /^(?:--dir|-C)$/],
+  bun: [/^(?:i|install)$/, 'package.json bun.lock*', /^--cwd$/],
+  go: [/^mod$/, 'go.mod go.sum*', /^-C$/],
+  composer: [/^install$/, 'composer.json composer.lock*', /^(?:--working-dir|-d)$/],
+  bundle: [/^(?:install|)$/, 'Gemfile Gemfile.lock*'],
+  poetry: [/^install$/, 'pyproject.toml poetry.lock*', /^(?:--directory|--project|-C|-P)$/],
+  uv: [/^(?:sync|pip)$/, 'pyproject.toml uv.lock*', /^--(?:directory|project)$/],
+  pip: [/^(?:install|wheel|download|sync)$/],
+};
+const otherSteps = /^(?:run|run-script|exec|x|dlx|add|remove|rm|uninstall|global|config|cache|set|start|build)$/;
+// The step among the words behind a program, with the words after it.
+function installStep(args, known) {
+  const optional = known.test('') && args[0]?.[0] === '-';
+  for (const [index, word] of args.entries()) {
+    if (word[0] === '-') continue;
+    if (known.test(word)) return { step: word, rest: args.slice(index + 1) };
+    // A word behind an option is its value, as in npm --loglevel warn ci. An option can have two: bundle --without dev test.
+    if (!optional && !/^-[^=]*$/.test(args[index - 1] ?? '') || otherSteps.test(word)) return null;
+  }
+  return known.test('') ? { step: '', rest: args } : null;
+}
+// A path as seen from the project folder, which becomes `workdir`. It stays absolute outside of that folder. null stands for
+// a web address, a path above the project, and a name that only the shell knows.
+function projectPath(path, workdir) {
+  if (!path || path === '-' || /^[a-z][\w+.-]*:|[\uFDD0$*?]/i.test(path)) return null;
+  const clean = text => text.split('/').filter(part => part && part !== '.').join('/');
+  const full = clean(path), root = clean(workdir);
+  if (full.split('/').includes('..')) return null;
+  if (path[0] !== '/') return full;
+  return root && (full + '/').startsWith(root + '/') ? full.slice(root.length + 1) : '/' + full;
+}
+/** The files that an install command reads before the project is copied, as the words of COPY lines. */
+export function installFiles(command, workdir = '') {
+  const found = [], add = names => { if (!found.includes(names)) found.push(names); };
+  const file = path => {
+    if (!path) return;
+    // /tmp/list.txt comes from the project too, unless the command itself mounts, loads or writes it.
+    const outside = path[0] === '/', source = outside ? path.split('/').at(-1) : path, target = path.includes('/') ? path : './';
+    if (outside && command.split(path).length > 2) return;
+    add(/[\s"'\\]/.test(path) ? JSON.stringify([source, target]) : `${source} ${target}`);
+  };
+  // RUN has options of its own, and it takes a JSON array in place of a script.
+  const script = command.trim().replace(/^(?:--(?:mount|network|security)=\S+\s+)+/, '');
+  let list;
+  try { list = [JSON.parse(script).map(String)]; } catch { list = scriptCommands(script); }
+  for (const words of list) {
+    const start = words.findIndex(word => !/^(?:\w+=|(?:env|exec|time|sudo)$)/.test(word));
+    let program = typed(words[start] ?? '').split('/').at(-1), args = words.slice(start + 1);
+    if (/^python[\d.]*$/.test(program)) {
+      const at = args.findIndex(word => /^-[A-Za-z]*m$/.test(word));
+      if (at < 0) continue;
+      [program, ...args] = args.slice(at + 1);
+    }
+    program = program?.replace(/^pip[\d.]+$/, 'pip');
+    // Installed for the whole image, not for the project.
+    if (!Object.hasOwn(installers, program) || args.some(word => /^(?:-g|--global|--location=global)$/.test(word))) continue;
+    const [known, names, folderOption] = installers[program];
+    let folder = '', at = folderOption ? args.findIndex(word => folderOption.test(word.split('=')[0])) : -1;
+    if (at >= 0) {
+      const [option, inline] = split(args[at], '=');
+      const value = inline ?? args[at + 1];
+      args = args.toSpliced(at, inline === undefined ? 2 : 1);
+      // uv finds the files of its pip commands from the folder of --directory, not from that of --project.
+      if (option !== '--project' || installStep(args, known)?.step !== 'pip') folder = projectPath(value, workdir);
+    }
+    let read = installStep(args, known);
+    if (!read || folder === null) continue;
+    if (read.step === 'pip') { program = 'pip'; read = installStep(read.rest, installers.pip[0]); }
+    if (program !== 'pip') {
+      const source = folder[0] === '/' ? '' : folder && folder + '/';
+      add(`${names.replace(/\S+/g, name => source + name)} ${folder ? folder + '/' : './'}`);
+      continue;
+    }
+    if (!read) continue;
+    for (const [index, word] of args.entries()) {
+      const [, inline] = /^(?:-[UIqv]*[rc]|--(?:requirements?|(?:build-)?constraints?|overrides?)(?:=|$))(.*)$/.exec(word) ?? [];
+      const name = inline || (inline === '' ? args[index + 1] : read.step === 'sync' && /^[^-].*\.(?:txt|in|toml)$/.test(word) ? word : '');
+      if (name) file(projectPath(folder && name[0] !== '/' && projectPath(name, '') !== null ? `${folder}/${name}` : name, workdir));
+    }
+  }
+  return found;
 }
