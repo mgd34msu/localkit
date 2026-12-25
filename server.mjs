@@ -47,8 +47,8 @@ function parseDotEnv(text) {
     const match = line.trim().match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/);
     if (!match) continue;
     // A comment starts at a # after a space. Inside quotes a # belongs to the value.
-    const quoted = match[2].match(/^\s*(["'])(.*?)\1\s*(?:#.*)?$/);
-    values[match[1]] = quoted ? quoted[2] : match[2].replace(/\s#.*$/, '').trim();
+    const quoted = match[2].match(/^\s*(["'])(.*?)\1\s*(?:#[^]*)?$/);
+    values[match[1]] = quoted ? quoted[2] : match[2].replace(/\s#[^]*$/, '').trim();
     if (match[1] === 'LOCALKIT_PASSWORD' && !quoted && /\S\s+#/.test(match[2])) console.error('.env: in LOCALKIT_PASSWORD, the text after " #" is a comment. Put the password in quotes if it belongs to it.');
   }
   return values;
@@ -218,7 +218,7 @@ function newSetupCode() {
   if (setupCode) console.log(`No server password is set. To change server settings from another device, enter this one-time setup code in Settings: ${setupCode}`);
 }
 const hostName = value => { try { return new URL('http://' + value).hostname.replace(/^\[(.*)\]$/, '$1'); } catch { return ''; } };
-const plainAddress = address => String(address || '').replace(/^::ffff:(?=\d+\.)/i, '').replace(/%.*$/, '');
+const plainAddress = address => String(address || '').replace(/^::ffff:(?=\d+\.)/i, '').replace(/%[^]*$/, '');
 // Some systems do not let a program list them.
 const ownAddresses = () => { try { return Object.values(networkInterfaces()).flat().map(item => plainAddress(item.address)); } catch { return []; } };
 function fromThisMachine({ socket, headers }) {
