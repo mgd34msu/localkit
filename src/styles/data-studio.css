@@ -22,6 +22,7 @@
 .formula-bar { flex: 1; min-width: 160px; position: relative; height: 42px; }
 .formula-bar textarea { position: absolute; inset: 0 0 auto; z-index: 3; width: 100%; line-height: 24px; background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; resize: none; }
 .formula-bar textarea:not(:focus) { overflow: hidden; }
+.formula-bar textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .data-grid thead th { position: sticky; top: 0; background: var(--panel); z-index: 2; }
 .data-grid th.is-sorted { background: var(--accent-soft); }
 .header-sort { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; padding: 2px 4px; }

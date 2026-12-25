@@ -46,7 +46,7 @@ export function mountDataStudio(host) {
     </div>
     <div class="editor-contextbar" data-contextbar>
       <span data-selected-cell>—</span>
-      <span class="formula-bar"><textarea data-formula-bar rows="1" placeholder="Cell content. Type =SUM(A1:A3) or =B2*1.2 to compute." aria-label="Formula bar" spellcheck="false" autocapitalize="off"></textarea></span>
+      <span class="formula-bar"><textarea data-formula-bar rows="1" aria-label="Formula bar" spellcheck="false" autocapitalize="off"></textarea></span>
       <button type="button" class="button secondary-button" data-undo-btn>Undo</button>
       <button type="button" class="button secondary-button" data-redo-btn>Redo</button>
       <label style="margin:0">Grid <input type="range" min="80" max="160" value="100" data-grid-zoom aria-label="Grid zoom"> <span data-grid-zoom-pct>100%</span></label>
@@ -65,7 +65,7 @@ export function mountDataStudio(host) {
       <div class="data-center-col">
         <div class="sheet-tabs" data-sheet-tabs role="tablist" aria-label="Sheets"></div>
         <p class="muted" data-stats></p>
-        <div class="grid-scroll" data-grid-scroll><table class="data-grid"><thead data-grid-head></thead><tbody data-grid-body></tbody></table></div>
+        <div class="grid-scroll" data-grid-scroll tabindex="-1" role="group" aria-label="Table"><table class="data-grid"><thead data-grid-head></thead><tbody data-grid-body></tbody></table></div>
         <div class="editor-group" data-pivot-result hidden><strong>Pivot result</strong>
           <div class="grid-scroll" style="max-height:240px"><table class="data-grid"><thead data-pivot-head></thead><tbody data-pivot-body></tbody></table></div>
           <div class="widget-controls">
@@ -343,19 +343,39 @@ export function mountDataStudio(host) {
   const MANY = 200;
   const LISTS = { sort: ['sort-col'], filter: ['filter-col'], pivot: ['pivot-group', 'pivot-value'], chart: ['chart-cat', 'chart-val'] };
   const listed = {}; // the headers in each list
+  const picked = new Set(); // the lists in which the user has chosen, or drawn a chart or built a pivot table with the choice
   let dataTool = 'select';
   const refreshSelects = (tools = headers.length > MANY ? [dataTool] : Object.keys(LISTS)) => {
     const names = tools.flatMap(tool => LISTS[tool] ?? []).filter(name => listed[name] !== headers);
-    if (!names.length) return;
-    const opts = headers.map((h, i) => `<option value="${i}">${colLetter(i)} · ${esc(h)}</option>`).join('');
+    const opts = names.length && headers.map((h, i) => `<option value="${i}">${colLetter(i)} · ${esc(h)}</option>`).join('');
     for (const name of names) {
       const select = $(`[data-${name}]`), chosen = select.value, before = listed[name] ?? [];
       select.innerHTML = (name === 'filter-col' ? '<option value="-1">Any column</option>' : '') + opts;
-      if (before[chosen] !== undefined && before[chosen] === headers[chosen]) select.value = chosen;
+      if (before[chosen] !== undefined && before[chosen] === headers[chosen]) select.value = chosen; else picked.delete(name);
       listed[name] = headers;
     }
+    suggestColumns();
   };
-  const chosenColumn = name => { refreshSelects(Object.keys(LISTS).filter(tool => LISTS[tool].includes(name))); return Number($(`[data-${name}]`).value || 0); };
+  // Chooses the columns for a chart or a pivot table until the user does: the first one with numbers for the values, and the
+  // first column of all for their names. The first column gives the values only when no other has numbers.
+  const suggestColumns = (tool = dataTool) => {
+    if (tool !== 'chart' && tool !== 'pivot') return;
+    const [names, values] = LISTS[tool], namesList = $(`[data-${names}]`), valuesList = $(`[data-${values}]`);
+    if (!picked.has(values)) {
+      const own = calc(), used = isWide() && usedColumns(), taken = picked.has(names) ? Number(namesList.value) : -1;
+      const others = [...headers.keys()].slice(1).concat(0).filter(c => c !== taken), filled = used ? others.filter(c => used.has(c)) : others;
+      // Dates are no amounts, and neither are codes such as 007.
+      const isMostlyAmounts = c => {
+        let cells = 0, amounts = 0;
+        for (const value of own.column(c)) if (value !== null && value !== '') { cells++; if (value.kind !== 'code' && amountIn(value) !== null) amounts++; }
+        return amounts > cells / 2;
+      };
+      valuesList.value = filled.find(isMostlyAmounts) ?? filled.find(c => own.column(c).some(value => amountIn(value) !== null)) ?? others[0] ?? 0;
+    }
+    if (!picked.has(names)) namesList.value = valuesList.value === '0' && headers.length > 1 ? 1 : 0;
+  };
+  for (const name of [...LISTS.pivot, ...LISTS.chart]) $(`[data-${name}]`).addEventListener('change', () => { picked.add(name); suggestColumns(); });
+  const chosenColumn = name => { const tools = Object.keys(LISTS).filter(tool => LISTS[tool].includes(name)); refreshSelects(tools); suggestColumns(tools[0]); return Number($(`[data-${name}]`).value || 0); };
   let counted = {}; // the statistics shown last
   const columnStats = c => {
     if (counted.rows === rows && counted.c === c) return counted;
@@ -667,7 +687,10 @@ export function mountDataStudio(host) {
   };
   const drawView = () => { drawColumns(); drawRows(); };
   scroller.addEventListener('scroll', drawView, { passive: true });
-  const onResize = () => { measureCells(); drawView(); };
+  // A phone has no room for the long hint.
+  const hintInBar = () => { bar.placeholder = bar.clientWidth < 460 ? 'Text or =A1*2' : 'Cell content. Type =SUM(A1:A3) or =B2*1.2 to compute.'; };
+  hintInBar();
+  const onResize = () => { measureCells(); drawView(); hintInBar(); };
   addEventListener('resize', onResize);
   document.fonts.addEventListener('loadingdone', measureCells);
 
@@ -712,6 +735,11 @@ export function mountDataStudio(host) {
     const input = inputAt(r, c);
     if (input) { input.focus(); input.select(); }
   };
+  // Gives the focus to the table, when the button that had it can no longer be used. On a phone or tablet the focus in a cell
+  // would open the keyboard of the screen.
+  const enterTable = () => {
+    if (matchMedia('(hover: none) and (pointer: coarse)').matches) scroller.focus({ preventScroll: true }); else focusCell(sel.r, sel.c);
+  };
 
   // ---- Editing cells
   // Stores the text of a cell. The other cells stay on the page, because the next one may just have been clicked.
@@ -724,6 +752,7 @@ export function mountDataStudio(host) {
     commit('Edit ' + name, at, { still: true, after: at });
     refreshCells();
     showSelection();
+    suggestColumns();
     if (own.isFormula(r, c)) {
       const shown = own.shown(r, c);
       say(`${name} = ${shown}` + (ERROR_NOTES[shown] ? `: ${ERROR_NOTES[shown]}.` : ''));
@@ -918,7 +947,7 @@ export function mountDataStudio(host) {
   const travel = (go, done, nothing) => {
     const field = document.activeElement, inGrid = gridBody.contains(field), header = gridHead.contains(field) && field.dataset.header;
     say(go() ? done : nothing);
-    if (inGrid) focusCell(sel.r, sel.c); else if (header) gridHead.querySelector(`[data-header="${header}"]`)?.focus();
+    if (inGrid) focusCell(sel.r, sel.c); else if (field.disabled) enterTable(); else if (header) gridHead.querySelector(`[data-header="${header}"]`)?.focus();
   };
   const undo = () => travel(history.undo, 'Undone.', 'Nothing to undo.');
   const redo = () => travel(history.redo, 'Redone.', 'Nothing to redo.');
@@ -1063,6 +1092,7 @@ export function mountDataStudio(host) {
       const number = Number(agg === 'sum' ? sumNumbers(nums) : agg === 'avg' ? meanNumbers(nums) : extent(nums)[agg === 'min' ? 0 : 1]);
       return [key, own.write(asKind(number, kind))];
     });
+    LISTS.pivot.forEach(name => picked.add(name));
     const note = agg === 'count' || !left ? '' : canAdd ? ` ${left} cell${left === 1 ? '' : 's'} without a number ${left === 1 ? 'is' : 'are'} left out.` : ' Dates cannot be added up. Choose count, avg, min or max.';
     return { headers: [headers[g] || 'Group', `${agg}(${headers[v] || 'value'})`], rows: outRows, agg, g, v, note };
   };
@@ -1073,6 +1103,15 @@ export function mountDataStudio(host) {
     sortState = null;
     return message;
   });
+  // Moves the page to a panel that is out of sight, and says whether it did.
+  const showPanel = panel => {
+    const { top } = panel.getBoundingClientRect(), covered = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    if (top >= covered - 1 && top <= innerHeight - 160) return false;
+    panel.scrollIntoView({ block: 'start' });
+    return true;
+  };
+  // The preview of a pivot table or a chart. It stands above the tools where the Studio is one column.
+  const showResult = panel => { if (matchMedia('(max-width: 1100px)').matches) showPanel(panel); };
   const PIVOT_ROWS = 1000; // in the preview
   const renderPivotResult = () => {
     if (!pivotData) return;
@@ -1088,6 +1127,7 @@ export function mountDataStudio(host) {
     } else {
       pivotData = pd;
       renderPivotResult();
+      showResult($('[data-pivot-result]'));
       const many = pivotData.rows.length > PIVOT_ROWS ? ` It shows the first ${PIVOT_ROWS.toLocaleString('en')}.` : '';
       say(`Pivot built: ${pivotData.agg} of ${colLetter(pivotData.v)} by ${colLetter(pivotData.g)} (${pivotData.rows.length} groups). Preview below the grid.${many}${pivotData.note}`);
     }
@@ -1097,8 +1137,9 @@ export function mountDataStudio(host) {
     const pd = pivotData;
     closePivot();
     replaceTable('Load pivot', pd, 'Pivot loaded into grid. Undo restores the source grid.');
+    enterTable();
   });
-  $('[data-pivot-close]').addEventListener('click', closePivot);
+  $('[data-pivot-close]').addEventListener('click', () => { closePivot(); enterTable(); });
   const drawChart = () => {
     const type = $('[data-chart-type]').value, catC = chosenColumn('chart-cat'), valC = chosenColumn('chart-val');
     const own = calc(), values = own.column(valC).map(amountIn), labels = rows.map((_, r) => own.shown(r, catC)), title = $('[data-chart-title]').value.trim();
@@ -1113,9 +1154,11 @@ export function mountDataStudio(host) {
     const said = `${type} of ${headers[valC]} by ${headers[catC]}`, filled = values.flatMap((value, r) => value === null ? [] : [`${labels[r]} ${own.write(value)}`]), left = values.length - filled.length;
     canvas.setAttribute('aria-label', `Chart: ${title && title + ', '}${said}. ${filled.slice(0, 30).join(', ')}${filled.length > 30 ? ` and ${filled.length - 30} more` : ''}`);
     chartDrawn = true;
+    LISTS.chart.forEach(name => picked.add(name));
     offer.clear();
     const others = slices?.at(-1).others;
     say(`Chart drawn: ${said}.` + (left ? ` ${left} row${left === 1 ? ' has' : 's have'} no number there and ${left === 1 ? 'is' : 'are'} left out.` : '') + (others ? ` The ${others} smallest values are one slice.` : ''));
+    showResult($('[data-chart-panel]'));
   };
   // The chart of a sheet that is no longer in view.
   const forgetChart = () => {
@@ -1263,6 +1306,7 @@ export function mountDataStudio(host) {
     for (const field of host.querySelectorAll(':is(.data-side, [data-dock-modal-body]) :is(input:not([type=file], [data-sheet-name]), select, textarea)')) {
       if (field.matches('select')) field.selectedIndex = 0; else if (field.type === 'checkbox') field.checked = field.defaultChecked; else field.value = field.defaultValue;
     }
+    picked.clear();
     $('[data-sql-out]').hidden = true;
   };
   // Shows another workbook in the place of this one.
@@ -1485,7 +1529,20 @@ export function mountDataStudio(host) {
     refreshSelects();
     showSqlColumns();
   };
-  host.querySelectorAll('[data-data-tool]').forEach(btn => btn.addEventListener('click', () => setDataTool(btn.dataset.dataTool)));
+  // The same for the user, who then sees the settings of the tool. Select has none: it is used in the table.
+  const openDataTool = next => {
+    setDataTool(next);
+    if (next === 'select') return;
+    const options = $(`[data-opt-data="${next}"]`), panel = options.closest('.editor-group');
+    if (panel.classList.contains('is-collapsed')) panel.querySelector('[data-dock-toggle]').click();
+    if (!showPanel(panel)) return;
+    // The next Tab goes to the first of them.
+    options.tabIndex = -1;
+    options.setAttribute('role', 'group');
+    options.setAttribute('aria-label', $(`[data-data-tool="${next}"]`).textContent);
+    options.focus({ preventScroll: true });
+  };
+  host.querySelectorAll('[data-data-tool]').forEach(btn => btn.addEventListener('click', () => openDataTool(btn.dataset.dataTool)));
   $('[data-grid-zoom]').addEventListener('input', e => {
     const v = Number(e.target.value);
     scroller.style.setProperty('--grid-zoom', v / 100);
@@ -1577,7 +1634,7 @@ export function mountDataStudio(host) {
     else if (act === 'dedupe') $('[data-dedupe]')?.click();
     else if (act === 'clean') $('[data-clean]')?.click();
     else if (act.startsWith('sort:')) sortBy(act === 'sort:asc' ? 1 : -1);
-    else if (act.startsWith('tool:')) setDataTool(act.slice(5));
+    else if (act.startsWith('tool:')) openDataTool(act.slice(5));
     else if (act.startsWith('exp:')) doExport(act.slice(4));
     else if (act.startsWith('zoom:')) {
       const v = act.slice(5);

@@ -104,4 +104,130 @@ export const checks = [
       assert.deepEqual(errors(), []);
     },
   },
+  {
+    tool: 'data-suite',
+    name: 'After the last step that Undo or Redo can take, and after the preview of a pivot table closes, the focus is in the table',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open);
+      await studio.load('Month,Sales\nJan,12\nFeb,3\n');
+      await studio.type('B2', '5', 'Enter');
+      for (const [button, value] of [['undo', '3'], ['redo', '5']]) {
+        await page.focus(`[data-${button}-btn]`);
+        await page.keyboard.press('Enter');
+        assert.equal(await page.locator(`[data-${button}-btn]`).isDisabled(), true);
+        assert.deepEqual([await studio.focused(), await studio.shown('B2')], ['Cell B2', value], button);
+      }
+      // As long as there is another step, the button keeps the focus.
+      await studio.type('A1', 'May', 'Enter');
+      await page.focus('[data-undo-btn]');
+      await page.keyboard.press('Enter');
+      assert.equal(await page.evaluate(() => document.activeElement.matches('[data-undo-btn]')), true);
+      await page.click('[data-data-tool="pivot"]');
+      for (const button of ['close', 'load']) {
+        await page.click('[data-pivot]');
+        await page.focus(`[data-pivot-${button}]`);
+        await page.keyboard.press('Enter');
+        assert.match(await studio.focused(), /^Cell [A-Z]\d$/, button);
+      }
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'On a phone the page goes to the settings of the chosen tool and to a new chart or pivot table, and the hint in the formula bar fits',
+    async run({ open }) {
+      const session = await open({ plainHttp: true, viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } });
+      const page = await session.openTool('data-suite'), studio = driver(page);
+      await page.waitForSelector('[data-cell-r="0"]');
+      const bar = await page.evaluate(() => { const field = document.querySelector('[data-formula-bar]'); return { room: field.clientHeight, needs: field.scrollHeight, hint: field.placeholder }; });
+      assert.ok(bar.needs <= bar.room && bar.hint, JSON.stringify(bar));
+      await studio.load('name,count\n' + Array.from({ length: 500 }, (_, i) => `n${i % 7},${i}\n`).join(''));
+      const top = (selector) => page.evaluate((selector) => document.querySelector(selector).getBoundingClientRect().top, selector);
+      const settled = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+      const inSight = async (selector, what) => { await settled(); const at = await top(selector); assert.ok(at >= 57 && at <= 684, `${what}: ${at}`); };
+      const tap = async (tool) => { await page.evaluate(() => scrollTo(0, 0)); await page.tap(`[data-data-tool="${tool}"]`); };
+      for (const tool of ['sort', 'filter', 'find', 'pivot', 'chart', 'sql']) {
+        await tap(tool);
+        await inSight(`[data-opt-data="${tool}"]`, tool);
+        // A second tap with the settings in sight leaves the page where it is.
+        const before = await page.evaluate(() => scrollY);
+        await page.evaluate((tool) => document.querySelector(`[data-data-tool="${tool}"]`).click(), tool);
+        await settled();
+        assert.equal(await page.evaluate(() => scrollY), before, tool);
+      }
+      await tap('select');
+      await settled();
+      assert.equal(await page.evaluate(() => scrollY), 0);
+      // The settings also open when their panel was folded.
+      await page.evaluate(() => document.querySelector('[data-opt-data]').closest('.dock-panel').querySelector('[data-dock-toggle]').click());
+      await tap('pivot');
+      await inSight('[data-pivot-group]', 'folded');
+      await page.tap('[data-pivot]');
+      await inSight('[data-pivot-result]', 'pivot table');
+      await tap('chart');
+      await page.tap('[data-chart-draw]');
+      await inSight('[data-chart]', 'chart');
+      assert.match(await studio.status(), /^Chart drawn: bar of count by name/);
+      // The keyboard of the phone stays closed after Undo.
+      await studio.type('A1', 'x', 'Enter');
+      await page.tap('[data-undo-btn]');
+      await page.waitForFunction(() => document.activeElement.matches('[data-grid-scroll]'));
+      assert.deepEqual(session.log.filter((line) => line.startsWith('pageerror')), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'Beside the table the tools open without moving the page, and the formula bar shows the whole hint',
+    async run({ open }) {
+      const session = await open({ plainHttp: true, viewport: { width: 1280, height: 800 } }), page = await session.openTool('data-suite'), studio = driver(page);
+      await page.waitForSelector('[data-cell-r="0"]');
+      assert.deepEqual(await page.evaluate(() => { const field = document.querySelector('[data-formula-bar]'); return [field.placeholder, field.scrollHeight <= field.clientHeight]; }), ['Cell content. Type =SUM(A1:A3) or =B2*1.2 to compute.', true]);
+      await studio.load('name,count\n' + Array.from({ length: 500 }, (_, i) => `n${i % 7},${i}\n`).join(''));
+      for (const tool of ['sort', 'filter', 'find', 'pivot', 'chart', 'sql', 'select']) {
+        await page.click(`[data-data-tool="${tool}"]`);
+        assert.deepEqual(await page.evaluate(() => [scrollY, document.activeElement.dataset.dataTool]), [0, tool]);
+      }
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'Chart and Pivot begin with the first column of numbers for the values and with another one for their names, until the user chooses',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open);
+      const lists = (tool) => page.evaluate((names) => names.map((name) => document.querySelector(`[data-${name}]`).selectedOptions[0].textContent), tool === 'chart' ? ['chart-cat', 'chart-val'] : ['pivot-group', 'pivot-value']);
+      const begin = async (csv, columns) => {
+        await studio.menu('new-book');
+        await page.click('[data-data-tool="select"]');
+        await studio.load(csv);
+        for (const tool of ['chart', 'pivot']) { await page.click(`[data-data-tool="${tool}"]`); assert.deepEqual(await lists(tool), columns, `${tool} of ${csv}`); }
+      };
+      await begin('Month,Sales\nJan,12\nFeb,3\n', ['A · Month', 'B · Sales']);
+      await page.click('[data-pivot]');
+      assert.match(await studio.status(), /^Pivot built: sum of B by A \(2 groups\)/);
+      await page.click('[data-data-tool="chart"]');
+      await page.click('[data-chart-draw]');
+      assert.equal(await studio.status(), 'Chart drawn: bar of Sales by Month.');
+      await begin('Year,City,Code,Day,Price,Count\n2020,Rome,007,2024-05-01,1.50,4\n2021,Oslo,008,2024-05-02,n/a,5\n2022,Bern,009,2024-05-03,2.50,6\n', ['A · Year', 'E · Price']);
+      await begin('Sales,Month\n12,Jan\n3,Feb\n', ['B · Month', 'A · Sales']);
+      await begin('Only\n12\n3\n', ['A · Only', 'A · Only']);
+      await begin('Name,City\nAnn,Rome\nBob,Oslo\n', ['A · Name', 'B · City']);
+      // Numbers that are typed while the tool is open count too.
+      await studio.menu('add-col');
+      await page.click('[data-data-tool="chart"]');
+      await studio.type('C1', '7');
+      assert.deepEqual(await lists('chart'), ['A · Name', 'C · Column C']);
+      // What was chosen or drawn stays.
+      await begin('Id,Name,Low,High\n1,a,2,3\n2,b,4,5\n', ['A · Id', 'C · Low']);
+      await page.click('[data-data-tool="chart"]');
+      await page.selectOption('[data-chart-cat]', '1');
+      assert.deepEqual(await lists('chart'), ['B · Name', 'C · Low']);
+      await page.selectOption('[data-chart-val]', '3');
+      await studio.type('A1', '9');
+      await page.click('[data-data-tool="sort"]');
+      await page.click('[data-data-tool="chart"]');
+      await page.click('[data-chart-draw]');
+      assert.deepEqual([await lists('chart'), await studio.status()], [['B · Name', 'D · High'], 'Chart drawn: bar of High by Name.']);
+      assert.deepEqual(errors(), []);
+    },
+  },
 ];
