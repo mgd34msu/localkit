@@ -52,7 +52,11 @@ const LONGEST = 4000; // pixels for a side of the document when it is created or
 const undoBytes = () => (navigator.deviceMemory ? navigator.deviceMemory < 4 : matchMedia('(hover: none) and (pointer: coarse)').matches) ? 128 * 1024 ** 2 : 400 * 1024 ** 2;
 // A picture is opened with up to this many pixels, 52 or 16 million: two steps that change all of them fit into that memory.
 const mostPixels = () => undoBytes() / 8;
+const SHAPE_NAMES = { rect: 'rectangle', ellipse: 'ellipse', line: 'line' }; // by tool
 let layerSeq = 0;
+// The place and size of a crop, a selection or a shape in document pixels. Which of the tools has it, says the panel around it.
+const FRAME_FIELDS = `<span class="frame-fields" role="group" aria-label="Place and size in pixels">${[['x', 'X'], ['y', 'Y'], ['w', 'Width'], ['h', 'Height']]
+  .map(([side, label]) => `<label><span>${label}</span> <input type="number" step="1" data-frame="${side}" disabled></label>`).join('')}</span>`;
 
 export function mountImageEditor(host) {
   host.innerHTML = `<div class="widget-panel pixlr-editor">
@@ -77,7 +81,7 @@ export function mountImageEditor(host) {
               <button type="button" class="button secondary-button" data-tool="ellipse" title="Ellipse shape layer">${icon('ellipse', 20)}<span class="sr-only">Ellipse</span></button>
               <button type="button" class="button secondary-button" data-tool="line" title="Line shape layer">${icon('line', 20)}<span class="sr-only">Line</span></button>
               <button type="button" class="button secondary-button" data-tool="text" title="Click to place a text layer">${icon('text', 20)}<span class="sr-only">Text</span></button>
-              <button type="button" class="button secondary-button" data-tool="crop" title="Drag a crop rectangle, then Apply crop">${icon('crop', 20)}<span class="sr-only">Crop</span></button>
+              <button type="button" class="button secondary-button" data-tool="crop" title="Drag a crop rectangle or type its numbers, then Apply crop">${icon('crop', 20)}<span class="sr-only">Crop</span></button>
               <button type="button" class="button secondary-button" data-tool="sel-rect" title="Rectangular selection">${icon('selrect', 20)}<span class="sr-only">Sel rect</span></button>
               <button type="button" class="button secondary-button" data-tool="sel-ellipse" title="Elliptical selection">${icon('selellipse', 20)}<span class="sr-only">Sel ellipse</span></button>
               <button type="button" class="button secondary-button" data-tool="lasso" title="Freehand selection">${icon('lasso', 20)}<span class="sr-only">Lasso</span></button>
@@ -100,6 +104,9 @@ export function mountImageEditor(host) {
               <label>Fill <input type="color" data-shape-fill value="#3b82f6"></label>
               <label>Stroke <input type="color" data-shape-stroke value="#ffffff"></label>
               <label>Stroke width <input type="number" data-shape-width value="3" min="0" max="100"></label>
+              <span class="muted" data-frame-of>New rectangle</span>
+              ${FRAME_FIELDS}
+              <button type="button" class="button secondary-button" data-add-shape>Add rectangle</button>
             </div>
             <div data-opt="text" hidden>
               <label>Text <input type="text" data-text-value placeholder="Caption" value="Caption"></label>
@@ -110,7 +117,8 @@ export function mountImageEditor(host) {
               <p class="hint">New text is black on light places and white on dark ones, until you choose a color.</p>
             </div>
             <div data-opt="select" hidden>
-              <p class="muted">Drag to select, or click (Wand). Selection actions:</p>
+              <p class="muted">Drag to select<span data-frame-hint>, type numbers</span>, or click (Wand). Selection actions:</p>
+              ${FRAME_FIELDS}
               <div class="widget-controls">
                 <button type="button" class="button secondary-button" data-sel-fill>Fill with fill color</button>
                 <button type="button" class="button secondary-button" data-sel-delete>Clear inside</button>
@@ -122,9 +130,13 @@ export function mountImageEditor(host) {
               </div>
             </div>
             <div data-opt="crop" hidden>
-              <p class="muted">Drag a rectangle on the image, then apply. Applies to every layer.</p>
+              <p class="muted">Drag a rectangle on the image or type numbers, then apply. Applies to every layer.</p>
+              ${FRAME_FIELDS}
               <button type="button" class="button secondary-button" data-apply-crop disabled>Apply crop</button>
               <button type="button" class="button secondary-button" data-cancel-crop disabled>Cancel crop</button>
+            </div>
+            <div data-opt="transform" hidden>
+              <label class="switch"><input type="checkbox" data-keep-ratio checked><span></span> Keep proportions</label>
             </div>
           </div>
           <div class="editor-group"><strong>Adjust active layer</strong>
@@ -200,6 +212,9 @@ export function mountImageEditor(host) {
   let tool = 'move';
   let selection = null; // { mask }, a canvas as large as the document. It never changes: a new selection gets a new one.
   let cropRect = null, marquee = null, lasso = null; // drawn over the picture: the crop, and a selection while it is dragged
+  let newShape = null; // the frame that the shape tools suggest for the next shape, or what was typed for it
+  const frames = {}; // the number fields for place and size: crop, select and shape
+  const keepRatio = { raster: true, shape: false }; // whether Transform keeps the proportions of such a layer
   let cloneSource = null; // where Clone and Heal copy from
   let grid = 0; // another number after each crop, turn or new size: places from before are somewhere else now
   let choosing = true; // whether the next click with Clone or Heal sets that place
@@ -634,6 +649,7 @@ export function mountImageEditor(host) {
     })), state.activeId);
   };
   const showProject = (size, list, id) => {
+    if (size.w !== doc.w || size.h !== doc.h) newShape = null;
     doc = size;
     layers = list;
     activeId = id;
@@ -664,7 +680,7 @@ export function mountImageEditor(host) {
     history.goTo(Number(at));
     say('History: ' + history.steps[history.index] + sourceNote('.'));
   });
-  const syncPanels = () => { renderLayers(); renderProps(); syncAdjustSliders(); };
+  const syncPanels = () => { renderLayers(); renderProps(); syncAdjustSliders(); syncOptions(); };
   // Ends an action: it becomes one step of the history, and the panels show the result.
   const finish = (label, options) => {
     const changed = history.commit(label, options);
@@ -974,6 +990,14 @@ export function mountImageEditor(host) {
     syncProps();
   };
   stepPerUse(propsBox);
+  // One change of a field, while it is being used
+  const changeLayer = (l, label, key, change) => {
+    const before = reachOf(l);
+    change();
+    render(around(before, reachOf(l)));
+    history.commit(label, { merge: `${key} ${l.id}` });
+    renderLayers();
+  };
   propsBox.addEventListener('input', event => {
     const input = event.target, l = active();
     const key = input.getAttributeNames().find(name => name.startsWith('data-prop-'))?.slice(10);
@@ -981,12 +1005,9 @@ export function mountImageEditor(host) {
     const isNumber = /^(?:number|range)$/.test(input.type), value = isNumber ? Number(input.value) : input.value;
     if (isNumber && (input.value === '' || !Number.isFinite(value))) return; // a number is being typed
     if (PROPS[key].place && l.locked) { syncProps(); return; }
-    const before = reachOf(l);
-    PROPS[key].set(l, value);
-    render(around(before, reachOf(l)));
-    history.commit(PROPS[key].label, { merge: `${key} ${l.id}` });
+    changeLayer(l, PROPS[key].label, key, () => PROPS[key].set(l, value));
     syncProps(input);
-    renderLayers();
+    syncOptions();
   });
   propsBox.addEventListener('change', () => syncProps());
   // Changes the pixel grid of a layer. Adjustments for a part of it are applied first, because they are tied to its pixels.
@@ -1252,10 +1273,10 @@ export function mountImageEditor(host) {
     ctx.putImageData(img, 0, 0);
   });
   // Selects what a mask shows, or nothing. A mask in which nothing can be seen counts as nothing.
-  const choose = (mask, label) => {
+  const choose = (mask, label, options) => {
     selection = mask && boundsOf(mask).outline ? { mask } : null;
     showStage();
-    finish(label);
+    finish(label, options);
     return Boolean(selection);
   };
   const applySelectionOp = op => {
@@ -1322,23 +1343,47 @@ export function mountImageEditor(host) {
   // The nearest border between pixels, for frames, and the pixel under the pointer, for tools that read one.
   const edgeAt = p => ({ x: Math.min(doc.w, Math.max(0, Math.round(p.x))), y: Math.min(doc.h, Math.max(0, Math.round(p.y))) });
   const pixelAt = p => ({ x: Math.min(doc.w - 1, Math.max(0, Math.floor(p.x))), y: Math.min(doc.h - 1, Math.max(0, Math.floor(p.y))) });
-  const syncCrop = () => { $('[data-apply-crop]').disabled = $('[data-cancel-crop]').disabled = !cropRect; };
+  const syncCrop = editing => {
+    const buttons = [$('[data-apply-crop]'), $('[data-cancel-crop]')];
+    // A disabled button would take the keyboard's place on the page with it.
+    if (!cropRect && buttons.includes(document.activeElement)) host.querySelector('[data-tool="crop"]').focus({ preventScroll: true });
+    for (const button of buttons) button.disabled = !cropRect;
+    frames.crop?.sync(editing);
+  };
   const cancelCrop = () => {
     if (!cropRect) return;
     cropRect = null;
     syncCrop();
     showStage();
   };
+  // The options of the tool that belong to the selection or the active layer
+  const syncOptions = () => {
+    if (tool === 'crop') frames.crop.sync();
+    else if (tool === 'sel-rect' || tool === 'sel-ellipse' || tool === 'lasso') {
+      frames.select.box.hidden = $('[data-frame-hint]').hidden = tool === 'lasso';
+      frames.select.sync();
+    } else if (SHAPE_NAMES[tool]) {
+      $('[data-add-shape]').textContent = 'Add ' + SHAPE_NAMES[tool];
+      $('[data-frame-of]').textContent = `${chosenShape() ? 'Selected' : 'New'} ${SHAPE_NAMES[tool]}`;
+      frames.shape.sync();
+    } else if (tool === 'transform') {
+      const input = $('[data-keep-ratio]'), kind = active()?.kind;
+      input.checked = kind === 'text' || (keepRatio[kind] ?? true);
+      input.disabled = kind === 'text' || !kind;
+    }
+  };
+  $('[data-keep-ratio]').addEventListener('change', event => { const l = active(); if (l) keepRatio[l.kind] = event.target.checked; });
   const setTool = next => {
     endPointer();
     tool = next;
+    newShape = marquee = null;
     if (tool !== 'crop') cancelCrop();
     choosing = !cloneSource;
     syncSource();
     if (layers.length && choosing && (tool === 'clone' || tool === 'heal')) say('Click where to copy from, then paint. Alt-click chooses another place.');
     if (layers.length) showStage(); // the handles of Transform and the source of Clone
     host.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === tool)));
-    const group = { brush: 'paint', eraser: 'paint', clone: 'paint', heal: 'paint', bucket: 'fill', wand: 'fill', gradient: 'gradient', rect: 'shape', ellipse: 'shape', line: 'shape', text: 'text' }[tool];
+    const group = { brush: 'paint', eraser: 'paint', clone: 'paint', heal: 'paint', bucket: 'fill', wand: 'fill', gradient: 'gradient', rect: 'shape', ellipse: 'shape', line: 'shape', text: 'text', transform: 'transform' }[tool];
     host.querySelectorAll('[data-opt]').forEach(el => { el.hidden = el.dataset.opt !== group && !(tool.startsWith('sel-') || tool === 'lasso' ? el.dataset.opt === 'select' : false) && !(tool === 'crop' ? el.dataset.opt === 'crop' : false); });
     if (tool.startsWith('sel-') || tool === 'lasso') host.querySelector('[data-opt="select"]').hidden = false;
     if (tool === 'crop') host.querySelector('[data-opt="crop"]').hidden = false;
@@ -1349,6 +1394,7 @@ export function mountImageEditor(host) {
       if (g && g.parentElement !== slot) slot.append(g);
       host.querySelectorAll('[data-context-slot] > [data-opt]').forEach(el => { el.hidden = el !== g; });
     }
+    syncOptions();
     stage.style.cursor = ['brush', 'eraser', 'clone', 'heal', 'bucket', 'wand', 'lasso'].includes(tool) ? 'crosshair' : tool === 'move' ? 'move' : 'default';
   };
   host.querySelectorAll('[data-tool]').forEach(btn => btn.addEventListener('click', () => setTool(btn.dataset.tool)));
@@ -1530,14 +1576,14 @@ export function mountImageEditor(host) {
       },
     };
   };
+  const frameMask = ({ x, y, w, h }, ellipse) => maskFrom(ctx => {
+    if (!ellipse) { ctx.fillRect(x, y, w, h); return; }
+    ctx.beginPath();
+    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  });
   const selectFrame = ellipse => dragFrame(frame => {
-    const { x, y, w, h } = frame || {};
-    choose(frame && maskFrom(ctx => {
-      if (!ellipse) { ctx.fillRect(x, y, w, h); return; }
-      ctx.beginPath();
-      ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }), frame ? 'Select' : 'Deselect');
+    choose(frame && frameMask(frame, ellipse), frame ? 'Select' : 'Deselect');
     say(frame ? 'Selection made. Use the selection actions.' : 'Selection too small.');
   });
   const TOOLS = {
@@ -1657,6 +1703,117 @@ export function mountImageEditor(host) {
   setTool('move');
   const wrap = host.querySelector('[data-stage-wrap]');
 
+  // ---- Place and size in numbers, for work without a pointer and for exact sizes
+  const inWords = ({ x, y, w, h }) => `${w}×${h} px at X ${x}, Y ${y}`;
+  const insideDocument = ({ x, y, w, h }) => w > 0 && h > 0 ? overlap({ x, y, w, h }, wholeDocument()) : null;
+  // The fields of one panel. get() returns what they show, set(frame, side) follows while a number is typed, and
+  // done(isEnter) runs when it is finished. What is cut off at the border of the document comes back when the number that
+  // moved it there is corrected, as long as the field keeps the focus.
+  const frameFields = (name, { get, set, done, labels, least }) => {
+    const box = $(`[data-opt="${name}"] .frame-fields`), inputs = [...box.querySelectorAll('input')], sides = inputs.map(input => input.dataset.frame);
+    let typed = null; // { wanted, made }: what the numbers say, and what became of it
+    const same = (a, b) => sides.every(side => a[side] === b[side]);
+    const sync = editing => {
+      const now = get();
+      inputs.forEach((input, i) => {
+        const text = labels?.()[i], [min, value] = [least?.()[i] ?? '', layers.length ? String(now[sides[i]]) : ''];
+        if (text) input.previousElementSibling.textContent = text;
+        input.disabled = !layers.length;
+        input.min = min;
+        if (input !== editing && input.value !== value) input.value = value;
+      });
+    };
+    stepPerUse(box);
+    box.addEventListener('input', ({ target }) => {
+      if (target.value === '' || !Number.isFinite(Number(target.value))) return; // a number is being typed
+      const now = get(), side = target.dataset.frame, wanted = { ...typed && same(typed.made, now) ? typed.wanted : now, [side]: Math.round(Number(target.value)) };
+      set(wanted, side, target);
+      typed = { wanted, made: get() };
+      sync(target);
+    });
+    box.addEventListener('focusout', () => { typed = null; });
+    box.addEventListener('change', () => { done(false); sync(); });
+    box.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      done(true);
+      event.target.dispatchEvent(new Event('change', { bubbles: true })); // The number is final, so Undo takes back the step now and no typing.
+    });
+    return { get, sync, box };
+  };
+  const cropLabel = () => `Crop rectangle: ${inWords(cropRect)}. Apply crop when ready.`;
+  // The shape that the fields change: the active one, when it is of the kind that the tool draws. Otherwise they say where
+  // 'Add' puts a new one. A line has two ends in place of a corner and a size.
+  const chosenShape = () => { const l = active(); return l?.shape?.type === tool && !l.locked ? l : null; };
+  const LINE_ENDS = { x: 'x', y: 'y', w: 'x2', h: 'y2' };
+  const shapeFrame = l => l.shape.type === 'line' ? Object.fromEntries(Object.entries(LINE_ENDS).map(([side, key]) => [side, Math.round(l.shape[key])]))
+    : Object.fromEntries(Object.entries(bboxOfShape(l)).map(([side, value]) => [side, Math.round(value)]));
+  // Half as large as the part of the document that is seen, in its middle
+  const middleFrame = () => {
+    const wrap = $('[data-stage-wrap]').getBoundingClientRect(), at = (x, y) => edgeAt(toDoc({ clientX: x, clientY: y }));
+    const seen = frameOf(at(wrap.left, wrap.top), at(wrap.right, wrap.bottom)), w = Math.max(1, Math.round(seen.w / 2)), h = Math.max(1, Math.round(seen.h / 2));
+    const x = Math.round(seen.x + (seen.w - w) / 2), y = Math.round(seen.y + (seen.h - h) / 2);
+    return tool === 'line' ? { x, y, w: x + w, h: y + h } : { x, y, w, h };
+  };
+  const addShape = () => {
+    if (!layers.length) { say('Open an image first.'); return; }
+    // One more in the same place would hide the other one, so it stands a little to the side.
+    const isLine = tool === 'line', step = Math.max(1, Math.min(10, Math.round(doc.w / 20))), place = chosenShape() ? middleFrame() : newShape || middleFrame();
+    const taken = ({ x, y, w, h }) => layers.some(l => l.shape?.type === tool && sameState(shapeFrame(l), { x, y, w, h }));
+    while (chosenShape() && taken(place)) for (const side of isLine ? ['x', 'y', 'w', 'h'] : ['x', 'y']) place[side] += step;
+    const { x, y, w, h } = place, l = shapeLayer(tool);
+    Object.assign(l.shape, isLine ? { x, y, x2: w, y2: h } : { x, y, w, h, x2: x, y2: y });
+    newShape = null;
+    insertLayers([l], 'Add shape');
+    say(isLine ? `Added a line from ${x}, ${y} to ${w}, ${h}. The numbers of the tool move its ends.` : `Added ${tool === 'ellipse' ? 'an' : 'a'} ${SHAPE_NAMES[tool]}: ${inWords(place)}. The numbers of the tool change it.`);
+  };
+  $('[data-add-shape]').addEventListener('click', addShape);
+  Object.assign(frames, {
+    crop: frameFields('crop', {
+      get: () => cropRect || wholeDocument(), least: () => [0, 0, 1, 1],
+      set(wanted, side, editing) {
+        const rect = insideDocument(wanted);
+        if (!rect) return;
+        cropRect = rect;
+        syncCrop(editing);
+        showStage();
+      },
+      done(isEnter) {
+        if (cropRect && isEnter) $('[data-apply-crop]').click();
+        else if (cropRect) say(cropLabel());
+      },
+    }),
+    // While a number is typed, the frame is shown as during a drag. Then it is selected in the shape of the tool.
+    select: frameFields('select', {
+      get: () => marquee || selection && boundsOf(selection.mask).outline || wholeDocument(), least: () => [0, 0, 1, 1],
+      set(wanted) {
+        const rect = insideDocument(wanted);
+        if (!rect) return;
+        marquee = rect;
+        showStage();
+      },
+      done(isEnter) {
+        if (!marquee && !isEnter) return;
+        const frame = frames.select.get(), ellipse = tool === 'sel-ellipse';
+        marquee = null;
+        choose(frameMask(frame, ellipse), 'Select', { merge: 'select by numbers' });
+        say(`Selected ${ellipse ? 'an ellipse' : 'a rectangle'}: ${inWords(frame)}.`);
+      },
+    }),
+    shape: frameFields('shape', {
+      get() { const l = chosenShape(); return l ? shapeFrame(l) : newShape ||= middleFrame(); },
+      labels: () => tool === 'line' ? ['From X', 'From Y', 'To X', 'To Y'] : ['X', 'Y', 'Width', 'Height'], least: () => tool === 'line' ? [] : ['', '', 1, 1],
+      set(wanted, side) {
+        const l = chosenShape(), isLine = tool === 'line', value = isLine || side === 'x' || side === 'y' ? wanted[side] : Math.max(1, wanted[side]);
+        if (!l) newShape = { ...wanted, [side]: value };
+        else if (isLine) changeLayer(l, 'Move end of line', 'line-' + side, () => { l.shape[LINE_ENDS[side]] = value; });
+        else changeLayer(l, PROPS['shape-' + side].label, 'shape-' + side, () => PROPS['shape-' + side].set(l, value));
+        renderProps();
+      },
+      done(isEnter) { if (isEnter && !chosenShape()) addShape(); },
+    }),
+  });
+
   // ---- Transform
   // The corners of a layer. One that lies outside of the document is shown at its border, so that it can be reached.
   const handlesOf = l => {
@@ -1670,7 +1827,7 @@ export function mountImageEditor(host) {
     const [corner] = handlesOf(l).filter(handle => far(handle) <= near).sort((a, b) => far(a) - far(b));
     if (corner) return scaleLayer(l, p, corner);
     if (p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h) return dragLayer(l, p, 'Transform layer');
-    say('Drag a corner handle to resize, or drag inside the layer to move it. Hold Shift for proportional scale.');
+    say('Drag a corner handle to resize, or drag inside the layer to move it.');
     return null;
   };
   // Moves one corner with the pointer. The opposite corner stays where it is.
@@ -1681,7 +1838,7 @@ export function mountImageEditor(host) {
       move(p, event) {
         const before = reachOf(l);
         let w = box.w + (p.x - from.x) * (right ? 1 : -1), h = box.h + (p.y - from.y) * (below ? 1 : -1);
-        if (text || event.shiftKey) {
+        if (text || keepRatio[l.kind] !== event.shiftKey) {
           // The point on the diagonal that is nearest to the pointer
           const share = Math.max((w * box.w + h * box.h) / (box.w ** 2 + box.h ** 2 || 1), least);
           w = box.w * share;
@@ -1732,7 +1889,7 @@ export function mountImageEditor(host) {
     File: [['New…', 'create'], ['Open image…', 'open'], ['Export…', 'export'], ['Canvas size…', 'canvas-size'], ['Flatten image', 'flatten']],
     Edit: [['Undo', 'undo'], ['Redo', 'redo'], ['Reset to opened image', 'reset']],
     Image: [['Rotate right', 'rotate-right'], ['Rotate left', 'rotate-left']],
-    Layer: [['Add image layer…', 'add-image'], ['Add text layer', 'add-text'], ['Add fill layer', 'add-fill'], ['Add blank layer', 'add-blank'], ['Duplicate layer', 'dup'], ['Delete layer', 'del'], ['Bring forward', 'forward'], ['Send backward', 'backward'], ['Reverse layer order', 'reverse-layers']],
+    Layer: [['Add image layer…', 'add-image'], ['Add text layer', 'add-text'], ['Add fill layer', 'add-fill'], ['Add blank layer', 'add-blank'], ['Add rectangle', 'add-rect'], ['Add ellipse', 'add-ellipse'], ['Add line', 'add-line'], ['Duplicate layer', 'dup'], ['Delete layer', 'del'], ['Bring forward', 'forward'], ['Send backward', 'backward'], ['Reverse layer order', 'reverse-layers']],
     Select: [['Select all', 'sel-all'], ['Deselect', 'sel-none'], ['Invert selection', 'sel-invert'], ['Feather selection…', 'sel-feather']],
     Adjustment: [['Adjustments…', 'adjustments'], ['Apply adjustments to layer', 'apply-adjust'], ['Clear adjustments', 'clear-adjust']],
     View: [['Zoom to fit', 'zoom-fit'], ['Zoom 100%', 'zoom-100'], ['Zoom 200%', 'zoom-200'], ['Hand tool', 'hand']],
@@ -1757,6 +1914,7 @@ export function mountImageEditor(host) {
     else if (act === 'add-text') clickSel('[data-add-text]');
     else if (act === 'add-fill') clickSel('[data-add-fill]');
     else if (act === 'add-blank') clickSel('[data-add-blank]');
+    else if (act === 'add-rect' || act === 'add-ellipse' || act === 'add-line') { setTool(act.slice(4)); addShape(); }
     else if (act === 'dup') clickSel('[data-layer-foot="dup"]');
     else if (act === 'del') clickSel('[data-layer-foot="del"]');
     else if (act === 'forward') clickSel('[data-layer-foot="up"]');
@@ -1810,6 +1968,7 @@ export function mountImageEditor(host) {
   if (layout) {
     const toolbar = document.createElement('div');
     toolbar.className = 'editor-toolbar';
+    toolbar.setAttribute('role', 'toolbar');
     toolbar.setAttribute('aria-label', 'Tools');
     host.querySelectorAll('[data-tool]').forEach(btn => toolbar.append(btn));
     const mkTool = (id, label, title) => {
@@ -1819,7 +1978,7 @@ export function mountImageEditor(host) {
       b.addEventListener('click', () => setTool(id));
       return b;
     };
-    const tBtn = mkTool('transform', '⇤ Transform', 'Transform: drag corner handles to resize, drag inside to move. Hold Shift for proportional scale.');
+    const tBtn = mkTool('transform', '⇤ Transform', 'Transform: drag corner handles to resize, drag inside to move. Shift turns Keep proportions round while you drag.');
     const hBtn = mkTool('hand', '✋ Hand', 'Hand tool (H): drag to pan the canvas.');
     toolbar.insertBefore(tBtn, toolbar.firstElementChild?.nextSibling || null);
     toolbar.insertBefore(hBtn, tBtn.nextSibling);
@@ -2038,7 +2197,8 @@ export function mountImageEditor(host) {
     { keys: '[', label: 'Smaller brush', run: () => resizeBrush(-4) },
     { keys: ']', label: 'Larger brush', run: () => resizeBrush(4) },
     ...undoKeys(undo, redo, { inFields: true }),
-    { keys: 'Escape', label: 'Cancel a drag or a crop', when: () => gesture || cropRect, run: () => { if (dropGesture()) say('Cancelled.'); else { cancelCrop(); say('Crop cancelled.'); } } },
+    { keys: 'Enter', label: 'Apply the crop', when: () => cropRect && !gesture, typing: control => control.matches('[data-tool="crop"]'), run: () => clickSel('[data-apply-crop]') },
+    { keys: 'Escape', label: 'Cancel a drag or a crop', when: () => gesture || cropRect, typing: control => control.matches('[data-frame]'), run: () => { if (dropGesture()) say('Cancelled.'); else { cancelCrop(); say('Crop cancelled.'); } } },
     { keys: 'Ctrl+D', label: 'Deselect', run: () => clickSel('[data-sel-none]') },
     { keys: ['Delete', 'Backspace'], label: 'Clear inside the selection', when: () => selection, run: () => clickSel('[data-sel-delete]') },
   ]);
@@ -2064,6 +2224,7 @@ export function mountImageEditor(host) {
   });
   const showNewSize = (size, mask, label) => {
     doc = size;
+    newShape = null;
     selection = mask && boundsOf(mask).outline ? { mask } : null;
     cropRect = null;
     grid++;
@@ -2159,7 +2320,7 @@ export function mountImageEditor(host) {
     openedNotes = [(c.width < width || c.height < height) && `${file.name} was reduced from ${width}×${height} to ${c.width}×${c.height}, because larger pictures need too much memory here.`, note].filter(Boolean);
     autosave.startNew();
     startProject('Open image', { w: c.width, h: c.height }, [rasterLayer(nameOf(file), c)]);
-    say([c.width === width && c.height === height ? `Loaded ${doc.w}×${doc.h}px.` : `Loaded ${doc.w}×${doc.h}px, reduced from ${width}×${height}px, because larger pictures need too much memory here.`, 'Studio tools on the left, layers on the right.', note].filter(Boolean).join(' '));
+    say([c.width === width && c.height === height ? `Loaded ${doc.w}×${doc.h}px.` : `Loaded ${doc.w}×${doc.h}px, reduced from ${width}×${height}px, because larger pictures need too much memory here.`, 'Pick a tool in the toolbar, and a layer in the Layers panel.', note].filter(Boolean).join(' '));
     autosave.flush();
     return '';
   };

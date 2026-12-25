@@ -51,6 +51,16 @@
 .editor-contextbar [data-context-slot] label { margin: 0; }
 /* The fields and the buttons beside them stand in one row, and the hint in its own row below. */
 .pixlr-editor [data-context-slot], .pixlr-editor [data-context-slot] > [data-opt] { display: contents; }
+.pixlr-editor .frame-fields { display: inline-flex; flex-wrap: wrap; gap: 8px 10px; }
+.pixlr-editor .frame-fields input { width: 84px; }
+.pixlr-editor .editor-contextbar label.switch { flex: none; width: auto; height: auto; gap: 8px; }
+.pixlr-editor .editor-contextbar label.switch > span { height: 23px; }
+/* On a phone the four numbers stand in one row, with their names above, so that the picture stays in view. */
+@media (max-width: 760px) {
+  .pixlr-editor .frame-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); flex: 1 0 100%; }
+  .shell .pixlr-editor .frame-fields label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; font-size: 12.5px; }
+  .pixlr-editor .frame-fields input { width: 100%; min-width: 0; padding-inline: 8px; }
+}
 .pixlr-editor [data-context-slot] .hint { order: 1; flex: 1 0 100%; margin: 0; }
 .shell .editor-contextbar label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; margin: 0; }
 .navigate-panel canvas { width: 100%; height: auto; display: block; background: #10130f; border-radius: 6px; cursor: pointer; }

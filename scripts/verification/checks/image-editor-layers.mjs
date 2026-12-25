@@ -508,6 +508,7 @@ export const checks = [
       const it = await editor(open);
       await it.zoom(100);
       await it.tool('transform');
+      await it.page.evaluate(() => { const keep = document.querySelector('[data-keep-ratio]'); if (keep?.checked) keep.click(); });
       await it.drag([398, 298], [298, 223]);
       near(await it.frame(), [0, 0, 300, 225], 1);
       const [kept, corner] = await it.shown([397, 297], [299, 224]);
