@@ -168,6 +168,14 @@ async function trimWidget(open, video, { from = 0, to = 1, note } = {}) {
   return read({ name: 'trim.mp4', bytes: Buffer.from(bytes) });
 }
 
+// Two pictures of 64 × 64 in AV1, from FFmpeg with libsvtav1. Not every computer has an encoder for it.
+const AV1 =
+  'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAHuEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggE2TbuMU6uEHFO7a1OsggHY7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAA' +
+  'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiEB5AAAAAAAAFlSua+uuAQAAAAAAAGLXgQFzxYgAAAAA' +
+  'AAAAAZyBACK1nIN1bmSIgQCGhVZfQVYxg4EBI+ODhAvrwgDgkLCBQLqBQJqBAlWwhFW5gQFV7oEA7AEAAAAAAAACAABjopGBAAwACgsCAAAFFX/8AvgAQBJUw2fTc3PQY8CLY8WIAAAAAAAAAAFnyJtFo4dFTkNPREVSRIeOTGF2YyBsaWJz' +
+  'dnRhdjFnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjQwMDAwMDAwMAAfQ7Z1xeeBAKOogQAAgAoLAgAABRV//Er5AEAyFRAAsIIFFCCBAAADJQKrWn8MnmQo3KOWgQDIADIQMAIAAAAAKxgAAAIAAACcUBxTu2uRu4+zgQC3iveBAfGCAY7w' +
+  'gQM=';
+
 const list = [
   {
     tool: 'video-joiner', name: 'LK-206 the subtitles of all clips are joined', timeout,
@@ -784,6 +792,122 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       await failsWith(open, 'video-crop', { files: turned, w: 640, h: 360, x: 0, y: 0 }, /360 × 640/);
       const { video } = (await run(open, 'video-crop', { files: turned, w: 360, h: 600, x: 0, y: 40, format: 'MP4' })).read();
       assert.deepEqual([video[0].width, video[0].height], [360, 600]);
+    },
+  },
+  {
+    tool: 'video-converter', name: 'a video in AV1 is not called damaged', timeout,
+    async run({ open }) {
+      const clip = path('phone.webm'), words = srt('words.srt', 'Hello');
+      writeFileSync(clip, Buffer.from(AV1, 'base64'));
+      for (const [id, values] of [['video-converter', { files: clip }], ['video-frames', { files: clip }], ['subtitle-burner', { files: clip, subs: words }], ['video-compare', { files: file('silent.mp4'), other: clip }]]) {
+        await failsWith(open, id, values, /^"phone\.webm" holds AV1 video, which cannot be decoded here\. The file is not damaged\./);
+      }
+      // Tools that copy the picture work.
+      assert.equal((await run(open, 'subtitle-muxer', { files: clip, subs: words, format: 'MKV' })).read().video[0].codec_name, 'av1');
+      const broken = path('broken.mp4');
+      writeFileSync(broken, Buffer.alloc(5000, 7));
+      await failsWith(open, 'video-converter', { files: broken }, /The file is damaged/);
+    },
+  },
+  {
+    tool: 'video-compare', name: 'the comparison is as long as the longer picture, whatever the length of the sound', timeout,
+    async run({ open }) {
+      const brief = once('brief-sound.mp4', () => ['-i', file('clip.mp4'), '-af', 'atrim=0:1', '-c:v', 'copy']);
+      const loud = once('long-sound.mp4', () => ['-t', '1', '-i', file('silent.mp4'), '-i', file('stereo.wav'), '-c:v', 'libx264', '-c:a', 'aac']);
+      const late = once('late-picture.mp4', () => ['-itsoffset', '1', '-i', file('silent.mp4'), '-i', file('mono.wav'), '-c:v', 'copy', '-c:a', 'aac']);
+      const silent = file('silent.mp4');
+      for (const [first, second, format, seconds] of [[brief, silent, 'MP4', 3], [brief, file('black.mp4'), 'WebM', 3], [silent, brief, 'MKV', 3], [loud, silent, 'MP4', 2], [late, silent, 'MP4', 3]]) {
+        const made = (await run(open, 'video-compare', { files: first, other: second, format })).read(), label = `${first} and ${second} in ${format}`;
+        near(made.seconds, seconds, 0.1, label);
+        near(frameTimes(made.path).at(-1), seconds, 0.1, 'last picture of ' + label);
+      }
+    },
+  },
+  {
+    tool: 'subtitle-muxer', name: 'an MP4 file keeps subtitles that overlap', timeout,
+    async run({ open }) {
+      const cues = cueList([[0, 2, 'Anna'], [1, 3, 'Ben']]), subs = text('overlap.srt', cues);
+      const expected = [[0, 'Anna'], [1, 'Anna'], [2, 'Ben']];
+      const read = (made) => [cuesOf(made.path, 0), JSON.parse(toolCommand('ffprobe', ['-v', 'error', '-select_streams', 's:0', '-show_entries', 'packet=pts_time,size', '-of', 'json', made.path])).packets.filter(({ size }) => size > 2).map(({ pts_time: at }) => Math.round(at))];
+      const muxed = (await run(open, 'subtitle-muxer', { files: file('clip.mp4'), subs, format: 'MP4' })).read();
+      assert.deepEqual(read(muxed), [expected, [0, 1, 2]]);
+      assert.match(toolCommand('ffmpeg', ['-v', 'error', '-i', muxed.path, '-map', '0:s:0', '-f', 'srt', '-']).toString(), /Anna\nBen/);
+      // Also from tracks that are in the video already, with and without styles.
+      for (const codec of ['srt', 'ass']) {
+        const film = once(`overlap-${codec}.mkv`, () => ['-i', file('clip.mp4'), '-i', subs, '-map', '0', '-map', '1', '-c', 'copy', '-c:s', codec]);
+        assert.deepEqual(read((await run(open, 'video-converter', { files: film, format: 'MP4' })).read()), [expected, [0, 1, 2]], codec);
+      }
+    },
+  },
+  {
+    tool: 'video-resize', name: 'a video with a new size has square pixels and plays at that size', timeout,
+    async run({ open }) {
+      // Shown as 1024 × 576, as on a DVD.
+      const wide = once('wide.mp4', () => [...moving('720x576', 1), '-vf', 'setsar=64/45', ...h264]);
+      const turned = path('wide-turned.mp4');
+      toolCommand('ffmpeg', ['-v', 'error', '-y', '-display_rotation', '90', '-i', wide, '-c', 'copy', turned]);
+      const cases = [
+        ['video-resize', 'clip.mp4', { w: 500, h: 500 }, '500x500 1:1'], ['video-resize', 'clip.mp4', { w: 500, h: 0 }, '500x282 1:1'], ['video-resize', wide, { w: 640, h: 0 }, '640x360 1:1'], ['video-resize', turned, { w: 360, h: 0 }, '360x640 1:1'],
+        // Compressing keeps the shape of the pixels.
+        ['video-compress', 'clip.mp4', { w: 500 }, '500x282 1:1'], ['video-compress', wide, { w: 360 }, '360x288 64:45'], ['video-compress', turned, { w: 288 }, '288x360 45:64'],
+      ];
+      for (const [id, from, values, expected] of cases) {
+        const { video: [made] } = (await run(open, id, { files: from === 'clip.mp4' ? file(from) : from, ...values, format: 'MP4' })).read();
+        assert.equal(`${made.width}x${made.height} ${made.sample_aspect_ratio}`, expected, `${id} ${JSON.stringify(values)}`);
+      }
+      // Pictures cannot say that their pixels are wide.
+      for (const [id, values, expected] of [['video-frames', { count: 1, width: 4096 }, [1024, 576]], ['video-to-gif', { duration: 0.2, width: 512 }, [512, 288]]]) {
+        const { files: [picture] } = await run(open, id, { files: wide, ...values }), saved = path('shape-' + picture.name);
+        writeFileSync(saved, picture.bytes);
+        const [{ width, height }] = JSON.parse(toolCommand('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', saved])).streams;
+        assert.deepEqual([width, height], expected, id);
+      }
+    },
+  },
+  {
+    tool: 'deshake', name: 'every offered size works, and a link with another number takes the nearest one', timeout,
+    async run({ open }) {
+      const session = await open();
+      const page = await session.openTool('deshake'), field = page.locator('#tool-form [name="block"]');
+      const offered = await field.locator('option').evaluateAll((options) => options.map((option) => option.value));
+      assert.deepEqual(offered, ['16', '32', '48', '64']);
+      for (const block of offered) assert.equal((await run(open, 'deshake', { files: file('silent.mp4'), block })).read().video.length, 1, block);
+      for (const [old, now] of [[8, '16'], [45, '48']]) {
+        await page.goto('about:blank');
+        await page.goto(`${session.origin}/#/tool/deshake?d=${Buffer.from(JSON.stringify({ block: old })).toString('base64url')}`);
+        await page.waitForFunction((value) => document.querySelector('#tool-form [name="block"]')?.value === value, now);
+      }
+    },
+  },
+  {
+    tool: 'audio-spectrogram', name: 'a short loud sound in a long recording is seen', timeout,
+    async run({ open }) {
+      const burst = once('burst.flac', () => source("aevalsrc='0.05*sin(2*PI*300*t)+0.8*between(t,90.05,90.2)*sin(2*PI*5000*t)':d=180:s=44100"));
+      const { stats, files: [picture] } = await run(open, 'audio-spectrogram', { files: burst });
+      near(Number(stats['Strongest frequency (Hz)']), 5000, 45, 'strongest frequency');
+      const saved = path('burst.png');
+      writeFileSync(saved, picture.bytes);
+      const gray = toolCommand('ffmpeg', ['-v', 'error', '-i', saved, '-f', 'rawvideo', '-pix_fmt', 'gray', '-']);
+      const bright = Array.from({ length: 640 }, (_, x) => x).filter((x) => gray[(255 - 58) * 640 + x] > 150);
+      assert.ok(bright.length >= 1 && bright.length <= 3 && Math.abs(bright[0] - 320) <= 1, 'columns with the sound: ' + bright);
+    },
+  },
+  {
+    tool: 'audio-converter', name: 'title, artist and album of Ogg and Opus files are kept in every format', timeout,
+    async run({ open }) {
+      const tags = { title: 'Žluťoučký kůň', artist: 'Müller & Söhne', album: 'Test 日本' };
+      const song = (name) => once(name, () => [...tone(440, 1), ...Object.entries(tags).flatMap(([key, value]) => ['-metadata', `${key}=${value}`])]);
+      const kept = ({ name, bytes }) => {
+        const saved = path(`tags-${++count}-${name}`);
+        writeFileSync(saved, bytes);
+        const { format, streams } = JSON.parse(toolCommand('ffprobe', ['-v', 'error', '-show_format', '-show_streams', '-of', 'json', saved]));
+        const all = Object.fromEntries(Object.entries({ ...streams[0].tags, ...format.tags }).map(([key, value]) => [key.toLowerCase(), value]));
+        return { title: all.title, artist: all.artist, album: all.album };
+      };
+      const cases = [['song.ogg', 'MP3'], ['song.opus', 'M4A'], ['song.opus', 'FLAC'], ['song.ogg', 'OPUS'], ['song.ogg', 'WAV'], ['song.flac', 'MP3']];
+      for (const [name, format] of cases) assert.deepEqual(kept((await run(open, 'audio-converter', { files: song(name), format })).files[0]), tags, `${name} to ${format}`);
+      assert.deepEqual(kept((await run(open, 'ringtone-maker', { files: song('song.ogg'), format: 'MP3' })).files[0]), tags, 'ringtone');
+      assert.deepEqual(kept((await run(open, 'audio-joiner', { files: [song('song.ogg'), song('song.opus')], format: 'MP3' })).files[0]), tags, 'joined');
     },
   },
   {

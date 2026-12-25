@@ -1,6 +1,6 @@
 // Reads SRT, WebVTT and ASS subtitles, converts them into each other and shifts their times. No page access.
 // Within one format everything but the times stays as it is: styles, comments, positions and unknown tags.
-import { cueLines, cueTags, readAss, withoutJoiners } from './subtitles.js';
+import { cueLines, cueSpans, cueTags, readAss, withoutJoiners } from './subtitles.js';
 
 const CLOCK = '(?:\\d+:)?\\d{1,2}:\\d{2}(?:[,.]\\d{1,3})?';
 const TIMING = new RegExp(`^\\s*(${CLOCK})\\s*-->\\s*(${CLOCK})(?:\\s+(.*?))?\\s*$`);
@@ -190,6 +190,53 @@ export const subtitleNotes = (source, name = '', missing = 0) => {
     count > 0 && `Left out ${count} cue${count > 1 ? 's' : ''} whose times could not be read.`,
   ].filter(Boolean);
 };
+// The text of an SRT cue with an end for each tag that has none.
+function closeTags(text) {
+  const open = [];
+  for (const [, end, name] of text.matchAll(cueTags.SRT)) {
+    const key = name?.toLowerCase();
+    if (!key) continue;
+    if (!end) open.push(key);
+    else if (open.includes(key)) open.splice(open.lastIndexOf(key), 1);
+  }
+  return text + open.reverse().map(key => `</${key}>`).join('');
+}
+// The text of an ASS cue without its drawings, which are lists of points between {\p1} and {\p0}.
+function withoutDrawings(raw) {
+  if (!/\\p[1-9]/.test(raw)) return raw;
+  let drawing = false;
+  return raw.split(/((?<!\\)\{[^}]*\})/).filter((part, i) => {
+    if (i % 2) for (const [, scale] of part.matchAll(/\\p(\d+)/g)) drawing = Number(scale) > 0;
+    return i % 2 || !drawing;
+  }).join('');
+}
+// A text track of an MP4 file shows one text at a time: a cue ends where the next one begins, and of two that begin together
+// the first is never seen. This splits the cues of an SRT or ASS file where they overlap and puts the texts of the common time
+// into one, those at the top of the picture first. Drawings of ASS files are left out, because their points would be shown as
+// text. A file without overlaps and drawings stays as it is.
+export function joinOverlaps(source, name = '') {
+  const subtitles = readSubtitles(source, name), { format, cues, ass } = subtitles;
+  const drawn = format === 'ASS' && cues.some(cue => /\\p[1-9]/.test(cue.raw));
+  const words = new Map(cues.map(cue => [cue, piecesOf(cue, subtitles).map(piece => piece.text).join('').trim()]));
+  const shown = cues.filter(cue => cue.end > cue.start && words.get(cue));
+  let last = 0;
+  if (!shown.length || !drawn && !shown.toSorted((a, b) => a.start - b.start).some(({ start, end }) => { const early = start < last; last = Math.max(last, end); return early; })) return source;
+  const row = new Map(shown.map(cue => [cue, Math.ceil(placeOf(cue, subtitles) / 3)])), joined = [];
+  for (const { from, to, cues: together } of cueSpans(shown)) {
+    if (!together.length) continue;
+    // Signs in ASS files are often the same text several times, for its outline, shadow and letters.
+    const parts = together.toSorted((a, b) => row.get(b) - row.get(a)).filter((cue, i, all) => format !== 'ASS' || all.findIndex(other => words.get(other) === words.get(cue)) === i);
+    // The looks of one text end where the next one begins. For \r alone the media engine would leave italics on.
+    const text = format === 'ASS' ? parts.map(({ raw, style }, i) => (i ? `\\N{\\b0\\i0\\u0\\r${style}}` : '') + withoutDrawings(raw)).join('') : parts.map(cue => closeTags(cue.text)).join('\n');
+    const before = joined.at(-1);
+    if (before?.end === from && before.text === text && before.together.some(cue => together.includes(cue))) Object.assign(before, { end: to, together });
+    else joined.push({ ...parts[0], start: from, end: to, text, together });
+  }
+  if (format !== 'ASS') return writeSrt(joined);
+  const lines = joined.map(({ start, end, text, columns, values }) => 'Dialogue: ' + values.map((value, i) => ({ Start: clock(start, '.', true), End: clock(end, '.', true), Text: text })[columns[i]] ?? value).join(','));
+  const old = new Set(ass.cues.map(cue => cue.at)), first = Math.min(...old);
+  return ass.lines.flatMap((line, at) => at === first ? lines : old.has(at) ? [] : [line]).join('\n');
+}
 // Only the lines with changed times are written anew. `time` returns the new milliseconds for old ones, or is null.
 function rewriteAss({ lines, cues, comments }, time, speed, keep) {
   const changed = new Map();

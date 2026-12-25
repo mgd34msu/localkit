@@ -207,7 +207,13 @@ const blob = canvas => new Promise((resolve, reject) => canvas.toBlob(value => v
 export function cueSpans(cues) {
   const shown = cues.filter(cue => cue.end > cue.start);
   const times = [...new Set([0, ...shown.flatMap(cue => [cue.start, cue.end])])].sort((a, b) => a - b);
-  return times.slice(0, -1).map((from, i) => ({ from, to: times[i + 1], cues: shown.filter(cue => cue.start <= from && cue.end > from) }));
+  const waiting = shown.map((cue, place) => ({ cue, place })).sort((a, b) => a.cue.start - b.cue.start);
+  let now = [], next = 0;
+  return times.slice(0, -1).map((from, i) => {
+    now = now.filter(({ cue }) => cue.end > from);
+    for (; next < waiting.length && waiting[next].cue.start <= from; next++) now.push(waiting[next]);
+    return { from, to: times[i + 1], cues: now.sort((a, b) => a.place - b.place).map(({ cue }) => cue) };
+  });
 }
 // The pieces between which a line may be broken. Browsers without Intl.Segmenter break lines at spaces, behind every
 // character of a script that is written without spaces, and between emoji. Flags, skin tones and joined emoji stay whole.

@@ -351,3 +351,61 @@ export function* wavParts(channels, rate, gain = 1, speakers = 0) {
   }
 }
 export const wavBlob = (...sound) => new Blob([...wavParts(...sound)], { type: 'audio/wav' });
+
+// ---- Frequencies
+
+let waves = { cos: [], sin: [] };
+// Fourier transform in place, for a length that is a power of two.
+export function fft(real, imaginary) {
+  const n = real.length;
+  if (waves.cos.length !== n / 2) {
+    const angles = Float64Array.from({ length: n / 2 }, (_, k) => -2 * Math.PI * k / n);
+    waves = { cos: angles.map(Math.cos), sin: angles.map(Math.sin) };
+  }
+  const { cos, sin } = waves;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      const [r, m] = [real[i], imaginary[i]];
+      real[i] = real[j]; imaginary[i] = imaginary[j]; real[j] = r; imaginary[j] = m;
+    }
+  }
+  for (let half = 1; half < n; half *= 2) {
+    for (let i = 0; i < n; i += half * 2) for (let k = 0, step = n / 2 / half; k < half; k++) {
+      const a = i + k, b = a + half, c = cos[k * step], s = sin[k * step];
+      const r = real[b] * c - imaginary[b] * s, m = real[b] * s + imaginary[b] * c;
+      real[b] = real[a] - r; imaginary[b] = imaginary[a] - m; real[a] += r; imaginary[a] += m;
+    }
+  }
+}
+// The strength of n / 2 frequencies for each column of a picture, from windows of n samples. A column covers its whole
+// stretch of time with windows that overlap by half, and shows each frequency as strong as in the window and the channel
+// where it is strongest. So a short sound in a long recording is not missed.
+export function* spectrum(channels, n, columns) {
+  const weights = Float64Array.from({ length: n }, (_, i) => .5 - .5 * Math.cos(2 * Math.PI * i / (n - 1)));
+  const room = Math.max(0, channels[0].length - n), real = new Float64Array(n), imaginary = new Float64Array(n);
+  for (let x = 0; x < columns; x++) {
+    const windows = [], add = at => { for (const channel of channels) windows.push([channel, Math.floor(at)]); };
+    const from = x / columns * room, to = (x + 1) / columns * room;
+    add(from);
+    for (let at = from + n / 2; at < to; at += n / 2) add(at);
+    if (x === columns - 1 && room) add(room);
+    const power = new Float64Array(n / 2);
+    // One transform takes two windows: the strengths of both can be told apart by their symmetry.
+    for (let i = 0; i < windows.length; i += 2) {
+      const [one, first] = windows[i], [two, second] = windows[i + 1] || [];
+      for (let k = 0; k < n; k++) {
+        real[k] = (one[first + k] || 0) * weights[k];
+        imaginary[k] = two ? (two[second + k] || 0) * weights[k] : 0;
+      }
+      fft(real, imaginary);
+      for (let k = 0; k < n / 2; k++) {
+        const other = (n - k) % n, r = real[k] + real[other], m = imaginary[k] - imaginary[other], s = imaginary[k] + imaginary[other], t = real[other] - real[k];
+        power[k] = Math.max(power[k], r * r + m * m, s * s + t * t);
+      }
+    }
+    yield power.map(value => Math.sqrt(value) / 2);
+  }
+}

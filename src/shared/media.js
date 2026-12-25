@@ -111,6 +111,9 @@ export function tracksOf(info) {
   const cover = of('video').filter(stream => stream.disposition?.attached_pic);
   return { video: of('video').filter(stream => !cover.includes(stream)), audio: of('audio'), subtitle: of('subtitle'), cover };
 }
+// Arguments that take the title, artist and other tags of an input along. Ogg stores them in the track and the other
+// formats in the file, and the engine copies each only to the same place.
+export const tagArgs = (info, kind, input = 0) => info.format.format_name === 'ogg' && tracksOf(info)[kind].length ? ['-map_metadata', `${input}:s:${kind[0]}:0`] : [];
 // Arguments that give a track of the output, such as 's:0', the flags of a source track: default, forced and so on.
 // Without any, the engine marks the first of several tracks as default, and players show subtitles that were off.
 export const flagArgs = (track, stream) => ['-disposition:' + track, Object.keys(stream?.disposition || {}).filter(key => stream.disposition[key]).join('+') || '0'];
@@ -191,13 +194,20 @@ export function needTrack(info, kind) {
   if (!track) throw new Error(missing[kind]);
   return track;
 }
+// Whether phones and players show the stored picture on its side.
+const isTurned = stream => Boolean(Math.round(Number(stream.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? stream.tags?.rotate ?? 0) / 90) % 2);
 // Size of the picture as it is shown, after the rotation that phones store in the file.
-export function pictureSize(stream) {
-  const turn = Number(stream.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? stream.tags?.rotate ?? 0);
-  return Math.round(turn / 90) % 2 ? { width: stream.height, height: stream.width } : { width: stream.width, height: stream.height };
-}
+export const pictureSize = stream => isTurned(stream) ? { width: stream.height, height: stream.width } : { width: stream.width, height: stream.height };
 const ratio = value => { const [a, b = 1] = String(value || '').split(':').join('/').split('/').map(Number); return a > 0 && b > 0 ? a / b : 0; };
 export const pixelAspect = stream => ratio(stream.sample_aspect_ratio) || 1;
+// Filter behind a change of the size that keeps the shape of the picture. Sizes are whole numbers, and the engine would make
+// up for the rounding with pixels that are not quite square. This gives them the shape that they had, after the rotation.
+export function samePixels(stream) {
+  const [wide, high] = ratio(stream.sample_aspect_ratio) ? stream.sample_aspect_ratio.split(':') : [1, 1];
+  return 'setsar=' + (isTurned(stream) ? `${high}/${wide}` : `${wide}/${high}`);
+}
+// Filter that gives a picture square pixels at the shape in which players show it.
+export const squarePixels = "scale='if(gt(sar,0),iw*sar,iw)':ih,setsar=1";
 // Frames per second. Browser recordings state 1000, which is their time unit, or nothing.
 export const frameRate = stream => [stream.avg_frame_rate, stream.r_frame_rate].map(ratio).find(rate => rate > 0 && rate <= 240) || 30;
 // Data rates in bits per second for an HLS playlist from its segments [{ seconds, bytes }]: `average` over everything and
@@ -222,10 +232,15 @@ export function storedDuration(info, kind) {
 }
 
 const damaged = 'The file is damaged or not in a format this tool can read.';
+// The line in which the engine says that it is going to decode AV1, with the number of the input. A copied track is no such line.
+const decodesAv1 = line => String(line).match(/^\s*Stream #(\d+):\d+(?: -> #\d+:\d+)? \(av1\b/)?.[1];
+// The engine has no decoder for AV1. What it says about each picture then sounds as if the file were damaged.
+export const av1Problem = (name = '') => `${name ? `"${name}"` : 'This file'} holds AV1 video, which cannot be decoded here. The file is not damaged. Convert it to H.264 or VP9 with another program first, or get it in one of these formats.`;
 // One or two readable sentences from the engine's log.
 export function engineMessage(logs) {
   const text = logs.map(String);
   const all = text.join('\n');
+  if (text.some(decodesAv1)) return av1Problem();
   if (/memory access out of bounds|table index|out of memory|cannot enlarge memory|bad_alloc|Cannot allocate memory/i.test(all)) return 'The media engine ran out of memory or stopped at this file. Try a shorter clip, a smaller size or another output format.';
   // The last ones stand for files that hold something else than their name says, or nothing.
   if (/moov atom not found|EBML header parsing failed|Invalid data found when processing input|Failed to read frame size|Cannot determine format of input stream|^(?:inputs\/)?input-\d+\.\w+: (?:Invalid argument|End of file)/im.test(all)) return damaged;
@@ -267,7 +282,8 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
   let logs = [], expected, begun = 0, shown = '', shownAt = 0;
   ffmpeg.on('log', ({ message }) => {
     logs.push(message);
-    if (logs.length > 60) logs.shift();
+    // What the tracks are is said once at the beginning.
+    if (logs.length > 60) logs.splice(decodesAv1(logs[0]) ? 1 : 0, 1);
   });
   ffmpeg.on('progress', ({ progress: share, time }) => {
     const at = time / 1e6;
@@ -291,7 +307,10 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
       logs = []; expected = seconds; begun = performance.now(); shown = ''; shownAt = 0;
       // ffprobe's -v error would otherwise stay in force here.
       const status = await ffmpeg.exec(['-loglevel', 'info', ...args], -1, { signal });
-      if (status !== 0) throw new Error(engineMessage(logs));
+      if (status !== 0) {
+        const input = logs.map(decodesAv1).find(Boolean), name = args.filter((_, i) => args[i - 1] === '-i')[input];
+        throw new Error(input ? av1Problem(files[names.indexOf(name)]?.name) : engineMessage(logs));
+      }
     };
     const readInfo = async (name, options) => {
       logs = [];

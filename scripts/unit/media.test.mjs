@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
-  audioArgs, canCopy, engineMessage, frameRate, needTrack, pictureArgs, pictureSize, pixelAspect, progressText, storedDuration, tracksOf, videoArgs,
+  audioArgs, canCopy, engineMessage, frameRate, needTrack, pictureArgs, pictureSize, pixelAspect, progressText, samePixels, storedDuration, tagArgs, tracksOf, videoArgs,
 } from '../../src/shared/media.js';
+import { fft, spectrum } from '../../src/shared/sound.js';
+import { joinOverlaps, readSubtitles } from '../../src/shared/subtitle-files.js';
 import { cueLines, cueSpans, inOrder, readAss, subtitleText, withOwnFont } from '../../src/shared/subtitles.js';
+import { tools } from '../../src/tools/media.js';
 
 const root = new URL('../../src/', import.meta.url);
 
@@ -141,4 +144,86 @@ test('LK-122 subtitle text is read in the usual encodings', () => {
   assert.equal(subtitleText(new TextEncoder().encode('Żółć')), 'Żółć');
   assert.equal(subtitleText(Uint8Array.of(0x63, 0x61, 0x66, 0xe9)), 'café');
   assert.equal(subtitleText(Uint8Array.of(0xff, 0xfe, 0x57, 0x5b)), '字');
+});
+
+test('a video in AV1 is named as such, and only when it was to be decoded', () => {
+  const seen = ["[av1 @ 0xdf6510] Your platform doesn't suppport hardware accelerated AV1 decoding.", '  Stream #0:0[0x1](und): Video: av1 (Main) (av01 / 0x31307661), none(tv, progressive), 640x360'];
+  const lost = 'Error while decoding stream #0:0: Invalid data found when processing input';
+  for (const line of ['  Stream #0:0 -> #0:0 (av1 (native) -> h264 (libx264))', '  Stream #1:0 (av1) -> scale:default']) {
+    assert.match(engineMessage([...seen, line, lost]), /holds AV1 video, which cannot be decoded here\. The file is not damaged\./);
+  }
+  assert.equal(engineMessage([...seen, '  Stream #0:0 -> #0:0 (copy)', 'Conversion failed because the disk is full']), 'The media engine could not finish: Conversion failed because the disk is full');
+  assert.match(engineMessage(['  Stream #0:0 -> #0:0 (h264 (native) -> h264 (libx264))', lost]), /damaged or not in a format/);
+});
+test('the pixels keep their shape when a video becomes smaller, also when it is turned', () => {
+  const turned = { side_data_list: [{ rotation: -90 }] };
+  assert.equal(samePixels({ sample_aspect_ratio: '64:45' }), 'setsar=64/45');
+  assert.equal(samePixels({ sample_aspect_ratio: '64:45', ...turned }), 'setsar=45/64');
+  for (const sample_aspect_ratio of [undefined, '0:1', '1:1']) assert.equal(samePixels({ sample_aspect_ratio }), 'setsar=1/1');
+});
+test('tags of Ogg files are taken from the track', () => {
+  const of = (format_name) => ({ format: { format_name }, streams: [{ codec_type: 'audio' }] });
+  assert.deepEqual(tagArgs(of('ogg'), 'audio'), ['-map_metadata', '0:s:a:0']);
+  assert.deepEqual(tagArgs(of('ogg'), 'video'), []);
+  assert.deepEqual(tagArgs(of('mp3'), 'audio'), []);
+});
+test('parts of a list of cues are the same as when every cue is looked at for each part', () => {
+  let seed = 7;
+  const random = (most) => (seed = (seed * 48271) % 2147483647) % most;
+  const cues = Array.from({ length: 200 }, (_, id) => { const start = random(300); return { id, start, end: start + random(12) }; });
+  const spans = cueSpans(cues);
+  assert.ok(spans.some((span) => span.cues.length > 2));
+  for (const { from, to, cues: shown } of spans) assert.deepEqual(shown.map(({ id }) => id), cues.filter((cue) => cue.end > cue.start && cue.start <= from && cue.end > from).map(({ id }) => id), `${from} to ${to}`);
+});
+const timed = (source, name) => readSubtitles(source, name).cues.map((cue) => [cue.start / 1000, cue.end / 1000, cue.raw ?? cue.text]);
+test('subtitles that overlap become one text for the common time', () => {
+  const srt = (cues) => cues.map(([from, to, text], i) => `${i + 1}\n00:00:0${from},000 --> 00:00:0${to},000\n${text}\n`).join('\n');
+  const speakers = srt([[1, 5, 'Anna: Where are you?'], [3, 6, 'Ben: Over here!'], [7, 9, 'Left sign'], [7, 9, 'Right sign']]);
+  assert.deepEqual(timed(joinOverlaps(speakers)), [[1, 3, 'Anna: Where are you?'], [3, 5, 'Anna: Where are you?\nBen: Over here!'], [5, 6, 'Ben: Over here!'], [7, 9, 'Left sign\nRight sign']]);
+  // Text at the top comes first, and an open tag ends with its text.
+  assert.deepEqual(timed(joinOverlaps(srt([[1, 3, '<font color="red"><i>Low</i> red'], [1, 3, '{\\an8}High']]))), [[1, 3, '{\\an8}High\n<font color="red"><i>Low</i> red</font>']]);
+  const apart = srt([[1, 3, '<i>One'], [3, 4, 'Two']]);
+  assert.equal(joinOverlaps(apart), apart);
+});
+test('styled subtitles that overlap keep their looks, and drawings and copies of a sign are left out', () => {
+  const head = '[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Alignment\nStyle: Default,Arial,20,2\nStyle: Sign,Arial,20,8\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
+  const line = (from, to, style, text) => `Dialogue: 0,0:00:0${from}.00,0:00:0${to}.00,${style},,0,0,0,,${text}\n`;
+  const joined = joinOverlaps(head + line(1, 4, 'Default', '{\\i1}Hello, you') + line(2, 3, 'Sign', '{\\bord3}EXIT') + line(2, 3, 'Sign', '{\\bord0}EXIT') + line(2, 3, 'Sign', '{\\p1}m 0 0 l 9 9{\\p0}'), '.ass');
+  assert.ok(joined.startsWith(head));
+  assert.deepEqual(timed(joined, '.ass'), [[1, 2, '{\\i1}Hello, you'], [2, 3, '{\\bord3}EXIT\\N{\\b0\\i0\\u0\\rDefault}{\\i1}Hello, you'], [3, 4, '{\\i1}Hello, you']]);
+  assert.deepEqual(readSubtitles(joined, '.ass').cues.map(({ style }) => style), ['Default', 'Sign', 'Default']);
+  assert.deepEqual(timed(joinOverlaps(head + line(1, 2, 'Default', '{\\p1}m 0 0 l 9 9{\\p0}After') + line(3, 4, 'Default', 'Next'), '.ass'), '.ass'), [[1, 2, '{\\p1}{\\p0}After'], [3, 4, 'Next']]);
+});
+test('Video Stabilizer offers only sizes that the filter takes, and older values become the nearest one', () => {
+  const [, block] = tools.deshake.fields;
+  assert.deepEqual([block.id, block.type, block.options, block.value], ['block', 'select', ['16', '32', '48', '64'], '16']);
+  for (const [old, now] of [[8, '16'], [16, '16'], [20, '16'], ['45', '48'], [64, '64'], ['', '16']]) assert.deepEqual(tools.deshake.upgrade({ block: old, other: 1 }), { block: now, other: 1 });
+  assert.deepEqual(tools.deshake.upgrade({}), {});
+});
+test('the Fourier transform agrees with its definition', () => {
+  const real = Float64Array.from({ length: 16 }, (_, i) => Math.sin(i * i)), imaginary = Float64Array.from({ length: 16 }, (_, i) => Math.cos(3 * i));
+  const expected = Array.from(real, (_, k) => real.reduce(([r, m], value, i) => {
+    const angle = (-2 * Math.PI * i * k) / 16;
+    return [r + value * Math.cos(angle) - imaginary[i] * Math.sin(angle), m + value * Math.sin(angle) + imaginary[i] * Math.cos(angle)];
+  }, [0, 0]));
+  fft(real, imaginary);
+  expected.forEach(([r, m], k) => assert.ok(Math.hypot(real[k] - r, imaginary[k] - m) < 1e-12, `frequency ${k}`));
+});
+test('a spectrogram misses no short sound in a long recording', () => {
+  const rate = 8000, n = 256, long = Float32Array.from({ length: rate * 60 }, (_, i) => 0.05 * Math.sin((2 * Math.PI * 500 * i) / rate));
+  const strongest = (column) => column.indexOf(Math.max(...column));
+  // Each lasts 20 ms, a fifth of a column, and is on another channel than the tone.
+  for (const second of [0, 30.01, 30.05, 59.98]) {
+    const right = new Float32Array(long.length);
+    for (let i = 0; i < rate * 0.02; i++) right[Math.round(second * rate) + i] = 0.8 * Math.sin((2 * Math.PI * 2000 * i) / rate);
+    const columns = [...spectrum([long, right], n, 600)], loud = columns.flatMap((column, x) => (Math.abs(strongest(column) - 64) < 2 ? [x] : []));
+    assert.equal(columns.length, 600);
+    assert.ok(loud.length >= 1 && loud.length <= 2 && Math.abs(loud[0] / 10 - second) < 0.2, `at ${second} s: columns ${loud}`);
+    // The tone of the other channel is in every column, as strong as a window with a tone of 0.05 makes it.
+    for (const column of columns) assert.ok(Math.abs(column[16] - (0.05 * n) / 4) < 0.1, String(column[16]));
+  }
+  // A recording shorter than one window.
+  const [first, second] = spectrum([long.subarray(0, 100)], n, 2);
+  assert.deepEqual(first, second);
+  assert.equal(strongest(first), 16);
 });

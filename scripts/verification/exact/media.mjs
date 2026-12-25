@@ -63,7 +63,7 @@ export const exact = {
   'video-speed': film('setpts=PTS/1.5', { sound: ['-af', 'atempo=1.5'], late: 2 }),
   'deinterlace-tool': film('null'),
   'video-enhance': film('null'),
-  deshake: { stats: { 'Block size': '16' }, ...film('deshake=rx=16:ry=16', { tolerance: 14 }) },
+  deshake: { stats: { 'Largest movement (px)': '16' }, ...film('deshake=rx=16:ry=16', { tolerance: 14 }) },
   'video-joiner': {
     // The second one is green all over.
     input: { files: ['film.mp4', 'video.mp4'] },
