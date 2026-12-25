@@ -36,24 +36,57 @@ function findKeys(text) {
   }
   // The key file of PuTTY, and a PEM file in Base64 as in a kubeconfig.
   for (const { 0: { length }, index } of text.matchAll(/^Private-Lines: \d+\r?\n(?:[A-Za-z\d+/=]+\r?\n?)+/gm)) found.push({ start: index, end: index + length });
-  // Programs also break such text into lines, and some write it in parts that each end with =.
-  for (const { 0: value, index } of text.matchAll(/LS0tLS1CRUdJTi[A-Za-z\d+/=]{40,}(?:\r?\n[ \t]*[A-Za-z\d+/=]{40,})*/g)) {
-    const key = fromParts(value);
-    if (key.includes('PRIVATE KEY')) found.push({ start: index, end: endOfWrappedKey(text, index, value, /-----END [A-Z\d ]*-----/.test(key)) });
+  keyInBase64.lastIndex = 0;
+  for (let match; match = keyInBase64.exec(text);) {
+    const { end, isKey } = wrappedKey(text, match.index, match[0]);
+    if (isKey) found.push({ start: match.index, end });
+    keyInBase64.lastIndex = end;
   }
   return found;
 }
+const keyInBase64 = /LS0tLS1CRUdJT[A-Za-z\d+/=]+/g;
+// Programs break such text into lines, also with a sign between them: \ in a command, \n in JSON, "…" + in a program.
+const nextRow = /((?:["'][ \t]*[+,\\]?[ \t]*|\\)?\r?\n([ \t]*)["']?|(?:\\r)?\\n)([A-Za-z\d+/=]{40,}|[A-Za-z\d+/]+={0,2}|={1,2})(?=(["',\\]|[ \t]*\r?(?:\n|$))?)/y;
 // The end may be missing. Only one character too many cannot be decoded.
-const fromParts = value => value.replace(/\s+/g, '').split(/=+/).map(part => atob(part.length % 4 === 1 ? part.slice(0, -1) : part)).join('');
-// The last line of such a key may be short. It ends with =, or it stands under the others while the key still lacks its end.
-function endOfWrappedKey(text, start, value, isWhole) {
-  const end = start + value.length, short = /\r?\n([ \t]*)([A-Za-z\d+/]+)(?:(={1,2})|(?=["',]{0,3}[ \t]*\r?(?:\n|$)))/y;
-  short.lastIndex = end;
-  const [, indent, letters, closed] = short.exec(text) || [];
-  if (!letters) return end;
-  const line = value.lastIndexOf('\n'), before = text.slice(text.lastIndexOf('\n', start) + 1, start);
-  const isUnder = line >= 0 ? indent === value.slice(line + 1).match(/^[ \t]*/)[0] : /\S/.test(before) ? indent !== '' : indent === before;
-  return closed || isUnder && (!isWhole || !fromParts(letters).trim()) ? short.lastIndex : end;
+const decodePart = part => atob(part.length % 4 === 1 ? part.slice(0, -1) : part);
+// Follows a key from line to line, as far as its END line. Some programs write it in parts that each end with =. When the end is missing,
+// the key goes on while the lines are long, or as long as the first one, and one shorter line may stand under them. Behind that one,
+// only the END line itself still belongs to the key.
+function wrappedKey(text, start, first) {
+  let end = start + first.length, open = '', tail = '', length = 0, isKey = false, isLast = false, under = null;
+  const read = row => {
+    const parts = (open + row).split(/=+/), last = parts.pop(), whole = last.length - last.length % 4;
+    open = last.slice(whole);
+    const seen = tail + parts.map(decodePart).join('') + atob(last.slice(0, whole));
+    tail = seen.slice(-200);
+    length += row.length;
+    isKey ||= seen.includes('PRIVATE KEY') || (seen + decodePart(open)).includes('PRIVATE KEY');
+    return (seen + decodePart(open)).match(/-----END [A-Z\d ]*-----([^]*)$/)?.[1];
+  };
+  let rest = read(first);
+  for (;;) {
+    nextRow.lastIndex = end;
+    const next = nextRow.exec(text);
+    if (!next || next[3].startsWith('LS0tLS1CRUdJT') || isLast && !next[3].startsWith('LS0tLS1FTkQg')) break;
+    const [, , indent = '', row, isLine] = next, stop = nextRow.lastIndex;
+    if (rest !== undefined) {
+      // Behind the END line only the end of the line itself belongs to the key.
+      const more = read(row) ?? '';
+      if (!more.trim() && (more.length > rest.length || row[0] === '=' && !/[\w=]/.test(text[stop] ?? ''))) end = stop;
+      break;
+    }
+    if (under === null) {
+      const before = text.slice(text.lastIndexOf('\n', start) + 1, start);
+      under = /\S/.test(before) ? indent !== '' : indent === before;
+    } else under = indent === under;
+    const isLong = row.length >= 40 || row.length >= 16 && (row.length === first.length || row.endsWith('=') && row.length % 4 === 0);
+    rest = read(row);
+    if (rest === undefined && row.length < 40 && (isLine === undefined || !isLong && !under && !row.endsWith('='))) break;
+    end = stop;
+    under = indent;
+    isLast = !isLong && rest === undefined;
+  }
+  return { end, isKey: isKey && length > 53 };
 }
 
 // ---- Tokens that can be told by how they begin ----
@@ -124,12 +157,18 @@ function isPort(text, index, secret) {
 const VERBS = '(?:(?:set|enable|disable|protect|require|take|expect|define|specifie|need|make|add|turn|change|configure|control|accept|allow|provide|give|read|store|contain|override|replace|secure|work|mean|let|ask|force|prevent|doe|ha)s|is|was|can|will|must|should|may|to|for|with|and|or|in|on|options?|flag|argument|parameter|setting|directive|command|value)';
 const inSentence = `(?!${VERBS}(?:[.,;:!?]?[ \\t]+["'(]?[\\p{L}\\d]|[.,;:!?)]*[ \\t]*\\r?$))`;
 const sentence = new RegExp(`^(?!${inSentence})`, 'iu');
+// curl -u name:password, also as -sSu, in a list of texts such as ["curl", "-u", "name:password"], and with spaces inside of quotation marks
+const curlOption = '(?:-[#0-46aBfgGiIjJklLMnNOpqRsSvVZ]{0,10}[uU]|--user|--proxy-user)';
+const curlLogin = between => new RegExp(String.raw`(?<=\s["']?)${curlOption}(?<=(?<command>\bcurl)\b${between}\s["']?${curlOption})(?:["'],)?\s{0,5}["']?[^\s:"']{1,200}:`
+  + String.raw`(?<secret>(?<="[^\s:"']{1,200}:)(?:\\.|[^"\\\n]){3,}(?=")|(?<='[^\s:"']{1,200}:)[^'\n]{3,}(?=')|[^\s"']{3,})`, 'gd');
 const others = [
   ['Authorization header', /\bauthorization["']?\s{0,5}[:=]\s{0,5}["']?(?:bearer|basic|token|digest|apikey)\s{1,5}(?<secret>[^\s"'`,;<>]{8,})/gid, 'High', value => !/^(?:my|your|the|some|access)?[-_]?(?:access[-_]?)?(?:token|jwt|key)$/i.test(value) && !/^your/i.test(value)],
   ['Password assignment', /\bmysql(?:dump|admin|import)?\b[^\n|;&]{0,200}?[ "',]-p(?<secret>[^\s'",]{3,}|'[^'\n]+'|"[^"\n]+")/gd, 'Medium'],
   ['Password assignment', /\bsshpass\s{1,5}-p\s{0,5}(?<secret>'[^'\n]+'|"[^"\n]+"|[^\s'"]+)/gd, 'Medium'],
   ['Password assignment', /\b(?:docker|podman)\s{1,5}login\b[^\n|;&]{0,200}? -p\s{0,5}(?<secret>[^\s'"]{3,}|'[^'\n]+'|"[^"\n]+")/gd, 'Medium'],
-  ['Password assignment', /(?:-[uU]|--user|--proxy-user)(?<=(?<command>\bcurl)\b[^\n|;&]{0,300} (?:-[uU]|--user|--proxy-user))\s{0,5}["']?[^\s:"']{1,200}:(?<secret>[^\s"']{3,})/gd, 'Medium'],
+  // Each login of the command, also behind an address with & in quotation marks and on the lines behind a \. In a text that is cut off,
+  // a quotation mark can stand alone, so the first rule does not look at them.
+  ...[String.raw`[^\n|;&]{0,300}`, String.raw`(?:[^\n|;&"'\\]|\\(?:\r\n|[^])|"[^"\n]*"|'[^'\n]*'){0,2000}`].map(between => ['Password assignment', curlLogin(between), 'Medium']),
   // Configuration files of Redis and LDAP: the value stands behind a space. "requirepass is not compatible with" is a sentence.
   ['Password assignment', /^[ \t]*(?:#[ \t]*)?(?:requirepass|masterauth|sentinel[ \t]+auth-pass[ \t]+\S+|bindpw|rootpw)[ \t]+(?<secret>"[^"\n]+"|'[^'\n]+'|[^\s"']+)(?=[ \t]*\r?$)/gimd, 'Medium'],
   ['Password assignment', new RegExp(`(?:--|\\bconfig["']?,?[ \\t]+["']?set["']?,?[ \\t]+["']?)(?:requirepass|masterauth)["']?(?:,[ \\t]*|[ \\t]+)${inSentence}(?<secret>"[^"\\n]+"|'[^'\\n]+'|[^\\s"',]+)`, 'gimdu'), 'Medium'],

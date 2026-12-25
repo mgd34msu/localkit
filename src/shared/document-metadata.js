@@ -425,12 +425,17 @@ export async function cleanPdf(bytes, unlock, { keepDrawing = false } = {}) {
     removed.add('digital signature, because it is valid only for the original file');
     left.add('signature fields');
   }
-  for (const item of read(catalog, 'Threads')?.asArray?.() || []) {
-    const thread = context.lookup(item);
-    if (!(thread instanceof PDFDict) || !thread.has(key('I'))) continue;
-    person(plain(read(read(thread, 'I'), 'Author')));
-    thread.delete(key('I'));
-    removed.add('titles and authors of article threads');
+  // The threads stand in a list, and their parts on the pages refer to them as well.
+  const threads = new Set((read(catalog, 'Threads')?.asArray?.() || []).map(item => context.lookup(item)));
+  for (const page of document.getPages()) for (const item of read(page.node, 'B')?.asArray?.() || []) threads.add(read(context.lookup(item), 'T'));
+  for (const thread of threads) {
+    if (!(thread instanceof PDFDict)) continue;
+    if (thread.has(key('I'))) {
+      person(plain(read(read(thread, 'I'), 'Author')));
+      thread.delete(key('I'));
+      removed.add('titles and authors of article threads');
+    }
+    if (thread.has(key('Metadata'))) { thread.delete(key('Metadata')); removed.add('XMP metadata'); }
   }
   if (context.trailerInfo.ID) removed.add('identifier of the file');
   delete context.trailerInfo.ID;
