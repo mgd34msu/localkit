@@ -213,7 +213,7 @@ export const exact = {
     },
   },
   'scene-detector': [
-    { stats: { 'Scene changes': '0' }, text: /^No scene changes/ },
+    { stats: { 'Scene changes': '0' }, note: /^No scene changes/ },
     { input: { files: 'cut.mp4' }, stats: { 'Scene changes': '1' }, table: [['1', '1', '00:00:01']], text: /(^|\D)(0?1\.0+|00:00:01(\.0+)?|1 ?s)(\D|$)/ },
   ],
   'loudness-analyzer': {

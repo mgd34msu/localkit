@@ -655,7 +655,7 @@ tools['chapter-editor'] = tool('Embed chapters into a media file, or list the ch
   const name = job.names[0];
   if (values.mode === 'List chapters') {
     const { chapters = [], format } = await job.probe();
-    if (!chapters.length) return { stats: { Chapters: 0 }, text: 'This file has no chapters.' };
+    if (!chapters.length) return { stats: { Chapters: 0 }, text: '', note: 'This file has no chapters.' };
     // A file that begins at a later time counts from there, as the new times of the other mode do.
     const rows = chapters.map(chapter => [clockTime(chapter.start_time - Math.max(0, Number(format.start_time) || 0)), chapter.tags?.title || '(untitled)']);
     return { stats: { Chapters: rows.length }, table: { headers: ['Start', 'Title'], rows }, text: rows.map(([at, title]) => `${at} ${title}`).join('\n') };
@@ -888,9 +888,11 @@ tools['scene-detector'] = tool('List timestamps where the picture cuts (scene ch
     if (match && line.includes('showinfo')) times.push(Number(match[1]));
   }, () => job.exec(['-i', job.names[0], '-vf', `select='gt(scene\\,${values.threshold})',showinfo`, '-f', 'null', '-']));
   const unique = [...new Set(times.map(time => Math.round(time * 1000) / 1000))].sort((a, b) => a - b);
-  const rows = unique.map((time, index) => [index + 1, time, clockTime(time)]), note = await job.brokenOff();
+  const rows = unique.map((time, index) => [index + 1, time, clockTime(time)]), broken = await job.brokenOff();
+  // A sentence in place of the list would go to the next tool as if it were one.
+  if (!rows.length) return { stats: { 'Scene changes': 0 }, text: '', note: ['No scene changes passed the threshold. Lower it to detect softer cuts.', broken].filter(Boolean).join(' ') };
   const text = rows.map(row => row[2] + '  (' + row[1] + 's)').join('\n') + '\n';
-  return { stats: { 'Scene changes': unique.length }, table: rows.length ? { headers: ['#', 'Seconds', 'Time'], rows } : undefined, text: rows.length ? text : 'No scene changes passed the threshold. Lower it to detect softer cuts.', files: [download(basename(values.files[0].name) + '-scenes.txt', rows.length ? text : 'No scene changes passed the threshold. Lower it to detect softer cuts.\n', 'text/plain')], ...(note ? { note } : {}) };
+  return { stats: { 'Scene changes': unique.length }, table: { headers: ['#', 'Seconds', 'Time'], rows }, text, files: [download(basename(values.files[0].name) + '-scenes.txt', text, 'text/plain')], ...(broken ? { note: broken } : {}) };
 }, context); });
 // Loudness is measured over 0.4 seconds at a time.
 const SHORTEST_LOUDNESS = .4;

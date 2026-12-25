@@ -1043,6 +1043,12 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       const cuts = once('cuts.mp4', () => [...['red', 'blue', 'white'].flatMap((name, i) => source(`color=${name}:s=320x180:r=25:d=${[2.6, 3.04, 1][i]}`)), '-filter_complex', '[0][1][2]concat=n=3', ...h264]);
       const { text: found } = await run(open, 'scene-detector', { files: cuts });
       assert.equal(found.trim(), '00:00:02.600  (2.6s)\n00:00:05.640  (5.64s)');
+      // Without any, the sentence about it is a note and not the result, which goes on to the next tool.
+      const none = await run(open, 'scene-detector', { files: file('silent.mp4') });
+      assert.deepEqual([none.text || '', none.files.length, none.stats['Scene changes']], ['', 0, '0']);
+      assert.match(none.note, /^No scene changes passed the threshold/);
+      const bare = await run(open, 'chapter-editor', { files: file('silent.mp4'), mode: 'List chapters' });
+      assert.deepEqual([bare.text || '', bare.note], ['', 'This file has no chapters.']);
     },
   },
   {
