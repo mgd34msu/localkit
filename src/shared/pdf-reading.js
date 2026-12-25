@@ -92,7 +92,8 @@ function wordParts(part) {
 const SPACE = .12;
 // Wide gaps separate columns and the cells of a table. These stay in the order of the file.
 const COLUMN = 1.25;
-const isThin = part => part.to - part.from < .02 * part.size;
+// Signs that nobody sees, such as the one that parts two letters in Persian, can have a width in the font.
+const isThin = part => part.to - part.from < .02 * part.size || /^[\u200b-\u200f]+$/.test(part.text);
 // One line in which something is read from the right
 function orderedLine(all) {
   const cells = [], parts = all.flatMap((part, order) => wordParts({ ...part, order }));

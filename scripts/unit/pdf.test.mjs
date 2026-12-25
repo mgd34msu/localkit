@@ -48,6 +48,8 @@ test('text of a PDF: columns stay in the order of the file, and accents stay in 
   const item = (str, x, y, width, more) => ({ str, transform: [12, 0, 0, 12, x, y], width, hasEOL: false, ...more });
   // A table in the order of its cells: the letters of one Arabic word come from the left.
   assert.equal(pageStrings([item('Widget', 60, 700, 40), item('ت', 200, 700, 6), item('د', 206, 700, 6), item('و', 212, 700, 6), item('9.99', 300, 700, 20)]), 'Widget ودت 9.99');
+  // The unseen sign between two Persian letters follows the letter that it is drawn on.
+  assert.equal(pageStrings([item('و', 100, 700, 6), item('\u200c', 106.0001, 700, 3), item('ت', 106, 700, 6), item('ف', 112, 700, 6)]), 'فت\u200cو');
   // pdf.js breaks the line behind the first accent of the next one.
   assert.equal(pageStrings([item('ב', 100, 700, 6), item('א', 106, 700, 6), item('ِ', 103, 672, 0, { hasEOL: true }), item('د', 100, 676, 6), item('و', 106, 676, 6)]), 'אב\nودِ');
 });
