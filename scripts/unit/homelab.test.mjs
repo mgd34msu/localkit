@@ -136,13 +136,15 @@ test('homelab c2 WireGuard gets names in other scripts as DNS servers read them'
 const calendars = ['daily', 'Weekly', 'semi-annually', 'daily UTC', 'daily Europe/Berlin', 'Mon', 'Mon,Fri 9:00', 'Mon..Fri 09:00', '*:0/15', '0/2:00', '*-*-1/2', '*-*~3', '12-24', '2030-1-1', '30-1-1', '9:00:0.5', '@1395716396', '*-*-1..7 8:0', '*-*~10..30/17', '*-*~5,24', '*-*~3,25,3', '*:59..60/7', '*:5..5', '*:*:1..2', '*:*:56..56.9999999', '12..13/12-*', '*-*', '2024/2-*-*', '1..3/5:00', '*-*-01,15 *:*', '9:00 EST5EDT', 'mon  *-*-*  02:30:00 utc',
   '*-*~27,11', '*-*~1,2,23', '*-*~11~28..28,2', '*:*:55..55', '*:*:10..10.5', '*:*:59.9999999', '*-*~10..30', '*:59..60',
   'fortnightly', 'daily +01:00', 'daily europe/berlin', 'daily Europe/berlin', '9:00 US/eastern', '9:00 Etc/Gmt+5', '9:00 America/Port_Of_Spain', '9:00 America/Port_of_Spain', '9:00 US/Eastern', '9:00 Etc/GMT+5', '9:00 Antarctica/McMurdo', '9:00 pst', 'Mon, Fri 9:00', 'Fri..Mon', '9', '*/2:00', '*:*/5', '*-13-1', '*-*-32', '24:00', '9:60', '*-*-* 9am', 'every day', '0 6 * * *', '*/5 * * * 1-5', '@daily', '*-*-7..1', '2030', '*-*-*T9:00', '9:00 PST', '9:00 Mars/Base', 'daily 9:00', 'Mon Tue', '*', '*-*-01,', '0/0:00', '0/70:00', '5/23:00', '1:2:3:4', '1-2-3-4'];
+const zones = '/usr/share/zoneinfo';
+// A zone that LocalKit knows and this computer has no file for. Debian keeps former names such as US/Eastern in a package of its own.
+const missingZone = (value) => { const zone = value.split(' ').at(-1); return /^[A-Z]/.test(zone) && calendarFault(`daily ${zone}`) === '' && !existsSync(join(zones, zone)); };
 test('u-homelab 4 OnCalendar values are read as systemd reads them', { skip: !systemd && 'systemd-analyze is not installed' }, () => {
-  for (const value of calendars) {
+  for (const value of calendars.filter((value) => !missingZone(value))) {
     const { status } = spawnSync('systemd-analyze', ['calendar', '--iterations=0', '--', value], { env: { ...process.env, LC_ALL: 'C' } });
     assert.equal(calendarFault(value) === '', status === 0, `${value}: ${calendarFault(value)}`);
   }
 });
-const zones = '/usr/share/zoneinfo';
 test('homelab c1 a time zone needs the capital letters of its file, and the message gives them', { skip: !existsSync(zones) && 'there is no time zone database' }, () => {
   assert.match(calendarFault('daily Europe/berlin'), /"Europe\/berlin" .*Europe\/Berlin\.$/);
   assert.match(calendarFault('daily Mars/Base'), /is no time zone/);
@@ -159,6 +161,13 @@ test('homelab c1 a time zone needs the capital letters of its file, and the mess
     if (name !== capital) assert.ok(calendarFault(`daily ${capital}`).endsWith(` ${name}.`), name);
   }
   assert.ok(checked > names.length - 5, `${names.length - checked} zones are not known`);
+});
+test('a former name of a time zone in a timer is named with the present one, because Debian and Ubuntu may lack it', async () => {
+  const notes = async (onCalendar) => (await run('systemd-unit-generator', { timer: true, onCalendar })).notes;
+  assert.deepEqual(await notes('9:00 US/Eastern'), ['US/Eastern is a former name of America/New_York. Debian and Ubuntu leave out many former names, and there the timer does not start. Write America/New_York, or install the package tzdata-legacy.']);
+  assert.match((await notes('OnCalendar=daily Europe/Kiev\nOnCalendar=Mon Europe/Kiev')).join(), /^Europe\/Kiev is a former name of Europe\/Kyiv\.[^/]+Write Europe\/Kyiv, or/);
+  for (const value of ['daily', 'Mon', 'Mon 9:00', '9:00 UTC', '9:00 GMT', '9:00 Etc/GMT+5', '9:00 Etc/UTC', 'daily Europe/Berlin', 'daily America/New_York']) assert.deepEqual(await notes(value), [], value);
+  assert.deepEqual((await run('systemd-unit-generator', { onCalendar: '9:00 US/Eastern' })).notes, []);
 });
 test('u-homelab 4 a timer or folder that systemd refuses is an error', async () => {
   const unit = (values) => run('systemd-unit-generator', values);

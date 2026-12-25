@@ -4,6 +4,7 @@ import { checkAddresses } from '../shared/requests.js';
 import { withFileText } from '../shared/decode.js';
 import { hmac } from '../shared/crypto.js';
 import { textHasLogin } from '../shared/logins.js';
+import { currentZone } from '../shared/time-zones.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText;
@@ -469,13 +470,20 @@ tools['systemd-unit-generator'] = tool('Generate a systemd service and optional 
   if (/(?:^|\/)\.\.(?:\/|$)/.test(workdir)) throw new Error(`Write the folder "${workdir}" in Working directory without "..", which systemd does not take.`);
   const program = /^[@:+!|-]*(?:"([^"]*)"|'([^']*)'|(\S*))/.exec(values.exec.trim()).slice(1).find(word => word !== undefined);
   if (program.includes('/') && !/^[/%]/.test(program)) throw new Error(`"${program}" in ExecStart is not a full path. Write it from the / on, such as /usr/local/bin/${program.split('/').at(-1) || 'myapp'}.`);
+  const notes = [];
+  // Debian and Ubuntu keep many former names, such as US/Eastern, in a package of their own. systemd refuses a zone without its file.
+  for (const zone of new Set(times.map(time => /\s([a-z]\S*)$/i.exec(time)?.[1]).filter(zone => zone && !/^(?:Etc\/|GMT$)/.test(zone)))) {
+    const present = currentZone(zone);
+    if (present !== zone) notes.push(`${zone} is a former name of ${present}. Debian and Ubuntu leave out many former names, and there the timer does not start. Write ${present}, or install the package tzdata-legacy.`);
+  }
   // A service that a timer starts is of type oneshot, which systemd does not load with Restart=always.
   const restart = values.timer && values.restart === 'always' ? 'on-failure' : values.restart;
+  if (restart !== values.restart) notes.push('Restart=always is not allowed for a service that a timer starts, so it is written as on-failure.');
   const envLines = lines(values.env).map(line => line.trim()).filter(line => line && !line.startsWith('#')).map(line => `Environment=${systemdEnvironment(line)}`);
   const service = `[Unit]\nDescription=${systemdText(values.description)}\nAfter=network.target\n\n[Service]\nType=${values.timer ? 'oneshot' : 'simple'}\nUser=${values.user}\nWorkingDirectory=${systemdText(workdir)}\n${envLines.join('\n')}${envLines.length ? '\n' : ''}ExecStart=${values.exec}\nRestart=${restart}\n\n[Install]\nWantedBy=multi-user.target\n`;
   const units = [[name + '.service', service]];
   if (values.timer) units.push([name + '.timer', `[Unit]\nDescription=Timer for ${name}\n\n[Timer]\n${times.map(time => `OnCalendar=${time}\n`).join('')}Persistent=true\n\n[Install]\nWantedBy=timers.target\n`]);
-  return { text: values.timer ? units.map(([file, unit]) => `# ${file}\n${unit}`).join('\n') : service, files: units.map(([file, unit]) => download(file, unit, 'text/plain')), note: restart === values.restart ? undefined : 'Restart=always is not allowed for a service that a timer starts, so it is written as on-failure.' };
+  return { text: values.timer ? units.map(([file, unit]) => `# ${file}\n${unit}`).join('\n') : service, files: units.map(([file, unit]) => download(file, unit, 'text/plain')), notes };
 });
 // The settings that apply to the processes of a unit, with the last value of each name. Comment lines are
 // skipped, also between continued lines.

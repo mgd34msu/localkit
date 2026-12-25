@@ -260,7 +260,7 @@ export const checks = [
     tool: 'image-editor',
     name: 'one stroke of Clone copies a half transparent source as it is, however often it crosses itself',
     async run({ open }) {
-      const it = await editor(open, png('band.png', '-size', '400x200', 'xc:none', '-fill', 'rgba(255,0,0,0.5)', '-draw', 'rectangle 0,20 399,79'));
+      const it = await editor(open, png('band.png', '-size', '400x200', 'xc:none', '-fill', '#ff000080', '-draw', 'rectangle 0,20 399,79'));
       await it.zoom(100);
       await it.set('[data-brush-size]', 30, ['input']);
       for (const tool of ['clone', 'heal']) {
@@ -614,7 +614,7 @@ export const checks = [
     tool: 'image-editor',
     name: 'the Picker leaves the colors alone where the picture is transparent',
     async run({ open }) {
-      const it = await editor(open, png('half.png', '-size', '100x100', 'xc:none', '-fill', 'rgba(0,0,255,0.5)', '-draw', 'rectangle 0,0 49,99'));
+      const it = await editor(open, png('half.png', '-size', '100x100', 'xc:none', '-fill', '#0000ff80', '-draw', 'rectangle 0,0 49,99'));
       await it.set('[data-brush-color]', '#12ab34', ['input']);
       await it.tool('eyedropper');
       await it.tap([80, 50]);

@@ -1,15 +1,24 @@
 // The sample files of a run, made by the first process that needs them. Others wait for it.
+import { readFileSync } from 'node:fs';
 import { cp, link, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const make = async (folder) => (await import('./fixtures.mjs')).makeFixtures(folder);
-const runs = (pid) => {
+// Whether a process is still at work. One that has ended keeps its number until its parent asks for its result (state Z),
+// and in a container often nobody does.
+export function runs(pid) {
   try {
-    return process.kill(pid, 0);
+    process.kill(pid, 0);
   } catch {
     return false;
   }
-};
+  if (process.platform !== 'linux') return true;
+  try {
+    return !/\) [ZX] [^)]*$/.test(readFileSync(`/proc/${pid}/stat`, 'latin1'));
+  } catch {
+    return false;
+  }
+}
 
 // A copy of the samples for one check, inside `folder`. Checks write files of their own beside them, and two checks that run
 // at the same time often choose the same names.

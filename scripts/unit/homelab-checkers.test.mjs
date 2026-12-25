@@ -326,7 +326,7 @@ test('LK-576 LK-577 units load, and each is shown under its file name', async ()
       const result = await run('systemd-unit-generator', { name: 'lk-unit', exec: '/usr/bin/true', user: 'root', workdir: '/', timer, restart });
       const files = Object.fromEntries(await Promise.all(result.files.map(async file => [file.name, await file.blob.text()])));
       assert.equal(files['lk-unit.service'].includes('Restart=always'), restart === 'always' && !timer);
-      assert.equal(Boolean(result.note), restart === 'always' && timer);
+      assert.equal(result.notes.length, restart === 'always' && timer ? 1 : 0);
       assert.equal(result.text, timer ? Object.entries(files).map(([name, unit]) => `# ${name}\n${unit}`).join('\n') : files['lk-unit.service']);
       if (timer) assert.match(result.text, /^\[Timer\]$/m);
       assert.doesNotMatch(result.text, /\[timer\]/);
