@@ -5,18 +5,27 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import ExcelJS from 'exceljs';
 import { writeDelimited } from '../../src/shared/delimited.js';
+import { arrowColumns, cellText, loadFiles, stayLocal, valueText } from '../../src/shared/duck-tables.js';
 import { createCalculator, keepUsed, takeFormulas } from '../../src/shared/formulas.js';
 import { nameInQuery, sheetColumns, textHint } from '../../src/shared/sheet-sql.js';
 import { readWorkbook, writeWorkbook } from '../../src/shared/sheets.js';
 import { processorTime } from './processor-time.mjs';
 
-test('A column name is written in quotes exactly where DuckDB needs them', async () => {
+let made;
+/** DuckDB as in the browser, but in this process, with nothing in it. */
+async function duckDB() {
   const file = name => fileURLToPath(new URL('../../node_modules/@duckdb/duckdb-wasm/dist/' + name, import.meta.url));
   globalThis.XMLHttpRequest = class { open(method, url) { throw new Error('A request to ' + url); } };
   const duck = createRequire(import.meta.url)(file('duckdb-node-blocking.cjs'));
-  const db = await duck.createDuckDB({ mvp: { mainModule: file('duckdb-mvp.wasm'), mainWorker: '' }, eh: { mainModule: file('duckdb-eh.wasm'), mainWorker: '' } }, new duck.VoidLogger(), duck.NODE_RUNTIME);
-  await db.instantiate(() => {});
+  made ??= duck.createDuckDB({ mvp: { mainModule: file('duckdb-mvp.wasm'), mainWorker: '' }, eh: { mainModule: file('duckdb-eh.wasm'), mainWorker: '' } }, new duck.VoidLogger(), duck.NODE_RUNTIME).then(async db => { await db.instantiate(() => {}); return db; });
+  const db = await made;
+  db.reset();
   db.open({});
+  return db;
+}
+
+test('A column name is written in quotes exactly where DuckDB needs them', async () => {
+  const db = await duckDB();
   const connection = db.connect(), all = query => connection.query(query).toArray().map(row => Object.values(row.toJSON()));
   const words = all('SELECT DISTINCT keyword_name, keyword_category FROM duckdb_keywords()');
   assert.ok(words.length > 400);
@@ -105,4 +114,23 @@ test('Sums over all columns are quick in a sheet with a cell in column XFD', () 
   const start = processorTime(), own = createCalculator(rows, 16384), values = own.column(2), spent = processorTime() - start;
   assert.deepEqual([values[9], values.filter(Boolean).length, values.length], [4, 1, 5000]);
   assert.ok(spent < 6000, `${Math.round(spent)} ms`);
+});
+
+test('DuckDB keeps the order of the keys in objects, and a key that a JSON file has twice is named', async () => {
+  const db = await duckDB(), connection = db.connect();
+  const query = async sql => {
+    const table = connection.query(sql), values = arrowColumns(table);
+    return { headers: table.schema.fields.map(({ name }) => name), rows: Array.from({ length: table.numRows }, (_, i) => values.map(column => column[i])) };
+  };
+  await stayLocal(query);
+  const engine = { query, register: async (name, bytes) => db.registerFileBuffer(name, bytes), drop: async name => db.dropFile(name) };
+  const shown = async sql => (await query(sql)).rows.map(row => row.map(cellText));
+  const written = '{"b":1,"2024":2,"2023":3}';
+  assert.deepEqual(await shown(`SELECT {'b': 1, '2024': 2, '2023': 3}, MAP {'b': 1, '2024': 2, '2023': 3}, [{'b': 1, '2024': 2, '2023': 3}], MAP {2024: 'x', 2023: 'y'}`), [[written, written, `[${written}]`, '{"2024":"x","2023":"y"}']]);
+  assert.equal(valueText(new Map([['b', 1], ['2024', 2], ['2023', 3]]), { sql: 'VARCHAR' }), written);
+  // From a file: a repeated key in the first object, one inside of an object, and a file without any.
+  const { notes } = await loadFiles(engine, [new File([`[{"a":1,"a":2,"in":${written}},{"a":3,"in":null}]`], 'r.json'), new File(['{"u":{"id":1,"id":2}}\n{"u":{"id":3}}\n'], 'lines.jsonl'), new File(['[{"a":1}]'], 'plain.json')]);
+  assert.deepEqual(notes, ['r.json: This key appears more than once in the same object: [].a. Only the last value was kept.', 'lines.jsonl: This key appears more than once in the same object: u.id. Only the last value was kept.']);
+  assert.deepEqual([await shown('SELECT * FROM r'), await shown('SELECT u.id FROM lines')], [[['2', written], ['3', '']], [['2'], ['3']]]);
+  connection.close();
 });

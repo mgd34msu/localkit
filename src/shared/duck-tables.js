@@ -5,9 +5,11 @@ import { bytesOf, dayExists } from '../tools/schema.js';
 import { decodeText, encodingNote, isUtf8 } from './decode.js';
 import { uniqueNames } from './file-names.js';
 import { decimalText } from './binary-records.js';
+import { objectFrom } from './key-order.js';
 import { needFiles, workerProblem } from './loading.js';
 import { ExactNumber, isNested, stringifyJSON } from './numbers.js';
 import { namedSeparator, readSeparated, writeDelimited } from './delimited.js';
+import { repeatedNote } from './repeated-keys.js';
 import { columnNames, jsonRecords, pointedRows, recordTable, tableName } from './table-files.js';
 
 const identifier = name => '"' + name.replaceAll('"', '""') + '"';
@@ -31,7 +33,7 @@ export function valueText(value, type, spell = text => text) {
   if (type.struct) return `{${type.struct.map(([name, inner]) => `${quoted(spell(name))}: ${inside(value[name], inner)}`).join(', ')}}`;
   if (value instanceof Date) return type === TEXT ? value.toISOString() : dateText(value, type);
   if (value instanceof Uint8Array) return Array.from(value, byte => '\\x' + byte.toString(16).padStart(2, '0')).join('');
-  return typeof value === 'object' && !(value instanceof ExactNumber) ? stringifyJSON(value instanceof Map ? Object.fromEntries(value) : value) : String(value);
+  return typeof value === 'object' && !(value instanceof ExactNumber) ? stringifyJSON(value instanceof Map ? objectFrom([...value]) : value) : String(value);
 }
 
 // The cast loses its place at brackets and quotes in the texts of nested values. So they travel as characters for private
@@ -169,7 +171,7 @@ async function readFile(file) {
   const { headers, rows } = recordTable(jsonRecords(found.text, { byLine: !/\.json$/i.test(file.name) }));
   if (!headers.length) throw new Error('It has no records.');
   const columns = headers.map((name, i) => { const values = rows.map(row => row[i]); return { name, values, type: jsonType(values) }; });
-  return { count: rows.length, columns, notes: [encodingNote(found)].filter(Boolean) };
+  return { count: rows.length, columns, notes: [encodingNote(found), repeatedNote(found.text)].filter(Boolean) };
 }
 // The SELECT for a CSV file with the settings that DuckDB finds. Among decimals, whole numbers with many digits would
 // be rounded, so such a column becomes HUGEINT, or text when it also has other numbers. `known` are settings as SQL.
@@ -431,10 +433,10 @@ export function arrowValue(data, i) {
     case 18: return clock(BigInt(values[i]), digitsOf[type.unit]);
     case 12: return Array.from({ length: valueOffsets[i + 1] - valueOffsets[i] }, (_, at) => arrowValue(children[0], valueOffsets[i] + at));
     case 16: return Array.from({ length: type.listSize }, (_, at) => arrowValue(children[0], i * type.listSize + at));
-    case 13: return Object.fromEntries(type.children.map(({ name }, at) => [name, arrowValue(children[at], i)]));
+    case 13: return objectFrom(type.children.map(({ name }, at) => [name, arrowValue(children[at], i)]));
     case 17: {
       const entries = Array.from({ length: valueOffsets[i + 1] - valueOffsets[i] }, (_, at) => children[0].children.map(part => arrowValue(part, valueOffsets[i] + at)));
-      return Object.fromEntries(entries.map(([key, value]) => [isNested(key) ? stringifyJSON(key) : String(key), value]));
+      return objectFrom(entries.map(([key, value]) => [isNested(key) ? stringifyJSON(key) : String(key), value]));
     }
     // The members of a union each have a column of their own.
     case 14: return arrowValue(children[type.typeIdToChildIndex[data.typeIds[i]]], type.mode === 1 ? valueOffsets[i] : i);

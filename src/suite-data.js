@@ -223,9 +223,20 @@ export function mountDataStudio(host) {
   let sel = { r: 0, c: 0 };
   let sortState = null; // {c, dir}
   let pivotData = null; // of the open sheet
-  let chartDrawn = false;
+  let chart = null; // the chart that was drawn last: its settings, and the headers and rows that it shows
   const syncSheet = () => { const s = sheets[activeSheet]; if (s && (s.headers !== headers || s.rows !== rows)) sheets = sheets.with(activeSheet, { ...s, headers, rows }); };
   const isTable = state => Array.isArray(state.sheets) && state.sheets.length > 0 && state.sheets.every(s => s && Array.isArray(s.headers) && Array.isArray(s.rows));
+  // The file behind the links: `stale` gives the reason why it no longer holds the work as it is now, or ''.
+  let offered = null;
+  const offerFile = (blob, name, stale, again) => { offered = { stale, again }; offer.show(blob, name); };
+  // Follows every change. The message stays when the change has none of its own.
+  const checkOffer = () => {
+    const why = offered?.stale();
+    if (!why) return;
+    offer.clear();
+    say(`${why}. ${offered.again}`);
+    offered = null;
+  };
   const autosave = makeAutosaver('autosave-data', {
     host, say,
     capture: () => { syncSheet(); return { sheets, activeSheet }; },
@@ -279,7 +290,7 @@ export function mountDataStudio(host) {
       renderGrid();
       showCell(to.r, to.c);
     },
-    onChange: ({ canUndo, canRedo }) => { offer.clear(); $('[data-undo-btn]').disabled = !canUndo; $('[data-redo-btn]').disabled = !canRedo; },
+    onChange: ({ canUndo, canRedo }) => { checkOffer(); $('[data-undo-btn]').disabled = !canUndo; $('[data-redo-btn]').disabled = !canRedo; },
   });
   const resetHistory = () => { change = {}; history.reset(); position = history.index; };
   // Makes the change that was just made one step. With `still`, every row and column has stayed in its place.
@@ -439,11 +450,11 @@ export function mountDataStudio(host) {
   const closePivot = () => { pivotData = null; $('[data-pivot-result]').hidden = true; };
   // Shows a sheet from its first cell on.
   const openSheet = i => {
-    offer.clear(); // most files hold only the open sheet
     closePivot();
     forgetChart();
     activeSheet = i;
     ({ headers, rows } = sheets[i]);
+    checkOffer();
     viewRows = null;
     sortState = null;
     sel = { r: 0, c: 0 };
@@ -1140,49 +1151,60 @@ export function mountDataStudio(host) {
     enterTable();
   });
   $('[data-pivot-close]').addEventListener('click', () => { closePivot(); enterTable(); });
-  const drawChart = () => {
-    const type = $('[data-chart-type]').value, catC = chosenColumn('chart-cat'), valC = chosenColumn('chart-val');
-    const own = calc(), values = own.column(valC).map(amountIn), labels = rows.map((_, r) => own.shown(r, catC)), title = $('[data-chart-title]').value.trim();
+  // Draws a chart of the open sheet and says whether it could.
+  const drawChart = ({ type, catC, valC, title, color }) => {
+    const own = calc(), values = own.column(valC).map(amountIn), labels = rows.map((_, r) => own.shown(r, catC));
     const column = headers[valC] || 'Column ' + colLetter(valC), negative = values.findIndex(value => value < 0);
-    if (values.every(value => value === null)) { say(`No chart was drawn, because "${column}" has no numbers. Choose another column for the values.`); return; }
-    if (type === 'pie' && negative >= 0) { say(`No pie chart was drawn, because "${column}" has values below zero, such as ${own.write(values[negative])} in row ${negative + 1}, and a slice cannot show them. Choose Bar or Line.`); return; }
-    if (type === 'pie' && !values.some(value => value > 0)) { say(`No pie chart was drawn, because every value in "${column}" is zero.`); return; }
+    if (values.every(value => value === null)) { say(`No chart was drawn, because "${column}" has no numbers. Choose another column for the values.`); return false; }
+    if (type === 'pie' && negative >= 0) { say(`No pie chart was drawn, because "${column}" has values below zero, such as ${own.write(values[negative])} in row ${negative + 1}, and a slice cannot show them. Choose Bar or Line.`); return false; }
+    if (type === 'pie' && !values.some(value => value > 0)) { say(`No pie chart was drawn, because every value in "${column}" is zero.`); return false; }
     $('[data-chart-panel]').hidden = false;
     // On a narrow screen the picture is shown smaller, so its letters are larger.
     const canvas = $('[data-chart]'), size = clampN(Math.round(11 * canvas.width / (canvas.clientWidth || canvas.width)), 11, 20);
-    const slices = paintChart(canvas.getContext('2d'), { type, labels, values, title, color: $('[data-chart-color]').value, write: own.write, size });
+    const slices = paintChart(canvas.getContext('2d'), { type, labels, values, title, color, write: own.write, size });
     const said = `${type} of ${headers[valC]} by ${headers[catC]}`, filled = values.flatMap((value, r) => value === null ? [] : [`${labels[r]} ${own.write(value)}`]), left = values.length - filled.length;
     canvas.setAttribute('aria-label', `Chart: ${title && title + ', '}${said}. ${filled.slice(0, 30).join(', ')}${filled.length > 30 ? ` and ${filled.length - 30} more` : ''}`);
-    chartDrawn = true;
-    LISTS.chart.forEach(name => picked.add(name));
-    offer.clear();
     const others = slices?.at(-1).others;
-    say(`Chart drawn: ${said}.` + (left ? ` ${left} row${left === 1 ? ' has' : 's have'} no number there and ${left === 1 ? 'is' : 'are'} left out.` : '') + (others ? ` The ${others} smallest values are one slice.` : ''));
-    showResult($('[data-chart-panel]'));
+    const note = (left ? ` ${left} row${left === 1 ? ' has' : 's have'} no number there and ${left === 1 ? 'is' : 'are'} left out.` : '') + (others ? ` The ${others} smallest values are one slice.` : '');
+    chart = { type, catC, valC, title, color, headers, rows, note };
+    checkOffer();
+    say(`Chart drawn: ${said}.${note}`);
+    return true;
+  };
+  // Draws the chart from the table as it is now. Its columns are found by their names, because others may have been deleted.
+  const renewChart = () => {
+    const sameHead = headers.length === chart.headers.length && headers.every((name, c) => name === chart.headers[c]);
+    const columnNow = c => { const name = chart.headers[c]; return sameHead ? c : headers.indexOf(name) === headers.lastIndexOf(name) ? headers.indexOf(name) : -1; };
+    const catC = columnNow(chart.catC), valC = columnNow(chart.valC);
+    if (catC < 0 || valC < 0) { say('The columns of this chart were renamed or taken out of the table. Choose them again and press “Draw chart”.'); return false; }
+    return drawChart({ ...chart, catC, valC });
   };
   // The chart of a sheet that is no longer in view.
   const forgetChart = () => {
     const canvas = $('[data-chart]');
-    chartDrawn = false;
+    chart = null;
     canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
     canvas.setAttribute('aria-label', 'Chart');
     $('[data-chart-panel]').hidden = $('[data-opt-data="chart"]').hidden;
   };
-  $('[data-chart-draw]').addEventListener('click', drawChart);
+  $('[data-chart-draw]').addEventListener('click', () => {
+    const settings = { type: $('[data-chart-type]').value, catC: chosenColumn('chart-cat'), valC: chosenColumn('chart-val'), title: $('[data-chart-title]').value.trim(), color: $('[data-chart-color]').value };
+    if (!drawChart(settings)) return;
+    LISTS.chart.forEach(name => picked.add(name));
+    showResult($('[data-chart-panel]'));
+  });
   $('[data-chart-show]').addEventListener('click', () => { $('[data-chart-panel]').hidden = false; });
-  // Whether the table is still as it was when a file was begun. If not, the user is told.
-  const isCurrent = before => {
-    if (before !== offer.changes) say('The table was changed while the file was being made. Export it again.');
-    return before === offer.changes;
-  };
   const downloadChartPng = () => {
-    if (!chartDrawn) { say('Draw a chart first.'); return; }
-    const before = offer.changes;
+    if (!chart) { say('Draw a chart first.'); return; }
+    const isOld = chart.rows !== rows || chart.headers !== headers;
+    if (isOld && !renewChart()) return;
+    const made = chart, stale = () => chart !== made ? 'Another chart was drawn' : made.rows !== rows || made.headers !== headers ? 'The table was changed' : '';
     $('[data-chart]').toBlob(blob => {
       if (!blob) { say('The browser could not make an image of the chart.'); return; }
-      if (!isCurrent(before)) return;
-      offer.show(blob, 'chart.png');
-      say('Chart PNG ready.');
+      const why = stale(), again = 'Press “Download chart PNG” again.';
+      if (why) { say(`${why} while the picture was being made. ${again}`); return; }
+      offerFile(blob, 'chart.png', stale, again);
+      say('Chart PNG ready.' + (isOld ? ` The chart was drawn again, because the table was changed.${made.note}` : ''));
     }, 'image/png');
   };
   $('[data-chart-png]').addEventListener('click', downloadChartPng);
@@ -1266,6 +1288,8 @@ export function mountDataStudio(host) {
     const typed = $('[data-export-name]').value.trim();
     return fileName(typed.toLowerCase().endsWith('.' + extension) ? typed.slice(0, -extension.length - 1) : typed, { fallback: 'data-studio' }) + '.' + extension;
   };
+  // The fewest characters that an empty cell takes in the formats that write it. Browsers have texts of up to 2 ** 29.
+  const EMPTY = { md: 3, html: 9, json: 13 };
   const exportGrid = async kind => {
     const file = (content, type) => new Blob([content], { type });
     if (kind === 'xlsx') {
@@ -1276,24 +1300,40 @@ export function mountDataStudio(host) {
     const short = computedRows(undefined, { shown: kind === 'md' || kind === 'html' });
     if (kind === 'csv') return file(toCsv(headers, short, marksHere() ? ';' : ','), 'text/csv'); // so that 1,25 stays a number
     if (kind === 'tsv') return file(toCsv(headers, short, '\t'), 'text/tab-separated-values');
-    const cells = headers.length * rows.length;
-    if (isWide() && cells > 2e7) throw new Error(`The table has ${cells.toLocaleString('en')} cells, and this format writes the empty ones too. Use CSV or Excel, or remove empty columns with “Trim and drop empty” first.`);
-    const computed = filledUp(short);
-    if (kind === 'json') return file(recordsText(headers, computed, marksHere()), 'application/json');
-    if (kind === 'md') return file(markdownTable([headers, ...computed], { aligned: false }), 'text/markdown');
-    const line = (cells, tag) => '<tr>' + cells.map(cell => `<${tag}>${esc(cell).replace(LINE_BREAK, '<br>')}</${tag}>`).join('') + '</tr>';
-    return file(`<!doctype html><meta charset="utf-8"><title>Data</title><table><thead>${line(headers, 'th')}</thead><tbody>${computed.map(row => line(row, 'td')).join('')}</tbody></table>`, 'text/html');
+    const lacking = rows.reduce((count, row) => count + headers.length - row.length, 0);
+    const tooLong = () => new Error('The file would be longer than the browser allows. ' + (lacking ? 'This format writes the empty cells too. Use CSV or Excel, or remove empty columns with “Trim and drop empty” first.' : 'Use CSV or Excel.'));
+    if (lacking * EMPTY[kind] > 2 ** 29) throw tooLong();
+    try {
+      const computed = filledUp(short);
+      if (kind === 'json') return file(recordsText(headers, computed, marksHere()), 'application/json');
+      if (kind === 'md') return file(markdownTable([headers, ...computed], { aligned: false }), 'text/markdown');
+      const line = (cells, tag) => '<tr>' + cells.map(cell => `<${tag}>${esc(cell).replace(LINE_BREAK, '<br>')}</${tag}>`).join('') + '</tr>';
+      return file(`<!doctype html><meta charset="utf-8"><title>Data</title><table><thead>${line(headers, 'th')}</thead><tbody>${computed.map(row => line(row, 'td')).join('')}</tbody></table>`, 'text/html');
+    } catch (error) { throw error instanceof RangeError || error?.name === 'InternalError' ? tooLong() : error; } // InternalError: in Firefox
+  };
+  // For a file that is begun now: a function that gives the reason why it no longer holds the table, or ''.
+  const watchTable = kind => {
+    syncSheet();
+    const before = sheets, table = [headers, rows];
+    if (kind !== 'xlsx') return () => headers === table[0] && rows === table[1] ? '' : 'The table was changed';
+    return () => {
+      if (sheets.length !== before.length) return 'A sheet was added or closed';
+      const other = sheets.filter((sheet, i) => sheet !== before[i]);
+      if (!other.length) return '';
+      return other.every(sheet => before.some(({ headers: names, rows: list }) => names === sheet.headers && list === sheet.rows)) ? 'A sheet was renamed' : 'The table was changed';
+    };
   };
   const doExport = async kind => {
     say('Building export…');
     try {
-      const before = offer.changes, name = exportName(kind), blob = await exportGrid(kind);
-      if (!isCurrent(before)) return;
-      offer.show(blob, name);
+      // The name is the one that stands in its field at the end.
+      const changed = watchTable(kind), blob = await exportGrid(kind), why = changed(), name = exportName(kind);
+      if (why) { say(why + ' while the file was being made. Export it again.'); return; }
+      offerFile(blob, name, () => changed() || (exportName(kind) === name ? '' : 'The file name was changed'), 'Export it again.');
       say('Export ready: ' + name);
     } catch (error) { say('Export failed. ' + (error?.message || '')); }
   };
-  $('[data-export-name]').addEventListener('input', offer.clear);
+  $('[data-export-name]').addEventListener('input', checkOffer);
   host.querySelectorAll('[data-export]').forEach(btn => btn.addEventListener('click', () => doExport(btn.dataset.export)));
   const whole = ({ name, headers: names, rows: data, marks }) => {
     // Earlier versions kept the empty cells at the end of each row.
