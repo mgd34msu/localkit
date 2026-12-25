@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { CURRENCIES, moneyText } from '../../src/shared/invoice.js';
 import { tools } from '../../src/tools/developer.js';
 import { alteredServer } from '../verification/altered-server.mjs';
 import { checkResult, exact } from '../verification/check-result.mjs';
@@ -302,7 +303,14 @@ test('NaN, undefined and [object Object] are found in every value that a tool sh
     { table: [['a', '1'], ['b', 'NaN%']] }, { headers: ['undefined'], table: [['1']] }, { note: 'Saved as undefined.' }, { html: '<b>NaN</b>' }, { error: 'undefined is not a file' },
     { text: '$NaN' }, { text: '-$NaN' }, { stats: { Total: '$NaN' }, content: 'Total$NaN' }, { stats: { Time: 'NaNh NaNm' } }, { text: 'width: NaNpx' }, { table: [['NaNMB']] }, { note: '3 files, NaNMbps' }, { text: 'height: undefinedpx' },
   ];
-  for (const change of wrong) assert.match(String(await accepts('no-tool', change)), /^Shows "(NaN|undefined|\[object Object\])" in /, JSON.stringify(change));
+  for (const change of wrong) assert.match(String(await accepts('no-tool', change)), /^Shows "([A-Z]{3,4}NaN|NaN|undefined|\[object Object\])" in /, JSON.stringify(change));
+  // Every currency that the invoice tools and Document Studio offer, and others from stored documents
+  for (const currency of [...CURRENCIES, 'SEK', 'PLN', 'XAF']) {
+    const amount = moneyText(NaN, currency);
+    assert.match(amount, /NaN/);
+    for (const change of [{ text: amount }, { text: `Total  ${amount}` }, { stats: { Total: amount }, content: 'Total' + amount }, { table: [['Hosting', amount]] }])
+      assert.match(String(await accepts('no-tool', change)), /^Shows ".*NaN" in /, JSON.stringify(change));
+  }
   assert.equal(await accepts('no-tool', { text: 'if (Number.isNaN(x) || isNaN(y)) return window.undefined; // Banana, NaNotechnology\nqNaNh/8+NaNxyzab12==', stats: { Name: 'Nan' } }), true);
 });
 

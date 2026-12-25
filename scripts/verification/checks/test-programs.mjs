@@ -122,8 +122,10 @@ export const checks = [
     async run({ origin }) {
       const folder = await mkdtemp(join(tmpdir(), 'lkt-'));
       try {
-        // In place of the use of a widget: ends the first tab of the browser, which is the one for the tools with a form.
+        // In place of the use of a widget: Pomodoro Timer ends the first tab of the browser, which is the one for the tools
+        // with a form.
         const widgets = `export async function runWidget(id, { open }) {
+          if (id !== 'pomodoro-timer') return { status: 'pass' };
           const { page } = await open(), form = page.context().browser().contexts()[0].pages()[0];
           const ended = form.waitForEvent('crash');
           form.goto('chrome://crash').catch(() => {});
@@ -135,7 +137,10 @@ export const checks = [
         const env = { NODE_OPTIONS: `--no-deprecation --import=${pathToFileURL(join(folder, 'start.mjs'))}` };
         const verify = async (...tools) => (await runner('verify-tools.mjs', origin, tools, () => false, { env })).output.split('\n').filter((line) => /^FAIL|tools checked/.test(line)).map((line) => line.trim().replace(/, 0 load only.*known fault/, ''));
         assert.deepEqual(await verify('pomodoro-timer', 'raid-calculator', 'hash-identifier'), ['3 tools checked: 3 gave the exact result, 0 failed']);
-        assert.deepEqual(await verify('word-counter', 'pomodoro-timer', 'raid-calculator'), ['FAIL word-counter After the result, while pomodoro-timer ran: The tab of the browser crashed or was closed.', '3 tools checked: 2 gave the exact result, 1 failed']);
+        const named = 'FAIL word-counter After the result, while pomodoro-timer ran: The tab of the browser crashed or was closed.';
+        assert.deepEqual(await verify('word-counter', 'pomodoro-timer', 'raid-calculator'), [named, '3 tools checked: 2 gave the exact result, 1 failed']);
+        // Also when more widgets run before and after it
+        assert.deepEqual(await verify('word-counter', 'stopwatch', 'pomodoro-timer', 'fake-terminal', 'snake-game'), [named, '5 tools checked: 4 gave the exact result, 1 failed']);
       } finally {
         await rm(folder, { recursive: true, force: true });
       }

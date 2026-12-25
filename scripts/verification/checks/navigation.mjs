@@ -681,10 +681,9 @@ export const checks = [
       await page.fill('[data-rule-ext="0"]', '');
       await page.press('[data-rule-ext="0"]', 'Tab');
       assert.deepEqual(await rules(), [{ ext: '', action: 'drop' }, { ext: 'csv2', action: 'drop' }], 'an extension can be removed');
-      // The other tab shows the new list a moment later.
+      // The other tab hears of the new list a moment later. A click there before that would store the list that it knows.
       await until(async () => (await other.locator('[data-rule-ext]').evaluateAll((fields) => fields.map((field) => field.value))).join() === ',csv2', 'the list in the other tab');
       // The other tab removes a rule while one is typed here: no other rule may get the text.
-      await until(async () => await other.inputValue('[data-rule-ext="1"]') === 'csv2', 'the other tab does not know the changed rule');
       await page.focus('[data-rule-ext="0"]');
       await page.keyboard.type('half');
       await other.click('[data-action="delete-watch-rule"][data-rule-index="0"]');

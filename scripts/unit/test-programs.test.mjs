@@ -221,6 +221,31 @@ test('the test of the Docker image removes everything when it is stopped, and an
   }
 });
 
+test('the test of the Docker image removes at its start what a run that was ended by force has left, also its folder with the key', { timeout: 120000 }, async (t) => {
+  const script = fileURLToPath(new URL('../verify-docker.mjs', import.meta.url));
+  // The build waits for the file "go", so that nothing of the first run stays at work, and then fails.
+  const { folder, env } = await standIns(t, { docker: `echo "$*" >> "$FOLDER/calls"\ncase " $* " in *" build "*) echo waiting >> "$FOLDER/calls"; for i in {1..600}; do [ -e "$FOLDER/go" ] && exit 1; sleep .1; done;; esac\n` });
+  const calls = async () => (await readFile(join(folder, 'calls'), 'utf8').catch(() => '')).trim().split('\n');
+  // Another run, with the full image, may be at work.
+  await mkdir(join(folder, 'temp', 'localkit-docker-full-abcdef'));
+  const first = spawn(process.execPath, [script, 'slim'], { env, stdio: 'ignore' }), ended = new Promise((resolve) => first.on('exit', resolve));
+  while (!(await calls()).includes('waiting') && first.exitCode === null) await new Promise((done) => setTimeout(done, 20));
+  first.kill('SIGKILL');
+  await ended;
+  await writeFile(join(folder, 'go'), '');
+  const left = (await readdir(join(folder, 'temp'))).filter((entry) => entry !== 'localkit-docker-full-abcdef');
+  assert.equal(left.length, 1);
+  await writeFile(join(folder, 'temp', left[0], 'key.pem'), 'a key');
+  await rm(join(folder, 'calls'));
+  const second = spawnSync(process.execPath, [script, 'slim'], { env, encoding: 'utf8' });
+  assert.equal(second.status, 1, second.stdout + second.stderr);
+  assert.deepEqual(await readdir(join(folder, 'temp')), ['localkit-docker-full-abcdef']);
+  const list = await calls();
+  assert.match(list[0], / down --volumes --remove-orphans$/);
+  assert.equal(list[1], 'image rm localkit-verify-slim');
+  assert.match(list[2], / build /);
+});
+
 test('on GitHub the log of a server that does not start is shown, and a damaged build ends the step at once', async (t) => {
   const { runs } = parse(await readFile(new URL('../../.github/actions/prepare/action.yml', import.meta.url), 'utf8'));
   const { folder, env } = await standIns(t, { node: 'echo started >> "$FOLDER/started"; echo "LocalKit did not start: a reason"\n', curl: 'sleep .5; exit 7\n' });

@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import bwip from 'bwip-js';
 import { openedTool } from '../browser.mjs';
 
@@ -284,20 +284,21 @@ export const checks = [
       await add(one, 'from one');
       await two.waitForFunction(([selector]) => [...document.querySelectorAll('#tool-widget ' + selector)].some((node) => node.textContent.includes('from one')), [row]).catch(() => {});
       await add(two, 'from two');
-      await pause(300);
-      assert.deepEqual(read(await stored(one, key)), ['from one', 'from two']);
+      // What one tab stores reaches the other one a moment later.
+      const names = async () => read(await stored(one, key));
+      await until(names, (list) => isDeepStrictEqual(list, ['from one', 'from two']), 'the stored list');
       for (const page of [one, two]) await page.waitForFunction(([selector]) => ['from one', 'from two'].every((text) => [...document.querySelectorAll('#tool-widget ' + selector)].some((node) => node.textContent.includes(text))), [row]).catch(() => assert.fail('a tab does not show both entries'));
       // Both at once.
       await one.evaluate(() => { window.press = (selector) => new Promise((done) => setTimeout(() => { document.querySelector('#tool-widget ' + selector).click(); done(); }, 700 - Date.now() % 500)); });
       await two.evaluate(() => { window.press = (selector) => new Promise((done) => setTimeout(() => { document.querySelector('#tool-widget ' + selector).click(); done(); }, 700 - Date.now() % 500)); });
-      const names = { 'kanban-board': '[data-card]', 'budget-tracker': '[data-label]' }, name = names[tool] || '[data-name]';
+      const name = { 'kanban-board': '[data-card]', 'budget-tracker': '[data-label]' }[tool] || '[data-name]';
       for (const [page, text] of [[one, 'third'], [two, 'fourth']]) {
         await page.fill(name, text);
         for (const [selector, value] of [['[data-amount]', '1'], ['[data-cost]', '1'], ['[data-body]', 'text']]) if (await page.locator(widget + ' ' + selector).count()) await page.fill(selector, value);
       }
       await Promise.all([one, two].map((page) => page.evaluate((selector) => window.press(selector), pressAdd[tool] || '[data-add]')));
       await pause(1200);
-      assert.deepEqual(read(await stored(one, key)).sort(), ['fourth', 'from one', 'from two', 'third']);
+      await until(names, (list) => isDeepStrictEqual(list.sort(), ['fourth', 'from one', 'from two', 'third']), 'the stored list');
     },
   })),
   {
@@ -306,19 +307,18 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       const one = await session.openTool('calendar-planner'), two = await secondTab(session, 'calendar-planner');
-      for (const [page, day, text] of [[one, 3, 'note one'], [two, 4, 'note two']]) {
+      const holds = (wanted) => until(async () => Object.values(await stored(one, 'widget:calendar-notes') ?? {}), (texts) => isDeepStrictEqual(texts.sort(), wanted), 'the stored notes');
+      for (const [page, day, text, marked] of [[one, 3, 'note one', 1], [two, 4, 'note two', 2]]) {
         await page.locator('.cal-day').nth(day).click();
         await page.fill('[data-note]', text);
         await page.locator('[data-note]').blur();
-        await pause(500);
+        await until(() => Promise.all([one, two].map((tab) => tab.locator('.cal-day.has-note').count())), (counts) => counts.every((count) => count === marked), 'days with a note in both tabs');
       }
-      assert.deepEqual(Object.values(await stored(one, 'widget:calendar-notes')).sort(), ['note one', 'note two']);
-      assert.equal(await one.locator('.cal-day.has-note').count(), 2);
+      await holds(['note one', 'note two']);
       // Typed and left at once.
       await one.locator('[data-note]').fill('note one, longer');
       await goTo(one, '#/browse');
-      await pause(300);
-      assert.deepEqual(Object.values(await stored(one, 'widget:calendar-notes')).sort(), ['note one, longer', 'note two']);
+      await holds(['note one, longer', 'note two']);
     },
   },
   {

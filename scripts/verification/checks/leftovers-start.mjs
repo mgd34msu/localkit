@@ -431,7 +431,16 @@ export const checks = [
         assert.deepEqual(files, [], 'a copy stays stored');
         // Files that are opened later are listed again, with their copies.
         await place.evaluate(() => { window.slow = false; });
-        if (clear.includes('remember')) { await press(place, clear); await pause(300); await place.evaluate(() => { const box = document.querySelector('[data-preference="copies"]'); if (!box.checked) box.click(); }); await pause(500); }
+        if (clear.includes('remember')) {
+          await press(place, clear);
+          const on = (tab, name) => until(() => tab.locator(`[data-preference="${name}"]`).evaluate((box) => box.checked && !box.disabled), `${name} is not on`);
+          await on(place, 'remember');
+          await place.evaluate(() => { const box = document.querySelector('[data-preference="copies"]'); if (!box.checked) box.click(); });
+          // The tab that opens the next file hears of both switches a moment later.
+          await go(page, '#/settings');
+          await page.waitForSelector('[data-preference="copies"]', { state: 'attached' });
+          for (const name of ['remember', 'copies']) await on(page, name);
+        }
         await go(page, '#/tool/file-inspector');
         await page.waitForSelector('#tool-form input[type=file]', { state: 'attached' });
         await choose('next.bin');

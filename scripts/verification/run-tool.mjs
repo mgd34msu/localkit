@@ -195,10 +195,11 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
   }
 
   // An error that comes after the result belongs to the tool before. Without an id the last tool gets its time. The page for
-  // the tools with a form can also end while another tool runs in a page of its own.
+  // the tools with a form can also end while another tool runs in a page of its own. So it is asked before every tool as
+  // soon as it was used, and the tool named with it is the one that ran at that time.
   async function run(id, tell) {
     if (!id) await new Promise((resolve) => setTimeout(resolve, 500));
-    const problem = (!id || definitions[last]?.run || definitions[id].run) && (await pageProblem());
+    const problem = (!id || lastForm || definitions[id].run) && (await pageProblem());
     if (problem && last === lastForm) errors.push(problem);
     else if (problem && lastForm) tell({ id: lastForm, error: `After the result, while ${last} ran: ${problem}` });
     if (errors.length && last) tell({ id: last, error: 'After the result: ' + errors[0].slice(0, 400) });

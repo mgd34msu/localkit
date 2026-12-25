@@ -58,9 +58,10 @@ export async function atRunTime({ since }, check, step = Infinity) {
 // A time that a tool wrote down while it ran. `step` is what it counts in, in milliseconds.
 export const madeInRun = (time, { since }, step = 1000) =>
   assert.ok(time > since - step && time <= Date.now(), `Made at ${new Date(time).toISOString()}, but the tool ran after ${new Date(since).toISOString()}`);
-// What a calculation leaves when it had nothing to work with. A page must never show it, also not as an amount ($NaN) or with
-// a unit (NaNh, NaNpx, NaNMbps). Number.isNaN, isNaN and Banana are words of their own.
-export const leftover = /(?<![\w.])(?:NaN|undefined)(?=[A-Za-z]{0,4}(?![\w$]))|\[object \w+\]/;
+// What a calculation leaves when it had nothing to work with. A page must never show it, also not as an amount ($NaN, or
+// CHFNaN for a currency without a sign) or with a unit (NaNh, NaNpx, NaNMbps). Number.isNaN, isNaN and Banana are words of
+// their own.
+export const leftover = /(?<![\w.])(?:[A-Z]{3,4})?(?:NaN|undefined)(?=[A-Za-z]{0,4}(?![\w$]))|\[object \w+\]/;
 export const near = (actual, wanted, tolerance, label = 'value') =>
   assert.ok(Math.abs(Number(actual) - wanted) <= tolerance, `${label}: expected ${wanted} ± ${tolerance}, got ${actual}`);
 

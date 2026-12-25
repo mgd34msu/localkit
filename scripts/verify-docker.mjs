@@ -4,12 +4,13 @@
 //   node scripts/verify-docker.mjs slim     the image without the large engines
 //
 // It uses names of its own, port 18418 of this machine and a volume of its own, and removes them at the end,
-// also when it is stopped with Ctrl+C. What a run that was ended by force has left is removed at the start.
+// also when it is stopped with Ctrl+C. What a run with the same image that was ended by force has left (container,
+// volume, image and temporary folder) is removed at the start.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { constants, tmpdir } from 'node:os';
+import { constants, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,7 +20,15 @@ if (!['full', 'slim'].includes(profile)) {
   process.exit(2);
 }
 const root = fileURLToPath(new URL('../', import.meta.url));
-const folder = mkdtempSync(join(tmpdir(), 'localkit-docker-'));
+// The name of the folder tells which image it belongs to, because a run with the other one may be at work.
+const folderName = `localkit-docker-${profile}-`;
+for (const old of readdirSync(tmpdir()).filter((entry) => entry.startsWith(folderName)))
+  try {
+    if (lstatSync(join(tmpdir(), old)).uid === userInfo().uid) rmSync(join(tmpdir(), old), { recursive: true, force: true });
+  } catch (error) {
+    console.log('Not removed: ' + error.message);
+  }
+const folder = mkdtempSync(join(tmpdir(), folderName));
 const port = '18418';
 const origin = 'http://127.0.0.1:' + port;
 const name = 'localkit-verify-' + profile;
@@ -64,6 +73,7 @@ const override = join(folder, 'compose.verify.json');
 writeFileSync(override, JSON.stringify({ services: { localkit: { image: name, restart: 'no' } } }));
 const compose = (args, options) => run('docker', ['compose', '-p', name, '-f', 'compose.yaml', '-f', override, ...args], options);
 const removeAll = (options) => compose(['down', '--volumes', '--remove-orphans'], options);
+const removeImage = (options) => run('docker', ['image', 'rm', name], options);
 const start = () => compose(['up', '-d', '--wait', '--wait-timeout', '120']);
 // Every request gets a connection of its own, because the container behind the port is replaced on the way.
 const ask = (path, { headers = {}, method = 'GET', body } = {}) =>
@@ -131,6 +141,8 @@ let failed = 0;
 try {
   // An old volume holds the password of the run before, and this one would fail with it.
   await removeAll();
+  // Usually there is no old image.
+  await removeImage().catch(() => {});
   await compose(['build', '--build-arg', 'LOCALKIT_PROFILE=' + profile], { show: true });
   await start();
   for (const [step, check] of Object.entries(steps)) {
@@ -148,7 +160,7 @@ try {
   failed++;
   if (!stop.signal.aborted) console.log('FAIL ' + error.message);
 } finally {
-  for (const clean of [removeAll, (options) => run('docker', ['image', 'rm', name], options)])
+  for (const clean of [removeAll, removeImage])
     await clean({ signal: null }).catch((error) => console.log('Not removed: ' + error.message.trim()));
   rmSync(folder, { recursive: true, force: true });
 }
