@@ -196,6 +196,25 @@ test('LK-002: pairs of everyday Chinese characters with a line break are read in
   for (const text of ['alemán\n\0', 'chinês\n\0', 'do=const\n\0', '\x03tSile']) assert.equal(decodeText(Uint8Array.from(Buffer.from(text, 'latin1'))).text, text);
 });
 
+test('LK-002: tables of single digits with zero bytes between them, codes and short lists stay 8-bit text', () => {
+  const read = (bytes) => { const { text, encoding, certain } = decodeText(new Uint8Array(bytes)); return [text, encoding, certain]; };
+  // However long the row is, the heading decides: Müller is a name, and as UTF-16 its bytes are three characters that nobody uses.
+  for (const length of [3, 11, 60]) for (const heading of ['Müller', 'Größe', 'Straße']) for (const end of ['', '\n']) {
+    const text = [heading, ...'12345678901'.repeat(6).slice(0, length)].join('\0') + end;
+    if (text.length % 2 === 0) assert.deepEqual(read(Buffer.from(text, 'latin1')), [text, 'windows-1252', false], JSON.stringify(text));
+  }
+  // The same with a heading in Big5, Shift JIS, GBK and Windows-1251
+  for (const heading of ['a96da657', '935f9094', 'd0d5c3fbcac7', 'cfd0c8c2c5d2']) assert.equal(read(Buffer.concat([Buffer.from(heading, 'hex'), Buffer.from('\x005\x000\x009\x009\x004\x001')]))[1], 'windows-1252', heading);
+  for (const text of ['x1A0B0 \0', 'abc\t0\0', 'k=v\x000\0', 'foo\0bar\0', 'k=v\0x=y\0', 'a\0b\0cd', 'v1\0\0']) assert.deepEqual(read(Buffer.from(text)), [text, 'utf-8', true], JSON.stringify(text));
+  // Numbers, codes and short words in UTF-16 without a mark
+  for (const text of ['12345678901', '1 2 3 4 5 6 7 8 9\n', '1\t0\t0\n0\t1\t0\n', '价格12345678901', '가격: 12345\n', 'Müller 12345678901', 'x1A0B0 ', 'k=v\n', 'T恤', '3个', '5つ', '第3章', '\u1112\u1161 ㅎ\n']) for (const swap of [false, true]) {
+    const bytes = Buffer.from(text, 'utf16le');
+    assert.deepEqual(read(swap ? bytes.swap16() : bytes).slice(0, 2), [text, swap ? 'utf-16be' : 'utf-16le'], JSON.stringify(text));
+  }
+  // Strings that mean nothing can still come out as UTF-16, but then the note says that this was assumed.
+  assert.equal(read(Buffer.from('\0ax8ry\0-'))[2], false);
+});
+
 test('LK-002: one Indian digit in front of a unit, a sign or words is read in UTF-16 without a mark', () => {
   for (const text of ['५ km', '५ km\n', '५% off\n', '५%\n', '৫ kg rice\n', '५ km to Delhi\n', '৫ st', '૩ km\r\n', '੫) ok\n', '൩ %\n', '५. a', 'क) ab\n', '५km', '५kg\n', '૭ GB', '५x\n', '५/7\r\n', '৫-5\n']) for (const swap of [false, true]) {
     const bytes = Buffer.from(text, 'utf16le');
@@ -285,10 +304,11 @@ test('u-homelab 6: Dockerfile Linter names what docker build stops at, and a fil
 test('a chosen file that is no text is refused, and text in any encoding is read', async () => {
   const read = withFileText(({ input }) => input), said = async (name, bytes) => { try { const result = await read({ files: [new File([bytes], name)], input: 'old' }); return result.text ?? result; } catch (error) { return error.message; } };
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-  for (const [name, bytes] of [['photo.png', png], ['Dockerfile', png], ['notes.txt', Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n', 'latin1')], ['app.conf', Buffer.from('PK\x03\x04\x14\0\0\0\x08\0abc', 'latin1')]]) assert.equal(await said(name, bytes), `${name} is not a text file.`);
+  for (const [name, bytes] of [['photo.png', png], ['Dockerfile', png], ['notes.txt', Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n', 'latin1')], ['app.conf', Buffer.from('PK\x03\x04\x14\0\0\0\x08\0abc', 'latin1')], ['empty.img', Buffer.alloc(64)]]) assert.equal(await said(name, bytes), `${name} is not a text file.`);
   for (const [name, bytes, text] of [
-    ['a.txt', '', ''], ['Dockerfile', 'FROM scratch\n', 'FROM scratch\n'], ['b.conf', Buffer.from('caf\xe9 "\x80"\n', 'latin1'), 'café "€"\n'],
+    ['a.txt', '', ''], ['Dockerfile', 'FROM scratch\n', 'FROM scratch\n'], ['b.conf', Buffer.from('caf\xe9 "\xa7"\n', 'latin1'), 'café "§"\n'],
     ['c.txt', Buffer.from('\ufeffa = 1\r\nb', 'utf16le'), 'a = 1\r\nb'], ['x', Buffer.from('größer 日本', 'utf8'), 'größer 日本'],
+    ['zero.csv', 'a,b\n1,\0\n', 'a,b\n1,\0\n'], ['list', 'a.js\0b.js\0', 'a.js\0b.js\0'], ['table', Buffer.from('Größe\0' + '1\x002\x003\x004', 'latin1'), 'Größe\0' + '1\x002\x003\x004'],
   ]) assert.equal(await said(name, bytes), text, name);
   assert.equal(await read({ input: 'typed' }), 'typed');
 });

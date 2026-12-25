@@ -130,7 +130,7 @@ const SHORT = new Set(`a i x y z id ok no yes on off new now not net nov non nor
   then them they their there here have will would where which about over also more some your only its up down end sum tag day key map set get put add del
   run log bin tmp usr etc var lib dev src app api url uri http https www com org txt csv xml json html css js ts py sh md pdf png jpg gif svg mp3 mp4 zip
   tar gz pid uid gid pwd path home user root pass port host file data date time size type mode test true false foo bar baz big old red blue menu open
-  save stop start load edit view help quit exit back item list text line page row col min max avg sec hour week year mon tue wed thu fri sat sun jan feb
+  save stop start load abc xyz edit view help quit exit back item list text line page row col min max avg sec hour week year mon tue wed thu fri sat sun jan feb
   mar apr may mai juin jun jul aug sep okt oct dec dez km cm mm kg mg mb gb tb kb ml pm am hi hello mr mrs dr st ab mit von zum zur auf aus bei bis ich er sie
   wir ihr ja nie nun wie wo wer war hat man nach noch vor oui que qui pas par sur pour avec dans son ses mes tes ton ma sa ce ces ou au aux sin con por
   para una sus mas muy hoy san sol rey nao sim um uma os mais og av til ikke som har kan ett och att det jag vi han hon med ei joo sen se te tak ned niet
@@ -162,8 +162,8 @@ const RANGES = [
   // Each script of India has 128 places, with its signs and rare letters at the same ones.
   [0xe00, 9, 6.5, /\p{Nd}/u, 6], [0x1000, 0, 5.5], [0x10a0, 10, 6.5], [0x1100, 11, 6], [0x1200, 12, 17], [0x1400, 13, 8], [0x1780, 14, 17], [0x1800, 15, 6.5], [0x1f00, 16, 17], [0x2000, 3, 11],
   [0x20d0, 0, 20, /[\u2009-\u2015\u202f\u2018-\u201e\u2020\u2022\u2026\u20ac]/, 7], [0x2c00, 0, 17, /[\u2122\u2190-\u2193\u2212\u221a\u221e\u2248\u2260-\u2265\u25a0-\u25cf\u2605\u2606\u2713\u2714]/, 11], [0x3000, 0, 20],
-  [0x3040, 0, 15, /[\u3000-\u3002\u3005\u3008-\u3011]/, 6], [0x3100, 0x30, 10, /[ぁ-ゖァ-ヺー](?<![ぁぃぅぇぉゎゐゑゔゕゖァィゥェォヮヰヱヴヵヶヷヸヹヺ])/, 5.8], [0x3400, 0x30, 18], [0xa000, 0x30, 22],
-  [0xac00, 17, 17], [0xd7a4, 18, 18], [0xff00, 19, 18], [0x10000, 0, 9, /[\uff01-\uff20]/, 6], [Infinity, 0, 22, /\p{Extended_Pictographic}/u, 11],
+  [0x3040, 0, 15, /[\u3000-\u3002\u3005\u3008-\u3011]/, 6], [0x3100, 0x30, 10, /[ぁ-ゖァ-ヺー](?<![ぁぃぅぇぉゎゐゑゔゕゖァィゥェォヮヰヱヴヵヶヷヸヹヺ])/, 5.8], [0x3130, 0x30, 18], [0x3190, 18, 18], [0x3400, 0x30, 18], [0xa000, 0x30, 22],
+  [0xac00, 17, 17], [0xd7a4, 18, 21], [0xff00, 19, 18], [0x10000, 0, 9, /[\uff01-\uff20]/, 6], [Infinity, 0, 22, /\p{Extended_Pictographic}/u, 11],
 ];
 // The script of a character, or 0 for a sign, and how unlikely the character is there.
 function characterBits(char, code) {
@@ -175,22 +175,32 @@ function characterBits(char, code) {
 }
 // Words, numbers, single signs and characters
 const PARTS = /(?<!\w)(?=[A-F]*\d)(?=\d*[A-F])[\dA-F]{4,}(?!\w)|[A-Za-z\xaa\xb5\xba\xc0-\xd6\xd8-\xf6\xf8-\u024f\u1e00-\u1eff][A-Za-z\xaa\xb5\xba\xc0-\xd6\xd8-\xf6\xf8-\u024f\u1e00-\u1eff\u0300-\u036f]*|\d+|\r\n|[^]/gu;
+// In 8-bit text also codes such as x1A0B0. Read as single letters and digits they would look very unlikely.
+const CODE = /^(?:[A-Za-z]+\d+[A-Za-z]|\d+[A-Za-z]+\d)/, PLAIN_PARTS = new RegExp('(?<![\\dA-Za-z\\x80-\\u024f])(?=[\\dA-Za-z]{4})(?:[A-Za-z]+\\d+[A-Za-z]|\\d+[A-Za-z]+\\d)[\\dA-Za-z]*(?![\\x80-\\u024f])|' + PARTS.source, PARTS.flags);
 // 8-bit text that is not UTF-8. Runs of high bytes are Chinese, Japanese or Korean, or words of another alphabet, in an old
-// encoding. OLD stands for such a byte.
-const OLD = '\ue000', OLD_RUNS = /(?<![A-Za-z\x80-\xff])((?:[\xa1-\xfe]{2})+(?![A-Za-z\x80-\xff])|(?:[\x81-\x9f\xe0-\xef][\x40-\xfe]){4,}|[\x80-\xaf\xe0-\xef]{6,}(?![A-Za-z\x80-\xff]))/;
+// encoding, or a heading in front of cells with one digit each. OLD stands for such a byte.
+const OLD = '\ue000', OLD_RUNS = /(?<![A-Za-z\x80-\xff])((?:[\xa1-\xfe]{2})+(?![A-Za-z\x80-\xff])|(?:[\x81-\x9f\xe0-\xef][\x40-\xfe]){4,}|[\x80-\xaf\xe0-\xef]{6,}(?![A-Za-z\x80-\xff])|(?:[\x81-\x9f\xa4-\xfe][\x40-\xfe]){2,}(?=(?:\0\d){3}))/;
 const plainText = bytes => bytesToBinary(bytes).split(OLD_RUNS).map((piece, i) => i % 2 ? OLD.repeat(piece.length) : piece.replace(/[\x80-\x9f]/g, char => windows1252Char(char.charCodeAt(0)))).join('');
 // How unlikely a text is, in bits: a rough measure of how often its letters, words and signs are used, and which of them
 // stand next to each other. A text whose bytes were read in a wrong way holds rare characters, letters of several scripts
 // and words that no language has. `wide` tells whether it was read as UTF-16, where a zero byte is no character.
 function oddness(text, wide) {
   // `kind` is 0 behind a sign, 1 behind a Latin word and otherwise the script of the character in front.
-  let bits = 0, before = '', kind = 0, script = 0, zeros = 0, words = 0, letters = 0, same = true, letter = 0;
-  for (const { 0: part, index } of text.matchAll(PARTS)) {
+  let bits = 0, before = '', kind = 0, script = 0, zeros = 0, cells = 0, words = 0, letters = 0, same = true, letter = 0;
+  for (const { 0: part, index } of text.matchAll(wide ? PARTS : PLAIN_PARTS)) {
     const code = part.codePointAt(0), behind = text.slice(index + part.length, index + part.length + 3), afterIndian = isIndian(before), afterDigit = /^\p{Nd}/u.test(before);
     const alone = !wide && before === '\0' && /^(?:\0|$)/.test(behind);
     let now = 0;
+    // A row of single digits with a zero byte between them. What repeats tells little, or a long row would outweigh the
+    // words in front of it: read as UTF-16 it is one number.
+    const cell = !wide && /^\d$/.test(part) && before === '\0' && /^(?:[\0\r\n]|$)/.test(behind);
+    if (cell) cells++;
     if (!wide && part === OLD) bits += before === OLD ? 5.7 : 8.7;
     else if (/^(?=\D*\d)(?=.*[A-F])[\dA-F]{4,}$/.test(part)) bits += 2 + 4.2 * part.length;
+    else if (!wide && CODE.test(part)) {
+      now = 1;
+      bits += 6 + 6.2 * part.length;
+    } else if (cell && cells > 2) bits += 3.3;
     else if (/^\d/.test(part)) bits += 1 + 3.3 * part.length + (before === '%' ? 8 : kind === 1 ? 1 : 0) + (afterIndian ? afterDigit ? 6 : 10 : 0);
     else if (code < 0x250 && /\p{L}/u.test(part[0]) || code >= 0x1e00 && code < 0x1f00) {
       now = 1;
@@ -203,7 +213,7 @@ function oddness(text, wide) {
       if (afterIndian) bits += afterDigit && UNITS.test(part) ? 0 : 14;
       else if (kind > 1) bits += 5;
       else if (afterDigit && !UNITS.test(part)) bits += 2;
-    } else if (!code) bits += wide ? 25 : (zeros++ ? 3 : before ? 6 : 8) + (/^[\n\t] $/.test(text.slice(Math.max(0, index - 2), index)) ? 3 : 0);
+    } else if (!code) bits += wide ? 25 : (zeros++ ? cells > 2 && /^\d(?:[\0\r\n]|$)/.test(behind) ? 0 : 3 : before ? 6 : 8) + (/^[\n\t] $/.test(text.slice(Math.max(0, index - 2), index)) ? 3 : 0);
     else if (code < 128) {
       const inWord = kind === 1 && (part === '-' || part === "'" && /^(?:\p{Lu}|[sdtm](?!\p{L})|ll|re|ve)/u.test(behind));
       bits += part === ' ' ? 2.5 : code === 10 || part.length > 1 || inWord ? 3 : code === 9 ? 4 : code === 13 ? 7 : code === 27 ? 10 : code < 4 ? 10 : code < 32 || code === 127 ? 14 : /[.,:;\-/'"()=_!?%]/.test(part) ? 5.5 : /[\\^`~]/.test(part) ? 11 : 8;
@@ -212,6 +222,8 @@ function oddness(text, wide) {
     else {
       const [found, cost] = characterBits(part, code);
       bits += cost;
+      // A wide space at the end is nearly always the digit 0 with a zero byte.
+      if (code === 0x3000 && !behind) bits += 8;
       if (!found) { if (part === '°' && afterDigit) bits -= 3; else if (!wide && code > 0x2000) bits += 2; }
       else {
         if (kind !== found) {
@@ -234,6 +246,8 @@ function oddness(text, wide) {
   if (letters === 1) return bits + (words || /\d/.test(text) || (letter & 255) > 126 || letter >> 8 > 126 ? 4 : script === 0x30 ? 8 : 6);
   return letters && same ? bits + (/[ぁ-ヿ]/.test(text) ? 12 : 1) : bits;
 }
+// Basic letters or digits directly beside Chinese or Japanese ones, as other bytes give them by chance
+const MIXED = /[\dA-Za-z][\u3040-\u9fff]|[\u3040-\u9fff][\dA-Za-z]/;
 const WIDE_32 = ['utf-32le', 'utf-32be'], WIDE_16 = ['utf-16le', 'utf-16be'];
 // UTF-16 or UTF-32 without a mark, as { encoding, certain }, or undefined for other text. Nearly every such text has bytes
 // that no 8-bit text needs: zero bytes in blanks, line breaks and basic letters, or control bytes. Such a text is read in
@@ -256,7 +270,7 @@ function unmarkedWide(bytes) {
       return { encoding, text, bits: badCharacters(text) > text.length / 100 ? Infinity : 2 + oddness(text, true) };
     }).sort((a, b) => a.bits - b.bits);
     // Bytes that are no UTF-8 could be words of an old encoding too, above all when no basic character is among them.
-    return best.bits < plain ? { encoding: best.encoding, certain: Math.min(plain, other.bits) - best.bits > (inUtf8 ? 6 : /[\0-\x7f]/.test(best.text) ? 13 : 40) } : undefined;
+    return best.bits < plain ? { encoding: best.encoding, certain: Math.min(plain, other.bits) - best.bits > (inUtf8 && !MIXED.test(best.text) ? 6 : /[\0-\x7f]/.test(best.text) ? 13 : 40) } : undefined;
   }
   let plain = 0;
   const zeros = [0, 0], half = sample.length / 2;
@@ -336,14 +350,18 @@ export function encodingNote({ encoding, label, certain, lost }) {
   if (encoding.startsWith('utf-')) return `The file does not say in which order its bytes are stored, so it was read as ${label}. If the text makes no sense, the order is the other one, or it is plain text with zero bytes.`;
   return `The text is not valid UTF-8 and does not name its encoding, so it was read as ${label}.`;
 }
+// Whether a file is text apart from its zero bytes, as in a list divided by them. In a short one a single zero byte is
+// already a large part, so its first bytes alone look like data.
+const hasStrayZeros = bytes => !bytes.some(isControl) && bytes.reduce((sum, byte) => sum + !byte, 0) <= bytes.length / 2;
 // For a tool with the text box "input" and an "Open file" field. run() gets the text of a chosen file as `input`, whatever
 // its encoding is, and the result says when characters were lost or the encoding was only assumed. A picture, a PDF or
 // an archive is no text, also when its name says so.
 export const withFileText = run => async (values, ...rest) => {
   const file = values.files?.[0];
   if (!file) return run(values, ...rest);
-  if (file.size && !(await readTypes(file)).includes('txt')) throw new Error(`${file.name} is not a text file.`);
-  const found = decodeNamed(new Uint8Array(await file.arrayBuffer())), note = encodingNote(found);
+  const types = file.size ? await readTypes(file) : ['txt'], bytes = new Uint8Array(await file.arrayBuffer());
+  if (!types.includes('txt') && (types.length || !hasStrayZeros(bytes))) throw new Error(`${file.name} is not a text file.`);
+  const found = decodeNamed(bytes), note = encodingNote(found);
   const result = await run({ ...values, input: found.text }, ...rest);
   return note ? { ...(typeof result === 'string' ? { text: result } : result), notes: [note, result.notes ?? []].flat() } : result;
 };

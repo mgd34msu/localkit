@@ -56,6 +56,25 @@ export const checks = [{
     assert.match(await read(Buffer.from('\n\0\nNew', 'latin1')), /New$/);
   },
 }, {
+  tool: 'encoding-detector', name: 'LK-002: a heading with single digits and zero bytes behind it, and codes beside zero bytes, are not read as UTF-16',
+  async run({ open }) {
+    const session = await open({ plainHttp: true }), detect = async (text) => (await session.runTool('encoding-detector', { files: { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from(text, 'latin1') } })).content;
+    const table = await detect(['Müller', ...'12345678901'].join('\0'));
+    assert.match(table, /Windows-1252 \(likely\)/);
+    assert.doesNotMatch(table, /UTF-16/);
+    for (const text of ['x1A0B0 \0', 'abc\t0\0', 'k=v\x000\0']) { const found = await detect(text); assert.doesNotMatch(found, /UTF-16/, text); assert.match(found, /UTF-8/, text); }
+  },
+}, {
+  tool: 'csv-to-json', name: 'rest-53 009: a picture or a PDF is not read as a table, and a table with a zero byte or in UTF-16 is',
+  async run({ open }) {
+    const session = await open({ plainHttp: true }), run = (name, buffer) => session.runTool('csv-to-json', { files: { name, mimeType: 'text/csv', buffer } });
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    assert.match((await run('renamed.csv', png)).error, /renamed\.csv is not a text file\./);
+    assert.match((await run('contract.pdf', Buffer.from('%PDF-1.3\n1 0 obj\n<< >>\nendobj\n'))).error, /contract\.pdf is not a text file\./);
+    assert.match((await run('zero.csv', Buffer.from('a,b\n1,\0\n'))).text, /"a": "?1/);
+    assert.match((await run('wide.csv', Buffer.from('a,b\n1,2\n', 'utf16le'))).text, /"b": "?2/);
+  },
+}, {
   tool: 'text-suite', name: 'recheck text: a line break at the end begins no further line in the numbers of Text Studio',
   async run({ open }) {
     const session = await open({ plainHttp: true }), page = await session.openTool('text-suite');
