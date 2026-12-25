@@ -113,11 +113,31 @@ checks.push({
   name: 'the links are those that Markdown Preview shows below the settings',
   async run({ open }) {
     const session = await open({ plainHttp: true });
-    for (const input of ['---\nNote: we meet on Friday,\nsee [agenda](https://a.example/).\nBring a pen.\n---\n[b](https://c.example/)', '---\n{"url":"https://no.com"}\n---\n[a](https://b.example/)']) {
+    for (const input of ['---\nNote: we meet on Friday,\nsee [agenda](https://a.example/).\nBring a pen.\n---\n[b](https://c.example/)', '---\n{"url":"https://no.com"}\n---\n[a](https://b.example/)',
+      ...['- https://no.com', 'my title: https://no.com', 'last updated: 2026-01-05\nurl: https://no.com', '$schema: https://no.com', '  url: https://no.com', 'title:https://no.com', '@id: https://no.com', '? url\n: https://no.com'].map((settings) => `---\n${settings}\n---\n[a](https://b.example/)`)]) {
       const { files } = await session.runTool('markdown-preview', { input });
       const shown = Array.from(files[0].bytes.toString().matchAll(/<a [^>]*href="([^"]*)"/g), ([, url]) => url);
       assert.ok(shown.length);
       assert.deepEqual((await session.runTool('markdown-link-extractor', { input })).text.trim().split('\n').map((line) => line.split('\t')[1]), shown, input);
+    }
+  },
+});
+
+checks.push({
+  tool: 'markdown-frontmatter',
+  name: 'new settings stand inside of the block, also when it ends with dots, is indented or has a setting in the long form',
+  async run({ open }) {
+    const session = await open({ plainHttp: true });
+    const day = await session.page.evaluate(() => new Date().toLocaleDateString('sv'));
+    for (const [block, end, expected] of [
+      ['title: A\ndraft: true', '...', 'title: B\ndraft: true\nauthor: Ann'],
+      ['? title\n: A\ndraft: true', '---', 'title: B\ndraft: true\nauthor: Ann'],
+      ['  title: A\n  draft: true', '---', '  title: B\n  draft: true\n  author: Ann'],
+    ]) {
+      const { text } = await session.runTool('markdown-frontmatter', { input: `---\n${block}\n${end}\n\n# Hello`, mode: 'Set frontmatter', title: 'B', author: 'Ann' });
+      assert.equal(text, `---\n${expected}\n${/^ */.exec(expected)[0]}date: ${day}\n---\n\n# Hello`);
+      const html = (await session.runTool('markdown-to-html', { input: text })).text;
+      assert.match(html, /^\s*<h1[^>]*>Hello<\/h1>\s*$/);
     }
   },
 });

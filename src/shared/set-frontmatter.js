@@ -10,12 +10,14 @@ export async function setFrontmatter(source, changes, missing = {}) {
   const head = data ? source.slice(0, source.length - body.length) : '';
   const block = head.replace(/^[^\n]*\n/, '').replace(/^(?:---|\.\.\.)[\t ]*(?:\r?\n|$)(?![\s\S])/m, '');
   const eol = /\r\n/.test(head) ? '\r\n' : '\n';
+  // Every setting has to begin in the same column as the first one.
+  const column = /^ *(?=[^\s#])/m.exec(block)?.[0] ?? '', inColumn = text => text.replace(/^(?=.)/gm, column);
   const written = async values => Object.keys(values).length ? (await writeYAML(values)).replaceAll('\n', eol) : '';
   const wrap = async (settings, names) => {
     const added = Object.fromEntries(Object.entries({ ...missing, ...changes }).filter(([name]) => !names.has(name)));
     // Title, author and tags stand in front of the date.
     const order = [...Object.keys(changes), ...Object.keys(missing)].filter(name => name in added);
-    return `---${eol}${settings && !settings.endsWith('\n') ? settings + eol : settings}${await written(Object.fromEntries(order.map(name => [name, added[name]])))}---${eol}${body}`;
+    return `---${eol}${settings && !settings.endsWith('\n') ? settings + eol : settings}${inColumn(await written(Object.fromEntries(order.map(name => [name, added[name]]))))}---${eol}${body}`;
   };
   if (!block.trim()) return { text: await wrap('', new Set()), left: '' };
   const { parseDocument, isMap } = await import('yaml');
@@ -39,16 +41,16 @@ export async function setFrontmatter(source, changes, missing = {}) {
       // "? title" and ": A" below it are the long form of "title: A".
       const long = /\?[\t ]+$/.exec(block.slice(0, pair.key.range[0]))?.[0].length ?? 0;
       const start = pair.key.range[0] - long, end = pair.value?.range?.[1] ?? pair.key.range[1] + /^[\t ]*:?/.exec(block.slice(pair.key.range[1]))[0].length;
-      const old = block.slice(start, end), text = (await written({ [name]: changes[name] })).trimEnd();
+      const old = block.slice(start, end), text = inColumn(await written({ [name]: changes[name] })).trim();
       // A list or a value of several lines cannot stand in front of a comment on the same line.
       const behind = old.endsWith('\n') ? '' : /^[\t ]*#[^\r\n]*/.exec(settings.slice(end))?.[0];
-      settings = settings.slice(0, start) + (behind && text.includes('\n') ? behind.trim() + eol : '') + text + (/\n$/.test(old) ? eol : '') + settings.slice(behind && text.includes('\n') ? end + behind.length : end);
+      settings = settings.slice(0, start) + (behind && text.includes('\n') ? behind.trim() + eol + column : '') + text + (/\n$/.test(old) ? eol : '') + settings.slice(behind && text.includes('\n') ? end + behind.length : end);
     }
     const result = await wrap(settings, names);
     // An anchor in an old value may be used further down. Then the block is written anew from its values.
     if (await reads(settings, Object.keys(changes).filter(name => names.has(name)))) return { text: result, left: '' };
     const values = document.toJS({ maxAliasCount: 1000 });
-    return { text: await wrap(await written({ ...values, ...changes }), new Set([...names, ...Object.keys(changes)])), left: '' };
+    return { text: await wrap(inColumn(await written({ ...values, ...changes })), new Set([...names, ...Object.keys(changes)])), left: '' };
   }
   // A block with mistakes is taken apart at its keys, and the settings that can be read stay.
   const parts = block.split(/^(?=#|[^\s#-][^\n]*?:(?:\s|$))/m), kept = [], left = [], names = new Set();

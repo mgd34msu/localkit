@@ -192,6 +192,16 @@ test('links are read from the text below the settings that Markdown Preview leav
   assert.match(none.note, /have a mistake on line 3\..* No links were found\.$/);
 });
 
+test('new settings begin in the column of those that are there', async () => {
+  const set = async (block, end = '---') => (await run('markdown-frontmatter', { input: `---\n${block}\n${end}\nbody`, mode: 'Set frontmatter', title: 'B', author: 'Ann', tags: 'p, q' })).replace(/date: \d{4}-\d\d-\d\d(?=\n)/, 'date: TODAY');
+  assert.equal(await set('  title: A\n  draft: true'), '---\n  title: B\n  draft: true\n  author: Ann\n  tags:\n    - p\n    - q\n  date: TODAY\n---\nbody');
+  assert.equal(await set('# mine\n    ? title\n    : A\n    tags: [x] # short\n    # n\n    n: 0x1F', '...'), '---\n# mine\n    title: B\n    # short\n    tags:\n      - p\n      - q\n    # n\n    n: 0x1F\n    author: Ann\n    date: TODAY\n---\nbody');
+  // The settings can be read again, all of them.
+  const { splitFrontmatter } = await import('../../src/shared/frontmatter.js');
+  const [data, body] = await splitFrontmatter(await set('  title: A\n  # c\n\n  tags:\n    - x\n  z: 1'));
+  assert.deepEqual([Object.keys(data), data.title, data.tags, body], [['title', 'tags', 'z', 'author', 'date'], 'B', ['p', 'q'], 'body']);
+});
+
 test('NATO code words are read with signs between them, and digits as they are spoken', async () => {
   const read = (input) => run('nato-phonetic', { mode: 'NATO to text', input });
   const cases = {
