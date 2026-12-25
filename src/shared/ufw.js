@@ -128,7 +128,8 @@ function longForm(head, what, proto, rest) {
 function writeName(rule) {
   const from = bodyStart(rule), [name, ...rest] = rule.slice(from);
   if (!from || !name || keyword.test(name) || /^\d[\d,:]*(?:\/|$)/.test(name) || !rest.length && !rule.slice(0, from).includes('on')) return rule;
-  const [, plain, proto] = /^([^]*?)(?:\/(tcp|udp))?$/.exec(name);
+  const fault = placeFault(name), [, plain, proto] = /^([^]*?)(?:\/(tcp|udp))?$/.exec(name);
+  if (fault) throw new Error(fault);
   if (!proto && !service.test(name) && /^[a-z\d][a-z\d-]*$/.test(name)) throw new Error(`Write "to any port ${name}" at the end if ${name} is a service, or "to any app ${name}" if it is an application.`);
   return longForm(rule.slice(0, from), [proto || service.test(name) ? 'port' : 'app', plain], proto, rest);
 }
@@ -155,15 +156,20 @@ function readPlace(value) {
   return mask?.includes('.') ? readIPv4(host) && readIPv4(mask) : mask === undefined ? readAddress(host) : readCidr(value);
 }
 const isPlace = value => { try { return Boolean(readPlace(value)); } catch { return false; } };
-// An address and the port that was typed behind it, as in 192.168.1.10:22 and [fd00::1]:22/tcp, or null.
+// An address and the port that was typed behind it, as in 192.168.1.10:22 and [fd00::1]:22/tcp, or null. `fault` says why ufw
+// would take one of them in no rule. Several ports get the protocol that they need.
 function placeAndPort(typed) {
-  const [, place, ports, proto] = /^(\d+(?:\.\d+){3}(?:\/[\d.]+)?|\[[^\]]*\]):(\d[\d:,-]*)(?:\/(tcp|udp))?$/i.exec(typed) ?? [], host = place?.replace(/^\[|\]$/g, '');
-  return host && isPlace(host) ? { host, port: `port ${portText(ports)}`, proto: proto ? ` proto ${proto.toLowerCase()}` : '' } : null;
+  const [, place, list, end] = /^(\d+(?:\.\d+)+(?:\/[\d.]+)?|\[[^\]]*\]):(\d[\d:,-]*)(?:\/(tcp|udp))?$/i.exec(typed) ?? [], host = place?.replace(/^\[|\]$/g, '');
+  if (!host) return null;
+  const ports = portText(list), proto = end?.toLowerCase() ?? (/[,:]/.test(ports) ? 'tcp' : '');
+  let fault = portFault(ports, proto);
+  try { readPlace(host); } catch (error) { fault = error.message; }
+  return { host, fault, port: `port ${ports}`, proto: proto && ` proto ${proto}` };
 }
 // Why one word that looks like an address is none, or how to write it, or '' for another word.
 function placeFault(word) {
   const both = placeAndPort(word), bare = word.replace(/^\[([^\]]*)\]$/, '$1');
-  if (both) return `${shown(word)} is an address with a port. Write "from ${both.host} to any ${both.port}${both.proto}" for requests from this address, or "to ${both.host} ${both.port}${both.proto}" for requests to it.`;
+  if (both) return both.fault || `${shown(word)} is an address with a port. Write "from ${both.host} to any ${both.port}${both.proto}" for requests from this address, or "to ${both.host} ${both.port}${both.proto}" for requests to it.`;
   if (/^\d+(?::\d+){2,}$/.test(word) && !isPlace(word)) return `${shown(word)} is not a port or range. Enter numbers from 1 to 65535, such as 443 or 6000:6007.`;
   if (/^[\w-]+(?:\.[\w-]+)+:\d+$/.test(word) && !/^[\d.:]+$/.test(word)) return 'ufw takes no host names. Write the address, as in "from 192.168.1.10 to any port 22".';
   if (!/^(?:\d+(?:\.\d+)+|[\da-f]*(?::[\da-f]*){2,}(?:\d*(?:\.\d+){3})?)(?:\/[\d.]+)?$/i.test(bare)) return '';
@@ -230,7 +236,7 @@ export function ufwFault(rule) {
     if (word === 'proto' && !protocols.includes(value)) return `${shown(value)} is not a protocol that ufw knows. Write tcp or udp.`;
     if ((word === 'from' || word === 'to') && value !== 'any') {
       const both = placeAndPort(value);
-      if (both) return `${shown(value)} is an address with a port. Write "${word} ${both.host}${word === 'from' ? ' to any' : ''} ${both.port}${both.proto}".`;
+      if (both) return both.fault || `${shown(value)} is an address with a port. Write "${word} ${both.host}${word === 'from' ? ' to any' : ''} ${both.port}${both.proto}".`;
       try { versions.add(readPlace(value).version); } catch (error) { return error.message; }
       if (value.includes('%')) return `ufw takes no interface name behind the address. Leave out ${value.slice(value.indexOf('%'))}.`;
     }
