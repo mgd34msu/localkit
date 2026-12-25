@@ -1,6 +1,7 @@
 // Opens picture files for the Studios and widgets, including formats that createImageBitmap() cannot read.
 
 import { isMissingPart } from './loading.js';
+import { decodeFile } from './decode.js';
 
 // For file inputs: the formats that pictureOf() opens, JPEG XL where the browser reads it. (`image/*` would
 // also offer PSD, RAW and others.)
@@ -92,13 +93,9 @@ async function throughElement(blob, size) {
   } finally { URL.revokeObjectURL(url); }
 }
 
-// Reads an SVG file as text in the encoding that it names.
-export function decodedSVG(bytes) {
-  const mark = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : '';
-  const named = String.fromCharCode(...bytes.subarray(0, 200)).match(/^\s*<\?xml[^>]*\bencoding\s*=\s*["']([\w.:-]+)["']/i)?.[1];
-  try { return new TextDecoder(mark || (/^utf-?16/i.test(named || '') ? 'utf-8' : named) || 'utf-8').decode(bytes); }
-  catch { return new TextDecoder().decode(bytes); }
-}
+// Reads an SVG file as text in the encoding that it names. The text says nothing about an encoding any more: a browser that
+// gets it as UTF-8 and reads the old name would show other letters.
+export const decodedSVG = bytes => decodeFile(bytes).replace(/^(\s*<\?xml[^>]*?)\s+encoding\s*=\s*(?:"[^"]*"|'[^']*')/, '$1');
 export const svgText = async file => decodedSVG(new Uint8Array(await file.arrayBuffer()));
 // The browser runs no scripts and loads nothing from outside for a drawing shown as an image.
 async function drawing(file, side) {

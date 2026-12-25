@@ -17,19 +17,93 @@
 import { missingNote, pdfText } from './pdf-text.js';
 import { characters } from './words.js';
 
+let library;
 const load = async () => {
+  if (library) return library;
   const lib = await import('pdf-lib');
-  readLowercaseNames(lib.PDFName);
-  return lib;
+  if (!library) { readLowercaseNames(lib.PDFName); readWholeStreams(lib); keepNameTexts(lib.PDFName); }
+  return (library = lib);
 };
 // Names can hold any byte as two hexadecimal digits. pdf-lib knows only capital ones, so /F#c4 became another name, and
 // the page did not find its font any more.
-let namesRead = false;
 function readLowercaseNames(PDFName) {
-  if (namesRead) return;
-  namesRead = true;
   const { of } = PDFName;
   PDFName.of = name => of(name.replace(/#[\da-f]{2}/gi, code => code.toUpperCase()));
+}
+// There is one object for each name, and copying a page asks for the text of the same few names again and again.
+function keepNameTexts({ prototype }) {
+  const { decodeText } = prototype, texts = new WeakMap();
+  prototype.decodeText = function () {
+    let text = texts.get(this);
+    if (text === undefined) texts.set(this, (text = decodeText.call(this)));
+    return text;
+  };
+}
+// The dictionary of a stream says how long it is, often through another object that stands behind it. pdf-lib then looked for
+// the next "endstream" and took a line break before it for a separator. If the data ended with such a byte, it was cut off.
+// Data that holds the word "stream" itself, such as the text of a page, even took the next object with it.
+const lateLengths = new WeakMap(); // streams of a document whose length was not known yet when they were read
+function readWholeStreams({ PDFName, PDFNumber, PDFObjectParser, PDFRawStream, PDFRef }) {
+  const { prototype } = PDFObjectParser, { parseDict, parseDictOrStream, findEndOfStreamFallback } = prototype, key = PDFName.of('Length');
+  prototype.parseDict = function () { return (this.lastDict = parseDict.call(this)); };
+  prototype.findEndOfStreamFallback = function (from) {
+    const ref = this.lastDict?.get(key), start = this.bytes.offset(), { bytes } = this.bytes;
+    if (ref instanceof PDFRef) {
+      const held = this.context.lookup(ref), length = held instanceof PDFNumber ? held.asNumber() : (this.bytes.lengths ??= storedNumbers(bytes)).get(ref.objectNumber);
+      if (length === undefined) this.late = { ref, start, bytes };
+      const next = streamEnd(bytes, start + length);
+      if (next) { this.bytes.moveTo(next); return start + length; }
+    }
+    return findEndOfStreamFallback.call(this, from);
+  };
+  prototype.parseDictOrStream = function () {
+    const found = parseDictOrStream.call(this), { late } = this;
+    this.late = undefined;
+    if (late && found instanceof PDFRawStream) {
+      if (!lateLengths.has(this.context)) lateLengths.set(this.context, []);
+      lateLengths.get(this.context).push({ ...late, stream: found });
+    }
+    return found;
+  };
+}
+// The length can be stored in an object stream, which is read later.
+function setLateLengths(context) {
+  for (const { ref, start, bytes, stream } of lateLengths.get(context) || []) {
+    const end = start + context.lookup(ref)?.asNumber?.();
+    if (streamEnd(bytes, end)) stream.contents = bytes.slice(start, end);
+  }
+  lateLengths.delete(context);
+}
+const isBlank = byte => byte === 32 || byte === 10 || byte === 13 || byte === 9 || byte === 12 || byte === 0;
+const isDigit = byte => byte >= 48 && byte <= 57;
+const wordAt = (bytes, at, word) => { for (let i = 0; i < word.length; i++) if (bytes[at + i] !== word.charCodeAt(i)) return false; return true; };
+// The place behind the word "endstream" if data can end here, or 0.
+function streamEnd(bytes, at) {
+  if (!(at >= 0 && at < bytes.length)) return 0;
+  while (isBlank(bytes[at])) at++;
+  return wordAt(bytes, at, 'endstream') ? at + 9 : 0;
+}
+// The objects of a file that are only a number, by the number of the object. Of several versions the last one counts.
+function storedNumbers(bytes) {
+  const found = new Map();
+  for (let i = bytes.indexOf(106); i >= 0; i = bytes.indexOf(106, i + 1)) { // the j of "12 0 obj 345 endobj"
+    if (bytes[i - 1] !== 98 || bytes[i - 2] !== 111 || !isBlank(bytes[i - 3])) continue;
+    let at = i + 1, value = 0, from = i - 3;
+    while (isBlank(bytes[at])) at++;
+    const first = at;
+    for (; isDigit(bytes[at]); at++) value = value * 10 + bytes[at] - 48;
+    if (at === first) continue;
+    while (isBlank(bytes[at])) at++;
+    if (!wordAt(bytes, at, 'endobj')) continue;
+    while (isBlank(bytes[from])) from--;
+    while (isDigit(bytes[from])) from--;
+    if (!isBlank(bytes[from])) continue;
+    while (isBlank(bytes[from])) from--;
+    let number = 0;
+    for (let unit = 1; isDigit(bytes[from]); unit *= 10) number += (bytes[from--] - 48) * unit;
+    found.set(number, value);
+  }
+  return found;
 }
 
 // ---- Opening ----
@@ -46,6 +120,7 @@ export async function openPdf(bytes) {
   try { document = await lib.PDFDocument.load(data, { updateMetadata: false }); }
   catch (error) { throw stated('Encrypt') ? new lib.EncryptedPDFError() : error; }
   const { context } = document;
+  setLateLengths(context);
   if (context.lookup(stated('Encrypt'))) throw new lib.EncryptedPDFError();
   for (const name of ['Info', 'ID']) context.trailerInfo[name] ||= stated(name);
   return document;
@@ -325,6 +400,25 @@ class Source {
     };
     return (this.bookmarkTree = read(this.raw(this.dict(this.raw(this.catalog, 'Outlines')), 'First'), 0));
   }
+  // The bookmarks that can matter for these pages, with those above them: { kids, left }. kids(bookmark) are the ones below
+  // it, or the ones at the top without an argument. `left` is the number of all others, which lead only to other pages.
+  bookmarksFor(pages) {
+    if (!this.bookmarkPlaces) {
+      const byPage = new Map(), places = new Map();
+      const visit = (list, above) => { for (const item of list) {
+        places.set(item, { above, order: places.size });
+        if (item.page !== null) { if (byPage.has(item.page)) byPage.get(item.page).push(item); else byPage.set(item.page, [item]); }
+        visit(item.kids, item);
+      } };
+      visit(this.bookmarks);
+      this.bookmarkPlaces = { byPage, places };
+    }
+    const { byPage, places } = this.bookmarkPlaces, wanted = new Set(), below = new Map();
+    for (const page of [undefined, ...pages]) for (const item of byPage.get(page) || []) for (let step = item; step && !wanted.has(step); step = places.get(step).above) wanted.add(step);
+    const listed = [...wanted].sort((a, b) => places.get(a).order - places.get(b).order);
+    for (const item of listed) { const { above } = places.get(item); if (below.has(above)) below.get(above).push(item); else below.set(above, [item]); }
+    return { kids: item => below.get(item) || [], left: places.size - wanted.size };
+  }
 
   // References to what a page draws: its content streams, and the list of them if it is an object of its own.
   contents(index) {
@@ -491,11 +585,12 @@ class Copier {
   }
   // `set` tells which copies of pages, notes and fields a reference to one of them means.
   copy(value, set) {
-    const { PDFRef, PDFDict, PDFArray, PDFStream, PDFNull } = this.source;
+    const { PDFRef, PDFDict, PDFArray, PDFStream, PDFRawStream, PDFNull } = this.source;
     if (value === undefined || value === PDFNull) return PDFNull;
     if (value instanceof PDFRef) return this.reference(value, set);
     if (value instanceof PDFStream) {
-      const made = value.clone(this.job.context);
+      // Nothing changes the bytes of a stream in place, so all copies of a font or picture can share them.
+      const made = value instanceof PDFRawStream ? PDFRawStream.of(PDFDict.withContext(this.job.context), value.contents) : value.clone(this.job.context);
       this.fill(made.dict, value.dict, set);
       return made;
     }
@@ -1166,11 +1261,12 @@ function mergeBookmarks(job, copiers, catalog) {
   const top = [];
   for (const copier of copiers) {
     const { source } = copier;
-    const set = copier.sets[0];
+    const set = copier.sets[0], near = source.bookmarksFor([...copier.sets.flatMap(({ pages }) => [...pages.keys()]), ...copier.placed.keys()]);
+    job.report.bookmarks += near.left;
     const read = list => {
       const found = [];
-      for (const { dict, dest, action, page, had, kids: below } of list) {
-        const kids = below.length ? read(below) : below;
+      for (const bookmark of list) {
+        const { dict, dest, action, page, had } = bookmark, kids = read(near.kids(bookmark));
         const gone = page === null || (page !== undefined && !copier.page(page, set));
         const target = gone ? null : dest ? copier.destination(dest, set) : action ? copier.action(action, set) : undefined;
         if (!kids.length && (target === null || (target === undefined && had))) { job.report.bookmarks++; continue; }
@@ -1178,7 +1274,7 @@ function mergeBookmarks(job, copiers, catalog) {
       }
       return found;
     };
-    top.push(...read(source.bookmarks));
+    top.push(...read(near.kids()));
   }
   if (!top.length) return;
   const { PDFName, PDFNumber } = top[0].source;

@@ -2,6 +2,7 @@ import { CURRENCIES, text, field, number, files, choice, color, toggle, tool, do
 import { decimalUnits, fromUnits, readAmounts, sumDecimals, tidyNumber, toDecimal } from '../shared/numbers.js';
 import { withFileText } from '../shared/decode.js';
 import { fileName } from '../shared/words.js';
+import { frontmatterNote } from '../shared/frontmatter.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let beginning, breather, expandTabs, lineHeight, pdfText, splitLines;
@@ -14,6 +15,8 @@ let csvTable, documentBlocks, ENTRIES, entryValue, moneyText, moneyUnits, plainM
 const needInvoice = async () => { ({ csvTable, documentBlocks, ENTRIES, entryValue, moneyText, moneyUnits, plainMoney, readItemList } = await import('../shared/invoice.js')); };
 let showMarkdown;
 const needRender = async () => { ({ showMarkdown } = await import('../shared/render.js')); };
+let openZip;
+const needZip = async () => { ({ openZip } = await import('../shared/zip.js')); };
 
 export const tools = {};
 // A number for a document. It is a text field, because browsers drop the comma of 8,1 from a number field.
@@ -801,20 +804,21 @@ const documentTypes = {
 for (const [id, [format, mime]] of Object.entries(documentTypes)) {
   const office = format === 'DOCX' || format === 'PPTX';
   tools[id] = tool(`Convert local ${format} content to a paginated PDF.`, [...(office ? [] : [text('input', format)]), files(mime, false, 'Open ' + format + ' file'), paper, field('title', 'Document title (optional)'), ...brandFields], (office ? run => run : withFileText)(async ({ input, files, paper, title, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
-    await Promise.all([needWordLists(), needRender()]);
+    await Promise.all([needWordLists(), needRender(), ...(office ? [needZip()] : [])]);
     let blocks, note;
     const file = files[0], left = { pictures: 0, nameless: 0, hidden: 0 };
     if (format === 'DOCX') {
       const { default: mammoth } = await import('mammoth/mammoth.browser.js');
       const { bytes, failed } = await numberWordLists(requireFile(files, 'DOCX'));
-      const content = await mammoth.convertToHtml({ arrayBuffer: bytes }, { transformDocument: markTypewriter, styleMap: [`p[style-name='${typewriter}'] => pre:separator('\\n')`, ...headings, ...deepLists] });
+      const content = await mammoth.convertToHtml({ arrayBuffer: bytes }, { transformDocument: markTypewriter, styleMap: [`p[style-name='${typewriter}'] => pre:separator('\\n')`, ...headings, ...deepLists] })
+        // mammoth answers files of other kinds with advice for programmers.
+        .catch(async error => { await (await openZip(file, { kind: 'a Word document (.docx)' })).close(); throw error; });
       blocks = htmlBlocks(content.value, { spaces: true });
       note = 'This export preserves document content and basic structure. Complex Word layout may change.' + (failed ? ' The list numbers in this file could not be read, so every list is counted from 1.' : '');
     } else if (format === 'PPTX') {
-      const { ZipReader, BlobReader, TextWriter } = await import('@zip.js/zip.js');
-      const reader = new ZipReader(new BlobReader(requireFile(files, 'PPTX')));
+      const zip = await openZip(requireFile(files, 'PPTX'), { kind: 'a PowerPoint file (.pptx)' }), { TextWriter } = await import('@zip.js/zip.js');
       try {
-        const slides = await slideOrder(await reader.getEntries(), entry => entry.getData(new TextWriter(), { useWebWorkers: false }));
+        const slides = await slideOrder(zip.entries, entry => entry.getData(new TextWriter(), { useWebWorkers: false }));
         blocks = [];
         for (const [i, slide] of slides.entries()) {
           if (i > 0) blocks.push({ type: 'page' });
@@ -822,13 +826,14 @@ for (const [id, [format, mime]] of Object.entries(documentTypes)) {
           const content = [...xml.getElementsByTagNameNS(drawing, 'p')].map(slideText).filter(Boolean);
           blocks.push({ type: 'heading', text: content[0]?.trim() || 'Slide ' + (i + 1) }, ...content.slice(1).map(text => ({ text, tabs: true })));
         }
-      } finally { await reader.close(); }
+      } finally { await zip.close(); }
       note = 'This export preserves slide order and text using a simple layout. Artwork and presentation effects require a desktop presentation app.';
     } else {
       if (!input.trim()) throw new Error('Enter content or choose a file.');
       blocks = format === 'Text' ? [{ text: input, ...(usesColumns(input) ? { type: 'code' } : {}) }] : htmlBlocks(format === 'Markdown' ? await showMarkdown(input) : input, { left });
       const { pictures, nameless, hidden } = left, one = pictures === 1;
-      note = [format === 'HTML' && 'This export uses the document structure and supported embedded images. Stylesheets and scripts are excluded.',
+      note = [format === 'Markdown' && await frontmatterNote(input),
+        format === 'HTML' && 'This export uses the document structure and supported embedded images. Stylesheets and scripts are excluded.',
         pictures && `${one ? '1 picture is' : pictures + ' pictures are'} only linked and not part of the file. ${nameless === pictures ? `${one ? 'It has' : 'They have'} no description and ${one ? 'was' : 'were'} left out.` : `The PDF shows ${one ? 'its description' : 'their descriptions'} instead.${nameless ? ` ${nameless} without one ${nameless === 1 ? 'was' : 'were'} left out.` : ''}`}`,
         hidden && `${hidden === 1 ? '1 part' : hidden + ' parts'} that the page hides ${hidden === 1 ? 'was' : 'were'} left out.`].filter(Boolean).join(' ');
     }

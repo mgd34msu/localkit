@@ -8,6 +8,7 @@ const OWN_FONT = 'open a font file that has them together with the document and 
 // Files that come with TeX. Others, such as pictures, chapters and .bib files, come from the user.
 const FROM_TEX = /(\.(cls|sty|def|fd|clo|cfg|ldf|bst|bbx|cbx|lbx|tfm|lua|enc|pfb)|\.code\.tex)$/i;
 const greekOrCyrillic = character => /[\p{Script=Greek}\p{Script=Cyrillic}]/u.test(character);
+const LOST = '\ufffd'; // stands for bytes that are no character in the encoding of a file
 const codePoint = code => 'U+' + code.toString(16).toUpperCase().padStart(4, '0');
 
 // Files of a dropped folder keep their paths, so that \input{chapters/one} finds them.
@@ -58,7 +59,11 @@ export async function texSources(files, engine) {
     if (!bytes.includes(0) && states(new TextDecoder().decode(bytes))) { stated = true; break; }
   }
   for (const { file, bytes, text } of other) contents.set(file, stated ? bytes : text);
-  const read = stated ? [] : other.map(({ file, label }) => `${nameIn(pathOf(file))} is not in UTF-8 and was read as ${label}.`);
+  const read = stated ? [] : other.flatMap(({ file, encoding, label, lost }) => {
+    const name = nameIn(pathOf(file)), one = lost === 1;
+    return [encoding !== 'utf-8' && `${name} is not in UTF-8 and was read as ${label}.`,
+      lost && `${name} has ${one ? 'a place that is not' : `${lost} places that are not`} ${label}. ${one ? 'It was' : 'They were'} read as ${LOST}. Correct ${one ? 'it' : 'them'} in the file and save it as UTF-8.`];
+  }).filter(Boolean);
   return { contents, note: read.join(' ') };
 }
 
@@ -103,6 +108,7 @@ export function explainTeXError(log, { packages = 'Automatic' } = {}) {
   const unicode = text.match(/Error: Unicode character [^\n]*?\(U\+([0-9A-F]+)\)/);
   if (unicode) {
     const code = parseInt(unicode[1], 16), character = String.fromCodePoint(code);
+    if (character === LOST) return `The document has a ${LOST} where a character could not be read, and TeX cannot set that sign. Correct the place in the .tex file.`;
     return `pdfLaTeX cannot set the character ${character} (${codePoint(code)}). Choose XeLaTeX or LuaLaTeX and ${greekOrCyrillic(character) ? LIBERTINE : OWN_FONT}.${collection}`;
   }
   if (/Encoding file `(t2[abc]|x2|lgr)enc\.def' not found/i.test(text)) return `pdfLaTeX has no Cyrillic or Greek fonts here. Remove the fontenc line, choose XeLaTeX or LuaLaTeX and ${LIBERTINE}.${collection}`;
@@ -165,8 +171,13 @@ function missingCharacterNote(log, { packages = 'Automatic' } = {}) {
   const codes = new Set(), text = unwrap(log);
   for (const [, code] of text.matchAll(/Missing character: There is no [^\n]*?\(U\+([0-9A-F]+)\)/g)) codes.add(parseInt(code, 16));
   // Zero width spaces and other marks without a shape are no loss.
+  const lost = codes.delete(LOST.codePointAt(0)) ? `The PDF leaves out ${LOST}, which stands where a character could not be read. Correct the place in the .tex file.` : '';
   const characters = [...codes].map(code => String.fromCodePoint(code)).filter(character => !/\p{Cf}/u.test(character));
+  if (lost) return [lost, characters.length && leftOutNote(characters, packages)].filter(Boolean).join(' ');
   if (!characters.length) return /Missing character: There is no \^\^/.test(text) ? 'The PDF leaves out characters that its font does not have. The log names them.' : '';
+  return leftOutNote(characters, packages);
+}
+function leftOutNote(characters, packages) {
   const shown = characters.slice(0, 20).join(' ') + (characters.length > 20 ? ' …' : '');
   const advice = characters.every(greekOrCyrillic) ? LIBERTINE : OWN_FONT;
   const collection = advice === LIBERTINE && (packages === 'Basic' || packages === 'Recommended') ? ' Set Package collection to Automatic.' : '';

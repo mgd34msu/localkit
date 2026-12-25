@@ -3,6 +3,7 @@ import { makeAutosaver } from './autosave.js';
 import { decodeText, encodeText, encodingNote } from './shared/decode.js';
 import { findEmails, findLinks, findNumbers } from './shared/extract.js';
 import { splitName } from './shared/file-names.js';
+import { frontmatterNote } from './shared/frontmatter.js';
 import { exportMarkdown, showMarkdown } from './shared/render.js';
 import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, outdentLines, selectedLines, textEdit } from './shared/text-editing.js';
@@ -690,9 +691,9 @@ export function mountTextStudio(host) {
     clearTimeout(previewTimer);
     const began = performance.now();
     try {
-      const run = ++previewRun, html = await showMarkdown(editor.value);
+      const run = ++previewRun, [html, note] = await Promise.all([showMarkdown(editor.value), frontmatterNote(editor.value)]);
       if (run !== previewRun) return;
-      $('[data-preview-view]').innerHTML = html || '<p class="muted">Nothing to preview.</p>';
+      $('[data-preview-view]').innerHTML = (note && `<p class="result-note">${esc(note)}</p>`) + (html || '<p class="muted">Nothing to preview.</p>');
     } catch { $('[data-preview-view]').textContent = editor.value; }
     // The preview of a long text waits for a longer pause.
     previewDelay = Math.min(5000, Math.max(250, 2 * (performance.now() - began)));
@@ -892,6 +893,7 @@ export function mountTextStudio(host) {
       let html = `<pre>${esc(editor.value)}</pre>`;
       try {
         html = await exportMarkdown(editor.value);
+        note = await frontmatterNote(editor.value).then(text => text && ' ' + text);
       } catch { /* the plain text */ }
       blob = new Blob([`<!doctype html><html><head><meta charset="utf-8"><title>${esc(base)}</title></head><body>${html}</body></html>`], { type: 'text/html' });
     }

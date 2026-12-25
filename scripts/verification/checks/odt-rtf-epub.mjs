@@ -161,7 +161,7 @@ export const checks = [
       assert.match(result.content, /comment[^.]*hidden text/);
       assert.equal(await session.page.locator('#result img').count(), 0);
       const wrong = await session.runTool('odt-studio', { files: sheet('no.odt', 'not a zip') });
-      assert.equal(wrong.error, 'This is not an ODT file.');
+      assert.equal(wrong.error, '"no.odt" is not an ODT file.');
     },
   },
   {

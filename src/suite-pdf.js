@@ -13,7 +13,7 @@ import { canvasOf, drawSmooth, imageBlob, isOpaque } from './shared/canvas.js';
 import { loadProblem } from './shared/loading.js';
 import { pageStamps, paintText, prepareText, styleText, textFonts, textWidth, textWriter } from './shared/page-text.js';
 import { embedPicture, pictureForPDF } from './shared/pdf-image.js';
-import { viewPdf } from './shared/pdf-view.js';
+import { barcodeNote, undrawnBarcodes, viewPdf } from './shared/pdf-view.js';
 import { contentFormat, isPicture, pictureOf, PICTURES } from './shared/pictures.js';
 import { bindMenus, bindShortcuts, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
 import { fileName } from './shared/words.js';
@@ -846,6 +846,9 @@ export function mountPdfStudio(host) {
     }
     return viewPdf(data);
   };
+  // What the preview cannot show. `from`: the first page to look at.
+  const previewNote = async (doc, view, from = 0) => (doc.catalog.has(lib.PDFName.of('AcroForm'))
+    ? barcodeNote(await undrawnBarcodes(view, Array.from({ length: view.numPages - from }, (_, i) => from + i)), 'the preview') : '');
   const close = view => { view?.loadingTask.destroy().catch(() => {}); };
   // Shows a document in the preview. Its first `kept` pages are those that were shown before.
   const showSource = (view, kept = 0) => {
@@ -913,7 +916,7 @@ export function mountPdfStudio(host) {
     autosave.interrupt();
     const bytes = await saveDocument(doc);
     if (own !== opened) return false;
-    const view = await openPreview(doc, bytes);
+    const view = await openPreview(doc, bytes), missing = await previewNote(doc, view);
     if (own !== opened) { close(view); return false; }
     if (work().some((value, i) => value !== before[i])) {
       close(view);
@@ -933,7 +936,7 @@ export function mountPdfStudio(host) {
     selectedSet = new Set(order.length ? [0] : []);
     resetHistory();
     syncMetaInputs();
-    say(`Loaded ${name} — ${order.length} pages. ${note}`.trim());
+    say([`Loaded ${name} — ${order.length} pages.`, note, missing].filter(Boolean).join(' '));
     await refreshAll();
     autosave.flush();
     return true;
@@ -996,7 +999,7 @@ export function mountPdfStudio(host) {
         if (!extra) { refuse('it needs a password.'); return; }
         const sources = [main, extra.doc].flatMap(source => source.getPageIndices().map(index => ({ document: source, index })));
         const { document, report } = await assemblePdf(sources, { main });
-        const view = await openPreview(document, await saveDocument(document));
+        const view = await openPreview(document, await saveDocument(document)), missing = await previewNote(document, view, main.getPageCount());
         if (left || workDoc !== main) { close(view); if (!left) refuse('you changed the document in the meantime. Merge it again.'); return; }
         finishDrag();
         pushHistory('Merge PDF');
@@ -1005,7 +1008,7 @@ export function mountPdfStudio(host) {
         workDoc = document;
         order.push(...added.map(i => ({ src: base + i, rot: 0, crop: null })));
         annotations.push(...added.map(() => blankAnno()));
-        say(`Merged ${file.name} — now ${order.length} pages. ${assemblyNote(report)} ${extra.note}`.trim().replace(/ {2,}/g, ' '));
+        say(`Merged ${file.name} — now ${order.length} pages. ${assemblyNote(report)} ${extra.note} ${missing}`.trim().replace(/ {2,}/g, ' '));
         await refreshAll();
       } catch (error) { if (!left) say(loadProblem(error) || 'Could not merge that PDF. It is damaged or not a PDF file.'); }
     });

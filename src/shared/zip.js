@@ -7,8 +7,9 @@
 //   damage(error)          what is wrong with its data
 //   problem(entry, error)  the same as a sentence with the name of the entry
 // Throws a sentence with the name of the file when it is not a ZIP or its list of entries cannot be read. `cut` is
-// true on the error when the list is missing.
-export async function openZip(file) {
+// true on the error when the list is missing. `kind` is for documents that are ZIP files inside, such as 'an EPUB file':
+// the sentences then speak of that.
+export async function openZip(file, { kind = '' } = {}) {
   const zip = await import('@zip.js/zip.js');
   const reasons = { [zip.ERR_ENCRYPTED]: 'password needed', [zip.ERR_INVALID_PASSWORD]: 'wrong password', [zip.ERR_UNSUPPORTED_COMPRESSION]: 'this kind of compression cannot be read here', [zip.ERR_UNSUPPORTED_ENCRYPTION]: 'this kind of encryption cannot be read here' };
   const reason = error => reasons[error.message] || '';
@@ -30,11 +31,14 @@ export async function openZip(file) {
     const name = file.name ? `"${file.name}"` : 'This file', { message } = error;
     const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
     const isZip = head[0] === 0x50 && head[1] === 0x4b && head[2] < 9 && head[3] === head[2] + 1;
+    // Office programs put documents with a password into the container of the older formats.
+    const office = kind && head[0] === 0xd0 && head[1] === 0xcf && head[2] === 0x11 && head[3] === 0xe0;
     const cut = isZip && (message === zip.ERR_EOCDR_NOT_FOUND || file.size < 22);
     throw Object.assign(new Error(
       message === zip.ERR_SPLIT_ZIP_FILE ? `${name} is one part of a ZIP archive that was split into several files. Join the parts first.`
-        : cut ? `${name} is a ZIP archive that is cut off: the list of files at its end is missing.`
-        : message === zip.ERR_EOCDR_NOT_FOUND || file.size < 22 ? `${name} is not a ZIP archive.`
+        : cut ? `${name} is ${kind ? '' : 'a ZIP archive that is '}cut off: the list of ${kind ? 'its parts' : 'files'} at its end is missing.`
+        : office ? `${name} has a password or is in an older Office format. Open it in your Office program and save a copy in the current format without a password.`
+        : message === zip.ERR_EOCDR_NOT_FOUND || file.size < 22 ? `${name} is not ${kind || 'a ZIP archive'}.`
         : message === zip.ERR_ENCRYPTED_CENTRAL_DIRECTORY ? `The list of files in ${name} is encrypted, which cannot be read here.`
         : message === zip.ERR_AMBIGUOUS_ARCHIVE ? `${name} holds other data around the ZIP archive or more than one list of files, so it is not clear which files belong to it.`
         : `The list of files in ${name} is damaged and cannot be read.`), { cut });

@@ -2,10 +2,11 @@ import { files, text, field, number, choice, toggle, color, tool, download, byte
 import { imageOf, canvasOf, imageBlob, imageResult, imageCanvas } from './images.js';
 import { drawFiltered } from '../shared/canvas.js';
 import { brandFields, brandFrom, documentPDF } from './business.js';
-import { loadPdfjs, viewFiles } from '../shared/pdf-view.js';
+import { barcodeNote, loadPdfjs, undrawnBarcodes, viewFiles } from '../shared/pdf-view.js';
 import { UNSPACED, countWords, slug } from '../shared/words.js';
 import { once } from '../shared/once.js';
 import { isMissingPart } from '../shared/loading.js';
+import { frontmatterNote } from '../shared/frontmatter.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let compareTexts;
@@ -28,6 +29,8 @@ let eraseText;
 const needPdfErase = async () => { ({ eraseText } = await import('../shared/pdf-erase.js')); };
 let breather, pdfText, splitLines;
 const needPdfText = async () => { ({ breather, pdfText, splitLines } = await import('../shared/pdf-text.js')); };
+let openZip;
+const needZip = async () => { ({ openZip } = await import('../shared/zip.js')); };
 
 export const tools = {};
 const pdf = files('application/pdf,.pdf', false, 'Choose a PDF');
@@ -69,15 +72,20 @@ export async function pdfView(file, password) {
     }
   });
 }
-// The wanted scale, or a smaller one for a page that would make a larger picture than browsers can draw.
-async function scaleFor(document, index, wanted) {
-  const { width, height } = (await document.getPage(index + 1)).getViewport({ scale: 1 });
-  return Math.min(wanted, 16383 / Math.max(width, height), Math.sqrt(63.9e6 / (width * height)));
-}
 const reducedNote = list => list.length && `The ${list.length === 1 ? 'picture' : 'pictures'} ${onPages(list)} ${list.length === 1 ? 'shows' : 'show'} fewer details, because the ${list.length === 1 ? 'page is' : 'pages are'} very large.`;
+// Tells which pages were drawn smaller than wanted. scales: [page number, scale]
+function scaleNote(scales, wanted) {
+  const smaller = scales.filter(([, scale]) => scale < wanted), least = smaller.reduce((low, [, scale]) => Math.min(low, scale), wanted);
+  if (!smaller.length) return '';
+  // Two digits that count, and never more than the real scale.
+  const digits = 10 ** Math.max(2, 1 - Math.floor(Math.log10(least))), shown = Math.floor(least * digits) / digits;
+  const change = smaller.length === 1 ? `has the scale ${shown}` : smaller.every(([, scale]) => scale === least) ? `have the scale ${shown}` : `have scales from ${shown}`;
+  return `The ${smaller.length === 1 ? 'picture' : 'pictures'} ${onPages(smaller.map(([page]) => page))} ${change} instead of ${wanted}. Browsers cannot draw larger ones.`;
+}
+// Draws a page at this scale, or at a smaller one if browsers could not draw the picture. viewport.scale is the one used.
 export async function renderPage(document, index, scale = 1.25) {
-  const page = await document.getPage(index + 1);
-  const viewport = page.getViewport({ scale });
+  const page = await document.getPage(index + 1), { width, height } = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: Math.min(scale, 16383 / Math.max(width, height), Math.sqrt(63.9e6 / (width * height))) });
   const canvas = canvasOf(Math.ceil(viewport.width), Math.ceil(viewport.height));
   await page.render({ canvas, viewport }).promise;
   return { canvas, page, viewport };
@@ -96,10 +104,11 @@ async function documentText(document, indices, signal) {
   for (const index of indices) { signal?.throwIfAborted(); output.push(await getText(document, index)); }
   return output;
 }
+// Packs { name, blob } or { name, bytes }. To read a blob back takes far longer than to pack a page, so parts of a PDF come as bytes.
 async function zipOutputs(name, items) {
-  const { ZipWriter, BlobWriter, BlobReader } = await import('@zip.js/zip.js');
+  const { ZipWriter, BlobWriter, BlobReader, Uint8ArrayReader } = await import('@zip.js/zip.js');
   const writer = new ZipWriter(new BlobWriter('application/zip'));
-  for (const file of items) await writer.add(file.name, new BlobReader(file.blob), { useWebWorkers: false });
+  for (const file of items) await writer.add(file.name, file.bytes ? new Uint8ArrayReader(file.bytes) : new BlobReader(file.blob), { useWebWorkers: false });
   return download(name + '.zip', await writer.close());
 }
 const subset = (document, indices, options) => assemblePdf(indices.map(index => ({ document, index })), options);
@@ -183,10 +192,10 @@ tools['pdf-split'] = tool('Split a PDF by explicit page ranges or a fixed number
     await pause();
     const part = await subset(source, group, { part: true });
     reports.push(part.report);
-    results.push(pdfDownload(`${safeName(file)}-part-${i + 1}`, await part.document.save()));
+    results.push({ name: `${safeName(file)}-part-${i + 1}.pdf`, bytes: await part.document.save() });
   }
   const note = assemblyNote(reports);
-  return { stats: { Parts: results.length }, files: results.length === 1 ? results : [await zipOutputs('split', results)], ...(note ? { note } : {}) };
+  return { stats: { Parts: results.length }, files: [results.length === 1 ? download(results[0].name, results[0].bytes, 'application/pdf') : await zipOutputs('split', results)], ...(note ? { note } : {}) };
 }, press);
 const subsetOptions = {
   'pdf-extract': ['Save the selected pages as a new PDF.', pageField],
@@ -214,8 +223,10 @@ for (const [id, [description, extra]] of Object.entries(subsetOptions)) tools[id
 }, press);
 
 const numbers = (key, title, value, min = 0, max = 10000) => number(key, title, value, { min, max, step: 'any' });
-const positions = [numbers('x', 'Left (points)', 36), numbers('y', 'Top (points)', 36)];
-const rectangle = [...positions, numbers('width', 'Width (points)', 180, 1), numbers('height', 'Height (points)', 36, 1)];
+// A page can be 14,400 points long, and longer if it states a larger unit, so these have no upper limit.
+const points = (key, title, value, min = 0) => number(key, `${title} (points)`, value, { min, step: 'any' });
+const positions = [points('x', 'Left', 36), points('y', 'Top', 36)];
+const rectangle = [...positions, points('width', 'Width', 180, 1), points('height', 'Height', 36, 1)];
 const note = text('label', 'Text', 'LocalKit');
 const inkField = color('ink', 'Text color', '#202328');
 const sizeField = numbers('size', 'Font size (points)', 16, 4, 420);
@@ -488,22 +499,27 @@ for (const id of ['pdf-viewer', 'pdf-presentation', 'pdf-screenshot', 'pdf-to-im
     const view = await pictureView(file, values.password);
     try {
       const indices = pages(all ? values.pages : String(values.page), view.numPages);
-      const output = [];
+      const output = [], scales = [];
+      const said = async drawn => {
+        const note = [scaleNote(scales, values.scale), barcodeNote(await undrawnBarcodes(view, drawn))].filter(Boolean).join(' ');
+        return note ? { note } : {};
+      };
       for (const [order, index] of indices.entries()) {
         signal?.throwIfAborted();
         progress(`Rendering page ${order + 1} of ${indices.length}…`);
-        const { canvas } = await renderPage(view, index, values.scale);
-        if (slides) return { canvas, stats: { Page: index + 1, Pages: view.numPages }, presentation: { page: index + 1, pages: view.numPages } };
+        const { canvas, viewport } = await renderPage(view, index, values.scale);
+        scales.push([index + 1, viewport.scale]);
+        if (slides) return { ...await said([index]), canvas, stats: { Page: index + 1, Pages: view.numPages }, presentation: { page: index + 1, pages: view.numPages } };
         if (id === 'pdf-viewer') {
           const query = searchable(values.query);
           const matches = [];
           if (query) for (let i = 0; i < view.numPages; i++) { signal?.throwIfAborted(); if (searchable(await getText(view, i)).includes(query)) matches.push(i + 1); }
-          return { canvas, stats: { Page: index + 1, Pages: view.numPages, ...(query ? { 'Matching pages': matches.join(', ') || 'None' } : {}) } };
+          return { ...await said([index]), canvas, stats: { Page: index + 1, Pages: view.numPages, ...(query ? { 'Matching pages': matches.join(', ') || 'None' } : {}) } };
         }
         const rendered = await imageResult(canvas, `${safeName(file)}-page-${index + 1}`, values.format || format);
         output.push(rendered.files[0]);
       }
-      return { stats: { Pages: output.length }, files: output.length > 4 ? [await zipOutputs(safeName(file) + '-pages', output)] : output };
+      return { ...await said(indices), stats: { Pages: output.length }, files: output.length > 4 ? [await zipOutputs(safeName(file) + '-pages', output)] : output };
     } finally { await view.loadingTask.destroy(); }
   }, press);
 }
@@ -807,7 +823,9 @@ tools['pdf-compare'] = tool('Compare PDF pages side by side, overlaid, blinking,
         signal.addEventListener('abort', () => clearInterval(timer), { once: true });
       }
     }
-    return { canvas, stats, table: { headers: ['Page', 'Changed pixels'], rows } };
+    const shown = view => undrawnBarcodes(view, pages('', view.numPages));
+    const note = [barcodeNote(await shown(first), 'the original PDF'), barcodeNote(await shown(second), 'the comparison PDF')].filter(Boolean).join(' ');
+    return { canvas, stats, table: { headers: ['Page', 'Changed pixels'], rows }, ...(note ? { note } : {}) };
   } finally { await first.loadingTask.destroy(); await second?.loadingTask.destroy(); }
 }, press);
 tools['pdf-redact'] = tool('Permanently redact a rectangular region by rasterizing selected pages.', [pdf, password, pageField, ...rectangle, color('ink', 'Redaction color', '#000000')], async ({ files, password, pages: range, x, y, width, height, ink }, { progress, signal }) => {
@@ -825,9 +843,8 @@ tools['pdf-redact'] = tool('Permanently redact a rectangular region by rasterizi
     for (const i of selected) {
       signal?.throwIfAborted();
       progress(`Redacting page ${i + 1} of ${view.numPages}…`);
-      const scale = await scaleFor(view, i, 2);
+      const { canvas, viewport: { scale } } = await renderPage(view, i, 2);
       if (scale < 2) reduced.push(i + 1);
-      const { canvas } = await renderPage(view, i, scale);
       if (x + width > canvas.width / scale || y + height > canvas.height / scale) throw new Error(`The rectangle falls outside page ${i + 1}.`);
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = ink;
@@ -842,7 +859,7 @@ tools['pdf-redact'] = tool('Permanently redact a rectangular region by rasterizi
     const kept = [output.getTitle() && 'title', output.catalog.has(PDFName.of('Outlines')) && 'bookmarks'].filter(Boolean);
     return {
       ...await savePDF(output, safeName(file) + '-redacted'),
-      note: [`Rasterized ${counted(selected.size, 'page')}. ${counted(safePages, 'page was', 'pages were')} copied without redaction.`, kept.length && `The ${kept.join(' and ')} of the file ${kept.join() === 'title' ? 'stays' : 'stay'} readable.`, reducedNote(reduced), assemblyNote(report)].filter(Boolean).join(' '),
+      note: [`Rasterized ${counted(selected.size, 'page')}. ${counted(safePages, 'page was', 'pages were')} copied without redaction.`, kept.length && `The ${kept.join(' and ')} of the file ${kept.join() === 'title' ? 'stays' : 'stay'} readable.`, reducedNote(reduced), barcodeNote(await undrawnBarcodes(view, selected), 'the new file'), assemblyNote(report)].filter(Boolean).join(' '),
     };
   } finally { await view.loadingTask.destroy(); }
 }, press);
@@ -998,7 +1015,7 @@ for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-r
     const document = await pictureView(file, values.password);
     try {
       const index = pages(values.pages || '', document.numPages)[0];
-      const { canvas, viewport } = await renderPage(document, index, await scaleFor(document, index, 1.1));
+      const { canvas, viewport } = await renderPage(document, index, 1.1);
       const planned = values.action === 'Replace text' && await loadPDF(file, values.password).then(async origin => replacedNote([[index + 1, await eraseText(origin, index, values, { try: true })]], true));
       if (values.width && values.height) {
         const ctx = canvas.getContext('2d');
@@ -1009,7 +1026,7 @@ for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-r
       }
       return {
         canvas,
-        note: `Page ${index + 1} preview. Click the page to set a new position, then run the tool to export.${planned ? ' ' + planned : ''}`,
+        note: [`Page ${index + 1} preview. Click the page to set a new position, then run the tool to export.`, planned, barcodeNote(await undrawnBarcodes(document, [index]))].filter(Boolean).join(' '),
         placement: { scale: viewport.scale },
       };
     } finally { await document.loadingTask.destroy(); }
@@ -1258,6 +1275,7 @@ tools['pdf-contact-sheet'] = tool('Tile page thumbnails of a PDF onto one sheet 
     }
     const notes = [
       sheets > 1 && `One image cannot hold all pages at this size, so there are ${sheets} sheets. For fewer sheets choose a smaller thumbnail scale.`,
+      barcodeNote(await undrawnBarcodes(view, sizes.keys())),
       plan.scale < Number(scale) && `The thumbnails were drawn at scale ${plan.scale.toFixed(2)}, because larger ones would not fit into one image. Fewer columns leave more room.`,
     ].filter(Boolean).join(' ');
     return {
@@ -1313,13 +1331,11 @@ async function documentResult(file, { blocks, stats = {}, note, preview }, { mod
   return said ? { ...result, note: said } : result;
 }
 tools['odt-studio'] = tool('Read an OpenDocument (.odt) file as text or PDF.', [files('.odt', false, 'Choose an .odt file'), choice('mode', 'Mode', ['Text and preview', 'PDF']), field('docTitle', 'PDF title (blank for file name)'), ...brandFields], async ({ files, ...options }, { signal } = {}) => {
-  await Promise.all([needOdt(), needTextBlocks()]);
+  await Promise.all([needOdt(), needTextBlocks(), needZip()]);
   const file = requireFile(files, 'ODT file');
-  const { ZipReader, BlobReader, TextWriter } = await import('@zip.js/zip.js');
-  const reader = new ZipReader(new BlobReader(file));
+  const zip = await openZip(file, { kind: 'an ODT file' }), { entries } = zip, { TextWriter } = await import('@zip.js/zip.js');
   const parts = {};
   try {
-    const entries = await reader.getEntries().catch(() => { throw new Error('This is not an ODT file.'); });
     const part = async name => entries.find(item => item.filename === name)?.getData(new TextWriter(), { useWebWorkers: false });
     if (/encryption-data/.test(await part('META-INF/manifest.xml') || '') || entries.some(item => item.filename === 'encrypted-package')) throw new Error('This ODT file is protected with a password. Save a copy without a password in your word processor and choose that.');
     for (const name of ['content', 'styles']) {
@@ -1329,7 +1345,7 @@ tools['odt-studio'] = tool('Read an OpenDocument (.odt) file as text or PDF.', [
       if (!document.querySelector('parsererror')) parts[name] = document;
       else if (name === 'content') throw new Error('The ODT content.xml could not be parsed.');
     }
-  } finally { await reader.close(); }
+  } finally { await zip.close(); }
   const { blocks, paragraphs, ...counts } = readOdt(parts.content, parts.styles);
   if (!blocks.length) throw new Error('No readable text was found in this ODT file.');
   return documentResult(file, { blocks, stats: { Paragraphs: paragraphs }, note: leftOutNote(counts), preview: true }, options, signal);
@@ -1351,7 +1367,7 @@ tools['epub-builder'] = tool('Build a valid EPUB 3 book from Markdown chapters a
   let tongue;
   try { [tongue] = stated ? Intl.getCanonicalLocales(stated) : [languageOf(`${name} ${chapters}`)]; } catch { throw new Error('Enter the language as a short code such as en, de or pt-BR.'); }
   const book = await makeEpub({ title: name, author: author.replace(/\s+/g, ' ').trim() || 'Unknown', language: tongue, markdown: chapters, cover: cover?.[0] ? await pictureForPDF(cover[0], 'The cover image', { keepProfile: true }) : null });
-  const note = book.missing && `${book.missing === 1 ? '1 picture is' : book.missing + ' pictures are'} left out. The book can only hold pictures that are part of the text as data: addresses.`;
+  const note = [await frontmatterNote(chapters), book.missing && `${book.missing === 1 ? '1 picture is' : book.missing + ' pictures are'} left out. The book can only hold pictures that are part of the text as data: addresses.`].filter(Boolean).join(' ');
   return { ...(note ? { note } : {}), stats: { Chapters: book.titles.length, Title: name }, files: [download(`${slug(name, { fallback: 'book' })}.epub`, book.blob, 'application/epub+zip')] };
 });
 // Chapters are XHTML, where <title/> is a complete element. Damaged ones are read as HTML.
@@ -1365,13 +1381,11 @@ function chapterBody(raw) {
   return page.body;
 }
 tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full text.', [files('.epub', false, 'Choose an EPUB file'), choice('mode', 'Mode', ['Read preview', 'Export text'])], async ({ files, mode }, { progress }) => {
-  await needRender();
+  await Promise.all([needRender(), needZip()]);
   const file = requireFile(files, 'EPUB file');
-  const { ZipReader, BlobReader, TextWriter, Data64URIWriter } = await import('@zip.js/zip.js');
-  const reader = new ZipReader(new BlobReader(file));
+  const zip = await openZip(file, { kind: 'an EPUB file' }), { TextWriter, Data64URIWriter } = await import('@zip.js/zip.js');
   try {
-    const entries = await reader.getEntries();
-    const byName = new Map(entries.map(entry => [entry.filename, entry]));
+    const byName = new Map(zip.entries.map(entry => [entry.filename, entry]));
     const container = byName.get('META-INF/container.xml');
     if (!container) throw new Error('This is not an EPUB file (no META-INF/container.xml).');
     const containerText = await container.getData(new TextWriter());
@@ -1429,7 +1443,7 @@ tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full 
       return { ...(note ? { note } : {}), stats: { Chapters: read, Words: countWords(text) }, text, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
     }
     return { ...(note ? { note } : {}), html: chaptersHtml.join('\n'), stats: { Chapters: read } };
-  } finally { await reader.close(); }
+  } finally { await zip.close(); }
 });
 const attachMime = name => {
   const ext = name.split('.').pop()?.toLowerCase(), office = 'application/vnd.openxmlformats-officedocument.', open = 'application/vnd.oasis.opendocument.';
@@ -1490,7 +1504,7 @@ tools['pdf-split-bookmarks'] = tool('Split a PDF into one file per top-level boo
     const { document: part, report } = await subset(source, Array.from({ length: entry.to - entry.from + 1 }, (_, k) => entry.from + k), { part: true });
     reports.push(report);
     if (!entry.front) part.setTitle(entry.title);
-    items.push({ name: `${base}-${partName(entry, i, parts[0]).replace(/-+$/, '')}.pdf`, blob: new Blob([await part.save()], { type: 'application/pdf' }) });
+    items.push({ name: `${base}-${partName(entry, i, parts[0]).replace(/-+$/, '')}.pdf`, bytes: await part.save() });
   }
   const note = [assemblyNote(reports), ...notes].filter(Boolean).join(' ');
   return {
@@ -1575,16 +1589,15 @@ tools['pdf-color-adjust'] = tool('Turn pages into pictures and make them graysca
   const count = source.getPageCount();
   const selected = new Set(pages(range, count));
   const { document: out, report } = await assemblePdf(everyPage(source).map(entry => (selected.has(entry.index) ? standIn(entry) : entry)));
-  let view = await pdfView(file, key);
+  let view = await pdfView(file, key), barcodes;
   const reduced = [];
   try {
     view = await withTicks(view, source, selected);
     for (const i of selected) {
       signal?.throwIfAborted();
       progress?.(`Adjusting page ${i + 1} of ${count}…`);
-      const scale = await scaleFor(view, i, 1.5);
+      const { canvas, viewport: { scale } } = await renderPage(view, i, 1.5);
       if (scale < 1.5) reduced.push(i + 1);
-      const { canvas } = await renderPage(view, i, scale);
       const ctx = canvas.getContext('2d');
       if (mode === 'Black and white') {
         const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -1603,9 +1616,10 @@ tools['pdf-color-adjust'] = tool('Turn pages into pictures and make them graysca
       const page = out.getPage(i);
       page.drawImage(image, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
     }
+    barcodes = await undrawnBarcodes(view, selected);
   } finally { await view.loadingTask.destroy(); }
   return {
-    ...await savePDF(out, safeName(file).replace(/\.pdf$/i, '') + '-adjusted', report, reducedNote(reduced)),
+    ...await savePDF(out, safeName(file).replace(/\.pdf$/i, '') + '-adjusted', report, reducedNote(reduced), barcodeNote(barcodes, 'the new file')),
     stats: { Pages: count, Adjusted: selected.size, Mode: mode },
   };
 });

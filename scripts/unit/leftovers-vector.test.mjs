@@ -54,12 +54,12 @@ test('characters that XML forbids go, and all others stay', () => {
   assert.equal(withoutForbidden(fine), fine);
 });
 
-test('an SVG file is read in the encoding that it names', async () => {
-  const text = '<text>Gü</text>', head = name => `<?xml version="1.0" encoding="${name}"?>`;
-  for (const name of ['ISO-8859-1', 'latin1', 'windows-1252']) assert.equal(decodedSVG(Buffer.from(head(name) + text, 'latin1')), head(name) + text, name);
-  for (const name of ['UTF-8', 'unknown-1', 'UTF-16']) assert.equal(decodedSVG(Buffer.from(head(name) + text)), head(name) + text, name);
+test('an SVG file is read in the encoding that it names, and the text no longer names one', async () => {
+  const text = '<text>Gü</text>', head = name => `<?xml version="1.0" encoding="${name}"?>`, plain = '<?xml version="1.0"?>';
+  for (const name of ['ISO-8859-1', 'latin1', 'windows-1252']) assert.equal(decodedSVG(Buffer.from(head(name) + text, 'latin1')), plain + text, name);
+  for (const name of ['UTF-8', 'unknown-1', 'UTF-16']) assert.equal(decodedSVG(Buffer.from(head(name) + text)), plain + text, name);
   assert.equal(decodedSVG(Buffer.from('\ufeff' + text, 'utf16le')), text);
   assert.equal(decodedSVG(Buffer.from('\ufeff' + text, 'utf16le').swap16()), text);
   assert.equal(decodedSVG(new Uint8Array()), '');
-  assert.equal(await svgText(new Blob([Buffer.from(head('ISO-8859-1') + text, 'latin1')])), head('ISO-8859-1') + text);
+  assert.equal(await svgText(new Blob([Buffer.from(head('ISO-8859-1') + text, 'latin1')])), plain + text);
 });

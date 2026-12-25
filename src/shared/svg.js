@@ -1,7 +1,7 @@
 // Cleaning and shrinking SVG files. readSVG() keeps what the picture needs, including style blocks, style
 // attributes, reused shapes and embedded pictures, and takes out scripts, embedded HTML and everything that
 // points outside the file. openSVG() does the same for programs that work with the elements of the file. cleanCSS(),
-// styleRules(), specificity(), declarations(), idsOf() and withoutForbidden() can be tested in Node.
+// styleRules(), specificity(), declarations(), idsOf(), withoutForbidden() and withRemovedNotes() can be tested in Node.
 import { decodedSVG, drawingSize, svgText } from './pictures.js';
 import { inTurns } from './turns.js';
 export { removedNote } from './removed-notes.js';

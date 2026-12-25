@@ -136,7 +136,9 @@ export async function pictureForPDF(blob, name, { keepProfile = false, room } = 
   const state = kind === 'image/png' ? await pngState(bytes) : kind && jpegOrientation(bytes) === 1 && jpegEnds(bytes) ? 'whole' : '';
   if (state === 'cut off') unreadable();
   const vector = !kind && (/svg/i.test(blob.type) || /^[^<]*<(?:\?xml|svg|!--|!doctype svg)/i.test(new TextDecoder().decode(bytes.subarray(0, 300))));
-  let url = URL.createObjectURL(vector ? new Blob([data], { type: 'image/svg+xml' }) : blob);
+  // Browsers read a picture of this kind as UTF-8, whatever encoding it names.
+  const { svgText, withViewBox } = vector ? await import('./svg.js') : {}, markup = vector && await svgText(blob);
+  let url = URL.createObjectURL(vector ? new Blob([markup], { type: 'image/svg+xml' }) : blob);
   try {
     const image = new Image();
     image.src = url;
@@ -144,7 +146,7 @@ export async function pictureForPDF(blob, name, { keepProfile = false, room } = 
     const width = image.naturalWidth || 300, height = image.naturalHeight || 150, longest = Math.max(width, height);
     const fitting = room ? Math.min(room[0] / width, room[1] / height) * PRINT_DPI / 72 : Infinity;
     if (vector) {
-      const { svgText, withViewBox } = await import('./svg.js'), markup = await svgText(blob), drawing = withViewBox(markup, width, height);
+      const drawing = withViewBox(markup, width, height);
       if (drawing !== markup) {
         URL.revokeObjectURL(url);
         image.src = url = URL.createObjectURL(new Blob([drawing], { type: 'image/svg+xml' }));
