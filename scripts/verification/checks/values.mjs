@@ -26,6 +26,24 @@ export const checks = [
   check('extract-ips', 'finds the addresses in the output of tcpdump', async (run, session) => {
     assert.deepEqual((await session.runTool('extract-ips', { input: '10:30:00.123 IP 10.0.0.1.51234 > 10.0.0.2.443: Flags [S]\nbuild 1.2.3.4.5' })).table, [['10.0.0.1', '1'], ['10.0.0.2', '1']]);
   }),
+  check('text-redactor', 'hides Windows accounts such as ub1234 whole', async (run) => {
+    const input = 'LOGIN ok CORP\\ub1234@corp.com\n{"user":"CORP\\\\uc01234@corp.com"}\nCORP\\x5b@corp.com', wanted = (mark) => `LOGIN ok CORP\\${mark}\n{"user":"CORP\\\\${mark}"}\nCORP\\${mark}`;
+    assert.equal(await run({ input }), wanted('[email]'));
+    assert.equal(await run({ input, redact: true }, 'pii-scanner'), wanted('[EMAIL]'));
+    assert.equal(await run({ input }, 'extract-emails'), 'ub1234@corp.com\nuc01234@corp.com\nx5b@corp.com');
+  }),
+  check('extract-emails', 'cuts %XX, the rest of a file name and line breaks in code from addresses', async (run) => {
+    assert.equal(await run({ input: 'uri=%40bob@mastodon.social q=%27ann@x.com%27 %C3%BCnal@x.com %E2%80%9Ceve@x.com' }), 'bob@mastodon.social\nann@x.com\n%C3%BCnal@x.com\neve@x.com');
+    assert.equal(await run({ input: 'bob@example.com_2024-01-05.csv ann@example.com-backup.csv' }), 'bob@example.com\nann@example.com');
+    assert.equal(await run({ input: 'cout << "NAME\\nrob@x.com";\nConsole.WriteLine($"NAME\\nbob@x.com");\nprintf("a"\n  "NAME\\nann@x.com");' }), 'rob@x.com\nbob@x.com\nann@x.com');
+  }),
+  check('extract-urls', 'leaves the stars of bold text behind Chinese, an emoji or a line above', async (run) => {
+    assert.equal(await run({ input: '请看**https://a.com/x**。\n\n**Read this:\nhttps://b.com/x**\n\n参见*https://c.com/x*\n\n👉**https://d.com/x** https://e.com/*' }), 'https://a.com/x\nhttps://b.com/x\nhttps://c.com/x\nhttps://d.com/x\nhttps://e.com/*');
+  }),
+  check('extract-ips', 'finds small ports of netstat and arrows, and no versions in tags', async (run, session) => {
+    const list = async (input) => (await session.runTool('extract-ips', { input })).table?.map(([address]) => address) ?? [];
+    assert.deepEqual(await list('udp4  0  0  10.0.0.5.123  *.*\nIP 10.0.0.1.80->10.0.0.2.90\n<version>1.2.3.4.5</version>\n> 1.2.3.4.6 is out\nFileVersion 1.2.3.7.5000'), ['10.0.0.5', '10.0.0.1', '10.0.0.2']);
+  }),
   check('text-cleaner', 'the calendar button takes 24:00 as midnight of the next day', async (run, { page }) => {
     for (const [input, start] of [['Ends 2026-01-05 24:00', 'DTSTART:20260106T000000'], ['2016-12-31T23:59:60Z', 'DTSTART:20170101T000000Z']]) {
       await run({ input });

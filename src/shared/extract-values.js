@@ -37,13 +37,24 @@ export const findNumbers = text => Array.from(text.matchAll(number), ({ 0: value
 
 const ipv4 = new RegExp(`(?<![\\w]|\\d\\.)${IPV4}(?:(?=\\.([1-9]\\d{0,4})(?!\\w|\\.\\d))|(?!\\w|\\.\\d))`, 'g');
 // tcpdump and the netstat of macOS write a port behind a full stop: 10.0.0.1.51234 > 10.0.0.2.443. A number above 255 can only be one. A smaller one
-// may be part of a version such as 1.2.3.4.5, unless an arrow or an address with a sure port stands beside it, or the address is that of a home network.
-const surePort = new RegExp(`(?<![\\w.])${IPV4}\\.(?!(?:1?\\d?\\d|2[0-4]\\d|25[0-5])(?!\\d))\\d{3,5}(?!\\w|\\.\\d)`), versionWord = /\b(?:v|ver|version|release|build)\.?[ :=]*$/i;
+// may be part of a version such as 1.2.3.4.5, unless the address is that of a home network, or the line is one of netstat, or beside it stands an address
+// with a sure port, an arrow with an address behind it, "*.*" or another address with a port. The ">" of a tag, of a quoted line or of "a > 1.2.3.4.5" is no arrow.
+const SURE_PORT = '(?!(?:1?\\d?\\d|2[0-4]\\d|25[0-5])(?!\\d))\\d{3,5}(?!\\w|\\.\\d)';
+const surePort = new RegExp(`(?<![\\w.])${IPV4}\\.${SURE_PORT}`);
+const versionWord = /(?:\b(?:v|ver|release|build)|(?<!con|di|in|per|re)versions?)(?:\.?|[^<>\n]*>)[\s:="']*$/i, versionLine = /(?<!con|di|in|per|re)version|\b(?:release|build)/i;
+const netstatLine = /^\s*(?:tcp|udp)\d{0,2}\s+\d+\s+\d+\s/i;
+// An address, an address with a port, or the name of a computer with a port or a service, as tcpdump writes them
+const HOST = `(?:${IPV4}(?:\\.\\d{1,5})?(?!\\w|\\.\\d)|[\\da-f:]*:[\\da-f:]+(?:\\.\\d{1,5})?(?!\\w)|(?:[a-z\\d_-]+\\.)+(?:${SURE_PORT}|(?:https?|domain|ssh|ftp|smtp|submission|imaps?|pop3s?|ntp|snmp|mdns|telnet|ldaps?|bootp[cs]|rtsp|sip)\\b))`;
+const ARROW = '(?: ?(?:<?[-=]>|<[-=]|[→←↔]) ?| [<>] ?| ?[<>] )';
+const arrowBefore = new RegExp(`(?<![^\\s([])${HOST}${ARROW}$`, 'i'), arrowAfter = new RegExp(`^\\.\\d+${ARROW}${HOST}`, 'i');
+const pairBefore = new RegExp(`(?:(?<![\\w.])(${IPV4})|(?<!\\S)\\*)\\.\\d{1,5}\\s+$`), pairAfter = new RegExp(`^\\.\\d+\\s+(?:\\*\\.(?:\\*|\\d{1,5})(?!\\S)|(${IPV4})\\.\\d{1,5}(?!\\w|\\.\\d))`);
 function isPort(text, start, end, port) {
   if (port > 65535) return false;
-  const before = text.slice(Math.max(0, start - 200), start).replace(/^[^]*\n/, ''), after = text.slice(end, end + 200).split('\n', 1)[0];
+  const before = text.slice(Math.max(0, start - 200), start).replace(/^[^]*\n/, ''), after = text.slice(end, end + 200).split('\n', 1)[0], address = text.slice(start, end);
   if (versionWord.test(before)) return false;
-  return port > 255 || /^(?:192\.168\.|127\.0\.0\.1$)/.test(text.slice(start, end)) || /[<>] ?$/.test(before) || /^\.\d+ ?[<>]/.test(after) || surePort.test(before) || surePort.test(after.slice(1 + String(port).length));
+  if (port > 255 || /^(?:192\.168\.|127\.0\.0\.1$)/.test(address) || arrowBefore.test(before) || arrowAfter.test(after) || surePort.test(before) || surePort.test(after.slice(1 + String(port).length)) || netstatLine.test(before)) return true;
+  // "1.2.3.4.5 1.2.3.4.6" is a row of versions.
+  return !versionLine.test(before) && [pairBefore.exec(before), pairAfter.exec(after)].some((pair) => pair && pair[1] !== address);
 }
 export function isIPv6(value) {
   const parts = value.split('::');

@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { findDates, findEmails, findIPs, findLinks, findNumbers, markdownLinks, readDates, redact } from '../../src/shared/extract.js';
+import { marked } from 'marked';
 import { datesToEvents } from '../../src/shared/ics.js';
 import { findPersonalData } from '../../src/shared/personal-data.js';
 import { processorTime } from './processor-time.mjs';
@@ -176,6 +177,75 @@ test('IP addresses with a port behind a full stop are found, versions with five 
   ]);
 });
 
+test('signs written as %XX in front of a name are no part of it, and those in it stay', () => {
+  compare(mails, [
+    ['uri=%40bob@mastodon.social', 'bob@mastodon.social'], ['q=%27bob@x.com%27', 'bob@x.com'], ['%26bob@x.com', 'bob@x.com'], ['%2540bob@x.com', 'bob@x.com'], ['%E2%80%9Cbob@x.com%E2%80%9D', 'bob@x.com'], ['said%E2%80%9Cbob@x.com', 'bob@x.com'], ['%A0bob@x.com', 'bob@x.com'],
+    ['%C3%BCnal@x.com', '%C3%BCnal@x.com'], ['%c3%bcnal@x.com', '%c3%bcnal@x.com'], ['%25C3%25BCnal@x.com', '%25C3%25BCnal@x.com'], ['%E9ric@x.com', '%E9ric@x.com'], ['%2Bbob@x.com', '%2Bbob@x.com'], ['%62%6F%62@x.com', '%62%6F%62@x.com'], ['%E2%80%9Cj%C3%BCrgen@x.com', 'j%C3%BCrgen@x.com'],
+    ['%E7%BB%99bob@x.com', 'bob@x.com'], ['o%27brien@x.com', 'o%27brien@x.com'], ['r%26d@x.com', 'r%26d@x.com'], ['O%E2%80%99Brien@x.com', 'O%E2%80%99Brien@x.com'], ['%dean@x.com', 'dean@x.com'], ['%25bob@x.com', 'bob@x.com'], ['%40@x.com'],
+  ]);
+  assert.equal(redact('uri=%40bob@mastodon.social&u=%C3%BCnal@x.com'), 'uri=%40[email]&u=[email]');
+});
+
+test('Windows accounts such as ub1234 are whole, and hold no written sign', () => {
+  for (const name of ['ub1234', 'uc01234', 'ua12345', 'ue1234', 'u7a123', 'u01a234', 'x5b', 'x2c12']) compare(mails, [
+    `CORP\\${name}@corp.com`, `LOGIN ok "CORP\\${name}@corp.com"`, `{"user":"CORP\\\\${name}@corp.com"}`, `C:\\Users\\${name}@corp.com`, `C:\\\\Users\\\\${name}@corp.com`,
+    ...name === 'u01a234' || name[0] === 'x' ? [] : [`corp.local\\${name}@corp.com`, `.\\${name}@corp.com`, `\\\\server\\${name}@corp.com`],
+  ].map((text) => [text, `${name}@corp.com`]));
+  assert.equal(redact('LOGIN ok CORP\\ub1234@corp.com {"user":"CORP\\\\ub1234@corp.com"}'), 'LOGIN ok CORP\\[email] {"user":"CORP\\\\[email]"}');
+  compare(mails, [['{"p":"a\\\\b"}\nCORP\\x5b@corp.com', 'x5b@corp.com']]);
+  assert.equal(hide('LOGIN ok CORP\\ub1234@corp.com'), 'LOGIN ok CORP\\[Email]');
+  compare(mails, [
+    ['NAME\\u003cbob@x.com\\u003e', 'bob@x.com'], ['NAME\\x3cbob@x.com\\x3e', 'bob@x.com'], ['Bob\\u200bbob@x.com', 'bob@x.com'], ['{"a":"\\ub123\\uc548bob@x.com"}', 'bob@x.com'], ['"{\\"a\\":\\"\\\\ub123\\\\uc548bob@x.com\\"}"', 'bob@x.com'], ['Hi\\ud83d\\udc49bob@x.com', 'bob@x.com'], ['{"a":"\\u2b50bob@x.com"}', 'bob@x.com'],
+    ['{"a":"\\uae40@x.com"}', '\\uae40@x.com'], ['{"a":"kim\\uae40@x.com"}', 'kim\\uae40@x.com'], ['Mi\\u015bka@x.com', 'Mi\\u015bka@x.com'], ['{"a":"b@a\\uae40.com"}', 'b@a\\uae40.com'],
+  ]);
+});
+
+test('an address with written signs has a readable form beside its text', () => {
+  const found = findEmails('{"a":"j\\u00fcrgen@m\\u00fcller.de"} jürgen@müller.de bob@x.com');
+  assert.deepEqual(found.map(({ address }) => address), ['jürgen@müller.de', 'jürgen@müller.de', 'bob@x.com']);
+  assert.deepEqual(texts(found), ['j\\u00fcrgen@m\\u00fcller.de', 'jürgen@müller.de', 'bob@x.com']);
+});
+
+test('what follows a domain with an underscore or a hyphen in the name of a file is no part of it', () => {
+  compare(mails, [
+    ...['_2024-01-05.csv', '_export.csv', '-2024.csv', '-backup.csv', '_backup', '-backup', '_my.file.csv', '_2024.01.05.tar.gz', '-2024.zip', '_old.csv.zip'].flatMap((ending) => ['example.com', 'example.co.uk'].map((domain) => [`bob@${domain}${ending}`, `bob@${domain}`])),
+    ['bob@example.photos-2024.csv', 'bob@example.photos'], ['bob@a.xn--p1ai-2024.csv', 'bob@a.xn--p1ai'], ['bob@a.xn--p1ai.csv', 'bob@a.xn--p1ai'], ['git@10.0.0.1_backup.csv', 'git@10.0.0.1'], ['a@db.net-ops.de.csv', 'a@db.net-ops.de'], ['git@my-host.example-corp', 'git@my-host.example-corp'],
+    ...['logo@2x.dark-mode.png', 'logo@2x_dark.png', 'logo@2x-dark.png', 'pkg@1.0.0-rc.1', 'brief@final.v2-copy.pdf', 'style@app.min_v2.css'].map((name) => [name]),
+  ]);
+});
+
+test('the stars of bold or slanted text are no part of a link, wherever the text begins', () => {
+  compare(links, [
+    ...['请看**https://a.com/x**。', '**Read this:\nhttps://a.com/x**', '参见*https://a.com/x*', '👉**https://a.com/x**', '•**https://a.com/x**', '→**https://a.com/x**', '（*https://a.com/x*）', 'x**bold https://a.com/x**', '**重要：**请看**https://a.com/x**。'].map((text) => [text, 'https://a.com/x']),
+    ['5*3 https://a.com/*', 'https://a.com/*'], ['*a\nhttps://a.com/*', 'https://a.com/*'], ['*a\n\nhttps://a.com/x*', 'https://a.com/x*'], ['https://a.com/x*y\nhttps://b.com/z*', 'https://a.com/x*y', 'https://b.com/z*'], ['**a** https://a.com/x*', 'https://a.com/x*'], ['a**b**c https://a.com/x**', 'https://a.com/x**'],
+    ['/**\n * See https://a.com/*\n */', 'https://a.com/*'], ['* a\n* https://a.com/x*', 'https://a.com/x*'], ['"a *b",\n"https://a.com/--*"', 'https://a.com/--*'], ['"*.txt" and "a/*" https://a.com/*', 'https://a.com/*'], ['**a https://a.com/x** b https://a.com/y**', 'https://a.com/x', 'https://a.com/y**'],
+  ]);
+  // The package that Markdown Preview uses finds the same links.
+  const signs = ['*', '**', '***'], before = ['', 'a ', '请看', '👉', '• ', 'see *this* ', '**b** ', 'x', '(', '（', 'b\n', '- '], inside = ['', 'read ', 'Read this:\n', '看', 'see *it* '], after = ['', ' then', '。', '.', ')', '）', '\nnext', ' and https://b.com/z'];
+  for (const sign of signs) for (const front of before) for (const start of inside) for (const end of after) {
+    const text = `${front}${sign}${start}https://a.com/x${sign}${end}`, wanted = [];
+    marked.walkTokens(marked.lexer(text), (token) => { if (token.type === 'link') wanted.push(token.href); });
+    assert.deepEqual(links(text), wanted, text);
+  }
+});
+
+test('strings of C++ and C#, and those that go on from the line above, hold line breaks', () => {
+  compare(mails, [
+    ['cout << "NAME\\nbob@x.com";', 'bob@x.com'], ['cout << "NAME\\nrob: nrob@x.com";', 'nrob@x.com'], ['Console.WriteLine($"NAME\\nbob@x.com")', 'bob@x.com'], ['throw $"NAME\\nbob@x.com"', 'bob@x.com'], ['NSLog(@"NAME\\nbob@x.com");', 'bob@x.com'], ['#define X "NAME\\nbob@x.com"', 'bob@x.com'],
+    ['printf("a"\n  "NAME\\nbob@x.com");', 'bob@x.com'], ['f("a" "b"\n"c \\" d"\n  "NAME\\nbob@x.com");', 'bob@x.com'], ["print('a'\n  'NAME\\nbob@x.com')", 'bob@x.com'], ['echo "a" . "NAME\\nbob@x.com"', 'bob@x.com'],
+    // C# reads no escapes in @"...".
+    ['new NetworkCredential(@"CORP\\nina@corp.com")', 'nina@corp.com'], ['"CORP\\tim@corp.com"\n"CORP\\nina@corp.com"', 'tim@corp.com', 'nina@corp.com'], ['user $"CORP\\nina@corp.com" ok', 'nina@corp.com'], ['He met "Ann" "CORP\\nina@corp.com"', 'nina@corp.com'],
+  ]);
+});
+
+test('versions with five parts in tags and comparisons are no IP addresses, and small ports of netstat and arrows are', () => {
+  compare(addresses, [
+    ...['<version>1.2.3.4.5</version>', '> 1.2.3.4.5 is out', '<td>1.2.3.4.5</td>', '<td> 1.2.3.4.5 </td>', '<FileVersion>10.2.0.4.7</FileVersion>', '<FileVersion>10.2.0.4.5000</FileVersion>', 'foo > 1.2.3.4.5', 'if 1.2.3.4.5 < x.y', 'FileVersion 1.2.3.4.5000', '"version": "1.2.3.4.5000"', '1.2.3.4.5 and 1.2.3.4.6', '1.2.3.4.5 1.2.3.4.6', 'Versions 1.2.3.4.5 1.2.4.4.6', 'tcp4 0 0 *.22 *.* LISTEN'].map((text) => [text]),
+    ['udp4  0  0  10.0.0.5.123  *.*', '10.0.0.5'], ['tcp4 0 0 10.0.0.5.22 *.* LISTEN', '10.0.0.5'], ['tcp4 0 0 10.0.0.5.139 10.0.0.9.80 TIME_WAIT', '10.0.0.5', '10.0.0.9'], ['10.0.0.5.139   10.0.0.9.80', '10.0.0.5', '10.0.0.9'], ['conversion 10.0.0.1.5000', '10.0.0.1'],
+    ...['->', ' -> ', ' => ', ' > ', ' < ', ' <-> ', '=>'].map((arrow) => [`IP 10.0.0.1.80${arrow}10.0.0.2.90`, '10.0.0.1', '10.0.0.2']), ['10.0.0.1.53 > host.example.com.51234: UDP', '10.0.0.1'], ['host.example.com.domain > 10.0.0.1.53: UDP', '10.0.0.1'], ['10.0.0.1.53 > fe80::1.53', '10.0.0.1', 'fe80::1'],
+  ]);
+});
+
 test('24:00 and a leap second are the moment that follows', () => {
   const read = (text) => { const { dates, skipped } = readDates(text); return [...dates.map(({ day, time, instant }) => instant?.toISOString() ?? `${day} ${time}`), ...skipped.map((skip) => `skipped ${skip}`)]; };
   compare(read, [
@@ -191,8 +261,8 @@ test('24:00 and a leap second are the moment that follows', () => {
 
 test('the search for addresses, links and numbers takes time in proportion to the length', () => {
   const units = [
-    [findEmails, ['a@b.1.1.', '关注@bob.smith@x.com', '"\\u0020a@b.co', '%25', '\\', 'a@b.co.csv ', 'a@b.co\\n', '"a(b,"C\\nd@x.co",', '"C\\nina@x.co ']], [findLinks, ['http://a.b/x*,', '\\', '\\/', 'http://a.b/\\u0026']],
-    [markdownLinks, ['[a](', '[a](<b>', '[a](b ', '(', '[a][b] ', '<a "', '&#1']], [findDates, ['5. ', '24.12.', '2026/12/', '5. de ', '5       ']], [findNumbers, ['1,234,', '1.234.', '0,', '1']], [findIPs, ['10.0.0.1.443 > ', '10.0.0.1.70 1.2.3.4.9999 ', '[ab::cd]', 'a::']],
+    [findEmails, ['a@b.1.1.', '关注@bob.smith@x.com', '"\\u0020a@b.co', '%25', '\\', 'a@b.co.csv ', 'a@b.co\\n', '"a(b,"C\\nd@x.co",', '"C\\nina@x.co ', '%20', '%E2%80%9C', '\\ub123', 'CORP\\ub1234@x.co ', '"C\\nd@x.co"\n', 'a@b.com_x.csv ']], [findLinks, ['http://a.b/x*,', 'http://a.b/x*\n', '**a http://a.b/x**\n', '*', '\\', '\\/', 'http://a.b/\\u0026']],
+    [markdownLinks, ['[a](', '[a](<b>', '[a](b ', '(', '[a][b] ', '<a "', '&#1']], [findDates, ['5. ', '24.12.', '2026/12/', '5. de ', '5       ']], [findNumbers, ['1,234,', '1.234.', '0,', '1']], [findIPs, ['10.0.0.1.443 > ', '10.0.0.1.70 1.2.3.4.9999 ', '[ab::cd]', 'a::', '1.2.3.4.5  *.*', '1.2.3.4.5->', '<version>1.2.3.4.5', 'a.a.']],
   ];
   const measure = (find, text) => { const start = processorTime(); find(text); return processorTime() - start; };
   for (const [find, rows] of units) for (const unit of rows) {
