@@ -60,21 +60,41 @@ export function readNumber(input, { formatted = false, long = false } = {}) {
 // only where all groups have the right length.
 const GROUPED = /^[-+]?(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d?(?:,\d{2})+,\d{3})(?:\.\d*)?$/;
 export const withoutGroups = text => GROUPED.test(text) ? text.replaceAll(',', '') : text;
-// The numbers of a typed or pasted list as { numbers, note }. Commas, semicolons, spaces and line breaks separate them.
-// In two or more entries such as 1,234.50 and 875.25, one per line or cell, the commas stand between thousands. `note`
-// says how such commas were read. With `long`, whole numbers above 2^53 are BigInt.
+// Groups of three digits, none with a zero in front, as in 100,200,300. They can as well be numbers of their own.
+const THREES = /^[-+]?[1-9]\d\d(?:,[1-9]\d\d)*$/;
+// 1.234,50 with a decimal comma, and any number with a single comma.
+const POINT_GROUPS = /^[-+]?[1-9]\d{0,2}(?:\.\d{3})+,\d+$/, ONE_COMMA = /^[-+]?\d+(?:\.\d{3})*,\d+$/;
+// Tells what the commas in the entries of a list stand for, one entry per line or cell. `grouped` is true when they stand
+// between thousands: in entries such as 1,234.50 and 875.25, but not in 100,200 and 300,400. Where commas also stand
+// behind the entries, only decimals show it. `example` is an entry with such commas, or one that commas were taken to
+// separate though they may have been meant in another way, see separatorNote().
+export function commasInList(cells) {
+  const entries = cells.map(cell => cell.replace(/,$/, '')).filter(Boolean), inGroups = entries.filter(entry => withoutGroups(entry) !== entry);
+  const several = entries.length > 1, separated = cells.some(cell => cell.endsWith(','));
+  const grouped = several && inGroups.length > 0 && (separated ? inGroups.some(entry => entry.includes('.')) : !entries.every(entry => THREES.test(entry)));
+  const example = inGroups.find(entry => several || !THREES.test(entry))
+    ?? entries.find(entry => POINT_GROUPS.test(entry) || /,0\d\d(?!\d)/.test(entry))
+    ?? (several && entries.every(entry => ONE_COMMA.test(entry)) ? entries[0] : undefined);
+  return { entries, grouped, example };
+}
+export function separatorNote(example, hint = 'Leave them out if they stand between thousands.') {
+  const parts = example.split(/,\s*/), first = parts.slice(0, 4), more = parts.length > 4;
+  const decimal = ONE_COMMA.test(example) && withoutGroups(example) === example;
+  return `Commas were read as separators between numbers: ${first.join()}${more ? ',…' : ''} is ${first.join(' and ')}${more ? ' and so on' : ''}. ${decimal ? `Write ${example.replaceAll('.', '').replace(',', '.')} if the comma stands before the decimals.` : hint}`;
+}
+// The numbers of a typed or pasted list as { numbers, note }. Commas, semicolons, spaces and line breaks separate them,
+// but see commasInList(). `note` says how commas were read that can stand for something else. With `long`, whole numbers
+// above 2^53 are BigInt.
 export function readNumberList(text, { long = false } = {}) {
-  const cells = text.trim().split(/[\s;]+/).filter(Boolean), example = cells.find(cell => withoutGroups(cell) !== cell);
+  const { entries, grouped, example } = commasInList(text.trim().split(/[\s;]+/));
   const number = entry => long && /^[+-]?\d+$/.test(entry) ? exactNumber(entry) : Number(entry), usable = value => Number.isFinite(Number(value));
-  if (example && cells.length > 1) {
-    const numbers = cells.map(cell => number(withoutGroups(cell)));
+  if (grouped) {
+    const numbers = entries.map(entry => number(withoutGroups(entry)));
     if (numbers.every(usable)) return { numbers, note: `Commas were read as thousands separators: ${example} is ${withoutGroups(example)}. Put a space after each comma if they separate the numbers.` };
   }
   const numbers = text.trim().split(/[\s,;]+/).filter(Boolean).map(number);
   if (!numbers.length || !numbers.every(usable)) throw new Error('Enter a list of numbers separated by spaces or commas.');
-  // 100,200,300 is a list. 1,234.50 on its own can be either.
-  const unclear = example && cells.length === 1 && !/^[-+]?\d{3}(?:,\d{3})*$/.test(example);
-  return { numbers, note: unclear ? `Commas were read as separators between numbers: ${example} is ${example.replaceAll(',', ' and ')}. Leave them out if they stand between thousands.` : undefined };
+  return { numbers, note: example && separatorNote(example) };
 }
 // What the comma in a cell stands for: 'decimal' (0,5), 'thousands' (1,234.50), 'unclear' (1,250) or '' for neither.
 function commaUse(cell) {

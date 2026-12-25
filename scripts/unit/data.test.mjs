@@ -1,6 +1,8 @@
 // The tools in src/tools/data.js and the shared modules that read their data.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { plainData } from '../../src/shared/binary-records.js';
+import { formatYAML, readTOML } from '../../src/shared/config-text.js';
 import { emptyObject, objectFrom, packOrder, unpackOrder } from '../../src/shared/key-order.js';
 import { parseJSON, parseYAML, parseYAMLDocuments, readNumberList, stringifyJSON, withoutGroups } from '../../src/shared/numbers.js';
 import { repeatedKeys } from '../../src/shared/repeated-keys.js';
@@ -246,4 +248,76 @@ test('u-data 19, u-developer 20: SQL needs a table name', async () => {
   for (const [tool, input] of [['csv-to-sql', 'a\n1'], ['sql-insert-generator', 'a\n1'], ['json-to-sql', '[{"a":1}]']]) await assert.rejects(run(tool, { input, table: '' }), /^Error: Enter a table name\.$/, tool);
   await assert.rejects(run('csv-to-sql', { input: 'a,\n1,2' }), /Column 2 has no name/);
   assert.match((await run('csv-to-sql', { input: 'a\n1', table: 'my t' })).text, /^INSERT INTO "my t" \("a"\)/);
+});
+
+test('u-data 1: a column of amounts with a currency, a unit or groups after spaces says how SUM() reads it', async () => {
+  const notes = async (text) => (await readTable(new File([text], 'p.csv'))).notes;
+  // sqlite3 reads the text of these cells in the same way: sum() of the first three is 2.25, of the next two 2.0.
+  for (const [text, name, cell, read, amount = cell] of [
+    ['Art;Preis\na;1,50 €\nb;0,35 €\nc;1.250,00 €', 'Preis', '1,50 €', '1'], ['Art,Price\na,"1,200.00 USD"\nb,"1,300.00 USD"', 'Price', '1,200.00 USD', '1'],
+    ['v\n1 250.50\n2 000', 'v', '1 250.50', '1'], ["v\n1'250.50\n2'000", 'v', "1'250.50", '1'], ['a;v\nx;1,5 kg\ny;2,25 kg', 'v', '1,5 kg', '1'], ['v\nEUR 5\nEUR 7', 'v', 'EUR 5', '0'],
+    ['Art;Preis\na;1,50\nb;k. A.\nc;1.250,00', 'Preis', 'k. A', '1', '1,50'],
+  ]) assert.deepEqual(await notes(text), [`p.csv: ${name} is text because of ${cell}. SUM() and other calculations read ${amount} as ${read}.`]);
+  for (const cells of [['612 345 678', '611 222 333'], ['030 123 456', '030 222 456'], ['192.168.100.200', '192.168.100.201'], ['12C', '14D'], ['5 kg', '7.5 kg'], ['12 EUR', '14 EUR'], ['01.02.2024', '05.06.2024'], ['1.2.3', '1.10.0'], ['5th Ave', '6th Ave'], ['12:30', '14:05'], ['1/2', '3/4']]) {
+    assert.deepEqual(await notes('v\n' + cells.join('\n')), [], cells.join());
+  }
+});
+
+test('u-data 4: commas behind amounts, rows of three-digit numbers and decimal commas in a list', async () => {
+  for (const [input, expected, note] of [
+    ['1,234.50, 2,000.00, 875.25', [1234.5, 2000, 875.25], /thousands separators: 1,234\.50 is 1234\.50/], ['1,234.50,\n2,000.00,\n875.25', [1234.5, 2000, 875.25], /thousands/], ['1,234.50 , 2,000', [1234.5, 2000], /thousands/],
+    ['100,200,300\n400,500,600', [100, 200, 300, 400, 500, 600], /^Commas were read as separators between numbers: 100,200,300 is 100 and 200 and 300\. Leave them out if they stand between thousands\.$/],
+    ['120,130\n125,140\n118,122', [120, 130, 125, 140, 118, 122], /separators between/], ['125,000\n150,000', [125000, 150000], /thousands/], ['250,400\n875.25', [250400, 875.25], /thousands/],
+    ['12,150,\n300,400', [12, 150, 300, 400], /12,150 is 12 and 150/], ['1,234, 5,678', [1, 234, 5, 678], /1,234 is 1 and 234/],
+    ['1.234,50\n2.000,00\n875,25', [1.234, 50, 2, 0, 875, 25], /1\.234,50 is 1\.234 and 50\. Write 1234\.50 if the comma stands before the decimals\.$/],
+    ['12,50\n3,99', [12, 50, 3, 99], /Write 12\.50 if/], ['100, 200, 300', [100, 200, 300]], ['1,2,3\n4,5,6', [1, 2, 3, 4, 5, 6]], ['8, 12, 21,\n24, 40', [8, 12, 21, 24, 40]],
+  ]) {
+    const read = readNumberList(input);
+    assert.deepEqual(read.numbers, expected, input);
+    if (note) assert.match(read.note, note); else assert.equal(read.note, undefined, input);
+  }
+  const { stats } = await run('statistics-calculator', { input: '100,200,300\n400,500,600' });
+  assert.deepEqual([stats.Count, stats.Sum, stats.Mean], [6, 2100, 350]);
+  for (const [input, expected, note] of [
+    ['100,200,300\n400,500,600', '100, 200, 300, 400, 500, 600', /separators.*Choose "Line breaks"/], ['1,234.50,\n2,000.00,\n875.25', '1234.5, 2000, 875.25', /1,234\.50 is 1234\.50\. Choose/], ['1,250,\n2,000', '1, 250, 2, 0', /1,250 is 1 and 250/],
+  ]) {
+    const made = await run('sql-in-clause', { input, numeric: true });
+    assert.equal(made.text, `IN (${expected})`);
+    assert.match(made.note, note);
+  }
+});
+
+test('u-data 5: binary records, their tree and TOML keep the order of number keys', async () => {
+  const map = new Map([['b', 1], ['200', new Map([['z', 1], ['5', 2], ['4', 3]])], [200n, 2], ['__proto__', 4], ['100', 3]]);
+  assert.equal(JSON.stringify(plainData(map)), '{"b":1,"200":{"z":1,"5":2,"4":3},"200 (bigint)":2,"__proto__":4,"100":3}');
+  const loop = objectFrom([['b', 1], ['200', 2], ['100', 3]]);
+  loop.own = loop;
+  const copy = plainData(loop, { loops: true });
+  assert.deepEqual([Object.keys(copy), copy.own === copy], [['b', '200', '100', 'own'], true]);
+  for (const [id, input] of [['msgpack-viewer', '83a16201a332303002a331303003'], ['cbor-viewer', 'a361620163323030026331303003']]) {
+    const { text, tree } = await run(id, { input });
+    assert.equal(tight(text), '{"b":1,"200":2,"100":3}');
+    assert.deepEqual(Object.keys(tree), ['b', '200', '100']);
+  }
+  const { tree } = await run('yaml-studio', { input: 'responses:\n  default: 1\n  404: 2\n  200: 3\n' });
+  assert.deepEqual(Object.keys(tree.responses), ['default', '404', '200']);
+  // The order that Python's tomllib gives.
+  assert.equal(stringifyJSON(await readTOML('b = 1\n"\\u0032" = 2\n"1" = 3\nc = "\\u0032"')), '{"b":1,"2":2,"1":3,"c":"2"}');
+});
+
+test('u-data 8, u-developer 1: the YAML key << takes over the names of other mappings', async () => {
+  const input = 'a: &b\n  x: 1\nc:\n  <<: *b\n  y: 2\n';
+  assert.equal((await run('yaml-to-toml', { input })).text, '[a]\nx = 1\n\n[c]\nx = 1\ny = 2\n');
+  assert.equal((await run('yaml-outline', { input })).text, 'a\n  x: 1\nc\n  x: 1\n  y: 2');
+  // What yaml.safe_load() of Python gives.
+  for (const [text, expected] of [
+    ['x: &d\n  restart: always\nweb:\n  <<: *d\n  image: nginx', '{"x":{"restart":"always"},"web":{"restart":"always","image":"nginx"}}'],
+    ['a: &a {p: 1, q: 2}\nb: &b {q: 3, r: 4}\nc: {<<: [*a, *b], r: 5}\nd: {"<<": 1}', '{"a":{"p":1,"q":2},"b":{"q":3,"r":4},"c":{"p":1,"q":2,"r":5},"d":{"<<":1}}'],
+    ['a: &a {x: 1}\nb: {<<: *a, x: 2}\n---\nc: &a {x: 3}\nd: {<<: *a}', '[{"a":{"x":1},"b":{"x":2}},{"c":{"x":3},"d":{"x":3}}]'],
+  ]) for (const id of ['yaml-json', 'yaml-formatter']) assert.deepEqual(JSON.parse((await run(id, { input: text, mode: 'YAML to JSON' })).text), JSON.parse(expected));
+  await assert.rejects(run('yaml-json', { input: 'a: {<<: 5}' }), /The key << takes over the names of another mapping, but its value here is none/);
+  // The formatted text stays as it is, and the tree shows the values.
+  const studio = await run('yaml-studio', { input });
+  assert.deepEqual([studio.text, JSON.stringify(studio.tree)], [input, '{"a":{"x":1},"c":{"x":1,"y":2}}']);
+  for (const text of ['a: {"<<": 1}\n', 'a: {<<: 5, b: 1}\n']) assert.equal((await formatYAML(text)).text, text);
 });

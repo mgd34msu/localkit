@@ -1,5 +1,5 @@
 import { text, field, files, number, choice, color, toggle, tool, download, pretty, precision, lines, asHex, fromHex, bytesOf, requireFile } from './schema.js';
-import { comparableNumbers, decimalMarks, decimalNote, exactNumber, ExactNumber, extent, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, readNumberList, stringifyJSON, sumNumbers, tidyNumber, withMarks, withoutGroups, withPoint } from '../shared/numbers.js';
+import { commasInList, comparableNumbers, decimalMarks, decimalNote, exactNumber, ExactNumber, extent, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, readNumberList, separatorNote, stringifyJSON, sumNumbers, tidyNumber, withMarks, withoutGroups, withPoint } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
 import { linePoints, strokeLine } from '../shared/chart-line.js';
 import { withFileText } from '../shared/decode.js';
@@ -457,17 +457,18 @@ tools['sql-in-clause'] = tool('Quote a list of values for a SQL IN expression. A
   const rows = lines(input).map(row => row.trim()).filter(Boolean), read = rows.map(commaValues), auto = separator === 'Auto';
   // With commas at the ends of the lines it is one list of values that goes over several lines.
   const oneList = separator === BY_COMMAS || auto && (rows.length < 2 || rows.slice(0, -1).every(row => row.endsWith(',')));
-  const inGroups = numeric && rows.length > 1 && rows.every(row => /^[-+]?\d[\d,]*(?:\.\d*)?$/.test(row) && !withoutGroups(row).includes(','));
+  const { entries, grouped, example } = numeric ? commasInList(rows) : {}, inGroups = grouped && entries.every(entry => /^[-+]?\d[\d,]*(?:\.\d*)?$/.test(entry) && !withoutGroups(entry).includes(','));
   let split = false, joined;
   const values = rows.flatMap((row, i) => {
     const found = read[i];
-    if (oneList || auto && (found.every(({ quoted }) => quoted) || numeric && !inGroups)) {
+    if (oneList && !(auto && inGroups) || auto && (found.every(({ quoted }) => quoted) || numeric && !inGroups)) {
       split ||= rows.length > 1 && found.length > 1 && !found.every(({ quoted }) => quoted);
       return found.map(({ value }) => value);
     }
     if (found.length === 1) return found[0].value;
-    joined ??= row;
-    return row.replace(/,$/, '').trimEnd() || [];
+    const value = row.replace(/,$/, '').trimEnd();
+    joined ??= value;
+    return value || [];
   });
   if (!values.length) throw new Error('Enter at least one value.');
   if (!numeric) return {
@@ -483,7 +484,8 @@ tools['sql-in-clause'] = tool('Quote a list of values for a SQL IN expression. A
   });
   return {
     text: 'IN (' + numbers.map(sqlLiteral).join(', ') + ')',
-    note: joined ? `Commas were read as thousands separators: ${joined} is ${withoutGroups(joined)}.${auto ? ` Choose "${BY_COMMAS}" if they separate values.` : ''}` : undefined,
+    note: joined ? `Commas were read as thousands separators: ${joined} is ${withoutGroups(joined)}.${auto ? ` Choose "${BY_COMMAS}" if they separate values.` : ''}`
+      : auto && example && !inGroups ? separatorNote(example, `Choose "${BY_LINES}" or leave them out if they stand between thousands.`) : undefined,
   };
 });
 export const mockNames = ['Ada Brooks', 'Lin Chen', 'Mo Patel', 'Avery Reed', 'Maya Khan', 'Jules Rivera', 'Noah Ellis', 'Sana Park', 'Remy Singh', 'Rafa Silva'];
@@ -1005,8 +1007,11 @@ async function drawGeoJson({ mode, input, files: chosen, tolerance }) {
   ctx.strokeStyle = 'rgba(255,255,255,.12)';
   for (let x = 0; x <= canvas.width; x += 76) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke(); }
   for (let y = 0; y <= canvas.height; y += 55) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke(); }
-  // One scale for both directions. Towards the poles, a degree of longitude is shorter than one of latitude.
-  const midLon = (minLon + maxLon) / 2, midLat = (minLat + maxLat) / 2, narrower = Math.max(0.01, Math.cos(Math.min(90, Math.abs(midLat)) * Math.PI / 180));
+  // One scale for both directions. Towards the poles, a degree of longitude is shorter than one of latitude. Coordinates
+  // in metres are no degrees. Longitudes above 180 are, where a shape crosses the date line.
+  const midLon = (minLon + maxLon) / 2, midLat = (minLat + maxLat) / 2, within = most => minLon >= -most && maxLon <= most;
+  const degrees = minLat >= -90 && maxLat <= 90 && (within(180) || within(360) && (minLon > 90 || maxLon < -90));
+  const narrower = degrees ? Math.max(0.01, Math.cos(midLat * Math.PI / 180)) : 1;
   const scale = Math.min((canvas.width - 60) / ((maxLon - minLon) * narrower || 1e-9), (canvas.height - 60) / (maxLat - minLat || 1e-9));
   const project = ([lon, lat]) => [canvas.width / 2 + (lon - midLon) * narrower * scale, canvas.height / 2 - (lat - midLat) * scale];
   const trace = line => line.forEach((point, index) => { const [x, y] = project(point); index ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });

@@ -28,15 +28,20 @@ function plain(value, depth, seen) {
     for (const item of value) list.push(plain(item, depth + 1, seen));
     return list;
   }
-  const copy = Object.create(null);
+  const map = value instanceof Map, names = map ? mapNames(value, depth) : Object.keys(value), items = map ? [...value.values()] : value, copy = emptyObject(names);
   seen?.set(value, copy);
-  for (const [key, item] of value instanceof Map ? value : Object.entries(value)) {
-    let name = key !== null && typeof key === 'object' ? stringifyJSON(plain(key, depth + 1)).replace(/^"(.*)"$/, '$1') : String(key);
-    // A binary map can hold both 1 and "1", a JSON object only one of them.
-    while (name in copy) name += ` (${key === null ? 'null' : typeof key})`;
-    copy[name] = plain(item, depth + 1, seen);
-  }
+  names.forEach((name, i) => { copy[name] = plain(items[map ? i : name], depth + 1, seen); });
   return copy;
+}
+// The keys of a Map as texts. A binary map can hold both 1 and "1", a JSON object only one of them.
+function mapNames(map, depth) {
+  const names = new Set();
+  for (const key of map.keys()) {
+    let name = key !== null && typeof key === 'object' ? stringifyJSON(plain(key, depth + 1)).replace(/^"(.*)"$/, '$1') : String(key);
+    while (names.has(name)) name += ` (${key === null ? 'null' : typeof key})`;
+    names.add(name);
+  }
+  return [...names];
 }
 
 // 1275 with scale 2 is 12.75.

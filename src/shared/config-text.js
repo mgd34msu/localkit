@@ -124,9 +124,12 @@ export async function countYAMLComments(text) {
   for (const token of new Lexer().lex(text)) { if (token[0] === '#' && previous !== '\x1f') count++; previous = token; }
   return count;
 }
+const MERGE_PROBLEM = /^Merge sources must be maps/;
 // Returns the values and the formatted text of a YAML file. Several documents give a list and `several` is true.
 export async function formatYAML(source, { indent = 2 } = {}) {
-  const { documents, data } = await parseYAMLDocuments(source), several = documents.length > 1;
+  const read = await parseYAMLDocuments(source), { documents } = read, several = documents.length > 1;
+  // Only the values take over the names behind the key <<. Where these are no mapping, it stays an ordinary key.
+  const { data } = source.includes('<<') ? await parseYAMLDocuments(source, { merge: true }).catch(error => { if (MERGE_PROBLEM.test(error.message)) return read; throw error; }) : read;
   const texts = documents.map((document, i) => {
     if (i) document.directives.docStart = true;
     const text = document.toString({ indent, flowCollectionPadding: false });
@@ -194,9 +197,10 @@ export const isTime = value => /^\d{4}-|:/.test(value.text);
 // Reads every document of a YAML file that holds something, with whole numbers as BigInt. A decimal or time with more
 // digits than JavaScript holds is an ExactNumber with the typed text, and a day without a time stays one. Refuses keys
 // that become the same name. `tags` names the tags that say nothing to the reader, such as !Ref: their values are kept
-// as they stand. `padded` holds the places of numbers that start with zeros, such as 02134.
+// as they stand. The key << takes over the names of other mappings, as in YAML 1.1. `padded` holds the places of numbers
+// that start with zeros, such as 02134.
 export async function readYAMLValues(input) {
-  const [documents, yaml, { TomlDate }] = await Promise.all([readYAMLStream(input), import('yaml'), import('smol-toml')]);
+  const [documents, yaml, { TomlDate }] = await Promise.all([readYAMLStream(input, { merge: true }), import('yaml'), import('smol-toml')]);
   const tags = new Set(), padded = [], own = tag => tag?.startsWith('tag:yaml.org,2002:') ? '!!' + tag.slice(18) : tag;
   for (const document of documents) if (document.errors.length) throw document.errors[0];
   const filled = documents.filter(document => document.contents && !(document.contents.value === null && document.contents.source === ''));
@@ -222,7 +226,9 @@ export async function readYAMLValues(input) {
     const Collection = (_, node) => { if (node.tag && !node.tag.startsWith('tag:yaml.org,2002:')) tags.add(node.tag); };
     yaml.visit(document, { Scalar, Collection });
     checkNames(document, yaml);
-    return document.toJS({ maxAliasCount: 100 });
+    try { return document.toJS({ maxAliasCount: 100 }); } catch (error) {
+      throw MERGE_PROBLEM.test(error.message) ? new Error('The key << takes over the names of another mapping, but its value here is none. Put << in quotes if it is an ordinary key.') : error;
+    }
   });
   return { values, tags: [...tags], padded };
 }
@@ -261,7 +267,8 @@ const jsonNumber = text => new ExactNumber(text.replace(/^\+/, '').replace(/^(-?
 // the place of a value and outside texts and comments.
 const LONG_TIME = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?<![\w-])(\d{4}-\d\d-\d\d[Tt ])?(\d\d:\d\d:\d\d\.\d{4,})([Zz]|[+-]\d\d:\d\d)?/g;
 const LONG_DECIMAL = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?=[+-]?\d)(?<=[=[,](?:\s|#[^\n]*\n)*)[+-]?\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?![\w.:+-])(?!\s*=)/g;
-const NUMBER_KEY = /(?:^|[\s.[{,])["']?\d+["']?[ \t]*[.=\]]/m;
+const NUMBER_KEY = /(?:^|[\s.[{,])["']?\d+["']?[ \t]*[.=\]]|\\(?:u|U0000)003\d/m;
+const writtenDigits = key => key[0] === '"' ? key.replace(/\\(?:u|U0000)003(\d)/g, '$1') : key;
 // Reads TOML with whole numbers as BigInt, and keys in their order. Times and decimals that JavaScript would cut short are ExactNumber.
 export async function readTOML(input) {
   const { parse } = await import('smol-toml'), options = { integersAsBigInt: true }, parsed = parse(input, options);
@@ -269,7 +276,7 @@ export async function readTOML(input) {
   do mark = '#' + Math.random().toString(36).slice(2) + ':'; while (input.includes(mark));
   const kept = [], keep = text => `"${mark}${kept.push(new ExactNumber(text)) - 1}"`;
   // A key such as 200 gets a name that stays in its place.
-  const named = NUMBER_KEY.test(input) ? formatTOML(input, { key: name => /^(["']?)\d+\1$/.test(name) ? `"${mark}${name.replace(/\D/g, '')}"` : name }).text : input;
+  const named = NUMBER_KEY.test(input) ? formatTOML(input, { key: name => /^(["']?)\d+\1$/.test(writtenDigits(name)) ? `"${mark}${writtenDigits(name).replace(/\D/g, '')}"` : name }).text : input;
   const source = named
     .replace(LONG_TIME, (all, other, date = '', time, zone = '') => other ? all : keep((date && date.slice(0, 10) + 'T') + time + zone.toUpperCase()))
     .replace(LONG_DECIMAL, (all, other) => {

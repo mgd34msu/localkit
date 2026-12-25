@@ -152,4 +152,62 @@ check('csv-analyzer', 'u-data 11 14 15 19 u-developer 20 amounts, names and list
   for (const [id, values] of [['csv-to-ddl', { input: 'a\n1', tableName: '' }], ['csv-to-sql', { input: 'a\n1', table: '' }]]) assert.match((await session.runTool(id, values)).error ?? '', /Enter a table name/, id);
 });
 
+check('sql-playground', 'u-data 1 amounts with a currency say how SUM reads them', async (session) => {
+  for (const [text, query, note] of [
+    ['Art;Preis\na;1,50 €\nb;0,35 €\nc;1.250,00 €', 'select sum(preis) from data', 'p.csv: Preis is text because of 1,50 €. SUM() and other calculations read 1,50 € as 1.'],
+    ['Art,Price\na,"1,200.00 USD"\nb,"1,300.00 USD"', 'select sum(price) from data', 'p.csv: Price is text because of 1,200.00 USD. SUM() and other calculations read 1,200.00 USD as 1.'],
+    ['Art;Preis\na;1,50\nb;k. A.\nc;1.250,00', 'select sum(preis) from data', 'p.csv: Preis is text because of k. A. SUM() and other calculations read 1,50 as 1.'],
+  ]) assert.equal((await session.runTool('sql-playground', { files: file('p.csv', text), query })).note, note);
+});
+
+check('statistics-calculator', 'u-data 4 amounts with commas behind them, and rows of three-digit numbers', async (session) => {
+  const read = async (input) => { const { stats, note } = await session.runTool('statistics-calculator', { input }); return [stats.Count, stats.Sum, /as (\w+) sep/.exec(note)?.[1]]; };
+  assert.deepEqual(await read('1,234.50, 2,000.00, 875.25'), ['3', '4109.75', 'thousands']);
+  assert.deepEqual(await read('100,200,300\n400,500,600'), ['6', '2100', undefined]);
+  assert.match((await session.runTool('average-calculator', { input: '120,130\n125,140\n118,122' })).note, /^Commas were read as separators between numbers: 120,130 is 120 and 130\./);
+  assert.match((await session.runTool('average-calculator', { input: '1.234,50\n875,25' })).note, /Write 1234\.50 if the comma stands before the decimals\./);
+});
+
+check('msgpack-viewer', 'u-data 5 keys such as 200 stay in their place in binary data and in the tree', async (session) => {
+  for (const [id, input] of [['msgpack-viewer', '83a16201a332303002a331303003'], ['cbor-viewer', 'a361620163323030026331303003']]) {
+    const { text, tree } = await session.runTool(id, { input });
+    assert.equal(tight(text), '{"b":1,"200":2,"100":3}');
+    assert.match(tree, /b[^]*200[^]*100/);
+  }
+  assert.match((await session.runTool('yaml-studio', { input: 'responses:\n  default: 1\n  404: 2\n  200: 3\n' })).tree, /default[^]*404[^]*200/);
+  // { b: 1, 200: 2, 100: 3 } as int32 values.
+  const bson = Buffer.from('1f00000010620001000000103230300002000000103130300003000000' + '00', 'hex');
+  bson.writeInt32LE(bson.length);
+  assert.equal(tight((await session.runTool('bson-viewer', { files: { name: 'a.bson', mimeType: 'application/octet-stream', buffer: bson } })).text), '{"b":1,"200":2,"100":3}');
+});
+
+check('yaml-json', 'u-data 8 the YAML key << takes over the names of other mappings', async (session) => {
+  const input = 'a: &b\n  x: 1\nc:\n  <<: *b\n  y: 2\n';
+  assert.equal(tight((await session.runTool('yaml-json', { input })).text), '{"a":{"x":1},"c":{"x":1,"y":2}}');
+  assert.equal(tight((await session.runTool('yaml-to-toml', { input })).text), '[a]x=1[c]x=1y=2');
+  const studio = await session.runTool('yaml-studio', { input });
+  assert.match(studio.text, /<<: \*b/);
+  assert.doesNotMatch(studio.tree, /<</);
+  assert.equal((await session.runTool('yaml-studio', { input, query: '$.c' })).text.trim(), 'x: 1\n"y": 2');
+});
+
+check('geojson-studio', 'u-data 7 coordinates in metres keep their proportions', async (session) => {
+  const box = async (ring) => {
+    const { error } = await session.runTool('geojson-studio', { input: JSON.stringify({ type: 'Polygon', coordinates: [ring] }) });
+    assert.equal(error, undefined);
+    return session.page.locator('#result canvas').evaluate((canvas) => {
+      const { width, height } = canvas, { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
+      let [left, right, top, bottom] = [width, 0, height, 0];
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) { const at = (y * width + x) * 4; if (data[at + 1] > 150 && data[at + 1] - data[at] > 50) { left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y); } }
+      return (right - left) / (bottom - top);
+    });
+  };
+  const ring = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
+  // Twice as wide as high in UTM, a square plan of 200 units, and 20 by 10 degrees across the date line at 40° south.
+  for (const [shape, ratio] of [[ring(560000, 6640000, 2000, 1000), 2], [ring(0, 0, 200, 200), 1], [ring(170, -45, 20, 10), 2 * Math.cos(40 * Math.PI / 180)]]) {
+    const found = await box(shape);
+    assert.ok(Math.abs(found - ratio) < 0.03, `${found} instead of ${ratio}`);
+  }
+});
+
 export { checks };
