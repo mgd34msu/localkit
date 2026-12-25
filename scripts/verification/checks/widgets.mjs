@@ -631,4 +631,62 @@ export const checks = [
       assert.deepEqual(await page.evaluate(() => window.passed), ['Export', 'Stop', 'Export']);
     },
   },
+  // What ends late speaks for its beginning, although something new has begun since.
+  {
+    tool: 'audio-suite',
+    name: 'Audio Studio goes on saying that it records when the last recording or a file is ready',
+    async run({ open }) {
+      const session = await open({ init: () => {
+        const { arrayBuffer } = Blob.prototype;
+        window.released = [];
+        Blob.prototype.arrayBuffer = async function () { if (window.slow) await new Promise((done) => window.released.push(done)); return arrayBuffer.call(this); };
+      } });
+      const page = await session.openTool('audio-suite');
+      const hold = () => page.evaluate(() => { window.slow = true; });
+      const release = async () => { await page.waitForFunction(() => window.released.length); await page.evaluate(() => { window.slow = false; window.released.splice(0).forEach((go) => go()); }); };
+      const press = async (then) => { await page.locator('[data-record]').click(); await page.waitForFunction((text) => document.querySelector('[data-record]').textContent === text, then); };
+      const recorded = () => new Promise((done) => setTimeout(done, 600));
+      await press('Stop recording');
+      await says(page, /^Recording… click again to stop\.$/);
+      await recorded();
+      await hold();
+      await press('Record mic');
+      await press('Stop recording');
+      await release();
+      await says(page, /^Added Recording 1 \(.*\)\. Recording… click again to stop\.$/);
+      await hold();
+      await page.locator('[data-add-tracks]').setInputFiles({ name: 'tone.wav', mimeType: 'audio/wav', buffer: media('-f', 'lavfi', '-i', 'sine=d=1', '-f', 'wav') });
+      await release();
+      await says(page, /^Added 1 track\. Recording… click again to stop\.$/);
+      await recorded();
+      await press('Record mic');
+      await says(page, /^Added Recording 2 \([^)]*\)\.$/);
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'Video Studio waits for the picture of the last jump before it saves a frame, also when one jump follows another',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('video-suite');
+      const film = media('-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=10:d=2', '-pix_fmt', 'yuv420p', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov');
+      await page.locator('[data-add-clips]').setInputFiles({ name: 'film.mp4', mimeType: 'video/mp4', buffer: film });
+      await says(page, /^Added 1/);
+      const button = page.locator('[data-export-frame]');
+      await button.evaluate((node) => node.click());
+      await page.waitForFunction(() => /^Frame saved/.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 120000 });
+      // Two jumps, of which the browser reports no picture. 300 ms after the last one it counts as unchanged.
+      const waited = await page.evaluate(async () => {
+        const video = document.querySelector('#tool-widget video'), line = document.querySelector('#tool-widget [role=status]');
+        const jump = () => { video.dispatchEvent(new Event('seeking')); video.dispatchEvent(new Event('seeked')); };
+        jump();
+        await new Promise((done) => setTimeout(done, 200));
+        jump();
+        const from = performance.now();
+        const begun = new Promise((done) => new MutationObserver(() => { if (line.textContent.startsWith('Grabbing')) done(performance.now() - from); }).observe(line, { childList: true, characterData: true, subtree: true }));
+        document.querySelector('[data-export-frame]').click();
+        return begun;
+      });
+      assert.ok(waited > 290, `The frame was taken ${Math.round(waited)} ms after the second jump`);
+    },
+  },
 ];

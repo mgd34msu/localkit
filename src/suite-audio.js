@@ -183,6 +183,9 @@ export function mountAudioStudio(host, app) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
+  const RECORDING = 'Recording… click again to stop.';
+  // For what ends by itself, maybe after a recording has begun: the line goes on saying that the microphone is on.
+  const sayDone = text => say(recording ? `${text} ${RECORDING}` : text);
   // The export settings are in a dialog that is mostly closed, so the menu bar shows the link as well.
   const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   let actx = null;
@@ -645,7 +648,7 @@ export function mountAudioStudio(host, app) {
     }
     unfinished = unfinished.filter(file => !files.includes(file));
     if (added.length) addTracks(added, 'Add tracks');
-    say([
+    sayDone([
       added.length && `Added ${added.length} track${added.length === 1 ? '' : 's'}.`,
       gone.length && goneNote(gone.join(', '), { many: gone.length > 1, again: 'Add' }),
       unread.length && `Could not decode ${unread.join(', ')}. Audio Converter can turn many other formats into WAV.`,
@@ -687,20 +690,20 @@ export function mountAudioStudio(host, app) {
             if (!kept) downloadFile(blob, file);
             const where = kept ? `It is kept in Your Files as ${file}.` : `It was downloaded as ${file}, because Your Files does not keep it.`;
             if (signal.aborted) sayAside(` The recording for the project before has ended. ${where}`);
-            else say(`This browser cannot open the recording as a track. ${where}`);
+            else sayDone(`This browser cannot open the recording as a track. ${where}`);
             return;
           }
           const name = 'Recording ' + nextRecording();
           addTracks([newTrack(name, buffer, blob)], 'Add recording');
           selectTrack(tracks.length - 1);
-          say(`Added ${name} (${fmtT(buffer.duration)}).`);
+          sayDone(`Added ${name} (${fmtT(buffer.duration)}).`);
         } finally { unsaved--; }
       };
       recorder.start();
       recording = { stream, recorder };
       recordButton.textContent = 'Stop recording';
       recordButton.setAttribute('aria-pressed', 'true');
-      say('Recording… click again to stop.');
+      say(RECORDING);
     } catch {
       if (stream) microphoneOff(stream);
       say(whyUnavailable('Microphone access was denied or unavailable.'));
@@ -924,7 +927,7 @@ export function mountAudioStudio(host, app) {
   // Says so only where the line still tells that the mix plays, and nothing else that has happened since.
   const stopPlayback = (why = 'Stopped.') => {
     playRun++;
-    if (preparing || playing?.said === status.textContent) say(why);
+    if (preparing || playing?.said === status.textContent) sayDone(why);
     preparing = false;
     if (playing) {
       try { playing.source.stop(); } catch { /* already stopped */ }
@@ -1078,7 +1081,7 @@ export function mountAudioStudio(host, app) {
       const isCurrent = since === offer.changes;
       offer.show(blob, name, { save: !isCurrent, since });
       exportStatus(`${format} exported (${fmtT(seconds)}).${note}`);
-      say(isCurrent ? `Export ready: ${name}.${note}` : `Downloaded ${name}. It is the mix from before your last changes.${note}`);
+      sayDone(isCurrent ? `Export ready: ${name}.${note}` : `Downloaded ${name}. It is the mix from before your last changes.${note}`);
     } catch (error) {
       if (run !== controller) return;
       bar.hidden = true;

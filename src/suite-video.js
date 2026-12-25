@@ -769,9 +769,10 @@ export function mountVideoStudio(host) {
   let pending = false; // after a change of the position, until the picture for it is on the screen
   const watchPictures = () => video.requestVideoFrameCallback?.((_, picture) => { shownAt = picture.mediaTime; pending = false; watchPictures(); });
   watchPictures();
-  video.addEventListener('seeking', () => { pending = true; });
+  let unchanged = 0;
+  video.addEventListener('seeking', () => { clearTimeout(unchanged); pending = true; });
   // Nothing is reported when the picture stays the same.
-  video.addEventListener('seeked', () => setTimeout(() => { if (!video.seeking) pending = false; }, 300));
+  video.addEventListener('seeked', () => { clearTimeout(unchanged); unchanged = setTimeout(() => { pending = false; }, 300); });
   const pictureThere = async () => { for (let waited = 0; pending && !video.error && waited < 3000; waited += 20) await new Promise(done => setTimeout(done, 20)); };
   // After a jump the browser shows the picture for the playhead. While it plays and after that, the two can be a little apart,
   // and then the time that the browser tells counts, except in Safari, where it is another one.
