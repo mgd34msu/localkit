@@ -117,11 +117,36 @@ test('rest-48 001 hidden text of a Word file is taken out, also when a style hid
   assert.deepEqual(prepare(`<w:p>${piece('plain', '<w:b/>')}</w:p>`).changed, false);
 });
 
+// The formats of every run, as "strike vertAlignsuperscript".
+const formatsOf = (root) => Array.from(root.getElementsByTagNameNS(space, 'r'), (node) => Array.from(node.getElementsByTagNameNS(space, 'rPr')[0].childNodes, (format) => format.localName + (format.getAttributeNS(space, 'val') || '')).join(' '));
+
 test('rest-48 005 formats that a Word style sets reach the text', () => {
   const styles = '<w:style w:type="character" w:styleId="Gone"><w:rPr><w:strike/><w:vertAlign w:val="superscript"/></w:rPr></w:style>';
-  const { root } = prepare(`<w:p>${piece('a', '<w:rStyle w:val="Gone"/>')}${piece('b', '<w:dstrike/>')}${piece('c', '<w:rStyle w:val="Gone"/><w:strike w:val="0"/>')}${piece('d', '<w:position w:val="-6"/>')}</w:p>`, styles);
-  assert.deepEqual(Array.from(root.getElementsByTagNameNS(space, 'r'), (node) => Array.from(node.getElementsByTagNameNS(space, 'rPr')[0].childNodes, (format) => format.localName + (format.getAttributeNS(space, 'val') || '')).join(' ')),
-    ['rStyleGone strike vertAlignsuperscript', 'dstrike strike', 'rStyleGone strike0 vertAlignsuperscript', 'position-6 vertAlignsubscript']);
+  const { root } = prepare(`<w:p>${piece('a', '<w:rStyle w:val="Gone"/>')}${piece('b', '<w:dstrike/>')}${piece('c', '<w:rStyle w:val="Gone"/><w:strike w:val="0"/>')}</w:p>`, styles);
+  assert.deepEqual(formatsOf(root), ['rStyleGone strike vertAlignsuperscript', 'dstrike strike', 'rStyleGone strike0 vertAlignsuperscript']);
+});
+
+test('text of a Word file that is only moved up or down keeps its size, as in Word', () => {
+  const size = (value) => `<w:sz w:val="${value}"/>`, moved = (value) => `<w:position w:val="${value}"/>`;
+  const styles = `<w:docDefaults><w:rPrDefault><w:rPr>${size(22)}</w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:styleId="Big"><w:rPr>${size(40)}</w:rPr></w:style><w:style w:type="character" w:styleId="Small"><w:rPr>${moved(8)}${size(13)}</w:rPr></w:style>`;
+  const scripts = (content, big) => formatsOf(prepare(`<w:p>${big ? '<w:pPr><w:pStyle w:val="Big"/></w:pPr>' : ''}${content}</w:p>`, styles).root).map((formats) => formats.match(/vertAlign(\w+)/)?.[1] || '');
+  assert.deepEqual(scripts(piece('x') + piece('Raised', moved(6)) + piece('x')), ['', '', '']);
+  assert.deepEqual(scripts(piece('A whole line', moved(-6))), ['']);
+  assert.deepEqual(scripts(piece('all small', moved(-6) + size(12)) + piece('and more', moved(-6) + size(12)) + piece('beside', size(12))), ['', '', '']);
+  // LibreOffice writes 58 percent of the size beside it, in 24 point as well.
+  assert.deepEqual(scripts(piece('E=mc', size(48)) + piece('2', moved(16) + size(28)) + piece('H', size(48)) + piece('2', moved(-4) + size(28))), ['', 'superscript', '', 'subscript']);
+  assert.deepEqual(scripts(piece('2', moved(8) + size(23)) + piece(' behind'), true), ['superscript', '']);
+  assert.deepEqual(scripts(piece('x') + piece('2', `<w:rStyle w:val="Small"/>`) + piece('3', `<w:rStyle w:val="Small"/>${size(22)}`)), ['', 'superscript', '']);
+  assert.deepEqual(scripts(piece('x') + piece('2', '<w:vertAlign w:val="baseline"/>' + moved(8) + size(13))), ['', 'superscript']);
+});
+
+test('underlining that a Word style sets reaches the text', () => {
+  const style = (id, format, type = 'character', based = '') => `<w:style w:type="${type}" w:styleId="${id}">${based && `<w:basedOn w:val="${based}"/>`}<w:rPr>${format}</w:rPr></w:style>`;
+  const styles = style('Under', '<w:u w:val="single"/>') + style('Child', '', 'character', 'Under') + style('Off', '<w:u w:val="none"/>') + style('Line', '<w:u w:val="double"/>', 'paragraph');
+  const lines = (content) => formatsOf(prepare(content, styles).root).map((formats) => /(?:^| )u(?!none)\w/.test(formats));
+  assert.deepEqual(lines(`<w:p>${piece('a', '<w:rStyle w:val="Under"/>')}${piece('b', '<w:rStyle w:val="Child"/>')}${piece('c', '<w:rStyle w:val="Under"/><w:u w:val="none"/>')}${piece('d', '<w:rStyle w:val="Under"/><w:u/>')}${piece('e')}</w:p>`), [true, true, false, true, false]);
+  // It is no switch as bold is: a style of characters that underlines as well does not turn it off.
+  assert.deepEqual(lines(`<w:p><w:pPr><w:pStyle w:val="Line"/></w:pPr>${piece('a')}${piece('b', '<w:rStyle w:val="Under"/>')}${piece('c', '<w:rStyle w:val="Off"/>')}</w:p>`), [true, true, false]);
 });
 
 test('rest-48 002 what a PDF from Word does not have is counted and named', () => {
@@ -162,8 +187,29 @@ test('u-text 4 struck-out text, tasks and raised characters stay in Markdown', a
     assert.equal(written, markdown);
     assert.equal(shown.replace(/<\/?a[^>]*>/g, ''), html.replace(/<(\/?)(?:s|strike)>/g, '<$1del>').replace(/<(\/?)b>/g, '<$1strong>').replace('<del><del>', '<del>').replace('</del></del>', '</del>').replace(/<\/?a[^>]*>/g, ''));
   }
-  assert.equal((await back('<del><p>one</p><h2>two</h2><ul><li>a</li></ul><pre><code>k = 1</code></pre></del>'))[0], '~~one~~\n\n## ~~two~~\n\n*   ~~a~~\n\n```\nk = 1\n```');
+  assert.equal((await back('<del><p>one</p><h2>two</h2><ul><li>a</li></ul><pre><code>k = 1</code></pre></del>'))[0], '~~one~~\n\n## ~~two~~\n\n*   ~~a~~\n\n<del>\n\n```\nk = 1\n```\n\n</del>');
   assert.equal(await htmlToMarkdown('<p><del>99</del> 79 x<sup>2</sup></p>', { plain: true }), '99 79 x2');
+});
+
+test('rules stay rules in a struck-out part, and code stands between tags', async () => {
+  const shown = async (html, expected) => { const [markdown, html_] = await back(html); assert.equal(html_.replace(/>\s+</g, '><'), expected, markdown); return markdown; };
+  assert.equal(await shown('<del><p>one</p><hr><p>two</p></del>', '<p><del>one</del></p><hr><p><del>two</del></p>'), '~~one~~\n\n* * *\n\n~~two~~');
+  assert.equal(await shown('<del><hr></del>', '<hr>'), '* * *');
+  assert.equal(await shown('<del><p>one</p></del>', '<p><del>one</del></p>'), '~~one~~');
+  assert.equal(await shown('<b><p>one</p></b>', '<p><strong>one</strong></p>'), '**one**');
+  await shown('<del><ol><li>a<hr>b</li></ol><blockquote><hr><p>q</p><p>r~</p></blockquote></del>', '<ol><li><p><del>a</del></p><hr><p><del>b</del></p></li></ol><blockquote><hr><p><del>q</del></p><p><del>r~</del></p></blockquote>');
+  // Code with a fence and a table line in it, and text that only looks like a table line.
+  await shown('<del><p>| x</p><pre><code>k\n\n```\n| b |\n* * *</code></pre><p>y</p></del>', '<p><del>| x</del></p><del><pre><code>k\n\n```\n| b |\n* * *\n</code></pre></del><p><del>y</del></p>');
+  assert.equal(await htmlToMarkdown('<del><p>a</p><pre><code>k\n  l</code></pre></del>', { codeBlockStyle: 'indented' }), '~~a~~\n\n<del>\n\n    k\n      l\n\n</del>');
+  assert.equal(await htmlToMarkdown('<del><p>a</p><hr><pre><code>k</code></pre></del>', { plain: true }), 'a\n\n* * *\n\n```\nk\n```');
+});
+
+test('a table without aligned columns is not measured', () => {
+  const rows = Array.from({ length: 6000 }, (_, i) => [`${i} 😀`, 'a 👩‍👩‍👧 b', '東京']);
+  const time = (aligned) => { const start = processorTime(); markdownTable(rows, { aligned }); return processorTime() - start; };
+  time(false);
+  assert.ok(time(false) * 3 < time(true));
+  assert.equal(markdownTable([['a', '東京'], ['😀😀😀']], { aligned: false, align: ['right', 'center'] }), '| a | 東京 |\n| --: | :-: |\n| 😀😀😀 |  |');
 });
 
 test('u-text 18 the title of a page is not part of its text', async () => {

@@ -20,12 +20,13 @@ const wordsOf = (bytes) => squeeze(poppler('pdftotext', bytes));
 // Every word with its place in points.
 const placed = (bytes) => [...poppler('pdftotext', bytes, '-bbox').toString().matchAll(/xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]*)</g)]
   .map(([, left, top, right, bottom, word]) => ({ word, left: +left, top: +top, right: +right, bottom: +bottom }));
-// Whether a line runs through the whole word.
-function isStruck(bytes, wanted) {
+// Whether a line runs through the whole word, or below it.
+const isStruck = (bytes, wanted) => hasLine(bytes, wanted, .3, .7), isUnderlined = (bytes, wanted) => hasLine(bytes, wanted, .75, 1);
+function hasLine(bytes, wanted, from, to) {
   const { left, right, top, bottom } = placed(bytes).find(({ word }) => word === wanted), scale = 4;
   const image = poppler('pdftoppm', bytes, '-f', '1', '-l', '1', '-r', String(72 * scale), '-gray'), [head, width] = image.subarray(0, 40).toString('latin1').match(/^P5\s(\d+)\s\d+\s\d+\s/);
-  const pixels = image.subarray(head.length), middle = (top + bottom) / 2, reach = (bottom - top) / 5;
-  for (let y = Math.round((middle - reach) * scale); y < (middle + reach) * scale; y++) {
+  const pixels = image.subarray(head.length), tall = bottom - top;
+  for (let y = Math.round((top + tall * from) * scale); y < (top + tall * to) * scale; y++) {
     let dark = true;
     for (let x = Math.ceil(left * scale) + 1; dark && x < Math.floor(right * scale) - 1; x++) dark = pixels[y * Number(width) + x] < 190;
     if (dark) return true;
@@ -46,15 +47,15 @@ async function linksOf(bytes) {
 const main = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main', office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', packaged = 'http://schemas.openxmlformats.org/package/2006/';
 const names = `xmlns:w="${main}" xmlns:r="${office}" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"`;
 const run = (text, format = '') => `<w:r><w:rPr>${format}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
-async function wordFile(name, body) {
+async function wordFile(name, body, { styles = '', header = run('HEADERWORD') } = {}) {
   const parts = [['document', 'document.main', `<w:document ${names}><w:body>${body}<w:sectPr><w:headerReference w:type="default" r:id="h1"/><w:headerReference w:type="first" r:id="h2"/><w:footerReference w:type="default" r:id="f1"/></w:sectPr></w:body></w:document>`],
-    ['header1', 'header', `<w:hdr ${names}><w:p>${run('HEADERWORD')}</w:p></w:hdr>`], ['header2', 'header', `<w:hdr ${names}><w:p>${run('NOTUSED')}</w:p></w:hdr>`],
+    ['header1', 'header', `<w:hdr ${names}><w:p>${header}</w:p></w:hdr>`], ['styles', 'styles', `<w:styles ${names}>${styles}</w:styles>`], ['header2', 'header', `<w:hdr ${names}><w:p>${run('NOTUSED')}</w:p></w:hdr>`],
     // The number of the page, which the PDF has as well.
     ['footer1', 'footer', `<w:ftr ${names}><w:p><w:fldSimple w:instr=" PAGE ">${run('1')}</w:fldSimple></w:p></w:ftr>`]];
   const files = {
     '[Content_Types].xml': `<Types xmlns="${packaged}content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>${parts.map(([part, type]) => `<Override PartName="/word/${part}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${type}+xml"/>`).join('')}</Types>`,
     '_rels/.rels': `<Relationships xmlns="${packaged}relationships"><Relationship Id="r1" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`,
-    'word/_rels/document.xml.rels': `<Relationships xmlns="${packaged}relationships">${[['h1', 'header', 'header1.xml'], ['h2', 'header', 'header2.xml'], ['f1', 'footer', 'footer1.xml']].map(([id, type, target]) => `<Relationship Id="${id}" Type="${office}/${type}" Target="${target}"/>`).join('')}<Relationship Id="l1" Type="${office}/hyperlink" Target="https://example.com/shop" TargetMode="External"/></Relationships>`,
+    'word/_rels/document.xml.rels': `<Relationships xmlns="${packaged}relationships">${[['h1', 'header', 'header1.xml'], ['h2', 'header', 'header2.xml'], ['f1', 'footer', 'footer1.xml'], ['s1', 'styles', 'styles.xml']].map(([id, type, target]) => `<Relationship Id="${id}" Type="${office}/${type}" Target="${target}"/>`).join('')}<Relationship Id="l1" Type="${office}/hyperlink" Target="https://example.com/shop" TargetMode="External"/></Relationships>`,
     ...Object.fromEntries(parts.map(([part, , content]) => [`word/${part}.xml`, content])),
   };
   const writer = new ZipWriter(new Uint8ArrayWriter());
@@ -135,6 +136,56 @@ export const checks = [
         + '<table><tr><th>都市</th><th>x</th></tr><tr><td><del>1</del> 2</td><td><input type="checkbox" checked></td></tr></table></body></html>';
       const markdown = (await session.runTool('html-to-markdown', { input })).text;
       assert.equal(markdown.trim(), '# Real\n\n~~99 €~~ 79 € x<sup>2</sup>\n\n*   [x] done\n*   [ ] open\n\n| 都市    | x     |\n| ------- | ----- |\n| ~~1~~ 2 | \\[x\\] |');
+    },
+  },
+  {
+    tool: 'docx-to-pdf',
+    name: 'text of a Word file that is only moved keeps its size, styles underline, and a hidden header is not named',
+    async run({ open }) {
+      const session = await open();
+      const styles = '<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="character" w:styleId="Under"><w:rPr><w:u w:val="single"/></w:rPr></w:style>';
+      const body = `<w:p>${run('Normal ')}${run('Raised', '<w:position w:val="6"/>')}${run(' after x')}${run('Two', '<w:position w:val="8"/><w:sz w:val="13"/>')}</w:p><w:p>${run('Lowered', '<w:position w:val="-6"/>')}</w:p><w:p>${run('Styled', '<w:rStyle w:val="Under"/>')}${run(' Direct', '<w:u w:val="single"/>')}${run(' Nothing')}</w:p>`;
+      const result = await session.runTool('docx-to-pdf', { files: await wordFile('moved.docx', body, { styles, header: run('INTERNAL', '<w:vanish/>') }) }), bytes = pdfOf(result);
+      assert.deepEqual(['Styled', 'Direct', 'Nothing'].map((word) => isUnderlined(bytes, word)), [true, true, false]);
+      // The width of a word in points per size, compared with the same words without formats.
+      const plain = pdfOf(await session.runTool('docx-to-pdf', { files: await wordFile('plain.docx', `<w:p>${run('Raised Lowered')}</w:p>`) }));
+      const wide = (pdf, wanted) => { const { left, right } = placed(pdf).find(({ word }) => word === wanted); return right - left; };
+      for (const word of ['Raised', 'Lowered']) assert.ok(Math.abs(wide(bytes, word) - wide(plain, word)) < .1, `${word}: ${wide(bytes, word)} instead of ${wide(plain, word)}`);
+      const [two, near] = ['Two', 'after'].map((wanted) => placed(bytes).find(({ word }) => word.endsWith(wanted)));
+      assert.ok(two.top < near.top + 1 && !/Left out/.test(result.content), JSON.stringify([two, near, result.content]));
+    },
+  },
+  {
+    tool: 'html-to-pdf',
+    name: 'signs for a variant of a character in the title, header, footer and a text box do not choose a style',
+    async run({ open }) {
+      const session = await open(), sign = '\u{e0100}', word = (letters) => letters.replace('E', 'E' + sign);
+      // Letters stand for the Japanese characters, which the fonts of the PDF lack.
+      const input = `<p><del>100</del></p><textarea>${word('BOXE')}</textarea>`, values = { title: word('TITLE'), headerText: word('ABOVE'), footerText: word('FOOTE') };
+      const bytes = pdfOf(await session.runTool('html-to-pdf', { input, ...values }));
+      const without = pdfOf(await session.runTool('html-to-pdf', { input: input.replaceAll(sign, ''), title: 'TITLE', headerText: 'ABOVE', footerText: 'FOOTE' }));
+      const picture = (pdf) => poppler('pdftoppm', pdf, '-r', '100', '-gray');
+      assert.ok(isStruck(bytes, '100'));
+      assert.ok(picture(bytes).equals(picture(without)), 'the pages differ');
+    },
+  },
+  {
+    tool: 'html-to-markdown',
+    name: 'every cell of a struck-out table is struck out in Markdown, and rules and code stay whole',
+    async run({ open }) {
+      const session = await open(), table = '<tr><th>Item</th><th>Price</th></tr><tr><td>Desk</td><td>100 <del>90</del></td></tr><tr><td></td><td><p>a|b</p><p>c~</p></td></tr>';
+      const markdownOf = async (input) => (await session.runTool('html-to-markdown', { input })).text.trim();
+      assert.equal(await markdownOf(`<p>x</p><del><p>gone</p><table><caption>Old</caption>${table}</table><hr><pre><code>x = 1</code></pre></del><table>${table}</table>`),
+        'x\n\n~~gone~~\n\n~~Old~~\n\n| ~~Item~~ | ~~Price~~                  |\n| -------- | -------------------------- |\n| ~~Desk~~ | ~~100 90~~                 |\n|          | ~~a\\|b~~<br><del>c\\~</del> |'
+        + '\n\n* * *\n\n<del>\n\n```\nx = 1\n```\n\n</del>\n\n| Item | Price       |\n| ---- | ----------- |\n| Desk | 100 ~~90~~  |\n|      | a\\|b<br>c\\~ |');
+    },
+  },
+  {
+    tool: 'markdown-toc',
+    name: 'a line break in a heading is a space in the table of contents',
+    async run({ open }) {
+      const session = await open(), { text } = await session.runTool('markdown-toc', { input: '# LocalKit<br>Guide\n\n## One  <br> *two<br/>* three `a  b`' });
+      assert.match(text, /\[LocalKit Guide\]\(#localkitguide\)\n.*\[One \*two\* three `a  b`\]/);
     },
   },
 ];

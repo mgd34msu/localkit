@@ -166,16 +166,17 @@ const isOn = node => !/^(?:0|false|off|none)$/.test(attribute(node, 'val') ?? ''
 const inside = (node, name) => Array.from(node.getElementsByTagNameNS('*', name));
 const hasText = node => inside(node, 't').some(({ textContent }) => /\S/.test(textContent));
 const FORMATS = ['vanish', 'strike', 'dstrike', 'b', 'i'];
-// The formats that styles turn on, as { vanish, strike, dstrike, b, i, vertAlign }. A style takes those of the one it is based on.
+// The formats that styles turn on, as { vanish, strike, dstrike, b, i, u, vertAlign, position, size }, the last two in half
+// points. A style takes those of the one it is based on.
 function readFormats(styles) {
   const known = new Map(kids(styles, 'style').map(node => [attribute(node, 'styleId'), node])), done = new Map();
   const usual = [...known.values()].find(node => attribute(node, 'type') === 'paragraph' && attribute(node, 'default') && !/^(?:0|false|off)$/.test(attribute(node, 'default')));
   const own = properties => {
     const out = {};
     for (const name of FORMATS) if (kid(properties, name)) out[name] = isOn(kid(properties, name));
+    if (value(properties, 'u')) out.u = isOn(kid(properties, 'u'));
     if (kid(properties, 'vertAlign')) out.vertAlign = value(properties, 'vertAlign');
-    // LibreOffice writes raised and lowered characters as a distance from the line, in half points.
-    else if (Math.abs(value(properties, 'position')) >= 4) out.vertAlign = Number(value(properties, 'position')) > 0 ? 'superscript' : 'subscript';
+    for (const [name, element] of [['position', 'position'], ['size', 'sz']]) if (value(properties, element) && !Number.isNaN(Number(value(properties, element)))) out[name] = Number(value(properties, element));
     return out;
   };
   const ofStyle = (id, seen = []) => {
@@ -184,9 +185,11 @@ function readFormats(styles) {
     if (!done.has(id)) done.set(id, { ...ofStyle(value(node, 'basedOn'), [...seen, id]), ...own(kid(node, 'rPr')) });
     return done.get(id);
   };
-  // The format of a run: its own, or else those of its styles. One that both styles turn on is off, as in Word.
+  const usually = { size: 20, ...own(kid(kid(kid(styles, 'docDefaults'), 'rPrDefault'), 'rPr')) }.size;
+  // The format of a run: its own, or else those of its styles. One that both styles turn on is off, as in Word, except for the
+  // formats with a value.
   return (properties, paragraph) => {
-    const lines = ofStyle(value(paragraph, 'pStyle') ?? (usual && attribute(usual, 'styleId'))), letters = ofStyle(value(properties, 'rStyle')), out = { vertAlign: letters.vertAlign ?? lines.vertAlign };
+    const lines = ofStyle(value(paragraph, 'pStyle') ?? (usual && attribute(usual, 'styleId'))), letters = ofStyle(value(properties, 'rStyle')), out = { size: usually, ...lines, ...letters };
     for (const name of FORMATS) out[name] = Boolean(lines[name]) !== Boolean(letters[name]);
     return { ...out, ...own(properties) };
   };
@@ -197,11 +200,15 @@ export function prepareWordText(root, styles, lost) {
   const formats = readFormats(styles), space = root.namespaceURI, document = root.ownerDocument;
   let changed = false;
   for (const paragraph of inside(root, 'p').filter(node => node.namespaceURI === space)) {
-    const properties = kid(paragraph, 'pPr'), runs = inside(paragraph, 'r').filter(run => run.namespaceURI === space && nearest(run, 'p') === paragraph);
-    let hidden = 0;
-    for (const run of runs) {
+    const properties = kid(paragraph, 'pPr'), runs = inside(paragraph, 'r').filter(run => run.namespaceURI === space && nearest(run, 'p') === paragraph)
+      .map(run => ({ run, format: formats(kid(run, 'rPr'), properties) }));
+    // Text that is only moved up or down keeps its size in Word. LibreOffice writes raised and lowered characters as text that
+    // is moved and smaller than the text beside it.
+    const isMoved = ({ position }) => Math.abs(position) >= 4, inLine = ({ run, format }) => !format.vanish && !isMoved(format) && hasText(run);
+    let hidden = 0, beside = (runs.find(inLine)?.format || formats(null, properties)).size;
+    for (const { run, format } of runs) {
       let own = kid(run, 'rPr');
-      const format = formats(own, properties);
+      if (inLine({ run, format })) beside = format.size;
       if (format.vanish) {
         hidden++;
         // Fields and their marks stay, so that what follows them is read as before.
@@ -218,7 +225,10 @@ export function prepareWordText(root, styles, lost) {
         own.appendChild(node); changed = true;
       };
       for (const name of ['strike', 'b', 'i']) if (wanted[name] && !(kid(own, name) && isOn(kid(own, name)))) { if (kid(own, name)) own.removeChild(kid(own, name)); put(name); }
-      if (/^(?:super|sub)script$/.test(format.vertAlign) && !kid(own, 'vertAlign')) put('vertAlign', format.vertAlign);
+      if (format.u && !value(own, 'u')) { if (kid(own, 'u')) own.removeChild(kid(own, 'u')); put('u', 'single'); }
+      const isScript = text => /^(?:super|sub)script$/.test(text);
+      const script = isScript(format.vertAlign) ? format.vertAlign : isMoved(format) && format.size < beside * .85 ? format.position > 0 ? 'superscript' : 'subscript' : '';
+      if (script && !isScript(value(own, 'vertAlign'))) { if (kid(own, 'vertAlign')) own.removeChild(kid(own, 'vertAlign')); put('vertAlign', script); }
     }
     // A paragraph that is hidden with its end takes no line and no number.
     if (hidden && hidden === runs.length && formats(kid(properties, 'rPr'), properties).vanish && !inside(paragraph, 'oMath').length && !kid(properties, 'sectPr')) { paragraph.parentNode.removeChild(paragraph); changed = true; }
@@ -239,28 +249,33 @@ export function prepareWordText(root, styles, lost) {
 }
 function nearest(node, name) { for (let up = node.parentNode; up; up = up.parentNode) if (up.localName === name) return up; return null; }
 // Whether a header or footer shows more than the number of the page, which the PDF has as well.
-function saysMore(root) {
+function saysMore(root, formats) {
+  // Hidden runs show nothing, nor does what stands in them.
+  const isHidden = node => {
+    for (let run = node.parentNode; run; run = run.parentNode) if (run.localName === 'r' && run.namespaceURI === root.namespaceURI && formats(kid(run, 'rPr'), kid(nearest(run, 'p'), 'pPr')).vanish) return true;
+    return false;
+  };
   let depth = 0, code = '', result = false, text = '';
   for (const node of inside(root, '*')) {
     if (node.localName === 'fldChar') {
       const type = attribute(node, 'fldCharType');
       if (type === 'begin') { if (!depth++) code = ''; result = false; } else if (type === 'separate') result = true; else if (type === 'end') { depth = Math.max(0, depth - 1); result = false; }
     } else if (node.localName === 'instrText') code += node.textContent;
-    else if (node.localName === 't' && !(depth && result && /^\s*(?:PAGE|NUMPAGES|SECTIONPAGES)\b/i.test(code)) && !/^\s*(?:PAGE|NUMPAGES)\b/i.test(attribute(nearest(node, 'fldSimple'), 'instr') || '')) text += node.textContent;
-    else if (/^(?:blip|imagedata)$/.test(node.localName)) return true;
+    else if (node.localName === 't' && !(depth && result && /^\s*(?:PAGE|NUMPAGES|SECTIONPAGES)\b/i.test(code)) && !/^\s*(?:PAGE|NUMPAGES)\b/i.test(attribute(nearest(node, 'fldSimple'), 'instr') || '') && !isHidden(node)) text += node.textContent;
+    else if (/^(?:blip|imagedata)$/.test(node.localName) && !isHidden(node)) return true;
   }
   return /[\p{L}\p{N}]/u.test(text);
 }
 // Word prints the header of the first page or of even pages only where the document asks for one.
-async function countHeaders(root, target, parse, settings, lost) {
-  const counted = new Set();
+async function countHeaders(root, target, parse, settings, styles, lost) {
+  const counted = new Set(), formats = readFormats(styles);
   for (const section of inside(root, 'sectPr')) for (const [name, key] of [['headerReference', 'headers'], ['footerReference', 'footers']]) for (const node of kids(section, name)) {
     const type = attribute(node, 'type'), path = target(Array.from(node.attributes).find(({ localName }) => localName === 'id')?.value);
     const wanted = type === 'first' ? kid(section, 'titlePg') : type === 'even' ? kid(settings, 'evenAndOddHeaders') : true;
     if (!path || !wanted || wanted !== true && !isOn(wanted) || counted.has(path)) continue;
     counted.add(path);
     const part = await parse(path).catch(() => null);
-    if (part && saysMore(part)) lost[key]++;
+    if (part && saysMore(part, formats)) lost[key]++;
   }
 }
 const counted = (count, one, more = one + 's') => count && `${count} ${count === 1 ? one : more}`;
@@ -308,7 +323,7 @@ export async function numberWordLists(file) {
       roots.set(name, root);
       if (prepareWordText(root, styles, lost)) changed.set(name, root);
     }
-    await countHeaders(roots.get(main), part.byId, parse, await parse(part('settings', 'word/settings.xml')).catch(() => null), lost);
+    await countHeaders(roots.get(main), part.byId, parse, await parse(part('settings', 'word/settings.xml')).catch(() => null), styles, lost);
     let failed = false;
     try {
       const numbering = await parse(part('numbering', 'word/numbering.xml')), number = numbering && readWordLists(numbering, styles);

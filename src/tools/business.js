@@ -774,7 +774,7 @@ function blocksIn(root, options, look) {
       if (node.caption) within({}, () => visit(node.caption));
       blocks.push(...tableBlock(node, options, look));
     } else if (tag === 'TEXTAREA') {
-      const text = node.defaultValue.replace(/\s+$/, '');
+      const text = withoutMarks(node.defaultValue).replace(/\s+$/, '');
       if (text) blocks.push({ ...(usesColumns(text) ? { type: 'code' } : {}), text, ...(indent ? { indent, depth } : {}) });
     } else if (preTags.includes(tag)) {
       const typed = (child, look) => child.nodeType === 3 ? styles.mark(child.data, { ...look, code: false }) : child.nodeName === 'BR' ? '\n' : child.nodeType !== 1 ? '' : isHidden(child) ? (holdsMore(child) && left.hidden++, '') : inside(child, styleOf(child, look, left));
@@ -902,10 +902,11 @@ for (const [id, format, mime, about] of [
         hidden && `${hidden === 1 ? '1 part' : hidden + ' parts'} that the page hides ${hidden === 1 ? 'was' : 'were'} left out.`].filter(Boolean).join(' ');
     }
     if (!blocks.length) throw new Error(left.hidden ? 'The page hides all of its text, so there is nothing to export.' : 'There was no readable content to export.');
-    const heading = title.trim();
-    if (heading) blocks.unshift({ type: 'heading', text: heading, size: 30 });
-    if ((headerText || '').trim()) blocks.splice(heading ? 1 : 0, 0, { text: headerText.trim(), type: 'muted' });
-    const pdf = await documentPDF(blocks, { paper, title: heading, landscape: format === 'PPTX', brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { paper, landscape: format === 'PPTX' }), styles, warn: message => { note = [note, message].filter(Boolean).join(' '); }, signal });
+    // The signs that choose a variant of a Japanese character would be read as marks of `styles`, and the fonts have no variants.
+    const heading = title.trim(), above = withoutMarks(headerText || '').trim();
+    if (heading) blocks.unshift({ type: 'heading', text: withoutMarks(heading), size: 30 });
+    if (above) blocks.splice(heading ? 1 : 0, 0, { text: above, type: 'muted' });
+    const pdf = await documentPDF(blocks, { paper, title: heading, landscape: format === 'PPTX', brand: await brandFrom({ logoImage, watermarkImage, watermarkText: withoutMarks(watermarkText || ''), watermarkOpacity, footerText: withoutMarks(footerText || ''), accent }, { paper, landscape: format === 'PPTX' }), styles, warn: message => { note = [note, message].filter(Boolean).join(' '); }, signal });
     return { ...(note ? { note } : {}), files: [download((file ? basename(file.name) : 'document') + '.pdf', pdf, 'application/pdf')] };
   }), { action: 'Create PDF' });
 }
