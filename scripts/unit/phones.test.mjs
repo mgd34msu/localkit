@@ -537,6 +537,37 @@ test('a phone number of eight digits that begins like a year keeps its first hal
   for (const line of ['Tel {20XX XXXX} 1050', 'Tel {20XX XXXX} 2100 Copenhagen', 'Tel {20XX XXXX} 10115 Berlin', 'Phone {20XX XXXX} 10115']) for (let i = 0; i < 40; i += 1) assert.deepEqual(staysOpen(written(line)), [false, false], line);
 });
 
+test('without a phone word, eight digits that begin like a year stay together in front of a postcode of four or five digits', () => {
+  compare({
+    'Anna 2066 6211 2100 København': ['Anna [phone] København', '2066 6211 2100'], '2071 0484 0150 Oslo': ['[phone] Oslo', '2071 0484 0150'], 'Anna 2066 6211 2100': ['Anna [phone]', '2066 6211 2100'], '2084 0695 10115 Berlin': ['[phone] Berlin', '2084 0695 10115'], 'since 2026 2095 9846 10115 Berlin': ['since 2026 [phone] Berlin', '2095 9846 10115'],
+    // A word in front shows that it is a year, and no number of eight digits begins with 19.
+    'since 2019 6307 8557': ['since 2019 [phone]', '6307 8557'], 'März 2019: 6307 8557 1050': ['März 2019: [phone]', '6307 8557 1050'], 'im Jahr 2019 6307 8557': ['im Jahr 2019 [phone]', '6307 8557'], 'Anna 1984 6307 8557': ['Anna 1984 [phone]', '6307 8557'],
+    '2019 2020 2021': ['2019 2020 2021'],
+  });
+  for (const line of ['Anna {20XX XXXX} 2100 København', '{20XX XXXX} 2100 Copenhagen', '{20XX XXXX} 0150 Oslo', '{20XX XXXX} 10115 Berlin', 'since 2019 {20XX XXXX} 10115 Berlin']) for (let i = 0; i < 40; i += 1) {
+    const made = written(line);
+    if (!/20\d\d (?:19|20)\d\d/.test(made)) assert.deepEqual(staysOpen(made), [false, false], made);
+  }
+  for (let i = 0; i < 40; i += 1) assert.equal(staysOpen(written('Anna {20XX XXXX} 2100'))[0], false);
+});
+
+test('behind a word such as No. or Building, a hyphen and a phone number, a postcode or short number is no part of it', () => {
+  // Text Redactor hides the postcode too when it could be the end of a number: 8913 10115.
+  compare({
+    'no. 26 - 93525-8913 10115': ['no. 26 - [phone]', '93525-8913'], 'No. 26 - 93525-8913 1050': ['No. 26 - [phone]', '93525-8913'], 'Room 12 - 93525-8913 42': ['Room 12 - [phone] 42', '93525-8913'], 'Building 26 - 98685 56202 1050': ['Building 26 - [phone]', '98685 56202'], 'No. 26 - 90822 98815 400001 Mumbai': ['No. 26 - [phone] Mumbai', '90822 98815'],
+    'No. 82 - 92800-0446 10115': ['No. 82 - [phone]', '92800-0446'], 'Table 22 - 171 2431424 10115': ['Table 22 - [phone] 10115', '171 2431424'], 'Building 26 - 0171 1234567 10115 Berlin': ['Building 26 - [phone] 10115 Berlin', '0171 1234567'],
+    // Here the last digits belong to the number.
+    'Room 12 - 612 34 56 78': ['Room 12 - [phone]', '612 34 56 78'], 'Room 12 - 06 12 34 56 78': ['Room 12 - [phone]', '06 12 34 56 78'], 'Room 12 - 49 171 1234 5678': ['Room 12 - [phone]', '49 171 1234 5678'], 'Room 12 - 351 912 345 678': ['Room 12 - [phone]', '351 912 345 678'], 'Room 12 - 0221 4768 1936': ['Room 12 - [phone]', '0221 4768 1936'], 'Room 12 - 55 11 98765 4321': ['Room 12 - [phone]', '55 11 98765 4321'], 'Room 12 - 069 1234 567 89': ['Room 12 - [phone]', '069 1234 567 89'],
+  });
+  for (const word of ['no.', 'Building', 'Room', 'Table']) for (const phone of ['9XXXX-XXXX', '9XXXX XXXXX']) for (const tail of ['10115', '1050', '10115 Berlin', '42']) for (let i = 0; i < 10; i += 1) {
+    // 99 and 03 are a region of Germany, so 99198 may also be a postcode.
+    const made = `${word} ${11 + random(89)} - {${written(phone)}} ${tail}`;
+    if (/ [1-9]0 - |\{(\d)\d{4} 0|- \{9\d{4} \d{5}\} 42/.test(made)) continue;
+    assert.deepEqual(staysOpen(made), [false, false], made);
+    assert.equal(phones(made.replace(/[{}]/g, ''))[0], made.match(/\{(.*)\}/)[1], made);
+  }
+});
+
 test('four digits at the end that look like a year belong to a number that is too short without them', () => {
   compare({
     '10115 0221 4768 1936 Berlin': ['10115 [phone] Berlin', '0221 4768 1936'], 'Room 12 (02) 9045 2019': ['Room 12 [phone]', '(02) 9045 2019'], 'Ada (42) 010 8909 1959': ['Ada [phone]', '(42) 010 8909 1959'],
@@ -592,5 +623,10 @@ test('the time grows with the length of a row of numbers and of a table, not wit
   for (const [front, unit] of [['', '01 - 02 - '], ['', '01 02 03 04 05 06 07 08 09 10 11 12 '], ['', '10 - 20 - 30 '], ['', '00 33 6 '], ['x;phone\n', '1712345678;1712345678\n']]) {
     const [short, long] = [16000, 128000].map((size) => time(front + unit.repeat(size / unit.length)));
     assert.ok(long < Math.max(short, 20) * 24, `${JSON.stringify(unit)}: ${Math.round(short)} and ${Math.round(long)} ms`);
+  }
+  // Time stamps in one long line, as in minified JSON
+  for (const unit of ['{"t":1712345678},', '1712345678;']) {
+    const [short, long] = [32000, 256000].map((size) => time(`x\n${unit.repeat(size / unit.length)}`));
+    assert.ok(long < Math.max(short, 20) * 24, `${unit}: ${Math.round(short)} and ${Math.round(long)} ms`);
   }
 });

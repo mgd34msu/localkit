@@ -242,4 +242,34 @@ export const checks = [
     '5511912345678': '[phone]',
     '1712345678 (WhatsApp)': '[phone] (WhatsApp)',
   }),
+  compare('text-redactor', 'eight digits that begin like a year stay together in front of a postcode, the number of a room stays', {
+    'Anna 2066 6211 2100 København': 'Anna [phone] København',
+    '2071 0484 0150 Oslo': '[phone] Oslo',
+    '2084 0695 10115 Berlin': '[phone] Berlin',
+    'since 2019 6307 8557': 'since 2019 [phone]',
+    'no. 26 - 93525-8913 10115': 'no. 26 - [phone]',
+    'Building 26 - 98685 56202 1050': 'Building 26 - [phone]',
+  }),
+  compare('extract-phone-numbers', 'a postcode behind the number of a room and a phone number is not listed with it, and no half of a number is listed', {
+    'Anna 2066 6211 2100 København': '2066 6211 2100',
+    'no. 26 - 93525-8913 10115': '93525-8913',
+    'Room 12 - 93525-8913 42': '93525-8913',
+    'Building 26 - 98685 56202 1050': '98685 56202',
+  }),
+  compare('pii-scanner', 'a phone number between the number of a room and a postcode is hidden', {
+    'no. 26 - 93525-8913 10115': 'no. 26 - [PHONE]',
+    'No. 26 - 93525-8913 1050': 'No. 26 - [PHONE]',
+    'Building 26 - 98685 56202 1050': 'Building 26 - [PHONE]',
+  }),
+  ...['text-redactor', 'extract-phone-numbers', 'pii-scanner'].map((tool) => ({
+    tool,
+    name: 'time stamps in one long line take no longer than in many lines',
+    async run({ open }) {
+      const session = await open(), stamps = Array.from({ length: 80000 }, (_, i) => `{"t":${1712345678 + i}}`);
+      const time = async (sign) => { const start = Date.now(); await session.runTool(tool, { input: `x\n[${stamps.join(sign)}]` }); return Date.now() - start; };
+      const lines = await time(',\n'), line = await time(',');
+      // It was 4 to 15 times as long.
+      assert.ok(line < Math.max(lines, 300) * 3, `${line} ms, in many lines ${lines} ms`);
+    },
+  })),
 ];
