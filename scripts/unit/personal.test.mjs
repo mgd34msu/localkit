@@ -351,7 +351,8 @@ test('findPersonalData finds the same in a table as in its lines, when only some
   assert.equal(scan(lines.join('\n')), lines.map((line) => wanted.get(line)).join('\n'));
   // A word in front of a list counts for up to 400 characters: once the card in the middle is blanked out, the rows around it are read again.
   const rows = ['65521059.06811338.65381595.40727277.39878881', '46747175.37553421.49759365.72455849.44852724', '54066534.04018468.35312300.75306160.28840204', '94485123.66968089.00070899.87338245.29764257', '93181295.04555780.39316731.18068109.50221767', '13391135.52869447.27726335.25551323.30050743', '46693476.09002294.84146334.59928234.17062917', '22856955.85819540.11577360.22639717.58585278'];
-  assert.equal(scan(['Fax', ...rows].join('\n')), ['Fax', ...rows.slice(0, 3).map((row) => row.replace(/\d+$/, '[phone]')), '94485123.[card].87338245.29764257', ...rows.slice(4)].join('\n'));
+  // The list goes on behind the card.
+  assert.equal(scan(['Fax', ...rows].join('\n')), ['Fax', ...rows.slice(0, 3).map((row) => row.replace(/\d+$/, '[phone]')), '94485123.[card].87338245.[phone]', ...rows.slice(4).map((row) => row.replace(/\d+$/, '[phone]'))].join('\n'));
   // The same text again, after another one of the same length
   assert.equal(scan(lines.toReversed().join('\n')), lines.toReversed().map((line) => wanted.get(line)).join('\n'));
 });

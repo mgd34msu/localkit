@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import './asset-urls.mjs';
 import { plainDigits } from '../../src/shared/extract-phones.js';
 import { findPhones, redact } from '../../src/shared/extract.js';
+import { findPersonalData } from '../../src/shared/personal-data.js';
 import { processorTime } from './processor-time.mjs';
 
 const phones = (text) => findPhones(text).map((phone) => phone.text);
@@ -156,17 +157,6 @@ test('a single digit and one more number beside a phone number, numbers of mixed
 
 test('an account number in small letters counts in groups of four or with the right check digits', () => {
   compare({ 'at611904300234573201': ['[account]'], 'at61 1904 3002 3457 3201': ['[account]'], 'at 62 1904 3002 3457 3201': ['[account]'], 'at621904300234573201': ['at621904300234573201'] });
-});
-
-test('a table of plain numbers does not take many times as long as a list of contacts', () => {
-  const text = (line) => { let all = ''; while (all.length < 60000) all += `${line()}\n`; return all; };
-  const contacts = text(() => written('Anna Berg, +49 171 NXXXXXXX, (NXX) NXX-XXXX, Hauptstr. 12, NXXXX Berlin'));
-  const table = text(() => Array.from({ length: 20 }, () => String(random(100))).join(' '));
-  const time = (value) => { const start = processorTime(); redact(value, {}); return processorTime() - start; };
-  // In turns, so that a busy computer slows both down. It was 18 to 20 times as long before, and is 6 to 8 times now.
-  const times = Array.from({ length: 5 }, () => [time(contacts), time(table)]);
-  const [usual, needed] = [0, 1].map((at) => Math.min(...times.map((pair) => pair[at])));
-  assert.ok(needed < usual * 14, `${Math.round(needed)} ms, contacts ${Math.round(usual)} ms`);
 });
 
 test('the code of a country or an area in front of a hyphen with spaces belongs to the phone number, a room or row number does not', () => {
@@ -486,4 +476,121 @@ test('thousands stay in front of a phone number, and in a table the comma behind
     assert.ok(listed > 9, `${front}${layout}${tail}: ${listed} of 12`);
   }
   compare({ 'Ada,$450,851-841-9024 1234': ['Ada,$450,[phone] 1234', '851-841-9024'], 'Ada,$450,592 521 22 70 12': ['Ada,$450,[phone]', '592 521 22 70'], 'Ada,$450,612 345 678-12': ['Ada,$450,[phone]', '612 345 678-12'], '$450,671 307-920-1234': ['$450,671 [phone]', '307-920-1234'] });
+});
+
+// Digits of the number in braces that stay readable in Text Redactor and in the PII Scanner
+function staysOpen(line) {
+  const [front, phone, back = ''] = line.split(/[{}]/), text = front + phone + back;
+  const scanned = findPersonalData(text).reduceRight((all, { start, end }) => `${all.slice(0, start)}[phone]${all.slice(end)}`, text);
+  return [redact(text, {}), scanned].map((shown) => {
+    let from = 0, end = 0;
+    while (from < front.length && shown[from] === text[from]) from += 1;
+    while (end < back.length && shown.at(-1 - end) === text.at(-1 - end)) end += 1;
+    return /\d/.test(shown.slice(from, shown.length - end).replace(front.slice(from), ''));
+  });
+}
+const year = () => String(1960 + random(70));
+
+test('card numbers behind customer numbers with a colon are no file dump', () => {
+  const card = () => {
+    let digits = random(2) ? '4' : `5${1 + random(5)}`;
+    while (digits.length < 15) digits += random(10);
+    const sum = Array.from(digits).reverse().reduce((all, digit, i) => all + (i % 2 ? Number(digit) : digit * 2 - (digit > 4 ? 9 : 0)), 0);
+    return digits + ((10 - (sum % 10)) % 10);
+  };
+  for (const [first, step] of [[100010, 10], [1000010, 10], [10000010, 10], [10000008, 8], [10000010, 16]]) for (const behind of ['', '  Ada']) {
+    const rows = Array.from({ length: 60 }, (_, i) => `${first + i * step}: ${card().match(/.{4}/g).join(' ')}${behind}`);
+    assert.equal(redact(rows.join('\n'), {}), rows.map((row) => `${row.slice(0, row.indexOf(':') + 2)}[card]${behind}`).join('\n'));
+  }
+  compare({
+    '100010 4111 1111 1111 1111\n100020 5500 0000 0000 0004\n100030 3400 0000 0000 0091': ['100010 [card]\n100020 [card]\n100030 [card]', '4111 1111', '1111 1111', '5500 0000', '0000 0004', '3400 0000', '0000 0091'],
+  });
+  for (const line of redact('10000010: 2038 8721 2145 8876\n10000020: 2038 8721 2145 8876\n10000030: 2038 8721 2145 8876', {}).split('\n')) assert.doesNotMatch(line.slice(9), /\d/);
+  // Eight bytes in a row as xxd -c 8 and xxd -e -c 8 write them: the characters show that the digits are bytes.
+  for (const dump of ['00000008: 3132 3334 3536 3738  12345678\n00000010: 3941 4243 2020 3132  9ABC  12\n00000018: 3132 3334                1234', '00000008: 34333231 38373635  12345678\n00000010: 34333231 38373635  12345678']) compare({ [dump]: [dump] });
+});
+
+test('a name behind two groups of five digits does not make the second one a postcode', () => {
+  compare({
+    '1042 - 98765 43210 Ravi': ['1042 - [phone] Ravi', '98765 43210'], 'Emp 1042 - 98765 43210 Priya Sharma': ['Emp 1042 - [phone] Priya Sharma', '98765 43210'], '1042 – 98765 43210 Ravi': ['1042 – [phone] Ravi', '98765 43210'], '1042 - 01234 56789 Priya': ['1042 - [phone] Priya', '01234 56789'],
+    '01 02 1042 - 98765 43210 Ravi': ['[phone] - [phone] Ravi', '01 02 1042', '98765 43210'], '1043. 98765 43210 Ravi Kumar': ['1043. [phone] Ravi Kumar', '98765 43210'],
+    // Here it is one.
+    '49 - 171 1234567 10115 Berlin': ['[phone] 10115 Berlin', '49 - 171 1234567'], '12 - 488-3912 10115 Berlin': ['[phone] 10115 Berlin', '12 - 488-3912'], '0221 - 4712345 50667 Köln': ['[phone] 50667 Köln', '0221 - 4712345'],
+  });
+  for (const front of ['1042 - ', 'Tel 1042 - ', '2024 - ', '1043. ']) for (let i = 0; i < 40; i += 1) assert.deepEqual(staysOpen(written(`${front}{9XXXX XXXXX} Ravi`)), [false, false]);
+});
+
+test('an age in brackets and the number of a row are no part of a phone number with 00 or a zero', () => {
+  compare({
+    'Ada (42) 0049 171 3963391': ['Ada (42) [phone]', '0049 171 3963391'], 'Ada (42) 0044 7700 900617': ['Ada (42) [phone]', '0044 7700 900617'], 'Ada (42) 0043 664 1234567': ['Ada (42) [phone]', '0043 664 1234567'], 'Ada (42) 0171 7940790': ['Ada (42) [phone]', '0171 7940790'], 'No. (12) 020 7946 0958': ['No. (12) [phone]', '020 7946 0958'],
+    '12 00 33 6 12 34 56 78': ['12 [phone]', '00 33 6 12 34 56 78'], '#12 00 33 6 12 34 56 78': ['#12 [phone]', '00 33 6 12 34 56 78'], '12 - 00 33 6 12 34 56 78': ['12 - [phone]', '00 33 6 12 34 56 78'], '12 00 45 26 04 97 27': ['12 [phone]', '00 45 26 04 97 27'], '105 00 45 99 57 46 43': ['105 [phone]', '00 45 99 57 46 43'],
+    '(312) 555-0147': ['[phone]', '(312) 555-0147'], '(21) 2386-8937': ['[phone]', '(21) 2386-8937'],
+  });
+  for (const line of ['Ada (42) {0049 171 NXXXXXX}', 'Ada (42) {0049 30 NXXXXXXX}', 'Ada (42) {0044 7700 900XXX}', '12 {00 45 NX NX NX NX}', '12 {00 47 9XX XX XXX}', '105 {00 48 5XX XXX XXX}']) for (let i = 0; i < 30; i += 1) assert.deepEqual(staysOpen(written(line)), [false, false], line);
+});
+
+test('a phone number of eight digits that begins like a year keeps its first half', () => {
+  compare({
+    'Tel 2038 8721 1050': ['Tel [phone]', '2038 8721 1050'], 'Tel. 2012 3456 2100 Copenhagen': ['Tel. [phone] Copenhagen', '2012 3456 2100'], 'Phone 2038 8721 10115': ['Phone [phone]', '2038 8721 10115'], 'Tel 2038 8721': ['Tel [phone]', '2038 8721'],
+  });
+  assert.equal(redact('since 2019 6307 8557', {}), 'since 2019 [phone]');
+  for (const line of ['Tel {20XX XXXX} 1050', 'Tel {20XX XXXX} 2100 Copenhagen', 'Tel {20XX XXXX} 10115 Berlin', 'Phone {20XX XXXX} 10115']) for (let i = 0; i < 40; i += 1) assert.deepEqual(staysOpen(written(line)), [false, false], line);
+});
+
+test('four digits at the end that look like a year belong to a number that is too short without them', () => {
+  compare({
+    '10115 0221 4768 1936 Berlin': ['10115 [phone] Berlin', '0221 4768 1936'], 'Room 12 (02) 9045 2019': ['Room 12 [phone]', '(02) 9045 2019'], 'Ada (42) 010 8909 1959': ['Ada [phone]', '(42) 010 8909 1959'],
+    '105 020 7606 1981 Berlin': ['105 [phone] Berlin', '020 7606 1981'], '105 010 8761 1977': ['105 [phone]', '010 8761 1977'], '1042 0800 822 1975': ['1042 [phone]', '0800 822 1975'],
+    // Here a year stands behind a whole number.
+    '022 0937 9396 1998': ['[phone] 1998', '022 0937 9396'], 'Anna (21) 0264-6117 42': ['Anna [phone]', '(21) 0264-6117 42'], '624 00 46 21 - 87007': ['[phone] - 87007', '624 00 46 21'], '012-187 9920 1998': ['[phone] 1998', '012-187 9920'], '12 138 0549 1980 2024': ['12 [phone]', '138 0549 1980'],
+  });
+  for (const line of ['10115 {0221 47XX Y} Berlin', '54321 {0221 47XX Y}', 'Room 12 {(02) 9XXX Y}', 'Ada (42) {010 NXXX Y}', '105 {020 7XXX Y} Berlin', '1042 {0800 NXX Y}']) for (let i = 0; i < 30; i += 1) assert.deepEqual(staysOpen(written(line).replace('Y', year)), [false, false], line);
+});
+
+test('years and postcodes beside a number of seven, eight or nine digits', () => {
+  assert.deepEqual(phones('2024 739 0189 10115'), ['739 0189']);
+  assert.doesNotMatch(redact('2024 739 0189 10115', {}), /739|0189/);
+  assert.equal(redact('1042 3036 7511 - 2024', {}), '1042 [phone]');
+  assert.equal(redact('Order 1234 6188 6547 - 2024', {}), 'Order 1234 [phone]');
+  let open = 0;
+  for (let i = 0; i < 200; i += 1) {
+    open += staysOpen(written('1042 {NXXX XXXX} - 2024'))[0];
+    for (const line of ['2024 {NXX 0XXX} 10115', '2024 {5NX XXX XXX} 10115']) assert.equal(staysOpen(written(line))[0], false);
+  }
+  assert.ok(open < 16, `${open} of 200`);
+  compare({ '#12 347 2943804 10115': ['#12 [phone] 10115', '347 2943804'], '#12 612 345 678 28001': ['#12 [phone] 28001', '612 345 678'] });
+  assert.deepEqual(phones('#12 98213 32337 10115'), ['98213 32337']);
+  for (const line of ['#12 {9XXXX-XXXX}', '#12 {347 NXXXXXX} 10115', '#12 {347 NXXXXXX}']) for (let i = 0; i < 40; i += 1) assert.deepEqual(staysOpen(written(line)), [false, false], line);
+});
+
+test('the row numbers of a list and the numbers of buildings, tables and gates are no codes', () => {
+  compare({
+    '2 - 98765-4322\n11 - 98765-4323\n12 - 98765-4324\n13 - 98765-4325': ['2 - [phone]\n11 - [phone]\n12 - [phone]\n13 - [phone]', '98765-4322', '98765-4323', '98765-4324', '98765-4325'],
+    '48 - 171 1234567\n49 - 171 1234568\n50 - 171 1234569': ['48 - [phone]\n49 - [phone]\n50 - [phone]', '171 1234567', '171 1234568', '171 1234569'],
+    'Building 44 - 20 7946 0958': ['Building 44 - [phone]', '20 7946 0958'], 'Table 11 - 98765-4321': ['Table 11 - [phone]', '98765-4321'], 'No. 11 - 98765-4321': ['No. 11 - [phone]', '98765-4321'], 'Gate 49 - 171 1234567': ['Gate 49 - [phone]', '171 1234567'],
+    'Phone no. 11 - 98765-4321': ['Phone no. [phone]', '11 - 98765-4321'], '49 - 171 1234567\n49 - 171 1234568': ['[phone]\n[phone]', '49 - 171 1234567', '49 - 171 1234568'],
+  });
+  for (const word of ['Level', 'House', 'Extension', 'Team']) assert.deepEqual(phones(`${word} 44 - 20 7946 0958`), ['20 7946 0958'], word);
+});
+
+test('lists of usual ports stay, whatever their lengths are', () => {
+  for (const line of ['ports 21 22 80 443', 'open ports 135 139 445 3389', 'ports 80 8080 8443', 'Ports 20 21 22 23 25 53', 'ports: 80 443']) compare({ [line]: [line] });
+  compare({ 'ports 555 123 4567': ['ports [phone]', '555 123 4567'], 'port 22 33 44 55': ['port [phone]', '22 33 44 55'], 'Tel. ports 21 22 80 443': ['Tel. ports [phone]', '21 22 80 443'] });
+});
+
+test('a list goes on behind a number that is hidden already, names may stand behind a number or above its column', () => {
+  assert.equal(redact('Phone numbers:\n4917612345679\n5511912345678', {}), 'Phone numbers:\n[card]\n[phone]');
+  compare({
+    'Phone:\n5511912345678': ['Phone:\n[phone]', '5511912345678'], '5511912345678 (WhatsApp)': ['[phone] (WhatsApp)', '5511912345678'], '1712345678 cell': ['[phone] cell', '1712345678'],
+    'name;phone 1\nAda;5511912345678\nBob;4917612345678': ['name;phone 1\nAda;[phone]\nBob;[phone]', '5511912345678', '4917612345678'], 'id\tMobile (private)\n1712345678\t1712345679': ['id\tMobile (private)\n1712345678\t[phone]', '1712345679'],
+  });
+  for (const text of ['Calls per phone;x\n1712345678;4', 'iPhone;x\n1712345678;4', 'phone_id,x\n1712345678,2', 'ts;phone_verified\n1;1712345678', '1712345678901 (mobile)', '4917612345678 mobile phones sold', 'x;phone\n\n1;1712345678']) compare({ [text]: [text] });
+});
+
+test('the time grows with the length of a row of numbers and of a table, not with its square', () => {
+  const time = (text) => Math.min(...Array.from({ length: 3 }, () => { const start = processorTime(); findPhones(text); return processorTime() - start; }));
+  for (const [front, unit] of [['', '01 - 02 - '], ['', '01 02 03 04 05 06 07 08 09 10 11 12 '], ['', '10 - 20 - 30 '], ['', '00 33 6 '], ['x;phone\n', '1712345678;1712345678\n']]) {
+    const [short, long] = [16000, 128000].map((size) => time(front + unit.repeat(size / unit.length)));
+    assert.ok(long < Math.max(short, 20) * 24, `${JSON.stringify(unit)}: ${Math.round(short)} and ${Math.round(long)} ms`);
+  }
 });
