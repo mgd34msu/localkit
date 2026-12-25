@@ -247,7 +247,7 @@ export const checks = [
       await it.click('[data-row]:last-child .layer-kind');
       assert.deepEqual(await it.frame(), [-120, 0, 400, 300]);
       await it.set('[data-prop-x]', 0);
-      await it.click('[data-row]:first-child [aria-label="Toggle visibility"]');
+      await it.click('[data-row]:first-child [data-layer-vis]');
       looksLike(await it.out(), start, 'the part that was outside', 0);
       // Layers of a file that lie partly or wholly outside come through unchanged.
       const layers = [layer('big', [-50, -20, 300, 140], (x) => [x % 250, 90, 30]), layer('outside', [220, 10, 40, 40], [9, 200, 99])];
@@ -358,7 +358,7 @@ export const checks = [
       const it = await editor(open, null), good = plain('good.png', '50x40', 'red'), second = plain('second.png', '20x20', 'blue');
       const unread = 'This PNG file could not be read. It may be damaged.';
       await drop(it, broken('one.png'), broken('two.png'));
-      await it.says(/two\.png/);
+      await it.says(/two\.png: /);
       assert.equal(await it.status(), `one.png: ${unread} two.png: ${unread}`);
       await drop(it, broken('broken.png'), good);
       await it.says(/^Loaded 50×40px.*broken/);

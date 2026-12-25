@@ -3,7 +3,7 @@ import { canvasFile, contentOf, makeAutosaver, sameContent, watchedCanvas } from
 import { canvasWorks, drawFiltered, drawSmooth, imageBlob, isOpaque, sizeInFile } from './shared/canvas.js';
 import { around, aroundPoints, cutPixels, mixPixels, overlap, pastePixels } from './shared/pixels.js';
 import { PIXEL_BLENDS, blendPixels, psdNotes, readPsdFile, trimPixels, writePsdFile } from './shared/psd.js';
-import { pictureOf, PICTURES } from './shared/pictures.js';
+import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { convolvePixels, healPixels, joinCover, paintPixels, posterizePixels, similarPixels } from './shared/retouch.js';
 import { characters } from './shared/words.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
@@ -212,7 +212,7 @@ export function mountImageEditor(host) {
   let tool = 'move';
   let selection = null; // { mask }, a canvas as large as the document. It never changes: a new selection gets a new one.
   let cropRect = null, marquee = null, lasso = null; // drawn over the picture: the crop, and a selection while it is dragged
-  let newShape = null; // the frame that the shape tools suggest for the next shape, or what was typed for it
+  let newShape = null; // what was typed as the place of the next shape. Until then the shape tools suggest one.
   const frames = {}; // the number fields for place and size: crop, select and shape
   const keepRatio = { raster: true, shape: false }; // whether Transform keeps the proportions of such a layer
   let cloneSource = null; // where Clone and Heal copy from
@@ -719,6 +719,8 @@ export function mountImageEditor(host) {
     // A press on a slider changes its value first and moves the focus after that.
     box.addEventListener('focusout', event => { if (event.target === used) history.seal(); });
   };
+  // The place that is suggested for a new shape follows the part of the picture that is seen.
+  const syncSuggestion = () => { if (SHAPE_NAMES[tool] && !newShape) frames.shape?.sync(); };
   const applyZoom = () => {
     const wrap = $('[data-stage-wrap]'), { w, h, scale: before } = shown;
     const middle = { x: (wrap.scrollLeft + wrap.clientWidth / 2 - stage.offsetLeft) / before, y: (wrap.scrollTop + wrap.clientHeight / 2 - stage.offsetTop) / before };
@@ -733,6 +735,7 @@ export function mountImageEditor(host) {
     stage.style.width = doc.w * scale + 'px';
     stage.style.maxWidth = 'none';
     syncZoomReadout();
+    syncSuggestion();
     if (w === doc.w && h === doc.h && scale === before) return;
     // What was in the middle of the panel stays there.
     if (w === doc.w && h === doc.h) {
@@ -832,22 +835,32 @@ export function mountImageEditor(host) {
     const row = document.createElement('div');
     row.dataset.row = id;
     row.innerHTML = `<span></span>
-      <span class="layer-meta"><input type="text" aria-label="Layer name"><span class="layer-kind"></span></span>
-      <button type="button" title="Toggle visibility" aria-label="Toggle visibility"></button>`;
+      <span class="layer-meta"><input type="text"><span class="layer-kind"></span></span>
+      <button type="button"></button>`;
     row.firstElementChild.dataset.thumb = row.querySelector('input').dataset.layerName = row.querySelector('button').dataset.layerVis = id;
     row.firstElementChild.append(mkCanvas(56, 40));
     return row;
+  };
+  // What the controls of a row call their layer. Those with the same name are counted from the top of the list.
+  const layerLabels = () => {
+    const totals = new Map(), passed = new Map(), count = (map, name) => map.set(name, (map.get(name) ?? 0) + 1).get(name);
+    for (const { name } of layers) count(totals, name);
+    return new Map([...layers].reverse().map(l => { const at = count(passed, l.name), all = totals.get(l.name); return [l, all > 1 ? `${l.name} (${at} of ${all})` : l.name]; }));
   };
   const renderLayers = () => {
     const lbSync = host.querySelector('[data-lock-btn]');
     if (lbSync) lbSync.textContent = active()?.locked ? 'Unlock layer' : 'Lock layer position';
     for (const id of [...rows.keys()]) if (!byId(id)) rows.delete(id);
+    const labels = layerLabels();
     const ordered = [...layers].reverse().map(l => {
       if (!rows.has(l.id)) rows.set(l.id, makeRow(l.id));
       const row = rows.get(l.id), name = row.querySelector('input'), eye = row.querySelector('button');
       row.className = `layer-row ${l === active() ? 'is-active' : ''}`;
       drawThumb(row.querySelector('canvas'), l);
       if (name.value !== l.name && name !== renaming) name.value = l.name;
+      name.setAttribute('aria-label', 'Name of ' + labels.get(l));
+      eye.title = 'Toggle visibility of ' + labels.get(l);
+      eye.setAttribute('aria-label', eye.title);
       row.querySelector('.layer-kind').textContent = `${l.kind === 'text' ? 'Text' : l.kind === 'shape' ? 'Shape' : 'Image'}${l.locked ? ' · Locked' : ''}${l.visible ? '' : ' · Hidden'}`;
       if (eye.getAttribute('aria-pressed') !== String(l.visible)) {
         eye.className = `icon-button ${l.visible ? '' : 'is-off'}`;
@@ -1275,6 +1288,7 @@ export function mountImageEditor(host) {
   // Selects what a mask shows, or nothing. A mask in which nothing can be seen counts as nothing.
   const choose = (mask, label, options) => {
     selection = mask && boundsOf(mask).outline ? { mask } : null;
+    marquee = null;
     showStage();
     finish(label, options);
     return Boolean(selection);
@@ -1343,12 +1357,12 @@ export function mountImageEditor(host) {
   // The nearest border between pixels, for frames, and the pixel under the pointer, for tools that read one.
   const edgeAt = p => ({ x: Math.min(doc.w, Math.max(0, Math.round(p.x))), y: Math.min(doc.h, Math.max(0, Math.round(p.y))) });
   const pixelAt = p => ({ x: Math.min(doc.w - 1, Math.max(0, Math.floor(p.x))), y: Math.min(doc.h - 1, Math.max(0, Math.floor(p.y))) });
-  const syncCrop = editing => {
+  const syncCrop = () => {
     const buttons = [$('[data-apply-crop]'), $('[data-cancel-crop]')];
     // A disabled button would take the keyboard's place on the page with it.
     if (!cropRect && buttons.includes(document.activeElement)) host.querySelector('[data-tool="crop"]').focus({ preventScroll: true });
     for (const button of buttons) button.disabled = !cropRect;
-    frames.crop?.sync(editing);
+    frames.crop?.sync();
   };
   const cancelCrop = () => {
     if (!cropRect) return;
@@ -1698,48 +1712,80 @@ export function mountImageEditor(host) {
     gesture.move(toDoc(event), event);
   });
   for (const type of ['pointerup', 'pointercancel']) stage.addEventListener(type, event => { if (event.pointerId === pointer) endPointer(); });
-  // A control that is used during a drag, such as with a key, finds the drag finished.
-  host.addEventListener('click', endPointer, true);
+  // A control that is used during a drag, such as with a key, finds the drag finished, and so a number that is being typed.
+  host.addEventListener('click', event => {
+    endPointer();
+    for (const { box, finish } of Object.values(frames)) if (!box.contains(event.target)) finish();
+  }, true);
   setTool('move');
   const wrap = host.querySelector('[data-stage-wrap]');
 
   // ---- Place and size in numbers, for work without a pointer and for exact sizes
   const inWords = ({ x, y, w, h }) => `${w}×${h} px at X ${x}, Y ${y}`;
   const insideDocument = ({ x, y, w, h }) => w > 0 && h > 0 ? overlap({ x, y, w, h }, wholeDocument()) : null;
-  // The fields of one panel. get() returns what they show, set(frame, side) follows while a number is typed, and
-  // done(isEnter) runs when it is finished. What is cut off at the border of the document comes back when the number that
-  // moved it there is corrected, as long as the field keeps the focus.
-  const frameFields = (name, { get, set, done, labels, least }) => {
+  // The fields of one panel. get() returns what they show. While a number is typed, set(frame, side) shows what it makes, and
+  // returns false when it leaves no frame. Then, and while there is no number, back(made) brings back what stood there before;
+  // made() is what set() has changed. At the end done(isEnter) runs, or back() for the numbers from before. What is cut off
+  // at the border of the document comes back when the number that moved it there is corrected, as long as the field keeps
+  // the focus.
+  const frameFields = (name, { get, made, back, set, done, labels, least }) => {
     const box = $(`[data-opt="${name}"] .frame-fields`), inputs = [...box.querySelectorAll('input')], sides = inputs.map(input => input.dataset.frame);
-    let typed = null; // { wanted, made }: what the numbers say, and what became of it
+    const label = input => input.previousElementSibling.textContent;
+    let typed = null; // { wanted, shown }: what the numbers said, and what became of it
+    // The number that is being typed: { input, frame, wanted, before, made, problem }. It is over when the field is left, also
+    // without a change event, which does not come for the same number as before, and when something else changes the frame.
+    let entry = null;
     const same = (a, b) => sides.every(side => a[side] === b[side]);
-    const sync = editing => {
+    const sync = () => {
+      if (entry && !entry.setting && entry.made !== made()) entry = null;
       const now = get();
       inputs.forEach((input, i) => {
         const text = labels?.()[i], [min, value] = [least?.()[i] ?? '', layers.length ? String(now[sides[i]]) : ''];
         if (text) input.previousElementSibling.textContent = text;
         input.disabled = !layers.length;
         input.min = min;
-        if (input !== editing && input.value !== value) input.value = value;
+        if (input !== entry?.input && input.value !== value) input.value = value;
       });
     };
+    const finish = (isEnter = false) => {
+      const own = entry && entry.made === made() ? entry : null;
+      entry = null;
+      if (own?.problem) say(own.problem());
+      else if (own && !isEnter && same(own.frame, get())) back(own.before);
+      else if (own || isEnter) {
+        done(isEnter);
+        typed = own && !isEnter ? { wanted: own.wanted, shown: get() } : null;
+      }
+      if (own || isEnter) sync();
+    };
     stepPerUse(box);
-    box.addEventListener('input', ({ target }) => {
-      if (target.value === '' || !Number.isFinite(Number(target.value))) return; // a number is being typed
-      const now = get(), side = target.dataset.frame, wanted = { ...typed && same(typed.made, now) ? typed.wanted : now, [side]: Math.round(Number(target.value)) };
-      set(wanted, side, target);
-      typed = { wanted, made: get() };
-      sync(target);
+    box.addEventListener('input', ({ target: input }) => {
+      if (entry && (entry.input !== input || entry.made !== made())) entry = null;
+      if (!entry) {
+        const frame = get();
+        entry = { input, frame, from: typed && same(typed.shown, frame) ? typed.wanted : frame, before: made() };
+      }
+      const side = input.dataset.frame, number = Math.round(Number(input.value)), { frame, from } = entry, stays = `${label(input)} stays ${frame[side]}.`;
+      entry.setting = true;
+      entry.wanted = { ...from, [side]: number };
+      if (input.value === '' || !Number.isFinite(number)) entry.problem = () => `No number was typed, so ${stays}`;
+      else if (set(entry.wanted, side)) entry.problem = null;
+      else entry.problem = () => number < 1 && (side === 'w' || side === 'h') ? `${label(input)} has to be at least 1, so ${stays}`
+        : `With ${label(input)} ${number} the frame lies outside of the picture, which is ${doc.w}×${doc.h} px, so ${stays}`;
+      if (entry.problem) back(entry.before, side, frame);
+      entry.made = made();
+      entry.setting = false;
+      sync();
     });
-    box.addEventListener('focusout', () => { typed = null; });
-    box.addEventListener('change', () => { done(false); sync(); });
+    box.addEventListener('change', () => finish());
+    box.addEventListener('focusout', () => { finish(); typed = null; });
     box.addEventListener('keydown', event => {
       if (event.key !== 'Enter' || event.isComposing) return;
       event.preventDefault();
-      done(true);
+      finish(true);
       event.target.dispatchEvent(new Event('change', { bubbles: true })); // The number is final, so Undo takes back the step now and no typing.
     });
-    return { get, sync, box };
+    return { get, sync, finish, box };
   };
   const cropLabel = () => `Crop rectangle: ${inWords(cropRect)}. Apply crop when ready.`;
   // The shape that the fields change: the active one, when it is of the kind that the tool draws. Otherwise they say where
@@ -1748,36 +1794,40 @@ export function mountImageEditor(host) {
   const LINE_ENDS = { x: 'x', y: 'y', w: 'x2', h: 'y2' };
   const shapeFrame = l => l.shape.type === 'line' ? Object.fromEntries(Object.entries(LINE_ENDS).map(([side, key]) => [side, Math.round(l.shape[key])]))
     : Object.fromEntries(Object.entries(bboxOfShape(l)).map(([side, value]) => [side, Math.round(value)]));
-  // Half as large as the part of the document that is seen, in its middle
-  const middleFrame = () => {
-    const wrap = $('[data-stage-wrap]').getBoundingClientRect(), at = (x, y) => edgeAt(toDoc({ clientX: x, clientY: y }));
+  // Half as large as the part of the document that is seen, in its middle. One more in the same place would hide the other
+  // one, so it stands a little to the side.
+  const suggestedFrame = () => {
+    const wrap = $('[data-stage-wrap]').getBoundingClientRect(), at = (x, y) => edgeAt(toDoc({ clientX: x, clientY: y })), isLine = tool === 'line';
     const seen = frameOf(at(wrap.left, wrap.top), at(wrap.right, wrap.bottom)), w = Math.max(1, Math.round(seen.w / 2)), h = Math.max(1, Math.round(seen.h / 2));
-    const x = Math.round(seen.x + (seen.w - w) / 2), y = Math.round(seen.y + (seen.h - h) / 2);
-    return tool === 'line' ? { x, y, w: x + w, h: y + h } : { x, y, w, h };
+    const x = Math.round(seen.x + (seen.w - w) / 2), y = Math.round(seen.y + (seen.h - h) / 2), place = isLine ? { x, y, w: x + w, h: y + h } : { x, y, w, h };
+    const step = Math.max(1, Math.min(10, Math.round(seen.w / 20))), others = layers.filter(l => l.shape?.type === tool).map(shapeFrame);
+    while (others.some(other => sameState(other, place))) for (const side of isLine ? ['x', 'y', 'w', 'h'] : ['x', 'y']) place[side] += step;
+    return place;
   };
   const addShape = () => {
     if (!layers.length) { say('Open an image first.'); return; }
-    // One more in the same place would hide the other one, so it stands a little to the side.
-    const isLine = tool === 'line', step = Math.max(1, Math.min(10, Math.round(doc.w / 20))), place = chosenShape() ? middleFrame() : newShape || middleFrame();
-    const taken = ({ x, y, w, h }) => layers.some(l => l.shape?.type === tool && sameState(shapeFrame(l), { x, y, w, h }));
-    while (chosenShape() && taken(place)) for (const side of isLine ? ['x', 'y', 'w', 'h'] : ['x', 'y']) place[side] += step;
-    const { x, y, w, h } = place, l = shapeLayer(tool);
+    const isLine = tool === 'line', place = !chosenShape() && newShape || suggestedFrame(), { x, y, w, h } = place, l = shapeLayer(tool);
     Object.assign(l.shape, isLine ? { x, y, x2: w, y2: h } : { x, y, w, h, x2: x, y2: y });
     newShape = null;
     insertLayers([l], 'Add shape');
     say(isLine ? `Added a line from ${x}, ${y} to ${w}, ${h}. The numbers of the tool move its ends.` : `Added ${tool === 'ellipse' ? 'an' : 'a'} ${SHAPE_NAMES[tool]}: ${inWords(place)}. The numbers of the tool change it.`);
   };
   $('[data-add-shape]').addEventListener('click', addShape);
+  const showCrop = rect => { cropRect = rect; syncCrop(); showStage(); };
+  const showMarquee = rect => { marquee = rect; showStage(); };
+  const showInside = (wanted, show) => { const rect = insideDocument(wanted); if (rect) show(rect); return Boolean(rect); };
+  const setShape = (wanted, side) => {
+    const l = chosenShape(), isLine = tool === 'line', value = isLine || side === 'x' || side === 'y' ? wanted[side] : Math.max(1, wanted[side]);
+    if (!l) newShape = { ...wanted, [side]: value };
+    else if (isLine) changeLayer(l, 'Move end of line', 'line-' + side, () => { l.shape[LINE_ENDS[side]] = value; });
+    else changeLayer(l, PROPS['shape-' + side].label, 'shape-' + side, () => PROPS['shape-' + side].set(l, value));
+    renderProps();
+    return true;
+  };
   Object.assign(frames, {
     crop: frameFields('crop', {
-      get: () => cropRect || wholeDocument(), least: () => [0, 0, 1, 1],
-      set(wanted, side, editing) {
-        const rect = insideDocument(wanted);
-        if (!rect) return;
-        cropRect = rect;
-        syncCrop(editing);
-        showStage();
-      },
+      get: () => cropRect || wholeDocument(), least: () => [0, 0, 1, 1], made: () => cropRect,
+      back: showCrop, set: wanted => showInside(wanted, showCrop),
       done(isEnter) {
         if (cropRect && isEnter) $('[data-apply-crop]').click();
         else if (cropRect) say(cropLabel());
@@ -1785,30 +1835,24 @@ export function mountImageEditor(host) {
     }),
     // While a number is typed, the frame is shown as during a drag. Then it is selected in the shape of the tool.
     select: frameFields('select', {
-      get: () => marquee || selection && boundsOf(selection.mask).outline || wholeDocument(), least: () => [0, 0, 1, 1],
-      set(wanted) {
-        const rect = insideDocument(wanted);
-        if (!rect) return;
-        marquee = rect;
-        showStage();
-      },
-      done(isEnter) {
-        if (!marquee && !isEnter) return;
+      get: () => marquee || selection && boundsOf(selection.mask).outline || wholeDocument(), least: () => [0, 0, 1, 1], made: () => marquee,
+      back: showMarquee, set: wanted => showInside(wanted, showMarquee),
+      done() {
         const frame = frames.select.get(), ellipse = tool === 'sel-ellipse';
-        marquee = null;
         choose(frameMask(frame, ellipse), 'Select', { merge: 'select by numbers' });
         say(`Selected ${ellipse ? 'an ellipse' : 'a rectangle'}: ${inWords(frame)}.`);
       },
     }),
     shape: frameFields('shape', {
-      get() { const l = chosenShape(); return l ? shapeFrame(l) : newShape ||= middleFrame(); },
+      get() { const l = chosenShape(); return l ? shapeFrame(l) : newShape || suggestedFrame(); },
+      made: () => chosenShape()?.shape || newShape,
       labels: () => tool === 'line' ? ['From X', 'From Y', 'To X', 'To Y'] : ['X', 'Y', 'Width', 'Height'], least: () => tool === 'line' ? [] : ['', '', 1, 1],
-      set(wanted, side) {
-        const l = chosenShape(), isLine = tool === 'line', value = isLine || side === 'x' || side === 'y' ? wanted[side] : Math.max(1, wanted[side]);
-        if (!l) newShape = { ...wanted, [side]: value };
-        else if (isLine) changeLayer(l, 'Move end of line', 'line-' + side, () => { l.shape[LINE_ENDS[side]] = value; });
-        else changeLayer(l, PROPS['shape-' + side].label, 'shape-' + side, () => PROPS['shape-' + side].set(l, value));
-        renderProps();
+      set: setShape,
+      back(before, side, frame) {
+        if (!side) return; // The number that was suggested has been typed, so it stays.
+        const l = chosenShape();
+        if (!l) newShape = before;
+        else if (shapeFrame(l)[side] !== frame[side]) setShape(frame, side); // The fields show whole numbers only.
       },
       done(isEnter) { if (isEnter && !chosenShape()) addShape(); },
     }),
@@ -2070,7 +2114,7 @@ export function mountImageEditor(host) {
     wrap.scrollLeft = cx * shown.scale + stage.offsetLeft - wrap.clientWidth / 2;
     wrap.scrollTop = cy * shown.scale + stage.offsetTop - wrap.clientHeight / 2;
   });
-  const onWrapScroll = () => requestAnimationFrame(drawMinimap);
+  const onWrapScroll = () => requestAnimationFrame(() => { drawMinimap(); syncSuggestion(); });
   wrap?.addEventListener('scroll', onWrapScroll);
   const PRESETS = {
     Recommended: [['HD Photo', 1920, 1080], ['Square Post', 1080, 1080], ['Portrait', 1080, 1350], ['Story', 1080, 1920], ['Banner', 1500, 500], ['Thumbnail', 1280, 720]],
@@ -2224,7 +2268,7 @@ export function mountImageEditor(host) {
   });
   const showNewSize = (size, mask, label) => {
     doc = size;
-    newShape = null;
+    newShape = marquee = null;
     selection = mask && boundsOf(mask).outline ? { mask } : null;
     cropRect = null;
     grid++;
@@ -2298,7 +2342,6 @@ export function mountImageEditor(host) {
   $('[data-add-image]').addEventListener('click', () => $('[data-add-image-file]').click());
   // A large photo takes seconds to open. What is done meanwhile must not be lost or split in two.
   const strokeEnd = async () => { while (stage.hasPointerCapture(pointer)) await new Promise(resolve => setTimeout(resolve, 50)); };
-  const partMissing = name => `${name} is cut off or damaged, so a part of the picture is missing.`;
   const nameOf = file => file.name.replace(/\.[^.]+$/, '');
   // The picture on a canvas, in full size if this browser can work with it. Otherwise it is made smaller.
   const canvasFor = bitmap => {
@@ -2313,10 +2356,9 @@ export function mountImageEditor(host) {
     return null;
   };
   const showBitmap = (bitmap, file) => {
-    const { width, height, incomplete } = bitmap, c = canvasFor(bitmap);
+    const { width, height } = bitmap, note = pictureNote(bitmap), c = canvasFor(bitmap);
     bitmap.close?.();
     if (!c) return `${file.name} is too large to edit in this browser.`;
-    const note = incomplete && partMissing(file.name);
     openedNotes = [(c.width < width || c.height < height) && `${file.name} was reduced from ${width}×${height} to ${c.width}×${c.height}, because larger pictures need too much memory here.`, note].filter(Boolean);
     autosave.startNew();
     startProject('Open image', { w: c.width, h: c.height }, [rasterLayer(nameOf(file), c)]);
@@ -2414,7 +2456,7 @@ export function mountImageEditor(host) {
         added.push(rasterLayer(nameOf(file), c, { x: Math.round((doc.w - c.width) / 2), y: Math.round((doc.h - c.height) / 2) }));
         names.push(file);
         if (scale < 1) problems.push(`${file.name} was reduced from ${bitmap.width}×${bitmap.height} to ${c.width}×${c.height} to fit into the picture.`);
-        if (bitmap.incomplete) problems.push(partMissing(file.name));
+        if (pictureNote(bitmap)) problems.push(about(file, pictureNote(bitmap), several));
       } catch { problems.push(`${file.name} is too large to edit in this browser.`); }
     }
     done();
@@ -2436,7 +2478,7 @@ export function mountImageEditor(host) {
         if (host.isConnected) say([failed ? '' : status.textContent, ...problems, left.length && leftOut(left, 'opened')].filter(Boolean).join(' '));
         return;
       }
-      if (!problem) { loaded = status.textContent; if (rest.length) problems.push(...openedNotes); }
+      if (!problem) { loaded = status.textContent; if (rest.length) problems.push(...openedNotes.map(note => about(file, note, several))); }
     }
     if (rest.length) await addPictures(rest, problems, several);
     else if (problems.length) say([loaded, ...problems].filter(Boolean).join(' '));

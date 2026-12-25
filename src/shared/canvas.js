@@ -15,47 +15,71 @@ function anyCanvas(width, height) {
   canvas.height = Math.max(1, Math.round(height));
   return canvas;
 }
-// A canvas above the browser's limit accepts all drawing calls but stays empty. Call this before drawing.
+// A canvas above the browser's limit accepts all drawing calls but stays empty. In Firefox every call on it is an error.
+// Call this before drawing.
 export function canvasWorks(canvas) {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return false;
-  ctx.save();
-  ctx.resetTransform();
-  let works = false;
   try {
-    ctx.fillRect(canvas.width - 1, canvas.height - 1, 1, 1);
-    works = ctx.getImageData(canvas.width - 1, canvas.height - 1, 1, 1).data[3] > 0;
-    ctx.clearRect(canvas.width - 1, canvas.height - 1, 1, 1);
-  } catch { /* No memory for this size. */ }
-  ctx.restore();
-  return works;
+    const ctx = canvas.getContext('2d'), corner = [canvas.width - 1, canvas.height - 1, 1, 1];
+    ctx.save();
+    try {
+      ctx.resetTransform();
+      ctx.fillRect(...corner);
+      const works = ctx.getImageData(...corner).data[3] > 0;
+      ctx.clearRect(...corner);
+      return works;
+    } finally { ctx.restore(); }
+  } catch { return false; } // No memory for this size, or no canvas at all
 }
 
 // drawImage() that keeps fine detail when a picture is made much smaller. By default browsers skip pixels, and Firefox and
 // Safari do so with the setting for high quality too. There the picture is halved until less than a factor of 2 is left,
-// because halving uses every pixel. `area` is the same as for drawImage().
+// because halving uses every pixel. What is left is drawn in twice the size and halved as well, from a factor of 1.3 on:
+// below that, the browser alone comes closer. `area` is the same as for drawImage().
 export function drawSmooth(ctx, image, ...area) {
   const before = ctx.imageSmoothingQuality;
   ctx.imageSmoothingQuality = 'high';
   const [wide, high] = sizeOf(image);
   let from = area.length === 8 ? area.slice(0, 4) : [0, 0, wide, high];
   const [x, y, width = wide, height = high] = area.length === 8 ? area.slice(4) : area;
-  const { a, b, c, d } = ctx.getTransform(), across = Math.abs(width) * Math.hypot(a, b), down = Math.abs(height) * Math.hypot(c, d);
+  const matrix = ctx.getTransform(), { a, b, c, d } = matrix, across = Math.abs(width) * Math.hypot(a, b), down = Math.abs(height) * Math.hypot(c, d);
   // One pixel is the end: a line drawn thinner than half a pixel would be halved for ever.
-  const tooLong = (length, drawn) => length > 1 && length >= drawn * 2;
+  const tooLong = (length, drawn, factor = 2) => length > 1 && length >= drawn * factor;
   let source = image;
-  while (across && down && (tooLong(from[2], across) || tooLong(from[3], down)) && !averages()) {
-    const half = halved(source, from, tooLong(from[2], across), tooLong(from[3], down));
-    if (source !== image) source.width = source.height = 0;
-    source = half;
-    from = [0, 0, half.width, half.height];
-  }
-  if (source === image) ctx.drawImage(image, ...area);
-  else {
-    ctx.drawImage(source, ...from, x, y, width, height);
-    source.width = source.height = 0;
-  }
+  const use = next => { if (source !== image) source.width = source.height = 0; source = next; from = [0, 0, next.width, next.height]; };
+  const seen = across && down;
+  while (seen && (tooLong(from[2], across) || tooLong(from[3], down)) && !averages()) use(halved(source, from, tooLong(from[2], across), tooLong(from[3], down)));
+  const last = [tooLong(from[2], across, 1.3), tooLong(from[3], down, 1.3)];
+  const small = seen && last.includes(true) && !averages() && twiceHalved(source, from, [x, y, width, height], matrix, [across, down], last);
+  if (small) {
+    use(small.canvas);
+    if (small.at) { ctx.resetTransform(); ctx.drawImage(source, ...small.at); ctx.setTransform(matrix); }
+    else ctx.drawImage(source, x, y, width, height);
+  } else if (source === image) ctx.drawImage(image, ...area);
+  else ctx.drawImage(source, ...from, x, y, width, height);
+  if (source !== image) source.width = source.height = 0;
   ctx.imageSmoothingQuality = before;
+}
+// The part `from` of a picture as drawImage() with this matrix would draw it to `area`, reduced as described above on the
+// sides that `last` names. `at` is the place of its first pixel on the canvas. Turned pictures have none: theirs is drawn
+// to the area. Returns null where the browser has no room for it.
+function twiceHalved(image, from, area, { a, b, c, d, e, f }, size, [across, down]) {
+  const scale = [across ? 2 : 1, down ? 2 : 1], straight = !b && !c;
+  // The pixels of the canvas that the area touches, so that nothing has to be moved by a part of a pixel afterwards
+  const ends = straight ? [[a * area[0] + e, a * (area[0] + area[2]) + e], [d * area[1] + f, d * (area[1] + area[3]) + f]].map(pair => pair.sort((one, two) => one - two)) : size.map(length => [0, length]);
+  const near = value => Math.abs(value - Math.round(value)) < 1e-3 ? Math.round(value) : value;
+  const at = ends.map(([start]) => Math.floor(near(start))), sides = ends.map(([, end], i) => Math.max(1, straight ? Math.ceil(near(end)) - at[i] : Math.round(end)));
+  const large = sides.map((side, i) => side * scale[i]);
+  if (!fitsCanvas(...large)) return null;
+  const canvas = anyCanvas(...large), ctx = canvas.getContext('2d');
+  if (!canvasWorks(canvas)) { canvas.width = canvas.height = 0; return null; }
+  ctx.imageSmoothingQuality = 'high';
+  if (straight) {
+    ctx.setTransform(a * scale[0], 0, 0, d * scale[1], (e - at[0]) * scale[0], (f - at[1]) * scale[1]);
+    ctx.drawImage(image, ...from, ...area);
+  } else ctx.drawImage(image, ...from, 0, 0, ...large);
+  const small = halved(canvas, [0, 0, ...large], across, down);
+  canvas.width = canvas.height = 0;
+  return { canvas: small, at: straight && at };
 }
 const sizeOf = image => [image.videoWidth || image.naturalWidth || image.width, image.videoHeight || image.naturalHeight || image.height];
 // Whether this browser uses every pixel by itself: a white square of 4 × 4 pixels on 16 × 16 gives 16 in one pixel, or 255
@@ -142,11 +166,17 @@ export const hasCanvasFilter = () => 'filter' in CanvasRenderingContext2D.protot
 export function drawFiltered(ctx, image, filter, area = [0, 0], { repeatEdges = false } = {}) {
   const steps = parseFilter(filter);
   const radius = Math.max(0, ...steps.filter(step => step.name === 'blur').map(step => step.value));
+  // Firefox cuts the result of each step at the edges of the canvas, so a blur behind another step would mix in nothing from
+  // outside. There the steps in front of it are drawn on a canvas of their own.
+  const blurAt = steps.findIndex(step => step.name === 'blur'), split = blurAt > 0 && hasCanvasFilter() && cutsFilters();
+  const css = list => list.map(({ name, value }) => `${name}(${value}${{ blur: 'px', 'hue-rotate': 'deg' }[name] || ''})`).join(' ');
   if (hasCanvasFilter() && !(repeatEdges && radius)) {
+    const ready = split && partInReach(ctx, image, css(steps.slice(0, blurAt)), area, Math.ceil(radius * 3) + 1);
     ctx.save();
-    ctx.filter = steps.length ? filter : 'none';
-    ctx.drawImage(image, ...area);
+    ctx.filter = ready ? css(steps.slice(blurAt)) : steps.length ? filter : 'none';
+    ctx.drawImage(...ready || [image, ...area]);
     ctx.restore();
+    if (ready) ready[0].width = ready[0].height = 0;
     return;
   }
   if (!steps.length) { ctx.drawImage(image, ...area); return; }
@@ -163,14 +193,16 @@ export function drawFiltered(ctx, image, filter, area = [0, 0], { repeatEdges = 
   const wctx = work.getContext('2d', { willReadFrequently: !hasCanvasFilter() });
   wctx.imageSmoothingEnabled = ctx.imageSmoothingEnabled;
   wctx.imageSmoothingQuality = ctx.imageSmoothingQuality;
+  if (split) wctx.filter = css(steps.slice(0, blurAt));
   wctx.drawImage(image, ...from, x - left, y - top, width, height);
+  if (split) wctx.filter = 'none';
   if (repeatEdges && margin) extendEdges(wctx, margin, wide, high);
   if (hasCanvasFilter()) {
     ctx.save();
     ctx.beginPath();
     ctx.rect(x, y, width, height);
     ctx.clip();
-    ctx.filter = filter;
+    ctx.filter = split ? css(steps.slice(blurAt)) : filter;
     ctx.drawImage(work, left, top);
     ctx.restore();
     return;
@@ -180,6 +212,42 @@ export function drawFiltered(ctx, image, filter, area = [0, 0], { repeatEdges = 
   wctx.putImageData(pixels, 0, 0);
   if (repeatEdges) ctx.drawImage(work, margin, margin, wide, high, left + margin, top + margin, wide, high);
   else ctx.drawImage(work, left, top);
+}
+// Whether this browser leaves out what lies beyond the canvas when a blur follows another step
+let cutting;
+function cutsFilters() {
+  if (cutting !== undefined) return cutting;
+  const black = anyCanvas(48, 48), ctx = anyCanvas(8, 8).getContext('2d');
+  black.getContext('2d').fillRect(0, 0, 48, 48);
+  ctx.filter = 'contrast(1.5) blur(3px)';
+  ctx.drawImage(black, -20, -20);
+  return cutting = ctx.getImageData(0, 0, 1, 1).data[3] < 230;
+}
+// The part of a picture that lies on the canvas or up to `reach` pixels beside it, drawn with a filter, and where it
+// belongs: the arguments for drawImage(). Returns null for a picture that does not reach beyond the canvas.
+function partInReach(ctx, image, filter, area, reach) {
+  const [imageWidth, imageHeight] = sizeOf(image), from = area.length === 8 ? area.slice(0, 4) : [0, 0, imageWidth, imageHeight];
+  const [x, y, width = imageWidth, height = imageHeight] = area.length === 8 ? area.slice(4) : area, matrix = ctx.getTransform(), { canvas } = ctx;
+  const corners = (transform, [left, top, right, bottom]) => {
+    const points = [[left, top], [right, top], [left, bottom], [right, bottom]].map(([px, py]) => transform.transformPoint({ x: px, y: py }));
+    return [Math.min, Math.max].flatMap(end => ['x', 'y'].map(side => end(...points.map(point => point[side]))));
+  };
+  const drawn = corners(matrix, [x, y, x + width, y + height]);
+  if (!width || !height || !matrix.inverse().is2D || drawn[0] >= 0 && drawn[1] >= 0 && drawn[2] <= canvas.width && drawn[3] <= canvas.height) return null;
+  const seen = corners(matrix.inverse(), [-reach, -reach, canvas.width + reach, canvas.height + reach]);
+  // Whole pixels of the picture along each side, and their place in the area
+  const cut = [[x, width], [y, height]].map(([start, length], i) => {
+    const ends = [seen[i], seen[i + 2]].map(end => from[i] + Math.min(1, Math.max(0, (end - start) / length)) * from[i + 2]).sort((one, two) => one - two);
+    const first = Math.max(from[i], Math.floor(ends[0])), size = Math.min(from[i] + from[i + 2], Math.ceil(ends[1])) - first, scale = length / from[i + 2];
+    return { first, size, start: start + (first - from[i]) * scale, length: size * scale };
+  });
+  if (!cut.every(({ size }) => size > 0)) return null;
+  // No more pixels than are drawn
+  const sides = cut.map(({ size, length }, i) => Math.max(1, Math.min(Math.ceil(size), Math.ceil(Math.abs(length) * (i ? Math.hypot(matrix.c, matrix.d) : Math.hypot(matrix.a, matrix.b))))));
+  const work = anyCanvas(...sides), wctx = work.getContext('2d');
+  Object.assign(wctx, { imageSmoothingEnabled: ctx.imageSmoothingEnabled, imageSmoothingQuality: ctx.imageSmoothingQuality, filter });
+  wctx.drawImage(image, cut[0].first, cut[1].first, cut[0].size, cut[1].size, 0, 0, ...sides);
+  return [work, cut[0].start, cut[1].start, cut[0].length, cut[1].length];
 }
 function extendEdges(ctx, margin, width, height) {
   const { canvas } = ctx;

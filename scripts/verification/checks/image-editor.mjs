@@ -1,12 +1,14 @@
 // Image Editor: crops, selections and shapes with the keyboard, proportions of a transformed picture, and use on a phone.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { blocks, blue, editor, near, none, plain, red, white } from '../image-editor-page.mjs';
+import { withoutSmoothing } from './leftovers-pictures.mjs';
 
 const phone = { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } };
 const sides = ['x', 'y', 'w', 'h'];
 // Works with the keys only: chooses a tool, types into its number fields and presses its buttons.
 const keyboard = ({ page }) => {
-  const key = page.keyboard, field = (side) => page.locator(`[data-context-slot] [data-frame="${side}"]`);
+  const key = page.keyboard, field = (side) => page.locator(`[data-context-slot] > :not([hidden]) [data-frame="${side}"]`);
   const keys = {
     press: async (...names) => { for (const name of names) await key.press(name); },
     on: async (selector, ...names) => { await page.locator(selector).focus(); await keys.press(...names); },
@@ -46,6 +48,16 @@ const smallLayer = async (it) => {
   await it.page.waitForFunction(() => document.querySelectorAll('[data-layer-name]').length === 2);
   await it.tool('transform');
 };
+
+// What the controls of the Layers panel are called, from the top of the list
+const layerLabels = ({ page }) => page.locator('[data-row]').evaluateAll((rows) => rows.map((row) => [row.querySelector('input'), row.querySelector('button')].map((node) => node.getAttribute('aria-label'))));
+const drop = ({ page }, ...files) => page.evaluate((files) => {
+  const dataTransfer = new DataTransfer();
+  for (const { name, mimeType, base64 } of files) dataTransfer.items.add(new File([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], name, { type: mimeType }));
+  document.querySelector('[data-stage]').dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+}, files.map(({ buffer, ...file }) => ({ ...file, base64: buffer.toString('base64') })));
+const magick = (args, input) => execFileSync('magick', args, { input, timeout: 240000, maxBuffer: 1 << 28 });
+const picture = (name, ...args) => ({ name, mimeType: 'image/' + name.split('.').pop(), buffer: magick([...args, name.split('.').pop() + ':-']) });
 
 export const checks = [
   {
@@ -243,6 +255,288 @@ export const checks = [
       }));
       assert.ok(tops === 1 && over <= 0, `${tops} rows, ${over} pixels too wide`);
       it.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'The first picture of an animation and a photo that is cut off are named when they are opened or added',
+    async run({ open }) {
+      const frames = ['red', 'lime', 'blue'].flatMap((color) => ['-size', '120x80', 'xc:' + color]), moving = picture('moving.gif', '-delay', '20', ...frames);
+      const whole = picture('photo.jpg', '-seed', '7', '-size', '1200x900', 'plasma:red-blue', '-interlace', 'JPEG', '-quality', '90'), cut = { ...whole, name: 'cut.jpg', buffer: whole.buffer.subarray(0, whole.buffer.length >> 1) };
+      const animation = /Only the first picture of the animation was used\./, blurred = /The file is cut off, so a part of the picture can be missing or blurred\./;
+      const it = await editor(open, moving);
+      assert.match(await it.status(), animation);
+      await it.open(cut);
+      assert.match(await it.status(), blurred);
+      await it.open(whole);
+      assert.doesNotMatch(await it.status(), /first picture|cut off/);
+      await drop(it, moving);
+      await it.says(/^Added moving\.gif as a layer\. Only the first picture of the animation was used\./);
+      // Of several files the message says which one it is about.
+      const both = /moving\.gif: Only the first picture of the animation was used\..* cut\.jpg: The file is cut off, so a part/;
+      await drop(it, moving, cut);
+      await it.says(new RegExp('^Added moving\\.gif, cut\\.jpg as 2 layers\\. .*' + both.source));
+      const empty = await editor(open, null);
+      await drop(empty, moving, cut);
+      await empty.says(new RegExp('^Added cut\\.jpg as a layer\\. .*' + both.source));
+      it.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'The name field and the eye of each layer say which layer they belong to, also after renaming it (rest-51 006)',
+    async run({ open }) {
+      const it = await editor(open, plain('chart.png', '400x300', 'white')), { page } = it, labels = (name) => ['Name of ' + name, 'Toggle visibility of ' + name];
+      await it.menu('dup');
+      assert.deepEqual(await layerLabels(it), [labels('chart copy'), labels('chart')]);
+      for (const name of ['Say "$& <b>" ü', 'Title']) {
+        await page.locator('[data-layer-name]').first().fill(name);
+        await page.keyboard.press('Tab');
+        assert.deepEqual(await layerLabels(it), [labels(name), labels('chart')]);
+      }
+      await it.menu('undo');
+      assert.deepEqual((await layerLabels(it))[0], labels('Say "$& <b>" ü'));
+      // Layers with the same name are counted.
+      await page.locator('[data-layer-name]').first().fill('chart');
+      await page.keyboard.press('Tab');
+      assert.deepEqual(await layerLabels(it), [labels('chart (1 of 2)'), labels('chart (2 of 2)')]);
+      const eye = page.getByRole('button', { name: 'Toggle visibility of chart (1 of 2)', exact: true });
+      await eye.click();
+      assert.deepEqual([await eye.getAttribute('aria-pressed'), await eye.getAttribute('title')], ['false', 'Toggle visibility of chart (1 of 2)']);
+      it.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'A number that leaves no frame in the picture changes nothing, and none of its digits count',
+    async run({ open }) {
+      const it = await editor(open), keys = keyboard(it), outside = (label, number, old) => new RegExp(`^With ${label} ${number} the frame lies outside of the picture, which is 400×300 px, so ${label} stays ${old}\\.`);
+      await keys.tool('crop');
+      // Without a crop before
+      for (const [side, label] of [['x', 'X'], ['y', 'Y']]) {
+        await keys.type({ [side]: 750 });
+        assert.ok(await it.page.locator('[data-apply-crop]').isDisabled(), 'no crop is left of the digits');
+        await keys.press('Enter');
+        await it.says(outside(label, 750, 0));
+        assert.deepEqual([await it.size(), await keys.numbers()], [[400, 300], [0, 0, 400, 300]]);
+      }
+      // With one, which comes back. The number in the field is 9 and 95 on the way.
+      await keys.type({ x: 101 });
+      await keys.type({ w: 100 });
+      await keys.type({ x: 950 });
+      await keys.press('Enter');
+      await it.says(outside('X', 950, 101));
+      assert.deepEqual([await it.size(), await keys.numbers()], [[400, 300], [101, 0, 100, 300]]);
+      for (const [side, label, old] of [['w', 'Width', 100], ['h', 'Height', 300]]) {
+        await keys.type({ [side]: 0 });
+        await keys.press('Tab');
+        await it.says(new RegExp(`^${label} has to be at least 1, so ${label} stays ${old}\\.`));
+        assert.deepEqual(await keys.numbers(), [101, 0, 100, 300]);
+      }
+      await keys.type({ x: 95 });
+      await keys.press('Backspace', 'Backspace', 'Enter');
+      await it.says(/^No number was typed, so X stays 101\./);
+      assert.deepEqual([await it.size(), await keys.numbers()], [[400, 300], [101, 0, 100, 300]]);
+      await keys.press('Enter');
+      await it.says(/^Document cropped to 100×300/);
+      await keys.press('Control+z');
+
+      await keys.tool('sel-rect');
+      await keys.type({ x: 950 });
+      await keys.press('Enter');
+      await it.says(outside('X', 950, 0));
+      assert.deepEqual([await steps(it), await keys.numbers()], [[], [0, 0, 400, 300]]);
+      await keys.type({ x: 100 });
+      await keys.press('Tab');
+      await keys.type({ y: 300 });
+      await keys.press('Tab');
+      await it.says(outside('Y', 300, 0));
+      assert.deepEqual([await steps(it), await keys.numbers()], [['Select'], [100, 0, 300, 300]]);
+      // A shape may lie outside, but a field that was left empty changes nothing.
+      await keys.tool('rect');
+      await keys.type({ x: 20, y: 30, w: 100, h: 50 });
+      await keys.press('Enter');
+      await keys.type({ w: 77 });
+      await keys.press('Backspace', 'Backspace', 'Tab');
+      await it.says(/^No number was typed, so Width stays 100\./);
+      assert.deepEqual([await it.frame(), (await steps(it)).at(-1)], [[20, 30, 100, 50], 'Add shape']);
+      it.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'The frame of a selection goes with the selection, also when its number was typed again',
+    async run({ open }) {
+      const it = await editor(open, plain('ground.png', '400x300', 'white')), keys = keyboard(it), shades = () => it.shown([20, 150], [250, 150]);
+      await keys.tool('sel-rect');
+      await keys.type({ x: 100 });
+      await keys.press('Tab');
+      await keys.type({ x: 100 }); // The browser sends no change event for the same number.
+      await keys.press('Tab');
+      await keys.type({ w: 100 });
+      await keys.type({ w: 300 });
+      await keys.press('Tab');
+      assert.deepEqual(await keys.numbers(), [100, 0, 300, 300]);
+      const selected = await shades();
+      await keys.on('[data-sel-none]', 'Enter');
+      await it.says(/^Selection cleared/);
+      assert.deepEqual([await shades(), await keys.numbers()], [[white, white], [0, 0, 400, 300]]);
+      assert.notDeepEqual(selected[1], white, 'the tint of the selection');
+      // A number in the field that has not been finished when something else changes the picture
+      await keys.type({ x: 200 });
+      await it.menu('rotate-right');
+      assert.deepEqual([await it.size(), await keys.numbers()], [[300, 400], [0, 200, 300, 200]]);
+      await keys.on('[data-sel-none]', 'Enter');
+      assert.deepEqual([await keys.numbers(), await shades()], [[0, 0, 300, 400], [white, white]]);
+      // An ellipse stays one when a number of its frame is typed again.
+      await keys.tool('sel-ellipse');
+      await keys.type({ x: 100, y: 100, w: 80, h: 40 });
+      await keys.press('Tab');
+      const before = await steps(it);
+      await keys.tool('sel-rect');
+      await keys.type({ x: 100 });
+      await keys.press('Tab');
+      assert.deepEqual(await steps(it), before);
+      it.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'The place that is suggested for a new shape is in the part that is seen, and never on an equal shape',
+    async run({ open }) {
+      const it = await editor(open, plain('ground.png', '3000x2000', 'white')), keys = keyboard(it), { page } = it, add = '[data-add-shape]';
+      const seen = () => page.evaluate(() => {
+        const stage = document.querySelector('[data-stage]'), a = document.querySelector('[data-stage-wrap]').getBoundingClientRect(), b = stage.getBoundingClientRect(), scale = stage.width / b.width;
+        return [Math.max(0, (a.left - b.left) * scale), Math.max(0, (a.top - b.top) * scale), (a.right - b.left) * scale, (a.bottom - b.top) * scale];
+      });
+      const inView = ([x, y, w, h], [left, top, right, bottom]) => assert.ok(x >= left && y >= top && x + w <= right && y + h <= bottom, `${[x, y, w, h]} is not in ${[left, top, right, bottom]}`);
+      await keys.tool('rect');
+      const whole = await keys.numbers();
+      await it.zoom(400);
+      await page.evaluate(() => Object.assign(document.querySelector('[data-stage-wrap]'), { scrollLeft: 0, scrollTop: 0 }));
+      await page.waitForFunction((x) => Number(document.querySelector('[data-context-slot] [data-frame="x"]').value) < x / 4, whole[0]);
+      const suggested = await keys.numbers();
+      await keys.on(add, 'Enter');
+      assert.deepEqual([await it.frame(), suggested], [suggested, suggested]);
+      inView(suggested, await seen());
+      // What was typed stays, wherever the view goes.
+      await keys.press('Control+z');
+      await keys.type({ x: 2000 });
+      await it.zoom(100);
+      await keys.on(add, 'Enter');
+      assert.deepEqual(await it.frame(), [2000, ...suggested.slice(1)]);
+
+      // Equal shapes, while another layer is active or the first one is locked
+      const other = await editor(open, plain('w.png', '400x300', 'white')), hands = keyboard(other), background = '[data-row]:last-child .layer-kind';
+      await other.menu('add-rect');
+      const places = [await other.frame()];
+      for (const step of [() => other.menu('add-rect'), () => hands.on(add, 'Enter')]) {
+        await other.click(background);
+        await step();
+        places.push(await other.frame());
+      }
+      await other.click('[data-lock-btn]');
+      await hands.on(add, 'Enter');
+      places.push(await other.frame());
+      assert.deepEqual([places[0], new Set(places.map(String)).size], [[100, 75, 200, 150], 4], places.join(' | '));
+      // A place that was typed is used as it is.
+      await other.click(background);
+      await hands.type({ x: 100, y: 75, w: 200, h: 150 });
+      await hands.on(add, 'Enter');
+      assert.deepEqual(await other.frame(), places[0]);
+      it.clean();
+      other.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'A picture keeps fine detail when it is made half as large or a little less, in browsers that skip pixels',
+    async run({ open }) {
+      const side = 1200, rings = magick(['-', '-depth', '8', 'png:-'], Buffer.concat([Buffer.from(`P5 ${side} ${side} 255\n`), Buffer.from(Uint8Array.from({ length: side * side }, (_, i) => 127.5 + 127.5 * Math.sin(((i % side - side / 2) ** 2 + (Math.floor(i / side) - side / 2) ** 2) / 450)))]));
+      const it = await editor(open, { name: 'rings.png', mimeType: 'image/png', buffer: rings }, { init: withoutSmoothing });
+      const levels = {};
+      for (const size of [640, 800, 320]) {
+        await it.set('[data-doc-width]', size);
+        await it.set('[data-doc-height]', size);
+        await it.click('[data-doc-resize]');
+        await it.says(new RegExp(`^Document resized to ${size}×${size}`));
+        const { bytes } = await it.out(), wanted = magick(['-', '-filter', 'Lanczos', '-resize', `${size}x${size}!`, '-depth', '8', 'gray:-'], rings);
+        levels[size] = Math.sqrt(wanted.reduce((sum, value, i) => sum + (value - bytes[i * 4]) ** 2, 0) / wanted.length);
+        await it.menu('undo');
+      }
+      assert.ok(Object.values(levels).every((value) => value < 22), JSON.stringify(levels));
+      it.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'A blurred layer with more contrast has no soft border at the edge of the document, in browsers that cut each step there, as Firefox',
+    async run({ open }) {
+      // Draws the steps in front of a blur on a canvas of the same size, and then the blur, as Firefox does.
+      const cutting = () => {
+        const { drawImage } = CanvasRenderingContext2D.prototype;
+        CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+          const at = (this.filter ?? '').indexOf('blur(');
+          if (at <= 0) return drawImage.apply(this, args);
+          const step = Object.assign(document.createElement('canvas'), { width: this.canvas.width, height: this.canvas.height }), ctx = step.getContext('2d');
+          ctx.setTransform(this.getTransform());
+          ctx.filter = this.filter.slice(0, at);
+          drawImage.apply(ctx, args);
+          this.save();
+          this.resetTransform();
+          this.filter = this.filter.slice(at);
+          drawImage.call(this, step, 0, 0);
+          this.restore();
+        };
+      };
+      const ground = picture('ground.png', '-size', '400x300', 'gradient:red-blue'), pictures = [];
+      for (const init of [undefined, cutting]) {
+        const it = await editor(open, ground, { init }), keys = keyboard(it), shown = [];
+        const blur = async () => { await it.set('[data-adj="blur"]', 10); await it.set('[data-adj="contrast"]', 140); shown.push(await it.out()); };
+        await blur(); // fills the document
+        await it.menu('dup');
+        await it.set('[data-prop-x]', -80);
+        await it.set('[data-prop-y]', 50);
+        shown.push(await it.out());
+        await it.set('[data-prop-blend]', 'linear-burn'); // calculated pixel by pixel
+        shown.push(await it.out());
+        await keys.tool('crop');
+        await keys.type({ x: 150, y: 100, w: 200, h: 150 });
+        await keys.press('Enter');
+        await it.says(/^Document cropped/);
+        shown.push(await it.out());
+        pictures.push(shown);
+        it.clean();
+      }
+      for (const [i, { width, height, bytes }] of pictures[1].entries()) {
+        const wanted = pictures[0][i];
+        assert.deepEqual([width, height], [wanted.width, wanted.height]);
+        const off = bytes.reduce((most, value, at) => Math.max(most, Math.abs(value - wanted.bytes[at])), 0);
+        assert.ok(off <= 3, `picture ${i + 1}: ${off} levels off`);
+      }
+    },
+  },
+  {
+    tool: 'vector-suite',
+    name: 'A picture that is too large for the browser gets a message where every call on its canvas is an error, as in Firefox',
+    async run({ open }) {
+      const session = await open({ init: () => {
+        const kind = CanvasRenderingContext2D.prototype, refuse = (own) => function (...args) {
+          if (this.canvas.width * this.canvas.height > 472e6) throw new DOMException('Canvas is already in error state.', 'InvalidStateError');
+          return own.apply(this, args);
+        };
+        for (const name of ['save', 'restore', 'resetTransform', 'fillRect', 'clearRect', 'getImageData', 'drawImage', 'scale']) kind[name] = refuse(kind[name]);
+      } });
+      const page = await session.openTool('vector-suite');
+      await page.evaluate(() => {
+        const set = (selector, value, type = 'input') => { const node = document.querySelector(selector); node.value = value; node.dispatchEvent(new Event(type, { bubbles: true })); };
+        set('[data-board-w]', 8000); set('[data-board-h]', 8000);
+        document.querySelector('[data-apply-board]').click();
+        set('[data-png-scale]', 4, 'change');
+        document.querySelector('[data-export-png]').click();
+      });
+      await page.waitForFunction(() => /cannot create a PNG of 32000×32000 pixels/.test([...document.querySelectorAll('#tool-widget [role=status]')].map((node) => node.textContent).join()));
+      assert.deepEqual(session.log.filter((line) => line.startsWith('pageerror')), []);
     },
   },
 ];
