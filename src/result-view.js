@@ -321,8 +321,9 @@ const TREE_STEP = 250;
 function tree(value, more, name = 'Root', depth = 0, path = '$') {
   const key = `<b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b><button type="button" class="copy-path" data-path="${esc(path)}" aria-label="Copy the path ${esc(path)}" title="Copy JSONPath"></button>`;
   if (value instanceof Date) value = dateText(value);
-  if (!isNested(value)) return `<div>${key} ${esc(stringifyJSON(value))}</div>`;
-  const entries = Object.entries(value), isArray = Array.isArray(value);
+  if (!isNested(value)) return `<div>${key} ${esc(stringifyJSON(value) ?? 'null')}</div>`;
+  // As in the copied JSON: a key without a value is left out, and in a list it is null.
+  const isArray = Array.isArray(value), entries = Object.entries(value).filter(([, child]) => isArray || child !== undefined);
   const list = { entries, isArray, path, from: 0, depth: depth + 1 };
   return `<details ${depth < 2 ? 'open' : ''}><summary>${key} ${isArray ? 'Array' : 'Object'} · ${entries.length}</summary>${depth < 10 ? treeEntries(list, more) : moreEntries({ ...list, depth: 0 }, more)}</details>`;
 }

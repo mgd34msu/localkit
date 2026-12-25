@@ -191,6 +191,37 @@ export const checks = [
       const { tree, content } = await runTool('exif-viewer', { files: photo('empty.jpg', '0000:00:00 00:00:00') });
       assert.match(tree, /Make "Cam"/);
       assert.doesNotMatch(content, /1899|ModifyDate/);
+      for (const [name, date] of [['blank.jpg', ' '.repeat(19)], ['signs.jpg', '    :  :     :  :  ']]) assert.match((await runTool('exif-viewer', { files: photo(name, date) })).tree, /^Root Object · 1Make "Cam"$/, name);
+    },
+  },
+  {
+    tool: 'json-viewer',
+    name: 'a tree has the same entries as its copied text, also when a value is missing',
+    async run({ open }) {
+      const custom = [{ id: 'some-tree', name: 'Some tree', group: 'data', description: '', fields: [], run: '() => ({ tree: { a: 1, gone: undefined, list: [undefined, null, { gone: undefined }] } })' }];
+      const { runTool } = await open({ context: { bypassCSP: true }, init: `if (location.protocol !== 'about:') localStorage.setItem('localkit:custom-tools', ${JSON.stringify(JSON.stringify(custom))})` });
+      assert.equal((await runTool('some-tree', {})).tree, 'Root Object · 2a 1list Array · 30 null1 null2 Object · 0');
+    },
+  },
+  {
+    tool: 'aes-cipher',
+    name: 'a key in hex with separators is read as hex, and refused when it is not complete',
+    async run({ open }) {
+      const { runTool } = await open({ plainHttp: true }), pairs = '00112233445566778899aabbccddeeff'.match(/../g), encrypt = (key) => runTool('aes-cipher', { mode: 'Encrypt CBC', key, iv: '000102030405060708090a0b0c0d0e0f', input: 'hi' });
+      // openssl enc -aes-128-cbc -K 00112233445566778899aabbccddeeff -iv 000102030405060708090a0b0c0d0e0f -base64
+      for (const key of [pairs.join(''), pairs.join(' '), pairs.join(':'), pairs.join('-'), pairs.map((pair) => `0x${pair}`).join(', ')]) assert.match((await encrypt(key)).text, /Key bits: 128\s+RtbZ3BztgKzjT\+mIVIdCNg==\s*$/, key);
+      // The first has the length of 24 bytes in Base64, the second that of 32 bytes.
+      assert.match((await encrypt(pairs.slice(0, 11).join('-'))).error, /Key is 11 bytes; AES needs 16, 24, or 32 bytes/);
+      assert.match((await encrypt([...pairs, ...pairs].slice(0, 22).join(' ').slice(0, -1))).error, /The key is not complete hexadecimal text/);
+    },
+  },
+  {
+    tool: 'pem-der-converter',
+    name: 'a text file with DER bytes as digits, as a list or as program code is converted like the typed text',
+    async run({ open }) {
+      const { runTool } = await open({ plainHttp: true });
+      for (const digits of ['30 03 02 01 05', '0x30, 0x03, 0x02, 0x01, 0x05', '\\x30\\x03\\x02\\x01\\x05']) for (const values of [{ input: digits }, { files: { name: 'a.der', mimeType: 'text/plain', buffer: Buffer.from(digits) } }]) assert.match((await runTool('pem-der-converter', { mode: 'DER to PEM', ...values })).text, /\nMAMCAQU=\n/, digits);
+      assert.match((await runTool('pem-der-converter', { mode: 'DER to PEM', files: { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('nothing here') } })).error, /notes\.txt is a text file without complete PEM blocks or hexadecimal digits/);
     },
   },
   {

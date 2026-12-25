@@ -33,6 +33,7 @@ export const cannotWork = [
   ['webkit', 'running-tools', 'LK-321 in a custom tool only a number', noCustomTools],
   ['webkit', 'running-tools', 'LK-324 a failed run, Stop and Reset', noCustomTools],
   ['webkit', 'running-tools', 'LK-324 a result for earlier input says so', noCustomTools],
+  ['webkit', 'security', 'a tree has the same entries as its copied text', noCustomTools],
   ['webkit', 'running-tools', 'notes and unreadable input are shown', noCustomTools],
   ['webkit', 'text-studio', 'LK-409 every line has its number beside it', noPlaces],
   ['webkit', 'text-studio', 'LK-813 files keep names', 'WebKit writes _ for the blanks in the name of a download.'],

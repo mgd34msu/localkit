@@ -75,6 +75,12 @@ test('an AES key in hex may have blanks, colons or 0x between its bytes', async 
   for (const key of ['', ' ', ':', '-', ', 0x', '\\x'].map((between) => `${{ ', 0x': '0x', '\\x': '\\x' }[between] ?? ''}${pairs.join(between)}`)) assert.match(await textOf('aes-cipher', { ...values, key }), /Key bits: 128\n\nRtbZ3BztgKzjT\+mIVIdCNg==$/, key);
   assert.match(await textOf('aes-cipher', { ...values, key: Buffer.from(pairs.join(''), 'hex').toString('base64') }), /RtbZ3BztgKzjT\+mIVIdCNg==$/);
   await assert.rejects(run('aes-cipher', { ...values, key: pairs.slice(1).join(' ') }), /Key is 15 bytes; AES needs 16, 24, or 32 bytes/);
+  // Eleven bytes with dashes, and 22 bytes without the last digit, have the length of a key in Base64. They were used as such without a word.
+  for (const between of [' ', ':', '-', ', ', ';', '|', '\n']) await assert.rejects(run('aes-cipher', { ...values, key: pairs.slice(0, 11).join(between) }), /Key is 11 bytes; AES needs 16, 24, or 32 bytes/, between);
+  for (const key of [[...pairs, ...pairs].slice(0, 22).join(' ').slice(0, -1), pairs.join('-').slice(0, -1), `0x${pairs.join('').slice(0, -1)}`]) await assert.rejects(run('aes-cipher', { ...values, key }), /The key is not complete hexadecimal text/, key);
+  // Unpadded Base64 of zeros has hex digits only.
+  assert.match(await textOf('aes-cipher', { ...values, key: 'A'.repeat(22) }), /Key bits: 128\n/);
+  assert.match(await textOf('aes-cipher', { ...values, key: Buffer.from(Array(32).fill(251)).toString('base64url') }), /Key bits: 256\n/);
   await assert.rejects(run('aes-cipher', { ...values, key: 'a key?!' }), /neither valid hex nor valid base64/);
 });
 

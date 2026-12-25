@@ -1146,12 +1146,13 @@ tools['legacy-hashes'] = tool('Non-cryptographic checksums: FNV-1 / FNV-1a (32 a
 const parseAesKey = value => {
   const raw = String(value || '').trim();
   if (!raw) throw new Error('Enter a key: 16, 24, or 32 bytes as hex or base64.');
-  // Hex may have spaces or colons between the bytes, or be the list of a program: 0x00, 0x11. Digits alone with another length can be base64.
-  let hex = null;
-  try { hex = fromHex(raw); } catch { /* It is no hex. */ }
-  const fits = bytes => [16, 24, 32].includes(bytes.length);
-  const bytes = hex && (fits(hex) || /^0x|[\s:,\\]/i.test(raw)) ? hex : readBase64(raw, 'The key is neither valid hex nor valid base64.');
-  if (!fits(bytes)) throw new Error(`Key is ${bytes.length} ${bytes.length === 1 ? 'byte' : 'bytes'}; AES needs 16, 24, or 32 bytes (32, 48, or 64 hex characters).`);
+  // Digits alone are hex when they have the length of a key, otherwise they can be base64. Hex digits with anything between them that
+  // fromHex() passes over (00 11, 00-11, 0x00, 0x11) are never base64, also when a digit is missing: base64 would be another key.
+  const digitsOnly = /^[\da-f]+$/i.test(raw), isHex = digitsOnly ? [32, 48, 64].includes(raw.length) : /^(?:0x|\\x|[\da-f\s:,;|'"()[\]{}-])+$/i.test(raw);
+  let bytes;
+  if (isHex) try { bytes = fromHex(raw); } catch { throw new Error('The key is not complete hexadecimal text. Write two digits for each byte.'); }
+  else bytes = readBase64(raw, 'The key is neither valid hex nor valid base64.');
+  if (![16, 24, 32].includes(bytes.length)) throw new Error(`Key is ${bytes.length} ${bytes.length === 1 ? 'byte' : 'bytes'}; AES needs 16, 24, or 32 bytes (32, 48, or 64 hex characters).`);
   return bytes;
 };
 // The IV behind "IV (hex):", or on the next line with letters or digits, as { values, below }, or null when it is cut. `least` is the
