@@ -155,6 +155,8 @@ export function mountSocialStudio(host) {
     .social-editor .social-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
     .social-editor [data-opt-social="background"] label { flex: 1 1 42%; }
     .social-editor [data-opt-social="background"] input[type="color"] { width: 100%; }
+    .social-editor .social-center-col .widget-controls > label { flex: 0 1 260px; min-width: 0; margin: 0; }
+    .social-editor .social-center-col .widget-controls > label > input { width: 100%; }
     .social-editor .social-studio-layout { display: grid; grid-template-columns: 84px 320px minmax(0, 1fr); gap: 12px; align-items: start; }
     .social-editor .social-center-col { min-width: 0; grid-column: 3; grid-row: 1; }
     .social-editor .social-inspector { grid-column: 2; grid-row: 1; }
@@ -167,7 +169,7 @@ export function mountSocialStudio(host) {
     .social-editor .create-dialog { position: static; display: block; place-items: normal; background: var(--panel); border-radius: 12px; padding: 22px; width: min(560px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }
     .social-editor .create-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
     .social-studio .menu { position: relative; }
-    .social-studio .menu > button { background: none; border: 0; color: inherit; padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
+    .social-studio .menu > button { background: none; border: 0; color: inherit; padding: 6px 7px; border-radius: 6px; cursor: pointer; font: inherit; }
     .social-studio .menu > button:hover { background: var(--rail); }
     .social-studio .menu-list { position: absolute; top: calc(100% + 2px); left: 0; min-width: 230px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.4); padding: 4px; z-index: 60; }
     .social-studio .menu-list button { display: block; width: 100%; text-align: left; background: none; border: 0; color: inherit; padding: 7px 10px; border-radius: 6px; cursor: pointer; font: inherit; }

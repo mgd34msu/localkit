@@ -1,5 +1,5 @@
-// Spacing, sizes and colors on the pages: the row of files below a result, hints, the fields of the Vault, and the
-// color of new text in the Image Editor.
+// Spacing, sizes and colors on the pages: the row of files below a result, hints, the fields of the Vault, the controls
+// of the Studios, and the color of new text in the Image Editor.
 import assert from 'node:assert/strict';
 import { openStudio } from '../studio.mjs';
 
@@ -61,6 +61,112 @@ async function vaultFields({ open }) {
   }
 }
 
+// Lists color fields that show no color, controls closer than 8 pixels, and buttons that do not stand on the line of the
+// field beside them. The parts of a tool palette, a row of tabs or a row of small signs belong together and may be closer.
+const faults = (page) => page.evaluate(() => {
+  const root = document.querySelector('#tool-widget'), found = [];
+  const seen = (node) => node.checkVisibility({ visibilityProperty: true }) && node.getBoundingClientRect().width > 0;
+  const field = (node) => (node.matches('label') ? node.querySelector('input:not([type="checkbox"]), select, textarea') : null);
+  const name = (node) => Object.keys((field(node) || node.querySelector('input') || node).dataset)[0] || node.textContent.trim();
+  const area = [...root.querySelectorAll('.create-dialog, .create-backdrop')].find(seen) || root;
+  const together = '.menu, .data-grid, .editor-toolbar, .create-tabs, .dock-foot, .track-btns, .item-btns, .text-format-bar, .sheet-tabs';
+  const nodes = [...area.querySelectorAll('input, select, textarea, button, a.button')].filter((node) => seen(node) && !node.closest(together));
+  const controls = [...new Set(nodes.map((node) => node.closest('label') || node))].map((node) => ({ node, at: node.getBoundingClientRect() }));
+  for (const node of nodes) if (node.type === 'color') {
+    const room = node.clientHeight - 2 * parseFloat(getComputedStyle(node).paddingTop);
+    if (room < 16) found.push(`${name(node)} has ${room} pixels for its color`);
+  }
+  const shared = (from, to, start, end) => Math.min(from[end], to[end]) - Math.max(from[start], to[start]) > 4;
+  for (const a of controls) for (const b of controls) if (a !== b) {
+    const beside = shared(a.at, b.at, 'top', 'bottom') && b.at.left - a.at.right, below = shared(a.at, b.at, 'left', 'right') && b.at.top - a.at.bottom;
+    for (const gap of [beside, below]) if (gap !== false && gap > -1 && gap < 7.6) found.push(`${gap} pixels between ${name(a.node)} and ${name(b.node)}`);
+    if (beside === false || !a.node.matches('.button') || a.node.parentElement !== b.node.parentElement || !field(b.node)) continue;
+    const line = field(b.node).getBoundingClientRect(), off = (a.at.top + a.at.bottom - line.top - line.bottom) / 2;
+    if (Math.abs(off) > 1.5) found.push(`${name(a.node)} stands ${off} pixels below the line of ${name(b.node)}`);
+  }
+  return found;
+});
+
+async function vaultRows({ open }) {
+  for (const size of [WIDE, PHONE]) {
+    const session = await open(size), page = await session.openTool('vault-suite');
+    assert.deepEqual(await faults(page), []);
+    await page.locator('[data-create-open]').click();
+    await page.locator('[data-new-master]').fill('correct horse battery 9');
+    await page.locator('[data-confirm-master]').fill('correct horse battery 9');
+    await page.locator('[data-create]').click();
+    await page.locator('[data-vault-layout]').waitFor();
+    await page.locator('[data-add-entry]').click();
+    const entry = ['title', 'password', 'url', 'category', 'totpSecret'].map((name) => `[data-f="${name}"]`);
+    assert.deepEqual(await faults(page), []);
+    // The second row begins at the left and ends at the right, without a password and with one.
+    const card = '.vault-entry .widget-controls';
+    const noHole = async () => {
+      const [title, password, url, category, totp, row] = await boxes(page, [...entry, card]);
+      near(url.left, title.left, 'left side of the URL');
+      near(category.right, row.right, 'right side of the category');
+      near(totp.width, row.width, 'width of the TOTP secret');
+      return { password, url };
+    };
+    await noHole();
+    await page.locator('[data-f="password"]').fill('abc123');
+    await page.locator('[data-strength]', { hasText: 'Very weak' }).waitFor();
+    const { password, url } = await noHole(), [strength] = await boxes(page, ['[data-strength]']);
+    near(strength.left, password.left, 'left side of the strength');
+    assert.ok(strength.top >= password.bottom && strength.bottom <= url.top, 'The strength does not stand between the password and the next row');
+  }
+}
+
+// Clicks every tool of a Studio and opens its dialog for a new project.
+async function everyTool(page, kind) {
+  const wrong = new Set(), note = async () => (await faults(page)).forEach((fault) => wrong.add(fault));
+  await note();
+  const tools = kind ? await page.locator(`#tool-widget [data-${kind}]`).evaluateAll((all) => all.length) : 0;
+  for (let i = 0; i < tools; i++) {
+    await page.locator(`#tool-widget [data-${kind}]`).nth(i).evaluate((node) => node.click());
+    await note();
+  }
+  if (await page.evaluate(() => { const item = document.querySelector('#tool-widget [data-menu-action="create"]'); item?.click(); return Boolean(item); })) await note();
+  return [...wrong];
+}
+
+async function toolBar({ open }) {
+  for (const size of [WIDE, PHONE]) {
+    const session = await open(size), page = await session.openTool('image-editor');
+    await page.locator('.editor-menubar').waitFor();
+    assert.deepEqual(await everyTool(page, 'tool'), []);
+  }
+}
+
+async function otherStudios({ open }) {
+  const session = await open(WIDE), wrong = {};
+  for (const [id, kind] of Object.entries({
+    'pdf-suite': 'pdf-tool', 'video-suite': 'video-tool', 'audio-suite': 'audio-tool', 'data-suite': 'data-tool', 'text-suite': 'text-tool',
+    'vector-suite': 'vector-tool', 'social-suite': 'social-tool', 'document-suite': null, whiteboard: null,
+  })) {
+    const page = await session.openTool(id);
+    if (id !== 'whiteboard') await page.locator('.editor-menubar').first().waitFor();
+    const list = await everyTool(page, kind);
+    if (list.length) wrong[id] = list;
+  }
+  assert.deepEqual(wrong, {});
+  // An export puts its download link into the row of the menus.
+  const page = await session.openTool('document-suite');
+  await page.locator('.editor-menubar [data-generate]').click();
+  await page.locator('.editor-menubar a.button').waitFor();
+  assert.deepEqual(await faults(page), []);
+}
+
+async function fileFields({ open }) {
+  const session = await open(WIDE);
+  for (const [id, selector] of [['barcode-scanner', '[data-file]'], ['social-suite', '[data-subject]']]) {
+    const page = await session.openTool(id);
+    await page.locator(selector).first().waitFor();
+    const [field] = await boxes(page, [selector]);
+    near(field.width, 260, `width of the file field in ${id}`);
+  }
+}
+
 // Makes a picture that is light on the left and dark on the right, or one without a background.
 const SIZE = [800, 400];
 async function newPicture(studio, background = '#ffffff') {
@@ -85,6 +191,10 @@ export const checks = [
   { tool: 'csv-to-json', name: 'Files and "Save to file…" stand in one row with a gap, and the progress log below the result', run: resultRow },
   { tool: 'pdf-suite', name: 'Hints are small and grey everywhere in a Studio', run: hints },
   { tool: 'vault-suite', name: 'Fields of the Vault are wide enough for a password and a file name', run: vaultFields },
+  { tool: 'vault-suite', name: 'Buttons of the Vault stand on the line of their field, and the strength below the password', run: vaultRows },
+  { tool: 'image-editor', name: 'The bar above the picture shows the colors and keeps its controls apart', run: toolBar },
+  { tool: 'pdf-suite', name: 'Colors, gaps and lines of the controls in the other Studios', run: otherStudios },
+  { tool: 'social-suite', name: 'File fields have room for a file name', run: fileFields },
   {
     tool: 'image-editor',
     name: 'New text is black on a light picture and white on a dark or transparent one',

@@ -3119,7 +3119,7 @@ function mountGifEditor(host) {
       .gif-studio .gif-card .button { justify-content: center; }
       .gif-studio .gif-frames-title { margin: 14px 0 6px; }
       .gif-studio .menu { position: relative; }
-      .gif-studio .menu > button { background: none; border: 0; color: inherit; padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
+      .gif-studio .menu > button { background: none; border: 0; color: inherit; padding: 6px 7px; border-radius: 6px; cursor: pointer; font: inherit; }
       .gif-studio .menu > button:hover { background: var(--rail); }
       .gif-studio .menu-list { position: absolute; top: calc(100% + 2px); left: 0; min-width: 200px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.4); padding: 4px; z-index: 60; display: flex; flex-direction: column; }
       .gif-studio .menu-list[hidden] { display: none; }

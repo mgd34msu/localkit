@@ -231,19 +231,21 @@ export function mountVaultSuite(host) {
     .vault-editor :is([data-locked-panel], .vault-center-col) .widget-controls > label { flex: 0 1 260px; min-width: 0; }
     .vault-editor :is([data-locked-panel], .vault-center-col) .widget-controls > label > input { width: 100%; }
     .vault-editor .vault-inspector .widget-controls > input { flex: 1 1 100%; }
+    .vault-editor .widget-controls > label:not(.switch) { margin: 0; }
     .vault-editor [data-gen-strength]:empty { display: none; }
     .vault-editor .vault-studio-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
     .vault-editor .vault-center-col { min-width: 0; }
     .vault-editor .vault-inspector { display: flex; flex-direction: column; gap: 12px; }
     .vault-editor .vault-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
-    .vault-editor .vault-entry { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 10px 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .vault-editor .vault-entry { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 10px 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-items: start; }
     .vault-editor .vault-entry input, .vault-editor .vault-entry textarea { width: 100%; min-width: 0; box-sizing: border-box; }
     .vault-editor :is(select, textarea) { background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; }
-    .vault-editor .vault-entry .password-field { display: flex; gap: 6px; align-items: center; min-width: 0; }
+    .vault-editor .vault-entry .password-field { display: flex; gap: 8px; align-items: center; min-width: 0; }
     .vault-editor .vault-entry .password-field input { flex: 1; }
-    .vault-editor .vault-entry [data-strength] { align-self: center; font-size: 12px; }
-    .vault-editor .vault-entry [data-f="totpSecret"] { grid-column: span 2; }
-    .vault-editor .vault-entry .widget-controls, .vault-editor .vault-entry textarea { grid-column: 1 / -1; }
+    .vault-editor .vault-entry [data-strength] { display: block; margin-top: 4px; font-size: 12px; }
+    .vault-editor .vault-entry [data-strength]:empty { display: none; }
+    .vault-editor .vault-entry [data-f="url"] { grid-column: span 2; }
+    .vault-editor .vault-entry :is(.widget-controls, textarea, [data-f="totpSecret"]) { grid-column: 1 / -1; }
     .vault-editor .vault-entry.selected { outline: 2px solid #ffb020; }
     .vault-editor [data-earlier] .vault-panel { margin-top: 12px; }
     .vault-editor .earlier-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
@@ -253,7 +255,7 @@ export function mountVaultSuite(host) {
     .vault-editor .create-dialog { position: static; display: block; place-items: normal; background: var(--panel); border-radius: 12px; padding: 22px; width: min(520px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }
     .vault-editor .create-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
     .vault-suite .menu { position: relative; }
-    .vault-suite .menu > button { background: none; border: 0; color: inherit; padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
+    .vault-suite .menu > button { background: none; border: 0; color: inherit; padding: 6px 7px; border-radius: 6px; cursor: pointer; font: inherit; }
     .vault-suite .menu > button:hover { background: var(--rail); }
     .vault-suite .menu-list { position: absolute; top: calc(100% + 2px); left: 0; min-width: 240px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.4); padding: 4px; z-index: 60; }
     .vault-suite .menu-list button { display: block; width: 100%; text-align: left; background: none; border: 0; color: inherit; padding: 7px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
@@ -264,8 +266,7 @@ export function mountVaultSuite(host) {
     @media (max-width: 600px) {
       .vault-editor :is([data-locked-panel], .vault-center-col) .widget-controls > label { flex-basis: 100%; }
       .vault-editor .vault-entry { grid-template-columns: minmax(0, 1fr); }
-      .vault-editor .vault-entry [data-f="totpSecret"] { grid-column: auto; }
-      .vault-editor .vault-entry [data-strength]:empty { display: none; }
+      .vault-editor .vault-entry [data-f="url"] { grid-column: auto; }
     }
   </style>`;
   const $ = sel => host.querySelector(sel);
@@ -652,8 +653,10 @@ export function mountVaultSuite(host) {
     card.dataset.entry = id;
     card.innerHTML = `<input type="text" data-f="title" placeholder="Title" aria-label="Title">
       <input type="text" data-f="username" placeholder="Username" aria-label="Username">
-      <span class="password-field"><input type="password" data-f="password" placeholder="Password" aria-label="Password"><button type="button" class="icon-button" data-show title="Show or hide password" aria-label="Show or hide password">👁</button></span>
-      <span class="muted" data-strength></span>
+      <div>
+        <span class="password-field"><input type="password" data-f="password" placeholder="Password" aria-label="Password"><button type="button" class="icon-button" data-show title="Show or hide password" aria-label="Show or hide password">👁</button></span>
+        <span class="muted" data-strength></span>
+      </div>
       <input type="text" data-f="url" placeholder="URL" aria-label="URL">
       <input type="text" data-f="category" placeholder="Category" aria-label="Category">
       <input type="text" data-f="totpSecret" placeholder="TOTP secret (Base32, optional)" aria-label="TOTP secret">
