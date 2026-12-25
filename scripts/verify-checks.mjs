@@ -47,7 +47,7 @@ import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { hasEnded, launchBrowser, openSession } from './verification/browser.mjs';
 import { sharedSamples } from './verification/samples.mjs';
-import { readPart, schedule, serveJobs, takePart, unseenFailure } from './verification/schedule.mjs';
+import { readOptions, schedule, serveJobs, takePart, unseenFailure } from './verification/schedule.mjs';
 import { browserPath, serverProblem, testServer } from './verification/target.mjs';
 
 const job = process.env.LOCALKIT_CHECKS_JOB && process.send ? JSON.parse(process.env.LOCALKIT_CHECKS_JOB) : null;
@@ -72,13 +72,12 @@ else
 
 async function checkRunner() {
   const { origin, samples } = job;
-  const launch = () => launchBrowser({ origin, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
-  let browser = await launch();
+  const browser = await launchBrowser({ origin, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
   let made;
   const fixtures = () => (made ??= sharedSamples(samples));
   async function run({ file, index }) {
+    if (!browser.isConnected()) return { undone: true };
     const check = (await loadChecks(file))[index];
-    if (!browser.isConnected()) browser = await launch();
     const sessions = [];
     const open = async (options) => {
       const session = await openSession(browser, origin, { slow, ...options });
@@ -116,25 +115,15 @@ async function checkRunner() {
   return { run, close: () => browser.close() };
 }
 
-function readArguments(words) {
-  const options = { jobs: Math.min(8, Math.max(2, Math.round(availableParallelism() / 2))), wanted: [] };
-  while (words.length) {
-    const word = words.shift();
-    if (word === '--list') options.list = true;
-    else if (word === '--part') options.part = readPart(words.shift());
-    else if (word === '--jobs' || word === '--slow') {
-      const value = Number(words.shift());
-      if (!Number.isInteger(value) || value < 1) throw new Error(word + ' needs a whole number from 1.');
-      if (word === '--slow') slow = value;
-      else options.jobs = value;
-    } else if (word.startsWith('--')) throw new Error(`Unknown option ${word}. There are --jobs N, --part N/M, --slow N and --list.`);
-    else options.wanted.push(word.toLowerCase());
-  }
-  return options;
-}
-
 async function runChecks() {
-  const { jobs, part, list, wanted } = readArguments(process.argv.slice(2));
+  const { part, list, names, ...options } = readOptions(process.argv.slice(2), {
+    flags: ['list'],
+    numbers: ['jobs', 'slow'],
+    hint: 'There are --jobs N, --part N/M, --slow N and --list.',
+  });
+  slow = options.slow ?? 1;
+  const jobs = options.jobs ?? Math.min(8, Math.max(2, Math.round(availableParallelism() / 2)));
+  const wanted = names.map((name) => name.toLowerCase());
   const all = [];
   for (const file of (await readdir(folder)).filter((name) => name.endsWith('.mjs')).sort()) all.push(...(await loadChecks(file)));
   const matches = (check, word) => check.file === word || check.area === word || check.tool === word || check.name.toLowerCase().includes(word);
@@ -166,6 +155,8 @@ async function runChecks() {
       // The copy itself stops a check that takes too long. This is for one that also blocks the copy.
       limit: (job) => checkOf(job).timeout + 120000,
       lost: (job, failure) => ({ failure }),
+      works: finished > 0,
+      onFewer: (problem) => console.log('The run goes on with one browser less. ' + problem),
       onResult({ failure, ended }, job) {
         const check = checkOf(job);
         if (ended && !repeated.has(check)) {

@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { readPart, schedule, takePart } from '../verification/schedule.mjs';
+import { firstPage, openSession } from '../verification/browser.mjs';
+import { readOptions, readPart, schedule, takePart } from '../verification/schedule.mjs';
 import { startProblem } from '../verification/target.mjs';
 import './asset-urls.mjs';
 import './windows-1252.mjs';
@@ -40,46 +43,147 @@ test('all parts together have every job once and take about the same time', () =
   }
 });
 
-test('the parts of both runners cover every tool and check once', async () => {
-  for (const [script, parts, tool] of [['verify-tools.mjs', 4, 'json-formatter'], ['verify-checks.mjs', 3, 'word-counter']]) {
-    const lists = await Promise.all([...Array(parts).keys()].map((i) => run(script, '--list', '--part', `${i + 1}/${parts}`)));
-    const all = await run(script, '--list');
-    assert.equal(all.code, 0, all.stderr);
-    assert.ok(lines(all.stdout).length > 800);
-    assert.deepEqual(lists.flatMap(({ stdout }) => lines(stdout)).sort(), lines(all.stdout).sort());
-    const chosen = await run(script, '--list', tool);
-    assert.ok(lines(chosen.stdout).length >= 1 && lines(chosen.stdout).every((line) => line.includes(tool)), chosen.stdout);
-  }
+test('both runners list what is in their part', async () => {
+  const [first, second, all, part] = await Promise.all([
+    run('verify-tools.mjs', '--list', '--part', '1/2'),
+    run('verify-tools.mjs', '--list', '--part', '2/2'),
+    run('verify-checks.mjs', '--list'),
+    run('verify-checks.mjs', '--list', '--part', '2/3', 'json-formatter', 'word-counter'),
+  ]);
+  const files = ['reference-catalog.json', 'catalog-additions.json'];
+  const tools = (await Promise.all(files.map((name) => readFile(new URL('../../src/' + name, import.meta.url), 'utf8')))).flatMap((text) => JSON.parse(text).map(([id]) => id));
+  assert.deepEqual([...lines(first.stdout), ...lines(second.stdout)].sort(), tools.sort(), first.stderr);
+  assert.ok(lines(all.stdout).length > 1000, all.stderr);
+  // The words choose first, then the part is taken.
+  const chosen = lines(all.stdout).filter((line) => /json-formatter|word-counter/.test(line));
+  const own = lines(part.stdout);
+  assert.ok(own.length > 0 && own.length < chosen.length && own.every((line) => chosen.includes(line)), part.stdout + part.stderr);
+});
+
+const rules = { flags: ['list', 'self-test'], numbers: ['jobs', 'slow'], hint: 'There is --jobs N.' };
+test('the options of the runners are read', () => {
+  assert.deepEqual(readOptions([], rules), { names: [] });
+  assert.deepEqual(readOptions(['a', '--jobs', '3', '--self-test', '--part', '2/6', 'list', 'jobs'], rules), { names: ['a', 'list', 'jobs'], jobs: 3, 'self-test': true, part: { part: 2, parts: 6 } });
+  for (const [words, message] of [
+    [['--part', '7/6'], /^--part needs .* such as 2\/6\.$/],
+    [['--part'], /^--part needs /],
+    [['--parts', '1/2'], /^Unknown option --parts\. There is --jobs N\.$/],
+    [['-x'], /^Unknown option -x\. /],
+    [['--jobs', '0'], /^--jobs needs a whole number from 1\.$/],
+    [['--jobs', '1.5'], /^--jobs needs /],
+    [['a', '--slow'], /^--slow needs /],
+  ])
+    assert.throws(() => readOptions(words, rules), { message }, words.join(' '));
 });
 
 test('a wrong option ends both runners with exit code 2 and one line', async () => {
-  for (const script of ['verify-tools.mjs', 'verify-checks.mjs'])
-    for (const [args, line] of [[['--part', '7/6'], /^--part needs .* such as 2\/6\.\n$/], [['--part'], /^--part needs .*\n$/], [['--parts', '1/2'], /^Unknown option --parts\. .*\n$/], [['--jobs', '0'], /^--jobs needs a whole number from 1\.\n$/]]) {
-      const { code, stdout, stderr } = await run(script, ...args);
-      assert.deepEqual([code, stdout], [2, ''], `${script} ${args}`);
-      assert.match(stderr, line);
-    }
+  for (const [script, hint] of [['verify-tools.mjs', '"npm run verify -- --help" lists the options.'], ['verify-checks.mjs', 'There are --jobs N, --part N/M, --slow N and --list.']])
+    assert.deepEqual(await run(script, '--parts', '1/2'), { code: 2, stdout: '', stderr: `Unknown option --parts. ${hint}\n` });
 });
 
-test('a job that is given back runs once more, also when it is the last one', async (t) => {
+// Runs jobs in copies that work without a browser. `setup` and `job` are code. `turn(name)` counts across all copies from 1.
+async function inCopies(t, { setup = '', job = 'return { job };', ...options }) {
   const folder = await mkdtemp(join(tmpdir(), 'localkit-runner-test-'));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const script = join(folder, 'worker.mjs');
-  await writeFile(script, `import { serveJobs } from ${JSON.stringify(new URL('../verification/schedule.mjs', import.meta.url).href)};
-    let calls = 0;
-    await serveJobs(() => ({ close: async () => {}, run: async (job) => ({ job, calls: ++calls }) }));`);
+  await writeFile(script, `import { mkdirSync, existsSync } from 'node:fs';
+    import { serveJobs } from ${JSON.stringify(new URL('../verification/schedule.mjs', import.meta.url).href)};
+    const path = (name) => ${JSON.stringify(folder)} + '/' + name;
+    const turn = (name) => { for (let n = 1; ; n++) try { mkdirSync(path(name + n)); return n; } catch (error) { if (error.code !== 'EEXIST') throw error; } };
+    const until = async (name) => { while (!existsSync(path(name))) await new Promise((resolve) => setTimeout(resolve, 10)); };
+    await serveJobs(async () => {
+      const start = turn('start');
+      ${setup}
+      return { close: async () => {}, run: async (job) => { ${job} } };
+    });`);
   const seen = [];
-  await schedule({
-    script,
-    env: process.env,
+  const fewer = [];
+  const failure = await schedule({
+    script, env: process.env, copies: 1, limit: () => 60000, lost: (job, reason) => ({ job: `${job} lost: ${reason}` }), onFewer: (problem) => { fewer.push(problem); writeFileSync(join(folder, 'fewer'), ''); },
+    onResult: ({ job }) => void seen.push(job),
+    ...options,
+  }).done.then(() => null, (error) => error.message);
+  const starts = (await readdir(folder)).filter((name) => name.startsWith('start')).length;
+  return { seen: seen.sort(), fewer, failure, starts };
+}
+const jobs = ['a', 'b', 'c', 'd', 'e', 'f'];
+
+test('a browser that does not start while others work is started again', async (t) => {
+  // The second copy waits until the first one works, and fails twice. The first one waits with its last jobs for the third start.
+  const found = await inCopies(t, {
+    jobs, copies: 2,
+    setup: `if (start > 1) await until('job1'); if (start === 2) throw new Error('It ended.'); if (start === 3) process.exit(5);`,
+    job: `if (turn('job') === 3) await until('start4'); return { job };`,
+  });
+  assert.deepEqual(found, { seen: jobs, fewer: [], failure: null, starts: 4 });
+});
+
+test('the run goes on without a browser that fails three times, and ends when the last one fails', async (t) => {
+  const found = await inCopies(t, {
+    jobs, copies: 2,
+    setup: `if (start > 1) { await until('job1'); throw new Error('It ended.'); }`,
+    job: `if (turn('job') === 3) await until('fewer'); return { job };`,
+  });
+  assert.deepEqual(found, { seen: jobs, fewer: ['It ended.'], failure: null, starts: 4 });
+  const last = await inCopies(t, { jobs, setup: `if (start > 1) throw new Error('It ended.');`, job: `return { job, renew: job === 'b' };` });
+  assert.deepEqual(last, { seen: ['a', 'b'], fewer: [], failure: 'It ended.', starts: 4 });
+});
+
+test('a browser that never worked is not tried again, one of an earlier part of the run is', async (t) => {
+  const setup = `if (start === 1) throw new Error('It ended.');`;
+  assert.deepEqual(await inCopies(t, { jobs, setup }), { seen: [], fewer: [], failure: 'It ended.', starts: 1 });
+  assert.deepEqual(await inCopies(t, { jobs, setup, works: true }), { seen: jobs, fewer: [], failure: null, starts: 2 });
+});
+
+test('a job that a copy could not begin runs in a new one, and is lost only after three times', async (t) => {
+  const once = await inCopies(t, { jobs, job: `return job === 'c' && start === 1 ? { undone: true } : { job, renew: job === 'e' };` });
+  assert.deepEqual(once, { seen: jobs, fewer: [], failure: null, starts: 3 });
+  const never = await inCopies(t, { jobs: ['a', 'b', 'c'], job: `return job === 'b' ? { undone: true } : { job };` });
+  assert.deepEqual(never, { seen: ['a', 'b lost: The browser ended again and again before this could begin.', 'c'], fewer: [], failure: null, starts: 4 });
+});
+
+// Stands for a browser that ends while a page opens. The real one then never answers newPage().
+const endingBrowser = () => {
+  let connected = true;
+  const browser = Object.assign(new EventEmitter(), {
+    isConnected: () => connected,
+    newContext: async () => ({
+      setDefaultTimeout() {},
+      newPage: () => new Promise(() => setImmediate(() => { connected = false; browser.emit('disconnected'); })),
+    }),
+  });
+  return browser;
+};
+
+test('a page that opens while its browser ends is given up, and the browser is started once more', async (t) => {
+  const before = process.env.LOCALKIT_TEST_CHROMIUM;
+  process.env.LOCALKIT_TEST_CHROMIUM = process.execPath;
+  t.after(() => { if (before === undefined) delete process.env.LOCALKIT_TEST_CHROMIUM; else process.env.LOCALKIT_TEST_CHROMIUM = before; });
+  let browser, starts;
+  const start = async () => { starts++; return (browser = endingBrowser()); };
+  const open = () => openSession(browser, 'http://127.0.0.1:1');
+  starts = 0;
+  await assert.rejects(firstPage(start, open), /did not start\. It ended before its first page was open\. LOCALKIT_TEST_CHROMIUM selects/);
+  assert.equal(starts, 2);
+  assert.equal(browser.listenerCount('disconnected'), 0);
+  starts = 0;
+  assert.equal(await firstPage(start, async () => (starts === 1 ? open() : 'page')), 'page');
+  assert.equal(starts, 2);
+  // Another problem is not repeated.
+  starts = 0;
+  await assert.rejects(firstPage(start, async () => { throw new Error('something else'); }), /something else/);
+  assert.equal(starts, 1);
+});
+
+test('a job that is given back runs once more, also when it is the last one', async (t) => {
+  const seen = [];
+  await inCopies(t, {
     jobs: ['a', 'b', 'c'],
-    copies: 1,
-    limit: () => 60000,
     onResult: ({ job }) => {
       seen.push(job);
       if (job === 'c' && seen.length === 3) return 'again';
     },
-  }).done;
+  });
   assert.deepEqual(seen, ['a', 'b', 'c', 'c']);
 });
 

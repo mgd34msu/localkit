@@ -3,12 +3,30 @@
 import { fork } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { stripVTControlCharacters } from 'node:util';
+import { browserPath, notStarted } from './target.mjs';
 
 // "2/6" in --part 2/6 means the second of six parts.
 export function readPart(value) {
   const [part, parts] = (/^(\d{1,4})\/(\d{1,4})$/.exec(value ?? '') ?? []).slice(1).map(Number);
   if (!(part >= 1 && part <= parts)) throw new Error('--part needs the number of the part and how many there are, such as 2/6.');
   return { part, parts };
+}
+
+// The words after the name of a runner. `flags` stand alone, `numbers` need a whole number, all other words are names.
+export function readOptions(words, { flags, numbers, hint }) {
+  const options = { names: [] };
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const name = word.replace(/^--/, '');
+    if (flags.includes(name) && name !== word) options[name] = true;
+    else if (word === '--part') options.part = readPart(words[++i]);
+    else if (numbers.includes(name) && name !== word) {
+      options[name] = Number(words[++i]);
+      if (!Number.isInteger(options[name]) || options[name] < 1) throw new Error(word + ' needs a whole number from 1.');
+    } else if (word.startsWith('-')) throw new Error(`Unknown option ${word}. ${hint}`);
+    else options.names.push(word);
+  }
+  return options;
 }
 
 // The jobs of one part, in their old order. Every computer works this out for itself from the complete list, so all parts
@@ -38,7 +56,8 @@ export async function unseenFailure() {
 }
 
 // The other side: call this in the copy. `setup` returns { run(job, tell), close() }. What `run` returns goes to
-// `onResult`, and with `renew: true` in it a new copy does the next job. `tell(note)` sends something to `onNote` at once.
+// `onResult`, and with `renew: true` in it a new copy does the next job. `undone: true` alone says that the browser ended
+// before this job, which a new copy does then. `tell(note)` sends something to `onNote` at once.
 export async function serveJobs(setup) {
   let run, close, closing;
   let busy = false;
@@ -150,14 +169,19 @@ function startCopy(script, args, env) {
 // Every copy gets `last` at the end, when it is given. `limit(job)` is in milliseconds. `lost(job, reason)` makes the result of a job without an answer.
 // `onResult` returns 'again' to give a job back that shall run once more. `onNote` gets what a copy tells besides its results.
 // A copy that ends between two jobs is replaced, and the next job is not blamed for it.
-export function schedule({ script, args, env, jobs, copies, limit, lost, onResult, onNote, startLimit = 120000, last, memoryLimit = 4 * 2 ** 30 }) {
+// `works` says that a browser has worked before this. `onFewer` gets the reason when the others go on without a browser.
+export function schedule({ script, args, env, jobs, copies, limit, lost, onResult, onNote, onFewer, works = false, startLimit = 120000, last, memoryLimit = 4 * 2 ** 30 }) {
   const queue = [...jobs];
   const active = new Map();
   const children = new Set();
   const attempts = 3;
+  const givenUp = [];
   let stopped = false;
-  let works = false;
   let workers = Math.min(copies, jobs.length);
+  // Nothing is said before a browser works: the run may end with the same reason.
+  const sayFewer = () => {
+    if (works) for (const reason of givenUp.splice(0)) onFewer?.(reason);
+  };
   async function work() {
     let child, answer, large;
     // How often in a row a copy did not start, or ended before it took a job
@@ -192,13 +216,18 @@ export function schedule({ script, args, env, jobs, copies, limit, lost, onResul
           await stop(child);
           // On a busy computer Chromium sometimes hangs at its start, although it works. Another start helps.
           if (works && ++failedStarts < attempts) continue;
+          if (stopped) return;
+          const problem = first.problem ?? (first.late ? notStarted(await browserPath(env), 'It gave no answer in time. The computer may be too busy') : `A part of the run stopped (${first.ended}).`);
           // The other copies do the rest, or have done it already.
           if (workers > 1 || !queue.length) {
             workers--;
+            if (queue.length) givenUp.push(problem);
+            sayFewer();
             return;
           }
-          throw new Error(first.problem ?? (first.late ? 'The browser did not start in time.' : `A part of the run stopped (${first.ended}).`));
+          throw new Error(problem);
         }
+        sayFewer();
         failedStarts = 0;
         while (queue.length && !stopped) {
           const job = queue.shift();
@@ -207,7 +236,8 @@ export function schedule({ script, args, env, jobs, copies, limit, lost, onResul
           const { result, problem, ended, started } = await ask(job, time);
           active.delete(child);
           if (stopped) return;
-          if (!result && !started && ++unused < attempts) {
+          const { undone } = result ?? { undone: !started };
+          if (undone && ++unused < attempts) {
             queue.unshift(job);
             break;
           }
@@ -215,9 +245,9 @@ export function schedule({ script, args, env, jobs, copies, limit, lost, onResul
           const reason =
             large === child
               ? `Its process used more than ${(memoryLimit / 2 ** 30).toFixed(1)} GB of memory.`
-              : problem ?? (ended ? `Its process stopped (${ended}).` : `No answer after ${time / 1000} seconds.`);
-          if ((await onResult(result ?? lost(job, reason), job)) === 'again') queue.unshift(job);
-          if (!result || result.renew) break;
+              : problem ?? (result?.undone ? 'The browser ended again and again before this could begin.' : ended ? `Its process stopped (${ended}).` : `No answer after ${time / 1000} seconds.`);
+          if ((await onResult((undone ? null : result) ?? lost(job, reason), job)) === 'again') queue.unshift(job);
+          if (!result || undone || result.renew) break;
           // It may have to wait for a page that hangs.
           if (!queue.length && last !== undefined) await ask(last, 120000);
         }

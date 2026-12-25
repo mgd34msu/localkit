@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
 import { alteredServer } from './altered-server.mjs';
-import { browserPath, signIn, startProblem } from './target.mjs';
+import { browserPath, notStarted, signIn, startProblem } from './target.mjs';
 
 // Playwright listens for the end of this process once per open browser, and a test may open many. Node.js would warn at eleven.
 process.setMaxListeners(0);
@@ -15,6 +14,7 @@ const LAN_HOST = 'lan.test';
 export async function launchBrowser({ origin, scrollbars = false, args = [], ...options } = {}) {
   // A server with HTTPS gets a stand-in on this computer for plain HTTP, see openSession().
   const host = origin?.startsWith('http:') ? new URL(origin).hostname : '127.0.0.1';
+  const { chromium } = await import('playwright');
   const executablePath = await browserPath();
   const settings = {
     headless: true,
@@ -73,6 +73,33 @@ export async function processorTime(page, act) {
 export async function hasEnded(browser, message) {
   for (let i = 0; i < 20 && browser.isConnected() && /has been closed|crashed/.test(message); i++) await new Promise((resolve) => setTimeout(resolve, 50));
   return !browser.isConnected();
+}
+
+// Waits for `work`, but not when the browser ends meanwhile. A newPage() at that moment may never answer.
+async function whileRunning(browser, work) {
+  let ended;
+  const end = new Promise((_, reject) => {
+    ended = () => reject(new Error('The browser has been closed.'));
+    browser.once('disconnected', ended);
+  });
+  try {
+    return await Promise.race([work, end]);
+  } finally {
+    browser.off('disconnected', ended);
+  }
+}
+
+// Starts a browser with `start` and opens its first page with `open`. One that ends before the page is there is started once more.
+export async function firstPage(start, open) {
+  for (let again = true; ; again = false) {
+    const browser = await start();
+    try {
+      return await open();
+    } catch (error) {
+      if (!(await hasEnded(browser, error.message))) throw error;
+      if (!again) throw new Error(notStarted(await browserPath(), 'It ended before its first page was open'));
+    }
+  }
 }
 
 // Context settings for the server under test: its password and self-signed certificate.
@@ -192,7 +219,7 @@ export async function openSession(browser, origin, options = {}) {
   browserContext.setDefaultTimeout(patience);
   const slowDown = async (page) => (await browserContext.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slow });
   if (slow > 1) browserContext.on('page', (page) => slowDown(page).catch(() => {}));
-  const page = await browserContext.newPage();
+  const page = await whileRunning(browser, browserContext.newPage());
   const log = [];
   page.on('pageerror', (error) => log.push('pageerror: ' + error.message));
   page.on('console', (message) => {

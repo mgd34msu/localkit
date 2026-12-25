@@ -145,8 +145,8 @@ test('LK-703 a copy whose browser does not start is ended together with this bro
        return new Promise(() => {});
      });`,
   );
-  const run = schedule({ script: worker, env: process.env, jobs: ['a'], copies: 1, startLimit: 5000, limit: () => 60000 });
-  await assert.rejects(run.done, /The browser did not start in time/);
+  const run = schedule({ script: worker, env: { ...process.env, LOCALKIT_TEST_CHROMIUM: process.execPath }, jobs: ['a'], copies: 1, startLimit: 5000, limit: () => 60000 });
+  await assert.rejects(run.done, { message: `The browser ${process.execPath} did not start. It gave no answer in time. The computer may be too busy. LOCALKIT_TEST_CHROMIUM selects another browser.` });
   const pid = Number(await readFile(join(folder, 'pid'), 'utf8'));
   const there = () => { try { return process.kill(pid, 0); } catch { return false; } };
   for (let i = 0; there(); i++) assert.ok(await new Promise((resolve) => setTimeout(resolve, 100, i < 100)), 'The browser is still there');

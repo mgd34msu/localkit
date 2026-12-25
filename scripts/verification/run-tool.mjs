@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { fillText, hasEnded, launchBrowser, openSession, readResult } from './browser.mjs';
+import { fillText, firstPage, hasEnded, launchBrowser, openSession, readResult } from './browser.mjs';
 import { checkResult, exact } from './check-result.mjs';
 import { anotherPlace, damage, shownParts, valueChanges } from './damage.mjs';
 import { knownFault, openFaults } from './open-faults.mjs';
@@ -28,8 +28,7 @@ function unnoticed(runs) {
 }
 
 export async function toolRunner({ origin, credentials, localServer, output, fixture, selfTest, definitions, catalog, valuesFor, expected }) {
-  const start = () => launchBrowser({ origin, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
-  let browser = await start();
+  let browser;
   const allowed = new Set([origin, localServer?.origin, localServer?.closed]);
   let external = new Set();
   let errors = [];
@@ -64,26 +63,17 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
   const categoryOf = (id) => catalog.find((row) => row[0] === id)[2];
   // One page shows the tools with a form one after another. Every other tool gets a profile of its own.
   const formPage = async () => (await open({ context: { permissions: ['camera', 'microphone'] } })).page;
-  let page = await formPage();
+  const start = async () => (browser = await launchBrowser({ origin, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }));
+  const page = await firstPage(start, formPage);
   let last;
 
-  // Says why the page can no longer be used, or nothing. The next tool gets a new page then. An endless loop in a tool
-  // blocks its page for good, so that it needs a new browser, too.
+  // Says why the page can no longer be used, or nothing, also when the whole browser has ended. An endless loop in a tool
+  // blocks its page for good. A new copy with a new browser does the next tool then.
   async function pageProblem() {
-    if (!browser.isConnected()) {
-      browser = await start();
-      page = await formPage();
-      return;
-    }
     // While a page changes its address, one question can fail, although the page works.
     const ask = () => page.evaluate(() => true);
     const reply = await Promise.race([ask().catch(ask).catch(() => 'gone'), new Promise((resolve) => setTimeout(resolve, patienceAfter, false))]);
-    if (reply === true) return;
-    if (reply && (await hasEnded(browser, 'crashed'))) return pageProblem();
-    const close = () => (reply ? page.context().close() : browser.close());
-    await Promise.race([close().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 3000))]);
-    if (!reply || !browser.isConnected()) browser = await start();
-    page = await formPage();
+    if (reply === true || (reply && (await hasEnded(browser, 'crashed')))) return;
     return reply ? 'The tab of the browser crashed or was closed.' : 'The page does not answer any more.';
   }
 
@@ -197,6 +187,7 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
     const before = definitions[last]?.run ? last : undefined;
     last = id;
     if (!id) return {};
+    if (problem || !browser.isConnected()) return { undone: true };
     const [, name] = catalog.find((row) => row[0] === id);
     const started = Date.now();
     const row = { id, category: categoryOf(id) };
@@ -224,11 +215,13 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
       if (openFaults[id] && row.status === 'pass') row.fixed = true;
     } catch (error) {
       row.ended = await hasEnded(browser, error.message);
+      const problem = !row.ended && definitions[id].run && (await pageProblem());
+      row.ended ||= !browser.isConnected();
+      row.renew = row.ended || Boolean(problem);
       row.fault = row.ended ? undefined : knownFault(id, error.message);
       row.status = row.fault ? 'known fault' : 'fail';
       row.error = stripVTControlCharacters(String(error.message)).replaceAll('\n', ' ').slice(0, 420);
       row.visible = (error.visible ?? (await page.locator('#result').textContent({ timeout: 500 }).catch(() => ''))).slice(0, 200);
-      const problem = (row.ended || definitions[id].run) && (await pageProblem());
       if (problem) Object.assign(row, { status: 'fail', fault: undefined, error: `${problem}${whose} ${row.error}` });
     }
     errors = [];

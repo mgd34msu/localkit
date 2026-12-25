@@ -14,7 +14,7 @@ import { screenInputs } from './verification/on-screen.mjs';
 import { makeFixtures, encryptedSample, fixturePassphrase } from './verification/fixtures.mjs';
 import { sampleProblem } from './verification/samples.mjs';
 import { browserPath, missingPrograms, serverProblem, testServer } from './verification/target.mjs';
-import { readPart, schedule, serveJobs, takePart } from './verification/schedule.mjs';
+import { readOptions, schedule, serveJobs, takePart } from './verification/schedule.mjs';
 
 const help = `Runs every tool of a running LocalKit in a browser and compares the results with exact expected ones.
 
@@ -48,6 +48,15 @@ const catalog = [
   ...JSON.parse(await readFile(join(root, 'src/reference-catalog.json'))),
   ...JSON.parse(await readFile(join(root, 'src/catalog-additions.json'))),
 ];
+// A wrong option is refused before all tools are loaded.
+let options;
+if (!job)
+  try {
+    options = readArguments(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    process.exit(2);
+  }
 const definitions = {};
 for (const file of await readdir(join(root, 'src/tools'))) {
   if (!file.endsWith('.js') || file.endsWith('-worker.js') || file === 'schema.js') continue;
@@ -486,20 +495,14 @@ function closestId(word) {
 }
 
 function readArguments(words) {
-  const options = { selfTest: false, jobs: Math.min(10, Math.max(2, Math.round(availableParallelism() / 2))), names: [] };
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i];
-    if (word === '--help' || word === '-h') options.help = true;
-    else if (word === '--self-test') options.selfTest = true;
-    else if (word === '--list') options.list = true;
-    else if (word === '--part') options.part = readPart(words[++i]);
-    else if (word === '--jobs' || word === '--timeout') {
-      const value = Number(words[++i]);
-      if (!Number.isInteger(value) || value < 1) throw new Error(word + ' needs a whole number from 1.');
-      options[word.slice(2)] = value;
-    } else if (word.startsWith('-')) throw new Error(`Unknown option ${word}. "npm run verify -- --help" lists the options.`);
-    else options.names.push(word);
-  }
+  const options = {
+    jobs: Math.min(10, Math.max(2, Math.round(availableParallelism() / 2))),
+    ...readOptions(words.map((word) => (word === '-h' ? '--help' : word)), {
+      flags: ['help', 'self-test', 'list'],
+      numbers: ['jobs', 'timeout'],
+      hint: '"npm run verify -- --help" lists the options.',
+    }),
+  };
   const known = new Set(catalog.flatMap(([id, , category]) => [id, category]));
   const unknown = options.names.filter((name) => !known.has(name));
   if (unknown.length) {
@@ -533,7 +536,6 @@ async function startLocalServer() {
 }
 
 async function verifyAll() {
-  const options = readArguments(process.argv.slice(2));
   if (options.help) return console.log(help);
   const wanted = new Set(options.names);
   let selected = catalog
@@ -586,7 +588,7 @@ async function verifyAll() {
       LOCALKIT_VERIFY_JOB: JSON.stringify({
         ...target,
         output,
-        selfTest: options.selfTest,
+        selfTest: options['self-test'],
         localServer: { origin: localServer.origin, closed: localServer.closed },
       }),
     },
@@ -595,10 +597,11 @@ async function verifyAll() {
     limit: (id) =>
       1000 *
       // The self-test compares each result many times.
-      (options.selfTest ? 6 : 1) *
+      (options['self-test'] ? 6 : 1) *
       (options.timeout ?? (['latex-editor', 'duckdb-explorer'].includes(id) ? 300 : definitions[id].run && !mediaTools.has(id) ? 120 : 240)),
     lost: (id, error) => ({ id, category: catalog.find((row) => row[0] === id)[2], status: 'fail', error, external: [] }),
     last: '',
+    onFewer: (problem) => console.log('The run goes on with one browser less. ' + problem),
     // An error that came after the result of a tool
     async onNote({ id, error }) {
       const earlier = results.find((result) => result.id === id);
@@ -607,7 +610,7 @@ async function verifyAll() {
       Object.assign(earlier, { status: 'fail', error, fault: undefined, fixed: undefined });
       await appendFile(partial, JSON.stringify(earlier) + '\n');
     },
-    async onResult({ ended, ...row }) {
+    async onResult({ ended, renew, ...row }) {
       if (ended && !repeated.has(row.id)) {
         repeated.add(row.id);
         console.log(`The browser ended during ${row.id}, so it is repeated.`);
@@ -661,7 +664,7 @@ async function verifyAll() {
     for (const name of await readdir(output))
       if (join(output, name) !== report) await rm(join(output, name), { recursive: true, force: true });
 
-  if (options.selfTest) {
+  if (options['self-test']) {
     const unchecked = rows.filter((row) => row.unchecked?.length);
     if (unchecked.length)
       console.log(`Checked in part, ${unchecked.length} tools: ` + unchecked.map((row) => `${row.id} (not ${row.unchecked.join(', ')})`).join(', '));
@@ -671,7 +674,7 @@ async function verifyAll() {
   if (fixed.length) console.log(`Right result now, remove from scripts/verification/open-faults.mjs: ${fixed.join(', ')}`);
   if (failures.length) console.log(`Failed, ${failures.length} tools: ${failures.join(', ')}`);
   const passed = rows.length - failures.length - loadsOnly.length - known.length;
-  console.log(`${rows.length} tools checked: ${passed} ${options.selfTest ? 'notice wrong results' : 'gave the exact result'}, ${loadsOnly.length} load only, ${known.length} with a known fault, ${failures.length} failed`);
+  console.log(`${rows.length} tools checked: ${passed} ${options['self-test'] ? 'notice wrong results' : 'gave the exact result'}, ${loadsOnly.length} load only, ${known.length} with a known fault, ${failures.length} failed`);
   console.log('Report: ' + report);
   if (broken) throw broken;
   if (!complete || failures.length) process.exitCode = 1;

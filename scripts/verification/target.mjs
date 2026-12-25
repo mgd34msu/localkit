@@ -86,8 +86,9 @@ export function startProblem(error, path, folder = tmpdir()) {
               : /has been closed/.test(message)
                 ? 'It ended at once' + (said.length ? `: ${said.at(-1).slice(0, 200)}` : '. It may not be Chromium or Chrome')
                 : message.split('\n')[0].slice(0, 200);
-  return `The browser ${path} did not start. ${reason.replace(/\.$/, '')}. LOCALKIT_TEST_CHROMIUM selects another browser.`;
+  return notStarted(path, reason);
 }
+export const notStarted = (path, reason) => `The browser ${path} did not start. ${reason.replace(/\.$/, '')}. LOCALKIT_TEST_CHROMIUM selects another browser.`;
 
 // Opens a request to the server under test: with its password, and with a certificate that nobody vouches for.
 // http.request alone would know neither, nor would fetch(). `origin` may be the address without the password.
