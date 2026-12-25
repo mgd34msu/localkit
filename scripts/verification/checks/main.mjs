@@ -851,4 +851,127 @@ export const checks = [
       assert.deepEqual(text.trim().split('\n'), mixedLines);
     },
   },
+  {
+    tool: 'wifi-qr',
+    name: 'the sample of the Wi-Fi QR code has a password, and leaves one that was typed',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('wifi-qr');
+      await page.click('[data-action="sample-tool"]');
+      await run(page);
+      await until(() => page.locator('#result a.download-link').count(), (count) => count === 2, 'the sample gives no code');
+      await openTool('wifi-qr');
+      await field(page, 'pass').fill('my own');
+      await page.click('[data-action="sample-tool"]');
+      assert.deepEqual([await field(page, 'ssid').inputValue(), await field(page, 'pass').inputValue()], ['Home network', 'my own']);
+    },
+  },
+  {
+    tool: 'timestamp-converter',
+    name: 'header lines are read, 26-01-05 has a note, ranges of holidays are refused, and an empty key is named',
+    async run({ open }) {
+      const { runTool } = await open();
+      const header = await runTool('timestamp-converter', { value: 'Date: Mon, 05 Jan 2026 10:00:00 +0200' });
+      assert.equal(header.stats['ISO 8601'], '2026-01-05T08:00:00.000Z');
+      assert.equal((await runTool('iso-8601-formatter', { value: '26-01-05' })).note, 'Read as 26 January 2005, with the day first. For 5 January 2026, write 2026-01-05.');
+      for (const words of ['up to and including', 'tot en met', 'do', '>']) assert.match((await runTool('working-days', { start: '2026-12-21', end: '2027-01-03', holidays: `2026-12-24 ${words} 2026-12-28` })).error, /write each day of a range/, words);
+      assert.match((await runTool('json-validator', { input: '{"a":{"":1,"":2}}' })).note, /in the same object: a\."" *\. /);
+    },
+  },
+  {
+    tool: 'case-converter',
+    name: 'Back brings the first of two equal tools back to its place, with what was set there',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('lowercase?chain=case-converter,case-converter,word-counter');
+      await field(page, 'style', 1).selectOption('snake-case');
+      await field(page, 'style', 2).selectOption('kebab-case');
+      await field(page, 'input').fill('One Two');
+      await run(page);
+      await shows(page, 2, /one-two/);
+      const styles = async () => { const all = []; for (let i = 1; i < (await names(page)).length - 1; i++) all.push(await field(page, 'style', i).inputValue()); return all.join(' '); };
+      const styled = (wanted) => until(styles, (now) => now === wanted, `the tools are not set to ${wanted}`);
+      await pane(page, 1).locator('[data-action="split-close"]').click();
+      await styled('kebab-case');
+      await page.goBack();
+      await styled('snake-case kebab-case');
+      await shows(page, 1, /^one_two$/);
+      await shows(page, 2, /^one-two$/);
+      // Forward closes the same one again, and the second one can go as well.
+      await page.goForward();
+      await styled('kebab-case');
+      await page.goBack();
+      await styled('snake-case kebab-case');
+      await pane(page, 2).locator('[data-action="split-close"]').click();
+      await styled('snake-case');
+      await page.goBack();
+      await styled('snake-case kebab-case');
+      // Reset gives the tool its own values, not those from before.
+      await pane(page, 2).locator('[data-action="reset-tool"]').click();
+      await styled('snake-case camel-case');
+      // After loading the page again, the entries of the history still name the same tools.
+      await pane(page, 1).locator('[data-action="split-close"]').click();
+      await styled('camel-case');
+      await page.reload();
+      await field(page, 'style', 1).selectOption('kebab-case');
+      await page.goBack();
+      await until(styles, (now) => / kebab-case$/.test(now), 'the tool that stays has lost its place');
+    },
+  },
+  {
+    tool: 'case-converter',
+    name: 'the draft holds what stands in the equal tool that stays, and not what a closed one had',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('lowercase?chain=case-converter,case-converter');
+      await field(page, 'style', 1).selectOption('snake-case');
+      await field(page, 'style', 2).selectOption('kebab-case');
+      await field(page, 'input').fill('One Two');
+      await run(page);
+      await shows(page, 2, /one-two/);
+      await pane(page, 1).locator('[data-action="split-close"]').click();
+      await until(() => names(page), (now) => now.length === 2, 'no tool is closed');
+      const draft = await until(() => stored(page, 'draft:case-converter'), (values) => values?.style === 'kebab-case', 'the draft is not that of the tool that stays');
+      assert.ok(!draft.input, 'text that nobody typed is in the draft');
+      await page.reload();
+      await until(() => field(page, 'style', 1).inputValue(), (style) => style === 'kebab-case', 'the tool has the settings of the closed one');
+      await shows(page, 1, /^one-two$/);
+      // The one that comes back owns the draft again.
+      await page.goBack();
+      await until(() => names(page), (now) => now.length === 3, 'the tool is not back');
+      await field(page, 'style', 1).selectOption('snake-case');
+      await until(() => stored(page, 'draft:case-converter'), (values) => values?.style === 'snake-case', 'the draft is not that of the first tool');
+    },
+  },
+  {
+    tool: 'trim-whitespace',
+    name: 'only text from the right has the style for its direction, and long lines do not',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('trim-whitespace');
+      const style = (name = 'input') => field(page, name).evaluate((node) => getComputedStyle(node).unicodeBidi);
+      const put = (text) => field(page, 'input').evaluate((node, text) => { node.value = text; node.dispatchEvent(new InputEvent('input', { bubbles: true })); }, text);
+      const latin = await style(), hebrew = '\u05e9\u05dc\u05d5\u05dd';
+      assert.notEqual(latin, 'plaintext');
+      for (const [text, wanted] of [['one', latin], [`a\n${hebrew}`, 'plaintext'], ['x'.repeat(300000), latin], [`${hebrew} ${'x'.repeat(100000)}`, latin], ['\u0645\u0631\u062d\u0628\u0627', 'plaintext']]) {
+        await put(text);
+        assert.equal(await style(), wanted, text.slice(0, 20));
+      }
+      // The draft fills the field after loading the page again.
+      await until(() => stored(page, 'draft:trim-whitespace'), (values) => values?.input?.startsWith('\u0645'), 'no draft is stored');
+      await page.reload();
+      await until(style, (now) => now === 'plaintext', 'the text of the draft does not run from the right');
+      // Text of an opened file, and text from the tool in front
+      await openTool('case-converter');
+      await field(page, 'input').fill('one');
+      assert.equal(await style(), latin);
+      await openTool('lowercase?chain=trim-whitespace');
+      await field(page, 'input').fill(hebrew);
+      await run(page);
+      await until(() => field(page, 'input', 1).evaluate((node) => getComputedStyle(node).unicodeBidi), (now) => now === 'plaintext', 'text that was passed on does not run from the right');
+      await openTool('csv-to-json');
+      await field(page, 'files').setInputFiles({ name: 'a.csv', mimeType: 'text/csv', buffer: Buffer.from(`${hebrew},b\n1,2\n`) });
+      await until(style, (now) => now === 'plaintext', 'the text of a file does not run from the right');
+    },
+  },
 ];

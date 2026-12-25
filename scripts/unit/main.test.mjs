@@ -2,7 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { fitText } from '../../src/shared/file-routing.js';
+import './asset-urls.mjs';
+import { ownDirection } from '../../src/shared/direction.js';
+import { contentTypes, fieldFit, fitText, typesInFile } from '../../src/shared/file-routing.js';
+import { readHolidays } from '../../src/shared/holidays.js';
 import * as lib from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { redact } from '../../src/shared/extract.js';
@@ -11,8 +14,12 @@ import { findLookAlikes } from '../../src/shared/look-alikes.js';
 import { pageStrings, readPage } from '../../src/shared/pdf-reading.js';
 import { findPersonalData } from '../../src/shared/personal-data.js';
 import { findPorts } from '../../src/shared/ports.js';
+import { runSteps } from '../../src/shared/recipes.js';
+import { repeatedKeys, repeatedNote } from '../../src/shared/repeated-keys.js';
 import { drawResultChart } from '../../src/shared/result-chart.js';
 import { styledFace, textStyles } from '../../src/shared/text-styles.js';
+import { readTimestamp } from '../../src/shared/timestamps.js';
+import { tools as data } from '../../src/tools/data.js';
 import { asHex, fromHex } from '../../src/tools/schema.js';
 import { mixedLines, mixedText } from '../verification/pdf-line-samples.mjs';
 import { processorTime } from './processor-time.mjs';
@@ -144,4 +151,71 @@ test('text of a PDF: English lines with Arabic or Hebrew words keep their order,
   const item = (str, x, width, dir = 'ltr') => ({ str, dir, transform: [12, 0, 0, 12, x, 700], width, hasEOL: false });
   assert.equal(pageStrings([item('Phone (', 6, 37), item('הטלפון', 43, 31, 'rtl'), item('): 4567 123 03', 74, 67)]), 'Phone (הטלפון): 03 123 4567');
   assert.equal(pageStrings([item('מותק ❤️ 2 1', 6, 60, 'rtl')]), 'מותק ❤️ 2 1');
+});
+
+test('a repeated key without visible characters is named in quotes', () => {
+  assert.equal(repeatedNote('{"":1,"":2}', 'x.'), 'This key appears more than once in the same object: "". x.');
+  for (const [text, ...names] of [['{"a":{"":1,"":2}}', 'a.""'], ['{"":{"b":1,"b":2}}', '"".b'], ['[{" ":1," ":2}]', '[]." "'], ['{"\u200b":1,"\\u200b":2,"\\n":1,"\\n":1}', '"\\u200b"', '"\\n"'], ['{"a b":1,"a b":2,"\u00e9":1,"\u00e9":1}', 'a b', '\u00e9']]) assert.deepEqual(repeatedKeys(text), names, text);
+});
+
+test('ranges of holidays are refused in many words and signs, and lists of single days are read', () => {
+  const range = /^Holiday dates, line 1: write each day of a range as a date of its own\.$/;
+  const between = ['up to and including', 'to and including', 'tot en met', 'do', '>', 'ending', 'to', 'tot', '->', 't/m', 't.e.m.', 'bis und mit', 'bis zum', 'bis einschlie\u00dflich', 'til og med', 'till och med', 't.o.m.', 'hasta el', 'jusqu\u2019\u00e0', 'fino al', 'at\u00e9', 'a\u017c do', 'a\u017e do', 'a\u017e',
+    '\u0434\u043e', '\u043f\u043e', 'p\u00e2n\u0103 la', 'ile', '\u00bb', '\u25ba', '\u27f6', '\u2194', '=>', ':', '_', 'and ending', 'ends on', 'end', 'to Boxing Day', 'do poniedzia\u0142ku', 'do poniedzia\u0142ek', 'Wigilia do', '(Thu) >', 'Break ending', 'Break to and including'];
+  for (const text of [...between.map((words) => `2026-12-24 ${words} 2026-12-28`), '2026-12-24>2026-12-28', '2026-12-24-t\u0151l 2026-12-28-ig', 'od 2026-12-21 do 2026-12-24', 'poniedzia\u0142ek 2026-12-21 do czwartek 2026-12-24', '2026-12-25 Do 2026-12-28', 'tussen 2026-12-24 en 2026-12-28', 'mi\u0119dzy 2026-12-24 a 2026-12-28', '2026-12-24 tot en met maandag'])
+    assert.throws(() => readHolidays(text), (error) => range.test(error.message), text);
+  // "Do" and "do" are also a Thursday, a comma ends a name, and signs of lists and tables are no range.
+  for (const text of ['2026-12-24 Do 2026-12-28 Mo', '2026-12-24 Do, 2026-12-28 Mo', '2026-12-24 do 2026-12-28 ma', 'ma 2026-12-21 do 2026-12-24', '2026-12-21, do 2026-12-24', '2026-12-24 (do) 2026-12-28', '2026-12-18 School ends, 2027-01-04 School starts', 'Christmas 2026-12-25 Year end 2026-12-31', 'Christmas: 2026-12-25 New Year: 2027-01-01',
+    '2026-12-25 \u2022 2027-01-01', '2026-12-25 \u{1f384} 2027-01-01', '<td>2026-12-25</td><td>2027-01-01</td>', '["2026-12-25","2027-01-01"]', '2026-05-01 \u015awi\u0119to Pracy 2026-05-03 Konstytucja']) {
+    const { times, note } = readHolidays(text);
+    assert.deepEqual([times.length, note], [2, undefined], text);
+  }
+  assert.throws(() => readHolidays('2026-12-24 > 28'), /"28" is not a date/);
+  // The time grows with the length of a line and not with its square.
+  const time = (words, count) => processorTime(() => { try { readHolidays(`2026-12-24 ${words.repeat(count)}x 2026-12-28 y`); } catch { /* a range */ } });
+  for (const words of [' ', 'Do, ', '>', 'to and ']) assert.ok(time(words, 100000) < 2000, words);
+});
+
+test('a date is read with its label, quotes, signs and a weekday in brackets', () => {
+  const at = {
+    '2026-01-05T08:00:00.000Z': ['Date: Mon, 05 Jan 2026 10:00:00 +0200', 'Date: 2026-01-05 10:00:00 +0200', 'AuthorDate: Mon Jan 5 10:00:00 2026 +0200', 'Received: from a.example (a.example [10.0.0.1])\n by b.example with ESMTPS id x1y2;\n Mon, 05 Jan 2026 10:00:00 +0200'],
+    '2026-01-05T10:00:00.000Z': ['Last-Modified: Mon, 05 Jan 2026 10:00:00 GMT', 'expires=Mon, 05-Jan-26 10:00:00 GMT', 'expires=Mon, 05-Jan-26 10:00:00 GMT;', '"date": "2026-01-05T10:00:00Z",', 'Not Before: Jan  5 10:00:00 2026 GMT', 'notBefore=Jan  5 10:00:00 2026 GMT', 'DTSTART:20260105T100000Z', '2026-01-05 (Mon) 10:00 UTC', 'UTC time: 2026-01-05 10:00', 'Created (UTC): 2026-01-05 10:00', 'UTC 2026-01-05 10:00', '2026-01-05 10:00 (UTC)', '- 2026-01-05 10:00Z', '\u201c2026-01-05 10:00Z\u201d'],
+    '2026-01-05T15:00:00.000Z': ['EST Jan 5 2026 10:00', 'Jan 5 2026 10:00 (EST)'],
+    '2026-01-05T00:00:00.000Z': ['"2026-01-05"', "date='2026-01-05'", '2026-01-05 (Mon)', '2026-01-05(\u6708)', '2026-01-05.', '(2026-01-05)', 'Date - 2026-01-05'],
+  };
+  for (const [iso, values] of Object.entries(at)) for (const value of values) {
+    const { date, note } = readTimestamp(value);
+    assert.deepEqual([date.toISOString(), note], [iso, ''], value);
+  }
+  for (const [value, ...local] of [['Jan 5 2026 (Monday)', 2026, 0, 5], ['05 Jan 2026 (Mo.)', 2026, 0, 5], ['2026 01 05', 2026, 0, 5], ['2026 1 5 10:00', 2026, 0, 5, 10], ['2026 Jan', 2026, 0, 1], ['2026-Jan', 2026, 0, 1], ['Mon-05-Jan-2026', 2026, 0, 5], ['La date est: 5 Jan 2026 10:00', 2026, 0, 5, 10]]) assert.equal(+readTimestamp(value).date, +new Date(...local), value);
+  for (const value of ['Date:', 'Date: tomorrow', 'x: 1 2 3', '26 01 05', '2026-01-05 (approx) 10:00', 'Date: ' + 'x'.repeat(1e5)]) assert.throws(() => readTimestamp(value), /^Error: Enter a valid date or timestamp\.$/, value.slice(0, 40));
+  assert.throws(() => readTimestamp('Jan 5 2026 10:00 (CET)'), /hours of the time zone CET are not known/);
+});
+
+test('a date that could begin with its year in two digits is read with a note', () => {
+  const read = (value) => { const { date, note } = readTimestamp(value); return [+date, note]; };
+  assert.deepEqual(read('26-01-05'), [+new Date(2005, 0, 26), 'Read as 26 January 2005, with the day first. For 5 January 2026, write 2026-01-05.']);
+  assert.deepEqual(read('26/12/05 10:00'), [+new Date(2005, 11, 26, 10), 'Read as 26 December 2005, with the day first. For 5 December 2026, write 2026-12-05.']);
+  assert.deepEqual(read('1/5/2026'), [+new Date(2026, 0, 5), 'Read as 5 January 2026, with the month first. For 1 May 2026, write 2026-05-01.']);
+  // February 2026 has no 30th, 32 is no day, and nobody writes the year first with points.
+  for (const value of ['26-02-30', '31/12/49', '26.01.05', '26/01/2005']) assert.equal(read(value)[1], '', value);
+});
+
+test('a short text with a byte order mark is text for a recipe too', async () => {
+  const marked = (text, big) => { const bytes = Buffer.from('\ufeff' + text, 'utf16le'); return new Uint8Array(big ? bytes.swap16() : bytes); };
+  for (const [text, first] of [['\u0151,\u0171\n1,2\n', '\u0151'], ['a,\u4e09\u4e07\n1,2\n', 'a'], ['\u4e07,\u4e08\n1,2\n', '\u4e07'], ['\u010c,\u0107\n1,2\n', '\u010c']]) for (const big of [false, true]) {
+    const bytes = marked(text, big), file = new File([bytes], 'a.csv'), found = await typesInFile(file);
+    assert.ok(bytes.length < 32);
+    assert.deepEqual(found, ['txt'], text);
+    const { text: made } = await runSteps([{ id: 'csv-to-json', values: {} }], { files: [file] }, { find: (id) => data[id] && { id, name: id, ...data[id] }, accepts: (field, item) => fieldFit(field, item, found) });
+    assert.equal(Object.keys(JSON.parse(made)[0])[0], first);
+  }
+  // Control characters and damaged letters are no text, and neither are bytes without the mark.
+  for (const bytes of [marked('a\u0001\u0002\u0003'), Uint8Array.of(0xff, 0xfe, 1, 2, 0, 0xd8, 1, 2, 3, 4), Uint8Array.of(0xff, 1, 78, 3, 78, 8, 78)]) assert.deepEqual(contentTypes(bytes), []);
+});
+
+test('only a text with letters from the right has the style for its direction, and none with a very long line', () => {
+  const hebrew = '\u05e9\u05dc\u05d5\u05dd';
+  for (const text of [hebrew, `a\n${hebrew}`, '\u0645\u0631\u062d\u0628\u0627 1', '\ufeb3', '\u200f(1)', '\u{10900}', '\u{1e900}', `${'a'.repeat(100000)}\n${hebrew}`, `${hebrew}\n`.repeat(50000)]) assert.equal(ownDirection(text), true, text.slice(0, 20));
+  for (const text of ['', 'abc', '\u4e07 \u{1f600} \u00e9', 'x'.repeat(1e6), hebrew + 'a'.repeat(100000), `a\n${'a'.repeat(100001)}\n${hebrew}`]) assert.equal(ownDirection(text), false, text.slice(0, 20));
 });

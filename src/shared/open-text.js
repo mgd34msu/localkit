@@ -3,6 +3,7 @@
 // A preset sets the options and leaves an opened file in place.
 
 import { decodeNamed } from './decode.js';
+import { setDirection } from './direction.js';
 
 const TEXT_TYPES = /^(?:text\/(?:plain|markdown|html|csv)|image\/svg\+xml|\.(?:txt|md|markdown|html?|csv|tsv|jsonl?|ndjson|ya?ml|toml|geojson|gpx|har|ics|svg|pem|crt|cer|der|key|p12|pfx|p7b|p7c|csr))$/i;
 const MOST_CHARACTERS = 500_000;
@@ -30,13 +31,14 @@ export function followTextFile(box, getFile, setFile) {
   let shown = null;
   const state = { get file() { return getFile(); }, earlier: '' };
   followed.set(box, state);
+  const show = text => { box.value = text; setDirection(box); };
   const changed = async () => {
     const file = getFile();
     if (file === shown) return;
     if (!shown) state.earlier = box.value;
     box.placeholder = hint;
     if (!file) {
-      if (shown && !shown.edited && box.value === (shown.loaded ?? '')) box.value = state.earlier;
+      if (shown && !shown.edited && box.value === (shown.loaded ?? '')) show(state.earlier);
       shown = null;
       return;
     }
@@ -45,7 +47,7 @@ export function followTextFile(box, getFile, setFile) {
     if (getFile() !== file || !box.isConnected) return;
     // Long files and files that are no text, such as a certificate in binary form, stay out of the box.
     const text = found?.text, fits = found && text.length <= MOST_CHARACTERS && !text.includes('\uFFFD') && !(found.encoding === 'utf-8' ? /\0/ : /[\0-\x08\x0e-\x1f\x7f]/).test(text);
-    box.value = fits ? text : '';
+    show(fits ? text : '');
     if (fits) file.loaded = box.value;
     else box.placeholder = `Using ${file.name}. Type here to use your own text instead.`;
   };

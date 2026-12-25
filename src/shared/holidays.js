@@ -36,15 +36,39 @@ function calendarWords() {
 }
 
 const isoDate = /(?<!\d)(\d{4})-(\d\d?)-(\d\d?)(?!\d)/g, clock = /(?:(?<=\d)T|(?<![\p{L}\d:]))\d\d?:\d\d(?::\d\d(?:[.,]\d+)?)?(?:\s?(?:Z|[-+]\d\d:?\d\d))?(?![\p{L}\d])/giu;
-const SIGNS = '[-=]+>|[→⇒➔➜➝➞➡]\\ufe0f?|[-–—−‐‑―~〜～/]|\\.{2,}|…', LIMITS = 'to|until|till|til|through|thru|bis|hasta|jusqu[\'’]au';
-const FROM = 'from|between|since|von|vom|ab|seit|zwischen|desde|entre|depuis';
+// The ">" that ends a tag such as </td> is no sign for a range.
+const SIGNS = '[-=~]+>|(?<!<[^<>]*)>|[»›▶►▸]|[\u2190-\u21ff\u2794-\u27be\u27f0-\u27ff\u2900-\u297f\u2b00-\u2b11]\\ufe0f?|[-–—−‐‑―~〜～/]|\\.{2,}|…';
+// Words of the languages above without their accents, as plain() leaves them. The first ones say that a range ends, also
+// with a name behind them: "until Monday".
+const LIMITS = 'until|untill|till|til|through|thru|up to|up until|bis|hasta|jusqu[\'’](?:au|a|en)|jusque|tot|t/m|t\\.?e\\.?m|t\\.?o\\.?m|tills|fino|ate|az do|pana(?: la)?|до';
+const FROM = 'from|between|since|von|vom|ab|seit|zwischen|desde|entre|depuis|tussen|mellan|mellem|mellom|miedzy|mezi|tra|intre|между|між';
 const word = list => `(?<![\\p{L}\\p{N}])(?:${list})(?![\\p{L}\\p{N}])`;
-const namesRange = new RegExp(`${word(`${LIMITS}|${FROM}|bis zum`)}$`, 'iu'), linksDates = new RegExp(`(?:${SIGNS}|${word('a|à|al|au|do|tot|até|t/m')})$`, 'iu');
-const opensRange = new RegExp(`^\\s*${word(LIMITS.replace('to|', ''))}`, 'iu');
+// "to and including", "tot en met", "bis und mit", "til og med", "bis zum", "hasta el", "fino al"
+const MORE = `(?:[\\s.]+${word('and|und|en|et|e|y|i|og|och|with|mit|met|med|including|inclusive|incl|einschließlich|inklusive|inkl|inclusief|inclusi[fv]e|inclus|compris|inclusivamente|on|the|den|dem|zum|zur|el|la|le|al|ao|a|o')})*[\\s.]*`;
+const namesRange = new RegExp(`${word(`to|${LIMITS}|${FROM}`)}${MORE}$`, 'iu'), linksDates = new RegExp(`(?:${SIGNS}|${word('a|al|ao|au|do')}${MORE}|^\\s*(?:[:_]|${word('az|ile|po|по')}|-tol|(?:(?:and|und)\\s+)?${word('end|ends|ending')}${MORE}))$`, 'iu');
+// "Break ending 2026-12-28". In "School ends, 2027-01-04" the comma ends a name.
+const ends = new RegExp(`${word('ends|ending')}${MORE}$`, 'iu');
+// "to" and the like could begin a name behind the last date, but hardly between two dates without a comma.
+const opensRange = new RegExp(`^\\s*${word(LIMITS)}`, 'iu'), opensLink = new RegExp(`^\\s*${word('to|do')}\\s[^,;|]*$`, 'iu');
 // A hyphen inside a name, as in Covid-19, separates nothing.
-const separators = new RegExp(`[,;|+&]|(?<!\\p{L})(?:${SIGNS})|[-=]+>|${word(`${LIMITS}|${FROM}|t/m|and|or|und|oder|et|y|e|i|en|och|og|a|à|au|al|do|tot|até`)}`, 'giu');
+const separators = new RegExp(`[,;|+&]|(?<!\\p{L})(?:${SIGNS})|[-=]+>|${word(`to|${LIMITS}|${FROM}|and|or|und|oder|et|y|e|i|en|och|og|a|au|al|do`)}`, 'giu');
 const bareDays = /^[\s().[\]:'"]*\d{1,2}(?:st|nd|rd|th|er|[º日号])?(?:[\s().[\]:'"]+\d{1,2}(?:st|nd|rd|th|er|[º日号])?)*[\s().[\]:'"]*$/iu;
 const otherDate = /\d+[-/.]\d+(?:[-/.]\d+)?|\d{6,}|\d{1,2}(?:\.|st|nd|rd|th)? \p{L}+\.?,? \d{4}|\p{L}+\.? \d{1,2}(?:st|nd|rd|th)?,? \d{4}|\d{1,2}月\s?\d{1,2}/u;
+
+// The text without its weekdays. "do" is "to" in Polish and Czech, and Thursday in German and Dutch. It is the weekday if one of
+// the two dates beside it is a Thursday and "Do" has a capital letter, a sign parts it from the other date, or that one has its
+// weekday in the same place: "ma 2026-12-21 do 2026-12-24".
+function withoutWeekdays(text, between) {
+  const { weekday } = calendarWords(), name = `(?:${weekday.source}|(?<!\\p{L})(?:ma|di|wo|vr|za|zo)(?!\\p{L}))`;
+  const has = (pattern, text) => new RegExp(pattern, 'iu').test(plain(text));
+  const isThursday = ([, year, month, day]) => new Date(Date.UTC(year, month - 1, day)).getUTCDay() === 4;
+  return text.replace(weekday, (typed, index) => {
+    if (!between || !/^do$/i.test(typed)) return ' ';
+    const [first, second] = between.dates.map(isThursday), rest = text.slice(index + 2, index + 60), ahead = text.slice(Math.max(0, index - 60), index);
+    if (typed === 'Do' && (first || second) || first && (/^\s*[,;|)]/.test(rest) || has(`^[\\s(]*${name}`, between.after.slice(0, 60)))) return ' ';
+    return second && (/[,;|(]\s*$/.test(ahead) || has(`${name}[\\s)]*$`, between.before.slice(-60)) && !has(name, rest)) ? ' ' : typed;
+  });
+}
 
 // Finds what is a day but no date such as 2026-12-25, as `other`. A month with a day that is one of `dates` may stand
 // there: 2026-07-04 4th of July. `rest` is the text without it.
@@ -78,11 +102,12 @@ export function readHolidays(input) {
     // "Christmas - 2026-12-25, New Year - 2027-01-01" has no range.
     const nameFirst = /\p{L}.*[-–—]\s*$/u.test(beside[0]);
     beside.forEach((part, at) => {
-      if (at && opensRange.test(part)) throw wrong('write each day of a range as a date of its own.');
+      const refused = 'write each day of a range as a date of its own.';
+      if (at && opensRange.test(plain(part))) throw wrong(refused);
       if (at === beside.length - 1 || !part.trim()) return;
-      const end = (/\p{L}/u.test(part) ? plain(part).replace(calendarWords().weekday, ' ') : part).replace(/[\s()[\],]+$/, '');
+      const end = (/\p{L}/u.test(part) ? withoutWeekdays(plain(part), at ? { before: beside[at - 1], after: beside[at + 1], dates: [matches[at - 1], matches[at]] } : null) : part).replace(/(?<![\s()[\],])[\s()[\],]+$/, ''), tail = end.slice(-100);
       const named = nameFirst && /^\s*[,;|].*\p{L}.*[-–—]$/u.test(end);
-      if (namesRange.test(end) || at && !named && linksDates.test(end)) throw wrong('write each day of a range as a date of its own.');
+      if (namesRange.test(tail) || at && (!named && linksDates.test(tail) || opensLink.test(end) || ends.test(part.slice(-100)))) throw wrong(refused);
     });
     const days = beside.map(name => otherDay(name, dates)), other = days.find(day => day.other)?.other;
     if (other || !matches.length) throw wrong(`"${(other || typed.trim()).slice(0, 60)}" is not a date such as 2026-12-25.`);

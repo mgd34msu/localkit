@@ -29,6 +29,7 @@ import { imageBlob } from './shared/canvas.js';
 import { base64url, localDateTime, utf8 } from './tools/schema.js';
 import { openShownLink } from './shared/shown-links.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
+import { setDirection } from './shared/direction.js';
 import { withRemovedNotes } from './shared/removed-notes.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
@@ -91,7 +92,7 @@ const SAMPLES = {
   'editorconfig-generator': { maxLine: '100' },
   'git-commands': { query: 'branch' },
   'http-headers-reference': { query: 'cache' },
-  'wifi-qr': { ssid: 'Home network' },
+  'wifi-qr': { ssid: 'Home network', pass: 'example password' },
 };
 for (const [id, sample] of Object.entries(SAMPLES)) {
   const item = byID.get(id);
@@ -215,19 +216,21 @@ const openedInTool = form => openedFile(form && controlOf(form, 'input'));
 // Drafts, presets and links leave out secret fields, hidden ones, whose value belongs to the tool, and the text that a tool for passwords or keys passed on.
 const notStored = (pane, field) => isSecretValue(field, controlOf(pane.form, field.id)?.value) || pane.secretText && [mainTextField(pane.item.fields), pane.secretField].includes(field);
 const storableValues = pane => ({ ...enteredValues({ fields: pane.item.fields.filter(field => !['files', 'hidden'].includes(field.type) && !notStored(pane, field)) }, pane.form), ...freshValues(pane.item) });
-// keepFile: an opened file and its text stay, and the text among the values waits until the file is removed.
-function applyValues(item, form, values, { keepFile = false } = {}) {
+// keepFile: an opened file and its text stay, and the text among the values waits until the file is removed. passwords: an
+// empty password field is filled too, which only a sample does.
+function applyValues(item, form, values, { keepFile = false, passwords = false } = {}) {
   values = currentValues(item, values);
   const opened = keepFile && openedInTool(form);
   for (const [key, value] of Object.entries(values || {})) {
     const field = item.fields.find(itemField => itemField.id === key);
     const control = controlOf(form, key);
-    if (!field || !control || value == null || ['files', 'password', 'hidden'].includes(field.type)) continue;
+    if (!field || !control || value == null || ['files', 'hidden'].includes(field.type) || field.type === 'password' && (!passwords || control.value)) continue;
     if (field.type === 'checkbox') control.checked = Boolean(value);
     else if (opened && key === 'input') opened.earlier = String(value);
     else {
       const before = control.value;
       control.value = value;
+      setDirection(control);
       if (control.value !== before) control.dispatchEvent(new Event('lk-filled'));
     }
   }
@@ -542,9 +545,7 @@ function privacy() {
     <section><div><h2>Browser storage</h2><p>Preferences, favorites and history are stored in this browser. So are the inputs of tools you used, the work you have open in a Studio and the results of runs you started, which you find in Your Files. Copies of the files you open are only kept if you turn that on. What you enter in fields for passwords, keys, recovery phrases, request headers and cURL commands is not stored, and neither are the results of tools that make them. In Settings you can switch off tool results, tool inputs, recent files and file copies, clear the history, and erase everything.</p></div><a class="button secondary-button" href="#/settings">Settings</a></section>
   </div>`;
 }
-// Each line begins on the side where its first letter belongs, so Hebrew and Arabic run from the right. dir="auto" does
-// the same, but Chromium then takes half a minute to show 60,000 lines.
-const OWN_DIRECTION = 'style="unicode-bidi: plaintext"';
+// The text of a text box is not part of the markup, because Safari takes a minute to read 500,000 lines there. wireForm() fills it in.
 function fieldMarkup(field) {
   const { id, label, type, value, options, accept, multiple, placeholder } = field;
   const name = esc(controlName(id)), secret = isSecret(field) ? 'data-secret autocomplete="off" spellcheck="false"' : '';
@@ -552,7 +553,7 @@ function fieldMarkup(field) {
   if (type === 'files') return `<div class="form-field file-field"><label class="file-select">${icon('upload', 20)}<span>${esc(label)}</span><input name="${name}" type="file" ${accept ? `accept="${esc(accept)}"` : ''} ${multiple ? 'multiple' : ''} ${field.directory ? 'webkitdirectory multiple' : ''}></label><div class="selected-files" data-selected="${esc(id)}"></div></div>`;
   if (type === 'checkbox') return `<label class="check-field"><input name="${name}" type="checkbox" ${value ? 'checked' : ''}> <span>${esc(label)}</span></label>`;
   const attrs = numberLimits(field);
-  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${name}" ${OWN_DIRECTION} placeholder="${esc(placeholder)}" ${secret || 'spellcheck="false"'}>${esc(value)}</textarea>` : type === 'select' ? `<select name="${name}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${name}" type="${type}" ${['text', 'search'].includes(type) ? OWN_DIRECTION : ''} value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs} ${secret}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
+  return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${name}" data-direction placeholder="${esc(placeholder)}" ${secret || 'spellcheck="false"'}></textarea>` : type === 'select' ? `<select name="${name}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${name}" type="${type}" ${['text', 'search'].includes(type) ? 'data-direction' : ''} value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs} ${secret}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
 }
 function dropBanner(item) {
   if (!dropState?.files?.length) return '';
@@ -765,6 +766,7 @@ function render() {
   setNav(false);
   closeRecipeResults(); // Takes over the last edits, which needs the page they were made on.
   closePanes(0);
+  closedValues.clear();
   revokeURLs(resultURLs);
   const [view, arg, routeState] = currentRoute();
   document.body.classList.toggle('popout-mode', view === 'tool' && currentRoute()[3]?.get('popout') === '1');
@@ -797,8 +799,10 @@ function render() {
     const pending = state.pending?.id === item.id ? state.pending : null;
     state.pending = null;
     openRoute = { id: item.id, values: routeState, popout: document.body.classList.contains('popout-mode') };
-    openPane(item, main.firstElementChild, pending);
-    chain.forEach((id, index) => addPane(id, chain[index + 1]));
+    const keys = history.state?.panes || [];
+    openPane(item, main.firstElementChild, pending, keys[0]);
+    chain.forEach((id, index) => addPane(id, chain[index + 1], keys[index + 1]));
+    notePanes();
     for (const pane of [...panes]) pane.start?.();
   }
   else main.innerHTML = pageMarkup(view, arg);
@@ -915,9 +919,14 @@ function dropLinkValues() {
   history.replaceState(history.state, '', toolHref(id) + (rest ? '?' + rest : ''));
   openRoute.values = null;
 }
-function openPane(item, root, pending) {
+// Each entry of the browser's history names the tools of its chain by `key`, so that Back and Forward find the right one of
+// two equal tools. `closedValues` holds what was entered in a tool that was closed on this page, for the case that it comes back.
+let paneCount = 0;
+const newKey = () => `${pageId}.${++paneCount}`, closedValues = new Map();
+const notePanes = () => history.replaceState({ ...history.state, panes: panes.map(pane => pane.key) }, '');
+function openPane(item, root, pending, key = newKey()) {
   const pane = {
-    index: panes.length, item, root, form: null, result: null, runID: 0, controller: null, urls: new Set(), output: null,
+    index: panes.length, item, root, key, form: null, result: null, runID: 0, controller: null, urls: new Set(), output: null,
     // The draft belongs to the first pane of a tool, in case the tool is used twice in a chain.
     hasDraft: panes.every(open => open.item.id !== item.id), secretInput: Boolean(pending?.secret), secretText: false,
     outdated: '', cleanup: null, closed: false, refocus: false, fed: 0, pipeline: item.run && pending?.pipeline || null,
@@ -926,14 +935,14 @@ function openPane(item, root, pending) {
   Object.assign(pane, item.run ? wireForm(pane, pending) : wireWidget(pane, pending?.files));
   return pane;
 }
-function addPane(id, nextId, before = null) {
+function addPane(id, nextId, key, before = null) {
   const root = document.createElement('section');
   root.className = 'second-tool';
   root.dataset.pane = panes.length;
   if (panes.length === 1) root.id = 'second-tool';
   root.innerHTML = paneMarkup(byID.get(id), panes.length, nextId);
   document.querySelector('#main').insertBefore(root, before);
-  return openPane(byID.get(id), root, null);
+  return openPane(byID.get(id), root, null, key);
 }
 function closePane(pane) {
   pane.save?.();
@@ -974,7 +983,7 @@ function resetPane(pane) {
   const following = panes.splice(pane.index);
   pane.root.innerHTML = paneMarkup(pane.item, pane.index, following[1]?.item.id);
   if (pane.index === 0) dropLinkValues();
-  const fresh = openPane(pane.item, pane.root, pane.pipeline && { pipeline: { ...pane.pipeline, given: null } });
+  const fresh = openPane(pane.item, pane.root, pane.pipeline && { pipeline: { ...pane.pipeline, given: null } }, pane.key);
   panes.push(...following.slice(1));
   markOutdated(pane.index + 1, `${pane.item.name} was reset. This result is for earlier input.`);
   fillDropPreview();
@@ -987,7 +996,8 @@ function chainHref(ids) {
 }
 // Adds and removes tools behind the first one without touching the tools that stay, so their files and results
 // remain, also behind a tool that was closed or replaced. Returns false if the address now names something else and
-// the page has to be drawn again. `closedPane` says which one of two equal tools was closed.
+// the page has to be drawn again. Which of two equal tools goes is said by `closedPane` when one was closed, and by the entry
+// of the browser's history after Back and Forward.
 let chosenPane = 0, closedPane = null;
 function updateChain() {
   const [view, id, values, params] = currentRoute();
@@ -996,19 +1006,28 @@ function updateChain() {
   closedPane = null;
   if (view !== 'tool' || !panes.length || state.pending || id !== openRoute.id || values && values !== openRoute.values || (params.get('popout') === '1') !== openRoute.popout) return false;
   const chain = routeChain();
-  const open = panes.slice(1).map(pane => pane.item.id);
+  const noted = history.state?.panes, keys = noted?.length === chain.length + 1 ? noted.slice(1) : [];
+  // Whether the tool at `from` places from the end of the chain, or from its start, is the one that is open there.
+  const stays = from => { const pane = panes.slice(1).at(from); return pane?.item.id === chain.at(from) && pane !== closed && (!keys.length || keys.at(from) === pane.key); };
+  const both = Math.min(chain.length, panes.length - 1);
   let same = 0, kept = 0;
-  while (same < chain.length && chain[same] === open[same] && panes[same + 1] !== closed) same++;
-  while (same + kept < Math.min(chain.length, open.length) && chain.at(-1 - kept) === open.at(-1 - kept)) kept++;
+  while (same < both && stays(same)) same++;
+  while (same + kept < both && stays(-1 - kept)) kept++;
   const following = panes.splice(panes.length - kept);
   const focusLost = panes.slice(same + 1).some(pane => pane.root.contains(document.activeElement));
+  for (const pane of panes.slice(same + 1)) if (pane.draft && state.prefs.drafts !== false && !pane.secretInput) closedValues.set(pane.key, pane.draft());
   closePanes(same + 1);
   movePanes(following, chain.length - kept + 1);
-  const added = chain.slice(same, chain.length - kept).map((next, index) => addPane(next, chain[same + index + 1], following[0]?.root));
+  const added = chain.slice(same, chain.length - kept).map((next, index) => addPane(next, chain[same + index + 1], keys[same + index], following[0]?.root));
+  for (const pane of added) if (closedValues.delete(pane.key) && pane.hasDraft) pane.keepDraft();
   for (const pane of following) {
+    const hadDraft = pane.hasDraft;
     pane.hasDraft = panes.every(open => open.item.id !== pane.item.id);
     panes.push(pane);
+    // The draft still holds what was entered in the equal tool that is gone.
+    if (pane.hasDraft && !hadDraft) pane.keepDraft?.();
   }
+  notePanes();
   for (const pane of panes) {
     const next = chain[pane.index] || '';
     const select = pane.root.querySelector('[data-send-output]');
@@ -1462,6 +1481,11 @@ function wireForm(pane, pending) {
   const result = root.querySelector('#result');
   const button = root.querySelector('#run');
   const stopButton = root.querySelector('#stop-run');
+  for (const field of item.fields) if (['textarea', 'text', 'search'].includes(field.type)) {
+    const control = controlOf(form, field.id);
+    if (field.type === 'textarea') control.value = field.value ?? '';
+    setDirection(control);
+  }
   let stopTimer, shown = true; // `shown` is false until the latest run has a result or an error
   const showStop = running => {
     clearTimeout(stopTimer);
@@ -1751,12 +1775,19 @@ function wireForm(pane, pending) {
     canvas.addEventListener('pointerup', finish);
     canvas.addEventListener('pointercancel', finish);
   }
+  function draft() {
+    const values = storableValues(pane), opened = openedInTool(form);
+    if (opened && !opened.file.edited && 'input' in values) values.input = opened.earlier; // Only text that the user wrote is a draft.
+    return values;
+  }
+  let fedText = null; // The text that the tool before this one put into a field
   function saveDraft() {
     clearTimeout(draftTimer);
     draftTimer = null;
     if (state.prefs.drafts === false || pane.secretInput || !pane.hasDraft) return;
-    const values = storableValues(pane), opened = openedInTool(form);
-    if (opened && !opened.file.edited && 'input' in values) values.input = opened.earlier; // Only text that the user wrote is a draft.
+    storeDraft(draft());
+  }
+  function storeDraft(values) {
     const fits = JSON.stringify(values).length <= DRAFT_LIMIT;
     // Otherwise an older text would come back as if it were the last one.
     save('draft:' + item.id, fits ? values : null);
@@ -1871,7 +1902,9 @@ function wireForm(pane, pending) {
       else toast(`A folder cannot be used here. Drop ${fileField.multiple ? 'the files in it' : 'a file'} instead.`);
     });
   }
-  if (state.prefs.drafts !== false && pane.hasDraft) applyValues(item, form, load('draft:' + item.id, null));
+  const comesBack = closedValues.get(pane.key);
+  if (comesBack) applyValues(item, form, comesBack);
+  else if (state.prefs.drafts !== false && pane.hasDraft) applyValues(item, form, load('draft:' + item.id, null));
   applyValues(item, form, pending?.values);
   const holdsText = item.fields.some(field => ['textarea', 'text'].includes(field.type) && ![field.value ?? '', ''].includes(controlOf(form, field.id).value));
   const textField = mainTextField(item.fields);
@@ -1891,7 +1924,9 @@ function wireForm(pane, pending) {
     }
   }
   const fillText = (field, value) => {
-    controlOf(form, field.id).value = value;
+    const control = controlOf(form, field.id);
+    control.value = value;
+    setDirection(control);
     chooseFor(field);
     pane.secretText = pane.secretInput;
     pane.secretField = field;
@@ -2002,6 +2037,14 @@ function wireForm(pane, pending) {
       else if (!textComing) ended('done');
     },
     save() { if (draftTimer) saveDraft(); },
+    draft,
+    // This tool has taken the draft over from an equal one. Text that it was only given is not stored.
+    keepDraft() {
+      if (state.prefs.drafts === false) return;
+      const values = pane.secretInput ? null : draft();
+      if (values && fedText && values[fedText.id] === fedText.text) delete values[fedText.id];
+      if (values) storeDraft(values); else save('draft:' + item.id, null);
+    },
     stop() { ended('left'); clearTimeout(debounce); clearTimeout(draftTimer); draftTimer = null; },
     values: () => storableValues(pane),
     // Fills the form with stored values, as if they had been typed.
@@ -2029,6 +2072,7 @@ function wireForm(pane, pending) {
       } else if (placed) {
         replaceFile(from, keep);
         sayOnce(receiveText(placed.field, text), keep);
+        fedText = { id: placed.field.id, text: controlOf(form, placed.field.id).value };
       } else {
         cancel();
         // Another choice in this tool would do, but the user's stays.
@@ -2477,7 +2521,7 @@ app.addEventListener('click', async event => {
       const pane = paneOf(control);
       if (!pane.item.sample) break;
       if (pane.index === 0) dropLinkValues();
-      pane.fill(pane.item.sample);
+      pane.fill(pane.item.sample, { passwords: true });
       const empty = pane.item.fields.find(field => field.type === 'password' && !controlOf(pane.form, field.id).value);
       if (empty) toast(`Sample loaded. Fill in "${empty.label}" and run the tool.`);
       else if (!pane.item.live) toast('Sample loaded. Run the tool.');
@@ -2924,6 +2968,8 @@ document.addEventListener('focusin', ({ target }) => {
     if (isCovered) target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
 });
+// Before all others, because some of them measure the text.
+app.addEventListener('input', ({ target }) => setDirection(target), true);
 app.addEventListener('focusin', ({ target }) => { if (['search-input', 'catalog-filter'].includes(target.id)) void loadSearchWords(); });
 app.addEventListener('input', ({ target }) => {
   if (['search-input', 'catalog-filter'].includes(target.id)) void loadSearchWords();

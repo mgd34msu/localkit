@@ -1,7 +1,8 @@
 // Finds keys that an object in JSON text has more than once. JSON.parse keeps the last value of such a key and says
 // nothing about the others. No page access.
 
-const short = name => name.length > 60 ? name.slice(0, 60) + '…' : name;
+// A key that nobody could see stands in quotes: "", " " or "\u200b".
+const short = name => /^[\s\p{C}]*$/u.test(name) ? JSON.stringify(name.slice(0, 60)).replace(/[^ -~]/g, sign => '\\u' + sign.charCodeAt(0).toString(16).padStart(4, '0')) : name.length > 60 ? name.slice(0, 60) + '…' : name;
 // The repeated keys of valid JSON, or of JSON Lines, each with its place: user.id, or items[].id in any object of a list.
 export function repeatedKeys(text) {
   const found = new Set(), outer = [], mark = /["{}[\]]/g, colon = /[ \t\r\n]*:/y;
