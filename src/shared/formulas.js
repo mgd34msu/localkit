@@ -12,7 +12,7 @@
 //   { kind: 'error', text }   such as #DIV/0!
 import { dayOrder, isInDigits, readMoment } from './dates.js';
 import { extent, readColumn, readNumber, sumNumbers, withMarks, withPoint } from './numbers.js';
-import { clock, excelCell } from './sheets.js';
+import { clock, excelCell, shownNumber as inFormat } from './sheets.js';
 
 const DAY = 86400, FIRST_DAY = -693593, LAST_DAY = 2958465; // 0001-01-01 and 9999-12-31, counted as Excel does
 const EXCEL_DAY = 61; // 1900-03-01. An Excel file cannot hold earlier days
@@ -123,13 +123,15 @@ function isSame(saved, value) {
  * Puts the formulas of an Excel sheet in the place of their results. `rows` are the rows of texts below the header,
  * `formulas` is what readWorkbook() gives, and `up` counts the rows of the file above `rows`. A formula stays only when it
  * is known here and gives the saved result, so that no number changes by opening a file. The others leave their result.
- * Returns { rows, fixed, empty }: the number of formulas that became values, and of those that had none.
+ * Returns { rows, fixed, empty, formats }: the number of formulas that became values, and of those that had none. `formats`,
+ * when there are any, has the number formats of the formulas that stay: formats[row][column]. Rows with the same formats
+ * share one object.
  */
 export function takeFormulas(rows, formulas, up) {
   if (!formulas.length) return { rows, fixed: 0, empty: 0 };
   const width = extent([1, ...rows.map(row => row.length)])[1], next = rows.map(row => [...row]);
   let fixed = 0, empty = 0;
-  const drop = ({ r, c, computed }) => { if (computed) { fixed++; if (r >= up) next[r - up][c] = rows[r - up][c]; } else { empty++; if (c < next[r - up]?.length) next[r - up][c] = ''; } };
+  const drop = ({ r, c, computed }) => { if (computed) { fixed++; if (c < next[r - up]?.length) next[r - up][c] = rows[r - up][c]; } else { empty++; if (c < next[r - up]?.length) next[r - up][c] = ''; } };
   const known = formulas.filter(formula => {
     const { r, c, text } = formula, at = r - up, found = at >= 0 && at < rows.length && readFormula(text);
     const moved = found ? moveReferences(text, { rows: (first, last) => last < up ? null : [Math.max(first, up) - up, last - up] }) : '';
@@ -144,8 +146,11 @@ export function takeFormulas(rows, formulas, up) {
   for (const formula of known) if (kept.has(formula)) next[formula.r - up][formula.c] = formula.moved; else drop(formula);
   // Excel can be told to calculate formulas that depend on their own result.
   const all = createCalculator(next, width);
-  [...kept].filter(({ r, c, computed }) => computed && all.value(r - up, c)?.text === CIRCULAR.text).forEach(drop);
-  return { rows: next, fixed, empty };
+  [...kept].filter(({ r, c, computed }) => computed && all.value(r - up, c)?.text === CIRCULAR.text).forEach(formula => { kept.delete(formula); drop(formula); });
+  const formats = [], shared = new Map();
+  for (const { r, c, format } of kept) if (format) (formats[r - up] ??= {})[c] = format;
+  formats.forEach((own, r) => { const key = JSON.stringify(own); if (!shared.has(key)) shared.set(key, own); formats[r] = shared.get(key); });
+  return { rows: next, fixed, empty, ...formats.length && { formats: Array.from(formats) } };
 }
 
 // ---- Moving references
@@ -294,8 +299,22 @@ function calculate(operator, a, b) {
   return asKind(number, days ? 'date' : times ? 'time' : '');
 }
 
+// A number in the format of its cell with all its digits, or null when the format shows more than a number, such as 5 kg.
+const inFormats = new Map(); // format -> number -> text
+function formatted(value, format) {
+  const known = inFormats.get(format) ?? inFormats.set(format, new Map()).get(format);
+  let text = known.get(value);
+  if (text === undefined) {
+    const shown = inFormat(Number(value.toPrecision(15)), format);
+    text = typeof shown === 'string' ? shown : null;
+    if (known.size > 200000) known.clear();
+    known.set(value, text);
+  }
+  return text;
+}
+
 // Calculates the cells of a sheet, each once. `rows` are lists of texts that must not change: after an edit, call
-// edited(newRows, row, column), and make a new calculator after rows or columns have moved.
+// edited(newRows, row, column, formats), and make a new calculator after rows or columns have moved.
 //   value(row, column)      what the cell holds or its formula gives, see the top of this file
 //   given(text, row, column)   what a formula would give in that cell
 //   shown(row, column)      the text to show
@@ -304,8 +323,10 @@ function calculate(operator, a, b) {
 //   column(column)          the values of a column
 //   isFormula(row, column)
 //   countsCodes(row, column)   whether a formula counts a cell such as 007 or 1850-05-01, which is text in an Excel file
-// `marks` is what decimalMarks() gives for a sheet from a file. With it results are written like the cells: 3,125.
-export function createCalculator(rows, width, marks = '') {
+// `marks` is what decimalMarks() gives for a sheet from a file. With it results are written like the cells: 3,125. `formats` is
+// what takeFormulas() gives. A result that is a number is shown in it, with all its digits: $4.50 for 4.5. After edited()
+// the formats are those that it was given.
+export function createCalculator(rows, width, marks = '', formats) {
   let columns = [], results = [], counted = new Set();
   const textAt = (r, c) => String(rows[r]?.[c] ?? '');
 
@@ -456,23 +477,28 @@ export function createCalculator(rows, width, marks = '') {
     return !Number.isFinite(number) ? TOO_LARGE : name === 'SUM' && kind === 'date' ? number : asKind(number, kind);
   }
 
-  const isFormula = (r, c) => readFormula(textAt(r, c)) !== null, written = value => typeof value === 'number' ? withMarks(showValue(value), marks) : showValue(value);
+  const isFormula = (r, c) => readFormula(textAt(r, c)) !== null, write = value => typeof value === 'number' ? withMarks(showValue(value), marks) : showValue(value);
+  const shownResult = (r, c) => {
+    const value = valueAt(r, c), format = formats?.[r]?.[c];
+    return (format && typeof value === 'number' ? formatted(value, format) : null) ?? write(value);
+  };
   return {
     value: valueAt,
     given: (text, r, c) => run(readFormula(text), r, c),
-    write: written,
+    write,
     isFormula,
-    shown: (r, c) => isFormula(r, c) ? written(valueAt(r, c)) : textAt(r, c),
+    shown: (r, c) => isFormula(r, c) ? shownResult(r, c) : textAt(r, c),
     exact(r, c) {
       if (!isFormula(r, c)) return textAt(r, c);
       const value = valueAt(r, c);
-      return Number.isSafeInteger(value) ? String(value) : written(value);
+      return Number.isSafeInteger(value) ? String(value) : write(value);
     },
     column(c) { const { values, formulas } = cells(c); return formulas.length ? values.map((_, r) => valueAt(r, c)) : values; },
     countsCodes(r, c) { valueAt(r, c); return counted.has(c * rows.length + r); },
-    edited(newRows, r, c) {
+    edited(newRows, r, c, newFormats) {
       const before = textAt(r, c);
       rows = newRows;
+      formats = newFormats;
       results = [];
       counted = new Set();
       if (used && isBlank(c)) { delete columns[c]; used.add(c); return; }

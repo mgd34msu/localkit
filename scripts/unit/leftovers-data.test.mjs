@@ -139,7 +139,7 @@ test('DuckDB names the order of dates that can be read in two ways', async () =>
   assert.deepEqual(swapped.rows, [['2024-02-01']]);
 });
 test('a query is split at the semicolons between statements only', () => {
-  const list = sql => statementsOf(sql).map(statement => statement.trim());
+  const list = sql => statementsOf(sql).map(statement => statement.sql.trim());
   assert.deepEqual(list(`SELECT ';' a; SELECT $$;$$, "a;b" -- x;y\n; /* only; */ ; SELECT e'\\';' ;`), ["SELECT ';' a", 'SELECT $$;$$, "a;b" -- x;y', "SELECT e'\\';'"]);
   assert.deepEqual(list("SELECT 'it''s; one'"), ["SELECT 'it''s; one'"]);
   assert.deepEqual(list(' ; -- nothing'), []);

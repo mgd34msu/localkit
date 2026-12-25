@@ -495,12 +495,17 @@ function codeOf(sql) {
   for (const { from, to, sign } of spansOf(sql)) { code += sql.slice(at, from) + (/[-/]/.test(sign) ? ' ' : ' "" '); at = to; }
   return code + sql.slice(at);
 }
-/** The statements of a query without the semicolons between them. */
+/**
+ * The statements of a query without the semicolons between them: { sql, lines }. `lines` are the line breaks in front of a
+ * statement. DuckDB gets them with it, so that its messages name the line in the whole query.
+ */
 export function statementsOf(sql) {
   const list = [];
-  let at = 0;
-  for (const { from, to, sign } of spansOf(sql)) if (sign === ';') { list.push(sql.slice(at, from)); at = to; }
-  return [...list, sql.slice(at)].filter(statement => codeOf(statement).trim());
+  let at = 0, lines = '';
+  const add = to => { const text = sql.slice(at, to); list.push({ sql: text, lines }); lines += text.replace(/[^\n]+/g, ''); };
+  for (const { from, to, sign } of spansOf(sql)) if (sign === ';') { add(from); at = to; }
+  add();
+  return list.filter(statement => codeOf(statement.sql).trim());
 }
 const READS = /^(?:select|from|values|table|describe|desc|show|summarize|pivot|unpivot|pivot_wider|pivot_longer)$/i;
 /**
@@ -575,8 +580,8 @@ export async function withDuckDB(work, { signal, seconds, late } = {}) {
     };
     const read = async (sql, limit) => {
       const all = [];
-      for (const statement of statementsOf(sql)) {
-        const kind = statementKind(statement), result = await readOne(statement, limit, kind);
+      for (const { sql: statement, lines } of statementsOf(sql)) {
+        const kind = statementKind(statement), result = await readOne(lines + statement, limit, kind);
         all.push({ ...result, sql: statement, asked: kind === 'open' ? !isAnswer(result) : kind && result.headers.length });
       }
       if (!all.length) return { headers: [], rows: [], more: false, results: [] };

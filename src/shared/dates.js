@@ -5,10 +5,28 @@ const DAY = 86400;
 const FIRST = 61, LAST = 2958465; // 1900-03-01 and 9999-12-31, counted as Excel does. It counts earlier days differently
 const MONTHS = new Map('january february march april may june july august september october november december'.split(' ')
   .flatMap((name, i) => [name, name.slice(0, 3), ...name === 'september' ? ['sept'] : []].map(word => [word, i + 1])));
+// German, Danish, Norwegian, Swedish, Dutch, French, Italian, Spanish, Portuguese and Polish, one text for each month, without the
+// marks on the letters.
+const LOCAL_MONTHS = new Map([
+  'januar januari janner janvier janv jan gennaio gen enero ene janeiro stycznia styczen sty', 'februar februari feber fevrier fevr fev febbraio febrero fevereiro lutego luty lut',
+  'marz mrz mars marts maart mrt marzo marco marca marzec', 'april avril avr aprile abril abr kwietnia kwiecien kwi', 'mai maj mei maggio mag mayo maio maja',
+  'juni juin giugno giu junio junho czerwca czerwiec cze', 'juli juillet juil luglio lug julio julho lipca lipiec lip', 'augusti augustus aout agosto ago sierpnia sierpien sie',
+  'septembre settembre sett set septiembre setiembre setembro wrzesnia wrzesien wrz', 'oktober okt octobre ottobre ott octubre outubro out pazdziernika pazdziernik paz',
+  'novembre noviembre novembro listopada listopad lis', 'dezember dez decembre dicembre dic diciembre dezembro desember des grudnia grudzien gru',
+].flatMap((names, i) => names.split(' ').map(name => [name, i + 1])));
+const WEEKDAYS = new Set(`mon monday tue tues tuesday wed weds wednesday thu thur thurs thursday fri friday sat saturday sun sunday
+  mo di mi do fr sa so die mit don fre sam son montag dienstag mittwoch donnerstag freitag samstag sonnabend sonntag
+  lun mar mer jeu ven dim lundi mardi mercredi jeudi vendredi samedi dimanche mie jue vie sab dom lunes martes miercoles jueves viernes sabado domingo
+  gio lunedi martedi mercoledi giovedi venerdi sabato domenica seg ter qua qui sex segunda terca quarta quinta sexta
+  ma wo vr za zo maandag dinsdag woensdag donderdag vrijdag zaterdag zondag man tir tis ons tor lor mandag tirsdag tisdag onsdag torsdag fredag lordag sondag
+  pon wt sr czw pt sob nd niedz poniedzialek wtorek sroda czwartek piatek sobota niedziela`.split(/\s+/));
+// Without the marks: marz for März.
+const plainName = name => name.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('ø', 'o').replaceAll('ł', 'l');
 
-const CLOCK = '(?:[T, ]+(\\d{1,2}:\\d\\d.*))?$', WEEKDAY = '^((?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?,? )?';
+const CLOCK = '(?:[T, ]+(\\d{1,2}:\\d\\d.*))?$', WEEKDAY = '^(?:([\\p{L}\\p{M}]{2,12})(?:-feira)?\\.?,? )?', NAME = '(\\p{L}[\\p{L}\\p{M}]{2,13})\\.?';
 const YEAR_FIRST = new RegExp('^(\\d{4})([-/])(\\d{1,2})\\2(\\d{1,2})' + CLOCK), IN_DIGITS = new RegExp('^(\\d{1,2})([-/.])(\\d{1,2})\\2(\\d{4}|\\d\\d)' + CLOCK);
-const DAY_NAMED = new RegExp(WEEKDAY + '(\\d{1,2})([ -])([a-z]{3,9})\\.?[ -](\\d{4})' + CLOCK, 'i'), MONTH_NAMED = new RegExp(WEEKDAY + '([a-z]{3,9})\\.? (\\d{1,2})(,?) (\\d{4})' + CLOCK, 'i');
+// 5 March 2024, 5-Mar-2024, 5. Juni 2024, 1er mars 2024, 3 de enero de 2024.
+const DAY_NAMED = new RegExp(WEEKDAY + '(\\d{1,2})(-|\\. ?|(?:er|\\.?[ºª°])? (?:de )?)' + NAME + '[ -](?:del? )?(\\d{4})' + CLOCK, 'iu'), MONTH_NAMED = new RegExp(WEEKDAY + NAME + ' (\\d{1,2})(,?) (\\d{4})' + CLOCK, 'iu');
 const TIME_OF_DAY = /^(\d{1,2}):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?(\s*[ap]\.?m\.?)?\s*(z|gmt|utc|[+-]\d\d:?\d\d)?$/i;
 // Two digits, or more without a leading zero: 007:30 is a code.
 const LENGTH = /^([-\u2212]?)(\d{1,2}|[1-9]\d{2,4}):([0-5]\d)(?::([0-5]\d)(?:\.(\d+))?)?$/, HALF_DAY = /^(1?\d|2[0-3])(?::([0-5]\d)(?::([0-5]\d)(?:\.(\d+))?)?)?(\s*)([ap])\.?m\.?$/i;
@@ -72,7 +90,8 @@ export function dayOrder(cells, usual = dayComesFirst()) {
 }
 /**
  * Reads a date or a time, or returns null: 2024-03-05, 2024-03-05T09:30:00Z, 3/5/2024, 05.03.2024 9:30, 5 Mar 2024,
- * March 5, 2024, 9:30, 09:30:15, 30:15, 9:30 PM. `dayFirst` is what dayOrder() gives for the column.
+ * March 5, 2024, 5. Juni 2024, 3 de enero de 2024, 9:30, 09:30:15, 30:15, 9:30 PM. `dayFirst` is what dayOrder() gives for
+ * the column.
  *   kind      'date', also with a time, or 'time'
  *   number    days as Excel counts them. Times with a zone are in UTC
  *   iso       2024-03-05, 2024-03-05 09:30:00 or 09:30:00
@@ -99,15 +118,20 @@ export function readMoment(input, dayFirst = null) {
     return moment(year, month, day, time, ['yyyy', digits('m', month), digits('d', day)].join(between), text[text.length - (time ?? '').length - 1] === 'T' ? '"T"' : ' ');
   }
   if ((match = IN_DIGITS.exec(text))) return dayFirst === null || !isUsual(match) ? null : inDigits(match, dayFirst);
-  // The names of the months stay English in every Excel. A name of a day can be wrong, so such a cell is not rewritten.
-  const named = (word, format) => ({ month: MONTHS.get(word.toLowerCase()), format: '[$-409]' + format.replace('MONTH', word.length > 4 ? 'mmmm' : 'mmm') });
+  // The names of the months stay English in every Excel. A name of a day can be wrong, so such a cell is not rewritten, and
+  // neither are names in other languages. In front of the day only their long names count: "Set 5 2024" is no date.
+  const named = (weekday, word, format, shortest) => {
+    if (weekday && !WEEKDAYS.has(plainName(weekday))) return {};
+    const month = MONTHS.get(word.toLowerCase()), isPlain = month && !weekday;
+    return { month: month ?? (word.length >= shortest ? LOCAL_MONTHS.get(plainName(word)) : undefined), format: isPlain && format ? '[$-409]' + format.replace('MONTH', word.length > 4 ? 'mmmm' : 'mmm') : '' };
+  };
   if ((match = DAY_NAMED.exec(text))) {
-    const [, weekday, day, sign, word, year, time] = match, { month, format } = named(word, [digits('d', day), 'MONTH', 'yyyy'].join(sign));
-    return month ? moment(year, month, day, time, weekday ? '' : format) : null;
+    const [, weekday, day, sign, word, year, time] = match, { month, format } = named(weekday, word, /^[ -]$/.test(sign) && [digits('d', day), 'MONTH', 'yyyy'].join(sign), 3);
+    return month ? moment(year, month, day, time, format) : null;
   }
   if ((match = MONTH_NAMED.exec(text))) {
-    const [, weekday, word, day, comma, year, time] = match, { month, format } = named(word, `MONTH ${digits('d', day)}${comma} yyyy`);
-    return month ? moment(year, month, day, time, weekday ? '' : format) : null;
+    const [, weekday, word, day, comma, year, time] = match, { month, format } = named(weekday, word, `MONTH ${digits('d', day)}${comma} yyyy`, 4);
+    return month ? moment(year, month, day, time, format) : null;
   }
   return null;
 }

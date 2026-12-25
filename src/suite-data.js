@@ -1,7 +1,7 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
 import { drawChart as paintChart } from './shared/charts.js';
-import { asKind, columnName as colLetter, createCalculator, ERROR_NOTES, fitNumber, keepUsed, moveReferences, numberIn, removing, reordering, showValue, sortNumbers, takeFormulas } from './shared/formulas.js';
+import { asKind, columnName as colLetter, createCalculator, ERROR_NOTES, fitNumber, keepUsed, moveReferences, numberIn, readFormula, removing, reordering, showValue, sortNumbers, takeFormulas } from './shared/formulas.js';
 import { isInDigits } from './shared/dates.js';
 import { readDelimited, readSeparated, withoutOuterBlanks, writeDelimited } from './shared/delimited.js';
 import { loadProblem, pageBuild } from './shared/loading.js';
@@ -215,7 +215,8 @@ export function mountDataStudio(host) {
   const links = fileLinks(), offer = fileOffer(links, $('[data-export-links]'), $('[data-export-result]'));
   // The sheets, their headers and their rows are replaced and never changed in place, so that Undo can keep them as they were.
   // A row can end before the last column. The cells that it lacks are empty, and a sheet with one cell far to the right stays small.
-  // A sheet from a file with decimal commas has `marks`, see decimalMarks().
+  // A sheet from a file with decimal commas has `marks`, see decimalMarks(). One from an Excel file can have `formats`, the
+  // number formats of its formulas, see takeFormulas(). They move with the cells.
   let sheets = [{ name: 'Sheet1', headers: ['Column A'], rows: [['']] }];
   let activeSheet = 0;
   let headers = sheets[0].headers;
@@ -316,12 +317,14 @@ export function mountDataStudio(host) {
   };
 
   // ---- Calculating. Every list of rows has its own calculator, so results never belong to other rows.
-  const calculatorOf = ({ headers: names, rows: list, marks = '' }) => {
-    if (!calculators.has(list)) calculators.set(list, createCalculator(list, names.length, marks));
+  const calculatorOf = ({ headers: names, rows: list, marks = '', formats }) => {
+    if (!calculators.has(list)) calculators.set(list, createCalculator(list, names.length, marks, formats));
     return calculators.get(list);
   };
   const marksHere = () => sheets[activeSheet]?.marks || '';
-  const openTable = () => ({ headers, rows, marks: marksHere() });
+  const formatsHere = () => sheets[activeSheet]?.formats;
+  const setFormats = formats => { if (formats !== formatsHere()) sheets = sheets.with(activeSheet, { ...sheets[activeSheet], formats }); };
+  const openTable = () => ({ headers, rows, marks: marksHere(), formats: formatsHere() });
   const calc = () => calculatorOf(openTable());
   const rawAt = (r, c) => String(rows[r]?.[c] ?? '');
   // The cells as texts for other programs, or as they are `shown` here.
@@ -345,8 +348,8 @@ export function mountDataStudio(host) {
       if (!own.isFormula(r, c)) return text;
       const value = own.value(r, c), result = typeof value === 'number' ? value : value.kind === 'time' && value.number < 0 ? value.number : value.iso && isInDigits(value.text) ? value.iso : showValue(value);
       if (result === '#CYCLE!') return text;
-      const formula = own.countsCodes(r, c) ? null : excelFormula(text);
-      return formula ? { formula, result } : result;
+      const formula = own.countsCodes(r, c) ? null : excelFormula(text), format = typeof result === 'number' && sheet.formats?.[r]?.[c];
+      return formula || format ? { formula, result, format } : result;
     }));
   };
   // Every column of a table through all changes of its name and its place, and the column that the user chose in each list of
@@ -789,8 +792,11 @@ export function mountDataStudio(host) {
   const storeCell = (r, c, text) => {
     const own = calc(), at = { ...place(), r, c }, name = colLetter(c) + (r + 1);
     calculators.delete(rows);
+    // As in Excel, another formula keeps the number format of the cell. Any other text ends it.
+    const list = formatsHere(), line = list?.[r];
+    if (line?.[c] && !(own.isFormula(r, c) && readFormula(text))) { const { [c]: _, ...others } = line; setFormats(list.with(r, others)); }
     rows = rows.with(r, Array.from({ length: Math.max(rows[r].length, c + 1) }, (_, i) => i === c ? text : rows[r][i] ?? ''));
-    own.edited(rows, r, c);
+    own.edited(rows, r, c, formatsHere());
     calculators.set(rows, own);
     commit('Edit ' + name, at, { still: true, after: at });
     refreshCells();
@@ -1006,6 +1012,8 @@ export function mountDataStudio(host) {
     order.forEach((from, to) => { places[from] = to; });
     const removed = places.flatMap((to, from) => to < 0 ? [from] : []);
     rows = order.map(from => rows[from]).map(follow({ rows: removed.length ? removing(removed) : reordering(order) }));
+    const formats = formatsHere();
+    if (formats) setFormats(order.map(from => formats[from]));
     viewRows &&= viewRows.map(r => places[r]).filter(r => r >= 0).sort((a, b) => a - b);
     if (viewRows?.length) sel.r = viewRows[clampN(selected, 0, viewRows.length - 1)];
   };
@@ -1013,6 +1021,8 @@ export function mountDataStudio(host) {
     const stays = new Set(kept), removed = headers.map((_, c) => c).filter(c => !stays.has(c));
     changeHeaders(kept.map(c => headers[c]), kept);
     rows = rows.map(row => row.filter((_, c) => stays.has(c))).map(follow({ columns: removing(removed) }));
+    const formats = formatsHere();
+    if (formats) { const places = new Map(kept.map((from, to) => [String(from), to])); setFormats(formats.map(line => line && Object.fromEntries(Object.entries(line).filter(([c]) => places.has(c)).map(([c, format]) => [places.get(c), format])))); }
     sortState = kept.includes(sortState?.c) ? { ...sortState, c: kept.indexOf(sortState.c) } : null;
   };
   const sortByCol = (c, dir) => edit('Sort', () => {
@@ -1100,7 +1110,7 @@ export function mountDataStudio(host) {
     const trimmed = rows.map(row => row.some(v => String(v ?? '').trim() !== v) ? row.map(v => String(v ?? '').trim()) : row);
     if (trimmed.some((row, r) => row !== rows[r])) rows = trimmed;
     const wanted = rows.map((_, r) => r).filter(r => rows[r].some(v => v !== '')), stay = [];
-    if (!wanted.length) [headers, rows, viewRows, sortState] = [['Column A'], [['']], null, null];
+    if (!wanted.length) { [headers, rows, viewRows, sortState] = [['Column A'], [['']], null, null]; setFormats(); }
     else {
       const used = usedColumns(), wantedColumns = headers.map((_, c) => c).filter(c => used.has(c));
       const columns = wantedColumns.length < headers.length ? keepUsed(rows, wantedColumns, { columns: headers.length }) : wantedColumns, order = wanted.length < rows.length ? keepUsed(rows, wanted) : wanted;
@@ -1142,6 +1152,7 @@ export function mountDataStudio(host) {
   // Puts another table in the place of the open sheet.
   const replaceTable = (label, table, message) => edit(label, () => {
     ({ headers, rows } = table);
+    setFormats();
     viewRows = null;
     sortState = null;
     return message;
@@ -1395,11 +1406,11 @@ export function mountDataStudio(host) {
   };
   $('[data-export-name]').addEventListener('input', checkOffer);
   host.querySelectorAll('[data-export]').forEach(btn => btn.addEventListener('click', () => doExport(btn.dataset.export)));
-  const whole = ({ name, headers: names, rows: data, marks }) => {
+  const whole = ({ name, headers: names, rows: data, marks, formats }) => {
     // Earlier versions kept the empty cells at the end of each row.
     const ended = row => row.length > MANY && !row.at(-1) ? row.slice(0, row.findLastIndex(cell => cell !== '' && cell !== null) + 1) : row;
     const text = row => row.length <= names.length && row.every(cell => typeof cell === 'string') ? row : Array.from(row.slice(0, names.length), cell => String(cell ?? ''));
-    return { name, ...marks && { marks: String(marks) }, headers: names.map(header => String(header ?? '')), rows: data.map(row => text(ended(row))) };
+    return { name, ...marks && { marks: String(marks) }, ...Array.isArray(formats) && { formats }, headers: names.map(header => String(header ?? '')), rows: data.map(row => text(ended(row))) };
   };
   // What was typed and chosen beside the grid belongs to the workbook that was there.
   const clearOptions = () => {
@@ -1478,7 +1489,7 @@ export function mountDataStudio(host) {
       const unknown = new Set(formulas.filter(({ r, computed }) => r === above && !computed).map(({ c }) => c)); // in the header
       fixed += taken.fixed;
       uncomputed += taken.empty;
-      return { ...sheet, headers: sheet.headers.map((text, c) => unknown.has(c) ? '' : text), rows: taken.rows };
+      return { ...sheet, headers: sheet.headers.map((text, c) => unknown.has(c) ? '' : text), rows: taken.rows, formats: taken.formats };
     });
     addSheets(list, `Loaded ${file.name} — ${list.length} sheet${list.length === 1 ? '' : 's'}.` +
       (fixed ? ` ${countOf(fixed, 'formula')} became ${fixed === 1 ? 'a fixed value' : 'fixed values'}, because Data Studio cannot calculate ${fixed === 1 ? 'it' : 'them'} like the file.` : '') +
@@ -1619,7 +1630,7 @@ export function mountDataStudio(host) {
   });
   onEnter($('[data-sheet-name]'), () => $('[data-sheet-rename]').click());
   onEnter($('[data-filter-text]'), () => $('[data-filter]').click());
-  onEnter([$('[data-find-text]'), $('[data-replace-text]')], () => $('[data-replace-all]').click());
+  onEnter($('[data-replace-text]'), () => $('[data-replace-all]').click()); // in the field Find, Enter would delete every hit
   onEnter($('[data-chart-title]'), () => $('[data-chart-draw]').click());
   const setDataTool = next => {
     dataTool = next;

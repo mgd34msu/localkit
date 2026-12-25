@@ -649,4 +649,99 @@ export const checks = [
       assert.match(note, /r\.json: This key appears more than once in the same object: \[\]\.a\. Only the last value was kept\./);
     },
   },
+  {
+    tool: 'data-suite',
+    name: 'Enter in the field Find leaves the table as it is, and in Replace it replaces',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open);
+      await studio.load('item,qty\nPencil,10\nBook,20\n');
+      await page.click('[data-data-tool="find"]');
+      await page.fill('[data-find-text]', '0');
+      await page.press('[data-find-text]', 'Enter');
+      assert.deepEqual([await studio.grid(), await page.isDisabled('[data-undo-btn]')], [[['Pencil', '10'], ['Book', '20']], true]);
+      await page.fill('[data-replace-text]', '5');
+      await page.press('[data-replace-text]', 'Enter');
+      assert.deepEqual([await studio.grid(), await studio.status()], [[['Pencil', '15'], ['Book', '25']], 'Replaced 2 occurrences.']);
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'Calculated cells of an Excel file keep their number format when rows and columns move, after Undo, after a reload and in the next Excel file, and an empty result is no missing one',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open), book = new ExcelJS.Workbook(), sheet = book.addWorksheet('Order');
+      sheet.addRow(['Item', 'Note', 'Price', 'Total', 'Share', 'Hint']);
+      for (const [r, item, price] of [[2, 'c', 1.5], [3, 'a', 1200], [4, 'b', 20]]) {
+        sheet.addRow([item, 'n' + r, price, { formula: `C${r}*3`, result: price * 3 }, { formula: `C${r}/100`, result: price / 100 }, { formula: `IF(C${r}>5,"","small")`, result: price > 5 ? '' : 'small' }]);
+        sheet.getCell('C' + r).numFmt = '$#,##0.00';
+        sheet.getCell('D' + r).numFmt = r === 4 ? '0.00' : '$#,##0.00';
+        sheet.getCell('E' + r).numFmt = '0.0%';
+      }
+      await upload(page, 'order.xlsx', await book.xlsx.writeBuffer());
+      await says(page, 'Loaded order.xlsx');
+      assert.equal(await studio.status(), 'Loaded order.xlsx — 1 sheet. 3 formulas became fixed values, because Data Studio cannot calculate them like the file.');
+      const c = ['c', 'n2', '$1.50', '$4.50', '1.5%', 'small'], a = ['a', 'n3', '$1,200.00', '$3,600.00', '1200.0%', ''], b = ['b', 'n4', '$20.00', '60.00', '20.0%', ''];
+      assert.deepEqual(await studio.grid(), [c, a, b]);
+      await page.click('[data-sort-head="0"]');
+      assert.deepEqual(await studio.grid(), [a, b, c]);
+      await studio.cell('B1').click();
+      await studio.menu('del-col');
+      const without = (row) => row.filter((_, i) => i !== 1);
+      assert.deepEqual(await studio.grid(), [a, b, c].map(without));
+      const own = await workbook(await studio.bytes('xlsx'));
+      assert.deepEqual(['C2', 'C3', 'C4', 'D4'].map((name) => [own.getCell(name).formula, own.getCell(name).result, own.getCell(name).numFmt]), [['B2*3', 3600, '$#,##0.00'], ['B3*3', 60, '0.00'], ['B4*3', 4.5, '$#,##0.00'], ['B4/100', .015, '0.0%']]);
+      // Files for programs hold the plain number, and a table to look at shows the cells.
+      assert.deepEqual(JSON.parse(await studio.text('json')).map(({ Total, Share }) => [Total, Share]), [[3600, 12], [60, .2], [4.5, .015]]);
+      assert.match(await studio.text('md'), /\| c \| \$1\.50 \| \$4\.50 \| 1\.5% \| small \|/);
+      // Another formula keeps the format, and a cell that was emptied has none any more.
+      assert.equal(await studio.formula('C1', '=B1*2'), '$2,400.00');
+      await studio.type('C2', '7');
+      assert.equal(await studio.formula('C2', '=B2*2'), '40');
+      for (let i = 0; i < 5; i++) await page.click('[data-undo-btn]');
+      assert.deepEqual(await studio.grid(), [c, a, b]);
+      await page.click('[data-redo-btn]');
+      const sorted = await studio.grid();
+      assert.deepEqual(sorted, [a, b, c]);
+      await page.waitForFunction(() => /\$#,##0\.00/.test(localStorage['localkit:autosave-data'] ?? ''), null, { timeout: 30000 });
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector('[data-cell-r="0"][data-cell-c="0"]')?.value === 'a', null, { timeout: 30000 });
+      assert.deepEqual(await studio.grid(), sorted);
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'Dates with German names of months are sorted by date',
+    async run({ open }) {
+      const { page, studio, errors } = await enter(open);
+      await studio.load('d,x\n5 Juni 2024,1\n3 März 2024,2\n1 April 2024,3\n24. Dezember 2023,4\n');
+      await page.click('[data-sort-head="0"]');
+      assert.deepEqual((await studio.grid()).map(([date]) => date), ['24. Dezember 2023', '3 März 2024', '1 April 2024', '5 Juni 2024']);
+      assert.match(await studio.stats(), /Dates and times: 4 · 24\. Dezember 2023 to 5 Juni 2024/);
+      assert.deepEqual(errors(), []);
+    },
+  },
+  {
+    tool: 'data-suite',
+    name: 'A mistake in the second statement of a query is named with its line in the whole query',
+    async run({ open }) {
+      const { page, studio } = await enter(open);
+      await studio.load('a,b\n1,2\n');
+      await page.click('[data-data-tool="sql"]');
+      await page.fill('[data-sql]', 'SELECT a\nFROM data;\nSELECT b\nFRM data');
+      await page.click('[data-sql-run]');
+      await says(page, 'SQL failed', 60000);
+      assert.match(await page.locator('[data-sql-out]').textContent(), /LINE 4: FRM data/);
+    },
+  },
+  {
+    tool: 'duckdb-explorer',
+    name: 'A mistake in the second statement is named with its line in the whole query',
+    async run({ open }) {
+      const { runTool } = await open({ plainHttp: true });
+      const files = { name: 'n.csv', mimeType: 'text/csv', buffer: Buffer.from('a\n1\n2\n') };
+      const answer = await runTool('duckdb-explorer', { files, query: 'CREATE TABLE t AS\nSELECT * FROM data;\nSELECT a\nFROM t\nWHER a > 1;' }, { timeout: 60000 }).catch((error) => ({ error: error.message }));
+      assert.match(JSON.stringify(answer), /LINE 5: WHER a > 1/);
+    },
+  },
 ];

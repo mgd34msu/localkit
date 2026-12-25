@@ -5,10 +5,12 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import ExcelJS from 'exceljs';
 import { writeDelimited } from '../../src/shared/delimited.js';
-import { arrowColumns, cellText, loadFiles, stayLocal, valueText } from '../../src/shared/duck-tables.js';
+import { arrowColumns, cellText, loadFiles, statementsOf, stayLocal, valueText } from '../../src/shared/duck-tables.js';
+import { readMoment } from '../../src/shared/dates.js';
 import { createCalculator, keepUsed, takeFormulas } from '../../src/shared/formulas.js';
 import { nameInQuery, sheetColumns, textHint } from '../../src/shared/sheet-sql.js';
 import { columnsWithText, readWorkbook, typedRows, writeWorkbook } from '../../src/shared/sheets.js';
+import { sortedIndexes } from '../../src/shared/tables.js';
 import { processorTime } from './processor-time.mjs';
 
 let made;
@@ -141,4 +143,69 @@ test('The columns with text are those whose empty cells are no null in JSON', ()
     assert.deepEqual(empty, Array.from({ length: 8 }, (_, c) => text[c] ? '' : null), marks);
     assert.deepEqual([text[0], text[1], text[5]], [!marks, false, true]);
   }
+});
+
+test('A formula whose saved result is the empty text is a fixed value, and one without a result is empty', async () => {
+  const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet('S');
+  sheet.addRow(['a', 'b', 'c']);
+  for (let r = 2; r < 5; r++) sheet.addRow([r === 3 ? 3 : null, { formula: `IF(A${r}="","",A${r}*2)`, result: r === 3 ? 6 : '' }, r === 4 ? { formula: 'ROUND(A3,0)' } : 'x']);
+  sheet.getCell('B9').value = { formula: 'IF(A9="","",1)', result: '' }; // below everything that is shown
+  const { sheets: [{ rows, formulas }], uncomputed } = await readWorkbook(await workbook.xlsx.writeBuffer(), { written: true, short: true });
+  assert.deepEqual([uncomputed, formulas.map(({ computed }) => computed)], [1, [true, true, true, false, true]]);
+  const { fixed, empty, rows: taken } = takeFormulas(rows.slice(1).map(row => row.map(String)), formulas, 1);
+  assert.deepEqual([fixed, empty, taken], [4, 1, [['', '', 'x'], ['3', '6', 'x'], ['', '', '']]]);
+  // Nothing of the way through exceljs is left in the cells.
+  assert.deepEqual((await readWorkbook(await workbook.xlsx.writeBuffer())).sheets[0].rows, [['a', 'b', 'c'], ['', '', 'x'], [3, 6, 'x']]);
+});
+test('Dates with the names of months and days in other languages are dates, and other texts are none', () => {
+  const dates = {
+    '2024-06-05': ['5 Juni 2024', '5. Juni 2024', 'Mi, 5. Juni 2024', 'Juni 5, 2024', '5 juin 2024', '5 de junio de 2024', 'mercoledì 5 giugno 2024', '5 czerwca 2024'],
+    '2024-03-01': ['1. März 2024', '1 Mrz. 2024', '1er mars 2024', '1º de março de 2024', '1-mrt-2024', '1 Ma\u0308rz 2024'],
+    '2022-02-07': ['Weds, 7 Feb 2022', 'Wednesday 7 Feb 2022', 'Mo., 7 Feb 2022'],
+    '2024-10-03 14:30:00': ['3 Oktober 2024 14:30', 'Donnerstag, 3. Okt. 2024, 14:30'],
+  };
+  // A name that Excel does not know, and one of a day that may be wrong, stays a text in an Excel file.
+  for (const [iso, texts] of Object.entries(dates)) for (const text of texts) { const { iso: found, format } = readMoment(text); assert.deepEqual([found, format], [iso, null], text); }
+  assert.deepEqual(['5 Mar 2024', '5-Mar-2024', 'March 5, 2024', 'Apr 5 2024'].map(text => readMoment(text).format), ['[$-409]d mmm yyyy', '[$-409]d-mmm-yyyy', '[$-409]mmmm d, yyyy', '[$-409]mmm d yyyy']);
+  for (const text of ['31 Juni 2024', '5 Items 2024', 'Set 5 2024', 'Room 5 Mar 2024', '5 Junior 2024', 'iPhone 12 2024']) assert.equal(readMoment(text), null, text);
+  const sorted = list => sortedIndexes(list, { dayFirst: true }).map(i => list[i]);
+  assert.deepEqual(sorted(['1 April 2024', '3 Juli 2023', '5 Juni 2024', '2 Januar 2024']), ['3 Juli 2023', '2 Januar 2024', '1 April 2024', '5 Juni 2024']);
+  assert.deepEqual(sorted(['Monday, 5 Feb 2024', 'Tue 6 Feb 2023', 'Weds, 7 Feb 2022']), ['Weds, 7 Feb 2022', 'Tue 6 Feb 2023', 'Monday, 5 Feb 2024']);
+});
+test('Formulas of an Excel file keep their number format, on screen and in the next Excel file', async () => {
+  const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet('S'), formats = ['0.00', '$#,##0.00', '0%', '0.0" kg"', 'yyyy-mm-dd', 'General', '#,##0;(#,##0)'];
+  sheet.addRow(['n', ...formats]);
+  const results = r => [1.5 * r, 1785 * r, .19 * r, 3 * r, 45000 + r, 2 * r, -4000 * r];
+  for (let r = 1; r < 4; r++) {
+    sheet.addRow([r, ...results(r).map((result, i) => ({ formula: ['A#*1.5', 'A#*1785', 'A#*0.19', 'A#*3', 'A#+45000', 'A#*2', '-A#*4000'][i].replace('#', r + 1), result }))]);
+    formats.forEach((format, i) => { sheet.getCell(r + 1, i + 2).numFmt = format; });
+  }
+  const { sheets: [{ rows, formulas }] } = await readWorkbook(await workbook.xlsx.writeBuffer(), { written: true, short: true });
+  const taken = takeFormulas(rows.slice(1).map(row => row.map(String)), formulas, 1), own = createCalculator(taken.rows, 8, '', taken.formats);
+  const line = r => Array.from({ length: 8 }, (_, c) => own.shown(r, c));
+  // A calculated number is no date here, so that one is a fixed value.
+  assert.deepEqual([taken.fixed, line(0), line(2)], [3, ['1', '1.50', '$1,785.00', '19%', '3', '2023-03-16', '2', '(4,000)'], ['3', '4.50', '$5,355.00', '57%', '9', '2023-03-18', '6', '(12,000)']]);
+  assert.deepEqual([own.exact(2, 2), own.value(2, 2)], ['5355', 5355]);
+  assert.ok(taken.formats[0] === taken.formats[2]);
+  // Digits that the format hides are shown, as in cells that hold a number.
+  const edited = taken.rows.with(0, taken.rows[0].with(0, '1.003'));
+  own.edited(edited, 0, 0, taken.formats);
+  assert.deepEqual([own.shown(0, 1), own.shown(0, 3), own.shown(1, 1)], ['1.5045', '19.057%', '3.00']);
+  // The same without formats, and with a result that is no number.
+  assert.equal(createCalculator(taken.rows, 8).shown(2, 2), '5355');
+  assert.equal(createCalculator([['x', '=A1*2', '=1/0']], 3, '', [{ 1: '0.00', 2: '0.00' }]).shown(0, 1), '#VALUE!');
+  const again = new ExcelJS.Workbook();
+  await again.xlsx.load(await writeWorkbook([{ name: 'S', headers: ['a', 'b', 'c'], rows: [['1', { formula: 'A2*1.005', result: 1.005, format: '$#,##0.00' }, { formula: null, result: 2.5, format: '0.0" kg"' }]] }]));
+  assert.deepEqual(['B2', 'C2'].map(name => [again.worksheets[0].getCell(name).value, again.worksheets[0].getCell(name).numFmt]), [[{ formula: 'A2*1.005', result: 1.005 }, '$#,##0.00'], [2.5, '0.0" kg"']]);
+});
+test('A mistake in one of several statements is named with its line in the whole query', async () => {
+  const connection = (await duckDB()).connect();
+  const failed = sql => {
+    try { for (const { sql: statement, lines } of statementsOf(sql)) connection.query(lines + statement); return ''; } catch (error) { return /LINE \d+: .*/.exec(error.message)?.[0]; }
+  };
+  assert.equal(failed('CREATE TABLE t AS\nSELECT 1 AS a;\nSELECT a\nFROM t\nWHER a > 1;'), 'LINE 5: WHER a > 1');
+  assert.equal(failed("SELECT ';\n;' AS a; -- one;\n/* two;\n*/ SELECT b\r\nFRM t"), 'LINE 5: FRM t');
+  assert.equal(failed('SELECT 1;\n\n;SELECT nothing'), 'LINE 3: SELECT nothing');
+  assert.deepEqual(statementsOf('SELECT 1;\n SELECT 2; ;'), [{ sql: 'SELECT 1', lines: '' }, { sql: '\n SELECT 2', lines: '' }]);
+  connection.close();
 });

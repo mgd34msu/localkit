@@ -78,6 +78,9 @@ export function shownNumber(value, format) {
   return value;
 }
 
+// The format of a cell when it is one for numbers, else ''. Dates and times have their own form here.
+const numberFormat = format => !format || format === '@' || /^general$/i.test(format) || /[ymdhs]/i.test(formatLetters(format)) ? '' : format;
+
 const lineBreaks = text => text.replaceAll('\r\n', '\n');
 function plainValue(value, format, base) {
   // exceljs reads a number cell without digits as NaN.
@@ -112,7 +115,13 @@ function countUncomputed(xml) {
   for (const [, attributes, value] of xml.matchAll(FORMULA_ONLY)) if (!value || !/\st\s*=\s*["']str["']/.test(attributes)) count++;
   return count;
 }
-async function cleanWorkbook(bytes, { ZipReader, ZipWriter, BlobReader, BlobWriter, TextReader, TextWriter, Uint8ArrayReader, Uint8ArrayWriter }) {
+// exceljs gives nothing for both, so the result "" of a formula gets a text of its own on the way through it.
+const EMPTY_RESULT = '\ue000empty\ue000';
+const markEmpty = xml => xml.replace(FORMULA_ONLY, (cell, attributes, value) => {
+  const [, name] = /^<((?:\w+:)?v)\b[^<>]*(?:\/>|><)/.exec(value ?? '') ?? [];
+  return name && /\st\s*=\s*["']str["']/.test(attributes) ? cell.replace(value, `<${name}>${EMPTY_RESULT}</${name}>`) : cell;
+});
+async function cleanWorkbook(bytes, written, { ZipReader, ZipWriter, BlobReader, BlobWriter, TextReader, TextWriter, Uint8ArrayReader, Uint8ArrayWriter }) {
   // Tolerant, because exceljs also reads files with names such as /xl/workbook.xml and ../note.txt.
   const reader = new ZipReader(new Uint8ArrayReader(bytes), { strictness: 'tolerant' }), changed = new Map();
   let uncomputed = 0;
@@ -120,7 +129,7 @@ async function cleanWorkbook(bytes, { ZipReader, ZipWriter, BlobReader, BlobWrit
     // Of several entries with the same name exceljs uses the last one, and ZipWriter accepts only one.
     const entries = [...new Map((await reader.getEntries()).map(entry => [entry.filename, entry])).values()];
     for (const entry of entries) if (/^\/*xl\/worksheets\/[^/]+\.xml$/i.test(entry.filename)) {
-      const xml = await entry.getData(new TextWriter()), clean = cleanSheet(xml);
+      const xml = await entry.getData(new TextWriter()), clean = cleanSheet(written ? markEmpty(xml) : xml);
       uncomputed += countUncomputed(xml);
       if (clean !== xml) changed.set(entry.filename, clean);
     }
@@ -160,12 +169,13 @@ function sheetRows(sheet, base, { written, short }) {
     const cells = [];
     row.eachCell(cell => {
       if (cell.type === MERGED) return;
-      const isFormula = cell.type === FORMULA, plain = plainValue(isFormula ? cell.result : cell.value, cell.numFmt, base);
+      const isFormula = cell.type === FORMULA, isEmpty = isFormula && cell.result === EMPTY_RESULT;
+      const plain = isEmpty ? '' : plainValue(isFormula ? cell.result : cell.value, cell.numFmt, base);
       let value = written && typeof plain === 'number' ? shownNumber(plain, cell.numFmt) : plain;
       if (written && isFormula) {
-        const text = formulaText(cell);
-        formulas.push({ r: row.number - 1, c: cell.col - 1, text, computed: plain !== '' });
-        if (plain === '') value = text;
+        const text = formulaText(cell), format = numberFormat(cell.numFmt), computed = plain !== '' || isEmpty;
+        formulas.push({ r: row.number - 1, c: cell.col - 1, text, computed, ...format && { format } });
+        if (!computed) value = text;
       }
       if (value === '') return;
       while (cells.length < cell.col - 1) cells.push('');
@@ -196,8 +206,9 @@ function sheetRows(sheet, base, { written, short }) {
 //   merged cells      the value in the first cell, '' in the others
 //   links, rich text, errors   the text that is shown, such as #N/A
 // With `written` numbers are texts where their format shows more than digits: 12%, $1,200.50, (50.00), 1.50. Then each
-// sheet also has `formulas`: { r, c, text, computed } with the place in `rows`, the formula as it is in the file, or '',
-// and whether its result was saved. In `rows` a formula without a result stands for itself. See takeFormulas().
+// sheet also has `formulas`: { r, c, text, computed, format } with the place in `rows`, the formula as it is in the file, or '',
+// whether its result was saved, which can be the empty text, and its number format if it has one. In `rows` a formula without
+// a result stands for itself. See takeFormulas().
 // Throws an error that can be shown to the user when the file is not a readable .xlsx workbook.
 export async function readWorkbook(input, { written = false, short = false } = {}) {
   const source = input instanceof Uint8Array ? input : new Uint8Array(input), kind = workbookKind(source);
@@ -207,7 +218,7 @@ export async function readWorkbook(input, { written = false, short = false } = {
   const workbook = new ExcelJS.Workbook();
   let uncomputed;
   try {
-    const clean = await cleanWorkbook(source, zip);
+    const clean = await cleanWorkbook(source, written, zip);
     uncomputed = clean.uncomputed;
     // Drawings, tables and rules hold no cell values, and exceljs stops at some of them.
     await workbook.xlsx.load(clean.bytes, { ignoreNodes: ['drawing', 'picture', 'tableParts', 'dataValidations', 'conditionalFormatting', 'extLst', 'autoFilter'] });
@@ -352,8 +363,9 @@ export function sheetNames(names) {
 const escapeText = text => text.replace(/_(?=x[\dA-Fa-f]{4}_)/g, '_x005F_');
 // Writes an .xlsx file and returns its bytes. Each sheet is { name, headers, rows, marks }. Headers stay text. A cell of a
 // row is text, which becomes a number, date, time, true, false or error where it says one, a value of such a type, or
-// { formula, result } with a formula from excelFormula() and a number or text as its result. `marks` is what decimalMarks()
-// gives for the sheet, if it comes from a file that has them.
+// { formula, result, format } with a formula from excelFormula() and a number or text as its result. A number can have a
+// number format, also without a formula. `marks` is what decimalMarks() gives for the sheet, if it comes from a file that
+// has them.
 export async function writeWorkbook(sheets) {
   // Reading also needs zip.js. It is loaded here too, so that a workbook can be opened after an export without a connection.
   const [{ default: ExcelJS }] = await Promise.all([import('exceljs'), import('@zip.js/zip.js').catch(() => {})]);
@@ -367,7 +379,8 @@ export async function writeWorkbook(sheets) {
       if (value.length > 32767) throw new Error(`Row ${row} of sheet ${title} has a cell with ${value.length.toLocaleString('en')} characters. An Excel cell holds 32,767.`);
       return escapeText(value);
     };
-    const shown = cell => { const value = cell?.formula ? cell.result : cell; return typeof value === 'string' ? value : ''; };
+    const contentOf = cell => cell?.formula || cell?.format ? cell.result : cell;
+    const shown = cell => { const value = contentOf(cell); return typeof value === 'string' ? value : ''; };
     // Whether 1,250 is 1250 or 1.25, and 3/5/2024 in March or in May, depends on the other cells of the column.
     const amounts = [], orders = [], columnOf = i => rows.map(row => shown(row[i]));
     for (const row of rows) for (let i = 0; i < Math.min(row.length, headers.length); i++) {
@@ -380,9 +393,9 @@ export async function writeWorkbook(sheets) {
       const formats = [];
       const values = Array.from({ length: Math.min(row.length, headers.length) }, (_, i) => {
         const cell = row[i];
-        const content = cell?.formula ? cell.result : cell;
+        const content = contentOf(cell);
         const read = text => { const found = excelCell(withPoint(text, marks), amounts[i]?.[r], orders[i]); return typeof found[0] === 'string' ? [text] : found; };
-        const [value, format] = typeof content === 'string' ? read(content) : typeof content === 'number' ? [content, excelCell(String(content))[1]] : [content ?? null];
+        const [value, format] = typeof content === 'string' ? read(content) : typeof content === 'number' ? [content, cell?.format || excelCell(String(content))[1]] : [content ?? null];
         if (format) formats.push([i + 1, format]);
         const plain = typeof value === 'string' ? text(value, r + 2) : value;
         return cell?.formula ? { formula: cell.formula, result: plain ?? undefined } : plain;
