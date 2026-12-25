@@ -2,14 +2,24 @@
 // Each finder returns [{ index, text }] in order. They run in one pass, so a log of several MB stays fast. No page access.
 import { UNSPACED } from './words.js';
 
+const OCTET = '(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)';
+export const IPV4 = `(?:${OCTET}\\.){3}${OCTET}`;
+export const IPV4_ONLY = new RegExp(`^${IPV4}$`);
+
 // ---- Numbers ----
 
+// In numbers with groups of three, the first group has no zero in front, and no digit with the same sign stands before it: 001,002,003 and 5,1,234 are
+// rows of numbers. A row that does not fit is cut at its signs, never between two digits.
+const FRACTION_DIGITS = String.raw`(?:\.\d+(?!\.?\d))?`;
 const NUMBER = [
-  String.raw`(?<!\d,)\d{1,2}(?:,\d{2})+,\d{3}(?!,?\d)(?:\.\d+)?(?!\.\d)`, // 12,34,567 as written in India
-  String.raw`\d{1,3}(?:[\u00a0\u2009\u202f]\d{3})+(?![\u00a0\u2009\u202f]?\d)(?:[.,]\d+)?(?![.,]\d)`, // 1 234 567,89 with fixed spaces
-  String.raw`\d{1,3}(?:([,'’])\d{3})(?:\1\d{3})*(?!\1?\d)(?:\.\d+)?(?!\.\d)`, // 1,234,567.89
-  String.raw`\d{1,3}(?:\.\d{3}){2}(?!\.?\d)(?:,\d+)?`, // 1.234.567,89
+  String.raw`(?<!\d,)[1-9]\d?(?:,\d{2})+,\d{3}(?!,?\d)${FRACTION_DIGITS}`, // 12,34,567 as written in India
+  String.raw`(?<!\d[\u00a0\u2009\u202f])[1-9]\d{0,2}(?:[\u00a0\u2009\u202f]\d{3})+(?![\u00a0\u2009\u202f]?\d)(?:[.,]\d+(?![.,]?\d))?`, // 1 234 567,89 with fixed spaces
+  String.raw`(?<!\d,)[1-9]\d{0,2}(?:,\d{3})+(?!,?\d)${FRACTION_DIGITS}`, // 1,234,567.89
+  String.raw`(?<!\d['’])[1-9]\d{0,2}(?:(['’])\d{3})(?:\1\d{3})*(?!\1?\d)${FRACTION_DIGITS}`, // 1'234'567.89
+  String.raw`(?<![\p{L}\p{N}_])[1-9]\d{0,2}(?:_\d{3})+(?!_?\d)${FRACTION_DIGITS}`, // 1_234_567 as programs write it
+  String.raw`(?<!\d\.)(?!${IPV4}(?!\.?\d))[1-9]\d{0,2}(?:\.\d{3}){2,}(?!\.?\d)(?:,\d+(?!,?\d))?`, // 1.234.567,89, and no address such as 192.168.100.200
   String.raw`(?<![\d.,])[1-9]\d{0,2}\.\d{3},\d{2}(?![.,]?\d)`, // 1.234,56
+  String.raw`(?<![\d.,])0,\d{3}(?![.,]?\d)`, // 0,125 is a decimal number in German, for example
   String.raw`(?<!\d\.)\d+(?:\.\d+(?!\.?\d))?(?:e[+-]?\d+(?![\p{L}\d]))?`, // 12, 3.14, 6.02e23, and each part of 1.2.3
   String.raw`(?<![\p{L}\p{N}])\.\d+`, // .25
   String.raw`\d+`,
@@ -25,10 +35,16 @@ export const findNumbers = text => Array.from(text.matchAll(number), ({ 0: value
 
 // ---- IP addresses ----
 
-const OCTET = '(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)';
-export const IPV4 = `(?:${OCTET}\\.){3}${OCTET}`;
-export const IPV4_ONLY = new RegExp(`^${IPV4}$`);
-const ipv4 = new RegExp(`(?<![\\w]|\\d\\.)${IPV4}(?!\\w|\\.\\d)`, 'g');
+const ipv4 = new RegExp(`(?<![\\w]|\\d\\.)${IPV4}(?:(?=\\.([1-9]\\d{0,4})(?!\\w|\\.\\d))|(?!\\w|\\.\\d))`, 'g');
+// tcpdump and the netstat of macOS write a port behind a full stop: 10.0.0.1.51234 > 10.0.0.2.443. A number above 255 can only be one. A smaller one
+// may be part of a version such as 1.2.3.4.5, unless an arrow or an address with a sure port stands beside it, or the address is that of a home network.
+const surePort = new RegExp(`(?<![\\w.])${IPV4}\\.(?!(?:1?\\d?\\d|2[0-4]\\d|25[0-5])(?!\\d))\\d{3,5}(?!\\w|\\.\\d)`), versionWord = /\b(?:v|ver|version|release|build)\.?[ :=]*$/i;
+function isPort(text, start, end, port) {
+  if (port > 65535) return false;
+  const before = text.slice(Math.max(0, start - 200), start).replace(/^[^]*\n/, ''), after = text.slice(end, end + 200).split('\n', 1)[0];
+  if (versionWord.test(before)) return false;
+  return port > 255 || /^(?:192\.168\.|127\.0\.0\.1$)/.test(text.slice(start, end)) || /[<>] ?$/.test(before) || /^\.\d+ ?[<>]/.test(after) || surePort.test(before) || surePort.test(after.slice(1 + String(port).length));
+}
 export function isIPv6(value) {
   const parts = value.split('::');
   if (parts.length > 2) return false;
@@ -55,7 +71,9 @@ export function findIPs(text) {
       // "addr:fe80::1": skip a label in front of the address.
       if (/\w/.test(text[index - 1] ?? '')) start = value[colon + 1] === ':' ? end : colon + 1;
       while (value[end - 1] === '.' || value[end - 1] === ':' && value[end - 2] !== ':') end--;
-      const address = value.slice(start, end);
+      let address = value.slice(start, end);
+      // fe80::1.5353 as tcpdump writes a port
+      if (address.includes('.') && !isIPv6(address)) { address = address.replace(/\.\d{1,5}$/, ''); end = start + address.length; }
       if (address !== '::' && isIPv6(address)) {
         const zone = end === value.length ? text.slice(index + end, index + end + 40).match(/^%[\w.-]*\w/)?.[0] ?? '' : '';
         found.push({ index: index + start, text: address + zone });
@@ -65,7 +83,10 @@ export function findIPs(text) {
     if (!value.includes('.')) continue;
     // Look at one character more on each side, so that v1.2.3.4 and 1.2.3.4x are not addresses.
     const from = Math.max(0, index - 1);
-    for (const part of text.slice(from, index + value.length + 1).matchAll(ipv4)) found.push({ index: from + part.index, text: part[0] });
+    for (const part of text.slice(from, index + value.length + 1).matchAll(ipv4)) {
+      const at = from + part.index;
+      if (!part[1] || isPort(text, at, at + part[0].length, Number(part[1]))) found.push({ index: at, text: part[0] });
+    }
   }
   return found;
 }
@@ -137,7 +158,7 @@ const SPACE = '[ \\u00a0\\u202f]';
 const HALF = `${SPACE}?[ap](?:m\\b|\\.${SPACE}?m\\b\\.?)`;
 const MINUTES = ':[0-5]\\d(?::[0-5]\\d)?';
 const RANGE = `${SPACE}?(?:[-\\u2010-\\u2015\\u2212]|(?:to|until|till)\\b)${SPACE}?`;
-const timeBehind = new RegExp(`^,?${SPACE}(?:(?:at|from)${SPACE})?((?:[01]?\\d|2[0-3])${MINUTES}(?:\\.\\d{1,9})?(?![\\d:]|\\.\\d)|(?:0?\\d|1[0-2])(?=(?:${RANGE}\\d\\d?(?:${MINUTES})?)?${HALF}))`, 'i');
+const timeBehind = new RegExp(`^,?${SPACE}(?:(?:at|from)${SPACE})?((?:23:59:60|24:00(?::00)?|(?:[01]?\\d|2[0-3])${MINUTES})(?:\\.\\d{1,9})?(?![\\d:]|\\.\\d)|(?:0?\\d|1[0-2])(?=(?:${RANGE}\\d\\d?(?:${MINUTES})?)?${HALF}))`, 'i');
 const halfBehind = new RegExp('^' + HALF.replace('[ap]', '([ap])'), 'i');
 const rangeBehind = new RegExp(`^${RANGE}((?:[01]?\\d|2[0-4])${MINUTES}(?![\\d:]|\\.\\d)|\\d\\d?(?=${HALF}))`, 'i');
 const zoneBehind = new RegExp(`^(?:${SPACE}?(?:Z|UTC|GMT)\\b|${SPACE}?[+\\u2212-]${OFFSET}(?!:\\d))`, 'i');
@@ -272,15 +293,15 @@ export function readDates(all) {
     // findDates() takes the time and the zone along only where they are written the ISO way.
     const written = /^\d{4}-/.test(date) ? /^[T ](\d\d:\d\d(?::\d\d)?)(?:[.,]\d+)?\s*(.*)$/.exec(date.slice(10)) : null;
     const { end, clock, minutes = null, zone, foreign, twofold, endless: isEndless } = readTime(all, index + date.length, written);
-    const text = all.slice(index, end).trimEnd(), [hour, minute, second] = clock || [0, 0, 0];
+    const text = all.slice(index, end).trimEnd(), [hour, minute, second] = clock || [0, 0, 0], offset = zone ? offsetMinutes(zone) : 0;
     const dayExists = year > 0 && month >= 1 && month <= 12 && day >= 1 && day <= lastDay(year, month);
-    if (!dayExists || hour > 23 || minute > 59 || second > 59) { skipped.push(text); continue; }
+    // ISO 8601 writes the end of a day as 24:00, and a leap second as 23:59:60 of UTC. A calendar has the moment that follows.
+    const isEnd = hour === 24 && !minute && !second, isLeap = second === 60 && hour < 24 && minute < 60 && (hour * 60 + minute - offset + 2880) % 1440 === 1439;
+    if (!dayExists || !isEnd && !isLeap && (hour > 23 || minute > 59 || second > 59)) { skipped.push(text); continue; }
     const two = value => String(value).padStart(2, '0');
-    const entry = { index, text, day: `${String(year).padStart(4, '0')}-${two(month)}-${two(day)}`, time: clock && `${two(hour)}:${two(minute)}:${two(second)}`, minutes, instant: null };
-    if (zone) {
-      entry.instant = new Date(Date.parse(`${entry.day}T${entry.time}Z`) - offsetMinutes(zone) * 60000);
-      if (!/^\d/.test(entry.instant.toISOString())) { skipped.push(text); continue; }
-    }
+    const local = Date.parse(`${String(year).padStart(4, '0')}-${two(month)}-${two(day)}T00:00:00Z`) + ((hour * 60 + minute) * 60 + second) * 1000, plain = new Date(local).toISOString();
+    const entry = { index, text, day: plain.slice(0, 10), time: clock && plain.slice(11, 19), minutes, instant: zone ? new Date(local - offset * 60000) : null };
+    if (!/^\d/.test(plain) || zone && !/^\d/.test(entry.instant.toISOString())) { skipped.push(text); continue; }
     if (foreign) unzoned ??= text;
     if (twofold) shifted ??= text;
     if (isEndless) endless ??= text;
