@@ -1,0 +1,291 @@
+// Finds numbers, IP and hardware addresses and dates in plain text. Used through extract.js.
+// Each finder returns [{ index, text }] in order. They run in one pass, so a log of several MB stays fast. No page access.
+import { UNSPACED } from './words.js';
+
+// ---- Numbers ----
+
+const NUMBER = [
+  String.raw`(?<!\d,)\d{1,2}(?:,\d{2})+,\d{3}(?!,?\d)(?:\.\d+)?(?!\.\d)`, // 12,34,567 as written in India
+  String.raw`\d{1,3}(?:[\u00a0\u2009\u202f]\d{3})+(?![\u00a0\u2009\u202f]?\d)(?:[.,]\d+)?(?![.,]\d)`, // 1 234 567,89 with fixed spaces
+  String.raw`\d{1,3}(?:([,'’])\d{3})(?:\1\d{3})*(?!\1?\d)(?:\.\d+)?(?!\.\d)`, // 1,234,567.89
+  String.raw`\d{1,3}(?:\.\d{3}){2}(?!\.?\d)(?:,\d+)?`, // 1.234.567,89
+  String.raw`(?<![\d.,])[1-9]\d{0,2}\.\d{3},\d{2}(?![.,]?\d)`, // 1.234,56
+  String.raw`(?<!\d\.)\d+(?:\.\d+(?!\.?\d))?(?:e[+-]?\d+(?![\p{L}\d]))?`, // 12, 3.14, 6.02e23, and each part of 1.2.3
+  String.raw`(?<![\p{L}\p{N}])\.\d+`, // .25
+  String.raw`\d+`,
+].join('|');
+const number = new RegExp(String.raw`(?:(?<![\p{N}.)\]]|(?![${UNSPACED}])\p{L})[+\-−])?(?:${NUMBER})`, 'giu');
+const unitBefore = new RegExp(`\\p{N}([${UNSPACED}]{1,2})$`, 'u');
+export const findNumbers = text => Array.from(text.matchAll(number), ({ 0: value, index }) => {
+  // The hyphen in "3月-5月" joins two numbers, the one in "温度-5度" is a sign.
+  const unit = /^[+\-−]/.test(value) && text.slice(Math.max(0, index - 4), index).match(unitBefore)?.[1];
+  if (unit && text.startsWith(unit, index + value.length)) return { index: index + 1, text: value.slice(1) };
+  return { index, text: value.replace('−', '-') };
+});
+
+// ---- IP addresses ----
+
+const OCTET = '(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)';
+export const IPV4 = `(?:${OCTET}\\.){3}${OCTET}`;
+export const IPV4_ONLY = new RegExp(`^${IPV4}$`);
+const ipv4 = new RegExp(`(?<![\\w]|\\d\\.)${IPV4}(?!\\w|\\.\\d)`, 'g');
+export function isIPv6(value) {
+  const parts = value.split('::');
+  if (parts.length > 2) return false;
+  const groups = parts.flatMap(part => part ? part.split(':') : []);
+  let count = groups.length;
+  if (groups.at(-1)?.includes('.')) {
+    if (value.endsWith('::') || !IPV4_ONLY.test(groups.pop())) return false;
+    count++;
+  }
+  if (!groups.every(group => /^[0-9a-f]{1,4}$/i.test(group))) return false;
+  // Eight pairs are a hardware address such as 00:11:22:33:44:55:66:77.
+  if (count === 8 && groups.length === 8 && groups.every(group => group.length === 2)) return false;
+  return parts.length === 2 ? count < 8 : count === 8;
+}
+export function findIPs(text) {
+  const found = [];
+  for (const match of text.matchAll(/[0-9a-f:.]{2,}/gi)) {
+    let { 0: value, index } = match;
+    const colon = value.indexOf(':');
+    if (colon < 0 && !value.includes('.')) continue;
+    const after = text[index + value.length] ?? '';
+    if (colon !== value.lastIndexOf(':') && !/[\w]/.test(after)) {
+      let start = 0, end = value.length;
+      // "addr:fe80::1": skip a label in front of the address.
+      if (/\w/.test(text[index - 1] ?? '')) start = value[colon + 1] === ':' ? end : colon + 1;
+      while (value[end - 1] === '.' || value[end - 1] === ':' && value[end - 2] !== ':') end--;
+      const address = value.slice(start, end);
+      if (address !== '::' && isIPv6(address)) {
+        const zone = end === value.length ? text.slice(index + end, index + end + 40).match(/^%[\w.-]*\w/)?.[0] ?? '' : '';
+        found.push({ index: index + start, text: address + zone });
+        continue;
+      }
+    }
+    if (!value.includes('.')) continue;
+    // Look at one character more on each side, so that v1.2.3.4 and 1.2.3.4x are not addresses.
+    const from = Math.max(0, index - 1);
+    for (const part of text.slice(from, index + value.length + 1).matchAll(ipv4)) found.push({ index: from + part.index, text: part[0] });
+  }
+  return found;
+}
+
+// ---- Hardware addresses ----
+
+// Rows of hex pairs: six are one address. Fourteen are the MAC= field of a Linux firewall log, which holds the
+// receiver, the sender and the protocol. Other lengths are something else.
+const pairs = /(?<![a-z\d])[0-9a-f]{2}([:.-])[0-9a-f]{2}(?:\1[0-9a-f]{2}){4,}(?![a-z\d])/gi;
+export function findMACs(text) {
+  const found = [];
+  for (const { 0: row, index } of text.matchAll(pairs)) {
+    const count = (row.length + 1) / 3;
+    if (count !== 6 && count !== 14) continue;
+    // The end of a full IPv6 address such as 2001:db8:00:11:22:33:44:55.
+    const before = text.slice(Math.max(0, index - 30), index).match(/[0-9a-f:]*$/i)[0];
+    if (row[2] === ':' && isIPv6(before + row)) continue;
+    for (let i = 0; i < (count === 14 ? 2 : 1); i++) found.push({ index: index + i * 18, text: row.substr(i * 18, 17) });
+  }
+  return found;
+}
+
+// ---- Dates ----
+
+// Whole names only, so that "Marching" is none. Other languages are covered where a name begins like the English one.
+const MONTH = `(?:${[
+  'Jan(?:uar(?:y|ie?)?|v(?:ier)?|eiro)?', 'Feb(?:r(?:uar(?:y|ie?)?|ero)?|braio)?', 'Mar(?:ch|s|t|ts|tie|zo|zec|ca|ec|et)?', 'Apr(?:il(?:e|ie|is|l)?)?', 'Mayo?',
+  'Jun(?:e|i|ie|io|ij|ho)?', 'Jul(?:y|i|ie|io|ij|ho)?', 'Aug(?:ust(?:us|i|a)?|usztus)?', 'Sep(?:t(?:emb(?:er|re|rie|ra|ar|ri)|iembre)?)?',
+  'Oct(?:ober|obre|ubre|ombrie)?', 'Nov(?:emb(?:er|re|ro|ra|ar|ri)|iembre)?', 'Dec(?:emb(?:er|re|rie|ra|ar|ri))?',
+].join('|')})\\.?`;
+const DAY = '(?:0?[1-9]|[12]\\d|3[01])';
+// Only offsets that exist, so that +1415 555 1234 stays a phone number.
+const OFFSET = '(?:0\\d:?(?:00|15|30|45)|10:?[03]0|1[1-4]:?00|12:?45|13:45)(?!\\d)';
+// The digits of an offset without a space, taken whole or not at all, also in front of the "/" of an interval. Four digits
+// without a colon end at 14 hours, so that "-2026/01/05" is a date. Two digits are none in "-12/03/2026". No zone is 11:30 behind,
+// so "10:30:00-11:30" is a time range, as is "10:30:00-11:30:00".
+const HOURS = '(?:\\d{2}:\\d{2}(?!\\d)|(?:0\\d|1[0-4])\\d{2}(?!\\d)|\\d{2}(?![\\d-]|:\\d|/\\d{1,2}/\\d))';
+const ZONE = `(?:Z\\b| ?(?:UTC|GMT)\\b|(?:\\+|-(?!\\d\\d:\\d\\d:\\d)(?=${OFFSET}|\\d\\d(?!:?\\d)))${HOURS}| [+-]${OFFSET}(?!:\\d))?`;
+// Fractions of a second: up to nine digits after a full stop. After a comma only the three digits that log files write,
+// because in a table the comma starts the next column. No fraction runs into a longer number such as 555-123-4567 or 612 345 678.
+const NO_NUMBER = '(?!\\d|[./]\\d|-(?!(?:0\\d|1[0-2]):?\\d{2}(?!\\d))\\d|[ .()-]{1,3}\\d{3}[ .-]\\d{4}(?!\\d))';
+export const FRACTION = `(?:\\.\\d{1,9}${NO_NUMBER}|,\\d{3}${NO_NUMBER}(?![ ./-]{1,3}(?:\\d{6}|\\d+[ ./-]{1,3}\\d))(?!,\\S|[ \\t]*(?:[\\r\\n]|$)))?`;
+// "10:30-11:30" after a space is a time range, so an offset with a minus sign needs seconds in front of it.
+export const clock = fraction => `(?:T\\d{2}:\\d{2}(?::\\d{2}${fraction})?(?!\\d)${ZONE}| \\d{2}:\\d{2}(?::\\d{2}${fraction}(?!\\d)${ZONE}|(?!\\d)(?:Z\\b| ?(?:UTC|GMT)\\b|\\+${HOURS}| \\+${OFFSET})?))`;
+export const ISO_DAY = '-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])';
+const short = (separator, year) => `(?:(?:0?[1-9]|1[0-2])${separator}${DAY}|${DAY}${separator}(?:0?[1-9]|1[0-2]))${separator}${year}`;
+export const SLASHED = short('/', '(?:\\d{4}|\\d{2})'), LONG_YEAR = short('-', '\\d{4}'), SHORT_YEAR = short('-', '\\d{2}'), DASHED = `(?:${LONG_YEAR}|${SHORT_YEAR})`;
+export const TIME = '(?:[01]\\d|2[0-3])(?::[0-5]\\d(?::[0-5]\\d)?|\\.[0-5]\\d(?:\\.[0-5]\\d)?)';
+// A hyphen may join two dates, or a date and a time. Longer rows such as 01-02-03-04-05 are not dates.
+const ANY_DAY = `(?:\\d{4}${ISO_DAY}|${SLASHED}|${DASHED})`;
+// The time behind a date written year first, with its zone. A date may be joined to it by "/" or "-".
+const WITH_TIME = '(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:[.,]\\d+)?)?(?:Z|[+-]\\d{2}(?::?\\d{2})?)?)';
+const date = new RegExp([
+  `(?<!\\d)\\d{4}${ISO_DAY}(?!\\d)${clock(FRACTION)}?`,
+  // A slash may join a date written year first, also one with a time, and one written otherwise: 2024-01-05/12/03/2026.
+  `(?:(?<!\\d|\\d/)|(?<=(?<!\\d)\\d{4}${ISO_DAY}${WITH_TIME}?/))${SLASHED}(?!\\d|/\\d)`,
+  `(?:(?<!\\d|\\d[/-])|(?<=(?<!\\d|\\d-)${ANY_DAY}-)|(?<=(?<!\\d)\\d{4}${ISO_DAY}${WITH_TIME}-))${LONG_YEAR}(?!\\d)`,
+  `(?:(?<!\\d|\\d[/-])|(?<=(?<!\\d|\\d-)${SHORT_YEAR}-))${SHORT_YEAR}(?!\\d|/\\d|-(?!${ANY_DAY}(?!\\d|-\\d)|${TIME})\\d)`,
+  `\\b${MONTH}\\s+${DAY}(?:st|nd|rd|th)?,?\\s+\\d{4}\\b`,
+  `(?<!\\d)${DAY}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH},?\\s+\\d{4}\\b`,
+].join('|'), 'gi');
+export const findDates = text => Array.from(text.matchAll(date), match => ({ index: match.index, text: match[0] }));
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const lastDay = (year, month) => new Date(Date.UTC(year % 400 + 2000, month, 0)).getUTCDate();
+// What may follow a date on the same line: a time as in "1/5/2026, 2:30 PM" or "January 5, 2026 at 14:30", then AM or PM,
+// then a zone. Or a time range such as "2:00 – 3:30 PM EST". Browsers write a narrow space in front of PM.
+const SPACE = '[ \\u00a0\\u202f]';
+const HALF = `${SPACE}?[ap](?:m\\b|\\.${SPACE}?m\\b\\.?)`;
+const MINUTES = ':[0-5]\\d(?::[0-5]\\d)?';
+const RANGE = `${SPACE}?(?:[-\\u2010-\\u2015\\u2212]|(?:to|until|till)\\b)${SPACE}?`;
+const timeBehind = new RegExp(`^,?${SPACE}(?:(?:at|from)${SPACE})?((?:[01]?\\d|2[0-3])${MINUTES}(?:\\.\\d{1,9})?(?![\\d:]|\\.\\d)|(?:0?\\d|1[0-2])(?=(?:${RANGE}\\d\\d?(?:${MINUTES})?)?${HALF}))`, 'i');
+const halfBehind = new RegExp('^' + HALF.replace('[ap]', '([ap])'), 'i');
+const rangeBehind = new RegExp(`^${RANGE}((?:[01]?\\d|2[0-4])${MINUTES}(?![\\d:]|\\.\\d)|\\d\\d?(?=${HALF}))`, 'i');
+const zoneBehind = new RegExp(`^(?:${SPACE}?(?:Z|UTC|GMT)\\b|${SPACE}?[+\\u2212-]${OFFSET}(?!:\\d))`, 'i');
+// "UTC+2" and "GMT+0100", but not the time range "10:30 UTC-11:30 UTC".
+const offsetBehind = new RegExp(`^(?:[+\\u2212\\u2013-](?:0?\\d|1[0-4])(?::?(?:00|15|30|45))?|${SPACE}[+\\u2212-]${OFFSET})(?![\\d:]|${SPACE}?(?:UTC|GMT)\\b)`, 'i');
+// The hours of the abbreviations that RFC 5322 defines for the dates of mails. Others are only pointed out: BST and IST,
+// for example, have several meanings. "est" and "cat" are also words, so small letters count behind AM or PM only.
+const MAIL_ZONES = { UT: 0, EST: -5, EDT: -4, CST: -6, CDT: -5, MST: -7, MDT: -6, PST: -8, PDT: -7 };
+const NAMES = 'UT|[ECMP][SD]?T|CES?T|MES?Z|MES?T|EES?T|WES?T|BST|IST|MSK|TRT|AK[SD]T|A[SD]T|H[SD]?T|N[SD]T|SST|JST|KST|HKT|SGT|PHT|ICT|WIB|WITA?|MYT|PKT|NPT|GST|AE[SD]?T|AC[SD]?T|AWS?T|NZ[SD]?T|SAST|WAT|EAT|CAT|BRT|ART|CLS?T|COT|PET|VET';
+const WORDS = 'west|wet|met|ist|wit|eat|cat|art|cot|pet|vet|act|ht';
+const PLACE = '(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)/[A-Za-z][\\w/+-]*';
+const CALLED = '(?:[A-Z][a-z]+ ){1,3}(?:Standard|Daylight|Summer) Time|(?:US )?(?:Eastern|Central(?: European)?|Mountain|Pacific|Atlantic) Time';
+const named = names => new RegExp(`^,?${SPACE}?[(\\[]?(${names})(/(?:${names}))?(?![\\w/])[)\\]]?`);
+const nameBehind = named(`${NAMES}|${PLACE}|${CALLED}`), smallNameBehind = named(`(?!(?:${WORDS})(?!\\w))(?:${NAMES.toLowerCase()})`);
+// "+5:30", "+05" and "+10" are offsets too. "+5", "+1230" and "-1130" are only pointed out: no zone has the last two today.
+const shortOffset = new RegExp(`^${SPACE}?(\\+(?:\\d:(?:00|15|30|45)|(?:0\\d|1[0-4])(?!${SPACE}?[\\p{L}%])))(?![\\d:]|[ .-]?\\d)`, 'u');
+const oddOffset = new RegExp(`^${SPACE}?(?:\\+\\d(?!${SPACE}?[\\p{L}%])|\\+(?:\\d|1[0-4]):[0-5]\\d|[+\\u2212-](?:0\\d|1[0-4])[0-5]\\d)(?![\\d:]|[ .-]?\\d)`, 'u');
+// The length of a range from `start`, in minutes of the day, to a time such as "3:30". Without AM or PM it ends at the next
+// such time after the start: "2:00 PM – 3:30" and "9:00 – 5:00" are 90 minutes and 8 hours, "22:00 – 06:00" 8 hours.
+// "00:00 – 24:00" is the whole day and "00:00 – 12:00" half of it. `shift` is how many minutes the clocks at the end are ahead.
+function rangeLength(start, last, half, lastHalf, shift = 0) {
+  const [hours, rest] = [Math.floor(minutesOf(last) / 60), minutesOf(last) % 60], open = !lastHalf && hours > 0 && hours <= 12 && (half || start < 780);
+  const until = (lastHalf && hours <= 12 ? hours % 12 + (lastHalf === 'p' ? 12 : 0) : hours) * 60 + rest, day = open ? 720 : 1440, from = (start + shift + 2880) % 1440;
+  return ((until - from) % day + day) % day || (until === from ? null : day);
+}
+const minutesOf = time => { const [hour, minute = 0] = time.split(':').map(Number); return hour * 60 + minute; };
+
+// The minutes of an offset such as "-05:00", "+5" or "UTC".
+function offsetMinutes(zone) {
+  const [, sign, hours = 0, minutes = 0] = /^([+-])(\d\d?):?(\d\d)?$/.exec(zone) || [];
+  return (sign === '-' ? -1 : 1) * (Number(hours) * 60 + Number(minutes));
+}
+
+// Reads the time behind a date that ends at the given place. written is the time and the zone that findDates()
+// took along. Gives { end, clock: [hour, minute, second] or null, minutes, zone, foreign, twofold, endless }: where the text of the
+// time ends, the length of a time range, "Z", "UTC" or an offset such as "-05:00", whether a zone was found that has no known offset, and whether the offset
+// could also be the end of a time range. endless says that a range has no length, because its ends stand in different zones
+// and not both offsets are known.
+function readTime(all, end, written) {
+  const behind = pattern => pattern.exec(all.slice(end, end + 40));
+  const next = pattern => { const match = behind(pattern); end += match?.[0].length ?? 0; return match; };
+  const time = (written || next(timeBehind))?.[1];
+  if (!time) return { end, clock: null, zone: '' };
+  let [hour, minute = 0, second = 0] = time.split(':').map(part => Math.floor(part)), zone = written?.[2] || '', foreign = false, twofold = false, minutes = null, half;
+  // "10:30:00-11:30 AM", "10:30:00-11:30:00" and "10:30:00-11:30" are time ranges. No zone is 11:30 behind.
+  if (/^-\d\d:\d\d$/.test(zone) && (!zoneBehind.test(zone) || behind(/^:\d/) || behind(halfBehind))) { end -= zone.length; zone = ''; }
+  const readHalf = () => next(halfBehind)?.[1].toLowerCase();
+  // 12:15 AM is 00:15. 14:30 PM means 14:30.
+  const inHalf = (hours, half) => half && hours <= 12 ? hours % 12 + (half === 'p' ? 12 : 0) : hours;
+  const readZone = (half, afterRange) => {
+    const start = end, sign = next(zoneBehind)?.[0].replace('\u2212', '-');
+    if (sign) {
+      const offset = sign.trim(), spaced = sign !== offset;
+      if (afterRange || !/^-\d\d:/.test(offset)) return offset;
+      // An offset with a minus sign looks like the end of a time range. It is no end if it comes before the start, and
+      // " -05:00" is how programs write an offset. A night such as 22:00-06:00 and an early 04:30 -05:00 can be both.
+      const later = minutesOf(offset.slice(1)) - (hour * 60 + minute);
+      if (!behind(halfBehind) && (time.length > 5 || later < 0 || spaced && offset[1] === '0')) {
+        twofold = time.length <= 5 && (later >= 0 || !spaced && later + 1440 <= 720);
+        return offset;
+      }
+      end = start;
+    }
+    const short = next(shortOffset)?.[1];
+    if (short) return short;
+    const [, name, second] = next(nameBehind) || half && next(smallNameBehind) || [];
+    if (!name) { foreign = Boolean(next(oddOffset)); return ''; }
+    // EST/EDT depends on the day of the year.
+    const hours = second ? undefined : MAIL_ZONES[name.toUpperCase()];
+    foreign = hours === undefined;
+    return foreign ? '' : (hours < 0 ? '-0' : '+0') + Math.abs(hours);
+  };
+  if (!zone) {
+    half = readHalf();
+    hour = inHalf(hour, half);
+    zone = readZone(half);
+    const last = zone || foreign ? null : next(rangeBehind)?.[1];
+    if (last) {
+      const lastHalf = readHalf(), lastHour = Number(last.split(':')[0]);
+      // In "2:00 – 3:30 PM" both times are in the afternoon. "9:00 – 5:00 PM" begins in the other half of the day.
+      if (lastHalf && !half && hour >= 1 && hour <= 12 && lastHour >= 1 && lastHour <= 12) {
+        hour = inHalf(hour, lastHalf);
+        if (hour * 60 + minute > inHalf(lastHour, lastHalf) * 60 + minutesOf(last) % 60) hour = (hour + 12) % 24;
+      }
+      minutes = rangeLength(hour * 60 + minute, last, half, lastHalf);
+      zone = readZone(half || lastHalf, true);
+    }
+  }
+  const withOffset = zone => /^(?:UTC|GMT)$/i.test(zone) && next(offsetBehind)?.[0].trim().replace(/[\u2212\u2013]/, '-') || zone;
+  zone = withOffset(zone);
+  let endless = false;
+  // "10:30 UTC - 11:30 UTC" and "10:30 UTC - 11:30 PST": a zone stands behind both times.
+  const last = minutes === null && !twofold && (zone || foreign) && behind(rangeBehind);
+  if (last) {
+    const known = [zone, foreign], back = end;
+    end += last[0].length;
+    foreign = false;
+    const lastHalf = readHalf(), before = end, own = withOffset(readZone(lastHalf, true));
+    if (own ? zone : !foreign || known[1] && all.slice(0, back).endsWith(all.slice(before, end).trim())) minutes = rangeLength(hour * 60 + minute, last[1], half, lastHalf, own ? offsetMinutes(own) - offsetMinutes(zone) : 0);
+    else endless = true;
+    [zone, foreign] = known;
+  }
+  return { end, clock: [hour, minute, second], minutes, zone, foreign, twofold, endless };
+}
+
+// Reads the dates that findDates() finds, with the time behind them. Each is { index, text, day: '2026-01-31',
+// time: '14:30:00' or null, minutes: the length of a time range or null, instant }. A date with a time and a zone, such as 2026-01-05T14:30:00Z, has its moment as a
+// Date in instant.
+// 03/04/2026 is March 4, unless another date in the text, such as 31/12/2026, shows that the day comes first.
+// skipped lists the texts that no calendar has, such as 2026-02-30. unclear is one that can be read both ways, if any.
+// unzoned is one whose zone is left out of the time, such as 10:30 CET, and shifted one whose offset could also be the
+// end of a time range, such as 04:30 -05:00, if any. endless is a time range without a length, such as 10:30 UTC - 11:30 CET.
+export function readDates(all) {
+  const found = findDates(all).map(entry => ({ ...entry, date: entry.text, short: /^(\d{1,2})[/-](\d{1,2})[/-](\d+)$/.exec(entry.text)?.slice(1).map(Number) }));
+  const shorts = found.flatMap(entry => entry.short ? [entry.short] : []);
+  const dayLeads = shorts.some(([a, b]) => a > 12 && b <= 12), monthLeads = shorts.some(([a, b]) => b > 12 && a <= 12);
+  const dayFirst = dayLeads && !monthLeads;
+  const dates = [], skipped = [];
+  let unzoned, shifted, endless;
+  for (const { index, date, short } of found) {
+    let year, month, day;
+    if (short) {
+      const [a, b, last] = short, swap = a > 12 || dayFirst && b <= 12;
+      [day, month] = swap ? [a, b] : [b, a];
+      year = last > 99 ? last : last + (last < 70 ? 2000 : 1900);
+    } else if (/^\d{4}-/.test(date)) [year, month, day] = date.slice(0, 10).split('-').map(Number);
+    else {
+      month = MONTHS.indexOf(date.match(/[a-z]{3}/i)[0].toLowerCase()) + 1;
+      year = Number(date.match(/\d{4}$/)[0]);
+      day = Number(date.slice(0, -4).match(/\d+/)[0]);
+    }
+    // findDates() takes the time and the zone along only where they are written the ISO way.
+    const written = /^\d{4}-/.test(date) ? /^[T ](\d\d:\d\d(?::\d\d)?)(?:[.,]\d+)?\s*(.*)$/.exec(date.slice(10)) : null;
+    const { end, clock, minutes = null, zone, foreign, twofold, endless: isEndless } = readTime(all, index + date.length, written);
+    const text = all.slice(index, end).trimEnd(), [hour, minute, second] = clock || [0, 0, 0];
+    const dayExists = year > 0 && month >= 1 && month <= 12 && day >= 1 && day <= lastDay(year, month);
+    if (!dayExists || hour > 23 || minute > 59 || second > 59) { skipped.push(text); continue; }
+    const two = value => String(value).padStart(2, '0');
+    const entry = { index, text, day: `${String(year).padStart(4, '0')}-${two(month)}-${two(day)}`, time: clock && `${two(hour)}:${two(minute)}:${two(second)}`, minutes, instant: null };
+    if (zone) {
+      entry.instant = new Date(Date.parse(`${entry.day}T${entry.time}Z`) - offsetMinutes(zone) * 60000);
+      if (!/^\d/.test(entry.instant.toISOString())) { skipped.push(text); continue; }
+    }
+    if (foreign) unzoned ??= text;
+    if (twofold) shifted ??= text;
+    if (isEndless) endless ??= text;
+    dates.push(entry);
+  }
+  const unclear = dayLeads === monthLeads ? found.find(({ short }) => short && short[0] <= 12 && short[1] <= 12 && short[0] !== short[1])?.text : undefined;
+  return { dates, skipped, unclear, unzoned, shifted, endless };
+}
