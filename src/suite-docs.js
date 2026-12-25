@@ -15,7 +15,7 @@ import { imageBlob } from './shared/canvas.js';
 import { CURRENCIES, documentBlocks, documentSpec, documentTotals, ENTRIES, entryValue, moneyText, PAPERS, priceText, readEntry, readItems, settleItems, TEMPLATES } from './shared/invoice.js';
 import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onePress, onFiles, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onePress, onFiles, oneStop, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
 import { fileName, slug } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
 
@@ -166,7 +166,7 @@ export function mountDocumentStudio(host) {
   </div>`;
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
-  const say = text => { status.textContent = text; };
+  const say = text => { status.textContent = oneStop(text); };
   const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   let items = [{ description: 'Example item', qty: '1', price: '25.00' }];
   const pictures = { logo: null, watermark: null }; // the chosen files

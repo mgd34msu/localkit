@@ -10,7 +10,7 @@ import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving, downloadFile, recordingName, rescue } from './shared/recordings.js';
 import { channelsOf, decibels, edgeFades, fitFades, gainOf, peakOf, stereoOf, waveform, wavBlob, wavParts } from './shared/sound.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, sameState, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, sameState, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 import { reportEveryNumber } from './shared/number-fields.js';
 import { nextTurn } from './shared/turns.js';
 import { slug } from './shared/words.js';
@@ -185,7 +185,7 @@ export function mountAudioStudio(host, app) {
   </div>`;
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
-  const say = text => { status.textContent = text; };
+  const say = text => { status.textContent = oneStop(text); };
   const RECORDING = 'Recording… click again to stop.';
   // For what ends by itself, maybe after a recording has begun: the line goes on saying that the microphone is on.
   const sayDone = text => say(recording?.recorder.state === 'recording' ? `${text} ${RECORDING}` : text);
@@ -1049,7 +1049,7 @@ export function mountAudioStudio(host, app) {
   let controller = null;
   const exportStop = $('[data-export-stop]');
   exportStop.addEventListener('click', () => controller?.abort());
-  const exportStatus = text => { $('[data-export-status]').textContent = text; };
+  const exportStatus = text => { $('[data-export-status]').textContent = oneStop(text); };
   const setExportProgress = text => {
     const bar = $('[data-export-progress]');
     const m = String(text || '').match(/(\d+(?:\.\d+)?)\s*%/);

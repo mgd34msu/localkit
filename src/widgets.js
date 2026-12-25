@@ -14,7 +14,7 @@ import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue 
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, waveform } from './shared/sound.js';
-import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, layerOpen, onFiles, NEEDS_SECURE, showUndoButtons, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
+import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, layerOpen, onFiles, NEEDS_SECURE, oneStop, showUndoButtons, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 import { currentZone, zoneNames } from './shared/time-zones.js';
 import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
 import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
@@ -589,7 +589,7 @@ function mountRecorder(host, widget, app) {
   let stream, recorder, made = 0, disposed = false, finishing = 0; // `finishing` counts recordings that are not shown yet
   const recording = () => recorder?.state === 'recording' || recorder?.state === 'paused';
   // While the next recording runs, the line keeps saying so.
-  const sayDone = text => { if (!recording()) status.textContent = text; };
+  const sayDone = text => { if (!recording()) status.textContent = oneStop(text); };
   const keeper = recordingKeeper(app, () => recording() || finishing > 0);
   function stop() {
     if (recording()) recorder.stop();
@@ -1274,7 +1274,7 @@ function mountFontSpecimen(host) {
   const text = host.querySelector('[data-text]');
   const size = host.querySelector('[data-size]');
   const status = host.querySelector('[role=status]');
-  const say = message => { status.textContent = message; };
+  const say = message => { status.textContent = oneStop(message); };
   // Pasted text comes without its own fonts and colors.
   try { preview.contentEditable = 'plaintext-only'; } catch { /* Stays an ordinary editable box. */ }
   text.addEventListener('input', () => { preview.textContent = text.value; });
@@ -1322,7 +1322,7 @@ function mountClipboardManager(host) {
   const blobToDataUrl = blob => new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsDataURL(blob); });
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-capture>Capture clipboard</button><button type="button" class="button secondary-button" data-clear>Clear history</button></div><p role="status">The newest ${limit} captures are stored, only in this browser. Images over 200 KB are skipped.</p><div data-list></div></div>`;
   const list = host.querySelector('[data-list]'), status = host.querySelector('[role=status]');
-  const say = text => { status.textContent = text; }, kept = storeTeller(status);
+  const say = text => { status.textContent = oneStop(text); }, kept = storeTeller(status);
   let shown = [];
   function render() {
     shown = load(key, []);
@@ -2440,7 +2440,7 @@ function mountSerialConsole(host) {
   const send = host.querySelector('[data-send]');
   const connectButton = host.querySelector('[data-connect]');
   let port = null, reader = null, reading = Promise.resolve(), leaving = false, closed = false;
-  const say = text => { host.querySelector('[role=status]').textContent = text; };
+  const say = text => { host.querySelector('[role=status]').textContent = oneStop(text); };
   const { append, stop } = longLog(log);
   async function read(from) {
     // After an error that is not serious, such as a wrong parity bit, the port has a new stream.

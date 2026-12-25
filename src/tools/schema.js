@@ -28,6 +28,12 @@ export const asSecret = entry => ({ ...entry, secret: true });
 // The option `secret: true` marks tools that make or show passwords, keys, recovery phrases or decrypted text.
 // Their results are never kept in Your Files.
 export const tool = (description, fields, run, options = {}) => ({ description, fields, run, ...options });
+// For the run() of a tool that reads typed JSON: names the keys that an object in it has more than once, because only the last value of
+// each is read. Other text, such as YAML in the same field, is left alone.
+export const withRepeatedNote = run => async (values, context) => {
+  const result = await run(values, context);
+  return /^\s*[[{]/.test(values.input) ? (await import('../shared/repeated-keys.js')).addRepeatedNote(result, values.input) : result;
+};
 export const download = (name, contents, type = 'application/octet-stream') => ({ name, blob: contents instanceof Blob ? contents : new Blob([contents], { type }) });
 export const encoder = new TextEncoder();
 export const decoder = new TextDecoder();

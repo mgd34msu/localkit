@@ -110,12 +110,13 @@ tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables
   const [{ curlCommands, openApiEndpoints, postmanBody, postmanUrl }, { decodeText }] = await Promise.all([import('../shared/openapi.js'), import('../shared/decode.js')]);
   const source = file ? decodeText(await bytesOf(file)).text : input;
   const { parseJSON, parseYAML, valueText } = await import('../shared/numbers.js');
-  let spec;
-  try { spec = parseJSON(source); } catch {
+  const { repeatedNote } = await import('../shared/repeated-keys.js');
+  let spec, repeated = '';
+  try { spec = parseJSON(source); repeated = repeatedNote(source); } catch {
     try { spec = await parseYAML(source, { maxAliasCount: 100 }); } catch (error) { throw new Error('Could not parse the OpenAPI document: ' + error.message); }
   }
   if (!spec || typeof spec !== 'object' || !spec.paths || typeof spec.paths !== 'object') throw new Error('This does not look like an OpenAPI document (no paths object).');
-  const { endpoints, notes } = openApiEndpoints(spec), title = valueText(spec.info?.title || ''), version = valueText(spec.info?.version || '');
+  const { endpoints, notes: found } = openApiEndpoints(spec), notes = [repeated, ...found].filter(Boolean), title = valueText(spec.info?.title || ''), version = valueText(spec.info?.version || '');
   const rows = endpoints.map(endpoint => [endpoint.method, endpoint.path, endpoint.summary, endpoint.operationId || '—']);
   if (mode === 'Endpoints table') {
     return { stats: { Title: title || '—', Version: version || '—', Endpoints: endpoints.length }, notes, table: { headers: ['Method', 'Path', 'Summary', 'Operation ID'], rows } };

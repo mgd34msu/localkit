@@ -7,6 +7,10 @@
 // Text or a name, made safe for markup and for quoted attributes.
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
+// A message in which a name or value with a point at its end stands in front of a full stop: "the last name Smith Jr.." gets one
+// point. Three points and the folder in "/data/.." stay. Every place that shows a note, an error or a status line uses this.
+export const oneStop = text => typeof text === 'string' ? text.replace(/([^\s./])\.\.(?!\S)/g, '$1.') : text;
+
 export const NEEDS_SECURE = 'This needs localhost or HTTPS.';
 export const COPY_FAILED = 'Could not copy. Select the text and copy it yourself.';
 

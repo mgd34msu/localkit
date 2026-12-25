@@ -1,4 +1,4 @@
-import { text, field, files, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64 } from './schema.js';
+import { text, field, files, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, withRepeatedNote } from './schema.js';
 import { parseJSON, isNested, shortIntegers, ExactNumber } from '../shared/numbers.js';
 import { objectFrom } from '../shared/key-order.js';
 
@@ -603,7 +603,7 @@ function valueToXml(name, value, state, path, prefixes) {
 }
 tools['json-to-xml'] = tool('Convert JSON to pretty XML (use @name keys for attributes, #text for text).', [
   text('input', 'JSON', '{"person":{"@id":"1","name":"Ada"}}'), field('root', 'Root element (when JSON is not an object with one key)', 'root'),
-], async ({ input, root }) => {
+], withRepeatedNote(async ({ input, root }) => {
   await needConfigText();
   // Numbers are written as they were typed, so that 1.50 and very long ones keep all their digits.
   let data = parseJSON(input, { written: true });
@@ -628,7 +628,7 @@ tools['json-to-xml'] = tool('Convert JSON to pretty XML (use @name keys for attr
     state.nulls.length && `An XML attribute cannot be null, so these were left out: ${listNames(state.nulls)}.`,
   );
   return { text: out, files: [download('data.xml', out, 'text/xml')], note };
-});
+}));
 
 // --- TOML <-> YAML and YAML outline ---
 tools['toml-to-yaml'] = tool('Convert TOML to YAML.', [

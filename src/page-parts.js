@@ -3,7 +3,7 @@
 import { icon } from './icons.js';
 import { groups } from './catalog.js';
 import { fieldFit, typeOf, typesInFile } from './shared/file-routing.js';
-import { copyAndSay, esc } from './shared/studio.js';
+import { copyAndSay, esc, oneStop } from './shared/studio.js';
 import { loadProblem, pageBuild, serverBuild } from './shared/loading.js';
 import { currentId } from './shared/retired.js';
 
@@ -65,7 +65,7 @@ export function toast(message, duration = Math.min(Math.max(3800, String(message
     node.setAttribute('role', 'status');
     noticeArea().prepend(node);
   }
-  node.textContent = message;
+  node.textContent = oneStop(message);
   node.hidden = false;
   notifier = setTimeout(() => { node.hidden = true; }, duration);
 }
@@ -76,7 +76,7 @@ export function showNotice(id, role, text, control) {
   node.id = id;
   node.className = 'toast staying-notice';
   node.setAttribute('role', role);
-  node.innerHTML = `<p>${esc(text)}</p><div class="widget-controls">${control}<button type="button" class="button secondary-button" data-dismiss>Dismiss</button></div>`;
+  node.innerHTML = `<p>${esc(oneStop(text))}</p><div class="widget-controls">${control}<button type="button" class="button secondary-button" data-dismiss>Dismiss</button></div>`;
   node.querySelector('[data-dismiss]').addEventListener('click', () => node.remove());
   noticeArea().append(node);
   return node;
@@ -176,7 +176,7 @@ export function explainFailure(error, again) {
   const problem = loadProblem(error, pageBuild().leftOut, again);
   // A new release can remove the files that an open tab still needs.
   if (problem) void isReplaced().then(yes => { if (yes) offerReload(true); });
-  return problem || String(error?.message || error);
+  return problem || oneStop(String(error?.message || error));
 }
 export async function isReplaced() {
   const { version } = pageBuild();

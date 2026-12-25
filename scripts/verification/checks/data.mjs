@@ -281,4 +281,27 @@ check('sqlite-viewer', 'look-data SQLite is named when only its .wasm file is mi
   }
 });
 
+check('vcard-qr', 'look-data-3 notes, errors and the status of a Studio have one full stop behind a name that ends with a point', async (session) => {
+  const card = await session.runTool('vcard-qr', { name: 'Ada Smith Jr.', last: '' });
+  assert.match(card.note ?? '', /\bJr\.$/);
+  assert.doesNotMatch(card.note, /[^.]\.\.(\s|$)/);
+  // The names of the sheets stand at the end of the error.
+  const page = await session.openTool('data-suite');
+  await page.setInputFiles('.data-studio input[type=file] >> nth=0', { name: 'list.csv', mimeType: 'text/csv', buffer: Buffer.from('Nr.,Name\n2,b\n1,a\n') });
+  await page.waitForFunction(() => /Loaded list\.csv/.test(document.querySelector('.data-studio [role=status]').textContent));
+  const sorted = await page.evaluate(() => { const button = [...document.querySelectorAll('.data-studio button')].find((node) => /A.?(→|to).?Z/i.test(node.textContent + node.title + (node.ariaLabel ?? ''))); button.click(); return document.querySelector('.data-studio [role=status]').textContent; });
+  assert.match(sorted, /^Sorted A to Z by Nr\.$/);
+});
+
+check('json-to-xml', 'look-data-5 a repeated key of typed JSON is named in the page by the tools of other groups too', async (session) => {
+  for (const [tool, values, key] of [
+    ['json-to-xml', { input: '{"a":1,"a":2}' }, 'a'], ['package-json-editor', { input: '{"scripts":{"dev":"a","dev":"b"}}' }, 'scripts.dev'], ['env-studio', { action: 'From JSON', input: '{"A":"1","A":"2"}' }, 'A'],
+    ['jwt-generator', { payload: '{"sub":"a","sub":"b"}', secret: 'x'.repeat(32) }, 'sub'], ['openapi-explorer', { input: '{"openapi":"3.0.0","paths":{"/a":{"get":{}},"/a":{"post":{}}}}' }, 'paths./a'],
+    ['json-graph-viewer', { input: '{"a":1,"a":2}' }, 'a'], ['geojson-studio', { input: '{"type":"Point","coordinates":[1,2],"coordinates":[3,4]}' }, 'coordinates'],
+  ]) {
+    const { note, content, error } = await session.runTool(tool, values);
+    assert.ok(`${note} ${content}`.includes(`more than once in the same object: ${key}. Only the last value was kept.`), `${tool}: ${error ?? note}`);
+  }
+});
+
 export { checks };

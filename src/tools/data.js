@@ -28,10 +28,7 @@ const csvInput = [text('input', 'Delimited data', '', csvSample), files('.csv,.t
 const parseJSON = ({ files, input }) => /\.jsonl$/i.test(files?.[0]?.name || '') ? jsonRecords(input, { byLine: true, exact: true }) : readJSON(input, { exact: true });
 // Adds a note about keys that an object in the JSON text has more than once. `kept` says what happens to their values.
 async function sayRepeated(result, text, kept) {
-  const { repeatedNote } = await import('../shared/repeated-keys.js'), note = repeatedNote(text, kept);
-  if (!note) return result;
-  const parts = typeof result === 'string' ? { text: result } : result;
-  return { ...parts, note: parts.note ? note + ' ' + parts.note : note };
+  return (await import('../shared/repeated-keys.js')).addRepeatedNote(result, text, { kept });
 }
 const json = (description, run, extra = [], { kept, ...options } = {}) => tool(description, [...jsonInput, ...extra], withFileText(async (values, { signal } = {}) => sayRepeated(await run(parseJSON(values), values, signal), values.input, kept)), options);
 const jsonType = value => typeof value === 'bigint' || value instanceof ExactNumber ? 'number' : typeof value;
@@ -1070,10 +1067,13 @@ function timeSpan(milliseconds) {
 }
 const sampleGpx = `<?xml version="1.0"?>\n<gpx version="1.1" creator="LocalKit"><trk><name>Morning loop</name><trkseg>\n<trkpt lat="41.8781" lon="-87.6298"><ele>180</ele></trkpt>\n<trkpt lat="41.8810" lon="-87.6244"><ele>186</ele></trkpt>\n<trkpt lat="41.8950" lon="-87.6180"><ele>172</ele></trkpt>\n<trkpt lat="41.9000" lon="-87.6100"><ele>190</ele></trkpt>\n</trkseg></trk></gpx>\n`;
 // The milliseconds of a time in a GPX file, or NaN for another text, such as the name of a lap. The times are in UTC, also where the Z is missing or
-// a space stands in place of the T. Other forms than the one of GPX are left to the browser.
+// a space stands in place of the T. The browser reads 27 Oct 2024 03:30 and 10/27/2024 3:30 PM, but gets the zone with it.
 export function gpxTime(text) {
   const [, year, month, day, hours = 0, minutes = 0, seconds = '0', sign = '', zoneHours = 0, zoneMinutes = 0] = /^(\d{4})[-/.](\d\d?)[-/.](\d\d?)(?:[T\s]+(\d\d?):(\d\d)(?::(\d\d(?:[.,]\d+)?))?\s*(?:Z|UTC|GMT|([+-])(\d\d):?(\d\d)?)?)?$/i.exec(text) || [];
-  if (!year) return /\b\d{4}\b/.test(text) && /\d:\d\d/.test(text) ? Date.parse(text) : NaN;
+  if (!year) {
+    const [, moment, zone = 'GMT'] = /^(?:[a-z]{3,9},? )?((?:\d\d? (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* |\d\d?\/\d\d?\/)\d{4},? \d\d?:\d\d(?::\d\d)?(?: ?[ap]m)?)(?: (Z|UTC|GMT|[+-]\d{4}))?$/i.exec(text) || [];
+    return moment ? Date.parse(`${moment} ${zone.toUpperCase().replace('Z', 'GMT')}`) : NaN;
+  }
   if (month < 1 || month > 12 || day < 1 || day > 31) return NaN;
   return Date.UTC(year, month - 1, day, hours, minutes) + Number(seconds.replace(',', '.')) * 1000 - Number(sign + 1) * (zoneHours * 60 + Number(zoneMinutes)) * 60000;
 }

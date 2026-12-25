@@ -17,7 +17,7 @@ import { boxShape, coveredNote, frameShapes, layUnder, lineShape } from './share
 import { placeOnPage, placeSeen, turnedSize } from './shared/pdf-places.js';
 import { barcodeNote, undrawnBarcodes, viewPdf } from './shared/pdf-view.js';
 import { contentFormat, isPicture, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onePress, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onePress, onFiles, oneStop, sameState, undoKeys } from './shared/studio.js';
 import { fileName } from './shared/words.js';
 import { checkEnd, isCutOff } from './shared/pdf-open.js';
 import { assemblePdf, assemblyNote, documentInfo, drawFormValues, drawOnView, openPdf, pageView, pdfSource, removeUnused } from './shared/pdf-pages.js';
@@ -239,7 +239,7 @@ export function mountPdfStudio(host) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   let moveTimer = null; // for the message about a move, which comes a moment later and must not replace a newer one
-  const say = text => { clearTimeout(moveTimer); status.textContent = text; };
+  const say = text => { clearTimeout(moveTimer); status.textContent = oneStop(text); };
   const sentence = (...parts) => parts.filter(Boolean).join(' ');
   // The Document group is in the Document settings, which are closed during a quick export, so the Page group shows the
   // link as well. Where everything stands in one column, that group is far below, and the link is also under the message.

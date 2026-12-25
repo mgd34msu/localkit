@@ -43,6 +43,13 @@ export function repeatedKeys(text) {
   }
   return [...found];
 }
+/** Adds such a sentence to a result, which may be a text. `label` names the text where there are several. */
+export function addRepeatedNote(result, text, { kept, label = '' } = {}) {
+  const note = repeatedNote(text, kept);
+  if (!note) return result;
+  const parts = typeof result === 'string' ? { text: result } : result;
+  return { ...parts, note: [label + note, parts.note].filter(Boolean).join(' ') };
+}
 /** A sentence about these keys, or ''. */
 export function repeatedNote(text, result = 'Only the last value of each was kept.') {
   const names = repeatedKeys(text);

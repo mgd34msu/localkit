@@ -2,6 +2,7 @@
 import { byteOrderMark, decodeFile, decodeText, isUtf8 } from './decode.js';
 import { controlShare, readTypes } from './file-routing.js';
 import { isNested, stringifyJSON } from './numbers.js';
+import { oneStop } from './studio.js';
 import { tableText } from './tables.js';
 import { localDateTime } from '../tools/schema.js';
 
@@ -177,7 +178,7 @@ export async function handover(output) {
 
 // Lines to show above a result: `note` and `notes` as given, the `note` of a file such as a ZIP that had to rename something, and `skipped` as a heading with its entries.
 export function resultNotes(result) {
-  const notes = [result?.note, ...[result?.notes ?? []].flat(), ...(result?.files || []).map(file => file?.note)].filter(Boolean).map(String);
+  const notes = [result?.note, ...[result?.notes ?? []].flat(), ...(result?.files || []).map(file => file?.note)].filter(Boolean).map(note => oneStop(String(note)));
   const skipped = (result?.skipped || []).map(entry => typeof entry === 'string' ? { input: entry, reason: '' } : { input: String(entry.input ?? ''), reason: String(entry.reason ?? '') });
   return { notes, skipped };
 }

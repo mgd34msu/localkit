@@ -7,7 +7,7 @@ import { splitName } from './shared/file-names.js';
 import { frontmatterNote, splitFrontmatter } from './shared/frontmatter.js';
 import { findHexColors } from './shared/hex-colors.js';
 import { exportMarkdown, showMarkdown } from './shared/render.js';
-import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, undoKeys } from './shared/studio.js';
 import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, markLines, markText, outdentLines, textEdit } from './shared/text-editing.js';
 import { createTextCounter, outline } from './shared/text-statistics.js';
 import { characters, fileName, READING_RATE, readingMinutes, sentenceCase, slug, titleCase, words } from './shared/words.js';
@@ -228,7 +228,7 @@ export function mountTextStudio(host) {
   const $ = sel => host.querySelector(sel);
   const editor = $('[data-editor]');
   const status = host.querySelector('[role=status]');
-  const say = text => { status.textContent = text; };
+  const say = text => { status.textContent = oneStop(text); };
   // The Document group is in the closed Document & save dialog, so the menu bar shows the link as well.
   const links = fileLinks(), offer = fileOffer(links, $('[data-save-link]'), $('[data-save-result]'));
   let currentMode = 'edit';

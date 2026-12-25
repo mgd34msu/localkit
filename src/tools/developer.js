@@ -1,4 +1,4 @@
-import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, base64url, pretty, bytesOf, requireFile, randomInt, asSecret } from './schema.js';
+import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, base64url, pretty, bytesOf, requireFile, randomInt, asSecret, withRepeatedNote } from './schema.js';
 import { parseJSON, readYAMLStream } from '../shared/numbers.js';
 import { withFileText } from '../shared/decode.js';
 import { displayWidth, slug } from '../shared/words.js';
@@ -695,8 +695,8 @@ for (const [id, about] of Object.entries({
     await needConfigText();
     const yaml = await import('yaml');
     if (mode === 'JSON to YAML') {
-      const written = await writeYAML(parseJSON(input, { exact: true })), note = (await import('../shared/repeated-keys.js')).repeatedNote(input);
-      return note ? { text: written, note } : written;
+      const written = await writeYAML(parseJSON(input, { exact: true })), { addRepeatedNote } = await import('../shared/repeated-keys.js');
+      return addRepeatedNote(written, input);
     }
     if (mode !== 'YAML to JSON') {
       const documents = await readYAMLStream(input);
@@ -892,7 +892,7 @@ tools['cookie-inspector'] = tool('Parse Set-Cookie lines and audit security attr
   if (!rows.length) throw new Error('No cookies were found. Paste one Set-Cookie line per cookie.');
   return { stats: { Cookies: rows.length, 'With issues': issues.length }, table: { headers: ['Name', 'Domain', 'Path', 'Secure', 'HttpOnly', 'SameSite', 'Expires', 'Issues'], rows }, text: issues.length ? issues.join('\n') : 'No attribute issues found.' };
 });
-tools['jwks-viewer'] = tool('Inspect JWKS documents and JWK thumbprints, and convert an RSA JWK to PEM.', [asSecret(text('input', 'JWKS or JWK JSON', '{"keys":[{"kty":"RSA","kid":"local-1","use":"sig","alg":"RS256","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB"}]}')), choice('mode', 'Output', ['Inspect', 'RSA JWK to PEM (first key)'])], async ({ input, mode }) => {
+tools['jwks-viewer'] = tool('Inspect JWKS documents and JWK thumbprints, and convert an RSA JWK to PEM.', [asSecret(text('input', 'JWKS or JWK JSON', '{"keys":[{"kty":"RSA","kid":"local-1","use":"sig","alg":"RS256","n":"0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw","e":"AQAB"}]}')), choice('mode', 'Output', ['Inspect', 'RSA JWK to PEM (first key)'])], withRepeatedNote(async ({ input, mode }) => {
   const doc = JSON.parse(input);
   const keys = Array.isArray(doc?.keys) ? doc.keys : doc?.kty ? [doc] : null;
   if (!keys || keys.some(key => !key || typeof key !== 'object')) throw new Error('Expected a JWKS object with a keys array, or a single JWK object.');
@@ -917,7 +917,7 @@ tools['jwks-viewer'] = tool('Inspect JWKS documents and JWK thumbprints, and con
   };
   const pem = forge.pki.publicKeyToPem(forge.pki.setRsaPublicKey(bigInt('n'), bigInt('e')));
   return { ...result, text: pem, files: [download('jwks-public.pem', pem, 'text/plain')] };
-});
+}));
 // Each lockfile reader returns [name, version, license] rows. Yarn and pnpm record no licenses.
 // "name@range", where the name may start with "@". Yarn writes an alias as "other@npm:name@range".
 function lockedName(descriptor) {
@@ -982,7 +982,7 @@ function npmRows(doc) {
   const walk = dependencies => Object.entries(dependencies).flatMap(([name, info]) => [[name, info.version || '—', info.license || '—'], ...walk(info.dependencies || {})]);
   return walk(doc.dependencies);
 }
-tools['lockfile-analyzer'] = tool('List the packages, versions and licenses in an npm, Yarn or pnpm lockfile.', [text('input', 'Lockfile excerpt', JSON.stringify({ name: 'app', lockfileVersion: 3, packages: { '': { name: 'app', version: '1.0.0' }, 'node_modules/lodash': { version: '4.17.21', license: 'MIT' }, 'node_modules/react': { version: '18.3.1', license: 'MIT' } } }, null, 2))], async ({ input }) => {
+tools['lockfile-analyzer'] = tool('List the packages, versions and licenses in an npm, Yarn or pnpm lockfile.', [text('input', 'Lockfile excerpt', JSON.stringify({ name: 'app', lockfileVersion: 3, packages: { '': { name: 'app', version: '1.0.0' }, 'node_modules/lodash': { version: '4.17.21', license: 'MIT' }, 'node_modules/react': { version: '18.3.1', license: 'MIT' } } }, null, 2))], withRepeatedNote(async ({ input }) => {
   const source = input.replace(/\r\n?/g, '\n').trim();
   const byName = rows => rows.sort((a, b) => a[0].localeCompare(b[0]));
   const table = rows => ({ headers: ['Package', 'Version', 'License'], rows });
@@ -1005,7 +1005,7 @@ tools['lockfile-analyzer'] = tool('List the packages, versions and licenses in a
   const rows = byName(npmRows(doc));
   const licenses = [...new Set(rows.map(row => row[2]))].filter(value => value !== '—');
   return { stats: { Packages: rows.length, Licenses: licenses.length, 'Lockfile version': doc.lockfileVersion ?? '—' }, table: table(rows), text: 'Licenses seen: ' + (licenses.join(', ') || 'none recorded'), files: [download('licenses.csv', 'Package,Version,License\n' + rows.map(row => row.map(cell => '"' + String(cell).replaceAll('"', '""') + '"').join(',')).join('\n') + '\n', 'text/csv')] };
-});
+}));
 const commitType = /^(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)[(!:]/;
 // The branch and tag names that git shows in a terminal, such as "(HEAD -> main, tag: v1)".
 const refNames = /^\((?:HEAD -> |tag: )?[^\s,()]+(?:, (?:HEAD -> |tag: )?[^\s,()]+)*\)\s+/;
@@ -1653,7 +1653,7 @@ tools['tailwind-sorter'] = tool('Sort Tailwind classes into the conventional ord
   const note = [!conflicts.length && 'No conflicting utilities found.', unknown.length && `Not known as Tailwind classes, so they come first: ${unknown.slice(0, 10).join(', ')}${unknown.length > 10 ? ` and ${unknown.length - 10} more` : ''}.`].filter(Boolean).join(' ');
   return { stats: { Classes: tokens.length, Conflicts: conflicts.length }, text: sorted.join(' '), table: conflicts.length ? { headers: ['Utility family', 'Conflicting classes'], rows: conflicts } : undefined, note: note || undefined };
 });
-tools['package-json-editor'] = tool('List the dependencies and scripts of a package.json file, or format the file.', [text('input', 'package.json', JSON.stringify({ name: 'app', version: '1.0.0', type: 'module', scripts: { dev: 'vite', test: 'node --test' }, dependencies: { react: '^18.3.1' }, devDependencies: { vite: '^5.0.0' } }, null, 2)), choice('mode', 'Mode', ['Inspect', 'Format'])], ({ input, mode }) => {
+tools['package-json-editor'] = tool('List the dependencies and scripts of a package.json file, or format the file.', [text('input', 'package.json', JSON.stringify({ name: 'app', version: '1.0.0', type: 'module', scripts: { dev: 'vite', test: 'node --test' }, dependencies: { react: '^18.3.1' }, devDependencies: { vite: '^5.0.0' } }, null, 2)), choice('mode', 'Mode', ['Inspect', 'Format'])], withRepeatedNote(({ input, mode }) => {
   let doc;
   try { doc = parseJSON(input); } catch (error) { throw error instanceof SyntaxError ? new Error('package.json is not valid JSON: ' + error.message) : error; }
   if (mode === 'Format') return { text: pretty(doc) + '\n' };
@@ -1664,7 +1664,7 @@ tools['package-json-editor'] = tool('List the dependencies and scripts of a pack
   ];
   const scripts = Object.entries(doc.scripts || {}).map(([name, command]) => `- ${name}: ${command}`).join('\n');
   return { stats: { Name: doc.name || '—', Version: doc.version || '—', Packages: rows.length, Scripts: Object.keys(doc.scripts || {}).length, Type: doc.type || 'commonjs (default)' }, table: rows.length ? { headers: ['Kind', 'Package', 'Range'], rows } : undefined, text: scripts ? 'Scripts:\n' + scripts : 'No scripts defined.' };
-});
+}));
 tools['prettier-config-builder'] = tool('Create a .prettierrc configuration from options such as print width, quotes and tabs.', [number('printWidth', 'Print width', 100, { min: 40, max: 1000 }), number('tabWidth', 'Tab width', 2, { min: 1, max: 16 }), toggle('useTabs', 'Use tabs', false), toggle('semi', 'Semicolons', true), toggle('singleQuote', 'Single quotes', false), choice('trailingComma', 'Trailing commas', ['all', 'es5', 'none']), toggle('bracketSpacing', 'Space inside brackets', true), choice('arrowParens', 'Arrow parens', ['always', 'avoid'])], values => {
   const config = { printWidth: values.printWidth, tabWidth: values.tabWidth, useTabs: values.useTabs, semi: values.semi, singleQuote: values.singleQuote, trailingComma: values.trailingComma, bracketSpacing: values.bracketSpacing, arrowParens: values.arrowParens };
   const json = JSON.stringify(config, null, 2) + '\n';

@@ -12,7 +12,7 @@ import { limitsUsed } from './shared/social-text.js';
 import { countCharacters, slug } from './shared/words.js';
 import { bitmapFile, makeAutosaver } from './autosave.js';
 import { isPicture, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, oneStop, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const PRESETS = [
   ['Instagram post', 1080, 1080], ['Instagram story', 1080, 1920], ['X post', 1600, 900],
@@ -182,7 +182,7 @@ export function mountSocialStudio(host) {
   const $ = (s, r = host) => r.querySelector(s);
   const $$ = (s, r = host) => [...r.querySelectorAll(s)];
   const stage = $('[data-stage]'), wrap = $('[data-stage-wrap]'), status = $('[role=status]');
-  const setStatus = t => { status.textContent = t; };
+  const setStatus = t => { status.textContent = oneStop(t); };
   const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'));
   // The picture is { name, bitmap }. While the picture of a stored design is still being read, `bitmap` is null.
   let subject = null, designName = '';

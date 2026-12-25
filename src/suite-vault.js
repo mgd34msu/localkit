@@ -11,7 +11,7 @@ import { DecryptError, ed25519Keys, ed25519Sign, ed25519Verify, hmac, needsSecur
 import { makePassword, makePhrase, rate, rateTyped } from './shared/passwords.js';
 import { askBeforeLeaving } from './shared/recordings.js';
 import { loadProblem } from './shared/loading.js';
-import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, goneNote, isGone, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, goneNote, isGone, makeDialog, onFiles, oneStop, sameState, undoKeys } from './shared/studio.js';
 import { mergeVaults, NotAVault, onlyChanges, readVault, sameVault, startOfOldTab, vaultText, withEntry, withSeen, withSteps } from './shared/vault-data.js';
 import { slug } from './shared/words.js';
 import { fromBase64, localDateTime, toBase64 } from './tools/schema.js';
@@ -292,7 +292,7 @@ export function mountVaultSuite(host) {
   const $$ = sel => [...host.querySelectorAll(sel)];
   const status = host.querySelector('[role=status]');
   // The dialogs cover the status line, so an open dialog shows the message too.
-  const say = text => { status.textContent = text; $$('[data-dialog-note]').forEach(note => { note.textContent = text; }); };
+  const say = text => { status.textContent = oneStop(text); $$('[data-dialog-note]').forEach(note => { note.textContent = status.textContent; }); };
   // Changes a text or a part of the page only when it is different, so that a selection in it stays.
   // A new text node anywhere in the page would also cut a run of typing for the browser's own undo.
   const put = (node, text) => { if (node.firstChild) { if (node.textContent !== text) node.firstChild.data = text; } else if (text) node.textContent = text; };

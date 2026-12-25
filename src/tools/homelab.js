@@ -1,4 +1,4 @@
-import { text, field, number, choice, toggle, tool, download, pretty, lines, toBase64, fromBase64, files, precision, asSecret } from './schema.js';
+import { text, field, number, choice, toggle, tool, download, pretty, lines, toBase64, fromBase64, files, precision, asSecret, withRepeatedNote } from './schema.js';
 import { isNested, parseJSON, parseYAML, stringifyJSON, valueText } from '../shared/numbers.js';
 import { checkAddresses } from '../shared/requests.js';
 import { withFileText } from '../shared/decode.js';
@@ -348,7 +348,7 @@ const envRun = forced => async ({ input, action: requested }) => {
   }
   return { stats: { Entries: entries.length, Problems: problems.length }, text: output, files: [download(redact ? '.env.example' : '.env', output, 'text/plain')], note: notes.join('\n') || undefined };
 };
-tools['env-studio'] = tool('Parse, sort, validate and redact .env files, and convert to and from JSON.', [asSecret(text('input', '.env content', 'APP_URL=https://example.local\n# database\nDATABASE_URL=postgres://localhost/app\nEMPTY=\nBROKEN LINE\n')), choice('action', 'Action', ['Validate', 'Sort by key', 'Redact values', 'To JSON', 'From JSON'])], envRun(), { secret: true });
+tools['env-studio'] = tool('Parse, sort, validate and redact .env files, and convert to and from JSON.', [asSecret(text('input', '.env content', 'APP_URL=https://example.local\n# database\nDATABASE_URL=postgres://localhost/app\nEMPTY=\nBROKEN LINE\n')), choice('action', 'Action', ['Validate', 'Sort by key', 'Redact values', 'To JSON', 'From JSON'])], withRepeatedNote(envRun()), { secret: true });
 tools['env-example-generator'] = tool('Generate a safe .env.example with every value removed.', [asSecret(text('input', '.env content', 'API_KEY=secret\nDATABASE_URL=postgres://localhost/app\n'))], envRun('Redact values'));
 
 // Brackets in a name or address stand only around an IPv6 address. A pattern of nginx and a placeholder may hold others.

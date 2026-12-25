@@ -9,7 +9,7 @@ import { decimalMarks, decimalNote, extent, meanNumbers, sumNumbers, withMarks }
 import { markdownTable } from './shared/render.js';
 import { nameInQuery, otherNumbers, previewText, resultTexts, sheetColumns, textHint } from './shared/sheet-sql.js';
 import { columnsWithText, excelFormula, readTableText, readWorkbook, workbookKind, writeWorkbook } from './shared/sheets.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, oneStop, undoKeys } from './shared/studio.js';
 import { repeatedNote } from './shared/repeated-keys.js';
 import { jsonCells, recordsText } from './shared/table-files.js';
 import { sortedIndexes } from './shared/tables.js';
@@ -211,7 +211,7 @@ export function mountDataStudio(host) {
   </div>`;
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
-  const say = text => { status.textContent = text; };
+  const say = text => { status.textContent = oneStop(text); };
   // The Open & export dialog is mostly closed, so the menu bar shows the link as well.
   const links = fileLinks(), offer = fileOffer(links, $('[data-export-links]'), $('[data-export-result]'));
   // The sheets, their headers and their rows are replaced and never changed in place, so that Undo can keep them as they were.

@@ -2,7 +2,7 @@ import { icon } from './icons.js';
 import { characters, slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, sameState, undoKeys } from './shared/studio.js';
 import { idsOf, limitedCSS, removedNote, reusedInClass, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
 import { loadProblem } from './shared/loading.js';
 import { readDrawing, readKept } from './shared/svg-drawing.js';
@@ -171,7 +171,7 @@ export function mountVectorStudio(host) {
   const stage = $('[data-stage]');
   const sctx = stage.getContext('2d');
   const status = host.querySelector('[role=status]');
-  const say = text => { status.textContent = text; };
+  const say = text => { status.textContent = oneStop(text); };
   // The export settings are in a dialog that is mostly closed, so the menu bar shows the link as well.
   const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   let board = { w: 800, h: 600 };

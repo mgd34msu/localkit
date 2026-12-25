@@ -12,7 +12,7 @@ import { drawSmooth, imageBlob } from './shared/canvas.js';
 import { audioArgs, av1Problem, engineTask, needTrack, pictureArgs, playableDuration, playedSize, statedLength, storedDuration, tracksOf } from './shared/media.js';
 import { pictureAt, pictureTimes } from './shared/picture-times.js';
 import { hasSound } from './shared/sound-tracks.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
 import { reportEveryNumber } from './shared/number-fields.js';
 import { burnSubtitles, readSubtitleText } from './shared/subtitles.js';
 import { encodingNote } from './shared/decode.js';
@@ -239,7 +239,7 @@ export function mountVideoStudio(host) {
   </div>`;
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
-  const say = text => { status.textContent = text; };
+  const say = text => { status.textContent = oneStop(text); };
   // The export settings are in a dialog that is mostly closed, so the menu bar shows the link as well.
   const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   const video = $('[data-preview]');
@@ -1192,7 +1192,7 @@ export function mountVideoStudio(host) {
 
   // ---- Export
   const exportStop = $('[data-export-stop]');
-  const exportStatus = text => { $('[data-export-status]').textContent = text; };
+  const exportStatus = text => { $('[data-export-status]').textContent = oneStop(text); };
   // The line in the export settings is seen only while that dialog is open.
   const report = text => { exportStatus(text); say(text); };
   const setExportProgress = text => {

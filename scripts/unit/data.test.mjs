@@ -1,19 +1,24 @@
 // The tools in src/tools/data.js and the shared modules that read their data.
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { plainData } from '../../src/shared/binary-records.js';
 import { formatYAML, readTOML } from '../../src/shared/config-text.js';
 import { emptyObject, objectFrom, packOrder, unpackOrder } from '../../src/shared/key-order.js';
 import { parseJSON, parseYAML, parseYAMLDocuments, readNumberList, stringifyJSON, withoutGroups } from '../../src/shared/numbers.js';
 import { repeatedKeys } from '../../src/shared/repeated-keys.js';
+import { resultNotes } from '../../src/shared/results.js';
+import { oneStop } from '../../src/shared/studio.js';
 import { readTable } from '../../src/shared/table-files.js';
 import { gpxTime, placeWords, tools } from '../../src/tools/data.js';
 import { processorTime } from './processor-time.mjs';
 import { tools as developer } from '../../src/tools/developer.js';
 import { tools as devkit } from '../../src/tools/devkit.js';
+import { tools as homelab } from '../../src/tools/homelab.js';
+import { tools as security } from '../../src/tools/security.js';
 
 async function run(id, values = {}) {
-  const tool = [tools, developer, devkit].map((set) => set[id]).find(Boolean);
+  const tool = [tools, developer, devkit, homelab, security].map((set) => set[id]).find(Boolean);
   const defaults = Object.fromEntries(tool.fields.map((field) => [field.id, field.type === 'files' ? undefined : field.value]));
   const result = await tool.run({ ...defaults, ...values }, {});
   return typeof result === 'string' ? { text: result } : result;
@@ -437,12 +442,63 @@ test('look-data-3: a sentence about a value that ends with a point has one point
   for (const tool of ['csv-analyzer', 'csv-to-ddl', 'csv-to-sql']) assert.equal((await run(tool, { input: 'v\n1\n2\nn.a.' })).note, '"v" counts as text because of n.a.', tool);
 });
 
+test('look-data-3: every place that shows a sentence gives it one full stop', async () => {
+  for (const [text, shown] of [
+    ['The card is saved with the last name Smith Jr..', 'The card is saved with the last name Smith Jr.'], ['Sorted by Nr.. Next', 'Sorted by Nr. Next'], ['1,250. is 1250..\nA line', '1,250. is 1250.\nA line'],
+    ['Loading...', 'Loading...'], ['Wait... done', 'Wait... done'], ['Go to /data/..', 'Go to /data/..'], ['cd .. first', 'cd .. first'], ['1..5 and ../x', '1..5 and ../x'], ['n/a... stays', 'n/a... stays'], ['', ''], [undefined, undefined],
+  ]) assert.equal(oneStop(text), shown);
+  assert.deepEqual(resultNotes({ note: 'Called Nr..', notes: ['a.. b', 5], files: [{ note: 'Named x..' }] }).notes, ['Called Nr.', 'a. b', '5', 'Named x.']);
+  const folder = new URL('../../src/', import.meta.url), wrong = [];
+  for (const file of readdirSync(folder).filter((name) => name.endsWith('.js'))) {
+    // const say = text => { … status.textContent = text; }. print() shows the text of a query, and block() is a line of a document.
+    for (const [line, name] of readFileSync(new URL(file, folder), 'utf8').matchAll(/^ *const (?!print\b|block\b)\w+ = \(?(\w+)\)? => \{.*\btextContent = .*$/gm)) if (new RegExp(`textContent = ${name}\\b`).test(line)) wrong.push(`${file}: ${line.trim()}`);
+  }
+  assert.deepEqual(wrong, [], 'These status lines need oneStop() from src/shared/studio.js.');
+});
+
+test('look-data-5: every tool that reads typed JSON names the keys that an object has more than once', async () => {
+  // JSONC Formatter keeps both. HAR files come from browsers, which cannot write a key twice. JSON Lines, paths and pictures need a page: see the checks.
+  const others = new Set(['jsonc-formatter', 'har-viewer', 'json-path', 'ndjson-filter', 'geojson-studio', 'json-graph-viewer']), folder = new URL('../../src/tools/', import.meta.url), silent = [];
+  const isData = (text) => { try { return typeof JSON.parse(text) === 'object'; } catch { return false; } };
+  let tried = 0;
+  for (const file of readdirSync(folder).filter((name) => name.endsWith('.js') && !/worker|schema/.test(name))) {
+    for (const [id, tool] of Object.entries((await import(new URL(file, folder))).tools ?? {})) {
+      if (others.has(id)) continue;
+      for (const field of tool.fields.filter(({ type }) => type === 'textarea')) {
+        const sample = String(field.value || field.placeholder || '').trim(), isObject = sample.startsWith('{') && isData(sample);
+        if (!isObject && !(/\bJSON\b/.test(field.label) && !/YAML/.test(field.label))) continue;
+        const values = Object.fromEntries(tool.fields.map((entry) => [entry.id, entry.type === 'files' ? undefined : entry.type === 'textarea' ? entry.value || entry.placeholder || '{}' : entry.id === 'secret' ? 'x'.repeat(32) : entry.value]));
+        const list = '[{"zz":1,"zz":2}]', double = isObject ? sample.replace('{', '{"zz":1,"zz":2,').replace(/,\s*\}$/, '}') : list, run = (input) => tool.run({ ...values, [field.id]: input }, {});
+        const result = await (async () => run(double))().catch((error) => { if (/array/.test(error.message)) return run(list); throw error; });
+        tried++;
+        if (![result?.note, result?.notes].flat().some((note) => /appears? more than once in the same object: .*zz/.test(note))) silent.push(`${id}, ${field.label}`);
+      }
+    }
+  }
+  assert.deepEqual(silent, [], 'These tools need withRepeatedNote() from src/tools/schema.js.');
+  assert.ok(tried > 15, String(tried));
+  const env = await run('env-studio', { action: 'From JSON', input: '{"A":"1","A":"2"}' }), part = (text) => Buffer.from(text).toString('base64url');
+  assert.match(env.note, /same object: A\. Only the last value was kept\./);
+  const token = await run('jwt-decoder', { token: [part('{"alg":"HS256","alg":"none"}'), part('{"sub":"a","sub":"b"}'), 'x'].join('.'), secret: '' });
+  assert.match(token.note, /^Header: This key .*: alg\. .*Claims: This key .*: sub\. /);
+  assert.equal((await run('env-studio', { input: 'A=1' })).note, undefined);
+  assert.equal(typeof (await security['jwt-generator'].run({ payload: '{"sub":"a"}', secret: 'x'.repeat(32), algorithm: 'HS256', expires: 0 }, {})), 'string');
+});
+
 test('look-data-5: times of a GPX file are in UTC, also with a blank in place of the T, and other texts are no times', () => {
   for (const [text, iso] of [
     ['2024-10-27T03:30:00Z', '2024-10-27T03:30:00.000Z'], ['2024-10-27T03:30:00', '2024-10-27T03:30:00.000Z'], ['2024-10-27 03:30:00', '2024-10-27T03:30:00.000Z'], ['2024/10/27 3:30', '2024-10-27T03:30:00.000Z'],
     ['2024-10-27T03:30:00.250+02:00', '2024-10-27T01:30:00.250Z'], ['2024-10-27 03:30:00 -0130', '2024-10-27T05:00:00.000Z'], ['2024-10-27', '2024-10-27T00:00:00.000Z'], ['Sun, 27 Oct 2024 03:30:00 GMT', '2024-10-27T03:30:00.000Z'],
   ]) assert.equal(new Date(gpxTime(text)).toISOString(), iso, text);
-  for (const text of ['', 'Lap 3', 'Start', '2024-13-01T00:00:00Z', '2024-10-32', '12', '1:30']) assert.equal(gpxTime(text), NaN, text);
+  for (const text of ['', 'Lap 3', 'Start', '2024-13-01T00:00:00Z', '2024-10-32', '12', '1:30', 'Lap 2024 1:30', 'Tour 3 2024 10:15']) assert.equal(gpxTime(text), NaN, text);
+  // Other forms are in UTC too, whatever the zone of this computer is. In Berlin the clocks changed on that day.
+  const zone = process.env.TZ;
+  process.env.TZ = 'Europe/Berlin';
+  try {
+    for (const [text, iso] of [['27 Oct 2024 03:30:00', '2024-10-27T03:30:00.000Z'], ['Sunday, 27 October 2024 03:30', '2024-10-27T03:30:00.000Z'], ['10/27/2024 3:30 PM', '2024-10-27T15:30:00.000Z'], ['27 Oct 2024 03:30:00 +0200', '2024-10-27T01:30:00.000Z']]) {
+      assert.equal(new Date(gpxTime(text)).toISOString(), iso, text);
+    }
+  } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; }
 });
 
 test('look-data-4: a column of amounts with a currency sign and a decimal comma says why it is text', async () => {

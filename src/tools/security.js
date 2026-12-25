@@ -107,7 +107,8 @@ for (const [id, about] of Object.entries({
       for (let i = 0; i < expected.length; i++) different |= expected.charCodeAt(i) ^ (parts[2].charCodeAt(i) || 0);
       stats.Signature = different === 0 ? 'Valid' : 'Invalid';
     }
-    return { stats, text: pretty({ header, payload }) };
+    const { addRepeatedNote } = await import('../shared/repeated-keys.js'), [first, second] = parts.slice(0, 2).map(part => decoder.decode(fromBase64(part)));
+    return addRepeatedNote(addRepeatedNote({ stats, text: pretty({ header, payload }) }, second, { label: 'Claims: ' }), first, { label: 'Header: ' });
   });
 }
 tools['jwt-generator'] = tool('Create a JWT signed locally with an HMAC secret.', [text('payload', 'JSON claims', '{"sub":"local-user"}'), secretField, choice('algorithm', 'Algorithm', Object.keys(jwtAlgs)), number('expires', 'Expires in minutes (0 to use claims as given)', 60, { min: 0 })], async ({ payload, secret, algorithm, expires }) => {
@@ -117,7 +118,7 @@ tools['jwt-generator'] = tool('Create a JWT signed locally with an HMAC secret.'
   if (!claims || typeof claims !== 'object' || Array.isArray(claims)) throw new Error('Enter a JSON object for the claims.');
   if (expires) claims.exp = Math.floor(Date.now() / 1000) + expires * 60;
   const content = [base64url(utf8(JSON.stringify({ alg: algorithm, typ: 'JWT' }))), base64url(utf8(stringifyJSON(claims)))].join('.');
-  return content + '.' + await jwtSignature(algorithm, content, secret);
+  return (await import('../shared/repeated-keys.js')).addRepeatedNote(content + '.' + await jwtSignature(algorithm, content, secret), payload);
 }, { secret: true });
 function base32(secret) {
   const value = secret.replace(/[\s=-]/g, '').toUpperCase();
