@@ -11,7 +11,7 @@ const check = (name, test, { timeout, ...options } = {}) => checks.push({ tool: 
 
 function driver(page) {
   const cell = name => page.locator(`[data-cell-r="${name.slice(1) - 1}"][data-cell-c="${name.charCodeAt(0) - 65}"]`);
-  const status = () => page.locator('#tool-widget [role=status]').textContent();
+  const status = () => page.locator('#tool-widget [role=status]:not(.dialog-status)').textContent();
   const self = {
     cell, status,
     async open(name, contents) {

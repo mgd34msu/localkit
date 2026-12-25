@@ -1190,7 +1190,7 @@ export function mountVideoStudio(host) {
     const [aw, ah] = readShape(), res = $('[data-create-res]').value, size = frameSize([], { aspect: aw / ah, height: res });
     $('[data-create-summary]').textContent = matchFirst ? 'Same shape and height as the first clip' : res === 'orig' ? `Match first clip height · aspect ${aw}:${ah}` : `${aw}:${ah} at ${res}p (${size.w} × ${size.h})`;
   };
-  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]', submit: '[data-create-go]' });
   const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
   const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);

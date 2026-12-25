@@ -104,7 +104,11 @@ check('outlier-detector', 'LK-112 an empty cell is no outlier and stays in clean
   assert.match(result.files.find(({ name }) => name === 'clean.csv').bytes.toString(), /\nd,\n/);
 });
 check('csv-pivot', 'LK-112 decimal commas are not read as thousands and a note says so', async (session) => {
-  const result = await session.runTool('csv-pivot', { input: 'Name;Score\na;0,125\na;0,500\na;1,250\na;2' });
+  // In a file with semicolons they are decimals, and between tabs they could be either.
+  const decimals = await session.runTool('csv-pivot', { input: 'Name;Score\na;0,125\na;0,500\na;1,250\na;2' });
+  assert.deepEqual(decimals.table, [['a', '3,875']]);
+  assert.match(decimals.content, /The comma in its numbers is the decimal sign: 1,250 is 1\.250\./);
+  const result = await session.runTool('csv-pivot', { input: 'Name\tScore\na\t0,125\na\t0,500\na\t1,250\na\t2' });
   assert.deepEqual(result.table, [['a', '2']]);
   assert.match(result.content, /3 cells in "Score" could not be read as a number and were left out\. Write decimals with a point/);
 });

@@ -1,8 +1,8 @@
 // Reads CSV, TSV, JSON and JSONL files as tables whose column types follow the data. No page access.
 import { bytesOf } from '../tools/schema.js';
 import { decodeText, encodingNote } from './decode.js';
-import { evenLineEnds } from './delimited.js';
-import { exactNumber, ExactNumber, isBlank, isNested, jsonRecords, readNumber, stringifyJSON } from './numbers.js';
+import { evenLineEnds, namedSeparator } from './delimited.js';
+import { decimalMarks, decimalNote, exactNumber, ExactNumber, isBlank, isNested, jsonRecords, readNumber, stringifyJSON, withPoint } from './numbers.js';
 import { typedRows } from './sheets.js';
 
 export { jsonRecords };
@@ -28,16 +28,19 @@ export function jsonCells(text, options) {
   return [headers.length || isGrid ? headers : ['value'], ...rows].map(row => row.map(written));
 }
 const jsonValue = value => typeof value === 'bigint' || value instanceof ExactNumber ? String(value) : JSON.stringify(value ?? null);
-/** Rows of texts as a JSON list with one object per row. Repeated headers get a number, Score and Score_2, and the keys stay in their order. */
-export function recordsText(headers, rows) {
-  const names = headers.map((name, i) => name || 'col' + i), taken = new Set(names), used = new Set();
+/**
+ * Rows of texts as a JSON list with one object per row. Repeated headers get a number, Score and Score_2, and the keys
+ * stay in their order. An empty third header is col3, as in columnNames(). `marks` is what decimalMarks() gives.
+ */
+export function recordsText(headers, rows, marks) {
+  const names = headers.map((name, i) => name.trim() ? name : 'col' + (i + 1)), taken = new Set(names), used = new Set();
   const keys = names.map(name => {
     let key = name;
     for (let i = 2; used.has(key); i++) if (!taken.has(`${name}_${i}`)) { key = `${name}_${i}`; taken.add(key); }
     used.add(key);
     return JSON.stringify(key);
   });
-  return '[' + typedRows(rows).map(row => '\n  {' + keys.map((key, i) => `\n    ${key}: ${jsonValue(row[i])}`).join() + '\n  }').join() + (rows.length ? '\n]' : ']');
+  return '[' + typedRows(rows, marks).map(row => '\n  {' + keys.map((key, i) => `\n    ${key}: ${jsonValue(row[i])}`).join() + '\n  }').join() + (rows.length ? '\n]' : ']');
 }
 /** Gives repeated and empty names a number: name, name_2. Databases do not tell upper from lower case. */
 export function columnNames(names, fallback = i => 'col' + (i + 1)) {
@@ -91,6 +94,26 @@ export const valueColumns = (headers, rows) => headers.map((name, i) => {
   const written = value => value === null ? null : typeof value === 'object' ? stringifyJSON(value) : typeof value === 'boolean' || typeof value === 'bigint' ? String(value) : value;
   return { name, type: all('string', 'object') || !present.length ? 'TEXT' : '', values: cells.map(written) };
 });
+/**
+ * The rows of a file separated by semicolons, the header first, with a point in the numbers such as 1,25: the comma is
+ * the decimal separator in most such files, see decimalMarks(). Only columns without anything else change. `note` says
+ * so when the numbers could also be thousands. Without any such column, `rows` are the same. `header` is false when the
+ * first row holds values.
+ */
+export function pointedRows(rows, { header = true } = {}) {
+  const first = header ? rows.slice(0, 1) : [], body = rows.slice(first.length), marks = decimalMarks(body);
+  if (!marks) return { rows };
+  const width = body.reduce((most, row) => Math.max(most, row.length), 0), changed = new Set();
+  for (let c = 0; c < width; c++) {
+    const cells = body.map(row => row[c] ?? '').filter(cell => !isBlank(cell));
+    if (cells.some(cell => withPoint(cell, marks) !== cell) && cells.every(cell => readNumber(withPoint(cell.trim(), marks)) !== null)) changed.add(c);
+  }
+  if (!changed.size) return { rows };
+  return {
+    rows: [...first, ...body.map(row => row.map((cell, c) => changed.has(c) ? withPoint(cell.trim(), marks) : cell))],
+    note: decimalNote(body.flatMap(row => row.filter((_, c) => changed.has(c))), marks),
+  };
+}
 /** Reads a CSV, TSV, JSON or JSONL file. Returns { columns, count, notes }. */
 export async function readTable(file) {
   const found = decodeText(await bytesOf(file)), notes = [encodingNote(found)].filter(Boolean).map(note => `${file.name}: ${note}`);
@@ -102,9 +125,11 @@ export async function readTable(file) {
     return { columns: valueColumns(columnNames(headers), rows), count: rows.length, notes };
   }
   const { default: Papa } = await import('papaparse');
-  const { data, errors } = Papa.parse(evenLineEnds(found.text), { header: false, skipEmptyLines: 'greedy', ...(/\.tsv$/i.test(file.name) ? { delimiter: '\t' } : {}) });
+  const { separator, text } = namedSeparator(found.text);
+  const { data, errors, meta } = Papa.parse(evenLineEnds(text), { header: false, skipEmptyLines: 'greedy', delimiter: separator || (/\.tsv$/i.test(file.name) ? '\t' : '') });
   if (!data.length) throw new Error(`"${file.name}" has no header row or records.`);
-  const [first, ...rows] = data, width = data.reduce((most, row) => Math.max(most, row.length), 0);
+  const pointed = meta.delimiter === ';' ? pointedRows(data) : { rows: data }, [first, ...rows] = pointed.rows, width = data.reduce((most, row) => Math.max(most, row.length), 0);
+  if (pointed.note) notes.push(`${file.name}: ${pointed.note}`);
   const quote = errors.find(error => error.type === 'Quotes');
   if (quote) notes.push(`${file.name}: a quotation mark in row ${quote.row + 1} has no partner, so the rows from there on may be wrong.`);
   const columns = textColumns(columnNames(Array.from({ length: width }, (_, i) => first[i])), rows);

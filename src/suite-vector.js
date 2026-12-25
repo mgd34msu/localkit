@@ -1301,7 +1301,7 @@ export function mountVectorStudio(host) {
   const updateCreateSummary = () => {
     $('[data-create-summary]').textContent = `${$('[data-create-w]').value} × ${$('[data-create-h]').value} · ${$('[data-create-bg]').value}`;
   };
-  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]', submit: '[data-create-go]' });
   const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
   const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);

@@ -1,12 +1,12 @@
 // Result tables: the order of a column with numbers, sizes, times or dates, and tables as text and markup for other programs.
-import { readAmounts, readColumn, readNumber } from './numbers.js';
+import { dayComesFirst, dayOrder, readMoment } from './dates.js';
+import { readAmounts, readColumn, readNumber, withPoint } from './numbers.js';
 import { esc } from './studio.js';
 import { once } from './once.js';
 
 const PREFIXES = ['', 'k', 'm', 'g', 't', 'p', 'e'];
 const TIMES = Object.fromEntries([[0.001, 'ms'], [1, 's sec secs second seconds'], [60, 'm min mins minute minutes'], [3600, 'h hr hrs hour hours'], [86400, 'd day days']]
   .flatMap(([seconds, units]) => units.split(' ').map(unit => [unit, seconds])));
-const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const SCALES = Object.fromEntries([[1e3, 'k tsd thousand'], [1e6, 'm mm mn mio million'], [1e9, 'b bn md mrd billion'], [1e12, 't tn trillion']]
   .flatMap(([scale, names]) => names.split(' ').map(name => [name, scale])));
 // Such a word or letter after the digits. A currency code may follow it without a space.
@@ -28,8 +28,10 @@ function percentages(cells) {
   });
 }
 // $1.2M, 900 k€, US$3bn, CHF 1'200.– and 1,5 Mio. EUR, when at least one cell names a currency or ends like 5.–.
-function amounts(cells, comma) {
+// `marks` as in sortedIndexes().
+function amounts(cells, marks) {
   if (cells.some(cell => cell.length > 60)) return null;
+  if (marks === ',') cells = cells.map(cell => withPoint(cell, marks)); // 1.250 is 1.25 there
   const scales = [], texts = cells.map((cell, i) => {
     let text = cell.normalize('NFKC');
     const [found, digits, name] = SCALE.exec(text) || [];
@@ -43,19 +45,20 @@ function amounts(cells, comma) {
     return text.replace(/(\p{Sc}.*\d.*) ?[A-Z]{3}$/u, '$1'); // In $5 CAD the sign is enough.
   });
   if (!readAmounts(texts.slice(0, 1))[0].value || !texts.some(text => /\p{Sc}|\d[.,]\p{Pd}+$/u.test(text) || /(?!(?:dr|cr)\b)\p{L}{2}/iu.test(text) && !HYPHENATED.test(text))) return null;
-  return readAmounts(texts, { usual: comma ? ',' : '' }).map(({ value }, i) => value === undefined ? null : /^-?\d+$/.test(value) ? BigInt(value) * BigInt(scales[i]) : value * scales[i]);
+  return readAmounts(texts, { usual: marks === ',.' ? ',' : '' }).map(({ value }, i) => value === undefined ? null : /^-?\d+$/.test(value) ? BigInt(value) * BigInt(scales[i]) : value * scales[i]);
 }
 // 20 B, 900 KB, 1.5 MB, 10 Mbps, and any other unit that all cells share, such as 16px. A 0 needs no unit.
 // In lists such as those of du and ls -lh, 900K and 1.5M stand next to 512 for 512 bytes, or next to 700B.
 // In counts such as 1.2M, 900K and 15, a B stands for billions. So it does in 1.0B, because there are no parts of a byte.
-function quantities(cells, comma) {
+// Data Studio does not count plain numbers next to 10 B: those can be house numbers.
+function quantities(cells, { counting = true } = {}) {
   const split = cells.map(cell => /^(.*\d\.?)\s*([\p{L}°µ][\p{L}°µ/²³]*)$/u.exec(cell)?.slice(1) || [cell]), digits = split.map(([text]) => text);
-  let values = readColumn(digits, { decimalComma: comma }), point = '.';
+  let values = readColumn(digits), point = '.';
   if (values.includes(null)) { values = digits.map(decimalComma); point = ','; }
   if (values.includes(null)) return null;
   const parts = split.map(([, unit], i) => ({ value: values[i], unit }));
   const units = new Set(parts.map(({ unit }) => unit)), short = [...units].every(unit => unit === undefined || /^[kKMGTP]i?$/.test(unit));
-  const billions = units.has('B') && (parts.some(({ unit }, i) => unit === 'B' && digits[i].includes(point)) || parts.some(({ value, unit }) => unit === undefined && value !== 0));
+  const billions = units.has('B') && (parts.some(({ unit }, i) => unit === 'B' && digits[i].includes(point)) || counting && parts.some(({ value, unit }) => unit === undefined && value !== 0));
   if (billions && [...units].every(unit => unit === undefined || /^[kKMBT]$/.test(unit))) return parts.map(({ value, unit = '' }) => value * 1000 ** ['', 'K', 'M', 'B', 'T'].indexOf(unit.toUpperCase()));
   if (!short && parts.some(({ value, unit }) => unit === undefined && value !== 0)) return null;
   units.delete(undefined);
@@ -89,70 +92,35 @@ function durations(cells) {
   }
   return units.has('m') && [...units].every(unit => /^(?:m|d|days?)$/.test(unit)) ? null : values;
 }
-// 04:59 and 1:02:03, 9:30 AM and 1 PM. Two parts are minutes and seconds next to three, and hours and minutes next to
-// AM or PM. On their own it makes no difference.
-function clockTimes(cells) {
-  const parts = cells.map(cell => /^(\d+):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?$/.exec(cell) || /^(1?\d|2[0-3])(?::([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?)?\s*([ap])\.?m\.?$/i.exec(cell));
-  if (parts.includes(null)) return null;
-  const halves = parts.some(([, , , , half]) => half);
-  return parts.map(([, first, second = 0, third, half]) => {
-    if (!halves && third === undefined) return first * 60 + Number(second);
-    const hours = half ? first % 12 + (/p/i.test(half) ? 12 : 0) : Number(first);
-    return hours * 3600 + second * 60 + Number(third ?? 0);
-  });
-}
-function date(year, month, day, time = '') {
-  if (year.length === 2) year = (Number(year) < 70 ? '20' : '19') + year;
-  const clock = /^(?:(\d{1,2}):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?\s*([ap]\.?m\.?)?\s*(z|gmt|utc|[+-]\d\d:?\d\d)?)?$/i.exec(time.trim());
-  if (!clock) return null;
-  const [, hour = 0, minute = 0, second = 0, fraction = 0, half, zone = ''] = clock;
-  const offset = /^([+-])(\d\d):?(\d\d)$/.exec(zone);
-  const value = new Date(0);
-  value.setUTCFullYear(year, month - 1, day);
-  if (month < 1 || month > 12 || value.getUTCDate() !== Number(day) || hour > 23 || minute > 59 || second > 60) return null;
-  const hours = half ? hour % 12 + (/^p/i.test(half) ? 12 : 0) : Number(hour);
-  return value.getTime() + ((hours * 60 + Number(minute) - (offset ? Number(offset[1] + 1) * (offset[2] * 60 + Number(offset[3])) : 0)) * 60 + Number(second) + Number('0.' + fraction)) * 1000;
-}
-// 2026-01-05, 01/15/2026, 15.1.2026, 5 Jan 2026 and January 5, 2026, with or without a time. Where the day and the month
-// could be either way round in all cells, `dayFirst` decides.
-function dates(cells, dayFirst) {
-  const time = '(?:[T, ]+(\\d{1,2}:\\d\\d.*))?$', weekday = '^(?:[a-z]{3,9},? )?', month = '([a-z]{3,9})\\.?';
-  const iso = new RegExp('^(\\d{4})([-/])(\\d{1,2})\\2(\\d{1,2})' + time), numeric = new RegExp('^(\\d{1,2})([-/.])(\\d{1,2})\\2(\\d{4}|\\d\\d)' + time);
-  const named = new RegExp(weekday + '(\\d{1,2})[ -]' + month + '[ -](\\d{4})' + time, 'i'), american = new RegExp(weekday + month + ' (\\d{1,2}),? (\\d{4})' + time, 'i');
-  const monthNumber = name => MONTHS.indexOf(name.slice(0, 3).toLowerCase()) + 1;
-  const open = [];
-  const values = [];
-  for (const [i, cell] of cells.entries()) {
-    let match, value = null;
-    if ((match = iso.exec(cell))) value = date(match[1], match[3], match[4], match[5]);
-    else if ((match = numeric.exec(cell))) { if (match[4].length === 2 && match[2] !== '/') return null; open.push({ i, match }); value = 0; }
-    else if ((match = named.exec(cell))) value = date(match[3], monthNumber(match[2]), match[1], match[4]);
-    else if ((match = american.exec(cell))) value = date(match[3], monthNumber(match[1]), match[2], match[4]);
-    if (value === null) return null;
-    values.push(value);
+// Dates, or times of day. 04:59 next to 1:02:03 is minutes and seconds, but hours and minutes next to 10:02:03 or AM.
+function moments(cells, usual) {
+  const dayFirst = dayOrder(cells, usual), read = [];
+  for (const cell of cells) {
+    const moment = readMoment(cell, dayFirst);
+    if (!moment || read.length && moment.kind !== read[0].kind) return null;
+    read.push(moment);
   }
-  const read = first => open.map(({ match }) => date(match[4], match[first ? 3 : 1], match[first ? 1 : 3], match[5]));
-  const dotted = open.some(({ match }) => match[2] === '.');
-  const found = [dotted || dayFirst, !(dotted || dayFirst)].map(read).find(list => !list.includes(null));
-  if (!found) return null;
-  open.forEach(({ i }, position) => { values[i] = found[position]; });
-  return values;
+  const inHours = read.some(({ half }) => half) || cells.every((cell, i) => read[i].parts === 3 ? /^\D*\d\d/.test(cell) : read[i].number < 1);
+  const isShort = ({ parts }) => !inHours && parts === 2 && read.some(other => other.parts === 3);
+  return read.map(moment => isShort(moment) ? moment.number / 60 : moment.number);
 }
-// Whether people write the day before the month here. A year in front, as in Japan, says nothing about it.
-const dayComesFirst = () => new Intl.DateTimeFormat().formatToParts(new Date(0)).find(part => part.type !== 'literal').type === 'day';
 
 // The indexes of a column's cells in sorted order. Numbers, sizes, times and dates are ordered by value when the whole
 // column can be read as one of them. Cells without a digit, such as "n/a" or "total", then come after the values and
 // empty ones last, in both directions. Everything else is text, in which "item 9" comes before "item 10".
-// `comma` is true for files separated by semicolons, in which 1,250 usually means 1.25.
-export function sortedIndexes(cells, { descending = false, comma = false, dayFirst = dayComesFirst() } = {}) {
+//   marks     what decimalMarks() gives for a file separated by semicolons, in which 1,250 usually means 1.25
+//   dayFirst  whether 3/5/2024 is in May, when the column does not show it
+//   numbers   for Data Studio what sortNumbers() gives, so that it sorts by the numbers with which it calculates. Then a
+//             column that holds both is ordered as in a spreadsheet: numbers and dates, text, errors, empty cells
+export function sortedIndexes(cells, { descending = false, marks = '', dayFirst = dayComesFirst(), numbers = null } = {}) {
   const direction = descending ? -1 : 1;
   const texts = cells.map(cell => String(cell ?? '').trim()), order = texts.map((_, i) => i);
   const filled = order.filter(i => /\p{Nd}/u.test(texts[i])), labels = order.filter(i => !/\p{Nd}/u.test(texts[i]) && !missing.test(texts[i]));
-  const values = filled.map(i => texts[i]);
+  const values = filled.map(i => withPoint(texts[i], marks)), money = () => amounts(filled.map(i => texts[i]), marks);
+  if (numbers) return spreadsheetOrder({ texts, order, numbers, direction, filled, values: values.length >= labels.length ? values : [], money });
   let keys = null;
   if (values.length && values.length >= labels.length) {
-    for (const read of [() => amounts(values, comma), () => readColumn(values, { long: true, decimalComma: comma }), () => values.map(decimalComma), () => percentages(values), () => clockTimes(values), () => durations(values), () => quantities(values, comma), () => dates(values, dayFirst)]) {
+    for (const read of [money, () => readColumn(values, { long: true }), () => values.map(decimalComma), () => percentages(values), () => moments(values, dayFirst), () => durations(values), () => quantities(values)]) {
       const found = read();
       if (found && !found.includes(null)) { keys = found; break; }
     }
@@ -160,8 +128,17 @@ export function sortedIndexes(cells, { descending = false, comma = false, dayFir
   const byText = (a, b) => naturalOrder().compare(texts[a], texts[b]) * direction;
   if (!keys) return order.sort(byText);
   const key = new Map(filled.map((index, i) => [index, keys[i]]));
-  filled.sort((a, b) => { const left = key.get(a), right = key.get(b); return (left < right ? -1 : left > right ? 1 : 0) * direction; });
-  return [...filled, ...labels.sort(byText), ...order.filter(i => missing.test(texts[i]))];
+  return [...filled.sort(byKey(key, direction)), ...labels.sort(byText), ...order.filter(i => missing.test(texts[i]))];
+}
+const byKey = (key, direction) => (a, b) => { const left = key.get(a), right = key.get(b); return (left < right ? -1 : left > right ? 1 : 0) * direction; };
+function spreadsheetOrder({ texts, order, numbers, direction, filled, values, money }) {
+  // Amounts such as $1.2M, sizes and durations have no number in a formula, but an order when the whole column has them.
+  const sizes = filled.some(i => typeof numbers[i] !== 'number') && values.length ? [money(), durations(values), quantities(values, { counting: false })].find(list => list && !list.includes(null)) : null;
+  // Long codes differ in digits that a number does not have.
+  const key = new Map(sizes ? filled.map((index, i) => [index, sizes[i]]) : order.filter(i => typeof numbers[i] === 'number').map(i => [i, /^-?\d{16,}$/.test(texts[i]) ? BigInt(texts[i]) : numbers[i]]));
+  const rest = order.filter(i => !key.has(i)), words = rest.filter(i => texts[i] && numbers[i] !== undefined);
+  return [...[...key.keys()].sort(byKey(key, direction)), ...words.sort((a, b) => naturalOrder().compare(texts[a], texts[b]) * direction),
+    ...rest.filter(i => texts[i] && numbers[i] === undefined), ...rest.filter(i => !texts[i])];
 }
 
 // A table as text that spreadsheets and CSV readers split into the same rows and cells again: cells are separated by

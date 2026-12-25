@@ -1,23 +1,18 @@
 // The sheet of Data Studio as a table for SQL, and results as texts for its cells. No page access.
-import { calendarNumber, showValue } from './formulas.js';
+import { showValue } from './formulas.js';
 import { ExactNumber } from './numbers.js';
 import { columnNames } from './table-files.js';
 
 const WORDS = { BIGINT: 'whole numbers', DOUBLE: 'numbers', DATE: 'dates', TIMESTAMP: 'dates with time', TIME: 'times', INTERVAL: 'durations', BOOLEAN: 'true or false', VARCHAR: 'text' };
+const WRITTEN = { DATE: "'2024-03-05'", TIMESTAMP: "'2024-03-05 09:30:00'", TIME: "'09:30:00'" };
 /** A column name as it has to be written in a query. */
 export const nameInQuery = name => /^[a-z_][a-z0-9_]*$/i.test(name) ? name : '"' + name.replaceAll('"', '""') + '"';
 
-// A date, a time or both in the form in which results show them: 2024-03-05 09:30 is 2024-03-05 09:30:00.
-const fullTime = text => text.split(':').length < 3 ? text + ':00' : text;
-const fullMoment = text => {
-  const [, day, time, fraction = ''] = /^([^ T]+)[ T]?([\d:]*)(\.\d+)?Z?$/.exec(text);
-  return `${day} ${fullTime(time || '00:00')}${fraction.replace(/\.?0+$/, '')}`;
-};
 // `kinds` are what the cells of a column hold besides blanks and errors.
-function typeFor(kinds, values, texts) {
+function typeFor(kinds, values) {
   const only = (...names) => kinds.size > 0 && [...kinds].every(kind => names.includes(kind));
   if (only('number')) return values.every(value => typeof value !== 'number' || Number.isSafeInteger(value)) ? 'BIGINT' : 'DOUBLE';
-  if (only('date')) return texts.some(text => text.includes(':')) ? 'TIMESTAMP' : 'DATE';
+  if (only('date')) return values.some(value => value?.iso?.includes(':')) ? 'TIMESTAMP' : 'DATE';
   if (only('time')) return values.every(value => value?.kind !== 'time' || value.number >= 0 && value.number < 1) ? 'TIME' : 'INTERVAL';
   return only('boolean') ? 'BOOLEAN' : 'VARCHAR';
 }
@@ -34,18 +29,18 @@ export function sheetColumns(headers, valuesOf, shown) {
     const read = values.map((value, r) => {
       if (!texts[r].trim()) return '';
       if (value.kind === 'error') { errors++; return 'error'; }
-      const kind = typeof value === 'number' ? 'number' : value.kind || (calendarNumber(value) === null ? 'text' : 'date');
+      const kind = typeof value === 'number' ? 'number' : value.kind || 'text';
       if (kind !== 'number') odd ??= texts[r];
       kinds.add(kind);
       return kind;
     });
-    const type = typeFor(kinds, values, texts), cells = read.map((kind, r) => {
+    const type = typeFor(kinds, values), cells = read.map((kind, r) => {
       if (!kind || kind === 'error' && type !== 'VARCHAR') return null;
-      if (type === 'VARCHAR' || type === 'DATE') return texts[r];
+      if (type === 'VARCHAR') return texts[r];
       if (type === 'BIGINT') return values[r];
       // Rounded like the grid shows it, so that =0.1+0.2 is 0.3.
       if (type === 'DOUBLE') return Number(showValue(values[r]));
-      return type === 'BOOLEAN' ? texts[r].toLowerCase() === 'true' : type === 'TIMESTAMP' ? fullMoment(texts[r]) : fullTime(texts[r]);
+      return type === 'BOOLEAN' ? values[r].number === 1 : type === 'TIMESTAMP' && !values[r].iso.includes(':') ? values[r].iso + ' 00:00:00' : values[r].iso;
     });
     return { name, type: { sql: type }, values: cells, texts, words: WORDS[type], errors: type === 'VARCHAR' ? 0 : errors, odd: type === 'VARCHAR' && kinds.has('number') ? odd : null };
   });
@@ -56,7 +51,8 @@ export function sheetColumns(headers, valuesOf, shown) {
  * Its message points with ^ at the function or operator in a line of the query.
  */
 export function textHint(message, columns) {
-  const [, call, types] = /No function matches the given name and argument types '(.+?)\((.*)\)'[^]*VARCHAR/.exec(message) || [], [, compared] = /Could not convert string '(.*?)' to /.exec(message) || [];
+  const [, call, types] = /No function matches the given name and argument types '(.+?)\((.*)\)'[^]*VARCHAR/.exec(message) || [];
+  const [, text, moment] = /Could not convert string '(.*?)' to |(?:invalid \w+ field format|\w+ field value out of range): "(.*?)", expected/.exec(message) || [], compared = text ?? moment;
   const [, lead, line, spaces] = /^(LINE \d+: )(.*)\n( *)\^/m.exec(message) || [];
   if (call === undefined && compared === undefined || line === undefined) return '';
   const at = spaces.length - lead.length, found = [];
@@ -70,27 +66,58 @@ export function textHint(message, columns) {
   if (!nearest) return '';
   const name = nameInQuery(nearest.column.name), has = `${name} has ${nearest.column.words}.`;
   if (compared === '') return `${has} To find empty cells write ${name} IS NULL.`;
+  const example = moment !== undefined && WRITTEN[nearest.column.type.sql];
+  if (example) return `${has} In a query write them as ${example}. To compare the column with other text write CAST(${name} AS VARCHAR).`;
   return `${has} ${call ? 'For text functions' : 'To compare it with text'} write CAST(${name} AS VARCHAR).`;
 }
 
-// A value that a query returned, as a text for a cell. Numbers have 15 digits, decimals and whole numbers all of theirs.
-const cellText = (value, other) => value === null || value === undefined ? '' : typeof value === 'number' ? showValue(value) : other(value);
-/**
- * The rows of a result as texts for cells. `other` turns values that are no plain numbers into text. A result column
- * with the name and the values of a column of the sheet keeps how they are written there, such as 2.50, $1,200 or 09:30.
- */
-export function resultTexts(headers, rows, columns, other) {
+const isNumber = ({ type }) => type.sql === 'BIGINT' || type.sql === 'DOUBLE';
+// For every column of a result the texts of its values in the sheet's column of the same name, or null.
+function sheetTexts(headers, rows, columns) {
   const sources = new Map(columns.map(column => [column.name.toLowerCase(), column]));
-  const written = headers.map((header, c) => {
-    const { type, values, texts } = sources.get(header.toLowerCase()) || {};
-    if (!type || type.sql === 'VARCHAR') return null;
+  return headers.map((header, c) => {
+    const column = sources.get(header.toLowerCase());
+    if (!column || column.type.sql === 'VARCHAR') return null;
     const known = new Map();
     // The same number can be there in two ways, such as 5 and 5.0. Then it is written the usual way.
-    values.forEach((value, r) => { if (value !== null) known.set(value, known.has(value) && known.get(value) !== texts[r] ? '' : texts[r]); });
+    column.values.forEach((value, r) => { if (value !== null) known.set(value, known.has(value) && known.get(value) !== column.texts[r] ? '' : column.texts[r]); });
     const keys = rows.map(row => typeof row[c] === 'bigint' ? Number(row[c]) : row[c]);
-    return keys.every(key => key === null || known.has(key) && !(key instanceof ExactNumber)) ? keys.map(key => known.get(key)) : null;
+    return keys.every(key => key === null || known.has(key) && !(key instanceof ExactNumber)) ? { column, texts: keys.map(key => known.get(key)) } : null;
   });
-  return rows.map((row, r) => row.map((value, c) => written[c]?.[r] || cellText(value, other)));
+}
+/**
+ * The places of the result columns whose numbers do not come from the sheet's column of the same name, such as those of
+ * COUNT(*) AS Price. `query(sql)` asks the engine in which the table data is the sheet. For that a temporary table takes
+ * the place of data, in which every such column has a type that no other has, and the type of the result shows it. Queries
+ * that DuckDB does not take with those types count as if nothing came from the sheet.
+ */
+export async function otherNumbers(sql, headers, rows, columns, query) {
+  const found = sheetTexts(headers, rows, columns), other = new Set();
+  const asked = found.flatMap((match, c) => match && isNumber(match.column) && match.texts.some((text, r) => text && text !== showValue(Number(rows[r][c]))) ? [c] : []);
+  const ask = async places => {
+    const wanted = [...new Set(places.map(c => found[c].column))];
+    // Neither calculating with such a type nor putting two of them into one column gives a third one.
+    const types = new Map(wanted.map((column, i) => [column, `DECIMAL(${wanted.length + 3},${i + 1})`]));
+    let seen;
+    try {
+      await query(`CREATE TEMP TABLE data (${columns.map(column => `"${column.name.replaceAll('"', '""')}" ${types.get(column) ?? column.type.sql}`).join(', ')})`);
+      try { ({ rows: seen } = await query(`DESCRIBE SELECT * FROM (${sql.replace(/;\s*$/, '')}\n)`)); } finally { await query('DROP TABLE temp.main.data'); }
+    } catch { /* counts as nothing from the sheet, see above */ }
+    if (seen?.length === headers.length) { for (const c of places) if (seen[c][1] !== types.get(found[c].column)) other.add(c); } else if (wanted.length === 1) places.forEach(c => other.add(c));
+    else for (const column of wanted) await ask(places.filter(c => found[c].column === column));
+  };
+  for (let at = 0; at < asked.length; at += 30) await ask(asked.slice(at, at + 30));
+  return other;
+}
+/**
+ * The rows of a result as texts for cells. `write` turns numbers into text, and `other` the values that are no plain
+ * numbers. A result column with the name and the values of a column of the sheet keeps how they are written there, such
+ * as 2.50, $1,200 or 09:30, except for the places in `others`, see otherNumbers().
+ */
+export function resultTexts(headers, rows, columns, other, { others = new Set(), write = showValue } = {}) {
+  const written = sheetTexts(headers, rows, columns).map((match, c) => others.has(c) ? null : match?.texts);
+  const cellText = value => value === null || value === undefined ? '' : typeof value === 'number' ? write(value) : value instanceof ExactNumber ? write(other(value)) : other(value);
+  return rows.map((row, r) => row.map((value, c) => written[c]?.[r] || cellText(value)));
 }
 /** Rows as lines for a preview, in which null is not the same as an empty text. */
 export const previewText = (headers, rows, texts, count = 20) => [headers.join(' | '), ...texts.slice(0, count).map((line, r) => line.map((text, c) => rows[r][c] === null ? 'NULL' : text).join(' | '))].join('\n')

@@ -63,13 +63,46 @@ function commaUse(cell) {
   return readNumber(cell, { formatted: true }) === null ? '' : 'thousands';
 }
 // Reads the cells of one column like readNumber(cell, { formatted: true }). A cell such as 1,250 is 1250, but null
-// where it may as well be 1.25: next to cells such as 0,5, and in files that usually have decimal commas
-// ({ decimalComma: true }, for files separated by semicolons) unless another cell shows commas between thousands.
-export function readColumn(cells, { long = false, decimalComma = false } = {}) {
-  const uses = cells.map(commaUse);
-  const unclear = uses.includes('decimal') || decimalComma && !uses.includes('thousands');
-  return cells.map((cell, i) => unclear && uses[i] === 'unclear' ? null : readNumber(cell, { formatted: true, long }));
+// where it may as well be 1.25: next to cells such as 0,5. `marks` is what decimalMarks() gives for a file.
+export function readColumn(cells, { long = false, marks = '' } = {}) {
+  const texts = marks ? cells.map(cell => withPoint(String(cell ?? ''), marks)) : cells, uses = texts.map(commaUse);
+  const unclear = uses.includes('decimal');
+  return texts.map((cell, i) => unclear && uses[i] === 'unclear' ? null : readNumber(cell, { formatted: true, long }));
 }
+// How the numbers of a file separated by semicolons are written, decided once for all of its rows. Such files usually come
+// from places where the comma is the decimal separator, so there 1,250 is 1.25 unless cells such as 1,234.50 show commas
+// between thousands, and more often than others show decimals after them. Returns
+//   ',.'   the comma is the decimal separator, and 1.250 is 1250, because a file has only one such separator
+//   ','    the same, but other cells such as 2.5 have a decimal point as well, so 1.250 is 1.25
+//   ''     no cell has a comma in a number, or the commas stand between thousands
+export function decimalMarks(rows) {
+  let commas = 0, unclear = 0, thousands = 0, points = false;
+  for (const row of rows) for (const cell of row) {
+    if (typeof cell !== 'string') continue;
+    if (cell.includes(',')) {
+      const use = commaUse(cell.replace(/%\s*$/, ''));
+      if (use === 'decimal') commas++; else if (use === 'thousands') thousands++; else if (use) unclear++;
+    } else points ||= cell.includes('.') && /^[-+\u2212($€£¥₹\s]*(?:\d{4,}|0|)\.\d+[)$€£¥₹%\s]*$|^[-+\u2212($€£¥₹\s]*\d+\.(?:\d{1,2}|\d{4,})[)$€£¥₹%\s]*$/.test(cell);
+  }
+  return thousands > commas || !commas && !unclear ? '' : points ? ',' : ',.';
+}
+// The text of a cell of such a file with its number written the usual way: 1.250,75 € is 1250.75 €. Other texts stay.
+export function withPoint(text, marks) {
+  if (!marks || text.length > 60 || !/\d/.test(text)) return text;
+  const [, before, digits, after] = /^([^\d.,]*)([\d.,]+(?:[ \u00a0\u202f]\d{3})*(?:,\d+)?)((?:e[-+]?\d+)?[^\d.,]*)$/i.exec(text) || [];
+  if (digits === undefined) return text;
+  // Groups after plain spaces without decimals are more often part of a phone number or a code.
+  const grouped = /^[1-9]\d{0,2}(?:([.\u00a0\u202f])\d{3}(?:\1\d{3})*(?:,\d+)?|( )\d{3}(?: \d{3})*,\d+)$/.exec(digits);
+  if (grouped ? grouped[1] === '.' && marks === ',' && /^\d+\.\d+$/.test(digits) : !/^\d*,\d+$/.test(digits)) return text;
+  return before + digits.replace(/[. \u00a0\u202f]/g, '').replace(',', '.') + after;
+}
+// Says so when the cells have a number such as 1,250, which could also be a thousand.
+export function decimalNote(cells, marks) {
+  const example = marks && cells.find(cell => /^\s*-?[1-9]\d{0,2},\d{3}\s*$/.test(cell))?.trim();
+  return example ? `The comma in its numbers is the decimal sign: ${example} is ${withPoint(example, marks)}.` : undefined;
+}
+// A number such as 3.125 as a cell of such a file.
+export const withMarks = (text, marks) => marks ? text.replace('.', ',') : text;
 
 // Amounts of money as banks, invoices and people write them: -1,200.50  1.200,50  1 200,50  1'200.50  (12.00)  12.00-
 // $12  12 EUR  USD $12  US $12  12.– for whole francs  12.00 DR (money out)  12.00 CR (money in). `plain` cells are
@@ -271,12 +304,19 @@ export function parseJSON(text, { exact = false, written = false } = {}) {
   if (refused) throw refused;
   return data;
 }
+// What is wrong in one line of a file. Browsers add a place that counts from the start of that line, as in "in JSON at
+// position 1 (line 1 column 2)" or "at line 1 column 2 of the JSON data".
+function lineProblem(line, message) {
+  const at = /position (\d+)/.exec(message), character = at ? Number(at[1]) + 1 : /line 1 column (\d+)/.exec(message)?.[1];
+  const problem = message.replace(/^JSON(?:\.parse| Parse error): /, '').replace(/(?: in JSON)?(?: at position \d+)?(?: \(line \d+ column \d+\))?$| at line \d+ column \d+ of the JSON data$/, '');
+  return `Line ${line}: ${problem}${character ? ` (character ${character})` : ''}`;
+}
 // The records of a JSON file: a list, one value, or one value per line. exact: true keeps every digit, see parseJSON().
 export function jsonRecords(text, { byLine = false, exact = false } = {}) {
   const whole = () => { const data = parseJSON(text, { exact }); return Array.isArray(data) ? data : [data]; };
   const lines = () => text.split(/\r?\n/).flatMap((line, i) => {
     if (!line.trim()) return [];
-    try { return [parseJSON(line, { exact })]; } catch (error) { throw new Error(`Line ${i + 1}: ${error.message}`); }
+    try { return [parseJSON(line, { exact })]; } catch (error) { throw new Error(lineProblem(i + 1, error.message)); }
   });
   const [first, second] = byLine ? [lines, whole] : [whole, lines];
   try { return first(); } catch (error) { try { return second(); } catch { throw error; } }

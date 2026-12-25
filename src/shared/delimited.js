@@ -43,6 +43,11 @@ export function writeDelimited(rows, separator = ',') {
 
 // Excel writes a first line such as sep=; into some files. A letter or a digit there is no separator but part of the text.
 const NAMED = /^sep=([^\p{L}\p{N}\u{10000}-\u{10ffff}"\r\n])(?:\r\n?|\n)/iu;
+// The separator that such a line names, and the text after it. Without one, the separator is '' and the text the same.
+export function namedSeparator(text) {
+  const [line, separator] = NAMED.exec(text) || ['', ''];
+  return { separator, text: text.slice(line.length) };
+}
 // The separator of a file: it is in the first row and gives most of the other rows the same number of cells. Where the
 // comma and another one do that, commas in numbers and in front of spaces, as in 1,50 and Smith, Ann, do not count.
 export function findSeparator(text) {
@@ -58,7 +63,7 @@ export function findSeparator(text) {
 // Reads a file: { rows, separator }. Without `separator` it is found. Blank lines stay between rows, but not at the start
 // and at the end.
 export function readSeparated(text, separator = '') {
-  const [line, named] = NAMED.exec(text) || ['', ''], source = text.slice(line.length), used = separator || named || findSeparator(source);
+  const { separator: named, text: source } = namedSeparator(text), used = separator || named || findSeparator(source);
   const rows = readDelimited(source, used);
   return { rows: withoutOuterBlanks(rows, row => !row.length), separator: used };
 }

@@ -20,6 +20,7 @@ export async function readParquet(file, { describe } = {}) {
     const { schema } = await parquetMetadataAsync(buffer, { geoparquet: false });
     if (schema.some(({ num_children }) => num_children < 0 || num_children > schema.length)) throw new Error('the list of columns is damaged.');
     const metadata = await parquetMetadataAsync(buffer);
+    if (metadata.row_groups.some(({ columns }) => columns.some(column => column.meta_data?.codec === 'BROTLI'))) compressors.BROTLI = await (await import('./brotli.js')).brotliReader();
     const root = parquetSchema(metadata);
     // Bytes without a type are text in files of old programs, which never state that a column is text.
     const statesText = leaves(root).some(isText);
@@ -37,7 +38,7 @@ export async function readParquet(file, { describe } = {}) {
     });
   } catch (error) {
     const [, codec] = /unsupported compression codec: (\S+)/.exec(error.message) || [];
-    throw new Error(codec ? `This Parquet file is compressed with ${codec}, which this tool cannot read. Save it again with Snappy, GZIP, ZSTD, LZ4 or no compression.` : 'Parquet read failed: ' + error.message);
+    throw new Error(codec ? `This Parquet file is compressed with ${codec}, which this tool cannot read. Save it again with Snappy, GZIP, ZSTD, Brotli, LZ4 or no compression.` : 'Parquet read failed: ' + error.message);
   }
   const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   // A column of untyped bytes counts as text when all of it reads as text.

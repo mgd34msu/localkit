@@ -12,7 +12,7 @@ const book = async (build) => {
   return Buffer.from(await workbook.xlsx.writeBuffer());
 };
 // Data Studio
-const status = (page) => page.locator('#tool-widget [role=status]').textContent();
+const status = (page) => page.locator('#tool-widget [role=status]:not(.dialog-status)').textContent();
 async function openData(page, source) {
   await page.evaluate(() => { document.querySelector('#tool-widget [role=status]').textContent = 'waiting'; });
   await page.locator('[data-open]').setInputFiles(source);

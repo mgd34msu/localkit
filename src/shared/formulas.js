@@ -6,14 +6,16 @@
 //   null                      an empty cell
 //   12.5                      a number, also from cells such as 1,200 or $50 or 12% (which is 0.12)
 //   'text'
-//   { kind, text, number }    kind 'date' and 'time' count as days, as in Excel. 'code' is text with digits, such as 007:
-//                             it is shown as written and counts as a number. 'boolean' is true or false
+//   { kind, text, number }    kind 'date' and 'time' count as days, as in Excel. `iso` is the same as SQL writes it, and
+//                             with `loose` an Excel file holds it as text. 'code' is text with digits, such as 007: it is
+//                             shown as written and counts as a number. 'boolean' is true or false
 //   { kind: 'error', text }   such as #DIV/0!
-import { extent, readColumn, readNumber, sumNumbers } from './numbers.js';
+import { dayOrder, isInDigits, readMoment } from './dates.js';
+import { extent, readColumn, readNumber, sumNumbers, withMarks, withPoint } from './numbers.js';
 import { clock, excelCell } from './sheets.js';
-import { dayExists } from '../tools/schema.js';
 
-const DAY = 86400, FIRST_DAY = 61, LAST_DAY = 2958465; // 1900-03-01 and 9999-12-31, counted as Excel does
+const DAY = 86400, FIRST_DAY = -693593, LAST_DAY = 2958465; // 0001-01-01 and 9999-12-31, counted as Excel does
+const EXCEL_DAY = 61; // 1900-03-01. An Excel file cannot hold earlier days
 const LAST_ROW = 1048575, LAST_COLUMN = 16383; // a range that ends here means the whole column or row
 
 const error = text => ({ kind: 'error', text });
@@ -108,17 +110,81 @@ export function readFormula(text) {
   return formula;
 }
 
+// ---- Formulas from Excel files
+
+// Whether a formula gives what the file says. Excel stores 15 to 17 digits of a result.
+function isSame(saved, value) {
+  if (saved?.kind === 'error' || value?.kind === 'error') return saved?.kind === value?.kind && saved.text === value.text;
+  const a = numberIn(saved), b = numberIn(value), days = found => found?.kind === 'date' || found?.kind === 'time' ? found.kind : '';
+  if (a === null || b === null) return a === b && showValue(saved) === showValue(value);
+  return days(saved) === days(value) && Math.abs(a - b) <= Math.max(1e-12, 1e-9 * Math.max(Math.abs(a), Math.abs(b)));
+}
+/**
+ * Puts the formulas of an Excel sheet in the place of their results. `rows` are the rows of texts below the header,
+ * `formulas` is what readWorkbook() gives, and `up` counts the rows of the file above `rows`. A formula stays only when it
+ * is known here and gives the saved result, so that no number changes by opening a file. The others leave their result.
+ * Returns { rows, fixed, empty }: the number of formulas that became values, and of those that had none.
+ */
+export function takeFormulas(rows, formulas, up) {
+  if (!formulas.length) return { rows, fixed: 0, empty: 0 };
+  const width = extent([1, ...rows.map(row => row.length)])[1], next = rows.map(row => [...row]), beside = new Map();
+  let fixed = 0, empty = 0;
+  const drop = ({ r, c, computed }) => { if (computed) { fixed++; if (r >= up) next[r - up][c] = rows[r - up][c]; } else { empty++; if (next[r - up]) next[r - up][c] = ''; } };
+  // The results stand on the left, and the formulas are calculated from them in columns of their own on the right.
+  const known = formulas.filter(formula => {
+    const { r, c, text } = formula, at = r - up, found = at >= 0 && at < rows.length && readFormula(text);
+    const moved = found ? moveReferences(text, { rows: (first, last) => last < up ? null : [Math.max(first, up) - up, last - up] }) : '';
+    if (!found || !text.includes('#REF!') && moved.includes('#REF!')) { drop(formula); return false; }
+    if (!beside.has(at)) beside.set(at, Array.from({ length: 2 * width }, (_, i) => rows[at][i] ?? ''));
+    beside.get(at)[c + width] = moved;
+    if (!formula.computed) beside.get(at)[c] = '';
+    formula.moved = moved;
+    return true;
+  });
+  const own = createCalculator(rows.map((row, r) => beside.get(r) ?? row), 2 * width);
+  const kept = known.filter(formula => {
+    const at = formula.r - up;
+    if (formula.computed && !isSame(own.value(at, formula.c), own.value(at, formula.c + width))) { drop(formula); return false; }
+    next[at][formula.c] = formula.moved;
+    return true;
+  });
+  // Excel can be told to calculate formulas that depend on their own result.
+  const all = createCalculator(next.map(row => [...row]), width);
+  for (const formula of kept) if (formula.computed && all.value(formula.r - up, formula.c)?.text === CIRCULAR.text) drop(formula);
+  return { rows: next, fixed, empty };
+}
+
 // ---- Moving references
 
 // How rows or columns move, for moveReferences(). They give the new [first, last] of a range, or null if nothing is left.
 //   removing([2, 5])     rows 2 and 5 are deleted; the list must be in ascending order
-//   inserting(3, 2)      2 rows are inserted in front of row 3
 //   reordering(order)    the rows are sorted: row order[i] is now row i
 export const removing = removed => {
   const before = index => { let low = 0, high = removed.length; while (low < high) { const middle = (low + high) >> 1; if (removed[middle] < index) low = middle + 1; else high = middle; } return low; };
   return (first, last) => { const from = first - before(first), to = last - before(last + 1); return to < from ? null : [from, to]; };
 };
-export const inserting = (at, count = 1) => (...ends) => ends.map(index => index >= at ? index + count : index);
+// Which rows or columns stay when a clean-up removes the ones that nobody needs: `kept`, in ascending order, and besides
+// them what a formula that stays would lose completely, so that no result turns into #REF!. Of a range one is enough.
+export function keepUsed(rows, kept, { columns = false } = {}) {
+  const stays = new Set(kept), count = columns ? rows.reduce((most, row) => Math.max(most, row.length), 0) : rows.length, ranges = [];
+  const read = text => { for (const area of readFormula(String(text ?? ''))?.areas ?? []) {
+    const [first, last] = columns ? [area.left, area.right] : [area.top, area.bottom];
+    if (first >= count) continue;
+    if (first < last) ranges.push([first, Math.min(last, count - 1)]); else keep(first);
+  } };
+  const waiting = columns ? [] : [...kept], keep = index => { if (!stays.has(index)) { stays.add(index); waiting.push(index); } };
+  const readAll = () => { while (waiting.length) { const index = waiting.pop(); if (columns) for (const row of rows) read(row[index]); else rows[index].forEach(read); } };
+  if (columns) for (const row of rows) for (const c of kept) read(row[c]);
+  for (let size = -1; size < stays.size;) {
+    readAll();
+    size = stays.size;
+    const before = new Uint32Array(count + 1);
+    for (let i = 0; i < count; i++) before[i + 1] = before[i] + (stays.has(i) ? 1 : 0);
+    let newest = -1;
+    for (const [first, last] of ranges.sort((a, b) => a[1] - b[1])) if (before[last + 1] === before[first] && newest < first) keep(newest = last);
+  }
+  return [...stays].sort((a, b) => a - b);
+}
 // Like LibreOffice with "Update references when sorting range of cells": a cell, and a range within one row, stay with
 // their row, so that every such formula keeps its result. A range over several rows stays where it is.
 export const reordering = order => {
@@ -167,60 +233,42 @@ export function fitNumber(value, fits) {
   return text;
 }
 
+// The milliseconds of a time. Those of a mean, such as a third of a second, are left out.
+const wholeTime = seconds => { const thousandths = Math.round(seconds * 1000); return Math.abs(seconds * 1000 - thousandths) < .01 ? thousandths : Math.round(seconds) * 1000; };
+const fractionOf = thousandths => thousandths % 1000 ? '.' + String(thousandths % 1000).padStart(3, '0').replace(/0+$/, '') : '';
 const dateValue = number => {
   if (number < FIRST_DAY || number >= LAST_DAY + 1) return number;
-  const [day, time] = new Date(Math.round((number - 25569) * DAY) * 1000).toISOString().slice(0, 19).split('T');
-  return { kind: 'date', number, text: time === '00:00:00' ? day : `${day} ${time.replace(/:00$/, '')}` };
+  const date = new Date(wholeTime((number - 25569) * DAY)), [day, time] = date.toISOString().slice(0, 19).split('T'), fraction = fractionOf(date.getUTCMilliseconds());
+  const text = time === '00:00:00' && !fraction ? day : `${day} ${fraction ? time + fraction : time.replace(/:00$/, '')}`;
+  return { kind: 'date', number, text, iso: fullTime(text), ...number < EXCEL_DAY && { loose: true } };
 };
 const timeValue = number => {
-  const seconds = Math.round(Math.abs(number) * DAY);
-  return { kind: 'time', number, text: (number < 0 && seconds ? '-' : '') + clock(seconds) };
+  const thousandths = wholeTime(Math.abs(number) * DAY), text = (number < 0 && thousandths ? '-' : '') + clock(Math.floor(thousandths / 1000), false, fractionOf(thousandths));
+  return { kind: 'time', number, text, iso: fullTime(text) };
 };
+// 09:30 as 09:30:00.
+const fullTime = text => /^[^:]*:\d\d$/.test(text) ? text + ':00' : text;
 // A number as a date, a time or itself.
 export const asKind = (number, kind) => kind === 'date' ? dateValue(number) : kind === 'time' ? timeValue(number) : number;
 
 const PLAIN = /^-?(?:0|[1-9]\d{0,14})(?:\.\d+)?$/, MARKED = /[,(\u2212$€£¥₹]/;
-// `amount` is the number in a cell with a comma, a bracket or a currency sign.
-function readCell(text, amount) {
+// `amount` is the number in a cell with a comma, a bracket or a currency sign, and `dayFirst` says how 3/5/2024 is read.
+function readCell(text, amount, dayFirst = null) {
   if (text === '') return null;
   if (PLAIN.test(text)) return Number(text);
   if (!/\d/.test(text) && !/^(?:true|false|#.*)$/i.test(text)) return text;
-  const [value, format = ''] = excelCell(text, amount);
-  if (typeof value === 'number') return /^(?:hh|\[h\]):mm/.test(format) ? { kind: 'time', number: value, text } : value;
+  const moment = readMoment(text, dayFirst);
+  if (moment) return { kind: moment.kind, number: moment.number, text, iso: moment.iso, ...!moment.format && { loose: true } };
+  const [value] = excelCell(text, amount);
+  if (typeof value === 'number') return value;
   if (typeof value === 'boolean') return { kind: 'boolean', number: Number(value), text };
-  if (value instanceof Date) return { kind: 'date', number: value.getTime() / 1000 / DAY + 25569, text };
   if (value?.error) return error(text);
   const number = text.includes(',') ? amount ?? null : readNumber(text, { formatted: true });
   return number === null ? text : { kind: 'code', number, text };
 }
 
-// A date with or without a time that a cell keeps as text, because Excel knows no dates before March 1900 and no T between
-// both, as the number it would be. null for all other text.
-const ISO_DATE = /^(?!0000)\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?Z?)?$/;
-export function calendarNumber(text) {
-  if (!ISO_DATE.test(text)) return null;
-  const days = Date.parse(text.slice(0, 10)), time = Date.parse(`${text.slice(0, 10)}T${text.slice(11).replace('Z', '') || '00:00'}Z`);
-  return dayExists(text) && !Number.isNaN(time) && time - days < DAY * 1000 ? time / 1000 / DAY + 25569 : null;
-}
-// Sorts values, forwards with 1 and backwards with -1. In both directions numbers, dates, times and codes come first,
-// then text, errors and at the end what is empty.
-const byText = new Intl.Collator(undefined, { numeric: true }).compare;
-export function sorting(direction = 1) {
-  const known = new Map();
-  const read = value => {
-    const text = showValue(value), number = numberIn(value) ?? (typeof value === 'string' ? calendarNumber(text) : null);
-    if (number === null) return { rank: !text.trim() ? 3 : value.kind === 'error' ? 2 : 1, text };
-    // Long codes differ in digits that a number does not have.
-    return { rank: 0, number, long: Math.abs(number) >= 1e15 ? /^-?\d+$/.test(text) ? BigInt(text) : BigInt(Math.round(number)) : 0n };
-  };
-  const keyOf = value => { if (!known.has(value)) known.set(value, read(value)); return known.get(value); };
-  return (a, b) => {
-    const x = keyOf(a), y = keyOf(b);
-    if (x.rank !== y.rank) return x.rank - y.rank;
-    if (x.rank === 0) return (x.number - y.number || (x.long > y.long ? 1 : x.long < y.long ? -1 : 0)) * direction;
-    return x.rank === 1 ? byText(x.text, y.text) * direction : 0;
-  };
-}
+// The numbers of a column for sortedIndexes(). For it, text is null and an error undefined.
+export const sortNumbers = values => values.map(value => value?.kind === 'error' ? undefined : numberIn(value));
 
 // ---- Calculating
 
@@ -255,27 +303,36 @@ function calculate(operator, a, b) {
 // edited(newRows, row, column), and make a new calculator after rows or columns have moved.
 //   value(row, column)      what the cell holds or its formula gives, see the top of this file
 //   shown(row, column)      the text to show
+//   write(value)            a number or another value as this sheet shows it
 //   exact(row, column)      the text for other programs: numbers with 15 digits, and whole numbers with all digits up to 2^53
 //   column(column)          the values of a column
 //   isFormula(row, column)
-//   countsCodes(row, column)   whether a function counts a cell such as 007, which is text in an Excel file
-export function createCalculator(rows, width) {
+//   countsCodes(row, column)   whether a formula counts a cell such as 007 or 1850-05-01, which is text in an Excel file
+// `marks` is what decimalMarks() gives for a sheet from a file. With it results are written like the cells: 3,125.
+export function createCalculator(rows, width, marks = '') {
   let columns = [], results = [], counted = new Set();
   const textAt = (r, c) => String(rows[r]?.[c] ?? '');
 
+  const cellValue = (text, amount, dayFirst) => {
+    const plain = withPoint(text, marks), value = readCell(plain, amount, dayFirst);
+    return plain === text || value === null || typeof value === 'number' ? value : typeof value === 'string' ? text : { ...value, text };
+  };
+  const orderOf = texts => texts.length ? dayOrder(texts) : null;
   // The values of the cells without a formula. In the place of the others are the formulas.
   function readCells(c) {
-    const values = new Array(rows.length), formulas = [], marked = [];
+    const values = new Array(rows.length), formulas = [], marked = [], dates = [];
     for (let r = 0; r < rows.length; r++) {
       const text = textAt(r, c), formula = text.startsWith('=') ? readFormula(text) : null;
       if (formula) { values[r] = formula; formulas.push(r); }
+      else if (isInDigits(text)) dates.push(r);
       else if (MARKED.test(text)) marked.push(r);
-      else values[r] = readCell(text);
+      else values[r] = cellValue(text);
     }
-    // Whether 1,250 is 1250 or 1.25 depends on the other cells of the column.
-    const amounts = readColumn(marked.map(r => textAt(r, c)));
-    marked.forEach((r, i) => { values[r] = readCell(textAt(r, c), amounts[i]); });
-    return { values, formulas };
+    // Whether 1,250 is 1250 or 1.25, and 3/5/2024 in March or in May, depends on the other cells of the column.
+    const amounts = readColumn(marked.map(r => textAt(r, c)), { marks }), dayFirst = orderOf(dates.map(r => textAt(r, c)));
+    marked.forEach((r, i) => { values[r] = cellValue(textAt(r, c), amounts[i]); });
+    for (const r of dates) values[r] = cellValue(textAt(r, c), undefined, dayFirst);
+    return { values, formulas, dayFirst };
   }
   const cells = c => columns[c] ??= readCells(c);
   const valueAt = (r, c) => {
@@ -348,11 +405,14 @@ export function createCalculator(rows, width) {
   }
 
   function run({ steps }, r, c) {
-    const stack = [];
+    const stack = [], hasCode = () => counted.add(c * rows.length + r);
     for (const step of steps) {
-      if (step.name) stack.push(callFunction(step.name, stack.splice(-step.count), () => counted.add(c * rows.length + r)));
-      else if (step.operator === 'negative') stack.push(calculate('-', 0, stack.pop()));
-      else if (step.operator) { const b = stack.pop(), a = stack.pop(); stack.push(calculate(step.operator, a, b)); }
+      if (step.name) stack.push(callFunction(step.name, stack.splice(-step.count), hasCode));
+      else if (step.operator) {
+        const b = stack.pop(), a = step.operator === 'negative' ? 0 : stack.pop();
+        if (a?.loose || b?.loose) hasCode();
+        stack.push(calculate(step.operator === 'negative' ? '-' : step.operator, a, b));
+      }
       else if (step.whole) stack.push(step);
       else if (step.area) { const cell = single(step.area, r, c); stack.push(cell ? valueAt(...cell) : NO_NUMBER); }
       else stack.push(step.value);
@@ -371,7 +431,7 @@ export function createCalculator(rows, width) {
       const number = written ? amountOf(value) : numberIn(value);
       if (number === null) return;
       if (number === undefined) { failed ??= NO_NUMBER; return; }
-      if (value.kind === 'code' && name !== 'COUNTA') hasCode();
+      if ((value.kind === 'code' || value.loose) && name !== 'COUNTA') hasCode();
       kind = !kind || kind === value.kind ? value.kind : 'number';
       numbers.push(number);
     };
@@ -393,15 +453,16 @@ export function createCalculator(rows, width) {
     return !Number.isFinite(number) ? TOO_LARGE : name === 'SUM' && kind === 'date' ? number : asKind(number, kind);
   }
 
-  const isFormula = (r, c) => readFormula(textAt(r, c)) !== null;
+  const isFormula = (r, c) => readFormula(textAt(r, c)) !== null, written = value => typeof value === 'number' ? withMarks(showValue(value), marks) : showValue(value);
   return {
     value: valueAt,
+    write: written,
     isFormula,
-    shown: (r, c) => isFormula(r, c) ? showValue(valueAt(r, c)) : textAt(r, c),
+    shown: (r, c) => isFormula(r, c) ? written(valueAt(r, c)) : textAt(r, c),
     exact(r, c) {
       if (!isFormula(r, c)) return textAt(r, c);
       const value = valueAt(r, c);
-      return Number.isSafeInteger(value) ? String(value) : showValue(value);
+      return Number.isSafeInteger(value) ? String(value) : written(value);
     },
     column(c) { const { values, formulas } = cells(c); return formulas.length ? values.map((_, r) => valueAt(r, c)) : values; },
     countsCodes(r, c) { valueAt(r, c); return counted.has(c * rows.length + r); },
@@ -412,9 +473,11 @@ export function createCalculator(rows, width) {
       counted = new Set();
       const text = textAt(r, c), own = columns[c];
       if (!own) return;
+      // Such a cell can change how the others are read.
       if (MARKED.test(before) || MARKED.test(text)) { delete columns[c]; return; }
+      if ((isInDigits(before) || isInDigits(text)) && orderOf(rows.map(row => String(row[c] ?? '')).filter(isInDigits)) !== own.dayFirst) { delete columns[c]; return; }
       const formula = readFormula(text), wasFormula = Boolean(own.values[r]?.steps);
-      own.values[r] = formula ?? readCell(text);
+      own.values[r] = formula ?? cellValue(text, undefined, own.dayFirst);
       if (Boolean(formula) !== wasFormula) own.formulas = formula ? [...own.formulas, r].sort((a, b) => a - b) : own.formulas.filter(row => row !== r);
     },
   };

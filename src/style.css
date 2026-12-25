@@ -773,9 +773,13 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .data-ribbon .button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; min-height: 34px; }
 .data-ribbon .button svg { width: 16px; height: 16px; }
 .sheet-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
-.sheet-tab { background: var(--lift); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 8px 8px 0 0; color: inherit; font: inherit; padding: 6px 12px; cursor: pointer; }
+.sheet-tab { display: inline-flex; min-width: 0; max-width: min(320px, 100%); background: var(--lift); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 8px 8px 0 0; color: inherit; font: inherit; }
+.sheet-tab button { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+.sheet-tab [data-sheet-tab], .sheet-tab-add { padding: 6px 12px; cursor: pointer; }
+.sheet-tab [data-sheet-tab] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.data-studio :is([role=status], [data-stats], [data-sheet-info], [data-stats-panel]) { overflow-wrap: anywhere; }
 .sheet-tab.is-active { border-color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
-.sheet-tab [data-sheet-close] { margin-left: 8px; color: var(--muted); padding: 0 2px; }
+.sheet-tab [data-sheet-close] { flex: none; min-width: 28px; color: var(--muted); padding: 0 8px 0 2px; }
 .sheet-tab [data-sheet-close]:hover { color: var(--accent); }
 .data-grid { font-size: calc(13px * var(--grid-zoom, 1)); }
 .data-grid :is(input, textarea) { width: 100%; min-width: calc(118px * var(--grid-zoom, 1)); }

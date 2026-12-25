@@ -1,8 +1,9 @@
 import { text, field, files, number, choice, color, toggle, tool, download, pretty, parseList, precision, lines, asHex, fromHex, bytesOf, requireFile } from './schema.js';
-import { comparableNumbers, exactNumber, ExactNumber, extent, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, stringifyJSON, sumNumbers, tidyNumber } from '../shared/numbers.js';
+import { comparableNumbers, decimalMarks, decimalNote, exactNumber, ExactNumber, extent, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, stringifyJSON, sumNumbers, tidyNumber, withMarks, withPoint } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
+import { linePoints, strokeLine } from '../shared/chart-line.js';
 import { withFileText } from '../shared/decode.js';
-import { evenLineEnds } from '../shared/delimited.js';
+import { evenLineEnds, namedSeparator } from '../shared/delimited.js';
 import { uniqueNames } from '../shared/file-names.js';
 import { fileName, isKeyword, words } from '../shared/words.js';
 import { workerProblem } from '../shared/loading.js';
@@ -189,13 +190,14 @@ const listRows = rows => (rows.length === 1 ? 'Row ' : 'Rows ') + rows.slice(0, 
 const longer = rows => `${listRows(rows)} ${rows.length === 1 ? 'has' : 'have'} more cells than the header.`;
 // Lines without any character are skipped. `positions` holds each row's place in the file, counted with those lines,
 // as a spreadsheet shows it. Short rows are filled up to the header width unless `pad` is false. `longRows` lists the
-// positions of rows with values beyond the last header.
+// positions of rows with values beyond the last header. `marks` says how numbers are written, see decimalMarks().
 async function readTable(input, delimiter = '', pad = true) {
   const { default: Papa } = await import('papaparse');
   if (!input.trim()) throw new Error('Enter delimited data or choose a file.');
-  input = evenLineEnds(input.replace(/^\ufeff/, ''));
+  const named = namedSeparator(input.replace(/^\ufeff/, ''));
+  input = evenLineEnds(named.text);
   const records = [], errors = [], widths = [], positions = [], longRows = [];
-  const format = delimiter || Papa.parse(input, { preview: 1, skipEmptyLines: 'greedy' }).meta.delimiter;
+  const format = delimiter || named.separator || Papa.parse(input, { preview: 1, skipEmptyLines: 'greedy' }).meta.delimiter;
   let from = 0, headers, position = 0;
   Papa.parse(input, { delimiter: format, step({ data, errors: problems, meta }) {
     errors.push(...problems);
@@ -213,7 +215,7 @@ async function readTable(input, delimiter = '', pad = true) {
   } });
   const serious = errors.filter(error => error.type !== 'Delimiter');
   if (serious.length) throw new Error([...new Set(serious.map(error => error.message))].join(' '));
-  return { Papa, headers: headers || [], rows: records, format, widths, positions, longRows };
+  return { Papa, headers: headers || [], rows: records, format, marks: format === ';' ? decimalMarks(records) : '', widths, positions, longRows };
 }
 // `extra` says what happens to rows that are longer than the header: 'refuse' stops, because the tool would lose or
 // misplace those cells, 'keep' writes them unchanged, 'ignore' leaves them out of the figures.
@@ -252,19 +254,18 @@ function columnIndex(headers, name) {
 }
 const filledCells = (rows, index) => rows.map(row => row[index]?.trim()).filter(Boolean);
 // The numbers of a column that has nothing else, or null. Codes with leading zeros and long IDs count as text here.
-function numericColumn(values) {
-  const numbers = values.map(value => readNumber(value));
+function numericColumn(values, marks) {
+  const numbers = values.map(value => readNumber(withPoint(value, marks)));
   return numbers.length && !numbers.includes(null) ? numbers : null;
 }
-function profiles({ headers, rows }) {
+function profiles({ headers, rows, marks }) {
   return headers.map((key, index) => {
-    const values = filledCells(rows, index), numbers = numericColumn(values);
+    const values = filledCells(rows, index), numbers = numericColumn(values, marks);
     const [min, max] = numbers ? extent(numbers) : ['', ''];
     return [key, numbers ? 'Number' : 'Text', rows.length - values.length, new Set(values).size, min, max, numbers ? tidyNumber(meanNumbers(numbers)) : ''];
   });
 }
-// Files separated by semicolons usually come from places where the comma is the decimal separator.
-const columnNumbers = ({ rows, format }, index, options) => readColumn(rows.map(row => row[index]), { ...options, decimalComma: format === ';' });
+const columnNumbers = ({ rows, marks }, index, options) => readColumn(rows.map(row => row[index]), { ...options, marks });
 const commaHint = cells => cells.some(cell => /^[^\p{L}]*,\d[^\p{L}]*$/u.test(cell)) ? ' Write decimals with a point, and thousands without a comma.' : '';
 function filterData(table, { filter, sort, reverse, unique, trim }) {
   const headers = trim ? table.headers.map(header => header.trim()) : table.headers;
@@ -274,7 +275,7 @@ function filterData(table, { filter, sort, reverse, unique, trim }) {
   if (sort) {
     const index = columnIndex(headers, sort);
     if (index < 0) throw new Error('The sort column does not exist.');
-    filtered = sortedIndexes(filtered.map(row => row[index]), { descending: reverse, comma: table.format === ';' }).map(i => filtered[i]);
+    filtered = sortedIndexes(filtered.map(row => row[index]), { descending: reverse, marks: table.marks }).map(i => filtered[i]);
   }
   return { ...table, headers, rows: filtered };
 }
@@ -346,7 +347,7 @@ tools['csv-chart'] = csvTool('Graph a numeric column as a bar, line, scatter, hi
   table.rows.forEach((row, i) => { if (numbers[i] !== null) points.push([row[labelIndex] || String(i + 1), numbers[i]]); });
   const hint = commaHint(table.rows.map(row => row[index]).filter((_, i) => numbers[i] === null));
   if (!points.length) throw new Error('The selected column has no numbers.' + hint);
-  const notes = [];
+  const notes = [decimalNote(table.rows.map(row => row[index]), table.marks)].filter(Boolean);
   const skipped = table.rows.length - points.length;
   if (skipped) notes.push(`${skipped} of ${table.rows.length} rows have no number in this column and were left out.${hint}`);
   if (mode === 'Histogram') {
@@ -443,7 +444,8 @@ for (const id of ['statistics-calculator', 'standard-deviation', 'percentile-cal
   });
 }
 
-tools['csv-pivot'] = csvTool('Pivot a table: group rows by one column and aggregate another.', (table, { group, pivot, value, aggregate }) => {
+tools['csv-pivot'] = csvTool('Pivot a table: group rows by one column and aggregate another.', async (table, { group, pivot, value, aggregate }) => {
+  await needConfigText();
   const groupIndex = columnIndex(table.headers, group), valueIndex = columnIndex(table.headers, value);
   if (groupIndex < 0) throw new Error(`Group column "${group}" is not in the headers (${table.headers.join(', ')}).`);
   if (valueIndex < 0) throw new Error(`Value column "${value}" is not in the headers (${table.headers.join(', ')}).`);
@@ -475,18 +477,20 @@ tools['csv-pivot'] = csvTool('Pivot a table: group rows by one column and aggreg
     }
   }
   const pivotValues = [...pivotKeys];
+  const marked = found => table.marks ? withMarks(String(found), table.marks) : found; // as the file writes its numbers
   const headers = [table.headers[groupIndex], ...(pivotIndex >= 0 ? pivotValues : [aggregate + ' of ' + value])];
   const rows = [...groups.entries()].map(([key, bucket]) => [key, ...headers.slice(1).map((_, i) => {
     const cells = bucket.get(pivotIndex >= 0 ? pivotValues[i] : '') || [];
-    return cells.length ? combine(cells) : '';
+    const found = cells.length ? combine(cells) : '';
+    return typeof found === 'number' ? marked(found) : found;
   })]);
   const unreadCells = table.rows.map(row => row[valueIndex]).filter((cell, i) => cellNumbers[i] === null && !isBlank(cell)), unread = unreadCells.length;
-  return csvResult({ Papa: table.Papa, headers, rows }, table.format, { stats: { Groups: rows.length, 'Pivot values': pivotValues.length || 1 }, note: unread ? `${unread} ${unread === 1 ? 'cell' : 'cells'} in "${value}" could not be read as a number and ${unread === 1 ? 'was' : 'were'} left out.${commaHint(unreadCells)}` : undefined });
+  return csvResult({ Papa: table.Papa, headers, rows, marks: table.marks }, table.format, { stats: { Groups: rows.length, 'Pivot values': pivotValues.length || 1 }, note: joinNotes(aggregate !== 'Count' && decimalNote(table.rows.map(row => row[valueIndex] ?? ''), table.marks), unread && `${unread} ${unread === 1 ? 'cell' : 'cells'} in "${value}" could not be read as a number and ${unread === 1 ? 'was' : 'were'} left out.${commaHint(unreadCells)}`) });
 }, [field('group', 'Group column', 'Name'), field('pivot', 'Pivot column (optional)'), field('value', 'Value column', 'Score'), choice('aggregate', 'Aggregate', ['Sum', 'Count', 'Average', 'Min', 'Max'])], { extra: 'ignore' });
 
 tools['csv-transpose'] = csvTool('Transpose rows and columns.', table => {
   const rows = table.headers.map((header, column) => [header, ...table.rows.map(row => row[column] ?? '')]);
-  return csvResult({ Papa: table.Papa, headers: [table.headers[0] || 'Field', ...table.rows.map((_, i) => 'Row ' + (i + 1))], rows }, table.format, { stats: { 'New rows': rows.length, 'New columns': table.rows.length + 1 } });
+  return csvResult({ Papa: table.Papa, headers: [table.headers[0] || 'Field', ...table.rows.map((_, i) => 'Row ' + (i + 1))], rows, marks: table.marks }, table.format, { stats: { 'New rows': rows.length, 'New columns': table.rows.length + 1 } });
 }, [], { extra: 'refuse' });
 tools['csv-unpivot'] = csvTool('Unpivot value columns into variable and value pairs (melt).', (table, { keep }) => {
   const keepNames = keep.split(',').map(value => value.trim()).filter(Boolean);
@@ -498,7 +502,7 @@ tools['csv-unpivot'] = csvTool('Unpivot value columns into variable and value pa
   const valueIndexes = table.headers.map((_, index) => index).filter(index => !keepIndexes.includes(index));
   if (!valueIndexes.length) throw new Error('Add at least one value column to unpivot.');
   const rows = table.rows.flatMap(row => valueIndexes.map(index => [...keepIndexes.map(keepIndex => row[keepIndex] ?? ''), table.headers[index], row[index] ?? '']));
-  return csvResult({ Papa: table.Papa, headers: [...keepNames, 'variable', 'value'], rows }, table.format, { stats: { 'Output rows': rows.length } });
+  return csvResult({ Papa: table.Papa, headers: [...keepNames, 'variable', 'value'], rows, marks: table.marks }, table.format, { stats: { 'Output rows': rows.length } });
 }, [field('keep', 'Keep ID columns (comma-separated)', 'Name')], { extra: 'refuse' });
 
 // The name itself, or name_2, name_3 and so on when it is used already.
@@ -543,7 +547,7 @@ tools['csv-join'] = tool('Join two CSV tables on a shared key column.', [
 });
 tools['csv-to-ddl'] = csvTool('Generate a CREATE TABLE statement with inferred column types.', (table, { tableName, sampleRows }) => {
   if (!table.headers.length) throw new Error('The table has no header row.');
-  const numeric = table.headers.map((_, index) => numericColumn(filledCells(table.rows, index)) !== null);
+  const numeric = table.headers.map((_, index) => numericColumn(filledCells(table.rows, index), table.marks) !== null);
   // Databases compare column names without regard to case.
   const wanted = table.headers.map((header, i) => isBlank(header) ? `column_${i + 1}` : header);
   const names = [], used = [], lower = wanted.map(name => name.toLowerCase());
@@ -554,12 +558,13 @@ tools['csv-to-ddl'] = csvTool('Generate a CREATE TABLE statement with inferred c
   }
   const renamed = names.filter((name, i) => name !== table.headers[i]);
   const columns = names.map((name, i) => `  ${sqlIdentifier(name)} ${numeric[i] ? 'DOUBLE PRECISION' : 'TEXT'}`).join(',\n');
-  const literal = (cell, i) => !numeric[i] ? sqlLiteral(cell) : isBlank(cell) ? 'NULL' : cell.trim().replace(/^\+/, '').replace(/\.(?=e|$)/i, '');
+  const literal = (cell, i) => !numeric[i] ? sqlLiteral(cell) : isBlank(cell) ? 'NULL' : withPoint(cell.trim(), table.marks).replace(/^\+/, '').replace(/\.(?=e|$)/i, '');
   const samples = table.rows.slice(0, Math.max(0, Number(sampleRows))).map(row => `INSERT INTO ${sqlIdentifier(tableName)} VALUES (${row.map(literal).join(', ')});`).join('\n');
   const ddl = `CREATE TABLE ${sqlIdentifier(tableName)} (\n${columns}\n);\n${samples ? '\n' + samples + '\n' : ''}`;
   return { text: ddl, files: [download('schema.sql', ddl, 'text/plain')], stats: { Columns: table.headers.length }, note: renamed.length ? `Empty or repeated column names were changed to ${renamed.join(', ')}.` : undefined };
 }, [field('tableName', 'Table name', 'data'), number('sampleRows', 'Sample INSERT rows', 3, { min: 0, max: 100 })], { extra: 'refuse' });
-tools['outlier-detector'] = csvTool('Flag outlier rows in a numeric column by IQR or z-score.', (table, { column, method }) => {
+tools['outlier-detector'] = csvTool('Flag outlier rows in a numeric column by IQR or z-score.', async (table, { column, method }) => {
+  await needConfigText();
   const index = columnIndex(table.headers, column);
   if (index < 0) throw new Error(`Column "${column}" is not in the headers (${table.headers.join(', ')}).`);
   const cells = columnNumbers(table, index);
@@ -582,7 +587,7 @@ tools['outlier-detector'] = csvTool('Flag outlier rows in a numeric column by IQ
   return {
     notes, stats: { Rows: table.rows.length, Outliers: flagged.length, Method: method },
     table: { headers: ['Row', 'Value', method === 'IQR' ? 'IQR distance' : 'Z-score'], rows: flagged.map(item => [table.positions[item.rowIndex], item.value, item.score]) },
-    note: skipped ? `${skipped} ${skipped === 1 ? 'row has' : 'rows have'} no number in this column. ${skipped === 1 ? 'It was' : 'They were'} not checked and ${skipped === 1 ? 'stays' : 'stay'} in clean.csv.${hint}` : undefined,
+    note: joinNotes(decimalNote(table.rows.map(row => row[index] ?? ''), table.marks), skipped && `${skipped} ${skipped === 1 ? 'row has' : 'rows have'} no number in this column. ${skipped === 1 ? 'It was' : 'They were'} not checked and ${skipped === 1 ? 'stays' : 'stay'} in clean.csv.${hint}`),
     files: [download('clean.csv', csv(table.rows.filter((_, i) => !flaggedIndexes.has(i))), 'text/csv'), download('outliers.csv', csv(flagged.map(item => table.rows[item.rowIndex])), 'text/csv')],
   };
 }, [field('column', 'Numeric column', 'Score'), choice('method', 'Method', ['IQR', 'Z-score (3σ)'])], { extra: 'keep' });
@@ -774,7 +779,7 @@ tools['sqlite-viewer'] = tool('Open a SQLite database read-only, browse tables, 
     return { stats, table: { headers: first.columns, rows }, files: [download('query-result.csv', Papa.unparse([first.columns, ...rows]), 'text/csv')], note };
   } finally { db.close(); }
 });
-tools['parquet-viewer'] = tool('Preview a Parquet file as a table and export CSV. Reads files without compression and with Snappy, GZIP, ZSTD or LZ4.', [files('.parquet,.pq', false, 'Choose a Parquet file')], async ({ files: chosen }) => {
+tools['parquet-viewer'] = tool('Preview a Parquet file as a table and export CSV. Reads files without compression and with Snappy, GZIP, ZSTD, Brotli or LZ4.', [files('.parquet,.pq', false, 'Choose a Parquet file')], async ({ files: chosen }) => {
   await Promise.all([needConfigText(), needBinaryRecords()]);
   const file = requireFile(chosen, 'Parquet file');
   const { columns, count } = await (await import('../shared/parquet.js')).readParquet(file);
@@ -967,9 +972,9 @@ tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits a
     let piece = [];
     const drawPiece = () => {
       if (piece.length > 1) {
+        strokeLine(ctx, piece.length, i => piece[i]);
         ctx.beginPath();
-        for (const [x, y] of piece) ctx.lineTo(x, y);
-        ctx.stroke();
+        for (const [x, y] of linePoints(piece.length, i => piece[i])) ctx.lineTo(x, y);
         ctx.lineTo(piece.at(-1)[0], canvas.height - 30); ctx.lineTo(piece[0][0], canvas.height - 30); ctx.closePath(); ctx.fill();
       }
       piece = [];

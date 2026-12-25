@@ -567,7 +567,7 @@ export function mountSocialStudio(host) {
   $('[data-zoom-fit]').addEventListener('click', () => setZoom(null));
 
   // create dialog
-  const { open: openCreate, close: closeCreate } = makeDialog($('[data-create-backdrop]'), { closer: '[data-create-cancel]', first: '[data-create-name]' });
+  const { open: openCreate, close: closeCreate } = makeDialog($('[data-create-backdrop]'), { closer: '[data-create-cancel]', first: '[data-create-name]', submit: '[data-create-go]' });
   $('[data-create-open]').addEventListener('click', openCreate);
   $('[data-create-open-subject]').addEventListener('click', () => { closeCreate(); $('[data-subject]').click(); });
   $('[data-create-go]').addEventListener('click', () => {

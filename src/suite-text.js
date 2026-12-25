@@ -978,7 +978,7 @@ export function mountTextStudio(host) {
     const tmpl = $('[data-create-template]').value;
     $('[data-create-summary]').textContent = tmpl === 'blank' ? 'Empty document' : `${tmpl} template · ${TEMPLATES[tmpl].split('\n').length} lines`;
   };
-  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]', submit: '[data-create-go]' });
   const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
   const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);

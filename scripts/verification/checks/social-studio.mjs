@@ -14,7 +14,7 @@ const canvasOnly = { init: () => {
 const quiet = { init: () => { HTMLAnchorElement.prototype.click = function () {}; } }; // The checks read the link of an export instead.
 
 const act = (page, action) => page.locator(`[data-menu-action="${action}"]`).first().evaluate((node) => node.click());
-const status = (page) => page.locator('#tool-widget [role=status]').textContent();
+const status = (page) => page.locator('#tool-widget [role=status]:not(.dialog-status)').textContent();
 const set = (page, selector, value) => page.locator(selector).first().evaluate((node, value) => {
   node.focus();
   if (node.type === 'checkbox') node.checked = value; else node.value = value;

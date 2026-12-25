@@ -7,8 +7,8 @@ import { uniqueNames } from './file-names.js';
 import { decimalText } from './binary-records.js';
 import { needFiles, workerProblem } from './loading.js';
 import { ExactNumber, isNested, stringifyJSON } from './numbers.js';
-import { readSeparated, writeDelimited } from './delimited.js';
-import { columnNames, jsonRecords, recordTable, tableName } from './table-files.js';
+import { namedSeparator, readSeparated, writeDelimited } from './delimited.js';
+import { columnNames, jsonRecords, pointedRows, recordTable, tableName } from './table-files.js';
 
 const identifier = name => '"' + name.replaceAll('"', '""') + '"';
 const literal = text => "'" + text.replaceAll("'", "''") + "'";
@@ -181,7 +181,7 @@ async function csvSource(query, file, known = '') {
   for (const [name, value] of [['dateformat', dates], ['timestampformat', times]]) if (value) settings.push(`${name}=${literal(value)}`);
   const using = kinds => `FROM read_csv(${literal(file)}, auto_detect=false, ${settings.join(', ')}, skip=${skipped}, header=${header}, columns={${names.map((name, i) => `${literal(name)}: ${literal(kinds[i])}`).join(', ')}})`;
   const decimals = names.flatMap((name, i) => types[i] === 'DOUBLE' ? [i] : []);
-  const found = { names, types, dates, times, skipped, header, delimiter, comment: comment === '(empty)' ? '' : comment };
+  const found = { names, types, dates, times, skipped, header, delimiter, quote, comment: comment === '(empty)' ? '' : comment };
   if (!decimals.length) return { ...found, from: using(types) };
   const all = (i, pattern) => `regexp_full_match(trim(${identifier(names[i])}), '${pattern}')`;
   const [seen] = (await query(`SELECT ${decimals.map(i => `count(*) FILTER (${all(i, '[-+]?[0-9]{16,}')}) > 0, count(*) FILTER (NOT ${all(i, '-?[1-9][0-9]{0,37}|0')}) > 0`).join(', ')} ${using(names.map(() => 'VARCHAR'))}`)).rows;
@@ -195,9 +195,9 @@ const SEPARATORS = { ',': 'commas', ';': 'semicolons', '\t': 'tabs', '|': 'verti
 const lineCount = count => count === 1 ? '1 line' : count + ' lines';
 const leftOut = count => `DuckDB left out the first ${count === 1 ? 'line' : count + ' lines'}, because the columns differ from the lines below.`;
 const filled = rows => rows.filter(row => row.length);
-function ownRows(text, name, source) {
+function ownRows(text, name, source, named) {
   if (source?.comment) return commentRows(readSeparated(text, source.delimiter).rows, source);
-  const separator = /\.tsv$/i.test(name) ? '\t' : '', sampleAt = from => filled(readSeparated(text.slice(from, from + 65536), separator).rows);
+  const separator = named || (/\.tsv$/i.test(name) ? '\t' : ''), sampleAt = from => filled(readSeparated(text.slice(from, from + 65536), separator).rows);
   const most = (rows, test) => rows.filter(test).length * 2 >= rows.length;
   // The table begins with the first line that has several cells, if most lines below have several too. Above it can be a
   // title. A sentence with a comma is no such line, unless a blank line stands in front of it.
@@ -238,14 +238,50 @@ function evenRows({ rows: read, separator }) {
 // DuckDB takes # for the start of a comment when that gives columns. If a row that starts with it has all the cells of the
 // table, or the sign stands inside of a cell, it is data. Then only the lines above the table and lines such as "# note"
 // with another number of cells are comments.
-function commentRows(rows, { comment, names }) {
+function commentRows(rows, { comment, names, delimiter }) {
   const starts = row => row[0]?.startsWith(comment), first = rows.findIndex(row => row.length && !starts(row));
   let from = Math.max(first, 0);
   while (from && rows[from - 1].length === rows[first].length && !/^.\s/.test(rows[from - 1][0])) from--;
   const table = rows.slice(from), isData = table.some(row => starts(row) ? row.length === names.length : row.some(cell => cell.includes(comment)));
   const isNote = (row, i) => starts(row) && (!isData || i < from || row.length !== names.length && /^.(?:\s|$)/.test(row[0]));
   const count = rows.filter(isNote).length, even = isData ? evenRows({ rows: rows.filter((row, i) => !isNote(row, i)) }) : { notes: [] };
-  return { ...even, separator: ',', notes: [...count ? [`${lineCount(count)} starting with ${comment} ${count === 1 ? 'was' : 'were'} left out as ${count === 1 ? 'a comment' : 'comments'}.`] : [], ...even.notes] };
+  return { ...even, separator: delimiter, notes: [...count ? [`${lineCount(count)} starting with ${comment} ${count === 1 ? 'was' : 'were'} left out as ${count === 1 ? 'a comment' : 'comments'}.`] : [], ...even.notes] };
+}
+// Hands the UTF-8 bytes of a CSV file over to the engine under the name `stored`. Returns { source, notes }, see csvSource().
+// DuckDB knows neither Excel's first line sep=; nor that 1,250 in a file separated by semicolons is 1.25.
+async function csvTable(engine, stored, file, bytes) {
+  const start = new TextDecoder().decode(bytes.subarray(0, 16)), { separator: named, text: rest } = namedSeparator(start), notes = [];
+  if (named) bytes = bytes.slice(new TextEncoder().encode(start.slice(0, start.length - rest.length)).length);
+  // Registering hands the bytes themselves over to the worker of the engine.
+  const textOf = async () => namedSeparator(decodeText(await bytesOf(file)).text).text;
+  const read = async (list, separator, known = '') => {
+    await engine.drop(stored);
+    await engine.register(stored, new TextEncoder().encode(writeDelimited(list, separator)));
+    return csvSource(engine.query, stored, `, delim=${literal(separator)}, quote='"', escape='"', comment=''${known}`);
+  };
+  await engine.register(stored, bytes);
+  let source, problem, table;
+  try { source = await csvSource(engine.query, stored, named && `, delim=${literal(named)}`); } catch (error) { problem = error; }
+  if (!source || source.skipped || source.comment || source.names.length === 1) {
+    const { notes: found, rows, separator, extra } = ownRows(await textOf(), file.name, source, named);
+    if (extra) {
+      // The first row has no names for the extra columns. Whether it has names at all shows without them.
+      const [head] = rows, own = head.length - extra, { header } = await read(rows.map(row => row.slice(0, own)), separator);
+      if (header) rows[0] = [...head.slice(0, own), ...columnNames(head).slice(own)];
+      source = await read(rows, separator, `, header=${header}`);
+    } else if (rows) source = await read(rows, separator);
+    table = rows;
+    notes.push(...found);
+  }
+  if (!source) throw /sniffing/.test(problem.message) ? new Error('Its rows do not form a table. Check that all lines use the same separator and that every quotation mark has a partner.') : problem;
+  const { delimiter, quote, comment, names, header, skipped } = source, text = delimiter === ';' && quote !== "'" ? await textOf() : '';
+  if (/\d,\d/.test(text)) {
+    const all = table ?? readSeparated(text, ';').rows.filter(row => !comment || !row[0]?.startsWith(comment)), rows = all.slice(Math.max(all.findIndex(row => row.length === names.length), 0));
+    const { rows: pointed, note } = pointedRows(rows, { header });
+    if (pointed !== rows) source = { ...await read(pointed, ';', `, header=${header}`), skipped };
+    if (note) notes.push(note);
+  }
+  return { source, notes };
 }
 // Says how dates such as 02/01/2024 were read when all of them also fit another order.
 async function orderNotes(query, { names, types, dates, times, from }) {
@@ -271,20 +307,31 @@ async function readyForQueries(engine, stored) {
   for (const name of ['current_date', 'today']) await engine.query(`CREATE MACRO ${name}() AS CAST(CAST(now() AS TIMESTAMP) + INTERVAL '${-new Date().getTimezoneOffset()} minutes' AS DATE)`);
   await stayLocal(engine.query, stored);
 }
+// Takes away everything that queries before this one have called data, also temporary tables, which would hide a new one,
+// and views. Other tables stay. A query can also have left a transaction open or chosen another database.
+async function clearData(query) {
+  try { await query('COMMIT'); } catch { /* No transaction is open. */ }
+  await query('USE memory.main');
+  const { rows } = await query(`SELECT 'VIEW', database_name, schema_name, view_name FROM duckdb_views() WHERE NOT internal AND lower(view_name) = 'data'
+    UNION ALL SELECT 'TABLE', database_name, schema_name, table_name FROM duckdb_tables() WHERE lower(table_name) = 'data'`);
+  for (const [kind, ...path] of rows) if (['memory', 'temp'].includes(path[0]) && path[1] === 'main') await query(`DROP ${kind} ${path.map(identifier).join('.')}`);
+}
 /**
  * Makes the table `data` of columns [{ name, type, values }] with `count` values each, all of which fit their type.
- * With `again` it takes the place of the one that an earlier call has made in the same engine.
+ * With `again` it takes the place of whatever has that name in the same engine since an earlier call.
  */
 export async function loadTable(engine, columns, count, { again = false } = {}) {
+  if (again) await clearData(engine.query);
   const file = 'data.csv', { text, select } = tableText(columns, count, file);
   await engine.register(file, new TextEncoder().encode(text));
-  await engine.query(`CREATE OR REPLACE TABLE data AS ${select}`);
+  await engine.query(`CREATE TABLE data AS ${select}`);
   await engine.drop(file);
   if (!again) await readyForQueries(engine, [file]);
 }
 
 /**
- * Makes a table or view of every file. `engine` has query(sql) => { headers, rows } and register(name, bytes).
+ * Makes a table or view of every file. `engine` has query(sql) => { headers, rows }, register(name, bytes)
+ * and drop(name).
  * Returns { names, notes }. The first file is also called data.
  */
 export async function loadFiles(engine, files) {
@@ -318,29 +365,8 @@ export async function loadFiles(engine, files) {
           if (note) notes.push(`${file.name}: ${note}`);
           bytes = new TextEncoder().encode(found.text);
         }
-        await engine.register(stored[i], bytes);
-        let source, problem;
-        try { source = await csvSource(engine.query, stored[i]); } catch (error) { problem = error; }
-        if (!source || source.skipped || source.comment || source.names.length === 1) {
-          // The bytes themselves have gone to the worker of the engine.
-          const { notes: found, rows, separator, extra } = ownRows(decodeText(await bytesOf(file)).text, file.name, source);
-          if (rows) {
-            const read = async (list, known = '') => {
-              await engine.drop(stored[i]);
-              await engine.register(stored[i], new TextEncoder().encode(writeDelimited(list, separator)));
-              return csvSource(engine.query, stored[i], `, delim=${literal(separator)}, quote='"', escape='"', comment=''${known}`);
-            };
-            if (extra) {
-              // The first row has no names for the extra columns. Whether it has names at all shows without them.
-              const [head] = rows, own = head.length - extra, { header } = await read(rows.map(row => row.slice(0, own)));
-              if (header) rows[0] = [...head.slice(0, own), ...columnNames(head).slice(own)];
-              source = await read(rows, `, header=${header}`);
-            } else source = await read(rows);
-          }
-          notes.push(...found.map(note => `${file.name}: ${note}`));
-        }
-        if (!source) throw /sniffing/.test(problem.message) ? new Error('Its rows do not form a table. Check that all lines use the same separator and that every quotation mark has a partner.') : problem;
-        const { from, skipped } = source;
+        const { source, notes: found } = await csvTable(engine, stored[i], file, bytes), { from, skipped } = source;
+        notes.push(...found.map(note => `${file.name}: ${note}`));
         await engine.query(`CREATE VIEW ${identifier(names[i])} AS ${from}`);
         notes.push(...(await orderNotes(engine.query, source)).map(note => `${file.name}: ${note}`));
         if (skipped) notes.push(`${file.name}: ${leftOut(skipped)}`);
@@ -499,7 +525,7 @@ const hasWords = type => type.typeId === -1 || (type.children || []).some(field 
  * time limit in seconds, and the worker with it.
  *   query(sql)        { headers, rows } with values
  *   read(sql, limit)  the same for at most `limit` rows, with `more` when there are others. With several statements it is
- *                     the last table, and `results` has the tables of all statements that ask for one.
+ *                     the last table, `sql` its statement, and `results` has the tables of all statements that ask for one.
  */
 export async function withDuckDB(work, { signal, seconds, late } = {}) {
   const [{ AsyncDuckDB, VoidLogger, selectBundle, createWorker }, ...urls] = await Promise.all([
@@ -549,7 +575,7 @@ export async function withDuckDB(work, { signal, seconds, late } = {}) {
       const all = [];
       for (const statement of statementsOf(sql)) {
         const kind = statementKind(statement), result = await readOne(statement, limit, kind);
-        all.push({ ...result, asked: kind === 'open' ? !isAnswer(result) : kind && result.headers.length });
+        all.push({ ...result, sql: statement, asked: kind === 'open' ? !isAnswer(result) : kind && result.headers.length });
       }
       if (!all.length) return { headers: [], rows: [], more: false, results: [] };
       const asked = all.filter(({ asked }) => asked), results = asked.length ? asked : all.slice(-1);

@@ -6,7 +6,7 @@ export const checks = [];
 const check = (name, csv, test, { timeout, ...options } = {}) => checks.push({ tool: 'data-suite', name, timeout, run: async ({ open }) => {
   const page = await (await open({ plainHttp: true, ...options })).openTool('data-suite');
   await page.waitForSelector('[data-cell-r="0"]');
-  const studio = driver(page), status = '#tool-widget [role=status]';
+  const studio = driver(page), status = '#tool-widget [role=status]:not(.dialog-status)';
   if (csv !== null) await studio.load(csv);
   await test(Object.assign(studio, {
     // Builds a pivot and returns its lines.
@@ -137,13 +137,13 @@ check('SQL starts its engine once, and every query sees the sheet as it is', 'a\
   await studio.sql('SELECT sum(a) AS s FROM data');
   assert.ok((await count()).endsWith('s\n42'), await count());
   await studio.sql('DROP TABLE data; CREATE VIEW data AS SELECT 1 AS x');
-  // The sheet cannot take the place of a view. After that the engine starts again.
   await studio.sql('SELECT sum(a) AS s FROM data');
+  assert.ok((await count()).endsWith('s\n42'), await count());
   await studio.sql('SELECT i FROM range(1200000) t(i)');
   assert.match(await studio.status(), /^SQL returned 1000000 rows\..* Only the first 1,000,000 rows were read/);
   await studio.sql('SELECT sum(a) AS s FROM data');
   assert.ok((await count()).endsWith('s\n42'), await count());
-  assert.deepEqual([running(), started], [1, 2]);
+  assert.deepEqual([running(), started], [1, 1]);
 }, { timeout: 120000 });
 check('LK-370 the default query returns every row and column as it is', 'ticket,owner\n#101,Ann\n#102,Bob\n103,Cy\n', async (studio, page) => {
   await studio.sql();

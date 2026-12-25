@@ -2,7 +2,8 @@
 // CSV, JSON and other text files that hold tables.
 // No page access, so Node can test it.
 import { decodeText, encodingNote } from './decode.js';
-import { exactNumber, extent, readColumn, readNumber } from './numbers.js';
+import { dayOrder, isInDigits, readMoment } from './dates.js';
+import { exactNumber, extent, readColumn, readNumber, withPoint } from './numbers.js';
 
 const DAY = 86400000;
 const two = value => String(value).padStart(2, '0');
@@ -41,6 +42,41 @@ function dateText(date, format, base) {
 }
 
 // ---- Reading ----
+
+const COLOR = /^(?:black|blue|cyan|green|magenta|red|white|yellow|color ?\d+)$/i;
+// One section of a number format as { before, after, grouped, places }, or null when it is more than digits, a sign, a
+// currency and %. Room and filling, as in _-* #,##0.00, are left out.
+function numberParts(section) {
+  let digits = null, before = '', after = '';
+  for (const [, quote, escaped, currency, bracket, pad, pattern, other] of section.matchAll(/"([^"]*)"|\\(.)|\[\$([^\]-]*)[^\]]*\]|\[([^\]]*)\]|([_*].)|([#0?.,]+)|(.)/gsu)) {
+    if (pad || bracket !== undefined && COLOR.test(bracket)) continue;
+    if (bracket !== undefined || pattern && digits !== null || other && !/[-+()%$€£¥₹\s]/.test(other)) return null;
+    const text = quote ?? escaped ?? currency ?? other ?? '';
+    if (pattern) digits = pattern; else if (digits === null) before += text; else after += text;
+  }
+  const [, whole, , places = ''] = /^((?:[#0]*,)?#*0?)(\.(0*)#*)?$/.exec(digits ?? '-') || [];
+  return whole === undefined ? null : { before, after, grouped: whole.includes(','), places: places.length };
+}
+function sectionText(number, section, percent) {
+  const parts = numberParts(section);
+  if (!parts) return null;
+  const digits = String(Number((percent ? Number(number + 'e2') : number).toPrecision(15)));
+  if (digits.includes('e')) return null;
+  const [whole, places = ''] = digits.split('.');
+  const decimals = places.padEnd(parts.places, '0');
+  return (parts.before + (parts.grouped ? whole.replace(/\B(?=(?:\d{3})+$)/g, ',') : whole) + (decimals && '.' + decimals) + parts.after).replace(/[\s\u00a0]+/g, ' ').trim();
+}
+// A number as its cell shows it: 12%, $1,200.50, (50.00), 1.50. Digits that the format hides are written as well. A form
+// that excelCell() would not read as the same number, such as 5 kg, is left out, and the number is returned.
+export function shownNumber(value, format) {
+  if (!format || /^general$/i.test(format)) return value;
+  const sections = format.match(/(?:"[^"]*"|\\.|\[[^\]]*\]|[^;])+/gs) || [], size = Math.abs(value), percent = section => section?.replace(/"[^"]*"|\\./g, '').includes('%');
+  const own = value < 0 ? sections[1] : value === 0 ? sections[2] : null, [first] = sections;
+  for (const text of [own && sectionText(size, own, percent(own)), first && (value < 0 ? '-' : '') + (sectionText(size, first, percent(first)) ?? '')]) {
+    if (text && Object.is(excelCell(text, readColumn([text])[0])[0], value)) return text;
+  }
+  return value;
+}
 
 const lineBreaks = text => text.replaceAll('\r\n', '\n');
 function plainValue(value, format, base) {
@@ -112,26 +148,43 @@ const REFUSED = {
   '': 'This file could not be read as an Excel workbook. Only modern .xlsx files are supported.',
 };
 const MERGED = 1, FORMULA = 6; // cell types of exceljs
-function sheetRows(sheet, base) {
-  const rows = [];
+// The formula of a cell, or '' for one that fills several cells.
+function formulaText(cell) {
+  if (cell.value?.shareType === 'array') return '';
+  try { return cell.formula ? '=' + cell.formula : ''; } catch { return ''; }
+}
+// `written` is for Data Studio, see readWorkbook().
+function sheetRows(sheet, base, written) {
+  const rows = [], formulas = [], grouped = new Map();
   sheet.eachRow(row => {
     const cells = [];
     row.eachCell(cell => {
       if (cell.type === MERGED) return;
-      const value = plainValue(cell.type === FORMULA ? cell.result : cell.value, cell.numFmt, base);
+      const isFormula = cell.type === FORMULA, plain = plainValue(isFormula ? cell.result : cell.value, cell.numFmt, base);
+      let value = written && typeof plain === 'number' ? shownNumber(plain, cell.numFmt) : plain;
+      if (written && isFormula) {
+        const text = formulaText(cell);
+        formulas.push({ r: row.number - 1, c: cell.col - 1, text, computed: plain !== '' });
+        if (plain === '') value = text;
+      }
       if (value === '') return;
       while (cells.length < cell.col - 1) cells.push('');
       cells.push(value);
+      if (value !== plain && String(value).includes(',')) grouped.set(cell.col - 1, [...grouped.get(cell.col - 1) || [], [cells, plain]]);
     });
     if (!cells.length) return;
     while (rows.length < row.number - 1) rows.push([]);
     rows.push(cells);
   });
+  // Next to a text such as 0,5 nobody could say whether 1,250 is 1250.
+  for (const [c, numbers] of grouped) if (readColumn(rows.map(row => String(row[c] ?? ''))).includes(null)) {
+    for (const [cells, plain] of numbers) if (readColumn([...rows.map(row => String(row[c] ?? '')), cells[c]]).at(-1) !== plain) cells[c] = plain;
+  }
   const width = extent([0, ...rows.map(row => row.length)])[1];
   // One stray value far to the right would add hundreds of millions of empty cells, which no browser holds.
   const uneven = width * rows.length > 2e7;
   if (!uneven) for (const row of rows) while (row.length < width) row.push('');
-  return { rows, ...uneven && { uneven } };
+  return { rows, ...uneven && { uneven }, ...written && { formulas } };
 }
 // Reads the bytes of an .xlsx file. Each sheet is { name, rows } with rows of equal length, from cell A1 to the last cell
 // that holds something. Empty rows in between are kept. A sheet that would have more than 20 million cells that way has
@@ -140,8 +193,11 @@ function sheetRows(sheet, base) {
 //   formulas          their saved result. `uncomputed` counts the formulas that were saved without one
 //   merged cells      the value in the first cell, '' in the others
 //   links, rich text, errors   the text that is shown, such as #N/A
+// With `written` numbers are texts where their format shows more than digits: 12%, $1,200.50, (50.00), 1.50. Then each
+// sheet also has `formulas`: { r, c, text, computed } with the place in `rows`, the formula as it is in the file, or '',
+// and whether its result was saved. In `rows` a formula without a result stands for itself. See takeFormulas().
 // Throws an error that can be shown to the user when the file is not a readable .xlsx workbook.
-export async function readWorkbook(input) {
+export async function readWorkbook(input, { written = false } = {}) {
   const source = input instanceof Uint8Array ? input : new Uint8Array(input), kind = workbookKind(source);
   if (kind === 'xls' || kind === 'locked') throw new Error(REFUSED[kind]);
   // Loaded before the file is read, so that a part that cannot be loaded is not taken for a fault in the file.
@@ -156,7 +212,7 @@ export async function readWorkbook(input) {
   } catch { throw new Error(REFUSED['']); }
   if (!workbook.worksheets.length) throw new Error(REFUSED['']);
   const base = workbook.properties.date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
-  return { sheets: workbook.worksheets.map(sheet => ({ name: sheet.name, ...sheetRows(sheet, base) })), uncomputed };
+  return { sheets: workbook.worksheets.map(sheet => ({ name: sheet.name, ...sheetRows(sheet, base, written) })), uncomputed };
 }
 
 // ---- Text files ----
@@ -187,12 +243,14 @@ const jsonDigits = text => text.replace(/^\+/, '').replace(/^-?(?=\.)/, '$&0').r
 // What a text cell means, for JSON: a number with all its digits, true, false or the text itself.
 export function typedValue(value) {
   if (typeof value !== 'string') return value;
-  if (value === 'true' || value === 'false') return value === 'true';
+  if (/^(?:true|false)$/i.test(value)) return value.toLowerCase() === 'true';
   return cellNumber(value) === null ? value : exactNumber(jsonDigits(value.trim()));
 }
-// Rows of text cells as typed values, for JSON. Empty cells are null in columns without text and '' in the others.
-export function typedRows(rows) {
-  const typed = rows.map(row => row.map(typedValue)), text = [];
+// Rows of text cells as typed values, for JSON. Empty cells are null in columns without text and '' in the others. `marks`
+// is what decimalMarks() gives for the sheet.
+export function typedRows(rows, marks = '') {
+  const read = cell => { const value = typedValue(marks && typeof cell === 'string' ? withPoint(cell, marks) : cell); return typeof value === 'string' ? cell : value; };
+  const typed = rows.map(row => row.map(read)), text = [];
   for (const row of typed) row.forEach((value, i) => { text[i] ||= typeof value === 'string' && value !== ''; });
   return typed.map(row => row.map((value, i) => value === '' && !text[i] ? null : value));
 }
@@ -209,8 +267,9 @@ const DIGITS = 15;
 // as 4.00638E+12. Decimals with more than 15 digits, such as 0.30000000000000004, are left to that rounding.
 const needsFormat = (text, number, decimals) => /\.\d*0$/.test(text) || significantDigits(text) <= DIGITS && (text.replace(/^-/, '').length > 11 || decimals > 0 && number !== 0 && Math.abs(number) < 1e-4);
 // A cell as Excel stores it: [value] or [value, number format]. The format keeps what the cell shows: 2.50, 1,200, $5, 12%.
-// `amount` is what readColumn() gives for the cell. The formulas of Data Studio read their cells with it as well.
-export function excelCell(text, amount) {
+// `amount` is what readColumn() gives for the cell, and `dayFirst` what dayOrder() gives for its column. The formulas of
+// Data Studio read their cells with it as well.
+export function excelCell(text, amount, dayFirst) {
   if (text === '') return [null];
   if (/^(?:true|false)$/i.test(text)) return [text.toLowerCase() === 'true'];
   if (ERRORS.test(text)) return [{ error: text }];
@@ -222,17 +281,8 @@ export function excelCell(text, amount) {
     if (/e/i.test(trimmed) || !needsFormat(trimmed, number, decimals)) return [number];
     return [number, '0' + (decimals ? '.' + '0'.repeat(decimals) : '')];
   }
-  const day = /^(\d{4})-(\d\d)-(\d\d)(?: (\d\d):(\d\d)(?::(\d\d))?)?$/.exec(text);
-  if (day) {
-    const [, year, month, date, hours = 0, minutes = 0, seconds = 0] = day.map(part => part && Number(part));
-    const value = new Date(Date.UTC(year, month - 1, date, hours, minutes, seconds));
-    // Excel counts from 1900 and has a 29 February 1900, so older dates stay text.
-    if (value.getTime() >= Date.UTC(1900, 2, 1) && value.getUTCMonth() === month - 1 && value.getUTCHours() === hours && minutes < 60 && seconds < 60) return [value, 'yyyy-mm-dd' + (day[4] ? ' hh:mm' : '') + (day[6] ? ':ss' : '')];
-    return [text];
-  }
-  // Two digits, or more without a leading zero: 007:30 is a code.
-  const time = /^(\d{2}|[1-9]\d{2,3}):([0-5]\d)(?::([0-5]\d))?$/.exec(text);
-  if (time) return [(Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3] || 0)) / 86400, (Number(time[1]) < 24 ? 'hh' : '[h]') + ':mm' + (time[3] ? ':ss' : '')];
+  const moment = readMoment(text, dayFirst);
+  if (moment) return !moment.format ? [text] : [moment.kind === 'time' ? moment.number : new Date(Math.round((moment.number - 25569) * DAY)), moment.format];
   const parts = AMOUNT.exec(trimmed);
   if (parts && /\d/.test(trimmed) && significantDigits(trimmed) <= DIGITS) {
     const [, before = '', places = '', after = ''] = parts, percent = after.endsWith('%');
@@ -292,14 +342,15 @@ export function sheetNames(names) {
 }
 // Excel reads _x0041_ as A.
 const escapeText = text => text.replace(/_(?=x[\dA-Fa-f]{4}_)/g, '_x005F_');
-// Writes an .xlsx file and returns its bytes. Each sheet is { name, headers, rows }. Headers stay text. A cell of a row is
-// text, which becomes a number, date, time, true, false or error where it says one, a value of such a type, or
-// { formula, result } with a formula from excelFormula() and a number or text as its result.
+// Writes an .xlsx file and returns its bytes. Each sheet is { name, headers, rows, marks }. Headers stay text. A cell of a
+// row is text, which becomes a number, date, time, true, false or error where it says one, a value of such a type, or
+// { formula, result } with a formula from excelFormula() and a number or text as its result. `marks` is what decimalMarks()
+// gives for the sheet, if it comes from a file that has them.
 export async function writeWorkbook(sheets) {
   // Reading also needs zip.js. It is loaded here too, so that a workbook can be opened after an export without a connection.
   const [{ default: ExcelJS }] = await Promise.all([import('exceljs'), import('@zip.js/zip.js').catch(() => {})]);
   const workbook = new ExcelJS.Workbook(), names = sheetNames(sheets.map(sheet => sheet.name));
-  sheets.forEach(({ headers, rows }, index) => {
+  sheets.forEach(({ headers, rows, marks = '' }, index) => {
     const title = `"${sheets[index].name}"`;
     if (rows.length > 1048575) throw new Error(`Sheet ${title} has ${rows.length.toLocaleString('en')} rows. An Excel sheet holds 1,048,576 rows with the header.`);
     if (headers.length > 16384) throw new Error(`Sheet ${title} has ${headers.length.toLocaleString('en')} columns. An Excel sheet holds 16,384.`);
@@ -309,15 +360,17 @@ export async function writeWorkbook(sheets) {
       return escapeText(value);
     };
     const shown = cell => { const value = cell?.formula ? cell.result : cell; return typeof value === 'string' ? value : ''; };
-    // Whether 1,250 is 1250 or 1.25 depends on the other cells of the column.
-    const amounts = headers.map((_, i) => rows.some(row => /[,(\u2212$€£¥₹]/.test(shown(row[i]))) ? readColumn(rows.map(row => shown(row[i]))) : []);
+    // Whether 1,250 is 1250 or 1.25, and 3/5/2024 in March or in May, depends on the other cells of the column.
+    const amounts = headers.map((_, i) => rows.some(row => /[,(\u2212$€£¥₹]/.test(shown(row[i]))) ? readColumn(rows.map(row => shown(row[i])), { marks }) : []);
+    const orders = headers.map((_, i) => { const dates = rows.map(row => shown(row[i])).filter(isInDigits); return dates.length ? dayOrder(dates) : null; });
     sheet.addRow(headers.map(header => text(String(header ?? ''), 1) || null));
     rows.forEach((row, r) => {
       const formats = [];
       const values = headers.map((_, i) => {
         const cell = row[i];
         const content = cell?.formula ? cell.result : cell;
-        const [value, format] = typeof content === 'string' ? excelCell(content, amounts[i][r]) : typeof content === 'number' ? [content, excelCell(String(content))[1]] : [content ?? null];
+        const read = text => { const found = excelCell(withPoint(text, marks), amounts[i][r], orders[i]); return typeof found[0] === 'string' ? [text] : found; };
+        const [value, format] = typeof content === 'string' ? read(content) : typeof content === 'number' ? [content, excelCell(String(content))[1]] : [content ?? null];
         if (format) formats.push([i + 1, format]);
         const plain = typeof value === 'string' ? text(value, r + 2) : value;
         return cell?.formula ? { formula: cell.formula, result: plain ?? undefined } : plain;

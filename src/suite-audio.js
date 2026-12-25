@@ -1045,7 +1045,7 @@ export function mountAudioStudio(host, app) {
     const tmpl = $('[data-create-template]').value;
     $('[data-create-summary]').textContent = tmpl === 'blank' ? 'Empty timeline, ready for your tracks' : tmpl === 'groove' ? 'One generated groove track, 4 seconds, stereo' : 'One generated tones track, 4 seconds, stereo';
   };
-  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]', submit: '[data-create-go]' });
   const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
   const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);

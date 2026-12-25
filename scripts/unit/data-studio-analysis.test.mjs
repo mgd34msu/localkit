@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { axisSteps, pieSlices } from '../../src/shared/charts.js';
 import { arrowColumns, cellText, duckProblem, loadTable, stayLocal } from '../../src/shared/duck-tables.js';
-import { createCalculator, sorting } from '../../src/shared/formulas.js';
+import { createCalculator, sortNumbers } from '../../src/shared/formulas.js';
 import { nameInQuery, previewText, resultTexts, sheetColumns } from '../../src/shared/sheet-sql.js';
 import { writeWorkbook } from '../../src/shared/sheets.js';
+import { sortedIndexes } from '../../src/shared/tables.js';
 
 // DuckDB as in the browser, but in this process.
 globalThis.XMLHttpRequest = class { open(method, url) { throw new Error('A request to ' + url); } };
@@ -85,7 +86,7 @@ test('SQL over a sheet asks for no other files and explains what is missing', as
   assert.deepEqual(results[2], [['true']]);
 });
 
-const sorted = (texts, direction) => { const values = createCalculator(texts.map(text => [text]), 1).column(0); return texts.map((_, i) => i).sort((a, b) => sorting(direction)(values[a], values[b])).map(i => texts[i]); };
+const sorted = (texts, direction) => { const own = createCalculator(texts.map(text => [text]), 1); return sortedIndexes(texts.map((_, r) => own.shown(r, 0)), { descending: direction < 0, numbers: sortNumbers(own.column(0)) }).map(i => texts[i]); };
 test('LK-367 mixed columns have one order, whatever order they start in', () => {
   const houses = ['9', '10B', '10', '2', '100'];
   // LibreOffice 26.8 gives the same ascending orders, except that it puts a10 before a2.

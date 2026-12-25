@@ -3,7 +3,7 @@
 // Run: npm run test:unit
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { columnIndex, columnName, createCalculator, fitNumber, inserting, moveReferences, numberIn, readFormula, removing, reordering, showValue } from '../../src/shared/formulas.js';
+import { columnIndex, columnName, createCalculator, fitNumber, moveReferences, numberIn, readFormula, removing, reordering, showValue } from '../../src/shared/formulas.js';
 import { createHistory, undoKeys } from '../../src/shared/studio.js';
 
 // Puts formulas into a column of their own, below and right of the cells, and gives their results.
@@ -160,25 +160,24 @@ test('LK-363 ranges reach to the last row and column of a spreadsheet', () => {
   assert.equal(sheet([['=MAX(B1:B300000)', '1'], ...large.slice(1).map((_, i) => ['', String(i)])], 2).value(0, 0), 299998);
 });
 
-// [formula, then the formula in LibreOffice after: deleting row 1, row 3, rows 2 and 3, column B, column A, and inserting
-// a row in front of row 1 and of row 3 and a column in front of C]. LibreOffice writes B#REF! where this writes #REF!.
+// [formula, then the formula in LibreOffice after: deleting row 1, row 3, rows 2 and 3, column B, column A]. LibreOffice writes B#REF! where this writes #REF!.
 const MOVED = [
-  ['=B1*C1', '=#REF!*#REF!', '=B1*C1', '=B1*C1', '=#REF!*B1', '=A1*B1', '=B2*C2', '=B1*C1', '=B1*D1'],
-  ['=B2+B3', '=B1+B2', '=B2+#REF!', '=#REF!+#REF!', '=#REF!+#REF!', '=A2+A3', '=B3+B4', '=B2+B4', '=B2+B3'],
-  ['=SUM(B1:B4)', '=SUM(B1:B3)', '=SUM(B1:B3)', '=SUM(B1:B2)', '=SUM(#REF!)', '=SUM(A1:A4)', '=SUM(B2:B5)', '=SUM(B1:B5)', '=SUM(B1:B4)'],
-  ['=SUM(B2:B3)', '=SUM(B1:B2)', '=SUM(B2:B2)', '=SUM(#REF!)', '=SUM(#REF!)', '=SUM(A2:A3)', '=SUM(B3:B4)', '=SUM(B2:B4)', '=SUM(B2:B3)'],
-  ['=SUM(B3:B3)', '=SUM(B2:B2)', '=SUM(#REF!)', '=SUM(#REF!)', '=SUM(#REF!)', '=SUM(A3:A3)', '=SUM(B4:B4)', '=SUM(B4:B4)', '=SUM(B3:B3)'],
-  ['=SUM(B1:B1048576)', '=SUM(B1:B1048576)', '=SUM(B1:B1048576)', '=SUM(B1:B1048576)', '=SUM(#REF!)', '=SUM(A1:A1048576)', '=SUM(B2:B1048576)', '=SUM(B1:B1048576)', '=SUM(B1:B1048576)'],
-  ['=SUM(A1:D1)', '=SUM(#REF!)', '=SUM(A1:D1)', '=SUM(A1:D1)', '=SUM(A1:C1)', '=SUM(A1:C1)', '=SUM(A2:D2)', '=SUM(A1:D1)', '=SUM(A1:E1)'],
-  ['=SUM(B2:C3)', '=SUM(B1:C2)', '=SUM(B2:C2)', '=SUM(#REF!)', '=SUM(B2:B3)', '=SUM(A2:B3)', '=SUM(B3:C4)', '=SUM(B2:C4)', '=SUM(B2:D3)'],
-  ['=$B$2+B$3+$C4', '=$B$1+B$2+$C3', '=$B$2+#REF!+$C3', '=#REF!+#REF!+$C2', '=#REF!+#REF!+$B4', '=$A$2+A$3+$B4', '=$B$3+B$4+$C5', '=$B$2+B$4+$C5', '=$B$2+B$3+$D4'],
-  ['=B9', '=B8', '=B8', '=B7', '=#REF!', '=A9', '=B10', '=B10', '=B9'],
-  ['=SUM(C1:C2,B4)', '=SUM(C1:C1,B3)', '=SUM(C1:C2,B3)', '=SUM(C1:C1,B2)', '=SUM(B1:B2,#REF!)', '=SUM(B1:B2,A4)', '=SUM(C2:C3,B5)', '=SUM(C1:C2,B5)', '=SUM(D1:D2,B4)'],
-  ['=SUM($B$1:$B$4)*2', '=SUM($B$1:$B$3)*2', '=SUM($B$1:$B$3)*2', '=SUM($B$1:$B$2)*2', '=SUM(#REF!)*2', '=SUM($A$1:$A$4)*2', '=SUM($B$2:$B$5)*2', '=SUM($B$1:$B$5)*2', '=SUM($B$1:$B$4)*2'],
-  ['=D5', '=D4', '=D4', '=D3', '=C5', '=C5', '=D6', '=D6', '=E5'],
+  ['=B1*C1', '=#REF!*#REF!', '=B1*C1', '=B1*C1', '=#REF!*B1', '=A1*B1'],
+  ['=B2+B3', '=B1+B2', '=B2+#REF!', '=#REF!+#REF!', '=#REF!+#REF!', '=A2+A3'],
+  ['=SUM(B1:B4)', '=SUM(B1:B3)', '=SUM(B1:B3)', '=SUM(B1:B2)', '=SUM(#REF!)', '=SUM(A1:A4)'],
+  ['=SUM(B2:B3)', '=SUM(B1:B2)', '=SUM(B2:B2)', '=SUM(#REF!)', '=SUM(#REF!)', '=SUM(A2:A3)'],
+  ['=SUM(B3:B3)', '=SUM(B2:B2)', '=SUM(#REF!)', '=SUM(#REF!)', '=SUM(#REF!)', '=SUM(A3:A3)'],
+  ['=SUM(B1:B1048576)', '=SUM(B1:B1048576)', '=SUM(B1:B1048576)', '=SUM(B1:B1048576)', '=SUM(#REF!)', '=SUM(A1:A1048576)'],
+  ['=SUM(A1:D1)', '=SUM(#REF!)', '=SUM(A1:D1)', '=SUM(A1:D1)', '=SUM(A1:C1)', '=SUM(A1:C1)'],
+  ['=SUM(B2:C3)', '=SUM(B1:C2)', '=SUM(B2:C2)', '=SUM(#REF!)', '=SUM(B2:B3)', '=SUM(A2:B3)'],
+  ['=$B$2+B$3+$C4', '=$B$1+B$2+$C3', '=$B$2+#REF!+$C3', '=#REF!+#REF!+$C2', '=#REF!+#REF!+$B4', '=$A$2+A$3+$B4'],
+  ['=B9', '=B8', '=B8', '=B7', '=#REF!', '=A9'],
+  ['=SUM(C1:C2,B4)', '=SUM(C1:C1,B3)', '=SUM(C1:C2,B3)', '=SUM(C1:C1,B2)', '=SUM(B1:B2,#REF!)', '=SUM(B1:B2,A4)'],
+  ['=SUM($B$1:$B$4)*2', '=SUM($B$1:$B$3)*2', '=SUM($B$1:$B$3)*2', '=SUM($B$1:$B$2)*2', '=SUM(#REF!)*2', '=SUM($A$1:$A$4)*2'],
+  ['=D5', '=D4', '=D4', '=D3', '=C5', '=C5'],
 ];
-test('LK-067 references follow deleted and inserted rows and columns as in LibreOffice', () => {
-  const moves = [{ rows: removing([0]) }, { rows: removing([2]) }, { rows: removing([1, 2]) }, { columns: removing([1]) }, { columns: removing([0]) }, { rows: inserting(0) }, { rows: inserting(2) }, { columns: inserting(2) }];
+test('LK-067 references follow deleted rows and columns as in LibreOffice', () => {
+  const moves = [{ rows: removing([0]) }, { rows: removing([2]) }, { rows: removing([1, 2]) }, { columns: removing([1]) }, { columns: removing([0]) }];
   for (const [formula, ...expected] of MOVED) assert.deepEqual(moves.map(move => moveReferences(formula, move)), expected, formula);
   assert.equal(moveReferences('=> B3', { rows: removing([0]) }), '=> B3');
   assert.equal(moveReferences('B3', { rows: removing([0]) }), 'B3');

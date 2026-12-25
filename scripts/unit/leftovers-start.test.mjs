@@ -45,8 +45,8 @@ const AMOUNTS = [
 test('amounts of money are sorted by value in every way of writing them', () => {
   for (const [first, ...rest] of AMOUNTS) {
     const comma = first === ';', cells = comma ? rest : [first, ...rest], mixed = [...cells.filter((_, at) => at % 2), ...cells.filter((_, at) => at % 2 === 0)];
-    for (const start of [cells, cells.toReversed(), mixed]) assert.deepEqual(sortedIndexes(start, { comma }).map((at) => start[at]), cells);
-    assert.deepEqual(sortedIndexes(mixed, { comma, descending: true }).map((at) => mixed[at]), cells.toReversed());
+    for (const start of [cells, cells.toReversed(), mixed]) assert.deepEqual(sortedIndexes(start, { marks: comma ? ',.' : '' }).map((at) => start[at]), cells);
+    assert.deepEqual(sortedIndexes(mixed, { marks: comma ? ',.' : '', descending: true }).map((at) => mixed[at]), cells.toReversed());
   }
 });
 

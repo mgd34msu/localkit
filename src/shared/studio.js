@@ -122,9 +122,9 @@ function repeatStatus(element, panel) {
 
 // Makes a dialog out of a hidden backdrop element with a [role=dialog] panel in it. It closes with
 // Escape, with a press on the backdrop and with any control that matches `closer`. `first` is the field
-// that gets the focus; without it the panel does, so that a phone does not open its keyboard. A dialog that
-// is opened from another one lies above it.
-export function makeDialog(element, { closer, first, onClose } = {}) {
+// that gets the focus; without it the panel does, so that a phone does not open its keyboard. `submit` is the button that
+// Enter presses in the text and number fields of the dialog. A dialog that is opened from another one lies above it.
+export function makeDialog(element, { closer, first, submit, onClose } = {}) {
   const panel = element.matches('[role=dialog]') ? element : element.querySelector('[role=dialog]') || element;
   panel.setAttribute('aria-modal', 'true');
   panel.tabIndex = -1;
@@ -153,7 +153,19 @@ export function makeDialog(element, { closer, first, onClose } = {}) {
   element.addEventListener('click', event => {
     if ((pressed && event.target === element) || (closer && event.target.closest(closer))) close();
   });
+  if (submit) onEnter(panel, () => panel.querySelector(submit).click());
   return { open, close, get isOpen() { return Boolean(leave); } };
+}
+
+// Enter in a text or number field does what the button beside it does, as in every form. `where` is the field, a list of
+// them or a part of the page. A key that is held down does it once.
+export function onEnter(where, run) {
+  for (const part of [where].flat()) part.addEventListener('keydown', event => {
+    if (!event.target.matches('input:not([type=checkbox], [type=radio], [type=file], [type=color], [type=range], [type=button])')) return;
+    if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    event.preventDefault();
+    run(event);
+  });
 }
 
 // The menu button that has the focus again after a choice with the mouse. Nobody has gone there with the keyboard, so the

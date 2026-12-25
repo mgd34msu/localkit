@@ -160,12 +160,11 @@ check('sqlite-viewer', 'LK-866 a table that cannot be read here does not hide th
   assert.equal(await session.page.locator('#result pre').count(), 0);
   assert.match(gone.content, /Cannot be read here: v \(no such table: main\.t\), w \(no such table: main\.gone\)\./);
 });
-check('parquet-viewer', 'LK-511 Parquet files with GZIP, ZSTD and LZ4 open', async (session) => {
-  for (const codec of ['gzip', 'zstd', 'lz4_raw']) {
+check('parquet-viewer', 'LK-511 Parquet files with GZIP, ZSTD, Brotli and LZ4 open', async (session) => {
+  for (const codec of ['gzip', 'zstd', 'brotli', 'lz4_raw']) {
     const result = await session.runTool('parquet-viewer', file(`small-${codec}.parquet`));
     assert.deepEqual([result.stats.Rows, result.table[3][1]], ['4', 'name 0']);
   }
-  assert.match((await session.runTool('parquet-viewer', file('small-brotli.parquet'))).error, /BROTLI.*Save it again with Snappy/);
 });
 check('parquet-viewer', 'LK-512 64-bit numbers and bytes inside lists and structs are shown', async (session) => {
   const result = await session.runTool('parquet-viewer', file('small-snappy.parquet'));

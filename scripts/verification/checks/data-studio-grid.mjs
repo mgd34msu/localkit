@@ -16,7 +16,7 @@ const check = (name, csv, test, { timeout, ...options } = {}) => checks.push({ t
 export function driver(page) {
   const place = name => { const [, column, row] = /^([A-Z]+)(\d+)$/.exec(name); return `[data-cell-r="${row - 1}"][data-cell-c="${columnIndex(column)}"]`; };
   const cell = name => page.locator(place(name));
-  const status = () => page.locator('#tool-widget [role=status]').textContent();
+  const status = () => page.locator('#tool-widget [role=status]:not(.dialog-status)').textContent();
   const self = {
     cell, status,
     async load(text, name = 'table.csv') {
@@ -69,7 +69,7 @@ check('LK-060 Undo goes back to the sheet that was changed', 'name\nalpha\nbeta\
   await studio.type('A2', 'SECOND');
   await page.click('[data-sheet-tab="1"]');
   await page.click('[data-undo-btn]');
-  assert.equal(await page.locator('[data-sheet-tab][aria-pressed=true]').getAttribute('data-sheet-tab'), '0');
+  assert.equal(await page.locator('[data-sheet-tab][aria-selected=true]').getAttribute('data-sheet-tab'), '0');
   assert.deepEqual([await studio.heads(), await studio.grid(), await studio.label()], [['name'], [['EDITED'], ['beta']], 'A2']);
   await page.click('[data-sheet-tab="1"]');
   assert.deepEqual([await studio.heads(), await studio.grid()], contacts);

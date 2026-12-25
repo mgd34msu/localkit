@@ -1,5 +1,6 @@
 // Bar, line and pie charts on a canvas, with numbers on the axis and names for the slices. axisSteps() and pieSlices()
 // need no page, and drawChart() needs only the 2D context of a canvas.
+import { strokeLine } from './chart-line.js';
 import { extent } from './numbers.js';
 
 const BACKGROUND = '#10130f', INK = '#cfd6c8', GRID = '#2b3029', ZERO = '#7d857a';
@@ -111,12 +112,14 @@ export function drawChart(ctx, { type, labels, values, title = '', color, write 
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
     ctx.lineJoin = 'round';
-    ctx.beginPath();
-    values.forEach((value, i) => { if (value !== null) ctx[i && values[i - 1] !== null ? 'lineTo' : 'moveTo'](middleOf(i), placeOf(value)); });
-    ctx.stroke();
+    strokeLine(ctx, values.length, i => values[i] === null ? null : [middleOf(i), placeOf(values[i])]);
+    const dots = new Set(); // one for each pixel
     values.forEach((value, i) => {
       const alone = (values[i - 1] ?? null) === null && (values[i + 1] ?? null) === null;
       if (value === null || slot < 8 && !alone) return;
+      const pixel = Math.round(middleOf(i)) + ' ' + Math.round(placeOf(value));
+      if (dots.has(pixel)) return;
+      dots.add(pixel);
       ctx.beginPath();
       ctx.arc(middleOf(i), placeOf(value), 3.5, 0, Math.PI * 2);
       ctx.fill();

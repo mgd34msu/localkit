@@ -629,7 +629,7 @@ export function mountDocumentStudio(host) {
     const tmpl = $('[data-create-template]').value;
     $('[data-create-summary]').textContent = `${TEMPLATES[tmpl].label} · ${$('[data-create-paper]').value}${$('[data-create-landscape]').checked ? ' landscape' : ''} · ${$('[data-create-currency]').value}`;
   };
-  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-title]' });
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-title]', submit: '[data-create-go]' });
   const openCreateDialog = () => {
     // What was entered for the last document does not belong to the next one.
     if (!createDialog.isOpen) { $('[data-create-title]').value = ''; $('[data-create-id]').value = '001'; $('[data-create-keep]').checked = false; }

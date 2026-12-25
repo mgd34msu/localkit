@@ -47,8 +47,7 @@ test('readColumn: 1,250 is left out where the comma may be a decimal comma', () 
   assert.deepEqual(readColumn(['1,250', '2', '', undefined]), [1250, 2, null, null]);
   assert.deepEqual(readColumn(['1,250', '0,5', '2']), [null, null, 2]);
   assert.deepEqual(readColumn(['$1,250', '1.234,56 €']), [null, null]);
-  assert.deepEqual(readColumn(['1,250', '-1,250', '2.5'], { decimalComma: true }), [null, null, 2.5]);
-  assert.deepEqual(readColumn(['1,250', '1,234.50', '1,250,000'], { decimalComma: true }), [1250, 1234.5, 1250000]);
+  assert.deepEqual(readColumn(['1,250', '-1,250', '2.5'], { marks: ',' }), [1.25, -1.25, 2.5]);
   assert.deepEqual(readColumn([id, '1,250'], { long: true }), [1234567890123456789n, 1250]);
 });
 
@@ -148,19 +147,25 @@ test('pivot reads formatted amounts and names cells it cannot read', async () =>
   assert.deepEqual((await run('csv-pivot', { input: 'Name,Score\nx,1700000000123\nx,0' })).table.rows, [['x', 1700000000123]]);
 });
 
-test('LK-112 decimal commas are left out with a note, not read as thousands', async () => {
+test('LK-112 decimal commas are decimals in files with semicolons, and otherwise left out with a note, not read as thousands', async () => {
+  for (const [input, aggregate, expected, note] of [
+    ['Name;Score\na;0,125\na;0,500', 'Sum', '0,625'], ['Name;Score\na;0,125\na;2', 'Max', '2'], ['Name;Score\na;1,250\na;2', 'Sum', '3,25', 'The comma in its numbers is the decimal sign: 1,250 is 1.250.'],
+  ]) {
+    const result = await run('csv-pivot', { input, aggregate });
+    assert.deepEqual([result.table.rows, result.note], [[['a', expected]], note]);
+  }
   for (const [input, aggregate, expected, count] of [
-    ['Name;Score\na;0,125\na;0,500', 'Sum', 0, 2], ['Name;Score\na;0,125\na;2', 'Max', 2, 1], ['Name;Score\na;1,250\na;2', 'Sum', 2, 1], ['Name\tScore\na\t1,250\na\t0,5\na\t2', 'Sum', 2, 2],
+    ['Name\tScore\na\t0,125\na\t0,500', 'Sum', 0, 2], ['Name\tScore\na\t0,125\na\t2', 'Max', 2, 1], ['Name\tScore\na\t1,250\na\t0,5\na\t2', 'Sum', 2, 2],
   ]) {
     const { table, note } = await run('csv-pivot', { input, aggregate });
     assert.deepEqual(table.rows, [['a', expected]]);
     assert.match(note, new RegExp(`^${count} cells? in "Score" could not .* Write decimals with a point`));
   }
   assert.ok(!(await run('csv-pivot', { input: 'Name,Score\na,"Smith, John"' })).note.includes('decimals'));
-  const { chart, note } = await run('csv-chart', { input: 'd;n\na;0,125\nb;0,5\nc;3' });
+  const { chart, note } = await run('csv-chart', { input: 'd\tn\na\t0,125\nb\t0,5\nc\t3' });
   assert.deepEqual(chart.points, [['c', 3]]);
   assert.match(note, /^2 of 3 rows .* Write decimals with a point/);
-  const outliers = await run('outlier-detector', { input: 'Name;Score\na;0,125\nb;1\nc;2\nd;3\ne;2' });
+  const outliers = await run('outlier-detector', { input: 'Name\tScore\na\t0,125\nb\t1\nc\t2\nd\t3\ne\t2' });
   assert.equal(outliers.stats.Outliers, 0);
   assert.match(outliers.note, /^1 row has no number .* Write decimals with a point/);
   assert.equal((await run('csv-studio', { input: 'n;k\n3;a\n1,250;b', sort: 'n' })).text, 'n;k\n1,250;b\n3;a');

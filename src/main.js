@@ -2014,7 +2014,7 @@ const STUDIO_ACCEPTS = {
   'image-editor': e => (e.mime || '').startsWith('image/') && !/\.gif$/i.test(e.name),
   'gif-editor': e => /\.gif$/i.test(e.name) || (e.mime || '').startsWith('image/'),
   'pdf-suite': e => /\.pdf$/i.test(e.name),
-  'data-suite': e => /\.(csv|tsv|xlsx|json|ndjson)$/i.test(e.name),
+  'data-suite': e => /\.(csv|tsv|xlsx|json|ndjson|jsonl)$/i.test(e.name),
   'video-suite': e => (e.mime || '').startsWith('video/'),
   'audio-suite': e => (e.mime || '').startsWith('audio/'),
   'text-suite': e => (e.mime || '').startsWith('text/') || /\.(md|txt|html?|log)$/i.test(e.name),
@@ -2248,7 +2248,7 @@ function enhanceTable(table, data) {
       const descending = cell.getAttribute('aria-sort') === 'ascending';
       for (const other of headings) other.removeAttribute('aria-sort');
       cell.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
-      order = sortedIndexes(rows.map(row => row[index]), { descending, comma: data?.format === ';' });
+      order = sortedIndexes(rows.map(row => row[index]), { descending, marks: data?.marks });
       if (nodes) body.append(...order.map(i => nodes[i]));
       draw();
     });

@@ -213,15 +213,18 @@ test('LK-508 MessagePack times keep all digits', async () => {
   await assert.rejects(msgpack('d5ff0000'), /2 bytes instead of 4, 8 or 12/);
 });
 
-test('LK-511 LK-512 Parquet: GZIP, ZSTD, Snappy and LZ4, with 64-bit numbers in lists and structs', async () => {
+test('LK-511 LK-512 Parquet: GZIP, ZSTD, Brotli, Snappy and LZ4, with 64-bit numbers in lists and structs', async () => {
   const row = ['0', 'name 0', '[0,9007199254740993]', '{"x":0,"s":"t0","b":"0x7aff"}', '0xdead', '0.00', '12345678901234567890.123456789', '2024-04-05T19:34:38.901Z'];
-  for (const codec of ['gzip', 'zstd', 'snappy', 'lz4_raw']) {
+  for (const codec of ['gzip', 'zstd', 'brotli', 'snappy', 'lz4_raw']) {
     const { table, stats } = await open('parquet-viewer', `small-${codec}.parquet`);
     assert.deepEqual([table.rows[0], stats], [row, { Rows: 4, Columns: 8 }], codec);
     assert.deepEqual(table.rows[1].slice(4), ['0xdead', '1.25', '12345678901234567890.123456789', '']);
   }
   assert.deepEqual((await open('parquet-viewer', 'types.parquet')).table.rows, [['2024-04-05T19:34:38.901234Z', '1965-01-01T00:00:00.000001Z', '2024-01-01T00:00:00.123456789Z', '2024-01-01T00:00:00.000Z', '', '["2024-04-05T19:34:38.901234Z"]', '1.5', '2024-01-31T00:00:00.000Z', 'true', 'NaN', '18446744073709551615', '-12.34', '-0.05', '00112233-4455-6677-8899-aabbccddeeff', '{"a":1}', '[[1.25]]', '10:11:12.500']]);
-  await assert.rejects(open('parquet-viewer', 'small-brotli.parquet'), /compressed with BROTLI/);
+  // Damaged Brotli data gives a message and no wrong rows.
+  const cut = Buffer.from(samples['small-brotli.parquet']);
+  cut.fill(0, 30, 60);
+  await assert.rejects(open('parquet-viewer', 'damaged-brotli.parquet', cut), /Parquet read failed/);
   assert.deepEqual((await open('parquet-viewer', 'empty-zstd.parquet')).table, { headers: ['id', 'name', 'ids', 'st', 'raw', 'price', 'big', 'at'], rows: [] });
   await assert.rejects(open('parquet-viewer', 'cut.parquet', samples['small-gzip.parquet'].subarray(0, 900)), /Parquet read failed/);
   // With this bit changed a column claims to hold -2 columns, which kept the tab busy forever.

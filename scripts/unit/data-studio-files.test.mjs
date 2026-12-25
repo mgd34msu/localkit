@@ -64,7 +64,7 @@ test('LK-074 LK-788 JSON becomes cells with everything it holds', () => {
 test('LK-371 the JSON export keeps repeated headers and their order', () => {
   const read = (...table) => JSON.parse(recordsText(...table));
   assert.deepEqual(read(['Name', 'Score', 'Score'], [['Bob', '7', '8']]), [{ Name: 'Bob', Score: 7, Score_2: 8 }]);
-  assert.deepEqual(read(['a', 'a', 'a_2', 'a', ''], [['1', '2', '3', '4', '5']]), [{ a: 1, a_3: 2, a_2: 3, a_4: 4, col4: 5 }]);
+  assert.deepEqual(read(['a', 'a', 'a_2', 'a', ''], [['1', '2', '3', '4', '5']]), [{ a: 1, a_3: 2, a_2: 3, a_4: 4, col5: 5 }]);
   assert.deepEqual(read(['x'], []), []);
   const text = recordsText(['City', '2024', '2023', '__proto__'], [['Köln', '0.12345678901234567890', '', 'p']]);
   assert.equal(text, '[\n  {\n    "City": "Köln",\n    "2024": 0.12345678901234567890,\n    "2023": null,\n    "__proto__": "p"\n  }\n]');

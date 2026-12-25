@@ -1968,7 +1968,7 @@ export function mountImageEditor(host) {
     const [w, h] = createSides.map(input => input.value);
     dialog.querySelector('[data-create-summary]').textContent = `${w} × ${h} px`;
   };
-  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
+  const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]', submit: '[data-create-go]' });
   const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
   $('[data-start-open]')?.addEventListener('click', () => $('[data-open]')?.click());
   $('[data-start-create]')?.addEventListener('click', openCreateDialog);
