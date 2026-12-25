@@ -250,3 +250,70 @@ test('between other numbers, more phone numbers are listed whole and fewer digit
   assert.deepEqual(open, []);
   assert.ok(listed > lines * 0.7, `${listed} of ${lines} listed whole`);
 });
+
+test('short groups and whole numbers are found behind the phone words of every language', () => {
+  for (const word of ['手机', '电话:', 'Celular', 'Cellulare:', 'Puhelin', 'τηλ.', 'هاتف', '전화', 'Gsm', 'Handynummer']) compare({
+    [`${word} 48 32 0 96`]: [`${word} [phone]`, '48 32 0 96'], [`${word} 100 200 300 400`]: [`${word} [phone]`, '100 200 300 400'], [`${word} 1701234567`]: [`${word} [phone]`, '1701234567'], [`${word} Anna 4917612345678`]: [`${word} Anna [phone]`, '4917612345678'],
+  });
+  compare({ '电话号码12345678': ['电话号码[phone]', '12345678'], '전화번호는 1012345678': ['전화번호는 [phone]', '1012345678'], '電話番号は12345678': ['電話番号は[phone]', '12345678'] });
+  for (const line of ['Headphones 100 200 300 400', 'iPhone 100 200 300 400', 'iPhone sizes 256 512 1024', 'Preis 100 200 300 400', 'microphone 48 32 0 96']) compare({ [line]: [line] });
+});
+
+test('no pieces of an account number are listed for countries that are not on the official list', () => {
+  compare({
+    'MA64 0115 1900 0001 2050 0053 4921': ['[account]'], 'SN08 SN01 0015 2000 0485 0000 3035': ['[account]'], 'DZ58 0002 1000 0111 3000 0005 70': ['[account]'], 'MA64 0115 1900 0001 2050 0053 4921 or 0171 1234567': ['[account] or [phone]', '0171 1234567'],
+  });
+  // With other check digits it may be anything.
+  assert.notDeepEqual(phones('ML11 0115 1900 0001 2050 0053 4921'), []);
+});
+
+test('the number of a row with a zero stays out of a number that is dialled with 00 or 011', () => {
+  compare({
+    '01 0049 30 1234567': ['01 [phone]', '0049 30 1234567'], 'Row 01 0049 30 1234567': ['Row 01 [phone]', '0049 30 1234567'], '03 00 49 30 1234567': ['03 [phone]', '00 49 30 1234567'], '02 0033 6 12 34 56 78': ['02 [phone]', '0033 6 12 34 56 78'],
+    '01 00 1 312 555 0147': ['01 [phone]', '00 1 312 555 0147'], '012 0049 30 1234567': ['012 [phone]', '0049 30 1234567'], '05 011 44 20 7946 0958': ['05 [phone]', '011 44 20 7946 0958'],
+    // Here the zeros are digits like others.
+    '06 00 33 61 23': ['[phone]', '06 00 33 61 23'], '06 00 49 30 12 10115': ['[phone] 10115', '06 00 49 30 12'], '020 0049 3012': ['[phone]', '020 0049 3012'], '090-0082-9132 2024': ['[phone] 2024', '090-0082-9132'], '(03) 0046-3590 10115 Berlin': ['[phone] 10115 Berlin', '(03) 0046-3590'], '02 006 9932 10115 Berlin': ['[phone] 10115 Berlin', '02 006 9932'],
+    // No country has the code 003 42.
+    '003 421 35 40 0170-0479765': ['[phone] [phone]', '003 421 35 40', '0170-0479765'],
+  });
+});
+
+test('of phone numbers that have the check digit of a card together, no digits stay readable', () => {
+  for (const line of ['138 5441 5438 0438 695 506', '11 95028-5665 0170 9631520', '6011 4593 8919 0184 089/280646', '138 8606 1814 10115']) assert.doesNotMatch(redact(line, {}), /\d/, line);
+  compare({ '138 8606 1814 10115 Berlin': ['[card] Berlin', '138 8606 1814'] });
+  // Numbers beside a card stay.
+  for (const card of ['4111 1111 1111 1111', '4917 6100 0000 0000 003', '4222 2222 2222 2', '4222 222 222 222', '3782 822463 10005']) for (const line of [`74 ${card} 12/27`, `495 ${card} 12/27`, `${card} 12/27`]) assert.equal(redact(line, {}), line.replace(card, '[card]'), line);
+});
+
+test('a phone number is found in front of a hyphen with an amount, a year or a social security number, and behind a date', () => {
+  compare({
+    '0171 5703740-16.624 €': ['[phone]-16.624 €', '0171 5703740'], '0171-1272364-78.340 €': ['[phone]-78.340 €', '0171-1272364'], '090-1234-5812-87.723 €': ['[phone]-87.723 €', '090-1234-5812'], '0171-1272364-1.278.340,50 EUR': ['[phone]-1.278.340,50 EUR', '0171-1272364'], '0171-5703740-116.624': ['[phone]-116.624', '0171-5703740'],
+    '2.500-3.500 €': ['2.500-3.500 €'], '612-345.678': ['[phone]', '612-345.678'],
+    '2017-10-05-0412 397 929': ['2017-10-05-[phone]', '0412 397 929'], '2017-10-05-0412 397929': ['2017-10-05-[phone]', '0412 397929'], '2017-10-05-0412 backup': ['2017-10-05-0412 backup'], '2017-10-05-041233 12345': ['2017-10-05-041233 12345'],
+    '044 668 53 98-2006': ['[phone]-2006', '044 668 53 98'], '089 605 984 81-2016': ['[phone]-2016', '089 605 984 81'], '06 12 34 56 78-2006': ['[phone]-2006', '06 12 34 56 78'], '416.371.2055-1994': ['[phone]', '416.371.2055'], '138 9459 2077-1986': ['[phone]', '138 9459 2077-1986'], 'in 2019-2024': ['in 2019-2024'],
+    '0171-1254258-554-24-2735': ['[phone]-[phone]', '0171-1254258', '554-24-2735'], '030-12345678-554-24-2735': ['[phone]-[phone]', '030-12345678', '554-24-2735'],
+  });
+  const open = [];
+  for (const layout of ['0NX NXX XX XX', '0NXX NXXXXXX', '0NXX-NXXXXXX', '0N XX XX XX XX', 'NXX.NXX.XXXX', '(NXX) NXX-XXXX', '+49 171 NXXXXXX', '09N-NXXX-XXXX']) for (const tail of ['-NX.XXX €', '-NXX.XXX EUR', '-5NN-NN-NNNN']) for (let i = 0; i < 40; i += 1) {
+    const phone = written(layout), end = written(tail), shown = redact(phone + end, {});
+    if (/\d/.test(tail.includes('.') ? shown.slice(0, -end.length) : shown)) open.push(`${phone}${end}: ${shown}`);
+  }
+  assert.deepEqual(open, []);
+});
+
+test('an amount without cents ends in front of a phone number', () => {
+  compare({
+    '25,- € 612 345 678 2024': ['25,- € [phone]', '612 345 678'], '99,- € 312.555.0147 10115 Berlin': ['99,- € [phone] 10115 Berlin', '312.555.0147'], '25.- CHF 612 345 678': ['25.- CHF [phone]', '612 345 678'], '25,50 € 613 098 909': ['25,50 € [phone]', '613 098 909'],
+  });
+  const open = [];
+  for (const lead of ['25,- € ', '99,-- € ', '25,– € ', '€ 25,- ', '1.250,- EUR ', '25,50 € ']) for (const tail of ['', ' 2024', ' 10115 Berlin', ' 42']) for (const layout of ['NXX NXX XXX', 'NXX.NXX.XXXX', 'NXX 098 909', '0NXX NXXXXXX', 'NXX XX XX XX']) for (let i = 0; i < 20; i += 1) {
+    const phone = written(layout), line = lead + phone + tail, shown = redact(line, {}), from = shown.startsWith(lead) ? lead.length : 0;
+    if (!from || /\d/.test(tail && shown.endsWith(tail) ? shown.slice(from, -tail.length) : shown.slice(from))) open.push(`${line}: ${shown}`);
+  }
+  assert.deepEqual(open, []);
+});
+
+test('amounts with full stops stay with the names of currencies, in brackets and behind a sign', () => {
+  for (const line of ['1.234.567 Euro', '1.234.567 euros', '(1.234.567,89 €)', '(1.234.567) €', '+1.234.567,89 €', '+1.234.567 €', '-1.234.567,89 €', '1.234.567 US$', 'US$ 1.234.567', 'A$ 1.234.567', '12.500.000 đ', '12.500.000 đồng', '1.234.567 Dollar', '1.234.567 Franken', '+1.234.567,89']) compare({ [line]: [line] });
+  compare({ '+34.612.345.678 €': ['[phone] €', '+34.612.345.678'], '1.234.567 Euro 0171 1234567': ['1.234.567 Euro [phone]', '0171 1234567'], '1.234.567 € 0171 1234567': ['1.234.567 € [phone]', '0171 1234567'], '612.345.678 Eurostar': ['[phone] Eurostar', '612.345.678'] });
+});
