@@ -404,7 +404,7 @@ export const exact = {
   'pdf-color-space': { ...withBytes, stats: { Pages: '3', Resources: '2' }, table: [['/DeviceRGB', '1'], ['Annotation /Widget', '1']] },
   'pdf-compare': {
     // The second document has a rectangle of 45 × 31 points more on the page of 360 × 270 points.
-    table: [['1', `${((45 * 31 * 100) / (360 * 270)).toFixed(2)}%`], ['2', '0.00%'], ['3', '0.00%']],
+    table: [['1', `${((45 * 31 * 100) / (360 * 270)).toFixed(2)}%`], ['2', 'No difference'], ['3', 'No difference']],
     check({ pictures: [picture] }) {
       assert.deepEqual(picture.size, [360, 270]);
       const [mark, ...more] = areas(picture, '#a62a54', 4, 1);

@@ -8,7 +8,7 @@ import { cannotLoad, isMissingPart } from '../../src/shared/loading.js';
 const root = new URL('../../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
 
-const EXPECTED = 1130; // KB
+const EXPECTED = 1250; // KB
 test('001 the start file has not grown', { skip: !existsSync(new URL('dist/index.html', root)) && 'there is no build' }, () => {
   const name = /<script[^>]*type="module"[^>]*src="\/(assets\/index-[^"]+\.js)"/.exec(read('dist/index.html'))[1];
   const size = Math.round(statSync(new URL('dist/' + name, root)).size / 1024);

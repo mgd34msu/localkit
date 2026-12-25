@@ -1,0 +1,171 @@
+// Text of PDFs in every script, scans, comparisons, ticks and fonts from LibreOffice, files without their end, and the title of
+// a book. Compared with Poppler, which reads the same files.
+import assert from 'node:assert/strict';
+import { TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
+import { pdfFile, textPdf } from '../pdf-samples.mjs';
+import { difference, render } from '../pdf-read.mjs';
+import { scriptLines, scriptsText } from '../pdf-script-samples.mjs';
+
+const file = (name, buffer, mimeType = 'application/pdf') => ({ name, mimeType, buffer: Buffer.from(buffer) });
+async function run(session, tool, values) {
+  const result = await session.runTool(tool, values);
+  assert.equal(result.error, undefined, `${tool}: ${result.error}`);
+  return { ...result, note: result.note || '' };
+}
+
+const scripts = file('scripts.pdf', scriptsText());
+// A page that only shows a picture, as a scanner makes it
+const scan = '0 0 0 rg q 200 0 0 60 72 600 cm BI /W 8 /H 1 /BPC 1 /CS /G ID \x5a EI Q';
+const scanned = (...pages) => file('scan.pdf', textPdf(pages.map((page) => page ?? { content: scan })));
+// Three pages of a contract. Page 2 names the rent.
+const contract = (name, rent, more = []) => file(name, textPdf(['First page', { content: `BT /F 5 Tf 72 700 Td (The rent is ${rent} Euro.) Tj ET` }, 'Last page', ...more]));
+
+export const checks = [
+  {
+    tool: 'pdf-to-text', name: 'Arabic, Hebrew and Japanese text comes out in reading order with ordinary letters, and the viewer finds it',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const { text, files, stats } = await run(session, 'pdf-to-text', { files: scripts });
+      assert.deepEqual(text.trim().split('\n'), scriptLines);
+      assert.equal(Buffer.from(files[0].bytes).toString(), text);
+      assert.doesNotMatch(text, /[\0-\x08\x0b-\x1f\u2e80-\u2fdf\ufb50-\ufeff]/);
+      for (const [query, found] of [['مرحبا', '1'], ['بالعالم 2024', '1'], ['שלום עולם', '1'], ['日本語', '1'], ['LocalKit Studio', '1'], ['مرحبتين', 'None']]) {
+        assert.equal((await run(session, 'pdf-viewer', { files: scripts, query })).stats['Matching pages'], found, query);
+      }
+      assert.equal((await run(session, 'pdf-word-counter', { files: scripts })).stats.Words, stats.Words);
+      assert.match((await run(session, 'pdf-to-html', { files: scripts })).text, /<pre>مرحبا بالعالم 2024 \(اختبار\)\n/);
+    },
+  },
+  {
+    tool: 'pdf-word-counter', name: 'a PDF whose pages are pictures says so and names OCR Studio',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      for (const tool of ['pdf-to-text', 'pdf-word-counter', 'pdf-to-html']) {
+        const { note, stats, files } = await run(session, tool, { files: scanned(null, null) });
+        assert.equal(note, 'This PDF has no selectable text. The pages are probably pictures, such as scans. OCR Studio can read them.', tool);
+        assert.deepEqual([stats, files], [{ Pages: '2', Words: '0' }, []]);
+        assert.match((await run(session, tool, { files: scanned('Cover', null, 'End') })).note, /^Page 2 has no selectable text\. .*OCR Studio/);
+        // A blank page is no scan.
+        assert.equal((await run(session, tool, { files: scanned('Cover', { content: 'q Q' }, 'End') })).note, '');
+      }
+      assert.match((await run(session, 'pdf-viewer', { files: scanned(null), query: 'invoice' })).note, /^Page 1 has no selectable text\. .*OCR Studio/);
+      assert.equal((await run(session, 'pdf-viewer', { files: scanned(null), query: '' })).note, '');
+      assert.equal((await run(session, 'pdf-to-text', { files: scanned({ content: '' }, { content: '' }) })).note, 'This PDF has no selectable text. All pages are blank.');
+      assert.match((await run(session, 'pdf-text-diff', { files: scanned('Cover'), other: scanned(null, null) })).note, /^The second PDF has no selectable text\./);
+    },
+  },
+  {
+    tool: 'pdf-compare', name: 'a page with one changed digit counts as different and shows where',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), first = contract('a.pdf', '1.500'), second = contract('b.pdf', '1.600');
+      const { table, note } = await run(session, 'pdf-compare', { files: first, other: second, mode: 'Difference', page: 2 });
+      assert.match(table[1][1], /^less than 0\.01% \(\d+ pixels\)$/);
+      assert.deepEqual([table[0], table[2], note], [['1', 'No difference'], ['3', 'No difference'], 'Page 2 differs (1 of 3 pages).']);
+      // Poppler finds the digit in the same place. The frame lies around it.
+      const shown = await session.page.locator('.canvas-output canvas').evaluate((canvas) => {
+        const { width, height } = canvas, { data } = canvas.getContext('2d').getImageData(0, 0, width, height), box = [width, height, 0, 0];
+        for (let i = 0; i < data.length; i += 4) if (data[i] === 194 && data[i + 1] === 24 && data[i + 2] === 91) { const x = i / 4 % width, y = Math.floor(i / 4 / width); box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y); }
+        return { width, height, box };
+      });
+      const pages = [first, second].map(({ buffer }) => render(buffer, 2)), digit = [Infinity, Infinity, 0, 0];
+      for (let y = 0; y < pages[0].height; y++) for (let x = 0; x < pages[0].width; x++) {
+        const at = (y * pages[0].width + x) * 3;
+        if (pages[0].pixels[at] !== pages[1].pixels[at]) { digit[0] = Math.min(digit[0], x); digit[1] = Math.min(digit[1], y); digit[2] = Math.max(digit[2], x); digit[3] = Math.max(digit[3], y); }
+      }
+      assert.ok(shown.box[0] <= digit[0] && shown.box[1] <= digit[1] && shown.box[2] >= digit[2] && shown.box[3] >= digit[3] && shown.box[2] - shown.box[0] < 60, `${JSON.stringify(shown)} around ${digit}`);
+      assert.ok(difference(...pages) > 0);
+
+      const same = await run(session, 'pdf-compare', { files: first, other: first, mode: 'Difference', page: 1 });
+      assert.deepEqual([same.note, same.table.map(([, share]) => share)], ['No difference: all 3 pages look the same in both PDFs.', ['No difference', 'No difference', 'No difference']]);
+      const longer = await run(session, 'pdf-compare', { files: first, other: contract('c.pdf', '1.500', ['Annex']), mode: 'Side by side', page: 1 });
+      assert.deepEqual([longer.note, longer.table[3][1]], ['No difference: the first 3 pages look the same in both PDFs. Page 4 is only in one of the PDFs.', 'Missing page']);
+      const large = file('large.pdf', textPdf([{ content: '', size: [1200, 1200] }])), small = file('small.pdf', textPdf([{ content: '', size: [2400, 2400] }]));
+      const sizes = await run(session, 'pdf-compare', { files: large, other: small });
+      assert.deepEqual([sizes.note, sizes.table[0][1]], ['Page 1 differs.', 'another page size']);
+    },
+  },
+  {
+    tool: 'pdf-text-diff', name: 'comparing texts tells how much was added and removed, and when nothing was',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), first = contract('a.pdf', '1.500'), second = contract('b.pdf', '1.600');
+      const words = await run(session, 'pdf-text-diff', { files: first, other: second });
+      assert.deepEqual([words.stats.Added, words.stats.Removed, words.note], ['1', '1', '']);
+      const same = await run(session, 'pdf-text-diff', { files: first, other: first });
+      assert.deepEqual([same.stats.Added, same.stats.Removed, same.note], ['0', '0', 'The text of both PDFs is the same.']);
+      const lines = await run(session, 'pdf-compare', { files: first, other: second, mode: 'Text' });
+      assert.deepEqual(lines.stats, { 'Original pages': '3', 'Compared pages': '3', 'Added lines': '1', 'Removed lines': '1' });
+      assert.equal((await run(session, 'pdf-compare', { files: first, other: first, mode: 'Text' })).note, 'The text of both PDFs is the same.');
+    },
+  },
+  {
+    tool: 'pdf-form-inspector', name: 'a box that LibreOffice ticked is listed as checked',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      // LibreOffice stores the value /Yes and names the drawing after the value of the box.
+      const box = (name, state, drawing, x) => `<< /Type /Annot /Subtype /Widget /FT /Btn /T (${name}) /V /${state} /AS /${state} /AP << /N << /${drawing} 8 0 R /Off 9 0 R >> >> /Rect [${x} 100 ${x + 20} 120] /P 3 0 R /F 4 >>`;
+      const form = file('form.pdf', pdfFile({
+        1: '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R 10 0 R] /DA (/Helv 12 Tf 0 g) >> >>', 2: '<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 300 200] >>',
+        3: '<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R 10 0 R] >>', 4: ['<< >>', ''],
+        5: box('agree', 'Yes', 'on', 20), 6: box('empty', 'Off', 'on', 60), 7: box('gold', 'Yes', 'gold', 100), 10: box('usual', 'on', 'on', 140),
+        8: ['<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] >>', '0 0 20 20 re f'], 9: ['<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] >>', ''],
+      }));
+      const { table, text } = await run(session, 'pdf-form-inspector', { files: form });
+      assert.deepEqual(table.map((row) => row.slice(0, 3)), [['agree', 'Checkbox', 'Checked'], ['empty', 'Checkbox', 'Unchecked'], ['gold', 'Checkbox', 'Checked'], ['usual', 'Checkbox', 'Checked']]);
+      assert.deepEqual(JSON.parse(text).map(({ value }) => value), ['Checked', 'Unchecked', 'Checked', 'Checked']);
+    },
+  },
+  {
+    tool: 'pdf-to-png', name: 'a PDF without its end opens in every tool, with the same note',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), whole = textPdf(['First sheet', 'Second sheet']);
+      const cut = file('cut.pdf', whole.subarray(0, whole.lastIndexOf('xref\n', whole.lastIndexOf('startxref') - 1)));
+      const said = /^The end of “cut\.pdf” is missing\. Everything that could be found was used, but pages or parts of them can be missing\./;
+      for (const tool of ['pdf-to-text', 'pdf-viewer', 'pdf-to-png', 'pdf-page-counter', 'pdf-page-numbers', 'pdf-extract']) {
+        const { note, stats, text } = await run(session, tool, { files: cut });
+        assert.match(note, said, tool);
+        assert.equal(stats.Pages ?? stats['Total pages'], '2', tool);
+        if (tool === 'pdf-to-text') assert.match(text, /First sheet\s+Second sheet/);
+      }
+      assert.equal((await run(session, 'pdf-to-text', { files: file('whole.pdf', whole) })).note, '');
+      assert.match((await session.runTool('pdf-to-text', { files: file('none.pdf', '%PDF-1.7\nnothing') })).error, /^none\.pdf could not be opened\. It is damaged or not a PDF\./);
+    },
+  },
+  {
+    tool: 'pdf-fonts', name: 'a font whose letters are drawings has a name in the list',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const drawn = (more) => `<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [.001 0 0 .001 0 0] /CharProcs << /a 20 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] ${more} >>`;
+      const fonts = file('fonts.pdf', pdfFile({
+        1: '<< /Type /Catalog /Pages 2 0 R >>', 2: '<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 300 200] >>',
+        3: '<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R >> >> >>', 4: ['<< >>', 'BT /F1 20 Tf 20 100 Td (a) Tj ET'],
+        5: drawn('/Name /NotoColorEmoji'), 6: drawn('/FontDescriptor << /Type /FontDescriptor /FontName /MAAAAA+Emoji /Flags 4 >>'), 7: drawn(''), 8: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', 20: ['<< >>', '1000 0 d0 0 0 500 500 re f'],
+      }));
+      assert.deepEqual((await run(session, 'pdf-fonts', { files: fonts })).table, [['/NotoColorEmoji (Type 3)', '1'], ['/MAAAAA+Emoji (Type 3)', '1'], ['/F3 (Type 3)', '1'], ['/Helvetica', '1']]);
+    },
+  },
+  {
+    tool: 'epub-reader', name: 'the title and the authors of a book stand above its chapters',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const book = async (metadata) => {
+        const writer = new ZipWriter(new Uint8ArrayWriter());
+        for (const [name, content] of Object.entries({
+          'META-INF/container.xml': '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="b.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+          'b.opf': `<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">${metadata}</metadata><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>`,
+          'a.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Once upon a time.</p></body></html>',
+        })) await writer.add(name, new TextReader(content), { useWebWorkers: false });
+        return file('book.epub', await writer.close(), 'application/epub+zip');
+      };
+      const tales = await book('<dc:title>Märchen &amp; &lt;b&gt;Mehr&lt;/b&gt;</dc:title><dc:creator opf:role="aut">Jacob Grimm</dc:creator><dc:creator opf:role="aut">Wilhelm Grimm</dc:creator><dc:creator opf:role="ill">A. Painter</dc:creator>');
+      await run(session, 'epub-reader', { files: tales, mode: 'Read preview' });
+      const shown = session.page.locator('.prose-preview');
+      assert.equal(await shown.locator('h1').first().innerText(), 'Märchen & <b>Mehr</b>');
+      assert.match(await shown.innerText(), /^Märchen & <b>Mehr<\/b>\s+Jacob Grimm, Wilhelm Grimm\s+Chapter 1\s+Once upon a time\./);
+      const { text, stats } = await run(session, 'epub-reader', { files: tales, mode: 'Export text' });
+      assert.deepEqual([text, stats.Words], ['Märchen & <b>Mehr</b>\nJacob Grimm, Wilhelm Grimm\n\nOnce upon a time.\n', '4']);
+      const newer = await book('<dc:title id="s">Series</dc:title><dc:title id="t">Main title</dc:title><meta refines="#t" property="title-type">main</meta><dc:creator id="c">Tr. Anslator</dc:creator><meta refines="#c" property="role">trl</meta><dc:creator>Ann Author</dc:creator>');
+      assert.match((await run(session, 'epub-reader', { files: newer, mode: 'Export text' })).text, /^Main title\nAnn Author\n\nOnce/);
+      assert.equal((await run(session, 'epub-reader', { files: await book(''), mode: 'Export text' })).text, 'Once upon a time.\n');
+    },
+  },
+];

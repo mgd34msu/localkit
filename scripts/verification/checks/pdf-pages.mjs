@@ -306,7 +306,7 @@ export const checks = [
     tool: 'pdf-compare', name: 'LK-128 the name under which a tick is stored makes no difference',
     async run({ open }) {
       const { content } = await make(open, 'pdf-compare', { files: file('tick', tickPdf()), other: file('same', tickPdf('Yes')) });
-      assert.equal(content.match(/[12]0\.00%/g)?.length, 2, content);
+      assert.equal(content.match(/[12]No difference/g)?.length, 2, content);
     },
   },
   {

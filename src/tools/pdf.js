@@ -24,10 +24,12 @@ let embedPicture, pictureForPDF, pictureKind;
 const needPdfImage = async () => { ({ embedPicture, pictureForPDF, pictureKind } = await import('../shared/pdf-image.js')); };
 let assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData;
 const needPdfPages = async () => { ({ assemblePdf, assemblyNote, attachFiles, attachedFiles, clipPage, documentInfo, drawChangedFields, drawFormValues, drawOnView, embedView, encryptionOf, flattenForm, freeFileName, pageView, pdfSource, removeAttachments, removeMetadata, removeScripts, removeUnused, storedText, streamData } = await import('../shared/pdf-pages.js')); };
-let damagedError, foreignError, needsPassword, loadPDF, passwordError, protectionOf, qpdfMessages, runQpdf, withPassword;
-const needPdfOpen = async () => { ({ damagedError, foreignError, needsPassword, openFile: loadPDF, passwordError, protectionOf, qpdfMessages, runQpdf, withPassword } = await import('../shared/pdf-open.js')); };
+let checkEnd, damagedError, foreignError, isCutOff, needsPassword, loadPDF, passwordError, protectionOf, qpdfMessages, runQpdf, withPassword;
+const needPdfOpen = async () => { ({ checkEnd, damagedError, foreignError, isCutOff, needsPassword, openFile: loadPDF, passwordError, protectionOf, qpdfMessages, runQpdf, withPassword } = await import('../shared/pdf-open.js')); };
 let eraseText;
 const needPdfErase = async () => { ({ eraseText } = await import('../shared/pdf-erase.js')); };
+let hasLetters, isDrawn, readPage;
+const needPdfReading = async () => { ({ hasLetters, isDrawn, readPage } = await import('../shared/pdf-reading.js')); };
 let breather, pdfText, splitLines;
 const needPdfText = async () => { ({ breather, pdfText, splitLines } = await import('../shared/pdf-text.js')); };
 let openZip;
@@ -56,20 +58,38 @@ function pages(value, count) {
 }
 const safeName = file => basename(file.name) || 'document';
 const pdfDownload = (name, bytes) => download(name + '.pdf', bytes, 'application/pdf');
+// The same file as a document of pdf-lib, for getText().
+const origins = new WeakMap();
 // Tools without a password field leave `password` out.
 export async function pdfView(file, password) {
   await needPdfOpen();
   const pdfjs = await loadPdfjs();
   if (holdsPdf(new Uint8Array(await file.slice(0, 2048).arrayBuffer()))) throw damagedError(file);
   return withPassword(password, async key => {
-    const request = pdfjs.getDocument({
-      data: await bytesOf(file), password: key, isEvalSupported: false, enableXfa: false, ...viewFiles,
-    });
-    try { return await request.promise; }
-    catch (error) {
-      await request.destroy().catch(() => {});
-      if (error.name === 'PasswordException') throw passwordError(file, key, { field: password !== undefined });
-      if (error.name === 'InvalidPDFException') throw damagedError(file);
+    const open = async (data, given) => {
+      const request = pdfjs.getDocument({ data, password: given, isEvalSupported: false, enableXfa: false, ...viewFiles });
+      try { return await request.promise; } catch (error) { await request.destroy().catch(() => {}); throw error; }
+    };
+    const field = password !== undefined, origin = once(() => loadPDF(file, key));
+    try {
+      const bytes = await bytesOf(file);
+      checkEnd(file, bytes);
+      const view = await open(bytes, key);
+      origins.set(view, origin);
+      return view;
+    } catch (error) {
+      if (error.name === 'PasswordException') throw passwordError(file, key, { field });
+      if (error.name === 'InvalidPDFException') {
+        // pdf.js needs the end of a file. pdf-lib and QPDF find the pages without it.
+        let repaired;
+        try { repaired = await (await origin()).save({ updateFieldAppearances: false }); } catch (other) {
+          if (other.password) throw passwordError(file, key, { field });
+          throw other.foreign || !other.unreadable ? other : damagedError(file);
+        }
+        const view = await open(repaired).catch(() => { throw damagedError(file); });
+        origins.set(view, origin);
+        return view;
+      }
       if (/unknown encryption method|unsupported encryption algorithm/.test(error.message)) throw foreignError(file);
       // pdf.js gives this name to every other error that it meets while it reads a file.
       throw error.name === 'UnknownErrorException' ? Object.assign(error, { unreadable: true }) : error;
@@ -95,10 +115,8 @@ export async function renderPage(document, index, scale = 1.25) {
   return { canvas, page, viewport };
 }
 async function getText(document, index) {
-  const page = await document.getPage(index + 1);
-  const content = await page.getTextContent();
-  // pdf.js lists the spaces between words as items of their own. A bold part of a word is an item too.
-  return content.items.map(item => item.str != null ? item.str + (item.hasEOL ? '\n' : '') : '').join('').trim();
+  await needPdfReading();
+  return readPage(await document.getPage(index + 1), origins.get(document));
 }
 // Text for comparing: line breaks count as spaces, and as nothing in scripts that do not put spaces between words.
 const besideSpace = once(() => new RegExp(`(?<=[${UNSPACED}\\p{P}])\\s+(?=[${UNSPACED}])|(?<=[${UNSPACED}])\\s+(?=\\p{P})`, 'gu'));
@@ -107,6 +125,34 @@ async function documentText(document, indices, signal) {
   const output = [];
   for (const index of indices) { signal?.throwIfAborted(); output.push(await getText(document, index)); }
   return output;
+}
+// Tells which pages show something but have no text to read. texts: [page number, text]; `name` where there are several files.
+async function noTextNote(document, texts, name = '') {
+  await needPdfReading();
+  const empty = texts.filter(([, text]) => !text).map(([page]) => page), all = empty.length === texts.length, drawn = [];
+  // A blank page is no scan. A file that only pdf.js can read does not tell.
+  const origin = empty.length && await origins.get(document)?.().catch(() => null);
+  for (const page of empty) if (!origin || await isDrawn(origin, page - 1).catch(() => true)) drawn.push(page);
+  const one = (all ? texts : drawn).length === 1, list = name ? `${onPages(drawn).slice(3)} of ${name}` : onPages(drawn).slice(3), sentence = text => text[0].toUpperCase() + text.slice(1);
+  if (all && empty.length) {
+    const start = `${sentence(one ? `page ${empty[0]}${name && ` of ${name}`}` : name || 'this PDF')} has no selectable text`;
+    return !drawn.length ? `${start}. ${one ? 'It is' : 'All pages are'} blank.` : `${start}. ${one ? 'It is probably a picture, such as a scan' : 'The pages are probably pictures, such as scans'}. OCR Studio can read ${one ? 'it' : 'them'}.`;
+  }
+  if (!drawn.length) return '';
+  return `${sentence(drawn.length > 10 ? `${drawn.length} of the ${texts.length} pages${name && ` of ${name}`}` : list)} ${one ? 'has' : 'have'} no selectable text. If ${one ? 'it is a picture, such as a scan, OCR Studio can read it' : 'they are pictures, such as scans, OCR Studio can read them'}.`;
+}
+// The texts of all pages of a file and what noTextNote() says about them, for a comparison
+async function comparedText(view, name, signal) {
+  const pages = await documentText(view, Array.from({ length: view.numPages }, (_, i) => i), signal);
+  return { text: joinedText(pages), empty: await noTextNote(view, pages.map((text, i) => [i + 1, text]), name) };
+}
+const joinedText = pages => (pages.some(Boolean) ? pages.join('\n\n') : '');
+// What a comparison of texts says. `sides` are the results of comparedText().
+async function textDifference(sides, options) {
+  await needCompare();
+  const [left, right] = sides.map(({ text }) => text), { parts, stats, note } = await compareTexts(left, right, options);
+  const same = !parts.some(part => part.added || part.removed) && (left || right) && (left === right ? 'The text of both PDFs is the same.' : 'The words of both PDFs are the same. Only spaces or line breaks differ.');
+  return { diff: parts, stats, note: [same, note, ...sides.map(({ empty }) => empty)].filter(Boolean).join(' ') || undefined };
 }
 // Packs { name, blob } or { name, bytes }. To read a blob back takes far longer than to pack a page, so parts of a PDF come as bytes.
 async function zipOutputs(name, items) {
@@ -258,12 +304,12 @@ function pdfColor(value, rgb) {
 const fieldTypes = [['Text', 'PDFTextField'], ['Checkbox', 'PDFCheckBox'], ['Dropdown', 'PDFDropdown'], ['Radio group', 'PDFRadioGroup'], ['List box', 'PDFOptionList'], ['Signature', 'PDFSignature'], ['Button', 'PDFButton']];
 const fieldType = (entry, pdfLib) => fieldTypes.find(([, name]) => entry instanceof pdfLib[name])?.[0] || 'Other';
 const quoted = (list, most = 20) => list.slice(0, most).map(item => `“${item}”`).join(', ') + (list.length > most ? ' …' : '');
-// What the boxes of a checkbox field stand for, as { name, label }. Boxes that are ticked together count once.
+// What the boxes of a checkbox field stand for, as { name, label, state }, where `state` is what the box shows now. Boxes that are ticked together count once.
 function boxValues(entry, { PDFName, PDFArray }) {
   const { dict } = entry.acroField, shown = dict.lookup(PDFName.of('Opt')), found = [];
   for (const [i, widget] of entry.acroField.getWidgets().entries()) {
     const name = widget.getOnValue();
-    if (name && !found.some(box => box.name === name)) found.push({ name, label: (shown instanceof PDFArray && storedText(dict.context.lookup(shown.get(i)))) || name.decodeText() });
+    if (name && !found.some(box => box.name === name)) found.push({ name, state: widget.getAppearanceState(), label: (shown instanceof PDFArray && storedText(dict.context.lookup(shown.get(i)))) || name.decodeText() });
   }
   return found;
 }
@@ -519,8 +565,8 @@ for (const [id, about] of Object.entries({
     try {
       const indices = pages(all ? values.pages : String(values.page), view.numPages);
       const output = [], scales = [];
-      const said = async drawn => {
-        const note = [scaleNote(scales, values.scale), barcodeNote(await undrawnBarcodes(view, drawn))].filter(Boolean).join(' ');
+      const said = async (drawn, more) => {
+        const note = [more, scaleNote(scales, values.scale), barcodeNote(await undrawnBarcodes(view, drawn))].filter(Boolean).join(' ');
         return note ? { note } : {};
       };
       for (const [order, index] of indices.entries()) {
@@ -531,9 +577,9 @@ for (const [id, about] of Object.entries({
         if (slides) return { ...await said([index]), canvas, stats: { Page: index + 1, Pages: view.numPages }, presentation: { page: index + 1, pages: view.numPages } };
         if (id === 'pdf-viewer') {
           const query = searchable(values.query);
-          const matches = [];
-          if (query) for (let i = 0; i < view.numPages; i++) { signal?.throwIfAborted(); if (searchable(await getText(view, i)).includes(query)) matches.push(i + 1); }
-          return { ...await said([index]), canvas, stats: { Page: index + 1, Pages: view.numPages, ...(query ? { 'Matching pages': matches.join(', ') || 'None' } : {}) } };
+          const texts = query ? await documentText(view, pages('', view.numPages), signal) : [];
+          const matches = texts.flatMap((text, i) => (searchable(text).includes(query) ? [i + 1] : []));
+          return { ...await said([index], await noTextNote(view, texts.map((text, i) => [i + 1, text]))), canvas, stats: { Page: index + 1, Pages: view.numPages, ...(query ? { 'Matching pages': matches.join(', ') || 'None' } : {}) } };
         }
         const rendered = await imageResult(canvas, `${safeName(file)}-page-${index + 1}`, values.format || format);
         output.push(rendered.files[0]);
@@ -554,10 +600,12 @@ for (const [id, description] of Object.entries(pdfTextTools)) tools[id] = tool(d
   try {
     const indices = pages(range, document.numPages);
     const chunks = await documentText(document, indices, signal);
-    const output = chunks.join('\n\n');
+    const output = chunks.join('\n\n'), note = await noTextNote(document, chunks.map((text, i) => [indices[i] + 1, text]));
+    const stats = { Pages: indices.length, Words: countWords(output) };
+    if (id === 'pdf-word-counter' || !output.trim()) return { stats, ...(note ? { note } : {}) };
     const format = id === 'pdf-to-html' ? 'html' : 'txt';
     const exported = format === 'html' ? '<!doctype html><meta charset="utf-8"><title>PDF text</title>' + chunks.map((value, i) => `<section><h2>Page ${indices[i] + 1}</h2><pre>${escape(value)}</pre></section>`).join('\n') : output;
-    return { stats: { Pages: indices.length, Words: countWords(output) }, ...(id === 'pdf-word-counter' ? {} : { text: exported, files: [download(safeName(file) + '.' + format, exported, format === 'html' ? 'text/html' : 'text/plain')] }) };
+    return { stats, text: exported, files: [download(safeName(file) + '.' + format, exported, format === 'html' ? 'text/html' : 'text/plain')], ...(note ? { note } : {}) };
   } finally { await document.loadingTask.destroy(); }
 }, press);
 
@@ -667,10 +715,12 @@ for (const [id, description] of Object.entries(inspections)) tools[id] = tool(de
     const found = new Map();
     const key = name => PDFName.of(name);
     const colorSpace = id === 'pdf-color-space';
-    const show = value => {
-      if (!value) return '';
-      const item = document.context.lookup(value);
-      return item?.get?.(key('BaseFont'))?.toString() || item?.toString() || '';
+    const show = value => (value && document.context.lookup(value)?.toString()) || '';
+    // The letters of a Type 3 font are drawings in the file, and it needs no name.
+    const showFont = (name, value) => {
+      const font = document.context.lookup(value), named = (from, entry) => { const found = document.context.lookup(from?.get?.(key(entry))); return found instanceof PDFName ? found.toString() : ''; };
+      const drawn = named(font, 'Subtype') === '/Type3' ? ' (Type 3)' : '';
+      return (named(font, 'BaseFont') || named(document.context.lookup(font?.get?.(key('FontDescriptor'))), 'FontName') || named(font, 'Name') || name.toString()) + drawn;
     };
     for (const [i, page] of document.getPages().entries()) {
       const seen = new Set();
@@ -684,7 +734,7 @@ for (const [id, description] of Object.entries(inspections)) tools[id] = tool(de
         if (!(resources instanceof PDFDict) || seen.has(resources)) return;
         seen.add(resources);
         const dictionary = resources.lookupMaybe(key(colorSpace ? 'ColorSpace' : 'Font'), PDFDict);
-        for (const [name, ref] of dictionary?.entries() || []) add(show(ref) || name.toString());
+        for (const [name, ref] of dictionary?.entries() || []) add(colorSpace ? show(ref) || name.toString() : showFont(name, ref));
         const objects = resources.lookupMaybe(key('XObject'), PDFDict);
         for (const [, ref] of objects?.entries() || []) {
           const object = document.context.lookup(ref);
@@ -717,7 +767,8 @@ for (const [id, description] of Object.entries(inspections)) tools[id] = tool(de
 }, press);
 // A page with text or form fields is not blank, however little there is of it.
 async function hasWords(document, index) {
-  if (await getText(document, index)) return true;
+  await needPdfReading();
+  if (await hasLetters(await document.getPage(index + 1))) return true;
   return (await (await document.getPage(index + 1)).getAnnotations()).some(note => note.subtype === 'Widget');
 }
 tools['pdf-delete-blank'] = tool('Find pages without text, form fields and visible marks, and remove them. The result lists the removed pages.', [pdf, password, numbers('threshold', 'Maximum marked area (%)', .08, 0, 10)], async ({ files, password, threshold }, { signal, progress }) => {
@@ -743,12 +794,11 @@ tools['pdf-delete-blank'] = tool('Find pages without text, form fields and visib
     return { ...made, stats: { ...made.stats, 'Removed pages': blank.length } };
   } finally { await view.loadingTask.destroy(); }
 }, press);
+// Returns { canvas, width, height }, with the size of the page in points.
 async function comparisonPage(document, index) {
   if (index >= document.numPages) return null;
-  const page = await document.getPage(index + 1);
-  const viewport = page.getViewport({ scale: 1 });
-  const scale = Math.min(1, 900 / Math.max(viewport.width, viewport.height));
-  return (await renderPage(document, index, scale)).canvas;
+  const { width, height } = (await document.getPage(index + 1)).getViewport({ scale: 1 });
+  return { canvas: (await renderPage(document, index, Math.min(1, 900 / Math.max(width, height)))).canvas, width, height };
 }
 
 function onWhite(image, width, height) {
@@ -760,16 +810,19 @@ function onWhite(image, width, height) {
   return ctx;
 }
 
+// Returns how many pixels differ. With `preview` they are drawn there, each place in a frame.
 function difference(left, right, width, height, preview) {
   const a = left.getImageData(0, 0, width, height).data;
   const b = right.getImageData(0, 0, width, height).data;
   let changed = 0;
-  const pixels = preview?.createImageData(width, height);
+  const pixels = preview?.createImageData(width, height), step = 16, across = Math.ceil(width / step), cells = new Set();
   for (let i = 0; i < a.length; i += 4) {
-    const delta = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
-    if (delta > 16) changed++;
+    const differs = a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2];
+    if (differs) changed++;
     if (!pixels) continue;
-    if (delta > 16) {
+    if (differs) {
+      const n = i / 4;
+      cells.add(Math.floor(Math.floor(n / width) / step) * across + Math.floor(n % width / step));
       pixels.data[i] = 166;
       pixels.data[i + 1] = 42;
       pixels.data[i + 2] = 84;
@@ -780,7 +833,37 @@ function difference(left, right, width, height, preview) {
     pixels.data[i + 3] = 255;
   }
   if (pixels) preview.putImageData(pixels, 0, 0);
-  return 100 * changed / (width * height);
+  // Changed squares that touch each other share a frame, so that a single changed digit can be found.
+  while (cells.size) {
+    const open = [cells.values().next().value], box = [Infinity, Infinity, -1, -1];
+    cells.delete(open[0]);
+    while (open.length) {
+      const cell = open.pop(), x = cell % across, y = Math.floor(cell / across);
+      box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x + 1); box[3] = Math.max(box[3], y + 1);
+      for (let down = -1; down <= 1; down++) for (let along = -1; along <= 1; along++) {
+        const next = cell + down * across + along;
+        if (x + along >= 0 && x + along < across && cells.delete(next)) open.push(next);
+      }
+    }
+    const [x, y, x2, y2] = box.map(value => value * step), edge = 1.5;
+    preview.strokeStyle = '#c2185b';
+    preview.lineWidth = 2;
+    const [from, top, to, bottom] = [Math.max(edge, x - 4), Math.max(edge, y - 4), Math.min(width - edge, x2 + 4), Math.min(height - edge, y2 + 4)];
+    preview.strokeRect(from, top, to - from, bottom - top);
+  }
+  return changed;
+}
+// "0.35%", and never "0.00%" for a page that has a change
+const changedShare = (changed, all) => (changed / all >= .00005 ? (100 * changed / all).toFixed(2) + '%' : `less than 0.01% (${counted(changed, 'pixel')})`);
+// The first sentence of a comparison. The lists hold page numbers.
+function pageDifferences(count, changed, missing) {
+  const few = list => (list.length > 40 ? list.slice(0, 40).join(', ') + ' …' : list.join(', '));
+  const shared = count - missing.length, one = list => list.length === 1;
+  return [
+    shared && (!changed.length ? `No difference: ${shared === 1 ? 'the page looks' : missing.length ? `the first ${shared} pages look` : `all ${shared} pages look`} the same in both PDFs.`
+      : `Page${one(changed) ? '' : 's'} ${few(changed)} ${one(changed) ? 'differs' : 'differ'}${shared > 1 ? ` (${changed.length} of ${shared} pages)` : ''}.`),
+    missing.length && `Page${one(missing) ? '' : 's'} ${few(missing)} ${one(missing) ? 'is' : 'are'} only in one of the PDFs.`,
+  ].filter(Boolean).join(' ');
 }
 
 tools['pdf-compare'] = tool('Compare PDF pages side by side, overlaid, blinking, or marked by visual difference.', [
@@ -793,20 +876,17 @@ tools['pdf-compare'] = tool('Compare PDF pages side by side, overlaid, blinking,
     second = await pictureView(requireFile(other, 'second PDF'), password);
     const stats = { 'Original pages': first.numPages, 'Compared pages': second.numPages };
     if (mode === 'Text') {
-      const one = (await documentText(first, pages('', first.numPages), signal)).join('\n\n');
-      const two = (await documentText(second, pages('', second.numPages), signal)).join('\n\n');
-      await needCompare();
-      const { parts, note } = await compareTexts(one, two, { signal });
-      return { stats, diff: parts, ...note && { note } };
+      const { stats: lines, ...said } = await textDifference([await comparedText(first, 'the original PDF', signal), await comparedText(second, 'the comparison PDF', signal)], { signal });
+      return { stats: { ...stats, 'Added lines': lines.Added, 'Removed lines': lines.Removed }, ...said };
     }
     const count = Math.max(first.numPages, second.numPages);
     const [selected] = pages(String(page), count);
-    const rows = [];
+    const rows = [], changed = [], missing = [];
     let canvas;
     for (let index = 0; index < count; index++) {
       signal.throwIfAborted();
       progress(`Comparing page ${index + 1} of ${count}…`);
-      const [original, comparison] = await Promise.all([comparisonPage(first, index), comparisonPage(second, index)]);
+      const [before, after] = await Promise.all([comparisonPage(first, index), comparisonPage(second, index)]), original = before?.canvas, comparison = after?.canvas;
       const width = Math.max(original?.width ?? 0, comparison?.width ?? 0);
       const height = Math.max(original?.height ?? 0, comparison?.height ?? 0);
       const left = onWhite(original, width, height);
@@ -816,8 +896,10 @@ tools['pdf-compare'] = tool('Compare PDF pages side by side, overlaid, blinking,
         canvas = canvasOf(mode === 'Side by side' ? width * 2 + 8 : width, height);
         ctx = canvas.getContext('2d');
       }
-      const percent = difference(left, right, width, height, mode === 'Difference' ? ctx : undefined);
-      rows.push([index + 1, original && comparison ? percent.toFixed(2) + '%' : 'Missing page']);
+      const pixels = difference(left, right, width, height, mode === 'Difference' ? ctx : undefined);
+      const resized = original && comparison && Math.max(Math.abs(before.width - after.width), Math.abs(before.height - after.height)) > .5;
+      if (!original || !comparison) missing.push(index + 1); else if (pixels || resized) changed.push(index + 1);
+      rows.push([index + 1, original && comparison ? [pixels && changedShare(pixels, width * height), resized && 'another page size'].filter(Boolean).join(', ') || 'No difference' : 'Missing page']);
       if (!ctx || mode === 'Difference') continue;
       if (mode === 'Side by side') {
         ctx.drawImage(left.canvas, 0, 0);
@@ -843,8 +925,8 @@ tools['pdf-compare'] = tool('Compare PDF pages side by side, overlaid, blinking,
       }
     }
     const shown = view => undrawnBarcodes(view, pages('', view.numPages));
-    const note = [barcodeNote(await shown(first), 'the original PDF'), barcodeNote(await shown(second), 'the comparison PDF')].filter(Boolean).join(' ');
-    return { canvas, stats, table: { headers: ['Page', 'Changed pixels'], rows }, ...(note ? { note } : {}) };
+    const note = [pageDifferences(count, changed, missing), barcodeNote(await shown(first), 'the original PDF'), barcodeNote(await shown(second), 'the comparison PDF')].filter(Boolean).join(' ');
+    return { canvas, stats, table: { headers: ['Page', 'Changed pixels'], rows }, note };
   } finally { await first.loadingTask.destroy(); await second?.loadingTask.destroy(); }
 }, press);
 tools['pdf-redact'] = tool('Black out a rectangular area for good: the selected pages become pictures, so nothing is left under it.', [pdf, password, pageField, ...rectangle, color('ink', 'Redaction color', '#000000')], async ({ files, password, pages: range, x, y, width, height, ink }, { progress, signal }) => {
@@ -1063,7 +1145,9 @@ tools['pdf-form-inspector'] = tool('List every AcroForm field in a PDF: name, ty
     let value = '', options = '';
     if (type === 'Text') value = storedText(entry.acroField.getValue());
     else if (type === 'Checkbox') {
-      const boxes = boxValues(entry, pdfLib), ticked = boxes.find(box => box.name === entry.acroField.getValue());
+      const boxes = boxValues(entry, pdfLib), held = entry.acroField.getValue();
+      // LibreOffice ticks a box under another name than the one of its drawing. Readers show the tick.
+      const ticked = boxes.find(box => box.name === held) || (held !== pdfLib.PDFName.of('Off') && (boxes.find(box => box.state === held) || boxes.length < 2));
       value = !ticked ? 'Unchecked' : boxes.length > 1 ? ticked.label : 'Checked';
       if (boxes.length > 1) options = boxes.map(box => box.label).join(', ');
     }
@@ -1227,16 +1311,15 @@ tools['pdf-outline-editor'] = tool('Replace the bookmarks of a PDF from "Title |
 });
 tools['pdf-text-diff'] = tool('Compare the text of two PDFs word by word and mark what was added and removed.', [pdf, { ...pdf, id: 'other', label: 'Choose second PDF' }, password], async ({ files, other, password: key }, { signal }) => {
   const [leftFile, rightFile] = [requireFile(files, 'first PDF'), requireFile(other, 'second PDF')];
-  const extract = async file => {
+  const extract = async (file, name) => {
     const view = await pdfView(file, key);
-    try { return (await documentText(view, Array.from({ length: view.numPages }, (_, i) => i), signal)).join('\n\n'); }
+    try { return await comparedText(view, name, signal); }
     finally { await view.loadingTask.destroy().catch(() => {}); }
   };
-  const [left, right] = await Promise.all([extract(leftFile), extract(rightFile)]);
+  const sides = await Promise.all([extract(leftFile, 'the first PDF'), extract(rightFile, 'the second PDF')]), [left, right] = sides.map(({ text }) => text);
   // Texts with little in common take very long to compare word by word.
-  await needCompare();
-  const { parts, note } = await compareTexts(left, right, { mode: 'Loose words', seconds: 10, signal });
-  return { diff: parts, ...note && { note }, stats: { 'First words': countWords(left), 'Second words': countWords(right) }, files: [download('first.txt', left, 'text/plain'), download('second.txt', right, 'text/plain')] };
+  const { stats, ...said } = await textDifference(sides, { mode: 'Loose words', seconds: 10, signal });
+  return { ...said, stats: { ...stats, 'First words': countWords(left), 'Second words': countWords(right) }, files: [download('first.txt', left, 'text/plain'), download('second.txt', right, 'text/plain')] };
 });
 tools['pdf-security-sanitizer'] = tool('Remove JavaScript, launch actions, and auto-open actions from a PDF.', [pdf, password, toggle('removeAttachments', 'Also remove attached files', true)], async ({ files, password: key, removeAttachments: dropFiles = true }, { signal }) => {
   await Promise.all([needPdfPages(), needPdfOpen()]);
@@ -1399,6 +1482,16 @@ function chapterBody(raw) {
   if (body.id) { const anchor = page.createElement('a'); anchor.id = body.id; page.body.prepend(anchor); }
   return page.body;
 }
+// The title and the authors that the package file of a book names, each '' if it names none. Translators and others count
+// only where no author is named. A second title is mostly a subtitle or the name of a series.
+function bookNames(packageFile) {
+  const named = name => [...packageFile.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', name)].filter(node => node.textContent.trim());
+  const said = (node, property) => (node.id && [...packageFile.getElementsByTagNameNS('*', 'meta')].find(meta => meta.getAttribute('refines') === '#' + node.id && meta.getAttribute('property') === property)?.textContent.trim()) || '';
+  const words = node => node.textContent.replace(/\s+/g, ' ').trim();
+  const titles = named('title'), people = named('creator'), role = node => node.getAttribute('opf:role') || node.getAttributeNS('http://www.idpf.org/2007/opf', 'role') || said(node, 'role') || 'aut';
+  const authors = people.filter(node => role(node) === 'aut'), title = titles.find(node => said(node, 'title-type') === 'main') || titles[0];
+  return { title: title ? words(title) : '', authors: [...new Set((authors.length ? authors : people).map(words))].join(', ') };
+}
 tools['epub-reader'] = tool('Read an EPUB e-book in a preview, or export its full text.', [files('.epub', false, 'Choose an EPUB file'), choice('mode', 'Mode', ['Read preview', 'Export text'])], async ({ files, mode }, { progress }) => {
   await Promise.all([needRender(), needZip()]);
   const file = requireFile(files, 'EPUB file');
@@ -1420,6 +1513,7 @@ tools['epub-reader'] = tool('Read an EPUB e-book in a preview, or export its ful
       try { path = decodeURIComponent(path); } catch { /* Keep the raw path. */ }
       return { path, fragment: url.hash.slice(1) };
     };
+    const { title, authors } = bookNames(opfDoc);
     const items = [...opfDoc.querySelectorAll('manifest item')].map(item => ({ id: item.getAttribute('id'), type: item.getAttribute('media-type') || '', path: inBook(rootfile, item.getAttribute('href') || '').path }));
     const manifest = new Map(items.map(item => [item.id, item.path])), typeOf = new Map(items.map(item => [item.path, item.type]));
     const spineRefs = [...opfDoc.querySelectorAll('spine itemref')].map(item => item.getAttribute('idref')).filter(Boolean);
@@ -1458,10 +1552,12 @@ tools['epub-reader'] = tool('Read an EPUB e-book in a preview, or export its ful
     if (!chaptersHtml.length && !chaptersText.length) throw new Error('No readable spine chapters were found in this EPUB.');
     const read = spineRefs.length - unread.length, note = unread.length && `Not found in the file or empty: chapter ${unread.join(', ')}.`;
     if (mode === 'Export text') {
-      const text = chaptersText.filter(part => part.trim()).join('\n\n') + '\n';
-      return { ...(note ? { note } : {}), stats: { Chapters: read, Words: countWords(text) }, text, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
+      const chapters = chaptersText.filter(part => part.trim()).join('\n\n') + '\n', names = [title, authors].filter(Boolean).join('\n');
+      const text = (names && names + '\n\n') + chapters;
+      return { ...(note ? { note } : {}), stats: { Chapters: read, Words: countWords(chapters) }, text, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
     }
-    return { ...(note ? { note } : {}), html: chaptersHtml.join('\n'), stats: { Chapters: read } };
+    const names = `${title && `<h1>${escape(title)}</h1>`}${authors && `<p>${escape(authors)}</p>`}`;
+    return { ...(note ? { note } : {}), html: (names && `<header>${names}</header>\n`) + chaptersHtml.join('\n'), stats: { Chapters: read } };
   } finally { await zip.close(); }
 });
 const attachMime = name => {
@@ -1654,12 +1750,19 @@ function withProtectionNote(id, result, { files, insert, stamp } = {}) {
   // A tool that calls another one, as Edit PDF does for redacting, gets the sentence with its result.
   return result.note?.endsWith(said) ? result : { ...result, note: [result.note, said].filter(Boolean).join(' ') };
 }
+// Parts can be missing in a file whose end is missing. Validate PDF says that in its own words.
+function withDamageNote(id, result, values) {
+  const names = [...new Set(['files', 'other', 'insert', 'stamp'].flatMap(field => [...values?.[field] || []]).filter(isCutOff).map(file => file.name))];
+  if (!names.length || id === 'pdf-validate' || !result) return result;
+  const said = `The end of ${quoted(names)} is missing. Everything that could be found was used, but pages or parts of them can be missing.`;
+  return result.note?.includes(said) ? result : { ...result, note: [said, result.note].filter(Boolean).join(' ') };
+}
 // pdf-lib and pdf.js answer damaged objects with messages for programmers.
 for (const id of Object.keys(tools).filter(id => id.startsWith('pdf-') || id === 'crop-marks')) {
   const { run } = tools[id];
   tools[id].run = async (...args) => {
     await needPdfOpen();
-    try { return withProtectionNote(id, await run(...args), args[0]); } catch (error) {
+    try { return withDamageNote(id, withProtectionNote(id, await run(...args), args[0]), args[0]); } catch (error) {
       const raw = (error instanceof TypeError && !/fetch|import|module|\bload/i.test(error.message)) || (error instanceof RangeError && /stack/i.test(error.message)) || /^(?:Expected instance of|Attempted to convert)/.test(error?.message);
       throw raw ? new Error('This PDF has damaged parts that this tool cannot handle. Validate PDF can tell more.', { cause: error }) : error;
     }

@@ -5,6 +5,8 @@
 //                                      fault in a file. pdf-lib and pdf.js open many damaged files that it does not.
 //   needsPassword(file, signal)        whether readers ask for a password before they show the file
 //   protectionOf(file)                 what openFile() had to take off: 'password', 'restrictions' or undefined
+//   checkEnd(file, bytes)              notes whether the end of the file is missing. openFile() does it itself.
+//   isCutOff(file)                     whether it is, so that parts of the file can be lost
 //
 // Every error that a password can solve has `password: true`. Every error that says something about the file has
 // `unreadable: true`, and `foreign: true` if only the program that protected the file can open it. The others, such as a
@@ -70,24 +72,33 @@ export async function withPassword(password, action) {
   }
 }
 
+// The end of every whole PDF says with this word where its table of contents is.
+const lastWord = [...'startxref'].map(char => char.charCodeAt(0));
+const cutOff = new WeakSet();
+export const isCutOff = file => cutOff.has(file);
+export function checkEnd(file, bytes) {
+  for (let at = bytes.length - lastWord.length; at >= 0; at--) if (lastWord.every((code, i) => bytes[at + i] === code)) return;
+  cutOff.add(file);
+}
 const takenOff = new WeakMap();
 export const protectionOf = file => takenOff.get(file);
 export async function openFile(file, password = '', signal) {
   // Loaded first, so that a missing part of LocalKit is not taken for a fault in the file.
   await import('pdf-lib');
+  const original = new Uint8Array(await file.arrayBuffer());
   const read = async bytes => {
     const document = await openPdf(bytes);
     if (!document.getPageCount()) throw damagedError(file);
+    checkEnd(file, original);
     return document;
   };
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  if (holdsPdf(bytes)) throw damagedError(file);
-  try { return await read(bytes); } catch { /* Encrypted, or written in a way that pdf-lib does not know. */ }
+  if (holdsPdf(original)) throw damagedError(file);
+  try { return await read(original); } catch { /* Encrypted, or written in a way that pdf-lib does not know. */ }
   return withPassword(password, async key => {
     const { output } = await runQpdf(file, [...(key ? [`--password=${key}`] : []), '--decrypt', '/input.pdf', '/output.pdf'], { signal });
     let document;
     try { document = await read(output); } catch { throw damagedError(file); }
-    if (await encryptionOf(bytes) !== null) takenOff.set(file, key ? 'password' : 'restrictions');
+    if (await encryptionOf(original) !== null) takenOff.set(file, key ? 'password' : 'restrictions');
     return document;
   });
 }

@@ -1,4 +1,5 @@
-// Takes text out of an area of a PDF page, so that it can no longer be copied or searched.
+// Takes text out of an area of a PDF page, so that it can no longer be copied or searched, and tells what a page says about
+// its text.
 //
 //   eraseText(document, index, area)   removes the letters whose middle lies in the area { x, y, width, height }, which is
 //                                      given as the reader sees the page, with 0,0 at the top left
@@ -7,7 +8,12 @@
 // read only once. Returns { letters, pictures, unread, notes }: how many letters were
 // removed, how many pictures lie in the area, how many pieces of text there could not be read and stay, and how many form
 // fields and notes stay. With { try: true } nothing is changed. Pictures and drawn shapes are never changed.
-import { chain, pageView, pdfSource, streamData } from './pdf-pages.js';
+//
+//   pageContent(document, index)       what draws a page, with one character for each byte
+//   statedTexts(document, index)       every marked part of a page, in the order of the file: { tag, text, from, to, y, size }.
+//                                      `text` is there where the file says what the letters stand for (/ActualText), and the
+//                                      rest where these letters are: along their line and across it, in points of the file
+import { chain, pageView, pdfSource, storedText, streamData } from './pdf-pages.js';
 
 const space = '\\0\\t\\n\\f\\r ', marks = '()<>[\\]{}/%';
 const token = new RegExp(`[${space}]+|%[^\\r\\n]*|/[^${space}${marks}]*|<<|>>|<[^<>]*>|[[\\]{}]|[^${space}${marks}]+|[)>]`, 'y');
@@ -263,6 +269,7 @@ class Eraser {
           // Letters stand above the line. A third of their height counts, so that an area may also touch the lines around it.
           const spot = font.vertical ? corners(place, -letter.across * .3, -.7, letter.across * .3, -.3) : corners(place, side, font.low + tall * .32, letter.across - side, font.low + tall * .68);
           const step = letter.width * size + gap + (letter.space ? wordGap : 0);
+          if (this.within) this.spread(place, letter.across);
           if (touches(spot, area)) { removed++; if (!letter.space) found.letters++; push(-step / size * 1000); } else push(letter.text);
           move(step);
         }
@@ -300,8 +307,14 @@ class Eraser {
         state.wordGap = value(0); state.gap = value(1);
         next(0, -state.leading);
         show(args.slice(2), `${decimal(value(0))} Tw ${decimal(value(1))} Tc T* `, from, to);
-      } else if (name === 'BMC' || name === 'BDC') open.push({ name, args, from, to });
-      else if (name === 'EMC') { const mark = open.pop(); if (mark?.touched) this.unspoken(mark, held, edits); }
+      } else if (name === 'BMC' || name === 'BDC') {
+        open.push({ name, args, from, to });
+        if (this.parts) open.at(-1).part = this.listen(open.at(-1), held);
+      } else if (name === 'EMC') {
+        const mark = open.pop();
+        if (mark?.touched) this.unspoken(mark, held, edits);
+        if (mark?.part && mark.part === this.within) this.within = null;
+      }
       else if (name === 'BI') picture();
       else if (name === 'Do') {
         const drawing = source.read(source.raw(source.dict(source.raw(resources, 'XObject')), first?.name));
@@ -311,7 +324,7 @@ class Eraser {
         const own = source.list(drawing.dict, 'Matrix').map(item => source.read(item)?.asNumber?.() ?? 0);
         const place = own.length === 6 ? chain(own, state.matrix) : state.matrix;
         const [left, low, right, high] = source.list(drawing.dict, 'BBox').map(item => source.read(item)?.asNumber?.() ?? 0);
-        if (right !== undefined && !touches(corners(place, left, low, right, high), area)) { kept.add(first.name); return; }
+        if (!this.parts && right !== undefined && !touches(corners(place, left, low, right, high), area)) { kept.add(first.name); return; }
         if (inner == null || depth > 12) { kept.add(first.name); found.unread++; return; }
         const before = found.letters;
         const made = this.clean(inner, source.dict(source.raw(drawing.dict, 'Resources')) || resources, place, depth + 1, state);
@@ -328,6 +341,25 @@ class Eraser {
     let out = '', at = 0;
     for (const edit of edits.sort((a, b) => a.from - b.from)) { out += content.slice(at, edit.from) + edit.text; at = edit.to; }
     return { content: out + content.slice(at), resources, drawings, unused: [...changed].filter(name => !kept.has(name)) };
+  }
+
+  // Notes what a marked part says about its text. Inside of such a part another one does not count.
+  listen({ name, args: [tag, list] }, held) {
+    const part = { tag: tag?.name ?? null };
+    this.parts.push(part);
+    const said = name === 'BDC' && !this.within && this.source.raw(list?.name !== undefined ? held('Properties', list.name) : this.parse(list?.raw), 'ActualText');
+    const text = said && storedText(this.source.read(said));
+    // Some programs only say with a soft hyphen that a word goes on in the next line. The hyphen itself can be seen.
+    if (typeof text === 'string' && text !== '\u00ad') { part.text = text; this.within = part; }
+    return part;
+  }
+  spread([a, b, c, d, x, y], across) {
+    const part = this.within, long = Math.hypot(a, b), from = (x * a + y * b) / long, to = from + across * long;
+    if (!(long > 0) || !across) return;
+    part.from = Math.min(part.from ?? from, from);
+    part.to = Math.max(part.to ?? to, to);
+    part.y ??= (y * a - x * b) / long;
+    part.size = Math.max(part.size ?? 0, Math.hypot(c, d));
   }
 
   // Text can carry a second version of itself for copying and for screen readers. That goes as well.
@@ -415,4 +447,25 @@ export async function eraseText(document, index, area, { try: only = false } = {
   for (const key of [...copies, 'Thumb']) node.delete(source.PDFName.of(key));
   eraser.cleanTags(index);
   return found;
+}
+
+// The content of a page, with one character for each byte
+export async function pageContent(document, index) {
+  const source = await pdfSource(document), contents = source.get(document.getPage(index).node, 'Contents'), parts = [];
+  for (const item of contents instanceof source.PDFArray ? contents.asArray() : [contents]) {
+    const stream = source.read(item);
+    if (stream instanceof source.PDFStream) parts.push(latin(await streamData(document, stream)));
+  }
+  return parts.join('\n');
+}
+const readers = new WeakMap();
+const nowhere = [Infinity, Infinity, -Infinity, -Infinity];
+export async function statedTexts(document, index) {
+  if (!readers.has(document)) readers.set(document, new Eraser(await pdfSource(document), nowhere));
+  const reader = readers.get(document), { source } = reader, { node } = document.getPage(index);
+  const content = await pageContent(document, index), resources = source.dict(node.getInheritableAttribute(source.PDFName.of('Resources'))) || source.PDFDict.withContext(source.context);
+  await reader.prepare(resources);
+  Object.assign(reader, { parts: [], within: null });
+  reader.clean(content, resources, [1, 0, 0, 1, 0, 0]);
+  return reader.parts;
 }
