@@ -919,7 +919,8 @@ const carefulPlugins = preset => preset.plugins.map(plugin => plugin.name === 'c
 
 // Shrinks clean SVG text with svgo. svgo never gets a style block: it becomes extremely slow with some of them.
 export async function shrinkSVG(markup) {
-  const { builtinPlugins, optimize } = await import('svgo/browser');
+  // 'svgo/browser' is a finished bundle that holds older versions of its packages.
+  const { builtinPlugins, optimize } = await import('../../node_modules/svgo/lib/svgo.js');
   const { document, fonts, complete } = inlineStyles(markup);
   const blocks = [...document.querySelectorAll('style')].map(block => {
     const { textContent } = block;
