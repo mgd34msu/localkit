@@ -412,6 +412,12 @@ const clipBox = node => {
   const isBox = (a.x === b.x && b.y === c.y && c.x === d.x && d.y === a.y) || (a.y === b.y && b.x === c.x && c.y === d.y && d.x === a.x);
   return isBox ? { x: Math.min(a.x, c.x), y: Math.min(a.y, c.y), w: Math.abs(a.x - c.x), h: Math.abs(a.y - c.y) } : null;
 };
+// The x and the y of a <use> move its clip path and its filter as well. This is the matrix for the space that those are in.
+const edgeMatrix = (node, m, look) => {
+  if (node.localName !== 'use') return m;
+  const [x, y] = ['x', 'y'].map(side => /px$/.test(look[side]) && parseFloat(look[side]) || node[side].baseVal.value);
+  return multiply(m, [1, 0, 0, 1, x, y]);
+};
 // The box of a clip path that is one upright rectangle in the space of the elements that it cuts, or null.
 function simpleClip(look, page) {
   const clip = page.getElementById(idIn(look.clipPath) ?? '');
@@ -537,7 +543,7 @@ function painter({ page, window, rest, space, matrixOf, innerMatrix, unit, isMov
     if (filter?.localName !== 'filter') return box;
     if (linkOf(filter)) return OPEN;
     const sides = ['x', 'y', 'width', 'height'].map(key => filter[key].baseVal);
-    if (filter.filterUnits.baseVal === 1) { const [x, y, w, h] = sides.map(({ value }) => value); return mappedBox(m, { x, y, w, h }); }
+    if (filter.filterUnits.baseVal === 1) { const [x, y, w, h] = sides.map(({ value }) => value); return mappedBox(edgeMatrix(node, m, look), { x, y, w, h }); }
     const [x, y, w, h] = sides.map(({ unitType, value, valueInSpecifiedUnits }) => unitType === 2 ? valueInSpecifiedUnits / 100 : value), own = innerBox(node);
     return mappedBox(m, { x: own.x + x * own.w, y: own.y + y * own.h, w: w * own.w, h: h * own.h });
   };
@@ -565,7 +571,7 @@ function painter({ page, window, rest, space, matrixOf, innerMatrix, unit, isMov
       if (node.localName === 'svg' && node.parentNode.nodeType === 1 && look.overflowX !== 'visible') whole = cut(whole, mappedBox(matrixOf(node.parentNode), viewportOf(node)));
       if (whole && look.filter !== 'none') whole = closedBox(filterBox(node, m, look, whole));
       const clip = simpleClip(look, page);
-      boxes.set(node, { content, whole, box: clip ? cut(whole, mappedBox(m, clip)) : whole });
+      boxes.set(node, { content, whole, box: clip ? cut(whole, mappedBox(edgeMatrix(node, m, look), clip)) : whole });
     }
     return boxes.get(top);
   }
@@ -615,23 +621,49 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, board, m: 
     if (!look.clipPath.startsWith('url(')) return false;
     if (!page.getElementById(idIn(look.clipPath) ?? '')) return Boolean(idle.add(node)); // Browsers ignore a clip path that is not there.
     const box = simpleClip(look, page);
-    return Boolean(box && isIdle(box, m, () => painted(node, m).whole) && idle.add(node));
+    return Boolean(box && isIdle(box, edgeMatrix(node, m, look), () => painted(node, m).whole) && idle.add(node));
   };
   const touches = (a, b) => a === OPEN || b === OPEN || Boolean(a && b) && Object.values(sharedBox(a, b)).slice(2).every(side => side > near0);
   const drawnIn = node => [...node.children].filter(part => part.namespaceURI === SVG && (groups.has(part.localName) || shapes.has(part.localName)));
-  // Whether parts of a group cover each other, so that the opacity of the group is not that of each part.
+  // Whether parts of a group cover each other, so that the opacity of the group is not that of each part. What a <use>
+  // shows is looked at in its place, and the <use> comes back when the group stays together. That is work for nothing, so
+  // after many elements a <use> of several shapes counts as covered.
+  let spare = MOST_COPIES * 5;
   const overlap = (node, m) => {
-    const boxes = [], open = [node];
+    const boxes = [], open = [{ node, m, stays: !uses.size }], shown = [];
+    let trial = null;
     painted(node, m); // This finds the boxes of all that is in it as well.
-    while (open.length) {
-      for (const part of drawnIn(open.pop())) {
-        const look = window.getComputedStyle(part);
-        if (groups.has(part.localName) && look.filter === 'none') open.push(part);
-        else boxes.push(painted(part).box);
-        if (boxes.length > 150) return true;
+    const isOver = () => {
+      while (open.length) {
+        const { node: around, m: outer, stays } = open.pop();
+        for (let part of drawnIn(around)) {
+          const look = window.getComputedStyle(part), isPart = !groups.has(part.localName) && part.localName !== 'use';
+          let own = stays || isPart || look.display === 'none' ? null : innerMatrix(part, outer);
+          const isKept = !own || Boolean(reasonFor(part, look, own)), isFiltered = look.filter !== 'none'; // `look` is empty once the part is gone.
+          if (!isKept && part.localName === 'use' && groups.has(page.getElementById(linkOf(part).slice(1))?.localName.replace(/^(?:symbol|use)$/, 'g'))) {
+            if (spare <= 0) return true;
+            trial ??= { room: { ...copies.room, planned: new Map([...copies.room.planned].map(([target, plan]) => [target, { ...plan }])) }, sources: new Map(copies.sources) };
+            const group = shownUse(part, trial);
+            if (group === false) continue;
+            if (group) {
+              shown.push([part, group]);
+              painted(group, own = innerMatrix(group, outer));
+              part = group;
+            }
+          }
+          if (groups.has(part.localName) && !isFiltered) open.push({ node: part, m: own, stays: isKept });
+          else boxes.push(painted(part).box);
+          if (boxes.length > 150) return true;
+        }
       }
-    }
-    return boxes.some((a, i) => boxes.some((b, j) => j > i && touches(a, b)));
+      return boxes.some((a, i) => boxes.some((b, j) => j > i && touches(a, b)));
+    };
+    const isTogether = isOver();
+    if (isTogether) {
+      for (const [use, group] of shown.reverse()) group.replaceWith(use);
+      if (trial) spare -= copies.room.left - trial.room.left;
+    } else if (trial) Object.assign(copies, trial);
+    return isTogether;
   };
   // The parts below an element that blend with more than what is in the element. `isCopy` is for what a <use> shows.
   const mixes = rest.includes('mix-blend-mode') || root.matches('[style*="mix-blend-mode"]') || root.querySelector('[style*="mix-blend-mode"]'), blended = new Map();
@@ -799,10 +831,10 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, board, m: 
   const boxOf = node => {
     const m = node === root ? IDENTITY : matrixOf(node);
     let box = innerBox(node);
-    const clip = page.getElementById(idIn(window.getComputedStyle(node).clipPath) ?? '');
+    const look = window.getComputedStyle(node), clip = page.getElementById(idIn(look.clipPath) ?? '');
     if (clip?.localName === 'clipPath' && clip.children.length && clip.getAttribute('clipPathUnits') !== 'objectBoundingBox') {
       const cut = [...clip.children].map(part => { const own = part.transform?.baseVal.consolidate()?.matrix; return mappedBox(own ? [own.a, own.b, own.c, own.d, own.e, own.f] : IDENTITY, innerBox(part)); }).reduce(joinedBox);
-      if (cut.w && cut.h) box = sharedBox(box, cut);
+      if (cut.w && cut.h) box = sharedBox(box, mappedBox(edgeMatrix(node, IDENTITY, look), cut));
     }
     return mappedBox(m, box);
   };

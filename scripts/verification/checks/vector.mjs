@@ -56,6 +56,47 @@ const vector = (name, run, options) => ({
 });
 const isBox = (seen, wanted, by, what) => wanted.forEach((value, i) => near(seen[i], value, by, `${what}, ${['x', 'y', 'width', 'height'][i]} of ${seen}`));
 const pointsOf = path => path.d.match(/[MLC][^MLCZ]*/g).map(part => part.match(/-?[\d.]+/g).map(Number).slice(-2));
+// Opens an SVG file of 200 by 200 units and counts the pixels, of 200 by 200, in which the exported SVG, the PNG and the artboard
+// are clearly different from the browser's own drawing of the file. `shown` counts those that are not transparent there.
+async function compared(s, inner, attributes = 'viewBox="0 0 200 200" width="200" height="200"') {
+  const { page } = s, markup = `<svg xmlns="http://www.w3.org/2000/svg" ${attributes}>${inner}</svg>`;
+  await page.evaluate(() => { document.querySelector('.vector-studio [role=status]').textContent = ''; });
+  await page.locator('[data-open]').setInputFiles({ name: 'a.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(markup) });
+  await page.waitForFunction(() => /^Imported/.test(document.querySelector('.vector-studio [role=status]').textContent));
+  const said = await s.said(), links = [];
+  for (const kind of ['svg', 'png']) {
+    await page.evaluate(kind => { document.querySelector('[data-export-link]').innerHTML = ''; document.querySelector(`[data-export-${kind}]`).click(); }, kind);
+    await page.waitForSelector('[data-export-link] a', { state: 'attached' });
+    // The next export withdraws this link.
+    links.push(await page.locator('[data-export-link] a').evaluate(async link => {
+      const blob = await (await fetch(link.href)).blob(), reader = new FileReader();
+      return new Promise(resolve => { reader.onload = () => resolve(reader.result); reader.readAsDataURL(blob); });
+    }));
+  }
+  return { said, ...await page.evaluate(async ([original, svg, png]) => {
+    const drawn = async from => {
+      const image = typeof from === 'string' ? Object.assign(new Image(), { src: from }) : from, to = Object.assign(document.createElement('canvas'), { width: 200, height: 200 }).getContext('2d', { willReadFrequently: true });
+      await image.decode?.();
+      to.drawImage(image, 0, 0, 200, 200);
+      return to.getImageData(0, 0, 200, 200).data;
+    };
+    const wanted = await drawn(original), places = [...Array(wanted.length / 4).keys()].map(i => i * 4);
+    const count = (seen, some = () => true) => places.filter(i => some(i) && [0, 1, 2, 3].some(k => Math.abs((k < 3 ? wanted[i + k] * wanted[i + 3] / 255 : wanted[i + 3]) - (k < 3 ? seen[i + k] * seen[i + 3] / 255 : seen[i + 3])) > 40)).length;
+    // The artboard lies on a background, so only what is opaque can be compared.
+    return { shown: places.filter(i => wanted[i + 3] > 40).length, svg: count(await drawn(svg)), png: count(await drawn(png)), stage: count(await drawn(document.querySelector('[data-stage]')), i => wanted[i + 3] === 255) };
+  }, ['data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup), ...links]) };
+}
+async function allAlike(s, files) {
+  const said = {};
+  for (const [name, file] of Object.entries(files)) {
+    const { shown, ...seen } = await compared(s, ...[file].flat());
+    assert.ok(shown > 100, `${name}: the file shows something`);
+    // A turned edge can be one pixel off on the artboard, which has a selection frame as well.
+    for (const [where, most] of [['svg', 60], ['png', 60], ['stage', 400]]) assert.ok(seen[where] <= most, `${name}: ${seen[where]} of ${shown} pixels are different in the ${where}. ${seen.said}`);
+    said[name] = seen.said;
+  }
+  return said;
+}
 export const checks = [
   ...[{}, phone].map(options => vector(`Enter in the artboard draws in the middle, and the arrow keys move it${options === phone ? ', also on a phone' : ''}`, async s => {
     for (const [i, [tool, name]] of Object.entries([['rect', 'rect'], ['ellipse', 'ellipse'], ['line', 'line'], ['polygon', 'polygon'], ['pen', 'path'], ['text', 'text']])) {
@@ -354,6 +395,46 @@ export const checks = [
       assert.deepEqual(Object.keys(on).filter(side => on[side] === off[side]), [], zoom);
     }
   }, options)),
+  vector('a clip path and a filter of a reused shape move with its x and y', async s => {
+    const clip = '<clipPath id="c"><rect width="50" height="50"/></clipPath>', square = '<rect id="p" width="90" height="90" fill="#c00"/>', yellow = '<rect width="200" height="200" fill="#fc0"/>';
+    const said = await allAlike(s, {
+      'x and y': `<defs>${clip}${square}</defs><use href="#p" x="100" y="100" clip-path="url(#c)"/>`,
+      'in percent': `<defs>${clip}${square}</defs><use href="#p" x="50%" y="50%" clip-path="url(#c)"/>`,
+      'in a style': `<defs>${clip}${square}</defs><use href="#p" style="x:100px;y:100px" clip-path="url(#c)"/>`,
+      turned: `<defs>${clip}${square}</defs><use href="#p" x="100" y="20" transform="rotate(30)" clip-path="url(#c)"/>`,
+      symbol: '<defs><clipPath id="c"><rect width="40" height="40"/></clipPath><symbol id="s" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12"/></symbol></defs><use href="#s" x="100" y="100" width="80" height="80" clip-path="url(#c)"/>',
+      blending: `${yellow}<defs>${clip}<rect id="p" width="90" height="90" fill="#0cf"/></defs><use href="#p" x="100" y="100" clip-path="url(#c)" style="mix-blend-mode:multiply"/>`,
+      'under a square': `${yellow}<defs>${clip}${square}</defs><g opacity=".5"><use href="#p" x="100" y="100" clip-path="url(#c)"/><rect x="120" y="120" width="60" height="60"/></g>`,
+      'beside a square': `${yellow}<defs>${clip}${square}</defs><g opacity=".5"><use href="#p" x="100" y="100" clip-path="url(#c)"/><rect x="10" y="10" width="60" height="60"/></g>`,
+      'filter under a square': `${yellow}<defs><filter id="c" filterUnits="userSpaceOnUse" x="0" y="0" width="60" height="60"><feOffset dx="5"/></filter>${square}</defs><g opacity=".5"><use href="#p" x="100" y="100" filter="url(#c)"/><rect x="120" y="120" width="60" height="60"/></g>`,
+    });
+    assert.match(said['under a square'], /transparent groups/);
+    assert.match(said['beside a square'], /: 3 elements/, 'a square beside it can still be edited');
+    // The frame around the element lies where the part is.
+    await s.file(`<defs>${clip}${square}</defs><use href="#p" x="100" y="110" clip-path="url(#c)"/>`, '200 200');
+    await s.page.locator('[data-el-row] .el-kind').first().click();
+    assert.deepEqual(await Promise.all(['x', 'y'].map(async side => Number(await s.field(side).inputValue()))), [100, 110]);
+  }),
+  vector('reused lines that cross in a transparent group stay together, and those apart can be edited', async s => {
+    const cross = '<path d="M4 12H20"/><path d="M12 4V20"/>', apart = '<path d="M4 6H20"/><path d="M4 18H20"/>', red = 'stroke="#c00" stroke-width="4" fill="none"', small = 'viewBox="0 0 25 25" width="200" height="200"';
+    const together = await allAlike(s, {
+      group: [`<defs><g id="x">${cross}</g></defs><g opacity=".5" ${red}><use href="#x"/></g>`, small],
+      symbol: [`<symbol id="x" viewBox="0 0 24 24">${cross}</symbol><g opacity=".5" ${red}><use href="#x" width="24" height="24"/></g>`, small],
+      'use in the group': [`<defs><g id="x">${cross}</g><g id="y"><use href="#x"/></g></defs><g opacity=".5"><g ${red}><use href="#y"/></g></g>`, small],
+      'use of a use': [`<defs><g id="x">${cross}</g><use id="y" href="#x"/></defs><g opacity=".5" ${red}><use href="#y"/></g>`, small],
+      'opacity on the use': [`<defs><g id="x">${cross}</g><g id="y"><use href="#x"/></g></defs><use href="#y" opacity=".5" ${red}/>`, small],
+      'opacity of the drawing': [`<defs><g id="x">${cross}</g></defs><use href="#x" ${red}/>`, `${small} opacity=".5"`],
+      'clip path that cuts nothing': [`<defs><clipPath id="c"><rect width="25" height="25"/></clipPath><g id="x">${cross}</g></defs><g opacity=".5" ${red}><g clip-path="url(#c)"><use href="#x"/></g></g>`, small],
+    });
+    for (const [name, said] of Object.entries(together)) assert.match(said, /: 1 element .*transparent groups/, name);
+    const edited = await allAlike(s, {
+      apart: [`<defs><g id="x">${apart}</g></defs><g opacity=".5" ${red}><use href="#x"/></g>`, small],
+      // The first group stays together, and what it reuses can be edited in the other place.
+      twice: [`<defs><g id="x">${apart}</g></defs><g opacity=".5" ${red}><use href="#x"/><path d="M12 2V22"/></g><use href="#x" ${red} transform="rotate(90 12 12)"/>`, small],
+    });
+    assert.match(edited.apart, /: 2 elements (?!.*stay)/);
+    assert.match(edited.twice, /: 3 elements .*1 part stays .*transparent groups/);
+  }),
   {
     tool: 'svg-to-png',
     name: 'groups inside each other are merged before Safari leaves them out, and what stays too deep is refused',
