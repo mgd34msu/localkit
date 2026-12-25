@@ -145,6 +145,89 @@ export const checks = [
       assert.deepEqual(errors(session), []);
     },
   },
+  ...[[1440, 900], [1280, 640]].map(([width, height]) => ({
+    tool: 'text-suite',
+    name: `in a window of ${width} x ${height} the result of Analyze comes into view, and stays where it is when it can be seen`,
+    async run({ open }) {
+      const page = await (await open({ viewport: { width, height } })).openTool('text-suite');
+      await editorOf(page).fill('#abc and #def');
+      const top = () => page.locator('[data-extract-out]').evaluate((node) => node.getBoundingClientRect().top);
+      for (const press of [
+        async () => { await page.locator('[data-text-tool=analyze]').click(); await page.locator('[data-extract=colors]').click(); },
+        async () => { await page.locator('[data-menu=Analyze]').click(); await page.locator('[data-menu-action="ex:colors"]').click(); },
+      ]) {
+        await page.evaluate(() => scrollTo(0, 0));
+        assert.ok(await top() > height, 'the result is in view from the start');
+        await press();
+        assert.equal(await page.locator('[data-extract-out]').textContent(), '#abc\n#def');
+        assert.ok(await top() > 0 && await top() < height - 40, `the result begins at ${await top()} of ${height}`);
+        const before = await page.evaluate(() => scrollY);
+        await page.locator('[data-extract=numbers]').click();
+        assert.equal(await page.evaluate(() => scrollY), before);
+      }
+    },
+  })),
+  {
+    tool: 'text-suite',
+    name: 'Find unfolds its panel, so that nothing is typed into the text',
+    async run({ open }) {
+      const page = await (await open({ viewport: { width: 1280, height: 800 } })).openTool('text-suite');
+      const text = 'An important paragraph.\nMore text.', panel = page.locator('.editor-group:has([data-opt-text])');
+      await editorOf(page).fill(text);
+      for (const find of [
+        () => page.keyboard.press('Control+f'),
+        () => page.locator('[data-text-tool=find]').click(),
+        async () => { await page.locator('[data-menu=Edit]').click(); await page.locator('[data-menu-action=find-next]').click(); },
+      ]) {
+        if (await page.locator('[data-find]').isVisible()) await page.locator('[data-find]').fill('');
+        await panel.locator('[data-dock-toggle]').click();
+        assert.equal(await page.locator('[data-find]').isVisible(), false);
+        await select(page, 0, 23);
+        await find();
+        assert.equal(await page.locator('[data-find]').isVisible(), true);
+        assert.equal(await focused(page), 'data-find');
+        await page.keyboard.type('text');
+        assert.deepEqual([await valueOf(page), await page.locator('[data-find]').inputValue()], [text, 'text']);
+      }
+    },
+  },
+  {
+    tool: 'text-suite',
+    name: 'Bold and the list buttons leave code, tables, rules and underlined headings whole',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('text-suite');
+      const shown = async (count, selector) => {
+        await page.locator('[data-mode-preview]').click();
+        await page.waitForFunction(([count, selector]) => document.querySelectorAll('[data-preview-view] ' + selector).length === count, [count, selector]);
+        const html = await page.locator('[data-preview-view]').evaluate((node) => [...node.querySelectorAll('pre, hr, table, h1')].map((item) => item.localName + ' ' + item.textContent.trim().replace(/\s+/g, ' ')).join('|'));
+        await page.locator('[data-mode-edit]').click();
+        return html;
+      };
+      const text = 'intro\n\n```js\nlet a;\n\nlet b;\n```\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nSteps\n=====\n\nend';
+      await editorOf(page).fill(text);
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Control+b');
+      assert.equal(await valueOf(page), text.replace('intro', '**intro**').replace('Steps', '**Steps**').replace('end', '**end**'));
+      assert.equal(await shown(3, 'strong'), 'pre let a; let b;|hr |table a b 1 2|h1 Steps');
+      // A second format of the same selection stands around the first.
+      await editorOf(page).fill('one\n\n- two');
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Control+b');
+      await page.locator('[data-format=strike]').first().click();
+      assert.equal(await valueOf(page), '~~**one**~~\n\n- ~~**two**~~');
+      await shown(2, 'del > strong');
+      assert.equal(await pressIn(page, '- a\n  ```py\n  # note\n  if x:\n      y\n  ```\n- b', '[data-format-line=ol]'), '1. a\n   ```py\n   # note\n   if x:\n       y\n   ```\n2. b');
+      await shown(1, 'ol pre');
+      assert.equal(await pressIn(page, '> - a\n>   - b\n> - c', '[data-format-line=ol]'), '1. a\n   1. b\n2. c');
+      await shown(1, 'ol ol');
+      // Only the line above a nested point.
+      assert.equal(await pressIn(page, '- a\n  - b\n- c', '[data-format-line=ol]', [1, 1]), '1. a\n   - b\n- c');
+      assert.deepEqual(await selectionOf(page), [0, 4]);
+      assert.equal(await pressIn(page, '```\n# x\n```', '[data-format-line=ul]', [5, 5]), '```\n# x\n```');
+      assert.match(await page.locator('#tool-widget [role=status]').first().textContent(), /^Not changed: only code/);
+      assert.deepEqual(errors(session), []);
+    },
+  },
   phone(390, 844),
   phone(844, 390),
   {

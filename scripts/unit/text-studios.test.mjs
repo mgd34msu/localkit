@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { marked } from 'marked';
 import { findHashtags, findXLinks, splitThread, xLength } from '../../src/shared/social-text.js';
 import { markLines, markText } from '../../src/shared/text-editing.js';
+import { tools } from '../../src/tools/social.js';
+import { processorTime } from './processor-time.mjs';
 
 const lines = (text, kind) => markLines(text, 0, text.length, kind).insert;
 const html = text => marked(text).replace(/\n/g, '');
@@ -53,6 +55,75 @@ test('Bold and its kind stand directly at the text and within one paragraph', ()
   assert.equal(bold('[]'), '**[sample]**');
   assert.equal(bold('a[ ]b'), 'a **[sample]**b');
   assert.equal(bold('x [- y]'), 'x **[- y]**');
+});
+
+test('Code, tables and the like keep their text when the lines around them become a list or bold', () => {
+  const code = text => [...marked(text).matchAll(/<pre><code[^>]*>([^]*?)<\/code>/g)].map(match => match[1].trimEnd());
+  assert.equal(lines('- a\n  ```py\n  # note\n  - z\n\n  if x:\n      y\n  ```\n- b', 'ol'), '1. a\n   ```py\n   # note\n   - z\n\n   if x:\n       y\n   ```\n2. b');
+  assert.equal(lines('- a\n\n      code\n        more\n- b', 'ol'), '1. a\n\n       code\n         more\n2. b');
+  for (const text of ['1. a\n   ```sh\n   # note\n   ls\n   ```\n2. b', '- a\n\n      code\n- b', 'text\n\n    - code\n\n```\n# x\n  - y\n```', '> - a\n>   ```\n>   # x\n>       y\n>   ```', '- ```\n  # x\n  ```'])
+    for (const kind of ['ul', 'ol', 'task', 'quote']) if (kind === 'quote' || !text.includes('    - code')) assert.deepEqual(code(lines(text, kind)), code(text), kind + ' ' + text);
+  assert.equal(lines('text\n\n```\n# x\n```\n\n| a | b |\n|---|---|', 'ul'), '- text\n\n- ```\n  # x\n  ```\n\n- | a | b |\n  |---|---|');
+  assert.equal(lines('Title\n===\ntext', 'ul'), '- Title\n  ===\n- text');
+  assert.equal(lines('Title\n===\n---\n```\n- x\n```', 'h2'), '## Title\n---\n```\n- x\n```');
+  assert.equal(lines('---\ntitle: A\n---\n\ntext', 'ul'), '---\ntitle: A\n---\n\n- text');
+  assert.equal(markLines('```\n# x\n```', 5, 5, 'ul'), null);
+  // Bold
+  assert.equal(bold('[intro\n\n```js\nlet a;\n\nlet b;\n```\n\nend]'), '**[intro**\n\n```js\nlet a;\n\nlet b;\n```\n\n**end]**');
+  assert.equal(bold('[a\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n    code\n\n<div>\nx\n</div>\n\nend]'), '**[a**\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n    code\n\n<div>\nx\n</div>\n\n**end]**');
+  assert.equal(bold('[Steps\n=====\n\ntext]'), '**[Steps**\n=====\n\n**text]**');
+  assert.equal(bold('[---\ntitle: A\n---\n\ntext]'), '---\ntitle: A\n---\n\n**[text]**');
+  assert.equal(bold('[> > reply\n> > more\n>\n> me]'), '> > **[reply**\n> > **more**\n>\n> **me]**');
+  assert.equal(bold('| a | b |\n|---|---|\n| [one] two | 2 |'), '| a | b |\n|---|---|\n| **[one]** two | 2 |');
+  const link = '[x]: http://a.b\n\ntext [x]';
+  assert.equal(markText(link, 0, link.length, '**', '').insert, '[x]: http://a.b\n\n**text [x]**');
+  assert.equal(markText('```\nx y\n```', 4, 5, '**', ''), null);
+});
+
+test('Points of a list in a quote, and points below the chosen one, stay where they belong', () => {
+  assert.equal(lines('> - a\n>   - b\n> - c', 'ol'), '1. a\n   1. b\n2. c');
+  assert.equal(lines('> a\n>\n> b', 'ul'), '- a\n\n- b');
+  const at = (text, place, kind) => { const { from, to, insert, end } = markLines(text, place, place, kind); return [text.slice(0, from) + insert + text.slice(to), insert.slice(0, end - from)]; };
+  assert.deepEqual(at('- a\n  - b\n\n    more\n- c', 0, 'ol'), ['1. a\n   - b\n\n     more\n- c', '1. a']);
+  assert.deepEqual(at('- a\n  - b\n- c', 0, 'quote'), ['> - a\n>   - b\n- c', '> - a']);
+  assert.deepEqual(at('> - a\n>   - b\n>\n> c', 3, 'ol'), ['1. a\n   - b\n>\n> c', '1. a']);
+  assert.deepEqual(at('> - a\n  - b', 3, 'ol'), ['1. a\n  - b', '1. a']);
+  // As many spaces as before where that is enough, and no more than Markdown allows.
+  assert.equal(lines('- a\n    - b\n        - c', 'ol'), '1. a\n    1. b\n        1. c');
+  assert.equal(lines('1000. a\n      - b', 'ul'), '- a\n     - b');
+  assert.equal(html(lines('1000. a\n      - b', 'ul')), '<ul><li>a<ul><li>b</li></ul></li></ul>');
+  assert.equal(lines('- - a\n  - b\n- c\n  > q', 'ol'), '1. 1. a\n   2. b\n2. c\n   > q');
+});
+
+test('A second pair of marks does not cross the first, and code stands within the others', () => {
+  const twice = (text, first, second) => {
+    const { from, to, insert, start, end } = markText(text, 0, text.length, first, ''), marks = text.slice(0, from) + insert + text.slice(to), change = markText(marks, start, end, second, '');
+    return marks.slice(0, change.from) + change.insert + marks.slice(change.to);
+  };
+  assert.equal(twice('one\n\ntwo\n\nsix', '**', '~~'), '~~**one**~~\n\n~~**two**~~\n\n~~**six**~~');
+  assert.equal(twice('- one\n- two', '~~', '**'), '- **~~one~~**\n- **~~two~~**');
+  assert.equal(twice('one\n\ntwo\n\nsix', '**', '`'), '**`one`**\n\n**`two`**\n\n**`six`**');
+  assert.equal(twice('one\n\ntwo', '`', '**'), '**`one`**\n\n**`two`**');
+  assert.equal(twice('one\n\ntwo', '**', '*'), '***one***\n\n***two***');
+  assert.equal(twice('one', '`', '**'), '**`one`**');
+  assert.equal(twice('one', '**', '~~'), '**~~one~~**');
+});
+
+test('Long lines and deep lists are read without a long wait', () => {
+  const texts = ['* '.repeat(20000) + 'x', 'x' + '*'.repeat(3e5) + 'x', 'a\n---' + ' '.repeat(1e5) + 'x|', '<a ' + 'b '.repeat(1e5) + '!', '- a\n  - b\n'.repeat(20000)];
+  for (const text of texts) {
+    const start = processorTime();
+    markText(text, 0, text.length, '**', '');
+    markLines(text, 0, text.length, 'ol');
+    const time = processorTime() - start;
+    assert.ok(time < 2500, `${Math.round(time)} ms: ${text.slice(0, 10)}`);
+  }
+});
+
+test('Hashtag Analytics hands on no sentence as its text', async () => {
+  const { text, note, stats, table } = await tools['hashtag-analytics'].run({ input: 'nothing here' });
+  assert.deepEqual([text, note, stats, table], ['', 'No hashtags were found.', { Hashtags: 0, Unique: 0 }, undefined]);
+  assert.equal((await tools['hashtag-analytics'].run({ input: '#a #b #A' })).text, '#a #b');
 });
 
 test('X counts links as they stand in the post, also with backslashes in them and stars behind them', () => {

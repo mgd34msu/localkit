@@ -53,7 +53,9 @@ tools['hashtag-analytics'] = tool('Rank hashtags by frequency in a block of soci
   const counts = new Map();
   for (const tag of tags) { const key = tag.toLowerCase(); counts.set(key, (counts.get(key) || 0) + 1); }
   const rows = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30).map(([tag, count]) => [tag, count]);
-  return { stats: { Hashtags: tags.length, Unique: counts.size }, table: rows.length ? { headers: ['Hashtag', 'Count'], rows } : undefined, text: rows.length ? rows.map(([tag]) => tag).join(' ') : 'No hashtags were found.' };
+  const stats = { Hashtags: tags.length, Unique: counts.size };
+  // The next step of a recipe gets an empty text, not the sentence.
+  return rows.length ? { stats, table: { headers: ['Hashtag', 'Count'], rows }, text: rows.map(([tag]) => tag).join(' ') } : { stats, text: '', note: 'No hashtags were found.' };
 }, { live: true });
 tools['alt-text-checker'] = tool('Flag images with missing or empty alt text in an HTML file.', [text('input', 'HTML', '<img src="chart.png">\n<img src="logo.png" alt="LocalKit logo">\n<img src="photo.jpg" alt="">'), files('.html,.htm', false, 'Open HTML file')], withFileText(async ({ input }) => {
   const doc = new DOMParser().parseFromString(input, 'text/html');

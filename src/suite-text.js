@@ -745,10 +745,12 @@ export function mountTextStudio(host) {
     // The preview of a long text waits for a longer pause.
     previewDelay = Math.min(5000, Math.max(250, 2 * (performance.now() - began)));
   };
+  // Code, tables and the like keep their text, so sometimes there is nothing to mark.
+  const format = marked => { if (marked) change(marked); else say('Not changed: only code, a table, a rule or settings are selected, and marks would break them.'); };
   const formatInline = kind => {
     const [start, end] = selection(), sign = { bold: '**', italic: '*', strike: '~~', code: '`' }[kind];
     if (sign) {
-      change(markText(editor.value, start, end, sign, { bold: 'bold text', italic: 'italic text', strike: 'struck text', code: 'code' }[kind]));
+      format(markText(editor.value, start, end, sign, { bold: 'bold text', italic: 'italic text', strike: 'struck text', code: 'code' }[kind]));
     } else if (kind === 'link') {
       const text = editor.value.slice(start, end) || 'link text';
       change({ from: start, to: end, insert: `[${text}](url)`, start: start + text.length + 3, end: start + text.length + 6 });
@@ -761,7 +763,7 @@ export function mountTextStudio(host) {
     reveal(...selection());
   };
   const formatLines = kind => {
-    change(markLines(editor.value, ...selection(), kind));
+    format(markLines(editor.value, ...selection(), kind));
     editor.focus({ preventScroll: true });
     reveal(...selection());
   };
@@ -935,9 +937,9 @@ export function mountTextStudio(host) {
     const found = [...new Set(extractors[kind](editor.value))];
     $('[data-extract-out]').textContent = found.length ? found.join('\n') : 'Nothing found.';
     say(count(found.length, 'result') + '.');
-    // On a phone the list stands far below the text and the menus.
+    // The list stands far below the text and the menus, also in a wide window.
     const panel = openPanel($('[data-extract-out]')), { top } = panel.getBoundingClientRect();
-    if (narrow.matches && (top < 0 || top > innerHeight - 160)) panel.scrollIntoView({ block: 'nearest' });
+    if (top < 0 || top > innerHeight - 160) panel.scrollIntoView({ block: 'nearest' });
   };
   host.querySelectorAll('[data-extract]').forEach(btn => btn.addEventListener('click', () => runExtract(btn.dataset.extract)));
   const doSave = async kind => {
@@ -995,7 +997,7 @@ export function mountTextStudio(host) {
     host.querySelectorAll('[data-text-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.textTool === next)));
     host.querySelectorAll('[data-opt-text]').forEach(el => { el.hidden = el.dataset.optText !== next; });
     if (next !== 'find') { unmark(); return; }
-    if (narrow.matches && !editing()) setMode('edit');
+    if (narrow.matches) { if (!editing()) setMode('edit'); } else openPanel(findBox); // above the text it has no panel
     $('[data-find]').focus();
     findBox.scrollIntoView({ block: 'nearest' }); // the buttons as well
   };
