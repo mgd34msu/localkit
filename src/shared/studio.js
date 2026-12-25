@@ -604,6 +604,8 @@ export function showUndoButtons(undo, redo, { canUndo, canRedo }) {
 // commit      returns false when nothing changed. Changes with the same `merge` key in a row become one
 //             step, and that step goes away when the value ends where it began. With `amend: true` the change becomes
 //             part of the current step, for work that the user does not see as a step of its own.
+// revise      puts change(state) in the place of every stored state, for what no step may keep. Steps that then change
+//             nothing go away. It does not show the present state again.
 // state       the stored state of the current step
 // states      those of all steps, for example to find the files that Undo and Redo need
 export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 1024 * 1024, same = sameState, onChange = () => {} }) {
@@ -655,6 +657,18 @@ export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 
     onChange(history);
     return true;
   }
+  function revise(change) {
+    const kept = [];
+    let at = index;
+    steps.forEach(({ label, state, merge }, i) => {
+      const next = change(state);
+      if (kept.length && same(next, kept.at(-1).state)) { if (i <= index) at--; if (i === index) sealed = true; return; }
+      kept.push(next === state ? steps[i] : makeStep(label, next, merge));
+    });
+    steps = kept;
+    index = at;
+    onChange(history);
+  }
   const show = () => {
     inRestore = true;
     try { return restore(steps[index].state, { label: steps[index].label, index }); } finally { inRestore = false; }
@@ -680,6 +694,7 @@ export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 
   const history = {
     reset,
     commit,
+    revise,
     seal() { sealed = true; },
     undo: () => goTo(index - 1),
     redo: () => goTo(index + 1),

@@ -275,11 +275,12 @@ export function mountDocumentStudio(host) {
     const totals = documentTotals(read, { currency, discount: discount.value, tax: tax.value }), money = units => moneyText(units, currency);
     const unread = read.filter(item => item.quantityProblem || item.priceProblem).length;
     const left = [unread && `${unread} item${unread === 1 ? '' : 's'}`, discount.problem && 'discount', tax.problem && 'tax'].filter(Boolean).map(name => ` · ${name} not counted`).join('');
+    const packed = `${items.length} line${items.length === 1 ? '' : 's'} to pack`;
     const rate = ({ value, problem }) => problem ? 'not counted' : Number(value) + '%';
-    $('[data-totals]').textContent = shown ? `Subtotal ${money(totals.subtotal)} · Discount ${money(totals.discount)} · Tax ${money(totals.tax)} · Total ${money(totals.total)}${left}` : `${items.length} lines to pack`;
+    $('[data-totals]').textContent = shown ? `Subtotal ${money(totals.subtotal)} · Discount ${money(totals.discount)} · Tax ${money(totals.tax)} · Total ${money(totals.total)}${left}` : packed;
     $('[data-totals-panel]').innerHTML = shown
       ? `<div><span>Subtotal</span><strong>${money(totals.subtotal)}</strong></div><div><span>Discount (${rate(discount)})</span><strong>− ${money(totals.discount)}</strong></div><div><span>Tax (${rate(tax)})</span><strong>${money(totals.tax)}</strong></div><div><span>Total</span><strong>${money(totals.total)}</strong></div>`
-      : `<div>${items.length} lines to pack (no prices on a packing slip)</div>`;
+      : `<div>${packed} (no prices on a packing slip)</div>`;
     $('[data-doc-summary]').textContent = `${TEMPLATES[spec.template].label} · ${items.length} item${items.length === 1 ? '' : 's'}${shown ? ` · Total ${money(totals.total)}` : ''} · ${spec.paper}${spec.landscape ? ' landscape' : ''}`;
     read.forEach((item, i) => {
       for (const [input, problem] of [[$(`[data-item-qty="${i}"]`), item.quantityProblem], [$(`[data-item-price="${i}"]`), item.priceProblem]]) {
@@ -290,9 +291,9 @@ export function mountDocumentStudio(host) {
       const amount = $(`[data-item-amount="${i}"]`);
       if (!amount) return;
       const isRead = !item.quantityProblem && !item.priceProblem;
-      amount.textContent = isRead ? money(totals.lines[i]) : '—';
+      amount.textContent = isRead && shown ? money(totals.lines[i]) : '—';
       // 1.500 is 1.5 or 1500, so the row says which.
-      if (isRead && item.twoWays) amount.insertAdjacentHTML('beforeend', ` <small data-item-reading>${esc(`${Number(item.quantity)} × ${priceText(item.price, currency)}`)}</small>`);
+      if (isRead && item.twoWays) amount.insertAdjacentHTML('beforeend', ` <small data-item-reading>${esc(shown ? `${Number(item.quantity)} × ${priceText(item.price, currency)}` : `Read as ${Number(item.quantity)}`)}</small>`);
     });
   };
   // Marks the fields for a single number that cannot be read, says why, and returns what they hold.
@@ -314,7 +315,7 @@ export function mountDocumentStudio(host) {
     list.innerHTML = items.map((it, i) => `<div class="item-row" data-item-row="${i}">
       <input type="text" data-item-desc="${i}" value="${esc(it.description)}" placeholder="Description" aria-label="Description">
       <input type="text" inputmode="decimal" autocomplete="off" data-item-qty="${i}" value="${esc(it.qty)}" aria-label="Quantity">
-      ${shown ? `<input type="text" inputmode="decimal" autocomplete="off" data-item-price="${i}" value="${esc(it.price)}" aria-label="Unit price"><span data-item-amount="${i}"></span>` : '<span>—</span><span>—</span>'}
+      ${shown ? `<input type="text" inputmode="decimal" autocomplete="off" data-item-price="${i}" value="${esc(it.price)}" aria-label="Unit price"><span data-item-amount="${i}"></span>` : `<span>—</span><span data-item-amount="${i}"></span>`}
       <span class="item-btns">
         <button type="button" class="icon-button" data-item-up="${i}" title="Move up" aria-label="Move item up">↑</button>
         <button type="button" class="icon-button" data-item-down="${i}" title="Move down" aria-label="Move item down">↓</button>
@@ -374,17 +375,25 @@ export function mountDocumentStudio(host) {
   for (const name of ['template', 'currency']) $(`[data-${name}]`).addEventListener('change', renderItems);
   for (const name of ['paper', 'landscape']) $(`[data-${name}]`).addEventListener('change', updateTotals);
   // The change event reaches the Studio after this, and then the choice becomes a step. A picture that cannot be used is taken
-  // out again.
+  // out again, from all steps.
+  const refused = new WeakMap(); // such a file, and the picture that was there before it
   for (const [part, name] of Object.entries(PICTURE_PARTS)) onFiles($(`[data-${part}-image]`), async ([file]) => {
-    const before = pictures[part], opening = `Opening ${file.name}…`;
+    let before = pictures[part];
+    const opening = `Opening ${file.name}…`;
     pictures[part] = file;
     $(`[data-remove-picture=${part}]`).hidden = false;
     say(opening);
     const problem = await preparePicture(part, file).then(() => '', error => error.message || String(error));
-    if (pictures[part] !== file) return;
-    if (!problem) { if (status.textContent === opening) say(`${file.name} is the ${name}.`); return; }
-    setPictures({ [part]: before });
-    history.commit(`Remove ${name}`, { amend: true });
+    if (!problem) { if (pictures[part] === file && status.textContent === opening) say(`${file.name} is the ${name}.`); return; }
+    // The one before it can have been refused in the meantime.
+    while (refused.has(before)) before = refused.get(before);
+    refused.set(file, before);
+    const isShown = pictures[part] === file;
+    if (isShown) setPictures({ [part]: before });
+    // No step keeps it, also when it was undone or replaced already. What was edited meanwhile stays a step of its own.
+    history.revise(state => state[part] === file ? { ...state, [part]: before } : state);
+    syncHistBtns(history.canUndo || !sameState(capture(), history.state));
+    if (!isShown) return;
     autosave.schedule();
     say(`${file.name} cannot be the ${name}. ${problem}${before ? ` The ${name} is still ${before.name}.` : ''}`);
   }, { keep: true });
@@ -412,13 +421,13 @@ export function mountDocumentStudio(host) {
     return new File([await imageBlob(canvas, made === 'image/jpeg' ? 'JPEG' : 'PNG', 92)], file.name, { type: made });
   };
   // What the PDF gets for each chosen file, because a large photo takes seconds: { file, made: { <use>: picture } }. A watermark
-  // is prepared for its place on the page.
+  // is prepared for its place on the page. A failure is forgotten: the server can be back at the next try.
   const prepared = new WeakMap();
   const preparePicture = async (part, file) => {
     const page = { paper: $('[data-paper]').value, landscape: $('[data-landscape]').checked, both: Boolean($('[data-watermark-text]').value.trim()) };
     if (!prepared.has(file)) prepared.set(file, { file: pdfPicture(file), made: {} });
-    const { file: opened, made } = prepared.get(file), use = part === 'logo' ? part : JSON.stringify(page);
-    return made[use] ??= opened.then(picture => brandPicture(picture, part, page));
+    const own = prepared.get(file), { file: opened, made } = own, use = part === 'logo' ? part : JSON.stringify(page);
+    return made[use] ??= opened.then(picture => brandPicture(picture, part, page)).catch(error => { if (prepared.get(file) === own) prepared.delete(file); throw error; });
   };
   const chosenPicture = async part => {
     const file = pictures[part];

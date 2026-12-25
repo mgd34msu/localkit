@@ -270,6 +270,9 @@ export function mountSocialStudio(host) {
   };
   host.addEventListener('input', onControl);
   host.addEventListener('change', onControl);
+  // Firefox sends no `change` when a control comes back to the value of its last one, as after Undo. So the next press of
+  // a key or of the pointer begins a step as well.
+  for (const type of ['keydown', 'pointerdown']) host.addEventListener(type, ({ target }) => { if (target.matches('select, [type=range], [type=color], [type=checkbox]')) history.seal(); });
 
   const drawQuick = (ctx, ...rest) => ctx.drawImage(...rest);
   // Draws the design as it is exported and returns where the headlines are.

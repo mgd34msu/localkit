@@ -2,6 +2,7 @@ import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
 import { decodeText, encodeText, encodingNote } from './shared/decode.js';
 import { findEmails, findLinks, findNumbers } from './shared/extract.js';
+import { readTypes, typeOf } from './shared/file-routing.js';
 import { splitName } from './shared/file-names.js';
 import { frontmatterNote, splitFrontmatter } from './shared/frontmatter.js';
 import { findHexColors } from './shared/hex-colors.js';
@@ -40,7 +41,8 @@ const RARE_ENCODINGS = { 'utf-16le': 'UTF-16 LE without byte order mark', 'utf-1
 const TEXT_FILES = 'text/*,application/json,application/xml,application/yaml,application/toml,application/javascript,application/sql,image/svg+xml,'
   + '.txt,.text,.md,.markdown,.rst,.adoc,.tex,.org,.log,.csv,.tsv,.json,.jsonl,.ndjson,.jsonld,.geojson,.xml,.svg,.rss,.gpx,.kml,.html,.htm,.css,.scss,.less,'
   + '.js,.mjs,.cjs,.ts,.tsx,.jsx,.vue,.py,.rb,.php,.java,.kt,.c,.h,.cpp,.hpp,.cs,.go,.rs,.swift,.lua,.pl,.r,.sql,.sh,.bash,.zsh,.fish,.ps1,.bat,.cmd,'
-  + '.yaml,.yml,.toml,.ini,.conf,.cfg,.env,.properties,.service,.editorconfig,.gitignore,.tf,.ics,.vcf,.srt,.vtt,.ass,.lrc,.m3u,.m3u8,.diff,.patch,.pem,.pub,.crt,.key,.csr,.asc,.eml';
+  + '.yaml,.yml,.toml,.ini,.conf,.cfg,.env,.properties,.service,.editorconfig,.gitignore,.tf,.ics,.vcf,.srt,.vtt,.ass,.lrc,.m3u,.m3u8,.diff,.patch,.pem,.pub,.crt,.key,.csr,.asc,.eml,'
+  + '.mod,.sum,.work,.lock,.mts,.cts,.svelte,.sass,.dart,.scala,.gradle,.groovy,.proto,.graphql,.json5,.jsonc,.cmake,.mk,.bib,.desktop,.timer,.nix,.hcl,.tfvars,.xsd,.xsl,.opml,.po';
 const ENDINGS = { LF: '\n', CRLF: '\r\n', CR: '\r' };
 const LARGE = 50000; // characters. Texts above this are counted and searched after typing, not with every key.
 const count = (number, one, many = one + 's') => `${number} ${number === 1 ? one : many}`;
@@ -919,7 +921,7 @@ export function mountTextStudio(host) {
   };
   const extractors = {
     urls: t => findLinks(t).map(found => found.text),
-    emails: t => findEmails(t).map(found => found.text),
+    emails: t => findEmails(t).map(found => found.address),
     numbers: t => findNumbers(t).map(found => found.text),
     colors: t => {
       // Each color once, as it is written first: #fff and #FFF are the same one.
@@ -972,7 +974,11 @@ export function mountTextStudio(host) {
   };
   host.querySelectorAll('[data-save]').forEach(saveBtn => saveBtn.addEventListener('click', () => doSave(saveBtn.dataset.save)));
   $('[data-copy-all]').addEventListener('click', () => copyAndSay(editor.value, say, 'Copied all text.'));
-  const openText = fileOpener(async file => decodeText(new Uint8Array(await file.arrayBuffer())), say);
+  // .mod, .ts and .mts are texts of a program or the films and sounds of other devices, so the content decides.
+  const openText = fileOpener(async file => {
+    if (file.size && /^(?:audio|video)\//.test(typeOf(file, await readTypes(file)))) throw new Error(`${file.name} holds a film or sound and no text.`);
+    return decodeText(new Uint8Array(await file.arrayBuffer()));
+  }, say);
   onFiles($('[data-open]'), async ([file]) => {
     const found = await openText(file);
     if (!found) return;

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { marked } from 'marked';
-import { findHashtags, findXLinks, splitThread, xLength } from '../../src/shared/social-text.js';
+import { findHashtags, findXLinks, linePieces, splitThread, xLength } from '../../src/shared/social-text.js';
+import { createHistory } from '../../src/shared/studio.js';
 import { markLines, markText } from '../../src/shared/text-editing.js';
 import { tools } from '../../src/tools/social.js';
 import { processorTime } from './processor-time.mjs';
@@ -52,6 +53,12 @@ test('Bold and its kind stand directly at the text and within one paragraph', ()
   assert.equal(html(markText('# head\ntext\n- a\n  more\n> q', 0, 27, '**', '').insert), '<h1><strong>head</strong></h1><p><strong>text</strong></p><ul><li><strong>amore</strong></li></ul><blockquote><p><strong>q</strong></p></blockquote>');
   assert.equal(bold('# [head\ntext]'), '# **[head**\n**text]**');
   assert.equal(bold('-[ one]'), '- **[one]**');
+  // Behind all marks of the line.
+  assert.equal(bold('[> > reply\n> > more\n>\n> me]'), '> > **[reply**\n> > **more**\n>\n> **me]**');
+  assert.equal(bold('[> # head]'), '> # **[head]**');
+  assert.equal(bold('[- # a]'), '- # **[a]**');
+  assert.equal(bold('[- - a]'), '- - **[a]**');
+  assert.equal(bold('[- > 1. [ ] a]'.replace('[ ]', '\u0000')).replace('\u0000', '[ ]'), '- > 1. **[[ ] a]**');
   assert.equal(bold('[]'), '**[sample]**');
   assert.equal(bold('a[ ]b'), 'a **[sample]**b');
   assert.equal(bold('x [- y]'), 'x **[- y]**');
@@ -88,6 +95,8 @@ test('Points of a list in a quote, and points below the chosen one, stay where t
   assert.deepEqual(at('- a\n  - b\n- c', 0, 'quote'), ['> - a\n>   - b\n- c', '> - a']);
   assert.deepEqual(at('> - a\n>   - b\n>\n> c', 3, 'ol'), ['1. a\n   - b\n>\n> c', '1. a']);
   assert.deepEqual(at('> - a\n  - b', 3, 'ol'), ['1. a\n  - b', '1. a']);
+  assert.deepEqual(at('- a\n  - b\n- c', 0, 'ol'), ['1. a\n   - b\n- c', '1. a']);
+  assert.equal(html(at('- a\n  - b\n- c', 0, 'ol')[0]), '<ol><li>a<ul><li>b</li></ul></li></ol><ul><li>c</li></ul>');
   // As many spaces as before where that is enough, and no more than Markdown allows.
   assert.equal(lines('- a\n    - b\n        - c', 'ol'), '1. a\n    1. b\n        1. c');
   assert.equal(lines('1000. a\n      - b', 'ul'), '- a\n     - b');
@@ -146,4 +155,37 @@ test('X counts links as they stand in the post, also with backslashes in them an
     for (const tag of findHashtags(text)) assert.equal(text.slice(tag.index, tag.index + tag.length), '#tag');
     assert.deepEqual(splitThread(text, 280, { numbered: false }), [text]);
   }
+});
+
+test('A refused value goes out of every undo step, and the other changes stay steps of their own', () => {
+  let state = { logo: 'good', title: 'a' };
+  const history = createHistory({ capture: () => ({ ...state }), restore: next => { state = { ...next }; } });
+  const set = (change, label) => { Object.assign(state, change); history.commit(label); };
+  const drop = () => history.revise(step => step.logo === 'bad' ? { ...step, logo: 'good' } : step);
+  history.reset();
+  set({ title: 'b' }, 'Title');
+  set({ logo: 'bad' }, 'Logo');
+  set({ title: 'c' }, 'Title again');
+  state.logo = 'good';
+  drop();
+  assert.deepEqual([history.steps, history.index, history.states], [['Open', 'Title', 'Title again'], 2, [{ logo: 'good', title: 'a' }, { logo: 'good', title: 'b' }, { logo: 'good', title: 'c' }]]);
+  history.undo();
+  assert.deepEqual(state, { logo: 'good', title: 'b' });
+  // Undone already: Redo has nothing of it either.
+  set({ logo: 'bad' }, 'Logo');
+  history.undo();
+  drop();
+  assert.deepEqual([history.canRedo, history.steps, state], [false, ['Open', 'Title'], { logo: 'good', title: 'b' }]);
+  // Alone it leaves no step.
+  history.reset();
+  set({ logo: 'bad' }, 'Logo');
+  drop();
+  assert.deepEqual([history.canUndo, history.state], [false, { logo: 'good', title: 'b' }]);
+});
+
+test('The last word of a Chinese text is a place to break also in Firefox, which calls it no word', () => {
+  const own = Intl.Segmenter, text = '我们今天去公园散步。「天气」很好', expected = linePieces(text);
+  Intl.Segmenter = class { constructor(...options) { this.by = new own(...options); } segment(part) { const all = [...this.by.segment(part)]; return all.map((found, i) => ({ ...found, isWordLike: found.isWordLike && Boolean(all[i + 1]?.isWordLike) })); } };
+  try { assert.deepEqual(linePieces(text), expected); } finally { Intl.Segmenter = own; }
+  assert.ok(expected.includes('散步。'), expected.join('|'));
 });

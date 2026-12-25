@@ -1,7 +1,9 @@
-// Text Studio: the Find bar on phones and with the keyboard, the format buttons, the tools and results on phones, colors, and
-// the width of large text boxes. Document and Social Studio: Undo from the keyboard.
+// Text Studio: the Find bar on phones and with the keyboard, the format buttons, the tools and results on phones, colors,
+// mail addresses, files whose name says something else than text, and the width of large text boxes. Document and Social Studio:
+// Undo from the keyboard, pictures that cannot be used, and quantities that can be read in two ways.
 import assert from 'node:assert/strict';
 import { paste } from '../browser.mjs';
+import { toolCommand } from '../fixtures.mjs';
 
 const editorOf = (page) => page.locator('[data-editor]');
 const valueOf = (page) => editorOf(page).inputValue();
@@ -95,7 +97,145 @@ const undoKeepsFocus = (tool, field, plainHttp) => ({
   },
 });
 
+// Document Studio, from the keyboard as well.
+const DOCUMENT_STATUS = '#tool-widget .document-studio > [role=status]';
+const documentSays = (page, pattern) => page.waitForFunction(([selector, source]) => new RegExp(source).test(document.querySelector(selector)?.textContent || ''), [DOCUMENT_STATUS, pattern.source])
+  .catch(async () => assert.fail(`The status line says "${await page.textContent(DOCUMENT_STATUS)}" instead of ${pattern}`));
+const typeInto = async (page, selector, text) => { await page.click(selector); await page.keyboard.press('Control+a'); await page.keyboard.type(text); await page.keyboard.press('Tab'); };
+const generate = async (page) => {
+  await page.locator(DOCUMENT_STATUS).evaluate((node) => { node.textContent = ''; });
+  await page.click('[data-generate]');
+  await documentSays(page, /^(Generated|Could not)/);
+  return page.textContent(DOCUMENT_STATUS);
+};
+const chosen = (page) => page.locator('[data-logo-image]').evaluate((input) => [...input.files].map((file) => file.name).join());
+const upload = (name, content, mimeType) => ({ name, mimeType, buffer: Buffer.from(content) });
+
 export const checks = [
+  {
+    tool: 'text-suite',
+    name: 'Emails lists an address from JSON as it is read, and once',
+    async run({ open }) {
+      const page = await (await open()).openTool('text-suite');
+      await page.locator('[data-text-tool=analyze]').click();
+      await editorOf(page).fill('{"a":"j\\u00fcrgen@x.com"} jürgen@x.com, bob@example.org');
+      await page.locator('[data-extract=emails]').click();
+      assert.equal(await page.locator('[data-extract-out]').textContent(), 'jürgen@x.com\nbob@example.org');
+    },
+  },
+  {
+    tool: 'text-suite',
+    name: 'a go.mod file that is dropped opens, although its type is that of a sound, and a film with that ending does not',
+    async run({ open }) {
+      const page = await (await open({ plainHttp: true })).openTool('text-suite');
+      const drop = (name, content, type) => editorOf(page).evaluate((node, [name, content, type]) => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File([Uint8Array.from(content)], name, { type }));
+        node.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+      }, [name, [...Buffer.from(content)], type]);
+      await drop('go.mod', 'module example.com/app\n', 'audio/x-mod');
+      await says(page, 'Loaded go.mod.');
+      assert.equal(await valueOf(page), 'module example.com/app\n');
+      await drop('clip.mod', [0, 0, 1, 0xba, ...Array(3000).fill(7)], 'audio/x-mod');
+      await says(page, 'clip.mod holds a film or sound and no text.');
+      assert.equal(await valueOf(page), 'module example.com/app\n');
+      await drop('go.sum', 'example.com/x v1.0.0 h1:abc=\n', '');
+      await says(page, 'Loaded go.sum.');
+    },
+  },
+  {
+    tool: 'document-suite',
+    name: 'a picture whose reader could not be loaded once goes into the PDF at the next try',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), page = await session.openTool('document-suite');
+      await page.locator('[data-logo-image]').setInputFiles(upload('l.tif', toolCommand('magick', ['-size', '60x20', 'xc:red', 'tif:-']), 'image/tiff'));
+      await documentSays(page, /is the logo/);
+      await page.waitForFunction(() => (localStorage.getItem('localkit:autosave-document') || '').includes('l.tif'));
+      await page.reload();
+      await documentSays(page, /^Restored/);
+      await page.waitForFunction(() => document.querySelector('[data-logo-image]').files.length === 1);
+      await page.route(/assets\/.*\.js/, (route) => route.abort());
+      assert.match(await generate(page), /^Could not generate: The logo l\.tif cannot be used\..*could not be loaded/);
+      await page.unroute(/assets\/.*\.js/);
+      assert.match(await generate(page), /^Generated/);
+    },
+  },
+  {
+    tool: 'document-suite',
+    name: 'a picture that cannot be used is in no undo step, and what was typed while it was opened keeps its own',
+    async run({ open }) {
+      const session = await open({ plainHttp: true, init: () => {
+        // Large photos take that long.
+        const own = HTMLImageElement.prototype.decode;
+        HTMLImageElement.prototype.decode = async function decode() { if (window.held) await window.held; return own.call(this); };
+      } });
+      const page = await session.openTool('document-suite');
+      const logo = page.locator('[data-logo-image]'), title = () => page.inputValue('[data-doc-title]');
+      const canRedo = () => page.locator('[data-redo-btn]').evaluate((button) => !button.disabled && !button.hasAttribute('aria-disabled'));
+      const hold = () => page.evaluate(() => { window.held = new Promise((done) => { window.letGo = () => { window.held = null; done(); }; }); });
+      const broken = upload('broken.bmp', 'BM' + 'x'.repeat(300), 'image/bmp');
+      await logo.setInputFiles(upload('l.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20"><rect width="60" height="20" fill="red"/></svg>', 'image/svg+xml'));
+      await documentSays(page, /^l\.svg is the logo/);
+      await typeInto(page, '[data-doc-title]', 'First');
+      await hold();
+      await logo.setInputFiles(broken);
+      await documentSays(page, /^Opening broken/);
+      await typeInto(page, '[data-doc-title]', 'Typed meanwhile');
+      await page.evaluate(() => window.letGo());
+      await documentSays(page, /^broken\.bmp cannot be the logo\. .* The logo is still l\.svg\.$/);
+      assert.deepEqual([await title(), await chosen(page)], ['Typed meanwhile', 'l.svg']);
+      await page.click('[data-undo-btn]');
+      assert.deepEqual([await page.textContent(DOCUMENT_STATUS), await title(), await chosen(page)], ['Undo: Edit document', 'First', 'l.svg']);
+      assert.match(await generate(page), /^Generated/);
+      await page.click('[data-undo-btn]');
+      assert.deepEqual([await title(), await chosen(page)], ['', 'l.svg']);
+      await page.click('[data-redo-btn]');
+      await page.click('[data-redo-btn]');
+      assert.deepEqual([await title(), await chosen(page)], ['Typed meanwhile', 'l.svg']);
+      // Undone before the answer comes, Redo does not bring it back either.
+      await hold();
+      await logo.setInputFiles(broken);
+      await documentSays(page, /^Opening broken/);
+      await page.click('[data-undo-btn]');
+      assert.equal(await canRedo(), true);
+      await page.evaluate(() => window.letGo());
+      while (await canRedo()) await page.waitForTimeout(50);
+      assert.deepEqual([await title(), await chosen(page)], ['Typed meanwhile', 'l.svg']);
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'document-suite',
+    name: 'the row of a packing slip says how a quantity was read that can be read in two ways',
+    async run({ open }) {
+      const page = await (await open({ plainHttp: true, viewport: { width: 390, height: 844 } })).openTool('document-suite');
+      await page.selectOption('[data-template]', 'packing-slip');
+      const row = async (quantity) => { await typeInto(page, '[data-item-qty="0"]', quantity); return (await page.locator('[data-item-row="0"] > span:not(.item-btns)').allInnerTexts()).join(' ').replace(/\s+/g, ' '); };
+      assert.equal(await row('1.500'), '— — Read as 1.5');
+      assert.equal(await row('15'), '— —');
+      assert.equal(await page.textContent('[data-totals]'), '1 line to pack');
+      await page.selectOption('[data-template]', 'invoice');
+      await typeInto(page, '[data-item-qty="0"]', '1.500');
+      assert.equal(await page.innerText('[data-item-reading]'), '1.5 × $25.00');
+    },
+  },
+  {
+    tool: 'social-suite',
+    name: 'each press of a key on a slider is one undo step, also when the browser does not report the change back to an earlier value, as Firefox',
+    async run({ open }) {
+      const page = await (await open({ init: () => {
+        const told = new WeakMap();
+        addEventListener('change', (event) => { const { target } = event; if (told.get(target) === target.value) event.stopImmediatePropagation(); told.set(target, target.value); }, true);
+      } })).openTool('social-suite');
+      await page.focus('[data-vignette]');
+      const seen = [], press = async (...keys) => { for (const key of keys) await page.keyboard.press(key); seen.push(await page.inputValue('[data-vignette]')); };
+      await press('ArrowRight', 'ArrowRight', 'ArrowRight');
+      await press('Control+z');
+      await press('ArrowRight', 'ArrowRight', 'ArrowRight');
+      for (let i = 0; i < 5; i++) await press('Control+z');
+      assert.deepEqual(seen, ['3', '2', '5', '4', '3', '2', '1', '0']);
+    },
+  },
   undoKeepsFocus('document-suite', '[data-identifier]', false),
   undoKeepsFocus('social-suite', '[data-caption]', true),
   {

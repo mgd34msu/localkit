@@ -189,7 +189,9 @@ function pieces(text, fits) {
     const quotes = new Set();
     const add = piece => { result.push(opening + piece); opening = ''; start = false; };
     const divide = (from, to) => {
-      for (const { segment, index, isWordLike } of segmenter.segment(token.slice(from, to))) {
+      for (const { segment, index, isWordLike: said } of segmenter.segment(token.slice(from, to))) {
+        // Firefox calls the last word of a run no word. 々 alone repeats the sign before it.
+        const isWordLike = said || /(?![々〻ﾞﾟ])[\p{L}\p{Nd}]/u.test(segment);
         // Punctuation stays with its word, so that no post begins with "。" or ends with "「".
         const at = from + index, end = at + segment.length;
         if (!isWordLike && opens(segment, token[at - 1] ?? '', token.slice(end, end + 2), quotes)) { opening += segment; continue; }
