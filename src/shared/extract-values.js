@@ -305,13 +305,21 @@ const timeBehind = new RegExp(`^,?${SPACE}(?:(?:at|from|um|ab|von|kl\\.?|om|à|�
 // "von 14 bis 16 Uhr". A number alone is a time only behind a word for the clock, and one with a full stop also behind "um" and the like.
 const CLOCK_WORD = '(?:(?:um|gegen|à|a|às|alle|dalle|o|od|do)\\s)?(?:klokken|klockan|klo|kl\\.?|ore|godz\\.?|godzin[aey])', AT_WORD = 'at|um|om|à|a las|às|alle|o';
 const timeWord = new RegExp(`^,?${SPACE}(?:(${CLOCK_WORD})${SPACE}?|(${AT_WORD})${SPACE}|(ab|gegen|ca\\.?|von|vom|van|vanaf|fra|från|de las|desde las|a partir de las|das|de|dès|dalle|od|as|kell)${SPACE})?`, 'iu');
-const localTime = new RegExp(`^(?:([01]?\\d|2[0-4])(?:${SPACE}?(h(?:eures?|oras?)?)${SPACE}?([0-5]\\d)(?:${SPACE}?min)?|(u)([0-5]\\d)|([.:])([0-5]\\d)(?:[.:]([0-5]\\d))?)?)(?:${SPACE}?(?:(uhr|uur)(?:${SPACE}([0-5]\\d)(?!${SPACE}?[\\p{L}%€$]|${SPACE}?[-\\u2010-\\u2015]${SPACE}?\\d{1,3}(?!\\d|${SPACE}?(?:uhr|uur|h)|[.:]\\d)))?|(h(?:eures?|oras?)?|u)))?(?![\\p{L}\\p{N}]|[.:,]\\d)`, 'iu');
+const localTime = new RegExp(`^(?:([01]?\\d|2[0-4])(?:${SPACE}?(h(?:eures?|oras?)?)${SPACE}?([0-5]\\d)(?:${SPACE}?min)?|(u)([0-5]\\d)|([.:])([0-5]\\d)(?:[.:]([0-5]\\d))?)?)(?:${SPACE}?(?:(uhr|uur)(?:${SPACE}([0-5]\\d)(?!${SPACE}?(?!(?:bis|tot)${SPACE}\\d{1,2}(?:[.:]\\d\\d)?${SPACE}?(?:uhr|uur))[\\p{L}%€$]|\\+|/\\d{1,3}${SPACE}(?!uhr|uur)\\p{L}|${SPACE}?[-\\u2010-\\u2015]${SPACE}?\\d{1,3}(?!\\d|${SPACE}?(?:uhr|uur|h)|[.:]\\d)))?|(h(?:eures?|oras?)?|u)))?(?![\\p{L}\\p{N}]|[.:,]\\d)`, 'iu');
 const timeJoin = new RegExp(`^(?:${SPACE}?[-\\u2010-\\u2015\\u2212]${SPACE}?|${SPACE}(?:bis|tot|til|till|to|until|à|a|as|às|até|até as|até às|a las|hasta las|al|alle|do)${SPACE})(?:(?:um|${CLOCK_WORD})${SPACE})?`, 'iu');
-// Prices, shares and points: "at 12.50 per share", "um 3.20 Prozent". In Italian "alle 14.30 per la riunione" is a time.
-const noTimeBehind = new RegExp(`^${SPACE}?(?:[€$£¥%‰]|(?:eur|euros?|usd|chf|gbp|kr|zł|mio|mrd|dollars?|pounds?|cents?|pence|(?:per|pro|a|each)${SPACE}(?:share|unit|piece|item|person|head|hour|litre|liter|kilo|kg|stück|aktie|liter)|per${SPACE}?cent|percent(?:age)?|pct|prozent|procent|prosent|pour${SPACE}cent|por${SPACE}cien?to|percento|per${SPACE}cento|(?:prozent)?punkte?n?|points?|pts|punten|poeng|puntos?|punti|pontos?|[ap]\\.?m)(?!\\p{L}))`, 'iu');
-// "7. januar", "15. Februar" and "06.01. 12 Uhr" go on as a date, "bis 16.30. Danach" is the end of a sentence. "Sie" and "des" are German words too.
+// Prices, shares and points: "at 12.50 per share", "um 3.20 Prozent". In Italian "alle 14.30 per la riunione" is a time, as is "um 14.30 per Telefon" in German.
+const noTimeBehind = new RegExp(`^${SPACE}?(?:[€$£¥%‰]|(?:eur|euros?|usd|chf|gbp|kr|zł|mio|mrd|dollars?|pounds?|cents?|pence|(?:(?:swiss|schweizer|french)${SPACE})?(?:francs?|franken)|kron(?:e|er|or|en)|apiece|(?:per|pro|a|each)${SPACE}(?:share|unit|piece|item|person|head|hour|user|seat|ticket|barrel|gallon|ton(?:ne)?|litre|liter|kilo|kg|stück|aktie)|(?:per|pro)${SPACE}(?:day|night|month|year|ounce|metre|meter|mile|kopf|tag|nacht|monat|jahr)|par${SPACE}(?:action|personne|unité|titre)|per${SPACE}?cent|percent(?:age)?|pct|prozent|procent|prosent|pour${SPACE}cent|por${SPACE}cien?to|percento|per${SPACE}cento|(?:prozent|basis)?punkte?n?|(?:basis${SPACE}|percentage${SPACE})?points?|degrees?|grad|met(?:er|re)s?|pts|punten|poeng|puntos?|punti|pontos?|[ap]\\.?m)(?!\\p{L}))`, 'iu');
+// "um 1.50 auf 14.30 Punkte", "at 1.50 to 2.30 percent"
+const valueRange = new RegExp(`^${SPACE}(?:(?:auf|bis|to|à)${SPACE}\\d{1,4}(?:[.,]\\d{1,3})?|(?:and|und)${SPACE}\\d{1,4}[.,]\\d{1,3})|^${SPACE}?[-\\u2010-\\u2015]${SPACE}?\\d{1,4}[.,]\\d{1,3}`, 'iu'), isValue = behind => {
+  const last = behind.replace(valueRange, '');
+  // "14.30 to 3 PM" ends with a time.
+  return noTimeBehind.test(behind) || last !== behind && noTimeBehind.test(last) && !halfBehind.test(last);
+};
+// "7. januar", "15. Februar", "15. 2. 2026" and "06.01. 12 Uhr" go on as a date, "bis 16.30. Danach" is the end of a sentence. "Sie" and "des" are German words too.
 const MONTH_NAMES = [...LOCAL_NAMES.flat(), 'january', 'february', 'march', 'june', 'july', 'october', 'december'].filter(name => !/^(?:sie|des|mar|set|out|mag)$/.test(name)).join('|');
-const monthBehind = new RegExp(`^\\.?${SPACE}?(?:de${SPACE})?(?:${MONTH_NAMES})(?!\\p{L})`, 'iu'), dateBehind = new RegExp(`^\\.${SPACE}?(?:\\d|(?:um|ab|kl|klo|at|om|à|às|alle|o)(?!\\p{L}))`, 'iu');
+const monthBehind = new RegExp(`^(?:\\.?${SPACE}?(?:de${SPACE})?(?:${MONTH_NAMES})(?!\\p{L})|\\.${SPACE}?(?:0?[1-9]|1[0-2])\\.(?!\\d\\d:))`, 'iu'), dateBehind = new RegExp(`^\\.${SPACE}?(?:\\d|(?:um|ab|kl|klo|at|om|à|às|alle|o)(?!\\p{L}))`, 'iu');
+// At the end of a range, 06.01. without anything behind it is a day too, and 16.10. a time: few times end with other minutes than 5 and 10.
+const dayAtEnd = new RegExp(`^(?:\\.(?!\\d)|\\.?,?${SPACE}\\d{1,2}(?:[.:]\\d\\d)?${SPACE}?(?:uhr|uur|h)(?!\\p{L}))`, 'iu');
 // "8 Uhr abends" and "8 heures du soir" are in the second half of the day, and "12 Uhr nachts" is its end.
 const EVENING = `(?:abends|nachmittags|am${SPACE}(?:abend|nachmittag)|du${SPACE}soir|de${SPACE}l['’]après-midi|de${SPACE}la${SPACE}(?:tarde|noche)|da${SPACE}(?:tarde|noite)|di${SPACE}(?:sera|pomeriggio)|della${SPACE}sera|del${SPACE}pomeriggio|['’]s${SPACE}(?:avonds|middags)|om${SPACE}(?:aftenen|eftermiddagen|kvelden|ettermiddagen)|på${SPACE}(?:kvällen|eftermiddagen|kvelden|ettermiddagen)|wieczorem|po${SPACE}południu)`;
 const eveningBehind = new RegExp(`^${SPACE}${EVENING}(?!\\p{L})`, 'iu'), nightBehind = new RegExp(`^${SPACE}(?:nachts|in${SPACE}der${SPACE}nacht|de${SPACE}la${SPACE}(?:nuit|noche)|da${SPACE}noite|di${SPACE}notte|['’]s${SPACE}nachts|om${SPACE}natten|på${SPACE}natten|w${SPACE}nocy)(?!\\p{L})`, 'iu');
@@ -320,7 +328,7 @@ const eveningBehind = new RegExp(`^${SPACE}${EVENING}(?!\\p{L})`, 'iu'), nightBe
 function readLocalTime(rest, inLanguage) {
   const [front, clockWord, atWord, fromWord] = timeWord.exec(rest) ?? [];
   if (front === undefined) return null;
-  const read = from => {
+  const read = (from, first) => {
     const match = localTime.exec(rest.slice(from));
     if (!match || match[1] === '24' && /[1-9]/.test(match[0].slice(2))) return null;
     let [whole, hour, h, afterH, u, afterU, sign, minute = afterH ?? afterU, second, name, afterName, hours] = match;
@@ -328,24 +336,24 @@ function readLocalTime(rest, inLanguage) {
     // 14 Uhr [15. Februar]
     if (afterName && monthBehind.test(behind)) { whole = whole.replace(/.\d\d$/, ''); afterName = undefined; }
     // bis [7. januar], - [06.01. 12 Uhr]
-    else if (whole === hour && monthBehind.test(behind) || sign === '.' && minute > 0 && minute < 13 && !second && !name && !hours && dateBehind.test(behind)) return null;
-    return { end: from + whole.length, hour, time: `${hour}:${minute ?? afterName ?? '00'}${second ? ':' + second : ''}`, named: Boolean(name), hours: Boolean(h || u || hours), dotted: sign === '.', bare: whole === hour, hasMinutes: Boolean(minute) };
+    else if (whole === hour && monthBehind.test(behind) || sign === '.' && minute > 0 && minute < 13 && !second && !name && !hours && (dateBehind.test(behind) || first && first.minutes % 5 === 0 && minute % 5 && dayAtEnd.test(behind))) return null;
+    return { end: from + whole.length, hour, time: `${hour}:${minute ?? afterName ?? '00'}${second ? ':' + second : ''}`, named: Boolean(name), hours: Boolean(h || u || hours), dotted: sign === '.', bare: whole === hour, hasMinutes: Boolean(minute), minutes: Number(minute ?? afterName ?? 0) };
   };
   const first = read(front.length);
   if (!first) return null;
   const [join] = timeJoin.exec(rest.slice(first.end)) ?? [];
-  let second = join === undefined ? null : read(first.end + join.length);
+  let second = join === undefined ? null : read(first.end + join.length, first);
   const isNamed = time => time.named || time.hours, pair = /^dalle$/i.test(fromWord ?? '') && /alle/i.test(join ?? '');
-  if (second && !isNamed(second) && !(second.hasMinutes && !noTimeBehind.test(rest.slice(second.end)) || (clockWord || pair) && !/^\s?[\p{L}%€$£]/u.test(rest.slice(second.end)))) second = null;
+  if (second && !isNamed(second) && !(second.hasMinutes && !isValue(rest.slice(second.end)) || (clockWord || pair) && !/^\s?[\p{L}%€$£]/u.test(rest.slice(second.end)))) second = null;
   const end = second?.end ?? first.end, known = isNamed(first) || second && isNamed(second), half = [eveningBehind, nightBehind].map(pattern => pattern.exec(rest.slice(end))?.[0]), last = second ?? first;
   // "a las 8 de la tarde" needs no other word. At night only the hour 12 moves.
   const isLate = Boolean(half[0]) && last.hour > 0 && last.hour < 12 && !(half[1] && last.hour < 6), isMidnight = Boolean(half[1]) && Number(last.hour) === 12 && !last.hasMinutes;
-  if ((isLate || isMidnight) && (known || clockWord || atWord || fromWord && second)) {
+  if ((isLate || isMidnight) && (known || clockWord || atWord || fromWord && second || last.hasMinutes)) {
     const later = time => time.time.replace(/^\d+/, hour => isMidnight ? 24 : Number(hour) + 12), both = second && isLate && Number(first.hour) < Number(second.hour);
     return { length: end + (half[0] ?? half[1]).length, start: !second || both ? later(first) : first.time, last: second && later(second) };
   }
   if (!known && !clockWord && !(atWord && first.dotted) && !(pair && second)) return null;
-  if (!known && noTimeBehind.test(rest.slice(end))) return null;
+  if (!known && isValue(rest.slice(end))) return null;
   if ((first.hours || !isNamed(first) && second?.hours) && !first.named && !second?.named && !clockWord && !atWord && !fromWord && (/^\s(?:de\s|d['’])/.test(rest.slice(end)) || !inLanguage && first.hour < 13 && !/^0\d/.test(first.hour))) return null;
   return { length: end, start: first.time, last: second?.time };
 }
@@ -366,14 +374,18 @@ const nameBehind = named(`${NAMES}|${PLACE}|${CALLED}`), smallNameBehind = named
 // "+5:30", "+05" and "+10" are offsets too. "+5", "+1230" and "-1130" are only pointed out: no zone has the last two today.
 const shortOffset = new RegExp(`^${SPACE}?(\\+(?:\\d:(?:00|15|30|45)|(?:0\\d|1[0-4])(?!${SPACE}?[\\p{L}%])))(?![\\d:]|[ .-]?\\d)`, 'u');
 const oddOffset = new RegExp(`^${SPACE}?(?:\\+\\d(?!${SPACE}?[\\p{L}%])|\\+(?:\\d|1[0-4]):[0-5]\\d|[+\\u2212-](?:0\\d|1[0-4])[0-5]\\d)(?![\\d:]|[ .-]?\\d)`, 'u');
-// The length of a range from `start`, in minutes of the day, to a time such as "3:30". Without AM or PM it ends at the next
+// The length in minutes of a range from `start`, in seconds of the day, to a time such as "3:30" or "3:30:15". Without AM or PM it ends at the next
 // such time after the start: "2:00 PM – 3:30" and "9:00 – 5:00" are 90 minutes and 8 hours, "22:00 – 06:00" 8 hours.
 // "00:00 – 24:00" is the whole day and "00:00 – 12:00" half of it. `shift` is how many minutes the clocks at the end are ahead.
+// 10:00:30 – 10:00:45 are a quarter of a minute, and 10:00:30 – 10:00 has no length.
 function rangeLength(start, last, half, lastHalf, shift = 0) {
-  const [hours, rest] = [Math.floor(minutesOf(last) / 60), minutesOf(last) % 60], open = !lastHalf && hours > 0 && hours <= 12 && (half || start < 780);
-  const until = (lastHalf && hours <= 12 ? hours % 12 + (lastHalf === 'p' ? 12 : 0) : hours) * 60 + rest, day = open ? 720 : 1440, from = (start + shift + 2880) % 1440;
-  return ((until - from) % day + day) % day || (until === from ? null : day);
+  const [hours, minutes = 0, seconds] = last.split(':').map(Number), open = !lastHalf && hours > 0 && hours <= 12 && (half || start < 780 * 60);
+  const until = ((lastHalf && hours <= 12 ? hours % 12 + (lastHalf === 'p' ? 12 : 0) : hours) * 60 + minutes) * 60 + (seconds ?? 0), day = (open ? 720 : 1440) * 60, from = (start + (shift + 2880) * 60) % 86400;
+  if (until === (seconds === undefined ? from - from % 60 : from)) return null;
+  // Rounded up by less than a millisecond, because 7 / 60 * 60000 is a little less than 7000 and a date drops what is behind the point.
+  return Math.ceil((((until - from) % day + day) % day || day) / 60 * 2 ** 20) / 2 ** 20;
 }
+const secondsOf = ([hour, minute = 0, second = 0]) => (hour * 60 + minute) * 60 + second;
 const minutesOf = time => { const [hour, minute = 0] = time.split(':').map(Number); return hour * 60 + minute; };
 
 // The minutes of an offset such as "-05:00", "+5" or "UTC".
@@ -424,7 +436,7 @@ function readTime(all, end, written, inLanguage) {
     return foreign ? '' : (hours < 0 ? '-0' : '+0') + Math.abs(hours);
   };
   if (local) {
-    if (local.last) minutes = rangeLength(hour * 60 + minute, local.last);
+    if (local.last) minutes = rangeLength(secondsOf([hour, minute, second]), local.last);
     zone = readZone(null, true);
   } else if (!zone) {
     half = readHalf();
@@ -436,9 +448,9 @@ function readTime(all, end, written, inLanguage) {
       // In "2:00 – 3:30 PM" both times are in the afternoon. "9:00 – 5:00 PM" begins in the other half of the day.
       if (lastHalf && !half && hour >= 1 && hour <= 12 && lastHour >= 1 && lastHour <= 12) {
         hour = inHalf(hour, lastHalf);
-        if (hour * 60 + minute > inHalf(lastHour, lastHalf) * 60 + minutesOf(last) % 60) hour = (hour + 12) % 24;
+        if (secondsOf([hour, minute, second]) > secondsOf([inHalf(lastHour, lastHalf), ...last.split(':').slice(1).map(Number)])) hour = (hour + 12) % 24;
       }
-      minutes = rangeLength(hour * 60 + minute, last, half, lastHalf);
+      minutes = rangeLength(secondsOf([hour, minute, second]), last, half, lastHalf);
       zone = readZone(half || lastHalf, true);
     }
   }
@@ -452,7 +464,7 @@ function readTime(all, end, written, inLanguage) {
     end += last[0].length;
     foreign = false;
     const lastHalf = readHalf(), before = end, own = withOffset(readZone(lastHalf, true));
-    if (own ? zone : !foreign || known[1] && all.slice(0, back).endsWith(all.slice(before, end).trim())) minutes = rangeLength(hour * 60 + minute, last[1], half, lastHalf, own ? offsetMinutes(own) - offsetMinutes(zone) : 0);
+    if (own ? zone : !foreign || known[1] && all.slice(0, back).endsWith(all.slice(before, end).trim())) minutes = rangeLength(secondsOf([hour, minute, second]), last[1], half, lastHalf, own ? offsetMinutes(own) - offsetMinutes(zone) : 0);
     else endless = true;
     [zone, foreign] = known;
   }
@@ -460,7 +472,7 @@ function readTime(all, end, written, inLanguage) {
 }
 
 // Reads the dates that findDates() finds, with the time behind them. Each is { index, text, day: '2026-01-31',
-// time: '14:30:00' or null, minutes: the length of a time range or null, instant }. A date with a time and a zone, such as 2026-01-05T14:30:00Z, has its moment as a
+// time: '14:30:00' or null, minutes: the length of a time range or null, with its seconds as a fraction, instant }. A date with a time and a zone, such as 2026-01-05T14:30:00Z, has its moment as a
 // Date in instant.
 // 03/04/2026 is March 4, unless another date in the text, such as 31/12/2026, shows that the day comes first.
 // skipped lists the texts that no calendar has, such as 2026-02-30. unclear is one that can be read both ways, if any.

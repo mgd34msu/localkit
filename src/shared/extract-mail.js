@@ -89,16 +89,18 @@ const spacedBracket = /([^\s([{]*[\p{L}\p{N}"'”)\].,;:])[ \t]+\((?:[^()[\]{}]*
 const codeWord = /^(?:[fsv]?n?printf?|echo|puts|write|writeln|log|die|exit|raise|throw|return|yield|await|if|elif|else|while|for|foreach|switch|case|when|match|until|unless|in|is|and|or|not|typeof|new|assert|defined?)$|[\p{L}\p{N}]_|_[\p{L}\p{N}]|\p{Ll}\p{Lu}/u;
 // At the start of a statement, as in alert ("Hi\nbob@x.com") and fmt.Println (...), these are functions as well. In a "security alert (...)" they are not. Behind
 // result = foo (...) stands the text of a program unless it begins with the name of a network, CORP\nina@corp.com.
-const textFunction = /^(?:[\w$.]+\.)?(?:e?print(?:ln|line)?|alert|confirm|prompt|send|msg|msgbox|toast|warn|debug|trace|fatal|panic|writeline|display|error|info)$/i, statementStart = /(?:^|[\n;{}(,&|!]|=>?)[ \t]*$/, network = /^"[A-Z\d-]{2,15}\\/;
+const textFunction = /^(?:[\w$.]+\.)?(?:e?print(?:ln|line)?|log|write|writeln|puts|alert|confirm|prompt|send|msg|msgbox|toast|warn|debug|trace|fatal|panic|writeline|display|error|info)$/i, statementStart = /(?:^|[\n;{}(,&|!]|=>?)[ \t]*$/, network = /^"[A-Z\d-]{2,15}\\/;
+// These end a part of a sentence too, as in User logged in ("CORP\nina@corp.com"), unless the line begins as a statement: if x in ("NAME\nbob@x.com")
+const plainWord = /^(?:in|is|and|or|not|for|when|until|unless|new)$/, statement = /(?:^|\n)[ \t]*(?:(?:[})][ \t]*)?(?:if|elif|else|for|while|until|unless|when|return|assert|yield)\b[^\n]*|[^\n]*(?:[;{}]|[ \t][:+-]?=[ \t])[^\n]*)?$/;
 const codeBehind = /^"(?:[^"\\\n]|\\.){0,2000}"[ \t]*(?:[+%]|(?:,[^\n]{0,500})?\)[ \t]*(?:;[ \t]*(?:\r?\n|$)|[{+]|\.\w))/;
 // In ("CORP\nina@corp.com") logged in, the bracket is the first sign of its line, and what follows it tells. Alone in its line it goes on from the line
 // above where that ends with a sign such as =.
 const firstBracket = /(?:^|\n)[ \t]*\((?:[^()[\]{}\n]*,)?$/, openEnd = /[=+,([{&|?\\]\s*$/;
-const behindBracket = /^"(?:[^"\\\n]|\\.){0,2000}"(?:,[^()\n]{0,500})?\)(?:[ \t]+(?!(?:if|else)\b)[^\s+%{}=|&?*.;,)#/]|;[ \t]+\p{L}|([.:!?]?)(?=\s|$))/u;
+const behindBracket = /^"(?:[^"\\\n]|\\.){0,2000}"(?:,[^()\n]{0,500})?\)(?:[ \t]+(?!(?:if|else)\b)[^\s+%{}=|&?*.;,)#/]|;[ \t]+\p{L}|([.:!?](?=\s|$)|(?=[ \t]*(?:\r?\n|$))))/u;
 function inSentence(before, text, at) {
   const rest = text.slice(at, at + 2600), spaced = spacedBracket.exec(before), word = spaced?.[1];
   if (word !== undefined) {
-    const front = before.slice(0, spaced.index), isCode = codeWord.test(word) || textFunction.test(word) && statementStart.test(front) || /[\w$\])][ \t]*[:+]?=[ \t]*$/.test(front) && !accountKey.test(front.trimEnd()) && !network.test(rest);
+    const front = before.slice(0, spaced.index), isCode = codeWord.test(word) && !(plainWord.test(word) && network.test(rest) && !statement.test(front)) || textFunction.test(word) && statementStart.test(front) || /[\w$\])][ \t]*[:+]?=[ \t]*$/.test(front) && !accountKey.test(front.trimEnd()) && !network.test(rest);
     return !isCode && !codeBehind.test(rest);
   }
   const first = firstBracket.exec(before), behind = first && !/\n[ \t]*$/.test(text.slice(Math.max(0, at - 80), at)) && behindBracket.exec(rest);

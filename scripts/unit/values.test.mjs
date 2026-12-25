@@ -266,9 +266,9 @@ test('accounts of Windows in brackets and behind the names of log fields keep th
   compare(mails, keys.map((key) => [`${key}"CORP\\nina@corp.com", "CORP\\rob@corp.com"`, 'nina@corp.com', 'rob@corp.com']));
   compare(mails, [
     ['locked ("CORP\\nina@corp.com")', 'nina@corp.com'], ['locked ("CORP\\nina@corp.com"); try again', 'nina@corp.com'], ['locked (domain "CORP\\nina@corp.com")', 'nina@corp.com'], ['users (admin, "CORP\\nina@corp.com", "CORP\\tim@corp.com") left', 'nina@corp.com', 'tim@corp.com'],
-    ['security alert ("CORP\\nina@corp.com")', 'nina@corp.com'], ['status = locked ("CORP\\nina@corp.com")', 'nina@corp.com'], ['user = nina ("Corp\\nina@corp.com")', 'nina@corp.com'], ['He was at example.com ("CORP\\nina@corp.com")', 'nina@corp.com'],
+    ['security alert ("CORP\\nina@corp.com")', 'nina@corp.com'], ['status = locked ("CORP\\nina@corp.com")', 'nina@corp.com'], ['user = nina ("Corp\\nina@corp.com")', 'nina@corp.com'], ['He was at example.com ("CORP\\nina@corp.com")', 'nina@corp.com'], ['User logged in ("CORP\\nina@corp.com")', 'nina@corp.com'], ['status=ok, logged in ("CORP\\nina@corp.com")', 'nina@corp.com'],
     // Strings of programs
-    ...['println ("Hi\\nbob@x.com")', 'fmt.Println ("Hi\\nbob@x.com")', 'alert ("Hi\\nbob@x.com")', 'a = 1; send ("Hi\\nbob@x.com")', 'logger.error ("Hi\\nbob@x.com")', 'result = foo ("Hi\\nbob@x.com")', 'printf ("NAME\\nbob@x.com");', 'print ("NAME\\nbob@x.com")', 'my_log ("NAME\\nbob@x.com")', 'addLine ("NAME\\nbob@x.com")', 'foo ("NAME\\nbob@x.com");', 'foo (a, "NAME\\nbob@x.com");', 'x = ("NAME\\nbob@x.com")', 'if ("NAME\\nbob@x.com" in s)', 'foo("NAME\\nbob@x.com")',
+    ...['println ("Hi\\nbob@x.com")', 'fmt.Println ("Hi\\nbob@x.com")', 'alert ("Hi\\nbob@x.com")', 'a = 1; send ("Hi\\nbob@x.com")', 'logger.error ("Hi\\nbob@x.com")', 'console.log ("Hi\\nbob@x.com")', 'if x in ("NAME\\nbob@x.com")', 'x = y or ("NAME\\nbob@x.com")', 'result = foo ("Hi\\nbob@x.com")', 'printf ("NAME\\nbob@x.com");', 'print ("NAME\\nbob@x.com")', 'my_log ("NAME\\nbob@x.com")', 'addLine ("NAME\\nbob@x.com")', 'foo ("NAME\\nbob@x.com");', 'foo (a, "NAME\\nbob@x.com");', 'x = ("NAME\\nbob@x.com")', 'if ("NAME\\nbob@x.com" in s)', 'foo("NAME\\nbob@x.com")',
       'message="NAME\\nbob@x.com"', 'remember: "NAME\\nbob@x.com"', 'refactor: "NAME\\nbob@x.com"', '{"user":"NAME\\nbob@x.com"}'].map((text) => [text, 'bob@x.com']),
   ]);
   assert.equal(redact('src_user="CORP\\tim@corp.com" locked ("CORP\\nina@corp.com")'), 'src_user="CORP\\[email]" locked ("CORP\\[email]")');
@@ -316,18 +316,35 @@ test('times as they are written in other languages are read behind a date', () =
     ['14:00:00 120', ' von 14 bis 16 Uhr', ' 14–16 Uhr', ' von 14 Uhr bis 16 Uhr', ' kl. 14.00–16.00', ' de 14h à 16h', ' das 14h às 16h', ' dalle 14 alle 16', ' dalle ore 14.00 alle ore 16.00', ' van 14.00 tot 16.00 uur', ' de 14 a 16 h'],
     ['08:00:00', ' 8h', ' à 8 h', ' 08 h'], ['22:00:00 480', ' von 22 Uhr bis 6 Uhr'], ['2026-05-05T12:30:00.000Z', ' um 14.30 Uhr UTC+2', ' à 14h30 +02:00'],
     // Amounts, lengths of time and other numbers
-    ['20:00:00', ' um 8 Uhr abends', ' à 8 heures du soir', ' 8 heures du soir', ' a las 8 de la tarde', ' alle 8 di sera', " om 8 uur 's avonds", ' o godz. 8 wieczorem', ' um 20 Uhr abends'], ['15:00:00', " à 3 heures de l'après-midi", ' um 3 Uhr nachmittags', ' alle 15.00 di pomeriggio'],
+    ['20:00:00', ' um 8 Uhr abends', ' à 8 heures du soir', ' 8 heures du soir', ' a las 8 de la tarde', ' alle 8 di sera', " om 8 uur 's avonds", ' o godz. 8 wieczorem', ' um 20 Uhr abends'], ['15:00:00', " à 3 heures de l'après-midi", ' um 3 Uhr nachmittags', ' alle 15.00 di pomeriggio'], ['20:30:00', ' 8:30 abends', ' à 8:30 du soir'],
     ['20:00:00 120', ' von 8 bis 10 Uhr abends'], ['10:00:00 240', ' von 10 bis 2 Uhr nachmittags'], ['08:00:00', ' um 8 Uhr morgens', ' um 08 Uhr, abends Kino'], ['02:00:00', ' um 2 Uhr nachts'],
     // The next date, a price, a share and a number of people are no part of the time.
-    ['14:00:00', ' 14 Uhr - 06.01. 12 Uhr', ' um 14 Uhr 15. Februar', ' kl. 14 til 7. januar', ' 14 Uhr 20-30 Personen'], ['14:15:00', ' um 14 Uhr 15. Danach Essen', ' 14 Uhr 15, 3 Personen'], ['14:20:00 100', ' 14 Uhr 20 - 16 Uhr', ' 14 Uhr 20-16 Uhr'], ['14:30:00 100', ' von 14.30 Uhr bis 16.10. Danach Essen'],
-    ['', ' at 12.50 per share', ' at 4.25 percent', ' um 3.20 Prozent', ' um 3.20 Punkte', ' um 14 Teilnehmer', ' um 14.30 €', ' um 14.30 Euro teurer', ' alle 14 Tage', ' 14 Personen', ' 14.30', ' um 25 Uhr', ' um 24.30 Uhr', ', 3 h de travail', ' at 2.30 pm', ' à 14h75'],
+    ['14:00:00', ' 14 Uhr - 06.01. 12 Uhr', ' um 14 Uhr 15. Februar', ' kl. 14 til 7. januar', ' 14 Uhr 20-30 Personen', ' 14 Uhr 20/30 Personen', ' 14 Uhr 20+ Personen', ' 14 Uhr - 06.01.', ' 14.00 Uhr - 06.01.', ' 14 Uhr - 06.01 12 Uhr', ' 14 Uhr bis 6. 2. 12 Uhr'], ['14:15:00', ' um 14 Uhr 15. Danach Essen', ' 14 Uhr 15, 3 Personen', ' 14 Uhr 15. 3 Personen'], ['14:20:00 130', ' 14 Uhr 20 bis 16 Uhr 30'], ['14:30:00', ' um 14.30 - 5 Euro Eintritt', ' at 14.30 a day later', ' at 14.30 to 3 PM', ' alle 14.30 per la riunione', ' um 14.30 per Telefon'], ['14:20:00 100', ' 14 Uhr 20 - 16 Uhr', ' 14 Uhr 20-16 Uhr'], ['14:30:00 100', ' von 14.30 Uhr bis 16.10. Danach Essen', ' von 14.30 Uhr bis 16.10.'],
+    ['', ' at 12.50 per share', ' at 12.50 per barrel', ' at 12.50 apiece', ' at 12.50 Swiss francs', ' à 12.50 par action', ' at 4.25 percent', ' at 4.25 basis points', ' um 1.50 bis 2.30 Prozent', ' um 1.50 auf 14.30 Punkte', ' um 3.20 Prozent', ' um 3.20 Punkte', ' um 14 Teilnehmer', ' um 14.30 €', ' um 14.30 Euro teurer', ' alle 14 Tage', ' 14 Personen', ' 14.30', ' um 25 Uhr', ' um 24.30 Uhr', ', 3 h de travail', ' at 2.30 pm', ' à 14h75'],
   ]) for (const time of times) assert.equal(read(time), wanted, time);
   // Lengths of work in a list
   for (const text of ['2026-01-05 8 h', '2026-01-05 7.50 h', '5 Jan 2026 8h']) assert.equal(readDates(text).dates[0].time, null, text);
   for (const time of ['24 Uhr', '12 Uhr nachts']) assert.equal(readDates(`5. Januar 2026 um ${time}`).dates[0].day, '2026-01-06');
   assert.deepEqual(datesToEvents('5. januar 2026 kl. 14 til 7. januar 2026 kl. 12, 5. Januar 2026 um 14 Uhr 15. Februar 2026 um 9 Uhr').events.map(({ start }) => start).sort(), ['2026-01-05T14:00:00', '2026-01-05T14:00:00', '2026-01-07T12:00:00', '2026-02-15T09:00:00']);
+  assert.deepEqual(readDates('5. Januar 2026 14 Uhr 15. 2. 2026').dates.map(({ day, time }) => [day, time]), [['2026-01-05', '14:00:00'], ['2026-02-15', null]]);
   assert.ok(readDates('5. Januar 2026 um 14:30 Uhr MEZ').unzoned);
   assert.deepEqual(datesToEvents('2026-12-31 Treffen am 5. Januar 2026 um 14.30 Uhr, 6 janvier 2026 à 14h30, 7. Januar 2026 um 14 Uhr').events.map(({ start }) => start), ['2026-01-05T14:30:00', '2026-01-06T14:30:00', '2026-01-07T14:00:00', '2026-12-31T09:00:00']);
+});
+
+test('a time range ends at the second that is given', () => {
+  const ends = (text) => datesToEvents(text).events.map(({ end }) => end.toISOString?.() ?? end).join();
+  for (const [text, end] of [
+    ['2026-01-05 10:30:15 - 11:30:45', '2026-01-05T11:30:45'], ['2026-01-05 09:00:30 – 17:00:00', '2026-01-05T17:00:00'], ['2026-01-05 10:00:00 - 10:00:30', '2026-01-05T10:00:30'], ['2026-01-05 10:00:00 UTC - 11:30:20 UTC', '2026-01-05T11:30:20.000Z'],
+    ['2026-01-05 10:30:15 - 11:30', '2026-01-05T11:30:00'], ['2026-01-05 23:59:50 - 00:00:10', '2026-01-06T00:00:10'], ['2026-01-05 00:00:00 - 24:00:00', '2026-01-06T00:00:00'], ['5. Januar 2026 von 14.30.15 bis 15.30.45 Uhr', '2026-01-05T15:30:45'],
+    ['January 5, 2026 9:15:30 AM - 10:00:00 AM', '2026-01-05T10:00:00'], ['January 5, 2026 1:59:50 – 2:00:10 PM', '2026-01-05T14:00:10'], ['2026-01-05 10:00:30 UTC - 11:30:20 -05:00', '2026-01-05T16:30:20.000Z'],
+    // A range without a length lasts an hour as before.
+    ['2026-01-05 10:00:30 - 10:00:30', '2026-01-05T11:00:30'], ['2026-01-05 10:00:30 - 10:00', '2026-01-05T11:00:30'],
+  ]) assert.equal(ends(text), end, text);
+  // Every length is whole seconds in the calendar file.
+  for (let second = 1; second < 3600; second++) {
+    const time = `10:${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')}`;
+    assert.equal(ends(`2026-01-05 10:00:00 - ${time}`), `2026-01-05T${time}`);
+  }
 });
 
 test('names in program code behind the number of a line or a word are no IP addresses', () => {
@@ -365,7 +382,7 @@ test('an account behind another text in quotation marks or in brackets at the st
     ...['event="logon" "CORP\\nina@corp.com"', 'msg="login" "CORP\\nina@corp.com"', 'status: "ok" "CORP\\nina@corp.com"', 'level="info"\n"CORP\\nina@corp.com"', '"status": "ok" "CORP\\nina@corp.com"', '("CORP\\nina@corp.com") logged in', 'Members:\n("CORP\\nina@corp.com")', '("CORP\\nina@corp.com") is offline', '("CORP\\nina@corp.com"); try again'].map((text) => [text, 'nina@corp.com']),
     ['event="a" "b" "CORP\\nina@corp.com" "CORP\\tim@corp.com"', 'nina@corp.com', 'tim@corp.com'], ['  ("CORP\\nina@corp.com", "CORP\\tim@corp.com") left', 'nina@corp.com', 'tim@corp.com'],
     // Strings of programs
-    ...['const char *s = "a"\n  "NAME\\nbob@x.com"\n  "c";', 's = ("a"\n  "NAME\\nbob@x.com")', 'f(msg="a" "NAME\\nbob@x.com")', '{"k": "a" "NAME\\nbob@x.com"}', '$x = "a" . "NAME\\nbob@x.com";', 'x =\n  ("NAME\\nbob@x.com")', 'x = [\n  ("NAME\\nbob@x.com"),\n]', '(\n  "NAME\\nbob@x.com"\n)', '("NAME\\nbob@x.com" + x)', '("NAME\\nbob@x.com").strip()', 'f\n("NAME\\nbob@x.com");'].map((text) => [text, 'bob@x.com']),
+    ...['const char *s = "a"\n  "NAME\\nbob@x.com"\n  "c";', 's = ("a"\n  "NAME\\nbob@x.com")', 'f(msg="a" "NAME\\nbob@x.com")', '{"k": "a" "NAME\\nbob@x.com"}', '$x = "a" . "NAME\\nbob@x.com";', 'x =\n  ("NAME\\nbob@x.com")', 'x = [\n  ("NAME\\nbob@x.com"),\n]', '(\n  "NAME\\nbob@x.com"\n)', '("NAME\\nbob@x.com" + x)', '("NAME\\nbob@x.com").strip()', '("NAME\\nbob@x.com") + x', '("NAME\\nbob@x.com") if x else y', 'f\n("NAME\\nbob@x.com");'].map((text) => [text, 'bob@x.com']),
   ]);
   assert.equal(redact('event="logon" "CORP\\nina@corp.com"\n("CORP\\tim@corp.com") logged in'), 'event="logon" "CORP\\[email]"\n("CORP\\[email]") logged in');
 });

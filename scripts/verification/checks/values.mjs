@@ -106,6 +106,20 @@ export const checks = [
     const [file] = await Promise.all([page.waitForEvent('download'), page.locator('[data-action="ics-export"]').click()]);
     assert.deepEqual((await readFile(await file.path(), 'utf8')).split('\r\n').filter((line) => /^DT(?:START|END)/.test(line)), ['DTSTART:20260105T143000', 'DTEND:20260105T153000', 'DTSTART:20260106T143000', 'DTEND:20260106T153000', 'DTSTART:20260107T140000', 'DTEND:20260107T160000', 'DTSTART:20261231T090000', 'DTEND:20261231T100000']);
   }),
+  check('text-cleaner', 'the calendar button ends a time range at its second, and leaves the next date and prices out of a time', async (run, { page }) => {
+    const times = async (input) => {
+      await run({ input });
+      const [file] = await Promise.all([page.waitForEvent('download'), page.locator('[data-action="ics-export"]').click()]);
+      return (await readFile(await file.path(), 'utf8')).split('\r\n').filter((line) => /^DT(?:START|END)/.test(line)).map((line) => line.split(':')[1]);
+    };
+    assert.deepEqual(await times('Meeting 2026-01-05 10:30:15 - 11:30:45'), ['20260105T103015', '20260105T113045']);
+    assert.deepEqual(await times('Meeting 2026-01-05 10:00:00 - 10:00:07'), ['20260105T100000', '20260105T100007']);
+    assert.deepEqual(await times('05.01.2026 14 Uhr - 06.01.'), ['20260105T140000', '20260105T150000']);
+    assert.deepEqual(await times('Oil closed on January 5, 2026 at 12.50 per barrel'), ['20260105T090000', '20260105T100000']);
+  }),
+  check('extract-emails', 'keeps the first letter of an account behind words such as logged in, and reads console.log (...) as a program', async (run) => {
+    assert.equal(await run({ input: 'User logged in ("CORP\\nina@corp.com")\nconsole.log ("Hi\\nbob@x.com")\n("Hi\\ntim@x.com") + x' }), 'nina@corp.com\nbob@x.com\ntim@x.com');
+  }),
   check('extract-ips', 'leaves names in program code behind the number of a line', async (run, session) => {
     assert.deepEqual((await session.runTool('extract-ips', { input: 'grep a.rb:12:DB::add(x) at 5:DB::add Bad:DB::add\nfrom 2001:db8::1 and 10.0.0.1.443' })).table, [['2001:db8::1', '1'], ['10.0.0.1', '1']]);
   }),
