@@ -16,6 +16,7 @@
 .drop-below { box-shadow: 0 4px 0 var(--accent); }
 .playlist { display: grid; gap: 6px; margin: 10px 0; padding: 0; list-style: none; }
 .playlist button { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+[data-output] > .download-link { overflow-wrap: anywhere; }
 .serial-log, .terminal-out { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; min-height: 120px; max-height: 260px; overflow: auto; white-space: pre-wrap; font-family: var(--mono); font-size: .85rem; }
 .level-pad { display: block; margin: 0 auto; touch-action: none; }
 .flashcard { width: 100%; color: inherit; border: 1px solid var(--border); border-radius: 12px; background: var(--lift); min-height: 140px; display: grid; place-items: center; font-size: 1.4rem; padding: 20px; margin: 12px 0; cursor: pointer; text-align: center; }

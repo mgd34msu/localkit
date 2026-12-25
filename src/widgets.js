@@ -1504,22 +1504,29 @@ function mountNoiseMixer(host) {
   });
   return stop;
 }
+const COPY_CSS = '<div class="widget-controls"><button class="button secondary-button" data-copy>Copy CSS</button></div>';
+// The button [data-copy] copies the code shown below it.
+function wireCopy(host) {
+  host.querySelector('[data-copy]').addEventListener('click', () => copyAndSay(host.querySelector('[data-output]').textContent, text => { host.querySelector('[role=status]').textContent = text; }));
+}
 function mountEasingEditor(host) {
-  host.innerHTML = `<div class="widget-panel"><canvas width="560" height="320" style="width:100%;max-width:560px;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><div class="widget-controls"><label>Preset <select data-preset><option value="custom">Custom</option><option value="0.25,0.1,0.25,1" selected>ease</option><option value="0,0,1,1">linear</option><option value="0.42,0,1,1">ease-in</option><option value="0,0,0.58,1">ease-out</option><option value="0.42,0,0.58,1">ease-in-out</option></select></label><button class="button secondary-button" data-copy>Copy cubic-bezier</button></div><pre class="text-output" data-output></pre><p role="status">Drag the two handles.</p></div>`;
+  host.innerHTML = `<div class="widget-panel"><canvas width="560" height="320" style="width:100%;max-width:560px;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none" role="img" aria-label="Easing curve with its two handles"></canvas><div class="widget-controls">${['First handle x', 'First handle y', 'Second handle x', 'Second handle y'].map((name, i) => `<label>${name} <input type="number" data-value="${i}" min="0" max="1" step="0.01"></label>`).join('')}</div><div class="widget-controls"><label>Preset <select data-preset><option value="custom">Custom</option><option value="0.25,0.1,0.25,1" selected>ease</option><option value="0,0,1,1">linear</option><option value="0.42,0,1,1">ease-in</option><option value="0,0,0.58,1">ease-out</option><option value="0.42,0,0.58,1">ease-in-out</option></select></label><button class="button secondary-button" data-copy>Copy cubic-bezier</button></div><pre class="text-output" data-output></pre><p role="status">Drag the two handles or type their positions.</p></div>`;
   const canvas = host.querySelector('canvas');
   const ctx = canvas.getContext('2d');
   const output = host.querySelector('[data-output]');
   const status = host.querySelector('[role=status]');
   const preset = host.querySelector('[data-preset]');
+  const hint = status.textContent, fields = [...host.querySelectorAll('[data-value]')];
   let points = [];
+  const place = (value, i) => i % 2 ? 280 - value * 240 : 40 + value * 480;
   const usePreset = () => {
     if (preset.value === 'custom') return;
-    const [a, b, c, d] = preset.value.split(',').map(Number);
-    points = [40 + a * 480, 280 - b * 240, 40 + c * 480, 280 - d * 240];
+    points = preset.value.split(',').map(place);
   };
   const coords = () => [[40, 280], [points[0], points[1]], [points[2], points[3]], [520, 40]];
   const values = () => [((points[0] - 40) / 480).toFixed(2), ((280 - points[1]) / 240).toFixed(2), ((points[2] - 40) / 480).toFixed(2), ((280 - points[3]) / 240).toFixed(2)];
-  const draw = () => {
+  // `typed` is the field that is being typed in. It keeps its text.
+  const draw = typed => {
     ctx.fillStyle = '#1a1d1c'; ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.strokeStyle = 'rgba(255,255,255,.14)'; ctx.lineWidth = 1;
     for (let x = 40; x <= 520; x += 48) { ctx.beginPath(); ctx.moveTo(x, 40); ctx.lineTo(x, 280); ctx.stroke(); }
@@ -1536,6 +1543,7 @@ function mountEasingEditor(host) {
       ctx.beginPath(); ctx.arc(point[0], point[1], 4, 0, Math.PI * 2); ctx.fill();
     }
     output.textContent = 'cubic-bezier(' + values().join(', ') + ')';
+    fields.forEach((field, i) => { if (field !== typed) field.value = values()[i]; });
   };
   let dragging = null;
   const canvasPoint = event => {
@@ -1560,9 +1568,19 @@ function mountEasingEditor(host) {
   });
   for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, () => { dragging = null; });
   preset.addEventListener('change', () => { usePreset(); draw(); });
-  host.querySelector('[data-copy]').addEventListener('click', async () => {
-    await copyAndSay(output.textContent, text => { status.textContent = text; });
+  fields.forEach((field, i) => {
+    field.addEventListener('input', () => {
+      if (!field.value) return;
+      points[i] = place(Math.min(1, Math.max(0, Number(field.value))), i);
+      preset.value = 'custom';
+      draw(field);
+    });
+    field.addEventListener('change', () => {
+      status.textContent = Number(field.value) < 0 || Number(field.value) > 1 ? 'The handles stay between 0 and 1.' : hint;
+      field.value = values()[i];
+    });
   });
+  wireCopy(host);
   usePreset();
   draw();
   return () => {};
@@ -1605,7 +1623,7 @@ function mountFlexPlayground(host) {
     <label>Boxes <input type="range" data-boxes min="1" max="12" value="5"></label></div>
     <div data-stage style="display:flex;background:#141716;border-radius:8px;padding:10px;min-height:130px;overflow:auto"></div>
     <p data-hint></p>
-    <pre class="text-output" data-output></pre></div>`;
+    ${COPY_CSS}<pre class="text-output" data-output></pre><p role="status"></p></div>`;
   const query = selector => host.querySelector(selector);
   const render = () => {
     const values = { direction: query('[data-direction]').value, wrap: query('[data-wrap]').value, justify: query('[data-justify]').value, align: query('[data-align]').value, gap: query('[data-gap]').value + 'px' };
@@ -1615,8 +1633,10 @@ function mountFlexPlayground(host) {
     Object.assign(stage.style, { flexDirection: values.direction, flexWrap: values.wrap, justifyContent: values.justify, alignItems: values.align, gap: values.gap, height: values.direction.startsWith('column') ? '420px' : '' });
     query('[data-hint]').textContent = values.wrap === 'nowrap' && count > 3 ? 'Without wrapping, the boxes shrink until they fill the container, so Justify has no free space to share out. Choose wrap or fewer boxes to see it.' : '';
     query('[data-output]').textContent = `.container {\n  display: flex;\n  flex-direction: ${values.direction};\n  flex-wrap: ${values.wrap};\n  justify-content: ${values.justify};\n  align-items: ${values.align};\n  gap: ${values.gap};\n}`;
+    query('[role=status]').textContent = '';
   };
   host.querySelectorAll('input, select').forEach(input => input.addEventListener('input', render));
+  wireCopy(host);
   render();
   return () => {};
 }
@@ -1626,7 +1646,7 @@ function mountGridPlayground(host) {
     <label>Gap <input type="range" data-gap min="0" max="32" value="8"></label>
     <label>Row min <input type="range" data-row min="30" max="140" value="64"></label></div>
     <div data-stage style="display:grid;background:#141716;border-radius:8px;padding:10px">${[1, 2, 3, 4, 5, 6].map(n => `<div style="background:#6268d4;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;border-radius:8px">${n}</div>`).join('')}</div>
-    <pre class="text-output" data-output></pre></div>`;
+    ${COPY_CSS}<pre class="text-output" data-output></pre><p role="status"></p></div>`;
   const query = selector => host.querySelector(selector);
   const render = () => {
     const columns = query('[data-columns]').value, gap = query('[data-gap]').value, row = query('[data-row]').value;
@@ -1635,8 +1655,10 @@ function mountGridPlayground(host) {
     stage.style.gap = gap + 'px';
     stage.style.gridAutoRows = row + 'px';
     query('[data-output]').textContent = `.container {\n  display: grid;\n  grid-template-columns: repeat(${columns}, 1fr);\n  gap: ${gap}px;\n  grid-auto-rows: ${row}px;\n}`;
+    query('[role=status]').textContent = '';
   };
   host.querySelectorAll('input').forEach(input => input.addEventListener('input', render));
+  wireCopy(host);
   render();
   return () => {};
 }
@@ -3179,6 +3201,7 @@ function mountCalendarPlanner(host) {
       const { day } = button.dataset;
       button.classList.toggle('today', day === today);
       button.classList.toggle('has-note', Boolean(notes[day]));
+      if (notes[day]) button.setAttribute('aria-label', `${button.textContent}, has a note`); else button.removeAttribute('aria-label');
       button.classList.toggle('selected', day === selected);
       button.setAttribute('aria-pressed', day === selected);
       if (day === today) button.setAttribute('aria-current', 'date'); else button.removeAttribute('aria-current');
@@ -3470,6 +3493,16 @@ function mountGifEditor(host) {
   const status = host.querySelector('[role=status]');
   const playButton = host.querySelector('[data-playpause]');
   let frames = [], playing = false, playIndex = 0, playTimer = null;
+  // On a narrow page the animation comes before the panels, so that it is in view together with its Play button. Without
+  // frames the panels come first, because Open GIF is there. The elements themselves are moved, so Tab goes the same way.
+  const narrow = matchMedia('(max-width: 900px)'), options = host.querySelector('.gif-options'), animation = host.querySelector('.gif-main-col');
+  const arrange = () => {
+    const first = narrow.matches && frames.length ? animation : options, { activeElement } = document;
+    if (!first.previousElementSibling) return;
+    first.parentElement.prepend(first);
+    if (first.contains(activeElement)) activeElement.focus({ preventScroll: true });
+  };
+  narrow.addEventListener('change', arrange);
   let round = 0; // how often the animation has started again
   let typing = false; // whether the number of repetitions is being typed, so that half a number does not end the animation
   let controller = new AbortController();
@@ -3605,6 +3638,7 @@ function mountGifEditor(host) {
       if (!frames.length) { stopPlay(); pctx.clearRect(0, 0, preview.width, preview.height); }
       renderFilmstrip(`[data-delete="${Math.min(i, frames.length - 1)}"]`); drawFrame(0); summary();
     }));
+    arrange();
     if (focus) (filmstrip.querySelector(focus) || host.querySelector('[data-upload-gif]')).focus({ preventScroll: true });
     summary();
     autosave.schedule();
@@ -3815,5 +3849,5 @@ function mountGifEditor(host) {
     else if (act === 'playpause') host.querySelector('[data-playpause]')?.click();
   });
   autosave.restore();
-  return () => { autosave.close(); gifs++; stopPlay(); controller.abort(); links.clear(); };
+  return () => { narrow.removeEventListener('change', arrange); autosave.close(); gifs++; stopPlay(); controller.abort(); links.clear(); };
 }
