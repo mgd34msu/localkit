@@ -1,11 +1,12 @@
-import { text, field, files, number, choice, color, toggle, tool, download, pretty, parseList, precision, lines, asHex, fromHex, bytesOf, requireFile } from './schema.js';
-import { comparableNumbers, decimalMarks, decimalNote, exactNumber, ExactNumber, extent, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, stringifyJSON, sumNumbers, tidyNumber, withMarks, withPoint } from '../shared/numbers.js';
+import { text, field, files, number, choice, color, toggle, tool, download, pretty, precision, lines, asHex, fromHex, bytesOf, requireFile } from './schema.js';
+import { comparableNumbers, decimalMarks, decimalNote, exactNumber, ExactNumber, extent, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, readNumberList, stringifyJSON, sumNumbers, tidyNumber, withMarks, withPoint } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
 import { linePoints, strokeLine } from '../shared/chart-line.js';
 import { withFileText } from '../shared/decode.js';
 import { evenLineEnds, namedSeparator } from '../shared/delimited.js';
 import { uniqueNames } from '../shared/file-names.js';
 import { fileName, isKeyword, words } from '../shared/words.js';
+import { emptyObject, objectFrom, packOrder } from '../shared/key-order.js';
 import { workerProblem } from '../shared/loading.js';
 import { sortedIndexes } from '../shared/tables.js';
 
@@ -48,18 +49,27 @@ function sortKeys(data) {
 tools['json-sort-keys'] = json('Sort object keys recursively.', data => jsonOutput(sortKeys(data)));
 tools['json-diff'] = tool('Compare two JSON documents while ignoring whitespace and object key order.', [
   text('before', 'Original JSON'), text('after', 'Changed JSON'),
-], async ({ before, after }, { signal } = {}) => {
+], async ({ before: first, after: second }, { signal } = {}) => {
   function normalized(source, label) {
-    try { return pretty(sortKeys(readJSON(source, { exact: true }))); }
+    try { return pretty(sortKeys(readJSON(source, { exact: true }))).split('\n'); }
     catch (error) { throw new Error(label + ': ' + error.message); }
   }
-  const original = normalized(before, 'Original JSON');
-  const changed = normalized(after, 'Changed JSON');
+  const original = normalized(first, 'Original JSON');
+  const changed = normalized(second, 'Changed JSON');
   await needCompare();
-  const { parts, stats, note } = await compareTexts(original, changed, { signal });
+  // The comma after an entry is there only when another one follows, so it is no change.
+  const plain = lines => lines.map(line => line.replace(/,$/, '')).join('\n');
+  const { parts, stats, note } = await compareTexts(plain(original), plain(changed), { signal });
+  let before = 0, after = 0;
+  for (const part of parts) {
+    const shown = part.removed ? original.slice(before, before + part.count) : changed.slice(after, after + part.count);
+    part.value = shown.join('\n') + (part.value.endsWith('\n') ? '\n' : '');
+    if (!part.added) before += part.count;
+    if (!part.removed) after += part.count;
+  }
   return { diff: parts, stats, ...note && { note } };
 }, { live: true });
-function flat(data, prefix = null, output = Object.create(null)) {
+function flat(data, prefix = null, output = emptyObject()) {
   if (isNested(data) && Object.keys(data).length) {
     for (const [key, value] of Object.entries(data)) flat(value, prefix === null ? key : prefix + '.' + key, output);
   } else {
@@ -73,7 +83,8 @@ function flat(data, prefix = null, output = Object.create(null)) {
 function withLists(node) {
   if (!(node instanceof Map)) return node;
   const list = !node.object && [...node.keys()].every(key => /^(0|[1-9]\d{0,5})$/.test(key));
-  const output = list ? [] : Object.create(null);
+  if (!list) return objectFrom([...node].map(([key, value]) => [key, withLists(value)]));
+  const output = [];
   for (const [key, value] of node) output[key] = withLists(value);
   return output;
 }
@@ -105,9 +116,7 @@ tools['json-unflatten'] = json('Rebuild nested objects and arrays from dotted ke
     for (const part of parts) container = openPath(container, part, key);
     addPath(container, last, value, key);
   }
-  const output = Object.create(null);
-  for (const [key, value] of root) output[key] = withLists(value);
-  return jsonOutput(output);
+  return jsonOutput(objectFrom([...root].map(([key, value]) => [key, withLists(value)])));
 });
 tools['json-escape'] = tool('Escape quotes, line breaks and backslashes to make text a JSON string.', [text()], ({ input }) => JSON.stringify(input), { live: true });
 tools['json-unescape'] = tool('Remove the backslash escapes from a quoted JSON string and show plain text.', [text()], ({ input }) => {
@@ -147,18 +156,18 @@ function pathWorker(request, signal, onProgress) {
   });
 }
 async function jsonPath(source, input, signal) {
-  const { data: value, path } = comparableNumbers(source, typedPath(input));
-  const { paths } = await pathWorker({ value, path }, signal);
+  const { data, path } = comparableNumbers(source, typedPath(input)), { data: value, orders } = packOrder(data);
+  const { paths } = await pathWorker({ value, orders, path }, signal);
   return paths.map(keys => keys.reduce((item, key) => item[key], source));
 }
 // The indexes of the records in which the query finds something. $[?@.score > 8] tests the record itself, or each item
 // of a record that is a list. All other queries start inside the record.
 async function matchingRecords(records, input, signal, onProgress) {
-  const { data, path } = comparableNumbers(records, typedPath(input));
+  const { data, path } = comparableNumbers(records, typedPath(input)), packed = packOrder(data);
   const filter = /^\$\s*\[\s*\?/.test(path);
   // The worker puts each record into an object as `record`, so $ inside the filter has to point there.
   const filterPath = filter ? '$' + path.slice(1).replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\$/g, token => token === '$' ? '$.record' : token) : '';
-  return (await pathWorker({ records: data, path, filterPath }, signal, onProgress)).kept;
+  return (await pathWorker({ records: packed.data, orders: packed.orders, path, filterPath }, signal, onProgress)).kept;
 }
 tools['json-path'] = json('Query JSON with indexes, wildcards, recursive selections and filters.', async (data, { path }, signal) =>
   jsonOutput(await jsonPath(data, path, signal)), [field('path', 'JSONPath', '$')]);
@@ -245,7 +254,7 @@ function csvResult(table, format = ',', more = {}) {
 const uniqueHeaders = headers => new Set(headers).size === headers.length;
 function rowObjects({ headers, rows }) {
   if (!uniqueHeaders(headers)) throw new Error('Column names must be unique.');
-  return rows.map(row => Object.fromEntries(headers.map((key, i) => [key, row[i] ?? ''])));
+  return rows.map(row => objectFrom(headers.map((key, i) => [key, row[i] ?? ''])));
 }
 // A column by its name as typed, or as shown, without the spaces around it.
 function columnIndex(headers, name) {
@@ -338,7 +347,13 @@ const textTable = ({ headers, rows }) => ({ headers, rows: rows.map(row => row.m
 tools['tsv-to-csv'] = csvTool('Convert tab-separated text to CSV.', table => csvResult(table), [], { forced: '\t' });
 tools['csv-to-tsv'] = csvTool('Convert CSV to tab-separated text.', table => csvResult(table, '\t'), [], { forced: ',' });
 tools['csv-delimiter-converter'] = csvTool('Change the delimiter without altering cell values.', (table, values) => csvResult(table, delimiter(values.target)), [choice('target', 'Output delimiter', delimiters.slice(1))]);
-tools['csv-chart'] = csvTool('Draw a CSV column as a bar, line, scatter or pie chart, or as a histogram.', (table, { column, label, mode }) => {
+const pictureFile = async (canvas, name) => download(name, await imageBlob(canvas), 'image/png');
+async function chartResult(chart, notes) {
+  // Outside a page, as in the unit tests, there is nothing to draw on.
+  const picture = typeof document === 'undefined' ? null : await (await import('../shared/result-chart.js')).chartPicture(chart);
+  return { chart, files: picture ? [download('chart.png', picture, 'image/png')] : [], note: notes.join(' ') || undefined };
+}
+tools['csv-chart'] = csvTool('Draw a CSV column as a bar, line, scatter or pie chart, or as a histogram.', async (table, { column, label, mode }) => {
   const index = column ? columnIndex(table.headers, column) : table.headers.findIndex((_, i) => columnNumbers(table, i).some(value => value !== null));
   if (index < 0) throw new Error(column ? `Column "${column}" is not in the headers (${table.headers.join(', ')}).` : 'The table has no numeric column.');
   const labelIndex = label ? columnIndex(table.headers, label) : 0;
@@ -355,14 +370,14 @@ tools['csv-chart'] = csvTool('Draw a CSV column as a bar, line, scatter or pie c
     const width = (range[1] - range[0]) / 10 || 1;
     const bins = Array.from({ length: 10 }, (_, i) => [String(precision(range[0] + i * width)), 0]);
     for (const [, value] of points) bins[Math.min(9, Math.floor((value - range[0]) / width))][1]++;
-    return { chart: { mode: 'Bar', points: bins, label: table.headers[index] }, note: notes.join(' ') || undefined };
+    return chartResult({ mode: 'Bar', points: bins, label: table.headers[index] }, notes);
   }
   if (mode === 'Pie') {
     const hidden = points.filter(([, value]) => value <= 0).length;
     if (hidden) notes.push(`${hidden} ${hidden === 1 ? 'value' : 'values'} of zero or less cannot be shown in a pie.`);
     if (points.length > 12) notes.push(`The pie shows all ${points.length} rows, the legend only the first 12.`);
   }
-  return { chart: { mode, points, label: table.headers[index] }, note: notes.join(' ') || undefined };
+  return chartResult({ mode, points, label: table.headers[index] }, notes);
 }, [field('column', 'Numeric column (optional)'), field('label', 'Label column (optional)'), choice('mode', 'Chart type', ['Bar', 'Line', 'Scatter', 'Histogram', 'Pie'])], { extra: 'ignore' });
 
 const sqlFields = [field('table', 'Table name', 'records')];
@@ -400,7 +415,7 @@ function mockRecords(count, fields) {
   return Array.from({ length: count }, (_, i) => {
     const name = mockNames[i % mockNames.length];
     const generators = { id: i + 1, name, email: name.toLowerCase().replaceAll(' ', '.') + (i + 1) + '@example.test', active: i % 3 !== 0, number: i * 7 % 101, date: new Date(Date.UTC(2025, 0, i + 1)).toISOString().slice(0, 10) };
-    return Object.fromEntries(columns.map(key => [key, Object.hasOwn(generators, key.toLowerCase()) ? generators[key.toLowerCase()] : `${key} ${i + 1}`]));
+    return objectFrom(columns.map(key => [key, Object.hasOwn(generators, key.toLowerCase()) ? generators[key.toLowerCase()] : `${key} ${i + 1}`]));
   });
 }
 for (const [id, about] of Object.entries({
@@ -442,13 +457,13 @@ for (const [id, about] of Object.entries({
   'percentile-calculator': 'Find the value at a chosen percentile, such as the 90th, in a list of numbers.',
 })) {
   tools[id] = tool(about, [text('input', 'Numbers', '', '8, 12, 21, 24, 40'), ...(id === 'percentile-calculator' ? [number('percent', 'Percentile', 90, { min: 0, max: 100, step: 'any' })] : [])], ({ input, percent }) => {
-    const list = parseList(input, { long: true });
+    const { numbers: list, note } = readNumberList(input, { long: true });
     const { sum, mean, squared, sorted, percentile } = statistics(list);
     const stats = id === 'percentile-calculator' ? { Percentile: percent, Value: percentile(percent) } : {
       Count: list.length, Sum: sum, Mean: mean, Median: percentile(50), Minimum: sorted[0], Maximum: sorted.at(-1),
       'Population SD': Math.sqrt(squared / list.length), 'Sample SD': list.length > 1 ? Math.sqrt(squared / (list.length - 1)) : '—',
     };
-    return { stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, tidyNumber(value)])) };
+    return { stats: Object.fromEntries(Object.entries(stats).map(([key, value]) => [key, tidyNumber(value)])), note };
   });
 }
 
@@ -497,8 +512,8 @@ tools['csv-pivot'] = csvTool('Pivot a table: group rows by one column and aggreg
 }, [field('group', 'Group column', 'Name'), field('pivot', 'Pivot column (optional)'), field('value', 'Value column', 'Score'), choice('aggregate', 'Aggregate', ['Sum', 'Count', 'Average', 'Min', 'Max'])], { extra: 'ignore' });
 
 tools['csv-transpose'] = csvTool('Swap the rows and the columns of a CSV table.', table => {
-  const rows = table.headers.map((header, column) => [header, ...table.rows.map(row => row[column] ?? '')]);
-  return csvResult({ Papa: table.Papa, headers: [table.headers[0] || 'Field', ...table.rows.map((_, i) => 'Row ' + (i + 1))], rows, marks: table.marks }, table.format, { stats: { 'New rows': rows.length, 'New columns': table.rows.length + 1 } });
+  const [headers = [], ...rows] = table.headers.map((header, column) => [header, ...table.rows.map(row => row[column] ?? '')]);
+  return csvResult({ Papa: table.Papa, headers, rows, marks: table.marks }, table.format, { stats: { 'New rows': rows.length, 'New columns': table.rows.length + 1 } });
 }, [], { extra: 'refuse' });
 tools['csv-unpivot'] = csvTool('Unpivot value columns into variable and value pairs (melt).', (table, { keep }) => {
   const keepNames = keep.split(',').map(value => value.trim()).filter(Boolean);
@@ -795,7 +810,7 @@ tools['parquet-viewer'] = tool('Preview a Parquet file as a table and export CSV
     if (value instanceof Uint8Array) return '0x' + asHex(value);
     if (!value || typeof value !== 'object' || value instanceof Date || value instanceof ExactNumber) return value;
     if (value instanceof Map) return new Map([...value].map(entry => entry.map(show)));
-    return Array.isArray(value) ? value.map(show) : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, show(item)]));
+    return Array.isArray(value) ? value.map(show) : objectFrom(Object.entries(value).map(([key, item]) => [key, show(item)]));
   };
   const cells = columns.map(({ values }) => values.map(value => {
     const shown = show(value);
@@ -906,8 +921,10 @@ tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or fl
   ctx.strokeStyle = 'rgba(255,255,255,.12)';
   for (let x = 0; x <= canvas.width; x += 76) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke(); }
   for (let y = 0; y <= canvas.height; y += 55) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke(); }
-  const spanLon = (maxLon - minLon) || 0.01, spanLat = (maxLat - minLat) || 0.01;
-  const project = ([lon, lat]) => [30 + (lon - minLon) / spanLon * (canvas.width - 60), canvas.height - 30 - (lat - minLat) / spanLat * (canvas.height - 60)];
+  // One scale for both directions. Towards the poles, a degree of longitude is shorter than one of latitude.
+  const midLon = (minLon + maxLon) / 2, midLat = (minLat + maxLat) / 2, narrower = Math.max(0.01, Math.cos(Math.min(90, Math.abs(midLat)) * Math.PI / 180));
+  const scale = Math.min((canvas.width - 60) / ((maxLon - minLon) * narrower || 1e-9), (canvas.height - 60) / (maxLat - minLat || 1e-9));
+  const project = ([lon, lat]) => [canvas.width / 2 + (lon - midLon) * narrower * scale, canvas.height / 2 - (lat - midLat) * scale];
   const trace = line => line.forEach((point, index) => { const [x, y] = project(point); index ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
   const drawLine = line => { ctx.beginPath(); trace(line); ctx.stroke(); };
   // The rings after the first are holes and stay empty.
@@ -925,12 +942,15 @@ tools['geojson-studio'] = tool('Plot GeoJSON offline, simplify geometries, or fl
   };
   for (const feature of features) drawGeometry(feature.type === 'Feature' ? feature.geometry : feature);
   ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.font = '12px sans-serif';
-  ctx.fillText(`${minLat.toFixed(4)}, ${minLon.toFixed(4)}`, 30, canvas.height - 10);
-  ctx.fillText(`${maxLat.toFixed(4)}, ${maxLon.toFixed(4)}`, canvas.width - 190, 22);
-  return { canvas, stats: { Features: features.length, Coordinates: coordinates.length, 'Bounds': `${minLat.toFixed(4)},${minLon.toFixed(4)} to ${maxLat.toFixed(4)},${maxLon.toFixed(4)}` } };
+  // At the lower left and the upper right corner of the drawn area.
+  const [left, bottom] = project([minLon, minLat]), [right, top] = project([maxLon, maxLat]);
+  ctx.fillText(`${minLat.toFixed(4)}, ${minLon.toFixed(4)}`, left, bottom + 20);
+  ctx.textAlign = 'right';
+  ctx.fillText(`${maxLat.toFixed(4)}, ${maxLon.toFixed(4)}`, right, top - 10);
+  return { canvas, files: [await pictureFile(canvas, (stem || 'map') + '.png')], stats: { Features: features.length, Coordinates: coordinates.length, 'Bounds': `${minLat.toFixed(4)},${minLon.toFixed(4)} to ${maxLat.toFixed(4)},${maxLon.toFixed(4)}` } };
 }));
 const sampleGpx = `<?xml version="1.0"?>\n<gpx version="1.1" creator="LocalKit"><trk><name>Morning loop</name><trkseg>\n<trkpt lat="41.8781" lon="-87.6298"><ele>180</ele></trkpt>\n<trkpt lat="41.8810" lon="-87.6244"><ele>186</ele></trkpt>\n<trkpt lat="41.8950" lon="-87.6180"><ele>172</ele></trkpt>\n<trkpt lat="41.9000" lon="-87.6100"><ele>190</ele></trkpt>\n</trkseg></trk></gpx>\n`;
-tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits and an elevation profile.', [text('input', 'GPX', sampleGpx), files('.gpx', false, 'Open GPX file')], withFileText(async ({ input }) => {
+tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits and an elevation profile.', [text('input', 'GPX', sampleGpx), files('.gpx', false, 'Open GPX file')], withFileText(async ({ input, files: chosen }) => {
   const doc = new DOMParser().parseFromString(input, 'text/xml');
   if (doc.querySelector('parsererror')) throw new Error('The input is not valid XML/GPX.');
   const rawPoints = [...doc.getElementsByTagNameNS('*', 'trkpt')];
@@ -1002,9 +1022,41 @@ tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits a
     ctx.fillText('No elevation data in this track.', 30, 40);
   }
   const segments = points.filter(point => point.starts).length;
-  return { canvas, stats: { Points: points.length, ...segments > 1 && { Segments: segments }, 'Distance (km)': precision(total / 1000), 'Elevation gain (m)': precision(gain), 'Elevation loss (m)': precision(loss), 'Duration': points[0].time && points.at(-1).time ? `${points[0].time} to ${points.at(-1).time}` : '—' }, table: splits.length ? { headers: ['Split', 'Time at point', 'Cumulative'], rows: splits } : undefined };
+  const name = chosen?.[0] ? chosen[0].name.replace(/\.[^.]+$/, '') + '-elevation.png' : 'elevation.png';
+  return { canvas, files: [await pictureFile(canvas, name)], stats: { Points: points.length, ...segments > 1 && { Segments: segments }, 'Distance (km)': precision(total / 1000), 'Elevation gain (m)': precision(gain), 'Elevation loss (m)': precision(loss), 'Duration': points[0].time && points.at(-1).time ? `${points[0].time} to ${points.at(-1).time}` : '—' }, table: splits.length ? { headers: ['Split', 'Time at point', 'Cumulative'], rows: splits } : undefined };
 }));
 const wordStopwords = new Set('the be to of and a in that it was for on are as with his they i at be this have from or one had by word but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part'.split(' '));
+// Finds a place for each word, the most frequent ones near the centre, and makes all letters smaller until every word
+// fits. `width` is the width of a word in letters of size 1. Returns { placed: [{ word, size, x, y, w, h }], left: [word] },
+// where each place has a tenth of the size free on both sides of the word.
+export function placeWords(words, width, height, turn = Math.random() * Math.PI * 2) {
+  const EDGE = 4, SPOTS = 12000, SMALLEST = 5, spots = [], needed = words.map(word => word.width + 0.2);
+  // Points at even distances on a spiral that reaches the corners.
+  for (let i = 0; i < SPOTS; i++) {
+    const reach = Math.sqrt(i / SPOTS / 2), angle = turn + i * Math.PI * (3 - Math.sqrt(5)), x = width / 2 + Math.cos(angle) * reach * width, y = height / 2 + Math.sin(angle) * reach * height;
+    if (x > EDGE && x < width - EDGE && y > EDGE && y < height - EDGE) spots.push([x, y]);
+  }
+  for (let scale = 1; ; scale *= 0.92) {
+    const placed = [], left = [], last = scale * 64 <= SMALLEST;
+    const sizes = words.map(({ size }, i) => Math.min(Math.max(SMALLEST, size * scale), (width - 2 * EDGE) / needed[i]));
+    if (!last && sizes.reduce((sum, size, i) => sum + needed[i] * size ** 2 * 1.15, 0) > 0.8 * width * height) continue;
+    for (const [i, { word }] of words.entries()) {
+      const size = sizes[i], w = needed[i] * size, h = size * 1.15;
+      let hit;
+      const spot = spots.find(([middleX, middleY]) => {
+        const x = middleX - w / 2, y = middleY - h / 2;
+        if (x < EDGE || y < EDGE || x + w > width - EDGE || y + h > height - EDGE) return false;
+        const covers = box => x < box.x + box.w && x + w > box.x && y < box.y + box.h && y + h > box.y;
+        if (hit && covers(hit)) return false;
+        return !(hit = placed.find(covers));
+      });
+      if (spot) placed.push({ word, size, x: spot[0] - w / 2, y: spot[1] - h / 2, w, h });
+      else left.push(word);
+      if (left.length && !last) break;
+    }
+    if (!left.length || last) return { placed, left };
+  }
+}
 const skippedLines = (numbers, form) => `Skipped ${numbers.length === 1 ? 'line' : numbers.length + ' lines:'} ${numbers.slice(0, 12).join(', ')}${numbers.length > 12 ? ' and more' : ''}. A line needs ${form}.`;
 tools['word-cloud-generator'] = tool('Make a word cloud picture from a text, or from lines with a word and its count.', [choice('mode', 'Mode', ['Text', 'CSV counts']), text('input', 'Text or CSV counts', 'LocalKit runs offline on your network. Your files stay on your device while LocalKit formats, converts and inspects them in the browser. Offline tools for images, PDFs, data and code, all local.'), number('maxWords', 'Max words', 60, { min: 5, max: 250 }), color('background', 'Background color', '#101512'), toggle('transparent', 'Transparent background', false)], async ({ mode, input, maxWords, background, transparent }) => {
   await needConfigText();
@@ -1040,30 +1092,19 @@ tools['word-cloud-generator'] = tool('Make a word cloud picture from a text, or 
   if (!transparent) { ctx.fillStyle = /^#[0-9a-f]{6}$/i.test(background || '') ? background : '#101512'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
   const palette = ['#d3f578', '#87d8d2', '#f2ada6', '#a5bcff', '#f2d982', '#e7add7', '#c9e981'];
   const max = entries[0][1];
-  const placed = [];
-  for (const [word, count] of entries) {
-    const size = 12 + Math.sqrt(count / max) * 52;
+  ctx.font = '700 100px sans-serif';
+  const boxes = entries.map(([word, count]) => ({ word, size: 12 + Math.sqrt(count / max) * 52, width: ctx.measureText(word).width / 100 }));
+  const { placed, left } = placeWords(boxes, canvas.width, canvas.height);
+  placed.forEach(({ word, size, x, y }, index) => {
     ctx.font = `700 ${size}px sans-serif`;
-    const width = ctx.measureText(word).width, height = size * 1.15;
-    let spot = null;
-    for (let attempt = 0; attempt < 220 && !spot; attempt++) {
-      const angle = Math.random() * Math.PI * 2;
-      const radius = Math.sqrt(Math.random()) * Math.min(canvas.width, canvas.height) * 0.46;
-      const x = canvas.width / 2 + Math.cos(angle) * radius - width / 2;
-      const y = canvas.height / 2 + Math.sin(angle) * radius - height / 2;
-      if (x < 4 || y < 4 || x + width > canvas.width - 4 || y + height > canvas.height - 4) continue;
-      if (!placed.some(box => x < box.x + box.w && x + width > box.x && y < box.y + box.h && y + height > box.y)) spot = { x, y };
-    }
-    if (!spot) continue;
-    placed.push({ x: spot.x, y: spot.y, w: width, h: height });
-    ctx.fillStyle = palette[placed.length % palette.length];
-    ctx.fillText(word, spot.x, spot.y + size);
-  }
+    ctx.fillStyle = palette[(index + 1) % palette.length];
+    ctx.fillText(word, x + size / 10, y + size);
+  });
   const blob = await imageBlob(canvas);
   const rows = entries.map(([word, count]) => [word, count]);
-  return { canvas, stats: { 'Unique words': frequencies.size, Placed: placed.length, Shown: entries.length }, table: { headers: ['Word', 'Count'], rows }, files: [download('word-cloud.png', blob, 'image/png')], note: joinNotes(joined, skipped.length && skippedLines(skipped, 'a word, a comma and a count above 0')) };
+  return { canvas, stats: { 'Unique words': frequencies.size, Placed: placed.length, Shown: entries.length }, table: { headers: ['Word', 'Count'], rows }, files: [download('word-cloud.png', blob, 'image/png')], note: joinNotes(joined, left.length && `There was no room for ${listNames(left)}. Choose fewer words.`, skipped.length && skippedLines(skipped, 'a word, a comma and a count above 0')) };
 });
-tools['sankey-generator'] = tool('Draw a two-stage Sankey flow diagram from "source > target > value" lines.', [text('input', 'Flows', 'CSV uploads > cleaned data > 42\nPDF imports > extracted text > 17\nimage scans > resized > 9\nweb forms > cleaned data > 5'), ], ({ input }) => {
+tools['sankey-generator'] = tool('Draw a two-stage Sankey flow diagram from "source > target > value" lines.', [text('input', 'Flows', 'CSV uploads > cleaned data > 42\nPDF imports > extracted text > 17\nimage scans > resized > 9\nweb forms > cleaned data > 5'), ], async ({ input }) => {
   const links = [], sources = new Map(), targets = new Map(), skipped = [];
   const flows = lines(input).map((raw, index) => ({ number: index + 1, blank: !raw.trim(), parts: raw.split(/[-=]*>|→/).map(part => part.trim()) }));
   // 1,250 is 1250, but unclear next to values such as 0,5.
@@ -1129,9 +1170,9 @@ tools['sankey-generator'] = tool('Draw a two-stage Sankey flow diagram from "sou
     ctx.fill();
   }
   const rows = [...sources.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => [name, amount(value)]);
-  return { canvas, stats: { Sources: sources.size, Targets: targets.size, Links: links.length, 'Total flow': amount(total) }, table: { headers: ['Source', 'Total'], rows }, ...skipped.length && { note: skippedLines(skipped, 'the form "source > target > value", with a value above 0') } };
+  return { canvas, files: [await pictureFile(canvas, 'sankey.png')], stats: { Sources: sources.size, Targets: targets.size, Links: links.length, 'Total flow': amount(total) }, table: { headers: ['Source', 'Total'], rows }, ...skipped.length && { note: skippedLines(skipped, 'the form "source > target > value", with a value above 0') } };
 });
-tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.', [text('input', 'JSON', '{"project":"LocalKit","owner":{"name":"Ada","team":"core"},"features":["offline","fast","private"],"limits":{"fileMB":25,"tools":549}}'), files('.json', false, 'Open JSON file')], withFileText(async ({ input }) => {
+tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.', [text('input', 'JSON', '{"project":"LocalKit","owner":{"name":"Ada","team":"core"},"features":["offline","fast","private"],"limits":{"fileMB":25,"tools":549}}'), files('.json', false, 'Open JSON file')], withFileText(async ({ input, files: chosen }) => {
   const data = readJSON(input);
   // Level by level, so that a limit cuts off the outermost nodes and not whole branches.
   const LIMIT = 5000;
@@ -1180,5 +1221,6 @@ tools['json-graph-viewer'] = tool('Draw a radial graph of nested JSON structure.
     ctx.fillStyle = 'rgba(255,255,255,.88)';
     ctx.fillText(node.label, x + 7, y + 3);
   }
-  return { canvas, tree: data, stats: { Nodes: nodes.length, Depth: extent(nodes.map(node => node.depth))[1] }, note: 'Depth is capped at 4 and 24 children per node for legibility.' + (complete ? '' : ` Only the first ${LIMIT.toLocaleString('en')} nodes are drawn.`) };
+  const name = chosen?.[0] ? chosen[0].name.replace(/\.[^.]+$/, '') + '-graph.png' : 'json-graph.png';
+  return { canvas, files: [await pictureFile(canvas, name)], tree: data, stats: { Nodes: nodes.length, Depth: extent(nodes.map(node => node.depth))[1] }, note: 'Depth is capped at 4 and 24 children per node for legibility.' + (complete ? '' : ` Only the first ${LIMIT.toLocaleString('en')} nodes are drawn.`) };
 }));

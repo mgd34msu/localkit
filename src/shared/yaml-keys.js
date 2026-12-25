@@ -1,6 +1,7 @@
 // Finds repeated keys in YAML. The yaml package compares each key of a mapping with every other key, which takes seconds
 // for some thousand keys. Here each key is looked up in a Set after reading with { uniqueKeys: false }, and the errors
 // are the same: "Map keys must be unique at line 3, column 1", with that line below.
+import { emptyObject } from './key-order.js';
 
 // 1 is a BigInt while reading and 1.0 is not, but both give the key "1". A list, a mapping, an alias and "not a number"
 // equal nothing else.
@@ -27,6 +28,18 @@ export function addRepeatedKeys({ visit, isScalar, YAMLParseError }, documents, 
       errors.splice(at++, 0, error);
     }
   }
+}
+// Makes toJS() keep the order of keys such as 200, which would otherwise come before all others.
+export function keepKeyOrder({ visit, isScalar, YAMLMap }, document) {
+  const { toJSON } = YAMLMap.prototype, isPlain = key => isScalar(key) && typeof key.value === 'string' && key.value !== '<<' && !/^\d+$/.test(key.value);
+  class Ordered { constructor() { return emptyObject(undefined, Object.prototype); } }
+  visit(document, {
+    Map(_, node) {
+      // An alias or a merged mapping can bring in such a key too.
+      if (node.toJSON !== toJSON || node.items.every(({ key }) => isPlain(key))) return;
+      node.toJSON = function (_, context, type) { return toJSON.call(this, _, context, type ?? (context?.mapAsMap ? undefined : Ordered)); };
+    },
+  });
 }
 // Adds the place to a message as the yaml package does. A long line is cut to 80 characters around the place.
 function pointOut(error, source, lineCounter) {

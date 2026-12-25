@@ -1,6 +1,7 @@
 // Records in binary files (Avro, BSON, Parquet) and values from binary decoders as data that JSON can show. Files that are cut
 // off or damaged give an error. No page access.
 import { ExactNumber, exactNumber, parseJSON, shortInteger, stringifyJSON } from './numbers.js';
+import { emptyObject, objectFrom } from './key-order.js';
 import { crc32, inflateRaw } from './gzip.js';
 import { asHex, dayExists, decoder } from '../tools/schema.js';
 
@@ -210,7 +211,7 @@ export async function readAvro(file) {
       case 'fixed': return named.read = () => { const from = take(schema.size); return decimal(bytes.subarray(from, pos)); };
       case 'enum': return named.read = () => { const index = readLong(); if (typeof schema.symbols?.[index] !== 'string') throw new Error('This Avro file is damaged: an enum value is out of range.'); return schema.symbols[index]; };
       case 'array': { const item = reader(schema.items, space); return () => { const list = []; readBlocks(() => list.push(item())); return list; }; }
-      case 'map': { const item = reader(schema.values, space); return () => { const map = Object.create(null); readBlocks(() => { map[readString()] = item(); }); return map; }; }
+      case 'map': { const item = reader(schema.values, space); return () => { const map = []; readBlocks(() => { map.push([readString(), item()]); }); return objectFrom(map); }; }
       case 'record': case 'error': {
         const fields = schema.fields.map(field => [field.name, reader(field.type, space)]);
         return named.read = () => { const record = Object.create(null); for (const [name, read] of fields) record[name] = read(); return record; };
@@ -315,7 +316,7 @@ export function readBSON(bytes) {
   const readEntries = add => readPart(() => {
     for (let type = bytes[take(1)]; type; type = bytes[take(1)]) add(readName(), readValue(type));
   });
-  const readDocument = () => { const output = Object.create(null); readEntries((name, value) => { output[name] = value; }); return output; };
+  const readDocument = () => { const output = []; readEntries((name, value) => { output.push([name, value]); }); return objectFrom(output); };
   const readValue = type => {
     switch (type) {
       case 0x01: return view.getFloat64(take(8), true);
@@ -408,7 +409,7 @@ export function parquetValue(node, unwrap = false) {
     read = value => new Map(entries(value[child.element.name]).map(entry => [entry[key.element.name], entry[item.element.name]]));
   } else {
     const fields = children.map(field => [field.element.name, parquetValue(field)]);
-    read = value => Object.fromEntries(fields.map(([name, readField]) => [name, readField(value[name])]));
+    read = value => objectFrom(fields.map(([name, readField]) => [name, readField(value[name])]));
   }
   const readOne = value => value === null || value === undefined ? null : read(value);
   return element.repetition_type === 'REPEATED' ? list => list.map(readOne) : readOne;

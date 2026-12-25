@@ -1,0 +1,168 @@
+// The tools in src/tools/data.js and the shared modules that read their data.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { emptyObject, objectFrom, packOrder, unpackOrder } from '../../src/shared/key-order.js';
+import { parseJSON, parseYAML, parseYAMLDocuments, readNumberList, stringifyJSON, withoutGroups } from '../../src/shared/numbers.js';
+import { readTable } from '../../src/shared/table-files.js';
+import { placeWords, tools } from '../../src/tools/data.js';
+import { processorTime } from './processor-time.mjs';
+import { tools as developer } from '../../src/tools/developer.js';
+import { tools as devkit } from '../../src/tools/devkit.js';
+
+async function run(id, values = {}) {
+  const tool = [tools, developer, devkit].map((set) => set[id]).find(Boolean);
+  const defaults = Object.fromEntries(tool.fields.map((field) => [field.id, field.type === 'files' ? undefined : field.value]));
+  const result = await tool.run({ ...defaults, ...values }, {});
+  return typeof result === 'string' ? { text: result } : result;
+}
+const tight = (text) => text.replace(/\s+/g, '');
+
+test('data 5: objects keep their keys in the order in which they were added', () => {
+  const object = objectFrom([['b', 1], ['200', 2], ['100', 3], ['__proto__', 4]]);
+  assert.equal(JSON.stringify(object), '{"b":1,"200":2,"100":3,"__proto__":4}');
+  object.last = 5;
+  delete object[200];
+  object[200] = 6;
+  object.b = 7;
+  assert.deepEqual(Object.entries(object), [['b', 7], ['100', 3], ['__proto__', 4], ['last', 5], ['200', 6]]);
+  assert.deepEqual(Object.keys({ ...emptyObject() }), []);
+  // Plain objects do where they have the same order anyway.
+  assert.doesNotThrow(() => structuredClone(objectFrom([['1', 1], ['20', 2], ['b', 3]])));
+  const data = { list: [object], plain: { a: 1 } }, sent = structuredClone(packOrder(data));
+  assert.equal(JSON.stringify(unpackOrder(sent)), JSON.stringify(data));
+  const plain = { a: [1, { b: 2 }] };
+  assert.equal(packOrder(plain).data, plain);
+});
+
+test('data 5: parseJSON keeps the order of keys that are whole numbers', () => {
+  for (const text of [
+    '{"default":0,"404":1,"200":2}', '{"a":{"2":[{"x":1,"1":2,"0":3}]},"9":{"8":1,"7":2}}', '{"x":"\\"404\\": 1","2024":"7: \\\\","2023":1}', '{"01":1,"1":2,"0":3}',
+    '{"x":1,"5":12345678901234567890,"4":0.12345678901234567890}', '{"4294967295":1,"4294967294":2}', '{"200":1,"404":2,"default":3}', '{"b":1,"99999999999999999999":2,"1":3}',
+  ]) assert.equal(stringifyJSON(parseJSON(text, { exact: true })), text);
+  assert.equal(stringifyJSON(parseJSON('{"b":1,"2":1.50,"1":1e3}', { written: true })), '{"b":1,"2":1.50,"1":1e3}');
+  assert.equal(stringifyJSON(parseJSON('{"b" : 1, "2"\n: 1, "1":1, "2":3}')), '{"b":1,"2":3,"1":1}');
+  assert.equal(parseJSON('{"b":1,"2":1,"1":1}').hasOwnProperty('2'), true);
+  assert.throws(() => parseJSON('{"b":1,"2":1,"1":}'), (error) => { try { JSON.parse('{"b":1,"2":1,"1":}'); } catch (own) { return error.message === own.message; } });
+});
+
+test('data 5: YAML keeps the order of such keys, also behind references', async () => {
+  assert.equal(JSON.stringify(await parseYAML('b: 1\n2024: &y {z: 1, 5: 2, 4: 3}\n2023: *y\nl: [{q: 1, 1: 2}]')), '{"b":1,"2024":{"z":1,"5":2,"4":3},"2023":{"z":1,"5":2,"4":3},"l":[{"q":1,"1":2}]}');
+  assert.equal(JSON.stringify(await parseYAML('base: &b {z: 1, 5: 2}\nuse:\n  n: 0\n  <<: *b\n  3: 4', { merge: true })), '{"base":{"z":1,"5":2},"use":{"n":0,"z":1,"5":2,"3":4}}');
+  const { documents, data } = await parseYAMLDocuments('b: 1 # one\n2: 1\n1: 2\n');
+  assert.equal(JSON.stringify(data), '[{"b":1,"2":1,"1":2}]');
+  assert.equal(String(documents[0]), 'b: 1 # one\n2: 1\n1: 2\n');
+});
+
+test('data 5: tools keep the order of the columns and keys', async () => {
+  const text = async (id, values) => (await run(id, values)).text;
+  const answers = '{"responses":{"default":0,"404":1,"200":2}}';
+  assert.equal(await text('json-to-csv', { input: '[{"Region":"North","2024":120,"2023":95}]' }), 'Region,2024,2023\nNorth,120,95');
+  assert.equal(tight(await text('json-formatter', { input: answers })), answers);
+  assert.equal(await text('json-minifier', { input: answers }), answers);
+  assert.equal(tight(await text('json-studio', { input: answers })), answers);
+  assert.equal(tight(await text('csv-to-json', { input: 'Region,2024,2023\nN,1,2' })), '[{"Region":"N","2024":"1","2023":"2"}]');
+  const studio = await run('csv-studio', { input: 'Region,2024,2023\nN,1,2' });
+  assert.equal(tight(await studio.files[1].blob.text()), '[{"Region":"N","2024":"1","2023":"2"}]');
+  assert.equal(tight(await text('json-flatten', { input: '{"b":{"x":1},"2":[5],"1":0}' })), '{"b.x":1,"2.0":5,"1":0}');
+  assert.equal(tight(await text('json-unflatten', { input: '{"b.x":1,"b.2":5,"b.1":0,"7":1,"6":1}' })), '{"b":{"x":1,"2":5,"1":0},"7":1,"6":1}');
+  assert.match(await text('json-to-sql', { input: '[{"b":1,"2024":2,"2023":3}]' }), /\("b", "2024", "2023"\)/);
+  assert.match(await text('mock-csv', { columns: 'name,2024,2023', count: 1, format: 'CSV' }), /^name,2024,2023/);
+  assert.equal(await text('yaml-json', { mode: 'JSON to YAML', input: '{"b":1,"2024":{"z":1,"3":2,"1":3},"2023":2}' }), 'b: 1\n"2024":\n  z: 1\n  "3": 2\n  "1": 3\n"2023": 2\n');
+  assert.equal(tight(await text('yaml-json', { mode: 'YAML to JSON', input: 'b: 1\n2024: {z: 1, 3: 2, 1: 3}\n2023: 2' })), '{"b":1,"2024":{"z":1,"3":2,"1":3},"2023":2}');
+  assert.equal(tight(await text('ini-converter', { input: '[b]\nx=1\n3=2\n1=3\n[2024]\na=1\n[2023]\na=2' })), '{"b":{"x":1,"3":2,"1":3},"2024":{"a":1},"2023":{"a":2}}');
+});
+
+test('data 5: TOML keeps the order of such keys', async () => {
+  const json = async (input) => tight((await run('toml-converter', { mode: 'TOML to JSON', input })).text);
+  assert.equal(await json('b = 1\n2024 = 1 # 5 = 6\n"2023" = "2022 = 1"\n[y.2]\n9 = {z = 1, 8 = 1.5, 7 = [1.5]}\n[y.1]\nx.4 = 1979-05-27T07:32:00.123456Z\nx.3 = 0.12345678901234567890'),
+    '{"b":1,"2024":1,"2023":"2022=1","y":{"2":{"9":{"z":1,"8":1.5,"7":[1.5]}},"1":{"x":{"4":"1979-05-27T07:32:00.123456Z","3":0.12345678901234567890}}}}');
+  assert.equal((await run('toml-converter', { mode: 'JSON to TOML', input: '{"b":1,"2024":2,"2023":3,"t":{"z":1,"2":1,"1":1}}' })).text, 'b = 1\n2024 = 2\n2023 = 3\n\n[t]\nz = 1\n2 = 1\n1 = 1\n');
+  await assert.rejects(run('toml-converter', { mode: 'TOML to JSON', input: '2024 = 1\n2024 = 2' }), /redefine/);
+});
+
+test('data 9: the comma behind an entry is no change in JSON Diff', async () => {
+  const added = await run('json-diff', { before: '{"a":1,"b":2}', after: '{"a":1,"b":2,"c":3}' });
+  assert.deepEqual(added.stats, { Added: 1, Removed: 0 });
+  assert.equal(added.diff.map((part) => part.value).join(''), '{\n  "a": 1,\n  "b": 2,\n  "c": 3\n}');
+  assert.deepEqual(added.diff.filter((part) => part.added).map((part) => part.value), ['  "c": 3\n']);
+  const removed = await run('json-diff', { before: '{"list":[1,2,3],"z":"x,"}', after: '{"list":[1,2],"z":"x"}' });
+  assert.deepEqual(removed.stats, { Added: 1, Removed: 2 });
+  assert.deepEqual(removed.diff.filter((part) => part.removed).map((part) => part.value), ['    3\n', '  "z": "x,"\n']);
+  assert.deepEqual((await run('json-diff', { before: '[1]', after: '[1,[2]]' })).stats, { Added: 3, Removed: 0 });
+});
+
+test('data 10: a transposed table starts with the first column, and twice gives the table again', async () => {
+  const input = 'Name,City\nAda,Rome\nLin,Oslo';
+  const once = await run('csv-transpose', { input });
+  assert.equal(once.text, 'Name,Ada,Lin\nCity,Rome,Oslo');
+  assert.equal(await once.files[0].blob.text(), once.text);
+  assert.deepEqual(once.stats, { 'New rows': 1, 'New columns': 3 });
+  assert.equal((await run('csv-transpose', { input: once.text })).text, input);
+  assert.equal((await run('csv-transpose', { input: 'Name\nAda\nLin' })).text, 'Name,Ada,Lin');
+  assert.equal((await run('csv-transpose', { input: 'Preis;x\n1,5;2' })).text, 'Preis;1,5\nx;2');
+});
+
+test('data 1: amounts with thousands separators are numbers for SQL', async () => {
+  const read = async (text, name = 'amt.csv') => readTable(new File([text], name));
+  const amounts = await read('Region,Amount\nNorth,"1,250.50"\nSouth,"2,000.00"\nNorth,99.90\nEast,');
+  assert.equal(amounts.columns[1].type, 'REAL');
+  assert.deepEqual(amounts.columns[1].values, [1250.5, 2000, 99.9, null]);
+  assert.deepEqual(amounts.notes, ['amt.csv: commas were read as thousands separators in Amount, so 1,250.50 is 1250.50.']);
+  const long = await read('id\n"9,007,199,254,740,993"\n5');
+  assert.deepEqual([long.columns[0].type, long.columns[0].values], ['INTEGER', [9007199254740993n, 5]]);
+  // Columns that stay text say which cells SUM() gets wrong. SQLite 3 gives these numbers for sum('1,250.50') and so on.
+  for (const [cells, note] of [
+    [['"1,250.50"', 'n/a', '3'], 'a.csv: v is text because of n/a. SUM() and other calculations read 1,250.50 as 1.'],
+    [['$5', '$6'], 'a.csv: v is text because of $5. SUM() and other calculations read $5 as 0.'],
+    [['"0,5"', '"1,250"'], 'a.csv: v is text because of 0,5. SUM() and other calculations read 0,5 as 0.'],
+    [['"1.250,00"', '7'], 'a.csv: v is text because of 1.250,00. SUM() and other calculations read 1.250,00 as 1.25.'],
+  ]) {
+    const { columns, notes } = await read('v\n' + cells.join('\n'), 'a.csv');
+    assert.equal(columns[0].type, 'TEXT');
+    assert.deepEqual(notes, [note]);
+  }
+  for (const cells of [['00501', '10001'], ['12', 'n/a'], ['+15551234567', '+15551234568'], ['"1,2,3"', '"4,5"'], ['Ada', 'Lin', 'costs', '$5'], ['2024-01-05', '2024-01-06'], ['5%', '6%']]) {
+    assert.deepEqual((await read('v\n' + cells.join('\n'))).notes, [], cells.join());
+  }
+  assert.equal((await read('Art;Preis\na;1,50\nb;0,35\nc;1.250,00')).columns[1].values.reduce((sum, value) => sum + value), 1251.85);
+});
+
+test('data 4: a pasted column of amounts is one number per line', async () => {
+  const { stats, note } = await run('statistics-calculator', { input: '1,234.50\n2,000.00\n875.25' });
+  assert.deepEqual([stats.Count, stats.Sum, stats.Mean, stats.Median, stats.Minimum], [3, 4109.75, 1369.91666667, 1234.5, 875.25]);
+  assert.match(note, /^Commas were read as thousands separators: 1,234\.50 is 1234\.50\./);
+  assert.equal((await run('percentile-calculator', { input: '1,000\t3,000\t2,000', percent: 50 })).stats.Value, 2000);
+  for (const [input, expected] of [
+    ['8, 12, 21, 24, 40', [8, 12, 21, 24, 40]], ['100,200,300', [100, 200, 300]], ['1,2,3\n4,5,6', [1, 2, 3, 4, 5, 6]], ['1,234, 5,678', [1, 234, 5, 678]], ['-1,234;+2,000', [-1234, 2000]],
+    ['1,234\n5,67', [1, 234, 5, 67]], ['12,34,567 1', [1234567, 1]],
+  ]) assert.deepEqual(readNumberList(input).numbers, expected, input);
+  assert.equal(readNumberList('100,200,300').note, undefined);
+  assert.equal(readNumberList('1,234.50').note, 'Commas were read as separators between numbers: 1,234.50 is 1 and 234.50. Leave them out if they stand between thousands.');
+  assert.deepEqual(readNumberList('9,007,199,254,740,993\n1', { long: true }).numbers, [9007199254740993n, 1]);
+  for (const input of ['', '1, x', '1,234\nx', '1,234 Infinity']) assert.throws(() => readNumberList(input), /Enter a list of numbers/, input);
+  assert.equal(withoutGroups('1,23'), '1,23');
+});
+
+test('data 2: every word gets a place in the word cloud, and none covers another', () => {
+  // The width of a letter is about .6 of its size.
+  const list = (count, size, length) => Array.from({ length: count }, (_, i) => { const word = 'abcdefghij'.repeat(9).slice(0, length(i)); return { word: word + i, size: size(i), width: word.length * 0.6 }; });
+  const start = processorTime();
+  for (const [name, words] of Object.entries({
+    sample: list(18, (i) => (i < 2 ? 64 : 49), (i) => 4 + (i * 5) % 6), equal: list(250, () => 64, (i) => 3 + i % 9), long: list(30, () => 64, () => 90), one: list(1, () => 64, () => 7),
+  })) {
+    for (const turn of [0, 1, 2]) {
+      const { placed, left } = placeWords(words, 760, 440, turn);
+      assert.deepEqual([placed.length, left], [words.length, []], name);
+      for (const [i, a] of placed.entries()) {
+        assert.ok(a.x >= 4 && a.y >= 4 && a.x + a.w <= 756.01 && a.y + a.h <= 436.01, `${name} ${a.word}`);
+        assert.ok(placed.slice(i + 1).every((b) => a.x >= b.x + b.w || a.x + a.w <= b.x || a.y >= b.y + b.h || a.y + a.h <= b.y), `${name} ${a.word}`);
+      }
+      assert.ok(placed[0].size >= placed.at(-1).size);
+    }
+  }
+  const { placed, left } = placeWords(list(250, () => 64, () => 90), 760, 440, 0);
+  assert.equal(placed.length + left.length, 250);
+  assert.ok(left.length > 0);
+  // About 0.75 seconds on a quiet computer.
+  assert.ok(processorTime() - start < 8000);
+});

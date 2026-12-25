@@ -1,5 +1,6 @@
 // Reads a Parquet file with hyparquet. No page access.
 import { dateFrom, parquetValue } from './binary-records.js';
+import { objectFrom } from './key-order.js';
 import { ExactNumber } from './numbers.js';
 
 const isText = ({ converted_type, logical_type }) => converted_type === 'UTF8' || logical_type?.type === 'STRING';
@@ -49,7 +50,7 @@ export async function readParquet(file, { describe } = {}) {
     if (value instanceof Uint8Array) return strict.decode(value);
     if (isPlain(value)) return value;
     if (value instanceof Map) return new Map([...value].map(entry => entry.map(decoded)));
-    return Array.isArray(value) ? value.map(decoded) : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, decoded(item)]));
+    return Array.isArray(value) ? value.map(decoded) : objectFrom(Object.entries(value).map(([key, item]) => [key, decoded(item)]));
   };
   return {
     count,

@@ -324,7 +324,7 @@ export const checks = [
         const draw = CanvasRenderingContext2D.prototype.fillText;
         window.labels = [];
         CanvasRenderingContext2D.prototype.fillText = function (text, x, y) {
-          if (this.textAlign === 'right') window.labels.push({ text, start: x - this.measureText(text).width });
+          if (this.textAlign === 'right' && this.canvas.isConnected) window.labels.push({ text, start: x - this.measureText(text).width });
           draw.call(this, text, x, y);
         };
       } }), { page } = session;

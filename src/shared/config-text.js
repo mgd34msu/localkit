@@ -1,6 +1,7 @@
 // Configuration files as text: JSON with comments, YAML, TOML and INI. Formatting keeps comments and the way values
 // are written. No page access.
 import { ExactNumber, exactNumber, isNested, mapNumbers, parseJSON, parseYAMLDocuments, readYAMLStream, shortInteger, stringifyJSON } from './numbers.js';
+import { emptyObject, objectFrom } from './key-order.js';
 import { dayExists } from '../tools/schema.js';
 
 export const listNames = (names, limit = 8) => names.slice(0, limit).join(', ') + (names.length > limit ? ` and ${names.length - limit} more` : '');
@@ -242,8 +243,8 @@ export function dataToJSON(input) {
     let copy;
     if (Array.isArray(value) || value instanceof Set) copy = Array.from(value, (item, i) => read(item, `${path}[${i}]`));
     else {
-      copy = Object.create(null);
-      for (const [key, item] of value instanceof Map ? value : Object.entries(value)) copy[key] = read(item, place(path, String(key)));
+      const entries = value instanceof Map ? [...value] : Object.entries(value);
+      copy = objectFrom(entries.map(([key, item]) => [key, read(item, place(path, String(key)))]));
     }
     parents.delete(value);
     return copy;
@@ -260,24 +261,27 @@ const jsonNumber = text => new ExactNumber(text.replace(/^\+/, '').replace(/^(-?
 // the place of a value and outside texts and comments.
 const LONG_TIME = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?<![\w-])(\d{4}-\d\d-\d\d[Tt ])?(\d\d:\d\d:\d\d\.\d{4,})([Zz]|[+-]\d\d:\d\d)?/g;
 const LONG_DECIMAL = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?=[+-]?\d)(?<=[=[,](?:\s|#[^\n]*\n)*)[+-]?\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?![\w.:+-])(?!\s*=)/g;
-// Reads TOML with whole numbers as BigInt. Times and decimals that JavaScript would cut short are ExactNumber.
+const NUMBER_KEY = /(?:^|[\s.[{,])["']?\d+["']?[ \t]*[.=\]]/m;
+// Reads TOML with whole numbers as BigInt, and keys in their order. Times and decimals that JavaScript would cut short are ExactNumber.
 export async function readTOML(input) {
   const { parse } = await import('smol-toml'), options = { integersAsBigInt: true }, parsed = parse(input, options);
   let mark;
   do mark = '#' + Math.random().toString(36).slice(2) + ':'; while (input.includes(mark));
   const kept = [], keep = text => `"${mark}${kept.push(new ExactNumber(text)) - 1}"`;
-  const source = input
+  // A key such as 200 gets a name that stays in its place.
+  const named = NUMBER_KEY.test(input) ? formatTOML(input, { key: name => /^(["']?)\d+\1$/.test(name) ? `"${mark}${name.replace(/\D/g, '')}"` : name }).text : input;
+  const source = named
     .replace(LONG_TIME, (all, other, date = '', time, zone = '') => other ? all : keep((date && date.slice(0, 10) + 'T') + time + zone.toUpperCase()))
     .replace(LONG_DECIMAL, (all, other) => {
       const typed = all.replaceAll('_', '');
       return !other && /[.eE]/.test(typed) && exactNumber(typed) instanceof ExactNumber ? keep(typed) : all;
     });
-  if (!kept.length) return parsed;
+  if (!kept.length && !source.includes(mark)) return parsed;
   const put = value => {
     if (typeof value === 'string') return value.startsWith(mark) ? kept[value.slice(mark.length)] : value;
     if (Array.isArray(value)) return value.map(put);
     if (!isNested(value) || value instanceof Date) return value;
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, put(item)]));
+    return objectFrom(Object.entries(value).map(([key, item]) => [key.startsWith(mark) ? key.slice(mark.length) : key, put(item)]));
   };
   return put(parse(source, options));
 }
@@ -285,8 +289,8 @@ const TOML_VALUE = /"""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*
 const TOML_KEY = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s.=\]"'#,{}]+/y;
 // Formats a TOML file that parses without errors: one space around =, two per level in lists, an empty line in front
 // of each table. Order, comments and the way values are written stay. Returns the text and the number of comments.
-// Refuses days that do not exist.
-export function formatTOML(source) {
+// Refuses days that do not exist. `key` can change the names of keys.
+export function formatTOML(source, { key: renamed = name => name } = {}) {
   source = source.replace(/^\ufeff/, '');
   let at = 0, count = 0;
   const skip = () => { while (/[ \t\r]/.test(source[at] ?? '')) at++; };
@@ -302,7 +306,7 @@ export function formatTOML(source) {
     const parts = [];
     for (;;) {
       skip();
-      parts.push(read(TOML_KEY));
+      parts.push(renamed(read(TOML_KEY)));
       skip();
       if (source[at] !== '.') return parts.join('.');
       at++;
@@ -376,9 +380,7 @@ export function tomlToData(value, texts = [], path = '') {
   if (value instanceof Date) return value.toISOString();
   if (Array.isArray(value)) return value.map((item, i) => tomlToData(item, texts, `${path}[${i}]`));
   if (!isNested(value)) return value;
-  const copy = Object.create(null);
-  for (const [key, item] of Object.entries(value)) copy[key] = tomlToData(item, texts, place(path, key));
-  return copy;
+  return objectFrom(Object.entries(value).map(([key, item]) => [key, tomlToData(item, texts, place(path, key))]));
 }
 // Turns data into what smol-toml's stringify with { numbersAsFloat: true } needs: a BigInt is a whole number, a Number
 // is a decimal. TOML has no null, so such keys are left out and listed in `missing`. Whole numbers of more than 64 bits
@@ -404,11 +406,12 @@ export function dataToTOML(input, { mark = '#' + Math.random().toString(36).slic
     let copy;
     if (Array.isArray(value) || value instanceof Set) copy = [...value].map((item, i) => read(item, `${path}[${i}]`));
     else {
-      copy = Object.create(null);
-      for (const [key, item] of value instanceof Map ? value : Object.entries(value)) {
-        if (item === null) missing.push(place(path, key));
-        else copy[key] = read(item, place(path, key));
-      }
+      const entries = value instanceof Map ? [...value] : Object.entries(value);
+      copy = objectFrom(entries.flatMap(([key, item]) => {
+        if (item !== null) return [[key, read(item, place(path, key))]];
+        missing.push(place(path, key));
+        return [];
+      }));
     }
     parents.delete(value);
     return copy;
@@ -433,7 +436,7 @@ export function jsonToTOMLData(source) {
 // Sections that appear twice are joined. Whole numbers and true or false get their type, unless they are quoted or
 // would look different as a number, such as 007. Returns the data and what was lost or replaced.
 export function readINI(source) {
-  const root = Object.create(null), sections = new Map(), repeated = new Set();
+  const root = emptyObject(), sections = new Map(), repeated = new Set();
   let current = root, name = '', count = 0;
   for (const raw of source.split(/\r\n?|\n/)) {
     const line = raw.trim();
@@ -445,7 +448,7 @@ export function readINI(source) {
       if (section[2]) count++;
       if (!sections.has(name)) {
         if (name in root) throw new Error(`"${name}" is both a key and a section, and JSON can hold only one of them. Rename one.`);
-        sections.set(name, root[name] = Object.create(null));
+        sections.set(name, root[name] = emptyObject());
       }
       current = sections.get(name);
       continue;

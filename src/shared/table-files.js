@@ -2,7 +2,7 @@
 import { bytesOf } from '../tools/schema.js';
 import { decodeText, encodingNote } from './decode.js';
 import { evenLineEnds, namedSeparator } from './delimited.js';
-import { decimalMarks, decimalNote, exactNumber, ExactNumber, isBlank, isNested, jsonRecords, readNumber, stringifyJSON, withPoint } from './numbers.js';
+import { decimalMarks, decimalNote, exactNumber, ExactNumber, isBlank, isNested, jsonRecords, readNumber, stringifyJSON, withoutGroups, withPoint } from './numbers.js';
 import { typedRows } from './sheets.js';
 
 export { jsonRecords };
@@ -56,13 +56,14 @@ export function columnNames(names, fallback = i => 'col' + (i + 1)) {
 }
 const fits64 = value => value >= -(2n ** 63n) && value < 2n ** 63n;
 // The cells of a CSV column as numbers, or null when one of them is something else. Codes such as 00501 and numbers
-// that would be rounded stay text. Whole numbers above 2^53 are kept as BigInt if a 64-bit column can hold them.
+// that would be rounded stay text. Commas between thousands go, and `grouped` is the first cell that had some. Whole numbers above 2^53 are kept as BigInt if a 64-bit column can hold them.
 function numericCells(cells) {
   const values = [];
-  let long = false, found = false, rounded = false;
+  let long = false, found = false, rounded = false, grouped;
   for (const cell of cells) {
     if (isBlank(cell)) { values.push(null); continue; }
-    const text = cell.trim();
+    const typed = cell.trim(), text = withoutGroups(typed);
+    if (text !== typed) grouped ??= typed;
     let value = readNumber(text);
     if (value === null && /^-?[1-9]\d{15,18}$/.test(text)) { value = BigInt(text); long = true; if (!fits64(value)) return null; }
     if (value === null) return null;
@@ -71,14 +72,27 @@ function numericCells(cells) {
     found = true;
   }
   if (!found) return null;
-  return long && values.some(value => typeof value === 'number' && !Number.isInteger(value)) ? null : { values, long, rounded };
+  return long && values.some(value => typeof value === 'number' && !Number.isInteger(value)) ? null : { values, long, rounded, grouped };
 }
-/** The columns of a table read from text: [{ name, type: 'REAL' | 'INTEGER' | 'TEXT', values, rounded }]. Empty cells are null. */
+// A column of amounts that stays text, because of cells such as n/a or $5: SUM() reads each cell only up to the first
+// character that is no part of a number. Returns { cell, amount }, one that is no number here and one that SUM() gets wrong.
+function unreadAmounts(cells) {
+  const filled = cells.filter(cell => !isBlank(cell)).map(cell => cell.trim()), amounts = [];
+  let wrong;
+  for (const cell of filled) {
+    const decimal = /^-?(?:\d+|\d{1,3}(?:\.\d{3})+),\d+$/.test(cell) && withoutGroups(cell) === cell, value = decimal ? Number(cell.replaceAll('.', '').replace(',', '.')) : readNumber(cell, { formatted: true });
+    if (value === null) continue;
+    amounts.push(cell);
+    if ((Number.parseFloat(cell) || 0) !== value) wrong ??= cell;
+  }
+  return wrong !== undefined && amounts.length * 2 > filled.length ? { cell: filled.find(cell => readNumber(withoutGroups(cell)) === null) ?? wrong, amount: wrong } : undefined;
+}
+/** The columns of a table read from text: [{ name, type: 'REAL' | 'INTEGER' | 'TEXT', values, rounded, grouped, unread }]. Empty cells are null. */
 export const textColumns = (headers, rows) => headers.map((name, i) => {
   const cells = rows.map(row => row[i]);
   const numbers = numericCells(cells);
   if (numbers) return { name, type: numbers.long ? 'INTEGER' : 'REAL', ...numbers };
-  return { name, type: 'TEXT', values: cells.map(cell => cell === undefined || cell === '' ? null : cell) };
+  return { name, type: 'TEXT', values: cells.map(cell => cell === undefined || cell === '' ? null : cell), unread: unreadAmounts(cells) };
 });
 /** The same for values from JSON. Lists and objects become JSON text. A column of different kinds has the type ''. */
 export const valueColumns = (headers, rows) => headers.map((name, i) => {
@@ -135,6 +149,9 @@ export async function readTable(file) {
   const columns = textColumns(columnNames(Array.from({ length: width }, (_, i) => first[i])), rows);
   const rounded = columns.filter(column => column.rounded).map(column => column.name);
   if (rounded.length) notes.push(`${file.name}: numbers with more than 17 digits were rounded in ${rounded.join(', ')}.`);
+  const grouped = columns.filter(column => column.grouped);
+  if (grouped.length) notes.push(`${file.name}: commas were read as thousands separators in ${grouped.map(column => column.name).join(', ')}, so ${grouped[0].grouped} is ${withoutGroups(grouped[0].grouped)}.`);
+  for (const { name, unread } of columns) if (unread) notes.push(`${file.name}: ${name} is text because of ${unread.cell}. SUM() and other calculations read ${unread.amount} as ${Number.parseFloat(unread.amount) || 0}.`);
   return { columns, count: rows.length, notes };
 }
 /** The part of a file name that can be typed in a query without quotes, or `fallback`. */

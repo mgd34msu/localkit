@@ -1,5 +1,6 @@
 // Numbers without silent changes: strict text to number, blank cells, JSON and YAML with whole numbers of any
 // length, and smallest, largest and total of long lists. No page access.
+import { emptyObject, objectFrom } from './key-order.js';
 
 // A JSON number that neither a Number nor a BigInt can hold, such as 1e400 or 0.12345678901234567890.
 // Only parseJSON(text, { exact: true }) creates it. String() gives the original digits.
@@ -54,6 +55,26 @@ export function readNumber(input, { formatted = false, long = false } = {}) {
   const text = (negative ? '-' : '') + parts[3].replaceAll(',', '') + (parts[4] || '');
   if (long && /^-?\d+$/.test(text)) return exactNumber(text);
   return Number.isFinite(Number(text)) ? Number(text) : null;
+}
+// 1,234.50 and 12,34,567 without their commas, and every other text as it is. A comma counts as a thousands separator
+// only where all groups have the right length.
+const GROUPED = /^[-+]?(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d?(?:,\d{2})+,\d{3})(?:\.\d*)?$/;
+export const withoutGroups = text => GROUPED.test(text) ? text.replaceAll(',', '') : text;
+// The numbers of a typed or pasted list as { numbers, note }. Commas, semicolons, spaces and line breaks separate them.
+// In two or more entries such as 1,234.50 and 875.25, one per line or cell, the commas stand between thousands. `note`
+// says how such commas were read. With `long`, whole numbers above 2^53 are BigInt.
+export function readNumberList(text, { long = false } = {}) {
+  const cells = text.trim().split(/[\s;]+/).filter(Boolean), example = cells.find(cell => withoutGroups(cell) !== cell);
+  const number = entry => long && /^[+-]?\d+$/.test(entry) ? exactNumber(entry) : Number(entry), usable = value => Number.isFinite(Number(value));
+  if (example && cells.length > 1) {
+    const numbers = cells.map(cell => number(withoutGroups(cell)));
+    if (numbers.every(usable)) return { numbers, note: `Commas were read as thousands separators: ${example} is ${withoutGroups(example)}. Put a space after each comma if they separate the numbers.` };
+  }
+  const numbers = text.trim().split(/[\s,;]+/).filter(Boolean).map(number);
+  if (!numbers.length || !numbers.every(usable)) throw new Error('Enter a list of numbers separated by spaces or commas.');
+  // 100,200,300 is a list. 1,234.50 on its own can be either.
+  const unclear = example && cells.length === 1 && !/^[-+]?\d{3}(?:,\d{3})*$/.test(example);
+  return { numbers, note: unclear ? `Commas were read as separators between numbers: ${example} is ${example.replaceAll(',', ' and ')}. Leave them out if they stand between thousands.` : undefined };
 }
 // What the comma in a cell stands for: 'decimal' (0,5), 'thousands' (1,234.50), 'unclear' (1,250) or '' for neither.
 function commaUse(cell) {
@@ -241,9 +262,9 @@ export function mapNumbers(value, change, seen = new Map()) {
   if (seen.has(value)) return seen.get(value);
   const list = Array.isArray(value), prototype = Object.getPrototypeOf(value);
   if (!list && prototype !== null && prototype !== Object.prototype) return value;
-  const copy = list ? [] : Object.create(null);
+  const entries = Object.entries(value), copy = list ? [] : emptyObject(entries.map(([key]) => key));
   seen.set(value, copy);
-  for (const [key, item] of Object.entries(value)) copy[key] = mapNumbers(item, change, seen);
+  for (const [key, item] of entries) copy[key] = mapNumbers(item, change, seen);
   if (list) copy.length = value.length;
   return copy;
 }
@@ -253,15 +274,18 @@ export const shortIntegers = value => mapNumbers(value, shortInteger);
 const longNumber = /[\d.]{16}|\d[eE][+-]?\d{3}/;
 // Only such numbers can come out of JavaScript in another way than they were typed.
 const rewritten = /\d[.eE]|-0|\d{16}/;
+const numberKey = /"\d+"\s*:/;
 // JSON.parse that keeps whole numbers above 2^53 as BigInt. Numbers out of range, such as 1e400, are refused.
 // With { exact: true } those, and decimals with too many digits, come back as ExactNumber instead. With
 // { written: true } so does every number that JavaScript would write in another way, such as 1.0 or 1e3.
+// Keys stay in their order, also those such as "200", see key-order.js.
 export function parseJSON(text, { exact = false, written = false } = {}) {
-  if (!(written ? rewritten : longNumber).test(text)) return JSON.parse(text);
+  const keyed = numberKey.test(text), numeric = (written ? rewritten : longNumber).test(text);
+  if (!keyed && !numeric) return JSON.parse(text);
   let mark;
   do mark = '#' + Math.random().toString(36).slice(2) + ':'; while (text.includes(mark));
-  const found = [], pieces = [], start = /["\d]/g, number = /(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y, colon = /\s*:/y;
-  let copied = 0;
+  const found = [], pieces = [], start = numeric ? /["\d]/g : /"/g, number = /(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y, colon = /\s*:/y;
+  let copied = 0, renamed = false;
   for (let match = start.exec(text); match; match = start.exec(text)) {
     if (match[0] === '"') {
       let end = match.index;
@@ -271,7 +295,13 @@ export function parseJSON(text, { exact = false, written = false } = {}) {
         slashes = 0;
         while (text[end - 1 - slashes] === '\\') slashes++;
       }
-      start.lastIndex = end + 1;
+      start.lastIndex = colon.lastIndex = end + 1;
+      // Such a key gets a name that stays in its place.
+      if (keyed && end < match.index + 12 && text.charCodeAt(match.index + 1) < 58 && /^\d+$/.test(text.slice(match.index + 1, end)) && colon.test(text)) {
+        pieces.push(text.slice(copied, match.index + 1), mark);
+        copied = match.index + 1;
+        renamed = true;
+      }
       continue;
     }
     number.lastIndex = match.index;
@@ -295,10 +325,20 @@ export function parseJSON(text, { exact = false, written = false } = {}) {
     found.push(value);
     copied = start.lastIndex;
   }
-  if (!found.length) return JSON.parse(text);
+  if (!found.length && !renamed) return JSON.parse(text);
+  // Puts the numbers and keys back. JSON.parse with a function for each value takes five times as long.
+  const restored = value => {
+    if (typeof value === 'string') return value.startsWith(mark) ? found[value.slice(mark.length)] : value;
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) { for (let i = 0; i < value.length; i++) value[i] = restored(value[i]); return value; }
+    const keys = Object.keys(value);
+    let changed = false;
+    for (const key of keys) { value[key] = restored(value[key]); changed ||= key.startsWith(mark); }
+    return changed ? objectFrom(keys.map(key => [key.startsWith(mark) ? key.slice(mark.length) : key, value[key]]), Object.prototype) : value;
+  };
   let data;
   try {
-    data = JSON.parse(pieces.join('') + text.slice(copied), (key, value) => typeof value === 'string' && value.startsWith(mark) ? found[value.slice(mark.length)] : value);
+    data = restored(JSON.parse(pieces.join('') + text.slice(copied)));
   } catch { return JSON.parse(text); }
   const refused = found.find(value => value instanceof Error);
   if (refused) throw refused;
@@ -345,10 +385,11 @@ export async function parseYAML(text, options = {}) {
 }
 // `read` is the name of the function of the yaml package.
 async function readYAML(read, text, { uniqueKeys = true, ...options }) {
-  const [yaml, { addRepeatedKeys }] = await Promise.all([import('yaml'), import('./yaml-keys.js')]);
+  const [yaml, { addRepeatedKeys, keepKeyOrder }] = await Promise.all([import('yaml'), import('./yaml-keys.js')]);
   const lineCounter = new yaml.LineCounter();
   const found = yaml[read](text, { lineCounter, ...options, uniqueKeys: false, intAsBigInt: true });
   if (uniqueKeys) addRepeatedKeys(yaml, [found].flat(), text, options.lineCounter ?? lineCounter);
+  for (const document of [found].flat()) keepKeyOrder(yaml, document);
   return found;
 }
 // Reads a YAML file with any number of documents, separated by ---. Each document keeps its comments: String(document)

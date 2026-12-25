@@ -112,7 +112,7 @@ test('every tool that opens a file with semicolons reads the same numbers', asyn
   const explorer = await engine(), { notes } = await loadFiles(explorer, [file('kg.csv', text)]);
   assert.deepEqual([(await explorer.query('SELECT sum(kg), max(note), count(*) FROM data')).rows.map(row => row.map(Number.isNaN(Number(row[1])) ? String : Number)), notes], [[['16.25', 'z', '4']], [note]]);
   // Between commas and in quotes they stay thousands.
-  assert.deepEqual((await readTable(file('a.csv', 'n\n"1,250"'))).notes, []);
+  assert.deepEqual((await readTable(file('a.csv', 'n\n"1,250"'))).notes, ['a.csv: commas were read as thousands separators in n, so 1,250 is 1250.']);
 });
 test("Excel's first line sep=; names the separator in every tool", async () => {
   const text = 'sep=;\r\nname;qty\r\nA;1\r\nB;2\r\n';

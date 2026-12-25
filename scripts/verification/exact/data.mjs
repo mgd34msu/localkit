@@ -41,8 +41,9 @@ export const exact = {
     table: [['Ada Lovelace', '8'], ['Lin Chen', '24'], ['Mo Bell', '4']],
   },
   'csv-transpose': {
-    stats: { 'New rows': '3', 'New columns': '5' },
-    table: ['Name', 'City', 'Score'].map((name, i) => [name, ...people.map((row) => row[i])]),
+    stats: { 'New rows': '2', 'New columns': '5' },
+    table: ['City', 'Score'].map((name, i) => [name, ...people.map((row) => row[i + 1])]),
+    text: ['Name', 'City', 'Score'].map((name, i) => [name, ...people.map((row) => row[i])].join()).join('\n'),
   },
   'csv-unpivot': {
     stats: { 'Output rows': '8' },

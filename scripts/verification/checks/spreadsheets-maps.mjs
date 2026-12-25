@@ -255,7 +255,7 @@ check('geojson-studio', 'LK-153 a building outline survives the default toleranc
 check('geojson-studio', 'LK-513 the contents of a GeometryCollection are drawn, with holes left open', async (session) => {
   const result = await session.runTool('geojson-studio', { input: JSON.stringify(collection) });
   assert.equal(result.stats?.Coordinates, '11', result.error);
-  const [inside, hole] = await session.page.locator('#result canvas').evaluate((canvas) => [[90, 370], [330, 170]].map(([x, y]) => canvas.getContext('2d').getImageData(x, y, 1, 1).data[1]));
+  const [inside, hole] = await session.page.locator('#result canvas').evaluate((canvas) => [[240, 370], [330, 170]].map(([x, y]) => canvas.getContext('2d').getImageData(x, y, 1, 1).data[1]));
   assert.ok(inside > hole + 15, `green is ${inside} in the polygon and ${hole} in its hole`);
 });
 const track = (...segments) => `<gpx><trk>${segments.map((points) => `<trkseg>${points.map(([lat, lon, ele]) => `<trkpt${lat === undefined ? '' : ` lat="${lat}" lon="${lon}"`}>${ele === undefined ? '' : `<ele>${ele}</ele>`}</trkpt>`).join('')}</trkseg>`).join('')}</trk></gpx>`;

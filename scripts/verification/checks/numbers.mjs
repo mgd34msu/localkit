@@ -70,7 +70,8 @@ for (const [tool, values] of [
     assert.equal(result.error, undefined);
     assert.ok(result.content.includes(id), result.content);
     assert.ok(!result.content.includes('9007199254740992'), result.content);
-    for (const saved of result.files) assert.ok(saved.bytes.toString().includes(id), saved.name);
+    // The drawing of json-graph-viewer is a picture.
+    for (const saved of result.files) if (saved.type !== 'image/png') assert.ok(saved.bytes.toString().includes(id), saved.name);
     assert.deepEqual(session.log.filter((line) => line.startsWith('pageerror')), []);
   });
 }
