@@ -34,6 +34,12 @@ test('the quantity counts when a price is typed, and numbers of both kinds leave
   assert.match(readItems(mixed)[2].priceProblem, /can be read in two ways/);
 });
 
+test('the 0.00 of a row that is not filled in yet does not say how the other prices are written', () => {
+  const items = settleItems([row('7,25'), row('1.500'), row('0.00')], { index: 1, key: 'price' });
+  assert.deepEqual(prices(items), [7.25, 1500, 0]);
+  assert.deepEqual(prices(settleItems([row('3.50'), row('1,500'), row('0,00')], { index: 1, key: 'price' })), [3.5, 1500, 0]);
+});
+
 test('documents that are stored without this decision open with the totals they had', () => {
   const total = (list) => {
     const { items } = documentSpec({ items: list });
@@ -78,6 +84,9 @@ test('the invoice tools name a number that they cannot read', async () => {
   await assert.rejects(run('recurring-invoice-pack', { amount: '12x' }), /^Error: Monthly amount: "12x"/);
   await assert.rejects(run('recurring-invoice-pack', { count: '2,5' }), /^Error: Invoices to generate: "2,5" is not a whole number/);
   await assert.rejects(run('invoice-hours', { hours: '2h' }), /^Error: Hours: "2h"/);
+  await assert.rejects(run('invoice-hours', { hours: '$5' }), /^Error: Hours: "\$5"/);
+  // Hours are read like a quantity: with a separator between thousands, or before decimals.
+  for (const [typed, value] of [['1,500', '1500'], ['7,5', '7.5'], ['7.25', '7.25'], ['1.500,5', '1500.5'], ['25', '25']]) assert.equal(entryValue(typed, { label: 'Hours', quantity: true }), value, typed);
 });
 
 test('a number that a recipe has stored as cleared stays cleared where the field takes text now', () => {

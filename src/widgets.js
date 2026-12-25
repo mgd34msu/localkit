@@ -1,6 +1,6 @@
 import { canvasOf, imageBlob } from './tools/images.js';
 import { canvasWorks, drawFiltered, drawSmooth } from './shared/canvas.js';
-import { chapterArgs, chaptersOf, coverArgs, engineTask, evenSize, needTrack, openChapters, playableDuration, tracksOf, videoArgs, wavCodec } from './shared/media.js';
+import { chapterArgs, chaptersOf, coverArgs, engineTask, evenSizeOf, needTrack, openChapters, playableDuration, tracksOf, videoArgs, wavCodec } from './shared/media.js';
 import { gifColors, hasClearPixels, isGif, LONGEST_DELAY, MOST_REPEATS, readGif, SHORTEST_DELAY, shownDelay, solidOnWhite } from './shared/gif.js';
 import { breather } from './shared/pdf-text.js';
 import { download, localDate, localDateTime } from './tools/schema.js';
@@ -167,14 +167,17 @@ function makeBell() {
 
 // ---- Widgets that keep a list in browser storage ----
 
-// Shows new rows and leaves the keyboard focus on the button at the same place, or on the last one.
+// Shows new rows and leaves the keyboard focus at the same place: on the nearest button of the same kind, such as Delete, or on another one
+// that can be pressed. Enter held down does not press that one too.
 function showRows(list, rows) {
-  const place = [...list.querySelectorAll('button')].indexOf(document.activeElement);
+  const place = [...list.querySelectorAll('button')].indexOf(document.activeElement), kindOf = button => Object.keys(button.dataset)[0], kind = place < 0 ? '' : kindOf(document.activeElement);
   if (typeof rows === 'string') list.innerHTML = rows; else list.replaceChildren(...rows);
   if (place < 0) return;
-  const buttons = [...list.querySelectorAll('button')], next = buttons[place] || buttons.at(-1);
+  const [next] = [...list.querySelectorAll('button')].map((button, i) => ({ button, isOther: kindOf(button) !== kind, away: Math.abs(i - place) })).filter(({ button }) => !button.disabled)
+    .sort((a, b) => a.isOther - b.isOther || a.away - b.away);
   if (!next) list.tabIndex = -1; // It says that nothing is left.
-  (next || list).focus({ preventScroll: true });
+  next?.button.addEventListener('keydown', ignoreHeld);
+  (next?.button || list).focus({ preventScroll: true });
 }
 // While its work goes on, a button takes no clicks. It is not disabled, because the page would get the focus then, and a
 // keyboard or screen reader would begin at the top again. Returns what ends that.
@@ -777,6 +780,7 @@ function mountWhiteboard(host) {
   // nothing is stored before. In a tab in the background decode() ends only when the user goes there, so this waits for the
   // load event.
   let stroke = null, pen = null, loaded = false, answering = false, settled = false, failed = false, early = [];
+  let fresh = []; // the strokes of this tab that are not stored yet, or null when something was undone or cleared after them
   const open = source => new Promise(done => {
     if (typeof source !== 'string' || !source.startsWith('data:image/')) { done(null); return; }
     const image = new Image();
@@ -792,9 +796,10 @@ function mountWhiteboard(host) {
     if (stroke) draw(stroke);
   }
   const key = 'widget:whiteboard'; // one board for all tabs, unlike the projects of the Studios
-  const unsaved = keepUnstored(key, () => { soon.flush(); return failed ? picture() : undefined; });
+  const unsaved = keepUnstored(key, () => { soon.flush(); return failed ? { board: picture(), strokes: fresh } : undefined; });
+  if (unsaved.left) fresh = unsaved.left.strokes;
   const settle = () => { settled = true; early = []; };
-  const restored = open(unsaved.left || load(key, '')).then(image => {
+  const restored = open(unsaved.left?.board || load(key, '')).then(image => {
     begin(image);
     loaded = true;
     // Another tab answers at once, or not at all.
@@ -802,7 +807,10 @@ function mountWhiteboard(host) {
   });
   const whenLoaded = action => { if (loaded) action(); else void restored.then(action); };
   const kept = storeTeller(host.querySelector('[role=status]'));
-  const store = () => whenLoaded(() => { failed = !kept(save(key, picture()), 'The board was not saved.'); });
+  const store = () => whenLoaded(() => {
+    failed = !kept(save(key, picture()), 'The board was not saved.');
+    if (!failed) fresh = [];
+  });
   const soon = saveSoon(store);
   if (unsaved.left) soon.later();
 
@@ -818,12 +826,16 @@ function mountWhiteboard(host) {
     if (owner && owner !== profile) return;
     if (ask) { if (loaded) tell({ answer: ask, board: picture() }); return; }
     if (answer) {
-      if (answer !== id) return;
+      if (answer !== id || settled) return;
       const newest = await open(board);
       if (!newest) { answering = false; return; }
-      begin(newest);
+      // What could not be stored when the tool was left is not on the board of the other tab, which gets it now.
+      const missing = unsaved.left && { ...unsaved.left };
+      if (missing?.strokes) early.unshift(...missing.strokes);
+      if (!missing || missing.strokes) begin(newest); else await restored;
       loaded = true;
       settle();
+      if (missing) { tell({ image: picture() }); soon.later(); }
       return;
     }
     if (drawn) { draw(drawn); add(drawn); }
@@ -832,6 +844,7 @@ function mountWhiteboard(host) {
       await restored; // Undo then brings the stored board back.
       if (!clear && !next) return;
       settle();
+      fresh = [];
       if (clear) wipe(); else paint(next);
       if (stroke) draw(stroke);
       history.commit(clear ? 'Clear' : 'Change');
@@ -865,6 +878,7 @@ function mountWhiteboard(host) {
     if (!stroke) return;
     const drawn = stroke;
     stroke = null;
+    fresh?.push(drawn);
     add(drawn);
     // Version 1.1.0 takes the whole picture, which is not there before the board is loaded.
     tell({ stroke: drawn, ...(loaded && { image: picture() }) });
@@ -878,12 +892,14 @@ function mountWhiteboard(host) {
     // The button can still be pressed while it keeps the focus.
     if (!history.canUndo) return;
     settle();
+    fresh = null;
     history.undo();
     tell({ image: picture() });
     soon.later();
   }));
   host.querySelector('[data-clear]').addEventListener('click', () => whenLoaded(() => {
     settle();
+    fresh = null;
     wipe();
     history.commit('Clear');
     tell({ clear: true });
@@ -1026,19 +1042,27 @@ function mountBarcodeScanner(host) {
   };
 }
 function mountSecureNotes(host) {
-  let passphrase = '', cache = null, closed = false, creating = false, view = 0;
+  let passphrase = '', closed = false, creating = false, view = 0;
+  let cache = null, made = null; // { data, notes }: the stored text whose notes are shown, and the one that change() has made last
   let form = null; // while the vault is open: { typed(), id, stored } for the note that is being written
   let leaving = Promise.resolve();
   const vault = () => load('vault', null);
   const damaged = 'The stored notes are damaged and cannot be read.';
   const explain = (error, wrong) => error.name === 'DecryptError' ? wrong : loadProblem(error) || damaged;
   async function read(sealed, secret) {
-    if (cache && cache.data === sealed.data && secret === passphrase) return cache.notes;
+    const known = secret === passphrase && [cache, made].find(text => text?.data === sealed.data);
+    if (known) return known.notes;
     const list = JSON.parse(await decryptText(sealed, secret));
     if (!Array.isArray(list)) throw new Error(damaged);
-    const notes = list.filter(note => note && typeof note === 'object').map(note => ({ ...note, title: String(note.title ?? ''), body: String(note.body ?? '') }));
-    if (secret === passphrase) cache = { data: sealed.data, notes };
-    return notes;
+    return list.filter(note => note && typeof note === 'object').map(note => ({ ...note, title: String(note.title ?? ''), body: String(note.body ?? '') }));
+  }
+  // The notes that are stored now, or null when the vault is gone. While a text is being decrypted, another tab or this one can store a newer one.
+  async function newest(secret) {
+    for (let sealed = vault(); sealed; sealed = vault()) {
+      const notes = await read(sealed, secret);
+      if (vault()?.data === sealed.data) return { data: sealed.data, notes };
+    }
+    return null;
   }
   // Applies a change to the newest notes, which another tab can have stored. Returns '' or what went wrong.
   async function change(edit, secret = passphrase) {
@@ -1052,9 +1076,12 @@ function mountSecureNotes(host) {
         result = next && await encryptText(JSON.stringify(next), secret);
       } catch (error) { problem = explain(error, 'The vault has another passphrase now.'); }
       if (!result) return undefined;
-      if (secret === passphrase) cache = { data: result.data, notes: next };
+      if (secret === passphrase) made = { data: result.data, notes: next };
       return result;
     });
+    // The list shows only what is stored.
+    const shown = stored && !problem && await newest(secret).catch(() => null);
+    if (shown && secret === passphrase && !form?.ended) cache = shown;
     return problem || (stored ? '' : saveProblem());
   }
   // A half-typed note is kept in the vault as well, marked with `draft`, and is back in the form after unlocking.
@@ -1100,7 +1127,7 @@ function mountSecureNotes(host) {
     }
     form = null;
     passphrase = '';
-    cache = null;
+    cache = made = null;
     showLocked(message);
   }
   // `typed` stays in the field when the passphrase is not the reason.
@@ -1140,13 +1167,12 @@ function mountSecureNotes(host) {
   async function unlock(value) {
     const own = view;
     await leaving;
-    const sealed = vault();
-    if (!sealed) { showLocked(); return; }
     try {
-      const notes = await read(sealed, value), left = await takeUnstored(value);
+      const left = vault() && await takeUnstored(value), found = await newest(value);
       if (closed || own !== view) return;
+      if (!found) { showLocked(); return; }
       passphrase = value;
-      cache = { data: sealed.data, notes };
+      cache = found;
       showOpen(left);
     } catch (error) { if (!closed && own === view) showLocked(explain(error, 'Wrong passphrase.'), loadProblem(error) && value); }
   }
@@ -1221,7 +1247,12 @@ function mountSecureNotes(host) {
     if (sealed && sealed.data === cache?.data) return;
     if (!sealed) { form.end('The vault was erased in another tab.'); return; }
     const own = form;
-    try { await read(sealed, passphrase); if (form === own) own.show(); }
+    try {
+      const found = await newest(passphrase);
+      if (form !== own || !found) return;
+      cache = found;
+      own.show();
+    }
     catch (error) { if (form === own) own.end(explain(error, 'The vault has another passphrase now.')); }
   });
   showLocked();
@@ -1230,7 +1261,7 @@ function mountSecureNotes(host) {
     void keepTyped().finally(endAsking); // encrypting takes a moment
     form = null;
     passphrase = '';
-    cache = null;
+    cache = made = null;
     endWatch();
     document.removeEventListener('visibilitychange', onHidden);
   };
@@ -2133,7 +2164,7 @@ function mountTrimWidget(host, kind) {
         const opened = openChapters('MP4', chapters, from, length);
         const marks = opened.note ? await chapterArgs(job, opened.chapters, 1 + covers.inputs.filter(value => value === '-i').length) : { inputs: [], args: [] };
         if (opened.note) notes.push(opened.note);
-        await job.exec(['-i', job.names[0], ...covers.inputs, ...marks.inputs, ...part, ...[...pictures, ...sound].flatMap(stream => ['-map', '0:' + stream.index]), ...pictures.flatMap((_, i) => ['-filter:v:' + i, evenSize]), ...marks.args, ...videoArgs('MP4', { audio: sound }), ...covers.args, 'trimmed.mp4'], { seconds: length });
+        await job.exec(['-i', job.names[0], ...covers.inputs, ...marks.inputs, ...part, ...[...pictures, ...sound].flatMap(stream => ['-map', '0:' + stream.index]), ...pictures.flatMap((stream, i) => ['-filter:v:' + i, evenSizeOf(stream)]), ...marks.args, ...videoArgs('MP4', { audio: sound }), ...covers.args, 'trimmed.mp4'], { seconds: length });
         return finish('trimmed.mp4', 'video/mp4');
       }, { signal: controller.signal, progress: text => { if (before === result.changes) status.textContent = text; } });
       if (before !== result.changes) throw new Error('Stopped.');
@@ -2356,28 +2387,31 @@ function mountEyedropper(host) {
 }
 // Adds text to the end of an element. The text is kept in blocks, so that a new line takes the same time however long the
 // log is, and pieces that come quickly one after the other are added together. The oldest blocks are left out at some point.
-const LOG_BLOCK = 8000, LOG_BLOCKS = 125; // characters in a block, and blocks
+const LOG_BLOCK = 8000, LOG_LENGTH = 1000000; // characters in a block and in the log
 function longLog(log) {
-  let waiting = '', timer = null, block = null, length = 0, blocks = 0;
+  let waiting = '', timer = null, block = null, total = 0;
+  const lengths = []; // of the blocks, the oldest first
   const show = () => {
     // Whoever has scrolled up goes on reading there.
     const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 8;
     for (let at = 0; at < waiting.length;) {
       if (!block) {
         block = log.appendChild(document.createElement('div')).appendChild(document.createTextNode(''));
-        length = 0;
-        if (++blocks > LOG_BLOCKS + 1) {
-          blocks--;
-          log.querySelector('div:not([data-left-out])').remove();
-          if (!log.querySelector('[data-left-out]')) log.insertAdjacentHTML('afterbegin', `<div data-left-out>The oldest lines were left out. The log holds the last ${(LOG_BLOCK * LOG_BLOCKS).toLocaleString()} characters.\n</div>`);
-        }
+        lengths.push(0);
       }
       // A block ends with a line, and a line that does not end is divided when it is as long as ten blocks.
-      const line = waiting.indexOf('\n', at + Math.max(0, LOG_BLOCK - length)), end = line < 0 ? waiting.length : line + 1;
+      const length = lengths.at(-1), line = waiting.indexOf('\n', at + Math.max(0, LOG_BLOCK - length)), most = at + LOG_BLOCK * 10 - length;
+      let end = Math.min(line < 0 ? waiting.length : line + 1, most);
+      if (end === most && /^[\ud800-\udbff][\udc00-\udfff]/.test(waiting.slice(end - 1, end + 1))) end++;
       block.appendData(waiting.slice(at, end));
-      length += end - at;
-      if (line >= 0 || length >= LOG_BLOCK * 10) block = null;
+      total += end - at;
+      if ((lengths[lengths.length - 1] += end - at) >= LOG_BLOCK * 10 || line >= 0) block = null;
       at = end;
+      while (total - lengths[0] >= LOG_LENGTH) {
+        total -= lengths.shift();
+        log.querySelector('div:not([data-left-out])').remove();
+        if (!log.querySelector('[data-left-out]')) log.insertAdjacentHTML('afterbegin', `<div data-left-out>The oldest lines were left out. The log holds the last ${LOG_LENGTH.toLocaleString()} characters.\n</div>`);
+      }
     }
     waiting = '';
     if (atEnd) log.scrollTop = log.scrollHeight;
@@ -2434,6 +2468,7 @@ function mountSerialConsole(host) {
     release();
     connectButton.textContent = 'Connect';
   }
+  connectButton.addEventListener('keydown', ignoreHeld); // It connects and disconnects.
   connectButton.addEventListener('click', async () => {
     if (port) { await disconnect(); return; }
     if (!navigator.serial) { append('\n' + whyUnavailable('Web Serial is not available in this browser.') + '\n'); return; }
@@ -2599,12 +2634,14 @@ function mountFlashcards(host) {
   const spoken = host.querySelector('[data-spoken]');
   const status = host.querySelector('[role=status]');
   const sample = 'France = Paris\nJapan = Tokyo\nBrazil = Brasília\nCanada = Ottawa\nAustralia = Canberra';
-  const unsaved = keepUnstored('widget:flashcards-text', () => { soon.flush(); return failed ? { stored, text: area.value } : undefined; });
+  const unsaved = keepUnstored('widget:flashcards-text', () => { soon.flush(); return failed || marks.size ? { stored, text: area.value, marks: [...marks] } : undefined; });
   let stored = unsaved.left?.stored ?? load('widget:flashcards-text', sample); // the deck as this tab has last read or stored it
   area.value = unsaved.left?.text ?? stored;
-  const marks = new Map(); // cards that were marked as known or not, until that is stored
+  const marks = new Map(unsaved.left?.marks); // cards that were marked as known or not, until that is stored
   const withMarks = (ids, changed = marks) => { const all = new Set(ids); for (const [id, mark] of changed) if (mark) all.add(id); else all.delete(id); return all; };
-  let known = new Set(load('widget:flashcards-known', []));
+  const storeMarks = () => { const changed = new Map(marks); if (changeStored('widget:flashcards-known', [], ids => [...withMarks(ids, changed)])) marks.clear(); };
+  let known = withMarks(load('widget:flashcards-known', []));
+  if (marks.size) storeMarks();
   let deck = [], index = 0, flipped = false, failed = false;
   const parse = () => deck = area.value.split('\n').map(line => line.match(/^(.*?)[=\t](.*)$/s)?.slice(1).map(part => part.trim())).filter(parts => parts?.[0]).map(([term, def]) => ({ term, def, id: term }));
   const say = () => {
@@ -2647,8 +2684,7 @@ function mountFlashcards(host) {
     if (!current) return;
     marks.set(current.id, mark);
     known = withMarks(known);
-    const changed = new Map(marks);
-    if (changeStored('widget:flashcards-known', [], ids => [...withMarks(ids, changed)])) marks.clear();
+    storeMarks();
     flipped = false;
     index = (index + 1) % deck.length;
     show();

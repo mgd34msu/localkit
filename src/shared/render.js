@@ -44,8 +44,9 @@ const MARKED = /\ufdd0([^\ufdd0\ufdd1]*)\ufdd1((?:\\[^a-z\d\s]|[^\\\s*_[\]`<!~\u
 const MAIL = /(?<![\w.!#$%&'*+/=?^{|}~\\-])(?:[\w.!#$%&'*+/=?^{|}~-]|\\[_*`~]){1,64}@[a-z\d-]{1,63}(?:\.[a-z\d-]{1,63})+/gi;
 // A star, or an underscore that is not between letters, can begin or end emphasis.
 const EMPHASIS = /\*|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/u;
-// Some readers take "](" for a part of a link even behind a backslash, and then do not see the link or emphasis around it.
-const noPair = text => text.replaceAll('\\](', '\\]\\(');
+// Some readers take "](" for a part of a link even behind a backslash, and then do not see the link or emphasis around it. Behind two
+// backslashes, which mean one, the bracket is the end of a link.
+const noPair = text => text.replace(/\\(?:\](\()?|[^])/g, (pair, open) => open ? '\\]\\(' : pair);
 const unmarked = text => text.replace(/[\ufdd0\ufdd1]/g, '');
 const unescaped = text => text.replace(/\\([^a-z\d\s])/gi, '$1');
 function markAddresses(text) {
@@ -358,6 +359,8 @@ export async function htmlToMarkdown(source, { plain = false, ...options } = {})
     return false;
   };
   service.addRule('checkbox', { filter: node => name(node) === 'input' && node.getAttribute('type')?.toLowerCase() === 'checkbox', replacement: (content, node) => {
+    // A page can use a hidden box to fold an answer in and out.
+    if (node.hasAttribute('hidden') || /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)/i.test(node.getAttribute('style') || '')) return '';
     const box = node.hasAttribute('checked') ? '[x]' : '[ ]', { nextSibling: next } = node;
     return (plain || startsItem(node) ? box : box.replace(/[[\]]/g, '\\$&')) + (next?.nodeType === 3 && /^\s/.test(next.data) ? '' : ' ');
   } });

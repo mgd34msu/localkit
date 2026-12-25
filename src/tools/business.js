@@ -89,6 +89,7 @@ function watermarkPlaces([width, height], both) {
 // `warn` receives a sentence when something could not be printed as entered.
 export async function documentPDF(blocks, { paper = 'Letter', title = '', margin = 48, landscape = false, brand = null, styles, warn, signal } = {}) {
   await Promise.all([needPdfText(), needPdfImage(), styles && needStyles()]);
+  if (styles) styles.places = new Set(blocks.flatMap(({ ids = [] }) => ids));
   const lib = await import('pdf-lib'), { PDFDocument, rgb } = lib;
   const document = await PDFDocument.create();
   const breathe = breather(signal);
@@ -283,7 +284,7 @@ export async function documentPDF(blocks, { paper = 'Letter', title = '', margin
       try {
         picture = await pictureForPDF(await (await fetch(block.source)).blob());
         embedded = await embedPicture(document, picture);
-      } catch (error) { if (loadProblem(error)) throw error; unread++; continue; }
+      } catch (error) { if (loadProblem(error)) throw error; unread++; arrive(block); continue; }
       const natural = [picture.width || embedded.width, picture.height || embedded.height];
       const wide = block.width || (block.height ? block.height * natural[0] / natural[1] : natural[0]);
       const tall = block.height || wide * natural[1] / natural[0];
@@ -545,7 +546,7 @@ tools['invoice-hours'] = tool('Turn billable hours, an hourly rate and tax into 
 ], async ({ description, hours, rate, ...values }, context) => {
   const { default: Papa } = await import('papaparse');
   await needInvoice();
-  const items = Papa.unparse([[description, entryValue(hours, { label: 'Hours' }), entryValue(rate, { label: 'Hourly rate', amount: true })]]);
+  const items = Papa.unparse([[description, entryValue(hours, { label: 'Hours', quantity: true }), entryValue(rate, { label: 'Hourly rate', amount: true })]]);
   const invoice = await tools['invoice-generator'].run({ ...values, discount: 0, items }, context);
   invoice.files[0].name = 'timesheet-invoice.pdf';
   return invoice;
@@ -796,6 +797,8 @@ function blocksIn(root, options, look) {
   }
   children(root);
   flush();
+  // A name behind the last block leads to that block.
+  if (ids.length && all.length) all[all.length - 1] = { ...all.at(-1), ids: [...all.at(-1).ids || [], ...ids] };
   return all;
 }
 // Marks would count as characters when a tab is filled up.
@@ -880,18 +883,20 @@ for (const [id, format, mime, about] of [
       note = ['The PDF has the text, lists, tables and pictures of the document. Complex Word layout may change.', wordLeftOut(lost), linksNote(),
         failed && 'The list numbers in this file could not be read, so every list is counted from 1.'].filter(Boolean).join(' ');
     } else if (format === 'PPTX') {
-      const zip = await openZip(requireFile(files, 'PPTX'), { kind: 'a PowerPoint file (.pptx)' }), { TextWriter } = await import('@zip.js/zip.js');
+      const zip = await openZip(requireFile(files, 'PPTX'), { kind: 'a PowerPoint file (.pptx)' }), { TextWriter } = await import('@zip.js/zip.js'), damaged = [];
       try {
         const slides = await slideOrder(zip.entries, entry => entry.getData(new TextWriter(), { useWebWorkers: false }));
         blocks = [];
         for (const [i, slide] of slides.entries()) {
           if (i > 0) blocks.push({ type: 'page' });
           const xml = new DOMParser().parseFromString(await slide.getData(new TextWriter(), { useWebWorkers: false }), 'application/xml');
+          if (xml.getElementsByTagName('parsererror').length) damaged.push(i + 1);
           const content = [...xml.getElementsByTagNameNS(drawing, 'p')].map(slideText).filter(Boolean);
           blocks.push({ type: 'heading', text: content[0]?.trim() || 'Slide ' + (i + 1) }, ...content.slice(1).map(text => ({ text, tabs: true })));
         }
       } finally { await zip.close(); }
-      note = 'This export preserves slide order and text using a simple layout. Artwork and presentation effects require a desktop presentation app.';
+      note = 'This export preserves slide order and text using a simple layout. Artwork and presentation effects require a desktop presentation app.'
+        + (damaged.length ? ` ${damaged.length === 1 ? 'Slide' : 'Slides'} ${damaged.slice(0, 5).join(', ')}${damaged.length > 5 ? ` and ${damaged.length - 5} more` : ''} ${damaged.length === 1 ? 'is' : 'are'} damaged in the file, so a part of the text is missing.` : '');
     } else {
       if (!input.trim()) throw new Error('Enter content or choose a file.');
       blocks = format === 'Text' ? [{ text: input, ...(usesColumns(input) ? { type: 'code' } : {}) }] : htmlBlocks(format === 'Markdown' ? await showMarkdown(input, { link: href => { if (!/^\s*(?:#|$|\/\/|[a-z][a-z\d+.-]*:)/i.test(href)) left.links++; } }) : input, { left, styles });

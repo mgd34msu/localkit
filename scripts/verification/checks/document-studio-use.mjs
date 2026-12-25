@@ -71,7 +71,7 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       for (const [tool, typed, expected] of [
-        ['invoice-generator', { tax: '8,1' }, '$27.03'], ['receipt-generator', { discount: '2,5' }, '$24.37'], ['recurring-invoice-pack', { amount: '10,50', count: '2' }, '$21.00'], ['invoice-hours', { hours: '7,5', rate: '80,20' }, '$601.50'],
+        ['invoice-generator', { tax: '8,1' }, '$27.03'], ['receipt-generator', { discount: '2,5' }, '$24.37'], ['recurring-invoice-pack', { amount: '10,50', count: '2' }, '$21.00'], ['invoice-hours', { hours: '7,5', rate: '80,20' }, '$601.50'], ['invoice-hours', { hours: '1,500', rate: '80' }, '$120,000.00'],
       ]) {
         const page = await session.openTool(tool);
         for (const [name, text] of Object.entries(typed)) await type(page, `#tool-form [name=${name}]`, text);

@@ -37,7 +37,8 @@ const FINE = {
   'suite-text.js': ['() => [null, text]'], // the outline is made from the whole text then
   'suite-vault.js': ['catch { continue; }'], // the note of a closed tab stays stored, and the next unlocking reads it
   'suite-video.js': ['() => null'], // the next file is tried, and its message counts
-  'widgets.js': ['() => {}', 'catch { /* Ignore foreign drops. */ }', '() => { allow.hidden = false; }'], // drags, serial ports and motion sensors
+  // Drags, serial ports and motion sensors. The last one reads the notes again that were stored a moment before.
+  'widgets.js': ['() => {}', 'catch { /* Ignore foreign drops. */ }', '() => { allow.hidden = false; }', '() => null'],
   'shared/document-metadata.js': ["catch { left.add('an embedded file"], // the ZIP reader is loaded by then
   'shared/page-text.js': ['() => {}'], // it is loaded ahead of time
   'shared/pdf-erase.js': ['() => null', 'catch { found.unread++; return found; }'], // the PDF engine is loaded by then

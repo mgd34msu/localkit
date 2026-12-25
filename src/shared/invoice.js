@@ -86,10 +86,10 @@ export function documentBlocks({ title, number = '', headerText = '', sender = '
 const DECIMALS = { qty: 'qtyDecimal', price: 'priceDecimal' };
 const isDecimal = mark => mark === '.' || mark === ',';
 // The value of a typed number for each decimal separator, and the separator that its text shows: '.', ',', '' for neither, as
-// in 15, or 'either'.
+// in 15, or 'either'. The 0.00 of a new row says nothing about the person who types the other prices.
 function waysOf(typed, plain) {
   const [point, comma] = ['.', ','].map(decimal => readAmounts([typed], { decimal, plain })[0]);
-  return { '.': point, ',': comma, shows: point.value === comma.value ? '' : point.value === undefined ? ',' : comma.value === undefined ? '.' : 'either' };
+  return { '.': point, ',': comma, shows: point.value === comma.value || (point.value ?? comma.value) === '0' ? '' : point.value === undefined ? ',' : comma.value === undefined ? '.' : 'either' };
 }
 // Decides how the numbers that can be read in two ways are read, and returns the items with that. What was decided before
 // stays. The other numbers of the same column decide, and next to numbers of both kinds nothing is decided. Without others a
@@ -143,11 +143,12 @@ export const ENTRIES = {
   months: { label: 'Months', min: 1, max: 60, whole: true },
 };
 // Reads what was typed into such a field. Returns { value, problem }: a decimal text such as '8.1', and what is wrong, with the
-// name of the field. A separator stands before decimals, so 8,125 is 8.125. An `amount` is read like a price in readItems().
-export function readEntry(typed, { label, min = 0, max = Infinity, whole = false, amount = false, empty }) {
+// name of the field. A separator stands before decimals, so 8,125 is 8.125. An `amount` is read like a price in readItems(), and
+// a `quantity` like a quantity there.
+export function readEntry(typed, { label, min = 0, max = Infinity, whole = false, amount = false, quantity = false, empty }) {
   const text = String(typed ?? '').trim().replace(/[.,]?\s*%$|(?<=\d)[.,]$/, ''), wanted = `a ${whole ? 'whole ' : ''}number ${max < Infinity ? `from ${min} to ${max}` : `of ${min} or more`}`;
   if (!text) return empty === undefined ? { value: '0', problem: `${label}: enter ${wanted}` } : { value: empty, problem: '' };
-  const decimal = amount ? '' : text.lastIndexOf(',') > text.lastIndexOf('.') ? ',' : '.';
+  const decimal = amount || quantity ? '' : text.lastIndexOf(',') > text.lastIndexOf('.') ? ',' : '.';
   const value = whole ? /^\d+$/.exec(text)?.[0] : readAmounts([text], { decimal, plain: !amount })[0].value, size = Number(value);
   return Number.isFinite(size) && size >= min && size <= max ? { value, problem: '' } : { value: empty || '0', problem: `${label}: "${shortened(text)}" is not ${wanted}` };
 }

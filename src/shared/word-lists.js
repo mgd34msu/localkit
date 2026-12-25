@@ -304,9 +304,10 @@ export async function numberWordLists(file) {
     const read = entry => entry.getData(new Uint8ArrayWriter(), plain);
     const parse = async name => {
       if (!entries.has(name)) return null;
-      const root = new DOMParser().parseFromString(new TextDecoder().decode(await read(entries.get(name))), 'application/xml').documentElement;
-      if (root.getElementsByTagName('parsererror').length) throw new Error('Damaged part ' + name);
-      return root;
+      // In Firefox a part with a mistake consists of nothing but the message about it.
+      const file = new DOMParser().parseFromString(new TextDecoder().decode(await read(entries.get(name))), 'application/xml');
+      if (file.getElementsByTagName('parsererror').length) throw new Error('Damaged part ' + name);
+      return file.documentElement;
     };
     // The file at the other end of a relationship, found as mammoth finds it.
     const relations = async name => {

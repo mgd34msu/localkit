@@ -84,6 +84,23 @@ export const checks = [
     },
   },
   {
+    tool: 'html-to-markdown', name: 'a link that ends with a backslash stays a link in bold text, and a hidden checkbox is no task',
+    async run({ open }) {
+      const session = await open();
+      const markdownOf = async (input) => (await run(session, 'html-to-markdown', { input })).text.trim();
+      for (const tag of ['b', 'em']) {
+        const markdown = await markdownOf(`<p>Open <${tag}><a href="https://e.com/d">C:\\Temp\\</a></${tag}></p>`);
+        const { text } = await run(session, 'markdown-to-html', { input: markdown });
+        assert.match(text, /<a href="https:\/\/e\.com\/d"[^>]*>C:\\Temp\\<\/a>/, markdown);
+      }
+      // A bracket that the text holds still gets its backslashes.
+      assert.equal((await run(session, 'markdown-to-html', { input: await markdownOf('<p><b>a](b) c</b></p>') })).text.replace(/<[^>]+>/g, '').trim(), 'a](b) c');
+      assert.equal(await markdownOf('<ul><li><input type="checkbox" id="q" hidden><label for="q">Question</label><p>Answer</p></li></ul>'), '*   Question\n    \n    Answer');
+      for (const style of ['display:none', 'color: red; visibility : hidden ;']) assert.equal(await markdownOf(`<p>Text <input type="checkbox" style="${style}">more</p>`), 'Text more');
+      assert.equal(await markdownOf('<ul><li><input type="checkbox" checked style="display:inline"> done</li></ul>'), '*   [x] done');
+    },
+  },
+  {
     tool: 'mermaid-studio', name: 'type names in angle brackets stay readable and nothing is struck through', timeout,
     async run({ open }) {
       const session = await open();

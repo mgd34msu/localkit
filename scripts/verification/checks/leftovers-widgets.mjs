@@ -152,6 +152,31 @@ export const checks = [
     },
   },
   {
+    tool: 'whiteboard',
+    name: 'a drawing that could not be stored is not lost when another tab has the board open',
+    async run({ open }) {
+      const session = await open({ init: canBeFull, plainHttp: true });
+      const page = await session.openTool('whiteboard');
+      await line(page, 0.2);
+      await until(() => linesOf(page, 'stored'), (rows) => rows === '2', 'the first line is not stored');
+      await setFull(page, true);
+      await line(page, 0.5);
+      await says(page, /^The board was not saved\./);
+      await goTo(page, '#/browse');
+      await page.waitForFunction(() => !document.querySelector('#tool-widget'));
+      const other = await secondTab(session, 'whiteboard');
+      await until(() => linesOf(other, 'board'), (rows) => rows === '2', 'the other tab does not show the stored board');
+      await line(other, 0.8);
+      await until(() => linesOf(other, 'stored'), (rows) => rows === '2,8', 'the line of the other tab is not stored');
+      await setFull(page, false);
+      await goTo(page, '#/tool/whiteboard');
+      await page.waitForSelector(widget + ' canvas');
+      await until(() => linesOf(page, 'board'), (rows) => rows === '2,5,8', 'the first tab does not show the lines of both');
+      await until(() => linesOf(other, 'board'), (rows) => rows === '2,5,8', 'the other tab does not show the lines of both');
+      await until(() => linesOf(page, 'stored'), (rows) => rows === '2,5,8', 'the lines of both are not stored');
+    },
+  },
+  {
     tool: 'serial-console',
     name: 'a new line takes the same time however long the log is, and old lines are left out at some point',
     alone: true,
@@ -196,6 +221,12 @@ export const checks = [
       const rest = await page.locator('.serial-log').textContent();
       assert.match(rest, /^The oldest lines were left out\./);
       assert.ok(rest.length >= 1e6 && rest.length < 1.1e6, String(rest.length));
+      // The limit holds for text without a line end too, which arrives in long pieces when the tab is in the background.
+      await page.evaluate(async () => { for (let i = 0; i < 40; i++) { window.push('😀'.repeat(25000)); await new Promise((done) => setTimeout(done, 5)); } window.push('end'); });
+      await has('end');
+      const endless = await page.locator('.serial-log').textContent();
+      assert.ok(endless.length >= 1e6 && endless.length < 1.2e6, String(endless.length));
+      assert.equal(await page.evaluate(() => [...document.querySelectorAll('.serial-log div:not([data-left-out])')].every((block) => block.textContent.isWellFormed())), true, 'a character is cut in two');
     },
   },
   {
@@ -482,6 +513,78 @@ export const checks = [
     },
   },
   {
+    tool: 'secure-notes',
+    name: 'Enter held down on Delete deletes one entry, and a note that could not be deleted stays in the list',
+    async run({ open }) {
+      const session = await open({ init: canBeFull }), rows = (page) => page.locator(widget + ' .snippet-row').count();
+      const focused = (page) => page.evaluate(() => document.activeElement.getAttribute('aria-label') || document.activeElement.tagName);
+      const hold = async (page) => {
+        for (let i = 0; i < 12; i++) { await page.keyboard.down('Enter'); await pause(60); }
+        await page.keyboard.up('Enter');
+      };
+      const page = await session.openTool('secure-notes');
+      await page.fill('[data-pass]', 'correct horse');
+      await page.click('[data-create]');
+      for (const [i, name] of ['a', 'b', 'c', 'd'].entries()) {
+        await page.fill('[data-title]', name);
+        await page.fill('[data-body]', 'text of ' + name);
+        await page.click('[data-add]');
+        await until(() => rows(page), (count) => count === i + 1, 'the note is not added');
+      }
+      await page.locator('[data-del]').first().focus();
+      await hold(page);
+      await until(() => rows(page), (count) => count === 3, 'not exactly one note is deleted');
+      assert.equal(await focused(page), 'Delete b');
+      await setFull(page, true);
+      await page.keyboard.press('Enter');
+      await says(page, /^The note was not deleted\. Browser storage is full\./);
+      assert.deepEqual(await page.locator(widget + ' .snippet-row strong').allTextContents(), ['b', 'c', 'd']);
+      await setFull(page, false);
+      const snippets = await withData(session, 'snippets', { snippets: ['a', 'b', 'c'].map((name) => ({ name, body: 'x' })) });
+      await snippets.locator('[data-del]').first().focus();
+      await hold(snippets);
+      assert.equal(await rows(snippets), 2);
+      // The last button of a column can be one that is switched off.
+      const board = await withData(session, 'kanban-board', { kanban: { done: ['one', 'two'] } });
+      await board.locator('[data-column-id=done] [data-delete]').last().focus();
+      await board.keyboard.press('Enter');
+      await until(() => focused(board), (name) => name === 'Delete card one', 'the focus is not on the other card');
+    },
+  },
+  {
+    tool: 'secure-notes',
+    name: 'notes that take long to be read do not replace newer ones',
+    async run({ open }) {
+      const session = await open({ init: () => {
+        const real = SubtleCrypto.prototype.decrypt;
+        SubtleCrypto.prototype.decrypt = async function (...values) {
+          const late = window.late, bytes = await real.apply(this, values);
+          if (late) await new Promise((done) => { window.release = done; });
+          return bytes;
+        };
+      } });
+      const names = (page) => page.locator(widget + ' .snippet-row strong').allTextContents();
+      const enter = async (page, action) => { await page.fill('[data-pass]', 'correct horse'); await page.click(`[data-${action}]`); await page.waitForSelector('[data-title]'); };
+      const add = async (page, name) => { await page.fill('[data-title]', name); await page.fill('[data-body]', 'x'); await page.click('[data-add]'); };
+      const one = await session.openTool('secure-notes');
+      await enter(one, 'create');
+      const two = await secondTab(session, 'secure-notes');
+      await two.waitForSelector('[data-unlock]');
+      await enter(two, 'unlock');
+      // The first tab is still reading the note of the second one when it stores its own.
+      await one.evaluate(() => { window.late = true; });
+      await add(two, 'theirs');
+      await one.waitForFunction(() => window.release);
+      await one.evaluate(() => { window.late = false; });
+      await add(one, 'mine');
+      await until(() => names(one), (rows) => rows.join() === 'theirs,mine', 'the own note is not shown');
+      await one.evaluate(() => window.release());
+      await pause(500);
+      assert.deepEqual(await names(one), ['theirs', 'mine']);
+      await until(() => names(two), (rows) => rows.join() === 'theirs,mine', 'the other tab does not show both notes');
+    },
+  },
+  {
     tool: 'flashcards',
     name: 'the message about a deck that was not saved stays, and a known card is known again when its term is back',
     async run({ open }) {
@@ -512,6 +615,17 @@ export const checks = [
       await page.click('[data-known]');
       assert.match(await status(page), /^3 \/ 3 · 2 known/);
       assert.deepEqual(await stored(page, 'widget:flashcards-known'), ['France', 'one', 'two']);
+      // A mark that could not be stored is still there after another page, and is stored then.
+      await page.click('[data-unknown]');
+      await setFull(page, true);
+      await page.click('[data-unknown]');
+      assert.match(await status(page), /^What you know was not saved\. Browser storage is full\. 2 \/ 3 · 1 known/);
+      await goTo(page, '#/browse');
+      await page.waitForFunction(() => !document.querySelector('#tool-widget'));
+      await setFull(page, false);
+      await goTo(page, '#/tool/flashcards');
+      await says(page, /^1 \/ 3 · 1 known/);
+      assert.deepEqual(await stored(page, 'widget:flashcards-known'), ['France', 'two']);
     },
   },
   {

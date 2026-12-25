@@ -627,6 +627,31 @@ export const checks = [
     },
   },
   {
+    tool: 'pptx-to-pdf',
+    name: 'names the slides whose text is damaged in the file',
+    async run({ open }) {
+      const session = await open(), whole = slide('Whole', 'all of it'), broken = slide('Broken', 'a part').replace('a part', 'a part &');
+      const convert = async (...texts) => session.runTool('pptx-to-pdf', { files: await zip('deck.pptx', Object.fromEntries(texts.map((text, i) => [`ppt/slides/slide${i + 1}.xml`, text]))) });
+      assert.match((await convert(whole, broken)).content, / Slide 2 is damaged in the file, so a part of the text is missing\./);
+      assert.match((await convert(broken, whole, broken)).content, / Slides 1, 3 are damaged in the file, so a part of the text is missing\./);
+      assert.doesNotMatch((await convert(whole, whole)).content, /damaged/);
+    },
+  },
+  {
+    tool: 'html-to-pdf',
+    name: 'a link leads to a name behind the last paragraph, and one without a target looks like other text',
+    async run({ open }) {
+      const session = await open(), { PDFDocument } = await import('pdf-lib');
+      const input = '<p>Go to the <a href="#end">end</a></p><p>Go <a href="#nowhere">nowhere</a></p><p>Text</p><a id="end"></a>';
+      const { files: [{ bytes }], error } = await session.runTool('html-to-pdf', { input });
+      assert.equal(error, undefined);
+      const [page] = (await PDFDocument.load(bytes)).getPages();
+      assert.equal(page.node.Annots()?.size(), 1, 'the number of links');
+      const words = wordsOf(bytes), isBlue = ({ top, bottom }) => painted(bytes, (red, green, blue, y) => y >= top && y <= bottom && blue > red + 40, 4).count > 0;
+      assert.deepEqual(['end', 'nowhere'].map((name) => isBlue(words.find(({ word }) => word === name))), [true, false]);
+    },
+  },
+  {
     tool: 'invoice-generator',
     name: 'LK-831 prints no watermark at opacity 0 and the default when none is given',
     async run({ open, fixtures }) {
