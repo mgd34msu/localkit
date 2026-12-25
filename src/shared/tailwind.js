@@ -5,6 +5,7 @@
 // those with a variant such as hover: or md: come after all plain ones, in the order of the variants.
 
 // The properties in Tailwind's order. Names such as "space-x" stand for classes that set a property of other elements.
+// Classes with a property that is not listed, such as perspective or user-select, come after the others by name.
 const PROPERTIES = `container-type pointer-events visibility position inset inset-inline inset-block inset-inline-start inset-inline-end top right
   bottom left isolation z-index order grid-column grid-column-start grid-column-end grid-row grid-row-start grid-row-end float clear container margin
   margin-inline margin-block margin-inline-start margin-inline-end margin-top margin-right margin-bottom margin-left box-sizing display field-sizing
@@ -25,17 +26,19 @@ const PROPERTIES = `container-type pointer-events visibility position inset inse
   border-left-width border-style border-color border-inline-color border-block-color border-inline-start-color border-inline-end-color border-top-color
   border-right-color border-bottom-color border-left-color
   border-opacity background-color bg-opacity background-image gradient-from gradient-from-position gradient-via
-  gradient-via-position gradient-to gradient-to-position mask-image box-decoration-break background-size background-attachment background-clip
-  background-position background-repeat background-origin fill stroke stroke-width object-fit object-position padding padding-inline padding-block
+  gradient-via-position gradient-to gradient-to-position mask-image ${['top', 'right', 'bottom', 'left', 'linear', 'radial', 'conic']
+    .flatMap(edge => [...edge === 'radial' ? ['shape', 'size'] : [], ...['linear', 'radial', 'conic'].includes(edge) ? ['position'] : [], 'from-color', 'from-position', 'to-color', 'to-position'].map(part => `mask-${edge}-${part}`)).join(' ')}
+  box-decoration-break background-size background-attachment background-clip background-position background-repeat background-origin mask-composite
+  mask-mode mask-type mask-size mask-clip mask-position mask-repeat mask-origin fill stroke stroke-width object-fit object-position padding padding-inline padding-block
   padding-inline-start padding-inline-end padding-top padding-right padding-bottom padding-left text-align text-indent vertical-align font-family
   font-size line-height font-weight letter-spacing text-wrap overflow-wrap word-break text-overflow hyphens white-space color text-opacity text-transform font-style
   font-stretch ordinal slashed-zero numeric-figure numeric-spacing numeric-fraction font-variant-numeric text-decoration-line text-decoration-color
   text-decoration-style text-decoration-thickness text-underline-offset font-smoothing placeholder-color placeholder-opacity caret-color accent-color color-scheme opacity
   background-blend-mode mix-blend-mode box-shadow shadow-color ring-width ring-color ring-opacity inset-shadow inset-shadow-color inset-ring-width inset-ring-color
-  ring-offset-width ring-offset-color outline-width outline-offset outline-color blur brightness contrast drop-shadow grayscale hue-rotate invert
+  ring-offset-width ring-offset-color outline-width outline-offset outline-color blur brightness contrast drop-shadow drop-shadow-color grayscale hue-rotate invert
   saturate sepia filter backdrop-blur backdrop-brightness backdrop-contrast backdrop-grayscale backdrop-hue-rotate backdrop-invert backdrop-opacity
   backdrop-saturate backdrop-sepia backdrop-filter transition-property transition-behavior transition-delay transition-duration
-  transition-timing-function will-change contain content forced-color-adjust outline-style user-select ring-inset`.split(/\s+/);
+  transition-timing-function will-change contain-size contain-layout contain-paint contain-style contain content forced-color-adjust`.split(/\s+/);
 const place = new Map(PROPERTIES.map((name, i) => [name, i]));
 
 const FREE = String.raw`(?:\[.+\]|\(.+\))`, NUMBER = String.raw`(?:\d+(?:\.\d+)?(?:\/\d+)?%?|px|auto|full|none|${FREE})`, ANY = '.+';
@@ -43,8 +46,12 @@ const SIDES = { '': '', x: '-inline', y: '-block', s: '-inline-start', e: '-inli
 const CORNERS = { '': '', s: '-start', e: '-end', t: '-top', r: '-right', b: '-bottom', l: '-left', ss: '-start-start', se: '-start-end', ee: '-end-end', es: '-end-start', tl: '-top-left', tr: '-top-right', br: '-bottom-right', bl: '-bottom-left' };
 const sides = (names, make) => Object.entries(names).map(([side, name]) => make(side, name));
 const LENGTH = String.raw`\[(?:(?:length|percentage|number|absolute-size|relative-size):.+|(?:-?[\d.]|calc\(|clamp\(|min\(|max\().*)\]`;
+// The size of a shadow, and not its color: md, lg/20, [0_1px_2px_#000], (--my-shadow)
+const SHADOW = String.raw`(?:\d?xs|sm|md|lg|\d?xl|inner|none|\[(?:-?(?:inset|\.?\d)|var\(|[^(]*_).*\]|\((?!color:).+\))(?:/.+)?`;
+const STOP = String.raw`(?:[\d.]+%?|\[(?:[\d.]|calc\(|(?:length|percentage|position):).*\])`, MASK_SIDES = { t: ['top'], r: ['right'], b: ['bottom'], l: ['left'], x: ['right', 'left'], y: ['top', 'bottom'] };
 const ALIGN = '(?:normal|center(?:-safe)?|start|end(?:-safe)?|between|around|evenly|baseline(?:-last)?|stretch|auto)';
-// Each line is a pattern for the whole class and the properties it sets. The first pattern that fits decides.
+// Each line is a pattern for the whole class and the properties it sets. The first pattern that fits decides. A name at the
+// end is the family of classes that replace each other, where the properties of some of them differ: scale-50 and scale-none.
 const RULES = [
   [`(bg|text|border|divide|ring|placeholder)-opacity-${NUMBER}`, '$1-opacity'], [`@container(?:-normal)?(?:/${ANY})?`, 'container-type'], ['pointer-events-(?:none|auto)', 'pointer-events'], ['visible|invisible|collapse', 'visibility'],
   ['static|fixed|absolute|relative|sticky', 'position'], ['sr-only|not-sr-only', 'position width height padding margin overflow white-space border-width'],
@@ -60,8 +67,11 @@ const RULES = [
   [`flex-(?:initial|${NUMBER})`, 'flex'], [`(?:flex-)?shrink(?:-${NUMBER})?`, 'flex-shrink'], [`(?:flex-)?grow(?:-${NUMBER})?`, 'flex-grow'], [`basis-${ANY}`, 'flex-basis'],
   ['table-(?:auto|fixed)', 'table-layout'], ['caption-(?:top|bottom)', 'caption-side'], ['border-(?:collapse|separate)', 'border-collapse'], [`border-spacing-([xy])-${NUMBER}`, 'border-spacing-$1'], [`border-spacing-${NUMBER}`, 'border-spacing'],
   [`origin-(?:center|(?:top|bottom)(?:-left|-right)?|left|right|${FREE})`, 'transform-origin'],
-  ...['translate', 'scale', 'rotate', 'skew'].flatMap(name => [[`${name}-([xyz])-${NUMBER}`, `${name === 'skew' ? 'transform' : name} ${name}-$1`], [`${name}-(?:${NUMBER}|3d)`, name === 'skew' ? 'transform skew' : name]]),
-  ['transform(?:-gpu|-cpu|-none)?', 'transform'], [`animate-${ANY}`, 'animation'], [`cursor-(?:${FREE}|[a-z-]+)`, 'cursor'],
+  // scale-50 sets the scale of every axis, so it comes before scale-x-75. rotate-45 has a property of its own.
+  ...['translate', 'scale'].flatMap(name => [[`${name}-([xyz])-${NUMBER}`, `${name} ${name}-$1`], [`${name}-(?:none|3d)`, name], [`${name}-${NUMBER}`, `${name} ${name}-x ${name}-y`, name]]),
+  ...['rotate', 'skew'].map(name => [`${name}-([xyz])-${NUMBER}`, `transform ${name}-$1`]), [`rotate-${NUMBER}`, 'rotate'], [`skew-${NUMBER}`, 'transform skew'],
+  [`perspective-origin-${ANY}`, 'perspective-origin'], [`perspective-${ANY}`, 'perspective'], ['backface-(?:visible|hidden)', 'backface-visibility'], ['transform-(?:3d|flat)', 'transform-style'], ['transform-(?:border|content|fill|stroke|view)', 'transform-box'],
+  [`transform(?:-gpu|-cpu|-none|-${FREE})?`, 'transform'], [`animate-${ANY}`, 'animation'], [`cursor-(?:${FREE}|[a-z-]+)`, 'cursor'],
   ['touch-pan-(?:x|left|right)', 'touch-action pan-x'], ['touch-pan-(?:y|up|down)', 'touch-action pan-y'], ['touch-pinch-zoom', 'touch-action pinch-zoom'], ['touch-(?:auto|none|manipulation)', 'touch-action'],
   ['select-(?:none|text|all|auto)', 'user-select'], ['resize(?:-none|-x|-y)?', 'resize'], ['snap-(?:none|x|y|both)', 'scroll-snap-type'], ['snap-(?:mandatory|proximity)', 'scroll-snap-strictness'], ['snap-(?:start|end|center|align-none)', 'scroll-snap-align'], ['snap-(?:normal|always)', 'scroll-snap-stop'],
   ...sides(SIDES, (side, name) => [`scroll-m${side}-${NUMBER}`, 'scroll-margin' + name]), ...sides(SIDES, (side, name) => [`scroll-p${side}-${NUMBER}`, 'scroll-padding' + name]),
@@ -79,7 +89,14 @@ const RULES = [
   ['bg-(?:fixed|local|scroll)', 'background-attachment'], ['bg-clip-(?:border|padding|content|text)', 'background-clip'], ['bg-origin-(?:border|padding|content)', 'background-origin'], ['bg-(?:no-)?repeat(?:-x|-y|-round|-space)?', 'background-repeat'],
   [`bg-(?:auto|cover|contain|size-.+|\\[(?:length|size|bg-size):.+\\])`, 'background-size'], [`bg-(?:center|(?:top|bottom)(?:-left|-right)?|(?:left|right)(?:-top|-bottom)?|position-.+|\\[(?:position|percentage):.+\\])`, 'background-position'], [`bg-blend-${ANY}`, 'background-blend-mode'],
   [`-?bg-(?:none|(?:gradient|linear|radial|conic)(?:-.+)?|\\[(?:url\\(|image:|url:|[a-z-]*gradient\\().*\\])`, 'background-image'], [`bg-${ANY}`, 'background-color'],
-  ['(from|via|to)-(?:\\d+(?:\\.\\d+)?%|\\[[\\d.]+%\\])', 'gradient-$1-position'], [`(from|via|to)-${ANY}`, 'gradient-$1'], [`mask-${ANY}`, 'mask-image'], ['(?:box-)?decoration-(?:clone|slice)', 'box-decoration-break'],
+  ['(from|via|to)-(?:\\d+(?:\\.\\d+)?%|\\[[\\d.]+%\\])', 'gradient-$1-position'], [`(from|via|to)-${ANY}`, 'gradient-$1'],
+  ['mask-(?:add|subtract|intersect|exclude)', 'mask-composite'], ['mask-(?:alpha|luminance|match)', 'mask-mode'], ['mask-type-(?:alpha|luminance)', 'mask-type'], ['mask-no-clip|mask-clip-[a-z]+', 'mask-clip'], ['mask-origin-[a-z]+', 'mask-origin'], ['mask-(?:no-)?repeat(?:-x|-y|-round|-space)?', 'mask-repeat'],
+  ['mask-(?:auto|cover|contain|size-.+|\\[(?:length|size|bg-size):.+\\])', 'mask-size'], ['mask-(?:center|(?:top|bottom)(?:-left|-right)?|(?:left|right)(?:-top|-bottom)?|position-.+|\\[(?:position|percentage):.+\\])', 'mask-position'],
+  // Fades at several edges and of several kinds add up to one mask.
+  ...Object.entries(MASK_SIDES).flatMap(([side, edges]) => [[`mask-${side}-(from|to)-${STOP}`, ...edges.map(edge => `mask-${edge}-$1-position`)], [`mask-${side}-(from|to)-${ANY}`, ...edges.map(edge => `mask-${edge}-$1-color`)]].map(([pattern, ...properties]) => [pattern, `mask-image mask-composite ${properties.join(' ')}`])),
+  [`mask-(linear|radial|conic)-(from|to)-${STOP}`, 'mask-image mask-composite mask-$1-$2-position'], [`mask-(linear|radial|conic)-(from|to)-${ANY}`, 'mask-image mask-composite mask-$1-$2-color'],
+  ['mask-(?:circle|ellipse)', 'mask-radial-shape'], ['mask-radial-(?:closest|farthest)-(?:side|corner)', 'mask-radial-size'], [`mask-radial-at-${ANY}`, 'mask-radial-position'], [`mask-radial-${FREE}`, 'mask-image mask-composite mask-radial-size', 'mask-radial-size'], [`mask-(linear|conic)-${ANY}`, 'mask-image mask-composite mask-$1-position'],
+  [`mask-(?:none|${FREE})`, 'mask-image'], ['(?:box-)?decoration-(?:clone|slice)', 'box-decoration-break'],
   [`fill-${ANY}`, 'fill'], [`stroke-(?:\\d+|${LENGTH})`, 'stroke-width'], [`stroke-${ANY}`, 'stroke'], ['object-(?:contain|cover|fill|none|scale-down)', 'object-fit'], [`object-${ANY}`, 'object-position'],
   ...sides(SIDES, (side, name) => [`p${side}-${ANY}`, 'padding' + name]),
   ['text-(?:left|center|right|justify|start|end)', 'text-align'], [`indent-${NUMBER}`, 'text-indent'], [`align-(?:baseline|top|middle|bottom|text-top|text-bottom|sub|super|${FREE})`, 'vertical-align'],
@@ -89,23 +106,33 @@ const RULES = [
   ['uppercase|lowercase|capitalize|normal-case', 'text-transform'], ['italic|not-italic', 'font-style'],
   ['normal-nums', 'font-variant-numeric'], ['(ordinal|slashed-zero)', '$1 font-variant-numeric'], ['(?:lining|oldstyle)-nums', 'numeric-figure font-variant-numeric'], ['(?:proportional|tabular)-nums', 'numeric-spacing font-variant-numeric'], ['(?:diagonal|stacked)-fractions', 'numeric-fraction font-variant-numeric'],
   ['underline|overline|line-through|no-underline', 'text-decoration-line'], ['decoration-(?:solid|double|dotted|dashed|wavy)', 'text-decoration-style'], [`decoration-(?:auto|from-font|\\d+|${LENGTH})`, 'text-decoration-thickness'], [`decoration-${ANY}`, 'text-decoration-color'], [`underline-offset-${NUMBER}`, 'text-underline-offset'], ['(?:subpixel-)?antialiased', 'font-smoothing'],
-  [`text-shadow-${ANY}`, 'text-shadow'], [`text-${ANY}`, 'color'], [`(placeholder|caret|accent)-${ANY}`, '$1-color'], ['scheme-[a-z-]+', 'color-scheme'], [`opacity-${NUMBER}`, 'opacity'], [`mix-blend-${ANY}`, 'mix-blend-mode'],
-  ...[['shadow', 'box-shadow', 'shadow-color'], ['inset-shadow', 'inset-shadow', 'inset-shadow-color']].flatMap(([name, shape, color]) => [[`${name}(?:-(?:\\d?xs|sm|md|lg|\\d?xl|inner|none|\\[-?(?:inset|\\d).*\\]))?`, shape], [`${name}-${ANY}`, color]]),
+  [`text-shadow-${SHADOW}`, 'text-shadow'], [`text-shadow-${ANY}`, 'text-shadow-color'], [`text-${ANY}`, 'color'], [`(placeholder|caret|accent)-${ANY}`, '$1-color'], ['scheme-[a-z-]+', 'color-scheme'], [`opacity-${NUMBER}`, 'opacity'], [`mix-blend-${ANY}`, 'mix-blend-mode'],
+  ...[['shadow', 'box-shadow', 'shadow-color'], ['inset-shadow', 'inset-shadow', 'inset-shadow-color']].flatMap(([name, shape, color]) => [[`${name}(?:-${SHADOW})?`, shape], [`${name}-${ANY}`, color]]),
   ['ring-inset', 'ring-inset'], [`(ring-offset|ring|inset-ring)(?:-(?:\\d+|${LENGTH}))?`, '$1-width'], [`(ring-offset|inset-ring|ring)-${ANY}`, '$1-color'],
   ['outline-(?:none|hidden|solid|dashed|dotted|double)', 'outline-style'], [`outline-offset-${NUMBER}`, 'outline-offset'], ['outline', 'outline-width outline-style'], [`outline-(?:\\d+|${LENGTH})`, 'outline-width'], [`outline-${ANY}`, 'outline-color'],
+  [`drop-shadow(?:-${SHADOW})?`, 'drop-shadow filter'], [`drop-shadow-${ANY}`, 'drop-shadow-color filter'],
   [`(backdrop-)?(blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia)(?:-${ANY})?`, '$1$2 $1filter'], ['(backdrop-)?filter(?:-none)?', '$1filter'],
   ['transition-(?:normal|discrete)', 'transition-behavior'], [`transition(?:-${ANY})?`, 'transition-property'], [`delay-${NUMBER}`, 'transition-delay'], [`duration-(?:initial|${NUMBER})`, 'transition-duration'], [`ease-${ANY}`, 'transition-timing-function'],
-  [`will-change-${ANY}`, 'will-change'], [`contain-${ANY}`, 'contain'], [`content-(?:none|${FREE})`, 'content'], ['forced-color-adjust-(?:auto|none)', 'forced-color-adjust'],
-].map(([pattern, properties]) => [new RegExp(`^(?:${pattern})$`), properties]);
+  [`will-change-${ANY}`, 'will-change'], ['contain-(?:inline-)?size', 'contain contain-size'], ['contain-(layout|paint|style)', 'contain contain-$1'], [`contain-(?:none|content|strict|${FREE})`, 'contain'], [`content-(?:none|${FREE})`, 'content'], ['forced-color-adjust-(?:auto|none)', 'forced-color-adjust'],
+].map(([pattern, ...rule]) => [new RegExp(`^(?:${pattern})$`), ...rule]);
+// Properties that several classes add to together. They do not name a family when the class sets another one.
+const SHARED = ['transform', 'translate', 'scale', 'touch-action', 'filter', 'backdrop-filter', 'font-variant-numeric', 'mask-image', 'mask-composite', 'contain'];
+// Marks for group-hover: and peer-focus:, without a style of their own. Tailwind puts them first, as classes it does not know.
+const MARK = /^(?:group|peer)(?:\/.+)?$/;
 
-/** The properties that a class sets, without its variants, or null for a class that Tailwind does not have. */
+/**
+ * The properties that a class sets, without its variants, and the family of classes that replace it, or null for a class
+ * that Tailwind does not have.
+ */
 function propertiesOf(utility) {
-  const own = /^\[([a-z-]+):.+\]$/.exec(utility);
-  if (own) return [own[1]];
-  for (const [pattern, properties] of RULES) {
+  const own = /^\[(--[^\s:]+|[a-z-]+):.+\]$/.exec(utility);
+  if (own) return { properties: [own[1]], family: own[1] };
+  for (const [pattern, names, family] of RULES) {
     const match = pattern.exec(utility);
+    if (!match) continue;
     // Sides without a letter, as in overflow-hidden, leave a hyphen at the end.
-    if (match) return properties.replace(/\$(\d)/g, (_, at) => match[at] ?? '').split(' ').map(name => name.replace(/-$/, ''));
+    const properties = names.replace(/\$(\d)/g, (_, at) => match[at] ?? '').split(' ').map(name => name.replace(/-$/, ''));
+    return { properties, family: family ?? properties.join(' ') };
   }
   return null;
 }
@@ -163,18 +190,19 @@ const familyName = property => ({ 'column-gap': 'gap-x', 'row-gap': 'gap-y' })[p
  * are not Tailwind's, and a [name, classes] pair for each property that several classes with the same variants set.
  */
 export function sortTailwind(tokens, split) {
-  const unknown = [], known = [], families = new Map();
+  const first = [], known = [], families = new Map();
   for (const token of tokens) {
     const parts = split(token), last = parts.pop() ?? '', important = /^!|!$/.test(last), utility = last.replace(/^!|!$/g, '').replace(/^-/, '');
-    const properties = propertiesOf(utility);
-    if (!properties) { unknown.push(token); continue; }
+    const found = propertiesOf(utility);
+    if (!found) { first.push(token); continue; }
+    const { properties, family: sets } = found;
     known.push({ token, utility, variants: parts.map(variantKey).sort((a, b) => compareKeys(b, a)), places: properties.map(name => place.get(name) ?? PROPERTIES.length).sort((a, b) => a - b) });
-    const family = [...parts].sort().join(':') + (important ? '!' : '') + '|' + properties.join(' ');
-    if (!families.has(family)) families.set(family, { name: familyName(properties.find(name => !['transform', 'translate', 'scale', 'rotate', 'touch-action', 'filter', 'backdrop-filter', 'font-variant-numeric'].includes(name)) ?? properties[0]), classes: new Set() });
+    const family = [...parts].sort().join(':') + (important ? '!' : '') + '|' + sets;
+    if (!families.has(family)) families.set(family, { name: familyName(sets.split(' ').find(name => !SHARED.includes(name)) ?? sets.split(' ')[0]), classes: new Set() });
     families.get(family).classes.add(token);
   }
   return {
-    sorted: [...unknown, ...known.sort(compare).map(({ token }) => token)], unknown: [...new Set(unknown)],
+    sorted: [...first, ...known.sort(compare).map(({ token }) => token)], unknown: [...new Set(first)].filter(token => !MARK.test(token)),
     conflicts: [...families.values()].filter(({ classes }) => classes.size > 1).map(({ name, classes }) => [name, [...classes].join(', ')]),
   };
 }

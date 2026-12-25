@@ -35,7 +35,7 @@ import { changedSettings, describeChange, lastingNotes, listensOn } from './shar
 import { activeShortcuts, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
 import { isSecret, isSecretValue, collectValues, storedStep, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
 import { fileText } from './shared/results.js';
-import { amount, choiceFor, fillStep, keepsDefault, place, runSteps, stepTextField, worksOnText } from './shared/recipes.js';
+import { amount, choiceFor, fillStep, freeTitle, keepsDefault, place, runSteps, stepTextField, worksOnText } from './shared/recipes.js';
 import { loadProblem, needFiles, showLoading, showLoadProblem } from './shared/loading.js';
 import { createToolSearch, useSearchWords } from './shared/search.js';
 import searchWordsUrl from './search-words.json?url';
@@ -2323,6 +2323,9 @@ function videoPicture(video) {
   canvas.getContext('2d').drawImage(video, 0, 0);
   return imageBlob(canvas);
 }
+// Two recipes with the same name cannot be told apart in the lists.
+const newRecipeTitle = name => freeTitle(name, allPipelines().map(recipe => recipe.title));
+const otherTitle = (name, title) => `Another recipe has the name "${name}", so this one is saved as "${title}".`;
 app.addEventListener('click', async event => {
   const pathElement = event.target.closest('[data-path]');
   if (pathElement) copyText(pathElement.dataset.path);
@@ -2527,7 +2530,7 @@ app.addEventListener('click', async event => {
     case 'save-chain-recipe': {
       const chain = panes.filter(pane => pane.item.run);
       if (chain.length < 2) { toast('Recipes need at least two runnable tools in the chain.'); break; }
-      const title = chain.map(pane => pane.item.name).join(' → ');
+      const name = chain.map(pane => pane.item.name).join(' → '), title = newRecipeTitle(name);
       const steps = chain.map(pane => {
         const { fields, id } = pane.item;
         // The text a step works on comes from the step before it, or from the input of the Recipes page. That input also
@@ -2537,19 +2540,19 @@ app.addEventListener('click', async event => {
         for (const field of fields) if (choices.includes(field.id) && values[field.id] === field.value) delete values[field.id];
         return storedStep(recipeStep(id, 'auto', toStep(fields, values)), fields);
       });
-      if (!changePrefs({ recipes: [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: title, steps, glyph: 'cyan', icon: 'layers' }] })) break;
+      if (!changePrefs({ recipes: [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: name, steps, glyph: 'cyan', icon: 'layers' }] })) break;
       const [{ item: { fields }, form }] = chain, main = mainTextField(fields);
       const open = keepsDefault(fields, main) && controlOf(form, main.id).value !== main.value ? ` The recipe takes its input as ${main.label}, so what you entered there is not stored. Set it under Step values to keep it.` : '';
-      toast(`Saved as recipe "${title}". Rename or edit it on the Recipes page.${open}`);
+      toast(`${title === name ? `Saved as recipe "${title}".` : otherTitle(name, title)} Rename or edit it on the Recipes page.${open}`);
       break;
     }
     case 'save-recipe': {
-      const title = document.querySelector('[data-recipe-name]')?.value?.trim();
+      const name = document.querySelector('[data-recipe-name]')?.value?.trim(), title = name && newRecipeTitle(name);
       const stepIds = [document.querySelector('[data-recipe-step1]')?.value, document.querySelector('[data-recipe-step2]')?.value];
       const kind = document.querySelector('[data-recipe-kind]')?.value === 'files' ? 'files' : 'text';
       if (!title || stepIds.some(id => !byID.has(id))) { toast('Name the recipe and pick two tools.'); break; }
       if (!changePrefs({ recipes: [...(state.prefs.recipes || []), { id: 'custom-' + Date.now(), title, text: `${byID.get(stepIds[0]).name} → ${byID.get(stepIds[1]).name}`, steps: [recipeStep(stepIds[0]), recipeStep(stepIds[1], kind)], glyph: 'cyan', icon: 'layers' }] })) break;
-      toast(`Recipe "${title}" saved.`);
+      toast(title === name ? `Recipe "${title}" saved.` : otherTitle(name, title));
       emptyFields('[data-recipe-name], [data-recipe-step1], [data-recipe-step2], [data-recipe-kind]');
       redraw({ typed: true });
       break;

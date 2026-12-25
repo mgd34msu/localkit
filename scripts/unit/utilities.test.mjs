@@ -27,7 +27,7 @@ const only = (input, options) => {
 
 const calculators = ['math-evaluator', 'scientific-calculator', 'scientific-calculator-pro'];
 test('all calculators read an expression in the same way, and log is base 10', async () => {
-  for (const [input, expected] of [['log(100)', 2], ['log10(1000)', 3], ['ln(100)', 4.60517018599], ['log(8, 2)', 3], ['log 1000', 3], ['sqrt(64) + sin(PI / 2)', 9], ['(1.25 + 2.75) * 3 ^ 2 - sqrt(16)', 32], ['0.1 + 0.2', 0.3], ['e ^ 0', 1], ['1e-7 * 3', 3e-7]]) {
+  for (const [input, expected] of [['log(100)', 2], ['log10(1000)', 3], ['ln(100)', 4.60517018598809], ['log(8, 2)', 3], ['log 1000', 3], ['sqrt(64) + sin(PI / 2)', 9], ['(1.25 + 2.75) * 3 ^ 2 - sqrt(16)', 32], ['0.1 + 0.2', 0.3], ['e ^ 0', 1], ['1e-7 * 3', 3e-7]]) {
     for (const id of calculators) assert.equal(Number((await run(id, { input })).stats.Result), expected, `${id}: ${input}`);
   }
   for (const id of calculators) {
@@ -44,7 +44,7 @@ test('a function refuses more or fewer values than it takes', async () => {
 });
 test('signs and functions of expressions', () => {
   for (const [input, expected] of [
-    ['6×7÷2−1·3', 18], ['2² + 3³', 31], ['2⁻¹', 0.5], ['√16 + 9', 13], ['√(16) + ∛27', 7], ['π', 3.14159265359], ['Pi - PI', 0], ['tau / pi', 2], ['-2^2', -4], ['(-2)^2', 4], ['2^3^2', 512], ['2^-1', 0.5], ['5!', 120], ['0.5!', 0.886226925453], ['-7 % 3', -1],
+    ['6×7÷2−1·3', 18], ['2² + 3³', 31], ['2⁻¹', 0.5], ['√16 + 9', 13], ['√(16) + ∛27', 7], ['π', 3.14159265358979], ['Pi - PI', 0], ['tau / pi', 2], ['-2^2', -4], ['(-2)^2', 4], ['2^3^2', 512], ['2^-1', 0.5], ['5!', 120], ['0.5!', 0.8862269254528], ['-7 % 3', -1],
     ['5%', 0.05], ['200 * 15%', 30], ['100 + (5%) + 3', 103.05], ['sum([1, 2, 3])', 6], ['max(1, [5, 2])', 5], ['sum(map(fac, [1, 2, 3]))', 9], ['fold(max, 0, [1, 5, 3])', 5], ['length(filter(not, [0, 1, 0]))', 2], ['indexOf(2, [1, 2])', 1], ['1 and 0 or 1', 1], ['0 ? 2 : 3', 3], ['if(1, 2, 3)', 2], ['0xff + 0b101', 260],
     ['hypot(3, 4) + pyt(3, 4)', 10], ['0 * -1', 0], ['2^60', 1152921504606846976], ['(1 +\n2) * 3', 9], ['1 +\n2', 3], ['1\n+ 2', 3],
   ]) assert.equal(only(input), expected, input);
@@ -52,8 +52,13 @@ test('signs and functions of expressions', () => {
   for (const [value, expected] of [[4.2, 7.756689535793181], [-2.3, -1.447107394255918], [0.001, 999.4237724845954], [100.5, 9.320963104082718e156]]) assert.ok(Math.abs(only(`gamma(${value})`) / expected - 1) < 1e-11, value);
 });
 test('results of expressions have no remains of binary numbers', () => {
-  for (const [input, expected] of [['0.1 + 0.2 - 0.3', 0], ['1.1 * 1.1 - 1.21', 0], ['0.3 % 0.1', 0], ['sin(PI)', 0], ['cos(PI / 2)', 0], ['sin(1000 * PI)', 0], ['sin(355)', -0.0000301443533595], ['9007199254740992 - 9007199254740991', 1], ['1.00000000000001 - 1', 9.99200722163e-15], ['exp(7) % 0.1', 0.0331584284584]]) assert.equal(only(input), expected, input);
+  for (const [input, expected] of [['0.1 + 0.2 - 0.3', 0], ['1.1 * 1.1 - 1.21', 0], ['0.3 % 0.1', 0], ['sin(PI)', 0], ['cos(PI / 2)', 0], ['sin(1000 * PI)', 0], ['sin(355)', -0.0000301443533594885], ['9007199254740992 - 9007199254740991', 1], ['1.00000000000001 - 1', 1e-14], ['exp(7) % 0.1', 0.0331584284584]]) assert.equal(only(input), expected, input);
   assert.throws(() => only('tan(PI / 2)'), /not defined/);
+  // Digits that were typed stay, and so do those of a result, up to 15.
+  for (const [input, expected] of [
+    ['0.1234567890123', 0.1234567890123], ['1.0000000000001*1', 1.0000000000001], ['9.87654321098761', 9.87654321098761], ['1000 + 0.12345678901', 1000.12345678901], ['1234567890123456.5', 1234567890123456.5], ['1/3', 0.333333333333333], ['6.02e23 * 1.1', 6.622e23],
+    ['100.1 - 100', 0.1], ['0.9 - 0.8', 0.1], ['8.1 - 7.2', 0.9], ['1234.56 - 1234.5', 0.06], ['900719925474099.5 - 900719925474098', 1.5], ['1e6 * (100.1 - 100)', 100000], ['1 + (100.1 - 100)', 1.1], ['1.005 * 1000', 1005], ['sqrt(2)^2', 2], ['sum([0.1, 0.2, 0.3])', 0.6], ['2/3*3', 2], ['1.1^10', 2.5937424601],
+  ]) assert.equal(only(input), expected, input);
 });
 test('a comma is a decimal comma only where it cannot separate two values', () => {
   const read = (input) => calculate(input);
@@ -66,16 +71,27 @@ test('a comma is a decimal comma only where it cannot separate two values', () =
   assert.throws(() => read('3, 5'), /separates nothing/);
 });
 test('several expressions have a result each', async () => {
-  for (const id of calculators) for (const input of ['1 + 1; log(1000)', '1 + 1\nlog(1000)\n', '1 + 1;\n\nlog(1000);']) {
+  for (const id of calculators) for (const input of ['1 + 1; log(1000)', '1 + 1\nlog(1000)\n', '1 + 1;\n\nlog(1000);', '1 + 1 \n\t\n log(1000) \r\n']) {
     const { text, table } = await run(id, { input });
     assert.equal(text, '1 + 1 = 2\nlog(1000) = 3', input);
     assert.deepEqual(table.rows, [['1 + 1', 2], ['log(1000)', 3]]);
   }
   assert.match(calculate('5\n-3').notes[0], /begins with - continues the one above/);
 });
+test('a % is a percentage at the end of a line and beside another percentage', async () => {
+  for (const id of calculators) assert.deepEqual((await run(id, { input: '5%\n10%' })).table.rows, [['5%', 0.05], ['10%', 0.1]]);
+  const values = (input) => calculate(input).results.map(({ value }) => value);
+  for (const [input, expected] of [
+    ['10%\n20%\n30%\n', [0.1, 0.2, 0.3]], ['5% \n\n 10%; 15%', [0.05, 0.1, 0.15]], ['200 * 5%\n(3)', [10, 3]], ['5%\n+ 10%', [0.15]], ['5%\n-3', [-2.95]], ['5%%\n3', [0.0005, 3]], ['(17 %\n5)', [2]],
+    ['50% + 50%', [1]], ['50% + 50% + 50%', [1.5]], ['100 - 20% - 5%', [99.75]], ['sum(50% + 1, 5%)', [1.55]], ['50%-5%', [0.45]],
+    // Nothing says that these are percentages, or the sign belongs to the second value.
+    ['7 % -3', [1]], ['7 % -3 + 5%', [1.05]], ['10 % 3 + 5%', [1.05]], ['5% + 3', [2]],
+  ]) assert.deepEqual(values(input), expected, input);
+  assert.match(calculate('5% + 3').notes.join(' '), /remainder of a division\. For percent write \(5%\)/);
+});
 test('common ways to type an expression work in every calculator', async () => {
   for (const id of calculators) {
-    for (const [input, expected] of [['pi*2', '6.28318530718'], ['2 × 3', '6'], ['6 ÷ 3', '2'], ['3,5 + 1', '4.5'], ['50% * 200', '100'], ['0.1+0.2', '0.3'], ['cos(pi/2)', '0'], ['1e-20*3', '3e-20']]) {
+    for (const [input, expected] of [['pi*2', '6.28318530717959'], ['2 × 3', '6'], ['6 ÷ 3', '2'], ['3,5 + 1', '4.5'], ['50% * 200', '100'], ['0.1+0.2', '0.3'], ['cos(pi/2)', '0'], ['1e-20*3', '3e-20']]) {
       assert.equal(String((await run(id, { input })).stats.Result), expected, `${id}: ${input}`);
     }
     assert.equal((await run(id, { input: '2+2;3+3' })).text, '2+2 = 4\n3+3 = 6');
@@ -85,10 +101,15 @@ test('common ways to type an expression work in every calculator', async () => {
 test('messages about expressions name the place in plain words', () => {
   for (const [input, message] of [
     ['2 + * 3', 'Character 5: A value is missing between "+" and "*".'], ['1 +', 'Character 4: A value is missing after "+".'], ['(1 + 2', 'Character 1: The ( is not closed. A ) is missing.'], ['1 + 2)', 'Character 6: There is no opening bracket for this ).'], ['2π', 'Character 2: Write a sign such as * between "2" and "π".'],
-    ['foo(1)', 'Character 1: There is no function foo().'], ['foo', 'Character 1: "foo" is not known here.'], ['max', 'Character 1: max needs its values in brackets: max(…).'], ['1\n2 = 2', 'Line 2, character 3: "=" has no meaning in an expression.'], ['1.2.3', 'Character 1: "1.2.3" is not a number.'], ['', 'Enter an expression, such as sqrt(64) + 2.'], [';', 'Enter an expression, such as sqrt(64) + 2.'], ['1/0', 'This expression has no result, or it is too large to show.'],
+    ['foo(1)', 'Character 1: There is no function foo().'], ['foo', 'Character 1: "foo" is not known here.'], ['max', 'Character 1: max needs its values in brackets: max(…).'], ['1\n2 = 2', 'Line 2, character 3: "=" has no meaning in an expression.'], ['1.2.3', 'Character 1: "1.2.3" is not a number.'], ['0b12', 'Character 1: "0b12" is not a number.'], ['1 + 0xfg', 'Character 5: "0xfg" is not a number.'], ['1e5.5', 'Character 1: "1e5.5" is not a number.'],
+    ['2+2\n1/0\n3', 'Line 2, character 1: This expression has no result, or it is too large to show.'], ['2+2; 1/0', 'Character 6: This expression has no result, or it is too large to show.'],
+    ['map(1,2)', 'Character 1: map() needs the name of a function first: map(sqrt, [4, 9]).'], ['1 + filter(sqrt(4), [1])', 'Character 5: filter() needs the name of a function first: filter(not, [0, 1]).'], ['fold(2, 0, [1])', 'Character 1: fold() needs the name of a function first: fold(max, 0, [4, 9]).'],
+    ['sum(fold(sin,2,[2,3]))', 'Character 10: sin() takes one value, not 2.'], ['max([])', 'Character 1: max() needs at least one value.'],
+    ['', 'Enter an expression, such as sqrt(64) + 2.'], [';', 'Enter an expression, such as sqrt(64) + 2.'], ['1/0', 'This expression has no result, or it is too large to show.'],
   ]) assert.throws(() => calculate(input), { message }, input);
   for (const input of ['('.repeat(4900), '-'.repeat(4900) + '1', '2^'.repeat(2400) + '1']) assert.throws(() => calculate(input), /inside each other/);
   assert.equal(only('1+'.repeat(2400) + '1'), 2401);
+  for (const [input, expected] of [['sum(map(sqrt, [4, 9]))', 5], ['length(filter(not, [0, 1]))', 1], ['fold(max, 0, [4, 9])', 9]]) assert.equal(only(input), expected, input);
 });
 
 // ---- Relative times ----

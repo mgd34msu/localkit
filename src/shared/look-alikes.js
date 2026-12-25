@@ -12,9 +12,10 @@ const alike = new Map(TABLE.split(/\s+/).flatMap(group => { const [plain, ...oth
 const ORDINARY = 'ªºµℹ';
 function plainLetter(char) {
   if (alike.has(char)) return alike.get(char);
-  if (char < '\x80' || ORDINARY.includes(char) || !/[\p{Lu}\p{Ll}\p{Lo}\p{Nl}\p{Nd}]/u.test(char)) return char;
+  if (char < '\x80' || ORDINARY.includes(char) || !/[\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{Nl}\p{Nd}\p{So}]/u.test(char)) return char;
   const folded = char.normalize('NFKC');
-  return /^[A-Za-z\d]$/.test(folded) ? folded : alike.get(folded) ?? char;
+  // Letters in a circle or square, and several letters in one character such as ﬁ or Ⅳ. Signs such as ™ and ㎏ stay.
+  return /^[A-Za-z\d]$/.test(folded) || /^\p{Script=Latin}{2,}$/u.test(folded) && !/\p{So}/u.test(char) ? folded : alike.get(folded) ?? char;
 }
 const known = new Map();
 /** What a character looks like: "a" for а, "ë" for ё, the character itself when it looks like nothing else. */
@@ -22,25 +23,33 @@ export function looksLike(char) {
   if (char < '\x80') return char;
   if (!known.has(char)) {
     // An accent stays when the letter below it has a double.
-    const parts = [...char.normalize('NFD')], plain = parts.map(plainLetter);
-    known.set(char, plain.some((part, i) => part !== parts[i]) ? plain.join('').normalize('NFC') : char);
+    const parts = [...char.normalize('NFD')], plain = parts.map(plainLetter), same = char.normalize('NFC');
+    // The Kelvin sign is another character for K itself.
+    known.set(char, plain.some((part, i) => part !== parts[i]) ? plain.join('').normalize('NFC') : /^\p{Script=Latin}$/u.test(same) ? same : char);
   }
   return known.get(char);
 }
 // Signs that pass for the slash, dot or colon of an address.
 const signs = new Map([...'⁄∕╱⟋⧸／'].map(char => [char, '/']).concat([...'․．𝅭ꓸ'].map(char => [char, '.']), [...'ː˸∶꞉：'].map(char => [char, ':'])));
+// A letter in a circle or square that belongs to a word or an address. Alone, or among Chinese or Japanese characters, it is
+// a sign for itself: the Ⓜ of a station, or Ⓐ before the first of several points.
+const CIRCLED = String.raw`[\u24b6-\u24e9\u{1f12b}\u{1f12c}\u{1f130}-\u{1f149}]`;
+const IN_WORD = String.raw`(?:${CIRCLED}|(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[\p{L}\p{N}])`;
+const circled = new RegExp(CIRCLED, 'u'), circledInWords = new RegExp(String.raw`(?<=${IN_WORD}\ufe0f?[.@:/-]?)${CIRCLED}|${CIRCLED}(?=\ufe0f?[.@:/-]?${IN_WORD})`, 'gu');
 /**
  * Every look-alike of a text as { at, char, like }, with `at` counted in characters, and the text with all of them replaced.
  * Signs count only behind a letter or digit that is or looks Latin, because Chinese and Japanese use them for themselves.
  */
 export function findLookAlikes(text) {
   const found = [], plain = [];
-  let at = 0, last = '';
+  const inWords = new Set(Array.from(text.matchAll(circledInWords), ({ index }) => index));
+  let at = 0, index = 0, last = '';
   for (const char of text) {
-    const like = signs.has(char) && /[A-Za-z\d]/.test(last) ? signs.get(char) : looksLike(char);
+    const like = signs.has(char) && /[A-Za-z\d]/.test(last) ? signs.get(char) : char > '\u24b5' && circled.test(char) && !inWords.has(index) ? char : looksLike(char);
     if (like !== char) found.push({ at, char, like });
     plain.push(like);
     last = like;
+    index += char.length;
     at++;
   }
   return { found, plain: plain.join('') };

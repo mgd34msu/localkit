@@ -38,9 +38,18 @@ test('Unicode Spoof Checker finds full-width letters, the letters of a fake appl
   assert.match(apple.text, /\napple\.com$/);
   assert.match((await run('confusables-checker', { input: 'a.example\u2044b\u2024c' })).text, /\na\.example\/b\.c$/);
 });
+test('Unicode Spoof Checker lists what an address turns into plain letters: circled letters, ligatures and the Kelvin sign', async () => {
+  const list = async (input) => { const { stats, table, text } = await run('confusables-checker', { input }); return [stats['Confusable characters'], (table?.rows ?? []).map(([at, , , , risk]) => at + /"(.+)"/.exec(risk)[1]).join(' '), text.split('\n').at(-1)]; };
+  for (const [host, count, places] of [['ⓟⓐⓨpal.com', 3, '0p 1a 2y'], ['ﬁnance.com', 1, '0fi'], ['faceboo\u212a.com', 1, '7K'], ['ⓧ.com', 1, '0x'], ['pay.ⓧ', 1, '4x'], ['🄿ay🄿al.com', 2, '0P 3P'], ['oﬃce.com', 1, '1ffi'], ['ⅳ.com', 1, '0iv']]) {
+    const [found, rows, plain] = await list(host);
+    assert.deepEqual([found, rows], [count, places], host);
+    assert.equal(plain.toLowerCase(), new URL('https://' + host).hostname, host);
+  }
+  for (const input of ['Take Ⓜ️ to town Ⓟ.', 'Ⓐ案とⒷ案', 'Ⓐ: one', 'x² ™ № ① 10 ㎏ ℡ ª 1ᵉʳ']) assert.equal((await list(input))[0], 0, input);
+});
 test('look-alikes are those of the confusables list of Unicode 17', () => {
   // Read with uspoof_getSkeletonUTF8() of ICU 78.
-  const list = { '\u057d': 'u', '\u04cf': 'l', '\u0406': 'I', '\u0501': 'd', '\u051b': 'q', '\u051d': 'w', '\u0131': 'i', '\u0261': 'g', '\u13aa': 'A', '\u2c9f': 'o', '\ua4d0': 'B', '\u0585': 'o', '\u0581': 'g', '\u03f2': 'c', '\u0417': '3', '\u{1d429}': 'p', '\u{1d6a8}': 'A', '\uff30': 'P', '\u216c': 'L' };
+  const list = { '\u057d': 'u', '\u04cf': 'l', '\u0406': 'I', '\u0501': 'd', '\u051b': 'q', '\u051d': 'w', '\u0131': 'i', '\u0261': 'g', '\u13aa': 'A', '\u2c9f': 'o', '\ua4d0': 'B', '\u0585': 'o', '\u0581': 'g', '\u03f2': 'c', '\u0417': '3', '\u{1d429}': 'p', '\u{1d6a8}': 'A', '\uff30': 'P', '\u216c': 'L', '\u212a': 'K', '\ufb01': 'fi', '\ufb04': 'ffl', '\u0133': 'ij', '\u01c8': 'Lj' };
   for (const [char, like] of Object.entries(list)) assert.equal(looksLike(char), like, char);
   for (const char of 'aé中か한אไ²①ªºµ5-’') assert.equal(looksLike(char), char, char);
 });
@@ -147,6 +156,9 @@ test('Tailwind Class Sorter gives the order of Tailwind’s own sorter', async (
   for (const sorted of [
     'bg-sky-700 px-4 py-2 text-white hover:bg-sky-800 sm:px-8 sm:py-3', 'ml-4 flex h-24 border-2 border-gray-300 p-3 text-gray-700 shadow-md', 'scale-125 opacity-50 hover:scale-150 hover:opacity-75',
     'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4', 'select2-dropdown p-3 shadow-xl',
+    // A class for every axis or edge stands before those for one of them, and markers stand first.
+    'scale-50 scale-x-75', 'translate-1/2 translate-x-1/2', 'translate-1/2 translate-y-2', 'rotate-45 rotate-x-45', 'mask-x-from-50% mask-l-from-10%', 'group flex p-2', 'peer/item flex p-2', 'drop-shadow-xl drop-shadow-cyan-500/50',
+    'flex p-2 backface-hidden perspective-near perspective-origin-top transform-3d', 'flex p-2 [--card-1:2px]',
     "inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
     'h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none selection:bg-primary selection:text-primary-foreground file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30',
   ]) {
@@ -157,12 +169,17 @@ test('Tailwind Class Sorter gives the order of Tailwind’s own sorter', async (
   assert.equal(text, 'custom btn mt-4 flex hidden p-2 hover:p-1');
   assert.deepEqual(table.rows, [['display', 'flex, hidden']]);
   assert.match(note, /come first: custom, btn\.$/);
+  assert.match((await run('tailwind-sorter', { input: 'group peer group/item flex btn backface-hidden perspective-near perspective-origin-top transform-3d [--card-1:2px] [--Card_b:x]' })).note, /come first: btn\.$/);
 });
 test('Tailwind Class Sorter names classes that set the same property, and no others', async () => {
   const conflicts = async (input) => (await run('tailwind-sorter', { input })).table?.rows ?? [];
-  for (const [input, family] of Object.entries({ 'static absolute': 'position', 'text-white text-lg text-black': 'color', 'border border-2': 'border-width', 'translate-x-2 -translate-x-4': 'translate-x', 'blur-sm blur-lg': 'blur', 'lining-nums oldstyle-nums': 'numeric-figure', 'md:flex md:grid': 'display' }))
+  for (const [input, family] of Object.entries({ 'static absolute': 'position', 'text-white text-lg text-black': 'color', 'border border-2': 'border-width', 'translate-x-2 -translate-x-4': 'translate-x', 'blur-sm blur-lg': 'blur', 'lining-nums oldstyle-nums': 'numeric-figure', 'md:flex md:grid': 'display',
+    'scale-50 scale-none': 'scale', 'translate-1/2 translate-2': 'translate', 'mask-center mask-top': 'mask-position', 'mask-none mask-[url(/a.png)]': 'mask-image', 'mask-t-from-50% mask-t-from-20%': 'mask-top-from-position', 'mask-linear-45 -mask-linear-30': 'mask-linear-position',
+    'drop-shadow-md drop-shadow-lg': 'drop-shadow', 'drop-shadow-red-500 drop-shadow-black/50': 'drop-shadow-color', 'text-shadow-sm text-shadow-lg/20': 'text-shadow', 'shadow-md/20 shadow-lg': 'box-shadow', 'contain-size contain-inline-size': 'contain-size', 'contain-none contain-strict': 'contain', '[--a-1:2px] [--a-1:3px]': '--a-1' }))
     assert.deepEqual((await conflicts(input)).map(([name]) => name), [family], input);
-  for (const input of ['flex md:hidden', 'text-white text-lg text-center', 'border border-red-500 border-dashed border-t-2', 'translate-x-2 translate-y-2 rotate-45', 'blur-sm brightness-50', 'lining-nums tabular-nums', 'shadow ring-2 ring-blue-500', 'bg-red-500 bg-opacity-50 bg-cover bg-center', 'outline outline-2', 'p-2 !p-4', 'constructor toString'])
+  for (const input of ['flex md:hidden', 'text-white text-lg text-center', 'border border-red-500 border-dashed border-t-2', 'translate-x-2 translate-y-2 rotate-45', 'blur-sm brightness-50', 'lining-nums tabular-nums', 'shadow ring-2 ring-blue-500', 'bg-red-500 bg-opacity-50 bg-cover bg-center', 'outline outline-2', 'p-2 !p-4', 'constructor toString',
+    'mask-[url(/a.png)] mask-no-repeat mask-center mask-cover', 'mask-t-from-50% mask-b-from-50%', 'mask-t-from-50% mask-t-to-80% mask-t-from-black', 'mask-linear-45 mask-radial-from-20% mask-circle mask-radial-at-top mask-add mask-alpha', 'drop-shadow-md drop-shadow-red-500', 'text-shadow-sm text-shadow-red-500',
+    'text-shadow-[0_1px_2px_#000] text-shadow-[#fff]', 'shadow-(--a) shadow-(color:--b)', 'contain-size contain-layout', 'scale-50 scale-x-75', 'perspective-near perspective-origin-top transform-3d transform-gpu'])
     assert.deepEqual(await conflicts(input), [], input);
 });
 

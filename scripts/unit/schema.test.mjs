@@ -7,7 +7,6 @@ import {
   formatNumber,
   fromBase64,
   fromHex,
-  parseList,
   precision,
   toBase64,
 } from '../../src/tools/schema.js';
@@ -48,11 +47,4 @@ test('precision rounds to 12 significant digits', () => {
 test('formatNumber groups thousands', () => {
   assert.equal(formatNumber(1234567), '1,234,567');
   assert.equal(formatNumber(-98765.5), '-98,765.5');
-});
-
-test('parseList parses numbers and rejects junk', () => {
-  assert.deepEqual(parseList('1, 2.5 ,3'), [1, 2.5, 3]);
-  assert.deepEqual(parseList('4\n5\n\n6'), [4, 5, 6]);
-  assert.throws(() => parseList(''));
-  assert.throws(() => parseList('a, b'));
 });

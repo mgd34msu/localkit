@@ -1,4 +1,4 @@
-import { exactNumber, stringifyJSON } from '../shared/numbers.js';
+import { stringifyJSON } from '../shared/numbers.js';
 
 export const text = (id = 'input', label = 'Input', value = '', placeholder = '') => ({ id, label, value, placeholder, type: 'textarea' });
 // Field options besides min, max and step:
@@ -102,10 +102,4 @@ export function randomText(sets, length) {
     const made = Array.from({ length }, () => all[randomInt(all.length)]);
     if (sets.every(set => made.some(char => set.includes(char)))) return made.join('');
   }
-}
-// { long: true } gives whole numbers above 2^53 as BigInt instead of rounding them.
-export function parseList(value, { long = false } = {}) {
-  const entries = value.trim().split(/[\s,;]+/).filter(Boolean).map(entry => long && /^[+-]?\d+$/.test(entry) ? exactNumber(entry) : Number(entry));
-  if (!entries.length || entries.some(entry => !Number.isFinite(Number(entry)))) throw new Error('Enter a list of numbers separated by spaces or commas.');
-  return entries;
 }

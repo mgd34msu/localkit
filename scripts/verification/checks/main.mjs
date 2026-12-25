@@ -712,4 +712,70 @@ export const checks = [
       assert.equal(await page.locator('#result .text-output').innerText(), '');
     },
   },
+  {
+    tool: 'case-converter',
+    name: 'a chain or recipe that is saved twice gets a name of its own, and the page says so',
+    async run({ open }) {
+      const { page, openTool, origin } = await open();
+      const titles = async (count) => (await until(() => stored(page, 'preferences'), (prefs) => prefs?.recipes?.length === count, `there are not ${count} recipes`)).recipes.map(({ title }) => title);
+      await openTool('lowercase?chain=case-converter');
+      const save = page.locator('[data-action="save-chain-recipe"]').first();
+      await save.click();
+      await says(page, /Saved as recipe "lowercase → Case Converter"\. Rename/);
+      const [name] = await titles(1);
+      await save.click();
+      await says(page, /Another recipe has the name "lowercase → Case Converter", so this one is saved as "lowercase → Case Converter \(2\)"\. Rename/);
+      assert.deepEqual(await titles(2), [name, `${name} (2)`]);
+
+      await page.goto(`${origin}/#/`);
+      for (const [index, message] of [/Recipe "Weekly" saved\./, /Another recipe has the name "weekly", so this one is saved as "weekly \(2\)"\./].entries()) {
+        await page.fill('[data-recipe-name]', index ? 'weekly' : 'Weekly');
+        for (const step of ['step1', 'step2']) await page.selectOption(`[data-recipe-${step}]`, { index: 2 });
+        await page.click('[data-action="save-recipe"]');
+        await says(page, message);
+      }
+      assert.deepEqual((await titles(4)).slice(2), ['Weekly', 'weekly (2)']);
+      await page.click('[data-action="save-recipe"]');
+      await says(page, /Name the recipe and pick two tools/);
+      await titles(4);
+    },
+  },
+  {
+    tool: 'math-evaluator',
+    name: 'percentages have a line each, typed digits stay, and messages name the line',
+    async run({ open }) {
+      const { runTool } = await open();
+      for (const tool of ['math-evaluator', 'scientific-calculator', 'scientific-calculator-pro']) {
+        assert.deepEqual((await runTool(tool, { input: '5%\n10%' })).table, [['5%', '0.05'], ['10%', '0.1']], tool);
+        assert.match((await runTool(tool, { input: '2+2\n1/0\n3' })).error || '', /Line 2, character 1: This expression has no result/, tool);
+        assert.match((await runTool(tool, { input: 'map(1,2)' })).error || '', /map\(\) needs the name of a function first/, tool);
+      }
+      assert.match((await runTool('math-evaluator', { input: '0.1234567890123' })).text, /= 0\.1234567890123$/);
+      assert.match((await runTool('math-evaluator', { input: '50% + 50%' })).text, /= 1$/);
+    },
+  },
+  {
+    tool: 'confusables-checker',
+    name: 'circled letters, ligatures and the Kelvin sign in an address are listed',
+    async run({ open }) {
+      const { runTool } = await open();
+      for (const [input, count, plain] of [['ⓟⓐⓨpal.com', 3, 'paypal.com'], ['ﬁnance.com', 1, 'finance.com'], ['faceboo\u212a.com', 1, 'facebooK.com'], ['Take Ⓜ️ to 5 ㎏ ™', 0, '']]) {
+        const { table, text } = await runTool('confusables-checker', { input });
+        assert.equal(table?.length ?? 0, count, input);
+        assert.ok(text.endsWith(plain), text);
+      }
+    },
+  },
+  {
+    tool: 'tailwind-sorter',
+    name: 'classes that work together are no conflict, and classes for all axes come first',
+    async run({ open }) {
+      const { runTool } = await open();
+      for (const input of ['mask-[url(/a.png)] mask-no-repeat mask-center mask-cover', 'mask-t-from-50% mask-b-from-50%', 'drop-shadow-md drop-shadow-red-500', 'text-shadow-sm text-shadow-red-500', 'contain-size contain-layout'])
+        assert.equal((await runTool('tailwind-sorter', { input })).table?.length ?? 0, 0, input);
+      for (const input of ['mask-center mask-top', 'drop-shadow-md drop-shadow-lg']) assert.equal((await runTool('tailwind-sorter', { input })).table?.length, 1, input);
+      const { text } = await runTool('tailwind-sorter', { input: 'p-2 scale-x-75 scale-50 group backface-hidden' });
+      assert.equal(text.trim(), 'group scale-50 scale-x-75 p-2 backface-hidden');
+    },
+  },
 ];
