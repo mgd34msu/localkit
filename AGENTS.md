@@ -5,7 +5,7 @@ LocalKit is a self-hosted, offline-first browser toolbox: about 900 tools, 11 of
 ## Prerequisites
 
 - Node.js >= 22.13 and npm (`engines` in `package.json`, `.nvmrc` says 22)
-- First install + build needs internet: npm registry, plus the pinned BusyTeX archive from GitHub releases (cached in `.cache/localkit/`; or set `LOCALKIT_TEX_ARCHIVE=/path/to/busytex-assets.tar.gz` to build offline)
+- First install + build needs internet: npm registry, plus the pinned BusyTeX archive of 522 MB from GitHub releases (cached in `.cache/localkit/`, and an interrupted download goes on at the next build; or set `LOCALKIT_TEX_ARCHIVE=/path/to/busytex-assets.tar.gz` to build offline)
 - After building, everything runs offline — no network, no API keys
 
 ## Install and run (fastest path)
@@ -78,7 +78,7 @@ GitHub runs all of this for every push and pull request (`.github/workflows/ci.y
 - `src/widgets.js` — tools that stay open, such as timers, recorders, trackers, and the GIF Editor (lazy-loaded)
 - `src/image-editor.js`, `src/suite-*.js` — the other ten Studios
 - `server.mjs` — static server, PWA headers, `/healthz`, `/api/bind`, `/api/server` (live rebind + TLS)
-- `scripts/` — `setup.sh`, build steps (`offline.mjs`, `tex-assets.mjs`), `verify-tools.mjs`, `verify-checks.mjs` with `verification/checks/`, `verify-docker.mjs`, `unit/`
+- `scripts/` — `setup.sh`, build steps (`offline.mjs`, `tex-assets.mjs` with `download.mjs`), `verify-tools.mjs`, `verify-checks.mjs` with `verification/checks/`, `verify-docker.mjs`, `unit/`
 - `.github/workflows/ci.yml` — what GitHub runs for every push
 
 ## Gotchas

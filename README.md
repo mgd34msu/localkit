@@ -15,7 +15,7 @@ npm start
 
 The manual equivalent is `npm ci && npm run build && npm start`. Then open `http://<your-ip>:8318/` from a device on your network (or `http://localhost:8318/` on the server machine itself). `curl http://127.0.0.1:8318/healthz` returns the running version, build profile, and listen address as JSON.
 
-The first install and build need internet access (the npm registry, plus a pinned TeX engine archive from GitHub releases, cached in `.cache/localkit/`). To build without network access, point `LOCALKIT_TEX_ARCHIVE` at a local copy of that archive. After the build, nothing needs the network.
+The first install and build need internet access (the npm registry, plus a pinned TeX engine archive of 522 MB from GitHub releases, cached in `.cache/localkit/`). If that download is interrupted, the next build goes on where it stopped. To build without network access, point `LOCALKIT_TEX_ARCHIVE` at a local copy of that archive. After the build, nothing needs the network.
 
 On low-power hosts, `LOCALKIT_PROFILE=slim npm run build` leaves out the heaviest engines (TeX, OCR, FFmpeg, DuckDB, SQLite). Tools that need one of them still appear and say so when they run.
 
