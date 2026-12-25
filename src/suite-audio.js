@@ -37,7 +37,10 @@ const newTrack = (name, buffer, source = null) => ({
   key: ++lastKey, name, buffer, source, trimStart: 0, trimEnd: buffer.duration,
   offset: 0, gainDb: 0, pan: 0, speed: 1, fadeIn: 0, fadeOut: 0,
   mute: false, solo: false, reverse: false, eq: { low: 0, mid: 0, high: 0 },
+  recording: 0, // the number of what was recorded here
 });
+// Projects of earlier versions have the number of a recording only in its name. Longer numbers are dates in names of files.
+const recordingOf = t => t.recording ?? Number(/^Recording (\d{1,3})(?: copy)*$/.exec(t.name)?.[1] || 0);
 const MENUS = [
   ['File', [['New project…', 'create'], ['Add tracks…', 'add'], ['Record mic', 'record'], ['Clear tracks', 'clear'], ['Mixdown settings…', 'mix-settings'], ['Export WAV', 'exp:wav'], ['Export MP3', 'exp:mp3']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Duplicate track', 'dup'], ['Remove track', 'del']]],
@@ -205,6 +208,7 @@ export function mountAudioStudio(host, app) {
   let dragView = null; // the length of the timeline while a clip is dragged
   // The tracks of a session that is still loading. The steps made meanwhile hold this list and get the tracks when they are there.
   let loading = null;
+  let expected = []; // these tracks as they are stored
   let drag = null; // { key, id, part, x, from, old, moved } while a waveform is dragged
   let changes = 0; // counts the changes to the mix, so that one is heard that comes while the mix is rendered
   const track = () => tracks[selected] || null;
@@ -266,8 +270,8 @@ export function mountAudioStudio(host, app) {
     async restore(state, session) {
       stopPlayback();
       finishTyping();
-      const unreadNote = stopReading();
-      const list = state.tracks || [], before = loading = [];
+      const unreadNote = stopReading('Opening the project…');
+      const list = expected = state.tracks || [], before = loading = [];
       tracks = [];
       selected = -1;
       // Version 1.1.0 stored the gain that its Normalize button had set.
@@ -292,13 +296,14 @@ export function mountAudioStudio(host, app) {
         if (!state.fadesAsHeard) for (const fade of ['fadeIn', 'fadeOut']) t[fade] = (t[fade] || 0) / (t.speed || 1);
         // Decoding again can give a few samples more or less.
         const whole = Math.abs(t.trimEnd - buffer.duration) < 0.001 || !(t.trimEnd <= buffer.duration);
-        restored.push({ ...newTrack('Track', buffer), ...t, trimEnd: whole ? buffer.duration : t.trimEnd, file: name, buffer, source });
+        restored.push({ ...newTrack('Track', buffer), ...t, trimEnd: whole ? buffer.duration : t.trimEnd, file: name, buffer, source, recording: recordingOf(t) });
       }
       // What the user has added in the meantime comes after them, also for Undo and Redo.
       const added = tracks.length;
       tracks = [...restored, ...tracks];
       before.push(...restored.map(copyTrack));
       loading = null;
+      expected = [];
       offer.clear();
       selected = added ? Math.max(0, selected) + restored.length : clampN(state.selected ?? -1, -1, tracks.length - 1);
       renderTrackList();
@@ -621,8 +626,9 @@ export function mountAudioStudio(host, app) {
     history.commit('Duplicate track');
     say('Track duplicated.');
   };
-  // For another project: files that were chosen for the one before and its recording do not get into it. Returns a sentence
-  // about the files. The one about the recording comes later, and not before the project is there and opened() says so.
+  // For another project: files that were chosen for the one before and its recording do not get into it. `text` is shown
+  // until the project is there, because what the line said about them is no longer true. Returns a sentence about the files.
+  // The one about the recording comes later, and not before the project is there and opened() says so.
   let reading = new AbortController(), unfinished = [], opening = false, aside = '';
   const opened = text => {
     opening = false;
@@ -630,8 +636,9 @@ export function mountAudioStudio(host, app) {
     aside = '';
   };
   const sayAside = text => { if (opening) aside += text; else say(status.textContent + text); };
-  const stopReading = () => {
+  const stopReading = text => {
     opening = true;
+    say(text);
     if (recording) endRecording();
     const names = unfinished.map(file => file.name), one = names.length === 1;
     reading.abort();
@@ -658,8 +665,13 @@ export function mountAudioStudio(host, app) {
   let recording = null; // { stream, recorder } while the microphone is on
   let unsaved = 0; // recordings that have ended and are no tracks yet
   let asking = false;
-  // Also counts those that Undo brings back.
-  const nextRecording = () => 1 + Math.max(0, ...[...history.states.flatMap(stepTracks), ...tracks].map(t => Number(/^Recording (\d+)/.exec(t.name)?.[1]) || 0));
+  // Also counts those that Undo brings back or that are still being opened. A file can have the name already.
+  const nextRecording = () => {
+    const known = [...history.states.flatMap(stepTracks), ...tracks, ...expected];
+    let number = 1 + Math.max(0, ...known.map(recordingOf));
+    while (known.some(t => t.name === `Recording ${number}`)) number++;
+    return number;
+  };
   const microphoneOff = stream => stream.getTracks().forEach(t => t.stop());
   const endRecording = () => { if (recording.recorder.state !== 'inactive') recording.recorder.stop(); };
   recordButton.addEventListener('click', async () => {
@@ -693,8 +705,8 @@ export function mountAudioStudio(host, app) {
             else sayDone(`This browser cannot open the recording as a track. ${where}`);
             return;
           }
-          const name = 'Recording ' + nextRecording();
-          addTracks([newTrack(name, buffer, blob)], 'Add recording');
+          const number = nextRecording(), name = `Recording ${number}`;
+          addTracks([{ ...newTrack(name, buffer, blob), recording: number }], 'Add recording');
           selectTrack(tracks.length - 1);
           sayDone(`Added ${name} (${fmtT(buffer.duration)}).`);
         } finally { unsaved--; }
@@ -1149,12 +1161,13 @@ export function mountAudioStudio(host, app) {
     const tmpl = $('[data-create-template]').value;
     const name = $('[data-create-name]').value.trim() || 'Untitled mix';
     finishTyping();
-    const unreadNote = stopReading(), { signal } = reading;
+    const unreadNote = stopReading('Creating the project…'), { signal } = reading;
     autosave.startNew();
     projectName = name;
     tracks = [];
     selected = -1;
     loading = null;
+    expected = [];
     setMaster();
     setWindow('auto');
     emptied();

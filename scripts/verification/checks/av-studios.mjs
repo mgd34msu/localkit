@@ -619,6 +619,109 @@ export const checks = [
   },
   {
     tool: 'audio-suite',
+    name: 'rest-34 032 Names of files do not count as recordings, and a recording keeps its number under another name and after a reload',
+    async run({ open }) {
+      const page = await (await open()).openTool('audio-suite');
+      for (const name of ['Recording 20261224_101500', 'Recording 24 12 2026', 'Recording 101']) {
+        await newMix(page, name);
+        await addSounds(page, sound(name + '.wav'));
+        await record(page);
+        assert.deepEqual(await names(page), [name, 'Recording 1']);
+      }
+      // A file has the name that would come next.
+      await addSounds(page, sound('Recording 2.wav'));
+      await record(page);
+      assert.deepEqual((await names(page)).slice(1), ['Recording 1', 'Recording 2', 'Recording 3']);
+      await page.locator('[data-track-name="3"]').fill('Vocals');
+      await page.keyboard.press('Tab');
+      await page.waitForFunction(() => Object.entries(localStorage).some(([key, text]) => /autosave-audio/.test(key) && text.includes('"Vocals"')));
+      await page.reload();
+      await says(page, /^Restored your autosaved session\.$/);
+      await record(page);
+      assert.deepEqual((await names(page)).slice(2), ['Recording 2', 'Vocals', 'Recording 4']);
+    },
+  },
+  {
+    tool: 'audio-suite',
+    name: 'rest-34 032 Recordings go on from those of a project that an earlier version has stored, also while it is being opened',
+    async run({ open }) {
+      const init = () => {
+        const { decodeAudioData } = BaseAudioContext.prototype;
+        BaseAudioContext.prototype.decodeAudioData = async function (data) { while (window.waits && data.byteLength > 150000) await new Promise((resolve) => setTimeout(resolve, 20)); return decodeAudioData.call(this, data); };
+        // Earlier versions stored the name alone.
+        const { parse } = JSON;
+        JSON.parse = (text, ...more) => { const value = parse(text, ...more); if (value?.tracks) for (const track of value.tracks) delete track.recording; return value; };
+      };
+      const page = await (await open({ init })).openTool('audio-suite');
+      await newMix(page, 'Old');
+      await addSounds(page, ...['Recording 4', 'Recording 5 copy', 'Recording 20261224'].map((name) => sound(name + '.wav', 2)));
+      await newMix(page, 'New');
+      await page.evaluate(() => { window.waits = true; });
+      await page.locator('.earlier-projects button', { hasText: 'Old' }).first().click();
+      await says(page, /^Opening the project…$/);
+      await record(page);
+      assert.deepEqual(await names(page), ['Recording 6']);
+      await page.evaluate(() => { window.waits = false; });
+      await says(page, /^Restored your autosaved session\.$/);
+      await record(page);
+      assert.deepEqual(await names(page), ['Recording 4', 'Recording 5 copy', 'Recording 20261224', 'Recording 6', 'Recording 7']);
+    },
+  },
+  {
+    tool: 'audio-suite',
+    name: 'rest-34 024 The line says at once that another project is being opened or created, not that a recording is running',
+    async run({ open }) {
+      const init = () => {
+        const { decodeAudioData } = BaseAudioContext.prototype, { startRendering } = OfflineAudioContext.prototype;
+        const until = async () => { while (window.waits) await new Promise((resolve) => setTimeout(resolve, 20)); };
+        BaseAudioContext.prototype.decodeAudioData = async function (...values) { await until(); return decodeAudioData.apply(this, values); };
+        OfflineAudioContext.prototype.startRendering = async function () { await until(); return startRendering.call(this); };
+      };
+      const page = await (await open({ init })).openTool('audio-suite');
+      const hold = (wait) => page.evaluate((wait) => { window.waits = wait; }, wait), button = () => page.locator('[data-record]').textContent();
+      await newMix(page, 'First', 'tones');
+      await newMix(page, 'Second', 'tones');
+      for (const [begins, answer, ended] of [
+        [() => page.locator('.earlier-projects button', { hasText: 'First' }).first().click(), 'Opening the project…', /^Restored your autosaved session\. The recording/],
+        [async () => { await choose(page, 'create'); await page.locator('[data-create-name]').fill('Third'); await page.locator('[data-create-template]').selectOption('groove'); await page.locator('[data-create-go]').click(); }, 'Creating the project…', /^Created project "Third"\. The recording/],
+      ]) {
+        await record(page, false);
+        await hold(true);
+        await begins();
+        await page.waitForFunction(() => document.querySelector('[data-record]').textContent === 'Record mic');
+        assert.deepEqual([await statusOf(page), await button()], [answer, 'Record mic']);
+        await hold(false);
+        await says(page, ended);
+        await says(page, KEPT);
+      }
+    },
+  },
+  {
+    tool: 'video-suite',
+    name: 'The line says that another project is being opened, not that a clip for the one before is being read',
+    async run({ open }) {
+      const init = () => {
+        // The file of a stored project comes late.
+        const { getFile } = FileSystemFileHandle.prototype;
+        FileSystemFileHandle.prototype.getFile = async function () { while (window.waits) await new Promise((resolve) => setTimeout(resolve, 20)); return getFile.call(this); };
+      };
+      const page = await (await open({ init })).openTool('video-suite');
+      await addClips(page, { ...redThenGreen(), name: 'first.mp4' });
+      await choose(page, 'create');
+      await page.locator('[data-create-name]').fill('Second');
+      await page.locator('[data-create-go]').click();
+      await says(page, /^Created project "Second"/);
+      const earlier = page.locator('.earlier-projects button', { hasText: 'first' }).first();
+      await earlier.waitFor();
+      await page.evaluate(() => { window.waits = true; document.querySelector('#tool-widget [role=status]').textContent = 'Reading second.mp4…'; });
+      await earlier.click();
+      await says(page, /^Opening the project…$/);
+      await page.evaluate(() => { window.waits = false; });
+      await says(page, /^Restored your autosaved timeline\.$/);
+    },
+  },
+  {
+    tool: 'audio-suite',
     name: 'rest-34 033 The tab of a new project goes together with the template that is chosen beside it',
     async run({ open }) {
       const page = await (await open({ plainHttp: true })).openTool('audio-suite');

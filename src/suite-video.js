@@ -330,6 +330,7 @@ export function mountVideoStudio(host) {
     keep: () => history.states.flatMap(step => [...step.clips.map(c => c.file), ...(step.settings.subFile ? [step.settings.subFile] : [])]),
     async restore(state, session) {
       const unreadNote = stopReading();
+      say('Opening the project…');
       project = state.project || null;
       setSubtitles(null);
       clips = [];
