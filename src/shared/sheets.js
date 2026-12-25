@@ -143,7 +143,7 @@ async function cleanWorkbook(bytes, written, { ZipReader, ZipWriter, BlobReader,
   } finally { await reader.close(); }
 }
 const starts = (bytes, ...first) => first.every((byte, i) => bytes[i] === byte);
-// 'xlsx' for any ZIP file, 'xls' for an old Excel or Word file, 'locked' for a workbook that needs a password, or ''.
+// 'xlsx' for any ZIP file, 'xls' for an old Excel or Word file, 'locked' for an Office file that needs a password, or ''.
 export function workbookKind(bytes) {
   if (starts(bytes, 0x50, 0x4b, 3, 4)) return 'xlsx';
   if (!starts(bytes, 0xd0, 0xcf, 0x11, 0xe0)) return '';

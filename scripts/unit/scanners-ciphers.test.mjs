@@ -555,7 +555,7 @@ test('LK-018 Metadata Scrubber takes every name out of a PDF', async () => {
   assert.equal(left, '1 comment or drawing');
 });
 test('Metadata Scrubber says plainly when it cannot clean a file', async () => {
-  const { table: { rows }, stats, files } = await scrub({ 'locked.docx': Buffer.from('d0cf11e0a1b11ae1', 'hex'), 'broken.docx': Buffer.from('PK\x03\x04no'), 'broken.pdf': Buffer.from('%PDF-1.4'), 'locked.odt': await zip({ mimetype: 'application/vnd.oasis.opendocument.text', 'META-INF/manifest.xml': '<manifest:manifest><manifest:file-entry><manifest:encryption-data/></manifest:file-entry></manifest:manifest>' }), 'plain.txt': Buffer.from('text'), 'photo': jpegOf('Zq') });
+  const { table: { rows }, stats, files } = await scrub({ 'locked.docx': Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.from('EncryptedPackage', 'utf16le')]), 'broken.docx': Buffer.from('PK\x03\x04no'), 'broken.pdf': Buffer.from('%PDF-1.4'), 'locked.odt': await zip({ mimetype: 'application/vnd.oasis.opendocument.text', 'META-INF/manifest.xml': '<manifest:manifest><manifest:file-entry><manifest:encryption-data/></manifest:file-entry></manifest:manifest>' }), 'plain.txt': Buffer.from('text'), 'photo': jpegOf('Zq') });
   assert.deepEqual(rows.map((row) => row[1].slice(0, 45)), ['Failed: The file is protected with a password.', 'Failed: The file could not be read. It may be', 'Failed: The PDF could not be read. It may be ', 'Failed: The file is protected with a password.', 'Passed through (no stripper for this type)', 'Image metadata stripped'].map((text) => text.slice(0, 45)));
   assert.deepEqual([stats, files.length], [{ Files: 6, Scrubbed: 1 }, 2]);
 });

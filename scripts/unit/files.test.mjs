@@ -3,8 +3,10 @@ import test from 'node:test';
 import { BlobReader, ZipReader } from '@zip.js/zip.js';
 import { isoFile, zipFile } from '../verification/file-samples.mjs';
 import { packageFiles, tools } from '../../src/tools/files.js';
+import { tools as security } from '../../src/tools/security.js';
 import { readIso } from '../../src/shared/iso.js';
 import { writeTar } from '../../src/shared/tar-files.js';
+import { openZip } from '../../src/shared/zip.js';
 
 const run = (id, values) => tools[id].run(values, { progress() {} });
 const dates = async (blob) => (await new ZipReader(new BlobReader(blob)).getEntries()).map((entry) => entry.lastModDate.getTime());
@@ -20,6 +22,13 @@ test('a ZIP of results has the date that each file was given, then the date of t
   const found = await dates(blob);
   assert.deepEqual(found.slice(0, 3), [one, two, one]);
   found.slice(3).forEach(isNow);
+});
+test('an old Office file under a new name is called that by every tool, also when a chart in it is a ZIP archive', async () => {
+  const front = Buffer.from('d0cf11e0a1b11ae1', 'hex'), chart = zipFile([['mimetype', 'application/vnd.oasis.opendocument.chart'], ['content.xml', '<a>Series1</a>']]);
+  const old = Buffer.concat([front, Buffer.alloc(504), chart]), locked = Buffer.concat([front, Buffer.alloc(504), Buffer.from('EncryptedPackage', 'utf16le'), Buffer.alloc(64)]);
+  for (const kind of ['a PowerPoint file (.pptx)', 'an ODT file', 'an EPUB file']) await assert.rejects(openZip(new File([old], 'old.pptx'), { kind }), /^Error: "old\.pptx" has a password or is in an older Office format\./);
+  const { table: { rows }, files } = await security['metadata-scrubber'].run({ files: [new File([old], 'old.docx'), new File([locked], 'locked.docx')] }, {});
+  assert.deepEqual([rows.map((row) => row[1].split('. ')[0]), files.length], [['Failed: The file is in an older Office format', 'Failed: The file is protected with a password'], 0]);
 });
 test('dates outside of what a ZIP can hold do not stop the archive', async () => {
   for (const time of [0, -1, 8640000000000000, -8640000000000000]) assert.equal((await dates((await packageFiles([{ name: 'a', blob: new Blob(['a']), time }])).blob)).length, 1);

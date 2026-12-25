@@ -654,7 +654,11 @@ tools['metadata-scrubber'] = tool('Remove author, dates, GPS and other metadata 
         const { cleanOffice, cleanPdf } = await import('../shared/document-metadata.js');
         const unlock = async () => (await import('../shared/pdf-open.js')).openFile(file, '', signal);
         clean = await (isPdfFile ? cleanPdf(await bytesOf(file), unlock, { keepDrawing: /\.ait?$/i.test(path) }) : cleanOffice(await bytesOf(file)));
-      } else if (start.startsWith('\xd0\xcf\x11\xe0') && /\.(?:doc|xls|ppt)[xm]$/i.test(path)) throw new Error('The file is protected with a password. Remove the password first.');
+      } else if (start.startsWith('\xd0\xcf\x11\xe0') && /\.(?:doc|xls|ppt)[xm]$/i.test(path)) {
+        // The container of the older formats. Office programs also put documents with a password into it.
+        const { workbookKind } = await import('../shared/sheets.js');
+        throw new Error(workbookKind(await bytesOf(file)) === 'locked' ? 'The file is protected with a password. Remove the password first.' : 'The file is in an older Office format. Open it in your Office program and save a copy in the current format.');
+      }
       if (clean) {
         outputs.push(download(path, clean.bytes, file.type || (isPdfFile ? 'application/pdf' : 'application/zip')));
         rows.push([path, clean.removed.length ? 'Removed: ' + clean.removed.join('; ') : 'No metadata found', clean.left.join('; ')]);
