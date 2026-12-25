@@ -42,6 +42,24 @@ docker compose logs localkit | grep "setup code"
 docker logs <container> 2>&1 | grep "setup code"    # without Compose
 ```
 
+## Updating
+
+Read "Before you update" in [CHANGELOG.md](CHANGELOG.md) first. For a local install, run these commands and start the server again:
+
+```sh
+git pull
+./scripts/setup.sh
+```
+
+With Docker Compose:
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+If you changed `compose.yaml`, keep a copy of it, run `git checkout compose.yaml` before the pull, and make your changes in the new file. Settings, certificates, and everything that browsers store stay. An open page keeps the old version until you reload it. The Server page in Settings can ask GitHub whether there is a newer release.
+
 ## Configuration
 
 Server settings can be changed in **Settings → Server & HTTPS** (applied live, saved on the server), via environment variables, or via a `.env` file next to `server.mjs`. Precedence at startup: environment variables > `.env` > saved settings > defaults. A change in Settings applies at once, also to a value that comes from the environment; Settings then says that the environment decides again at the next start.

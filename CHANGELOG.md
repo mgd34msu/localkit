@@ -108,6 +108,7 @@ Correctness release. Every tool, Studio, and server function of 1.1.0 was review
 - LocalKit starts in browsers that block site data.
 - When a part of LocalKit cannot be loaded, because the server stopped or the device left the network, the tool says so and can be run again. Before, most tools kept waiting.
 - Broken addresses, canceled downloads, and malformed settings no longer end the server process. After an update, open tabs can still load the files of the earlier release for a day.
+- The update check on the Server page reaches GitHub. In 1.1.0 the page's own policy blocked the request, so 1.1.0 does not announce this release.
 - The build shows the progress while it downloads the TeX engine, and replaces a connection that crawls. After an interruption the next build goes on where the download stopped. Before, it began again.
 
 ### For contributors

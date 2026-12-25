@@ -2900,7 +2900,7 @@ app.addEventListener('click', async event => {
         if (!latest.tag) { setStatus(`GitHub did not answer with a release (status ${esc(latest.status)}). It limits how often it can be asked, so try again later.`); break; }
         const tag = String(latest.tag).replace(/^v/, '');
         if (isNewer(tag, current)) setStatus(`Version ${esc(tag)} is available — you have ${esc(current)}. <a href="${esc(latest.url)}" target="_blank" rel="noreferrer">View the release</a>.`);
-        else setStatus(`You are up to date: version ${esc(current)} is the latest release.`);
+        else setStatus(`You are up to date: ${tag === current ? `version ${esc(current)} is the latest release` : `you have version ${esc(current)}, and the latest release is ${esc(tag)}`}.`);
       } catch (error) {
         setStatus(`Could not check for updates: ${esc(error.message)}`);
       }

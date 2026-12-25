@@ -128,7 +128,8 @@ export const checks = [
       const url = 'https://github.com/mgd34msu/localkit/releases/tag/v9.9.9';
       for (const [reply, expected] of [
         [[200, { tag_name: 'v9.9.9', html_url: url }], /Version 9\.9\.9 is available — you have 1\.1\.0/],
-        [[200, { tag_name: 'v1.1.0', html_url: url }], /You are up to date: version 1\.1\.0/],
+        [[200, { tag_name: 'v1.1.0', html_url: url }], /^You are up to date: version 1\.1\.0 is the latest release\.$/],
+        [[200, { tag_name: 'v1.0.1', html_url: url }], /^You are up to date: you have version 1\.1\.0, and the latest release is 1\.0\.1\.$/],
         [[404, { message: 'Not Found' }], /no published LocalKit release/],
         [[403, { message: 'rate limit' }], /status 403/],
         [null, /Could not reach GitHub/],
@@ -138,7 +139,7 @@ export const checks = [
         await page.waitForFunction((source) => new RegExp(source).test(document.querySelector('[data-update-status]').textContent), expected.source);
         if (reply?.[1].tag_name === 'v9.9.9') assert.equal(await page.locator('[data-update-status] a').getAttribute('href'), url);
       }
-      assert.equal(asked, 5);
+      assert.equal(asked, 6);
     },
   },
   {

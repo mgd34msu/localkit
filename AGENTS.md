@@ -19,6 +19,8 @@ Open `http://127.0.0.1:8318/` (this machine) or `http://<lan-ip>:8318/` (other d
 
 Equivalent manual steps: `npm ci && npm run build && npm start`.
 
+Update: `git pull && ./scripts/setup.sh`, then start the server again. With Docker: `git pull && docker compose up -d --build`. If `compose.yaml` was edited, keep a copy, run `git checkout compose.yaml` before the pull, and make the changes in the new file.
+
 Prebuilt path (no install): if `dist/` already exists, `node server.mjs` alone is enough — `dist/` plus `server.mjs` is the complete deployable unit.
 
 ## Docker
