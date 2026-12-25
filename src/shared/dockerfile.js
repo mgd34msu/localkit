@@ -26,7 +26,8 @@ export function readDockerfile(source) {
       if (!wrapped.test(all[i])) { joined += all[i]; break; }
       joined += all[i].replace(wrapped, '');
     }
-    const [, word, rest = ''] = /^\s*(\S+)(?:\s+([^]*?))?\s*$/.exec(joined) || [];
+    // Trimmed first, because a pattern for the spaces at both ends takes very long with many spaces in between.
+    const [, word, rest] = /^(\S+)\s*([^]*)$/.exec(joined.trim()) || [];
     if (!word) continue;
     let name = word.toUpperCase(), args = rest;
     const onbuild = name === 'ONBUILD';
@@ -69,7 +70,7 @@ const opens = { '{': '{', for: 'do', select: 'do', while: 'do', until: 'do', if:
 const closes = { '}': '{', done: 'do', fi: 'if', esac: 'case' };
 const functionName = header => (/(?:^|[\s(])([\w.:-]+)\s*\(\s*\)$/.exec(header) || /^function\s+([\w.:-]+)$/.exec(header))?.[1];
 // The program a command runs, without keywords, brackets and variables set before it.
-const withoutKeywords = command => command.replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\()*/, '');
+const withoutKeywords = command => command.trimStart().replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\()*/, '');
 const programOf = command => command.replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\(|\w+=\S*\s+)*/, '').split(/[\s;)<>]/, 1)[0];
 const downloadWord = /(?:^|[\s($/`])(?:curl|wget)(?:\.exe)?\s/;
 

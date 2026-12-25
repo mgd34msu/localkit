@@ -1,11 +1,11 @@
-import { text, field, number, choice, toggle, tool, download, pretty, lines, toBase64, fromBase64, bytesOf, requireFile, files, precision, asSecret } from './schema.js';
+import { text, field, number, choice, toggle, tool, download, pretty, lines, toBase64, fromBase64, files, precision, asSecret } from './schema.js';
 import { isNested, parseJSON, parseYAML, stringifyJSON, valueText } from '../shared/numbers.js';
 import { braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } from '../shared/quote.js';
 import { lintDockerfile, runsDownload } from '../shared/dockerfile.js';
 import { composeFile, composePort, dockerOptions, readDockerRun } from '../shared/docker.js';
 import { checkNginx } from '../shared/nginx.js';
 import { readAuthorizedKey, resolveSshConfig } from '../shared/ssh.js';
-import { cronFields, formatHostPort, formatIPv6, readAddress, readCidr, readCronField, readHostName, readHostPort, readIPv4, readIPv6 } from '../shared/readers.js';
+import { asciiHost, cronFields, formatHostPort, formatIPv6, readAddress, readCidr, readCronField, readHostName, readHostPort, readIPv4, readIPv6, readPort } from '../shared/readers.js';
 import { checkAddresses } from '../shared/requests.js';
 import { hmac } from '../shared/crypto.js';
 
@@ -28,11 +28,13 @@ tools['compose-analyzer'] = tool('Inspect a Compose file: services, ports, volum
     const mapped = [].concat(service?.ports ?? []).map(composePort), ports = mapped.map(port => port.text);
     const publicBinds = mapped.filter(port => port.open).map(port => port.text);
     if (publicBinds.length) warnings.push(`${name} publishes on all interfaces: ${publicBinds.join(', ')}`);
-    if (!service?.restart) warnings.push(`${name} has no restart policy.`);
+    // Compose follows deploy.restart_policy where there is no restart. Its condition is any unless it says otherwise.
+    const policy = service?.deploy?.restart_policy, restart = service?.restart || policy && `deploy: ${valueText(policy.condition ?? 'any')}`;
+    if (!restart) warnings.push(`${name} has no restart policy.`);
     if (typeof service?.image === 'string' && (service.image.endsWith(':latest') || !/[:@][^/]*$/.test(service.image))) warnings.push(`${name} uses an unpinned image (${service.image}).`);
     if (service?.privileged) warnings.push(`${name} runs privileged.`);
     if (service?.network_mode === 'host') warnings.push(`${name} uses host networking.`);
-    return [name, valueText(service?.image || '—'), ports.join(', ') || '—', valueText(service?.restart || '—'), String([].concat(service?.volumes ?? []).length)];
+    return [name, valueText(service?.image || '—'), ports.join(', ') || '—', valueText(restart || '—'), String([].concat(service?.volumes ?? []).length)];
   });
   return { stats: { Services: rows.length, Warnings: warnings.length }, table: { headers: ['Service', 'Image', 'Ports', 'Restart', 'Volumes'], rows }, text: warnings.length ? 'Warnings:\n' + warnings.map(warning => '- ' + warning).join('\n') : 'No issues found by these checks.' };
 });
@@ -307,6 +309,15 @@ for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-genera
     // nginx reads { } and ; as its own signs, except in ${NAME} and in quotes.
     const unreadable = which !== 'Caddy' && hosts.find(name => !/^"[^"]*"$/.test(name) && /[{};]/.test(name.replace(/\$\{\w+\}/g, '')));
     if (unreadable) throw new Error(/\{(?:\$|env\.)/.test(unreadable) ? `"${unreadable}" is a Caddy placeholder, which nginx does not read. Enter a name or address.` : `"${unreadable}" is not a host name.`);
+    // nginx compares only the name with the request, in the form in which browsers send it.
+    const notes = [], names = which === 'Caddy' ? hosts : [...new Set(hosts.map(typedName => {
+      if (/^["~]/.test(typedName)) return typedName;
+      const [, host, rest] = /^(\[[^\]]*\]|[^/?#:]*)([^]*)$/.exec(typedName), name = asciiHost(host);
+      if (!host) throw new Error(`"${typedName}" has no host name.`);
+      if (rest) notes.push(`${rest} was left out, because server_name takes only the name.${rest[0] === ':' ? ' The port that nginx answers on stands after listen.' : ''}`);
+      if (name !== host) notes.push(`${host} is written as ${name}, which is what browsers send.`);
+      return name;
+    }))];
     const [, scheme = 'http', address] = /^(?:(https?|h2c):\/\/)?([^]*?)\/*$/i.exec(upstreamHost.trim());
     if (!address) throw new Error('Enter an upstream host.');
     if (which !== 'Caddy' && scheme.toLowerCase() === 'h2c') throw new Error('Nginx cannot reach an upstream over h2c:// with proxy_pass. Choose Caddy, or leave h2c:// out.');
@@ -317,7 +328,7 @@ for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-genera
     // An IPv6 address needs brackets before the port.
     const bare = filled.replace(/^\[(.*)\]$/, '$1'), v6 = bare.includes(':');
     let host = address;
-    if (filled === address) host = v6 ? `[${readIPv6(bare).text}]` : readHostName(address);
+    if (filled === address) host = v6 ? `[${readIPv6(bare).text}]` : asciiHost(readHostName(address));
     else if (!v6 && !/^[\p{L}\p{M}\p{N}_.-]+$/u.test(bare)) throw new Error(`"${address}" is not a host name.`);
     const upstream = `${host}:${upstreamPort}`;
     let out;
@@ -325,9 +336,9 @@ for (const [id, server] of [['reverse-proxy-generator', 'Nginx'], ['nginx-genera
       // Caddy serves a bare name over HTTPS. http:// keeps it on plain HTTP.
       out = `${hosts.map(host => tls ? host : 'http://' + host).join(', ')} {\n  reverse_proxy ${scheme.toLowerCase() === 'http' ? '' : scheme.toLowerCase() + '://'}${upstream}\n}\n`;
     } else {
-      out = `server {\n  listen ${tls ? '443 ssl' : '80'};\n  server_name ${hosts.join(' ')};\n${tls ? '  # Point ssl_certificate at your certificate files.\n  ssl_certificate /etc/ssl/private/' + hosts[0] + '.crt;\n  ssl_certificate_key /etc/ssl/private/' + hosts[0] + '.key;\n' : ''}  location / {\n    proxy_pass ${scheme.toLowerCase()}://${upstream};\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n${websocket ? '    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n' : ''}  }\n}\n`;
+      out = `server {\n  listen ${tls ? '443 ssl' : '80'};\n  server_name ${names.join(' ')};\n${tls ? '  # Point ssl_certificate at your certificate files.\n  ssl_certificate /etc/ssl/private/' + names[0] + '.crt;\n  ssl_certificate_key /etc/ssl/private/' + names[0] + '.key;\n' : ''}  location / {\n    proxy_pass ${scheme.toLowerCase()}://${upstream};\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n${websocket ? '    proxy_http_version 1.1;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection "upgrade";\n' : ''}  }\n}\n`;
     }
-    return { text: out, files: [download(which === 'Caddy' ? 'Caddyfile.snippet' : 'nginx.conf.snippet', out, 'text/plain')] };
+    return { text: out, files: [download(which === 'Caddy' ? 'Caddyfile.snippet' : 'nginx.conf.snippet', out, 'text/plain')], notes };
   });
 }
 tools['proxy-config-checker'] = tool('Check an Nginx-style config for balance, duplicate names and missing semicolons.', [text('input', 'Nginx config', sampleNginx)], ({ input }) => {
@@ -455,14 +466,38 @@ tools['dig-parser'] = tool('Parse dig text output into a record table.', [text('
   if (!rows.length) throw new Error('No answer records were found. Paste the ANSWER SECTION of dig output.');
   return { stats: { Records: rows.length }, table: { headers: ['Name', 'Type', 'TTL', 'Data'], rows } };
 });
+// The tags of a DKIM record from its key: Base64 text, a PEM block, or a whole record as a mail server prints it, also as a
+// line of a zone file with its text in quotes.
+function dkimTags(input) {
+  if (/PRIVATE KEY/.test(input)) throw new Error('This is the private key, which belongs only on the mail server. Paste the public key.');
+  const quotedParts = [...input.matchAll(/"((?:[^"\\]|\\[^])*)"/g)].map(([, part]) => part);
+  const source = (quotedParts.length ? quotedParts.join('') : input).replaceAll('\\;', ';'), start = source.search(/\bv\s*=\s*DKIM1\b|(?<![\w+/])[hknpst]\s*=\s*[^\s=]/i);
+  const tags = start < 0 ? [] : source.slice(start).split(';').map(part => part.split(/=([^]*)/, 2).map(text => text.trim())).filter(([name, value]) => name && value !== undefined);
+  const written = tags.length ? tags.find(([name]) => name === 'p')?.[1] : source.replace(/-----(?:BEGIN|END) (?:RSA )?PUBLIC KEY-----/g, '');
+  const key = (written ?? '').replace(/\s/g, '');
+  let bytes;
+  try { bytes = /^[\w+/]+={0,2}$/.test(key) && fromBase64(key); } catch { /* Reported below. */ }
+  if (!bytes) throw new Error(tags.length && !key ? 'The DKIM record has no key after p=.' : 'The DKIM public key is not Base64 text. Paste the key, or the whole record that your mail server shows.');
+  const others = tags.filter(([name]) => name !== 'v' && name !== 'p');
+  // A key of 32 bytes is an Ed25519 key.
+  if (!others.some(([name]) => name === 'k')) others.unshift(['k', bytes.length === 32 ? 'ed25519' : 'rsa']);
+  return [['v', 'DKIM1'], ...others, ['p', key]].map(([name, value]) => `${name}=${value}`).join('; ');
+}
 tools['mail-auth-records'] = tool('Build SPF, DKIM and DMARC TXT records for a domain.', [field('domain', 'Domain', 'example.local'), text('spfIncludes', 'SPF includes, one per line', 'include:_spf.google.com'), field('dkimSelector', 'DKIM selector', 'mail'), text('dkimKey', 'DKIM public key (optional)', ''), choice('dmarcPolicy', 'DMARC policy', ['none', 'quarantine', 'reject']), field('dmarcMail', 'DMARC reports to', 'dmarc@example.local')], ({ domain, spfIncludes, dkimSelector, dkimKey, dmarcPolicy, dmarcMail }) => {
-  const name = domain.trim().toLowerCase();
-  const includes = lines(spfIncludes).map(line => line.trim()).filter(Boolean);
-  const spf = ['v=spf1', ...includes, '~all'].join(' ');
+  if (!domain.trim()) throw new Error('Enter the domain, such as example.com.');
+  const name = asciiHost(readHostName(domain.toLowerCase()));
+  // A name alone is meant as an include, an address as ip4. A whole record brings its own start and maybe its end.
+  const parts = spfIncludes.split(/\s+/).filter(part => part && !/^v=spf1$/i.test(part)).map(part => /^\d+(?:\.\d+){3}(?:\/\d+)?$/.test(part) ? 'ip4:' + part : /^[\w-]+(?:\.[\w-]+)+$/.test(part) ? 'include:' + part : part);
+  const spf = ['v=spf1', ...parts, ...parts.some(part => /^[-~?+]?all$|^redirect=/i.test(part)) ? [] : ['~all']].join(' ');
   const rows = [[name, 'TXT', spf]];
-  const key = dkimKey.replace(/-----(BEGIN|END) PUBLIC KEY-----/g, '').replace(/\s/g, '');
-  if (key) rows.push([`${dkimSelector.trim()}._domainkey.${name}`, 'TXT', `v=DKIM1; k=rsa; p=${key}`]);
-  rows.push([`_dmarc.${name}`, 'TXT', `v=DMARC1; p=${dmarcPolicy}; rua=mailto:${dmarcMail.trim()}`]);
+  if (dkimKey.trim()) {
+    if (!dkimSelector.trim()) throw new Error('Enter the DKIM selector, which your mail server names together with the key.');
+    rows.push([`${dkimSelector.trim()}._domainkey.${name}`, 'TXT', dkimTags(dkimKey)]);
+  }
+  const reports = dmarcMail.split(/[\s,]+/).filter(Boolean).map(address => address.replace(/^mailto:/i, ''));
+  const wrong = reports.find(address => !/^[^@]+@[^@]+$/.test(address));
+  if (wrong) throw new Error(`"${wrong}" is not an email address for DMARC reports.`);
+  rows.push([`_dmarc.${name}`, 'TXT', [`v=DMARC1; p=${dmarcPolicy}`, ...reports.length ? ['rua=' + reports.map(address => 'mailto:' + address.replaceAll(';', '%3B')).join(',')] : []].join('; ')]);
   const zone = rows.map(([owner, type, data]) => `${owner.replace(/\.?$/, '.')} IN TXT ${zoneText(data)}`).join('\n');
   return { text: zone, table: { headers: ['Name', 'Type', 'Value'], rows }, files: [download('mail-auth.txt', zone + '\n', 'text/plain')] };
 });
@@ -535,20 +570,34 @@ tools['authorized-keys-linter'] = tool('Inspect authorized_keys lines: fingerpri
   if (!rows.length) throw new Error('No authorized_keys lines were found.');
   return { stats: { Keys: rows.length }, table: { headers: ['Type', 'Key data', 'Fingerprint', 'Issues'], rows } };
 });
+// A host as ssh writes it into known_hosts: with brackets and port when the port is not 22.
+function knownHost(input) {
+  const text = input.trim().toLowerCase();
+  if (!text) throw new Error('Enter a host name or address.');
+  const [, name, port = '22'] = /^\[([^\]]*)\](?::(.*))?$/.exec(text) || /^([^:]*):([^:]*)$/.exec(text) || [, text];
+  if (name.includes(':')) readIPv6(name); else readHostName(name);
+  return readPort(port) === 22 ? name : `[${name}]:${readPort(port)}`;
+}
 tools['known-hosts-hasher'] = tool('Hash a hostname for known_hosts, or verify a host against a hashed entry.', [choice('mode', 'Mode', ['Hash host', 'Verify host']), field('host', 'Hostname or IP', '192.168.1.20'), text('entry', 'Hashed known_hosts entry (verify mode)', '')], async ({ mode, host, entry }) => {
-  const target = host.trim().toLowerCase();
+  const target = knownHost(host);
   if (mode === 'Hash host') {
     const salt = crypto.getRandomValues(new Uint8Array(20));
     const digest = await hmac('SHA-1', salt, target);
-    return { text: `|1|${toBase64(salt)}|${toBase64(digest)}`, note: 'The salt is random per entry. The same host hashed twice produces different lines, by design.' };
+    return { text: `|1|${toBase64(salt)}|${toBase64(digest)}`, note: 'The salt is random per entry. The same host hashed twice produces different lines, by design.', ...(target === host.trim().toLowerCase() ? {} : { notes: [`Hashed as ${target}, which is how ssh writes this host.`] }) };
   }
-  const match = entry.trim().match(/^\|1\|([^|]+)\|(\S+)/);
-  if (!match) throw new Error('Paste a hashed entry that starts with |1|.');
-  const salt = fromBase64(match[1]);
-  const expected = fromBase64(match[2]);
-  const actual = await hmac('SHA-1', salt, target);
-  const matches = actual.length === expected.length && actual.every((byte, i) => byte === expected[i]);
-  return { stats: { Host: target, Match: matches ? 'Yes' : 'No' }, text: matches ? 'This host matches the hashed entry.' : 'This host does not match the hashed entry.' };
+  // The lines of a known_hosts file. A marker such as @cert-authority may stand in front.
+  const entries = lines(entry).map((line, index) => ({ at: index + 1, name: line.trim().replace(/^@\S+\s+/, '').split(/\s+/)[0] })).filter(({ name }) => name && name[0] !== '#');
+  const hashed = entries.filter(({ name }) => name.startsWith('|1|')), plain = entries.filter(line => !hashed.includes(line));
+  if (!hashed.length) throw new Error('Paste a hashed entry that starts with |1|.');
+  const found = [];
+  for (const { at, name } of hashed) {
+    // The salt and the hash have 20 bytes each.
+    const [, salt, expected] = /^\|1\|([\w+/]{27}=)\|([\w+/]{27}=)$/.exec(name) || [];
+    if (!salt) throw new Error(`The hashed entry on line ${at} is not complete. It has to look like |1|salt|hash.`);
+    if (toBase64(await hmac('SHA-1', fromBase64(salt), target)) === expected) found.push(at);
+  }
+  const some = hashed.length > 1, text = !found.length ? `This host does not match ${some ? `any of the ${hashed.length} hashed entries` : 'the hashed entry'}.` : `This host matches the hashed entry${some ? ` on line ${found.join(', ')}` : ''}.`;
+  return { stats: { Host: target, Match: found.length ? 'Yes' : 'No' }, text, note: plain.length ? `Not compared, because the host is not hashed there: line ${plain.map(({ at }) => at).join(', ')}.` : undefined };
 });
 
 tools['cidr-overlap-analyzer'] = tool('Check IPv4 CIDR ranges for overlaps and coverage.', [text('input', 'CIDR ranges, one per line', '192.168.1.0/24\n192.168.1.128/25\n10.0.0.0/8\n192.168.2.0/24')], async ({ input }) => {
@@ -719,7 +768,7 @@ tools['github-actions-linter'] = tool('Lint a GitHub Actions workflow for unpinn
     // A job can call a reusable workflow in place of steps.
     for (const step of [job, ...[].concat(job?.steps ?? [])]) {
       const uses = step?.uses;
-      if (typeof uses === 'string' && !pinned(uses)) issues.push([uses, 'Action is not pinned to a full commit SHA.']);
+      if (typeof uses === 'string' && !pinned(uses)) issues.push([uses, uses.startsWith('docker://') ? 'Image is not pinned to a digest. Write @sha256: and the digest at its end.' : 'Action is not pinned to a full commit SHA.']);
       const how = typeof step?.run === 'string' && runsDownload(step.run, files);
       if (how) issues.push(['Run step', how === 'piped' ? 'A remote script is piped into a shell.' : 'A downloaded script is run without a check.']);
     }
@@ -821,6 +870,12 @@ tools['common-ports-reference'] = tool('Look up common service ports on a LAN.',
   const rows = commonPorts.filter(([port, protocol, service]) => !needle || port.includes(needle) || protocol.includes(needle) || service.toLowerCase().includes(needle));
   return { stats: { Matches: rows.length }, table: { headers: ['Port', 'Protocol', 'Service'], rows }, ...(rows.length ? {} : { text: 'No matches. Try a port number or a service name.' }) };
 });
+// The words of a ufw rule. The name of an application may be typed without quotes, as in Nginx Full.
+const ufwWord = /^(?:from|to|in|out|on|proto|log|log-all|any|comment)$/;
+function ufwName(rule) {
+  const from = rule.findIndex(word => /^(?:allow|deny|reject|limit)$/.test(word)) + 1, comment = rule.indexOf('comment', from), to = comment < 0 ? rule.length : comment;
+  return from && /^[A-Za-z]/.test(rule[from] ?? '') && !ufwWord.test(rule[from]) ? [...rule.slice(0, from), rule.slice(from, to).join(' '), ...rule.slice(to)] : rule;
+}
 // Addresses separated by commas or line breaks, each with an optional prefix length, as one WireGuard list.
 function addressList(value, what) {
   const entries = value.replace(/[^\S\n]*\/[^\S\n]*/g, '/').split(/[\s,]+/).filter(Boolean);
@@ -836,13 +891,18 @@ tools['wireguard-generator'] = tool('Generate a WireGuard server and peer config
   const { host, port } = readHostPort(endpoint, 51820);
   const address = addressList(peerSubnet, 'Peer address');
   if (!address) throw new Error('Enter the peer address, such as 10.8.0.2/32.');
+  // The server sends a whole range to one peer when AllowedIPs has the prefix length of the network, as in 10.8.0.2/24.
+  const routed = address.split(', ').map(entry => {
+    const [host, prefix] = entry.split('/');
+    return prefix === undefined || readCidr(entry).exact ? entry : `${host}/${host.includes(':') ? 128 : 32}`;
+  }).join(', ');
   const allowed = addressList(peerAllowed, 'Peer AllowedIPs') || '0.0.0.0/0, ::/0';
   // DNS takes server addresses and search domains.
   const servers = dns.split(/[\s,]+/).filter(Boolean).map(entry => entry.includes(':') ? readIPv6(entry).text : readHostName(entry)).join(', ');
   const { x25519 } = await import('@noble/curves/ed25519.js');
   const serverPrivate = crypto.getRandomValues(new Uint8Array(32));
   const peerPrivate = crypto.getRandomValues(new Uint8Array(32));
-  const server = `[Interface]\nPrivateKey = ${toBase64(serverPrivate)}\nAddress = 10.8.0.1/24\nListenPort = ${port}\n\n# ${peerName}\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(peerPrivate))}\nAllowedIPs = ${address}`;
+  const server = `[Interface]\nPrivateKey = ${toBase64(serverPrivate)}\nAddress = 10.8.0.1/24\nListenPort = ${port}\n\n# ${peerName}\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(peerPrivate))}\nAllowedIPs = ${routed}`;
   const peer = `[Interface]\nPrivateKey = ${toBase64(peerPrivate)}\nAddress = ${address}${servers ? `\nDNS = ${servers}` : ''}\n\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(serverPrivate))}\nEndpoint = ${formatHostPort(host, port)}\nAllowedIPs = ${allowed}\nPersistentKeepalive = 25`;
   return { stats: { Peers: 1 }, text: `# wg0.conf (server)\n${server}\n\n# ${peerName}.conf (peer)\n${peer}` };
 }, { secret: true });
@@ -857,7 +917,7 @@ tools['ufw-builder'] = tool('Build a UFW firewall script from a rule list and de
   // A rule may also be typed as the complete command, with or without sudo.
   const list = lines(rules).map(line => shellSplit(line)).filter(words => words.length).map(words => {
     const at = words[0] === 'sudo' ? 1 : 0, whole = words[at] === 'ufw', rule = whole ? words.slice(at + 1) : words;
-    return [...(whole || /^(?:allow|deny|reject|limit|route|insert|prepend|delete)$/.test(rule[0]) && rule.length > 1 ? [] : ['allow']), ...rule].map(shellQuote).join(' ');
+    return ufwName([...(whole || /^(?:allow|deny|reject|limit|route|insert|prepend|delete)$/.test(rule[0]) && rule.length > 1 ? [] : ['allow']), ...rule]).map(shellQuote).join(' ');
   }).filter(Boolean);
   const out = [`ufw default ${incoming} incoming`, `ufw default ${outgoing} outgoing`, ...list.map(rule => `ufw ${rule}`), ...(logging ? ['ufw logging on'] : []), 'ufw --force enable', 'ufw status verbose'];
   return { stats: { Rules: list.length }, text: out.join('\n') };

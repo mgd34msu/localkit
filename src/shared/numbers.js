@@ -282,7 +282,9 @@ export const valueText = value => isNested(value) ? stringifyJSON(value) : Strin
 // yaml.parse that keeps whole numbers above 2^53 as BigInt. yaml.stringify writes them back unchanged.
 export async function parseYAML(text, options = {}) {
   const document = await readYAML('parseDocument', text, options);
-  if (document.errors.length) throw document.errors[0];
+  const [error] = document.errors;
+  if (error?.code === 'MULTIPLE_DOCS') throw new Error(`The text holds several documents. The next one starts at the --- on line ${error.linePos[0].line}. Paste one of them at a time.`);
+  if (error) throw error;
   return shortIntegers(document.toJS(options));
 }
 // `read` is the name of the function of the yaml package.

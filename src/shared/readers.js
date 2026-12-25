@@ -66,6 +66,14 @@ export function readHostName(input) {
   for (const label of labels) if (!/^[\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_-]*[\p{L}\p{M}\p{N}_])?$/u.test(label) || label.length > 63) throw new Error(label ? `${shown(label)} in ${shown(text)} is not a valid part of a host name.` : `${shown(text)} has an empty part between two dots.`);
   return text;
 }
+/** A host name as browsers and DNS servers write it: bücher.example becomes xn--bcher-kva.example. */
+export const asciiHost = input => String(input).split('.').map(label => {
+  if (!/[^\0-\x7f]/.test(label)) return label;
+  let host = '';
+  try { if (!/[/:@?#\\%]/.test(label)) host = new URL(`http://${label}.x`).hostname.slice(0, -2); } catch { /* Reported below. */ }
+  if (!host) throw new Error(`${shown(label)} cannot be part of a host name.`);
+  return host;
+}).join('.');
 /** host:port, [IPv6]:port or a host alone, as { host, port, version }. `port` is `defaultPort` when none is given; without a default the port is required. */
 export function readHostPort(input, defaultPort) {
   const text = String(input).trim();

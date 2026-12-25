@@ -1,4 +1,4 @@
-import { text, field, files, number, choice, color, toggle, tool, download, pretty, lines, utf8, toBase64, asHex, randomInt, fromBase64, dayExists } from './schema.js';
+import { text, field, files, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, dayExists } from './schema.js';
 import { parseJSON, stringifyJSON, isNested, readYAMLStream, shortIntegers, ExactNumber, exactNumber } from '../shared/numbers.js';
 import { cronFields, formatIPv6, readCidr, readCronField, readIPv4 } from '../shared/readers.js';
 import { YAMLText, commentNote, joinNotes, listNames, countYAMLComments, dataToTOML, formatTOML, isTime, leadingZeros, readTOML, readYAMLValues, writeYAML, yamlDecimal } from '../shared/config-text.js';

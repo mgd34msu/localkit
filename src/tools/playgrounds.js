@@ -1,4 +1,4 @@
-import { text, field, files, choice, tool, download, pretty, bytesOf } from './schema.js';
+import { text, field, files, choice, tool, download, pretty, bytesOf, asSecret } from './schema.js';
 import { needFiles } from '../shared/loading.js';
 import { workerJob } from '../shared/worker-job.js';
 import { createLines } from '../shared/console-text.js';
@@ -41,9 +41,10 @@ for (const [id, snippet, description] of [
 tools['http-client'] = tool('Send a request to a LAN or loopback IP address and inspect its response.', [
   field('url', 'LAN URL', typeof location === 'undefined' ? 'http://127.0.0.1:8080/' : location.origin + '/'),
   choice('method', 'Method', ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']),
-  text('headers', 'Headers (one per line)'), text('body', 'Request body'),
+  asSecret(text('headers', 'Headers (one per line)')), text('body', 'Request body'),
 ], (values, { signal, progress }) => new Promise((resolve, reject) => {
   const worker = new Worker('/lan-request.js');
+  const unsent = values.body && ['GET', 'HEAD'].includes(values.method) && `Browsers cannot send a body with ${values.method}, so it was left out. Choose POST or another method to send it.`;
   const timeout = setTimeout(() => end(new Error('The LAN request timed out.')), 12000);
   const abort = () => end(new Error('The request was cancelled.'));
   function end(error, data) {
@@ -51,7 +52,7 @@ tools['http-client'] = tool('Send a request to a LAN or loopback IP address and 
     signal.removeEventListener('abort', abort);
     worker.terminate();
     if (error) { reject(error); return; }
-    resolve({ stats: { Status: `${data.status} ${data.statusText}`, URL: data.url }, table: { headers: ['Header', 'Value'], rows: data.headers }, text: data.body, ...(data.truncated ? { note: 'Response output was limited to the first 1 MB.' } : {}) });
+    resolve({ stats: { Status: `${data.status} ${data.statusText}`, URL: data.url }, table: { headers: ['Header', 'Value'], rows: data.headers }, text: data.body, notes: [unsent, data.truncated && 'Response output was limited to the first 1 MB.'].filter(Boolean) });
   }
   signal.addEventListener('abort', abort, { once: true });
   worker.onerror = () => end(new Error('The LAN request worker could not start.'));
@@ -100,7 +101,7 @@ const sampleOpenApi = JSON.stringify({ openapi: '3.0.3', info: { title: 'Items A
 } }, null, 2);
 tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables, docs, cURL snippets, or a Postman collection.', [text('input', 'OpenAPI JSON or YAML', sampleOpenApi), files('.json,.yaml,.yml', false, 'Open OpenAPI file'), choice('mode', 'Output', ['Endpoints table', 'Markdown docs', 'cURL snippets', 'Postman collection'])], async ({ input, mode, files: chosen }) => {
   const file = chosen?.[0];
-  const [{ curlCommands, openApiEndpoints, postmanUrl }, { decodeText }] = await Promise.all([import('../shared/openapi.js'), import('../shared/decode.js')]);
+  const [{ curlCommands, openApiEndpoints, postmanBody, postmanUrl }, { decodeText }] = await Promise.all([import('../shared/openapi.js'), import('../shared/decode.js')]);
   const source = file ? decodeText(await bytesOf(file)).text : input;
   const { parseYAML, valueText } = await import('../shared/numbers.js');
   let spec;
@@ -127,8 +128,7 @@ tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables
       name: endpoint.summary || endpoint.operationId || endpoint.path,
       request: {
         method: endpoint.method,
-        header: endpoint.hasBody ? [{ key: 'Content-Type', value: 'application/json' }] : [],
-        ...(endpoint.hasBody ? { body: { mode: 'raw', raw: JSON.stringify({ example: true }, null, 2) } } : {}),
+        ...postmanBody(endpoint),
         url: postmanUrl(endpoint.url),
       },
     })),

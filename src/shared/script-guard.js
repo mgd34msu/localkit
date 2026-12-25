@@ -129,7 +129,7 @@ export function scriptEditor(parse) {
     for (const { at, text, skip } of edits) {
       edited += code.slice(from, at);
       // Behind a slash, the mark would become the start of a comment that ends with the line.
-      edited += (edited.endsWith('/') ? ' /*lk[+*/' : '/*lk[*/') + text + `/*]lk${code.slice(at, at + skip)}*/`;
+      edited += (at > from && code[at - 1] === '/' ? ' /*lk[+*/' : '/*lk[*/') + text + `/*]lk${code.slice(at, at + skip)}*/`;
       from = at + skip;
     }
     return edited + code.slice(from);

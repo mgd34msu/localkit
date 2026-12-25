@@ -1,3 +1,5 @@
+// The time limit starts when the page hears this.
+self.postMessage({ part: 'ready' });
 self.onmessage = ({ data: { input, pattern, flags, replacement, mode } }) => {
   try {
     const regex = new RegExp(pattern, flags);

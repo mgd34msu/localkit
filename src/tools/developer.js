@@ -1,10 +1,12 @@
 import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, base64url, pretty, bytesOf, requireFile, randomInt, asSecret } from './schema.js';
 import { parseJSON, readYAMLStream } from '../shared/numbers.js';
 import { dataToJSON, joinNotes, leadingZeros, listNames, readYAMLValues, writeYAML } from '../shared/config-text.js';
-import { ansiText, readCommand, shellPath, shellQuote, shellSingle, unquoted } from '../shared/quote.js';
+import { ansiText, curlStart, readCommand, shellPath, shellQuote, shellSingle, unquoted } from '../shared/quote.js';
 import { displayWidth, slug } from '../shared/words.js';
 import { formatXML, minifyCSS, minifyHTML, minifySQL } from '../shared/code-format.js';
 import { readAddress, readCidr, readCron } from '../shared/readers.js';
+import { workerJob } from '../shared/worker-job.js';
+import { cannotLoad } from '../shared/loading.js';
 
 export const tools = {};
 const editor = text();
@@ -42,8 +44,7 @@ function base64Bytes(input) {
     }
     return Uint8Array.from(bytes);
   }
-  // fromBase64() knows the head only in lower case, so it is removed here.
-  try { return fromBase64(source.slice(head?.length || 0)); }
+  try { return fromBase64(source); }
   catch { throw new Error('This is not valid Base64. Check for characters that do not belong there, and that nothing is missing at the end.'); }
 }
 const codecs = [
@@ -175,20 +176,14 @@ tools['nanoid-generator'] = tool('Generate short random identifiers with a custo
   return Array.from({ length: count }, () => Array.from({ length: size }, () => unique[randomInt(unique.length)]).join('')).join('\n');
 });
 
-function regexWork(values) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./regex-worker.js', import.meta.url), { type: 'module' });
-    const timer = setTimeout(() => finish(new Error('The expression took too long. Try a simpler pattern or smaller input.')), 1500);
-    function finish(error, result) {
-      clearTimeout(timer);
-      worker.terminate();
-      if (error) reject(error);
-      else resolve(result);
-    }
-    worker.onmessage = ({ data }) => finish(data.error && new Error(data.error), data.output);
-    worker.onerror = () => finish(new Error('The regex worker could not start.'));
-    worker.postMessage(values);
-  });
+async function regexWork(values, { signal } = {}) {
+  const worker = new Worker(new URL('./regex-worker.js', import.meta.url), { type: 'module' });
+  // The expression has 1.5 seconds from the moment its worker is loaded.
+  let timer;
+  const onPart = (_, stop) => { timer = setTimeout(() => stop({ error: 'The expression took too long. Try a simpler pattern or smaller input.' }), 1500); };
+  const { error, output } = await workerJob(worker, values, { signal, raw: true, onPart, seconds: 30, late: cannotLoad('The part that runs expressions'), failed: 'The regex worker could not start.' }).finally(() => clearTimeout(timer));
+  if (error) throw new Error(error);
+  return output;
 }
 const regexFields = [text('input', 'Test text'), field('pattern', 'Pattern', '\\d+', 'text', { placeholder: '\\d+' }), field('flags', 'Flags', 'g')];
 tools['regex-tester'] = tool('Test matches and capture groups or preview replacements.', [...regexFields, choice('mode', 'Action', ['Match', 'Replace', 'Split']), field('replacement', 'Replacement')], regexWork);
@@ -287,10 +282,12 @@ tools['github-url-parser'] = tool('Extract repository information and clone or r
 });
 
 const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
-const requestFields = [...urlInput, choice('method', 'Method', methods), text('headers', 'Headers (one per line)'), text('body', 'Request body')];
+const requestFields = [...urlInput, choice('method', 'Method', methods), asSecret(text('headers', 'Headers (one per line)')), text('body', 'Request body')];
 function requestHeaders(value) {
   return lines(value).filter(line => line.includes(':')).map(line => [line.slice(0, line.indexOf(':')).trim(), line.slice(line.indexOf(':') + 1).trim()]);
 }
+// A result with such a header holds login data, so it is not kept in Your Files.
+const loginHeader = /auth|cookie|token|secret|password|key|session|credential/i;
 // One entry per name, because an object keeps only the last value of a repeated header.
 function joinedHeaders(pairs) {
   const headers = new Map();
@@ -305,20 +302,19 @@ function requestCode({ url, method, headers, body }, target) {
   const pairs = requestHeaders(headers);
   // A semicolon instead of the colon sends the header with an empty value. "Name:" would leave it out.
   const header = (key, val, colon) => shellSingle(val ? key + colon + val : key + ';');
-  // "curl -X HEAD" waits for a body that never comes, and fetch() throws for a GET or HEAD request with one.
+  // "curl --head" takes no body, and fetch() throws for a GET or HEAD request with one.
   const head = target === 'cURL' && method === 'HEAD';
   const refused = body && (head || target === 'Fetch' && ['GET', 'HEAD'].includes(method));
   const sent = refused ? '' : body;
   const note = refused ? `${head ? 'curl' : 'fetch()'} cannot send a body with ${method}, so it is left out. Choose POST or another method to send it.` : '';
   const config = { method, ...(pairs.length ? { headers: joinedHeaders(pairs) } : {}), ...(sent ? { [target === 'Axios' ? 'data' : 'body']: sent } : {}) };
-  const code = target === 'cURL' ? ['curl', head ? '--head' : '-X ' + shellQuote(method), shellSingle(url), ...pairs.map(([key, val]) => '-H ' + header(key, val, ': ')), ...(sent ? ['--data-raw ' + shellSingle(sent)] : [])].join(' ')
+  const code = target === 'cURL' ? [...curlStart(shellQuote(method), url), ...pairs.map(([key, val]) => '-H ' + header(key, val, ': ')), ...(sent ? ['--data-raw ' + shellSingle(sent)] : [])].join(' ')
     : target === 'HTTPie' ? ['http', shellQuote(method), shellSingle(url), ...pairs.map(([key, val]) => header(key, val, ':')), ...(sent ? ['--raw ' + shellSingle(sent)] : [])].join(' ')
       : target === 'Axios' ? `const response = await axios(${pretty({ url, ...config })});\nconsole.log(response.data);` : `const response = await fetch(${JSON.stringify(url)}, ${pretty(config)});\nconsole.log(await response.text());`;
-  return { code, note };
+  return { text: code, note, secret: pairs.some(([name]) => loginHeader.test(name)) };
 }
-const withNotes = (code, notes) => notes.filter(Boolean).length ? { text: code, note: notes.filter(Boolean).join(' ') } : code;
 for (const [id, target] of Object.entries({ 'curl-generator': 'cURL', 'fetch-generator': 'Fetch', 'axios-generator': 'Axios', 'httpie-generator': 'HTTPie' })) {
-  tools[id] = tool(`Generate a ${target} request from a URL, headers and body.`, requestFields, values => { const { code, note } = requestCode(values, target); return withNotes(code, [note]); });
+  tools[id] = tool(`Generate a ${target} request from a URL, headers and body.`, requestFields, values => requestCode(values, target));
 }
 const curlShort = { X: 'request', H: 'header', d: 'data', G: 'get', I: 'head', A: 'user-agent', e: 'referer', b: 'cookie', u: 'user', s: 'silent', S: 'show-error', L: 'location', k: 'insecure', v: 'verbose', i: 'include', f: 'fail', N: 'no-buffer', g: 'globoff', '#': 'progress-bar', o: 'output', O: 'remote-name', m: 'max-time', F: 'form', T: 'upload-file', x: 'proxy', K: 'config', c: 'cookie-jar', w: 'write-out', 0: 'http1.0', 4: 'ipv4', 6: 'ipv6' };
 const curlValues = new Set(['request', 'header', 'data', 'data-ascii', 'data-raw', 'data-binary', 'data-urlencode', 'json', 'url', 'user-agent', 'referer', 'cookie', 'user', 'oauth2-bearer', 'output', 'max-time', 'connect-timeout', 'retry', 'retry-delay', 'retry-max-time', 'write-out', 'cookie-jar', 'max-redirs']);
@@ -402,10 +398,10 @@ function readCurl(input) {
   if (variables.length) notes.push(`${variables.join(', ')} is filled in by the shell. Replace it with its value.`);
   return { url, method: method || (head ? 'HEAD' : data !== null && !get ? 'POST' : 'GET'), headers: headers.filter(([name, value, fromOption]) => value !== null && !(fromOption && typed.has(name.toLowerCase()))), body, notes };
 }
-tools['curl-converter'] = tool('Convert a common cURL invocation into Fetch, Axios or HTTPie code.', [text('input', 'cURL command'), choice('target', 'Target', ['Fetch', 'Axios', 'HTTPie'])], ({ input, target }) => {
+tools['curl-converter'] = tool('Convert a common cURL invocation into Fetch, Axios or HTTPie code.', [asSecret(text('input', 'cURL command')), choice('target', 'Target', ['Fetch', 'Axios', 'HTTPie'])], ({ input, target }) => {
   const { url, method, headers, body, notes } = readCurl(input);
-  const { code, note } = requestCode({ url, method, headers: headers.map(([key, value]) => `${key}: ${value}`).join('\n'), body }, target);
-  return withNotes(code, [note, ...notes]);
+  const { note, ...result } = requestCode({ url, method, headers: headers.map(([key, value]) => `${key}: ${value}`).join('\n'), body }, target);
+  return { ...result, note: [note, ...notes].filter(Boolean).join(' ') };
 });
 const status = { 100: 'Continue', 101: 'Switching Protocols', 102: 'Processing', 103: 'Early Hints', 200: 'OK', 201: 'Created', 202: 'Accepted', 203: 'Non-Authoritative Information', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 207: 'Multi-Status', 208: 'Already Reported', 226: 'IM Used', 300: 'Multiple Choices', 301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified', 305: 'Use Proxy', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized', 402: 'Payment Required', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 406: 'Not Acceptable', 407: 'Proxy Authentication Required', 408: 'Request Timeout', 409: 'Conflict', 410: 'Gone', 411: 'Length Required', 412: 'Precondition Failed', 413: 'Content Too Large', 414: 'URI Too Long', 415: 'Unsupported Media Type', 416: 'Range Not Satisfiable', 417: 'Expectation Failed', 418: "I'm a teapot", 421: 'Misdirected Request', 422: 'Unprocessable Content', 423: 'Locked', 424: 'Failed Dependency', 425: 'Too Early', 426: 'Upgrade Required', 428: 'Precondition Required', 429: 'Too Many Requests', 431: 'Request Header Fields Too Large', 451: 'Unavailable For Legal Reasons', 500: 'Internal Server Error', 501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout', 505: 'HTTP Version Not Supported', 506: 'Variant Also Negotiates', 507: 'Insufficient Storage', 508: 'Loop Detected', 510: 'Not Extended', 511: 'Network Authentication Required' };
 const mime = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', xml: 'application/xml', csv: 'text/csv', txt: 'text/plain', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', pdf: 'application/pdf', zip: 'application/zip', mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', webm: 'video/webm', wasm: 'application/wasm', woff2: 'font/woff2' };
@@ -736,7 +732,7 @@ const sampleHar = JSON.stringify({ log: { version: '1.2', entries: [
   { startedDateTime: '2026-01-01T00:00:00Z', time: 42, request: { method: 'GET', url: 'https://example.local/api/items' }, response: { status: 200, content: { mimeType: 'application/json', size: 512 } } },
   { startedDateTime: '2026-01-01T00:00:01Z', time: 230, request: { method: 'POST', url: 'https://example.local/api/items' }, response: { status: 500, content: { mimeType: 'text/html', size: 96 } } },
 ] } }, null, 2);
-tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and timings, filterable by text.', [text('input', 'HAR JSON', sampleHar), files('.har,.json', false, 'Open HAR file'), field('filter', 'URL contains (optional)'), toggle('errorsOnly', 'Errors only (4xx and 5xx)')], async ({ input, files: chosen, filter, errorsOnly }) => {
+tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and timings, filterable by text.', [asSecret(text('input', 'HAR JSON', sampleHar)), files('.har,.json', false, 'Open HAR file'), field('filter', 'URL contains (optional)'), toggle('errorsOnly', 'Errors only (4xx and 5xx)')], async ({ input, files: chosen, filter, errorsOnly }) => {
   const file = chosen?.[0];
   // A chosen file is read whatever it is called, so that the figures never belong to the sample instead.
   const source = file ? await file.text() : input;
@@ -757,8 +753,9 @@ tools['har-viewer'] = tool('Inspect a HAR file: requests, statuses, sizes and ti
 tools['cookie-inspector'] = tool('Parse Set-Cookie lines and audit security attributes.', [asSecret(text('input', 'Set-Cookie lines', 'session=abc123; Domain=example.local; Path=/; Secure; HttpOnly; SameSite=Lax\nprefs=dark; Path=/\nlegacy=1; Expires=Wed, 01 Jan 2020 00:00:00 GMT'))], ({ input }) => {
   const rows = [], issues = [];
   for (const line of lines(input)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
+    // The lines of a whole response, as curl -i and curl -v show it. Only those with a cookie are read.
+    const plain = line.trim().replace(/^<\s+/, ''), trimmed = plain.replace(/^set-cookie:\s*/i, '');
+    if (!trimmed || trimmed === plain && /^(?:HTTP\/[\d.]+\s|[\w-]+:(?:\s|$)|[>*]\s)/i.test(plain)) continue;
     const [pair, ...attributes] = trimmed.split(';').map(part => part.trim());
     const [name, ...rest] = pair.split('=');
     const attrs = Object.fromEntries(attributes.map(attr => { const [key, ...val] = attr.split('='); return [key.toLowerCase(), val.join('=') || true]; }));

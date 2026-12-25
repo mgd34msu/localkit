@@ -143,7 +143,7 @@ export async function fillStep(item, step, index, { text = null, files = [] }, a
 //   left     left(message) is called when a step does not use everything that it is given. Default: say
 export async function runSteps(steps, input, { find, accepts, signal, check = () => '', say = () => {}, left }) {
   if (!steps.length) throw new Error('This recipe has no steps.');
-  let given = input.files?.length ? { files: [...input.files] } : { text: input.text ?? null }, output = null;
+  let given = input.files?.length ? { files: [...input.files] } : { text: input.text ?? null }, output = null, secret = false;
   for (const [index, step] of steps.entries()) {
     if (signal?.aborted) throw new Stopped();
     const item = find(step.id);
@@ -160,12 +160,14 @@ export async function runSteps(steps, input, { find, accepts, signal, check = ()
     }
     try { output = await untilStopped((async () => item.run(values, { signal, progress: note }))(), signal); }
     catch (error) { throw signal?.aborted ? new Stopped() : new StepError(stepName(item, index), error); }
+    secret ||= Boolean(output?.secret);
     const { notes, skipped } = resultNotes(output);
     for (const line of notes) note(line);
     if (skipped.length) note(`${skipped.length} ${skipped.length === 1 ? 'entry' : 'entries'} could not be read.`);
     if (index < steps.length - 1) given = await untilStopped(handover(output), signal);
   }
-  return output;
+  // What comes out in the end may hold what a step before it kept out of Your Files.
+  return secret && !output?.secret ? { ...(typeof output === 'object' ? output : { text: String(output) }), secret } : output;
 }
 
 const stemOf = name => String(name || 'result').replace(/^.*\//, '').replace(/(?!^)\.[^.]+$/, '') || 'result';

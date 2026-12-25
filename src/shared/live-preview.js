@@ -430,7 +430,8 @@ function pageEditor(edit, parse) {
   // Other code needs no additions.
   const matters = /\b(?:for|while|do|function|class|get|set|location)\b|=>|\)\s*\{/;
   const script = (code, isModule) => !matters.test(code) ? code : (isModule ? null : edit(code, added)) ?? edit(code, { ...added, module: true }) ?? code;
-  const readAttribute = text => parse(`<p title="${text.replaceAll('"', '&quot;')}">`).querySelector('p').title;
+  // `parse` may give attributes that start with on another name. In a value, where "once = 1" looks the same, the o is written as a code.
+  const readAttribute = text => parse(`<p title="${text.replaceAll('"', '&quot;')}">`.replace(/(?<=[\s"'\/])o(?=n\w+\s*=)/gi, letter => `&#${letter.charCodeAt()};`)).querySelector('p').title;
   const isScript = type => /^\s*(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|module)?\s*$/i.test(type);
   // The start tags of a page: { name, attributes: [{ name, value, from, to }], end, content }. `from` and `to` are the
   // place of the value with its quotes. `content` is the text of elements that hold only text. Comments are left out.

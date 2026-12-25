@@ -35,7 +35,8 @@ self.onmessage = async ({ data: { code } }) => {
       try { return work(); } finally { used += Date.now() - startedAt; startedAt = 0; self.postMessage({ part: { left: null } }); }
     };
     const evaluate = (source, options) => vm.evalCode(source, 'script.js', options);
-    const own = source => vm.unwrapResult(evaluate(source));
+    // Under a name of its own, so that line() finds the lines of the typed script only.
+    const own = source => vm.unwrapResult(vm.evalCode(source, 'playground.js'));
 
     vm.setProp(vm.global, '__print', vm.newFunction('print', text => { print(vm.getString(text)); }));
     const parts = own(`(() => {

@@ -109,7 +109,7 @@ test('LK-252 a Windows path may end with a backslash', () => {
   assert.deepEqual([image, options.map(option => option.value), command], ['nginx', [true, 'C:\\app\\', 'D=C:\\'], ['cmd', '/c', 'dir', 'C:\\']]);
 });
 test('LK-159 a ` or ^ at a line end inside quotes does not make a command one for Windows', { skip: noBash }, async () => {
-  const body = 'Run `npm test`\nit\'s "done" \\ ok^\nend', given = await developer['curl-generator'].run({ url: 'http://e.com/', method: 'POST', headers: '', body });
+  const body = 'Run `npm test`\nit\'s "done" \\ ok^\nend', { text: given } = await developer['curl-generator'].run({ url: 'http://e.com/', method: 'POST', headers: '', body });
   for (const line of [given.replace(/^curl/, 'a'), "a -e N=My\\ App -e 'M=Use `help`\nfor more' b", "a x?a=1\\&b=2 -d 'Use `make`\nthen go'", 'a "x^\ny" \\& "\\$z\\\\"', "a 'x`\n' \\\n  b\\ c 'y^\n'"])
     assert.deepEqual(readCommand(line).words, through("a() { printf '%s\\0' a \"$@\"; }; " + line), line);
   assert.deepEqual(readCommand("a 'it'\\''s' `\n b\\c").words, ['a', "it's", 'b\\c']);

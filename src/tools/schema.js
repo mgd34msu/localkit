@@ -20,6 +20,7 @@ export const asSecret = entry => ({ ...entry, secret: true });
 //   preview  HTML text for a frame without scripts, or an element that run() already put on the page with stage(element)
 //   follow   for a preview that goes on printing: called with a function that takes the new text of the result
 //   notes    lines shown above the result, such as 'Showing 150 of 365 rows'
+//   secret   true when this one result holds login data, so it is not kept in Your Files
 //   skipped  input that could not be read, as [{ input: 'line 4: abc', reason: 'not a number' }]
 // The option `secret: true` marks tools that make or show passwords, keys, recovery phrases or decrypted text.
 // Their results are never kept in Your Files.
@@ -41,7 +42,11 @@ export function toBase64(bytes) {
   return btoa(binary);
 }
 export function fromBase64(input) {
-  const binary = atob(input.trim().replace(/^data:[^,]*,/, '').replace(/-/g, '+').replace(/_/g, '/'));
+  let source = input.trim();
+  const head = /^data:[^,]*,/i.exec(source)?.[0];
+  // In an address, = may be written as %3D.
+  if (head) source = source.slice(head.length).replace(/%([\da-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  const binary = atob(source.replace(/-/g, '+').replace(/_/g, '/'));
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;

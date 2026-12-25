@@ -54,6 +54,8 @@ function shellPart(source, at) {
   const end = next === '(' ? closing(source, at + 1, '(', ')') : next === '{' ? closing(source, at + 1, '{', '}') : at + 1 + (/^[A-Za-z_]\w*/.exec(source.slice(at + 1, at + 256))?.[0].length || 0);
   return end > at + 1 ? { text: source.slice(at, end), end } : null;
 }
+// `#optional` and $( ) hold no command, so a shell puts nothing in their place.
+const runsNothing = ({ text }) => text.startsWith('$(') && !text.slice(2, -1).replace(/^\s*#.*$/gm, '').trim();
 // What a shell replaces with file names, and the {a,b} and {1..3} forms, which it does itself for any text.
 export const braces = /\{(?:(?=[\w.*?/-]*,)[\w.,*?/-]*|\w+\.\.\w+)\}/;
 export const wildcards = new RegExp(`[*?]+|\\[[!^]?(?:\\[:\\w+:\\]|[\\w.,-])+\\]|${braces.source}`);
@@ -91,7 +93,7 @@ export function readCommand(source, { variables = false, argumentsOnly = false, 
     } else if (word !== null) words.push(word);
     word = null; tail = ''; quoted = address = false; doubled = undefined; brackets = 0;
   };
-  const addPart = part => { if (!redirect) used.add(part.text); add(variables ? live(part.text) : part.text); i = part.end; };
+  const addPart = part => { if (runsNothing(part)) { i = part.end; return; } if (!redirect) used.add(part.text); add(variables ? live(part.text) : part.text); i = part.end; };
   while (i < source.length) {
     const char = source[i], after = source.slice(i, i + 80);
     if (glob) glob.lastIndex = i;
@@ -206,6 +208,14 @@ export const shellSplit = (source, options) => readCommand(source, { ...options,
 const singleQuoted = text => "'" + text.replaceAll("'", "'\\''") + "'";
 /** One argument for a POSIX shell, always in single quotes. */
 export const shellSingle = value => singleQuoted(typed(value));
+/**
+ * The first words of a curl command: the program, the method and the address, for [].join(). With -X HEAD curl would wait
+ * for a body that never comes. Without --globoff it gives [ ] { } in the address a meaning of their own.
+ */
+export function curlStart(method, url) {
+  const address = url.trim().replace(/[\s\x00-\x1f\x7f]/g, encodeURIComponent);
+  return [`curl${/[[\]{}]/.test(address) ? ' --globoff' : ''} ${method === 'HEAD' ? '--head' : '-X ' + method}`, shellSingle(address)];
+}
 /** One argument for a POSIX shell, quoted when it has to be. */
 export const shellQuote = value => pieces(value).map(piece => piece.live ? (/^[~*?[{<>]/.test(piece.text) ? piece.text : `"${piece.text}"`) : /^[\w@%+=:,./-]+$/.test(piece.text) ? piece.text : singleQuoted(piece.text)).join('') || "''";
 /** Marks a leading ~/, $HOME, $PWD or $(pwd) of a path, so that quoting keeps it working, and the parts that match `globs`. */

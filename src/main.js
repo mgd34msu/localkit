@@ -183,7 +183,8 @@ let panes = [];
 let recipePanes = [];
 const paneOf = element => [...panes, ...recipePanes].find(pane => pane.root.contains(element)) || panes[0];
 // Results of tools that make or decrypt secrets, and of tools that were given such a result, are never stored.
-const holdsSecret = pane => Boolean(pane?.item.secret || pane?.secretInput);
+// `secret` in a result says so for this one result.
+const holdsSecret = pane => Boolean(pane?.item.secret || pane?.secretInput || pane?.output?.secret);
 
 function currentRoute() {
   const [, rawView = '', raw = ''] = location.hash.split('/');
@@ -592,7 +593,7 @@ function privacy() {
   <div class="settings-list info-list">
     <section><div><h2>File processing</h2><p>The host serves LocalKit’s code and assets. Tools read your files in the tab and generate downloads on your device.</p></div>${icon('file')}</section>
     <section><div><h2>Local network</h2><p>Use LocalKit while connected to your homelab network, even when the internet is unavailable. On a secure origin, the browser can also cache the app and previously loaded engines for use away from the host.</p></div>${icon('network')}</section>
-    <section><div><h2>Browser storage</h2><p>Preferences, favorites and history are stored in this browser. So are the inputs of tools you used, the work you have open in a Studio and the results of runs you started, which you find in Your Files. Copies of the files you open are only kept if you turn that on. What you enter in fields for passwords, keys and recovery phrases is not stored, and neither are the results of tools that make them. In Settings you can switch off tool results, tool inputs, recent files and file copies, clear the history, and erase everything.</p></div><a class="button secondary-button" href="#/settings">Settings</a></section>
+    <section><div><h2>Browser storage</h2><p>Preferences, favorites and history are stored in this browser. So are the inputs of tools you used, the work you have open in a Studio and the results of runs you started, which you find in Your Files. Copies of the files you open are only kept if you turn that on. What you enter in fields for passwords, keys, recovery phrases, request headers and cURL commands is not stored, and neither are the results of tools that make them. In Settings you can switch off tool results, tool inputs, recent files and file copies, clear the history, and erase everything.</p></div><a class="button secondary-button" href="#/settings">Settings</a></section>
   </div>`;
 }
 
@@ -1026,7 +1027,7 @@ async function keepRecipeResults(run) {
   if (run.secret || !run.results.some(entry => !entry.error)) return;
   const { item } = run;
   if (!run.batch) { recordGallery({ item }, run.results[0].output); return; }
-  const files = await filesOfRun(run);
+  const files = await filesOfRun({ ...run, results: run.results.filter(({ output }) => !output?.secret) });
   // A long batch would push everything else out of Your Files.
   for (const { blob, name } of files.length > 20 ? [await packageFiles(files, 'recipe-results')] : files) await recordLibraryFile({ blob, name, toolId: item.id, toolName: item.name });
 }
@@ -1684,7 +1685,7 @@ async function watchedRecipe(recipe, file) {
     const ready = await withSecrets(recipe);
     if (!ready) return 'stopped';
     const output = await runSteps(recipeStepsOf(ready), { files: [file] }, { find: id => byID.get(id), accepts: fieldAccepts, check: numberProblem, left: message => toast(`Watch: ${message}`) });
-    const steps = recipeStepsOf(ready).map(step => byID.get(step.id)), secret = steps.some(item => item.secret);
+    const steps = recipeStepsOf(ready).map(step => byID.get(step.id)), secret = steps.some(item => item.secret) || output?.secret;
     if (!secret) recordGallery({ item: steps.at(-1) }, output);
     watchRecipe = false;
     // The recipe ran in the background, so the user may have begun something else.
@@ -1873,7 +1874,7 @@ async function recordLibraryFile({ blob, name, toolId, toolName }) {
   } catch { return null; }
 }
 async function recordGallery(pane, output) {
-  if (holdsSecret(pane)) return;
+  if (holdsSecret(pane) || output?.secret) return;
   const { item } = pane;
   try {
     const own = output?.files || [], files = await resultFiles(output, `${item.id}-result.txt`);
