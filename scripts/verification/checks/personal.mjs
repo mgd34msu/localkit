@@ -89,6 +89,14 @@ export const checks = [
     const { text } = await session.runTool('pii-scanner', { input: Object.keys(lines).join('\n\n'), redact: true });
     assert.deepEqual(text.split('\n\n'), Object.values(lines));
   }),
+  check('pii-scanner', 'LK-231 hides what Text Redactor hides: Danish numbers with 00, 98765-4321 in lists, numbers behind an amount and in towns with five digits', async (session) => {
+    const lines = {
+      '12 00 45 22 14 00 84': '12 [PHONE]', '9 - 98765-4320\n10 - 98765-4321 5555555555554444\n11 - 95811-4234': '9 - [PHONE]\n10 - [PHONE] [CARD]\n11 - [PHONE]', '$1,200 6268 8841 2024': '$1,200 [PHONE] 2024', '8 (01512) 2-34-56': '[PHONE]', '8 49624 23-456': '[PHONE]',
+      'Ada,$450,254 712 345 678 12': 'Ada,$450,[PHONE] 12', '11 95028-5665 0170 9631520': '[CARD]', 'Seattle, WA 98765-4320': 'Seattle, WA 98765-4320', 'part no. 98765-4320': 'part no. 98765-4320', '$1,200 1410 1536 2024': '$1,200 1410 1536 2024',
+    };
+    const { text } = await session.runTool('pii-scanner', { input: Object.keys(lines).join('\n\n'), redact: true });
+    assert.deepEqual(text.split('\n\n'), Object.values(lines));
+  }),
   check('pii-scanner', 'hides the same account numbers as Text Redactor', async (session) => {
     const wanted = accounts.map((line) => line.replace(/[A-Z]{2}.*/, '#')).join('\n');
     assert.equal((await session.runTool('pii-scanner', { input: accounts.join('\n'), redact: true })).text, wanted.replaceAll('#', '[IBAN]'));

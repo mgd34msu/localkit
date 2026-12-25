@@ -79,8 +79,19 @@ const withExtension = /^1[3-9]\d{9}-\d{1,4}$|^0[1-9]\d{1,4}(?: ?[/-] ?| )\d{2,}(
 // An area code, and the rest grouped in another way: 0171-123 45 67, 08-123 456 78, 0532 123-45-67. "01-15 10 30 00" is a date and a time.
 const withAreaCode = /^(?!0\d-[0-3]\d [0-5]\d(?: ?[0-5]\d){1,2}$)(?=(?:\D*\d){8})0[1-9]\d{0,4}(?:[ .-]| - )(?:\d{5,}|\d{2,4}(?:([ .-])\d{2,}(?:\1\d{2,})*)?)$/;
 // Numbers in Russia and Kazakhstan with 8 or 7 in front, 8 (495) 123-45-67, 8 727 250-12-34 and 8 (4852) 12-34-56, in Belarus with 8 and a zero,
-// 8 (029) 491-19-11, 8 029 491 19 11 and 8 0162 123456, and mobile numbers in Brazil, 11 91234-5678.
-const withTrunkCode = /^(?:[78](?: ?\([34789]\d\d\) ?|[ -][34789]\d\d[ -])|8(?: ?\(0\d\d\) ?|[ -]0\d\d[ -]))\d{3}[ -]?\d\d[ -]?\d\d$|^8(?: ?\(0\d{3}\) ?| 0\d{3} )(?:\d\d([ -])\d\d\1\d\d|\d{6}|\d{3}[ -]\d{3})$|^[78] ?\([3489]\d{3,4}\) ?\d{1,2}([ -])\d\d\2\d\d$|^[1-9]\d 9\d{4}-\d{4}$/;
+// 8 (029) 491-19-11, 8 029 491 19 11 and 8 0162 123456, towns with five digits, 8 (01512) 2-34-56 and 8 49624 23-456, and mobile numbers in Brazil,
+// 11 91234-5678.
+const withTrunkCode = /^(?:[78](?: ?\([34789]\d\d\) ?|[ -][34789]\d\d[ -])|8(?: ?\(0\d\d\) ?|[ -]0\d\d[ -]))\d{3}[ -]?\d\d[ -]?\d\d$|^8(?: ?\(0\d{3}\) ?| 0\d{3} )(?:\d\d([ -])\d\d\1\d\d|\d{6}|\d{3}[ -]\d{3})$|^[78] ?\([3489]\d{3,4}\) ?\d{1,2}([ -])\d\d\2\d\d$|^(?:8(?: ?\(0(?:1[5-7]|2[1-3])\d\d\) ?|[ -]0(?:1[5-7]|2[1-3])\d\d[ -])|[78](?: ?\([348]\d{4}\) ?|[ -][348]\d{4}[ -]))(?:\d([ -])\d\d\3\d\d|\d\d-\d{3}|\d{5})$|^[1-9]\d 9\d{4}-\d{4}$/;
+// A mobile number in Brazil without its area code, 98765-4321, is written like an American postcode with nine digits. Those that begin with a 9 belong to
+// the states on the Pacific and stand behind the name of one, a word such as "zip", or beside other postcodes.
+const brazilian = /^9\d{4}-\d{4}$/, otherPostcode = /(?<![\d.,-])[0-8]\d{4}-\d{4}(?![\d-])/, postcodeWord = /(?<!\p{L})(?:zip|postal|post ?code|plz|cep)(?!\p{L})/iu;
+const pacificState = /(?<!\p{L})(?:CA|OR|WA|AK|HI|GU|AS|MP|FM|MH|PW|AP|[Cc]alif(?:ornia|\.)?|CALIFORNIA|[Oo]regon|OREGON|[Ww]ashington|WASHINGTON|[Aa]laska|ALASKA|[Hh]awai['ʻ’]?i|HAWAII|[Gg]uam|GUAM)[^\p{L}\d]{0,6}$/u;
+function isAmericanPostcode(text, index, lines) {
+  const before = text.slice(Math.max(0, index - 80), index), after = text.slice(index + 10, index + 200);
+  return pacificState.test(before) || postcodeWord.test(sameLine(before)) || otherNumber.test(sameCell(before)) || partNumber.test(sameCell(before)) || quantity.test(sameCell(before)) || unitBehind.test(after)
+    || /^[^\p{L}\d]{0,4}(?:USA?|U\.S\.A?\.?|United States)(?!\p{L})/u.test(after) || otherPostcode.test(text.slice(Math.max(0, index - 200), index)) || otherPostcode.test(after) || noPhoneHeading.test(lines.heading(index));
+}
+const noPhoneHeading = /(?<!\p{L})(?:zip|postal|post ?code|plz|cep|sku|parts?|items?|articles?|artikel|orders?|serial|code|id)(?!\p{L})/iu;
 // Turkish: 0 532 123 45 67
 const separateZero = /^0 [2-5]\d\d \d{3} \d\d ?\d\d$/;
 // 01 44 56 00 00. "01 00 00 00 05" are bytes.
@@ -226,7 +237,11 @@ const isPhoneRow = row => !/^(?!(?:19|20)\d\d)\d{4} \d{4} \d{4}$/.test(row) && p
 
 // What may stand next to the number in the same row: nothing, another phone number, a postcode (six digits in India) or year, or the end of a date.
 const endsWithPhone = new RegExp(`(?<!\\d)${layouts} $`), startsWithPhone = new RegExp(`^ ${layouts}(?!\\d)`);
-const freeBefore = [/(?:^|[^\d ]) *(?:\d{4,5} +)?$/, /[\p{L}:.,/+#№-]\d+ +$/u, /(?:[$€£¥￥₹₩₽]|(?<!\p{L})(?:EUR|USD|GBP|CHF|JPY|CNY|SEK|NOK|DKK|PLN|CZK|CAD|AUD|INR)) ?\d{1,3} +$/u, /(?:\d{4}-\d\d-\d\d|\d\d:\d\d) +\d{4,5} +$/], freeAfter = [/^(?: +(?:\d{4,5}|[1-8]\d{5}))?(?! *\d)/, /^ +\d+[.:/,-]\d/, /^ +24 ?(?:h|hrs?|hours?|std|stunden)(?!\p{L})/iu];
+// $1,200 and EUR 450
+const MONEY = '[$€£¥￥₹₩₽]|(?<!\\p{L})(?:EUR|USD|GBP|CHF|JPY|CNY|SEK|NOK|DKK|PLN|CZK|CAD|AUD|INR)', amountInFront = new RegExp(`(?:${MONEY}) ?\\d{1,3}(?:[.,]\\d{3})*(?:[.,]\\d\\d)? +$`, 'u');
+const freeBefore = [/(?:^|[^\d ]) *(?:\d{4,5} +)?$/, /[\p{L}:.,/+#№-]\d+ +$/u, new RegExp(`(?:${MONEY}) ?\\d{1,3} +$`, 'u'), /(?:\d{4}-\d\d-\d\d|\d\d:\d\d) +\d{4,5} +$/], freeAfter = [/^(?: +(?:\d{4,5}|[1-8]\d{5}))?(?! *\d)/, /^ +\d+[.:/,-]\d/, /^ +24 ?(?:h|hrs?|hours?|std|stunden)(?!\p{L})/iu];
+// 612 345 678 12: the 12 is an age, a day or the number of the next row. 612 345 678 123 may be an amount, unless the cell of a table begins there.
+const nineDigits = /^[4-9]\d\d \d{3} \d{3}$/, shortBehind = /^ +\d{1,2}(?! *\d|[.,:/-]\d)/, threeBehind = /^ +\d{3}(?! *\d|[.,:/-]\d)/, inCell = /[\t|;,"'][^\S\n]*(?:\d{1,3} +)?$/;
 const fewBefore = /(?:^|[^\d ]) *(?:\d{1,5} +)?$/, fewAfter = /^(?: +\d{1,5})?(?! *\d)/;
 function isNational(text, index, value, lines, inRow) {
   // 312  555  0147 is written with two spaces everywhere.
@@ -235,12 +250,14 @@ function isNational(text, index, value, lines, inRow) {
   const before = digitsBefore(text, index), after = digitsAfter(text, index + value.length);
   // 610 230 450 and 327 500 000
   if (!inRow && (isEven(groups) || /^\d{3} \d00 000$/.test(value)) && !phoneLabel.test(before) && !called.test(before) && !underPhoneHeading(lines, index, value)) return false;
+  const isApart = nineDigits.test(value) && (shortBehind.test(after) || inCell.test(before) && threeBehind.test(after)) && !unitBehind.test(after.replace(/^ +\d+/, ''));
   const isLike = part => !isPairs(value) && (clear || part.trim()[0] === value[0] || /^[67]{2}/.test(part.trim()[0] + value[0]));
   const free = (patterns, phone, part) => patterns.some(pattern => pattern.test(part)) || isLike(part.match(phone)?.[0] ?? '');
-  if (!inRow && (!free(clear ? [fewBefore, ...freeBefore.slice(1)] : freeBefore, endsWithPhone, before) || !free(clear ? [fewAfter, ...freeAfter.slice(1)] : freeAfter, startsWithPhone, after))) return false;
+  if (!inRow && (!free(clear ? [fewBefore, ...freeBefore.slice(1)] : freeBefore, endsWithPhone, before) || !free(clear ? [fewAfter, ...freeAfter.slice(1)] : freeAfter, startsWithPhone, after)
+    && !isApart)) return false;
   if (clear) return true;
   // The 00 of the postcode in 500 419 331 00-712 is no number of a sorted row.
-  const row = inRow ? [] : [...(before.match(/(?<![\d.,:/-])[\d ]*$/)?.[0] ?? '').split(' '), ...groups, ...after.match(/^(?: +\d+(?!\d|[.,:/-]\d))*/)[0].split(' ')].filter(Boolean).map(Number);
+  const row = inRow ? [] : [...(before.match(/(?<![\d.,:/-])[\d ]*$/)?.[0] ?? '').split(' '), ...groups, ...isApart ? [] : after.match(/^(?: +\d+(?!\d|[.,:/-]\d))*/)[0].split(' ')].filter(Boolean).map(Number);
   if (!inRow && row.length > Math.max(3, groups.length) && isSorted(row) && !isDoubled(groups) || quantity.test(sameCell(before)) || unitBehind.test(after)) return false;
   // 842 1024 2048, 850 1230 1675 and 857 2016 2014 are sizes and years, not a number in Indonesia. Nor is 861 1333 1678 below 850 1230 1675.
   if (/^8\d\d \d{4} \d/.test(value) && (groups.some(isYear) || isRegular(groups.slice(1), 100, 64) || groups.slice(1).every(group => group % (groups[2].length > 3 ? 5 : 10) === 0 && group[0] !== '0' && group < 4000) || lines.isLikeNext(index, value))) return false;
@@ -277,6 +294,7 @@ function looksPlain(text, index, value, lines) {
     return !(called.test(before) || /(?<![\p{L}\d])wa\.me\/$/iu.test(before) || announced.test(digitsBefore(text, index)) || phoneBehind.test(text.slice(index + value.length, index + value.length + 20)) || phoneHeading.test(lines.heading(index)));
   }
   if (hungarian.test(value) || withExtension.test(value) || withAreaCode.test(value) && /[ .]/.test(value) && value.includes('-') || withTrunkCode.test(value)) return false;
+  if (brazilian.test(value)) return isAmericanPostcode(text, index, lines);
   if (/\+\d[\d .()-]{1,16}[ -]$/.test(before)) return false; // The rest of a number that was cut in two
   if (new Set(value.match(/[ .-]/g)).size > 1 && !northAmerican.test(value) && !phoneWord.test(before)) return true;
   // 0.32180189, 8 336 817, 1 111 348 109, 1 1111 0010, 0123456789, and the colour 255 255 255
@@ -288,6 +306,8 @@ function looksPlain(text, index, value, lines) {
   if (separateZero.test(spaced)) return false;
   // 01 44 55 66 00 and 312 555 0000 are phone numbers, other rows with groups of zeros are not.
   const blanks = groups.filter((group, i) => i && /^00+$/.test(group)).length;
+  // 00 45 22 14 00 84 has the code of Denmark and as many digits as a number there.
+  if (blanks < 3 && /^00 \d\d [1-9]\d(?: \d\d)+$/.test(spaced) && isWholeAbroad(spaced.slice(3)) && !lines.inTable(index, 0.5, row => /^(?:\d+ )?00 \d\d [1-9]\d /.test(row))) return isRegular(groups, 10, 16);
   if (blanks > 1 && !(blanks === 2 && french.test(value)) || blanks && !northAmerican.test(value) && !(/^0[1-9]/.test(value) && groups.join('').length > 8)) return true;
   // 0 52914416 are two numbers in a table, 07 08 09 10 and 100-200-300 are rows.
   if (/^0 +\d/.test(spaced) || groups.length > 2 && !northAmerican.test(value) && (/^0/.test(value) ? isRegular(groups, 1000, 1024) && new Set(groups.map(group => group.length)).size === 1 : isEven(groups))) return true;
@@ -324,7 +344,7 @@ const isNamed = (value, before) => value.replace(/\D/g, '').length < 14 && (phon
 // A house number, a row number or a postcode next to a phone number: 5 0170-2902924, 0170-2902924 17. If the whole is no phone number,
 // the part without it may be one. # is how such a part begins.
 const besides = ['(?<=^[1-9]\\d{0,4}[ \\u00a0]+)#.*$', '^#.*?(?=[ \\u00a0]+(?:[1-9]\\d{0,4}|(?<=-\\d+[ \\u00a0]+)0\\d{1,4})$)', '(?<=^[1-9]\\d{0,4}[ \\u00a0]+)#.*?(?=[ \\u00a0]+(?:[1-9]\\d{0,4}|(?<=-\\d+[ \\u00a0]+)0\\d{1,4})$)']
-  .map(pattern => new RegExp(pattern.replace('#', '(?:0[ (]{0,2}[1-9]|[78] ?\\([3489]|\\(?[1-9]\\d\\)? 9\\d{4}-)')));
+  .map(pattern => new RegExp(pattern.replace('#', '(?:0[ (]{0,2}[1-9]|[78] ?\\([3489]|\\(?[1-9]\\d\\)? 9\\d{4}-|9\\d{4}-(?=\\d{4}(?!\\d)))')));
 // 79 123 45 67 79 234 56 78: a row of phone numbers that are written alike.
 const sideBySide = [...clearLayouts, ...vagueLayouts].map(layout => [new RegExp(`^${layout}(?: ${layout})+$`), new RegExp(layout, 'g'), vagueLayouts.includes(layout)]);
 // 101 312 555 0147 60601: a row number, a phone number and a postcode.
@@ -368,35 +388,44 @@ function allPhones(text) {
   const known = lastRead?.text.length === text.length ? lastRead : null, changed = known && changedLines(known.text, text);
   let phones = [], next = 0;
   if (!changed) phones = findPhones(text);
-  else for (const { from, start, end } of [...changed, { start: text.length, end: text.length }]) {
+  else for (const { from, start, end, to } of [...changed, { start: text.length, end: text.length }]) {
     while (known.phones[next]?.index < start) phones.push(known.phones[next++]);
     while (known.phones[next]?.index < end) next++;
-    if (start < end) for (const { index, text: value } of findPhones(text.slice(from, end))) if (from + index >= start) phones.push({ index: from + index, text: value });
+    if (start < end) for (const { index, text: value } of findPhones(text.slice(from, to))) if (from + index >= start && from + index < end) phones.push({ index: from + index, text: value });
   }
   lastRead = { text, phones };
   return phones;
 }
 // Where these lines are, or null if they are three quarters of the text. from is where findPhones() has to begin to read. A word in front of a
 // number says what it is, also through a list of up to 400 characters without letters (see inFrontOfList() in extract-phones.js), and in front of
-// the word 60 characters count. Without such a word a line stands for itself. In a dump the lines beside count as well.
+// the word 60 characters count. Without such a word a line stands for itself. In a dump the lines beside count as well, and beside
+// the number of a row, 13 - 95811-4234, those of the two rows above and below, up to 200 characters away (see isNextRow() and isEighthRow() there).
 const dumpAddress = /^[ \t>]{0,20}(?:0x)?(?:[\da-f]{6}|[\da-f]{4} {2}[\da-f]{2} )/i;
+const rowNumber = /^[ \t>*-]*[1-9]\d{0,2}(?: [-–] |[ \u00a0-]{1,3}\(?0|\(0)/;
+const twoLinesBehind = (text, end) => end + (/^[^\n]*\n?[^\n]*/.exec(text.slice(end, end + 200))[0].length);
 function changedLines(before, text) {
   const changed = [], isDump = at => dumpAddress.test(before.slice(at, at + 32));
-  let previous = 0, changedTo = -1, word = -1, size = 0;
-  for (let start = 0, end; start < text.length; previous = start, start = end) {
+  let previous = 0, second = 0, changedTo = -1, word = -1, size = 0, below = 0;
+  for (let start = 0, end; start < text.length; second = previous, previous = start, start = end) {
     end = text.indexOf('\n', start) + 1 || text.length;
-    const line = before.slice(start, end), differs = line !== text.slice(start, end), needs = word >= 0 && start - word <= 400 ? Math.max(0, word - 60) : start, first = differs && isDump(previous) ? previous : start;
-    if (differs || changedTo > needs || changedTo === start && isDump(previous)) {
+    const line = before.slice(start, end), differs = line !== text.slice(start, end), needs = word >= 0 && start - word <= 400 ? Math.max(0, word - 60) : start;
+    const number = rowNumber.exec(line)?.[0], isCovered = differs && number !== rowNumber.exec(text.slice(start, end))?.[0], first = isCovered ? second : differs && isDump(previous) ? previous : start;
+    if (differs || changedTo > needs || changedTo === start && isDump(previous) || below > 0) {
+      const to = number || isCovered ? twoLinesBehind(text, end) : end;
+      // One of the two rows above may be in the list already.
+      while (changed.at(-1)?.start > first) { const last = changed.pop(); size -= last.to - last.from; }
       const last = changed.at(-1);
-      if (last && last.end >= first) { last.end = end; size += end - start; } else {
-        const least = Math.min(needs, first === start ? start : Math.max(0, first - 460)), from = least && text.lastIndexOf('\n', least - 1);
+      if (last?.end >= first) { size += end - last.end; last.end = end; last.to = Math.max(last.to, to); } else {
+        const least = Math.min(needs, first === start ? start : Math.max(0, first - 460));
         // With the line break in front, which counts too
-        changed.push({ from: Math.max(0, from), start: first, end });
-        size += end - Math.max(0, from);
+        const from = Math.max(0, Math.min(least && text.lastIndexOf('\n', least - 1), number ? Math.max(second - 1, start - 200) : start));
+        changed.push({ from, start: first, end, to });
+        size += to - from;
       }
       if (size > text.length * 0.75) return null;
     }
     if (differs) changedTo = end;
+    below = isCovered ? 2 : below - 1;
     const letter = line.search(/\p{L}[^\p{L}]*$/u);
     if (letter >= 0) word = start + letter + 1;
   }
@@ -466,6 +495,9 @@ function phoneInside(text, match, lines) {
   // "7. 495 332 58 15" in a numbered list
   const marker = match.text.match(/^\d{1,3}[.)] +(?=[\d(])/)?.[0].length;
   if (marker) return phoneInside(text, { index: match.index + marker, text: match.text.slice(marker) }, lines);
+  // 605 022 834 12 is 605 022 834 and another number, or 605 and 022 834 12.
+  const nine = /^[4-9]\d\d 0\d\d \d{3}(?= \d{1,3}$)/.exec(evenSpaces(match.text))?.[0];
+  if (nine && isNational(text, match.index, nine, lines)) return [match];
   for (const pattern of besides) {
     const inner = match.text.match(pattern);
     if (!inner || inner[0].replace(/\D/g, '').length < 8) continue;
@@ -485,11 +517,16 @@ function phoneInside(text, match, lines) {
   const dash = match.text.search(/ [-–] /);
   if (dash > 0) for (const [from, to] of [[dash + 3, match.text.length], [0, dash]]) {
     const part = { index: match.index + from, text: match.text.slice(from, to) };
-    if ((/^\d+(?:[ \u00a0]\d+)+$/.test(part.text) || withTrunkCode.test(part.text)) && part.text.replace(/\D/g, '').length > 7 && isPhone(text, part, lines)) return [from && isWholeAbroad(evenSpaces(match.text).replace(/ [-–] /, ' ')) ? match : part];
+    if ((/^\d+(?:[ \u00a0]\d+)+$/.test(part.text) || withTrunkCode.test(part.text) || brazilian.test(part.text)) && part.text.replace(/\D/g, '').length > 7 && isPhone(text, part, lines)) return [from && isWholeAbroad(evenSpaces(match.text).replace(/ [-–] /, ' ')) ? match : part];
   }
   // 014 259 52 00 0 532, 06 12 95 31 80 2.17.53: no number with a zero in front has more than twelve digits, so something else begins in it.
   if (/^0[1-9]\d*(?:-\d+)?(?:[ \u00a0]\d+){3,}(?:\.\d+)*$/.test(match.text) && match.text.replace(/\D/g, '').length > 12) for (const { index: end } of [...match.text.matchAll(/[ \u00a0]\d+/g)].slice(-2).reverse()) {
     const part = { index: match.index, text: match.text.slice(0, end) };
+    if (isPhone(text, part, lines)) return [part];
+  }
+  // $1,200 6268 8841 10115: the amount shows that these are no three counts.
+  if (/^[2-9]\d{3}[ \u00a0]\d{4}[ \u00a0]\d{5}$/.test(match.text) && amountInFront.test(digitsBefore(text, match.index))) {
+    const part = { index: match.index, text: match.text.slice(0, 9) };
     if (isPhone(text, part, lines)) return [part];
   }
   // since 2019 6307 8557, Order 1234 6307 8557
@@ -513,10 +550,14 @@ function phoneInside(text, match, lines) {
     const start = from && value.indexOf(' ') + 1, end = to ? value.lastIndexOf(' ') : value.length, index = match.index + start;
     if (!isNational(text, index, value.slice(start, end), lines)) continue;
     if (isWholeAbroad(value)) return [match];
+    // 254 712 345 678 12
+    if (from && to && isWholeAbroad(value.slice(0, end)) && !/\d[/.:]$/.test(text.slice(Math.max(0, match.index - 2), match.index))) return [{ index: match.index, text: match.text.slice(0, end) }];
     const [first, last] = allReadings(value, start, end);
     return [{ index: match.index + first, text: match.text.slice(first, last) }];
   }
-  return [];
+  // $1,200 6268 8841: the 200 is the end of the amount.
+  const [amount] = /(?<!\d)\d{1,3}(?:[.,]\d{3})*[.,]$/.test(text.slice(Math.max(0, match.index - 16), match.index)) && /^\d{2,3}[ \u00a0]+(?=\d)/.exec(match.text) || [];
+  return amount && match.text.replace(/\D/g, '').length > 9 && !/^[.,]\d/.test(text.slice(match.index + match.text.length, match.index + match.text.length + 2)) ? phoneInside(text, { index: match.index + amount.length, text: match.text.slice(amount.length) }, lines) : [];
 }
 
 // Four numbers of four digits are a card if the check digit is right. If it is not, they have to start like a card or stand behind
@@ -888,8 +929,11 @@ const isWrittenCard = value => cardGroups.test(value) && isIssued(value.replace(
 // A phone number that begins in a card that is not written like one and ends behind it, 5830 [0532 530 30 16 9], or begins in front of it: 5430 0171 2345678
 const phoneStart = /^(?:\(?0[1-9]|[78][ -]\(?[3489]\d\d|\(?[1-9][1-9]\)? 9 ?\d{4}-)/;
 function phonesOver(text, { index, text: value }) {
-  if (isWrittenCard(value)) return [];
-  const before = text.slice(Math.max(0, index - 18), index), front = /(?<!\d)(?:19|20)\d\d-\d\d-\d\d[ \u00a0]$/.test(before) ? '' : (before.match(/(?<![\d.,:/])0\d[ \u00a0]\d{1,3}[ \u00a0]\d{3}[ \u00a0]$/) ?? before.match(/(?<![\d.,:/])\(?\d{1,5}\)?[ \u00a0-](?:\d{1,5}[ \u00a0-])?$/))?.[0] ?? '', end = index + value.length;
+  // 11 95028-[5665 0170 9631520]: a hyphen in front of a card with spaces belongs to a phone number, unless the card
+  // is written as most are.
+  const before = text.slice(Math.max(0, index - 18), index), isWritten = isWrittenCard(value);
+  if (isWritten && !(/\d-$/.test(before) && !value.includes('-') && !/^\d{4}(?:\D\d{4}){3}$|^\d{4}\D\d{6}\D\d{4,5}$/.test(value))) return [];
+  const front = /(?<!\d)(?:19|20)\d\d-\d\d-\d\d[ \u00a0]$/.test(before) ? '' : (before.match(/(?<![\d.,:/])0\d[ \u00a0]\d{1,3}[ \u00a0]\d{3}[ \u00a0]$/) ?? before.match(/(?<![\d.,:/])\(?\d{1,5}\)?[ \u00a0-](?:\d{1,5}[ \u00a0-])?$/))?.[0] ?? '', end = index + value.length;
   if (!front && !/^[ \u00a0-]\d/.test(text.slice(end, end + 2))) return [];
   const from = index - front.length, row = text.slice(from, end + 24).match(/^[\d ()\u00a0-]*\d/)[0], found = [];
   for (const { index: at } of row.matchAll(/(?<!\d)\(?\d/g)) {
@@ -897,9 +941,9 @@ function phonesOver(text, { index, text: value }) {
     const own = evenSpaces(row.slice(at)).match(otherPhone)?.[0].length;
     if (!own && !phoneStart.test(row.slice(at))) continue;
     const phone = own ? { index: 0, text: row.substr(at, own) } : findPhones(row.slice(at))[0], last = from + at + phone?.text.length;
-    if (phone?.index === 0 && last > index && (from + at < index || last > end)) found.push({ index: from + at, text: phone.text });
+    if (phone?.index === 0 && last > index && (from + at < index || last > end && !isWritten)) found.push({ index: from + at, text: phone.text });
   }
-  if (found.length) return found;
+  if (found.length || isWritten) return found;
   // 090-5042-7024-07385 and 11 94263-5494-00555, where findPhones() finds nothing
   return front && /^(?:0[1-9]\d{0,3}-|\(?[1-9][1-9]\)? 9 ?\d{4}-)/.test(row) ? [{ index: from, text: front + value }] : [];
 }

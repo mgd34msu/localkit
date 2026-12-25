@@ -395,6 +395,41 @@ test('numbers in front of a postcode, beside a card and behind a counted word ar
   }
 });
 
+test('numbers that Text Redactor hides are hidden as well: pairs with 00, 98765-4321, behind an amount, towns with five digits, nine digits and two more', () => {
+  scanAll({
+    'Tel. 011 1234-2059 614 94 17 69 x': 'Tel. [phone] [phone] x',
+    // Denmark and Norway, with another pair of zeros. A row of bytes and hours has other groups.
+    '12 00 45 22 14 00 84': '12 [phone]', '00 47 22 00 00 84': '[phone]', '00 45 01 00 02 30': '00 45 01 00 02 30', '00 00 27 38 00 92': '00 00 27 38 00 92',
+    // Mobile numbers in Brazil without their area code, but no American postcodes and other numbers
+    '9 - 98765-4320\n10 - 98765-4321': '9 - [phone]\n10 - [phone]', '1. 98765-4320': '1. [phone]', '9 98765-4320': '9 [phone]', 'Ada 98765-4320': 'Ada [phone]', 'My email address and 98765-4320': 'My email address and [phone]',
+    ...Object.fromEntries(['Seattle, WA 98765-4320', 'Portland, Oregon 97201-1234', 'Fresno;CA;93650-1234;x', 'ZIP: 98765-4320', 'Fresno 93650-1234 USA', 'name,zip\nAda,98765-4320', 'Zip codes:\n98765-4320\n98765-4321', '10001-1234\n98765-4320', 'Order 98765-4320', 'part no. 98765-4320', 'pages 98765-4320'].map((line) => [line, line])),
+    // The 200 belongs to the amount.
+    '$1,200 6268 8841 2024': '$1,200 [phone] 2024', '$1,200 6268 8841': '$1,200 [phone]', '€1.200 6268 8841 2024': '€1.200 [phone] 2024', '$1,200 6268 8841 10115': '$1,200 [phone] 10115',
+    '$1,200 1410 1536 2024': '$1,200 1410 1536 2024', '1,200 2048 4096\n1,300 2050 4100\n1,400 2060 4200': '1,200 2048 4096\n1,300 2050 4100\n1,400 2060 4200',
+    // Towns in Belarus and Russia with area codes of five digits
+    ...Object.fromEntries(['8 (01512) 2-34-56', '8 01512 2-34-56', '8 01597 2 34 56', '8-01770-2-34-56', '8 49624 2-34-56', '8 (49624) 23-456', '8 48762 6-12-34', '8 (01512) 6-12-24', '8 01770 23456'].map((line) => [line, '[phone]'])),
+    // An age or a day behind the number
+    'Ada,$450,612 345 678 12': 'Ada,$450,[phone]', 'Ada,$450,612 345 678 123': 'Ada,$450,[phone]', '612 345 678 12': '[phone] 12', 'Ada,$450,254 712 345 678 12': 'Ada,$450,[phone] 12', '605 022 834 12': '[phone]',
+    '612 345 678 123': '612 345 678 123', '612 345 678 12%': '612 345 678 12%', '448 113 386 56\n512 234 401 61\n633 218 377 48\n559 201 340 52': '448 113 386 56\n512 234 401 61\n633 218 377 48\n559 201 340 52',
+    // The digits of both numbers have the check digit of a card.
+    '11 95028-5665 0170 9631520': '[card]', '2024-4111 1111 1111 1111 12/27': '2024-[card] 12/27',
+  });
+});
+
+test('the number of a row stays when a card in this row or beside it is blanked out', () => {
+  let state = 11;
+  const random = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % count; };
+  for (let run = 0; run < 60; run++) {
+    const first = 1 + random(20), extras = ['', '', '', ' 5555555555554444', ' 4111 1111 1111 1111', ' DE89 3704 0044 0532 0130 00'];
+    const rows = Array.from({ length: 14 }, (_, i) => [`${first + i} - 9${1000 + random(9000)}-${1000 + random(9000)}`, extras[random(6)]]);
+    const wanted = rows.map(([row, extra]) => row.replace(/ 9\d{4}-.*/, ' [phone]') + extra.replace(/ [45].*/, ' [card]').replace(/ DE.*/, ' [account]')).join('\n');
+    assert.equal(scan(rows.map((row) => row.join('')).join('\n')), wanted);
+  }
+  // 8 is a number here, because 7 and 9 stand above and below, also when a card stands between them.
+  const list = [7, 8, 9].map((number) => `${number} (091) 260403${number} 4111 1111 1111 1111`);
+  assert.equal(scan(list.join('\n')), [7, 8, 9].map((number) => `${number} [phone] [card]`).join('\n'));
+});
+
 test('the time for long tables, lists and texts with many names grows with their length and not with its square', () => {
   let state = 7;
   const random = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % count; };
@@ -406,7 +441,8 @@ test('the time for long tables, lists and texts with many names grows with their
     'a list with words': () => `${2000 + random(7000)} ${1000 + random(9000)} home, `, 'numbers in one line': () => `EUR ${100 + random(900)} 30 ${100 + random(900)} ${1000 + random(9000)} 2022-11-19 `, 'cards by chance': () => `Fax ${5000 + random(900)} 0532 5${10 + random(90)} 30 16 9\n`,
     'numbers in front of cards': () => `1800 152 ${100 + random(900)} 4111 1111 1111 1111 `, 'cards on phone numbers': () => '6475 089 514 937 47 ',
     'pairs side by side': () => `0170-${1000000 + random(9000000)} 11 9${1000 + random(9000)}-${1000 + random(9000)}\n`, 'addresses with two full stops in one line': () => `ada@example..org `, 'rows of a dump with addresses': () => `000000${10 + random(90)}  86 db 4e 40 44 c5 71 83  90 e9 fc b3 d2 5c 40 40  |..N@D.q......\\\\@@|\n`,
-    'numbers with 00 and shorter ones behind them': () => `0049 30 5${10 + random(90)} 59 05 0049 171 ${100 + random(900)} 0204 11 9${1000 + random(9000)}-4464 `, 'a list with names': () => `Ada 555-0${100 + random(900)}\n`,
+    'numbers with 00 and shorter ones behind them': () => `0049 30 5${10 + random(90)} 59 05 0049 171 ${100 + random(900)} 0204 11 9${1000 + random(9000)}-4464 `, 'numbered rows with cards': () => `${1 + random(900)} - 9${1000 + random(9000)}-${1000 + random(9000)}${random(4) ? '' : ' 4111 1111 1111 1111'}\n`, 'numbers in Brazil': () => `98${100 + random(900)}-${1000 + random(9000)}\n`, 'amounts in front': () => `$1,${100 + random(900)} 6268 ${1000 + random(9000)} 2024\n`,
+    'a list with names': () => `Ada 555-0${100 + random(900)}\n`,
     'rows of a dump': () => `000000${10 + random(90)}  97 01 02 69 08 63 10 40  10 47 03 17 92 63 78 83  |...i.c.@.G...cx.|\n`,
   };
   for (const [name, row] of Object.entries(rows)) {
