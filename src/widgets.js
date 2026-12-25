@@ -658,14 +658,14 @@ function mountRecorder(host, widget, app) {
   end.addEventListener('click', async () => {
     if (!snapshot) { stop(); return; }
     if (!preview.videoWidth) { status.textContent = 'Wait for the camera preview.'; return; }
-    const name = recordingName(kind, 'image/png');
+    const name = recordingName(kind, 'image/png'), release = holdButton(end); // A double click takes one photo.
     try {
       const canvas = canvasOf(preview.videoWidth, preview.videoHeight);
       canvas.getContext('2d').drawImage(preview, 0, 0);
       const blob = await imageBlob(canvas);
       stop();
       void show(blob, name);
-    } catch (error) { if (!disposed) status.textContent = 'The photo was not taken. ' + error.message; }
+    } catch (error) { if (!disposed) status.textContent = 'The photo was not taken. ' + error.message; } finally { release(); }
   });
   return () => {
     disposed = true;

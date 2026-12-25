@@ -571,6 +571,52 @@ export const checks = [
     },
   },
   {
+    tool: 'webcam-photo',
+    name: 'a double click on Take photo takes one photo, on the page and in Your Files, and the next one can be taken',
+    async run({ open }) {
+      // The picture takes a moment, as on a slow computer.
+      const init = () => {
+        if (window.origin !== 'null') localStorage.setItem('localkit:preferences', JSON.stringify({ keepResults: true }));
+        const real = HTMLCanvasElement.prototype.toBlob;
+        HTMLCanvasElement.prototype.toBlob = function (done, ...rest) { real.call(this, (blob) => setTimeout(done, 400, blob), ...rest); };
+      };
+      const session = await open({ init }), page = await session.openTool('webcam-photo');
+      const kept = () => page.evaluate(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').filter(({ name }) => /^camera-photo/.test(name)).length);
+      for (const count of [1, 2]) {
+        await page.locator('[data-start]').click();
+        await page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth);
+        await page.locator('[data-stop]').dblclick();
+        await page.locator('[data-start]:enabled').waitFor();
+        await says(page, /^Ready to download\./);
+        // A second photo would be there by now.
+        await page.waitForTimeout(700);
+        assert.equal(await page.locator(widget + ' a[download]').count(), 1);
+        assert.equal(await kept(), count);
+        assert.equal(await page.locator('[data-stop]').getAttribute('aria-disabled'), null);
+      }
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'serial-console',
+    name: 'Enter held down on Disconnect does not connect again',
+    async run({ open }) {
+      const init = () => {
+        window.asked = 0;
+        const port = { async open() { port.readable = new ReadableStream(); port.writable = new WritableStream(); }, async close() {} };
+        Object.defineProperty(navigator, 'serial', { value: { requestPort: async () => { window.asked++; return port; } }, configurable: true });
+      };
+      const session = await open({ init }), page = await session.openTool('serial-console');
+      const saysButton = (text) => page.waitForFunction((wanted) => document.querySelector('[data-connect]').textContent === wanted, text);
+      await pressOn(page, '[data-connect]');
+      await saysButton('Disconnect');
+      for (let i = 0; i < 12; i++) { await page.keyboard.down('Enter'); await page.waitForTimeout(40); }
+      await page.keyboard.up('Enter');
+      await saysButton('Connect');
+      assert.equal(await page.evaluate(() => window.asked), 1);
+    },
+  },
+  {
     tool: 'audio-trim-widget',
     name: 'the focus is on Stop during an export and on Export trim afterwards',
     timeout: 120000,
