@@ -7,7 +7,7 @@ import { emptyObject, objectFrom, packOrder, unpackOrder } from '../../src/share
 import { parseJSON, parseYAML, parseYAMLDocuments, readNumberList, stringifyJSON, withoutGroups } from '../../src/shared/numbers.js';
 import { repeatedKeys } from '../../src/shared/repeated-keys.js';
 import { readTable } from '../../src/shared/table-files.js';
-import { placeWords, tools } from '../../src/tools/data.js';
+import { gpxTime, placeWords, tools } from '../../src/tools/data.js';
 import { processorTime } from './processor-time.mjs';
 import { tools as developer } from '../../src/tools/developer.js';
 import { tools as devkit } from '../../src/tools/devkit.js';
@@ -182,7 +182,7 @@ test('u-data 11: amounts with thousands separators are numbers in a profile and 
   for (const [cells, expected] of [
     ['"1,50"\n"2,25"', '"v" counts as text because of 1,50. Write decimals with a point, and thousands without a comma.'],
     ['"0,5"\n"1,250"', '"v" counts as text because of 0,5. Write decimals with a point, and thousands without a comma.'],
-    ['1\n2\nn/a', '"v" counts as text because of n/a.'], ['$5\n$6', '"v" counts as text because of $5.'],
+    ['1\n2\nn/a', '"v" counts as text because of n/a.'], ['"1,250."\n3', 'Commas were read as thousands separators in v, so 1,250. is 1250.'], ['$5\n$6', '"v" counts as text because of $5.'],
     ['00501\n10001\n10002', undefined], ['+15551234567\n12', undefined], ['Ada\nLin\n5', undefined], ['1\n2', undefined],
   ]) for (const tool of ['csv-analyzer', 'csv-to-ddl']) assert.equal((await run(tool, { input: 'v\n' + cells })).note, expected, cells);
   const comma = await run('csv-analyzer', { input: 'Item;Price\na;1,50\nb;1,250' });
@@ -207,7 +207,8 @@ test('u-data 15: values with commas stay together in an IN list', async () => {
   for (const [input, expected, values] of [
     ['Washington, D.C.\nLondon', "'Washington', 'D.C.', 'London'", { separator: 'Commas and line breaks' }],
     ['"Washington, D.C.", London', "'Washington, D.C.', 'London'"], ["'O''Reilly, Tim', 'b'", "'O''Reilly, Tim', 'b'"], ['"a ""b"", c",d', "'a \"b\", c', 'd'"],
-    ['"a","b"\n"c","d"', "'a', 'b', 'c', 'd'"], ['a, b,\nc, d', "'a', 'b', 'c', 'd'"], ['a, b,,c', "'a', 'b', 'c'"], ["'tis, O'Reilly", "'''tis', 'O''Reilly'"],
+    ['"a","b"\n"c","d"', "'a', 'b', 'c', 'd'"], ['"Washington, D.C.", London\n"Paris, TX", Rome', "'Washington, D.C.', 'London', 'Paris, TX', 'Rome'"], ['"a, b", c\nd, e', "'a, b', 'c', 'd', 'e'"],
+    ['"Smith, John"\nDoe, Jane', "'Smith, John', 'Doe, Jane'"], ['a, b,\nc, d', "'a', 'b', 'c', 'd'"], ['a, b,,c', "'a', 'b', 'c'"], ["'tis, O'Reilly", "'''tis', 'O''Reilly'"],
     ['a,b', "'a,b'", { separator: 'Line breaks' }], ['a\r\nb,\n\nc', "'a', 'b', 'c'"], ['a,b', "'a', 'b'", { separator: undefined }],
     ['1,250.50\n2,000', '1250.5, 2000', { numeric: true }], ['1,2\n3,4', '1, 2, 3, 4', { numeric: true }], ['1,2,3', '1, 2, 3', { numeric: true }],
     ['100,200\n300,400', '100, 200, 300, 400', { numeric: true, separator: 'Commas and line breaks' }],
@@ -233,6 +234,8 @@ test('u-data 16: repeated keys in JSON are named', async () => {
   assert.equal((await run('toml-converter', { input, mode: 'JSON to TOML' })).note, kept);
   assert.equal((await run('ini-converter', { input, mode: 'JSON to INI' })).note, kept);
   assert.equal((await run('json-diff', { before: input, after: '{"b":1}' })).note, 'Original JSON: ' + kept);
+  const double = '{"type":"object","type":"string"}', named = 'JSON Schema: This key appears more than once in the same object: type. Only the last value was kept.';
+  assert.deepEqual([(await run('json-schema', { input: '"x"', schema: double })).note, (await run('json-schema', { input, schema: '{"type":"object","type":"object"}' })).note], [named, `${kept} ${named}`]);
   assert.equal((await run('json-validator', { input: '{"a":{"b":1},"b":1}' })).note, undefined);
   const table = await readTable(new File(['[{"a":1,"a":2},{"a":3}]'], 'x.json'));
   assert.deepEqual([table.columns[0].values, table.notes], [[2, 3], ['x.json: This key appears more than once in the same object: [].a. Only the last value was kept.']]);
@@ -421,6 +424,14 @@ test('look-data-4: SQL inserts write numbers as the table definition reads them'
     assert.equal((await run('csv-to-ddl', { input, tableName: 't' })).note, note);
   }
   assert.match((await run('json-to-sql', { input: '[{"a":"1,250.50"},{"a":""}]' })).text, /\('1,250\.50'\),\s+\(''\);$/);
+});
+
+test('look-data-5: times of a GPX file are in UTC, also with a blank in place of the T, and other texts are no times', () => {
+  for (const [text, iso] of [
+    ['2024-10-27T03:30:00Z', '2024-10-27T03:30:00.000Z'], ['2024-10-27T03:30:00', '2024-10-27T03:30:00.000Z'], ['2024-10-27 03:30:00', '2024-10-27T03:30:00.000Z'], ['2024/10/27 3:30', '2024-10-27T03:30:00.000Z'],
+    ['2024-10-27T03:30:00.250+02:00', '2024-10-27T01:30:00.250Z'], ['2024-10-27 03:30:00 -0130', '2024-10-27T05:00:00.000Z'], ['2024-10-27', '2024-10-27T00:00:00.000Z'], ['Sun, 27 Oct 2024 03:30:00 GMT', '2024-10-27T03:30:00.000Z'],
+  ]) assert.equal(new Date(gpxTime(text)).toISOString(), iso, text);
+  for (const text of ['', 'Lap 3', 'Start', '2024-13-01T00:00:00Z', '2024-10-32', '12', '1:30']) assert.equal(gpxTime(text), NaN, text);
 });
 
 test('look-data-4: a column of amounts with a currency sign and a decimal comma says why it is text', async () => {

@@ -139,7 +139,9 @@ export async function fileText(file) {
 // The files that a table lists by name in its first column, as tools that unpack or convert files do, or null when it is
 // about something else. Those tools put more than five files into one ZIP. The table has the names of the archive, and the
 // files those that Windows accepts, so both are compared in the way that namesOnly() in tools/files.js writes them.
-async function listedFiles({ rows }, files) {
+// The tools that rename files list old and new names, and that list is their result.
+async function listedFiles({ headers, rows }, files) {
+  if (headers?.[0] === 'Original') return null;
   const lastPart = name => String(name ?? '').split(/[/\\]/).at(-1).replace(/[<>:"|?*\u0000-\u001f]/g, '_'), names = new Set(rows.map(row => lastPart(row[0])));
   const list = files => files.some(file => names.has(lastPart(file.name))) ? files : null;
   if (list(files) || files.length !== 1 || !/\.zip$/i.test(files[0].name)) return list(files);

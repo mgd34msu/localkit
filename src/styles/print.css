@@ -22,7 +22,7 @@
   .text-output.columns, .quoted-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
   .tree details:not([open])::details-content { content-visibility: visible; }
   .text-output[contenteditable]:not([contenteditable="false"]) { outline: 0 !important; }
-  .table-tools input, .shown-document .table-tools, .copy-path, .tree-more button, .sort-button::after { display: none; }
+  .table-tools input, .shown-document .table-tools:has(input:placeholder-shown), .copy-path, .tree-more button, .sort-button::after { display: none; }
   .sort-button { padding: 0; }
   th { position: static; }
   /* A chart is drawn in the colours of the theme, which are pale in the dark ones. */

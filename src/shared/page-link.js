@@ -2,10 +2,13 @@
 
 const RUNS_CODE = /^(?:javascript|vbscript|data|livescript|mocha):/i;
 const FILE = /\.(?:html?|php|pdf|txt|jpe?g|png|gif|webp|svg|zip|ics|vcf|mp3|mp4)(?:[?#]|$)/i;
+// Schemes with a number or a name of digits behind the colon
+const NUMBERS = /^(?:tel|smsto|sms|mmsto|mms|callto|fax|facetime(?:-audio)?|sips?|skype|viber|whatsapp|xmpp|imessage|im|geo|isbn|issn|pmid|doi|urn|cid|mid|news|tg|tgcall|signal|steam|spotify|zoommtg|bitcoin|lightning)$/i;
 
 // Returns { href } with what was put in front in `added`, or { reason } when the address cannot be used.
 //   example.com        https://example.com       me@example.com   mailto:me@example.com
 //   +1 555 010 0100    tel:+15550100100          /about.html      stays, as do #part and tel:, whatsapp: and others
+//   nas:5000           http://nas:5000
 // `relative` is true for an address that leads to a file next to the page.
 export function readLink(typed) {
   // Browsers leave tabs, line breaks and control characters out of an address before they read it.
@@ -19,15 +22,15 @@ export function readLink(typed) {
   if (/^[/#?.]/.test(text)) return text.startsWith('//') ? usable('https:' + text, 'https:') : { href: text, relative: true };
   if (/^[^\s@/:?#]+@[^\s@/:?#]+\.[^\s@/:?#]+(?:\?\S*)?$/.test(text)) return { href: 'mailto:' + text, added: 'mailto:' };
   if (/^\+?[\d(][\d\s().-]{5,}\d$/.test(text) && !/^\d+(?:\.\d+){3}$/.test(text)) return { href: 'tel:' + text.replace(/[^\d+]/g, ''), added: 'tel:' };
-  // "example.com:8080" and "localhost:3000" have a port, not a scheme.
-  const [, scheme, rest] = /^([a-z][a-z\d+.-]*):(.*)$/i.exec(text) || [];
-  if (scheme && !(/^\d+(?:[/?#]|$)/.test(rest) && (scheme.includes('.') || /^localhost$/i.test(scheme)))) return usable(text);
+  // "example.com:8080", "localhost:3000" and "nas:5000" have a port, not a scheme. "tel:112" has a number of its own.
+  const [, scheme, rest] = /^([a-z][a-z\d+.-]*):(.*)$/i.exec(text) || [], port = /^(\d{1,5})(?:[/?#]|$)/.exec(rest)?.[1];
+  if (scheme && !(port <= 65535 && (scheme.includes('.') || scheme.length > 1 && !NUMBERS.test(scheme)))) return usable(text);
   const host = text.split(/[/?#]/)[0];
   if (/\s/.test(host)) return usable('');
   if (!FILE.test(text) || host !== text.split(/[?#]/)[0]) {
-    if (/^(?:[^\s.]+(?:\.[^\s.]+)+\.?|localhost|\[[\da-f:.]+\])(?::\d+)?$/i.test(host)) {
+    if (/^(?:[^\s.]+(?:\.[^\s.]+)+\.?|localhost|\[[\da-f:.]+\]|[^\s.:]+(?=:))(?::\d+)?$/i.test(host)) {
       // Devices in a home network and on the same computer seldom have a certificate.
-      const scheme = /^(?:localhost|\[|[\d.]+(?::\d+)?$)/i.test(host) ? 'http://' : 'https://';
+      const scheme = /^(?:localhost|\[|[\d.]+(?::\d+)?$|[^.]+$)/i.test(host) ? 'http://' : 'https://';
       return usable(scheme + text, scheme);
     }
   }

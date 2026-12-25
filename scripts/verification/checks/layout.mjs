@@ -270,6 +270,13 @@ check('341', '', 'long tables, comparisons and nested JSON are printed completel
   await session.runTool('csv-studio', { input: 'name,value\n' + rows.join('\n') });
   let text = (await paper(page, session, { format: 'A4' })).join(' ');
   for (let i = 0; i < 120; i++) assert.ok(text.includes('row' + i), 'row' + i);
+  // The number of rows is printed only when the filter has left some out.
+  await session.runTool('markdown-editor', { input: '| Region | Units |\n| --- | --- |\n| North | 12 |\n| South | 9 |' });
+  assert.doesNotMatch((await paper(page, session, { format: 'A4' })).join(' '), /of 2 rows/);
+  await page.locator('#result [data-table-filter]').fill('South');
+  await page.waitForFunction(() => document.querySelector('#result [data-table-count]').textContent === '1 of 2 rows');
+  text = (await paper(page, session, { format: 'A4' })).join(' ');
+  assert.ok(/1 of 2 rows/.test(text) && /South/.test(text) && !/North/.test(text), text);
   await session.runTool('json-viewer', { input: JSON.stringify({ a: { b: { c: { deepest: 'end of the tree' } } } }) });
   text = (await paper(page, session, { format: 'A4' })).join(' ');
   assert.ok(text.includes('end of the tree'), text);

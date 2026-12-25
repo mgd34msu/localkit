@@ -49,16 +49,17 @@ tools['ascii-art'] = tool('Draw text as block-letter banner art.', [
   const plainer = new Map(), missing = new Set();
   // Signs that only some fonts have get their number, because the note cannot show them everywhere.
   const nameOf = character => /^[\p{Co}\p{Cn}\p{Cs}]/u.test(character) ? `${character} (U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')})` : character;
-  const drawing = character => {
-    if (/^[^\S\ufeff]+$/.test(character)) return ' ';
-    // Control characters and those that no font shows, such as a soft hyphen
-    if (/^[\p{Cc}\p{DI}\ufff9-\ufffb]+$/u.test(character)) return '';
+  const drawing = written => {
+    if (/^[^\S\ufeff]+$/.test(written)) return ' ';
+    // Without control characters and those that no font shows, such as a soft hyphen, also behind a letter, and without the frame of a keycap
+    const character = written.replace(/[\p{Cc}\p{DI}\ufff9-\ufffb]+/gu, '').replace(/^([\d#*])\u20e3$/, '$1');
+    if (!character) return '';
     const upper = character.normalize('NFC').toUpperCase().replaceAll('ẞ', 'SS'), drawn = text => text && [...text].every(part => Object.hasOwn(FONT, part));
     if (drawn(upper)) return upper;
     // Only letters and digits stay the same without their marks: ≠ would become =.
     const letter = /[\p{L}\p{N}]/u.test(character);
     const plain = [...(letter ? upper.normalize('NFD').replace(/\p{M}+/gu, '') : upper)].map(part => DRAWN_AS[part] ?? part).join('');
-    if (!drawn(plain)) { missing.add(nameOf(character)); return '?'; }
+    if (!drawn(plain)) { missing.add(nameOf(written)); return '?'; }
     if (letter) plainer.set(upper, plain);
     return plain;
   };

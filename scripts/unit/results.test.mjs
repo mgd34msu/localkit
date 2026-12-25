@@ -181,6 +181,11 @@ test('tools that unpack or convert files hand over their content, not the list o
   for (const name of ['a:b?.txt', 'dir\\letter.txt', 'dir/con|trol.txt']) assert.equal((await run('zip-tool', await packed([name]))).text, 'text of ' + name);
   const six = await run('zip-tool', await packed(Array.from({ length: 6 }, (_, i) => `f/${i}:.txt`)));
   assert.deepEqual([six.text.split('\n').length, six.text.split('\n')[5], six.files[0].name], [6, 'text of f/5:.txt', 'extracted.zip']);
+  // Tools that rename files hand over the old and new names, also when some names stay the same.
+  const named = (name) => new File(['text of ' + name], name);
+  for (const [id, values, names, renamed] of [
+    ['batch-rename', { letterCase: 'Lowercase' }, ['Bob.txt', 'ada.txt'], 'Renamed\nBob.txt\tbob.txt\nada.txt\tada.txt'], ['filename-sanitizer', { mode: 'Windows-safe' }, ['report.txt', 'a b?.txt'], 'Sanitized\nreport.txt\treport.txt\na b?.txt\ta b_.txt'],
+  ]) assert.equal((await handover(await tools[id].run({ ...Object.fromEntries(tools[id].fields.map((field) => [field.id, field.value])), ...values, files: names.map(named) }, { progress() {} }))).text, 'Original\t' + renamed);
   // A table that is about something else is passed on as before.
   const table = { headers: ['Name', 'Hours'], rows: [['Ada', 3]] };
   assert.equal((await handover({ table, files: [item('summary.csv', 'Name,Hours\nAda,3')] })).text, 'Name\tHours\nAda\t3');

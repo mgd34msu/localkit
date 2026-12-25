@@ -169,7 +169,8 @@ export const checks = [
       const it = await editor(open, null);
       for (const from of [...cut, half]) {
         await it.page.setInputFiles('[data-open]', from);
-        await it.says(new RegExp(`${from.split(/[/\\]/).at(-1).replace('.', '\\.')} is cut off or damaged, so ${part}`));
+        await it.page.waitForFunction((name) => document.querySelector('[data-layer-name]')?.value === name, from.split(/[/\\]/).at(-1).replace(/\.\w+$/, ''));
+        await it.says(new RegExp(`(?:The file|\\.(?:bmp|png)) is cut off or damaged, so ${part}`));
       }
       await it.page.setInputFiles('[data-open]', path('no-end.png'));
       await it.says(/^Loaded 30×20px\./);

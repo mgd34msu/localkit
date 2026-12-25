@@ -125,6 +125,8 @@ check('gpx-analyzer', 'u-data 17 the duration of a track is a length of time', a
   assert.deepEqual(await figures(['', '2024-03-31T00:30:00', '2024-03-31T03:30:05Z', '']), ['3 h 5 s', '2024-03-31T00:30:00', '2024-03-31T03:30:05Z']);
   assert.deepEqual(await figures(['2024-01-03T00:00:00Z', '2024-01-01T00:00:00+01:00']), ['2 d 1 h', '2024-01-01T00:00:00+01:00', '2024-01-03T00:00:00Z']);
   assert.deepEqual(await figures(['', '2024-01-03T00:00:00Z']), ['—', undefined, undefined]);
+  // With a blank in place of the T, and with the name of a lap
+  assert.deepEqual(await figures(['2024-10-27 00:30:00', 'Lap 3', '2024-10-27 03:30:00']), ['3 h', '2024-10-27 00:30:00', '2024-10-27 03:30:00']);
 });
 
 check('json-formatter', 'u-data 16 a repeated key is named in the page', async (session) => {

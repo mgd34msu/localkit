@@ -2,7 +2,7 @@
 // attributes, reused shapes and embedded pictures, and takes out scripts, embedded HTML and everything that
 // points outside the file. openSVG() does the same for programs that work with the elements of the file. cleanCSS(),
 // styleRules(), specificity(), declarations(), idsOf(), withoutForbidden() and withRemovedNotes() can be tested in Node.
-import { decodedSVG, drawingSize, svgText } from './pictures.js';
+import { decodedSVG, drawingSize, parseDrawing, svgText } from './pictures.js';
 import { inTurns } from './turns.js';
 export { removedNote } from './removed-notes.js';
 export { svgText };
@@ -186,6 +186,13 @@ function parseSVG(source) {
   if (root.localName === 'svg' && root.namespaceURI === SVG && !parsed.getElementsByTagNameNS('*', 'parsererror').length) return root;
   // Markup copied from a web page may lack the namespace or closing tags. The HTML reader accepts it.
   return new DOMParser().parseFromString(text, 'text/html').querySelector('svg');
+}
+
+// Whether readSVG() can give only a part of a drawing: it is cut off or damaged, or the HTML reader ended it at a tag such as <br> or <b> that
+// stands between the shapes.
+export function isPartOnly(source) {
+  const whole = parseDrawing(source), shapes = root => root.querySelectorAll('path, rect, circle, ellipse, line, polyline, polygon, text, image, use').length;
+  return !whole || shapes(whole) > shapes(parseSVG(source) ?? whole);
 }
 
 // Parts of selectors that look at the address of a link, up to the name of the attribute. Quoted texts and escaped

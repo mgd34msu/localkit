@@ -4,10 +4,9 @@ import { drawSmooth } from '../shared/canvas.js';
 import { removedNote } from '../shared/removed-notes.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
-let parseDrawing, readSVG, shrinkSVG, svgText;
+let isPartOnly, readSVG, shrinkSVG, svgText;
 const needSvg = async () => {
-  ({ readSVG, shrinkSVG, svgText } = await import('../shared/svg.js'));
-  ({ parseDrawing } = await import('../shared/pictures.js'));
+  ({ isPartOnly, readSVG, shrinkSVG, svgText } = await import('../shared/svg.js'));
 };
 
 export const tools = {};
@@ -211,21 +210,6 @@ for (const [id, about] of Object.entries({
 }, { auto: true, live: true });
 
 const svgFields = [text('input', 'SVG markup', '', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">…</svg>'), files('.svg,image/svg+xml', false, 'Open SVG file')];
-// The first drawing in the markup of a page, written as a file has it: quotes around the value of
-// every attribute, and an end for tags such as <br>.
-function drawingIn(source) {
-  let start, open = 0;
-  for (const { 0: tag, 1: closing, 2: single, index } of source.matchAll(/<!--[\s\S]*?-->|<(\/?)svg(?![\w:.-])(?:"[^"]*"|'[^']*'|[^"'>])*?(\/?)>/gi)) {
-    if (tag.startsWith('<!')) continue;
-    start ??= index;
-    open += closing ? -1 : single ? 0 : 1;
-    if (open < 1) return source.slice(start, index + tag.length).replace(/<[a-z](?:"[^"]*"|'[^']*'|[^"'<>])*>/gi, part => part
-      .replace(/(\s)([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+))?(?=[\s/>])/g, (all, space, name, value = '""') => `${space}${name}=${/^["']/.test(value) ? value : `"${value}"`}`)
-      .replace(/^(<(?:br|hr|img|input|wbr|col)(?=[\s>])[^]*?)\s*>$/i, (all, inner) => inner.endsWith('/') ? all : inner + '/>'));
-  }
-  return '';
-}
-const isDamaged = source => !parseDrawing(source) && !parseDrawing(drawingIn(source));
 const drawn = 'path, rect, circle, ellipse, line, polyline, polygon, text, image, use';
 for (const [id, description] of [
   ['svg-tools', 'Open an SVG file or pasted code, see the drawing and save a copy cleaned of scripts.'],
@@ -234,7 +218,7 @@ for (const [id, description] of [
 ]) tools[id] = tool(description, svgFields, async ({ input, files }) => {
   await needSvg();
   const original = files.length ? await svgText(files[0]) : input;
-  const clean = await readSVG(original), damaged = isDamaged(original);
+  const clean = await readSVG(original), damaged = isPartOnly(original);
   const markup = id === 'svg-optimizer' ? await shrinkSVG(clean.markup) : clean.markup;
   const parsed = new DOMParser().parseFromString(markup, 'image/svg+xml');
   const root = parsed.documentElement;

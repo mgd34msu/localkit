@@ -195,10 +195,10 @@ tools['json-schema'] = json('Validate a JSON payload against a schema.', async (
   const { Validator } = await import('@cfworker/json-schema');
   const rounded = new Set();
   const plain = value => mapNumbers(value, item => { if (typeof item !== 'number') rounded.add(String(item)); return Number(item); });
-  const result = new Validator(plain(readJSON(schema, { exact: true })), '2020-12', false).validate(plain(data));
+  const result = new Validator(plain(readJSON(schema, { exact: true })), '2020-12', false).validate(plain(data)), { note: repeated } = await sayRepeated({ note: '' }, schema);
   return {
     text: result.valid ? 'Valid against schema.' : pretty(result.errors),
-    note: rounded.size ? `Checked with rounded values, because these numbers have too many digits to compare exactly: ${[...rounded].slice(0, 5).join(', ')}${rounded.size > 5 ? ` and ${rounded.size - 5} more` : ''}.` : undefined,
+    note: [repeated && 'JSON Schema: ' + repeated, rounded.size && `Checked with rounded values, because these numbers have too many digits to compare exactly: ${[...rounded].slice(0, 5).join(', ')}${rounded.size > 5 ? ` and ${rounded.size - 5} more` : ''}.`].filter(Boolean).join(' ') || undefined,
   };
 }, [text('schema', 'JSON Schema', '{"type":"object"}')]);
 
@@ -300,7 +300,7 @@ function numberNotes({ headers, rows, marks }) {
     hints.push(commaHint(other.filter(value => !isFormatted(value))));
   });
   return [
-    grouped.length && `Commas were read as thousands separators in ${grouped.slice(0, 8).join(', ')}${grouped.length > 8 ? ` and ${grouped.length - 8} more` : ''}, so ${example} is ${plainCell(example, marks)}.`,
+    grouped.length && `Commas were read as thousands separators in ${grouped.slice(0, 8).join(', ')}${grouped.length > 8 ? ` and ${grouped.length - 8} more` : ''}, so ${example} is ${plainCell(example, marks).replace(/\.$/, '')}.`,
     decimal[0], ...texts.slice(0, 5), texts.length > 5 && `The same is true for ${texts.length - 5} more columns.`, hints.find(Boolean)?.trim(),
   ].filter(Boolean).join(' ') || undefined;
 }
@@ -489,11 +489,13 @@ function numericInClause(rows, separator) {
 tools['sql-in-clause'] = tool('Quote a list of values for a SQL IN expression. A value in quotation marks may have commas in it.', [text(), choice('separator', 'Values are separated by', ['Auto', BY_LINES, BY_COMMAS]), toggle('numeric', 'Treat values as numbers')], ({ input, separator = 'Auto', numeric }) => {
   const rows = lines(input).map(row => row.trim()).filter(Boolean), auto = separator === 'Auto';
   if (numeric) return numericInClause(rows, separator);
-  // With commas at the ends of the lines it is one list of values that goes over several lines.
-  const oneList = separator === BY_COMMAS || auto && (rows.length < 2 || rows.slice(0, -1).every(row => row.endsWith(',')));
+  const read = rows.map(commaValues), isMixed = found => found.length > 1 && found.some(({ quoted }) => quoted);
+  // With commas at the ends of the lines it is one list of values that goes over several lines. Quotation marks around a part of a line say
+  // as well that the commas separate values.
+  const oneList = separator === BY_COMMAS || auto && (rows.length < 2 || rows.slice(0, -1).every(row => row.endsWith(',')) || read.some(isMixed));
   let split = false, joined;
-  const values = rows.flatMap(row => {
-    const found = commaValues(row);
+  const values = rows.flatMap((row, i) => {
+    const found = read[i];
     if (oneList || auto && found.every(({ quoted }) => quoted)) {
       split ||= rows.length > 1 && found.length > 1 && !found.every(({ quoted }) => quoted);
       return found.map(({ value }) => value);
@@ -1066,6 +1068,14 @@ function timeSpan(milliseconds) {
   return [[Math.floor(seconds / 86400), 'd'], [Math.floor(seconds / 3600) % 24, 'h'], [Math.floor(seconds / 60) % 60, 'min'], [seconds % 60, 's']].filter(([count]) => count).map(part => part.join(' ')).join(' ') || '0 s';
 }
 const sampleGpx = `<?xml version="1.0"?>\n<gpx version="1.1" creator="LocalKit"><trk><name>Morning loop</name><trkseg>\n<trkpt lat="41.8781" lon="-87.6298"><ele>180</ele></trkpt>\n<trkpt lat="41.8810" lon="-87.6244"><ele>186</ele></trkpt>\n<trkpt lat="41.8950" lon="-87.6180"><ele>172</ele></trkpt>\n<trkpt lat="41.9000" lon="-87.6100"><ele>190</ele></trkpt>\n</trkseg></trk></gpx>\n`;
+// The milliseconds of a time in a GPX file, or NaN for another text, such as the name of a lap. The times are in UTC, also where the Z is missing or
+// a space stands in place of the T. Other forms than the one of GPX are left to the browser.
+export function gpxTime(text) {
+  const [, year, month, day, hours = 0, minutes = 0, seconds = '0', sign = '', zoneHours = 0, zoneMinutes = 0] = /^(\d{4})[-/.](\d\d?)[-/.](\d\d?)(?:[T\s]+(\d\d?):(\d\d)(?::(\d\d(?:[.,]\d+)?))?\s*(?:Z|UTC|GMT|([+-])(\d\d):?(\d\d)?)?)?$/i.exec(text) || [];
+  if (!year) return /\b\d{4}\b/.test(text) && /\d:\d\d/.test(text) ? Date.parse(text) : NaN;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return NaN;
+  return Date.UTC(year, month - 1, day, hours, minutes) + Number(seconds.replace(',', '.')) * 1000 - Number(sign + 1) * (zoneHours * 60 + Number(zoneMinutes)) * 60000;
+}
 tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits and an elevation profile.', [text('input', 'GPX', sampleGpx), files('.gpx', false, 'Open GPX file')], withFileText(async ({ input, files: chosen }) => {
   const doc = new DOMParser().parseFromString(input, 'text/xml');
   if (doc.querySelector('parsererror')) throw new Error('The input is not valid XML/GPX.');
@@ -1138,8 +1148,8 @@ tools['gpx-analyzer'] = tool('Analyze a GPX track: distance, elevation, splits a
     ctx.fillText('No elevation data in this track.', 30, 40);
   }
   const segments = points.filter(point => point.starts).length;
-  // GPX times are in UTC, also where the Z is missing. The parts of a joined file may stand in any order.
-  const stamps = points.map(({ time }) => ({ time, at: Date.parse(/T[\d:.]+$/.test(time) ? time + 'Z' : time) })).filter(({ at }) => Number.isFinite(at));
+  // The parts of a joined file may stand in any order.
+  const stamps = points.map(({ time }) => ({ time, at: gpxTime(time) })).filter(({ at }) => Number.isFinite(at));
   const [first, last] = extent(stamps.map(({ at }) => at)), timed = stamps.length > 1;
   const times = timed ? { Duration: timeSpan(last - first), Start: stamps.find(({ at }) => at === first).time, End: stamps.find(({ at }) => at === last).time } : { Duration: '—' };
   const name = chosen?.[0] ? chosen[0].name.replace(/\.[^.]+$/, '') + '-elevation.png' : 'elevation.png';

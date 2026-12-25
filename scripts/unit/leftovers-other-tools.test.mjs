@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { readLink } from '../../src/shared/page-link.js';
 import { processorTime } from './processor-time.mjs';
 
 globalThis.CSS ??= { supports: (_, value) => /^#[\da-f]{3,8}$/i.test(value) };
@@ -235,6 +236,9 @@ test('Link in Bio completes addresses, refuses those that run code, and names ev
   assert.deepEqual(skipped.map(({ input }) => input.split(':')[0]), ['Line 1', 'Line 2', 'Line 3', 'Line 6', 'Line 13']);
   assert.match(note, /https:\/\/ for Shop.*mailto: for Mail/);
   assert.match(await fails('link-in-bio-generator', { links: 'a | javascript:x' }), /Line 1.*javascript:/);
+  // A device in the home network is known by its port. Schemes with a number behind the colon stay.
+  for (const [address, href] of [['nas:5000', 'http://nas:5000'], ['Media-Server:8096/web?x=1#/a', 'http://Media-Server:8096/web?x=1#/a'], ['homeassistant.local:8123', 'https://homeassistant.local:8123'], ['tel:112', 'tel:112'], ['sms:12345', 'sms:12345'], ['geo:37,-122', 'geo:37,-122'], ['nas:99999', 'nas:99999']])
+    assert.equal(readLink(address).href, href, address);
 });
 test('Timezone Converter and Relative Time refuse days that do not exist and other text, and name the zone they assume', async () => {
   const utc = async (input) => run('timezone-converter', { input, zone: 'Asia/Tokyo' });

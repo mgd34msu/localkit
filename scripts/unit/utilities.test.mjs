@@ -414,6 +414,7 @@ test('the banner draws common signs and letters with accents, and names what it 
   assert.match(missing.note, /no drawing for 東, 👩‍👩‍👧\./);
   assert.deepEqual(await banner('ẞ'), await banner('ß'));
   assert.equal((await banner('1\ufe0f\u20e3')).text, (await banner('1')).text);
+  for (const [written, plain] of [['#\ufe0f\u20e3 *\u20e3', '# *'], ['!\ufe0e', '!'], ['AUF\u200cLAGE', 'AUFLAGE']]) assert.deepEqual(await banner(written), await banner(plain));
   // Signs whose meaning depends on their mark, and characters that only some fonts have
   for (const [sign, name] of [['≠', '≠'], ['=\u0338', '=\u0338'], ['≮', '≮'], ['\uf8ff', '\uf8ff (U+F8FF)'], ['\u{f0001}', '\u{f0001} (U+F0001)'], ['\u0378', '\u0378 (U+0378)'], ['\ud83d', '\ud83d (U+D83D)']]) {
     const { text, note } = await banner(`A${sign}B`);

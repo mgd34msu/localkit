@@ -13,12 +13,12 @@ let applyCube, parseCube;
 const needCubeLut = async () => { ({ applyCube, parseCube } = await import('../shared/cube-lut.js')); };
 let drawFrame, frameSize, isDevice;
 const needFrames = async () => { ({ drawFrame, frameSize, isDevice } = await import('../shared/frames.js')); };
-let readSVG, svgText, withSize;
-const needSvg = async () => { ({ readSVG, svgText, withSize } = await import('../shared/svg.js')); };
+let isPartOnly, readSVG, svgText, withSize;
+const needSvg = async () => { ({ isPartOnly, readSVG, svgText, withSize } = await import('../shared/svg.js')); };
 let iconImages;
 const needIcons = async () => { ({ iconImages } = await import('../shared/icons.js')); };
-let contentFormat, isClear, parseDrawing, pictureNote, pictureOf, tiffPage, tiffPages;
-const needPictures = async () => { ({ contentFormat, isClear, parseDrawing, pictureNote, pictureOf, tiffPage, tiffPages } = await import('../shared/pictures.js')); };
+let contentFormat, isClear, pictureNote, pictureOf, tiffPage, tiffPages;
+const needPictures = async () => { ({ contentFormat, isClear, pictureNote, pictureOf, tiffPage, tiffPages } = await import('../shared/pictures.js')); };
 let compareContent, contentOnPlain;
 const needLikeness = async () => { ({ compareContent, contentOnPlain } = await import('../shared/likeness.js')); };
 let breather;
@@ -56,7 +56,7 @@ export async function imageOf(file) {
   const content = await contentFormat(file);
   if (content === 'SVG' || !content && (/\.svg$/i.test(file.name || '') || file.type === 'image/svg+xml')) {
     await needSvg();
-    const source = await svgText(file), clean = await readSVG(source, { still: true }), broken = !parseDrawing(source);
+    const source = await svgText(file), clean = await readSVG(source, { still: true }), broken = isPartOnly(source);
     if (broken) rememberNote(file, [removedNote(clean.removed), 'The SVG file is cut off or damaged, so a part of the picture can be missing.'].filter(Boolean).join(' '));
     else rememberRemoved(file, clean.removed);
     const url = URL.createObjectURL(new Blob([withSize(clean.markup)], { type: 'image/svg+xml' }));

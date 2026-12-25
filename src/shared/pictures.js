@@ -241,7 +241,7 @@ const asXML = source => {
   const own = new Set([...source.matchAll(/<!ENTITY\s+([\w.:-]+)/g)].map(match => match[1]));
   return source.trim().replace(/[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
     .replace(/&(?!#\d+;|#x[\da-fA-F]+;|(?:amp|lt|gt|quot|apos);)(?:(#X[\da-fA-F]+|[a-zA-Z][\w.:-]*);)?/g, (whole, name) => !name ? '&amp;' : own.has(name) ? whole : named(whole))
-    .replace(/<svg\b[^>]*/, tag => {
+    .replace(/<svg\b(?:"[^"]*"|'[^']*'|[^"'>])*/, tag => {
       const known = new Set(['xml', 'xmlns', ...[...tag.matchAll(/\sxmlns:([\w.-]+)\s*=/g)].map(match => match[1])]);
       const used = new Set([...source.matchAll(/[\s<]([a-z_][\w.-]*):[a-z_][\w.-]*(?=[\s=/>])/gi)].map(match => match[1]).filter(name => !known.has(name)));
       const names = [...used].map(name => ` xmlns:${name}="${name === 'xlink' ? 'http://www.w3.org/1999/xlink' : 'urn:' + name}"`);
@@ -251,16 +251,22 @@ const asXML = source => {
 // The characters that HTML means by a name such as '&eacute;', as XML writes them. A name that HTML does not know stays text.
 const named = name => [...new DOMParser().parseFromString(name, 'text/html').body.textContent].map(letter => `&#${letter.codePointAt(0)};`).join('');
 // The first drawing in the markup of a page, written as a file has it: quotes around the value of every attribute, and an
-// end for tags such as <br>. Or '' when the drawing has no end.
+// end for tags such as <br>. XML refuses a "<" in a value, an attribute that stands there twice and names such as @click,
+// which mean something only to the scripts of the page. Or '' when the drawing has no end.
+const xmlName = /^[\p{L}_][\p{L}\p{N}_.-]*(?::[\p{L}_][\p{L}\p{N}_.-]*)?$/u;
 function drawingIn(source) {
   let start, open = 0;
   for (const { 0: tag, 1: closing, 2: single, index } of source.matchAll(/<!--[\s\S]*?-->|<(\/?)svg(?![\w:.-])(?:"[^"]*"|'[^']*'|[^"'>])*?(\/?)>/gi)) {
     if (tag.startsWith('<!') || start === undefined && closing) continue;
     start ??= index;
     open += closing ? -1 : single ? 0 : 1;
-    if (open < 1) return source.slice(start, index + tag.length).replace(/<[a-z](?:"[^"]*"|'[^']*'|[^"'<>])*>/gi, part => part
-      .replace(/(\s)([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+))?(?=[\s/>])/g, (all, space, name, value = '""') => `${space}${name}=${/^["']/.test(value) ? value : `"${value}"`}`)
-      .replace(/^(<(?:br|hr|img|input|wbr|col)(?=[\s>])[^]*?)\s*>$/i, (all, inner) => inner.endsWith('/') ? all : inner + '/>'));
+    if (open < 1) return source.slice(start, index + tag.length).replace(/<!--[\s\S]*?-->/g, '').replace(/<[a-z](?:"[^"]*"|'[^']*'|[^"'<>])*>/gi, part => {
+      const names = new Set();
+      return part.replace(/(\s)([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+))?(?=[\s/>])/g, (all, space, name, value = '""') => {
+        if (!xmlName.test(name) || names.size === names.add(name.toLowerCase()).size) return space;
+        return `${space}${name}=${(/^["']/.test(value) ? value : `"${value}"`).replaceAll('<', '&lt;')}`;
+      }).replace(/^(<(?:br|hr|img|input|wbr|col)(?=[\s>])[^]*?)\s*>$/i, (all, inner) => inner.endsWith('/') ? all : inner + '/>');
+    });
   }
   return '';
 }
