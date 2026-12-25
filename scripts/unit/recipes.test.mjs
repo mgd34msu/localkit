@@ -6,6 +6,8 @@ import { fromStep, mainTextField, takesOnlyText, toStep } from '../../src/shared
 import { batchLabels, choiceFor, fillStep, freeTitle, kindOfFiles, missingTool, namedAfter, place, resultFiles, runSteps, secretsAsked, StepError, stepTextField, textAsFile, worksOnText } from '../../src/shared/recipes.js';
 import { fileText } from '../../src/shared/results.js';
 import { Stopped, untilStopped } from '../../src/shared/stop.js';
+import { tools as business } from '../../src/tools/business.js';
+import { tools as images } from '../../src/tools/images.js';
 import { tools as security } from '../../src/tools/security.js';
 import { tools as textkit } from '../../src/tools/textkit.js';
 
@@ -115,7 +117,7 @@ test('the results of a batch are named after their input files', async () => {
   // One name for each input file, also when it gives no result. Files that differ in their ending keep it.
   assert.deepEqual(batchLabels(['photo.jpg', 'Photo.png', 'v1.2 notes', 'readme', 'readme.md', 'x.csv', 'x.csv', 'x-2.csv']), ['photo-jpg', 'Photo-png', 'v1.2 notes', 'readme', 'readme-md', 'x', 'x-3', 'x-2']);
   assert.deepEqual(names({ files: [file('photo.webp')] }, 'photo.jpg', 'photo-jpg'), ['photo-jpg.webp']);
-  assert.deepEqual(batchLabels(['März.csv'.normalize('NFC'), 'März.txt'.normalize('NFD')]).length, 2);
+  assert.deepEqual(batchLabels(['März.csv'.normalize('NFC'), 'März.txt'.normalize('NFD')]), ['März-csv'.normalize('NFC'), 'März-txt'.normalize('NFD')]);
   // A text that only lists the files is no result of its own, before and after.
   const listed = namedAfter({ text: 'a.txt\nb.txt', files: [file('a.txt'), file('b.txt')] }, 'pack', 'pack.zip');
   assert.equal(listed.text, 'pack-a.txt\npack-b.txt');
@@ -138,6 +140,12 @@ test('a recipe gets a name that no other one has', () => {
   assert.equal(freeTitle('weekly', ['Weekly', 'Weekly (2)']), 'weekly (3)');
   assert.equal(freeTitle('Weekly (2)', ['Weekly', 'Weekly (2)']), 'Weekly (3)');
   assert.equal(freeTitle('Report 2026', ['Report 2026']), 'Report 2026 (2)');
+  // A number that LocalKit did not add belongs to the name.
+  assert.equal(freeTitle('Budget (2024)', ['Budget (2024)']), 'Budget (2024) (2)');
+  assert.equal(freeTitle('Budget (2024)', ['Budget (2024)', 'budget (2024) (2)']), 'Budget (2024) (3)');
+  assert.equal(freeTitle('Budget (2024) (2)', ['Budget (2024)', 'Budget (2024) (2)']), 'Budget (2024) (3)');
+  assert.equal(freeTitle('Budget (2024)', ['Budget', 'Budget (2024)']), 'Budget (2024) (2)');
+  assert.equal(freeTitle('Phase (3)', ['Phase (3)']), 'Phase (3) (2)');
 });
 
 test('a recipe asks for needed passwords, and for others only if they were filled in', () => {
@@ -167,6 +175,32 @@ test('a file that is no text is refused where a tool reads text, whatever its na
   await run(['table'], file('empty.csv', ''));
   await run(['keys'], file('key.der', png));
   assert.deepEqual(ran, ['wide.csv', 'old.csv', 'empty.csv', 'key.der']);
+});
+
+test('a picture is no input for a tool that needs text, although it could be its logo', async () => {
+  const png = file('tiny.png', Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13), 'image/png'), svg = file('a.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>', 'image/svg+xml');
+  const takes = (field, one) => accepts(field, one) || /^image\/\*/.test(field.accept) && one.type.startsWith('image/');
+  for (const [id, { fields }] of [...['text-to-pdf', 'markdown-to-pdf', 'html-to-pdf'].map(id => [id, business[id]]), ['logo-qr-generator', images['logo-qr-generator']]]) {
+    const fill = (given, index = 0, step = {}) => fillStep({ name: 'Make', fields }, { id, values: {}, into: 'input', ...step }, index, given, takes);
+    for (const step of [{}, { into: undefined }]) await assert.rejects(fill({ files: [png] }, 0, step), { message: 'Step 1 (Make) needs text, but tiny.png is not a text file.' }, id);
+    await assert.rejects(fill({ files: [png], text: null }, 1), /^Error: Step 2 \(Make\) needs text, but (?:tiny\.png is not a text file|step 1 passed on only files)\.$/, id);
+    // The text of a step goes on, also when it comes with a picture, and that of a drawing can be read.
+    const both = await fill({ files: [png], text: 'hello' }, 1);
+    assert.equal(both.values.input, 'hello');
+    assert.equal(Object.values(both.values).some(Array.isArray), false);
+    assert.match((await fill({ files: [svg] })).values.input, /^<svg/);
+    // With a text of its own, the step takes the picture as a logo.
+    const logo = await fill({ files: [png] }, 0, { values: { input: 'mine' } });
+    assert.deepEqual([logo.values.input, Object.values(logo.values).filter(Array.isArray)], ['mine', [[png]]]);
+  }
+});
+
+test('a file that can no longer be read is reported with its step', async () => {
+  const gone = file('gone.csv', 'a,b'), no = async () => { throw new DOMException('A requested file could not be found.', 'NotFoundError'); };
+  gone.slice = () => ({ arrayBuffer: no });
+  gone.arrayBuffer = no;
+  const run = async () => 'x', tools = { table: tool('Table', [area('input'), chooser('.csv')], run), upper: tool('Upper', [area('input')], run) };
+  for (const [id, step] of [['table', 'Step 1 (Table)'], ['upper', 'Step 1 (Upper)']]) await assert.rejects(runSteps([{ id, values: {} }], { files: [gone] }, recipe(tools)), error => error instanceof StepError && error.step === step && error.cause.name === 'NotFoundError' && error.message === `${step}: A requested file could not be found.`);
 });
 
 test('a field for texts names nothing but texts', () => {

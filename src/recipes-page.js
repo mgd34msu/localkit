@@ -85,9 +85,17 @@ const OWN_DIRECTION = 'style="unicode-bidi: plaintext"';
 const secretInput = (field, attributes, value = '') => (field.type === 'textarea'
   ? `<textarea ${attributes} ${OWN_DIRECTION} data-secret rows="3" autocomplete="off" spellcheck="false">${esc(value ?? '')}</textarea>`
   : `<input type="password" ${attributes} data-secret autocomplete="off" value="${esc(value ?? '')}">`);
+// Says when a value that is not stored is asked for. A key such as that of a cipher can have an example that applies as it is.
+function secretNote(field, step, fields) {
+  const isAsked = ask => secretsAsked({ ...step, ask, values: {} }, fields).includes(field), value = step.values?.[field.id];
+  return 'Not stored. ' + (isAsked() ? 'You are asked for it whenever the saved recipe runs, or here if it is empty.'
+    : value ? 'You are asked for it whenever the saved recipe runs.'
+    : isAsked(step.ask) ? 'You are asked for it whenever the recipe runs.'
+    : value === undefined && field.value ? 'If you change it, you are asked for it whenever the saved recipe runs.'
+    : 'If you fill it in, you are asked for it whenever the saved recipe runs. If you leave it empty, you are not asked.');
+}
 function recipeFieldEditors(item, step, index) {
   const fields = item.fields || [], values = step.values || {}, entered = fromStep(fields, values);
-  const asked = secretsAsked({ ...step, values: {} }, fields);
   const receiver = stepTextField(step, fields), takesFiles = fields.some(field => field.type === 'files');
   return fields.filter(field => !['files', 'hidden'].includes(field.type) && (field !== receiver || takesFiles || keepsDefault(fields, field))).map(field => {
     // Text that the step can also receive is not filled in with the example of the tool, except where that is a setting.
@@ -105,7 +113,7 @@ function recipeFieldEditors(item, step, index) {
       control = `<select ${key}>${options}</select>`;
     } else if (field.type === 'color') control = `<input type="color" ${key} value="${esc(current || '#000000')}">`;
     else if (isSecretValue(field, current) || !current && step.ask?.includes(field.id)) control = secretInput(field, key, current)
-      + `<small class="muted">Not stored. ${current || asked.includes(field) ? 'You are asked for it when the recipe runs.' : 'If you fill it in, you are asked for it whenever the saved recipe runs. If you leave it empty, you are not asked.'}</small>`;
+      + `<small class="muted" data-secret-note>${secretNote(field, step, fields)}</small>`;
     else if (field.type === 'textarea') control = `<textarea ${key} ${OWN_DIRECTION} rows="3" spellcheck="false">${esc(current ?? '')}</textarea>`;
     else control = `<input type="${esc(field.type)}" ${key} ${OWN_DIRECTION} value="${esc(current ?? '')}">`;
     // A color field looks as it does on the page of a tool.
@@ -236,7 +244,8 @@ function drawRecipeResult(run, entry) {
   box.addEventListener('toggle', () => { if (box.open) show(); });
   if (run.results.indexOf(entry) < 10) { show(); box.open = true; }
 }
-// Shows the buttons of a result. Download is for what is in no file of the result, such as its text or a chart.
+// Shows the buttons of a result. Download is for what is in no file of the result, such as its text or a chart. A picture
+// with its table comes as a ZIP, because browsers ask before a page may save several files at once.
 async function offerResult({ root, output }) {
   const { files = [] } = output, save = root.querySelector('[data-recipe-save-result]');
   save.hidden = !(files.length ? (await resultFiles(output, 'result.txt')).length > files.length
@@ -245,7 +254,8 @@ async function offerResult({ root, output }) {
 }
 const nameOfResult = ({ label }, item) => (label ?? `${item.id}-result`) + '.txt';
 async function downloadRecipeResult({ output, entry, item }) {
-  for (const file of await filesOfResult(output, nameOfResult(entry, item))) if (!output.files?.includes(file)) saveFile(file);
+  const name = nameOfResult(entry, item), files = (await filesOfResult(output, name)).filter(file => !output.files?.includes(file));
+  if (files.length) saveFile(files.length > 1 ? await packageFiles(files, name.slice(0, -4)) : files[0]);
 }
 // Offers all files of a run as one archive, and the results of a batch that are not files as files.
 function drawRecipeZip(run) {
@@ -263,7 +273,7 @@ function drawRecipeRun() {
   for (const entry of recipeRun?.results || []) drawRecipeResult(recipeRun, entry);
   if (recipeRun) drawRecipeZip(recipeRun);
 }
-// A chart or drawing as a picture and a rendered document as a page, for the archive of a batch.
+// A chart or drawing as a picture and a rendered document as a page.
 async function shownAsFile(output, name) {
   const title = name.replace(/(?!^)\.[^.]+$/, '');
   const markup = output?.html || output?.preview;
@@ -272,10 +282,13 @@ async function shownAsFile(output, name) {
   const blob = await draw().catch(error => { toast(`${title}: ${explainFailure(error)}`); });
   return blob ? [{ name: title + '.png', blob }] : [];
 }
-// A result as files, for the archive of a batch and for Download.
+// A result as files, for the archive of a batch and for Download. A picture or document that is in no file becomes one, and
+// figures beside it are no file of their own, as in resultFiles(). A preview only illustrates the text or figures.
 async function filesOfResult(output, name) {
   const files = await resultFiles(output, name);
-  return files.length ? files : shownAsFile(output, name);
+  if (files.length && (output.files?.some(file => file?.blob) || !output.html && !output.canvas && !output.chart)) return files;
+  const shown = await shownAsFile(output, name), hasText = output?.text != null || output?.table || output?.tree !== undefined;
+  return shown.length && !hasText ? shown : [...shown, ...files];
 }
 async function filesOfRun(run) {
   if (!run.zip) return run.results[0]?.output?.files || [];
@@ -298,7 +311,7 @@ async function downloadRecipeZip() {
 async function keepRecipeResults(run) {
   if (run.secret || !run.results.some(entry => !entry.error)) return;
   const { item } = run;
-  if (!run.batch) { recordGallery({ item }, run.results[0].output); return; }
+  if (!run.zip) { recordGallery({ item }, run.results[0].output); return; }
   const files = await filesOfRun({ ...run, results: run.results.filter(({ output }) => !output?.secret) });
   // A long batch would push everything else out of Your Files.
   for (const { blob, name } of files.length > 20 ? [await packageFiles(files, 'recipe-results')] : files) await recordLibraryFile({ blob, name, toolId: item.id, toolName: item.name });
@@ -314,25 +327,28 @@ async function startRecipe(chosen) {
   const controller = new AbortController(), { signal } = controller;
   const items = recipe.steps.map(step => byID.get(step.id));
   const run = recipeRun = { title, zip, batch, controller, running: true, secret: items.some(item => item?.secret), item: items.at(-1), log: [], results: [], files: 0 };
-  drawRecipeRun();
   // Run in the list of recipes is far above the log and the result, so the page goes there.
-  const runRow = recipesRoot()?.querySelector('.recipe-run-row'), focused = document.activeElement;
+  const runRow = recipesRoot()?.querySelector('.recipe-run-row'), focused = document.activeElement, section = runRow?.parentElement;
+  // Without an earlier result the page would be shorter for a moment, and the browser would move it.
+  if (section) section.style.minHeight = `${section.offsetHeight}px`;
+  drawRecipeRun();
   if (runRow && isOutside(runRow)) runRow.scrollIntoView({ block: 'start' });
   const scrolled = window.scrollY;
   const log = message => { if (run.running) recipeLog(run, message); };
   const runWith = input => runSteps(recipe.steps, input, { find: id => byID.get(id), accepts: fieldAccepts, passOn: handedOver, check: numberProblem, signal, say: log });
   const finish = entry => { run.results.push(entry); drawRecipeResult(run, entry); };
-  const labels = batch ? batchLabels(files.map(file => file.name)) : [];
+  const labels = zip ? batchLabels(files.map(file => file.name)) : [];
+  const named = (output, index) => ({ label: labels[index], output: zip ? namedAfter(output, labels[index], files[index].name) : output });
   let failed = 0, message = '';
   try {
     log(`Recipe: ${title}`);
     if (files.length && text.trim()) log('The text input is not used, because files are chosen.');
     await learnAll(files);
-    if (!batch) finish({ output: await runWith(files.length ? { files } : { text }) });
+    if (!batch) finish(named(await runWith(files.length ? { files } : { text }), 0));
     else for (const [index, file] of files.entries()) {
       if (signal.aborted) break;
       log(`File ${index + 1}/${files.length}: ${file.name}`);
-      try { finish({ name: file.name, label: labels[index], output: namedAfter(await runWith({ files: [file] }), labels[index], file.name) }); }
+      try { finish({ name: file.name, ...named(await runWith({ files: [file] }), index) }); }
       catch (error) {
         if (signal.aborted) break;
         failed++;
@@ -365,6 +381,7 @@ async function startRecipe(chosen) {
     // Not if the user has scrolled or gone to another field since the start.
     const shown = recipesRoot()?.querySelector('#recipe-result'), now = document.activeElement;
     const isElsewhere = Math.abs(window.scrollY - scrolled) > 2 || now !== focused && now?.matches('input, select, textarea, [contenteditable="true"]');
+    section?.style.removeProperty('min-height');
     if (runRow?.isConnected && shown.childElementCount && isOutside(shown) && !isElsewhere) shown.scrollIntoView({ block: 'start' });
   }
   const outcome = signal.aborted ? `Recipe stopped: ${title}.` : message.startsWith('Failed') ? `Recipe failed: ${message.slice(8).split('\n')[0]}` : `Recipe finished: ${title}${failed ? `. ${failed} of ${files.length} files failed.` : ''}`;
@@ -465,6 +482,11 @@ export function wireRecipesPage() {
     const unset = fields.some(other => other.type === 'files') ? '' : field.value;
     if (input.value === unset && field === stepTextField(step, fields) && worksOnText(fields, field)) delete step.values[fieldId];
     else step.values = { ...step.values, [fieldId]: field.type === 'checkbox' ? input.checked : field.type === 'number' ? (input.value === '' ? null : input.valueAsNumber) : input.value };
+    // A password that the user empties is not asked for any more, unless the tool needs it. Without its key, a cipher would
+    // use the one of its example.
+    if (!input.value && !field.value && step.ask) step.ask = step.ask.filter(id => id !== fieldId);
+    const note = input.parentElement.querySelector('[data-secret-note]');
+    if (note) note.textContent = secretNote(field, step, fields);
     persistDraft();
   }
   root.addEventListener('change', event => {

@@ -485,7 +485,8 @@ export const checks = [
       assert.deepEqual(await page.locator('#recipe-result a[download]').evaluateAll((links) => links.map((link) => link.download)), names);
       const kept = await until(() => page.evaluate(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').map((entry) => entry.name)), (list) => list.length >= 3, 'the results are not kept');
       assert.deepEqual(kept.sort(), names);
-      // One file gives what the tool names it.
+      // Without Batch, a file gives what the tool names it.
+      await page.locator('#recipe-batch').uncheck();
       await page.locator('#recipe-files').setInputFiles(textFile('alone.csv', 'a,b\n1,2\n'));
       await page.locator('[data-recipe-run-draft]').click();
       await ended(page);
@@ -644,7 +645,14 @@ export const checks = [
         await page.locator('.recipe-step-values').evaluate((details) => { details.open = true; });
         return page.locator('.recipe-field', { has: page.locator(`[data-step-field="0:${id}"]`) }).locator('small').innerText();
       };
-      assert.equal(await note('hmac-signer', 'secret'), 'Not stored. You are asked for it when the recipe runs.');
+      assert.equal(await note('hmac-signer', 'secret'), 'Not stored. You are asked for it whenever the saved recipe runs, or here if it is empty.');
+      // Filled in here, the run uses it and asks nothing.
+      await page.locator('[data-step-field="0:secret"]').fill('k');
+      await page.locator('#recipe-input').fill('abc');
+      await page.locator('[data-recipe-run-draft]').click();
+      assert.match(await ended(page), /Done\.$/);
+      assert.equal(await page.locator('.secrets-dialog').count(), 0);
+      assert.equal(await note('vigenere-cipher', 'key'), 'Not stored. If you change it, you are asked for it whenever the saved recipe runs.');
       assert.match(await note('pdf-to-text', 'password'), /^Not stored\. If you fill it in, you are asked for it whenever the saved recipe runs\. If you leave it empty, you are not asked\.$/);
       const dialog = page.locator('.secrets-dialog');
       await page.locator('#recipe-files').setInputFiles(join(files, 'document.pdf'));
@@ -1011,5 +1019,152 @@ export const checks = [
       });
       assert.ok(area >= 18, `the area of the color is ${area} pixels high`);
     },
+  },
+  {
+    tool: 'pdf-to-text',
+    name: 'an optional password that is emptied after a reload is no longer asked for',
+    async run({ open }) {
+      const { page } = await recipesPage(open), password = page.locator('[data-step-field="0:password"]'), note = page.locator('.recipe-field', { has: password }).locator('small');
+      const stored = () => page.evaluate(() => [JSON.parse(localStorage.getItem('localkit:preferences')).recipes[0].steps[0].ask ?? null, JSON.parse(localStorage.getItem('localkit:recipe-draft')).steps[0].ask ?? null]);
+      const openValues = () => page.locator('.recipe-step-values').evaluate((details) => { details.open = true; });
+      const save = () => page.locator('[data-recipe-save]').first().click();
+      await page.locator('[data-step-tool="0"]').selectOption('pdf-to-text');
+      await page.locator('[data-recipe-draft-name]').fill('Read');
+      await openValues();
+      await password.fill('localkit');
+      assert.equal(await note.innerText(), 'Not stored. You are asked for it whenever the saved recipe runs.');
+      await save();
+      assert.deepEqual(await stored(), [['password'], ['password']]);
+      await page.reload();
+      await page.locator('[data-recipes-page]').waitFor();
+      await openValues();
+      assert.equal(await note.innerText(), 'Not stored. You are asked for it whenever the recipe runs.');
+      // Saving without a change keeps the question.
+      await save();
+      assert.deepEqual((await stored())[0], ['password']);
+      await password.fill('y');
+      await password.fill('');
+      assert.match(await note.innerText(), /If you leave it empty, you are not asked\.$/);
+      assert.deepEqual(await stored(), [['password'], null]);
+      await save();
+      assert.deepEqual(await stored(), [null, null]);
+    },
+  },
+  {
+    tool: 'recipes',
+    name: 'Save as new keeps the year in the name of a recipe',
+    async run({ open }) {
+      const session = await open(), { page } = session, titles = () => page.locator('.recipe-row strong').allInnerTexts();
+      await withRecipes(session, [{ title: 'Budget (2024)', steps: [{ id: 'json-to-xml', values: {}, kind: 'auto' }] }], '#/recipes');
+      await row(page, 'Budget (2024)').locator('[data-recipe-load]').click();
+      for (const number of [2, 3]) {
+        await page.locator('[data-recipe-save="new"]').click();
+        await until(titles, (list) => list.at(-1) === `Budget (2024) (${number})`, 'the copy has another name');
+      }
+    },
+  },
+  {
+    tool: 'epub-reader',
+    name: 'Download and the ZIP of a batch hold the document or picture that a result shows, and a table beside it',
+    run: ({ open, fixtures }) => inFolder(async (folder) => {
+      const files = await fixtures(), { page } = await recipesPage(open), epub = await readFile(join(files, 'sample.epub'));
+      const list = (path) => execFileSync('unzip', ['-Z1', path], { encoding: 'utf8' }).trim().split('\n').sort();
+      const run = async (tool, chosen, batch = false) => {
+        await page.locator('[data-step-tool="0"]').selectOption(tool);
+        await page.locator('#recipe-batch').setChecked(batch);
+        await page.locator('#recipe-files').setInputFiles(chosen);
+        await page.locator('[data-recipe-run-draft]').click();
+        assert.match(await ended(page), /Done\./);
+        await page.locator(batch ? '[data-recipe-zip]' : '[data-recipe-save-result]').waitFor();
+      };
+      const save = async (selector) => {
+        const [download] = await Promise.all([page.waitForEvent('download'), page.locator(selector).first().click()]), name = download.suggestedFilename();
+        await download.saveAs(join(folder, name));
+        return name;
+      };
+      const book = { name: 'one.epub', mimeType: 'application/epub+zip', buffer: epub };
+      await run('epub-reader', book);
+      assert.equal(await save('[data-recipe-save-result]'), 'epub-reader-result.html');
+      assert.match(await readFile(join(folder, 'epub-reader-result.html'), 'utf8'), /^<!doctype html>[^]*Chapter 1/);
+      await run('epub-reader', [book, { ...book, name: 'two.epub' }], true);
+      assert.deepEqual(list(join(folder, await save('[data-recipe-zip]'))), ['one.html', 'two.html']);
+      assert.equal(await save('[data-recipe-save-result]'), 'one.html');
+      execFileSync('magick', ['-size', '64x64', 'xc:red', join(folder, 'a.pdf')]);
+      await run('pdf-viewer', join(folder, 'a.pdf'));
+      assert.equal(await save('[data-recipe-save-result]'), 'pdf-viewer-result.png');
+      assert.equal(execFileSync('magick', [join(folder, 'pdf-viewer-result.png'), '-format', '%[hex:p{20,20}]', 'info:'], { encoding: 'utf8' }).slice(0, 6), 'FF0000');
+      // The list of what the camera has written is a result of its own.
+      const jpeg = execFileSync('magick', ['-size', '64x64', 'xc:red', 'jpg:-']), tiff = Buffer.from('49492a00080000000100' + '0f010200060000001a000000' + '00000000' + '43616e6f6e00', 'hex');
+      const exif = Buffer.concat([Buffer.from([0xff, 0xe1, 0, tiff.length + 8]), Buffer.from('Exif\0\0'), tiff]);
+      await run('image-metadata', { name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]) });
+      assert.equal(await save('[data-recipe-save-result]'), 'image-metadata-result.zip');
+      assert.deepEqual(list(join(folder, 'image-metadata-result.zip')), ['image-metadata-result.png', 'image-metadata-result.txt']);
+      assert.match(execFileSync('unzip', ['-p', join(folder, 'image-metadata-result.zip'), 'image-metadata-result.txt'], { encoding: 'utf8' }), /"Canon"/);
+    }),
+  },
+  {
+    tool: 'csv-to-json',
+    name: 'one file with Batch ticked gives results that are named after it, in the ZIP and in Your Files',
+    run: ({ open }) => inFolder(async (folder) => {
+      const { page } = await recipesPage(open), kept = [];
+      await page.locator('#recipe-batch').check();
+      await page.locator('#recipe-files').setInputFiles(textFile('orders.csv', 'm,v\nMay,2\n'));
+      for (const [tool, name] of [['csv-analyzer', 'orders.txt'], ['csv-to-json', 'orders-data.json']]) {
+        await page.locator('[data-step-tool="0"]').selectOption(tool);
+        await page.locator('[data-recipe-run-draft]').click();
+        assert.match(await ended(page), /Done\.$/);
+        const [download] = await Promise.all([page.waitForEvent('download'), page.locator('[data-recipe-zip]').click()]);
+        await download.saveAs(join(folder, tool + '.zip'));
+        assert.equal(execFileSync('unzip', ['-Z1', join(folder, tool + '.zip')], { encoding: 'utf8' }).trim(), name);
+        kept.unshift(name);
+        await until(() => page.evaluate(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').map((entry) => entry.name)), (list) => list.join() === kept.join(), 'Your Files has other names');
+      }
+    }),
+  },
+  {
+    tool: 'recipes',
+    name: 'Run recipe goes to a result out of sight also when an earlier result is on the page',
+    async run({ open }) {
+      for (const [prior, height] of [['result', 800], ['error', 800], ['batch', 800], ['result', 844]]) {
+        const { page, close } = await recipesPage(open);
+        await page.setViewportSize({ width: height === 844 ? 390 : 1280, height });
+        const run = async () => { await page.locator('[data-recipe-run-draft]').click(); await until(() => page.locator('[data-recipe-stop]').isHidden(), Boolean, 'the recipe does not end'); await ended(page); };
+        const top = () => page.locator('#recipe-result').evaluate((element) => element.getBoundingClientRect().top);
+        await page.locator('[data-step-tool="0"]').selectOption('csv-to-json');
+        if (prior !== 'batch') {
+          await page.locator('#recipe-input').fill(prior === 'error' ? '"a' : 'a,b\n1,2');
+          await run();
+        }
+        await page.locator('#recipe-batch').check();
+        await page.locator('#recipe-files').setInputFiles(Array.from({ length: 40 }, (_, i) => textFile(`d${i}.csv`, `a,b\n${i},2\n`)));
+        if (prior === 'batch') { await run(); await page.locator('[data-recipe-run-draft]').scrollIntoViewIfNeeded(); }
+        await run();
+        await until(top, (value) => value >= 0 && value < 300, `the result is out of sight after an earlier ${prior} at ${height}`, 10000);
+        assert.equal(await page.locator('#recipe-result').evaluate((element) => element.parentElement.style.minHeight), '');
+        await close?.();
+      }
+    },
+  },
+  {
+    tool: 'markdown-to-pdf',
+    name: 'a picture for a tool that needs text, and a file that is gone, are named with the step',
+    run: ({ open }) => inFolder(async (folder) => {
+      const { page } = await recipesPage(open), path = join(folder, 'tiny.png'), gone = join(folder, 'gone.csv');
+      execFileSync('magick', ['-size', '30x30', 'gradient:red-blue', path]);
+      const run = async (tool) => { await page.locator('[data-step-tool="0"]').selectOption(tool); await page.locator('[data-recipe-run-draft]').click(); return ended(page); };
+      await page.locator('#recipe-files').setInputFiles(path);
+      for (const [tool, name] of [['markdown-to-pdf', 'Markdown to PDF'], ['text-to-pdf', 'Text to PDF'], ['html-to-pdf', 'HTML to PDF']]) {
+        assert.ok((await run(tool)).endsWith(`Failed: Step 1 (${name}) needs text, but tiny.png is not a text file.`), await log(page));
+      }
+      for (const [tool, name] of [['csv-to-json', 'CSV to JSON'], ['case-converter', 'Case Converter']]) {
+        await writeFile(gone, 'a,b\n1,2\n');
+        await page.locator('#recipe-files').setInputFiles(gone);
+        // The browser notes the date of the file with the first reading.
+        await page.locator('#recipe-files').evaluate((input) => input.files[0].arrayBuffer().then(() => {}));
+        await rm(gone);
+        const text = await run(tool);
+        assert.ok(text.split('\n').at(-1).startsWith(`Failed: Step 1 (${name}): `), text);
+      }
+    }),
   },
 ];

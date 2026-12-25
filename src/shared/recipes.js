@@ -25,9 +25,10 @@ export function missingTool(steps, find) {
   return { index, message: `Step ${index + 1} ${id ? `(${find(id)?.name || id}) is not a runnable tool` : 'has no tool'}.` };
 }
 
-// `name`, or with a number behind it if a recipe in the list `taken` has the same name: 'Weekly CSV (2)'.
+// `name`, or with a number behind it if a recipe in the list `taken` has the same name: 'Weekly CSV (2)'. A number that was
+// added in this way is counted on. Any other one belongs to the name, as in 'Budget (2024)'.
 export function freeTitle(name, taken) {
-  const used = new Set(taken.map(title => title.toLowerCase())), base = name.replace(/ \(\d+\)$/, '');
+  const used = new Set(taken.map(title => title.toLowerCase())), before = name.replace(/ \([1-9]\d{0,2}\)$/, ''), base = used.has(before.toLowerCase()) ? before : name;
   let free = name;
   for (let number = 2; used.has(free.toLowerCase()); number++) free = `${base} (${number})`;
   return free;
@@ -118,14 +119,17 @@ export const stepName = (item, index) => `Step ${index + 1} (${item.name})`;
 export async function fillStep(item, step, index, { text = null, files = [] }, accepts) {
   const name = stepName(item, index), notes = [];
   let entered = fromStep(item.fields || [], step.values);
-  const fields = (item.fields || []).filter(field => fitsChoice(field, entered)), fileFields = filesOf(fields), receiver = stepTextField(step, fields), works = worksOnText(fields, receiver);
+  const offered = (item.fields || []).filter(field => fitsChoice(field, entered)), receiver = stepTextField(step, offered), works = worksOnText(offered, receiver);
+  // A logo or a watermark is of no use without the text, so a picture is no input for a tool that needs one.
+  const fields = receiver?.id === 'input' && works && !own(entered, receiver) ? offered.filter(field => field.type !== 'files' || !/^image\//.test(field.accept)) : offered;
+  const fileFields = filesOf(fields), readable = work => work.catch(error => { throw new StepError(name, error); });
   const chosen = index === 0 && files.length > 0;
   let kind = index ? step.kind : 'auto';
   if (!index && !text?.trim() && keepsDefault(fields, receiver)) text = null;
   // Files hold the text for a tool that has no field for them: those of the user, and those that a step hands over when
   // only files are to be passed on.
   if ((chosen || kind === 'files' && works) && receiver && !own(entered, receiver) && !fileFields.some(field => files.some(file => accepts(field, file)))) {
-    const texts = await Promise.all(files.map(fileText)), read = texts.filter(value => value !== null), unread = files[texts.indexOf(null)];
+    const texts = await readable(Promise.all(files.map(fileText))), read = texts.filter(value => value !== null), unread = files[texts.indexOf(null)];
     if (read.length && (!unread || !chosen)) {
       text = read.join('\n');
       kind = 'text';
@@ -145,7 +149,7 @@ export async function fillStep(item, step, index, { text = null, files = [] }, a
   }
   // A picture or a PDF for a tool that reads tables or Markdown, also one that is only named like a text.
   if (placed?.field.type === 'files' && takesOnlyText(placed.field)) for (const file of placed.value) {
-    if (file.size && !(await readTypes(file)).includes('txt')) throw new Error(`${name} needs text, but ${file.name} is not a text file.`);
+    if (file.size && !(await readable(readTypes(file))).includes('txt')) throw new Error(`${name} needs text, but ${file.name} is not a text file.`);
   }
   if (placed) {
     const { text: value, lines } = placed.field.type === 'files' ? { text: placed.value } : fitText(placed.field, placed.value);
