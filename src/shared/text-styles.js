@@ -8,7 +8,7 @@
 // A style is { bold, italic, strike, underline, code, rise: 'super' or 'sub', link }. A link is a full address or "#" with one
 // of the `ids` of a block. mark() writes the number of the style behind every visible character, as variation selectors that
 // belong to the character before them. So marked text can be joined, trimmed and broken into lines like any other text.
-// `styles.places` takes the ids of all blocks as a Set. Links to other places in the document then look like ordinary text.
+// styles.connect() takes all blocks. Links to places that they do not have then look like ordinary text.
 //
 // No page access.
 import { clusters } from './pdf-text.js';
@@ -19,13 +19,17 @@ const marks = /[\u{e0100}-\u{e01ef}]+/gu, marked = /[\u{e0100}-\u{e01ef}]/u, par
 export const withoutMarks = text => text.replace(marks, '');
 // The id among `places`, a Set or a Map, that a link to #id leads to. Converters put "doc-" in front of the ids of headings.
 const placeOf = (id, places) => [id, 'doc-' + id, id.toLowerCase(), 'doc-' + id.toLowerCase()].find(name => places.has(name));
+// As on a web page, #top leads to the beginning when no place has that name.
+const isTop = link => /^#top$/i.test(link);
 
 export function textStyles() {
   const known = new Map(), list = [];
   const read = mark => Array.from(mark, char => char.codePointAt(0) - FIRST).reduceRight((sum, digit) => sum * COUNT + digit, 0);
   return {
     places: null,
-    leads(link) { return !link.startsWith('#') || !this.places || placeOf(link.slice(1), this.places) !== undefined; },
+    // Links to places that none of these blocks has look like ordinary text from now on.
+    connect(blocks) { this.places = new Set(blocks.flatMap(({ ids = [] }) => ids)); },
+    leads(link) { return !link.startsWith('#') || !this.places || placeOf(link.slice(1), this.places) !== undefined || isTop(link); },
     mark(text, style) {
       const bare = withoutMarks(text);
       if (!KEYS.some(name => style?.[name])) return bare;
@@ -105,7 +109,7 @@ const bold = { bold: true }, italic = { italic: true }, strike = { strike: true 
 const looks = { B: bold, STRONG: bold, I: italic, EM: italic, CITE: italic, DFN: italic, VAR: italic, S: strike, STRIKE: strike, DEL: strike, U: underline, INS: underline,
   CODE: code, KBD: code, SAMP: code, TT: code, SUP: { rise: 'super' }, SUB: { rise: 'sub' } };
 // The style of an element inside one with the style `outer`. Rules in stylesheets are not read. `left.links` counts links to
-// other files, which have no address of their own.
+// other files, which have no address of their own, and `left.targets` takes the links to places in the document.
 export function styleOf(node, outer, left) {
   const own = { ...looks[node.nodeName.toUpperCase()] }, { fontWeight = '', fontStyle = '', textDecorationLine = '', verticalAlign = '' } = node.style || {};
   if (/none/.test(textDecorationLine)) { delete own.strike; delete own.underline; }
@@ -117,6 +121,7 @@ export function styleOf(node, outer, left) {
   if (node.nodeName.toUpperCase() === 'A' && node.hasAttribute('href')) {
     own.link = linkTarget(node.getAttribute('href'));
     if (!own.link && !/^\s*(?:#|javascript:|$)/i.test(node.getAttribute('href')) && /\S/.test(node.textContent)) left.links++;
+    if (own.link.startsWith('#') && /\S/.test(node.textContent)) left.targets.push(own.link);
   }
   return Object.keys(own).length ? { ...outer, ...own } : outer;
 }
@@ -128,11 +133,17 @@ export function linkTarget(href) {
   const full = address.startsWith('//') ? 'https:' + address : address;
   return /^(?:https?|ftp|mailto|tel|sms):/i.test(full) && URL.canParse(full) ? new URL(full).href : '';
 }
+// What the note of a PDF says about links that are ordinary text in it: `links` counts those to other files, `lost` those to
+// places that the document does not have. '' if there are none.
+export const linksNote = ({ links = 0, lost = 0 }) => [
+  links && `${links === 1 ? '1 link to another file is' : links + ' links to other files are'} ordinary text in the PDF.`,
+  lost && `${lost === 1 ? '1 link leads to a place that was not found in the document and is' : lost + ' links lead to places that were not found in the document and are'} ordinary text in the PDF.`,
+].filter(Boolean).join(' ');
 // Adds the links that draw() has met, { page, target, area }. `places` holds the page and height of every id of a block.
 export function addLinks(document, links, places, lib) {
-  const { context } = document, { PDFHexString, PDFName } = lib;
+  const { context } = document, { PDFHexString, PDFName } = lib, first = document.getPage(0);
   for (const { page, target, area } of links) {
-    const found = target.startsWith('#') && places.get(placeOf(target.slice(1), places));
+    const found = target.startsWith('#') && (places.get(placeOf(target.slice(1), places)) || isTop(target) && { page: first, y: first.getHeight() });
     if (target.startsWith('#') && !found) continue;
     const ascii = Array.from(new TextEncoder().encode(target), byte => byte.toString(16).padStart(2, '0')).join('');
     page.node.addAnnot(context.register(context.obj({

@@ -3,6 +3,7 @@
 //   ownDirection(text)      whether each line of the text has to begin on the side where its first letter belongs
 //   setDirection(control)   gives a text field with the attribute data-direction this style, or takes it away. main.js calls it
 //                           for everything that is typed. Call it after the page has put a text into such a field.
+//   showDirection(box, text)  the same for a box that shows a text, such as a result
 //
 // The style is unicode-bidi: plaintext. dir="auto" does the same, but Chromium then takes half a minute to show 60,000 lines.
 // With the style, one line of a million characters takes seconds for every key, so only a text that needs it has it.
@@ -19,6 +20,7 @@ export function ownDirection(text) {
   }
   return true;
 }
+export const showDirection = (box, text) => { box.style.unicodeBidi = ownDirection(text) ? 'plaintext' : ''; };
 export function setDirection(control) {
   if (!control.hasAttribute('data-direction')) return;
   const style = ownDirection(control.value) ? 'plaintext' : '';

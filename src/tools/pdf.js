@@ -20,8 +20,8 @@ let isRtf, readRtf;
 const needRtf = async () => { ({ isRtf, readRtf } = await import('../shared/rtf.js')); };
 let blocksForPDF, blocksMarkup, blocksText, blocksWords, leftOutNote;
 const needTextBlocks = async () => { ({ blocksForPDF, blocksMarkup, blocksText, blocksWords, leftOutNote } = await import('../shared/text-blocks.js')); };
-let textStyles, withoutMarks;
-const needTextStyles = async () => { ({ textStyles, withoutMarks } = await import('../shared/text-styles.js')); };
+let linksNote, textStyles, withoutMarks;
+const needTextStyles = async () => { ({ linksNote, textStyles, withoutMarks } = await import('../shared/text-styles.js')); };
 let contentFormat, pictureFormat;
 const needPictures = async () => { ({ contentFormat, pictureFormat } = await import('../shared/pictures.js')); };
 let embedPicture, pictureForPDF, pictureKind;
@@ -1460,8 +1460,7 @@ async function documentResult(file, { blocks, stats = {}, note, preview, styles,
   const result = { stats: { ...stats, Words: blocksWords(blocks) } };
   if (mode === 'PDF') {
     const [title, header, heading, watermark, footer] = [docTitle, headerText, name, watermarkText, footerText].map(text => withoutMarks(text || '').trim());
-    if (links) notes.push(`${links === 1 ? '1 link to another file is' : links + ' links to other files are'} ordinary text in the PDF.`);
-    if (lost) notes.push(`${lost === 1 ? '1 link leads to a place that was not found in the document and is' : lost + ' links lead to places that were not found in the document and are'} ordinary text in the PDF.`);
+    notes.push(linksNote({ links, lost }));
     const bytes = await documentPDF([
       { type: 'heading', text: title || heading, size: 20 }, ...(header ? [{ type: 'muted', text: header }] : []), ...blocksForPDF(blocks),
     ], { paper: 'A4', title: title || heading, styles, brand: await brandFrom({ logoImage, watermarkImage, watermarkText: watermark, watermarkOpacity, footerText: footer, accent }, { paper: 'A4' }), warn: message => notes.push(message), signal });

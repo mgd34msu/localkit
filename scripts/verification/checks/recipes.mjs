@@ -924,13 +924,29 @@ export const checks = [
     name: 'Hebrew and Arabic text runs from right to left in the fields of the Recipes page',
     async run({ open }) {
       const { page } = await recipesPage(open);
-      const others = () => page.locator('#recipe-input, [data-recipe-draft-name], [data-step-field]:is(textarea, [type="text"])').evaluateAll((all) => all.map((node) => [node.dataset.stepField || node.id, getComputedStyle(node).unicodeBidi].join(' ')));
-      await page.locator('[data-step-tool="0"]').selectOption('openpgp-tool');
-      assert.ok((await others()).includes('0:key plaintext'), 'a secret text');
-      await page.locator('[data-step-tool="0"]').selectOption('image-watermark');
-      const list = await others();
-      assert.ok(list.includes('0:caption plaintext'), 'a line of text');
-      assert.deepEqual(list.filter((line) => !line.endsWith(' plaintext')), []);
+      // Which text fields have the style, by the text that was typed there.
+      const fields = page.locator('#recipe-input, [data-recipe-draft-name], [data-step-field]:is(textarea, [type="text"])');
+      const styled = () => fields.evaluateAll((all) => all.map((node) => [node.dataset.stepField || node.id || 'name', getComputedStyle(node).unicodeBidi === 'plaintext'].join(' ')).sort());
+      const everywhere = async (text) => { for (const field of await fields.all()) await field.fill(text); return styled(); };
+      for (const [tool, field] of [['openpgp-tool', '0:key'], ['image-watermark', '0:caption']]) {
+        await page.locator('[data-step-tool="0"]').selectOption(tool);
+        await page.locator('.recipe-step-values').first().evaluate((node) => { node.open = true; });
+        const plain = await everywhere('plain words'), hebrew = await everywhere('שלום עולם.');
+        assert.ok(plain.includes(`${field} false`) && plain.length > 2, plain.join());
+        assert.deepEqual([plain.filter((line) => line.endsWith('true')), hebrew.filter((line) => line.endsWith('false'))], [[], []], tool);
+      }
+      // The texts and their direction are there again when the page or the list of steps is drawn anew.
+      const caption = page.locator('[data-step-field="0:caption"]');
+      await page.locator('[data-recipe-add-step]').click();
+      assert.deepEqual([await caption.inputValue(), (await styled()).filter((line) => line.endsWith('false'))], ['שלום עולם.', []]);
+      await page.evaluate(() => { location.hash = '#/tool/json-to-xml'; });
+      await page.locator('#tool-form').waitFor();
+      await page.evaluate(() => { location.hash = '#/recipes'; });
+      await page.locator('[data-recipes-page]').waitFor();
+      assert.deepEqual([await caption.inputValue(), await page.locator('#recipe-input').inputValue(), (await styled()).filter((line) => line.endsWith('false'))], ['שלום עולם.', 'שלום עולם.', []]);
+      // One very long line would take seconds for every key.
+      await page.locator('#recipe-input').fill('שלום ' + 'x'.repeat(150000));
+      assert.ok((await styled()).includes('recipe-input false'));
     },
   },
   {
@@ -1065,7 +1081,7 @@ export const checks = [
   },
   {
     tool: 'epub-reader',
-    name: 'Download and the ZIP of a batch hold the document or picture that a result shows, and a table beside it',
+    name: 'Download and the ZIP of a batch hold the document or picture that a result shows, or the figures that are the result',
     run: ({ open, fixtures }) => inFolder(async (folder) => {
       const files = await fixtures(), { page } = await recipesPage(open), epub = await readFile(join(files, 'sample.epub'));
       const list = (path) => execFileSync('unzip', ['-Z1', path], { encoding: 'utf8' }).trim().split('\n').sort();
@@ -1093,13 +1109,19 @@ export const checks = [
       await run('pdf-viewer', join(folder, 'a.pdf'));
       assert.equal(await save('[data-recipe-save-result]'), 'pdf-viewer-result.png');
       assert.equal(execFileSync('magick', [join(folder, 'pdf-viewer-result.png'), '-format', '%[hex:p{20,20}]', 'info:'], { encoding: 'utf8' }).slice(0, 6), 'FF0000');
-      // The list of what the camera has written is a result of its own.
+      // The list of what the camera has written is the result, and so are the figures of a picture without it. The picture shown
+      // beside them is only a smaller view.
       const jpeg = execFileSync('magick', ['-size', '64x64', 'xc:red', 'jpg:-']), tiff = Buffer.from('49492a00080000000100' + '0f010200060000001a000000' + '00000000' + '43616e6f6e00', 'hex');
       const exif = Buffer.concat([Buffer.from([0xff, 0xe1, 0, tiff.length + 8]), Buffer.from('Exif\0\0'), tiff]);
       await run('image-metadata', { name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]) });
-      assert.equal(await save('[data-recipe-save-result]'), 'image-metadata-result.zip');
-      assert.deepEqual(list(join(folder, 'image-metadata-result.zip')), ['image-metadata-result.png', 'image-metadata-result.txt']);
-      assert.match(execFileSync('unzip', ['-p', join(folder, 'image-metadata-result.zip'), 'image-metadata-result.txt'], { encoding: 'utf8' }), /"Canon"/);
+      assert.equal(await save('[data-recipe-save-result]'), 'image-metadata-result.txt');
+      assert.match(await readFile(join(folder, 'image-metadata-result.txt'), 'utf8'), /"Canon"/);
+      const wide = { name: 'wide.png', mimeType: 'image/png', buffer: execFileSync('magick', ['-size', '3000x200', 'xc:red', 'png:-']) }, small = { name: 'small.jpg', mimeType: 'image/jpeg', buffer: jpeg };
+      await run('image-dimensions', wide);
+      assert.equal(await save('[data-recipe-save-result]'), 'image-dimensions-result.txt');
+      assert.match(await readFile(join(folder, 'image-dimensions-result.txt'), 'utf8'), /^Width: 3000\nHeight: 200\n/);
+      await run('image-dimensions', [wide, small], true);
+      assert.deepEqual(list(join(folder, await save('[data-recipe-zip]'))), ['small.txt', 'wide.txt']);
     }),
   },
   {

@@ -133,7 +133,7 @@ export function connectLinks(blocks, targets, styles) {
     block.ids = block.ids.flatMap(id => id.links || [id]);
     if (!block.ids.length) delete block.ids;
   }
-  styles.places = new Set(blocks.flatMap(({ ids = [] }) => ids));
+  styles.connect(blocks);
   return targets.filter(target => !styles.leads('#' + target)).length;
 }
 

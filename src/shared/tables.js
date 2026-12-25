@@ -11,8 +11,9 @@ const SCALES = Object.fromEntries([[1e3, 'k tsd thousand'], [1e6, 'm mm mn mio m
   .flatMap(([scale, names]) => names.split(' ').map(name => [name, scale])));
 // Such a word or letter after the digits. A currency code may follow it without a space.
 const SCALE = new RegExp(`(\\d[.,]?)\\s*(${Object.keys(SCALES).join('|')})\\.?(?:(?!\\p{L})|(?=[A-Z]{3}$))`, 'iu');
-// TOP-1 and CAD - 101 are numbers of tickets or parts. As a sign, the line stands in front of the digits only: USD -5.
-const HYPHENATED = /\p{L}(?:\p{Pd}|\s+\p{Pd}\s)\s*\d|[\p{L}\d](?:\p{Pd}|\s+\p{Pd}\s*)\p{L}/u;
+// TOP-1, CAD - 101 and ALL.7 are numbers of tickets or parts. As a sign, the line stands in front of the digits only: USD -5.
+// TOP 1.10 is an item of a German agenda, not an amount from Tonga.
+const NUMBERED = /\p{L}(?:\p{Pd}|\s+\p{Pd}\s)\s*\d|[\p{L}\d](?:\p{Pd}|\s+\p{Pd}\s*)\p{L}|^[A-Z]{3}[.,]\d+$|^TOP ?\d+(?:[.,]\d{1,2})?\s*$/u;
 const number = cell => readNumber(cell, { formatted: true });
 const naturalOrder = once(() => new Intl.Collator(undefined, { numeric: true }));
 const missing = /^(?:n\/?a|null|none|nan|-|–|—)?$/i;
@@ -44,7 +45,7 @@ function amounts(cells, marks) {
     }
     return text.replace(/(\p{Sc}.*\d.*) ?[A-Z]{3}$/u, '$1'); // In $5 CAD the sign is enough.
   });
-  if (!readAmounts(texts.slice(0, 1))[0].value || !texts.some(text => /\p{Sc}|\d[.,]\p{Pd}+$/u.test(text) || /(?!(?:dr|cr)\b)\p{L}{2}/iu.test(text) && !HYPHENATED.test(text))) return null;
+  if (!readAmounts(texts.slice(0, 1))[0].value || !texts.some(text => /\p{Sc}|\d[.,]\p{Pd}+$/u.test(text) || /(?!(?:dr|cr)\b)\p{L}{2}/iu.test(text) && !NUMBERED.test(text))) return null;
   return readAmounts(texts, { usual: marks === ',.' ? ',' : '' }).map(({ value }, i) => value === undefined ? null : /^-?\d+$/.test(value) ? BigInt(value) * BigInt(scales[i]) : value * scales[i]);
 }
 // 20 B, 900 KB, 1.5 MB, 10 Mbps, and any other unit that all cells share, such as 16px. A 0 needs no unit.

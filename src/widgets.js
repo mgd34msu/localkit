@@ -21,6 +21,7 @@ import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
 import { simulateVision, VISION } from './shared/color-vision.js';
 import { tiltOf, voiceFor } from './shared/device.js';
 import { decodeText } from './shared/decode.js';
+import { fieldFit, typesInFile } from './shared/file-routing.js';
 import { inTurns } from './shared/turns.js';
 import { withLength } from './shared/webm-length.js';
 
@@ -309,7 +310,7 @@ function mountTimer(host, app, widget, mount) {
     Object.assign(timer, mount(panel, text => {
       if (!awayTimers.includes(timer)) return;
       app.say(`${name}: ${text}`, 60000);
-      setTimeout(() => { if (awayTimers.includes(timer)) timer.close(); }, 2000); // when it has rung
+      setTimeout(() => { if (awayTimers.includes(timer) && !timer.running()) timer.close(); }, 2000); // when it has rung
     }));
     askBeforeLeaving(timer.running);
   }
@@ -327,19 +328,14 @@ const formatClock = milliseconds => {
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(part => String(part).padStart(2, '0')).join(':');
 };
 
-function feedFilesToWidget(host, files) {
+// The files that an input takes, by their names, types and contents: a Makefile is text as well. `found` holds what
+// typesInFile() says about each file.
+const takenBy = (input, files, found) => files.filter((file, i) => fieldFit({ accept: input.accept }, file, found[i]));
+const typesInAll = files => Promise.all(files.map(typesInFile));
+function feedFilesToWidget(host, files, found) {
   if (!files?.length) return true;
-  const accepts = (accept, file) => {
-    if (!accept) return true;
-    const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    return accept.split(',').map(s => s.trim().toLowerCase()).some(token => {
-      if (token.startsWith('.')) return token.slice(1) === ext;
-      if (token.endsWith('/*')) return (file.type || '').startsWith(token.slice(0, -1));
-      return token === (file.type || '').toLowerCase();
-    });
-  };
   const inputs = [...host.querySelectorAll('input[type="file"]')];
-  const input = inputs.find(i => files.some(f => accepts(i.accept, f))) || inputs[0];
+  const input = inputs.find(candidate => takenBy(candidate, files, found).length) || inputs[0];
   if (!input) return false;
   try {
     const transfer = new DataTransfer();
@@ -350,14 +346,13 @@ function feedFilesToWidget(host, files) {
     return true; // the input may be empty again by now
   } catch { return false; }
 }
-const takesFile = (input, file) => !input.accept || input.accept.toLowerCase().split(',').map(token => token.trim()).some(token => token.startsWith('.')
-  ? file.name.toLowerCase().endsWith(token) : token.endsWith('/*') ? file.type.startsWith(token.slice(0, -1)) : token === file.type.toLowerCase());
 // The file input of a widget or Studio, which may still be loading, that takes one of the files. Resolves to null if
 // there is none.
 export async function inputFor(host, files, closed = () => false) {
+  const found = await typesInAll(files);
   for (let tries = 0, loaded = 0; tries < 80 && loaded < 8 && !closed(); tries++) {
     const inputs = [...host.querySelectorAll('input[type="file"]')];
-    const input = inputs.find(candidate => files.some(file => takesFile(candidate, file)));
+    const input = inputs.find(candidate => takenBy(candidate, files, found).length);
     if (input) return input;
     if (inputs.length) loaded++;
     await new Promise(resolve => setTimeout(resolve, 250));
@@ -370,11 +365,11 @@ export async function inputFor(host, files, closed = () => false) {
 // this one in a chain. The input has the attribute data-result then, so that a Studio can put the next result in its place.
 export async function feedWidget(host, files, { closed = () => false, stopSaving = '', restored, isResult = false } = {}) {
   try { await restored; } catch { /* The files open without it. */ }
-  const input = await inputFor(host, files, closed);
+  const found = await typesInAll(files), input = await inputFor(host, files, closed);
   if (!input) return closed();
   if (stopSaving) await stopAutosave('autosave-' + stopSaving.replace(/-(?:suite|editor)$/, ''));
   const transfer = new DataTransfer();
-  for (const file of files.filter(file => takesFile(input, file)).slice(0, input.multiple ? undefined : 1)) transfer.items.add(file);
+  for (const file of takenBy(input, files, found).slice(0, input.multiple ? undefined : 1)) transfer.items.add(file);
   const used = [...transfer.files];
   input.files = transfer.files;
   input.toggleAttribute('data-result', isResult);
@@ -386,10 +381,11 @@ export async function feedWidget(host, files, { closed = () => false, stopSaving
 // last session, which would replace them.
 async function feedWidgetWithRetry(host, files, restored) {
   try { await restored; } catch { /* The files open without it. */ }
+  const found = await typesInAll(files);
   let tries = 0;
   const attempt = () => {
     if (!host.isConnected) return;
-    if (feedFilesToWidget(host, files)) return;
+    if (feedFilesToWidget(host, files, found)) return;
     if (++tries < 40) setTimeout(attempt, 250);
   };
   attempt();
@@ -590,6 +586,8 @@ function mountRecorder(host, widget, app) {
   const links = fileLinks();
   let stream, recorder, made = 0, disposed = false, finishing = 0; // `finishing` counts recordings that are not shown yet
   const recording = () => recorder?.state === 'recording' || recorder?.state === 'paused';
+  // While the next recording runs, the line keeps saying so.
+  const sayDone = text => { if (!recording()) status.textContent = text; };
   const keeper = recordingKeeper(app, () => recording() || finishing > 0);
   function stop() {
     if (recording()) recorder.stop();
@@ -614,8 +612,8 @@ function mountRecorder(host, widget, app) {
     // What could not be kept stays here beside the new one.
     for (const older of [...output.children]) if (!keeper.open(older.querySelector('a'))) { older.remove(); links.release(Number(older.dataset.slot)); }
     output.prepend(entry);
-    status.textContent = 'Ready to download.';
-    if (!await keeper.add(link, blob, name) && !disposed && keeper.open(link)) status.textContent = 'Ready to download. It is not kept in Your Files.';
+    sayDone('Ready to download.');
+    if (!await keeper.add(link, blob, name) && !disposed && keeper.open(link)) sayDone('Ready to download. It is not kept in Your Files.');
   }
   start.addEventListener('click', async () => {
     const devices = isSecureContext && navigator.mediaDevices;
@@ -638,10 +636,10 @@ function mountRecorder(host, widget, app) {
         own.onstart = () => { startedAt = performance.now(); };
         own.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
         own.onstop = async () => {
-          if (!chunks.length) { status.textContent = 'Nothing was recorded.'; return; }
+          if (!chunks.length) { sayDone('Nothing was recorded.'); return; }
           // The type is not known before the recording has started.
           const type = own.mimeType || chunks[0].type, name = recordingName(kind, type), blob = new Blob(chunks, { type });
-          status.textContent = 'Finishing the recording…';
+          sayDone('Finishing the recording…');
           finishing++;
           const whole = await withLength(blob, startedAt && performance.now() - startedAt).catch(() => blob);
           finishing--;
@@ -2643,7 +2641,13 @@ function mountFlashcards(host) {
   let known = withMarks(load('widget:flashcards-known', []));
   if (marks.size) storeMarks();
   let deck = [], index = 0, flipped = false, failed = false;
-  const parse = () => deck = area.value.split('\n').map(line => line.match(/^(.*?)[=\t](.*)$/s)?.slice(1).map(part => part.trim())).filter(parts => parts?.[0]).map(([term, def]) => ({ term, def, id: term }));
+  // Spreadsheets and flashcard programs put a tab between the two sides, and there E=mc^2 is one side. In a deck that was
+  // typed, a line such as "France = Paris" can have a tab further back.
+  const parse = () => {
+    const lines = area.value.split('\n').filter(line => line.trim()), tabbed = lines.every(line => line.includes('\t'));
+    const sides = line => (line.includes('\t') && (tabbed || !/^[^\t]* = /.test(line)) ? /^(.*?)\t(.*)$/s : /^(.*?)=(.*)$/s).exec(line)?.slice(1).map(part => part.trim());
+    deck = lines.map(sides).filter(parts => parts?.[0]).map(([term, def]) => ({ term, def, id: term }));
+  };
   const say = () => {
     const knownCount = deck.filter(c => known.has(c.id)).length;
     const problem = failed ? `The deck was not saved. ${saveProblem()} ` : marks.size ? `What you know was not saved. ${saveProblem()} ` : '';
@@ -3045,7 +3049,7 @@ function mountMinesweeper(host) {
     <label>Difficulty <select data-diff aria-label="Difficulty"><option value="9,9,10">Easy 9×9</option><option value="16,16,40">Medium 16×16</option><option value="16,30,99">Expert 16×30</option></select></label>
     <div class="widget-controls"><button class="button primary-button" data-new>New game</button><button type="button" class="button secondary-button" data-flags aria-pressed="false">Place flags</button></div>
     <p data-clock></p><p role="status"></p><div class="mine-grid" role="grid" aria-label="Minesweeper board"></div>
-    <p>Click or tap reveals. Right-click flags, or turn on “Place flags” to flag with every click or tap. On the keyboard, arrow keys move, Enter or Space reveals and F flags.</p></div>`;
+    <p>Click or tap reveals. Right-click flags, or turn on “Place flags” to flag with every click or tap. On the keyboard, arrow keys move, Enter or Space does what a click does, and F flags.</p></div>`;
   const grid = host.querySelector('.mine-grid');
   const clock = host.querySelector('[data-clock]');
   const status = host.querySelector('[role=status]');

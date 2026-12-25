@@ -7,6 +7,7 @@ import { esc, onFiles, showFiles } from './shared/studio.js';
 import { isSecretValue, storedStep, fromStep, mainTextField } from './shared/fields.js';
 import { batchLabels, freeTitle, keepsDefault, kindOfFiles, missingTool, namedAfter, resultFiles, runSteps, secretsAsked, StepError, stepTextField, worksOnText } from './shared/recipes.js';
 import { resultText } from './shared/results.js';
+import { setDirection } from './shared/direction.js';
 import { freshValues, currentValues, keepFocus, numberLimits, heading, explainFailure, revokeURLs, toast, fieldAccepts, numberProblem, learnAll, typesOf, refreshParts, drawing, size } from './page-parts.js';
 import { recordGallery, recordLibraryFile, handedOver, detectKind, dropCandidates } from './your-files.js';
 import { messageMarkup, showResult } from './result-view.js';
@@ -42,7 +43,7 @@ const RECIPE_PRESETS = [
   { id: 'preset-pdf-compress-linearize', title: 'PDF: compress, then linearize', text: 'Shrink a PDF, then restructure it for fast web viewing.', glyph: 'rose', icon: 'pdf', steps: [{ id: 'pdf-compress', values: {}, kind: 'auto' }, { id: 'pdf-linearize', values: {}, kind: 'files' }] },
   { id: 'preset-json-xml', title: 'JSON to XML', text: 'Convert JSON to pretty XML in a single run.', glyph: 'cyan', icon: 'database', steps: [{ id: 'json-to-xml', values: {}, kind: 'auto' }] },
 ];
-function allRecipes() { return [...RECIPE_PRESETS, ...allPipelines()]; }
+export function allRecipes() { return [...RECIPE_PRESETS, ...allPipelines()]; }
 const emptyRecipe = () => ({ name: '', steps: [recipeStep()] });
 function storedDraft() {
   const draft = load('recipe-draft', null) || emptyRecipe();
@@ -72,7 +73,7 @@ export function takeStoredDraft() {
   if (draftStored && (!load('recipe-draft', null) || isEmptyDraft())) {
     recipeDraft = storedDraft();
     const field = document.querySelector('[data-recipe-draft-name]');
-    if (field) { field.value = recipeDraft.name; keepFocus(() => { document.querySelector('#recipe-steps').innerHTML = recipeStepRows(); }); refreshRecipes(); }
+    if (field) { field.value = recipeDraft.name; setDirection(field); keepFocus(() => drawSteps(document.querySelector('#recipe-steps'))); refreshRecipes(); }
   }
 }
 // The stored draft was deleted in Settings, so the one on this page is given up too.
@@ -80,10 +81,9 @@ export function draftErased() { draftStored = true; }
 // The input of the Recipes page and its latest run. Both stay when the page is left or drawn again.
 const recipeInput = { text: '', files: [], batch: false };
 export let recipeRun = null;
-// Each line begins on the side where its first letter belongs, as in the form of a tool.
-const OWN_DIRECTION = 'style="unicode-bidi: plaintext"';
+// The text of a text box is not part of the markup, because Safari takes a minute to read 500,000 lines there. fillTexts() puts it in.
 const secretInput = (field, attributes, value = '') => (field.type === 'textarea'
-  ? `<textarea ${attributes} ${OWN_DIRECTION} data-secret rows="3" autocomplete="off" spellcheck="false">${esc(value ?? '')}</textarea>`
+  ? `<textarea ${attributes} data-direction data-secret rows="3" autocomplete="off" spellcheck="false"></textarea>`
   : `<input type="password" ${attributes} data-secret autocomplete="off" value="${esc(value ?? '')}">`);
 // Says when a value that is not stored is asked for. A key such as that of a cipher can have an example that applies as it is.
 function secretNote(field, step, fields) {
@@ -94,13 +94,19 @@ function secretNote(field, step, fields) {
     : value === undefined && field.value ? 'If you change it, you are asked for it whenever the saved recipe runs.'
     : 'If you fill it in, you are asked for it whenever the saved recipe runs. If you leave it empty, you are not asked.');
 }
-function recipeFieldEditors(item, step, index) {
+// The fields of a step that can be set, and what each holds now.
+function stepSettings(item, step) {
   const fields = item.fields || [], values = step.values || {}, entered = fromStep(fields, values);
   const receiver = stepTextField(step, fields), takesFiles = fields.some(field => field.type === 'files');
   return fields.filter(field => !['files', 'hidden'].includes(field.type) && (field !== receiver || takesFiles || keepsDefault(fields, field))).map(field => {
     // Text that the step can also receive is not filled in with the example of the tool, except where that is a setting.
     const receives = field === receiver && worksOnText(fields, receiver), optional = receives && takesFiles;
-    const current = Object.hasOwn(values, field.id) ? entered[field.id] : field.type === 'password' || optional ? '' : field.value;
+    return { field, receives, optional, current: Object.hasOwn(values, field.id) ? entered[field.id] : field.type === 'password' || optional ? '' : field.value };
+  });
+}
+function recipeFieldEditors(item, step, index) {
+  const fields = item.fields || [];
+  return stepSettings(item, step).map(({ field, receives, optional, current }) => {
     const key = `data-step-field="${index}:${esc(field.id)}"`;
     let control;
     if (field.type === 'checkbox') control = `<input type="checkbox" ${key} ${current ? 'checked' : ''}>`;
@@ -114,8 +120,8 @@ function recipeFieldEditors(item, step, index) {
     } else if (field.type === 'color') control = `<input type="color" ${key} value="${esc(current || '#000000')}">`;
     else if (isSecretValue(field, current) || !current && step.ask?.includes(field.id)) control = secretInput(field, key, current)
       + `<small class="muted" data-secret-note>${secretNote(field, step, fields)}</small>`;
-    else if (field.type === 'textarea') control = `<textarea ${key} ${OWN_DIRECTION} rows="3" spellcheck="false">${esc(current ?? '')}</textarea>`;
-    else control = `<input type="${esc(field.type)}" ${key} ${OWN_DIRECTION} value="${esc(current ?? '')}">`;
+    else if (field.type === 'textarea') control = `<textarea ${key} data-direction rows="3" spellcheck="false"></textarea>`;
+    else control = `<input type="${esc(field.type)}" ${key} data-direction value="${esc(current ?? '')}">`;
     // A color field looks as it does on the page of a tool.
     return `<label class="recipe-field${field.type === 'color' ? ' form-field' : ''}">${esc(field.label)}${control}${optional ? '<small class="muted">Leave this empty to use what the step receives.</small>' : receives ? '<small class="muted">Used when the step receives no text. If you change it, it is always used.</small>' : ''}</label>`;
   }).join('');
@@ -131,6 +137,26 @@ function recipeStepRows() {
     const editors = item ? `<details class="recipe-step-values" ${openSteps.has(step) ? 'open' : ''}><summary>Step values</summary><div class="recipe-step-fields">${recipeFieldEditors(item, step, index) || '<p class="muted">No extra values.</p>'}</div></details>` : '';
     return `<div class="recipe-step-row"><span class="recipe-step-num">${index + 1}</span><select data-step-tool="${index}" aria-label="Step ${index + 1} tool">${options}</select>${kindSelect}<span class="recipe-step-actions"><button type="button" class="text-button" data-step-move="-1" data-step="${index}" aria-label="Move step up">↑</button><button type="button" class="text-button" data-step-move="1" data-step="${index}" aria-label="Move step down">↓</button><button type="button" class="text-button" data-step-remove="${index}" aria-label="Remove step">×</button></span>${editors}</div>`;
   }).join('');
+}
+function drawSteps(box) {
+  box.innerHTML = recipeStepRows();
+  fillTexts(box);
+}
+// The step and the field that belong to a control in the list of steps.
+function stepFieldOf(control) {
+  const [, at, id] = control.dataset.stepField.match(/^(\d+):([^]*)$/), step = recipeDraft.steps[at], item = byID.get(step?.id);
+  return { step, item, field: item?.fields?.find(field => field.id === id) };
+}
+// Fills the text boxes of the page or of the steps, and gives every text field its direction.
+function fillTexts(root) {
+  for (const control of root.querySelectorAll('[data-direction]')) {
+    if (control.id === 'recipe-input') control.value = recipeInput.text;
+    else if (control.matches('textarea')) {
+      const { step, item, field } = stepFieldOf(control);
+      control.value = stepSettings(item, step).find(setting => setting.field === field).current ?? '';
+    }
+    setDirection(control);
+  }
 }
 export function recipesPage() {
   const customIds = new Set(ownRecipes().map(recipe => recipe.id)), open = openRecipe();
@@ -148,12 +174,12 @@ export function recipesPage() {
     <section class="section"><div class="section-head"><h2>Your recipes and presets</h2><p>Run uses the input below. Edit opens a recipe in the builder, or a copy if it is a built-in one.</p></div><div class="recipe-list">${rows}</div></section>
     <section class="section"><div class="section-head"><h2>Builder</h2><p>The main text or file input of each step is fed by the chain. Set the other values per step. Drafts save automatically.</p></div>
       <div id="recipe-open" role="status">${open ? `<p class="muted recipe-input-field">You are editing “${esc(open.title)}”. Save recipe changes it, Save as new leaves it as it is and adds another recipe.</p>` : ''}</div>
-      <label class="recipe-field recipe-name-field">Recipe name<input data-recipe-draft-name ${OWN_DIRECTION} value="${esc(recipeDraft.name || '')}" placeholder="My recipe"></label>
+      <label class="recipe-field recipe-name-field">Recipe name<input data-recipe-draft-name data-direction value="${esc(recipeDraft.name || '')}" placeholder="My recipe"></label>
       <div id="recipe-steps">${recipeStepRows()}</div>
       <div class="recipe-builder-actions recipe-row-actions"><button type="button" class="button secondary-button" data-recipe-add-step>+ Add step</button><button type="button" class="button secondary-button" data-recipe-save>Save recipe</button>${open ? '<button type="button" class="button secondary-button" data-recipe-save="new">Save as new</button>' : ''}<button type="button" class="button secondary-button" data-recipe-new>New recipe</button></div>
     </section>
     <section class="section"><div class="section-head"><h2>Input</h2><p>Paste text or pick files. Batch runs the recipe once per file and packs the results into a ZIP.</p></div>
-      <label class="recipe-field recipe-input-field">Text input<textarea id="recipe-input" ${OWN_DIRECTION} rows="5" placeholder="Paste text, JSON, a URL…">${esc(recipeInput.text)}</textarea></label>
+      <label class="recipe-field recipe-input-field">Text input<textarea id="recipe-input" data-direction rows="5" placeholder="Paste text, JSON, a URL…"></textarea></label>
       <div class="recipe-input-row"><label class="recipe-field">Files<input type="file" id="recipe-files" multiple></label><button type="button" class="button secondary-button" data-recipe-clear-files hidden>Remove files</button><label class="recipe-check"><input type="checkbox" id="recipe-batch" ${recipeInput.batch ? 'checked' : ''}> Batch: run per file, ZIP the results</label></div>
       <div class="selected-files" data-recipe-file-list style="max-width: 620px; margin: 10px 0"></div>
       <p class="muted" id="recipe-detect" role="status"></p>
@@ -181,6 +207,7 @@ export function withSecrets(recipe) {
     ${needed.map(({ index, field }, position) => `<label class="recipe-field">Step ${index + 1}, ${esc(byID.get(steps[index].id).name)}: ${esc(field.label)}${secretInput(field, `name="secret-${position}"`)}</label>`).join('')}
     <div class="create-actions"><button class="button primary-button" value="run">Run recipe</button><button class="button ghost-button" value="cancel" formnovalidate>Cancel</button></div></form>`;
   document.body.append(dialog);
+  dialog.addEventListener('input', ({ target }) => setDirection(target));
   return new Promise(resolve => {
     dialog.addEventListener('close', () => {
       needed.forEach(({ index, field }, position) => {
@@ -283,10 +310,11 @@ async function shownAsFile(output, name) {
   return blob ? [{ name: title + '.png', blob }] : [];
 }
 // A result as files, for the archive of a batch and for Download. A picture or document that is in no file becomes one, and
-// figures beside it are no file of their own, as in resultFiles(). A preview only illustrates the text or figures.
+// figures beside it are no file of their own, as in resultFiles(). A preview only illustrates the text or figures, and so does
+// the reduced picture of Image Dimensions.
 async function filesOfResult(output, name) {
   const files = await resultFiles(output, name);
-  if (files.length && (output.files?.some(file => file?.blob) || !output.html && !output.canvas && !output.chart)) return files;
+  if (files.length && (output.files?.some(file => file?.blob) || output.isReduced || !output.html && !output.canvas && !output.chart)) return files;
   const shown = await shownAsFile(output, name), hasText = output?.text != null || output?.table || output?.tree !== undefined;
   return shown.length && !hasText ? shown : [...shown, ...files];
 }
@@ -395,13 +423,15 @@ export function wireRecipesPage() {
   const stepsEl = root.querySelector('#recipe-steps');
   const detectEl = root.querySelector('#recipe-detect');
   const fileInput = root.querySelector('#recipe-files'), clearButton = root.querySelector('[data-recipe-clear-files]'), fileList = root.querySelector('[data-recipe-file-list]');
+  fillTexts(root);
   const persistDraft = () => { draftStored = save('recipe-draft', draftToStore()); };
-  const renderSteps = () => keepFocus(() => { stepsEl.innerHTML = recipeStepRows(); }, '[data-recipe-add-step]');
+  const renderSteps = () => keepFocus(() => drawSteps(stepsEl), '[data-recipe-add-step]');
   // Shows another recipe in the builder.
   const openInBuilder = draft => {
     recipeDraft = draft;
     const nameInput = root.querySelector('[data-recipe-draft-name]');
     nameInput.value = recipeDraft.name;
+    setDirection(nameInput);
     persistDraft(); renderSteps(); refreshRecipes();
     root.querySelector('#recipe-steps')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     nameInput.focus({ preventScroll: true });
@@ -425,7 +455,9 @@ export function wireRecipesPage() {
     const recipe = { ...kept, title, text: steps.map(step => byID.get(step.id).name).join(' → '), steps: steps.map(step => storedStep({ ...step, kind: step.kind || 'auto' }, byID.get(step.id).fields)) };
     if (!changePrefs({ recipes: before ? ownRecipes().map(other => other === before ? recipe : other) : [...ownRecipes(), recipe] })) return;
     recipeDraft = { ...recipeDraft, id: recipe.id, name: title };
-    root.querySelector('[data-recipe-draft-name]').value = title;
+    const nameInput = root.querySelector('[data-recipe-draft-name]');
+    nameInput.value = title;
+    setDirection(nameInput);
     persistDraft();
     toast(title === name ? `Recipe "${title}" ${before ? 'changed' : 'saved'}.` : `Another recipe has the name "${name}", so this one is saved as "${title}".`);
     refreshRecipes();
@@ -475,16 +507,16 @@ export function wireRecipesPage() {
   drawFiles();
   drawRecipeRun();
   function setStepValue(input) {
-    const [, at, fieldId] = input.dataset.stepField.match(/^(\d+):([^]*)$/), step = recipeDraft.steps[at], fields = byID.get(step?.id)?.fields || [];
-    const field = fields.find(candidate => candidate.id === fieldId);
+    const { step, item, field } = stepFieldOf(input);
     if (!field) return;
+    const { fields } = item;
     // Emptied text that the step can also receive counts as not set, and so does the default value of a setting.
     const unset = fields.some(other => other.type === 'files') ? '' : field.value;
-    if (input.value === unset && field === stepTextField(step, fields) && worksOnText(fields, field)) delete step.values[fieldId];
-    else step.values = { ...step.values, [fieldId]: field.type === 'checkbox' ? input.checked : field.type === 'number' ? (input.value === '' ? null : input.valueAsNumber) : input.value };
+    if (input.value === unset && field === stepTextField(step, fields) && worksOnText(fields, field)) delete step.values[field.id];
+    else step.values = { ...step.values, [field.id]: field.type === 'checkbox' ? input.checked : field.type === 'number' ? (input.value === '' ? null : input.valueAsNumber) : input.value };
     // A password that the user empties is not asked for any more, unless the tool needs it. Without its key, a cipher would
     // use the one of its example.
-    if (!input.value && !field.value && step.ask) step.ask = step.ask.filter(id => id !== fieldId);
+    if (!input.value && !field.value && step.ask) step.ask = step.ask.filter(id => id !== field.id);
     const note = input.parentElement.querySelector('[data-secret-note]');
     if (note) note.textContent = secretNote(field, step, fields);
     persistDraft();

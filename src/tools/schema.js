@@ -24,6 +24,7 @@ export const asSecret = entry => ({ ...entry, secret: true });
 //   notes    lines shown above the result, such as 'Showing 150 of 365 rows'
 //   secret   true when this one result holds login data, so it is not kept in Your Files
 //   skipped  input that could not be read, as [{ input: 'line 4: abc', reason: 'not a number' }]
+//   isReduced  true when the picture in `canvas` only illustrates the figures, so a download holds the figures without it
 // The option `secret: true` marks tools that make or show passwords, keys, recovery phrases or decrypted text.
 // Their results are never kept in Your Files.
 export const tool = (description, fields, run, options = {}) => ({ description, fields, run, ...options });

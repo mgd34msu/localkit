@@ -252,9 +252,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .stats dt { color: var(--muted); font-size: .78rem; }
 .stats dd { margin: 3px 0 0; font: 650 .95rem/1.45 var(--display); }
 .text-output, .diff-output, .tree { max-height: 510px; overflow: auto; padding: 11px; margin: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font: .85rem/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-/* Each line begins at the side of its script, as in the fields. Columns stay in their order. */
-.text-output, .diff-output { unicode-bidi: plaintext; }
-.text-output.columns { white-space: pre; overflow-wrap: normal; unicode-bidi: normal; }
+.text-output.columns { white-space: pre; overflow-wrap: normal; }
 .tree details > :not(summary) { margin-left: 1rem; }
 .tree summary { cursor: pointer; }
 .diff-output .added { color: var(--added); background: #15733b40; }

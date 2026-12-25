@@ -715,6 +715,72 @@ export const checks = [
     },
   },
   {
+    tool: 'flashcards',
+    name: 'a tab separates the sides of a card, so that formulas stay whole',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('flashcards');
+      const cards = async (deck) => {
+        await page.fill(widget + ' textarea', deck);
+        await page.keyboard.press('Tab');
+        const out = [];
+        for (let i = 0; i < deck.trim().split('\n').length; i++) {
+          const front = await page.textContent('.flashcard');
+          await page.click('.flashcard');
+          out.push([front, await page.textContent('.flashcard')]);
+          await page.click('[data-unknown]');
+        }
+        return out;
+      };
+      assert.deepEqual(await cards('E=mc^2\tmass and energy\nx = 2\ttwo\n'), [['E=mc^2', 'mass and energy'], ['x = 2', 'two']]);
+      assert.deepEqual(await cards('France = Paris\nJapan = Tokyo\t(since 1868)\na=b\tc'), [['France', 'Paris'], ['Japan', 'Tokyo\t(since 1868)'], ['a=b', 'c']]);
+    },
+  },
+  {
+    tool: 'webcam-recorder',
+    name: 'while a recording runs the line says so, also when the last one is finished then',
+    async run({ open }) {
+      const session = await open({ init: () => {
+        const { arrayBuffer } = Blob.prototype;
+        Blob.prototype.arrayBuffer = async function () { if (window.slow) await new Promise((done) => { window.release = done; }); return arrayBuffer.call(this); };
+      } });
+      const page = await session.openTool('webcam-recorder');
+      await page.click('[data-start]');
+      await says(page, /^Recording…$/);
+      await page.waitForFunction(() => document.querySelector('#tool-widget video').currentTime > 0.5);
+      await page.evaluate(() => { window.slow = true; });
+      await page.click('[data-stop]');
+      await says(page, /^Finishing the recording…$/);
+      await page.click('[data-start]');
+      await says(page, /^Recording…$/);
+      await page.evaluate(() => { window.slow = false; window.release(); });
+      await page.waitForSelector(widget + ' a[download]');
+      await pause(500);
+      assert.equal(await status(page), 'Recording…');
+      await page.click('[data-stop]');
+      await says(page, /^Ready to download\./);
+    },
+  },
+  {
+    tool: 'minesweeper',
+    name: 'the keys do what the help says',
+    async run({ open }) {
+      const session = await open(), page = await session.openTool('minesweeper');
+      assert.match(await page.locator(widget + ' .widget-panel > p').last().textContent(), /Enter or Space does what a click does, and F flags/);
+      const cell = (index) => page.locator(`${widget} [data-index="${index}"]`), label = async (index) => (await cell(index).getAttribute('aria-label')).split(', ').at(-1);
+      await cell(0).focus();
+      await page.keyboard.press('f');
+      assert.equal(await label(0), 'flagged');
+      await page.click('[data-flags]');
+      await cell(1).focus();
+      await page.keyboard.press('Enter');
+      assert.equal(await label(1), 'flagged');
+      await page.click('[data-flags]');
+      await cell(40).focus();
+      await page.keyboard.press('Enter');
+      assert.doesNotMatch(await label(40), /flagged|hidden/);
+    },
+  },
+  {
     tool: 'minesweeper',
     name: 'every game has all its mines, also with many flags before the first cell',
     async run({ open }) {

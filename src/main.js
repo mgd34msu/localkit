@@ -44,7 +44,7 @@ import { currentId, RETIRED } from './shared/retired.js';
 import { freshValues, currentValues, toast, resultURL, size, showNotice, groupHref, glyph, toolHref, currentRoute, heading, numberLimits, typesOf, shownType, revokeURLs, resultURLs, app, empty, keepFocus, updateChildren, refreshParts, holdsSecret, learnAll, fieldAccepts, numberProblem, explainFailure, learnTypes, copyText, drawing, isReplaced, offerReload } from './page-parts.js';
 import { router, canReceive, galleryPage, hydrateLibrary, dropCandidates, handedOver, recordGallery, createYourFiles, passedOn, recordLibraryFile, libraryAction, STUDIO_TAKES, detectKind } from './your-files.js';
 import { pinnedIn, markOutdated, createResultView, presentationControls, showProblem, showResult, showOutdated, resultAction, loadsUnasked } from './result-view.js';
-import { recipePanes, allPipelines, recipeStepsOf, createRecipesPage, closeRecipeResults, recipesPage, wireRecipesPage, recipeRun, withSecrets, explainStep, takeStoredDraft, recipeStep, draftErased, recipesRoot, refreshRecipes } from './recipes-page.js';
+import { recipePanes, allPipelines, allRecipes, recipeStepsOf, createRecipesPage, closeRecipeResults, recipesPage, wireRecipesPage, recipeRun, withSecrets, explainStep, takeStoredDraft, recipeStep, draftErased, recipesRoot, refreshRecipes } from './recipes-page.js';
 
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = withRemovedNotes(Object.assign({}, ...Object.values(modules).filter(Boolean)));
@@ -2400,7 +2400,7 @@ function videoPicture(video) {
   return imageBlob(canvas);
 }
 // Two recipes with the same name cannot be told apart in the lists.
-const newRecipeTitle = name => freeTitle(name, allPipelines().map(recipe => recipe.title));
+const newRecipeTitle = name => freeTitle(name, allRecipes().map(recipe => recipe.title));
 const otherTitle = (name, title) => `Another recipe has the name "${name}", so this one is saved as "${title}".`;
 app.addEventListener('click', async event => {
   const pathElement = event.target.closest('[data-path]');

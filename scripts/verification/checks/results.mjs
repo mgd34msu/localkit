@@ -814,6 +814,18 @@ export const checks = [
       }
       await session.runTool('text-diff', { before: 'שלום עולם.\nשורה', after: 'שלום לכולם.\nשורה' });
       assert.ok((await places('#result .diff-output', 'שורה', 0))[0] > .9);
+      // In Chromium the style makes a long line take seconds for every key, so other texts and very long lines do without it.
+      const style = () => page.locator('#result :is(.text-output, .diff-output)').first().evaluate((node) => getComputedStyle(node).unicodeBidi);
+      await session.runTool('text-diff', { before: 'one\ntwo', after: 'one\nthree' });
+      assert.notEqual(await style(), 'plaintext');
+      for (const input of ['plain words.', 'שלום ' + 'x'.repeat(150000)]) {
+        await session.runTool('trim-whitespace', { input });
+        assert.notEqual(await style(), 'plaintext', input.slice(0, 20));
+      }
+      // A result that is changed by hand gets it when it needs it.
+      await session.runTool('trim-whitespace', { input: 'plain words.' });
+      await page.locator('#result .text-output').fill('שלום עולם.\nplain words.');
+      await page.waitForFunction(() => getComputedStyle(document.querySelector('#result .text-output')).unicodeBidi === 'plaintext');
       // The columns of a drawn table keep their order.
       await session.runTool('ascii-table', { input: 'שם,עיר\nעדה,Paris\nLin,אוסלו' });
       const [name, city] = await places('#result .text-output', 'עדה', 0, 'עדה'.length + 3);

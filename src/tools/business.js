@@ -8,8 +8,8 @@ import { loadProblem } from '../shared/loading.js';
 // These parts load with the first run that uses them, because every page loads this file.
 let beginning, breather, expandTabs, lineHeight, pdfText, splitLines;
 const needPdfText = async () => { ({ beginning, breather, expandTabs, lineHeight, pdfText, splitLines } = await import('../shared/pdf-text.js')); };
-let addLinks, faceName, styledFace, styleOf, textStyles, withoutMarks;
-const needStyles = async () => { ({ addLinks, faceName, styledFace, styleOf, textStyles, withoutMarks } = await import('../shared/text-styles.js')); };
+let addLinks, faceName, linksNote, styledFace, styleOf, textStyles, withoutMarks;
+const needStyles = async () => { ({ addLinks, faceName, linksNote, styledFace, styleOf, textStyles, withoutMarks } = await import('../shared/text-styles.js')); };
 let embedPicture, pictureForPDF;
 const needPdfImage = async () => { ({ embedPicture, pictureForPDF } = await import('../shared/pdf-image.js')); };
 let numberWordLists, roman, wordLeftOut, wordMarker;
@@ -89,7 +89,7 @@ function watermarkPlaces([width, height], both) {
 // `warn` receives a sentence when something could not be printed as entered.
 export async function documentPDF(blocks, { paper = 'Letter', title = '', margin = 48, landscape = false, brand = null, styles, warn, signal } = {}) {
   await Promise.all([needPdfText(), needPdfImage(), styles && needStyles()]);
-  if (styles) styles.places = new Set(blocks.flatMap(({ ids = [] }) => ids));
+  styles?.connect(blocks);
   const lib = await import('pdf-lib'), { PDFDocument, rgb } = lib;
   const document = await PDFDocument.create();
   const breathe = breather(signal);
@@ -589,7 +589,7 @@ const wordLabel = item => [...item.childNodes].filter(node => !/^[OU]L$/.test(no
 // What the page itself does not show. Rules in stylesheets are not read.
 const isHidden = node => node.hasAttribute('hidden') && node.getAttribute('hidden').toLowerCase() !== 'until-found' || node.style?.display === 'none' || node.tagName === 'DIALOG' && !node.hasAttribute('open')
   || node.tagName === 'NOSCRIPT' || node.style?.visibility === 'collapse' && /^T(?:R|BODY|HEAD|FOOT)$/.test(node.tagName);
-const holdsMore = node => /\S/.test(node.textContent) || Boolean(node.querySelector('img'));
+const holdsMore = node => /\S/.test(node.textContent) || [...node.querySelectorAll('img')].some(picture => !isHidden(picture));
 // Elements with "visibility: hidden" keep their place, so a table keeps its columns and a list its numbers, but everything
 // in them goes, except for parts that are visible again. `left` counts them.
 function blankInvisible(body, left) {
@@ -692,8 +692,20 @@ const blocksText = blocks => blocks.map(block => block.type === 'image' ? null
   : ' '.repeat(Math.max(0, (block.depth || 0) - (block.marker ? 1 : 0)) * 2) + (block.marker ? block.marker + ' ' : '') + block.text).filter(text => text !== null).join('\n');
 // `spaces` keeps tabs and repeated spaces, which are visible in a Word document but not in a page.
 // `left` counts what the document does not get: pictures that are only linked, those of them without a description, hidden parts,
-// and links to other files. `styles` marks the formatting inside the paragraphs.
-const htmlBlocks = (markup, options) => blocksIn(blankInvisible(new DOMParser().parseFromString(markup, 'text/html').body, options.left), options, {});
+// and links to other files. Its `targets` are the links to places in the document. `styles` marks the formatting inside the paragraphs.
+const htmlBlocks = (markup, options) => blocksIn(blankInvisible(readPage(markup, options.left), options.left), options, {});
+// A page is read without scripts here. The text of a <noscript> element in its head then is the start of its body, so these
+// elements are taken out. Comments, scripts, styles and text boxes keep theirs.
+const NOSCRIPT = /<!--[^]*?(?:-->|$)|<(script|style|title|textarea)\b[^]*?(?:<\/\1\s*>|$)|<noscript\b[^>]*>([^]*?)(?:<\/noscript\s*>|$)/gi;
+function readPage(markup, left) {
+  const parse = text => new DOMParser().parseFromString(text, 'text/html'), page = parse(markup);
+  if (!page.head.querySelector('noscript')) return page.body;
+  return parse(markup.replace(NOSCRIPT, (part, name, inside) => {
+    if (inside === undefined) return part;
+    if (holdsMore(parse(inside).body)) left.hidden++;
+    return '';
+  })).body;
+}
 function blocksIn(root, options, look) {
   const { spaces = false, left, styles } = options, all = [];
   // Links find a block by the names that stand before or in it.
@@ -867,8 +879,8 @@ for (const [id, format, mime, about] of [
   tools[id] = tool(about, [...(office ? [] : [text('input', format)]), files(mime, false, 'Open ' + format + ' file'), paper, field('title', 'Document title (optional)'), ...brandFields], (office ? run => run : withFileText)(async ({ input, files, paper, title, headerText, logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
     await Promise.all([needWordLists(), needRender(), needStyles(), needPdfText(), ...(office ? [needZip()] : [])]);
     let blocks, note;
-    const file = files[0], left = { pictures: 0, nameless: 0, hidden: 0, links: 0 }, styles = textStyles();
-    const linksNote = () => left.links && `${left.links === 1 ? '1 link to another file is' : left.links + ' links to other files are'} ordinary text in the PDF.`;
+    const file = files[0], left = { pictures: 0, nameless: 0, hidden: 0, links: 0, targets: [] }, styles = textStyles();
+    const aboutLinks = () => { styles.connect(blocks); return linksNote({ links: left.links, lost: left.targets.filter(link => !styles.leads(link)).length }); };
     if (format === 'DOCX') {
       const { default: mammoth } = await import('mammoth/mammoth.browser.js');
       const { bytes, failed, lost } = await numberWordLists(requireFile(files, 'DOCX'));
@@ -880,7 +892,7 @@ for (const [id, format, mime, about] of [
           throw new Error(`"${file.name}" is not a Word document (.docx).`);
         });
       blocks = htmlBlocks(content.value, { spaces: true, left, styles });
-      note = ['The PDF has the text, lists, tables and pictures of the document. Complex Word layout may change.', wordLeftOut(lost), linksNote(),
+      note = ['The PDF has the text, lists, tables and pictures of the document. Complex Word layout may change.', wordLeftOut(lost), aboutLinks(),
         failed && 'The list numbers in this file could not be read, so every list is counted from 1.'].filter(Boolean).join(' ');
     } else if (format === 'PPTX') {
       const zip = await openZip(requireFile(files, 'PPTX'), { kind: 'a PowerPoint file (.pptx)' }), { TextWriter } = await import('@zip.js/zip.js'), damaged = [];
@@ -903,7 +915,7 @@ for (const [id, format, mime, about] of [
       const { pictures, nameless, hidden } = left, one = pictures === 1;
       note = [format === 'Markdown' && await frontmatterNote(input),
         format === 'HTML' && 'This export uses the document structure and supported embedded images. Stylesheets and scripts are excluded.',
-        pictures && `${one ? '1 picture is' : pictures + ' pictures are'} only linked and not part of the file. ${nameless === pictures ? `${one ? 'It has' : 'They have'} no description and ${one ? 'was' : 'were'} left out.` : `The PDF shows ${one ? 'its description' : 'their descriptions'} instead.${nameless ? ` ${nameless} without one ${nameless === 1 ? 'was' : 'were'} left out.` : ''}`}`, linksNote(),
+        pictures && `${one ? '1 picture is' : pictures + ' pictures are'} only linked and not part of the file. ${nameless === pictures ? `${one ? 'It has' : 'They have'} no description and ${one ? 'was' : 'were'} left out.` : `The PDF shows ${one ? 'its description' : 'their descriptions'} instead.${nameless ? ` ${nameless} without one ${nameless === 1 ? 'was' : 'were'} left out.` : ''}`}`, aboutLinks(),
         hidden && `${hidden === 1 ? '1 part' : hidden + ' parts'} that the page hides ${hidden === 1 ? 'was' : 'were'} left out.`].filter(Boolean).join(' ');
     }
     if (!blocks.length) throw new Error(left.hidden ? 'The page hides all of its text, so there is nothing to export.' : 'There was no readable content to export.');

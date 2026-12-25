@@ -557,6 +557,19 @@ export const checks = [
     await page.waitForFunction(() => /London/.test(document.querySelector('#tool-widget').textContent) || [...document.querySelectorAll('#tool-widget input, #tool-widget textarea')].some((node) => /London/.test(node.value)));
     assert.equal(await toolOf(page), 'data-suite');
   }),
+  check('text-suite', 'Studios take a file without an ending by its content', async (session) => {
+    const { page } = session, drawing = '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><rect width="60" height="40" fill="#ff0000"/></svg>';
+    const has = (text) => page.waitForFunction((wanted) => document.querySelector('#tool-widget').textContent.includes(wanted) || [...document.querySelectorAll('#tool-widget input, #tool-widget textarea')].some((node) => node.value.includes(wanted)), text)
+      .catch(() => assert.fail(`"${text}" is not in the Studio`));
+    for (const [tool, name, content, text] of [['text-suite', 'Makefile', 'all: build\n\techo done\n', 'echo done'], ['data-suite', 'people', 'name,city\nAda,London\n', 'London'], ['vector-suite', 'logo', drawing, 'logo'], ['pdf-suite', 'scan', pdfOf('x'), 'scan']]) {
+      await session.openTool(tool);
+      await dropOn(page, '#tool-widget', name, content);
+      await has(text);
+      assert.doesNotMatch(await page.evaluate(() => document.querySelector('#notice')?.textContent || ''), /cannot open/, tool);
+    }
+    await dropOn(page, '#tool-widget', 'notes', 'only text');
+    await says(page, /PDF Studio cannot open notes/);
+  }),
 
   // ---- Picture tools ----
   check('exif-date-renamer', 'the capture date of WebP files is found', async (session) => {

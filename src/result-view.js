@@ -9,6 +9,7 @@ import { diffTextLines } from './shared/diff.js';
 import { esc } from './shared/studio.js';
 import { anyDate, dateText, resultText, resultNotes, standsInColumns } from './shared/results.js';
 import { loadProblem } from './shared/loading.js';
+import { showDirection } from './shared/direction.js';
 import { revokeURLs, resultURL, size, toast, copyText } from './page-parts.js';
 import { passedOn, toolsForText, toolsForFiles } from './your-files.js';
 
@@ -133,7 +134,13 @@ function updateResultButtons(pane) {
   const panel = pane.root.querySelector('#send-to-panel');
   if (panel) { panel.hidden = true; panel.innerHTML = ''; }
 }
-const textClass = text => standsInColumns(String(text)) ? 'text-output columns' : 'text-output';
+// Puts a text into its box. Columns stay in their order, other lines begin on the side where their letters belong.
+function showText(box, text) {
+  const inColumns = standsInColumns(text);
+  box.className = inColumns ? 'text-output columns' : 'text-output';
+  showDirection(box, inColumns ? '' : text);
+  box.textContent = text;
+}
 // A message as markup. The lines that show the place of a mistake with a ^ below it need letters of equal width.
 export function messageMarkup(message) {
   const lines = String(message).split('\n'), mark = lines.findIndex((line, i) => i && /^[\s\d|│╵:>-]*\^/.test(line));
@@ -153,8 +160,7 @@ export function showProblem(pane, message, urgent, look = 'error', printed = '')
   pane.result.innerHTML = `<p class="${look}" ${urgent ? 'role="alert"' : ''}>${messageMarkup(message)}</p>`;
   if (printed) {
     const text = document.createElement('pre');
-    text.className = textClass(printed);
-    text.textContent = printed;
+    showText(text, printed);
     pane.result.prepend(text);
   }
   showOutdated(pane);
@@ -204,6 +210,7 @@ function followEdits(pane, box, original) {
     let edited = box.innerText;
     // Browsers keep a last line break only to give the caret a place.
     if (box.lastChild?.nodeName === 'BR' && edited.endsWith('\n')) edited = edited.slice(0, -1);
+    if (!box.matches('.columns')) showDirection(box, edited);
     const links = pane.result.querySelectorAll('.download-list a.download-link');
     pane.output = { ...original, text: edited, ...(files.length ? { files: files.map((file, i) => {
       if (!sameText.has(file)) return file;
@@ -247,7 +254,7 @@ export function showResult(pane, value) {
   }
   if (result.tree !== undefined) pieces.push('<div class="tree" data-result-tree></div>');
   if (result.diff) pieces.push(`<pre class="diff-output">${result.diff.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre>`);
-  if (result.text != null) pieces.push(`<pre class="${textClass(result.text)}" role="textbox" aria-multiline="true" contenteditable="true" spellcheck="false" aria-label="Result text. You can edit this copy before copying or downloading.">${esc(result.text)}</pre>`);
+  if (result.text != null) pieces.push('<pre class="text-output" role="textbox" aria-multiline="true" contenteditable="true" spellcheck="false" aria-label="Result text. You can edit this copy before copying or downloading."></pre>');
   if (result.files?.length) pieces.push(`<div class="download-list">${result.files.map((file, index) => {
     const url = resultURL(file.blob, pane.urls);
     const filename = esc(file.name);
@@ -268,8 +275,9 @@ export function showResult(pane, value) {
     node.innerHTML = pieces.join('') || '<p class="result-note">No output.</p>';
     if (live) node.querySelector('[data-live]').replaceWith(live);
   }
-  const textNode = node.querySelector('.text-output');
-  if (textNode) textNode.textContent = String(result.text);
+  const textNode = node.querySelector(':scope > .text-output'), diffNode = node.querySelector(':scope > .diff-output');
+  if (textNode) showText(textNode, String(result.text));
+  if (diffNode) showDirection(diffNode, diffNode.textContent);
   if (result.canvas) node.querySelector('.canvas-output').append(result.canvas);
   if (result.table) enhanceTable(node.querySelector('[data-result-table] table'), result.table);
   else if (result.html && node.querySelector('.shown-document table')) enhanceTable(node.querySelector('.shown-document table'));
@@ -280,13 +288,12 @@ export function showResult(pane, value) {
   result.follow?.(text => {
     if (pane.output !== result) return;
     result.text = text;
-    let shown = node.querySelector('.text-output');
+    let shown = node.querySelector(':scope > .text-output');
     if (!shown) {
       shown = document.createElement('pre');
       live.after(shown);
     }
-    shown.className = textClass(text);
-    shown.textContent = text;
+    showText(shown, text);
     updateResultButtons(pane);
   });
   showOutdated(pane);
@@ -298,7 +305,10 @@ export function showResult(pane, value) {
     diffTextLines(pinned.text, copyable, { timeout: 2000 }).then(parts => {
       if (!host?.isConnected) return;
       if (!parts) host.innerHTML = '<p class="result-note">This result differs too much from the pinned one to list the changes.</p>';
-      else host.innerHTML = `<details><summary>Changes since pinned ${esc(pinned.tool)} run</summary><pre class="diff-output">${parts.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre></details>`;
+      else {
+        host.innerHTML = `<details><summary>Changes since pinned ${esc(pinned.tool)} run</summary><pre class="diff-output">${parts.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre></details>`;
+        showDirection(host.querySelector('pre'), copyable);
+      }
     }).catch(error => {
       const problem = loadProblem(error);
       if (problem && host?.isConnected) host.innerHTML = `<p class="result-note">The changes since the pinned result are not listed. ${esc(problem)}</p>`;

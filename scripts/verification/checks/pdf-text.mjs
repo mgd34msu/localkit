@@ -643,12 +643,34 @@ export const checks = [
     async run({ open }) {
       const session = await open(), { PDFDocument } = await import('pdf-lib');
       const input = '<p>Go to the <a href="#end">end</a></p><p>Go <a href="#nowhere">nowhere</a></p><p>Text</p><a id="end"></a>';
-      const { files: [{ bytes }], error } = await session.runTool('html-to-pdf', { input });
+      const { files: [{ bytes }], error, content } = await session.runTool('html-to-pdf', { input });
       assert.equal(error, undefined);
+      assert.match(content, / 1 link leads to a place that was not found in the document and is ordinary text in the PDF\./);
       const [page] = (await PDFDocument.load(bytes)).getPages();
       assert.equal(page.node.Annots()?.size(), 1, 'the number of links');
       const words = wordsOf(bytes), isBlue = ({ top, bottom }) => painted(bytes, (red, green, blue, y) => y >= top && y <= bottom && blue > red + 40, 4).count > 0;
       assert.deepEqual(['end', 'nowhere'].map((name) => isBlue(words.find(({ word }) => word === name))), [true, false]);
+      // #top is the beginning of the page. In Markdown the headings are the places.
+      const linked = async (tool, text) => {
+        const { files: [file], content: said } = await session.runTool(tool, { input: text });
+        return [(await PDFDocument.load(file.bytes)).getPages().map((sheet) => sheet.node.Annots()?.size() || 0), /(\d+) links? leads? to/.exec(said)?.[1] || ''];
+      };
+      assert.deepEqual(await linked('html-to-pdf', '<p>Text</p><table><tr><td><a href="#Top">Back to top</a></td></tr></table>'), [[1], '']);
+      assert.deepEqual(await linked('markdown-to-pdf', '# One two\n\n[one](#one-two) [two](#two) [three](#three) [top](#top)'), [[2], '2']);
+    },
+  },
+  {
+    tool: 'html-to-pdf',
+    name: 'the text for browsers without scripts is left out, also from the head of a page',
+    async run({ open }) {
+      const session = await open(), note = 'Please turn on JavaScript.';
+      const convert = async (input) => { const { files: [{ bytes }], content } = await session.runTool('html-to-pdf', { input }); return [poppler('pdftotext', [], bytes).toString().replace(/\s+1\s*$/, ''), /(\d+) parts? that the page hides/.exec(content)?.[1] || '']; };
+      const page = (head, body = '<p>Text</p>') => `<!doctype html><html><head><title>Shop</title>${head}</head><body>${body}</body></html>`;
+      assert.deepEqual(await convert(page(`<noscript>${note}</noscript>`)), ['Text', '1']);
+      assert.deepEqual(await convert(page('', `<noscript>${note}</noscript><p>Text</p>`)), ['Text', '1']);
+      assert.deepEqual(await convert(`<noscript><p>${note}</p></noscript><p>Text</p>`), ['Text', '1']);
+      // Pictures of a counter, which nobody sees, are no part of the page, and words about the element stay.
+      assert.deepEqual(await convert(page('<noscript><img src="https://example.com/a.gif" style="display:none"></noscript><script>const text = "<noscript>";</script>', '<p>&lt;noscript&gt; is an element.</p>')), ['<noscript> is an element.', '']);
     },
   },
   {

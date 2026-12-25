@@ -191,8 +191,8 @@ export function mountPdfStudio(host) {
           <button type="button" class="button secondary-button" data-apply-meta>Apply metadata</button>
         </div>
         <div class="editor-group"><strong>Document</strong>
-          <label>Open PDF <input type="file" accept="application/pdf" data-open></label>
-          <label>Merge another PDF <input type="file" accept="application/pdf" data-merge-file></label>
+          <label>Open PDF <input type="file" accept="application/pdf,.pdf" data-open></label>
+          <label>Merge another PDF <input type="file" accept="application/pdf,.pdf" data-merge-file></label>
           <label>Export filename <input type="text" data-export-name value="edited-document.pdf"></label>
           <div class="widget-controls">
             <button type="button" class="button secondary-button" data-add-blank2>Add blank page</button>

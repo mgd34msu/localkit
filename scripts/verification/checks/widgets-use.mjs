@@ -66,6 +66,25 @@ export const checks = [
     },
   },
   {
+    tool: 'timer',
+    name: 'a timer that is started again right after its end goes on in another page',
+    async run({ open }) {
+      const session = await open({ init: noteTones }), page = await session.openTool('timer');
+      await page.fill(widget + ' input', '0.03');
+      await page.click('[data-start]');
+      await goTo(page, '#/tool/word-counter');
+      await says(page, /^Countdown Timer: time’s up\.$/, '#notice');
+      await goTo(page, '#/tool/timer');
+      await page.fill(widget + ' input', '5');
+      await page.click('[data-start]');
+      await goTo(page, '#/tool/word-counter');
+      await new Promise((done) => setTimeout(done, 3500));
+      await goTo(page, '#/tool/timer');
+      const face = () => page.textContent('.clock-face'), first = await face();
+      await page.waitForFunction((text) => document.querySelector('.clock-face').textContent !== text, first, { timeout: 5000 }).catch(() => assert.fail(`the timer stands still at ${first}`));
+    },
+  },
+  {
     tool: 'pomodoro-timer',
     name: 'each timer, the stopwatch and the interval timer are found again as they were left, and a reload asks first',
     async run({ open }) {

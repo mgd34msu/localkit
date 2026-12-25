@@ -708,7 +708,8 @@ for (const [id, about] of Object.entries({
       const [width, height] = [image.width, image.height].map(side => Math.max(1, Math.round(side * scale)));
       const canvas = resize(image, { width, height, keep: false });
       const { metadata, note } = id.includes('metadata') || id.includes('exif') ? await readImageMetadata(file) : {};
-      return { canvas, stats: { Width: image.width, Height: image.height, 'Aspect ratio': (image.width / image.height).toFixed(3), Bytes: file.size, Type: file.type || 'Unknown' }, ...(metadata ? { tree: metadata } : {}), ...(note ? { note } : {}) };
+      // The figures are the result, and the picture is only a smaller view of a file that the user has.
+      return { canvas, isReduced: true, stats: { Width: image.width, Height: image.height, 'Aspect ratio': (image.width / image.height).toFixed(3), Bytes: file.size, Type: file.type || 'Unknown' }, ...(metadata ? { tree: metadata } : {}), ...(note ? { note } : {}) };
     } finally { image.close?.(); }
   }, { live: id === 'image-viewer' });
 }

@@ -12,6 +12,7 @@ import { applyEdit, continueList, createLineIndex, createTextHistory, findMatche
 import { createTextCounter, outline } from './shared/text-statistics.js';
 import { characters, fileName, READING_RATE, readingMinutes, sentenceCase, slug, titleCase, words } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
+import { showDirection } from './shared/direction.js';
 // Text Studio: a writing workbench in the house editor chrome. Line-numbered
 // editor with live statistics and a heading outline, Markdown preview, line
 // diff, find and replace with case and whole-word options, case and line
@@ -810,6 +811,7 @@ export function mountTextStudio(host) {
       const sign = l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' ';
       return `<span class="diff-line diff-${l.kind}">${sign} ${esc(l.text)}</span>`;
     }).join('');
+    showDirection(outBox, out.map(l => l.text).join('\n'));
     say(`Diff: ${added} added, ${removed} removed (- is the other version, + is the editor).`);
   });
   const matches = () => findMatches(editor.value, $('[data-find]').value, { caseSensitive: $('[data-find-case]').checked, word: $('[data-find-word]').checked });
@@ -937,10 +939,12 @@ export function mountTextStudio(host) {
   };
   const runExtract = kind => {
     const found = [...new Set(extractors[kind](editor.value))];
-    $('[data-extract-out]').textContent = found.length ? found.join('\n') : 'Nothing found.';
+    const outBox = $('[data-extract-out]'), text = found.join('\n') || 'Nothing found.';
+    outBox.textContent = text;
+    showDirection(outBox, text);
     say(count(found.length, 'result') + '.');
     // The list stands far below the text and the menus, also in a wide window.
-    const panel = openPanel($('[data-extract-out]')), { top } = panel.getBoundingClientRect();
+    const panel = openPanel(outBox), { top } = panel.getBoundingClientRect();
     if (top < 0 || top > innerHeight - 160) panel.scrollIntoView({ block: 'nearest' });
   };
   host.querySelectorAll('[data-extract]').forEach(btn => btn.addEventListener('click', () => runExtract(btn.dataset.extract)));
