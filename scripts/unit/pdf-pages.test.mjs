@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { PDFDocument, PDFName, StandardFonts, degrees } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -8,6 +9,7 @@ import {
 import {
   answersKept, answersPdf, answersShown, formattedPdf, formattedShown, manualPdf, metadataPdf, oddActionsPdf, pdfFile, scriptsPdf, viewKinds, viewsPdf, wholePdf,
 } from '../verification/pdf-samples.mjs';
+import { files as fontFiles } from '../../src/shared/pdf-text.js';
 import { readPdf } from '../verification/pdf-read.mjs';
 
 const load = (bytes) => PDFDocument.load(bytes, { updateMetadata: false });
@@ -337,14 +339,18 @@ test('LK-128 a tick is drawn even if the file has no drawing for it', async () =
   assert.equal((await drawFormValues(document, [0])).ticked, 0);
 });
 
-test('LK-128 values with letters that cannot be drawn are counted, and an older drawing stays', async () => {
-  const field = (n, look) => `<< /Type /Annot /Subtype /Widget /FT /Tx /T (F${n}) /V <FEFF0141007500630061> /Rect [10 ${n * 10} 90 ${n * 10 + 9}] /P 3 0 R ${look} >>`;
+test('LK-128 values that cannot be drawn are counted, and an older drawing stays', async (t) => {
+  // The border colour counts to 255 instead of 1, which pdf-lib refuses to draw.
+  const field = (n, look) => `<< /Type /Annot /Subtype /Widget /FT /Tx /T (F${n}) /V (Luca) /MK << /BC [255 0 0] >> /Rect [10 ${n * 10} 90 ${n * 10 + 9}] /P 3 0 R ${look} >>`;
   const make = () => load(pdfFile({
     1: '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R] /NeedAppearances true >> >>', 2: '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
     3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [5 0 R 6 0 R 7 0 R] >>', 4: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     5: field(5, '/AP << /N 8 0 R >>'), 6: field(6, ''), 7: field(7, '/AP << /N 9 0 R >>'), 8: ['<< /Subtype /Form /BBox [0 0 80 9] >>', '/Tx BMC EMC'],
     9: ['<< /Subtype /Form /BBox [0 0 80 9] /Resources << /Font << /F 4 0 R >> >> >>', 'BT /F 8 Tf (EARLIER) Tj ET'],
   }));
+  // Without the server that has the fonts nobody knows yet whether a value can be drawn, so there is no file with a gap.
+  await assert.rejects(make().then(flattenForm), /^Error: A font for this PDF could not be loaded\. Check that the LocalKit server is running/);
+  t.mock.method(fontFiles.regular, 'latin', async () => ({ default: 'data:;base64,' + readFileSync(new URL('../../node_modules/@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff', import.meta.url), 'base64') }));
   const flat = await make();
   for (const [document, report] of [[flat, await flattenForm(flat)], Object.values(await placed(await make(), 1))]) {
     assert.deepEqual([report.lost, report.older], [2, 1]);

@@ -175,7 +175,7 @@ export const checks = [
     for (const [button, start] of [['export', 'Export failed: '], ['extract', 'Export failed: '], ['split', 'Split failed: ']]) {
       await app.click(`[data-${button}]`);
       await app.until(/failed/);
-      assert.equal(await statusOf(page), start + 'A font for this PDF could not be loaded. Check the connection to the LocalKit server and try again.');
+      assert.equal(await statusOf(page), start + 'A font for this PDF could not be loaded. Check that the LocalKit server is running and that this device reaches it, then try again.');
     }
     await page.unroute('**/standard_fonts/**');
     assert.match(line(await app.exported()), /Foot/);

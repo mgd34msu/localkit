@@ -1,7 +1,7 @@
-import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, readBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, lines, asSecret, usedWith, freshField } from './schema.js';
+import { text, field, number, files, choice, toggle, tool, asHex, fromBase64, readBase64, fromHex, toBase64, base64url, bytesOf, requireFile, download, decoder, utf8, pretty, randomInt, randomText, lines, asSecret, usedWith, freshField } from './schema.js';
 import { packageFiles } from './files.js';
 import { parseJSON, stringifyJSON } from '../shared/numbers.js';
-import { isMissingPart } from '../shared/loading.js';
+import { isMissingPart, loadProblem, workerProblem } from '../shared/loading.js';
 import { aesDecrypt, aesEncrypt, aesUnwrapKey, aesWrapKey, requireWebCrypto } from '../shared/crypto.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
@@ -28,12 +28,7 @@ tools['password-generator'] = tool('Generate strong random passwords using the s
   const enabled = Object.entries(alphabetSets).filter(([id]) => sets[id]).map(([, alphabet]) => ambiguous ? alphabet.replace(/[0O1lI]/g, '') : alphabet);
   if (!enabled.length || length < enabled.length) throw new Error('Enable at least one character class and choose enough characters.');
   const alphabet = enabled.join('');
-  const output = Array.from({ length: count }, () => {
-    let value;
-    do { value = gen(alphabet, length); } while (!enabled.every(set => [...value].some(char => set.includes(char))));
-    return value;
-  });
-  return { stats: { Characters: length, 'Alphabet size': alphabet.length }, text: output.join('\n') };
+  return { stats: { Characters: length, 'Alphabet size': alphabet.length }, text: Array.from({ length: count }, () => randomText(enabled, length)).join('\n') };
 }, { secret: true, action: 'Generate passwords' });
 tools['passphrase-generator'] = tool('Generate a passphrase from randomly selected words.', [number('count', 'Words', 7, { min: 3, max: 30 }), field('separator', 'Separator', '-')], async ({ count, separator }) => {
   const { wordlist } = await import('@scure/bip39/wordlists/english.js');
@@ -152,7 +147,8 @@ const notLocked = 'This input does not have the LocalKit encryption format.';
 async function unlock(payload, secret) {
   const offset = signature.length;
   if (payload.length < offset + 44 || signature.some((byte, i) => payload[i] !== byte)) throw new Error(notLocked);
-  try { return (await makeCipher(secret, payload.slice(offset, offset + 16), payload.slice(offset + 16, offset + 28))).decrypt(payload.slice(offset + 28)); }
+  const cipher = await makeCipher(secret, payload.slice(offset, offset + 16), payload.slice(offset + 16, offset + 28));
+  try { return cipher.decrypt(payload.slice(offset + 28)); }
   catch { throw new Error('The passphrase is incorrect or the encrypted data was changed.'); }
 }
 for (const id of ['encrypt-text', 'decrypt-text', 'encrypt-file', 'decrypt-file']) {
@@ -217,7 +213,7 @@ async function rsa(bits, signal, progress) {
     }
     if (signal?.aborted) { abort(); return; }
     signal?.addEventListener('abort', abort, { once: true });
-    worker.onerror = () => finish(new Error('The key generation worker could not start.'));
+    worker.onerror = event => finish(workerProblem(event, 'The part that makes RSA keys'));
     worker.onmessage = ({ data }) => finish(data.error && new Error(data.error), data.output);
     worker.postMessage(bits);
   });
@@ -670,7 +666,7 @@ tools['gps-map-plot'] = tool('Plot GPS coordinates from photos on a static offli
   const points = [], unread = [];
   for (const [index, file] of items.entries()) {
     progress?.(`Reading photo ${index + 1} of ${items.length}…`);
-    const { metadata, note } = await readImageMetadata(file).catch(() => ({ note: 'could not be read' }));
+    const { metadata, note } = await readImageMetadata(file).catch(error => { if (loadProblem(error)) throw error; return { note: 'could not be read' }; });
     const lat = decimal(metadata?.latitude, metadata?.GPSLatitude), lon = decimal(metadata?.longitude, metadata?.GPSLongitude);
     if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) points.push({ name: file.name, lat: Number(lat.toFixed(6)), lon: Number(lon.toFixed(6)) });
     else if (/(?:could not|cannot) be read/.test(note || '')) unread.push(file.name);
@@ -854,7 +850,7 @@ tools['password-strength'] = tool('Estimate password entropy, crack time, and we
   if (textsOf('date').length) issues.push('Contains a date — dates are guessed early.');
   if (shortened) issues.push('Only the first 256 characters were analysed.');
   if (value.length < 12) issues.push('Under 12 characters — length is the strongest lever.');
-  if (!/[^A-Za-z0-9]/.test(value)) issues.push('No symbols; adding some enlarges the alphabet.');
+  if (!/[^\p{L}\p{M}\p{N}]/u.test(value)) issues.push('No symbols; adding some enlarges the alphabet.');
   const guesses = Math.pow(2, Math.max(0, entropy - 1));
   const fmtDuration = seconds => {
     if (!Number.isFinite(seconds)) return 'forever';

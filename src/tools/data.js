@@ -5,6 +5,7 @@ import { withFileText } from '../shared/decode.js';
 import { evenLineEnds } from '../shared/delimited.js';
 import { uniqueNames } from '../shared/file-names.js';
 import { fileName, isKeyword, words } from '../shared/words.js';
+import { workerProblem } from '../shared/loading.js';
 import { sortedIndexes } from '../shared/tables.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
@@ -139,7 +140,7 @@ function pathWorker(request, signal, onProgress) {
       wait(4000);
       if (data.done) onProgress?.(data.done);
     };
-    worker.onerror = () => finish(new Error('The JSONPath worker could not start.'));
+    worker.onerror = event => finish(workerProblem(event, 'The part that reads JSONPath'));
     worker.postMessage(request);
     wait(60000);
   });

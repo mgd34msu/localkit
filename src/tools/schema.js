@@ -87,6 +87,15 @@ export function randomInt(max) {
   do { crypto.getRandomValues(number); } while (number[0] >= limit);
   return number[0] % max;
 }
+// Text of `length` characters from all `sets` together, with at least one from each. All such texts are equally likely.
+export function randomText(sets, length) {
+  if (length < sets.length) throw new Error('The text is too short to hold a character of every kind.');
+  const all = sets.join('');
+  for (;;) {
+    const made = Array.from({ length }, () => all[randomInt(all.length)]);
+    if (sets.every(set => made.some(char => set.includes(char)))) return made.join('');
+  }
+}
 // { long: true } gives whole numbers above 2^53 as BigInt instead of rounding them.
 export function parseList(value, { long = false } = {}) {
   const entries = value.trim().split(/[\s,;]+/).filter(Boolean).map(entry => long && /^[+-]?\d+$/.test(entry) ? exactNumber(entry) : Number(entry));

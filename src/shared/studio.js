@@ -38,8 +38,10 @@ export async function copyText(value) {
   return copied;
 }
 
-// Copies text and says how it went: `say` gets `done` or the failure message.
-export async function copyAndSay(value, say, done = 'Copied.') {
+// Copies text and says how it went: `say` gets `done` or the failure message, or `nothing` when there is no text. Then the
+// clipboard keeps what it has.
+export async function copyAndSay(value, say, done = 'Copied.', nothing = 'There is nothing to copy yet.') {
+  if (String(value ?? '') === '') { say(nothing); return false; }
   const copied = await copyText(value);
   say(copied ? done : COPY_FAILED);
   return copied;

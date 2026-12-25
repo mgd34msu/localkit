@@ -1,5 +1,6 @@
 // Requests to addresses outside LocalKit. The page policy lets the page itself contact only its own
 // server, so these run in the worker public/lan-request.js, which the server sends with its own policy.
+import { workerProblem } from './loading.js';
 
 // The version keeps a copy that an older service worker stored from answering.
 const WORKER = '/lan-request.js?v=2';
@@ -15,7 +16,7 @@ function ask(jobs, seconds, { signal, onAnswer } = {}) {
       if (error) reject(error); else resolve(answers);
     };
     const cancel = () => end(new DOMException('The request was cancelled.', 'AbortError'));
-    worker.onerror = () => end(new Error('The request worker could not start. Reload the page and try again.'));
+    worker.onerror = event => end(workerProblem(event, 'The part that sends requests'));
     worker.onmessage = ({ data }) => { answers[data.id] = data; onAnswer?.(data); if (!--open) end(); };
     signal?.addEventListener('abort', cancel, { once: true });
     if (signal?.aborted) cancel();

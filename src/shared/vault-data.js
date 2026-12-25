@@ -50,22 +50,26 @@ function mergeItem(before = {}, theirs, mine, undoing) {
 function mergeList(before, theirs, mine, undoing) {
   if (sameState(before, theirs)) return mine;
   if (sameState(before, mine)) return theirs;
-  const find = (list, id) => list.find(item => item.id === id);
-  const result = [];
+  const byId = list => new Map(list.map(item => [item.id, item]));
+  const olds = byId(before), others = byId(theirs), owns = byId(mine), kept = [];
   for (const item of theirs) {
-    const old = find(before, item.id), own = find(mine, item.id);
-    if (own) result.push(mergeItem(old, item, own, undoing));
+    const old = olds.get(item.id), own = owns.get(item.id);
+    if (own) kept.push(mergeItem(old, item, own, undoing));
     // Deleted here. It stays when the other tab has changed it.
-    else if (!old || !sameState(old, item)) result.push(item);
+    else if (!old || !sameState(old, item)) kept.push(item);
   }
-  mine.forEach((item, index) => {
-    if (find(theirs, item.id)) return;
+  // The own items stand behind the one that they follow here: its id -> [items], or null for the start.
+  const added = new Map();
+  let front = null;
+  for (const item of mine) {
+    if (others.has(item.id)) { front = item.id; continue; }
     // Deleted in the other tab. It stays when it was changed here.
-    const old = find(before, item.id);
-    if (old && sameState(old, item)) return;
-    const front = mine.slice(0, index).findLast(other => find(result, other.id));
-    result.splice(front ? result.findIndex(other => other.id === front.id) + 1 : 0, 0, item);
-  });
+    const old = olds.get(item.id);
+    if (old && sameState(old, item)) continue;
+    if (added.has(front)) added.get(front).push(item); else added.set(front, [item]);
+  }
+  const result = [...added.get(null) || []];
+  for (const item of kept) result.push(item, ...added.get(item.id) || []);
   return result;
 }
 // Joins the changes that two tabs have made to `before`. Nothing gets lost: an entry that one tab has changed and the other

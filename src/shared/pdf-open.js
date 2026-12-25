@@ -10,7 +10,7 @@
 // `unreadable: true`, and `foreign: true` if only the program that protected the file can open it. The others, such as a
 // part of LocalKit that could not be loaded, say nothing about it.
 import { holdsPdf } from './file-routing.js';
-import { cannotLoad } from './loading.js';
+import { workerProblem } from './loading.js';
 import { encryptionOf, openPdf } from './pdf-pages.js';
 
 const nameOf = file => file?.name || 'This PDF';
@@ -49,7 +49,7 @@ export async function runQpdf(file, args, { signal, output = true, unlock } = {}
     }
     if (signal?.aborted) { cancel(); return; }
     signal?.addEventListener('abort', cancel, { once: true });
-    const missing = () => finish(new Error(cannotLoad('The PDF engine')));
+    const missing = () => finish(workerProblem({}, 'The PDF engine'));
     worker.onmessage = ({ data: { error, started, ...result } }) => {
       if (error && !started) missing();
       else if (error) finish(fileError(`The PDF engine stopped, perhaps because the file is too large for it: ${error}`));

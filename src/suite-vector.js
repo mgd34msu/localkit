@@ -4,6 +4,7 @@ import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
 import { idsOf, limitedCSS, removedNote, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
+import { loadProblem } from './shared/loading.js';
 import { readDrawing, readKept } from './shared/svg-drawing.js';
 import { ellipsePoints, handlesOf, IDENTITY, mappedBox, mappedPoints, movedPoint, pathBox, pathText, pointOn, rectPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
 // Vector Studio: an SVG editor with a real element model, in the house
@@ -307,10 +308,10 @@ export function mountVectorStudio(host) {
       if (state.name) $('[data-export-name]').value = state.name;
       elSeq = elements.reduce((max, el) => Math.max(max, Number(el.id) || 0), elSeq);
       history.reset();
-      const own = reading = waiting ? readOld().then(() => {
+      const own = reading = waiting ? readOld().then(() => '', error => ` ${count(waiting, 'turned shape is', 'turned shapes are')} not shown. ${loadProblem(error) || error.message}`).then(problem => {
         if (reading === own) reading = null;
         if ($('[data-still-reading]')) renderProps();
-        if (status.textContent === saidFirst) say(said);
+        if (status.textContent === saidFirst) say(said + problem);
       }) : null;
       renderElements();
       renderProps();

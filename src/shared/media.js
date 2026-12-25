@@ -1,6 +1,7 @@
 // Media engine (FFmpeg) for the audio and video tools, the trim widgets and the Studios:
 // running a job, reading a file's tracks, encoder settings per format and checking the result.
 import { bytesOf, requireFile } from '../tools/schema.js';
+import { loadProblem } from './loading.js';
 
 const limit = 512 * 1024 ** 2;
 export const extension = file => file.name.split('.').at(-1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'bin';
@@ -393,5 +394,5 @@ export async function playableDuration(media, wait = 10000) {
   try {
     const recording = await (await fetch(media.currentSrc || media.src)).blob();
     return await engineTask([new File([recording], 'recording.webm')], job => job.duration());
-  } catch { return 0; }
+  } catch (error) { if (loadProblem(error)) throw error; return 0; }
 }

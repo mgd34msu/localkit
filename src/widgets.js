@@ -8,7 +8,7 @@ import { changeStored, currentProfile, isStored, load, save, saveProblem, encryp
 import { canvasFile, makeAutosaver, prepareAutosave, saveSoon, stopAutosave } from './autosave.js';
 import { icon } from './icons.js';
 import { characters, countCharacters, countWords, fileName } from './shared/words.js';
-import { cannotLoad, loadProblem, showLoadProblem } from './shared/loading.js';
+import { loadProblem, showLoadProblem, workerProblem } from './shared/loading.js';
 import { mergeText } from './shared/merge-text.js';
 import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
@@ -786,7 +786,6 @@ async function codeFinder() {
     const formats = 'BarcodeDetector' in window && await BarcodeDetector.getSupportedFormats?.();
     if (formats === undefined || formats.length) native = new BarcodeDetector();
   } catch { /* the bundled reader takes over */ }
-  const failed = () => new Error(cannotLoad('The barcode reader'));
   function read(source, width, height, thorough) {
     const scale = Math.min(1, (thorough ? 4096 : 1280) / Math.max(width, height));
     const canvas = canvasOf(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
@@ -796,21 +795,23 @@ async function codeFinder() {
     if (!worker) {
       worker = new Worker(new URL('./shared/barcode-worker.js', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data: answer }) => {
-        const { done, fail } = waiting.get(answer.id) || {};
+        // The next picture gets a new worker, because some browsers remember a file that could not be loaded.
+        if (answer.error) { close({ message: answer.error }); return; }
+        waiting.get(answer.id)?.done(answer.codes);
         waiting.delete(answer.id);
-        if (answer.failed) fail?.(failed()); else done?.(answer.codes);
       };
-      worker.onerror = () => { close(); };
+      worker.onerror = close;
     }
     return new Promise((done, fail) => {
       waiting.set(++asked, { done, fail });
       worker.postMessage({ id: asked, thorough, picture: { width: canvas.width, height: canvas.height, data } }, [data.buffer]);
     });
   }
-  function close() {
+  function close(event) {
     worker?.terminate();
     worker = null;
-    for (const { fail } of waiting.values()) fail(failed());
+    const problem = waiting.size && event && workerProblem(event, 'The barcode reader');
+    for (const { fail } of waiting.values()) fail(problem || new Error('Stopped.'));
     waiting.clear();
   }
   return {
@@ -903,6 +904,7 @@ function mountSecureNotes(host) {
   let leaving = Promise.resolve();
   const vault = () => load('vault', null);
   const damaged = 'The stored notes are damaged and cannot be read.';
+  const explain = (error, wrong) => error.name === 'DecryptError' ? wrong : loadProblem(error) || damaged;
   async function read(sealed, secret) {
     if (cache && cache.data === sealed.data && secret === passphrase) return cache.notes;
     const list = JSON.parse(await decryptText(sealed, secret));
@@ -917,12 +919,12 @@ function mountSecureNotes(host) {
     const stored = await changeStored('vault', null, async sealed => {
       problem = '';
       if (!sealed) { problem = 'The vault was erased in another tab.'; return undefined; }
-      let notes;
-      try { notes = await read(sealed, secret); }
-      catch (error) { problem = error.name === 'DecryptError' ? 'The vault has another passphrase now.' : damaged; return undefined; }
-      const next = edit(notes);
-      if (!next) return undefined;
-      const result = await encryptText(JSON.stringify(next), secret);
+      let next, result;
+      try {
+        next = edit(await read(sealed, secret));
+        result = next && await encryptText(JSON.stringify(next), secret);
+      } catch (error) { problem = explain(error, 'The vault has another passphrase now.'); }
+      if (!result) return undefined;
       if (secret === passphrase) cache = { data: result.data, notes: next };
       return result;
     });
@@ -945,7 +947,8 @@ function mountSecureNotes(host) {
     return filled ? problem : '';
   }
   async function takeUnstored(secret) {
-    try { return unstored.has('vault') ? JSON.parse(await decryptText(unstored.get('vault'), secret)) : null; } catch { return null; } // of another vault
+    try { return unstored.has('vault') ? JSON.parse(await decryptText(unstored.get('vault'), secret)) : null; }
+    catch (error) { if (loadProblem(error)) throw error; return null; } // It is of another vault.
   }
   const onHidden = () => { if (document.visibilityState === 'hidden') leaving = leaving.then(keepTyped); };
   document.addEventListener('visibilitychange', onHidden);
@@ -970,24 +973,28 @@ function mountSecureNotes(host) {
     cache = null;
     showLocked(message);
   }
-  function showLocked(message = '') {
+  // `typed` stays in the field when the passphrase is not the reason.
+  function showLocked(message = '', typed = '') {
     view++;
     const focused = host.contains(document.activeElement);
     const exists = Boolean(vault());
     host.innerHTML = exists
       ? `<div class="widget-panel" data-locked><p>Vault locked. Unlock with your passphrase.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-unlock>Unlock</button><button type="button" class="button secondary-button" data-forget>Forget vault</button></div><p role="status">${esc(message)}</p></div>`
       : `<div class="widget-panel" data-empty><p>Create a vault with a passphrase of at least 8 characters. Notes are encrypted with AES-GCM and stored only in this browser. The passphrase is never saved, and losing it loses the notes.</p><div class="widget-controls"><input type="password" data-pass placeholder="Passphrase" aria-label="Vault passphrase"><button type="button" class="button primary-button" data-create>Create vault</button></div><p role="status">${esc(message)}</p></div>`;
+    host.querySelector('[data-pass]').value = typed;
     if (focused) host.querySelector('[data-pass]').focus();
     host.querySelector('[data-create]')?.addEventListener('click', async event => {
       const value = host.querySelector('[data-pass]').value, own = view;
       if (value.length < 8) { showLocked('Use at least 8 characters.'); return; }
       event.currentTarget.disabled = true;
-      let taken = false;
+      let taken = false, stored = false, problem = '';
       creating = true;
-      const stored = await changeStored('vault', null, async sealed => { taken = Boolean(sealed); return taken ? undefined : encryptText('[]', value); });
+      try { stored = await changeStored('vault', null, async sealed => { taken = Boolean(sealed); return taken ? undefined : encryptText('[]', value); }); }
+      catch (error) { problem = loadProblem(error) || error.message; }
       creating = false;
       if (closed || own !== view) return;
-      if (taken) showLocked('A vault was created in another tab.');
+      if (problem) showLocked('The vault was not created. ' + problem, value);
+      else if (taken) showLocked('A vault was created in another tab.');
       else if (stored) await unlock(value);
       else showLocked('The vault was not created. ' + saveProblem());
     });
@@ -1010,7 +1017,7 @@ function mountSecureNotes(host) {
       passphrase = value;
       cache = { data: sealed.data, notes };
       showOpen(left);
-    } catch (error) { if (!closed && own === view) showLocked(error.name === 'DecryptError' ? 'Wrong passphrase.' : damaged); }
+    } catch (error) { if (!closed && own === view) showLocked(explain(error, 'Wrong passphrase.'), loadProblem(error) && value); }
   }
   // `left` is a half-typed note that could not be stored when the tool was left.
   function showOpen(left) {
@@ -1083,7 +1090,7 @@ function mountSecureNotes(host) {
     if (!sealed) { form.end('The vault was erased in another tab.'); return; }
     const own = form;
     try { await read(sealed, passphrase); if (form === own) own.show(); }
-    catch { if (form === own) own.end('The vault has another passphrase now.'); }
+    catch (error) { if (form === own) own.end(explain(error, 'The vault has another passphrase now.')); }
   });
   showLocked();
   return () => {
@@ -3511,7 +3518,7 @@ function mountGifEditor(host) {
       if (own !== gifs) return;
       const resumed = autosave.resume(), now = gifs;
       await resumed;
-      if (now === gifs) status.textContent = 'Could not extract frames from that GIF. ' + error.message;
+      if (now === gifs) status.textContent = loadProblem(error) || 'Could not extract frames from that GIF. ' + error.message;
     }
   };
   const addPictures = async (files, own) => {

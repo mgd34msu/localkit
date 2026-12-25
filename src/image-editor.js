@@ -7,6 +7,7 @@ import { pictureOf, PICTURES } from './shared/pictures.js';
 import { convolvePixels, healPixels, joinCover, paintPixels, posterizePixels, similarPixels } from './shared/retouch.js';
 import { characters } from './shared/words.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { loadProblem } from './shared/loading.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
 // clone/heal, adjustments, pixel filters, history. Document model: raster
 // layer canvases plus vector text/shape descriptors, composited bottom-to-top
@@ -2320,7 +2321,7 @@ export function mountImageEditor(host) {
         });
         blob = new Blob([bytes], { type: 'image/vnd.adobe.photoshop' });
         fileName = 'edited-image.psd';
-      } catch { say('PSD export failed in this browser.'); return; }
+      } catch (error) { say(loadProblem(error) || 'PSD export failed in this browser.'); return; }
     } else {
       const type = { 'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP' }[format];
       if (type === 'JPEG' && !isOpaque(bytesAt(composite, wholeDocument()).data)) notes.push('Transparent parts have the background color.');

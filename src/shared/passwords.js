@@ -1,16 +1,23 @@
 // Makes passwords and rates them. No page access.
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { randomInt } from '../tools/schema.js';
+import { randomInt, randomText } from '../tools/schema.js';
 import { guessPassword, OLD_WORDS } from './password-guesses.js';
 
-const ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', SYMBOLS = '!@#$%^&*()-_=+[]{};:,.<>?';
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz', KINDS = [LETTERS, LETTERS.toUpperCase(), '0123456789'], SYMBOLS = '!@#$%^&*()-_=+[]{};:,.<>?';
 const PHRASE_WORDS = 6;
 
 // Both return { password, bits }. `bits` comes from how the password is made: it is the base-2 logarithm of how many
 // different passwords the same settings can give.
+// A password has at least one small letter, one capital, one digit and, if they are wanted, one symbol. Many sites ask for that.
 export function makePassword({ length = 20, symbols = true } = {}) {
-  const alphabet = ALPHABET + (symbols ? SYMBOLS : '');
-  return { password: Array.from({ length }, () => alphabet[randomInt(alphabet.length)]).join(''), bits: length * Math.log2(alphabet.length) };
+  const kinds = [...KINDS, ...(symbols ? [SYMBOLS] : [])], size = kinds.join('').length;
+  // The share of all texts that has every kind: all, less those without one kind, plus those without two of them, and so on.
+  let share = 0;
+  for (let left = 0; left < 2 ** kinds.length; left++) {
+    const missing = kinds.filter((kind, at) => left >> at & 1);
+    share += (-1) ** missing.length * ((size - missing.join('').length) / size) ** length;
+  }
+  return { password: randomText(kinds, length), bits: length * Math.log2(size) + Math.log2(share) };
 }
 const phraseBits = (words, list) => words * Math.log2(list.length) + Math.log2(90);
 export function makePhrase() {

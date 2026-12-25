@@ -1,5 +1,4 @@
 // Opens picture files for the Studios and widgets, including formats that createImageBitmap() cannot read.
-
 import { isMissingPart } from './loading.js';
 import { decodeFile } from './decode.js';
 

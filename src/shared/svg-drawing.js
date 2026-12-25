@@ -15,6 +15,7 @@
 // about     the title and the description of the file, as markup. names: class, role, labels and the like of its svg element.
 // removed   what the file may not hold, as in readSVG(). fixed: why elements are raw, as plain words with counts.
 import { openSVG, readSVG, withoutForbidden } from './svg.js';
+import { loadProblem } from './loading.js';
 import { inTurns } from './turns.js';
 import { ellipsePoints, IDENTITY, mapped, mappedBox, mappedPoints, multiply, numbersIn, pathBox, readPath, rectPoints, rounded, strokeBox } from './svg-path.js';
 
@@ -905,7 +906,7 @@ export async function readKept(markups, { w, h }, host) {
         if (element.type === 'raw') element.rawInner = element.rawInner.replace(` id="${mark}"`, () => own ? ` id="${quoted(own)}"` : '');
         found.set(markup, { element, box: boxes.get(mark) });
       }
-    } catch { /* These cannot be read. */ }
+    } catch (error) { if (loadProblem(error)) throw error; /* These cannot be read. */ }
   }
   return found;
 }

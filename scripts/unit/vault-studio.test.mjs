@@ -56,22 +56,32 @@ test('LK-088 the rating of a random password comes from its length and its alpha
   assert.equal(Math.round(makePassword({ length: 20, symbols: false }).bits), 119);
   assert.deepEqual([27, 28, 45, 65, 90].map(bits => rate(bits).label), ['Very weak', 'Weak', 'Fair', 'Strong', 'Excellent']);
 });
-test('LK-421 100,000 passwords: every character comes equally often at every place, and no password repeats its start', () => {
-  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_=+[]{};:,.<>?', rounds = 100000;
-  const counts = Array.from({ length: 8 }, () => new Map([...alphabet].map(char => [char, 0])));
+test('LK-421 100,000 passwords: every character comes as often as the others of its kind at every place, every kind is there, and no password repeats its start', () => {
+  const kinds = ['abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '0123456789', '!@#$%^&*()-_=+[]{};:,.<>?'], rounds = 100000;
+  const counts = Array.from({ length: 8 }, () => new Map([...kinds.join('')].map(char => [char, 0])));
   let repeats = 0;
   for (let i = 0; i < rounds; i++) {
     const { password } = makePassword({ length: 8 });
     assert.equal(password.length, 8);
+    assert.ok(kinds.every(kind => [...password].some(char => kind.includes(char))), password);
     for (let at = 0; at < 8; at++) counts[at].set(password[at], counts[at].get(password[at]) + 1);
     if (password.slice(4) === password.slice(0, 4) || password.slice(5) === password.slice(0, 3)) repeats++;
   }
+  // Of all texts with 8 of the 87 characters, those with every kind have a digit a little more often than one in 8.7.
+  const shares = new Map();
   for (const [at, places] of counts.entries()) {
     assert.equal(places.size, 87);
-    const expected = rounds / 87, chi = [...places.values()].reduce((sum, count) => sum + (count - expected) ** 2 / expected, 0);
-    // 86 degrees of freedom: a fair generator goes above 170 about once in five million rounds.
+    let chi = 0;
+    for (const kind of kinds) {
+      const all = [...kind].reduce((sum, char) => sum + places.get(char), 0), expected = all / kind.length;
+      chi += [...kind].reduce((sum, char) => sum + (places.get(char) - expected) ** 2 / expected, 0);
+      shares.set(kind, [...shares.get(kind) || [], all]);
+    }
+    // 83 degrees of freedom: a fair generator goes above 170 about once in ten million rounds.
     assert.ok(chi < 170, `place ${at}: ${chi}`);
   }
+  // Every kind stands at every place equally often.
+  for (const [kind, all] of shares) for (const count of all) assert.ok(Math.abs(count - all.reduce((a, b) => a + b) / 8) < 6 * Math.sqrt(count), `${kind}: ${all}`);
   // By chance 0.15 of 100,000 passwords. With version 1.1.0 it was 277.
   assert.ok(repeats < 6, `${repeats} passwords repeat their start`);
 });

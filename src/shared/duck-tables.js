@@ -5,7 +5,7 @@ import { bytesOf, dayExists } from '../tools/schema.js';
 import { decodeText, encodingNote, isUtf8 } from './decode.js';
 import { uniqueNames } from './file-names.js';
 import { decimalText } from './binary-records.js';
-import { needFiles } from './loading.js';
+import { needFiles, workerProblem } from './loading.js';
 import { ExactNumber, isNested, stringifyJSON } from './numbers.js';
 import { readSeparated, writeDelimited } from './delimited.js';
 import { columnNames, jsonRecords, recordTable, tableName } from './table-files.js';
@@ -518,7 +518,7 @@ export async function withDuckDB(work, { signal, seconds, late } = {}) {
     signal?.addEventListener('abort', abort, { once: true });
     if (seconds) timer = setTimeout(() => reject(new Error(late)), seconds * 1000);
     // Without this, a missing engine file would leave the work waiting forever.
-    worker.addEventListener('error', event => reject(new Error(event.message || 'The DuckDB engine could not start.')));
+    worker.addEventListener('error', event => reject(workerProblem(event, 'DuckDB')));
   });
   const run = async () => {
     const db = new AsyncDuckDB(new VoidLogger(), worker);

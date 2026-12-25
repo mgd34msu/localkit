@@ -10,7 +10,7 @@ const names = { Characters: 'character by character', Words: 'word by word', 'Lo
 export async function compareTexts(before, after, { mode = 'Lines', seconds, signal } = {}) {
   const message = { before, after, mode, seconds };
   const found = before.length + after.length < 2000 || typeof Worker === 'undefined' ? await compareNow(before, after, message)
-    : await workerJob(new Worker(new URL('./diff-worker.js', import.meta.url), { type: 'module' }), message, { signal, failed: 'The comparison could not start.' });
+    : await workerJob(new Worker(new URL('./diff-worker.js', import.meta.url), { type: 'module' }), message, { signal, name: 'The part that compares texts' });
   const lines = kind => found.parts.reduce((sum, part) => sum + (part[kind] ? part.count : 0), 0);
   return {
     parts: found.parts, stats: { Added: lines('added'), Removed: lines('removed') },

@@ -29,7 +29,7 @@ import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeF
 import { isSecret, isSecretValue, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
 import { anyDate, fileText, resultText, resultNotes, handover } from './shared/results.js';
 import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepTextField, worksOnText } from './shared/recipes.js';
-import { isMissingPart, loadProblem, needFiles, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
+import { loadProblem, needFiles, pageBuild, serverBuild, showLoadProblem } from './shared/loading.js';
 import { createToolSearch } from './shared/search.js';
 import { currentId, RETIRED } from './shared/retired.js';
 
@@ -297,7 +297,7 @@ async function exportProfile(passphrase) {
     toast((missing ? `Profile exported without ${missing}${withFiles ? `: a backup holds up to ${size(BACKUP_FILES_LIMIT)} of files` : ''}.` : 'Profile exported.') + more, missing || more ? Math.min(Math.max(12000, (missing + more).length * 60), 60000) : undefined);
   } catch (error) {
     console.error('Profile export failed', error);
-    toast(isMissingPart(error) ? explainFailure(error) : 'The profile could not be exported. Try again without the stored files.', 8000);
+    toast(loadProblem(error) || 'The profile could not be exported. Try again without the stored files.', 8000);
   }
 }
 // The storage notice stays, so pages and the side menu end above it (--notice-room in src/style.css).
@@ -2426,7 +2426,10 @@ function showResult(pane, value) {
       if (!host?.isConnected) return;
       if (!parts) host.innerHTML = '<p class="result-note">This result differs too much from the pinned one to list the changes.</p>';
       else host.innerHTML = `<details><summary>Changes since pinned ${esc(pinned.tool)} run</summary><pre class="diff-output">${parts.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre></details>`;
-    }).catch(() => {});
+    }).catch(error => {
+      const problem = loadProblem(error);
+      if (problem && host?.isConnected) host.innerHTML = `<p class="result-note">The changes since the pinned result are not listed. ${esc(problem)}</p>`;
+    });
   }
 }
 const TREE_STEP = 250;
@@ -3429,7 +3432,7 @@ async function importProfile(file) {
     const askAgain = message => { field?.focus(); field?.select(); return new Error(message); };
     if (!field?.value) throw askAgain(`${file.name} is encrypted. Enter its backup passphrase, then import it again.`);
     try { backup = JSON.parse(await decryptText(backup, field.value)); }
-    catch (error) { throw error.name === 'DecryptError' ? askAgain(`Wrong passphrase for ${file.name}. Check the backup passphrase, then import it again.`) : new Error(`${file.name} is damaged and cannot be read.`); }
+    catch (error) { throw error.name === 'DecryptError' ? askAgain(`Wrong passphrase for ${file.name}. Check the backup passphrase, then import it again.`) : new Error(loadProblem(error) || `${file.name} is damaged and cannot be read.`); }
   }
   await finishAutosaves();
   let leftTools = false;
@@ -3542,7 +3545,7 @@ app.addEventListener('click', async event => {
         qrDialog.showModal();
       } catch (error) {
         // How many characters fit depends on the script, so the package decides.
-        toast(/too big/.test(error?.message) ? tooLong : 'Could not build the QR code.');
+        toast(/too big/.test(error?.message) ? tooLong : loadProblem(error) || 'Could not build the QR code.');
       }
       break;
     }
@@ -4407,8 +4410,8 @@ addEventListener('beforeprint', () => {
 });
 addEventListener('afterprint', () => { for (const node of document.querySelectorAll('.breaks-words')) node.classList.remove('breaks-words'); });
 // The text of an error. When a part of LocalKit could not be loaded, it names the part.
-function explainFailure(error) {
-  const problem = loadProblem(error, pageBuild().leftOut);
+function explainFailure(error, again) {
+  const problem = loadProblem(error, pageBuild().leftOut, again);
   if (problem) void reloadIfReplaced();
   return problem || String(error?.message || error);
 }
@@ -4427,9 +4430,11 @@ async function isReplaced() {
 }
 // Vite reports every import that fails here before the code that asked for it gets the error.
 // What the user did not ask for must not load the page again.
+const failedParts = new Set();
 window.addEventListener('vite:preloadError', ({ payload }) => {
   if (loadsUnasked) return;
-  const message = explainFailure(payload);
+  const part = String(payload?.message), message = explainFailure(payload, failedParts.has(part));
+  failedParts.add(part);
   try { payload.message = message; } catch { /* the original text stays */ }
 });
 window.addEventListener('keydown', event => {

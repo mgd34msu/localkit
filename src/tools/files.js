@@ -95,7 +95,7 @@ async function zipList(file) {
   // libarchive.js can read some archives that zip.js refuses. Without the list at the end it reports every
   // file with 0 bytes.
   try { zip = await openZip(file); }
-  catch (error) { if (error.cut) throw error; return []; }
+  catch (error) { if (error.cut || isMissingPart(error)) throw error; return []; }
   await zip.close();
   return zip.entries.sort((a, b) => a.offset - b.offset).map(entry => {
     const assumed = assumedName(entry);

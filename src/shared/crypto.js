@@ -69,7 +69,7 @@ const aesParams = (mode, iv) => mode === 'AES-CTR' ? { name: mode, counter: iv, 
 // Chromium's Web Crypto has no 24-byte keys.
 const nativeAes = key => key.length === 24 ? undefined : webCrypto();
 async function nobleAes(mode, key, iv) {
-  if (mode === 'AES-GCM' && iv.length < 8) throw new Error('Here AES-GCM needs an IV of at least 8 bytes.');
+  if (mode === 'AES-GCM' && iv.length < 8) throw new Error('An IV shorter than 8 bytes works only on localhost or HTTPS and not with 192-bit keys.');
   const { gcm, cbc, ctr } = await import('@noble/ciphers/aes.js');
   return { 'AES-GCM': gcm, 'AES-CBC': cbc, 'AES-CTR': ctr }[mode](key, iv);
 }

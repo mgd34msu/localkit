@@ -9,6 +9,7 @@ import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOp
 import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, outdentLines, selectedLines, textEdit } from './shared/text-editing.js';
 import { createTextCounter, outline } from './shared/text-statistics.js';
 import { characters, fileName, READING_RATE, readingMinutes, sentenceCase, slug, titleCase, words } from './shared/words.js';
+import { loadProblem } from './shared/loading.js';
 // Text Studio: a writing workbench in the house editor chrome. Line-numbered
 // editor with live statistics and a heading outline, Markdown preview, line
 // diff, find and replace with case and whole-word options, case and line
@@ -697,7 +698,11 @@ export function mountTextStudio(host) {
       const run = ++previewRun, [html, note] = await Promise.all([showMarkdown(editor.value), frontmatterNote(editor.value)]);
       if (run !== previewRun) return;
       $('[data-preview-view]').innerHTML = (note && `<p class="result-note">${esc(note)}</p>`) + (html || '<p class="muted">Nothing to preview.</p>');
-    } catch { $('[data-preview-view]').textContent = editor.value; }
+    } catch (error) {
+      $('[data-preview-view]').textContent = editor.value;
+      const problem = loadProblem(error);
+      if (problem) say(problem);
+    }
     // The preview of a long text waits for a longer pause.
     previewDelay = Math.min(5000, Math.max(250, 2 * (performance.now() - began)));
   };
@@ -897,7 +902,11 @@ export function mountTextStudio(host) {
       try {
         html = await exportMarkdown(editor.value);
         note = await frontmatterNote(editor.value).then(text => text && ' ' + text);
-      } catch { /* the plain text */ }
+      } catch (error) {
+        const problem = loadProblem(error);
+        if (problem) { say(`${name} was not saved. ${problem}`); return; }
+        // Otherwise the plain text
+      }
       blob = new Blob([`<!doctype html><html><head><meta charset="utf-8"><title>${esc(base)}</title></head><body>${html}</body></html>`], { type: 'text/html' });
     }
     offer.show(blob, name, { save: true, since });

@@ -16,6 +16,7 @@
 //
 // Documents and pages are those of pdf-lib. Nothing here needs a browser, except the fonts for form values with letters
 // outside Western European.
+import { loadProblem } from './loading.js';
 import { missingNote, pdfText } from './pdf-text.js';
 import { characters } from './words.js';
 
@@ -1435,7 +1436,7 @@ function fieldKind(source, node, flags) {
 // of the page. A form can ask readers to draw its values themselves (/NeedAppearances). What is stored in the file can then
 // be empty or show older values; LibreOffice, for example, writes fields without their text. A drawing that shows the
 // current value stays, because it can have an embedded font or a number format. Returns how many values are
-//   lost         not drawn, because they are damaged, no font could be loaded, or only another program can draw them (barcodes),
+//   lost         not drawn, because they are damaged or only another program can draw them (barcodes),
 //                and nothing in the file shows them
 //   older        not drawn either, but the file has a drawing, which may show an older value
 //   unformatted  drawn as they are stored, although a script of the field gives them another form, such as $1,234.50
@@ -1503,7 +1504,10 @@ export async function drawFormValues(document, indices, { load: loadFont } = {})
     try {
       store(box, await drawValue(node, box, { kind, flags, options, values }));
       if (format && hasValue) found.unformatted++;
-    } catch { if (shows) found.older++; else if (hasValue) found.lost++; }
+    } catch (error) {
+      if (loadProblem(error)) throw error;
+      if (shows) found.older++; else if (hasValue) found.lost++;
+    }
   }
   if (fonts.size) await source.document.flush();
   if (type?.missing.length) found.missing = type.missing;

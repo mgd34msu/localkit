@@ -17,6 +17,7 @@ import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onePress, onFiles, sameState, undoKeys } from './shared/studio.js';
 import { fileName, slug } from './shared/words.js';
+import { loadProblem } from './shared/loading.js';
 
 const optionsOf = names => names.map(name => `<option>${name}</option>`).join('');
 // Where the parts of a document are on the page: <part>: 'data-<name>'. The items and Landscape are apart.
@@ -538,7 +539,7 @@ export function mountDocumentStudio(host) {
       return true;
     } catch (error) {
       if (run !== previewRun) return false;
-      const problem = 'Preview failed: ' + (error.message || error).toString().slice(0, 300);
+      const problem = 'Preview failed: ' + (loadProblem(error) || (error.message || error).toString().slice(0, 300));
       clearPreview(problem);
       say(problem);
       return false;
@@ -554,7 +555,7 @@ export function mountDocumentStudio(host) {
   // too large for that. What is stored is the picture as the PDF gets it, unless the file itself is smaller. Version 1.1.0 did
   // not store them.
   const savedPicture = async (part, file) => {
-    const made = await preparePicture(part, file).catch(() => null), smaller = made && made.data.byteLength < file.size;
+    const made = await preparePicture(part, file).catch(error => { if (loadProblem(error) && file.size > SAVED_PICTURE) throw error; return null; }), smaller = made && made.data.byteLength < file.size;
     if ((smaller ? made.data.byteLength : file.size) > SAVED_PICTURE) return { name: file.name };
     return { name: file.name, type: smaller ? made.type : file.type, data: toBase64(new Uint8Array(smaller ? made.data : await file.arrayBuffer())) };
   };
@@ -562,14 +563,16 @@ export function mountDocumentStudio(host) {
   const listed = pictures => Object.keys(pictures).map(part => `${PICTURE_PARTS[part]} (${pictures[part].name})`).join(' and the ');
   const saveDocument = onePress(async () => {
     const { spec, ...chosen } = capture(), saved = {};
-    for (const part of Object.keys(PICTURE_PARTS)) if (chosen[part]) saved[part] = await savedPicture(part, chosen[part]).catch(() => ({ name: chosen[part].name }));
+    let missing = '';
+    for (const part of Object.keys(PICTURE_PARTS)) if (chosen[part]) saved[part] = await savedPicture(part, chosen[part]).catch(error => { missing ||= loadProblem(error); return { name: chosen[part].name }; });
     const store = pictures => saveText('document-studio-spec', JSON.stringify({ ...spec, pictures }), true);
     const before = load('document-studio-spec', null), names = Object.fromEntries(Object.entries(saved).map(([part, { name }]) => [part, { name }]));
     const kept = store(saved) ? saved : store(names) ? names : null;
     if (!kept) { save('document-studio-spec', { ...spec, pictures: names }); say('The document was not saved. ' + saveProblem()); return; }
     const left = Object.fromEntries(Object.entries(kept).filter(([, picture]) => !picture.data)), several = Object.keys(left).length > 1;
     say('Document saved in this browser profile.' + (before && nameOf(before) !== nameOf(spec) ? ` It takes the place of “${nameOf(before)}”.` : '')
-      + (Object.keys(left).length ? ` The ${listed(left)} ${several ? 'are' : 'is'} too large to be saved with it. Choose ${several ? 'them' : 'it'} again after loading.` : ''));
+      + (!Object.keys(left).length ? '' : missing ? ` The ${listed(left)} ${several ? 'were' : 'was'} not saved with it. ${missing}`
+        : ` The ${listed(left)} ${several ? 'are' : 'is'} too large to be saved with it. Choose ${several ? 'them' : 'it'} again after loading.`));
   }, capture);
   $('[data-save-spec]').addEventListener('click', saveDocument);
   const pictureFile = picture => { try { return picture?.data ? new File([fromBase64(picture.data)], String(picture.name || 'picture'), { type: String(picture.type || '') }) : null; } catch { return null; } };

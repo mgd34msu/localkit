@@ -189,7 +189,7 @@ async function regexWork(values, { signal } = {}) {
   // The expression has 1.5 seconds from the moment its worker is loaded.
   let timer;
   const onPart = (_, stop) => { timer = setTimeout(() => stop({ error: 'The expression took too long. Try a simpler pattern or smaller input.' }), 1500); };
-  const { error, output } = await workerJob(worker, values, { signal, raw: true, onPart, seconds: 30, late: cannotLoad('The part that runs expressions'), failed: 'The regex worker could not start.' }).finally(() => clearTimeout(timer));
+  const { error, output } = await workerJob(worker, values, { signal, raw: true, onPart, seconds: 30, late: cannotLoad('The part that runs expressions'), name: 'The part that runs expressions' }).finally(() => clearTimeout(timer));
   if (error) throw new Error(error);
   return output;
 }

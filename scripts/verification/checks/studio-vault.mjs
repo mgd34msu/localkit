@@ -47,7 +47,7 @@ export const checks = [
       await studio.reopen();
       assert.equal(await studio.at('[data-entry]').count(), 0);
       await unlock(master);
-      await studio.says(/^Vault unlocked\. 1 entries/);
+      await studio.says(/^Vault unlocked\. 1 entry/);
       assert.deepEqual([await field('title'), await field('username'), await field('password')], ['Mail', 'ada', 'first secret']);
       await studio.leave();
     },

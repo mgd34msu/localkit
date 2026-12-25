@@ -9,6 +9,7 @@
 // type.page and type.pageBold write in Liberation Sans alone, for page-text.js, which shows the same text in the browser.
 // Every text has to be named in pdfText() or in use() before it is measured or drawn.
 // Liberation Sans, which is installed for showing PDFs, has the line drawing, block, card and music signs the others lack.
+import { cannotLoad } from './loading.js';
 import { characters } from './words.js';
 
 const served = name => async () => ({ default: `/pdf-assets/standard_fonts/${name}.ttf` });
@@ -78,7 +79,7 @@ export function loadFont(face, subset) {
       return response.arrayBuffer();
     }).catch(() => {
       fetched.delete(key);
-      throw new Error('A font for this PDF could not be loaded. Check the connection to the LocalKit server and try again.');
+      throw new Error(cannotLoad('A font for this PDF'));
     });
     fetched.set(key, bytes);
   }

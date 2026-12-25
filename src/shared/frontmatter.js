@@ -9,6 +9,8 @@
 // A block with mistakes in its YAML still counts if it looks like settings: comments aside, a key on the first line and after
 // every blank line, and more lines with a key than lines of plain text. "Note: we meet on Friday" and a sentence below it
 // are text, and stay.
+import { loadProblem } from './loading.js';
+
 async function read(source) {
   const start = source.match(/^\uFEFF?---[\t ]*\r?\n(?![\t ]*\r?\n)/)?.[0].length;
   const rule = /^(?:---|\.\.\.)[\t ]*(?:\r?\n|$)/gm;
@@ -20,7 +22,7 @@ async function read(source) {
   if (!block.trim()) return { data: {}, body };
   const { parseYAML } = await import('./numbers.js');
   let data = null, mistake;
-  try { data = await parseYAML(block); } catch (error) { mistake = error; } // For example a value like *this*, which YAML reads as a reference.
+  try { data = await parseYAML(block); } catch (error) { if (loadProblem(error)) throw error; mistake = error; } // For example a value like *this*, which YAML reads as a reference.
   if (mistake) {
     const key = /^(?:[\p{L}\p{N}_][\p{L}\p{N}_.:/-]*|"[^"\n]*"|'[^'\n]*')[\t ]*:(?:\s|$)/u;
     const rows = block.replace(/^[\t ]*#.*(?:\n|$)/gm, '').replace(/^(?:[\t ]*\r?\n)+/, '').trimEnd();

@@ -525,11 +525,16 @@ body.popout-mode .sidebar, body.popout-mode .topbar, body.popout-mode .foot, bod
 body.popout-mode .shell { grid-template-columns: 1fr !important; }
 body.studio-app .tool-heading, body.studio-app .related, body.studio-app .foot { display: none !important; }
 body.studio-app [role="status"] { font-size: .82rem; margin: 4px 0; color: var(--muted); }
+/* The answer to a button stays in view when its Studio is longer than the window. */
+body.studio-app #tool-widget > * > [role="status"]:not(:empty) { position: sticky; top: var(--status-top, 0px); bottom: 0; z-index: 3; margin: 0; padding: 4px 0; max-height: calc(30 * var(--dvh)); overflow: auto; background: var(--panel); }
+body.studio-app #tool-widget > :has(> [role="status"]:not(:empty)) { --status-room: 28px; }
+html:has(body.studio-app) { scroll-padding-top: calc((var(--header-height) + 36px) * var(--ui-zoom)); }
+/* With overflow `hidden` the panel would count as a scroll container, and what is sticky in it would not stay in view. */
+body.studio-app #tool-widget .widget-panel { overflow: clip; }
+@media (max-width: 950px) { body.studio-app:not(.popout-mode) { --status-top: var(--header-height); } }
 body.studio-app #main { width: 100%; max-width: none; padding: 0; }
 body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-height: calc(100 * var(--dvh)); }
 @media (min-width: 951px) {
-  /* With overflow `hidden` the panel would count as a scroll container, and what is sticky in it would not stay in view. */
-  body.studio-app #tool-widget .widget-panel { overflow: clip; }
   body.studio-app .topbar, body.studio-app .scrim { display: none !important; }
   body.studio-app .shell { --rail-width: 72px; }
   body.studio-app .brand-name, body.studio-app .nav-link span:not(.glyph), body.studio-app .nav-link small, body.studio-app .rail-label, body.studio-app .nav-group-divider span { display: none; }
@@ -581,7 +586,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
   .widget-panel .editor-menubar .menu-list { left: 0; right: 0; min-width: 0; }
 }
 @media (min-width: 761px) and (max-width: 950px) { .widget-panel .editor-menubar .menu:nth-child(n+5) .menu-list { left: auto; right: 0; } }
-.editor-toolbar { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; position: sticky; top: 8px; width: 78px; }
+.editor-toolbar { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; position: sticky; top: calc(8px + var(--status-room, 0px)); width: 78px; }
 /* The tools become a row across the page where their Studio becomes one column. */
 @media (max-width: 1100px) { .pdf-toolbar, .video-toolbar, .audio-toolbar, .text-toolbar, .vector-toolbar { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); width: auto; position: static; } }
 @media (max-width: 980px) { .pixlr-editor .editor-toolbar { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); width: auto; position: static; } }
@@ -711,7 +716,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 @media (max-width: 1100px) { .pdf-studio-layout { grid-template-columns: minmax(0, 1fr); } }
 .pdf-toolbar .button { padding: 6px 2px; font-size: 10px; line-height: 1.15; }
 .pdf-studio .editor-contextbar [data-context-slot] label { margin: 0; }
-.pdf-pages-rail { position: sticky; top: 8px; max-height: calc(80 * var(--vh)); overflow: auto; border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--panel); }
+.pdf-pages-rail { position: sticky; top: calc(8px + var(--status-room, 0px)); max-height: calc(80 * var(--vh)); overflow: auto; border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--panel); }
 .pdf-rail-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
 .pdf-pages-rail .hint { margin-top: 8px; }
 .pdf-page-grid { flex-direction: column; flex-wrap: nowrap; margin-top: 8px; }
@@ -908,7 +913,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .dock-foot .icon-button:hover { background: var(--border); color: var(--ink); }
 /* Rails dock and scroll independently of the stage, like counterpart side panels. */
 @media (min-width: 1101px) {
-  .editor-side, .pdf-side, .data-side, .video-side, .audio-side, .text-side, .vector-side, .document-side, .social-inspector, .vault-inspector, .gif-options { position: sticky; top: 8px; max-height: calc(100 * var(--dvh) - 24px); overflow-y: auto; scrollbar-width: thin; padding-right: 2px; }
+  .editor-side, .pdf-side, .data-side, .video-side, .audio-side, .text-side, .vector-side, .document-side, .social-inspector, .vault-inspector, .gif-options { position: sticky; top: calc(8px + var(--status-room, 0px)); max-height: calc(100 * var(--dvh) - 24px - var(--status-room, 0px)); overflow-y: auto; scrollbar-width: thin; padding-right: 2px; }
 }
 .editor-side, .pdf-side, .data-side, .video-side, .audio-side, .text-side, .vector-side, .document-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 [data-dock-modal-body] { display: grid; gap: 14px; }

@@ -2,6 +2,7 @@
 // Latin, Greek, Cyrillic and Vietnamese. Cues with other characters are drawn by the browser, which uses the
 // fonts of the device, and laid over the video as pictures. subtitle-files.js converts and shifts subtitle files.
 import { decodeText, isUtf8, subtitleEncodings } from './decode.js';
+import { cannotLoad } from './loading.js';
 import { UNSPACED } from './words.js';
 
 const fontFiles = [
@@ -22,8 +23,8 @@ const fontFiles = [
 ];
 const family = 'Noto Sans';
 const loadFonts = () => Promise.all(fontFiles.map(async ([subset, weight, load]) => {
-  const response = await fetch(new URL((await load()).default, location.href));
-  if (!response.ok) throw new Error('The subtitle font could not be loaded.');
+  const response = await fetch(new URL((await load()).default, location.href)).catch(() => null);
+  if (!response?.ok) throw new Error(cannotLoad('The subtitle font'));
   return { name: `${subset}-${weight}.woff`, subset, weight, bytes: new Uint8Array(await response.arrayBuffer()) };
 }));
 

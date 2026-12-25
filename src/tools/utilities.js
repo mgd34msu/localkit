@@ -507,10 +507,10 @@ tools['vcard-qr'] = tool('Generate a QR code that saves contact information.', [
 });
 tools['qr-scanner'] = tool('Read a QR code from a local image.', [files('image/*')], async ({ files }) => {
   const file = requireFile(files, 'QR image');
+  const { BrowserQRCodeReader } = await import('@zxing/browser');
   const img = await imageOf(file);
   try {
     const canvas = imageCanvas(img);
-    const { BrowserQRCodeReader } = await import('@zxing/browser');
     return new BrowserQRCodeReader().decodeFromCanvas(canvas).getText();
   } catch { throw new Error('No QR code was found in the image.'); }
   finally { img.close?.(); }

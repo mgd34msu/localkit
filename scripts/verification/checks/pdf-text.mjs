@@ -165,7 +165,7 @@ export const checks = [
       const session = await open();
       await session.page.route(/noto-sans-cyrillic-400.*woff$/, (route) => route.abort());
       const failed = await session.runTool('invoice-generator', { sender: 'Привет' });
-      assert.match(failed.error, /A font for this PDF could not be loaded\. Check the connection to the LocalKit server and try again\./);
+      assert.match(failed.error, /A font for this PDF could not be loaded\. Check that the LocalKit server is running and that this device reaches it, then try again\./);
       await session.page.unroute(/noto-sans-cyrillic-400.*woff$/);
       assert.match(textOf(await session.runTool('invoice-generator', { sender: 'Привет' })), /Привет/);
     },

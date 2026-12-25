@@ -16,6 +16,7 @@ import { burnSubtitles, readSubtitleText } from './shared/subtitles.js';
 import { encodingNote } from './shared/decode.js';
 import { areaInFile, areaOnScreen, clipLength, colorArgs, endOf, engineLead, exportRate, frameSize, placeInFrame, shownSize, soundLevel, startOf, RATE, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
 import { slug } from './shared/words.js';
+import { loadProblem } from './shared/loading.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 // 64.5 gives 1:04.5. Whole seconds come without the tenths unless `tenths` asks for them.
 const clock = (seconds, tenths = false) => {
@@ -373,7 +374,7 @@ export function mountVideoStudio(host) {
       const { videoWidth: w, videoHeight: h } = v;
       // A picture that cannot be decoded is no reason to refuse the file.
       const start = w && v.requestVideoFrameCallback ? await Promise.race([first, new Promise(late => { v.onerror = () => late(); setTimeout(late, 3000); })]) : undefined;
-      resolve({ duration: await playableDuration(v) || 0, w, h, start });
+      try { resolve({ duration: await playableDuration(v) || 0, w, h, start }); } catch (error) { reject(error); }
       done();
     };
     v.onerror = () => { reject(new Error('probe')); done(); };
@@ -713,21 +714,23 @@ export function mountVideoStudio(host) {
   const whyNot = async (file, problem, signal) => {
     if (!file.size) return 'empty';
     if (/no video track/.test(problem)) return 'noPicture';
-    try { return tracksOf(await engineTask([file], job => job.probe(), { signal, inPlace: true })).video.length ? 'failed' : 'noPicture'; } catch { return 'unknown'; }
+    try { return tracksOf(await engineTask([file], job => job.probe(), { signal, inPlace: true })).video.length ? 'failed' : 'noPicture'; } catch (error) { if (loadProblem(error)) throw error; return 'unknown'; }
   };
   const addFiles = async (files, { signal }) => {
-    const added = [], failed = [], empty = [], unknown = [], noPicture = [];
+    const added = [], failed = [], empty = [], unknown = [], noPicture = [], notLoaded = [];
+    let missing = '';
     for (const [i, file] of files.entries()) {
       if (signal.aborted) return;
       say(files.length > 1 ? `Reading clip ${i + 1} of ${files.length}…` : `Reading ${file.name}…`);
-      let entry = null, problem = '';
-      try { entry = await readClip(file, signal); } catch (error) { problem = error.message; }
+      let entry = null, problem = '', part = '';
+      try { entry = await readClip(file, signal); } catch (error) { problem = error.message; part = loadProblem(error); }
       if (signal.aborted) return;
       unread.splice(unread.indexOf(file), 1);
+      if (part) { missing ||= part; notLoaded.push(file.name); continue; }
       if (!entry) {
-        const kind = await whyNot(file, problem, signal);
+        const kind = await whyNot(file, problem, signal).catch(error => { missing ||= loadProblem(error); return 'notLoaded'; });
         if (signal.aborted) return;
-        ({ empty, unknown, noPicture, failed })[kind].push(file.name);
+        ({ empty, unknown, noPicture, failed, notLoaded })[kind].push(file.name);
         continue;
       }
       added.push(entry);
@@ -738,6 +741,7 @@ export function mountVideoStudio(host) {
     }
     say([
       added.length && `Added ${added.length} clip${added.length === 1 ? '' : 's'} — timeline ${clock(timelineLength(clips))}.`,
+      notLoaded.length && `${nameList(notLoaded)} ${notLoaded.length === 1 ? 'was' : 'were'} not added. ${missing}`,
       empty.length && `Could not read ${nameList(empty)}. ${empty.length === 1 ? 'The file is' : 'The files are'} empty.`,
       unknown.length && `Could not read ${nameList(unknown)}. ${unknown.length === 1 ? 'It is no video, or it is' : 'They are no videos, or they are'} damaged.`,
       failed.length && `Could not read ${nameList(failed)}. This browser cannot play ${failed.length === 1 ? 'it' : 'them'}. Convert ${failed.length === 1 ? 'it' : 'them'} with Video Converter first.`,
@@ -771,7 +775,8 @@ export function mountVideoStudio(host) {
     if (!chosen) { say('Subtitles cleared.'); return; }
     const loaded = `Subtitles loaded: ${chosen.name}.${$('[data-burn-subs]').checked ? '' : ' Tick Burn subtitles to render them in.'}`;
     say(loaded);
-    const { read, count, notes } = await readSubtitleFile(chosen).catch(() => ({}));
+    const { read, count, notes, problem } = await readSubtitleFile(chosen).catch(error => ({ problem: loadProblem(error) }));
+    if (problem && chosen === subFile) say(`${loaded} Its lines were not checked. ${problem}`);
     if (!read || chosen !== subFile) return;
     const note = encodingNote(read);
     if (!count) say(`No subtitle cues were found in ${chosen.name}. Choose an SRT, VTT or ASS file with cues and their times.`);
@@ -785,7 +790,7 @@ export function mountVideoStudio(host) {
   const NO_SUBTITLES = 'Burn subtitles is on, but no subtitle file is loaded.';
   // For the message after an export: what it lacks although Burn subtitles is on.
   const subtitleNote = async (burn, file) => {
-    const notes = !burn ? [] : file ? (await readSubtitleFile(file).catch(() => ({ notes: [] }))).notes : [NO_SUBTITLES];
+    const notes = !burn ? [] : file ? (await readSubtitleFile(file).catch(error => ({ notes: [loadProblem(error)].filter(Boolean) }))).notes : [NO_SUBTITLES];
     return notes.map(note => ' ' + note).join('');
   };
   $('[data-burn-subs]').addEventListener('change', event => { history.commit('Burn subtitles'); say(!event.target.checked ? 'Subtitle burn-in off.' : subFile ? 'Subtitles will burn in on export.' : NO_SUBTITLES); });

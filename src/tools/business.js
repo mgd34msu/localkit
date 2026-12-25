@@ -3,6 +3,7 @@ import { decimalUnits, fromUnits, readAmounts, sumDecimals, tidyNumber, toDecima
 import { withFileText } from '../shared/decode.js';
 import { fileName } from '../shared/words.js';
 import { frontmatterNote } from '../shared/frontmatter.js';
+import { loadProblem } from '../shared/loading.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let beginning, breather, expandTabs, lineHeight, pdfText, splitLines;
@@ -262,7 +263,7 @@ export async function documentPDF(blocks, { paper = 'Letter', title = '', margin
       try {
         picture = await pictureForPDF(await (await fetch(block.source)).blob());
         embedded = await embedPicture(document, picture);
-      } catch { unread++; continue; }
+      } catch (error) { if (loadProblem(error)) throw error; unread++; continue; }
       const natural = [picture.width || embedded.width, picture.height || embedded.height];
       const wide = block.width || (block.height ? block.height * natural[0] / natural[1] : natural[0]);
       const tall = block.height || wide * natural[1] / natural[0];

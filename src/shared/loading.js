@@ -11,22 +11,38 @@ export const engines = {
 };
 export const engineOf = path => Object.keys(engines).find(name => engines[name].test(path));
 
-export const cannotLoad = (name = 'This part of LocalKit', leftOut = []) => leftOut.includes(name)
+// Some browsers remember a file that they could not load until the page is loaded again. `again` is for its second failure.
+export const cannotLoad = (name = 'This part of LocalKit', leftOut = [], again = false) => leftOut.includes(name)
   ? `${name} is not included in this slim build of LocalKit, so this does not work here. A full build has it.`
-  : `${name} could not be loaded. Check that the LocalKit server is running and that this device reaches it, then try again.`;
+  : `${name} could not be loaded. Check that the LocalKit server is running and that this device reaches it, then try again.${again ? ' If that does not help, reload the page.' : ''}`;
 
 // A readable sentence for an error that says a script could not be loaded, or '' for any other error.
-export function loadProblem(error, leftOut) {
-  const message = String(error?.message ?? error ?? '');
+// Every catch around code that loads a part asks this first. Otherwise it would say that a file is damaged or a password
+// is wrong, although nobody has looked at them.
+const SAID = /[^.:!?\n]*(?: could not be loaded\. Check that the LocalKit server is running and that this device reaches it, then try again(?:\. If that does not help, reload the page)?| is not included in this slim build of LocalKit, so this does not work here\. A full build has it)\./;
+export function loadProblem(error, leftOut, again) {
+  const message = String(error?.message ?? error ?? ''), said = message.match(SAID);
+  // The words of cannotLoad() are there already: src/main.js puts them into every import that fails in the page.
+  if (said) return said[0].trim();
   // The last two are how Firefox and Safari report a missing script in a worker. Their whole words are asked for, because a
   // script of the user can have an error of its own with the name NetworkError.
   if (!/dynamically imported module|Importing a module script failed|execute 'importScripts'|Unable to preload CSS|Failed to load worker script|^(Uncaught )?NetworkError: A network error occurred\.$/i.test(message)) return '';
   const path = message.match(/https?:\/\/[^/\s]+(\/[^\s'"]*)/)?.[1] || '';
-  return cannotLoad(engineOf(path), leftOut);
+  return cannotLoad(engineOf(path), leftOut, again);
 }
+
+// The error for the `error` event of a worker. Browsers send the event without a message when a file of the worker could not
+// be loaded. `name` says what the worker is. src/main.js hears of it in the way in which Vite reports a failed import, and
+// loads the page again when an update has replaced the files.
+export function workerProblem({ message } = {}, name) {
+  const problem = message ? loadProblem(message) : cannotLoad(name), error = new Error(problem || `${name} stopped with an error. ${message}`);
+  if (problem) globalThis.dispatchEvent?.(Object.assign(new Event('vite:preloadError'), { payload: error }));
+  return error;
+}
+
 // Whether an error says that a part could not be loaded, in the words of the browser or of cannotLoad(). It has nothing to do
 // with the file that a tool was working on, so a loop over files ends there and passes the error on as it is.
-export const isMissingPart = error => Boolean(loadProblem(error)) || / could not be loaded\. Check that the LocalKit server | is not included in this slim build of LocalKit,/.test(error?.message);
+export const isMissingPart = error => Boolean(loadProblem(error));
 
 // The build this page belongs to, as scripts/offline.mjs wrote it into the page.
 export function pageBuild() {

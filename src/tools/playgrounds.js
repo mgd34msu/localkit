@@ -1,5 +1,5 @@
 import { text, field, files, choice, tool, download, pretty, bytesOf, asSecret } from './schema.js';
-import { needFiles } from '../shared/loading.js';
+import { needFiles, workerProblem } from '../shared/loading.js';
 import { workerJob } from '../shared/worker-job.js';
 import { tableText } from '../shared/tables.js';
 import { addressHasLogin, requestHasLogin, textHasLogin } from '../shared/logins.js';
@@ -24,7 +24,7 @@ tools['javascript-playground'] = tool('Run JavaScript in a separate offline engi
     // A message that waits on a busy page gets another moment to arrive.
     timer = setTimeout(() => { timer = setTimeout(() => stop({ logs: [...lines.list(), ...some ? ['… the lines printed last may be missing …'] : []], error: part.late }), 500); }, part.left + 1000);
   };
-  const { logs, value, error, note } = await workerJob(worker, { code: input }, { signal, raw: true, onPart, seconds: 45, late: 'The script did not end and was stopped.', failed: 'The JavaScript runtime could not start.' }).finally(() => clearTimeout(timer));
+  const { logs, value, error, note } = await workerJob(worker, { code: input }, { signal, raw: true, onPart, seconds: 45, late: 'The script did not end and was stopped.', name: 'The JavaScript runtime' }).finally(() => clearTimeout(timer));
   if (error) throw Object.assign(new Error(error), { printed: logs.join('\n') });
   return { text: logs.concat(value === undefined ? [] : ['→ ' + value]).join('\n'), note };
 }, { action: 'Run JavaScript' });
@@ -60,7 +60,7 @@ tools['http-client'] = tool('Send a request to a LAN or loopback IP address and 
     resolve({ stats: { Status: `${data.status} ${data.statusText}`, URL: data.url }, table: { headers: ['Header', 'Value'], rows: data.headers }, text: data.body, notes: [unsent, data.truncated && 'Response output was limited to the first 1 MB.'].filter(Boolean), secret: requestHasLogin(data) });
   }
   signal.addEventListener('abort', abort, { once: true });
-  worker.onerror = () => end(new Error('The LAN request worker could not start.'));
+  worker.onerror = event => end(workerProblem(event, 'The part that sends requests'));
   worker.onmessage = ({ data }) => end(data.error && new Error(data.error), data);
   progress('Contacting the LAN address…');
   worker.postMessage(values);
@@ -72,7 +72,7 @@ tools['sql-playground'] = tool('Run SQL over uploaded CSV and JSON files in a lo
   const { default: wasmUrl } = await import('sql.js/dist/sql-wasm.wasm?url');
   await needFiles('SQLite', [wasmUrl]);
   const worker = new Worker(new URL('./sql-worker.js', import.meta.url), { type: 'module' });
-  const { names, results, notes, csv } = await workerJob(worker, { files: [...chosen], query, wasmUrl: new URL(wasmUrl, location.href).href }, { signal, seconds: 120, late: lateQuery, failed: 'The SQL engine could not start.' });
+  const { names, results, notes, csv } = await workerJob(worker, { files: [...chosen], query, wasmUrl: new URL(wasmUrl, location.href).href }, { signal, seconds: 120, late: lateQuery, name: 'The SQL engine' });
   const [first] = results;
   // A long result is only shown as a table. The next tool of a chain gets all of it either way.
   const all = first?.rows.length > 2000 && results.length === 1 ? undefined : results.map(result => tableText(result.columns, result.rows)).join('\n\n') || 'Statement executed.';
