@@ -288,3 +288,12 @@ test('a very short text with a stray zero byte is a text', async () => {
   const { text: made } = await runSteps([{ id: 'csv-to-json', values: {} }], { files: [file] }, { find: (id) => data[id] && { id, name: id, ...data[id] }, accepts: (field, item) => fieldFit(field, item, found) });
   assert.deepEqual(JSON.parse(made), [{ a: '1', b: '\0' }]);
 });
+
+test('two digits follow \\x, and more are refused in every tool that takes typed hex', async () => {
+  const long = /^Error: "\\x43af" has more than two digits after \\x\. Write each byte as \\x and two digits\.$/;
+  assert.throws(() => fromHex('\\x43af'), long);
+  assert.throws(() => fromHex('\\x41 \\x43af'), long);
+  assert.throws(() => fromHex('\\X' + 'a'.repeat(1e5)), /^Error: "\\Xa{17}\u2026" has more/);
+  for (const [input, bytes] of Object.entries({ '\\x43\\x61': '4361', '\\x43 af': '43af', '\\xA': '0a', '\\x4': '04', '0x43af': '43af', '43af': '43af' })) assert.equal(asHex(fromHex(input)), bytes, input);
+  await assert.rejects(async () => data['msgpack-viewer'].run({ input: '\\x43af' }), long);
+});

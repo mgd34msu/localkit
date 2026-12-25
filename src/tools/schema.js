@@ -34,8 +34,11 @@ export const decoder = new TextDecoder();
 export const utf8 = value => encoder.encode(value);
 export const asHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 // Bytes as in a dump (48 65 or 48:65), a list (0x48, 0x65) or program code (\x48\x65). Spaces, colons and dashes may
-// stand anywhere, but a comma or a prefix ends a byte. Only a prefix says that 0xA is the byte 0A.
+// stand anywhere, but a comma or a prefix ends a byte. Only a prefix says that 0xA is the byte 0A. In program code \x takes
+// two digits, and what follows is ordinary text: \x43af is "Caf".
 export function fromHex(input) {
+  const [long] = /\\x[\da-f]{3,}/i.exec(input) ?? [];
+  if (long) throw new Error(`"${long.length > 20 ? long.slice(0, 19) + '…' : long}" has more than two digits after \\x. Write each byte as \\x and two digits.`);
   const parts = input.split(/(0x|\\x|[,;|'"()[\]{}]+)/i);
   let hex = '';
   for (let i = 0; i < parts.length; i += 2) {

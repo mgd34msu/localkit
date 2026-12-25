@@ -1315,11 +1315,24 @@ export const checks = [
       await runTool('eol-fixer', { files, eol: 'CRLF' });
       const saved = page.waitForEvent('download');
       await page.locator('#result [data-download], #result a[download]').first().click();
-      assert.equal(await readFile(await (await saved).path(), 'latin1'), 'a,b\r\n1,\0\r\n');
+      assert.equal(Buffer.concat(await (await (await saved).createReadStream()).toArray()).toString('latin1'), 'a,b\r\n1,\0\r\n');
       // Dropped on the page, it goes to a tool for texts.
       await openTool('word-counter');
       await give(page, 'drop', [{ name: 'zero.txt', type: 'text/plain', base64: files.buffer.toString('base64') }]);
       await until(() => field(page, 'input').inputValue(), (text) => text.startsWith('a,b\n1,'), 'the text does not arrive');
+    },
+  },
+  {
+    tool: 'cbor-viewer',
+    name: 'more than two digits after \\x are refused, and bytes written with two are read',
+    async run({ open }) {
+      const { page, runTool } = await open({ plainHttp: true }), file = { name: 'a.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('xxxx') };
+      for (const [tool, name, more] of [['cbor-viewer', 'input', {}], ['hex-patcher', 'patch', { files: file }]]) {
+        await runTool(tool, { ...more, [name]: '\\x43af' });
+        assert.equal(await resultOf(page, 0), '"\\x43af" has more than two digits after \\x. Write each byte as \\x and two digits.', tool);
+        await runTool(tool, { ...more, [name]: '\\x61\\x61' });
+        assert.ok(!(await resultOf(page, 0)).includes('more than two digits'), tool);
+      }
     },
   },
 ];

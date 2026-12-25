@@ -5,11 +5,8 @@
 // findAccounts() knows the countries of the official list and also takes a number with a mistyped digit if it is written like an account
 // number. This adds what the check digits show: countries that use the form without being on the list, words behind the number, and cards
 // or social security numbers that share digits with it.
-import { IBAN_LENGTHS, addMatches, cardGroups, findAccounts, hasAccountCheck, isIssued, writtenOut } from './extract-phones.js';
+import { IBAN_LENGTHS, OTHER_IBAN_LENGTHS as MORE, addMatches, cardGroups, findAccounts, hasAccountCheck, isIssued, writtenOut } from './extract-phones.js';
 
-// Countries that write account numbers like an IBAN, but are not on the official list
-const MORE = Object.fromEntries('AO25 BF28 BJ28 CF27 CG27 CI28 CM27 CV25 DZ26 GA27 GQ27 GW25 IR26 KM27 MA28 MG27 ML28 MZ25 NE28 SN28 TD27 TG28'
-  .split(' ').map(entry => [entry.slice(0, 2), Number(entry.slice(2))]));
 // Text of other scripts may stand in front without a space: 账号DE89…
 const start = /(?<![\p{Script=Latin}\p{N}])[A-Z]{2} ?\d{2}(?=[ \u00a0\u202f-]{0,2}[A-Z\d])/giu;
 // 078-05-1120, the number of a person in the USA
