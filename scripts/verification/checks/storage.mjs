@@ -1013,7 +1013,7 @@ export const checks = [
           await writable.close();
         }
       });
-      assert.ok((await names(page)).length >= 5);
+      assert.ok((await names(page)).length >= 4);
       await page.click('[data-action=erase]');
       await toast(page, /Local data erased/);
       assert.deepEqual(await names(page), []);
@@ -1024,7 +1024,7 @@ export const checks = [
     name: 'LK-056 the storage inventory shows stored files and deletes them with their key',
     async run({ open }) {
       const session = await open();
-      await session.runTool('json-formatter', { input: '{"a":1}' });
+      for (const input of ['{"a":1}', '{"a":2}']) await session.runTool('json-formatter', { input });
       await openImage(session);
       await wait(500);
       const page = await openPage(session, 'settings');

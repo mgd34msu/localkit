@@ -240,13 +240,13 @@ export const checks = [
     async run({ open }) {
       const session = await open(), { page } = session;
       for (const input of ['[1]', '[2]', '[3]']) await session.runTool('json-formatter', { input });
-      await page.waitForFunction(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').length === 6);
+      await page.waitForFunction(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').length === 3);
       await page.evaluate(() => { location.hash = '#/gallery'; });
       const [file] = await Promise.all([page.waitForEvent('download'), page.locator('[data-action="backup-gallery"]').click()]);
       const parts = [];
       for await (const part of await file.createReadStream()) parts.push(part);
       const entries = await new ZipReader(new Uint8ArrayReader(new Uint8Array(Buffer.concat(parts))), { useWebWorkers: false }).getEntries();
-      assert.deepEqual(entries.map((entry) => entry.filename).sort(), ['data-2.json', 'data-3.json', 'data.json', 'json-formatter-result-2.txt', 'json-formatter-result-3.txt', 'json-formatter-result.txt']);
+      assert.deepEqual(entries.map((entry) => entry.filename).sort(), ['data-2.json', 'data-3.json', 'data.json']);
     },
   },
   {

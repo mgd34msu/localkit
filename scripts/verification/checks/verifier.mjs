@@ -177,7 +177,7 @@ const all = [
       const run = await verify(origin, ['image-editor', 'vault-suite', 'logic-gates'], {
         script: `
           HTMLCanvasElement.prototype.toBlob = (done) => done(null);
-          crypto.subtle.decrypt = async () => { throw new Error('wrong'); };
+          crypto.subtle.deriveBits = async () => crypto.getRandomValues(new Uint8Array(32)).buffer;
           document.addEventListener('change', (event) => event.target.matches('[data-gate]') && event.stopImmediatePropagation(), true);`,
       });
       for (const id of ['image-editor', 'vault-suite', 'logic-gates']) failed(run, id);
