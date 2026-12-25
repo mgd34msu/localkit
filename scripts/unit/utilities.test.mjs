@@ -1,5 +1,6 @@
 // Calculators and everyday tools: typed expressions, relative times, contacts, bar codes, bank account numbers.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { readCodes } from '../../src/shared/barcodes.js';
 import { calculate } from '../../src/shared/expressions.js';
@@ -143,7 +144,20 @@ test('a contact has no empty lines, and an organization no first and last name',
     const { lines } = await card(values);
     assert.deepEqual([lines.N, lines.FN, lines.ORG.toLowerCase()], [';;;;', 'Example Tools GmbH', 'example tools gmbh']);
   }
-  await assert.rejects(run('vcard-qr', { name: ' ' }), /Enter a name/);
+  for (const name of [' ', ',', ' , ,']) for (const last of ['', ',']) await assert.rejects(run('vcard-qr', { name, last }), { message: 'Enter a name for the card.' });
+});
+test('the field for the last name finds it in names of any script', async () => {
+  for (const [name, last, N, FN = name] of [
+    ['İpek Su Demir Kaya', 'Demir Kaya', 'Demir Kaya;İpek Su;;;'], ['İpek Demir', 'Demir', 'Demir;İpek;;;'], ['İPEK DEMİR', 'Demir', 'Demir;İPEK;;;'], ['Demir, İpek', 'demir', 'demir;İpek;;;', 'Demir\\, İpek'],
+    ['Jose\u0301 Pe\u0301rez Gil', 'Pérez Gil', 'Pérez Gil;Jose\u0301;;;'],
+    ['毛泽东', '毛', '毛;泽东;;;'], ['山田太郎', '山田', '山田;太郎;;;'], ['김철수', '김', '김;철수;;;'], ['Dr. 山田太郎', '山田', '山田;太郎;;Dr.;'], ['ジョン・スミス', 'スミス', 'スミス;ジョン;;;'], ['卡尔·马克思', '马克思', '马克思;卡尔;;;'], ['毛', '毛', '毛;;;;'],
+    ['泽东', '毛', '毛;泽东;;;', '毛泽东'], ['エミ', '山田', '山田;エミ;;;', '山田エミ'], ['ジョン', 'スミス', 'スミス;ジョン;;;', 'ジョン スミス'], ['Mao', '毛', '毛;Mao;;;', 'Mao 毛'],
+    ['', 'Lovelace', 'Lovelace;;;;', 'Lovelace'], ['Lovelace', 'Lovelace', 'Lovelace;;;;'], [',', 'Dr. Smith', 'Dr. Smith;;;;', 'Dr. Smith'], ['Ada,', 'Lovelace', 'Lovelace;Ada;;;', 'Ada Lovelace'],
+    ['Annabel Lee', 'Anna', 'Anna;Annabel Lee;;;', 'Annabel Lee Anna'], ['Jack, Ma', 'Ma', 'Ma;Jack;;;', 'Jack\\, Ma'], ['Ada Lovelace, PhD', 'Lovelace', 'Lovelace;Ada;;;PhD', 'Ada Lovelace\\, PhD'],
+  ]) {
+    const { lines } = await card({ name, last });
+    assert.deepEqual([lines.N, lines.FN], [N, FN], `${name} / ${last}`);
+  }
 });
 
 // ---- Bar codes ----
@@ -223,9 +237,48 @@ test('percentages have no useless zeros, and small ones are not shown as 0', asy
   for (const [of, part, expected] of [[50000000, 1, '0.000002%'], [0.3, 15, '5000%'], [250, 15, '6%'], [3, 1, '33.3333333333%'], [1, 0.07, '7%'], [-5, 0, '0%']]) {
     assert.equal((await run('percentage-calculator', { of, part })).stats['Part as a percentage'], expected);
   }
-  await assert.rejects(run('percentage-calculator', { of: 0, part: 1 }), /nonzero/);
   await assert.rejects(run('percentage-calculator', { of: 1e-300, part: 1e300 }), /too large to show/);
   await assert.rejects(run('percentage-change', { from: 1e-300, to: 1e300 }), /too large to show/);
+});
+test('a 0 that nothing can be divided by is named by its field, and the other results are shown', async () => {
+  for (const [id, values, stats, note] of [
+    ['percentage-change', { from: 0, to: 5 }, { Change: 5 }, 'Original to see the percent change.'],
+    ['percentage-calculator', { of: 0, part: 15 }, { 'Percentage of whole': 0 }, 'Whole to see the part as a percentage.'],
+    ['ratio-calculator', { a: 5, b: 0 }, { Ratio: '1:0' }, 'Second part to see the decimal.'],
+  ]) assert.deepEqual(await run(id, values), { stats, note: `Enter a number other than 0 for ${note}` });
+  for (const [id, values, label] of [
+    ['ratio-calculator', { a: 0, b: 0 }, 'Second part'], ['cagr-calculator', { first: 0 }, 'Starting value'], ['modulo-calculator', { b: 0 }, 'Divisor'], ['quadratic-solver', { a: 0 }, 'A'],
+    ['proportion-calculator', { a: 0 }, 'A'], ['proportion-calculator', { b: 0 }, 'B'], ['proportion-calculator', { a: 0, b: 0 }, 'A and B'],
+  ]) await assert.rejects(run(id, values), { message: `Enter a number other than 0 for ${label}.` });
+  assert.deepEqual(await run('ratio-calculator', { a: 0, b: 5 }), { stats: { Ratio: '0:1', Decimal: 0 } });
+  assert.deepEqual(await run('percentage-change', { from: -4, to: 5 }), { stats: { Change: 9, 'Percent change': '225%' } });
+});
+test('amounts with commas between thousands stay whole in the averages, and a note says so', async () => {
+  const input = '1,234.50\n2,000.00\n875.25', read = 'Commas were read as thousands separators: 1,234.50 is 1234.50. Put a space after each comma if they separate the numbers.';
+  assert.deepEqual(await run('average-calculator', { input }), { stats: { Count: 3, Mean: 1369.91666667, Median: 1234.5, Minimum: 875.25, Maximum: 2000 }, note: read });
+  assert.deepEqual(await run('weighted-average', { input, weights: '1 1 2' }), { stats: { 'Weighted average': 1246.25 }, note: `Numbers: ${read}` });
+  assert.deepEqual(await run('weighted-average', { input: '1 2', weights: '1,000 3,000' }), { stats: { 'Weighted average': 1.75 }, note: `Weights: ${read.replace('1,234.50 is 1234.50', '1,000 is 1000')}` });
+  for (const list of ['10, 20, 30, 40', '10,20,30,40', '10;20\n30 40']) assert.deepEqual(await run('average-calculator', { input: list }), { stats: { Count: 4, Mean: 25, Median: 25, Minimum: 10, Maximum: 40 }, note: undefined });
+  assert.deepEqual(await run('weighted-average', { input: '100,200,300', weights: '1,1,2' }), { stats: { 'Weighted average': 225 }, note: undefined });
+  // Long whole numbers, which other calculators keep exactly
+  assert.equal((await run('weighted-average', { input: '9007199254740993 9007199254740993', weights: '1 1' })).stats['Weighted average'], 9007199254740992);
+  await assert.rejects(run('weighted-average', { input: '1,234.50', weights: '3' }), /^Error: Use the same number of values and weights\. Numbers: Commas were read as separators between numbers: 1,234\.50 is 1 and 234\.50\./);
+});
+test('keys that are whole numbers stay in their place in the YAML tools', async () => {
+  assert.equal((await run('toml-to-yaml', { input: 'b = 1\n2024 = 1\n2023 = 2\n[t]\nz = 1\n7 = 1\n3 = 2' })).text, 'b: 1\n"2024": 1\n"2023": 2\nt:\n  z: 1\n  "7": 1\n  "3": 2\n');
+  assert.equal((await run('yaml-outline', { input: '!!omap\n- b: 1\n- 2024: 1\n- 2023: 2' })).text, 'b: 1\n2024: 1\n2023: 2');
+  assert.equal((await run('yaml-outline', { input: 'years: !!omap\n- b: 1\n- 2024: {z: 1, 5: 1, 4: 1}\n- 2023: 2' })).text, 'years\n  b: 1\n  2024:\n    z: 1\n    5: 1\n    4: 1\n  2023: 2');
+});
+test('reading calendar files loads the search for dates and not the one for mail addresses and phone numbers', async () => {
+  const loaded = new Set(), follow = async (url) => {
+    if (loaded.has(url.pathname)) return;
+    loaded.add(url.pathname);
+    for (const [, path] of (await readFile(url, 'utf8')).matchAll(/^(?:import|export)\b[^'"]*?from '(\.[^']+)'/gm)) await follow(new URL(path, url));
+  };
+  await follow(new URL('../../src/shared/ics.js', import.meta.url));
+  const names = [...loaded].map((path) => path.split('/').at(-1));
+  assert.ok(names.includes('extract-values.js'));
+  assert.deepEqual(names.filter((name) => ['extract.js', 'extract-mail.js', 'extract-phones.js'].includes(name)), []);
 });
 
 test('the logarithm of every number above 0 is calculated, in every base above 0', async () => {

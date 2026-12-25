@@ -1,5 +1,6 @@
 import { text, field, files, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64 } from './schema.js';
 import { parseJSON, isNested, shortIntegers, ExactNumber } from '../shared/numbers.js';
+import { objectFrom } from '../shared/key-order.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
 let cronFields, formatIPv6, readCidr, readCronField, readIPv4;
@@ -639,7 +640,7 @@ tools['toml-to-yaml'] = tool('Convert TOML to YAML.', [
     if (Array.isArray(value)) return value.map(forYAML);
     if (value instanceof Date) return dated(value.toISOString());
     if (!isNested(value)) return value;
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, forYAML(item)]));
+    return objectFrom(Object.entries(value).map(([key, item]) => [key, forYAML(item)]));
   };
   const out = await writeYAML(forYAML(parsed));
   return { text: out, files: [download('data.yaml', out, 'text/yaml')], note: leftOutComments(comments) };
@@ -680,7 +681,7 @@ tools['yaml-outline'] = tool('Show a YAML document as an indented outline of key
   };
   // Lists and names with values. A date, bytes and a long number are single values.
   const nested = value => isNested(value) && !(value instanceof Date || value instanceof Uint8Array);
-  const plain = value => value instanceof Set ? [...value] : value instanceof Map ? Object.fromEntries(value) : value;
+  const plain = value => value instanceof Set ? [...value] : value instanceof Map ? objectFrom([...value]) : value;
   const walk = (node, indent, label) => {
     const pad = '  '.repeat(indent), value = plain(node);
     if (parents.has(node)) outLines.push(`${pad}${label}: (refers to itself)`);

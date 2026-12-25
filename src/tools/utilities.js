@@ -1,7 +1,7 @@
-import { text, field, files, number, choice, toggle, tool, download, parseList, randomInt, requireFile, freshField, localDate, todayField } from './schema.js';
+import { text, field, files, number, choice, toggle, tool, download, randomInt, requireFile, freshField, localDate, todayField } from './schema.js';
 import { statistics, mockNames } from './data.js';
 import { imageOf, imageCanvas } from './images.js';
-import { decimalUnits, extent, fromUnits, isBlank, sumNumbers, tidyNumber } from '../shared/numbers.js';
+import { decimalUnits, extent, fromUnits, isBlank, readNumberList, sumNumbers, tidyNumber } from '../shared/numbers.js';
 import { withFileText } from '../shared/decode.js';
 import { currentZone, upgradeZones, zoneNames } from '../shared/time-zones.js';
 
@@ -20,12 +20,28 @@ const shown = value => {
 const percent = value => shown(value) + '%';
 const stats = entries => ({ stats: Object.fromEntries(Object.entries(entries).map(([key, value]) => [key, shown(value)])) });
 function calc(id, description, keys, run) {
-  tools[id] = tool(description, keys.map(key => Array.isArray(key) ? num(...key) : key), values => stats(run(values)), { live: true, auto: true, action: 'Calculate' });
+  tools[id] = tool(description, keys.map(key => Array.isArray(key) ? num(...key) : key), values => {
+    const results = {}, notes = new Map();
+    let refused;
+    for (const [key, value] of Object.entries(run(values))) {
+      try { results[key] = shown(typeof value === 'function' ? value() : value); }
+      catch (error) {
+        if (!error.zero) throw error;
+        refused ??= error;
+        notes.set(error.zero, [...notes.get(error.zero) || [], key.toLowerCase()]);
+      }
+    }
+    if (refused && !Object.keys(results).length) throw refused;
+    return { stats: results, ...(refused && { note: [...notes].map(([zero, missing]) => `${zero} to see the ${missing.join(' and ')}.`).join(' ') }) };
+  }, { live: true, auto: true, action: 'Calculate' });
 }
-const nonzero = value => {
-  if (value === 0) throw new Error('A divisor must be nonzero.');
-  return value;
+// Refuses a 0 where it would be a divisor: nonzero({ 'Label of the field': value }). A result of calc() that needs this is
+// a function, so that the other results are still shown.
+const nonzero = divisors => {
+  const labels = Object.keys(divisors).filter(label => divisors[label] === 0), zero = `Enter a number other than 0 for ${labels.join(' and ')}`;
+  if (labels.length) throw Object.assign(new Error(zero + '.'), { zero });
 };
+const divide = (value, label, divisor) => { nonzero({ [label]: divisor }); return value / divisor; };
 
 const units = {
   Length: { Meter: 1, Kilometer: 1000, Centimeter: .01, Millimeter: .001, Micrometer: 1e-6, Inch: .0254, Foot: .3048, Yard: .9144, Mile: 1609.344, 'Nautical mile': 1852 },
@@ -62,20 +78,23 @@ for (const [id, category, about] of [
   });
 }
 
-calc('percentage-calculator', 'Find a percentage of a value, or the share one value represents.', [['of', 'Whole', 250], ['part', 'Percentage or part', 15]], ({ of, part }) => ({ 'Percentage of whole': of * part / 100, 'Part as a percentage': percent(100 * part / nonzero(of)) }));
-calc('percentage-change', 'Calculate the increase or decrease from one value to another, as an amount and in percent.', [['from', 'Original', 100], ['to', 'New', 125]], ({ from, to }) => ({ Change: to - from, 'Percent change': percent(100 * (to - from) / Math.abs(nonzero(from))) }));
+calc('percentage-calculator', 'Find a percentage of a value, or the share one value represents.', [['of', 'Whole', 250], ['part', 'Percentage or part', 15]], ({ of, part }) => ({ 'Percentage of whole': of * part / 100, 'Part as a percentage': () => percent(divide(100 * part, 'Whole', of)) }));
+calc('percentage-change', 'Calculate the increase or decrease from one value to another, as an amount and in percent.', [['from', 'Original', 100], ['to', 'New', 125]], ({ from, to }) => ({ Change: to - from, 'Percent change': () => percent(divide(100 * (to - from), 'Original', Math.abs(from))) }));
 const gcd = (a, b) => { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a; };
 calc('ratio-calculator', 'Simplify a ratio of two whole numbers to its lowest terms and show it as a decimal.', [['a', 'First part', 16], ['b', 'Second part', 9]], ({ a, b }) => {
   if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) throw new Error('Use whole numbers.');
-  const factor = nonzero(gcd(a, b));
-  return { Ratio: `${a / factor}:${b / factor}`, Decimal: a / nonzero(b) };
+  const factor = gcd(a, b);
+  return { ...(factor && { Ratio: `${a / factor}:${b / factor}` }), Decimal: () => divide(a, 'Second part', b) };
 });
 calc('aspect-ratio', 'Find the ratio of a width and height, such as 16:9, and the new height for another width.', [['width', 'Original width', 1920, 1], ['height', 'Original height', 1080, 1], ['target', 'New width', 1280, 1]], ({ width, height, target }) => {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height)) throw new Error('Use whole-number source dimensions.');
   const factor = gcd(width, height);
   return { Ratio: `${width / factor}:${height / factor}`, 'New height': target * height / width };
 });
-calc('proportion-calculator', 'Solve a proportion A/B = C/X for the missing value (rule of three, cross multiplication).', [['a', 'A', 4], ['b', 'B', 10], ['c', 'C', 8]], ({ a, b, c }) => ({ X: nonzero(b) * c / nonzero(a) }));
+calc('proportion-calculator', 'Solve a proportion A/B = C/X for the missing value (rule of three, cross multiplication).', [['a', 'A', 4], ['b', 'B', 10], ['c', 'C', 8]], ({ a, b, c }) => {
+  nonzero({ A: a, B: b });
+  return { X: b * c / a };
+});
 calc('dpi-calculator', 'Calculate the print size in inches and centimeters from pixels and DPI.', [['width', 'Pixel width', 3000, 1], ['height', 'Pixel height', 2400, 1], ['ppi', 'Dots per inch', 300, 1]], ({ width, height, ppi }) => ({ 'Width (in)': width / ppi, 'Height (in)': height / ppi, 'Width (cm)': width / ppi * 2.54, 'Height (cm)': height / ppi * 2.54 }));
 calc('resolution-calculator', 'Calculate pixel count, megapixels and aspect ratio.', [['width', 'Width', 1920, 1], ['height', 'Height', 1080, 1]], ({ width, height }) => ({ Pixels: width * height, Megapixels: width * height / 1e6, 'Aspect ratio': width / height }));
 // `px` holds the value to convert, in the chosen unit.
@@ -109,7 +128,7 @@ calc('compound-interest', 'Estimate balance growth with compound interest and pe
   return { 'Final balance': total, 'Total deposits': deposits, Interest: total - deposits };
 });
 calc('simple-interest', 'Estimate interest without compounding.', [principal, rate, years], ({ principal, rate, years }) => ({ Interest: principal * rate / 100 * years, Balance: principal * (1 + rate / 100 * years) }));
-calc('cagr-calculator', 'Calculate the compound annual growth rate between a starting and an ending value.', [amount('first', 'Starting value', 1000), amount('last', 'Ending value', 1800), years], ({ first, last, years }) => ({ CAGR: percent(100 * ((last / nonzero(first)) ** (1 / years) - 1)) }));
+calc('cagr-calculator', 'Calculate the compound annual growth rate between a starting and an ending value.', [amount('first', 'Starting value', 1000), amount('last', 'Ending value', 1800), years], ({ first, last, years }) => ({ CAGR: percent(100 * (divide(last, 'Starting value', first) ** (1 / years) - 1)) }));
 calc('sip-calculator', 'Estimate the future value of a monthly investment plan.', [amount('monthly', 'Monthly contribution', 100), rate, years], ({ monthly, rate, years }) => {
   const r = rate / 1200, n = years * 12;
   const total = monthly * annuity(r, n);
@@ -154,16 +173,17 @@ calc('electricity-cost-calculator', 'Estimate the energy use in kWh and the elec
 
 const listField = text('input', 'Numbers', '10, 20, 30, 40');
 tools['average-calculator'] = tool('Calculate the average (mean), median, minimum and maximum of a list of numbers.', [listField], ({ input }) => {
-  const list = parseList(input, { long: true });
+  const { numbers: list, note } = readNumberList(input, { long: true });
   const result = statistics(list);
-  return stats({ Count: list.length, Mean: result.mean, Median: result.percentile(50), Minimum: result.sorted[0], Maximum: result.sorted.at(-1) });
+  return { ...stats({ Count: list.length, Mean: result.mean, Median: result.percentile(50), Minimum: result.sorted[0], Maximum: result.sorted.at(-1) }), note };
 }, { live: true, auto: true });
 tools['weighted-average'] = tool('Calculate a weighted mean from matching values and weights.', [listField, text('weights', 'Weights', '1, 1, 2, 1')], ({ input, weights }) => {
-  const values = parseList(input), factors = parseList(weights);
-  if (values.length !== factors.length) throw new Error('Use the same number of values and weights.');
+  const first = readNumberList(input), second = readNumberList(weights), values = first.numbers, factors = second.numbers;
+  const note = [first.note && `Numbers: ${first.note}`, second.note && `Weights: ${second.note}`].filter(Boolean).join(' ') || undefined;
+  if (values.length !== factors.length) throw new Error(['Use the same number of values and weights.', note].filter(Boolean).join(' '));
   const total = sumNumbers(factors);
   if (Math.abs(total) <= extent(factors.map(Math.abs))[1] * 1e-14) throw new Error('The weights add up to zero, so there is no average.');
-  return stats({ 'Weighted average': sumNumbers(values.map((value, i) => value * factors[i])) / total });
+  return { ...stats({ 'Weighted average': sumNumbers(values.map((value, i) => value * factors[i])) / total }), note };
 }, { live: true, auto: true });
 const integer = (id, label, value, min, max) => number(id, label, value, { min, max });
 tools['prime-checker'] = tool('Check whether a whole number is prime and show its smallest factor.', [integer('value', 'Whole number', 97, 0, 1e12)], ({ value }) => {
@@ -206,14 +226,16 @@ calc('logarithm-calculator', 'Find the logarithm of a positive value in any posi
   return { Logarithm: Math.log(value) / Math.log(base) };
 });
 calc('modulo-calculator', 'Calculate the remainder of a division, and the modulo that is never negative.', [['a', 'Dividend', -17], ['b', 'Divisor', 5]], ({ a, b }) => {
+  nonzero({ Divisor: b });
   // In whole units, because 0.3 % 0.1 is 0.09999999999999998.
-  const { units: [first, second], places } = decimalUnits(a, nonzero(b));
+  const { units: [first, second], places } = decimalUnits(a, b);
   const size = second < 0n ? -second : second, rest = first % size;
   return { Remainder: fromUnits(rest, places), Modulo: fromUnits(rest < 0n ? rest + size : rest, places) };
 });
 calc('quadratic-solver', 'Solve a quadratic equation ax² + bx + c = 0 for its roots, including complex ones.', [['a', 'A', 1], ['b', 'B', -5], ['c', 'C', 6]], ({ a, b, c }) => {
+  nonzero({ A: a });
   // The discriminant is calculated exactly, so that a double root is recognised.
-  const { units: [A, B, C], places } = decimalUnits(nonzero(a), b, c);
+  const { units: [A, B, C], places } = decimalUnits(a, b, c);
   const discriminant = B * B - 4n * A * C, d = fromUnits(discriminant, 2 * places);
   if (discriminant < 0n) return { Discriminant: d, Roots: `${tidyNumber(-b / (2 * a) || 0)} ± ${tidyNumber(Math.sqrt(-d) / Math.abs(2 * a))}i` };
   // Adding two numbers of the same sign first keeps all digits of the smaller root.
@@ -531,17 +553,35 @@ const DEGREE = /^(?:jr|sr|ii|iii|iv|esq|ph\.?d|m\.?d|mba|dds|cpa|rn|pe|b\.?sc|m\
 // Words that belong to the last name behind them. The first ones do so in capitals as well: Vincent Van Gogh.
 const PARTICLE = /^(?:[Vv][ao]n|[Dd](?:e|el|ella|i|a|u)|[Ll][ae]|vom|zu|zum|zur|des|der|den|dei|degli|dal|dos|das|do|ter|ten|te|lo|las|los|af|av|bin|bint|binti|ibn|al|el|y|e)$/;
 const COMPANY = /(?:^|[\s,&])(?:Inc|Ltd|LTD|L\.?L\.?C|LLP|PLC|plc|Corp|Co\.|GmbH|mbH|AG|KG|OHG|SE|UG|e\.\s?V|S\.?A|S\.?A\.?S|S\.?r\.?l|SRL|S\.?p\.?A|B\.?V|N\.?V|AB|AS|A\/S|ApS|Oy|Limited|Incorporated|Corporation|Company|Foundation)\.?$/;
+// Chinese, Japanese and Korean names are written without spaces, mostly with the last name first.
+const UNSPACED = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]+$/u;
+const nameWords = value => value.split(/[\s,]+/).filter(Boolean);
+// Lower case, with dotted and dotless i as one letter: the capital İ becomes two characters in lower case.
+const wordKey = word => word.normalize('NFC').toLowerCase().replace(/i\u0307|ı/g, 'i');
+// A full name without the last name that the user gave, or null where it is not a part of the name.
+function withoutLast(name, last) {
+  const words = nameWords(name), keys = words.map(wordKey), family = nameWords(last).map(wordKey);
+  const at = keys.findIndex((_, i) => family.every((word, j) => word === keys[i + j]));
+  if (at >= 0) return [...words.slice(0, at), ...words.slice(at + family.length)].join(' ');
+  if (!UNSPACED.test(last)) return null;
+  const front = words.findIndex(word => word.startsWith(last)), place = front >= 0 ? front : words.findIndex(word => word.endsWith(last));
+  if (place < 0) return null;
+  words[place] = (front >= 0 ? words[place].slice(last.length) : words[place].slice(0, -last.length)).replace(/^[·・‧•]|[·・‧•]$/g, '');
+  return words.join(' ');
+}
 // The parts of a full name for the line N of a vCard. `last` is the last name where the user gave it.
 function nameParts(name, last = '') {
+  if (last && withoutLast(name, last) === '') return { family: last.replace(/\s+/g, ' '), given: '', title: '', degree: [] };
   const [first, ...behind] = name.split(',').map(part => part.trim()).filter(Boolean), title = [], degree = [];
-  while (behind.length && DEGREE.test(behind.at(-1))) degree.unshift(behind.pop());
+  const isLast = word => wordKey(word) === wordKey(last); // Ma is a degree and a last name.
+  while (behind.length && DEGREE.test(behind.at(-1)) && !isLast(behind.at(-1))) degree.unshift(behind.pop());
   const words = first.split(/\s+/);
-  while (words.length > 1 && TITLE.test(words[0])) title.push(words.shift());
+  while (words.length > 1 && TITLE.test(words[0]) && !isLast(words[0])) title.push(words.shift());
   if (!behind.length) while (words.length > 1 && SURE_DEGREE.test(words.at(-1))) degree.unshift(words.pop());
-  let given, family = last.trim().replace(/\s+/g, ' ');
+  let given, family = last.replace(/\s+/g, ' ');
   if (family) {
-    const all = [...words, ...behind].join(' '), at = ` ${all} `.toLowerCase().indexOf(` ${family} `.toLowerCase());
-    given = at < 0 ? all : (all.slice(0, at) + all.slice(at + family.length)).trim().replace(/\s+/g, ' ');
+    const all = [...words, ...behind].join(' ');
+    given = withoutLast(all, last) ?? all;
   } else if (behind.length) { // Lovelace, Ada
     family = words.join(' ');
     given = behind.join(' ');
@@ -558,12 +598,15 @@ function nameParts(name, last = '') {
 }
 tools['vcard-qr'] = tool('Generate a QR code that saves a name, phone, email and company as a contact.', [field('name', 'Full name'), field('last', 'Last name, if it is not the last word'), field('email', 'Email'), field('phone', 'Phone'), field('org', 'Organization'), ...qrOptions], async ({ name, last = '', email, phone, org, level, width }) => {
   [name, last, email, phone, org] = [name, last, email, phone, org].map(value => (value ?? '').trim());
+  [name, last] = [name, last].map(value => value.replace(/^[\s,]+|(?<![\s,])[\s,]+$/g, ''));
   if (!name && !last && !org) throw new Error('Enter a name for the card.');
   const company = !last && (!name || name.toLowerCase() === org.toLowerCase() || COMPANY.test(name));
-  const parts = company ? null : nameParts(name || last, last), known = !last || ` ${name} `.replace(/[\s,]+/g, ' ').toLowerCase().includes(` ${last} `.replace(/\s+/g, ' ').toLowerCase());
+  const parts = company ? null : nameParts(name || last, last), known = !last || withoutLast(name || last, last) !== null;
+  // A Chinese, Japanese or Korean last name stands in front. One in Katakana only is foreign and stands behind.
+  const joined = UNSPACED.test(name) && UNSPACED.test(last) && !/^[\p{Script=Katakana}ー]+$/u.test(last) ? last + name : `${name} ${last}`;
   // RFC 2426: last name; first name; more names; titles in front; degrees behind. A comma separates several values of a part.
   const lines = ['BEGIN:VCARD', 'VERSION:3.0', company ? 'N:;;;;' : `N:${[parts.family, parts.given, '', parts.title].map(cardEscape).join(';')};${parts.degree.map(cardEscape).join(',')}`,
-    `FN:${cardEscape(company ? name || org : known ? name || last : `${name} ${last}`)}`,
+    `FN:${cardEscape(company ? name || org : known ? name || last : joined)}`,
     ...org || company ? [`ORG:${cardEscape(org || name)}`] : [], ...company ? ['X-ABSHOWAS:COMPANY'] : [],
     ...phone ? [`TEL:${cardEscape(phone)}`] : [], ...email ? [`EMAIL:${cardEscape(email)}`] : [], 'END:VCARD', ''];
   const saved = company ? 'The card is saved as an organization.' : `The card is saved with ${[parts.given && `the first name ${parts.given}`, parts.family && `the last name ${parts.family}`].filter(Boolean).join(' and ')}.`;

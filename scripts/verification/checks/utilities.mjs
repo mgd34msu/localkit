@@ -49,6 +49,38 @@ check('vcard-qr', 'a contact has a first and a last name and no empty lines', as
     assert.deepEqual(text.trim().split(/\r?\n/), ['BEGIN:VCARD', 'VERSION:3.0', ...lines, 'END:VCARD']);
   }
 });
+check('vcard-qr', 'the last name is found in Turkish names and in names without spaces', async ({ open }) => {
+  const session = await open({ plainHttp: true });
+  for (const [name, last, lines] of [
+    ['İpek Su Demir Kaya', 'Demir Kaya', ['N:Demir Kaya;İpek Su;;;', 'FN:İpek Su Demir Kaya']], ['毛泽东', '毛', ['N:毛;泽东;;;', 'FN:毛泽东']], ['', 'Lovelace', ['N:Lovelace;;;;', 'FN:Lovelace']],
+  ]) {
+    const { files } = await session.runTool('vcard-qr', { name, last });
+    const { text } = await session.runTool('qr-scanner', { files: { name: 'code.png', mimeType: 'image/png', buffer: files[0].bytes } });
+    assert.deepEqual(text.trim().split(/\r?\n/).slice(2, -1), lines);
+  }
+  assert.match((await session.runTool('vcard-qr', { name: ',', last: '' })).error || '', /Enter a name for the card\./);
+});
+check('average-calculator', 'a column of amounts is not split at the commas between thousands', async ({ open }) => {
+  const session = await open(), input = '1,234.50\n2,000.00\n875.25';
+  const { stats, content } = await session.runTool('average-calculator', { input });
+  assert.deepEqual([stats.Count, stats.Median, stats.Minimum], ['3', '1234.5', '875.25']);
+  assert.match(content, /Commas were read as thousands separators: 1,234\.50 is 1234\.50/);
+  const weighted = await session.runTool('weighted-average', { input, weights: '1 1 2' });
+  assert.equal(weighted.stats['Weighted average'], '1246.25');
+  assert.match(weighted.content, /Numbers: Commas were read as thousands separators/);
+});
+check('percentage-change', 'a 0 is named by its field, and what can be calculated is shown', async ({ open }) => {
+  const session = await open();
+  const { stats, content } = await session.runTool('percentage-change', { from: '0', to: '5' });
+  assert.deepEqual(stats, { Change: '5' });
+  assert.match(content, /Enter a number other than 0 for Original to see the percent change\./);
+  assert.match((await session.runTool('cagr-calculator', { first: '0' })).error || '', /Enter a number other than 0 for Starting value\./);
+});
+check('yaml-outline', 'keys that are whole numbers stay in their place', async ({ open }) => {
+  const session = await open();
+  assert.equal((await session.runTool('yaml-outline', { input: '!!omap\n- b: 1\n- 2024: 1\n- 2023: 2' })).text, 'b: 1\n2024: 1\n2023: 2');
+  assert.equal((await session.runTool('toml-to-yaml', { input: 'b = 1\n2024 = 1\n2023 = 2' })).text.trim(), 'b: 1\n"2024": 1\n"2023": 2');
+});
 check('iban-validator', 'an unknown country or a wrong length is no valid IBAN, and the check digits are judged on their own', async ({ open }) => {
   const session = await open();
   for (const [input, message] of [['ZZ22370400440532013000', /ZZ is not in the IBAN registry/], ['IQ46NBIQ8501234567890', /21 characters instead of 23/], ['DE5137040044053201300', /21 characters instead of 22\. 1 character is missing/]]) {

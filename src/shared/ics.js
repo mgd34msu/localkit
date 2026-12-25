@@ -1,6 +1,6 @@
 // Calendar files (.ics) as RFC 5545 describes them: writing and reading events, and the clock changes of time zones.
 // No page access.
-import { readDates } from './extract.js';
+import { readDates } from './extract-values.js';
 import { anyDate } from './results.js';
 
 const DAY = 86400000, HOUR = 3600000;

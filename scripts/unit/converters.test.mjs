@@ -256,7 +256,7 @@ test('LK-543 YAML to TOML keeps every digit of a decimal and a time, or says so'
 
 test('LK-543 TOML to YAML keeps every digit of a decimal', async () => {
   const result = await run('toml-to-yaml', { input: 'b = 0.1234567890123456789\nc = 1e400\nd = [ 1.00000000000000000001,\n +1_0.000000000000000000015e2 ]\ns = "= 1.00000000000000000001" # = 1.00000000000000000001\n1.5 = 2.5' });
-  assert.equal(result.text, '"1":\n  "5": 2.5\nb: 0.1234567890123456789\nc: 1.0e+400\nd:\n  - 1.00000000000000000001\n  - 10.000000000000000000015e+2\ns: = 1.00000000000000000001\n');
+  assert.equal(result.text, 'b: 0.1234567890123456789\nc: 1.0e+400\nd:\n  - 1.00000000000000000001\n  - 10.000000000000000000015e+2\ns: = 1.00000000000000000001\n"1":\n  "5": 2.5\n');
 });
 
 test('LK-543 TOML to YAML quotes what readers of YAML 1.1 would refuse', async () => {
