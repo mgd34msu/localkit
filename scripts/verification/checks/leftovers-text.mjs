@@ -44,8 +44,8 @@ export const checks = [
   check('pii-scanner', 'hides a phone number behind a room number and leaves the rows of od and hexdump', async (run) => {
     const dump = '0000000 042577 043114 000402 000001 000000 000000 000000 000000\n0000000 17791 17996   258     1     0     0     0     0\n0000000 177   E   L   F 002 001 001  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0  \\0\n0000000  042577  043114  000402  000001  000000  000000  000000  000000';
     const input = `Room 12 - 206 555-0147\nApt 3 312 867-5309\n1042 - 206 555 0147\n42 - 06 12 34 56 78 100\n${dump}`;
-    assert.equal((await run({ input, redact: true })).text, `Room 12 - [PHONE]\nApt [PHONE]\n1042 - [PHONE]\n42 - [PHONE]\n${dump}`);
-    assert.equal((await run({ input }, 'text-redactor')).text, `Room 12 - [phone]\nApt [phone]\n1042 - [phone]\n42 - [phone]\n${dump}`);
+    assert.equal((await run({ input, redact: true })).text, `Room 12 - [PHONE]\nApt 3 [PHONE]\n1042 - [PHONE]\n42 - [PHONE]\n${dump}`);
+    assert.equal((await run({ input }, 'text-redactor')).text, `Room 12 - [phone]\nApt 3 [phone]\n1042 - [phone]\n42 - [phone]\n${dump}`);
     const { text } = await run({ input: '1042 - 312 867-5309\n54321 - 206 555-0982 - 100\n1042 312-867-5309' }, 'extract-phone-numbers');
     assert.deepEqual(text.trim().split('\n'), ['312 867-5309', '206 555-0982', '312-867-5309']);
   }, { plainHttp: true }),

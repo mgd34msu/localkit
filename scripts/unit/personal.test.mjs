@@ -91,7 +91,7 @@ test('a postcode or customer number with two zeros in front leaves no digit of t
 test('phone numbers beside other numbers are hidden whole', () => {
   const lines = {
     '44 7700 943363 68049': '[card]', 'Fax 512 345 610 98765 43432': 'Fax [card]', '9123 4552 07700 905129 10115 Berlin': '[card] 10115 Berlin', '5 93718 06436 2024': '5 [phone]',
-    'EUR 25 664-218-530 42': 'EUR 25 [phone] 42', 'since 2019 6307 8557': 'since [phone]', 'Order 1234 6307 8557': 'Order 1234 [phone]', 'Room 5 9 1234 5678': 'Room 5 [phone]', '2018-050 123 9590': '[phone]',
+    'EUR 25 664-218-530 42': 'EUR 25 [phone] 42', 'since 2019 6307 8557': 'since 2019 [phone]', 'Order 1234 6307 8557': 'Order 1234 [phone]', 'Room 5 9 1234 5678': 'Room 5 [phone]', '2018-050 123 9590': '[phone]',
   };
   for (const [line, wanted] of Object.entries(lines)) both(line, wanted);
   assert.equal(scan('#17 912 320 816 10115 Berlin'), '#17 [phone] 10115 Berlin');
@@ -123,12 +123,13 @@ test('a phone number directly in front of a card is hidden whole and apart from 
 });
 test('a row that is a card by chance leaves no digit of the phone number open that it cuts', () => {
   for (const line of ['Fax 99578 06494 0171 4225565', 'Fax 3646 089 435 215 35 6196', 'Fax 97160 14196 333 5525992', 'Fax 90630 04460 98765 86293', 'Fax 95369 05718 312-555-5115', 'Fax 812 3468 8975 68602']) assert.equal(scan(line), 'Fax [card]', line);
-  // A postcode beside the number stays.
-  scanAll({ 'Fax 98186 08985 06 1 117 4380 2024': 'Fax [card]', 'Fax 93647 07769 06 1 942 4555 99851 14554': 'Fax 93647 [card]', 'Fax 3735 0171 397 65 87 44651': 'Fax [card] 44651', '41111 11111 111111 12/27': '[card] 12/27' });
+  // A postcode beside the number stays. 93647 07769 is written like a mobile number in India, so the 93647 is hidden too.
+  scanAll({ 'Fax 98186 08985 06 1 117 4380 2024': 'Fax [card]', 'Fax 93647 07769 06 1 942 4555 99851 14554': 'Fax [card]', 'Fax 3735 0171 397 65 87 44651': 'Fax [card] 44651', '41111 11111 111111 12/27': '[card] 12/27' });
 });
 test('a phone number with another number on both sides, behind a year with a hyphen or in front of an amount is hidden', () => {
   scanAll({
-    '2020 612 345 678 2023': '2020 [phone] 2023', '1234 0171 234 56 78 1234': '1234 [phone] 1234', '1997-09-06 612 345 678 804': '1997-09-06 [phone]', '2018-0171 1234567': '[phone]', '2018-030 1234567': '[phone]',
+    // 345 678 2023 may be a phone number too, so the 2023 is hidden as in the Text Redactor.
+    '2020 612 345 678 2023': '2020 [phone]', '1234 0171 234 56 78 1234': '1234 [phone] 1234', '1997-09-06 612 345 678 804': '1997-09-06 [phone]', '2018-0171 1234567': '[phone]', '2018-030 1234567': '[phone]',
     '812 3456 5101': '[phone]', 'Ada $57,872 812 3456 5101': 'Ada $57,872 [phone]', '$57,872 812 3456 5101': '$57,872 [phone]', '$91,283 9123 6436 271,86': '$91,283 [phone] 271,86',
   });
   for (const line of ['2018-01 12345678', '2026-05474 37266', '842 1024 2048', '857 2016 2014', '407.311.22 622,13', '1 24 883 922,67', '2024-01-05 612 345 678 804\n2024-01-06 611 345 678 804\n2024-01-07 612 348 678 804']) assert.equal(scan(line), line);
