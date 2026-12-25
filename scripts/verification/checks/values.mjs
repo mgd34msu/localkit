@@ -34,6 +34,29 @@ export const checks = [
       assert.doesNotMatch(await page.locator('#notice').textContent(), /Left out/);
     }
   }),
+  check('extract-emails', 'keeps the first letter of Windows accounts, and takes line breaks in code as such', async (run) => {
+    assert.equal(await run({ input: 'user "CORP\\nina@corp.com" logged in\nprint(\'NAME\\nbob@x.com\')\n"see D:\\tim@x.com"' }), 'nina@corp.com\nbob@x.com\ntim@x.com');
+    assert.equal(await run({ input: 'ada54@example.org-ada9@example.org Error in DB::add at line 5; Ace::Bad', redact: true }, 'pii-scanner'), '[EMAIL]-[EMAIL] Error in DB::add at line 5; Ace::Bad');
+  }),
+  check('markdown-link-extractor', 'lists the links that Markdown Preview shows, and none from code', async (run, session) => {
+    const input = 'See [docs][d], <https://a.example/x> and `[not](a link)`.\n\n```\n[code](no)\n```\n\n- [a](https://b.example/b "say \\"hi\\"") [c](https://b.example/d "un)paired") [e](https://b.example/f\\_g) https://e.example/?a=1&b=2.\n\n<p><a href="https://h.example/?a=1&amp;b=2"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="Build"></a></p>\n\n| a |\n|---|\n| [t](https://t.example/) |\n\n    [n](o)\n\n[d]: https://d.example/\n';
+    const rows = (await run({ input })).split('\n').map((row) => row.split('\t'));
+    assert.deepEqual(rows, [['docs', 'https://d.example/'], ['https://a.example/x', 'https://a.example/x'], ['a', 'https://b.example/b'], ['c', 'https://b.example/d'], ['e', 'https://b.example/f_g'], ['https://e.example/?a=1&b=2', 'https://e.example/?a=1&b=2'], ['Build', 'https://h.example/?a=1&b=2'], ['t', 'https://t.example/']]);
+    await session.runTool('markdown-preview', { input });
+    const shown = await session.page.locator('.shown-document a[href]').evaluateAll((links) => links.map((link) => link.href));
+    assert.deepEqual(rows.map(([, url]) => url), shown);
+  }),
+  check('extract-ips', 'leaves names in program code', async (run, session) => {
+    assert.deepEqual((await session.runTool('extract-ips', { input: 'Error in DB::add at line 5, B::C and Ace::Bad from [abcd::beef]:80 and fe80::1' })).table, [['abcd::beef', '1'], ['fe80::1', '1']]);
+  }),
+  check('extract-dates', 'finds the short forms of Germany and Japan and month names of other languages', async (run) => {
+    assert.equal(await run({ input: '2026-12-24, 24.12.2026, 12/24/2026, December 24, 2026, 2026/12/24\nAm 5. Januar 2024, 1er mars 2025, 3 de marzo de 2025, 11 listopada 2024' }), ['2026-12-24', '24.12.2026', '12/24/2026', 'December 24, 2026', '2026/12/24', '5. Januar 2024', '1er mars 2025', '3 de marzo de 2025', '11 listopada 2024'].join('\n'));
+  }),
+  check('text-cleaner', 'the calendar button reads dates with month names of other languages', async (run, { page }) => {
+    await run({ input: 'Treffen am 5. Juni 2026 um 14:30 Uhr und am 24.12.2026, bis 2026-12-31' });
+    const [file] = await Promise.all([page.waitForEvent('download'), page.locator('[data-action="ics-export"]').click()]);
+    assert.deepEqual((await readFile(await file.path(), 'utf8')).split('\r\n').filter((line) => line.startsWith('DTSTART')), ['DTSTART:20260605T143000', 'DTSTART:20261224T090000', 'DTSTART:20261231T090000']);
+  }),
   check('text-suite', 'Text Studio lists the same addresses, links and numbers', async (run, session) => {
     const page = await session.openTool('text-suite');
     await page.locator('textarea[data-editor]').first().fill('bob@example.com.csv {"u":"https://a.com/?p=2\\u0026n=5"} total 8.234.567.890');

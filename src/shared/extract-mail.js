@@ -1,5 +1,6 @@
 // Finds mail addresses and web links in plain text and in Markdown. Used through extract.js.
-// Each finder returns [{ index, text }] in order. They run in one pass, so a log of several MB stays fast. No page access.
+// Each finder returns [{ index, text }] in order, markdownLinks() [{ label, url }]. They run in one pass, so a log of several MB stays fast. No page access.
+import { Marked } from 'marked';
 import { IPV4_ONLY } from './extract-values.js';
 import { UNSPACED } from './words.js';
 
@@ -46,24 +47,25 @@ export const fileEnding = /\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|hei[cf
 const rootedPath = /(?:(?<![\p{L}\p{N}])[A-Za-z]:|(?<![^\s"'(<=])\\\\[\p{L}\p{N}_.$-]+)\\(?!\\)(?:[^\\\n"<>|,;:]+\\(?!\\))*$/u;
 // A domain in capitals with a folder, as in "CORP\rnd\". JSON and source code have lines such as "NOTE\nSent to\n" too.
 const domainPath = /(?<![^\s"'(<=])(?=[\p{N}_-]*\p{Lu})[\p{Lu}\p{N}_-]{2,}\\(?!\\)(?:[^\\\n"<>|,;:]+\\(?!\\))+$/u;
-// Tells whether a position lies in a string in double quotation marks or of a program (1), in single ones or backticks (2), both or neither.
+// Tells where the strings begin that a position lies in: { double, single }, each the place of its quotation mark or -1. double is also a string of a
+// program in single marks with a letter in front, single also one in backticks.
 // A mark behind a letter or number is an inch sign or an apostrophe unless a string is open or the letters are those that
 // programs write in front of one, as in f"..." and b'...', and an apostrophe in front of
 // a letter closes none. The text is read once, however many positions are asked for.
 const stringPrefix = /(?<![\p{L}\p{N}_])(?:[bfru]{1,2}|L|u8)$/iu;
 function quoteReader(text) {
-  const changes = [0], states = [0];
-  let double = false, single = '', coded = false;
+  const changes = [0], states = [{ double: -1, single: -1 }];
+  let double = -1, single = '', from = -1, coded = false;
   for (const { 0: mark, index } of text.matchAll(/\\.|["'`\n]/g)) {
     if (mark.length > 1) continue;
     const prefixed = /[\p{L}8]/u.test(text[index - 1] ?? '') && stringPrefix.test(text.slice(Math.max(0, index - 4), index)) && !/^'s\b/.test(text.slice(index, index + 3));
     const opens = prefixed || !/[\p{L}\p{N}]/u.test(text[index - 1] ?? '');
-    if (mark === '\n') { double = false; single = ''; }
-    else if (mark === '"') { if (double || opens) double = !double; }
-    else if (!single) { if (opens) { single = mark; coded = prefixed; } }
+    if (mark === '\n') { double = -1; single = ''; }
+    else if (mark === '"') { if (double >= 0) double = -1; else if (opens) double = index; }
+    else if (!single) { if (opens) { single = mark; coded = prefixed; from = index; } }
     else if (mark === single && !/\p{L}/u.test(text[index + 1] ?? '')) single = '';
     changes.push(index + 1);
-    states.push((double || single && coded ? 1 : 0) | (single ? 2 : 0));
+    states.push({ double: double >= 0 ? double : single && coded ? from : -1, single: single ? from : -1 });
   }
   return (at) => {
     let low = 0, high = changes.length - 1;
@@ -75,21 +77,40 @@ function quoteReader(text) {
     return states[low];
   };
 }
-// Whether a backslash in front of this position begins an escape, and not a name as in "DOMAIN\robert@corp.com".
+// Whether the string that begins here is one of a program or of JSON, by what stands in front of it: a call, a list, a value or a letter such as f.
+// In user="CORP\nina@corp.com", as log files write it, the name in front says that it is an account.
+const accountKey = /\b(?:user(?:[-_ ]?name)?s?|login|account|owner|upn)[ \t]*[:=]$/i;
+const beforeDouble = /(?:[([{=+?|&]|=>|["'\]]\s*:|(?:^|[\n{,])[ \t-]*[\w.-]+:|[([{][^()[\]{}]*,|\b(?:echo|printf?|puts|return|throw|yield))$/;
+const beforeSingle = /(?:[\w$]\((?:[^()\n]*,)?|[{,]\s*[\w$]+:|\b(?:print|return|yield))$/;
+function isCodeString(text, from, pattern) {
+  if (from < 0) return false;
+  const before = text.slice(Math.max(0, from - 200), from);
+  if (stringPrefix.test(before)) return true;
+  return pattern.test(before.trimEnd()) && !accountKey.test(before.trimEnd());
+}
+// Other written line breaks, quotation marks or doubled backslashes. Line breaks stand behind a sign or a mail address, or in front of a capital, a space or the end. The
+// first letter of a folder does not.
+const otherBreak = /(?:@[\p{L}\p{N}.-]+|[^\p{L}\p{N}_$:\\-])\\[nrt]|\\[nrt](?=["'`\s\\]|\p{Lu})|[^\\"'`(<=\s]\\\\|\\"/u;
+// Whether a backslash in front of this position begins an escape such as \n, and not a name as in "DOMAIN\robert@corp.com". It does where the same text has
+// other escapes, or is a string of a program or of JSON. Otherwise the letter belongs to the name of an account or of a file.
 function writtenBreak(text, at, quoted) {
   let slashes = 0;
   while (text[at - slashes - 1] === '\\') slashes++;
   if (!(slashes % 2)) return false;
-  const start = at - slashes, before = text.slice(Math.max(0, start - 500), start);
-  // In "DRIVE C:\nbob@x.com", a line ends behind the name of the drive. "C:\nbob@x.com" is the path of a file.
-  if (rootedPath.test(before + '\\')) return /[^"'`][A-Za-z]:$/.test(before) && quoted(start) > 0;
-  // Inside a quoted string, a single backslash behind capitals is far more often an escape than a folder.
-  if (domainPath.test(before + '\\')) return quoted(start) > 0;
-  // Behind punctuation or another escape, and anywhere inside a string in double quotation marks. In single ones,
-  // "DOMAIN\robert" is a single word, and "Sent to\n" is not.
-  return !/[\p{L}\p{N}_$.-]$/u.test(before) || /\\(?:[nrt]|u[\da-f]{4})[^\\\s]{0,40}$/i.test(before)
-    || (quoted(start) & 1) > 0 || (quoted(start) & 2) > 0 && /['`][^'`\n]*\s[^\\\s'`]*$/.test(before);
+  const start = at - slashes, { double, single } = quoted(start), inside = Math.max(double, single);
+  const before = text.slice(Math.max(0, start - 500, inside + 1), start);
+  const isEscape = () => isCodeString(text, double, beforeDouble) || isCodeString(text, single, text[single] === '`' ? beforeDouble : beforeSingle)
+    || otherBreak.test(before) || otherBreak.test(text.slice(at + 1, at + 200).split(inside < 0 ? '\n' : text[inside], 1)[0]);
+  // In "DRIVE C:\nbob@x.com", a line may end behind the name of the drive. "C:\nbob@x.com" is the path of a file.
+  if (rootedPath.test(before + '\\')) return inside >= 0 && /.[A-Za-z]:$/.test(before) && isEscape();
+  if (domainPath.test(before + '\\')) return isEscape();
+  if (!/[\p{L}\p{N}_$.-]$/u.test(before) || /@[\p{L}\p{N}.-]+$/u.test(before) || /\\(?:[nrt]|u[\da-f]{4})[^\\\s@]{0,40}$/i.test(before) || isEscape()) return true;
+  // Within quotation marks in a sentence, "CORP\nina" and "Domain\robert" are accounts, and "Sent to\nbob" is none.
+  if (inside < 0 || /(?<![^\s"'(<=,;])(?=[\p{N}_-]*\p{Lu})[\p{Lu}\p{N}_-]{2,}$/u.test(before)) return false;
+  return /\s/.test(before) || double > single && isWholeLine(text, inside);
 }
+// "Hi\nbob@x.com" with nothing else on its line is a string of JSON.
+const isWholeLine = (text, from) => /(?:^|\n)[ \t]*$/.test(text.slice(Math.max(0, from - 40), from)) && /^"(?:[^"\\\n]|\\.){0,2000}"[ \t]*(?:\r?\n|$)/.test(text.slice(from, from + 2010));
 // "CORP\u1234567" is an account with a number, and \u003c a sign. Signs with a digit and a letter in their number count everywhere, others where
 // \n would be a line break. A letter such as \u5173 needs another sign beside it, unless it is one of a European alphabet.
 const sureSign = /^(?:u(?=.*\d)(?=.*[a-f])|x(?:0[ad]|2[cf]|3[a-f]|5[b-e]|7[b-e]|a0))/i;
@@ -224,67 +245,47 @@ export function findLinks(source) {
   return found;
 }
 
-// The text and address of every Markdown link, with nested brackets, <addresses> and titles. Images are left out.
+// The text and address of every link that Markdown Preview shows, read by the same package: [text](address), [text][name], <address>, addresses in the
+// text and <a href>. Nothing from code. Images are left out, and one inside a link stands for its description. In order, as [{ label, url }].
 export function markdownLinks(source) {
-  const links = [], images = [], open = [], closing = bracketReader(source);
-  for (let i = 0; i < source.length; i++) {
-    const char = source[i];
-    if (char === '\\') { i++; continue; }
-    if (char === '[') { open.push(i); continue; }
-    if (char !== ']' || !open.length) continue;
-    const start = open.pop();
-    if (source[i + 1] !== '(') continue;
-    const target = linkTarget(source, i + 2, closing);
-    if (!target) continue;
-    // An image inside the label stands for its description.
-    let label = '', last = i;
-    for (let j = images.length - 1; images[j]?.start > start; j--) {
-      if (images[j].end > last) continue;
-      label = images[j].label + source.slice(images[j].end, last) + label;
-      last = images[j].start;
+  const links = [];
+  let anchor = null;
+  const add = (label, url) => { const target = withSigns(url).trim(); if (target) links.push({ label: withSigns(label).replace(/\s+/g, ' ').trim(), url: target }); };
+  const readHtml = html => {
+    for (const { 0: part, 1: ending, 2: name, 3: attributes } of html.matchAll(htmlPart)) {
+      const tag = name?.toLowerCase();
+      if (tag === 'a') {
+        if (anchor?.url) add(anchor.label, anchor.url);
+        anchor = ending ? null : { label: '', url: attribute(attributes, 'href') };
+      } else if (anchor) anchor.label += tag === 'img' ? attribute(attributes, 'alt') : /^<[a-z/!]/i.test(part) ? ' ' : part;
     }
-    label = (source.slice(start + 1, last) + label).replace(/\s+/g, ' ').trim();
-    i = target.end;
-    if (source[start - 1] === '!') images.push({ start: start - 1, end: i + 1, label });
-    else links.push({ index: start, label, url: target.url });
-  }
-  return links.sort((a, b) => a.index - b.index);
-}
-// Gives for an opening bracket the one that closes it, or the next closing one if none does. Each paragraph is read once.
-function bracketReader(source) {
-  let read = 0, ends = new Map();
-  return (from) => {
-    if (from >= read) {
-      const open = [], closed = [];
-      ends = new Map();
-      for (read = from; read < source.length; read++) {
-        const char = source[read];
-        if (char === '\\') read++;
-        else if (char === '\n' && /^\n\s*\n/.test(source.slice(read, read + 40))) break;
-        else if (char === '(') open.push(read);
-        else if (char === ')') { closed.push(read); if (open.length) ends.set(open.pop(), read); }
-      }
-      for (let i = closed.length - 1; open.length;) {
-        const at = open.pop();
-        while (closed[i - 1] > at) i--;
-        if (closed[i] > at) ends.set(at, closed[i]);
-      }
-    }
-    return ends.get(from) ?? -1;
   };
+  const visit = tokens => {
+    for (const token of tokens) {
+      if (token.type === 'link') {
+        let label = token.text;
+        for (const image of imagesIn(token.tokens ?? [])) label = label.replace(image.raw, () => image.text);
+        add(label, token.href);
+      } else if (token.type === 'html') readHtml(token.raw);
+      else if (anchor && !token.tokens && token.type !== 'table') anchor.label += token.type === 'image' || token.type === 'escape' ? token.text : token.raw;
+      else for (const list of [token.tokens, token.items, ...token.type === 'table' ? [token.header, ...token.rows].map(row => row.flatMap(cell => cell.tokens)) : []]) if (list) visit(list);
+    }
+  };
+  visit(new Marked().lexer(withoutSettings(source).replace(deepNesting, '$1')));
+  if (anchor?.url) add(anchor.label, anchor.url);
+  return links;
 }
-// "<address>" with its title. Brackets between < and > belong to the address.
-const pointedTarget = /\s*<([^<>\n]*)>(?:\s+(?:"[^"]*"|'[^']*'))?[^)]{0,300}\)/y, firstWord = /\s*\S*/y;
-function linkTarget(source, from, closing) {
-  pointedTarget.lastIndex = from;
-  const pointed = pointedTarget.exec(source);
-  if (pointed) return { url: pointed[1], end: pointedTarget.lastIndex - 1 };
-  const end = closing(from - 1);
-  if (end < 0) return null;
-  // An address may have any length, such as that of a picture in the text. When far more than a title follows it, the bracket is that of another text.
-  const inside = source.slice(from, end);
-  firstWord.lastIndex = 0;
-  const address = firstWord.exec(inside)[0].length, isLong = inside.length > address + 4000;
-  const url = (isLong ? inside.slice(0, address) : inside).trim().replace(/\s+(?:"[^"]*"|'[^']*'|\([^()]*\))$/, '').replace(/\\([()\\])/g, '$1');
-  return url ? { url, end: isLong ? from + address : end } : null;
-}
+const imagesIn = tokens => tokens.flatMap(token => token.type === 'image' ? [token] : imagesIn(token.tokens ?? []));
+// Settings between two lines of --- at the start are no part of the page.
+const withoutSettings = source => source.replace(/^\uFEFF/, '').replace(/^---[ \t]*\r?\n(?=[\w"'#][^\n]*(?::|#))[^]*?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, '');
+// The package calls itself for every list or quote inside another, so more than 100 on one line are left out. What they hold stays.
+const deepNesting = /^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))){100})(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))+/gm;
+// Comments, scripts and styles as a whole, then tags, then text
+const htmlPart = /<!--[^]*?(?:-->|$)|<(?:script|style|textarea|title)\b[^]*?(?:<\/(?:script|style|textarea|title)\s*>|$)|<(\/?)([a-z][a-z\d-]*)((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>|[^<]+|</gi;
+const attribute = (attributes, name) => { const [, ...values] = new RegExp(`(?:^|[\\s"'/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i').exec(attributes) ?? []; return values.find(value => value !== undefined) ?? ''; };
+const NAMED_SIGNS = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+const withSigns = text => text.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|(amp|lt|gt|quot|apos|nbsp));/gi, (whole, decimal, hex, name) => {
+  if (name) return NAMED_SIGNS[name.toLowerCase()];
+  const code = decimal ? Number(decimal) : parseInt(hex, 16);
+  return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+});

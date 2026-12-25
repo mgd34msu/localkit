@@ -59,6 +59,13 @@ export function isIPv6(value) {
   if (count === 8 && groups.length === 8 && groups.every(group => group.length === 2)) return false;
   return parts.length === 2 ? count < 8 : count === 8;
 }
+// DB::add, B::C and Ace::Bad are names in program code. An address without a digit has more groups, a zone, a prefix length or brackets, as in
+// abcd::beef/32 and [abcd::beef]:80. A number below 8 behind a slash counts the arguments of a function, and %s is a placeholder.
+function isName(text, start, address, zone) {
+  if (/\d/.test(address) || address.split(':').length > 3 || zone.length > 2) return false;
+  const end = start + address.length;
+  return !/^\/(?:[89]|[1-9]\d|1[01]\d|12[0-8])(?![\w/])/.test(text.slice(end, end + 6)) && !(text[end] === ']' && /(?:^|[^\w[#])\[$/.test(text.slice(Math.max(0, start - 2), start)));
+}
 export function findIPs(text) {
   const found = [];
   for (const match of text.matchAll(/[0-9a-f:.]{2,}/gi)) {
@@ -74,8 +81,8 @@ export function findIPs(text) {
       let address = value.slice(start, end);
       // fe80::1.5353 as tcpdump writes a port
       if (address.includes('.') && !isIPv6(address)) { address = address.replace(/\.\d{1,5}$/, ''); end = start + address.length; }
-      if (address !== '::' && isIPv6(address)) {
-        const zone = end === value.length ? text.slice(index + end, index + end + 40).match(/^%[\w.-]*\w/)?.[0] ?? '' : '';
+      const zone = end === value.length ? text.slice(index + end, index + end + 40).match(/^%[\w.-]*\w/)?.[0] ?? '' : '';
+      if (address !== '::' && isIPv6(address) && !isName(text, index + start, address, zone)) {
         found.push({ index: index + start, text: address + zone });
         continue;
       }
@@ -111,13 +118,27 @@ export function findMACs(text) {
 
 // ---- Dates ----
 
-// Whole names only, so that "Marching" is none. Other languages are covered where a name begins like the English one.
+// Whole names only, so that "Marching" is none. These stand in front of the day, as in English, or behind it.
 const MONTH = `(?:${[
   'Jan(?:uar(?:y|ie?)?|v(?:ier)?|eiro)?', 'Feb(?:r(?:uar(?:y|ie?)?|ero)?|braio)?', 'Mar(?:ch|s|t|ts|tie|zo|zec|ca|ec|et)?', 'Apr(?:il(?:e|ie|is|l)?)?', 'Mayo?',
   'Jun(?:e|i|ie|io|ij|ho)?', 'Jul(?:y|i|ie|io|ij|ho)?', 'Aug(?:ust(?:us|i|a)?|usztus)?', 'Sep(?:t(?:emb(?:er|re|rie|ra|ar|ri)|iembre)?)?',
   'Oct(?:ober|obre|ubre|ombrie)?', 'Nov(?:emb(?:er|re|ro|ra|ar|ri)|iembre)?', 'Dec(?:emb(?:er|re|rie|ra|ar|ri))?',
 ].join('|')})\\.?`;
 const DAY = '(?:0?[1-9]|[12]\\d|3[01])';
+// The names and their short forms in German, Danish, Norwegian, Swedish, Dutch, French, Italian, Spanish, Portuguese and Polish, one line for each month.
+// They stand behind the day: 5. Januar, 1er mars, 3 de marzo de. January, March, May, June, July and October are left out, because "5. March 2024" is a
+// line in a numbered list. Without the full stop those are dates by the pattern above.
+const LOCAL_NAMES = [
+  'januar januari jan janvier janv jänner jän gennaio gen enero ene janeiro stycznia styczeń sty', 'februar februari feb feber février févr fév febbraio febrero fevereiro fev lutego luty lut',
+  'märz mär mrz mars marts maart mrt marzo mar março marca marzec', 'april apr avril avr aprile abril abr kwietnia kwiecień kwi', 'mai maj mei maggio mag mayo maio maja',
+  'juni jun juin giugno giu junio junho czerwca czerwiec cze', 'juli jul juillet juil luglio lug julio julho lipca lipiec lip', 'august aug augusti augustus août agosto ago sierpnia sierpień sie',
+  'september sep sept septembre settembre sett set septiembre setiembre setembro września wrzesień wrz', 'oktober okt octobre ottobre ott octubre outubro out października październik paź',
+  'november nov novembre noviembre novembro listopada listopad lis', 'dezember december dez dec décembre déc dicembre dic diciembre dezembro desember des grudnia grudzień gru',
+].map(names => names.split(' '));
+// Marks may be left out or be characters of their own: février, fevrier, fe\u0301vrier.
+const withMarks = name => name.replace(/[^a-z]/g, char => { const [letter, mark] = char.normalize('NFD'); return `(?:${char}|${letter}${mark}?)`; });
+const LOCAL_MONTH = `(?:${LOCAL_NAMES.flat().sort((a, b) => b.length - a.length).map(withMarks).join('|')})\\.?`;
+const LOCAL_DAY = `${DAY}(?:\\.[^\\S\\r\\n]*|(?:er|\\.?[ºª°]|o|:?e|:a)?\\s+)(?:d[eo]\\s+)?`;
 // Only offsets that exist, so that +1415 555 1234 stays a phone number.
 const OFFSET = '(?:0\\d:?(?:00|15|30|45)|10:?[03]0|1[1-4]:?00|12:?45|13:45)(?!\\d)';
 // The digits of an offset without a space, taken whole or not at all, also in front of the "/" of an interval. Four digits
@@ -147,18 +168,28 @@ const date = new RegExp([
   `(?:(?<!\\d|\\d[/-])|(?<=(?<!\\d|\\d-)${SHORT_YEAR}-))${SHORT_YEAR}(?!\\d|/\\d|-(?!${ANY_DAY}(?!\\d|-\\d)|${TIME})\\d)`,
   `\\b${MONTH}\\s+${DAY}(?:st|nd|rd|th)?,?\\s+\\d{4}\\b`,
   `(?<!\\d)${DAY}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH},?\\s+\\d{4}\\b`,
+  // "2024r." is short for the year in Polish.
+  `(?<!\\d|\\d\\.)${LOCAL_DAY}${LOCAL_MONTH},?\\s+(?:del?\\s+)?\\d{4}(?:\\b|(?=r\\b))`,
+  // 24.12.2026 and 24. 12. 2026. With a year of two digits, 20.10.14 is more often the version of a program.
+  `(?<![a-z\\d.])${DAY}\\.[ \\u00a0\\u202f]?(?:0?[1-9]|1[0-2])\\.[ \\u00a0\\u202f]?[12]\\d{3}(?!\\d|\\.\\d)`,
+  // 2026/12/24 as in Japan and in log files, and 2026.12.24
+  `(?<!\\d|\\d/)[12]\\d{3}/(?:0?[1-9]|1[0-2])/${DAY}(?!\\d|/\\d\\d?(?!\\d))`,
+  `(?<![a-z\\d.])[12]\\d{3}\\.(?:0[1-9]|1[0-2])\\.(?:0[1-9]|[12]\\d|3[01])(?!\\d|\\.\\d)`,
 ].join('|'), 'gi');
 export const findDates = text => Array.from(text.matchAll(date), match => ({ index: match.index, text: match[0] }));
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const plainName = name => name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const monthNumbers = new Map(LOCAL_NAMES.flatMap((names, i) => names.map(name => [plainName(name), i + 1])));
+const monthOf = date => plainName(date).match(/[a-z]{3,}/g).map(name => monthNumbers.get(name) ?? MONTHS.indexOf(name.slice(0, 3)) + 1).find(Boolean);
 const lastDay = (year, month) => new Date(Date.UTC(year % 400 + 2000, month, 0)).getUTCDate();
 // What may follow a date on the same line: a time as in "1/5/2026, 2:30 PM" or "January 5, 2026 at 14:30", then AM or PM,
 // then a zone. Or a time range such as "2:00 – 3:30 PM EST". Browsers write a narrow space in front of PM.
 const SPACE = '[ \\u00a0\\u202f]';
 const HALF = `${SPACE}?[ap](?:m\\b|\\.${SPACE}?m\\b\\.?)`;
 const MINUTES = ':[0-5]\\d(?::[0-5]\\d)?';
-const RANGE = `${SPACE}?(?:[-\\u2010-\\u2015\\u2212]|(?:to|until|till)\\b)${SPACE}?`;
-const timeBehind = new RegExp(`^,?${SPACE}(?:(?:at|from)${SPACE})?((?:23:59:60|24:00(?::00)?|(?:[01]?\\d|2[0-3])${MINUTES})(?:\\.\\d{1,9})?(?![\\d:]|\\.\\d)|(?:0?\\d|1[0-2])(?=(?:${RANGE}\\d\\d?(?:${MINUTES})?)?${HALF}))`, 'i');
+const RANGE = `${SPACE}?(?:[-\\u2010-\\u2015\\u2212]|(?:to|until|till|bis)\\b)${SPACE}?`;
+const timeBehind = new RegExp(`^,?${SPACE}(?:(?:at|from|um|ab|von|kl\\.?|om|à|às|a las|alle|o)${SPACE})?((?:23:59:60|24:00(?::00)?|(?:[01]?\\d|2[0-3])${MINUTES})(?:\\.\\d{1,9})?(?![\\d:]|\\.\\d)|(?:0?\\d|1[0-2])(?=(?:${RANGE}\\d\\d?(?:${MINUTES})?)?${HALF}))`, 'i');
 const halfBehind = new RegExp('^' + HALF.replace('[ap]', '([ap])'), 'i');
 const rangeBehind = new RegExp(`^${RANGE}((?:[01]?\\d|2[0-4])${MINUTES}(?![\\d:]|\\.\\d)|\\d\\d?(?=${HALF}))`, 'i');
 const zoneBehind = new RegExp(`^(?:${SPACE}?(?:Z|UTC|GMT)\\b|${SPACE}?[+\\u2212-]${OFFSET}(?!:\\d))`, 'i');
@@ -284,9 +315,10 @@ export function readDates(all) {
       const [a, b, last] = short, swap = a > 12 || dayFirst && b <= 12;
       [day, month] = swap ? [a, b] : [b, a];
       year = last > 99 ? last : last + (last < 70 ? 2000 : 1900);
-    } else if (/^\d{4}-/.test(date)) [year, month, day] = date.slice(0, 10).split('-').map(Number);
+    } else if (/^\d{4}/.test(date)) [year, month, day] = date.match(/\d+/g).map(Number);
+    else if (/^[\d.\s]+$/.test(date)) [day, month, year] = date.match(/\d+/g).map(Number);
     else {
-      month = MONTHS.indexOf(date.match(/[a-z]{3}/i)[0].toLowerCase()) + 1;
+      month = monthOf(date);
       year = Number(date.match(/\d{4}$/)[0]);
       day = Number(date.slice(0, -4).match(/\d+/)[0]);
     }

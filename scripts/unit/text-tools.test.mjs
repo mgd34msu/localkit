@@ -495,7 +495,7 @@ test('LK-485 an offset is taken whole or not at all, also in an interval', async
     ['2024-01-05T10:30+05:30', '12/03/2026', '/'], ['2024-01-05T10:30+0530', '12/03/2026', '/'], ['2024-01-05T10:30+05:30', '2024-01-06', '-'], ['2024-01-05 10:30+05:30', '2024-01-06', '-']];
   for (const [first, second, mark] of joined) assert.equal(await read('extract-dates', first + mark + second), `${first}\n${second}`, first + mark + second);
   // "-2026" is a year, not an offset of 20 hours.
-  assert.equal(await read('extract-dates', '2024-01-05T10:30-2026/01/05'), '2024-01-05T10:30');
+  assert.equal(await read('extract-dates', '2024-01-05T10:30-2026/01/05'), '2024-01-05T10:30\n2026/01/05');
 });
 
 test('small faults beside the findings: phone grouping, thread lengths', async () => {
