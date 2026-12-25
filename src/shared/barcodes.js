@@ -84,6 +84,8 @@ async function makeReader() {
   }
   const hints = new Map([[DecodeHintType.POSSIBLE_FORMATS, LINEAR.map(name => BarcodeFormat[name])]]);
   const patient = new Map([...hints, [DecodeHintType.TRY_HARDER, true]]);
+  // The reader for photos misses about 2 of 100 clean QR codes straight from a file. This way of reading takes those.
+  const straight = new Map([[DecodeHintType.PURE_BARCODE, true]]);
   // One by one, because the MultiFormatReader of the library writes a warning for every picture without a code.
   const readers = [new QRCodeReader(), new DataMatrixReader(), new AztecCodeReader(), new PDF417Reader(), new MultiFormatOneDReader(hints), new UpcEReader()];
   // One code of each kind, because a package can have a bar code beside a QR code.
@@ -92,9 +94,10 @@ async function makeReader() {
     // `picture` has one limit between dark and light for each line, this one a limit for each part.
     const parts = { getWidth: () => width, getHeight: () => height, getBlackRow: (y, row) => picture.getBlackMatrix().getRow(y, row), isRotateSupported: () => false };
     return readers.flatMap(reader => {
-      for (const from of thorough && reader instanceof OneDReader ? [picture, parts] : [picture]) {
+      const usual = thorough ? patient : hints, isQR = reader instanceof QRCodeReader;
+      for (const [from, how] of [[picture, usual], ...thorough && reader instanceof OneDReader ? [[parts, usual]] : [], ...isQR ? [[picture, straight]] : []]) {
         try {
-          const code = reader.decode(from, thorough ? patient : hints), name = BarcodeFormat[code.getBarcodeFormat()];
+          const code = reader.decode(from, how), name = BarcodeFormat[code.getBarcodeFormat()];
           if (code.getText()) return [{ rawValue: code.getText(), format: NAMES[name] || name.toLowerCase() }];
         } catch { /* no code of this kind */ }
       }

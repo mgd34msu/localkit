@@ -166,24 +166,38 @@ tools['eta-calculator'] = tool('Estimate arrival time from distance and speed or
   };
 });
 
-const IBAN_LENGTHS = { AD: 24, AE: 23, AL: 28, AT: 20, AZ: 28, BA: 20, BE: 16, BG: 22, BH: 22, BR: 29, BY: 28, CH: 21, CR: 22, CY: 28, CZ: 24, DE: 22, DJ: 27, DK: 18, DO: 28, EE: 20, EG: 29, ES: 24, FI: 18, FO: 18, FR: 27, GB: 22, GE: 22, GI: 23, GL: 18, GR: 27, GT: 28, HR: 21, HU: 28, IE: 22, IL: 23, IS: 26, IT: 27, JO: 30, KW: 30, KZ: 20, LB: 28, LC: 32, LI: 21, LT: 20, LU: 20, MC: 27, MD: 24, ME: 22, MK: 19, MR: 27, MT: 31, MU: 30, NL: 18, NO: 15, PK: 24, PL: 28, PS: 29, PT: 25, QA: 29, RO: 24, RS: 22, RU: 33, SA: 24, SC: 31, SE: 24, SG: 27, SI: 19, SK: 24, SM: 27, ST: 25, SV: 28, TL: 23, TN: 24, TR: 26, UA: 29, VA: 22, VG: 24, XK: 20 };
+// The part behind the check digits for each country of the IBAN registry: n digits, a capital letters, c both.
+const IBANS = new Map('AD8n12c AE19n AL8n16c AT16n AZ4a20c BA16n BE12n BG4a6n8c BH4a14c BI23n BR23n1a1c BY4c4n16c CH5n12c CR18n CY8n16c CZ20n DE18n DJ23n DK14n DO4c20n EE16n EG25n ES20n FI14n FK2a12n FO14n FR10n11c2n GB4a14n GE2a16n GI4a15c GL14n GR7n16c GT24c HN4a20n HR17n HU24n IE4a14n IL19n IQ4a15n IS22n IT1a10n12c JO4a4n18c KW4a22c KZ3n13c LB4n20c LC4a24c LI5n12c LT16n LU3n13c LV4a13c LY21n MC10n11c2n MD20c ME18n MK3n10c2n MN16n MR23n MT4a5n18c MU4a19n3a NI4a20n NL4a10n NO11n OM3n16c PK4a16c PL24n PS4a21c PT21n QA4a21c RO4a16c RS18n RU14n15c SA2n18c SC4a20n3a SD14n SE20n SI15n SK20n SM1a10n12c SO19n ST21n SV4a20n TL19n TN20n TR6n16c UA6n19c VA18n VG4a16n XK16n YE4a4n18c'
+  .split(' ').map(entry => [entry.slice(0, 2), [...entry.slice(2).matchAll(/(\d+)([nac])/g)].map(([, count, kind]) => kind.repeat(Number(count))).join('')]));
 tools['iban-validator'] = tool('Check whether an IBAN (international bank account number) is valid and show its parts.', [
   text('input', 'IBAN', 'DE89370400440532013000'),
 ], ({ input }) => {
   const iban = input.replaceAll(/[\s-]/g, '').toUpperCase();
   if (!/^[A-Z]{2}\d{2}[A-Z0-9]+$/.test(iban)) throw new Error('An IBAN is two country letters, two check digits, then the account part.');
-  const country = iban.slice(0, 2), expected = IBAN_LENGTHS[country];
+  const country = iban.slice(0, 2), pattern = IBANS.get(country), expected = pattern && pattern.length + 4;
   const rearranged = iban.slice(4) + iban.slice(0, 4);
   let mod = 0;
   for (const ch of rearranged) {
     const digits = ch >= 'A' && ch <= 'Z' ? String(ch.charCodeAt(0) - 55) : ch;
     for (const dgt of digits) mod = (mod * 10 + Number(dgt)) % 97;
   }
-  const valid = mod === 1 && (!expected || iban.length === expected);
+  // 00, 01 and 99 have the same remainder as 97, 98 and 02, but no bank gives them out.
+  const checked = mod === 1 && /^(?:0[2-9]|[1-8]|9[0-8])/.test(iban.slice(2, 4));
+  const fits = !expected || iban.length === expected;
+  const wrong = pattern && fits ? [...pattern].findIndex((kind, i) => kind === 'n' && !/\d/.test(iban[i + 4]) || kind === 'a' && !/[A-Z]/.test(iban[i + 4])) : -1;
+  const place = wrong < 0 ? '' : `character ${wrong + 5} is ${iban[wrong + 4]}, but must be a ${pattern[wrong] === 'n' ? 'digit' : 'letter'}`;
+  const count = Math.abs(iban.length - expected), many = `${count} character${count === 1 ? '' : 's'}`;
+  const problems = [
+    !pattern && `${country} is not in the IBAN registry, so there is no IBAN of that country.`,
+    !fits && `The length is wrong: ${iban.length} characters instead of ${expected}. ${iban.length < expected ? `${many} ${count === 1 ? 'is' : 'are'} missing` : `${many} too many`}.`,
+    place && `The structure is wrong: ${place}.`,
+    !checked && 'The check digits do not match the rest. Look for a mistyped character.',
+  ].filter(Boolean);
   const formatted = iban.replace(/(.{4})/g, '$1 ').trim();
   return {
-    text: `${formatted}\n\nCountry: ${country}\nCheck digits: ${iban.slice(2, 4)}\nBBAN: ${iban.slice(4)}\nLength: ${iban.length}${expected ? ` (expected ${expected} for ${country})` : ''}\nMod-97: ${valid && (!expected || iban.length === expected) ? 'valid' : 'invalid'}`,
-    stats: { Valid: valid ? 'Yes' : 'No', Country: country, Length: iban.length },
+    text: `${formatted}\n\nCountry: ${country}${pattern ? '' : ' (not in the IBAN registry)'}\nCheck digits: ${iban.slice(2, 4)}\nBBAN: ${iban.slice(4)}\nLength: ${iban.length}${expected ? ` (expected ${expected} for ${country})` : ''}\nStructure: ${!pattern ? 'unknown' : !fits ? 'not checked, because the length is wrong' : place || 'valid'}\nMod-97: ${checked ? 'valid' : 'invalid'}`,
+    stats: { Valid: problems.length ? 'No' : 'Yes', Country: country, Length: iban.length },
+    ...problems.length ? { note: problems.join(' ') } : {},
   };
 });
 
@@ -244,78 +258,10 @@ tools['ipv6-ula-generator'] = tool('Generate random IPv6 Unique Local Addresses 
 // --- Math evaluator ---
 tools['math-evaluator'] = tool('Calculate the result of a math expression with parentheses, powers and functions such as sqrt.', [
   text('input', 'Expression', '(1.25 + 2.75) * 3 ^ 2 - sqrt(16)'),
-], ({ input }) => {
-  const tokens = [];
-  const src = String(input);
-  let i = 0;
-  while (i < src.length) {
-    const ch = src[i];
-    if (/\s/.test(ch)) { i++; continue; }
-    if (/[0-9.]/.test(ch)) {
-      let j = i; while (j < src.length && /[0-9.]/.test(src[j])) j++;
-      if (src[j] === 'e' || src[j] === 'E') { let k = j + 1; if (src[k] === '+' || src[k] === '-') k++; if (/[0-9]/.test(src[k] || '')) { while (k < src.length && /[0-9]/.test(src[k])) k++; j = k; } }
-      tokens.push({ t: 'num', v: Number(src.slice(i, j)) }); i = j; continue;
-    }
-    if (/[a-zA-Z_]/.test(ch)) {
-      let j = i; while (j < src.length && /[a-zA-Z0-9_]/.test(src[j])) j++;
-      tokens.push({ t: 'name', v: src.slice(i, j).toLowerCase() }); i = j; continue;
-    }
-    if ('+-*/%^(),'.includes(ch)) { tokens.push({ t: ch }); i++; continue; }
-    throw new Error(`Unexpected character "${ch}".`);
-  }
-  tokens.push({ t: 'end' });
-  let pos = 0;
-  const peek = () => tokens[pos];
-  const FUNCS = {
-    sqrt: Math.sqrt, abs: Math.abs, sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos, atan: Math.atan,
-    ln: Math.log, log: Math.log10, log2: Math.log2, exp: Math.exp, floor: Math.floor, ceil: Math.ceil, round: Math.round,
-    min: Math.min, max: Math.max, pow: Math.pow,
-  };
-  const CONSTS = { pi: Math.PI, e: Math.E, tau: Math.PI * 2 };
-  function parseExpr() {
-    let v = parseTerm();
-    while (peek().t === '+' || peek().t === '-') { const op = tokens[pos++].t; const r = parseTerm(); v = op === '+' ? v + r : v - r; }
-    return v;
-  }
-  function parseTerm() {
-    let v = parseUnary();
-    while (peek().t === '*' || peek().t === '/' || peek().t === '%') { const op = tokens[pos++].t; const r = parseUnary(); v = op === '*' ? v * r : op === '/' ? v / r : v % r; }
-    return v;
-  }
-  function parseUnary() {
-    if (peek().t === '-') { pos++; return -parseUnary(); }
-    if (peek().t === '+') { pos++; return parseUnary(); }
-    return parsePower();
-  }
-  function parsePower() {
-    const base = parseAtom();
-    if (peek().t === '^') { pos++; return Math.pow(base, parseUnary()); }
-    return base;
-  }
-  function parseAtom() {
-    const tok = tokens[pos++];
-    if (tok.t === 'num') return tok.v;
-    if (tok.t === '(') { const v = parseExpr(); if (peek().t !== ')') throw new Error('Missing closing parenthesis.'); pos++; return v; }
-    if (tok.t === 'name') {
-      if (peek().t === '(') {
-        pos++;
-        const args = [];
-        if (peek().t !== ')') { args.push(parseExpr()); while (peek().t === ',') { pos++; args.push(parseExpr()); } }
-        if (peek().t !== ')') throw new Error('Missing closing parenthesis.');
-        pos++;
-        const fn = FUNCS[tok.v];
-        if (!fn) throw new Error(`Unknown function ${tok.v}().`);
-        return fn(...args);
-      }
-      if (tok.v in CONSTS) return CONSTS[tok.v];
-      throw new Error(`Unknown name ${tok.v}.`);
-    }
-    throw new Error('Unexpected token in expression.');
-  }
-  const value = parseExpr();
-  if (peek().t !== 'end') throw new Error('Trailing characters after the expression.');
-  if (!Number.isFinite(value)) throw new Error('The expression does not produce a finite number.');
-  return { text: `${src.trim()} = ${value}`, stats: { Result: value } };
+], async ({ input }) => {
+  const { calculate, showResults } = await import('../shared/expressions.js');
+  const { results, notes } = calculate(input);
+  return results.length > 1 ? showResults(results, notes) : { text: `${results[0].text} = ${results[0].value}`, stats: { Result: results[0].value }, ...notes.length ? { note: notes.join(' ') } : {} };
 });
 
 // --- Meta tag generator ---

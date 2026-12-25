@@ -241,41 +241,14 @@ tools['fraction-calculator'] = tool('Add, subtract, multiply or divide fractions
   const decimal = quotient(numerator, denominator);
   return stats({ Fraction: `${numerator}/${denominator}`, Decimal: Number.isFinite(decimal) ? decimal : '—' });
 }, { auto: true, live: true });
-// Trigonometry in degrees, exact where the result is: sin(180) is 0 and not 1.22e-16.
-const sine = degrees => {
-  const angle = degrees % 360, exact = { 0: 0, 30: .5, 90: 1, 150: .5, 180: 0, 210: -.5, 270: -1, 330: -.5 };
-  const sign = angle < 0 ? -1 : 1;
-  return sign * (exact[Math.abs(angle)] ?? Math.sin(Math.abs(angle) * Math.PI / 180)) + 0;
-};
-const cosine = degrees => {
-  const angle = Math.abs(degrees % 360), exact = { 0: 1, 60: .5, 90: 0, 120: -.5, 180: -1, 240: -.5, 270: 0, 300: .5 };
-  return exact[angle] ?? Math.cos(angle * Math.PI / 180);
-};
-const inDegrees = {
-  sin: sine, cos: cosine,
-  tan: value => {
-    if (cosine(value) === 0) throw new Error(`tan(${value}) is not defined. In degrees, 90 and 270 have no tangent.`);
-    if (value % 180 === 0) return 0;
-    return value % 45 === 0 ? Math.sign(sine(value) / cosine(value)) : sine(value) / cosine(value);
-  },
-  asin: value => Math.asin(value) * 180 / Math.PI, acos: value => Math.acos(value) * 180 / Math.PI, atan: value => Math.atan(value) * 180 / Math.PI,
-};
 for (const [id, about] of Object.entries({
   'scientific-calculator': 'Calculate with powers, roots, logarithms, brackets and sine, cosine or tangent.',
   'scientific-calculator-pro': 'Work out a long typed formula with functions such as sqrt, log, sin and atan2.',
 })) {
   tools[id] = tool(about, [text('input', 'Expression', 'sqrt(64) + sin(PI / 2)'), toggle('degrees', 'Use degrees for trigonometry')], async ({ input, degrees }) => {
-    const { Parser } = await import('expr-eval-fork');
-    const parser = new Parser({ allowMemberAccess: false, operators: { assignment: false, comparison: false, in: false } });
-    if (input.length > 5000) throw new Error('Shorten the expression.');
-    if (isBlank(input)) throw new Error('Enter an expression, such as sqrt(64) + 2.');
-    if (degrees) {
-      Object.assign(parser.unaryOps, inDegrees);
-      parser.functions.atan2 = (y, x) => Math.atan2(y, x) * 180 / Math.PI;
-    }
-    const value = parser.evaluate(input);
-    if (!Number.isFinite(Number(value))) throw new Error('This expression has no result, or it is too large to show.');
-    return stats({ Result: String(tidyNumber(Number(value))) });
+    const { calculate, showResults } = await import('../shared/expressions.js');
+    const { results, notes } = calculate(input, { degrees });
+    return results.length > 1 ? showResults(results, notes) : { ...stats({ Result: String(results[0].value) }), ...notes.length ? { note: notes.join(' ') } : {} };
   });
 }
 
@@ -321,11 +294,18 @@ tools['age-calculator'] = tool('Calculate how old someone is in years and days f
   return stats({ 'Completed years': years, 'Total days': (when - birth) / dayMs });
 }, { auto: true, live: true });
 tools['relative-time'] = tool('Say how long ago or how far ahead a date is, such as “3 days ago”.', [freshField('date', 'Date and time (ISO)', () => localDate() + 'T12:00:00Z')], ({ date }) => {
-  const { date: instant, note } = readInstant(date), seconds = (instant - Date.now()) / 1000;
+  const { date: instant, note } = readInstant(date), now = new Date(), seconds = (instant - now) / 1000;
   const units = [['year', 31557600], ['month', 2629800], ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]];
   // 23.8 hours round to 24, which is one day.
-  const [unit, divisor] = units.find(([, scale], i) => Math.round(Math.abs(seconds) / (units[i + 1]?.[1] ?? 1)) * (units[i + 1]?.[1] ?? 1) >= scale) || ['second', 1];
-  const text = new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.round(seconds / divisor), unit);
+  let [unit, divisor] = units.find(([, scale], i) => Math.round(Math.abs(seconds) / (units[i + 1]?.[1] ?? 1)) * (units[i + 1]?.[1] ?? 1) >= scale) || ['second', 1];
+  // How many days, months and years lie between the two on the calendar of this device. Only they can be called
+  // "yesterday" or "last year": 36 hours ago may be the day before yesterday, and 350 days ago the same year.
+  const local = moment => ({ day: Math.floor((moment - moment.getTimezoneOffset() * 60000) / dayMs), month: moment.getFullYear() * 12 + moment.getMonth(), year: moment.getFullYear() });
+  const [from, to] = [now, instant].map(local), apart = { day: to.day - from.day, month: to.month - from.month, year: to.year - from.year };
+  if (unit === 'year' && !apart.year) [unit, divisor] = units[1];
+  if (unit === 'day' && !apart.day) [unit, divisor] = units[3];
+  const count = unit === 'day' ? apart.day : Math.sign(seconds) * Math.round(Math.abs(seconds) / divisor);
+  const text = new Intl.RelativeTimeFormat('en', { numeric: unit in apart && apart[unit] !== count ? 'always' : 'auto' }).format(count, unit);
   return note ? { text, note } : text;
 });
 // Reads a date and time as Date does, but no day that is not in the calendar and no other text. Returns the instant and
@@ -520,9 +500,48 @@ tools['wifi-qr'] = tool('Generate a QR code that lets guests join a Wi-Fi networ
 }, { secret: true });
 // vCard 3.0 has no escapes for colons and quotes, unlike the Wi-Fi code above.
 const cardEscape = value => value.replace(/\r\n?/g, '\n').replace(/[\\;,]/g, '\\$&').replaceAll('\n', '\\n');
-tools['vcard-qr'] = tool('Generate a QR code that saves a name, phone, email and company as a contact.', [field('name', 'Full name'), field('email', 'Email'), field('phone', 'Phone'), field('org', 'Organization'), ...qrOptions], ({ name, email, phone, org, level, width }) => {
-  if (!name.trim()) throw new Error('Enter a name for the card.');
-  return qrResult(`BEGIN:VCARD\r\nVERSION:3.0\r\nN:${cardEscape(name)};;;;\r\nFN:${cardEscape(name)}\r\nORG:${cardEscape(org)}\r\nTEL:${cardEscape(phone)}\r\nEMAIL:${cardEscape(email)}\r\nEND:VCARD\r\n`, level, width);
+const TITLE = /^(?:(?:dr|prof|mr|mrs|ms|mx)\.?|(?:rev|hon|ing|mag|dipl\.-ing)\.|miss|sir|dame|herr|frau)$/i;
+const DEGREE = /^(?:jr|sr|ii|iii|iv|esq|ph\.?d|m\.?d|mba|dds|cpa|rn|pe|b\.?sc|m\.?sc|b\.?a|m\.?a|ll\.?[bm])\.?$/i, SURE_DEGREE = /^(?:[JjSs][Rr]\.?|II|III|IV|Esq\.?|Ph\.?D\.?|M\.?D\.?)$/;
+// Words that belong to the last name behind them. The first ones do so in capitals as well: Vincent Van Gogh.
+const PARTICLE = /^(?:[Vv][ao]n|[Dd](?:e|el|ella|i|a|u)|[Ll][ae]|vom|zu|zum|zur|des|der|den|dei|degli|dal|dos|das|do|ter|ten|te|lo|las|los|af|av|bin|bint|binti|ibn|al|el|y|e)$/;
+const COMPANY = /(?:^|[\s,&])(?:Inc|Ltd|LTD|L\.?L\.?C|LLP|PLC|plc|Corp|Co\.|GmbH|mbH|AG|KG|OHG|SE|UG|e\.\s?V|S\.?A|S\.?A\.?S|S\.?r\.?l|SRL|S\.?p\.?A|B\.?V|N\.?V|AB|AS|A\/S|ApS|Oy|Limited|Incorporated|Corporation|Company|Foundation)\.?$/;
+// The parts of a full name for the line N of a vCard. `last` is the last name where the user gave it.
+function nameParts(name, last = '') {
+  const [first, ...behind] = name.split(',').map(part => part.trim()).filter(Boolean), title = [], degree = [];
+  while (behind.length && DEGREE.test(behind.at(-1))) degree.unshift(behind.pop());
+  const words = first.split(/\s+/);
+  while (words.length > 1 && TITLE.test(words[0])) title.push(words.shift());
+  if (!behind.length) while (words.length > 1 && SURE_DEGREE.test(words.at(-1))) degree.unshift(words.pop());
+  let given, family = last.trim().replace(/\s+/g, ' ');
+  if (family) {
+    const all = [...words, ...behind].join(' '), at = ` ${all} `.toLowerCase().indexOf(` ${family} `.toLowerCase());
+    given = at < 0 ? all : (all.slice(0, at) + all.slice(at + family.length)).trim().replace(/\s+/g, ' ');
+  } else if (behind.length) { // Lovelace, Ada
+    family = words.join(' ');
+    given = behind.join(' ');
+  } else {
+    let start = words.length - 1;
+    while (start > 1 && PARTICLE.test(words[start - 1])) start -= /^[ye]$/.test(words[start - 1]) && start > 2 ? 2 : 1;
+    if (start === 1 && /^[a-z]/.test(words[0]) && PARTICLE.test(words[0])) start = 0; // van Gogh
+    // A single word is a first name, but behind a title it is the last name: Dr. Smith.
+    if (words.length === 1 && !title.length) start = 1;
+    given = words.slice(0, start).join(' ');
+    family = words.slice(start).join(' ');
+  }
+  return { family, given, title: title.join(' '), degree };
+}
+tools['vcard-qr'] = tool('Generate a QR code that saves a name, phone, email and company as a contact.', [field('name', 'Full name'), field('last', 'Last name, if it is not the last word'), field('email', 'Email'), field('phone', 'Phone'), field('org', 'Organization'), ...qrOptions], async ({ name, last = '', email, phone, org, level, width }) => {
+  [name, last, email, phone, org] = [name, last, email, phone, org].map(value => (value ?? '').trim());
+  if (!name && !last && !org) throw new Error('Enter a name for the card.');
+  const company = !last && (!name || name.toLowerCase() === org.toLowerCase() || COMPANY.test(name));
+  const parts = company ? null : nameParts(name || last, last), known = !last || ` ${name} `.replace(/[\s,]+/g, ' ').toLowerCase().includes(` ${last} `.replace(/\s+/g, ' ').toLowerCase());
+  // RFC 2426: last name; first name; more names; titles in front; degrees behind. A comma separates several values of a part.
+  const lines = ['BEGIN:VCARD', 'VERSION:3.0', company ? 'N:;;;;' : `N:${[parts.family, parts.given, '', parts.title].map(cardEscape).join(';')};${parts.degree.map(cardEscape).join(',')}`,
+    `FN:${cardEscape(company ? name || org : known ? name || last : `${name} ${last}`)}`,
+    ...org || company ? [`ORG:${cardEscape(org || name)}`] : [], ...company ? ['X-ABSHOWAS:COMPANY'] : [],
+    ...phone ? [`TEL:${cardEscape(phone)}`] : [], ...email ? [`EMAIL:${cardEscape(email)}`] : [], 'END:VCARD', ''];
+  const saved = company ? 'The card is saved as an organization.' : `The card is saved with ${[parts.given && `the first name ${parts.given}`, parts.family && `the last name ${parts.family}`].filter(Boolean).join(' and ')}.`;
+  return { ...await qrResult(lines.join('\r\n'), level, width), note: saved };
 });
 tools['qr-scanner'] = tool('Read a QR code from a local image.', [files('image/*')], async ({ files }) => {
   const file = requireFile(files, 'QR image');
@@ -530,20 +549,58 @@ tools['qr-scanner'] = tool('Read a QR code from a local image.', [files('image/*
   const img = await imageOf(file);
   try {
     const canvas = imageCanvas(img);
-    return new BrowserQRCodeReader().decodeFromCanvas(canvas).getText();
-  } catch { throw new Error('No QR code was found in the image.'); }
+    try { return new BrowserQRCodeReader().decodeFromCanvas(canvas).getText(); } catch { /* readCodes() reads some more */ }
+    const { readCodes } = await import('../shared/barcodes.js');
+    const code = (await readCodes(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height))).find(({ format }) => format === 'qr_code');
+    if (!code) throw new Error('No QR code was found in the image.');
+    return code.rawValue;
+  }
   finally { img.close?.(); }
 });
+const symbologies = [['code128', 'Code 128'], ['code39', 'Code 39'], ['ean13', 'EAN-13'], ['upca', 'UPC-A']];
+// The value as the code holds it. Says in plain words what does not fit into it.
+function barcodeValue(input, type) {
+  const value = input.trim().normalize('NFC');
+  const refused = pattern => [...new Set(value.match(pattern))].slice(0, 5).map(character => /[\s\p{C}]/u.test(character) ? 'an invisible character' : character).join(' ');
+  if (type === 'code128') {
+    const unknown = refused(/[^\0-\xff]/gu);
+    if (unknown) throw new Error(`Code 128 has no sign for ${unknown}. It holds Latin letters, digits and common signs. For other text use the QR Code Generator.`);
+    return value;
+  }
+  if (type === 'code39') {
+    const unknown = refused(/[^A-Z\d .$/+%-]/gu);
+    if (unknown) throw new Error(`Code 39 has no sign for ${unknown}. It holds only capital letters, digits, spaces and - . $ / + %. ${value.toUpperCase() !== value ? 'Write the letters as capitals, or use' : 'Use'} Code 128.`);
+    return value;
+  }
+  const [name, size] = type === 'ean13' ? ['EAN-13', 12] : ['UPC-A', 11], fits = text => text.length === size || text.length === size + 1;
+  // Magazines and books have an extra code of 2 or 5 digits behind the number.
+  const [, main, extra] = /^(.*\d) (\d{2}|\d{5})$/.exec(value) || [], plain = text => text.replace(/[\s-]/g, '');
+  const [digits, more] = extra && fits(plain(main)) ? [plain(main), ' ' + extra] : [plain(value), ''];
+  if (!/^\d*$/.test(digits)) throw new Error(`${name} holds only digits.`);
+  if (!fits(digits)) throw new Error(`${name} has ${size} digits, or ${size + 1} with the check digit. This value has ${digits.length}.`);
+  const sum = [...digits.slice(0, size)].reverse().reduce((total, digit, i) => total + digit * (i % 2 ? 1 : 3), 0), check = String((10 - sum % 10) % 10);
+  if (digits.length > size && digits[size] !== check) throw new Error(`The last digit of this ${name} number is wrong: for ${digits.slice(0, size)} the check digit is ${check}, not ${digits[size]}. Look for a mistyped digit.`);
+  return digits + more;
+}
 for (const [id, mode, about] of [
   ['barcode-generator', 'code128', 'Generate a barcode as SVG in Code 128, Code 39, EAN-13 or UPC-A.'],
   ['ean-barcode', 'ean13', 'Generate an EAN-13 barcode for a retail product or a book, with its check digit, as SVG.'],
   ['upc-barcode', 'upca', 'Generate a UPC-A barcode for a product sold in North America, with its check digit, as SVG.'],
 ]) {
-  tools[id] = tool(about, [field('input', 'Value', mode === 'ean13' ? '590123412345' : mode === 'upca' ? '03600029145' : 'LOCALKIT'), choice('type', 'Symbology', [['code128', 'Code 128'], ['code39', 'Code 39'], ['ean13', 'EAN-13'], ['upca', 'UPC-A']], mode), toggle('caption', 'Print human-readable text', true)], async ({ input, type, caption }) => {
+  tools[id] = tool(about, [field('input', 'Value', mode === 'ean13' ? '590123412345' : mode === 'upca' ? '03600029145' : 'LOCALKIT'), choice('type', 'Symbology', symbologies, mode), toggle('caption', 'Print human-readable text', true)], async ({ input, type, caption }) => {
     if (!input.trim()) throw new Error('Enter a barcode value.');
+    const value = barcodeValue(input, type), special = /[^\0-\x7f]/.test(value);
     const { default: bwip } = await import('bwip-js');
-    const svg = bwip.toSVG({ bcid: type, text: input.trim(), scale: 3, height: 15, includetext: caption, textxalign: 'center', backgroundcolor: 'ffffff', padding: 8 });
-    return { files: [download(type + '.svg', svg, 'image/svg+xml')] };
+    let svg;
+    // Readers take the upper half of Code 128 as Latin-1. Without `binarytext` the package writes two UTF-8 bytes there.
+    try { svg = bwip.toSVG({ bcid: type, text: value, binarytext: true, scale: 3, height: 15, includetext: caption, textxalign: 'center', backgroundcolor: 'ffffff', padding: 8, ...caption && special ? { alttext: ' ' } : {} }); }
+    catch { throw new Error(`This value cannot be written as ${symbologies.find(([key]) => key === type)[1]}. Try a shorter one.`); }
+    if (caption && special) {
+      // The font of the package has no letters such as ü and leaves them out.
+      const [, across, down] = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg), printed = value.replace(/[\0-\x1f\x7f-\x9f]/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      svg = svg.replace('</svg>', `<text x="${across / 2}" y="${down - 20}" text-anchor="middle" font-family="monospace" font-size="26" fill="#000">${printed}</text></svg>`);
+    }
+    return { files: [download(type + '.svg', svg, 'image/svg+xml')], ...special ? { note: `Not every scanner reads letters such as ${/[^\0-\x7f]/.exec(value)[0]}. Try yours before you print the code.` } : {} };
   });
 }
 

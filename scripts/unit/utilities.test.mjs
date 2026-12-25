@@ -1,0 +1,208 @@
+// Calculators and everyday tools: typed expressions, relative times, contacts, bar codes, bank account numbers.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readCodes } from '../../src/shared/barcodes.js';
+import { calculate } from '../../src/shared/expressions.js';
+import { IBAN_LENGTHS } from '../../src/shared/extract-phones.js';
+import { tools as design } from '../../src/tools/design.js';
+import { tools as devkit } from '../../src/tools/devkit.js';
+import { tools as utilities } from '../../src/tools/utilities.js';
+
+process.env.TZ = 'Europe/Berlin';
+const tools = { ...design, ...devkit, ...utilities };
+async function run(id, values = {}) {
+  const defaults = Object.fromEntries(tools[id].fields.map((field) => [field.id, field.type === 'files' ? undefined : field.value]));
+  const result = await tools[id].run({ ...defaults, ...values }, {});
+  return typeof result === 'string' ? { text: result } : result;
+}
+const only = (input, options) => {
+  const { results } = calculate(input, options);
+  assert.equal(results.length, 1, input);
+  return results[0].value;
+};
+
+// ---- Typed expressions ----
+
+const calculators = ['math-evaluator', 'scientific-calculator', 'scientific-calculator-pro'];
+test('all calculators read an expression in the same way, and log is base 10', async () => {
+  for (const [input, expected] of [['log(100)', 2], ['log10(1000)', 3], ['ln(100)', 4.60517018599], ['log(8, 2)', 3], ['log 1000', 3], ['sqrt(64) + sin(PI / 2)', 9], ['(1.25 + 2.75) * 3 ^ 2 - sqrt(16)', 32], ['0.1 + 0.2', 0.3], ['e ^ 0', 1], ['1e-7 * 3', 3e-7]]) {
+    for (const id of calculators) assert.equal(Number((await run(id, { input })).stats.Result), expected, `${id}: ${input}`);
+  }
+  for (const id of calculators) {
+    assert.match((await run(id, { input: 'log(100)' })).note, /log is base 10; ln is the natural logarithm/);
+    assert.equal((await run(id, { input: 'ln(100)' })).note, undefined);
+  }
+});
+test('a function refuses more or fewer values than it takes', async () => {
+  for (const [input, message] of [
+    ['sqrt(6,25)', /sqrt\(\) takes one value, not 2\. Write decimals with a point: 6\.25\./], ['round(2.567,2)', /round\(\) takes one value, not 2\. To round to decimals, use roundTo/],
+    ['sqrt(16,9)', /takes one value/], ['atan2(1)', /atan2\(\) takes two values, not 1/], ['pow(1,2,3)', /takes two values, not 3/], ['max()', /at least one value/], ['log(1,2,3)', /one or two values/], ['if(1,2)', /three values/],
+  ]) for (const id of calculators) await assert.rejects(run(id, { input }), message, `${id}: ${input}`);
+  assert.equal(only('roundTo(2.567, 2)'), 2.57);
+});
+test('signs and functions of expressions', () => {
+  for (const [input, expected] of [
+    ['6×7÷2−1·3', 18], ['2² + 3³', 31], ['2⁻¹', 0.5], ['√16 + 9', 13], ['√(16) + ∛27', 7], ['π', 3.14159265359], ['Pi - PI', 0], ['tau / pi', 2], ['-2^2', -4], ['(-2)^2', 4], ['2^3^2', 512], ['2^-1', 0.5], ['5!', 120], ['0.5!', 0.886226925453], ['-7 % 3', -1],
+    ['5%', 0.05], ['200 * 15%', 30], ['100 + (5%) + 3', 103.05], ['sum([1, 2, 3])', 6], ['max(1, [5, 2])', 5], ['sum(map(fac, [1, 2, 3]))', 9], ['fold(max, 0, [1, 5, 3])', 5], ['length(filter(not, [0, 1, 0]))', 2], ['indexOf(2, [1, 2])', 1], ['1 and 0 or 1', 1], ['0 ? 2 : 3', 3], ['if(1, 2, 3)', 2], ['0xff + 0b101', 260],
+    ['hypot(3, 4) + pyt(3, 4)', 10], ['0 * -1', 0], ['2^60', 1152921504606846976], ['(1 +\n2) * 3', 9], ['1 +\n2', 3], ['1\n+ 2', 3],
+  ]) assert.equal(only(input), expected, input);
+  // Values of Python's math.gamma
+  for (const [value, expected] of [[4.2, 7.756689535793181], [-2.3, -1.447107394255918], [0.001, 999.4237724845954], [100.5, 9.320963104082718e156]]) assert.ok(Math.abs(only(`gamma(${value})`) / expected - 1) < 1e-11, value);
+});
+test('results of expressions have no remains of binary numbers', () => {
+  for (const [input, expected] of [['0.1 + 0.2 - 0.3', 0], ['1.1 * 1.1 - 1.21', 0], ['0.3 % 0.1', 0], ['sin(PI)', 0], ['cos(PI / 2)', 0], ['sin(1000 * PI)', 0], ['sin(355)', -0.0000301443533595], ['9007199254740992 - 9007199254740991', 1], ['1.00000000000001 - 1', 9.99200722163e-15], ['exp(7) % 0.1', 0.0331584284584]]) assert.equal(only(input), expected, input);
+  assert.throws(() => only('tan(PI / 2)'), /not defined/);
+});
+test('a comma is a decimal comma only where it cannot separate two values', () => {
+  const read = (input) => calculate(input);
+  for (const [input, expected, note] of [['2,5 + 1', 3.5, /2,5 was read as 2\.5/], ['(6,25) * 2', 12.5, /6\.25/], ['0,125 * 8', 1, /0\.125/], ['1,234.5 + 1', 1235.5, /1234\.5/], ['1,234,567', 1234567, /1234567/], ['1.234,5', 1234.5, /1234\.5/], ['max(2,5; 3)', 3, /2\.5/], ['max(2,5, 3)', 5, /separates two values/]]) {
+    const { results, notes } = read(input);
+    assert.deepEqual([results.length, results[0].value], [1, expected], input);
+    assert.match(notes.join(' '), note, input);
+  }
+  assert.throws(() => read('1,234 + 1'), /1,234 can mean 1234 or 1\.234/);
+  assert.throws(() => read('3, 5'), /separates nothing/);
+});
+test('several expressions have a result each', async () => {
+  for (const id of calculators) for (const input of ['1 + 1; log(1000)', '1 + 1\nlog(1000)\n', '1 + 1;\n\nlog(1000);']) {
+    const { text, table } = await run(id, { input });
+    assert.equal(text, '1 + 1 = 2\nlog(1000) = 3', input);
+    assert.deepEqual(table.rows, [['1 + 1', 2], ['log(1000)', 3]]);
+  }
+  assert.match(calculate('5\n-3').notes[0], /begins with - continues the one above/);
+});
+test('messages about expressions name the place in plain words', () => {
+  for (const [input, message] of [
+    ['2 + * 3', 'Character 5: A value is missing between "+" and "*".'], ['1 +', 'Character 4: A value is missing after "+".'], ['(1 + 2', 'Character 1: The ( is not closed. A ) is missing.'], ['1 + 2)', 'Character 6: There is no opening bracket for this ).'], ['2π', 'Character 2: Write a sign such as * between "2" and "π".'],
+    ['foo(1)', 'Character 1: There is no function foo().'], ['foo', 'Character 1: "foo" is not known here.'], ['max', 'Character 1: max needs its values in brackets: max(…).'], ['1\n2 = 2', 'Line 2, character 3: "=" has no meaning in an expression.'], ['1.2.3', 'Character 1: "1.2.3" is not a number.'], ['', 'Enter an expression, such as sqrt(64) + 2.'], [';', 'Enter an expression, such as sqrt(64) + 2.'], ['1/0', 'This expression has no result, or it is too large to show.'],
+  ]) assert.throws(() => calculate(input), { message }, input);
+  for (const input of ['('.repeat(4900), '-'.repeat(4900) + '1', '2^'.repeat(2400) + '1']) assert.throws(() => calculate(input), /inside each other/);
+  assert.equal(only('1+'.repeat(2400) + '1'), 2401);
+});
+
+// ---- Relative times ----
+
+test('"yesterday" and "last year" follow the calendar of the time zone, not the hours that passed', async (t) => {
+  for (const [now, date, expected] of [
+    ['2026-12-25T05:10:00Z', '2026-12-23T18:30:00Z', '2 days ago'], ['2026-12-25T05:10:00Z', '2026-12-24T01:00:00Z', 'yesterday'], ['2026-12-25T22:50:00Z', '2026-12-23T23:05:00Z', 'yesterday'], ['2026-12-25T05:10:00Z', '2026-12-26T22:00:00Z', 'tomorrow'], ['2026-12-25T05:10:00Z', '2026-12-26T23:30:00Z', 'in 2 days'],
+    ['2026-12-25T10:00:00Z', '2026-01-07T12:00:00Z', '12 months ago'], ['2026-01-02T10:00:00Z', '2026-12-20T12:00:00Z', 'in 12 months'], ['2026-06-15T10:00:00Z', '2025-06-10T12:00:00Z', 'last year'], ['2027-01-02T10:00:00Z', '2025-12-20T12:00:00Z', '1 year ago'],
+    ['2026-03-03T10:00:00Z', '2026-01-31T10:00:00Z', '1 month ago'], ['2026-12-25T10:00:00Z', '2026-11-24T10:00:00Z', 'last month'], ['2026-12-25T10:00:00Z', '2020-12-25T10:00:00Z', '6 years ago'], ['2026-12-25T10:00:00Z', '2026-12-25T07:00:00Z', '3 hours ago'],
+    // The day on which clocks go back has 25 hours.
+    ['2026-10-25T22:45:00Z', '2026-10-24T22:10:00Z', '25 hours ago'],
+  ]) {
+    t.mock.timers.enable({ apis: ['Date'], now: new Date(now) });
+    assert.equal((await run('relative-time', { date })).text, expected, `${date} at ${now}`);
+    t.mock.timers.reset();
+  }
+});
+
+// ---- Contacts ----
+
+// Reads the bars of an SVG file or the squares of a QR code into pixels and lets the reader of the app decode them.
+async function readPicture(width, height, dark) {
+  const data = new Uint8ClampedArray(width * height * 4).fill(255);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (dark(x, y)) data.fill(0, (y * width + x) * 4, (y * width + x) * 4 + 3);
+  return (await readCodes({ data, width, height }))[0]?.rawValue;
+}
+async function card(values) {
+  const { files, note } = await run('vcard-qr', values), svg = await files[1].blob.text(), side = Number(/viewBox="0 0 (\d+)/.exec(svg)[1]);
+  const squares = new Set([...svg.matchAll(/M(\d+) (\d+)h1/g)].map(([, x, y]) => `${x} ${y}`));
+  const text = await readPicture(side * 5, side * 5, (x, y) => squares.has(`${Math.floor(x / 5)} ${Math.floor(y / 5)}`));
+  assert.match(text ?? `no code for ${values.name}`, /^BEGIN:VCARD\r\nVERSION:3\.0\r\n[\s\S]*\r\nEND:VCARD\r\n$/);
+  // A reader of its own: name, colon, parts at semicolons that have no backslash before them
+  const lines = Object.fromEntries(text.split('\r\n').slice(1, -2).map((line) => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 1)]));
+  const [family, given, more, prefix, suffix, ...rest] = lines.N.split(/(?<!\\);/);
+  assert.equal(rest.length + (more ? 1 : 0), 0);
+  return { lines, note, name: [given, family, prefix, suffix].join('|').replace(/\|+$/, '') };
+}
+test('the name of a contact has a first and a last name', async () => {
+  for (const [name, expected] of [
+    ['Ada Lovelace', 'Ada|Lovelace'], ['Madonna', 'Madonna'], ['Anna Maria Schmidt', 'Anna Maria|Schmidt'], ['Ludwig van Beethoven', 'Ludwig|van Beethoven'], ['Vincent Van Gogh', 'Vincent|Van Gogh'], ['Maria de la Cruz', 'Maria|de la Cruz'], ['Van Morrison', 'Van|Morrison'], ['José Ortega y Gasset', 'José|Ortega y Gasset'], ['Ursula von der Leyen', 'Ursula|von der Leyen'],
+    ['Lovelace, Ada', 'Ada|Lovelace'], ['Dr. Ada Lovelace, PhD', 'Ada|Lovelace|Dr.|PhD'], ['Dr. Smith', '|Smith|Dr.'], ['Martin Luther King Jr.', 'Martin Luther|King||Jr.'], ['Jack Ma', 'Jack|Ma'], ['  Ada   Lovelace ', 'Ada|Lovelace'], ['Smith; Jones', 'Smith\\;|Jones'],
+  ]) assert.equal((await card({ name })).name, expected, name);
+  const { lines, name, note } = await card({ name: 'Gabriel García Márquez', last: 'García Márquez' });
+  assert.deepEqual([name, lines.FN, note], ['Gabriel|García Márquez', 'Gabriel García Márquez', 'The card is saved with the first name Gabriel and the last name García Márquez.']);
+  assert.equal((await card({ name: 'Mao Zedong', last: 'Mao' })).name, 'Zedong|Mao');
+  const parts = await card({ name: 'Ada', last: 'Lovelace' });
+  assert.deepEqual([parts.name, parts.lines.FN], ['Ada|Lovelace', 'Ada Lovelace']);
+});
+test('a contact has no empty lines, and an organization no first and last name', async () => {
+  assert.deepEqual(Object.keys((await card({ name: 'Ada Lovelace', email: 'ada@example.com' })).lines), ['VERSION', 'N', 'FN', 'EMAIL']);
+  assert.deepEqual((await card({ name: 'Ada Lovelace', email: 'ada@example.com', phone: '+1 555', org: 'Acme, Inc.' })).lines, { VERSION: '3.0', N: 'Lovelace;Ada;;;', FN: 'Ada Lovelace', ORG: 'Acme\\, Inc.', TEL: '+1 555', EMAIL: 'ada@example.com' });
+  for (const values of [{ name: 'Example Tools GmbH' }, { org: 'Example Tools GmbH' }, { name: 'Example Tools GmbH', org: 'example tools gmbh' }]) {
+    const { lines } = await card(values);
+    assert.deepEqual([lines.N, lines.FN, lines.ORG.toLowerCase()], [';;;;', 'Example Tools GmbH', 'example tools gmbh']);
+  }
+  await assert.rejects(run('vcard-qr', { name: ' ' }), /Enter a name/);
+});
+
+// ---- Bar codes ----
+
+test('a clean QR code is read also where the reader for photos fails', async () => {
+  const { default: QRCode } = await import('qrcode');
+  // The package @zxing/library finds the first one at none of these sizes without its hint for clean pictures.
+  for (const text of ['BEGIN:VCARD\r\nVERSION:3.0\r\nN:van Beethoven;Ludwig;;;\r\nFN:Ludwig van Beethoven\r\nEND:VCARD\r\n', 'https://example.test/']) for (const scale of [3, 5, 8]) {
+    const { size, data } = QRCode.create(text, { errorCorrectionLevel: 'M' }).modules, side = (size + 8) * scale;
+    const dark = (x, y) => { const [column, row] = [x, y].map((at) => Math.floor(at / scale) - 4); return column >= 0 && row >= 0 && column < size && row < size && data[row * size + column]; };
+    assert.equal(await readPicture(side, side, dark), text, `${text.slice(0, 20)} at ${scale}`);
+  }
+});
+
+const barsOf = (svg) => [...svg.matchAll(/<path stroke="#000000" stroke-width="([\d.]+)" d="([^"]*)"/g)].flatMap(([, wide, lines]) => [...lines.matchAll(/M([\d.]+) /g)].map(([, x]) => [x - wide / 2, Number(x) + wide / 2]));
+test('Code 128 holds Latin letters as readers expect them and refuses other text', async () => {
+  for (const input of ['Grüße', 'HELLO-123', 'Ångström Ñandú 12345678', 'ÿ£½']) {
+    const { files, note } = await run('barcode-generator', { input }), svg = await files[0].blob.text(), bars = barsOf(svg), width = Number(/viewBox="0 0 (\d+)/.exec(svg)[1]);
+    assert.equal(await readPicture(width, 40, (x) => bars.some(([from, to]) => x >= from && x < to)), input);
+    assert.equal(/Not every scanner/.test(note ?? ''), input !== 'HELLO-123');
+    if (input !== 'HELLO-123') assert.ok(svg.includes(`>${input}</text>`), 'The text below the bars');
+  }
+  // u and two dots are one letter.
+  assert.ok((await (await run('barcode-generator', { input: 'Gru\u0308n' })).files[0].blob.text()).includes('>Grün<'));
+  assert.ok(!(await (await run('barcode-generator', { input: 'Grün', caption: false })).files[0].blob.text()).includes('<text'));
+  await assert.rejects(run('barcode-generator', { input: 'a東京' }), /Code 128 has no sign for 東 京\. .*QR Code Generator/);
+});
+test('messages about bar codes are plain sentences', async () => {
+  for (const [type, input, message] of [
+    ['code39', 'abc', /^Error: Code 39 has no sign for a b c\. .*Write the letters as capitals, or use Code 128\.$/], ['code39', 'A*B', /no sign for \*\. .*Use Code 128\.$/], ['ean13', 'abc', /EAN-13 holds only digits/], ['ean13', '59012341234', /has 12 digits, or 13 with the check digit\. This value has 11/],
+    ['ean13', '5901234123450', /for 590123412345 the check digit is 7, not 0/], ['upca', '036000291451', /UPC-A number is wrong: for 03600029145 the check digit is 2, not 1/],
+  ]) await assert.rejects(run('barcode-generator', { type, input }), message);
+  for (const [type, input] of [['ean13', '978-3-16-148410-0'], ['ean13', '978 3 16 148410 0'], ['ean13', '5901234123457 12'], ['ean13', '590123412345'], ['upca', '03600029145'], ['code39', 'A-1 $/+%.']]) assert.equal((await run('barcode-generator', { type, input })).files.length, 1, input);
+});
+
+// ---- Bank account numbers ----
+
+// Check digits for a country and an account, calculated without the tool
+const account = (country, rest) => country + String(98n - BigInt([...rest + country + '00'].map((sign) => parseInt(sign, 36)).join('')) % 97n).padStart(2, '0') + rest;
+test('the IBAN validator says separately whether country, length, structure and check digits are right', async () => {
+  const check = async (input) => { const { text, stats, note } = await run('iban-validator', { input }); return [stats.Valid, ...['Country', 'Length', 'Structure', 'Mod-97'].map((name) => new RegExp(`^${name}: (.*)$`, 'm').exec(text)[1]), note]; };
+  assert.deepEqual(await check('DE89 3704 0044 0532 0130 00'), ['Yes', 'DE', '22 (expected 22 for DE)', 'valid', 'valid', undefined]);
+  for (const [input, country] of [['ZZ22370400440532013000', 'ZZ'], ['US88370400440532013000', 'US']]) assert.deepEqual(await check(input), ['No', `${country} (not in the IBAN registry)`, '22', 'unknown', 'valid', `${country} is not in the IBAN registry, so there is no IBAN of that country.`]);
+  for (const [input, length, wanted, end] of [['IQ46NBIQ8501234567890', 21, 23, '2 characters are missing.'], ['LY280210000000123456', 20, 25, '5 characters are missing.'], ['DE5137040044053201300', 21, 22, '1 character is missing.']]) {
+    assert.deepEqual((await check(input)).filter((_, i) => i !== 1), ['No', `${length} (expected ${wanted} for ${input.slice(0, 2)})`, 'not checked, because the length is wrong', 'valid', `The length is wrong: ${length} characters instead of ${wanted}. ${end}`]);
+  }
+  assert.deepEqual((await check('DE89370400440532013001')).slice(3), ['valid', 'invalid', 'The check digits do not match the rest. Look for a mistyped character.']);
+  const letter = await check(account('DE', '37O400440532013000'));
+  assert.deepEqual([letter[0], letter[3], letter[4]], ['No', 'character 7 is O, but must be a digit', 'valid']);
+  // 99 leaves the same remainder as 02.
+  const base = Array.from({ length: 200 }, (_, i) => account('DE', String(370400440532013000n + BigInt(i)))).find((iban) => iban.slice(2, 4) === '02');
+  assert.deepEqual([(await check(base))[0], (await check(base.replace('DE02', 'DE99')))[0]], ['Yes', 'No']);
+});
+test('every country of the IBAN registry has its example', async () => {
+  // Examples of the registry of SWIFT
+  for (const iban of `AD1200012030200359100100 AE070331234567890123456 AL47212110090000000235698741 AT611904300234573201 AZ21NABZ00000000137010001944 BA391290079401028494 BE68539007547034 BG80BNBG96611020345678 BH67BMAG00001299123456 BI4210000100010000332045181 BR1800360305000010009795493C1 BY13NBRB3600900000002Z00AB00 CH9300762011623852957 CR05015202001026284066 CY17002001280000001200527600 CZ6508000000192000145399
+    DE89370400440532013000 DJ2100010000000154000100186 DK5000400440116243 DO28BAGR00000001212453611324 EE382200221020145685 EG380019000500000000263180002 ES9121000418450200051332 FI2112345600000785 FK88SC123456789012 FO6264600001631634 FR1420041010050500013M02606 GB29NWBK60161331926819 GE29NB0000000101904917 GI75NWBK000000007099453 GL8964710001000206 GR1601101250000000012300695 GT82TRAJ01020000001210029690
+    HN88CABF00000000000250005469 HR1210010051863000160 HU42117730161111101800000000 IE29AIBK93115212345678 IL620108000000099999999 IQ98NBIQ850123456789012 IS140159260076545510730339 IT60X0542811101000000123456 JO94CBJO0010000000000131000302 KW81CBKU0000000000001234560101 KZ86125KZT5004100100 LB62099900000001001901229114 LC55HEMM000100010012001200023015 LI21088100002324013AA LT121000011101001000 LU280019400644750000 LV80BANK0000435195001
+    LY83002048000020100120361 MC5811222000010123456789030 MD24AG000225100013104168 ME25505000012345678951 MK07250120000058984 MN121234123456789123 MR1300020001010000123456753 MT84MALT011000012345MTLCAST001S MU17BOMM0101101030300200000MUR NI45BAPR00000013000003558124 NL91ABNA0417164300 NO9386011117947 OM810180000001299123456 PK36SCBL0000001123456702 PL61109010140000071219812874 PS92PALS000000000400123456702 PT50000201231234567890154 QA58DOHB00001234567890ABCDEFG
+    RO49AAAA1B31007593840000 RS35260005601001611379 RU0304452522540817810538091310419 SA0380000000608010167519 SC18SSCB11010000000000001497USD SD2129010501234001 SE4550000000058398257466 SI56263300012039086 SK3112000000198742637541 SM86U0322509800000000270100 SO211000001001000100141 ST23000100010051845310146 SV62CENR00000000000000700025 TL380080012345678910157 TN5910006035183598478831 TR330006100519786457841326 UA213223130000026007233566001 VA59001123000012345678 VG96VPVG0000012345678901 XK051212012345678906 YE15CBYE0001018861234567891234`.split(/\s+/)) {
+    const { stats, note } = await run('iban-validator', { input: iban });
+    assert.deepEqual([stats.Valid, note], ['Yes', undefined], iban);
+    // What finds account numbers in texts has the same lengths.
+    assert.equal(IBAN_LENGTHS[iban.slice(0, 2)], iban.length, iban);
+  }
+});
+
+// ---- Colors ----
+
+test('typing or picking a color belongs to its choice in the color picker', () => {
+  assert.deepEqual(Object.fromEntries(design['color-tools'].fields.map((field) => [field.id, field.when?.source])), { value: 'CSS color field', picker: 'Picker', source: undefined });
+});

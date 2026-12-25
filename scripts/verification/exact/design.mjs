@@ -74,13 +74,14 @@ const svg = (elements, size) => ({
     samePixels(pixelData(files[0].bytes), Buffer.from(Array(200).fill([255, 0, 0, 255]).flat()), 0, 'Graphic');
   },
 });
+// Rounded down, so that a ratio never looks better than its verdict
 const contrasts = [
   ['#101512', '#ffffff', '18.45', 'AAA'],
-  ['#101512', '#d3f578', '15.03', 'AAA'],
-  ['#7c5cff', '#ffffff', '4.35', /large/],
-  ['#101512', '#7c5cff', '4.25', /large/],
-  ['#d3f578', '#7c5cff', '3.54', /large/],
-  ['#d3f578', '#ffffff', '1.23', /./],
+  ['#101512', '#d3f578', '15.02', 'AAA'],
+  ['#7c5cff', '#ffffff', '4.34', /large/],
+  ['#101512', '#7c5cff', '4.24', /large/],
+  ['#d3f578', '#7c5cff', '3.53', /large/],
+  ['#d3f578', '#ffffff', '1.22', /./],
 ];
 
 export const exact = {
@@ -130,7 +131,7 @@ export const exact = {
     check: ({ swatches }) => assert.deepEqual(swatches, ['#f59a78', '#f5d978', '#d3f578', '#94f578', '#78f59a']),
   },
   'contrast-checker': {
-    stats: { 'Contrast ratio': '12.54:1', 'AA normal text': 'Pass', 'AA large text': 'Pass', 'AAA normal text': 'Pass' },
+    stats: { 'Contrast ratio': '12.53:1', 'AA normal text': 'Pass', 'AA large text': 'Pass', 'AAA normal text': 'Pass' },
     check: ({ preview }) => assert.match(preview, /\.sample\{background:#d3f578;color:#202624;\}/),
   },
   'oklch-converter': {

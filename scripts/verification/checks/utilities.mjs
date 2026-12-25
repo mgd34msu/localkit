@@ -1,0 +1,78 @@
+// Calculators and everyday tools in the page
+import assert from 'node:assert/strict';
+import { BarcodeFormat } from '@zxing/library';
+import { decodeCode } from '../downloads.mjs';
+
+export const checks = [];
+const check = (tool, name, run) => checks.push({ tool, name, run });
+
+check('scientific-calculator', 'log is base 10 in every calculator, and the result says so', async ({ open }) => {
+  const session = await open({ plainHttp: true });
+  for (const tool of ['scientific-calculator', 'scientific-calculator-pro', 'math-evaluator']) {
+    const { stats, content } = await session.runTool(tool, { input: 'log(100) + 2²' });
+    assert.equal(stats.Result, '6', tool);
+    assert.match(content, /log is base 10; ln is the natural logarithm/, tool);
+  }
+});
+check('math-evaluator', 'a function refuses values that it does not take, and lines have a result each', async ({ open }) => {
+  const session = await open();
+  assert.match((await session.runTool('math-evaluator', { input: 'sqrt(6,25)' })).error || '', /sqrt\(\) takes one value, not 2\. Write decimals with a point: 6\.25/);
+  assert.match((await session.runTool('math-evaluator', { input: 'round(2.567,2)' })).error || '', /use roundTo/);
+  assert.deepEqual((await session.runTool('math-evaluator', { input: '0.1 + 0.2\nsqrt(6.25)' })).table, [['0.1 + 0.2', '0.3'], ['sqrt(6.25)', '2.5']]);
+});
+check('relative-time', '"yesterday" and "last year" follow the calendar of the time zone', async ({ open }) => {
+  const session = await open({ context: { timezoneId: 'Europe/Berlin' } });
+  for (const [now, date, expected] of [['2026-12-25T05:10:00Z', '2026-12-23T18:30:00Z', '2 days ago'], ['2026-12-25T10:00:00Z', '2026-01-07T12:00:00Z', '12 months ago']]) {
+    await session.page.clock.setFixedTime(new Date(now));
+    assert.equal((await session.runTool('relative-time', { date })).text, expected, date);
+  }
+});
+check('barcode-generator', 'Code 128 with letters such as ü is read as it was typed, and other text is refused', async ({ open }) => {
+  const session = await open({ plainHttp: true });
+  for (const input of ['Grüße', 'HELLO-123']) {
+    const { files, content } = await session.runTool('barcode-generator', { input });
+    assert.equal(decodeCode(files[0].bytes, BarcodeFormat.CODE_128), input);
+    assert.equal(/Not every scanner reads letters such as ü/.test(content), input === 'Grüße');
+  }
+  assert.match((await session.runTool('barcode-generator', { input: '東京' })).error || '', /Code 128 has no sign for 東 京/);
+  assert.match((await session.runTool('ean-barcode', { input: '5901234123450' })).error || '', /the check digit is 7, not 0/);
+});
+check('vcard-qr', 'a contact has a first and a last name and no empty lines', async ({ open }) => {
+  const session = await open({ plainHttp: true });
+  for (const [values, lines] of [
+    [{ name: 'Ada Lovelace', email: 'ada@example.com' }, ['N:Lovelace;Ada;;;', 'FN:Ada Lovelace', 'EMAIL:ada@example.com']],
+    // The reader for photos does not find this code.
+    [{ name: 'Ludwig van Beethoven', email: '' }, ['N:van Beethoven;Ludwig;;;', 'FN:Ludwig van Beethoven']],
+  ]) {
+    const { files, content } = await session.runTool('vcard-qr', values);
+    assert.match(content, /with the first name (?:Ada and the last name Lovelace|Ludwig and the last name van Beethoven)\./);
+    const { text } = await session.runTool('qr-scanner', { files: { name: 'code.png', mimeType: 'image/png', buffer: files[0].bytes } });
+    assert.deepEqual(text.trim().split(/\r?\n/), ['BEGIN:VCARD', 'VERSION:3.0', ...lines, 'END:VCARD']);
+  }
+});
+check('iban-validator', 'an unknown country or a wrong length is no valid IBAN, and the check digits are judged on their own', async ({ open }) => {
+  const session = await open();
+  for (const [input, message] of [['ZZ22370400440532013000', /ZZ is not in the IBAN registry/], ['IQ46NBIQ8501234567890', /21 characters instead of 23/], ['DE5137040044053201300', /21 characters instead of 22\. 1 character is missing/]]) {
+    const { stats, text, content } = await session.runTool('iban-validator', { input });
+    assert.equal(stats.Valid, 'No', input);
+    assert.match(text, /^Mod-97: valid$/m, input);
+    assert.match(content, message);
+  }
+  assert.equal((await session.runTool('iban-validator', { input: 'IQ98 NBIQ 8501 2345 6789 012' })).stats.Valid, 'Yes');
+});
+check('contrast-checker', 'a ratio that misses a limit is not shown as reaching it', async ({ open }) => {
+  const session = await open();
+  // 4.49750 and 4.49716
+  for (const foreground of ['#975ebf', '#5f7b87']) {
+    const { stats } = await session.runTool('contrast-checker', { foreground, background: '#ffffff' });
+    assert.deepEqual([stats['Contrast ratio'], stats['AA normal text']], ['4.49:1', 'Fail']);
+    assert.deepEqual((await session.runTool('palette-contrast-matrix', { input: `${foreground}\n#ffffff` })).table[0].slice(2), ['4.49', 'AA large only']);
+  }
+  assert.equal((await session.runTool('contrast-checker', { foreground: '#000000', background: '#ffffff' })).stats['Contrast ratio'], '21.00:1');
+});
+check('color-tools', 'a picked color that is not used is not passed over in silence', async ({ open }) => {
+  const session = await open();
+  const { content } = await session.runTool('color-tools', { picker: '#ff0000', source: 'CSS color field' });
+  assert.match(content, /For #ff0000 from the picker, set Use color from to Picker/);
+  assert.equal((await session.runTool('color-tools', { picker: '#ff0000', source: 'Picker' })).stats.HEX, '#ff0000');
+});

@@ -1,4 +1,4 @@
-import { text, field, number, files, choice, color, toggle, tool, download, asHex, clamp, precision, toBase64, requireFile } from './schema.js';
+import { text, field, number, files, choice, color, toggle, tool, download, asHex, clamp, precision, toBase64, requireFile, usedWith } from './schema.js';
 import { canvasOf, imageResult } from './images.js';
 import { drawSmooth } from '../shared/canvas.js';
 import { removedNote } from '../shared/removed-notes.js';
@@ -60,12 +60,14 @@ function oklch([r, g, b]) {
   const chroma = Math.hypot(a, B);
   return [L, chroma, chroma < 1e-6 ? 0 : (360 + Math.atan2(B, a) * 180 / Math.PI) % 360];
 }
-tools['color-tools'] = tool('Pick a color or type one and get its HEX, RGB, HSL, HSV and OKLCH codes.', [field('value', 'CSS color', '#d3f578'), color('picker', 'Picker', '#d3f578'), choice('source', 'Use color from', ['CSS color field', 'Picker'])], ({ value, picker, source }) => {
+tools['color-tools'] = tool('Pick a color or type one and get its HEX, RGB, HSL, HSV and OKLCH codes.', [usedWith({ source: 'CSS color field' }, field('value', 'CSS color', '#d3f578')), usedWith({ source: 'Picker' }, color('picker', 'Picker', '#d3f578')), choice('source', 'Use color from', ['CSS color field', 'Picker'])], ({ value, picker, source }) => {
   const rgba = parseColor(source === 'Picker' ? picker : value);
   const [r, g, b, alpha] = rgba, [h, s, l] = rgbToHSL(rgba), [L, C, H] = oklch(rgba);
   const max = Math.max(r, g, b) / 255, min = Math.min(r, g, b) / 255;
   const label = hex(alpha === 255 ? rgba.slice(0, 3) : rgba), clear = alpha === 255 ? '' : ` / ${opacityOf(alpha)}`;
-  return { swatches: [label], stats: { HEX: label, RGB: `rgb(${r} ${g} ${b} / ${opacityOf(alpha)})`, HSL: `hsl(${h.toFixed(1)} ${(s * 100).toFixed(1)}% ${(l * 100).toFixed(1)}%${clear})`, HSV: `${h.toFixed(1)}° ${(max ? (max - min) / max * 100 : 0).toFixed(1)}% ${(max * 100).toFixed(1)}%`, OKLCH: `oklch(${(L * 100).toFixed(2)}% ${C.toFixed(4)} ${H.toFixed(1)}${clear})` } };
+  // Somebody who changed only the picker expects its color.
+  const unused = source !== 'Picker' && value.trim() === '#d3f578' && picker !== '#d3f578';
+  return { ...unused && { note: `This is the color of the CSS color field. For ${picker} from the picker, set Use color from to Picker.` }, swatches: [label], stats: { HEX: label, RGB: `rgb(${r} ${g} ${b} / ${opacityOf(alpha)})`, HSL: `hsl(${h.toFixed(1)} ${(s * 100).toFixed(1)}% ${(l * 100).toFixed(1)}%${clear})`, HSV: `${h.toFixed(1)}° ${(max ? (max - min) / max * 100 : 0).toFixed(1)}% ${(max * 100).toFixed(1)}%`, OKLCH: `oklch(${(L * 100).toFixed(2)}% ${C.toFixed(4)} ${H.toFixed(1)}${clear})` } };
 }, { auto: true, live: true });
 tools['palette-generator'] = tool('Build a palette with harmonies, tints or shades of a base color.', [color('base', 'Base color'), choice('mode', 'Harmony', ['Analogous', 'Complementary', 'Triadic', 'Tints', 'Shades', 'Monochrome'])], ({ base, mode }) => {
   const [h, s, l] = rgbToHSL(parseColor(base));
@@ -80,13 +82,18 @@ function luminance(values) {
     return total + [.2126, .7152, .0722][i] * (s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4);
   }, 0);
 }
+// The WCAG contrast of two solid colors, and how it is shown: rounded down, so that 4.4975 is not shown as the 4.5 that it misses.
+function contrast(first, second) {
+  const [a, b] = [luminance(first), luminance(second)];
+  return Number(((Math.max(a, b) + .05) / (Math.min(a, b) + .05)).toPrecision(12));
+}
+const roundedDown = ratio => Math.floor(Number((ratio * 100).toPrecision(12))) / 100;
 function preview(css, markup = '<div class="sample">LocalKit</div>') {
   return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:"><style>body{margin:0;padding:24px;display:grid;place-items:center;min-height:200px;font:600 25px system-ui;background:#e7eadf}.sample{padding:25px;text-align:center}' + css + '</style>' + markup;
 }
 tools['contrast-checker'] = tool('Measure WCAG contrast for two solid colors.', [color('foreground', 'Text', '#202624'), color('background', 'Background', '#d3f578')], ({ foreground, background }) => {
-  const a = luminance(parseColor(foreground)), b = luminance(parseColor(background));
-  const ratio = (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
-  return { stats: { 'Contrast ratio': ratio.toFixed(2) + ':1', 'AA normal text': ratio >= 4.5 ? 'Pass' : 'Fail', 'AA large text': ratio >= 3 ? 'Pass' : 'Fail', 'AAA normal text': ratio >= 7 ? 'Pass' : 'Fail' }, preview: preview(`.sample{background:${background};color:${foreground};}`, '<p class="sample">Readable sample text</p>') };
+  const ratio = contrast(parseColor(foreground), parseColor(background));
+  return { stats: { 'Contrast ratio': roundedDown(ratio).toFixed(2) + ':1', 'AA normal text': ratio >= 4.5 ? 'Pass' : 'Fail', 'AA large text': ratio >= 3 ? 'Pass' : 'Fail', 'AAA normal text': ratio >= 7 ? 'Pass' : 'Fail' }, preview: preview(`.sample{background:${background};color:${foreground};}`, '<p class="sample">Readable sample text</p>') };
 }, { auto: true, live: true });
 
 for (const [id, shape, about] of [
@@ -296,16 +303,13 @@ tools['palette-contrast-matrix'] = tool('Check every pair in a color palette for
   if (parsed.length < 2) throw new Error(['Enter at least two valid colors.', notRead(unread)].filter(Boolean).join(' '));
   // What a translucent color looks like on a solid one.
   const over = (front, back) => front.slice(0, 3).map((value, i) => back[i] + (value - back[i]) * front[3] / 255);
-  const ratio = (front, back) => {
-    const l1 = luminance(over(front, back)), l2 = luminance(back);
-    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-  };
+  const ratio = (front, back) => contrast(over(front, back), back);
   const backgrounds = parsed.map(([name, rgba]) => [rgba[3] === 255 ? name : `${name} on white`, over(rgba, [255, 255, 255])]);
   const rows = [];
   for (const [fgName, fg] of parsed) for (const [j, [bgName, bg]] of backgrounds.entries()) {
     if (fgName === parsed[j][0]) continue;
     const value = ratio(fg, bg);
-    rows.push([fgName, bgName, Math.round(value * 100) / 100, value >= 7 ? 'AAA' : value >= 4.5 ? 'AA' : value >= 3 ? 'AA large only' : 'Fail']);
+    rows.push([fgName, bgName, roundedDown(value), value >= 7 ? 'AAA' : value >= 4.5 ? 'AA' : value >= 3 ? 'AA large only' : 'Fail']);
   }
   rows.sort((a, b) => b[2] - a[2]);
   const sampleRgb = parseColor(sample);
