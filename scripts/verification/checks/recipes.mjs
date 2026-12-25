@@ -740,6 +740,20 @@ export const checks = [
       assert.equal(download.suggestedFilename(), 'only-chart-result.png');
       await download.saveAs(join(folder, 'chart.png'));
       assert.equal(execFileSync('magick', ['identify', '-format', '%m %wx%h', join(folder, 'chart.png')], { encoding: 'utf8' }), 'PNG 720x340');
+      // CSV Charts saves the same picture for the same numbers.
+      await page.locator('[data-step-tool="0"]').selectOption('csv-chart');
+      await page.locator('#recipe-input').fill('Month,Sum\nMay,2\nJune,5\n');
+      await page.locator('[data-recipe-run-draft]').click();
+      const saved = page.locator('#recipe-result a[download="chart.png"]');
+      await saved.waitFor();
+      assert.deepEqual(Buffer.from(await saved.evaluate(async (node) => [...new Uint8Array(await (await fetch(node.href)).arrayBuffer())])), await readFile(join(folder, 'chart.png')));
+      // A picture that cannot be made is named.
+      await page.locator('[data-step-tool="0"]').selectOption('only-chart');
+      await page.locator('[data-recipe-run-draft]').click();
+      await page.locator('[data-recipe-save-result]').waitFor();
+      await page.evaluate(() => { HTMLCanvasElement.prototype.toBlob = (done) => done(null); });
+      await page.locator('[data-recipe-save-result]').click();
+      await until(() => page.locator('#notice').innerText(), (text) => /only-chart-result: The browser could not save a PNG picture/.test(text), 'nothing is said about the picture');
     }),
   },
   {
@@ -822,6 +836,166 @@ export const checks = [
       await page.locator('.recipe-step-values summary').first().click();
       await add('json-to-xml');
       await state(['slug-generator false', 'word-counter false', 'json-to-xml false'], 'after closing');
+    },
+  },
+  {
+    tool: 'recipes',
+    name: 'an own recipe is deleted only after a question, and the page says that it is gone',
+    async run({ open }) {
+      for (const dialogs of ['dismiss', 'accept']) {
+        const session = await open({ dialogs }), { page } = session;
+        await withRecipes(session, [{ title: 'Mine', steps: [{ id: 'json-to-xml', values: {}, kind: 'auto' }] }], '#/recipes');
+        await row(page, 'Mine').locator('[data-recipe-delete]').click();
+        assert.ok(session.log.some((line) => line.includes('Delete the recipe “Mine”? This cannot be undone.')), 'no question');
+        if (dialogs === 'accept') await until(() => page.locator('#notice').innerText(), (value) => value.includes('Recipe "Mine" deleted.'), 'the page does not say that the recipe is gone');
+        const left = await page.evaluate(() => JSON.parse(localStorage.getItem('localkit:preferences')).recipes.length);
+        assert.deepEqual([left, await page.locator('[data-recipe-delete]').count()], dialogs === 'accept' ? [0, 0] : [1, 1]);
+      }
+    },
+  },
+  {
+    tool: 'csv-chart',
+    name: 'the charts of a batch are named after the input files, in the ZIP and in Your Files',
+    run: ({ open }) => inFolder(async (folder) => {
+      const { page } = await recipesPage(open), names = ['sales-chart.png', 'costs-chart.png'];
+      await page.locator('#recipe-batch').check();
+      await runRecipe(page, 'CSV to SQL query', { files: [textFile('sales.csv', 'name,score\nAda,3\nBob,9\n'), textFile('costs.csv', 'name,score\nEve,4\nJo,2\n')] });
+      const [download] = await Promise.all([page.waitForEvent('download'), page.locator('[data-recipe-zip]').click()]);
+      await download.saveAs(join(folder, 'out.zip'));
+      assert.deepEqual(execFileSync('unzip', ['-Z1', join(folder, 'out.zip')], { encoding: 'utf8' }).trim().split('\n'), names);
+      const kept = await until(() => page.evaluate(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').map((entry) => entry.name)), (list) => list.length >= 2, 'the charts are not kept');
+      assert.deepEqual(kept.sort(), names.toSorted());
+    }),
+  },
+  {
+    tool: 'toml-converter',
+    name: 'the mark under a mistake stands below its place, in the result and in the log',
+    async run({ open }) {
+      const { page } = await recipesPage(open);
+      await page.locator('[data-step-tool="0"]').selectOption('toml-converter');
+      await page.locator('#recipe-input').fill('a = ');
+      await page.locator('[data-recipe-run-draft]').click();
+      await ended(page);
+      const look = () => page.locator('#recipe-result .error, #recipe-log li').evaluateAll((all) => all.map((node) => node.querySelector('.quoted-lines')).filter(Boolean).map((node) => {
+        const context = document.createElement('canvas').getContext('2d'), style = getComputedStyle(node);
+        context.font = `16px ${style.fontFamily}`;
+        return [style.whiteSpace, context.measureText('i').width === context.measureText('W').width, /a = \n +\^/.test(node.textContent)].join();
+      }));
+      assert.deepEqual(await look(), ['pre,true,true', 'pre,true,true']);
+      // Both are drawn again when the page is opened again.
+      await page.evaluate(() => { location.hash = '#/favorites'; });
+      await page.waitForFunction(() => !document.querySelector('[data-recipes-page]'));
+      await page.evaluate(() => { location.hash = '#/recipes'; });
+      await page.locator('#recipe-result .error').waitFor();
+      assert.deepEqual(await look(), ['pre,true,true', 'pre,true,true']);
+      assert.doesNotMatch(await page.locator('#notice').innerText(), /\^/);
+    },
+  },
+  {
+    tool: 'wake-on-lan-builder',
+    name: 'a step with a field of one line uses the first line of what it receives, and says so',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await withRecipes(session, [{ title: 'Wake', steps: [{ id: 'mac-address-generator', values: {}, kind: 'auto' }, { id: 'wake-on-lan-builder', values: {}, kind: 'auto' }] }], '#/recipes');
+      await start(page, 'Wake');
+      const text = await ended(page);
+      assert.match(text, /Done\.$/);
+      assert.match(text, /Wake-on-LAN Builder: takes one line and uses the first of the 5 lines\./);
+      // The same recipe on the pages of its tools.
+      await page.evaluate(() => { location.hash = '#/'; });
+      await card(page, 'Wake').click();
+      await page.locator('#run').click();
+      await until(() => hash(page), (value) => value === '#/tool/wake-on-lan-builder', 'the second tool does not open');
+      await until(() => field(page, 'mac').inputValue(), (value) => /^[\dA-F]{2}(?::[\dA-F]{2}){5}$/i.test(value), 'the field does not hold one address');
+      await until(() => result(page).innerText(), (value) => /Packet bytes\s*102/.test(value), 'the second tool gives no packet');
+      assert.match(await page.locator('.pipeline-bar').innerText(), /takes one line and uses the first of the 5 lines\./);
+    },
+  },
+  {
+    tool: 'openpgp-tool',
+    name: 'Hebrew and Arabic text runs from right to left in the fields of the Recipes page',
+    async run({ open }) {
+      const { page } = await recipesPage(open);
+      const others = () => page.locator('#recipe-input, [data-recipe-draft-name], [data-step-field]:is(textarea, [type="text"])').evaluateAll((all) => all.map((node) => [node.dataset.stepField || node.id, getComputedStyle(node).unicodeBidi].join(' ')));
+      await page.locator('[data-step-tool="0"]').selectOption('openpgp-tool');
+      assert.ok((await others()).includes('0:key plaintext'), 'a secret text');
+      await page.locator('[data-step-tool="0"]').selectOption('image-watermark');
+      const list = await others();
+      assert.ok(list.includes('0:caption plaintext'), 'a line of text');
+      assert.deepEqual(list.filter((line) => !line.endsWith(' plaintext')), []);
+    },
+  },
+  {
+    tool: 'pdf-merge',
+    name: 'the files of a recipe are listed, can be moved, removed and added to, and are merged in that order',
+    async run({ open }) {
+      const { page } = await recipesPage(open, { plainHttp: true, viewport: { width: 390, height: 844 } });
+      const { PDFDocument } = await import('pdf-lib');
+      // Each file has a page of its own width, which tells the pages of the result apart.
+      const pdf = async (name, width) => {
+        const made = await PDFDocument.create();
+        made.addPage([width, 300]);
+        return { name, mimeType: 'application/pdf', buffer: Buffer.from(await made.save()) };
+      };
+      const [a, b, c, d, e] = await Promise.all([['a.pdf', 101], ['b.pdf', 102], ['c.pdf', 103], ['d.pdf', 104], ['e.pdf', 105]].map((file) => pdf(...file)));
+      const list = page.locator('[data-recipe-file-list]'), listed = () => list.locator('span').allInnerTexts().then((all) => all.map((name) => name[0]).join(''));
+      const press = (name) => list.getByRole('button', { name, exact: true }).click();
+      const inField = () => page.locator('#recipe-files').evaluate((node) => [...node.files].map((file) => file.name[0]).join(''));
+      const focused = () => page.evaluate(() => document.activeElement.getAttribute('aria-label') || document.activeElement.id || document.activeElement.innerText.trim());
+      const add = async (...files) => {
+        const [chooser] = await Promise.all([page.waitForEvent('filechooser'), press('Add more files')]);
+        assert.equal(chooser.isMultiple(), true);
+        await chooser.setFiles(files);
+      };
+      assert.equal(await list.isVisible(), false);
+      await page.locator('#recipe-files').setInputFiles([a]);
+      assert.equal(await list.locator('[data-move-file]').count(), 0);
+      await add(b, c);
+      await until(listed, (now) => now === 'abc', 'files are not added to the list');
+      assert.equal(await focused(), 'Add more files');
+      assert.equal(await list.getByRole('button', { name: 'Move up a.pdf (1 of 3)' }).isDisabled(), true);
+      await press('Move up c.pdf (3 of 3)');
+      assert.deepEqual([await listed(), await focused()], ['acb', 'Move up c.pdf (2 of 3)']);
+      await page.keyboard.press('Enter');
+      assert.deepEqual([await listed(), await inField(), await focused()], ['cab', 'cab', 'Move down c.pdf (1 of 3)']);
+      await page.locator('[data-step-tool="0"]').selectOption('pdf-merge');
+      await page.locator('[data-recipe-run-draft]').click();
+      assert.match(await ended(page), /Done\.$/);
+      const bytes = await page.locator('#recipe-result a[download]').first().evaluate(async (node) => [...new Uint8Array(await (await fetch(node.href)).arrayBuffer())]);
+      assert.deepEqual((await PDFDocument.load(Uint8Array.from(bytes))).getPages().map((one) => one.getWidth()), [103, 101, 102]);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the list is wider than a phone');
+      await add(d);
+      await until(listed, (now) => now === 'cabd', 'a file is not added to the end');
+      await press('Remove a.pdf');
+      assert.deepEqual([await listed(), await inField(), await focused()], ['cbd', 'cbd', 'recipe-files']);
+      // The order is still there when the page is opened again.
+      await page.evaluate(() => { location.hash = '#/favorites'; });
+      await page.waitForFunction(() => !document.querySelector('[data-recipes-page]'));
+      await page.evaluate(() => { location.hash = '#/recipes'; });
+      await list.waitFor();
+      assert.deepEqual([await listed(), await inField()], ['cbd', 'cbd']);
+      // Choosing in the field itself replaces the list.
+      await page.locator('#recipe-files').setInputFiles([e]);
+      assert.equal(await listed(), 'e');
+      await page.locator('[data-recipe-clear-files]').click();
+      assert.deepEqual([await list.isVisible(), await inField()], [false, '']);
+    },
+  },
+  {
+    tool: 'case-converter',
+    name: 'a recipe that ends with an empty text says so and offers nothing to copy',
+    async run({ open }) {
+      const { page } = await recipesPage(open), buttons = page.locator('#recipe-result button:visible');
+      const run = async (text) => { await page.locator('#recipe-input').fill(text); await page.locator('[data-recipe-run-draft]').click(); assert.match(await ended(page), /Done\.$/); };
+      await page.locator('[data-step-tool="0"]').selectOption('case-converter');
+      for (const text of ['', ' \n ']) {
+        await run(text);
+        assert.equal((await shown(page)).trim(), 'The recipe finished with no text or file output.', JSON.stringify(text));
+        assert.equal(await buttons.count(), 0);
+      }
+      await run('one');
+      assert.doesNotMatch(await shown(page), /finished with no text/);
+      assert.equal(await buttons.count(), 2);
     },
   },
   {

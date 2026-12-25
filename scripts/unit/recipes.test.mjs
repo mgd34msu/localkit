@@ -184,3 +184,21 @@ test('the kind of files is named by their endings, else by their contents', () =
   assert.equal(kind('a.csv', 'odd'), 'CSV and others');
   assert.equal(kind('a.csv', 'b.pdf', 'c.png', 'd.json'), 'CSV, PDF, PNG and others');
 });
+
+test('a field of one line gets the first line that is not blank, and the step says so', async () => {
+  const said = [], fields = [line('mac', '00:11')], tools = { list: tool('List', [area('input')], ({ input }) => input), wake: tool('Wake', fields, ({ mac }) => mac), lines: tool('Lines', [area('input')], ({ input }) => input) };
+  const run = (id, text) => runSteps([{ id: 'list', values: {} }, { id, values: {} }], { text }, recipe(tools, { say: message => said.push(message) }));
+  assert.equal(await run('wake', '\n aa:bb\r\n\ncc:dd\nee:ff\n'), ' aa:bb');
+  assert.equal(said.at(-1), '  Wake: takes one line and uses the first of the 3 lines.');
+  said.length = 0;
+  assert.equal(await run('wake', 'aa:bb\n'), 'aa:bb');
+  assert.equal(await run('lines', 'a\nb'), 'a\nb');
+  assert.deepEqual(said.filter(message => message.includes('one line')), []);
+  // The first step, with the text of the user and with that of a file.
+  const first = given => fillStep({ name: 'Wake', fields }, { id: 'wake', values: {} }, 0, given, accepts);
+  assert.deepEqual(await first({ text: 'a\nb' }), { values: { mac: 'a' }, notes: ['takes one line and uses the first of the 2 lines.'] });
+  assert.equal((await first({ files: [file('a.txt', 'a\nb')] })).values.mac, 'a');
+  // Files stay as they are.
+  const many = [file('a.pdf'), file('b.pdf')];
+  assert.deepEqual((await fillStep({ name: 'Merge', fields: [chooser('.pdf', true)] }, { id: 'merge', values: {} }, 0, { files: many }, accepts)).values.files, many);
+});

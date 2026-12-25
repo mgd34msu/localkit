@@ -3,7 +3,7 @@
 import { collectValues, fileInsteadOfText, fromStep, mainTextField, secretsToAsk, takesOnlyText } from './fields.js';
 import { splitName, uniqueNames } from './file-names.js';
 import { fileText, handover, resultNotes, resultText, TEXT_LIMIT, typeOfName } from './results.js';
-import { fitsChoice, isSvg, nameTypes, readTypes, receivingField } from './file-routing.js';
+import { fitsChoice, fitText, isSvg, nameTypes, readTypes, receivingField } from './file-routing.js';
 import { Stopped, untilStopped } from './stop.js';
 
 const own = (values, field) => Object.hasOwn(values || {}, field.id);
@@ -148,7 +148,9 @@ export async function fillStep(item, step, index, { text = null, files = [] }, a
     if (file.size && !(await readTypes(file)).includes('txt')) throw new Error(`${name} needs text, but ${file.name} is not a text file.`);
   }
   if (placed) {
-    entered = { ...entered, [placed.field.id]: placed.value, ...choiceFor(placed.field, entered) };
+    const { text: value, lines } = placed.field.type === 'files' ? { text: placed.value } : fitText(placed.field, placed.value);
+    entered = { ...entered, [placed.field.id]: value, ...choiceFor(placed.field, entered) };
+    if (lines > 1) notes.push(`takes one line and uses the first of the ${lines} lines.`);
     if (placed.left) notes.push(chosen ? `uses only ${amount(placed.value)}. ${EACH_FILE}` : `uses ${amount(placed.value)} of the ${files.length} files.`);
     // The example text of a tool is not mistaken for what was passed on.
     if (placed.field.type === 'files' && works && !own(entered, receiver)) entered[receiver.id] = '';
