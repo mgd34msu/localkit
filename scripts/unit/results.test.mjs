@@ -83,7 +83,7 @@ test('LK-317 text, codes and mixed columns keep their natural order', () => {
   inOrder(['10.0.0.9', '10.0.0.10', '10.0.1.1']);
   inOrder(['02/30/2024', '03/40/2024', '12/01/2023']);
   // The letters are also a code for a currency.
-  for (const codes of [['TOP.1', 'TOP.2', 'TOP.10'], ['CAD.99', 'CAD.101'], ['ALL.7', 'ALL.12', 'ALL.100'], ['TOP,1', 'TOP,2', 'TOP,10'], ['TOP 1.1', 'TOP 1.2', 'TOP 1.10', 'TOP 2.1'], ['TOP 1', 'TOP 2 m', 'TOP 3']]) inOrder(codes);
+  for (const codes of [['TOP.1', 'TOP.2', 'TOP.10'], ['CAD.99', 'CAD.101'], ['ALL.7', 'ALL.12', 'ALL.100'], ['TOP,1', 'TOP,2', 'TOP,10'], ['TOP 1.1', 'TOP 1.2', 'TOP 1.10', 'TOP 2.1'], ['TOP 1', 'TOP 2 m', 'TOP 3'], ['TOP.1', 'TOP.2 m', 'TOP.10'], ['CAD.1', 'CAD.2 b', 'CAD.10']]) inOrder(codes);
   for (const amounts of [['Rs.5', 'Rs.20', 'Rs.100'], ['Fr.5', 'Fr.20'], ['USD .50', 'USD 2', 'USD 10'], ['CAD 1.25', 'CAD 1.5', 'CAD 1,000.00'], ['TOP 900.00', 'TOP 1,000.00']]) inOrder(amounts);
   assert.deepEqual(sorted(['5', 'total', '', '40', 'n/a', '-1']), ['-1', '5', '40', 'total', '', 'n/a']);
   assert.deepEqual(sorted(['5', 'total', '', '40', 'n/a', '-1'], { descending: true }), ['40', '5', '-1', 'total', '', 'n/a']);

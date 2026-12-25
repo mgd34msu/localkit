@@ -12,8 +12,8 @@ const SCALES = Object.fromEntries([[1e3, 'k tsd thousand'], [1e6, 'm mm mn mio m
 // Such a word or letter after the digits. A currency code may follow it without a space.
 const SCALE = new RegExp(`(\\d[.,]?)\\s*(${Object.keys(SCALES).join('|')})\\.?(?:(?!\\p{L})|(?=[A-Z]{3}$))`, 'iu');
 // TOP-1, CAD - 101 and ALL.7 are numbers of tickets or parts. As a sign, the line stands in front of the digits only: USD -5.
-// TOP 1.10 is an item of a German agenda, not an amount from Tonga.
-const NUMBERED = /\p{L}(?:\p{Pd}|\s+\p{Pd}\s)\s*\d|[\p{L}\d](?:\p{Pd}|\s+\p{Pd}\s*)\p{L}|^[A-Z]{3}[.,]\d+$|^TOP ?\d+(?:[.,]\d{1,2})?\s*$/u;
+// TOP 1.10 is an item of a German agenda, not an amount from Tonga. amounts() has taken a letter such as the m of TOP.2 m off.
+const NUMBERED = /\p{L}(?:\p{Pd}|\s+\p{Pd}\s)\s*\d|[\p{L}\d](?:\p{Pd}|\s+\p{Pd}\s*)\p{L}|^[A-Z]{3}[.,]\d+\s*$|^TOP ?\d+(?:[.,]\d{1,2})?\s*$/u;
 const number = cell => readNumber(cell, { formatted: true });
 const naturalOrder = once(() => new Intl.Collator(undefined, { numeric: true }));
 const missing = /^(?:n\/?a|null|none|nan|-|–|—)?$/i;
