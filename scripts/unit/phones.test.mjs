@@ -426,3 +426,64 @@ test('a row that is a card by chance leaves no digit of the phone numbers that i
   }
   assert.deepEqual(open, []);
 });
+
+test('numbers of towns in Belarus and Russia with an area code of five digits are hidden and listed with the 8', () => {
+  for (const phone of ['8 (01512) 2-34-56', '8 01512 2-34-56', '8 01597 2 34 56', '8-01770-2-34-56', '8 (01597) 21234', '8 0174 123456', '8 0177 12-34-56', '8 0176 123-456', '8 (49624) 2-34-56', '8 49624 2-34-56', '7 (49624) 2-34-56', '8 (48762) 6-12-34', '8 (39543) 5-12-34', '8 (4852) 10-12-24', '+7 (4852) 10-12-24']) for (const lead of ['', 'тел. ', 'Phone: ']) compare({ [lead + phone]: [`${lead}[phone]`, phone] });
+  compare({ '8 (01512) 2-34-56, 8 (01512) 2-34-57': ['[phone], [phone]', '8 (01512) 2-34-56', '8 (01512) 2-34-57'], '12 8 (49624) 2-34-56': ['12 [phone]', '8 (49624) 2-34-56'], '8 (06221) 12345': ['8 [phone]', '(06221) 12345'] });
+  for (const line of ['scores 8 49624 2 34 56', 'room 8 6-12-34', '5 49624 2-34-56']) compare({ [line]: [line] });
+});
+
+test('the 8 of a numbered list, a room or a row is no part of the number behind it', () => {
+  for (const phone of ['(030) 1234567', '0221 123456', '044 668 18 00', '(044) 234 56 78', '0151 123456']) for (const sign of ['', '> ']) {
+    compare({ [`${sign}7 ${phone}\n${sign}8 ${phone}\n${sign}9 ${phone}`]: [`${sign}7 [phone]\n${sign}8 [phone]\n${sign}9 [phone]`, phone, phone, phone] });
+    compare({ [`8 ${phone}\r\n9 ${phone}`]: ['8 [phone]\r\n9 [phone]', phone, phone], [`7 ${phone}\n\n8 ${phone}`]: ['7 [phone]\n\n8 [phone]', phone, phone] });
+  }
+  compare({
+    'Zimmer 8 0221 123456': ['Zimmer 8 [phone]', '0221 123456'], 'Room 8 (044) 234 56 78': ['Room 8 [phone]', '(044) 234 56 78'],
+    // Here the 8 is dialled.
+    '8 (029) 491-19-11\n8 (029) 491-19-12': ['[phone]\n[phone]', '8 (029) 491-19-11', '8 (029) 491-19-12'], '7 Anna\n8 029 491 19 11': ['7 Anna\n[phone]', '8 029 491 19 11'], '8 029 491 19 11': ['[phone]', '8 029 491 19 11'],
+  });
+});
+
+test('a row number with a zero, a hyphen or a full stop leaves the phone number behind it whole', () => {
+  for (const row of ['08-', '03-', '08.']) for (const phone of ['020 7946 0958', '0812 6882 2486', '0532 900 52 82', '0171 123 45 67', '0171 1234567', '030 12345678', '06221 543210', '138 1234 5075']) compare({ [row + phone]: [`${row}[phone]`, phone], [`${row}${phone} 10115 Berlin`]: [`${row}[phone] 10115 Berlin`, phone] });
+  compare({
+    '08-1381234 5075': ['08-[phone]', '1381234 5075'], '08.1381234 5075 10115 Berlin': ['08.[phone] Berlin', '1381234 5075'], '010-138 1234 5075': ['010-[phone]', '138 1234 5075'], '010-0171 1234567': ['010-[phone]', '0171 1234567'], '08-0171-1234567': ['08-[phone]', '0171-1234567'], '03-0812 9858 5333 5': ['03-[phone] 5', '0812 9858 5333'],
+    // These begin with an area code.
+    '08-123 456 78': ['[phone]', '08-123 456 78'], '02-051 2141': ['[phone]', '02-051 2141'], '010-1234 5678': ['[phone]', '010-1234 5678'], '03-0574 2631 7': ['[phone]', '03-0574 2631 7'], '03-1490007 2024': ['[phone] 2024', '03-1490007'], '012-187 9920 1998': ['[phone] 1998', '012-187 9920'], '02-133-2866 1998': ['[phone] 1998', '02-133-2866'], '06.04.38.70.88 35': ['[phone] 35', '06.04.38.70.88'],
+    '12 02 307 43 31 10115 Berlin': ['12 [phone] 10115 Berlin', '02 307 43 31'],
+  });
+});
+
+test('a date with the day in front or with a time and a hyphen stays in front of a phone number', () => {
+  for (const date of ['05-01-2024', '05/01/2024', '2024-01-05', '2024-01-05-11:30', 'IMG-05-01-2024']) for (const phone of ['0171 1234567', '0221 457935', '030 717794', '415-555-0132', '415 555 0132', '612 345 678', '06 12 34 56 78', '0532 123 45 67', '01712345678', '138 1234 5075']) compare({ [`${date}-${phone}`]: [`${date}-[phone]`, phone] });
+  compare({ '05-01-24-0171 1234567': ['05-01-24-[phone]', '0171 1234567'] });
+  for (const line of ['05-01-2024-06-01-2024', '2024-01-05-11:30-12:30', '2024-01-05-1130 123456']) compare({ [line]: [line] });
+});
+
+test('one more number of any length behind a phone number with a single digit does not keep it readable', () => {
+  compare({
+    'no 5 9 8368 1131 42': ['no 5 [phone] 42', '9 8368 1131'], 'no 5 9 8368 1131 421': ['no 5 [phone]', '9 8368 1131'], 'no 5 9 8368 1131 1234': ['no 5 [phone] 1234', '9 8368 1131'], 'Room 5 9 1234 5678 1200': ['Room 5 [phone] 1200', '9 1234 5678'], 'CHF 5 9 8368 1131 42': ['CHF 5 [phone] 42', '9 8368 1131'],
+    'Room 3 4 555 123 4567': ['Room 3 4 [phone]', '555 123 4567'], '12 36 32 266,248': ['12 36 32 266,248'], '48 32 0 96': ['48 32 0 96'], '612 345 678,250': ['[phone],250', '612 345 678'], '20 32 02 55 2,298': ['[phone],298', '20 32 02 55 2'],
+  });
+});
+
+test('thousands stay in front of a phone number, and in a table the comma behind an amount begins the next cell', () => {
+  compare({
+    '$1,234 415 555 0132': ['$1,234 [phone]', '415 555 0132'], '$1,234 415-555-0132': ['$1,234 [phone]', '415-555-0132'], '$1,225 212 555 0132': ['$1,225 [phone]', '212 555 0132'], '$1,880 415 555 0132': ['$1,880 [phone]', '415 555 0132'], '$1,234 803 123 4567': ['$1,[phone]', '234 803 123 4567'],
+    '$2,350 612 345 678 2024': ['$2,350 [phone]', '612 345 678'], 'Ada $57,872 812 3456 5101': ['Ada $57,872 [phone]', '812 3456 5101'], 'Ada $57.872 812 3456 5101': ['Ada $57.872 [phone]', '812 3456 5101'], '$31,880 8 916 123 18 41': ['$31,880 [phone]', '8 916 123 18 41'], '$1,877,542 729-941-5601': ['$1,877,542 [phone]', '729-941-5601'],
+  });
+  assert.deepEqual(phones('$2,254 712 769 745 2024'), ['254 712 769 745']);
+  // Of the numbers in a table no digit stays readable, and they are listed without what stands behind them.
+  for (const front of ['Ada,$450,', '$450,', 'Ada,$1,250,', 'Ada;€450,']) for (const layout of ['NNN-NNN-XXXX', 'NNN NNN XXXX', 'NNN.NNN.XXXX', '6XX XXX XXX', '4XX XXX XXX', '6XX XX XX XX', '138 XXXX XXXX', '5XX XXX XX XX', '254 7XX XXX XXX']) for (const tail of ['', ' 60601', ' 2024', ' 123', ' 12']) {
+    let listed = 0;
+    for (let i = 0; i < 12; i += 1) {
+      const phone = written(layout), line = front + phone + tail, shown = redact(line, {});
+      assert.doesNotMatch(shown.slice(front.length).replace(tail.trim() || '-', ''), /\d/, `${line}: ${shown}`);
+      assert.ok(shown.startsWith(front), line);
+      listed += phones(line).includes(phone);
+    }
+    assert.ok(listed > 9, `${front}${layout}${tail}: ${listed} of 12`);
+  }
+  compare({ 'Ada,$450,851-841-9024 1234': ['Ada,$450,[phone] 1234', '851-841-9024'], 'Ada,$450,592 521 22 70 12': ['Ada,$450,[phone]', '592 521 22 70'], 'Ada,$450,612 345 678-12': ['Ada,$450,[phone]', '612 345 678-12'], '$450,671 307-920-1234': ['$450,671 [phone]', '307-920-1234'] });
+});
