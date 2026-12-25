@@ -375,25 +375,29 @@ function allPhones(text) {
   lastRead = { text, phones };
   return phones;
 }
-// Where these lines are, or null if they are three quarters of the text. findPhones() looks at up to 60 characters in front of a number, which matter for
-// the next lines only if there are words in them, and in a dump at the address in the next line. from is where it has to begin to read.
-const dumpAddress = /^(?:[\da-f]{6}|[\da-f]{4} {2}[\da-f]{2} )/i;
+// Where these lines are, or null if they are three quarters of the text. from is where findPhones() has to begin to read. A word in front of a
+// number says what it is, also through a list of up to 400 characters without letters (see inFrontOfList() in extract-phones.js), and in front of
+// the word 60 characters count. Without such a word a line stands for itself. In a dump the lines beside count as well.
+const dumpAddress = /^[ \t>]{0,20}(?:0x)?(?:[\da-f]{6}|[\da-f]{4} {2}[\da-f]{2} )/i;
 function changedLines(before, text) {
-  const changed = [], isDump = at => dumpAddress.test(before.slice(at, at + 8));
-  let previous = 0, near = 0, size = 0;
+  const changed = [], isDump = at => dumpAddress.test(before.slice(at, at + 32));
+  let previous = 0, changedTo = -1, word = -1, size = 0;
   for (let start = 0, end; start < text.length; previous = start, start = end) {
     end = text.indexOf('\n', start) + 1 || text.length;
-    const differs = before.slice(start, end) !== text.slice(start, end);
-    if (!differs && start >= near) continue;
-    const hasWords = /\p{L}/u.test(before.slice(Math.max(0, start - 60), start));
-    if (differs) near = end + 60; else if (!hasWords && !isDump(previous)) continue;
-    const last = changed.at(-1), first = differs && isDump(previous) ? previous : start;
-    if (last && last.end >= first) { last.end = end; size += end - start; } else {
-      const from = hasWords || isDump(first) ? first > 60 ? text.lastIndexOf('\n', first - 61) + 1 : 0 : first;
-      changed.push({ from, start: first, end });
-      size += end - from;
+    const line = before.slice(start, end), differs = line !== text.slice(start, end), needs = word >= 0 && start - word <= 400 ? Math.max(0, word - 60) : start, first = differs && isDump(previous) ? previous : start;
+    if (differs || changedTo > needs || changedTo === start && isDump(previous)) {
+      const last = changed.at(-1);
+      if (last && last.end >= first) { last.end = end; size += end - start; } else {
+        const least = Math.min(needs, first === start ? start : Math.max(0, first - 460)), from = least && text.lastIndexOf('\n', least - 1);
+        // With the line break in front, which counts too
+        changed.push({ from: Math.max(0, from), start: first, end });
+        size += end - Math.max(0, from);
+      }
+      if (size > text.length * 0.75) return null;
     }
-    if (size > text.length * 0.75) return null;
+    if (differs) changedTo = end;
+    const letter = line.search(/\p{L}[^\p{L}]*$/u);
+    if (letter >= 0) word = start + letter + 1;
   }
   return changed;
 }
