@@ -179,11 +179,12 @@ tools['ssh-key-generator'] = tool('Generate an Ed25519 key pair in OpenSSH forma
   const exported = kind + ' ' + toBase64(pub) + (comment ? ' ' + comment : '') + '\n';
   return { text: exported, note: 'The private key is exported without a passphrase.', files: [download('id_ed25519', pem('OPENSSH PRIVATE KEY', payload), 'text/plain'), download('id_ed25519.pub', exported, 'text/plain')] };
 }, { secret: true });
-async function rsa(bits, signal) {
+async function rsa(bits, signal, progress) {
   if (crypto.subtle) {
     const key = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: bits, publicExponent: Uint8Array.of(1, 0, 1), hash: 'SHA-256' }, true, ['sign', 'verify']);
     return [pem('PUBLIC KEY', new Uint8Array(await crypto.subtle.exportKey('spki', key.publicKey))), pem('PRIVATE KEY', new Uint8Array(await crypto.subtle.exportKey('pkcs8', key.privateKey)))];
   }
+  progress?.('Making the RSA key. Over plain HTTP this can take several minutes. Through localhost or HTTPS it takes about a second.');
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./rsa-worker.js', import.meta.url), { type: 'module' });
     const timer = setTimeout(() => finish(new Error('Key generation took longer than 15 minutes. Choose a smaller key, or open LocalKit through localhost or HTTPS, where it takes about a second.')), 900000);
@@ -209,7 +210,7 @@ for (const id of ['key-pair-generator', 'rsa-key-generator']) {
     if (algorithm === 'Ed25519') {
       const [secret, publicKey] = await ed25519Pair();
       pair = [pem('PUBLIC KEY', concat(derPrefix.public, publicKey)), pem('PRIVATE KEY', concat(derPrefix.private, secret))];
-    } else pair = await rsa(Number(algorithm.split(' ')[1]), signal);
+    } else pair = await rsa(Number(algorithm.split(' ')[1]), signal, progress);
     return { text: pair[0], note: 'The private key is exported without a passphrase.', files: [download('public.pem', pair[0], 'text/plain'), download('private.pem', pair[1], 'text/plain')] };
   }, { secret: true });
 }
@@ -377,8 +378,8 @@ function certSubject(forge, name, organization, [first]) {
   if (!commonName && !organizationName) throw new Error('Enter a common name.');
   return Object.entries({ commonName, organizationName }).filter(([, value]) => value).map(([type, value]) => ({ name: type, value, valueTagClass: forge.asn1.Type.UTF8 }));
 }
-async function certKeys(forge, bits, signal) {
-  const [publicPem, privatePem] = await rsa(Number(bits), signal);
+async function certKeys(forge, bits, signal, progress) {
+  const [publicPem, privatePem] = await rsa(Number(bits), signal, progress);
   return { publicKey: forge.pki.publicKeyFromPem(publicPem), privateKey: forge.pki.privateKeyFromPem(privatePem) };
 }
 const certSubjectFields = [
@@ -391,7 +392,7 @@ tools['csr-generator'] = tool('Generate an RSA key pair and a certificate signin
   const forge = await forgeModule();
   const altNames = parseSanList(sans), subject = certSubject(forge, commonName, organization, altNames);
   progress?.('Generating RSA key pair. Larger keys take longer…');
-  const keys = await certKeys(forge, bits, signal);
+  const keys = await certKeys(forge, bits, signal, progress);
   const csr = forge.pki.createCertificationRequest();
   csr.publicKey = keys.publicKey;
   csr.setSubject(subject);
@@ -405,7 +406,7 @@ tools['self-signed-certificate'] = tool('Issue a self-signed certificate (or a s
   const forge = await forgeModule();
   const altNames = parseSanList(sans), subject = certSubject(forge, commonName, organization, altNames);
   progress?.('Generating key pair and signing certificate…');
-  const keys = await certKeys(forge, bits, signal);
+  const keys = await certKeys(forge, bits, signal, progress);
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
   const serial = random(8);
@@ -490,50 +491,57 @@ tools['openpgp-tool'] = tool('Encrypt and decrypt PGP messages with a passphrase
   }
   if (!input.includes('BEGIN PGP MESSAGE')) throw new Error('Paste an armored PGP message to decrypt.');
   const message = await openpgp.readMessage({ armoredMessage: input.trim() });
-  const { data } = await openpgp.decrypt({ message, passwords: [passphrase] });
+  const { data } = await openpgp.decrypt({ message, passwords: [passphrase] }).catch(error => {
+    if (/No symmetrically encrypted session key/.test(error.message)) throw new Error('This message was encrypted for a public key, not with a passphrase. Open it with the private key in another program.');
+    if (/Modification detected|Session key decryption failed|Authentication tag mismatch/i.test(error.message)) throw new Error('Wrong passphrase, or the message was changed.');
+    throw error;
+  });
   return { text: String(data) };
 }, { secret: true });
 
-const secretPatterns = [
-  ['Private key', /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/g, 'Critical'],
-  ['AWS access key ID', /\bAKIA[0-9A-Z]{16}\b/g, 'Critical'],
-  ['GitHub token', /\bgh[pousr]_[A-Za-z0-9_]{30,}\b/g, 'Critical'],
-  ['Slack token', /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, 'High'],
-  ['JWT', /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, 'High'],
-  ['Connection string password', /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp):\/\/[^\s:@/]+:[^\s@/]+@/gi, 'High'],
-  ['Password assignment', /\b(?:password|passwd|pwd|secret|api[_-]?key|token)\b\s*[:=]\s*['"][^'"]{4,}['"]/gi, 'Medium'],
-];
-function scanText(source, location = 'input') {
-  const findings = [];
-  let redacted = source;
-  for (const [type, pattern, severity] of secretPatterns) {
-    for (const match of source.matchAll(pattern)) {
-      const value = match[0];
-      findings.push([type, location, value.length > 14 ? value.slice(0, 6) + '…' + value.slice(-4) : '…', severity]);
-      redacted = redacted.replaceAll(value, `[REDACTED ${type}]`);
-    }
-  }
-  return { findings, redacted };
-}
-tools['secret-scanner'] = tool('Scan text or a ZIP archive for leaked keys, tokens and passwords.', [choice('mode', 'Source', ['Text', 'ZIP archive']), asSecret(text('input', 'Text to scan', 'DATABASE_URL=postgres://app:s3cret@db.local/app\naws_key = AKIAIOSFODNN7EXAMPLE\nregular line\n')), usedWith({ mode: 'ZIP archive' }, files('application/zip,.zip', false, 'ZIP archive to scan'))], async ({ mode, input, files: chosen }) => {
+const MAX_SCAN = 25 * 1024 ** 2;
+tools['secret-scanner'] = tool('Scan text or a ZIP archive for leaked keys, tokens and passwords.', [choice('mode', 'Source', ['Text', 'ZIP archive']), asSecret(text('input', 'Text to scan', 'DATABASE_URL=postgres://app:s3cret@db.local/app\naws_key = AKIAIOSFODNN7EXAMPLE\nregular line\n')), usedWith({ mode: 'ZIP archive' }, files('application/zip,.zip', false, 'ZIP archive to scan'))], async ({ mode, input, files: chosen }, { progress } = {}) => {
+  const { findSecrets } = await import('../shared/secrets.js');
+  const headers = ['Type', 'Location', 'Preview', 'Severity'], clean = 'No secrets matched the built-in patterns. This is not a guarantee of cleanliness.';
+  const rowsOf = (found, location) => found.map(({ type, preview, severity }) => [type, location, preview, severity]);
   if (mode === 'ZIP archive') {
     const file = requireFile(chosen, 'ZIP archive');
-    const { TextWriter } = await import('@zip.js/zip.js');
-    const zip = await (await import('../shared/zip.js')).openZip(file);
+    const [{ Uint8ArrayWriter }, { decodeText }, { openZip }] = await Promise.all([import('@zip.js/zip.js'), import('../shared/decode.js'), import('../shared/zip.js')]);
+    const zip = await openZip(file);
     try {
-      const findings = [], scanned = [];
-      for (const entry of zip.entries) {
-        if (entry.directory || entry.uncompressedSize > 5 * 1024 ** 2 || /\.(png|jpe?g|gif|webp|pdf|zip|gz|woff2?|exe|bin)$/i.test(entry.filename)) continue;
-        const text = await entry.getData(new TextWriter()).catch(() => '');
-        if (!text) continue;
-        scanned.push(entry.filename);
-        findings.push(...scanText(text, entry.filename).findings);
+      const findings = [], skipped = [];
+      let scanned = 0;
+      const skip = (entry, reason) => skipped.push(['Not scanned', entry.filename, reason, '—']);
+      const entries = zip.entries.filter(entry => !entry.directory);
+      for (const [index, entry] of entries.entries()) {
+        progress?.(`Scanning file ${index + 1} of ${entries.length}…`);
+        if (entry.encrypted) { skip(entry, 'Protected with a password'); continue; }
+        if (/\.(?:zip|gz|tgz|7z|rar|bz2|xz|zst|tar|jar|war|apk|docx|xlsx|pptx|odt|ods|odp|epub)$/i.test(entry.filename)) { skip(entry, 'An archive or Office file inside the ZIP. Extract it and scan it on its own'); continue; }
+        if (entry.uncompressedSize > MAX_SCAN) { skip(entry, `Larger than ${MAX_SCAN / 1024 ** 2} MB`); continue; }
+        let bytes;
+        try { bytes = await entry.getData(new Uint8ArrayWriter()); } catch { skip(entry, 'Damaged or packed in a way that cannot be read'); continue; }
+        const content = decodeText(bytes).text;
+        if (content.slice(0, 65536).includes('\0')) { skip(entry, 'Not a text file'); continue; }
+        scanned++;
+        findings.push(...rowsOf(findSecrets(content), entry.filename));
       }
-      return { stats: { 'Files scanned': scanned.length, Findings: findings.length }, table: findings.length ? { headers: ['Type', 'Location', 'Preview', 'Severity'], rows: findings } : undefined, text: findings.length ? undefined : 'No secrets matched the built-in patterns. This is not a guarantee of cleanliness.' };
+      const left = skipped.length === 1 ? '1 file was not scanned' : `${skipped.length} files were not scanned`;
+      return {
+        stats: { 'Files scanned': scanned, Findings: findings.length, ...(skipped.length ? { 'Not scanned': skipped.length } : {}) },
+        ...(skipped.length ? { note: `${left} and may contain secrets. The table lists ${skipped.length === 1 ? 'it' : 'them'} with the reason.` } : {}),
+        table: findings.length || skipped.length ? { headers, rows: [...findings, ...skipped] } : undefined,
+        text: findings.length ? undefined : skipped.length ? `${scanned ? 'No secrets matched the built-in patterns in the files that were scanned.' : 'No file could be scanned.'} ${left}, so this result does not cover the whole archive.` : clean,
+      };
     } finally { await zip.close(); }
   }
-  const { findings, redacted } = scanText(input);
-  return { stats: { Findings: findings.length }, table: findings.length ? { headers: ['Type', 'Location', 'Preview', 'Severity'], rows: findings } : undefined, text: redacted, files: findings.length ? [download('redacted.txt', redacted, 'text/plain')] : [] };
+  const found = findSecrets(input);
+  let redacted = '', cursor = 0;
+  for (const { type, start, end } of found) { redacted += `${input.slice(cursor, start)}[REDACTED ${type}]`; cursor = end; }
+  redacted += input.slice(cursor);
+  return {
+    note: found.length ? 'Only values that match the built-in patterns are replaced. Read the text yourself before you share it.' : clean,
+    stats: { Findings: found.length }, table: found.length ? { headers, rows: rowsOf(found, 'input') } : undefined, text: redacted, files: found.length ? [download('redacted.txt', redacted, 'text/plain')] : [],
+  };
 }, { secret: true });
 tools['breach-corpus-checker'] = tool('Check passwords or hashes against a SHA-256 hash corpus you supply locally.', [asSecret(text('input', 'Passwords or SHA-256 hashes, one per line', 'password\nhunter2\n5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8')), text('corpus', 'Known-breached SHA-256 hashes, one per line', '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8')], async ({ input, corpus }) => {
   const { sha256 } = await import('@noble/hashes/sha2.js');
@@ -548,64 +556,63 @@ tools['breach-corpus-checker'] = tool('Check passwords or hashes against a SHA-2
   return { stats: { Checked: rows.length, Found: rows.filter(row => row[2].startsWith('Found')).length }, table: { headers: ['Entry', 'SHA-256', 'Result'], rows }, note: 'No corpus ships with LocalKit. Breach means the exact string appears in the list you supplied.' };
 }, { secret: true });
 
-tools['metadata-scrubber'] = tool('Remove metadata from images, PDFs and Office files in one pass.', [files('', true, 'Choose files to scrub')], async ({ files: chosen }) => {
+tools['metadata-scrubber'] = tool('Remove metadata from images, PDFs and Office files in one pass.', [files('', true, 'Choose files to scrub')], async ({ files: chosen }, { progress } = {}) => {
   if (!chosen?.length) throw new Error('Choose a file to continue.');
   const items = chosen;
   const outputs = [], rows = [];
-  for (const file of items) {
+  for (const [index, file] of items.entries()) {
     const path = file.webkitRelativePath || file.name; // Set when a folder was dropped.
-    const ext = file.name.split('.').at(-1).toLowerCase();
+    if (items.length > 1) progress?.(`Cleaning file ${index + 1} of ${items.length}…`);
     try {
-      if (file.type.startsWith('image/') && !file.name.toLowerCase().endsWith('.svg')) {
+      const head = new Uint8Array(await file.slice(0, 1024).arrayBuffer()), start = String.fromCharCode(...head);
+      const isImage = file.type.startsWith('image/') || start.startsWith('\xff\xd8\xff') || start.startsWith('\x89PNG\r\n\x1a\n') || start.startsWith('RIFF') && start.slice(8, 12) === 'WEBP';
+      const isPdf = start.includes('%PDF-'), isZip = start.startsWith('PK\x03\x04');
+      if (isImage && !path.toLowerCase().endsWith('.svg')) {
         const { removeImageMetadata } = await import('../image-metadata.js');
-        const stripped = await removeImageMetadata(file);
-        const blob = stripped.blob || stripped;
+        const { blob } = await removeImageMetadata(file);
         outputs.push(download(path, blob));
-        rows.push([path, 'Image metadata stripped']);
-      } else if (ext === 'pdf' || file.type === 'application/pdf') {
-        const { PDFDocument } = await import('pdf-lib');
-        const doc = await PDFDocument.load(await bytesOf(file), { ignoreCreationDate: true });
-        doc.setTitle(''); doc.setAuthor(''); doc.setSubject(''); doc.setKeywords([]); doc.setProducer(''); doc.setCreator('');
-        outputs.push(download(path, await doc.save(), 'application/pdf'));
-        rows.push([path, 'Document information cleared']);
-      } else if (['docx', 'xlsx', 'pptx', 'odt'].includes(ext)) {
-        const { ZipReader, BlobReader, ZipWriter, BlobWriter, TextReader, Uint8ArrayReader } = await import('@zip.js/zip.js');
-        const reader = new ZipReader(new BlobReader(file));
-        const writer = new ZipWriter(new BlobWriter(file.type || 'application/octet-stream'));
-        const emptyCore = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"></cp:coreProperties>';
-        for (const entry of await reader.getEntries()) {
-          if (/docProps\/(custom\.xml|thumbnail\.jpeg)$/i.test(entry.filename) || entry.filename === 'meta.xml') continue;
-          if (/docProps\/core\.xml$/i.test(entry.filename)) { await writer.add(entry.filename, new TextReader(emptyCore)); continue; }
-          if (entry.directory) continue;
-          const data = await entry.getData(new BlobWriter());
-          await writer.add(entry.filename, new BlobReader(data));
-        }
-        await reader.close();
-        const packed = await writer.close();
-        outputs.push(download(path, packed, file.type || 'application/zip'));
-        rows.push([path, 'Core properties cleared']);
-        void Uint8ArrayReader;
+        rows.push([path, 'Image metadata stripped', '']);
+        continue;
+      }
+      let clean = null;
+      if (isPdf || isZip) {
+        const { cleanOffice, cleanPdf } = await import('../shared/document-metadata.js');
+        clean = await (isPdf ? cleanPdf : cleanOffice)(await bytesOf(file));
+      } else if (start.startsWith('\xd0\xcf\x11\xe0') && /\.(?:doc|xls|ppt)[xm]$/i.test(path)) throw new Error('The file is protected with a password. Remove the password first.');
+      if (clean) {
+        outputs.push(download(path, clean.bytes, file.type || (isPdf ? 'application/pdf' : 'application/zip')));
+        rows.push([path, clean.removed.length ? 'Removed: ' + clean.removed.join('; ') : 'No metadata found', clean.left.join('; ')]);
       } else {
         outputs.push(download(path, file));
-        rows.push([path, 'Passed through (no stripper for this type)']);
+        rows.push([path, 'Passed through (no stripper for this type)', 'Everything']);
       }
     } catch (error) {
-      rows.push([path, 'Failed: ' + error.message]);
+      rows.push([path, 'Failed: ' + error.message, '']);
     }
   }
-  return { stats: { Files: items.length, Scrubbed: rows.filter(([, state]) => !state.startsWith('Failed') && !state.startsWith('Passed')).length }, table: { headers: ['File', 'Result'], rows }, files: outputs };
+  const left = rows.some(row => row[2]), failed = rows.filter(([, state]) => state.startsWith('Failed')).length;
+  return {
+    ...(left || failed ? { note: [left && 'Some files still hold things that may tell who made them. See the last column.', failed && `${failed === 1 ? '1 file' : `${failed} files`} could not be cleaned and ${failed === 1 ? 'is' : 'are'} not among the downloads.`].filter(Boolean).join(' ') } : {}),
+    stats: { Files: items.length, Scrubbed: rows.filter(([, state]) => !state.startsWith('Failed') && !state.startsWith('Passed')).length }, table: { headers: ['File', 'Result', 'Still in the file'], rows }, files: outputs,
+  };
 });
 tools['gps-map-plot'] = tool('Plot GPS coordinates from photos on a static offline map canvas.', [files('image/*', true, 'Choose photos with EXIF GPS')], async ({ files: chosen }, { progress }) => {
   if (!chosen?.length) throw new Error('Choose a photo to continue.');
   const items = chosen;
-  const { parse } = await import('exifr');
-  const points = [];
+  const { readImageMetadata } = await import('../image-metadata.js');
+  // EXIF gives signed decimals. XMP gives text such as "48,51.498N" or "48,51,30N".
+  const decimal = (value, stated) => {
+    if (Number.isFinite(value)) return value;
+    const [, whole, minutes, seconds = 0, side] = String(stated ?? '').match(/^\s*(\d+)[,\s]\s*([\d.]+)(?:[,\s]\s*([\d.]+))?\s*([NSEW])\s*$/i) || [];
+    return side ? (Number(whole) + minutes / 60 + seconds / 3600) * (/[SW]/i.test(side) ? -1 : 1) : NaN;
+  };
+  const points = [], unread = [];
   for (const [index, file] of items.entries()) {
     progress?.(`Reading photo ${index + 1} of ${items.length}…`);
-    const meta = await parse(file, { gps: true }).catch(() => null);
-    const lat = meta?.GPSLatitude ?? meta?.gpsLatitude;
-    const lon = meta?.GPSLongitude ?? meta?.gpsLongitude;
-    if (typeof lat === 'number' && typeof lon === 'number') points.push({ name: file.name, lat, lon });
+    const { metadata, note } = await readImageMetadata(file).catch(() => ({ note: 'could not be read' }));
+    const lat = decimal(metadata?.latitude, metadata?.GPSLatitude), lon = decimal(metadata?.longitude, metadata?.GPSLongitude);
+    if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) points.push({ name: file.name, lat: Number(lat.toFixed(6)), lon: Number(lon.toFixed(6)) });
+    else if (/(?:could not|cannot) be read/.test(note || '')) unread.push(file.name);
   }
   const canvas = document.createElement('canvas');
   canvas.width = 720; canvas.height = 420;
@@ -630,46 +637,28 @@ tools['gps-map-plot'] = tool('Plot GPS coordinates from photos on a static offli
     ctx.fillText(`${maxLat.toFixed(4)}, ${maxLon.toFixed(4)}`, canvas.width - 180, 20);
   } else {
     ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.font = '15px sans-serif';
-    ctx.fillText('No GPS coordinates found in these photos.', 30, 40);
+    ctx.fillText(unread.length ? 'No GPS coordinates found in the photos that could be read.' : 'No GPS coordinates found in these photos.', 30, 40);
   }
   const rows = points.map(point => [point.name, point.lat.toFixed(6), point.lon.toFixed(6), `https://www.openstreetmap.org/?mlat=${point.lat}&mlon=${point.lon}#map=15/${point.lat}/${point.lon}`]);
-  return { canvas, stats: { Photos: items.length, 'With GPS': points.length }, table: rows.length ? { headers: ['Photo', 'Latitude', 'Longitude', 'Map link (needs network)'], rows } : undefined, text: rows.length ? undefined : 'None of these photos carried GPS coordinates. Strip them before sharing if privacy matters.' };
+  return {
+    ...(unread.length ? { note: `The metadata of ${unread.length === 1 ? 'one photo' : `${unread.length} photos`} could not be read, so ${unread.length === 1 ? 'it' : 'they'} may still hold a position: ${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ' …' : ''}` } : {}),
+    canvas, stats: { Photos: items.length, 'With GPS': points.length, ...(unread.length ? { 'Not readable': unread.length } : {}) }, table: rows.length ? { headers: ['Photo', 'Latitude', 'Longitude', 'Map link (needs network)'], rows } : undefined,
+    text: rows.length ? undefined : unread.length ? 'None of the photos that could be read carried GPS coordinates.' : 'None of these photos carried GPS coordinates. Strip them before sharing if privacy matters.',
+  };
 });
-tools['pii-scanner'] = tool('Scan text for personal data (email, phone, card, SSN, IBAN, IP) and optionally redact it.', [text('input', 'Text to scan', 'Contact Ada Lovelace at ada@example.local or +1 312-555-0147.\nPayment card: 4111 1111 1111 1111\nSSN 078-05-1120, server 192.168.1.20'), toggle('redact', 'Redact matches', true)], ({ input, redact }) => {
-  const luhn = digits => { let sum = 0, alt = false; for (let i = digits.length - 1; i >= 0; i--) { let d = Number(digits[i]); if (alt) { d *= 2; if (d > 9) d -= 9; } sum += d; alt = !alt; } return sum % 10 === 0; };
-  const ibanValid = value => {
-    let remainder = 0;
-    for (const ch of value.slice(4) + value.slice(0, 4)) {
-      const segment = /[A-Z]/.test(ch) ? String(ch.charCodeAt(0) - 55) : ch;
-      for (const digit of segment) remainder = (remainder * 10 + Number(digit)) % 97;
-    }
-    return remainder === 1;
-  };
-  const found = [];
-  const add = (type, pattern, validate = () => true) => {
-    for (const m of input.matchAll(pattern)) {
-      const value = m[1] ?? m[0];
-      if (validate(value)) found.push({ type, value, start: m.index, end: m.index + m[0].length });
-    }
-  };
-  add('IBAN', /\b([A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?)\b/g, v => ibanValid(v.replaceAll(' ', '')));
-  add('Credit card', /\b((?:\d[ -]?){13,19})\b/g, v => { const d = v.replace(/[ -]/g, ''); return d.length >= 13 && luhn(d); });
-  add('Email', /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g);
-  add('SSN', /\b(\d{3}-\d{2}-\d{4})\b/g, v => { const [area, group, serial] = v.split('-'); return area !== '000' && area !== '666' && Number(area) < 900 && group !== '00' && serial !== '0000'; });
-  add('Phone', /(\+\d{1,3}[\s-]?\(?\d{3}\)?[\s-]\d{3}[\s-]\d{4})/g);
-  add('IP address', /\b(\d{1,3}(?:\.\d{1,3}){3})\b/g, v => v.split('.').every(octet => Number(octet) <= 255));
-  const priority = { IBAN: 0, 'Credit card': 1, Email: 2, SSN: 3, Phone: 4, 'IP address': 5 };
-  found.sort((a, b) => priority[a.type] - priority[b.type] || a.start - b.start);
-  const kept = [];
-  for (const item of found) if (!kept.some(k => item.start < k.end && item.end > k.start)) kept.push(item);
-  kept.sort((a, b) => a.start - b.start);
+tools['pii-scanner'] = tool('Scan text for personal data (email, phone, card, SSN, IBAN, IP) and optionally redact it.', [text('input', 'Text to scan', 'Contact Ada Lovelace at ada@example.local or +1 312-555-0147.\nPayment card: 4111 1111 1111 1111\nSSN 078-05-1120, server 192.168.1.20'), toggle('redact', 'Redact matches', true)], async ({ input, redact }) => {
+  const { findPersonalData, personalDataTypes } = await import('../shared/personal-data.js');
+  const found = findPersonalData(input);
   const label = { IBAN: '[IBAN]', 'Credit card': '[CARD]', Email: '[EMAIL]', SSN: '[SSN]', Phone: '[PHONE]', 'IP address': '[IP]' };
+  const stats = { Matches: found.length };
+  for (const type of personalDataTypes) { const n = found.filter(item => item.type === type).length; if (n) stats[type] = n; }
   let redacted = '', cursor = 0;
-  for (const item of kept) { redacted += input.slice(cursor, item.start) + label[item.type]; cursor = item.end; }
+  for (const item of found) { redacted += input.slice(cursor, item.start) + label[item.type]; cursor = item.end; }
   redacted += input.slice(cursor);
-  const stats = { Matches: kept.length };
-  for (const type of Object.keys(label)) { const n = kept.filter(k => k.type === type).length; if (n) stats[type] = n; }
-  return { stats, table: kept.length ? { headers: ['Type', 'Value', 'Index'], rows: kept.map(k => [k.type, redact ? label[k.type] : k.value, k.start]) } : undefined, text: redact ? redacted : input };
+  return {
+    note: 'Names, street addresses, dates of birth and other ID numbers are not recognised, and unusual spellings can be missed. Read the text yourself before you share it.',
+    stats, table: found.length ? { headers: ['Type', 'Value', 'Index'], rows: found.map(item => [item.type, redact ? label[item.type] : item.value, item.start]) } : undefined, text: redact ? redacted : input,
+  };
 });
 tools['file-vault'] = tool('Pack files into one passphrase-encrypted vault, or open a vault back into a ZIP archive.', [choice('mode', 'Mode', ['Create vault', 'Open vault']), files('', true, 'Files to pack, or the vault file to open'), { ...secretField, label: 'Passphrase' }], async ({ mode, files: chosen, secret }) => {
   if (!secret) throw new Error('Enter the passphrase.');
@@ -693,34 +682,63 @@ const gfDiv = (a, b) => {
   return gfMul(a, r);
 };
 const gfEval = (coeffs, x) => coeffs.reduce((acc, c) => gfMul(acc, x) ^ c, 0);
-tools['shamir-secret-sharing'] = tool('Split a secret into shares where any k of n reconstruct it (Shamir over GF(256)), or combine shares back.', [choice('mode', 'Mode', ['Split secret', 'Combine shares']), asSecret(text('secret', 'Secret', 'Correct horse battery staple')), number('shares', 'Total shares', 5, { min: 2, max: 255 }), number('threshold', 'Minimum to reconstruct', 3, { min: 2, max: 255 }), asSecret(text('shareInput', 'Shares, one per line (combine mode)', ''))], ({ mode, secret, shares, threshold, shareInput }) => {
+// A share is two parts in Base64url with a dot between them. The first is the share number and the data, as version 1.1.0
+// wrote it. The second is the threshold, four bytes that all shares of a set have in common, and four check bytes for the
+// share. The data are those of the secret and four check bytes of its own, so that a wrong result is noticed.
+const checkBytes = async bytes => (await import('@noble/hashes/sha2.js')).sha256(bytes).slice(0, 4);
+const sameBytes = (a, b) => a.length === b.length && b.every((byte, i) => byte === a[i]);
+async function readShare(line, row) {
+  const broken = new Error(`Line ${row} is not a complete share, or a character in it is wrong. Copy it again.`);
+  let body, extra;
+  try { [body, extra] = line.split('.').map(fromBase64); } catch { throw broken; }
+  if (body.length < 2) throw broken;
+  if (!extra) return { row, x: body[0], data: body.slice(1) };
+  const facts = extra.slice(0, 5);
+  if (extra.length !== 9 || line !== `${base64url(body)}.${base64url(extra)}` || !sameBytes(extra.slice(5), await checkBytes(concat(facts, body)))) throw broken;
+  return { row, need: facts[0], set: asHex(facts.slice(1)), x: body[0], data: body.slice(1) };
+}
+tools['shamir-secret-sharing'] = tool('Split a secret into shares where any k of n reconstruct it (Shamir over GF(256)), or combine shares back.', [choice('mode', 'Mode', ['Split secret', 'Combine shares']), asSecret(text('secret', 'Secret', 'Correct horse battery staple')), number('shares', 'Total shares', 5, { min: 2, max: 255 }), number('threshold', 'Minimum to reconstruct', 3, { min: 2, max: 255 }), asSecret(text('shareInput', 'Shares, one per line (combine mode)', ''))], async ({ mode, secret, shares, threshold, shareInput }) => {
   if (mode === 'Split secret') {
     const total = Math.floor(shares), need = Math.floor(threshold);
     if (need > total) throw new Error('Threshold cannot exceed total shares.');
-    const data = utf8(secret);
-    if (!data.length) throw new Error('Enter a secret.');
-    const polys = [...data].map(byte => [...Array.from({ length: need - 1 }, () => random(1)[0]), byte]);
+    const plain = utf8(secret);
+    if (!plain.length) throw new Error('Enter a secret.');
+    const data = concat(plain, await checkBytes(plain)), set = random(4);
+    const polys = [...data].map(byte => [...random(need - 1), byte]);
     const out = [];
-    for (let x = 1; x <= total; x++) out.push(base64url(concat(Uint8Array.of(x), Uint8Array.from(polys.map(coeffs => gfEval(coeffs, x))))));
+    for (let x = 1; x <= total; x++) {
+      const body = concat(Uint8Array.of(x), Uint8Array.from(polys.map(coeffs => gfEval(coeffs, x)))), facts = concat(Uint8Array.of(need), set);
+      out.push(`${base64url(body)}.${base64url(concat(facts, await checkBytes(concat(facts, body))))}`);
+    }
     return { stats: { Shares: total, Threshold: need }, text: out.join('\n') };
   }
-  const parsed = lines(shareInput).map(line => { const trimmed = line.trim(); return trimmed ? fromBase64(trimmed + '='.repeat((4 - trimmed.length % 4) % 4)) : null; }).filter(bytes => bytes?.length > 1);
-  if (parsed.length < 2) throw new Error('Paste at least two shares.');
-  const width = parsed[0].length;
-  if (parsed.some(share => share.length !== width)) throw new Error('Shares have inconsistent lengths.');
-  const xs = parsed.map(share => share[0]);
-  if (new Set(xs).size !== xs.length) throw new Error('Duplicate share coordinates.');
-  const out = new Uint8Array(width - 1);
-  for (let j = 1; j < width; j++) {
-    let value = 0;
-    parsed.forEach((share, i) => {
-      let term = 1;
-      parsed.forEach((other, k) => { if (k !== i) term = gfMul(term, gfDiv(xs[k], xs[i] ^ xs[k])); });
-      value ^= gfMul(share[j], term);
-    });
-    out[j - 1] = value;
+  const parsed = [];
+  for (const [i, line] of lines(shareInput).entries()) {
+    if (!line.trim()) continue;
+    const share = await readShare(line.trim(), i + 1), twin = parsed.find(other => other.x === share.x && other.set === share.set);
+    if (!twin) parsed.push(share);
+    else if (!sameBytes(twin.data, share.data)) throw new Error(`Lines ${twin.row} and ${share.row} have the same share number but different contents. They belong to different secrets, or one of them is mistyped.`);
   }
-  return { stats: { Shares: parsed.length, Bytes: out.length }, text: decoder.decode(out) };
+  if (!parsed.length) throw new Error('Paste at least two shares.');
+  const [first] = parsed, { need, set } = first;
+  const stranger = parsed.find(share => share.set !== set || share.need !== need || share.data.length !== first.data.length);
+  if (stranger) throw new Error(`The shares do not belong together: line ${stranger.row} is from another secret than line ${first.row}.`);
+  if (parsed.length < (need || 2)) throw new Error(need ? `This secret needs ${need} different shares. You entered ${parsed.length}.` : 'Paste at least two different shares.');
+  const xs = parsed.map(share => share.x);
+  const terms = xs.map((x, i) => xs.reduce((term, other, k) => k === i ? term : gfMul(term, gfDiv(other, x ^ other)), 1));
+  const out = first.data.map((_, j) => parsed.reduce((value, share, i) => value ^ gfMul(share.data[j], terms[i]), 0));
+  const wrong = 'These shares do not give the secret.';
+  if (need) {
+    const plain = out.slice(0, -4);
+    if (!sameBytes(out.slice(-4), await checkBytes(plain))) throw new Error(`${wrong} At least one of them was changed.`);
+    return { stats: { Shares: parsed.length, Bytes: plain.length }, text: decoder.decode(plain) };
+  }
+  let plain;
+  try { plain = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(out); } catch { throw new Error(`${wrong} There are too few of them, they belong to different secrets, or one is mistyped.`); }
+  return {
+    stats: { Shares: parsed.length, Bytes: out.length }, text: plain,
+    note: 'These shares were made by LocalKit 1.1.0 or older. They do not say how many are needed, so LocalKit cannot tell whether this is the right secret. Too few shares or a mistyped character give a wrong text. To get shares that are checked, split the secret again.',
+  };
 }, { secret: true });
 tools['bip39-generator'] = tool('Generate a fresh BIP39 mnemonic recovery phrase.', [
   choice('words', 'Phrase length (words)', ['12', '15', '18', '21', '24']),
@@ -749,29 +767,27 @@ tools['token-generator'] = tool('Generate bulk random machine tokens (hex, alpha
   }
   return { text: out.join('\n'), stats: { Tokens: count, 'Characters each': length } };
 }, { secret: true });
-const COMMON_PASSWORDS = new Set(['password', '123456', '123456789', 'qwerty', '12345678', '111111', '123123', 'abc123', 'password1', 'iloveyou', 'admin', 'welcome', 'monkey', 'dragon', 'football', 'letmein', 'sunshine', 'master', 'shadow', 'superman', 'trustno1', '1234567', '1234567890', '000000', '654321', 'charlie', 'aa123456', 'donald', 'freedom', 'whatever', 'qazwsx', 'michael', 'ninja', 'mustang', 'password123', '12345', '1234', 'login', 'princess', 'solo', 'starwars', 'football1', 'baseball', 'killer', 'hockey', 'george', 'computer', 'jennifer', 'jordan', 'tigger', 'buster', 'scooter', 'sierra', 'summer', 'winter', 'spring', 'autumn', 'hello', 'world', 'secret', 'god', 'sex', 'love', '123qwe', 'qwe123', '1q2w3e', 'zxcvbnm', 'pokemon', 'naruto', 'lol123', 'test123', 'test', 'user', 'guest', 'root', 'demo', 'localkit']);
-const DICTIONARY_WORDS = ['the', 'of', 'and', 'in', 'to', 'was', 'is', 'for', 'on', 'with', 'as', 'by', 'at', 'an', 'be', 'have', 'not', 'are', 'but', 'what', 'your', 'when', 'we', 'can', 'said', 'there', 'use', 'each', 'which', 'she', 'how', 'will', 'other', 'about', 'out', 'many', 'then', 'them', 'these', 'so', 'some', 'her', 'would', 'make', 'like', 'him', 'into', 'time', 'has', 'look', 'two', 'more', 'write', 'number', 'people', 'where', 'water', 'room', 'animal', 'life', 'hand', 'part', 'child', 'eye', 'woman', 'place', 'work', 'week', 'case', 'point', 'government', 'company', 'system', 'program', 'question', 'night', 'home', 'over', 'such', 'through', 'example', 'service', 'access', 'online', 'security', 'computer', 'internet', 'password', 'secret', 'welcome', 'summer', 'winter', 'spring', 'autumn', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 tools['password-strength'] = tool('Estimate password entropy, crack time, and weak patterns. Nothing leaves this browser.', [
   field('password', 'Password to analyse', '', 'password'),
-], ({ password }) => {
+], async ({ password }) => {
   const value = String(password || '');
   if (!value) throw new Error('Enter a password to analyse.');
-  const lower = value.toLowerCase();
-  let pool = 0;
-  if (/[a-z]/.test(value)) pool += 26;
-  if (/[A-Z]/.test(value)) pool += 26;
-  if (/\d/.test(value)) pool += 10;
-  if (/[^A-Za-z0-9]/.test(value)) pool += 33;
-  if (/[^\x00-\x7F]/.test(value)) pool += 64;
-  let entropy = pool ? value.length * Math.log2(pool) : 0;
-  const issues = [];
-  if (COMMON_PASSWORDS.has(lower)) { issues.push('This is one of the most common passwords in the world.'); entropy *= 0.05; }
-  if (/(.)\1{2,}/.test(value)) { issues.push('Long runs of the same character are easy to guess.'); entropy *= 0.7; }
-  if (/(?:abc|bcd|cde|def|efg|fgh|ghi|hij|ijk|jkl|klm|lmn|mno|nop|opq|pqr|qrs|rst|stu|tuv|uvw|vwx|wxy|xyz|012|123|234|345|456|567|678|789)/.test(lower)) { issues.push('Contains a simple character sequence.'); entropy *= 0.8; }
-  if (['qwertyuiop', 'asdfghjkl', 'zxcvbnm'].some(row => row.includes(lower.slice(0, 4)) && lower.length >= 4 && [...lower.slice(0, 4)].every((c, i) => row.indexOf(c) === row.indexOf(lower[0]) + i))) { issues.push('Contains a keyboard walk.'); entropy *= 0.8; }
-  if (/(?:19|20)\d{2}/.test(value)) { issues.push('Contains a year — dates are guessed early.'); entropy *= 0.85; }
-  const dictHit = DICTIONARY_WORDS.filter(w => w.length >= 4 && lower.includes(w));
-  if (dictHit.length) { issues.push(`Contains dictionary word(s): ${[...new Set(dictHit)].join(', ')}.`); entropy *= Math.pow(0.6, Math.min(2, dictHit.length)); }
+  const { guessPassword } = await import('../shared/password-guesses.js');
+  const { bits: entropy, pool, parts, shortened } = await guessPassword(value);
+  const issues = [], textsOf = (...kinds) => [...new Set(parts.filter(part => kinds.includes(part.kind)).map(part => part.text))];
+  const common = textsOf('common'), words = textsOf('word'), swapped = textsOf('swapped'), names = textsOf('letters'), repeats = textsOf('repeat');
+  if (parts.length === 1 && common.length) issues.push('This is one of the most common passwords in the world.');
+  else if (common.length) issues.push('Contains one of the most common passwords.');
+  if (words.length) issues.push(`Contains dictionary word(s): ${words.map(word => word.toLowerCase()).join(', ')}.`);
+  if (names.length) issues.push('Contains a part that reads like a word or name.');
+  if (swapped.length) issues.push('Contains a word with swapped characters. These are tried early.');
+  if (repeats.some(item => new Set(item.toLowerCase()).size === 1)) issues.push('Long runs of the same character are easy to guess.');
+  if (repeats.some(item => new Set(item.toLowerCase()).size > 1)) issues.push('Repeats an earlier part.');
+  if (textsOf('sequence').length) issues.push('Contains a simple character sequence.');
+  if (textsOf('keys').length) issues.push('Contains a keyboard walk.');
+  if (textsOf('year').length) issues.push('Contains a year — dates are guessed early.');
+  if (textsOf('date').length) issues.push('Contains a date — dates are guessed early.');
+  if (shortened) issues.push('Only the first 256 characters were analysed.');
   if (value.length < 12) issues.push('Under 12 characters — length is the strongest lever.');
   if (!/[^A-Za-z0-9]/.test(value)) issues.push('No symbols; adding some enlarges the alphabet.');
   const guesses = Math.pow(2, Math.max(0, entropy - 1));
@@ -910,17 +926,32 @@ tools['playfair-cipher'] = tool('Playfair cipher on a 5×5 grid (J merges into I
 tools['a1z26-codec'] = tool('Convert between letters and A1Z26 numbers (A=1 … Z=26).', [
   text('input', 'Text or numbers', 'Hello World'), choice('mode', 'Direction', ['Letters to Numbers', 'Numbers to Letters']),
 ], ({ input, mode }) => {
+  const source = String(input);
   if (mode === 'Letters to Numbers') {
-    const out = [...String(input)].map(ch => /[A-Za-z]/.test(ch) ? String(ch.toUpperCase().charCodeAt(0) - 64) : ch).join('');
-    return { text: out, stats: { Characters: String(input).length } };
+    // A hyphen in the text is doubled next to a letter, because single ones join the numbers of a word.
+    let out = source.replace(/(?<=[A-Za-z])-|-(?=[A-Za-z])/g, '--').replace(/[A-Za-z]+/g, word => Array.from(word, ch => ch.toUpperCase().charCodeAt(0) - 64).join('-'));
+    // Words of one letter: numbers with only a space between them would be read as one word.
+    if (!/\d-+\d/.test(out)) out = out.replace(/(?<=\S)[ \t]+(?=\S)/g, ' / ');
+    return {
+      text: out, stats: { Characters: source.length },
+      ...(/\d/.test(source) ? { note: 'The text contains digits. They look the same as the numbers of letters, so this result cannot be converted back exactly.' } : {}),
+    };
   }
-  const tokens = String(input).split(/[\s,]+/).filter(Boolean);
-  const out = tokens.map(token => {
+  let letters = 0;
+  const letter = token => {
     const n = Number(token);
     if (!Number.isInteger(n) || n < 1 || n > 26) throw new Error(`“${token}” is not a number from 1 to 26.`);
+    letters++;
     return String.fromCharCode(64 + n);
-  }).join('');
-  return { text: out, stats: { Letters: out.length } };
+  };
+  const foreign = source.match(/[^\s,/-]*[A-Za-z][^\s,/-]*/);
+  if (foreign) letter(foreign[0]);
+  // Hyphens join the letters of a word, so spaces stand between words. Otherwise spaces and commas stand between letters
+  // and a slash between words.
+  const out = /\d-+\d/.test(source)
+    ? source.replace(/[ \t]*\/[ \t]*/g, ' ').replace(/\d+(?:-\d+)*/g, word => word.split('-').map(letter).join('')).replaceAll('--', '-')
+    : source.split('/').map(word => word.split(/[\s,]+/).filter(Boolean).map(token => /^\D*(?:\d+\D*)?$/.test(token) ? token.replace(/\d+/, letter) : letter(token)).join('')).join(' ');
+  return { text: out, stats: { Letters: letters } };
 });
 const rc4Bytes = (data, key) => {
   const s = Array.from({ length: 256 }, (_, i) => i);
@@ -955,7 +986,7 @@ tools['xor-cipher'] = tool('Repeating-key XOR. Encrypt outputs hex; decrypt take
 ], ({ input, mode, key, hexKey }) => {
   const keyB = keyBytes(key, hexKey);
   const data = mode === 'Encrypt' ? utf8(String(input)) : fromHex(String(input).replace(/\s+/g, ''));
-  const out = [...data].map((byte, i) => byte ^ keyB[i % keyB.length]);
+  const out = data.map((byte, i) => byte ^ keyB[i % keyB.length]);
   return {
     text: mode === 'Encrypt' ? asHex(out) : decoder.decode(out),
     stats: { Mode: mode, Bytes: out.length, 'Key bytes': keyB.length },
@@ -988,14 +1019,18 @@ const murmur3 = (bytes, seed) => {
   return (h >>> 0).toString(16).padStart(8, '0');
 };
 tools['legacy-hashes'] = tool('Non-cryptographic checksums: FNV-1 / FNV-1a (32 and 64-bit), DJB2, Jenkins one-at-a-time, and MurmurHash3.', [
-  text('input', 'Text to hash', 'LocalKit'), choice('algorithm', 'Algorithm', ['FNV-1a 32-bit', 'FNV-1 32-bit', 'FNV-1a 64-bit', 'DJB2', 'DJB2 XOR', 'Jenkins one-at-a-time', 'MurmurHash3 x86 32-bit']),
+  text('input', 'Text to hash', 'LocalKit'), choice('algorithm', 'Algorithm', ['FNV-1a 32-bit', 'FNV-1 32-bit', 'FNV-1a 64-bit', 'FNV-1 64-bit', 'DJB2', 'DJB2 XOR', 'Jenkins one-at-a-time', 'MurmurHash3 x86 32-bit']),
   number('seed', 'MurmurHash3 seed', 0, { min: 0 }),
 ], ({ input, algorithm, seed }) => {
   const bytes = utf8(String(input));
   let digest;
-  if (algorithm === 'FNV-1a 64-bit') {
+  if (algorithm.endsWith('64-bit')) {
     let h = 14695981039346656037n;
-    for (const byte of bytes) { h ^= BigInt(byte); h = (h * 1099511628211n) & 0xffffffffffffffffn; }
+    const multiply = () => { h = (h * 1099511628211n) & 0xffffffffffffffffn; };
+    for (const byte of bytes) {
+      if (algorithm.includes('1a')) { h ^= BigInt(byte); multiply(); }
+      else { multiply(); h ^= BigInt(byte); }
+    }
     digest = h.toString(16).padStart(16, '0');
   } else if (algorithm.startsWith('FNV-1')) {
     let h = 2166136261;
@@ -1011,9 +1046,9 @@ tools['legacy-hashes'] = tool('Non-cryptographic checksums: FNV-1 / FNV-1a (32 a
     digest = (h >>> 0).toString(16).padStart(8, '0');
   } else if (algorithm === 'Jenkins one-at-a-time') {
     let h = 0;
-    for (const byte of bytes) { h = (h + byte) >>> 0; h = (h + (h << 10)) >>> 0; h ^= h >> 6; }
+    for (const byte of bytes) { h = (h + byte) >>> 0; h = (h + (h << 10)) >>> 0; h ^= h >>> 6; }
     h = (h + (h << 3)) >>> 0;
-    h ^= h >> 11;
+    h ^= h >>> 11;
     h = (h + (h << 15)) >>> 0;
     digest = (h >>> 0).toString(16).padStart(8, '0');
   } else {
@@ -1034,7 +1069,7 @@ const parseAesKey = value => {
 tools['aes-cipher'] = tool('AES encryption in CBC, GCM and CTR mode, plus AES key wrap. Keys are hex or base64 (16, 24, or 32 bytes).', [
   asSecret(text('input', 'Text (or base64 ciphertext / hex key when wrapping)', 'Meet me at the park')),
   choice('mode', 'Mode', ['Encrypt CBC', 'Decrypt CBC', 'Encrypt GCM', 'Decrypt GCM', 'Encrypt CTR', 'Decrypt CTR', 'Wrap key', 'Unwrap key']),
-  asSecret(field('key', 'Key (hex or base64)', '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f')),
+  asSecret(field('key', 'Key (hex or base64)')),
   field('iv', 'IV / nonce (hex; blank on encrypt generates one)', ''),
 ], async ({ input, mode, key, iv }) => {
   const keyBytes = parseAesKey(key);
@@ -1057,7 +1092,7 @@ tools['aes-cipher'] = tool('AES encryption in CBC, GCM and CTR mode, plus AES ke
     return { text: textOut, stats: { Mode: mode, 'Key bits': keyBytes.length * 8, 'IV (hex)': asHex(ivBytes) } };
   }
   if (!ivBytes) throw new Error('Enter the IV (hex), or paste the full encrypt output which includes it.');
-  const body = payload.trim().split(/\n\s*\n/).pop().replace(/\s+/g, '');
+  const body = payload.replace(/^[ \t]*(?:Mode|IV \(hex\)|Key bits):.*$/gm, '').trim().split(/\n\s*\n/).pop().replace(/\s+/g, '');
   let cipher;
   try { cipher = fromBase64(body); } catch { throw new Error('The ciphertext is not valid base64.'); }
   const plain = await aesDecrypt(algorithmName, keyBytes, ivBytes, cipher);

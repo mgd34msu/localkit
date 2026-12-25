@@ -280,8 +280,8 @@ export const exact = {
       input: { files: undefined, mode: 'Text' },
       stats: { Findings: '2' },
       table: [
+        ['Connection string password', 'input', 'postgres://app:…@', 'High'],
         ['AWS access key ID', 'input', 'AKIAIO…MPLE', 'Critical'],
-        ['Connection string password', 'input', 'postgr…ret@', 'High'],
       ],
       check({ text, files }) {
         for (const value of [text, files[0].bytes.toString()]) {
@@ -307,13 +307,13 @@ export const exact = {
     input: { files: ['alpha.txt', 'metadata.jpg', 'metadata.png', 'document.pdf', 'word.docx', 'spreadsheet.xlsx', 'sample.odt'] },
     stats: { Files: '7', Scrubbed: '6' },
     table: [
-      ['alpha.txt', 'Passed through (no stripper for this type)'],
-      ['metadata.jpg', 'Image metadata stripped'],
-      ['metadata.png', 'Image metadata stripped'],
-      ['document.pdf', 'Document information cleared'],
-      ['word.docx', 'Core properties cleared'],
-      ['spreadsheet.xlsx', 'Core properties cleared'],
-      ['sample.odt', 'Core properties cleared'],
+      ['alpha.txt', 'Passed through (no stripper for this type)', 'Everything'],
+      ['metadata.jpg', 'Image metadata stripped', ''],
+      ['metadata.png', 'Image metadata stripped', ''],
+      ['document.pdf', 'Removed: document information; names of authors and reviewers', '1 attached file'],
+      ['word.docx', 'Removed: names of authors and reviewers; file properties; custom properties', ''],
+      ['spreadsheet.xlsx', 'Removed: file properties; names of authors and reviewers', ''],
+      ['sample.odt', 'Removed: names of authors and reviewers; file properties', ''],
     ],
     async check({ files }, { sample, samplePath, save, run }) {
       const named = (name) => files.find((file) => file.name === name).bytes;
@@ -332,11 +332,11 @@ export const exact = {
       sameBytes(drawn(path), drawn(samplePath('document.pdf')));
       for (const name of ['word.docx', 'spreadsheet.xlsx', 'sample.odt']) {
         const [before, after] = [await readEntries(await sample(name)), await readEntries(named(name))];
-        const about = [...before.keys()].filter((entry) => /^(docProps\/(core|custom)|meta)\.xml$/.test(entry));
+        const about = [...before.keys()].filter((entry) => /^(docProps\/(core|custom|app)|meta)\.xml$/.test(entry));
         assert.ok(about.length > 0, `${name} says nothing about its author`);
         for (const [entry, bytes] of before) {
           if (!about.includes(entry)) sameBytes(after.get(entry), bytes, `${entry} in ${name}`);
-          else assert.doesNotMatch(String(after.get(entry) ?? ''), /<(dc|cp|dcterms|vt):\w+[^>]*>[^<]/, `${entry} in ${name}`);
+          else assert.doesNotMatch(String(after.get(entry) ?? ''), /<(?!\?)[^>]*>\s*[^<\s]/, `${entry} in ${name}`);
         }
       }
     },
@@ -359,19 +359,21 @@ export const exact = {
     },
   },
   'password-strength': {
-    stats: { Verdict: 'Excellent', 'Entropy bits': '118', Length: '18', 'Character pool': '95' },
+    // Two words with swapped characters are guessed far sooner than 18 random characters, which would have 118 bits.
+    stats: { Verdict: 'Weak', 'Entropy bits': '43', Length: '18', 'Character pool': '95' },
     text(text) {
       const lines = text.split('\n').filter(Boolean);
-      assert.deepEqual([lines.length, lines[0], lines[3]], [4, 'Verdict: Excellent (118 bits of estimated entropy)', 'No obvious weak patterns found.']);
-      const time = /^Average crack time — (.*): about (\S+) years$/;
-      // Half of all passwords
+      assert.equal(lines[0], 'Verdict: Weak (43 bits of estimated entropy)');
+      assert.match(lines.slice(3).join('\n'), /word with swapped characters/);
+      const time = /^Average crack time — (.*): about (\S+) (minutes|years)$/, hours = { minutes: 1 / 60, years: 24 * 365.25 };
+      // Half of all guesses. The number of bits is shown without its decimals.
       for (const [line, way, guesses] of [
         [lines[1], 'online throttled (100 guesses/hour)', 100],
         [lines[2], 'offline farm (10 billion guesses/second)', 1e10 * 3600],
       ]) {
-        const [, shown, years] = line.match(time);
+        const [, shown, amount, unit] = line.match(time);
         assert.equal(shown, way);
-        near(Number(years) / (95 ** 18 / 2 / guesses / 24 / 365.25), 1, 1e-12, 'Years to guess the password');
+        near(Math.log2(Number(amount) * hours[unit] * guesses) + 1, 43, 0.5, 'Bits that belong to the time');
       }
     },
   },
