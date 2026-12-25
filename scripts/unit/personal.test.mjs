@@ -182,6 +182,83 @@ test('a row number, date or phone number in front of a number dialled with 00 op
     assert.doesNotMatch(open, /\d/, line);
   }
 });
+test('the end of a number dialled with 00 does not lie in the next number', () => {
+  scanAll({
+    '0033 6 80 35 09 84 0177 066 6184': '[phone] [phone]', '0049 171 586 0204 0176 060 8537': '[phone] [phone]', '0044 7612 059 243 07927 336763': '[phone] [phone]', '0090 532 566 03 57 0090 532 960 45 41': '[phone] [phone]', '0049 30 502 59 05 0049 30 531 35 57': '[phone] [phone]',
+    '0049 30 9486448 11 91189-4464': '[phone] [phone]', '0049 30 9486448 (11) 91189-4464': '[phone] [phone]', '0032 487 86 62 03 11 92297-0253': '[phone] [phone]', '0049 89 8757050 85 06 11 39': '[phone] [phone]', '0043 664 593 0860 612 730 402': '[phone] [phone]',
+    '2966 1387 / 0033 6 45 46 93 56': '[phone] / [phone]', '2966 1387 0033 6 45 46 93 56': '[phone] [phone]', '29 66 74 00 0033 6 63 36 90 76': '[phone] [phone]', '0531 019 00 53 620 38 68 96': '[phone] [phone]', '011 1234-4795-011 1234-6959': '[phone]',
+    // What is no number stays.
+    '0033 6 12 34 56 78 75001 Paris': '[phone] 75001 Paris', '0043 1 234567 1010 Wien': '[phone] Wien', '0039 383 004 9231 93731 Berlin': '[phone] 93731 Berlin', '0039 323 003 0327 - 1740': '[phone] - 1740', '0033 5 70 57 00 57 145 955': '[phone] 145 955',
+  });
+  let state = 5;
+  const digit = () => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % 10; }, fill = (form) => form.replace(/#/g, digit);
+  for (const front of ['0033 6 ## ## ## ##', '0032 47# ## ## ##', '0041 79 ### ## ##', '0044 7### ### ###', '0049 171 5## ####', '0049 30 5## ## ##', '0043 664 5## ####', '0090 532 5## ## ##']) for (const next of ['017# ### ####', '06 ## ## ## ##', '415-5##-####', '11 9####-####', '020 7### ####', '+49 171 5######', front]) for (let i = 0; i < 6; i++) {
+    const line = `${fill(front)} ${fill(next)}`;
+    assert.doesNotMatch(scan(line), /\d/, line);
+  }
+});
+test('a customer number such as 00572 in front of a phone number leaves none of its last digits open', () => {
+  for (const line of ['00572 134 0877 3317', '00823 - 135 8214 9829', '00849 8 901 273-17-27', '00854 - 0772-685-886', '00637  8 945 361-81-57', '00878 - 02.53.02.72.36', '00418 664 90 00 41']) assert.equal(scan(line), '[phone]', line);
+  both('00601 0567 370 03 48', '00601 [phone]');
+  for (let number = 101; number < 1000; number += 11) for (const phone of ['134 0877 3317', '8 901 273-17-27', '0567 370 03 48', '09.31.31.20.07', '312-555-0147']) for (const gap of [' ', '  ', ' - ']) {
+    const line = String(number).padStart(5, '0') + gap + phone;
+    assert.doesNotMatch(scan(line).slice(5), /\d/, line);
+  }
+});
+test('the area code 11 in front of a Brazilian mobile number belongs to it', () => {
+  for (const front of ['0173-2095633', '090-3439-1782', '010-2474-0183', '+49 173 2095633']) both(`${front} (11) 97748-3412`, '[phone] [phone]');
+  assert.equal(scan('(11) 97748-3412 0173-2095633 (21) 97748-3412'), '[phone] [phone] [phone]');
+});
+test('numbers of two countries in one row are hidden whole', () => {
+  for (const line of ['621 340 520 2377 2368', '81 73 59 37 920 209 065', '9012 3164 69 77 26 59', '66 17 59 58 80000 32787', '60731 43387 6457 6243', '673 375 741 2125 4936']) both(line, '[phone] [phone]');
+  for (const line of ['1200 1800 22 33 44 55', '100 200 300 20 30 40 50', '512 768 1024 2048']) assert.equal(scan(line), line);
+  scanAll({ '99019 97718 24h': '[phone] 24h', 'since 2018 0161 847 2433 2026': 'since 2018 [phone] 2026' });
+});
+test('numbers behind "Phone 1:" are hidden, also with 13 digits, in the next line and in a column', () => {
+  for (const label of ['Phone 1: ', 'Phone 1 (home): ', 'Phone (2): ', 'Phone #2: ', 'phone_2=', '"phone1":"', 'Mobile no. 2: ', 'Telefon 3: ', '手机1：', 'Phone:\n', 'Phone\n', 'name;phone 1\nAda;']) for (const number of ['5511912345678', '9876543210', '555-0147', '2036 2653']) assert.equal(scan(label + number), `${label}[phone]`);
+  scanAll({ 'Phone 2: 9876543210\nPhone 3: 9876543211': 'Phone 2: [phone]\nPhone 3: [phone]', 'Phone: 5511912345678, 5511912345679': 'Phone: [phone], [phone]' });
+  for (const line of ['iPhone 15: 9876543210', 'iPhone 15: 1179 2556', 'ts 1712345678901', 'Phone 1: 1712345678901', '5511912345678', 'Order 1: 9876543210']) assert.equal(scan(line), line);
+});
+test('lists with words, notes, empty lines and quotes with backslashes are hidden whole', () => {
+  for (const form of ['555-01##', '98765432##', '2036 26##']) {
+    const [one, two] = ['47', '99'].map((end) => form.replace('##', end));
+    for (const make of [(a, b) => `Tel: ${a} home ${b} work`, (a, b) => `Tel: ${a} (home) ${b} (work)`, (a, b) => `Tel: ${a} (home)  ${b} (work)`, (a, b) => `Tel: ${a} (home)\t${b} (work)`, (a, b) => `Phones:\n- ${a} home\n- ${b} work`, (a, b) => `Phone numbers\n${a} home\n${b} work`, (a, b) => `Phones:\r\n${a}\r\n\r\n${b}\r\n`,
+      (a, b) => `Phones:\n${a}, home\n${b}, work`, (a, b) => `Phones:\n- home: ${a}\n- work: ${b}`, (a, b) => `Phones\nAda ${a}\nBob ${b}`, (a, b) => `Phones:\n${a} home\n\n${b} work`, (a, b) => `{\\"phones\\":[\\"${a}\\",\\"${b}\\"]}`, (a, b) => `"{\\\\\\"phones\\\\\\": [\\\\\\"${a}\\\\\\", \\\\\\"${b}\\\\\\"]}"`, (a, b) => `{\\"phones\\":[\\n\\"${a}\\",\\n\\"${b}\\"]}`]) both(make(one, two), make('[phone]', '[phone]'));
+  }
+  // Other things in such places
+  scanAll({
+    'Tel: 555-0147 room 123-4567': 'Tel: [phone] room 123-4567', 'Tel: 555-0147 order 123-4567': 'Tel: [phone] order 123-4567', 'Phone: 555-0147\nZip: 90210-1234\nBox 1234567': 'Phone: [phone]\nZip: 90210-1234\nBox 1234567', 'Phones\nAda 555-0147\nOrder 1234567': 'Phones\nAda [phone]\nOrder 1234567',
+    'Mobile\n1234567 users\n2345678 users': 'Mobile\n1234567 users\n2345678 users', 'Mobile\nGermany 107 400 000': 'Mobile\nGermany 107 400 000', 'New York\nAda 9876543210': 'New York\nAda 9876543210', 'Phones:\n555-0147 home\nWe sold 1234567 units': 'Phones:\n[phone] home\nWe sold 1234567 units',
+    '{\\"phones\\": [\\"555-0147\\"], \\"ids\\": [\\"123-4567\\"]}': '{\\"phones\\": [\\"[phone]\\"], \\"ids\\": [\\"123-4567\\"]}',
+  });
+});
+test('Text Redactor hides the groups in front of a phone number in digits of other scripts as well', () => {
+  for (const line of ['93718 06436 2024', '512 762 0171 4621191', '07 06 28 60 64 47']) for (const zero of ['0', '０', '٠', '०', '๐']) {
+    const written = line.replace(/\d/g, (digit) => String.fromCharCode(zero.charCodeAt(0) + Number(digit)));
+    assert.equal(redact(written), '[phone]', written);
+    assert.equal(scan(written), scan(line).replace('07', written.slice(0, 2)), written);
+  }
+});
+test('full stops that a dump writes for other bytes make no mail address, in any layout', () => {
+  const bytes = [0x86, 0xdb, 0x4e, 0x40, 0x44, 0xc5, 0x71, 0x83, 0x90, 0xe9, 0xfc, 0xb3, 0xd2, 0x5c, 0x40, 0x40], real = [1, ...[...'ada@example.org'].map((char) => char.charCodeAt(0))];
+  const hex = (list) => list.map((byte) => byte.toString(16).padStart(2, '0')), chars = (list) => list.map((byte) => byte > 31 && byte < 127 ? String.fromCharCode(byte) : '.').join(''), pairs = (list) => hex(list).join('').match(/.{4}/g);
+  const layouts = {
+    'hexdump -C': (list) => `000000e0  ${hex(list.slice(0, 8)).join(' ')}  ${hex(list.slice(8)).join(' ')}  |${chars(list)}|`, quoted: (list) => `>     000000e0  ${hex(list.slice(0, 8)).join(' ')}  ${hex(list.slice(8)).join(' ')}  |${chars(list)}|`,
+    xxd: (list) => `000000e0: ${pairs(list).join(' ')}  ${chars(list)}`, 'xxd -g1 -u': (list) => `000000E0: ${hex(list).join(' ').toUpperCase()}  ${chars(list)}`, 'od -t x1z': (list) => `0000340 ${hex(list).join(' ')}  >${chars(list)}<`,
+    'od -t o1z': (list) => `0000340 ${list.map((byte) => byte.toString(8).padStart(3, '0')).join(' ')}  >${chars(list)}<`, 'od -t u1z': (list) => `0000340 ${list.map((byte) => String(byte).padStart(3)).join(' ')}  >${chars(list)}<`, 'od -t x2z': (list) => `0000340 ${pairs(list).map((pair) => pair.slice(2) + pair.slice(0, 2)).join(' ')}  >${chars(list)}<`,
+    Wireshark: (list) => `00e0   ${hex(list.slice(0, 8)).join(' ')}  ${hex(list.slice(8)).join(' ')}   ${chars(list)}`, 'tcpdump -X': (list) => `\t0x00e0:  ${pairs(list).join(' ')}  ${chars(list)}`, 'last row': (list) => `000000e0: ${pairs(list.slice(0, 12)).join(' ').padEnd(39)}  ${chars(list.slice(0, 12))}`,
+  };
+  for (const [name, layout] of Object.entries(layouts)) {
+    const row = layout(bytes);
+    for (const text of [row, `${row}\r\n${row}\n`]) { assert.ok(!findPersonalData(text).some(({ type }) => type === 'Email'), `${name}: ${row}`); assert.doesNotMatch(redact(text), /\[email\]/, `${name}: ${row}`); }
+    if (name === 'last row') continue;
+    // An address that is really there is found without the full stop in front of it, which stands for the byte 01.
+    const [found] = findPersonalData(layout(real)).filter(({ type }) => type === 'Email');
+    assert.equal(found?.value, 'ada@example.org', name);
+    assert.match(redact(layout(real)), /\.\[email\]/, name);
+  }
+  for (const line of ['a@b.co', 'N@D.qq 4e 40 44', 'mail ada@example..org 01 02 03 04 05 06']) assert.equal(findPersonalData(line)[0]?.type, 'Email', line);
+});
 test('the characters behind the rows of a dump are no mail addresses, a real one is', () => {
   const row = '00000050  97 01 02 69 08 63 10 40  10 47 03 17 92 63 78 83  |...i.c.@.G...cx.|';
   assert.equal(scan(row), row);
@@ -230,7 +307,9 @@ test('the time for long tables, lists and texts with many names grows with their
     'numbers with 00 in one row': () => `0049 30 1${100 + random(900)} 0171 ${1000000 + random(9000000)} `, 'numbers with 00 inside': () => `0170 006${1000 + random(9000)} 424 ${100 + random(900)} ${1000 + random(9000)}\n`,
     'a list with words': () => `${2000 + random(7000)} ${1000 + random(9000)} home, `, 'numbers in one line': () => `EUR ${100 + random(900)} 30 ${100 + random(900)} ${1000 + random(9000)} 2022-11-19 `, 'cards by chance': () => `Fax ${5000 + random(900)} 0532 5${10 + random(90)} 30 16 9\n`,
     'numbers in front of cards': () => `1800 152 ${100 + random(900)} 4111 1111 1111 1111 `, 'cards on phone numbers': () => '6475 089 514 937 47 ',
-    'pairs side by side': () => `0170-${1000000 + random(9000000)} 11 9${1000 + random(9000)}-${1000 + random(9000)}\n`, 'rows of a dump': () => `000000${10 + random(90)}  97 01 02 69 08 63 10 40  10 47 03 17 92 63 78 83  |...i.c.@.G...cx.|\n`,
+    'pairs side by side': () => `0170-${1000000 + random(9000000)} 11 9${1000 + random(9000)}-${1000 + random(9000)}\n`, 'addresses with two full stops in one line': () => `ada@example..org `, 'rows of a dump with addresses': () => `000000${10 + random(90)}  86 db 4e 40 44 c5 71 83  90 e9 fc b3 d2 5c 40 40  |..N@D.q......\\\\@@|\n`,
+    'numbers with 00 and shorter ones behind them': () => `0049 30 5${10 + random(90)} 59 05 0049 171 ${100 + random(900)} 0204 11 9${1000 + random(9000)}-4464 `, 'a list with names': () => `Ada 555-0${100 + random(900)}\n`,
+    'rows of a dump': () => `000000${10 + random(90)}  97 01 02 69 08 63 10 40  10 47 03 17 92 63 78 83  |...i.c.@.G...cx.|\n`,
   };
   for (const [name, row] of Object.entries(rows)) {
     const text = `Tel: ${make(row, 128000)}`, time = (size) => { const start = processorTime(); findPersonalData(text.slice(0, size)); redact(text.slice(0, size), { names: ['Işık', 'Νίκος'] }); return processorTime() - start; };

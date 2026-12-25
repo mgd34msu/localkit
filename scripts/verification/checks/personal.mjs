@@ -7,6 +7,30 @@ const hidden = ['手机：[PHONE]', 'тел. [PHONE]', 'Celular: [PHONE]', 'Ph: 
 const accounts = ['DE 89 3704 0044 0532 0130 00', 'DE89  3704  0044  0532  0130  00', 'DE12 3456 7890 1234 5678 90', 'SN08 SN01 0015 2000 0485 0000 3035', 'DZ58 0002 1000 0111 3000 0005 70', 'MA64 0115 1900 0001 2050 0053 4921', '银行账号DE89370400440532013000'];
 
 export const checks = [
+  check('pii-scanner', 'LK-231 numbers dialled with 00, behind customer numbers, counted labels and in lists with words are hidden to their last digit', async (session) => {
+    const lines = {
+      '0033 6 80 35 09 84 0177 066 6184': '[PHONE] [PHONE]', '0090 532 566 03 57 0090 532 960 45 41': '[PHONE] [PHONE]', '0049 30 9486448 (11) 91189-4464': '[PHONE] [PHONE]', '0173-2095633 (11) 97748-3412': '[PHONE] [PHONE]', '2966 1387 / 0033 6 45 46 93 56': '[PHONE] / [PHONE]',
+      '00572 134 0877 3317': '[PHONE]', '00849 8 901 273-17-27': '[PHONE]', '621 340 520 2377 2368': '[PHONE] [PHONE]', '551 630 198 4111 1111 1111 1111': '[PHONE] [CARD]', 'Phone 1: 5511912345678': 'Phone 1: [PHONE]', 'Phone:\n5511912345678': 'Phone:\n[PHONE]',
+      'Tel: 555-0147 home 555-0199 work': 'Tel: [PHONE] home [PHONE] work', 'Tel: 555-0147 (home)  555-0199 (work)': 'Tel: [PHONE] (home)  [PHONE] (work)', 'Phones:\n- 555-0147 home\n- 555-0199 work': 'Phones:\n- [PHONE] home\n- [PHONE] work', 'Phones:\n555-0147\n\n555-0199': 'Phones:\n[PHONE]\n\n[PHONE]',
+      '{\\"phones\\":[\\"555-0147\\",\\"555-0199\\"]}': '{\\"phones\\":[\\"[PHONE]\\",\\"[PHONE]\\"]}', 'card ４１１１ １１１１ １１１１ １１１１': 'card [CARD]', 'ts 1712345678901': 'ts 1712345678901',
+    };
+    const { text } = await session.runTool('pii-scanner', { input: Object.keys(lines).join('\n\n\n\n'), redact: true });
+    assert.deepEqual(text.split('\n\n\n\n'), Object.values(lines));
+  }),
+  ...['pii-scanner', 'text-redactor'].map((tool) => check(tool, 'LK-232 finds no address in the characters behind a dump, and the one that is there', async (session) => {
+    const rows = '000000e0  86 db 4e 40 44 c5 71 83  90 e9 fc b3 d2 5c 40 40  |..N@D.q......\\@@|\n0x0010:  864e 4044 c571 8390 e9fc b3d2 5c40 4044  .N@D.q......\\@@D', real = '\n00000060  01 61 64 61 40 65 78 61  6d 70 6c 65 2e 6f 72 67  |.ada@example.org|';
+    const { text } = await session.runTool(tool, { input: rows + real, ...tool === 'pii-scanner' && { redact: true } });
+    assert.equal(text, rows + real.replace('ada@example.org', tool === 'pii-scanner' ? '[EMAIL]' : '[email]'));
+  })),
+  check('pii-scanner', 'LK-232 340,000 characters with addresses in one line do not hold up the page', async (session) => {
+    const { text } = await session.runTool('pii-scanner', { input: 'ada@example..org '.repeat(20000), redact: true });
+    assert.equal(text.trimEnd(), '[EMAIL] '.repeat(20000).trimEnd());
+  }),
+  check('text-redactor', 'LK-231 hides the groups in front of a phone number in full-width, Arabic and Hindi digits', async (session) => {
+    const lines = ['９３７１８ ０６４３６ ２０２４', '５１２ ７６２ ０１７１ ４６２１１９１', '९३७१८ ०६४३६ २०२४', '93718 06436 2024'];
+    const { text } = await session.runTool('text-redactor', { input: lines.join('\n\n') });
+    assert.deepEqual(text.split('\n\n'), lines.map(() => '[phone]'));
+  }),
   check('pii-scanner', 'hides phone numbers behind words of other languages, in lists and beside other numbers', async (session) => {
     const { text, table } = await session.runTool('pii-scanner', { input: numbers.join('\n\n'), redact: true });
     assert.deepEqual(text.split('\n\n'), hidden);
