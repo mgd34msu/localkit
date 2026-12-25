@@ -559,9 +559,9 @@ function dropBanner(item) {
   const ext = router().type(files[0], typesOf(files[0]));
   const buttons = alternatives.map(id => `<span class="drop-alt"><button type="button" class="button secondary-button" data-action="drop-alt" data-drop-tool="${esc(id)}">${esc(byID.get(id).name)}</button><button type="button" class="icon-button" data-action="drop-default" data-drop-tool="${esc(id)}" data-drop-ext="${esc(ext)}" title="Always open .${esc(ext)} files here" aria-label="Always open .${esc(ext)} files in ${esc(byID.get(id).name)}">${icon('star', 13)}</button></span>`).join('');
   const seen = files.length === 1 ? state.recent.find(row => row.name === files[0].name && row.size === files[0].size) : null;
-  const seenText = seen && seen.tool !== item.id && byID.has(seen.tool) ? ` Last opened in ${esc(byID.get(seen.tool).name)}.` : '';
+  const seenText = seen && seen.tool !== item.id && byID.has(seen.tool) ? `, last opened in ${esc(byID.get(seen.tool).name)}` : '';
   const pipelineButtons = allPipelines().filter(p => dropState.candidates.includes(recipeStepsOf(p)[0]?.id)).map(p => `<button type="button" class="button secondary-button" data-action="drop-pipeline" data-recipe="${esc(p.id)}">Pipeline: ${esc(p.title)}</button>`).join('');
-  return `<div class="drop-banner">${icon('file', 16)}<span>Dropped <strong>${label}</strong> <span data-drop-preview></span>${alternatives.length ? ' — also works in:' : ' — no other tool accepts this file type.'}${seenText}</span><span class="drop-alts">${buttons}</span>${pipelineButtons}<button type="button" class="button secondary-button" data-action="drop-send-tab">Send to another tab</button><button type="button" class="icon-button" data-action="drop-dismiss" aria-label="Dismiss">${icon('close', 15)}</button></div>`;
+  return `<div class="drop-banner">${icon('file', 16)}<span>Dropped <strong>${label}</strong>${seenText} <span data-drop-preview></span>${alternatives.length ? ' — also works in:' : ' — no other tool accepts this file type.'}</span><span class="drop-alts">${buttons}</span>${pipelineButtons}<button type="button" class="button secondary-button" data-action="drop-send-tab">Send to another tab</button><button type="button" class="icon-button" data-action="drop-dismiss" aria-label="Dismiss">${icon('close', 15)}</button></div>`;
 }
 function serverAdmin() {
   return `${heading('Server', 'Status for the LocalKit host serving this page.')}
@@ -917,13 +917,13 @@ function openPane(item, root, pending) {
   Object.assign(pane, item.run ? wireForm(pane, pending) : wireWidget(pane, pending?.files));
   return pane;
 }
-function addPane(id, nextId) {
+function addPane(id, nextId, before = null) {
   const root = document.createElement('section');
   root.className = 'second-tool';
   root.dataset.pane = panes.length;
   if (panes.length === 1) root.id = 'second-tool';
   root.innerHTML = paneMarkup(byID.get(id), panes.length, nextId);
-  document.querySelector('#main').append(root);
+  document.querySelector('#main').insertBefore(root, before);
   return openPane(byID.get(id), root, null);
 }
 function closePane(pane) {
@@ -936,6 +936,26 @@ function closePane(pane) {
 }
 function closePanes(from) {
   for (const pane of panes.splice(from)) { closePane(pane); pane.root.remove(); }
+}
+// Gives the last tools of a chain their new places, from `first` on, when the number of tools before them changes. Their
+// earlier runs and their pinned result go with them, and take the place of those of an equal tool that was there.
+function movePanes(following, first) {
+  const name = (pane, tool) => `${pane} ${tool}`, taken = new Set(following.map((pane, at) => name(first + at, pane.item.id)));
+  const places = new Map(following.map((pane, at) => [name(pane.index, pane.item.id), first + at]));
+  const move = kept => {
+    const old = name(kept.pane, kept.tool);
+    if (!places.has(old)) return !taken.has(old);
+    kept.pane = places.get(old);
+    return true;
+  };
+  state.runHistory = state.runHistory.filter(move);
+  if (state.pinned && !move(state.pinned)) state.pinned = null;
+  following.forEach((pane, at) => {
+    pane.index = pane.root.dataset.pane = first + at;
+    pane.root.id = pane.index === 1 ? 'second-tool' : '';
+    const select = pane.root.querySelector('[data-send-output]');
+    if (select) select.dataset.pane = pane.index;
+  });
 }
 function resetPane(pane) {
   pane.end?.('stopped');
@@ -957,20 +977,29 @@ function chainHref(ids) {
   return toolHref(panes[0].item.id) + (params.length ? '?' + params.join('&') : '');
 }
 // Adds and removes tools behind the first one without touching the tools that stay, so their files and results
-// remain. Returns false if the address now names something else and the page has to be drawn again.
-let chosenPane = 0;
+// remain, also behind a tool that was closed or replaced. Returns false if the address now names something else and
+// the page has to be drawn again. `closedPane` says which one of two equal tools was closed.
+let chosenPane = 0, closedPane = null;
 function updateChain() {
   const [view, id, values, params] = currentRoute();
-  const chosen = chosenPane;
+  const chosen = chosenPane, closed = closedPane;
   chosenPane = 0;
+  closedPane = null;
   if (view !== 'tool' || !panes.length || state.pending || id !== openRoute.id || values && values !== openRoute.values || (params.get('popout') === '1') !== openRoute.popout) return false;
   const chain = routeChain();
   const open = panes.slice(1).map(pane => pane.item.id);
-  let same = 0;
-  while (same < chain.length && chain[same] === open[same]) same++;
+  let same = 0, kept = 0;
+  while (same < chain.length && chain[same] === open[same] && panes[same + 1] !== closed) same++;
+  while (same + kept < Math.min(chain.length, open.length) && chain.at(-1 - kept) === open.at(-1 - kept)) kept++;
+  const following = panes.splice(panes.length - kept);
   const focusLost = panes.slice(same + 1).some(pane => pane.root.contains(document.activeElement));
   closePanes(same + 1);
-  const added = chain.slice(same).map((next, index) => addPane(next, chain[same + index + 1]));
+  movePanes(following, chain.length - kept + 1);
+  const added = chain.slice(same, chain.length - kept).map((next, index) => addPane(next, chain[same + index + 1], following[0]?.root));
+  for (const pane of following) {
+    pane.hasDraft = panes.every(open => open.item.id !== pane.item.id);
+    panes.push(pane);
+  }
   for (const pane of panes) {
     const next = chain[pane.index] || '';
     const select = pane.root.querySelector('[data-send-output]');
@@ -982,7 +1011,8 @@ function updateChain() {
   if (focusLost) panes[same].root.querySelector('[data-send-output]')?.focus();
   if (dropState) dropState.route = location.hash;
   for (const pane of added) pane.start?.();
-  if (added.length && panes[same].output) feedNextPane(panes[same], { added: true });
+  if (kept) markOutdated(following[0].index, 'This result is for earlier input.');
+  if ((added.length || kept) && panes[same].output) feedNextPane(panes[same], { added: added.length > 0 });
   if (chosen && panes[chosen]) requestAnimationFrame(() => panes[chosen]?.root.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   return true;
 }
@@ -1292,13 +1322,12 @@ let historyID = 0;
 // Whether two runs had the same input: the same values, and the same files in the same order.
 const sameInput = (one, other) => Boolean(one && other) && Object.keys(other).every(id => one[id] === other[id]
   || Array.isArray(one[id]) && Array.isArray(other[id]) && one[id].length === other[id].length && one[id].every((file, index) => file === other[id][index]));
-function rememberRun(pane, output, { durationMs, bytes, typed, values }) {
+function rememberRun(pane, output, { durationMs, bytes, typed, values, preview }) {
   const own = entry => entry.pane === pane.index && entry.tool === pane.item.id;
   const last = state.runHistory.find(own);
   // One entry for a stretch of typing, not one for every pause, also when Run ends it or repeats it later.
-  if (last?.typed && (Date.now() - last.time < 10000 || sameInput(last.values, values))) state.runHistory.splice(state.runHistory.indexOf(last), 1);
-  state.runHistory.unshift({ id: ++historyID, pane: pane.index, tool: pane.item.id, output, time: Date.now(), durationMs, bytes, typed, values });
-  if (last) last.values = null; // Only the latest run is compared.
+  if (last?.typed && (Date.now() - last.time < 10000 || !preview && !last.preview && sameInput(last.values, values))) state.runHistory.splice(state.runHistory.indexOf(last), 1);
+  state.runHistory.unshift({ id: ++historyID, pane: pane.index, tool: pane.item.id, output, time: Date.now(), durationMs, bytes, typed, values, preview });
   let kept = 0;
   state.runHistory = state.runHistory.filter(entry => !own(entry) || ++kept <= HISTORY_LIMIT).slice(0, HISTORY_LIMIT * panes.length);
   renderRunHistory(pane);
@@ -1332,7 +1361,7 @@ async function feedNextPane(pane, { pressed = false, keep = false, added = false
   pane.takeEdits?.();
   const ticket = ++next.fed;
   const passed = await passedOn(pane);
-  if (!passed || next.closed || ticket !== next.fed) return;
+  if (!passed || pane.closed || panes[pane.index + 1] !== next || ticket !== next.fed) return;
   // Not awaited: this tool can run again while the next one is still working.
   void next.feed({ ...passed, keep, added, secret: holdsSecret(pane), from: pane.item.name, outdated: Boolean(pane.outdated) });
   if (pressed) next.root.scrollIntoView({ behavior: 'auto', block: 'start' });
@@ -1547,7 +1576,7 @@ function wireForm(pane, pending) {
       shown = true;
       const durationMs = Math.round(performance.now() - runStarted);
       const bytes = (output?.files || []).reduce((sum, file) => sum + (file.blob?.size || 0), 0);
-      rememberRun(pane, output, { durationMs, bytes, typed: !keep, values: preview ? null : values });
+      rememberRun(pane, output, { durationMs, bytes, typed: !keep, values, preview });
       if (keep && !preview) recordGallery(pane, output);
       if (document.hidden && isOn('notify')) notifyFinished(item);
       updatePresentation?.(output);
@@ -1901,9 +1930,10 @@ function wireForm(pane, pending) {
   }
   return {
     form, result, run, end: ended,
-    // Shows a result that did not come from a run of this form, such as one from the run history.
-    show(output, options) {
+    // Shows a result that did not come from a run of this form. `ranWith` is the input of an earlier run.
+    show(output, { ranWith, ...options } = {}) {
       cancel();
+      if (ranWith && !sameInput(ranWith, collectValues(item.fields, enteredValues(item, form, selected)).values)) pane.outdated = 'This result is for earlier input.';
       showResult(pane, output);
       updatePresentation?.(output, true);
       return feedNextPane(pane, options);
@@ -2248,7 +2278,7 @@ app.addEventListener('click', async event => {
   if (panes.length) paneOf(control)?.takeEdits?.();
   if (control.dataset.runHistory != null) {
     const entry = state.runHistory.find(run => run.id === Number(control.dataset.runHistory));
-    if (entry) paneOf(control)?.show?.(entry.output);
+    if (entry) paneOf(control)?.show?.(entry.output, { ranWith: entry.values });
   }
   if (control.dataset.sendTo) {
     const target = byID.get(control.dataset.sendTo);
@@ -2322,14 +2352,21 @@ app.addEventListener('click', async event => {
     case 'theme': toggleTheme(); break;
     case 'reset-tool': resetPane(paneOf(control)); break;
     case 'copy-link': {
-      const pane = paneOf(control);
-      if (!pane.form) { copyText(location.origin + location.pathname + toolHref(pane.item.id)); break; }
+      const pane = paneOf(control), behind = panes.slice(pane.index + 1).map(open => open.item);
+      const link = encoded => {
+        const params = [encoded && 'd=' + encoded, behind.length && 'chain=' + behind.map(({ id }) => encodeURIComponent(id)).join(',')].filter(Boolean);
+        return location.origin + location.pathname + toolHref(pane.item.id) + (params.length ? '?' + params.join('&') : '');
+      };
+      // A link holds what is entered in one tool only, and starts with that tool.
+      const about = [behind.length && `It also opens ${inWords(behind.map(({ name }) => name))}, without what is set there.`, pane.index && `It starts with ${pane.item.name}, not with ${panes[0].item.name}.`].filter(Boolean).join(' ');
+      const message = start => about ? `${start || 'Link copied.'} ${about}` : start;
+      if (!pane.form) { copyText(link(), message()); break; }
       const values = pane.values(), opened = 'input' in values && openedInTool(pane.form);
       let encoded = encodeState(values);
       const without = opened && (opened.file.loaded === undefined || !encoded);
       if (without) { delete values.input; encoded = encodeState(values); }
       if (!encoded) { toast('These inputs are too large for a link.'); break; }
-      copyText(location.origin + location.pathname + toolHref(pane.item.id) + '?d=' + encoded, leftOut('Link copied', omittedSecrets(pane), without ? opened.file : null));
+      copyText(link(encoded), message(leftOut('Link copied', omittedSecrets(pane), without ? opened.file : null)));
       break;
     }
     case 'save-preset': {
@@ -2337,6 +2374,8 @@ app.addEventListener('click', async event => {
       const { item } = pane;
       const name = prompt('Preset name for ' + item.name + ':')?.trim();
       if (!name) break;
+      const isUsed = Object.hasOwn(state.presets[item.id] || {}, name);
+      if (isUsed && !confirm(`${item.name} already has a preset “${name}”. Replace it with what the form holds now?`)) break;
       const omitted = omittedSecrets(pane), values = pane.values(), opened = 'input' in values && openedInTool(pane.form);
       if (opened) delete values.input;
       const before = state.presets;
@@ -2344,15 +2383,18 @@ app.addEventListener('click', async event => {
       if (!save('presets', state.presets)) { state.presets = before; toast('Preset not saved. ' + saveProblem()); break; }
       onboardDone('preset');
       refreshPresets(item.id);
-      toast(leftOut('Preset saved', omitted, opened?.file) || 'Preset saved.');
+      const what = isUsed ? 'Preset replaced' : 'Preset saved';
+      toast(leftOut(what, omitted, opened?.file) || what + '.');
       break;
     }
     case 'delete-preset': {
       const pane = paneOf(control);
       const name = pane.root.querySelector('#preset-select').value;
       if (!name) { toast('Choose a preset first.'); break; }
-      delete state.presets[pane.item.id]?.[name];
-      save('presets', state.presets);
+      if (!confirm(`Delete the preset “${name}” of ${pane.item.name}? This cannot be undone.`)) break;
+      const before = state.presets, { [name]: removed, ...others } = before[pane.item.id] || {};
+      state.presets = { ...before, [pane.item.id]: others };
+      if (!save('presets', state.presets)) { state.presets = before; toast('Preset not deleted. ' + saveProblem()); break; }
       refreshPresets(pane.item.id);
       toast('Preset deleted.');
       break;
@@ -2378,6 +2420,7 @@ app.addEventListener('click', async event => {
     case 'create-collection': {
       const name = document.querySelector('[data-collection-name]')?.value?.trim();
       if (!name) { toast('Give the collection a name first.'); break; }
+      if (Object.hasOwn(state.prefs.collections || {}, name) && !confirm(`There is already a collection “${name}”. Replace it with your favorites?`)) break;
       if (!changePrefs({ collections: { ...(state.prefs.collections || {}), [name]: [...state.favorites] } })) break;
       toast(`Collection "${name}" saved from your favorites.`);
       emptyFields('input[data-collection-name]');
@@ -2385,8 +2428,10 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'delete-collection': {
-      const { [control.dataset.collectionName]: removed, ...collections } = state.prefs.collections || {};
-      if (removed && changePrefs({ collections })) redraw({ typed: true });
+      const name = control.dataset.collectionName, { [name]: removed, ...collections } = state.prefs.collections || {};
+      if (!removed || !confirm(`Delete the collection “${name}”? This cannot be undone.`) || !changePrefs({ collections })) break;
+      toast(`Collection "${name}" deleted.`);
+      redraw({ typed: true });
       break;
     }
     case 'add-service': {
@@ -2399,9 +2444,12 @@ app.addEventListener('click', async event => {
       refreshSettings();
       break;
     }
-    case 'delete-service':
-      if (changePrefs({ services: (state.prefs.services || []).filter((_, index) => index !== Number(control.dataset.serviceIndex)) })) refreshSettings('[data-service-name]');
+    case 'delete-service': {
+      const services = state.prefs.services || [], removed = services[control.dataset.serviceIndex];
+      if (!removed || !confirm(`Delete the service “${removed.name}” (${removed.url})?`)) break;
+      if (changePrefs({ services: services.filter(service => service !== removed) })) refreshSettings('[data-service-name]');
       break;
+    }
     case 'onboard-dismiss':
       changePrefs({ onboardDismissed: true }, true);
       redraw({ typed: true });
@@ -2445,9 +2493,14 @@ app.addEventListener('click', async event => {
       redraw({ typed: true });
       break;
     }
-    case 'delete-recipe':
-      if (changePrefs({ recipes: (state.prefs.recipes || []).filter(r => r.id !== control.dataset.recipeId) })) redraw({ typed: true });
+    case 'delete-recipe': {
+      const recipes = state.prefs.recipes || [], removed = recipes.find(recipe => recipe.id === control.dataset.recipeId);
+      if (!removed || !confirm(`Delete the recipe “${removed.title}”? This cannot be undone.`)) break;
+      if (!changePrefs({ recipes: recipes.filter(recipe => recipe !== removed) })) break;
+      toast(`Recipe "${removed.title}" deleted.`);
+      redraw({ typed: true });
       break;
+    }
     case 'drop-pipeline': {
       const recipe = allPipelines().find(p => p.id === control.dataset.recipe);
       if (!recipe || !dropState) break;
@@ -2534,7 +2587,8 @@ app.addEventListener('click', async event => {
       break;
     }
     case 'split-close': {
-      location.hash = chainHref(panes.slice(1, paneOf(control).index).map(pane => pane.item.id));
+      closedPane = paneOf(control);
+      location.hash = chainHref(panes.slice(1).filter(pane => pane !== closedPane).map(pane => pane.item.id));
       break;
     }
     case 'qr-page': navigate('qr-generator', { text: location.href }); break;
@@ -2701,13 +2755,15 @@ app.addEventListener('change', async ({ target }) => {
   if (target.matches?.('#recipe-files, [data-tls-cert-file], [data-tls-key-file]')) { takeFiles(target, { keep: true }); showChosen(target); }
   if (target.hasAttribute?.('data-send-output')) {
     const pane = paneOf(target);
-    const chain = panes.slice(1, pane.index + 1).map(open => open.item.id);
-    if (target.value) chain.push(target.value);
+    const chain = panes.slice(1, pane.index + 1).map(open => open.item.id), next = panes[pane.index + 1], behind = panes.slice(pane.index + 2);
+    // Another tool takes the place of the next one. If it is the one behind that already, the next one only goes.
+    if (target.value) chain.push(target.value, ...behind.slice(behind[0]?.item.id === target.value ? 1 : 0).map(open => open.item.id));
     if (chain.length > 6) {
       toast('Six chained tools is the limit.');
-      target.value = '';
+      target.value = next?.item.id || '';
       return;
     }
+    if (!target.value && behind.length) toast(`${inWords([next, ...behind].map(open => open.item.name))} were closed.`);
     chosenPane = target.value ? pane.index + 1 : 0;
     location.hash = chainHref(chain);
     return;
