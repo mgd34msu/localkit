@@ -19,11 +19,12 @@
   .tool-panel, .tool-card { border-color: #999 !important; background: #fff !important; color: #000 !important; }
   /* A scroll box would print only the part that is visible on the screen. */
   .text-output, .diff-output, .tree, .table-wrap, .prose-preview, .result-skipped ul, .shown-document pre { max-height: none; overflow: visible; }
+  .text-output.columns, .quoted-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
   /* One wide part must not push the rest of the result off the paper. */
   .result { grid-template-columns: minmax(0, 1fr); }
   .tree details:not([open])::details-content { content-visibility: visible; }
   .text-output[contenteditable]:not([contenteditable="false"]) { outline: 0 !important; }
-  .table-tools input, .copy-path, .tree-more button, .sort-button::after { display: none; }
+  .table-tools input, .shown-document .table-tools, .copy-path, .tree-more button, .sort-button::after { display: none; }
   .sort-button { padding: 0; }
   th { position: static; }
   /* A chart is drawn in the colours of the theme, which are pale in the dark ones. */

@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { resultText } from '../../src/shared/results.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fittingText, writeNames } from '../../src/shared/chart-names.js';
+import { compareNow } from '../../src/shared/diff.js';
+import { dateText, handover, resultText, standsInColumns } from '../../src/shared/results.js';
 import { sortedIndexes, tableMarkup, tableText } from '../../src/shared/tables.js';
 import { tools as dataTools } from '../../src/tools/data.js';
 import { processorTime } from './processor-time.mjs';
@@ -115,4 +120,93 @@ test('LK-317 sorting 100,000 rows is quick', () => {
   assert.ok(used < 4000, used + ' ms');
   assert.equal(cells[order[0]], '0.5');
   assert.equal(cells[order.at(-1)], '99,999.5');
+});
+
+// What Git prints for the same two files, without its headers.
+function gitDiff(before, after, ...options) {
+  const folder = mkdtempSync(join(tmpdir(), 'localkit-diff-'));
+  try {
+    for (const [name, text] of [['a', before], ['b', after]]) writeFileSync(join(folder, name), text);
+    const { stdout } = spawnSync('git', ['diff', '--no-index', '--no-color', '-U9999', ...options, 'a', 'b'], { cwd: folder, encoding: 'utf8' });
+    return stdout.split('\n').slice(5, -1).filter((line) => !line.startsWith('\\ No newline')).join('\n');
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+}
+test('a comparison is copied and passed on in the notation of Git, not as its two counters', async () => {
+  const compared = async (before, after, mode) => resultText({ stats: { Added: 1, Removed: 1 }, diff: (await compareNow(before, after, { mode })).parts });
+  const before = 'Dear Ada,\nPay 100 euros by Monday.\n\nThanks\nLin\n', after = 'Dear Ada,\nPay 250 euros by Friday.\n\nThanks\nMany greetings\nLin\n';
+  assert.equal(await compared(before, after, 'Lines'), ' Dear Ada,\n-Pay 100 euros by Monday.\n+Pay 250 euros by Friday.\n \n Thanks\n+Many greetings\n Lin');
+  assert.equal(await compared(before, after, 'Lines'), gitDiff(before, after));
+  assert.equal(await compared(before.trimEnd(), after.trimEnd(), 'Lines'), gitDiff(before, after));
+  const sentence = ['Pay 100 euros by Monday.', 'Pay 250 euros by Friday.'];
+  assert.equal(await compared(...sentence, 'Words'), 'Pay [-100-]{+250+} euros by [-Monday-]{+Friday+}.');
+  assert.equal(await compared(...sentence, 'Words'), gitDiff(...sentence.map((text) => text + '\n'), '--word-diff=plain', '--word-diff-regex=[0-9A-Za-z]+'));
+  assert.equal(await compared('cat', 'cut', 'Characters'), 'c[-a-]{+u+}t');
+  // One line for another, a text that only grows, and texts without a difference.
+  assert.equal(await compared('one', 'two', 'Lines'), '-one\n+two');
+  assert.equal(await compared('', 'two\nthree', 'Lines'), '+two\n+three');
+  assert.equal(await compared('one\ntwo', 'one\ntwo', 'Lines'), 'one\ntwo');
+  assert.equal(resultText({ diff: [], stats: { Added: 0 } }), '');
+});
+
+test('dates in a tree are copied as the photo states them, not in UTC', () => {
+  const taken = new Date(2024, 6, 14, 18, 22, 5), exposure = { Make: 'Canon', DateTimeOriginal: taken, list: [taken, 2n ** 60n], none: null };
+  assert.equal(resultText({ tree: exposure }), '{\n  "Make": "Canon",\n  "DateTimeOriginal": "2024-07-14 18:22:05",\n  "list": [\n    "2024-07-14 18:22:05",\n    1152921504606846976\n  ],\n  "none": null\n}');
+  assert.equal(exposure.DateTimeOriginal, taken);
+  assert.equal(dateText(new Date(NaN)), 'Invalid date');
+});
+
+test('tools that unpack or convert files hand over their content, not the list of them', async () => {
+  const { tools } = await import('../../src/tools/files.js'), { packageFiles } = await import('../../src/tools/files.js');
+  const item = (name, text) => ({ name, blob: new Blob([text]) });
+  const run = async (id, packed, values = {}) => handover(await tools[id].run({ files: [new File([packed.blob], packed.name)], password: '', filter: '', extract: true, ...values }, { progress() {} }));
+  const two = await packageFiles([item('docs/letter.txt', 'Dear Ada'), item('data.json', '{"a":1}')], 'mixed');
+  assert.equal((await run('zip-tool', two)).text, 'Dear Ada\n{"a":1}');
+  assert.equal((await run('zip-tool', two, { filter: 'json' })).text, '{"a":1}');
+  // Without unpacking, the list is the result.
+  assert.match((await run('zip-browser', two, { extract: false })).text, /^Entry\tBytes.*\ndocs\/letter\.txt\t8/);
+  // More than five files come as one ZIP file.
+  const many = await run('zip-tool', await packageFiles(Array.from({ length: 7 }, (_, i) => item(`${i}.txt`, `text ${i}`)), 'many'));
+  assert.equal(many.text, 'text 0\ntext 1\ntext 2\ntext 3\ntext 4\ntext 5\ntext 6');
+  assert.deepEqual(many.files.map(({ name }) => name), ['extracted.zip']);
+  // Pictures have no text, and their names are not what the next tool expects.
+  assert.equal((await run('zip-tool', await packageFiles([item('a.png', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]))], 'pictures'))).text, null);
+  // A table that is about something else is passed on as before.
+  const table = { headers: ['Name', 'Hours'], rows: [['Ada', 3]] };
+  assert.equal((await handover({ table, files: [item('summary.csv', 'Name,Hours\nAda,3')] })).text, 'Name\tHours\nAda\t3');
+  assert.equal((await handover({ table, files: [two] })).text, 'Name\tHours\nAda\t3');
+});
+
+// Stands in for the 2D context of a canvas: every letter is 8 pixels wide.
+const paper = (width = 720) => ({ canvas: { width }, written: [], measureText: (text) => ({ width: text.length * 8 }), fillText(text, x, y) { this.written.push({ text, x, y }); } });
+test('names under a chart are whole or marked as cut, and different ones look different', () => {
+  const names = (list) => { const ctx = paper(); writeNames(ctx, list, { left: 60, step: 625 / list.length, y: 300 }); return ctx.written.map(({ text }) => text); };
+  const days = (count) => Array.from({ length: count }, (_, i) => new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10));
+  assert.deepEqual(names(days(5)), days(5));
+  for (const count of [9, 12, 31, 365, 20000]) {
+    const all = days(count), shown = names(all);
+    assert.ok(shown.length >= 4 && shown.every((name) => all.includes(name)) && new Set(shown).size === shown.length, `${count}: ${shown}`);
+  }
+  assert.deepEqual(names(['Q1', 'Q2', 'Q3', 'Q4']), ['Q1', 'Q2', 'Q3', 'Q4']);
+  assert.deepEqual(names(['North America', 'South America', 'Europe', 'Africa', 'Asia', 'Oceania', 'Antarctica']), ['North Ame…', 'South Ame…', 'Europe', 'Africa', 'Asia', 'Oceania', 'Antarctica']);
+  // Cut names that would look the same get more room, so only every second one is there.
+  assert.deepEqual(names(['north', 'south', 'west', 'east', 'sea', 'hills'].map((name) => 'Customer number ' + name)), ['Customer number north', 'Customer number west', 'Customer number sea']);
+  // Nothing leaves the picture.
+  const ctx = paper();
+  writeNames(ctx, Array.from({ length: 40 }, (_, i) => `2026-01-05 10:00 to ${i}`), { left: 60, step: 625 / 40, y: 300 });
+  assert.ok(ctx.written.length > 1 && ctx.written.every(({ text, x }) => x - text.length * 4 >= 0 && x + text.length * 4 <= 720), JSON.stringify(ctx.written));
+  assert.equal(fittingText(paper(), 'a  long\nname', 56), 'a long…');
+  assert.equal(fittingText(paper(), 'abc', 2), '');
+});
+
+test('texts whose lines stand in columns are told from others', () => {
+  for (const text of [
+    '00000000  48 65 6c 6c 6f                                    |Hello|',
+    '00000000  48 65 6c 6c 6f 20 c3 a9  20 30 31 32 33 34 35 36  |Hello .. 0123456|\n00000010  37 38 39                                          |789|',
+    '+------+-------+\n| name | score |\n+------+-------+\n| Ada  | 8     |\n+------+-------+',
+    '| a | b |\n| - | - |\n| 1 | 2 |', 'NAME      READY   AGE\nweb-1     1/1     5d\ndatabase  0/1     12h', '┌───┬───┐\n│ 1 │ 2 │\n└───┴───┘',
+  ]) assert.ok(standsInColumns(text), text);
+  for (const text of [
+    '', 'one line with a | in it', 'A sentence.  Another one.', '{\n  "a": 1,\n  "b": {\n    "c": "a long text"\n  }\n}', 'Dear Ada,\n\nthe parcel arrived.  Thank you.\nMany greetings', 'a\tb\n1\t2',
+    'deadbeefdeadbeefdeadbeefdeadbeef', 'const total = a + b;\nconst other = some(a) + c;\nreturn total;', '|', '   ',
+  ]) assert.ok(!standsInColumns(text), text);
 });

@@ -2,11 +2,12 @@
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
 import { saveToFolder } from './shared/folders.js';
+import { fittingText, writeNames } from './shared/chart-names.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 import { sortedIndexes, tableMarkup } from './shared/tables.js';
 import { diffTextLines } from './shared/diff.js';
 import { esc } from './shared/studio.js';
-import { anyDate, resultText, resultNotes } from './shared/results.js';
+import { anyDate, dateText, resultText, resultNotes, standsInColumns } from './shared/results.js';
 import { loadProblem } from './shared/loading.js';
 import { revokeURLs, resultURL, size, toast, copyText } from './page-parts.js';
 import { passedOn, toolsForText, toolsForFiles } from './your-files.js';
@@ -132,15 +133,26 @@ function updateResultButtons(pane) {
   const panel = pane.root.querySelector('#send-to-panel');
   if (panel) { panel.hidden = true; panel.innerHTML = ''; }
 }
+const textClass = text => standsInColumns(String(text)) ? 'text-output columns' : 'text-output';
+// A message as markup. The lines that show the place of a mistake with a ^ below it need letters of equal width.
+export function messageMarkup(message) {
+  const lines = String(message).split('\n'), mark = lines.findIndex((line, i) => i && /^[\s\d|│╵:>-]*\^/.test(line));
+  if (mark < 0) return esc(message);
+  let from = mark - 1, to = mark + 1;
+  while (from > 1 && lines[from - 1].trim()) from--;
+  while (to < lines.length && lines[to].trim()) to++;
+  const [before, quoted, after] = [lines.slice(0, from), lines.slice(from, to), lines.slice(to)].map(part => part.map(line => esc(line) + '\n').join(''));
+  return `${before}<span class="quoted-lines">${quoted}</span>${after}`.replace(/\n$/, '').replace(/\n<\/span>$/, '</span>');
+}
 // Replaces a result with a message. `urgent` is for runs that the user started; it interrupts screen readers.
 // `printed` is what the tool had to say before it failed.
 export function showProblem(pane, message, urgent, look = 'error', printed = '') {
   revokeURLs(pane.urls);
   pane.output = null;
-  pane.result.innerHTML = `<p class="${look}" ${urgent ? 'role="alert"' : ''}>${esc(message)}</p>`;
+  pane.result.innerHTML = `<p class="${look}" ${urgent ? 'role="alert"' : ''}>${messageMarkup(message)}</p>`;
   if (printed) {
     const text = document.createElement('pre');
-    text.className = 'text-output';
+    text.className = textClass(printed);
     text.textContent = printed;
     pane.result.prepend(text);
   }
@@ -234,7 +246,7 @@ export function showResult(pane, value) {
   }
   if (result.tree !== undefined) pieces.push('<div class="tree" data-result-tree></div>');
   if (result.diff) pieces.push(`<pre class="diff-output">${result.diff.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre>`);
-  if (result.text != null) pieces.push(`<pre class="text-output" role="textbox" aria-multiline="true" contenteditable="true" spellcheck="false" aria-label="Result text. You can edit this copy before copying or downloading.">${esc(result.text)}</pre>`);
+  if (result.text != null) pieces.push(`<pre class="${textClass(result.text)}" role="textbox" aria-multiline="true" contenteditable="true" spellcheck="false" aria-label="Result text. You can edit this copy before copying or downloading.">${esc(result.text)}</pre>`);
   if (result.files?.length) pieces.push(`<div class="download-list">${result.files.map((file, index) => {
     const url = resultURL(file.blob, pane.urls);
     const filename = esc(file.name);
@@ -270,9 +282,9 @@ export function showResult(pane, value) {
     let shown = node.querySelector('.text-output');
     if (!shown) {
       shown = document.createElement('pre');
-      shown.className = 'text-output';
       live.after(shown);
     }
+    shown.className = textClass(text);
     shown.textContent = text;
     updateResultButtons(pane);
   });
@@ -297,6 +309,7 @@ const TREE_STEP = 250;
 // behind each of them.
 function tree(value, more, name = 'Root', depth = 0, path = '$') {
   const key = `<b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b><button type="button" class="copy-path" data-path="${esc(path)}" aria-label="Copy the path ${esc(path)}" title="Copy JSONPath"></button>`;
+  if (value instanceof Date) value = dateText(value);
   if (!isNested(value)) return `<div>${key} ${esc(stringifyJSON(value))}</div>`;
   const entries = Object.entries(value), isArray = Array.isArray(value);
   const list = { entries, isArray, path, from: 0, depth: depth + 1 };
@@ -336,7 +349,7 @@ export function drawChart(canvas, { mode, points, label }) {
   if (min === max) max = 1;
   ctx.font = '14px sans-serif';
   ctx.fillStyle = foreground;
-  ctx.fillText(label || '', 22, 24);
+  ctx.fillText(fittingText(ctx, label || '', width - 44), 22, 24);
   if (mode === 'Pie') {
     const total = values.reduce((sum, value) => sum + Math.max(value, 0), 0);
     let start = -Math.PI / 2;
@@ -345,7 +358,7 @@ export function drawChart(canvas, { mode, points, label }) {
       const end = start + 2 * Math.PI * value / total;
       ctx.fillStyle = `hsl(${i * 137.5}, 63%, 59%)`;
       ctx.beginPath(); ctx.moveTo(215, 177); ctx.arc(215, 177, 130, start, end); ctx.fill();
-      if (i < 12) { ctx.fillRect(390, 55 + i * 21, 12, 12); ctx.fillStyle = foreground; ctx.fillText(String(name).slice(0, 35), 414, 65 + i * 21); }
+      if (i < 12) { ctx.fillRect(390, 55 + i * 21, 12, 12); ctx.fillStyle = foreground; ctx.fillText(fittingText(ctx, name, width - 424), 414, 65 + i * 21); }
       start = end;
     });
     return;
@@ -375,8 +388,7 @@ export function drawChart(canvas, { mode, points, label }) {
   if (mode === 'Line') ctx.stroke();
   if (mode === 'Scatter') ctx.fill();
   ctx.fillStyle = foreground;
-  ctx.textAlign = 'center';
-  points.forEach(([name], i) => { if (i % Math.ceil(points.length / 9) === 0) ctx.fillText(String(name).slice(0, 9), left + (i + 0.5) * step, height - 23); });
+  writeNames(ctx, points.map(([name]) => name), { left, step, y: height - 23 });
 }
 export function presentationControls(panel, form, goToPage) {
   const controls = document.createElement('div');

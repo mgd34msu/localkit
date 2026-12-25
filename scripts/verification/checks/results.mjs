@@ -493,4 +493,206 @@ export const checks = [
       assert.equal(await tree.locator('[data-path]').last().getAttribute('data-path'), '$' + '.a'.repeat(14));
     },
   },
+  {
+    tool: 'exif-viewer',
+    name: 'the date of a photo is shown and copied as the photo states it, whatever the zone of this computer is',
+    async run({ open }) {
+      // A JPEG of one pixel gets an EXIF block with Make and DateTime.
+      const session = await open({ context: { ...clipboard.context, timezoneId: 'America/Chicago' } }), { page } = session;
+      await session.openTool('exif-viewer');
+      const picture = Buffer.from(await page.evaluate(async () => {
+        const canvas = Object.assign(document.createElement('canvas'), { width: 8, height: 8 });
+        canvas.getContext('2d').fillRect(0, 0, 8, 8);
+        return [...new Uint8Array(await (await new Promise((done) => canvas.toBlob(done, 'image/jpeg'))).arrayBuffer())];
+      }));
+      const tiff = Buffer.alloc(38 + 6 + 20);
+      tiff.write('MM\0*', 0, 'latin1');
+      tiff.writeUInt32BE(8, 4);
+      tiff.writeUInt16BE(2, 8);
+      [[0x010f, 6, 38, 'Canon\0'], [0x0132, 20, 44, '2024:07:14 18:22:05\0']].forEach(([tag, length, at, text], i) => {
+        tiff.writeUInt16BE(tag, 10 + i * 12); tiff.writeUInt16BE(2, 12 + i * 12); tiff.writeUInt32BE(length, 14 + i * 12); tiff.writeUInt32BE(at, 18 + i * 12);
+        tiff.write(text, at, 'latin1');
+      });
+      const head = Buffer.from([0xff, 0xe1, 0, tiff.length + 8, 0x45, 0x78, 0x69, 0x66, 0, 0]);
+      const photo = { name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([picture.subarray(0, 2), head, tiff, picture.subarray(2)]) };
+      for (const id of ['exif-viewer', 'image-metadata']) {
+        assert.match((await session.runTool(id, { files: photo })).tree, /Make "Canon"ModifyDate "2024-07-14 18:22:05"/);
+        assert.equal(JSON.parse(await copied(page, () => press(page, 'copy'))).ModifyDate, '2024-07-14 18:22:05');
+      }
+    },
+  },
+  {
+    tool: 'glassmorphism-generator',
+    name: 'no word of a tool name is broken in the heading of its page',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await session.openTool('glassmorphism-generator');
+      const lists = await Promise.all(['reference-catalog', 'catalog-additions'].map((name) => readFile(new URL(`../../../src/${name}.json`, import.meta.url), 'utf8')));
+      const texts = lists.flatMap((list) => JSON.parse(list).map((entry) => entry[1]));
+      assert.ok(texts.includes('Glassmorphism Generator'));
+      for (const width of [1440, 1280, 1100, 900, 390]) {
+        await page.setViewportSize({ width, height: 800 });
+        const broken = await page.evaluate((texts) => {
+          const heading = document.querySelector('.tool-heading h1'), range = document.createRange(), own = heading.textContent;
+          const found = texts.filter((text) => {
+            heading.textContent = text;
+            return [...text.matchAll(/[^\s-]+/g)].some(({ index, 0: word }) => {
+              range.setStart(heading.firstChild, index);
+              range.setEnd(heading.firstChild, index + word.length);
+              return new Set([...range.getClientRects()].map((part) => Math.round(part.top))).size > 1;
+            });
+          });
+          heading.textContent = own;
+          return found;
+        }, texts);
+        assert.deepEqual(broken, [], `${width} pixels`);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width} pixels: the page is too wide`);
+      }
+      // An endless word breaks instead of leaving the page, and a short name stays beside the buttons.
+      const rename = (text) => page.evaluate((text) => { document.querySelector('.tool-heading h1').textContent = text; }, text);
+      await rename('x'.repeat(80));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await rename('URL Parser');
+      assert.ok(await page.evaluate(() => document.querySelector('.tool-heading > button').getBoundingClientRect().left > document.querySelector('.tool-heading .page-title').getBoundingClientRect().right));
+    },
+  },
+  {
+    tool: 'csv-chart',
+    name: 'the names under a chart are whole dates or marked as cut',
+    async run({ open }) {
+      const session = await open({ init: () => {
+        const draw = CanvasRenderingContext2D.prototype.fillText;
+        window.names = [];
+        CanvasRenderingContext2D.prototype.fillText = function (text, x, y) {
+          if (this.canvas.isConnected) window.names.push({ text, start: x - (this.textAlign === 'center' ? this.measureText(text).width / 2 : 0), end: x + this.measureText(text).width / (this.textAlign === 'center' ? 2 : 1), y });
+          draw.call(this, text, x, y);
+        };
+      } }), { page } = session;
+      const drawn = async (names, mode) => {
+        await page.evaluate(() => { window.names = []; });
+        await session.runTool('csv-chart', { input: 'name,value\n' + names.map((name, i) => `${name},${i + 1}`).join('\n'), column: 'value', label: 'name', mode });
+        return page.evaluate((mode) => (mode === 'Pie' ? window.names.filter(({ start }) => start > 400) : window.names.filter(({ y }) => y > 300)), mode);
+      };
+      const days = Array.from({ length: 31 }, (_, i) => `2026-01-${String(i + 1).padStart(2, '0')}`);
+      for (const mode of ['Bar', 'Line', 'Scatter']) for (const count of [5, 9, 31]) {
+        const names = await drawn(days.slice(0, count), mode), texts = names.map(({ text }) => text);
+        assert.ok(texts.length >= 5 && texts.every((text) => days.includes(text)) && new Set(texts).size === texts.length, `${mode} ${count}: ${texts}`);
+        names.forEach(({ start, end }, i) => assert.ok(start >= 0 && end <= 720 && (!i || start > names[i - 1].end), `${mode} ${count}: ${JSON.stringify(names)}`));
+      }
+      const long = 'Repairs of the roof and of both chimneys of the house in the old town';
+      const [name] = await drawn([long, 'Rent'], 'Pie');
+      assert.ok(name.text.endsWith('…') && name.text.length > 35 && long.startsWith(name.text.slice(0, -1)) && name.end <= 720, JSON.stringify(name));
+    },
+  },
+  {
+    tool: 'zip-tool',
+    name: 'the next tool gets the text of unpacked files, not the list of their names',
+    async run({ open }) {
+      const { packageFiles } = await import('../../../src/tools/files.js');
+      const packed = await packageFiles([{ name: 'data.json', blob: new Blob(['{"city":"Oslo"}']) }], 'data');
+      const session = await open(), { page } = session;
+      await session.runTool('zip-tool', { files: { name: 'data.zip', mimeType: 'application/zip', buffer: Buffer.from(await packed.blob.arrayBuffer()) } });
+      await press(page, 'send-to');
+      await page.locator('#send-to-panel [data-send-to][data-kind="text"]').first().click();
+      const input = page.locator('#tool-form textarea').first();
+      await page.waitForFunction(() => /Oslo|Entry/.test(document.querySelector('#tool-form textarea')?.value));
+      assert.equal(await input.inputValue(), '{"city":"Oslo"}');
+    },
+  },
+  {
+    tool: 'text-diff',
+    name: 'the comparison itself is copied and handed over, with its marks',
+    async run({ open }) {
+      const session = await open(clipboard), { page } = session;
+      const before = 'Pay 100 euros by Monday.\nThanks', after = 'Pay 250 euros by Friday.\nThanks';
+      const lines = '-Pay 100 euros by Monday.\n+Pay 250 euros by Friday.\n Thanks';
+      for (const [id, values, expected] of [
+        ['text-diff', { mode: 'Words' }, 'Pay [-100-]{+250+} euros by [-Monday-]{+Friday+}.\nThanks'], ['text-diff', { mode: 'Lines' }, lines], ['diff-checker', { mode: 'Lines' }, lines], ['markdown-diff', { mode: 'Lines' }, lines],
+      ]) {
+        await session.runTool(id, { before, after, ...values });
+        assert.equal(await copied(page, () => press(page, 'copy')), expected, id);
+      }
+      await press(page, 'send-to');
+      await page.locator('#send-to-panel [data-send-to][data-kind="text"]').first().click();
+      await page.waitForFunction(() => /^-Pay|Added/.test(document.querySelector('#tool-form textarea')?.value));
+      assert.equal(await page.locator('#tool-form textarea').first().inputValue(), lines);
+    },
+  },
+  {
+    tool: 'markdown-editor',
+    name: 'the columns of a Markdown table are aligned as written, and the count of its rows is not printed',
+    async run({ open }) {
+      const session = await open(), { page } = session, { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+      const input = '# Numbers\n\n| Region | Revenue | Note | Plain |\n| :--- | ---: | :-: | --- |\n| North | 1,200 | x | a |\n| South | 9 | y | b |';
+      const aligned = (scope) => page.evaluate((scope) => [...document.querySelectorAll(`${scope} tr`)].map((row) => [...row.cells].map((cell) => getComputedStyle(cell).textAlign.replace(/^-\w+-/, '')).join()), scope);
+      for (const id of ['markdown-editor', 'markdown-preview', 'markdown-to-html']) {
+        await session.runTool(id, { input });
+        assert.deepEqual(await aligned('#result'), Array(3).fill('left,right,center,left'), id);
+      }
+      await session.openTool('text-suite');
+      await page.locator('[data-editor]').fill(input);
+      await page.locator('[data-mode-preview]').click();
+      await page.locator('[data-preview-view] td').first().waitFor();
+      assert.deepEqual(await aligned('[data-preview-view]'), Array(3).fill('left,right,center,left'));
+      await session.runTool('markdown-editor', { input });
+      assert.equal(await count(page), '2 of 2 rows');
+      const sheet = await (await getDocument({ data: new Uint8Array(await page.pdf({ format: 'A4' })), verbosity: 0 }).promise).getPage(1);
+      const text = (await sheet.getTextContent()).items.map((item) => item.str).join(' ');
+      assert.ok(text.includes('Revenue') && text.includes('1,200'), text);
+      assert.doesNotMatch(text, /of 2 rows/);
+      // The table of a result keeps the count, because the filter may have left some rows out.
+      await session.runTool('csv-studio', { input: 'a,b\n1,2' });
+      const table = await (await getDocument({ data: new Uint8Array(await page.pdf({ format: 'A4' })), verbosity: 0 }).promise).getPage(1);
+      assert.match((await table.getTextContent()).items.map((item) => item.str).join(' '), /1 of 1 rows/);
+    },
+  },
+  {
+    tool: 'hexdump-viewer',
+    name: 'the lines of a hex dump and of a drawn table do not break, and all of them are printed',
+    async run({ open }) {
+      const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+      const table = 'name,description,city\nAda,"A long description of the person here",Paris\nLin,"short",Oslo';
+      for (const width of [1280, 390]) {
+        const session = await open({ viewport: { width, height: 900 } }), { page } = session;
+        for (const [id, input] of [['hexdump-viewer', 'Hello'], ['hexdump-viewer', 'Hello é 0123456789 abcdefghijklmnopqrstuvwxyz'], ['ascii-table', table]]) {
+          const { text } = await session.runTool(id, { input });
+          const box = await page.locator('#result .text-output').evaluate((node) => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return { shown: new Set([...range.getClientRects()].map((part) => Math.round(part.top))).size, reachable: node.scrollWidth <= node.clientWidth || getComputedStyle(node).overflowX === 'auto', page: document.documentElement.scrollWidth };
+          });
+          assert.deepEqual(box, { shown: text.trimEnd().split('\n').length, reachable: true, page: width }, `${id} at ${width}`);
+        }
+        // On paper nothing can be scrolled.
+        const sheet = await (await getDocument({ data: new Uint8Array(await page.pdf({ format: 'A4' })), verbosity: 0 }).promise).getPage(1);
+        const items = (await sheet.getTextContent()).items.filter((item) => item.str.trim());
+        assert.ok(items.every((item) => item.transform[4] + item.width <= sheet.view[2]) && items.some((item) => item.str.includes('Paris')), JSON.stringify(items.map((item) => item.str)));
+        // Other text still breaks at the edge.
+        await session.runTool('case-converter', { input: 'many words '.repeat(60) });
+        assert.ok(await page.locator('#result .text-output').evaluate((node) => node.scrollWidth <= node.clientWidth));
+      }
+    },
+  },
+  {
+    tool: 'toml-converter',
+    name: 'the mark below a quoted line stands below the place that it means',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      await session.runTool('toml-converter', { input: 'a = \nb=1' });
+      const message = await page.locator('#result .error').textContent();
+      assert.equal(message.trimEnd(), 'Invalid TOML document: invalid value\n\n1:  a = \n        ^\n2:  b=1');
+      const [mark, before, fits] = await page.locator('#result .error').evaluate((node) => {
+        const leaf = (node.querySelector('.quoted-lines') ?? node).firstChild, text = leaf.data, at = text.indexOf('^'), range = document.createRange();
+        const box = (index) => { range.setStart(leaf, index); range.setEnd(leaf, index + 1); const { left, right, top } = range.getBoundingClientRect(); return { left, right, top }; };
+        // The missing value would begin behind the space after the = sign.
+        return [box(at), box(text.indexOf('1:  a') + at - text.lastIndexOf('\n', at) - 2), node.scrollWidth <= node.clientWidth];
+      });
+      assert.ok(Math.abs(mark.left - before.right) < 1 && mark.top > before.top + 5, JSON.stringify([mark, before]));
+      assert.ok(fits);
+      // Messages without such a mark stay as they are.
+      await session.runTool('json-formatter', { input: '{"a":1,\n"b" 2}' });
+      assert.equal(await page.locator('#result .error .quoted-lines').count(), 0);
+    },
+  },
 ];

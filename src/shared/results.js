@@ -1,8 +1,35 @@
 // What a tool's result says in text and what it passes on to the next tool.
 import { byteOrderMark, decodeFile, decodeText, isUtf8 } from './decode.js';
 import { controlShare, readTypes } from './file-routing.js';
-import { stringifyJSON } from './numbers.js';
+import { isNested, stringifyJSON } from './numbers.js';
 import { tableText } from './tables.js';
+import { localDateTime } from '../tools/schema.js';
+
+// Dates come from the clock of a camera or another device that states no zone, so they are written as they stand in the file.
+export const dateText = date => Number.isNaN(date.getTime()) ? 'Invalid date' : localDateTime(date).replace('T', ' ');
+// The same data with such texts for its dates. JSON would write them as times in UTC.
+function withDateTexts(value) {
+  if (value instanceof Date) return dateText(value);
+  if (!isNested(value)) return value;
+  const entries = Object.entries(value), written = entries.map(([key, item]) => [key, withDateTexts(item)]);
+  if (written.every(([, item], i) => item === entries[i][1])) return value;
+  return Array.isArray(value) ? written.map(([, item]) => item) : Object.fromEntries(written);
+}
+
+// A comparison as text. Whole lines are written as diff -u and Git do, with " ", "-" or "+" in front of each. When only a part
+// of a line has changed, it is marked in its place, as "git diff --word-diff" does: Pay [-100-]{+250+} euros.
+export function diffText(parts) {
+  if (!parts.some(part => part.added || part.removed)) return parts.map(part => part.value).join('');
+  // Only the last part of each text can end without a line break.
+  let before = false, after = false, wholeLines = true;
+  for (const { added, removed, value } of [...parts].reverse()) {
+    if (!value.endsWith('\n') && (before && !added || after && !removed)) wholeLines = false;
+    before ||= !added;
+    after ||= !removed;
+  }
+  if (!wholeLines) return parts.map(({ added, removed, value }) => added ? `{+${value}+}` : removed ? `[-${value}-]` : value).join('');
+  return parts.flatMap(({ added, removed, value }) => value.replace(/\n$/, '').split('\n').map(line => (added ? '+' : removed ? '-' : ' ') + line)).join('\n');
+}
 
 // The result as text, or null when it has none (only files, a picture or a rendered page).
 export function resultText(result) {
@@ -10,11 +37,25 @@ export function resultText(result) {
   if (!result || typeof result !== 'object') return null;
   if (result.text != null) return String(result.text);
   if (result.table) return tableText(result.table.headers, result.table.rows);
-  if (result.tree !== undefined) return stringifyJSON(result.tree, 2);
+  if (result.tree !== undefined) return stringifyJSON(withDateTexts(result.tree), 2);
+  if (result.diff) return diffText(result.diff);
   if (result.stats) return Object.entries(result.stats).map(([key, val]) => key + ': ' + val).join('\n');
-  if (result.diff) return result.diff.map(part => part.value).join('');
   if (result.swatches) return result.swatches.join('\n');
   return null;
+}
+
+// Whether the lines of a text stand in columns, as in a hex dump, a table drawn with letters or the output of ls. When they
+// break at the edge of the page, nothing stands below each other any more. A column begins behind two spaces or at a line
+// that is drawn with | + or box characters, at the same place in most lines.
+export function standsInColumns(text) {
+  const lines = text.split('\n', 500).filter(line => line.trim());
+  if (lines.length && lines.every(line => /^[\da-f]{6,}:? +(?:[\da-f]{2,4} +){2}/i.test(line))) return true;
+  const starts = new Map();
+  for (const line of lines) for (const { index, 0: found } of line.slice(0, 1000).matchAll(/(?<=\S) {2,}(?=\S)|(?<!^)[|+\u2500-\u257f]/g)) {
+    const at = index + (found[0] === ' ' ? found.length : 0);
+    starts.set(at, (starts.get(at) || 0) + 1);
+  }
+  return lines.length > 1 && Math.max(0, ...starts.values()) >= lines.length * .7;
 }
 
 // Something like a date. holdsDates() in ics.js reads the text and says whether it is one.
@@ -58,17 +99,37 @@ export async function fileText(file) {
   return decodeFile(bytes);
 }
 
+// The files that a table lists by name in its first column, as tools that unpack or convert files do, or null when it is
+// about something else. Those tools put more than five files into one ZIP.
+async function listedFiles({ rows }, files) {
+  const lastPart = name => String(name ?? '').split('/').at(-1), names = new Set(rows.map(row => lastPart(row[0])));
+  const list = files => files.some(file => names.has(lastPart(file.name))) ? files : null;
+  if (list(files) || files.length !== 1 || !/\.zip$/i.test(files[0].name)) return list(files);
+  const { BlobWriter } = await import('@zip.js/zip.js');
+  const zip = await (await import('./zip.js')).openZip(files[0]);
+  try {
+    const entries = zip.entries.filter(entry => !entry.directory);
+    if (!list(entries.map(entry => ({ name: entry.filename }))) || entries.some(entry => entry.encrypted)) return null;
+    // Too long to be handed over as text.
+    if (entries.reduce((sum, entry) => sum + entry.uncompressedSize, 0) > TEXT_LIMIT) return files;
+    const unpacked = [];
+    for (const entry of entries) unpacked.push(asFile({ name: entry.filename, blob: await entry.getData(new BlobWriter(), { useWebWorkers: false }) }));
+    return unpacked;
+  } finally { await zip.close(); }
+}
+
 // What the next tool in a chain or recipe receives: `files`, and `text` or null. A result whose content is only
-// in files hands over the content of its text files. If they are pictures, PDFs or too long, it hands over no text,
-// not their names or the figures about them.
+// in files hands over the content of its text files, also when a table lists them. If they are pictures, PDFs or too long,
+// it hands over no text, not their names or the figures about them.
 export async function handover(output) {
   const files = (output?.files || []).filter(file => file instanceof File || file?.blob).map(asFile);
   const names = files.map(file => file.name).join('\n');
-  const onlyInFiles = files.length > 0 && [undefined, null, names].includes(output.text) && !output.table && output.tree === undefined;
-  if (!onlyInFiles) return { files, text: resultText(output) };
+  const onlyInFiles = files.length > 0 && [undefined, null, names].includes(output.text) && output.tree === undefined;
+  const contents = onlyInFiles && (output.table ? await listedFiles(output.table, files) : files);
+  if (!contents) return { files, text: resultText(output) };
   const readable = [];
-  if (files.reduce((sum, file) => sum + file.size, 0) <= TEXT_LIMIT) {
-    for (const file of files) readable.push(await fileText(file));
+  if (contents.reduce((sum, file) => sum + file.size, 0) <= TEXT_LIMIT) {
+    for (const file of contents) readable.push(await fileText(file));
   }
   const texts = readable.filter(text => text !== null);
   return { files, text: texts.length ? texts.join('\n') : resultText({ diff: output.diff, swatches: output.swatches }) };

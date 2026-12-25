@@ -208,7 +208,9 @@ kbd { border: 1px solid var(--border); background: var(--lift); border-radius: 5
 .empty h2 { color: var(--ink); margin-top: 10px; }
 .empty p { margin: 7px 0 19px; }
 .tool-heading { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; margin-bottom: 24px; }
-.tool-heading .page-title { flex: 1 1 340px; min-width: 0; margin-bottom: 0; }
+/* The buttons move below a title whose longest word has no room beside them. Only a word that is wider than the page breaks. */
+.tool-heading .page-title { flex: 1 1 min-content; min-width: min(340px, 100%); margin-bottom: 0; }
+.tool-heading .page-title h1 { overflow-wrap: break-word; }
 .tool-heading .favorite { flex: 0 0 auto; }
 .tool-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 14px; }
 .tool-panel, .widget-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; overflow: hidden; }
@@ -244,11 +246,13 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .result-note, .muted { color: var(--muted); font-size: .88rem; }
 .hint { color: var(--muted); font-size: 12px; }
 .error { color: var(--danger); font-size: .91rem; white-space: pre-wrap; border: 1px solid color-mix(in srgb, var(--danger) 36%, var(--border)); padding: 10px; border-radius: 8px; }
+.quoted-lines { display: block; overflow-x: auto; font-family: var(--mono); white-space: pre; overflow-wrap: normal; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 7px; margin: 0; }
 .stats > div { padding: 8px 9px; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; }
 .stats dt { color: var(--muted); font-size: .78rem; }
 .stats dd { margin: 3px 0 0; font: 650 .95rem/1.45 var(--display); }
 .text-output, .diff-output, .tree { max-height: 510px; overflow: auto; padding: 11px; margin: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font: .85rem/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.text-output.columns { white-space: pre; overflow-wrap: normal; }
 .tree details > :not(summary) { margin-left: 1rem; }
 .tree summary { cursor: pointer; }
 .diff-output .added { color: var(--added); background: #15733b40; }
@@ -262,7 +266,9 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .download-link small { color: var(--muted); white-space: nowrap; }
 .table-wrap { max-height: 430px; overflow: auto; }
 table { width: 100%; border-collapse: collapse; font-size: .84rem; }
-td, th { padding: 6px 9px; text-align: left; border-bottom: 1px solid var(--border); }
+td, th { padding: 6px 9px; border-bottom: 1px solid var(--border); }
+/* No weight, and not for the cells of a shown document that say themselves how they are aligned. */
+:where(:is(td, th):not([align], tr[align] > *)) { text-align: left; }
 th { color: var(--accent); background: var(--bg); position: sticky; top: 0; }
 .swatches { display: flex; gap: 6px; flex-wrap: wrap; }
 .swatch { min-width: 67px; min-height: 60px; display: grid; place-items: end center; background: linear-gradient(transparent 56%, #000d 56%), var(--swatch); color: white; border: 1px solid var(--border); border-radius: 8px; font: .7rem var(--mono); padding: 5px; }
