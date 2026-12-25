@@ -371,6 +371,7 @@ function damageIn(bytes, webp, found) {
     return 'file';
   }
   if (bytes[0] !== 255 || bytes[1] !== 216) return '';
+  let own = false, strange = false;
   for (let at = 2, behindExif = false; at < bytes.length;) {
     const start = at;
     while (at < bytes.length && bytes[at] !== 255) at++;
@@ -379,7 +380,7 @@ function damageIn(bytes, webp, found) {
     if ((behindExif || at - start >= 10) && bytes.subarray(start, at).some(Boolean)) return 'block';
     while (bytes[at] === 255) at++;
     const marker = bytes[at++];
-    if (marker === 0xda || marker === 0xd9) return '';
+    if (marker === 0xda || marker === 0xd9) return strange && !own ? 'block' : '';
     if (marker === 0x01 || marker >= 0xd0 && marker <= 0xd7) continue;
     if (!marker || at + 2 > bytes.length) break;
     const length = view.getUint16(at), name = ascii(bytes, at + 2, Math.min(at + 8, at + length));
@@ -387,12 +388,17 @@ function damageIn(bytes, webp, found) {
     // The block begins with the name of its kind: "Exif" and two zeros, the address of XMP, or a word of another program.
     if (marker === 0xe1 && (!/^[A-Za-z]{3}/.test(name) || /^Exif(?!\0\0)/i.test(name))) return 'block';
     behindExif = marker === 0xe1 && name === 'Exif\0\0';
-    // Only EXIF data begins in this way behind a name of six letters, so its name or kind was changed.
-    if (!behindExif && marker >= 0xe0 && marker <= 0xef && length > 16 && startsTIFF(bytes, at + 8)) return 'block';
-    if (behindExif) found(bytes.subarray(at + 8, at + length));
+    // EXIF data under another name of six bytes or of another kind: its name was changed when most of it is left. Otherwise it can be a
+    // block of a camera of its own, which matters when the file has no EXIF block besides. Kodak writes "Meta", Toshiba "EPPIM".
+    if (!behindExif && marker >= 0xe0 && marker <= 0xef && length > 16 && startsTIFF(bytes, at + 8) && !/^(?:meta\0\0|EPPIM\0)$/i.test(name)) {
+      const same = [...name].filter((letter, index) => letter === 'Exif\0\0'[index]).length;
+      if (same === 4 || same === 5) return 'block';
+      strange = true;
+    }
+    if (behindExif) { own = true; found(bytes.subarray(at + 8, at + length)); }
     at += length;
   }
-  return 'file';
+  return strange && !own ? 'block' : 'file';
 }
 const pngFacts = new Set(['ImageWidth', 'ImageHeight', 'BitDepth', 'ColorType', 'Compression', 'Filter', 'Interlace', 'ProfileName']);
 

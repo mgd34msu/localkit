@@ -1150,14 +1150,21 @@ const parseAesKey = value => {
   if (![16, 24, 32].includes(bytes.length)) throw new Error(`Key is ${bytes.length} bytes; AES needs 16, 24, or 32 bytes (32, 48, or 64 hex characters).`);
   return bytes;
 };
-// The IV behind "IV (hex):", or alone on the line below it, or null when it is cut. Other text may stand behind a complete one: "00 11 … ff, keep".
-function statedIv(line, below = '') {
-  const digits = /^[^\p{L}\d]*((?:(?:0x)?[\da-f]+(?![\p{L}\d_])[\s:-]*)+)(.*)/iu, other = /[\p{L}\d]/u, next = other.test(line) ? null : digits.exec(below);
-  const [, found = '', behind = ''] = digits.exec(line) || next && !other.test(next[2]) && next || [];
-  const [first = '', ...more] = found.replace(/0x/gi, '').split(/[\s:-]+/).filter(Boolean);
-  // A longer group behind the pairs of an IV is a word or another number, and one group with all digits needs no other.
-  const end = more.findIndex(group => group.length > first.length), hex = first.length >= 24 ? first : first + more.slice(0, end < 0 ? undefined : end).join('');
-  return !hex || hex.length % 2 || hex.length < 24 && /^\s*(?:…|\.\.)/.test(behind) ? null : fromHex(hex);
+// The IV behind "IV (hex):", or on the next line with letters or digits, as { values, below }, or null when it is cut. `least` is the
+// number of digits of a complete one. What stands behind a complete one does not matter: "00 11 … ff, keep". `values` holds more than one
+// for GCM, where an IV can be longer than usual or run into a word such as "added".
+function statedIv(text, least) {
+  const other = /[\p{L}\d]/u, lines = text.split(/\r\n?|\n/), below = Math.max(0, lines.findIndex(line => other.test(line))), line = lines[below].replace(/^[^\p{L}\d]+/u, '');
+  let hex = /^(?:0x)?([\da-f]{24,})/i.exec(line)?.[1], behind = '';
+  if (!hex) {
+    const found = /^(?:(?:0x)?[\da-f]+(?:(?=_|Key bits:)|(?![\p{L}\d]))[\s:-]*)*/iu.exec(line)[0], [first = '', ...more] = found.replace(/0x/gi, '').split(/[\s:-]+/).filter(Boolean);
+    // A longer group behind the pairs of an IV is a word or another number.
+    const end = more.findIndex(group => group.length > first.length);
+    hex = first + more.slice(0, end < 0 ? undefined : end).join('');
+    behind = line.slice(found.length);
+  }
+  if (hex.length >= least) return { below, values: [...new Set(least === 32 ? [32] : [hex.length - hex.length % 2, 32, 24])].filter(size => size <= hex.length).map(size => fromHex(hex.slice(0, size))), isOdd: hex.length % 2 > 0 };
+  return !hex || least === 32 || hex.length % 2 || /^\s*(?:…|\.\.)/.test(behind) || below && other.test(behind) ? null : { below, values: [fromHex(hex)] };
 }
 tools['aes-cipher'] = tool('AES encryption in CBC, GCM and CTR mode, plus AES key wrap. Keys are hex or base64 (16, 24, or 32 bytes).', [
   asSecret(text('input', 'Text (or base64 ciphertext / hex key when wrapping)', 'Meet me at the park')),
@@ -1184,19 +1191,33 @@ tools['aes-cipher'] = tool('AES encryption in CBC, GCM and CTR mode, plus AES ke
     return { text: textOut, stats: { Mode: mode, 'Key bits': keyBytes.length * 8, 'IV (hex)': asHex(ivBytes) } };
   }
   // The text of an earlier run names its IV. Only for decrypting: the same key and IV must not be used for a second text.
-  const ivLine = !ivBytes && /IV \(hex\):(.*)(?:(?:\r\n?|\n)(.*))?/.exec(payload), ivCut = 'The IV in the text is not complete. Copy the line that begins with “IV (hex):” to its end, or enter the IV in its field.';
-  if (ivLine) {
-    ivBytes = statedIv(ivLine[1], ivLine[2]);
-    if (!ivBytes || !gcm && ivBytes.length < 16) throw new Error(ivCut);
+  const label = 'IV (hex):', labelAt = payload.indexOf(label), ivCut = 'The IV in the text is not complete. Copy the line that begins with “IV (hex):” to its end, or enter the IV in its field.';
+  const stated = labelAt >= 0 ? statedIv(payload.slice(labelAt + label.length), gcm ? 24 : 32) : null;
+  if (!ivBytes && labelAt >= 0 && !stated) throw new Error(ivCut);
+  if (!ivBytes && !stated) throw new Error('Enter the IV (hex), or paste the full encrypt output which includes it.');
+  let rest = payload;
+  if (stated?.below) {
+    // The IV stands on a line of its own, which is not the encrypted text.
+    const lines = payload.slice(labelAt).split(/\r\n?|\n/);
+    lines.splice(0, stated.below + 1);
+    rest = payload.slice(0, labelAt) + '\n' + lines.join('\n');
   }
-  if (!ivBytes) throw new Error('Enter the IV (hex), or paste the full encrypt output which includes it.');
-  const body = payload.replace(/^[ \t]*(?:Mode|IV \(hex\)|Key bits):.*$/gm, '').trim().split(/\n\s*\n/).pop().replace(/\s+/g, '');
+  const lastPart = rest.replace(/^[ \t]*(?:Mode|IV \(hex\)|Key bits):.*$/gm, '').trim().split(/\n\s*\n/).pop().replace(/\s+/g, '');
+  // When all line ends of an earlier output are lost, the encrypted text stands behind the number of key bits.
+  const body = lastPart || new RegExp(`Key bits:\\s*(?:${keyBytes.length * 8}|\\d+\\s)([A-Za-z\\d+/=_\\s-]+)$`).exec(payload)?.[1].replace(/\s+/g, '');
+  if (!body) throw new Error(stated?.below && !rest.includes('Key bits:') ? ivCut : 'No encrypted text was found. Paste the whole output of the encryption, or its last line.');
   const cipher = readBase64(body, 'The ciphertext is not valid base64.');
   // An IV for GCM can have any length, so a short one is tried before it is called cut. Nearly all have 12 bytes.
-  const plain = await aesDecrypt(algorithmName, keyBytes, ivBytes, cipher).catch(error => {
-    if (ivLine && ivBytes.length < 12 && !loadProblem(error)) error.message += ' ' + ivCut.replace('is not', 'may not be');
+  const tries = ivBytes ? [ivBytes] : stated.values;
+  let plain;
+  for (const [index, value] of tries.entries()) try {
+    plain = await aesDecrypt(algorithmName, keyBytes, value, cipher);
+    break;
+  } catch (error) {
+    if (!loadProblem(error) && index < tries.length - 1) continue;
+    if (!ivBytes && (value.length < 12 || stated.isOdd) && !loadProblem(error)) error.message += ' ' + ivCut.replace('is not', 'may not be');
     throw error;
-  });
+  }
   const output = decoder.decode(plain);
   // Only GCM notices a wrong key every time. With CBC, one wrong key in 256 gives something that looks complete.
   const unreadable = /[\ufffd\0-\x08\x0e-\x1f]/.test(output);

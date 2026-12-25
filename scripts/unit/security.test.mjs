@@ -120,12 +120,39 @@ test('Secret Scanner finds a single login of a curl command in lists, JSON, over
   const [{ preview }] = findSecrets('{"ping":"curl -u \\"bob:second22\\" https://x"}');
   assert.equal(preview, 'curl -u \\"bob: …');
 });
+test('Secret Scanner tells the user of a docker command from the login of the curl in a container, whatever options stand in front', async () => {
+  const words = 'curlimages/curl -u bob:second22 https://x', clean = words.replace('second22', '#');
+  // Options without a value, also some that are not listed, directly in front of the image
+  for (const start of ['podman run --tls-verify', 'podman run --rm --env-host', 'docker run --disable-content-trust', 'docker run --some-new-option', 'docker run -it --read-only', 'docker run --name x --some-new-option', 'docker run -itdp 80:80', 'docker run -x', 'docker run --some-new-option 5']) assert.equal(await redacted(`${start} ${words}`), `${start} ${clean}`, start);
+  for (const [input, clean] of [
+    ['podman exec -l curl -u bob:second22 x', 'podman exec -l curl -u bob:# x'], ['podman run --some-new-option curl-tools -u bob:second22 x', 'podman run --some-new-option curl-tools -u bob:# x'],
+    ['docker run --health-cmd "curl -f -u bob:second22 http://localhost" nginx', 'docker run --health-cmd "curl -f -u bob:# http://localhost" nginx'], ["docker run --health-cmd='curl -u bob:second22 x' nginx", "docker run --health-cmd='curl -u bob:# x' nginx"],
+    ['{"up":"docker run --health-cmd \\"curl -u bob:second22 x\\" nginx"}', '{"up":"docker run --health-cmd \\"curl -u bob:# x\\" nginx"}'],
+  ]) assert.equal(await redacted(input), clean);
+  for (const input of [
+    'docker run -dp 8080:80 --name curl-test -u 1000:1000 nginx', 'docker run -itv /a:/b --name curl-test -u 1000:1000 nginx', 'docker run -itdp8080:80 --name curl-test -u node:staff nginx', 'docker run -h web -dw /srv --name curl-test -u 1000:1000 nginx',
+    'docker run --mount type=bind,source=/a,target=/b --name curl-test -u node:staff nginx', 'docker run -e A="x \\"y\\" z" --name curl-test -u 1000:1000 nginx', 'docker run --name curl-test -u "$(id -u):$(id -g)" nginx', 'docker run -m -1 --name curl-test "-u" 1000:1000 nginx',
+    'podman run --some-new-option 5 --name curl-test -u 1000:1000 nginx', 'podman run --some-new-option curl-test -u 1000:1000 nginx', '{"up":"[\\"docker\\",\\"run\\",\\"--name\\",\\"curl-test\\",\\"-u\\",\\"1000:1000\\"]"}',
+  ]) assert.equal(await redacted(input), input);
+});
+test('Secret Scanner hides all of a curl password with a quotation mark behind a backslash', async () => {
+  for (const [input, clean] of [
+    ['curl -u bob:se\\"cond22 https://x', 'curl -u bob:# https://x'], ['curl -u bob:\\"cond22 x', 'curl -u bob:# x'], ['curl -u bob:second\\" x', 'curl -u bob:# x'], ["curl -u bob:it\\'s22 x", 'curl -u bob:# x'], ["sh -c 'curl -u bob:se\\\\\\\"cond22'", "sh -c 'curl -u bob:#'"],
+    ['curl -H "a: \\"b\\"" -u bob:se\\"cond22 x', 'curl -H "a: \\"b\\"" -u bob:# x'],
+    // In a text that began with \" the same mark ends it, and the password with it.
+    ['{"p":"sh -c \\"curl -u bob:second22\\" && y"}', '{"p":"sh -c \\"curl -u bob:#\\" && y"}'], ['{"p":"sh -c \\"curl -u bob:se\\\\\\"cond\\""}', '{"p":"sh -c \\"curl -u bob:#\\""}'], ['"{\\"p\\":\\"sh -c \\\\\\"curl -u bob:second22\\\\\\"\\"}"', '"{\\"p\\":\\"sh -c \\\\\\"curl -u bob:#\\\\\\"\\"}"'],
+    ['{"p":"curl -u \\"bob:\\",\\"x\\" y"}', '{"p":"curl -u \\"bob:\\",\\"x\\" y"}'],
+  ]) assert.equal(await redacted(input), clean);
+});
 test('keys in Base64 and logins of curl are searched in even time', () => {
   const start = 'LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCg==', time = (text) => { const before = processorTime(); findSecrets(text); return processorTime() - before; };
-  for (const unit of [start, `${start}\n`, `x${start}\n`, `${start}a=b=\n`, 'LS0tLS1CRUdJT\n', 'LS0tQkVHSU4g', 'LS0tQkVHSU4gUFJJ\n', `${base64('-----BEGIN A-----\n-----END A-----\n' + 'some words '.repeat(30))}\n`, 'curl " -u a:bcd ', ' "-u", "a:bcd",', '\\\n -u a:bcd', `${start} `, `${start}\\n"\n + "`, `${start}\n# `, 'curl -u a:bcd ', "curl ' -u a:bcd ", '"curl",\n"-u",\n"a:bcd",\n', 'docker run -u a:bcd curl ', 'curl -u "a:\\x']) {
+  for (const unit of [start, `${start}\n`, `x${start}\n`, `${start}a=b=\n`, 'LS0tLS1CRUdJT\n', 'LS0tQkVHSU4g', 'LS0tQkVHSU4gUFJJ\n', `${base64('-----BEGIN A-----\n-----END A-----\n' + 'some words '.repeat(30))}\n`, 'curl " -u a:bcd ', ' "-u", "a:bcd",', '\\\n -u a:bcd', `${start} `, `${start}\\n"\n + "`, `${start}\n# `, 'curl -u a:bcd ', "curl ' -u a:bcd ", '"curl",\n"-u",\n"a:bcd",\n', 'docker run -u a:bcd curl ', 'curl -u "a:\\x', 'curl -u a:b\\"cd ', 'docker run --name curl -e \\"a -u a:bcd ', 'docker run -e "a curl -u a:bcd ']) {
     let few = 20000;
     while (time(unit.repeat(few / unit.length)) < 20) few *= 2;
-    const short = Math.min(...Array.from({ length: 3 }, () => time(unit.repeat(few / unit.length)))), long = time(unit.repeat(few * 8 / unit.length));
+    const short = Math.min(...Array.from({ length: 3 }, () => time(unit.repeat(few / unit.length))));
+    // Other programs can slow down a single run, so a long time is measured again.
+    let long = Infinity;
+    for (let tries = 0; tries < 3 && long >= 24 * Math.max(short, 5); tries++) long = Math.min(long, time(unit.repeat(few * 8 / unit.length)));
     assert.ok(long < 24 * Math.max(short, 5), `${JSON.stringify(unit)}: ${long} ms, and ${short} ms for an eighth`);
   }
   // Spaces between a quotation mark and the end of the line: 7,600 ms when each number of them was tried.
@@ -200,9 +227,16 @@ test('AES Cipher names the IV in the text when its line was cut, whatever is lef
     for (const left of ['', ' ', ' \r', ' 123', ' zz', ` ${iv.slice(0, -1)}`, ` ${iv.slice(0, 8)}…`]) await assert.rejects(decrypt(mode, cut(left)), /^Error: The IV in the text is not complete\. Copy the line/, `${mode} ${left}`);
     for (const size of [4, 16, 22]) await assert.rejects(decrypt(mode, cut(` ${iv.slice(0, size)}`)), /The IV in the text (?:is not|may not be) complete\. Copy the line/, `${mode} ${size}`);
     // What stands behind a complete IV does not matter, and it may stand on the next line.
-    for (const left of [` ${iv},`, ` ${iv}.`, ` ${iv} (keep this)`, ` ${iv}<br>`, ` ${iv}\u200b`, ` ${iv}  Key bits: 128`, ` ${iv} added by Ada`, ` ${iv}…`, ` ${iv} 128 bits`, ` 0x${iv}`, ` **${iv}**`, ` ${iv.match(/../g).join(' ')}, in pairs`, ` ${iv.match(/../g).join(' ')} added`, `\n${iv}`, ` \r\n  ${iv} \r`]) assert.equal((await decrypt(mode, cut(left))).text, 'Meet me at the park', `${mode} ${left}`);
-    // The encrypted text or the next line is no IV.
-    for (const left of ['\nbad', '\nKey: ab', `\n${'a'.repeat(5000)}z`, ` ${'a'.repeat(5000)}z`, `\n${iv} and ${iv}`, '\n\nABCDEF0123456789ABCDEF0123456789']) await assert.rejects(decrypt(mode, cut(left)), /^Error: The IV in the text is not complete\./, `${mode} ${left}`);
+    for (const left of [` ${iv},`, ` ${iv}.`, ` ${iv} (keep this)`, ` ${iv}<br>`, ` ${iv}\u200b`, ` ${iv}  Key bits: 128`, ` ${iv} added by Ada`, ` ${iv}…`, ` ${iv} 128 bits`, ` 0x${iv}`, ` **${iv}**`, ` ${iv.match(/../g).join(' ')}, in pairs`, ` ${iv.match(/../g).join(' ')} added`, `\n${iv}`, ` \r\n  ${iv} \r`,
+      // Also directly behind it, on the next line and behind blank lines
+      ` ${iv}Key bits: 128`, ` ${iv}_`, ` ${iv}and`, ` ${iv}added`, `\n${iv} (keep)`, `\n${iv} and ${iv}`, `\n\n${iv}`, `\r\n \r\n\r\n${iv} (keep)\r\n`, ` ${iv.match(/../g).join(' ')}Key bits: 128`]) assert.equal((await decrypt(mode, cut(left))).text, 'Meet me at the park', `${mode} ${left}`);
+    // The next line is no IV, and neither is the encrypted text.
+    for (const left of ['\nbad', '\nKey: ab', `\n${iv.slice(0, 20)} (keep)`]) await assert.rejects(decrypt(mode, cut(left)), /^Error: The IV in the text is not complete\./, `${mode} ${left}`);
+    await assert.rejects(decrypt(mode, 'IV (hex):\n\nABCDEF0123456789ABCDEF0123456789'), /^Error: The IV in the text is not complete\./, mode);
+    await assert.rejects(decrypt(mode, cut(` ${iv.slice(0, -2).match(/../g).join(' ')} added`)), /The IV in the text (?:is not|may not be) complete\./, mode);
+    // An output that lost its line ends, and one without the encrypted text
+    for (const lost of [text.replace(/\n+/g, ' '), text.replace(/\n+/g, '')]) for (const field of ['', iv]) assert.equal((await decrypt(mode, lost, field)).text, 'Meet me at the park', `${mode} ${lost}`);
+    for (const input of [text.split('\n\n')[0], cut(`\n${iv}`).split('\n\n')[0], line, `${line} (keep)`]) for (const field of ['', iv]) await assert.rejects(decrypt(mode, input, field), /^Error: No encrypted text was found\./, `${mode} ${input}`);
     // The field counts more than the text.
     assert.equal((await decrypt(mode, cut(' 123'), iv)).text, 'Meet me at the park');
   }
@@ -230,6 +264,19 @@ test('a photo with a damaged beginning, block or end does not pass for one witho
     'filling in front of a block': Buffer.concat([tinyJpeg.subarray(0, 2), Buffer.from([255, 255, 255]), tinyJpeg.subarray(2)]), 'no end': tinyJpeg.subarray(0, -2),
   })) assert.match(await note(bytes), none, name);
   assert.equal(await note(Buffer.concat([photo.subarray(0, at - 4), Buffer.from([0, 1, 2]), photo.subarray(at - 4)])), '');
+
+  // Kodak and Toshiba write a block of their own that has a TIFF header behind a name of six bytes. Another name matters when
+  // it is nearly that of EXIF data, or when the file has no EXIF block besides.
+  const second = (name, marker) => Buffer.concat([Buffer.from([255, marker, 0, 34]), Buffer.from(name), Buffer.from('II*\0\x08\0\0\0'), Buffer.alloc(18)]), behind = at + photo.readUInt16BE(at - 2) - 2;
+  const both = (block) => Buffer.concat([photo.subarray(0, behind), block, photo.subarray(behind)]), first = (block) => Buffer.concat([photo.subarray(0, 2), block, photo.subarray(2)]), only = (block) => Buffer.concat([tinyJpeg.subarray(0, 2), block, tinyJpeg.subarray(2)]);
+  for (const [name, marker] of [['Meta\0\0', 0xe3], ['META\0\0', 0xe3], ['EPPIM\0', 0xe6]]) {
+    for (const place of [both, first]) assert.equal(await note(place(second(name, marker))), '', name);
+    assert.match(await note(only(second(name, marker))), none, name);
+  }
+  for (const place of [both, first]) assert.equal(await note(place(second('Maker\0', 0xe5))), '');
+  assert.match(await note(only(second('Maker\0', 0xe5))), unread);
+  assert.match(await note(only(second('Exif\0\0', 0xe2))), unread);
+  for (const place of [both, first, only]) assert.match(await note(place(second('Ezif\0\0', 0xe1))), unread);
 
   const chunk = (type, data) => { const head = Buffer.alloc(8); head.writeUInt32BE(data.length); head.write(type, 4, 'latin1'); return Buffer.concat([head, data, Buffer.alloc(4)]); };
   const png = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])), chunk('IDAT', Buffer.alloc(30)), chunk('IEND', Buffer.alloc(0))]);

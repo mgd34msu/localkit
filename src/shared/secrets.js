@@ -177,10 +177,10 @@ const inSentence = `(?!${VERBS}(?:[.,;:!?]?[ \\t]+["'(]?[\\p{L}\\d]|[.,;:!?)]*[ 
 const sentence = new RegExp(`^(?!${inSentence})`, 'iu');
 // curl -u name:password, also as -sSu, in a list of texts such as ["curl","-u","name:password"], on the next line behind a \, inside of
 // JSON, where a quotation mark is \", and with spaces when all of it or the password alone stands in quotation marks
-const curlName = String.raw`[^\s:"']{1,200}:`, inText = String.raw`(?:\\\\\\"|\\(?!")[^\n]|[^"\\\n])`;
+const curlName = String.raw`(?!\))[^\s:"']{1,200}:`, inText = String.raw`(?:\\\\\\"|\\(?!")[^\n]|[^"\\\n])`;
 const curlLogin = new RegExp(String.raw`(?=-)(?<=\s\\?["']?|,\\?["'])(?:-[#0-46aBfgGiIjJklLMnNOpqRsSvVZ]{0,10}[uU]|--user|--proxy-user)(?:\\?["'],?)?\s{0,40}(?:\\\r?\n\s{0,80})?\\?["']?${curlName}`
   + String.raw`(?<secret>(?<=(?<!\\)"${curlName})(?:\\.|[^"\\\n]){3,2000}(?=")|(?<=\\"${curlName})${inText}{3,2000}(?=\\")|(?<='${curlName})[^'\n]{3,}(?=')`
-  + String.raw`|(?<!["']${curlName})(?:"(?:\\.|[^"\\\n]){1,2000}"|\\"${inText}{1,2000}\\"|'[^'\n]+')|(?=(?:[^\s"'\\]|\\[^\r\n"']){3})[^\s"'\\]*(?:\\[^\r\n"'][^\s"'\\]*)*)`, 'gd');
+  + String.raw`|(?<!["']${curlName})(?:"(?:\\.|[^"\\\n]){1,2000}"|\\"${inText}{1,2000}\\"|'[^'\n]+')|(?<bare>(?=(?:[^\s"'\\]|\\[^\r\n]){3})[^\s"'\\]*(?:\\[^\r\n][^\s"'\\]*)*))`, 'gd');
 // The parts of a command: a text in quotation marks, also over several lines when a space or sign stands in front of it, a \ with the
 // character or line end behind it, a line end in a list of texts, and everything else as far as the command goes
 const commandPart = /(?<plain>[^\n|;&"'\\]+)|\\"[^"\n]*\\"|"[^"\\\n]*(?:\\[^][^"\\\n]*){0,5000}"|'[^'\n]*'|(?<=[\s=$(])(?:"[^"\\]*(?:\\[^][^"\\]*){0,5000}"|'[^']*')|\\(?:\r\n|[^])|(?<=["'],[ \t\r]*)\n(?=\s*["'])/y;
@@ -216,24 +216,51 @@ function findCurlLogins(text) {
       spent += plain ? end - at : 1;
     }
   }
-  return [...owners].filter(([i]) => !isDockerUser(text, starts[i])).map(([i, start]) => [logins[i], start]);
+  return [...owners].filter(([i]) => endBare(text, logins[i]) && !isDockerUser(text, logins[i])).map(([i, start]) => [logins[i], start]);
+}
+// In a password without quotation marks \" is a character of it. But when a text that began with \" is still open, as in
+// {"ping":"sh -c \"curl -u name:password\""}, it ends that text and the password. Tells whether three characters are left.
+function endBare(text, login) {
+  const { bare } = login.groups, range = login.indices.groups.secret, marks = [...bare?.matchAll(/\\+["']/g) ?? []];
+  if (!marks.length) return true;
+  const before = text.slice(Math.max(0, range[0] - 2000), range[0]), line = before.slice(before.lastIndexOf('\n') + 1).match(/\\+["']/g) ?? [];
+  const closing = marks.find(([mark]) => line.filter(other => other === mark).length % 2);
+  if (!closing) return true;
+  login.groups.secret = bare.slice(0, closing.index);
+  range[1] = range[0] + login.groups.secret.length;
+  return login.groups.secret.length > 2;
 }
 // docker run --name curl-test -u 1000:1000 nginx: up to the name of the image or container the options belong to docker, where -u names a
-// user and a group.
-const dockerFlags = /^(?:-[ditPqT]|-[^-].+|--(?:rm|init|privileged|read-only|detach|interactive|tty|publish-all|quiet|no-healthcheck|oom-kill-disable|sig-proxy|build|no-deps|service-ports|use-aliases|no-TTY|remove-orphans|replace|rmi)|--.*=.*)$/;
-function isDockerUser(text, at) {
-  const before = text.slice(Math.max(0, at - 2000), at), from = [...before.matchAll(/\b(?:docker|podman|nerdctl)(?:-compose)?(?=[\s"'])/g)].at(-1)?.index;
+// user and a group. Options with a value, and options without one, also of podman and nerdctl:
+const dockerValues = /^--(?:add-host|annotation|arch|attach|authfile|blkio-weight(?:-device)?|cap-add|cap-drop|cert-dir|cgroup-(?:conf|parent)|cgroupns|cgroups|chrootdirs|cidfile|conmon-pidfile|cpu-(?:count|percent|period|quota|rt-period|rt-runtime|shares)|cpus|cpuset-(?:cpus|mems)|creds|decryption-key|detach-keys|device(?:-cgroup-rule|-(?:read|write)-(?:bps|iops))?|dns(?:-opt(?:ion)?|-search)?|domainname|entrypoint|env(?:-file|-from-file|-merge)?|expose|gidmap|gpus|group-(?:add|entry)|health-[a-z-]+|hostname|hosts-file|hostuser|image-volume|index|init-(?:ctr|path)|io-max(?:bandwidth|iops)|ip6?|ipc|isolation|kernel-memory|label(?:-file)?|link(?:-local-ip)?|log-(?:driver|opt)|mac-address|memory(?:-reservation|-swap|-swappiness)?|mount|name|net(?:work)?(?:-alias)?|oom-score-adj|os|passwd-entry|personality|pid(?:file|s-limit)?|platform|pod(?:-id-file)?|preserve-fds?|publish|pull|rdt-class|requires|restart|retry(?:-delay)?|runtime|sdnotify|seccomp-policy|secret|security-opt|shm-size(?:-systemd)?|stop-(?:signal|timeout)|storage-opt|sub[gu]idname|sysctl|systemd|timeout|tmpfs|tz|uidmap|ulimit|umask|unsetenv|user|userns|uts|variant|volume(?:-driver|s-from)?|workdir)$/;
+const dockerFlags = /^--(?:build|detach|disable-content-trust|env-host|help|http-proxy|init|interactive|latest|no-(?:deps|healthcheck|hostname|hosts|tty|TTY)|oom-kill-disable|passwd|privileged|publish-all|quiet(?:-build|-pull)?|read-only(?:-tmpfs)?|remove-orphans|replace|rm|rmi|rootfs|service-ports|sig-proxy|tls-verify|tty|unsetenv-all|use-aliases|use-api-socket|.*=.*)$/;
+function isDockerUser(text, login) {
+  const before = text.slice(Math.max(0, login.index - 2000), login.index), from = [...before.matchAll(/\b(?:docker|podman|nerdctl)(?:-compose)?(?=[\s"'\\])/g)].at(-1)?.index;
   if (from === undefined) return false;
-  const words = before.slice(from).replace(/\\\r?\n|["'],\s*["']/g, ' ').match(/(?:"[^"]*"|'[^']*'|\\.|[^\s"'\\,])+|\n/g) ?? [];
+  const command = before.slice(from).replace(/\\\r?\n|\\?["'],\s*\\?["']/g, ' ');
+  // A quotation mark that is still open: the login stands in the value of an option, such as --health-cmd "curl -u name:password"
+  if (/["']/.test(command.replace(/\\"[^"]*\\"|"(?:\\[^]|[^"\\])*"|'[^']*'/g, '').replace(/\s["']$/, ''))) return false;
+  const words = command.match(/(?:\\"[^"]*\\"|"(?:\\[^]|[^"\\])*"|'[^']*'|\\.|[^\s"'\\,]|,(?=\S))+|\n/g) ?? [];
   if (words.some(word => /[\n|;&]/.test(word.replace(/"[^"]*"|'[^']*'|\\./g, '')))) return false; // Another command
   const run = words.findIndex(word => /^["']?(?:run|exec|create)["']?$/.test(word));
   if (run < 0) return false;
+  // Behind an option that is not listed the next word can be its value or the image. Then only two numbers are taken for a user and a group.
+  const isNumbers = /^(?:-[^-\s"',]*?[uU]|--[a-z-]+)[\s\\"',]*\d+:[\\"']*\d+$/.test(login[0]);
+  let isKnown = true;
   for (let i = run + 1; i < words.length; i++) {
-    const word = words[i].replace(/^["']|["']$/g, '');
-    if (!word.startsWith('-')) return !words.slice(i).some(other => /\bcurl\b/.test(other)) && !words.some(other => /^["']?--entrypoint(?:=|["']?$)/.test(other));
-    if (!dockerFlags.test(word)) i++;
+    const word = words[i].replace(/^["']|["']$/g, ''), next = words[i + 1]?.replace(/^["']|["']$/g, '') ?? '';
+    if (!word.startsWith('-')) return (isKnown || isNumbers) && !words.slice(i).some(other => /\bcurl\b/.test(other)) && !words.some(other => /^["']?--entrypoint(?:=|["']?$)/.test(other));
+    // In a group such as -itv the first letter with a value has the rest of the word as its value, or the next word.
+    const short = /^-([^-].*)$/.exec(word)?.[1].match(words[run].includes('exec') ? /^[dilqtTP]*(.?)(.*)$/ : /^[diqtTP]*(.?)(.*)$/);
+    if (short ? !short[1] || short[2] : dockerFlags.test(word)) continue;
+    if (short ? !/[acehlmpuvw]/.test(short[1]) : !dockerValues.test(word)) {
+      if (next.startsWith('-')) continue;
+      if (/(?:^|\/)curl(?:[:@][^/]*)?$/.test(next)) return false;
+      isKnown = false;
+    }
+    i++;
   }
-  return true;
+  return isKnown || isNumbers;
 }
 const others = [
   ['Authorization header', /\bauthorization["']?\s{0,5}[:=]\s{0,5}["']?(?:bearer|basic|token|digest|apikey)\s{1,5}(?<secret>[^\s"'`,;<>]{8,})/gid, 'High', value => !/^(?:my|your|the|some|access)?[-_]?(?:access[-_]?)?(?:token|jwt|key)$/i.test(value) && !/^your/i.test(value)],

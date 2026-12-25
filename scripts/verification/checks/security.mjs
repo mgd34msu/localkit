@@ -65,6 +65,47 @@ export const checks = [
     },
   },
   {
+    tool: 'secret-scanner',
+    name: 'a curl login in a container is found behind any option, a password with \\" is hidden whole, and docker users stay',
+    async run({ open }) {
+      const { runTool } = await open({ plainHttp: true });
+      for (const [input, clean = input] of [
+        ['podman run --tls-verify curlimages/curl -u bob:second22 https://x', 'podman run --tls-verify curlimages/curl -u bob:# https://x'], ['docker run --disable-content-trust curlimages/curl -u bob:second22 https://x', 'docker run --disable-content-trust curlimages/curl -u bob:# https://x'],
+        ['docker run --health-cmd "curl -u bob:second22 http://localhost" nginx', 'docker run --health-cmd "curl -u bob:# http://localhost" nginx'], ['curl -u bob:se\\"cond22 https://x', 'curl -u bob:# https://x'],
+        ['docker run -dp 8080:80 --name curl-test -u 1000:1000 nginx'], ['docker run -itv /a:/b --name curl-test -u 1000:1000 nginx'],
+      ]) assert.equal((await runTool('secret-scanner', { mode: 'Text', input })).text.replace(/\[REDACTED [^\]]*\]/g, '#').trim(), clean);
+    },
+  },
+  {
+    tool: 'gps-map-plot',
+    name: 'a photo with a block of the camera maker besides its EXIF block is not called unreadable',
+    async run({ open }) {
+      const photo = gpsJpeg(59.9139, 10.7522), at = photo.indexOf('Exif'), behind = at + photo.readUInt16BE(at - 2) - 2, paths = [];
+      for (const [name, marker] of [['Meta\0\0', 0xe3], ['EPPIM\0', 0xe6]]) {
+        paths.push(join(folder, `maker-${marker}.jpg`));
+        writeFileSync(paths.at(-1), Buffer.concat([photo.subarray(0, behind), Buffer.from([255, marker, 0, 34]), Buffer.from(`${name}II*\0\x08\0\0\0`), Buffer.alloc(18), photo.subarray(behind)]));
+      }
+      const { runTool } = await open({ plainHttp: true }), { stats, content } = await runTool('gps-map-plot', { files: paths });
+      assert.deepEqual([stats.Photos, stats['With GPS'], stats['Not readable']], ['2', '2', undefined]);
+      assert.doesNotMatch(content, /could not be read/);
+      for (const path of paths) assert.doesNotMatch((await runTool('exif-viewer', { files: path })).content, /could not be read/);
+    },
+  },
+  ...['localhost', 'plain HTTP'].map(where => ({
+    tool: 'aes-cipher',
+    name: `a complete IV counts whatever stands around it, and an output without line ends or encrypted text is not decrypted to nothing, ${where}`,
+    async run({ open }) {
+      const { runTool } = await open({ plainHttp: where !== 'localhost' }), key = '00112233445566778899aabbccddeeff';
+      for (const mode of ['GCM', 'CBC', 'CTR']) {
+        const { text } = await runTool('aes-cipher', { mode: `Encrypt ${mode}`, key, iv: '', input: 'Meet me' }), iv = /IV \(hex\): (.*)/.exec(text)[1].trim();
+        for (const [name, input] of Object.entries({
+          'line end lost': text.replace(`${iv}\n`, iv), underscore: text.replace(iv, `${iv}_`), 'words on the next line': text.replace(` ${iv}`, `\n${iv} (keep)`), 'blank line': text.replace(` ${iv}`, `\n\n${iv}`), 'one line': text.trim().replace(/\n+/g, ' '),
+        })) assert.equal((await runTool('aes-cipher', { mode: `Decrypt ${mode}`, key, iv: '', input })).text, 'Meet me', `${mode}, ${name}`);
+        assert.match((await runTool('aes-cipher', { mode: `Decrypt ${mode}`, key, iv: '', input: text.split('\n\n')[0] })).error || '', /No encrypted text was found/, mode);
+      }
+    },
+  })),
+  {
     tool: 'metadata-scrubber',
     name: 'the author of an article thread that only a link or a part without its name leads to is removed and named',
     async run({ open }) {
