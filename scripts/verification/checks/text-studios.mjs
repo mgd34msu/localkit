@@ -2,6 +2,7 @@
 // mail addresses, files whose name says something else than text, and the width of large text boxes. Document and Social Studio:
 // Undo from the keyboard, pictures that cannot be used, and quantities that can be read in two ways.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { paste } from '../browser.mjs';
 import { toolCommand } from '../fixtures.mjs';
 
@@ -144,6 +145,30 @@ export const checks = [
     },
   },
   {
+    tool: 'text-suite',
+    name: 'a picture under the name of a text file is not opened as text, and one under the name of a drawing is a stamp all the same',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), choose = (page, field, name, format) => page.locator(`#tool-widget ${field}`).setInputFiles({ name, mimeType: '', buffer: execFileSync('magick', ['-size', '60x30', 'xc:#c01010', format + ':-']) });
+      let page = await session.openTool('text-suite');
+      await editorOf(page).fill('My text');
+      await choose(page, '[data-open]', 'photo.txt', 'png');
+      await says(page, 'photo.txt is not a text file.');
+      assert.equal(await valueOf(page), 'My text');
+      page = await session.openTool('m3u-player');
+      await choose(page, 'input[accept*=m3u]', 'photo.m3u', 'jpg');
+      await says(page, 'photo.m3u is not a text file.');
+      assert.equal(await page.locator('.playlist li').count(), 0);
+      for (const tool of ['sql-playground', 'duckdb-explorer']) for (const name of ['photo.csv', 'photo.json']) assert.match((await session.runTool(tool, { files: { name, mimeType: '', buffer: execFileSync('magick', ['-size', '60x30', 'xc:#c01010', 'png:-']) } })).error, new RegExp(`${name.replace('.', '\\.')} is not a text file\\.$`), tool);
+      page = await session.openTool('pdf-suite');
+      for (const format of ['png', 'gif', 'webp']) {
+        await page.evaluate(() => { document.querySelector('#tool-widget [role=status]').textContent = ''; });
+        await choose(page, '[data-stamp-file]', `${format}.svg`, format);
+        await page.waitForFunction(() => /ready|could not/.test(document.querySelector('#tool-widget [role=status]').textContent));
+        assert.match(await page.locator('#tool-widget [role=status]').first().textContent(), /^Stamp image ready/, format);
+      }
+    },
+  },
+  {
     tool: 'document-suite',
     name: 'a picture whose reader could not be loaded once goes into the PDF at the next try',
     async run({ open }) {
@@ -154,9 +179,9 @@ export const checks = [
       await page.reload();
       await documentSays(page, /^Restored/);
       await page.waitForFunction(() => document.querySelector('[data-logo-image]').files.length === 1);
-      await page.route(/assets\/.*\.js/, (route) => route.abort());
+      await page.route(/assets\/UTIF.*\.js/, (route) => route.abort());
       assert.match(await generate(page), /^Could not generate: The logo l\.tif cannot be used\..*could not be loaded/);
-      await page.unroute(/assets\/.*\.js/);
+      await page.unroute(/assets\/UTIF.*\.js/);
       assert.match(await generate(page), /^Generated/);
     },
   },

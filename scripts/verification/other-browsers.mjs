@@ -4,21 +4,45 @@ const noCustomTools = 'Under Playwright\'s bypassCSP, WebKit does not run tools 
 const noCamera = 'WebKit under Playwright has neither a camera nor a microphone, not even a made-up one.';
 const wholePixels = 'Firefox and WebKit give the pointer whole pixels here, which is less exact than the check expects at this zoom.';
 const noPlaces = 'document.caretPositionFromPoint() of WebKit names wrong characters in a text box.';
+const crashes = 'The check ends a tab or a browser on purpose, and that works only in Chromium.';
+const noTimes = 'The browser does not tell when a picture begins, and the check hides the lists of the file that say so.';
+const noWorkers = 'Playwright shows the service worker of a page only in Chromium.';
+const ownSizes = 'The browser states the size of the stored answer, or its private window keeps none. Counted at the server, nothing is sent again.';
 const noVoices = 'The stand-in for the voices of the system has no effect in WebKit.';
 
 // Browser, check file, how the names of the checks begin, reason
 export const cannotWork = [
+  ['firefox', 'av-studios', 'rest-40 021 One press is one picture where pictures stand for seconds, also', noTimes],
+  ['firefox', 'check-runner', 'verify:checks ', crashes],
+  ['firefox', 'check-runner', 'verify repeats', crashes],
+  ['firefox', 'leftovers-1', 'a tap on the notification of a finished tool', noWorkers],
+  ['firefox', 'leftovers-test-programs', 'when a tab crashes', crashes],
   ['firefox', 'leftovers-widgets', 'a camera that has gone is no longer called on', 'Firefox gives the listeners of a camera only events of its own, none made by a script.'],
   ['firefox', 'offline', 'LK-698 a file of the app opened in a tab', 'Firefox downloads this file instead of showing it.'],
   ['firefox', 'recorders-trackers', 'LK-486 tones come in time', 'The sound output starts up to 1.5 seconds late, so the first tone cannot be compared with the others.'],
   ['firefox', 'recorders-trackers', 'LK-487 a recorder that makes MP4', 'Firefox cannot record MP4.'],
+  ['firefox', 'server', 'LK-282 a file is not downloaded again', ownSizes],
+  ['firefox', 'storage', 'LK-054 a source file that changes on disk', 'Firefox reads the new content of a file that has changed on disk. The other browsers refuse it.'],
   ['firefox', 'vector-studio-drawing', 'LK-430 what is drawn lies under the pointer', wholePixels],
   ['firefox', 'text-tools', 'LK-677 JSON strings are valid', 'Firefox takes control characters out of a text that a script types into a field.'],
   ['webkit', 'audio-studio', 'LK-350 pressing Record twice', noCamera],
   ['webkit', 'audio-studio', 'LK-350 a microphone that is allowed after leaving', noCamera],
   ['webkit', 'av-studios', 'rest-34 024 A recording', noCamera],
   ['webkit', 'av-studios', 'rest-34 032 No two recordings', noCamera],
+  ['webkit', 'av-studios', 'rest-40 021 One press is one picture where pictures stand for seconds, also', noTimes],
+  ['webkit', 'av-studios', 'The aspect of a crop', 'Typing letters does not choose an entry of a closed list in WebKit on Linux.'],
+  ['webkit', 'check-runner', 'verify:checks ', crashes],
+  ['webkit', 'check-runner', 'verify repeats', crashes],
+  ['webkit', 'color-vision-webcam', 'a recording that is still running', noCamera],
+  ['webkit', 'files-intake', 'LK-310 a list of accepted types', noCustomTools],
+  ['webkit', 'files-intake', 'LK-754 a definition with the id', noCustomTools],
+  ['webkit', 'image-formats-design', 'LK-202', 'The font that WebKit takes for half blocks in the container of Playwright draws them twice as wide.'],
   ['webkit', 'leftovers-audio', 'a recording that the browser cannot decode', noCamera],
+  ['webkit', 'leftovers-1', 'a tap on the notification of a finished tool', noWorkers],
+  ['webkit', 'leftovers-backup', 'a file from disk is handed over when the tab closes', 'In Safari nothing is handed over while a tab closes, so files from disk are stored earlier there.'],
+  ['webkit', 'leftovers-security', 'a custom tool runs whatever its fields are called', noCustomTools],
+  ['webkit', 'leftovers-security', 'hidden fields of a custom tool stay hidden', noCustomTools],
+  ['webkit', 'leftovers-security', 'values that version 1.1.0 stored for fields with any id', noCustomTools],
   ['webkit', 'leftovers-start', 'a camera or screen picture that the browser cannot save', noCamera],
   ['webkit', 'leftovers-widgets', 'a camera that has gone is no longer called on', noCamera],
   ['webkit', 'navigation', 'LK-330 the camera goes off', noCamera],
@@ -29,12 +53,15 @@ export const cannotWork = [
   ['webkit', 'shared-controls', 'LK-296 the camera window', noCamera],
   ['webkit', 'widgets-use', 'photos have different names', noCamera],
   ['webkit', 'leftovers-network', 'the time limit starts when', 'WebKit gives up such an expression by itself, long before the time limit.'],
+  ['webkit', 'leftovers-test-programs', 'when a tab crashes', crashes],
+  ['webkit', 'leftovers-widgets', 'while a recording runs', noCamera],
   ['webkit', 'recipes', 'a chart that a recipe shows without a file', noCustomTools],
   ['webkit', 'running-tools', 'LK-321 in a custom tool only a number', noCustomTools],
   ['webkit', 'running-tools', 'LK-324 a failed run, Stop and Reset', noCustomTools],
   ['webkit', 'running-tools', 'LK-324 a result for earlier input says so', noCustomTools],
   ['webkit', 'security', 'a tree has the same entries as its copied text', noCustomTools],
   ['webkit', 'running-tools', 'notes and unreadable input are shown', noCustomTools],
+  ['webkit', 'server', 'LK-282 a file is not downloaded again', ownSizes],
   ['webkit', 'text-studio', 'LK-409 every line has its number beside it', noPlaces],
   ['webkit', 'text-studio', 'LK-813 files keep names', 'WebKit writes _ for the blanks in the name of a download.'],
   ['webkit', 'timers-planners', 'LK-262 a phone that lies flat', 'A script cannot make a DeviceOrientationEvent in WebKit.'],

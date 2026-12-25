@@ -228,6 +228,37 @@ export const checks = [
       assert.deepEqual(session.log.filter((line) => /^(dialog beforeunload|pageerror)/.test(line)), []);
     },
   },
+  {
+    tool: 'audio-suite',
+    name: 'in Safari a file from disk goes to its own place a moment after it was added, and is never handed over',
+    async run({ open }) {
+      // Only Safari knows GestureEvent. It reads a file from the database through the entry that it had first, so a file that the
+      // next visit moves to another entry cannot be read any more.
+      const session = await open({ plainHttp: true, init: () => {
+        window.GestureEvent ??= class extends UIEvent {};
+        const put = IDBObjectStore.prototype.put;
+        window.puts = [];
+        IDBObjectStore.prototype.put = function (value, key) {
+          window.puts.push(value instanceof Blob ? 'file ' + key : value?.files?.some(({ data }) => data instanceof Blob) ? 'handed over' : 'other');
+          return put.call(this, value, key);
+        };
+      } });
+      const page = await session.openTool('audio-suite');
+      await wait(700);
+      // As long as something happens in the Studio, the usual way to store waits. What Safari needs early comes between.
+      await page.evaluate(() => { window.busy = setInterval(() => document.querySelector('#tool-widget [data-add-tracks]').dispatchEvent(new Event('input', { bubbles: true })), 220); });
+      await picker(page, '[data-add-tracks]').setInputFiles(wavFile('first.wav', 1));
+      await page.waitForFunction(() => document.querySelectorAll('[data-track-name]').length === 1);
+      await page.waitForFunction(() => window.puts.some((put) => /^file .*audio-track-/.test(put)) && /"first"/.test(localStorage.getItem('localkit:autosave-audio')), null, { timeout: 4000 });
+      assert.ok(!(await page.evaluate(() => window.puts)).includes('handed over'));
+      await page.evaluate(() => clearInterval(window.busy));
+      await page.click('body', { position: { x: 1, y: 1 } });
+      await page.reload();
+      await says(page, /^Restored/);
+      assert.deepEqual(await trackNames(page), ['first']);
+      assert.deepEqual(session.log.filter((line) => /^(dialog beforeunload|pageerror)/.test(line)), []);
+    },
+  },
   ...[['image-editor', 'fails'], ['image-editor', 'throws'], ['audio-suite', 'fails'], ['pdf-suite', 'throws'], ['video-suite', 'fails']].map(([tool, how]) => ({
     tool,
     name: `the project in ${tool} is there after a reload when storing a Blob in the database ${how}`,

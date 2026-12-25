@@ -447,10 +447,15 @@ export const checks = [
       await page.click('[data-lock]');
       await says(page, /^The vault is still open, because the half-typed note could not be stored\. Browser storage is full\./);
       assert.equal(await page.inputValue('[data-body]'), 'secret text');
+      // Encrypting takes longer on a slow computer, and the passphrase can be there before it has ended.
+      await page.evaluate(() => {
+        const real = SubtleCrypto.prototype.encrypt;
+        SubtleCrypto.prototype.encrypt = async function (...values) { await new Promise((done) => setTimeout(done, 700)); return real.apply(this, values); };
+      });
       await leaveAndReturn(page, 'secure-notes');
-      await setFull(page, false);
       await openVault(page);
       assert.deepEqual([await page.inputValue('[data-title]'), await page.inputValue('[data-body]')], ['Draft', 'secret text']);
+      await setFull(page, false);
       await page.click('[data-lock]');
       await page.waitForSelector('[data-unlock]');
       assert.equal(await status(page), '');

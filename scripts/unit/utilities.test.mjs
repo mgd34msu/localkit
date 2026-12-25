@@ -387,6 +387,12 @@ test('lists of time zones have the present names, and older names of stored valu
   assert.match((await run('timezone-converter', { input: '2026-01-01T12:00:00Z', zone: 'Asia/Kolkata' })).stats['Asia/Kolkata'], /17:30:00/);
 });
 
+test('second names of time zones are found in browsers that give them back as they are', { skip: typeof Temporal === 'undefined' && 'Those browsers have Temporal.' }, (t) => {
+  const { DateTimeFormat } = Intl;
+  t.mock.method(Intl, 'DateTimeFormat', function (locale, options) { return { resolvedOptions: () => ({ ...new DateTimeFormat(locale, options).resolvedOptions(), timeZone: options.timeZone }) }; });
+  for (const [old, now] of [['US/Pacific', 'America/Los_Angeles'], ['GB', 'Europe/London'], ['NZ', 'Pacific/Auckland'], ['Brazil/East', 'America/Sao_Paulo'], ['Etc/UTC', 'UTC'], ['Asia/Calcutta', 'Asia/Kolkata'], ['No/Where', 'No/Where']]) assert.equal(currentZone(old), now);
+});
+
 test('a code for a network with a password needs the password', async () => {
   for (const auth of ['WPA', 'WEP']) await assert.rejects(run('wifi-qr', { ssid: 'Home', auth }), new RegExp(`Enter the network password. A ${auth} network has one`));
   assert.equal((await run('wifi-qr', { ssid: 'Home', auth: 'WPA', pass: 'long password' })).note, undefined);

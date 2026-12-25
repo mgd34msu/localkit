@@ -20,7 +20,7 @@ import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shar
 import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
 import { simulateVision, VISION } from './shared/color-vision.js';
 import { tiltOf, voiceFor } from './shared/device.js';
-import { decodeText } from './shared/decode.js';
+import { decodeText, textBytes } from './shared/decode.js';
 import { fieldFit, typesInFile } from './shared/file-routing.js';
 import { inTurns } from './shared/turns.js';
 import { withLength } from './shared/webm-length.js';
@@ -1041,11 +1041,13 @@ function mountBarcodeScanner(host) {
     finder?.then(({ close }) => close());
   };
 }
+// What is still being encrypted and stored. A tool that is opened again waits for the one that the user has just left,
+// because a note without room in the vault stands in `unstored` only after that.
+let notesLeaving = Promise.resolve();
 function mountSecureNotes(host) {
   let passphrase = '', closed = false, creating = false, view = 0;
   let cache = null, made = null; // { data, notes }: the stored text whose notes are shown, and the one that change() has made last
   let form = null; // while the vault is open: { typed(), id, stored } for the note that is being written
-  let leaving = Promise.resolve();
   const vault = () => load('vault', null);
   const damaged = 'The stored notes are damaged and cannot be read.';
   const explain = (error, wrong) => error.name === 'DecryptError' ? wrong : loadProblem(error) || damaged;
@@ -1100,11 +1102,12 @@ function mountSecureNotes(host) {
     else if (closed && filled && !own.ended) leaveUnstored('vault', await encryptText(JSON.stringify({ ...typed, draft: id }), secret));
     return filled ? problem : '';
   }
+  const keepLast = () => notesLeaving = notesLeaving.then(keepTyped, keepTyped);
   async function takeUnstored(secret) {
     try { return unstored.has('vault') ? JSON.parse(await decryptText(unstored.get('vault'), secret)) : null; }
     catch (error) { if (loadProblem(error)) throw error; return null; } // It is of another vault.
   }
-  const onHidden = () => { if (document.visibilityState === 'hidden') leaving = leaving.then(keepTyped); };
+  const onHidden = () => { if (document.visibilityState === 'hidden') void keepLast(); };
   document.addEventListener('visibilitychange', onHidden);
   const endAsking = askBeforeLeaving(() => closed || unsaved());
   async function lock(message) {
@@ -1113,9 +1116,7 @@ function mountSecureNotes(host) {
       const focused = host.contains(document.activeElement);
       host.innerHTML = '<div class="widget-panel" tabindex="-1" style="outline:none"><p role="status">Locking the vault…</p></div>';
       if (focused) host.firstElementChild.focus({ preventScroll: true }); // until the field for the passphrase is there
-      const storing = leaving.then(keepTyped);
-      leaving = storing;
-      const problem = await storing;
+      const problem = await keepLast();
       if (form !== own) return;
       if (problem) {
         const kept = host.contains(document.activeElement);
@@ -1166,7 +1167,7 @@ function mountSecureNotes(host) {
   }
   async function unlock(value) {
     const own = view;
-    await leaving;
+    await Promise.allSettled([notesLeaving]);
     try {
       const left = vault() && await takeUnstored(value), found = await newest(value);
       if (closed || own !== view) return;
@@ -1209,7 +1210,7 @@ function mountSecureNotes(host) {
       status.textContent = message + ' Copy your text before you lock the vault.';
     };
     fill(left || cache.notes.find(note => note.draft));
-    if (left) { form.stored = ''; unstored.delete('vault'); leaving = leaving.then(keepTyped); }
+    if (left) { form.stored = ''; unstored.delete('vault'); void keepLast(); }
     form.show();
     addOnEnter(add, [title], [body]);
     add.addEventListener('click', async () => {
@@ -1259,7 +1260,7 @@ function mountSecureNotes(host) {
   showLocked();
   return () => {
     closed = true;
-    void keepTyped().finally(endAsking); // encrypting takes a moment
+    notesLeaving = Promise.allSettled([notesLeaving, keepTyped().finally(endAsking)]); // encrypting takes a moment
     form = null;
     passphrase = '';
     cache = made = null;
@@ -2329,7 +2330,8 @@ function mountM3uPlayer(host) {
   };
   const loadText = text => { tracks = parsePlaylist(text); current = -1; renderList(); status.textContent = `${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}. Add the matching audio files to play them.`; };
   // Older players write .m3u files in the character set of the computer, .m3u8 is always UTF-8.
-  onFiles(playlistInput, async ([file]) => loadText(decodeText(new Uint8Array(await file.arrayBuffer()), /\.m3u8$/i.test(file.name) ? 'utf-8' : '').text), { keep: true });
+  const open = fileOpener(async file => decodeText(await textBytes(file), /\.m3u8$/i.test(file.name) ? 'utf-8' : ''), message => { status.textContent = message; });
+  onFiles(playlistInput, async ([file]) => { const found = await open(file); if (found) loadText(found.text); }, { keep: true });
   area.addEventListener('change', () => loadText(area.value));
   onFiles(audioInput, files => {
     fileOf = audioFinder(files);

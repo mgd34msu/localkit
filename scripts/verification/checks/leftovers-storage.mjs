@@ -214,6 +214,7 @@ export const checks = [
       await press(page, '[data-menu-action="add-fill"]');
       await page.waitForFunction(() => document.querySelectorAll('[data-layer-name]').length === 2);
       assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('localkit:autosave-image')).savedAt), undefined);
+      if (process.env.ENGINE === 'webkit') await wait(700); // src/autosave.js: Safari takes nothing while the page closes, only a moment after the edit
       await session.openTool('image-editor');
       await says(page, /^Restored/);
       assert.equal((await layerNames(page)).length, 2);

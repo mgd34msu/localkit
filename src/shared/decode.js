@@ -377,19 +377,22 @@ function isOtherText(bytes) {
   const text = decodeFile(bytes), scripts = new Set((text.match(/\p{L}/gu) ?? []).map(scriptOf).filter(script => script !== scriptOf('a')));
   return !badCharacters(text) && scripts.size < 2 && !/(?<!\p{L}\p{M}*)\p{M}/u.test(text);
 }
-// For a tool with the text box "input" and an "Open file" field. run() gets the text of a chosen file as `input`, whatever
-// its encoding is, and the result says when characters were lost or the encoding was only assumed. A picture, a PDF or
-// an archive is no text, also when its name says so.
-export const withFileText = run => async (values, ...rest) => {
-  const file = values.files?.[0];
-  if (!file) return run(values, ...rest);
+// The bytes of a text file in any encoding. A picture, a PDF or an archive is no text, also when its name says so.
+export async function textBytes(file) {
   const types = file.size ? await readTypes(file) : ['txt'], isText = types.includes('txt'), read = async part => new Uint8Array(await part.arrayBuffer());
   const refuse = () => { throw new Error(`${file.name} is not a text file.`); };
   // A film can be larger than what the browser can read at once, so the start of the file has to look like text first.
   if (!isText && (types.length || !isOtherText(await read(file.slice(0, 65536))))) refuse();
   const bytes = await read(file);
   if (!isText && !isOtherText(bytes)) refuse();
-  const found = decodeNamed(bytes), note = encodingNote(found);
+  return bytes;
+}
+// For a tool with the text box "input" and an "Open file" field. run() gets the text of a chosen file as `input`, whatever
+// its encoding is, and the result says when characters were lost or the encoding was only assumed.
+export const withFileText = run => async (values, ...rest) => {
+  const file = values.files?.[0];
+  if (!file) return run(values, ...rest);
+  const found = decodeNamed(await textBytes(file)), note = encodingNote(found);
   const result = await run({ ...values, input: found.text }, ...rest);
   return note ? { ...(typeof result === 'string' ? { text: result } : result), notes: [note, result.notes ?? []].flat() } : result;
 };

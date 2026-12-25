@@ -312,7 +312,9 @@ export const checks = [
     tool: 'images-to-pdf', name: 'a JPEG without its end is named, also as the cover of a book and as a logo, and a photo is known by its content',
     async run({ open }) {
       const session = await open({ plainHttp: true }), whole = execFileSync('magick', ['-seed', '3', '-size', '600x400', 'plasma:tan-blue', '-quality', '90', 'jpg:-'], { maxBuffer: 1e8 });
-      const picture = (buffer) => file('photo.jpg', buffer, 'image/jpeg'), half = picture(whole.subarray(0, whole.length >> 1)), said = 'The file is cut off or damaged, so a part of the picture is missing.';
+      const picture = (buffer) => file('photo.jpg', buffer, 'image/jpeg'), half = picture(whole.subarray(0, whole.length >> 1));
+      // Firefox makes the missing part white, and that could be paper.
+      const said = process.env.ENGINE === 'firefox' ? 'The file is cut off, so a part of the picture can be missing or blurred.' : 'The file is cut off or damaged, so a part of the picture is missing.';
       assert.equal((await run(session, 'images-to-pdf', { files: half })).note, said);
       assert.equal((await run(session, 'images-to-pdf', { files: picture(whole) })).note, '');
       assert.equal((await run(session, 'epub-builder', { cover: half })).note, said);

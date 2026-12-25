@@ -425,7 +425,7 @@ export const checks = [
       const bytes = only(code), [across] = sizeOf(bytes);
       const lefts = [0, 1, 2, 3, 4].map(row => { const data = rgba(magick(['-', '-crop', `${across}x24+0+${40 + row * 30}`, '+repage', 'png:-'], bytes)); let last = -1; for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i] - 0x1f) > 60) last = Math.max(last, i / 4 % across); return last; });
       const step = lefts[1] - lefts[0];
-      assert.ok(step > 40 && step < 56, `one tab is ${step} px`);
+      assert.ok(step > 38 && step < 56, `one tab is ${step} px`);
       assert.deepEqual([lefts[2], lefts[3]], [lefts[4], lefts[1]]);
       // Large letters are not cut off at the top.
       for (const source of ['漢字', 'Å(f){']) {

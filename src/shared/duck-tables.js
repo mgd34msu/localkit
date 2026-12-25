@@ -2,7 +2,7 @@
 // extensions that it would load from the internet, so those files are read here and handed over as text with types.
 // Only withDuckDB() needs the page. (Files whose names start with "duckdb" are left out of the slim build.)
 import { bytesOf, dayExists } from '../tools/schema.js';
-import { decodeText, encodingNote, isUtf8 } from './decode.js';
+import { decodeText, encodingNote, isUtf8, textBytes } from './decode.js';
 import { uniqueNames } from './file-names.js';
 import { decimalText } from './binary-records.js';
 import { objectFrom } from './key-order.js';
@@ -167,7 +167,7 @@ async function readFile(file) {
     const { columns, count } = await readParquet(file, { describe: column => parquetType(column) });
     return { count, columns: columns.map(({ name, values, described, asText }) => ({ name, values, type: asText ? bytesAsText(described) : described })), notes: inUTC(columns) };
   }
-  const found = decodeText(await bytesOf(file));
+  const found = decodeText(await textBytes(file));
   const { headers, rows } = recordTable(jsonRecords(found.text, { byLine: !/\.json$/i.test(file.name) }));
   if (!headers.length) throw new Error('It has no records.');
   const columns = headers.map((name, i) => { const values = rows.map(row => row[i]); return { name, values, type: jsonType(values) }; });
@@ -362,7 +362,7 @@ export async function loadFiles(engine, files) {
         await engine.drop(stored[i]);
         notes.push(...found.map(note => `${file.name}: ${note}`));
       } else {
-        let bytes = await bytesOf(file);
+        let bytes = await textBytes(file);
         if (!isUtf8(bytes) || bytes[0] === 0xef && bytes[1] === 0xbb) {
           const found = decodeText(bytes), note = encodingNote(found);
           if (note) notes.push(`${file.name}: ${note}`);

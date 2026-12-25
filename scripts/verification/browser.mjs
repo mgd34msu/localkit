@@ -245,7 +245,10 @@ export const patience = 60000;
 const givenUp = /^(net::ERR_ABORTED|NS_BINDING_ABORTED|cancelled|Load request cancelled)$/;
 // WebKit writes this about the address of a file in memory that the page took back while it was still read. The page itself
 // notices that and goes on.
-const takenBack = /\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12} due to access control checks\.$/;
+// The same words follow a file of the app that was still on its way when the page was left. A file that really fails comes as `requestfailed`.
+// A ResizeObserver whose work changes a size again gets the rest with the next picture. Chromium keeps that to itself.
+const isHarmless = (text, origin) => /\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12} due to access control checks\.$|^ResizeObserver loop completed with undelivered notifications\.$/.test(text)
+  || / due to access control checks\.$/.test(text) && ['127.0.0.1', 'localhost', 'lan.test'].some((name) => text.includes(`/${name}:${new URL(origin).port}/`));
 
 // Opens a fresh browser profile. `log` collects page errors, console errors, failed requests except canceled ones, and
 // dialogs. Dialogs are accepted unless `dialogs` is 'dismiss'. With `slow: 6` the processor seems six times slower.
@@ -268,9 +271,9 @@ export async function openSession(browser, origin, options = {}) {
   if (slow > 1) browserContext.on('page', (page) => slowDown(page).catch(() => {}));
   const page = await whileRunning(browser, browserContext.newPage());
   const log = [];
-  page.on('pageerror', (error) => { if (!takenBack.test(error.message)) log.push('pageerror: ' + error.message); });
+  page.on('pageerror', (error) => { if (!isHarmless(error.message, origin)) log.push('pageerror: ' + error.message); });
   page.on('console', (message) => {
-    if (['error', 'warning'].includes(message.type()) && !takenBack.test(message.text())) log.push(`console.${message.type()}: ${message.text().slice(0, 400)}`);
+    if (['error', 'warning'].includes(message.type()) && !isHarmless(message.text(), origin)) log.push(`console.${message.type()}: ${message.text().slice(0, 400)}`);
   });
   // Chromium says ERR_ABORTED, too, when the server does not deliver the file of a worker. When a script is given up because
   // the page is left, the news of the next page come in the same moment, and its line is taken out again.

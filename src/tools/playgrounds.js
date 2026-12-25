@@ -1,4 +1,4 @@
-import { text, field, files, choice, tool, download, pretty, bytesOf, asSecret } from './schema.js';
+import { text, field, files, choice, tool, download, pretty, asSecret } from './schema.js';
 import { needFiles, ofEngine, workerProblem } from '../shared/loading.js';
 import { workerJob } from '../shared/worker-job.js';
 import { tableText } from '../shared/tables.js';
@@ -107,8 +107,8 @@ const sampleOpenApi = JSON.stringify({ openapi: '3.0.3', info: { title: 'Items A
 } }, null, 2);
 tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables, docs, cURL snippets, or a Postman collection.', [text('input', 'OpenAPI JSON or YAML', sampleOpenApi), files('.json,.yaml,.yml', false, 'Open OpenAPI file'), choice('mode', 'Output', ['Endpoints table', 'Markdown docs', 'cURL snippets', 'Postman collection'])], async ({ input, mode, files: chosen }) => {
   const file = chosen?.[0];
-  const [{ curlCommands, openApiEndpoints, postmanBody, postmanUrl }, { decodeText }] = await Promise.all([import('../shared/openapi.js'), import('../shared/decode.js')]);
-  const source = file ? decodeText(await bytesOf(file)).text : input;
+  const [{ curlCommands, openApiEndpoints, postmanBody, postmanUrl }, { decodeText, textBytes }] = await Promise.all([import('../shared/openapi.js'), import('../shared/decode.js')]);
+  const source = file ? decodeText(await textBytes(file)).text : input;
   const { parseJSON, parseYAML, valueText } = await import('../shared/numbers.js');
   const { repeatedNote } = await import('../shared/repeated-keys.js');
   let spec, repeated = '';

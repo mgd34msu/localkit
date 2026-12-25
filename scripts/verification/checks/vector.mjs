@@ -96,8 +96,9 @@ async function allAlike(s, files, again = false) { // With `again`, the exported
     const [inner, attributes] = [file].flat(), first = await compared(s, inner, attributes);
     for (const [round, { shown, ...seen }] of [first, ...again ? [await compared(s, inner, attributes, first.out)] : []].entries()) {
       assert.ok(shown > 100, `${name}: the file shows something`);
-      // A turned edge can be one pixel off on the artboard, which has a selection frame as well.
-      for (const [where, most] of [['svg', 60], ['png', 60], ['stage', 400]]) assert.ok(seen[where] <= most, `${name}${round ? ', opened again' : ''}: ${seen[where]} of ${shown} pixels are different in the ${where}. ${seen.said}`);
+      // A turned edge can be one pixel off on the artboard, which has a selection frame as well. The PNG has twice the size of
+      // the drawing, and there Firefox smooths the edge of a clip path in another way.
+      for (const [where, most] of [['svg', 60], ['png', process.env.ENGINE === 'firefox' ? 150 : 60], ['stage', 400]]) assert.ok(seen[where] <= most, `${name}${round ? ', opened again' : ''}: ${seen[where]} of ${shown} pixels are different in the ${where}. ${seen.said}`);
     }
     said[name] = first.said;
   }
@@ -531,7 +532,8 @@ export const checks = [
     for (const [attributes, board] of [['width="1e9" height="1e9"', [800, 600]], ['width="1e400" height="10"', [800, 10]], ['style="width:1e9px;height:50px"', [800, 50]], ['width="1e9" height="1e9" viewBox="0 0 100 100"', [100, 100]]]) {
       const [said, seen] = await file(attributes);
       assert.deepEqual(seen, board, attributes);
-      assert.match(said, lost, attributes);
+      // To Firefox and Safari 1e400 is no number, so there the width counts as not given.
+      if (!attributes.includes('1e400')) assert.match(said, lost, attributes);
     }
     for (const attributes of ['width="50000" height="40000"', 'viewBox="0 0 50000 40000"']) {
       const [said, seen] = await file(attributes);

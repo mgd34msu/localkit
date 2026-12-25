@@ -52,11 +52,13 @@ test('a script that Chromium gives up is a fault, unless the news of another pag
   assert.deepEqual(log, ['another']);
 });
 
-test('what WebKit writes about a file in memory that the page took back is no fault, and other refused addresses are', async () => {
+test('what WebKit writes about a file in memory that the page took back, or about a file of the app when the page is left, is no fault, and other refused addresses are', async () => {
   const page = new EventEmitter(), browser = Object.assign(new EventEmitter(), { newContext: async () => ({ setDefaultTimeout() {}, newPage: async () => page }) });
   const { log } = await openSession(browser, 'http://127.0.0.1:1');
   const say = (text) => { page.emit('pageerror', new Error(text)); page.emit('console', { type: () => 'error', text: () => text }); };
   say('ttp://127.0.0.1:1/31fec35d-5786-48c5-8cfa-6ed97b5daf61 due to access control checks.');
+  say('/127.0.0.1:1/build-profile.json due to access control checks.');
+  say('ResizeObserver loop completed with undelivered notifications.');
   assert.deepEqual(log, []);
   const refused = 'Fetch API cannot load http://127.0.0.1:2/words.json due to access control checks.';
   say(refused);

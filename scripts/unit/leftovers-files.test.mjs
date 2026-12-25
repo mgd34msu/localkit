@@ -12,9 +12,11 @@ import { dicomPicture, readDicom } from '../../src/shared/dicom.js';
 import { nameTypes, receivingField } from '../../src/shared/file-routing.js';
 import { crc32, gunzip, gunzipParts, inflateStart } from '../../src/shared/gzip.js';
 import { typeOfName } from '../../src/shared/results.js';
+import { readTable } from '../../src/shared/table-files.js';
 import { readTar, writeTar } from '../../src/shared/tar-files.js';
 import { inTurns } from '../../src/shared/turns.js';
 import { tools } from '../../src/tools/files.js';
+import { tools as playgrounds } from '../../src/tools/playgrounds.js';
 import { tools as security } from '../../src/tools/security.js';
 import { dicomFile, picture, zipFile } from '../verification/file-samples.mjs';
 
@@ -35,6 +37,17 @@ test('the tools for line ends leave a file alone that is not text, because it wo
   const { stats, table, files, note } = await run('line-ending-converter', { files: [png, text, wide, empty] });
   assert.deepEqual([stats.Files, table.rows.map(([name]) => name), files.map(({ name }) => name), note], [3, ['a.txt', 'w.txt', 'empty.txt'], ['a.txt', 'w.txt', 'empty.txt'], 'photo.png is not a text file and was left out.']);
   assert.equal(Buffer.from(await files[1].blob.arrayBuffer()).toString('utf16le'), '\ufeffa\nb');
+});
+
+test('a picture under the name of a text file is not read as text', async () => {
+  const picture = (name) => named(name, Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex')), refused = (name) => ({ message: `${name} is not a text file.` });
+  for (const id of ['encoding-converter', 'encoding-detector']) {
+    await assert.rejects(run(id, { files: picture('a.txt') }), refused('a.txt'), id);
+    for (const [text, encoding] of [['Gr\u00fc\u00dfe\n', 'latin1'], ['\ufeffa\r\nb', 'utf16le'], ['', 'utf8']]) assert.equal((await run(id, { files: named('b.txt', Buffer.from(text, encoding)) })).text, text.replace('\ufeff', ''), `${id} ${encoding}`);
+  }
+  await assert.rejects(run('sums-verifier', { files: picture('a.sha256'), data: named('b.txt', 'b') }), refused('a.sha256'));
+  await assert.rejects(run('openapi-explorer', { files: picture('a.json') }, playgrounds), refused('a.json'));
+  for (const name of ['a.csv', 'a.tsv', 'a.json', 'a.jsonl']) await assert.rejects(readTable(picture(name)), refused(name));
 });
 
 test('a TAR that is cut off offers the complete files and names the first incomplete one', async () => {

@@ -23,7 +23,10 @@ export function currentZone(zone) {
   if (zoneNames().includes(newName(zone))) return newName(zone);
   try {
     const known = newName(new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone);
-    return zoneNames().includes(known) ? known : zone;
+    if (zoneNames().includes(known)) return known;
+    // Newer browsers give a second name such as US/Pacific back as it is. They still take it for the same zone.
+    const moment = Temporal.Instant.fromEpochMilliseconds(0).toZonedDateTimeISO(zone);
+    return zoneNames().find(name => moment.equals(moment.withTimeZone(name))) ?? zone;
   } catch { return zone; }
 }
 // For `upgrade` of a tool: gives the zones that version 1.1.0 stored in these fields their present names.

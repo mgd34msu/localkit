@@ -1,6 +1,6 @@
 import { icon } from './icons.js';
 import { makeAutosaver } from './autosave.js';
-import { decodeText, encodeText, encodingNote } from './shared/decode.js';
+import { decodeText, encodeText, encodingNote, textBytes } from './shared/decode.js';
 import { findEmails, findLinks, findNumbers } from './shared/extract.js';
 import { readTypes, typeOf } from './shared/file-routing.js';
 import { splitName } from './shared/file-names.js';
@@ -981,7 +981,7 @@ export function mountTextStudio(host) {
   // .mod, .ts and .mts are texts of a program or the films and sounds of other devices, so the content decides.
   const openText = fileOpener(async file => {
     if (file.size && /^(?:audio|video)\//.test(typeOf(file, await readTypes(file)))) throw new Error(`${file.name} holds a film or sound and no text.`);
-    return decodeText(new Uint8Array(await file.arrayBuffer()));
+    return decodeText(await textBytes(file));
   }, say);
   onFiles($('[data-open]'), async ([file]) => {
     const found = await openText(file);

@@ -1,6 +1,5 @@
 // Reads CSV, TSV, JSON and JSONL files as tables whose column types follow the data. No page access.
-import { bytesOf } from '../tools/schema.js';
-import { decodeText, encodingNote } from './decode.js';
+import { decodeText, encodingNote, textBytes } from './decode.js';
 import { evenLineEnds, namedSeparator } from './delimited.js';
 import { decimalMarks, decimalNote, exactNumber, ExactNumber, groupsRead, isBlank, isNested, jsonRecords, readAmounts, readNumber, stringifyJSON, withoutGroups, withPoint } from './numbers.js';
 import { repeatedNote } from './repeated-keys.js';
@@ -139,7 +138,7 @@ export function pointedRows(rows, { header = true } = {}) {
 }
 /** Reads a CSV, TSV, JSON or JSONL file. Returns { columns, count, notes }. */
 export async function readTable(file) {
-  const found = decodeText(await bytesOf(file)), notes = [encodingNote(found)].filter(Boolean).map(note => `${file.name}: ${note}`);
+  const found = decodeText(await textBytes(file)), notes = [encodingNote(found)].filter(Boolean).map(note => `${file.name}: ${note}`);
   if (/\.(?:jsonl?|ndjson)$/i.test(file.name)) {
     let records;
     try { records = jsonRecords(found.text, { byLine: !/\.json$/i.test(file.name) }); } catch (error) { throw new Error(`${file.name} is not valid JSON. ${error.message}`); }

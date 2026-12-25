@@ -557,8 +557,10 @@ export const checks = [
         await page.mouse.down();
         await page.mouse.move(box.x + box.width * 0.85, box.y + 30, { steps: 4 });
         await page.mouse.up();
-        assert.ok(Math.abs(await valueOf(page, 'offset') - 57) < 0.3, await valueOf(page, 'offset'));
-        assert.equal(await valueOf(page, 'view-from'), '30');
+        const offset = Number(await valueOf(page, 'offset'));
+        assert.ok(Math.abs(offset - 57) < 0.3, String(offset));
+        // The window ends with the clip of three seconds, in whole seconds.
+        assert.equal(await valueOf(page, 'view-from'), String(Math.ceil(offset + 3 - 30 - 0.001)));
         // A click into the middle does not take an edge that is far away.
         assert.equal(await valueOf(page, 'trim-end'), '3');
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

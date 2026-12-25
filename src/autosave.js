@@ -12,7 +12,10 @@
 // it is stored like this right away, and as usual a moment later.
 //
 // Safari, and every browser on an iPhone, drops what is handed over while a page closes, and keeps only localStorage. There
-// a change is handed over like this a moment after it was made, so only what is younger than that can be lost.
+// a change is handed over like this a moment after it was made, so only what is younger than that can be lost. Files from
+// disk are not handed over there. They are stored as files at that moment, because Safari reads a file from the database
+// through the entry that it had first, for as long as the page holds it. When the next visit stored such a file once more
+// and deleted '<slot>-leaving', its content could not be read any more until the page was loaded again.
 //
 // Browsers write localStorage to disk some seconds later, so after a crash an older description is back, but deleted files
 // stay deleted. That is why '<slot>-leaving' also gets a copy of the new description before files are deleted. The next
@@ -170,11 +173,11 @@ let writing = { until: 0 };
 const waitForWriting = () => { while (performance.now() < writing.until) { /* no event can arrive now */ } };
 // It needs a connection that is open already.
 let database = null;
-// Some browsers take no Blob there in a private window. Then a file from disk cannot be handed over while the page closes. So
-// it is until the browser has answered.
-let refusesBlobs = true;
+// Whether files from disk can be handed over. Safari cannot do it (see the top), and some browsers take no Blob there in a
+// private window. So it is until the browser has answered.
+let takesFiles = false;
 async function connect() {
-  if (database && !refusesBlobs) return;
+  if (database && (takesFiles || NEEDS_EARLY)) return;
   try {
     if (!database) {
       const opened = await openFiles();
@@ -183,7 +186,7 @@ async function connect() {
       database = opened;
     }
     // Asked again each time, because a refusal can have had a reason that is gone.
-    refusesBlobs = !await takesBlobs(database);
+    takesFiles = !NEEDS_EARLY && await takesBlobs(database);
   } catch { /* this browser has no database */ }
 }
 async function records(action, ...values) {
@@ -469,21 +472,26 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     await deleteUnused(of, used, savedAt);
   };
   const tidyLater = of => { running = running.then(() => tidy(of)).catch(() => {}); };
+  // Stores the missing files, or only those from disk. Returns false when the content of one has changed meanwhile.
+  const storeFiles = async (job, fromDisk) => {
+    const { project: of } = job;
+    for (;;) {
+      if (isTaken(of)) moveAway(job);
+      const missing = job.files.find(entry => !entry.stored && (!fromDisk || entry.how.onDisk));
+      if (!missing) return true;
+      const blob = await missing.how.blob();
+      if (!blob) return false;
+      await cachedFile('put', fileName('autosave', missing.id), blob);
+      missing.stored = true;
+      of.written.set(missing.id, missing);
+      of.names?.add(missing.id);
+    }
+  };
   // Returns false when the job was not stored.
   const store = async job => {
     const { project: of } = job;
     try {
-      for (;;) {
-        if (isTaken(of)) moveAway(job);
-        const missing = job.files.find(entry => !entry.stored);
-        if (!missing) break;
-        const blob = await missing.how.blob();
-        if (!blob) return false;
-        await cachedFile('put', fileName('autosave', missing.id), blob);
-        missing.stored = true;
-        of.written.set(missing.id, missing);
-        of.names?.add(missing.id);
-      }
+      if (!await storeFiles(job)) return false;
       // A page that was hidden meanwhile has stored something newer.
       if (job.savedAt <= of.savedAt) return true;
       const inFile = await writeDescription(of.slot, describe(job), () => job.savedAt <= of.savedAt);
@@ -537,10 +545,11 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     earlyTimer = setTimeout(leaveEarly, EARLY_DELAY, false);
   };
   // Once, and again when there are more files, because it reads every picture.
-  const handOver = () => {
+  const handOver = async () => {
     const files = take()?.files.length ?? -1;
     if (files <= (project.handedOver ?? -1)) return;
     project.handedOver = files;
+    if (NEEDS_EARLY) await storeFromDisk();
     leave(BEGUN_BYTES, BEGUN_BYTES);
   };
 
@@ -566,7 +575,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
         }
       }
       const bytes = missingBytes(job);
-      if (!database || bytes > most || missingBytes(job, 'onDisk') > (refusesBlobs ? 0 : mostOnDisk)) continue;
+      if (!database || bytes > most || missingBytes(job, 'onDisk') > (takesFiles ? mostOnDisk : 0)) continue;
       try {
         writeLeft(of.slot, { ...description, over: of.over, files: missing.map(entry => ({ id: entry.id, ...entry.how.now() })) });
         Object.assign(of, { leftAt: job.savedAt, leftBody: job.body });
@@ -574,8 +583,14 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     }
   };
 
+  const storeFromDisk = async () => {
+    if (!unsaved().some(job => missingBytes(job, 'onDisk'))) return;
+    running = running.then(async () => { for (const job of unsaved()) await storeFiles(job, true); }).catch(() => {});
+    await running;
+  };
   const leaveEarly = async rested => {
     await connect();
+    if (timer !== null) await storeFromDisk();
     if (timer === null) return; // it was stored meanwhile, or is being stored
     if (!rested && unsaved().some(job => missingBytes(job) > BEGUN_BYTES)) { clearTimeout(earlyTimer); earlyTimer = setTimeout(leaveEarly, EARLY_REST, true); }
     else leave(LEAVING_BYTES);
@@ -710,7 +725,7 @@ export function makeAutosaver(key, { host, capture, restore, title = () => 'Proj
     id, studio, host, flush, leave, showEarlier,
     get slot() { return project.slot; },
     get isOpen() { return isOpen; },
-    needsTime: () => unsaved().some(job => missingBytes(job) > LEAVING_BYTES || missingBytes(job, 'onDisk') > LEAVING_FILES || (!database && job.files.some(entry => !entry.stored)) || (refusesBlobs && missingBytes(job, 'onDisk') > 0)),
+    needsTime: () => unsaved().some(job => missingBytes(job) > LEAVING_BYTES || missingBytes(job, 'onDisk') > LEAVING_FILES || (!database && job.files.some(entry => !entry.stored)) || (!takesFiles && missingBytes(job, 'onDisk') > 0)),
     mark() { if (!markOf(project.slot)) setMark(project.slot, id); },
     unmark() { [project, ...jobs.map(job => job.project)].forEach(({ slot }) => clearMark(slot, id)); },
     discard() {

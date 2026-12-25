@@ -633,16 +633,15 @@ tools['empty-folders'] = tool('List the folders in a tree that are empty or hold
 });
 tools['sums-verifier'] = tool('Verify files against a SHA-256 checksum manifest in sha256sum format.', [files('.sha256sum,.sha256sums,.sha256,.txt', false, 'Choose checksum file'), files('', true, 'Choose the files to check', 'data')], async ({ files: chosen, data }, { progress }) => {
   const sumsFile = requireFile(chosen, 'checksum file');
-  const { decodeText } = await import('../shared/decode.js');
-  const { checked, note } = await verifyManifest(decodeText(await bytesOf(sumsFile)).text, folderList(data), progress);
+  const { decodeText, textBytes } = await import('../shared/decode.js');
+  const { checked, note } = await verifyManifest(decodeText(await textBytes(sumsFile)).text, folderList(data), progress);
   const count = status => checked.filter(row => row.status === status).length;
   return { stats: { Verified: count('OK'), Failed: count('Mismatch'), Missing: count('Missing') }, table: { headers: ['File', 'Expected SHA-256', 'Actual', 'Status'], rows: checked.map(row => [row.name, row.hash, row.actual || '—', row.status]) }, note };
 });
 tools['encoding-detector'] = tool('Find out whether a text file is UTF-8, UTF-16 or an older encoding, and whether it has a BOM.', [files('', false, 'Choose a text file')], async ({ files: chosen }) => {
   const file = requireFile(chosen, 'text file');
-  const bytes = await bytesOf(file);
-  const { decodeText, encodingNote, isUtf8 } = await import('../shared/decode.js');
-  const found = decodeText(bytes);
+  const { decodeText, encodingNote, isUtf8, textBytes } = await import('../shared/decode.js');
+  const bytes = await textBytes(file), found = decodeText(bytes);
   return { stats: { Encoding: found.certain ? found.label : found.label + ' (likely)', 'Byte order mark': found.bom ? found.label : 'None', 'Valid UTF-8': isUtf8(bytes) ? 'Yes' : 'No', Bytes: bytes.length }, text: found.text.slice(0, 400).toWellFormed(), note: encodingNote(found) };
 });
 // Other line ends would damage a picture or an archive. Text of any encoding is text, and so is an empty file.
@@ -774,9 +773,8 @@ tools['binary-diff'] = tool('Show the differing byte ranges between two files.',
 });
 tools['encoding-converter'] = tool('Convert a text file from UTF-16, Windows-1252 or another old encoding to UTF-8.', [single], async ({ files }) => {
   const file = requireFile(files, 'text file');
-  const bytes = await bytesOf(file);
-  const { decodeText, encodingNote } = await import('../shared/decode.js');
-  const found = decodeText(bytes);
+  const { decodeText, encodingNote, textBytes } = await import('../shared/decode.js');
+  const bytes = await textBytes(file), found = decodeText(bytes);
   const label = found.label.replace(/^(UTF-\d+) /, '$1');
   const detected = found.encoding === 'windows-1252' ? label + ' (fallback)' : found.bom ? label + ' with BOM' : label === 'UTF-8' ? label : label + ' without BOM' + (found.certain ? '' : ' (likely)');
   return { stats: { Detected: detected, 'Input bytes': bytes.length, 'Characters': [...found.text].length }, text: found.text, files: [download(basename(file.name) + '.utf8.txt', found.text, 'text/plain')], note: encodingNote(found) };

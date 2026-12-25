@@ -1,6 +1,7 @@
 // Pictures for the PDFs LocalKit writes. PDF files take PNG and JPEG, so every other picture the browser can show is
 // redrawn as PNG, and photos that carry a rotation tag are turned upright.
 import { drawSmooth, imageBlob } from './canvas.js';
+import { contentTypes } from './file-routing.js';
 import { rememberNote } from './removed-notes.js';
 
 export function pictureKind(bytes) {
@@ -157,10 +158,12 @@ export async function pictureForPDF(blob, name, { keepProfile = false, room } = 
   const unreadable = () => { throw new Error(`${name || 'The picture'} could not be read. Choose a PNG, JPEG, WebP, GIF, BMP or SVG picture.`); };
   const state = kind === 'image/png' ? await pngState(bytes) : kind && jpegOrientation(bytes) === 1 && jpegEnds(bytes) ? 'whole' : '';
   if (state === 'cut off' || state === 'damaged') unreadable();
-  const vector = !kind && (/svg/i.test(blob.type) || /^[^<]*<(?:\?xml|svg|!--|!doctype svg)/i.test(new TextDecoder().decode(bytes.subarray(0, 300))));
+  // The browser takes the type from the name, which can be wrong. A drawing is text, and any other picture is not.
+  const named = /svg/i.test(blob.type), others = kind ? [kind] : contentTypes(bytes.subarray(0, 2048)), isText = !others.length || others.includes('txt');
+  const vector = isText && (named || /^[^<]*<(?:\?xml|svg|!--|!doctype svg)/i.test(new TextDecoder().decode(bytes.subarray(0, 300))));
   // Browsers read a picture of this kind as UTF-8, whatever encoding it names.
   const { svgText, withViewBox } = vector ? await import('./svg.js') : {}, markup = vector && await svgText(blob);
-  let url = URL.createObjectURL(vector ? new Blob([markup], { type: 'image/svg+xml' }) : blob);
+  let url = URL.createObjectURL(vector ? new Blob([markup], { type: 'image/svg+xml' }) : named ? new Blob([bytes], { type: kind }) : blob);
   try {
     const isCut = kind === 'image/jpeg' && !jpegEnds(bytes);
     // Safari draws what is there of a cut-off JPEG, but decode() refuses the file.

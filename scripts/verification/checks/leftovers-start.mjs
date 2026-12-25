@@ -32,6 +32,7 @@ const paste = (page, selector, files, text = '') => page.evaluate(([target, list
 // makes 'folder', the first look into a file or 'file', its whole content, wait until window.release().
 const folders = (rules) => `${store({ preferences: { watchRules: rules } })}
   window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle(window.nextFolder || 'inbox', { create: true });
+  if (window.FileSystemHandle) FileSystemHandle.prototype.queryPermission ||= async () => 'granted'; // only Chromium has it
   { const { setInterval } = window; window.setInterval = (act, every, ...rest) => setInterval(act, every === 4000 ? 250 : every, ...rest); }
   window.said = [];
   addEventListener('DOMContentLoaded', () => new MutationObserver(() => {
@@ -44,15 +45,21 @@ const folders = (rules) => `${store({ preferences: { watchRules: rules } })}
     window.release = () => { held = ''; go(); };
     const wait = (kind) => { if (kind !== held) return Promise.resolve(); window.waits++; return open; };
     const { values } = FileSystemDirectoryHandle.prototype, { arrayBuffer } = Blob.prototype;
-    FileSystemDirectoryHandle.prototype.values = async function* () { await wait('folder'); yield* values.call(this); };
+    // While files are written, the folder is not read, so that they come in one batch also on a slow computer.
+    window.reading = 0;
+    FileSystemDirectoryHandle.prototype.values = async function* () { await wait('folder'); await window.writing; window.reading++; try { yield* values.call(this); } finally { window.reading--; } };
     Blob.prototype.arrayBuffer = async function () { await wait(this.size > 2048 ? 'file' : 'start'); return arrayBuffer.call(this); }; }`;
 const write = (page, files, folder = 'inbox') => page.evaluate(async ([name, entries]) => {
   const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(name, { create: true });
+  let written;
+  window.writing = new Promise((done) => { written = done; });
+  while (window.reading) await new Promise((done) => setTimeout(done, 5));
   for (const [title, data] of entries) {
     const writable = await (await directory.getFileHandle(title, { create: true })).createWritable();
     await writable.write(Uint8Array.from(atob(data), (char) => char.charCodeAt(0)));
     await writable.close();
   }
+  written();
 }, [folder, Object.entries(files).map(([name, content]) => [name, Buffer.from(content).toString('base64')])]);
 const said = (page) => page.evaluate(() => window.said);
 const status = async (page) => (await page.locator('.watch-section', { hasText: 'Watch folder' }).innerText()).match(/Status: (.*?)(?:\. |$)/)[1];

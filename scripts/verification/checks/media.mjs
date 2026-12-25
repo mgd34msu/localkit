@@ -1155,7 +1155,8 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
           return sound;
         };
       };
-      for (const [from, options] of [[two], [six], [two, { init: safari }]]) {
+      // WebKit itself needs no stand-in.
+      for (const [from, options] of [[two], [six], ...process.env.ENGINE === 'webkit' ? [] : [[two, { init: safari }]]]) {
         const { files: [archive], error } = await run(open, 'silence-splitter', { files: from, threshold: -120 }, options), saved = path(`exact-${++count}.zip`), part = path(`exact-${count}.wav`);
         assert.equal(error, undefined);
         writeFileSync(saved, archive.bytes);

@@ -1223,11 +1223,13 @@ export const checks = [
         const at = [...document.querySelectorAll('#main :is(h1, h2, h3, label, p)')].find((node) => node.getBoundingClientRect().height && node.getBoundingClientRect().top > 120);
         return [Math.round(scrollY), at.textContent.trim().slice(0, 40), Math.round(at.getBoundingClientRect().top)];
       });
+      // Nobody leaves the page before it is drawn at the new place. WebKit reports the scrolling only then.
+      const scroll = (top) => page.evaluate((top) => new Promise((done) => { scrollTo(0, top); requestAnimationFrame(() => requestAnimationFrame(done)); }), top);
       for (const [hash, tops] of [['#/settings', [600, 1500]], ['#/', [600]], ['#/admin', [60]]]) for (const top of tops) {
         late = 0;
         await go(hash);
         await calm();
-        await page.evaluate((top) => scrollTo(0, top), top);
+        await scroll(top);
         await until(() => page.evaluate(() => scrollY), (now) => now > 0, 'the page does not scroll');
         const before = await seen();
         for (const reload of [false, true, true]) {
@@ -1245,7 +1247,7 @@ export const checks = [
       late = 0;
       await go('#/settings');
       await calm();
-      await page.evaluate(() => scrollTo(0, 1500));
+      await scroll(1500);
       await until(() => page.evaluate(() => scrollY), (now) => now === 1500, 'the page does not scroll');
       await go('#/tool/word-counter');
       await page.reload();
@@ -1316,6 +1318,7 @@ export const checks = [
       // content of a file until window.release().
       const init = `{ const { setInterval } = window, { arrayBuffer } = Blob.prototype;
         window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('inbox', { create: true });
+        if (window.FileSystemHandle) FileSystemHandle.prototype.queryPermission ||= async () => 'granted'; // only Chromium has it
         window.setInterval = (act, every, ...rest) => setInterval(act, every === 4000 ? 250 : every, ...rest);
         let open = Promise.resolve(), go;
         window.hold = () => { window.waits = 0; open = new Promise((done) => { go = done; }); };

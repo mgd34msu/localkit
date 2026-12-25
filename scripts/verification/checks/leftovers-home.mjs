@@ -227,7 +227,8 @@ export const checks = [
         ['its start page', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><p>Hello' }), /does not report/],
         ['no connection', (route) => route.abort(), /^Could not reach the server/],
       ]) {
-        const session = await open();
+        // Without a service worker, because Playwright cannot answer its requests in WebKit.
+        const session = await open({ plainHttp: true });
         await session.context.route('**/api/stats', answer);
         const page = await visit(session, '#/admin');
         const texts = () => page.locator('[data-admin-status], [data-admin-paths], [data-admin-profile]').allInnerTexts();

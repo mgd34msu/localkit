@@ -84,8 +84,10 @@ const dropOn = (page, selector, name, base64) => page.evaluate(([target, title, 
 }, [selector, name, Buffer.from(base64).toString('base64')]);
 
 // Folders of the browser's private file storage stand in for folders on disk. window.nextFolder is the one to pick.
+// Firefox and WebKit do not say for them whether they may be read.
 const folders = () => {
   window.asked = 0;
+  if (window.FileSystemHandle) FileSystemHandle.prototype.queryPermission ||= async () => 'granted';
   window.showDirectoryPicker = async () => { window.asked++; return (await navigator.storage.getDirectory()).getDirectoryHandle(window.nextFolder || 'inbox', { create: true }); };
 };
 const writeFiles = (page, folder, files) => page.evaluate(async ([name, entries]) => {
