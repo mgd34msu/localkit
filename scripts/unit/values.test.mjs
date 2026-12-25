@@ -87,7 +87,7 @@ test('Markdown links are those that a reader sees', () => {
     ['<ann@x.org> www.a.com https://b.com/x.', ['ann@x.org', 'mailto:ann@x.org'], ['www.a.com', 'http://www.a.com'], ['https://b.com/x', 'https://b.com/x']],
     ['~~~\n[a](b)\n~~~\n\n    [c](d)\n\n``[e`](f)`` \\[g](h) [i\\]](j)', ['i]', 'j']], ['- item\n\n      [code](no)\n\n  [li](yes)\n> [q](r)', ['li', 'yes'], ['q', 'r']], ['| a |\n|---|\n| [x](y) |\n| `[n](o)` |', ['x', 'y']],
     ['<p align="center"><a href="https://x.com?a=1&amp;b=2"><img src="b.svg" alt="Build"></a> <a name="t"></a>[no](md)</p>\n\n[yes](md)', ['Build', 'https://x.com?a=1&b=2'], ['yes', 'md']], ["one <a class=k href='q'>two *three*</a> [b](c)", ['two three', 'q'], ['b', 'c']], ['<!-- <a href="x">n</a> -->\n\n<script>"<a href=x>n</a>"</script>'],
-    ['---\nurl: https://no.com\n---\n[a](b)', ['a', 'b']], ['---\n\n[a](b)\n\n---', ['a', 'b']], ['![i](p.png) [![one](1.png) and ![two](2.png)](n)', ['one and two', 'n']], ['nothing (here) [at] all'],
+    ['---\n\n[a](b)\n\n---', ['a', 'b']], ['![i](p.png) [![one](1.png) and ![two](2.png)](n)', ['one and two', 'n']], ['nothing (here) [at] all'],
     // The Markdown package calls itself for each of these.
     ['> '.repeat(20000) + '[a](b)', ['a', 'b']], ['1. '.repeat(20000) + '[a](b)', ['a', 'b']], ['- '.repeat(20000) + '[a](b)', ['a', 'b']],
   ]);
@@ -266,19 +266,19 @@ test('accounts of Windows in brackets and behind the names of log fields keep th
   compare(mails, keys.map((key) => [`${key}"CORP\\nina@corp.com", "CORP\\rob@corp.com"`, 'nina@corp.com', 'rob@corp.com']));
   compare(mails, [
     ['locked ("CORP\\nina@corp.com")', 'nina@corp.com'], ['locked ("CORP\\nina@corp.com"); try again', 'nina@corp.com'], ['locked (domain "CORP\\nina@corp.com")', 'nina@corp.com'], ['users (admin, "CORP\\nina@corp.com", "CORP\\tim@corp.com") left', 'nina@corp.com', 'tim@corp.com'],
+    ['security alert ("CORP\\nina@corp.com")', 'nina@corp.com'], ['status = locked ("CORP\\nina@corp.com")', 'nina@corp.com'], ['user = nina ("Corp\\nina@corp.com")', 'nina@corp.com'], ['He was at example.com ("CORP\\nina@corp.com")', 'nina@corp.com'],
     // Strings of programs
-    ...['printf ("NAME\\nbob@x.com");', 'print ("NAME\\nbob@x.com")', 'my_log ("NAME\\nbob@x.com")', 'addLine ("NAME\\nbob@x.com")', 'foo ("NAME\\nbob@x.com");', 'foo (a, "NAME\\nbob@x.com");', 'x = ("NAME\\nbob@x.com")', 'if ("NAME\\nbob@x.com" in s)', 'foo("NAME\\nbob@x.com")',
+    ...['println ("Hi\\nbob@x.com")', 'fmt.Println ("Hi\\nbob@x.com")', 'alert ("Hi\\nbob@x.com")', 'a = 1; send ("Hi\\nbob@x.com")', 'logger.error ("Hi\\nbob@x.com")', 'result = foo ("Hi\\nbob@x.com")', 'printf ("NAME\\nbob@x.com");', 'print ("NAME\\nbob@x.com")', 'my_log ("NAME\\nbob@x.com")', 'addLine ("NAME\\nbob@x.com")', 'foo ("NAME\\nbob@x.com");', 'foo (a, "NAME\\nbob@x.com");', 'x = ("NAME\\nbob@x.com")', 'if ("NAME\\nbob@x.com" in s)', 'foo("NAME\\nbob@x.com")',
       'message="NAME\\nbob@x.com"', 'remember: "NAME\\nbob@x.com"', 'refactor: "NAME\\nbob@x.com"', '{"user":"NAME\\nbob@x.com"}'].map((text) => [text, 'bob@x.com']),
   ]);
   assert.equal(redact('src_user="CORP\\tim@corp.com" locked ("CORP\\nina@corp.com")'), 'src_user="CORP\\[email]" locked ("CORP\\[email]")');
 });
 
 test('the settings at the start of a Markdown text are recognized by a key', async () => {
-  const texts = ['---\nSee https://x.example and [y](https://y.example)\n---\n[a](b)', '---\n# comment\nurl: https://no.com\n---\n[a](b)', '---\nüberschrift: https://no.com\n---\n[a](b)', '---\nRead #5 at https://x.example\n---\n[a](b)', '---\nhomepage : https://no.com\n---\n[a](b)', '\ufeff---\r\n"a b": https://no.com\r\n...\r\n[a](b)', '---\n\nurl: https://x.example\n---\n[a](b)'];
-  // The text behind the settings as Markdown Preview reads it
-  const wanted = async (text) => markdownLinks((await splitFrontmatter(text))[1], true);
-  for (const text of texts) assert.deepEqual(markdownLinks(text), await wanted(text), text);
-  const urls = async (text) => (await wanted(text)).map(({ url }) => url);
+  const texts = ['---\nurl: https://no.com\n---\n[a](b)', '---\nSee https://x.example and [y](https://y.example)\n---\n[a](b)', '---\n# comment\nurl: https://no.com\n---\n[a](b)', '---\nüberschrift: https://no.com\n---\n[a](b)', '---\nRead #5 at https://x.example\n---\n[a](b)', '---\nhomepage : https://no.com\n---\n[a](b)', '\ufeff---\r\n"a b": https://no.com\r\n...\r\n[a](b)', '---\n\nurl: https://x.example\n---\n[a](b)'];
+  // As the tool reads it: splitFrontmatter() takes the settings away.
+  const urls = async (text) => markdownLinks((await splitFrontmatter(text))[1]).map(({ url }) => url);
+  assert.deepEqual(await Promise.all(texts.map(urls)), [['b'], ['https://x.example', 'https://y.example', 'b'], ['b'], ['b'], ['https://x.example', 'b'], ['b'], ['b'], ['https://x.example', 'b']]);
   assert.deepEqual(await urls('---\nNote: we meet on Friday,\nsee [agenda](https://a.example/).\nBring a pen.\n---\n[b](c)'), ['https://a.example/', 'c']);
   assert.deepEqual(await urls('---\n{"url":"https://no.com"}\n---\n[a](b)'), ['b']);
 });
@@ -316,17 +316,23 @@ test('times as they are written in other languages are read behind a date', () =
     ['14:00:00 120', ' von 14 bis 16 Uhr', ' 14–16 Uhr', ' von 14 Uhr bis 16 Uhr', ' kl. 14.00–16.00', ' de 14h à 16h', ' das 14h às 16h', ' dalle 14 alle 16', ' dalle ore 14.00 alle ore 16.00', ' van 14.00 tot 16.00 uur', ' de 14 a 16 h'],
     ['08:00:00', ' 8h', ' à 8 h', ' 08 h'], ['22:00:00 480', ' von 22 Uhr bis 6 Uhr'], ['2026-05-05T12:30:00.000Z', ' um 14.30 Uhr UTC+2', ' à 14h30 +02:00'],
     // Amounts, lengths of time and other numbers
-    ['', ' um 14 Teilnehmer', ' um 14.30 €', ' um 14.30 Euro teurer', ' alle 14 Tage', ' 14 Personen', ' 14.30', ' um 25 Uhr', ' um 24.30 Uhr', ', 3 h de travail', ' at 2.30 pm', ' à 14h75'],
+    ['20:00:00', ' um 8 Uhr abends', ' à 8 heures du soir', ' 8 heures du soir', ' a las 8 de la tarde', ' alle 8 di sera', " om 8 uur 's avonds", ' o godz. 8 wieczorem', ' um 20 Uhr abends'], ['15:00:00', " à 3 heures de l'après-midi", ' um 3 Uhr nachmittags', ' alle 15.00 di pomeriggio'],
+    ['20:00:00 120', ' von 8 bis 10 Uhr abends'], ['10:00:00 240', ' von 10 bis 2 Uhr nachmittags'], ['08:00:00', ' um 8 Uhr morgens', ' um 08 Uhr, abends Kino'], ['02:00:00', ' um 2 Uhr nachts'],
+    // The next date, a price, a share and a number of people are no part of the time.
+    ['14:00:00', ' 14 Uhr - 06.01. 12 Uhr', ' um 14 Uhr 15. Februar', ' kl. 14 til 7. januar', ' 14 Uhr 20-30 Personen'], ['14:15:00', ' um 14 Uhr 15. Danach Essen', ' 14 Uhr 15, 3 Personen'], ['14:20:00 100', ' 14 Uhr 20 - 16 Uhr', ' 14 Uhr 20-16 Uhr'], ['14:30:00 100', ' von 14.30 Uhr bis 16.10. Danach Essen'],
+    ['', ' at 12.50 per share', ' at 4.25 percent', ' um 3.20 Prozent', ' um 3.20 Punkte', ' um 14 Teilnehmer', ' um 14.30 €', ' um 14.30 Euro teurer', ' alle 14 Tage', ' 14 Personen', ' 14.30', ' um 25 Uhr', ' um 24.30 Uhr', ', 3 h de travail', ' at 2.30 pm', ' à 14h75'],
   ]) for (const time of times) assert.equal(read(time), wanted, time);
   // Lengths of work in a list
   for (const text of ['2026-01-05 8 h', '2026-01-05 7.50 h', '5 Jan 2026 8h']) assert.equal(readDates(text).dates[0].time, null, text);
-  assert.equal(readDates('5. Januar 2026 um 24 Uhr').dates[0].day, '2026-01-06');
+  for (const time of ['24 Uhr', '12 Uhr nachts']) assert.equal(readDates(`5. Januar 2026 um ${time}`).dates[0].day, '2026-01-06');
+  assert.deepEqual(datesToEvents('5. januar 2026 kl. 14 til 7. januar 2026 kl. 12, 5. Januar 2026 um 14 Uhr 15. Februar 2026 um 9 Uhr').events.map(({ start }) => start).sort(), ['2026-01-05T14:00:00', '2026-01-05T14:00:00', '2026-01-07T12:00:00', '2026-02-15T09:00:00']);
   assert.ok(readDates('5. Januar 2026 um 14:30 Uhr MEZ').unzoned);
   assert.deepEqual(datesToEvents('2026-12-31 Treffen am 5. Januar 2026 um 14.30 Uhr, 6 janvier 2026 à 14h30, 7. Januar 2026 um 14 Uhr').events.map(({ start }) => start), ['2026-01-05T14:30:00', '2026-01-06T14:30:00', '2026-01-07T14:00:00', '2026-12-31T09:00:00']);
 });
 
 test('names in program code behind the number of a line or a word are no IP addresses', () => {
   compare(addresses, [
+    ['ab:cd::ef fd:ab::cd 1:2:3:4::AbC 2001::Ab [Dead::Beef]:80', 'ab:cd::ef', 'fd:ab::cd', '1:2:3:4::AbC', '2001::Ab', 'Dead::Beef'], ['[Dead::Beef] AB:CD::EF'],
     ['grep a.rb:12:DB::add(x)'], ['at 5:DB::add'], ['Bad:DB::add'], ['x.c:7:3:add::f(1)'], ['main.c:2001:db::add x'], ['at 2001:db::add(x)'], ['add:db::add'], ['[Bad:DB::add] [12:DB::add]'],
     ['2001:db::add 2001:DB::ADD', '2001:db::add', '2001:DB::ADD'], ['12:ab::cd/64 ::ab:cd ab::cd:ef abcd:ef::ab', '12:ab::cd', '::ab:cd', 'ab::cd:ef', 'abcd:ef::ab'], ['64:ff9b::1 100::1 ::ffff:1.2.3.4 2001:10::ab', '64:ff9b::1', '100::1', '::ffff:1.2.3.4', '2001:10::ab'],
   ]);

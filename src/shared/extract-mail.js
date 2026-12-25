@@ -2,6 +2,7 @@
 // Each finder returns [{ index, text }] in order, markdownLinks() [{ label, url }]. text is the piece of the source, except in findLinks(), and address the
 // mail address with \u00fc read as ü. They run in one pass, so a log of several MB stays fast. No page access.
 import { Marked } from 'marked';
+import { dumpStops } from './dump-rows.js';
 import { IPV4_ONLY } from './extract-values.js';
 import { UNSPACED } from './words.js';
 
@@ -86,14 +87,20 @@ const beforeDouble = /(?:[([{=+?|&]|=>|<<|["'\]]\s*:|(?:^|[\n{,])[ \t-]*[\w.-]+:
 // is one of the language, a function that writes text or a name such as my_log, or the line goes on as code.
 const spacedBracket = /([^\s([{]*[\p{L}\p{N}"'”)\].,;:])[ \t]+\((?:[^()[\]{}]*,)?$/u;
 const codeWord = /^(?:[fsv]?n?printf?|echo|puts|write|writeln|log|die|exit|raise|throw|return|yield|await|if|elif|else|while|for|foreach|switch|case|when|match|until|unless|in|is|and|or|not|typeof|new|assert|defined?)$|[\p{L}\p{N}]_|_[\p{L}\p{N}]|\p{Ll}\p{Lu}/u;
+// At the start of a statement, as in alert ("Hi\nbob@x.com") and fmt.Println (...), these are functions as well. In a "security alert (...)" they are not. Behind
+// result = foo (...) stands the text of a program unless it begins with the name of a network, CORP\nina@corp.com.
+const textFunction = /^(?:[\w$.]+\.)?(?:e?print(?:ln|line)?|alert|confirm|prompt|send|msg|msgbox|toast|warn|debug|trace|fatal|panic|writeline|display|error|info)$/i, statementStart = /(?:^|[\n;{}(,&|!]|=>?)[ \t]*$/, network = /^"[A-Z\d-]{2,15}\\/;
 const codeBehind = /^"(?:[^"\\\n]|\\.){0,2000}"[ \t]*(?:[+%]|(?:,[^\n]{0,500})?\)[ \t]*(?:;[ \t]*(?:\r?\n|$)|[{+]|\.\w))/;
 // In ("CORP\nina@corp.com") logged in, the bracket is the first sign of its line, and what follows it tells. Alone in its line it goes on from the line
 // above where that ends with a sign such as =.
 const firstBracket = /(?:^|\n)[ \t]*\((?:[^()[\]{}\n]*,)?$/, openEnd = /[=+,([{&|?\\]\s*$/;
 const behindBracket = /^"(?:[^"\\\n]|\\.){0,2000}"(?:,[^()\n]{0,500})?\)(?:[ \t]+(?!(?:if|else)\b)[^\s+%{}=|&?*.;,)#/]|;[ \t]+\p{L}|([.:!?]?)(?=\s|$))/u;
 function inSentence(before, text, at) {
-  const rest = text.slice(at, at + 2600), [, word] = spacedBracket.exec(before) ?? [];
-  if (word !== undefined) return !codeWord.test(word) && !codeBehind.test(rest);
+  const rest = text.slice(at, at + 2600), spaced = spacedBracket.exec(before), word = spaced?.[1];
+  if (word !== undefined) {
+    const front = before.slice(0, spaced.index), isCode = codeWord.test(word) || textFunction.test(word) && statementStart.test(front) || /[\w$\])][ \t]*[:+]?=[ \t]*$/.test(front) && !accountKey.test(front.trimEnd()) && !network.test(rest);
+    return !isCode && !codeBehind.test(rest);
+  }
   const first = firstBracket.exec(before), behind = first && !/\n[ \t]*$/.test(text.slice(Math.max(0, at - 80), at)) && behindBracket.exec(rest);
   return Boolean(behind) && (behind[1] === undefined || !openEnd.test(before.slice(0, first.index)));
 }
@@ -298,8 +305,9 @@ function isHandle(text, at) {
   domainAt.lastIndex = at + whole.length;
   return addressDomain(domainAt.exec(text)?.[0] ?? '').includes('.');
 }
-export function findEmails(source) {
-  const found = [];
+export function findEmails(written) {
+  // In the characters behind a row of a dump, |N@D.q...|, a full stop stands for a byte that is no character.
+  const stops = new Set(dumpStops(written)), source = stops.size ? written.replace(/\./g, (stop, index) => stops.has(index) ? '\0' : stop) : written, found = [];
   let last = 0, quotes;
   // known: what isCodeString() has found, by the place of the quotation mark
   const quoted = Object.assign((at) => (quotes ??= quoteReader(source))(at), { known: new Map() });
@@ -393,8 +401,8 @@ export function findLinks(source) {
 
 // The text and address of every link that Markdown Preview shows, read by the same package: [text](address), [text][name], <address>, addresses in the
 // text and <a href>. Nothing from code. The text is what a reader sees, without its marks. Images are left out, and one inside a link stands for its
-// description. In order, as [{ label, url }]. withoutBlock says that the caller has taken the settings at the start away with splitFrontmatter().
-export function markdownLinks(source, withoutBlock = false) {
+// description. In order, as [{ label, url }]. Settings at the start of the text have to be taken away before, with splitFrontmatter() in frontmatter.js.
+export function markdownLinks(source) {
   const links = [];
   let anchor = null;
   const add = (label, url) => { const target = withSigns(url).trim(); if (target) links.push({ label: label.replace(/\s+/g, ' ').trim(), url: target }); };
@@ -414,7 +422,7 @@ export function markdownLinks(source, withoutBlock = false) {
       else for (const list of [token.tokens, token.items, ...token.type === 'table' ? [token.header, ...token.rows].map(row => row.flatMap(cell => cell.tokens)) : []]) if (list) visit(list);
     }
   };
-  visit(new Marked().lexer((withoutBlock ? source.replace(/^\uFEFF/, '') : withoutSettings(source)).replace(deepNesting, '$1')));
+  visit(new Marked().lexer(source.replace(/^\uFEFF/, '').replace(deepNesting, '$1')));
   if (anchor?.url) add(anchor.label, anchor.url);
   return links;
 }
@@ -429,9 +437,6 @@ const shownText = tokens => tokens.map(token => {
 // The same for a tag or a text in HTML. Tags such as <b> leave no space between two words.
 const ownLine = /^(?:address|article|aside|blockquote|br|dd|details|div|dl|dt|figcaption|figure|footer|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|summary|table|td|th|tr|ul)$/i;
 const shownPart = (part, name, attributes) => !name ? /^<[a-z!]/i.test(part) ? '' : withSigns(part) : /^img$/i.test(name) ? withSigns(attribute(attributes, 'alt')) : ownLine.test(name) ? ' ' : '';
-// Settings between two lines of --- at the start are no part of the page: the first line that is no comment is a key. splitFrontmatter() in frontmatter.js
-// reads them as Markdown Preview does, but not at once, so a caller that can wait uses that.
-const withoutSettings = source => source.replace(/^\uFEFF/, '').replace(/^---[ \t]*\r?\n(?:[ \t]*#[^\n]*\n)*(?:[\p{L}\p{N}_][\p{L}\p{N}_./-]*|"[^"\n]*"|'[^'\n]*')[ \t]*:(?=\s)[^]*?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u, '');
 // The package calls itself for every list or quote inside another, so more than 100 on one line are left out. What they hold stays.
 const deepNesting = /^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))){100})(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))+/gm;
 // Comments, scripts and styles as a whole, then tags, then text

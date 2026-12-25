@@ -111,7 +111,7 @@ const transforms = {
   'markdown-link-extractor': ['Collect link text and destinations from Markdown.', async value => {
     await needExtract();
     const [, body] = await splitFrontmatter(value);
-    return withSettingsNote(value, markdownLinks(body, true).map(({ label, url }) => `${label}\t${url}`).join('\n') || nothingFound('Links'));
+    return withSettingsNote(value, markdownLinks(body).map(({ label, url }) => `${label}\t${url}`).join('\n') || nothingFound('Links'));
   }, 'Links'],
 };
 // What a tool that looks for something shows when there is none of it. `plural` names it, as in "Email addresses". The

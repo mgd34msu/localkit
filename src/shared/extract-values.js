@@ -84,9 +84,12 @@ function isName(text, start, address, zone) {
   // A group such as db8 or fe80 belongs to an address.
   if (zone.length > 2 || address.includes('.') || !address.includes('::') || groups.some((group) => /\d/.test(group) && /[a-f]/i.test(group)) || !/[a-f]/i.test(address)) return false;
   if (/^\/(?:[89]|[1-9]\d|1[01]\d|12[0-8])(?![\w/])/.test(text.slice(end, end + 6))) return false;
-  // Nobody writes an address with small and capital letters.
+  // [2001::Ab]:80 has the port of an address, and in 1:2:3:4::Ab a number stands in front of the two colons, where a program has a name.
+  const isBracketed = text[end] === ']' && /(?:^|[^\w[#])\[$/.test(text.slice(Math.max(0, start - 2), start));
+  if (isBracketed && /^\]:\d/.test(text.slice(end, end + 3)) || /\d::/.test(address)) return false;
+  // Nobody writes another address with small and capital letters.
   if (/[a-f]/.test(address) && /[A-F]/.test(address)) return true;
-  if (/\d/.test(name) || name.split(':').length > (/^[a-f]{1,3}:[a-f]/i.test(name) ? 4 : 3) || text[end] === ']' && /(?:^|[^\w[#])\[$/.test(text.slice(Math.max(0, start - 2), start))) return false;
+  if (/\d/.test(name) || name.split(':').length > (/^(?:[a-f]{3}|[A-F]{1,3}):[a-f]/i.test(name) && !/^[a-f]{1,2}:/.test(name) ? 4 : 3) || isBracketed) return false;
   // 2001:db::add can be an address, unless the name of a file stands in front of it or a call follows.
   return !/^[23]\d{3}:/.test(numbers) || text[end] === '(' || /\.\w{1,5}:$/.test(text.slice(Math.max(0, start - 8), start));
 }
@@ -302,9 +305,16 @@ const timeBehind = new RegExp(`^,?${SPACE}(?:(?:at|from|um|ab|von|kl\\.?|om|à|�
 // "von 14 bis 16 Uhr". A number alone is a time only behind a word for the clock, and one with a full stop also behind "um" and the like.
 const CLOCK_WORD = '(?:(?:um|gegen|à|a|às|alle|dalle|o|od|do)\\s)?(?:klokken|klockan|klo|kl\\.?|ore|godz\\.?|godzin[aey])', AT_WORD = 'at|um|om|à|a las|às|alle|o';
 const timeWord = new RegExp(`^,?${SPACE}(?:(${CLOCK_WORD})${SPACE}?|(${AT_WORD})${SPACE}|(ab|gegen|ca\\.?|von|vom|van|vanaf|fra|från|de las|desde las|a partir de las|das|de|dès|dalle|od|as|kell)${SPACE})?`, 'iu');
-const localTime = new RegExp(`^(?:([01]?\\d|2[0-4])(?:${SPACE}?(h(?:eures?|oras?)?)${SPACE}?([0-5]\\d)(?:${SPACE}?min)?|(u)([0-5]\\d)|([.:])([0-5]\\d)(?:[.:]([0-5]\\d))?)?)(?:${SPACE}?(?:(uhr|uur)(?:${SPACE}([0-5]\\d)(?!${SPACE}?[\\p{L}%€$]))?|(h(?:eures?|oras?)?|u)))?(?![\\p{L}\\p{N}]|[.:,]\\d)`, 'iu');
+const localTime = new RegExp(`^(?:([01]?\\d|2[0-4])(?:${SPACE}?(h(?:eures?|oras?)?)${SPACE}?([0-5]\\d)(?:${SPACE}?min)?|(u)([0-5]\\d)|([.:])([0-5]\\d)(?:[.:]([0-5]\\d))?)?)(?:${SPACE}?(?:(uhr|uur)(?:${SPACE}([0-5]\\d)(?!${SPACE}?[\\p{L}%€$]|${SPACE}?[-\\u2010-\\u2015]${SPACE}?\\d{1,3}(?!\\d|${SPACE}?(?:uhr|uur|h)|[.:]\\d)))?|(h(?:eures?|oras?)?|u)))?(?![\\p{L}\\p{N}]|[.:,]\\d)`, 'iu');
 const timeJoin = new RegExp(`^(?:${SPACE}?[-\\u2010-\\u2015\\u2212]${SPACE}?|${SPACE}(?:bis|tot|til|till|to|until|à|a|as|às|até|até as|até às|a las|hasta las|al|alle|do)${SPACE})(?:(?:um|${CLOCK_WORD})${SPACE})?`, 'iu');
-const noTimeBehind = new RegExp(`^${SPACE}?(?:[€$£%]|(?:eur|euros?|usd|chf|kr|zł|mio|[ap]\\.?m)(?!\\p{L}))`, 'iu');
+// Prices, shares and points: "at 12.50 per share", "um 3.20 Prozent". In Italian "alle 14.30 per la riunione" is a time.
+const noTimeBehind = new RegExp(`^${SPACE}?(?:[€$£¥%‰]|(?:eur|euros?|usd|chf|gbp|kr|zł|mio|mrd|dollars?|pounds?|cents?|pence|(?:per|pro|a|each)${SPACE}(?:share|unit|piece|item|person|head|hour|litre|liter|kilo|kg|stück|aktie|liter)|per${SPACE}?cent|percent(?:age)?|pct|prozent|procent|prosent|pour${SPACE}cent|por${SPACE}cien?to|percento|per${SPACE}cento|(?:prozent)?punkte?n?|points?|pts|punten|poeng|puntos?|punti|pontos?|[ap]\\.?m)(?!\\p{L}))`, 'iu');
+// "7. januar", "15. Februar" and "06.01. 12 Uhr" go on as a date, "bis 16.30. Danach" is the end of a sentence. "Sie" and "des" are German words too.
+const MONTH_NAMES = [...LOCAL_NAMES.flat(), 'january', 'february', 'march', 'june', 'july', 'october', 'december'].filter(name => !/^(?:sie|des|mar|set|out|mag)$/.test(name)).join('|');
+const monthBehind = new RegExp(`^\\.?${SPACE}?(?:de${SPACE})?(?:${MONTH_NAMES})(?!\\p{L})`, 'iu'), dateBehind = new RegExp(`^\\.${SPACE}?(?:\\d|(?:um|ab|kl|klo|at|om|à|às|alle|o)(?!\\p{L}))`, 'iu');
+// "8 Uhr abends" and "8 heures du soir" are in the second half of the day, and "12 Uhr nachts" is its end.
+const EVENING = `(?:abends|nachmittags|am${SPACE}(?:abend|nachmittag)|du${SPACE}soir|de${SPACE}l['’]après-midi|de${SPACE}la${SPACE}(?:tarde|noche)|da${SPACE}(?:tarde|noite)|di${SPACE}(?:sera|pomeriggio)|della${SPACE}sera|del${SPACE}pomeriggio|['’]s${SPACE}(?:avonds|middags)|om${SPACE}(?:aftenen|eftermiddagen|kvelden|ettermiddagen)|på${SPACE}(?:kvällen|eftermiddagen|kvelden|ettermiddagen)|wieczorem|po${SPACE}południu)`;
+const eveningBehind = new RegExp(`^${SPACE}${EVENING}(?!\\p{L})`, 'iu'), nightBehind = new RegExp(`^${SPACE}(?:nachts|in${SPACE}der${SPACE}nacht|de${SPACE}la${SPACE}(?:nuit|noche)|da${SPACE}noite|di${SPACE}notte|['’]s${SPACE}nachts|om${SPACE}natten|på${SPACE}natten|w${SPACE}nocy)(?!\\p{L})`, 'iu');
 // Gives { length, start: '14:30', last: '16:00' or undefined }, or null where no such time stands. A number of hours is a time of the day in "5 janvier 2026 8h",
 // and more often a length of work in "2026-01-05 8 h" and "2026-01-05 7.50 h", so there it has to be behind a word or in the afternoon.
 function readLocalTime(rest, inLanguage) {
@@ -313,7 +323,12 @@ function readLocalTime(rest, inLanguage) {
   const read = from => {
     const match = localTime.exec(rest.slice(from));
     if (!match || match[1] === '24' && /[1-9]/.test(match[0].slice(2))) return null;
-    const [whole, hour, h, afterH, u, afterU, sign, minute = afterH ?? afterU, second, name, afterName, hours] = match;
+    let [whole, hour, h, afterH, u, afterU, sign, minute = afterH ?? afterU, second, name, afterName, hours] = match;
+    const behind = rest.slice(from + whole.length);
+    // 14 Uhr [15. Februar]
+    if (afterName && monthBehind.test(behind)) { whole = whole.replace(/.\d\d$/, ''); afterName = undefined; }
+    // bis [7. januar], - [06.01. 12 Uhr]
+    else if (whole === hour && monthBehind.test(behind) || sign === '.' && minute > 0 && minute < 13 && !second && !name && !hours && dateBehind.test(behind)) return null;
     return { end: from + whole.length, hour, time: `${hour}:${minute ?? afterName ?? '00'}${second ? ':' + second : ''}`, named: Boolean(name), hours: Boolean(h || u || hours), dotted: sign === '.', bare: whole === hour, hasMinutes: Boolean(minute) };
   };
   const first = read(front.length);
@@ -322,7 +337,13 @@ function readLocalTime(rest, inLanguage) {
   let second = join === undefined ? null : read(first.end + join.length);
   const isNamed = time => time.named || time.hours, pair = /^dalle$/i.test(fromWord ?? '') && /alle/i.test(join ?? '');
   if (second && !isNamed(second) && !(second.hasMinutes && !noTimeBehind.test(rest.slice(second.end)) || (clockWord || pair) && !/^\s?[\p{L}%€$£]/u.test(rest.slice(second.end)))) second = null;
-  const end = second?.end ?? first.end, known = isNamed(first) || second && isNamed(second);
+  const end = second?.end ?? first.end, known = isNamed(first) || second && isNamed(second), half = [eveningBehind, nightBehind].map(pattern => pattern.exec(rest.slice(end))?.[0]), last = second ?? first;
+  // "a las 8 de la tarde" needs no other word. At night only the hour 12 moves.
+  const isLate = Boolean(half[0]) && last.hour > 0 && last.hour < 12 && !(half[1] && last.hour < 6), isMidnight = Boolean(half[1]) && Number(last.hour) === 12 && !last.hasMinutes;
+  if ((isLate || isMidnight) && (known || clockWord || atWord || fromWord && second)) {
+    const later = time => time.time.replace(/^\d+/, hour => isMidnight ? 24 : Number(hour) + 12), both = second && isLate && Number(first.hour) < Number(second.hour);
+    return { length: end + (half[0] ?? half[1]).length, start: !second || both ? later(first) : first.time, last: second && later(second) };
+  }
   if (!known && !clockWord && !(atWord && first.dotted) && !(pair && second)) return null;
   if (!known && noTimeBehind.test(rest.slice(end))) return null;
   if ((first.hours || !isNamed(first) && second?.hours) && !first.named && !second?.named && !clockWord && !atWord && !fromWord && (/^\s(?:de\s|d['’])/.test(rest.slice(end)) || !inLanguage && first.hour < 13 && !/^0\d/.test(first.hour))) return null;
