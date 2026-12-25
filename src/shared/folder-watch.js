@@ -5,9 +5,11 @@
 //   mayOpen()       false while the page is needed for something else. The files wait.
 //   onWait(files)   is told which files wait
 //   onSkip(names)   files that could not be finished three times
+//   onEnd()         no file waits any more: a batch of files has ended, or there was none
 //   onLost(error)   the folder cannot be read any more; watching has ended
+// After stop() none of them is called again.
 const TRIES = 3;
-export async function watchFolder(folder, { open, mayOpen = () => true, onWait = () => {}, onSkip = () => {}, onLost = () => {}, every = 4000 }) {
+export async function watchFolder(folder, { open, mayOpen = () => true, onWait = () => {}, onSkip = () => {}, onEnd = () => {}, onLost = () => {}, every = 4000 }) {
   const done = new Map(), arriving = new Map(), waiting = new Map(), tries = new Map();
   let active = true, reading = false, working = false;
   const sign = file => `${file.size}~${file.lastModified}`;
@@ -36,6 +38,7 @@ export async function watchFolder(folder, { open, mayOpen = () => true, onWait =
         if (!mayOpen()) { onWait([...waiting.values()].map(entry => entry.file)); return; }
         const offered = [...waiting].map(([name, entry]) => ({ name, ...entry }));
         const { done: handled, failed = [] } = await open(offered.map(({ file }) => file));
+        if (!active) return;
         const finish = ({ name, sign: version }) => {
           done.set(name, version);
           tries.delete(name);
@@ -47,8 +50,9 @@ export async function watchFolder(folder, { open, mayOpen = () => true, onWait =
         const skipped = offered.filter(({ file }) => failed.includes(file)).filter(count);
         skipped.forEach(finish);
         if (skipped.length) onSkip(skipped.map(({ name }) => name));
-        if (!handled.length) return;
+        if (!handled.length) break;
       }
+      if (active && !waiting.size) onEnd();
     } finally { working = false; }
   }
   async function tick() {

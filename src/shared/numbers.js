@@ -72,9 +72,10 @@ export function readColumn(cells, { long = false, decimalComma = false } = {}) {
 }
 
 // Amounts of money as banks, invoices and people write them: -1,200.50  1.200,50  1 200,50  1'200.50  (12.00)  12.00-
-// $12  12 EUR  12.00 DR (money out)  12.00 CR (money in). `plain` cells are quantities: digits and a minus sign only.
+// $12  12 EUR  USD $12  US $12  12.– for whole francs  12.00 DR (money out)  12.00 CR (money in). `plain` cells are
+// quantities: digits and a minus sign only.
 let codes;
-const CURRENCY = String.raw`[A-Z]{0,3}\p{Sc}|kr\.?|zł|Kč|Fr\.|Ft|Rs\.?|lei`;
+const CURRENCY = String.raw`(?:US|CA|AU|NZ|HK|NT|SG) *\p{Sc}|[A-Z]{0,3}\p{Sc}|kr\.?|zł|Kč|Fr\.|Ft|Rs\.?|lei`;
 const AMOUNT_PARTS = [
   ['currency', new RegExp(`^(?:${CURRENCY})`, 'u')], ['currency', new RegExp(`(?:${CURRENCY})$`, 'u')],
   ['code', /^[A-Z]{3}(?![A-Za-z])/], ['code', /(?<![A-Za-z])[A-Z]{3}$/],
@@ -84,21 +85,21 @@ const AMOUNT_PARTS = [
 function amountParts(input, plain) {
   let text = String(input).normalize('NFKC').replace(/[\u2010-\u2015\u2212]/g, '-').trim();
   // 120.- and 120,-- are whole amounts: the dashes stand for the cents. In 1.200.- the first point stands between thousands.
-  if (/\d[.,]\s?-/.test(text)) text = text.replace(/(\d[\d.,]*)[.,]\s?--?(?!\d)/, (_, whole) => /[.,]/.test(whole) ? `${whole}${whole.includes('.') ? ',' : '.'}00` : whole);
+  if (/\d[.,]\s?-/.test(text)) text = text.replace(/(\d[\d.,]*)[.,]\s?--?(?![\d-])/, (_, whole) => /[.,]/.test(whole) ? `${whole}${whole.includes('.') ? ',' : '.'}00` : whole);
   const found = {};
   for (let before; before !== text && !/^[\d.,]*$/.test(text);) {
     before = text;
     const inner = /^\(([^()]*)\)$/.exec(text)?.[1];
     if (inner !== undefined && !found.brackets) { found.brackets = '('; text = inner.trim(); continue; }
     for (const [kind, pattern] of AMOUNT_PARTS) {
-      const part = pattern.exec(text)?.[0], name = kind === 'code' ? 'currency' : kind;
-      if (!part || found[name] || kind === 'code' && !(codes ??= new Set(Intl.supportedValuesOf('currency'))).has(part)) continue;
-      found[name] = part;
+      const part = pattern.exec(text)?.[0];
+      if (!part || found[kind] || kind === 'code' && !(codes ??= new Set(Intl.supportedValuesOf('currency'))).has(part)) continue;
+      found[kind] = part;
       text = (text.startsWith(part) ? text.slice(part.length) : text.slice(0, -part.length)).trim();
       break;
     }
   }
-  if (plain && (found.currency || found.mark || found.brackets)) return null;
+  if (plain && (found.currency || found.code || found.mark || found.brackets)) return null;
   const mark = /^d/i.test(found.mark) ? 'DR' : found.mark ? 'CR' : '';
   const negative = found.sign === '-' || Boolean(found.brackets) || mark === 'DR';
   if (negative && (mark === 'CR' || found.sign === '+')) return null;

@@ -274,7 +274,7 @@ export const checks = [
     const page = await show(session, 'tool/word-counter');
     await page.evaluate(() => { const clipboardData = new DataTransfer(); clipboardData.setData('text/plain', 'https://example.org/page?x=1'); document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })); });
     await page.click('[data-paste-tool="meta-tag-generator"]');
-    await page.waitForFunction(() => location.hash === '#/tool/meta-tag-generator' && document.querySelector('#tool-form'));
+    await page.waitForFunction(() => location.hash === '#/tool/meta-tag-generator' && document.querySelector('#tool-form [name="url"]'));
     assert.equal(await valueOf(page, 'url'), 'https://example.org/page?x=1');
     assert.doesNotMatch(await valueOf(page, 'description'), /example\.org/);
   }),

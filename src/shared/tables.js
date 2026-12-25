@@ -1,11 +1,17 @@
 // Result tables: the order of a column with numbers, sizes, times or dates, and tables as text and markup for other programs.
-import { readColumn, readNumber } from './numbers.js';
+import { readAmounts, readColumn, readNumber } from './numbers.js';
 import { esc } from './studio.js';
 
 const PREFIXES = ['', 'k', 'm', 'g', 't', 'p', 'e'];
 const TIMES = Object.fromEntries([[0.001, 'ms'], [1, 's sec secs second seconds'], [60, 'm min mins minute minutes'], [3600, 'h hr hrs hour hours'], [86400, 'd day days']]
   .flatMap(([seconds, units]) => units.split(' ').map(unit => [unit, seconds])));
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const SCALES = Object.fromEntries([[1e3, 'k tsd thousand'], [1e6, 'm mm mn mio million'], [1e9, 'b bn md mrd billion'], [1e12, 't tn trillion']]
+  .flatMap(([scale, names]) => names.split(' ').map(name => [name, scale])));
+// Such a word or letter after the digits. A currency code may follow it without a space.
+const SCALE = new RegExp(`(\\d[.,]?)\\s*(${Object.keys(SCALES).join('|')})\\.?(?:(?!\\p{L})|(?=[A-Z]{3}$))`, 'iu');
+// TOP-1 and CAD - 101 are numbers of tickets or parts. As a sign, the line stands in front of the digits only: USD -5.
+const HYPHENATED = /\p{L}(?:\p{Pd}|\s+\p{Pd}\s)\s*\d|[\p{L}\d](?:\p{Pd}|\s+\p{Pd}\s*)\p{L}/u;
 const number = cell => readNumber(cell, { formatted: true });
 const naturalOrder = new Intl.Collator(undefined, { numeric: true });
 const missing = /^(?:n\/?a|null|none|nan|-|–|—)?$/i;
@@ -20,18 +26,36 @@ function percentages(cells) {
     return value === null || all || !cell.endsWith('%') ? value : value / 100;
   });
 }
+// $1.2M, 900 k€, US$3bn, CHF 1'200.– and 1,5 Mio. EUR, when at least one cell names a currency or ends like 5.–.
+function amounts(cells, comma) {
+  if (cells.some(cell => cell.length > 60)) return null;
+  const scales = [], texts = cells.map((cell, i) => {
+    let text = cell.normalize('NFKC');
+    const [found, digits, name] = SCALE.exec(text) || [];
+    scales[i] = 1;
+    if (found) {
+      const at = text.indexOf(found), rest = text.slice(at + found.length);
+      // T€ and TEUR are thousands of euros. In €2T the letter stands for trillions.
+      scales[i] = /^t$/i.test(name) && /^[\p{L}\p{Sc}]/u.test(rest) ? 1000 : SCALES[name.toLowerCase()];
+      text = `${text.slice(0, at)}${digits} ${rest}`;
+    }
+    return text.replace(/(\p{Sc}.*\d.*) ?[A-Z]{3}$/u, '$1'); // In $5 CAD the sign is enough.
+  });
+  if (!readAmounts(texts.slice(0, 1))[0].value || !texts.some(text => /\p{Sc}|\d[.,]\p{Pd}+$/u.test(text) || /(?!(?:dr|cr)\b)\p{L}{2}/iu.test(text) && !HYPHENATED.test(text))) return null;
+  return readAmounts(texts, { usual: comma ? ',' : '' }).map(({ value }, i) => value === undefined ? null : /^-?\d+$/.test(value) ? BigInt(value) * BigInt(scales[i]) : value * scales[i]);
+}
 // 20 B, 900 KB, 1.5 MB, 10 Mbps, and any other unit that all cells share, such as 16px. A 0 needs no unit.
 // In lists such as those of du and ls -lh, 900K and 1.5M stand next to 512 for 512 bytes, or next to 700B.
-// In counts such as 1.2M, 900K and 15, a B stands for billions.
-function quantities(cells) {
-  const parts = cells.map(cell => {
-    const [, digits, unit] = /^(.*\d\.?)\s*([\p{L}°µ][\p{L}°µ/²³]*)$/u.exec(cell) || [, cell];
-    return { value: number(digits), unit };
-  });
-  if (parts.some(({ value }) => value === null)) return null;
+// In counts such as 1.2M, 900K and 15, a B stands for billions. So it does in 1.0B, because there are no parts of a byte.
+function quantities(cells, comma) {
+  const split = cells.map(cell => /^(.*\d\.?)\s*([\p{L}°µ][\p{L}°µ/²³]*)$/u.exec(cell)?.slice(1) || [cell]), digits = split.map(([text]) => text);
+  let values = readColumn(digits, { decimalComma: comma }), point = '.';
+  if (values.includes(null)) { values = digits.map(decimalComma); point = ','; }
+  if (values.includes(null)) return null;
+  const parts = split.map(([, unit], i) => ({ value: values[i], unit }));
   const units = new Set(parts.map(({ unit }) => unit)), short = [...units].every(unit => unit === undefined || /^[kKMGTP]i?$/.test(unit));
-  const counts = units.has('B') && [...units].every(unit => unit === undefined || /^[kKMBT]$/.test(unit)) && parts.some(({ value, unit }) => unit === undefined ? value !== 0 : unit === 'B' && !Number.isInteger(value));
-  if (counts) return parts.map(({ value, unit = '' }) => value * 1000 ** ['', 'K', 'M', 'B', 'T'].indexOf(unit.toUpperCase()));
+  const billions = units.has('B') && (parts.some(({ unit }, i) => unit === 'B' && digits[i].includes(point)) || parts.some(({ value, unit }) => unit === undefined && value !== 0));
+  if (billions && [...units].every(unit => unit === undefined || /^[kKMBT]$/.test(unit))) return parts.map(({ value, unit = '' }) => value * 1000 ** ['', 'K', 'M', 'B', 'T'].indexOf(unit.toUpperCase()));
   if (!short && parts.some(({ value, unit }) => unit === undefined && value !== 0)) return null;
   units.delete(undefined);
   if (short) return parts.map(({ value, unit = '' }) => value * 1024 ** PREFIXES.indexOf(unit.slice(0, 1).toLowerCase()));
@@ -127,7 +151,7 @@ export function sortedIndexes(cells, { descending = false, comma = false, dayFir
   const values = filled.map(i => texts[i]);
   let keys = null;
   if (values.length && values.length >= labels.length) {
-    for (const read of [() => readColumn(values, { long: true, decimalComma: comma }), () => values.map(decimalComma), () => percentages(values), () => clockTimes(values), () => durations(values), () => quantities(values), () => dates(values, dayFirst)]) {
+    for (const read of [() => amounts(values, comma), () => readColumn(values, { long: true, decimalComma: comma }), () => values.map(decimalComma), () => percentages(values), () => clockTimes(values), () => durations(values), () => quantities(values, comma), () => dates(values, dayFirst)]) {
       const found = read();
       if (found && !found.includes(null)) { keys = found; break; }
     }

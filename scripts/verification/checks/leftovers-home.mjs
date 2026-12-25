@@ -102,7 +102,7 @@ export const checks = [
         window.written = []; { const { put } = IDBObjectStore.prototype; IDBObjectStore.prototype.put = function (value, key) { if (value instanceof Blob) window.written.push(value.name); return put.call(this, value, key); }; }` });
       const page = await session.openTool('zip-create');
       await choose(page, Array.from({ length: 60 }, (_, i) => [`photo-${i}.jpg`, 2000]));
-      await until(async () => (await stored(page, 'recent'))?.length === 24, 'the list is not stored');
+      await until(async () => (await stored(page, 'recent'))?.filter((row) => row.saved).length === 24, 'the copies are not listed');
       await page.waitForTimeout(300);
       const written = await page.evaluate(() => window.written);
       assert.equal(written.length, 24);
@@ -121,11 +121,17 @@ export const checks = [
       const type = (text) => input(page).evaluate((node, value) => { node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })); }, text);
       await type('new '.repeat(60000));
       await until(async () => /too long to be kept as a draft/.test(await notice(page)), 'nothing is said');
+      assert.match(await notice(page), /It is gone when you leave this tool or load the page again\.$/);
       assert.equal(await stored(page, 'draft:text-cleaner'), null);
       await page.evaluate(() => { document.querySelector('#notice').textContent = 'other'; });
       await type('new '.repeat(60001));
       await page.waitForTimeout(500);
       assert.equal(await page.locator('#notice').textContent(), 'other', 'said again for every letter');
+      await page.evaluate(() => { location.hash = '#/settings'; });
+      await page.waitForSelector('[data-action="clear-history"]', { state: 'attached' });
+      await page.evaluate(() => { location.hash = '#/tool/text-cleaner'; });
+      await page.waitForSelector('#tool-form');
+      assert.equal(await input(page).inputValue(), '', 'after leaving the tool');
       await page.reload();
       await page.waitForSelector('#tool-form');
       assert.equal(await input(page).inputValue(), '');
@@ -355,7 +361,7 @@ export const checks = [
       } });
       const page = await session.openTool('word-counter');
       await page.click('[data-action="screen-ocr"]');
-      await until(async () => /^Screen OCR failed: The browser could not save a PNG picture/.test(await notice(page)), 'no reason');
+      await until(async () => /^Screen OCR failed: The browser could not save a picture of the screen\./.test(await notice(page)), 'no reason');
     },
   },
   {

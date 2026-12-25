@@ -637,7 +637,6 @@ function recipeTextOf(recipe) {
 }
 const RECIPE_PRESETS = [
   { id: 'preset-pdf-compress-linearize', title: 'PDF: compress, then linearize', text: 'Shrink a PDF, then restructure it for fast web viewing.', glyph: 'rose', icon: 'pdf', steps: [{ id: 'pdf-compress', values: {}, kind: 'auto' }, { id: 'pdf-linearize', values: {}, kind: 'files' }] },
-  { id: 'preset-pdf-text-keywords', title: 'PDF text to keywords', text: 'Extract PDF text, then pull keywords. No panes, one result.', glyph: 'rose', icon: 'pdf', steps: [{ id: 'pdf-to-text', values: {}, kind: 'auto' }, { id: 'keyword-extractor', values: {}, kind: 'text' }] },
   { id: 'preset-json-xml', title: 'JSON to XML', text: 'Convert JSON to pretty XML in a single run.', glyph: 'cyan', icon: 'database', steps: [{ id: 'json-to-xml', values: {}, kind: 'auto' }] },
 ];
 function allRecipes() { return [...RECIPE_PRESETS, ...allPipelines()]; }
@@ -1640,7 +1639,8 @@ async function sendToTabs(files) {
   taken.delete(id);
   toast(tabs ? `Sent to ${tabs === 1 ? 'another LocalKit tab' : `${tabs} other LocalKit tabs`}.` : 'No other LocalKit tab has answered. Open one in this browser, then send again.');
 }
-const watchState = { handle: null, watcher: null, release: null, queued: null, other: false, waiting: '', done: [] };
+// `work` is aborted when watching ends, also while the folder or one of its files is still being read.
+const watchState = { handle: null, watcher: null, work: null, release: null, queued: null, other: false, waiting: '', done: [] };
 const watchRuleFor = file => router.matching(file, typesOf(file), (state.prefs.watchRules || []).filter(rule => rule.ext).map(rule => [String(rule.ext).toLowerCase().replace(/^\./, ''), rule.action || 'drop']));
 const watchStatus = () => watchState.handle ? `watching "${esc(watchState.handle.name)}"${watchState.waiting ? `, ${watchState.waiting}` : ''}`
   : watchState.other ? 'another LocalKit tab is watching' : state.prefs.watchName ? `"${esc(state.prefs.watchName)}" saved, use Pick folder to resume` : 'not watching';
@@ -1669,10 +1669,25 @@ function pageInUse() {
   return view === 'tool' && Boolean(panes[0]?.item.widget) || ['tool', 'recipes'].includes(view) && Date.now() - lastTouched < 30000;
 }
 let watchRecipe = false;
+// Ends the list of files that were processed one after another. Returns the names of those that failed, and why.
+function endBatch() {
+  const failed = watchState.done.filter(entry => entry.failed), reasons = failed.filter(entry => entry.reason).slice(0, 3);
+  watchState.done = [];
+  if (!failed.length) return '';
+  const why = reasons.map(({ name, reason }) => `${failed.length > 1 ? ` ${name}:` : ''} ${reason.length > 200 ? reason.slice(0, 200) + '…' : reason.replace(/[^.!?]$/, '$&.')}`);
+  return ` Failed: ${failed.map(entry => entry.name).join(', ')}.${why.join('')}`;
+}
+function reportBatch() {
+  const count = watchState.done.length, good = watchState.done.filter(entry => !entry.failed).length;
+  const kept = state.prefs.keepResults !== false && !watchState.done.some(entry => entry.secret), failed = endBatch();
+  if (failed) toast(`Watch: ${good} of ${count} files processed.${failed}`, 15000);
+  else if (count > 1) toast(`Watch: ${count} files processed.${kept ? ' The results are in Your Files.' : ''}`);
+}
 // Opens one waiting file at a time, so that its tool can finish. Files without a rule are opened together, as if they
 // had been dropped together, after all others.
-async function openWatched(files) {
+async function openWatched(files, signal) {
   await Promise.all(files.map(learnTypes));
+  if (signal.aborted) return { done: [] };
   const planned = files.map(file => {
     const [, kind, id] = (watchRuleFor(file) || '').match(/^(recipe|tool):(.*)$/) || [];
     const recipe = kind === 'recipe' && allPipelines().find(entry => entry.id === id), steps = recipe ? recipeStepsOf(recipe) : [];
@@ -1680,56 +1695,58 @@ async function openWatched(files) {
   });
   const next = planned.find(entry => entry.recipe || entry.tool);
   if (!next) {
-    toast(`Watch: ${namesOf(files)} opened in the matching tool`);
+    const failed = endBatch();
+    toast(`Watch: ${namesOf(files)} opened in the matching tool${failed && '.' + failed}`, failed ? 15000 : undefined);
     await intake(files);
     return { done: files };
   }
   const { file, recipe, tool } = next, more = files.length > 1 ? ` (${files.length - 1} more waiting)` : '';
   toast(`Watch: ${file.name} → ${recipe ? recipe.title : byID.get(tool).name}${more}`);
-  const outcome = recipe ? await watchedRecipe(recipe, file) : await new Promise(resolve => navigate(tool, { files: [file], autoRun: true, dropCandidates: dropCandidates([file]), onEnd: resolve }));
+  const { outcome, ...details } = recipe ? await watchedRecipe(recipe, file, signal) : await new Promise(resolve => navigate(tool, { files: [file], autoRun: true, dropCandidates: dropCandidates([file]), onEnd: (outcome, reason) => resolve({ outcome, reason, secret: holdsSecret(panes[0]) }) }));
   // The user went to another page while the tool was running.
   if (outcome === 'left') return { done: [], failed: [file] };
-  watchState.done.push({ name: file.name, failed: outcome === 'failed' });
-  if (files.length === 1) {
-    const failed = watchState.done.filter(entry => entry.failed).map(entry => entry.name), count = watchState.done.length;
-    if (failed.length) toast(`Watch: ${count - failed.length} of ${count} files processed. Failed: ${failed.join(', ')}.`, 12000);
-    else if (count > 1) toast(`Watch: ${count} files processed.${state.prefs.keepResults === false ? '' : ' The results are in Your Files.'}`);
-    watchState.done = [];
-  }
+  if (signal.aborted) return { done: [] };
+  // A file that the user stopped has neither failed nor been processed.
+  if (outcome !== 'stopped') watchState.done.push({ name: file.name, failed: outcome === 'failed', ...details });
   return { done: [file] };
 }
 // Runs a whole recipe and then shows its result in its last tool.
-async function watchedRecipe(recipe, file) {
+async function watchedRecipe(recipe, file, signal) {
   watchRecipe = true;
   try {
     const ready = await withSecrets(recipe);
-    if (!ready) return 'stopped';
-    const output = await runSteps(recipeStepsOf(ready), { files: [file] }, { find: id => byID.get(id), accepts: fieldAccepts, check: numberProblem, left: message => toast(`Watch: ${message}`) });
+    if (!ready) { toast(`Watch: ${file.name} was not processed, because the recipe was cancelled.`); return { outcome: 'stopped' }; }
+    const output = await runSteps(recipeStepsOf(ready), { files: [file] }, { find: id => byID.get(id), accepts: fieldAccepts, signal, check: numberProblem, left: message => toast(`Watch: ${message}`) });
     const steps = recipeStepsOf(ready).map(step => byID.get(step.id)), secret = steps.some(item => item.secret) || output?.secret;
     if (!secret) recordGallery({ item: steps.at(-1) }, output);
     watchRecipe = false;
     // The recipe ran in the background, so the user may have begun something else.
     if (pageInUse() && !secret && state.prefs.keepResults !== false) toast(`Watch: ${recipe.title} has finished with ${file.name}. The result is in Your Files.`);
     else navigate(steps.at(-1).id, { output, secret });
-    return 'done';
+    return { outcome: 'done', secret };
   } catch (error) {
-    toast(`Watch: ${file.name}: ${explainStep(error)}`, 8000);
-    return 'failed';
+    if (signal.aborted) return { outcome: 'stopped' };
+    const reason = explainStep(error);
+    toast(`Watch: ${file.name}: ${reason}`, 8000);
+    return { outcome: 'failed', reason };
   } finally { watchRecipe = false; }
 }
 function stopWatching() {
+  watchState.work?.abort();
   watchState.watcher?.stop();
   watchState.release?.();
   watchState.queued?.abort();
-  Object.assign(watchState, { handle: null, watcher: null, release: null, queued: null, other: false, waiting: '', done: [] });
+  Object.assign(watchState, { handle: null, watcher: null, work: null, release: null, queued: null, other: false, waiting: '', done: [] });
 }
 // Only one tab watches, so that a file is not processed twice. The tab in which the user picks a folder takes over.
 async function startWatching(handle, picked = true) {
   stopWatching();
+  watchState.work = new AbortController();
+  const { signal } = watchState.work;
   if (navigator.locks) {
     await new Promise(granted => {
       if (!picked) watchState.queued = new AbortController();
-      const held = () => new Promise(release => { Object.assign(watchState, { release, queued: null, other: false }); granted(); });
+      const held = () => signal.aborted ? granted() : new Promise(release => { Object.assign(watchState, { release, queued: null, other: false }); granted(); });
       navigator.locks.request('localkit-watch-folder', picked ? { steal: true } : { signal: watchState.queued.signal }, held).catch(async () => {
         if (watchState.handle !== handle) return;
         stopWatching();
@@ -1740,13 +1757,14 @@ async function startWatching(handle, picked = true) {
     });
     // Another tab may have chosen another folder or stopped in the meantime.
     if (!picked) handle = await watchIdb('get').catch(() => null);
+    if (signal.aborted) return;
     if (!handle) { stopWatching(); showWatchStatus(); return; }
   }
   watchState.handle = handle;
   changePrefs({ watchName: handle.name }, true);
   try {
-    watchState.watcher = await watchFolder(handle, {
-      open: openWatched,
+    const watcher = await watchFolder(handle, {
+      open: files => openWatched(files, signal),
       mayOpen: () => {
         if (pageInUse()) return false;
         if (watchState.waiting) { watchState.waiting = ''; showWatchStatus(); }
@@ -1759,10 +1777,15 @@ async function startWatching(handle, picked = true) {
         showWatchStatus();
         toast(`Watch: ${namesOf(files)} ${files.length === 1 ? 'waits' : 'wait'} until you are done on this page.`, 8000);
       },
-      onSkip: names => toast(`Watch: ${names.join(', ')} not processed, because the page was left each time the tool ran. Open ${names.length === 1 ? 'it' : 'them'} yourself.`, 12000),
+      onSkip: names => toast(`Watch: ${names.join(', ')} not processed, because the page was left each time the tool ran. Open ${names.length === 1 ? 'it' : 'them'} yourself.${watchState.watcher?.waiting ? '' : endBatch()}`, 12000),
+      onEnd: reportBatch,
       onLost() { stopWatching(); showWatchStatus(); toast(`The folder "${handle.name}" can no longer be read, so it is not watched any more.`, 8000); },
     });
+    // The user pressed Stop or picked another folder while this one was read for the first time.
+    if (signal.aborted) { watcher.stop(); return; }
+    watchState.watcher = watcher;
   } catch {
+    if (signal.aborted) return;
     stopWatching();
     toast(`The folder "${handle.name}" could not be read.`);
   }
@@ -1788,31 +1811,37 @@ async function watchIdb(action, value) {
 }
 // Files that savedCopy() gave to a tool, each with the name of its stored copy.
 const reopened = new WeakMap();
+// Lists the files at once and notes each copy when it is written. Every way of clearing takes the rows out of the stored
+// list, here or in another tab, so a file that is no longer in it stays away and its copy is deleted.
 async function remember(files, item) {
   if (!state.prefs.remember || !files.length) return;
-  const rows = [];
   // More would leave the list again at once, after their copies were written for nothing.
-  for (const file of files.slice(-RECENT_LIMIT)) {
-    const id = [file.name, file.size, file.lastModified].join('~');
-    const row = { id, name: file.name, size: file.size, type: file.type, lastModified: file.lastModified, time: Date.now(), saved: false, tool: item.id };
-    if (state.prefs.copies && file.size <= (navigator.storage?.getDirectory ? 200 : 25) * 1024 ** 2) {
-      const known = reopened.get(file), there = known && await cachedFile('get', known).catch(() => null);
-      const copy = there ? known : storedName('recent', id);
-      try { if (!there) await cachedFile('put', copy, file); Object.assign(row, { saved: true, copy }); }
-      catch { toast('This browser could not save a file copy.'); }
-    }
-    rows.push(row);
+  const before = rowsOf('recent'), chosen = files.slice(-RECENT_LIMIT), written = [];
+  const idOf = file => [file.name, file.size, file.lastModified].join('~');
+  const rows = chosen.map(file => {
+    const id = idOf(file), old = before.find(row => row.id === id && row.saved);
+    return { id, name: file.name, size: file.size, type: file.type, lastModified: file.lastModified, time: Date.now(), saved: Boolean(old), tool: item.id, ...(old && { copy: copyName(old) }) };
+  });
+  const listed = [...new Map([...before, ...rows].map(row => [row.id, row])).values()].sort((a, b) => b.time - a.time).slice(0, RECENT_LIMIT);
+  if (!save('recent', listed)) return;
+  state.recent = listed;
+  // The user may have gone there already.
+  showStored('recent');
+  for (const file of chosen) {
+    if (file.size > (navigator.storage?.getDirectory ? 200 : 25) * 1024 ** 2) continue;
+    const id = idOf(file), wanted = () => state.prefs.copies && rowsOf('recent').some(row => row.id === id);
+    if (!wanted()) continue;
+    const known = reopened.get(file), there = known && await cachedFile('get', known).catch(() => null);
+    const copy = there ? known : storedName('recent', id);
+    try { if (!there) await cachedFile('put', copy, file); }
+    catch { toast('This browser could not save a file copy.'); continue; }
+    written.push({ saved: true, copy });
+    if (!wanted()) continue;
+    const noted = rowsOf('recent').map(row => row.id === id ? { ...row, saved: true, copy } : row);
+    if (save('recent', noted)) state.recent = noted;
   }
-  const before = state.recent;
-  // Both switches may have been turned off while the copies were written.
-  if (state.prefs.remember) {
-    const kept = state.prefs.copies ? rows : rows.map(({ copy, ...row }) => ({ ...row, saved: false }));
-    state.recent = [...new Map([...before, ...kept].map(row => [row.id, row])).values()].sort((a, b) => b.time - a.time).slice(0, RECENT_LIMIT);
-    if (!save('recent', state.recent)) state.recent = before;
-    // The user may have gone there while the copies were written.
-    showStored('recent');
-  }
-  await releaseCopies([...before, ...rows]);
+  if (written.length) showStored('recent');
+  await releaseCopies([...before, ...written]);
 }
 // The saved copy of a recent file under its own name, type and date, or null when it is gone.
 async function savedCopy(row) {
@@ -1838,12 +1867,16 @@ const pinnedIn = pane => state.pinned?.pane === pane.index && state.pinned.tool 
 const copyableText = result => resultText(result) ?? (result?.files?.length && !result.html ? result.files.map(file => file.name).join('\n') : null);
 const HISTORY_LIMIT = 8;
 let historyID = 0;
-function rememberRun(pane, output, { durationMs, bytes, typed }) {
+// Whether two runs had the same input: the same values, and the same files in the same order.
+const sameInput = (one, other) => Boolean(one && other) && Object.keys(other).every(id => one[id] === other[id]
+  || Array.isArray(one[id]) && Array.isArray(other[id]) && one[id].length === other[id].length && one[id].every((file, index) => file === other[id][index]));
+function rememberRun(pane, output, { durationMs, bytes, typed, values }) {
   const own = entry => entry.pane === pane.index && entry.tool === pane.item.id;
   const last = state.runHistory.find(own);
-  // One entry for a stretch of typing, not one for every pause, also when Run ends it.
-  if (last?.typed && Date.now() - last.time < 10000) state.runHistory.splice(state.runHistory.indexOf(last), 1);
-  state.runHistory.unshift({ id: ++historyID, pane: pane.index, tool: pane.item.id, output, time: Date.now(), durationMs, bytes, typed });
+  // One entry for a stretch of typing, not one for every pause, also when Run ends it or repeats it later.
+  if (last?.typed && (Date.now() - last.time < 10000 || sameInput(last.values, values))) state.runHistory.splice(state.runHistory.indexOf(last), 1);
+  state.runHistory.unshift({ id: ++historyID, pane: pane.index, tool: pane.item.id, output, time: Date.now(), durationMs, bytes, typed, values });
+  if (last) last.values = null; // Only the latest run is compared.
   let kept = 0;
   state.runHistory = state.runHistory.filter(entry => !own(entry) || ++kept <= HISTORY_LIMIT).slice(0, HISTORY_LIMIT * panes.length);
   renderRunHistory(pane);
@@ -1919,13 +1952,17 @@ const recordedDownloadHrefs = new Set();
 function recordBlobAnchor(link) {
   if (!link || link.hasAttribute('data-no-library') || link.hasAttribute('data-library-download')) return;
   const href = link.getAttribute('href') || '';
-  if (!href.startsWith('blob:') || recordedDownloadHrefs.has(href)) return;
+  if (!href.startsWith('blob:') || recordedDownloadHrefs.has(href) || state.prefs.keepResults === false) return;
   recordedDownloadHrefs.add(href);
   const name = link.getAttribute('download') || 'download';
   const pane = paneOf(link);
   if (holdsSecret(pane)) return;
   const tool = pane?.item;
-  fetch(href).then(r => r.blob()).then(blob => recordLibraryFile({ blob, name, toolId: tool?.id || 'download', toolName: tool?.name || 'Download' })).catch(() => {});
+  fetch(href).then(async response => {
+    // The size is known before the content is read.
+    if (Number(response.headers.get('content-length')) > LIBRARY_MAX_BLOB) await response.body?.cancel();
+    else await recordLibraryFile({ blob: await response.blob(), name, toolId: tool?.id || 'download', toolName: tool?.name || 'Download' });
+  }).catch(() => {});
 }
 // Registered before every other click handler, so that shown documents cannot reach the app's actions.
 for (const type of ['click', 'auxclick']) document.addEventListener(type, openShownLink, true);
@@ -1956,9 +1993,11 @@ const STUDIO_ACCEPTS = {
   'audio-suite': e => (e.mime || '').startsWith('audio/'),
   'text-suite': e => (e.mime || '').startsWith('text/') || /\.(md|txt|html?|log)$/i.test(e.name),
   'vector-suite': e => /\.svg$/i.test(e.name),
-  'document-suite': e => /\.json$/i.test(e.name),
+  // Other JSON files are no documents. The Studio saves its own as document-spec.json, and Your Files knows who made a file.
+  'document-suite': e => /\.json$/i.test(e.name) && (e.tool === 'document-suite' || /^document-spec\b/i.test(e.name)),
   'social-suite': e => (e.mime || '').startsWith('image/'),
-  'vault-suite': e => /\.json$/i.test(e.name),
+  // Only version 1.1.0 kept backups of a vault in Your Files.
+  'vault-suite': e => /\.json$/i.test(e.name) && e.tool === 'vault-suite',
 };
 // What to say when a file is dropped that a Studio does not take.
 const STUDIO_TAKES = {
@@ -2607,7 +2646,7 @@ function wireForm(pane, pending) {
   let debounce, draftTimer = null, tooLong = false;
   // Tells the watched folder how the run of its file ended.
   let report = pending?.onEnd;
-  const ended = outcome => { report?.(outcome); report = null; };
+  const ended = (outcome, reason) => { report?.(outcome, reason); report = null; };
   let textComing = false; // The text of an opened file is still being read.
   const openField = textFileField(item.fields);
   const reading = new Map(); // The folder that is still being read, for each file field.
@@ -2675,7 +2714,7 @@ function wireForm(pane, pending) {
     pane.refocus ||= pressed && document.activeElement === button;
     while (reading.size) await Promise.allSettled(reading.values());
     if (!current()) return;
-    let failed = false;
+    let failed = '';
     try {
       const invalid = [...form.elements].find(control => control.willValidate && !control.validity.valid);
       const { values, missing } = collectValues(item.fields, enteredValues(item, form, selected));
@@ -2712,7 +2751,7 @@ function wireForm(pane, pending) {
       shown = true;
       const durationMs = Math.round(performance.now() - runStarted);
       const bytes = (output?.files || []).reduce((sum, file) => sum + (file.blob?.size || 0), 0);
-      rememberRun(pane, output, { durationMs, bytes, typed: !keep });
+      rememberRun(pane, output, { durationMs, bytes, typed: !keep, values: preview ? null : values });
       if (keep && !preview) recordGallery(pane, output);
       if (document.hidden && isOn('notify')) notifyFinished(item);
       updatePresentation?.(output);
@@ -2734,9 +2773,9 @@ function wireForm(pane, pending) {
       }
     } catch (error) {
       if (!current()) return;
-      showProblem(pane, explainFailure(error), pressed, 'error', error?.printed);
+      failed = explainFailure(error);
+      showProblem(pane, failed, pressed, 'error', error?.printed);
       shown = true;
-      failed = true;
       markOutdated(pane.index + 1, `${item.name} has no result for its current input. This result is for earlier input.`);
     } finally {
       if (current()) {
@@ -2747,7 +2786,7 @@ function wireForm(pane, pending) {
         // Disabling the button took the keyboard focus away from it.
         if (pane.refocus && [null, document.body].includes(document.activeElement)) button.focus({ preventScroll: true });
         pane.refocus = false;
-        ended(failed ? 'failed' : 'done');
+        ended(failed ? 'failed' : 'done', failed);
       }
     }
   }
@@ -2883,7 +2922,7 @@ function wireForm(pane, pending) {
     const fits = JSON.stringify(values).length <= DRAFT_LIMIT;
     // Otherwise an older text would come back as if it were the last one.
     save('draft:' + item.id, fits ? values : null);
-    if (!fits && !tooLong) toast(`This input is too long to be kept as a draft (more than ${DRAFT_LIMIT.toLocaleString()} characters). It is gone after a reload.`, 8000);
+    if (!fits && !tooLong) toast(`This input is too long to be kept as a draft (more than ${DRAFT_LIMIT.toLocaleString()} characters). It is gone when you leave this tool or load the page again.`, 8000);
     tooLong = !fits;
   }
   form.querySelector('[data-tool-preview]')?.addEventListener('click', () => run({ pressed: true, preview: true }));
@@ -3035,7 +3074,7 @@ function wireForm(pane, pending) {
     } else {
       const editor = mainTextField(item.fields);
       const [file] = pending.files;
-      const refuse = message => { toast(message); ended('failed'); };
+      const refuse = message => { toast(message); ended('failed', message); };
       const isOther = () => typesOf(file).length > 0 && !typesOf(file).includes('txt');
       if (editor && file.size <= 25 * 1024 ** 2) {
         textComing = true;
@@ -3383,6 +3422,14 @@ function reloadWith(message) {
   tabStore.put('lk-message', message);
   location.reload();
 }
+// What a camera or a shared screen shows now, as a PNG file. The picture is taken at once.
+function videoPicture(video) {
+  const canvas = document.createElement('canvas');
+  canvas.width = video.videoWidth || 1280;
+  canvas.height = video.videoHeight || 720;
+  canvas.getContext('2d').drawImage(video, 0, 0);
+  return imageBlob(canvas);
+}
 app.addEventListener('click', async event => {
   const pathElement = event.target.closest('[data-path]');
   if (pathElement) copyText(pathElement.dataset.path);
@@ -3509,15 +3556,12 @@ app.addEventListener('click', async event => {
         video.srcObject = stream;
         await video.play().catch(() => {});
         await new Promise(resolve => { video.onloadedmetadata = resolve; setTimeout(resolve, 1500); });
-        const canvas = document.createElement('canvas');
-        canvas.width = video.videoWidth || 1280;
-        canvas.height = video.videoHeight || 720;
-        canvas.getContext('2d').drawImage(video, 0, 0);
+        const picture = videoPicture(video);
         stream.getTracks().forEach(track => track.stop());
+        const blob = await picture.catch(() => { throw new Error('The browser could not save a picture of the screen. Choose a smaller window.'); });
         const { default: Tesseract } = await import('tesseract.js');
         const worker = await Tesseract.createWorker('eng', 1, { workerPath: '/ocr/worker.min.js', corePath: '/ocr', langPath: '/ocr', gzip: true, cacheMethod: 'none' });
         try {
-          const blob = await imageBlob(canvas);
           const { data } = await worker.recognize(blob);
           if (!pane.closed) pane.show({ text: data.text || '(no text recognized)' }, { pressed: true });
         } finally { await worker.terminate().catch(() => {}); }
@@ -3857,11 +3901,7 @@ app.addEventListener('click', async event => {
       addEventListener('hashchange', camera.close, { once: true });
       const finish = file => { camera.close(); if (file) intake([file]); };
       overlay.querySelector('[data-capture]').addEventListener('click', () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = video.videoWidth || 1280;
-        canvas.height = video.videoHeight || 720;
-        canvas.getContext('2d').drawImage(video, 0, 0);
-        imageBlob(canvas).then(blob => finish(new File([blob], `camera-${localDateTime().replaceAll(':', '-')}.png`, { type: 'image/png' })), error => { finish(); toast(error.message); });
+        videoPicture(video).then(blob => finish(new File([blob], `camera-${localDateTime().replaceAll(':', '-')}.png`, { type: 'image/png' })), () => { finish(); toast('The browser could not save the photo. Try again.'); });
       });
       break;
     }
@@ -3892,11 +3932,12 @@ app.addEventListener('click', async event => {
       const files = filesOfKey(name), rowButtons = () => [...document.querySelectorAll('.storage-row button')], position = rowButtons().indexOf(control);
       await finishAutosaves();
       localStorage.removeItem(key);
+      // Before anything else on this page can store the old value again.
+      if (name === 'recipe-draft') draftStored = true;
+      takeStored(name);
       const left = files ? await deleteFiles({ profile: currentProfile(), ...files }).catch(() => [null]) : [];
       discardAutosaves(name);
       announceChange();
-      if (name === 'recipe-draft') draftStored = true;
-      takeStored(name);
       // There may be room now for a setting that could not be stored before.
       if (!prefsStored) changePrefs({}, true);
       if (name === 'custom-tools') refreshSettings();
@@ -4246,12 +4287,14 @@ addEventListener('mouseup', event => {
 }, true);
 document.addEventListener('paste', event => {
   if (event.defaultPrevented) return; // a Studio took it
-  if (middleClick || event.target.closest?.('input, textarea, [contenteditable]')) return;
-  if (event.clipboardData.files.length) {
+  if (middleClick) return;
+  const field = event.target.closest?.('input, textarea, [contenteditable]'), pasted = [...event.clipboardData.files];
+  const takesFiles = pane => pane?.attach && pasted.every(file => pane.item.fields.some(field => field.type === 'files' && fieldAccepts(field, file)));
+  const pane = pasted.length ? [paneOf(event.target), ...panes].find(takesFiles) : null;
+  // A field takes text. Files without text go from there to the recipe, or to a tool on the page that can use them.
+  if (field && (!pasted.length || event.clipboardData.getData('text') || !(recipesRoot()?.contains(field) || pane && panes.some(({ root }) => root.contains(field))))) return;
+  if (pasted.length) {
     event.preventDefault();
-    const pasted = [...event.clipboardData.files];
-    const takesFiles = pane => pane?.attach && pasted.every(file => pane.item.fields.some(field => field.type === 'files' && fieldAccepts(field, file)));
-    const pane = [paneOf(event.target), ...panes].find(takesFiles);
     if (pane) {
       const used = pane.attach(pasted);
       toast(used < pasted.length ? `${pane.item.name} uses ${used} of the ${pasted.length} files.` : `Added to ${pane.item.name}`);
@@ -4305,7 +4348,7 @@ document.addEventListener('click', event => {
 });
 document.addEventListener('paste', event => {
   const form = event.target.closest?.('#tool-form');
-  if (!form) return;
+  if (!form || event.defaultPrevented) return; // Files went to the tool.
   const element = event.target;
   if (element.hasAttribute('data-secret')) return;
   setTimeout(() => {
