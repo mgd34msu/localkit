@@ -700,7 +700,7 @@ export const checks = [
       await it.menu('sel-feather');
       assert.equal(await it.status(), 'Selection feathered.');
       await it.click('[data-sel-fill]');
-      assert.match(await it.status(), /needs a raster layer/);
+      assert.match(await it.status(), /^This works on image layers\./);
       await it.click('[data-row="1"] .layer-kind');
       await it.set('[data-fill-color]', '#000000', ['input']);
       await it.click('[data-row="2"] [data-layer-vis]');

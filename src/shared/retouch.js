@@ -94,6 +94,36 @@ function fillSmoothly(values, known, width, height) {
     for (let c = 0; c < 3; c++) values[i * 3 + c] = (values[a * 3 + c] + values[b * 3 + c] + values[top * 3 + c] + values[below * 3 + c]) / 4;
   }
 }
+// Joins a piece of a brush stroke with the stroke so far. `cover` has one byte for each pixel of a picture that is `width`
+// wide: how much the brush covers it. `piece` are the RGBA bytes of the rectangle { x, y, w, h } in it, of which only the
+// opacity counts. In both the larger value stays, so it does not matter how often pieces overlap. Returns whether `cover` grew.
+export function joinCover(cover, width, { x, y, w, h }, piece) {
+  let grew = false;
+  for (let row = y, i = 3; row < y + h; row++) for (let at = row * width + x, end = at + w; at < end; at++, i += 4) {
+    if (piece[i] > cover[at]) { cover[at] = piece[i]; grew = true; } else piece[i] = cover[at];
+  }
+  return grew;
+}
+// Paints on RGBA bytes with a brush. The opacity of `cover` is how much the brush covers each pixel, and `ink` holds the
+// colors to paint with, one for each pixel, which can be half transparent. Without `ink` the brush erases. Returns new bytes.
+export function paintPixels(before, ink, cover) {
+  const out = new Uint8ClampedArray(before);
+  for (let i = 0; i < out.length; i += 4) {
+    if (!cover[i + 3]) continue;
+    if (cover[i + 3] === 255 && (!ink || ink[i + 3] === 255)) {
+      if (ink) { out[i] = ink[i]; out[i + 1] = ink[i + 1]; out[i + 2] = ink[i + 2]; }
+      out[i + 3] = ink ? 255 : 0;
+      continue;
+    }
+    const share = cover[i + 3] / 255 * (ink ? ink[i + 3] / 255 : 1);
+    if (!share) continue;
+    const kept = before[i + 3] * (1 - share), added = ink ? 255 * share : 0;
+    if (added) for (let c = i; c < i + 3; c++) out[c] = (before[c] * kept + ink[c] * added) / (kept + added);
+    out[i + 3] = kept + added;
+  }
+  return out;
+}
+
 // What a healing brush leaves: the texture of `source` with the light and color that `before` has around the painted
 // spot. Both are RGBA bytes, `painted` as well, of which only the opacity counts. Returns new bytes.
 // The difference between both pictures is known around the spot and runs smoothly through it.
