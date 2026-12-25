@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { pasted } from '../browser.mjs';
 
 const PASSWORD = 'correct horse';
 const TOTP = 'JBSWY3DPEHPK3PXP';
@@ -540,10 +541,9 @@ export const checks = [
     await makeKey(page, 'Key C');
     assert.equal(await verifyText(page, 'hello ä', byRsa), 'Signature VALID for RSA key.');
     const [, row] = await page.locator('[data-key-row]').all();
-    await session.context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await row.locator('[data-key-pub]').click();
     await says(page, /Public key copied/);
-    const raw = Buffer.from(await page.evaluate(() => navigator.clipboard.readText()), 'base64');
+    const raw = Buffer.from(await pasted(page), 'base64');
     const byC = await signText(page, 'hello ä');
     const spki = createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), raw]), format: 'der', type: 'spki' });
     assert.ok(verify(null, Buffer.from('hello ä'), spki, Buffer.from(byC, 'base64')), 'OpenSSL refuses the signature');

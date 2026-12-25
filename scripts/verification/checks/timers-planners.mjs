@@ -418,7 +418,7 @@ export const checks = [
       // Short tracks play to the end of the list.
       await playlist(page, 'one.wav\nmissing.wav\nthree.wav', [sound('one.wav', 0.4), sound('three.wav', 0.4)]);
       await page.locator('.playlist button').first().click();
-      await says(page, /three\.wav/, 'Automatic play');
+      await says(page, /^Playing: three\.wav$/, 'Automatic play');
       await says(page, /^The playlist has ended\.$/, 'The end');
       await buttonSays(page, 'Play', 'After the end');
       await page.click('[data-playpause]');

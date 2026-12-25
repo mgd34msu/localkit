@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pasted } from '../browser.mjs';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const library = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').map(({ name, tool }) => ({ name, tool })));
@@ -12,6 +13,13 @@ const form = (page, pane = 0) => page.locator('#tool-form').nth(pane);
 const result = (page, pane = 0) => page.locator('#result').nth(pane);
 const run = (page, pane = 0) => form(page, pane).locator('#run');
 const field = (page, name, pane = 0) => form(page, pane).locator(`[name="${name}"]`);
+// Presses "Copy link" and returns the link. The clipboard may still hold the one of an earlier check, so the message comes first.
+const copiedLink = async (page, button) => {
+  await page.evaluate(() => document.querySelector('#notice')?.replaceChildren());
+  await button.click();
+  await until(() => page.locator('#notice').textContent(), (text) => /Link copied/.test(text), 'no link was copied');
+  return pasted(page);
+};
 const type = (locator, words, delay = 200) => locator.pressSequentially(words, { delay });
 
 // Waits until `read` returns something that `accept` likes, and fails with the last value otherwise.
@@ -223,8 +231,7 @@ export const checks = [
     tool: 'bip39-seed',
     name: 'LK-049 recovery phrases, keys and plaintext are not kept as drafts, presets or links',
     async run({ open }) {
-      const { page, openTool, context, origin } = await open();
-      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin }).catch(() => {});
+      const { page, openTool } = await open();
       const typed = {
         'bip39-seed': { input: 'zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong' },
         'bip39-validator': { input: 'zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong' },
@@ -251,8 +258,7 @@ export const checks = [
       await until(() => stored(page, 'presets'), (presets) => presets?.['mnemonic-backup-sheet']?.['Sheet preset'], 'the preset is not saved');
       assert.equal((await stored(page, 'presets'))['mnemonic-backup-sheet']['Sheet preset'].title, 'My sheet');
       assert.ok(!(await everything(page)).includes('zoo zoo'), 'the preset holds the phrase');
-      await page.locator('[data-action="copy-link"]').click();
-      const link = await until(() => page.evaluate(() => navigator.clipboard.readText()), (text) => text.includes('?d='), 'no link was copied');
+      const link = await copiedLink(page, page.locator('[data-action="copy-link"]'));
       assert.ok(!Buffer.from(link.split('?d=')[1], 'base64url').toString().includes('zoo zoo'), 'the link holds the phrase');
     },
   },
@@ -334,7 +340,7 @@ export const checks = [
     tool: 'password-generator',
     name: 'LK-305 what a password tool passes on is not stored by the next tool either',
     async run({ open }) {
-      const { page, openTool, context, origin } = await open();
+      const { page, openTool } = await open();
       await openTool('password-generator?chain=word-counter');
       await run(page).click();
       await shows(page, 1, /Words/);
@@ -351,9 +357,7 @@ export const checks = [
       await second.locator('[data-action="save-preset"]').click();
       await until(() => page.locator('#notice').innerText(), (text) => /Preset saved without: Input/.test(text), 'the message does not say what is left out');
       assert.deepEqual((await stored(page, 'presets'))['word-counter'].Mine, {});
-      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin }).catch(() => {});
-      await second.locator('[data-action="copy-link"]').click();
-      const link = await until(() => page.evaluate(() => navigator.clipboard.readText()), (text) => text.includes('?d='), 'no link was copied');
+      const link = await copiedLink(page, second.locator('[data-action="copy-link"]'));
       assert.deepEqual(JSON.parse(Buffer.from(link.split('?d=')[1], 'base64url').toString()), {});
       await result(page).locator('..').locator('[data-action="send-to"]').click();
       await page.locator('[data-send-to][data-kind="text"]').first().click();
@@ -509,8 +513,7 @@ export const checks = [
     tool: 'case-converter',
     name: 'LK-318 the buttons above a chained tool act on that tool',
     async run({ open }) {
-      const { page, openTool, context, origin } = await open();
-      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin }).catch(() => {});
+      const { page, openTool, origin } = await open();
       await openTool('lowercase?chain=case-converter');
       const second = page.locator('.second-tool');
       await field(page, 'input').fill('First Text');
@@ -522,8 +525,7 @@ export const checks = [
       const presets = await stored(page, 'presets');
       assert.deepEqual(Object.keys(presets), ['case-converter']);
       assert.equal(presets['case-converter'].Mine.style, 'title-case');
-      await second.locator('[data-action="copy-link"]').click();
-      assert.match(await until(() => page.evaluate(() => navigator.clipboard.readText()), (text) => text.includes('?d='), 'no link was copied'), /#\/tool\/case-converter\?d=/);
+      assert.match(await copiedLink(page, second.locator('[data-action="copy-link"]')), /#\/tool\/case-converter\?d=/);
       await second.locator('[data-action="pin-tool"]').click();
       assert.deepEqual((await stored(page, 'preferences')).pinnedTools, ['case-converter']);
       await second.locator('[data-action="reset-tool"]').click();
@@ -819,7 +821,7 @@ export const checks = [
       await shows(page, 2, /Words\s*3/);
       assert.ok(top > 0, 'Run scrolls to the next tool');
       assert.ok(await page.evaluate(() => scrollY) < top, 'typing does not scroll away');
-      assert.deepEqual((await library(page)).map((entry) => entry.tool).sort(), ['lowercase', 'uppercase', 'word-counter']);
+      await until(async () => (await library(page)).map((entry) => entry.tool).sort().join(), (tools) => tools === 'lowercase,uppercase,word-counter', 'the results are not kept once each');
     },
   },
   {

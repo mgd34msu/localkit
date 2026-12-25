@@ -1,6 +1,9 @@
 // The helpers that the checks use: what counts as a fault of the page, and when a tool or Studio is ready.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { manualPdf } from '../pdf-samples.mjs';
 import { studio } from './pdf-pages.mjs';
 
@@ -70,6 +73,15 @@ export const checks = [
       await page.route(/\/assets\/suite-vector-[^/]*\.js$/, (route) => route.abort());
       await openTool('vector-suite');
       assert.match(await page.locator('#tool-widget [role=alert]').innerText(), /could not be loaded/);
+    },
+  },
+  {
+    name: 'a check that cannot work in WebKit is left out there and counted, and runs in Chromium',
+    async run({ origin }) {
+      const { LOCALKIT_CHECKS_JOB: _, ...env } = process.env, program = fileURLToPath(new URL('../../verify-checks.mjs', import.meta.url));
+      const run = (engine) => promisify(execFile)(process.execPath, [program, 'LK-262 a phone that lies flat', '--jobs', '1'], { env: { ...env, LOCALKIT_TEST_ORIGIN: origin, ENGINE: engine }, timeout: 150000 });
+      assert.equal((await run('webkit')).stdout.trim(), '0 of 1 checks passed, 1 cannot work in webkit and were left out');
+      assert.equal((await run('')).stdout.trim(), '1 of 1 checks passed');
     },
   },
   {

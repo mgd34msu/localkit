@@ -56,6 +56,22 @@ const isLong = (text) => text.length > 5000 || text.split('\n').length > 50;
 // Fills a text field and takes the quick way for a long text.
 export const fillText = (field, value, options) => (isLong(String(value)) ? paste(field, value) : field.fill(String(value), options));
 
+// What the clipboard holds, read by pasting into a text box. This also works over plain HTTP, and in browsers that let no
+// script read the clipboard.
+export async function pasted(page) {
+  await page.evaluate(() => {
+    const box = Object.assign(document.createElement('textarea'), { id: 'paste-here' });
+    document.body.append(box);
+    box.focus();
+  });
+  await page.keyboard.press('Control+v');
+  return page.evaluate(() => {
+    const box = document.querySelector('#paste-here'), text = box.value;
+    box.remove();
+    return text;
+  });
+}
+
 // The processor time in milliseconds that the page's own thread needs for `act`. Unlike the clock it does not count the
 // time in which other programs work.
 export async function processorTime(page, act) {
@@ -227,6 +243,9 @@ export const patience = 60000;
 // How Chromium, Firefox and WebKit call a request that the page gave up, because it was left or needs the answer no more.
 // A server that does not answer has other words.
 const givenUp = /^(net::ERR_ABORTED|NS_BINDING_ABORTED|cancelled|Load request cancelled)$/;
+// WebKit writes this about the address of a file in memory that the page took back while it was still read. The page itself
+// notices that and goes on.
+const takenBack = /\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12} due to access control checks\.$/;
 
 // Opens a fresh browser profile. `log` collects page errors, console errors, failed requests except canceled ones, and
 // dialogs. Dialogs are accepted unless `dialogs` is 'dismiss'. With `slow: 6` the processor seems six times slower.
@@ -249,9 +268,9 @@ export async function openSession(browser, origin, options = {}) {
   if (slow > 1) browserContext.on('page', (page) => slowDown(page).catch(() => {}));
   const page = await whileRunning(browser, browserContext.newPage());
   const log = [];
-  page.on('pageerror', (error) => log.push('pageerror: ' + error.message));
+  page.on('pageerror', (error) => { if (!takenBack.test(error.message)) log.push('pageerror: ' + error.message); });
   page.on('console', (message) => {
-    if (['error', 'warning'].includes(message.type())) log.push(`console.${message.type()}: ${message.text().slice(0, 400)}`);
+    if (['error', 'warning'].includes(message.type()) && !takenBack.test(message.text())) log.push(`console.${message.type()}: ${message.text().slice(0, 400)}`);
   });
   page.on('requestfailed', (request) => {
     const reason = request.failure()?.errorText;

@@ -244,6 +244,7 @@ export const checks = [
       const session = await open(), offered = (attribute) => page.locator(`[${attribute}]`).evaluateAll((all, name) => all.map((node) => node.getAttribute(name)), attribute);
       await session.runTool('csv-to-json', { input: 'a,b\n1,2' });
       const { page } = session;
+      await until(async () => (await results(page)).includes('data.json'), 'the result is not in Your Files');
       await page.click('[data-action="send-to"]');
       await page.waitForSelector('[data-send-to]');
       assert.ok(!(await offered('data-send-to')).includes('document-suite'), 'in Send result to another tool');

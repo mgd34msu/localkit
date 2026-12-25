@@ -264,6 +264,8 @@ export const checks = [
         const session = await open(), page = await session.openTool(tool);
         await page.evaluate(() => document.body.append(Object.assign(document.createElement('input'), { type: 'file', id: 'chosen' })));
         await page.locator('#chosen').setInputFiles(path);
+        // The browser notes the date of the file in a step of its own. Once the page has read it, that is done.
+        await page.evaluate(() => document.querySelector('#chosen').files[0].arrayBuffer());
         writeFileSync(path, 'changed');
         await page.evaluate((selector) => {
           const field = document.querySelector('#tool-widget ' + selector), chosen = new DataTransfer();

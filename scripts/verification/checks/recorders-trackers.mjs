@@ -53,7 +53,7 @@ const recorder = (tool, start = '[data-start]') => ({
     const files = await kept(page);
     assert.equal(files.length, 1);
     assert.equal(files[0].tool, tool);
-    assert.match(files[0].name, /-recording-.*\.webm$/);
+    assert.match(files[0].name, /-recording-.*\.(?:webm|ogg)$/); // Firefox records sound as Ogg.
     assert.ok(files[0].size > 1000, String(files[0].size));
   },
 });
@@ -161,7 +161,7 @@ export const checks = [
       await pause(800);
       const download = page.waitForEvent('download');
       await goTo(page, '#/browse');
-      assert.match((await download).suggestedFilename(), /^audio-recording-.*\.webm$/);
+      assert.match((await download).suggestedFilename(), /^audio-recording-.*\.(?:webm|ogg)$/);
       assert.deepEqual(await kept(page), []);
     },
   },
@@ -393,20 +393,20 @@ export const checks = [
       await line(one, [0.1, 0.1], [0.4, 0.1]);
       await line(one, [0.1, 0.2], [0.4, 0.2]);
       const two = await secondTab(session, 'whiteboard');
-      const first = await drawn(one);
+      const first = await drawn(one), like = (wanted) => (count) => Math.abs(count - wanted) <= 20; // WebKit smooths the edges of lines a little differently in each tab.
       assert.ok(first > 1000);
-      await until(() => drawn(two), (count) => count === first, 'the second tab does not show the board');
+      await until(() => drawn(two), like(first), 'the second tab does not show the board');
       await line(two, [0.6, 0.5], [0.9, 0.5]);
       const both = await drawn(two);
-      assert.ok(both > first);
-      await until(() => drawn(one), (count) => count === both, 'the first tab has lost its strokes');
+      assert.ok(both > first + 100);
+      await until(() => drawn(one), like(both), 'the first tab has lost its strokes');
       await one.click('[data-undo]');
-      await until(() => drawn(one), (count) => count === first, 'Undo');
-      await until(() => drawn(two), (count) => count === first, 'Undo does not reach the other tab');
+      await until(() => drawn(one), like(first), 'Undo');
+      await until(() => drawn(two), like(first), 'Undo does not reach the other tab');
       await two.click('[data-clear]');
       await until(() => drawn(one), (count) => count === 0, 'Clear does not reach the other tab');
       await one.click('[data-undo]');
-      await until(() => drawn(two), (count) => count === first, 'the cleared board does not come back');
+      await until(() => drawn(two), like(first), 'the cleared board does not come back');
     },
   },
   {

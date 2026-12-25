@@ -43,6 +43,8 @@ jobs:
         run: npm run build
         env:
           LOCALKIT_PROFILE: slim
+      # Above, this test had no build whose start file it could measure.
+      - run: node --test scripts/unit/start-size.test.mjs
 
   build:
     name: Build

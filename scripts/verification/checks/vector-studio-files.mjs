@@ -726,7 +726,8 @@ export const checks = [
       });
       assert.match(await openMarkup(page, svg(inner, 'viewBox="0 0 1000 1000"'), 'map.svg', 60000), /20000 elements/);
       const turns = await page.evaluate(() => window.turns);
-      assert.ok(turns >= 10, `the page answers while the file is opened, not only ${turns} times`);
+      // Usually 13 to 20 times, on a slow computer more often, and once or never when the file is read in one piece.
+      assert.ok(turns >= 5, `the page answers while the file is opened, not only ${turns} times`);
       assert.equal(await rows(page), 200);
       assert.match(await page.locator('[data-element-list]').textContent(), /19801 to 20000 of 20000/, 'the list begins with the selected element');
       await page.locator('[data-list-step="-1"]').click();

@@ -12,6 +12,8 @@
 // LOCALKIT_TEST_ORIGIN    server to test, default http://127.0.0.1:8318, may contain a user name and password
 // LOCALKIT_TEST_PASSWORD  the server's password, when it is not part of the address
 // LOCALKIT_TEST_CHROMIUM  browser to use, default Playwright's own or an installed Chromium or Chrome
+// ENGINE                  firefox or webkit, for a changed launchBrowser() that starts one of these. Checks that cannot
+//                         work there, see verification/other-browsers.mjs, are left out and counted.
 //
 // Exit code 0: every check passed. 1: a check failed. 2: the run could not start or not go on.
 //
@@ -48,10 +50,12 @@ import { stripVTControlCharacters } from 'node:util';
 import { hasEnded, launchBrowser, openSession } from './verification/browser.mjs';
 import { sharedSamples } from './verification/samples.mjs';
 import { readOptions, schedule, serveJobs, takePart, unseenFailure } from './verification/schedule.mjs';
+import { needsChromium, whyNot } from './verification/other-browsers.mjs';
 import { browserPath, serverProblem, testServer } from './verification/target.mjs';
 
 const job = process.env.LOCALKIT_CHECKS_JOB && process.send ? JSON.parse(process.env.LOCALKIT_CHECKS_JOB) : null;
 let slow = job?.slow ?? 1;
+const engine = process.env.ENGINE;
 const folder = fileURLToPath(new URL('./verification/checks/', import.meta.url));
 const loadChecks = async (file) =>
   (await import(join(folder, file))).checks.map((check, index) => ({ file, index, area: file.slice(0, -4), ...check, timeout: Math.max(check.timeout || 0, 180000) * slow }));
@@ -99,6 +103,8 @@ async function checkRunner() {
       failure = stripVTControlCharacters(String(error?.message || error)).slice(0, 600);
     }
     clearTimeout(timer);
+    const leftOut = Boolean(failure && engine && needsChromium(failure));
+    if (leftOut) failure = null;
     const unseen = await unseenFailure();
     if (late && unseen) failure += ' Before that, something failed that the check did not wait for: ' + unseen.slice(0, 600);
     // A new copy with a new browser does the next check.
@@ -108,9 +114,9 @@ async function checkRunner() {
       new Promise((resolve) => setTimeout(resolve, 10000, false)),
     ]);
     const forgotten = unseen ?? (await unseenFailure());
-    if (!failure && forgotten) failure = 'Something failed that the check did not wait for: ' + forgotten.slice(0, 600);
+    if (!failure && !leftOut && forgotten) failure = 'Something failed that the check did not wait for: ' + forgotten.slice(0, 600);
     // A page stuck in an endless loop cannot be closed, and a check that took too long still goes on. Neither may disturb the next check.
-    return { failure, renew: late || !closed };
+    return { failure, leftOut, renew: late || !closed };
   }
   return { run, close: () => browser.close() };
 }
@@ -131,9 +137,12 @@ async function runChecks() {
   if (unknown.length) throw new Error('No check matches: ' + unknown.join(', '));
   let queue = wanted.length ? all.filter((check) => wanted.some((word) => matches(check, word))) : all;
   if (part) queue = takePart(queue, part, cost);
+  const given = queue.length;
+  if (engine) queue = queue.filter((check) => !whyNot(engine, check));
+  let leftOut = 0; // checks that only turned out to need Chromium while they ran
   const name = ({ area, tool, name }) => `${area} / ${tool || ''} / ${name}`;
   if (list) return console.log(queue.map(name).join('\n'));
-  if (!queue.length) return console.log(`Part ${part.part}/${part.parts} has no checks, because there are fewer checks than parts.`);
+  if (!given) return console.log(`Part ${part.part}/${part.parts} has no checks, because there are fewer checks than parts.`);
   const target = testServer();
   await browserPath();
   const problem = await serverProblem(target);
@@ -157,7 +166,7 @@ async function runChecks() {
       lost: (job, failure) => ({ failure }),
       works: finished > 0,
       onFewer: (problem) => console.log('The run goes on with one browser less. ' + problem),
-      onResult({ failure, ended }, job) {
+      onResult({ failure, ended, leftOut: without }, job) {
         const check = checkOf(job);
         if (ended && !repeated.has(check)) {
           repeated.add(check);
@@ -165,6 +174,7 @@ async function runChecks() {
           return 'again';
         }
         finished++;
+        if (without) leftOut++;
         if (!failure) return;
         failed++;
         console.log(`FAIL ${name(check)}\n     ${ended ? 'The browser ended during this check, twice. ' : ''}${failure}`);
@@ -194,7 +204,7 @@ async function runChecks() {
   }
   await run.stop();
   await rm(samples, { recursive: true, force: true });
-  if (!broken || finished) console.log(`${finished - failed} of ${queue.length} checks passed`);
+  if (!broken || finished) console.log(`${finished - failed - leftOut} of ${given} checks passed${given + leftOut > queue.length ? `, ${given - queue.length + leftOut} cannot work in ${engine} and were left out` : ''}`);
   if (broken) throw broken;
   process.exitCode = failed || finished < queue.length ? 1 : 0;
 }

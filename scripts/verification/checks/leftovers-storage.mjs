@@ -317,7 +317,7 @@ export const checks = [
         }
         return 'no file';
       }, file.buffer.toString('base64'));
-      assert.ok(difference <= 1, String(difference));
+      assert.ok(difference <= 2, String(difference)); // Colors of half opacity lose up to 2 of 255 levels in the canvas of Firefox and Safari.
     },
   },
   {

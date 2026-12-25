@@ -183,7 +183,8 @@ export const checks = [
     await app.until(/^Split into 1 PDF,/);
   }, 90000),
   check('LK-396 the reason is shown when selected pages or a split fail', async ({ open }) => {
-    const app = await studio(open), { page } = app;
+    // A service worker would answer before the check can refuse a request.
+    const app = await studio(open, undefined, { context: { serviceWorkers: 'block' } }), { page } = app;
     await page.route('**/standard_fonts/**', (route) => route.abort());
     await app.load(file('one.pdf', letter(1)));
     await fill(page, { 'stamp-footer': 'Foot' });
@@ -195,7 +196,7 @@ export const checks = [
     await page.unroute('**/standard_fonts/**');
     assert.match(line(await app.exported()), /Foot/);
     // Once the fonts are there, the server is not needed any more.
-    await page.route('**/*', (route) => route.abort());
+    await page.route((address) => address.protocol !== 'blob:', (route) => route.abort());
     await app.tool('text');
     await app.tap(0.3, 0.3);
     await fill(page, { 'stamp-watermark': 'Offline' });

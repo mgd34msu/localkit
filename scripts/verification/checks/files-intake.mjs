@@ -499,7 +499,7 @@ export const checks = [
     for (const n of [1, 2]) await addRow(page, 'your-files', { id: 'f' + n, name: `file ${n}.txt`, blobId: `library|main|f${n}` });
     // While the browser cannot open its file storage, nothing says that a file is gone.
     const other = await session.context.newPage();
-    await other.addInitScript(() => { navigator.storage.getDirectory = async () => { throw new DOMException('An unexpected error', 'UnknownError'); }; });
+    await other.addInitScript(() => { StorageManager.prototype.getDirectory = async () => { throw new DOMException('An unexpected error', 'UnknownError'); }; });
     await show(session, 'gallery', other);
     await wait(1500);
     assert.deepEqual(await names(other), ['lost.txt', 'file 1.txt', 'file 2.txt']);

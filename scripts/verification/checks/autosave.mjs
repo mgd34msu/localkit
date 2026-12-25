@@ -242,7 +242,8 @@ const holdReads = (page) =>
 const noteSounds = () => {
   window.sounds = [];
   const decode = BaseAudioContext.prototype.decodeAudioData;
-  BaseAudioContext.prototype.decodeAudioData = async function (...values) { const buffer = await decode.apply(this, values); window.sounds.push(Math.round(buffer.duration)); return buffer; };
+  // Not the 64 samples from which src/shared/sound.js learns how the browser reads sound
+  BaseAudioContext.prototype.decodeAudioData = async function (...values) { const buffer = await decode.apply(this, values); if (buffer.duration > 0.1) window.sounds.push(Math.round(buffer.duration)); return buffer; };
 };
 const goTo = (page, route) => page.evaluate((hash) => { location.hash = hash; }, '#/' + route);
 // Puts a file into Your Files the way the result of a tool gets there, and opens it from there.

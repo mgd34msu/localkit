@@ -358,7 +358,7 @@ export const checks = [
       const it = await editor(open, null), good = plain('good.png', '50x40', 'red'), second = plain('second.png', '20x20', 'blue');
       const unread = 'This PNG file could not be read. It may be damaged.';
       await drop(it, broken('one.png'), broken('two.png'));
-      await it.says(/two\.png: /);
+      await it.says(/^one\.png: .* two\.png: /); // not yet "Opening two.png…"
       assert.equal(await it.status(), `one.png: ${unread} two.png: ${unread}`);
       await drop(it, broken('broken.png'), good);
       await it.says(/^Loaded 50×40px.*broken/);

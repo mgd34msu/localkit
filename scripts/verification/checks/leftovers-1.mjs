@@ -288,9 +288,10 @@ export const checks = [
           const seen = await page.evaluate((theme) => {
             document.documentElement.dataset.theme = theme;
             const broken = [];
+            // Firefox may begin a new line behind the slash of a path.
             for (const cell of document.querySelectorAll('#result .table-wrap :is(th, td)')) {
               const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
-              for (let node = walker.nextNode(); node; node = walker.nextNode()) for (const { 0: word, index } of node.data.matchAll(/[^\s-]+/g)) {
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) for (const { 0: word, index } of node.data.matchAll(/[^\s/-]+\/?/g)) {
                 if (word.length >= 30) continue;
                 const range = document.createRange();
                 range.setStart(node, index);

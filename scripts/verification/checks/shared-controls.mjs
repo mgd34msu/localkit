@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { pasted } from '../browser.mjs';
 
 const STUDIOS = ['image-editor', 'pdf-suite', 'data-suite', 'video-suite', 'audio-suite', 'text-suite', 'vector-suite', 'document-suite', 'social-suite', 'vault-suite'];
 const status = page => page.locator('#tool-widget [role=status]').first().textContent();
@@ -29,12 +30,6 @@ async function inFolder(use) {
   const folder = await mkdtemp(join(tmpdir(), 'localkit-shared-'));
   try { await use(folder); } finally { await rm(folder, { recursive: true, force: true }); }
 }
-// What the clipboard holds, read by pasting into a text box, which also works over plain HTTP.
-async function pasted(page) {
-  await page.evaluate(() => { const box = document.createElement('textarea'); box.id = 'paste-here'; document.body.append(box); box.focus(); });
-  await page.keyboard.press('Control+v');
-  return page.evaluate(() => { const box = document.querySelector('#paste-here'); const text = box.value; box.remove(); return text; });
-}
 // Puts a file into Your Files the way a tool's result gets there: by its download link.
 async function toLibrary(session, path, name, type) {
   const page = await session.openTool('json-formatter');
@@ -46,7 +41,7 @@ async function toLibrary(session, path, name, type) {
     document.querySelector('#main').append(link);
     link.click();
   }, { bytes: (await readFile(path)).toString('base64'), name, type });
-  await page.waitForTimeout(700);
+  await page.waitForFunction(name => JSON.parse(localStorage.getItem('localkit:your-files') || '[]').some(row => row.name === name), name);
 }
 async function openFromLibrary(page, tool) {
   await page.evaluate(() => { location.hash = '#/gallery'; });
@@ -102,7 +97,7 @@ const finishSlow = async page => { await page.evaluate(() => window.finishSlow()
 const calm = async page => {
   for (let i = 0; i < 5; i++) {
     await page.waitForTimeout(100);
-    await page.evaluate(() => new Promise(done => requestIdleCallback(done)));
+    await page.evaluate(() => new Promise(done => (window.requestIdleCallback || setTimeout)(done)));
   }
 };
 const named = async (path, name) => sourceFile(name, await readFile(path), 'image/png');
@@ -1324,7 +1319,8 @@ export const checks = [
         let first = true;
         BaseAudioContext.prototype.decodeAudioData = async function (...args) {
           const sound = await decode.apply(this, args);
-          if (first) { first = false; await new Promise(resolve => { window.finishFirst = resolve; }); }
+          // Not the 64 samples from which src/shared/sound.js learns how the browser reads sound
+          if (first && sound.duration > 0.1) { first = false; await new Promise(resolve => { window.finishFirst = resolve; }); }
           return sound;
         };
       } });

@@ -86,7 +86,8 @@ export const checks = [
           columns.add(Math.floor(i / 3) % width);
         });
         assert.ok(Math.min(...columns) > 0 && Math.max(...columns) < width - 1, 'the text is cut off at the side');
-        assert.ok(rows.size > height / 9, `the text has only one line, ${rows.size} of ${height} rows`);
+        // One line of these emoji is 18 to 22 of 360 rows high, two lines are 40 to 48, one row more or less with the font.
+        assert.ok(rows.size > height / 12, `the text has only one line, ${rows.size} of ${height} rows`);
       } finally {
         await rm(own, { recursive: true });
       }

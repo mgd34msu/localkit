@@ -133,7 +133,7 @@ export const checks = [
     assert.equal((await run({ input: 'abc', pattern: 'b', flags: 'g' })).stats.Matches, '1');
     await page.unroute(/regex-worker/);
     assert.match((await run({ input: 'a'.repeat(40) + 'b', pattern: '^(a+)+$', flags: '' })).error, /took too long/);
-    assert.match((await run({ input: 'a', pattern: '(' }, 'regex-splitter')).error, /regular expression/i);
+    assert.match((await run({ input: 'a', pattern: '(' }, 'regex-splitter')).error, /regular expression|unterminated parenthetical/i); // the browser's own words, the last ones in Firefox
     assert.match((await run({ input: 'a1b2', pattern: '\\d', flags: 'g' }, 'regex-match-extractor')).text, /"match": "1"/);
   }),
   check('cookie-inspector', 'reads a line with its header name, and Base64 Decode a data: address with %3D', async (run) => {
