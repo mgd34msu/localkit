@@ -4,6 +4,7 @@ import { decodeText, encodeText, encodingNote } from './shared/decode.js';
 import { findEmails, findLinks, findNumbers } from './shared/extract.js';
 import { splitName } from './shared/file-names.js';
 import { frontmatterNote, splitFrontmatter } from './shared/frontmatter.js';
+import { findHexColors } from './shared/hex-colors.js';
 import { exportMarkdown, showMarkdown } from './shared/render.js';
 import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, undoKeys } from './shared/studio.js';
 import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, markLines, markText, outdentLines, textEdit } from './shared/text-editing.js';
@@ -617,6 +618,7 @@ export function mountTextStudio(host) {
       if (left < editor.scrollLeft || right + 2 * PADDING > editor.scrollLeft + editor.clientWidth) editor.scrollLeft = left - editor.clientWidth / 3;
     }
     drawGutter();
+    if (marked) moveMarks(); // the scroll event comes later
     // Where the text box is taller than the window or out of sight, the page has to move as well.
     const box = editor.getBoundingClientRect(), zoom = box.height / editor.offsetHeight;
     const y = box.top + (top - editor.scrollTop) * zoom;
@@ -907,11 +909,22 @@ export function mountTextStudio(host) {
   transformBox.innerHTML = Object.keys(transforms).map(name => `<button type="button" class="button secondary-button" data-transform="${name}">${name}</button>`).join('');
   $('[data-quick-transforms]').innerHTML = ['Uppercase', 'Lowercase', 'Title Case', 'Sentence case'].map(name => `<button type="button" class="button secondary-button" data-transform="${name}">${name}</button>`).join('');
   host.querySelectorAll('[data-transform]').forEach(btn => btn.addEventListener('click', () => applyTransform(btn.dataset.transform)));
+  // The panel around this part, unfolded if it was closed.
+  const openPanel = part => {
+    const panel = part.closest('.editor-group');
+    if (panel.classList.contains('is-collapsed')) panel.querySelector('[data-dock-toggle]').click();
+    return panel;
+  };
   const extractors = {
     urls: t => findLinks(t).map(found => found.text),
     emails: t => findEmails(t).map(found => found.text),
     numbers: t => findNumbers(t).map(found => found.text),
-    colors: t => t.match(/#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\p{L}\p{N}_])/giu) || [],
+    colors: t => {
+      // Each color once, as it is written first: #fff and #FFF are the same one.
+      const found = new Map();
+      for (const { text } of findHexColors(t)) if (!found.has(text.toLowerCase())) found.set(text.toLowerCase(), text);
+      return [...found.values()];
+    },
     freq: t => {
       const counts = new Map();
       for (const w of words(t.toLowerCase())) if (/\p{L}/u.test(w) && characters(w).length > 1) counts.set(w, (counts.get(w) || 0) + 1);
@@ -922,6 +935,9 @@ export function mountTextStudio(host) {
     const found = [...new Set(extractors[kind](editor.value))];
     $('[data-extract-out]').textContent = found.length ? found.join('\n') : 'Nothing found.';
     say(count(found.length, 'result') + '.');
+    // On a phone the list stands far below the text and the menus.
+    const panel = openPanel($('[data-extract-out]')), { top } = panel.getBoundingClientRect();
+    if (narrow.matches && (top < 0 || top > innerHeight - 160)) panel.scrollIntoView({ block: 'nearest' });
   };
   host.querySelectorAll('[data-extract]').forEach(btn => btn.addEventListener('click', () => runExtract(btn.dataset.extract)));
   const doSave = async kind => {
@@ -983,6 +999,20 @@ export function mountTextStudio(host) {
     $('[data-find]').focus();
     findBox.scrollIntoView({ block: 'nearest' }); // the buttons as well
   };
+  // The same for the user, who then sees the settings of the tool. Write has none, and Find comes into view by itself.
+  const openTextTool = next => {
+    setTextTool(next);
+    if (next === 'select' || next === 'find') return;
+    const options = $(`[data-opt-text=${next}]`), panel = openPanel(options);
+    const { top, bottom } = panel.getBoundingClientRect(), covered = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    if (top >= covered - 1 && bottom <= innerHeight) return;
+    panel.scrollIntoView({ block: narrow.matches ? 'start' : 'nearest' });
+    // The next Tab goes to the first of them.
+    options.tabIndex = -1;
+    options.setAttribute('role', 'group');
+    options.setAttribute('aria-label', $(`[data-text-tool=${next}]`).textContent);
+    options.focus({ preventScroll: true });
+  };
   // Where the panels stand below the text, Find stands above it and stays in view while the page moves to a match.
   const placeFind = () => {
     const focused = document.activeElement;
@@ -993,7 +1023,7 @@ export function mountTextStudio(host) {
   narrow.addEventListener('change', placeFind);
   placeFind();
   $('[data-find-close]').addEventListener('click', () => { setTextTool('select'); $('[data-text-tool=select]').focus({ preventScroll: true }); });
-  host.querySelectorAll('[data-text-tool]').forEach(btn => btn.addEventListener('click', () => setTextTool(btn.dataset.textTool)));
+  host.querySelectorAll('[data-text-tool]').forEach(btn => btn.addEventListener('click', () => openTextTool(btn.dataset.textTool)));
   const applyFontSize = v => {
     fontSize = Math.min(22, Math.max(11, v));
     editor.style.fontSize = fontSize + 'px';

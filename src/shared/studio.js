@@ -569,6 +569,26 @@ export function sameState(a, b) {
   return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameState(a[key], b[key]));
 }
 
+// Shows on the Undo and Redo buttons whether there is something to undo or redo. A disabled button would lose the focus to
+// the page, and a screen reader would begin at the top again. So one that has the focus is only marked as unavailable: it
+// keeps the focus, and another press says that nothing is left. Leaving it disables it.
+export function showUndoButtons(undo, redo, { canUndo, canRedo }) {
+  for (const [button, can] of [[undo, canUndo], [redo, canRedo]]) {
+    const focused = !can && button === document.activeElement;
+    button.disabled = !can && !focused;
+    if (!focused) { button.removeAttribute('aria-disabled'); continue; }
+    if (button.hasAttribute('aria-disabled')) continue;
+    button.setAttribute('aria-disabled', 'true');
+    const leave = () => {
+      // Changing to another window leaves the focus where it is.
+      if (button === document.activeElement) return;
+      button.removeEventListener('blur', leave);
+      if (button.hasAttribute('aria-disabled')) { button.removeAttribute('aria-disabled'); button.disabled = true; }
+    };
+    button.addEventListener('blur', leave);
+  }
+}
+
 // Undo and redo for one document. It stores the state after each finished action:
 //   const history = createHistory({ capture: () => structuredClone(doc), restore: state => show(state), onChange: syncButtons });
 //   doc.title = 'New'; history.commit('Rename');

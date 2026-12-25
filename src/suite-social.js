@@ -12,7 +12,7 @@ import { limitsUsed } from './shared/social-text.js';
 import { countCharacters, slug } from './shared/words.js';
 import { bitmapFile, makeAutosaver } from './autosave.js';
 import { isPicture, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const PRESETS = [
   ['Instagram post', 1080, 1080], ['Instagram story', 1080, 1920], ['X post', 1600, 900],
@@ -176,6 +176,7 @@ export function mountSocialStudio(host) {
     .social-studio .menu-list button:hover { background: var(--rail); }
     .social-studio .editor-contextbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; }
     .social-studio .spacer { flex: 1; }
+    .social-studio .button[aria-disabled=true] { opacity: .55; cursor: default; }
     @media (max-width: 900px) { .social-editor .social-studio-layout { grid-template-columns: 1fr; } .social-editor .social-center-col, .social-editor .social-inspector { grid-area: auto; } }
   </style>`;
   const $ = (s, r = host) => r.querySelector(s);
@@ -222,7 +223,7 @@ export function mountSocialStudio(host) {
       drag = null;
       showDesign(state);
     },
-    onChange: ({ canUndo, canRedo }) => { offer.clear(); $('[data-undo-btn]').disabled = !canUndo; $('[data-redo-btn]').disabled = !canRedo; },
+    onChange: now => { offer.clear(); showUndoButtons($('[data-undo-btn]'), $('[data-redo-btn]'), now); },
   });
   let restored; // ends when the picture of the stored design is there
   let projects = 0; // counts the designs that were opened or begun

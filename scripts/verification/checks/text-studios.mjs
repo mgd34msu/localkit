@@ -1,4 +1,5 @@
-// Text Studio: the Find bar on phones and with the keyboard, the format buttons, and the width of large text boxes.
+// Text Studio: the Find bar on phones and with the keyboard, the format buttons, the tools and results on phones, colors, and
+// the width of large text boxes. Document and Social Studio: Undo from the keyboard.
 import assert from 'node:assert/strict';
 import { paste } from '../browser.mjs';
 
@@ -63,7 +64,87 @@ const phone = (width, height) => ({
   },
 });
 
+// Undo and Redo with Enter: the button keeps the focus when nothing is left, says so, and is disabled after leaving it.
+const undoKeepsFocus = (tool, field, plainHttp) => ({
+  tool,
+  name: 'Undo and Redo keep the focus when nothing is left to undo or redo',
+  async run({ open }) {
+    const session = await open({ viewport: { width: 1280, height: 900 }, plainHttp });
+    const page = await session.openTool(tool);
+    const input = page.locator(field), before = await input.inputValue();
+    await input.fill('Changed');
+    await input.press('Tab');
+    const state = () => page.evaluate(() => ({ focus: document.activeElement.textContent, enabled: ['undo', 'redo'].map((name) => { const button = document.querySelector(`[data-${name}-btn]`); return !button.disabled && !button.hasAttribute('aria-disabled'); }) }));
+    await page.waitForFunction(() => !document.querySelector('[data-undo-btn]').disabled);
+    const said = [];
+    for (const [name, value, enabled] of [['Undo', before, [false, true]], ['Redo', 'Changed', [true, false]]]) {
+      await page.locator(`[data-${name.toLowerCase()}-btn]`).focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(([field, value]) => document.querySelector(field).value === value, [field, value]);
+      assert.deepEqual(await state(), { focus: name, enabled });
+      const opacity = () => page.evaluate(() => Number(getComputedStyle(document.activeElement).opacity));
+      assert.ok(await opacity() < 0.7, 'the button looks as if it could be used');
+      await page.keyboard.press('Enter');
+      said.push(await page.locator('#tool-widget [role=status]').first().textContent());
+      assert.deepEqual([await input.inputValue(), await state()], [value, { focus: name, enabled }]);
+    }
+    assert.deepEqual(said, ['Nothing to undo.', 'Nothing to redo.']);
+    await input.focus();
+    assert.deepEqual(await page.evaluate(() => ['undo', 'redo'].map((name) => { const button = document.querySelector(`[data-${name}-btn]`); return [button.disabled, button.hasAttribute('aria-disabled')]; })), [[false, false], [true, false]]);
+    assert.deepEqual(errors(session), []);
+  },
+});
+
 export const checks = [
+  undoKeepsFocus('document-suite', '[data-identifier]', false),
+  undoKeepsFocus('social-suite', '[data-caption]', true),
+  {
+    tool: 'text-suite',
+    name: 'Hex colors lists no characters written as numbers and no ends of addresses, and each color once',
+    async run({ open }) {
+      const page = await (await open()).openTool('text-suite');
+      await page.locator('[data-text-tool=analyze]').click();
+      const colors = async (text) => { await editorOf(page).fill(text); await page.locator('[data-extract=colors]').click(); return page.locator('[data-extract-out]').textContent(); };
+      assert.equal(await colors('A well-known state-of-the-art thing. See page.html#add &#8217; #fff #FFF'), '#fff');
+      await says(page, '1 result.');
+      assert.equal(await colors('https://a.org/x#abc and #D3F578, a{border:1px solid#ccc} #d3f578 #0008'), '#D3F578\n#ccc\n#0008');
+      assert.equal(await colors('&#8217; page.html#add'), 'Nothing found.');
+    },
+  },
+  {
+    tool: 'text-suite',
+    name: 'on a phone, Transform and Analyze show their settings, and a result comes into view',
+    async run({ open }) {
+      const session = await open({ viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } });
+      const page = await session.openTool('text-suite');
+      await editorOf(page).fill('#abc\n' + '#def '.repeat(30));
+      // Whether a button or the first line of the result can be seen, with nothing over it.
+      const shown = (selector) => page.evaluate((selector) => {
+        const node = document.querySelector(selector), { left, top, bottom } = node.getBoundingClientRect(), y = Math.min(top + 14, (top + bottom) / 2);
+        return y > 0 && y < innerHeight && node.contains(document.elementFromPoint(left + 14, y));
+      }, selector);
+      for (const [name, button] of [['transform', '[data-quick-transforms] button'], ['analyze', '[data-extract=urls]']]) {
+        await page.evaluate(() => scrollTo(0, 0));
+        assert.equal(await shown(button), false);
+        await page.locator(`[data-text-tool=${name}]`).tap();
+        assert.equal(await shown(button), true, `${name}: the settings are out of view`);
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate((button) => document.activeElement === document.querySelector(button), button), true, 'Tab does not go to the settings');
+      }
+      // From the menu at the top too, and out of a panel that was folded.
+      await page.locator('.editor-group:has([data-extract-out]) [data-dock-toggle]').tap();
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.locator('[data-menu=Analyze]').tap();
+      await page.locator('[data-menu-action="ex:colors"]').tap();
+      assert.equal(await page.locator('[data-extract-out]').textContent(), '#abc\n#def');
+      assert.equal(await shown('[data-extract-out]'), true, 'the result is out of view');
+      // Write needs no settings, so the page stays.
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.locator('[data-text-tool=select]').tap();
+      assert.equal(await page.evaluate(() => scrollY), 0);
+      assert.deepEqual(errors(session), []);
+    },
+  },
   phone(390, 844),
   phone(844, 390),
   {

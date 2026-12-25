@@ -5,6 +5,7 @@
 .document-side .editor-group label { display: block; margin: 8px 0; }
 .document-side label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 8px 8px 8px 0; }
 .document-studio [aria-invalid=true] { border-color: var(--danger); }
+.document-studio .button[aria-disabled=true] { opacity: .55; cursor: default; }
 .document-studio [data-entry-problem] { color: var(--danger); }
 .item-row [data-item-reading] { display: block; font-size: 11px; color: var(--muted); }
 .doc-preview-canvas.is-old { opacity: .4; }

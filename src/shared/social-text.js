@@ -45,7 +45,10 @@ export function findXLinks(text) {
   // Every link has a dot in it.
   if (!text.includes('.')) return [];
   const found = [];
-  for (const { index, text: link } of findLinks(text)) found.push({ index, text: link.slice(0, linkEnd(link)) });
+  // X reads the post as it is written: a backslash ends a link, and stars at its end are no part of it. findLinks() reads
+  // signs written as \u0026 or \/ and may keep such stars, so it gets other characters of one length in their place.
+  const written = text.replace(/[\\*]/g, sign => sign === '*' ? '!' : '<');
+  for (const { index, end } of findLinks(written)) { const link = text.slice(index, end); found.push({ index, text: link.slice(0, linkEnd(link)) }); }
   // Addresses without "http://", outside the links found so far.
   for (const { 0: link, index } of without(text, found).matchAll(bare)) if (!shortCountry.test(link)) found.push({ index, text: link });
   return found.sort((a, b) => a.index - b.index);

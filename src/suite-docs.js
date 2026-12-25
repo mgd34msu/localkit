@@ -15,7 +15,7 @@ import { imageBlob } from './shared/canvas.js';
 import { CURRENCIES, documentBlocks, documentSpec, documentTotals, ENTRIES, entryValue, moneyText, PAPERS, priceText, readEntry, readItems, settleItems, TEMPLATES } from './shared/invoice.js';
 import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onePress, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onePress, onFiles, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
 import { fileName, slug } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
 
@@ -196,7 +196,7 @@ export function mountDocumentStudio(host) {
       try { const shown = new DataTransfer(); shown.items.add(file); input.files = shown.files; } catch { input.title = `The ${name} is ${file.name}`; }
     }
   };
-  const syncHistBtns = () => { $('[data-undo-btn]').disabled = !history.canUndo; $('[data-redo-btn]').disabled = !history.canRedo; };
+  const syncHistBtns = (canUndo = history.canUndo) => showUndoButtons($('[data-undo-btn]'), $('[data-redo-btn]'), { canUndo, canRedo: history.canRedo });
   const capture = () => ({ spec: collectSpec(), ...pictures });
   const history = createHistory({
     capture,
@@ -259,7 +259,7 @@ export function mountDocumentStudio(host) {
   host.addEventListener('focusin', () => history.seal());
   host.addEventListener('input', event => {
     if (event.target.closest('[data-create-dialog]')) return;
-    $('[data-undo-btn]').disabled = false;
+    syncHistBtns(true);
     offer.clear();
     syncPreview();
   });

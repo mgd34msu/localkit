@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { marked } from 'marked';
+import { findHashtags, findXLinks, splitThread, xLength } from '../../src/shared/social-text.js';
 import { markLines, markText } from '../../src/shared/text-editing.js';
 
 const lines = (text, kind) => markLines(text, 0, text.length, kind).insert;
@@ -52,4 +53,26 @@ test('Bold and its kind stand directly at the text and within one paragraph', ()
   assert.equal(bold('[]'), '**[sample]**');
   assert.equal(bold('a[ ]b'), 'a **[sample]**b');
   assert.equal(bold('x [- y]'), 'x **[- y]**');
+});
+
+test('X counts links as they stand in the post, also with backslashes in them and stars behind them', () => {
+  const cases = [
+    ['https://a.com/x* and **https://b.com/x** #tag', ['https://a.com/x', 'https://b.com/x'], 61],
+    ['{"n":"https://api.example.com/items?page=2\\u0026limit=50"} #tag', ['https://api.example.com/items?page=2'], 50],
+    ['https:\\/\\/a.com\\/x #tag', [], 23],
+    ['https:\\/\\/a.com\\/a\\/b\\/c.d.com', [], 30],
+    ['https://a.com/\\u00fcber and more', ['https://a.com/'], 41],
+    ['[t](https://c.net)\\/ and (**https://d.net)**', ['https://c.net', 'https://d.net'], 64],
+    ['https:\\/\\/a.com\\/x http://b.org/y', ['http://b.org/y'], 42],
+    ['https://*.a.com/*', ['https://*.a.com/'], 24],
+    ['(see https://a.com/x_(y)), then https://b.com/z…', ['https://a.com/x_(y)', 'https://b.com/z'], 61],
+  ];
+  for (const [text, links, length] of cases) {
+    const found = findXLinks(text);
+    assert.deepEqual(found.map(link => link.text), links, text);
+    for (const link of found) assert.equal(text.slice(link.index, link.index + link.text.length), link.text);
+    assert.equal(xLength(text), length, text);
+    for (const tag of findHashtags(text)) assert.equal(text.slice(tag.index, tag.index + tag.length), '#tag');
+    assert.deepEqual(splitThread(text, 280, { numbered: false }), [text]);
+  }
 });
