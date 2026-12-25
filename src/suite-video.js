@@ -9,7 +9,7 @@
 import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { drawSmooth, imageBlob } from './shared/canvas.js';
-import { audioArgs, engineTask, needTrack, pictureArgs, pictureSize, pixelAspect, playableDuration, storedDuration, tracksOf } from './shared/media.js';
+import { audioArgs, av1Problem, engineTask, needTrack, pictureArgs, pictureSize, pixelAspect, playableDuration, storedDuration, tracksOf } from './shared/media.js';
 import { hasSound } from './shared/sound-tracks.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
 import { burnSubtitles, readSubtitleText } from './shared/subtitles.js';
@@ -36,7 +36,22 @@ const shapeOf = aspect => {
   for (let w = 1; w <= 32; w++) { const h = clampN(Math.round(w / aspect), 1, 32); if (Math.abs(w / h - aspect) < Math.abs(best[0] / best[1] - aspect) - 1e-9) best = [w, h]; }
   return best.join(':');
 };
+// Whether a file seems to hold AV1 video: its list of tracks names it. The engine takes longer to load than a clip to be
+// added, so only these files are shown to it.
+const namesAv1 = async file => {
+  const text = async (from, to) => new TextDecoder('latin1').decode(await file.slice(from, to).arrayBuffer());
+  if ((await text(0, 4)).startsWith('\x1aE')) return (await text(0, 4 * 1024 ** 2)).includes('V_AV1'); // MKV and WebM
+  for (let at = 0; at + 16 <= file.size;) { // MP4 and MOV
+    const box = new DataView(await file.slice(at, at + 16).arrayBuffer()), stated = box.getUint32(0);
+    const size = stated === 1 ? Number(box.getBigUint64(8)) : stated || file.size - at;
+    if (box.getUint32(4) === 0x6d6f6f76) return (await text(at, at + Math.min(size, 64 * 1024 ** 2))).includes('av01'); // 'moov'
+    if (size < 8) return false;
+    at += size;
+  }
+  return false;
+};
 const nameList = names => names.slice(0, 4).join(', ') + (names.length > 4 ? ` and ${names.length - 4} more` : '');
+const av1Note = names => names.length === 1 ? av1Problem(names[0]) : `${nameList(names)} hold AV1 video, which cannot be decoded here. The files are not damaged. Convert them to H.264 or VP9 with another program first, or get them in one of these formats.`;
 const MENUS = [
   ['File', [['New project…', 'create'], ['Add clips…', 'add'], ['Clear timeline', 'clear'], ['Export settings…', 'exp-settings'], ['Export timeline', 'export'], ['Export audio (MP3)', 'export-audio'], ['Save frame (PNG)', 'frame']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Duplicate clip', 'dup'], ['Remove clip', 'del']]],
@@ -388,6 +403,7 @@ export function mountVideoStudio(host) {
     if (!firstPictures.has(file)) firstPictures.set(file, probeVideo(file).then(({ start }) => start, () => undefined));
     return firstPictures.get(file);
   };
+  const av1Files = new WeakSet(); // They play here, but the engine cannot export their picture.
   const readClip = async (file, signal) => {
     let { duration, w, h, start } = await probeVideo(file), hidden = !w, trimStart = 0;
     firstPictures.set(file, Promise.resolve(start));
@@ -405,6 +421,11 @@ export function mountVideoStudio(host) {
       const track = needTrack(await engineTask([file], job => job.probe(), { signal, inPlace: true }), 'video'), size = pictureSize(track), turned = size.width !== track.width;
       w = Math.round(size.width * (turned ? 1 : pixelAspect(track)));
       h = Math.round(size.height * (turned ? pixelAspect(track) : 1));
+      if (track.codec_name === 'av1') av1Files.add(file);
+    } else if (await namesAv1(file).catch(() => false)) {
+      // Without an answer from the engine the list of tracks counts.
+      const isAv1 = await engineTask([file], async job => tracksOf(await job.probe()).video[0]?.codec_name === 'av1', { signal, inPlace: true }).catch(error => { if (signal.aborted) throw error; return true; });
+      if (isAv1) av1Files.add(file);
     }
     return { ...NEW_CLIP, key: ++lastKey, file, name: file.name, duration, trimStart, trimEnd: duration, w, h, ...(hidden && { hidden }), sound: await hasSound(file).catch(() => undefined) };
   };
@@ -418,7 +439,11 @@ export function mountVideoStudio(host) {
       const length = clips.find(c => c.file === file)?.duration;
       // The clip was removed meanwhile. Its card asks again when Undo brings it back.
       if (length === undefined) { thumbs.delete(file); return; }
+      // Safari draws a video only when it stands in the page and could be seen.
       const v = document.createElement('video'), url = URL.createObjectURL(file);
+      v.setAttribute('aria-hidden', 'true');
+      v.style.cssText = 'position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none';
+      document.body.append(v);
       const event = (name, most) => new Promise(resolve => { v['on' + name] = resolve; v.onerror = resolve; setTimeout(resolve, most); });
       // On a busy computer the picture comes only some time after `seeked`, and until then the one from before the jump can
       // still come, or nothing is drawn. So the first picture is awaited before the jump, and after it one with another time.
@@ -427,30 +452,35 @@ export function mountVideoStudio(host) {
       const watch = () => v.requestVideoFrameCallback?.((_, picture) => { shown = picture.mediaTime; watch(); });
       const picture = async (before, most) => { for (let waited = 0; shown === before && !v.error && !reading.signal.aborted && waited < most; waited += document.hidden ? 0 : 20) await new Promise(done => setTimeout(done, 20)); };
       const most = v.requestVideoFrameCallback ? 3000 : 300;
-      watch();
-      v.muted = true;
-      v.preload = 'auto';
-      v.src = url;
-      await event('loadedmetadata', 15000);
-      if (v.videoWidth) await picture(undefined, most);
-      const before = shown;
-      v.currentTime = Math.min(length * 0.25, Math.max(0, length - 0.2));
-      await event('seeked', 8000);
-      if (v.videoWidth) {
-        // A video can show one picture all the time.
-        await picture(before, Math.min(most, 2000));
-        const canvas = mkCanvas(160, 160 * v.videoHeight / v.videoWidth), ctx = canvas.getContext('2d');
-        const draw = () => drawSmooth(ctx, v, 0, 0, canvas.width, canvas.height);
-        // When the browser has reported no picture, black means that there is none yet. Without one the card says 'Video'.
-        const isThere = () => shown !== undefined || ctx.getImageData(0, 0, canvas.width, canvas.height).data.some((value, i) => i % 4 < 3 && value > 4);
-        draw();
-        if (!isThere()) { await picture(undefined, most * 3); draw(); }
-        if (isThere()) thumbs.set(file, canvas.toDataURL('image/jpeg', 0.7));
-        showCards(clips);
+      try {
+        watch();
+        v.muted = true;
+        v.preload = 'auto';
+        v.src = url;
+        await event('loadedmetadata', 15000);
+        if (v.videoWidth) await picture(undefined, most);
+        const before = shown;
+        v.currentTime = Math.min(length * 0.25, Math.max(0, length - 0.2));
+        await event('seeked', 8000);
+        if (v.videoWidth) {
+          // A video can show one picture all the time.
+          await picture(before, Math.min(most, 2000));
+          const canvas = mkCanvas(160, 160 * v.videoHeight / v.videoWidth), ctx = canvas.getContext('2d');
+          const draw = () => drawSmooth(ctx, v, 0, 0, canvas.width, canvas.height);
+          // Nothing drawn means that there is no picture. When the browser has reported none, black means that too. Without one
+          // the card says 'Video'.
+          const isThere = () => ctx.getImageData(0, 0, canvas.width, canvas.height).data.some((value, i) => i % 4 === 3 ? shown !== undefined && value > 0 : value > 4);
+          draw();
+          if (!isThere()) { await picture(undefined, most * 3); draw(); }
+          if (isThere()) thumbs.set(file, canvas.toDataURL('image/jpeg', 0.7));
+          showCards(clips);
+        }
+      } finally {
+        v.remove();
+        v.removeAttribute('src');
+        v.load();
+        URL.revokeObjectURL(url);
       }
-      v.removeAttribute('src');
-      v.load();
-      URL.revokeObjectURL(url);
     }).catch(() => {});
   };
 
@@ -729,15 +759,18 @@ export function mountVideoStudio(host) {
   });
 
   // ---- Clips
-  // Why a file could not be added. Only a file in which the engine finds a picture is worth converting.
+  // Why a file could not be added. Only a file in which the engine finds a picture that it can decode is worth converting.
   const whyNot = async (file, problem, signal) => {
     if (await isGone(file)) return 'gone';
     if (!file.size) return 'empty';
     if (/no video track/.test(problem)) return 'noPicture';
-    try { return tracksOf(await engineTask([file], job => job.probe(), { signal, inPlace: true })).video.length ? 'failed' : 'noPicture'; } catch (error) { if (loadProblem(error)) throw error; return 'unknown'; }
+    try {
+      const [picture] = tracksOf(await engineTask([file], job => job.probe(), { signal, inPlace: true })).video;
+      return !picture ? 'noPicture' : picture.codec_name === 'av1' ? 'av1' : 'failed';
+    } catch (error) { if (loadProblem(error)) throw error; return 'unknown'; }
   };
   const addFiles = async (files, { signal }) => {
-    const added = [], failed = [], empty = [], unknown = [], noPicture = [], notLoaded = [], gone = [];
+    const added = [], failed = [], empty = [], unknown = [], noPicture = [], notLoaded = [], gone = [], av1 = [];
     let missing = '';
     for (const [i, file] of files.entries()) {
       if (signal.aborted) return;
@@ -750,7 +783,7 @@ export function mountVideoStudio(host) {
       if (!entry) {
         const kind = await whyNot(file, problem, signal).catch(error => { missing ||= loadProblem(error); return 'notLoaded'; });
         if (signal.aborted) return;
-        ({ empty, unknown, noPicture, failed, notLoaded, gone })[kind].push(file.name);
+        ({ empty, unknown, noPicture, failed, notLoaded, gone, av1 })[kind].push(file.name);
         continue;
       }
       added.push(entry);
@@ -759,14 +792,17 @@ export function mountVideoStudio(host) {
       history.commit('Add clips', { merge: 'add ' + added[0].key });
       if (selected < 0) select(clips.length - 1); else refresh();
     }
+    const isAv1 = c => av1Files.has(c.file), names = list => list.map(c => c.name), addedAv1 = names(added.filter(isAv1)), unseen = names(added.filter(c => c.hidden && !isAv1(c)));
     say([
       added.length && `Added ${added.length} clip${added.length === 1 ? '' : 's'} — timeline ${clock(timelineLength(clips))}.`,
+      addedAv1.length && av1Note(addedAv1),
+      av1.length && `Could not read ${nameList(av1)}. ${av1Note(av1)}`,
       notLoaded.length && `${nameList(notLoaded)} ${notLoaded.length === 1 ? 'was' : 'were'} not added. ${missing}`,
       gone.length && goneNote(nameList(gone), { many: gone.length > 1, again: 'Add' }),
       empty.length && `Could not read ${nameList(empty)}. ${empty.length === 1 ? 'The file is' : 'The files are'} empty.`,
       unknown.length && `Could not read ${nameList(unknown)}. ${unknown.length === 1 ? 'It is no video, or it is' : 'They are no videos, or they are'} damaged.`,
       failed.length && `Could not read ${nameList(failed)}. This browser cannot play ${failed.length === 1 ? 'it' : 'them'}. Convert ${failed.length === 1 ? 'it' : 'them'} with Video Converter first.`,
-      added.some(c => c.hidden) && `This browser cannot show the picture of ${nameList(added.filter(c => c.hidden).map(c => c.name))}, but it is in the export.`,
+      unseen.length && `This browser cannot show the picture of ${nameList(unseen)}, but it is in the export.`,
       noPicture.length && `${nameList(noPicture)} ${noPicture.length === 1 ? 'has' : 'have'} no picture.`,
     ].filter(Boolean).join(' '));
     autosave.flush();
@@ -914,7 +950,21 @@ export function mountVideoStudio(host) {
     wrap.style.cursor = next === 'hand' ? 'grab' : next === 'crop' ? 'crosshair' : '';
     showPreview();
   };
-  host.querySelectorAll('[data-video-tool]').forEach(btn => btn.addEventListener('click', () => setVideoTool(btn.dataset.videoTool)));
+  // The same for the user, who then sees the settings of the tool, also on a phone, where they stand far below the button.
+  // Hand has none: it is used on the preview.
+  const openVideoTool = next => {
+    setVideoTool(next);
+    if (next === 'hand') return;
+    const options = $(`[data-opt-video="${next}"]`), { top, height } = options.getBoundingClientRect();
+    if (top >= (parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0) - 1 && top + Math.min(height, 160) <= innerHeight) return;
+    options.closest('.editor-group').scrollIntoView({ block: 'start' });
+    // The next Tab goes to the first of them.
+    options.tabIndex = -1;
+    options.setAttribute('role', 'group');
+    options.setAttribute('aria-label', $(`[data-video-tool="${next}"]`).textContent);
+    options.focus({ preventScroll: true });
+  };
+  host.querySelectorAll('[data-video-tool]').forEach(btn => btn.addEventListener('click', () => openVideoTool(btn.dataset.videoTool)));
   $('[data-preview-zoom]').addEventListener('change', showPreview);
   for (const [name, label] of [['resolution', 'Change resolution'], ['format', 'Change format'], ['fps', 'Change frame rate'], ['crf', 'Change quality'], ['exportName', 'Change export filename']]) $(FIELDS[name]).addEventListener('change', () => { history.commit(label); refresh(); });
   const armCrop = on => { cropArmed = on; $('[data-crop-mode]').setAttribute('aria-pressed', String(on)); };
@@ -1240,10 +1290,10 @@ export function mountVideoStudio(host) {
     { keys: 'Space', label: 'Play or pause', hold: false, run: togglePlaying },
     { keys: 'Left', label: 'Back 1 second', run: () => stepBy(-1) },
     { keys: 'Right', label: 'Forward 1 second', run: () => stepBy(1) },
-    { keys: 'V', label: 'Select', run: () => setVideoTool('select') },
-    { keys: 'H', label: 'Hand', run: () => setVideoTool('hand') },
-    { keys: 'C', label: 'Crop', run: () => setVideoTool('crop') },
-    { keys: 'T', label: 'Text', run: () => setVideoTool('text') },
+    { keys: 'V', label: 'Select', run: () => openVideoTool('select') },
+    { keys: 'H', label: 'Hand', run: () => openVideoTool('hand') },
+    { keys: 'C', label: 'Crop', run: () => openVideoTool('crop') },
+    { keys: 'T', label: 'Text', run: () => openVideoTool('text') },
     { keys: ['Left', 'Right'], label: 'Select another clip, on a card of the timeline' },
     { keys: ['Shift+Left', 'Shift+Right'], label: 'Move the clip, on a card of the timeline' },
     { keys: 'Delete', label: 'Remove the clip, on a card of the timeline' },
@@ -1274,7 +1324,7 @@ export function mountVideoStudio(host) {
     else if (act === 'flipv') flipBy('v');
     else if (act === 'left') moveClip(-1);
     else if (act === 'right') moveClip(1);
-    else if (act.startsWith('tool:')) setVideoTool(act.slice(5));
+    else if (act.startsWith('tool:')) openVideoTool(act.slice(5));
     else if (act.startsWith('pv:')) {
       const v = act.slice(3);
       $('[data-preview-zoom]').value = v;

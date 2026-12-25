@@ -10,7 +10,7 @@ import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving, downloadFile, recordingName, rescue } from './shared/recordings.js';
 import { channelsOf, decibels, edgeFades, fitFades, gainOf, peakOf, stereoOf, waveform, wavBlob, wavParts } from './shared/sound.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, sameState, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, sameState, showUndoButtons, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 import { nextTurn } from './shared/turns.js';
 import { slug } from './shared/words.js';
 // A thousandth is added, so that a second that lacks a few samples is not shown as 0.9.
@@ -223,7 +223,7 @@ export function mountAudioStudio(host, app) {
     },
     same: (a, b) => a.normalize === b.normalize && sameState(stepTracks(a), stepTracks(b)),
     maxBytes: 1024 ** 3,
-    onChange: now => { hearChanges(); offer.clear(); $('[data-undo-btn]').disabled = !now.canUndo; $('[data-redo-btn]').disabled = !now.canRedo; },
+    onChange: now => { hearChanges(); offer.clear(); showUndoButtons($('[data-undo-btn]'), $('[data-redo-btn]'), now); },
   });
   const undo = () => { finishTyping(); const label = history.steps[history.index]; say(history.undo() ? 'Undo: ' + label : 'Nothing to undo.'); };
   const redo = () => { finishTyping(); say(history.redo() ? 'Redo: ' + history.steps[history.index] : 'Nothing to redo.'); };
@@ -1033,7 +1033,21 @@ export function mountAudioStudio(host, app) {
     host.querySelectorAll('[data-audio-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.audioTool === next)));
     host.querySelectorAll('[data-opt-audio]').forEach(el => { el.hidden = el.dataset.optAudio !== next; });
   };
-  host.querySelectorAll('[data-audio-tool]').forEach(btn => btn.addEventListener('click', () => setAudioTool(btn.dataset.audioTool)));
+  // The same for the user, who then sees the settings of the tool, also on a phone, where they stand far below the button.
+  // Select is used on the waveforms.
+  const openAudioTool = next => {
+    setAudioTool(next);
+    if (next === 'select') return;
+    const options = $(`[data-opt-audio="${next}"]`), { top, height } = options.getBoundingClientRect();
+    if (top >= (parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0) - 1 && top + Math.min(height, 160) <= innerHeight) return;
+    options.closest('.editor-group').scrollIntoView({ block: 'start' });
+    // The next Tab goes to the first of them.
+    options.tabIndex = -1;
+    options.setAttribute('role', 'group');
+    options.setAttribute('aria-label', $(`[data-audio-tool="${next}"]`).textContent);
+    options.focus({ preventScroll: true });
+  };
+  host.querySelectorAll('[data-audio-tool]').forEach(btn => btn.addEventListener('click', () => openAudioTool(btn.dataset.audioTool)));
   $('[data-undo-btn]').addEventListener('click', undo);
   $('[data-redo-btn]').addEventListener('click', redo);
   const PRESETS = [['Blank project', 'blank', 'Start empty, then add tracks'], ['Demo groove', 'groove', 'Generated 4s bass and melody'], ['Test tones', 'tones', '440 Hz then 880 Hz reference']];
@@ -1097,9 +1111,9 @@ export function mountAudioStudio(host, app) {
   $('[data-create-open-tracks]').addEventListener('click', () => { closeCreateDialog(); $('[data-add-tracks]')?.click(); });
   const shortcuts = bindShortcuts(host, [
     { keys: 'Space', label: 'Play or stop', hold: false, run: () => { if (playing || preparing) stopPlayback(); else startPlayback(); } },
-    { keys: 'V', label: 'Select tool', run: () => setAudioTool('select') },
-    { keys: 'E', label: 'EQ', run: () => setAudioTool('eq') },
-    { keys: 'F', label: 'Fades', run: () => setAudioTool('fades') },
+    { keys: 'V', label: 'Select tool', run: () => openAudioTool('select') },
+    { keys: 'E', label: 'EQ', run: () => openAudioTool('eq') },
+    { keys: 'F', label: 'Fades', run: () => openAudioTool('fades') },
     { keys: 'M', label: 'Mute the track', run: () => toggleTrack('mute') },
     { keys: 'S', label: 'Solo the track', run: () => toggleTrack('solo') },
     ...undoKeys(undo, redo),

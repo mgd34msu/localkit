@@ -67,7 +67,7 @@ const exported = async (page, format = 'wav') => {
   return bytesOf(page.locator('[data-export-link] a'));
 };
 const mix = async (page) => samplesOf(await exported(page));
-const undoButtons = (page) => page.evaluate(() => ['undo', 'redo'].map((name) => !document.querySelector(`[data-${name}-btn]`).disabled));
+const undoButtons = (page) => page.evaluate(() => ['undo', 'redo'].map((name) => document.querySelector(`[data-${name}-btn]`)).map((button) => !button.disabled && !button.hasAttribute('aria-disabled')));
 const noFiles = (page) => page.waitForFunction(() => /"tracks":\[\{/.test(Object.entries(localStorage).find(([key]) => /autosave-audio/.test(key))?.[1] || ''));
 const reload = async (page) => {
   await wait(300);
