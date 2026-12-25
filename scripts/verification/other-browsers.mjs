@@ -1,5 +1,12 @@
 // The checks run in Chromium. Some cannot work in Firefox or WebKit although LocalKit is right there, because the browser
 // or Playwright lacks what the check itself uses. This list says why, and verify-checks.mjs leaves them out there.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// 'firefox' or 'webkit' when the checks run there
+export const engine = process.env.ENGINE;
+
 const noCustomTools = 'Under Playwright\'s bypassCSP, WebKit does not run tools that the user added. With LOCALKIT_ALLOW_CUSTOM_TOOLS=1 they run.';
 const noCamera = 'WebKit under Playwright has neither a camera nor a microphone, not even a made-up one.';
 const wholePixels = 'Firefox and WebKit give the pointer whole pixels here, which is less exact than the check expects at this zoom.';
@@ -79,6 +86,61 @@ export const cannotWork = [
   ['webkit', 'vector-studio-drawing', 'LK-097 the Pen makes corners', wholePixels],
   ['webkit', 'vector-studio-drawing', 'LK-430 what is drawn lies under the pointer', wholePixels],
 ];
+// Starts this browser for launchBrowser(). Every context has a profile on disk, because a private window keeps no files. On a
+// Playwright server the contexts are private windows.
+export async function launchOther() {
+  const type = { firefox: 1, webkit: 1 }[engine] && (await import('playwright'))[engine];
+  if (!type) throw new Error(`ENGINE must be firefox or webkit, not "${engine}".`);
+  // Chromium gets the same by its options: a made-up camera and microphone, and lan.test as a name of this computer. For
+  // WebKit, that name has to be in the hosts file.
+  const settings = engine === 'firefox' ? { firefoxUserPrefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'network.dns.localDomains': 'lan.test' } } : {};
+  if (process.env.ENGINE_SERVER) return type.connect(process.env.ENGINE_SERVER, { headers: { 'x-playwright-launch-options': JSON.stringify(settings) }, timeout: 90000 });
+  const contexts = new Set();
+  return {
+    isConnected: () => true, on() {}, once() {}, off() {}, version: () => engine,
+    contexts: () => [...contexts],
+    async newContext(options = {}) {
+      const profile = mkdtempSync(join(tmpdir(), 'localkit-profile-')), context = await type.launchPersistentContext(profile, { ...options, ...settings });
+      contexts.add(context);
+      context.on('close', () => { contexts.delete(context); rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); });
+      return context;
+    },
+    async newPage(options) { return (await this.newContext(options)).newPage(); },
+    async close() { await Promise.all([...contexts].map((context) => context.close().catch(() => {}))); },
+  };
+}
+// The options of a context without what this browser refuses. WebKit gets its service workers from prepareOther(), because the
+// script with which Playwright blocks them ends with an error in frames that have none.
+export function forOther({ isMobile, permissions, ...context }) {
+  const allowed = engine === 'webkit' ? ['camera', 'microphone', 'clipboard-read'] : [];
+  return {
+    ...context,
+    ...(engine === 'webkit' && { serviceWorkers: 'allow', ...(isMobile !== undefined && { isMobile }) }),
+    ...(permissions && { permissions: permissions.filter((name) => allowed.includes(name)) }),
+  };
+}
+// Gives the pages of a context what the checks use and this browser lacks.
+export async function prepareOther(context, { serviceWorkers } = {}) {
+  if (engine === 'webkit') {
+    if (serviceWorkers !== 'allow') await context.addInitScript(() => { try { if (navigator.serviceWorker) navigator.serviceWorker.register = () => new Promise(() => {}); } catch { /* a frame without them */ } });
+    await context.addInitScript(() => { window.requestIdleCallback ??= (done) => setTimeout(done, 50); });
+  } else {
+    // Firefox leaves out the content that a script gives to a paste event.
+    await context.addInitScript(() => {
+      const Made = window.ClipboardEvent;
+      if (Made) window.ClipboardEvent = class extends Made {
+        constructor(type, options) { super(type, options); if (options?.clipboardData) Object.defineProperty(this, 'clipboardData', { value: options.clipboardData }); }
+      };
+    });
+  }
+  // A download from a Playwright server has no path here. A copy has one.
+  if (process.env.ENGINE_SERVER) context.on('page', (page) => page.on('download', (download) => {
+    const kind = Object.getPrototypeOf(download);
+    if (kind.hasCopies) return;
+    kind.hasCopies = true;
+    kind.path = async function () { const copy = join(mkdtempSync(join(tmpdir(), 'localkit-saved-')), 'file'); await this.saveAs(copy); return copy; };
+  }));
+}
 // For pages: Firefox sends no `change` for a number field that comes back to the value of its last one. It compares with the value of that event,
 // not with what the page has written since then.
 export function silentNumbers() {

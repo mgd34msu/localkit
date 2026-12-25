@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { alteredServer } from './altered-server.mjs';
+import { engine, forOther, launchOther, prepareOther } from './other-browsers.mjs';
 import { browserPath, notStarted, signIn, startProblem } from './target.mjs';
 
 // Playwright listens for the end of this process once per open browser, and a test may open many. Node.js would warn at eleven.
@@ -12,6 +13,7 @@ const LAN_HOST = 'lan.test';
 // `origin` counts as a secure address in this browser, so camera, clipboard and file storage also work
 // on a server of the local network. `scrollbars` shows scrollbars, which a browser without a window hides otherwise.
 export async function launchBrowser({ origin, scrollbars = false, args = [], ...options } = {}) {
+  if (engine) return launchOther();
   // A server with HTTPS gets a stand-in on this computer for plain HTTP, see openSession().
   const host = origin?.startsWith('http:') ? new URL(origin).hostname : '127.0.0.1';
   const { chromium } = await import('playwright');
@@ -263,8 +265,9 @@ export async function openSession(browser, origin, options = {}) {
     acceptDownloads: true,
     serviceWorkers: 'block',
     ...serverAccess(origin),
-    ...context,
+    ...(engine ? forOther(context) : context),
   });
+  if (engine) await prepareOther(browserContext, context);
   if (init) await browserContext.addInitScript(init);
   browserContext.setDefaultTimeout(patience);
   const slowDown = async (page) => (await browserContext.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slow });

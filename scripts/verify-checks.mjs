@@ -12,8 +12,10 @@
 // LOCALKIT_TEST_ORIGIN    server to test, default http://127.0.0.1:8318, may contain a user name and password
 // LOCALKIT_TEST_PASSWORD  the server's password, when it is not part of the address
 // LOCALKIT_TEST_CHROMIUM  browser to use, default Playwright's own or an installed Chromium or Chrome
-// ENGINE                  firefox or webkit, for a changed launchBrowser() that starts one of these. Checks that cannot
-//                         work there, see verification/other-browsers.mjs, are left out and counted.
+// ENGINE                  firefox or webkit: runs the checks there. Playwright's own browser is used, which
+//                         "npx playwright install firefox webkit" installs. Checks that cannot work there, see
+//                         verification/other-browsers.mjs, are left out and counted.
+// ENGINE_SERVER           address of a Playwright server that has this browser, for a system that it does not run on
 //
 // Exit code 0: every check passed. 1: a check failed. 2: the run could not start or not go on.
 //
@@ -50,12 +52,11 @@ import { stripVTControlCharacters } from 'node:util';
 import { hasEnded, launchBrowser, openSession } from './verification/browser.mjs';
 import { ownSamples, sharedSamples } from './verification/samples.mjs';
 import { readOptions, schedule, serveJobs, takePart, unseenFailure } from './verification/schedule.mjs';
-import { needsChromium, whyNot } from './verification/other-browsers.mjs';
+import { engine, needsChromium, whyNot } from './verification/other-browsers.mjs';
 import { browserPath, serverProblem, testServer } from './verification/target.mjs';
 
 const job = process.env.LOCALKIT_CHECKS_JOB && process.send ? JSON.parse(process.env.LOCALKIT_CHECKS_JOB) : null;
 let slow = job?.slow ?? 1;
-const engine = process.env.ENGINE;
 const folder = fileURLToPath(new URL('./verification/checks/', import.meta.url));
 const loadChecks = async (file) =>
   (await import(join(folder, file))).checks.map((check, index) => ({ file, index, area: file.slice(0, -4), ...check, timeout: Math.max(check.timeout || 0, 180000) * slow }));
@@ -146,7 +147,7 @@ async function runChecks() {
   if (list) return console.log(queue.map(name).join('\n'));
   if (!given) return console.log(`Part ${part.part}/${part.parts} has no checks, because there are fewer checks than parts.`);
   const target = testServer();
-  await browserPath();
+  if (!engine) await browserPath();
   const problem = await serverProblem(target);
   if (problem) throw new Error(problem);
 
