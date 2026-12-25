@@ -77,7 +77,7 @@ test('LK-540 the short form of a range works for every address, and the last num
 test('LK-540 LK-898 LK-900 spaces around the slash of a range are accepted', async () => {
   assert.deepEqual(await expand('192.168.1.0 / 30'), ['192.168.1.0', '192.168.1.1', '192.168.1.2', '192.168.1.3']);
   assert.equal((await run('cidr-overlap-analyzer', { input: '192.168.1.0 / 24\n192.168.1.0/ 25' })).stats.Overlaps, 1);
-  const { text } = await run('wireguard-generator', { peerSubnet: '10.8.0.2 / 32', peerAllowed: '10.0.0.0 /8, ::/ 0\n192.168.0.0\t/ 16' });
+  const text = await wireguard({ peerSubnet: '10.8.0.2 / 32', peerAllowed: '10.0.0.0 /8, ::/ 0\n192.168.0.0\t/ 16' });
   assert.match(text, /\nAllowedIPs = 10\.8\.0\.2\/32\n/);
   assert.match(text, /\nAllowedIPs = 10\.0\.0\.0\/8, ::\/0, 192\.168\.0\.0\/16\n/);
   assert.equal((await developer['subnet-calculator'].run({ cidr: '192.168.1.0 / 24' })).stats.Addresses, '256');
@@ -400,7 +400,8 @@ test('LK-587 ports have a transport protocol and the right service, and jails us
 });
 
 // --- WireGuard Generator ---
-const wireguard = async values => (await run('wireguard-generator', values)).text;
+// The config of the server and that of the peer behind it.
+const wireguard = async values => (await Promise.all((await run('wireguard-generator', values)).files.map(file => file.blob.text()))).join('\n');
 const settings = (text, name) => [...text.matchAll(new RegExp(`^${name} = (.*)$`, 'gm'))].map(match => match[1]);
 test('LK-900 an endpoint without a port gets 51820 on both sides', async () => {
   for (const [endpoint, port, written] of [['vpn.example.com', '51820', 'vpn.example.com:51820'], ['vpn.example.com:443', '443', 'vpn.example.com:443'], ['[2001:db8::1]', '51820', '[2001:db8::1]:51820'], ['2001:db8::1', '51820', '[2001:db8::1]:51820'], ['[2001:db8::1]:7000', '7000', '[2001:db8::1]:7000'], [' 203.0.113.7 ', '51820', '203.0.113.7:51820']]) {

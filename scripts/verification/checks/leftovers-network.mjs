@@ -54,7 +54,7 @@ export const checks = [
     assert.match((await run({ input: 'services:\n  a:\n    image: x:1\n    deploy:\n      restart_policy:\n        condition: any' }, 'compose-analyzer')).content, /deploy: any/);
     assert.match((await run({ input: 'a: 1\n---\nb: 2' }, 'compose-analyzer')).error, /several documents.*line 2/);
     assert.match((await run({ input: 'on: push\npermissions: {}\njobs:\n  a:\n    steps:\n      - uses: docker://alpine:3.20' }, 'github-actions-linter')).content, /Image is not pinned to a digest/);
-    assert.match((await run({ peerSubnet: '10.8.0.2/24' }, 'wireguard-generator')).text, /AllowedIPs = 10\.8\.0\.2\/32/);
+    assert.match((await run({ peerSubnet: '10.8.0.2/24' }, 'wireguard-generator')).files[0].bytes.toString(), /AllowedIPs = 10\.8\.0\.2\/32/);
     assert.match((await run({ rules: 'Nginx Full' }, 'ufw-builder')).text, /ufw allow 'Nginx Full'/);
     const rules = await run({ rules: "3CX Phone System comment don't close" }, 'ufw-builder');
     assert.match(rules.text, /ufw allow '3CX Phone System' comment 'don’t close'/);

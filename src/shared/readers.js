@@ -143,3 +143,109 @@ export function readCron(input) {
   const [minute, hour, day, month, weekday] = parts.map((part, index) => readCronField(part, cronFields[index]));
   return { minute, hour, day, month, weekday, text: parts.join(' ') };
 }
+
+const calendarWords = /^(?:minutely|hourly|daily|weekly|monthly|quarterly|(?:bi|semi)-?annually|ann?ually|yearly)$/i;
+const calendarDays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+// What is wrong with one part of a date or time, or ''. A step without an end, as in 0/15, has to reach a second value.
+// Days from the end of the month are counted down.
+function calendarPart(text, name, min, max, { number = '\\d+', down = false } = {}) {
+  if (text === '*') return '';
+  for (const item of text.split(',')) {
+    const [, from, to, step] = new RegExp(`^(${number})(?:\\.\\.(${number}))?(?:/(${number}))?$`).exec(item) ?? [];
+    if (from === undefined) return /^\*\//.test(item) ? `systemd writes "every ${item.slice(2)}" as ${min}/${item.slice(2)}` : `the ${name} "${text}" is no number, list, range such as ${min}..${min + 5} or step such as ${min}/5`;
+    if ([from, to ?? from].some(value => Number(value) < min || Number(value) > max)) return `the ${name} goes from ${min} to ${max}`;
+    if (Number(to ?? from) < Number(from)) return `the range ${from}..${to} runs backwards`;
+    if (step !== undefined && !Number(step)) return `the step of the ${name} "${item}" must be above 0`;
+    if (step !== undefined && to === undefined && (down ? Number(from) - Number(step) < min : Number(from) + Number(step) > max)) return `the step in the ${name} "${item}" is so long that only ${Number(from)} is left. Write ${Number(from)} alone`;
+  }
+  return '';
+}
+/** Why systemd would not take a value of OnCalendar=, as a sentence, or ''. It follows systemd.time(7). */
+export function calendarFault(input) {
+  const source = String(input).trim(), fail = why => `systemd does not take ${shown(source)} as OnCalendar: ${why}.`;
+  const parts = source.split(/ +/);
+  // Cron has five fields, or six with seconds in front, and none of them holds a colon.
+  if (/^@[a-z]+$/i.test(source) || (parts.length === 5 || parts.length === 6) && parts.every(part => /^[\w*?,/#-]+$/.test(part)) && /^[\d*]/.test(source)) return `${shown(source)} is written for cron. Cron to Systemd Translator turns it into a value for OnCalendar, such as *-*-* 06:00.`;
+  const zone = parts.length > 1 && /^[a-z]/i.test(parts.at(-1)) ? parts.pop() : '';
+  if (zone && !/^utc$/i.test(zone)) {
+    // Browsers also know old names of three letters, which are no files of the time zone database.
+    const known = /^[A-Z]/.test(zone) && !/^(?:ACT|AET|AGT|ART|AST|BET|BST|CAT|CNT|CST|CTT|EAT|ECT|IET|IST|JST|MIT|NET|NST|PLT|PNT|PRT|PST|SST|VST)$/.test(zone) && (() => { try { return Boolean(new Intl.DateTimeFormat('en', { timeZone: zone })); } catch { return false; } })();
+    if (!known) return fail(`"${zone}" is no time zone such as UTC or Europe/Berlin`);
+  }
+  if (parts.length === 1 && (calendarWords.test(parts[0]) || /^@\d+$/.test(parts[0]))) return '';
+  let days = false, date = false;
+  if (/^[a-z]/i.test(parts[0])) {
+    days = true;
+    // One comma may stand at the end.
+    for (const item of parts.shift().replace(/,$/, '').split(',')) {
+      const ends = item.toLowerCase().split(/\.\.|-/).map(day => calendarDays.findIndex(name => name === day || name.slice(0, 3) === day));
+      if (ends.length > 2 || ends.includes(-1)) return fail(`"${item}" is not a weekday such as Mon or a range such as Mon..Fri. Lists have no spaces. The words for a whole value are hourly, daily, weekly, monthly and yearly`);
+      if (ends.at(-1) < ends[0]) return fail(`the range ${item} runs backwards. A week begins with Monday`);
+    }
+  }
+  if (parts[0] && !parts[0].includes(':')) {
+    const [, year, month, sign, day] = /^(?:([^-~]+)-)?([^-~]+)([-~])([^-~]+)$/.exec(parts[0]) ?? [];
+    if (!day) return fail(`"${parts[0]}" is neither a date such as *-*-01 nor a time such as 02:30`);
+    // A year of two digits stands for 1970 to 2069.
+    const full = year?.replace(/(?<![\d/])\d+/g, digits => digits.length < 3 ? Number(digits) + (Number(digits) < 70 ? 2000 : 1900) : digits);
+    const fault = full && calendarPart(full, 'year', 1970, 2199) || calendarPart(month, 'month', 1, 12) || calendarPart(day, 'day', 1, sign === '~' ? 28 : 31, { down: sign === '~' });
+    if (fault) return fail(fault);
+    date = true;
+    parts.shift();
+  }
+  if (parts.length > 1) return fail(`${shown(parts.slice(1).join(' '))} is left over behind the time`);
+  if (!parts.length) return days || date ? '' : fail('a date or time is missing');
+  const [hour, minute, second, ...more] = parts[0].split(':');
+  if (minute === undefined || more.length) return fail(`${shown(parts[0])} is no time such as 02:30`);
+  const fault = calendarPart(hour, 'hour', 0, 23) || calendarPart(minute, 'minute', 0, 59) || second !== undefined && calendarPart(second, 'second', 0, 59.999999, { number: '\\d+(?:\\.\\d+)?' });
+  return fault ? fail(fault) : '';
+}
+
+const bitsOf = range => range.version === 4 ? 32 : 128;
+const holds = (range, address) => range.version === address.version && address.value >= range.start && address.value <= range.end;
+const addressText = (version, value) => version === 4 ? [24n, 16n, 8n, 0n].map(shift => value >> shift & 255n).join('.') : formatIPv6([112n, 96n, 80n, 64n, 48n, 32n, 16n, 0n].map(shift => Number(value >> shift & 0xffffn)));
+// The entries of an addressList() as ranges, each with its text. An address alone is a range of one.
+const readRanges = list => list.split(', ').map(entry => ({ entry, ...readCidr(entry.includes('/') ? entry : `${entry}/${entry.includes(':') ? 128 : 32}`) }));
+// An address of a computer, such as 10.8.0.2/24. 192.168.5.0/24 is a network behind a peer.
+const isHost = range => !range.exact || range.prefix >= bitsOf(range) - 1;
+// The networks inside the tunnel, one for each address of the peer that is not in the network of another one.
+function tunnelNetworks(hosts, allowed) {
+  const networks = [];
+  for (const host of hosts) {
+    if (networks.some(network => holds(network, host.address))) continue;
+    // 10.8.0.2/32 names no network. AllowedIPs may, if it is not a whole private range or the internet.
+    const usual = host.version === 4 ? 24 : 64;
+    const named = host.prefix < bitsOf(host) ? host : allowed.filter(range => range.prefix >= usual && range.prefix < bitsOf(range) && holds(range, host.address)).sort((a, b) => b.prefix - a.prefix)[0];
+    networks.push(named ?? readCidr(`${host.address.text}/${usual}`));
+  }
+  return networks;
+}
+// The first free address of each network, or the one that AllowedIPs names alone.
+const freeAddresses = (networks, hosts, allowed) => networks.map(network => {
+  const free = value => !hosts.some(host => host.version === network.version && host.address.value === value);
+  const alone = allowed.find(range => range.prefix === bitsOf(range) && holds(network, range.address) && free(range.start));
+  const edge = network.size > 2n ? 1n : 0n;
+  let value = alone ? alone.start : network.start + edge;
+  while (!free(value)) value++;
+  if (value > network.end - (network.version === 4 ? edge : 0n)) throw new Error(`The network ${addressText(network.version, network.start)}/${network.prefix} has no address left for the server. Fill in Server address.`);
+  return `${addressText(network.version, value)}/${network.prefix}`;
+});
+/**
+ * The addresses of both ends of a WireGuard tunnel, from lists of addresses that are already checked. Without `typed` the
+ * server gets one in each network of the peer. Returns { routed, own, notes }: AllowedIPs and Address of the server.
+ */
+export function tunnelAddresses(peer, allowed, typed = '') {
+  const ranges = readRanges(peer), reached = readRanges(allowed), notes = [];
+  // The server sends a whole range to one peer when AllowedIPs has the prefix length of the network, as in 10.8.0.2/24.
+  const routed = ranges.map(range => !range.entry.includes('/') || !isHost(range) ? range.entry : `${range.entry.split('/')[0]}/${bitsOf(range)}`).join(', ');
+  const hosts = ranges.some(isHost) ? ranges.filter(isHost) : ranges, networks = tunnelNetworks(hosts, reached);
+  const own = typed ? readRanges(typed).map(range => {
+    if (hosts.some(host => host.version === range.version && host.address.value === range.address.value)) throw new Error(`The server and the peer both have the address ${range.address.text}. Each needs its own.`);
+    if (!isHost(range)) throw new Error(`Server address: ${range.entry} is a whole network. Enter one address in it, such as ${addressText(range.version, range.start + 1n)}/${range.prefix}.`);
+    return range.entry.includes('/') ? range.entry : `${range.entry}/${networks.find(network => holds(network, range.address))?.prefix ?? bitsOf(range)}`;
+  }).join(', ') : freeAddresses(networks, hosts, reached).join(', ');
+  const server = readRanges(own), kind = range => range.version === 4 ? 'IPv4' : 'IPv6';
+  if (!server.some(range => hosts.some(host => host.version === range.version))) throw new Error(`The server has only an ${kind(server[0])} address and the peer only an ${kind(hosts[0])} address. Give both the same kind.`);
+  if (!server.some(range => reached.some(other => holds(other, range.address)))) notes.push(`Peer AllowedIPs does not hold ${server.map(range => range.address.text).join(' or ')}, so the peer cannot reach the server at this address.`);
+  return { routed, own, notes };
+}

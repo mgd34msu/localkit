@@ -16,8 +16,8 @@ let checkNginx;
 const needNginx = async () => { ({ checkNginx } = await import('../shared/nginx.js')); };
 let readAuthorizedKey, resolveSshConfig;
 const needSsh = async () => { ({ readAuthorizedKey, resolveSshConfig } = await import('../shared/ssh.js')); };
-let asciiHost, cronFields, formatHostPort, formatIPv6, readAddress, readCidr, readCronField, readHostName, readHostPort, readIPv4, readIPv6, readPort;
-const needReaders = async () => { ({ asciiHost, cronFields, formatHostPort, formatIPv6, readAddress, readCidr, readCronField, readHostName, readHostPort, readIPv4, readIPv6, readPort } = await import('../shared/readers.js')); };
+let asciiHost, calendarFault, cronFields, formatHostPort, formatIPv6, readAddress, readCidr, readCronField, readHostName, readHostPort, readIPv4, readIPv6, readPort, tunnelAddresses;
+const needReaders = async () => { ({ asciiHost, calendarFault, cronFields, formatHostPort, formatIPv6, readAddress, readCidr, readCronField, readHostName, readHostPort, readIPv4, readIPv6, readPort, tunnelAddresses } = await import('../shared/readers.js')); };
 let readUfwRule;
 const needUfw = async () => { ({ readUfwRule } = await import('../shared/ufw.js')); };
 
@@ -52,7 +52,7 @@ const listed = value => lines(value || '').map(line => line.trim()).filter(Boole
 // The form as words of a docker run command. The Compose file is built from the same words, so both files agree. What
 // docker would not accept is refused with the name of the field.
 function runWords({ name, image, pull, ports, volumes, env, restart, network, extra }) {
-  if (name?.trim() && !/^[A-Za-z0-9][\w.-]*$/.test(name.trim())) throw new Error(`"${name.trim()}" is not a container name. Use letters, digits, _, . and -, starting with a letter or digit.`);
+  if (name?.trim() && !/^[A-Za-z0-9][\w.-]+$/.test(name.trim())) throw new Error(`"${name.trim()}" is not a container name. Use two or more letters, digits, _, . and -, starting with a letter or digit.`);
   const words = [];
   if (pull) words.push('--pull', 'always');
   if (name?.trim()) words.push('--name', name.trim());
@@ -75,7 +75,9 @@ const blankNames = env => listed(env).map(entry => entry.split('=')[0]).filter(n
 const buildRun = words => ['docker', 'run', '-d', ...words].map(shellQuote).join(' ');
 function buildCompose(words, { name, env }) {
   const parsed = dockerOptions(words);
-  const { text, notes } = composeFile({ ...parsed, options: parsed.options.filter(option => option.name !== 'name') }, { service: name?.trim() || 'app' });
+  // As for docker run, the last --name counts, which may be one of the extra arguments.
+  const containerName = parsed.options.findLast(option => option.name === 'name')?.value;
+  const { text, notes } = composeFile({ ...parsed, options: parsed.options.filter(option => option.name !== 'name') }, { service: name?.trim() || 'app', containerName });
   if (words.some(word => typed(word).includes('$')) && text.includes('$$')) notes.push('A $ in a value is written as $$ in the Compose file, which Compose turns back into one $.');
   return { compose: text, note: [...blankNames(env), ...notes].join(' ') || undefined };
 }
@@ -121,21 +123,67 @@ tools['dockerfile-linter'] = tool('Lint a Dockerfile for unpinned bases, cache w
   const issues = lintDockerfile(input);
   return { stats: { Issues: issues.length }, table: { headers: ['Where', 'Severity', 'Message'], rows: issues }, ...(issues.length ? {} : { text: 'No issues found by these checks.' }) };
 });
+// A CMD as Docker reads it. Only JSON with double quotes is an array for Docker. It runs anything else in a shell, where
+// ['node','server.js'] is a command that does not exist.
+function dockerCommand(typedText) {
+  const source = typedText.trim();
+  // "[ -f x ] && run" is a command for the shell, which needs the blank behind the bracket.
+  if (!/^\[(?:[^\s[]|[^\]]*,[^]*\]$|\s*(?:'[^']*'|"[^"]*")\s*\]$)/.test(source)) return { command: source };
+  let list;
+  try { list = JSON.parse(source); } catch {
+    const words = straight(source).replace(/[‘’‚‛′]/g, "'"), item = /\s*(?:'((?:[^'\\]|\\[^])*)'|"((?:[^"\\]|\\[^])*)")\s*(?:,|(?=\]$))/y;
+    list = [];
+    for (let at = item.lastIndex = 1, found; at < words.length && !/^\s*\]$/.test(words.slice(at)); at = item.lastIndex) {
+      found = item.exec(words);
+      if (!found) { list = null; break; }
+      list.push((found[1] ?? found[2]).replace(/\\([\\'"])/g, '$1'));
+    }
+  }
+  if (!Array.isArray(list) || list.some(word => typeof word !== 'string' && typeof word !== 'number')) throw new Error(`CMD ${source} is not a complete JSON array of texts. Write it as ["node","server.js"], or as a command without brackets.`);
+  const command = JSON.stringify(list.map(String));
+  return { command, note: command.replace(/\s/g, '') === source.replace(/\s/g, '') ? '' : 'CMD was written with double quotes, because Docker runs any other array as a shell command.' };
+}
+// The files that an install command reads, as the words of COPY lines. A name with * may be missing, but one file has to be there.
+function installFiles(command) {
+  const found = [], add = names => { if (!found.includes(names)) found.push(names); };
+  for (const [, program, step, rest] of command.matchAll(/(?:^|[;&|])\s*(?:\w+=\S*\s+)*(?:python[\d.]*\s+-m\s+)?(?:[\w./-]*\/)?(npm|yarn|pnpm|bun|pip3?|go|composer|bundle|poetry|uv)(?=[\s;&|]|$)\s*(\w[\w-]*|)([^;&|]*)/g)) {
+    // Installed for the whole image, not for the project.
+    if (/(?:^|\s)(?:-g|--global)(?=\s|$)/.test(rest)) continue;
+    if (program === 'npm' && /^(?:ci|i|install|clean-install)$/.test(step)) add('package*.json ./');
+    else if (program === 'yarn' && /^(?:install|)$/.test(step)) add('package.json yarn.lock* .yarnrc.yml* ./');
+    else if (program === 'pnpm' && /^(?:i|install|fetch)$/.test(step)) add('package.json pnpm-lock.yaml* pnpm-workspace.yaml* ./');
+    else if (program === 'bun' && /^(?:i|install)$/.test(step)) add('package.json bun.lock* ./');
+    else if (program.startsWith('pip') && step === 'install') {
+      for (const [, name] of rest.matchAll(/(?:^|\s)(?:-[rc]|--(?:requirement|constraint)[\s=])\s*([\w./-]+)/g)) add(name.includes('/') && !name.startsWith('./') ? `${name} ${name}` : `${name.replace(/^\.\//, '')} ./`);
+    } else if (program === 'go' && step === 'mod') add('go.mod go.sum* ./');
+    else if (program === 'composer' && step === 'install') add('composer.json composer.lock* ./');
+    else if (program === 'bundle' && /^(?:install|)$/.test(step)) add('Gemfile Gemfile.lock* ./');
+    else if (program === 'poetry' && step === 'install') add('pyproject.toml poetry.lock* ./');
+    else if (program === 'uv' && step === 'sync') add('pyproject.toml uv.lock* ./');
+  }
+  return found;
+}
 tools['dockerfile-generator'] = tool('Generate a Dockerfile from common choices.', [field('base', 'Base image', 'node:22-alpine'), field('workdir', 'Workdir', '/app'), toggle('copyAll', 'COPY . . before install', true), field('install', 'Install command (optional)', 'npm ci --omit=dev'), field('expose', 'Expose port (0 to skip)', '8080'), field('cmd', 'CMD (JSON array)', '["node","server.js"]'), field('user', 'User (optional)', 'node')], ({ base, workdir, copyAll, install, expose, cmd, user }) => {
   if (!base.trim()) throw new Error('Enter a base image, such as node:22-alpine.');
   const ports = String(expose ?? '').trim().split(/[\s,]+/).filter(port => port && port !== '0');
   const wrong = ports.find(port => !/^\d+(?:-\d+)?(?:\/(?:tcp|udp))?$/.test(port) || port.match(/\d+/g).some(number => number < 1 || number > 65535));
   if (wrong) throw new Error(`"${wrong}" is not a port to expose. Enter numbers from 1 to 65535, such as 8080 or 53/udp, or 0 to skip.`);
-  let parsedCmd = cmd;
-  try { parsedCmd = JSON.stringify(JSON.parse(cmd)); } catch { /* Text that is not JSON is a CMD in shell form. */ }
+  const { command, note } = dockerCommand(cmd), notes = [];
   const out = [`FROM ${base.trim()}`];
   if (workdir.trim()) out.push('WORKDIR ' + workdir.trim());
-  if (copyAll) out.push('COPY . .');
-  if (install?.trim()) out.push('RUN ' + install.trim());
+  if (install?.trim() && !copyAll) {
+    const needed = installFiles(install);
+    out.push(...needed.map(names => 'COPY ' + names), 'RUN ' + install.trim());
+    notes.push(needed.length ? 'Only the files with the list of packages are copied before the install step, so Docker repeats it only when they change. If it needs other files, switch on COPY . . before install.' : 'The install step runs before COPY . ., so it finds none of your files. If it needs some, switch on COPY . . before install.');
+    out.push('COPY . .');
+  } else {
+    out.push('COPY . .');
+    if (install?.trim()) out.push('RUN ' + install.trim());
+  }
   if (ports.length) out.push('EXPOSE ' + ports.join(' '));
   if (user?.trim()) out.push('USER ' + user.trim());
-  if (parsedCmd.trim()) out.push('CMD ' + parsedCmd);
-  return { text: out.join('\n') + '\n', note: 'Replace COPY and install steps with your project files.' };
+  if (command) out.push('CMD ' + command);
+  return { text: out.join('\n') + '\n', notes: ['Replace COPY and install steps with your project files.', ...notes, ...note ? [note] : []] };
 });
 
 // Sorting a file whose entries have comments. The top of the file, up to its last empty line or line of #
@@ -424,17 +472,26 @@ tools['proxy-config-checker'] = tool('Check an Nginx-style config for balance, d
 });
 
 tools['systemd-unit-generator'] = tool('Generate a systemd service and optional timer unit.', [field('name', 'Unit name', 'myapp'), field('description', 'Description', 'My LAN service'), field('exec', 'ExecStart', '/usr/bin/node /srv/app/server.js'), field('user', 'Run as user', 'www-data'), field('workdir', 'Working directory', '/srv/app'), text('env', 'Environment lines KEY=value', 'NODE_ENV=production'), choice('restart', 'Restart', ['on-failure', 'always', 'no']), toggle('timer', 'Add a daily timer instead of a daemon', false), field('onCalendar', 'OnCalendar', 'daily')], async values => {
-  await needQuote();
+  await Promise.all([needQuote(), needReaders()]);
   const name = values.name.trim().replace(/\.(?:service|timer)$/, '');
   if (!/^[\w:.\\@-]+$/.test(name)) throw new Error('Enter a unit name of letters, digits, and : _ . - @, without spaces.');
   if (!values.exec.trim()) throw new Error('Enter the command for ExecStart.');
-  if (values.timer && !values.onCalendar.trim()) throw new Error('Enter an OnCalendar value for the timer, such as daily.');
+  // Cron to Systemd Translator may write two lines that begin with OnCalendar=.
+  const times = values.timer ? values.onCalendar.split(/\n|\bOnCalendar\s*=/i).map(time => time.trim()).filter(Boolean) : [];
+  if (values.timer && !times.length) throw new Error('Enter an OnCalendar value for the timer, such as daily.');
+  for (const time of times) if (calendarFault(time)) throw new Error(calendarFault(time));
+  const workdir = unquoted(values.workdir.trim());
+  // systemd takes an absolute path, ~ for the home folder of the user, and - in front of a folder that may be missing.
+  if (!/^-?(?:~?$|\/|%[CDELSTVYdfhty])/.test(workdir)) throw new Error(`"${workdir}" in Working directory is not a full path. Write it from the / on${/^[\w.]/.test(workdir) ? `, such as /${workdir.replace(/^(?:\.\.?\/)+/, '')}` : ''}.`);
+  if (/(?:^|\/)\.\.(?:\/|$)/.test(workdir)) throw new Error(`Write the folder "${workdir}" in Working directory without "..", which systemd does not take.`);
+  const program = /^[@:+!|-]*(?:"([^"]*)"|'([^']*)'|(\S*))/.exec(values.exec.trim()).slice(1).find(word => word !== undefined);
+  if (program.includes('/') && !/^[/%]/.test(program)) throw new Error(`"${program}" in ExecStart is not a full path. Write it from the / on, such as /usr/local/bin/${program.split('/').at(-1) || 'myapp'}.`);
   // A service that a timer starts is of type oneshot, which systemd does not load with Restart=always.
   const restart = values.timer && values.restart === 'always' ? 'on-failure' : values.restart;
   const envLines = lines(values.env).map(line => line.trim()).filter(line => line && !line.startsWith('#')).map(line => `Environment=${systemdEnvironment(line)}`);
-  const service = `[Unit]\nDescription=${systemdText(values.description)}\nAfter=network.target\n\n[Service]\nType=${values.timer ? 'oneshot' : 'simple'}\nUser=${values.user}\nWorkingDirectory=${systemdText(values.workdir)}\n${envLines.join('\n')}${envLines.length ? '\n' : ''}ExecStart=${values.exec}\nRestart=${restart}\n\n[Install]\nWantedBy=multi-user.target\n`;
+  const service = `[Unit]\nDescription=${systemdText(values.description)}\nAfter=network.target\n\n[Service]\nType=${values.timer ? 'oneshot' : 'simple'}\nUser=${values.user}\nWorkingDirectory=${systemdText(workdir)}\n${envLines.join('\n')}${envLines.length ? '\n' : ''}ExecStart=${values.exec}\nRestart=${restart}\n\n[Install]\nWantedBy=multi-user.target\n`;
   const units = [[name + '.service', service]];
-  if (values.timer) units.push([name + '.timer', `[Unit]\nDescription=Timer for ${name}\n\n[Timer]\nOnCalendar=${values.onCalendar.trim()}\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n`]);
+  if (values.timer) units.push([name + '.timer', `[Unit]\nDescription=Timer for ${name}\n\n[Timer]\n${times.map(time => `OnCalendar=${time}\n`).join('')}Persistent=true\n\n[Install]\nWantedBy=timers.target\n`]);
   return { text: values.timer ? units.map(([file, unit]) => `# ${file}\n${unit}`).join('\n') : service, files: units.map(([file, unit]) => download(file, unit, 'text/plain')), note: restart === values.restart ? undefined : 'Restart=always is not allowed for a service that a timer starts, so it is written as on-failure.' };
 });
 // The settings that apply to the processes of a unit, with the last value of each name. Comment lines are
@@ -483,7 +540,7 @@ const fullName = name => name === 'localhost' || name.includes('.') && !name.end
 function zoneField(value, what) {
   const name = value.trim();
   if (!name || /[\s;"()]/.test(name)) throw new Error(`Enter ${what} as one name, without spaces, quotes or ;.`);
-  return name;
+  return asciiHost(name);
 }
 function zoneTarget(value, type) {
   const name = zoneField(value, 'the target');
@@ -881,10 +938,11 @@ tools['wake-on-lan-builder'] = tool('Build a Wake-on-LAN magic packet for a MAC 
   return { stats: { MAC: bytes.join(':'), 'Packet bytes': packet.length }, text: hex, files: [download('wake-packet.bin', packet)], note: 'Browsers cannot send the packet. Download it for a LAN helper, or use your router Wake-on-LAN page.' };
 });
 
-// A Prometheus duration such as 15s, 1m or 1h30m, above zero.
+// A Prometheus duration such as 15s, 1m or 1h30m.
+const promUnits = /^(?=\d)(?:\d+y)?(?:\d+w)?(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?(?:\d+ms)?$/;
 function promDuration(value, what) {
   const text = value.trim() || '15s';
-  if (!/^(?=\d)(?:\d+y)?(?:\d+w)?(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?(?:\d+ms)?$/.test(text) || !/[1-9]/.test(text)) throw new Error(`The ${what} "${text}" is not a Prometheus duration. Write it such as 15s, 1m or 1h30m.`);
+  if (!promUnits.test(text) || !/[1-9]/.test(text)) throw new Error(`The ${what} "${text}" is not a Prometheus duration. Write it such as 15s, 1m or 1h30m.`);
   return text;
 }
 // Job names with their targets from lines such as "node: host:9100, host2:9100". Lines of one job are joined,
@@ -921,31 +979,48 @@ tools['prometheus-config-generator'] = tool('Generate a Prometheus scrape config
 });
 // YAML reads "expr: 0" as a number, so only a value that is absent or empty counts as missing.
 const blank = value => (value ?? '') === '';
-tools['alertmanager-rules-validator'] = tool('Validate Prometheus alert rules for shape and duplicate alert names.', [text('input', 'Alert rules YAML', 'groups:\n  - name: example\n    rules:\n      - alert: InstanceDown\n        expr: up == 0\n        labels:\n          severity: critical\n')], async ({ input }) => {
+// The fields that Prometheus knows. It does not load a file with any other.
+const ruleFileFields = ['groups'], groupFields = ['name', 'interval', 'query_offset', 'limit', 'labels', 'rules'], ruleFields = ['record', 'alert', 'expr', 'for', 'keep_firing_for', 'labels', 'annotations'];
+const isMapping = value => isNested(value) && !Array.isArray(value);
+function fieldIssues(value, known, durations = []) {
+  if (!isMapping(value)) return [];
+  const unknown = Object.keys(value).filter(key => !known.includes(key)).map(key => `Prometheus does not know the field "${key}" here and does not load a file with it.`);
+  // A field without a value counts as left out. 0 is the one duration that needs no unit.
+  const wrong = durations.filter(key => (value[key] ?? null) !== null && !(!isNested(value[key]) && (promUnits.test(valueText(value[key])) || valueText(value[key]) === '0')));
+  return [...unknown, ...wrong.map(key => `${isNested(value[key]) ? 'The value' : `"${valueText(value[key])}"`} of the field "${key}" is not a Prometheus duration. Write it such as 30s, 5m or 1h30m.`)];
+}
+// The name and labels of a rule, in any order of the labels.
+const ruleKey = (kind, name, labels) => JSON.stringify([kind, name, ...isMapping(labels) ? Object.entries(labels).map(([key, value]) => [key, valueText(value)]).sort(([one], [other]) => one < other ? -1 : 1) : []]);
+tools['alertmanager-rules-validator'] = tool('Validate Prometheus alert rules: fields, durations and rules that stand twice.', [text('input', 'Alert rules YAML', 'groups:\n  - name: example\n    rules:\n      - alert: InstanceDown\n        expr: up == 0\n        labels:\n          severity: critical\n')], async ({ input }) => {
   let doc;
   try { doc = await parseYAML(input, { merge: true }); } catch (error) { throw new Error('YAML could not be parsed: ' + error.message); }
   const issues = [], rows = [];
   const seen = new Set(), groups = new Set();
   let records = 0;
+  for (const problem of fieldIssues(doc, ruleFileFields)) issues.push(['File', problem]);
   for (const group of [].concat(doc?.groups ?? [])) {
     const where = blank(group?.name) ? 'unnamed group' : valueText(group.name);
     if (blank(group?.name)) issues.push([where, 'Group without a name.']);
     else if (groups.has(group.name)) issues.push([where, 'Group name is used more than once.']);
     groups.add(group?.name);
+    for (const problem of fieldIssues(group, groupFields, ['interval', 'query_offset'])) issues.push([where, problem]);
     for (const rule of [].concat(group?.rules ?? [])) {
       // A rule is either a recording rule or an alerting rule.
+      const rulePlace = !blank(rule?.alert) ? valueText(rule.alert) : !blank(rule?.record) ? valueText(rule.record) : where;
+      for (const problem of fieldIssues(rule, ruleFields, ['for', 'keep_firing_for'])) issues.push([rulePlace, problem]);
       if (blank(rule?.alert) && blank(rule?.record)) { issues.push([where, 'Rule without an alert or record name.']); continue; }
-      const name = valueText(blank(rule.alert) ? rule.record : rule.alert);
+      const name = rulePlace, key = ruleKey(blank(rule.alert) ? 'record' : 'alert', name, rule.labels);
+      if (seen.has(key)) issues.push([name, 'An earlier rule has the same name and the same labels.']);
+      seen.add(key);
       // {job="api"} without quotes is a mapping in YAML.
       if (isNested(rule.expr)) issues.push([name, 'expr is not text. An expression that starts with { or [ needs quotes around it.']);
       if (!blank(rule.alert) && !blank(rule.record)) issues.push([name, 'Has both alert and record. Keep one of them.']);
       if (blank(rule.alert)) {
         records++;
         if (blank(rule.expr)) issues.push([name, 'Missing expr.']);
+        for (const key of ['for', 'keep_firing_for', 'annotations']) if (!blank(rule[key])) issues.push([name, `A recording rule cannot have the field "${key}".`]);
         continue;
       }
-      if (seen.has(rule.alert)) issues.push([name, 'Duplicate alert name.']);
-      seen.add(rule.alert);
       if (blank(rule.expr)) issues.push([name, 'Missing expr.']);
       if (blank(rule.labels?.severity)) issues.push([name, 'Missing severity label.']);
       rows.push([name, blank(rule.labels?.severity) ? '—' : valueText(rule.labels.severity), blank(rule.expr) ? '—' : valueText(rule.expr)]);
@@ -1013,20 +1088,24 @@ tools['ansible-inventory-builder'] = tool('Build Ansible inventories in INI and 
   await needQuote();
   const user = unquoted(sshUser.trim()), key = unquoted(sshKey.trim());
   // Lines of one group are joined, because a YAML file cannot name a group twice.
-  const found = new Map(), skipped = [];
+  const found = new Map(), skipped = [], notes = [];
   lines(input).forEach((raw, index) => {
     const line = raw.replace(/(?:^|\s)#.*$/, '').trim();
     if (!line) return;
     const match = line.match(/^([^:#]+):\s*(.*)$/);
     if (!match) return void skipped.push({ input: `line ${index + 1}: ${line}`, reason: 'no group name followed by a colon' });
-    const name = match[1].trim(), hosts = found.get(name) ?? found.set(name, new Set()).get(name);
+    // Ansible does not open an INI file with a space or ] in the name of a group.
+    const typedName = match[1].trim().replace(/^\[([^\]]*)\]$/, '$1').trim(), name = typedName.replace(/[\s\[\]]+/g, '_');
+    if (!name) return void skipped.push({ input: `line ${index + 1}: ${line}`, reason: 'no group name followed by a colon' });
+    if (name !== typedName) notes.push(`Line ${index + 1}: the group "${typedName}" is written as ${name}, because Ansible takes no spaces or brackets in the name of a group.`);
+    const hosts = found.get(name) ?? found.set(name, new Set()).get(name);
     for (const host of match[2].split(/[,\s]+/).filter(Boolean)) hosts.add(host);
   });
   const groups = [...found].map(([name, hosts]) => ({ name, hosts: [...hosts] }));
   if (!groups.length) throw new Error('Enter lines in the form "group: host1,host2".');
   const ini = groups.map(group => `[${group.name}]\n` + group.hosts.map(host => host + (user ? ' ansible_user=' + shellQuote(user) : '') + (key ? ' ansible_ssh_private_key_file=' + shellQuote(key) : '')).join('\n')).join('\n\n') + '\n';
   const yamlText = groups.map(group => `${yamlQuote(group.name)}:\n  hosts:\n` + group.hosts.map(host => `    ${yamlQuote(host)}:`).join('\n') + ((user || key) ? `\n  vars:\n${user ? '    ansible_user: ' + yamlQuote(user) : ''}${key ? (user ? '\n' : '') + '    ansible_ssh_private_key_file: ' + yamlQuote(key) : ''}` : '')).join('\n') + '\n';
-  return { stats: { Groups: groups.length, Hosts: groups.reduce((sum, group) => sum + group.hosts.length, 0) }, ...(skipped.length ? { skipped } : {}), text: ini, files: [download('inventory.ini', ini, 'text/plain'), download('inventory.yml', yamlText, 'text/yaml')] };
+  return { stats: { Groups: groups.length, Hosts: groups.reduce((sum, group) => sum + group.hosts.length, 0) }, ...(skipped.length ? { skipped } : {}), ...(notes.length ? { notes } : {}), text: ini, files: [download('inventory.ini', ini, 'text/plain'), download('inventory.yml', yamlText, 'text/yaml')] };
 });
 // The local address of a socket, with a word on who can reach it. ss writes [::]%eth0, netstat :::22.
 function socketHost(address) {
@@ -1114,27 +1193,29 @@ function addressList(value, what) {
   }
   return entries.join(', ');
 }
-tools['wireguard-generator'] = tool('Generate a WireGuard server and peer config with fresh Curve25519 keys.', [field('endpoint', 'Server endpoint (host:port)', 'vpn.example.local:51820'), field('peerName', 'Peer name', 'laptop'), text('peerAllowed', 'Peer AllowedIPs', '0.0.0.0/0, ::/0'), field('dns', 'Peer DNS (optional)', '1.1.1.1'), field('peerSubnet', 'Peer address', '10.8.0.2/32')], async ({ endpoint, peerName, peerAllowed, dns, peerSubnet }) => {
+tools['wireguard-generator'] = tool('Generate a WireGuard server and peer config with fresh Curve25519 keys.', [field('endpoint', 'Server endpoint (host:port)', 'vpn.example.local:51820'), field('peerName', 'Peer name', 'laptop'), text('peerAllowed', 'Peer AllowedIPs', '0.0.0.0/0, ::/0'), field('dns', 'Peer DNS (optional)', '1.1.1.1'), field('peerSubnet', 'Peer address', '10.8.0.2/32'), field('serverAddress', 'Server address in the tunnel (optional)', '')], async ({ endpoint, peerName, peerAllowed, dns, peerSubnet, serverAddress }) => {
   await needReaders();
   if (!endpoint.trim()) throw new Error('Enter the server endpoint, such as vpn.example.com:51820.');
   // Without a port, WireGuard's usual port 51820 is used on both sides.
   const { host, port } = readHostPort(endpoint, 51820);
   const address = addressList(peerSubnet, 'Peer address');
   if (!address) throw new Error('Enter the peer address, such as 10.8.0.2/32.');
-  // The server sends a whole range to one peer when AllowedIPs has the prefix length of the network, as in 10.8.0.2/24.
-  const routed = address.split(', ').map(entry => {
-    const [host, prefix] = entry.split('/');
-    return prefix === undefined || readCidr(entry).exact ? entry : `${host}/${host.includes(':') ? 128 : 32}`;
-  }).join(', ');
   const allowed = addressList(peerAllowed, 'Peer AllowedIPs') || '0.0.0.0/0, ::/0';
+  const { routed, own, notes } = tunnelAddresses(address, allowed, addressList(serverAddress ?? '', 'Server address'));
   // DNS takes server addresses and search domains.
   const servers = dns.split(/[\s,]+/).filter(Boolean).map(entry => entry.includes(':') ? readIPv6(entry).text : readHostName(entry)).join(', ');
+  // wg-quick names the interface after the file and takes up to 15 of these characters.
+  const name = peerName.trim().replace(/\s+/g, ' '), short = name.normalize('NFKD').replace(/\p{M}+/gu, '').replace(/[^\w=+.-]+/g, '-').replace(/^[-.]+/, '').slice(0, 15).replace(/[-.]+$/, '') || 'peer';
+  const file = short.toLowerCase() === 'wg0' ? 'wg0-peer' : short;
+  if (name && file !== name) notes.push(`The file of the peer is named ${file}.conf, because wg-quick takes only names of up to 15 letters, digits and _=+.- signs.`);
   const { x25519 } = await import('@noble/curves/ed25519.js');
   const serverPrivate = crypto.getRandomValues(new Uint8Array(32));
   const peerPrivate = crypto.getRandomValues(new Uint8Array(32));
-  const server = `[Interface]\nPrivateKey = ${toBase64(serverPrivate)}\nAddress = 10.8.0.1/24\nListenPort = ${port}\n\n# ${peerName}\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(peerPrivate))}\nAllowedIPs = ${routed}`;
-  const peer = `[Interface]\nPrivateKey = ${toBase64(peerPrivate)}\nAddress = ${address}${servers ? `\nDNS = ${servers}` : ''}\n\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(serverPrivate))}\nEndpoint = ${formatHostPort(host, port)}\nAllowedIPs = ${allowed}\nPersistentKeepalive = 25`;
-  return { stats: { Peers: 1 }, text: `# wg0.conf (server)\n${server}\n\n# ${peerName}.conf (peer)\n${peer}` };
+  const serverConfig = `[Interface]\nPrivateKey = ${toBase64(serverPrivate)}\nAddress = ${own}\nListenPort = ${port}\n\n# ${name || 'peer'}\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(peerPrivate))}\nAllowedIPs = ${routed}\n`;
+  const peerConfig = `[Interface]\nPrivateKey = ${toBase64(peerPrivate)}\nAddress = ${address}${servers ? `\nDNS = ${servers}` : ''}\n\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(serverPrivate))}\nEndpoint = ${formatHostPort(host, port)}\nAllowedIPs = ${allowed}\nPersistentKeepalive = 25\n`;
+  // The text is the peer's config alone, so that copying it and its QR code set up the peer and leave the server's key out.
+  const shown = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  return { stats: { Peers: 1 }, notes: ['The result text and its QR code hold the config of the peer. The server needs wg0.conf.', ...notes], html: `<h3>wg0.conf (server)</h3><pre>${shown(serverConfig)}</pre><h3>${shown(file)}.conf (peer)</h3>`, text: peerConfig, files: [download('wg0.conf', serverConfig, 'text/plain'), download(file + '.conf', peerConfig, 'text/plain')] };
 }, { secret: true });
 tools['fail2ban-builder'] = tool('Build a fail2ban jail.local for common services with ban thresholds.', [choice('service', 'Service', ['sshd', 'nginx-http-auth', 'nginx-limit-req', 'apache-auth', 'postfix']), number('maxretry', 'Max retries before ban', 5, { min: 1, max: 1000 }), number('findtime', 'Find time window (seconds)', 600, { min: 1, max: 31536000 }), number('bantime', 'Ban time (seconds, -1 = permanent)', 3600, { min: -1, max: 31536000 }), field('ignoreip', 'Ignore IP list', '127.0.0.1/8 ::1')], ({ service, maxretry, findtime, bantime, ignoreip }) => {
   // The log paths are the names fail2ban's own jail.conf uses, which each distribution sets to its files.

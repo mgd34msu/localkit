@@ -7,6 +7,7 @@ const compose = {
   services: {
     app: {
       image: 'nginx:latest',
+      container_name: 'app',
       ports: ['8080:80'],
       volumes: ['./site:/usr/share/nginx/html:ro'],
       environment: ['TZ=UTC'],
@@ -284,9 +285,10 @@ export const exact = {
   'common-ports-reference': { stats: { Matches: '1' }, table: [['22', 'tcp', 'SSH']] },
   'wireguard-generator': {
     stats: { Peers: '1' },
-    lines: ['# wg0.conf (server)', '# laptop', '# laptop.conf (peer)'],
-    text(text) {
-      const [server, peer] = text.split(/^# laptop\.conf.*$/m).map(readIni);
+    check({ files, text }) {
+      assert.deepEqual(files.map((file) => file.name), ['wg0.conf', 'laptop.conf']);
+      assert.equal(files[1].bytes.toString(), text);
+      const [server, peer] = files.map((file) => readIni(file.bytes.toString()));
       const serverKey = wireguardPublic(server.Interface.PrivateKey);
       const peerKey = wireguardPublic(peer.Interface.PrivateKey);
       assert.deepEqual(server.Peer, { PublicKey: peerKey, AllowedIPs: '10.8.0.2/32' });

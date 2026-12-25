@@ -259,7 +259,7 @@ test('a text with several YAML documents is named as such, with the line', async
   assert.equal((await net('compose-analyzer', { input: '---\nservices:\n  a:\n    image: x:1\n' })).stats.Services, 1);
 });
 test('the WireGuard server sends only the address of a peer to it, not its whole network', async () => {
-  const allowed = async (peerSubnet) => { const { text } = await net('wireguard-generator', { peerSubnet }); return [/AllowedIPs = (.*)/.exec(text)[1], text.match(/Address = (.*)/g)[1].slice(10)]; };
+  const allowed = async (peerSubnet) => { const text = (await Promise.all((await net('wireguard-generator', { peerSubnet })).files.map((file) => file.blob.text()))).join('\n'); return [/AllowedIPs = (.*)/.exec(text)[1], text.match(/Address = (.*)/g)[1].slice(10)]; };
   assert.deepEqual(await allowed('10.8.0.2/24'), ['10.8.0.2/32', '10.8.0.2/24']);
   assert.deepEqual(await allowed('10.8.0.2/24, fd00::2/64'), ['10.8.0.2/32, fd00::2/128', '10.8.0.2/24, fd00::2/64']);
   // A range that starts at its first address is a network behind the peer.

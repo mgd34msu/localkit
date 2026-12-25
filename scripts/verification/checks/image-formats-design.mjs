@@ -384,7 +384,7 @@ export const checks = [
       assert.deepEqual(list.table[0].slice(1), [list.table[0][0] === '#000000' ? 'rgb(255, 255, 255)' : '#000000', '21', 'AAA']);
       assert.match(list.content, /Not read as a color: teel-ish\./);
       const faint = await session.runTool('palette-contrast-matrix', { input: 'rgba(0 0 0 / 0.05)\n#ffffff' });
-      assert.deepEqual(faint.table, [['rgba(0 0 0 / 0.05)', '#ffffff', '1.12', 'Fail'], ['#ffffff', 'rgba(0 0 0 / 0.05) on white', '1.12', 'Fail']]);
+      assert.deepEqual(faint.table, [['rgba(0 0 0 / 0.05)', '#ffffff', '1.11', 'Fail'], ['#ffffff', 'rgba(0 0 0 / 0.05) on white', '1.11', 'Fail']]);
     },
   },
   {

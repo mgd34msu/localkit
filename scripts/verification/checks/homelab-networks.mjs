@@ -121,9 +121,9 @@ export const checks = [
     assert.equal((await run({ input: '192.168.1.0 / 30' }, 'ipv4-range-expander')).stats?.Addresses, '4');
   }),
   check('899', 'alertmanager-rules-validator', 'reads merge keys', async (run) => {
-    const result = await run({ input: 'd: &d {expr: up}\ngroups:\n  - name: a\n    rules:\n      - <<: *d\n        alert: X\n        labels: {severity: page}\n' });
+    const result = await run({ input: 'groups:\n  - name: a\n    rules:\n      - &d {alert: X, expr: up, labels: {severity: page}}\n      - <<: *d\n        alert: Y\n' });
     assert.equal(result.stats.Issues, '0');
-    assert.deepEqual(result.table, [['X', 'page', 'up']]);
+    assert.deepEqual(result.table, [['X', 'page', 'up'], ['Y', 'page', 'up']]);
   }),
   check('585', 'raid-calculator', 'asks for the total number of drives', async (run, session) => {
     await session.openTool('raid-calculator');
@@ -151,9 +151,9 @@ export const checks = [
     assert.equal(file(result, 'alert_rules.yml').includes('record:'), true);
   }),
   check('900', 'wireguard-generator', 'uses 51820 for an endpoint without a port', async (run) => {
-    const { text } = await run({ endpoint: 'vpn.example.com' });
-    assert.match(text, /\nListenPort = 51820\n/);
-    assert.match(text, /\nEndpoint = vpn\.example\.com:51820\n/);
+    const result = await run({ endpoint: 'vpn.example.com' });
+    assert.match(file(result, 'wg0.conf'), /\nListenPort = 51820\n/);
+    assert.match(result.text, /\nEndpoint = vpn\.example\.com:51820\n/);
   }),
   check('900', 'wireguard-generator', 'works over plain HTTP', async (run) => {
     assert.match((await run({ endpoint: 'vpn.example.local' })).text, /\nEndpoint = vpn\.example\.local:51820\n/);
