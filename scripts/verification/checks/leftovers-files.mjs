@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 import { BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js';
-import { writeTar } from '../../../src/shared/tar.js';
+import { writeTar } from '../../../src/shared/tar-files.js';
 import { dicomFile, picture, zipFile } from '../file-samples.mjs';
 
 const upload = (name, value, mimeType = '') => ({ name, mimeType, buffer: Buffer.from(value) });

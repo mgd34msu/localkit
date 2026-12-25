@@ -47,12 +47,18 @@ function longName(fields) {
   return parts.length ? unixName(new Uint8Array(parts.flatMap(part => [...part]))) : '';
 }
 
+// Date of a directory record: year since 1900, month, day, hour, minute, second, and the time zone in quarters of an hour.
+function recordDate(record) {
+  const [year, month, day, hour, minute, second] = record.subarray(18, 24);
+  return month && day ? Date.UTC(1900 + year, month - 1, day, hour, minute, second) / 1000 - (record[24] << 24 >> 24) * 900 : undefined;
+}
+
 // `file` is a Blob. Returns
 //   names    'Rock Ridge', 'Joliet' or 'ISO 9660', where the names were taken from
 //   root     block of the main folder
-//   entries  { name, type, size, extent, link, zisofs, interleaved, read }: `name` is the full path, `type` is
-//            'file', 'folder', 'link' or 'other', and read() gives a Blob, or is null when the entry
-//            has no data that can be read
+//   entries  { name, type, size, mtime, extent, link, zisofs, interleaved, read }: `name` is the full path, `type`
+//            is 'file', 'folder', 'link' or 'other', `mtime` is in seconds, or undefined when the image has no
+//            date, and read() gives a Blob, or is null when the entry has no data that can be read
 //            (`interleaved` files lie in pieces between other data, which is not supported)
 //   udf      the image has a second list of files in UDF format, which is not read
 //   cut      number of files and folders whose data is missing at the end of the image
@@ -88,7 +94,7 @@ export async function readIso(file) {
       const special = nameLength === 1 && raw[0] < 2;
       const fields = rock ? await systemUse(record.subarray(33 + nameLength + (nameLength % 2 ? 0 : 1) + (special ? 0 : skip)), (extent, start, size) => part(extent * block + start, size)) : [];
       const name = special ? '' : wide ? plainName(new TextDecoder('utf-16be').decode(raw)) : longName(fields) || plainName(unixName(raw));
-      found.push({ special, name, fields, extent: view.getUint32(2, true) + record[1], size: view.getUint32(10, true), flags: record[25], interleaved: Boolean(record[26]) });
+      found.push({ special, name, fields, extent: view.getUint32(2, true) + record[1], size: view.getUint32(10, true), mtime: recordDate(record), flags: record[25], interleaved: Boolean(record[26]) });
       at += length;
     }
     return { found, short: bytes.length < folder.size };
@@ -111,13 +117,13 @@ export async function readIso(file) {
     const inside = [];
     let relocated = 0;
     for (let i = 0; i < found.length; i++) {
-      const { special, name, fields, extent, size, flags, interleaved } = found[i];
+      const { special, name, fields, extent, size, mtime, flags, interleaved } = found[i];
       const field = type => fields.find(item => item.type === type)?.data;
       // Rock Ridge moves folders that lie too deep. CL marks the place where such a folder belongs.
       if (special) continue;
       if (field('RE')) { relocated++; continue; }
       const path = folder.path + (name || 'unnamed'), moved = field('CL');
-      const entry = { name: path, type: 'file', size, extent, link: '', zisofs: false, interleaved, read: null };
+      const entry = { name: path, type: 'file', size, mtime, extent, link: '', zisofs: false, interleaved, read: null };
       inside.push(entry);
       if (flags & 2 || moved) {
         const target = moved ? viewOf(moved).getUint32(0, true) : extent;

@@ -141,7 +141,7 @@ test('SPF takes commas, refuses what is no entry and keeps `all` at the end; DMA
 });
 
 // --- Files ---
-const tarOf = async (names) => { const { writeTar } = await import('../../src/shared/tar.js'); return Buffer.concat(writeTar(names.map((name) => ({ name, data: Buffer.from(name.repeat(200)) })))); };
+const tarOf = async (names) => { const { writeTar } = await import('../../src/shared/tar-files.js'); return Buffer.concat(writeTar(names.map((name) => ({ name, data: Buffer.from(name.repeat(200)) })))); };
 test('files that get another name in a ZIP are named', async () => {
   const { resultNotes } = await import('../../src/shared/results.js');
   const alike = ['A.txt', 'a.txt', 'b', 'c', 'd', 'e'], archive = file('x.tar', await tarOf(alike));

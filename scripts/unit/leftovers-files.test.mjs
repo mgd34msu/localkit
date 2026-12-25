@@ -12,7 +12,7 @@ import { dicomPicture, readDicom } from '../../src/shared/dicom.js';
 import { nameTypes, receivingField } from '../../src/shared/file-routing.js';
 import { crc32, gunzip, gunzipParts, inflateStart } from '../../src/shared/gzip.js';
 import { typeOfName } from '../../src/shared/results.js';
-import { readTar, writeTar } from '../../src/shared/tar.js';
+import { readTar, writeTar } from '../../src/shared/tar-files.js';
 import { inTurns } from '../../src/shared/turns.js';
 import { tools } from '../../src/tools/files.js';
 import { tools as security } from '../../src/tools/security.js';

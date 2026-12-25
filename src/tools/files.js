@@ -34,6 +34,8 @@ function numberCopies(paths) {
 }
 // The names under which extracted entries are offered.
 const safeNames = entries => numberCopies(entries.map(entry => namesOnly(entry.name) || 'file'));
+// An extracted entry for the results. `time` is its date in the archive, which packageFiles() keeps.
+const extracted = (name, { read, mtime }) => ({ ...download(name, read()), ...mtime === undefined ? {} : { time: mtime * 1000 } });
 // Says that such a name differs from the one in the archive.
 function safeNote(entries) {
   const changed = [...new Set(entries.filter(entry => entry.read).map(entry => entry.name))].filter(name => (namesOnly(name) || 'file') !== name.replace(/^(\.?\/)+/, ''));
@@ -59,7 +61,7 @@ const entryKind = entry => ({ file: 'File', folder: 'Directory', symlink: entry.
 // Reads a TAR file, which may be packed with gzip, or returns null for another file. `notes` says what is missing.
 // { any: true } takes a file with a header anywhere, for the tools that read nothing else.
 async function readTarData(file, signal, { any = false } = {}) {
-  const { startsLikeTar, readTar } = await import('../shared/tar.js');
+  const { startsLikeTar, readTar } = await import('../shared/tar-files.js');
   const { gunzip, isGzip } = await import('../shared/gzip.js');
   let bytes = await bytesOf(file), ignored = 0, cut = '';
   const compressed = isGzip(bytes);
@@ -107,7 +109,7 @@ async function zipList(file) {
 // undefined when the date is not known. TAR files are read here, because libarchive.js does not give
 // link targets.
 async function readArchive(file, signal) {
-  const { headerLike } = await import('../shared/tar.js');
+  const { headerLike } = await import('../shared/tar-files.js');
   const { isGzip, sumSteps } = await import('../shared/gzip.js');
   const { inTurns } = await import('../shared/turns.js');
   const head = await bytesOf(file.slice(0, 512));
@@ -180,7 +182,7 @@ tools['7z-browser'] = tool('Browse and extract 7z and other libarchive archives 
   const { entries, note } = await readArchive(file, signal);
   const found = entries.filter(entry => entry.read), folders = entries.filter(entry => entry.type === 'folder').length;
   const names = safeNames(found);
-  return { stats: { Files: found.length, ...(folders ? { Folders: folders } : {}) }, table: { headers: ['Path', 'Size (bytes)', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: found.map((entry, i) => download(names[i], entry.read())),
+  return { stats: { Files: found.length, ...(folders ? { Folders: folders } : {}) }, table: { headers: ['Path', 'Size (bytes)', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: found.map((entry, i) => extracted(names[i], entry)),
     note: [note, repeatedNote(entries, COPIES), safeNote(entries), hardLinkNote(entries)].filter(Boolean).join(' ') };
 });
 tools['archive-converter'] = tool('Turn a ZIP, TAR, TGZ, 7Z or RAR archive into a ZIP or TAR archive.', [files('.zip,.tar,.tgz,.tar.gz,.7z,.rar', false, 'Choose an archive'), choice('target', 'Convert to', ['ZIP', 'TAR'])], async ({ files: chosen, target }, { signal } = {}) => {
@@ -215,7 +217,7 @@ tools['archive-converter'] = tool('Turn a ZIP, TAR, TGZ, 7Z or RAR archive into 
     for (const item of items) await writer.add(item.name, item.type === 'folder' ? undefined : new BlobReader(new Blob([item.data])), { directory: item.type === 'folder', useWebWorkers: false, lastModDate: new Date(item.mtime * 1000) });
     return { stats: { Entries: items.length }, files: [download(`${base}.zip`, await writer.close(), 'application/zip')], note };
   }
-  const { writeTar } = await import('../shared/tar.js');
+  const { writeTar } = await import('../shared/tar-files.js');
   return { stats: { Entries: items.length }, files: [download(`${base}.tar`, new Blob(writeTar(items), { type: 'application/x-tar' }))], note };
 });
 const relativePath = file => file.webkitRelativePath || file.name;
@@ -249,6 +251,11 @@ tools['cbz-reader'] = tool('List the pages of a comic archive (CBZ) with their s
       note: others.length ? `Not counted as ${others.length === 1 ? 'a page' : 'pages'}: ${others.slice(0, 5).join(', ')}${others.length > 5 ? ` and ${others.length - 5} more files` : ''}.` : '' };
   } finally { await zip.close(); }
 });
+// zip.js refuses a date that does not exist.
+function fileDate(time) {
+  const date = new Date(time);
+  return Number.isNaN(date.getTime()) ? new Date() : date;
+}
 tools['cbz-creator'] = tool('Pack page images into a CBZ comic archive.', [{ ...files('image/*', true, 'Choose page images'), folders: true }, field('name', 'Archive name', 'comic')], async ({ files: chosen, name }) => {
   const list = Array.isArray(chosen) ? chosen : chosen ? [chosen] : [];
   if (!list.length) throw new Error('Choose at least one page image.');
@@ -258,7 +265,7 @@ tools['cbz-creator'] = tool('Pack page images into a CBZ comic archive.', [{ ...
   const typed = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp', 'image/avif': '.avif', 'image/bmp': '.bmp' };
   const wanted = list.map(file => { const page = namesOnly(relativePath(file)) || 'page'; return splitName(page).extension ? page : page + (typed[file.type] || ''); });
   const names = uniqueNames(wanted);
-  for (const [index, file] of list.entries()) await writer.add(names[index], new BlobReader(file), { useWebWorkers: false });
+  for (const [index, file] of list.entries()) await writer.add(names[index], new BlobReader(file), { useWebWorkers: false, lastModDate: fileDate(file.lastModified) });
   const blob = await writer.close();
   return { stats: { Pages: list.length }, files: [download(`${namesOnly(name.trim()).split('/').at(-1) || 'comic'}.cbz`, blob, 'application/x-cbz')], note: repeatNote(wanted, names) };
 });
@@ -309,12 +316,13 @@ tools['dicom-viewer'] = tool('Inspect a DICOM file: metadata elements and a pixe
 // Repeated names get a number, and the returned `note` says so. So do names that differ only in capital letters, because
 // Windows and macOS keep one of them when the ZIP is unpacked. { keepCase: true } leaves those as they are, for the user's
 // own folders.
+// Each file keeps its date: `time` in milliseconds, or the date of a file that the user chose. Other results are dated now.
 export async function packageFiles(items, title = 'archive', password = '', { keepCase = false } = {}) {
   const { ZipWriter, BlobWriter, BlobReader } = await import('@zip.js/zip.js');
   const writer = new ZipWriter(new BlobWriter('application/zip'));
   const wanted = items.map(item => namesOnly(item.name) || 'file'), names = uniqueNames(wanted, { ignoreCase: !keepCase });
   for (const [index, item] of items.entries()) {
-    await writer.add(names[index], new BlobReader(item.blob), { useWebWorkers: false, ...(password ? { password, encryptionStrength: 3 } : {}) });
+    await writer.add(names[index], new BlobReader(item.blob), { useWebWorkers: false, lastModDate: fileDate(item.time ?? item.blob.lastModified), ...(password ? { password, encryptionStrength: 3 } : {}) });
   }
   const changed = wanted.findIndex((name, i) => name !== names[i]);
   return { ...download(title + '.zip', await writer.close()), ...changed < 0 ? {} : { note: `"${wanted[changed]}" is "${names[changed]}" in the ZIP file${wanted.filter((name, i) => name !== names[i]).length > 1 ? ', and more names have such a number' : ''}, because another file has the same name or one that differs only in capital letters. Windows and macOS would keep only one of them.` } };
@@ -348,7 +356,7 @@ for (const [id, about] of Object.entries({
           const reason = zip.reason(error);
           throw new Error(zip.problem(entry, error) + (/compression/.test(reason) ? ' 7z Browser reads more kinds.' : !reason && downloadable.length > 1 ? ' Other files can be extracted with the filter.' : ''));
         });
-      results.push(download(names[i], value));
+      results.push({ ...download(names[i], value), time: entry.lastModDate.getTime() });
     }
     return { stats: { Entries: entries.length, 'Expanded bytes': declaredSize }, table: { headers: ['Entry', 'Bytes', 'Compressed', 'Encrypted'], rows: entries.map(entry => [entry.filename, entry.uncompressedSize, entry.compressedSize, entry.encrypted ? 'Yes' : 'No']) }, files: results.length > 5 ? [await packageFiles(results, 'extracted')] : results,
       note: [entries.some(assumedName) ? ASSUMED : '', extract && repeatedNote(stored, COPIES), extract && safeNote(stored)].filter(Boolean).join(' ') };
@@ -471,12 +479,12 @@ tools['tar-tool'] = tool('Create or browse TAR and TAR.GZ archives.', [choice('m
     const { entries, notes } = await readTarFile(requireFile(archiveFile, 'TAR archive'), signal);
     const { kept, note } = withinLimit(entries.filter(entry => entry.read));
     const names = safeNames(kept);
-    const outputs = kept.map((entry, i) => download(names[i], entry.read()));
+    const outputs = kept.map((entry, i) => extracted(names[i], entry));
     return { stats: { Entries: entries.length }, table: { headers: ['Entry', 'Bytes', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'extracted')] : outputs, note: [note && note + ' TAR Browser can extract them in smaller groups with its filter.', repeatedNote(kept, COPIES), safeNote(kept), ...notes].filter(Boolean).join(' ') };
   }
   if (mode === 'Create') {
     requireFile(files, 'file');
-    const { writeTar } = await import('../shared/tar.js');
+    const { writeTar } = await import('../shared/tar-files.js');
     const paths = files.map(file => file.webkitRelativePath || file.name);
     const names = numberCopies([...paths].reverse()).reverse();
     const renamed = paths.find((path, i) => path !== names[i]);
@@ -504,7 +512,7 @@ tools['tar-browser'] = tool('List and extract entries from a TAR or TAR.GZ archi
     const names = safeNames(downloadable);
     for (const [index, entry] of downloadable.entries()) {
       progress?.(`Extracting ${index + 1} of ${downloadable.length}…`);
-      outputs.push(download(names[index], entry.read()));
+      outputs.push(extracted(names[index], entry));
     }
   }
   return { stats: { Entries: entries.length, Compressed: compressed ? 'gzip' : 'none' }, table: { headers: ['Entry', 'Bytes', 'Type'], rows: entries.map(entry => [entry.name, entry.size, entryKind(entry)]) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'extracted')] : outputs, note: [extract && repeatedNote(entries, COPIES), extract && safeNote(entries), ...notes].filter(Boolean).join(' ') };
@@ -856,74 +864,14 @@ tools['iso-browser'] = tool('Browse files inside an ISO9660 image and extract en
     if (note) notes.unshift(note + ' Use the path field to extract a smaller group.');
     const paths = safeNames(kept);
     notes.push(repeatedNote(kept, COPIES), safeNote(kept));
-    outputs = kept.map((entry, i) => download(paths[i], entry.read()));
+    outputs = kept.map((entry, i) => extracted(paths[i], entry));
   }
   return { stats: { Entries: entries.length, Files: count(entry => entry.type === 'file'), Folders: count(entry => entry.type === 'folder'), Names: names, 'Root extent': root }, table: { headers: ['Name', 'Bytes', 'Kind', 'Extent'], rows: entries.map(entry => [entry.name, entry.size, entry.type === 'link' ? 'Link to ' + entry.link : kinds[entry.type], entry.size ? entry.extent : '—']) }, files: outputs.length > 5 ? [await packageFiles(outputs, 'iso-extract')] : outputs, note: notes.filter(Boolean).join(' ') };
 });
 
-// Bencode parser shared by the torrent viewer (values keep raw byte spans for hashing).
-function bdecode(bytes, offset = 0) {
-  const token = bytes[offset];
-  if (token === 105) { // i
-    const end = bytes.indexOf(101, offset);
-    if (end < 0) throw new Error('Malformed bencode: unterminated integer.');
-    return { value: Number(new TextDecoder().decode(bytes.subarray(offset + 1, end))), next: end + 1 };
-  }
-  if (token === 108) { // l
-    const list = [];
-    let cursor = offset + 1;
-    while (bytes[cursor] !== 101) {
-      const item = bdecode(bytes, cursor);
-      list.push(item.value);
-      cursor = item.next;
-    }
-    return { value: list, next: cursor + 1 };
-  }
-  if (token === 100) { // d
-    const dict = {};
-    const spans = {};
-    let cursor = offset + 1;
-    while (bytes[cursor] !== 101) {
-      const keyItem = bdecode(bytes, cursor);
-      const key = btext(keyItem.value);
-      const valueItem = bdecode(bytes, cursor = keyItem.next);
-      dict[key] = valueItem.value;
-      spans[key] = [keyItem.next, valueItem.next];
-      cursor = valueItem.next;
-    }
-    return { value: dict, next: cursor + 1, spans };
-  }
-  const colon = bytes.indexOf(58, offset);
-  if (colon < 0) throw new Error('Malformed bencode: missing string length separator.');
-  const length = Number(new TextDecoder().decode(bytes.subarray(offset, colon)));
-  if (!Number.isInteger(length) || length < 0 || colon + 1 + length > bytes.length) throw new Error('Malformed bencode: invalid string length.');
-  return { value: bytes.subarray(colon + 1, colon + 1 + length), next: colon + 1 + length };
-}
-const btext = value => value instanceof Uint8Array ? new TextDecoder().decode(value) : String(value ?? '');
 tools['torrent-viewer'] = tool('Inspect a .torrent file: trackers, files, piece map, and a magnet link.', [files('.torrent', false, 'Torrent file')], async ({ files: picked }) => {
   const file = requireFile(picked, 'torrent file');
-  const bytes = await bytesOf(file);
-  const parsed = bdecode(bytes);
-  const root = parsed.value;
-  if (!root || typeof root !== 'object' || Array.isArray(root) || !root.info) throw new Error('That file is not a torrent metainfo dictionary.');
-  const info = root.info;
-  const infoSpan = parsed.spans?.info;
-  const { sha1 } = await import('@noble/hashes/legacy.js');
-  const infoHash = infoSpan ? asHex(sha1(bytes.subarray(infoSpan[0], infoSpan[1]))) : '';
-  const fileRows = [];
-  let total = 0;
-  const visit = (node, prefix) => {
-    if (Array.isArray(node.files)) node.files.forEach(child => visit(child, prefix ? prefix + '/' : ''));
-    else { const path = prefix + (node.path ? node.path.map(part => btext(part)).join('/') : btext(node.name)); total += node.length || 0; fileRows.push([path, node.length ?? 0]); }
-  };
-  visit(info, '');
-  const pieces = info.pieces instanceof Uint8Array ? info.pieces.length / 20 : 0;
-  const trackers = new Set();
-  if (root.announce) trackers.add(btext(root.announce));
-  const tiers = root['announce-list'];
-  if (Array.isArray(tiers)) tiers.flat().forEach(url => trackers.add(btext(url)));
-  const magnet = infoHash ? `magnet:?xt=urn:btih:${infoHash}&dn=${encodeURIComponent(btext(info.name))}${[...trackers].map(url => '&tr=' + encodeURIComponent(url)).join('')}` : '';
-  const report = { name: btext(info.name), announce: btext(root.announce), trackers: [...trackers], infoHash, pieceLength: info['piece length'], pieceCount: pieces, totalSize: total, private: Boolean(info.private), creationDate: root['creation date'] ? new Date(root['creation date'] * 1000).toISOString() : undefined, createdBy: btext(root['created by']) || undefined, comment: btext(root.comment) || undefined, encoding: btext(root.encoding) || undefined, files: fileRows.map(([path, length]) => ({ path, length })) };
-  const stats = { Name: report.name, 'Total size (bytes)': total, Files: fileRows.length, Pieces: pieces, 'Piece length (bytes)': info['piece length'] ?? '', 'Info hash (SHA-1)': infoHash || 'n/a' };
-  return { stats, table: { headers: ['Path', 'Bytes'], rows: fileRows }, text: (magnet ? magnet + '\n\n' : '') + JSON.stringify(report, null, 2), files: [download(basename(file.name) + '.json', JSON.stringify(report, null, 2), 'application/json')] };
+  const { readTorrent } = await import('../shared/torrent.js');
+  const { stats, rows, text, json } = await readTorrent(await bytesOf(file));
+  return { stats, table: { headers: ['Path', 'Bytes'], rows }, text, files: [download(basename(file.name) + '.json', json, 'application/json')] };
 });
