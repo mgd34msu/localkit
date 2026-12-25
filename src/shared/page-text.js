@@ -5,6 +5,7 @@
 //   const write = await textWriter(document)    for a PDF: await write(page, text, options)
 //   textWidth(text, { size, bold })             the width in all three
 //   pageStamps({ width, height }, wanted, textWidth)   where watermark, header, footer and page number go
+//   linePlaces(height, size, [lines above, below])     where lines at the top and the bottom of a page go
 //
 // Liberation Sans, whose letters are as wide as those of Helvetica, writes every text that it has all letters for. Other
 // texts get Noto Sans. What neither of them has, such as Chinese or emoji, is shown by a font of the user's device. That
@@ -173,6 +174,20 @@ export async function textWriter(document, { plain = [], bold = [], ...options }
 
 // ---- Text on every page
 
+// Where lines at the top and the bottom of a page go: returns [baseline of the first line at the top, baseline of the last one
+// at the bottom, font size], from the bottom of the page. `above` and `below` are the numbers of lines there, `top` and
+// `bottom` the usual distances of the two baselines from the edges. A low page gets smaller edges first and then smaller
+// letters, until all lines have room.
+export function linePlaces(height, size, [above, below], { top = 28, bottom = 24 } = {}) {
+  // In font sizes: a line reaches from .21 below its baseline to .73 above it, the next one is 1.2 further, and .3 are the
+  // least between the two groups.
+  const needed = [above, below].reduce((sum, lines) => sum + (lines ? (lines - 1) * 1.2 + .94 : 0), .3), high = Math.min(size, height * .8 / needed);
+  const free = [Math.max(2, top - .73 * high), Math.max(2, bottom - .21 * high)];
+  const part = Math.min(1, (height - needed * high) / ((above && free[0]) + (below && free[1]) || 1));
+  const place = (usual, reach, edge) => part === 1 && usual - reach * high === edge ? usual : reach * high + edge * part;
+  return [height - place(top, .73, free[0]), place(bottom, .21, free[1]), high];
+}
+
 // Where the watermark, header, footer and number of a page of this size go, as a list of { text, x, y, size, color, bold,
 // opacity, angle } with y from the bottom. `measured(text, { size, bold })` is the width of a text. What is wider than the
 // page is made smaller. `number` and `last` are the number of this page and of the last one.
@@ -185,19 +200,24 @@ export function pageStamps({ width, height }, { watermark, header, footer, size,
     const fitted = Math.min(short * markSize / 100, fits), along = long * fitted / 2, up = .365 * fitted;
     stamps.push({ text: watermark, x: width / 2 - (along - up) * half, y: height / 2 - (along + up) * half, size: fitted, color: markColor, bold: true, opacity: markOpacity, angle: 45 });
   }
-  const margin = Math.min(36, width / 8), top = height - 28, bottom = 24, color = '#595959';
-  const taken = []; // the lines so far, from `left` to `right`
+  const margin = Math.min(36, width / 8), color = '#595959', atTop = place === 'tr', beside = atTop ? header : footer;
+  const label = !numbers ? '' : format === 'of' ? `${number} of ${last}` : format === 'page' ? `Page ${number}` : `${number}`, side = { bc: 'center', bl: 'left' }[place] || 'right';
+  const span = (text, side, most) => {
+    const fitted = Math.min(most, (width - 2 * margin) / (measured(text, { size: 1 }) || 1e-9)), wide = measured(text, { size: fitted });
+    const left = side === 'center' ? (width - wide) / 2 : side === 'right' ? width - margin - wide : margin;
+    return { fitted, left, right: left + wide };
+  };
+  // Where the header or the footer stands already, the page number goes to the line next to it, away from the edge.
+  const own = label && span(label, side, size), other = label && beside && span(beside, align, size);
+  const isNext = Boolean(other) && own.left < other.right + size / 2 && own.right > other.left - size / 2;
+  const lines = (text, hasLabel) => (text ? 1 : 0) + (hasLabel && (!text || isNext) ? 1 : 0);
+  const [top, bottom, high] = linePlaces(height, size, [lines(header, label && atTop), lines(footer, label && !atTop)]);
   const line = (text, side, y) => {
-    const fitted = Math.min(size, (width - 2 * margin) / (measured(text, { size: 1 }) || 1e-9)), wide = measured(text, { size: fitted });
-    const left = side === 'center' ? (width - wide) / 2 : side === 'right' ? width - margin - wide : margin, right = left + wide;
-    // Where the header or the footer stands already, the page number goes to the line next to it, away from the edge.
-    const other = taken.find(place => place.y === y && left < place.right + size / 2 && right > place.left - size / 2);
-    const at = other ? y + (y === top ? -1.4 : 1.4) * size : y;
-    taken.push({ y: at, left, right });
-    stamps.push({ text, x: left, y: at, size: fitted, color });
+    const { fitted, left } = span(text, side, high);
+    stamps.push({ text, x: left, y, size: fitted, color });
   };
   if (header) line(header, align, top);
   if (footer) line(footer, align, bottom);
-  if (numbers) line(format === 'of' ? `${number} of ${last}` : format === 'page' ? `Page ${number}` : `${number}`, { bc: 'center', bl: 'left' }[place] || 'right', place === 'tr' ? top : bottom);
+  if (label) line(label, side, (atTop ? top : bottom) + (isNext ? (atTop ? -1.4 : 1.4) * high : 0));
   return stamps;
 }

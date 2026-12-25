@@ -123,8 +123,8 @@ test('settings at the start of a Markdown text are not content', async () => {
 });
 
 test('links inside code get no backslashes', async () => {
-  assert.equal(await htmlToMarkdown('<p>Call <code><a href="https://x.y/a_b">foo_bar</a></code> or <a href="https://x.y/">foo_bar_</a></p>'), 'Call `[foo_bar](https://x.y/a_b)` or [foo\\_bar\\_](https://x.y/)');
-  assert.equal(await htmlToMarkdown('<code><b><a href="https://x.y/">a*b*</a></b></code>'), '`**[a*b*](https://x.y/)**`');
+  assert.equal(await htmlToMarkdown('<p>Call <code><a href="https://x.y/a_b">foo_bar</a></code> or <a href="https://x.y/">foo_bar_</a></p>'), 'Call [`foo_bar`](https://x.y/a_b) or [foo\\_bar\\_](https://x.y/)');
+  assert.equal(await htmlToMarkdown('<code><b><a href="https://x.y/">a*b*</a></b></code>'), '[`a*b*`](https://x.y/)');
 });
 
 test('a JPEG that was cut off is told from a whole one', () => {
@@ -135,7 +135,7 @@ test('a JPEG that was cut off is told from a whole one', () => {
 });
 
 test('web addresses in plain text get no backslashes', async () => {
-  assert.equal(await htmlToMarkdown('<p>see https://a.b/c_d_e and https://a.b/?q=x*y*z, a_b_c</p>'), 'see https://a.b/c_d_e and https://a.b/?q=x*y*z, a\\_b\\_c');
+  assert.equal(await htmlToMarkdown('<p>see https://a.b/c_d_e and https://a.b/?q=x*y*z, a_b_c</p>'), 'see https://a.b/c_d_e and <https://a.b/?q=x*y*z>, a\\_b\\_c');
   assert.equal(await htmlToMarkdown('<p><a href="https://a.b/c_d">https://a.b/c_d_e_f</a></p>'), '[https://a.b/c\\_d\\_e\\_f](https://a.b/c_d)');
 });
 

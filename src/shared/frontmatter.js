@@ -1,4 +1,5 @@
 // The settings block (YAML between two lines of ---) that a Markdown document can start with. No page access.
+// A line of ... can take the place of the second ---, as in YAML itself.
 
 //   splitFrontmatter(source)   [YAML data, text after the block]
 //   frontmatterNote(source)    what to tell the reader when a block with mistakes was left out, else ''
@@ -10,7 +11,7 @@
 // are text, and stay.
 async function read(source) {
   const start = source.match(/^\uFEFF?---[\t ]*\r?\n(?![\t ]*\r?\n)/)?.[0].length;
-  const rule = /^---[\t ]*(?:\r?\n|$)/gm;
+  const rule = /^(?:---|\.\.\.)[\t ]*(?:\r?\n|$)/gm;
   rule.lastIndex = start ?? 0;
   const end = start && rule.exec(source);
   const text = { data: null, body: source };

@@ -2,9 +2,34 @@
 import { canvasWorks, imageBlob } from './canvas.js';
 
 const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink';
+// Mermaid takes "<" before a letter for a tag, so that List<S> loses its <S> or strikes through what follows. In the source
+// for it, letters that look alike stand for every "<" that begins no tag and for the ">" that belongs to it. <br>, a closed
+// tag such as <b>…</b> and <<interface>> stay. Returns { source, restore } with restore(text) for what comes back.
+export function plainBrackets(source) {
+  const [less, more] = [['\u1438', '\u1433'], ['\ue03c', '\ue03e']].find(signs => !signs.some(sign => source.includes(sign))) || ['\ue13c', '\ue13e'];
+  const open = new Map(), marks = [];
+  for (const found of source.matchAll(/(?:(?<=^|\s)<<[^<>\n]*|<<(?:fork|join|choice))>>|<(\/?)([a-z][\w-]*)(\s[^<>]*)?\/?>|<(?=[a-z/!?])/gim)) {
+    const name = found[2]?.toLowerCase(), closes = found[1];
+    if (found[0].startsWith('<<') || !closes && /^(?:br|hr|wbr|img)$/.test(name)) continue;
+    if (!open.has(name)) open.set(name, []);
+    if (closes && open.get(name).length) { marks[open.get(name).pop()] = -1; continue; }
+    if (name && !closes) open.get(name).push(marks.length);
+    marks.push(found.index);
+  }
+  const chars = source.split('');
+  for (const at of marks) if (at >= 0) chars[at] = less;
+  // Names, commas, bars and [] can stand between the two, but no part of an arrow and no end of a label.
+  let inside = 0;
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i] === less) inside++;
+    else if (inside && chars[i] === '>') { chars[i] = more; inside--; }
+    else if (inside && !/[\p{L}\p{M}\p{N}_ ,.?:|$*']/u.test(chars[i]) && !(chars[i] === '[' && chars[i + 1] === ']') && !(chars[i] === ']' && chars[i - 1] === '[')) inside = 0;
+  }
+  return { source: chars.join(''), restore: text => text.replaceAll(less, '<').replaceAll(more, '>') };
+}
 const looks = { b: ['font-weight', 'bold'], strong: ['font-weight', 'bold'], i: ['font-style', 'italic'], em: ['font-style', 'italic'], u: ['text-decoration', 'underline'], s: ['text-decoration', 'line-through'] };
 const tag = /<(\/?)(b|strong|i|em|u|s|small|big|sub|sup|span|font|code|center)(?![\w-])[^<>]*>(?:(?<=\s<[^<>]*>)\s)?/gi;
-// The tags of a text that belong together. A type name such as List<U> or Stream<S> is never closed and stays as it is.
+// The tags of a text that belong together.
 function tagPairs(text) {
   const open = [], paired = new Set();
   for (const found of text.matchAll(tag)) {
@@ -48,13 +73,15 @@ function applyTags(label) {
   // A line that held nothing but a tag. Every line has its own position, so the others stay where they are.
   for (const part of [...label.querySelectorAll('tspan')].reverse()) if (!part.textContent && !part.children.length) part.remove();
 }
-/** Corrects what Mermaid gets wrong when its labels are SVG text. `ink` is the color of plain text. */
-export function finishMermaid(root, ink = '#333') {
+/** Corrects what Mermaid gets wrong when its labels are SVG text. `ink` is the color of plain text, `restore` is from plainBrackets(). */
+export function finishMermaid(root, ink = '#333', restore = text => text) {
   for (const label of root.querySelectorAll('text')) {
     applyTags(label);
     // The space between two words is the first character of a part, and some programs that show SVG files drop it there.
     if (label.querySelector('.text-inner-tspan')) label.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve');
   }
+  const walker = document.createTreeWalker(root, 4);
+  while (walker.nextNode()) if (walker.currentNode.data !== restore(walker.currentNode.data)) walker.currentNode.data = restore(walker.currentNode.data);
   // The names of the sections of a journey have the color of the box behind them.
   for (const label of root.querySelectorAll('text.journey-section')) label.style.fill = ink;
   // The names of short states stand at the left edge.

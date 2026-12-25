@@ -909,16 +909,30 @@ export function mountPdfStudio(host) {
   };
 
   let opened = 0; // counts opened and created documents: only the last one is shown
-  // What the user can have worked on: every edit of the pages is a step in the history.
-  const work = () => [workDoc, past.at(-1), past.length, future.length, dragState, ...['title', 'author', 'subject', 'keywords'].map(name => $(`[data-meta-${name}]`).value)];
+  // What the user can have worked on: every edit of the pages is a step in the history. Opening a document empties the
+  // fields for the metadata, and those for the text on every page if there was a document before.
+  const work = () => [workDoc, past.at(-1), past.length, future.length, dragState, ...metaValues(), ...(workDoc ? PRINTED : []).map(sel => $(sel).type === 'checkbox' ? $(sel).checked : $(sel).value)];
+  let reading = null; // { before }: what work() returned when the file or new document that is being opened was asked for
+  const isUnchanged = ({ before }) => work().every((value, i) => value === before[i]);
+  // Adding pages takes a moment, so one addition waits for the other. `add` gets the `reading` of the time when it was asked for.
+  let adding = Promise.resolve();
+  const inTurn = add => { const during = reading, start = () => add(during); return adding = adding.then(start, start); };
+  // Makes the change of an addition. It keeps a file from being opened only when that was asked for before the addition.
+  const applyAddition = (during, change) => {
+    const isEarlier = reading && reading !== during && isUnchanged(reading);
+    change();
+    if (isEarlier) reading.before = work();
+  };
   // Puts a document in the place of the current one, which stays as an earlier project. Returns whether it did.
-  const adoptDocument = async (doc, name, own, before, note = '') => {
+  const adoptDocument = async (doc, name, own, note = '') => {
     autosave.interrupt();
     const bytes = await saveDocument(doc);
     if (own !== opened) return false;
     const view = await openPreview(doc, bytes), missing = await previewNote(doc, view);
+    // Pages that are being added belong to the document on the screen, so they come first.
+    for (let last; last !== adding;) { last = adding; await last; }
     if (own !== opened) { close(view); return false; }
-    if (work().some((value, i) => value !== before[i])) {
+    if (!isUnchanged(reading)) {
       close(view);
       autosave.keepWork();
       say(`${name} was not opened, because you changed the document in the meantime. Open it again to replace the document.`);
@@ -945,11 +959,11 @@ export function mountPdfStudio(host) {
     say('Loading PDF…');
     autosave.interrupt();
     const own = ++opened;
-    const before = work();
+    reading = { before: work() };
     let reason = `${file.name} was not opened, because it needs a password.`;
     try {
       const found = await readPdf(file);
-      if (found) { if (own === opened) await adoptDocument(found.doc, file.name, own, before, found.note); return; }
+      if (found) { if (own === opened) await adoptDocument(found.doc, file.name, own, found.note); return; }
     } catch (error) { reason = loadProblem(error) || 'Could not open that PDF. It is damaged or not a PDF file.'; }
     if (own !== opened) return;
     const resumed = autosave.resume();
@@ -958,10 +972,7 @@ export function mountPdfStudio(host) {
     if (now === opened) say(reason);
   };
   onFiles($('[data-open]'), ([file]) => loadPdf(file), { keep: true });
-  // Adding pages takes a moment, so one addition waits for the other.
-  let adding = Promise.resolve();
-  const inTurn = add => adding = adding.then(add, add);
-  const addBlankPage = (afterIndex = null) => inTurn(async () => {
+  const addBlankPage = (afterIndex = null) => inTurn(async during => {
     const doc = workDoc;
     if (!doc) { say('Open a PDF first.'); return; }
     try {
@@ -970,16 +981,19 @@ export function mountPdfStudio(host) {
       const { w, h } = order.length ? finalSize(order.length - 1) : { w: 612, h: 792 }, fit = Math.min(1, 14400 / Math.max(w, h));
       doc.addPage([w, h].map(side => Math.max(3, Math.round(side * fit * 100) / 100)));
       const view = await openPreview(doc, await saveDocument(doc));
-      // Another document was opened.
-      if (left || workDoc !== doc) { close(view); return; }
-      finishDrag();
-      pushHistory('Add blank page');
-      showSource(view, src);
-      const at = afterIndex == null ? order.length : clampN(afterIndex + 1, 0, order.length);
-      order.splice(at, 0, { src, rot: 0, crop: null });
-      annotations.splice(at, 0, blankAnno());
-      selected = at;
-      selectedSet = new Set([at]);
+      // A merge was undone, or an earlier project opened.
+      if (left || workDoc !== doc) { close(view); if (!left) say('The blank page was not added, because you changed the document in the meantime. Add it again.'); return; }
+      let at;
+      applyAddition(during, () => {
+        finishDrag();
+        pushHistory('Add blank page');
+        showSource(view, src);
+        at = afterIndex == null ? order.length : clampN(afterIndex + 1, 0, order.length);
+        order.splice(at, 0, { src, rot: 0, crop: null });
+        annotations.splice(at, 0, blankAnno());
+        selected = at;
+        selectedSet = new Set([at]);
+      });
       renderThumbs();
       revealCard();
       await refreshAll();
@@ -990,7 +1004,7 @@ export function mountPdfStudio(host) {
   $('[data-add-blank2]').addEventListener('click', () => addBlankPage());
   const mergePdf = file => {
     if (!workDoc) { say('Open a PDF first, then merge into it.'); return undefined; }
-    return inTurn(async () => {
+    return inTurn(async during => {
       const main = workDoc;
       const refuse = why => say(`${file.name} was not merged, because ${why}`);
       try {
@@ -1001,13 +1015,15 @@ export function mountPdfStudio(host) {
         const { document, report } = await assemblePdf(sources, { main });
         const view = await openPreview(document, await saveDocument(document)), missing = await previewNote(document, view, main.getPageCount());
         if (left || workDoc !== main) { close(view); if (!left) refuse('you changed the document in the meantime. Merge it again.'); return; }
-        finishDrag();
-        pushHistory('Merge PDF');
-        const base = main.getPageCount(), added = extra.doc.getPageIndices();
-        showSource(view, base);
-        workDoc = document;
-        order.push(...added.map(i => ({ src: base + i, rot: 0, crop: null })));
-        annotations.push(...added.map(() => blankAnno()));
+        applyAddition(during, () => {
+          finishDrag();
+          pushHistory('Merge PDF');
+          const base = main.getPageCount(), added = extra.doc.getPageIndices();
+          showSource(view, base);
+          workDoc = document;
+          order.push(...added.map(i => ({ src: base + i, rot: 0, crop: null })));
+          annotations.push(...added.map(() => blankAnno()));
+        });
         say(`Merged ${file.name} — now ${order.length} pages. ${assemblyNote(report)} ${extra.note} ${missing}`.trim().replace(/ {2,}/g, ' '));
         await refreshAll();
       } catch (error) { if (!left) say(loadProblem(error) || 'Could not merge that PDF. It is damaged or not a PDF file.'); }
@@ -1118,7 +1134,8 @@ export function mountPdfStudio(host) {
   });
   $('[data-create-go]').addEventListener('click', async () => {
     autosave.interrupt();
-    const own = ++opened, before = work();
+    const own = ++opened;
+    reading = { before: work() };
     try {
       await ensureLibs();
       const { w, h, n: pages } = createSize();
@@ -1129,7 +1146,7 @@ export function mountPdfStudio(host) {
       doc.setProducer('LocalKit PDF Studio');
       doc.setCreationDate(new Date());
       doc.setModificationDate(new Date());
-      const isShown = await adoptDocument(doc, name, own, before);
+      const isShown = await adoptDocument(doc, name, own);
       closeCreateDialog();
       if (!isShown) return;
       say(`Created "${name}" — ${pages} blank page${pages === 1 ? '' : 's'} at ${inchFmt(w)}×${inchFmt(h)} in (${w}×${h} pt).`);

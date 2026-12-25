@@ -60,7 +60,7 @@ export function textKind(text) {
   // The longest email address has 254 characters. In a long text the pattern would try every dot with every other.
   const isShort = value.length < 1000;
   if (isShort && /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(value.replace(/\s/g, ''))) return { label: 'Looks like an IBAN', ids: ['iban-validator'] };
-  if (isShort && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return { label: 'Looks like an email address', ids: ['email-normalizer'] };
+  if (value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return { label: 'Looks like an email address', ids: ['email-normalizer'] };
   if (/^https?:\/\/\S+$/.test(value)) return { label: 'Looks like a URL', ids: ['url-encoder', 'meta-tag-generator', 'safelink-decoder'] };
   if (isShort && isDate(value)) return { label: 'Looks like a date', ids: ['timestamp-converter', 'relative-time'] };
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)) return { label: 'Looks like an IP address', ids: ['ip-converter', 'subnet-calculator'] };

@@ -123,16 +123,17 @@ export function createTextCounter() {
 }
 
 // The Markdown headings written with #, as { index, level, text }. Lines in code blocks and comments are not headings.
+// `from` is where the document begins behind its settings, see splitFrontmatter().
 const marked = /(?: {0,3}(#{1,6})[ \t]+(\S.*)|([ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`\n]*$)|~{3,})(.*)| {0,3}<!--.*)$/my;
-const inList = (text, index, width) => {
-  const lines = text.slice(Math.max(0, index - 4000), index).split('\n').slice(0, -1);
+const inList = (text, start, index, width) => {
+  const lines = text.slice(Math.max(start, index - 4000), index).split('\n').slice(0, -1);
   const above = lines.reverse().find(line => line.trim() && line.search(/\S/) < width);
   return /^\s*(?:[-*+]|\d{1,9}[.)])\s/.test(above || '');
 };
-export function outline(text, most = 200) {
+export function outline(text, { from: start = 0, most = 200 } = {}) {
   const found = [];
   let fence = null;
-  for (let from = 0, next; from < text.length && found.length < most; from = next) {
+  for (let from = start, next; from < text.length && found.length < most; from = next) {
     next = text.indexOf('\n', from) + 1 || text.length;
     // Most lines of a long text begin with a letter.
     if (!' \t>-*+0123456789#`~<'.includes(text[from])) continue;
@@ -144,7 +145,7 @@ export function outline(text, most = 200) {
       if (fence) { if (mark[0] === fence[0] && mark.length >= fence.length && !rest.trim()) fence = null; continue; }
       // Four spaces in front make a code block of their own, except inside a list.
       const width = lead.match(/^[ \t]*/)[0].replaceAll('\t', '    ').length;
-      if (width < 4 || inList(text, from, width)) fence = mark;
+      if (width < 4 || inList(text, start, from, width)) fence = mark;
     } else if (fence) continue;
     else if (signs) {
       const label = title.replace(/(?:^|[ \t]+)#+[ \t]*$/, '').trim();

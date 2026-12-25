@@ -236,11 +236,11 @@ export const checks = [
     },
   },
   {
-    tool: 'html-to-markdown', name: 'web addresses with underscores and stars stay as they are',
+    tool: 'html-to-markdown', name: 'web addresses with underscores and stars get no backslashes',
     async run({ open }) {
       const { text } = await run(await open(), 'html-to-markdown', { input: '<p>see https://a.b/c_d_e and https://a.b/?q=x*y*z not_this_ or *that*</p>' });
-      assert.equal(text.trim(), 'see https://a.b/c_d_e and https://a.b/?q=x*y*z not\\_this\\_ or \\*that\\*');
-      assert.equal((await run(await open(), 'html-to-markdown', { input: '<p>Call <code><a href="https://x.y/a_b">foo_bar</a></code> now</p>' })).text.trim(), 'Call `[foo_bar](https://x.y/a_b)` now');
+      assert.equal(text.trim(), 'see https://a.b/c_d_e and <https://a.b/?q=x*y*z> not\\_this\\_ or \\*that\\*');
+      assert.equal((await run(await open(), 'html-to-markdown', { input: '<p>Call <code><a href="https://x.y/a_b">foo_bar</a></code> now</p>' })).text.trim(), 'Call [`foo_bar`](https://x.y/a_b) now');
     },
   },
   {

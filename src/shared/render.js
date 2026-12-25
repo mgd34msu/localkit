@@ -35,8 +35,58 @@ const TAG_START = /<(?=[a-z/!?]|$)/gi, ENTITY_START = /&(?=(?:#\d+|#x[\da-f]+|[a
 const escapeMarkup = text => text.replace(TAG_START, '\\<').replace(ENTITY_START, '\\&').replace(/&$/, '\\&')
   // Readers that turn plain web addresses into links take the backslash for a part of the address, so such a word must not become a link.
   .replace(/\S+/g, word => /\\[<&]/.test(word) ? word.replace(/:(?=\/\/)|(?<=www)\./gi, '\\$&') : word);
-// Backslashes would become a part of a web address in the text, because readers make a link of it as it stands.
-const bareAddresses = text => text.replace(/(?:https?:\/\/|www\.)\S+/gi, address => (/\\[<&]/.test(address) ? address : address.replace(/\\([\\*_[\]`])/g, '$1')));
+// Readers make a link of a web or mail address in the text as it stands, and take backslashes for a part of it. How an
+// address is written depends on what stands around it, which is known only later. Until then it is between two marks.
+const START = '\ufdd0', END = '\ufdd1', WEB = /(?:https?|ftp):\/\/|www\./gi;
+// Text of the next elements that follows without a space belongs to the address. The third part is what ends it, if not a space.
+const MARKED = /\ufdd0([^\ufdd0\ufdd1]*)\ufdd1((?:\\[^a-z\d\s]|[^\\\s*_[\]`<!\ufdd0]|!(?!\[))*)(?=(\S?))/gi;
+const MAIL = /(?<![\w.!#$%&'*+/=?^{|}~\\-])(?:[\w.!#$%&'*+/=?^{|}~-]|\\[_*`~]){1,64}@[a-z\d-]{1,63}(?:\.[a-z\d-]{1,63})+/gi;
+// A star, or an underscore that is not between letters, can begin or end emphasis.
+const EMPHASIS = /\*|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/u;
+// Some readers take "](" for a part of a link even behind a backslash, and then do not see the link or emphasis around it.
+const noPair = text => text.replaceAll('\\](', '\\]\\(');
+const unmarked = text => text.replace(/[\ufdd0\ufdd1]/g, '');
+const unescaped = text => text.replace(/\\([^a-z\d\s])/gi, '$1');
+function markAddresses(text) {
+  const marked = unmarked(text).replace(/\S+/g, word => word.search(WEB) >= 0 || word.includes('@') && word.includes('\\') ? START + word + END : word);
+  // An exclamation mark before a link would make a picture of it, so that one is looked at later as well.
+  return marked.endsWith('!') ? marked.slice(0, -1) + START + '!' + END : marked;
+}
+// Where the address that starts at `from` ends: at "<", at a bracket that was not opened in it, and before the last punctuation.
+// A star at the end belongs to it behind a slash, as in /web/*, and an underscore does, unless the same sign stands before it.
+function addressEnd(word, from) {
+  let end = from, open = 0, round = 0;
+  for (; end < word.length && word[end] !== '<'; end++) {
+    if (word[end] === '[') open++; else if (word[end] === ']' && --open < 0) break;
+    if (word[end] === '(') round++; else if (word[end] === ')') round--;
+  }
+  const isExtra = (char, before) => /[?!.,:;'"]/.test(char) || /[*_~]/.test(char) && (char === word[from - 1] || char !== '_' && before !== '/') || char === ')' && round++ < 0;
+  while (end > from && isExtra(word[end - 1], word[end - 2])) end--;
+  return end;
+}
+// Writes the marked addresses so that a link gets the right address and no other: as they stand, or as <address> where that
+// could be misread.
+const writeAddresses = (escaped, text) => text.replace(MARKED, (_, first, more, next) => {
+  const written = first + more, word = unescaped(written);
+  const noLink = part => part.replace(/:(?=\/\/)|(?<=www)\./gi, '\\$&');
+  if (/\\[<&]/.test(written)) return noLink(written);
+  const before = text => next === '[' ? text.replace(/!$/, '\\!') : text;
+  if (word.search(WEB) < 0) return before(written.replace(MAIL, mail => { const address = unescaped(mail); return EMPHASIS.test(address) || address.includes('`') ? `<${address}>` : address; }));
+  let out = '', done = 0;
+  for (const { index, 0: { length } } of word.matchAll(WEB)) {
+    if (index < done) continue;
+    const end = addressEnd(word, index), address = word.slice(index, end), host = word[index + length] || '';
+    // The start of the text has its backslashes already.
+    out += out ? escaped(word.slice(done, index)) : written.slice(0, written.search(WEB));
+    done = end;
+    if (end <= index + length || !/[\p{L}\p{N}]/u.test(host)) { done = index + length; out += word.slice(index, done); continue; }
+    if (!next && !/[[\]\\`]/.test(address) && !EMPHASIS.test(address) && !/[[\]\\`*_~<]/.test(word.slice(end))) return out + word.slice(index);
+    // Bold or other text that follows without a space may be the rest of the address.
+    if (address.includes('>') || next && !'[!'.includes(next) && end === word.length) out += noLink(escaped(address));
+    else out += /^www/i.test(address) ? `[${escaped(address)}](http://${address.replace(/[()]/g, '\\$&')})` : `<${address}>`;
+  }
+  return before(out + escaped(word.slice(done)));
+});
 function addHeadingIds(body, nextId = headingIds()) {
   for (const heading of body.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
     const id = nextId(heading.textContent);
@@ -62,7 +112,7 @@ export async function markdownHeadings(source) {
     return mark && inside.trim() ? mark + inside + mark : inside;
   }).join('');
   return [...inert(await markdownBody(source)).querySelectorAll('h1, h2, h3, h4, h5, h6')]
-    .map(heading => ({ level: Number(heading.localName[1]), id: nextId(heading.textContent), label: label(heading).trim() }))
+    .map(heading => ({ level: Number(heading.localName[1]), id: nextId(heading.textContent), label: noPair(label(heading).trim()) }))
     .filter(heading => heading.label);
 }
 
@@ -292,22 +342,69 @@ export async function htmlToMarkdown(source, { plain = false, ...options } = {})
   const { default: Turndown } = await import('turndown');
   const service = new Turndown({ headingStyle: 'atx', codeBlockStyle: 'fenced', ...options });
   service.remove(['script', 'style']);
+  let written = text => text; // see writeAddresses(). `node` is the element that the text is from.
   if (plain) {
     service.escape = text => text;
     service.addRule('pictureText', { filter: 'img', replacement: (content, node) => node.getAttribute('alt') || '' });
     service.addRule('bookLink', { filter: node => name(node) === 'a' && !/^https?:/i.test(node.getAttribute('href') || ''), replacement: content => content });
   } else {
     const { escape, options: { rules } } = service;
-    const escaped = text => escapeMarkup(escape(text));
-    service.escape = text => bareAddresses(escaped(text));
+    // What the package leaves: two tildes around a word strike it through, and "1)" or a number alone in its line begins a list.
+    const escaped = text => {
+      const safe = escape(text).replace(/^(\d{1,9})(?=[.)](?:\s|$))|^(?=(?:\+|#{1,6})$)/, '$1\\');
+      return escapeMarkup(/\S~/.test(text) ? safe.replace(/(\\\\)|\\?~/g, (tilde, slash) => slash || '\\~') : safe);
+    };
+    service.escape = text => markAddresses(escaped(text));
+    const within = (node, wanted) => { for (let at = node.parentNode; at?.nodeType === 1; at = at.parentNode) if (wanted(at)) return true; return false; };
+    // An address inside a link does not become one itself, so its backslashes stay.
+    written = (text, node) => node && within(node, at => name(at) === 'a' && at.getAttribute('href')) ? unmarked(text) : writeAddresses(escaped, text);
     // Markdown reads entities in addresses, titles and descriptions as well.
     const attributes = node => ({ getAttribute: key => {
       const value = node.getAttribute(key)?.replace(ENTITY_START, '&amp;');
       return key === 'alt' ? value?.replace(TAG_START, '&lt;') : value;
     } });
+    const inCode = node => name(node) === 'code';
     service.addRule('pictureAttributes', { filter: rules.image.filter, replacement: (content, node) => rules.image.replacement(content, attributes(node)) });
-    // An address inside a link does not become one itself, so its backslashes stay. Code has none.
-    service.addRule('linkAttributes', { filter: rules.inlineLink.filter, replacement: (content, node) => rules.inlineLink.replacement(node.children.length || node.isCode ? content : escaped(node.textContent.trim()), attributes(node)) });
+    service.addRule('linkAttributes', { filter: rules.inlineLink.filter, replacement: (content, node) => within(node, inCode) ? content : rules.inlineLink.replacement(noPair(unmarked(content)), attributes(node)) });
+    // The character before (side 'previousSibling') or behind an element in its line, or 'em', 'strong' or 'code' next to one of these.
+    const beside = (node, side) => {
+      while (!node[side] && node.parentNode?.nodeType === 1 && !BLOCK_NAMES.has(name(node.parentNode))) node = node.parentNode;
+      let at = node[side];
+      while (at?.nodeType === 1 && at.childNodes.length) {
+        for (const [rule, tag] of [['emphasis', 'em'], ['strong', 'strong']]) if (rules[rule].filter.includes(name(at))) return tag;
+        if (inCode(at)) return 'code';
+        at = at[side === 'nextSibling' ? 'firstChild' : 'lastChild'];
+      }
+      return at?.nodeType === 3 ? at.data.at(side === 'nextSibling' ? 0 : -1) ?? '' : '';
+    };
+    // Nothing inside code is read as a mark, so links go around their part of it.
+    service.addRule('codeParts', { filter: rules.code.filter, replacement: (content, node) => {
+      if (within(node, inCode)) return content;
+      // The marks of two pieces of code without a space between them would be read as one.
+      const parts = [], code = text => beside(node, 'previousSibling') === 'code' ? codeTag(text, node) : rules.code.replacement(text);
+      const visit = (at, link) => {
+        if (at.nodeType === 3 || name(at) === 'br') { if (parts.at(-1)?.link === link) parts.at(-1).text += at.data ?? ' '; else parts.push({ link, text: at.data ?? ' ' }); return; }
+        const inside = name(at) === 'a' && at.getAttribute('href') ? at : link;
+        for (const child of at.childNodes) visit(child, inside);
+      };
+      visit(node, null);
+      if (!parts.some(({ link }) => link) || within(node, at => name(at) === 'a')) return code(content);
+      return parts.map(({ link, text }) => link ? rules.inlineLink.replacement(code(text), attributes(link)) : text.trim() ? code(text) : text).join('');
+    } });
+    const isWord = char => /[\p{L}\p{N}]/u.test(char);
+    for (const [rule, signs, tag] of [['emphasis', ['_', '*'], 'em'], ['strong', ['**'], 'strong']]) service.addRule(rule + 'Marks', {
+      filter: rules[rule].filter,
+      replacement(content, node) {
+        // Emphasis inside the same emphasis needs no marks of its own, and inside code they would be shown.
+        if (!content.trim() || within(node, at => rules[rule].filter.includes(name(at)) || inCode(at))) return content;
+        const text = noPair(written(content, node)), { textContent } = node;
+        const before = /^\s/.test(textContent) ? '' : beside(node, 'previousSibling'), behind = /\s$/.test(textContent) ? '' : beside(node, 'nextSibling');
+        // Next to a letter only stars work, and only with a letter on their inner side. Two groups of marks would be read as one.
+        const works = sign => before !== 'em' && before !== 'strong' && [[before, text[0]], [behind, text.at(-1)]].every(([outer, inner]) => outer.length > 1 || !isWord(outer) || sign !== '_' && isWord(inner));
+        const sign = signs.find(works);
+        return sign ? sign + text + sign : `<${tag}>${text}</${tag}>`;
+      },
+    });
   }
   const grids = new WeakMap(), texts = new WeakMap();
   // Tables that only arrange a page (nested, one column, or headings and lists without header cells) stay ordinary text.
@@ -322,12 +419,12 @@ export async function htmlToMarkdown(source, { plain = false, ...options } = {})
     return grids.get(table);
   };
   const inTable = node => gridOf(node.closest('table'));
-  service.addRule('tableCell', { filter: node => ['td', 'th', 'caption'].includes(name(node)) && inTable(node), replacement: (content, node) => { texts.set(node, content.trim()); return content; } });
+  service.addRule('tableCell', { filter: node => ['td', 'th', 'caption'].includes(name(node)) && inTable(node), replacement: (content, node) => { texts.set(node, written(content.trim(), node)); return content; } });
   // Backticks cannot hold a backslash before a bar inside a table, a <code> tag can.
   const barred = text => !plain && text.includes('\\|');
-  const codeTag = text => `<code>${service.escape(text)}</code>`;
-  service.addRule('tableCode', { filter: node => name(node) === 'pre' && node.closest('td, th') && inTable(node), replacement: (content, node) => node.textContent.replace(/\n$/, '').split('\n').map(line => !line.trim() ? '' : barred(line) ? codeTag(line) : '`' + line + '`').join('\n') });
-  service.addRule('tableCodeSpan', { filter: node => name(node) === 'code' && !node.closest('pre') && barred(node.textContent) && node.closest('td, th') && inTable(node), replacement: (content, node) => codeTag(node.textContent) });
+  const codeTag = (text, node) => written(`<code>${service.escape(text)}</code>`, node);
+  service.addRule('tableCode', { filter: node => name(node) === 'pre' && node.closest('td, th') && inTable(node), replacement: (content, node) => node.textContent.replace(/\n$/, '').split('\n').map(line => !line.trim() ? '' : barred(line) ? codeTag(line, node) : '`' + line + '`').join('\n') });
+  service.addRule('tableCodeSpan', { filter: node => name(node) === 'code' && !node.closest('pre') && barred(node.textContent) && node.closest('td, th') && inTable(node), replacement: (content, node) => codeTag(node.textContent, node) });
   service.addRule('table', {
     filter: node => name(node) === 'table' && gridOf(node),
     replacement: (content, node) => {
@@ -338,5 +435,5 @@ export async function htmlToMarkdown(source, { plain = false, ...options } = {})
       return `\n\n${caption ? caption + '\n\n' : ''}${markdownTable(grid.map(row => row.map(cell => cell && texts.get(cell) || '')), { header, align, escaped: !plain })}\n\n`;
     },
   });
-  return service.turndown(source);
+  return written(service.turndown(source));
 }

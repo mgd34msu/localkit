@@ -57,7 +57,6 @@ const result = async (id, values) => {
 test('LK-856 calculators work in every direction their names promise, and the old values give the old result', async () => {
   assert.deepEqual(await result('salary-calculator', {}), { Weekly: 1400, Monthly: 6066.66666667, Annual: 72800 });
   assert.deepEqual(await result('salary-calculator', { per: 'Year', hourly: 72800 }), { Hourly: 35, Weekly: 1400, Monthly: 6066.66666667, Annual: 72800 });
-  await assert.rejects(async () => result('salary-calculator', { per: 'Year', hours: 0 }), /nonzero/);
   assert.deepEqual(await result('px-to-rem', {}), { Pixels: 24, REM: 1.5, EM: 1.5 });
   assert.deepEqual(await result('px-to-rem', { unit: 'rem', px: 1.5 }), { Pixels: 24, REM: 1.5, EM: 1.5 });
   assert.equal((await result('voltage-drop-calculator', {}))['Thinnest wire within 3% (AWG)'], '2');

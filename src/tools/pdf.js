@@ -32,6 +32,8 @@ let breather, pdfText, splitLines;
 const needPdfText = async () => { ({ breather, pdfText, splitLines } = await import('../shared/pdf-text.js')); };
 let openZip;
 const needZip = async () => { ({ openZip } = await import('../shared/zip.js')); };
+let linePlaces;
+const needPageText = async () => { ({ linePlaces } = await import('../shared/page-text.js')); };
 
 export const tools = {};
 const pdf = files('application/pdf,.pdf', false, 'Choose a PDF');
@@ -338,7 +340,7 @@ function fitTurned(face, content, { width, height, size }) {
 }
 // Draws on or changes the pages of a document. Returns { report, notes } for savePDF().
 async function annotate(document, indices, values, id, signal) {
-  await Promise.all([needPdfErase(), needPdfText()]);
+  await Promise.all([needPdfErase(), needPdfText(), needPageText()]);
   const pdfLib = await lib();
   const { StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix, breakTextIntoLines } = pdfLib;
   if (id === 'pdf-remove-metadata') {
@@ -391,12 +393,12 @@ async function annotate(document, indices, values, id, signal) {
       const x = values.x || 0;
       // Writes a text whose first line starts at x, y, or with `up` its last one. Lines end 36 points before the edge of the
       // page. Only a word that does not fit before the edge itself is broken.
-      const write = (content, x, y, up = false) => {
+      const rowsOf = (content, x, size) => face.wrap(content, Math.max(width - 36 - x, Math.min(face.widestWord(content, size), width - x), 1), size);
+      const write = (content, x, y, up = false, high = size) => {
         if (!content) return;
-        const room = Math.max(width - 36 - x, Math.min(face.widestWord(content, size), width - x), 1);
-        const rows = face.wrap(content, room, size);
+        const rows = rowsOf(content, x, high), leading = high * 1.2;
         rows.forEach((row, i) => {
-          const at = { size, color: ink, opacity }, place = y + (up ? rows.length - 1 - i : -i) * leading;
+          const at = { size: high, color: ink, opacity }, place = y + (up ? rows.length - 1 - i : -i) * leading;
           if (id !== 'pdf-sign') { face.draw(page, row, { ...at, x, y: place }); return; }
           // The installed fonts for other alphabets have no slanted letters.
           page.pushOperators(pushGraphicsState(), concatTransformationMatrix(1, 0, .21, 1, x, place));
@@ -413,11 +415,18 @@ async function annotate(document, indices, values, id, signal) {
           face.draw(page, row, { x: width / 2 + along * cos - up * sin, y: height / 2 + along * sin + up * cos, size: fitted, angle: watermarkAngle, color: ink, opacity });
         });
       } else if (id === 'pdf-page-numbers' || id === 'pdf-bates') {
-        const stamp = stampOf(order), fitted = face.shrink(stamp, width - 46, size, 1);
-        face.draw(page, stamp, { x: Math.max(10, width - 36 - face.width(stamp, fitted)), y: 21, size: fitted, color: ink });
+        const stamp = stampOf(order), [, bottom, high] = linePlaces(height, size, [0, 1], { bottom: 21 }), fitted = face.shrink(stamp, width - 46, high, Math.min(1, high));
+        face.draw(page, stamp, { x: Math.max(10, width - 36 - face.width(stamp, fitted)), y: bottom, size: fitted, color: ink });
       } else if (id === 'pdf-header-footer') {
-        write(values.header, 36, height - 36);
-        write(values.footer, 36, 24, true);
+        // Smaller letters can need fewer lines, so they are made smaller step by step.
+        let high = size, top, bottom;
+        for (let fits; ;) {
+          [top, bottom, fits] = linePlaces(height, high, [values.header, values.footer].map(content => (content ? rowsOf(content, 36, high).length : 0)), { top: 36 });
+          if (fits === high) break;
+          high = Math.max(fits, high * .95);
+        }
+        write(values.header, 36, top, false, high);
+        write(values.footer, 36, bottom, true, high);
       } else if (id === 'pdf-add-date') write(date, x, y - size);
       else if (illustration) {
         const scaled = illustration.scaleToFit(values.width || 180, values.height || 100);
@@ -1634,7 +1643,8 @@ function withProtectionNote(id, result, { files, insert, stamp } = {}) {
   const lost = [files, insert, stamp].flatMap(list => [...list || []]).map(protectionOf), what = lost.includes('password') ? 'password' : lost.includes('restrictions') && 'restrictions';
   if (!what) return result;
   const said = `The new ${result.files.length > 1 || id.startsWith('pdf-split') ? 'files have' : 'file has'} no ${what === 'password' ? 'password. Use Protect PDF to add one.' : 'editing restrictions. Use Restrict PDF Permissions to add them.'}`;
-  return { ...result, note: [result.note, said].filter(Boolean).join(' ') };
+  // A tool that calls another one, as Edit PDF does for redacting, gets the sentence with its result.
+  return result.note?.endsWith(said) ? result : { ...result, note: [result.note, said].filter(Boolean).join(' ') };
 }
 // pdf-lib and pdf.js answer damaged objects with messages for programmers.
 for (const id of Object.keys(tools).filter(id => id.startsWith('pdf-') || id === 'crop-marks')) {

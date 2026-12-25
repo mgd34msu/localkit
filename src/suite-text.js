@@ -3,7 +3,7 @@ import { makeAutosaver } from './autosave.js';
 import { decodeText, encodeText, encodingNote } from './shared/decode.js';
 import { findEmails, findLinks, findNumbers } from './shared/extract.js';
 import { splitName } from './shared/file-names.js';
-import { frontmatterNote } from './shared/frontmatter.js';
+import { frontmatterNote, splitFrontmatter } from './shared/frontmatter.js';
 import { exportMarkdown, showMarkdown } from './shared/render.js';
 import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, outdentLines, selectedLines, textEdit } from './shared/text-editing.js';
@@ -601,9 +601,12 @@ export function mountTextStudio(host) {
     showPosition();
     if (typewriter && editing()) editor.scrollTop = Math.max(0, placeOf(start).top - PADDING - editor.clientHeight * 0.38);
   };
-  const renderOutline = () => {
+  let outlineRun = 0;
+  const renderOutline = async () => {
+    const run = ++outlineRun, text = known, [, body] = await splitFrontmatter(text).catch(() => [null, text]);
+    if (run !== outlineRun || text !== known) return;
     const box = $('[data-outline]');
-    const html = outline(known).map(h => `<button type="button" class="outline-item" data-outline-line="${lines.lineAt(h.index)}" style="padding-left:${8 + (h.level - 1) * 12}px">H${h.level} · ${esc(h.text)}</button>`).join('')
+    const html = outline(text, { from: text.length - body.length }).map(h => `<button type="button" class="outline-item" data-outline-line="${lines.lineAt(h.index)}" style="padding-left:${8 + (h.level - 1) * 12}px">H${h.level} · ${esc(h.text)}</button>`).join('')
       || '<p class="muted">No headings. Markdown headings (#) appear here.</p>';
     if (box.dataset.shown === html) return;
     box.dataset.shown = html;

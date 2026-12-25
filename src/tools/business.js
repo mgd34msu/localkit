@@ -22,36 +22,43 @@ export const tools = {};
 // A number for a document. It is a text field, because browsers drop the comma of 8,1 from a number field.
 const typedNumber = (id, label, value) => field(id, label, value, 'text', { inputmode: 'decimal' });
 const num = (id, label, value, min = 0) => number(id, label, value, { min, step: 'any' });
-const nonzero = value => { if (!value) throw new Error('A divisor must be nonzero.'); return value; };
+// `label` is the name of the field.
+const nonzero = (value, label) => { if (!value) throw new Error(`Enter a number above 0 for ${label}.`); return value; };
 const percent = value => tidyNumber(value * 100) + '%';
 const metric = {
-  'profit-margin': ['Calculate net profit, margin and markup from cost and selling price.', [['cost', 'Cost', 60], ['price', 'Selling price', 100]], ({ cost, price }) => ({ Profit: price - cost, Margin: percent((price - cost) / nonzero(price)), Markup: percent((price - cost) / nonzero(cost)) })],
+  'profit-margin': ['Calculate net profit, margin and markup from cost and selling price.', [['cost', 'Cost', 60], ['price', 'Selling price', 100]], ({ cost, price }) => ({ Profit: price - cost, Margin: percent((price - cost) / nonzero(price, 'Selling price')), Markup: percent((price - cost) / nonzero(cost, 'Cost')) })],
   'markup-calculator': ['Calculate selling price and margin after a percentage markup.', [['cost', 'Cost', 60], ['rate', 'Markup (%)', 35]], ({ cost, rate }) => ({ Price: cost * (1 + rate / 100), Profit: cost * rate / 100, Margin: percent(rate / (100 + rate)) })],
   'break-even-calculator': ['Calculate the units and revenue needed to cover fixed costs.', [['cost', 'Fixed cost', 1000], ['variable', 'Variable cost per unit', 16], ['price', 'Selling price', 25]], ({ cost, variable, price }) => {
-    if (price <= variable) throw new Error('Price must exceed variable cost.');
+    if (price <= variable) throw new Error('Enter a Selling price above the Variable cost per unit. Otherwise no number of units covers the fixed cost.');
     const { units: [fixed, each, sold], places } = decimalUnits(cost, variable, price), margin = sold - each;
     const units = (fixed + margin - 1n) / margin;
     return { Units: Number(units), Revenue: fromUnits(units * sold, places), 'Per-unit contribution': fromUnits(margin, places) };
   }],
   'revenue-calculator': ['Project sales revenue and net revenue after refunds.', [['price', 'Price per unit', 49], ['count', 'Units sold', 100], ['refund', 'Refund share (%)', 4]], ({ price, count, refund }) => ({ Revenue: price * count, 'After refunds': price * count * (1 - refund / 100) })],
   'commission-calculator': ['Calculate commission from sales and rate.', [['sales', 'Sales', 5000], ['rate', 'Commission (%)', 8], ['base', 'Base pay', 0]], ({ sales, rate, base }) => ({ Commission: sales * rate / 100, 'Total pay': base + sales * rate / 100 })],
-  'roi-calculator': ['Measure return on investment from initial and final values.', [['cost', 'Investment', 10000], ['value', 'Final value', 13000]], ({ cost, value }) => ({ Gain: value - cost, ROI: percent((value - cost) / nonzero(cost)) })],
-  'roas-calculator': ['Measure revenue per unit of advertising spend.', [['sales', 'Attributed revenue', 4500], ['cost', 'Ad spend', 1000]], ({ sales, cost }) => ({ ROAS: tidyNumber(sales / nonzero(cost)) + '×', 'Revenue less spend': sales - cost })],
-  'conversion-rate': ['Measure conversions as a percentage of visits.', [['visits', 'Visits', 5000], ['count', 'Conversions', 125]], ({ visits, count }) => ({ 'Conversion rate': percent(count / nonzero(visits)) })],
-  'ctr-calculator': ['Calculate clicks as a percentage of impressions.', [['impressions', 'Impressions', 25000], ['clicks', 'Clicks', 874]], ({ impressions, clicks }) => ({ CTR: percent(clicks / nonzero(impressions)) })],
-  'cpm-calculator': ['Calculate advertising cost per thousand impressions.', [['impressions', 'Impressions', 25000], ['cost', 'Cost', 150]], ({ impressions, cost }) => ({ CPM: cost * 1000 / nonzero(impressions) })],
-  'cpc-calculator': ['Calculate cost per advertising click.', [['clicks', 'Clicks', 700], ['cost', 'Cost', 150]], ({ clicks, cost }) => ({ CPC: cost / nonzero(clicks) })],
-  'freelance-rate-calculator': ['Estimate the billable rate needed to cover income and overhead.', [['salary', 'Annual income goal', 72000], ['overhead', 'Annual expenses', 6500], ['billable', 'Annual billable hours', 1300]], ({ salary, overhead, billable }) => ({ 'Minimum hourly rate': (salary + overhead) / nonzero(billable), 'Annual revenue goal': salary + overhead })],
+  'roi-calculator': ['Measure return on investment from initial and final values.', [['cost', 'Investment', 10000], ['value', 'Final value', 13000]], ({ cost, value }) => ({ Gain: value - cost, ROI: percent((value - cost) / nonzero(cost, 'Investment')) })],
+  'roas-calculator': ['Measure revenue per unit of advertising spend.', [['sales', 'Attributed revenue', 4500], ['cost', 'Ad spend', 1000]], ({ sales, cost }) => ({ ROAS: tidyNumber(sales / nonzero(cost, 'Ad spend')) + '×', 'Revenue less spend': sales - cost })],
+  'conversion-rate': ['Measure conversions as a percentage of visits.', [['visits', 'Visits', 5000], ['count', 'Conversions', 125]], ({ visits, count }) => ({ 'Conversion rate': percent(count / nonzero(visits, 'Visits')) })],
+  'ctr-calculator': ['Calculate clicks as a percentage of impressions.', [['impressions', 'Impressions', 25000], ['clicks', 'Clicks', 874]], ({ impressions, clicks }) => ({ CTR: percent(clicks / nonzero(impressions, 'Impressions')) })],
+  'cpm-calculator': ['Calculate advertising cost per thousand impressions.', [['impressions', 'Impressions', 25000], ['cost', 'Cost', 150]], ({ impressions, cost }) => ({ CPM: cost * 1000 / nonzero(impressions, 'Impressions') })],
+  'cpc-calculator': ['Calculate cost per advertising click.', [['clicks', 'Clicks', 700], ['cost', 'Cost', 150]], ({ clicks, cost }) => ({ CPC: cost / nonzero(clicks, 'Clicks') })],
+  'freelance-rate-calculator': ['Estimate the billable rate needed to cover income and overhead.', [['salary', 'Annual income goal', 72000], ['overhead', 'Annual expenses', 6500], ['billable', 'Annual billable hours', 1300]], ({ salary, overhead, billable }) => ({ 'Minimum hourly rate': (salary + overhead) / nonzero(billable, 'Annual billable hours'), 'Annual revenue goal': salary + overhead })],
 };
 for (const [id, [description, fields, calculate]] of Object.entries(metric)) tools[id] = tool(description, fields.map(params => num(...params)), values => ({
   stats: Object.fromEntries(Object.entries(calculate(values)).map(([key, value]) => [key, tidyNumber(value)])),
 }), { auto: true, live: true, action: 'Calculate' });
 // `hourly` holds the pay per the chosen period. The id is from the time when only an hourly rate could be entered.
 tools['salary-calculator'] = tool('Convert gross pay between hourly, weekly, monthly and annual.', [choice('per', 'Pay is per', ['Hour', 'Week', 'Month', 'Year']), num('hourly', 'Pay', 35), num('hours', 'Weekly hours', 40), num('weeks', 'Paid weeks per year', 52)], ({ per, hourly, hours, weeks }) => {
-  const weekly = per === 'Week' ? hourly : per === 'Month' ? hourly * 12 / nonzero(weeks) : per === 'Year' ? hourly / nonzero(weeks) : hourly * hours;
-  const annual = per === 'Month' ? hourly * 12 : per === 'Year' ? hourly : weekly * weeks;
-  const pay = { ...(per === 'Week' || per === 'Month' || per === 'Year' ? { Hourly: weekly / nonzero(hours) } : {}), Weekly: weekly, Monthly: annual / 12, Annual: annual };
-  return { stats: Object.fromEntries(Object.entries(pay).map(([key, value]) => [key, tidyNumber(value)])) };
+  const annual = per === 'Month' ? hourly * 12 : per === 'Year' ? hourly : (per === 'Week' ? hourly : hourly * hours) * weeks;
+  const weekly = per === 'Week' ? hourly : per === 'Month' || per === 'Year' ? annual / weeks : hourly * hours;
+  const pay = { ...(per === 'Week' || per === 'Month' || per === 'Year' ? { Hourly: weekly / hours } : {}), Weekly: weekly, Monthly: annual / 12, Annual: annual };
+  // Without hours or weeks there is no pay for one of them. The rest does not need them.
+  const missing = [!weeks && !Number.isFinite(pay.Weekly) && 'Paid weeks per year', !hours && 'Hourly' in pay && 'Weekly hours'].filter(Boolean);
+  const left = Object.entries(pay).filter(([, value]) => !Number.isFinite(value)).map(([key]) => key.toLowerCase());
+  return {
+    stats: Object.fromEntries(Object.entries(pay).filter(([, value]) => Number.isFinite(value)).map(([key, value]) => [key, tidyNumber(value)])),
+    ...(left.length && { note: `Enter a number above 0 for ${missing.join(' and ')} to see the ${left.join(' and ')} pay.` }),
+  };
 }, { auto: true, live: true, action: 'Calculate', upgrade: values => ({ per: 'Hour', ...values }) });
 
 const paperSizes = { Letter: [612, 792], A4: [595.28, 841.89], A5: [419.53, 595.28], Legal: [612, 1008] };
