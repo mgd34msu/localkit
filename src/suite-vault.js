@@ -1,54 +1,37 @@
 // Vault Suite: one master password unlocks password entries, TOTP codes,
-// encrypted files, and a keyring (Ed25519 with RSA fallback, sign/verify).
+// encrypted files, and a keyring (Ed25519 or RSA, sign/verify).
 // The whole vault is a single AES-GCM encrypted JSON blob in the profile
-// storage (encryptText from storage.js). Auto-locks after 5 idle minutes.
-import { load, save, saveProblem, encryptText, decryptText } from './storage.js';
-import { ed25519Keys, ed25519Sign, ed25519Verify, hmac, needsSecurePage, requireWebCrypto } from './shared/crypto.js';
-import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, makeDialog, onFiles, undoKeys } from './shared/studio.js';
-// The encrypted vault when it did not fit into browser storage. It stays here until the page closes, so that it
-// can still be unlocked, downloaded, or stored once there is space.
-let unsaved = null;
+// storage (sealer in storage.js). Auto-locks after 5 idle minutes.
+//
+// Every change is stored at once, joined with what other tabs have stored (shared/vault-data.js). The key is ready while the
+// vault is open, so storing needs no waiting and also works while the page closes or locks.
+import { saveSoon } from './autosave.js';
+import { changeStored, load, saveProblem, saveText, sealer, watchStored } from './storage.js';
+import { DecryptError, ed25519Keys, ed25519Sign, ed25519Verify, hmac, needsSecurePage, requireWebCrypto, webCrypto } from './shared/crypto.js';
+import { makePassword, makePhrase, rate, rateTyped } from './shared/passwords.js';
+import { askBeforeLeaving } from './shared/recordings.js';
+import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { mergeVaults, NotAVault, readVault, sameVault, withEntry, withSeen, withSteps } from './shared/vault-data.js';
+import { fromBase64, localDateTime, toBase64 } from './tools/schema.js';
+
+const STORED = 'vault-suite-blob';
+// Vaults that a backup has replaced: [{ time, sealed }]
+const EARLIER = 'vault-suite-earlier';
+const IDLE = 5 * 60 * 1000;
+// Characters. A longer vault takes so long to encrypt that the page would stop while the user types.
+const LARGE = 200000;
+// Changes that could not be stored: { mine, from }, the vault of this page and the one it was made from, both encrypted.
+// They stay here until the page closes, so that they can still be unlocked, downloaded, or stored once there is space.
+let unsaved = null, endAsking = null;
+function keepUnsaved(value) {
+  unsaved = value;
+  endAsking?.();
+  endAsking = value ? askBeforeLeaving(() => true) : null;
+}
+const KEPT = ' Your last changes are kept only until this page closes. Download an encrypted backup';
+const ERASED = 'The vault was erased in another tab.', REPLACED = 'The stored vault has another master password now, or another tab has replaced it.';
+const TRIES_ALL = 'Every key in this vault is tried.';
 const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
-const b64encode = buf => { const bytes = new Uint8Array(buf); let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
-const b64decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-const WORDS = ['amber', 'basil', 'cobalt', 'dune', 'ember', 'fable', 'gale', 'harbor', 'iris', 'jade', 'keel', 'lunar', 'maple', 'nimbus', 'onyx', 'prairie', 'quartz', 'ridge', 'saffron', 'tide', 'umber', 'velvet', 'willow', 'xenon'].filter(Boolean);
-const strengthOf = pw => {
-  if (!pw) return { bits: 0, label: 'Empty' };
-  let pool = 0;
-  if (/[a-z]/.test(pw)) pool += 26;
-  if (/[A-Z]/.test(pw)) pool += 26;
-  if (/[0-9]/.test(pw)) pool += 10;
-  if (/[^a-zA-Z0-9]/.test(pw)) pool += 32;
-  let bits = pw.length * Math.log2(pool || 1);
-  if (/(.)\1{2,}/.test(pw)) bits -= 8;
-  if (/abc|bcd|cde|def|efg|fgh|ghi|hij|ijk|jkl|klm|lmn|mno|nop|opq|pqr|qrs|rst|stu|tuv|uvw|vwx|wxy|xyz|123|234|345|456|567|678|789|000|111|222|333|444|555|666|777|888|999/i.test(pw)) bits -= 10;
-  const common = ['password', 'letmein', 'admin', 'welcome', 'qwerty', 'iloveyou', 'monkey', 'dragon', 'football', 'sunshine', 'master', 'shadow', 'superman', 'trustno1'];
-  if (common.some(w => pw.toLowerCase().includes(w))) bits = Math.min(bits, 18);
-  bits = Math.max(0, Math.round(bits));
-  return { bits, label: bits < 28 ? 'Very weak' : bits < 50 ? 'Weak' : bits < 75 ? 'Fair' : bits < 100 ? 'Strong' : 'Excellent' };
-};
-const randInt = max => {
-  const buf = new Uint32Array(1);
-  crypto.getRandomValues(buf);
-  return buf[0] % max;
-};
-const generatePassword = ({ length = 20, symbols = true, memorable = false }) => {
-  if (memorable) {
-    const words = Array.from({ length: 4 }, () => WORDS[randInt(WORDS.length)]);
-    return words.map((w, i) => i ? w[0].toUpperCase() + w.slice(1) : w).join('-') + '-' + (randInt(90) + 10);
-  }
-  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' + (symbols ? '!@#$%^&*()-_=+[]{};:,.<>?' : '');
-  const out = [];
-  const buf = new Uint8Array(length * 2);
-  crypto.getRandomValues(buf);
-  let i = 0;
-  while (out.length < length) {
-    const b = buf[i++ % buf.length];
-    const max = 256 - (256 % alphabet.length);
-    if (b < max) out.push(alphabet[b % alphabet.length]);
-  }
-  return out.join('');
-};
 const base32Decode = s => {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
   const clean = s.toUpperCase().replace(/[\s-]/g, '').replace(/=+$/, '');
@@ -108,6 +91,7 @@ export function mountVaultSuite(host) {
         <label>Import backup <input type="file" accept=".json,application/json" data-import-backup></label>
       </div>
       <p class="muted" data-vault-state></p>
+      <div data-earlier></div>
     </section>
     <section data-vault-layout hidden>
       <div class="vault-studio-layout">
@@ -169,6 +153,7 @@ export function mountVaultSuite(host) {
               </div>
             </div>
             <div class="widget-controls">
+              <label>Sign with <select data-sign-key></select></label>
               <label>Sign message <input type="text" data-sign-message placeholder="Message to sign"></label>
               <button type="button" class="button secondary-button" data-sign>Sign</button>
               <input type="text" data-sign-out readonly aria-label="Signature" placeholder="signature (base64)">
@@ -177,7 +162,7 @@ export function mountVaultSuite(host) {
               <label>Verify message <input type="text" data-verify-message placeholder="Message"></label>
               <label>Signature <input type="text" data-verify-sig placeholder="base64 signature"></label>
               <button type="button" class="button secondary-button" data-verify>Verify</button>
-              <span class="muted" data-verify-out></span>
+              <span class="muted" data-verify-out>${TRIES_ALL}</span>
             </div>
             <div data-key-list></div>
           </div>
@@ -225,6 +210,21 @@ export function mountVaultSuite(host) {
         </div>
       </div>
     </div>
+    <div class="create-backdrop" data-import-backdrop hidden>
+      <div class="create-dialog" role="dialog" aria-modal="true" aria-label="Import backup">
+        <h3>Import backup</h3>
+        <p class="muted" data-import-about></p>
+        <div class="widget-controls">
+          <label>Master password of the backup <input type="password" data-import-master autocomplete="off"></label>
+          <label class="switch" data-import-keep-row><input type="checkbox" data-import-keep checked><span></span> Keep the vault that is here now</label>
+        </div>
+        <p data-dialog-note></p>
+        <div class="create-actions">
+          <button type="button" class="button ghost-button" data-import-cancel>Cancel</button>
+          <button type="button" class="button primary-button" data-import-go>Import backup</button>
+        </div>
+      </div>
+    </div>
   </div>
   <style>
     .vault-editor { font-size: 14px; }
@@ -234,12 +234,15 @@ export function mountVaultSuite(host) {
     .vault-editor .vault-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
     .vault-editor .vault-entry { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 10px 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
     .vault-editor .vault-entry input, .vault-editor .vault-entry textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+    .vault-editor :is(select, textarea) { background: var(--bg); border: 1px solid var(--border); color: var(--ink); border-radius: 8px; padding: 8px 10px; font: inherit; }
     .vault-editor .vault-entry .password-field { display: flex; gap: 6px; align-items: center; min-width: 0; }
     .vault-editor .vault-entry .password-field input { flex: 1; }
     .vault-editor .vault-entry [data-strength] { align-self: center; font-size: 12px; }
     .vault-editor .vault-entry [data-f="totpSecret"] { grid-column: span 2; }
     .vault-editor .vault-entry .widget-controls, .vault-editor .vault-entry textarea { grid-column: 1 / -1; }
     .vault-editor .vault-entry.selected { outline: 2px solid #ffb020; }
+    .vault-editor [data-earlier] .vault-panel { margin-top: 12px; }
+    .vault-editor .earlier-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
     .vault-editor .totp-row { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; }
     .vault-editor .create-backdrop { position: fixed; inset: 0; background: rgba(8,10,16,.72); display: grid; place-items: center; z-index: 120; }
     .vault-editor .create-backdrop[hidden] { display: none; }
@@ -260,236 +263,491 @@ export function mountVaultSuite(host) {
   const status = host.querySelector('[role=status]');
   // The dialogs cover the status line, so an open dialog shows the message too.
   const say = text => { status.textContent = text; $$('[data-dialog-note]').forEach(note => { note.textContent = text; }); };
+  // Changes a text or a part of the page only when it is different, so that a selection in it stays.
+  const put = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+  const filled = new WeakMap();
+  const fill = (node, html) => { if (filled.get(node) !== html) { node.innerHTML = html; filled.set(node, html); } };
   const links = fileLinks();
-  let vault = null; // { label, entries, files, keys }
-  let master = null;
-  let lockTimer = null;
-  let totpTimer = null;
+  // While the vault is open: `vault` is what the page shows, `known` the stored one, as { data, line, vault }.
+  let vault = null, known = null, master = null;
+  let keys = null; // salt -> sealer() for the master password. A new map for every unlocking.
+  let key = null; // the sealer that stores
+  let storing = false, held = false; // held: `unsaved` belongs to the open vault
+  // This tab, and what it has stored since the vault was unlocked: [{ count, from, to }], the vault before and after each
+  // of its own changes. `base` is the stored vault with all of them, also when another tab has just stored one without.
+  let tab = '', steps = [], base = null;
+  let active = 0; // time of the last activity
+  let ticker = null;
   let selectedEntryId = null;
-  let undoStack = [], redoStack = [];
+  let undoStack = [], redoStack = []; // [{ from, to, typing }], the vault before and after a change
+  let closed = false;
+  const storedVault = () => load(STORED, null);
+  const currentBlob = () => unsaved?.mine || storedVault();
   const hasVault = () => Boolean(currentBlob());
-  let saving = Promise.resolve(true), notStored = '';
-  const currentBlob = () => unsaved || load('vault-suite-blob', null);
-  // Saves run in order. Returns false, and says why in notStored, when the vault could not be stored.
-  const persist = () => {
-    if (!vault || !master) return Promise.resolve(false);
-    const text = JSON.stringify(vault), password = master;
-    saving = saving.then(async () => {
-      const payload = await encryptText(text, password).catch(() => null);
-      if (!payload) { notStored = 'The vault could not be encrypted. Reload the page and try again.'; return false; }
-      const stored = save('vault-suite-blob', payload);
-      unsaved = stored ? null : payload;
-      notStored = stored ? '' : saveProblem();
-      return stored;
+  const holds = (stored, name, count) => (stored.seen[name] || 0) >= count;
+  const hasChanges = () => Boolean(vault) && (!sameVault(vault, known.vault) || !holds(known.vault, tab, steps.at(-1)?.count || 0));
+
+  // ---- Storing
+  // Keeps the changes when there is a problem, and returns it.
+  function hold(problem) {
+    if (problem && hasChanges()) { keepUnsaved({ mine: key.seal(JSON.stringify(vault)), from: key.seal(JSON.stringify(known.vault)) }); held = true; }
+    return problem;
+  }
+  // Joins what another tab has stored since then with the open vault. Returns '' or what is wrong, or a promise of that when
+  // the other tab has stored with a new key, as version 1.1.0 does each time.
+  function takeOver() {
+    const sealed = storedVault(), own = keys;
+    if (!sealed) return ERASED;
+    if (sealed.data === known.data) return '';
+    if (!keys.has(sealed.salt)) {
+      hold(REPLACED);
+      return sealer(master, sealed.salt).then(made => { own.set(sealed.salt, made); return keys === own ? takeOver() : ''; }, () => REPLACED);
+    }
+    let theirs;
+    try { theirs = readVault(keys.get(sealed.salt).open(sealed)); } catch { return REPLACED; }
+    // When two tabs store in the same moment, one vault replaces the other, and a tab with version 1.1.0 always stores only
+    // its own. Then this tab adds once more what is missing. After an import (`line` is new) nothing is missing, and because
+    // a backup can hold numbers of this tab, it counts from the start under a new name.
+    if (sealed.line && sealed.line !== known.line) { steps = []; tab = uid(); }
+    const next = withSteps(theirs, tab, steps), joined = mergeVaults(base, next, vault);
+    base = next;
+    key = keys.get(sealed.salt);
+    known = { data: sealed.data, line: sealed.line, vault: theirs };
+    endTyping();
+    if (!sameVault(joined, vault)) {
+      vault = joined;
+      render();
+      say('Changes from another tab were added.');
+    }
+    return '';
+  }
+  const allSteps = () => sameVault(base, vault) ? steps : [...steps, { count: (steps.at(-1)?.count || 0) + 1, from: base, to: vault }];
+  // Writes the open vault, encrypted by `made`, or `ready` when it is encrypted already. Returns '' or what is wrong.
+  function write(made, ready) {
+    // changeStored() can run this once more within the next seconds, when another tab stores in the same moment.
+    const all = allSteps(), job = { tab, count: all.at(-1)?.count || 0, from: known.vault, steps: all, data: known.data, line: known.line, keys, made, ready };
+    setTimeout(() => { for (const name of Object.keys(job)) delete job[name]; }, 6000);
+    storing = true;
+    const stored = changeStored(STORED, null, sealed => {
+      const opener = job.keys?.get(sealed?.salt);
+      if (!opener) return undefined;
+      if (job.stored && sealed.line !== job.line) return undefined;
+      const newest = sealed.data === job.data ? job.from : readVault(opener.open(sealed));
+      if (job.stored && holds(newest, job.tab, job.count)) return undefined;
+      let joined = withSteps(newest, job.tab, job.steps), result;
+      if (!holds(newest, job.tab, job.count) || sealed.salt !== job.made.salt) {
+        joined = withSeen(joined, job.tab, job.count);
+        result = { ...(newest === job.from && job.ready) || job.made.seal(JSON.stringify(joined)), ...(sealed.line && { line: sealed.line }) };
+      }
+      job.stored = { data: (result || sealed).data, line: sealed.line, vault: joined };
+      return result;
     });
-    return saving;
-  };
+    storing = false;
+    if (!stored) return saveProblem();
+    if (!job.stored) return REPLACED;
+    steps = all.slice(-500);
+    known = job.stored;
+    size = known.data?.length || 0;
+    const same = sameVault(vault, known.vault);
+    vault = base = known.vault;
+    if (!same) render();
+    if (held) { keepUnsaved(null); held = false; }
+    return '';
+  }
+  // Stores the open vault. Returns like takeOver().
+  function store() {
+    if (!vault) return '';
+    const problem = takeOver();
+    if (typeof problem !== 'string') return problem.then(late => late ? vault && hold(late) : store());
+    if (problem) return hold(problem);
+    return hold(write(key));
+  }
+  // The same for a large vault. When the vault changes while the browser encrypts it, it starts again.
+  async function storeAside() {
+    for (let tries = 0; tries < 3 && hasChanges() && !takeOver(); tries++) {
+      const own = keys, now = vault, ready = await key.sealAside(JSON.stringify(withSeen(now, tab, allSteps().at(-1)?.count || 0)));
+      if (keys !== own) return '';
+      if (vault === now && hasChanges() && storedVault()?.data === known.data) return hold(write(key, ready));
+    }
+    return store();
+  }
+  let size = 0, failed = false;
   // Reports success only when the vault was stored.
-  const persistAndSay = async text => {
-    if (!await persist()) say(notStored + (unsaved ? ' Your last changes are kept only until this page closes. Download an encrypted backup, or free up space in Settings under Browser storage.' : ''));
-    else if (text && vault) say(text);
-  };
-  const snapshot = () => vault ? JSON.stringify(vault) : '';
-  function syncUndoButtons() {}
+  async function persistAndSay(text) {
+    const result = size > LARGE && webCrypto() ? storeAside() : store(), problem = typeof result === 'string' ? result : await result;
+    if (!vault) return problem;
+    if (problem) say(problem + (unsaved ? KEPT + (problem === ERASED || problem === REPLACED ? ' to keep them.' : ', or free up space in Settings under Browser storage.') : ''));
+    else if (text || failed) say(text || 'Your changes are stored.');
+    failed = Boolean(problem);
+    return problem;
+  }
+  const typed = saveSoon(() => void persistAndSay());
+  // Before the page is hidden, closed or reloaded, and before the vault closes: stores without any waiting.
+  function storeNow() {
+    typed.flush();
+    if (hasChanges()) store();
+  }
+  const onHidden = () => { if (document.visibilityState === 'hidden') storeNow(); };
+  document.addEventListener('visibilitychange', onHidden);
+  addEventListener('pagehide', storeNow);
+  const endWatch = watchStored(STORED, async () => {
+    if (storing) return;
+    if (!vault) { showVaultState(); return; }
+    const own = keys, result = takeOver(), problem = typeof result === 'string' ? result : await result;
+    if (keys !== own) return;
+    if (problem && !hasChanges()) lockNow(problem === ERASED ? problem : problem + ' Unlock it with its own master password.');
+    else if (problem || hasChanges()) await persistAndSay();
+    else if (held) { keepUnsaved(null); held = false; }
+  });
+  const endWatchEarlier = watchStored(EARLIER, showVaultState);
+
+  // ---- Changes and undo
+  const endTyping = () => { const last = undoStack.at(-1); if (last) last.typing = ''; };
+  // `typing` names a field: everything typed there in a row is one step.
+  function change(next, typing = '') {
+    const last = undoStack.at(-1);
+    if (typing && last?.typing === typing) last.to = next;
+    else undoStack.push({ from: vault, to: next, typing });
+    if (undoStack.length > 40) undoStack.shift();
+    redoStack = [];
+    vault = next;
+  }
+  async function travel(from, to, nothing, done) {
+    endTyping();
+    const step = vault && from.pop();
+    if (!step) { say(nothing); return; }
+    to.push(step);
+    vault = from === undoStack ? mergeVaults(step.to, vault, step.from, true) : mergeVaults(step.from, vault, step.to, true);
+    render();
+    await persistAndSay(done);
+  }
+  const undo = () => travel(undoStack, redoStack, 'Nothing to undo.', 'Undone. The vault was re-saved.');
+  const redo = () => travel(redoStack, undoStack, 'Nothing to redo.', 'Redone. The vault was re-saved.');
+
+  // ---- Locking and unlocking
   function syncSummary() {
     const sel = vault?.entries.find(e => e.id === selectedEntryId);
     $('[data-vault-summary]').textContent = vault
       ? `${vault.label || 'Vault'} · ${vault.entries.length} entries · ${vault.files.length} files · ${vault.keys.length} keys${sel ? ` · selected: ${sel.title}` : ''}`
       : 'Locked';
     $('[data-backup-name]').textContent = `Backup file: ${backupName()}`;
-    syncUndoButtons();
   }
   const backupName = () => `${slug(vault?.label || '')}.json`;
-  function pushHistory() { if (!vault) return; undoStack.push(snapshot()); if (undoStack.length > 40) undoStack.shift(); redoStack = []; syncUndoButtons(); }
-  async function undo() {
-    if (!vault || !undoStack.length) { say('Nothing to undo.'); return; }
-    redoStack.push(snapshot());
-    vault = JSON.parse(undoStack.pop());
-    if (!vault.entries.some(e => e.id === selectedEntryId)) selectedEntryId = vault.entries[0]?.id || null;
-    renderEntries(); renderFiles(); renderKeys(); renderTotp(); syncSummary();
-    await persistAndSay('Undone. The vault was re-saved.');
-  }
-  async function redo() {
-    if (!vault || !redoStack.length) { say('Nothing to redo.'); return; }
-    undoStack.push(snapshot());
-    vault = JSON.parse(redoStack.pop());
-    if (!vault.entries.some(e => e.id === selectedEntryId)) selectedEntryId = vault.entries[0]?.id || null;
-    renderEntries(); renderFiles(); renderKeys(); renderTotp(); syncSummary();
-    await persistAndSay('Redone. The vault was re-saved.');
-  }
-  const armLock = () => {
-    clearTimeout(lockTimer);
-    if (!vault) return;
-    lockTimer = setTimeout(() => lockNow('Vault locked after 5 idle minutes.'), 5 * 60 * 1000);
+  const bumpActivity = () => { active = Date.now(); };
+  for (const type of ['pointerdown', 'keydown', 'input']) host.addEventListener(type, bumpActivity);
+  // Once a second, so that a computer that wakes up locks at once.
+  const tick = () => {
+    if (Date.now() - active >= IDLE) lockNow('Vault locked after 5 idle minutes.');
+    else void showCodes();
   };
-  const bumpActivity = () => armLock();
-  host.addEventListener('pointerdown', bumpActivity);
-  host.addEventListener('keydown', bumpActivity);
-  const lockNow = message => {
-    vault = null;
-    master = null;
+  // Leaves nothing of the vault in the page: no texts, no passwords, no codes.
+  function closeVault() {
+    vault = known = base = master = keys = key = null;
+    held = failed = false;
+    steps = [];
     selectedEntryId = null;
     undoStack = []; redoStack = [];
-    clearTimeout(lockTimer);
-    clearInterval(totpTimer);
+    clearInterval(ticker);
+    cards.clear();
+    strengths.clear();
+    for (const box of $$('[data-entry-list], [data-totp-list], [data-file-list], [data-key-list], [data-sign-key]')) { box.replaceChildren(); filled.delete(box); }
+    for (const field of $$('[data-master], [data-entry-search], [data-gen-out], [data-sign-message], [data-sign-out], [data-verify-message], [data-verify-sig]')) field.value = '';
+    $('[data-key-name]').value = $('[data-key-name]').defaultValue;
+    $('[data-gen-strength]').textContent = '';
+    $('[data-verify-out]').textContent = TRIES_ALL;
+    generated = null;
+    [createDialog, changeDialog, importDialog].forEach(dialog => dialog.close());
+  }
+  function lockNow(message = 'Locked.') {
+    storeNow();
+    closeVault();
     $('[data-vault-layout]').hidden = true;
     $('[data-locked-panel]').hidden = false;
-    $('[data-master]').value = '';
     syncSummary();
-    say(message || 'Locked.');
-  };
-  const showVaultState = () => {
-    $('[data-vault-state]').textContent = hasVault() ? 'A vault exists in this profile. Enter its master password to unlock.' : 'No vault yet. Create one with a master password.';
-  };
-  const openVault = (data, password) => {
-    vault = {
-      label: String(data.label || ''),
-      entries: Array.isArray(data.entries) ? data.entries : [],
-      files: Array.isArray(data.files) ? data.files : [],
-      keys: Array.isArray(data.keys) ? data.keys : [],
-    };
+    showVaultState();
+    say(message);
+  }
+  function showVaultState() {
+    $('[data-vault-state]').textContent = unsaved ? 'This page holds changes that are not stored in the browser yet. Unlock the vault to store them or to download an encrypted backup.'
+      : hasVault() ? 'A vault exists in this profile. Enter its master password to unlock.' : 'No vault yet. Create one with a master password.';
+    const earlier = load(EARLIER, []);
+    fill($('[data-earlier]'), earlier.length ? `<div class="vault-panel"><h4>Earlier vaults</h4>
+      <p class="muted">A backup has replaced them. Each opens with the master password it had.</p>
+      ${earlier.map(({ time }) => `<div class="earlier-row"><span>Replaced ${esc(new Date(time).toLocaleString())}</span>
+        <button type="button" class="button secondary-button" data-earlier-use="${time}">Bring back</button>
+        <button type="button" class="button secondary-button" data-earlier-get="${time}">Download</button>
+        <button type="button" class="button secondary-button" data-earlier-del="${time}">Delete</button></div>`).join('')}</div>` : '');
+  }
+  function openVault({ sealed, current, mine, made, ring, password }) {
+    closeVault();
+    vault = mine || current;
+    known = { data: sealed?.data, line: storedVault()?.line, vault: current };
+    base = current;
+    tab = uid();
     master = password;
+    keys = ring;
+    key = made;
+    held = Boolean(mine);
+    size = (sealed || unsaved.mine).data.length;
     selectedEntryId = vault.entries[0]?.id || null;
-    undoStack = []; redoStack = [];
     $('[data-locked-panel]').hidden = true;
     $('[data-vault-layout]').hidden = false;
-    renderEntries();
-    renderFiles();
-    renderKeys();
-    renderTotp();
-    syncSummary();
-    clearInterval(totpTimer);
-    totpTimer = setInterval(renderTotp, 5000);
-    armLock();
+    render();
+    bumpActivity();
+    ticker = setInterval(tick, 1000);
     say('Vault unlocked. ' + vault.entries.length + ' entries, ' + vault.files.length + ' files, ' + vault.keys.length + ' keys.');
-  };
-  $('[data-unlock]').addEventListener('click', async () => {
-    await saving;
-    const blob = currentBlob();
-    if (!blob) { say('No vault exists yet. Create one below.'); return; }
-    const password = $('[data-master]').value;
+  }
+  // For the buttons that make a key from a password, which takes a moment. The button waits until that has ended.
+  const slowly = (selector, run) => $(selector).addEventListener('click', async ({ currentTarget: button }) => {
+    button.disabled = true;
+    try { await run(); } finally { button.disabled = false; }
+  });
+  const whyClosed = error => error instanceof DecryptError ? 'Wrong master password.' : error instanceof NotAVault ? error.message + ' Import a backup of the vault to replace it.' : 'The stored vault is damaged and cannot be read. Import a backup to replace it.';
+  slowly('[data-unlock]', async () => {
+    const sealed = storedVault(), waiting = unsaved, password = $('[data-master]').value;
+    if (!sealed && !waiting) { say('No vault exists yet. Create one below.'); return; }
     if (!password) { say('Type the master password.'); return; }
-    try {
-      const text = await decryptText(blob, password);
-      if (unsaved && save('vault-suite-blob', unsaved)) unsaved = null;
-      openVault(JSON.parse(text), password);
-    } catch (error) { say(error.name === 'DecryptError' ? 'Wrong master password.' : 'The stored vault is damaged and cannot be read. Import a backup to replace it.'); }
+    const ring = new Map();
+    const read = async payload => {
+      if (!ring.has(payload.salt)) ring.set(payload.salt, await sealer(password, payload.salt));
+      return readVault(ring.get(payload.salt).open(payload));
+    };
+    let current, mine, from, problem;
+    if (waiting) try { mine = await read(waiting.mine); from = await read(waiting.from); } catch (error) { mine = from = null; problem = error; }
+    if (sealed) try { current = await read(sealed); } catch (error) { problem = error; }
+    if (closed || vault) return;
+    if (!current && !mine) { say(whyClosed(problem)); return; }
+    if (mine && current) mine = mergeVaults(from, current, mine);
+    openVault({ sealed: current && sealed, current: current || from, mine, made: ring.get((current ? sealed : waiting.mine).salt), ring, password });
+    const text = status.textContent;
+    // Stores what waited here, and takes over what another tab has stored in the meantime.
+    if (mine || storedVault()?.data !== known.data) await persistAndSay(text);
+    if (waiting && !mine) say(text + ' This page also holds changes that were not stored. They open with the master password from before.');
   });
   $('[data-master]').addEventListener('keydown', e => { if (e.key === 'Enter') $('[data-unlock]').click(); });
+
+  // ---- Backups
+  // Puts another vault in the place of the stored one. The old one goes to the earlier vaults, or away when `keep` is false.
+  function replaceVault(payload, { keep, drop }) {
+    const list = load(EARLIER, []), old = storedVault();
+    const next = [...list.filter(({ time }) => time !== drop), ...(keep && old?.data ? [{ time: Date.now(), sealed: old }] : [])];
+    if (!sameState(next, list) && !saveText(EARLIER, JSON.stringify(next), true)) return 'The browser storage has no room to keep the vault that is here now as well. Download an encrypted backup of it, then import without keeping it.';
+    storing = true;
+    const stored = changeStored(STORED, null, () => ({ ...payload, line: uid() }));
+    storing = false;
+    if (stored) return '';
+    saveText(EARLIER, JSON.stringify(list), true);
+    return saveProblem();
+  }
+  let importing = null; // the chosen backup while its password is asked for
   onFiles($('[data-import-backup]'), async ([file]) => {
-    try {
-      const payload = JSON.parse(await file.text());
-      if (payload?.app !== 'localkit-backup') throw new Error('not a backup');
-      if (!save('vault-suite-blob', payload)) { say('The backup was not imported. ' + saveProblem()); return; }
-      unsaved = null;
-      showVaultState();
-      say('Backup imported. Unlock with its master password.');
-    } catch { say('That file is not a LocalKit encrypted backup.'); }
+    let payload = null;
+    try { payload = JSON.parse(await file.text()); } catch { /* not a backup */ }
+    if (closed) return;
+    if (payload?.app !== 'localkit-backup' || ![payload.salt, payload.iv, payload.data].every(part => typeof part === 'string' && part)) {
+      say(`${file.name} is not an encrypted LocalKit backup, or it is damaged. Nothing was imported.`);
+      return;
+    }
+    say('');
+    importDialog.open();
+    importing = payload;
+    const replaces = Boolean(storedVault());
+    $('[data-import-about]').textContent = `${file.name} opens with the master password that its vault had.${replaces ? ' It takes the place of the vault in this browser. You can bring the replaced vault back on the lock screen.' : ''}`;
+    $('[data-import-keep-row]').hidden = !replaces;
   });
-  const doLock = () => lockNow('Locked.');
-  const doBackup = async () => {
-    await saving;
-    const blob = currentBlob();
-    if (!blob) { say('Nothing to export.'); return; }
-    const name = backupName();
-    const link = links.link(new Blob([JSON.stringify(blob, null, 2)], { type: 'application/json' }), name);
+  slowly('[data-import-go]', async () => {
+    const payload = importing, password = $('[data-import-master]').value;
+    if (!payload) return;
+    if (!password) { say('Type the master password of the backup.'); return; }
+    let current, made;
+    try { made = await sealer(password, payload.salt); current = readVault(made.open(payload)); }
+    catch (error) {
+      if (importing === payload) say((error instanceof DecryptError ? 'Wrong master password, or the file is damaged.' : error instanceof NotAVault ? error.message : 'The file is damaged.') + ' Nothing was imported.');
+      return;
+    }
+    if (closed || importing !== payload) return;
+    storeNow();
+    if (unsaved) { say('Nothing was imported, because this page still holds changes that are not stored. Unlock the vault and download an encrypted backup of it first.'); return; }
+    const same = storedVault()?.data === payload.data;
+    const problem = same ? '' : replaceVault(payload, { keep: $('[data-import-keep]').checked });
+    if (problem) { say(problem + ' Nothing was imported.'); return; }
+    openVault({ sealed: payload, current, made, ring: new Map([[payload.salt, made]]), password });
+    say(`Backup imported. ${status.textContent}`);
+  });
+  $('[data-import-master]').addEventListener('keydown', e => { if (e.key === 'Enter') $('[data-import-go]').click(); });
+  $('[data-earlier]').addEventListener('click', event => {
+    const { earlierUse, earlierGet, earlierDel } = event.target.closest('button')?.dataset || {};
+    const chosen = load(EARLIER, []).find(({ time }) => String(time) === (earlierUse || earlierGet || earlierDel));
+    if (!chosen) return;
+    if (earlierGet) { download(chosen.sealed, 'earlier-vault.json'); return; }
+    if (earlierDel) {
+      if (!confirm('Delete this earlier vault? It cannot be recovered.')) return;
+      changeStored(EARLIER, [], list => list.filter(item => item.sealed.data !== chosen.sealed.data));
+      say('The earlier vault was deleted.');
+    } else {
+      const problem = unsaved ? 'This page still holds changes that are not stored. Unlock the vault and download an encrypted backup of it first.' : replaceVault(chosen.sealed, { keep: true, drop: chosen.time });
+      say(problem || 'The earlier vault is back. Unlock it with the master password it had.');
+    }
+    showVaultState();
+  });
+  function download(sealed, name) {
+    const link = links.link(new Blob([JSON.stringify(sealed, null, 2)], { type: 'application/json' }), name);
+    link.dataset.noLibrary = '';
     document.body.append(link); link.click(); link.remove();
     say(`Encrypted backup ${name} downloaded. It only opens with the master password.`);
+  }
+  const doLock = () => lockNow();
+  const doBackup = () => {
+    storeNow();
+    // What is open can be newer than what is stored.
+    const sealed = hasChanges() ? key.seal(JSON.stringify(vault)) : currentBlob();
+    if (sealed) download(sealed, backupName()); else say('Nothing to export.');
   };
   $('[data-lock]').addEventListener('click', doLock);
   $('[data-lock-top]').addEventListener('click', doLock);
   $('[data-export-backup]').addEventListener('click', doBackup);
   $('[data-export-backup-top]').addEventListener('click', doBackup);
+
+  // ---- Entries
+  const cards = new Map(); // id of an entry -> its card
+  const list = $('[data-entry-list]');
+  const entryOf = id => vault?.entries.find(e => e.id === id);
   const visibleEntries = () => {
     const q = $('[data-entry-search]').value.trim().toLowerCase();
-    return vault.entries.filter(e => !q || [e.title, e.username, e.url, e.category].join(' ').toLowerCase().includes(q));
+    return vault.entries.filter(e => !q || [e.title, e.username, e.url, e.category].join(' ').toLowerCase().includes(q) || cards.get(e.id)?.contains(document.activeElement));
   };
-  const renderEntries = () => {
-    if (!vault) return;
-    const list = $('[data-entry-list]');
-    const shown = visibleEntries();
-    list.innerHTML = shown.map(e => `<div class="vault-entry${e.id === selectedEntryId ? ' selected' : ''}" data-entry="${esc(e.id)}">
-      <input type="text" data-f="title" value="${esc(e.title)}" placeholder="Title" aria-label="Title">
-      <input type="text" data-f="username" value="${esc(e.username)}" placeholder="Username" aria-label="Username">
-      <span class="password-field"><input type="password" data-f="password" value="${esc(e.password)}" placeholder="Password" aria-label="Password"><button type="button" class="icon-button" data-show="${esc(e.id)}" title="Show or hide password" aria-label="Show or hide password">👁</button></span>
-      <span class="muted" data-strength="${esc(e.id)}"></span>
-      <input type="text" data-f="url" value="${esc(e.url)}" placeholder="URL" aria-label="URL">
-      <input type="text" data-f="category" value="${esc(e.category)}" placeholder="Category" aria-label="Category">
-      <input type="text" data-f="totpSecret" value="${esc(e.totpSecret)}" placeholder="TOTP secret (Base32, optional)" aria-label="TOTP secret">
+  function makeCard(id) {
+    const card = document.createElement('div');
+    card.className = 'vault-entry';
+    card.dataset.entry = id;
+    card.innerHTML = `<input type="text" data-f="title" placeholder="Title" aria-label="Title">
+      <input type="text" data-f="username" placeholder="Username" aria-label="Username">
+      <span class="password-field"><input type="password" data-f="password" placeholder="Password" aria-label="Password"><button type="button" class="icon-button" data-show title="Show or hide password" aria-label="Show or hide password">👁</button></span>
+      <span class="muted" data-strength></span>
+      <input type="text" data-f="url" placeholder="URL" aria-label="URL">
+      <input type="text" data-f="category" placeholder="Category" aria-label="Category">
+      <input type="text" data-f="totpSecret" placeholder="TOTP secret (Base32, optional)" aria-label="TOTP secret">
       <div class="widget-controls">
         <button type="button" class="button secondary-button" data-copy-field="username">Copy user</button>
         <button type="button" class="button secondary-button" data-copy-field="password">Copy password</button>
-        <button type="button" class="button secondary-button" data-gen-for="${esc(e.id)}">Generate password</button>
-        <button type="button" class="button secondary-button" data-del-entry="${esc(e.id)}">Delete</button>
+        <button type="button" class="button secondary-button" data-gen-for>Generate password</button>
+        <button type="button" class="button secondary-button" data-del-entry>Delete</button>
       </div>
-      <textarea data-f="notes" rows="2" placeholder="Notes" aria-label="Notes">\n${esc(e.notes)}</textarea>
-    </div>`).join('') || '<p class="muted">No entries match.</p>';
-    list.querySelectorAll('[data-entry]').forEach(card => {
-      const entry = vault.entries.find(e => e.id === card.dataset.entry);
-      card.addEventListener('click', ev => {
-        if (ev.target.closest('button') || ev.target.closest('input, textarea')) return;
-        selectedEntryId = entry.id;
-        list.querySelectorAll('[data-entry]').forEach(c => c.classList.toggle('selected', c === card));
-        syncSummary();
-      });
-      card.querySelectorAll('[data-f]').forEach(input => input.addEventListener('change', async () => {
-        pushHistory();
-        entry[input.dataset.f] = input.value;
-        const strengthEl = card.querySelector('[data-strength]');
-        if (input.dataset.f === 'password' && strengthEl) {
-          const s = strengthOf(input.value);
-          strengthEl.textContent = `${s.bits} bits · ${s.label}`;
-        }
-        renderTotp();
-        syncSummary();
-        await persistAndSay();
-      }));
-      const strengthEl = card.querySelector('[data-strength]');
-      if (strengthEl && entry.password) {
-        const s = strengthOf(entry.password);
-        strengthEl.textContent = `${s.bits} bits · ${s.label}`;
-      }
-      card.querySelector('[data-show]')?.addEventListener('click', () => {
-        const input = card.querySelector('[data-f="password"]');
-        input.type = input.type === 'password' ? 'text' : 'password';
-      });
-      card.querySelectorAll('[data-copy-field]').forEach(btn => btn.addEventListener('click', async () => {
-        await copyAndSay(entry[btn.dataset.copyField], say, 'Copied ' + btn.dataset.copyField + '.');
-      }));
-      card.querySelector('[data-gen-for]')?.addEventListener('click', async () => {
-        pushHistory();
-        entry.password = generatePassword({ length: Number($('[data-gen-length]').value) || 20, symbols: $('[data-gen-symbols]').checked, memorable: $('[data-gen-memorable]').checked });
-        renderEntries();
-        await persistAndSay('New password generated for ' + entry.title + '.');
-      });
-      card.querySelector('[data-del-entry]')?.addEventListener('click', async () => {
-        pushHistory();
-        vault.entries = vault.entries.filter(e => e.id !== entry.id);
-        if (selectedEntryId === entry.id) selectedEntryId = vault.entries[0]?.id || null;
-        renderEntries();
-        renderTotp();
-        syncSummary();
-        await persistAndSay('Entry deleted.');
-      });
+      <textarea data-f="notes" rows="2" placeholder="Notes" aria-label="Notes"></textarea>`;
+    return card;
+  }
+  // One after the other, so that a long list does not hold up the page.
+  const strengths = new Map(); // password -> promise of its rating
+  let line = Promise.resolve();
+  function strengthOf(password) {
+    if (!strengths.has(password)) {
+      line = line.then(() => new Promise(done => setTimeout(done))).then(() => rateTyped(password));
+      strengths.set(password, line);
+    }
+    return strengths.get(password);
+  }
+  // A password from the generator counts by how it was made, every other one by its pieces.
+  async function showStrength(card, { id, password, generated: made }) {
+    const strength = !password ? null : made?.password === password && Number.isFinite(made.bits) ? rate(made.bits) : await strengthOf(password);
+    if (cards.get(id) === card && entryOf(id)?.password === password) put(card.querySelector('[data-strength]'), strength ? `${strength.bits} bits · ${strength.label}` : '');
+  }
+  const showSelected = () => cards.forEach((card, id) => card.classList.toggle('selected', id === selectedEntryId));
+  // Cards stay in the page while their entry is shown, so that typing goes on when another tab changes something.
+  function renderEntries() {
+    const shown = visibleEntries();
+    // Generate, Use and Delete must not work on an entry that the search hides.
+    if (!shown.some(e => e.id === selectedEntryId)) selectedEntryId = shown[0]?.id || null;
+    for (const [id, card] of cards) if (!shown.some(e => e.id === id)) { card.remove(); cards.delete(id); }
+    list.querySelector(':scope > p')?.remove();
+    shown.forEach((entry, index) => {
+      if (!cards.has(entry.id)) cards.set(entry.id, makeCard(entry.id));
+      const card = cards.get(entry.id);
+      card.querySelectorAll('[data-f]').forEach(input => { if (input.value !== entry[input.dataset.f]) input.value = entry[input.dataset.f]; });
+      if (list.children[index] !== card) list.insertBefore(card, list.children[index] || null);
+      void showStrength(card, entry);
     });
+    if (!shown.length) list.innerHTML = `<p class="muted">${vault.entries.length ? 'No entries match.' : 'No entries yet.'}</p>`;
+    showSelected();
+    syncSummary();
+  }
+  function render() {
+    renderEntries();
+    renderFiles();
+    renderKeys();
+    void showCodes();
+  }
+  const select = id => {
+    if (!id || id === selectedEntryId) return;
+    selectedEntryId = id;
+    showSelected();
+    syncSummary();
   };
+  const cardOf = node => node.closest?.('[data-entry]');
+  // Takes the text of a field into the vault. Returns false when it is there already.
+  function takeField(input) {
+    const id = cardOf(input)?.dataset.entry, name = input.dataset.f, entry = entryOf(id);
+    if (!entry || !name || entry[name] === input.value) return false;
+    change(withEntry(vault, id, { [name]: input.value, ...(name === 'password' ? { generated: undefined } : {}) }), `${id} ${name}`);
+    if (name === 'password') void showStrength(cards.get(id), entryOf(id));
+    if (name === 'title' || name === 'totpSecret') void showCodes();
+    syncSummary();
+    return true;
+  }
+  list.addEventListener('input', ({ target }) => { if (takeField(target)) typed.later(); });
+  list.addEventListener('change', ({ target }) => {
+    if (takeField(target)) typed.later();
+    endTyping();
+    typed.flush();
+  });
+  async function setPassword(id, made, text) {
+    change(withEntry(vault, id, { password: made.password, generated: made }));
+    renderEntries();
+    await persistAndSay(text);
+  }
+  async function deleteEntry(id) {
+    change({ ...vault, entries: vault.entries.filter(e => e.id !== id) });
+    if (selectedEntryId === id) selectedEntryId = vault.entries[0]?.id || null;
+    renderEntries();
+    void showCodes();
+    await persistAndSay('Entry deleted.');
+  }
+  // Clicks count too, because not every browser focuses a button that is pressed.
+  list.addEventListener('focusin', event => select(cardOf(event.target)?.dataset.entry));
+  list.addEventListener('click', async event => {
+    const card = cardOf(event.target), id = card?.dataset.entry, entry = entryOf(id);
+    if (!entry) return;
+    select(id);
+    const { show, copyField, genFor, delEntry } = event.target.closest('button')?.dataset || {};
+    if (show != null) { const input = card.querySelector('[data-f="password"]'); input.type = input.type === 'password' ? 'text' : 'password'; }
+    else if (copyField) await copyAndSay(entry[copyField], say, 'Copied ' + copyField + '.');
+    else if (genFor != null) await setPassword(id, generate(), 'New password generated for ' + entry.title + '.');
+    else if (delEntry != null) await deleteEntry(id);
+  });
   $('[data-entry-search]').addEventListener('input', renderEntries);
   $('[data-add-entry]').addEventListener('click', async () => {
     if (!vault) return;
-    pushHistory();
     const entry = { id: uid(), title: 'New entry', username: '', password: '', url: '', category: '', notes: '', totpSecret: '' };
-    vault.entries.unshift(entry);
+    change({ ...vault, entries: [entry, ...vault.entries] });
     selectedEntryId = entry.id;
+    $('[data-entry-search]').value = '';
     renderEntries();
-    syncSummary();
     await persistAndSay('Entry added.');
   });
+
+  // ---- Generator
+  let generated = null; // the password shown in the generator, as makePassword() returns it
+  function generate() {
+    if ($('[data-gen-memorable]').checked) return makePhrase();
+    const field = $('[data-gen-length]');
+    const length = field.value === '' ? 20 : Math.min(128, Math.max(4, Math.round(Number(field.value))));
+    if (field.value !== String(length)) field.value = length;
+    return makePassword({ length, symbols: $('[data-gen-symbols]').checked });
+  }
   const runGenerator = () => {
-    const pw = generatePassword({ length: Number($('[data-gen-length]').value) || 20, symbols: $('[data-gen-symbols]').checked, memorable: $('[data-gen-memorable]').checked });
-    $('[data-gen-out]').value = pw;
-    const s = strengthOf(pw);
+    generated = generate();
+    $('[data-gen-out]').value = generated.password;
+    const s = rate(generated.bits);
     $('[data-gen-strength]').textContent = `${s.bits} bits · ${s.label}`;
-    return pw;
   };
   $('[data-gen-run]').addEventListener('click', runGenerator);
   $('[data-gen-copy]').addEventListener('click', async () => {
@@ -497,195 +755,206 @@ export function mountVaultSuite(host) {
   });
   $('[data-gen-fill]').addEventListener('click', async () => {
     if (!vault?.entries.length) { say('Add an entry first.'); return; }
-    const target = vault.entries.find(e => e.id === selectedEntryId) || vault.entries[0];
-    const pw = $('[data-gen-out]').value || runGenerator();
-    pushHistory();
-    target.password = pw;
-    renderEntries();
-    await persistAndSay('Password for ' + target.title + ' set from the generator.');
+    const target = entryOf(selectedEntryId);
+    if (!target) { say('Select an entry first.'); return; }
+    if (!generated) runGenerator();
+    await setPassword(target.id, generated, 'Password for ' + target.title + ' set from the generator.');
   });
-  const renderTotp = async () => {
+
+  // ---- One-time codes
+  let codeRun = 0;
+  async function showCodes() {
+    const run = ++codeRun, now = Date.now(), withSecret = vault?.entries.filter(e => e.totpSecret.trim()) || [];
+    const codes = await Promise.all(withSecret.map(e => totpCode(e.totpSecret.trim(), now).catch(() => 'invalid secret')));
+    if (run !== codeRun || !vault) return;
     const box = $('[data-totp-list]');
-    if (!vault || !box) return;
-    const withSecret = vault.entries.filter(e => e.totpSecret?.trim());
-    if (!withSecret.length) { box.innerHTML = '<p class="muted">No TOTP secrets yet. Paste one into an entry.</p>'; return; }
-    const remaining = 30 - Math.floor(Date.now() / 1000) % 30;
-    const rows = [];
-    for (const e of withSecret) {
-      let code = '------';
-      try { code = await totpCode(e.totpSecret.trim()); } catch { code = 'invalid secret'; }
-      rows.push(`<div class="totp-row"><strong>${esc(e.title)}</strong><code>${code}</code><span class="muted">refreshes in ${remaining}s</span></div>`);
-    }
-    box.innerHTML = rows.join('');
-  };
-  $('[data-totp-refresh]').addEventListener('click', renderTotp);
-  const renderFiles = () => {
-    if (!vault) return;
-    $('[data-file-list]').innerHTML = vault.files.map(f => `<div class="layer-row" data-file-row="${esc(f.id)}">
+    fill(box, withSecret.map(() => '<div class="totp-row"><strong></strong><code></code><span class="muted"></span></div>').join('') || '<p class="muted">No TOTP secrets yet. Paste one into an entry.</p>');
+    withSecret.forEach((entry, index) => {
+      const [title, code, left] = box.children[index].children;
+      put(title, entry.title);
+      put(code, codes[index]);
+      put(left, `refreshes in ${30 - Math.floor(now / 1000) % 30}s`);
+    });
+  }
+  $('[data-totp-refresh]').addEventListener('click', showCodes);
+
+  // ---- Files
+  const renderFiles = () => fill($('[data-file-list]'), vault.files.map(f => `<div class="layer-row" data-file-row="${esc(f.id)}">
       <strong>${esc(f.name)}</strong><small>${(f.data.length / 1024).toFixed(1)} KB stored</small>
       <button type="button" class="button secondary-button" data-file-dl="${esc(f.id)}">Download</button>
       <button type="button" class="button secondary-button" data-file-del="${esc(f.id)}">Delete</button>
-    </div>`).join('') || '<p class="muted">No files stored.</p>';
-    host.querySelectorAll('[data-file-dl]').forEach(btn => btn.addEventListener('click', () => {
-      const f = vault.files.find(x => x.id === btn.dataset.fileDl);
-      if (!f) return;
-      const link = links.link(new Blob([b64decode(f.data)], { type: f.type || 'application/octet-stream' }), f.name);
+    </div>`).join('') || '<p class="muted">No files stored.</p>');
+  $('[data-file-list]').addEventListener('click', async event => {
+    const { fileDl, fileDel } = event.target.closest('button')?.dataset || {};
+    const file = vault?.files.find(f => f.id === (fileDl || fileDel));
+    if (!file) return;
+    if (fileDl) {
+      const link = links.link(new Blob([fromBase64(file.data)], { type: file.type || 'application/octet-stream' }), file.name);
+      // Your Files would keep a readable copy.
+      link.dataset.noLibrary = '';
       document.body.append(link); link.click(); link.remove();
-    }));
-    host.querySelectorAll('[data-file-del]').forEach(btn => btn.addEventListener('click', async () => {
-      pushHistory();
-      vault.files = vault.files.filter(x => x.id !== btn.dataset.fileDel);
-      renderFiles();
-      syncSummary();
-      await persistAndSay('File removed from vault.');
-    }));
-  };
+      return;
+    }
+    change({ ...vault, files: vault.files.filter(f => f !== file) });
+    renderFiles();
+    syncSummary();
+    await persistAndSay('File removed from vault.');
+  });
   onFiles($('[data-add-file]'), async ([file]) => {
     if (!vault) return;
     if (file.size > 2 * 1024 * 1024) { say('File is over 2 MB. The vault only holds small files.'); return; }
-    pushHistory();
-    const data = b64encode(await file.arrayBuffer());
-    const added = { id: uid(), name: file.name, type: file.type || 'application/octet-stream', data };
-    vault.files.push(added);
-    const stored = await persist();
-    const why = notStored;
-    if (!vault) return;
-    // Keep a file that does not fit out of the vault, or nothing entered after it could be stored either.
-    if (!stored) { vault.files = vault.files.filter(f => f.id !== added.id); undoStack.pop(); }
+    const own = keys, bytes = await file.arrayBuffer().catch(() => null);
+    if (keys !== own) return;
+    if (!bytes) { say(`${file.name} could not be read. Choose it again.`); return; }
+    const added = { id: uid(), name: file.name, type: file.type || 'application/octet-stream', data: toBase64(new Uint8Array(bytes)) };
+    change({ ...vault, files: [...vault.files, added] });
     renderFiles();
     syncSummary();
-    if (stored) say('Stored ' + file.name + ' in the vault.');
-    else await persistAndSay(`${file.name} was not added. ${why}`);
+    const why = await persistAndSay('Stored ' + file.name + ' in the vault.');
+    if (!why || keys !== own) return;
+    // Keep a file that does not fit out of the vault, or nothing entered after it could be stored either.
+    vault = { ...vault, files: vault.files.filter(f => f.id !== added.id) };
+    undoStack = undoStack.filter(step => step.from.files.includes(added) === step.to.files.includes(added));
+    renderFiles();
+    syncSummary();
+    await persistAndSay(`${file.name} was not added. ${why}`);
   });
-  // Version 1.1.0 made RSA keys in browsers whose Web Crypto had no Ed25519.
+
+  // ---- Keys
+  // New keys are Ed25519 in every browser. Vaults can also hold RSA keys, which older versions were meant to make.
   const rsa = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
   const signWith = async (entry, message) => {
-    if (entry.type === 'Ed25519') return ed25519Sign(b64decode(entry.privateKey), message);
+    if (entry.type === 'Ed25519') return ed25519Sign(fromBase64(entry.privateKey), message);
     const subtle = requireWebCrypto();
-    return subtle.sign(rsa.name, await subtle.importKey('pkcs8', b64decode(entry.privateKey), rsa, false, ['sign']), new TextEncoder().encode(message));
+    return new Uint8Array(await subtle.sign(rsa.name, await subtle.importKey('pkcs8', fromBase64(entry.privateKey), rsa, false, ['sign']), new TextEncoder().encode(message)));
   };
   const verifyWith = async (entry, signature, message) => {
-    if (entry.type === 'Ed25519') return ed25519Verify(b64decode(entry.publicKey), signature, message);
+    if (entry.type === 'Ed25519') return ed25519Verify(fromBase64(entry.publicKey), signature, message);
     const subtle = requireWebCrypto();
-    return subtle.verify(rsa.name, await subtle.importKey('spki', b64decode(entry.publicKey), rsa, false, ['verify']), signature, new TextEncoder().encode(message));
+    return subtle.verify(rsa.name, await subtle.importKey('spki', fromBase64(entry.publicKey), rsa, false, ['verify']), signature, new TextEncoder().encode(message));
   };
+  const madeAt = entry => { const date = new Date(entry.createdAt); return Number.isFinite(+date) ? localDateTime(date).replace('T', ' ') : entry.createdAt; };
+  // With the time when another key has the same name.
+  const keyName = entry => vault.keys.some(other => other !== entry && other.name === entry.name) ? `${entry.name} of ${madeAt(entry)}` : entry.name;
+  function renderKeys() {
+    fill($('[data-key-list]'), vault.keys.map(k => `<div class="layer-row" data-key-row="${esc(k.id)}">
+      <strong>${esc(k.name)}</strong><small>${esc(k.type)} · ${esc(madeAt(k))}</small>
+      <button type="button" class="button secondary-button" data-key-pub="${esc(k.id)}">Copy public key</button>
+      <button type="button" class="button secondary-button" data-key-del="${esc(k.id)}">Delete</button>
+    </div>`).join('') || '<p class="muted">No keys yet.</p>');
+    const chooser = $('[data-sign-key]'), chosen = chooser.value;
+    fill(chooser, vault.keys.map(k => `<option value="${esc(k.id)}">${esc(k.name)} · ${esc(k.type)} · ${esc(madeAt(k))}</option>`).join('') || '<option value="">No keys yet</option>');
+    chooser.value = (vault.keys.find(k => k.id === chosen) || vault.keys.at(-1))?.id || '';
+  }
   $('[data-gen-key]').addEventListener('click', async () => {
     if (!vault) return;
-    const name = $('[data-key-name]').value.trim() || 'Signing key';
+    const own = keys, name = $('[data-key-name]').value.trim() || 'Signing key';
     try {
       const { publicKey, privateKey } = await ed25519Keys();
-      if (!vault) return;
-      pushHistory();
-      vault.keys.push({ id: uid(), name, type: 'Ed25519', publicKey: b64encode(publicKey), privateKey: b64encode(privateKey), createdAt: new Date().toISOString() });
+      if (keys !== own) return;
+      const made = { id: uid(), name, type: 'Ed25519', publicKey: toBase64(publicKey), privateKey: toBase64(privateKey), createdAt: new Date().toISOString() };
+      change({ ...vault, keys: [...vault.keys, made] });
       renderKeys();
+      $('[data-sign-key]').value = made.id;
       syncSummary();
       await persistAndSay('Generated Ed25519 key: ' + name + '. The private key stays inside the encrypted vault.');
     } catch { say('Key generation failed in this browser.'); }
   });
-  const renderKeys = () => {
-    if (!vault) return;
-    $('[data-key-list]').innerHTML = vault.keys.map(k => `<div class="layer-row" data-key-row="${esc(k.id)}">
-      <strong>${esc(k.name)}</strong><small>${esc(k.type)} · ${esc(k.createdAt)}</small>
-      <button type="button" class="button secondary-button" data-key-pub="${esc(k.id)}">Copy public key</button>
-      <button type="button" class="button secondary-button" data-key-del="${esc(k.id)}">Delete</button>
-    </div>`).join('') || '<p class="muted">No keys yet.</p>';
-    host.querySelectorAll('[data-key-pub]').forEach(btn => btn.addEventListener('click', async () => {
-      const k = vault.keys.find(x => x.id === btn.dataset.keyPub);
-      if (k) await copyAndSay(k.publicKey, say, 'Public key copied.');
-    }));
-    host.querySelectorAll('[data-key-del]').forEach(btn => btn.addEventListener('click', async () => {
-      pushHistory();
-      vault.keys = vault.keys.filter(x => x.id !== btn.dataset.keyDel);
-      renderKeys();
-      syncSummary();
-      await persistAndSay('Key deleted.');
-    }));
-  };
+  $('[data-key-list]').addEventListener('click', async event => {
+    const { keyPub, keyDel } = event.target.closest('button')?.dataset || {};
+    const entry = vault?.keys.find(k => k.id === (keyPub || keyDel));
+    if (!entry) return;
+    if (keyPub) { await copyAndSay(entry.publicKey, say, 'Public key copied.'); return; }
+    change({ ...vault, keys: vault.keys.filter(k => k !== entry) });
+    renderKeys();
+    syncSummary();
+    await persistAndSay('Key deleted.');
+  });
   $('[data-sign]').addEventListener('click', async () => {
-    const keyEntry = vault?.keys[vault.keys.length - 1];
+    const own = keys, keyEntry = vault?.keys.find(k => k.id === $('[data-sign-key]').value);
     const message = $('[data-sign-message]').value;
     if (!keyEntry) { say('Generate a key first.'); return; }
     if (!message) { say('Type a message to sign.'); return; }
     try {
-      $('[data-sign-out]').value = b64encode(await signWith(keyEntry, message));
-      say('Signed with ' + keyEntry.name + ' (' + keyEntry.type + ').');
-    } catch (error) { say(error.message === needsSecurePage ? 'RSA keys: ' + needsSecurePage : 'Signing failed.'); }
+      const signature = toBase64(await signWith(keyEntry, message));
+      if (keys !== own) return;
+      $('[data-sign-out]').value = signature;
+      say('Signed with ' + keyName(keyEntry) + ' (' + keyEntry.type + ').');
+    } catch (error) { if (keys === own) say(error.message === needsSecurePage ? 'RSA keys: ' + needsSecurePage : 'Signing failed.'); }
   });
+  // An old signature or answer does not belong to a new message.
+  for (const field of ['[data-sign-message]', '[data-sign-key]']) $(field).addEventListener('input', () => { $('[data-sign-out]').value = ''; });
+  for (const field of ['[data-verify-message]', '[data-verify-sig]']) $(field).addEventListener('input', () => { $('[data-verify-out]').textContent = TRIES_ALL; });
   $('[data-verify]').addEventListener('click', async () => {
-    const keyEntry = vault?.keys[vault.keys.length - 1];
-    const message = $('[data-verify-message]').value;
-    const sigB64 = $('[data-verify-sig]').value.trim();
-    const out = $('[data-verify-out]');
-    if (!keyEntry) { out.textContent = 'Generate a key first.'; return; }
-    try {
-      const valid = await verifyWith(keyEntry, b64decode(sigB64), message);
-      out.textContent = valid ? 'Signature VALID for ' + keyEntry.name + '.' : 'Signature does not match.';
-    } catch (error) { out.textContent = error.message === needsSecurePage ? 'RSA keys: ' + needsSecurePage : 'Verification error (bad signature encoding?).'; }
+    const own = keys, out = $('[data-verify-out]'), message = $('[data-verify-message]').value;
+    if (!vault?.keys.length) { out.textContent = 'Generate a key first.'; return; }
+    let signature, missing = false;
+    try { signature = fromBase64($('[data-verify-sig]').value); } catch { out.textContent = 'The signature is not Base64 text.'; return; }
+    if (!signature.length) { out.textContent = 'Paste a signature first.'; return; }
+    for (const entry of [...vault.keys].reverse()) {
+      const valid = await verifyWith(entry, signature, message).catch(error => { missing ||= error.message === needsSecurePage; return false; });
+      if (keys !== own) return;
+      if (valid) { out.textContent = 'Signature VALID for ' + keyName(entry) + '.'; return; }
+    }
+    out.textContent = 'Signature does not match any key in this vault.' + (missing ? ' RSA keys were not tried: ' + needsSecurePage : '');
   });
-
 
   // dialogs
-  const createDialog = makeDialog($('[data-create-backdrop]'), { closer: '[data-create-cancel]', first: '[data-new-label]' });
+  // Typed passwords do not stay in a closed dialog.
+  const emptyOnClose = selector => ({ onClose: () => $$(`${selector} input:not([type=checkbox])`).forEach(field => { field.value = ''; }) });
+  const createDialog = makeDialog($('[data-create-backdrop]'), { closer: '[data-create-cancel]', first: '[data-new-label]', ...emptyOnClose('[data-create-backdrop]') });
   const openCreate = () => { if (hasVault()) { say('A vault already exists. Unlock it, or import a backup over it on the lock screen.'); return; } say(''); createDialog.open(); };
-  const closeCreate = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreate);
-  $('[data-create]').addEventListener('click', async () => {
-    const password = $('[data-new-master]').value;
-    const confirm = $('[data-confirm-master]').value;
+  slowly('[data-create]', async () => {
+    const label = $('[data-new-label]').value.trim(), password = $('[data-new-master]').value;
     if (password.length < 8) { say('Master password needs at least 8 characters.'); return; }
-    if (password !== confirm) { say('Passwords do not match.'); return; }
-    if (hasVault()) { say('A vault already exists. Unlock it, or import a backup over it below.'); return; }
-    vault = { label: $('[data-new-label]').value.trim(), entries: [], files: [], keys: [] };
-    master = password;
-    if (!await persist()) { vault = null; master = null; unsaved = null; say('The vault was not created. ' + notStored); return; }
-    $('[data-new-master]').value = '';
-    $('[data-confirm-master]').value = '';
-    closeCreate();
-    openVault(vault, password);
-    showVaultState();
+    if (password !== $('[data-confirm-master]').value) { say('Passwords do not match.'); return; }
+    const made = await sealer(password);
+    if (closed || !createDialog.isOpen) return;
+    if (hasVault()) { say('A vault already exists. Unlock it, or import a backup over it on the lock screen.'); return; }
+    const current = { label, entries: [], files: [], keys: [], seen: {} }, sealed = { ...made.seal(JSON.stringify(current)), line: uid() };
+    if (!changeStored(STORED, null, now => now ? undefined : sealed)) { say('The vault was not created. ' + saveProblem()); return; }
+    openVault({ sealed, current, made, ring: new Map([[made.salt, made]]), password });
   });
-  const changeDialog = makeDialog($('[data-change-backdrop]'), { closer: '[data-change-cancel]', first: '[data-change-new]' });
+  const changeDialog = makeDialog($('[data-change-backdrop]'), { closer: '[data-change-cancel]', first: '[data-change-new]', ...emptyOnClose('[data-change-backdrop]') });
   const openChange = () => { if (!vault) { say('Unlock the vault first.'); return; } say(''); changeDialog.open(); };
-  const closeChange = changeDialog.close;
   $('[data-change-pw-open]').addEventListener('click', openChange);
-  $('[data-change-go]').addEventListener('click', async () => {
+  slowly('[data-change-go]', async () => {
     if (!vault) { say('Unlock the vault first.'); return; }
-    const password = $('[data-change-new]').value;
-    const confirm = $('[data-change-confirm]').value;
+    const own = keys, password = $('[data-change-new]').value;
     if (password.length < 8) { say('New master password needs at least 8 characters.'); return; }
-    if (password !== confirm) { say('Passwords do not match.'); return; }
-    const previous = master, kept = unsaved;
+    if (password !== $('[data-change-confirm]').value) { say('Passwords do not match.'); return; }
+    const made = await sealer(password);
+    if (keys !== own) return;
+    // Everything up to now, also from other tabs, goes into the vault with the new password.
+    const result = store();
+    let problem = typeof result === 'string' ? result : await result;
+    if (keys !== own || !changeDialog.isOpen) return;
+    keys.set(made.salt, made);
+    problem ||= write(made);
+    if (problem) { keys.delete(made.salt); say('The master password was not changed. ' + problem); return; }
+    key = made;
     master = password;
-    if (!await persist()) { if (vault) master = previous; unsaved = kept; say('The master password was not changed. ' + notStored); return; }
-    $('[data-change-new]').value = '';
-    $('[data-change-confirm]').value = '';
-    closeChange();
+    changeDialog.close();
     say('Master password changed. The vault was re-encrypted; earlier backups still use the old password.');
   });
+  const importDialog = makeDialog($('[data-import-backdrop]'), { closer: '[data-import-cancel]', first: '[data-import-master]', onClose: () => { importing = null; $('[data-import-master]').value = ''; $('[data-import-keep]').checked = true; } });
 
   // menubar
   bindMenus($('[data-menubar]'), async act => {
     if (act === 'create') openCreate();
     else if (act === 'lock') doLock();
-    else if (act === 'backup') await doBackup();
+    else if (act === 'backup') doBackup();
     else if (act === 'import') $('[data-import-backup]').click();
     else if (act === 'undo') await undo();
     else if (act === 'redo') await redo();
     else if (act === 'add-entry') $('[data-add-entry]').click();
-    else if (act === 'del-entry') {
-      const target = vault?.entries.find(e => e.id === selectedEntryId);
-      if (!target) { say('Select an entry first.'); return; }
-      pushHistory();
-      vault.entries = vault.entries.filter(e => e.id !== target.id);
-      selectedEntryId = vault.entries[0]?.id || null;
-      renderEntries(); renderTotp(); syncSummary();
-      await persistAndSay('Entry deleted.');
-    }
+    else if (act === 'del-entry') { if (entryOf(selectedEntryId)) await deleteEntry(selectedEntryId); else say('Select an entry first.'); }
     else if (act === 'gen-run') runGenerator();
     else if (act === 'gen-copy') $('[data-gen-copy]').click();
     else if (act === 'change-pw') openChange();
     else if (act === 'shortcuts') say(shortcuts.text() + ' Text fields keep their own undo. Entry changes save into the encrypted vault as you edit.');
-    else if (act === 'about') say('Vault: one master password encrypts password entries, TOTP codes, stored files, and Ed25519/RSA signing keys in this browser profile. Auto-locks after 5 idle minutes.');
+    else if (act === 'about') say('Vault: one master password encrypts password entries, TOTP codes, stored files, and signing keys in this browser profile. Auto-locks after 5 idle minutes.');
   });
 
   // keyboard
@@ -696,9 +965,15 @@ export function mountVaultSuite(host) {
   syncSummary();
   showVaultState();
   return () => {
+    typed.close();
+    storeNow();
+    document.removeEventListener('visibilitychange', onHidden);
+    removeEventListener('pagehide', storeNow);
+    closed = true;
+    closeVault();
+    endWatch();
+    endWatchEarlier();
     shortcuts.dispose();
     links.clear();
-    clearTimeout(lockTimer); clearInterval(totpTimer); host.removeEventListener('pointerdown', bumpActivity); host.removeEventListener('keydown', bumpActivity); vault = null; master = null;
   };
 }
-

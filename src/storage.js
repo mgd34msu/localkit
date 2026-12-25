@@ -1,5 +1,5 @@
 import { toBase64, fromBase64 } from './tools/schema.js';
-import { aesDecrypt, aesEncrypt, pbkdf2 } from './shared/crypto.js';
+import { aesDecrypt, aesEncrypt, DecryptError, pbkdf2 } from './shared/crypto.js';
 import { usablePart } from './shared/stored.js';
 
 // ---- Profiles and settings (localStorage)
@@ -117,10 +117,14 @@ const knownSteps = new Map(); // key -> [{ from, to, other, time }] of this tab 
 const settling = new Map(); // key -> timer
 const watchers = new Map(); // key -> set of listeners
 const textOf = key => { try { return localStorage.getItem(prefix + key); } catch { return null; } };
+// The text that was stored last is mostly the one that is changed next, and a Vault with files is long.
+let marked = { text: null, mark: '' };
 function markOf(text) {
+  if (text === marked.text) return marked.mark;
   let a = 0x811c9dc5, b = 5381;
   for (let i = 0; i < text?.length; i++) { a = Math.imul(a ^ text.charCodeAt(i), 0x01000193); b = Math.imul(b, 33) + text.charCodeAt(i) | 0; }
-  return text === null ? '' : `${text.length}.${a >>> 0}.${b >>> 0}`;
+  marked = { text, mark: text === null ? '' : `${text.length}.${a >>> 0}.${b >>> 0}` };
+  return marked.mark;
 }
 const addRecent = (map, key, entry) => map.set(key, [...(map.get(key) || []).filter(({ time }) => time > Date.now() - MOMENT), { ...entry, time: Date.now() }]);
 const tellWatchers = key => { for (const listener of [...watchers.get(key) || []]) listener(); };
@@ -355,4 +359,23 @@ export async function decryptText(payload, passphrase) {
   if (payload?.app !== 'localkit-backup') throw new Error('Not an encrypted LocalKit backup.');
   const key = await backupKey(passphrase, fromBase64(payload.salt));
   return new TextDecoder().decode(await aesDecrypt('AES-GCM', key, fromBase64(payload.iv), fromBase64(payload.data)));
+}
+// The same form for a page that stores often and must finish while it closes. The slow step from the passphrase to the key
+// runs once, here. After that seal(text) and open(payload) work at once, also over plain HTTP. `salt` is the salt of a
+// payload to open; without it the key is a new one.
+export async function sealer(passphrase, salt = toBase64(crypto.getRandomValues(new Uint8Array(16)))) {
+  const [key, { gcm }] = await Promise.all([backupKey(passphrase, fromBase64(salt)), import('@noble/ciphers/aes.js')]);
+  const newIv = () => crypto.getRandomValues(new Uint8Array(12));
+  const payload = (iv, data) => ({ app: 'localkit-backup', v: 1, salt, iv: toBase64(iv), data: toBase64(data) });
+  return {
+    salt,
+    seal(text, iv = newIv()) { return payload(iv, gcm(key, iv).encrypt(new TextEncoder().encode(text))); },
+    // For a long text: the browser encrypts it, where it can, while the page goes on.
+    async sealAside(text, iv = newIv()) { return payload(iv, await aesEncrypt('AES-GCM', key, iv, text)); },
+    // Throws a DecryptError when the passphrase is wrong or the data was changed.
+    open(payload) {
+      const cipher = gcm(key, fromBase64(payload.iv)), data = fromBase64(payload.data);
+      try { return new TextDecoder().decode(cipher.decrypt(data)); } catch { throw new DecryptError('Wrong passphrase, or the data was changed.'); }
+    },
+  };
 }

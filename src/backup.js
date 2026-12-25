@@ -3,7 +3,7 @@
 // that field, and its own backups have no files.
 import { toBase64, fromBase64 } from './tools/schema.js';
 import { faultIn, usablePart } from './shared/stored.js';
-import { cachedFile, copyName, deleteFiles, fileInfo, isStorageFull, LIBRARY_LIMIT, listProfiles, localKitKeys, RECENT_LIMIT, rowsOf, splitKey, storedFiles } from './storage.js';
+import { cachedFile, copyName, currentProfile, deleteFiles, fileInfo, isStorageFull, LIBRARY_LIMIT, listProfiles, localKitKeys, RECENT_LIMIT, rowsOf, splitKey, storedFiles } from './storage.js';
 
 // More would need over a gigabyte of memory while an encrypted backup is read.
 export const BACKUP_FILES_LIMIT = 50 * 1024 ** 2;
@@ -95,6 +95,19 @@ function mergeRows(local, imported, limit) {
   return [...kept, ...added.slice(0, Math.max(0, limit - kept.length))].sort((a, b) => (b.time || 0) - (a.time || 0));
 }
 
+// Names what an import would replace and nobody could bring back without its password, such as 'the Vault and Secure Notes'.
+// '' when there is nothing.
+export function vaultsReplacedBy(backup) {
+  const names = [];
+  for (const [key, value] of Object.entries(isObject(backup) ? backup : {})) {
+    const { profile, name } = splitKey(key), here = localStorage.getItem(key);
+    if (!key.startsWith('localkit:') || !['vault-suite-blob', 'vault'].includes(name) || typeof value !== 'string') continue;
+    const old = parse(here ?? 'null');
+    if (old === null || here === value || (old?.data && old.data === parse(value)?.data)) continue;
+    names.push((name === 'vault' ? 'Secure Notes' : 'the Vault') + (profile === currentProfile() ? '' : ` in the profile “${profile}”`));
+  }
+  return names.join(' and ');
+}
 // Checks a whole backup first and then stores it. If anything cannot be stored, everything is put back and an
 // error is thrown. Returns { missing, projects, pictures, tooMany }: how many files and which Studio projects and
 // pictures were not in the backup, and how many files did not fit into the list of Your Files.
@@ -146,6 +159,13 @@ export async function restoreBackup(backup) {
       const merged = mergeRows(local, rows, RECENT_LIMIT);
       merged.forEach(row => row.saved && !copies.has(row.id) && files.has(copyName(row)) && names.add(copyName(row)));
       values.set(key, JSON.stringify(merged));
+    } else if (name === 'vault-suite-earlier') {
+      const local = rowsOf(name, profile), added = (content || []).filter(row => !local.some(other => other.sealed.data === row.sealed.data));
+      values.set(key, JSON.stringify([...local, ...added]));
+    } else if (name === 'vault-suite-blob') {
+      // A Vault that is open in another tab sees by a new `line` that its vault was replaced on purpose.
+      const old = parse(localStorage.getItem(key) ?? 'null');
+      values.set(key, !old || old.data === content?.data ? value : JSON.stringify({ ...content, line: crypto.getRandomValues(new Uint32Array(3)).join('-') }));
     } else values.set(key, value);
   }
   let blobs;

@@ -65,6 +65,7 @@ const SHAPES = {
   // A damaged vault is still handed on, so that its page can say so instead of offering a new one.
   vault: values,
   'vault-suite-blob': values,
+  'vault-suite-earlier': listOf(object({ time: number, sealed: values })),
   'document-studio-spec': values,
   'autosave-social': object({}, { state: object({ texts: listOf(values) }) }),
   'autosave-vector': object({}, { elements: listOf(object({ type: text, name: text })), board: values }),
@@ -84,7 +85,7 @@ const SHAPES = {
   'widget:days-until': object({}, { target: text, label: text }),
 };
 const sealed = object({ app: text, salt: text, iv: text, data: text });
-const IMPORTED = { vault: sealed, 'vault-suite-blob': sealed };
+const IMPORTED = { vault: sealed, 'vault-suite-blob': sealed, 'vault-suite-earlier': listOf(object({ time: number, sealed })) };
 // Further projects of a Studio have a number: 'autosave-social2'.
 const shapeOf = (key, shapes) => {
   const name = key.replace(/^(autosave-\D+)\d+$/, '$1');

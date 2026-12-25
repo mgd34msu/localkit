@@ -5,7 +5,7 @@ import './style.css';
 import { icon } from './icons.js';
 import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
 import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, rowsOf, setProfile, splitKey, storedFiles, encryptText, decryptText } from './storage.js';
-import { BACKUP_FILES_LIMIT, createBackup, restoreBackup } from './backup.js';
+import { BACKUP_FILES_LIMIT, createBackup, restoreBackup, vaultsReplacedBy } from './backup.js';
 import { discardAutosaves, finishAutosaves } from './autosave.js';
 import { packageFiles } from './tools/files.js';
 import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
@@ -3211,6 +3211,8 @@ async function importProfile(file) {
     try { backup = JSON.parse(await decryptText(backup, field.value)); }
     catch (error) { throw error.name === 'DecryptError' ? askAgain(`Wrong passphrase for ${file.name}. Check the backup passphrase, then import it again.`) : new Error(`${file.name} is damaged and cannot be read.`); }
   }
+  const replaced = vaultsReplacedBy(backup);
+  if (replaced && !confirm(`This backup replaces ${replaced} in this browser. What is there now is lost, unless you have a backup of it. Import the profile?`)) { toast('Nothing was imported.'); return; }
   await finishAutosaves();
   const result = await restoreBackup(backup), { missing, tooMany } = result;
   discardAutosaves();
