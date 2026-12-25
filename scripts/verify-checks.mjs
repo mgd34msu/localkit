@@ -2,14 +2,21 @@
 //
 //   npm run verify:checks                          every check
 //   npm run verify:checks -- text json-formatter   only these check files, tool ids or words from a check's name
+//   npm run verify:checks -- text-tools.mjs        only this check file
 //
 //   --jobs N                                       checks at the same time, default half of the processor cores, 2 to 8
+//   --part N/M                                     one of M parts, for several computers. All parts together have every check once.
+//   --slow N                                       a processor that seems N times slower, to find checks that depend on speed
+//   --list                                         only name the checks
 //
 // LOCALKIT_TEST_ORIGIN    server to test, default http://127.0.0.1:8318, may contain a user name and password
 // LOCALKIT_TEST_PASSWORD  the server's password, when it is not part of the address
 // LOCALKIT_TEST_CHROMIUM  browser to use, default Playwright's own or an installed Chromium or Chrome
 //
-// A check file exports a list. Each check gets its own time limit and fresh browser profiles:
+// Exit code 0: every check passed. 1: a check failed. 2: the run could not start.
+//
+// A check file exports a list. Each check gets fresh browser profiles. One that hangs ends after 180
+// seconds. A longer `timeout` in milliseconds is for checks that need several minutes on a busy computer:
 //
 //   import assert from 'node:assert/strict';
 //   export const checks = [
@@ -26,23 +33,32 @@
 //
 // open({ plainHttp: true }) shows the page as a phone on the local network sees it.
 // fixtures() returns a folder with sample images, PDFs, audio, video and archives.
-// A check that measures time gets alone: true. These run one by one after the others.
+// Checks also run on slow and busy computers. So wait for what the page shows, never for a time, and leave the limits of
+// waitFor and waitForFunction as they are. Put texts of many lines into a field with fillText() or paste() from
+// verification/browser.mjs. Where the cost of something matters, count steps or measure it with processorTime().
+// A check that still depends on time gets alone: true. These run one by one after the others.
 // For Studios, openStudio(context, id) in verification/studio.mjs has menus, exports and reloads. "npm run verify" also
 // uses the checks in studio-*.mjs that are marked with flow: true, one for each Studio.
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchBrowser, openSession } from './verification/browser.mjs';
-import { schedule, serveJobs } from './verification/schedule.mjs';
+import { hasEnded, launchBrowser, openSession } from './verification/browser.mjs';
+import { readPart, schedule, serveJobs, takePart } from './verification/schedule.mjs';
 import { browserPath, serverProblem, testServer } from './verification/target.mjs';
 
+const job = process.env.LOCALKIT_CHECKS_JOB && process.send ? JSON.parse(process.env.LOCALKIT_CHECKS_JOB) : null;
+let slow = job?.slow ?? 1;
 const folder = fileURLToPath(new URL('./verification/checks/', import.meta.url));
 const loadChecks = async (file) =>
-  (await import(join(folder, file))).checks.map((check, index) => ({ file, index, area: file.slice(0, -4), ...check }));
+  (await import(join(folder, file))).checks.map((check, index) => ({ file, index, area: file.slice(0, -4), ...check, timeout: Math.max(check.timeout || 0, 180000) * slow }));
+
+// About how many times longer than others the checks of a file take, for an even split into parts
+const costs = { verifier: 8, media: 6, 'media-tools': 6, 'image-tools': 3, offline: 2, 'pdf-tools': 2, results: 2, 'image-formats-design': 2 };
+const cost = ({ area }) => costs[area] || (area.startsWith('studio-') ? 2 : 1);
 
 // The run starts this file again for every browser that works side by side.
-if (process.env.LOCALKIT_CHECKS_JOB && process.send) await serveJobs(checkRunner);
+if (job) await serveJobs(checkRunner);
 else
   try {
     await runChecks();
@@ -52,7 +68,7 @@ else
   }
 
 async function checkRunner() {
-  const { origin, samples } = JSON.parse(process.env.LOCALKIT_CHECKS_JOB);
+  const { origin, samples } = job;
   const launch = () => launchBrowser({ origin, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
   let browser = await launch();
   let made;
@@ -72,17 +88,17 @@ async function checkRunner() {
     })());
   async function run({ file, index }) {
     const check = (await loadChecks(file))[index];
+    if (!browser.isConnected()) browser = await launch();
     const sessions = [];
     const open = async (options) => {
-      const session = await openSession(browser, origin, options);
+      const session = await openSession(browser, origin, { slow, ...options });
       sessions.push(session);
       return session;
     };
     let timer;
     let failure = null;
-    const limit = check.timeout || 60000;
     const late = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`No result after ${limit / 1000} seconds`)), limit);
+      timer = setTimeout(() => reject(new Error(`No result after ${check.timeout / 1000} seconds. The check or the page hangs, or the computer is far too busy.`)), check.timeout);
     });
     try {
       await Promise.race([check.run({ open, fixtures, origin }), late]);
@@ -90,9 +106,11 @@ async function checkRunner() {
       failure = String(error?.message || error).slice(0, 600);
     }
     clearTimeout(timer);
+    // The next check starts a new browser.
+    if (failure && (await hasEnded(browser, failure))) return { failure, ended: true };
     const closed = await Promise.race([
       Promise.all(sessions.map((session) => session.close().catch(() => {}))).then(() => true),
-      new Promise((resolve) => setTimeout(resolve, 5000)),
+      new Promise((resolve) => setTimeout(resolve, 10000, false)),
     ]);
     if (!closed) {
       // A page stuck in an endless loop cannot be closed, so continue in a new browser.
@@ -104,57 +122,79 @@ async function checkRunner() {
   return { run, close: () => browser.close() };
 }
 
+function readArguments(words) {
+  const options = { jobs: Math.min(8, Math.max(2, Math.round(availableParallelism() / 2))), wanted: [] };
+  while (words.length) {
+    const word = words.shift();
+    if (word === '--list') options.list = true;
+    else if (word === '--part') options.part = readPart(words.shift());
+    else if (word === '--jobs' || word === '--slow') {
+      const value = Number(words.shift());
+      if (!Number.isInteger(value) || value < 1) throw new Error(word + ' needs a whole number from 1.');
+      if (word === '--slow') slow = value;
+      else options.jobs = value;
+    } else if (word.startsWith('--')) throw new Error(`Unknown option ${word}. There are --jobs N, --part N/M, --slow N and --list.`);
+    else options.wanted.push(word.toLowerCase());
+  }
+  return options;
+}
+
 async function runChecks() {
-  const words = process.argv.slice(2);
-  let copies = Math.min(8, Math.max(2, Math.round(availableParallelism() / 2)));
-  const at = words.indexOf('--jobs');
-  if (at >= 0) copies = Number(words.splice(at, 2)[1]);
-  if (!Number.isInteger(copies) || copies < 1) throw new Error('--jobs needs a whole number from 1.');
-  const wanted = words.map((word) => word.toLowerCase());
+  const { jobs, part, list, wanted } = readArguments(process.argv.slice(2));
   const all = [];
   for (const file of (await readdir(folder)).filter((name) => name.endsWith('.mjs')).sort()) all.push(...(await loadChecks(file)));
-  const matches = (check, word) => check.area === word || check.tool === word || check.name.toLowerCase().includes(word);
+  const matches = (check, word) => check.file === word || check.area === word || check.tool === word || check.name.toLowerCase().includes(word);
   const unknown = wanted.filter((word) => !all.some((check) => matches(check, word)));
   if (unknown.length) throw new Error('No check matches: ' + unknown.join(', '));
-  const queue = wanted.length ? all.filter((check) => wanted.some((word) => matches(check, word))) : all;
+  let queue = wanted.length ? all.filter((check) => wanted.some((word) => matches(check, word))) : all;
+  if (part) queue = takePart(queue, part, cost);
+  const name = ({ area, tool, name }) => `${area} / ${tool || ''} / ${name}`;
+  if (list) return console.log(queue.map(name).join('\n'));
+  if (!queue.length) return console.log(`Part ${part.part}/${part.parts} has no checks, because there are fewer checks than parts.`);
   const target = testServer();
   await browserPath();
   const problem = await serverProblem(target);
   if (problem) throw new Error(problem);
 
   const samples = await mkdtemp(join(tmpdir(), 'localkit-checks-'));
+  const checkOf = (job) => queue.find((check) => check.file === job.file && check.index === job.index);
   let failed = 0;
   let finished = 0;
-  const name = ({ area, tool, name }) => `${area} / ${tool || ''} / ${name}`;
+  const repeated = new Set();
   let run;
   let stopped = false;
   const start = (checks, copies) =>
     schedule({
       script: fileURLToPath(import.meta.url),
-      env: { ...process.env, LOCALKIT_CHECKS_JOB: JSON.stringify({ origin: target.origin, samples }) },
+      env: { ...process.env, LOCALKIT_CHECKS_JOB: JSON.stringify({ origin: target.origin, samples, slow }) },
       jobs: checks.map(({ file, index }) => ({ file, index })),
       copies,
       // The copy itself stops a check that takes too long. This is for one that also blocks the copy.
-      limit: ({ file, index }) => (queue.find((check) => check.file === file && check.index === index).timeout || 60000) + 20000,
+      limit: (job) => checkOf(job).timeout + 120000,
       lost: (job, failure) => ({ failure }),
-      onResult({ failure }, job) {
+      onResult({ failure, ended }, job) {
+        const check = checkOf(job);
+        if (ended && !repeated.has(check)) {
+          repeated.add(check);
+          console.log(`The browser ended during this check, so it is repeated: ${name(check)}`);
+          return 'again';
+        }
         finished++;
         if (!failure) return;
         failed++;
-        const check = queue.find((item) => item.file === job.file && item.index === job.index);
-        console.log(`FAIL ${name(check)}\n     ${failure}`);
+        console.log(`FAIL ${name(check)}\n     ${ended ? 'The browser ended during this check, twice. ' : ''}${failure}`);
       },
     });
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
     process.on(signal, () => {
       if (stopped) return;
       stopped = true;
-      const running = run.running().map((job) => name(queue.find((item) => item.file === job.file && item.index === job.index)));
+      const running = run.running().map((job) => name(checkOf(job)));
       console.log('Stopped. Still running: ' + (running.join('; ') || 'none'));
       run.stop();
     });
   try {
-    run = start(queue.filter((check) => !check.alone), copies);
+    run = start(queue.filter((check) => !check.alone), jobs);
     await run.done;
     if (!stopped) run = start(queue.filter((check) => check.alone), 1);
     await run.done;

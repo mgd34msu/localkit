@@ -45,7 +45,7 @@ async function drop(page, field, paths, taken = true) {
 }
 async function submit(page) {
   await page.locator('#tool-form #run').click();
-  await page.waitForFunction(() => !document.querySelector('#tool-form').hasAttribute('aria-busy') && document.querySelector('#result').firstElementChild && !document.querySelector('#result .result-empty'), null, { timeout: 40000 });
+  await page.waitForFunction(() => !document.querySelector('#tool-form').hasAttribute('aria-busy') && document.querySelector('#result').firstElementChild && !document.querySelector('#result .result-empty'));
   return page.locator('#result').evaluate((node) => ({
     content: node.textContent, error: node.querySelector('.error')?.textContent, text: node.querySelector('.text-output')?.textContent,
     stats: Object.fromEntries([...node.querySelectorAll('.stats div')].map((item) => [item.querySelector('dt').textContent, item.querySelector('dd').textContent])),

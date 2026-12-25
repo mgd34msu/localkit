@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 
 export const [red, blue, white, none] = [[255, 0, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255], [0, 0, 0, 0]];
-export const png = (name, ...drawing) => ({ name, mimeType: 'image/png', buffer: execFileSync('magick', [...drawing, 'png:-'], { timeout: 30000, maxBuffer: 1 << 26 }) });
+export const png = (name, ...drawing) => ({ name, mimeType: 'image/png', buffer: execFileSync('magick', [...drawing, 'png:-'], { timeout: 240000, maxBuffer: 1 << 26 }) });
 export const blocks = () => png('blocks.png', '-size', '400x300', 'xc:white', '-fill', '#ff0000', '-draw', 'rectangle 50,50 149,149', '-fill', '#0000ff', '-draw', 'rectangle 200,100 299,199');
 export const plain = (name, size, color) => png(name, '-size', size, 'xc:' + color);
 export const near = (actual, expected, room = 2, about = '') =>
@@ -57,7 +57,7 @@ export async function editor(open, file = blocks(), options = {}) {
         holder.replaceChildren();
         document.querySelector('[data-format]').value = 'image/png';
         document.querySelector('[data-export]').click();
-        for (let i = 0; i < 1500 && !holder.querySelector('a'); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+        for (let i = 0; i < 3000 && !holder.querySelector('a'); i++) await new Promise((resolve) => setTimeout(resolve, 20));
         const bitmap = await createImageBitmap(await (await fetch(holder.querySelector('a').href)).blob());
         const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
         ctx.drawImage(bitmap, 0, 0);
@@ -80,7 +80,7 @@ export async function editor(open, file = blocks(), options = {}) {
       await page.locator('[data-open]').setInputFiles(file);
       await page.waitForFunction(() => /^Loaded/.test(document.querySelector('.pixlr-editor > [role=status]')?.textContent), null, { timeout: 60000 });
     },
-    says: (pattern) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('.pixlr-editor > [role=status]')?.textContent || ''), pattern.source, { timeout: 8000 })
+    says: (pattern) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('.pixlr-editor > [role=status]')?.textContent || ''), pattern.source)
       .catch(async () => assert.fail(`The status line says "${await status()}" instead of ${pattern}`)),
     clean: () => assert.deepEqual(session.log.filter((line) => line.startsWith('pageerror')), []),
   };

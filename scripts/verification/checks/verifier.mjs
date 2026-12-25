@@ -320,7 +320,7 @@ const all = [
     tool: 'csv-studio',
     name: 'LK-703 a tool in an endless loop is named and the run goes on',
     async run({ origin }) {
-      const run = await verify(origin, ['csv-studio', 'json-formatter', '--timeout', '6'], {
+      const run = await verify(origin, ['csv-studio', 'json-formatter', '--timeout', '20'], {
         script: `document.addEventListener('click', (event) => {
           if (!event.target.closest?.('#run') || !location.hash.includes('csv-studio')) return;
           event.preventDefault();
@@ -328,7 +328,7 @@ const all = [
           setTimeout(() => { for (;;); }, 200);
         }, true);`,
       });
-      failed(run, 'csv-studio', /No answer after 6 seconds/);
+      failed(run, 'csv-studio', /No answer after 20 seconds/);
       assert.match(run.output, /FAIL csv-studio No answer/);
       passed(run, 'json-formatter');
       assert.equal(run.code, 1);

@@ -304,7 +304,7 @@ check('410', 'a file with 130,000 lines opens, can be edited, and is saved', asy
 check('410', 'a key press in a text of 5 MB costs the page little', async (page) => {
   page.setDefaultTimeout(60000);
   await openFile(page, 'big.log', '2026-01-05 12:00:00 INFO worker finished the job and stored the result in time\n'.repeat(62000));
-  const times = await editorOf(page).evaluate((node) => Array.from({ length: 5 }, () => {
+  const times = await editorOf(page).evaluate((node) => Array.from({ length: 20 }, () => {
     const start = performance.now();
     node.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
     return performance.now() - start;

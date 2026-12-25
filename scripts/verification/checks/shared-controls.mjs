@@ -74,7 +74,7 @@ const enter = async (page, tool) => {
   await page.evaluate(tool => { location.hash = '#/tool/' + tool; }, tool);
   await page.waitForSelector('#tool-widget [data-menu]');
 };
-const autosaved = (page, key) => page.waitForFunction(key => Object.keys(localStorage).some(name => name.includes(key)), key, { timeout: 15000 });
+const autosaved = (page, key) => page.waitForFunction(key => Object.keys(localStorage).some(name => name.includes(key)), key);
 async function makeVault(page) {
   await menu(page, 'File', 'create');
   await page.fill('[data-new-label]', 'Mine');
@@ -97,11 +97,18 @@ const slowFiles = () => {
     return read.call(this);
   };
 };
-const finishSlow = async page => { await page.evaluate(() => window.finishSlow()); await page.waitForTimeout(500); };
+const finishSlow = async page => { await page.evaluate(() => window.finishSlow()); await calm(page); };
+// Waits until the page has nothing to do any more, for what must not happen. On a slow computer this takes longer.
+const calm = async page => {
+  for (let i = 0; i < 5; i++) {
+    await page.waitForTimeout(100);
+    await page.evaluate(() => new Promise(done => requestIdleCallback(done)));
+  }
+};
 const named = async (path, name) => sourceFile(name, await readFile(path), 'image/png');
-const canvasIs = (page, width) => page.waitForFunction(width => document.querySelector('canvas[data-stage]').width === width, width, { timeout: 5000 });
+const canvasIs = (page, width) => page.waitForFunction(width => document.querySelector('canvas[data-stage]').width === width, width);
 const layerNames = page => page.locator('[data-layer-name]').evaluateAll(fields => fields.map(field => field.value));
-const says = (page, pattern) => page.waitForFunction(source => new RegExp(source).test(document.querySelector('#tool-widget [role=status]').textContent), pattern.source, { timeout: 8000 })
+const says = (page, pattern) => page.waitForFunction(source => new RegExp(source).test(document.querySelector('#tool-widget [role=status]').textContent), pattern.source)
   .catch(async () => assert.fail(`The status line says "${await status(page)}" instead of ${pattern}`));
 async function paint(page, whilePressed) {
   await page.click('[data-tool="brush"]');
@@ -276,7 +283,7 @@ export const checks = [
       const page = await session.openTool(tool);
       await page.evaluate(() => document.querySelector('#main').focus());
       await page.keyboard.press(key);
-      await page.waitForFunction(selector => document.querySelector(selector).getAttribute('aria-pressed') === 'true', control, { timeout: 3000 });
+      await page.waitForFunction(selector => document.querySelector(selector).getAttribute('aria-pressed') === 'true', control);
     },
   })),
   {
@@ -584,7 +591,7 @@ export const checks = [
       return green > red + 60 && green > blue + 60 ? 'green' : [red, green, blue].join();
     }), 'green'],
     ['image-editor', 'autosave-image', '[data-open]', 'chart.png', 'green.png', 'image/png', layerNames, ['chosen']],
-    ['pdf-suite', 'autosave-pdf', '[data-open]', 'sample.pdf', 'sample-form.pdf', 'application/pdf', page => page.locator('[data-page-grid] .page-card').count(), 1],
+    ['pdf-suite', 'autosave-pdf', '[data-open]', 'sample.pdf', 'sample-form.pdf', 'application/pdf', page => page.evaluate(() => `${document.querySelectorAll('[data-page-grid] .page-card').length} page, ${document.querySelector('#tool-widget [role=status]').textContent}`), '1 page, Loaded chosen.pdf — 1 pages.'],
   ].map(([tool, key, input, old, chosen, type, shown, expected]) => ({
     tool,
     name: `LK-135 a file from Your Files stays in ${tool} when the last session takes long to come back`,
@@ -599,12 +606,19 @@ export const checks = [
       await autosaved(page, key);
       await page.evaluate(() => {
         window.sent = 0;
+        window.reads = 0;
         const read = FileSystemFileHandle.prototype.getFile;
-        FileSystemFileHandle.prototype.getFile = async function (...args) { await new Promise(resolve => setTimeout(resolve, 1200)); return read.apply(this, args); };
+        FileSystemFileHandle.prototype.getFile = async function (...args) {
+          window.reads++;
+          await new Promise(resolve => setTimeout(resolve, 1200));
+          return read.apply(this, args).finally(() => { window.reads--; });
+        };
       });
       await openFromLibrary(page, tool);
-      for (let i = 0; i < 60 && !isDeepStrictEqual(await shown(page), expected); i++) await page.waitForTimeout(250);
-      await page.waitForTimeout(2500); // the old session must not replace it later either
+      for (let i = 0; i < 240 && !isDeepStrictEqual(await shown(page), expected); i++) await page.waitForTimeout(250);
+      // The old session must not replace it later either.
+      await page.waitForFunction(() => window.reads === 0);
+      await calm(page);
       assert.deepEqual(await shown(page), expected);
       assert.equal(await page.evaluate(() => window.sent), 1, 'times the file was handed over');
     },
@@ -628,7 +642,7 @@ export const checks = [
         const before = await stored();
         await field(name).fill(value);
         await field(name).blur();
-        for (let i = 0; await stored() === before; i++) { assert.ok(i < 100, `${name} is not stored`); await page.waitForTimeout(50); }
+        for (let i = 0; await stored() === before; i++) { assert.ok(i < 1200, `${name} is not stored`); await page.waitForTimeout(50); }
       };
       for (const [name, value] of Object.entries(values)) await change(name, value);
       for (let round = 0; round < 2; round++) {
@@ -827,7 +841,7 @@ export const checks = [
         const path = join(folder, name);
         const page = await session.openTool(tool);
         const until = async word => {
-          for (let i = 0; i < 40; i++) { if ((await shown(page)).includes(word)) return; await page.waitForTimeout(100); }
+          for (let i = 0; i < 600; i++) { if ((await shown(page)).includes(word)) return; await page.waitForTimeout(100); }
           assert.fail(`"${word}" does not appear`);
         };
         await writeFile(path, before);
@@ -885,7 +899,7 @@ export const checks = [
       await page.waitForFunction(() => window.sent === 1);
       await page.waitForTimeout(300);
       await choose(session, '#profile-import', path);
-      await page.waitForFunction(() => window.sent === 2, null, { timeout: 2000 });
+      await page.waitForFunction(() => window.sent === 2);
     },
   },
   {
@@ -914,7 +928,7 @@ export const checks = [
       const page = await session.openTool('text-suite');
       await page.locator('#tool-widget textarea').first().fill('text');
       await menu(page, 'File', 'copy');
-      await page.waitForFunction(() => /^Could not copy/.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 3000 });
+      await page.waitForFunction(() => /^Could not copy/.test(document.querySelector('#tool-widget [role=status]').textContent));
     },
   },
   {
@@ -927,24 +941,24 @@ export const checks = [
       await page.fill('[data-body]', 'Hello\nthere <b>');
       await page.click('[data-add]');
       await page.click('[data-copy]');
-      await page.waitForFunction(() => /Copied/.test(document.querySelector('#tool-widget').textContent), null, { timeout: 3000 });
+      await page.waitForFunction(() => /Copied/.test(document.querySelector('#tool-widget').textContent));
       assert.equal(await pasted(page), 'Hello\nthere <b>');
 
       page = await session.openTool('emoji-picker');
       await page.locator('.emoji-grid button').nth(2).click();
-      await page.waitForFunction(() => /^Copied/.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 3000 });
+      await page.waitForFunction(() => /^Copied/.test(document.querySelector('#tool-widget [role=status]').textContent));
       assert.equal(await pasted(page), '😂');
 
       page = await session.openTool('easing-editor');
       await page.click('[data-copy]');
-      await page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent === 'Copied.', null, { timeout: 3000 });
+      await page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent === 'Copied.');
       assert.match(await pasted(page), /cubic-bezier/);
 
       page = await session.openTool('social-suite');
       await page.locator('[data-social-tool="caption"]').click();
       await page.fill('[data-caption]', 'New & <b>shiny</b>');
       await page.locator('[data-copy-caption]').first().evaluate(node => node.click());
-      await page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent.startsWith('Caption copied'), null, { timeout: 3000 });
+      await page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent.startsWith('Caption copied'));
       assert.match(await pasted(page), /^New & <b>shiny<\/b>/);
     },
   },
@@ -953,7 +967,7 @@ export const checks = [
     name: 'LK-489 features that need localhost or HTTPS say so over plain HTTP',
     async run({ open }) {
       const session = await open({ plainHttp: true });
-      const says = async (page, sentence = 'This needs localhost or HTTPS.') => page.waitForFunction(text => document.querySelector('#tool-widget').textContent.includes(text), sentence, { timeout: 3000 });
+      const says = async (page, sentence = 'This needs localhost or HTTPS.') => page.waitForFunction(text => document.querySelector('#tool-widget').textContent.includes(text), sentence);
       let page = await session.openTool('clipboard-manager');
       await page.click('[data-capture]');
       await says(page);
@@ -980,7 +994,7 @@ export const checks = [
         const button = page.locator(`[data-action="${action}"]`).first();
         await button.waitFor({ state: 'attached' });
         await button.evaluate(node => node.click());
-        await page.waitForFunction(() => document.querySelector('#notice')?.textContent.includes('This needs localhost or HTTPS.'), null, { timeout: 3000 }).catch(() => assert.fail(`${action} does not name the reason`));
+        await page.waitForFunction(() => document.querySelector('#notice')?.textContent.includes('This needs localhost or HTTPS.')).catch(() => assert.fail(`${action} does not name the reason`));
       }
     },
   },
@@ -994,7 +1008,7 @@ export const checks = [
       for (const [file, size] of [['vector.svg', '120 × 50'], ['sample.tiff', '384 × 256'], ['sample.ico', '128 × 256'], ['chart.webp', '384 × 256']]) {
         await page.locator('[data-open]').setInputFiles(join(folder, file));
         const [width, height] = size.split(' × ');
-        await page.waitForFunction(([w, h]) => new RegExp(`${w}\\s*[×x]\\s*${h}`).test(document.querySelector('#tool-widget').innerText), [width, height], { timeout: 6000 }).catch(() => assert.fail(`${file}: ${size} does not appear`));
+        await page.waitForFunction(([w, h]) => new RegExp(`${w}\\s*[×x]\\s*${h}`).test(document.querySelector('#tool-widget').innerText), [width, height]).catch(() => assert.fail(`${file}: ${size} does not appear`));
       }
       const layers = await page.locator('[data-layer-name]').count();
       await page.locator('[data-add-image-file]').setInputFiles(join(folder, 'vector.svg'));
@@ -1016,7 +1030,7 @@ export const checks = [
       const page = await session.openTool('image-editor');
       for (const [file, name, size] of [['chart.jpg', 'IMG_0001.HEIC', 384], ['vector.svg', 'logo.png', 120], ['chart.png', 'scan.tif', 384], ['sample.ico', 'icon.png', 128], ['chart.webp', 'logo.svg', 384], ['vector.svg', 'drawing.jpg', 120], ['sample.tiff', 'scan.jpg', 384], ['chart.bmp', 'photo.heic', 384]]) {
         await page.locator('[data-open]').setInputFiles(sourceFile(name, await readFile(join(folder, file)), ''));
-        await page.waitForFunction(width => document.querySelector('canvas[data-stage]').width === width, size, { timeout: 5000 }).catch(async () => assert.fail(`${file} as ${name}: ${await status(page)}`));
+        await page.waitForFunction(width => document.querySelector('canvas[data-stage]').width === width, size).catch(async () => assert.fail(`${file} as ${name}: ${await status(page)}`));
       }
     },
   },
@@ -1094,8 +1108,8 @@ export const checks = [
         const picture = () => page.evaluate(() => document.querySelector('canvas[data-stage]').toDataURL());
         const mine = await picture();
         await finishSlow(page);
+        await says(page, /^slow\.png was not opened, because you changed the picture in the meantime\./);
         assert.ok(await picture() === mine, `${change}: the picture was replaced`);
-        assert.match(await status(page), /^slow\.png was not opened, because you changed the picture in the meantime\./);
         await page.locator('[data-open]').setInputFiles(await named(join(folder, 'green.png'), 'slow.png'));
         await says(page, /^Loaded/);
         assert.deepEqual(await layerNames(page), ['slow'], 'choosing it again opens it');
@@ -1123,8 +1137,8 @@ export const checks = [
       await page.locator('[data-open]').setInputFiles(join(folder, 'sample.ico'));
       await canvasIs(page, 128);
       await finishSlow(page);
+      await says(page, /^slow\.png was not added, because another picture was opened in the meantime\.$/);
       assert.deepEqual(await layerNames(page), ['sample']);
-      assert.match(await status(page), /^slow\.png was not added, because another picture was opened in the meantime\.$/);
     },
   },
   {
@@ -1341,18 +1355,18 @@ export const checks = [
       let page = await session.openTool('social-suite');
       const plain = await page.evaluate(() => document.querySelector('canvas[data-stage]').toDataURL());
       await page.locator('[data-subject]').setInputFiles(join(folder, 'vector.svg'));
-      await page.waitForFunction(before => document.querySelector('canvas[data-stage]').toDataURL() !== before, plain, { timeout: 5000 });
+      await page.waitForFunction(before => document.querySelector('canvas[data-stage]').toDataURL() !== before, plain);
       page = await session.openTool('colorblind-simulator');
       await page.locator('#tool-widget input[type=file]').setInputFiles(join(folder, 'sample.tiff'));
-      await page.waitForFunction(() => document.querySelector('[data-original]').width === 384, null, { timeout: 5000 });
+      await page.waitForFunction(() => document.querySelector('[data-original]').width === 384);
       page = await session.openTool('gif-editor');
       await page.locator('[data-add-frames]').setInputFiles([join(folder, 'sample.tiff'), join(folder, 'vector.svg')]);
-      await page.waitForFunction(() => document.querySelectorAll('.filmstrip canvas, .filmstrip img').length >= 2, null, { timeout: 5000 });
+      await page.waitForFunction(() => document.querySelectorAll('.filmstrip canvas, .filmstrip img').length >= 2);
       page = await session.openTool('pdf-suite');
       await page.locator('[data-open]').setInputFiles(join(folder, 'sample.pdf'));
       await page.waitForFunction(() => document.querySelector('canvas[data-preview]').width > 300);
       await page.locator('[data-stamp-file]').setInputFiles(join(folder, 'vector.svg'));
-      await page.waitForFunction(() => /stamp/i.test(document.querySelector('#tool-widget [role=status]').textContent) && !/could not/i.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 5000 });
+      await page.waitForFunction(() => /stamp/i.test(document.querySelector('#tool-widget [role=status]').textContent) && !/could not/i.test(document.querySelector('#tool-widget [role=status]').textContent));
     },
   },
   {
@@ -1378,7 +1392,7 @@ export const checks = [
         await page.locator('[data-logo-image]').setInputFiles(sourceFile(name, await readFile(join(folder, file)), name.endsWith('png') ? 'image/png' : name.endsWith('jpg') ? 'image/jpeg' : ''));
         await menu(page, 'Export', 'generate').catch(() => menu(page, 'File', 'generate'));
         const link = page.locator('#tool-widget a[download$=".pdf"]').first();
-        await link.waitFor({ state: 'attached', timeout: 15000 });
+        await link.waitFor({ state: 'attached' });
         const images = await link.evaluate(async node => new TextDecoder('latin1').decode(await (await fetch(node.href)).arrayBuffer()).split('/Subtype /Image').length - 1);
         assert.ok(images >= 1, `${file} as ${name}`);
       }
@@ -1483,13 +1497,13 @@ export const checks = [
         for (const action of exports.filter(Boolean)) {
           const before = await page.evaluate(() => window.made);
           await page.locator('#tool-widget ' + (action.startsWith('[') ? action : `[data-menu-action="${action}"]`)).first().evaluate(node => node.click());
-          await page.waitForFunction(count => window.made > count, before, { timeout: 20000 }).catch(() => assert.fail(`${tool} ${action} makes no file`));
+          await page.waitForFunction(count => window.made > count, before).catch(() => assert.fail(`${tool} ${action} makes no file`));
           await page.waitForFunction(() => { const link = document.querySelector('#tool-widget a[download][href^="blob:"]'); return !link || link.download.length > 3; });
         }
         await page.evaluate(() => { location.hash = '#/tool/yaml-to-toml'; });
-        await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'YAML to TOML', null, { timeout: 5000 }).catch(() => assert.fail(tool + ' cannot be left'));
+        await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'YAML to TOML').catch(() => assert.fail(tool + ' cannot be left'));
         assert.deepEqual(session.log.filter(line => line.startsWith('pageerror')), [], tool);
-        await page.waitForFunction(() => window.links.size === 0, null, { timeout: 5000 }).catch(() => assert.fail(tool + ' leaves links to its files behind'));
+        await page.waitForFunction(() => window.links.size === 0).catch(() => assert.fail(tool + ' leaves links to its files behind'));
         await session.close();
       }
     },

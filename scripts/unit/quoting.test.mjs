@@ -9,6 +9,7 @@ import { formatHostPort, readAddress, readCidr, readCron, readHostPort, readIPv4
 import { tools as developer } from '../../src/tools/developer.js';
 import { tools as homelab } from '../../src/tools/homelab.js';
 import { tools as textkit } from '../../src/tools/textkit.js';
+import { processorTime } from './processor-time.mjs';
 
 const awkward = ['', ' ', 'plain', 'a b', "it's", '"', '\\', '$HOME', '`id`', '$(id)', 'a&b;c|d', '(x)', '<y>', '*', '?', '[a]', '{a,b}', '~', '~/x', '#x', '!x', 'line1\nline2', 'é 😀', '-x', '=', '\t', "a'b\"c\\d$e"];
 const noBash = spawnSync('bash', ['-c', 'true']).status !== 0;
@@ -73,9 +74,9 @@ test('LK-252 docker is found after a prompt and after other words of the same co
   for (const text of ['docker ps', 'echo "docker run"', 'docker compose run web', 'docker']) assert.equal(readDockerRun(text, { loose: true }), null, text);
   for (const text of ['-d docker', '-d --name docker img docker run x', '-d img sh -c "docker run x"']) assert.equal(readDockerRun(text, { loose: true }).image, text.includes('img') ? 'img' : 'docker', text);
   assert.deepEqual(readDockerRun('docker run -l a=Host(x) -e B=(b) nginx').options.map(option => option.value), ['a=Host(x)', 'B=(b)']);
-  const start = Date.now();
+  const start = processorTime();
   for (const text of ['docker '.repeat(2e4), 'C:\\a'.repeat(3e4), '<a' + ' '.repeat(1e5), 'a{' + ','.repeat(1e5), 'x docker run '.repeat(5e3)]) try { readDockerRun(text, { loose: true }); readCommand(text, { globs: wildcards }); } catch (error) { assert.match(error.message, /needs a value/); }
-  assert.ok(Date.now() - start < 15000, 'long texts take too long');
+  assert.ok(processorTime() - start < 15000, 'long texts take too long');
 });
 test('LK-252 Windows paths keep their backslashes', () => {
   const read = text => readCommand(text).words;

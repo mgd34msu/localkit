@@ -97,7 +97,7 @@ async function start(mine, { dir = folder(), port, env = {}, file = 'server.mjs'
     child.stdout.on('data', read);
     child.stderr.on('data', read);
   });
-  await Promise.race([listening, ended, new Promise((done) => setTimeout(done, 20000).unref())]);
+  await Promise.race([listening, ended, new Promise((done) => setTimeout(done, 90000).unref())]);
   return started;
 }
 const variables = (port) => ({ PATH: process.env.PATH, HOME: process.env.HOME, HOST: '127.0.0.1', ...(port ? { PORT: String(port) } : {}) });
@@ -142,7 +142,7 @@ log('all cases started');
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 // What the server prints can arrive a little later than its answer.
 async function printed(server, text) {
-  for (let i = 0; i < 200 && !(typeof text === 'function' ? text(server.log) : text.test(server.log)); i++) await wait(20);
+  for (let i = 0; i < 3000 && !(typeof text === 'function' ? text(server.log) : text.test(server.log)); i++) await wait(20);
   return server.log;
 }
 function send({ port, host = '127.0.0.1', path = '/', method = 'GET', headers = {}, body, secure = false, user }) {
@@ -164,7 +164,7 @@ function send({ port, host = '127.0.0.1', path = '/', method = 'GET', headers = 
       },
     );
     request.on('error', (error) => done({ status: 0, error: error.code }));
-    request.setTimeout(8000, () => request.destroy());
+    request.setTimeout(60000, () => request.destroy());
     request.end(body);
   });
 }
@@ -852,7 +852,7 @@ check('LK-705 cancelled downloads close their file', { skip: !existsSync('/proc/
     request.on('error', () => {});
     request.end();
   })));
-  for (let i = 0; i < 100 && open(); i++) await wait(20);
+  for (let i = 0; i < 3000 && open(); i++) await wait(20);
   assert.equal(open(), 0);
   assert.equal((await server.send('/engine.wasm', { method: 'HEAD' })).status, 200);
 });

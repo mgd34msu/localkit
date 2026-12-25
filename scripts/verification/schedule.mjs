@@ -3,6 +3,26 @@
 import { fork } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 
+// "2/6" in --part 2/6 means the second of six parts.
+export function readPart(value) {
+  const [part, parts] = (/^(\d{1,4})\/(\d{1,4})$/.exec(value ?? '') ?? []).slice(1).map(Number);
+  if (!(part >= 1 && part <= parts)) throw new Error('--part needs the number of the part and how many there are, such as 2/6.');
+  return { part, parts };
+}
+
+// The jobs of one part, in their old order. Every computer works this out for itself from the complete list, so all parts
+// together have each job once. The next job always goes to the part with the least to do, those with a high `cost` first.
+export function takePart(jobs, { part, parts }, cost = () => 1) {
+  const total = Array(parts).fill(0);
+  const own = new Set();
+  for (const [index, time] of jobs.map((job, index) => [index, cost(job)]).sort((a, b) => b[1] - a[1] || a[0] - b[0])) {
+    const next = total.indexOf(Math.min(...total));
+    total[next] += time;
+    if (next === part - 1) own.add(index);
+  }
+  return jobs.filter((_, index) => own.has(index));
+}
+
 // The other side: call this in the copy. `setup` returns { run(job), close() }.
 export async function serveJobs(setup) {
   let run, close, closing;
@@ -51,7 +71,8 @@ async function memoryOf(pid) {
 }
 
 // Every copy gets `last` at the end, when it is given. `limit(job)` is in milliseconds. `lost(job, reason)` makes the result of a job without an answer.
-export function schedule({ script, args, env, jobs, copies, limit, lost, onResult, startLimit = 60000, last, memoryLimit = 4 * 2 ** 30 }) {
+// `onResult` returns 'again' to give a job back that shall run once more.
+export function schedule({ script, args, env, jobs, copies, limit, lost, onResult, startLimit = 120000, last, memoryLimit = 4 * 2 ** 30 }) {
   const queue = [...jobs];
   const active = new Map();
   const children = new Set();
@@ -107,7 +128,7 @@ export function schedule({ script, args, env, jobs, copies, limit, lost, onResul
               : ended
                 ? `Its process stopped (${ended}).`
                 : `No answer after ${time / 1000} seconds.`;
-          await onResult(result ?? lost(job, reason), job);
+          if ((await onResult(result ?? lost(job, reason), job)) === 'again') queue.unshift(job);
           if (!result) break;
           if (!queue.length && last !== undefined) {
             child.send(last);

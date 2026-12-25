@@ -217,7 +217,7 @@ export const checks = [
       await app.exported();
       assert.equal(await link(page), 1, name);
       await step();
-      await page.waitForFunction(() => !document.querySelector('[data-export-result] a, [data-export-link] a'), null, { timeout: 8000 }).catch(() => assert.fail(`${name}: the download is still offered`));
+      await page.waitForFunction(() => !document.querySelector('[data-export-result] a, [data-export-link] a')).catch(() => assert.fail(`${name}: the download is still offered`));
       await app.settle();
     }
     // Looking at other pages changes nothing.

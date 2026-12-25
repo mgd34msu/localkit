@@ -9,6 +9,7 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { beginning, expandTabs, nameCharacters, pdfText, signs, splitLines, subsets } from '../../src/shared/pdf-text.js';
 import { jpegOrientation, pictureKind, pngState } from '../../src/shared/pdf-image.js';
 import { readWordLists, wordMarker, writeWordLabels } from '../../src/shared/word-lists.js';
+import { processorTime } from './processor-time.mjs';
 
 const packages = new URL('../../node_modules/', import.meta.url);
 const load = (face, subset) => readFile(new URL(subset === 'liberation'
@@ -203,18 +204,18 @@ test('LK-106: text joined by no-break spaces stays on one line, and is broken at
 test('LK-449: 200,000 characters joined by no-break spaces are wrapped quickly', async () => {
   const source = 'telecommunications infrastructure '.repeat(6000).trim().replaceAll(' ', '\u00a0');
   const { type } = await start({ regular: [source] });
-  const started = performance.now(), lines = type.regular.wrap(source, 516, 11);
+  const started = processorTime(), lines = type.regular.wrap(source, 516, 11);
   type.regular.widestWord(source, 11, 2000, 500);
-  assert.ok(performance.now() - started < 4000);
+  assert.ok(processorTime() - started < 4000);
   assert.ok(lines.every((line) => line.split(/\s/).every((word) => /^(telecommunications|infrastructure)$/.test(word))));
 });
 
 test('LK-449: 200,000 characters without spaces are wrapped quickly and completely', async () => {
   const source = Buffer.alloc(150000, 'LocalKit!?').toString('base64');
   const { type } = await start({ regular: [source] });
-  const started = performance.now();
+  const started = processorTime();
   const lines = type.regular.wrap(source, 516, 11);
-  assert.ok(performance.now() - started < 4000);
+  assert.ok(processorTime() - started < 4000);
   assert.equal(lines.join(''), source);
   for (const line of lines) assert.ok(type.regular.width(line, 11) <= 516.01);
 });

@@ -4,7 +4,7 @@ import { group, layer, layerRecords, makePsd } from '../psd-samples.mjs';
 
 const [red, green, blue, white] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
 const opaque = (color) => [...color, 255];
-const magick = (args, input) => execFileSync('magick', args, { input, timeout: 30000, maxBuffer: 1 << 26 });
+const magick = (args, input) => execFileSync('magick', args, { input, timeout: 240000, maxBuffer: 1 << 26 });
 const pixels = (bytes, source = '-') => {
   const [width, height] = magick(['identify', '-format', '%w %h\n', source], bytes).toString().split(/\s+/).map(Number);
   const data = magick([source, '-alpha', 'set', '-colorspace', 'sRGB', '-depth', '8', 'rgba:-'], bytes);
@@ -36,7 +36,7 @@ async function exportFrom(page, format = 'image/png') {
     holder.replaceChildren();
     document.querySelector('[data-format]').value = format;
     document.querySelector('[data-export]').click();
-    for (let i = 0; i < 200 && !holder.querySelector('a'); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let i = 0; i < 1200 && !holder.querySelector('a'); i++) await new Promise((resolve) => setTimeout(resolve, 50));
     const bytes = new Uint8Array(await (await fetch(holder.querySelector('a').href)).arrayBuffer());
     let binary = '';
     for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));

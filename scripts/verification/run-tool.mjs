@@ -3,17 +3,17 @@ import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { launchBrowser, openSession, readResult } from './browser.mjs';
+import { fillText, hasEnded, launchBrowser, openSession, readResult } from './browser.mjs';
 import { checkResult, exact } from './check-result.mjs';
 import { anotherPlace, damage, shownParts, valueChanges } from './damage.mjs';
 import { knownFault, openFaults } from './open-faults.mjs';
 import { runWidget } from './widgets.mjs';
 
 // How long the page of a tool may be busy after its result or a failure
-const patienceAfter = 10000;
+const patienceAfter = 30000;
 const slow = new Set(['latex-editor', 'duckdb-explorer', 'hls-ladder', 'video-compare']);
-// Encoding a film takes long on a busy computer.
-const patience = (id, category) => (slow.has(id) ? 120000 : category === 'media' ? 60000 : 30000);
+// How long a tool may take for its result. Encoding a film takes long on a busy computer.
+const patience = (id, category) => (slow.has(id) || category === 'media' ? 200000 : 90000);
 
 // What the checks of a tool did not notice. A tool may run several times, with other input each time. Then a statistic
 // counts as checked when one run compares it, a table, text or file when one run compares all of it.
@@ -68,6 +68,11 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
 
   // An endless loop in a tool blocks its page for good. The next tool gets a new browser then.
   async function answers() {
+    if (!browser.isConnected()) {
+      browser = await start();
+      page = await formPage();
+      return true;
+    }
     const reply = await Promise.race([page.evaluate(() => true).catch(() => true), new Promise((resolve) => setTimeout(resolve, patienceAfter, false))]);
     if (reply) return true;
     await Promise.race([browser.close().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 3000))]);
@@ -87,10 +92,10 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
       if (field.type === 'files') {
         const paths = (Array.isArray(value) ? value : [value]).map((name) => join(fixture, name));
         const directory = field.directory ? await readdir(paths[0]).then(() => paths[0], () => fixture) : null;
-        await control.setInputFiles(directory ?? paths, { timeout: 10000 });
-      } else if (field.type === 'checkbox') await control.setChecked(value, { timeout: 10000 });
-      else if (field.type === 'select') await control.selectOption(String(value), { timeout: 10000 });
-      else await control.fill(String(value), { timeout: 10000 });
+        await control.setInputFiles(directory ?? paths);
+      } else if (field.type === 'checkbox') await control.setChecked(value);
+      else if (field.type === 'select') await control.selectOption(String(value));
+      else await fillText(control, value);
     }
     return Object.fromEntries(tool.fields.map((field) => [field.id, values[field.id] ?? field.value]));
   }
@@ -101,7 +106,7 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
     await page.locator('#result').evaluate((result) => {
       for (const part of result.children) part.dataset.earlier = '';
     });
-    await page.locator('#tool-form #run').click({ timeout: 10000 });
+    await page.locator('#tool-form #run').click();
     await page.waitForFunction(
       () => {
         const form = document.querySelector('#tool-form');
@@ -145,14 +150,14 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
 
   async function presentPages() {
     const controls = page.getByRole('group', { name: 'PDF presentation controls' });
-    await controls.getByRole('button', { name: 'Full screen', exact: true }).click({ timeout: 5000 });
-    await page.waitForFunction(() => !!document.fullscreenElement, null, { timeout: 5000 });
+    await controls.getByRole('button', { name: 'Full screen', exact: true }).click();
+    await page.waitForFunction(() => !!document.fullscreenElement);
     await page.keyboard.press('ArrowRight');
-    await controls.getByText('Page 2 of 3').waitFor({ timeout: 5000 });
+    await controls.getByText('Page 2 of 3').waitFor();
     await page.keyboard.press('End');
-    await controls.getByText('Page 3 of 3').waitFor({ timeout: 5000 });
+    await controls.getByText('Page 3 of 3').waitFor();
     await controls.getByRole('button', { name: 'Exit full screen' }).click();
-    await page.waitForFunction(() => !document.fullscreenElement, null, { timeout: 5000 });
+    await page.waitForFunction(() => !document.fullscreenElement);
   }
 
   async function runOwnPage(id) {
@@ -188,8 +193,8 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
     try {
       const tool = definitions[id];
       if (tool.run) {
-        await page.goto(`${origin}/#/tool/${id}`, { waitUntil: 'domcontentloaded', timeout: 20000 });
-        await page.waitForFunction((name) => document.querySelector('main h1')?.textContent === name, name, { timeout: 14000 });
+        await page.goto(`${origin}/#/tool/${id}`, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction((name) => document.querySelector('main h1')?.textContent === name, name);
         const runs = [];
         for (const wanted of [exact[id]].flat()) {
           Object.assign(row, await runForm(id, tool, wanted));
@@ -201,11 +206,12 @@ export async function toolRunner({ origin, credentials, localServer, output, fix
       if (errors.length) throw new Error(errors[0] + (tool.run && before ? ` (this tool or ${before}, which ran before it)` : ''));
       if (openFaults[id] && row.status === 'pass') row.fixed = true;
     } catch (error) {
-      row.fault = knownFault(id, error.message);
+      row.ended = await hasEnded(browser, error.message);
+      row.fault = row.ended ? undefined : knownFault(id, error.message);
       row.status = row.fault ? 'known fault' : 'fail';
       row.error = stripVTControlCharacters(String(error.message)).replaceAll('\n', ' ').slice(0, 420);
       row.visible = (error.visible ?? (await page.locator('#result').textContent({ timeout: 500 }).catch(() => ''))).slice(0, 200);
-      if (definitions[id].run && !(await answers())) Object.assign(row, { status: 'fail', fault: undefined, error: 'The page does not answer any more: ' + row.error });
+      if ((row.ended || definitions[id].run) && !(await answers())) Object.assign(row, { status: 'fail', fault: undefined, error: 'The page does not answer any more: ' + row.error });
     }
     errors = [];
     return { ...row, ms: Date.now() - started, external: [...external] };

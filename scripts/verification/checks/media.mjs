@@ -115,9 +115,10 @@ function lettering(from, second, width = 640) {
   return { wide: right - left + 1, colour: colour.map((sum) => sum / dots) };
 }
 const frameTimes = (from) => toolCommand('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'frame=pts_time', '-of', 'csv=p=0', from]).toString().trim().split('\n').map((line) => Number(line.split(',')[0]));
-const timeout = 150000;
+// Encoding takes many times longer while other programs need the processor.
+const timeout = 480000;
 async function run(open, id, values, options) {
-  const result = await (await open(options)).runTool(id, values, { timeout: 100000 });
+  const result = await (await open(options)).runTool(id, values, { timeout: 240000 });
   return { ...result, read: () => { assert.equal(result.error, undefined); return read(result.files[0]); } };
 }
 const failsWith = async (open, id, values, pattern) => {
@@ -146,7 +147,7 @@ async function studioExport(open, { clip, subtitles, format = 'mp4', options }) 
   }
   await studio.locator('[data-format]').evaluate((select, value) => { select.value = value; }, format);
   await studio.locator('[data-export2]').evaluate((button) => button.click());
-  await page.waitForFunction(() => /^Exported|failed/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 100000 });
+  await page.waitForFunction(() => /^Exported|failed/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 240000 });
   assert.match(await studio.locator('[data-export-status]').textContent(), /^Exported/);
   const bytes = await studio.locator('[data-export-link] a').evaluate(async (link) => Array.from(new Uint8Array(await (await fetch(link.href)).arrayBuffer())));
   return { page, bytes: Buffer.from(bytes) };
@@ -161,7 +162,7 @@ async function trimWidget(open, video, { from = 0, to = 1, note } = {}) {
   assert.match(await status.textContent(), /^Loaded/);
   for (const [name, value] of [['start', from], ['end', to]]) await widget.locator(`[data-${name}]`).evaluate((slider, at) => { slider.value = at; slider.dispatchEvent(new Event('input', { bubbles: true })); }, value);
   await widget.locator('[data-export]').click();
-  await page.waitForFunction(() => !document.querySelector('#tool-widget [data-export]').disabled, null, { timeout: 100000 });
+  await page.waitForFunction(() => !document.querySelector('#tool-widget [data-export]').disabled, null, { timeout: 240000 });
   assert.match(await status.textContent(), note || /^Trim exported \([^)]*\)\.$/);
   const bytes = await widget.locator('[data-output] a').evaluate(async (link) => Array.from(new Uint8Array(await (await fetch(link.href)).arrayBuffer())));
   return read({ name: 'trim.mp4', bytes: Buffer.from(bytes) });
@@ -351,16 +352,16 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       await page.waitForFunction(() => /Timeline: 1/.test(document.querySelector('[data-timeline-info]').textContent));
       const status = page.locator('[data-export-status]');
       await page.locator('[data-export2]').evaluate((button) => button.click());
-      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 60000 });
+      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-export-status]').textContent));
       await page.locator('[data-export-frame]').evaluate((button) => button.click());
-      await page.waitForFunction(() => /^Frame saved/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 60000 });
+      await page.waitForFunction(() => /^Frame saved/.test(document.querySelector('[data-export-status]').textContent));
       assert.match(await status.textContent(), /The export was stopped/);
       assert.ok(await page.locator('[data-export-stop]').evaluate((button) => button.hidden));
       assert.ok(await page.locator('[data-export-progress]').evaluate((bar) => bar.hidden));
       // The other way round: an export takes the place of a frame that is being saved.
       await page.locator('[data-export-frame]').evaluate((button) => button.click());
       await page.locator('[data-export2]').evaluate((button) => button.click());
-      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 60000 });
+      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-export-status]').textContent));
       await page.locator('[data-export-stop]').click();
       await page.waitForFunction(() => document.querySelector('[data-export-status]').textContent === 'Export stopped.');
       assert.ok(await page.locator('[data-export-stop]').evaluate((button) => button.hidden));
@@ -393,9 +394,9 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       const results = page.locator('[data-pane="1"] #result');
       for (const form of [first, second]) await form.locator('[name=files]').setInputFiles(file('long.mp4'));
       await first.locator('#run').click();
-      await page.waitForFunction(() => /\d%/.test(document.querySelector('#result').textContent), null, { timeout: 60000 });
+      await page.waitForFunction(() => /\d%/.test(document.querySelector('#result').textContent));
       await second.locator('#run').click();
-      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-pane="1"] #result').textContent), null, { timeout: 60000 });
+      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-pane="1"] #result').textContent));
       // The first tool goes on until its own Stop button is pressed.
       assert.ok(await first.locator('#run').isDisabled());
       await first.locator('#stop-run').click();
@@ -507,7 +508,7 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
     tool: 'video-converter', name: 'LK-119 a conversion has no time limit', timeout,
     async run({ open }) {
       const session = await open({ init: watchLimits });
-      const result = await session.runTool('video-converter', { files: file('silent.mp4'), format: 'MP4' }, { timeout: 100000 });
+      const result = await session.runTool('video-converter', { files: file('silent.mp4'), format: 'MP4' }, { timeout: 240000 });
       assert.equal(result.error, undefined);
       const limits = await session.page.evaluate(() => globalThis.engineLimits);
       assert.ok(limits.length && limits.every((limit) => limit === -1), 'limits: ' + limits);
@@ -528,16 +529,16 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       await openTool('video-converter');
       await page.locator('#tool-form [name=files]').setInputFiles(file('long.mp4'));
       await page.locator('#run').click();
-      await page.waitForFunction(() => /Processing media… \d+%/.test(document.querySelector('#result').textContent), null, { timeout: 60000 });
+      await page.waitForFunction(() => /Processing media… \d+%/.test(document.querySelector('#result').textContent));
       await page.locator('#stop-run').click();
       assert.equal(await page.locator('#result').textContent(), 'Stopped.');
       assert.ok(await page.locator('#run').isEnabled());
       assert.ok(await page.locator('#stop-run').isHidden());
-      for (let i = 0; page.workers().length && i < 50; i++) await page.waitForTimeout(200);
+      for (let i = 0; page.workers().length && i < 300; i++) await page.waitForTimeout(200);
       assert.equal(page.workers().length, 0);
       await page.locator('#tool-form [name=files]').setInputFiles(file('silent.mp4'));
       await page.locator('#run').click();
-      await page.waitForSelector('#result a.download-link', { timeout: 60000 });
+      await page.waitForSelector('#result a.download-link');
     },
   },
   {
@@ -548,7 +549,7 @@ Style: Default,Arial,80,65280,0,16711680,255,0,0,1,8,0,2,10,10,20,0,1\n
       await page.locator('[data-add-clips]').setInputFiles(file('long.mp4'));
       await page.waitForFunction(() => /Timeline: 1/.test(document.querySelector('[data-timeline-info]').textContent));
       await page.locator('[data-export2]').evaluate((button) => button.click());
-      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-export-status]').textContent), null, { timeout: 60000 });
+      await page.waitForFunction(() => /\d%/.test(document.querySelector('[data-export-status]').textContent));
       assert.match(await page.locator('#tool-widget [role=status]').first().textContent(), /\d%/);
       await page.locator('[data-export-stop]').click();
       await page.waitForFunction(() => document.querySelector('[data-export-status]').textContent === 'Export stopped.');

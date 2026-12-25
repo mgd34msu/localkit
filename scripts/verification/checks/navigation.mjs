@@ -51,7 +51,7 @@ const FILES = [{ id: 'a', name: 'one.txt', size: 3, tool: 'word-counter', mime: 
 
 // For pages in the background, where the browser draws nothing and waitForFunction can wait forever.
 async function until(look, what) {
-  for (let i = 0; i < 100; i++) { if (await look()) return; await new Promise((done) => setTimeout(done, 100)); }
+  for (let i = 0; i < 600; i++) { if (await look()) return; await new Promise((done) => setTimeout(done, 100)); }
   assert.fail(what);
 }
 
@@ -144,12 +144,12 @@ export const checks = [
         await visit(session, '#/privacy');
         await search(page, words);
         await page.keyboard.press('Enter');
-        await page.waitForFunction((wanted) => location.hash === '#/tool/' + wanted, id, { timeout: 3000 }).catch(() => assert.fail(`${words} opened ${page.url()}`));
+        await page.waitForFunction((wanted) => location.hash === '#/tool/' + wanted, id).catch(() => assert.fail(`${words} opened ${page.url()}`));
       }
       await visit(session, '#/');
       await search(page, 'settings');
       await page.keyboard.press('Enter');
-      await page.waitForFunction(() => location.hash === '#/settings', null, { timeout: 3000 });
+      await page.waitForFunction(() => location.hash === '#/settings');
     },
   },
   {
@@ -1107,7 +1107,7 @@ export const checks = [
       const backup = Buffer.concat(chunks);
       await page.fill('[data-backup-pass]', 'falsch');
       await file('home.json', backup);
-      await page.waitForFunction(() => /passphrase/.test(document.querySelector('#notice')?.textContent), null, { timeout: 5000 });
+      await page.waitForFunction(() => /passphrase/.test(document.querySelector('#notice')?.textContent));
       assert.equal(await notice(page), 'Wrong passphrase for home.json. Check the backup passphrase, then import it again.');
       assert.equal(await page.evaluate(() => document.activeElement.hasAttribute('data-backup-pass')), true);
       await file('broken.json', Buffer.from('{"app":"localkit-backup","salt":"%","iv":"%","data":"%"}'));

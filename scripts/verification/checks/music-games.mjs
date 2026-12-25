@@ -33,7 +33,7 @@ const progression = (root, minor) => {
 };
 async function analyse(page, file) {
   await page.setInputFiles('#tool-widget input[type=file]', file);
-  await page.waitForFunction(() => !/Analyzing/.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 30000 });
+  await page.waitForFunction(() => !/Analyzing/.test(document.querySelector('#tool-widget [role=status]').textContent));
   return page.locator('#tool-widget').evaluate((node) => ({ face: node.querySelector('[data-face]').textContent, status: node.querySelector('[role=status]').textContent }));
 }
 
@@ -428,7 +428,7 @@ export const checks = [
       await page.locator('[data-pause]').press('Enter');
       assert.match(await page.locator('#tool-widget [role=status]').textContent(), /^Paused\. Score \d+\.$/);
       await page.locator('[data-pause]').press('Enter');
-      await page.waitForFunction(() => /^Game over/.test(document.querySelector('#tool-widget [role=status]').textContent), null, { timeout: 8000 });
+      await page.waitForFunction(() => /^Game over/.test(document.querySelector('#tool-widget [role=status]').textContent));
       await prevented('ArrowUp', { repeat: true });
       assert.match(await page.locator('#tool-widget [role=status]').textContent(), /^Game over/);
       page = await openTool('game-2048');

@@ -130,14 +130,16 @@ const coveredControls = (page, root) =>
 // Changes the start of the text at once, as fast typing does.
 const typeAtStart = (page, text) =>
   page.locator('#tool-widget textarea').first().evaluate((node, value) => {
+    window.typedAt = Date.now();
     node.setRangeText(value, 0, 0);
     node.dispatchEvent(new Event('input', { bubbles: true }));
   }, text);
-// Waits until a Studio has stored a large state: a debounce of 1.2 s and the time to write the file.
-const savedLarge = async (page, studio) => {
-  await wait(4000);
-  await page.waitForFunction((key) => localStorage.getItem(key), 'localkit:autosave-' + studio);
-};
+// Waits until a Studio has stored a large state, which is in a file of its own, with everything typed at the start.
+const savedLarge = (page, studio) =>
+  page.waitForFunction((key) => {
+    const { inFile, savedAt } = JSON.parse(localStorage.getItem(key)) || {};
+    return inFile && savedAt > (window.typedAt || 0);
+  }, 'localkit:autosave-' + studio);
 const dropFile = async (page, name, text) => {
   await page.evaluate(([file, content]) => {
     const transfer = new DataTransfer();
@@ -167,7 +169,7 @@ const addClips = async (page, files) => {
 };
 // Waits until Video Studio has stored these clips.
 const clipsStored = async (page, list, key = 'autosave-video') => {
-  await page.waitForFunction(([name, names]) => JSON.parse(localStorage.getItem('localkit:' + name))?.clips.map((clip) => clip.name).join() === names, [key, list.join()], { timeout: 30000 }).catch(() => {});
+  await page.waitForFunction(([name, names]) => JSON.parse(localStorage.getItem('localkit:' + name))?.clips.map((clip) => clip.name).join() === names, [key, list.join()]).catch(() => {});
   assert.deepEqual((await stored(page, key)).clips.map((clip) => clip.name), list);
 };
 // The number of bytes behind each clip of the timeline, or the reason why it cannot be read.
@@ -200,7 +202,7 @@ const reopensCopies = async (session, options) => {
       // Whatever remember() stores has been stored by then.
       await wait(700);
       await page.click('#tool-form #run');
-      await page.waitForFunction((hash) => document.querySelector('#result').textContent.includes(hash), sha, { timeout: 15000 }).catch(async () => assert.fail(`${time} run: ${await page.locator('#result').innerText()}`));
+      await page.waitForFunction((hash) => document.querySelector('#result').textContent.includes(hash), sha).catch(async () => assert.fail(`${time} run: ${await page.locator('#result').innerText()}`));
       await page.evaluate(() => document.querySelector('#result').replaceChildren());
     }
     const rows = await stored(page, 'recent');
@@ -227,7 +229,7 @@ const reopensCopies = async (session, options) => {
   await page.waitForURL(/#\/tool\/csv/);
   await wait(700);
   await page.click('#tool-form #run');
-  await page.waitForFunction(() => /Zürich/.test(document.querySelector('#result').textContent), null, { timeout: 15000 }).catch(async () => assert.fail('tray: ' + (await page.locator('#result').innerText())));
+  await page.waitForFunction(() => /Zürich/.test(document.querySelector('#result').textContent)).catch(async () => assert.fail('tray: ' + (await page.locator('#result').innerText())));
   // Clearing the history in another tab does not take the file from the tool.
   if (options.init) return;
   const other = await session.context.newPage();
@@ -237,7 +239,7 @@ const reopensCopies = async (session, options) => {
   await toast(other, /History cleared\.$/);
   await page.evaluate(() => document.querySelector('#result').replaceChildren());
   await page.click('#tool-form #run');
-  await page.waitForFunction(() => /Zürich/.test(document.querySelector('#result').textContent), null, { timeout: 15000 }).catch(async () => assert.fail('after clearing: ' + (await page.locator('#result').innerText())));
+  await page.waitForFunction(() => /Zürich/.test(document.querySelector('#result').textContent)).catch(async () => assert.fail('after clearing: ' + (await page.locator('#result').innerText())));
 };
 
 export const checks = [
@@ -492,7 +494,7 @@ export const checks = [
         const page = await session.openTool('social-suite');
         await page.locator('#tool-widget input[type=file]').first().setInputFiles({ name, mimeType: 'image/png', buffer: readFileSync(join(folder, file)) });
         await page.locator('[data-caption]').fill('caption of ' + file);
-        await page.waitForFunction((text) => { const saved = JSON.parse(localStorage.getItem('localkit:autosave-social')); return saved?.hasSubject && JSON.stringify(saved).includes(text); }, 'caption of ' + file, { timeout: 30000 });
+        await page.waitForFunction((text) => { const saved = JSON.parse(localStorage.getItem('localkit:autosave-social')); return saved?.hasSubject && JSON.stringify(saved).includes(text); }, 'caption of ' + file);
         return session;
       };
       const first = await openDesign('logo.png', 'chart.png');
@@ -673,16 +675,16 @@ export const checks = [
       await page.waitForFunction(() => localStorage.getItem('localkit:autosave-data')?.includes('small'));
       const rows = Array.from({ length: 70000 }, (_, index) => `${index},row ${index},${'n'.repeat(85)}`);
       await input.setInputFiles({ name: 'big.csv', mimeType: 'text/csv', buffer: Buffer.from('id,name,note\n' + rows.join('\n')) });
-      await page.waitForFunction(() => localStorage.getItem('localkit:autosave-data')?.includes('inFile'), null, { timeout: 30000 });
+      await page.waitForFunction(() => localStorage.getItem('localkit:autosave-data')?.includes('inFile'));
       assert.equal(await page.locator('#storage-notice').count(), 0);
       await session.openTool('data-suite');
-      await page.waitForFunction(() => /Restored/.test(document.querySelector('#tool-widget [role=status]')?.textContent), null, { timeout: 30000 });
+      await page.waitForFunction(() => /Restored/.test(document.querySelector('#tool-widget [role=status]')?.textContent));
       const cell = page.locator('[data-cell-r="1"][data-cell-c="1"]').first();
       assert.equal(await cell.evaluate((node) => node.value ?? node.textContent), 'row 1');
       // A small workbook is stored in localStorage only. The large one stays as an earlier project until it is deleted, with its file.
       await page.locator('[data-menu-action="new-book"]').evaluate((node) => node.click());
       await page.locator('input[type=file][data-open]').first().setInputFiles({ name: 'small.csv', mimeType: 'text/csv', buffer: Buffer.from('name\nsmall again\n') });
-      await page.waitForFunction(() => Object.keys(localStorage).some((key) => key.startsWith('localkit:autosave-data') && localStorage.getItem(key).includes('small again')), null, { timeout: 30000 });
+      await page.waitForFunction(() => Object.keys(localStorage).some((key) => key.startsWith('localkit:autosave-data') && localStorage.getItem(key).includes('small again')));
       await wait(300);
       assert.equal((await names(page)).filter((name) => name.includes(':autosave:')).length, 1);
       await page.locator('.earlier-projects > span', { hasText: 'big' }).locator('.icon-button').click();
@@ -706,10 +708,12 @@ export const checks = [
       await page.locator('#tool-widget textarea').first().evaluate((node, value) => { node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })); }, text);
       await savedLarge(page, 'text');
       await typeAtStart(page, 'EARLIER ');
-      await wait(2500);
+      await savedLarge(page, 'text');
       await typeAtStart(page, 'LAST ');
       if (how === 'a reload') await page.reload();
       else if (how === 'closing the tab') {
+        // Nobody closes the tab before the word is there.
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
         const next = await session.context.newPage();
         await page.close();
         page = next;
@@ -891,13 +895,19 @@ export const checks = [
       try {
         const clip = join(own, 'mine.mp4');
         copyFileSync(join(folder, 'video.mp4'), clip);
-        const session = await open();
+        const session = await open({ init: () => {
+          const make = FileSystemFileHandle.prototype.createWritable;
+          FileSystemFileHandle.prototype.createWritable = async function (...values) { await window.changed; return make.apply(this, values); };
+        } });
         const page = await session.openTool('video-suite');
         await addClips(page, [join(folder, 'video.mp4')]);
         await clipsStored(page, ['video.mp4']);
+        // The clip is stored only after its file has changed.
+        await page.evaluate(() => { window.changed = new Promise((resolve) => { window.fileChanged = resolve; }); });
         await addClips(page, [clip]);
         writeFileSync(clip, 'changed');
-        await page.waitForSelector('#storage-notice', { timeout: 30000 });
+        await page.evaluate(() => window.fileChanged());
+        await page.waitForSelector('#storage-notice');
         assert.match(await page.locator('#storage-notice').textContent(), /^A file can no longer be read, because it was changed, moved or deleted\. Open it again\./);
         await page.reload();
         await widgetStatus(page, /Restored your autosaved timeline\.$/);
@@ -1085,7 +1095,7 @@ export const checks = [
       await other.waitForSelector('#main > *');
       for (const count of [1, 0, 1]) {
         await page.click('.favorite[data-star="json-formatter"]');
-        await other.waitForFunction((stars) => document.querySelectorAll('#main [data-star="json-formatter"]').length === stars, count, { timeout: 15000 }).catch(() => assert.fail(`the other tab does not show ${count} favorites`));
+        await other.waitForFunction((stars) => document.querySelectorAll('#main [data-star="json-formatter"]').length === stars, count).catch(() => assert.fail(`the other tab does not show ${count} favorites`));
       }
       // Its next change keeps the list of the first tab.
       await other.goto(session.origin + '/#/tool/word-counter');
@@ -1326,7 +1336,7 @@ export const checks = [
       assert.equal((await names(page)).includes(row.blobId), false);
       await page.evaluate(() => document.querySelector('#result').replaceChildren());
       await page.click('#tool-form #run');
-      await page.waitForFunction(() => /oldest\.zzz/.test(document.querySelector('#result').textContent), null, { timeout: 15000 }).catch(async () => assert.fail(await page.locator('#result').innerText()));
+      await page.waitForFunction(() => /oldest\.zzz/.test(document.querySelector('#result').textContent)).catch(async () => assert.fail(await page.locator('#result').innerText()));
     },
   },
   {
@@ -1425,7 +1435,7 @@ export const checks = [
         await (route.startsWith('tool/') ? session.openTool(route.slice(5)) : openPage(session, route));
         const where = `${route || 'home'} with ${JSON.stringify(values)}`;
         if (route.startsWith('tool/')) {
-          await page.waitForFunction(() => document.querySelector('#tool-widget')?.innerText.trim().length > 15, null, { timeout: 5000 }).catch(() => assert.fail(where + ': the tool area is empty'));
+          await page.waitForFunction(() => document.querySelector('#tool-widget')?.innerText.trim().length > 15).catch(() => assert.fail(where + ': the tool area is empty'));
           assert.doesNotMatch(await page.locator('#tool-widget').textContent(), /failed to load/, where);
         } else assert.ok((await page.locator('#main').textContent()).length > 1000, where + ' is empty');
         assert.match(await page.locator('#main').textContent(), expected, where);

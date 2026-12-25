@@ -9,7 +9,7 @@ const pause = (time) => new Promise((done) => setTimeout(done, time));
 const widget = '#tool-widget';
 const status = (page) => page.locator(widget + ' [role=status]').first().textContent();
 const face = (page) => page.locator(widget + ' .clock-face').first().textContent();
-const says = (page, pattern, what = 'message', timeout = 8000) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source, { timeout })
+const says = (page, pattern, what = 'message', timeout = 60000) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source, { timeout })
   .catch(async () => assert.fail(`${what}: ${await status(page).catch(() => 'no status')}`));
 const stored = (page, key) => page.evaluate((name) => JSON.parse(localStorage.getItem('localkit:' + name)), key);
 async function withData(session, id, values) {
@@ -57,7 +57,7 @@ async function playlist(page, text, files) {
   await page.locator(widget + ' input[multiple]').setInputFiles(files);
 }
 const button = (page) => page.locator(widget + ' [data-playpause]').textContent();
-const buttonSays = (page, text, what) => page.waitForFunction((wanted) => document.querySelector('#tool-widget [data-playpause]').textContent === wanted, text, { timeout: 8000 }).catch(async () => assert.fail(`${what}: the button says ${await button(page)}`));
+const buttonSays = (page, text, what) => page.waitForFunction((wanted) => document.querySelector('#tool-widget [data-playpause]').textContent === wanted, text).catch(async () => assert.fail(`${what}: the button says ${await button(page)}`));
 const nextTrack = (page) => page.click(widget + ' [data-next]');
 
 // No test browser has voices, so this one makes up a list and only notes what it should say.

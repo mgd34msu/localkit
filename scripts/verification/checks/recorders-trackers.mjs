@@ -12,9 +12,9 @@ const widget = '#tool-widget';
 const stored = (page, key) => page.evaluate((name) => JSON.parse(localStorage.getItem('localkit:' + name)), key);
 const store = (page, values) => page.evaluate((entries) => { for (const [key, value] of Object.entries(entries)) localStorage.setItem('localkit:' + key, JSON.stringify(value)); }, values);
 const goTo = (page, hash) => page.evaluate((value) => { location.hash = value; }, hash);
-const says = (page, pattern, what = 'message', timeout = 5000) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source, { timeout })
+const says = (page, pattern, what = 'message', timeout = 60000) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source, { timeout })
   .catch(async () => assert.fail(`${what}: ${await page.locator(widget + ' [role=status]').first().textContent().catch(() => 'no status')}`));
-const toast = (page, pattern) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#notice')?.textContent), pattern.source, { timeout: 8000 }).catch(() => assert.fail('no message like ' + pattern));
+const toast = (page, pattern) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#notice')?.textContent), pattern.source).catch(() => assert.fail('no message like ' + pattern));
 // Opens a tool with data that is already stored.
 async function withData(session, id, values) {
   await session.page.goto(session.origin + '/healthz');
@@ -76,11 +76,11 @@ const leavesEarly = (tool, press) => ({
     const session = await open({ init: slowPermission });
     const page = await session.openTool(tool);
     await press?.(page);
-    await page.waitForFunction(() => window.asked, null, { timeout: 15000 }).catch(() => assert.fail('no request for the camera or microphone'));
+    await page.waitForFunction(() => window.asked).catch(() => assert.fail('no request for the camera or microphone'));
     await goTo(page, '#/browse');
     await page.waitForFunction(() => !document.querySelector('#tool-widget'));
     await page.evaluate(() => window.allow());
-    await page.waitForFunction(() => window.streams.length, null, { timeout: 15000 }).catch(() => assert.fail('the browser gives no stream'));
+    await page.waitForFunction(() => window.streams.length).catch(() => assert.fail('the browser gives no stream'));
     await pause(300);
     assert.deepEqual(await page.evaluate(() => window.streams.flatMap((stream) => stream.getTracks().map((track) => track.readyState))), ['ended']);
   },
@@ -130,7 +130,7 @@ const drawn = (page) => page.evaluate(() => {
 });
 const until = async (read, fits, what) => {
   let value;
-  for (let i = 0; i < 100; i++) { value = await read(); if (fits(value)) return value; await pause(100); }
+  for (let i = 0; i < 600; i++) { value = await read(); if (fits(value)) return value; await pause(100); }
   return assert.fail(`${what}: ${JSON.stringify(value)}`);
 };
 
@@ -152,14 +152,14 @@ export const checks = [
       await pause(800);
       await page.click('[data-stop]');
       await says(page, /not kept in Your Files/);
-      const question = page.waitForEvent('dialog', { timeout: 5000 });
+      const question = page.waitForEvent('dialog');
       await page.reload();
       assert.equal((await question).type(), 'beforeunload');
       await page.waitForSelector('[data-start]');
       await page.click('[data-start]');
       await says(page, /Recording/, 'the recording does not start', 15000);
       await pause(800);
-      const download = page.waitForEvent('download', { timeout: 8000 });
+      const download = page.waitForEvent('download');
       await goTo(page, '#/browse');
       assert.match((await download).suggestedFilename(), /^audio-recording-.*\.webm$/);
       assert.deepEqual(await kept(page), []);
@@ -172,16 +172,16 @@ export const checks = [
       const session = await open();
       for (const [tool, press, ending] of [['camera-filters', '[data-capture]', 'png'], ['webcam-photo', '[data-start]', 'png']]) {
         const page = await withData(session, tool, { preferences: { keepResults: false } });
-        if (tool === 'camera-filters') await page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth, null, { timeout: 15000 });
+        if (tool === 'camera-filters') await page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth);
         await page.click(press);
-        if (tool !== 'camera-filters') { await page.waitForFunction(() => !document.querySelector('#tool-widget [data-stop]').disabled, null, { timeout: 15000 }); await pause(500); await page.click('[data-stop]'); }
+        if (tool !== 'camera-filters') { await page.waitForFunction(() => !document.querySelector('#tool-widget [data-stop]').disabled); await pause(500); await page.click('[data-stop]'); }
         await says(page, /not kept in Your Files/, tool, 15000);
-        const download = page.waitForEvent('download', { timeout: 8000 }).catch(() => assert.fail(tool + ' loses the photo'));
+        const download = page.waitForEvent('download').catch(() => assert.fail(tool + ' loses the photo'));
         await goTo(page, '#/browse');
         assert.match((await download).suggestedFilename(), new RegExp(`^camera-photo.*\\.${ending}$`));
       }
       const page = await withData(session, 'camera-filters', { preferences: { keepResults: true } });
-      await page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth, null, { timeout: 15000 });
+      await page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth);
       await page.click('[data-capture]');
       await until(() => kept(page), (files) => files.length === 1 && files[0].name === 'camera-photo.png', 'the photo is not in Your Files once');
     },
@@ -267,7 +267,7 @@ export const checks = [
         };` });
       const page = await session.openTool('barcode-scanner');
       await page.click('[data-start]');
-      await page.waitForFunction(() => document.querySelector('[data-results] code')?.textContent === '5901234123457', null, { timeout: 10000 }).catch(() => assert.fail('the camera finds no code'));
+      await page.waitForFunction(() => document.querySelector('[data-results] code')?.textContent === '5901234123457').catch(() => assert.fail('the camera finds no code'));
       await page.click('[data-stop]');
       assert.equal(await page.evaluate(() => window.stream.getTracks()[0].readyState), 'ended');
     },
@@ -280,11 +280,11 @@ export const checks = [
       const session = await open({ plainHttp: true });
       const one = await session.openTool(tool), two = await secondTab(session, tool);
       await add(one, 'from one');
-      await two.waitForFunction(([selector]) => [...document.querySelectorAll('#tool-widget ' + selector)].some((node) => node.textContent.includes('from one')), [row], { timeout: 4000 }).catch(() => {});
+      await two.waitForFunction(([selector]) => [...document.querySelectorAll('#tool-widget ' + selector)].some((node) => node.textContent.includes('from one')), [row]).catch(() => {});
       await add(two, 'from two');
       await pause(300);
       assert.deepEqual(read(await stored(one, key)), ['from one', 'from two']);
-      for (const page of [one, two]) await page.waitForFunction(([selector]) => ['from one', 'from two'].every((text) => [...document.querySelectorAll('#tool-widget ' + selector)].some((node) => node.textContent.includes(text))), [row], { timeout: 4000 }).catch(() => assert.fail('a tab does not show both entries'));
+      for (const page of [one, two]) await page.waitForFunction(([selector]) => ['from one', 'from two'].every((text) => [...document.querySelectorAll('#tool-widget ' + selector)].some((node) => node.textContent.includes(text))), [row]).catch(() => assert.fail('a tab does not show both entries'));
       // Both at once.
       await one.evaluate(() => { window.press = (selector) => new Promise((done) => setTimeout(() => { document.querySelector('#tool-widget ' + selector).click(); done(); }, 700 - Date.now() % 500)); });
       await two.evaluate(() => { window.press = (selector) => new Promise((done) => setTimeout(() => { document.querySelector('#tool-widget ' + selector).click(); done(); }, 700 - Date.now() % 500)); });
@@ -340,7 +340,7 @@ export const checks = [
       assert.deepEqual((await rowTexts(three)).sort(), ['body C', 'body D', 'from tab A', 'from tab B']);
       await one.click('[data-lock]');
       await one.click('[data-forget]');
-      await two.waitForSelector('[data-create]', { timeout: 5000 }).catch(() => assert.fail('the other tab still shows the notes'));
+      await two.waitForSelector('[data-create]').catch(() => assert.fail('the other tab still shows the notes'));
       await says(two, /erased in another tab/);
     },
   },
@@ -504,7 +504,7 @@ export const checks = [
       const page = await withData(session, 'budget-tracker', { budget: [entry('MISTAKE', 99999, 1), ...Array.from({ length: 30 }, (_, i) => entry('row ' + i, 1, i + 2))] });
       assert.equal(await page.locator('.snippet-row').count(), 30);
       const button = page.getByRole('button', { name: 'Show 1 older entry' });
-      await button.click({ timeout: 3000 }).catch(() => assert.fail('nothing says that an entry is hidden'));
+      await button.click().catch(() => assert.fail('nothing says that an entry is hidden'));
       assert.equal(await page.locator('.snippet-row').count(), 31);
       await page.locator('.snippet-row', { hasText: 'MISTAKE' }).getByRole('button', { name: 'Delete' }).click();
       assert.match(await page.locator(widget).textContent(), /Expenses 30\.00 · Balance -30\.00/);

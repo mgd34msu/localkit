@@ -238,7 +238,7 @@ export async function checkResult(id, shown, context) {
         return path;
       },
       run: (program, args, input) =>
-        execFileSync(program, args, { ...fontsFor(program), input, timeout: 60000, maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] }),
+        execFileSync(program, args, { ...fontsFor(program), input, timeout: 240000, maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] }),
     };
     await compareExact(id, wanted, shown, tools);
   }

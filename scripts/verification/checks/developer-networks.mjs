@@ -25,7 +25,7 @@ export const checks = [
     assert.equal((await run({ input: '0 0 * * sun' })).text, 'Sun *-*-* 0:0');
     assert.equal((await run({ input: '0 0 * jan mon' })).text, 'Mon *-1-* 0:0');
     assert.match((await run({ input: '60 25 32 13 9' })).error, /minute field "60"/);
-    assert.match((await run({ input: '*/0 * * * *' }, undefined, { timeout: 6000 })).error, /step "0"/);
+    assert.match((await run({ input: '*/0 * * * *' })).error, /step "0"/);
   }),
   check('164', 'cron-systemd-translator', 'translates steps and lists from systemd and refuses the rest', async (run) => {
     const mode = 'Systemd to cron';

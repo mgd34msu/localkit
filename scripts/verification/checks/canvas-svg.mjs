@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
+import { processorTime } from '../browser.mjs';
 import { readEntries } from '../images.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'canvas-svg-'));
@@ -197,7 +198,10 @@ export const checks = [
       const rules = Array.from({ length: 1500 }, (_, i) => `.k${i} > g .m${i}:not(.x):nth-child(2n+1),.c${i}{fill:#${(i + 4096).toString(16)}00}`).join('');
       const input = svg(`<style>${rules}</style>${'<g>'.repeat(200)}${Array.from({ length: 1500 }, (_, i) => `<rect class="c${i}" x="${i % 50}" y="${i / 50 | 0}" width="1" height="1"/>`).join('')}${'</g>'.repeat(200)}`);
       const session = await open();
-      const result = await session.runTool('svg-optimizer', { input }, { timeout: 15000 });
+      const page = await session.openTool('svg-optimizer');
+      let result;
+      const time = await processorTime(page, async () => { result = await session.runTool('svg-optimizer', { input }); });
+      assert.ok(time < 15000, `${Math.round(time)} ms`);
       assert.match(result.text, /fill="#100500"/);
       const live = await session.runTool('svg-optimizer', { input: svg('<style>@media (prefers-color-scheme:dark){.q{fill:#fff}}.q:hover{fill:red}@keyframes spin{to{opacity:0}}</style><rect class="q" width="9" height="9"/>') });
       assert.match(live.text, /prefers-color-scheme[\s\S]*:hover[\s\S]*@keyframes spin/);
@@ -630,7 +634,7 @@ const [one, two] = [circle(), bar()].map(path => alphas(readFileSync(path)));
       assert.equal(shown.pixel[3], 255);
       assert.equal(Math.round(shown.width), 32000);
       await page.evaluate(() => document.querySelector('[data-export-png]').click());
-      await page.waitForFunction(() => /32000.*smaller/.test([...document.querySelectorAll('#tool-widget [role=status]')].map(node => node.textContent).join()), null, { timeout: 8000 });
+      await page.waitForFunction(() => /32000.*smaller/.test([...document.querySelectorAll('#tool-widget [role=status]')].map(node => node.textContent).join()));
       assert.equal(await page.locator('[data-export-link] a').count(), 0);
     },
   },

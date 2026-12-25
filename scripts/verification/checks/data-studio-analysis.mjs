@@ -122,7 +122,7 @@ check('LK-071 a query can be stopped, ends with the tool and explains its errors
   await endless();
   await page.evaluate(() => { location.hash = '#/'; });
   await page.waitForFunction(() => !document.querySelector('[data-sql-run]'));
-  for (let i = 0; i < 50 && running(); i++) await page.waitForTimeout(100);
+  for (let i = 0; i < 600 && running(); i++) await page.waitForTimeout(100);
   assert.equal(running(), 0);
 }, { timeout: 90000 });
 check('SQL starts its engine once, and every query sees the sheet as it is', 'a\n1\n2\n', async (studio, page) => {

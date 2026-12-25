@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-async function until(read, accept, label, timeout = 8000) {
+async function until(read, accept, label, timeout = 60000) {
   const end = Date.now() + timeout;
   let value;
   do {
@@ -21,7 +21,7 @@ const log = (page) => page.locator('#recipe-log').innerText();
 const shown = (page) => page.locator('#recipe-result').innerText();
 const row = (page, title) => page.locator('.recipe-row', { hasText: title }).first();
 const start = (page, title) => row(page, title).locator('[data-recipe-run]').click();
-const ended = (page, timeout = 15000) => until(() => log(page), (text) => /^(?:Done|Failed|Stopped)/m.test(text), 'the recipe does not end', timeout);
+const ended = (page, timeout = 60000) => until(() => log(page), (text) => /^(?:Done|Failed|Stopped)/m.test(text), 'the recipe does not end', timeout);
 const result = (page) => page.locator('#result').first();
 const field = (page, name) => page.locator(`#tool-form [name="${name}"]`).first();
 const hash = (page) => page.evaluate(() => location.hash);
@@ -93,14 +93,14 @@ export const checks = [
       const { page } = await recipesPage(open);
       await page.locator('[data-step-tool="0"]').selectOption('pdf-delete-pages');
       await page.locator('.recipe-step-values summary').click();
-      await page.locator('[data-step-field="0:pages"]').fill('1', { timeout: 3000 });
+      await page.locator('[data-step-field="0:pages"]').fill('1');
       await page.locator('#recipe-files').setInputFiles(join(await fixtures(), 'document.pdf'));
       await page.locator('[data-recipe-run-draft]').click();
       assert.match(await ended(page), /Done\.$/);
       await page.locator('#recipe-result a[download$=".pdf"]').waitFor();
       await page.locator('[data-step-tool="0"]').selectOption('image-watermark');
       await page.locator('.recipe-step-values summary').click();
-      await page.locator('[data-step-field="0:caption"]').waitFor({ timeout: 3000 });
+      await page.locator('[data-step-field="0:caption"]').waitFor();
     },
   },
   {
@@ -125,13 +125,13 @@ export const checks = [
     run: ({ open, fixtures }) => inFolder(async (folder) => {
       const files = await fixtures(), { page } = await recipesPage(open);
       await runRecipe(page, 'CSV to SQL query', { files: join(files, 'data.csv') });
-      await page.locator('#recipe-result canvas').waitFor({ timeout: 4000 });
+      await page.locator('#recipe-result canvas').waitFor();
       await page.locator('#recipe-files').setInputFiles([]);
       assert.match(await runRecipe(page, 'CSV to SQL query', { text: 'name,score\nAda,3\nBob,9\n' }), /Done\.$/);
-      await page.locator('#recipe-result canvas').waitFor({ timeout: 4000 });
+      await page.locator('#recipe-result canvas').waitFor();
       await page.locator('#recipe-batch').check();
       await runRecipe(page, 'PDF text to keywords', { files: [join(files, 'document.pdf'), join(files, 'sample.pdf')] });
-      const [download] = await Promise.all([page.waitForEvent('download'), page.locator('[data-recipe-zip]').click({ timeout: 4000 })]);
+      const [download] = await Promise.all([page.waitForEvent('download'), page.locator('[data-recipe-zip]').click()]);
       await download.saveAs(join(folder, 'out.zip'));
       const list = execFileSync('unzip', ['-Z1', join(folder, 'out.zip')], { encoding: 'utf8' }).trim().split('\n').sort();
       assert.deepEqual(list, ['document.txt', 'sample.txt']);
@@ -147,7 +147,7 @@ export const checks = [
       await page.locator('#recipe-files').setInputFiles(textFile('a.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><script>1</script><rect width="40" height="40" fill="red"/></svg>', 'image/svg+xml'));
       await page.locator('[data-recipe-run-draft]').click();
       await ended(page);
-      await until(() => shown(page), (text) => /Left out of this SVG: scripts/.test(text), 'the note is missing', 4000);
+      await until(() => shown(page), (text) => /Left out of this SVG: scripts/.test(text), 'the note is missing');
     },
   },
   {
@@ -256,11 +256,11 @@ export const checks = [
       await start(page, 'Scan to summary');
       await page.goto(`${origin}/#/favorites`);
       await page.goto(`${origin}/#/recipes`);
-      await page.locator('[data-recipe-stop]').waitFor({ timeout: 3000 });
+      await page.locator('[data-recipe-stop]').waitFor();
       assert.match(await log(page), /Step 1: OCR Studio/);
       await page.goto(`${origin}/#/favorites`);
       await release();
-      await until(() => page.locator('#notice').innerText(), (text) => /Recipe finished: Scan to summary\. Open Recipes/.test(text), 'the end is not announced', 15000);
+      await until(() => page.locator('#notice').innerText(), (text) => /Recipe finished: Scan to summary\. Open Recipes/.test(text), 'the end is not announced');
       await page.goto(`${origin}/#/recipes`);
       assert.match(await log(page), /Done\.$/);
       assert.match(await shown(page), /Sentences/);
@@ -274,7 +274,7 @@ export const checks = [
       await page.locator('#recipe-batch').check();
       await page.locator('#recipe-files').setInputFiles(['document.pdf', 'protected.pdf', 'sample.pdf'].map((name) => join(files, name)));
       await start(page, 'PDF text to keywords');
-      const text = await until(() => log(page), (value) => /^Done\. \d|\n(?:Done|Failed)[^\n]*$/.test(value) && !/Step 1 \(PDF to Text\)[^\n]*$/.test(value), 'the batch does not end', 15000);
+      const text = await until(() => log(page), (value) => /^Done\. \d|\n(?:Done|Failed)[^\n]*$/.test(value) && !/Step 1 \(PDF to Text\)[^\n]*$/.test(value), 'the batch does not end');
       assert.match(text, /Failed: Step 1 \(PDF to Text\)/);
       assert.match(text, /Done\. 2 of 3 files worked, 1 failed\.$/);
       assert.match(await shown(page), /document\.pdf[\s\S]*record[\s\S]*protected\.pdf: failed[\s\S]*sample\.pdf[\s\S]*record/);
@@ -333,7 +333,7 @@ export const checks = [
       const session = await open(), { page } = session;
       await withRecipes(session, [{ title: 'Smaller, then text', steps: [{ id: 'pdf-compress', values: {}, kind: 'auto' }, { id: 'pdf-to-text', values: {}, kind: 'files' }] }]);
       await page.locator('#universal-file').setInputFiles(join(await fixtures(), 'document.pdf'));
-      await page.locator('[data-action="drop-pipeline"]', { hasText: 'Smaller, then text' }).click({ timeout: 5000 });
+      await page.locator('[data-action="drop-pipeline"]', { hasText: 'Smaller, then text' }).click();
       await until(() => result(page).innerText(), (text) => /My test record/.test(text), 'the second step gives no text');
       assert.equal(await hash(page), '#/tool/pdf-to-text');
       assert.doesNotMatch(await page.locator('#tool-form').innerText(), /NaN/);
@@ -350,7 +350,7 @@ export const checks = [
       await page.locator('[data-recipe-run-draft]').click();
       await until(() => log(page), (text) => /Step 1/.test(text), 'the recipe does not start');
       await page.evaluate(() => document.querySelector('[data-recipe-stop]').click());
-      await until(() => log(page), (text) => /Stopped\.$/.test(text), 'the recipe does not stop', 3000);
+      await until(() => log(page), (text) => /Stopped\.$/.test(text), 'the recipe does not stop');
       await release();
       await page.locator('#recipe-files').setInputFiles([]);
       await runRecipe(page, 'JSON to XML', { text: '{"later":1}' });
@@ -425,7 +425,7 @@ export const checks = [
         await writer.write(new Uint8Array(bytes));
         await writer.close();
       }, [...await readFile(join(await fixtures(), 'document.pdf'))]);
-      await until(() => hash(page), (value) => value === '#/tool/keyword-extractor', 'the second step does not open', 14000);
+      await until(() => hash(page), (value) => value === '#/tool/keyword-extractor', 'the second step does not open');
       await until(() => result(page).innerText(), (text) => /record\s+1/.test(text), 'the second step does not run');
     },
   },

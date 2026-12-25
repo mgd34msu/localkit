@@ -6,7 +6,9 @@
 // LOCALKIT_TEST_PASSWORD  the server's password, when it is not part of the address
 // LOCALKIT_TEST_CHROMIUM  browser to use, default Playwright's own or an installed Chromium or Chrome
 import { constants, accessSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
 export const defaultOrigin = 'http://127.0.0.1:8318';
 export const programs = ['magick', 'ffmpeg', 'ffprobe', 'qpdf', 'pdftotext', 'pdftoppm', 'pdfinfo', 'ssh-keygen', 'ssh', 'openssl', 'gpg', 'tar'];
@@ -59,6 +61,30 @@ export async function browserPath(env = process.env) {
   ].find((path) => path && existsSync(path));
   if (path) return path;
   throw new Error('No Chromium found. Install it, run "npx playwright install chromium" or set LOCALKIT_TEST_CHROMIUM.');
+}
+
+// One line that says why the browser at `path` did not start. Playwright's own message is a page of settings, and what the
+// browser said itself is somewhere in it.
+export function startProblem(error, path, folder = tmpdir()) {
+  const message = stripVTControlCharacters(String(error?.message ?? error));
+  const said = [...message.matchAll(/^.*\[err\] (.+)$/gm)].map((match) => match[1].trim());
+  const library = message.match(/error while loading shared libraries: ([^:\s]+)/)?.[1];
+  const reason = /Socket path too long/i.test(message)
+    ? `The path of the folder for temporary files, ${folder}, is too long for it. Set TMPDIR to a shorter one`
+    : library
+      ? `The system library ${library} is missing`
+      : /\b(EACCES|ENOEXEC)\b/.test(message)
+        ? 'This file is not a program that can be started'
+        : /\bENOSPC\b|No space left/i.test(message)
+          ? `No space is left in ${folder}`
+          : /\bENOENT\b.*mkdtemp/.test(message)
+            ? `The folder for temporary files, ${folder}, does not exist`
+            : /Timeout \d+ms exceeded/.test(message)
+              ? 'It gave no answer in time. The computer may be too busy'
+              : /has been closed/.test(message)
+                ? 'It ended at once' + (said.length ? `: ${said.at(-1).slice(0, 200)}` : '. It may not be Chromium or Chrome')
+                : message.split('\n')[0].slice(0, 200);
+  return `The browser ${path} did not start. ${reason.replace(/\.$/, '')}. LOCALKIT_TEST_CHROMIUM selects another browser.`;
 }
 
 // Asks the server for its start page. Returns nothing when it answers, otherwise one line that says what to do.

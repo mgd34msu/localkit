@@ -96,9 +96,9 @@ const switches = ({ bytes }) => {
   return found.filter((track) => !track.startsWith('text'));
 };
 const near = (actual, expected, tolerance, label) => assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: expected ${expected} ± ${tolerance}, got ${actual}`);
-const timeout = 150000;
+const timeout = 480000;
 const run = async (open, id, values, options) => {
-  const result = await (await open(options)).runTool(id, values, { timeout: 100000 });
+  const result = await (await open(options)).runTool(id, values, { timeout: 240000 });
   assert.equal(result.error, undefined);
   return result;
 };
@@ -527,7 +527,7 @@ export const checks = [
       const alpha = toolCommand('magick', [saved(webp) + '[0]', '-alpha', 'extract', '-depth', '8', 'gray:-']);
       assert.deepEqual([alpha[256 * 512 + 100], alpha[256 * 512 + 400]], [255, 0]);
       const session = await open();
-      const { error } = await session.runTool('sticker-maker', { files: file('broken.tga', 'not a picture'), format: 'GIF', seconds: 1 }, { timeout: 60000 });
+      const { error } = await session.runTool('sticker-maker', { files: file('broken.tga', 'not a picture'), format: 'GIF', seconds: 1 });
       assert.match(error, /^This TGA file could not be read\. It may be damaged\./);
     },
   },
@@ -572,7 +572,7 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       const broken = file('broken.png', 'not a picture');
-      for (const id of ['gif-maker', 'images-to-pdf', 'timelapse']) assert.match((await session.runTool(id, { files: [file('img1.png'), broken] }, { timeout: 60000 })).error, /broken\.png/, id);
+      for (const id of ['gif-maker', 'images-to-pdf', 'timelapse']) assert.match((await session.runTool(id, { files: [file('img1.png'), broken] })).error, /broken\.png/, id);
     },
   },
 ];

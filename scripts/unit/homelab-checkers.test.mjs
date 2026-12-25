@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnv } from 'node:util';
 import { tools } from '../../src/tools/homelab.js';
+import { processorTime } from './processor-time.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'localkit-homelab-'));
 after(() => rmSync(folder, { recursive: true, force: true }));
@@ -50,9 +51,9 @@ test('LK-569 continued lines are one instruction, and root is not a non-root use
   assert.match((await findings('FROM debian:12 AS build\nUSER app\nFROM debian:12\n')).join(), /No USER instruction/);
   assert.deepEqual(await findings('FROM debian:12 AS base\nUSER app\nFROM base\n'), []);
   assert.deepEqual(await findings('FROM debian:12\nRUN bash -e <<EOF\ncurl https://x | sh\nEOF\nUSER app\n'), ['Line 2: Piping a remote script into a shell.']);
-  const long = `FROM a:1\nRUN ${'apt-get install x && '.repeat(20000)}true\nUSER a\n`, start = Date.now();
+  const long = `FROM a:1\nRUN ${'apt-get install x && '.repeat(20000)}true\nUSER a\n`, start = processorTime();
   await rows('dockerfile-linter', { input: long });
-  assert.ok(Date.now() - start < 5000);
+  assert.ok(processorTime() - start < 5000);
 });
 test('LK-569 a block takes any name, and a removed apt folder or a quoted root user are seen', async () => {
   for (const name of ['END-OF-FILE', 'EOF.1', '"END OF FILE"', "'EOF'", 'E"O"F', '-EOT']) {
@@ -193,9 +194,9 @@ test('LK-184 LK-570 a setting written anywhere in a comment loses its value', as
   assert.equal((await run('env-example-generator', { input: prose + 'K=x\n' })).text, prose + 'K=\n');
 });
 test('LK-570 a very long word in a comment takes no long wait', async () => {
-  const start = Date.now();
+  const start = processorTime();
   await run('env-example-generator', { input: `# ${'key'.repeat(20000)}\n# ${'Ab1x'.repeat(20000)}.\nK=x\n` });
-  assert.ok(Date.now() - start < 3000);
+  assert.ok(processorTime() - start < 3000);
 });
 test('LK-571 comments at the end of a line are not part of the value', async () => {
   const input = 'PORT=8080 # web port\nNAME="v" # quoted\nKEY=abc\t# c\nHASH=a#b\nQ=\'x # y\' # z\n';
@@ -447,9 +448,9 @@ test('LK-580 top options, ?, = and Match', async () => {
   assert.match((await run('ssh-config-resolver', { input: 'User John Doe\nPort\n', host: 'x' })).note, /more than one value[^]*Port has no value/);
   await assert.rejects(run('ssh-config-resolver', { host: ' ' }), /host name/);
   // A pattern with many * gives its answer at once.
-  const start = Date.now();
+  const start = processorTime();
   assert.deepEqual(await rows('ssh-config-resolver', { input: `Host ${'*a'.repeat(30)}b\n  User u\n`, host: 'a'.repeat(60) }), []);
-  assert.ok(Date.now() - start < 2000);
+  assert.ok(processorTime() - start < 2000);
 });
 
 // --- authorized_keys ---

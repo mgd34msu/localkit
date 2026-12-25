@@ -87,7 +87,7 @@ const set = (page, selector, value) => one(page, selector).evaluate((node, next)
   if (node.type === 'checkbox') node.checked = next; else node.value = next;
   for (const type of ['input', 'change']) node.dispatchEvent(new Event(type, { bubbles: true }));
 }, value);
-const says = (page, pattern) => page.waitForFunction((wanted) => new RegExp(wanted).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source, { timeout: 40000 });
+const says = (page, pattern) => page.waitForFunction((wanted) => new RegExp(wanted).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source);
 const add = async (page, ...names) => {
   await one(page, '[data-add-clips]').setInputFiles(names.map((name) => (name.includes('/') ? name : file(name))));
   await says(page, /^(Added|Could not)/);
@@ -226,7 +226,7 @@ const list = [
       await click(page, '[data-menu-action=undo]');
       assert.equal(await one(page, '.clip-card').count(), 0);
       await click(page, '[data-menu-action=redo]');
-      await page.waitForFunction(() => document.querySelector('[data-preview]').readyState >= 2, null, { timeout: 15000 });
+      await page.waitForFunction(() => document.querySelector('[data-preview]').readyState >= 2);
       const { pixels, w, h } = await preview(page);
       assert.equal(corners(pixels, w, h), 'red green blue yellow');
       await click(page, '[data-play]');
@@ -234,7 +234,7 @@ const list = [
       // The same with a clip that was removed.
       await click(page, '[data-clip-del]');
       await click(page, '[data-menu-action=undo]');
-      await page.waitForFunction(() => document.querySelector('[data-preview]').readyState >= 2, null, { timeout: 15000 });
+      await page.waitForFunction(() => document.querySelector('[data-preview]').readyState >= 2);
     },
   },
   {
@@ -326,7 +326,7 @@ const list = [
         look();
         document.querySelector('[data-play]').click();
       });
-      await page.waitForFunction(() => document.querySelector('[data-play]').textContent === 'Play' && window.seen.length, null, { timeout: 30000 });
+      await page.waitForFunction(() => document.querySelector('[data-play]').textContent === 'Play' && window.seen.length);
       const seen = await page.evaluate(() => window.seen), of = (number) => seen.filter((entry) => entry.clip === number);
       assert.ok(of('1').length && of('2').length, 'both clips are played');
       const [first, second] = [of('1'), of('2')];

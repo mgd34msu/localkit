@@ -6,8 +6,25 @@ import { test } from 'node:test';
 const disk = new Map();
 const tabs = [];
 const LAG = 20;
-const later = (action, wait) => setTimeout(action, wait).unref();
-const wait = (time) => new Promise((done) => setTimeout(done, time));
+// These tests have a clock of their own, which only moves in wait(). It takes one timer after the other, so their order
+// does not depend on how busy the computer is.
+const timers = new Map();
+let now = Date.now(), lastTimer = 0;
+Date.now = () => now;
+const later = (action, time = 0) => { timers.set(++lastTimer, { action, at: now + time }); return lastTimer; };
+const pause = (time) => new Promise((done) => later(done, time));
+async function wait(time) {
+  const end = now + time;
+  for (;;) {
+    await new Promise(setImmediate); // what already runs goes on first
+    const [next] = [...timers].filter(([, { at }]) => at <= end).sort(([a, x], [b, y]) => x.at - y.at || a - b);
+    if (!next) break;
+    timers.delete(next[0]);
+    now = next[1].at;
+    next[1].action();
+  }
+  now = end;
+}
 async function openTab(name) {
   const tab = { view: new Map(disk), sent: 0, storage: [], messages: [] };
   tab.localStorage = new Proxy({
@@ -42,9 +59,9 @@ async function openTab(name) {
   for (const list of [tab.storage, tab.messages]) list.forEach((listener, i) => { list[i] = (event) => tab.run(() => listener(event)); });
   return tab;
 }
-const { setTimeout: realTimeout } = globalThis;
 // Timers that src/storage.js sets belong to the tab that is running.
-globalThis.setTimeout = (action, time, ...values) => { const view = globalThis.localStorage; return realTimeout(() => { if (view) globalThis.localStorage = view; action(...values); }, time); };
+globalThis.setTimeout = (action, time, ...values) => { const view = globalThis.localStorage; return later(() => { if (view) globalThis.localStorage = view; action(...values); }, time); };
+globalThis.clearTimeout = (timer) => timers.delete(timer);
 
 const add = (item) => (list) => [...list, item];
 const entries = (key) => JSON.parse(disk.get('localkit:' + key) ?? 'null');
@@ -62,10 +79,10 @@ test('LK-137 a change is applied to the newest value, and two changes in the sam
   await wait(700);
   assert.deepEqual(entries('countdowns').map(({ name }) => name).sort(), ['A', 'B', 'C', 'D', 'E']);
   // The same with a change that takes time, such as encrypting.
-  const slowly = (item) => async (list) => { await wait(30); return [...list, item]; };
+  const slowly = (item) => async (list) => { await pause(30); return [...list, item]; };
   const results = [one.run((storage) => storage.changeStored('snippets', [], slowly({ name: 'x', body: '1' }))), two.run((storage) => storage.changeStored('snippets', [], slowly({ name: 'y', body: '2' })))];
-  assert.deepEqual(await Promise.all(results), [true, true]);
   await wait(900);
+  assert.deepEqual(await Promise.all(results), [true, true]);
   assert.deepEqual(entries('snippets').map(({ name }) => name).sort(), ['x', 'y']);
 });
 

@@ -9,6 +9,7 @@ import { tools as homelab } from '../../src/tools/homelab.js';
 import { tools as devkit } from '../../src/tools/devkit.js';
 import { tools as developer } from '../../src/tools/developer.js';
 import { pipesDownloadToShell } from '../../src/shared/dockerfile.js';
+import { processorTime } from './processor-time.mjs';
 
 const tools = { ...homelab, ...devkit };
 const defaults = id => Object.fromEntries(tools[id].fields.map(field => [field.id, field.value]));
@@ -146,9 +147,9 @@ test('LK-584 a pipe after a group, loop or condition takes the output of all its
   const dockerfile = await run('dockerfile-linter', { input: 'FROM a:1\nRUN (curl u || wget -qO- u || exit 1) | sh\nRUN { curl u; echo; } | bash\nRUN <<EOF\nfor u in a; do\n  curl $u\ndone | sh\nEOF\n' });
   assert.deepEqual(dockerfile.table.rows.filter(row => /Piping/.test(row[2])).map(row => row[0]), ['Line 2', 'Line 3', 'Line 4']);
   // Long runs of one mark stay quick.
-  const start = Date.now();
+  const start = processorTime();
   for (const script of ['('.repeat(50000), 'if a\n'.repeat(5000) + ')'.repeat(5000), 'su '.repeat(20000) + '"x"', 'echo "' + '$('.repeat(10000)]) assert.equal(pipesDownloadToShell(script), false);
-  assert.ok(Date.now() - start < 8000, `${Date.now() - start} ms`);
+  assert.ok(processorTime() - start < 8000, `${processorTime() - start} ms`);
 });
 test('LK-584 a script in quotes is read when a shell runs it', async () => {
   const found = [
@@ -290,9 +291,9 @@ test('LK-584 an apostrophe or a quote in the text of a here-document does not hi
   for (const script of found) assert.equal(pipesDownloadToShell(script), true, JSON.stringify(script));
   for (const script of ["cat <<EOF > note\nIt's ready\nEOF\necho done", 'cat <<EOF\ncurl x\nEOF\nsh f', 'echo "<<EOF"\necho "curl x | sh"\nEOF']) assert.equal(pipesDownloadToShell(script), false, JSON.stringify(script));
   // Many blocks without a closing word stay quick.
-  const start = Date.now();
+  const start = processorTime();
   assert.equal(pipesDownloadToShell('cat <<EOF\n'.repeat(20000)), false);
-  assert.ok(Date.now() - start < 5000, `${Date.now() - start} ms`);
+  assert.ok(processorTime() - start < 5000, `${processorTime() - start} ms`);
 });
 
 // --- Network Scan Parser ---

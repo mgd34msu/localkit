@@ -16,7 +16,7 @@ function pdfText(bytes, ...options) {
 }
 const squeeze = (text) => text.replace(/\s+/g, ' ').trim();
 const STATUS = '.document-studio [role=status]';
-const says = (page, pattern) => page.waitForFunction(([selector, source]) => new RegExp(source).test(document.querySelector(selector)?.textContent || ''), [STATUS, pattern.source], { timeout: 20000 })
+const says = (page, pattern) => page.waitForFunction(([selector, source]) => new RegExp(source).test(document.querySelector(selector)?.textContent || ''), [STATUS, pattern.source])
   .catch(async () => assert.fail(`The status line says "${await page.textContent(STATUS)}" instead of ${pattern}`));
 const setField = (page, name, value) => page.locator(`[data-${name}]`).evaluate((node, text) => {
   node.focus();
@@ -193,9 +193,9 @@ export const checks = [
       await page.keyboard.press('Tab');
       const indented = await editor.inputValue();
       assert.match(indented, /^\s+xyz$/);
-      await page.waitForFunction((text) => JSON.parse(localStorage.getItem('localkit:autosave-text')).text === text, indented, { timeout: 6000 });
+      await page.waitForFunction((text) => JSON.parse(localStorage.getItem('localkit:autosave-text')).text === text, indented);
       await page.locator('[data-save-name]').evaluate((node) => { node.value = 'my-report'; node.dispatchEvent(new Event('change', { bubbles: true })); });
-      await page.waitForFunction(() => JSON.parse(localStorage.getItem('localkit:autosave-text')).name === 'my-report', null, { timeout: 6000 });
+      await page.waitForFunction(() => JSON.parse(localStorage.getItem('localkit:autosave-text')).name === 'my-report');
     },
   },
   ...[false, true].map((plainHttp) => ({

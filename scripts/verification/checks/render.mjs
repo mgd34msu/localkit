@@ -1,5 +1,6 @@
 // Shown Markdown and HTML documents, and the Markdown and HTML tools.
 import assert from 'node:assert/strict';
+import { fillText, processorTime } from '../browser.mjs';
 import { BlobReader, BlobWriter, TextReader, TextWriter, ZipReader, ZipWriter } from '@zip.js/zip.js';
 
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -17,7 +18,7 @@ async function openLink(session, tool, input) {
 }
 async function preview(session, input) {
   const page = await session.openTool('text-suite');
-  await page.locator('[data-editor]').fill(input);
+  await fillText(page.locator('[data-editor]'), input);
   await page.locator('[data-mode-preview]').click();
   await page.waitForFunction(() => document.querySelector('[data-preview-view]').childElementCount > 0);
   return page;
@@ -170,22 +171,24 @@ export const checks = [
   {
     tool: 'strip-html-tags',
     name: 'LK-239 the time grows with the length of the text, not faster',
-    alone: true,
     async run({ open }) {
       const session = await open();
       const page = await session.openTool('strip-html-tags');
       const sample = '<p>hello there</p>\n<pre>a\n</pre>x<br>\n';
-      const measure = (count) => page.evaluate(async ([sample, count]) => {
-        document.querySelector('#result').textContent = '';
-        document.querySelector('[name="input"]').value = sample.repeat(count);
-        const start = performance.now();
-        document.querySelector('#tool-form').requestSubmit();
-        while (!document.querySelector('#result .text-output')) await new Promise((done) => setTimeout(done, 5));
-        return { time: performance.now() - start, text: document.querySelector('#result .text-output').textContent };
-      }, [sample, count]);
-      const best = async (count) => Math.min((await measure(count)).time, (await measure(count)).time, (await measure(count)).time);
-      const { text: output } = await measure(3);
-      assert.equal(output, Array(3).fill('hello there\n\na\nx').join('\n\n'));
+      const output = () => document.querySelector('#result .text-output')?.textContent;
+      const measure = async (count) => {
+        await page.evaluate(([sample, count]) => {
+          document.querySelector('#result').textContent = '';
+          document.querySelector('[name="input"]').value = sample.repeat(count);
+        }, [sample, count]);
+        return processorTime(page, async () => {
+          await page.evaluate(() => document.querySelector('#tool-form').requestSubmit());
+          await page.waitForFunction(output);
+        });
+      };
+      const best = async (count) => Math.min(await measure(count), await measure(count), await measure(count));
+      await measure(3);
+      assert.equal(await page.evaluate(output), Array(3).fill('hello there\n\na\nx').join('\n\n'));
       const short = await best(4000), long = await best(32000);
       assert.ok(long < Math.max(short, 40) * 20, `${Math.round(short)} ms for 4000 parts, ${Math.round(long)} ms for 32000`);
     },

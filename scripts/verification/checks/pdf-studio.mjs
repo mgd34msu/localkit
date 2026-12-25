@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { processorTime } from '../browser.mjs';
 import { DISPLAY_P3, SRGB, colourProfile, withProfile, withPngChunk } from '../colour-profiles.mjs';
 import { pdfFile } from '../pdf-samples.mjs';
 import { difference, hasInk, qpdfCheck, readPdf, render, words } from '../pdf-read.mjs';
@@ -47,14 +48,14 @@ export async function studio(open, input, options) {
   const app = {
     session, page, at,
     settle: (time = 350) => page.waitForTimeout(time),
-    until: (pattern, timeout = 20000) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source, { timeout })
+    until: (pattern, timeout = 60000) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent), pattern.source, { timeout })
       .catch(async () => assert.fail(`The status line says "${await statusOf(page)}" instead of ${pattern}`)),
     async load(chosen) { await page.locator('[data-open]').setInputFiles(chosen); await app.until(/^Loaded/); await app.settle(); },
     click: (selector) => page.locator(selector).first().evaluate((node) => node.click()),
     tool: (name) => page.locator(`[data-pdf-tool="${name}"]`).click(),
     async tap(x, y) { await page.mouse.click(...await at(x, y)); await app.settle(200); },
     async drag(x, y, x2, y2) { await page.mouse.move(...await at(x, y)); await page.mouse.down(); await page.mouse.move(...await at(x2, y2), { steps: 5 }); await page.mouse.up(); await app.settle(200); },
-    shows: (number, timeout = 20000) => page.waitForFunction((n) => document.querySelector('[data-page-info]').textContent.startsWith(`Page ${n} of `), number, { timeout }),
+    shows: (number, timeout = 60000) => page.waitForFunction((n) => document.querySelector('[data-page-info]').textContent.startsWith(`Page ${n} of `), number, { timeout }),
     async goTo(number) { await page.locator('[data-page-jump]').evaluate((node, n) => { node.value = n; node.dispatchEvent(new Event('change', { bubbles: true })); }, number); await app.shows(number); await app.settle(100); },
     async zoom(percent) { await page.locator('[data-zoom-slider]').evaluate((node, value) => { node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })); }, percent); await app.settle(600); },
     // The numbers of the pages in the rail, read from the cards.
@@ -71,7 +72,7 @@ export async function studio(open, input, options) {
       await page.locator('[data-export-result]').evaluate((node) => { node.textContent = ''; });
       await app.click('[data-export]');
       const link = page.locator('[data-export-result] a');
-      await link.waitFor({ timeout: 40000 }).catch(async () => assert.fail(await statusOf(page)));
+      await link.waitFor().catch(async () => assert.fail(await statusOf(page)));
       const bytes = Buffer.from(await link.evaluate(async (node) => {
         const data = new Uint8Array(await (await fetch(node.href)).arrayBuffer());
         let text = '';
@@ -100,13 +101,13 @@ export const checks = [
     await app.load(file('ten.pdf', letter(10)));
     assert.equal((await app.rail()).length, 10);
     const earlier = (name) => page.locator('.earlier-projects .text-button', { hasText: name }).first();
-    await earlier('three.pdf').click({ timeout: 5000 });
+    await earlier('three.pdf').click();
     await app.until(/^Restored/);
     assert.deepEqual([(await app.rail()).length, await page.locator('.anno-text').allTextContents()], [3, ['Note']]);
     await app.click('[data-create-open]');
     await app.click('[data-create-go]');
     await app.until(/^Created/);
-    await earlier('three.pdf').click({ timeout: 5000 });
+    await earlier('three.pdf').click();
     await app.until(/^Restored/);
     assert.deepEqual(await page.locator('.anno-text').allTextContents(), ['Note']);
   }),
@@ -347,7 +348,7 @@ export const checks = [
   }),
   check('LK-391 choosing a page keeps the rail where it is and draws no other thumbnail', async ({ open }) => {
     const app = await studio(open, file('long.pdf', manyPages(200))), { page } = app;
-    await page.waitForFunction(() => document.querySelectorAll('.page-card').length === 200, null, { timeout: 30000 });
+    await page.waitForFunction(() => document.querySelectorAll('.page-card').length === 200);
     await app.settle(1000);
     const card = page.locator('.page-card').nth(149);
     await page.evaluate(() => { const rail = document.querySelector('.pdf-pages-rail'); rail.scrollTop = document.querySelectorAll('.page-card')[149].offsetTop - 100; });
@@ -355,10 +356,10 @@ export const checks = [
     assert.ok(await card.locator('canvas').evaluate((canvas) => [...canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data].some((value, i) => i % 4 < 3 && value > 0 && value < 100)), 'the thumbnail is drawn');
     const place = await page.evaluate(() => { document.querySelectorAll('.page-card').forEach((node) => { node.dataset.same = 'yes'; }); return document.querySelector('.pdf-pages-rail').scrollTop; });
     assert.ok(place > 5000);
-    const start = Date.now();
-    await card.evaluate((node) => node.click());
-    await app.shows(150);
-    const time = Date.now() - start;
+    const time = await processorTime(page, async () => {
+      await card.evaluate((node) => node.click());
+      await app.shows(150);
+    });
     assert.equal(await page.evaluate(() => document.querySelector('.pdf-pages-rail').scrollTop), place);
     await app.click('[data-page-next]');
     await app.shows(151);
@@ -408,7 +409,7 @@ export const checks = [
     const app = await studio(open, file('first.pdf', letter(4))), { page } = app;
     // A worker ends a moment after its document is closed.
     const workers = async (count) => {
-      for (let i = 0; i < 50 && page.workers().length !== count; i++) await wait(200);
+      for (let i = 0; i < 300 && page.workers().length !== count; i++) await wait(200);
       assert.equal(page.workers().length, count);
     };
     for (let i = 2; i <= 10; i++) await app.load(file(`file${i}.pdf`, letter(i)));

@@ -45,7 +45,7 @@ export const checks = [
       const hide = async (input) => (await session.runTool('text-redactor', { input })).text;
       assert.equal(await hide('49 176 12 34 56 78\n812 3456 7890\n11 9 1234 5678\n91234 5678\n6 12345678\nAnna  161 496 0000  42\nAnna  49 171 1234567  42'), '[phone]\n[phone]\n[phone]\n[phone]\n[phone]\nAnna  [phone]  42\nAnna  [phone]  42');
       assert.equal(await hide('GB29 NWBK 6016 1331 9268 19\nDE89 3704 0044 0532 0130 00\nFR14 2004 1010 0505 0001 3M02 606\nKartennummer 1234 5678 9012 3456'), '[account]\n[account]\n[account]\nKartennummer [card]');
-      await session.page.getByLabel('Card and bank account numbers').waitFor({ timeout: 5000 });
+      await session.page.getByLabel('Card and bank account numbers').waitFor();
     },
   },
   {
@@ -152,7 +152,7 @@ export const checks = [
       assert.match(await saved(page, 'ics-export'), /DTSTART:20260105T050000Z/);
       await session.runTool('text-cleaner', { input: 'Call 1/5/2026 10:30 EST/EDT' });
       await saved(page, 'ics-export');
-      await page.getByText(/as local time/).first().waitFor({ timeout: 5000 });
+      await page.getByText(/as local time/).first().waitFor();
       assert.match(await page.locator('body').innerText(), /10:30 EST\/EDT/);
     },
   },
@@ -202,8 +202,8 @@ export const checks = [
       const format = async (input) => {
         await page.locator('#tool-form [name="input"]').evaluate((field, text) => { field.value = text; field.dispatchEvent(new Event('input', { bubbles: true })); }, input);
         const before = await spent();
-        await page.locator('#tool-form #run').click({ timeout: 50000 });
-        await page.waitForFunction(() => !document.querySelector('#tool-form').hasAttribute('aria-busy'), null, { timeout: 50000 });
+        await page.locator('#tool-form #run').click();
+        await page.waitForFunction(() => !document.querySelector('#tool-form').hasAttribute('aria-busy'));
         return { seconds: await spent() - before, content: await page.locator('#result').textContent() };
       };
       const keys = (count) => Array.from({ length: count }, (_, i) => `k${i}: v`).join('\n');
@@ -254,7 +254,7 @@ export const checks = [
     name: 'a tap on the notification of a finished tool shows its tab',
     async run({ open }) {
       const { context, origin, page } = await open({ context: { serviceWorkers: 'allow', permissions: ['notifications'] } });
-      const visit = async (tab, hash) => { await tab.goto(`${origin}/${hash}`); await tab.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 15000 }); };
+      const visit = async (tab, hash) => { await tab.goto(`${origin}/${hash}`); await tab.waitForFunction(() => navigator.serviceWorker.controller); };
       await visit(page, '#/settings');
       await visit(await context.newPage(), '#/tool/hash-text');
       await page.bringToFront();

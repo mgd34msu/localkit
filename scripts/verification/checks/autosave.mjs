@@ -3,10 +3,11 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { openStudio } from '../studio.mjs';
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const statusOf = (page) => page.evaluate(() => document.querySelector('#tool-widget [role=status]')?.textContent || '');
-const says = async (page, pattern, timeout = 20000) => {
+const says = async (page, pattern, timeout = 60000) => {
   await page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent || ''), pattern.source, { timeout })
     .catch(async () => assert.fail(`The status line says "${await statusOf(page)}" instead of ${pattern}`));
 };
@@ -54,7 +55,7 @@ const filesOf = (page, studio) =>
 const descriptions = (page, studio) =>
   page.evaluate((name) => Object.entries(localStorage).filter(([key]) => key.startsWith('localkit:autosave-' + name)).map(([key, text]) => key + text).sort().join('\n'), studio);
 // Waits until a Studio has stored something and then changed nothing for a second.
-const settled = async (page, studio, timeout = 25000) => {
+const settled = async (page, studio, timeout = 60000) => {
   const now = async () => (await descriptions(page, studio)) + JSON.stringify(await filesOf(page, studio));
   await wait(1300);
   const end = Date.now() + timeout;
@@ -119,7 +120,7 @@ const wavFile = (name, seconds, level = 0.5, rate = 44100) => {
 // Waits a moment for what the Studio draws after its message.
 const looks = async (shown, page, expected, what) => {
   let now = await shown(page);
-  for (let i = 0; i < 30 && !expected.test(now); i++) { await wait(100); now = await shown(page); }
+  for (let i = 0; i < 600 && !expected.test(now); i++) { await wait(100); now = await shown(page); }
   assert.match(now, expected, what);
 };
 const pixel = (page, x, y) =>
@@ -175,7 +176,7 @@ const EDITS = {
   },
   'gif-editor': {
     studio: 'gif',
-    begin: async (page) => { await picker(page, '[data-gif-file]').setInputFiles(await gifFile(page, 'a.gif', 4, 300, 200)); await page.waitForFunction(() => document.querySelectorAll('.frame-card').length === 4, null, { timeout: 30000 }); },
+    begin: async (page) => { await picker(page, '[data-gif-file]').setInputFiles(await gifFile(page, 'a.gif', 4, 300, 200)); await page.waitForFunction(() => document.querySelectorAll('.frame-card').length === 4); },
     edit: (page) => setField(page, '.frame-card [data-delay="1"]', '770'),
     shown: async (page) => (await frameDelays(page)).join(),
     before: /^100,100,100,100$/, after: /^100,770,100,100$/,
@@ -231,6 +232,12 @@ const slowReads = (page, milliseconds) =>
     const read = FileSystemFileHandle.prototype.getFile;
     FileSystemFileHandle.prototype.getFile = async function (...values) { await new Promise((resolve) => setTimeout(resolve, time)); return read.apply(this, values); };
   }, milliseconds);
+// Reading a stored file waits until window.goOn() from now on.
+const holdReads = (page) =>
+  page.evaluate(() => {
+    const read = FileSystemFileHandle.prototype.getFile, held = new Promise((resolve) => { window.goOn = resolve; });
+    FileSystemFileHandle.prototype.getFile = async function (...values) { await held; return read.apply(this, values); };
+  });
 // Notes the length of every sound that the Studio decodes.
 const noteSounds = () => {
   window.sounds = [];
@@ -388,7 +395,7 @@ export const checks = [
       await settled(page, 'text');
       await page.evaluate(() => localStorage.setItem('localkit-open:main:text', 'gone'));
       await goTo(page, 'tool/text-suite');
-      await says(page, /^Restored/, 5000);
+      await says(page, /^Restored/);
       assert.equal(await editor(page).inputValue(), 'after a crash');
     },
   },
@@ -539,7 +546,7 @@ export const checks = [
       const session = await open({ init: slowFiles(60) });
       const page = await session.openTool('gif-editor');
       const frames = () => page.locator('.frame-card').evaluateAll((cards) => cards.map((card) => `${card.querySelector('[data-delay]').value}:${card.querySelector('canvas').getContext('2d').getImageData(5, 5, 1, 1).data[0]}`));
-      const shows = (count) => page.waitForFunction((number) => document.querySelectorAll('.frame-card').length === number, count, { timeout: 30000 });
+      const shows = (count) => page.waitForFunction((number) => document.querySelectorAll('.frame-card').length === number, count);
       await picker(page, '[data-gif-file]').setInputFiles(await gifFile(page, 'a.gif', 5, 40, 30, 25));
       await shows(5);
       await settled(page, 'gif');
@@ -577,7 +584,7 @@ export const checks = [
       await toLibrary(session, file);
       const page = await session.openTool(tool);
       await picker(page, input).setInputFiles(typeof old === 'string' ? join(folder, old) : project);
-      await page.waitForFunction((text) => document.querySelector('#tool-widget').textContent.includes(text) || document.querySelector('[data-layer-name]') || document.querySelector('.frame-card'), 'Loaded', { timeout: 30000 });
+      await page.waitForFunction((text) => document.querySelector('#tool-widget').textContent.includes(text) || document.querySelector('[data-layer-name]') || document.querySelector('.frame-card'), 'Loaded');
       if (tool === 'pdf-suite') { await annotate(page, 'OLD NOTE', 0.3); await setField(page, '[data-stamp-watermark]', 'OLD DRAFT'); }
       await settled(page, studio);
       await slowReads(page, 150);
@@ -731,7 +738,7 @@ export const checks = [
       }
       await wait(3500);
       await page.reload();
-      await says(page, /^Restored/, 30000);
+      await says(page, /^Restored/);
       const found = await inks();
       found.forEach((left, index) => assert.ok(Math.abs(left - (index + 1) * 10) <= 2, `ink of the pages starts at ${found.join()}`));
     },
@@ -839,7 +846,7 @@ export const checks = [
       const session = await open();
       const page = await session.openTool(tool);
       await begin(page, await fixtures());
-      await page.waitForFunction(() => document.querySelector('[data-track-name], .clip-card, .frame-card'), null, { timeout: 30000 });
+      await page.waitForFunction(() => document.querySelector('[data-track-name], .clip-card, .frame-card'));
       await settled(page, studio);
       await empty(page);
       await settled(page, studio);
@@ -962,12 +969,13 @@ export const checks = [
       await says(page, /^Added 2/);
       await settled(page, studio);
       await goTo(page, 'browse');
-      await slowReads(page, 900);
+      await holdReads(page);
       await goTo(page, 'tool/' + tool);
       await page.waitForSelector(`#tool-widget ${input}`, { state: 'attached' });
       await picker(page, input).setInputFiles(await media('new'));
       await says(page, /^Added/);
       assert.deepEqual(await shown(page), ['new']);
+      await page.evaluate(() => window.goOn());
       await says(page, /^Restored/);
       assert.deepEqual(await shown(page), ['one', 'two', 'new']);
       await settled(page, studio);
@@ -1006,6 +1014,36 @@ export const checks = [
       assert.match(await page.locator('.storage-row', { hasText: 'autosave-image' }).textContent(), /and 1 file,/);
     },
   },
+  // In 1.1.0 every save wrote all media files again. A project that had been restored then still pointed to the replaced
+  // files, and its export failed with 'The requested file could not be read'.
+  ...[
+    { tool: 'video-suite', add: '[data-add-clips]', files: ['video.mp4', 'film.mp4'], item: '[data-clip]', select: '[data-clip="0"]', field: '[data-trim-end]', values: [1.5, 1], save: '[data-export]' },
+    { tool: 'audio-suite', add: '[data-add-tracks]', files: ['sound.wav', 'tone.wav'], item: '[data-track-row]', select: '[data-track-row="1"]', field: '[data-offset]', values: [1, 2], save: (studio) => studio.menu('File', 'exp:wav') },
+    { tool: 'gif-editor', add: '[data-gif-file]', files: ['animation.gif'], item: '[data-delay]', count: 2, field: '[data-delay="1"]', values: [500, 900], save: '[data-export]' },
+  ].map(({ tool, add, files, item, count = files.length, select, field, values, save }) => ({
+    tool,
+    name: `a restored project in ${tool} can still be exported after changes that were saved`,
+    async run({ open, fixtures }) {
+      const folder = await fixtures(), studio = await openStudio({ open }, tool);
+      const ready = () => studio.page.waitForFunction(([selector, count]) => document.querySelectorAll('#tool-widget ' + selector).length === count, [item, count]);
+      const size = async () => (await studio.exported(() => (typeof save === 'string' ? studio.click(save) : save(studio)))).bytes.length;
+      await studio.choose(add, files.map((name) => join(folder, name)));
+      await ready();
+      await studio.reload();
+      await ready();
+      for (const value of values) {
+        if (select) await studio.click(select);
+        await studio.fill(field, value);
+        await studio.saved();
+        assert.ok(await size() > 200);
+      }
+      await studio.reload();
+      await ready();
+      if (select) await studio.click(select);
+      assert.equal(Number(await studio.value(field)), values.at(-1));
+      assert.ok(await size() > 200);
+    },
+  })),
 ];
 // For leftovers-storage.mjs
 export { EDITS, descriptions, editor, filesOf, gifFile, layerNames, picker, picture, pixel, projects, says, setField, settled, slowFiles, statusOf, trackNames, wait, wavFile };

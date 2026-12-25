@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { placeHeadline } from '../../src/shared/headline.js';
+import { processorTime } from './processor-time.mjs';
 import { limitsUsed, linePieces, smsInfo, xLength } from '../../src/shared/social-text.js';
 import { tools } from '../../src/tools/social.js';
 
@@ -50,10 +51,10 @@ test('LK-405 a short headline is where version 1.1.0 drew it', () => {
   assert.equal(place('Hi', [1080, 1080], { x: 0.97, align: 'right' }).x.toFixed(3), '1047.600');
 });
 test('LK-405 a pasted page of text does not freeze the preview', () => {
-  const started = performance.now();
+  const before = processorTime();
   place('word and '.repeat(1500), [1080, 1080]);
   place('x'.repeat(2000), [1080, 1080]);
-  assert.ok(performance.now() - started < 5000);
+  assert.ok(processorTime() - before < 5000);
 });
 test('LK-407 Social Character Counter and Social Studio use the same limits', () => {
   for (const text of ['hello', '新しい😀 https://example.org/' + 'a'.repeat(300), '#one #two #three', '']) {

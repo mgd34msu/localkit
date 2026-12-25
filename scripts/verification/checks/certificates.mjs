@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { X509Certificate, createHash, createHmac, createPrivateKey } from 'node:crypto';
 import forge from 'node-forge';
+import { processorTime } from '../browser.mjs';
 import { bmpNames, bytesOfPem, ed25519, issuer, leaf, leafFingerprint, makeCertificate, pkcs12, root } from '../certificates.mjs';
 
 const upload = (name, contents) => ({ name, mimeType: '', buffer: Buffer.from(contents) });
@@ -9,19 +10,13 @@ const file = (result, name) => result.files.find((entry) => entry.name === name)
 const phrase = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
 const bundle = (names) => [makeCertificate('site.test', { issuer: 'Issuer' }), makeCertificate('Issuer', { issuer: 'Root', ca: true }), makeCertificate('Root', { ca: true })].filter((_, i) => names.includes(i)).join('');
 
-// Starts a 4096-bit key and records the longest time in which the page could not react.
+// Starts a 4096-bit key.
 async function startLargeKey(session, tool) {
   const page = await session.openTool(tool);
   await page.locator('[name="bits"]').selectOption('4096');
-  await page.evaluate(() => {
-    let last = performance.now();
-    window.longest = 0;
-    setInterval(() => { const now = performance.now(); window.longest = Math.max(window.longest, now - last); last = now; }, 20);
-  });
   await page.locator('#run').click();
   return page;
 }
-const stall = (page) => page.evaluate(() => Math.round(window.longest));
 
 export const checks = [
   {
@@ -192,29 +187,25 @@ export const checks = [
     {
       tool,
       name: 'LK-641 the page keeps reacting while a 4096-bit key is made',
-      alone: true,
       async run({ open }) {
         const page = await startLargeKey(await open(), tool);
-        await page.waitForSelector('#result .download-link');
-        const longest = await stall(page);
-        assert.ok(longest < 2000, `the page did not react for ${longest} ms`);
+        const time = await processorTime(page, () => page.waitForSelector('#result .download-link'));
+        assert.ok(time < 2000, `the page itself was busy for ${Math.round(time)} ms`);
       },
     },
     {
       tool,
       name: 'LK-641 over plain HTTP a worker makes the key, and leaving the page ends it',
-      alone: true,
       async run({ open }) {
         const session = await open({ plainHttp: true });
         const small = await session.runTool(tool);
         const own = createPrivateKey(file(small, 'private-key.pem')), signed = small.files[0].bytes.toString();
         if (tool === 'csr-generator') assert.ok(forge.pki.certificationRequestFromPem(signed).verify());
         else assert.ok(new X509Certificate(signed).checkPrivateKey(own));
-        const [worker, page] = await Promise.all([session.page.waitForEvent('worker', { timeout: 10000 }), startLargeKey(session, tool)]);
+        const [worker, page] = await Promise.all([session.page.waitForEvent('worker'), startLargeKey(session, tool)]);
         const ended = new Promise((resolve) => worker.once('close', resolve));
-        await page.waitForTimeout(1000);
-        const longest = await stall(page);
-        assert.ok(longest < 2000, `the page did not react for ${longest} ms`);
+        const time = await processorTime(page, () => page.waitForTimeout(1000));
+        assert.ok(time < 500, `the page itself was busy for ${Math.round(time)} of 1000 ms`);
         await page.evaluate(() => { location.hash = '#/tool/word-counter'; });
         await ended;
       },

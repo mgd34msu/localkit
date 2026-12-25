@@ -47,7 +47,7 @@ async function searched(session, query, wanted) {
   await page.keyboard.press('Control+k');
   await page.fill('#search-input', query);
   const first = () => page.evaluate(() => document.querySelector('#search-results .search-item strong')?.textContent || 'no tool');
-  await page.waitForFunction(name => document.querySelector('#search-results .search-item strong')?.textContent === name, wanted, { timeout: 4000 }).catch(() => {});
+  await page.waitForFunction(name => document.querySelector('#search-results .search-item strong')?.textContent === name, wanted).catch(() => {});
   assert.equal(await first(), wanted, query);
 }
 const followed = async page => {
@@ -71,7 +71,7 @@ export const checks = [
       await session.page.goto(session.origin + '/#/browse');
       await session.page.waitForSelector('#main .tool-card');
       await session.page.fill('#main input[type=search]', 'mp4 to webm');
-      await session.page.waitForFunction(() => document.querySelector('#main .tool-card h3')?.textContent === 'Video Converter', null, { timeout: 4000 });
+      await session.page.waitForFunction(() => document.querySelector('#main .tool-card h3')?.textContent === 'Video Converter');
     },
   },
   {

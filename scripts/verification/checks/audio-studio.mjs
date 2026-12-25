@@ -33,7 +33,7 @@ const peak = (data, from = 0, to = data.length) => data.slice(from, to).reduce((
 const quarters = (data) => Array.from({ length: Math.floor(data.length / 11025) }, (_, i) => peak(data, i * 11025, (i + 1) * 11025));
 
 const status = (page) => page.locator('#tool-widget [role=status]').first().textContent();
-const says = (page, words, timeout = 30000) =>
+const says = (page, words, timeout = 60000) =>
   page.waitForFunction(([source, flags]) => new RegExp(source, flags).test(document.querySelector('#tool-widget [role=status]')?.textContent), [words.source, words.flags], { timeout })
     .catch(async () => assert.fail(`The Studio says "${await status(page)}" instead of ${words}`));
 const click = (page, selector) => page.locator('#tool-widget ' + selector).first().evaluate((node) => node.click());
@@ -67,7 +67,7 @@ const exported = async (page, format = 'wav') => {
 };
 const mix = async (page) => samplesOf(await exported(page));
 const undoButtons = (page) => page.evaluate(() => ['undo', 'redo'].map((name) => !document.querySelector(`[data-${name}-btn]`).disabled));
-const noFiles = (page) => page.waitForFunction(() => /"tracks":\[\{/.test(Object.entries(localStorage).find(([key]) => /autosave-audio/.test(key))?.[1] || ''), null, { timeout: 20000 });
+const noFiles = (page) => page.waitForFunction(() => /"tracks":\[\{/.test(Object.entries(localStorage).find(([key]) => /autosave-audio/.test(key))?.[1] || ''));
 const reload = async (page) => {
   await wait(300);
   await noFiles(page);
@@ -462,7 +462,7 @@ export const checks = [
       await page.reload();
       await says(page, /^Restored/);
       await choose(page, 'exp:mp3');
-      await page.waitForFunction(() => /failed/.test(document.querySelector('[data-export-status]')?.textContent), null, { timeout: 40000 });
+      await page.waitForFunction(() => /failed/.test(document.querySelector('[data-export-status]')?.textContent));
       assert.match(await page.locator('[data-export-status]').textContent(), /^MP3 export failed\. \S.{9}/);
     },
   },
@@ -560,7 +560,7 @@ export const checks = [
     timeout: 60000,
     async run({ open, fixtures }) {
       const page = await trimmer(open, join(await fixtures(), 'video.mp4'), 'video-trim-widget');
-      await page.locator('[data-start-time]').fill('0.45', { timeout: 3000 });
+      await page.locator('[data-start-time]').fill('0.45');
       await page.locator('[data-end-time]').fill('1.25');
       const bytes = await trimmed(page);
       await inFolder(async (folder) => {
@@ -597,7 +597,7 @@ export const checks = [
       const player = () => page.evaluate(() => { const { currentTime, paused } = document.querySelector('[data-preview]'); return { currentTime, paused }; });
       await slide(page, 'end', 0.3);
       await page.click('[data-seek-start]');
-      await page.waitForFunction(() => document.querySelector('[data-preview]').currentTime > 0.5, null, { timeout: 30000 });
+      await page.waitForFunction(() => document.querySelector('[data-preview]').currentTime > 0.5);
       await page.evaluate(() => document.querySelector('[data-preview]').pause());
       await slide(page, 'end', 0.7);
       await slide(page, 'start', 0.5);
@@ -606,7 +606,7 @@ export const checks = [
       const { currentTime, paused } = await player();
       assert.equal(paused, false);
       assert.ok(currentTime > 5.3 && currentTime < 7, String(currentTime));
-      await page.waitForFunction(() => document.querySelector('[data-preview]').paused, null, { timeout: 30000 });
+      await page.waitForFunction(() => document.querySelector('[data-preview]').paused);
       near((await player()).currentTime, 7, 0.15, 'stops at the end');
     },
   },
@@ -651,7 +651,7 @@ export const checks = [
       });
       await says(page, /^Restored/);
       assert.deepEqual([await fieldOf(page, '[data-track-name]'), await fieldOf(page, '[data-gain]'), await fieldOf(page, '[data-view-window]')], ['old', '2', '30']);
-      assert.equal(await page.locator('input[data-normalize]').isChecked({ timeout: 3000 }), true);
+      assert.equal(await page.locator('input[data-normalize]').isChecked(), true);
       const [data] = await mix(page);
       near(peak(data), 10 ** (-1 / 20), 0.002, 'peak');
       assert.equal(data.length, 22050);

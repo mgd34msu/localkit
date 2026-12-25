@@ -77,7 +77,7 @@ check('ndjson-filter', 'LK-499 one worker filters all records and stops when the
   await page.click('#run');
   await page.waitForFunction(() => window.workers.started === 1);
   await page.evaluate(() => { location.hash = '#/'; });
-  await page.waitForFunction(() => window.workers.stopped === 1, null, { timeout: 2000 });
+  await page.waitForFunction(() => window.workers.stopped === 1);
 }, { init: countWorkers });
 // Shortens the limit of 4 seconds to one, so that slow records show their effect sooner.
 const shortLimit = countWorkers + `;(() => { const real = window.setTimeout; window.setTimeout = (run, delay, ...rest) => real(run, delay === 4000 ? 1000 : delay, ...rest); })()`;

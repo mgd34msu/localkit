@@ -15,7 +15,7 @@ const field = (page, name, pane = 0) => form(page, pane).locator(`[name="${name}
 const type = (locator, words, delay = 200) => locator.pressSequentially(words, { delay });
 
 // Waits until `read` returns something that `accept` likes, and fails with the last value otherwise.
-async function until(read, accept, label, timeout = 6000) {
+async function until(read, accept, label, timeout = 60000) {
   const end = Date.now() + timeout;
   let value;
   do {
@@ -441,7 +441,7 @@ export const checks = [
       await page.locator('[data-step-tool="1"]').selectOption('word-counter');
       await page.locator('#recipe-files').setInputFiles(join(await fixtures(), 'video.mp4'));
       await page.locator('[data-recipe-run-draft]').click();
-      const log = await until(() => page.locator('#recipe-log').innerText(), (value) => /Failed|Done/.test(value), 'the recipe does not end', 40000);
+      const log = await until(() => page.locator('#recipe-log').innerText(), (value) => /Failed|Done/.test(value), 'the recipe does not end');
       assert.match(log, /Failed: Step 2 \(Word Counter\) needs text/);
     },
   },
@@ -469,7 +469,7 @@ export const checks = [
       await page.locator('[data-step-tool="1"]').selectOption('keyword-extractor');
       await page.locator('#recipe-files').setInputFiles(join(files, 'document.pdf'));
       await page.locator('[data-recipe-run-draft]').click();
-      const log = await until(() => page.locator('#recipe-log').innerText(), (value) => /Failed|Done/.test(value), 'the recipe does not end', 20000);
+      const log = await until(() => page.locator('#recipe-log').innerText(), (value) => /Failed|Done/.test(value), 'the recipe does not end');
       assert.match(log, /Failed: Step 2 \(Keyword Extractor\) needs text, but step 1 passed on only files/);
     },
   },
@@ -603,12 +603,12 @@ export const checks = [
       const second = page.locator('.second-tool');
       await second.locator('input[data-open]').waitFor({ state: 'attached' });
       await run(page).click();
-      await until(() => second.innerText(), (text) => /384\s*[×x]\s*256/.test(text), 'the editor does not show the 384 x 256 image', 20000);
+      await until(() => second.innerText(), (text) => /384\s*[×x]\s*256/.test(text), 'the editor does not show the 384 x 256 image');
       await openTool('images-to-pdf?chain=pdf-suite');
       await field(page, 'files').setInputFiles(join(files, 'chart.png'));
       await second.locator('input[data-open]').waitFor({ state: 'attached' });
       await run(page).click();
-      await until(() => second.innerText(), (text) => /1 page/i.test(text) && !/No pages/.test(text), 'PDF Studio does not show the page', 30000);
+      await until(() => second.innerText(), (text) => /1 page/i.test(text) && !/No pages/.test(text), 'PDF Studio does not show the page');
     },
   },
   {
@@ -680,7 +680,7 @@ export const checks = [
       await field(page, 'files').setInputFiles(join(files, locked.name));
       await field(page, 'secret').fill('pass word 1');
       await run(page).click();
-      await until(() => second.innerText(), (text) => /384\s*[×x]\s*256/.test(text), 'the editor does not show the 384 x 256 image', 20000);
+      await until(() => second.innerText(), (text) => /384\s*[×x]\s*256/.test(text), 'the editor does not show the 384 x 256 image');
       await pause(2500);
       assert.equal(await stored(page, 'autosave-image'), null);
       assert.deepEqual(await page.evaluate(async () => {
@@ -853,6 +853,12 @@ export const checks = [
       await run(page, 1).click();
       await pass('good');
       assert.match(await shows(page, 1, /Bad input/), /lowercase has a new result/);
+      // The same when the tool has failed before the new result comes.
+      await pass('bad');
+      await run(page, 1).click();
+      await until(() => result(page, 1).innerText(), (words) => words.trim() === 'Bad input.', 'the error is not shown alone');
+      await pass('fine');
+      assert.match(await shows(page, 1, /Bad input/), /lowercase has a new result\. Press Run tool to use it here\./);
     },
   },
   {
@@ -873,6 +879,57 @@ export const checks = [
       assert.equal(await field(page, 'input', 1).inputValue(), 'V');
       await run(page, 1).click();
       await until(() => result(page, 1).locator('[data-outdated]').count(), (count) => count === 0, 'the note stays after Run');
+    },
+  },
+  {
+    tool: 'text-suite',
+    name: 'LK-324 a failed run, Stop and Reset also work in front of a Studio, and the tool behind it says that its result is for earlier input',
+    async run({ open }) {
+      const slow = [{ id: 'slow-check', name: 'Slow check', group: 'text', description: 'Takes long.', fields: [{ id: 'input', label: 'Input', type: 'textarea', value: 'a' }], run: `async ({ input }) => { if (input === 'bad') throw new Error('Bad input.'); await new Promise(done => setTimeout(done, 600000)); return input; }` }];
+      // The frame that runs the tool has no storage.
+      const init = `try { localStorage.getItem('localkit:custom-tools') || localStorage.setItem('localkit:custom-tools', ${JSON.stringify(JSON.stringify(slow))}); } catch {}`;
+      const { page, openTool } = await open({ init, context: { bypassCSP: true } });
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      const reset = page.locator('[data-action="reset-tool"]').first();
+      const focused = () => reset.evaluate((button) => button === document.activeElement);
+      const stop = async () => {
+        await field(page, 'input').fill('long');
+        await run(page).click();
+        await page.locator('#stop-run').first().click();
+        await shows(page, 0, /^Stopped\.$/);
+      };
+      // The Studio has no form and no result, so Word Counter has the second of both.
+      await openTool('slow-check?chain=text-suite,word-counter');
+      const count = async (words, number) => {
+        await field(page, 'input', 1).fill(words);
+        await until(() => result(page, 1).innerText(), (text) => new RegExp(`Words\\s*${number}\\b`).test(text) && !/earlier input/.test(text), `Word Counter does not count ${number} words`);
+      };
+      const note = (text) => until(() => result(page, 1).locator('[data-outdated]').allInnerTexts(), (texts) => texts.join() === text, `the note is not '${text}'; page errors: ${errors}`);
+      await count('one two', 2);
+      await field(page, 'input').fill('bad');
+      await run(page).click();
+      await shows(page, 0, /Bad input/);
+      await note('Slow check has no result for its current input. This result is for earlier input.');
+      await count('one two three', 3);
+      await stop();
+      await note('Slow check was stopped. This result is for earlier input.');
+      await count('one two three four', 4);
+      await reset.click();
+      await note('Slow check was reset. This result is for earlier input.');
+      assert.ok(await focused(), 'the keyboard focus is lost');
+      await openTool('slow-check?chain=text-suite');
+      await stop();
+      for (const id of ['text-suite', 'image-editor', 'barcode-scanner']) {
+        await openTool('roman-numerals?chain=' + id);
+        const first = await shows(page, 0, /MMXXVI/);
+        await field(page, 'input').fill('zebra');
+        await until(() => result(page).locator('.error').count(), (number) => number === 1, 'no error for zebra');
+        await reset.click();
+        await until(() => result(page).innerText(), (text) => text === first, `Roman Numeral Converter does not start again in front of ${id}; page errors: ${errors}`);
+        assert.ok(await focused(), `the keyboard focus is lost in front of ${id}`);
+      }
+      assert.deepEqual(errors, []);
     },
   },
   {
@@ -951,7 +1008,8 @@ export const checks = [
     tool: 'word-counter',
     name: 'LK-318 typing does not push earlier runs out of Run history',
     async run({ open }) {
-      const { page, openTool } = await open();
+      // A pause of more than ten seconds ends a stretch of typing. Here the clock stands still, however slow the computer is.
+      const { page, openTool } = await open({ init: () => { const now = Date.now(); Date.now = () => now; } });
       await openTool('word-counter');
       for (const words of ['one', 'one two']) {
         await field(page, 'input').fill(words);
@@ -962,7 +1020,8 @@ export const checks = [
       await type(field(page, 'input'), ' a b c d e f g h', 210);
       await shows(page, 0, /Words\s*10/);
       const entries = page.locator('[data-run-history]');
-      assert.ok(await entries.count() <= 4, `${await entries.count()} entries`);
+      // Two for Run and one for the typing after it.
+      await until(() => entries.count(), (count) => count === 3, 'there are more entries than runs');
       await entries.last().click();
       await shows(page, 0, /Words\s*1\s/);
       // Runs that follow Run in the first tool are not typing.

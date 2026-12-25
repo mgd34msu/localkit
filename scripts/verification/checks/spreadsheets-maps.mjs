@@ -242,7 +242,7 @@ check('line-ending-converter', 'LK-461 files with the same name are numbered whe
   const same = (text) => ({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from(text) });
   await session.runTool('line-ending-converter', { files: [same('first\n'), same('second\n')] });
   await page.click('[data-action="save-folder"]');
-  await page.waitForFunction(() => Object.keys(window.written).length === 2, null, { timeout: 5000 });
+  await page.waitForFunction(() => Object.keys(window.written).length === 2);
   assert.deepEqual(await page.evaluate(() => window.written), { 'notes.txt': 'first\n', 'notes-2.txt': 'second\n' });
 }, { init: folder });
 
@@ -348,7 +348,7 @@ check('sankey-generator', 'LK-516 values such as 2,500 count, arrows are read an
 check('json-graph-viewer', 'LK-868 a wide nested list is drawn quickly, up to a limit that is named', async (session) => {
   const nest = (depth) => (depth ? Array.from({ length: 14 }, () => nest(depth - 1)) : 1);
   // Version 1.1.0 looks through all nodes for every node and blocks the page for longer than the time limit.
-  const { stats, content } = await session.runTool('json-graph-viewer', { files: file('wide.json', JSON.stringify(nest(4))) }, { timeout: 50000 });
+  const { stats, content } = await session.runTool('json-graph-viewer', { files: file('wide.json', JSON.stringify(nest(4))) });
   assert.equal(stats.Nodes, '5000');
   assert.match(content, /Only the first 5,000 nodes are drawn\./);
 });

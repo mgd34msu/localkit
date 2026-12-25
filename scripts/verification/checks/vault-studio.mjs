@@ -236,7 +236,7 @@ export const checks = [
     await add(one, { title: 'Later' });
     const two = await secondTab(session);
     await chooseBackup(two, backup);
-    await two.waitForSelector('[data-import-master]:visible', { timeout: 3000 }).catch(() => assert.fail('the import does not ask for the password'));
+    await two.waitForSelector('[data-import-master]:visible').catch(() => assert.fail('the import does not ask for the password'));
     await two.fill('[data-import-master]', PASSWORD);
     await two.click('[data-import-go]');
     await says(two, /Backup imported/);
@@ -290,16 +290,21 @@ export const checks = [
     const backup = JSON.parse(await backupOf(page)), before = await blob(page);
     await page.click('[data-lock]');
     const refused = async (content, reason, password = PASSWORD) => {
+      // An empty status line, so that the message for the file before is not taken for the new one.
+      await page.evaluate(() => { document.querySelector('#tool-widget [role=status]').textContent = ''; });
       await chooseBackup(page, typeof content === 'string' ? content : JSON.stringify(content));
-      const asked = await page.waitForSelector('[data-import-master]:visible', { timeout: 700 }).catch(() => null);
-      if (asked) {
+      const question = page.locator('[data-import-master]:visible');
+      const answered = () => page.waitForFunction(() => document.querySelector('#tool-widget [role=status]').textContent.trim());
+      await Promise.race([question.waitFor(), answered()]);
+      if (await question.count()) {
         await page.fill('[data-import-master]', password);
         await page.click('[data-import-go]');
+        await answered();
       }
-      await wait(400);
       assert.deepEqual(await blob(page), before, `the vault was replaced by: ${reason}`);
       await says(page, reason);
       await page.keyboard.press('Escape');
+      await question.waitFor({ state: 'hidden' });
     };
     await refused({ app: 'localkit-backup' }, /is not an encrypted LocalKit backup, or it is damaged\. Nothing was imported/);
     await refused('{"app":', /is not an encrypted LocalKit backup/);
@@ -320,7 +325,7 @@ export const checks = [
     await page.click('[data-lock]');
     const bring = async (content, password) => {
       await chooseBackup(page, content);
-      await page.waitForSelector('[data-import-master]:visible', { timeout: 3000 }).catch(() => assert.fail('the import does not ask for the password'));
+      await page.waitForSelector('[data-import-master]:visible').catch(() => assert.fail('the import does not ask for the password'));
       await page.fill('[data-import-master]', password);
       await page.keyboard.press('Enter');
       await says(page, /Backup imported/);
@@ -445,7 +450,7 @@ export const checks = [
     const backup = await backupOf(page);
     await add(page, { title: 'Later' });
     await chooseBackup(page, backup);
-    await page.waitForSelector('[data-import-master]:visible', { timeout: 3000 }).catch(() => {});
+    await page.waitForSelector('[data-import-master]:visible').catch(() => {});
     if (await page.locator('[data-import-master]:visible').count()) {
       await page.fill('[data-import-master]', PASSWORD);
       await page.click('[data-import-go]');

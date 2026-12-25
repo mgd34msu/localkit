@@ -17,11 +17,12 @@ function selfSigned() {
   }
 }
 
-// `script` runs in the page before LocalKit does. `host`, `secure` and `password` change how the server is reached.
-export async function alteredServer(origin, { script = '', host = '127.0.0.1', secure = false, password } = {}) {
+// `script` runs in the page before LocalKit does. `onRequest` gets the path of every request before it is answered. `host`, `secure` and `password` change how the server is reached.
+export async function alteredServer(origin, { script = '', host = '127.0.0.1', secure = false, password, onRequest } = {}) {
   const upstream = new URL(origin);
   const wanted = password && 'Basic ' + Buffer.from('localkit:' + password).toString('base64');
   const handler = (request, response) => {
+    onRequest?.(request.url);
     if (wanted && request.headers.authorization !== wanted)
       return response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="LocalKit"' }).end();
     if (request.url === '/altered.js') return response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(script);

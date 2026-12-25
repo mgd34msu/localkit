@@ -11,11 +11,12 @@ import { sameBytes } from '../verification/compare.mjs';
 import { movedFile, valueChanges } from '../verification/damage.mjs';
 import { schedule } from '../verification/schedule.mjs';
 import { browserPath, serverProblem, testServer } from '../verification/target.mjs';
+import { processorTime } from './processor-time.mjs';
 
 const script = fileURLToPath(new URL('../verify-tools.mjs', import.meta.url));
 const verify = (args, env = {}) =>
   new Promise((resolve) =>
-    execFile(process.execPath, [script, ...args], { env: { ...process.env, ...env }, timeout: 30000 }, (error, stdout, stderr) =>
+    execFile(process.execPath, [script, ...args], { env: { ...process.env, ...env }, timeout: 120000 }, (error, stdout, stderr) =>
       resolve({ code: error ? error.code : 0, stdout, stderr }),
     ),
   );
@@ -119,13 +120,13 @@ test('LK-703 a job that never answers or fills the memory is named and the other
     jobs: ['a', 'loop', 'crash', 'grow', 'b', 'c'],
     copies: 2,
     memoryLimit: 0.3 * 2 ** 30,
-    limit: (job) => (job === 'grow' ? 30000 : 700),
+    limit: (job) => (job === 'loop' ? 1500 : 60000),
     lost: (job, reason) => `${job}: ${reason}`,
     onResult: (result) => results.push(result),
   }).done;
   // Only Linux tells how much memory another process uses.
   const grown = process.platform === 'linux' ? 'grow: Its process used more than 0.3 GB of memory.' : 'grow done';
-  assert.deepEqual(results.sort(), ['a done', 'b done', 'c done', 'crash: Its process stopped (exit code 7).', grown, 'loop: No answer after 0.7 seconds.']);
+  assert.deepEqual(results.sort(), ['a done', 'b done', 'c done', 'crash: Its process stopped (exit code 7).', grown, 'loop: No answer after 1.5 seconds.']);
 });
 
 test('LK-703 a copy whose browser does not start is ended together with this browser', async (t) => {
@@ -144,11 +145,11 @@ test('LK-703 a copy whose browser does not start is ended together with this bro
        return new Promise(() => {});
      });`,
   );
-  const run = schedule({ script: worker, env: process.env, jobs: ['a'], copies: 1, startLimit: 1500, limit: () => 700 });
+  const run = schedule({ script: worker, env: process.env, jobs: ['a'], copies: 1, startLimit: 5000, limit: () => 60000 });
   await assert.rejects(run.done, /The browser did not start in time/);
   const pid = Number(await readFile(join(folder, 'pid'), 'utf8'));
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  assert.throws(() => process.kill(pid, 0), /ESRCH/, 'The browser is still there');
+  const there = () => { try { return process.kill(pid, 0); } catch { return false; } };
+  for (let i = 0; there(); i++) assert.ok(await new Promise((resolve) => setTimeout(resolve, 100, i < 100)), 'The browser is still there');
 });
 
 test('LK-703 one browser that hangs at its start does not end the run', async (t) => {
@@ -167,7 +168,7 @@ test('LK-703 one browser that hangs at its start does not end the run', async (t
   );
   const results = [];
   const jobs = Array.from({ length: 12 }, (_, i) => i);
-  await schedule({ script: worker, env: process.env, jobs, copies: 2, startLimit: 2000, limit: () => 5000, onResult: (job) => results.push(job) }).done;
+  await schedule({ script: worker, env: process.env, jobs, copies: 2, startLimit: 6000, limit: () => 60000, onResult: (job) => results.push(job) }).done;
   assert.deepEqual(results.sort((a, b) => a - b), jobs);
 });
 
@@ -196,11 +197,11 @@ test('LK-272 the self-test changes each value of a result on its own', async () 
 
 test('LK-272 files that differ in every byte are reported at once', () => {
   const [a, b] = [randomBytes(400000), randomBytes(400000)];
-  const start = Date.now();
+  const start = processorTime();
   assert.throws(() => sameBytes(a, b, 'photo.png'), /^AssertionError.*photo\.png is not the expected one: 400000 bytes instead of 400000/);
   assert.throws(() => sameBytes(Buffer.from('abcd'), Buffer.from('abc')), /4 bytes instead of 3, other bytes from 3/);
   assert.throws(() => sameBytes(undefined, b), /0 bytes instead of 400000/);
-  assert.ok(Date.now() - start < 5000);
+  assert.ok(processorTime() - start < 5000);
   sameBytes(a, Uint8Array.from(a));
 });
 

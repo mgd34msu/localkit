@@ -61,12 +61,12 @@ const countdown = timed(async (t) => {
 const recorder = {
   async run(t, { id, output, fixture }) {
     await t.click('[data-start]');
-    await t.page.waitForFunction(() => !document.querySelector('#tool-widget [data-stop]').disabled, null, { timeout: 7000 });
-    if (id === 'webcam-photo') await t.page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth > 0, null, { timeout: 5000 });
+    await t.page.waitForFunction(() => !document.querySelector('#tool-widget [data-stop]').disabled);
+    if (id === 'webcam-photo') await t.page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth > 0);
     // The sample microphone beeps once in a second. On a busy computer the first beeps can be missing.
     else await t.page.waitForTimeout(id === 'voice-recorder' ? 3300 : 1300);
     await t.click('[data-stop]');
-    await t.at('a[download]').waitFor({ timeout: 5000 });
+    await t.at('a[download]').waitFor();
     const file = await t.exported(() => t.click('a[download]'));
     await verifyMedia(id, [file], { output, fixture });
     const path = join(output, `widget-${id}-${file.name}`);
@@ -87,15 +87,13 @@ const trimmer = (sample) => ({
     await t.at('[data-file]').setInputFiles(join(fixture, sample));
     await t.page.waitForFunction(
       () => !document.querySelector('#tool-widget [data-export]').disabled && document.querySelector('#tool-widget video')?.duration !== 0,
-      null,
-      { timeout: 30000 },
     );
     // From 0.2 to 1.2 seconds of two
     await t.slide('[data-start]', 0.1);
     await t.slide('[data-end]', 0.6);
     await t.click('[data-seek-start]');
     await t.click('[data-export]');
-    await t.at('a[download]').waitFor({ timeout: 90000 });
+    await t.at('a[download]').waitFor({ timeout: 240000 });
     const file = await t.exported(() => t.click('a[download]'));
     await verifyMedia(id, [file], { output, fixture });
     const path = join(output, `widget-${id}-${file.name}`);
@@ -106,7 +104,7 @@ const trimmer = (sample) => ({
 // Copying ends a moment after the click.
 async function copied(t, wanted) {
   const read = () => t.page.evaluate(() => navigator.clipboard.readText());
-  for (let i = 0; i < 100 && (await read()) !== wanted; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  for (let i = 0; i < 600 && (await read()) !== wanted; i++) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(await read(), wanted);
 }
 const boxes = (t, selector) =>
@@ -426,7 +424,7 @@ const flows = {
       assert.deepEqual(await t.texts('.playlist button'), ['1. First song', '2. Second song', '3. Third song (missing audio)']);
       await t.click('[data-playpause]');
       assert.equal(await t.text('[role=status]'), 'Playing: First song');
-      const playing = () => t.page.waitForFunction(() => window.heard.players.some((player) => !player.paused && player.currentTime > 0.05), null, { timeout: 8000 });
+      const playing = () => t.page.waitForFunction(() => window.heard.players.some((player) => !player.paused && player.currentTime > 0.05));
       await playing();
       await t.click('[data-next]');
       assert.equal(await t.text('[role=status]'), 'Playing: Second song');
@@ -503,7 +501,7 @@ const flows = {
   },
   'camera-filters': {
     async run(t) {
-      await t.page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth > 0, null, { timeout: 7000 });
+      await t.page.waitForFunction(() => document.querySelector('#tool-widget video').videoWidth > 0);
       const colourful = async (filter) => {
         await t.at('select').selectOption(filter);
         await t.click('[data-capture]');
@@ -829,7 +827,7 @@ async function useWidget(id, context, spoil, used) {
   const panel = page.locator('#tool-widget .widget-panel');
   const reopen = async () => {
     await session.openTool(id);
-    await panel.waitFor({ timeout: 8000 });
+    await panel.waitFor();
   };
   await reopen();
   if (time) await page.clock.pauseAt(new Date(time.getTime() + 60000));
@@ -843,18 +841,18 @@ async function useWidget(id, context, spoil, used) {
     page,
     at,
     reopen,
-    click: (selector) => at(selector).click({ timeout: 6000 }),
-    fill: (selector, value) => at(selector).fill(value, { timeout: 6000 }),
-    slide: (selector, value) => at(selector).fill(String(value), { timeout: 6000 }),
+    click: (selector) => at(selector).click(),
+    fill: (selector, value) => at(selector).fill(value),
+    slide: (selector, value) => at(selector).fill(String(value)),
     wait: (milliseconds) => page.clock.runFor(milliseconds),
     // As on a computer that slept: timers run once at most.
     jump: (milliseconds) => page.clock.fastForward(milliseconds),
-    text: async (selector) => shown((await at(selector).textContent({ timeout: 6000 })).trim()),
+    text: async (selector) => shown((await at(selector).textContent()).trim()),
     texts: async (selector) => (await at(selector).allTextContents()).map((text) => shown(text.trim())),
     value: async (selector) => shown(await at(selector).inputValue()),
     json: async (selector) => (spoilt('text') ? {} : JSON.parse(await at(selector).textContent())),
     until: async (selector, pattern) => {
-      await at(selector).filter({ hasText: pattern }).waitFor({ timeout: 10000 });
+      await at(selector).filter({ hasText: pattern }).waitFor();
       assert.match(shown((await at(selector).textContent()).trim()), pattern);
     },
     picture: async (selector) => {

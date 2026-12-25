@@ -13,6 +13,7 @@ import { mailHtmlToText, parseMail, splitMbox } from '../../src/shared/mail.js';
 import { isTar, readTar, writeTar } from '../../src/shared/tar.js';
 import { packageFiles } from '../../src/tools/files.js';
 import { sampleBytes } from '../verification/archive-mail-samples.mjs';
+import { processorTime } from './processor-time.mjs';
 
 const sample = (name) => new Uint8Array(sampleBytes(name));
 const string = (bytes) => Buffer.from(bytes).toString();
@@ -197,9 +198,9 @@ test('LK-170 lines in HTML mail', () => {
 });
 test('long rows of white space in HTML mail take no time', () => {
   for (const [row, kept] of [[' ', ' '], ['\n', '\n'], ['&nbsp;', ' ']]) {
-    const start = performance.now(), long = 50000;
+    const start = processorTime(), long = 50000;
     assert.equal(mailHtmlToText('<pre>a' + row.repeat(long) + 'x' + row.repeat(9) + '</pre>'), 'a' + kept.repeat(long) + 'x');
-    assert.ok(performance.now() - start < 1000);
+    assert.ok(processorTime() - start < 1000);
   }
   assert.equal(mailHtmlToText('<pre>\n\n  a \n\n</pre>'), '  a');
 });

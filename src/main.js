@@ -2194,13 +2194,14 @@ function showProblem(pane, message, urgent, look = 'error', printed = '') {
   showOutdated(pane);
   updateResultButtons(pane);
 }
-// The panes from `index` on show results for input that has changed since. A tool that is still working gets the note
-// when it is done. `rest` is the message for the panes after the first of them.
+// The panes from `index` on show results or errors for input that has changed since. A tool that is still working gets
+// the note when it is done. `rest` is the message for the panes after the first of them.
 function markOutdated(index, message, rest = message) {
   for (const pane of panes.slice(index)) {
     pane.withdraw?.();
     const busy = Boolean(pane.form?.hasAttribute('aria-busy'));
-    if (!pane.output && !pane.outdated && !busy) continue;
+    // Widgets and Studios have no result area.
+    if (!pane.output && !pane.outdated && !busy && !pane.result?.querySelector(':scope > .error')) continue;
     pane.outdated = pane.index === index ? message : rest;
     if (!busy) showOutdated(pane);
   }

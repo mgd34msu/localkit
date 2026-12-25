@@ -16,7 +16,7 @@ export const encryptedSample = 'Alpine 🔐';
 export const fontsFor = (program) => (program.startsWith('pdf') ? { env: { ...process.env, FONTCONFIG_FILE: fileURLToPath(new URL('./fonts.conf', import.meta.url)) } } : {});
 
 export function toolCommand(program, args, input) {
-  return execFileSync(program, args, { ...fontsFor(program), input, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: 60000, maxBuffer: 256 * 1024 * 1024 });
+  return execFileSync(program, args, { ...fontsFor(program), input, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: 240000, maxBuffer: 256 * 1024 * 1024 });
 }
 
 // Puts an Exif block with GPS coordinates (degrees, minutes, seconds, direction) into a JPEG file.

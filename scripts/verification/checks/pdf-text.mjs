@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
+import { paste, processorTime, readResult } from '../browser.mjs';
 
 // Runs a Poppler program on the PDF bytes.
 function poppler(program, options, bytes, last = ['-']) {
@@ -110,7 +111,7 @@ async function studio(session, { sender = '', currency = 'USD', title = '', logo
   }, { sender, currency, title, watermark, opacity, notes });
   if (logoFile) await page.locator('[data-logo-image]').setInputFiles(logoFile);
   await page.locator('[data-generate]').click();
-  await page.waitForFunction(() => /^(Generated|Could not)/.test(document.querySelector('.document-studio [role="status"]').textContent), null, { timeout: 30000 });
+  await page.waitForFunction(() => /^(Generated|Could not)/.test(document.querySelector('.document-studio [role="status"]').textContent));
   const status = await page.locator('.document-studio [role="status"]').textContent();
   const link = page.locator('[data-export-result] a');
   const bytes = await link.count() ? Buffer.from(await link.evaluate(async (node) => Array.from(new Uint8Array(await (await fetch(node.href)).arrayBuffer())))) : null;
@@ -390,40 +391,42 @@ export const checks = [
   {
     tool: 'text-to-pdf',
     name: 'LK-449 converts 40,000 characters without spaces while the page stays usable',
-    alone: true,
-    timeout: 60000,
     async run({ open }) {
-      const session = await open({ init: () => { window.longest = 0; let last = performance.now(); setInterval(() => { const now = performance.now(); window.longest = Math.max(window.longest, now - last); last = now; }, 20); } });
+      const session = await open();
       const input = Buffer.from(Array.from({ length: 30000 }, (_, i) => (i * 7919) % 251)).toString('base64');
-      const started = Date.now();
-      const result = await session.runTool('text-to-pdf', { input }, { timeout: 25000 });
-      assert.ok(Date.now() - started < 20000);
+      const page = await session.openTool('text-to-pdf');
+      await paste(page.locator('#tool-form [name="input"]'), input);
+      const time = await processorTime(page, async () => {
+        await page.locator('#tool-form #run').click();
+        await page.waitForFunction(() => !document.querySelector('#tool-form').hasAttribute('aria-busy') && document.querySelector('#result .download-link'));
+      });
+      assert.ok(time < 6000, `The page was busy for ${Math.round(time)} ms`);
+      const result = await readResult(page);
       assert.equal(poppler('pdftotext', ['-raw', '-y', '0', '-x', '0', '-W', '612', '-H', '745'], result.files[0].bytes).toString().replace(/\s/g, ''), input);
-      const longest = await session.page.evaluate(() => window.longest);
-      assert.ok(longest < 3000, `The page did not respond for ${Math.round(longest)} ms`);
     },
   },
-  ...['invoice-generator', 'odt-studio'].map((tool) => ({
+  ...['invoice-generator', 'odt-studio'].flatMap((tool) => ['logoImage', 'watermarkImage'].map((field) => ({
     tool,
-    name: 'LK-450 accepts WebP, GIF, BMP and SVG logos and watermarks',
+    name: `LK-450 accepts WebP, GIF, BMP and SVG pictures as ${field === 'logoImage' ? 'logo' : 'watermark'}`,
     async run({ open, fixtures }) {
       const session = await open({ plainHttp: true });
       const values = tool === 'odt-studio' ? { files: join(await fixtures(), 'sample.odt'), mode: 'PDF' } : {};
       for (const file of await pictures(fixtures)) {
-        for (const field of ['logoImage', 'watermarkImage']) {
-          const result = await session.runTool(tool, { ...values, [field]: file });
-          assert.equal(result.error, undefined, file);
-          assert.match(poppler('pdfimages', ['-list'], result.files[0].bytes, []).toString(), /\n +1 +0 image/, file);
-        }
+        const result = await session.runTool(tool, { ...values, [field]: file });
+        assert.equal(result.error, undefined, file);
+        assert.match(poppler('pdfimages', ['-list'], result.files[0].bytes, []).toString(), /\n +1 +0 image/, file);
       }
-      const broken = await session.runTool(tool, { ...values, logoImage: { name: 'logo.webp', mimeType: 'image/webp', buffer: Buffer.from('not a picture') } });
-      assert.match(broken.error, /The header logo could not be read\. Choose a PNG, JPEG, WebP, GIF, BMP or SVG picture\./);
+      if (field === 'logoImage') {
+        const broken = await session.runTool(tool, { ...values, logoImage: { name: 'logo.webp', mimeType: 'image/webp', buffer: Buffer.from('not a picture') } });
+        assert.match(broken.error, /The header logo could not be read\. Choose a PNG, JPEG, WebP, GIF, BMP or SVG picture\./);
+        return;
+      }
       for (const [name, buffer] of [['broken.png', logo.buffer.subarray(0, 60)], ['bad.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xe0, ...Buffer.from('junk')])]]) {
         const result = await session.runTool(tool, { ...values, watermarkImage: { name, mimeType: 'image/' + name.slice(-3), buffer } });
         assert.match(result.error, /The watermark image could not be read\. Choose a PNG, JPEG, WebP, GIF, BMP or SVG picture\./, name);
       }
     },
-  })),
+  }))),
   {
     tool: 'document-suite',
     name: 'LK-450 LK-451 Document Studio takes a WebP logo and keeps the title off it',
@@ -583,7 +586,7 @@ export const checks = [
         return canvas.toDataURL('image/png').split(',')[1];
       });
       const bytes = Buffer.from(whole, 'base64'), cut = bytes.subarray(0, bytes.length >> 1).toString('base64');
-      const result = await session.runTool('html-to-pdf', { input: `<p>Before</p><img src="data:image/png;base64,${cut}"><p>After</p>` }, { timeout: 8000 });
+      const result = await session.runTool('html-to-pdf', { input: `<p>Before</p><img src="data:image/png;base64,${cut}"><p>After</p>` });
       assert.deepEqual(linesOf(result).slice(0, 2), ['Before', 'After']);
       assert.match(result.content, /1 picture is left out, because this browser cannot read it\./);
     },

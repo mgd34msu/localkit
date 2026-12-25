@@ -138,7 +138,7 @@ export const checks = [
       assert.equal(empty.files.length, 0);
       const page = await session.openTool('image-editor');
       await page.locator('input[type=file]').first().setInputFiles(none);
-      await page.getByText('This TIFF file could not be read. It may be damaged.').first().waitFor({ timeout: 15000 });
+      await page.getByText('This TIFF file could not be read. It may be damaged.').first().waitFor();
     },
   },
   {

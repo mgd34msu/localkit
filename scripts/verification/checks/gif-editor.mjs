@@ -11,7 +11,7 @@ const full = (color, rest) => ({ fill: () => color, ...rest });
 const plain = (width, height, options, ...colors) => gifFile({ width, height, loop: 0, ...options, frames: colors.map((color) => full(color)) });
 
 const statusOf = (page) => page.evaluate(() => document.querySelector('#tool-widget [role=status]').textContent);
-const says = (page, pattern, timeout = 30000) =>
+const says = (page, pattern, timeout = 60000) =>
   page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent || ''), pattern.source, { timeout })
     .catch(async () => assert.fail(`The status line says "${await statusOf(page)}" instead of ${pattern}`));
 const press = (page, selector) => page.locator(`#tool-widget ${selector}`).first().evaluate((node) => node.click());
@@ -361,7 +361,7 @@ export const checks = [
       await page.goto(session.origin + '/#/tool/image-convert?chain=gif-editor');
       await page.locator('#tool-form input[type=file]').first().setInputFiles(picture('new.png', '-size', '60x40', 'xc:yellow'));
       await page.locator('#tool-form #run').click();
-      await page.waitForFunction(() => document.querySelectorAll('.frame-card').length === 3, null, { timeout: 25000 });
+      await page.waitForFunction(() => document.querySelectorAll('.frame-card').length === 3);
       await wait(1000);
       assert.deepEqual((await exported(page, ['5,5'])).colors, [RED, GREEN, YELLOW]);
     },

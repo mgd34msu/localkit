@@ -9,6 +9,7 @@ import { createConsole, createLines } from '../../src/shared/console-text.js';
 import { arrowColumns, cellText, duckProblem, loadFiles, stayLocal } from '../../src/shared/duck-tables.js';
 import { curlCommands, openApiEndpoints, postmanUrl } from '../../src/shared/openapi.js';
 import { editScript, typedCode } from '../../src/shared/script-guard.js';
+import { processorTime } from './processor-time.mjs';
 import { samples } from '../verification/data-format-samples.mjs';
 
 // Runs a script in the worker of JavaScript Playground and returns its answer.
@@ -182,7 +183,9 @@ test('LK-639 the page gets the lines and the time of the script while it runs', 
   assert.equal(parts.at(-1).left, null);
 });
 
-test('LK-924 left-out lines and characters are counted', async () => {
+test('LK-924 left-out lines and characters are counted', async (t) => {
+  // A script may run for five seconds. Here these are seconds of processor time.
+  t.mock.method(Date, 'now', processorTime);
   assert.deepEqual((await run('for (let i = 1; i <= 250; i++) console.log(i); console.error("TOTAL")')).logs.slice(-2), ['250', 'error: TOTAL']);
   const { logs, value } = await run('for (let i = 1; i <= 5000; i++) console.log(i); console.log("TOTAL"); "a".repeat(12000)');
   assert.deepEqual([logs.length, logs[499], logs[500], logs[501], logs.at(-1)], [1001, '500', '… 4001 more console lines not shown …', '4502', 'TOTAL']);

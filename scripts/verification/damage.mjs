@@ -10,7 +10,7 @@ import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from '@zip.j
 const text = Buffer.from('BROKEN');
 const isPicture = (name) => /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(name);
 const run = (program, args, input) =>
-  execFileSync(program, args, { input, timeout: 60000, maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'ignore'] });
+  execFileSync(program, args, { input, timeout: 240000, maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'ignore'] });
 
 function flatPicture(bytes, extension) {
   const sizes = run('magick', ['identify', '-quiet', '-format', '%w %h\n', '-'], bytes).toString().trim().split('\n');

@@ -4,6 +4,7 @@ import { decimalUnits, fromUnits } from '../../src/shared/numbers.js';
 import { datesToEvents, foldLine, holdsDates, readCalendar, readLocal, timeZoneLines, toInstant, toLocal, writeCalendar } from '../../src/shared/ics.js';
 import { tools as social } from '../../src/tools/social.js';
 import { tools as utilities } from '../../src/tools/utilities.js';
+import { processorTime } from './processor-time.mjs';
 
 process.env.TZ = 'America/New_York';
 async function run(id, values = {}) {
@@ -156,9 +157,9 @@ test('LK-678 zone names with a colon and no quotes', () => {
   assert.equal(readCalendar('BEGIN:VEVENT\nSUMMARY;LANGUAGE=en:Trip: DTSTART:20260101')[0].title, 'Trip: DTSTART:20260101');
 });
 test('LK-678 a long run of one character does not slow down reading', async () => {
-  const started = performance.now(), n = 100000;
+  const started = processorTime(), n = 100000;
   for (const line of ['X;A=b' + ' '.repeat(n), 'X;A="b"' + ' '.repeat(n), 'X' + ' '.repeat(n), 'DTSTART;A=b' + ' '.repeat(n), 'DTSTART;A=' + ':20260101 '.repeat(n / 10) + 'x', 'X' + ';A=b'.repeat(n / 4), 'X;A=' + '"'.repeat(n + 1), 'SUMMARY:a' + ' '.repeat(n) + 'b']) await run('ics-parser', { input: 'BEGIN:VEVENT\n' + line });
-  assert.ok(performance.now() - started < 3000);
+  assert.ok(processorTime() - started < 3000);
 });
 test('LK-930 the content calendar keeps punctuation and writes whole days', async () => {
   const { files } = await run('content-calendar', { input: '2026-12-31 | Blog | ok, then; go \\n on' });

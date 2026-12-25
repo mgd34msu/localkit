@@ -108,7 +108,7 @@ export const checks = [
       const it = await editor(open, blocks(), { context: { permissions: ['clipboard-read', 'clipboard-write'] } });
       const { page } = it, green = plain('green.png', '100x60', '#00ff00');
       const stays = async (names, about) => {
-        await page.waitForFunction((count) => document.querySelectorAll('[data-layer-name]').length === count, names.length, { timeout: 8000 }).catch(() => {});
+        await page.waitForFunction((count) => document.querySelectorAll('[data-layer-name]').length === count, names.length).catch(() => {});
         await page.waitForTimeout(400);
         assert.equal(await route(page), '#/tool/image-editor', about);
         assert.deepEqual(await it.layers(), names, about);
@@ -187,7 +187,7 @@ export const checks = [
       await stage.waitFor();
       await stage.evaluate((node) => node.setAttribute('data-drop-here', ''));
       await give(page, 'drop', '[data-drop-here]', [blocks()]);
-      await page.waitForFunction(() => /Subject loaded: blocks\.png/.test(document.querySelector('#tool-widget').textContent), null, { timeout: 8000 });
+      await page.waitForFunction(() => /Subject loaded: blocks\.png/.test(document.querySelector('#tool-widget').textContent));
       await page.waitForTimeout(400);
       assert.equal(await route(page), '#/tool/social-suite');
     },
@@ -848,7 +848,7 @@ export const checks = [
       await it.click('[data-effect="Invert"]');
       const before = await it.out();
       near(before.at(50, 250), [0, 0, 0, 255], 1);
-      await page.waitForFunction(() => /filterMask/.test(localStorage.getItem('localkit:autosave-image') || ''), null, { timeout: 10000 });
+      await page.waitForFunction(() => /filterMask/.test(localStorage.getItem('localkit:autosave-image') || ''));
       await page.waitForTimeout(300);
       await page.reload();
       await it.says(/Restored your autosaved image/);

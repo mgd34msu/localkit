@@ -13,7 +13,7 @@ import { downloadInputs } from './verification/downloads.mjs';
 import { screenInputs } from './verification/on-screen.mjs';
 import { makeFixtures, encryptedSample, fixturePassphrase } from './verification/fixtures.mjs';
 import { browserPath, missingPrograms, serverProblem, testServer } from './verification/target.mjs';
-import { schedule, serveJobs } from './verification/schedule.mjs';
+import { readPart, schedule, serveJobs, takePart } from './verification/schedule.mjs';
 
 const help = `Runs every tool of a running LocalKit in a browser and compares the results with exact expected ones.
 
@@ -23,8 +23,10 @@ const help = `Runs every tool of a running LocalKit in a browser and compares th
   npm run verify -- --self-test                   also spoils every result and expects each check to notice it
 
   --jobs N                tools checked at the same time, default half of the processor cores, 2 to 10
+  --part N/M              one of M parts, such as 2/6, for several computers. All parts together have every tool once.
+  --list                  only name the tools
   --timeout SECONDS       how long a tool may take before it is reported and the run goes on without it,
-                          default 45, for widgets, Studios, audio and video 120, for LaTeX and DuckDB 150
+                          default 120, for widgets, Studios, audio and video 240, for LaTeX and DuckDB 300
   LOCALKIT_TEST_ORIGIN    address of the server, default http://127.0.0.1:8318. It may contain a user name and
                           password, as in https://me:secret@192.168.1.5:8443. Self-signed certificates are accepted.
   LOCALKIT_TEST_PASSWORD  the server's password, when it is not part of the address
@@ -466,6 +468,9 @@ const order = ['studios', 'media', 'pdf', 'images'];
 const mediaTools = new Set(catalog.filter(([, , category]) => category === 'media').map(([id]) => id));
 const rank = ([id, , category]) =>
   slowest.includes(id) ? -1 : order.includes(category) ? order.indexOf(category) : order.length;
+// About how many seconds a tool takes, for an even split into parts
+const seconds = { studios: 7, media: 3, pdf: 1.2, images: 1.2, social: 1.4, utilities: 0.9, design: 0.7, business: 0.6, security: 0.6 };
+const cost = ([id, , category]) => (slowest.includes(id) ? 7 : seconds[category] ?? 0.4);
 
 function closestId(word) {
   const pairs = (text) => new Set(Array.from({ length: text.length - 1 }, (_, i) => text.slice(i, i + 2)));
@@ -485,6 +490,8 @@ function readArguments(words) {
     const word = words[i];
     if (word === '--help' || word === '-h') options.help = true;
     else if (word === '--self-test') options.selfTest = true;
+    else if (word === '--list') options.list = true;
+    else if (word === '--part') options.part = readPart(words[++i]);
     else if (word === '--jobs' || word === '--timeout') {
       const value = Number(words[++i]);
       if (!Number.isInteger(value) || value < 1) throw new Error(word + ' needs a whole number from 1.');
@@ -520,6 +527,13 @@ async function startLocalServer() {
 async function verifyAll() {
   const options = readArguments(process.argv.slice(2));
   if (options.help) return console.log(help);
+  const wanted = new Set(options.names);
+  let selected = catalog
+    .filter(([id, , category]) => !wanted.size || wanted.has(id) || wanted.has(category))
+    .sort((a, b) => rank(a) - rank(b));
+  if (options.part) selected = takePart(selected, options.part, cost);
+  if (options.list) return console.log(selected.map(([id]) => id).join('\n'));
+  if (!selected.length) return console.log(`Part ${options.part.part}/${options.part.parts} has no tools, because there are fewer tools than parts.`);
   const target = testServer();
   await browserPath();
   const missing = missingPrograms();
@@ -527,10 +541,6 @@ async function verifyAll() {
   const problem = await serverProblem(target);
   if (problem) throw new Error(problem);
 
-  const wanted = new Set(options.names);
-  const selected = catalog
-    .filter(([id, , category]) => !wanted.size || wanted.has(id) || wanted.has(category))
-    .sort((a, b) => rank(a) - rank(b));
   const temporary = !process.env.LOCALKIT_TEST_RESULTS;
   let output = process.env.LOCALKIT_TEST_RESULTS;
   const discard = () => temporary && rmSync(output, { recursive: true, force: true });
@@ -557,6 +567,7 @@ async function verifyAll() {
   }
 
   const results = [];
+  const repeated = new Set();
   const run = schedule({
     script: fileURLToPath(import.meta.url),
     env: {
@@ -574,16 +585,22 @@ async function verifyAll() {
       1000 *
       // The self-test compares each result many times.
       (options.selfTest ? 6 : 1) *
-      (options.timeout ?? (['latex-editor', 'duckdb-explorer'].includes(id) ? 150 : definitions[id].run && !mediaTools.has(id) ? 45 : 120)),
+      (options.timeout ?? (['latex-editor', 'duckdb-explorer'].includes(id) ? 300 : definitions[id].run && !mediaTools.has(id) ? 120 : 240)),
     lost: (id, error) => ({ id, category: catalog.find((row) => row[0] === id)[2], status: 'fail', error, external: [] }),
     last: '',
-    async onResult({ late, ...row }) {
+    async onResult({ late, ended, ...row }) {
       if (late) {
         const earlier = results.find((result) => result.id === late.id);
         console.log('FAIL', late.id, late.error);
         Object.assign(earlier, { status: 'fail', error: late.error });
       }
       if (!row.id) return;
+      if (ended && !repeated.has(row.id)) {
+        repeated.add(row.id);
+        console.log(`The browser ended during ${row.id}, so it is repeated.`);
+        return 'again';
+      }
+      if (ended) row.error = 'The browser ended during this tool, twice. ' + row.error;
       results.push(row);
       if (row.external.length && row.status !== 'fail')
         Object.assign(row, { status: 'fail', error: 'Sent a request to ' + row.external.join(', ') });

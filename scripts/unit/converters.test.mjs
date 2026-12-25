@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { tools } from '../../src/tools/devkit.js';
 import { explainTeXError, jobName, mainFile, missingNote, wantedFiles } from '../../src/shared/tex.js';
+import { processorTime } from './processor-time.mjs';
 
 async function run(id, values = {}) {
   const tool = tools[id];
@@ -62,9 +63,9 @@ test('LK-168 declarations and attributes that parsers refuse are written under o
 
 test('LK-168 thousands of keys that become one name are numbered without delay', async () => {
   const keys = Array.from({ length: 20000 }, (_, i) => [String.fromCodePoint(0x20000 + i), i]);
-  const start = performance.now();
+  const start = processorTime();
   const { body } = await xml(JSON.stringify({ r: Object.fromEntries(keys) }));
-  assert.ok(performance.now() - start < 8000);
+  assert.ok(processorTime() - start < 8000);
   assert.ok(body.includes('<_>0</_>') && body.includes('<__20000>19999</__20000>'), body.slice(0, 200));
 });
 

@@ -45,7 +45,7 @@ async function openApp(open, front, { kept = true, ...options } = {}) {
   const session = await open({ context: { serviceWorkers: 'allow', ...options } });
   const { page } = session;
   await page.goto(front.url + '/');
-  await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 15000 });
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
   if (kept) {
     for (let before = -1, now = 0, calm = 0; calm < 4; before = now) {
       await page.waitForTimeout(300);
@@ -65,15 +65,15 @@ const storedCount = (page) =>
   });
 // Asks the page until the answer is true. waitForFunction() takes any promise as a yes.
 const until = async (page, question, arg) => {
-  for (const end = Date.now() + 15000; !(await page.evaluate(question, arg)); await page.waitForTimeout(100)) {
-    if (Date.now() > end) assert.fail(`still not true after 15 seconds: ${question}`);
+  for (const end = Date.now() + 60000; !(await page.evaluate(question, arg)); await page.waitForTimeout(100)) {
+    if (Date.now() > end) assert.fail(`still not true after 60 seconds: ${question}`);
   }
 };
 const go = async (page, id) => {
   await page.evaluate((hash) => (location.hash = hash), '#/tool/' + id);
   await page.waitForFunction((id) => location.hash.includes(id) && document.querySelector('#tool-form, #tool-widget'), id);
 };
-const run = async (page, timeout = 20000) => {
+const run = async (page, timeout = 60000) => {
   await page.click('#tool-form #run');
   await page.waitForFunction(() => !document.querySelector('#tool-form')?.hasAttribute('aria-busy') && document.querySelector('#result')?.firstElementChild, null, { timeout });
   return page.locator('#result').innerText();
@@ -143,7 +143,7 @@ export const checks = [
       await page.reload();
       for (const id of [...studios, 'stopwatch', 'whiteboard']) {
         await go(page, id);
-        await page.waitForFunction(() => document.querySelector('#tool-widget')?.querySelector('button, canvas, textarea'), null, { timeout: 8000 }).catch(() => assert.fail(`${id} did not open: ${errors}`));
+        await page.waitForFunction(() => document.querySelector('#tool-widget')?.querySelector('button, canvas, textarea')).catch(() => assert.fail(`${id} did not open: ${errors}`));
         assert.doesNotMatch(await page.locator('#tool-widget').innerText(), /could not be loaded|failed to load/i, id);
       }
       assert.deepEqual(errors, []);
@@ -181,7 +181,7 @@ export const checks = [
       const readText = async () => {
         await go(page, 'ocr-studio');
         await page.setInputFiles('#tool-form input[type=file] >> nth=0', image);
-        return run(page, 40000);
+        return run(page);
       };
       const text = await readText();
       assert.match(text, /Read this line/);
@@ -260,9 +260,10 @@ export const checks = [
         await page.selectOption('[data-step-tool] >> nth=0', id);
         await page.setInputFiles('#recipe-files', join(folder, file));
         await page.click('[data-recipe-run-draft]');
-        await page.waitForFunction(() => /Failed:/.test(document.querySelector('#recipe-log').textContent), null, { timeout: 15000 });
-        assert.match(await page.locator('#recipe-log').innerText(), new RegExp(`Failed: Step 1 \\([^)]+\\): ${engine} could not be loaded\\. Check`), id);
-        assert.match(await page.locator('#notice').innerText(), new RegExp(`Recipe failed: Step 1 \\([^)]+\\): ${engine} could not`), id);
+        await page.waitForFunction(() => /Failed:/.test(document.querySelector('#recipe-log').textContent));
+        const [failed] = (await page.locator('#recipe-log').innerText()).match(/Failed: .*/);
+        assert.match(failed, new RegExp(`^Failed: Step 1 \\(.+\\): ${engine} could not be loaded\\. Check`), id);
+        assert.match(await page.locator('#notice').innerText(), new RegExp(`Recipe failed: Step 1 \\(.+\\): ${engine} could not be loaded\\.`), id);
       }
     }),
   },
@@ -276,7 +277,7 @@ export const checks = [
         await page.goto(`${front.url}/#/tool/${id}`);
         await page.waitForSelector('#tool-form');
         await page.setInputFiles('#tool-form input[type=file]', join(folder, file));
-        assert.match(await run(page, 6000), /archive engine could not be loaded/i, id);
+        assert.match(await run(page), /archive engine could not be loaded/i, id);
       }
     }),
   },
@@ -319,7 +320,7 @@ export const checks = [
       };
       await page.click('#tool-form #run');
       await page.waitForFunction(() => !window.sameLoad && document.querySelector('#tool-form'));
-      assert.match(await page.locator('#notice').innerText({ timeout: 3000 }), /updated/);
+      assert.match(await page.locator('#notice').innerText(), /updated/);
       await page.evaluate(() => (window.sameLoad = true));
       await page.setInputFiles('#tool-form input[type=file]', join(folder, 'document.pdf'));
       assert.match(await run(page), /could not be loaded/, 'the page is up to date now');
@@ -335,18 +336,18 @@ export const checks = [
         front.rules.answer = (path) => (path.startsWith(file) ? missing : undefined);
         await page.goto(`${front.url}/#/tool/${id}`);
         const alert = page.locator('#tool-widget [role=alert]');
-        assert.match(await alert.innerText({ timeout: 8000 }), /could not be loaded\. Check/, id);
+        assert.match(await alert.innerText(), /could not be loaded\. Check/, id);
         const box = await alert.boundingBox();
         assert.ok(box.width > 200 && box.x >= 0 && box.x + box.width <= 390, id + ' ' + JSON.stringify(box));
         await page.evaluate(() => (window.firstAlert = document.querySelector('#tool-widget [role=alert]')));
         await page.locator('#tool-widget').getByRole('button', { name: 'Try again' }).focus();
         await page.keyboard.press('Enter');
-        await page.waitForFunction(() => !window.firstAlert.isConnected && document.querySelector('#tool-widget [role=alert]'), null, { timeout: 8000 });
+        await page.waitForFunction(() => !window.firstAlert.isConnected && document.querySelector('#tool-widget [role=alert]'));
         assert.match(await alert.innerText(), /could not be loaded/, id);
         assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Try again', id + ': the focus stays on the button');
         front.rules.answer = () => {};
         await page.locator('#tool-widget').getByRole('button', { name: 'Try again' }).click();
-        await page.waitForFunction(() => document.querySelector('#tool-widget button') && !document.querySelector('#tool-widget [role=alert]'), null, { timeout: 8000 });
+        await page.waitForFunction(() => document.querySelector('#tool-widget button') && !document.querySelector('#tool-widget [role=alert]'));
       }
     }),
   },

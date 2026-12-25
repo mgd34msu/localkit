@@ -407,6 +407,11 @@ for (const scale of ['100', '125']) {
     assert.ok(full > shown * 5, `${full} of ${shown}`);
     assert.ok(shown >= 371 && (await box(page, '.editor-with-gutter')).height <= 900);
     await page.locator('[data-outline-line="699"]').click();
+    // The browser reports scrolling with the next picture it draws. The line numbers move then.
+    await page.waitForFunction(() => {
+      const text = document.querySelector('[data-editor]');
+      return text.scrollTop > 0 && Math.abs(text.parentElement.querySelector('.gutter').scrollTop - text.scrollTop) < 2;
+    }).catch(() => {});
     const place = await editor.evaluate((node) => ({ line: node.scrollTop / parseFloat(getComputedStyle(node).lineHeight), shown: node.clientHeight / parseFloat(getComputedStyle(node).lineHeight), numbers: node.parentElement.querySelector('.gutter').scrollTop - node.scrollTop }));
     assert.ok(place.line < 699 && place.line + place.shown > 700, JSON.stringify(place));
     assert.ok(Math.abs(place.numbers) < 2, 'the line numbers follow the text: ' + place.numbers);
@@ -420,7 +425,7 @@ for (const scale of ['100', '125']) {
     await page.locator('[data-typewriter]').uncheck({ force: true });
     await page.locator('[data-mode-split]').click();
     // The preview is drawn a moment after the click, and follows the text a moment after it was scrolled.
-    const preview = (done) => page.waitForFunction(done, null, { timeout: 15000 }).catch(async (error) => {
+    const preview = (done) => page.waitForFunction(done).catch(async (error) => {
       throw new Error(`the preview does not follow: ${JSON.stringify(await page.locator('[data-preview-view]').evaluate((node) => ({ at: node.scrollTop, end: node.scrollHeight - node.clientHeight })))}`, { cause: error });
     });
     await preview(() => { const node = document.querySelector('[data-preview-view]'); return node.scrollHeight - node.clientHeight > 100 && node.textContent.includes('Heading 900'); });

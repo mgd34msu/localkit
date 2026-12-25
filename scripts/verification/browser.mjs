@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
-import { browserPath, testServer } from './target.mjs';
+import { browserPath, startProblem, testServer } from './target.mjs';
 
 // Reaching the test server under this name gives the page the same limits as plain HTTP on a
 // local network address: no crypto.subtle, clipboard, camera or private file storage.
@@ -10,9 +10,11 @@ const LAN_HOST = 'lan.test';
 // on a server of the local network. `scrollbars` shows scrollbars, which a browser without a window hides otherwise.
 export async function launchBrowser({ origin, scrollbars = false, args = [], ...options } = {}) {
   const host = origin ? new URL(origin).hostname : '127.0.0.1';
-  return chromium.launch({
+  const executablePath = await browserPath();
+  const settings = {
     headless: true,
-    executablePath: await browserPath(),
+    executablePath,
+    timeout: 45000,
     ...(scrollbars ? { ignoreDefaultArgs: ['--hide-scrollbars'] } : {}),
     ...options,
     args: [
@@ -24,7 +26,48 @@ export async function launchBrowser({ origin, scrollbars = false, args = [], ...
       ...(origin?.startsWith('http:') ? ['--unsafely-treat-insecure-origin-as-secure=' + origin] : []),
       ...args,
     ],
+  };
+  // On a busy computer Chromium sometimes hangs at its start, although it works. Another start helps.
+  const hung = (error) => (/Timeout \d+ms exceeded/.test(error.message) ? chromium.launch({ ...settings, timeout: 60000 }) : Promise.reject(error));
+  return chromium.launch(settings).catch(hung).catch((error) => {
+    throw new Error(startProblem(error, executablePath));
   });
+}
+
+// Puts a text into a field as a paste does: all at once, with one input event. fill() types it line by line, which takes
+// seconds for some hundred lines on a busy computer.
+export async function paste(field, text) {
+  await field.waitFor();
+  await field.evaluate((node, text) => {
+    const before = new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertFromPaste', data: text });
+    node.focus();
+    if (!node.dispatchEvent(before)) return;
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, text);
+    if (node.tagName === 'TEXTAREA') node.setSelectionRange(node.value.length, node.value.length);
+    node.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: text }));
+  }, String(text));
+}
+const isLong = (text) => text.length > 5000 || text.split('\n').length > 50;
+// Fills a text field and takes the quick way for a long text.
+export const fillText = (field, value, options) => (isLong(String(value)) ? paste(field, value) : field.fill(String(value), options));
+
+// The processor time in milliseconds that the page's own thread needs for `act`. Unlike the clock it does not count the
+// time in which other programs work.
+export async function processorTime(page, act) {
+  const session = await page.context().newCDPSession(page);
+  await session.send('Performance.enable', { timeDomain: 'threadTicks' });
+  const read = async () => (await session.send('Performance.getMetrics')).metrics.find(({ name }) => name === 'TaskDuration').value * 1000;
+  const before = await read();
+  await act();
+  const time = (await read()) - before;
+  await session.detach();
+  return time;
+}
+
+// Whether the browser has ended, by itself or because the system stopped it. A page may notice it a moment earlier.
+export async function hasEnded(browser, message) {
+  for (let i = 0; i < 20 && browser.isConnected() && /has been closed|crashed/.test(message); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  return !browser.isConnected();
 }
 
 // Context settings for the server under test: its password and self-signed certificate.
@@ -125,10 +168,13 @@ export async function exportedFile(page, act, { timeout = 60000 } = {}) {
   return { name: download.suggestedFilename(), bytes: await readFile(await download.path()) };
 }
 
+// How long the page may take for one step. Only a page that hangs reaches it, so it leaves room for a very busy computer.
+export const patience = 60000;
+
 // Opens a fresh browser profile. `log` collects page errors, console errors, failed requests and
-// dialogs. Dialogs are accepted unless `dialogs` is 'dismiss'.
+// dialogs. Dialogs are accepted unless `dialogs` is 'dismiss'. With `slow: 6` the processor seems six times slower.
 export async function openSession(browser, origin, options = {}) {
-  const { plainHttp = false, viewport = { width: 1280, height: 800 }, dialogs = 'accept', init, context = {} } = options;
+  const { plainHttp = false, viewport = { width: 1280, height: 800 }, dialogs = 'accept', slow = 1, init, context = {} } = options;
   const target = plainHttp ? origin.replace(/\/\/[^:/]+/, '//' + LAN_HOST) : origin;
   const browserContext = await browser.newContext({
     viewport,
@@ -138,8 +184,10 @@ export async function openSession(browser, origin, options = {}) {
     ...context,
   });
   if (init) await browserContext.addInitScript(init);
+  browserContext.setDefaultTimeout(patience);
+  const slowDown = async (page) => (await browserContext.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slow });
+  if (slow > 1) browserContext.on('page', (page) => slowDown(page).catch(() => {}));
   const page = await browserContext.newPage();
-  page.setDefaultTimeout(15000);
   const log = [];
   page.on('pageerror', (error) => log.push('pageerror: ' + error.message));
   page.on('console', (message) => {
@@ -155,13 +203,13 @@ export async function openSession(browser, origin, options = {}) {
   async function openTool(id) {
     await page.goto('about:blank');
     await page.goto(`${target}/#/tool/${id}`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => document.querySelector('#tool-form, #tool-widget > *'), null, { timeout: 20000 });
+    await page.waitForFunction(() => document.querySelector('#tool-form, #tool-widget > *'));
     return page;
   }
 
   // Fills a tool's form through the page, presses Run and returns what the page shows.
   // Values are keyed by field id. A file field takes one path or a list of paths.
-  async function runTool(id, values = {}, { timeout = 30000 } = {}) {
+  async function runTool(id, values = {}, { timeout = patience } = {}) {
     await openTool(id);
     for (const [key, value] of Object.entries(values)) {
       const control = page.locator(`#tool-form [name="${key}"]`).first();
@@ -169,7 +217,7 @@ export async function openSession(browser, origin, options = {}) {
       if (type === 'file') await control.setInputFiles(value);
       else if (type === 'checkbox') await control.setChecked(Boolean(value));
       else if (tag === 'SELECT') await control.selectOption(String(value));
-      else await control.fill(String(value));
+      else await fillText(control, value);
     }
     // Filling the form may already have shown a result, which does not count.
     await page.locator('#result').evaluate((result) => {

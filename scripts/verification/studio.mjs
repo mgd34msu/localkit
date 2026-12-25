@@ -75,11 +75,13 @@ export async function openStudio({ open, spoil, used = new Set() }, id) {
       edited = before;
       return spoil === 'files' ? { ...file, bytes: await damagedFile(file.name, file.bytes) } : file;
     },
-    // Waits until the browser storage has everything up to the last edit, and opens the page again. Studios save 1.2
-    // seconds after an edit. When edits go on for ten seconds, they save at once, maybe before `edited` was noted.
+    // Waits until the browser storage has everything up to the last edit. Studios save 1.2 seconds after an edit. When
+    // edits go on for ten seconds, they save at once, maybe before `edited` was noted.
+    async saved() {
+      await page.waitForFunction((edited) => window.savedStudioAt > edited + 900 || (window.savedStudioAt && Date.now() > edited + 6000), edited);
+    },
     async reload(restored) {
-      const saved = (edited) => window.savedStudioAt > edited + 900 || (window.savedStudioAt && Date.now() > edited + 6000);
-      await page.waitForFunction(saved, edited, { timeout: 30000 });
+      await studio.saved();
       await reopen();
       if (restored) await studio.says(restored);
     },

@@ -7,6 +7,7 @@ import { drawFrame, frameSize } from '../../src/shared/frames.js';
 import { cornerMap, cornerSize, straighten } from '../../src/shared/perspective.js';
 import { tools } from '../../src/tools/images.js';
 import { avifSample, heicSample } from '../verification/heif-samples.mjs';
+import { processorTime } from './processor-time.mjs';
 
 const colors = Uint8ClampedArray.from({ length: 256 * 4 }, (_, i) => i % 4 === 3 ? 255 : i % 4 === 0 ? i >> 2 : i % 4 === 1 ? 255 - (i >> 2) : (i >> 2) * 7 % 256);
 // A table over the range `min` to `max` whose colors are its own positions, passed through `change`.
@@ -104,9 +105,9 @@ test('LK-464 finds the blocks of HEIC and AVIF files through their list of conte
   // With another item in the place of the EXIF block there is nothing to find, and large picture data is not searched.
   const none = Buffer.concat([heicSample, Buffer.alloc(20000000, 'E')]);
   none.write('hvc1', at);
-  const begin = performance.now();
+  const begin = processorTime();
   assert.match((await read(none))[3], /No EXIF, GPS, XMP or IPTC data was found/);
-  assert.ok(performance.now() - begin < 2000);
+  assert.ok(processorTime() - begin < 2000);
 });
 test('LK-464 says when nothing was found, when a block is damaged and when a format cannot be read', async () => {
   const none = await readImageMetadata(webp());

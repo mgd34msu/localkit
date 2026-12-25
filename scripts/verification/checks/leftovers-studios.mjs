@@ -15,7 +15,7 @@ const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, mill
 const upload = (name, buffer, mimeType) => ({ name, mimeType, buffer: Buffer.from(buffer) });
 const press = (page, selector) => page.locator(`#tool-widget ${selector}`).first().evaluate((node) => node.click());
 const statusOf = (page) => page.locator('#tool-widget [role=status]').first().textContent();
-const says = (page, pattern, timeout = 30000) =>
+const says = (page, pattern, timeout = 60000) =>
   page.waitForFunction((source) => new RegExp(source).test(document.querySelector('#tool-widget [role=status]')?.textContent || ''), pattern.source, { timeout })
     .catch(async () => assert.fail(`The status line says "${await statusOf(page)}" instead of ${pattern}`));
 const errors = (session) => session.log.filter((line) => line.startsWith('pageerror'));
@@ -117,12 +117,12 @@ export const checks = [
       const playedFrames = async () => {
         await page.evaluate(() => { window.shown = 0; });
         await press(page, '[data-playpause]');
-        await page.waitForFunction(() => document.querySelector('[data-playpause]').textContent === 'Play', null, { timeout: 12000 }).catch(() => assert.fail('The preview does not stop'));
+        await page.waitForFunction(() => document.querySelector('[data-playpause]').textContent === 'Play').catch(() => assert.fail('The preview does not stop'));
         return page.evaluate(() => window.shown);
       };
       const set = (count, loop = true) => page.evaluate(([number, on]) => { document.querySelector('[data-loop-count]').value = number; document.querySelector('[data-loop]').checked = on; }, [count, loop]);
       await openGif(page, gif(3, 1)); // plays by itself, twice
-      await page.waitForFunction(() => document.querySelector('[data-playpause]').textContent === 'Play', null, { timeout: 12000 }).catch(() => assert.fail('The opened GIF does not stop'));
+      await page.waitForFunction(() => document.querySelector('[data-playpause]').textContent === 'Play').catch(() => assert.fail('The opened GIF does not stop'));
       assert.equal(await playedFrames(), 6, 'one repetition');
       await set(2);
       assert.equal(await playedFrames(), 9, 'two repetitions');

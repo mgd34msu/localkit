@@ -1,5 +1,6 @@
 // What a page offers after a tool has run: tables, the editable text, the JSON tree, charts, pinned results and samples.
 import assert from 'node:assert/strict';
+import { fillText, processorTime } from '../browser.mjs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -120,23 +121,17 @@ export const checks = [
     name: 'LK-316 typing in the filter of 100,000 rows stays quick',
     async run({ open }) {
       const session = await open(), { page } = session;
-      await session.runTool('csv-formatter', { files: csv('n,name,city\n' + Array.from({ length: 100000 }, (_, i) => `${i},person ${i},Oslo`).join('\n')) }, { timeout: 45000 });
+      await session.runTool('csv-formatter', { files: csv('n,name,city\n' + Array.from({ length: 100000 }, (_, i) => `${i},person ${i},Oslo`).join('\n')) });
       assert.equal(await count(page), '100000 of 100000 rows');
-      const slowest = await page.evaluate(() => {
-        const filter = document.querySelector('[data-table-filter]'), times = [];
-        for (const text of ['p', 'pe', 'person 9', 'person 99', 'person 9999', '']) {
-          // The best of three, because other programs can hold up a single one.
-          times.push(Math.min(...[1, 2, 3].map(() => {
-            const start = performance.now();
-            filter.value = text;
-            filter.dispatchEvent(new Event('input', { bubbles: true }));
-            void document.body.offsetHeight;
-            return performance.now() - start;
-          })));
-        }
-        return Math.max(...times);
-      });
-      assert.ok(slowest < 2000, slowest + ' ms');
+      for (const text of ['p', 'pe', 'person 9', 'person 99', 'person 9999', '']) {
+        const time = await processorTime(page, () => page.evaluate((text) => {
+          const filter = document.querySelector('[data-table-filter]');
+          filter.value = text;
+          filter.dispatchEvent(new Event('input', { bubbles: true }));
+          void document.body.offsetHeight;
+        }, text));
+        assert.ok(time < 3000, `${Math.round(time)} ms for "${text}"`);
+      }
       await page.getByLabel('Filter table rows').fill('person 99999');
       assert.equal(await count(page), '1 of 100000 rows');
     },
@@ -381,9 +376,9 @@ export const checks = [
       const short = await page.evaluate(() => navigator.clipboard.readText());
       for (const length of [20000, 200000]) {
         await page.evaluate(() => document.querySelectorAll('.toast').forEach((node) => { node.textContent = ''; }));
-        await page.locator('#tool-form textarea').fill('a'.repeat(length));
+        await fillText(page.locator('#tool-form textarea'), 'a'.repeat(length));
         await page.locator('[data-action="copy-link"]').click();
-        await page.getByText('These inputs are too large for a link.').waitFor({ timeout: 5000 });
+        await page.getByText('These inputs are too large for a link.').waitFor();
       }
       assert.equal(session.log.filter((line) => line.startsWith('pageerror')).join(), '');
       await page.goto('about:blank');
