@@ -77,10 +77,12 @@ export function commasInList(cells) {
     ?? (several && entries.every(entry => ONE_COMMA.test(entry)) ? entries[0] : undefined);
   return { entries, grouped, example };
 }
+// 1,250.50 is 1250.50. The sentence has one point at its end for 1,250. as well.
+export const groupsRead = cell => `${cell} is ${withoutGroups(cell).replace(/\.$/, '')}.`;
 export function separatorNote(example, hint = 'Leave them out if they stand between thousands.') {
   const joined = example.replace(/\s/g, ''), parts = example.split(/[\s,]+/), first = parts.slice(0, 4), more = parts.length > 4;
   const decimal = ONE_COMMA.test(joined) && withoutGroups(joined) === joined;
-  return `${joined === example ? 'Commas' : 'Spaces and commas'} were read as separators between numbers: ${more ? first.join() + ',…' : example} is ${first.join(' and ')}${more ? ' and so on' : ''}. ${decimal ? `Write ${joined.replaceAll('.', '').replace(',', '.')} if the comma stands before the decimals.` : hint}`;
+  return `${joined === example ? 'Commas' : 'Spaces and commas'} were read as separators between numbers: ${more ? first.join() + ',…' : example} is ${first.join(' and ').replace(/\.$/, '')}${more ? ' and so on' : ''}. ${decimal ? `Write ${joined.replaceAll('.', '').replace(',', '.')} if the comma stands before the decimals.` : hint}`;
 }
 // 1 234,50 with a space between thousands and a decimal comma. The first such amount in a list where no other number has
 // more than one comma.
@@ -98,7 +100,7 @@ export function readNumberList(text, { long = false } = {}) {
   const number = entry => long && /^[+-]?\d+$/.test(entry) ? exactNumber(entry) : Number(entry), usable = value => Number.isFinite(Number(value));
   if (grouped) {
     const numbers = entries.map(entry => number(withoutGroups(entry)));
-    if (numbers.every(usable)) return { numbers, note: `Commas were read as thousands separators: ${example} is ${withoutGroups(example)}. Put a space after each comma if they separate the numbers.` };
+    if (numbers.every(usable)) return { numbers, note: `Commas were read as thousands separators: ${groupsRead(example)} Put a space after each comma if they separate the numbers.` };
   }
   const numbers = text.trim().split(/[\s,;]+/).filter(Boolean).map(number);
   if (!numbers.length || !numbers.every(usable)) throw new Error('Enter a list of numbers separated by spaces or commas.');

@@ -426,6 +426,17 @@ test('look-data-4: SQL inserts write numbers as the table definition reads them'
   assert.match((await run('json-to-sql', { input: '[{"a":"1,250.50"},{"a":""}]' })).text, /\('1,250\.50'\),\s+\(''\);$/);
 });
 
+test('look-data-3: a sentence about a value that ends with a point has one point at its end', async () => {
+  for (const [input, separator, note] of [
+    ['1,250.\n3', 'Auto', 'Commas were read as thousands separators: 1,250. is 1250. Choose "Commas and line breaks" if they separate values.'], ['"1,250."\n3', 'Auto', 'Commas were read as thousands separators: 1,250. is 1250.'],
+    ['1,250.', 'Line breaks', 'Commas were read as thousands separators: 1,250. is 1250.'], ['1,250.', 'Auto', 'Commas were read as separators between numbers: 1,250. is 1 and 250. Choose "Line breaks" or leave them out if they stand between thousands.'],
+  ]) assert.equal((await run('sql-in-clause', { input, separator, numeric: true })).note, note);
+  assert.equal(readNumberList('1,250.\n3').note, 'Commas were read as thousands separators: 1,250. is 1250. Put a space after each comma if they separate the numbers.');
+  assert.equal(readNumberList('1,250.').note, 'Commas were read as separators between numbers: 1,250. is 1 and 250. Leave them out if they stand between thousands.');
+  assert.deepEqual((await readTable(new File(['v\n"1,250."\n3'], 'a.csv'))).notes, ['a.csv: commas were read as thousands separators in v, so 1,250. is 1250.']);
+  for (const tool of ['csv-analyzer', 'csv-to-ddl', 'csv-to-sql']) assert.equal((await run(tool, { input: 'v\n1\n2\nn.a.' })).note, '"v" counts as text because of n.a.', tool);
+});
+
 test('look-data-5: times of a GPX file are in UTC, also with a blank in place of the T, and other texts are no times', () => {
   for (const [text, iso] of [
     ['2024-10-27T03:30:00Z', '2024-10-27T03:30:00.000Z'], ['2024-10-27T03:30:00', '2024-10-27T03:30:00.000Z'], ['2024-10-27 03:30:00', '2024-10-27T03:30:00.000Z'], ['2024/10/27 3:30', '2024-10-27T03:30:00.000Z'],

@@ -1,5 +1,5 @@
 import { text, field, files, number, choice, color, toggle, tool, download, pretty, precision, lines, asHex, fromHex, bytesOf, requireFile } from './schema.js';
-import { commasInList, comparableNumbers, decimalMarks, decimalNote, exactNumber, ExactNumber, extent, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, readNumberList, separatorNote, stringifyJSON, sumNumbers, tidyNumber, withMarks, withoutGroups, withPoint } from '../shared/numbers.js';
+import { commasInList, comparableNumbers, decimalMarks, decimalNote, exactNumber, ExactNumber, extent, groupsRead, isBlank, isNested, jsonRecords, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, readNumberList, separatorNote, stringifyJSON, sumNumbers, tidyNumber, withMarks, withoutGroups, withPoint } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
 import { linePoints, strokeLine } from '../shared/chart-line.js';
 import { withFileText } from '../shared/decode.js';
@@ -483,7 +483,7 @@ function numericInClause(rows, separator) {
   return {
     text: 'IN (' + values.map(({ value }) => withoutGroups(value)).map(value => sqlLiteral(isDecimal(value) ? exactNumber(value) : BigInt(value))).join(', ') + ')',
     note: values === split && example ? separatorNote(example, usable(byLine) ? `Choose "${BY_LINES}" or leave them out if they stand between thousands.` : undefined)
-      : shown && `Commas were read as thousands separators: ${shown.value} is ${withoutGroups(shown.value)}.${auto && !shown.quoted ? ` Choose "${BY_COMMAS}" if they separate values.` : ''}`,
+      : shown && `Commas were read as thousands separators: ${groupsRead(shown.value)}${auto && !shown.quoted ? ` Choose "${BY_COMMAS}" if they separate values.` : ''}`,
   };
 }
 tools['sql-in-clause'] = tool('Quote a list of values for a SQL IN expression. A value in quotation marks may have commas in it.', [text(), choice('separator', 'Values are separated by', ['Auto', BY_LINES, BY_COMMAS]), toggle('numeric', 'Treat values as numbers')], ({ input, separator = 'Auto', numeric }) => {

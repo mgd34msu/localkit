@@ -263,4 +263,22 @@ check('sql-in-clause', 'look-data-4 amounts in quotation marks and on one line, 
   assert.equal(await playground('Art;Preis\na;1,50 €/kg\nb;2,75 €/kg'), 'p.csv: Preis is text because of 1,50 €/kg. SUM() and other calculations read 1,50 €/kg as 1.');
 });
 
+check('sql-in-clause', 'look-data-3 sentences about a value with a point at its end, quoted values on lines with others, repeated keys of a schema', async (session) => {
+  const note = async (tool, values) => { const result = await session.runTool(tool, values); assert.equal(result.error, undefined); return result.note; };
+  assert.equal(await note('sql-in-clause', { input: '1,250.\n3', numeric: true, separator: 'Line breaks' }), 'Commas were read as thousands separators: 1,250. is 1250.');
+  assert.equal(await note('average-calculator', { input: '1,250.\n3' }), 'Commas were read as thousands separators: 1,250. is 1250. Put a space after each comma if they separate the numbers.');
+  assert.equal(await note('sql-playground', { files: file('a.csv', 'v\n"1,250."\n3'), query: 'select * from data' }), 'a.csv: commas were read as thousands separators in v, so 1,250. is 1250.');
+  assert.equal(await note('csv-analyzer', { input: 'v\n1\n2\nn.a.' }), '"v" counts as text because of n.a.');
+  assert.equal((await session.runTool('sql-in-clause', { input: '"Washington, D.C.", London\n"Paris, TX", Rome', numeric: false, separator: 'Auto' })).text, "IN ('Washington, D.C.', 'London', 'Paris, TX', 'Rome')");
+  assert.match(await note('json-schema', { input: '"x"', schema: '{"type":"object","type":"string"}' }) ?? '', /^JSON Schema: This key appears more than once in the same object: type\./);
+});
+
+check('sqlite-viewer', 'look-data SQLite is named when only its .wasm file is missing', async (session) => {
+  await session.context.route(/sql-wasm[^/]*\.wasm/, (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'gone' }));
+  const database = Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.alloc(4080)]);
+  for (const [tool, files] of [['sqlite-viewer', { name: 'x.db', mimeType: 'application/octet-stream', buffer: database }], ['sql-playground', file('x.csv', 'a\n1')]]) {
+    assert.match((await session.runTool(tool, { files })).error ?? '', /^SQLite could not be loaded\. Check that the LocalKit server is running/, tool);
+  }
+});
+
 export { checks };

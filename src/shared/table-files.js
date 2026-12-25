@@ -2,7 +2,7 @@
 import { bytesOf } from '../tools/schema.js';
 import { decodeText, encodingNote } from './decode.js';
 import { evenLineEnds, namedSeparator } from './delimited.js';
-import { decimalMarks, decimalNote, exactNumber, ExactNumber, isBlank, isNested, jsonRecords, readAmounts, readNumber, stringifyJSON, withoutGroups, withPoint } from './numbers.js';
+import { decimalMarks, decimalNote, exactNumber, ExactNumber, groupsRead, isBlank, isNested, jsonRecords, readAmounts, readNumber, stringifyJSON, withoutGroups, withPoint } from './numbers.js';
 import { repeatedNote } from './repeated-keys.js';
 import { typedRows } from './sheets.js';
 
@@ -161,7 +161,7 @@ export async function readTable(file) {
   const rounded = columns.filter(column => column.rounded).map(column => column.name);
   if (rounded.length) notes.push(`${file.name}: numbers with more than 17 digits were rounded in ${rounded.join(', ')}.`);
   const grouped = columns.filter(column => column.grouped);
-  if (grouped.length) notes.push(`${file.name}: commas were read as thousands separators in ${grouped.map(column => column.name).join(', ')}, so ${grouped[0].grouped} is ${withoutGroups(grouped[0].grouped)}.`);
+  if (grouped.length) notes.push(`${file.name}: commas were read as thousands separators in ${grouped.map(column => column.name).join(', ')}, so ${groupsRead(grouped[0].grouped)}`);
   for (const { name, unread } of columns) if (unread) notes.push(`${file.name}: ${name} is text because of ${unread.cell.replace(/\.$/, '')}. SUM() and other calculations read ${unread.amount} as ${Number.parseFloat(unread.amount) || 0}.`);
   return { columns, count: rows.length, notes };
 }
