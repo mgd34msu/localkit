@@ -829,6 +829,7 @@ export function mountImageEditor(host) {
     l.name = event.target.value.trim() || l.name;
     event.target.value = l.name;
     finish('Rename layer');
+    syncReadout();
   });
   host.querySelectorAll('[data-layer-foot]').forEach(btn => btn.addEventListener('click', () => {
     const l = active();

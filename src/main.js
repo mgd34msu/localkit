@@ -9,6 +9,7 @@ import { BACKUP_FILES_LIMIT, createBackup, restoreBackup } from './backup.js';
 import { discardAutosaves, finishAutosaves } from './autosave.js';
 import { packageFiles } from './tools/files.js';
 import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
+import { imageBlob } from './shared/canvas.js';
 import { datesToEvents, holdsDates, writeCalendar } from './shared/ics.js';
 import { extent, isNested, stringifyJSON } from './shared/numbers.js';
 import { sortedIndexes, tableMarkup } from './shared/tables.js';
@@ -995,7 +996,7 @@ async function shownAsFile(output, name) {
     context.fillRect(0, 0, 720, 340);
     drawChart(canvas, output.chart);
   }
-  const blob = canvas?.toBlob ? await new Promise(done => canvas.toBlob(done, 'image/png')) : null;
+  const blob = canvas?.toBlob ? await imageBlob(canvas).catch(error => { toast(`${title}: ${error.message}`); }) : null;
   return blob ? [{ name: title + '.png', blob }] : [];
 }
 async function filesOfRun(run) {
@@ -3351,7 +3352,7 @@ app.addEventListener('click', async event => {
         const { default: Tesseract } = await import('tesseract.js');
         const worker = await Tesseract.createWorker('eng', 1, { workerPath: '/ocr/worker.min.js', corePath: '/ocr', langPath: '/ocr', gzip: true, cacheMethod: 'none' });
         try {
-          const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+          const blob = await imageBlob(canvas);
           const { data } = await worker.recognize(blob);
           if (!pane.closed) pane.show({ text: data.text || '(no text recognized)' }, { pressed: true });
         } finally { await worker.terminate().catch(() => {}); }
@@ -3690,7 +3691,7 @@ app.addEventListener('click', async event => {
         canvas.width = video.videoWidth || 1280;
         canvas.height = video.videoHeight || 720;
         canvas.getContext('2d').drawImage(video, 0, 0);
-        canvas.toBlob(blob => finish(blob ? new File([blob], `camera-${localDateTime().replaceAll(':', '-')}.png`, { type: 'image/png' }) : null), 'image/png');
+        imageBlob(canvas).then(blob => finish(new File([blob], `camera-${localDateTime().replaceAll(':', '-')}.png`, { type: 'image/png' })), error => { finish(); toast(error.message); });
       });
       break;
     }

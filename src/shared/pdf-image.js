@@ -1,5 +1,7 @@
 // Pictures for the PDFs LocalKit writes. PDF files take PNG and JPEG, so every other picture the browser can show is
 // redrawn as PNG, and photos that carry a rotation tag are turned upright.
+import { imageBlob } from './canvas.js';
+
 export function pictureKind(bytes) {
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
   return bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : '';
@@ -109,8 +111,9 @@ function isBlank(canvas, context) {
 }
 // Returns { data, type, width, height } for embedPicture(): PNG or JPEG bytes, and the size in CSS pixels when it was redrawn.
 // `name` is what a message calls a picture that the user chose. PDF files get the plain numbers of a picture without its
-// colour profile. With `asShown`, pictures whose colours would change by that are redrawn in the colours the browser shows.
-export async function pictureForPDF(blob, name, { asShown = false } = {}) {
+// colour profile, so pictures whose colours would change by that are redrawn in the colours the browser shows.
+// `keepProfile` leaves them as they are, for files whose readers understand colour profiles, such as EPUB.
+export async function pictureForPDF(blob, name, { keepProfile = false } = {}) {
   const data = await blob.arrayBuffer(), bytes = new Uint8Array(data), kind = pictureKind(bytes);
   const unreadable = () => { throw new Error(`${name || 'The picture'} could not be read. Choose a PNG, JPEG, WebP, GIF, BMP or SVG picture.`); };
   const state = kind === 'image/png' ? await pngState(bytes) : kind && jpegOrientation(bytes) === 1 ? 'whole' : '';
@@ -133,11 +136,11 @@ export async function pictureForPDF(blob, name, { asShown = false } = {}) {
       // Browsers accept a picture with damaged pixels and draw nothing. Transparent GIFs inside documents are only spacers.
       if ((kind || name) && isBlank(canvas, context)) unreadable();
       const type = kind || 'image/png';
-      const redrawn = await new Promise(resolve => canvas.toBlob(resolve, type, .92));
-      if (!redrawn) throw new Error(`${name || 'The picture'} is too large to use in a PDF.`);
+      const redrawn = await imageBlob(canvas, kind === 'image/jpeg' ? 'JPEG' : 'PNG', 92)
+        .catch(() => { throw new Error(`${name || 'The picture'} is too large to use here. Choose a smaller one.`); });
       return { data: await redrawn.arrayBuffer(), type, width, height };
     };
-    if (state === 'whole' && (!asShown || await hasPlainColours(bytes))) return { data, type: kind, redraw };
+    if (state === 'whole' && (keepProfile || await hasPlainColours(bytes))) return { data, type: kind, redraw };
     return await redraw();
   } finally { URL.revokeObjectURL(url); }
 }

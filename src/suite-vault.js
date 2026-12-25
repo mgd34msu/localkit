@@ -245,7 +245,6 @@ export function mountVaultSuite(host) {
     .vault-editor .create-backdrop[hidden] { display: none; }
     .vault-editor .create-dialog { position: static; display: block; place-items: normal; background: var(--panel); border-radius: 12px; padding: 22px; width: min(520px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }
     .vault-editor .create-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
-    .vault-suite .editor-menubar { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; position: relative; z-index: 30; }
     .vault-suite .menu { position: relative; }
     .vault-suite .menu > button { background: none; border: 0; color: inherit; padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
     .vault-suite .menu > button:hover { background: var(--rail); }

@@ -107,7 +107,7 @@ svg { flex-shrink: 0; vertical-align: middle; }
 .collapsed .rail-toggle { width: 26px; height: 24px; }
 .collapsed .nav-link { justify-content: center; padding: 5px; }
 .workspace { min-width: 0; display: flex; flex-direction: column; padding-bottom: var(--notice-room); }
-.topbar { position: sticky; top: 0; z-index: 4; min-height: var(--header-height); display: grid; grid-template-columns: minmax(100px, 1fr) minmax(200px, 360px) minmax(155px, 1fr); align-items: center; padding: 0 clamp(18px, 3.3vw, 55px); gap: 16px; background: color-mix(in srgb, var(--bg) 94%, transparent); backdrop-filter: blur(14px); border-bottom: 1px solid var(--border); }
+.topbar { position: sticky; top: 0; z-index: 5; min-height: var(--header-height); display: grid; grid-template-columns: minmax(100px, 1fr) minmax(200px, 360px) minmax(155px, 1fr); align-items: center; padding: 0 clamp(18px, 3.3vw, 55px); gap: 16px; background: color-mix(in srgb, var(--bg) 94%, transparent); backdrop-filter: blur(14px); border-bottom: 1px solid var(--border); }
 .breadcrumb { display: flex; align-items: center; min-width: 0; gap: 7px; font: 650 .94rem var(--display); }
 .breadcrumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .breadcrumb a, .breadcrumb svg { color: var(--muted); }
@@ -566,7 +566,8 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .menu-list[hidden] { display: none; }
 .menu-list button { background: none; border: 0; color: inherit; font: inherit; text-align: left; padding: 7px 10px; border-radius: 5px; cursor: pointer; }
 .menu-list button:hover { background: var(--lift); }
-.widget-panel .editor-menubar { position: relative; }
+/* The open menus lie over the Studio, and the whole bar below the page header when the page scrolls. */
+.widget-panel .editor-menubar { position: relative; z-index: 4; }
 @media (max-width: 760px) {
   /* A menu near the right edge would open past the screen, so on phones every menu opens over the full width. */
   .widget-panel .editor-menubar .menu { position: static; }

@@ -166,7 +166,6 @@ export function mountSocialStudio(host) {
     .social-editor .create-backdrop[hidden] { display: none; }
     .social-editor .create-dialog { position: static; display: block; place-items: normal; background: var(--panel); border-radius: 12px; padding: 22px; width: min(560px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; }
     .social-editor .create-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
-    .social-studio .editor-menubar { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; position: relative; z-index: 3; }
     .social-studio .menu { position: relative; }
     .social-studio .menu > button { background: none; border: 0; color: inherit; padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
     .social-studio .menu > button:hover { background: var(--rail); }
@@ -402,8 +401,9 @@ export function mountSocialStudio(host) {
   const captionText = () => [$('[data-caption]').value.trim(), readHashtags($('[data-hashtags]').value).join(' ')].filter(Boolean).join('\n\n');
   function updateCaptionCounts() {
     const all = captionText(), tags = readHashtags($('[data-hashtags]').value).length;
+    const characters = text => `${countCharacters(text)} ${countCharacters(text) === 1 ? 'character' : 'characters'}`;
     const limits = limitsUsed(all).filter(([name]) => name !== 'SEO description' && name !== 'YouTube title');
-    $('[data-caption-counts]').textContent = `Caption: ${countCharacters($('[data-caption]').value.trim())} characters · ${tags} ${tags === 1 ? 'hashtag' : 'hashtags'} · ${countCharacters(all)} characters together. `
+    $('[data-caption-counts]').textContent = `Caption: ${characters($('[data-caption]').value.trim())} · ${tags} ${tags === 1 ? 'hashtag' : 'hashtags'} · ${characters(all)} together. `
       + limits.map(([name, used, limit]) => `${name}: ${used} of ${limit}${used > limit ? `, ${used - limit} too many` : ''}`).join(' · ');
   }
   function refreshAll() { renderTextList(); syncTextControls(); renderPreview(); updateCaptionCounts(); }

@@ -1286,7 +1286,7 @@ tools['epub-builder'] = tool('Build a valid EPUB 3 book from Markdown chapters a
   const name = title.replace(/\s+/g, ' ').trim() || 'Untitled', stated = (language || '').trim();
   let tongue;
   try { [tongue] = stated ? Intl.getCanonicalLocales(stated) : [languageOf(`${name} ${chapters}`)]; } catch { throw new Error('Enter the language as a short code such as en, de or pt-BR.'); }
-  const book = await makeEpub({ title: name, author: author.replace(/\s+/g, ' ').trim() || 'Unknown', language: tongue, markdown: chapters, cover: cover?.[0] ? await pictureForPDF(cover[0], 'The cover image') : null });
+  const book = await makeEpub({ title: name, author: author.replace(/\s+/g, ' ').trim() || 'Unknown', language: tongue, markdown: chapters, cover: cover?.[0] ? await pictureForPDF(cover[0], 'The cover image', { keepProfile: true }) : null });
   const note = book.missing && `${book.missing === 1 ? '1 picture is' : book.missing + ' pictures are'} left out. The book can only hold pictures that are part of the text as data: addresses.`;
   return { ...(note ? { note } : {}), stats: { Chapters: book.titles.length, Title: name }, files: [download(`${slug(name, { fallback: 'book' })}.epub`, book.blob, 'application/epub+zip')] };
 });

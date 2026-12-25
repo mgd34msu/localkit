@@ -270,10 +270,14 @@ export function mountTextStudio(host) {
     if (!edit) return;
     [from, to, text] = [from + edit.at, from + edit.at + edit.removed.length, edit.inserted];
     if (known.length > LARGE && text.length < 2000 && text.split('\n').length < 5 && to - from < 20000 && editing()) {
+      const focused = document.activeElement;
       editor.focus({ preventScroll: true });
       editor.setSelectionRange(from, to);
       applying = true;
-      try { if (document.activeElement === editor && (text ? document.execCommand('insertText', false, text) : from === to || document.execCommand('delete'))) return; } finally { applying = false; }
+      try { if (document.activeElement === editor && (text ? document.execCommand('insertText', false, text) : from === to || document.execCommand('delete'))) return; } finally {
+        if (focused !== editor) { editor.blur(); focused?.focus({ preventScroll: true }); }
+        applying = false;
+      }
     }
     const { scrollTop, scrollLeft } = editor;
     editor.setRangeText(text, from, to);
@@ -384,7 +388,7 @@ export function mountTextStudio(host) {
   editor.addEventListener('compositionstart', () => { record(); before = selection(); composing = true; });
   editor.addEventListener('compositionend', () => { composing = false; typed(); });
   editor.addEventListener('input', typed);
-  editor.addEventListener('blur', () => { composing = false; if (record()) afterChange(); });
+  editor.addEventListener('blur', () => { if (applying) return; composing = false; if (record()) afterChange(); });
 
   // ---- Statistics, outline and number of matches
   // Short texts are counted at once. Long ones are counted in small portions when typing pauses.

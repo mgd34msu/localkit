@@ -9,7 +9,7 @@ import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { engineTask, stopped } from './shared/media.js';
 import { askBeforeLeaving, recordingName, rescue } from './shared/recordings.js';
-import { channelsOf, decibels, fitFades, gainOf, peakOf, stereoOf, waveform, wavBlob, wavParts } from './shared/sound.js';
+import { channelsOf, decibels, edgeFades, fitFades, gainOf, peakOf, stereoOf, waveform, wavBlob, wavParts } from './shared/sound.js';
 import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, onFiles, sameState, SOUNDS, undoKeys, whyUnavailable } from './shared/studio.js';
 import { slug } from './shared/words.js';
 // A thousandth is added, so that a second that lacks a few samples is not shown as 0.9.
@@ -713,7 +713,8 @@ export function mountAudioStudio(host, app) {
       gain.channelCount = 2;
       gain.channelCountMode = 'explicit';
       const g = gainOf(t.gainDb);
-      const [t0, t1] = spanOf(t), [fadeIn, fadeOut] = fitFades(t1 - t0, t.fadeIn / t.speed, t.fadeOut / t.speed);
+      const [t0, t1] = spanOf(t), [leastIn, leastOut] = edgeFades({ from: t.trimStart, to: t.trimEnd, length: t.buffer.duration, reverse: t.reverse });
+      const [fadeIn, fadeOut] = fitFades(t1 - t0, Math.max(leastIn, t.fadeIn / t.speed), Math.max(leastOut, t.fadeOut / t.speed));
       gain.gain.setValueAtTime(fadeIn ? 0 : g, t0);
       if (fadeIn) gain.gain.linearRampToValueAtTime(g, t0 + fadeIn);
       if (fadeOut) {

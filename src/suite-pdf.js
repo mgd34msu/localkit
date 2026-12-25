@@ -1146,15 +1146,14 @@ export function mountPdfStudio(host) {
     $('[data-preview]').style.cursor = next === 'draw' || next === 'rect' || next === 'ellipse' || next === 'line' || next === 'highlight' ? 'crosshair' : next === 'hand' ? 'grab' : next === 'select' ? 'default' : 'copy';
   };
   host.querySelectorAll('[data-pdf-tool]').forEach(btn => btn.addEventListener('click', () => setAnnoTool(btn.dataset.pdfTool)));
-  // A stamp keeps a PNG or JPEG file as it is, so that the exported file grows by no more than that. One with a colour
-  // profile that is not sRGB, or in CMYK, is converted once, here, because a PDF viewer would show other colours than the
-  // page. Other pictures are stored anew: photos as JPEG, small and see-through ones as PNG, which are limited to 300 dpi
-  // on a Letter page.
+  // A stamp keeps a PNG or JPEG file as it is, so that the exported file grows by no more than that, unless
+  // pictureForPDF() has to change its colours, which is done once, here. Other pictures are stored anew: photos as JPEG,
+  // small and see-through ones as PNG, which are limited to 300 dpi on a Letter page.
   const readStamp = async file => {
     const bitmap = await pictureOf(file, { side: 1200 });
     try {
       if (['PNG', 'JPEG'].includes(await contentFormat(file))) {
-        const { data, type } = await pictureForPDF(file, file.name, { asShown: true });
+        const { data, type } = await pictureForPDF(file, file.name);
         return { blob: new Blob([data], { type }), width: bitmap.width, height: bitmap.height };
       }
       const draw = scale => {

@@ -224,6 +224,15 @@ export function fitFades(length, fadeIn, fadeOut) {
   return [fadeIn * share, fadeOut * share];
 }
 
+// Shortest fade in and fade out in seconds of a clip that plays `from` to `to` of a sound of this length. Where trimming cut
+// into the sound, it would click without a fade. Where the clip begins or ends with its file, nothing is changed, so that
+// a drum hit at the start keeps its attack.
+const EDGE = 0.003;
+export function edgeFades({ from, to, length, reverse = false }) {
+  const fades = [from > 1e-4 ? EDGE : 0, length - to > 1e-4 ? EDGE : 0];
+  return reverse ? fades.reverse() : fades;
+}
+
 const FRAMES = 2 ** 20;
 // The parts of a 16-bit WAV file: the header and then about a million samples of every channel at a time.
 export function* wavParts(channels, rate, gain = 1) {

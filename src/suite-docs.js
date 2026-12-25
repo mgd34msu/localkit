@@ -11,6 +11,7 @@ import { packageFiles } from './tools/files.js';
 import { load, save, saveProblem } from './storage.js';
 import { makeAutosaver, storedAs } from './autosave.js';
 import { localDate } from './tools/schema.js';
+import { imageBlob } from './shared/canvas.js';
 import { CURRENCIES, documentBlocks, documentSpec, documentTotals, moneyText, PAPERS, readItems, TEMPLATES } from './shared/invoice.js';
 import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
@@ -353,7 +354,7 @@ export function mountDocumentStudio(host) {
     if (made === 'image/jpeg') { context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height); }
     context.drawImage(bitmap, 0, 0);
     bitmap.close();
-    return new File([await new Promise(resolve => canvas.toBlob(resolve, made, 0.92))], file.name, { type: made });
+    return new File([await imageBlob(canvas, made === 'image/jpeg' ? 'JPEG' : 'PNG', 92)], file.name, { type: made });
   };
   const pdfPictures = new WeakMap(); // by chosen file, because a large photo takes seconds
   const brandPicture = async file => {

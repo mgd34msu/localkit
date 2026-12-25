@@ -342,6 +342,8 @@ export const checks = [
       };
       const of = (length, value) => Object.defineProperty((i) => value(i), 'length', { value: length });
       const at = (i) => sound(i / 44100, i);
+      // Where trimming cut into the sound, 3 ms of fade keep it from clicking.
+      const edge = (i, length) => (values) => values.map((value) => value * Math.min(1, i / 132.3, (length - i) / 132.3));
       await compare(of(88200, at), 'unchanged', 0.00002);
       await setField(page, '[data-gain]', '-6');
       const gain = 10 ** (-6 / 20);
@@ -354,11 +356,11 @@ export const checks = [
       await setField(page, '[data-gain]', '0');
       await setField(page, '[data-trim-start]', '0.5');
       await setField(page, '[data-trim-end]', '1.5');
-      await compare(of(44100, (i) => at(i + 22050)), 'trim', 0.00002);
+      await compare(of(44100, (i) => edge(i, 44100)(at(i + 22050))), 'trim', 0.00005);
       await setField(page, '[data-reverse]', true);
-      await compare(of(44100, (i) => at(66149 - i)), 'reverse', 0.00002);
+      await compare(of(44100, (i) => edge(i, 44100)(at(66149 - i))), 'reverse', 0.00005);
       await setField(page, '[data-offset]', '0.25');
-      await compare(of(55125, (i) => (i < 11025 ? [0, 0] : at(66149 - (i - 11025)))), 'offset', 0.00002);
+      await compare(of(55125, (i) => (i < 11025 ? [0, 0] : edge(i - 11025, 44100)(at(66149 - (i - 11025))))), 'offset', 0.00005);
       await setField(page, '[data-offset]', '0');
       await setField(page, '[data-reverse]', false);
       await setField(page, '[data-speed]', '2');

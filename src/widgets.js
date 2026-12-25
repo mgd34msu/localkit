@@ -735,7 +735,7 @@ function mountBarcodeScanner(host) {
   const startButton = host.querySelector('[data-start]');
   const stopButton = host.querySelector('[data-stop]');
   const seen = new Set();
-  let stream = null, next = 0, finder = null, closed = false;
+  let stream = null, next = 0, finder = null, closed = false, chosen = null;
   const reader = () => finder ||= codeFinder();
   const addResult = (raw, format) => {
     const key = format + ':' + raw;
@@ -785,9 +785,11 @@ function mountBarcodeScanner(host) {
   stopButton.addEventListener('click', stop);
   const findCodes = fileOpener(async file => {
     const bitmap = await pictureOf(file, { side: 1200 });
+    if (file === chosen) status.textContent = `Looking for codes in ${file.name}. This can take some seconds…`;
     try { return await (await reader()).inPicture(bitmap); } finally { bitmap.close(); }
   }, message => { status.textContent = message; });
   onFiles(host.querySelector('[data-file]'), async ([file]) => {
+    chosen = file;
     const codes = await findCodes(file);
     if (!codes) return;
     for (const code of codes) addResult(code.rawValue, code.format || 'code');
@@ -3094,7 +3096,6 @@ function mountGifEditor(host) {
       .gif-studio .gif-card label:not(.switch) { display: grid; gap: 4px; }
       .gif-studio .gif-card .button { justify-content: center; }
       .gif-studio .gif-frames-title { margin: 14px 0 6px; }
-      .gif-studio .editor-menubar { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; position: relative; z-index: 30; }
       .gif-studio .menu { position: relative; }
       .gif-studio .menu > button { background: none; border: 0; color: inherit; padding: 6px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
       .gif-studio .menu > button:hover { background: var(--rail); }
@@ -3103,7 +3104,7 @@ function mountGifEditor(host) {
       .gif-studio .menu-list button { display: block; width: 100%; text-align: left; background: none; border: 0; color: inherit; padding: 7px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
       .gif-studio .menu-list button:hover { background: var(--rail); }
       .gif-studio .spacer { flex: 1; }
-      @media (max-width: 900px) { .gif-studio .gif-studio-layout { grid-template-columns: 1fr; } }
+      @media (max-width: 900px) { .gif-studio .gif-studio-layout { grid-template-columns: minmax(0, 1fr); } }
     </style>
   </div>`;
   const preview = host.querySelector('[data-preview]');
@@ -3112,6 +3113,7 @@ function mountGifEditor(host) {
   const status = host.querySelector('[role=status]');
   const playButton = host.querySelector('[data-playpause]');
   let frames = [], playing = false, playIndex = 0, playTimer = null;
+  let round = 0; // how often the animation has started again
   let controller = new AbortController();
   let gifs = 0; // counts opened GIFs: pictures chosen before that belong to the frames that are gone
   let turn = Promise.resolve(); // pictures are added in the order they were chosen, after a GIF chosen before them
@@ -3126,6 +3128,9 @@ function mountGifEditor(host) {
     pctx.clearRect(0, 0, preview.width, preview.height);
     pctx.drawImage(frame.canvas, 0, 0);
   };
+  // As in the exported file: -1 plays the animation once, 0 without end, 1 twice.
+  const repeats = () => host.querySelector('[data-loop]').checked ? Math.min(MOST_REPEATS, Math.max(0, Math.round(Number(host.querySelector('[data-loop-count]').value)) || 0)) : -1;
+  const rewind = () => { playIndex = round = 0; };
   const stepPlay = () => {
     if (!playing || !frames.length) return;
     if (playIndex >= frames.length) playIndex = 0;
@@ -3133,8 +3138,10 @@ function mountGifEditor(host) {
     const delay = frames[playIndex].delay;
     playIndex++;
     if (playIndex >= frames.length) {
-      if (!host.querySelector('[data-loop]').checked) { stopPlay(); return; }
+      const most = repeats();
+      if (most && round >= most) { rewind(); stopPlay(); return; }
       playIndex = 0;
+      round++;
     }
     playTimer = setTimeout(stepPlay, delay);
   };
@@ -3185,7 +3192,7 @@ function mountGifEditor(host) {
       status.textContent = frames.length ? `Restored your autosaved GIF (${countOf(frames.length)}).${gone ? ` ${gone} more ${gone === 1 ? 'is' : 'are'} no longer stored.` : ''}` : 'The frames of your autosaved GIF are no longer stored. Open it again.';
     })(),
   });
-  const addNote = text => { if (text) status.textContent += '. ' + text; }; // behind the summary
+  const addNote = text => { if (text) status.textContent = status.textContent.replace(/\.$/, '') + '. ' + text; }; // behind the summary
   // The delay typed into a field, in milliseconds. The field shows what is used.
   const delayIn = input => {
     const typed = Math.round(Number(input.value)) || 100;
@@ -3304,7 +3311,7 @@ function mountGifEditor(host) {
         host.querySelector('[data-loop-count]').value = opened.loop || 0;
       }
       renderFilmstrip();
-      playIndex = 0;
+      rewind();
       drawFrame(0);
       startPlay();
       if (opened.cut) addNote('The file ends too early, so frames may be missing.');
@@ -3336,7 +3343,7 @@ function mountGifEditor(host) {
       } finally { bitmap?.close(); }
     }
     renderFilmstrip();
-    if (frames.length) { drawFrame(0); startPlay(); }
+    if (frames.length) { rewind(); startPlay(); }
     const more = failed.length - 5;
     if (failed.length) addNote(`Could not add ${failed.slice(0, 5).map(({ name }) => name).join(', ')}${more > 0 ? ` and ${more} more` : ''}. ${failed.length === 1 ? failed[0].reason : 'These files may be damaged, or their format cannot be opened here.'}`);
     autosave.flush();
@@ -3380,8 +3387,7 @@ function mountGifEditor(host) {
     if (!frames.length) { status.textContent = 'Add frames first.'; return; }
     if (exporting) return;
     exporting = true;
-    const list = frames.map(frame => ({ ...frame })), number = Math.round(Number(host.querySelector('[data-loop-count]').value)) || 0;
-    const repeat = host.querySelector('[data-loop]').checked ? Math.min(MOST_REPEATS, Math.max(0, number)) : -1;
+    const list = frames.map(frame => ({ ...frame })), repeat = repeats();
     const pixelsOf = ({ canvas }) => contextOf(canvas).getImageData(0, 0, canvas.width, canvas.height).data;
     status.textContent = 'Encoding GIF…';
     try {
