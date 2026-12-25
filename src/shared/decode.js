@@ -233,9 +233,10 @@ function madeOfPairs(text) {
   // Words such as foo and bar, each with a zero byte behind it, make a Chinese character and a letter each. Of real Chinese
   // characters only a few have the bytes of two basic letters.
   if (chinese > 1 && chinese === letters && /^(?:(?:[^\0-\xff]+[!-~]){2,}|(?:[!-~][^\0-\xff]+){2,})$/.test(text)) return true;
-  // A single digit in front of a unit or sign, as in "५ km" and "५%", is no such pair, and neither is a letter in front of a
+  // A single digit in front of a unit or sign, as in "५ km", "५km" and "५%", or of a short
+  // line such as "५/7", is no such pair, and neither is a letter in front of a
   // blank or that counts the lines of a list, as in "क) ".
-  if (kinds.size > 1 || letters === 1 && !/(?:^|[\s(])(?:[^\0-\xff](?: |[.)] )|\p{Nd}(?<=[^\0-\xff])[%+°.):,-](?:\s|$))/u.test(text)) rare += lone;
+  if (kinds.size > 1 || letters === 1 && !/(?:^|[\s(])(?:[^\0-\xff](?: |[.)] )|\p{Nd}(?<=[^\0-\xff])(?:[%+°.):,-]|[KMGTk]i?B|[ckm]m|k[gWV]|m[lg])(?:\s|$)|\p{Nd}(?<=[^\0-\xff])[!-~]{1,6}\r?\n)/u.test(text)) rare += lone;
   return rare > 0 && rare >= letters / 2;
 }
 // Whether text in an 8-bit encoding with zero bytes between its parts can have these bytes.

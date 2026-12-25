@@ -67,6 +67,23 @@ test('LK-003: an address or port that no rule can hold is named, without advice 
   assert.deepEqual(['1. 22/tcp', '- 22/tcp', '6000:6007/tcp', 'a.b.c', 'in on eth0 22'].map(refusal), ['accepted as allow 22/tcp', 'accepted as allow 22/tcp', 'accepted as allow 6000:6007/tcp', 'accepted as allow a.b.c', 'accepted as allow in on eth0 to any port 22']);
 });
 
+test('LK-003: a host name with ports, an address in a remark and a wrong range behind other words get their own message', () => {
+  for (const line of ['example.com:22', 'example.com:22/tcp', 'example.com:80,443', 'localhost:22', 'Localhost:22', 'my-host:22', 'host1:22-25/udp', 'in on eth0 localhost:22', 'localhost:22 from any', 'localhost:22 proto tcp', 'proto tcp localhost:22', 'from localhost:22', 'to example.com:22', '22 example.com:80'])
+    assert.equal(refusal(line), 'ufw takes no host names. Write the address, as in "from 192.168.1.10 to any port 22".', line);
+  // These names are none of a host.
+  for (const line of ['tcp:22', 'ssh:22', 'port:22', 'Plex:32400']) assert.match(refusal(line), /^Write numbers in place of/, line);
+  assert.match(refusal('22 ticket:42'), /"comment ticket:42"\.$/);
+  for (const line of ['port 22:80:443', 'tcp 22:80:443', 'proto tcp 22:80:443', 'in on eth0 port 22:80:443', '22:80:443 tcp']) assert.match(refusal(line), /^"22:80:443" is not a port or range/, line);
+  // With the address in a remark the port would be open for everybody.
+  for (const [line, remark = ''] of [['22/tcp (192.168.1.10)'], ['22/tcp for 192.168.1.10'], ['22/tcp laptop 192.168.1.10', 'laptop'], ['22/tcp laptop (192.168.1.10)', 'laptop'], ['192.168.1.10:22/tcp ,']])
+    assert.match(refusal(line), new RegExp(`Write "from 192\\.168\\.1\\.10 to any port 22 proto tcp" .* for requests to it\\.${remark && ` Write a remark at the end of the line, as "comment ${remark}"\\.`}$`), line);
+  assert.match(refusal('22 version 1.2.3'), /"comment version 1\.2\.3"\.$/);
+  assert.equal(readUfwRule('22 comment 192.168.1.10').comment, '192.168.1.10');
+  // What is to be left out is what was typed.
+  for (const [line, typed] of [['example.com proto tcp', 'proto tcp'], ['deny example.com proto udp', 'proto udp'], ['insert 1 allow example.com proto tcp', 'proto tcp'], ['Nginx Full proto tcp', 'proto tcp'], ['OpenSSH/tcp', '/tcp'], ['example.com tcp', 'tcp']]) assert.equal(refusal(line), `An application has its protocol already. Leave out "${typed}".`);
+  assert.match(refusal('fe80::1%eth0/64'), /Leave out %eth0\.$/);
+});
+
 test('LK-031: a download is reported in a list exactly when Bash runs it', (t) => {
   try { execFileSync('bash', ['-c', ':']); } catch { return t.skip('Bash is missing.'); }
   const folder = mkdtempSync(join(tmpdir(), 'localkit-list-'));
@@ -98,7 +115,7 @@ test('LK-002: pairs of everyday Chinese characters with a line break are read in
 });
 
 test('LK-002: one Indian digit in front of a unit, a sign or words is read in UTF-16 without a mark', () => {
-  for (const text of ['५ km', '५ km\n', '५% off\n', '५%\n', '৫ kg rice\n', '५ km to Delhi\n', '৫ st', '૩ km\r\n', '੫) ok\n', '൩ %\n', '५. a', 'क) ab\n']) for (const swap of [false, true]) {
+  for (const text of ['५ km', '५ km\n', '५% off\n', '५%\n', '৫ kg rice\n', '५ km to Delhi\n', '৫ st', '૩ km\r\n', '੫) ok\n', '൩ %\n', '५. a', 'क) ab\n', '५km', '५kg\n', '૭ GB', '५x\n', '५/7\r\n', '৫-5\n']) for (const swap of [false, true]) {
     const bytes = Buffer.from(text, 'utf16le');
     assert.equal(decodeText(new Uint8Array(swap ? bytes.swap16() : bytes)).text, text);
   }

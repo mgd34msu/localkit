@@ -16,12 +16,15 @@ export const checks = [{
     }
     assert.match((await run('22/tcp or 80/tcp')).error, /Write each port on its own line/);
     assert.match((await run('10.0.0.1:99999')).error, /"99999" is not a port or range/);
+    assert.match((await run('localhost:22')).error, /ufw takes no host names/);
+    assert.match((await run('22/tcp laptop (192.168.1.10)')).error, /Write "from 192\.168\.1\.10 to any port 22 proto tcp".*"comment laptop"/);
+    assert.match((await run('example.com proto tcp')).error, /Leave out "proto tcp"/);
   },
 }, {
   tool: 'encoding-converter', name: 'LK-002: short Chinese and Hindi files in UTF-16 without a mark, and words with a zero byte behind them, are read as they are',
   async run({ open }) {
     const session = await open({ plainHttp: true }), read = async (buffer) => (await session.runTool('encoding-converter', { files: { name: 'a.txt', mimeType: 'text/plain', buffer } })).text;
-    for (const text of ['上升\n', '利弊\n', '५ km\n']) assert.equal((await read(Buffer.from(text, 'utf16le'))).trim(), text.trim());
+    for (const text of ['上升\n', '利弊\n', '५ km\n', '५km\n']) assert.equal((await read(Buffer.from(text, 'utf16le'))).trim(), text.trim());
     assert.match(await read(Buffer.from('baskír\n\0', 'latin1')), /^baskír/);
   },
 }, {
