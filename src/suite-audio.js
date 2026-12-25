@@ -27,6 +27,10 @@ const copyTrack = t => ({ ...t, eq: { ...t.eq } });
 // Changes are heard while the mix plays, unless it is longer than this. The old and the new mix are in memory for a
 // moment, and ten minutes take 200 MB each.
 const LIVE = 600;
+// The reason why a mix was not made. When memory or the room for files is used up, browsers speak of permissions or
+// unsupported operations.
+const whyNoMix = error => error.name === 'NotSupportedError' || /NotReadableError|allocation failed/i.test(`${error.name} ${error.message}`)
+  ? 'The browser has no room for a mix of this length. Close other tabs and try again, or make the mix in shorter parts.' : error.message;
 let lastKey = 0; // tells the tracks apart, also after Undo, and is not stored
 const newTrack = (name, buffer, source = null) => ({
   key: ++lastKey, name, buffer, source, trimStart: 0, trimEnd: buffer.duration,
@@ -959,7 +963,7 @@ export function mountAudioStudio(host, app) {
       if (own !== playRun) return;
       preparing = false;
       stopPlayback();
-      say('Preview render failed. ' + error.message);
+      say('Preview render failed. ' + whyNoMix(error));
     }
   };
   $('[data-play]').addEventListener('click', startPlayback);
@@ -978,11 +982,15 @@ export function mountAudioStudio(host, app) {
   const mixWav = async signal => {
     const mix = await renderMix(), parts = [];
     const note = levelNote(mix), seconds = mix.buffer.duration;
+    // A part for which the browser has no room looks like any other until it is read.
+    let read = 0;
+    const checkParts = () => Promise.all(parts.slice(read, read = parts.length).map(part => part.slice(0, 1).arrayBuffer()));
     for (const part of wavParts(channelsOf(mix.buffer), SR, levelOf(mix))) {
       parts.push(new Blob([part]));
-      if (parts.length % 8 === 0) await nextTurn();
+      if (parts.length % 8 === 0) { await checkParts(); await nextTurn(); }
       if (signal.aborted) throw stopped();
     }
+    await checkParts();
     return { wav: new File(parts, 'mixdown.wav', { type: 'audio/wav' }), note, seconds };
   };
   const exportMix = async format => {
@@ -1000,6 +1008,7 @@ export function mountAudioStudio(host, app) {
         await job.exec(['-i', job.names[0], '-c:a', 'libmp3lame', '-b:a', '192k', 'mixdown.mp3'], { seconds });
         return new Blob([await job.result('mixdown.mp3', { audio: true })], { type: 'audio/mpeg' });
       }, { signal, inPlace: true, progress: text => { report(text); setExportProgress(text); } });
+      await blob.slice(0, 1).arrayBuffer(); // There can be no room for the finished file either.
       if (signal.aborted) throw stopped();
       bar.value = 100;
       // When something was changed meanwhile, the file is saved at once, because the work of minutes should not be lost.
@@ -1010,7 +1019,7 @@ export function mountAudioStudio(host, app) {
     } catch (error) {
       if (run !== controller) return;
       bar.hidden = true;
-      report(error.name === 'AbortError' ? `${format} export stopped.` : `${format} export failed. ${error.message}`);
+      report(error.name === 'AbortError' ? `${format} export stopped.` : `${format} export failed. ${whyNoMix(error)}`);
     } finally {
       if (run === controller) {
         if (document.activeElement === exportStop) $('[data-export-wav]').focus({ preventScroll: true });
