@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hasPlainColours } from '../../src/shared/pdf-image.js';
+import { placeOnPage, placeSeen, turnedSize } from '../../src/shared/pdf-places.js';
 import { CURVES, DISPLAY_P3, SRGB, colourProfile, withPngChunk, withProfile } from '../verification/colour-profiles.mjs';
 
 // Only the headers count here.
@@ -34,4 +35,15 @@ test('LK-388 a stamp keeps its file only when its numbers are sRGB colours', asy
     ['cHRM of sRGB', true, withPngChunk(png, 'cHRM', numbers(31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000))],
     ['cHRM of Display P3', false, withPngChunk(png, 'cHRM', numbers(31270, 32900, 68000, 32000, 26500, 69000, 15000, 6000))],
   ]) assert.equal(await hasPlainColours(picture), plain, name);
+});
+
+test('a place on a turned page is found from where it is seen, and the other way round', () => {
+  const size = { w: 600, h: 800 };
+  // The top left corner as it is seen, and a place 10 to the right and 30 down from there, on the page before it is turned
+  const places = { 0: [[0, 0], [10, 30]], 90: [[0, 800], [30, 790]], 180: [[600, 800], [590, 770]], 270: [[600, 0], [570, 10]] };
+  for (const [rot, [corner, inside]] of Object.entries(places)) {
+    assert.deepEqual([placeOnPage(0, 0, rot, size), placeOnPage(10, 30, rot, size)], [corner, inside], rot);
+    assert.deepEqual([placeSeen(...corner, rot, size), placeSeen(...inside, rot, size)], [[0, 0], [10, 30]], rot);
+  }
+  assert.deepEqual([0, 90, 180, 270].map(rot => turnedSize(size, rot).w), [600, 800, 600, 800]);
 });

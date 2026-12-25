@@ -642,4 +642,169 @@ export const checks = [
       }
     }
   }),
+  check('text, highlights, shapes, lines and pictures are put on a page and moved with the keyboard only', async ({ open }) => {
+    const app = await studio(open, file('three.pdf', letter(3))), { page } = app;
+    // Goes through the page with Tab until a control is reached.
+    const tabTo = async (selector, key = 'Shift+Tab') => {
+      for (let i = 0; i < 80; i++) {
+        if (await page.evaluate((name) => document.activeElement.matches(name), selector)) return;
+        await page.keyboard.press(key);
+      }
+      assert.fail(`${key} does not lead to ${selector}`);
+    };
+    const enter = async (name, text) => { await tabTo(`[data-opt-pdf]:not([hidden]) ${name}`); await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.type(String(text)); };
+    const choose = async (tool) => { await page.locator(`[data-pdf-tool="${tool}"]`).focus(); await page.keyboard.press('Enter'); };
+    const added = async (pattern, kind) => {
+      await app.until(pattern);
+      await page.waitForFunction((name) => document.activeElement.parentElement?.matches('[data-annotations]') && document.activeElement.dataset.kind === name, kind);
+    };
+    await choose('text');
+    await enter('[data-place-top]', 30);
+    await enter('[data-place-left]', 20);
+    await enter('[data-anno-text]', 'Approved');
+    await page.keyboard.press('Enter');
+    await added(/^Text "Approved" added to page 1, 20% from the left and 30% from the top\. The arrow keys move it/, 'text');
+    near((await app.place('.anno-text')).slice(0, 2), [0.2, 0.3], 0.004, 'text');
+    // 10 and 3 points, which are one step of the history
+    await page.keyboard.press('Shift+ArrowRight');
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');
+    await app.until(/^Text "Approved" moved: 21\.6% from the left and 30\.4% from the top\.$/);
+    near((await app.place('.anno-text')).slice(0, 2), [0.2 + 10 / 612, 0.3 + 3 / 792], 0.004, 'moved text');
+    assert.match(await page.locator('[data-page-info]').textContent(), /^Page 1 of 3 /, 'the arrow keys leave the page alone');
+    await page.keyboard.press('ControlOrMeta+Z');
+    await app.until(/^Undo: Move annotation/);
+    near((await app.place('.anno-text')).slice(0, 2), [0.2, 0.3], 0.004, 'text after Undo');
+    await page.keyboard.press('ArrowRight');
+    await app.until(/^Text "Approved" moved: 20\.2%/);
+    await page.keyboard.press('Escape');
+    assert.ok(await page.evaluate(() => document.activeElement.matches('[data-opt-pdf=text] [data-add-mark]')));
+
+    for (const [tool, pattern] of [['highlight', /^Highlight added/], ['rect', /^Rectangle added/], ['ellipse', /^Ellipse added/]]) {
+      await choose(tool);
+      for (const [name, value] of [['height', 10], ['width', 30], ['top', 50], ['left', 40]]) await enter(`[data-place-${name}]`, value);
+      await tabTo('[data-opt-pdf]:not([hidden]) [data-add-mark]', 'Tab');
+      await page.keyboard.press('Space');
+      await added(pattern, 'shape');
+    }
+    await choose('line');
+    for (const [name, value] of [['to-top', 60], ['to-left', 90], ['from-top', 80], ['from-left', 10]]) await enter(`[data-place-${name}]`, value);
+    await page.keyboard.press('Enter');
+    await added(/^Line added to page 1, 10% from the left and 60% from the top/, 'shape');
+    await choose('image');
+    await tabTo('[data-opt-pdf=image] [data-add-mark]');
+    await page.keyboard.press('Enter');
+    await app.until(/^Choose a stamp image first/);
+    await page.locator('[data-stamp-file]').setInputFiles(file('green.png', picture('-size', '40x20', 'xc:#00c000', 'png:-'), 'image/png'));
+    await app.until(/^Stamp image ready/);
+    for (const [name, value] of [['top', 100], ['left', 0]]) await enter(`[data-place-${name}]`, value);
+    await enter('[data-stamp-width]', 20);
+    await page.keyboard.press('Enter');
+    await added(/^Image stamp added/, 'image');
+    assert.match(await page.locator('[data-page-info]').textContent(), / · 1 text, 1 image stamp, 4 shapes/);
+
+    // Poppler shows them there. The picture was to be below the page and is at its lower edge.
+    const { width, height, pixels } = render(await app.exported());
+    const area = (matches) => {
+      let [left, top, right, bottom] = [width, height, 0, 0];
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (matches(...pixels.subarray((y * width + x) * 3, (y * width + x) * 3 + 3))) { left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x + 1); bottom = Math.max(bottom, y + 1); }
+      return [left / width, top / height, right / width, bottom / height];
+    };
+    near(area((r, g, b) => r < 90 && g > 150 && b < 90), [0, 1 - 0.1 * 612 / 792, 0.2, 1], 0.005, 'picture in the file');
+    near(area((r, g, b) => r < 80 && g < 130 && b > 200), [0.1, 0.5, 0.9, 0.8], 0.006, 'line and rectangle in the file');
+    near(area((r, g, b) => r > 230 && g > 220 && b < 215), [0.4, 0.5, 0.7, 0.6], 0.006, 'highlight in the file');
+    near(area((r, g, b) => r > 190 && g < 90 && b < 90).slice(0, 2), [0.2, 0.3], 0.02, 'text in the file');
+  }, 120000),
+  check('the fields for the place of a mark mean the page as it is seen, also when it is turned', async ({ open }) => {
+    const app = await studio(open, file('one.pdf', letter(1))), { page } = app;
+    await page.locator('[data-stamp-file]').setInputFiles(file('green.png', picture('-size', '40x20', 'xc:#00c000', 'png:-'), 'image/png'));
+    await app.until(/^Stamp image ready/);
+    for (const turn of [90, 180, 270]) {
+      await app.click('[data-page-op="rotr"]');
+      await page.waitForFunction((angle) => document.querySelector('[data-page-info]').textContent.includes(`rotated ${angle}°`), turn);
+      for (const [tool, kind] of [['text', 'text'], ['image', 'image'], ['rect', 'shape']]) {
+        await app.tool(tool);
+        const panel = page.locator('[data-opt-pdf]:not([hidden])');
+        await panel.locator('[data-place-left]').fill('15');
+        await panel.locator('[data-place-top]').fill('35');
+        await panel.locator('[data-add-mark]').click();
+        await app.until(/ added to page 1, 15% from the left and 35% from the top/);
+        const place = () => page.evaluate(() => { const [mark, sheet] = [document.activeElement, document.querySelector('[data-rotor]')].map((node) => node.getBoundingClientRect()); return [(mark.x - sheet.x) / sheet.width, (mark.y - sheet.y) / sheet.height]; });
+        await page.waitForFunction((name) => document.activeElement.dataset.kind === name, kind);
+        const before = await place();
+        near(before, [0.15, 0.35], 0.012, `${tool}, turned by ${turn}`);
+        await page.keyboard.press('Shift+ArrowRight');
+        const after = await place(), across = turn === 180 ? 612 : 792;
+        near(after, [before[0] + 10 / across, before[1]], 0.003, `${tool}, turned by ${turn}, moved to the right`);
+        await app.click('[data-menu-action="undo"]');
+        await app.until(/^Undo: Move/);
+        await app.click('[data-menu-action="undo"]');
+        await app.until(/^Undo: Add/);
+      }
+    }
+  }),
+  check('on a phone the finished file is offered under the message, and the pages are one row between the tools and the page', async ({ open }) => {
+    const app = await studio(open, file('nine.pdf', letter(9)), { plainHttp: true, viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true } }), { page } = app;
+    const box = (selector) => page.locator(selector).first().evaluate((node) => { const { top, bottom, left, right } = node.getBoundingClientRect(); return { top, bottom, left, right }; });
+    const [tools, sheet] = [await box('.pdf-toolbar'), await box('[data-inner]')];
+    assert.ok(sheet.top - tools.bottom < 320, `the page begins ${Math.round(sheet.top - tools.bottom)} pixels below the tools`);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await app.tool('text');
+    await page.locator('[data-opt-pdf=text] [data-add-mark]').tap();
+    await app.until(/^Text "Note" added/);
+    // The card of the current page comes into view in its row.
+    await app.goTo(8);
+    const [card, row] = [await box('.page-card.is-active'), await box('[data-page-grid]')];
+    assert.ok(card.left >= row.left - 1 && card.right <= row.right + 1, JSON.stringify([card, row]));
+    await page.evaluate(() => scrollTo(0, 0));
+    await page.locator('[data-export]').tap();
+    await app.until(/^Exported 9 pages/);
+    const link = page.locator('a', { hasText: 'Download edited-document.pdf' }).first();
+    const [message, offer] = [await box('#tool-widget [role=status]'), await link.boundingBox()];
+    assert.ok(offer.y >= message.bottom - 1 && offer.y - message.bottom < 60 && offer.y + offer.height < 844, JSON.stringify([message, offer]));
+    // A changed document is another file. The page stays where it is while something is dragged.
+    await app.goTo(1);
+    await app.tool('select');
+    await page.locator('.anno-text').scrollIntoViewIfNeeded();
+    const mark = await page.locator('.anno-text').boundingBox(), before = await box('[data-inner]');
+    await page.mouse.move(mark.x + 5, mark.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(mark.x + 45, mark.y + 45, { steps: 4 });
+    assert.deepEqual([(await box('[data-inner]')).top, await link.count()], [before.top, 1]);
+    const moved = await page.locator('.anno-text').boundingBox();
+    near([moved.x, moved.y], [mark.x + 40, mark.y + 40], 1.5, 'dragged text');
+    await page.mouse.up();
+    await page.waitForFunction(() => ![...document.querySelectorAll('#tool-widget a[download]')].length);
+  }),
+  check('a page number that is typed while the page is being drawn stays and is used', async ({ open }) => {
+    const init = () => {
+      const frame = window.requestAnimationFrame.bind(window), held = [];
+      window.holdFrames = false;
+      window.requestAnimationFrame = (work) => (window.holdFrames ? held.push(work) : frame(work));
+      window.goOn = () => { window.holdFrames = false; held.splice(0).forEach(frame); };
+    };
+    const app = await studio(open, file('two.pdf', letter(2)), { init }), { page } = app, jump = page.locator('[data-page-jump]');
+    const status = (text) => page.locator('#tool-widget [role=status]', { hasText: text }).first().waitFor();
+    await app.goTo(2);
+    await page.evaluate(() => { window.holdFrames = true; });
+    await page.locator('[data-open]').setInputFiles(file('twenty.pdf', letter(20)));
+    await status(/^Loaded twenty\.pdf — 20 pages\./);
+    await jump.focus();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('17');
+    await page.evaluate(() => window.goOn());
+    await app.shows(1);
+    assert.equal(await jump.inputValue(), '17');
+    await page.keyboard.press('Enter');
+    await app.shows(17);
+    // A number that no page has becomes the nearest one, and the field shows it.
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('99');
+    await page.keyboard.press('Enter');
+    await app.shows(20);
+    assert.equal(await jump.inputValue(), '20');
+  }),
+  check('one page is a page, not pages', async ({ open }) => {
+    const { page } = await studio(open, file('one.pdf', letter(1)));
+    assert.equal(await statusOf(page), 'Loaded one.pdf — 1 page.');
+  }),
 ];

@@ -165,7 +165,7 @@ export const checks = [
     await app.click('[data-extract]');
     await app.until(/^Exported 1 page as a new PDF/);
     await app.click('[data-split]');
-    await app.until(/^Split into 1 PDFs/);
+    await app.until(/^Split into 1 PDF,/);
   }, 90000),
   check('LK-396 the reason is shown when selected pages or a split fail', async ({ open }) => {
     const app = await studio(open), { page } = app;

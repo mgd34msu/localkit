@@ -591,7 +591,7 @@ export const checks = [
       return green > red + 60 && green > blue + 60 ? 'green' : [red, green, blue].join();
     }), 'green'],
     ['image-editor', 'autosave-image', '[data-open]', 'chart.png', 'green.png', 'image/png', layerNames, ['chosen']],
-    ['pdf-suite', 'autosave-pdf', '[data-open]', 'sample.pdf', 'sample-form.pdf', 'application/pdf', page => page.evaluate(() => `${document.querySelectorAll('[data-page-grid] .page-card').length} page, ${document.querySelector('#tool-widget [role=status]').textContent}`), '1 page, Loaded chosen.pdf — 1 pages.'],
+    ['pdf-suite', 'autosave-pdf', '[data-open]', 'sample.pdf', 'sample-form.pdf', 'application/pdf', page => page.evaluate(() => `${document.querySelectorAll('[data-page-grid] .page-card').length} page, ${document.querySelector('#tool-widget [role=status]').textContent}`), '1 page, Loaded chosen.pdf — 1 page.'],
   ].map(([tool, key, input, old, chosen, type, shown, expected]) => ({
     tool,
     name: `LK-135 a file from Your Files stays in ${tool} when the last session takes long to come back`,
@@ -1188,7 +1188,7 @@ export const checks = [
       small.addPage([200, 100]);
       const session = await open({ init: slowFiles });
       for (const [tool, first, second, done] of [
-        ['pdf-suite', sourceFile('slow.pdf', await readFile(join(folder, 'sample.pdf'))), sourceFile('small.pdf', await small.save()), /^Loaded small\.pdf — 1 pages/],
+        ['pdf-suite', sourceFile('slow.pdf', await readFile(join(folder, 'sample.pdf'))), sourceFile('small.pdf', await small.save()), /^Loaded small\.pdf — 1 page\./],
         ['data-suite', sourceFile('slow.xlsx', await readFile(join(folder, 'spreadsheet.xlsx'))), sourceFile('small.csv', 'a,b\n1,2'), /^Loaded small\.csv — 1 rows × 2 columns/],
       ]) {
         const page = await session.openTool(tool);

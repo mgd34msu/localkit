@@ -13,12 +13,17 @@ import { canvasOf, drawSmooth, imageBlob, isOpaque } from './shared/canvas.js';
 import { loadProblem } from './shared/loading.js';
 import { pageStamps, paintText, prepareText, styleText, textFonts, textWidth, textWriter } from './shared/page-text.js';
 import { embedPicture, pictureForPDF } from './shared/pdf-image.js';
+import { placeOnPage, placeSeen, turnedSize } from './shared/pdf-places.js';
 import { barcodeNote, undrawnBarcodes, viewPdf } from './shared/pdf-view.js';
 import { contentFormat, isPicture, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, sameState, undoKeys } from './shared/studio.js';
 import { fileName } from './shared/words.js';
 import { assemblePdf, assemblyNote, documentInfo, drawFormValues, drawOnView, openPdf, pageView, pdfSource, removeUnused } from './shared/pdf-pages.js';
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
+const count = (number, what) => `${number} ${what}${number === 1 ? '' : 's'}`;
+// The fields for the place of a mark in percent of the page as it is seen, and the button that puts it there: [name, label, value]
+const placeFields = fields => `<span role="group" aria-label="Place on the page">${fields.map(([name, label, value]) => `<label>${label} % <input type="number" data-place-${name} value="${value}" min="0" max="100" step="any"></label>`).join('')}</span>`;
+const ADD_MARK = '<button type="button" class="button secondary-button" data-add-mark disabled title="Puts it there without a pointer. The arrow keys move it then.">Add to page</button>';
 const MENUS = [
   ['File', [['New document…', 'create'], ['Open PDF…', 'open'], ['Merge another PDF…', 'merge'], ['Add blank page', 'add-blank'], ['Document settings…', 'doc-settings'], ['Export PDF', 'export'], ['Export selected pages', 'extract'], ['Split to separate PDFs (ZIP)', 'split']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Clear page annotations', 'clear-anno']]],
@@ -43,6 +48,8 @@ export function mountPdfStudio(host) {
             <label>Text <input type="text" data-anno-text value="Note"></label>
             <label>Size <input type="number" data-anno-size value="18" min="6" max="200"></label>
             <label>Color <input type="color" data-anno-color value="#d92d20"></label>
+            ${placeFields([['left', 'Left', 10], ['top', 'Top', 10]])}
+            ${ADD_MARK}
             <p class="hint">Click the page to place the text. Drag it with the Select tool.</p>
           </div>
           <div data-opt-pdf="draw" hidden>
@@ -54,15 +61,22 @@ export function mountPdfStudio(host) {
             <label>Stroke color <input type="color" data-shape-color value="#2563eb"></label>
             <label>Stroke width <input type="number" data-shape-size value="2" min="1" max="24"></label>
             <label class="switch"><input type="checkbox" data-shape-fill><span></span> Fill shape</label>
+            <span data-place-box>${placeFields([['left', 'Left', 25], ['top', 'Top', 25], ['width', 'Width', 50], ['height', 'Height', 25]])}</span>
+            <span data-place-line hidden>${placeFields([['from-left', 'From left', 25], ['from-top', 'From top', 50], ['to-left', 'To left', 75], ['to-top', 'To top', 50]])}</span>
+            ${ADD_MARK}
             <p class="hint">Drag on the page to draw. Rectangles and ellipses fill at 25% when Fill is on; hold Shift while dragging a rectangle or ellipse for a square or circle.</p>
           </div>
           <div data-opt-pdf="highlight" hidden>
             <label>Highlight opacity <input type="range" min="10" max="80" value="35" data-hl-opacity> <span data-hl-opacity-value>35%</span></label>
+            ${placeFields([['left', 'Left', 10], ['top', 'Top', 10], ['width', 'Width', 50], ['height', 'Height', 4]])}
+            ${ADD_MARK}
             <p class="hint">Drag a rectangle over the text to highlight it.</p>
           </div>
           <div data-opt-pdf="image" hidden>
             <label>Stamp image <input type="file" accept="${PICTURES}" data-stamp-file></label>
             <label>Stamp width (% of page) <input type="number" data-stamp-width value="33" min="5" max="100"></label>
+            ${placeFields([['left', 'Left', 10], ['top', 'Top', 10]])}
+            ${ADD_MARK}
             <p class="hint">Choose an image, then click the page to place it. Drag with the Select tool to move.</p>
           </div>
           <div data-opt-pdf="crop" hidden>
@@ -91,6 +105,7 @@ export function mountPdfStudio(host) {
       <button type="button" class="button secondary-button" data-zoom-actual>100%</button>
     </div>
     <p role="status">Open a PDF or create a new document to start.</p>
+    <div class="pdf-offer" data-export-offer></div>
     <div class="pdf-studio-layout">
       <div class="editor-toolbar pdf-toolbar" role="toolbar" aria-label="Annotation tools">
         <button type="button" class="button button-ghost" data-pdf-tool="select" aria-pressed="true" title="Select / move annotations (V)">${icon('cursor', 20)}<span class="sr-only">Select</span></button>
@@ -222,8 +237,8 @@ export function mountPdfStudio(host) {
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
   // The Document group is in the Document settings, which are closed during a quick export, so the Page group shows the
-  // link as well.
-  const links = fileLinks(), result = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
+  // link as well. Where everything stands in one column, that group is far below, and the link is also under the message.
+  const links = fileLinks(), result = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'), $('[data-export-offer]'));
   let lib = null, workDoc = null;
   // The document that the preview draws. It holds every page that the current state and the steps of the history use, at
   // the same index as in their workDoc, so one is enough: it runs a worker and is closed when another takes its place.
@@ -286,7 +301,7 @@ export function mountPdfStudio(host) {
       })),
       fields: Object.fromEntries(FIELDS.filter(sel => $(sel)).map(sel => [sel, $(sel).type === 'checkbox' ? $(sel).checked : $(sel).value])),
     } : null,
-    title: ({ order: pages, name }) => pages?.length ? `${name || 'Document'}, ${pages.length} page${pages.length === 1 ? '' : 's'}` : '',
+    title: ({ order: pages, name }) => pages?.length ? `${name || 'Document'}, ${count(pages.length, 'page')}` : '',
     async restore(state, session) {
       const own = ++opened;
       const over = () => session.stopped || own !== opened;
@@ -406,7 +421,8 @@ export function mountPdfStudio(host) {
     saveDocument(workDoc);
     syncMetaInputs();
   };
-  const pushHistory = label => { clearDownload(); past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; };
+  // `isMoving`: a pointer drags something. The link to the last file leaves the page when it is let go, so that nothing shifts.
+  const pushHistory = (label, isMoving = false) => { if (!isMoving) clearDownload(); past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; };
   const resetHistory = () => { past = []; future = []; pushHistory('Open document'); past = []; };
   const undo = async () => { finishDrag(); if (!past.length) return; clearDownload(); const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); await refreshAll(); say('Undo: ' + prev.label); };
   const redo = async () => { finishDrag(); if (!future.length) return; clearDownload(); const nxt = future.pop(); past.push({ label: nxt.label, snap: snap() }); restoreSnap(nxt.snap); await refreshAll(); say('Redo: ' + nxt.label); };
@@ -471,9 +487,10 @@ export function mountPdfStudio(host) {
     for (const list of spare.values()) for (const { el } of list) nearCards.unobserve(el);
     if (!cards.length) grid.innerHTML = '<p class="muted">No pages. Open a PDF or create a document.</p>';
     else if (cards.length !== before.length || cards.some((card, i) => card !== before[i])) {
-      const { scrollTop } = rail;
+      const { scrollTop } = rail, { scrollLeft } = grid;
       grid.replaceChildren(...cards.map(({ el }) => el));
       rail.scrollTop = scrollTop;
+      grid.scrollLeft = scrollLeft;
     }
     markCards();
     drawThumbs();
@@ -485,11 +502,12 @@ export function mountPdfStudio(host) {
       el.classList.toggle('is-multi', selectedSet.has(i) && selectedSet.size > 1);
     });
     const has = order.length > 0;
-    $('[data-rail-count]').textContent = has ? `${order.length} page${order.length === 1 ? '' : 's'}${selectedSet.size > 1 ? ` · ${selectedSet.size} selected` : ''}` : '';
+    $('[data-rail-count]').textContent = has ? `${count(order.length, 'page')}${selectedSet.size > 1 ? ` · ${selectedSet.size} selected` : ''}` : '';
     host.querySelectorAll('[data-page-op]').forEach(b => b.disabled = !has);
     $('[data-extract]').disabled = !has;
     $('[data-split]').disabled = !has;
     $('[data-export]').disabled = !has;
+    host.querySelectorAll('[data-add-mark]').forEach(b => b.disabled = !has);
     if (offered && offered !== targetIndices().join()) clearDownload();
   };
   let drawingThumbs = false;
@@ -509,12 +527,16 @@ export function mountPdfStudio(host) {
     }
     drawingThumbs = false;
   };
-  // Scrolls the rail, and nothing else, until the card of the current page is visible.
+  // Scrolls the rail, and nothing else, until the card of the current page is visible. In one column the cards are a row
+  // that scrolls sideways.
   const revealCard = () => {
     const card = cards[selected]?.el.getBoundingClientRect(), view = rail.getBoundingClientRect();
     if (!card) return;
     if (card.top < view.top) rail.scrollTop -= view.top - card.top + 8;
     else if (card.bottom > view.bottom) rail.scrollTop += card.bottom - view.bottom + 8;
+    const row = grid.getBoundingClientRect();
+    if (card.left < row.left) grid.scrollLeft -= row.left - card.left + 8;
+    else if (card.right > row.right) grid.scrollLeft += card.right - row.right + 8;
   };
   const cardAt = target => cards.findIndex(({ el }) => el === target.closest?.('.page-card'));
   grid.addEventListener('click', event => { const i = cardAt(event.target); if (i >= 0) selectPage(i, event); });
@@ -572,15 +594,37 @@ export function mountPdfStudio(host) {
       style.height = Math.max(1, item.h * scale + line) + 'px';
     }
   };
+  // ---- Marks and the keyboard. The mark that has the focus is the selected one.
+  const NAMES = { rect: 'Rectangle', ellipse: 'Ellipse', line: 'Line' };
+  const nameOf = item => item.str !== undefined ? `Text "${item.str}"` : item.stamp ? 'Image stamp' : item.fillOnly ? 'Highlight' : NAMES[item.kind];
+  // Where a mark is seen, for people
+  const placeText = item => {
+    const size = pageSize(selected), { rot } = order[selected], seen = turnedSize(size, rot), top = item.kind ? item.y : shownY(item, size.h);
+    const ends = item.kind === 'line' ? [[item.x, item.y], [item.x2, item.y2]] : [[item.x, top], [item.x + (item.w ?? textWidth(item.str, item)), top + (item.h ?? item.size)]];
+    const [a, b] = ends.map(([x, y]) => placeSeen(x, y, rot, size)), percent = (value, whole) => `${Math.round(value / whole * 1000) / 10}%`;
+    return `${percent(Math.min(a[0], b[0]), seen.w)} from the left and ${percent(Math.min(a[1], b[1]), seen.h)} from the top`;
+  };
+  const nameMark = (el, item) => el.setAttribute('aria-label', `${nameOf(item)}, ${placeText(item)}`);
   let marks = new Map(); // element -> mark
+  const focusMark = item => [...marks].find(([, mark]) => mark === item)?.[0].focus({ preventScroll: true });
+  // Leaves the marks for the button that adds one, or for the tool.
+  const leaveMarks = () => ($('[data-opt-pdf]:not([hidden]) [data-add-mark]') || $('[data-pdf-tool][aria-pressed=true]')).focus({ preventScroll: true });
   const drawAnnotationLayer = scale => {
     const layer = $('[data-annotations]'), anno = ensureAnno(selected);
+    // The focus stays on its mark. Undo and Redo put copies in the place of all marks.
+    const focused = [...marks.keys()].find(el => el === document.activeElement), before = marks.get(focused);
+    const nth = [...marks.keys()].filter(el => el.dataset.kind === focused?.dataset.kind).indexOf(focused);
     layer.innerHTML = '';
     layer.style.width = '100%';
     layer.style.height = '100%';
     marks = new Map();
     const add = (el, kind, item) => {
       el.dataset.kind = kind;
+      el.tabIndex = 0;
+      // The role lets a screen reader pass the arrow keys on.
+      el.setAttribute('role', 'application');
+      el.setAttribute('aria-roledescription', 'movable mark');
+      nameMark(el, item);
       placeMark(el, item, scale);
       marks.set(el, item);
       layer.append(el);
@@ -620,6 +664,9 @@ export function mountPdfStudio(host) {
       }
       add(el, 'shape', s);
     }
+    if (!focused) return;
+    const next = [...marks.values()].includes(before) ? before : marks.get(layer.querySelectorAll(`[data-kind="${focused.dataset.kind}"]`)[nth]);
+    if (next) focusMark(next); else leaveMarks();
   };
   // Draws a stroke, or its last part while it is being drawn. A click without a movement is a dot, which a canvas does not
   // draw as a line.
@@ -701,6 +748,8 @@ export function mountPdfStudio(host) {
     waiting = null;
     return drawing = runPreviewRender().catch(error => { if (!left) say(loadProblem(error) || `Page ${selected + 1} could not be shown. It may be damaged.`); });
   });
+  const jump = $('[data-page-jump]');
+  let isJumpTyped = false; // while a page number is being typed, which stays until it is used
   const runPreviewRender = async () => {
     if (left) return;
     const wrap = $('[data-preview-wrap]');
@@ -758,11 +807,11 @@ export function mountPdfStudio(host) {
     info.textContent = `Page ${selected + 1} of ${order.length} · ${Math.round(w)}×${Math.round(h)} pt` +
       (rot ? ` · rotated ${rot}°` : '') +
       (seen ? ` · cropped T${seen.t}% B${seen.b}% L${seen.l}% R${seen.r}%` : '') +
-      ` · ${anno.texts.length} text, ${anno.images.length} image stamps, ${anno.shapes.length} shapes` + (anno.ink.length || anno.scribble ? ' · ink' : '') + multi;
+      ` · ${anno.texts.length} text, ${count(anno.images.length, 'image stamp')}, ${count(anno.shapes.length, 'shape')}` + (anno.ink.length || anno.scribble ? ' · ink' : '') + multi;
     $('[data-page-panel-info]').textContent = `Page ${selected + 1} · ${Math.round(w)}×${Math.round(h)} pt${rot ? ` · ${rot}°` : ''}${item.crop ? ' · cropped' : ''}`;
     $('[data-page-count]').textContent = `of ${order.length}`;
-    $('[data-page-jump]').value = selected + 1;
-    $('[data-page-jump]').max = order.length;
+    if (!isJumpTyped && Number(jump.value) !== selected + 1) jump.value = selected + 1;
+    jump.max = order.length;
     $('[data-clear-anno]').disabled = !isMarked(anno);
     $('[data-apply-cropbox]').disabled = false;
     $('[data-clear-cropbox]').disabled = !item.crop;
@@ -855,7 +904,7 @@ export function mountPdfStudio(host) {
     const old = srcDoc;
     srcDoc = view;
     pages = Array.from({ length: view.numPages }, (_, i) => i < kept ? pages[i] : {});
-    if (!kept) rail.scrollTop = 0;
+    if (!kept) rail.scrollTop = grid.scrollLeft = 0;
     close(old);
   };
 
@@ -908,10 +957,11 @@ export function mountPdfStudio(host) {
     return { doc: await read(new Uint8Array(await plain.blob.arrayBuffer())), note: isProtected ? 'The password protection or restrictions of this file are not part of what you export here.' : '' };
   };
 
+  let keyMoves = 0; // counts the moves with the arrow keys, because many of them are one step in the history
   let opened = 0; // counts opened and created documents: only the last one is shown
   // What the user can have worked on: every edit of the pages is a step in the history. Opening a document empties the
   // fields for the metadata, and those for the text on every page if there was a document before.
-  const work = () => [workDoc, past.at(-1), past.length, future.length, dragState, ...metaValues(), ...(workDoc ? PRINTED : []).map(sel => $(sel).type === 'checkbox' ? $(sel).checked : $(sel).value)];
+  const work = () => [workDoc, past.at(-1), past.length, future.length, dragState, keyMoves, ...metaValues(), ...(workDoc ? PRINTED : []).map(sel => $(sel).type === 'checkbox' ? $(sel).checked : $(sel).value)];
   let reading = null; // { before }: what work() returned when the file or new document that is being opened was asked for
   const isUnchanged = ({ before }) => work().every((value, i) => value === before[i]);
   // Adding pages takes a moment, so one addition waits for the other. `add` gets the `reading` of the time when it was asked for.
@@ -950,7 +1000,7 @@ export function mountPdfStudio(host) {
     selectedSet = new Set(order.length ? [0] : []);
     resetHistory();
     syncMetaInputs();
-    say([`Loaded ${name} — ${order.length} pages.`, note, missing].filter(Boolean).join(' '));
+    say([`Loaded ${name} — ${count(order.length, 'page')}.`, note, missing].filter(Boolean).join(' '));
     await refreshAll();
     autosave.flush();
     return true;
@@ -1113,7 +1163,7 @@ export function mountPdfStudio(host) {
   const updateCreateSummary = () => {
     const { w, h, n } = createSize();
     if (w !== h) $('[data-create-orient]').value = w > h ? 'landscape' : 'portrait';
-    $('[data-create-summary]').textContent = `${inchFmt(w)} × ${inchFmt(h)} in (${w} × ${h} pt) · ${n} blank page${n === 1 ? '' : 's'}`;
+    $('[data-create-summary]').textContent = `${inchFmt(w)} × ${inchFmt(h)} in (${w} × ${h} pt) · ${count(n, 'blank page')}`;
   };
   const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
   const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
@@ -1149,7 +1199,7 @@ export function mountPdfStudio(host) {
       const isShown = await adoptDocument(doc, name, own);
       closeCreateDialog();
       if (!isShown) return;
-      say(`Created "${name}" — ${pages} blank page${pages === 1 ? '' : 's'} at ${inchFmt(w)}×${inchFmt(h)} in (${w}×${h} pt).`);
+      say(`Created "${name}" — ${count(pages, 'blank page')} at ${inchFmt(w)}×${inchFmt(h)} in (${w}×${h} pt).`);
     } catch (error) {
       if (own !== opened) return;
       autosave.resume();
@@ -1170,6 +1220,8 @@ export function mountPdfStudio(host) {
     host.querySelectorAll('[data-opt-pdf]').forEach(el => { el.hidden = el.dataset.optPdf !== group; });
     const label = host.querySelector('[data-context-slot]');
     if (label) label.querySelectorAll('p.hint').forEach(p => { p.hidden = true; });
+    $('[data-place-line]').hidden = next !== 'line';
+    $('[data-place-box]').hidden = next === 'line';
     $('[data-annotations]').style.pointerEvents = next === 'select' ? 'auto' : 'none';
     $('[data-scribble]').style.pointerEvents = 'none';
     $('[data-preview]').style.cursor = next === 'draw' || next === 'rect' || next === 'ellipse' || next === 'line' || next === 'highlight' ? 'crosshair' : next === 'hand' ? 'grab' : next === 'select' ? 'default' : 'copy';
@@ -1203,7 +1255,7 @@ export function mountPdfStudio(host) {
     if (!stamp) return false;
     const { note = '', ...picture } = stamp;
     pendingStamp = picture;
-    say(`Stamp image ready. ${note}Click the page to place it.`);
+    say(`Stamp image ready. ${note}Click the page or press Add to page to place it.`);
     return true;
   };
   onFiles($('[data-stamp-file]'), ([file]) => loadStamp(file), { keep: true });
@@ -1243,6 +1295,92 @@ export function mountPdfStudio(host) {
     }
     say('Metadata applied. It saves on export.');
   });
+  // ---- New marks, as the fields of their tool describe them. Without a text or picture there is a message and no mark.
+  const newText = () => {
+    const str = $('[data-anno-text]').value.trim();
+    if (!str) { say('Type annotation text first.'); return null; }
+    return { str, size: Math.max(1, Number($('[data-anno-size]').value) || 18), color: $('[data-anno-color]').value };
+  };
+  const newStamp = () => {
+    if (!pendingStamp) { say('Choose a stamp image first.'); return null; }
+    const width = pageSize(selected).w * clampN(Number($('[data-stamp-width]').value) || 33, 5, 100) / 100;
+    return { w: width, h: width * pendingStamp.height / pendingStamp.width, stamp: pendingStamp };
+  };
+  const newShape = tool => {
+    if (tool === 'highlight') return { kind: 'rect', color: '#ffe45e', width: 0, fillOnly: true, opacity: clampN(Number($('[data-hl-opacity]').value) || 35, 10, 80) / 100 };
+    return { kind: tool, color: $('[data-shape-color]').value, width: Math.max(1, Number($('[data-shape-size]').value) || 2), opacity: 1, ...(tool !== 'line' && { fill: $('[data-shape-fill]').checked }) };
+  };
+  const ADDS = { text: ['texts', 'Add text annotation'], image: ['images', 'Add image stamp'] };
+  // Puts the mark of the current tool where the fields for the place say, or as near as it fits on the page.
+  const addMark = async () => {
+    if (!order.length) { say('Open a PDF first.'); return; }
+    finishDrag();
+    const panel = $(`[data-opt-pdf="${shapeGroup(annoTool)}"]`), size = pageSize(selected), { rot } = order[selected], seen = turnedSize(size, rot);
+    const along = (name, side) => clampN(Number(panel.querySelector(`[data-place-${name}]`).value) || 0, 0, 100) / 100 * seen[side];
+    const mark = annoTool === 'text' ? newText() : annoTool === 'image' ? newStamp() : newShape(annoTool);
+    if (!mark) return;
+    if (annoTool === 'line') {
+      const [from, to] = ['from', 'to'].map(end => placeOnPage(along(end + '-left', 'w'), along(end + '-top', 'h'), rot, size));
+      if (Math.hypot(to[0] - from[0], to[1] - from[1]) < 1) { say('The line starts and ends at the same place. Change one of the ends.'); return; }
+      Object.assign(mark, { x: from[0], y: from[1], x2: to[0], y2: to[1] });
+    } else {
+      const box = annoTool === 'text' ? turnedSize({ w: textWidth(mark.str, mark), h: mark.size }, rot) : annoTool === 'image' ? turnedSize(mark, rot)
+        : { w: Math.max(1, along('width', 'w')), h: Math.max(1, along('height', 'h')) };
+      const x = clampN(along('left', 'w'), 0, Math.max(0, seen.w - box.w)), y = clampN(along('top', 'h'), 0, Math.max(0, seen.h - box.h));
+      const [a, b] = [placeOnPage(x, y, rot, size), placeOnPage(x + box.w, y + box.h, rot, size)];
+      const [w, h] = [0, 1].map(side => Math.abs(a[side] - b[side]));
+      Object.assign(mark, { x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]) }, mark.kind && { w, h });
+    }
+    const [list, label] = ADDS[annoTool] || ['shapes', 'Add ' + annoTool], page = order[selected];
+    pushHistory(label);
+    ensureAnno(selected)[list].push(mark);
+    say(`${nameOf(mark)} added to page ${selected + 1}, ${placeText(mark)}. The arrow keys move it.`);
+    await renderPreview();
+    if (left || order[selected] !== page) return;
+    focusMark(mark);
+    const el = document.activeElement;
+    if (marks.has(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
+  host.querySelectorAll('[data-opt-pdf]').forEach(panel => {
+    const button = panel.querySelector('[data-add-mark]');
+    if (!button) return;
+    button.addEventListener('click', addMark);
+    onEnter(panel, addMark);
+  });
+  // Moves a mark from where it was at `start`. Its first corner stays on the page.
+  const within = (start, dx, dy) => {
+    const { w, h } = pageSize(selected), x = Math.min(start.x, start.x2 ?? start.x), y = Math.min(start.y, start.y2 ?? start.y);
+    return [clampN(dx, -x, w - x), clampN(dy, -y, h - y)];
+  };
+  const moveMark = (el, item, start, dx, dy) => {
+    item.x = start.x + dx;
+    item.y = start.y + dy;
+    if (item.kind === 'line') { item.x2 = start.x2 + dx; item.y2 = start.y2 + dy; }
+    placeMark(el, item, previewScale());
+  };
+  const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  let keyMove = null; // { step, item }: what the arrow keys moved last, and its step in the history
+  let moveTimer = null;
+  $('[data-annotations]').addEventListener('keydown', event => {
+    const el = event.target, item = marks.get(el), arrow = ARROWS[event.key];
+    if (!item || dragState || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === 'Escape') { event.preventDefault(); leaveMarks(); return; }
+    if (!arrow) return;
+    event.preventDefault();
+    // In points of the page, in the direction in which the page is seen
+    const far = event.shiftKey ? 10 : 1, [x, y] = placeOnPage(arrow[0] * far, arrow[1] * far, order[selected].rot);
+    const start = { ...item, y: item.kind ? item.y : shownY(item, pageSize(selected).h) }, [dx, dy] = within(start, x, y);
+    if (!dx && !dy) return;
+    if (keyMove?.item === item && keyMove.step === past.at(-1)) clearDownload();
+    else { pushHistory('Move annotation'); keyMove = { item, step: past.at(-1) }; }
+    keyMoves++;
+    moveMark(el, item, start, dx, dy);
+    nameMark(el, item);
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    autosave.schedule();
+    clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => { if (marks.get(el) === item) say(`${nameOf(item)} moved: ${placeText(item)}.`); }, 400);
+  });
   const innerEl = $('[data-inner]');
   // One mark, stroke, shape or crop is drawn or moved at a time, by one pointer. The pointer is captured by innerEl, which
   // stays in the page, so that its events arrive also when it leaves the page.
@@ -1257,6 +1395,7 @@ export function mountPdfStudio(host) {
       const el = event.target.closest('[data-annotations] > *'), item = marks.get(el);
       if (!item) return;
       event.preventDefault();
+      el.focus({ preventScroll: true });
       if (el.dataset.kind !== 'shape') item.y = shownY(item, pageSize(selected).h);
       dragState = { pointerId, item, el, from: p, start: { ...item }, pushed: false };
       return;
@@ -1271,19 +1410,18 @@ export function mountPdfStudio(host) {
       return;
     }
     if (annoTool === 'text') {
-      const str = $('[data-anno-text]').value.trim();
-      if (!str) { say('Type annotation text first.'); return; }
+      const text = newText();
+      if (!text) return;
       pushHistory('Add text annotation');
-      anno.texts.push({ x: p.x, y: p.y, str, size: Math.max(1, Number($('[data-anno-size]').value) || 18), color: $('[data-anno-color]').value });
+      anno.texts.push({ ...text, x: p.x, y: p.y });
       renderPreview();
       return;
     }
     if (annoTool === 'image') {
-      if (!pendingStamp) { say('Choose a stamp image first.'); return; }
+      const stamp = newStamp();
+      if (!stamp) return;
       pushHistory('Add image stamp');
-      const { w } = pageSize(selected);
-      const width = w * clampN(Number($('[data-stamp-width]').value) || 33, 5, 100) / 100;
-      anno.images.push({ x: p.x, y: p.y, w: width, h: width * pendingStamp.height / pendingStamp.width, stamp: pendingStamp });
+      anno.images.push({ ...stamp, x: p.x, y: p.y });
       renderPreview();
       return;
     }
@@ -1322,15 +1460,10 @@ export function mountPdfStudio(host) {
     }
     const p = toPoints(event);
     if (dragState.item) {
-      const { item, el, from, start } = dragState, { w, h } = pageSize(selected);
-      const dx = clampN(p.x - from.x, -Math.min(start.x, start.x2 ?? start.x), w - Math.min(start.x, start.x2 ?? start.x));
-      const dy = clampN(p.y - from.y, -Math.min(start.y, start.y2 ?? start.y), h - Math.min(start.y, start.y2 ?? start.y));
+      const { item, el, from, start } = dragState, [dx, dy] = within(start, p.x - from.x, p.y - from.y);
       if (!dragState.pushed && !dx && !dy) return;
-      if (!dragState.pushed) { pushHistory('Move annotation'); dragState.pushed = true; }
-      item.x = start.x + dx;
-      item.y = start.y + dy;
-      if (item.kind === 'line') { item.x2 = start.x2 + dx; item.y2 = start.y2 + dy; }
-      placeMark(el, item, previewScale());
+      if (!dragState.pushed) { pushHistory('Move annotation', true); dragState.pushed = true; }
+      moveMark(el, item, start, dx, dy);
       return;
     }
     if (dragState.stroke) { drawTo(p); return; }
@@ -1384,13 +1517,8 @@ export function mountPdfStudio(host) {
       if (st.rect && (Math.max(st.rect.w, st.rect.h) > 4 || st.shapeKind === 'line')) {
         pushHistory('Add ' + st.shapeKind);
         for (const side of ['w', 'h']) st.rect[side] = Math.max(1, st.rect[side]);
-        if (st.shapeKind === 'line') {
-          anno.shapes.push({ kind: 'line', x: st.start.x, y: st.start.y, x2: st.rect.x2, y2: st.rect.y2, color: $('[data-shape-color]').value, width: Math.max(1, Number($('[data-shape-size]').value) || 2), opacity: 1 });
-        } else if (st.shapeKind === 'highlight') {
-          anno.shapes.push({ kind: 'rect', x: st.rect.x, y: st.rect.y, w: st.rect.w, h: st.rect.h, color: '#ffe45e', width: 0, fillOnly: true, opacity: clampN(Number($('[data-hl-opacity]').value) || 35, 10, 80) / 100 });
-        } else {
-          anno.shapes.push({ kind: st.shapeKind, x: st.rect.x, y: st.rect.y, w: st.rect.w, h: st.rect.h, color: $('[data-shape-color]').value, width: Math.max(1, Number($('[data-shape-size]').value) || 2), fill: $('[data-shape-fill]').checked, opacity: 1 });
-        }
+        const { x, y, w, h, x2, y2 } = st.rect;
+        anno.shapes.push({ ...newShape(st.shapeKind), ...(st.shapeKind === 'line' ? { x: st.start.x, y: st.start.y, x2, y2 } : { x, y, w, h }) });
       } else say('Drag on the page to draw the shape.');
       renderPreview();
       return;
@@ -1413,7 +1541,9 @@ export function mountPdfStudio(host) {
       renderPreview();
       return;
     }
-    if (st.item) renderPreview();
+    if (!st.item) return;
+    if (st.pushed) clearDownload();
+    renderPreview();
   };
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) innerEl.addEventListener(type, event => { if (event.pointerId === dragState?.pointerId) finishDrag(); });
   $('[data-hl-opacity]').addEventListener('input', e => { $('[data-hl-opacity-value]').textContent = e.target.value + '%'; });
@@ -1425,7 +1555,9 @@ export function mountPdfStudio(host) {
   $('[data-zoom-actual]').addEventListener('click', () => { zoomFit = false; zoomScale = 1; syncZoomReadout(); renderPreview(); });
   $('[data-page-prev]').addEventListener('click', () => goToPage(selected - 1));
   $('[data-page-next]').addEventListener('click', () => goToPage(selected + 1));
-  $('[data-page-jump]').addEventListener('change', e => goToPage(Number(e.target.value) - 1 || 0));
+  jump.addEventListener('input', () => { isJumpTyped = true; });
+  jump.addEventListener('change', () => { isJumpTyped = false; goToPage(Number(jump.value) - 1 || 0); });
+  jump.addEventListener('blur', () => { isJumpTyped = false; if (order.length) jump.value = selected + 1; });
   let resizeTimer = null;
   const resizeObs = new ResizeObserver(() => { if (!zoomFit) return; clearTimeout(resizeTimer); resizeTimer = setTimeout(() => renderPreview(), 160); });
   resizeObs.observe($('[data-preview-wrap]'));
@@ -1441,6 +1573,7 @@ export function mountPdfStudio(host) {
     { keys: 'C', label: 'Crop', run: () => setAnnoTool('crop') },
     { keys: 'Left', label: 'Previous page', run: () => goToPage(selected - 1) },
     { keys: 'Right', label: 'Next page', run: () => goToPage(selected + 1) },
+    { keys: 'Arrow keys', label: 'Move the selected mark (Shift: ten times as far)' },
     ...undoKeys(undo, redo),
   ]);
   const dockModal = document.createElement('div');
@@ -1532,7 +1665,8 @@ export function mountPdfStudio(host) {
     try {
       const { blob, name, done } = await make(exportState());
       if (left || own !== lastExport) return;
-      if (before !== result.changes || (selection && selection !== targetIndices().join())) { say('The document was changed while the file was being made. Export it again.'); return; }
+      if (before !== result.changes || dragState?.pushed || (selection && selection !== targetIndices().join())) { say('The document was changed while the file was being made. Export it again.'); return; }
+      status.after($('[data-export-offer]')); // The list of earlier projects is put there, too.
       result.show(blob, name);
       offered = selection;
       say(done);
@@ -1544,7 +1678,7 @@ export function mountPdfStudio(host) {
     if (!order.length) return;
     await offer('Building PDF…', 'Export failed', async state => {
       const { bytes, report, note } = await buildPdf(state, state.order.map((_, i) => i));
-      return { blob: pdfBlob(bytes), name: exportName('edited-document'), done: sentence(`Exported ${state.order.length} page${state.order.length === 1 ? '' : 's'}.`, note, assemblyNote(report)) };
+      return { blob: pdfBlob(bytes), name: exportName('edited-document'), done: sentence(`Exported ${count(state.order.length, 'page')}.`, note, assemblyNote(report)) };
     });
   };
   const doExtract = async () => {
@@ -1552,7 +1686,7 @@ export function mountPdfStudio(host) {
     const indices = targetIndices(), { length } = indices;
     await offer('Building selected pages PDF…', 'Export failed', async state => {
       const { bytes, report, note } = await buildPdf(state, indices, { part: true });
-      return { blob: pdfBlob(bytes), name: length === 1 ? `page-${indices[0] + 1}.pdf` : exportName('selected-pages', '-selected-pages'), done: sentence(`Exported ${length} page${length === 1 ? '' : 's'} as a new PDF.`, note, assemblyNote(report)) };
+      return { blob: pdfBlob(bytes), name: length === 1 ? `page-${indices[0] + 1}.pdf` : exportName('selected-pages', '-selected-pages'), done: sentence(`Exported ${count(length, 'page')} as a new PDF.`, note, assemblyNote(report)) };
     }, length === 1 ? '' : indices.join());
   };
   const doSplit = async () => {
@@ -1568,7 +1702,7 @@ export function mountPdfStudio(host) {
         files.push({ name: `page-${String(i + 1).padStart(3, '0')}.pdf`, blob: pdfBlob(made.bytes) });
       }
       const packed = await packageFiles(files, 'pdf-pages');
-      return { ...packed, done: sentence(`Split into ${files.length} PDFs, packed as ${packed.name}.`, note, assemblyNote(reports)) };
+      return { ...packed, done: sentence(`Split into ${count(files.length, 'PDF')}, packed as ${packed.name}.`, note, assemblyNote(reports)) };
     });
   };
   $('[data-export]').addEventListener('click', doExport);
@@ -1616,5 +1750,6 @@ export function mountPdfStudio(host) {
     resizeObs.disconnect();
     clearTimeout(zoomTimer);
     clearTimeout(resizeTimer);
+    clearTimeout(moveTimer);
   };
 }
