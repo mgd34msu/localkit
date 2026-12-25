@@ -93,6 +93,33 @@ test('LK-697 files of earlier builds go after a day, those of this build never',
   assert.equal(left.length, 11);
 });
 
+// A release whose scripts have other names.
+const release = letter => Object.fromEntries(Object.entries(built).filter(([name]) => /index|widgets|tools/.test(name)).map(([name, text]) => [name.replace('AAAAAAAA', letter.repeat(8)), text.replace(/(index|widgets|tools)-AAAAAAAA/g, `$1-${letter.repeat(8)}`)]));
+test('files stay for a day after the release that replaced them, however old they are', async () => {
+  const folder = await build('full', 9), old = name => `${name}-AAAAAAAA.js`;
+  await put(folder, release('B'));
+  await finish(folder);
+  let left = await assetsOf(folder);
+  for (const name of ['index', 'widgets', 'tools']) assert.ok(left.includes(old(name)) && left.includes(`${name}-BBBBBBBB.js`), name);
+  await finish(folder);
+  assert.equal((await assetsOf(folder)).length, left.length, 'the same release again');
+  // A day and a half later, with one more release.
+  for (const name of ['index', 'widgets', 'tools']) await put(folder, { ['assets/' + old(name)]: '' }, 1.5);
+  await put(folder, release('C'));
+  await finish(folder);
+  left = await assetsOf(folder);
+  for (const name of ['index', 'widgets', 'tools']) assert.ok(!left.includes(old(name)) && left.includes(`${name}-BBBBBBBB.js`), name);
+  assert.ok(left.includes('script-worker-AAAAAAAA.js'), 'still used');
+});
+test('an update from version 1.1.0 keeps the files that its open tabs still load', async () => {
+  const folder = await build('full', 9);
+  await put(folder, { 'sw.js': '\nconst cacheName = "localkit-1";\nconst preload = ["/","/assets/index-AAAAAAAA.js"];\n' });
+  await put(folder, release('B'));
+  await finish(folder);
+  const left = await assetsOf(folder);
+  for (const name of ['index', 'widgets', 'tools']) assert.ok(left.includes(`${name}-AAAAAAAA.js`), name);
+});
+
 test('LK-314 the service worker loads tools ahead, but not the large engines', async () => {
   const worker = await read(await build(), 'sw.js');
   const list = name => JSON.parse(worker.match(new RegExp(`^const ${name} = (.*);$`, 'm'))[1]);

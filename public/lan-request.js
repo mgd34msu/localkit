@@ -5,6 +5,26 @@ function isLAN(hostname) {
   return a === 127 || a === 10 || a === 192 && b === 168 || a === 172 && b >= 16 && b <= 31 || a === 169 && b === 254;
 }
 
+// Browsers open at most six connections to one server, and a few hundred in all. Further requests would wait in the browser
+// while their time runs, so they start here when others have ended.
+const PER_SERVER = 6, IN_ALL = 100;
+const servers = new Map(); // origin -> { running, waiting }
+let running = 0;
+function enqueue(job) {
+  const { origin } = new URL(job.url);
+  if (!servers.has(origin)) servers.set(origin, { running: 0, waiting: [] });
+  servers.get(origin).waiting.push(job);
+  startNext();
+}
+function startNext() {
+  for (const server of servers.values()) {
+    while (running < IN_ALL && server.running < PER_SERVER && server.waiting.length) {
+      running++;
+      server.running++;
+      check(server.waiting.shift()).then(() => { running--; server.running--; startNext(); });
+    }
+  }
+}
 // Reports whether an address answers. The browser hides the status of other sites ("opaque").
 async function check({ id, url, seconds }) {
   const started = performance.now();
@@ -23,18 +43,23 @@ async function latestRelease({ id, seconds }) {
 }
 
 self.onmessage = async ({ data }) => {
-  if (data.kind === 'check') { check(data); return; }
+  if (data.kind === 'check') { enqueue(data); return; }
   if (data.kind === 'release') { latestRelease(data); return; }
   try {
-    const url = new URL(data.url);
-    if (!['http:', 'https:'].includes(url.protocol) || !isLAN(url.hostname) || url.username || url.password) {
-      throw new Error('Enter a LAN IP address or localhost. Public URLs and URL credentials are unavailable.');
+    const url = /^\s*https?:\/\//i.test(data.url) && URL.canParse(data.url) ? new URL(data.url) : null;
+    if (!url) throw new Error('Enter a full address with http:// or https://, such as http://192.168.1.10:8080/');
+    // The name under which this page was opened belongs to a server that the user has chosen.
+    const own = self.location.hostname;
+    if (!(isLAN(url.hostname) || url.hostname === own) || url.username || url.password) {
+      throw new Error(`Enter a LAN IP address${isLAN(own) ? '' : `, ${own}`} or localhost. Public URLs and URL credentials are unavailable.`);
     }
     const headers = new Headers();
     for (const line of data.headers.split(/\r?\n/).filter(value => value.trim())) {
       const offset = line.indexOf(':');
       if (offset < 1) throw new Error('Enter headers as one Name: value pair per line.');
-      headers.append(line.slice(0, offset).trim(), line.slice(offset + 1).trim());
+      const name = line.slice(0, offset).trim();
+      if (!/^[\w!#$%&'*+.^`|~-]+$/.test(name)) throw new Error(`“${name}” cannot be the name of a header. Use letters, digits and hyphens, without spaces.`);
+      try { headers.append(name, line.slice(offset + 1).trim()); } catch { throw new Error(`The value of the header ${name} has characters that cannot be sent.`); }
     }
     const response = await fetch(url, {
       method: data.method, headers, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',

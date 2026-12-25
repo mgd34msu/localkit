@@ -261,8 +261,8 @@ export const checks = [
         await page.setInputFiles('#recipe-files', join(folder, file));
         await page.click('[data-recipe-run-draft]');
         await page.waitForFunction(() => /Failed:/.test(document.querySelector('#recipe-log').textContent), null, { timeout: 15000 });
-        assert.match(await page.locator('#recipe-log').innerText(), new RegExp(`Failed: ${engine} could not be loaded\\. Check`), id);
-        assert.match(await page.locator('#notice').innerText(), new RegExp(`Recipe failed: ${engine} could not`), id);
+        assert.match(await page.locator('#recipe-log').innerText(), new RegExp(`Failed: Step 1 \\([^)]+\\): ${engine} could not be loaded\\. Check`), id);
+        assert.match(await page.locator('#notice').innerText(), new RegExp(`Recipe failed: Step 1 \\([^)]+\\): ${engine} could not`), id);
       }
     }),
   },

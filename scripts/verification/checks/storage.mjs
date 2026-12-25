@@ -347,7 +347,7 @@ export const checks = [
         'localkit:favorites': '["json-formatter"]',
         'localkit:your-files': JSON.stringify([row('1766400000000-abc123', 'gone.txt'), { id: 'legacy-1', name: 'kept.txt', tool: 'json-formatter', time: 1, size: 4, mime: 'text/plain', text: 'text', blobId: null }]),
         'localkit:recent': JSON.stringify([{ id: 'a.txt~5~1766400000000', name: 'a.txt', size: 5, time: 1766400000000, saved: true, tool: 'file-hash' }]),
-        'localkit:autosave-image': JSON.stringify({ width: 2, height: 2, layers: [{ name: 'dot' }] }),
+        'localkit:autosave-image': JSON.stringify({ doc: { w: 2, h: 2 }, layers: [{ id: 1, name: 'dot', kind: 'raster', hasCanvas: true }] }),
         'localkit:preferences': 'undefined',
       };
       const page = await importAndReload(session, Buffer.from(JSON.stringify(backup)));

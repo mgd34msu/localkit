@@ -5,12 +5,15 @@
 <title>Preview</title>
 <script>
   if (self.origin === 'null' && parent !== self) {
-    addEventListener('message', ({ source, data }) => {
-      if (source !== parent) return;
+    // Browser extensions send messages here as well.
+    const show = ({ source, data }) => {
+      if (source !== parent || typeof data?.page !== 'string') return;
+      removeEventListener('message', show);
       document.open();
       document.write(data.page);
       document.close();
-    }, { once: true });
+    };
+    addEventListener('message', show);
     // The browser may start the frame before it has a size, and a script would then measure 0 everywhere. A frame that is
     // not visible gets no size, so this waits for a second at most.
     const from = performance.now(), ready = () => {

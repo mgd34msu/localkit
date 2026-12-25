@@ -255,9 +255,17 @@ applyTheme();
 
 // Names of the Studios as their autosave keys spell them.
 const STUDIO_NAMES = { image: 'Image Editor', pdf: 'PDF Studio', audio: 'Audio Studio', video: 'Video Studio', gif: 'GIF Editor', social: 'Social Studio', data: 'Data Studio', text: 'Text Studio', vector: 'Vector Studio', document: 'Document Studio' };
-const studioList = studios => [...new Set(studios.map(studio => STUDIO_NAMES[studio.replace(/\d+$/, '')] || studio))].join(', ');
-// Names what a backup does not hold, such as '2 files and the project in Image Editor'.
-const missingText = (files, { projects, pictures }) => [files, projects.length && `the project in ${studioList(projects)}`, pictures.length && `the picture in ${studioList(pictures)}`].filter(Boolean).join(' and ');
+const inWords = parts => [parts.slice(0, -1).join(', '), parts.at(-1)].filter(Boolean).join(' and ');
+// Names what a backup does not hold, such as '2 files and the project “photo, 60 × 40” in Image Editor'.
+function missingText(files, { projects, pictures }) {
+  const studioName = ({ slot, profile }) => (STUDIO_NAMES[slot.replace(/\d+$/, '')] || slot) + (profile === currentProfile() ? '' : ` (profile ${profile})`);
+  const unnamed = projects.filter(({ title }) => !title), studios = list => [...new Set(list.map(studioName))].join(', ');
+  const parts = [...new Set(projects.map(studioName))].map(studio => {
+    const titles = projects.filter(project => project.title && studioName(project) === studio).map(({ title }) => `“${title}”`);
+    return titles.length && `the project${titles.length > 1 ? 's' : ''} ${inWords(titles)} in ${studio}`;
+  });
+  return inWords([files, ...parts, unnamed.length && `the project in ${studios(unnamed)}`, pictures.length && `the picture in ${studios(pictures)}`].filter(Boolean));
+}
 async function exportProfile(passphrase) {
   toast('Preparing the backup…');
   try {
@@ -270,7 +278,7 @@ async function exportProfile(passphrase) {
     link.download = passphrase ? 'localkit-profile.enc.json' : 'localkit-profile.json';
     link.click();
     const missing = missingText(left.files && `${left.files} stored file${left.files === 1 ? '' : 's'}`, left);
-    toast(missing ? `Profile exported without ${missing}${withFiles ? `: a backup holds up to ${size(BACKUP_FILES_LIMIT)} of files` : ''}.` : 'Profile exported.', missing ? 12000 : undefined);
+    toast(missing ? `Profile exported without ${missing}${withFiles ? `: a backup holds up to ${size(BACKUP_FILES_LIMIT)} of files` : ''}.` : 'Profile exported.', missing ? Math.min(Math.max(12000, missing.length * 60), 60000) : undefined);
   } catch (error) {
     console.error('Profile export failed', error);
     toast('The profile could not be exported. Try again without the stored files.', 8000);

@@ -32,7 +32,7 @@ const opened = handle => ({
 
 // Returns a list of files whose webkitRelativePath is set as by the folder picker. The list has the
 // extra property `folders`: { path, files, folders, unread } for each folder, with the numbers of its
-// direct files and subfolders. With `foldersOnly` the list itself stays empty.
+// direct files and subfolders. With `foldersOnly` the list has only the files that lie beside the folders.
 async function readTree(roots, { foldersOnly = false } = {}) {
   const files = [], folders = [], pending = roots.map(node => ({ node, path: node.name })).reverse();
   while (pending.length) {

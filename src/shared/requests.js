@@ -35,7 +35,7 @@ export function addressProblem(address, pageProtocol = 'http:') {
   return '';
 }
 
-// Checks all addresses at the same time. Each answer has `problem` (see above), `reached`,
+// Checks many addresses at the same time, but at most six of one server. Each answer has `problem` (see above), `reached`,
 // `status` (null when the browser hides it) and `ms`. onAnswer(answer, index) gets each one as it arrives.
 export async function checkAddresses(addresses, { seconds = 8, signal, onAnswer } = {}) {
   const answers = addresses.map(address => ({ problem: addressProblem(address, location.protocol), reached: false, status: null, ms: 0 }));

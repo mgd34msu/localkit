@@ -101,9 +101,9 @@ export function announceChange() { try { channel?.postMessage({ key: '*', page: 
 // Removes the settings and texts of one profile, or of all profiles with clearPreferences(null).
 export function clearPreferences(name = profileName) {
   (name === null ? localKitKeys() : profileKeys(name)).forEach(key => localStorage.removeItem(key));
-  // src/autosave.js notes here which projects are open.
-  const notes = name === null ? 'localkit-open:' : `localkit-open:${name}:`;
-  try { Object.keys(localStorage).filter(key => key.startsWith(notes)).forEach(key => localStorage.removeItem(key)); } catch { /* storage is blocked */ }
+  // src/autosave.js notes here which projects are open, and when the others were.
+  const notes = ['localkit-open:', 'localkit-closed:'].map(note => name === null ? note : `${note}${name}:`);
+  try { Object.keys(localStorage).filter(key => notes.some(note => key.startsWith(note))).forEach(key => localStorage.removeItem(key)); } catch { /* storage is blocked */ }
 }
 
 // ---- Values that several open tabs change
@@ -117,16 +117,21 @@ const knownSteps = new Map(); // key -> [{ from, to, other, time }] of this tab 
 const settling = new Map(); // key -> timer
 const watchers = new Map(); // key -> set of listeners
 const textOf = key => { try { return localStorage.getItem(prefix + key); } catch { return null; } };
-// The text that was stored last is mostly the one that is changed next, and a Vault with files is long.
+// Tells two texts apart. The text that was stored last is mostly the one that is changed next, and a Vault with files is long.
 let marked = { text: null, mark: '' };
-function markOf(text) {
+export function fingerprint(text) {
   if (text === marked.text) return marked.mark;
   let a = 0x811c9dc5, b = 5381;
   for (let i = 0; i < text?.length; i++) { a = Math.imul(a ^ text.charCodeAt(i), 0x01000193); b = Math.imul(b, 33) + text.charCodeAt(i) | 0; }
   marked = { text, mark: text === null ? '' : `${text.length}.${a >>> 0}.${b >>> 0}` };
   return marked.mark;
 }
-const addRecent = (map, key, entry) => map.set(key, [...(map.get(key) || []).filter(({ time }) => time > Date.now() - MOMENT), { ...entry, time: Date.now() }]);
+function addRecent(map, key, entry) {
+  const recent = () => (map.get(key) || []).filter(({ time }) => time > Date.now() - MOMENT);
+  map.set(key, [...recent(), { ...entry, time: Date.now() }]);
+  // A change can hold the passphrase of a vault, which must not stay in memory for longer.
+  setTimeout(() => { const left = recent(); if (left.length) map.set(key, left); else map.delete(key); }, MOMENT + 50).unref?.();
+}
 const tellWatchers = key => { for (const listener of [...watchers.get(key) || []]) listener(); };
 
 function storeChange(key, fallback, change, before, value) {
@@ -134,7 +139,7 @@ function storeChange(key, fallback, change, before, value) {
   const text = JSON.stringify(value);
   if (text === before) return true;
   if (!saveText(key, text)) return false;
-  const step = { from: markOf(before), to: markOf(text) };
+  const step = { from: fingerprint(before), to: fingerprint(text) };
   addRecent(ownChanges, key, { ...step, change, fallback });
   addRecent(knownSteps, key, step);
   try { channel?.postMessage({ key, profile: profileName, page: pageId, ...step }); } catch { /* no channel */ }
@@ -151,7 +156,7 @@ export function changeStored(key, fallback, change) {
 }
 function repairChanges(key) {
   settling.delete(key);
-  const steps = knownSteps.get(key) || [], now = markOf(textOf(key));
+  const steps = knownSteps.get(key) || [], now = fingerprint(textOf(key));
   const reached = new Set([now]);
   for (const mark of reached) for (const step of steps) if (step.to === mark) reached.add(step.from);
   const own = ownChanges.get(key) || [], lost = own.filter(({ to }) => !reached.has(to));

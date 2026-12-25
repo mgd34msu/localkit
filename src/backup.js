@@ -3,12 +3,11 @@
 // that field, and its own backups have no files.
 import { toBase64, fromBase64 } from './tools/schema.js';
 import { faultIn, usablePart } from './shared/stored.js';
-import { cachedFile, copyName, currentProfile, deleteFiles, fileInfo, isStorageFull, LIBRARY_LIMIT, listProfiles, localKitKeys, RECENT_LIMIT, rowsOf, splitKey, storedFiles } from './storage.js';
+import { isOwnName, studioFiles, wholeText } from './shared/studio-files.js';
+import { cachedFile, copyName, currentProfile, deleteFiles, fileInfo, fileName, isStorageFull, LIBRARY_LIMIT, listProfiles, localKitKeys, RECENT_LIMIT, rowsOf, splitKey, storedFiles } from './storage.js';
 
 // More would need over a gigabyte of memory while an encrypted backup is read.
 export const BACKUP_FILES_LIMIT = 50 * 1024 ** 2;
-// Studios whose autosave is useless without its files.
-const FILE_STUDIOS = ['image', 'pdf', 'audio', 'video', 'gif'];
 const parse = text => { try { return JSON.parse(text); } catch { return undefined; } };
 const studioOf = name => name.startsWith('autosave-') ? name.slice(9) : null; // with a number for further projects: 'image2'
 const ofStudio = (files, profile, studio) => files.filter(file => file.profile === profile && file.kind === 'autosave' && file.id.startsWith(studio + '-'));
@@ -20,15 +19,19 @@ async function readableFiles(files) {
   return files.filter((_, index) => blobs[index]);
 }
 const bytesOf = files => files.reduce((sum, file) => sum + file.size, 0);
-// What the autosave of a Studio needs from its files: the whole 'project', the 'picture' of a design, or nothing.
-function needsFiles(studio, text) {
-  const state = parse(text);
-  if (FILE_STUDIOS.includes(studio.replace(/\d+$/, '')) || state?.inFile) return 'project';
-  return state?.hasSubject ? 'picture' : '';
+// The files of a Studio project as { files, partly } (src/shared/studio-files.js). `read` returns the text of a file, for a
+// description that is one itself.
+async function neededFiles(slot, state, read) {
+  if (!state?.inFile) return studioFiles(slot, state);
+  const { files } = studioFiles(slot, parse(wholeText(state, await read(state.inFile).catch(() => '') || '')));
+  return { files: [state.inFile, ...files], partly: false };
 }
+const projectOf = (slot, profile, state) => ({ slot, profile, title: typeof state?.projectTitle === 'string' ? state.projectTitle : '' });
 
-// Returns { profile, left }. `left` counts the stored files, and names the Studio projects and pictures, that are not
-// in the backup.
+// Returns { profile, left }. `left` counts the stored files that are not in the backup, and has { slot, profile, title } of the
+// Studio projects that are not, and of those that are there without their pictures.
+// When not everything has room, the last project of each Studio comes first, then Your Files, earlier projects, and at last
+// the copies of recent files, which are on the user's disk as well.
 export async function createBackup(withFiles = true) {
   const profile = {}, files = [], left = { files: 0, projects: [], pictures: [] };
   const stored = await readableFiles(await storedFiles());
@@ -56,15 +59,30 @@ export async function createBackup(withFiles = true) {
     profile[key] = usable === value ? text : JSON.stringify(usable);
     return true;
   });
-  for (const { key, name, profile: owner } of keys.filter(entry => studioOf(entry.name))) {
-    const studio = studioOf(name), group = ofStudio(stored, owner, studio), needed = needsFiles(studio, profile[key]);
-    if (!needed || await add(group)) continue;
-    // A design keeps the note that it had a picture, so that the import can say what is missing, and the size of the
-    // picture, so that the import can recognise it.
-    if (needed === 'project') delete profile[key];
-    else profile[key] = JSON.stringify({ ...parse(profile[key]), pictureSize: bytesOf(group) });
-    if (group.length) left[needed + 's'].push(studio);
+  const newest = [], earlier = [], seen = new Set();
+  const projects = keys.filter(entry => studioOf(entry.name)).map(({ key, name, profile: owner }) => ({ key, slot: studioOf(name), owner, state: parse(profile[key]) }))
+    .sort((a, b) => (b.state?.savedAt || 0) - (a.state?.savedAt || 0));
+  for (const project of projects) {
+    const studio = `${project.owner} ${project.slot.replace(/\d+$/, '')}`;
+    // An emptied project would only take the place of another one.
+    if (project.state?.projectTitle === '') delete profile[project.key];
+    else { (seen.has(studio) ? earlier : newest).push(project); seen.add(studio); }
   }
+  const addProjects = async some => {
+    for (const { key, slot, owner, state } of some) {
+      const nameOf = id => fileName('autosave', id, owner);
+      const needed = await neededFiles(slot, state, async id => (await cachedFile('get', nameOf(id)))?.text());
+      const group = needed.files.map(id => byName.get(nameOf(id))).filter(Boolean);
+      // Files that this browser has lost as well are named when the backup is imported.
+      if (!group.length || await add(group)) continue;
+      if (!needed.partly) delete profile[key];
+      // A design keeps the note that it had a picture, so that the import can say what is missing, and the size of the
+      // picture, so that the import can recognise it.
+      else if (state.hasSubject) profile[key] = JSON.stringify({ ...state, pictureSize: bytesOf(group) });
+      left[needed.partly ? 'pictures' : 'projects'].push(projectOf(slot, owner, state));
+    }
+  };
+  await addProjects(newest);
   for (const { key, profile: owner } of keys.filter(entry => entry.name === 'your-files')) {
     const rows = [];
     for (const row of rowsOf('your-files', owner)) {
@@ -74,6 +92,7 @@ export async function createBackup(withFiles = true) {
     }
     profile[key] = JSON.stringify(rows);
   }
+  await addProjects(earlier);
   for (const { key, profile: owner } of keys.filter(entry => entry.name === 'recent')) {
     const rows = [];
     for (const { copy, ...row } of rowsOf('recent', owner)) {
@@ -132,8 +151,8 @@ function newTools(key, text) {
 }
 
 // Checks a whole backup first and then stores it. If anything cannot be stored, everything is put back and an
-// error is thrown. Returns { missing, projects, pictures, tooMany }: how many files and which Studio projects and
-// pictures were not in the backup, and how many files did not fit into the list of Your Files.
+// error is thrown. Returns { missing, projects, pictures, tooMany }: how many files, which Studio projects and the pictures
+// of which projects were not in the backup, as createBackup() names them, and how many files did not fit into Your Files.
 // `ask` is called before anything is stored, with { replaces, tools }: what would be lost here, in words, and the names
 // of custom tools that are new here. It returns null to stop, which this function then returns too, or { tools } to say
 // whether the custom tools may be stored.
@@ -155,18 +174,23 @@ export async function restoreBackup(backup, ask = () => ({ tools: true })) {
     const studio = studioOf(name);
     if (name === 'profiles' && !profile) values.set(key, JSON.stringify([...new Set([...listProfiles(), ...(content || [])])]));
     else if (studio) {
-      const own = ofStudio([...files.values()], profile, studio), old = ofStudio(stored, profile, studio);
-      const missing = own.length ? '' : needsFiles(studio, value);
-      own.forEach(file => names.add(file.name));
-      if (missing) result[missing + 's'].push(studio);
-      if (missing === 'project') continue;
-      // The picture of the design stays when this browser still has it. Backups of version 1.1.0 name only its file.
+      const nameOf = id => fileName('autosave', id, profile), old = ofStudio(stored, profile, studio), text = localStorage.getItem(key);
+      const needed = await neededFiles(studio, content, async id => files.has(nameOf(id)) ? new TextDecoder().decode(fromBase64(files.get(nameOf(id)).data)) : (await cachedFile('get', nameOf(id)))?.text());
+      const own = needed.files.map(nameOf).filter(file => files.has(file));
+      // Files that are still in this browser and belong to the imported project stay.
+      const kept = needed.files.filter(id => !files.has(nameOf(id)) && here.has(nameOf(id)) && (isOwnName(id) || text === value)).map(nameOf);
+      const missing = !needed.files.length || own.length || kept.length ? '' : needed.partly ? 'pictures' : 'projects';
+      own.forEach(file => names.add(file));
+      if (missing) result[missing].push(projectOf(studio, profile, content));
+      if (missing === 'projects') continue;
+      // The picture of a design stays when this browser has it under another name. Backups of version 1.1.0 name only its file.
       const { pictureSize, ...design } = content || {};
-      const local = parse(localStorage.getItem(key));
-      const keepsPicture = missing === 'picture' && old.length > 0 && Boolean(local?.hasSubject)
+      const local = parse(text), isDesign = missing && design.hasSubject;
+      const keepsPicture = Boolean(isDesign && old.length && local?.hasSubject)
         && (pictureSize ? bytesOf(old) === pictureSize : local.state?.subjectName === design.state?.subjectName);
-      if (!keepsPicture) replaced.push(...old);
-      values.set(key, missing ? JSON.stringify({ ...design, hasSubject: keepsPicture, subjectFile: keepsPicture ? local.subjectFile : undefined }) : value);
+      if (!keepsPicture) replaced.push(...old.filter(file => !kept.includes(file.name)));
+      if (isDesign) Object.assign(design, { hasSubject: keepsPicture, subjectFile: keepsPicture ? local.subjectFile : undefined });
+      values.set(key, isDesign || pictureSize !== undefined ? JSON.stringify(design) : value);
     } else if (name === 'your-files') {
       const listed = content || [], readable = listed.filter(row => row.text != null || files.has(row.blobId) || isFileOf(row, here.get(row.blobId)));
       const rows = mergeRows(rowsOf(name, profile), readable, LIBRARY_LIMIT);

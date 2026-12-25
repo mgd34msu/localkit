@@ -1,7 +1,7 @@
 // The last step of a build: adds the files that Vite does not know, leaves the large engines out of a
 // slim build, removes files of earlier builds, and writes the service worker and build-profile.json.
 import { createReadStream } from 'node:fs';
-import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { engineOf, engines } from '../src/shared/loading.js';
 
@@ -25,21 +25,30 @@ if (profile === 'slim') {
 }
 
 // Vite keeps the files of earlier builds (emptyOutDir: false) so that open tabs survive a new release.
-// This build consists of the files that its page and their scripts name.
+// A build consists of the files that its page and their scripts name.
 const present = new Set((await list()).filter(isAsset));
+async function filesNamedIn(start) {
+  const found = [];
+  const readNames = text => {
+    for (const [name] of text.matchAll(/[\w.@~-]+\.\w+/g)) {
+      const path = '/assets/' + name;
+      if (present.has(path) && !found.includes(path)) found.push(path);
+    }
+  };
+  readNames(start);
+  for (const path of found) if (/\.(m?js|css)$/.test(path)) readNames(await readFile('dist' + path, 'utf8'));
+  return found;
+}
 const entry = (await readFile('dist/index.html', 'utf8')).replace(/\s*<meta name="localkit-build"[^>]*>/, '');
-const assets = [];
-const readNames = text => {
-  for (const [name] of text.matchAll(/[\w.@~-]+\.\w+/g)) {
-    const path = '/assets/' + name;
-    if (present.has(path) && !assets.includes(path)) assets.push(path);
-  }
-};
-readNames(entry);
-for (const path of assets) if (/\.(m?js|css)$/.test(path)) readNames(await readFile('dist' + path, 'utf8'));
-// Files of earlier builds are removed after a day.
+const assets = await filesNamedIn(entry);
+// Files of earlier builds are removed a day after the build that no longer uses them. Until now sw.js names the files of the
+// build before this one. Those that this build has replaced get the present time.
+const replaced = await filesNamedIn(await readFile('dist/sw.js', 'utf8').catch(() => ''));
+const now = new Date();
 for (const path of present) {
-  if (!assets.includes(path) && (await stat('dist' + path)).mtimeMs < Date.now() - 24 * 60 * 60 * 1000) await rm('dist' + path, { force: true });
+  if (assets.includes(path)) continue;
+  if (replaced.includes(path)) await utimes('dist' + path, now, now);
+  else if ((await stat('dist' + path)).mtimeMs < now - 24 * 60 * 60 * 1000) await rm('dist' + path, { force: true });
 }
 
 // Browsers load a new release when the version differs, so everything that is served counts.

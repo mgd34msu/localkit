@@ -891,9 +891,10 @@ tools['rsync-builder'] = tool('Build an rsync command from source, destination, 
   const parts = ['rsync', ...(letters ? [`-${letters}`] : []), ...(progress ? ['--progress'] : []), ...(del ? ['--delete'] : []), ...(Number(bwlimit) > 0 ? [`--bwlimit=${Math.floor(bwlimit)}`] : []), ...(remote ? ['-s'] : []), ...paths.map((path, index) => shellQuote(remote && beyond[index].startsWith('~/') ? path.slice(0, -beyond[index].length) + beyond[index].slice(2) : path))];
   return { stats: { Flags: letters.length }, text: parts.join(' '), note: notes.join(' ') || undefined };
 });
-tools['url-status-batch'] = tool('Check a list of URLs in parallel and report reachability and response time. Browsers hide cross-origin status codes, so those show as reachable only.', [text('urls', 'URLs, one per line', 'http://127.0.0.1:8091/healthz'), number('timeout', 'Timeout per URL (seconds)', 5, { min: 1, max: 60, step: 'any' })], async ({ urls, timeout }, { signal } = {}) => {
+tools['url-status-batch'] = tool('Check a list of URLs in parallel and report reachability and response time. Browsers hide cross-origin status codes, so those show as reachable only.', [text('urls', 'URLs, one per line', 'http://127.0.0.1:8091/healthz'), number('timeout', 'Timeout per URL (seconds)', 5, { min: 1, max: 60, step: 'any' })], async ({ urls, timeout }, { signal, progress } = {}) => {
   const list = lines(urls).map(line => line.trim()).filter(Boolean);
-  const answers = await checkAddresses(list, { seconds: Number(timeout) || 5, signal });
+  let done = 0;
+  const answers = await checkAddresses(list, { seconds: Number(timeout) || 5, signal, onAnswer() { progress?.(`Checked ${++done} of ${list.length} addresses…`); } });
   const rows = answers.map(({ problem, reached, status, ms }, i) => [list[i], problem || (reached ? status === null ? 'Reachable (status hidden)' : String(status) : 'Unreachable'), problem ? '' : ms]);
   const reachable = answers.filter(answer => answer.reached).length;
   return { stats: { URLs: list.length, Reachable: reachable }, table: { headers: ['URL', 'Status', 'Time (ms)'], rows } };

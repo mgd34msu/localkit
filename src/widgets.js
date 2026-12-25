@@ -315,9 +315,14 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
     return host => {
       let inner = null;
       let cancelled = false;
+      const wait = text => {
+        if (cancelled || inner || host.querySelector('[data-load-problem]')) return;
+        if (!host.querySelector('[data-studio-wait]')) host.innerHTML = '<div class="widget-panel" data-studio-wait><p role="status"></p></div>';
+        host.querySelector('[role=status]').textContent = text;
+      };
       const restored = new Promise(done => {
         const load = () => Promise.resolve()
-          .then(() => Promise.all([loadModule(), prepareAutosave('autosave-' + widget.replace(/-(suite|editor)$/, ''))]))
+          .then(() => Promise.all([loadModule(), prepareAutosave('autosave-' + widget.replace(/-(suite|editor)$/, ''), wait)]))
           .then(([module]) => { if (!cancelled) { host.replaceChildren(); inner = module[mountName](host, app); enhanceDockPanels(host); } done(inner?.restored); })
           .catch(error => { console.error('Studio failed to load', error); if (!cancelled) showLoadProblem(host, error, load); });
         load();
