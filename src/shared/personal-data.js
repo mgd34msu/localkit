@@ -878,7 +878,8 @@ function findAllPhones(text, source) {
       const whole = hidden[i][0].index === index && hidden[i][0].text.length === length;
       const more = whole ? sharedLength(match.text, cells.slice(Math.max(0, index - 3), index), cells.slice(after, Math.min(after + 40, hidden[i + 1]?.[0]?.index ?? Infinity))) : 0;
       // 512 762 0171 4621191 can also be read as 512 762 0171 and a local number, 93718 06436 2024 as 93718 06436 and a year.
-      const before = whole && !isPairs(evenSpaces(match.text)) ? lengthInFront(match.text, cells.slice(Math.max(0, index - 20), index)) : 0;
+      // In 06 05 91 51 06 11 95396-6246 the 11 is the area code of the next number, so the 06 begins the first one.
+      const before = whole && (!isPairs(evenSpaces(match.text)) || touches(i) && brazilian.test(matches[i + 1].text)) ? lengthInFront(match.text, cells.slice(Math.max(0, index - 20), index)) : 0;
       if (before) found.push({ index: index - before, text: cells.slice(index - before, after) });
       found.push(...hidden[i], ...more ? [{ index, text: cells.slice(index, after + more) }] : []);
     });
@@ -910,7 +911,9 @@ function withOtherReading(text, places, find, isOpen = () => true) {
 function findSureCards(text) {
   const cells = text.replace(cellGap, zeros), lines = readLines(cells, text);
   // In the text up to a card the number has to be one to its end.
-  return withPhonesBeside(cells, cardsInLayout(cells, (phone, part) => part ? phoneInside(part, phone, readLines(part, part)).some(({ index, text: { length } }) => index + length >= phone.index + phone.text.length) : phoneInside(cells, phone, lines).length > 0));
+  const cards = withPhonesBeside(cells, cardsInLayout(cells, (phone, part) => part ? phoneInside(part, phone, readLines(part, part)).some(({ index, text: { length } }) => index + length >= phone.index + phone.text.length) : phoneInside(cells, phone, lines).length > 0));
+  // [4282 1734 6645 2246 86796] 20600: two readings of a card that reach into the number behind it
+  return addMatches(cells, cards, cards.filter(({ text }) => /^\d{4}(?:\D\d{4}){3}\D\d{5}$/.test(text)).flatMap(card => phonesOver(cells, card)));
 }
 function findOtherCards(text) {
   const found = [], narrow = text.replace(cellGap, zeros);
@@ -955,11 +958,12 @@ function withCutPhones(text, cards) {
   const unsure = cards.filter(({ text: value }) => !isWrittenCard(value)).sort((a, b) => a.index - b.index);
   if (!unsure.length) return cards;
   let next = 0;
-  const cut = allPhones(text).filter(({ index, text: { length } }) => {
+  const cut = allPhones(text).filter(({ index, text: { length } }, i, phones) => {
     while (unsure[next]?.index + unsure[next]?.text.length <= index) next++;
     const card = unsure[next];
-    // Four digits and more behind the card are no month and no security number.
-    return card?.index < index + length && (index < card.index || !isIssued(card.text.replace(/\D/g, '')) || text.slice(card.index + card.text.length, index + length).replace(/\D/g, '').length > 3);
+    // Four digits and more behind the card are no month and no security number. Nor are three when the card begins with a whole phone number: [82040 48440 675 680] 082
+    const front = phones[i - 1], isSecond = front && card?.index === front.index && front.index + front.text.length === index - 1 && [front, phones[i]].every(({ text: value }) => oneLayout.test(evenSpaces(value)) && value.replace(/\D/g, '').length > 8);
+    return card?.index < index + length && (isSecond || index < card.index || !isIssued(card.text.replace(/\D/g, '')) || text.slice(card.index + card.text.length, index + length).replace(/\D/g, '').length > 3);
   });
   return addMatches(text, cards, cut);
 }
