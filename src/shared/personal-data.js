@@ -286,6 +286,13 @@ const PLACES = 'rooms?|buildings?|bldg|offices?|suites?|apartments?|apt|flat|des
 const PLACE_NUMBER = '\\.?(?: ?(?:no\\.?|nr\\.?|#))? ?\\d{1,4}\\p{L}?(?: ?[-–—:,] | ?\\()$';
 const behindPlace = new RegExp(`(?<!\\p{L})(?:${PLACES})${PLACE_NUMBER}`, 'iu');
 const townBehind = /^,? (?:\p{Lu}{1,2}-)?\d{4,6},? \p{Lu}\p{Ll}/u, contactEnd = /^(?: \d{4,6})?(?:[^\S\n]*(?:$|[\n\0\t,;|)"'<]|[.!?](?!\d)|[(/] ?\p{L})| (?:or|and|und|oder|ou|et|o|y|e)(?!\p{L}))/u;
+// What counts or names something else: "Population 171 2431424", "Bestellnummer 171 2431424", and a line such as "Files Bytes" above the numbers.
+const COUNTED = 'files|bytes|[kmg]i?b|sizes?|rows|records|entries|counts?|totals?|sums?|amounts?|population|inhabitants|residents|views?|visits?|visitors?|clicks?|hits|downloads?|installs?|users|subscribers|followers|likes|votes?|units|pieces|items|quantity|qty|stock|distances?|lengths?|widths?|heights?|depths?|weights?|volumes?|offsets?|blocks?|sectors?|inodes?|words|characters|chars|tokens|packets|requests|errors|samples|steps|scores?|points|prices?|costs?|revenues?|turnover|profits?|budgets?|incomes?|balance|results?|values?|average|mean|median|min|max|minimum|maximum|einwohner|bevölkerung|besucher|aufrufe|zugriffe|klicks|dateien|zeilen|größe|anzahl|menge|summe|gesamt|insgesamt|umsatz|umsätze|gewinn|kosten|preise?|betrag|fläche|strecke|länge|breite|höhe|gewicht|werte?|ergebnis|stimmen|punkte|stück|bestand|habitants|visiteurs|vues|fichiers|octets|lignes|taille|nombre|quantité|somme|montant|prix|habitantes|población|visitas|archivos|tamaño|cantidad|suma|importe|precio';
+const countedHeading = new RegExp(`(?<!\\p{L})(?:${COUNTED})(?!\\p{L})`, 'iu'), countedBefore = new RegExp(`(?<!\\p{L})(?:${COUNTED})(?: in)?[^\\p{L}\\d\\n]{0,4}(?:(?:19|20)\\d\\d[^\\p{L}\\d\\n]{1,3})?$`, 'iu');
+const paperNumber = /(?:\p{L}(?<!kontakt|privat|dienst|büro|notfall|service|festnetz)(?:nummer|nr)|(?<!\p{L})(?:p\.?o|purchase order|jobs?|assets?|doc(?:ument)?s?|contracts?|patents?|drawings?|teile?|charge|lieferschein|vorgang|aktenzeichen|az|vertrag|bugs?|issues?|builds?|rev(?:ision)?|release|catalog(?:ue)?|katalog|products?|produkt|modell|types?|typ|pallets?|containers?|delivery|receipts?|beleg|quittung|transactions?|transaktion|payments?|che(?:que|ck)|scheck|licen[cs]es?|lizenz|permits?|vin|sensors?|meters?|zähler(?:stand)?|vouchers?|gutschein|referenz|réf(?:érence)?|contrat|dossier|devis|contrato|expediente|quotes?|angebot|reports?|bericht)(?:[ _-]?(?:numbers?|nummer|num|no|nr|id|code|#))?)[^\p{L}\d\n]{0,5}$/iu;
+// "2024 March", "1024 Total" and "5000 Euro" behind a number are no postcode with its place.
+const noTown = new RegExp(`^,? (?:19|20)\\d\\d,? \\p{L}|^,? \\d{4,6},? (?:${COUNTED}|euros?|dollars?|franken|pounds?|people|persons|orders?|sales|jan(?:uary|uar)?|feb(?:ruary|ruar)?|mar(?:ch)?|märz|apr(?:il)?|may|mai|june?|juni|july?|juli|aug(?:ust)?|sept?(?:ember)?|o[ck]t(?:ober)?|nov(?:ember)?|de[cz](?:ember)?)(?!\\p{L})`, 'iu');
+const hasTown = after => townBehind.test(after) && !noTown.test(after);
 const twoGroups = /^[1-9]\d{0,3}[ -]\d{6,8}$/, mobileAlone = /^(?:1(?:5[1-9]|6[0-3]|7\d)[ -]\d{7,8}|7[1-9]\d\d[ -]\d{6})$/, localNumber = /^[2-9]\d\d-\d{4}$/;
 function isContact(text, index, value, lines) {
   const written = evenSpaces(value), isLocal = localNumber.test(written), isItalian = /^3[2-9]\d[ -]\d{7}$/.test(written), isTwo = twoGroups.test(written), isNative = !isTwo && vagueLayout.test(written) && !/^8\d\d \d{4} |\d00 000$/.test(written);
@@ -293,9 +300,13 @@ function isContact(text, index, value, lines) {
   const groups = written.split(/[ -]/), before = digitsBefore(text, index), after = digitsAfter(text, index + value.length), cell = sameCell(before);
   // 120 5000000, 512 1048576, 2024 123456 and 12 20240131 are counts, sizes, years and dates.
   if (/0000$/.test(groups.at(-1)) || isEven(groups) || isTwo && isLimit(groups[1]) || groups.some(isYear) || /^(?:19\d\d|20[0-4]\d)(?:0[1-9]|1[0-2])(?:[0-3]\d)?$/.test(groups[1])) return false;
-  if (otherNumber.test(cell) || partNumber.test(cell) || /\d[ .,:/+-]?$/.test(before) || !contactEnd.test(after) && !townBehind.test(after)) return false;
-  if (behindPlace.test(before)) return true;
-  return isTwo && !quantity.test(cell) && !/[(+]$/.test(before) && (townBehind.test(after) || (isItalian || mobileAlone.test(written)) && !lines.inTable(index, 0.05, row => mobileAlone.test(row) || isPhoneRow(row))) && groups.join('').length > 7;
+  if (otherNumber.test(cell) || partNumber.test(cell) || /\d[ .,:/+-]?$/.test(before) || !contactEnd.test(after) && !hasTown(after)) return false;
+  if (paperNumber.test(cell) || countedBefore.test(cell)) return false;
+  const heading = lines.heading(index);
+  if (countedHeading.test(heading) && !phoneHeading.test(heading)) return false;
+  // "Store 12: 250 1245300" and a list of such lines are figures. Phone numbers in a list begin with the same area code.
+  if (behindPlace.test(before)) return mobileAlone.test(written) || !(isTwo && /00$/.test(groups[1])) && !lines.inTable(index, 0.05, row => row.split(' ')[0] === groups[0] || mobileAlone.test(row) || isPhoneRow(row));
+  return isTwo && !quantity.test(cell) && !/[(+]$/.test(before) && (hasTown(after) && !/00$/.test(groups[1]) || (isItalian || mobileAlone.test(written)) && !lines.inTable(index, 0.05, row => mobileAlone.test(row) || isPhoneRow(row))) && groups.join('').length > 7;
 }
 // 171 2431424 10115 and Room 12: 91368 42411 10115. Which of them the last group belongs to is open, so all of it is hidden, unless the name of a
 // place stands behind it.
@@ -303,7 +314,7 @@ function contactIn(text, { index, text: value }, lines) {
   if (isContact(text, index, value, lines)) return [{ index, text: value }];
   const [, phone] = /^(\d+(?:[ \u00a0-]\d+){1,3})[ \u00a0]\d{4,6}$/.exec(value) ?? [], end = index + value.length;
   if (!phone || /^[ \u00a0.,:/-]?\d/.test(text.slice(end, end + 2)) || !isContact(text, index, phone, lines)) return [];
-  return [{ index, text: townBehind.test(digitsAfter(text, index + phone.length)) ? phone : value }];
+  return [{ index, text: hasTown(digitsAfter(text, index + phone.length)) ? phone : value }];
 }
 function looksPlain(text, index, value, lines) {
   if (/^\+0/.test(value) || (value.match(/\(/g) || []).length !== (value.match(/\)/g) || []).length) return true;
@@ -1131,9 +1142,15 @@ function findPhonesAsBefore(source, found) {
 // that nobody would take for one: part numbers, 114.61 0 256, 2026 -0400, 0000 0001 and 4294967295.
 const isFigure = value => notPhone.test(value) || /\d\.\d.*[ \u00a0]|[ \u00a0].*\d\.\d|[ \u00a0]-\.?\d/.test(value) || /^[01\D]*$/.test(value) || isPowerOfTwo(value);
 const isPowerOfTwo = value => /^\d{8,}$/.test(value) && [-1, 0, 1].some(more => Number.isInteger(Math.log2(Number(value) + more)));
-export function findDoubtful(written, found) {
+// With `possible`, the result of findPossible(), only numbers that the choice "Hide uncertain numbers too" hides are named, so not the amount 8 313 577 kr.
+export function findDoubtful(written, found, possible) {
   const text = blankOut(plainDigits(written), found.map(({ start, value }) => ({ index: start, text: value })));
-  return [...new Set(addMatches(text, cardsAndPhones(text), findPhones(text)).filter(({ text: value }) => !isFigure(value)).map(({ index, text: value }) => written.substr(index, value.length)))];
+  let next = 0;
+  const isPossible = ({ index, text: { length } }) => {
+    while (possible[next]?.end <= index) next++;
+    return possible[next]?.start < index + length;
+  };
+  return [...new Set(addMatches(text, cardsAndPhones(text), findPhones(text)).filter(({ text: value }) => !isFigure(value)).filter(match => !possible || isPossible(match)).map(({ index, text: value }) => written.substr(index, value.length)))];
 }
 // written may have digits of other scripts: ４１１１, ٤١١١. The finders read them as 0 to 9, and the result shows what was written.
 export function findPersonalData(written) {
