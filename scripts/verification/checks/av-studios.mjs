@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { av1Problem } from '../../../src/shared/media.js';
 import { toolCommand } from '../fixtures.mjs';
 import { manualPdf } from '../pdf-samples.mjs';
 
@@ -72,7 +73,6 @@ const av1Clip = (folder, name) => {
   toolCommand('ffmpeg', ['-v', 'error', '-y', '-i', '-', '-c', 'copy', path], buffer);
   return { name, mimeType: name.endsWith('mp4') ? 'video/mp4' : 'video/x-matroska', buffer: readFileSync(path) };
 };
-const AV1_NOTE = 'which cannot be decoded here. The file is not damaged. Convert it to H.264 or VP9 with another program first, or get it in one of these formats.';
 const addClips = async (page, ...files) => {
   await page.locator('[data-add-clips]').setInputFiles(files);
   await says(page, /^(Added|Could not)/);
@@ -208,8 +208,10 @@ export const checks = [
       assert.equal(await page.evaluate(() => window.engines), 0);
       const folder = await fixtures(), end = av1Clip(folder, 'end.mp4'), kept = (text) => text.replace(/timeline [\d:.]+\./, 'timeline.');
       assert.ok(end.buffer.indexOf('moov') > end.buffer.indexOf('mdat'));
-      assert.equal(kept(await addClips(page, end)), `Added 1 clip — timeline. "end.mp4" holds AV1 video, ${AV1_NOTE}`);
-      assert.equal(kept(await addClips(page, av1Clip(folder, 'a.webm'), av1Clip(folder, 'b.mkv'))), 'Added 2 clips — timeline. a.webm, b.mkv hold AV1 video, which cannot be decoded here. The files are not damaged. Convert them to H.264 or VP9 with another program first, or get them in one of these formats.');
+      assert.equal(kept(await addClips(page, end)), `Added 1 clip — timeline. ${av1Problem('end.mp4')}`);
+      // The same sentences as for one clip.
+      const several = av1Problem('a.webm').replace('"a.webm" holds', 'a.webm, b.mkv hold').replace('the file is', 'the files are').replace('Convert it', 'Convert them').replace('get it', 'get them');
+      assert.equal(kept(await addClips(page, av1Clip(folder, 'a.webm'), av1Clip(folder, 'b.mkv'))), `Added 2 clips — timeline. ${several}`);
     },
   },
   {
@@ -218,9 +220,9 @@ export const checks = [
     async run({ open }) {
       const clip = av1Clip('', 'a.webm');
       const blind = await (await open({ plainHttp: true, init: () => { for (const side of ['videoWidth', 'videoHeight']) Object.defineProperty(HTMLVideoElement.prototype, side, { get: () => 0 }); } })).openTool('video-suite');
-      assert.equal((await addClips(blind, clip)).replace(/timeline [\d:.]+\./, 'timeline.'), `Added 1 clip — timeline. "a.webm" holds AV1 video, ${AV1_NOTE}`);
+      assert.equal((await addClips(blind, clip)).replace(/timeline [\d:.]+\./, 'timeline.'), `Added 1 clip — timeline. ${av1Problem('a.webm')}`);
       const without = await (await open({ plainHttp: true, init: () => { Object.defineProperty(HTMLVideoElement.prototype, 'onloadedmetadata', { set() { queueMicrotask(() => this.onerror?.(new Event('error'))); } }); } })).openTool('video-suite');
-      assert.equal(await addClips(without, clip), `Could not read a.webm. "a.webm" holds AV1 video, ${AV1_NOTE}`);
+      assert.equal(await addClips(without, clip), `Could not read a.webm. ${av1Problem('a.webm')}`);
     },
   },
   {

@@ -51,7 +51,7 @@ const namesAv1 = async file => {
   return false;
 };
 const nameList = names => names.slice(0, 4).join(', ') + (names.length > 4 ? ` and ${names.length - 4} more` : '');
-const av1Note = names => names.length === 1 ? av1Problem(names[0]) : `${nameList(names)} hold AV1 video, which cannot be decoded here. The files are not damaged. Convert them to H.264 or VP9 with another program first, or get them in one of these formats.`;
+const av1Note = names => names.length === 1 ? av1Problem(names[0]) : `${nameList(names)} hold AV1 video, which cannot be decoded here. This does not mean that the files are damaged. Convert them to H.264 or VP9 with another program first, or get them in one of these formats.`;
 const MENUS = [
   ['File', [['New project…', 'create'], ['Add clips…', 'add'], ['Clear timeline', 'clear'], ['Export settings…', 'exp-settings'], ['Export timeline', 'export'], ['Export audio (MP3)', 'export-audio'], ['Save frame (PNG)', 'frame']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Duplicate clip', 'dup'], ['Remove clip', 'del']]],
