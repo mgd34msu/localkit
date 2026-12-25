@@ -188,7 +188,7 @@ export function mountAudioStudio(host, app) {
   const say = text => { status.textContent = text; };
   const RECORDING = 'Recording… click again to stop.';
   // For what ends by itself, maybe after a recording has begun: the line goes on saying that the microphone is on.
-  const sayDone = text => say(recording ? `${text} ${RECORDING}` : text);
+  const sayDone = text => say(recording?.recorder.state === 'recording' ? `${text} ${RECORDING}` : text);
   // The export settings are in a dialog that is mostly closed, so the menu bar shows the link as well.
   const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   let actx = null;
@@ -632,7 +632,7 @@ export function mountAudioStudio(host, app) {
   let reading = new AbortController(), unfinished = [], opening = false, aside = '';
   const opened = text => {
     opening = false;
-    say(text + aside);
+    sayDone(text + aside);
     aside = '';
   };
   const sayAside = text => { if (opening) aside += text; else say(status.textContent + text); };

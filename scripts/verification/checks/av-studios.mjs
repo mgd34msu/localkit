@@ -661,9 +661,13 @@ export const checks = [
       await says(page, /^Opening the project…$/);
       await record(page);
       assert.deepEqual(await names(page), ['Recording 6']);
+      // One that still runs when the project is there goes on, and the line says so.
+      await record(page, false);
       await page.evaluate(() => { window.waits = false; });
-      await says(page, /^Restored your autosaved session\.$/);
-      await record(page);
+      await says(page, /^Restored your autosaved session\./);
+      assert.deepEqual([await statusOf(page), await page.locator('[data-record]').textContent()], ['Restored your autosaved session. Recording… click again to stop.', 'Stop recording']);
+      await page.locator('[data-record]').click();
+      await says(page, /^Added Recording/);
       assert.deepEqual(await names(page), ['Recording 4', 'Recording 5 copy', 'Recording 20261224', 'Recording 6', 'Recording 7']);
     },
   },
