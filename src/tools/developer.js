@@ -433,20 +433,47 @@ tools['curl-converter'] = tool('Convert a cURL command into JavaScript code for 
   return { ...result, note: [note, ...notes].filter(Boolean).join(' ') };
 });
 const status = { 100: 'Continue', 101: 'Switching Protocols', 102: 'Processing', 103: 'Early Hints', 200: 'OK', 201: 'Created', 202: 'Accepted', 203: 'Non-Authoritative Information', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 207: 'Multi-Status', 208: 'Already Reported', 226: 'IM Used', 300: 'Multiple Choices', 301: 'Moved Permanently', 302: 'Found', 303: 'See Other', 304: 'Not Modified', 305: 'Use Proxy', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized', 402: 'Payment Required', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 406: 'Not Acceptable', 407: 'Proxy Authentication Required', 408: 'Request Timeout', 409: 'Conflict', 410: 'Gone', 411: 'Length Required', 412: 'Precondition Failed', 413: 'Content Too Large', 414: 'URI Too Long', 415: 'Unsupported Media Type', 416: 'Range Not Satisfiable', 417: 'Expectation Failed', 418: "I'm a teapot", 421: 'Misdirected Request', 422: 'Unprocessable Content', 423: 'Locked', 424: 'Failed Dependency', 425: 'Too Early', 426: 'Upgrade Required', 428: 'Precondition Required', 429: 'Too Many Requests', 431: 'Request Header Fields Too Large', 451: 'Unavailable For Legal Reasons', 500: 'Internal Server Error', 501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout', 505: 'HTTP Version Not Supported', 506: 'Variant Also Negotiates', 507: 'Insufficient Storage', 508: 'Loop Detected', 510: 'Not Extended', 511: 'Network Authentication Required' };
-const mime = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', xml: 'application/xml', csv: 'text/csv', txt: 'text/plain', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', pdf: 'application/pdf', zip: 'application/zip', mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', webm: 'video/webm', wasm: 'application/wasm', woff2: 'font/woff2' };
-function lookup(description, headers, items) {
-  return tool(description, [field('query', 'Filter')], ({ query }) => ({ table: { headers, rows: Object.entries(items).filter(row => row.join(' ').toLowerCase().includes(query.toLowerCase())) } }), { auto: true, live: true });
+// Lists such as "html text/html|css text/css". The first `mark` ends the name.
+const pairs = (mark, list) => list.split(/\|\s*/).map(entry => { const at = entry.indexOf(mark); return [entry.slice(0, at), entry.slice(at + mark.length)]; });
+const mime = pairs(' ', `html text/html|htm text/html|css text/css|js text/javascript|json application/json|xml application/xml|csv text/csv|txt text/plain|svg image/svg+xml|png image/png|jpg image/jpeg|jpeg image/jpeg|gif image/gif|webp image/webp|avif image/avif|pdf application/pdf|zip application/zip|mp3 audio/mpeg|wav audio/wav|mp4 video/mp4|webm video/webm|wasm application/wasm|woff2 font/woff2|
+  mjs text/javascript|cjs text/javascript|map application/json|jsonld application/ld+json|geojson application/geo+json|webmanifest application/manifest+json|xhtml application/xhtml+xml|xsl application/xslt+xml|xslt application/xslt+xml|dtd application/xml-dtd|rss application/rss+xml|atom application/atom+xml|gpx application/gpx+xml|kml application/vnd.google-earth.kml+xml|kmz application/vnd.google-earth.kmz|
+  md text/markdown|yaml application/yaml|yml application/yaml|toml application/toml|ini text/plain|conf text/plain|log text/plain|tsv text/tab-separated-values|ics text/calendar|vcf text/vcard|vtt text/vtt|srt application/x-subrip|eml message/rfc822|mbox application/mbox|sh application/x-sh|py text/x-python|php application/x-httpd-php|sql application/sql|diff text/x-diff|patch text/x-diff|
+  docx application/vnd.openxmlformats-officedocument.wordprocessingml.document|xlsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet|pptx application/vnd.openxmlformats-officedocument.presentationml.presentation|doc application/msword|xls application/vnd.ms-excel|ppt application/vnd.ms-powerpoint|odt application/vnd.oasis.opendocument.text|ods application/vnd.oasis.opendocument.spreadsheet|odp application/vnd.oasis.opendocument.presentation|rtf application/rtf|epub application/epub+zip|ps application/postscript|eps application/postscript|
+  ico image/vnd.microsoft.icon|bmp image/bmp|tif image/tiff|tiff image/tiff|heic image/heic|heif image/heif|jxl image/jxl|apng image/apng|psd image/vnd.adobe.photoshop|woff font/woff|ttf font/ttf|otf font/otf|ttc font/collection|eot application/vnd.ms-fontobject|
+  flac audio/flac|ogg audio/ogg|oga audio/ogg|opus audio/ogg|m4a audio/mp4|aac audio/aac|weba audio/webm|mid audio/midi|midi audio/midi|aif audio/x-aiff|aiff audio/x-aiff|m3u audio/x-mpegurl|ogv video/ogg|m4v video/x-m4v|mov video/quicktime|avi video/x-msvideo|mkv video/x-matroska|mpg video/mpeg|mpeg video/mpeg|ts video/mp2t|3gp video/3gpp|m3u8 application/vnd.apple.mpegurl|mpd application/dash+xml|
+  gz application/gzip|tgz application/gzip|tar application/x-tar|bz2 application/x-bzip2|xz application/x-xz|zst application/zstd|7z application/x-7z-compressed|rar application/vnd.rar|jar application/java-archive|apk application/vnd.android.package-archive|deb application/vnd.debian.binary-package|rpm application/x-rpm|iso application/x-iso9660-image|dmg application/x-apple-diskimage|exe application/vnd.microsoft.portable-executable|msi application/x-msi|bin application/octet-stream|torrent application/x-bittorrent|
+  sqlite application/vnd.sqlite3|parquet application/vnd.apache.parquet|p12 application/x-pkcs12|pfx application/x-pkcs12|cer application/pkix-cert|crl application/pkix-crl|pem application/x-pem-file|gltf model/gltf+json|glb model/gltf-binary|stl model/stl|obj model/obj`);
+const httpHeaders = pairs(': ', `Accept: Preferred response media types|Accept-Encoding: Compression formats the client can read|Accept-Language: Preferred languages|Authorization: Request credentials|Cache-Control: Caching directives|Content-Type: Body media type|Content-Length: Body size in bytes|Content-Encoding: Compression of the body|Content-Language: Language of the body|Content-Disposition: Show the body or save it under a file name|Content-Range: Part of the full body that is sent|Content-Location: Address of the returned version|
+  Cookie: Request cookies|ETag: Entity validator|If-None-Match: Conditional request validator|If-Match: Change only this version|If-Modified-Since: Send only if changed since a time|If-Unmodified-Since: Change only if unchanged since a time|If-Range: Continue a download only if unchanged|Last-Modified: Time of the last change|Expires: Time after which a stored copy is stale|Age: Seconds a stored copy has been in a cache|Date: Time the message was sent|Vary: Cache key dimensions|
+  Location: Redirect or new resource URL|Origin: Request origin|Referer: Referring page|Set-Cookie: Store a cookie|User-Agent: Client description|Host: Host name and port of the request|Server: Server software|Allow: Methods the resource supports|Range: Request a part of the body|Accept-Ranges: Whether parts can be requested|Retry-After: When to try again|Link: Related resources, such as the next page|Expect: Wait for 100 Continue before sending the body|Priority: Order in which responses are wanted|
+  Content-Security-Policy: Sources a page may load scripts, styles and other content from|Content-Security-Policy-Report-Only: Report breaches of a policy without blocking|Strict-Transport-Security: Use only HTTPS for this host (HSTS)|X-Content-Type-Options: Keep browsers from guessing the media type (nosniff)|X-Frame-Options: Whether other pages may show this one in a frame|Referrer-Policy: How much of the address the Referer header tells|Permissions-Policy: Browser features a page may use|Clear-Site-Data: Delete stored data of the site|Cross-Origin-Opener-Policy: Separate the window from other origins|Cross-Origin-Embedder-Policy: Load only resources that allow it|Cross-Origin-Resource-Policy: Origins that may load the resource|
+  Access-Control-Allow-Origin: Origin that may read the response (CORS)|Access-Control-Allow-Methods: Methods allowed across origins|Access-Control-Allow-Headers: Request headers allowed across origins|Access-Control-Allow-Credentials: Whether cookies may be sent across origins|Access-Control-Expose-Headers: Response headers that scripts may read|Access-Control-Max-Age: Seconds to remember the answer to a preflight request|Access-Control-Request-Method: Method of the request to come (preflight)|Access-Control-Request-Headers: Headers of the request to come (preflight)|Timing-Allow-Origin: Origins that may read detailed timing|
+  Connection: Whether the connection stays open|Keep-Alive: Time and number of requests for an open connection|Transfer-Encoding: How the body is split for transfer (chunked)|Trailer: Headers that follow the body|TE: Transfer encodings the client accepts|Upgrade: Switch to another protocol, such as WebSocket|Upgrade-Insecure-Requests: The client prefers HTTPS|Alt-Svc: Other addresses and protocols of the service (HTTP/3)|Via: Proxies the message passed|Forwarded: Client, host and protocol before the proxy|X-Forwarded-For: Client address before the proxy|X-Forwarded-Host: Host before the proxy|X-Forwarded-Proto: Protocol before the proxy|
+  WWW-Authenticate: How to sign in to the server|Proxy-Authenticate: How to sign in to the proxy|Proxy-Authorization: Credentials for the proxy|Sec-Fetch-Site: Whether the request comes from the same site|Sec-Fetch-Mode: Kind of request, such as navigate or cors|Sec-Fetch-Dest: Use of the response, such as image or script|Sec-WebSocket-Key: Start of a WebSocket connection|Sec-WebSocket-Accept: Answer to Sec-WebSocket-Key|Server-Timing: Durations measured on the server|X-Robots-Tag: Rules for search engines|X-Request-ID: Number to follow a request through logs|DNT: Do not track (retired)`);
+const gitCommands = pairs(': ', `git status --short: Show working tree changes|git log --oneline --graph: Inspect history|git diff --staged: Review staged changes|git switch -c <branch>: Create and switch to a branch|git restore --staged <file>: Unstage a file|git revert <commit>: Record an inverse commit|git fetch --prune: Refresh remote-tracking branches|git stash push -u: Temporarily store changes|git bisect start: Start narrowing down a regression|
+  git init: Create a repository in this folder|git clone <url>: Copy a remote repository|git config --global user.name <name>: Set the name for your commits|git remote -v: List remote repositories|git remote add origin <url>: Connect a remote repository|
+  git add <file>: Stage a file|git add -p: Choose the changes to stage piece by piece|git commit -m <message>: Record the staged changes|git commit --amend: Change the last commit|git rm --cached <file>: Stop tracking a file and keep it on disk|git mv <old> <new>: Rename a file|git diff: Show changes that are not staged|git diff <branch>...HEAD: Show what this branch changed|
+  git branch -vv: List branches with their remote branch and last commit|git switch <branch>: Switch to a branch|git switch -: Switch to the previous branch|git branch -m <name>: Rename the current branch|git branch -d <branch>: Delete a merged branch|git push origin --delete <branch>: Delete a remote branch|
+  git merge <branch>: Merge a branch into the current one|git merge --abort: Give up a merge with conflicts|git rebase <branch>: Replay your commits on top of another branch|git rebase -i <commit>: Reorder, combine or edit commits|git rebase --continue: Go on after a conflict is solved|git rebase --abort: Give up a rebase|git cherry-pick <commit>: Copy a commit to this branch|
+  git pull --rebase: Fetch and replay your commits on top|git push: Send commits to the remote branch|git push -u origin <branch>: Send a new branch and follow it|git push --force-with-lease: Replace the remote branch unless it has new commits|
+  git restore <file>: Discard changes in a file|git reset --soft HEAD~1: Undo the last commit and keep its changes staged|git reset --hard <commit>: Move the branch and discard all changes|git clean -n: List untracked files that a clean would delete|git clean -fd: Delete untracked files and folders|git reflog: Find commits that no branch points to|
+  git stash list: List stored changes|git stash pop: Apply and remove the last stored changes|git show <commit>: Show a commit and its changes|git blame <file>: Show who last changed each line|git log -p <file>: Show the history of a file with its changes|git log -S <text>: Find commits that added or removed a text|git grep <text>: Search the tracked files|
+  git tag -a <name> -m <message>: Mark a commit with a described tag|git push origin <tag>: Send a tag|git worktree add <path> <branch>: Check out a branch in a second folder|git submodule update --init --recursive: Fetch the submodules|git archive -o <file.zip> HEAD: Export the files without history`);
+// `names` gives other forms of the filter that stand for the same entry, such as "html" for ".html".
+function lookup(description, headers, entries, names = () => []) {
+  return tool(description, [field('query', 'Filter')], ({ query }) => {
+    const wanted = query.trim();
+    for (const name of [...names(wanted), wanted].map(name => name.toLowerCase())) {
+      const rows = entries.filter(row => row.join(' ').toLowerCase().includes(name)), exact = row => String(row[0]).toLowerCase() === name;
+      if (rows.length) return { table: { headers, rows: [...rows.filter(exact), ...rows.filter(row => !exact(row))] } };
+    }
+    return { text: `Nothing in this list fits “${wanted}”. Try a shorter or another word.` };
+  }, { auto: true, live: true });
 }
-tools['http-status'] = lookup('Look up standard HTTP status codes.', ['Code', 'Meaning'], status);
-tools['mime-lookup'] = lookup('Look up the MIME type (content type) that belongs to a file extension.', ['Extension', 'Media type'], mime);
-tools['http-headers-reference'] = lookup('Look up commonly used HTTP headers.', ['Header', 'Purpose'], {
-  Accept: 'Preferred response media types', Authorization: 'Request credentials', 'Cache-Control': 'Caching directives', 'Content-Type': 'Body media type', 'Content-Length': 'Body size in bytes',
-  Cookie: 'Request cookies', ETag: 'Entity validator', 'If-None-Match': 'Conditional request validator', Location: 'Redirect or new resource URL', Origin: 'Request origin', Referer: 'Referring page', 'Set-Cookie': 'Store a cookie', 'User-Agent': 'Client description', Vary: 'Cache key dimensions',
-});
-tools['git-commands'] = lookup('Find common Git commands and their purposes.', ['Command', 'Purpose'], {
-  'git status --short': 'Show working tree changes', 'git log --oneline --graph': 'Inspect history', 'git diff --staged': 'Review staged changes', 'git switch -c <branch>': 'Create and switch to a branch',
-  'git restore --staged <file>': 'Unstage a file', 'git revert <commit>': 'Record an inverse commit', 'git fetch --prune': 'Refresh remote-tracking branches', 'git stash push -u': 'Temporarily store changes', 'git bisect start': 'Start narrowing down a regression',
-});
+tools['http-status'] = lookup('Look up standard HTTP status codes.', ['Code', 'Meaning'], Object.entries(status));
+tools['mime-lookup'] = lookup('Look up the MIME type (content type) that belongs to a file extension.', ['Extension', 'Media type'], mime, query => /^[^/]*\.\w+$/.test(query) && !/^vnd\./i.test(query) ? [query.split('.').at(-1)] : []);
+tools['http-headers-reference'] = lookup('Look up commonly used HTTP headers.', ['Header', 'Purpose'], httpHeaders);
+tools['git-commands'] = lookup('Find common Git commands and their purposes.', ['Command', 'Purpose'], gitCommands);
 tools['gitignore-generator'] = tool('Create a .gitignore file for Node.js, Python, Rust, editors and operating systems.', [toggle('node', 'Node.js', true), toggle('python', 'Python'), toggle('rust', 'Rust'), toggle('ide', 'IDE settings', true), toggle('os', 'OS and environment files', true)], options => Object.entries({
   node: 'node_modules/\ndist/\ncoverage/', python: '.venv/\n__pycache__/\n*.py[cod]\n.pytest_cache/', rust: 'target/', ide: '.idea/\n.vscode/', os: '.DS_Store\nThumbs.db\n.env\n.env.local',
 }).filter(([key]) => options[key]).map(([, value]) => value).join('\n\n') + '\n');
@@ -1400,36 +1427,26 @@ tools['punycode-converter'] = tool('Convert internationalized domains to and fro
   const result = { text: output.join('\n'), stats: { Domains: output.length } };
   return fromAddress ? { ...result, note: 'Only the domain name of each full address was converted.' } : result;
 });
-const confusables = new Map(Object.entries({
-  'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'і': 'i', 'ј': 'j', 'ѕ': 's', 'һ': 'h',
-  'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'І': 'I', 'Ј': 'J', 'Ѕ': 'S',
-  'ο': 'o', 'ν': 'v', 'α': 'a', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ρ': 'p', 'τ': 't', 'χ': 'x', 'μ': 'u', 'υ': 'u',
-  'ո': 'n', 'ս': 's', 'Օ': 'O', 'ց': 'g',
-}));
-const scriptOf = char => {
-  const code = char.codePointAt(0);
-  if (/[A-Za-z]/.test(char)) return 'Latin';
-  if (code >= 0x0400 && code <= 0x04ff) return 'Cyrillic';
-  if (code >= 0x0370 && code <= 0x03ff) return 'Greek';
-  if (code >= 0x0530 && code <= 0x058f) return 'Armenian';
-  if (code >= 0x10a0 && code <= 0x10ff) return 'Georgian';
-  if (code >= 0x3040 && code <= 0x30ff) return 'Japanese';
-  if (code >= 0x4e00 && code <= 0x9fff) return 'Han';
-  if (code >= 0xac00 && code <= 0xd7af) return 'Hangul';
-  return 'Other';
-};
-tools['confusables-checker'] = tool('Find look-alike characters and mixed-script words that enable spoofing.', [text('input', 'Text to inspect', 'Visit pаypal.example and paypal.example today.')], ({ input }) => {
-  const rows = [];
-  [...input].forEach((char, index) => {
-    if (confusables.has(char)) rows.push([index, char, 'U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0'), scriptOf(char), 'Looks like "' + confusables.get(char) + '"']);
-  });
+tools['confusables-checker'] = tool('Find look-alike characters and mixed-script words that enable spoofing.', [text('input', 'Text to inspect', 'Visit pаypal.example and paypal.example today.')], async ({ input }) => {
+  const [{ findLookAlikes, mixedScripts, scriptOf }, { tools: { 'invisible-char-inspector': inspector } }] = await Promise.all([import('../shared/look-alikes.js'), import('./text.js')]);
+  // Joiners that an emoji or a word needs are no finding.
+  const hidden = (inspector.run({ input }).table?.rows ?? []).filter(([, , , kind]) => kind !== 'Joiner, kept'), places = new Set(hidden.map(([at]) => at));
+  const visible = [...input].filter((_, at) => !places.has(at)).join('');
+  const { found } = findLookAlikes(input), { plain } = findLookAlikes(visible);
+  const rows = [
+    ...found.map(({ at, char, like }) => [at, char, 'U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0'), scriptOf(char), `Looks like "${like}"`]),
+    ...hidden.map(([at, point, name]) => [at, '(invisible)', point, '—', 'Invisible: ' + name]),
+  ].sort((a, b) => a[0] - b[0]);
   const mixed = [];
-  for (const word of input.match(/[\p{L}\p{N}]+/gu) || []) {
-    const scripts = new Set([...word].map(scriptOf));
-    if (scripts.size > 1) mixed.push([word, [...scripts].join(', ')]);
+  for (const [word] of visible.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
+    const scripts = mixedScripts(word);
+    if (scripts.length) mixed.push(`- ${word} (${scripts.join(', ')})`);
   }
-  const skeleton = [...input].map(char => confusables.get(char) || char).join('').normalize('NFKC');
-  return { stats: { 'Confusable characters': rows.length, 'Mixed-script words': mixed.length }, table: rows.length ? { headers: ['Position', 'Character', 'Code point', 'Script', 'Risk'], rows } : undefined, text: (mixed.length ? 'Mixed-script words:\n' + mixed.map(([word, scripts]) => `- ${word} (${scripts})`).join('\n') + '\n\n' : '') + 'Skeleton (look-alikes folded to Latin):\n' + skeleton };
+  return {
+    stats: { 'Confusable characters': found.length, 'Invisible characters': hidden.length, 'Mixed-script words': mixed.length },
+    table: rows.length ? { headers: ['Position', 'Character', 'Code point', 'Script', 'Risk'], rows } : undefined,
+    text: (mixed.length ? 'Mixed-script words:\n' + mixed.join('\n') + '\n\n' : '') + 'Skeleton (look-alikes folded to Latin):\n' + plain.normalize('NFKC'),
+  };
 });
 function splitTopLevel(value, separator = ',') {
   const parts = [];
@@ -1528,53 +1545,14 @@ tools['css-specificity'] = tool('Calculate CSS selector specificity (a, b, c) fo
   const winner = rows.reduce((best, row) => (row[1] - best[1] || row[2] - best[2] || row[3] - best[3]) > 0 ? row : best, rows[0]);
   return { stats: { Selectors: rows.length, Highest: winner[0] }, table: { headers: ['Selector', 'IDs (a)', 'Classes (b)', 'Elements (c)', 'Specificity'], rows }, note: ':where() contributes nothing. :not(), :is(), and :has() take the most specific argument. :nth-child(… of …), :host() and ::slotted() add it to their own.' };
 });
-const tailwindOrder = [
-  /^(container)$/, /^(static|fixed|absolute|relative|sticky)$/, /^(visible|invisible|collapse)$/, /^z-/, /^(block|inline-block|inline|flex|inline-flex|table|grid|inline-grid|contents|list-item|hidden)$/,
-  /^order-/, /^col-/, /^row-/, /^justify-/, /^justify-items-/, /^content-/, /^items-/, /^self-/, /^place-(content|items|self)-/, /^gap-/, /^space-[xy]-/, /^divide-[xy]-/,
-  /^flex-(row|col|wrap|nowrap|1|auto|initial|none)/, /^shrink/, /^grow/, /^basis-/, /^m[xysrtble]?-/, /^p[xysrtble]?-/, /^(w|min-w|max-w|h|min-h|max-h|size)-/,
-  /^font-(sans|serif|mono)$/, /^text-(xs|sm|base|lg|xl|[0-9]+xl)$/, /^font-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/, /^tracking-/, /^leading-/,
-  /^list-/, /^text-(left|center|right|justify|start|end)$/, /^whitespace-/, /^break-/, /^hyphens-/, /^content-/, /^rounded/, /^border/, /^bg-/, /^from-/, /^via-/, /^to-/,
-  /^fill-/, /^stroke-/, /^object-/, /^p-/, /^shadow/, /^opacity-/, /^mix-blend-/, /^blur/, /^brightness/, /^contrast/, /^drop-shadow/, /^grayscale/, /^invert/, /^sepia/,
-  /^ring/, /^outline/, /^translate-/, /^rotate-/, /^scale/, /^transform/, /^transition/, /^duration-/, /^ease-/, /^delay-/, /^animate-/, /^cursor-/, /^select-/, /^pointer-events-/, /^resize/, /^scroll-/, /^appearance-/,
-];
-// "md:hover:p-4" as its variants and utility. A colon inside brackets belongs to an arbitrary value.
-const tailwindParts = token => splitTopLevel(token, ':');
-const tailwindRank = token => {
-  const base = tailwindParts(token).at(-1).replace(/^-/, '');
-  const index = tailwindOrder.findIndex(pattern => pattern.test(base));
-  return index < 0 ? 90 : index;
-};
-function tailwindFamily(token) {
-  const parts = tailwindParts(token);
-  const variants = parts.slice(0, -1).join(':');
-  const base = parts.at(-1).replace(/^-/, '');
-  const families = [
-    [/^([mp])([trblxyse])?-/, match => (match[1] === 'm' ? 'margin' : 'padding') + (match[2] ? '-' + match[2] : '')],
-    [/^(min-w|max-w|min-h|max-h|w|h|size)-/, match => match[1]], [/^text-(left|center|right|justify|start|end)$/, () => 'text-align'],
-    [/^text-(xs|sm|base|lg|xl|[0-9]+xl)$/, () => 'font-size'], [/^font-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/, () => 'font-weight'],
-    [/^gap(-[xy])?-/, match => 'gap' + (match[1] || '')], [/^rounded(-(?:tl|tr|br|bl|ss|se|ee|es|t|r|b|l|s|e))?(?=$|-)/, match => 'rounded' + (match[1] || '')],
-    [/^opacity-/, () => 'opacity'], [/^justify-(items|self)-/, match => 'justify-' + match[1]], [/^justify-/, () => 'justify'], [/^items-/, () => 'items'],
-    [/^flex-(row|col|row-reverse|col-reverse)$/, () => 'flex-direction'], [/^bg-(fixed|local|scroll)$/, () => 'bg-attachment'],
-  ];
-  for (const [pattern, key] of families) {
-    const match = base.match(pattern);
-    if (match) return variants + '|' + key(match);
-  }
-  return null;
-}
-tools['tailwind-sorter'] = tool('Sort Tailwind classes into the conventional order and flag conflicts.', [text('input', 'Class list', 'mt-4 p-2 hover:bg-red-500 text-white flex p-4 items-center mt-2')], ({ input }) => {
+tools['tailwind-sorter'] = tool('Sort Tailwind classes into the conventional order and flag conflicts.', [text('input', 'Class list', 'mt-4 p-2 hover:bg-red-500 text-white flex p-4 items-center mt-2')], async ({ input }) => {
   const tokens = input.trim().split(/\s+/).filter(Boolean);
   if (!tokens.length) throw new Error('Enter a class list.');
-  const sorted = [...tokens].sort((a, b) => tailwindRank(a) - tailwindRank(b) || a.localeCompare(b));
-  const groupsByFamily = new Map();
-  for (const token of tokens) {
-    const family = tailwindFamily(token);
-    if (!family) continue;
-    if (!groupsByFamily.has(family)) groupsByFamily.set(family, []);
-    groupsByFamily.get(family).push(token);
-  }
-  const conflicts = [...groupsByFamily.entries()].filter(([, members]) => new Set(members).size > 1);
-  return { stats: { Classes: tokens.length, Conflicts: conflicts.length }, text: sorted.join(' '), table: conflicts.length ? { headers: ['Utility family', 'Conflicting classes'], rows: conflicts.map(([family, members]) => [family.split('|')[1], [...new Set(members)].join(', ')]) } : undefined, note: conflicts.length ? undefined : 'No conflicting utilities found.' };
+  const { sortTailwind } = await import('../shared/tailwind.js');
+  // "md:hover:p-4" as its variants and utility. A colon inside brackets belongs to an arbitrary value.
+  const { sorted, unknown, conflicts } = sortTailwind(tokens, token => splitTopLevel(token, ':'));
+  const note = [!conflicts.length && 'No conflicting utilities found.', unknown.length && `Not known as Tailwind classes, so they come first: ${unknown.slice(0, 10).join(', ')}${unknown.length > 10 ? ` and ${unknown.length - 10} more` : ''}.`].filter(Boolean).join(' ');
+  return { stats: { Classes: tokens.length, Conflicts: conflicts.length }, text: sorted.join(' '), table: conflicts.length ? { headers: ['Utility family', 'Conflicting classes'], rows: conflicts } : undefined, note: note || undefined };
 });
 tools['package-json-editor'] = tool('List the dependencies and scripts of a package.json file, or format the file.', [text('input', 'package.json', JSON.stringify({ name: 'app', version: '1.0.0', type: 'module', scripts: { dev: 'vite', test: 'node --test' }, dependencies: { react: '^18.3.1' }, devDependencies: { vite: '^5.0.0' } }, null, 2)), choice('mode', 'Mode', ['Inspect', 'Format'])], ({ input, mode }) => {
   let doc;
@@ -1862,12 +1840,21 @@ function systemdToCron(input) {
   return { text: cron.join('\n'), note: 'Cron starts jobs at second 0, in the time zone of the cron service.' + (cron.length > 1 ? ' Where two of these lines name the same minute, cron starts the command for each, and systemd only once.' : '') };
 }
 tools['cron-systemd-translator'] = tool('Translate between cron expressions and systemd OnCalendar values.', [choice('mode', 'Direction', ['Cron to systemd', 'Systemd to cron']), text('input', 'Expression', '30 3 * * 1')], async ({ mode, input }) => { await needReaders(); return mode === 'Cron to systemd' ? cronToSystemd(input) : systemdToCron(input); });
+// No branch name has spaces. "Create branch" takes a starting point behind the name, and the other two take one name.
+function branchNote(operation, given) {
+  const most = { 'Create branch': 2, 'Switch branch': 1, 'Worktree add': 1 }[operation];
+  if (!most) return;
+  const plain = given.filter(word => !word.startsWith('-')), spaced = plain.some(word => /\s/.test(word)), joined = plain.join(' ').trim().replace(/\s+/g, '-');
+  if (spaced || plain.length > most && (most === 2 || plain.length === given.length)) throw new Error(`A branch name cannot have spaces. Write ${joined} instead.${most === 2 ? ' Only a starting point may follow the name, as in feat/x origin/main.' : ''}`);
+  if (given.length === 2 && plain.length === 2 && most === 2 && !plain[1].includes('/')) return `This creates the branch ${plain[0]} from ${plain[1]}. For one branch name without spaces, write ${joined}.`;
+}
 tools['git-command-builder'] = tool('Build a git command to branch, commit, push, pull, stash, show the log or add a worktree.', [choice('operation', 'Operation', ['Create branch', 'Switch branch', 'Commit', 'Push', 'Pull', 'Log', 'Stash push', 'Worktree add']), field('branch', 'Branch', 'feat/new-thing'), field('message', 'Commit message (for Commit and Stash)', 'Add the thing'), field('remote', 'Remote', 'origin'), field('path', 'Path (for Worktree)', '../new-thing'), toggle('all', 'Include all changes (-a) / force (-f)', false)], async ({ operation, branch, message, remote, path, all }) => {
   await needQuote();
   const name = unquoted(branch.trim()), needs = { 'Create branch': name, 'Switch branch': name, 'Worktree add': path.trim() }[operation];
   if (['Push', 'Pull'].includes(operation) && name && !unquoted(remote.trim())) throw new Error('Enter a remote, such as origin, or leave the branch empty too.');
   if (needs === '') throw new Error(operation === 'Worktree add' ? 'Enter a path for the worktree.' : 'Enter a branch name.');
   const split = value => (/^\s*(?:"[^"]*"|'[^']*')\s*$/.test(value) ? [value.trim()] : value.trim().split(/\s+/)).map(unquoted);
+  const note = branchNote(operation, split(branch).filter(Boolean));
   // A path that starts with a dash would be read as an option.
   const folder = shellPath(path.trim().replace(/^-/, './-')), words = (...values) => values.flatMap(split).filter(Boolean).map(value => ' ' + shellQuote(value)).join('');
   // A field may hold more than one word, such as "-u origin" or "main --tags". Git names have no spaces.
@@ -1882,6 +1869,7 @@ tools['git-command-builder'] = tool('Build a git command to branch, commit, push
     'Stash push': `git stash push${all ? ' -u' : ''}${message ? ' -m ' + shellQuote(message) : ''}`,
     'Worktree add': `git worktree add ${folder}${words(branch)}`,
   };
+  if (operation === 'Commit' && !message.trim()) throw new Error('Enter a commit message. Git records no commit without one.');
   const command = commands[operation];
-  return { text: command, files: [download('git-command.sh', command + '\n', 'text/plain')] };
+  return { text: command, ...(note && { note }), files: [download('git-command.sh', command + '\n', 'text/plain')] };
 });

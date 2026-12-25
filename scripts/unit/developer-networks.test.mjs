@@ -649,7 +649,7 @@ test('LK-888 the Tailwind sorter reports only classes that set the same property
 
 test('LK-888 the Tailwind sorter places a value with a colon and brackets by its utility', async () => {
   const sorted = await run('tailwind-sorter', { input: 'opacity-50 bg-[length:var(--x)] p-[length:var(--y)] md:border-[length:var(--z)] flex' });
-  assert.equal(sorted.text, 'flex p-[length:var(--y)] md:border-[length:var(--z)] bg-[length:var(--x)] opacity-50');
+  assert.equal(sorted.text, 'flex bg-[length:var(--x)] p-[length:var(--y)] opacity-50 md:border-[length:var(--z)]');
   assert.equal((await run('tailwind-sorter', { input: 'p-[length:var(--x)] p-4 supports-[selector(a:b)]:flex' })).stats.Conflicts, 1);
 });
 

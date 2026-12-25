@@ -66,6 +66,9 @@ const snippet = (address) => ({
   },
 });
 
+// The list has further entries, but these are among them, each one once.
+const holds = (table, rows) => { for (const row of rows) assert.deepEqual(table.filter(([name]) => name === row[0]), [row]); };
+
 export const exact = {
   'openapi-explorer': {
     stats: { Title: 'Items API', Version: '1.2.0', Endpoints: '3' },
@@ -237,7 +240,7 @@ export const exact = {
   'base85-codec': { text: '<~87cURD_*#4DfTZ)+T~>' },
   'punycode-converter': { stats: { Domains: '1' }, text: 'xn--mnchen-3ya.de' },
   'confusables-checker': {
-    stats: { 'Confusable characters': '1', 'Mixed-script words': '1' },
+    stats: { 'Confusable characters': '1', 'Invisible characters': '0', 'Mixed-script words': '1' },
     table: [['7', 'а', 'U+0430', 'Cyrillic', 'Looks like "a"']],
     text: 'Mixed-script words:\n- p\u0430ypal (Latin, Cyrillic)\n\nSkeleton (look-alikes folded to Latin):\nVisit paypal.example and paypal.example today.',
   },
@@ -250,13 +253,12 @@ export const exact = {
   },
   'tailwind-sorter': {
     stats: { Classes: '8', Conflicts: '2' },
-    check({ table, text }, { values }) {
+    check({ table, text }) {
       assert.deepEqual(table.map((row) => row[1]), ['mt-4, mt-2', 'p-2, p-4']);
       assert.match(table[0][0], /^margin/);
       assert.match(table[1][0], /^padding/);
-      assert.deepEqual(text.split(' ').sort(), values.input.split(' ').sort());
-      const at = (name) => text.split(' ').indexOf(name);
-      assert.ok(at('flex') < at('mt-2') && at('mt-2') < at('p-2') && at('hover:bg-red-500') > at('p-4'));
+      // Tailwind's own sorter: margin, display, alignment, padding, colour, and the class with a variant last
+      assert.equal(text, 'mt-2 mt-4 flex items-center p-2 p-4 text-white hover:bg-red-500');
     },
   },
   'package-json-editor': {
@@ -470,7 +472,7 @@ export const exact = {
   },
   // The registry of IANA, RFC 9239 for JavaScript, and audio/wav as browsers name it
   'mime-lookup': {
-    table: [
+    check: ({ table }) => holds(table, [
       ['html', 'text/html'],
       ['css', 'text/css'],
       ['js', 'text/javascript'],
@@ -493,11 +495,11 @@ export const exact = {
       ['webm', 'video/webm'],
       ['wasm', 'application/wasm'],
       ['woff2', 'font/woff2'],
-    ],
+    ]),
   },
   // Names and meaning as in RFC 9110, RFC 9111 and RFC 6265
   'http-headers-reference': {
-    table: [
+    check: ({ table }) => holds(table, [
       ['Accept', 'Preferred response media types'],
       ['Authorization', 'Request credentials'],
       ['Cache-Control', 'Caching directives'],
@@ -512,10 +514,10 @@ export const exact = {
       ['Set-Cookie', 'Store a cookie'],
       ['User-Agent', 'Client description'],
       ['Vary', 'Cache key dimensions'],
-    ],
+    ]),
   },
   'git-commands': {
-    table: [
+    check: ({ table }) => holds(table, [
       ['git status --short', 'Show working tree changes'],
       ['git log --oneline --graph', 'Inspect history'],
       ['git diff --staged', 'Review staged changes'],
@@ -525,7 +527,7 @@ export const exact = {
       ['git fetch --prune', 'Refresh remote-tracking branches'],
       ['git stash push -u', 'Temporarily store changes'],
       ['git bisect start', 'Start narrowing down a regression'],
-    ],
+    ]),
   },
   'browser-info': {
     async check({ stats }, { page }) {

@@ -490,7 +490,7 @@ test('LK-636 server addresses get a host, and Swagger 2 documents their own', ()
   assert.equal(url({ swagger: '2.0', host: 'api.test', basePath: '/v2', schemes: ['http', 'https'] }), 'https://api.test/v2/x');
   assert.equal(url({ swagger: '2.0', basePath: 'v2' }), 'http://127.0.0.1:8080/v2/x');
   assert.match(openApiEndpoints({ servers: [{ url: '/v1' }], paths: { '/x': { get: {} } } }).notes[0], /"\/v1" has no host/);
-  assert.deepEqual(postmanUrl('https://api.test:8443/v1/items/{id}'), { raw: 'https://api.test:8443/v1/items/{id}', protocol: 'https', host: ['api.test'], port: '8443', path: ['v1', 'items', '{id}'] });
+  assert.deepEqual(postmanUrl('https://api.test:8443/v1/items/{id}'), { raw: 'https://api.test:8443/v1/items/:id', protocol: 'https', host: ['api.test'], port: '8443', path: ['v1', 'items', ':id'], variable: [{ key: 'id', value: '<id>' }] });
 });
 
 test('LK-636 LK-637 the commands run in a shell, ask for exactly the paths of the document and leave none out', async (t) => {

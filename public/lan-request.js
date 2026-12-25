@@ -42,6 +42,13 @@ async function latestRelease({ id, seconds }) {
   } catch { self.postMessage({ id, reached: false, status: null }); }
 }
 
+// Reads the bytes of an answer in the encoding that its Content-Type names. Without one, or with a name that browsers do
+// not know, it is UTF-8.
+function bodyDecoder(contentType) {
+  const [, quoted, plain] = /;\s*charset\s*=\s*(?:"([^"]*)"|([^\s;,"]+))/i.exec(contentType || '') || [];
+  try { return new TextDecoder(quoted ?? plain ?? 'utf-8'); } catch { return new TextDecoder(); }
+}
+
 self.onmessage = async ({ data }) => {
   if (data.kind === 'check') { enqueue(data); return; }
   if (data.kind === 'release') { latestRelease(data); return; }
@@ -68,7 +75,7 @@ self.onmessage = async ({ data }) => {
     let body = '', truncated = false;
     if (response.body) {
       const reader = response.body.getReader();
-      const decoder = new TextDecoder();
+      const decoder = bodyDecoder(response.headers.get('content-type'));
       const max = 1024 * 1024;
       let total = 0;
       while (true) {
@@ -83,7 +90,8 @@ self.onmessage = async ({ data }) => {
         total += value.length;
         body += decoder.decode(value, { stream: true });
       }
-      body += decoder.decode();
+      // At the limit, the last character may be cut in two.
+      if (!truncated) body += decoder.decode();
     }
     self.postMessage({ status: response.status, statusText: response.statusText, url: response.url, headers: [...response.headers], body, truncated });
   } catch (error) {

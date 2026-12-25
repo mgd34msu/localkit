@@ -136,7 +136,7 @@ tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables
       request: {
         method: endpoint.method,
         ...postmanBody(endpoint),
-        url: postmanUrl(endpoint.url),
+        url: postmanUrl(endpoint.url, endpoint.parameters),
       },
     })),
   };
