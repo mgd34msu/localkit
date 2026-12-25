@@ -1,0 +1,115 @@
+// What Text Redactor and PII Scanner find in the same lines: phone numbers beside words and other numbers, bank accounts, and names in any letter case.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { findAccountNumbers, redact } from '../../src/shared/extract.js';
+import { findPersonalData } from '../../src/shared/personal-data.js';
+import { NUMBER_WORDS, PHONE_NAMES } from '../../src/shared/phone-words.js';
+import { processorTime } from './processor-time.mjs';
+
+const marks = { IBAN: '[account]', 'Credit card': '[card]', Phone: '[phone]' };
+const scan = (text) => { let out = '', at = 0; for (const { start, end, type } of findPersonalData(text)) { out += text.slice(at, start) + (marks[type] ?? `[${type}]`); at = end; } return out + text.slice(at); };
+const both = (line, wanted) => { assert.equal(scan(line), wanted, `PII Scanner: ${line}`); assert.equal(redact(line), wanted, `Text Redactor: ${line}`); };
+
+test('a plain row of digits behind a word for the phone is hidden, in 30 languages', () => {
+  const words = ['Phone', 'Ph:', 'Mob.', 'Cell', 'Mobile no.', 'WhatsApp', 'Telefon:', 'Tel.', 'Handy', 'téléphone :', 'portable', 'teléfono', 'móvil', 'celular', 'telemóvel', 'telefone', 'cellulare', 'mobiel', 'telefoon', 'gsm', 'cep', 'tlf.', 'mobilnummer', 'puhelin', 'puh.', 'komórka', 'mobil', 'mobitel', 'telepon', 'điện thoại', 'sími',
+    'тел.', 'телефон', 'моб.', 'мобильный:', 'мобільний', 'τηλ.', 'κινητό', 'טלפון', 'נייד:', 'هاتف', 'رقم الهاتف:', 'جوال', 'تلفن', 'موبایل', '手机', '手机号码：', '手機', '电话', '電話番号：', '携帯', '전화', '휴대폰', 'โทร', 'มือถือ', 'फ़ोन', 'मोबाइल', 'ফোন', 'தொலைபேசி', 'ტელ.', 'հեռ.'];
+  for (const word of words) for (const number of ['9876543210', '89161234567']) both(`Ada, ${word} ${number}`, `Ada, ${word} [phone]`);
+  both('手机：13800138000、13900139000', '手机：[phone]、[phone]');
+  both('9876543210 (手机)', '[phone] (手机)');
+  // Without such a word it may be a count or an ID, also behind words that only contain one.
+  for (const word of ['', 'hotel', 'mobility', 'telling', 'graph', 'intelligence', 'total', 'файл', '文件']) assert.equal(scan(`${word} 9876543210`), `${word} 9876543210`);
+});
+test('such a word is also the heading of a column', () => {
+  for (const heading of ['phone', '手机', 'Телефон', 'celular', 'Mob.', 'هاتف', 'τηλέφωνο']) for (const mark of [';', ',', '\t', '|']) for (const number of ['13800138000', '9876543210', '2123 4567', '12 34 56 78', '555-0147'])
+    both(`name${mark}${heading}\nAda${mark}${number}`, `name${mark}${heading}\nAda${mark}[phone]`);
+  assert.equal(scan('name,phone,bytes\nAda,9876543210,1234567890'), 'name,phone,bytes\nAda,[phone],1234567890');
+  // Postcodes in Brazil
+  assert.equal(scan('CEP: 22041-080'), 'CEP: 22041-080');
+  both('Cep: 5321234567', 'Cep: [phone]');
+});
+test('the patterns of the words are valid and match only whole words where a language has spaces', () => {
+  const word = new RegExp(`^${PHONE_NAMES}$`, 'iu'), number = new RegExp(`^${NUMBER_WORDS}$`, 'iu');
+  for (const name of ['Tel', 'PHONE', 'Téléfon', 'handynummer', 'ТЕЛ', 'الهاتف', '手机']) assert.match(name, word);
+  for (const name of ['', 'ada', 'number', 'port', 'id']) assert.doesNotMatch(name, word);
+  for (const name of ['number', 'Nr', '号码']) assert.match(name, number);
+});
+
+test('every phone number of a list behind one word is hidden', () => {
+  const forms = ['2123 456#', '9123 456#', '4123 456#', '12 34 56 7#', '98 76 54 3#', '555-014#', '312-555-014#', '0171 123456#', '+49 30 123456#', '612 345 67#', '(312) 555-014#', '020 7946 095#'];
+  for (const form of forms) for (const word of ['Tel: ', 'Phone: ', '电话：', 'Call me at ']) for (const gap of [', ', ' / ', '; ', ' & ', ' or ', ' und ', ' – ', '\n', '\n- ', ' (office), ']) {
+    const list = [1, 2, 3].map((digit) => form.replace('#', digit)).join(gap);
+    both(word + list, `${word}[phone]${gap}[phone]${gap}[phone]`);
+  }
+  both('Tel: 0049 30 1234567, 2123 4568', 'Tel: [phone], [phone]');
+  for (const line of ['Reach me on 2123 4567', 'Reach me on 555-0147']) both(line, 'Reach me on [phone]');
+  // What follows a list is no part of it.
+  assert.equal(scan('Phone: 555-0147\n555-0199\n\nPorts: 8080 8443'), 'Phone: [phone]\n[phone]\n\nPorts: 8080 8443');
+  for (const rest of ['\n100 200 300 rows', ', room 12-34 5', ', 0900-1230', ', 100 200 300 kg', ', 192.168.1.20 is the server'.replace('192.168.1.20', '1.5 GB'), ', order 1234567']) assert.equal(scan(`Tel: 555-0147${rest}`), `Tel: [phone]${rest}`);
+  const long = `Tel: ${Array.from({ length: 3000 }, (_, i) => `2${100 + i % 900} ${1000 + i}`).join(', ')}`;
+  assert.doesNotMatch(scan(long), /\d/);
+});
+
+test('phone numbers beside other numbers are hidden whole', () => {
+  const lines = {
+    '44 7700 943363 68049': '[card]', 'Fax 512 345 610 98765 43432': 'Fax [card]', '9123 4552 07700 905129 10115 Berlin': '[card] 10115 Berlin', '5 93718 06436 2024': '5 [phone]',
+    'EUR 25 664-218-530 42': 'EUR 25 [phone]', 'since 2019 6307 8557': 'since [phone]', 'Order 1234 6307 8557': 'Order 1234 [phone]', 'Room 5 9 1234 5678': 'Room 5 [phone]', '2018-050 123 9590': '[phone]',
+  };
+  for (const [line, wanted] of Object.entries(lines)) both(line, wanted);
+  assert.equal(scan('#17 912 320 816 10115 Berlin'), '#17 [phone] 10115 Berlin');
+  assert.equal(scan('0171-8932692 003'), '[phone] 003');
+  // The date of a card, its security number and the number of a row are no part of it.
+  assert.equal(scan('4111 1111 11111111 12/27'), '[card] 12/27');
+  assert.equal(scan('41111 11111 111111 123'), '[card] 123');
+  assert.equal(scan('01 06 12 34 56 78'), '01 [phone]');
+});
+test('two groups of four digits are a phone number as in Hong Kong, but not beside words, addresses and tables that say otherwise', () => {
+  for (const number of ['2123 4567', '6307 8557', '9123 4567', '4123 4567']) both(`Ada ${number}`, 'Ada [phone]');
+  for (const line of ['ports 5616 5520', 'size 6307 8557', '5616 5520 kWh', '2048 4096', '2000 3000', '2019 2724', '6307 1998', '6307 8557 5124', '1410 x 3336 5423', '3336 5423 x 20', '1234 5678', '2024-01-05 10:30:00,612 34567']) assert.equal(scan(line), line);
+  assert.equal(scan('TCP 64.230.96.149 5616 5520 ESTABLISHED'), 'TCP [IP address] 5616 5520 ESTABLISHED');
+  const table = Array.from({ length: 60 }, (_, i) => `${1000 + (i * 1571) % 9000} ${1000 + (i * 2417) % 9000}`).join('\n');
+  assert.equal(scan(table), table);
+});
+
+test('both tools hide the same account numbers', () => {
+  const accounts = ['DE 89 3704 0044 0532 0130 00', 'DE89  3704  0044  0532  0130  00', 'DE12 3456 7890 1234 5678 90', 'DE89370400440532013000', 'de89370400440532013000', 'GB29-NWBK-6016-1331-9268-19',
+    'SN08 SN01 0015 2000 0485 0000 3035', 'SN08SN0100152000048500003035', 'SN 08 SN01 0015 2000 0485 0000 3035', 'DZ58 0002 1000 0111 3000 0005 70', 'MA64 0115 1900 0001 2050 0053 4921', 'MA64  0115  1900  0001  2050  0053  4921'];
+  for (const account of accounts) for (const [before, after] of [['', ''], ['Pay ', ', please'], ['银行账号', '，谢谢'], ['счёт ', ' 0171 1234567'], ['', '\n']]) {
+    const phone = after.includes('0171');
+    both(before + account + after, `${before}[account]${phone ? ' [phone]' : after}`);
+    assert.deepEqual(findAccountNumbers(before + account + after), [{ index: before.length, text: account }]);
+  }
+  both('BE68 5390 0754 7034 0171 1234567', '[account] [phone]');
+  both('Pay GB29 NWBK 6016 1331 9268 19 and SN08SN0100152000048500003035', 'Pay [account] and [account]');
+  // The last groups of a card that begins with the account number
+  both('BE14 4574 1662 4957 3673', '[account]');
+  for (const line of ['We live at 10 Park Road on Monday', 'CI 28 and GA 27 are models', 'SN 08 is a model', 'ABDE89370400440532013000', 'Order GB22 1234']) both(line, line);
+});
+
+test('names are found in the letter case of Turkish, Greek and German', () => {
+  const cases = { Işık: ['IŞIK', 'ışık', 'Işık', 'I\u015fIK', 'IS\u0327IK'], İpek: ['İPEK', 'ipek', 'İpek', 'i\u0307pek', 'I\u0307PEK'], Ali: ['ALİ', 'ALI', 'ali'], 'ALİ': ['Ali', 'ali'], Çağrı: ['ÇAĞRI', 'çağrı'], Yılmaz: ['YILMAZ', 'yılmaz'],
+    Νίκος: ['ΝΙΚΟΣ', 'νίκος', 'Νικος', 'ΝΊΚΟΣ', 'Νι\u0301κος'], ΝΙΚΟΣ: ['Νίκος', 'νίκος'], Μάιος: ['ΜΑΪΟΣ', 'ΜΑΙΟΣ'], Μαΐου: ['ΜΑΪΟΥ', 'ΜΑΙΟΥ'], 'Γεώργιος Παπάς': ['ΓΕΩΡΓΙΟΣ ΠΑΠΑΣ', 'γεώργιος  παπάς'], Ἀθηνᾶ: ['ΑΘΗΝΑ', 'Αθηνά'], Müller: ['MÜLLER', 'mu\u0308ller'], Groß: ['GROSS', 'GROẞ', 'groß'], GROSS: ['Groß', 'gross'] };
+  for (const [name, written] of Object.entries(cases)) for (const text of [...written, name]) {
+    assert.equal(redact(`(${text}), ${text}.`, { names: [name] }), '([redacted]), [redacted].', `${name} as ${text}`);
+    assert.equal(redact(`${text}`.toLocaleUpperCase(/[ıİşğ]/i.test(name) ? 'tr' : /\p{Script=Greek}/u.test(name) ? 'el' : 'de'), { names: [name] }), '[redacted]', `${name} in capitals`);
+  }
+  // The program of the page writes capitals by the same rules.
+  for (const [language, name] of [['tr', 'Dilşah Işıl Yiğit'], ['az', 'İlqar Əliyev'], ['el', 'Ελευθέριος Βενιζέλος'], ['el', 'Αΐντα Ρωμαίου'], ['de', 'Strauß']]) for (const text of [name.toLocaleUpperCase(language), name.toLocaleLowerCase(language)]) assert.equal(redact(text, { names: [name] }), '[redacted]', text);
+  // Still whole words
+  assert.equal(redact('Alinin, Kalİ, ΝΙΚΟΣΑ, Alo, Aki', { names: ['Ali', 'Νίκος'] }), 'Alinin, Kalİ, ΝΙΚΟΣΑ, Alo, Aki');
+});
+
+test('long tables, lists and texts with many names take no longer than before', () => {
+  let state = 7;
+  const random = (count) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % count; };
+  const make = (row, size) => { let text = ''; while (text.length < size) text += row(); return text; };
+  const rows = {
+    'pairs of four digits': () => `${1000 + random(9000)} ${1000 + random(9000)}\n`, 'a list': () => `${2000 + random(7000)} ${1000 + random(9000)}, `,
+    accounts: () => `DE${10 + random(90)} ${1000 + random(9000)} ${1000 + random(9000)} ${1000 + random(9000)} ${1000 + random(9000)} ${10 + random(90)}\n`, letters: () => 'aa11 ',
+  };
+  for (const [name, row] of Object.entries(rows)) {
+    const text = `Tel: ${make(row, 320000)}`, time = (size) => processorTime(() => { findPersonalData(text.slice(0, size)); redact(text.slice(0, size), { names: ['Işık', 'Νίκος'] }); });
+    time(40000);
+    const short = Math.max(20, time(40000)), long = time(320000);
+    assert.ok(long < short * 24, `${name}: ${Math.round(short)} ms and ${Math.round(long)} ms`);
+  }
+});
