@@ -127,30 +127,24 @@ function isSame(saved, value) {
  */
 export function takeFormulas(rows, formulas, up) {
   if (!formulas.length) return { rows, fixed: 0, empty: 0 };
-  const width = extent([1, ...rows.map(row => row.length)])[1], next = rows.map(row => [...row]), beside = new Map();
+  const width = extent([1, ...rows.map(row => row.length)])[1], next = rows.map(row => [...row]);
   let fixed = 0, empty = 0;
-  const drop = ({ r, c, computed }) => { if (computed) { fixed++; if (r >= up) next[r - up][c] = rows[r - up][c]; } else { empty++; if (next[r - up]) next[r - up][c] = ''; } };
-  // The results stand on the left, and the formulas are calculated from them in columns of their own on the right.
+  const drop = ({ r, c, computed }) => { if (computed) { fixed++; if (r >= up) next[r - up][c] = rows[r - up][c]; } else { empty++; if (c < next[r - up]?.length) next[r - up][c] = ''; } };
   const known = formulas.filter(formula => {
     const { r, c, text } = formula, at = r - up, found = at >= 0 && at < rows.length && readFormula(text);
     const moved = found ? moveReferences(text, { rows: (first, last) => last < up ? null : [Math.max(first, up) - up, last - up] }) : '';
     if (!found || !text.includes('#REF!') && moved.includes('#REF!')) { drop(formula); return false; }
-    if (!beside.has(at)) beside.set(at, Array.from({ length: 2 * width }, (_, i) => rows[at][i] ?? ''));
-    beside.get(at)[c + width] = moved;
-    if (!formula.computed) beside.get(at)[c] = '';
+    if (!formula.computed) next[at][c] = '';
     formula.moved = moved;
     return true;
   });
-  const own = createCalculator(rows.map((row, r) => beside.get(r) ?? row), 2 * width);
-  const kept = known.filter(formula => {
-    const at = formula.r - up;
-    if (formula.computed && !isSame(own.value(at, formula.c), own.value(at, formula.c + width))) { drop(formula); return false; }
-    next[at][formula.c] = formula.moved;
-    return true;
-  });
+  // Until here `next` holds the results of the file, from which each formula is calculated.
+  const own = createCalculator(next, width), isRight = ({ r, c, computed, moved }) => !computed || isSame(own.value(r - up, c), own.given(moved, r - up, c));
+  const kept = new Set(known.filter(isRight));
+  for (const formula of known) if (kept.has(formula)) next[formula.r - up][formula.c] = formula.moved; else drop(formula);
   // Excel can be told to calculate formulas that depend on their own result.
-  const all = createCalculator(next.map(row => [...row]), width);
-  for (const formula of kept) if (formula.computed && all.value(formula.r - up, formula.c)?.text === CIRCULAR.text) drop(formula);
+  const all = createCalculator(next, width);
+  [...kept].filter(({ r, c, computed }) => computed && all.value(r - up, c)?.text === CIRCULAR.text).forEach(drop);
   return { rows: next, fixed, empty };
 }
 
@@ -165,8 +159,9 @@ export const removing = removed => {
 };
 // Which rows or columns stay when a clean-up removes the ones that nobody needs: `kept`, in ascending order, and besides
 // them what a formula that stays would lose completely, so that no result turns into #REF!. Of a range one is enough.
+// For columns, `columns` is how many there are, or true when the longest row has them all.
 export function keepUsed(rows, kept, { columns = false } = {}) {
-  const stays = new Set(kept), count = columns ? rows.reduce((most, row) => Math.max(most, row.length), 0) : rows.length, ranges = [];
+  const stays = new Set(kept), count = columns ? rows.reduce((most, row) => Math.max(most, row.length), Number(columns)) : rows.length, ranges = [];
   const read = text => { for (const area of readFormula(String(text ?? ''))?.areas ?? []) {
     const [first, last] = columns ? [area.left, area.right] : [area.top, area.bottom];
     if (first >= count) continue;
@@ -302,6 +297,7 @@ function calculate(operator, a, b) {
 // Calculates the cells of a sheet, each once. `rows` are lists of texts that must not change: after an edit, call
 // edited(newRows, row, column), and make a new calculator after rows or columns have moved.
 //   value(row, column)      what the cell holds or its formula gives, see the top of this file
+//   given(text, row, column)   what a formula would give in that cell
 //   shown(row, column)      the text to show
 //   write(value)            a number or another value as this sheet shows it
 //   exact(row, column)      the text for other programs: numbers with 15 digits, and whole numbers with all digits up to 2^53
@@ -334,7 +330,13 @@ export function createCalculator(rows, width, marks = '') {
     for (const r of dates) values[r] = cellValue(textAt(r, c), undefined, dayFirst);
     return { values, formulas, dayFirst };
   }
-  const cells = c => columns[c] ??= readCells(c);
+  // In a sheet with one cell far to the right, thousands of columns are blank. They share one list.
+  let used = null, blank = null;
+  const isBlank = c => {
+    if (!used) { used = new Set(); for (const row of rows) for (let i = 0; i < row.length; i++) if (row[i] !== '') used.add(i); }
+    return !used.has(c);
+  };
+  const cells = c => columns[c] ??= isBlank(c) ? blank ??= readCells(c) : readCells(c);
   const valueAt = (r, c) => {
     if (r < 0 || r >= rows.length || c < 0 || c >= width) return null;
     const value = cells(c).values[r];
@@ -439,7 +441,8 @@ export function createCalculator(rows, width, marks = '') {
       if (!value?.whole) { take(value, true); continue; }
       const { left, right, top, bottom } = value.area;
       for (let c = left; c <= right && c < width; c++) {
-        const { values: list, formulas } = cells(c), end = Math.min(bottom, rows.length - 1);
+        const own = cells(c), { values: list, formulas } = own, end = Math.min(bottom, rows.length - 1);
+        if (own === blank) continue;
         if (formulas.length) for (let r = top; r <= end; r++) take(valueAt(r, c), false);
         else for (let r = top; r <= end; r++) take(list[r], false);
       }
@@ -456,6 +459,7 @@ export function createCalculator(rows, width, marks = '') {
   const isFormula = (r, c) => readFormula(textAt(r, c)) !== null, written = value => typeof value === 'number' ? withMarks(showValue(value), marks) : showValue(value);
   return {
     value: valueAt,
+    given: (text, r, c) => run(readFormula(text), r, c),
     write: written,
     isFormula,
     shown: (r, c) => isFormula(r, c) ? written(valueAt(r, c)) : textAt(r, c),
@@ -471,6 +475,7 @@ export function createCalculator(rows, width, marks = '') {
       rows = newRows;
       results = [];
       counted = new Set();
+      if (used && isBlank(c)) { delete columns[c]; used.add(c); return; }
       const text = textAt(r, c), own = columns[c];
       if (!own) return;
       // Such a cell can change how the others are read.

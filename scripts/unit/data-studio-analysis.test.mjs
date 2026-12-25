@@ -77,7 +77,7 @@ test('LK-370 rows, separators and quotes of the sheet reach DuckDB as they are',
   await same(['a'], [['x|y'], ['"quoted"'], ['one\ntwo\r\nthree'], ["it's"], ['\\'], ['null'], ['a\tb'], ['"']]);
   await same(['n', 't'], [...Array.from({ length: 25000 }, (_, i) => [String(i), 'r' + i]), ['7', 'late "quote", and comma']]);
   const { results, columns } = await sql(['', 'a b', 'A B', 'select'], [['1', '2', '3', '4']], 'SELECT col1, "a b", "A B_2", "select" FROM data');
-  assert.deepEqual([results[0], columns.map(({ name }) => nameInQuery(name))], [[['1', '2', '3', '4']], ['col1', '"a b"', '"A B_2"', 'select']]);
+  assert.deepEqual([results[0], columns.map(({ name }) => nameInQuery(name))], [[['1', '2', '3', '4']], ['col1', '"a b"', '"A B_2"', '"select"']]);
 });
 test('SQL over a sheet asks for no other files and explains what is missing', async () => {
   const { results } = await sql(['a'], [['1']], "SELECT * FROM read_csv('https://example.com/a.csv')", 'SELECT nothing FROM data', 'SELECT current_date = today()');

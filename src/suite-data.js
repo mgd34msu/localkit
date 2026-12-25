@@ -9,7 +9,7 @@ import { decimalMarks, decimalNote, extent, meanNumbers, sumNumbers, withMarks }
 import { markdownTable } from './shared/render.js';
 import { nameInQuery, otherNumbers, previewText, resultTexts, sheetColumns, textHint } from './shared/sheet-sql.js';
 import { excelFormula, readTableText, readWorkbook, workbookKind, writeWorkbook } from './shared/sheets.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, onEnter, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, undoKeys } from './shared/studio.js';
 import { jsonCells, recordsText } from './shared/table-files.js';
 import { sortedIndexes } from './shared/tables.js';
 import { fileName } from './shared/words.js';
@@ -210,8 +210,10 @@ export function mountDataStudio(host) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
-  const links = fileLinks();
+  // The Open & export dialog is mostly closed, so the menu bar shows the link as well.
+  const links = fileLinks(), offer = fileOffer(links, $('[data-export-links]'), $('[data-export-result]'));
   // The sheets, their headers and their rows are replaced and never changed in place, so that Undo can keep them as they were.
+  // A row can end before the last column. The cells that it lacks are empty, and a sheet with one cell far to the right stays small.
   // A sheet from a file with decimal commas has `marks`, see decimalMarks().
   let sheets = [{ name: 'Sheet1', headers: ['Column A'], rows: [['']] }];
   let activeSheet = 0;
@@ -277,7 +279,7 @@ export function mountDataStudio(host) {
       renderGrid();
       showCell(to.r, to.c);
     },
-    onChange: ({ canUndo, canRedo }) => { $('[data-undo-btn]').disabled = !canUndo; $('[data-redo-btn]').disabled = !canRedo; },
+    onChange: ({ canUndo, canRedo }) => { offer.clear(); $('[data-undo-btn]').disabled = !canUndo; $('[data-redo-btn]').disabled = !canRedo; },
   });
   const resetHistory = () => { change = {}; history.reset(); position = history.index; };
   // Makes the change that was just made one step. With `still`, every row and column has stayed in its place.
@@ -313,14 +315,21 @@ export function mountDataStudio(host) {
   // The cells as texts for other programs, or as they are `shown` here.
   const computedRows = (sheet = openTable(), { shown = false } = {}) => {
     const own = calculatorOf(sheet), read = shown ? own.shown : own.exact;
-    return sheet.rows.map((_, r) => sheet.headers.map((__, c) => read(r, c)));
+    return sheet.rows.map((row, r) => row.map((_, c) => read(r, c)));
   };
+  // The columns with a cell that is not empty.
+  const usedColumns = () => {
+    const used = new Set();
+    for (const row of rows) for (let c = 0; c < row.length; c++) if (row[c] !== '') used.add(c);
+    return used;
+  };
+  const filledUp = list => list.map(row => row.length < headers.length ? headers.map((_, c) => row[c] ?? '') : row);
   // Rows for an .xlsx file: formulas that give the same in Excel stay formulas, with their result. The others become their
   // result, and a formula that needs itself is written as it was typed.
   const workbookRows = sheet => {
     const own = calculatorOf(sheet);
-    return sheet.rows.map((row, r) => sheet.headers.map((_, c) => {
-      const text = String(row[c] ?? '');
+    return sheet.rows.map((row, r) => row.map((cell, c) => {
+      const text = String(cell ?? '');
       if (!own.isFormula(r, c)) return text;
       const value = own.value(r, c), result = typeof value === 'number' ? value : value.kind === 'time' && value.number < 0 ? value.number : value.iso && isInDigits(value.text) ? value.iso : showValue(value);
       if (result === '#CYCLE!') return text;
@@ -328,18 +337,25 @@ export function mountDataStudio(host) {
       return formula ? { formula, result } : result;
     }));
   };
-  const toCsv = (hdrs, data, delim = ',') => writeDelimited([hdrs, ...data], delim);
-  let listedHeaders = [];
-  const refreshSelects = () => {
-    if (listedHeaders === headers) return;
+  const toCsv = (hdrs, data, delim = ',') => writeDelimited([hdrs, ...data], delim, hdrs.length);
+  // A table with more columns than this has only those in view on the page, and the lists of its columns are made when their
+  // tool is used.
+  const MANY = 200;
+  const LISTS = { sort: ['sort-col'], filter: ['filter-col'], pivot: ['pivot-group', 'pivot-value'], chart: ['chart-cat', 'chart-val'] };
+  const listed = {}; // the headers in each list
+  let dataTool = 'select';
+  const refreshSelects = (tools = headers.length > MANY ? [dataTool] : Object.keys(LISTS)) => {
+    const names = tools.flatMap(tool => LISTS[tool] ?? []).filter(name => listed[name] !== headers);
+    if (!names.length) return;
     const opts = headers.map((h, i) => `<option value="${i}">${colLetter(i)} · ${esc(h)}</option>`).join('');
-    for (const name of ['sort-col', 'pivot-group', 'pivot-value', 'chart-cat', 'chart-val', 'filter-col']) {
-      const select = $(`[data-${name}]`), chosen = select.value;
+    for (const name of names) {
+      const select = $(`[data-${name}]`), chosen = select.value, before = listed[name] ?? [];
       select.innerHTML = (name === 'filter-col' ? '<option value="-1">Any column</option>' : '') + opts;
-      if (listedHeaders[chosen] !== undefined && listedHeaders[chosen] === headers[chosen]) select.value = chosen;
+      if (before[chosen] !== undefined && before[chosen] === headers[chosen]) select.value = chosen;
+      listed[name] = headers;
     }
-    listedHeaders = headers;
   };
+  const chosenColumn = name => { refreshSelects(Object.keys(LISTS).filter(tool => LISTS[tool].includes(name))); return Number($(`[data-${name}]`).value || 0); };
   let counted = {}; // the statistics shown last
   const columnStats = c => {
     if (counted.rows === rows && counted.c === c) return counted;
@@ -403,6 +419,7 @@ export function mountDataStudio(host) {
   const closePivot = () => { pivotData = null; $('[data-pivot-result]').hidden = true; };
   // Shows a sheet from its first cell on.
   const openSheet = i => {
+    offer.clear(); // most files hold only the open sheet
     closePivot();
     forgetChart();
     activeSheet = i;
@@ -413,6 +430,7 @@ export function mountDataStudio(host) {
     renderSheetTabs();
     renderGrid();
     scroller.scrollLeft = 0;
+    drawColumns();
     showCell(0, 0);
   };
   const switchSheet = i => {
@@ -433,11 +451,14 @@ export function mountDataStudio(host) {
   };
 
   // ---- The grid. Only the rows in view are on the page, and a few above and below them. Empty rows as high as all the
-  // others keep the scroll bar right. The row with the focus stays on the page, so that nothing typed is lost.
+  // others keep the scroll bar right. The row with the focus stays on the page, so that nothing typed is lost. In a table
+  // with many columns the same holds for them: `slots` are the columns that every row on the page shows, as { c }, and the
+  // empty cells in the place of the others, as { gap } with their width.
   const scroller = $('[data-grid-scroll]'), gridHead = $('[data-grid-head]'), gridBody = $('[data-grid-body]'), bar = $('[data-formula-bar]');
   const AHEAD = 10;
   const drawn = new Map(); // row -> its <tr>
   let rowHeight = 33, blankRow = null, shownHead = null, drawing = false;
+  let slots = [], places = new Map(), headSlots = null, columnsShown = 0, columnWidth = 124; // places: column -> its place among the slots
   const rowCount = () => viewRows ? viewRows.length : rows.length;
   // The place of a row in the view, or -1 when the filter hides it.
   const positionOf = r => {
@@ -446,11 +467,11 @@ export function mountDataStudio(host) {
     while (low < high) { const middle = (low + high) >> 1; if (viewRows[middle] < r) low = middle + 1; else high = middle; }
     return viewRows[low] === r ? low : -1;
   };
-  const inputAt = (r, c) => drawn.get(r)?.cells[c + 1]?.firstElementChild;
+  const inputAt = (r, c) => places.has(c) ? drawn.get(r)?.cells[places.get(c) + 1]?.firstElementChild : undefined;
   // Whether a text fits into a cell of a column. measureCells() finds out how much room there is, in pixels.
   const ruler = document.createElement('canvas').getContext('2d');
-  let rooms = [], digitsWide = 0;
-  const fits = (text, c) => text.length < 8 || text.length < 1000 && ruler.measureText(text).width <= (rooms[c] ?? Infinity);
+  let rooms = [], room = Infinity, digitsWide = 0; // room: for columns without their own, which are as wide as each other
+  const fits = (text, c) => text.length < 8 || text.length < 1000 && ruler.measureText(text).width <= (rooms[c] ?? room);
   const filled = new WeakMap(); // field -> the text that was put into it
   const isTyped = input => filled.has(input) && input.value !== filled.get(input);
   // Fills the field of a cell. A number that has no room there is shown with fewer digits, but not while it is edited.
@@ -464,16 +485,16 @@ export function mountDataStudio(host) {
     input.readOnly = several;
     input.title = several ? 'Several lines: edit this cell in the formula bar' : formula && ERROR_NOTES[text] ? `${text}: ${ERROR_NOTES[text]}` : whole ? '' : text;
   };
+  const fillField = (input, r, c) => {
+    input.dataset.cellR = r;
+    input.dataset.cellC = c;
+    fillCell(input, r, c);
+    input.setAttribute('aria-label', `Cell ${colLetter(c)}${r + 1}`);
+    input.classList.toggle('is-selected', r === sel.r && c === sel.c);
+  };
   const fillRow = (line, r) => {
     line.cells[0].textContent = r + 1;
-    for (let c = 0; c < headers.length; c++) {
-      const input = line.cells[c + 1].firstElementChild;
-      input.dataset.cellR = r;
-      input.dataset.cellC = c;
-      fillCell(input, r, c);
-      input.setAttribute('aria-label', `Cell ${colLetter(c)}${r + 1}`);
-      input.classList.toggle('is-selected', r === sel.r && c === sel.c);
-    }
+    slots.forEach(({ c }, i) => { if (c !== undefined) fillField(line.cells[i + 1].firstElementChild, r, c); });
   };
   const refreshCells = () => { for (const [r, line] of drawn) if (r < rows.length) fillRow(line, r); };
   // Browsers draw nothing below 17 to 33 million pixels, which is less than a million rows. In a longer table the scroll bar
@@ -488,9 +509,68 @@ export function mountDataStudio(host) {
     const line = document.createElement('tr'), cell = line.insertCell();
     line.className = 'grid-gap';
     line.setAttribute('aria-hidden', 'true');
-    cell.colSpan = headers.length + 1;
+    cell.colSpan = slots.length + 1;
     cell.style.height = height + 'px';
     return line;
+  };
+  // Makes `wanted` the children of a node. Those that stay are not moved, because that would take the focus away.
+  const arrange = (parent, wanted) => {
+    const kept = new Set(wanted);
+    drawing = true; // the browser reports a change when a cell with the focus goes away
+    for (const child of [...parent.children]) if (!kept.has(child)) child.remove();
+    drawing = false;
+    let at = parent.firstChild;
+    for (const child of wanted) if (child === at) at = at.nextSibling; else parent.insertBefore(child, at);
+  };
+  const markup = html => { const line = document.createElement('tr'); line.innerHTML = html; return line.firstChild; };
+  const isWide = () => headers.length > MANY;
+  const wide = c => isWide() ? ` aria-colindex="${c + 2}"` : '';
+  // The line between two columns takes one pixel.
+  const gapCell = ({ gap }, tag) => `<${tag} class="grid-side" aria-hidden="true"><div style="width:${gap - 1}px"></div></${tag}>`;
+  const cellMarkup = slot => slot.gap ? gapCell(slot, 'td') : `<td${wide(slot.c)}><input></td>`;
+  const headMarkup = slot => {
+    if (slot.gap) return gapCell(slot, 'th');
+    const { c } = slot, h = headers[c], attributes = `data-header="${c}" aria-label="Header ${colLetter(c)}"`, several = /[\r\n]/.test(h);
+    return `<th${wide(c)}>${several ? `<textarea rows="1" ${attributes}>\n${esc(h)}</textarea>` : `<input value="${esc(h)}" ${attributes}>`}<button type="button" class="header-sort" data-sort-head="${c}" title="Sort by ${colLetter(c)}" aria-label="Sort by column ${colLetter(c)}"></button></th>`;
+  };
+  // The columns in view, a few beside them, the one with the focus and `also`.
+  const wantedSlots = also => {
+    if (!isWide()) return headers.map((_, c) => ({ c }));
+    const field = document.activeElement, held = gridBody.contains(field) ? field.dataset.cellC : gridHead.contains(field) ? field.dataset.header ?? field.dataset.sortHead : undefined;
+    const step = 4, from = scroller.scrollLeft / columnWidth, to = from + (scroller.clientWidth || innerWidth) / columnWidth;
+    const first = clampN(Math.floor(from / step - 1) * step, 0, headers.length - 1), last = clampN(Math.ceil(to / step + 1) * step, first + 1, headers.length);
+    const wanted = new Set([held, also].filter(c => c !== undefined && headers[c] !== undefined).map(Number));
+    for (let c = first; c < last; c++) wanted.add(c);
+    const list = [];
+    let end = 0;
+    for (const c of [...wanted].sort((a, b) => a - b)) {
+      if (c > end) list.push({ gap: (c - end) * columnWidth });
+      list.push({ c });
+      end = c + 1;
+    }
+    if (end < headers.length) list.push({ gap: (headers.length - end) * columnWidth });
+    return list;
+  };
+  // Brings the columns in view onto the page. Fields that stay keep what is typed in them.
+  const drawColumns = also => {
+    const next = wantedSlots(also);
+    if (blankRow && next.length === slots.length && next.every(({ c, gap }, i) => c === slots[i].c && gap === slots[i].gap)) return;
+    slots = next;
+    places = new Map(slots.flatMap(({ c }, i) => c === undefined ? [] : [[c, i]]));
+    blankRow = document.createElement('tr');
+    blankRow.innerHTML = '<th></th>' + slots.map(cellMarkup).join('');
+    for (const [r, line] of drawn) {
+      const old = new Map([...line.cells].map(cell => [cell.firstElementChild?.dataset.cellC, cell])), added = [];
+      arrange(line, [line.cells[0], ...slots.map(slot => {
+        const there = slot.gap ? null : old.get(String(slot.c));
+        if (there) return there;
+        const cell = markup(cellMarkup(slot));
+        if (!slot.gap && r < rows.length) added.push([cell.firstElementChild, slot.c]);
+        return cell;
+      })]);
+      for (const [input, c] of added) fillField(input, r, c);
+    }
+    renderHead();
   };
   const drawRows = () => {
     const count = rowCount(), height = Math.max(scroller.clientHeight, innerHeight * .6), top = scrolledTo(), shift = top - scroller.scrollTop;
@@ -511,26 +591,35 @@ export function mountDataStudio(host) {
       end += rowHeight;
     }
     leaveGap(Math.min(count * rowHeight, TALLEST));
+    arrange(gridBody, lines);
     const kept = new Set(lines);
-    drawing = true; // the browser reports a change when a cell with the focus goes away
-    for (const line of [...gridBody.children]) if (!kept.has(line)) line.remove();
-    drawing = false;
     for (const [r, line] of drawn) if (!kept.has(line)) drawn.delete(r);
-    // Rows that stay are not moved, because that would take the focus away.
-    let at = gridBody.firstChild;
-    for (const line of lines) if (line === at) at = at.nextSibling; else gridBody.insertBefore(line, at);
   };
   const measureCells = () => {
     const fields = [...gridBody.querySelector('tr:not(.grid-gap)')?.querySelectorAll('input') ?? []], [input] = fields;
     if (!input?.clientWidth || isTyped(document.activeElement)) return;
-    const { fontStyle, fontWeight, fontSize, fontFamily, paddingLeft, paddingRight } = getComputedStyle(input), before = [rooms, digitsWide].join();
+    const { fontStyle, fontWeight, fontSize, fontFamily, paddingLeft, paddingRight } = getComputedStyle(input), before = [rooms, room, digitsWide].join();
     ruler.font = `${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`;
     digitsWide = ruler.measureText('-0123456789.e').width;
     const padding = parseFloat(paddingLeft) + parseFloat(paddingRight) + .5;
-    rooms = fields.map(field => field.clientWidth - padding);
-    if ([rooms, digitsWide].join() !== before) refreshCells();
+    if (isWide()) [rooms, room] = [[], input.clientWidth - padding];
+    else [rooms, room] = [fields.map(field => field.clientWidth - padding), Infinity];
+    if ([rooms, room, digitsWide].join() !== before) refreshCells();
+  };
+  const measureColumns = () => {
+    const at = slots.findIndex(({ c }, i) => c !== undefined && slots[i + 1]?.c !== undefined), cells = gridHead.rows[0]?.cells;
+    if (!isWide() || at < 0 || !scroller.offsetHeight) return;
+    const [left, right] = [cells[at + 1], cells[at + 2]].map(cell => cell.getBoundingClientRect().left);
+    const width = (right - left) * scroller.offsetHeight / scroller.getBoundingClientRect().height;
+    if (!width || Math.abs(width - columnWidth) < .05) return;
+    const from = scroller.scrollLeft / columnWidth;
+    columnWidth = width;
+    drawColumns();
+    scroller.scrollLeft = from * columnWidth;
+    drawColumns();
   };
   const measureRows = () => {
+    measureColumns();
     measureCells();
     const line = [...gridBody.children].find(node => node.nextSibling && !node.matches('.grid-gap') && !node.nextSibling.matches('.grid-gap'));
     if (!line || !scroller.offsetHeight) return;
@@ -545,17 +634,17 @@ export function mountDataStudio(host) {
     drawRows();
   };
   const renderHead = () => {
-    if (shownHead !== headers) {
-      shownHead = headers;
-      drawing = true; // as in drawRows()
-      gridHead.innerHTML = '<tr aria-rowindex="1"><th></th>' + headers.map((h, c) => {
-        const attributes = `data-header="${c}" aria-label="Header ${colLetter(c)}"`, several = /[\r\n]/.test(h);
-        return `<th>${several ? `<textarea rows="1" ${attributes}>\n${esc(h)}</textarea>` : `<input value="${esc(h)}" ${attributes}>`}<button type="button" class="header-sort" data-sort-head="${c}" title="Sort by ${colLetter(c)}" aria-label="Sort by column ${colLetter(c)}"></button></th>`;
-      }).join('') + '</tr>';
+    if (shownHead !== headers || !gridHead.rows.length) {
+      drawing = true; // as in arrange()
+      gridHead.innerHTML = '<tr aria-rowindex="1"><th></th>' + slots.map(headMarkup).join('') + '</tr>';
       drawing = false;
+    } else if (headSlots !== slots) {
+      const [line] = gridHead.rows, old = new Map([...line.cells].map(cell => [cell.firstElementChild?.dataset.header, cell]));
+      arrange(line, [line.cells[0], ...slots.map(slot => slot.gap ? markup(headMarkup(slot)) : old.get(String(slot.c)) ?? markup(headMarkup(slot)))]);
     }
-    gridHead.querySelectorAll('[data-sort-head]').forEach((button, c) => {
-      const dir = sortState?.c === c ? sortState.dir : 0;
+    [shownHead, headSlots] = [headers, slots];
+    gridHead.querySelectorAll('[data-sort-head]').forEach(button => {
+      const dir = sortState?.c === Number(button.dataset.sortHead) ? sortState.dir : 0;
       button.textContent = '⇅' + (dir > 0 ? ' ↑' : dir < 0 ? ' ↓' : '');
       button.parentElement.classList.toggle('is-sorted', dir !== 0);
     });
@@ -563,14 +652,12 @@ export function mountDataStudio(host) {
   const renderGrid = () => {
     syncSheet();
     refreshSelects();
+    if (columnsShown !== headers.length) { columnsShown = headers.length; drawn.clear(); }
+    drawColumns();
     renderHead();
-    if (blankRow?.cells.length !== headers.length + 1) {
-      const body = document.createElement('tbody');
-      body.innerHTML = '<tr><th></th>' + '<td><input></td>'.repeat(headers.length) + '</tr>';
-      blankRow = body.firstChild;
-      drawn.clear();
-    }
-    gridHead.parentElement.setAttribute('aria-rowcount', rowCount() + 1);
+    const table = gridHead.parentElement;
+    table.setAttribute('aria-rowcount', rowCount() + 1);
+    if (isWide()) table.setAttribute('aria-colcount', headers.length + 1); else table.removeAttribute('aria-colcount');
     refreshCells();
     drawRows();
     measureRows();
@@ -578,8 +665,9 @@ export function mountDataStudio(host) {
     showSqlColumns();
     autosave.schedule();
   };
-  scroller.addEventListener('scroll', drawRows, { passive: true });
-  const onResize = () => { measureCells(); drawRows(); };
+  const drawView = () => { drawColumns(); drawRows(); };
+  scroller.addEventListener('scroll', drawView, { passive: true });
+  const onResize = () => { measureCells(); drawView(); };
   addEventListener('resize', onResize);
   document.fonts.addEventListener('loadingdone', measureCells);
 
@@ -616,6 +704,11 @@ export function mountDataStudio(host) {
   const showCell = (r, c) => { selectCell(r, c); revealRow(sel.r); };
   const focusCell = (r, c) => {
     revealRow(r);
+    if (!places.has(c)) {
+      const left = c * columnWidth, all = left + columnWidth + gridHead.rows[0].cells[0].offsetWidth;
+      scroller.scrollLeft = left < scroller.scrollLeft ? left : all - scroller.clientWidth;
+      drawColumns(c);
+    }
     const input = inputAt(r, c);
     if (input) { input.focus(); input.select(); }
   };
@@ -625,7 +718,7 @@ export function mountDataStudio(host) {
   const storeCell = (r, c, text) => {
     const own = calc(), at = { ...place(), r, c }, name = colLetter(c) + (r + 1);
     calculators.delete(rows);
-    rows = rows.with(r, Array.from(headers, (_, i) => i === c ? text : rows[r][i] ?? ''));
+    rows = rows.with(r, Array.from({ length: Math.max(rows[r].length, c + 1) }, (_, i) => i === c ? text : rows[r][i] ?? ''));
     own.edited(rows, r, c);
     calculators.set(rows, own);
     commit('Edit ' + name, at, { still: true, after: at });
@@ -673,21 +766,22 @@ export function mountDataStudio(host) {
   // After code has stored and filled the field with the focus: from here Ctrl+Z belongs to the history again, not to the
   // browser, which can undo only what was typed since. An input event without a type says so, see watchTyping().
   const typingStored = () => document.activeElement.dispatchEvent(new Event('input', { bubbles: true }));
-  // Goes on in the formula bar: with everything selected, as a cell is after an arrow key, or at the end of the text.
+  // Goes on in the formula bar: with everything selected, as a cell is after an arrow key, or at the same place in the text.
   const allSelected = input => input.selectionStart === 0 && input.selectionEnd === input.value.length;
   // The cell in which the arrow keys move inside the text, after F2 or a double-click. Its text is there from the first to
   // the last letter, so formulas and cells with several lines go to the formula bar.
   let editing = null;
   const editInCell = input => {
     const [r, c] = cellOf(input);
-    if (input.readOnly || calc().isFormula(r, c) && !isTyped(input)) { input.setSelectionRange(0, 0); editInBar(input); return; }
+    if (input.readOnly || calc().isFormula(r, c) && !isTyped(input)) { input.setSelectionRange(input.value.length, input.value.length); editInBar(input); return; }
     editing = input;
     say(`Editing ${colLetter(c)}${r + 1}. The arrow keys move inside the text. Enter ends it, and Escape takes back what was typed.`);
   };
   const editInBar = input => {
-    const all = allSelected(input);
+    const all = allSelected(input), text = calc().shown(...cellOf(input)), isText = bar.value === text.replace(LINE_BREAK, '\n');
+    const [from, to] = [input.selectionStart, input.selectionEnd].map(at => isText ? takeOut(text, 0, at)[0].replace(LINE_BREAK, '\n').length : bar.value.length);
     bar.focus();
-    if (all) bar.select(); else bar.setSelectionRange(bar.value.length, bar.value.length);
+    if (all) bar.select(); else bar.setSelectionRange(from, to);
   };
   gridHead.addEventListener('change', event => { if (!drawing) storeHeader(event.target); });
   gridHead.addEventListener('click', event => {
@@ -750,8 +844,8 @@ export function mountDataStudio(host) {
   const pasteBlock = (r, c, block) => edit('Paste', () => {
     const width = extent([1, ...block.map(line => line.length)])[1], names = [...headers];
     while (names.length < c + width) names.push('Column ' + colLetter(names.length));
-    const filled = (row, line) => names.map((_, k) => k >= c && k < c + width ? line[k - c] ?? '' : row[k] ?? '');
-    const cells = r < 0 ? block.slice(1) : block, start = r < 0 ? 0 : positionOf(r), next = names.length > headers.length ? rows.map(row => names.map((_, k) => row[k] ?? '')) : [...rows];
+    const filled = (row, line) => Array.from({ length: Math.max(row.length, c + width) }, (_, k) => k >= c && k < c + width ? line[k - c] ?? '' : row[k] ?? '');
+    const cells = r < 0 ? block.slice(1) : block, start = r < 0 ? 0 : positionOf(r), next = [...rows];
     const added = []; // rows that the filter shows
     cells.forEach((line, i) => {
       const to = (viewRows ? viewRows[start + i] : start + i) ?? next.length;
@@ -779,7 +873,12 @@ export function mountDataStudio(host) {
     const text = input.readOnly ? calc().shown(r, c) : input.value, { selectionStart: from, selectionEnd: to } = input;
     storeTyping(); // a step of its own
     if (block && !isOne) { pasteBlock(r, c, block); focusCell(r, c); }
-    else storeCell(r, c, takeOut(text, 0, from)[0] + pasted + takeOut(text, to, Infinity)[0]);
+    else {
+      const start = takeOut(text, 0, from)[0] + pasted;
+      storeCell(r, c, start + takeOut(text, to, Infinity)[0]);
+      const at = start.replace(LINE_BREAK, input.readOnly ? ' ↵ ' : '\n').length;
+      input.setSelectionRange(at, at);
+    }
     typingStored();
   });
   gridHead.addEventListener('paste', event => {
@@ -787,11 +886,14 @@ export function mountDataStudio(host) {
     if (!block) return;
     const field = event.target, c = Number(field.dataset.header), { value, selectionStart, selectionEnd } = field;
     // One cell goes into the text of the header, and more of them take the place of the header and of the cells below.
-    const cells = block.length > 1 || block[0].length > 1 ? block : [[value.slice(0, selectionStart) + block[0][0] + value.slice(selectionEnd)]];
+    const isOne = block.length === 1 && block[0].length === 1, start = value.slice(0, selectionStart) + block[0][0];
+    const cells = isOne ? [[start + value.slice(selectionEnd)]] : block;
     event.preventDefault();
     storeTyping();
     pasteBlock(-1, c, cells);
-    gridHead.querySelector(`[data-header="${c}"]`).focus();
+    const shown = gridHead.querySelector(`[data-header="${c}"]`), at = start.replace(LINE_BREAK, '\n').length;
+    shown.focus();
+    if (isOne) shown.setSelectionRange(at, at);
     typingStored();
   });
   for (const type of ['input', 'focus', 'blur']) bar.addEventListener(type, fitBar);
@@ -836,9 +938,9 @@ export function mountDataStudio(host) {
     if (viewRows?.length) sel.r = viewRows[clampN(selected, 0, viewRows.length - 1)];
   };
   const keepColumns = kept => {
-    const removed = headers.map((_, c) => c).filter(c => !kept.includes(c));
+    const stays = new Set(kept), removed = headers.map((_, c) => c).filter(c => !stays.has(c));
     headers = kept.map(c => headers[c]);
-    rows = rows.map(row => kept.map(c => row[c])).map(follow({ columns: removing(removed) }));
+    rows = rows.map(row => row.filter((_, c) => stays.has(c))).map(follow({ columns: removing(removed) }));
     sortState = kept.includes(sortState?.c) ? { ...sortState, c: kept.indexOf(sortState.c) } : null;
   };
   const sortByCol = (c, dir) => edit('Sort', () => {
@@ -847,18 +949,18 @@ export function mountDataStudio(host) {
     sortState = { c, dir };
     return `Sorted ${dir > 0 ? 'A to Z' : 'Z to A'} by ${headers[c]}.`;
   });
-  const sortBy = dir => sortByCol(Number($('[data-sort-col]').value || 0), dir);
+  const sortBy = dir => sortByCol(chosenColumn('sort-col'), dir);
   $('[data-sort-asc]').addEventListener('click', () => sortBy(1));
   $('[data-sort-desc]').addEventListener('click', () => sortBy(-1));
   $('[data-add-row]').addEventListener('click', () => edit('Add row', () => {
-    rows = [...rows, Array(headers.length).fill('')];
+    rows = [...rows, ['']];
     sel = { r: rows.length - 1, c: sel.c };
     if (viewRows) viewRows = [...viewRows, sel.r];
     return 'Row added.';
   }));
   $('[data-add-col]').addEventListener('click', () => edit('Add column', () => {
     headers = [...headers, 'Column ' + colLetter(headers.length)];
-    rows = rows.map(row => [...row, '']);
+    rows = [...rows]; // for a calculator of its own
     return 'Column added.';
   }, { still: true }));
   const selectionHidden = () => {
@@ -886,9 +988,9 @@ export function mountDataStudio(host) {
   });
   $('[data-filter]').addEventListener('click', () => {
     const typed = $('[data-filter-text]').value.trim(), needle = typed.toLowerCase();
-    const col = Number($('[data-filter-col]').value), own = calc();
+    const col = chosenColumn('filter-col'), own = calc();
     const matches = (r, c) => own.shown(r, c).toLowerCase().includes(needle);
-    viewRows = needle ? rows.map((_, r) => r).filter(r => col >= 0 ? matches(r, col) : headers.some((_, c) => matches(r, c))) : null;
+    viewRows = needle ? rows.map((_, r) => r).filter(r => col >= 0 ? matches(r, col) : rows[r].some((_, c) => matches(r, c))) : null;
     renderGrid();
     showCell(positionOf(sel.r) < 0 ? viewRows[0] ?? sel.r : sel.r, sel.c);
     say(!needle ? 'Showing all rows.' : rowCount() === 1 ? `1 row matches "${typed}".` : `${rowCount()} rows match "${typed}".`);
@@ -914,7 +1016,7 @@ export function mountDataStudio(host) {
   $('[data-dedupe]').addEventListener('click', () => edit('Remove duplicates', () => {
     const before = rows.length, seen = new Set(), own = calc();
     const wanted = rows.map((_, r) => r).filter(r => {
-      const key = JSON.stringify(headers.map((_, c) => own.shown(r, c)));
+      const cells = rows[r].map((_, c) => own.shown(r, c)), key = JSON.stringify(cells.slice(0, cells.findLastIndex(Boolean) + 1));
       return !seen.has(key) && Boolean(seen.add(key));
     });
     const order = wanted.length < before ? keepUsed(rows, wanted) : wanted, stay = order.length - wanted.length;
@@ -928,8 +1030,8 @@ export function mountDataStudio(host) {
     const wanted = rows.map((_, r) => r).filter(r => rows[r].some(v => v !== '')), stay = [];
     if (!wanted.length) [headers, rows, viewRows, sortState] = [['Column A'], [['']], null, null];
     else {
-      const wantedColumns = headers.map((_, c) => c).filter(c => rows.some(row => row[c] !== ''));
-      const columns = wantedColumns.length < headers.length ? keepUsed(rows, wantedColumns, { columns: true }) : wantedColumns, order = wanted.length < rows.length ? keepUsed(rows, wanted) : wanted;
+      const used = usedColumns(), wantedColumns = headers.map((_, c) => c).filter(c => used.has(c));
+      const columns = wantedColumns.length < headers.length ? keepUsed(rows, wantedColumns, { columns: headers.length }) : wantedColumns, order = wanted.length < rows.length ? keepUsed(rows, wanted) : wanted;
       if (order.length > wanted.length) stay.push(countOf(order.length - wanted.length, 'empty row'));
       if (columns.length > wantedColumns.length) stay.push(countOf(columns.length - wantedColumns.length, 'empty column'));
       if (order.length < rows.length) moveRows(order);
@@ -939,7 +1041,7 @@ export function mountDataStudio(host) {
     return 'Trimmed cells and dropped empty rows and columns.' + (stay.length ? ` ${stay.join(' and ')} ${one ? 'stays' : 'stay'}, because formulas use ${one ? 'it' : 'them'}.` : '');
   }));
   const buildPivotData = () => {
-    const g = Number($('[data-pivot-group]').value || 0), v = Number($('[data-pivot-value]').value || 0), agg = $('[data-pivot-agg]').value;
+    const g = chosenColumn('pivot-group'), v = chosenColumn('pivot-value'), agg = $('[data-pivot-agg]').value;
     const groups = new Map(), own = calc(), names = own.column(g), values = own.column(v);
     const isFilled = r => own.shown(r, v).trim() !== '';
     // Dates and times are calculated only in a column that has nothing else to calculate with.
@@ -998,7 +1100,7 @@ export function mountDataStudio(host) {
   });
   $('[data-pivot-close]').addEventListener('click', closePivot);
   const drawChart = () => {
-    const type = $('[data-chart-type]').value, catC = Number($('[data-chart-cat]').value || 0), valC = Number($('[data-chart-val]').value || 0);
+    const type = $('[data-chart-type]').value, catC = chosenColumn('chart-cat'), valC = chosenColumn('chart-val');
     const own = calc(), values = own.column(valC).map(amountIn), labels = rows.map((_, r) => own.shown(r, catC)), title = $('[data-chart-title]').value.trim();
     const column = headers[valC] || 'Column ' + colLetter(valC), negative = values.findIndex(value => value < 0);
     if (values.every(value => value === null)) { say(`No chart was drawn, because "${column}" has no numbers. Choose another column for the values.`); return; }
@@ -1011,6 +1113,7 @@ export function mountDataStudio(host) {
     const said = `${type} of ${headers[valC]} by ${headers[catC]}`, filled = values.flatMap((value, r) => value === null ? [] : [`${labels[r]} ${own.write(value)}`]), left = values.length - filled.length;
     canvas.setAttribute('aria-label', `Chart: ${title && title + ', '}${said}. ${filled.slice(0, 30).join(', ')}${filled.length > 30 ? ` and ${filled.length - 30} more` : ''}`);
     chartDrawn = true;
+    offer.clear();
     const others = slices?.at(-1).others;
     say(`Chart drawn: ${said}.` + (left ? ` ${left} row${left === 1 ? ' has' : 's have'} no number there and ${left === 1 ? 'is' : 'are'} left out.` : '') + (others ? ` The ${others} smallest values are one slice.` : ''));
   };
@@ -1024,18 +1127,18 @@ export function mountDataStudio(host) {
   };
   $('[data-chart-draw]').addEventListener('click', drawChart);
   $('[data-chart-show]').addEventListener('click', () => { $('[data-chart-panel]').hidden = false; });
+  // Whether the table is still as it was when a file was begun. If not, the user is told.
+  const isCurrent = before => {
+    if (before !== offer.changes) say('The table was changed while the file was being made. Export it again.');
+    return before === offer.changes;
+  };
   const downloadChartPng = () => {
     if (!chartDrawn) { say('Draw a chart first.'); return; }
+    const before = offer.changes;
     $('[data-chart]').toBlob(blob => {
       if (!blob) { say('The browser could not make an image of the chart.'); return; }
-      const a = links.link(blob, 'chart.png', 'chart');
-      a.textContent = 'Download chart.png';
-      a.className = 'button primary-button';
-      const holder = $('[data-export-links]');
-      holder.innerHTML = '';
-      holder.append(a);
-      const visible = $('[data-export-result]');
-      if (visible) { visible.innerHTML = ''; visible.append(a.cloneNode(true)); }
+      if (!isCurrent(before)) return;
+      offer.show(blob, 'chart.png');
       say('Chart PNG ready.');
     }, 'image/png');
   };
@@ -1046,14 +1149,19 @@ export function mountDataStudio(host) {
   // Only one statement that surely just reads leaves the table as it is.
   const CHANGES = /\b(?:alter|attach|begin|copy|create|delete|drop|insert|merge|set|truncate|update|use)\b|;\s*\S/i, READS = /^[\s(]*(?:select|from|with|values|table|describe|show|summarize|pivot|unpivot|explain)\b/i;
   const sqlColumns = () => {
-    if (sqlTable.rows !== rows || sqlTable.headers !== headers) { const own = calc(); sqlTable = { rows, headers, columns: sheetColumns(headers, own.column, own.shown) }; }
+    if (sqlTable.rows !== rows || sqlTable.headers !== headers) {
+      const own = calc(), used = usedColumns(), all = sheetColumns(headers, own.column, own.shown, used);
+      // DuckDB runs out of memory with thousands of columns, and those between a table and a far cell hold nothing.
+      const columns = isWide() ? all.filter((_, c) => used.has(c) || headers[c].trim()) : all;
+      sqlTable = { rows, headers, columns: columns.length ? columns : all.slice(0, 1) };
+    }
     return sqlTable.columns;
   };
   const showSqlColumns = () => {
     if ($('[data-opt-data="sql"]').hidden) return;
     const columns = sqlColumns(), odd = columns.filter(column => column.odd !== null).slice(0, 3), failed = columns.filter(({ errors }) => errors).slice(0, 3), short = text => text.length > 30 ? text.slice(0, 30) + '…' : text;
-    $('[data-sql-columns]').textContent = `Columns: ${columns.slice(0, 40).map(({ name, words }) => `${nameInQuery(name)} (${words})`).join(', ')}${columns.length > 40 ? ` and ${columns.length - 40} more` : ''}.` +
-      odd.map(column => ` ${column.name} is text because of cells such as ${short(column.odd)}.`).join('') + failed.map(({ name, errors }) => ` ${name} has ${errors} cell${errors === 1 ? '' : 's'} with an error, which count${errors === 1 ? 's' : ''} as empty.`).join('');
+    $('[data-sql-columns]').textContent = `Columns: ${columns.slice(0, 40).map(({ name, words }) => `${nameInQuery(name)} (${words})`).join(', ')}${columns.length > 40 ? ` and ${columns.length - 40} more` : ''}.${columns.length < headers.length ? ' Columns without a name and without cells are left out.' : ''}` +
+      odd.map(column => ` ${nameInQuery(column.name)} is text because of cells such as ${short(column.odd)}.`).join('') + failed.map(({ name, errors }) => ` ${nameInQuery(name)} has ${errors} cell${errors === 1 ? '' : 's'} with an error, which count${errors === 1 ? 's' : ''} as empty.`).join('');
   };
   $('[data-opt-data="sql"]').addEventListener('focusin', showSqlColumns);
   $('[data-sql-example]').addEventListener('change', e => {
@@ -1116,15 +1224,18 @@ export function mountDataStudio(host) {
     return fileName(typed.toLowerCase().endsWith('.' + extension) ? typed.slice(0, -extension.length - 1) : typed, { fallback: 'data-studio' }) + '.' + extension;
   };
   const exportGrid = async kind => {
-    const file = (content, type) => links.link(new Blob([content], { type }), exportName(kind));
+    const file = (content, type) => new Blob([content], { type });
     if (kind === 'xlsx') {
       syncSheet();
       return file(await writeWorkbook(sheets.map(sheet => ({ name: sheet.name, headers: sheet.headers, rows: workbookRows(sheet), marks: sheet.marks }))), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     }
     // Tables to look at show cells as the grid does. The other files hold what programs read.
-    const computed = computedRows(undefined, { shown: kind === 'md' || kind === 'html' });
-    if (kind === 'csv') return file(toCsv(headers, computed, marksHere() ? ';' : ','), 'text/csv'); // so that 1,25 stays a number
-    if (kind === 'tsv') return file(toCsv(headers, computed, '\t'), 'text/tab-separated-values');
+    const short = computedRows(undefined, { shown: kind === 'md' || kind === 'html' });
+    if (kind === 'csv') return file(toCsv(headers, short, marksHere() ? ';' : ','), 'text/csv'); // so that 1,25 stays a number
+    if (kind === 'tsv') return file(toCsv(headers, short, '\t'), 'text/tab-separated-values');
+    const cells = headers.length * rows.length;
+    if (isWide() && cells > 2e7) throw new Error(`The table has ${cells.toLocaleString('en')} cells, and this format writes the empty ones too. Use CSV or Excel, or remove empty columns with “Trim and drop empty” first.`);
+    const computed = filledUp(short);
     if (kind === 'json') return file(recordsText(headers, computed, marksHere()), 'application/json');
     if (kind === 'md') return file(markdownTable([headers, ...computed], { aligned: false }), 'text/markdown');
     const line = (cells, tag) => '<tr>' + cells.map(cell => `<${tag}>${esc(cell).replace(LINE_BREAK, '<br>')}</${tag}>`).join('') + '</tr>';
@@ -1133,22 +1244,20 @@ export function mountDataStudio(host) {
   const doExport = async kind => {
     say('Building export…');
     try {
-      const link = await exportGrid(kind);
-      link.className = 'button primary-button';
-      link.textContent = 'Download ' + link.download;
-      const holder = $('[data-export-links]');
-      holder.innerHTML = '';
-      holder.append(link);
-      const visible = $('[data-export-result]');
-      if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
-      say('Export ready: ' + link.download);
+      const before = offer.changes, name = exportName(kind), blob = await exportGrid(kind);
+      if (!isCurrent(before)) return;
+      offer.show(blob, name);
+      say('Export ready: ' + name);
     } catch (error) { say('Export failed. ' + (error?.message || '')); }
   };
+  $('[data-export-name]').addEventListener('input', offer.clear);
   host.querySelectorAll('[data-export]').forEach(btn => btn.addEventListener('click', () => doExport(btn.dataset.export)));
-  const whole = ({ name, headers: names, rows: data, marks }) => ({
-    name, ...marks && { marks: String(marks) }, headers: names.map(header => String(header ?? '')),
-    rows: data.map(row => row.length === names.length && row.every(cell => typeof cell === 'string') ? row : names.map((_, c) => String(row[c] ?? ''))),
-  });
+  const whole = ({ name, headers: names, rows: data, marks }) => {
+    // Earlier versions kept the empty cells at the end of each row.
+    const ended = row => row.length > MANY && !row.at(-1) ? row.slice(0, row.findLastIndex(cell => cell !== '' && cell !== null) + 1) : row;
+    const text = row => row.length <= names.length && row.every(cell => typeof cell === 'string') ? row : Array.from(row.slice(0, names.length), cell => String(cell ?? ''));
+    return { name, ...marks && { marks: String(marks) }, headers: names.map(header => String(header ?? '')), rows: data.map(row => text(ended(row))) };
+  };
   // What was typed and chosen beside the grid belongs to the workbook that was there.
   const clearOptions = () => {
     for (const field of host.querySelectorAll(':is(.data-side, [data-dock-modal-body]) :is(input:not([type=file], [data-sheet-name]), select, textarea)')) {
@@ -1166,8 +1275,8 @@ export function mountDataStudio(host) {
   };
   const sheetFromRows = (name, all) => {
     const width = extent([1, ...all.map(r => r.length)])[1];
-    const padded = all.map(r => Array.from({ length: width }, (_, i) => String(r[i] ?? '')));
-    return { name, headers: padded[0] || ['Column A'], rows: padded.slice(1).length ? padded.slice(1) : [Array(width).fill('')] };
+    const [first, ...others] = all.map(r => Array.from(r, cell => String(cell ?? '')));
+    return { name, headers: first ? Array.from({ length: width }, (_, i) => first[i] ?? '') : ['Column A'], rows: others.length ? others : [['']] };
   };
   // Excel does not take two names that differ only in capital letters.
   const isTaken = (name, own = -1) => sheets.some((sheet, i) => i !== own && String(sheet.name).toLowerCase() === name.toLowerCase());
@@ -1216,10 +1325,8 @@ export function mountDataStudio(host) {
   // Redo bring the same ones back.
   let closed = false, separated = null;
   const loadXlsx = async (file, bytes, isResult) => {
-    const { sheets: found } = await readWorkbook(bytes, { written: true });
+    const { sheets: found } = await readWorkbook(bytes, { written: true, short: true });
     if (closed) return;
-    const wide = found.find(({ rows, uneven }) => uneven && rows.length * extent(rows.map(row => row.length))[1] > 1e8);
-    if (wide) throw new Error(`The sheet ${wide.name} would have more than 100 million cells, because a value stands far to the right. Delete it in Excel or LibreOffice, or save the sheet as CSV with Spreadsheet Studio.`);
     let fixed = 0, uncomputed = 0;
     const list = found.map(({ name, rows: all, formulas }) => {
       const above = Math.max(0, all.findIndex(row => row.some(cell => cell !== ''))), sheet = sheetFromRows(name, withoutOuterBlanks(all));
@@ -1252,7 +1359,8 @@ export function mountDataStudio(host) {
       addSheets([sheet], loadedText(file, sheet, notes), isResult);
       separated = { file, text, note, read: new WeakMap([[rows, headers]]) };
     } catch (error) {
-      if (!closed) say('Could not open that file as table data.' + (error instanceof SyntaxError ? ' It is not valid JSON.' : error?.message ? ' ' + error.message : ''));
+      const gone = await isGone(file);
+      if (!closed) say(gone ? goneNote(file.name) : 'Could not open that file as table data.' + (error instanceof SyntaxError ? ' It is not valid JSON.' : error?.message ? ' ' + error.message : ''));
     }
   };
   onFiles($('[data-open]'), ([file]) => openData(file, $('[data-open]').hasAttribute('data-result')), { keep: true });
@@ -1370,9 +1478,11 @@ export function mountDataStudio(host) {
   onEnter([$('[data-find-text]'), $('[data-replace-text]')], () => $('[data-replace-all]').click());
   onEnter($('[data-chart-title]'), () => $('[data-chart-draw]').click());
   const setDataTool = next => {
+    dataTool = next;
     host.querySelectorAll('[data-data-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.dataTool === next)));
     host.querySelectorAll('[data-opt-data]').forEach(el => { el.hidden = el.dataset.optData !== next; });
     if (next === 'chart') $('[data-chart-panel]').hidden = false;
+    refreshSelects();
     showSqlColumns();
   };
   host.querySelectorAll('[data-data-tool]').forEach(btn => btn.addEventListener('click', () => setDataTool(btn.dataset.dataTool)));
@@ -1414,6 +1524,14 @@ export function mountDataStudio(host) {
       }
     }
     const at = positionOf(r), end = rowCount() - 1;
+    // Before and after the columns on the page there are others, so the browser does not know the next field.
+    if (e.key === 'Tab' && isWide() && !mod && !e.altKey) {
+      const step = e.shiftKey ? -1 : 1, isEnd = c + step < 0 || c + step >= headers.length, next = isEnd ? at + step : at;
+      if (next < 0 || next > end) return;
+      e.preventDefault();
+      focusCell(viewRows ? viewRows[next] : next, isEnd ? (step > 0 ? 0 : headers.length - 1) : c + step);
+      return;
+    }
     const page = Math.max(1, Math.floor((scroller.clientHeight - gridHead.offsetHeight) / rowHeight) - 1);
     const move = mod && e.key === 'Home' ? [-at, -c] : mod && e.key === 'End' ? [end - at, headers.length - 1 - c] : cursorKeys(e.key, page);
     if (!move) return;

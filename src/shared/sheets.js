@@ -153,8 +153,8 @@ function formulaText(cell) {
   if (cell.value?.shareType === 'array') return '';
   try { return cell.formula ? '=' + cell.formula : ''; } catch { return ''; }
 }
-// `written` is for Data Studio, see readWorkbook().
-function sheetRows(sheet, base, written) {
+// `written` and `short` are for Data Studio, see readWorkbook().
+function sheetRows(sheet, base, { written, short }) {
   const rows = [], formulas = [], grouped = new Map();
   sheet.eachRow(row => {
     const cells = [];
@@ -180,6 +180,7 @@ function sheetRows(sheet, base, written) {
   for (const [c, numbers] of grouped) if (readColumn(rows.map(row => String(row[c] ?? ''))).includes(null)) {
     for (const [cells, plain] of numbers) if (readColumn([...rows.map(row => String(row[c] ?? '')), cells[c]]).at(-1) !== plain) cells[c] = plain;
   }
+  if (short) return { rows, ...written && { formulas } };
   const width = extent([0, ...rows.map(row => row.length)])[1];
   // One stray value far to the right would add hundreds of millions of empty cells, which no browser holds.
   const uneven = width * rows.length > 2e7;
@@ -188,7 +189,8 @@ function sheetRows(sheet, base, written) {
 }
 // Reads the bytes of an .xlsx file. Each sheet is { name, rows } with rows of equal length, from cell A1 to the last cell
 // that holds something. Empty rows in between are kept. A sheet that would have more than 20 million cells that way has
-// `uneven: true`, and its rows end at their last value. Cells are numbers, true, false or text, and '' when empty:
+// `uneven: true`, and its rows end at their last value. With `short` they always do. Cells are numbers, true, false or
+// text, and '' when empty:
 //   dates and times   2024-03-05, 09:30, 2024-03-05 09:30, durations 30:15, never shifted by a time zone
 //   formulas          their saved result. `uncomputed` counts the formulas that were saved without one
 //   merged cells      the value in the first cell, '' in the others
@@ -197,7 +199,7 @@ function sheetRows(sheet, base, written) {
 // sheet also has `formulas`: { r, c, text, computed } with the place in `rows`, the formula as it is in the file, or '',
 // and whether its result was saved. In `rows` a formula without a result stands for itself. See takeFormulas().
 // Throws an error that can be shown to the user when the file is not a readable .xlsx workbook.
-export async function readWorkbook(input, { written = false } = {}) {
+export async function readWorkbook(input, { written = false, short = false } = {}) {
   const source = input instanceof Uint8Array ? input : new Uint8Array(input), kind = workbookKind(source);
   if (kind === 'xls' || kind === 'locked') throw new Error(REFUSED[kind]);
   // Loaded before the file is read, so that a part that cannot be loaded is not taken for a fault in the file.
@@ -212,7 +214,7 @@ export async function readWorkbook(input, { written = false } = {}) {
   } catch { throw new Error(REFUSED['']); }
   if (!workbook.worksheets.length) throw new Error(REFUSED['']);
   const base = workbook.properties.date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
-  return { sheets: workbook.worksheets.map(sheet => ({ name: sheet.name, ...sheetRows(sheet, base, written) })), uncomputed };
+  return { sheets: workbook.worksheets.map(sheet => ({ name: sheet.name, ...sheetRows(sheet, base, { written, short }) })), uncomputed };
 }
 
 // ---- Text files ----
@@ -361,15 +363,19 @@ export async function writeWorkbook(sheets) {
     };
     const shown = cell => { const value = cell?.formula ? cell.result : cell; return typeof value === 'string' ? value : ''; };
     // Whether 1,250 is 1250 or 1.25, and 3/5/2024 in March or in May, depends on the other cells of the column.
-    const amounts = headers.map((_, i) => rows.some(row => /[,(\u2212$€£¥₹]/.test(shown(row[i]))) ? readColumn(rows.map(row => shown(row[i])), { marks }) : []);
-    const orders = headers.map((_, i) => { const dates = rows.map(row => shown(row[i])).filter(isInDigits); return dates.length ? dayOrder(dates) : null; });
+    const amounts = [], orders = [], columnOf = i => rows.map(row => shown(row[i]));
+    for (const row of rows) for (let i = 0; i < Math.min(row.length, headers.length); i++) {
+      const text = shown(row[i]);
+      if (!amounts[i] && /[,(\u2212$€£¥₹]/.test(text)) amounts[i] = readColumn(columnOf(i), { marks });
+      if (orders[i] === undefined && isInDigits(text)) orders[i] = dayOrder(columnOf(i).filter(isInDigits));
+    }
     sheet.addRow(headers.map(header => text(String(header ?? ''), 1) || null));
     rows.forEach((row, r) => {
       const formats = [];
-      const values = headers.map((_, i) => {
+      const values = Array.from({ length: Math.min(row.length, headers.length) }, (_, i) => {
         const cell = row[i];
         const content = cell?.formula ? cell.result : cell;
-        const read = text => { const found = excelCell(withPoint(text, marks), amounts[i][r], orders[i]); return typeof found[0] === 'string' ? [text] : found; };
+        const read = text => { const found = excelCell(withPoint(text, marks), amounts[i]?.[r], orders[i]); return typeof found[0] === 'string' ? [text] : found; };
         const [value, format] = typeof content === 'string' ? read(content) : typeof content === 'number' ? [content, excelCell(String(content))[1]] : [content ?? null];
         if (format) formats.push([i + 1, format]);
         const plain = typeof value === 'string' ? text(value, r + 2) : value;

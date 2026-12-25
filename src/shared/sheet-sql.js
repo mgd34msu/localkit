@@ -5,8 +5,16 @@ import { columnNames } from './table-files.js';
 
 const WORDS = { BIGINT: 'whole numbers', DOUBLE: 'numbers', DATE: 'dates', TIMESTAMP: 'dates with time', TIME: 'times', INTERVAL: 'durations', BOOLEAN: 'true or false', VARCHAR: 'text' };
 const WRITTEN = { DATE: "'2024-03-05'", TIMESTAMP: "'2024-03-05 09:30:00'", TIME: "'09:30:00'" };
+// Words that DuckDB does not take as a column name everywhere, as duckdb_keywords() and trials show.
+const RESERVED = new Set(`all analyse analyze and anti any array as asc asof asymmetric at authorization between binary both by case cast check
+  collate collation column concurrently constraint create cross default deferrable desc describe distinct do else end
+  escape except false fetch for foreign freeze from full glob group having ilike in initially inner intersect into is
+  isnull join lambda lateral leading left like limit natural not notnull null offset on only or order outer overlaps
+  pivot pivot_longer pivot_wider placing positional primary qualify references returning right select semi show similar
+  some summarize symmetric table tablesample then to trailing true union unique unpack unpivot using variadic verbose
+  when where window with`.split(/\s+/));
 /** A column name as it has to be written in a query. */
-export const nameInQuery = name => /^[a-z_][a-z0-9_]*$/i.test(name) ? name : '"' + name.replaceAll('"', '""') + '"';
+export const nameInQuery = name => /^[a-z_][a-z0-9_]*$/i.test(name) && !RESERVED.has(name.toLowerCase()) ? name : '"' + name.replaceAll('"', '""') + '"';
 
 // `kinds` are what the cells of a column hold besides blanks and errors.
 function typeFor(kinds, values) {
@@ -20,10 +28,16 @@ function typeFor(kinds, values) {
  * The columns for loadTable(), with a type that all cells of the column have. Codes such as 007 make a column text.
  * `valuesOf(column)` gives values as in formulas.js, `shown(row, column)` the text of a cell. Blank cells are null.
  * Each column also has `words` for its type, `errors` (cells such as #DIV/0!, null in columns that are not text) and
- * `odd`, the text of the first cell because of which a column with numbers is text.
+ * `odd`, the text of the first cell because of which a column with numbers is text. `filled` can name the columns that have
+ * cells, as a set. The others need no reading.
  */
-export function sheetColumns(headers, valuesOf, shown) {
+export function sheetColumns(headers, valuesOf, shown, filled) {
+  let blank;
   return columnNames(headers).map((name, c) => {
+    if (filled && !filled.has(c)) {
+      blank ??= { values: valuesOf(c).map(() => null), texts: valuesOf(c).map(() => '') };
+      return { name, type: { sql: 'VARCHAR' }, ...blank, words: WORDS.VARCHAR, errors: 0, odd: null };
+    }
     const values = valuesOf(c), texts = values.map((_, r) => shown(r, c)), kinds = new Set();
     let errors = 0, odd = null;
     const read = values.map((value, r) => {
