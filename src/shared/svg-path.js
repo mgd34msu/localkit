@@ -434,3 +434,88 @@ export function rectPoints(x, y, w, h, rx = 0, ry = 0) {
     { x, y: y + ry },
   ].filter((point, i, all) => point.c1 || point.x !== all[(i + 7) % 8].x || point.y !== all[(i + 7) % 8].y);
 }
+
+// ---- The border of an svg element, as Chromium draws it
+// The dark and the light shade of the colors [r, g, b] from 0 to 255 for borders that look carved or raised.
+function borderShades(color) {
+  const by = (color, change) => { const most = Math.max(...color) / 255, factor = most && Math.min(1, Math.max(0, most + change)) / most; return most || change < 0 ? color.map(part => Math.floor(part / 255 * factor * 255.9999)) : [84, 84, 84]; };
+  // What is about as dark as #202020 has no darker shade that could be seen, so both are lighter.
+  const [r, g, b] = color.map(part => part <= 10 ? part / 3294.6 : ((part / 255 + .055) / 1.055) ** 2.4), light = by(color, .33);
+  return .2126 * r + .7152 * g + .0722 * b < .01445 ? [light, by(light, .33)] : [by(color, -.33), light];
+}
+// The stripes of a border line of `width` pixels, from its outer edge at 0 to its inner edge at 1, as [from, to, shade].
+function borderStripes(kind, width, isRound) {
+  const third = Math.round(width / 3) / width, half = Math[isRound ? 'floor' : 'ceil'](width / 2) / width;
+  if (kind === 'double' && width >= 3) return [[0, third], [1 - third, 1]];
+  if ((kind === 'groove' || kind === 'ridge') && width >= 2) return [[0, half, kind === 'groove' ? 'inset' : 'outset'], [half, 1, kind === 'groove' ? 'outset' : 'inset']];
+  return [[0, 1, kind === 'inset' || kind === 'outset' ? kind : undefined]];
+}
+// The shapes for the border of a box of `w` by `h` as [name, attributes]. The lists go around it: `widths`, `kinds`, `colors`
+// (as in CSS) and `channels` (the same as [r, g, b, opacity]) from the top side to the left one, `radii` ([rx, ry]) from the
+// left upper corner to the left lower one. `px` is the size of a unit in pixels. Only sides in `drawn` are needed. For a line
+// of dashes or dots it returns nothing, or with round corners and four sides that are alike the line to put them on.
+export function borderShapes({ w, h, widths, kinds, colors, channels, radii, px = 1, drawn = [0, 1, 2, 3] }) {
+  const next = i => (i + 1) % 4, isRound = radii.some(([rx, ry]) => rx && ry), stripes = kinds.map((kind, i) => borderStripes(kind, widths[i] * px, isRound)), shapes = [];
+  const corners = [[0, 0, 1, 1], [w, 0, -1, 1], [w, h, -1, -1], [0, h, 1, -1]], isBroken = kind => kind === 'dashed' || kind === 'dotted', spot = (x, y) => `${rounded(x, 4)} ${rounded(y, 4)}`;
+  const isAlike = list => list.every(item => item === list[0]), isEven = [widths, kinds, colors].every(isAlike);
+  const colorOf = (i, shade) => {
+    if (!shade) return colors[i];
+    const [r, g, b, a = 1] = channels[i], own = borderShades([r, g, b])[(shade === 'inset') === (i === 0 || i === 3) ? 0 : 1];
+    return a < 1 ? `rgba(${[...own, a].join(', ')})` : '#' + own.map(part => part.toString(16).padStart(2, '0')).join('');
+  };
+  // How far the edge of a stripe lies inside of the box, on each side. Sides of one kind have their edges in the same place.
+  const insets = (side, stripe, end) => widths.map((width, i) => (kinds[i] === kinds[side] && stripes[i].length === stripes[side].length ? stripes[i] : stripes[side])[stripe][end] * width);
+  // One edge along some sides as steps [x, y, rx, ry], where radii stand for an arc to that place. At its ends it is cut on
+  // the line from the outer to the inner corner of the border.
+  const edge = (sides, inset) => {
+    const turns = corners.map(([x, y, right, down], i) => {
+      const across = i === 0 || i === 3 ? 3 : 1, along = i < 2 ? 0 : 2, dx = inset[across], dy = inset[along], a = Math.max(0, radii[i][0] - dx), b = Math.max(0, radii[i][1] - dy);
+      if (!(a && b)) { const at = [x + right * dx, y + down * dy, 0, 0]; return { at, upright: at, level: at }; }
+      const on = angle => [dx + a * (1 - Math.cos(angle)), dy + b * (1 - Math.sin(angle))];
+      let low = 0, high = Math.PI / 2;
+      for (let step = 0; step < 40; step++) { const middle = (low + high) / 2, [ax, ay] = on(middle); if (ax * widths[along] < ay * widths[across]) low = middle; else high = middle; }
+      const place = (ax, ay) => [x + right * ax, y + down * ay, a, b];
+      return { at: place(...on(high)), upright: place(dx, dy + b), level: place(dx + a, dy) };
+    });
+    return [turns[sides[0]].at, ...sides.flatMap(side => {
+      const [from, to] = [turns[side], turns[next(side)]], [start, end] = side % 2 ? [from.upright, to.upright] : [from.level, to.level];
+      return [start, [end[0], end[1], 0, 0], to.at];
+    })];
+  };
+  const line = ([x, y, a, b], sweep, [x0, y0]) => spot(x, y) === spot(x0, y0) ? '' : (a && b ? `A${spot(a, b)} 0 0 ${sweep} ` : 'L') + spot(x, y);
+  const along = steps => steps.map((step, i) => i ? line(step, 1, steps[i - 1]) : 'M' + spot(...step));
+  const outline = (outer, inner) => {
+    const back = inner.map((step, i) => i === inner.length - 1 ? 'L' + spot(...step) : line([step[0], step[1], inner[i + 1][2], inner[i + 1][3]], 0, inner[i + 1])).reverse();
+    return [...along(outer), ...back].join('') + 'Z';
+  };
+  if (isEven && !stripes[0][0][2]) {
+    const [width] = widths, [[rx, ry]] = radii, drawnBy = { fill: 'none', stroke: colors[0] };
+    if (isBroken(kinds[0])) {
+      // Dashes begin at the upper side, behind its left corner.
+      const [, first, ...others] = edge([0, 1, 2, 3], widths.map(() => width / 2));
+      return isRound ? [['path', { d: along([first, ...others, first]).join('') + 'Z', ...drawnBy, 'stroke-width': width }]] : [];
+    }
+    // An outline has the right corners only when the inner edge is still round or the outer one is not any more.
+    if (isAlike(radii.map(String)) && stripes[0].every(([from, to]) => Math.min(rx, ry) >= to * width || Math.max(rx, ry) <= from * width)) {
+      return stripes[0].map(([from, to]) => {
+        const middle = (from + to) / 2 * width;
+        return ['rect', { x: middle, y: middle, width: w - 2 * middle, height: h - 2 * middle, rx: Math.max(0, rx - middle), ry: Math.max(0, ry - middle), ...drawnBy, 'stroke-width': (to - from) * width }];
+      });
+    }
+  }
+  const sides = drawn.filter(i => widths[i] && !isBroken(kinds[i]));
+  for (const stripe of [0, 1]) {
+    // Sides beside each other become one shape where they look alike, so that no line shows between them.
+    const runs = [], isLike = (a, b) => kinds[a] === kinds[b] && stripes[a].length === stripes[b].length && colorOf(a, stripes[a][stripe][2]) === colorOf(b, stripes[b][stripe][2]);
+    for (const side of sides) if (stripes[side][stripe]) { if (runs.at(-1)?.at(-1) === side - 1 && isLike(side, side - 1)) runs.at(-1).push(side); else runs.push([side]); }
+    if (runs.length > 1 && runs[0][0] === 0 && runs.at(-1).at(-1) === 3 && isLike(0, 3)) runs[0].unshift(...runs.pop());
+    for (const run of runs) {
+      const [side] = run, fill = colorOf(side, stripes[side][stripe][2]), isBelow = isRound && !stripe && stripes[side][1]?.[0] === stripes[side][0][1] && !(channels[side][3] < 1);
+      // Between two arcs beside each other the ground would show through, so the inner one lies on the other.
+      const outer = edge(run, insets(side, stripe, 0)), inner = edge(run, insets(side, isBelow ? 1 : stripe, 1));
+      if (isRound) shapes.push(['path', { d: outline(outer, inner), fill, stroke: 'none' }]);
+      else shapes.push(['polygon', { points: [...outer, ...inner.reverse()].map(([x, y]) => `${rounded(x, 4)},${rounded(y, 4)}`).filter((point, i, all) => point !== all[i - 1]).join(' '), fill, stroke: 'none' }]);
+    }
+  }
+  return shapes;
+}

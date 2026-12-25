@@ -121,10 +121,43 @@ export function specificity(selector) {
   return total + count(/#[^\s>+~.:#[|*]+/g) * 10000 + count(/::[\w-]+/g) + count(/\.[^\s>+~.:#[|*]+/g) * 100 + count(/:[\w-]+(?:\([^)]*\))?/g) * 100 + count(/[^\s>+~|*,]+/g);
 }
 
+// Lets every rule for an id count for the copies of its element as well, `copies` being a Map of ids to lists of new ids.
+// '#a' becomes ':is(#a,#a-2)', which weighs the same and is also right inside of ':not()'. With `asked`, a Set, the new ids
+// that rules name are added to it.
+export function withCopiedIds(css, copies, asked) {
+  const each = ids => { for (const id of ids) asked?.add(id); return ids; };
+  const selector = text => text.replace(/\\[\da-f]{1,6}\s?|\\[^\n]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|#((?:\\[\da-f]{1,6}\s?|\\[^\n]|[^\s>+~.:#[|*()\\,&])+)|\[\s*id\s*([~|^$*]?)=\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^\s\]]+)\s*(i?)[^\]]*\]/gi, (all, id, sign, quoted, isLoose) => {
+    if (id) { const ids = each(copies.get(unescapeCSS(id)) ?? []); return ids.length ? `:is(${[all.trimEnd(), ...ids.map(name => '#' + CSS.escape(name))].join()})` : all; }
+    if (!quoted) return all;
+    const plain = text => isLoose ? text.toLowerCase() : text, value = plain(unquoted(quoted));
+    const matches = name => value && ({ '^': name.startsWith(value), $: name.endsWith(value), '*': name.includes(value), '|': name === value || name.startsWith(value + '-') })[sign] || name === value;
+    const ids = each([...copies].flatMap(([name, others]) => matches(plain(name)) ? others : []));
+    return ids.length ? `:is(${[all, ...ids.map(name => `[id="${CSS.escape(name)}"]`)].join()})` : all;
+  });
+  let result = '', from = 0;
+  for (let at = 0; at < css.length;) {
+    const end = pieceEnd(css, at);
+    if (css[at] === ';') { result += css.slice(from, end); from = end; }
+    else if (css[at] === '{') {
+      const start = css.slice(from, at), isRule = !/^\s*(?:@|--)/.test(start), holdsRules = isRule || /^\s*@(?:media|supports|layer|container|scope|starting-style|(?:-moz-)?document)\b/i.test(start);
+      const close = css[end - 1] === '}' ? end - 1 : end;
+      result += (isRule || /^\s*@scope\b/i.test(start) ? selector(start) : start) + '{' + (holdsRules ? withCopiedIds(css.slice(at + 1, close), copies, asked) : css.slice(at + 1, close)) + css.slice(close, end);
+      from = end;
+    }
+    at = end;
+  }
+  return result + css.slice(from);
+}
+
 // Limits rules to what lies in elements of a class, so that they do not reach other parts of the page. `:root` becomes the
 // elements right below. `renamed` lists new names of ids, as { id: new id }: rules for the old ones count for these too.
 // `reused` is the class of the elements that a <use> shows, see reusedInClass(). Rules begin at these and in them as well.
 export function limitedCSS(css, className, renamed = [], reused = '') {
+  if (renamed.length) {
+    const copies = new Map();
+    for (const names of renamed) for (const [id, name] of Object.entries(names)) copies.set(id, [...copies.get(id) ?? [], name]);
+    return limitedCSS(withCopiedIds(css, copies), className, [], reused);
+  }
   const near = `.${className}`;
   // Every selector weighs one class more than before, so all of them stay as they are to each other.
   const limited = selector => {
@@ -138,15 +171,10 @@ export function limitedCSS(css, className, renamed = [], reused = '') {
   };
   return styleRules(css).map(([start, body]) => {
     if (body === ';') return start + body;
-    if (/^@(?:media|supports|layer|container|starting-style|(?:-moz-)?document)\b/i.test(start)) return `${start}{${limitedCSS(body.slice(1, body.endsWith('}') ? -1 : undefined), className, renamed, reused)}}`;
+    if (/^@(?:media|supports|layer|container|starting-style|(?:-moz-)?document)\b/i.test(start)) return `${start}{${limitedCSS(body.slice(1, body.endsWith('}') ? -1 : undefined), className, [], reused)}}`;
     if (/^@scope\b/i.test(start)) return start.replace(/^(@scope\s*\()([^)]*)/i, (_, before, limits) => before + splitCSS(limits, ',').map(limited).join(',')) + body;
     if (start[0] === '@') return start + body;
-    const list = splitCSS(start, ',');
-    for (const names of renamed) for (const selector of splitCSS(start, ',')) {
-      const other = selector.replace(/#((?:\\[\da-f]{1,6}\s?|\\[^\n]|[^\s>+~.:#[|*()\\,])+)/gi, (all, id) => names[unescapeCSS(id)] ? '#' + CSS.escape(names[unescapeCSS(id)]) : all);
-      if (other !== selector) list.push(other);
-    }
-    return [...new Set(list)].map(limited).join(',') + body;
+    return [...new Set(splitCSS(start, ','))].map(limited).join(',') + body;
   }).join('\n');
 }
 const entities = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
@@ -551,11 +579,13 @@ function reusedCopies(document, blocks) {
 // Puts those copies into the document that other rules reach than their originals. An original that is only there to be
 // reused is replaced. Any other stays, and the copy gets an id of its own. Browsers draw nothing for a <use> that stands in
 // what it refers to, also when other <use> elements lie between them. The copies must not change that, so elements that
-// reuse each other in a circle get one copy for every way in which the circle can end.
-function placeCopies(document, copies, matched) {
+// reuse each other in a circle get one copy for every way in which the circle can end. Returns the new ids of the copies as
+// { id: [new ids] } in a Map. What is in a copy gets new ids only with `isNamed`, when rules stay that can ask for them.
+function placeCopies(document, copies, matched, isNamed) {
+  const renamed = new Map();
   const rulesOf = node => (matched.get(node) ?? []).map(({ order }) => order).join(), byTarget = new Map(copies.map(copy => [copy.target, copy]));
   const changed = new Set(copies.filter(({ nodes, twins }) => nodes.some((node, i) => rulesOf(node) !== rulesOf(twins[i]))));
-  if (!changed.size) return;
+  if (!changed.size) return renamed;
   const uses = [...document.querySelectorAll('use')], shown = new Map(uses.map(node => [node, byTarget.get(document.getElementById(linkIn(node).slice(1)))]));
   // What each one shows, and those of them that lead into a circle.
   const shows = new Map(copies.map(copy => [copy, new Set(copy.nodes.map(node => shown.get(node)).filter(Boolean))])), circling = new Set(copies);
@@ -589,11 +619,20 @@ function placeCopies(document, copies, matched) {
       parts.forEach((part, i) => { if (matched.has(twins[i])) matched.set(part, matched.get(twins[i]).map(rule => { rule.nodes?.push(part); return { ...rule }; })); });
     }
     placed.add(copy);
-    let number = numbers.get(target) ?? 2;
-    while (document.getElementById(`${target.id}-${number}`)) number++;
-    numbers.set(target, number + 1);
-    for (const part of parts) part.removeAttribute('id');
-    parts[0].id = `${target.id}-${number}`;
+    const names = new Map();
+    parts.forEach((part, i) => {
+      const { id } = nodes[i];
+      part.removeAttribute('id');
+      if (!id || i && !isNamed) return;
+      if (!names.has(id)) {
+        let number = numbers.get(id) ?? 2;
+        while (document.getElementById(`${id}-${number}`)) number++;
+        numbers.set(id, number + 1);
+        names.set(id, `${id}-${number}`);
+        renamed.set(id, [...renamed.get(id) ?? [], names.get(id)]);
+      }
+      part.id = names.get(id);
+    });
     ids.set(key, parts[0].id);
     const place = document.createElementNS(SVG, 'defs');
     place.append(parts[0]);
@@ -622,6 +661,7 @@ function placeCopies(document, copies, matched) {
     const outer = [...new Set([...next.ends, ...around(next.copy.nodes[i], next.copy.target)])];
     link(part, outer.includes(inner) ? null : idFor(inner, outer));
   });
+  return renamed;
 }
 // Turns style blocks and style attributes of a document into plain attributes. Returns the font rules to put back, and
 // whether everything could be turned. Hover rules, media queries, animations and variables cannot, and nothing changes
@@ -699,7 +739,9 @@ function* styleSteps(document, partly = false) {
     if (!matched.has(node)) matched.set(node, []);
     matched.get(node).push({ weight: Infinity, order: 0, values: read(node.getAttribute('style'), node.style) });
   }
-  placeCopies(document, copies, matched);
+  const renamed = placeCopies(document, copies, matched, rest.length > 0), asked = new Set();
+  const forCopies = css => renamed.size ? withCopiedIds(css, renamed, asked) : css;
+  for (const rule of rest) rule.css = forCopies(rule.css);
   for (const { order, css, namespaces } of rest) for (const { nodes, parents, ...rule } of heldRules(document, namespaces + css, read)) {
     for (const parent of parents) together.add(parent);
     for (const node of nodes) { changing.add(node); held.set(node, [...held.get(node) ?? [], { ...rule, order }]); }
@@ -731,7 +773,7 @@ function* styleSteps(document, partly = false) {
       const key = rule.order + ' ' + name;
       if (between.has(key)) continue;
       between.add(key);
-      rest.push({ order: rule.order, css: `${rule.selector}{${name}:${value}${important ? ' !important' : ''}}` });
+      rest.push({ order: rule.order, css: forCopies(`${rule.selector}{${name}:${value}${important ? ' !important' : ''}}`) });
       for (const parent of neighborParents(document, rule.selector)) together.add(parent);
       for (const other of rule.nodes) {
         held.set(other, [...held.get(other) ?? [], { weight: rule.weight, order: rule.order, values: new Map([[name, important]]), from: rule }]);
@@ -757,6 +799,9 @@ function* styleSteps(document, partly = false) {
   }
   // Such rules count the style blocks of the file as well.
   for (const block of blocks) if (together.size) block.replaceWith(document.createElementNS(SVG, 'metadata')); else block.remove();
+  // The new ids of what is in a copy are of no use where no rule asks for them.
+  const unasked = new Set(rest.length ? [...renamed.values()].flat().filter(name => !asked.has(name)) : []);
+  if (unasked.size) for (const node of document.querySelectorAll('defs [id]')) if (unasked.has(node.id) && node.parentNode.parentNode !== document.documentElement) node.removeAttribute('id');
   const stays = rest.sort((a, b) => a.order - b.order).map(({ css }) => css).join('\n');
   if (complete || partly && !stays.includes(linkMark)) for (const node of document.querySelectorAll(`[${linkMark}]`)) node.removeAttribute(linkMark);
   return { fonts: fonts.join(''), rest: rest.length ? [...new Set(spaces), stays].join('\n') : '', complete, changing, together };

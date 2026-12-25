@@ -17,7 +17,7 @@
 import { openSVG, readSVG, withoutForbidden } from './svg.js';
 import { loadProblem } from './loading.js';
 import { inTurns } from './turns.js';
-import { ellipsePoints, IDENTITY, mapped, mappedBox, mappedPoints, multiply, numbersIn, pathBox, readPath, rectPoints, rounded, strokeBox } from './svg-path.js';
+import { borderShapes, ellipsePoints, IDENTITY, mapped, mappedBox, mappedPoints, multiply, numbersIn, pathBox, readPath, rectPoints, rounded, strokeBox } from './svg-path.js';
 
 const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink', HTML = 'http://www.w3.org/1999/xhtml';
 const setOf = text => new Set(text.split(' '));
@@ -73,6 +73,7 @@ function sampled(color) {
   const [r, g, b, a] = probe.getImageData(0, 0, 1, 1).data;
   return [r, g, b, a / 255];
 }
+const channelsOf = value => value.match(/^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/)?.slice(1).map(part => part && Number(part)) ?? sampled(value);
 // The color and opacity of a computed value such as 'rgba(1, 2, 3, 0.5)'. Returns null for a gradient or a pattern.
 function paintOf(value, root) {
   if (value.startsWith('url(')) {
@@ -82,7 +83,7 @@ function paintOf(value, root) {
   if (value === 'none') return ['none', 1];
   if (value === PAGE_COLOR) return ['currentColor', 1];
   if (/^context/.test(value)) return null;
-  const parts = value.match(/^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/)?.slice(1) ?? sampled(value);
+  const parts = channelsOf(value);
   return ['#' + parts.slice(0, 3).map(part => Math.round(Math.min(255, Math.max(0, part))).toString(16).padStart(2, '0')).join(''), Number(parts[3] ?? 1)];
 }
 
@@ -156,18 +157,19 @@ function turned({ board, m, space }, root) {
   return { board, space, m: [[1, 0, 0, 1, x, y], [...own.slice(0, 4), own[4] / px, own[5] / px], [1, 0, 0, 1, -x, -y], m].reduce(multiply) };
 }
 
-// The dashes or dots of a border line, with gaps that end the line with a dash, as in Chromium.
-function dashes(kind, width, length) {
+// The dashes or dots of a border line, with gaps that end the line with a dash, or one that goes around with a gap, as in Chromium.
+function dashes(kind, width, length, isClosed = false) {
   const [dash, gap] = kind === 'dotted' ? [width, width] : [2 * width, width];
-  const count = Math.max(2, Math.floor((length + gap) / (dash + gap))), [wide, narrow] = [count, count + 1].map(parts => (length - parts * dash) / (parts - 1));
+  const ends = isClosed ? 0 : 1, count = Math.max(2, Math.floor((length + gap * ends) / (dash + gap))), [wide, narrow] = [count, count + 1].map(parts => (length - parts * dash) / (parts - ends));
   const best = narrow <= 0 || Math.abs(wide - gap) < Math.abs(narrow - gap) ? wide : narrow;
   return kind === 'dotted' ? { 'stroke-dasharray': `0 ${width + best}`, 'stroke-linecap': 'round' } : { 'stroke-dasharray': `${dash} ${best}` };
 }
+const SQUARED = 'round corners of a dashed or dotted border';
 // Browsers draw the padding and the border of the svg element at the left and at the top, and move the drawing by that, without
 // making the picture larger. Then the drawing becomes one part of a new root, moved and cut off at its edges, with the
 // border as shapes below it. Returns that { root, size }, or null when there is no padding and no border. With `isCounted`,
 // something stands in the place of what moves out of it, for rules that count elements.
-function framed(size, root, isCounted) {
+function framed(size, root, isCounted, removed) {
   const page = root.ownerDocument, look = page.defaultView.getComputedStyle(root), { board } = size, px = board.px ?? 1;
   const sides = ['Top', 'Right', 'Bottom', 'Left'], border = sides.map(side => parseFloat(look[`border${side}Width`]) / px || 0), padding = sides.map(side => parseFloat(look['padding' + side]) / px || 0);
   const [x, y] = [border[3] + padding[3], border[0] + padding[0]];
@@ -179,22 +181,38 @@ function framed(size, root, isCounted) {
     const [left, top] = look.transformOrigin.split(' ').map(value => parseFloat(value) / px);
     group.setAttribute('transform', `matrix(${[[1, 0, 0, 1, left, top], [...own.slice(0, 4), own[4] / px, own[5] / px], [1, 0, 0, 1, -left, -top]].reduce(multiply).join(' ')})`);
   }
-  const colors = sides.map(side => look[`border${side}Color`]), kinds = sides.map(side => look[`border${side}Style`]), alike = list => list.every(item => item === list[0]);
   if (border.some(Boolean)) {
-    const [t, r, b, l] = border, [rx, ry = rx] = look.borderTopLeftRadius.split(' ').map((value, i) => value.endsWith('%') ? parseFloat(value) / 100 * [w, h][i] : parseFloat(value) / px);
-    const isBroken = kind => kind === 'dashed' || kind === 'dotted';
-    if (alike(border) && alike(colors) && alike(kinds) && (rx * ry || !isBroken(kinds[0]))) {
-      group.append(make('rect', { x: t / 2, y: t / 2, width: w - t, height: h - t, rx: Math.max(0, rx - t / 2), ry: Math.max(0, ry - t / 2), fill: 'none', stroke: colors[0], 'stroke-width': t, opacity: look.opacity, ...isBroken(kinds[0]) && dashes(kinds[0], t, 2 * (w + h - 2 * t)) }));
-    } else {
-      const corners = [[0, 0], [w, 0], [w, h], [0, h]], inside = [[l, t], [w - r, t], [w - r, h - b], [l, h - b]];
-      const lines = [[0, t / 2, w, t / 2], [w - r / 2, 0, w - r / 2, h], [0, h - b / 2, w, h - b / 2], [l / 2, 0, l / 2, h]];
-      border.forEach((width, i) => {
-        if (!own && (i === 1 && w - r >= board.w || i === 2 && h - b >= board.h)) return; // outside of the picture
-        const next = (i + 1) % 4, [x1, y1, x2, y2] = lines[i], dot = kinds[i] === 'dotted' ? width / 2 : 0, [ax, ay] = i % 2 ? [0, dot] : [dot, 0];
-        if (width && isBroken(kinds[i])) group.append(make('line', { x1: x1 + ax, y1: y1 + ay, x2: x2 - ax, y2: y2 - ay, stroke: colors[i], 'stroke-width': width, opacity: look.opacity, ...dashes(kinds[i], width, i % 2 ? h : w) }));
-        else if (width) group.append(make('polygon', { points: [corners[i], corners[next], inside[next], inside[i]].join(' '), fill: colors[i], stroke: 'none', opacity: look.opacity }));
-      });
+    const colors = sides.map(side => look[`border${side}Color`]), kinds = sides.map(side => look[`border${side}Style`]), isBroken = kind => kind === 'dashed' || kind === 'dotted', [t, r, b, l] = border;
+    const isCarved = kind => /^(?:groove|ridge|inset|outset)$/.test(kind);
+    if (kinds.some(isCarved)) {
+      // Without a color of their own these are light gray in Chromium and Safari, and not in the color of the text.
+      const [color, priority] = [root.style.getPropertyValue('color'), root.style.getPropertyPriority('color')], other = 'rgb(1, 2, 3)';
+      root.style.setProperty('color', other, 'important');
+      const isUnset = sides.map((side, i) => isCarved(kinds[i]) && colors[i] !== other && look[`border${side}Color`] === other);
+      root.style.removeProperty('color');
+      if (color) root.style.setProperty('color', color, priority);
+      isUnset.forEach((is, i) => { if (is) colors[i] = 'rgb(238, 238, 238)'; });
     }
+    let radii = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map(corner => {
+      const [across, down = across] = look[`border${corner}Radius`].split(' '), both = [[across, w], [down, h]].map(([value, side]) => value.endsWith('%') ? parseFloat(value) / 100 * side : parseFloat(value) / px);
+      return both.every(Boolean) ? both : [0, 0];
+    });
+    // Radii that do not fit beside each other all become smaller.
+    const fit = Math.min(1, w / (radii[0][0] + radii[1][0]), h / (radii[1][1] + radii[2][1]), w / (radii[2][0] + radii[3][0]), h / (radii[3][1] + radii[0][1]));
+    radii = radii.map(both => both.map(value => value * fit));
+    // What lies outside of the picture is left out.
+    const drawn = [0, 1, 2, 3].filter(i => own || !(i === 1 && w - Math.max(r, radii[1][0], radii[2][0]) >= board.w || i === 2 && h - Math.max(b, radii[2][1], radii[3][1]) >= board.h));
+    const parts = borderShapes({ w, h, widths: border, kinds, colors, channels: colors.map(channelsOf), radii, px, drawn }), isLine = parts.length && isBroken(kinds[0]) && kinds.every(kind => kind === kinds[0]);
+    if (isLine) Object.assign(parts[0][1], dashes(kinds[0], t, Math.floor(make(...parts[0]).getTotalLength() * px) / px, true)); // Chromium takes whole pixels.
+    else {
+      const lines = [[0, t / 2, w, t / 2], [w - r / 2, 0, w - r / 2, h], [0, h - b / 2, w, h - b / 2], [l / 2, 0, l / 2, h]];
+      for (const i of drawn) if (border[i] && isBroken(kinds[i])) {
+        const [x1, y1, x2, y2] = lines[i], dot = kinds[i] === 'dotted' ? border[i] / 2 : 0, [ax, ay] = i % 2 ? [0, dot] : [dot, 0];
+        parts.push(['line', { x1: x1 + ax, y1: y1 + ay, x2: x2 - ax, y2: y2 - ay, stroke: colors[i], 'stroke-width': border[i], ...dashes(kinds[i], border[i], i % 2 ? h : w) }]);
+        if ([i, (i + 1) % 4].some(corner => radii[corner][0]) && !removed.includes(SQUARED)) removed.push(SQUARED);
+      }
+    }
+    for (const [name, attributes] of parts) group.append(make(name, { ...attributes, opacity: look.opacity }));
   }
   root.replaceWith(outer);
   for (const part of [...root.children]) if (/^(?:title|desc|style)$/.test(part.localName)) {
@@ -1027,7 +1045,7 @@ export async function readDrawing(text) {
     const px = size.board.px ?? 1;
     frame.style.width = Math.min(4000, Math.max(1, size.board.w * px)) + 'px';
     frame.style.height = Math.min(4000, Math.max(1, size.board.h * px)) + 'px';
-    const moved = framed(size, root, together.size > 0);
+    const moved = framed(size, root, together.size > 0, removed);
     if (moved) ({ root, size } = moved);
     else size = turned(size, root);
     // With the size of its own units the drawing has no scale of its own, and lengths in percent stay the same.

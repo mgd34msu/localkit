@@ -624,6 +624,43 @@ export const checks = [
     const said = await allAlike(s, await circlesIn(s.page));
     assert.match(said['a group in itself'], /: 2 elements/);
   }),
+  vector('rules for some screens that name an element or a part of it count where it is reused too', async s => {
+    const logo = '<g id="logo"><path id="p" d="M0 0h50v50h-50z"/><rect id="q" x="55" width="20" height="50"/></g><use href="#logo" x="90" y="90"/>', media = css => `<style>svg #logo{fill:blue}@media screen{${css}}</style>`;
+    // Safari styles what a <use> shows by the place of the original, so a drawing looks different there with a copy.
+    const isSafari = await s.page.evaluate(() => 'GestureEvent' in globalThis);
+    await allAlike(s, isSafari ? { 'the element': media('#logo path{fill:orange}') + logo.replace(/<rect[^>]*>/, '') } : {
+      'the element': media('#logo path{fill:orange}') + logo,
+      'the element itself': '<style>g #a{fill:blue}@media (min-width:1px){#a{stroke:red;stroke-width:6}}</style><g><path id="a" d="M10 10h50v50z"/></g><use href="#a" x="90" y="90"/>',
+      'a part': media('#p{fill:orange}#logo #q{stroke:red;stroke-width:4}') + logo,
+      'every other element': media('#logo :not(#p){fill:orange}') + logo,
+      'an attribute': media('[id="logo"] path{fill:orange}[id$=q]{fill:lime}') + logo,
+      'only the original': media('svg #logo path{fill:orange}#logo rect{fill:lime}') + logo,
+      'rules in rules': media('#logo{#p{fill:lime}#q{fill:orange}}') + logo,
+      'reused in what is reused': `${media('#logo path{fill:orange}#o rect{fill:lime}')}<g id="o">${logo}</g><use href="#o" x="50" y="100"/>`,
+    }, true);
+  }),
+  vector('a border of the svg element looks as in the browser, with every kind of line, round corners and uneven sides', async s => {
+    const shape = '<path d="M60 60h80v60z" fill="#c00"/>', size = 'viewBox="0 0 200 200" width="200" height="200"', files = {}, isChromium = await s.page.evaluate(() => /Chrome/.test(navigator.userAgent));
+    const add = (name, css) => { files[name] = [shape, `${size} style="${css}"`]; };
+    // Every browser has its own shades of a color for the others.
+    for (const kind of ['double', ...isChromium ? ['groove', 'ridge', 'inset', 'outset'] : []]) {
+      add(kind, `border:12px ${kind} #88f`);
+      add(kind + ', round', `border:12px ${kind} #88f;border-radius:40px`);
+      add(kind + ', all sides', `border:12px ${kind} #a60;transform:scale(.5)`);
+    }
+    if (isChromium) {
+      add('without a color', 'color:red;border:13px ridge');
+      add('dark', 'border:13px inset #111');
+      add('each side its own', 'border-width:12px;border-style:double groove solid ridge;border-color:#88f;transform:scale(.5)');
+      add('dashes, round', 'border:10px dashed red;border-radius:40px');
+    }
+    add('turned', 'border:11px double #a60;transform:rotate(20deg) scale(.7)');
+    add('uneven', 'border-style:double;border-width:24px 12px 12px 24px;border-color:#a0f;transform:scale(.5)');
+    add('uneven, round', 'border-style:solid;border-width:30px 8px 10px 12px;border-color:#a80 red green blue;border-radius:50px 20px 60px 10px;transform:scale(.5)');
+    const said = await allAlike(s, files);
+    assert.match(said.double, /: 3 elements (?!.*stay)/);
+    assert.match((await compared(s, shape, `${size} style="border:9px dashed red;border-left:5px solid;border-radius:30px"`)).said, /Left out of a\.svg: round corners of a dashed or dotted border\./);
+  }),
   {
     tool: 'svg-optimizer',
     name: 'the optimized file and the PNG look like the file, with reused parts of deep files, origins of transforms and circles of reused elements',
