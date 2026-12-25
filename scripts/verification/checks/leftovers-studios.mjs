@@ -182,7 +182,11 @@ export const checks = [
           known?.forEach((colour, i) => near(shown[i], colour, 5, `${name} in the browser`));
           const { bytes } = (await run(session, file, link)).files[0];
           areasOf(bytes).forEach((colour, i) => near(colour, shown[i], 6, `${name}, area ${i + 1}`));
-          if (name === 'srgb.jpg') assert.ok(bytes.includes(data.subarray(-400)), 'the JPEG was written anew');
+          if (name !== 'srgb.jpg') continue;
+          // A logo of 400 x 300 pixels has more than 300 dots per inch in its place, so it is reduced. This one has 300.
+          const small = place === 'logo' && four('-resize', '300x225', '-sampling-factor', '4:4:4', '-quality', '95', 'jpg:-');
+          if (small) await writeFile(file, small);
+          assert.ok((small ? (await run(session, file, link)).files[0].bytes : bytes).includes((small || data).subarray(-400)), 'the JPEG was written anew');
         }
       } finally { await rm(folder, { recursive: true, force: true }); }
     },
@@ -228,8 +232,7 @@ export const checks = [
         magick('-size', '60x40', 'xc:red', file);
         await session.openTool('document-suite');
         await page.locator('[data-logo-image]').setInputFiles(file);
-        await press(page, '[data-generate]');
-        await says(page, /^Could not generate: The browser could not save a PNG picture of 60 × 40 pixels/);
+        await says(page, /^logo\.webp cannot be the logo\. The browser could not save a PNG picture of 60 × 40 pixels/);
       } finally { await rm(folder, { recursive: true, force: true }); }
     },
   },

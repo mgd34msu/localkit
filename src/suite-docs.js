@@ -6,16 +6,16 @@
 // with opacity, footer, accent color), preview the first rendered PDF page,
 // and export a polished PDF. Includes recurring packs (a run of monthly
 // documents zipped), JSON spec save/load, and undo history over the spec.
-import { documentPDF, brandFrom } from './tools/business.js';
+import { brandFrom, brandPicture, documentPDF } from './tools/business.js';
 import { packageFiles } from './tools/files.js';
-import { load, save, saveProblem } from './storage.js';
+import { load, save, saveProblem, saveText } from './storage.js';
 import { makeAutosaver, storedAs } from './autosave.js';
-import { localDate } from './tools/schema.js';
+import { fromBase64, localDate, toBase64 } from './tools/schema.js';
 import { imageBlob } from './shared/canvas.js';
-import { CURRENCIES, documentBlocks, documentSpec, documentTotals, moneyText, PAPERS, readItems, TEMPLATES } from './shared/invoice.js';
+import { CURRENCIES, documentBlocks, documentSpec, documentTotals, ENTRIES, entryValue, moneyText, PAPERS, priceText, readEntry, readItems, settleItems, TEMPLATES } from './shared/invoice.js';
 import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onePress, onFiles, sameState, undoKeys } from './shared/studio.js';
 import { fileName, slug } from './shared/words.js';
 
 const optionsOf = names => names.map(name => `<option>${name}</option>`).join('');
@@ -27,6 +27,10 @@ const CONTROLS = {
   startMonth: 'start-month', months: 'months', prefix: 'prefix',
 };
 const PICTURE_PARTS = { logo: 'logo', watermark: 'watermark image' };
+// Bytes of a picture that is saved with a document in localStorage, which has about 5 million characters for all of LocalKit.
+const SAVED_PICTURE = 800000;
+// A text field for one of ENTRIES, because number fields drop the comma of 8,1.
+const entryField = (part, value) => `<input type="text" inputmode="${ENTRIES[part].whole ? 'numeric' : 'decimal'}" autocomplete="off" data-${CONTROLS[part]} data-entry="${part}" value="${value}">`;
 const MENUS = [
   ['File', [['New document…', 'create'], ['Save spec (browser)', 'save-spec'], ['Load saved spec', 'load-spec'], ['Download spec (.json)', 'exp-spec'], ['Open spec…', 'open-spec']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Add item', 'add-item']]],
@@ -81,9 +85,10 @@ export function mountDocumentStudio(host) {
           <div>
             <div class="widget-controls">
               <button type="button" class="button secondary-button" data-add-item>Add item</button>
-              <label>Discount % <input type="number" data-discount value="0" min="0" max="100"></label>
-              <label>Tax % <input type="number" data-tax value="0" min="0" max="100"></label>
+              <label>Discount % ${entryField('discount', '0')}</label>
+              <label>Tax % ${entryField('tax', '0')}</label>
             </div>
+            <p class="hint" data-entry-problem="discount tax" hidden></p>
             <p class="hint">Use the row buttons to duplicate, move, or delete an item. Discount applies before tax. Every line, the discount and the tax are rounded, and the total adds them up.</p>
           </div>
         </div>
@@ -95,7 +100,9 @@ export function mountDocumentStudio(host) {
             <label>Watermark image <input type="file" accept="${PICTURES}" data-watermark-image></label>
             <button type="button" class="text-button" data-remove-picture="watermark" hidden>Remove watermark image</button>
             <label>Watermark text <input type="text" data-watermark-text placeholder="DRAFT"></label>
-            <label>Watermark opacity % <input type="number" data-watermark-opacity value="10" min="0" max="100"></label>
+            <label>Watermark opacity % ${entryField('watermarkOpacity', '10')}</label>
+            <p class="hint" data-entry-problem="watermarkOpacity" hidden></p>
+            <p class="hint">With an image and a text, the image is printed above the text. Pictures get up to 300 dots per inch in the PDF.</p>
             <label>Footer text <input type="text" data-footer-text placeholder="Shown on every page"></label>
             <label>Accent color <input type="color" data-accent value="#2f5d3a"></label>
           </div>
@@ -104,11 +111,12 @@ export function mountDocumentStudio(host) {
           <div>
             <div class="widget-controls">
               <label>Start month <input type="month" data-start-month></label>
-              <label>Months <input type="number" data-months value="6" min="1" max="60"></label>
+              <label>Months ${entryField('months', '6')}</label>
               <label>Number prefix <input type="text" data-prefix value="INV"></label>
               <button type="button" class="button secondary-button" data-export-pack>Generate monthly pack (ZIP)</button>
             </div>
-            <p class="hint">One document per month with sequential numbers like INV-2026-01.</p>
+            <p class="hint" data-entry-problem="months" hidden></p>
+            <p class="hint">One document per month, for up to 60 months, with sequential numbers like INV-2026-01.</p>
           </div>
         </div>
         <div class="editor-group"><strong>Preview</strong>
@@ -125,7 +133,7 @@ export function mountDocumentStudio(host) {
             <label>Open spec <input type="file" accept=".json,application/json" data-open-spec></label>
             <span data-export-link></span>
           </div>
-          <p class="hint">Spec files include every field and line item, but not logo or watermark images. LocalKit keeps those with your work in this browser.</p>
+          <p class="hint">A document saved in the browser keeps its logo and watermark image. Spec files include every field and line item, but not these images.</p>
         </div>
       </aside>
     </div>
@@ -148,6 +156,7 @@ export function mountDocumentStudio(host) {
           <label>Paper <select data-create-paper>${optionsOf(PAPERS)}</select></label>
           <label class="switch"><input type="checkbox" data-create-landscape><span></span> Landscape</label>
           <label class="switch"><input type="checkbox" data-create-sample checked><span></span> Prefill sample content</label>
+          <label class="switch"><input type="checkbox" data-create-keep><span></span> Keep branding, images and recurring pack</label>
           <p class="hint">Creating replaces the current document. Undo brings it back.</p>
           <button type="button" class="button button-primary" data-create-go>Create document</button>
         </div></div>
@@ -187,10 +196,11 @@ export function mountDocumentStudio(host) {
     }
   };
   const syncHistBtns = () => { $('[data-undo-btn]').disabled = !history.canUndo; $('[data-redo-btn]').disabled = !history.canRedo; };
+  const capture = () => ({ spec: collectSpec(), ...pictures });
   const history = createHistory({
-    capture: () => ({ spec: collectSpec(), ...pictures }),
+    capture,
     restore({ spec, ...chosen }) { applySpec(spec); setPictures(chosen); },
-    onChange() { offer.clear(); syncHistBtns(); },
+    onChange() { offer.clear(); syncHistBtns(); syncPreview(); },
   });
   // Text that was typed and not confirmed yet is a step of its own.
   const commitEdit = merge => history.commit('Edit document', { merge });
@@ -212,6 +222,7 @@ export function mountDocumentStudio(host) {
     },
     title: ({ docTitle, template, identifier }) => docTitle?.trim() || `${TEMPLATES[template]?.label || 'Document'} ${identifier || ''}`,
     async restore(state, session) {
+      clearPreview();
       setPictures({ logo: null, watermark: null });
       applySpec(documentSpec(state, { repair: true }));
       history.reset();
@@ -246,24 +257,27 @@ export function mountDocumentStudio(host) {
   };
   host.addEventListener('focusin', () => history.seal());
   host.addEventListener('input', event => {
+    if (event.target.closest('[data-create-dialog]')) return;
     $('[data-undo-btn]').disabled = false;
-    if (!event.target.closest('[data-create-dialog]')) offer.clear();
+    offer.clear();
+    syncPreview();
   });
-  // The arrows of a number field report every step. Until the field is left they are one change.
   host.addEventListener('change', event => {
     if (event.target.closest('[data-create-dialog]')) return;
-    commitEdit(event.target.type === 'number' ? event.target : undefined);
+    commitEdit();
     syncHistBtns();
   });
   const updateTotals = () => {
     const spec = collectSpec(), currency = spec.currency, shown = priced();
     const read = readItems(items, shown);
-    const discount = Math.min(100, Math.max(0, Number(spec.discount) || 0)), tax = Math.max(0, Number(spec.tax) || 0);
-    const totals = documentTotals(read, { currency, discount, tax }), money = units => moneyText(units, currency);
-    const unread = read.filter(item => item.quantityProblem || item.priceProblem).length, left = unread ? ` · ${unread} item${unread === 1 ? '' : 's'} not counted` : '';
+    const { discount, tax } = showEntries();
+    const totals = documentTotals(read, { currency, discount: discount.value, tax: tax.value }), money = units => moneyText(units, currency);
+    const unread = read.filter(item => item.quantityProblem || item.priceProblem).length;
+    const left = [unread && `${unread} item${unread === 1 ? '' : 's'}`, discount.problem && 'discount', tax.problem && 'tax'].filter(Boolean).map(name => ` · ${name} not counted`).join('');
+    const rate = ({ value, problem }) => problem ? 'not counted' : Number(value) + '%';
     $('[data-totals]').textContent = shown ? `Subtotal ${money(totals.subtotal)} · Discount ${money(totals.discount)} · Tax ${money(totals.tax)} · Total ${money(totals.total)}${left}` : `${items.length} lines to pack`;
     $('[data-totals-panel]').innerHTML = shown
-      ? `<div><span>Subtotal</span><strong>${money(totals.subtotal)}</strong></div><div><span>Discount (${discount}%)</span><strong>− ${money(totals.discount)}</strong></div><div><span>Tax (${tax}%)</span><strong>${money(totals.tax)}</strong></div><div><span>Total</span><strong>${money(totals.total)}</strong></div>`
+      ? `<div><span>Subtotal</span><strong>${money(totals.subtotal)}</strong></div><div><span>Discount (${rate(discount)})</span><strong>− ${money(totals.discount)}</strong></div><div><span>Tax (${rate(tax)})</span><strong>${money(totals.tax)}</strong></div><div><span>Total</span><strong>${money(totals.total)}</strong></div>`
       : `<div>${items.length} lines to pack (no prices on a packing slip)</div>`;
     $('[data-doc-summary]').textContent = `${TEMPLATES[spec.template].label} · ${items.length} item${items.length === 1 ? '' : 's'}${shown ? ` · Total ${money(totals.total)}` : ''} · ${spec.paper}${spec.landscape ? ' landscape' : ''}`;
     read.forEach((item, i) => {
@@ -273,8 +287,23 @@ export function mountDocumentStudio(host) {
         input.title = problem ? problem[0].toUpperCase() + problem.slice(1) + '.' : '';
       }
       const amount = $(`[data-item-amount="${i}"]`);
-      if (amount) amount.textContent = item.quantityProblem || item.priceProblem ? '—' : money(totals.lines[i]);
+      if (!amount) return;
+      const isRead = !item.quantityProblem && !item.priceProblem;
+      amount.textContent = isRead ? money(totals.lines[i]) : '—';
+      // 1.500 is 1.5 or 1500, so the row says which.
+      if (isRead && item.twoWays) amount.insertAdjacentHTML('beforeend', ` <small data-item-reading>${esc(`${Number(item.quantity)} × ${priceText(item.price, currency)}`)}</small>`);
     });
+  };
+  // Marks the fields for a single number that cannot be read, says why, and returns what they hold.
+  const showEntries = () => {
+    const read = Object.fromEntries(Object.entries(ENTRIES).map(([part, entry]) => [part, readEntry($(`[data-entry=${part}]`).value, entry)]));
+    for (const [part, { problem }] of Object.entries(read)) $(`[data-entry=${part}]`).setAttribute('aria-invalid', String(Boolean(problem)));
+    for (const note of host.querySelectorAll('[data-entry-problem]')) {
+      const problems = note.dataset.entryProblem.split(' ').map(part => read[part].problem).filter(Boolean);
+      note.hidden = !problems.length;
+      note.textContent = problems.map(problem => problem + '.').join(' ');
+    }
+    return read;
   };
   const ITEM_PARTS = { itemDesc: 'description', itemQty: 'qty', itemPrice: 'price' };
   const itemPart = input => Object.keys(ITEM_PARTS).find(key => key in (input?.dataset || {}));
@@ -299,21 +328,31 @@ export function mountDocumentStudio(host) {
   list.addEventListener('input', ({ target }) => {
     const key = itemPart(target);
     if (!key) return;
-    items[Number(target.dataset[key])][ITEM_PARTS[key]] = target.value;
-    if (key !== 'itemDesc') updateTotals();
+    const index = Number(target.dataset[key]), part = ITEM_PARTS[key];
+    items[index][part] = target.value;
+    if (key === 'itemDesc') return;
+    if (decimal) items[index][part + 'Decimal'] = decimal;
+    items = settleItems(items, decimal ? undefined : { index, key: part });
+    updateTotals();
   });
-  // Quantities and prices are text fields, because number fields drop the comma of 7,25 or refuse 1,899.00.
-  list.addEventListener('keydown', event => {
-    const key = itemPart(event.target), step = { ArrowUp: 1, ArrowDown: -1 }[event.key];
-    if (!step || !['itemQty', 'itemPrice'].includes(key) || event.ctrlKey || event.metaKey || event.altKey) return;
+  for (const entry of host.querySelectorAll('[data-entry]')) entry.addEventListener('input', updateTotals);
+  // Quantities, prices and rates are text fields, because number fields drop the comma of 7,25 or refuse 1,899.00.
+  let decimal = ''; // the decimal separator of a number that an arrow key has changed
+  host.addEventListener('keydown', event => {
+    const input = event.target, key = itemPart(input), entry = ENTRIES[input.dataset?.entry], step = { ArrowUp: 1, ArrowDown: -1 }[event.key];
+    if (!step || !entry && !['itemQty', 'itemPrice'].includes(key) || event.ctrlKey || event.metaKey || event.altKey) return;
     event.preventDefault();
-    const item = readItems(items, priced())[Number(event.target.dataset[key])];
-    if (key === 'itemQty' ? item.quantityProblem : item.priceProblem) return;
-    const [whole, decimals = ''] = (key === 'itemQty' ? item.quantity : item.price).split('.');
-    if (step < 0 && whole === '0') return;
-    event.target.value = Number(whole) + step + (decimals && '.' + decimals);
-    event.target.dispatchEvent(new Event('input', { bubbles: true }));
-    commitEdit(event.target);
+    const item = !entry && readItems(items, priced())[Number(input.dataset[key])];
+    const { value, problem } = entry ? readEntry(input.value, entry) : key === 'itemQty' ? { value: item.quantity, problem: item.quantityProblem } : { value: item.price, problem: item.priceProblem };
+    if (problem || value === '') return;
+    const [whole, decimals = ''] = value.split('.'), next = Number(whole) + step, { min = 0, max = Infinity } = entry || {};
+    if (next < min || Number(`${next}.${decimals || 0}`) > max) return;
+    decimal = decimals && input.value[Math.max(input.value.lastIndexOf('.'), input.value.lastIndexOf(','))];
+    input.value = next + (decimals && decimal + decimals);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    decimal = '';
+    // Until the field is left, all steps are one change.
+    commitEdit(input);
   });
   const newItem = () => ({ description: '', qty: '1', price: '0.00' });
   const move = (i, by) => {
@@ -332,10 +371,22 @@ export function mountDocumentStudio(host) {
   });
   $('[data-add-item]').addEventListener('click', () => { change('Add item', () => { items.push(newItem()); renderItems(); }); });
   for (const name of ['template', 'currency']) $(`[data-${name}]`).addEventListener('change', renderItems);
-  for (const name of ['discount', 'tax']) $(`[data-${name}]`).addEventListener('input', updateTotals);
   for (const name of ['paper', 'landscape']) $(`[data-${name}]`).addEventListener('change', updateTotals);
-  // The change event reaches the Studio after this, and then the choice becomes a step.
-  for (const part of Object.keys(PICTURE_PARTS)) onFiles($(`[data-${part}-image]`), ([file]) => { pictures[part] = file; $(`[data-remove-picture=${part}]`).hidden = false; }, { keep: true });
+  // The change event reaches the Studio after this, and then the choice becomes a step. A picture that cannot be used is taken
+  // out again.
+  for (const [part, name] of Object.entries(PICTURE_PARTS)) onFiles($(`[data-${part}-image]`), async ([file]) => {
+    const before = pictures[part], opening = `Opening ${file.name}…`;
+    pictures[part] = file;
+    $(`[data-remove-picture=${part}]`).hidden = false;
+    say(opening);
+    const problem = await preparePicture(part, file).then(() => '', error => error.message || String(error));
+    if (pictures[part] !== file) return;
+    if (!problem) { if (status.textContent === opening) say(`${file.name} is the ${name}.`); return; }
+    setPictures({ [part]: before });
+    history.commit(`Remove ${name}`, { amend: true });
+    autosave.schedule();
+    say(`${file.name} cannot be the ${name}. ${problem}${before ? ` The ${name} is still ${before.name}.` : ''}`);
+  }, { keep: true });
   host.addEventListener('click', event => {
     const part = event.target.closest('[data-remove-picture]')?.dataset.removePicture;
     if (!part) return;
@@ -348,7 +399,7 @@ export function mountDocumentStudio(host) {
     const format = await contentFormat(file);
     const type = { PNG: 'image/png', JPEG: 'image/jpeg' }[format];
     if (type) return file.type === type ? file : new File([file], file.name, { type });
-    const bitmap = await pictureOf(file, { side: 1200 });
+    const bitmap = await pictureOf(file, { side: 2400 }); // enough for a drawing as watermark
     const canvas = document.createElement('canvas');
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;
@@ -359,31 +410,40 @@ export function mountDocumentStudio(host) {
     bitmap.close();
     return new File([await imageBlob(canvas, made === 'image/jpeg' ? 'JPEG' : 'PNG', 92)], file.name, { type: made });
   };
-  const pdfPictures = new WeakMap(); // by chosen file, because a large photo takes seconds
-  const brandPicture = async file => {
-    if (!file) return [];
-    if (!pdfPictures.has(file)) pdfPictures.set(file, pdfPicture(file));
-    return [await pdfPictures.get(file)];
+  // What the PDF gets for each chosen file, because a large photo takes seconds: { file, made: { <use>: picture } }. A watermark
+  // is prepared for its place on the page.
+  const prepared = new WeakMap();
+  const preparePicture = async (part, file) => {
+    const page = { paper: $('[data-paper]').value, landscape: $('[data-landscape]').checked, both: Boolean($('[data-watermark-text]').value.trim()) };
+    if (!prepared.has(file)) prepared.set(file, { file: pdfPicture(file), made: {} });
+    const { file: opened, made } = prepared.get(file), use = part === 'logo' ? part : JSON.stringify(page);
+    return made[use] ??= opened.then(picture => brandPicture(picture, part, page));
   };
-  const brand = async () => brandFrom({
-    logoImage: await brandPicture(pictures.logo),
-    watermarkImage: await brandPicture(pictures.watermark),
+  const chosenPicture = async part => {
+    const file = pictures[part];
+    if (!file) return [];
+    try { return [await preparePicture(part, file)]; } catch (error) { throw new Error(`The ${PICTURE_PARTS[part]} ${file.name} cannot be used. ${error.message || error}`); }
+  };
+  const brand = async ({ paper, landscape }) => brandFrom({
+    logoImage: await chosenPicture('logo'),
+    watermarkImage: await chosenPicture('watermark'),
     watermarkText: $('[data-watermark-text]').value,
     watermarkOpacity: $('[data-watermark-opacity]').value,
     footerText: $('[data-footer-text]').value,
     accent: $('[data-accent]').value,
-  });
+  }, { paper, landscape });
   // The document as it is printed. `number` and `date` are given for the documents of a pack.
   const buildDocument = (number, date) => {
     const spec = collectSpec(), { label } = TEMPLATES[spec.template];
     const read = readItems(items, priced()), wrong = read.findIndex(item => item.problem);
     if (wrong >= 0) throw new Error(`Item ${wrong + 1}${items[wrong].description.trim() ? ` (${items[wrong].description.trim().slice(0, 60)})` : ''}: ${read[wrong].problem}.`);
-    for (const [name, title] of [['discount', 'Discount'], ['tax', 'Tax']]) if ($(`[data-${name}]`).validity.badInput || Number(spec[name]) < 0) throw new Error(`${title} is not a percentage.`);
+    const discount = entryValue(spec.discount, ENTRIES.discount), tax = entryValue(spec.tax, ENTRIES.tax);
+    if (!date && $('[data-date]').validity.badInput) throw new Error('The date is not complete.');
     const title = spec.docTitle.trim() || label, shownNumber = number ?? spec.identifier.trim();
     const { blocks } = documentBlocks({
       title, number: [shownNumber && '#' + shownNumber, date ?? spec.date].filter(Boolean).join(' · '),
       headerText: spec.headerText, sender: spec.sender.trim(), recipient: spec.recipient.trim(), notes: spec.notes.trim(),
-      items: read, priced: priced(), currency: spec.currency, discount: Math.min(100, Number(spec.discount)), tax: Number(spec.tax),
+      items: read, priced: priced(), currency: spec.currency, discount, tax,
     });
     return { title, blocks, page: { title, paper: spec.paper, landscape: spec.landscape } };
   };
@@ -395,10 +455,10 @@ export function mountDocumentStudio(host) {
   const buildCurrentPdf = async () => {
     const { title, blocks, page } = buildDocument();
     let note = '';
-    const pdf = await documentPDF(blocks, { ...page, brand: await brand(), warn: message => { note = message; } });
+    const pdf = await documentPDF(blocks, { ...page, brand: await brand(page), warn: message => { note = message; } });
     return { pdf, title, note };
   };
-  const doGenerate = async () => {
+  const doGenerate = onePress(async () => {
     say('Generating the PDF…');
     commitEdit(); // Otherwise leaving the field later would count as a change.
     const before = offer.changes;
@@ -408,63 +468,124 @@ export function mountDocumentStudio(host) {
       offer.show(new Blob([pdf], { type: 'application/pdf' }), fileName(slug(title, { accents: true, max: 80, fallback: 'document' }) + '.pdf'));
       say(['Generated ' + title + ' PDF.', note].filter(Boolean).join(' '));
     } catch (error) { say('Could not generate: ' + (error.message || error)); }
-  };
+  }, capture);
   $('[data-generate]').addEventListener('click', doGenerate);
-  $('[data-export-pack]').addEventListener('click', async () => {
+  $('[data-export-pack]').addEventListener('click', onePress(async () => {
     say('Generating the PDFs…');
     commitEdit();
     const before = offer.changes;
     try {
-      const [startYear, startMonth] = ($('[data-start-month]').value || localDate().slice(0, 7)).split('-').map(Number);
-      if (!(startMonth >= 1 && startMonth <= 12 && startYear > 999)) throw new Error('The start month must look like 2026-01.');
-      const count = Math.min(60, Math.max(1, Math.floor(Number($('[data-months]').value)) || 1));
+      const [startYear, startMonth] = $('[data-start-month]').value.split('-').map(Number);
+      if (!(startMonth >= 1 && startMonth <= 12 && startYear > 999)) throw new Error('Choose a start month, such as 2026-01.');
+      const count = Number(entryValue($('[data-months]').value, ENTRIES.months));
       const prefix = ($('[data-prefix]').value.trim() || 'INV').toUpperCase();
       const documents = Array.from({ length: count }, (_, i) => {
         const month = localDate(new Date(startYear, startMonth - 1 + i, 1)).slice(0, 7), number = `${prefix}-${month}`;
         return { number, ...buildDocument(number, `${month}-01`) };
       });
-      const branding = await brand(), files = [];
+      const branding = await brand(documents[0].page), files = [];
       let note = '';
       for (const { number, blocks, page } of documents) {
+        if (files.length) say(`Generating the PDFs… ${files.length} of ${count}`);
         const pdf = await documentPDF(blocks, { ...page, brand: branding, warn: message => { note = message; } });
         files.push({ name: fileName(number.toLowerCase() + '.pdf'), blob: new Blob([pdf], { type: 'application/pdf' }) });
       }
       const packed = await packageFiles(files, 'document-pack');
       if (!isCurrent(before)) return;
       offer.show(packed.blob, packed.name);
-      say([`Generated ${count} monthly documents packed as ${packed.name}.`, note].filter(Boolean).join(' '));
+      say([`Generated ${count} monthly document${count === 1 ? '' : 's'} packed as ${packed.name}.`, note].filter(Boolean).join(' '));
     } catch (error) { say('Pack failed: ' + (error.message || error)); }
-  });
-  const renderPreviewPdf = async () => {
-    const info = $('[data-preview-info]');
-    info.textContent = 'Rendering PDF…';
+  }, capture));
+  // The preview belongs to the document as it was then. Later changes dim it, and another document takes it away.
+  const preview = $('[data-preview-canvas]'), previewInfo = $('[data-preview-info]'), noPreview = previewInfo.textContent;
+  let previewed = null; // { state, info }
+  const printed = () => { const { spec: { startMonth, months, prefix, ...spec }, ...chosen } = capture(); return { spec, ...chosen }; };
+  let previewRun = 0; // counts the previews, because rendering takes a moment
+  function syncPreview() {
+    if (!previewed) return;
+    const isOld = !sameState(previewed.state, printed());
+    preview.classList.toggle('is-old', isOld);
+    previewInfo.textContent = isOld ? 'The document has changed since this preview. Render the first page again.' : previewed.info;
+  }
+  function clearPreview(info = noPreview) {
+    previewRun++;
+    previewed = null;
+    preview.hidden = true;
+    previewInfo.textContent = info;
+  }
+  const renderPreviewPdf = onePress(async () => {
+    const run = previewRun, state = printed();
+    previewInfo.textContent = 'Rendering PDF…';
     let doc;
     try {
       const { pdf, note } = await buildCurrentPdf();
       doc = await viewPdf(pdf.slice());
       const page = await doc.getPage(1);
-      const canvas = $('[data-preview-canvas]');
       const viewport = page.getViewport({ scale: 640 / page.getViewport({ scale: 1 }).width });
-      canvas.width = Math.round(viewport.width);
-      canvas.height = Math.round(viewport.height);
-      await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+      const drawn = document.createElement('canvas');
+      drawn.width = Math.round(viewport.width);
+      drawn.height = Math.round(viewport.height);
+      await page.render({ canvasContext: drawn.getContext('2d'), viewport }).promise;
       page.cleanup();
-      canvas.hidden = false;
-      info.textContent = `Page 1 of ${doc.numPages} · ${(pdf.byteLength / 1024).toFixed(0)} KB · ${$('[data-paper]').value}${$('[data-landscape]').checked ? ' landscape' : ''}`;
+      if (run !== previewRun) return false;
+      preview.width = drawn.width;
+      preview.height = drawn.height;
+      preview.getContext('2d').drawImage(drawn, 0, 0);
+      preview.hidden = false;
+      previewed = { state, info: `Page 1 of ${doc.numPages} · ${(pdf.byteLength / 1024).toFixed(0)} KB · ${state.spec.paper}${state.spec.landscape ? ' landscape' : ''}` };
+      syncPreview();
       say(['Preview rendered.', note].filter(Boolean).join(' '));
+      return true;
     } catch (error) {
-      info.textContent = 'Preview failed: ' + (error.message || error).toString().slice(0, 120);
+      if (run !== previewRun) return false;
+      const problem = 'Preview failed: ' + (error.message || error).toString().slice(0, 300);
+      clearPreview(problem);
+      say(problem);
+      return false;
     } finally { doc?.loadingTask.destroy(); }
-  };
+  }, () => [previewRun, capture()]);
   $('[data-preview]').addEventListener('click', renderPreviewPdf);
-  $('[data-save-spec]').addEventListener('click', () => { say(save('document-studio-spec', collectSpec()) ? 'Document saved in this browser profile.' : 'The document was not saved. ' + saveProblem()); });
-  $('[data-load-spec]').addEventListener('click', () => {
+  // From the menu the preview is far down the page, on a phone below everything else.
+  const showPreview = async () => {
+    const focused = document.activeElement;
+    if (await renderPreviewPdf() && host.isConnected && document.activeElement === focused) preview.closest('.editor-group').scrollIntoView({ block: 'start' });
+  };
+  // A document saved in the browser has its pictures with it, as { name, type, data } in Base64, or { name } when a picture is
+  // too large for that. What is stored is the picture as the PDF gets it, unless the file itself is smaller. Version 1.1.0 did
+  // not store them.
+  const savedPicture = async (part, file) => {
+    const made = await preparePicture(part, file).catch(() => null), smaller = made && made.data.byteLength < file.size;
+    if ((smaller ? made.data.byteLength : file.size) > SAVED_PICTURE) return { name: file.name };
+    return { name: file.name, type: smaller ? made.type : file.type, data: toBase64(new Uint8Array(smaller ? made.data : await file.arrayBuffer())) };
+  };
+  const nameOf = spec => spec.docTitle?.trim() || `${TEMPLATES[spec.template]?.label || 'Document'} ${spec.identifier || ''}`.trim();
+  const listed = pictures => Object.keys(pictures).map(part => `${PICTURE_PARTS[part]} (${pictures[part].name})`).join(' and the ');
+  const saveDocument = onePress(async () => {
+    const { spec, ...chosen } = capture(), saved = {};
+    for (const part of Object.keys(PICTURE_PARTS)) if (chosen[part]) saved[part] = await savedPicture(part, chosen[part]).catch(() => ({ name: chosen[part].name }));
+    const store = pictures => saveText('document-studio-spec', JSON.stringify({ ...spec, pictures }), true);
+    const before = load('document-studio-spec', null), names = Object.fromEntries(Object.entries(saved).map(([part, { name }]) => [part, { name }]));
+    const kept = store(saved) ? saved : store(names) ? names : null;
+    if (!kept) { save('document-studio-spec', { ...spec, pictures: names }); say('The document was not saved. ' + saveProblem()); return; }
+    const left = Object.fromEntries(Object.entries(kept).filter(([, picture]) => !picture.data)), several = Object.keys(left).length > 1;
+    say('Document saved in this browser profile.' + (before && nameOf(before) !== nameOf(spec) ? ` It takes the place of “${nameOf(before)}”.` : '')
+      + (Object.keys(left).length ? ` The ${listed(left)} ${several ? 'are' : 'is'} too large to be saved with it. Choose ${several ? 'them' : 'it'} again after loading.` : ''));
+  }, capture);
+  $('[data-save-spec]').addEventListener('click', saveDocument);
+  const pictureFile = picture => { try { return picture?.data ? new File([fromBase64(picture.data)], String(picture.name || 'picture'), { type: String(picture.type || '') }) : null; } catch { return null; } };
+  $('[data-load-spec]').addEventListener('click', event => {
+    if (event.detail > 1) return; // the second click of a double click
     const saved = load('document-studio-spec', null);
     if (!saved) { say('No saved document in this profile yet.'); return; }
     commitEdit();
     autosave.startNew();
-    change('Load saved document', () => applySpec(documentSpec(saved, { repair: true })));
-    say('Saved document loaded.');
+    const parts = saved.pictures && typeof saved.pictures === 'object' ? saved.pictures : null;
+    const opened = Object.fromEntries(Object.keys(PICTURE_PARTS).map(part => [part, pictureFile(parts?.[part])]));
+    const left = Object.fromEntries(Object.keys(PICTURE_PARTS).filter(part => parts?.[part] && !opened[part]).map(part => [part, parts[part]]));
+    clearPreview();
+    change('Load saved document', () => { applySpec(documentSpec(saved, { repair: true })); setPictures(opened); });
+    say('Saved document loaded.' + (!parts ? ' It was saved without its images. If it had a logo or a watermark image, choose them again.'
+      : Object.keys(left).length ? ` The ${listed(left)} ${Object.keys(left).length > 1 ? 'were' : 'was'} not saved with it. Choose ${Object.keys(left).length > 1 ? 'them' : 'it'} again.` : ''));
   });
   $('[data-export-spec]').addEventListener('click', () => {
     commitEdit();
@@ -484,8 +605,10 @@ export function mountDocumentStudio(host) {
     if (!spec) return;
     commitEdit();
     autosave.startNew();
-    change('Open spec', () => applySpec(spec));
-    say('Spec loaded from ' + file.name + '.');
+    const gone = Object.keys(PICTURE_PARTS).filter(part => pictures[part]).map(part => PICTURE_PARTS[part]);
+    clearPreview();
+    change('Open spec', () => { applySpec(spec); setPictures({ logo: null, watermark: null }); });
+    say('Spec loaded from ' + file.name + '.' + (gone.length ? ` The ${gone.join(' and the ')} of the document before ${gone.length > 1 ? 'do' : 'does'} not belong to it. Choose ${gone.length > 1 ? 'them' : 'it'} again if this document needs ${gone.length > 1 ? 'them' : 'it'}.` : ''));
   });
   $('[data-undo-btn]').addEventListener('click', undo);
   $('[data-redo-btn]').addEventListener('click', redo);
@@ -504,7 +627,13 @@ export function mountDocumentStudio(host) {
     $('[data-create-summary]').textContent = `${TEMPLATES[tmpl].label} · ${$('[data-create-paper]').value}${$('[data-create-landscape]').checked ? ' landscape' : ''} · ${$('[data-create-currency]').value}`;
   };
   const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-title]' });
-  const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
+  const openCreateDialog = () => {
+    // What was entered for the last document does not belong to the next one.
+    if (!createDialog.isOpen) { $('[data-create-title]').value = ''; $('[data-create-id]').value = '001'; $('[data-create-keep]').checked = false; }
+    renderPresets();
+    updateCreateSummary();
+    createDialog.open();
+  };
   const closeCreateDialog = createDialog.close;
   $('[data-create-open]').addEventListener('click', openCreateDialog);
   host.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
@@ -520,15 +649,21 @@ export function mountDocumentStudio(host) {
     const sample = $('[data-create-sample]').checked;
     commitEdit();
     autosave.startNew();
-    change('New document', () => applySpec({
-      ...collectSpec(), // The branding and the recurring pack stay.
-      template: tmpl, docTitle: $('[data-create-title]').value.trim(), identifier: $('[data-create-id]').value.trim() || '001', date: localDate(),
-      currency: $('[data-create-currency]').value, paper: $('[data-create-paper]').value, landscape: $('[data-create-landscape]').checked,
-      sender: sample ? 'Your Studio\n123 Main Street\nSpringfield' : '', recipient: sample ? 'Example Client\n456 Oak Avenue\nSpringfield' : '',
-      items: sample ? [{ description: 'Design services', qty: '1', price: '500.00' }, { description: 'Hosting (monthly)', qty: '2', price: '25.00' }] : [newItem()],
-      notes: sample ? 'Payment due within 14 days. Thank you.' : '', discount: '0', tax: '0',
-    }));
+    const start = $('[data-create-keep]').checked ? collectSpec() : documentSpec({}, { repair: true });
+    clearPreview();
+    change('New document', () => {
+      applySpec({
+        ...start,
+        template: tmpl, docTitle: $('[data-create-title]').value.trim(), identifier: $('[data-create-id]').value.trim() || '001', date: localDate(),
+        currency: $('[data-create-currency]').value, paper: $('[data-create-paper]').value, landscape: $('[data-create-landscape]').checked,
+        sender: sample ? 'Your Studio\n123 Main Street\nSpringfield' : '', recipient: sample ? 'Example Client\n456 Oak Avenue\nSpringfield' : '',
+        items: sample ? [{ description: 'Design services', qty: '1', price: '500.00' }, { description: 'Hosting (monthly)', qty: '2', price: '25.00' }] : [newItem()],
+        notes: sample ? 'Payment due within 14 days. Thank you.' : '', discount: '0', tax: '0',
+      });
+      if (!$('[data-create-keep]').checked) setPictures({ logo: null, watermark: null });
+    });
     closeCreateDialog();
+    dockDialog.close();
     say(`Created ${TEMPLATES[tmpl].label} document.`);
   });
   const shortcuts = bindShortcuts(host, [
@@ -540,9 +675,9 @@ export function mountDocumentStudio(host) {
   dockModal.innerHTML = `<div class="create-panel" role="dialog" aria-label="Document and branding"><div class="create-head"><strong>Document &amp; branding</strong><button type="button" class="icon-button" data-dock-close aria-label="Close">✕</button></div><div data-dock-modal-body></div></div>`;
   $('.document-editor').append(dockModal);
   dockModal.querySelector('[data-dock-modal-body]').append($('[data-header-text]')?.closest('.editor-group'), $('[data-export-pack]')?.closest('.editor-group'), $('[data-save-spec]')?.closest('.editor-group'));
-  const openDockModal = makeDialog(dockModal, { closer: '[data-dock-close]' }).open;
+  const dockDialog = makeDialog(dockModal, { closer: '[data-dock-close]' });
   const runMenuAction = act => {
-    if (act === 'doc-settings') openDockModal();
+    if (act === 'doc-settings') dockDialog.open();
     else if (act === 'create') openCreateDialog();
     else if (act === 'save-spec') $('[data-save-spec]')?.click();
     else if (act === 'load-spec') $('[data-load-spec]')?.click();
@@ -559,7 +694,7 @@ export function mountDocumentStudio(host) {
       }
     }
     else if (act === 'generate') doGenerate();
-    else if (act === 'preview') renderPreviewPdf();
+    else if (act === 'preview') showPreview();
     else if (act === 'pack') $('[data-export-pack]')?.click();
     else if (act === 'shortcuts') say(shortcuts.text() + ' Text fields keep their own undo while you type. Row buttons duplicate, move, and delete items.');
     else if (act === 'about') say('Document Studio: invoices, bills, receipts, quotes, and more with live totals, branding, PDF preview, recurring packs, and spec save/load, entirely in your browser.');

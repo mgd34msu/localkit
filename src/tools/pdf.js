@@ -1303,7 +1303,7 @@ async function documentResult(file, { blocks, stats = {}, note, preview }, { mod
     const title = (docTitle || '').trim(), header = (headerText || '').trim();
     const bytes = await documentPDF([
       { type: 'heading', text: title || name, size: 20 }, ...(header ? [{ type: 'muted', text: header }] : []), ...blocksForPDF(blocks),
-    ], { paper: 'A4', title: title || name, brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }), warn: message => notes.push(message), signal });
+    ], { paper: 'A4', title: title || name, brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { paper: 'A4' }), warn: message => notes.push(message), signal });
     result.files = [download(name + '.pdf', bytes, 'application/pdf')];
   } else {
     const text = blocksText(blocks);

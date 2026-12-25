@@ -36,7 +36,9 @@ const mapNumbers = (fields, values, change) => Object.fromEntries(Object.entries
 // '' and ran the step with 0, so '' in a stored step means 0, or the default value where a tool needs more than 0.
 // toStep() takes entered values, fromStep() returns them.
 export const toStep = (fields, entered) => mapNumbers(fields, entered, value => value === '' ? null : value);
-export const fromStep = (fields, stored) => mapNumbers(fields, stored, (value, { min, value: standard }) => value === '' ? min > 0 && standard !== '' ? standard ?? '' : 0 : value ?? '');
+// A cleared number can belong to a field that has become a text field since.
+export const fromStep = (fields, stored) => Object.fromEntries(Object.entries(mapNumbers(fields, stored, (value, { min, value: standard }) => value === '' ? min > 0 && standard !== '' ? standard ?? '' : 0 : value))
+  .map(([id, value]) => [id, value ?? '']));
 
 // The text field that receives text from another tool: the one that says so with `receives`, the address or host that a
 // tool is about, or its first text area.

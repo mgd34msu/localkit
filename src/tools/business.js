@@ -10,12 +10,14 @@ let embedPicture, pictureForPDF;
 const needPdfImage = async () => { ({ embedPicture, pictureForPDF } = await import('../shared/pdf-image.js')); };
 let numberWordLists, roman, wordMarker;
 const needWordLists = async () => { ({ numberWordLists, roman, wordMarker } = await import('../shared/word-lists.js')); };
-let csvTable, documentBlocks, moneyText, moneyUnits, plainMoney, readItemList;
-const needInvoice = async () => { ({ csvTable, documentBlocks, moneyText, moneyUnits, plainMoney, readItemList } = await import('../shared/invoice.js')); };
+let csvTable, documentBlocks, ENTRIES, entryValue, moneyText, moneyUnits, plainMoney, readItemList;
+const needInvoice = async () => { ({ csvTable, documentBlocks, ENTRIES, entryValue, moneyText, moneyUnits, plainMoney, readItemList } = await import('../shared/invoice.js')); };
 let showMarkdown;
 const needRender = async () => { ({ showMarkdown } = await import('../shared/render.js')); };
 
 export const tools = {};
+// A number for a document. It is a text field, because browsers drop the comma of 8,1 from a number field.
+const typedNumber = (id, label, value) => field(id, label, value, 'text', { inputmode: 'decimal' });
 const num = (id, label, value, min = 0) => number(id, label, value, { min, step: 'any' });
 const nonzero = value => { if (!value) throw new Error('A divisor must be nonzero.'); return value; };
 const percent = value => tidyNumber(value * 100) + '%';
@@ -50,6 +52,14 @@ tools['salary-calculator'] = tool('Convert gross pay between hourly, weekly, mon
 }, { auto: true, live: true, action: 'Calculate', upgrade: values => ({ per: 'Hour', ...values }) });
 
 const paperSizes = { Letter: [612, 792], A4: [595.28, 841.89], A5: [419.53, 595.28], Legal: [612, 1008] };
+const pageSize = ({ paper = 'Letter', landscape = false } = {}) => landscape ? [...paperSizes[paper]].reverse() : paperSizes[paper];
+// Where the watermark is on a page of this size. A picture and a text get a part of the page each, the picture above the
+// text, because a strong or gray picture would hide the text.
+const LOGO = [180, 54];
+function watermarkPlaces([width, height], both) {
+  const picture = both ? { width: width * .72, height: height * .46, y: height * .47 } : { width: width * .72, height: height * .72, y: height * .14 };
+  return { picture: { x: width * .14, ...picture }, text: { x: 18, y: both ? height * .06 : 18, width: width - 36, height: both ? height * .38 : height - 36 } };
+}
 // Blocks: { text, type?: 'heading' | 'muted' | 'code', size?, indent?, marker? }, { type: 'page' },
 // { type: 'image', source, width?, height? } with the size in CSS pixels, and
 // { type: 'table', headers, rows, widths? } where a cell is a value or { text, span, align } with align 'right' or 'center'.
@@ -69,7 +79,7 @@ export async function documentPDF(blocks, { paper = 'Letter', title = '', margin
   const used = list => { const all = list.flat(Infinity).filter(Boolean); return all.length ? all : undefined; };
   const type = await pdfText(document, { regular: used(texts.regular), bold: used(texts.bold), mono: used(texts.mono) });
   const { regular, bold, mono } = type;
-  const dimensions = landscape ? [...paperSizes[paper]].reverse() : paperSizes[paper];
+  const dimensions = pageSize({ paper, landscape });
   const [width, height] = dimensions;
   let page = document.addPage(dimensions);
   let cursor = height - margin;
@@ -85,13 +95,15 @@ export async function documentPDF(blocks, { paper = 'Letter', title = '', margin
   if (brand?.footerText && !footer) throw new Error('The footer text is too long for the bottom of a page. Shorten it.');
   const footerTop = footer ? 32 + (footer.lines.length - 1) * footer.leading + 12 : 0;
   const bottom = Math.max(margin, footerTop + 4);
+  const places = watermarkPlaces(dimensions, Boolean(watermarkImage && brand.watermarkText));
   function drawWatermark(target) {
     if (!watermarkOpacity) return;
     if (watermarkImage) {
-      const scaled = watermarkImage.scaleToFit(width * .72, height * .72);
-      target.drawImage(watermarkImage, { x: (width - scaled.width) / 2, y: (height - scaled.height) / 2, ...scaled, opacity: watermarkOpacity });
-    } else if (brand?.watermarkText) {
-      bold.drawCentred(target, brand.watermarkText, { x: 18, y: 18, width: width - 36, height: height - 36, size: 54, angle: 35, color: rgb(.5, .53, .5), opacity: watermarkOpacity });
+      const place = places.picture, scaled = watermarkImage.scaleToFit(place.width, place.height);
+      target.drawImage(watermarkImage, { x: place.x + (place.width - scaled.width) / 2, y: place.y + (place.height - scaled.height) / 2, ...scaled, opacity: watermarkOpacity });
+    }
+    if (brand?.watermarkText) {
+      bold.drawCentred(target, brand.watermarkText, { ...places.text, size: 54, angle: 35, color: rgb(.5, .53, .5), opacity: watermarkOpacity });
     }
   }
   function drawFooter(target, pageNumber) {
@@ -107,7 +119,7 @@ export async function documentPDF(blocks, { paper = 'Letter', title = '', margin
   function advance() { page = document.addPage(dimensions); drawWatermark(page); cursor = height - margin; logo = null; }
   drawWatermark(page);
   if (logoImage) {
-    const scaled = logoImage.scaleToFit(180, 54);
+    const scaled = logoImage.scaleToFit(...LOGO);
     logo = { left: width - margin - scaled.width, bottom: height - margin - scaled.height + 18 };
     page.drawImage(logoImage, { x: logo.left, y: logo.bottom, ...scaled });
   }
@@ -289,20 +301,28 @@ export const brandFields = [
   files('image/*,.png,.jpg,.jpeg,.webp', false, 'Header logo image (optional)', 'logoImage'),
   files('image/*,.png,.jpg,.jpeg,.webp', false, 'Watermark image (optional)', 'watermarkImage'),
   field('watermarkText', 'Watermark text (optional)'),
-  number('watermarkOpacity', 'Watermark opacity (%)', 10, { min: 0, step: 'any', optional: true }), // empty: as strong as the PDF decides
+  typedNumber('watermarkOpacity', 'Watermark opacity (%)', '10'), // empty: as strong as the PDF decides
   field('footerText', 'Footer text (every page)'),
   color('accent', 'Accent color', '#2f5d3a'),
 ];
-export async function brandFrom(values) {
+// `page` is { paper, landscape } of the document, because pictures get the size that they need there. brandPicture() makes one
+// of them, which brandFrom() also takes instead of a file.
+export const brandPicture = async (file, part, { both = false, ...page } = {}) => {
   await needPdfImage();
-  const image = async (list, name) => list?.[0] ? pictureForPDF(list[0], name) : null;
-  const opacity = values.watermarkOpacity, given = !['', null, undefined].includes(opacity) && Number.isFinite(Number(opacity));
+  const { width, height } = watermarkPlaces(pageSize(page), both).picture;
+  return part === 'logo' ? pictureForPDF(file, 'The header logo', { room: LOGO }) : pictureForPDF(file, 'The watermark image', { room: [width, height] });
+};
+export async function brandFrom(values, page = {}) {
+  await needInvoice();
+  const watermarkText = (values.watermarkText || '').trim(), marked = Boolean(watermarkText || values.watermarkImage?.[0]);
+  const opacity = marked ? entryValue(values.watermarkOpacity, ENTRIES.watermarkOpacity) : '';
+  const image = async (list, part) => list?.[0] ? list[0].data ? list[0] : brandPicture(list[0], part, { ...page, both: Boolean(watermarkText) }) : null;
   return {
-    logo: await image(values.logoImage, 'The header logo'),
-    watermark: await image(values.watermarkImage, 'The watermark image'),
-    watermarkText: (values.watermarkText || '').trim(),
+    logo: await image(values.logoImage, 'logo'),
+    watermark: await image(values.watermarkImage, 'watermark'),
+    watermarkText,
     // Undefined leaves the strength to the PDF. 0 hides the watermark.
-    watermarkOpacity: given ? Math.min(100, Math.max(0, Number(opacity))) / 100 : undefined,
+    watermarkOpacity: opacity === '' ? undefined : Number(opacity) / 100,
     footerText: (values.footerText || '').trim(),
     accent: values.accent || '',
   };
@@ -318,12 +338,12 @@ for (const [id, title] of Object.entries(docTypes)) {
     field('docTitle', 'Document title (blank for ' + title + ')'),
     field('identifier', 'Document number', '001'), todayField('date', 'Date'),
     text('sender', 'From'), text('recipient', 'To'), text('items', priced ? 'Items CSV (description, quantity, unit price)' : 'Items CSV (description, quantity)', priced ? 'Example item,1,25.00' : 'Example item,1'),
-    ...(priced ? [choice('currency', 'Currency', CURRENCIES), num('tax', 'Tax (%)', 0), num('discount', 'Discount (%)', 0)] : []),
+    ...(priced ? [choice('currency', 'Currency', CURRENCIES), typedNumber('tax', 'Tax (%)', '0'), typedNumber('discount', 'Discount (%)', '0')] : []),
     text('notes', 'Notes or payment terms'),
     ...brandFields,
-  ], async ({ docTitle, identifier, date, sender, recipient, items, currency = 'USD', tax = 0, discount = 0, notes, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
+  ], async ({ docTitle, identifier, date, sender, recipient, items, currency = 'USD', tax: typedTax = 0, discount: typedDiscount = 0, notes, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
     await needInvoice();
-    if (discount > 100) throw new Error('Discount must be at most 100%.');
+    const tax = entryValue(typedTax, ENTRIES.tax), discount = entryValue(typedDiscount, ENTRIES.discount);
     const rows = await readItemList(items, priced), name = (docTitle || '').trim() || title;
     const { blocks, totals } = documentBlocks({ title: name, number: [identifier && '#' + identifier, date].filter(Boolean).join(' · '), headerText, sender, recipient, notes, items: rows, priced, currency, discount, tax });
     let note;
@@ -339,8 +359,10 @@ tools['late-fee-calculator'] = tool('Estimate late fees and interest on an overd
   const fee = mode === 'Daily compounding' ? moneyUnits('USD', [compounded]) : moneyUnits('USD', [amount, overdue, rate], 36500n);
   return { stats: { 'Days charged': overdue, 'Late fee': fromUnits(fee, 2), Total: fromUnits(moneyUnits('USD', [amount]) + fee, 2), 'Fee text': `${moneyText(fee, 'USD')} at ${rate}% per year` } };
 });
-tools['recurring-invoice-pack'] = tool('Generate a run of monthly invoices as PDFs in a ZIP.', [field('docTitle', 'Document title (blank for Invoice)'), text('sender', 'From'), text('recipient', 'Bill to', 'Example client'), text('description', 'Monthly service', 'Hosting and maintenance'), num('amount', 'Monthly amount', 150), num('tax', 'Tax (%)', 0), freshField('startMonth', 'Start month (YYYY-MM)', () => localDate().slice(0, 7)), num('count', 'Invoices to generate', 6, 1), choice('currency', 'Currency', CURRENCIES), field('prefix', 'Invoice prefix', 'INV'), ...brandFields], async ({ docTitle, sender, recipient, description, amount, tax, startMonth, count, currency, prefix, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
+tools['recurring-invoice-pack'] = tool('Generate a run of monthly invoices as PDFs in a ZIP.', [field('docTitle', 'Document title (blank for Invoice)'), text('sender', 'From'), text('recipient', 'Bill to', 'Example client'), text('description', 'Monthly service', 'Hosting and maintenance'), typedNumber('amount', 'Monthly amount', '150'), typedNumber('tax', 'Tax (%)', '0'), freshField('startMonth', 'Start month (YYYY-MM)', () => localDate().slice(0, 7)), typedNumber('count', 'Invoices to generate', '6'), choice('currency', 'Currency', CURRENCIES), field('prefix', 'Invoice prefix', 'INV'), ...brandFields], async ({ docTitle, sender, recipient, description, amount: typedAmount, tax: typedTax, startMonth, count: typedCount, currency, prefix, headerText = '', logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { signal } = {}) => {
   await needInvoice();
+  const amount = entryValue(typedAmount, { label: 'Monthly amount', amount: true }), tax = entryValue(typedTax, ENTRIES.tax);
+  const count = Number(entryValue(typedCount, { label: 'Invoices to generate', min: 1, max: 1200, whole: true }));
   const [, startYear, startMo] = /^\s*(\d{4})-(0?[1-9]|1[0-2])(?:-\d{1,2})?\s*$/.exec(startMonth) || [];
   if (!startYear) throw new Error('Start month must look like 2026-01.');
   const brand = await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent });
@@ -483,12 +505,13 @@ tools['invoice-hours'] = tool('Turn billable hours, an hourly rate and tax into 
   field('docTitle', 'Document title (blank for Invoice)'),
   field('identifier', 'Invoice number', '001'), todayField('date', 'Date'),
   text('sender', 'From'), text('recipient', 'Bill to'), field('description', 'Service', 'Billable work'),
-  num('hours', 'Hours', 25), num('rate', 'Hourly rate', 80), num('tax', 'Tax (%)', 0),
+  typedNumber('hours', 'Hours', '25'), typedNumber('rate', 'Hourly rate', '80'), typedNumber('tax', 'Tax (%)', '0'),
   choice('currency', 'Currency', CURRENCIES), text('notes', 'Notes or payment terms'),
   ...brandFields,
 ], async ({ description, hours, rate, ...values }, context) => {
   const { default: Papa } = await import('papaparse');
-  const items = Papa.unparse([[description, hours, rate]]);
+  await needInvoice();
+  const items = Papa.unparse([[description, entryValue(hours, { label: 'Hours' }), entryValue(rate, { label: 'Hourly rate', amount: true })]]);
   const invoice = await tools['invoice-generator'].run({ ...values, discount: 0, items }, context);
   invoice.files[0].name = 'timesheet-invoice.pdf';
   return invoice;
@@ -813,7 +836,7 @@ for (const [id, [format, mime]] of Object.entries(documentTypes)) {
     const heading = title.trim();
     if (heading) blocks.unshift({ type: 'heading', text: heading, size: 30 });
     if ((headerText || '').trim()) blocks.splice(heading ? 1 : 0, 0, { text: headerText.trim(), type: 'muted' });
-    const pdf = await documentPDF(blocks, { paper, title: heading, landscape: format === 'PPTX', brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }), warn: message => { note = [note, message].filter(Boolean).join(' '); }, signal });
+    const pdf = await documentPDF(blocks, { paper, title: heading, landscape: format === 'PPTX', brand: await brandFrom({ logoImage, watermarkImage, watermarkText, watermarkOpacity, footerText, accent }, { paper, landscape: format === 'PPTX' }), warn: message => { note = [note, message].filter(Boolean).join(' '); }, signal });
     return { ...(note ? { note } : {}), files: [download((file ? basename(file.name) : 'document') + '.pdf', pdf, 'application/pdf')] };
   }), { action: 'Create PDF' });
 }

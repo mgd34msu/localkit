@@ -613,7 +613,7 @@ function privacy() {
   </div>`;
 }
 
-const numberLimits = ({ min, max, step, type, value }) => `${min != null ? `min="${esc(min)}"` : ''} ${max != null ? `max="${esc(max)}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
+const numberLimits = ({ min, max, step, type, value, inputmode }) => `${inputmode ? `inputmode="${esc(inputmode)}"` : ''} ${min != null ? `min="${esc(min)}"` : ''} ${max != null ? `max="${esc(max)}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
 function fieldMarkup(field) {
   const { id, label, type, value, options, accept, multiple, placeholder } = field;
   const secret = isSecret(field) ? 'data-secret autocomplete="off" spellcheck="false"' : '';

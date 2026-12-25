@@ -80,20 +80,82 @@ export function documentBlocks({ title, number = '', headerText = '', sender = '
   return { blocks, totals };
 }
 
+// ---- Typed numbers, with a decimal point or a decimal comma
+// 1.500 and 1,500 can be read in two ways. How such a quantity or price was read stays with the item, as the decimal
+// separator in `qtyDecimal` or `priceDecimal`, so that a change in another row does not change this one.
+const DECIMALS = { qty: 'qtyDecimal', price: 'priceDecimal' };
+const isDecimal = mark => mark === '.' || mark === ',';
+// The value of a typed number for each decimal separator, and the separator that its text shows: '.', ',', '' for neither, as
+// in 15, or 'either'.
+function waysOf(typed, plain) {
+  const [point, comma] = ['.', ','].map(decimal => readAmounts([typed], { decimal, plain })[0]);
+  return { '.': point, ',': comma, shows: point.value === comma.value ? '' : point.value === undefined ? ',' : comma.value === undefined ? '.' : 'either' };
+}
+// Decides how the numbers that can be read in two ways are read, and returns the items with that. What was decided before
+// stays. The other numbers of the same column decide, and next to numbers of both kinds nothing is decided. Without others a
+// comma stands between thousands and a point before decimals. `typed` is { index, key } for the number that was just typed:
+// it is decided anew, and then the numbers of the other column count too, where those of its own say nothing.
+export function settleItems(items, typed) {
+  const keys = Object.keys(DECIMALS), cells = items.map(item => keys.map(key => waysOf(item[key], key === 'qty').shows));
+  const settled = items.map((item, index) => {
+    const next = { ...item };
+    keys.forEach((key, column) => {
+      if (cells[index][column] !== 'either' || !isDecimal(item[DECIMALS[key]]) || typed?.index === index && typed.key === key) delete next[DECIMALS[key]];
+    });
+    return next;
+  });
+  const marks = keys.map((key, column) => [...new Set(settled.map((item, index) => item[DECIMALS[key]] || cells[index][column]).filter(isDecimal))]);
+  settled.forEach((item, index) => keys.forEach((key, column) => {
+    if (cells[index][column] !== 'either' || item[DECIMALS[key]]) return;
+    const [mark = '.', other] = marks[column].length || !typed ? marks[column] : marks[1 - column];
+    if (!other) item[DECIMALS[key]] = mark;
+  }));
+  return settled;
+}
 // Reads the quantities and unit prices of items that hold typed text: { description, qty, price }. Returns the items for
-// documentTotals(). What cannot be read has a `problem`, such as '"2h" is not a quantity', and counts as 0.
+// documentTotals(). What cannot be read has a `problem`, such as '"2h" is not a quantity', and counts as 0. `twoWays` says
+// that a number of the item could have been read in another way.
 export function readItems(items, priced = true) {
-  const quantities = readAmounts(items.map(item => item.qty), { plain: true }), prices = priced ? readAmounts(items.map(item => item.price)) : [];
-  return items.map((item, i) => {
-    const problem = (read, typed, name) => read.problem === 'empty' ? `enter a ${name}` : read.problem === 'unclear' ? `"${typed}" can be read in two ways. Write the ${name} without a separator between thousands`
-      : read.problem ? `"${String(typed).trim()}" is not a ${name}` : read.value.startsWith('-') ? `the ${name} is below 0` : '';
-    const quantityProblem = problem(quantities[i], item.qty, 'quantity'), priceProblem = priced ? problem(prices[i], item.price, 'unit price') : '';
+  return settleItems(items).map(item => {
+    const read = (key, name) => {
+      const typed = item[key], ways = waysOf(typed, key === 'qty'), decimal = item[DECIMALS[key]], twoWays = ways.shows === 'either';
+      const { value, problem } = twoWays ? ways[decimal] || { problem: 'unclear' } : ways['.'].value === undefined ? ways[','] : ways['.'];
+      return {
+        value, twoWays,
+        problem: problem === 'empty' ? `enter a ${name}` : problem === 'unclear' ? `"${typed}" can be read in two ways. Write the ${name} without a separator between thousands`
+          : problem ? `"${String(typed).trim()}" is not a ${name}` : value.startsWith('-') ? `the ${name} is below 0` : '',
+      };
+    };
+    const quantity = read('qty', 'quantity'), price = priced ? read('price', 'unit price') : { problem: '', value: '0', twoWays: false };
     return {
       description: item.description,
-      quantity: quantityProblem ? '0' : quantities[i].value, price: !priced || priceProblem ? '0' : prices[i].value,
-      quantityProblem, priceProblem, problem: (item.description || '').trim() ? quantityProblem || priceProblem : 'enter a description',
+      quantity: quantity.problem ? '0' : quantity.value, price: price.problem ? '0' : price.value,
+      quantityProblem: quantity.problem, priceProblem: price.problem, twoWays: quantity.twoWays || price.twoWays,
+      problem: (item.description || '').trim() ? quantity.problem || price.problem : 'enter a description',
     };
   });
+}
+// The numbers of a document that have a field of their own. `empty` is what an empty field means.
+export const ENTRIES = {
+  discount: { label: 'Discount', max: 100, empty: '0' },
+  tax: { label: 'Tax', empty: '0' },
+  watermarkOpacity: { label: 'Watermark opacity', max: 100, empty: '' },
+  months: { label: 'Months', min: 1, max: 60, whole: true },
+};
+// Reads what was typed into such a field. Returns { value, problem }: a decimal text such as '8.1', and what is wrong, with the
+// name of the field. A separator stands before decimals, so 8,125 is 8.125. An `amount` is read like a price in readItems().
+export function readEntry(typed, { label, min = 0, max = Infinity, whole = false, amount = false, empty }) {
+  const text = String(typed ?? '').trim().replace(/[.,]?\s*%$|(?<=\d)[.,]$/, ''), wanted = `a ${whole ? 'whole ' : ''}number ${max < Infinity ? `from ${min} to ${max}` : `of ${min} or more`}`;
+  if (!text) return empty === undefined ? { value: '0', problem: `${label}: enter ${wanted}` } : { value: empty, problem: '' };
+  const decimal = amount ? '' : text.lastIndexOf(',') > text.lastIndexOf('.') ? ',' : '.';
+  const value = whole ? /^\d+$/.exec(text)?.[0] : readAmounts([text], { decimal, plain: !amount })[0].value, size = Number(value);
+  return Number.isFinite(size) && size >= min && size <= max ? { value, problem: '' } : { value: empty || '0', problem: `${label}: "${shortened(text)}" is not ${wanted}` };
+}
+// The value, or an error that names the field.
+export function entryValue(typed, entry) {
+  const { value, problem } = readEntry(typed, entry);
+  if (problem) throw new Error(problem + '.');
+  return value;
 }
 const shortened = text => text.length > 60 ? text.slice(0, 60) + '…' : text;
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -171,17 +233,21 @@ export async function csvTable(text) {
 
 // ---- The document of Document Studio, as it is saved, downloaded and restored
 const isText = value => typeof value === 'string' || Number.isFinite(value);
-const isNumber = value => isText(value) && Number.isFinite(Number(value));
+// Whether a day such as 2026-02-31 is in the calendar. After 400 years the calendar begins again.
+const dayExists = text => {
+  const [, year, month, day] = /^(\d{4,6})-(\d\d)-(\d\d)$/.exec(text) || [];
+  return Number(year) > 0 && Number(month) >= 1 && Number(month) <= 12 && Number(day) >= 1 && Number(day) <= new Date(Date.UTC(2000 + year % 400, month, 0)).getUTCDate();
+};
 const oneOf = (options, normal) => ({ normal, fits: value => options.includes(value), what: 'one of ' + options.join(', ') });
 const words = (normal = '') => ({ normal, fits: isText, what: 'text' });
-const numeric = normal => ({ normal, fits: isNumber, what: 'a number' });
-const matching = (normal, pattern, what) => ({ normal, fits: value => value === '' || isText(value) && pattern.test(value), what });
+const matching = (normal, fits, what) => ({ normal, fits: value => value === '' || isText(value) && fits(String(value)), what });
+// Numbers are kept as they were typed. The Studio marks what cannot be read, as it does for items.
 const SPEC = {
-  template: oneOf(Object.keys(TEMPLATES), 'invoice'), docTitle: words(), identifier: words('001'), date: matching(localDate, /^\d{4,6}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/, 'a date such as 2026-01-31'),
+  template: oneOf(Object.keys(TEMPLATES), 'invoice'), docTitle: words(), identifier: words('001'), date: matching(localDate, dayExists, 'a date such as 2026-01-31'),
   currency: oneOf(CURRENCIES, 'USD'), paper: oneOf(PAPERS, 'Letter'), landscape: { normal: false, fits: value => typeof value === 'boolean', what: 'true or false' },
-  sender: words(), recipient: words(), items: {}, discount: numeric('0'), tax: numeric('0'), notes: words(),
-  headerText: words(), watermarkText: words(), watermarkOpacity: numeric('10'), footerText: words(), accent: { normal: '#2f5d3a', fits: value => /^#[0-9a-f]{6}$/i.test(value), what: 'a color such as #2f5d3a' },
-  startMonth: matching(() => localDate().slice(0, 7), /^\d{4,6}-(?:0[1-9]|1[0-2])$/, 'a month such as 2026-01'), months: numeric('6'), prefix: words('INV'),
+  sender: words(), recipient: words(), items: {}, discount: words('0'), tax: words('0'), notes: words(),
+  headerText: words(), watermarkText: words(), watermarkOpacity: words('10'), footerText: words(), accent: { normal: '#2f5d3a', fits: value => /^#[0-9a-f]{6}$/i.test(value), what: 'a color such as #2f5d3a' },
+  startMonth: matching(() => localDate().slice(0, 7), value => dayExists(value + '-01'), 'a month such as 2026-01'), months: words('6'), prefix: words('INV'),
 };
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 // Turns a stored or opened document into a whole one: missing parts get their usual value, empty ones stay empty.
@@ -197,8 +263,10 @@ export function documentSpec(value, { repair = false } = {}) {
         if (wrong && !repair) throw new Error(`Item ${i + 1} has a ${wrong} that is not text or a number.`);
         if (!isObject(item)) return [];
         const read = (key, missing) => isText(item[key]) ? String(item[key]) : missing;
-        return [{ description: read('description', ''), qty: read('qty', '1'), price: read('price', '0.00') }];
+        const decimals = Object.values(DECIMALS).filter(key => isDecimal(item[key])).map(key => [key, item[key]]);
+        return [{ description: read('description', ''), qty: read('qty', '1'), price: read('price', '0.00'), ...Object.fromEntries(decimals) }];
       });
+      spec.items = settleItems(spec.items);
       if (!spec.items.length) spec.items = [{ description: '', qty: '1', price: '0.00' }];
       continue;
     }

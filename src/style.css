@@ -605,6 +605,9 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .create-dialog { position: fixed; inset: 0; z-index: 60; background: rgba(5,7,5,0.72); display: grid; place-items: center; padding: 16px; }
 .create-panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; width: min(880px, 100%); max-height: 92%; overflow: auto; padding: 18px; box-shadow: 0 24px 64px rgba(0,0,0,0.6); }
 .create-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+/* What the status line says, which the dialog covers. It stays in view while the dialog scrolls. */
+.dialog-status { position: sticky; bottom: -18px; z-index: 1; margin: 12px -18px -18px; padding: 12px 18px; background: var(--panel); border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.dialog-status:empty { display: none; }
 .create-body { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 18px; }
 @media (max-width: 760px) { .create-body { grid-template-columns: minmax(0, 1fr); } }
 .create-body label:not(.switch), .create-body .hint { display: block; margin: 8px 0; }
@@ -843,7 +846,10 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 @media (max-width: 1100px) { .document-studio-layout { grid-template-columns: minmax(0, 1fr); } }
 .document-side .editor-group label { display: block; margin: 8px 0; }
 .document-side label.switch { display: inline-flex; align-items: center; gap: 8px; width: auto; white-space: nowrap; margin: 8px 8px 8px 0; }
-.item-row [aria-invalid=true] { border-color: var(--danger); }
+.document-studio [aria-invalid=true] { border-color: var(--danger); }
+.document-studio [data-entry-problem] { color: var(--danger); }
+.item-row [data-item-reading] { display: block; font-size: 11px; color: var(--muted); }
+.doc-preview-canvas.is-old { opacity: .4; }
 .item-btns { display: inline-flex; gap: 2px; }
 .item-btns .icon-button { width: 26px; height: 30px; padding: 0; font-size: 11px; }
 .document-studio .items-head, .document-studio .item-row { grid-template-columns: minmax(0, 1fr) 84px 118px 104px 118px; }
@@ -859,7 +865,8 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .doc-preview-canvas { width: 100%; height: auto; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
 .document-studio .document-create-dialog { position: fixed; inset: 0; }
 .document-create-dialog .create-panel { width: min(800px, 100%); }
-.document-studio .create-panel label.switch { display: inline-flex; }
+.document-studio .create-panel label.switch { display: flex; width: fit-content; white-space: normal; }
+.document-studio .create-panel label.switch > span { flex: none; }
 /* Studio dock panels: counterpart right rails (Pixlr/Photoshop panels, Acrobat and
    Premiere side panels, Audacity/Illustrator inspectors, Canva and Bitwarden side
    panels) instead of stacked page forms. Built by enhanceDockPanels() in widgets.js. */

@@ -100,26 +100,51 @@ function addLayer({ element, close, opener = document.activeElement, extra }) {
   };
 }
 
+// Shows what the status line of a Studio says at the bottom of a dialog that covers it. A dialog that has a line of its own
+// for that keeps it. Returns a function that ends this.
+function repeatStatus(element, panel) {
+  const lines = element.parentElement?.closest('.widget-panel')?.querySelectorAll('[role=status]') || [];
+  const status = [...lines].find(line => !line.closest('[role=dialog]'));
+  if (!status || panel.querySelector('[role=status]:not(.dialog-status), [role=alert], [data-dialog-note]')) return () => {};
+  let line = panel.querySelector('.dialog-status');
+  if (!line) {
+    line = document.createElement('p');
+    line.className = 'dialog-status';
+    line.setAttribute('role', 'status');
+    panel.append(line);
+  }
+  const watcher = new MutationObserver(() => { line.textContent = status.textContent; });
+  watcher.observe(status, { childList: true, characterData: true, subtree: true });
+  return () => { watcher.disconnect(); line.textContent = ''; };
+}
+
 // Makes a dialog out of a hidden backdrop element with a [role=dialog] panel in it. It closes with
 // Escape, with a press on the backdrop and with any control that matches `closer`. `first` is the field
-// that gets the focus; without it the panel does, so that a phone does not open its keyboard.
+// that gets the focus; without it the panel does, so that a phone does not open its keyboard. A dialog that
+// is opened from another one lies above it.
 export function makeDialog(element, { closer, first, onClose } = {}) {
   const panel = element.matches('[role=dialog]') ? element : element.querySelector('[role=dialog]') || element;
   panel.setAttribute('aria-modal', 'true');
   panel.tabIndex = -1;
   let leave = null;
   let pressed = false;
+  let quiet = null;
   const close = () => {
     if (!leave) return;
     const done = leave;
     leave = null;
+    quiet();
     done();
+    element.style.zIndex = '';
     onClose?.();
   };
   const open = () => {
     element.hidden = false;
     if (leave) return;
+    const below = topLayer()?.element;
+    if (below) element.style.zIndex = (Number(getComputedStyle(below).zIndex) || 0) + 1;
     leave = addLayer({ element, close });
+    quiet = repeatStatus(element, panel);
     ((first && panel.querySelector(first)) || panel).focus({ preventScroll: true });
   };
   element.addEventListener('pointerdown', event => { pressed = event.target === element; });
@@ -312,6 +337,22 @@ export const undoKeys = (undo, redo, { inFields = false } = {}) => [
 
 // Shortcuts of the Studio that is on the page now, for the app's own list of shortcuts.
 export const activeShortcuts = () => [...bound].filter(binding => binding.host.isConnected).flatMap(binding => binding.list());
+
+// ---- Work that a button starts ----
+
+// Calls `work` when a button is pressed, but not again while it runs, and not for the second click of a double click.
+// `stateOf` returns what the work depends on: when that has changed, it does start again.
+export function onePress(work, stateOf = () => null) {
+  let running = null;
+  return event => {
+    if (event?.detail > 1) return running?.done;
+    const state = stateOf();
+    if (running && sameState(running.state, state)) return running.done;
+    const own = running = { state };
+    own.done = Promise.resolve(work(event)).finally(() => { if (running === own) running = null; });
+    return own.done;
+  };
+}
 
 // ---- Files ----
 

@@ -127,7 +127,10 @@ function isBlank(canvas, context) {
 // `name` is what a message calls a picture that the user chose. PDF files get the plain numbers of a picture without its
 // colour profile, so pictures whose colours would change by that are redrawn in the colours the browser shows.
 // `keepProfile` leaves them as they are, for files whose readers understand colour profiles, such as EPUB.
-export async function pictureForPDF(blob, name, { keepProfile = false } = {}) {
+// `room` is the place [width, height] on the page that the picture is fitted into, in points. A picture with more than 300 dots
+// per inch there is reduced to that, because a printer cannot show more, and photos would make every document very large.
+const PRINT_DPI = 300;
+export async function pictureForPDF(blob, name, { keepProfile = false, room } = {}) {
   const data = await blob.arrayBuffer(), bytes = new Uint8Array(data), kind = pictureKind(bytes);
   const unreadable = () => { throw new Error(`${name || 'The picture'} could not be read. Choose a PNG, JPEG, WebP, GIF, BMP or SVG picture.`); };
   const state = kind === 'image/png' ? await pngState(bytes) : kind && jpegOrientation(bytes) === 1 && jpegEnds(bytes) ? 'whole' : '';
@@ -139,6 +142,7 @@ export async function pictureForPDF(blob, name, { keepProfile = false } = {}) {
     image.src = url;
     await image.decode().catch(unreadable);
     const width = image.naturalWidth || 300, height = image.naturalHeight || 150, longest = Math.max(width, height);
+    const fitting = room ? Math.min(room[0] / width, room[1] / height) * PRINT_DPI / 72 : Infinity;
     if (vector) {
       const { svgText, withViewBox } = await import('./svg.js'), markup = await svgText(blob), drawing = withViewBox(markup, width, height);
       if (drawing !== markup) {
@@ -149,10 +153,10 @@ export async function pictureForPDF(blob, name, { keepProfile = false } = {}) {
     }
     const redraw = async () => {
       // Drawings are redrawn large enough for print. Browsers refuse canvases that are much larger than this.
-      const scale = vector ? 2000 / longest : Math.min(1, 8000 / longest);
+      const scale = Math.min(fitting, vector ? 2000 / longest : Math.min(1, 8000 / longest)), whole = scale === fitting ? Math.floor : Math.round;
       const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(width * scale));
-      canvas.height = Math.max(1, Math.round(height * scale));
+      canvas.width = Math.max(1, whole(width * scale));
+      canvas.height = Math.max(1, whole(height * scale));
       const context = canvas.getContext('2d');
       drawSmooth(context, image, 0, 0, canvas.width, canvas.height);
       // Browsers accept a picture with damaged pixels and draw nothing. Transparent GIFs inside documents are only spacers.
@@ -162,7 +166,7 @@ export async function pictureForPDF(blob, name, { keepProfile = false } = {}) {
         .catch(() => { throw new Error(`${name || 'The picture'} is too large to use here. Choose a smaller one.`); });
       return { data: await redrawn.arrayBuffer(), type, width, height };
     };
-    if (state === 'whole' && (keepProfile || await hasPlainColours(bytes))) return { data, type: kind, redraw };
+    if (state === 'whole' && fitting >= 1 && (keepProfile || await hasPlainColours(bytes))) return { data, type: kind, redraw };
     return await redraw();
   } finally { URL.revokeObjectURL(url); }
 }
