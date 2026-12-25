@@ -443,9 +443,9 @@ export const exact = {
   'image-diff-heatmap': [
     { stats: { 'Changed pixels (%)': '0', 'Mean max-channel diff': '0' } },
     {
-      input: { files: photo, other: 'chart.png' },
+      input: { files: photo, other: 'gradient.png' },
       async check({ stats, files }, { sample }) {
-        const [a, b, heat] = [await sample(photo), await sample('chart.png'), files[0].bytes].map(pixelData);
+        const [a, b, heat] = [await sample(photo), await sample('gradient.png'), files[0].bytes].map(pixelData);
         let [different, sum] = [0, 0];
         for (let i = 0; i < a.length; i += 4) {
           const change = Math.max(...[0, 1, 2].map((channel) => Math.abs(a[i + channel] - b[i + channel])));

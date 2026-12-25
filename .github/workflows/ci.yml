@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push replaces the run before it on the same branch. Runs on main always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
+
+# Without it, the browser and other programs in the container cannot read file names such as größe.json.
+env:
+  LANG: C.UTF-8
+
+jobs:
+  unit:
+    name: Unit tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    container: node:24-trixie
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest version that package.json allows, and the one in the Docker image.
+        node: ['22.13.0', '24']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+        with:
+          node: ${{ matrix.node }}
+      # Not as root, because some tests need files that cannot be written.
+      - run: runuser -u node -- env HOME=/home/node npm run test:unit
+      - name: Build without the large engines
+        run: npm run build
+        env:
+          LOCALKIT_PROFILE: slim
+
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    container: node:24-trixie
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+        with:
+          programs: false
+      - uses: actions/cache@v6
+        with:
+          path: .cache/localkit
+          key: tex-${{ hashFiles('scripts/tex-assets.mjs') }}
+      - run: npm run build
+      # One file, because dist/ has thousands.
+      - run: tar -cf dist.tar dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist.tar
+          retention-days: 1
+          compression-level: 1
+
+  tools:
+    name: Every tool (${{ matrix.part }} of 6)
+    needs: build
+    runs-on: ubuntu-24.04
+    container: node:24-trixie
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+        with:
+          server: true
+      - run: npm run verify -- --part ${{ matrix.part }}/6
+        env:
+          LOCALKIT_TEST_RESULTS: /tmp/results
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: tools-${{ matrix.part }}
+          path: /tmp/results
+          retention-days: 7
+
+  checks:
+    name: Browser checks (${{ matrix.part }} of 4)
+    needs: build
+    runs-on: ubuntu-24.04
+    container: node:24-trixie
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/prepare
+        with:
+          server: true
+      - run: npm run verify:checks -- --part ${{ matrix.part }}/4
+
+  docker:
+    name: Docker image (${{ matrix.profile }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [full, slim]
+    steps:
+      - uses: actions/checkout@v7
+      - run: node scripts/verify-docker.mjs ${{ matrix.profile }}

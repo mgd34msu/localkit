@@ -130,11 +130,12 @@ Recipe pipelines: chain tools headlessly, with per-step values, auto-detected in
 With the server running:
 
 ```sh
-npm run verify            # representative check for every tool
-npm run test:unit         # schema unit tests
+npm run verify            # runs every tool and compares its result with other programs
+npm run verify:checks     # browser checks of the pages and Studios
+npm run test:unit         # unit tests, no server needed
 ```
 
-Verification needs Chromium plus ImageMagick, FFmpeg/ffprobe, QPDF, Poppler, and `ssh-keygen`. Set `LOCALKIT_TEST_CHROMIUM` or `LOCALKIT_TEST_ORIGIN` as needed.
+The first two need Chromium and the programs they compare with, such as ImageMagick, FFmpeg, QPDF, Poppler and OpenSSL. The `apt-get` line in [`.github/actions/prepare/action.yml`](.github/actions/prepare/action.yml) installs all of them on Debian. Set `LOCALKIT_TEST_CHROMIUM` or `LOCALKIT_TEST_ORIGIN` as needed. GitHub runs all of it for every push.
 
 ## Changelog
 

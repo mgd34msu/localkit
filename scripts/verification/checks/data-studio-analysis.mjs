@@ -241,5 +241,9 @@ check('A cell is as wide as its column and shows as much as fits', 'a,b\n1,a lon
   assert.ok(whole && column - field < 8 && column > 200, [field, column].join());
   assert.equal(await studio.cell('B2').inputValue(), '0.333333333333333');
   await studio.narrow();
-  assert.deepEqual([(await widths())[0], await studio.cell('B2').inputValue(), await studio.cell('B2').getAttribute('title')], [118, '0.333333333333', '0.333333333333333']);
+  // How many digits fit depends on the font. Two more would be cut off.
+  const cut = (text) => studio.cell('B2').evaluate((cell, more) => { const shown = cell.value; cell.value = more ?? shown; const over = cell.scrollWidth > cell.clientWidth; cell.value = shown; return over; }, text);
+  const shown = await studio.cell('B2').inputValue();
+  assert.match(shown, /^0\.3{8,14}$/);
+  assert.deepEqual([(await widths())[0], await studio.cell('B2').getAttribute('title'), await cut(), await cut(shown + '33')], [118, '0.333333333333333', false, true]);
 }, { viewport: { width: 1280, height: 800 } });

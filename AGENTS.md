@@ -51,18 +51,21 @@ While no password is set, `POST /api/server` works only from the server's own ma
 ## Build and verify
 
 ```sh
-npm run build        # vite build + tex assets + service worker (scripts/offline.mjs)
-npm run test:unit    # schema unit tests, no browser needed
-npm run verify       # full browser verification of every catalog tool
+npm run build          # vite build + tex assets + service worker (scripts/offline.mjs)
+npm run test:unit      # unit tests, no browser needed
+npm run verify         # runs every catalog tool in a browser and compares its result with other programs
+npm run verify:checks  # browser checks of the pages, the Studios and the cases that failed before
 ```
 
-`npm run verify` needs a running server plus system tools: Chromium, ImageMagick (`magick`), FFmpeg/ffprobe, QPDF, Poppler (`pdftotext`, `pdftoppm`), `ssh-keygen`. Point it at your server/binary with:
+`npm run verify` and `npm run verify:checks` need a running server, Chromium, and the programs whose results they compare with: ImageMagick (`magick`), FFmpeg, QPDF, Poppler, OpenSSL and about 20 more. The `apt-get` line in `.github/actions/prepare/action.yml` installs all of them on Debian. Point the checks at your server and browser with:
 
 ```sh
 LOCALKIT_TEST_ORIGIN=http://127.0.0.1:8318 LOCALKIT_TEST_CHROMIUM=/usr/bin/chromium npm run verify [tool-id ...]
 ```
 
-Passing tool ids limits the run. Exit code 0 means all checked tools passed.
+Tool ids, or words from the name of a check, limit the run. Exit code 0 means that everything passed. `node scripts/verify-docker.mjs full` (or `slim`) builds the Docker image and checks a container of it.
+
+GitHub runs all of this for every push and pull request (`.github/workflows/ci.yml`).
 
 ## Layout
 

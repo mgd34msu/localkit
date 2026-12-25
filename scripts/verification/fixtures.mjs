@@ -533,7 +533,8 @@ export async function makeFixtures(directory) {
     writeFile(path('sample.msgpack'), Buffer.from('82a46e616d65a3416461a573636f726509', 'hex')),
     writeFile(path('sample.cbor'), Buffer.from('a2646e616d65634164616573636f726509', 'hex')),
   ]);
-  toolCommand('magick', [path('chart.png'), path('sample.ico')]);
+  // An icon has at most 256 pixels on each side. The size is given here, because each version of ImageMagick treats larger pictures in another way.
+  toolCommand('magick', [path('chart.png'), '-resize', '128x256!', path('sample.ico')]);
   toolCommand('magick', [path('photo.png'), '-resize', '48x32!', path('icon.ico')]);
   {
     const forge = (await import('node-forge')).default;

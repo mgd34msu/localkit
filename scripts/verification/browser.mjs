@@ -2,6 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { browserPath, startProblem, testServer } from './target.mjs';
 
+// Playwright listens for the end of this process once per open browser, and a test may open many. Node.js would warn at eleven.
+process.setMaxListeners(0);
+
 // Reaching the test server under this name gives the page the same limits as plain HTTP on a
 // local network address: no crypto.subtle, clipboard, camera or private file storage.
 const LAN_HOST = 'lan.test';

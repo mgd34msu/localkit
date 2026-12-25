@@ -172,7 +172,9 @@ check('LK-062 a result that has no room in its cell has fewer digits and still i
     values.forEach((value, i) => {
       const { text, title, cut } = cells[i];
       assert.ok(!cut && Math.abs(Number(text) / value - 1) < 1e-6, `${value} is shown as ${text} at ${zoom}%`);
-      assert.equal(title, String(Number(value.toPrecision(15))));
+      // Narrow letters leave room for all digits of some values. Such a cell has no title.
+      const whole = String(Number(value.toPrecision(15)));
+      assert.equal(title, text === whole ? '' : whole);
     });
     assert.match(cells[0].text, /^4\.28571\d*e-7$/);
   }

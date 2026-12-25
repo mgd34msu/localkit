@@ -216,7 +216,7 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       const drawings = {
-        link: '<style>a rect{fill:red}a{stroke:blue;stroke-width:6}text a{fill:lime}</style><a xlink:href="http://example.test/"><rect x="5" y="5" width="40" height="40"/></a><text x="50" y="50" font-size="60" font-weight="bold"><a xlink:href="http://example.test/">M</a></text>',
+        link: '<style>a rect{fill:red}a{stroke:blue;stroke-width:6}text a{fill:lime}</style><a xlink:href="http://example.test/"><rect x="5" y="5" width="40" height="40"/></a><text x="50" y="50" font-family="monospace" font-size="60" font-weight="bold"><a xlink:href="http://example.test/">M</a></text>',
         count: '<metadata>m</metadata><style>rect:nth-child(5){fill:red}rect:last-child{fill:#00f}</style><rect width="30" height="60"/><script>1</script><rect x="40" width="30" height="60"/><rect x="80" width="30" height="60"/>',
         first: '<style>g rect:first-child{fill:red}rect + rect{fill:lime}</style><g><metadata/><rect width="30" height="60"/><metadata/><rect x="40" width="30" height="60"/><rect x="80" width="30" height="60"/></g>',
         choice: '<style>rect:nth-child(2){fill:red}</style><switch><foreignObject requiredExtensions="http://example.test/x"/><g><rect width="30" height="60"/><rect x="40" width="30" height="60"/></g></switch>',
@@ -343,8 +343,14 @@ export const checks = [
         const result = await session.runTool('svg-optimizer', { files: source });
         assert.equal(result.error, undefined);
         assert.match(result.text, /fill="(red|#f00|#ff0000|rgb\(255, 0, 0\))"/);
-        if (name === 'plain') assert.ok(result.text.length < 400, 'groups without a purpose are left');
+        assert.ok(result.text.length < 400, 'groups without a purpose are left');
       }
+      // The groups move the square 20 to the right and turn it by 90 degrees in the end. Browsers crash with too many levels, so groups that do more are refused.
+      const steps = `<g transform="translate(20)">${'<g transform="rotate(.03)">'.repeat(3000)}<rect y="-30" width="30" height="30" style="fill:#ff0000"/>${'</g>'.repeat(3001)}`;
+      const turned = only(await session.runTool('svg-to-png', { files: file('turned.svg', svg(steps)) }));
+      near(pixel(turned, 35, 15), [255, 0, 0, 255]);
+      assert.deepEqual([pixel(turned, 10, 15)[3], pixel(turned, 35, 45)[3]], [0, 0]);
+      assert.match((await session.runTool('svg-to-png', { files: file('deep.svg', nested('g opacity=".999"', 3000)) })).error, /^This SVG has 3002 levels of elements inside each other\. Browsers can crash/);
     },
   },
   {

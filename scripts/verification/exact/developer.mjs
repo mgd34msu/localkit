@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { STATUS_CODES } from 'node:http';
 import { isIPv6 } from 'node:net';
-import { availableParallelism } from 'node:os';
+import { cpus } from 'node:os';
 import { defaultExport, json, readIni, yaml } from '../compare.mjs';
 
 const jsonRecords = [
@@ -388,7 +388,7 @@ export const exact = {
     async check({ stats, text }, { page }) {
       const actual = await page.evaluate(() => [navigator.userAgent, `${innerWidth}×${innerHeight}`, navigator.platform]);
       assert.deepEqual([stats['User agent'], stats.Viewport], actual.slice(0, 2));
-      assert.equal(stats['CPU cores'], String(availableParallelism()));
+      assert.equal(stats['CPU cores'], String(cpus().length)); // availableParallelism() counts only the share of a container.
       assert.equal(text, Object.entries(stats).map((entry) => entry.join(': ')).join('\n'));
     },
   },

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -41,6 +41,17 @@ const storedFiles = (page) =>
     return found;
   });
 const names = async (page) => Object.keys(await storedFiles(page));
+// A file is stored a moment after its result is shown, and then entered in the list. This waits until `count` files are there.
+const filesStored = async (page, count) => {
+  let found = {};
+  for (const end = Date.now() + 30000; Date.now() < end; await wait(100)) {
+    found = await storedFiles(page);
+    const lists = await page.evaluate(() => Object.keys(localStorage).filter((key) => key.endsWith('your-files')).map((key) => localStorage.getItem(key)).join());
+    const ready = Object.keys(found).filter((name) => found[name] && (!name.includes(':library:') || lists.includes(name.split(':library:')[1])));
+    if (ready.length >= count) return;
+  }
+  assert.fail(`${count} files should be stored, but there are only these: ${JSON.stringify(found)}`);
+};
 const stored = (page, key) => page.evaluate((name) => JSON.parse(localStorage.getItem('localkit:' + name)), key);
 const store = (page, values) =>
   page.evaluate((entries) => {
@@ -252,7 +263,7 @@ export const checks = [
       await setPreference(page, 'copies');
       await session.runTool('file-hash', { files: textFile('note.txt', 'recent copy') });
       await openImage(session);
-      await wait(500);
+      await filesStored(session.page, 3);
       const before = await names(page);
       page = await openPage(session, 'settings');
       if (how === 'clear-history') await page.click('[data-action=clear-history]');
@@ -320,7 +331,7 @@ export const checks = [
       await setPreference(session.page, 'copies');
       await session.runTool('file-hash', { files: textFile('Grüße.txt', 'recent copy') });
       await openImage(session);
-      await wait(500);
+      await filesStored(session.page, 3);
       const before = await storedFiles(session.page);
       assert.ok(Object.keys(before).length >= 3, Object.keys(before).join());
       const backup = await exportProfile(session, passphrase);
@@ -398,11 +409,11 @@ export const checks = [
     async run({ open }) {
       const first = await open();
       await first.runTool('json-formatter', { input: '{"first":1}' });
-      await wait(500);
+      await filesStored(first.page, 1);
       const backup = await exportProfile(first);
       const second = await open();
       await second.runTool('json-formatter', { input: '{"second":22}' });
-      await wait(500);
+      await filesStored(second.page, 1);
       const own = await stored(second.page, 'your-files');
       const page = await importAndReload(second, backup);
       const rows = await stored(page, 'your-files');
@@ -445,7 +456,7 @@ export const checks = [
       const page = await session.openTool('social-suite');
       await page.locator('#tool-widget input[type=file]').first().setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: PNG });
       await page.waitForFunction(() => JSON.parse(localStorage.getItem('localkit:autosave-social'))?.hasSubject);
-      await wait(500);
+      await filesStored(page, 1);
       const whole = await exportProfile(session);
       await page.uncheck('[data-backup-files]');
       const without = await downloadOf(page, () => page.click('[data-action=export-profile]'));
@@ -474,7 +485,7 @@ export const checks = [
       const last = await third.openTool('social-suite');
       await last.locator('#tool-widget input[type=file]').first().setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: PNG });
       await last.waitForFunction(() => JSON.parse(localStorage.getItem('localkit:autosave-social'))?.hasSubject);
-      await wait(500);
+      await filesStored(last, 1);
       const { subjectFile } = await stored(last, 'autosave-social');
       await importAndReload(third, without);
       assert.deepEqual([(await stored(third.page, 'autosave-social')).subjectFile, (await stored(third.page, 'autosave-social')).hasSubject], [subjectFile, true]);
@@ -895,6 +906,7 @@ export const checks = [
       try {
         const clip = join(own, 'mine.mp4');
         copyFileSync(join(folder, 'video.mp4'), clip);
+        utimesSync(clip, 1.7e9, 1.7e9); // Chromium compares whole seconds.
         const session = await open({ init: () => {
           const make = FileSystemFileHandle.prototype.createWritable;
           FileSystemFileHandle.prototype.createWritable = async function (...values) { await window.changed; return make.apply(this, values); };
@@ -905,6 +917,7 @@ export const checks = [
         // The clip is stored only after its file has changed.
         await page.evaluate(() => { window.changed = new Promise((resolve) => { window.fileChanged = resolve; }); });
         await addClips(page, [clip]);
+        await page.locator('.clip-card').nth(1).waitFor();
         writeFileSync(clip, 'changed');
         await page.evaluate(() => window.fileChanged());
         await page.waitForSelector('#storage-notice');
@@ -994,10 +1007,10 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       await session.runTool('json-formatter', { input: '{"main":1}' });
-      await wait(500);
+      await filesStored(session.page, 1);
       await store(session.page, { profiles: ['main', 'work'], 'active-profile': '"work"' });
       await session.runTool('json-formatter', { input: '{"work":1}' });
-      await wait(500);
+      await filesStored(session.page, 2);
       const page = await openPage(session, 'settings');
       assert.equal(new Set((await names(page)).map((name) => name.split(':')[0])).size, 2);
       await page.click('[data-action=erase-all]');
@@ -1036,7 +1049,7 @@ export const checks = [
       const session = await open();
       for (const input of ['{"a":1}', '{"a":2}']) await session.runTool('json-formatter', { input });
       await openImage(session);
-      await wait(500);
+      await filesStored(session.page, 3);
       const page = await openPage(session, 'settings');
       await page.click('[data-action=storage-info]');
       const row = page.locator('.storage-row', { hasText: 'your-files' });
@@ -1054,7 +1067,7 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       await session.runTool('json-formatter', { input: '{"a":1}' });
-      await wait(500);
+      await filesStored(session.page, 1);
       const page = await openPage(session, 'settings');
       await page.selectOption('[data-preference=uiScale]', '110');
       const typed = { '[data-backup-pass]': 'typed secret', '[data-drop-rules]': 'csv=csv-to-json', '[data-custom-json]': '[{"id":"mine"}]', '[data-service-name]': 'NAS' };

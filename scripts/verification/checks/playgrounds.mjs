@@ -162,7 +162,7 @@ fetch('/api/stats').then(() => console.log('fetch open'), () => console.log('fet
     const started = Date.now(), { text, error } = await run({ html: '<h1>Mine</h1>', script: "console.log('before'); window['loc' + 'ation'].href = 'https://example.test/'" });
     assert.deepEqual([text, error], ['before\nThe page opened another address, which this preview cannot show, because it has no network access.', undefined]);
     assert.ok(Date.now() - started < 45000);
-    assert.match(await frame.locator('p').textContent(), /Run it again to see it/);
+    await until(async () => /Run it again to see it/.test(await frame.locator('body').textContent().catch(() => '')), 'The preview does not say that the page can be run again');
     assert.deepEqual(log.filter((line) => /requestfailed.*api|inline event handler/.test(line)), []);
   }),
   check('219', 'html-playground', 'early links and direct connections do not leave the frame', async (run, { page }) => {

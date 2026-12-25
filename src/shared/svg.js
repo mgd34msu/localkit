@@ -273,15 +273,15 @@ function embedded(link, picture, { removed, still, depth }) {
     return 'data:image/svg+xml,' + encodeURIComponent(new XMLSerializer().serializeToString(copyTree(inner, doc, { removed, still, depth: depth + 1 })));
   } catch { return null; }
 }
-// Shapes that reuse shapes that reuse shapes can grow without limit and freeze the browser.
-function checkReuse(root) {
+// Counts what the browser has to draw: { size, levels } with every reused shape as often as it is used.
+function drawingLoad(root) {
   const byId = new Map([...root.querySelectorAll('[id]')].map(node => [node.id, node]));
   const partsOf = node => {
     const target = node.localName === 'use' && byId.get((node.getAttribute('href') ?? node.getAttributeNS(XLINK, 'href') ?? '').slice(1));
     return target ? [...node.children, target] : [...node.children];
   };
   // Every element is met twice: first its parts are put on the list, then their sizes are added up.
-  const sizes = new Map(), added = new Set(), open = [root];
+  const sizes = new Map(), levels = new Map(), added = new Set(), open = [root];
   while (open.length) {
     const node = open.at(-1), parts = partsOf(node);
     if (!sizes.has(node)) {
@@ -289,11 +289,42 @@ function checkReuse(root) {
       for (const part of parts) if (!sizes.has(part)) open.push(part);
     } else {
       open.pop();
-      if (!added.has(node)) sizes.set(node, parts.reduce((total, part) => total + sizes.get(part), 1));
+      if (!added.has(node)) {
+        sizes.set(node, parts.reduce((total, part) => total + sizes.get(part), 1));
+        levels.set(node, parts.reduce((most, part) => Math.max(most, levels.get(part) ?? 0), 0) + 1);
+      }
       added.add(node);
     }
   }
-  if (sizes.get(root) > 1000000) throw new Error('This SVG reuses its shapes more than a million times, which is too much for a browser to draw.');
+  return { size: sizes.get(root), levels: levels.get(root) };
+}
+// Takes out groups that change nothing, and merges a group that only moves another group with it.
+function mergeGroups(root) {
+  const animated = node => [...node.children].some(child => animations.has(child.localName));
+  for (const group of root.querySelectorAll('g')) {
+    if (!/^(svg|g)$/.test(group.parentNode.localName) || animated(group)) continue;
+    if (group.attributes.length) {
+      const child = group.firstElementChild;
+      if (group.getAttributeNames().join() !== 'transform' || group.childElementCount !== 1 || child.localName !== 'g' || animated(child)
+        || ['style', 'transform-origin', 'transform-box'].some(name => child.hasAttribute(name))) continue;
+      const both = [group, child].map(node => `matrix(${matrixOf(node.getAttribute('transform'))})`);
+      child.setAttribute('transform', `matrix(${matrixOf(both.join(' '))})`);
+    }
+    while (group.firstChild) group.before(group.firstChild);
+    group.remove();
+  }
+}
+// Shapes that reuse shapes that reuse shapes can grow without limit and freeze the browser. For every level of a drawing
+// the browser calls itself: Chromium 156 on Debian crashes with 3000 of them and Chromium 158 on Arch draws 4900.
+const LEVELS = 2000;
+function checkLoad(root) {
+  let { size, levels } = drawingLoad(root);
+  if (levels > LEVELS && !root.querySelector('style')) {
+    mergeGroups(root);
+    ({ levels } = drawingLoad(root));
+  }
+  if (size > 1000000) throw new Error('This SVG reuses its shapes more than a million times, which is too much for a browser to draw.');
+  if (levels > LEVELS) throw new Error(`This SVG has ${levels} levels of elements inside each other. Browsers can crash when they draw more than ${LEVELS}, so it was not opened.`);
 }
 const moreAttributes = listed(`from to requiredextensions limitingconeangle pointsatx pointsaty pointsatz fr marker font cursor side calcmode unicode-bidi
   white-space text-overflow glyph-orientation-vertical glyph-orientation-horizontal enable-background mix-blend-mode isolation inline-size
@@ -326,7 +357,7 @@ export async function readSVG(source, { still = false } = {}) {
   });
   const root = body.firstElementChild;
   if (root?.localName !== 'svg') throw new Error('Enter a valid SVG document.');
-  checkReuse(root);
+  checkLoad(root);
   if ([...root.querySelectorAll('*')].some(node => node.hasAttributeNS(XLINK, 'href'))) root.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:xlink', XLINK);
   return { markup: new XMLSerializer().serializeToString(root), removed: [...removed] };
 }
@@ -492,7 +523,7 @@ export async function openSVG(source, target) {
   await new Promise(resolve => setTimeout(resolve));
   const removed = new Set(named(parsed.ownerDocument)), context = { removed, still: false, depth: 0 };
   const root = await inTurns(copySteps(parsed, target, context));
-  checkReuse(root);
+  checkLoad(root);
   target.replaceChild(root, target.documentElement);
   const { fonts, rest } = await inTurns(styleSteps(target, true));
   // Placeholders for elements that were left out, for rules that count elements.
@@ -564,11 +595,7 @@ export async function shrinkSVG(markup) {
   const animated = document.querySelector([...animations].join());
   let depth = deepest(document);
   if (depth > 60 && complete && !animated) {
-    for (const group of document.querySelectorAll('g')) {
-      if (group.attributes.length || !/^(svg|g)$/.test(group.parentNode.localName)) continue;
-      while (group.firstChild) group.before(group.firstChild);
-      group.remove();
-    }
+    mergeGroups(document);
     depth = deepest(document);
   }
   const input = new XMLSerializer().serializeToString(document.documentElement);

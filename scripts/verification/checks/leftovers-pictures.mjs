@@ -146,8 +146,8 @@ export const checks = [
     tool: 'subtitle-studio', name: 'the encoding of a subtitle file can be chosen, and a wrong guess is mentioned',
     async run({ open }) {
       const session = await open();
-      const russian = file('russian.srt', execFileSync('iconv', ['-t', 'CP1251'], { input: cue(1, 'Привет, мир') }));
-      const chinese = file('chinese.srt', execFileSync('iconv', ['-t', 'GBK'], { input: cue(1, '你好，世界') }));
+      const russian = file('russian.srt', execFileSync('iconv', ['-f', 'UTF-8', '-t', 'CP1251'], { input: cue(1, 'Привет, мир') }));
+      const chinese = file('chinese.srt', execFileSync('iconv', ['-f', 'UTF-8', '-t', 'GBK'], { input: cue(1, '你好，世界') }));
       const guess = good(await session.runTool('subtitle-studio', { files: russian, target: 'VTT' }));
       assert.match(guess.note, /read as Windows-1252\. If letters are wrong, choose the text encoding/);
       const read = good(await session.runTool('subtitle-studio', { files: russian, target: 'VTT', encoding: 'windows-1251' }));
@@ -164,7 +164,7 @@ export const checks = [
     tool: 'subtitle-muxer', name: 'subtitles in an old encoding are embedded and drawn with the right letters, or with a note', timeout,
     async run({ open }) {
       const session = await open();
-      const text = 'Привет, мир', russian = file('russian-2.srt', execFileSync('iconv', ['-t', 'CP1251'], { input: cue(1, text) })), unicode = file('unicode.srt', cue(1, text));
+      const text = 'Привет, мир', russian = file('russian-2.srt', execFileSync('iconv', ['-f', 'UTF-8', '-t', 'CP1251'], { input: cue(1, text) })), unicode = file('unicode.srt', cue(1, text));
       const run = async (id, values) => good(await session.runTool(id, { files: film(), format: 'MKV', encoding: 'Automatic', ...values }, slow));
       const embedded = await run('subtitle-muxer', { subs: russian, encoding: 'windows-1251' });
       assert.match(cuesOf(saved(embedded.files[0])), /Привет, мир/);
@@ -183,7 +183,7 @@ export const checks = [
     tool: 'video-suite', name: 'Video Studio says when the encoding of the subtitles is a guess',
     async run({ open }) {
       const session = await open(), page = await session.openTool('video-suite');
-      await page.locator('[data-sub-file]').setInputFiles(file('russian-3.srt', execFileSync('iconv', ['-t', 'CP1251'], { input: cue(1, 'Привет') })));
+      await page.locator('[data-sub-file]').setInputFiles(file('russian-3.srt', execFileSync('iconv', ['-f', 'UTF-8', '-t', 'CP1251'], { input: cue(1, 'Привет') })));
       await page.waitForFunction(() => /Subtitles loaded.*read as Windows-1252.*Subtitle Studio/.test(document.querySelector('#tool-widget').textContent), null, { timeout: 10000 });
     },
   },

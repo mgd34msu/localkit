@@ -1,0 +1,41 @@
+name: Prepare
+description: Installs Node.js, the npm packages and the programs that the tests compare results with.
+
+inputs:
+  node:
+    description: Node.js version
+    default: '24'
+  programs:
+    description: Install the browser and the other programs
+    default: 'true'
+  server:
+    description: Unpack the finished build and start the server on port 8318
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: ${{ inputs.node }}
+        cache: npm
+    - if: inputs.programs == 'true'
+      shell: bash
+      run: |
+        apt-get update -qq
+        apt-get install -qq --no-install-recommends chromium ffmpeg fonts-dejavu fonts-liberation fonts-noto-cjk fonts-noto-color-emoji fonts-noto-core \
+          gnupg imagemagick libarchive-tools libheif-plugin-aomenc libheif-plugin-x265 librsvg2-bin libtiff-tools libxml2-utils \
+          openssh-client openssl poppler-data poppler-utils python3 qpdf sqlite3 systemd unzip zbar-tools zip zsh zstd > /dev/null
+        echo LOCALKIT_TEST_CHROMIUM=/usr/bin/chromium >> "$GITHUB_ENV"
+    - shell: bash
+      run: npm ci --no-audit --no-fund
+    - if: inputs.server == 'true'
+      uses: actions/download-artifact@v8
+      with:
+        name: dist
+    - if: inputs.server == 'true'
+      shell: bash
+      run: |
+        tar -xf dist.tar && rm dist.tar
+        node server.mjs > /tmp/localkit.log 2>&1 &
+        curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8318/healthz

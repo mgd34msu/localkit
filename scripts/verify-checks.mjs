@@ -193,6 +193,11 @@ async function runChecks() {
       console.log('Stopped. Still running: ' + (running.join('; ') || 'none'));
       run.stop();
     });
+  // The reader of the output is gone, as in "npm run verify:checks | head".
+  process.stdout.on('error', () => {
+    stopped = true;
+    run.stop();
+  });
   try {
     run = start(queue.filter((check) => !check.alone), jobs);
     await run.done;

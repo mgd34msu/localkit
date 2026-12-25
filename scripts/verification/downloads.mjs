@@ -103,8 +103,10 @@ function namedBytes(exports, matcher) {
   assert.ok(file, 'Expected a ' + matcher + ' download');
   return file.bytes;
 }
+// pdftotext may put every word of a turned page on a line of its own.
+const words = (text) => text.replace(/\s+/g, ' ');
 function assertContains(value, required) {
-  assert.ok(value.includes(required), 'Expected ' + JSON.stringify(required) + ' in ' + value.slice(0, 180));
+  assert.ok(words(value).includes(words(required)), 'Expected ' + JSON.stringify(required) + ' in ' + value.slice(0, 180));
 }
 // exact/pdf.mjs compares the drawn pages of these.
 const comparedPages = new Set(
@@ -192,33 +194,14 @@ async function pdfResult(id, bytes, context) {
   }
   if (id === 'pdf-unlock') assert.equal(doc.isEncrypted, false);
 }
+// Vector files are drawn by rsvg-convert, because ImageMagick draws them only roughly where it was built without librsvg.
+const picture = (bytes, zoom) => (bytes.subarray(0, 400).includes('<svg') ? toolCommand('rsvg-convert', ['--zoom', String(zoom)], bytes) : bytes);
 export function decodeCode(bytes, format) {
-  // ZXing is independent of the generators. Rasterize vector output locally before decoding.
-  const pixels = execFileSync(
-    'magick',
-    [
-      '-background',
-      'white',
-      '-density',
-      '384',
-      '-',
-      '-alpha',
-      'remove',
-      '-colorspace',
-      'gray',
-      '-depth',
-      '8',
-      'gray:-',
-    ],
-    { input: bytes, maxBuffer: 24 * 1024 * 1024 },
-  );
-  const [width, height] = execFileSync('magick', ['identify', '-density', '384', '-format', '%w %h', '-'], {
-    input: bytes,
-  })
-    .toString()
-    .split(' ')
-    .map(Number);
-  const luminance = new RGBLuminanceSource(Uint8ClampedArray.from(pixels), width, height);
+  // ZXing is independent of the generators.
+  const drawn = toolCommand('magick', ['-', '-background', 'white', '-alpha', 'remove', '-colorspace', 'gray', '-depth', '8', 'pgm:-'], picture(bytes, 4));
+  const [header, width, height] = drawn.toString('latin1', 0, 60).match(/^P5\s+(\d+)\s+(\d+)\s+255\s/);
+  const pixels = drawn.subarray(header.length);
+  const luminance = new RGBLuminanceSource(Uint8ClampedArray.from(pixels), Number(width), Number(height));
   const hints = new Map([[DecodeHintType.POSSIBLE_FORMATS, [format]]]);
   const { warn } = console;
   try {
@@ -252,7 +235,7 @@ function sameSquares(files) {
   const [, width, height] = files[1].bytes.toString().match(/viewBox="0 0 (\d+) (\d+)"/);
   assert.equal(width, height);
   const [png, svg] = files.map(({ bytes }) => {
-    const pixels = toolCommand('magick', ['-background', 'white', '-density', '600', '-', '-alpha', 'remove', '-scale', `${width * 8}x${width * 8}!`, '-depth', '8', 'gray:-'], bytes);
+    const pixels = toolCommand('magick', ['-', '-background', 'white', '-alpha', 'remove', '-scale', `${width * 8}x${width * 8}!`, '-depth', '8', 'gray:-'], picture(bytes, 8));
     return Array.from({ length: Number(width) }, (_, y) => Array.from({ length: Number(width) }, (_, x) => (pixels[(y * 8 + 4) * width * 8 + x * 8 + 4] < 128 ? '#' : '.')).join(''));
   });
   assert.deepEqual(svg, png, 'The two files show different codes');

@@ -530,6 +530,8 @@ export async function runPreview(page, { signal, stage } = {}) {
   let hidden = null, latest = [], followed = () => {}, answered = false, finished = false, reloads = false;
   // To the app, the frame is on another origin. This is one of the few things that are allowed there.
   const load = () => element.contentWindow.location.replace(address);
+  // Some browsers put their own page about the blocked address in the place of this one, so this asks again until the frame answers.
+  const replace = (pause = 300) => { if (reloads && element.isConnected) { load(); if (pause < 5000) setTimeout(replace, pause, pause * 2); } };
   const loaded = new Promise((resolve, reject) => {
     const timer = setTimeout(() => done(new Error(answered ? 'The page did not finish loading and was stopped. Look for a script that never ends.' : cannotLoad('The preview'))), LOADING);
     const abort = () => done(new Error('Stopped.'));
@@ -546,7 +548,7 @@ export async function runPreview(page, { signal, stage } = {}) {
       latest = data.lines.slice(0, 1001).map(String);
       if (data.again && finished) { reloads = true; load(); return; }
       // Lines that the page sent while it was leaving may still arrive.
-      if (data.left) { reloads = true; latest.push(leftText); page = leftPage; load(); }
+      if (data.left) { reloads = true; latest.push(leftText); page = leftPage; replace(); }
       if (data.settled || data.left) done();
       followed(latest);
     });

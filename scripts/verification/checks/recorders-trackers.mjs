@@ -236,7 +236,8 @@ export const checks = [
         const codes = [['ean13', '5901234123457', 'ean_13'], ['upce', '01234565', 'upc_e'], ['code128', 'LocalKit-128', 'code_128'], ['qrcode', 'https://example.test/', 'qr_code']];
         for (const [bcid, text] of codes) {
           await writeFile(join(folder, bcid + '.svg'), bwip.toSVG({ bcid, text, scale: 3, ...(bcid === 'qrcode' ? {} : { height: 15, includetext: true }), backgroundcolor: 'ffffff', padding: 10 }));
-          await run('magick', [join(folder, bcid + '.svg'), '-rotate', '4', '-quality', '80', join(folder, bcid + '.jpg')]);
+          await run('rsvg-convert', [join(folder, bcid + '.svg'), '-o', join(folder, bcid + '.png')]);
+          await run('magick', [join(folder, bcid + '.png'), '-rotate', '4', '-quality', '80', join(folder, bcid + '.jpg')]);
         }
         const session = await open({ plainHttp: true });
         const page = await session.openTool('barcode-scanner');

@@ -90,8 +90,14 @@ export const checks = [
     name: 'LK-596 names the pages and files that cannot be read instead of giving a wrong picture',
     async run({ open }) {
       const session = await open();
-      for (const [name, options, reason] of [['zstd', ['-compress', 'zstd'], /ZSTD compression cannot be read here/], ['webp', ['-compress', 'webp'], /WebP compression/], ['lab', ['-colorspace', 'Lab'], /CIE Lab color/]]) {
-        const result = await session.runTool('tiff-converter', { files: picture(name + '.tif', ...photo, ...options) });
+      // Not every ImageMagick can write ZSTD and WebP, so the number of the compression is changed in a readable file.
+      const packed = (name, number) => {
+        const bytes = Buffer.from(readFileSync(picture(name + '.tif', ...photo, '-define', 'tiff:endian=lsb', '-compress', 'lzw'))), list = bytes.readUInt32LE(4);
+        for (let i = 0; i < bytes.readUInt16LE(list); i++) if (bytes.readUInt16LE(list + 2 + i * 12) === 259) bytes.writeUInt16LE(number, list + 2 + i * 12 + 8);
+        return file(name + '.tif', bytes);
+      };
+      for (const [source, reason] of [[packed('zstd', 50000), /ZSTD compression cannot be read here/], [packed('webp', 50001), /WebP compression/], [picture('lab.tif', ...photo, '-colorspace', 'Lab'), /CIE Lab color/]]) {
+        const result = await session.runTool('tiff-converter', { files: source });
         assert.match(result.error || '', reason);
         assert.equal(result.files.length, 0);
       }
