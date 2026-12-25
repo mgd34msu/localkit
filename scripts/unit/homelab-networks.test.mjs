@@ -262,7 +262,7 @@ test('LK-584 pull_request_target is found however "on" is written', async () => 
 test('LK-584 the linter also reads reusable workflows, container actions and each line of a script', async () => {
   const job = body => `on: push\npermissions: {}\njobs:\n  a:\n${body}`;
   assert.match((await lint(job('    uses: org/repo/.github/workflows/x.yml@main\n'))).join(), /not pinned/);
-  assert.deepEqual(await lint(job(`    steps:\n      - uses: docker://alpine@sha256:${'a'.repeat(64)}\n      - uses: actions/checkout@${'b'.repeat(40)}\n      - uses: ./local\n      - run: |\n          curl -fsSL -o list https://x.example/list\n          cat list | sh\n`)), []);
+  assert.deepEqual(await lint(job(`    steps:\n      - uses: docker://alpine@sha256:${'a'.repeat(64)}\n      - uses: actions/checkout@${'b'.repeat(40)}\n      - uses: ./local\n      - run: |\n          curl -fsSL -o list https://x.example/list\n          cat list | wc -l\n`)), []);
   for (const script of ['curl https://x.example | sh', 'wget -qO- https://x.example | sudo -E bash -s', 'curl https://x.example \\\n  | bash']) assert.match((await lint(job(`    steps:\n      - run: ${JSON.stringify(script)}\n`))).join(), /piped into a shell/, script);
   for (const input of ['', '- a', 'just text']) await assert.rejects(run('github-actions-linter', { input }), /Paste a workflow/);
 });

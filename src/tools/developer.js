@@ -1,5 +1,6 @@
 import { text, field, files, number, choice, tool, toggle, lines, utf8, decoder, download, asHex, fromHex, fromBase64, toBase64, base64url, pretty, bytesOf, requireFile, randomInt, asSecret } from './schema.js';
-import { parseJSON, readYAMLStream, shortIntegers } from '../shared/numbers.js';
+import { parseJSON, readYAMLStream } from '../shared/numbers.js';
+import { dataToJSON, joinNotes, leadingZeros, listNames, readYAMLValues, writeYAML } from '../shared/config-text.js';
 import { ansiText, readCommand, shellPath, shellQuote, shellSingle, unquoted } from '../shared/quote.js';
 import { displayWidth, slug } from '../shared/words.js';
 import { formatXML, minifyCSS, minifyHTML, minifySQL } from '../shared/code-format.js';
@@ -592,10 +593,10 @@ function formatYAML(yaml, documents, heads, input) {
 for (const id of ['yaml-formatter', 'yaml-json']) {
   map(id, 'Parse YAML and convert between YAML and JSON.', async (input, { mode }) => {
     const yaml = await import('yaml');
-    if (mode === 'JSON to YAML') return yaml.stringify(parseJSON(input));
-    const documents = await readYAMLStream(input);
-    for (const document of documents) if (document.errors.length) throw document.errors[0];
+    if (mode === 'JSON to YAML') return writeYAML(parseJSON(input, { exact: true }));
     if (mode !== 'YAML to JSON') {
+      const documents = await readYAMLStream(input);
+      for (const document of documents) if (document.errors.length) throw document.errors[0];
       const tokens = [...new yaml.Parser().parse(input)];
       const moved = tokens.filter(token => token.type === 'document' && outdentComments(token.value)).length;
       // The mistakes are reported above, so this second reading only has to place the comments. Should it fail
@@ -603,9 +604,15 @@ for (const id of ['yaml-formatter', 'yaml-json']) {
       const placed = moved ? [...new yaml.Composer({ intAsBigInt: true, uniqueKeys: false }).compose(tokens, true, input.length)] : documents;
       return formatYAML(yaml, placed.some(document => document.errors.length) ? documents : placed, documentHeads(tokens), input);
     }
-    const data = documents.filter(document => !emptyDocument(document)).map(document => shortIntegers(document.toJS({ maxAliasCount: 100 })));
-    if (data.length < 2) return pretty(data[0] ?? null);
-    return { text: pretty(data), note: `The input holds ${data.length} documents. The JSON is a list with one entry for each.` };
+    const { values, tags, padded } = await readYAMLValues(input), several = values.length > 1;
+    const { data, texts, binary } = dataToJSON(several ? values : values[0] ?? null);
+    return { text: pretty(data), note: joinNotes(
+      several && `The input holds ${values.length} documents. The JSON is a list with one entry for each.`,
+      texts.length && `JSON has no infinity and no “not a number”, so they were written as text: ${listNames(texts)}.`,
+      binary.length && `JSON has no binary data, so it was written as Base64 text: ${listNames(binary)}.`,
+      leadingZeros(padded),
+      tags.length && `These YAML tags were left out, and their values kept as they stand: ${listNames(tags)}.`,
+    ) };
   }, [choice('mode', 'Conversion', id === 'yaml-formatter' ? ['Format YAML', 'YAML to JSON'] : ['YAML to JSON', 'JSON to YAML'])], false);
 }
 // The browser's XML parser is the judge. Its message names the line and column of the first mistake.

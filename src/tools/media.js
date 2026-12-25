@@ -18,7 +18,7 @@ const integer = (key, label, value, min = 0, max = 10000) => number(key, label, 
 const start = dec('start', 'Start (seconds)', 0);
 const duration = dec('duration', 'Duration (seconds, 0 for full length)', 0);
 const span = [start, duration];
-const percent = (key, label, value) => integer(key, label, value, 0, 500);
+const percent = (key, label, value) => dec(key, label, value, 0, 500);
 const audioFormat = choice('format', 'Output format', ['WAV', 'MP3', 'FLAC', 'OGG', 'M4A', 'OPUS']);
 const videoFormat = choice('format', 'Output format', ['MP4', 'WebM', 'MKV']);
 export { engineTask };
@@ -163,7 +163,7 @@ tools['video-thumbnails'] = tool('Build a contact sheet of evenly sampled video 
   }
   return { files: [download(basename(values.files[0].name) + '-thumbnails.png', await imageBlob(canvas))] };
 }, context));
-tools['video-to-gif'] = tool('Encode a local video clip as an animated GIF.', [video, start, dec('duration', 'Duration (seconds)', 4, .1, 45), integer('fps', 'Frames per second', 12, 1, 30), integer('width', 'Maximum width', 480, 32, 1280)], (values, context) => engineTask(values.files, async job => {
+tools['video-to-gif'] = tool('Encode a local video clip as an animated GIF.', [video, start, dec('duration', 'Duration (seconds)', 4, .1, 45), dec('fps', 'Frames per second', 12, 1, 30), integer('width', 'Maximum width', 480, 32, 1280)], (values, context) => engineTask(values.files, async job => {
   needTrack(await job.probe(), 'video');
   const { before, filter } = await picturesFrom(job, values.start);
   const animated = `${filter}fps=${values.fps},scale='min(${values.width},iw)':-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse`;
@@ -287,7 +287,7 @@ function wave(seconds, rate, sample, channels = 1) {
 }
 const length = dec('seconds', 'Duration (seconds)', 3, .01, 90);
 const frequency = dec('frequency', 'Frequency (Hz)', 440, 1, 20000);
-const volume = integer('volume', 'Volume (%)', 30, 1, 100);
+const volume = dec('volume', 'Volume (%)', 30, 1, 100);
 const sine = cycles => Math.sin(2 * Math.PI * cycles);
 const kinds = {
   'tone-generator': ['Generate a sine, square, sawtooth or triangle tone.', [frequency, choice('shape', 'Waveform', ['Sine', 'Square', 'Sawtooth', 'Triangle'])], ({ frequency, shape }) => t => {
@@ -880,7 +880,7 @@ tools['deshake'] = tool('Stabilize a shaky video with the ffmpeg deshake filter.
     return { stats: { 'Block size': block }, files: [download(basename(source.name).replace(/\.[^.]+$/, '') + '-stable.mp4', bytes, 'video/mp4')], ...(left ? { note: `MP4 cannot hold ${left} of this file, so that part was left out.` } : {}) };
   }, context);
 });
-tools['timelapse'] = tool('Turn a sequence of photos into a timelapse MP4, frames ordered by filename.', [image, integer('fps', 'Frames per second', 5, 1, 120)], async ({ files, fps }, context) => {
+tools['timelapse'] = tool('Turn a sequence of photos into a timelapse MP4, frames ordered by filename.', [image, dec('fps', 'Frames per second', 5, 1, 120)], async ({ files, fps }, context) => {
   const list = [...(Array.isArray(files) ? files : files ? [files] : [])].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   if (!list.length) throw new Error('Choose at least one image.');
   return engineTask(list, async job => {

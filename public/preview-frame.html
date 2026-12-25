@@ -11,6 +11,12 @@
       document.write(data.page);
       document.close();
     }, { once: true });
-    parent.postMessage({ ready: true }, '*');
+    // The browser may start the frame before it has a size, and a script would then measure 0 everywhere. A frame that is
+    // not visible gets no size, so this waits for a second at most.
+    const from = performance.now(), ready = () => {
+      if (innerWidth || performance.now() - from > 1000) parent.postMessage({ ready: true }, '*');
+      else setTimeout(ready, 5);
+    };
+    ready();
   }
 </script>

@@ -1,4 +1,5 @@
 // Reads the endpoints of an OpenAPI 3 or Swagger 2 document and writes them as curl commands. No page access.
+import { valueText } from './numbers.js';
 import { shellSingle } from './quote.js';
 
 const methods = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace', 'query'];
@@ -27,7 +28,7 @@ function follow(spec, value) {
 function serverAddress(servers, notes) {
   const server = Array.isArray(servers) ? servers.find(isObject) : undefined;
   if (typeof server?.url !== 'string') return '';
-  const url = server.url.trim().replace(/\{([^}]+)\}/g, (_, name) => String(server.variables?.[name]?.default ?? `<${name}>`));
+  const url = server.url.trim().replace(/\{([^}]+)\}/g, (_, name) => valueText(server.variables?.[name]?.default ?? `<${name}>`));
   if (/^[\w+.<>-]+:\/\//.test(url)) return url.replace(/\/+$/, '');
   notes.add(`The server address "${url}" has no host. ${placeholderHost} stands in for it.`);
   if (url.startsWith('//')) return 'http:' + url.replace(/\/+$/, '');
@@ -45,7 +46,7 @@ function swaggerAddress({ host, basePath, schemes }) {
  * Parameters of a path count for all its operations, unless an operation has its own of that name and place.
  */
 export function openApiEndpoints(spec) {
-  const endpoints = [], notes = new Set(), missing = new Set(), text = value => value === undefined || value === null ? '' : String(value);
+  const endpoints = [], notes = new Set(), missing = new Set(), text = value => value === undefined || value === null ? '' : valueText(value);
   const shared = spec.swagger ? swaggerAddress(spec) : serverAddress(spec.servers, notes);
   const parametersOf = list => (Array.isArray(list) ? list : []).flatMap(entry => {
     const found = follow(spec, entry);

@@ -1,6 +1,6 @@
 // Configuration files as text: JSON with comments, YAML, TOML and INI. Formatting keeps comments and the way values
 // are written. No page access.
-import { ExactNumber, exactNumber, isNested, parseJSON, parseYAMLDocuments, shortInteger, stringifyJSON } from './numbers.js';
+import { ExactNumber, exactNumber, isNested, mapNumbers, parseJSON, parseYAMLDocuments, readYAMLStream, shortInteger, stringifyJSON } from './numbers.js';
 import { dayExists } from '../tools/schema.js';
 
 export const listNames = (names, limit = 8) => names.slice(0, limit).join(', ') + (names.length > limit ? ` and ${names.length - limit} more` : '');
@@ -137,8 +137,149 @@ export async function formatYAML(source, { indent = 2 } = {}) {
   return { data: several ? data : data[0] ?? null, several, count: documents.length, text, comments: found, lost: found - await countYAMLComments(text) };
 }
 
+// Text that writeYAML() writes as it stands, without quotes: a date, or a number that keeps its digits.
+export class YAMLText { constructor(text) { this.text = text; } }
+const textTag = {
+  identify: value => value instanceof YAMLText, default: true, tag: 'tag:yaml.org,2002:timestamp',
+  test: /^(?:\d{4}-\d\d-\d\d(T[\d:.]+(Z|[+-]\d\d:\d\d)?)?|-?\d+\.0(e[-+]\d+)?)$/, resolve: String, stringify: ({ value }) => value.text,
+};
+// A decimal with the point and the signed exponent that readers of YAML 1.1 need: 5 gives 5.0 and 5e22 gives 5.0e+22.
+export const yamlDecimal = number => (Object.is(number, -0) ? '-0' : String(number)).replace(/^\+/, '').replace(/^(-?\d+)(?=[eE]|$)/, '$1.0').replace(/[eE](?=\d)/, 'e+');
+// Text that readers of YAML 1.1 refuse or change unless it is in double quotes: the signs = and <<, a tab in text of
+// one line, and control characters, line separators and byte order marks, which are also written as \u escapes.
+const NOT_PRINTED = /[\x7F-\x9F\u2028\u2029\uFEFF\uFFFE\uFFFF]/g;
+const needsQuotes = value => value === '=' || value === '<<' || value.search(NOT_PRINTED) >= 0 || value.includes('\t') && !value.includes('\n');
+// Writes data as YAML that readers of YAML 1.1, such as Python's, and of YAML 1.2 read in the same way. Text such as
+// yes, on or 07:32:00 is quoted, because only some of them would read it as text. BigInt and ExactNumber keep every
+// digit, and bytes become !!binary.
+export async function writeYAML(data, { indent = 2 } = {}) {
+  const { Document, visit } = await import('yaml');
+  const written = mapNumbers(data, value => value instanceof ExactNumber || typeof value === 'number' && /^[^.]*e/.test(value) ? new YAMLText(yamlDecimal(value)) : value);
+  const document = new Document(written, { customTags: tags => [textTag, ...tags, 'binary'], compat: 'yaml-1.1' });
+  visit(document, { Scalar(_, node) { if (typeof node.value === 'string' && needsQuotes(node.value)) node.type = 'QUOTE_DOUBLE'; } });
+  return document.toString({ indent }).replace(NOT_PRINTED, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+// Keys become names, and the number 1 and the text "1" become the same one: one of the two values would be lost.
+function checkNames(document, { isAlias, isCollection, visit }) {
+  const check = (_, mapping) => {
+    // A set keeps both.
+    if (mapping.tag === 'tag:yaml.org,2002:set') return;
+    const names = new Set();
+    for (const { key } of mapping.items) {
+      const node = isAlias(key) ? key.resolve(document) : key;
+      // "<<" of YAML 1.1 takes the names of other mappings and is none itself.
+      if (typeof node?.value === 'symbol') continue;
+      const name = isCollection(node) ? stringifyJSON(node.toJS(document)) : String(node?.value ?? '');
+      if (names.has(name)) throw new Error(`Two keys in the YAML become the same name, “${name}”, so one value would be lost. Rename one of them.`);
+      names.add(name);
+    }
+  };
+  visit(document, { Map: check, Seq: (key, node) => node.tag === 'tag:yaml.org,2002:omap' ? check(key, node) : undefined });
+}
+// The place of a node in a document, such as owner.zip or list[2]. `above` holds the nodes around it.
+function nodePlace(node, above, start) {
+  let path = start;
+  above.slice(1).forEach((parent, i) => {
+    const next = above[i + 2] ?? node;
+    if (parent.key !== undefined) path = place(path, String(parent.key?.source ?? parent.key));
+    else if (!above[i + 2]?.key && parent.items) path += `[${parent.items.indexOf(next)}]`;
+  });
+  return path;
+}
+// A long decimal and a long time both come as ExactNumber. This tells them apart.
+export const isTime = value => /^\d{4}-|:/.test(value.text);
+// Reads every document of a YAML file that holds something, with whole numbers as BigInt. A decimal or time with more
+// digits than JavaScript holds is an ExactNumber with the typed text, and a day without a time stays one. Refuses keys
+// that become the same name. `tags` names the tags that say nothing to the reader, such as !Ref: their values are kept
+// as they stand. `padded` holds the places of numbers that start with zeros, such as 02134.
+export async function readYAMLValues(input) {
+  const [documents, yaml, { TomlDate }] = await Promise.all([readYAMLStream(input), import('yaml'), import('smol-toml')]);
+  const tags = new Set(), padded = [], own = tag => tag?.startsWith('tag:yaml.org,2002:') ? '!!' + tag.slice(18) : tag;
+  for (const document of documents) if (document.errors.length) throw document.errors[0];
+  const filled = documents.filter(document => document.contents && !(document.contents.value === null && document.contents.source === ''));
+  const values = filled.map((document, at) => {
+    const Scalar = (key, node, above) => {
+      const { source = '', tag } = node, digits = source.replaceAll('_', '');
+      const decimal = /^[+-]?(\.\d+|\d+(\.\d*)?)([eE][+-]?\d+)?$/.test(digits);
+      let { value } = node;
+      // The reader takes !!float 3 for text, because it has no point.
+      if (decimal && tag === 'tag:yaml.org,2002:float' && typeof value === 'string') value = node.value = Number(digits);
+      // Only as many places as a note names are worked out.
+      if (/^[+-]?0\d/.test(digits) && (typeof value === 'number' || typeof value === 'bigint')) padded.push(padded.length < 8 ? nodePlace(node, above, filled.length > 1 ? `[${at}]` : '') || 'the value' : '');
+      if (typeof value === 'number') {
+        if (decimal && typeof exactNumber(digits) !== 'number') node.value = key === 'key' ? source : new ExactNumber(digits);
+      } else if (value instanceof Date) {
+        if (/^\d{4}-\d\d-\d\d/.test(source) && !dayExists(source)) throw new Error(`The day ${source.slice(0, 10)} does not exist. Correct it and convert again.`);
+        // As a name, a date would be written out in words and in local time.
+        if (key === 'key') node.value = source;
+        else if (/:\d\d\.\d{3}\d*[1-9]/.test(source)) node.value = new ExactNumber(source);
+        else if (/^\d{4}-\d\d-\d\d$/.test(source)) node.value = new TomlDate(source);
+      } else if (typeof value === 'string' && tag && tag !== '!' && tag !== 'tag:yaml.org,2002:str') tags.add(own(tag));
+    };
+    const Collection = (_, node) => { if (node.tag && !node.tag.startsWith('tag:yaml.org,2002:')) tags.add(node.tag); };
+    yaml.visit(document, { Scalar, Collection });
+    checkNames(document, yaml);
+    return document.toJS({ maxAliasCount: 100 });
+  });
+  return { values, tags: [...tags], padded };
+}
+export const leadingZeros = places => places.length ? `These numbers start with zeros, which a number does not keep: ${listNames(places)}. Put them in quotes in the YAML if they are codes, such as a postcode.` : '';
+// Turns values from readYAMLValues() into values for JSON. Long numbers keep their digits. JSON has no infinity and
+// "not a number", so they become text, listed in `texts`. Bytes become Base64 text, listed in `binary`. Sets and
+// ordered maps become lists and objects.
+export function dataToJSON(input) {
+  const texts = [], binary = [], parents = new Set();
+  const read = (value, path) => {
+    if (typeof value === 'bigint') return shortInteger(value);
+    if (typeof value === 'number' && !Number.isFinite(value)) { texts.push(path || 'the value'); return Number.isNaN(value) ? '.nan' : value > 0 ? '.inf' : '-.inf'; }
+    if (value instanceof ExactNumber) return isTime(value) ? value.text : jsonNumber(value.text);
+    if (value instanceof Uint8Array) { binary.push(path || 'the value'); return base64(value); }
+    if (!isNested(value) || value instanceof Date) return value;
+    if (parents.has(value)) throw new Error(`${path || 'The value'} refers to a value that contains it, and JSON cannot hold that.`);
+    parents.add(value);
+    let copy;
+    if (Array.isArray(value) || value instanceof Set) copy = Array.from(value, (item, i) => read(item, `${path}[${i}]`));
+    else {
+      copy = Object.create(null);
+      for (const [key, item] of value instanceof Map ? value : Object.entries(value)) copy[key] = read(item, place(path, String(key)));
+    }
+    parents.delete(value);
+    return copy;
+  };
+  return { data: read(input, ''), texts, binary };
+}
+const base64 = bytes => btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
+// JSON has no plus sign, no zeros in front, and digits on both sides of the point.
+const jsonNumber = text => new ExactNumber(text.replace(/^\+/, '').replace(/^(-?)0*(?=\d)/, '$1').replace(/^(-?)(?=\.)/, '$10').replace(/\.(?!\d)/, ''));
+
 // --- TOML ---
 
+// Times with more digits than the milliseconds of a Date, and decimals with more digits than a Number holds, both in
+// the place of a value and outside texts and comments.
+const LONG_TIME = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?<![\w-])(\d{4}-\d\d-\d\d[Tt ])?(\d\d:\d\d:\d\d\.\d{4,})([Zz]|[+-]\d\d:\d\d)?/g;
+const LONG_DECIMAL = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?=[+-]?\d)(?<=[=[,]\s*)[+-]?\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?![\w.:+-])(?!\s*=)/g;
+// Reads TOML with whole numbers as BigInt. Times and decimals that JavaScript would cut short are ExactNumber.
+export async function readTOML(input) {
+  const { parse } = await import('smol-toml'), options = { integersAsBigInt: true }, parsed = parse(input, options);
+  let mark;
+  do mark = '#' + Math.random().toString(36).slice(2) + ':'; while (input.includes(mark));
+  const kept = [], keep = text => `"${mark}${kept.push(new ExactNumber(text)) - 1}"`;
+  const source = input
+    .replace(LONG_TIME, (all, other, date = '', time, zone = '') => other ? all : keep((date && date.slice(0, 10) + 'T') + time + zone.toUpperCase()))
+    .replace(LONG_DECIMAL, (all, other) => {
+      const typed = all.replaceAll('_', '');
+      return !other && /[.eE]/.test(typed) && exactNumber(typed) instanceof ExactNumber ? keep(typed) : all;
+    });
+  if (!kept.length) return parsed;
+  const put = value => {
+    if (typeof value === 'string') return value.startsWith(mark) ? kept[value.slice(mark.length)] : value;
+    if (Array.isArray(value)) return value.map(put);
+    if (!isNested(value) || value instanceof Date) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, put(item)]));
+  };
+  return put(parse(source, options));
+}
 const TOML_VALUE = /"""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\d{4}-\d\d-\d\d \d\d:[^\s,\]}#]*|[^\s,[\]{}#="']+/y;
 const TOML_KEY = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s.=\]"'#,{}]+/y;
 // Formats a TOML file that parses without errors: one space around =, two per level in lists, an empty line in front
@@ -222,10 +363,11 @@ export function formatTOML(source) {
 }
 
 const place = (path, key) => /^[\w-]+$/.test(key) ? (path ? path + '.' : '') + key : `${path}[${JSON.stringify(key)}]`;
-// Turns values read by smol-toml with { integersAsBigInt: true } into values for JSON. 1.0 stays 1.0. JSON has no inf
+// Turns values from readTOML() into values for JSON. 1.0 stays 1.0. JSON has no inf
 // and nan, so they become text, and their places are added to `texts`.
 export function tomlToData(value, texts = [], path = '') {
   if (typeof value === 'bigint') return shortInteger(value);
+  if (value instanceof ExactNumber) return isTime(value) ? value.text : jsonNumber(value.text);
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) { texts.push(path); return Number.isNaN(value) ? 'nan' : value > 0 ? 'inf' : '-inf'; }
     return Number.isInteger(value) && Math.abs(value) < 1e21 ? new ExactNumber((Object.is(value, -0) ? '-0' : String(value)) + '.0') : value;
@@ -253,7 +395,7 @@ export function dataToTOML(input, { mark = '#' + Math.random().toString(36).slic
       return String(value);
     }
     if (value instanceof ExactNumber) { inexact.push(path); return value.text; }
-    if (value instanceof Uint8Array) { binary.push(path); return btoa(Array.from(value, byte => String.fromCharCode(byte)).join('')); }
+    if (value instanceof Uint8Array) { binary.push(path); return base64(value); }
     if (value === null || value === undefined) throw new Error(`TOML has no null, and leaving it out of the list ${path.replace(/\[\d+\]$/, '')} would move the other values. Remove it or give it a value.`);
     if (!isNested(value) || value instanceof Date) return value;
     if (parents.has(value)) throw new Error(`${path} refers to a value that contains it, and TOML cannot hold that.`);
@@ -272,7 +414,8 @@ export function dataToTOML(input, { mark = '#' + Math.random().toString(36).slic
   };
   return { data: read(input, ''), missing, texts, inexact, binary, finish: toml => toml.replaceAll(`"${mark}-0.0"`, '-0.0') };
 }
-// Reads JSON for dataToTOML, so that 1 stays a whole number and 1.0 a decimal.
+// Reads JSON for dataToTOML, so that 1 stays a whole number and 1.0 a decimal. A decimal with too many digits is an
+// ExactNumber.
 export function jsonToTOMLData(source) {
   let mark;
   do mark = '#' + Math.random().toString(36).slice(2) + ':'; while (source.includes(mark));
@@ -280,7 +423,7 @@ export function jsonToTOMLData(source) {
   parseJSON(source);
   const input = parseJSON(source.replace(/"[^"\\]*(?:\\[^][^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, token => token[0] === '"' || /^-?\d+$/.test(token) ? token : `"${mark}${token}"`));
   if (!isNested(input) || Array.isArray(input)) throw new Error('Enter a JSON object. TOML files hold names with values.');
-  const asNumber = value => typeof value === 'number' ? BigInt(value) : typeof value === 'string' && value.startsWith(mark) ? Number(value.slice(mark.length)) : value;
+  const asNumber = value => typeof value === 'number' ? BigInt(value) : typeof value === 'string' && value.startsWith(mark) ? exactNumber(value.slice(mark.length)) : value;
   return dataToTOML(input, { mark, asNumber });
 }
 

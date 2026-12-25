@@ -99,22 +99,41 @@ const shortened = text => text.length > 60 ? text.slice(0, 60) + '…' : text;
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 // ---- CSV
-// The rows of a CSV text as { line, cells }, without blank ones. Papa Parse is loaded on demand.
+// The rows of a CSV text as { line, cells }, without blank ones. Papa Parse is loaded on demand. A quotation mark that
+// is not doubled inside a quoted cell leaves it open whether the cells are the right ones: such a row has the reason in
+// `stray`. If the cell ran on into the next line, only the first line is taken, with the reason in `fault`, and the
+// lines after it are read as rows of their own.
 export async function csvRows(text, delimiter = '') {
   const { default: Papa } = await import('papaparse');
   let source = text.replace(/\r\n?/g, '\n');
   // Papa Parse needs a quoted cell to begin right after the separator. People type a space there.
   if (delimiter === ',') source = source.replace(/(^|,)[ \t]*("(?:[^"]|"")*")[ \t]*(?=,|$)/gm, '$1$2');
-  const { data, errors, meta } = Papa.parse(source, { delimiter, newline: '\n' });
-  const rows = [], faults = new Map(errors.filter(error => error.type === 'Quotes').map(error => [error.row, error]));
-  let line = 1;
-  for (const [i, cells] of data.entries()) {
-    const fault = faults.get(i);
-    if (fault) throw new Error(`Line ${line}: ${fault.code === 'MissingQuotes' ? 'a quoted cell is not closed' : 'text stands next to a quoted cell'}. Quote the whole cell and write a quotation mark inside it twice.`);
-    if (cells.some(cell => cell.trim())) rows.push({ line, cells });
-    line += 1 + cells.reduce((sum, cell) => sum + cell.split('\n').length - 1, 0);
+  const rows = [], reason = code => `${code === 'MissingQuotes' ? 'a quoted cell is not closed' : 'text stands next to a quoted cell'}. Quote the whole cell and write a quotation mark inside it twice.`;
+  const add = row => { if (row.cells.some(cell => cell.trim())) rows.push(row); };
+  let line = 1, cuts = 0;
+  for (let again = true; again;) {
+    again = false;
+    const { data, errors, meta } = Papa.parse(source, { delimiter, newline: '\n' }), faults = new Map();
+    delimiter = meta.delimiter;
+    for (const { type, row, code } of errors) if (type === 'Quotes' && faults.get(row) !== 'MissingQuotes') faults.set(row, code);
+    const first = line;
+    for (const [i, cells] of data.entries()) {
+      const code = faults.get(i), breaks = cells.reduce((sum, cell) => sum + cell.split('\n').length - 1, 0);
+      if (code === 'MissingQuotes' || code && breaks) {
+        const lines = source.split('\n'), alone = Papa.parse(lines[line - first], { delimiter, newline: '\n' });
+        const fault = reason(alone.errors.some(error => error.code === 'InvalidQuotes') ? 'InvalidQuotes' : 'MissingQuotes');
+        // Each cut means reading the rest once more, so a file full of them is refused.
+        if (++cuts > 100) throw new Error(`Line ${line}: ${fault}`);
+        add({ line, cells: alone.data[0] || [], fault });
+        source = lines.slice(++line - first).join('\n');
+        again = source !== '';
+        break;
+      }
+      add(code ? { line, cells, stray: reason(code) } : { line, cells });
+      line += 1 + breaks;
+    }
   }
-  return { rows, delimiter: meta.delimiter };
+  return { rows, delimiter };
 }
 // How many cells a row really has: blank ones at its end do not count.
 const filled = cells => cells.findLastIndex(cell => cell.trim()) + 1;
@@ -124,6 +143,7 @@ export async function readItemList(text, priced = true) {
   if (!rows.length) throw new Error('Enter one or more item rows.');
   const place = ({ line, cells }) => `Line ${line}${cells[0].trim() ? `, "${shortened(cells[0].trim())}"` : ''}`;
   for (const row of rows) {
+    if (row.fault || row.stray && row.cells.length !== expected) throw new Error(`Line ${row.line}: ${row.fault || row.stray}`);
     if (filled(row.cells) > expected) throw new Error(`${place(row)}: ${plural(filled(row.cells), 'value')} instead of ${expected}. Put quotes around a value that contains a comma, such as ${priced ? '"1,899.00"' : '"Bolts, large"'}.`);
   }
   const items = readItems(rows.map(({ cells: [description, qty, price] }) => ({ description, qty, price })), priced);
@@ -133,8 +153,10 @@ export async function readItemList(text, priced = true) {
 }
 // A CSV table with a header row. `column(name)` finds a column by its name, whatever its letter case, and returns its
 // index or -1. Rows with more filled cells than the header have `extra`: a comma in a cell without quotes moved them.
+// Rows whose quotation marks leave it open which cells they have say so in `fault`.
 export async function csvTable(text) {
   const { rows: [header, ...rows], delimiter } = await csvRows(text), seen = new Map();
+  if (header?.fault || header?.stray) throw new Error(`Line ${header.line}: ${header.fault || header.stray}`);
   const headers = (header?.cells || []).map(cell => {
     const name = cell.trim(), count = seen.get(name) || 0;
     seen.set(name, count + 1);
@@ -144,7 +166,7 @@ export async function csvTable(text) {
     const wanted = String(name ?? '').trim(), exact = headers.indexOf(wanted);
     return !wanted ? -1 : exact >= 0 ? exact : headers.findIndex(other => other.toLowerCase() === wanted.toLowerCase());
   };
-  return { headers, column, delimiter, rows: rows.map(row => ({ ...row, extra: filled(row.cells) > headers.length })) };
+  return { headers, column, delimiter, rows: rows.map(({ stray, fault = '', ...row }) => ({ ...row, fault: fault || stray && row.cells.length !== headers.length && stray || '', extra: filled(row.cells) > headers.length })) };
 }
 
 // ---- The document of Document Studio, as it is saved, downloaded and restored

@@ -279,21 +279,38 @@ function frameScript({ createConsole, createLines, withoutContacts, closeContact
   reads(HTMLElement.prototype, 'innerText', 'outerText');
   reads(HTMLScriptElement.prototype, 'text', 'textContent', 'innerText');
   reads(HTMLIFrameElement.prototype, 'srcdoc');
+  const { get: rawLength } = Object.getOwnPropertyDescriptor(CharacterData.prototype, 'length');
+  // Only the text of a script can hold additions. Any other text answers without being read as a whole.
+  Object.defineProperty(CharacterData.prototype, 'length', { ...Object.getOwnPropertyDescriptor(CharacterData.prototype, 'length'), get() { return this.parentNode instanceof HTMLScriptElement ? typed(rawData.call(this)).length : rawLength.call(this); } });
   for (const { prototype } of [HTMLAnchorElement, HTMLAreaElement]) reads(prototype, 'href', 'toString');
   for (const { prototype } of [Range, Selection]) reads(prototype, 'toString');
   reads(XMLSerializer.prototype, 'serializeToString');
   // A page may also show its scripts with a style. Browsers have read the code of a script before the next task.
-  const restored = new WeakSet();
+  const restored = new WeakSet(), justRestored = new WeakSet();
   let restoring = false;
+  // The page's own observers are not told that the typed text came back.
+  const seen = records => records.filter(({ type, target }) => type !== 'characterData' || !justRestored.has(target));
+  const Observer = MutationObserver, { takeRecords } = Observer.prototype;
+  Observer.prototype.takeRecords = { takeRecords() { return seen(takeRecords.call(this)); } }.takeRecords;
+  window.MutationObserver = Observer.prototype.constructor = new Proxy(Observer, { construct: (made, [run, ...rest], owner) => Reflect.construct(made, [typeof run === 'function' ? function (records, observer) {
+    const told = seen(records);
+    if (told.length) return Reflect.apply(run, this, [told, observer]);
+  } : run, ...rest], owner) });
   const restore = () => {
     restoring = false;
     for (const script of document.scripts) {
       if (!script.firstChild || restored.has(script)) continue;
       restored.add(script);
-      for (const part of script.childNodes) if (part instanceof Text) { const code = rawData.call(part), text = typed(code); if (text !== code) part.data = text; }
+      for (const part of script.childNodes) if (part instanceof Text) {
+        const code = rawData.call(part), text = typed(code);
+        if (text === code) continue;
+        justRestored.add(part);
+        part.data = text;
+        later(() => justRestored.delete(part));
+      }
     }
   };
-  new MutationObserver(() => { if (!restoring) { restoring = true; later(restore); } }).observe(document, { childList: true, subtree: true });
+  new Observer(() => { if (!restoring) { restoring = true; later(restore); } }).observe(document, { childList: true, subtree: true });
   for (const what of found) print(`${what} was left out, because this preview has no network access.`);
 
   // Another address would replace the page, so links, forms and scripts that ask for one get a message.

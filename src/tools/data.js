@@ -1,5 +1,5 @@
 import { text, field, files, number, choice, color, toggle, tool, download, pretty, parseList, precision, lines, utf8, asHex, fromHex, bytesOf, requireFile } from './schema.js';
-import { commentNote, formatJSONC, formatTOML, formatYAML, joinNotes, jsonToTOMLData, listNames, readINI, tomlToData, writeINI } from '../shared/config-text.js';
+import { commentNote, formatJSONC, formatTOML, formatYAML, joinNotes, jsonToTOMLData, listNames, readINI, readTOML, tomlToData, writeINI, writeYAML } from '../shared/config-text.js';
 import { cborTags, messagePackTime, plainData, readAvro, readBSON } from '../shared/binary-records.js';
 import { comparableNumbers, exactNumber, ExactNumber, extent, isBlank, isNested, mapNumbers, meanNumbers, parseJSON as readJSON, readColumn, readNumber, stringifyJSON, sumNumbers, tidyNumber } from '../shared/numbers.js';
 import { imageBlob } from '../shared/canvas.js';
@@ -429,7 +429,7 @@ export function statistics(values) {
   return { sum, mean, squared, sorted, percentile };
 }
 for (const id of ['statistics-calculator', 'standard-deviation', 'percentile-calculator']) {
-  tools[id] = tool('Compute descriptive statistics for a list of numbers.', [text('input', 'Numbers', '', '8, 12, 21, 24, 40'), ...(id === 'percentile-calculator' ? [number('percent', 'Percentile', 90, { min: 0, max: 100 })] : [])], ({ input, percent }) => {
+  tools[id] = tool('Compute descriptive statistics for a list of numbers.', [text('input', 'Numbers', '', '8, 12, 21, 24, 40'), ...(id === 'percentile-calculator' ? [number('percent', 'Percentile', 90, { min: 0, max: 100, step: 'any' })] : [])], ({ input, percent }) => {
     const list = parseList(input, { long: true });
     const { sum, mean, squared, sorted, percentile } = statistics(list);
     const stats = id === 'percentile-calculator' ? { Percentile: percent, Value: percentile(percent) } : {
@@ -605,7 +605,7 @@ tools['yaml-studio'] = tool('Inspect YAML as a tree, query it with JSONPath, and
   if (query?.trim()) {
     const matches = await jsonPath(data, query, signal);
     result = matches.length === 1 ? matches[0] : matches;
-    output = (await import('yaml')).stringify(result, { indent: Number(indent) });
+    output = await writeYAML(result, { indent: Number(indent) });
     note = comments ? 'The result of a path has no comments. Leave the path empty to format the whole file with its comments.' : '';
   }
   try { tree = { tree: plainData(result, { loops: true }) }; } catch { note = joinNotes(note, 'The tree is left out, because this data is nested too deeply.'); }
@@ -615,22 +615,22 @@ tools['yaml-studio'] = tool('Inspect YAML as a tree, query it with JSONPath, and
   };
 });
 tools['toml-converter'] = tool('Convert between TOML and JSON, or format TOML and keep its comments.', [text('input', 'TOML', '[owner]\nname = "Ada"\nteam = "core"\n\n[server]\nhost = "127.0.0.1"\nport = 8080\ntls = true\n'), choice('mode', 'Mode', ['TOML to JSON', 'JSON to TOML', 'Format TOML']), files('.toml', false, 'Open TOML file')], async values => {
-  const { parse, stringify } = await import('smol-toml');
+  const { stringify } = await import('smol-toml');
   const source = await getInput(values);
   const result = (name, output, type, more) => ({ text: output, files: [download(name, output, type)], ...more });
   if (values.mode === 'JSON to TOML') {
-    const { data, missing, texts, finish } = jsonToTOMLData(source);
+    const { data, missing, texts, inexact, finish } = jsonToTOMLData(source);
     return result('data.toml', finish(stringify(data, { numbersAsFloat: true })), 'text/plain', { note: joinNotes(
       missing.length && `TOML has no null, so these keys were left out: ${listNames(missing)}.`,
       texts.length && `Whole numbers of more than 64 bits do not fit into TOML and were written as text: ${listNames(texts)}.`,
+      inexact.length && `TOML cannot hold every digit of these values, so they were written as text: ${listNames(inexact)}.`,
     ) });
   }
-  const parsed = parse(source, { integersAsBigInt: true }), formatted = formatTOML(source);
+  const parsed = await readTOML(source), formatted = formatTOML(source);
   if (values.mode === 'Format TOML') return result('data.toml', formatted.text, 'text/plain');
   const texts = [], tree = tomlToData(parsed, texts);
   return result('data.json', pretty(tree), 'application/json', { tree, note: joinNotes(
     texts.length && `JSON has no inf and nan, so they were written as text: ${listNames(texts)}.`,
-    /\d:\d\d:\d\d\.\d{3}\d*[1-9]/.test(source) && 'Times are shown to the millisecond.',
     commentNote(formatted.comments, 'JSON'),
   ) });
 });

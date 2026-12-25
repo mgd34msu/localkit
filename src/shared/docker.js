@@ -1,6 +1,7 @@
 // Reading docker run commands and writing the matching Compose file. Used by Docker Run Builder,
 // Compose Generator, Compose Analyzer and Docker Run to Compose. No page access.
 import { composeQuote, composeText, readCommand, shellOnly, shellParts, shellQuote, typed, yamlQuote } from './quote.js';
+import { valueText } from './numbers.js';
 
 const switches = new Set(['detach', 'disable-content-trust', 'help', 'init', 'interactive', 'no-healthcheck', 'oom-kill-disable', 'privileged', 'publish-all', 'quiet', 'read-only', 'replace', 'rm', 'sig-proxy', 'tty', 'use-api-socket']);
 const short = { a: 'attach', c: 'cpu-shares', d: 'detach', e: 'env', h: 'hostname', i: 'interactive', l: 'label', m: 'memory', p: 'publish', P: 'publish-all', q: 'quiet', t: 'tty', u: 'user', v: 'volume', w: 'workdir' };
@@ -300,8 +301,8 @@ function withDefaults(text) {
 /** One entry of a Compose "ports" list as { text, open }. `open` is true when the port is reachable on every address of the host, also when that depends on a variable. */
 export function composePort(entry) {
   if (entry && typeof entry === 'object') {
-    const host = String(entry.host_ip ?? ''), published = entry.published ?? '';
-    const text = [...(host ? [host.includes(':') && !host.includes('$') ? `[${host}]` : host] : []), ...(host || published !== '' ? [published] : []), entry.target ?? '?'].join(':') + (entry.protocol && entry.protocol !== 'tcp' ? '/' + entry.protocol : '');
+    const host = valueText(entry.host_ip ?? ''), published = valueText(entry.published ?? '');
+    const text = [...(host ? [host.includes(':') && !host.includes('$') ? `[${host}]` : host] : []), ...(host || published !== '' ? [published] : []), valueText(entry.target ?? '?')].join(':') + (entry.protocol && entry.protocol !== 'tcp' ? '/' + valueText(entry.protocol) : '');
     return { text, open: everyAddress(withDefaults(host)) };
   }
   const text = String(entry), parts = withDefaults(text).replace(/\/\w+$/, '').split(':');

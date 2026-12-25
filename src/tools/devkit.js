@@ -1,7 +1,7 @@
 import { text, field, files, number, choice, color, toggle, tool, download, pretty, lines, utf8, toBase64, asHex, randomInt, fromBase64, dayExists } from './schema.js';
 import { parseJSON, stringifyJSON, isNested, readYAMLStream, shortIntegers, ExactNumber, exactNumber } from '../shared/numbers.js';
 import { cronFields, formatIPv6, readCidr, readCronField, readIPv4 } from '../shared/readers.js';
-import { commentNote, joinNotes, listNames, countYAMLComments, dataToTOML, formatTOML } from '../shared/config-text.js';
+import { YAMLText, commentNote, joinNotes, listNames, countYAMLComments, dataToTOML, formatTOML, isTime, leadingZeros, readTOML, readYAMLValues, writeYAML, yamlDecimal } from '../shared/config-text.js';
 
 export const tools = {};
 
@@ -143,8 +143,8 @@ tools['email-normalizer'] = tool('Normalize email addresses: lowercase the domai
 
 // --- ETA calculator ---
 tools['eta-calculator'] = tool('Estimate arrival time from distance and speed or pace.', [
-  number('distance', 'Distance', 120), choice('distanceUnit', 'Distance unit', ['km', 'miles']),
-  number('speed', 'Speed', 80), choice('speedKind', 'Speed entered as', ['Speed (km/h or mph)', 'Pace (min per km or mile)']),
+  number('distance', 'Distance', 120, { min: 0, step: 'any' }), choice('distanceUnit', 'Distance unit', ['km', 'miles']),
+  number('speed', 'Speed', 80, { min: 0, step: 'any' }), choice('speedKind', 'Speed entered as', ['Speed (km/h or mph)', 'Pace (min per km or mile)']),
 ], ({ distance, distanceUnit, speed, speedKind }) => {
   if (!(distance > 0) || !(speed > 0)) throw new Error('Distance and speed must be positive.');
   const km = distanceUnit === 'km' ? distance : distance * 1.60934;
@@ -197,15 +197,24 @@ function ipv4Span(value) {
   if (end < start) throw new Error('End of range must be after the start.');
   return { start, end };
 }
-tools['ipv4-range-expander'] = tool('Expand an IPv4 CIDR or start-end range into individual addresses.', [
-  text('input', 'CIDR or range', '192.168.1.0/30'),
+tools['ipv4-range-expander'] = tool('Expand IPv4 CIDR or start-end ranges into individual addresses.', [
+  text('input', 'CIDR or range, one per line', '192.168.1.0/30'),
 ], ({ input }) => {
-  const { start, end } = ipv4Span(input.trim());
-  const count = Number(end - start) + 1;
-  if (count > 65536) throw new Error(`That range has ${count.toLocaleString()} addresses. Narrow it to 65,536 or fewer.`);
-  const out = [];
-  for (let n = Number(start); n <= Number(end); n++) out.push(intToIpv4(n));
-  return { text: out.join('\n'), files: [download('ipv4-range.txt', out.join('\n') + '\n', 'text/plain')], stats: { Addresses: count, First: out[0], Last: out[out.length - 1] } };
+  const rows = lines(input).flatMap((row, i) => row.split(/[,;]/).map(entry => ({ entry: entry.trim(), line: i + 1 }))).filter(({ entry }) => entry);
+  if (!rows.length) throw new Error('Enter a range, such as 192.168.1.0/24 or 192.168.1.10-20.');
+  const spans = rows.map(({ entry, line }) => {
+    try { return ipv4Span(entry); } catch (error) { throw rows.length === 1 ? error : new Error(`Line ${line}: ${error.message}`); }
+  });
+  const count = spans.reduce((sum, { start, end }) => sum + Number(end - start) + 1, 0);
+  if (count > 65536) throw new Error(`${spans.length === 1 ? 'That range has' : 'These ranges have'} ${count.toLocaleString()} addresses. Narrow ${spans.length === 1 ? 'it' : 'them'} to 65,536 or fewer.`);
+  const found = new Set();
+  for (const { start, end } of spans) for (let n = Number(start); n <= Number(end); n++) found.add(n);
+  const out = Array.from(found, intToIpv4), twice = count - out.length;
+  return {
+    text: out.join('\n'), files: [download('ipv4-range.txt', out.join('\n') + '\n', 'text/plain')],
+    stats: { ...(spans.length > 1 ? { Ranges: spans.length } : {}), Addresses: out.length, First: out[0], Last: out[out.length - 1] },
+    note: twice ? `The ranges overlap. ${twice === 1 ? '1 address is' : `${twice.toLocaleString()} addresses are`} listed only once.` : undefined,
+  };
 });
 
 // --- IPv6 ULA generator ---
@@ -454,7 +463,9 @@ const NAME_CHAR = new RegExp(`^(?=[\\p{L}\\p{M}\\p{Nd}._·-])[${NAME_START}\\-.0
 const STARTS_NAME = new RegExp(`^(?=[\\p{L}_])[${NAME_START}]`, 'u');
 // Characters that XML cannot hold at all, not even written as &#1;.
 const NOT_XML = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|\p{Surrogate}/u;
+const PLAIN_NAME = /^[A-Za-z_][\w.-]*$/;
 const localName = part => {
+  if (PLAIN_NAME.test(part)) return part;
   const name = Array.from(part, char => NAME_CHAR.test(char) ? char : '_').join('');
   return STARTS_NAME.test(name) ? name : '_' + name;
 };
@@ -485,7 +496,7 @@ function declaredByAll(value) {
 }
 const withPrefixes = (outer, own) => own.size ? new Map([...outer, ...own]) : outer;
 // The XML name of each [key, value]. Keys that are names already keep theirs, so a changed one never takes their place.
-function xmlNames(entries, prefixes, renamed, nameOf = (key, value) => xmlName(key, withPrefixes(prefixes, declaredByAll(value)))) {
+function xmlNames(entries, prefixes, renamed, nameOf = (key, value) => key.includes(':') ? xmlName(key, withPrefixes(prefixes, declaredByAll(value))) : localName(key)) {
   const names = new Map(entries.map(([key, value]) => [key, nameOf(key, value)]));
   const used = new Set([...names].filter(([key, name]) => key === name).map(([key]) => key));
   // The next number to try for each name, so that thousands of keys with one name are not counted through again.
@@ -507,6 +518,7 @@ function xmlNames(entries, prefixes, renamed, nameOf = (key, value) => xmlName(k
 // The XML names of an element's attributes. A declaration that parsers refuse keeps its value as an ordinary
 // attribute. Two prefixes for one address make p:a and q:a the same attribute, so the second one loses its colon.
 function attributeXmlNames(attributes, prefixes, renamed) {
+  if (!attributes.length) return new Map();
   const scope = new Map([...prefixes, ['xmlns', XMLNS_NS]]);
   const names = xmlNames(attributes, scope, renamed, (name, value) => {
     if (!refused(name, value)) return xmlName(name, scope);
@@ -529,42 +541,61 @@ function attributeXmlNames(attributes, prefixes, renamed) {
 }
 function escapeXml(value, path, attribute) {
   const string = String(value);
+  if (/^[\w .,:;/+()-]*$/.test(string)) return string;
   const bad = NOT_XML.exec(string);
   if (bad) throw new Error(`XML cannot hold the character U+${bad[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}, found in ${path}. Remove it and convert again.`);
   // A reader turns line breaks and tabs in attributes into spaces, and \r in text into \n, unless written as numbers.
   return string.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
     .replace(attribute ? /[\t\n\r]/g : /\r/g, char => `&#${char.charCodeAt(0)};`);
 }
-// An element for each value, several for a list. `name` is already an XML name.
-function valueToXml(name, value, depth, state, path, prefixes) {
-  const pad = '  '.repeat(depth);
-  if (Array.isArray(value)) {
-    if (!value.length) state.empty.push(path);
-    // A list in a list keeps its bounds: each inner list is one element that holds <item> elements.
-    return value.flatMap((item, i) => valueToXml(name, Array.isArray(item) ? { item } : item, depth, state, `${path}[${i}]`, prefixes) || []).join('\n');
+// An element for each value, several for a list. `name` is already an XML name. The values still to be written wait in
+// a list, and not in calls of this function, so that deeply nested data does not exceed the depth a browser allows.
+function valueToXml(name, value, state, path, prefixes) {
+  const lines = [], waiting = [{ name, value, depth: 0, path, prefixes }];
+  let length = 0;
+  const write = line => {
+    lines.push(line);
+    length += line.length;
+    if (length > 5e8) throw new Error('The XML would have more than 500 million characters, which is more than a browser can hold. Deeply nested data takes this much because each level is indented. Convert an inner part on its own.');
+  };
+  while (waiting.length) {
+    const next = waiting.pop();
+    if (typeof next === 'string') { write(next); continue; }
+    const { name, value, depth, path, prefixes } = next, pad = '  '.repeat(depth);
+    if (Array.isArray(value)) {
+      if (!value.length) state.empty.push(path);
+      // A list in a list keeps its bounds: each inner list is one element that holds <item> elements.
+      for (let i = value.length - 1; i >= 0; i--) waiting.push({ name, value: Array.isArray(value[i]) ? { item: value[i] } : value[i], depth, path: `${path}[${i}]`, prefixes });
+      continue;
+    }
+    if (value === null || value === undefined) { write(`${pad}<${name}/>`); continue; }
+    if (!isNested(value)) { write(`${pad}<${name}>${escapeXml(value, path)}</${name}>`); continue; }
+    const attributes = [], children = [];
+    for (const entry of Object.entries(value)) if (entry[0][0] === '@') attributes.push(entry); else if (entry[0] !== '#text') children.push(entry);
+    const scope = attributes.length ? withPrefixes(prefixes, declarations(value)) : prefixes;
+    // Attributes with null are not written, so they take no name.
+    const attributeNames = attributeXmlNames(attributes.filter(([, item]) => item !== null).map(([key, item]) => [key.slice(1), item]), scope, state.renamed);
+    // Most keys are names already, which saves much time for large files.
+    const childNames = children.every(([key]) => PLAIN_NAME.test(key)) ? null : xmlNames(children, scope, state.renamed);
+    let attrs = '';
+    for (const [key, item] of attributes) {
+      if (isNested(item)) throw new Error(`The attribute ${path}.${key} holds an object or a list. An XML attribute holds only text.`);
+      if (item === null) state.nulls.push(`${path}.${key}`);
+      else attrs += ` ${attributeNames.get(key.slice(1))}="${escapeXml(item, `${path}.${key}`, true)}"`;
+    }
+    const text = Object.hasOwn(value, '#text') ? value['#text'] : null;
+    if (isNested(text)) throw new Error(`${path}.#text holds an object or a list. It must be text.`);
+    const start = `${pad}<${name}${attrs}>${text === null ? '' : escapeXml(text, `${path}.#text`)}`;
+    // Nothing is written for an empty list, so an element with nothing else closes on the same line.
+    const filled = children.some(([, item]) => !Array.isArray(item) || item.length);
+    write(filled ? start : `${start}</${name}>`);
+    if (filled) waiting.push(`${pad}</${name}>`);
+    for (let i = children.length - 1; i >= 0; i--) {
+      const [key, item] = children[i];
+      waiting.push({ name: childNames ? childNames.get(key) : key, value: item, depth: depth + 1, path: `${path}.${key}`, prefixes: scope });
+    }
   }
-  if (value === null || value === undefined) return `${pad}<${name}/>`;
-  if (!isNested(value)) return `${pad}<${name}>${escapeXml(value, path)}</${name}>`;
-  const entries = Object.entries(value);
-  const attributes = entries.filter(([key]) => key.startsWith('@')), children = entries.filter(([key]) => key !== '#text' && !key.startsWith('@'));
-  const scope = withPrefixes(prefixes, declarations(value));
-  // Attributes with null are not written, so they take no name.
-  const attributeNames = attributeXmlNames(attributes.filter(([, item]) => item !== null).map(([key, item]) => [key.slice(1), item]), scope, state.renamed);
-  const childNames = xmlNames(children, scope, state.renamed);
-  let attrs = '', body = '';
-  for (const [key, item] of attributes) {
-    if (isNested(item)) throw new Error(`The attribute ${path}.${key} holds an object or a list. An XML attribute holds only text.`);
-    if (item === null) state.nulls.push(`${path}.${key}`);
-    else attrs += ` ${attributeNames.get(key.slice(1))}="${escapeXml(item, `${path}.${key}`, true)}"`;
-  }
-  const text = Object.hasOwn(value, '#text') ? value['#text'] : null;
-  if (isNested(text)) throw new Error(`${path}.#text holds an object or a list. It must be text.`);
-  const content = text === null ? '' : escapeXml(text, `${path}.#text`);
-  for (const [key, item] of children) {
-    const xml = valueToXml(childNames.get(key), item, depth + 1, state, `${path}.${key}`, scope);
-    if (xml) body += '\n' + xml;
-  }
-  return body ? `${pad}<${name}${attrs}>${content}${body}\n${pad}</${name}>` : `${pad}<${name}${attrs}>${content}</${name}>`;
+  return lines.join('\n');
 }
 tools['json-to-xml'] = tool('Convert JSON to pretty XML (use @name keys for attributes, #text for text).', [
   text('input', 'JSON', '{"person":{"@id":"1","name":"Ada"}}'), field('root', 'Root element (when JSON is not an object with one key)', 'root'),
@@ -584,7 +615,7 @@ tools['json-to-xml'] = tool('Convert JSON to pretty XML (use @name keys for attr
   }
   const prefixes = new Map([['xml', XML_NS]]);
   const name = xmlNames([[key, data]], prefixes, state.renamed).get(key);
-  const xml = valueToXml(name, data, 0, state, single ? key : '$', prefixes);
+  const xml = valueToXml(name, data, state, single ? key : '$', prefixes);
   const out = `<?xml version="1.0" encoding="UTF-8"?>\n${xml}\n`;
   const note = joinNotes(
     state.renamed.size && `XML does not allow these keys as they are, so they were changed: ${listNames([...state.renamed].map(([from, to]) => `${JSON.stringify(from)} to ${to}`))}.`,
@@ -595,113 +626,30 @@ tools['json-to-xml'] = tool('Convert JSON to pretty XML (use @name keys for attr
 });
 
 // --- TOML <-> YAML and YAML outline ---
-// TOML times with more digits than the milliseconds of a Date, outside texts and comments.
-const LONG_TIME = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?<![\w-])(\d{4}-\d\d-\d\d[Tt ])?(\d\d:\d\d:\d\d\.\d{4,})([Zz]|[+-]\d\d:\d\d)?/g;
-// A TOML decimal that is written without a point, such as 1.0 or 5e22. YAML would read it as a whole number, and
-// readers of YAML 1.1 would read 5e+22 as text.
-class Decimal { constructor(number) { this.number = number; } }
-const decimalTag = { identify: value => value instanceof Decimal, default: true, tag: 'tag:yaml.org,2002:float', test: /^-?\d+\.0(e[-+]\d+)?$/, resolve: Number, stringify: ({ value: { number } }) => (Object.is(number, -0) ? '-0' : String(number)).replace(/(?=e)|$/, '.0') };
-// A date or date-time, written without quotes so that it stays one for readers that know dates.
-class Stamp { constructor(text) { this.text = text; } }
-const stampTag = { identify: value => value instanceof Stamp, default: true, tag: 'tag:yaml.org,2002:timestamp', test: /^\d{4}-\d\d-\d\d(T[\d:.]+(Z|[+-]\d\d:\d\d)?)?$/, resolve: String, stringify: ({ value }) => value.text };
-// Times of day are text: unquoted, readers of YAML 1.1 take 12:30:00 for a number.
-const dated = text => /^\d{4}-/.test(text) ? new Stamp(text) : text;
-// TOML decimals with more digits than a Number holds, in the place of a value, outside texts and comments.
-const LONG_DECIMAL = /("""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*)|(?<=[=[,]\s*)[+-]?\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?![\w.:+-])(?!\s*=)/g;
-// The digits as they were typed, with the point and the signed exponent that readers of YAML 1.1 need.
-const longDecimal = text => new Stamp(text.replace(/^\+/, '').replace(/^(-?\d+)(?=[eE]|$)/, '$1.0').replace(/[eE](?=\d)/, 'e+'));
-// Text that readers of YAML 1.1 refuse or change unless it is in double quotes: the signs = and <<, a tab in text of
-// one line, and control characters and line separators, which are also written as \u escapes.
-const NOT_PRINTED = /[\x7F-\x9F\u2028\u2029\uFFFE\uFFFF]/g;
-const needsQuotes = value => value === '=' || value === '<<' || value.search(NOT_PRINTED) >= 0 || value.includes('\t') && !value.includes('\n');
 tools['toml-to-yaml'] = tool('Convert TOML to YAML.', [
   text('input', 'TOML', '[owner]\nname = "Ada"\n'),
 ], async ({ input }) => {
-  const [{ parse }, { Document, visit }] = await Promise.all([import('smol-toml'), import('yaml')]);
-  const options = { integersAsBigInt: true };
-  let parsed = parse(input, options);
-  // Refuses days that do not exist, which the reader above takes for days of the next month.
-  const { comments } = formatTOML(input);
-  // Times and decimals that the reader would cut short are set aside and put back into the result as typed.
-  const mark = '#' + Math.random().toString(36).slice(2) + ':', kept = [];
-  const keep = value => `"${mark}${kept.push(value) - 1}"`;
-  const source = input
-    .replace(LONG_TIME, (all, other, date = '', time, zone = '') => other ? all : keep(dated((date && date.slice(0, 10) + 'T') + time + zone.toUpperCase())))
-    .replace(LONG_DECIMAL, (all, other) => {
-      const typed = all.replaceAll('_', '');
-      return !other && /[.eE]/.test(typed) && exactNumber(typed) instanceof ExactNumber ? keep(longDecimal(typed)) : all;
-    });
-  if (kept.length) parsed = parse(source, options);
+  // Refuses days that do not exist, which the reader takes for days of the next month.
+  const parsed = await readTOML(input), { comments } = formatTOML(input);
+  // Times of day are text: unquoted, readers of YAML 1.1 take 12:30:00 for a number.
+  const dated = text => /^\d{4}-/.test(text) ? new YAMLText(text) : text;
   const forYAML = value => {
-    // Whole numbers arrive as BigInt, so a Number is a decimal.
-    if (typeof value === 'number' && Number.isFinite(value) && !String(value).includes('.') && (Number.isInteger(value) || String(value).includes('e'))) return new Decimal(value);
-    if (typeof value === 'string') return value.startsWith(mark) ? kept[value.slice(mark.length)] : value;
+    // Whole numbers arrive as BigInt, so a Number is a decimal. YAML would read 1 as a whole number.
+    if (Number.isInteger(value)) return new YAMLText(yamlDecimal(value));
+    if (value instanceof ExactNumber) return isTime(value) ? dated(value.text) : value;
     if (Array.isArray(value)) return value.map(forYAML);
     if (value instanceof Date) return dated(value.toISOString());
     if (!isNested(value)) return value;
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, forYAML(item)]));
   };
-  // Quoted also where only YAML 1.1 readers, such as Python's, would not read text as text: yes, on, 07:32:00.
-  const style = { customTags: tags => [decimalTag, stampTag, ...tags], compat: 'yaml-1.1' };
-  const document = new Document(forYAML(parsed), style);
-  visit(document, { Scalar(_, node) { if (typeof node.value === 'string' && needsQuotes(node.value)) node.type = 'QUOTE_DOUBLE'; } });
-  const out = document.toString(style).replace(NOT_PRINTED, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  const out = await writeYAML(forYAML(parsed));
   return { text: out, files: [download('data.yaml', out, 'text/yaml')], note: leftOutComments(comments) };
 });
 const leftOutComments = count => count ? `${count} ${count === 1 ? 'comment was' : 'comments were'} left out.` : undefined;
-// Keys become names, and the number 1 and the text "1" become the same one: one of the two values would be lost.
-function checkNames(document, { isAlias, isCollection, visit }) {
-  const check = (_, mapping) => {
-    // A set keeps both.
-    if (mapping.tag === 'tag:yaml.org,2002:set') return;
-    const names = new Set();
-    for (const { key } of mapping.items) {
-      const node = isAlias(key) ? key.resolve(document) : key;
-      // "<<" of YAML 1.1 takes the names of other mappings and is none itself.
-      if (typeof node?.value === 'symbol') continue;
-      const name = isCollection(node) ? stringifyJSON(node.toJS(document)) : String(node?.value ?? '');
-      if (names.has(name)) throw new Error(`Two keys in the YAML become the same name, “${name}”, so one value would be lost. Rename one of them.`);
-      names.add(name);
-    }
-  };
-  visit(document, { Map: check, Seq: (key, node) => node.tag === 'tag:yaml.org,2002:omap' ? check(key, node) : undefined });
-}
-// The documents of a YAML file that hold something, with whole numbers as BigInt. A decimal or time with more digits
-// than JavaScript holds is an ExactNumber with the typed text, and a day without a time stays one. `tags` names the
-// tags that say nothing to the reader, such as !Ref: their values are kept as they stand.
-async function yamlValues(input) {
-  const [documents, yaml, { TomlDate }] = await Promise.all([readYAMLStream(input), import('yaml'), import('smol-toml')]);
-  const tags = new Set(), own = tag => tag?.startsWith('tag:yaml.org,2002:') ? '!!' + tag.slice(18) : tag;
-  const asTyped = (key, node) => {
-    const { source = '', tag } = node, digits = source.replaceAll('_', '');
-    const decimal = /^[+-]?(\.\d+|\d+(\.\d*)?)([eE][+-]?\d+)?$/.test(digits);
-    let { value } = node;
-    // The reader takes !!float 3 for text, because it has no point.
-    if (decimal && tag === 'tag:yaml.org,2002:float' && typeof value === 'string') value = node.value = Number(digits);
-    if (typeof value === 'number') {
-      if (decimal && typeof exactNumber(digits) !== 'number') node.value = key === 'key' ? source : new ExactNumber(digits);
-    } else if (value instanceof Date) {
-      if (/^\d{4}-\d\d-\d\d/.test(source) && !dayExists(source)) throw new Error(`The day ${source.slice(0, 10)} does not exist. Correct it and convert again.`);
-      // As a name, a date would be written out in words and in local time.
-      if (key === 'key') node.value = source;
-      else if (/:\d\d\.\d{3}\d*[1-9]/.test(source)) node.value = new ExactNumber(source);
-      else if (/^\d{4}-\d\d-\d\d$/.test(source)) node.value = new TomlDate(source);
-    } else if (typeof value === 'string' && tag && tag !== '!' && tag !== 'tag:yaml.org,2002:str') tags.add(own(tag));
-  };
-  const custom = (_, node) => { if (node.tag && !node.tag.startsWith('tag:yaml.org,2002:')) tags.add(node.tag); };
-  for (const document of documents) if (document.errors.length) throw document.errors[0];
-  const values = documents.filter(document => document.contents && !(document.contents.value === null && document.contents.source === ''))
-    .map(document => {
-      yaml.visit(document, { Scalar: asTyped, Collection: custom });
-      checkNames(document, yaml);
-      return document.toJS({ maxAliasCount: 100 });
-    });
-  return { values, tags: [...tags] };
-}
 tools['yaml-to-toml'] = tool('Convert YAML to TOML (tables and scalars only).', [
   text('input', 'YAML', 'owner:\n  name: Ada\nport: 8080\n'),
 ], async ({ input }) => {
-  const [{ stringify }, { values, tags }] = await Promise.all([import('smol-toml'), yamlValues(input)]);
+  const [{ stringify }, { values, tags, padded }] = await Promise.all([import('smol-toml'), readYAMLValues(input)]);
   if (values.length > 1) throw new Error(`This YAML has ${values.length} documents, and a TOML file holds one. Convert one at a time.`);
   const [value] = values;
   if (!isNested(value) || Array.isArray(value) || value instanceof Set || value instanceof Date || value instanceof Uint8Array) throw new Error('Enter YAML with names and values, such as port: 8080. A TOML file cannot hold a list or a single value on its own.');
@@ -712,6 +660,7 @@ tools['yaml-to-toml'] = tool('Convert YAML to TOML (tables and scalars only).', 
     texts.length && `Whole numbers of more than 64 bits do not fit into TOML and were written as text: ${listNames(texts)}.`,
     inexact.length && `TOML cannot hold every digit of these values, so they were written as text: ${listNames(inexact)}.`,
     binary.length && `TOML has no binary data, so it was written as Base64 text: ${listNames(binary)}.`,
+    leadingZeros(padded),
     tags.length && `These YAML tags were left out, and their values kept as they stand: ${listNames(tags)}.`,
     leftOutComments(await countYAMLComments(input)),
   );
@@ -720,7 +669,7 @@ tools['yaml-to-toml'] = tool('Convert YAML to TOML (tables and scalars only).', 
 tools['yaml-outline'] = tool('Show a YAML document as an indented outline of keys, types, and counts.', [
   text('input', 'YAML', 'server:\n  host: example.com\n  ports: [80, 443]\nusers:\n  - name: Ada\n'),
 ], async ({ input }) => {
-  const documents = shortIntegers((await yamlValues(input)).values);
+  const documents = shortIntegers((await readYAMLValues(input)).values);
   const outLines = [], parents = new Set();
   // Line breaks in a text would break the outline, so such a text is shown in quotes.
   const show = value => {

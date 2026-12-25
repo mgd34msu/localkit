@@ -360,9 +360,9 @@ tools['bank-statement-normalizer'] = tool('Normalize a bank CSV export to date, 
   if (missing.length) throw new Error(`${missing.map(([name, use]) => (name || '').trim() ? `There is no column "${name}" for the ${use}.` : `Enter the name of the ${use} column.`).join(' ')} Found: ${headers.join(', ')}`);
   const at = Object.fromEntries(wanted.map(([name, use]) => [use, column(name)]));
   if (debitCredit && at.debit === at.credit) throw new Error('Choose two different columns for debit and credit.');
-  // Rows that a comma without quotes has moved are not read, and their cells do not count as examples either.
+  // Rows that a comma without quotes or a stray quotation mark has moved are not read, and their cells do not count as examples either.
   const kinds = ['amount', 'debit', 'credit', 'balance'].filter(kind => kind in at);
-  const all = readAmounts(kinds.flatMap(kind => rows.map(row => row.extra ? '' : row.cells[at[kind]])), { decimal, usual: delimiter === ';' ? ',' : '' });
+  const all = readAmounts(kinds.flatMap(kind => rows.map(row => row.extra || row.fault ? '' : row.cells[at[kind]])), { decimal, usual: delimiter === ';' ? ',' : '' });
   const read = Object.fromEntries(kinds.map((kind, i) => [kind, all.slice(i * rows.length, (i + 1) * rows.length)]));
   // Some banks write a minus sign in front of every debit. If they do, it does not mean a refund.
   const signedDebits = debitCredit && read.debit.every(({ value, mark }) => !value || mark || value === '0' || value.startsWith('-'));
@@ -370,6 +370,7 @@ tools['bank-statement-normalizer'] = tool('Normalize a bank CSV export to date, 
   const skipped = [];
   const amounts = rows.map((row, i) => {
     const leave = reason => { skipped.push({ input: shownRow(row), reason }); return null; };
+    if (row.fault) { leave(row.fault[0].toUpperCase() + row.fault.slice(1)); return {}; }
     if (row.extra) { leave(`It has more cells than the header. Put quotes around a cell that contains the separator "${delimiter}".`); return {}; }
     const problem = kinds.map(kind => ({ kind, typed: row.cells[at[kind]], ...read[kind][i] })).find(cell => cell.problem && cell.problem !== 'empty');
     let amount = null;
@@ -408,7 +409,7 @@ tools['billable-report'] = tool('Summarize billable time by client from a Client
   if (!rows.length) throw new Error('No data rows were found.');
   const usual = delimiter === ';' ? ',' : '';
   const read = { hours: readAmounts(rows.map(row => row.cells[hours]), { plain: true, usual }), rate: readAmounts(rows.map(row => row.cells[rate]), { usual }) };
-  const problems = rows.flatMap((row, i) => row.extra ? [`Line ${row.line} has more cells than the header. Put quotes around a cell that contains the separator "${delimiter}".`]
+  const problems = rows.flatMap((row, i) => row.fault ? [`Line ${row.line}: ${row.fault}`] : row.extra ? [`Line ${row.line} has more cells than the header. Put quotes around a cell that contains the separator "${delimiter}".`]
     : [['hours', hours], ['rate', rate]].filter(([kind]) => read[kind][i].problem).map(([kind, at]) => read[kind][i].problem === 'empty' ? `Line ${row.line} has no ${kind}.`
       : read[kind][i].problem === 'unclear' ? `Line ${row.line}: the ${kind} "${row.cells[at]}" can be read in two ways. Write it without a separator between thousands.`
         : `Line ${row.line}: "${row.cells[at]}" is not a number for the ${kind}.`));

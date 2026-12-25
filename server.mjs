@@ -141,6 +141,10 @@ const previewFramePolicy = [
   'img-src data: blob:', 'font-src data:', 'media-src data: blob:', "connect-src 'none'",
   "base-uri 'none'", "form-action 'none'", "frame-ancestors 'self'",
 ].join('; ');
+// The policy above keeps a typed page from loading another address, but the browser would already have connected to it
+// when the page opens one through eval() or in a frame of its own. An empty list of allowed connections stops that in
+// Chromium. Browsers that do not know this header ignore it.
+const previewFrameConnections = '()';
 
 // Password. A check is slow on purpose, so two at most run at a time, outside the main thread.
 // A password that was right is remembered, as a keyed hash, until the password changes.
@@ -305,7 +309,10 @@ async function answerFile(request, response, pathname) {
   const name = pathname === '/' ? '/' : '/' + relative(root, filename).split(sep).join('/');
   stats.paths.set(name, (stats.paths.get(name) || 0) + 1);
   if (name === requestWorker) response.setHeader('Content-Security-Policy', requestWorkerPolicy);
-  if (name === previewFrame) response.setHeader('Content-Security-Policy', previewFramePolicy);
+  if (name === previewFrame) {
+    response.setHeader('Content-Security-Policy', previewFramePolicy);
+    response.setHeader('Connection-Allowlist', previewFrameConnections);
+  }
   if (filename === startPage) prepareStartPage(details);
   const hasForms = canCompress(filename, details);
   const codings = hasForms ? codingsFor(request) : [];

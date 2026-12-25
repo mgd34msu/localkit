@@ -278,10 +278,12 @@ tools['dicom-viewer'] = tool('Inspect a DICOM file: metadata elements and a pixe
   if (elements.length > ROWS_SHOWN) notes.push(`The table shows the first ${ROWS_SHOWN} of ${elements.length} elements.`);
   return { stats, table: { headers: ['Tag', 'Element', 'VR', 'Value'], rows: elements.slice(0, ROWS_SHOWN).map(entry => ['>'.repeat(entry.depth) + entry.tag, entry.name || '—', entry.vr || '—', entry.value]) }, files: filesOut, note: notes.filter(Boolean).join(' ') };
 });
-export async function packageFiles(items, title = 'archive', password = '') {
+// Repeated names get a number. So do names that differ only in capital letters, because Windows and macOS keep one of
+// them when the ZIP is unpacked. { keepCase: true } leaves those as they are, for the user's own folders.
+export async function packageFiles(items, title = 'archive', password = '', { keepCase = false } = {}) {
   const { ZipWriter, BlobWriter, BlobReader } = await import('@zip.js/zip.js');
   const writer = new ZipWriter(new BlobWriter('application/zip'));
-  const names = uniqueNames(items.map(item => namesOnly(item.name) || 'file'));
+  const names = uniqueNames(items.map(item => namesOnly(item.name) || 'file'), { ignoreCase: !keepCase });
   for (const [index, item] of items.entries()) {
     await writer.add(names[index], new BlobReader(item.blob), { useWebWorkers: false, ...(password ? { password, encryptionStrength: 3 } : {}) });
   }
@@ -290,7 +292,11 @@ export async function packageFiles(items, title = 'archive', password = '') {
 tools['zip-create'] = tool('Bundle files into a ZIP archive with optional AES encryption.', [multi, { ...files('', true, 'Add a folder', 'folder'), directory: true }, key, field('name', 'ZIP name', 'archive')], async ({ files, folder, name, password }) => {
   const items = [...files, ...folder];
   requireFile(items);
-  return { stats: { Files: items.length }, files: [await packageFiles(items.map(blob => ({ name: blob.webkitRelativePath || blob.name, blob })), namesOnly(name).split('/').at(-1) || 'archive', password)] };
+  const paths = items.map(relativePath), alike = new Map();
+  for (const path of new Set(paths)) alike.set(path.toLowerCase(), [...alike.get(path.toLowerCase()) || [], path]);
+  const pairs = [...alike.values()].filter(list => list.length > 1).map(list => list.join(' and '));
+  return { stats: { Files: items.length }, files: [await packageFiles(items.map((blob, i) => ({ name: paths[i], blob })), namesOnly(name).split('/').at(-1) || 'archive', password, { keepCase: true })],
+    note: pairs.length ? `These names differ only in capital letters: ${pairs.slice(0, 5).join(', ')}${pairs.length > 5 ? ` and ${pairs.length - 5} more` : ''}. Windows and macOS keep only one of them when the ZIP is unpacked.` : undefined };
 });
 for (const id of ['zip-tool', 'zip-browser']) tools[id] = tool('Inspect ZIP entries and extract matching files.', [archive, key, field('filter', 'Filename contains (optional)'), toggle('extract', 'Extract matching files', id === 'zip-tool')], async ({ files, password, filter, extract }, { progress }) => {
   const file = requireFile(files, 'ZIP archive');
@@ -344,7 +350,7 @@ tools['batch-rename'] = tool('Rename a group of files and download the renamed c
     const output = letterCase === 'Lowercase' ? renamed.toLowerCase() : letterCase === 'Uppercase' ? renamed.toUpperCase() : renamed;
     return namesOnly(folder + (output || 'file') + extension) || 'file';
   });
-  return renamedFiles(files, wanted, uniqueNames(wanted), 'Renamed', 'renamed');
+  return renamedFiles(files, wanted, uniqueNames(wanted, { ignoreCase: true }), 'Renamed', 'renamed');
 });
 async function fileHash(file) {
   const { sha256 } = await import('@noble/hashes/sha2.js');
@@ -775,7 +781,7 @@ tools['exif-date-renamer'] = tool('Rename photos by capture date from a filename
     if (!complete) name += extension;
     wanted.push(namesOnly(folder + (name && name !== extension ? name : stem + extension)) || 'photo');
   }
-  const result = await renamedFiles(files, wanted, uniqueNames(wanted), 'Renamed', 'by-date');
+  const result = await renamedFiles(files, wanted, uniqueNames(wanted, { ignoreCase: true }), 'Renamed', 'by-date');
   if (!template.includes('{date}') || !undated.length) return { stats: { Files: files.length }, ...result };
   const missing = `No capture date was found in ${nameList(undated)}. ` + (fallback === 'Use file date' ? `The date of the ${undated.length === 1 ? 'file' : 'files'} was used, which is often the day of the download or copy.` : `${undated.length === 1 ? 'The name was' : 'The names were'} kept.`);
   return { stats: { Files: files.length, 'Without capture date': undated.length }, ...result, note: [missing, result.note].filter(Boolean).join(' ') };

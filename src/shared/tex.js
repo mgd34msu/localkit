@@ -98,12 +98,16 @@ export function explainTeXError(log, { packages = 'Automatic' } = {}) {
   }
   const metrics = text.match(/=(\S+)[^\n]*not loadable: Metric \(TFM\) file|Could not locate a virtual\/physical font for TFM "([^"\n]+)"/);
   if (metrics) return `A font that this document needs (${metrics[1] || metrics[2]}) is not included here.${collection || ' Use another font.'}`;
+  // LuaLaTeX names the file that it cannot read, and the part of it that gave up.
+  const [, unread, reason] = text.match(/^! error: +\(file (?:\.\/)?([^)\n]+)\) \([^)\n]*\): *(.+?)\.?$/m) || [];
+  if (unread) return /\.(?:png|jpe?g|jp2|jb2|jbig2|pdf)$/i.test(unread) ? unusable(unread) : `TeX could not use the file ${unread}: ${reason}.`;
   const error = text.match(/^! (?!\s*==>|Emergency stop)(.+)$/m);
   if (!error) return explainStop(text);
   const at = text.slice(error.index).match(/^l\.(\d+) ?(.*)$/m);
   return `TeX stopped${at ? ' at line ' + at[1] : ''}: ${error[1].trim()}${at?.[2].trim() ? ` The line reads: ${at[2].trim()}` : ''}`;
 }
 
+const unusable = name => `TeX could not use the picture ${name}. Save it again as PNG, JPEG or PDF.`;
 const epsAdvice = name => `TeX cannot use EPS pictures here. Convert ${name} to PDF or PNG, include that file and open it together with the document.`;
 
 // Failures without a line that starts with "! " and names the cause.
@@ -114,7 +118,7 @@ function explainStop(text) {
   if (/^\*\*\* \(job aborted, no legal \\end found\)/m.test(text)) return 'The document ends without \\end{document}.';
   // XeLaTeX leaves pictures to its second program, which names the one it cannot use.
   const picture = text.match(/^xdvipdfmx:fatal: Image inclusion failed for "([^"\n]+)"/m);
-  if (picture) return /\.e?ps$/i.test(picture[1]) ? epsAdvice(picture[1]) : `TeX could not use the picture ${picture[1]}. Save it again as PNG, JPEG or PDF.`;
+  if (picture) return /\.e?ps$/i.test(picture[1]) ? epsAdvice(picture[1]) : unusable(picture[1]);
   if (/^No pages of output\.|\(pdf backend\): no pages of output\./m.test(text)) return 'The document has no content, so TeX made no page.';
   // The engine itself gave up, for example on a picture that it cannot read.
   return /^Exception during compilation:/.test(text) ? 'The TeX engine stopped working. A damaged picture or font file can cause this.' : '';

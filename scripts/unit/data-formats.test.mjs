@@ -69,7 +69,9 @@ test('LK-503 TOML and JSON: 1.0 stays 1.0, and what cannot be kept is named', as
   assert.equal(toTOML.text, 'b = 1\nc = 1.0\nid = 9007199254740993\nbig = "123456789012345678901"\ns = "1.0"\n\n[o]\n');
   assert.match(toTOML.note, /left out: a, o\.x\..*as text: big\./);
   const zeros = await run('toml-converter', { mode: 'JSON to TOML', input: '{"a":-0.0,"b":[-0e5,{"c":-0.00}],"i":-0,"p":0.0,"s":"-0.0","t":{"u":-1e-999}}' });
-  assert.equal(zeros.text, 'a = -0.0\nb = [ -0.0, { c = -0.0 } ]\ni = 0\np = 0.0\ns = "-0.0"\n\n[t]\nu = -0.0\n');
+  // Smaller than any Number: TOML readers would make 0 of it, so it is named instead.
+  assert.equal(zeros.text, 'a = -0.0\nb = [ -0.0, { c = -0.0 } ]\ni = 0\np = 0.0\ns = "-0.0"\n\n[t]\nu = "-1e-999"\n');
+  assert.match(zeros.note, /written as text: t\.u\./);
   for (const mode of ['TOML to JSON', 'Format TOML']) for (const value of ['2003-02-30T18:30:02Z', '2003-02-30', '2023-02-29 10:00:00', '[ 2024-02-29, 2003-04-31 ]']) await assert.rejects(run('toml-converter', { mode, input: 'a = 1\nd = ' + value }), /The day \S+ on line 2 does not exist/);
   assert.equal((await run('toml-converter', { mode: 'Format TOML', input: '2003-02-30 = "2003-02-30" # 2003-02-30\nd = 2024-02-29' })).text, '2003-02-30 = "2003-02-30" # 2003-02-30\nd = 2024-02-29\n');
   assert.throws(() => jsonToTOMLData('{"a":[1,null]}'), /TOML has no null/);

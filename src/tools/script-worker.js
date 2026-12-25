@@ -4,6 +4,7 @@ import { editScript, typedCode } from '../shared/script-guard.js';
 
 // The script may calculate for 5 seconds and wait for timers for 15.
 const BUSY = 5000, WAITING = 15000;
+const deep = 'The script calls functions inside each other too deeply and was stopped. Look for a function that calls itself without an end. Async functions can go about 300 calls deep here, plain functions about 1,000.';
 const late = `The script was still running after ${BUSY / 1000} seconds and was stopped. Look for a loop that never ends.`;
 
 self.onmessage = async ({ data: { code } }) => {
@@ -22,6 +23,8 @@ self.onmessage = async ({ data: { code } }) => {
     if (code.length > 100000) throw new Error('The script must be below 100,000 characters.');
     const runtime = (await getQuickJS()).newRuntime();
     runtime.setMemoryLimit(128 * 1024 * 1024);
+    // Up to here the engine reports a full stack itself, and the script can catch that. Some calls, such as those of
+    // async functions, fill the browser's own stack first. A smaller limit would stop plain functions below 1,000 calls.
     runtime.setMaxStackSize(200 * 1024);
     runtime.setInterruptHandler(() => { send(); return stopped ||= startedAt > 0 && used + Date.now() - startedAt > BUSY; });
     vm = runtime.newContext();
@@ -175,5 +178,8 @@ self.onmessage = async ({ data: { code } }) => {
     if (state.type === 'pending') note ??= 'The last value is a promise that is still waiting.';
     else if (state.type === 'fulfilled') last = state.value;
     answer({ value: state.type === 'pending' || vm.typeof(last) === 'undefined' ? undefined : write('inspect', last), note });
-  } catch (error) { answer({ error: error.message }); }
+  } catch (error) {
+    // Chromium and Safari name the full stack in a RangeError, Firefox speaks of too much recursion.
+    answer({ error: /^(?:Maximum call stack size exceeded|too much recursion)/.test(error.message) ? deep : error.message });
+  }
 };

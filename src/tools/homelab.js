@@ -1,7 +1,7 @@
 import { text, field, number, choice, toggle, tool, download, pretty, lines, toBase64, fromBase64, bytesOf, requireFile, files, precision, asSecret } from './schema.js';
-import { parseJSON, stringifyJSON } from '../shared/numbers.js';
+import { isNested, parseJSON, parseYAML, stringifyJSON, valueText } from '../shared/numbers.js';
 import { braces, envQuote, fixedText, pathWord, pathWords, shellParts, shellQuote, shellSplit, sshQuote, sshUnquote, systemdEnvironment, systemdText, typed, unquoted, wildcards, yamlQuote, yamlString, zoneText } from '../shared/quote.js';
-import { lintDockerfile, pipesDownloadToShell } from '../shared/dockerfile.js';
+import { lintDockerfile, runsDownload } from '../shared/dockerfile.js';
 import { composeFile, composePort, dockerOptions, readDockerRun } from '../shared/docker.js';
 import { checkNginx } from '../shared/nginx.js';
 import { readAuthorizedKey, resolveSshConfig } from '../shared/ssh.js';
@@ -19,9 +19,8 @@ async function inputText({ files: chosen, input }) {
   return file ? file.text() : input;
 }
 tools['compose-analyzer'] = tool('Inspect a Compose file: services, ports, volumes and common risks.', [text('input', 'Compose YAML', sampleCompose), files('.yaml,.yml', false, 'Open Compose file')], async values => {
-  const yaml = await import('yaml');
   let doc;
-  try { doc = yaml.parse(await inputText(values), { merge: true }); } catch (error) { throw new Error('Compose YAML could not be parsed: ' + error.message); }
+  try { doc = await parseYAML(await inputText(values), { merge: true }); } catch (error) { throw new Error('Compose YAML could not be parsed: ' + error.message); }
   const services = doc?.services;
   if (!services || typeof services !== 'object') return { stats: { Services: 0 }, text: 'No services found. Paste a Compose file with a top-level "services" mapping.' };
   const warnings = [];
@@ -33,7 +32,7 @@ tools['compose-analyzer'] = tool('Inspect a Compose file: services, ports, volum
     if (typeof service?.image === 'string' && (service.image.endsWith(':latest') || !/[:@][^/]*$/.test(service.image))) warnings.push(`${name} uses an unpinned image (${service.image}).`);
     if (service?.privileged) warnings.push(`${name} runs privileged.`);
     if (service?.network_mode === 'host') warnings.push(`${name} uses host networking.`);
-    return [name, service?.image || '—', ports.join(', ') || '—', service?.restart || '—', String((service?.volumes || []).length)];
+    return [name, valueText(service?.image || '—'), ports.join(', ') || '—', valueText(service?.restart || '—'), String([].concat(service?.volumes ?? []).length)];
   });
   return { stats: { Services: rows.length, Warnings: warnings.length }, table: { headers: ['Service', 'Image', 'Ports', 'Restart', 'Volumes'], rows }, text: warnings.length ? 'Warnings:\n' + warnings.map(warning => '- ' + warning).join('\n') : 'No issues found by these checks.' };
 });
@@ -643,31 +642,33 @@ tools['prometheus-config-generator'] = tool('Generate a Prometheus scrape config
 // YAML reads "expr: 0" as a number, so only a value that is absent or empty counts as missing.
 const blank = value => (value ?? '') === '';
 tools['alertmanager-rules-validator'] = tool('Validate Prometheus alert rules for shape and duplicate alert names.', [text('input', 'Alert rules YAML', 'groups:\n  - name: example\n    rules:\n      - alert: InstanceDown\n        expr: up == 0\n        labels:\n          severity: critical\n')], async ({ input }) => {
-  const yaml = await import('yaml');
   let doc;
-  try { doc = yaml.parse(input, { merge: true }); } catch (error) { throw new Error('YAML could not be parsed: ' + error.message); }
+  try { doc = await parseYAML(input, { merge: true }); } catch (error) { throw new Error('YAML could not be parsed: ' + error.message); }
   const issues = [], rows = [];
   const seen = new Set(), groups = new Set();
   let records = 0;
   for (const group of [].concat(doc?.groups ?? [])) {
-    const where = blank(group?.name) ? 'unnamed group' : group.name;
+    const where = blank(group?.name) ? 'unnamed group' : valueText(group.name);
     if (blank(group?.name)) issues.push([where, 'Group without a name.']);
     else if (groups.has(group.name)) issues.push([where, 'Group name is used more than once.']);
     groups.add(group?.name);
     for (const rule of [].concat(group?.rules ?? [])) {
       // A rule is either a recording rule or an alerting rule.
       if (blank(rule?.alert) && blank(rule?.record)) { issues.push([where, 'Rule without an alert or record name.']); continue; }
-      if (!blank(rule.alert) && !blank(rule.record)) issues.push([rule.alert, 'Has both alert and record. Keep one of them.']);
+      const name = valueText(blank(rule.alert) ? rule.record : rule.alert);
+      // {job="api"} without quotes is a mapping in YAML.
+      if (isNested(rule.expr)) issues.push([name, 'expr is not text. An expression that starts with { or [ needs quotes around it.']);
+      if (!blank(rule.alert) && !blank(rule.record)) issues.push([name, 'Has both alert and record. Keep one of them.']);
       if (blank(rule.alert)) {
         records++;
-        if (blank(rule.expr)) issues.push([rule.record, 'Missing expr.']);
+        if (blank(rule.expr)) issues.push([name, 'Missing expr.']);
         continue;
       }
-      if (seen.has(rule.alert)) issues.push([rule.alert, 'Duplicate alert name.']);
+      if (seen.has(rule.alert)) issues.push([name, 'Duplicate alert name.']);
       seen.add(rule.alert);
-      if (blank(rule.expr)) issues.push([rule.alert, 'Missing expr.']);
-      if (blank(rule.labels?.severity)) issues.push([rule.alert, 'Missing severity label.']);
-      rows.push([rule.alert, blank(rule.labels?.severity) ? '—' : String(rule.labels.severity), blank(rule.expr) ? '—' : String(rule.expr)]);
+      if (blank(rule.expr)) issues.push([name, 'Missing expr.']);
+      if (blank(rule.labels?.severity)) issues.push([name, 'Missing severity label.']);
+      rows.push([name, blank(rule.labels?.severity) ? '—' : valueText(rule.labels.severity), blank(rule.expr) ? '—' : valueText(rule.expr)]);
     }
   }
   if (!rows.length && !records && !issues.length) throw new Error('No rules were found in the groups list.');
@@ -705,9 +706,8 @@ tools['github-actions-generator'] = tool('Generate a GitHub Actions workflow for
 // An action or reusable workflow of another repository is pinned by a commit, a container image by its digest.
 const pinned = uses => uses.startsWith('./') || (uses.startsWith('docker://') ? /@sha256:[0-9a-f]{64}$/i : /@[0-9a-f]{40}$/i).test(uses);
 tools['github-actions-linter'] = tool('Lint a GitHub Actions workflow for unpinned actions and risky triggers.', [text('input', 'Workflow YAML', 'name: CI\non: [push]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n')], async ({ input }) => {
-  const yaml = await import('yaml');
   let doc;
-  try { doc = yaml.parse(input, { merge: true }); } catch (error) { throw new Error('YAML could not be parsed: ' + error.message); }
+  try { doc = await parseYAML(input, { merge: true }); } catch (error) { throw new Error('YAML could not be parsed: ' + error.message); }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('Paste a workflow file, with "on" and "jobs" at the top level.');
   const issues = [];
   if (!doc.permissions) issues.push(['Workflow', 'No top-level permissions. Add "permissions: contents: read" and grant more only where needed.']);
@@ -715,11 +715,13 @@ tools['github-actions-linter'] = tool('Lint a GitHub Actions workflow for unpinn
   const triggers = typeof doc.on === 'string' || Array.isArray(doc.on) ? [].concat(doc.on) : Object.keys(doc.on ?? {});
   if (triggers.includes('pull_request_target')) issues.push(['Workflow', 'pull_request_target runs with secrets in the base context. Never check out untrusted PR code under it.']);
   for (const job of Object.values(doc.jobs || {})) {
+    const files = new Set();
     // A job can call a reusable workflow in place of steps.
     for (const step of [job, ...[].concat(job?.steps ?? [])]) {
       const uses = step?.uses;
       if (typeof uses === 'string' && !pinned(uses)) issues.push([uses, 'Action is not pinned to a full commit SHA.']);
-      if (typeof step?.run === 'string' && pipesDownloadToShell(step.run)) issues.push(['Run step', 'A remote script is piped into a shell.']);
+      const how = typeof step?.run === 'string' && runsDownload(step.run, files);
+      if (how) issues.push(['Run step', how === 'piped' ? 'A remote script is piped into a shell.' : 'A downloaded script is run without a check.']);
     }
   }
   return { stats: { Jobs: Object.keys(doc.jobs || {}).length, Issues: issues.length }, ...(issues.length ? { table: { headers: ['Where', 'Issue'], rows: issues } } : { text: 'No issues found by these checks.' }) };
@@ -789,15 +791,17 @@ tools['network-scan-parser'] = tool('Parse pasted nmap, ss, or netstat output in
   if (!rows.length) throw new Error('No ports were found. Paste the output of nmap, ss -tulnp or netstat -tulnp, and check the format.');
   return { stats: { Ports: rows.length, Format: detected }, table: { headers: ['Host', 'Port', 'State', 'Service'], rows } };
 });
+// Two decimals for the small batteries of phones and sensors.
+const wattHours = value => value < 100 ? Math.round(value * 100) / 100 : Math.round(value);
 for (const [id, kind] of [['battery-runtime-calculator', 'Battery'], ['ups-runtime-calculator', 'UPS']]) {
-  tools[id] = tool(kind === 'UPS' ? 'Estimate UPS runtime from load and battery capacity.' : 'Estimate battery runtime and required capacity from a load.', [choice('kind', 'Sizing mode', ['Runtime from capacity', 'Capacity needed for hours'], kind === 'Battery' ? 'Runtime from capacity' : 'Capacity needed for hours'), number('load', 'Load (watts)', 120, { min: 1, max: 100000 }), number('capacity', kind === 'UPS' ? 'Battery capacity (watt-hours)' : 'Battery capacity (watt-hours)', 500, { min: 1, max: 10000000 }), number('hours', 'Target hours', 4, { min: 0.1, max: 10000, step: 'any' }), choice('efficiency', 'Inverter efficiency', ['90%', '85%', '75%'])], ({ kind: mode, load, capacity, hours, efficiency }) => {
+  tools[id] = tool(kind === 'UPS' ? 'Estimate UPS runtime from load and battery capacity.' : 'Estimate battery runtime and required capacity from a load.', [choice('kind', 'Sizing mode', ['Runtime from capacity', 'Capacity needed for hours'], kind === 'Battery' ? 'Runtime from capacity' : 'Capacity needed for hours'), number('load', 'Load (watts)', 120, { min: 0.001, max: 100000, step: 'any' }), number('capacity', kind === 'UPS' ? 'Battery capacity (watt-hours)' : 'Battery capacity (watt-hours)', 500, { min: 0.001, max: 10000000, step: 'any' }), number('hours', 'Target hours', 4, { min: 0.1, max: 10000, step: 'any' }), choice('efficiency', 'Inverter efficiency', ['90%', '85%', '75%'])], ({ kind: mode, load, capacity, hours, efficiency }) => {
     const factor = Number(String(efficiency).replace(/%$/, '')) / 100;
     if (mode === 'Runtime from capacity') {
-      const runtime = (capacity * factor) / load;
-      return { stats: { 'Runtime (hours)': precision(runtime), 'Runtime (pretty)': runtime >= 1 ? runtime.toFixed(1) + ' h' : Math.round(runtime * 60) + ' min', 'Effective capacity (Wh)': Math.round(capacity * factor) } };
+      const runtime = precision((capacity * factor) / load);
+      return { stats: { 'Runtime (hours)': runtime, 'Runtime (pretty)': runtime >= 1 ? runtime.toFixed(1) + ' h' : Math.round(runtime * 60) + ' min', 'Effective capacity (Wh)': wattHours(capacity * factor) } };
     }
     const needed = (load * hours) / factor;
-    return { stats: { 'Capacity needed (Wh)': Math.round(needed), 'Capacity needed (Ah at 12 V)': precision(needed / 12), 'Capacity needed (Ah at 24 V)': precision(needed / 24), 'Capacity needed (Ah at 48 V)': precision(needed / 48) } };
+    return { stats: { 'Capacity needed (Wh)': wattHours(needed), 'Capacity needed (Ah at 12 V)': precision(needed / 12), 'Capacity needed (Ah at 24 V)': precision(needed / 24), 'Capacity needed (Ah at 48 V)': precision(needed / 48) } };
   });
 }
 tools['raid-calculator'] = tool('Compute usable capacity and fault tolerance for common RAID levels.', [choice('level', 'RAID level', ['0', '1', '5', '6', '10']), number('drives', 'Total drives in array (excluding hot spares)', 4, { min: 2, max: 64 }), number('size', 'Drive size (TB)', 4, { min: 0.1, max: 1000, step: 'any' }), number('spares', 'Hot spares', 0, { min: 0, max: 8 })], ({ level, drives, size, spares }) => {
@@ -887,7 +891,7 @@ tools['rsync-builder'] = tool('Build an rsync command from source, destination, 
   const parts = ['rsync', ...(letters ? [`-${letters}`] : []), ...(progress ? ['--progress'] : []), ...(del ? ['--delete'] : []), ...(Number(bwlimit) > 0 ? [`--bwlimit=${Math.floor(bwlimit)}`] : []), ...(remote ? ['-s'] : []), ...paths.map((path, index) => shellQuote(remote && beyond[index].startsWith('~/') ? path.slice(0, -beyond[index].length) + beyond[index].slice(2) : path))];
   return { stats: { Flags: letters.length }, text: parts.join(' '), note: notes.join(' ') || undefined };
 });
-tools['url-status-batch'] = tool('Check a list of URLs in parallel and report reachability and response time. Browsers hide cross-origin status codes, so those show as reachable only.', [text('urls', 'URLs, one per line', 'http://127.0.0.1:8091/healthz'), number('timeout', 'Timeout per URL (seconds)', 5, { min: 1, max: 60 })], async ({ urls, timeout }, { signal } = {}) => {
+tools['url-status-batch'] = tool('Check a list of URLs in parallel and report reachability and response time. Browsers hide cross-origin status codes, so those show as reachable only.', [text('urls', 'URLs, one per line', 'http://127.0.0.1:8091/healthz'), number('timeout', 'Timeout per URL (seconds)', 5, { min: 1, max: 60, step: 'any' })], async ({ urls, timeout }, { signal } = {}) => {
   const list = lines(urls).map(line => line.trim()).filter(Boolean);
   const answers = await checkAddresses(list, { seconds: Number(timeout) || 5, signal });
   const rows = answers.map(({ problem, reached, status, ms }, i) => [list[i], problem || (reached ? status === null ? 'Reachable (status hidden)' : String(status) : 'Unreachable'), problem ? '' : ms]);

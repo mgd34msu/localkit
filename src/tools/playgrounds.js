@@ -102,19 +102,19 @@ tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables
   const file = chosen?.[0];
   const [{ curlCommands, openApiEndpoints, postmanUrl }, { decodeText }] = await Promise.all([import('../shared/openapi.js'), import('../shared/decode.js')]);
   const source = file ? decodeText(await bytesOf(file)).text : input;
+  const { parseYAML, valueText } = await import('../shared/numbers.js');
   let spec;
   try { spec = JSON.parse(source); } catch {
-    const yaml = await import('yaml');
-    try { spec = yaml.parse(source, { maxAliasCount: 100 }); } catch (error) { throw new Error('Could not parse the OpenAPI document: ' + error.message); }
+    try { spec = await parseYAML(source, { maxAliasCount: 100 }); } catch (error) { throw new Error('Could not parse the OpenAPI document: ' + error.message); }
   }
   if (!spec || typeof spec !== 'object' || !spec.paths || typeof spec.paths !== 'object') throw new Error('This does not look like an OpenAPI document (no paths object).');
-  const { endpoints, notes } = openApiEndpoints(spec);
+  const { endpoints, notes } = openApiEndpoints(spec), title = valueText(spec.info?.title || ''), version = valueText(spec.info?.version || '');
   const rows = endpoints.map(endpoint => [endpoint.method, endpoint.path, endpoint.summary, endpoint.operationId || '—']);
   if (mode === 'Endpoints table') {
-    return { stats: { Title: spec.info?.title || '—', Version: spec.info?.version || '—', Endpoints: endpoints.length }, notes, table: { headers: ['Method', 'Path', 'Summary', 'Operation ID'], rows } };
+    return { stats: { Title: title || '—', Version: version || '—', Endpoints: endpoints.length }, notes, table: { headers: ['Method', 'Path', 'Summary', 'Operation ID'], rows } };
   }
   if (mode === 'Markdown docs') {
-    const doc = `# ${spec.info?.title || 'API'}${spec.info?.version ? ' ' + spec.info.version : ''}\n\n` + endpoints.map(endpoint => `## ${endpoint.method} ${endpoint.path}\n\n${endpoint.summary || '_No summary._'}${endpoint.parameters.length ? '\n\nParameters: ' + endpoint.parameters.map(param => '`' + param.name + '` (' + param.in + (param.required ? ', required' : '') + ')').join(', ') : ''}\n`).join('\n');
+    const doc = `# ${title || 'API'}${version ? ' ' + version : ''}\n\n` + endpoints.map(endpoint => `## ${endpoint.method} ${endpoint.path}\n\n${endpoint.summary || '_No summary._'}${endpoint.parameters.length ? '\n\nParameters: ' + endpoint.parameters.map(param => '`' + param.name + '` (' + param.in + (param.required ? ', required' : '') + ')').join(', ') : ''}\n`).join('\n');
     return { text: doc, files: [download('api-docs.md', doc, 'text/markdown')], stats: { Endpoints: endpoints.length }, notes };
   }
   if (mode === 'cURL snippets') {
@@ -122,7 +122,7 @@ tools['openapi-explorer'] = tool('Explore an OpenAPI document as endpoint tables
     return { text, files: [download('requests.sh', '#!/bin/sh\n# Generated from the OpenAPI document. Replace <placeholders>.\n' + text, 'text/plain')], stats: { Endpoints: endpoints.length }, notes };
   }
   const collection = {
-    info: { name: spec.info?.title || 'API', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' },
+    info: { name: title || 'API', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' },
     item: endpoints.map(endpoint => ({
       name: endpoint.summary || endpoint.operationId || endpoint.path,
       request: {

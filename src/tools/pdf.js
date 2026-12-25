@@ -1383,7 +1383,7 @@ tools['pdf-attach-files'] = tool('Embed files into a PDF as attachments.', [
   };
 });
 tools['pdf-scale-pages'] = tool('Scale page content up or down inside the original page size.', [
-  pdf, password, pageField, number('scale', 'Scale (%)', 50, { min: 1, max: 500 }),
+  pdf, password, pageField, number('scale', 'Scale (%)', 50, { min: 1, max: 500, step: 'any' }),
 ], async ({ files: chosen, password: key, pages: range, scale }, { signal, progress }) => {
   const file = requireFile(chosen);
   const source = await loadPDF(file, key, signal);

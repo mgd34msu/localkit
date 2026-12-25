@@ -69,6 +69,7 @@ const opens = { '{': '{', for: 'do', select: 'do', while: 'do', until: 'do', if:
 const closes = { '}': '{', done: 'do', fi: 'if', esac: 'case' };
 const functionName = header => (/(?:^|[\s(])([\w.:-]+)\s*\(\s*\)$/.exec(header) || /^function\s+([\w.:-]+)$/.exec(header))?.[1];
 // The program a command runs, without keywords, brackets and variables set before it.
+const withoutKeywords = command => command.replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\()*/, '');
 const programOf = command => command.replace(/^(?:(?:!|\{|\(|then|do|else|elif|if|while|until)(?=[\s(])\s*|\(|\w+=\S*\s+)*/, '').split(/[\s;)<>]/, 1)[0];
 const downloadWord = /(?:^|[\s($/`])(?:curl|wget)(?:\.exe)?\s/;
 
@@ -119,9 +120,82 @@ function quotedWords(command) {
   return { words, substituted };
 }
 
+// Programs that start the command after them. The letters are their options with a value of their own.
+const starters = { sudo: 'CDghpRrTtUu', doas: 'Cu', env: 'uC', exec: 'a', command: '', nohup: '', timeout: 'ks', nice: 'n', ionice: 'cnpPu', stdbuf: 'ioe', setsid: '', time: 'fo', busybox: '' };
+const longWithValue = /^--(?:user|group|unset|chdir|signal|kill-after|adjustment|class|classdata|input|output|error)$/;
+const isRedirect = word => /^(?:\d*|&)[<>]/.test(word);
+// ${NAME} and $NAME, ./name and name are the same.
+const sameName = word => word.replace(/\$\{(\w+)\}/g, '$$$1').replace(/^(?:\.\/)+/, '');
+/**
+ * The program that a command runs in the end, also behind sudo, env, exec, nohup, timeout and the like, as
+ * { name, args, shell, file, stdin }: whether it is a shell, the file that it runs, and whether it reads its commands
+ * from the standard input.
+ */
+function programCall(command) {
+  const words = quotedWords(withoutKeywords(command)).words.map(word => word.text), last = words.length - 1;
+  // The bracket of a group that ends here.
+  if (last >= 0) words[last] = words[last].replace(/^([^(`]*?)[)`]+$/, '$1');
+  let at = 0, name = '';
+  const skipRedirect = () => { at += /[<>]&?$/.test(words[at]) ? 2 : 1; };
+  for (; at < words.length; at++) {
+    while (at < words.length && (isRedirect(words[at]) || /^\w+=/.test(words[at]))) if (isRedirect(words[at])) skipRedirect(); else at++;
+    name = (words[at] ?? '').replace(/^.*\//, '').replace(/\.exe$/, '');
+    const withValue = Object.hasOwn(starters, name) ? starters[name] : null;
+    if (withValue === null) break;
+    // "command -v sh" only says where sh is.
+    if (name === 'command' && /^-p?[vV]/.test(words[at + 1])) break;
+    while (/^-/.test(words[at + 1] ?? '')) {
+      const option = words[++at];
+      if (option === '--') break;
+      const letter = option.startsWith('--') ? -1 : [...option].findIndex((char, i) => i && withValue.includes(char));
+      if (letter > 0 ? letter === option.length - 1 : longWithValue.test(option)) at++;
+    }
+    if (name === 'timeout') at++;
+  }
+  const args = words.slice(at + 1), shell = /^(?:ba|da|z|a)?sh$/.test(name), reads = shell || name === '.' || name === 'source';
+  if (!reads) return { name, args, shell };
+  let file, stdin = shell;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (isRedirect(word)) {
+      const [, sign, target] = /^((?:\d*|&)[<>]+&?)([^]*)$/.exec(word);
+      if (/^0?<$/.test(sign)) { file = target || args[i + 1]; stdin = false; }
+      if (!target) i++;
+    } else if (shell && /^[-+][a-zA-Z]+$/.test(word)) {
+      if (/^-[a-zA-Z]*s/.test(word)) return { name, args, shell, stdin: true };
+      if (/^-[a-zA-Z]*c/.test(word)) return { name, args, shell, stdin: false };
+      if (/[oO]$/.test(word)) i++;
+    } else if (!shell || !/^--?./.test(word)) {
+      if (/^(?:-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/.test(word)) return { name, args, shell, stdin: true };
+      return { name, args, shell, file: word, stdin: false };
+    }
+  }
+  return { name, args, shell, file, stdin };
+}
+// The files that curl or wget saves to, from the words after its name.
+function savedFiles({ name, args }) {
+  if (name !== 'curl' && name !== 'wget') return [];
+  const letter = name === 'curl' ? 'o' : 'O', long = name === 'curl' ? '--output' : '--output-document', saved = [];
+  let named = name === 'wget';
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (word === long) saved.push(args[++i]);
+    else if (word.startsWith(long + '=')) saved.push(word.slice(long.length + 1));
+    else if (name === 'curl' && (/^-[a-zA-Z#]*O/.test(word) || word === '--remote-name')) named = true;
+    else if (/^-[a-zA-Z#]/.test(word) && word.includes(letter)) saved.push(word.slice(word.indexOf(letter) + 1) || args[++i]);
+  }
+  // Without a name of its own the file gets the last part of the address.
+  if (named && !saved.length) for (const word of args) if (/^[^-<>].*\//.test(word)) saved.push(word.replace(/[?#].*$/, '').replace(/^.*\//, ''));
+  return saved.filter(file => file && file !== '-');
+}
+// Commands that compare a file with its checksum or signature.
+const verifies = /\b(?:sha\d*|md5|b2)sum\b|\bshasum\b|\bopenssl\s+dgst\b|\b(?:gpgv|cosign|minisign)\b/;
+// NAME=, also behind export and the like, and what stands behind it: a $( ) or `, or another variable.
+const assignment = /^(?:(?:export|local|readonly|declare|typeset)(?:\s+-\w+)*\s+)?(\w+)=(["']?)(?:(\$\(|`)|\$\{?(\w+)\}?\2(?=\s|$))?/;
+
 // The scripts that a command hands to a shell in quotes: sh -c, sh <<<, su -c, ssh, eval, and $( ) in double quotes.
 function innerScripts(command) {
-  if (!/["']/.test(command)) return [];
+  if (!/["']|<<<|\beval\b/.test(command)) return [];
   const { words, substituted } = quotedWords(command);
   // echo and printf only write their words.
   if (/^(?:echo|printf)$/.test(programOf(command))) return substituted;
@@ -149,53 +223,99 @@ function innerScripts(command) {
 
 // One script cut at ; && || and line breaks into pipelines, and those at | into commands. `inText` is set for the text of a here-document.
 // A pipeline has `from`, the first command whose output holds a download, and `inner`, the pipelines of its quoted scripts.
-function cut(script, inText, level) {
-  const out = [[]];
+// It has `fed` when it stands in a group that a download is piped into, `piped` when a shell reads the download, and
+// `run` when a shell gets it in another way. `known` has the variables and files that hold a download.
+function cut(script, inText, level, known) {
+  const out = [[]], text = script.replace(/\\\n/g, ' ');
   let part = '', quote = '';
   // Here-documents opened on the current line, the text of those read, and closing words that no later line has.
   const opened = [], texts = [], unclosed = new Set();
   // The groups { } ( ) loops and conditions that are open. A pipe after one takes the output of all its commands.
   const groups = [], functions = new Set();
   // How far keywords of the part are read, whether a group that closed in it downloads, and the command before it.
-  let read = 0, held = false, last = '';
+  // Reading `part` again and again would take long in a long command, so `text` is read between `begin` and `i` instead.
+  let begin = 0, i = 0, read = 0, held = false, last = '', commands = 0;
+  const near = length => text.slice(i - Math.min(length, part.length, i), i);
   const close = at => {
     for (const group of groups.splice(at)) {
+      if (group.type === '(') group.downloads ||= downloadWord.test(' ' + text.slice(group.command === commands ? group.start : begin, i));
+      if (group.variable) assign(group.variable, group.downloads);
+      if (group.runs && group.downloads) out.at(-1).run = true;
       // Defining a function runs nothing. Calling it gives the output of its download.
       if (group.downloads) { if (group.name) functions.add(group.name); else held = true; }
     }
   };
-  const open = group => { if (groups.length < 100) groups.push(group); };
+  const open = group => {
+    if (groups.length >= 100) return;
+    // The commands of a group after a pipe read what comes out of it, and their output counts as a part of it.
+    const pipeline = out.at(-1), downloads = pipeline.from !== undefined;
+    groups.push({ ...group, start: i + 1, command: commands, downloads, fed: downloads || !pipeline.length && pipeline.fed });
+  };
+  // Only outside of groups is it certain that a variable gets its new value.
+  const assign = (name, downloads) => { if (downloads) known.variables.add(name); else if (!groups.length) known.variables.delete(name); };
   const keywords = () => {
-    for (let found; keyword.lastIndex = read, found = keyword.exec(part);) {
-      const word = found[1];
+    read = Math.max(read, begin);
+    for (let found; keyword.lastIndex = read, (found = keyword.exec(text)) && keyword.lastIndex <= i;) {
+      const word = found[1], header = () => text.slice(Math.max(begin, found.index - 300), found.index).trim();
       read = keyword.lastIndex;
-      if (opens[word]) open({ type: opens[word], name: word === '{' ? functionName(part.slice(0, found.index).trim() || last) : undefined });
+      if (opens[word]) open({ type: opens[word], name: word === '{' && groups.length < 100 ? functionName(header() || last) : undefined });
       else if (closes[word]) { const at = groups.findLastIndex(group => group.type === closes[word]); if (at >= 0) close(at); }
     }
   };
+  // Whether the first <( ) of a command is the script that a shell runs.
+  let looked = -1;
+  const takesFile = () => {
+    if (looked === commands) return false;
+    looked = commands;
+    const call = programCall(part.slice(0, -1));
+    return 'stdin' in call && !call.file;
+  };
   const bracket = char => {
-    if (part.length > read) keywords();
-    if (char === '(') open({ type: '(' });
-    else {
+    keywords();
+    if (char === '(') {
+      const before = near(300), substitutes = before.endsWith('$');
+      open({
+        type: '(', variable: substitutes ? /(?:^|\s)(\w+)=\$$/.exec(before)?.[1] : undefined,
+        // sh -c "$(curl ...)", eval $(curl ...) and sh <(curl ...)
+        runs: substitutes ? level > 0 && part.length < 300 && !withoutKeywords(part).slice(0, -1).trim() || /(?:^|\s)eval\s+\$$/.test(before) : before.endsWith('<') && takesFile(),
+      });
+    } else {
       // The ) after a pattern of case closes nothing.
       const at = groups.findLastIndex(group => group.type === '(' || group.type === 'case');
       if (groups[at]?.type === '(') close(at);
     }
     part += char;
-    read = part.length;
+    read = i + 1;
   };
   const finish = command => {
     keywords();
     const pipeline = out.at(-1);
     pipeline.push(command);
     // What echo or printf pipes into a shell, here or over ssh, is run as well.
-    const feeds = pipeline.at(-2), typedIn = feeds && /^(?:echo|printf)$/.test(programOf(feeds)) && (shellReads.test(command) || /^(?:.*\/)?ssh$/.test(programOf(command)));
+    const call = programCall(command), feeds = pipeline.at(-2), typedIn = feeds && /^(?:echo|printf)$/.test(programOf(feeds)) && (call.shell || /^(?:.*\/)?ssh$/.test(programOf(command)));
     const scripts = [...innerScripts(command), ...typedIn ? quotedWords(feeds).words.filter(word => word.quoted).map(word => word.text) : []];
-    const inner = level < 8 ? scripts.flatMap(script => pipelines(script, level + 1)) : [];
+    const inner = level < 8 ? scripts.flatMap(script => pipelines(script, level + 1, known)) : [];
     if (inner.length) (pipeline.inner ??= []).push(...inner);
-    if (held || downloadWord.test(command) || functions.size && functions.has(programOf(command)) || inner.some(list => list.from !== undefined)) {
+    const first = pipeline.length === 1, { name, args } = call, holds = word => known.files.has(sameName(word));
+    if (call.shell && !call.file && (pipeline.from < pipeline.length - 1 || first && pipeline.fed && call.stdin)) pipeline.piped = true;
+    // $NAME as a command of its own, in a script that a shell was given in quotes.
+    if (call.file && holds(call.file) || level && known.variables.has(/^\$\{?(\w+)\}?(?=\s|$)/.exec(command)?.[1])) pipeline.run = true;
+    const [, variable, , substitution, other] = assignment.exec(withoutKeywords(command)) || [];
+    // The $( ) of NAME=$(...) is a group, and close() has looked at it.
+    if (variable && !(substitution === '$(' && !/=["']/.test(command))) assign(variable, substitution ? downloadWord.test(command) : known.variables.has(other));
+    const repeats = name === 'echo' || name === 'printf' ? known.variables.size && args.some(word => [...word.matchAll(/\$\{?(\w+)/g)].some(([, name]) => known.variables.has(name)))
+      : name === 'cat' ? args.some(holds) || first && pipeline.fed : name === 'tee' && first && pipeline.fed;
+    if (held || downloadWord.test(command) || repeats || functions.size && functions.has(programOf(command)) || inner.some(list => list.from !== undefined)) {
       pipeline.from ??= pipeline.length - 1;
       if (groups.length) groups.at(-1).downloads = true;
+    // These write their own words and pass nothing on.
+    } else if (name === 'echo' || name === 'printf') pipeline.from = undefined;
+    if (verifies.test(command) || name.startsWith('gpg') && command.includes('--verify')) known.files.clear();
+    else if (pipeline.from !== undefined) {
+      const saved = savedFiles(call);
+      if (name === 'tee') saved.push(...args.filter(word => !/^[-<>]/.test(word)));
+      args.forEach((word, i) => { const [, target] = /^1?>>?([^>&]*)$/.exec(word) || []; if (target !== undefined) saved.push(target || args[i + 1] || ''); });
+      for (const file of saved) known.files.add(sameName(file));
     }
     last = command;
   };
@@ -203,16 +323,16 @@ function cut(script, inText, level) {
     const command = part.trim();
     if (command) finish(command);
     part = '';
-    read = 0;
+    commands++;
     held = false;
     if (!list) return;
     if (out.at(-1).length) out.push([]);
+    out.at(-1).fed = groups.at(-1)?.fed;
     if (!texts.length) return;
     const next = out.pop();
-    for (const body of texts.splice(0)) for (const one of cut(body, true, level)) out.push(one);
+    for (const body of texts.splice(0)) for (const one of cut(body, true, level, known)) out.push(one);
     out.push(next);
   };
-  const text = script.replace(/\\\n/g, ' ');
   // Takes the text of the opened here-documents out of the script. Returns the line break after the last closing word.
   const skipTexts = from => {
     for (const { dash, word } of opened.splice(0)) {
@@ -234,7 +354,7 @@ function cut(script, inText, level) {
   // In a here-document a quote counts when it closes on its own line. An apostrophe in a sentence does not.
   const opensQuote = (char, at) => { const next = text.indexOf(char, at + 1); return !inText || next > 0 && !text.slice(at + 1, next).includes('\n'); };
   // "$(cat <<EOF" opens one inside quotes. Only the end of a long part is searched for the "$(".
-  const substituting = near => near.lastIndexOf('$(') > near.lastIndexOf(')');
+  const substituting = before => before.lastIndexOf('$(') > before.lastIndexOf(')');
   // $( ) and backticks in double quotes can hold quotes of their own, so each is taken as one piece. Not with a
   // here-document inside, whose text is read line by line. Returns where the piece ends, or -1.
   let matched = true;
@@ -247,9 +367,10 @@ function cut(script, inText, level) {
     const inside = text.slice(at, end);
     return /(?<!<)<<(?!<)/.test(inside) || inText && inside.includes('\n') ? -1 : end;
   };
-  for (let i = 0; i < text.length; i++) {
+  for (; i < text.length; i++) {
     const char = text[i];
-    if (char === '<' && text[i + 1] === '<' && text[i + 2] !== '<' && text[i - 1] !== '<' && (!quote || quote === '"' && substituting(part.slice(-200)))) {
+    if (!part) begin = i;
+    if (char === '<' && text[i + 1] === '<' && text[i + 2] !== '<' && text[i - 1] !== '<' && (!quote || quote === '"' && substituting(near(200)))) {
       opensText.lastIndex = i;
       const found = opensText.exec(text);
       if (found) {
@@ -268,7 +389,7 @@ function cut(script, inText, level) {
       if (char === quote) quote = '';
     }
     else if ((char === '"' || char === "'") && opensQuote(char, i)) { quote = char; part += char; }
-    else if (char === '#' && /(?:^|\s)$/.test(part)) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; continue; }
+    else if (char === '#' && /^\s?$/.test(near(1))) { while (i + 1 < text.length && text[i + 1] !== '\n') i++; continue; }
     // A line break directly after | does not end the pipeline.
     else if (char === '\n' && !part.trim() && out.at(-1).length) part = '';
     else if (char === '\n' || char === ';') end(true);
@@ -276,7 +397,7 @@ function cut(script, inText, level) {
     else if (char === '|' && text[i + 1] === '|') { end(true); i++; }
     // |& pipes the error output along.
     else if (char === '|') { end(false); if (text[i + 1] === '&') i++; }
-    else if (char === '&' && !/[<>]$/.test(part) && text[i + 1] !== '>') end(true);
+    else if (char === '&' && !/[<>]/.test(near(1)) && text[i + 1] !== '>') end(true);
     else if (char === '(' || char === ')') bracket(char);
     else part += char;
     if (after > i) i = after;
@@ -287,15 +408,21 @@ function cut(script, inText, level) {
 
 // The commands of a shell script as lists of pipelines: [[first, second], [third]]. Quoted text stays whole.
 // The text of a here-document follows the command that reads it, and so does a script given in quotes.
-const pipelines = (script, level = 0) => cut(script, false, level).flatMap(list => [list, ...list.inner ?? []]);
+// `known` is shared by scripts that see the same variables or files.
+const pipelines = (script, level, known) => cut(script, false, level, known).flatMap(list => [list, ...list.inner ?? []]);
 
-const shellReads = /^(?:\(\s*)?(?:\w+=\S*\s+)*(?:sudo(?:\s+(?:-[CDghpRrTtUu]\s+[^\s-]\S*|-\S+))*\s+)?(?:\w+=\S*\s+)*(?:\S*\/)?(?:ba|da|z|a)?sh(?:\.exe)?(?=\s|$|\)|`)/;
-const pipedToShell = lists => lists.some(list => list.some((command, at) => at > list.from && shellReads.test(command)));
+const howRun = lists => lists.some(list => list.piped) ? 'piped' : lists.some(list => list.run) ? 'run' : '';
+/**
+ * How a shell script runs what curl or wget downloads: 'piped' as in curl | sh, 'run' in another way, such as
+ * sh -c "$(curl ...)" or a saved file that no command compares with a checksum, or '' when it does not. `files` is a
+ * set for the names of saved files, for scripts that follow each other in one folder.
+ */
+export const runsDownload = (script, files = new Set()) => howRun(pipelines(script, 0, { variables: new Set(), files }));
 /** Whether a shell script pipes what curl or wget downloads into a shell. */
-export const pipesDownloadToShell = script => pipedToShell(pipelines(script));
-const aptInstall = /(?:^|[\s(])(?:\S*\/)?apt(?:-get)?(?:\s+(?:-[oct]\s+\S+|-\S+))*\s+install(?=\s|$|\))/;
-const apkAdd = /(?:^|[\s(])(?:\S*\/)?apk(?:\s+(?:(?:-X|--repository)\s+\S+|-\S+))*\s+add(?=\s|$|\))/;
-const pipInstall = /(?<!\buv )(?:^|[\s(])(?:(?:\S*\/)?pip3?(?:\.\d+)?|python[\d.]*\s+-m\s+pip)(?:\s+-\S+)*\s+install(?=\s|$|\))/;
+export const pipesDownloadToShell = script => runsDownload(script) === 'piped';
+const aptInstall = /(?:^|[\s(/])apt(?:-get)?(?:\s+(?:-[oct]\s+\S+|-(?![oct]\s)\S+))*\s+install(?=\s|$|\))/;
+const apkAdd = /(?:^|[\s(/])apk(?:\s+(?:(?:-X|--repository)\s+\S+|-(?!(?:X|-repository)\s)\S+))*\s+add(?=\s|$|\))/;
+const pipInstall = /(?<!\buv )(?:(?:^|[\s(/])pip3?(?:\.\d+)?|(?:^|[\s(])python[\d.]*\s+-m\s+pip)(?:\s+-\S+)*\s+install(?=\s|$|\))/;
 // The commands that empty a cache: rm and find, also after then, do or sudo, or the program's own command.
 const removes = (path, own) => new RegExp(`^(?:(?:then|do|else|sudo|\\(|\\{)\\s*)*(?:rm|find)\\s[^]*(?:${path})|\\b(?:${own})\\b`);
 // Where rm or find empties the cache: the folder itself, a folder above it, or a {a,b} list that names it.
@@ -341,7 +468,7 @@ export function lintDockerfile(source) {
     if (name === 'FROM') {
       const [written = '', as, alias] = args.split(/\s+/), image = expand(written, globals);
       const parent = stages.findLast(other => other.name && other.name === image.toLowerCase());
-      stage = { line, image, parent, name: /^as$/i.test(as) ? alias?.toLowerCase() : '', runs: [], env: { ...parent?.env }, args: { ...parent?.args }, user: null, health: false, copies: false };
+      stage = { line, image, parent, name: /^as$/i.test(as) ? alias?.toLowerCase() : '', runs: [], env: { ...parent?.env }, args: { ...parent?.args }, files: new Set(parent?.files), user: null, health: false, copies: false };
       stages.push(stage);
       if (!parent && image !== 'scratch' && !image.includes('@')) {
         const last = image.split('/').at(-1), colon = last.indexOf(':');
@@ -359,9 +486,12 @@ export function lintDockerfile(source) {
     } else if (name === 'RUN') {
       const words = execForm(args);
       // With RUN <<EOF the block is the script. In other commands it is the input of a program.
-      const script = words ? words.join(' ') : /^\d*<<-?(?:"[^"]*"|'[^']*'|[^\s<"'])+$/.test(args) ? heredocs.join('\n') : [args, ...(/(?:^|\s|\/)(?:ba|da|a)?sh(?:\s+-\w+)*\s+<</.test(args) ? heredocs : [])].join('\n');
-      const lists = pipelines(script);
-      if (pipedToShell(lists)) note(line, 'Warning', 'Piping a remote script into a shell.');
+      // The shell may stand on either side of it: RUN bash <<EOF and RUN <<EOF bash.
+      const command = words || !heredocs.length ? args : args.replace(/(?<!\S)\d*<<-?(?:"[^"]*"|'[^']*'|[^\s<"'])+/g, ' ').trim();
+      const reads = () => /(?:^|\s|\/)(?:ba|da|a)?sh(?:\s+-\w+)*\s+<</.test(args) || pipelines(command, 0, { variables: new Set(), files: new Set() }).some(list => programCall(list[0]).stdin);
+      const script = words ? words.join(' ') : !command ? heredocs.join('\n') : heredocs.length && reads() ? [command, ...heredocs].join('\n') : args;
+      const lists = pipelines(script, 0, { variables: new Set(), files: stage?.files ?? new Set() }), how = howRun(lists);
+      if (how) note(line, 'Warning', how === 'piped' ? 'Piping a remote script into a shell.' : 'Running a downloaded script without checking it.');
       if (stage && !onbuild) stage.runs.push({ line, commands: lists.flat(), flags, env: { ...stage.env } });
     } else if (name === 'ADD') {
       const sources = (execForm(args) || args.split(/\s+/)).slice(0, -1);

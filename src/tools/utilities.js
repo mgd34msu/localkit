@@ -504,7 +504,7 @@ tools['ics-parser'] = tool('List the events inside an .ics file.', [text('input'
   return { stats: { Events: rows.length }, table: { headers: ['Title', 'Start', 'End', 'Location', 'Repeat'], rows }, text: rows.map(row => `${row[1]}  ${line(row[0])}${row[3] !== '—' ? ' @ ' + line(row[3]) : ''}`).join('\n') };
 });
 const allZones = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return ['UTC', 'Europe/London', 'America/New_York', 'Asia/Tokyo', 'Australia/Sydney']; } })();
-tools['meeting-window-finder'] = tool('Find overlapping working hours across three time zones on one date in the first zone.', [choice('zoneA', 'Zone 1', allZones, 'Europe/London'), choice('zoneB', 'Zone 2', allZones, 'America/New_York'), choice('zoneC', 'Zone 3', allZones, 'Asia/Tokyo'), todayField('date', 'Date in zone 1'), number('startHour', 'Workday starts (local hour)', 9, { min: 0, max: 23 }), number('endHour', 'Workday ends (local hour)', 17, { min: 1, max: 24 })], ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
+tools['meeting-window-finder'] = tool('Find overlapping working hours across three time zones on one date in the first zone.', [choice('zoneA', 'Zone 1', allZones, 'Europe/London'), choice('zoneB', 'Zone 2', allZones, 'America/New_York'), choice('zoneC', 'Zone 3', allZones, 'Asia/Tokyo'), todayField('date', 'Date in zone 1'), number('startHour', 'Workday starts (local hour, 8.5 for 8:30)', 9, { min: 0, max: 23.75, step: 0.25 }), number('endHour', 'Workday ends (local hour)', 17, { min: 0.25, max: 24, step: 0.25 })], ({ zoneA, zoneB, zoneC, date, startHour, endHour }) => {
   const zones = [zoneA, zoneB, zoneC];
   const from = Number(startHour), to = Number(endHour);
   if (to <= from) throw new Error('Set the end of the workday after its start.');
@@ -525,7 +525,7 @@ tools['meeting-window-finder'] = tool('Find overlapping working hours across thr
     return `${clock(start)}–${end % dayMs ? clock(end) : '24:00'}${days ? ` (${days > 0 ? '+' : '−'}${Math.abs(days)} day${Math.abs(days) > 1 ? 's' : ''})` : ''}`;
   };
   const rows = windows.map(window => [format(window, 'UTC') + ' UTC', ...zones.map(zone => format(window, zone))]);
-  const text = rows.length ? rows.map(row => row.join(' · ')).join('\n') : `No overlapping window on ${date} with ${startHour}:00-${endHour}:00 in all three zones.`;
+  const text = rows.length ? rows.map(row => row.join(' · ')).join('\n') : `No overlapping window on ${date} with ${[from, to].map(hour => `${Math.floor(hour)}:${String(Math.round(hour % 1 * 60)).padStart(2, '0')}`).join('-')} in all three zones.`;
   return { stats: { Windows: rows.length }, table: rows.length ? { headers: ['Window (UTC)', zoneA, zoneB, zoneC], rows } : undefined, text };
 });
 tools['race-splits-generator'] = tool('Generate per-kilometer or per-mile split times for a target finish.', [num('distance', 'Distance (km)', 42.195, .000001), num('minutes', 'Target time (minutes)', 210, .000001), choice('unit', 'Split unit', ['Kilometers', 'Miles'])], ({ distance, minutes, unit }) => {

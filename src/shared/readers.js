@@ -39,7 +39,10 @@ export function formatIPv6(parts) {
   const hex = parts.map(part => part.toString(16));
   return best.at < 0 ? hex.join(':') : hex.slice(0, best.at).join(':') + '::' + hex.slice(best.at + best.length).join(':');
 }
-export const readAddress = input => String(input).includes(':') ? readIPv6(input) : readIPv4(input);
+export function readAddress(input) {
+  refuseWebAddress(String(input).trim());
+  return String(input).includes(':') ? readIPv6(input) : readIPv4(input);
+}
 
 /** A port number from 1 to 65535. */
 export function readPort(input) {
@@ -47,10 +50,17 @@ export function readPort(input) {
   if (!/^\d+$/.test(text) || Number(text) < 1 || Number(text) > 65535) throw new Error(`${shown(text)} is not a port. Enter a number from 1 to 65535.`);
   return Number(text);
 }
+// Says what to leave out of a pasted web address, such as http://nas.local:8080/admin.
+function refuseWebAddress(text) {
+  const [, scheme, host, path] = /^([a-z][a-z\d+.-]*:\/\/)?([^\s/?#]+)([/?#][^]*)?$/i.exec(text) || [];
+  // 10.0.0.0/8 is a range, which the readers below name.
+  if (scheme || path && !/^\/\d+$/.test(path)) throw new Error(`${shown(text)} is a web address. Leave out ${[scheme, path && (path === '/' ? 'the / at the end' : 'the path')].filter(Boolean).join(' and ')} and write only ${host}.`);
+}
 /** A host name or IPv4 address without a port. Letters of any script are allowed. */
 export function readHostName(input) {
   const text = String(input).trim(), labels = text.replace(/\.$/, '').split('.');
   if (!text) throw new Error('Enter a host name or address.');
+  refuseWebAddress(text);
   if (/^\d+$/.test(labels.at(-1))) return readIPv4(text).text;
   if (text.length > 254) throw new Error('A host name can have at most 253 characters.');
   for (const label of labels) if (!/^[\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_-]*[\p{L}\p{M}\p{N}_])?$/u.test(label) || label.length > 63) throw new Error(label ? `${shown(label)} in ${shown(text)} is not a valid part of a host name.` : `${shown(text)} has an empty part between two dots.`);
@@ -59,6 +69,7 @@ export function readHostName(input) {
 /** host:port, [IPv6]:port or a host alone, as { host, port, version }. `port` is `defaultPort` when none is given; without a default the port is required. */
 export function readHostPort(input, defaultPort) {
   const text = String(input).trim();
+  refuseWebAddress(text);
   const bracketed = /^\[([^\]]*)\](?::(.*))?$/.exec(text);
   if (!bracketed && text.startsWith('[')) throw new Error(`${shown(text)} is not complete. Write an IPv6 address with a port as [fe80::1]:8080.`);
   const bare = !bracketed && text.split(':').length > 2;
@@ -108,8 +119,8 @@ export function readCronField(input, field) {
     const ends = range === '*' ? null : range.split('-');
     if (ends?.length > 2) throw fail(`${shown(range)} has more than one -`);
     const from = ends ? one(ends[0]) : field.min;
-    const last = field.name === 'weekday' ? 6 : field.max;
-    let to = !ends ? last : ends.length === 2 ? one(ends[1]) : stepText === undefined ? from : Math.max(from, last);
+    // Cron counts weekdays up to 7, so 1/2 is Monday, Wednesday, Friday and Sunday.
+    let to = !ends ? field.max : ends.length === 2 ? one(ends[1]) : stepText === undefined ? from : field.max;
     if (field.name === 'weekday' && ends?.length === 2 && to === 0 && from > 0) to = 7; // FRI-SUN
     if (ends?.length === 2 && to < from) throw fail(`the range ${range} runs backwards`);
     for (let value = from; value <= to; value += Number(stepText || 1)) values.add(field.name === 'weekday' ? value % 7 : value);

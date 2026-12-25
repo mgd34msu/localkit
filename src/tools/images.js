@@ -20,7 +20,7 @@ const tint = color('background', 'Background', '#ffffff');
 const longestSide = 16384;
 const dimensions = (width = 800, height = 600, limits = { min: 0, max: longestSide }) => [number('width', 'Width (px)', width, limits), number('height', 'Height (px)', height, limits)];
 const filterChoices = ['None', 'Grayscale', 'Sepia', 'Invert', 'Duotone', 'Posterize', 'Threshold', 'Emboss', 'Edges', 'Sketch', 'Halftone', 'Pixelate', 'Colorize', 'Vignette', 'Grain', 'Blur', 'Sharpen', 'Gamma', 'Hue shift', 'Solarize', 'Protanopia', 'Deuteranopia', 'Tritanopia'];
-const strength = number('amount', 'Strength (%)', 50, { min: 0, max: 100 });
+const strength = number('amount', 'Strength (%)', 50, { min: 0, max: 100, step: 'any' });
 const ink = color('ink', 'Color', '#7678ed');
 const effects = [choice('filter', 'Filter', filterChoices), { ...strength, label: 'Strength (%, for Gamma 50 changes nothing)' }, { ...ink, label: 'Color (for Duotone and Colorize)' }, color('light', 'Highlight (for Duotone)', '#f8ecbe')];
 
@@ -380,18 +380,18 @@ function caption(image, { caption, position = 'Bottom', ink = '#ffffff', fontSiz
   });
   return canvas;
 }
-const captionFields = [text('caption', 'Text'), choice('position', 'Position', ['Bottom', 'Top', 'Center']), color('ink', 'Text color', '#ffffff'), number('fontSize', 'Text size', 42, { min: 5, max: 512 }), number('opacity', 'Opacity (%)', 100, { min: 1, max: 100 })];
+const captionFields = [text('caption', 'Text'), choice('position', 'Position', ['Bottom', 'Top', 'Center']), color('ink', 'Text color', '#ffffff'), number('fontSize', 'Text size', 42, { min: 5, max: 512 }), number('opacity', 'Opacity (%)', 100, { min: 1, max: 100, step: 'any' })];
 for (const id of ['image-watermark', 'meme-generator', 'add-caption', 'add-text-to-image']) imageTool(id, 'Add a text overlay, caption or watermark to an image.', caption, captionFields);
 const photoLayers = [
   { ...multiple, id: 'layers', label: 'Add overlay images (optional)' },
   number('layerX', 'Overlay left (px)', 20, { min: 0 }), number('layerY', 'Overlay top (px)', 20, { min: 0 }),
   number('layerWidth', 'Overlay width (px, 0 for original)', 0, { min: 0, max: longestSide }),
-  number('layerOpacity', 'Overlay opacity (%)', 100, { min: 0, max: 100 }),
+  number('layerOpacity', 'Overlay opacity (%)', 100, { min: 0, max: 100, step: 'any' }),
 ];
 const photoAdjust = [
-  number('brightness', 'Brightness (%)', 100, { min: 0, max: 250 }),
-  number('contrast', 'Contrast (%)', 100, { min: 0, max: 250 }),
-  number('saturation', 'Saturation (%)', 100, { min: 0, max: 300 }),
+  number('brightness', 'Brightness (%)', 100, { min: 0, max: 250, step: 'any' }),
+  number('contrast', 'Contrast (%)', 100, { min: 0, max: 250, step: 'any' }),
+  number('saturation', 'Saturation (%)', 100, { min: 0, max: 300, step: 'any' }),
 ];
 const photoShape = [
   choice('shape', 'Annotation shape', ['None', 'Rectangle', 'Ellipse', 'Line']),
@@ -557,7 +557,7 @@ for (const id of ['remove-background', 'remove-white-background', 'signature-ext
     }
     ctx.putImageData(pixels, 0, 0);
     return canvas;
-  }, [color('key', 'Background color', key), number('threshold', 'Tolerance (%)', 22, { min: 0, max: 100 })]);
+  }, [color('key', 'Background color', key), number('threshold', 'Tolerance (%)', 22, { min: 0, max: 100, step: 'any' })]);
 }
 for (const id of ['image-viewer', 'image-dimensions', 'image-metadata', 'exif-viewer']) {
   tools[id] = tool(id.includes('metadata') || id.includes('exif') ? 'Read image dimensions and available EXIF metadata.' : 'Inspect local image dimensions and a preview.', [imageFiles], async ({ files }) => {
@@ -1050,7 +1050,7 @@ tools['lut-applier'] = tool('Apply a .cube color lookup table (3D, 1D or both) t
     return { ...result, ...table.ignored.length && { note: `Lines of the LUT file that this tool does not know were left out: ${[...new Set(table.ignored)].slice(0, 5).join(', ')}.` } };
   } finally { image.close?.(); }
 });
-tools['batch-watermark'] = tool('Watermark a whole folder of images in one pass.', [multiple, text('caption', 'Watermark text', 'LOCALKIT'), choice('position', 'Position', ['Bottom', 'Top', 'Center']), number('size', 'Font size (px)', 42, { min: 8, max: 400 }), number('opacity', 'Opacity (%)', 70, { min: 1, max: 100 }), formatField, qualityField], async ({ files, caption: watermark, position, size, opacity, format, quality }, { progress }) => {
+tools['batch-watermark'] = tool('Watermark a whole folder of images in one pass.', [multiple, text('caption', 'Watermark text', 'LOCALKIT'), choice('position', 'Position', ['Bottom', 'Top', 'Center']), number('size', 'Font size (px)', 42, { min: 8, max: 400 }), number('opacity', 'Opacity (%)', 70, { min: 1, max: 100, step: 'any' }), formatField, qualityField], async ({ files, caption: watermark, position, size, opacity, format, quality }, { progress }) => {
   requireFile(files, 'image');
   const { packageFiles } = await import('./files.js');
   const items = [];

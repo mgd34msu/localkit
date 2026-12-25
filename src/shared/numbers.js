@@ -277,6 +277,8 @@ export function stringifyJSON(value, indent, change) {
   if (!found.length) return output;
   return output.split('"' + mark).map((piece, i) => i ? found[i - 1] + piece.slice(piece.indexOf('"') + 1) : piece).join('');
 }
+// A value from JSON or YAML in a message or table cell. Lists and mappings, which have no text of their own, are JSON.
+export const valueText = value => isNested(value) ? stringifyJSON(value) : String(value);
 // yaml.parse that keeps whole numbers above 2^53 as BigInt. yaml.stringify writes them back unchanged.
 export async function parseYAML(text, options = {}) {
   const document = await readYAML('parseDocument', text, options);
@@ -292,10 +294,18 @@ async function readYAML(read, text, { uniqueKeys = true, ...options }) {
   return found;
 }
 // Reads a YAML file with any number of documents, separated by ---. Each document keeps its comments: String(document)
-// writes it back with every number as it was typed. `data` holds the values, one per document.
+// writes it back with every number as it was typed. `data` holds the values, one per document, with decimals of many digits
+// as ExactNumber.
 export async function parseYAMLDocuments(text, { maxAliasCount = 100, ...options } = {}) {
-  const typedNumber = tag => /:(int|float)$/.test(tag.tag) ? { ...tag, stringify: (item, ...rest) => item.source ?? tag.stringify?.(item, ...rest) ?? String(item.value) } : tag;
-  const documents = await readYAML('parseAllDocuments', text, { customTags: tags => tags.map(tag => typeof tag === 'object' ? typedNumber(tag) : tag), ...options });
+  // A decimal with more digits than a Number holds is an ExactNumber.
+  const read = tag => (text, ...rest) => {
+    const digits = text.replaceAll('_', ''), exact = /^[+-]?(\.\d+|\d+(\.\d*)?)([eE][+-]?\d+)?$/.test(digits) && exactNumber(digits);
+    return exact instanceof ExactNumber ? exact : tag.resolve(text, ...rest);
+  };
+  const typedNumber = tag => /:(int|float)$/.test(tag.tag) ? { ...tag, ...(tag.tag.endsWith(':float') && { resolve: read(tag), identify: value => value instanceof ExactNumber || Boolean(tag.identify?.(value)) }), stringify: (item, ...rest) => item.source ?? tag.stringify?.(item, ...rest) ?? String(item.value) } : tag;
+  // The package takes !!float 3 for text, because it has no point.
+  const whole = { default: true, tag: 'tag:yaml.org,2002:float', test: /^[+-]?\d+$/, resolve: text => exactNumber(text), stringify: item => item.source };
+  const documents = await readYAML('parseAllDocuments', text, { customTags: tags => [...tags.map(tag => typeof tag === 'object' ? typedNumber(tag) : tag), whole], ...options });
   for (const { errors } of documents) if (errors.length) throw errors[0];
   return { documents, data: documents.map(document => shortIntegers(document.toJS({ maxAliasCount }))) };
 }

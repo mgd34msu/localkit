@@ -676,7 +676,7 @@ tools['file-vault'] = tool('Pack files into one passphrase-encrypted vault, or o
   if (mode === 'Create vault') {
     const list = Array.isArray(chosen) ? chosen : chosen ? [chosen] : [];
     if (!list.length) throw new Error('Choose at least one file to pack.');
-    const archive = await packageFiles(list.map(file => ({ name: file.webkitRelativePath || file.name, blob: file })), 'contents');
+    const archive = await packageFiles(list.map(file => ({ name: file.webkitRelativePath || file.name, blob: file })), 'contents', '', { keepCase: true });
     const locked = await lock(new Uint8Array(await archive.blob.arrayBuffer()), secret);
     return { stats: { Files: list.length }, files: [download('vault.lkitvault', locked, 'application/octet-stream')] };
   }

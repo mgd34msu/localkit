@@ -472,9 +472,9 @@ async function splitFrontmatter(source) {
   if (!end) return [null, source];
   const block = source.slice(start, end.index), body = source.slice(rule.lastIndex);
   if (!block.trim()) return [{}, body];
-  const document = (await import('yaml')).parseDocument(block);
-  let data = null, broken = document.errors.length > 0;
-  try { if (!broken) data = document.toJS(); } catch { broken = true; } // For example a value like *this*, which YAML reads as a reference.
+  const { parseYAML } = await import('../shared/numbers.js');
+  let data = null, broken = false;
+  try { data = await parseYAML(block); } catch { broken = true; } // For example a value like *this*, which YAML reads as a reference.
   if (broken) {
     const key = /^(?:[\p{L}\p{N}_][\p{L}\p{N}_.:/-]*|"[^"\n]*"|'[^'\n]*')[\t ]*:(?:\s|$)/u;
     const rows = block.replace(/^[\t ]*#.*(?:\n|$)/gm, '').replace(/^(?:[\t ]*\r?\n)+/, '').trimEnd();
@@ -486,14 +486,14 @@ async function splitFrontmatter(source) {
 tools['markdown-frontmatter'] = tool('Add, replace, or remove YAML frontmatter in Markdown.', [text('input', 'Markdown', '# Notes\n\nHello world.'), choice('mode', 'Mode', ['Set frontmatter', 'Remove frontmatter']), field('title', 'Title (set mode)'), field('author', 'Author (set mode)'), field('tags', 'Tags comma-separated (set mode)')], async ({ input, mode, title, author, tags }) => {
   const [, body] = await splitFrontmatter(input);
   if (mode === 'Remove frontmatter') return body;
-  const yaml = await import('yaml');
+  const { YAMLText, writeYAML } = await import('../shared/config-text.js');
   const data = {};
   if (title.trim()) data.title = title.trim();
   if (author.trim()) data.author = author.trim();
   const tagList = tags.split(',').map(tag => tag.trim()).filter(Boolean);
   if (tagList.length) data.tags = tagList;
-  data.date = localDate();
-  return `---\n${yaml.stringify(data)}---\n${body}`;
+  data.date = new YAMLText(localDate());
+  return `---\n${await writeYAML(data)}---\n${body}`;
 });
 tools['html-article-extractor'] = tool('Extract the main article from a saved HTML page as Markdown.', [text('input', 'HTML', '<article><h1>Lab notes</h1><p>LocalKit runs offline.</p><p>Files stay on the device.</p></article><footer>Copyright</footer>'), files('.html,.htm', false, 'Open saved HTML file')], async ({ input, files: chosen }) => {
   const source = chosen?.[0] ? await chosen[0].text() : input;
