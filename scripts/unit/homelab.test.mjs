@@ -125,6 +125,12 @@ test('u-homelab 3 names in other scripts are written as DNS servers read them', 
   assert.match(await line({ type: 'TXT', name: 'münchen', value: 'app' }), /^xn--mnchen-3ya 3600 IN TXT "app"$/);
   await assert.rejects(line({ name: 'bü/cher.example' }), /cannot be part of a host name/);
 });
+test('homelab c2 WireGuard gets names in other scripts as DNS servers read them', async () => {
+  const wanted = domainToASCII('bücher.example'), peer = async (values) => (await run('wireguard-generator', values)).text;
+  const text = await peer({ endpoint: 'vpn.bücher.example:51820', dns: '1.1.1.1, bücher.example fd00::1' });
+  assert.deepEqual([all(text, 'Endpoint')[0], all(text, 'DNS')[0]], [`vpn.${wanted}:51820`, `1.1.1.1, ${wanted}, fd00::1`]);
+  for (const endpoint of ['vpn.example.com:443', '192.0.2.1:51820', '[2001:db8::1]:51820']) assert.equal(all(await peer({ endpoint }), 'Endpoint')[0], endpoint);
+});
 
 // --- Systemd Unit Generator ---
 const calendars = ['daily', 'Weekly', 'semi-annually', 'daily UTC', 'daily Europe/Berlin', 'Mon', 'Mon,Fri 9:00', 'Mon..Fri 09:00', '*:0/15', '0/2:00', '*-*-1/2', '*-*~3', '12-24', '2030-1-1', '30-1-1', '9:00:0.5', '@1395716396', '*-*-1..7 8:0', '*-*', '2024/2-*-*', '1..3/5:00', '*-*-01,15 *:*', '9:00 EST5EDT', 'mon  *-*-*  02:30:00 utc',
@@ -303,6 +309,80 @@ test('homelab c1 an install step is read as a shell reads it', async () => {
   assert.deepEqual(await copied('pip install -r /srv/requirements.txt', { workdir: '/srv/' }), [requirements]);
   assert.match((await run('dockerfile-generator', { copyAll: false, install: 'pip install -r https://example.com/requirements.txt' })).notes.join(' '), /finds none of your files/);
 });
+const copyLines = async (install, values) => { const list = await docker({ copyAll: false, install, ...values }); return list.slice(list.findIndex((line) => line.startsWith('WORKDIR')) + 1, list.lastIndexOf('RUN ' + install)).map((line) => line.slice(5)); };
+test('homelab c2 a package list outside of the workdir is copied unless the step makes it first', async () => {
+  const list = '/tmp/requirements.txt', copy = `requirements.txt ${list}`, install = `pip install -r ${list}`;
+  for (const [command, ...expected] of [
+    [`${install} && rm ${list}`, copy],
+    [`pip download -d /w -r ${list} && pip install --no-index -f /w -r ${list}`, copy],
+    [`${install} -r ${list}.dev`, copy, `requirements.txt.dev ${list}.dev`],
+    [`${install} && pip freeze > ${list}`, copy],
+    [`cat ${list} && ${install}`, copy],
+    [`curl -o ${list}.dev http://nas/r && ${install}`, copy],
+    [`--mount=type=cache,target=/tmp/requirements ${install}`, copy],
+    // Made before the install
+    [`curl -fsSLo ${list} http://nas/r && ${install}`],
+    [`wget -qO ${list} http://nas/r && ${install}`],
+    [`wget --output-document=${list} http://nas/r && ${install}`],
+    [`wget -P /tmp http://nas/requirements.txt && ${install}`],
+    ['cd /tmp && curl -fsSLO "http://nas/requirements.txt?raw=1" && pip install -r requirements.txt'],
+    [`echo flask > "${list}" && ${install}`],
+    [`echo flask >>${list}; ${install}`],
+    [`echo flask | tee ${list} && ${install}`],
+    [`uv export -o ${list} && ${install}`],
+    [`cp /etc/requirements.txt /tmp/ && ${install}`],
+    [`--mount=type=bind,source=requirements.txt,target=${list} ${install}`],
+    [`--mount=type=bind,dst=/tmp ${install}`],
+    ['git clone https://nas/tool.git /tmp/tool && pip install -r /tmp/tool/requirements.txt'],
+    // The same for files of the project. With >> the file can have more lines than those.
+    ['wget http://nas/requirements.txt && pip install -r requirements.txt'],
+    ['echo flask > requirements.txt && pip install -r requirements.txt'],
+    ['echo flask >> requirements.txt && pip install -r requirements.txt', 'requirements.txt ./'],
+    ['--mount=type=bind,source=package.json,target=package.json npm ci'],
+  ]) assert.deepEqual(await copyLines(command), expected, command);
+  const note = async (install) => (await run('dockerfile-generator', { copyAll: false, install })).notes[1];
+  assert.match(await note('--mount=type=bind,target=. npm ci'), /finds none of your files except those that it mounts\. /);
+  assert.match(await note('--mount=type=cache,target=/root/.cache make'), /finds none of your files\. /);
+});
+test('homelab c2 a cd in front of an install step is followed', async () => {
+  const packages = 'package*.json ./', web = 'web/package*.json web/', requirements = 'requirements.txt ./';
+  for (const [command, ...expected] of [
+    ['cd web && npm ci', web],
+    ['cd ./web/ ; npm ci', web],
+    ['cd /app/web && npm ci', web],
+    ['cd /app && npm ci', packages],
+    ['cd web && cd .. && npm ci', packages],
+    ['cd web && npm ci && cd .. && pip install -r requirements.txt', web, requirements],
+    ['cd web && npm ci && cd - && pip install -r requirements.txt', web, requirements],
+    ['(cd web && npm ci) && pip install -r requirements.txt', web, requirements],
+    ['((cd api; cd x); (cd web && npm ci)); go mod download', web, 'go.mod go.sum* ./'],
+    ['{ cd web && npm ci; }', web],
+    ['cd web || exit 1; npm ci', web],
+    ['cd api && pip install -r ../requirements.txt -r dev.txt', requirements, 'api/dev.txt api/dev.txt'],
+    ['cd packages && npm --prefix web ci', 'packages/web/package*.json packages/web/'],
+    ['cd "my web" && npm ci', '["my web/package*.json","my web/"]'],
+    ['cd /srv/web && npm ci', 'package*.json /srv/web/'],
+    ['cd /tmp && pip install -r requirements.txt', 'requirements.txt /tmp/requirements.txt'],
+    ['cd / && pip install -r app/requirements.txt', requirements],
+    ['mkdir -p /srv/web && cd /srv/web && yarn', 'package.json yarn.lock* .yarnrc.yml* /srv/web/'],
+    // Where the target is not known, only a full path is.
+    ['cd $WEB && npm ci'],
+    ['cd && npm ci'],
+    ['cd ~/web && npm ci'],
+    ['cd .. && npm ci'],
+    ['cd - && npm ci'],
+    ['cd web || cd site; npm ci'],
+    ['cd $WEB && npm ci && cd /app && pip install -r requirements.txt', requirements],
+    ['cd $WEB && pip install -r /app/requirements.txt', requirements],
+    // The files of a program that the step loads itself
+    ['git clone --depth 1 https://nas/tool.git && cd tool && npm ci'],
+    ['git clone git@nas:me/tool.git /tmp/x && cd /tmp/x && npm ci && cd /app && npm ci', packages],
+    ['curl -L https://nas/tool.tgz | tar xz && cd tool && pip install -r requirements.txt'],
+    ['cd /tmp && wget https://nas/tool.zip && unzip tool.zip && cd tool && npm ci'],
+    ['curl -L https://nas/node.tgz | tar -xz -C /usr/local && npm ci', packages],
+  ]) assert.deepEqual(await copyLines(command), expected, command);
+  assert.deepEqual(await copyLines('cd web && npm ci && cd .. && npm ci', { workdir: '/srv/site/' }), [web, packages]);
+});
 test('homelab c1 escapes in the double quotes of an array keep their meaning', async () => {
   const cmd = async (typed) => JSON.parse((await docker({ cmd: typed })).at(-1).slice(4));
   // The same array without the comma at its end is JSON.
@@ -345,6 +425,25 @@ test('u-homelab 12 dig output with +ttlunits, +nottlid and +noclass is read', as
 const resolved = spawnSync('resolvectl', ['query', '-t', 'A', 'localhost'], { encoding: 'utf8', timeout: 5000 });
 test('u-homelab 12 output of resolvectl query is read, which has no TTL', { skip: !/^localhost IN A 127\.0\.0\.1/.test(resolved.stdout ?? '') && 'resolvectl does not answer here' }, async () => {
   assert.deepEqual(await dig(resolved.stdout), ['localhost | A | — | 127.0.0.1']);
+});
+
+test('homelab c2 dig data keeps its text, and every type is known', async () => {
+  const text = '"see -- link: page"';
+  for (const [line, ttl] of [['300 IN', '300'], ['IN', '—'], ['300', '300'], ['', '—']]) assert.deepEqual(await dig(`example.com. ${line} TXT ${text}`), [`example.com. | TXT | ${ttl} | ${text}`]);
+  assert.deepEqual(await dig(`example.com IN TXT ${text} "b"  -- link: eth0`), [`example.com | TXT | — | ${text} "b"`]);
+  assert.deepEqual(await dig('example.com IN TXT "a \\" -- link: x"'), ['example.com | TXT | — | "a \\" -- link: x"']);
+  const types = 'A6 AMTRELAY APL AVC CERT DLV DOA DSYNC EID EUI48 EUI64 GPOS HIP IPSECKEY ISDN KEY KX L32 L64 LP MB MINFO NID NINFO NSAP-PTR NULL NXT PX RESINFO RKEY RT SIG SINK TA TALINK WALLET WKS X25 ZONEMD TYPE65400'.split(' ');
+  for (const line of ['', '300', 'IN']) assert.equal((await dig(types.map((type) => `example.com. ${line} ${type} 1 2`).join('\n'))).length, types.length);
+});
+const listedTypes = spawnSync('resolvectl', ['--type=help'], { encoding: 'utf8', timeout: 5000 });
+test('homelab c2 every record type that systemd knows is known', { skip: listedTypes.status !== 0 && 'resolvectl is not installed' }, async () => {
+  // These are only questions, never answers.
+  const types = listedTypes.stdout.split('\n').slice(1).filter((type) => type && !['ANY', 'AXFR', 'IXFR', 'MAILA', 'MAILB'].includes(type));
+  assert.ok(types.length > 60);
+  for (const type of types) assert.equal((await dig(`example.com. ${type} ${type === 'A' ? '1.2.3.4' : '1 2'}`)).length, 1, type);
+});
+test('homelab c2 sentences are no dig records', async () => {
+  for (const input of ['Chapter 5 A new start', 'at 5 PM today', 'Fig. 5 A new start', 'See fig. 5 A new start', 'Log IN TO continue', 'Type IN A name', 'Done. 5 NOTE this']) await assert.rejects(dig(input), /No answer records/, input);
 });
 
 // --- Network Scan Parser ---
@@ -426,4 +525,35 @@ test('u-homelab 18 an empty box is no checked file', async () => {
   assert.equal((await run('proxy-config-checker', { input: 'listen 80;' })).stats.Issues, 0);
   for (const input of [';', '"open', '}']) assert.equal((await run('proxy-config-checker', { input })).stats.Issues, 1, input);
   assert.equal((await run('systemd-hardening-checker', { input: 'PrivateTmp=yes' })).stats.Present, 1);
+});
+
+// --- Compose Analyzer, Docker Run Builder ---
+test('homelab c2 services that are taken out or empty in a Compose file', async () => {
+  const analyze = (services) => run('compose-analyzer', { input: 'services:\n' + services });
+  const web = '  web:\n    image: a:1\n    restart: always\n';
+  // What docker compose config leaves out as well
+  for (const value of ['!reset null', '!reset', '!reset {}', '!reset []', '!reset {image: "b:1"}']) {
+    const { stats, text, note, table } = await analyze(`  old: ${value}\n${web}`);
+    assert.deepEqual([stats.Services, stats.Warnings, table.rows.length], [1, 0, 1], value);
+    assert.equal(text, 'No issues found by these checks.');
+    assert.match(note, /leaves this service out: old\.$/);
+  }
+  for (const value of ['{}', '', 'null', '!override {}']) assert.match((await analyze(`  old: ${value}\n${web}`)).text, /^Warnings:\n- old has no settings\. Docker Compose refuses the file[^\n]*$/, value);
+  const { text, note, table } = await analyze(`${web}    ports: !reset ["80:80"]\n    volumes: !override [a:/b]\n`);
+  assert.deepEqual([text, note, table.rows], ['No issues found by these checks.', undefined, [['web', 'a:1', '—', 'always', '1']]]);
+});
+test('homelab c2 the message about --rm names the place of the restart policy', async () => {
+  const message = async (values) => { try { await run('docker-run-builder', values); } catch (error) { return error.message.split('. ')[1]; } };
+  assert.equal(await message({ restart: 'None', extra: '--rm --restart always' }), 'Leave --rm out of Extra arguments, or leave --restart out of them.');
+  assert.equal(await message({ restart: 'always', extra: '--rm' }), 'Leave --rm out of Extra arguments, or choose None as Restart policy.');
+  assert.equal(await message({ restart: 'always', extra: '--rm --restart on-failure:3' }), 'Leave --rm out of Extra arguments, or leave --restart out of them and choose None as Restart policy.');
+  assert.equal(await message({ restart: 'always', extra: '--rm --restart no' }), undefined);
+});
+test('homelab c2 a GPU and reserved memory stand together in the Compose file', async () => {
+  for (const extra of ['--gpus all --memory-reservation 256m', '--memory-reservation 256m --gpus all']) {
+    const { app } = parse((await run('compose-generator', { extra })).text).services;
+    assert.deepEqual(app.deploy.resources.reservations, { memory: '256m', devices: [{ driver: 'nvidia', count: 'all', capabilities: ['gpu'] }] });
+    assert.ok(!('mem_reservation' in app));
+  }
+  assert.equal(parse((await run('compose-generator', { extra: '--memory-reservation 256m' })).text).services.app.mem_reservation, '256m');
 });

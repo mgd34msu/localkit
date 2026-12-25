@@ -29,13 +29,17 @@ const sampleSshConfig = `Host dev\n  HostName 192.168.1.20\n  User ada\n  Port 2
 tools['compose-analyzer'] = tool('Inspect a Docker Compose file: services, ports, volumes and common risks.', [text('input', 'Compose YAML', sampleCompose), files('.yaml,.yml', false, 'Open Compose file')], withFileText(async ({ input }) => {
   await needDocker();
   let doc;
-  try { doc = await parseYAML(input, { merge: true }); } catch (error) { throw new Error('Compose YAML could not be parsed: ' + error.message); }
+  // Compose takes out what a file marks with !reset, whatever stands behind it.
+  const reset = Symbol('reset'), resets = [undefined, 'map', 'seq'].map(collection => ({ tag: '!reset', collection, resolve: () => reset }));
+  const withoutResets = value => Array.isArray(value) ? value.filter(item => item !== reset).map(withoutResets) : isNested(value) ? Object.fromEntries(Object.entries(value).filter(([, item]) => item !== reset).map(([key, item]) => [key, withoutResets(item)])) : value;
+  try { doc = await parseYAML(input, { merge: true, customTags: tags => [...tags, ...resets] }); } catch (error) { throw new Error('Compose YAML could not be parsed: ' + error.message); }
   const services = doc?.services;
   const isMapping = value => value && typeof value === 'object' && !Array.isArray(value);
   if (!isMapping(services) || !Object.keys(services).length) return { stats: { Services: 0 }, text: 'No services found. Paste a Compose file with a top-level "services" mapping.' };
-  const warnings = [];
-  const rows = Object.entries(services).map(([name, service]) => {
-    if (!isMapping(service)) {
+  const warnings = [], removed = Object.keys(services).filter(name => services[name] === reset);
+  const rows = Object.entries(services).filter(([name]) => !removed.includes(name)).map(([name, settings]) => {
+    const service = withoutResets(settings);
+    if (!isMapping(service) || !Object.keys(service).length) {
       warnings.push(`${name} has no settings. Docker Compose refuses the file until they stand below it, such as image: nginx:1.27.`);
       return [name, '—', '—', '—', '0'];
     }
@@ -50,7 +54,7 @@ tools['compose-analyzer'] = tool('Inspect a Docker Compose file: services, ports
     if (service?.network_mode === 'host') warnings.push(`${name} uses host networking.`);
     return [name, valueText(service?.image || '—'), ports.join(', ') || '—', valueText(restart || '—'), String([].concat(service?.volumes ?? []).length)];
   });
-  return { stats: { Services: rows.length, Warnings: warnings.length }, table: { headers: ['Service', 'Image', 'Ports', 'Restart', 'Volumes'], rows }, text: warnings.length ? 'Warnings:\n' + warnings.map(warning => '- ' + warning).join('\n') : 'No issues found by these checks.' };
+  return { stats: { Services: rows.length, Warnings: warnings.length }, table: { headers: ['Service', 'Image', 'Ports', 'Restart', 'Volumes'], rows }, text: warnings.length ? 'Warnings:\n' + warnings.map(warning => '- ' + warning).join('\n') : 'No issues found by these checks.', ...removed.length && { note: `Marked with !reset, so Docker Compose leaves ${removed.length === 1 ? 'this service' : 'these services'} out: ${removed.join(', ')}.` } };
 }));
 
 const listed = value => lines(value || '').map(line => line.trim()).filter(Boolean);
@@ -67,15 +71,16 @@ function runWords({ name, image, pull, ports, volumes, env, restart, network, ex
     if (entry[0] === '=') throw new Error(`"${entry}" in Environment has no name before the =. Write it as KEY=value.`);
     words.push('-e', entry);
   }
-  if (restart && restart !== 'None') words.push('--restart', restart);
+  const chosen = restart && restart !== 'None' ? 1 : 0;
+  if (chosen) words.push('--restart', restart);
   if (/^-|\s/.test(network?.trim() ?? '')) throw new Error(`"${network.trim()}" in Network is not the name of a network. Use one name, such as proxy or host.`);
   if (network?.trim()) words.push('--network', network.trim());
   const added = shellSplit(extra || '', { variables: true }), { image: stray, missing } = dockerOptions(added);
   if (missing) throw new Error(`${missing} in Extra arguments needs a value after it.`);
   if (stray) throw new Error(`"${typed(stray)}" in Extra arguments is not an option of docker run. Enter options such as --memory 512m.`);
   // The last of several options counts, also for docker.
-  const { options } = dockerOptions([...words, ...added]), policy = options.findLast(option => option.name === 'restart')?.value ?? '';
-  if (options.findLast(option => option.name === 'rm')?.value && /^(?:always|unless-stopped|on-failure)/.test(policy)) throw new Error(`docker run does not accept --rm together with the restart policy ${policy}, because --rm removes the container as soon as it stops. Leave --rm out of Extra arguments, or choose None as Restart policy.`);
+  const { options } = dockerOptions([...words, ...added]), restarts = options.filter(option => option.name === 'restart'), policy = restarts.at(-1)?.value ?? '';
+  if (options.findLast(option => option.name === 'rm')?.value && /^(?:always|unless-stopped|on-failure)/.test(policy)) throw new Error(`docker run does not accept --rm together with the restart policy ${policy}, because --rm removes the container as soon as it stops. Leave --rm out of Extra arguments, or ${[restarts.length > chosen && 'leave --restart out of them', chosen && 'choose None as Restart policy'].filter(Boolean).join(' and ')}.`);
   return [...words, ...added, image?.trim() ? readImage(image) : 'alpine:latest'];
 }
 // docker takes such names, but shells and most programs cannot read them.
@@ -143,7 +148,7 @@ tools['dockerfile-generator'] = tool('Generate a Dockerfile from common choices.
   if (install?.trim() && !copyAll) {
     const needed = installFiles(install, workdir);
     out.push(...needed.map(names => 'COPY ' + names), 'RUN ' + install.trim());
-    notes.push(needed.length ? 'Only the files with the list of packages are copied before the install step, so Docker repeats it only when they change. If it needs other files, switch on COPY . . before install.' : 'The install step runs before COPY . ., so it finds none of your files. If it needs some, switch on COPY . . before install.');
+    notes.push(needed.length ? 'Only the files with the list of packages are copied before the install step, so Docker repeats it only when they change. If it needs other files, switch on COPY . . before install.' : 'The install step runs before COPY . ., so it finds none of your files' + (/--mount=(?!\S*\btype=(?:cache|tmpfs|secret|ssh)\b)/.test(install) ? ' except those that it mounts' : '') + '. If it needs some, switch on COPY . . before install.');
     out.push('COPY . .');
   } else {
     out.push('COPY . .');
@@ -554,16 +559,25 @@ tools['dns-zone-builder'] = tool('Build DNS zone lines, including reverse PTR re
 // A record as dig prints it: name, TTL, class, type and data. +ttlunits writes the TTL as 1h30m, and +nottlid and +noclass
 // leave a column out. resolvectl has no TTL either.
 const digRecord = /^([^;\s]\S*)(?:\s+(\d+|(?:\d+[wdhms])+))?(?:\s+(IN|CH|HS|CLASS\d+))?\s+(?!(?:IN|CH|HS)\s)([A-Z][A-Z0-9-]*)\s+(.*)$/;
-// Without both columns only these types make a line a record, because a sentence can look the same.
-const recordTypes = /^(?:A|AAAA|AFSDB|CAA|CDNSKEY|CDS|CNAME|CSYNC|DHCID|DNAME|DNSKEY|DS|HINFO|HTTPS|LOC|MX|NAPTR|NS|NSEC|NSEC3|NSEC3PARAM|OPENPGPKEY|PTR|RP|RRSIG|SMIMEA|SOA|SPF|SRV|SSHFP|SVCB|TLSA|TXT|URI|TYPE\d+)$/;
+// Where a column is missing, only these types make a line a record, because a sentence can look the same. They are all that dig
+// and resolvectl know. Any other is printed as TYPE and its number.
+const recordTypes = /^(?:A|A6|AAAA|AFSDB|AMTRELAY|APL|ATMA|AVC|BRID|CAA|CDNSKEY|CDS|CERT|CLA|CNAME|CSYNC|DHCID|DLV|DNAME|DNSKEY|DOA|DS|DSYNC|EID|EUI48|EUI64|GID|GPOS|HHIT|HINFO|HIP|HTTPS|IPN|IPSECKEY|ISDN|KEY|KX|L32|L64|LOC|LP|MB|MD|MF|MG|MINFO|MR|MX|NAPTR|NID|NIMLOC|NINFO|NS|NSAP|NSAP-PTR|NSEC|NSEC3|NSEC3PARAM|NULL|NXNAME|NXT|OPENPGPKEY|OPT|PTR|PX|RESINFO|RKEY|RP|RRSIG|RT|SIG|SINK|SMIMEA|SOA|SPF|SRV|SSHFP|SVCB|TA|TALINK|TKEY|TLSA|TSIG|TXT|UID|UINFO|UNSPEC|URI|WALLET|WKS|X25|ZONEMD|TYPE\d+)$/;
 // Records as dig prints them. With +multiline a record goes on in ( ) over several lines, with comments.
 function digRows(input) {
   const rows = [], all = lines(input);
   for (let i = 0; i < all.length; i++) {
-    const match = all[i].replace(/\s-- link: \S+\s*$/, '').trim().match(digRecord);
+    const match = all[i].trim().match(digRecord);
     if (!match) continue;
     let [, name, ttl = '—', recordClass, type, data] = match;
-    if (ttl === '—' && (recordClass ? /^\d+[wdhms]?$/.test(name) : !name.endsWith('.') || !recordTypes.test(type))) continue;
+    // resolvectl leaves out the TTL and the dot behind the name. It writes the network link behind the data.
+    if (ttl === '—') {
+      const link = /\s-- link: \S+$/.exec(data);
+      if (link && !data.slice(0, link.index).replace(/"(?:[^"\\]|\\.)*"/g, '').includes('"')) data = data.slice(0, link.index).trimEnd();
+    }
+    if (ttl === '—' || !recordClass) {
+      if (!recordTypes.test(type) || (recordClass ? /^\d+[wdhms]?$/.test(name) : !name.endsWith('.'))) continue;
+      if (type === 'A' && recordClass !== 'CH' && !/^\d+(?:\.\d+){3}(?!\S)/.test(data)) continue;
+    }
     const bare = text => text.replace(/"(?:[^"\\]|\\.)*"|;.*|([()])/g, (part, bracket) => bracket ? ' ' : part[0] === ';' ? '' : part);
     let depth = 0;
     const count = text => { for (const [part] of text.matchAll(/"(?:[^"\\]|\\.)*"|;.*|[()]/g)) depth += part === '(' ? 1 : part === ')' ? -1 : 0; };
@@ -1190,7 +1204,7 @@ tools['wireguard-generator'] = tool('Generate a WireGuard server and peer config
   const allowed = addressList(peerAllowed, 'Peer AllowedIPs') || '0.0.0.0/0, ::/0';
   const { routed, own, notes } = tunnelAddresses(address, allowed, addressList(serverAddress ?? '', 'Server address'));
   // DNS takes server addresses and search domains.
-  const servers = dns.split(/[\s,]+/).filter(Boolean).map(entry => entry.includes(':') ? readIPv6(entry).text : readHostName(entry)).join(', ');
+  const servers = dns.split(/[\s,]+/).filter(Boolean).map(entry => entry.includes(':') ? readIPv6(entry).text : asciiHost(readHostName(entry))).join(', ');
   // wg-quick names the interface after the file and takes up to 15 of these characters.
   const name = peerName.trim().replace(/\s+/g, ' '), short = name.normalize('NFKD').replace(/\p{M}+/gu, '').replace(/[^\w=+.-]+/g, '-').replace(/^[-.]+/, '').slice(0, 15).replace(/[-.]+$/, '') || 'peer';
   const file = short.toLowerCase() === 'wg0' ? 'wg0-peer' : short;
@@ -1199,7 +1213,7 @@ tools['wireguard-generator'] = tool('Generate a WireGuard server and peer config
   const serverPrivate = crypto.getRandomValues(new Uint8Array(32));
   const peerPrivate = crypto.getRandomValues(new Uint8Array(32));
   const serverConfig = `[Interface]\nPrivateKey = ${toBase64(serverPrivate)}\nAddress = ${own}\nListenPort = ${port}\n\n# ${name || 'peer'}\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(peerPrivate))}\nAllowedIPs = ${routed}\n`;
-  const peerConfig = `[Interface]\nPrivateKey = ${toBase64(peerPrivate)}\nAddress = ${address}${servers ? `\nDNS = ${servers}` : ''}\n\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(serverPrivate))}\nEndpoint = ${formatHostPort(host, port)}\nAllowedIPs = ${allowed}\nPersistentKeepalive = 25\n`;
+  const peerConfig = `[Interface]\nPrivateKey = ${toBase64(peerPrivate)}\nAddress = ${address}${servers ? `\nDNS = ${servers}` : ''}\n\n[Peer]\nPublicKey = ${toBase64(x25519.scalarMultBase(serverPrivate))}\nEndpoint = ${formatHostPort(asciiHost(host), port)}\nAllowedIPs = ${allowed}\nPersistentKeepalive = 25\n`;
   // The text is the peer's config alone, so that copying it and its QR code set up the peer and leave the server's key out.
   const shown = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   return { stats: { Peers: 1 }, notes: ['The result text and its QR code hold the config of the peer. The server needs wg0.conf.', ...notes], html: `<h3>wg0.conf (server)</h3><pre>${shown(serverConfig)}</pre><h3>${shown(file)}.conf (peer)</h3>`, text: peerConfig, files: [download('wg0.conf', serverConfig, 'text/plain'), download(file + '.conf', peerConfig, 'text/plain')] };

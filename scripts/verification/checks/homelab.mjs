@@ -90,6 +90,28 @@ export const checks = [
     for (const zone of ['US/Eastern', 'Asia/Kolkata', 'Etc/GMT+5']) assert.match(file(await run({ timer: true, onCalendar: `daily ${zone}` }), 'myapp.timer'), /\nOnCalendar=daily /);
     assert.match(file(await run({ timer: false, name: 'app@', workdir: '%I' }), 'app@.service'), /\nWorkingDirectory=%I\n/);
   }),
+  check('c2', 'wireguard-generator', 'writes names in other scripts as DNS servers read them', async (run) => {
+    assert.match((await run({ endpoint: 'vpn.bücher.example:51820', dns: '1.1.1.1, bücher.example' })).text, /\nDNS = 1\.1\.1\.1, xn--bcher-kva\.example\n[^]*\nEndpoint = vpn\.xn--bcher-kva\.example:51820\n/);
+  }),
+  check('c2', 'dockerfile-generator', 'copies a package list that the step deletes at its end, and follows a cd', async (run) => {
+    const text = async (install) => (await run({ copyAll: false, install })).text;
+    assert.match(await text('pip install -r /tmp/requirements.txt && rm /tmp/requirements.txt'), /\nWORKDIR \/app\nCOPY requirements\.txt \/tmp\/requirements\.txt\nRUN pip/);
+    assert.match(await text('cd frontend && npm ci'), /\nWORKDIR \/app\nCOPY frontend\/package\*\.json frontend\/\nRUN cd frontend/);
+  }),
+  check('c2', 'dig-parser', 'keeps the text of a record, knows rare types, and takes no sentence for a record', async (run) => {
+    assert.deepEqual((await run({ input: 'example.com. 300 IN TXT "see -- link: page"\nexample.com. ZONEMD 2018031900 1 1 c68090d9' })).table, [['example.com.', 'TXT', '300', '"see -- link: page"'], ['example.com.', 'ZONEMD', '—', '2018031900 1 1 c68090d9']]);
+    assert.match((await run({ input: 'Chapter 5 A new start' })).error ?? '', /No answer records were found/);
+  }),
+  check('c2', 'compose-analyzer', 'says that !reset takes a service out, and that an empty one is refused', async (run) => {
+    const { stats, text, content } = await run({ input: 'services:\n  old: !reset null\n  web: {}\n' });
+    assert.deepEqual([stats.Services, stats.Warnings], ['1', '1']);
+    assert.match(text, /^Warnings:\n- web has no settings\. Docker Compose refuses the file[^\n]*$/);
+    assert.match(content, /leaves this service out: old\./);
+  }),
+  check('c2', 'docker-run-builder', 'names --restart in Extra arguments, and reserves memory beside a GPU', async (run) => {
+    assert.match((await run({ restart: 'None', extra: '--rm --restart always' })).error ?? '', /or leave --restart out of them\.$/);
+    assert.match(file(await run({ extra: '--gpus all --memory-reservation 256m' }), 'compose.yaml'), /\n {8}reservations:\n {10}memory: 256m\n {10}devices:\n/);
+  }),
   check('11', 'ansible-inventory-builder', 'writes a group name without spaces', async (run) => {
     const { text, content } = await run({ input: 'web servers: web1,web2' });
     assert.equal(text, '[web_servers]\nweb1\nweb2\n');

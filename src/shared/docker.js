@@ -333,6 +333,11 @@ export function composeFile({ options, image, command = [] }, { service: service
     } else if (name === 'gpus' && gpuDevice(value)) service.deploy = { resources: { reservations: { devices: [gpuDevice(value)] } } };
     else if (!['detach', 'quiet', 'sig-proxy', 'disable-content-trust'].includes(name)) left.push(words);
   }
+  // Compose refuses two different reservations of memory, and the one for the GPU has no memory of its own.
+  if (service.deploy && service.mem_reservation !== undefined) {
+    service.deploy.resources.reservations = { memory: service.mem_reservation, ...service.deploy.resources.reservations };
+    delete service.mem_reservation;
+  }
   if (Object.keys(address).length) {
     const target = Object.keys(service.networks || {})[0];
     if (target) inside('networks', target, { ...service.networks[target], ...address });
@@ -411,13 +416,16 @@ export function dockerCommand(typedText) {
   const command = JSON.stringify(list.map(String));
   return { command, note: command.replace(/\s/g, '') === source.replace(/\s/g, '') ? '' : 'CMD was written as JSON with double quotes, because Docker runs any other array as a shell command.' };
 }
-// The words of each command in a script. A quote without its partner ends the reading.
+// Each command of a script as { words, redirects, lead }, where `lead` holds the operators and brackets in front of it. A quote
+// without its partner ends the reading.
 function* scriptCommands(script) {
-  let rest = script;
-  while ((rest = rest.replace(/^[\s;&|()]+/, ''))) {
+  for (let rest = script; ;) {
+    const [lead] = /^[\s;&|()]*/.exec(rest);
+    rest = rest.slice(lead.length);
     let read;
-    try { read = readCommand(rest, { variables: true, groups: true }); } catch { return; }
-    yield read.words;
+    try { read = rest && readCommand(rest, { variables: true, groups: true }); } catch { return; }
+    if (!read) return;
+    yield { ...read, lead };
     if (read.rest.length >= rest.length) return;
     rest = read.rest;
   }
@@ -448,33 +456,90 @@ function installStep(args, known) {
   }
   return known.test('') ? { step: '', rest: args } : null;
 }
-// A path as seen from the project folder, which becomes `workdir`. It stays absolute outside of that folder. null stands for
-// a web address, a path above the project, and a name that only the shell knows.
-function projectPath(path, workdir) {
-  if (!path || path === '-' || /^[a-z][\w+.-]*:|[\uFDD0$*?]/i.test(path)) return null;
-  const clean = text => text.split('/').filter(part => part && part !== '.').join('/');
-  const full = clean(path), root = clean(workdir);
-  if (full.split('/').includes('..')) return null;
-  if (path[0] !== '/') return full;
-  return root && (full + '/').startsWith(root + '/') ? full.slice(root.length + 1) : '/' + full;
+// A path as seen from the project folder, which becomes `workdir`. `from` is the folder that the command stands in, seen the same
+// way. The path stays absolute outside of the project. null stands for a web address, a relative path that leaves the project,
+// and a name that only the shell knows.
+function projectPath(path, workdir, from = '') {
+  if (!path || path === '-' || /^[a-z][\w+.-]*:|[\uFDD0$*?]/i.test(path) || from === null && path[0] !== '/') return null;
+  const root = workdir.split('/').filter(part => part && part !== '.').join('/'), relative = path[0] !== '/' && from[0] !== '/', parts = [];
+  for (const part of `${path[0] === '/' ? '' : relative ? `${root}/${from}` : from}/${path}`.split('/')) {
+    if (part !== '..') { if (part && part !== '.') parts.push(part); }
+    else if (parts.pop() === undefined) return null;
+  }
+  const full = parts.join('/');
+  if (root ? (full + '/').startsWith(root + '/') : relative) return root ? full.slice(root.length + 1) : full;
+  return relative ? null : '/' + full;
+}
+const inFolder = (folder, name) => folder ? folder.replace(/\/$/, '') + '/' + name : name;
+const isBelow = (path, folder) => folder ? path.startsWith(inFolder(folder, '')) : path !== '' && path[0] !== '/';
+function optionValue(args, names) {
+  const at = args.findIndex(word => names.test(split(word, '=')[0]));
+  return at < 0 ? undefined : split(args[at], '=')[1] ?? args[at + 1];
+}
+// Adds to `made` what a command makes: `files`, `folders` that it fills completely, and folders in which it unpacks an `archive`.
+// `place` turns a typed name into a path for projectPath().
+function noteMade(made, { program, args, redirects }, place) {
+  const file = name => made.files.add(place(name)), last = name => typed(name).replace(/[?#].*$/, '').split('/').at(-1);
+  for (const redirect of redirects) {
+    const [, mark, target] = /^\d*(&?>>|&>|>\||>)\s*([^&\s][^]*)$/.exec(redirect) ?? [], [name] = target ? readCommand(target, { variables: true }).words : [];
+    // With >> a file of the project becomes longer.
+    if (name && (!mark.endsWith('>>') || place(name)?.[0] === '/')) file(name);
+  }
+  const into = optionValue(args, /^(?:-P|--directory-prefix|--output-dir)$/), output = name => file(into && name[0] !== '/' ? inFolder(into, name) : name);
+  for (const [index, word] of args.entries()) {
+    const [, inline] = /^(?:--output(?:-document|-file)?=|-[A-Za-z#]*?[oO](?=[./]))(.+)$/.exec(word) ?? [];
+    if (inline) output(inline);
+    else if (/^(?:-[A-Za-z#]*[oO]|--output(?:-document|-file)?)$/.test(word) && args[index + 1]) output(args[index + 1]);
+  }
+  // Without a name for the file it has that of the address.
+  if (program === 'wget' || program === 'curl' && args.some(word => /^(?:-[A-Za-z#]*O[A-Za-z#]*|--remote-name(?:-all)?)$/.test(word))) for (const word of args) if (word[0] !== '-' && word.includes('/')) output(last(word));
+  const names = args.filter(word => word[0] !== '-');
+  if (program === 'tee') names.forEach(file);
+  if (/^(?:cp|mv|ln|install)$/.test(program) && names.length > 1) {
+    const target = optionValue(args, /^(?:-t|--target-directory)$/) ?? names.at(-1);
+    for (const name of [target, ...names.map(source => inFolder(target, last(source)))]) file(name);
+  }
+  const folder = (list, name) => { const path = place(name); if (path !== null) list.push(path); };
+  if (program === 'git' && args.includes('clone')) {
+    const rest = args.slice(args.indexOf('clone') + 1), at = rest.findIndex(word => /^\uFDD0|:\/\/|^[\w.-]+@[^/:]+:|\.git\/?$/.test(word));
+    if (at >= 0) folder(made.folders, rest[at + 1] && rest[at + 1][0] !== '-' ? rest[at + 1] : rest[at].replace(/\/+$/, '').replace(/\/?\.git$/, '').split(/[/:]/).at(-1));
+  }
+  if (/^(?:bsd|g)?tar$/.test(program) && args.some((word, index) => word === '--extract' || (index ? /^-[A-Za-z]*x/ : /^-?[A-Za-z]*x[A-Za-z]*$/).test(word))) folder(made.archives, optionValue(args, /^(?:-C|--directory)$/) ?? '.');
+  if (program === 'unzip') folder(made.archives, optionValue(args, /^-d$/) ?? '.');
 }
 /** The files that an install command reads before the project is copied, as the words of COPY lines. */
 export function installFiles(command, workdir = '') {
-  const found = [], add = names => { if (!found.includes(names)) found.push(names); };
-  const file = path => {
-    if (!path) return;
-    // /tmp/list.txt comes from the project too, unless the command itself mounts, loads or writes it.
-    const outside = path[0] === '/', source = outside ? path.split('/').at(-1) : path, target = path.includes('/') ? path : './';
-    if (outside && command.split(path).length > 2) return;
-    add(/[\s"'\\]/.test(path) ? JSON.stringify([source, target]) : `${source} ${target}`);
+  const found = [], made = { files: new Set(), folders: [], archives: [] };
+  const isMade = path => made.files.has(path) || made.folders.some(folder => path === folder || isBelow(path, folder));
+  const copy = (...words) => {
+    const line = words.some(word => /[\s"'\\]/.test(word)) ? JSON.stringify(words) : words.join(' ');
+    if (!found.includes(line)) found.push(line);
   };
   // RUN has options of its own, and it takes a JSON array in place of a script.
-  const script = command.trim().replace(/^(?:--(?:mount|network|security)=\S+\s+)+/, '');
+  const [options] = /^(?:--(?:mount|network|security)=\S+\s+)*/.exec(command.trim()), script = command.trim().slice(options.length);
+  for (const [, mount] of options.matchAll(/--mount=(\S+)/g)) {
+    const { target, dst = target, destination = dst } = Object.fromEntries(commas(mount).map(part => split(part, '='))), path = projectPath(destination, workdir);
+    if (path !== null) made.folders.push(path);
+  }
   let list;
-  try { list = [JSON.parse(script).map(String)]; } catch { list = scriptCommands(script); }
-  for (const words of list) {
-    const start = words.findIndex(word => !/^(?:\w+=|(?:env|exec|time|sudo)$)/.test(word));
+  try { list = [{ words: JSON.parse(script).map(String), redirects: [], lead: '' }]; } catch { list = scriptCommands(script); }
+  // The folder that the commands stand in, and the one before it for "cd -". A cd in brackets ends with them.
+  let here = '', before = null;
+  const outer = [];
+  for (const { words, redirects, lead } of list) {
+    for (const [bracket] of lead.matchAll(/[()]/g)) if (bracket === '(') outer.push([here, before]); else if (outer.length) [here, before] = outer.pop();
+    const start = words.findIndex(word => !/^(?:\w+=|(?:env|exec|time|sudo|if|then|else|do|!|\{)$)/.test(word));
     let program = typed(words[start] ?? '').split('/').at(-1), args = words.slice(start + 1);
+    if (program === 'cd') {
+      const target = args.find(word => !/^-./.test(word));
+      let next = target === '-' ? before : projectPath(target, workdir, here);
+      // Not certain: a cd that runs only when something else fails. And the files of an unpacked folder are not those of the project.
+      if (lead.includes('||') && next !== here || next && made.archives.some(folder => isBelow(next, folder) || next === folder && next[0] === '/')) next = null;
+      [here, before] = [next, here];
+      continue;
+    }
+    noteMade(made, { program, args, redirects }, name => projectPath(name, workdir, here));
+    if (here?.[0] === '/' && made.archives.includes(here)) here = null;
     if (/^python[\d.]*$/.test(program)) {
       const at = args.findIndex(word => /^-[A-Za-z]*m$/.test(word));
       if (at < 0) continue;
@@ -484,27 +549,29 @@ export function installFiles(command, workdir = '') {
     // Installed for the whole image, not for the project.
     if (!Object.hasOwn(installers, program) || args.some(word => /^(?:-g|--global|--location=global)$/.test(word))) continue;
     const [known, names, folderOption] = installers[program];
-    let folder = '', at = folderOption ? args.findIndex(word => folderOption.test(word.split('=')[0])) : -1;
+    let folder = here, at = folderOption ? args.findIndex(word => folderOption.test(word.split('=')[0])) : -1;
     if (at >= 0) {
       const [option, inline] = split(args[at], '=');
       const value = inline ?? args[at + 1];
       args = args.toSpliced(at, inline === undefined ? 2 : 1);
       // uv finds the files of its pip commands from the folder of --directory, not from that of --project.
-      if (option !== '--project' || installStep(args, known)?.step !== 'pip') folder = projectPath(value, workdir);
+      if (option !== '--project' || installStep(args, known)?.step !== 'pip') folder = projectPath(value, workdir, here);
     }
     let read = installStep(args, known);
-    if (!read || folder === null) continue;
+    if (!read) continue;
     if (read.step === 'pip') { program = 'pip'; read = installStep(read.rest, installers.pip[0]); }
     if (program !== 'pip') {
-      const source = folder[0] === '/' ? '' : folder && folder + '/';
-      add(`${names.replace(/\S+/g, name => source + name)} ${folder ? folder + '/' : './'}`);
+      const all = names.split(' ');
+      if (folder !== null && !isMade(inFolder(folder, all[0].replace('*', '')))) copy(...all.map(name => folder[0] === '/' ? name : inFolder(folder, name)), folder ? inFolder(folder, '') : './');
       continue;
     }
     if (!read) continue;
     for (const [index, word] of args.entries()) {
       const [, inline] = /^(?:-[UIqv]*[rc]|--(?:requirements?|(?:build-)?constraints?|overrides?)(?:=|$))(.*)$/.exec(word) ?? [];
       const name = inline || (inline === '' ? args[index + 1] : read.step === 'sync' && /^[^-].*\.(?:txt|in|toml)$/.test(word) ? word : '');
-      if (name) file(projectPath(folder && name[0] !== '/' && projectPath(name, '') !== null ? `${folder}/${name}` : name, workdir));
+      const path = name ? projectPath(name, workdir, folder) : null;
+      // /tmp/list.txt comes from the project too, unless the command itself mounts, loads or writes it.
+      if (path && !isMade(path)) copy(path[0] === '/' ? path.split('/').at(-1) : path, path.includes('/') ? path : './');
     }
   }
   return found;
