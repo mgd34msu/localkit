@@ -106,7 +106,9 @@ export function saveText(key, text, quiet = false, profile = profileName) {
 export const pageId = Math.random();
 // In sessionStorage: what the Vault keeps for the next unlocking in this tab. It belongs to the values from before.
 export const VAULT_LEFT = 'localkit-vault-left';
-const dropLeft = () => { try { sessionStorage.removeItem(VAULT_LEFT); } catch { /* storage is blocked */ } };
+// What a widget could not store when the user left it, by key. The page keeps it until the tool is opened again.
+export const unstored = new Map();
+const dropLeft = () => { unstored.clear(); try { sessionStorage.removeItem(VAULT_LEFT); } catch { /* storage is blocked */ } };
 export function announceChange() { dropLeft(); forgetAll(); try { channel?.postMessage({ key: '*', page: pageId }); } catch { /* no channel */ } }
 // Removes the settings and texts of one profile, or of all profiles with clearPreferences(null).
 export function clearPreferences(name = profileName) {

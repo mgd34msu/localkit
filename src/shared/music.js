@@ -50,8 +50,10 @@ export function guitarChord(root, quality) {
 
 // ---- Tempo ----
 
+const TURN = 1 << 17; // numbers after which the page may get a turn
+
 // A copy without everything above a frequency (second-order Butterworth filter).
-function lowpass(samples, rate, frequency) {
+function* lowpass(samples, rate, frequency) {
   const angle = 2 * Math.PI * frequency / rate, slope = Math.sin(angle) / Math.SQRT2, turn = Math.cos(angle);
   const gain = (1 - turn) / 2 / (1 + slope), back1 = -2 * turn / (1 + slope), back2 = (1 - slope) / (1 + slope);
   const out = new Float32Array(samples.length);
@@ -59,33 +61,41 @@ function lowpass(samples, rate, frequency) {
   for (let i = 0; i < samples.length; i++) {
     const value = gain * (samples[i] + 2 * in1 + in2) - back1 * out1 - back2 * out2;
     in2 = in1; in1 = samples[i]; out2 = out1; out1 = value; out[i] = value;
+    if (i % TURN === 0) yield;
   }
   return out;
 }
-// Beats per minute, between 40 and 200, of single-channel samples. null when there is no beat to measure.
+// Beats per minute, between 40 and 200, of single-channel samples. null when there is no beat to measure. tempoSteps() is
+// the same for inTurns() of turns.js, for long tracks.
 export function estimateTempo(samples, rate) {
+  const steps = tempoSteps(samples, rate);
+  for (;;) { const { done, value } = steps.next(); if (done) return value; }
+}
+export function* tempoSteps(samples, rate) {
   const hop = Math.round(rate / 200), size = hop * 8;
   const envelopeRate = rate / hop;
   // Loudness every 5 ms, measured over 40 ms that fade in and out so that held notes give a steady value.
   const fade = Float64Array.from({ length: size }, (_, i) => (1 - Math.cos(2 * Math.PI * (i + 0.5) / size)) / size);
-  const loudness = band => {
+  const loudness = function* (band) {
     const envelope = new Float64Array(Math.max(0, Math.floor((band.length - size) / hop) + 1));
     for (let step = 0; step < envelope.length; step++) {
       let sum = 0;
       for (let i = 0, from = step * hop; i < size; i++) sum += band[from + i] * band[from + i] * fade[i];
       envelope[step] = Math.sqrt(sum);
+      if (step % 256 === 0) yield;
     }
     return envelope;
   };
-  const peak = extent(loudness(samples))[1];
+  const peak = extent(yield* loudness(samples))[1];
   if (!(peak > 1e-6)) return null;
   // Rises in loudness, added up over four frequency bands so that a held bass note does not hide the drums.
   // Counted in proportion, so that a soft drum weighs almost as much as a loud one.
   const rises = new Float64Array(Math.floor((samples.length - size) / hop) + 1);
   let below = new Float32Array(samples.length);
   for (const limit of [150, 600, 2400, Infinity]) {
-    const upTo = limit < rate / 2 ? lowpass(samples, rate, limit) : samples;
-    const envelope = loudness(upTo.map((value, i) => value - below[i]));
+    const upTo = limit < rate / 2 ? yield* lowpass(samples, rate, limit) : samples, band = new Float32Array(samples.length);
+    for (let i = 0; i < band.length; i++) { band[i] = upTo[i] - below[i]; if (i % TURN === 0) yield; }
+    const envelope = yield* loudness(band);
     below = upTo;
     for (let i = 1; i < envelope.length; i++) rises[i] += Math.max(0, Math.log1p(10 * envelope[i] / peak) - Math.log1p(10 * envelope[i - 1] / peak));
   }
@@ -116,6 +126,7 @@ export function estimateTempo(samples, rate) {
   const shortest = Math.floor(60 * envelopeRate / 200), longest = Math.min(Math.ceil(60 * envelopeRate / 40), Math.floor(onsets.length * 0.6));
   let best = null;
   for (let lag = shortest; lag <= longest; lag++) {
+    yield;
     if (score(lag) <= 0 || score(lag) < score(lag - 1) || score(lag) <= score(lag + 1)) continue;
     // Bars and pairs of beats repeat as well as single beats do, so prefer the speeds that people tap along to.
     const peak = peakNear(lag, 0);
@@ -147,6 +158,57 @@ const PROFILES = {
   major: [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88],
   minor: [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17],
 };
+// The size of each frequency in a block of samples, whose length is a power of 2.
+function spectrum(input) {
+  const n = input.length;
+  const re = Float64Array.from(input);
+  const im = new Float64Array(n);
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= n; len *= 2) {
+    const angle = -2 * Math.PI / len;
+    const wRe = Math.cos(angle), wIm = Math.sin(angle);
+    for (let i = 0; i < n; i += len) {
+      let curRe = 1, curIm = 0;
+      for (let j = 0; j < len / 2; j++) {
+        const a = i + j, b = i + j + len / 2;
+        const tRe = re[b] * curRe - im[b] * curIm;
+        const tIm = re[b] * curIm + im[b] * curRe;
+        re[b] = re[a] - tRe; im[b] = im[a] - tIm;
+        re[a] += tRe; im[a] += tIm;
+        const nextRe = curRe * wRe - curIm * wIm;
+        curIm = curRe * wIm + curIm * wRe;
+        curRe = nextRe;
+      }
+    }
+  }
+  return re.subarray(0, n / 2).map((value, i) => Math.sqrt(value * value + im[i] * im[i]));
+}
+// How loud the 12 notes from C to B are between 50 and 4000 Hz (`chroma`), and how loud everything is together (`all`).
+// Works in steps for inTurns() of turns.js.
+export function* toneSteps(samples, rate) {
+  const chroma = new Array(12).fill(0), frameSize = 16384;
+  let all = 0;
+  for (let start = 0; start < samples.length; start += frameSize) {
+    // The last block is usually shorter: it fades in and out over its own length, and zeros fill the rest.
+    const frame = new Float32Array(frameSize), length = Math.min(frameSize, samples.length - start);
+    for (let i = 0; i < length; i++) frame[i] = samples[start + i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / length));
+    const magnitudes = spectrum(frame);
+    for (let bin = 1; bin < frameSize / 2; bin++) {
+      const frequency = bin * rate / frameSize;
+      all += magnitudes[bin];
+      if (frequency < 50 || frequency > 4000) continue;
+      const midi = Math.round(69 + 12 * Math.log2(frequency / 440));
+      chroma[((midi % 12) + 12) % 12] += magnitudes[bin];
+    }
+    yield;
+  }
+  return { chroma, all };
+}
 // The usual name of each key, the one with fewer sharps or flats.
 const KEY_NAMES = {
   major: ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'],

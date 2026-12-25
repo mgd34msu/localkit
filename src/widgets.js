@@ -4,14 +4,14 @@ import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf,
 import { gifColors, hasClearPixels, isGif, LONGEST_DELAY, MOST_REPEATS, readGif, SHORTEST_DELAY, shownDelay } from './shared/gif.js';
 import { breather } from './shared/pdf-text.js';
 import { download, localDate, localDateTime } from './tools/schema.js';
-import { changeStored, currentProfile, isStored, load, save, saveProblem, encryptText, decryptText, watchStored } from './storage.js';
+import { changeStored, currentProfile, isStored, load, save, saveProblem, encryptText, decryptText, unstored, watchStored } from './storage.js';
 import { canvasFile, makeAutosaver, prepareAutosave, saveSoon, stopAutosave } from './autosave.js';
 import { icon } from './icons.js';
 import { characters, countCharacters, countWords, fileName } from './shared/words.js';
 import { cannotLoad, loadProblem, showLoadProblem } from './shared/loading.js';
 import { mergeText } from './shared/merge-text.js';
 import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
-import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, estimateTempo, guitarChord, pitchOf } from './shared/music.js';
+import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, waveform } from './shared/sound.js';
 import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, layerOpen, onFiles, NEEDS_SECURE, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
@@ -19,6 +19,7 @@ import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shar
 import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
 import { tiltOf, voiceFor } from './shared/device.js';
 import { decodeText } from './shared/decode.js';
+import { inTurns } from './shared/turns.js';
 
 // Turn stacked editor groups in Studio side rails into dock panels with chrome
 // headers and collapse toggles (Pixlr/Photoshop/Acrobat/Premiere/Audacity/
@@ -157,29 +158,77 @@ function withoutEntry(list, entry, index) {
   return at < 0 ? undefined : list.toSpliced(at, 1);
 }
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+// Tells in a status line what could not be stored. That goes away with the next change that is stored; other messages stay.
+function storeTeller(status) {
+  const first = status.textContent;
+  let said = null;
+  return (stored, failure) => {
+    if (!stored) said = status.textContent = `${failure} ${saveProblem()}`;
+    else if (status.textContent === said) status.textContent = first;
+    return stored;
+  };
+}
+// For what the user types or draws. What could not be stored, for example because browser storage is full, is there again
+// when the tool is opened next, and the browser asks before the page is closed or reloaded. `left` is what is there again.
+// `waiting` returns what is not stored yet, or undefined.
+let endAskingForAll = null;
+function keepUnstored(key, waiting) {
+  const left = unstored.get(key), endAsking = askBeforeLeaving(() => waiting() !== undefined);
+  unstored.delete(key);
+  return {
+    left,
+    close() {
+      const value = waiting();
+      endAsking();
+      if (value !== undefined) leaveUnstored(key, value);
+    },
+  };
+}
+function leaveUnstored(key, value) {
+  unstored.set(key, value);
+  endAskingForAll ??= askBeforeLeaving(() => unstored.size > 0);
+}
 // Keeps a half-typed entry until it is added, like the forms of the tools do. `controls` has a field for each name.
 function keepDraft(id, controls) {
   const key = 'draft:' + id, names = Object.keys(controls);
   const values = () => Object.fromEntries(names.map(name => [name, controls[name].value]));
-  let first = values();
+  let first = values(), failed = false;
   // Asked each time, because the setting can be changed in another tab.
   const wanted = () => load('preferences', {}).drafts !== false;
-  const stored = wanted() && load(key, null) || {};
+  const unsaved = keepUnstored(key, () => { soon.flush(); return failed && typed() || undefined; });
+  const stored = unsaved.left || wanted() && load(key, null) || {};
   for (const name of names) if (typeof stored[name] === 'string') controls[name].value = stored[name];
   const typed = () => {
     const now = values(), changed = names.filter(name => now[name] !== first[name]);
     return changed.length ? Object.fromEntries(changed.map(name => [name, now[name]])) : null;
   };
-  const store = () => { if (wanted() && (typed() || load(key, null))) save(key, typed()); };
+  let last = values(); // as the user has typed it
+  const store = () => { failed = wanted() && Boolean(typed() || load(key, null)) && !save(key, typed()); };
   const soon = saveSoon(store);
-  for (const name of names) controls[name].addEventListener('input', soon.later);
+  if (unsaved.left) soon.later();
+  for (const name of names) controls[name].addEventListener('input', () => { last = values(); soon.later(); });
   // Another tab has added its own entry and emptied the draft, but this one is still there. After erasing, nothing is
   // stored under the key, and it stays that way until the user types.
   const endWatch = watchStored(key, () => { if (typed() && isStored(key) && !load(key, null)) soon.later(); });
+  // Every tab shows the draft that was stored last. When one of them adds it, the others are done with it too, unless they
+  // hold something that is not in the added entry.
+  const profile = currentProfile();
+  const tabs = (() => { try { return new BroadcastChannel('localkit-drafts'); } catch { return null; } })();
+  tabs?.addEventListener('message', ({ data }) => {
+    const mine = typed();
+    if (data?.profile !== profile || data.key !== key || !mine || !Object.entries(mine).every(([name, text]) => String(data.added?.[name]).startsWith(text))) return;
+    for (const name of names) controls[name].value = first[name];
+    last = values();
+    store();
+  });
   return {
-    // What is in the fields now has been added.
-    clear() { first = values(); store(); },
-    close() { endWatch(); soon.close(); },
+    // The entry has been added, and the fields hold what the next one begins with.
+    clear() {
+      try { tabs?.postMessage({ profile, key, added: last }); } catch { /* the channel is closed */ }
+      first = last = values();
+      store();
+    },
+    close() { endWatch(); tabs?.close(); soon.close(); unsaved.close(); },
   };
 }
 
@@ -347,7 +396,7 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
     if (pendingFiles?.length) feedWidgetWithRetry(host, pendingFiles, cleanup?.restored);
     return cleanup;
   }
-  let timer = null, start = 0, elapsed = 0, notified = false;
+  let timer = null, start = 0, elapsed = 0, notified = false, amount = 0; // `amount` is the number of minutes or beats in use
   const countdown = widget !== 'stopwatch';
   const pomodoro = widget === 'pomodoro-timer';
   const ticks = widget === 'metronome';
@@ -364,9 +413,9 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
   function stop() { clearInterval(timer); timer = null; bell.cancel(); }
   function update() {
     const delta = elapsed + (timer ? performance.now() - start : 0);
-    const remaining = countdown ? Number(input.value) * 60000 - delta : delta;
+    const remaining = countdown ? amount * 60000 - delta : delta;
     bell.check();
-    face.textContent = input && !input.value ? '—' : ticks ? input.value + ' BPM' : formatClock(remaining);
+    face.textContent = input && !timer && !input.value ? '—' : ticks ? amount + ' BPM' : formatClock(remaining);
     if (countdown && !ticks && remaining <= 0 && timer && !notified) {
       notified = true; elapsed += performance.now() - start; status.textContent = 'Time’s up.';
       // The planned tone is just beginning, so it must not be cancelled.
@@ -374,7 +423,14 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
       setTimeout(bell.check, 300);
     }
   }
-  input?.addEventListener('input', () => { stop(); elapsed = 0; notified = false; update(); });
+  function reset(text) { stop(); elapsed = 0; notified = false; amount = Number(input?.value); status.textContent = text; update(); }
+  const beat = () => { clearInterval(timer); timer = setInterval(() => bell.ring(), 60000 / amount); bell.ring(); };
+  input?.addEventListener('input', () => { if (!timer) reset(''); });
+  // While it runs, a number counts when it is complete.
+  input?.addEventListener('change', () => {
+    if (!timer || Number(input.value) === amount || !input.reportValidity()) return;
+    if (ticks) { amount = Number(input.value); update(); beat(); } else reset('The time was changed. Press Start.');
+  });
   host.querySelector('[data-start]').addEventListener('click', () => {
     if (timer) return;
     if (input && !input.checkValidity()) { input.reportValidity(); return; }
@@ -383,9 +439,9 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
     notified = false;
     bell.open();
     start = performance.now();
-    timer = setInterval(ticks ? () => bell.ring() : update, ticks ? 60000 / Number(input.value) : 100);
-    if (ticks) bell.ring();
-    else if (countdown) bell.plan([{ in: Number(input.value) * 60000 - elapsed, frequency: 880, length: .11 }], update);
+    amount = Number(input?.value);
+    if (ticks) beat(); else timer = setInterval(update, 100);
+    if (countdown && !ticks) bell.plan([{ in: amount * 60000 - elapsed, frequency: 880, length: .11 }], update);
     update();
   });
   host.querySelector('[data-pause]').addEventListener('click', () => {
@@ -393,7 +449,7 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
     stop(); update();
   });
   host.querySelector('[data-reset]').addEventListener('click', () => {
-    stop(); elapsed = 0; notified = false; status.textContent = ''; host.querySelector('ol').replaceChildren(); update();
+    host.querySelector('ol').replaceChildren(); reset('');
   });
   host.querySelector('[data-lap]')?.addEventListener('click', () => {
     const lap = document.createElement('li');
@@ -402,9 +458,9 @@ export function mountWidget(host, widget, pendingFiles, app = { keep: async () =
   });
   host.querySelector('[data-break]')?.addEventListener('click', () => {
     input.value = '5';
-    stop(); elapsed = 0; notified = false; status.textContent = 'Break ready.'; update();
+    reset('Break ready.');
   });
-  update();
+  reset('');
   return () => { stop(); bell.close(); };
 }
 
@@ -461,7 +517,11 @@ function mountRecorder(host, widget, app) {
       if (disposed) { result.getTracks().forEach(track => track.stop()); return; }
       stream = result;
       if (camera || screen) { preview.hidden = false; preview.srcObject = stream; }
-      for (const track of stream.getTracks()) track.addEventListener('ended', stop, { once: true });
+      for (const track of result.getTracks()) track.addEventListener('ended', () => {
+        if (stream !== result) return;
+        stop();
+        if (snapshot) status.textContent = 'The camera has stopped.';
+      });
       if (!snapshot) {
         const chunks = [], own = recorder = new MediaRecorder(stream);
         own.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
@@ -530,10 +590,12 @@ function mountScratchpad(host) {
   host.innerHTML = `<div class="widget-panel"><textarea rows="12" aria-label="Scratchpad" style="width:100%"></textarea><div class="widget-controls"><input data-filename value="notes" aria-label="Download file name" style="width:130px"><button class="button secondary-button" data-download>Download .md</button><button class="button secondary-button" data-clear>Clear</button><span role="status"></span></div></div>`;
   const area = host.querySelector('textarea');
   const status = host.querySelector('[role=status]');
-  let stored = load('scratchpad', ''); // the text as this tab has last read or stored it
-  area.value = stored;
+  let failed = false;
+  const unsaved = keepUnstored('scratchpad', () => { soon.flush(); return failed ? { stored, text: area.value } : undefined; });
+  let stored = unsaved.left?.stored ?? load('scratchpad', ''); // the text as this tab has last read or stored it
+  area.value = unsaved.left?.text ?? stored;
   const amount = (number, unit) => `${number} ${unit}${number === 1 ? '' : 's'}`;
-  const counts = () => { status.textContent = `${amount(countWords(area.value), 'word')} · ${amount(countCharacters(area.value), 'char')}`; };
+  const counts = () => { status.textContent = `${amount(countWords(area.value), 'word')} · ${amount(countCharacters(area.value), 'char')}${failed ? ' · Not saved. ' + saveProblem() : ''}`; };
   const show = text => {
     if (area.value === text) return;
     const { selectionStart, selectionEnd, scrollTop } = area;
@@ -544,13 +606,14 @@ function mountScratchpad(host) {
   };
   const store = () => {
     const before = stored, mine = area.value;
-    const kept = changeStored('scratchpad', '', theirs => mergeText(before, theirs, mine));
-    if (kept) { stored = load('scratchpad', ''); show(stored); }
+    failed = !changeStored('scratchpad', '', theirs => mergeText(before, theirs, mine));
+    if (!failed) { stored = load('scratchpad', ''); show(stored); }
     counts();
-    if (!kept) status.textContent += ' · Not saved. ' + saveProblem();
   };
   const soon = saveSoon(store);
-  const endWatch = watchStored('scratchpad', () => { if (!soon.waiting) { stored = load('scratchpad', ''); show(stored); } });
+  // What this tab could not store is joined with the text of the other tab.
+  const endWatch = watchStored('scratchpad', () => { if (failed) soon.later(); else if (!soon.waiting) { stored = load('scratchpad', ''); show(stored); } });
+  if (unsaved.left) store();
   counts();
   // Counting a long text takes longer than the time between two keys, so that waits until it is stored.
   area.addEventListener('input', () => { if (area.value.length < 20000) counts(); soon.later(); });
@@ -567,7 +630,7 @@ function mountScratchpad(host) {
     store();
     area.focus();
   });
-  return () => { soon.close(); endWatch(); };
+  return () => { soon.close(); endWatch(); unsaved.close(); };
 }
 function mountWhiteboard(host) {
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><label>Color <input type="color" data-color value="#d3f578"></label><label>Width <input type="range" data-width min="1" max="30" value="4"></label><button class="button secondary-button" data-undo disabled>Undo</button><button class="button secondary-button" data-clear>Clear</button><button class="button secondary-button" data-download>Download PNG</button></div><canvas width="900" height="500" aria-label="Drawing board" style="width:100%;height:auto;background:#1a1d1c;border:1px solid #333;border-radius:8px;touch-action:none"></canvas><p role="status">Draw with mouse or touch. The board is kept in this browser and stays in sync across open tabs.</p></div>`;
@@ -591,14 +654,17 @@ function mountWhiteboard(host) {
   wipe();
   history.reset();
 
-  // The stored board takes a moment to load, and another tab can have a newer one. Strokes drawn until then stay on top.
-  let stroke = null, pen = null, loaded = false, answered = false, settled = false, early = [];
-  const open = async source => {
-    if (typeof source !== 'string' || !source.startsWith('data:image/')) return null;
+  // The stored board takes a while to load, and another tab can have a newer one. Strokes drawn until then stay on top, and
+  // nothing is stored before. In a tab in the background decode() ends only when the user goes there, so this waits for the
+  // load event.
+  let stroke = null, pen = null, loaded = false, answering = false, settled = false, failed = false, early = [];
+  const open = source => new Promise(done => {
+    if (typeof source !== 'string' || !source.startsWith('data:image/')) { done(null); return; }
     const image = new Image();
+    image.onload = () => done(image);
+    image.onerror = () => done(null);
     image.src = source;
-    return image.decode().then(() => image, () => null);
-  };
+  });
   function begin(image) {
     if (!image || settled) return;
     paint(image);
@@ -607,11 +673,19 @@ function mountWhiteboard(host) {
     if (stroke) draw(stroke);
   }
   const key = 'widget:whiteboard'; // one board for all tabs, unlike the projects of the Studios
-  const restored = open(load(key, '')).then(image => { if (!answered) begin(image); loaded = true; });
-  const store = () => { if (loaded) save(key, picture()); else void restored.then(store); };
-  const soon = saveSoon(store);
+  const unsaved = keepUnstored(key, () => { soon.flush(); return failed ? picture() : undefined; });
   const settle = () => { settled = true; early = []; };
-  setTimeout(settle, 3000);
+  const restored = open(unsaved.left || load(key, '')).then(image => {
+    begin(image);
+    loaded = true;
+    // Another tab answers at once, or not at all.
+    setTimeout(() => { if (!answering) settle(); }, 3000);
+  });
+  const whenLoaded = action => { if (loaded) action(); else void restored.then(action); };
+  const kept = storeTeller(host.querySelector('[role=status]'));
+  const store = () => whenLoaded(() => { failed = !kept(save(key, picture()), 'The board was not saved.'); });
+  const soon = saveSoon(store);
+  if (unsaved.left) soon.later();
 
   const profile = currentProfile(), id = newId();
   const boardChannel = (() => { try { return new BroadcastChannel('localkit-whiteboard'); } catch { return null; } })();
@@ -625,15 +699,18 @@ function mountWhiteboard(host) {
     if (owner && owner !== profile) return;
     if (ask) { if (loaded) tell({ answer: ask, board: picture() }); return; }
     if (answer) {
-      if (answer !== id || answered) return;
+      if (answer !== id) return;
       const newest = await open(board);
-      answered = Boolean(newest);
+      if (!newest) { answering = false; return; }
       begin(newest);
+      loaded = true;
+      settle();
       return;
     }
     if (drawn) { draw(drawn); add(drawn); }
     else if (clear || image) {
       const next = clear ? null : await open(image);
+      await restored; // Undo then brings the stored board back.
       if (!clear && !next) return;
       settle();
       if (clear) wipe(); else paint(next);
@@ -643,7 +720,10 @@ function mountWhiteboard(host) {
     if (!owner) soon.later();
   }
   let messages = Promise.resolve();
-  boardChannel?.addEventListener('message', ({ data }) => { messages = messages.then(() => receive(data || {})).catch(() => {}); });
+  boardChannel?.addEventListener('message', ({ data }) => {
+    if (data?.answer === id) answering = true;
+    messages = messages.then(() => receive(data || {})).catch(() => {});
+  });
   tell({ ask: id });
 
   const point = event => {
@@ -667,31 +747,32 @@ function mountWhiteboard(host) {
     const drawn = stroke;
     stroke = null;
     add(drawn);
-    // Version 1.1.0 takes the whole picture.
-    tell({ stroke: drawn, image: picture() });
+    // Version 1.1.0 takes the whole picture, which is not there before the board is loaded.
+    tell({ stroke: drawn, ...(loaded && { image: picture() }) });
     soon.later();
   };
   const lift = event => { if (event.pointerId === pen) finish(); };
   canvas.addEventListener('pointerup', lift);
   canvas.addEventListener('pointercancel', lift);
   canvas.addEventListener('lostpointercapture', lift);
-  undoButton.addEventListener('click', () => {
+  undoButton.addEventListener('click', () => whenLoaded(() => {
     settle();
     history.undo();
     tell({ image: picture() });
     soon.later();
-  });
-  host.querySelector('[data-clear]').addEventListener('click', () => {
+  }));
+  host.querySelector('[data-clear]').addEventListener('click', () => whenLoaded(() => {
     settle();
     wipe();
     history.commit('Clear');
     tell({ clear: true });
     soon.later();
-  });
-  host.querySelector('[data-download]').addEventListener('click', async () => downloadFile(await imageBlob(canvas), 'whiteboard.png'));
+  }));
+  host.querySelector('[data-download]').addEventListener('click', () => whenLoaded(async () => downloadFile(await imageBlob(canvas), 'whiteboard.png')));
   return () => {
     finish();
     soon.close();
+    unsaved.close();
     try { boardChannel?.close(); } catch { /* ignore */ }
   };
 }
@@ -849,21 +930,41 @@ function mountSecureNotes(host) {
   }
   // A half-typed note is kept in the vault as well, marked with `draft`, and is back in the form after unlocking.
   const unsaved = () => Boolean(form) && JSON.stringify(form.typed()) !== form.stored;
+  // Returns '' or why the text could not be stored.
   async function keepTyped() {
-    if (!form || !unsaved()) return;
-    const own = form, typed = own.typed(), secret = passphrase, { id } = own;
-    const failed = await change(notes => {
+    if (!form || !unsaved()) return '';
+    const own = form, typed = own.typed(), secret = passphrase, { id } = own, filled = Boolean(typed.title.trim() || typed.body.trim());
+    const problem = await change(notes => {
       const others = notes.filter(note => note.draft !== id);
-      if (typed.title.trim() || typed.body.trim()) return [...others, { ...typed, draft: id }];
+      if (filled) return [...others, { ...typed, draft: id }];
       return others.length < notes.length ? others : undefined;
     }, secret);
-    if (!failed) { own.stored = JSON.stringify(typed); own.kept = true; }
+    if (!problem) { own.stored = JSON.stringify(typed); own.kept = true; }
+    // The page keeps the text of a tool that the user has left, encrypted like the vault.
+    else if (closed && filled && !own.ended) leaveUnstored('vault', await encryptText(JSON.stringify({ ...typed, draft: id }), secret));
+    return filled ? problem : '';
+  }
+  async function takeUnstored(secret) {
+    try { return unstored.has('vault') ? JSON.parse(await decryptText(unstored.get('vault'), secret)) : null; } catch { return null; } // of another vault
   }
   const onHidden = () => { if (document.visibilityState === 'hidden') leaving = leaving.then(keepTyped); };
   document.addEventListener('visibilitychange', onHidden);
   const endAsking = askBeforeLeaving(() => closed || unsaved());
-  function lock(message) {
-    leaving = Promise.all([leaving, keepTyped()]);
+  async function lock(message) {
+    if (form && !form.ended && unsaved()) {
+      const own = form, panel = host.firstElementChild;
+      host.innerHTML = '<div class="widget-panel"><p role="status">Locking the vault…</p></div>';
+      const storing = leaving.then(keepTyped);
+      leaving = storing;
+      const problem = await storing;
+      if (form !== own) return;
+      if (problem) {
+        host.replaceChildren(panel);
+        host.querySelector('[data-lock]').focus();
+        if (!own.ended) host.querySelector('[role=status]').textContent = `The vault is still open, because the half-typed note could not be stored. ${problem} Copy or delete your text, then lock the vault.`;
+        return;
+      }
+    }
     form = null;
     passphrase = '';
     cache = null;
@@ -893,7 +994,9 @@ function mountSecureNotes(host) {
     host.querySelector('[data-unlock]')?.addEventListener('click', event => { event.currentTarget.disabled = true; void unlock(host.querySelector('[data-pass]').value); });
     host.querySelector('[data-forget]')?.addEventListener('click', () => {
       if (!confirm('Delete the vault with all its notes? They cannot be recovered.')) return;
-      showLocked(save('vault', null) ? 'Vault erased.' : 'The vault was not erased. ' + saveProblem());
+      const erased = save('vault', null);
+      if (erased) unstored.delete('vault');
+      showLocked(erased ? 'Vault erased.' : 'The vault was not erased. ' + saveProblem());
     });
   }
   async function unlock(value) {
@@ -902,14 +1005,15 @@ function mountSecureNotes(host) {
     const sealed = vault();
     if (!sealed) { showLocked(); return; }
     try {
-      const notes = await read(sealed, value);
+      const notes = await read(sealed, value), left = await takeUnstored(value);
       if (closed || own !== view) return;
       passphrase = value;
       cache = { data: sealed.data, notes };
-      showOpen();
+      showOpen(left);
     } catch (error) { if (!closed && own === view) showLocked(error.name === 'DecryptError' ? 'Wrong passphrase.' : damaged); }
   }
-  function showOpen() {
+  // `left` is a half-typed note that could not be stored when the tool was left.
+  function showOpen(left) {
     view++;
     const focused = host.contains(document.activeElement);
     host.innerHTML = `<div class="widget-panel" data-open><div class="widget-controls"><input data-title placeholder="Note title" aria-label="Note title"><button type="button" class="button primary-button" data-add>Add note</button><button type="button" class="button secondary-button" data-lock>Lock vault</button></div><textarea data-body rows="3" placeholder="Note body" aria-label="Note body"></textarea><p role="status"></p><div data-list></div></div>`;
@@ -934,12 +1038,14 @@ function mountSecureNotes(host) {
     // The vault is gone, but the note that is being written stays readable.
     form.end = message => {
       if (!unsaved()) { form = null; lock(message); return; }
+      form.ended = true;
       cache = { data: null, notes: [] };
       list.replaceChildren();
       add.disabled = true;
       status.textContent = message + ' Copy your text before you lock the vault.';
     };
-    fill(cache.notes.find(note => note.draft));
+    fill(left || cache.notes.find(note => note.draft));
+    if (left) { form.stored = ''; unstored.delete('vault'); leaving = leaving.then(keepTyped); }
     form.show();
     add.addEventListener('click', async () => {
       if (!body.value.trim()) { status.textContent = 'Write a note first.'; return; }
@@ -965,7 +1071,7 @@ function mountSecureNotes(host) {
       const problem = await change(notes => withoutEntry(notes, note, place));
       if (form !== own) return;
       own.show();
-      if (problem) status.textContent = 'The note was not deleted. ' + problem;
+      status.textContent = problem && 'The note was not deleted. ' + problem;
     });
   }
   // Another tab, or another pane of this page, has changed the vault.
@@ -1045,7 +1151,7 @@ function mountClipboardManager(host) {
   const blobToDataUrl = blob => new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsDataURL(blob); });
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><button type="button" class="button primary-button" data-capture>Capture clipboard</button><button type="button" class="button secondary-button" data-clear>Clear history</button></div><p role="status">The newest ${limit} captures are stored, only in this browser. Images over 200 KB are skipped.</p><div data-list></div></div>`;
   const list = host.querySelector('[data-list]'), status = host.querySelector('[role=status]');
-  const say = text => { status.textContent = text; };
+  const say = text => { status.textContent = text; }, kept = storeTeller(status);
   let shown = [];
   function render() {
     shown = load(key, []);
@@ -1063,16 +1169,16 @@ function mountClipboardManager(host) {
         } else if (item.types.includes('text/plain')) added.unshift({ text: await (await item.getType('text/plain')).text() });
       }
       if (!added.length) say(skipped ? 'The image is larger than 200 KB and was skipped.' : 'The clipboard holds no text or image.');
-      else say(changeStored(key, [], entries => [...added, ...entries].slice(0, limit)) ? 'Captured.' : 'The capture was not kept. ' + saveProblem());
+      else if (kept(changeStored(key, [], entries => [...added, ...entries].slice(0, limit)), 'The capture was not kept.')) say('Captured.');
     } catch { say(whyUnavailable(navigator.clipboard?.read ? 'Clipboard read was denied. Click the page first, then capture.' : 'This browser does not let a page read the clipboard.')); }
   });
   host.querySelector('[data-clear]').addEventListener('click', () => {
     if (shown.length && !confirm('Delete all captured entries? This cannot be undone.')) return;
-    if (!changeStored(key, [], () => [])) say('The history was not cleared. ' + saveProblem());
+    kept(changeStored(key, [], () => []), 'The history was not cleared.');
   });
   list.addEventListener('click', async event => {
     const { copy, del } = event.target.closest('button')?.dataset || {};
-    if (del) { if (!changeStored(key, [], entries => withoutEntry(entries, shown[del], del))) say('The entry was not deleted. ' + saveProblem()); return; }
+    if (del) { kept(changeStored(key, [], entries => withoutEntry(entries, shown[del], del)), 'The entry was not deleted.'); return; }
     if (!copy) return;
     const entry = shown[copy];
     if (!entry.image) { await copyAndSay(entry.text, say); return; }
@@ -1090,7 +1196,7 @@ function mountSnippets(host) {
   host.innerHTML = `<div class="widget-panel"><div class="widget-controls"><input data-name placeholder="Snippet name" aria-label="Snippet name"><button type="button" class="button primary-button" data-add>Save snippet</button></div><textarea data-body rows="4" placeholder="Snippet text" aria-label="Snippet body"></textarea><p role="status"></p><div data-list></div></div>`;
   const name = host.querySelector('[data-name]'), body = host.querySelector('[data-body]');
   const list = host.querySelector('[data-list]'), status = host.querySelector('[role=status]');
-  const draft = keepDraft(key, { name, body });
+  const draft = keepDraft(key, { name, body }), kept = storeTeller(status);
   let shown = [];
   const render = () => {
     shown = load(key, []);
@@ -1100,7 +1206,7 @@ function mountSnippets(host) {
     const snippet = { name: name.value.trim(), body: body.value };
     if (!snippet.name || !snippet.body.trim()) { status.textContent = 'Enter a name and a text.'; return; }
     // Keep the typed text when it could not be stored.
-    if (!changeStored(key, [], snippets => [...snippets, snippet])) { status.textContent = 'The snippet was not saved. ' + saveProblem(); return; }
+    if (!kept(changeStored(key, [], snippets => [...snippets, snippet]), 'The snippet was not saved.')) return;
     name.value = body.value = '';
     draft.clear();
     status.textContent = '';
@@ -1108,7 +1214,7 @@ function mountSnippets(host) {
   list.addEventListener('click', event => {
     const { copy, del } = event.target.closest('button')?.dataset || {};
     if (copy) void copyAndSay(shown[copy].body, text => { status.textContent = text; });
-    else if (del && !changeStored(key, [], snippets => withoutEntry(snippets, shown[del], del))) status.textContent = 'The snippet was not deleted. ' + saveProblem();
+    else if (del) kept(changeStored(key, [], snippets => withoutEntry(snippets, shown[del], del)), 'The snippet was not deleted.');
   });
   render();
   const endWatch = watchStored(key, render);
@@ -1185,7 +1291,7 @@ function mountBudgetTracker(host) {
   host.innerHTML = '<div class="widget-panel"><div class="widget-controls"><input data-label placeholder="Label" aria-label="Label"><input data-amount type="number" min="0" step="0.01" placeholder="Amount" aria-label="Amount" style="width:110px"><select data-kind aria-label="Kind"><option value="out">Expense</option><option value="in">Income</option></select><button type="button" class="button primary-button" data-add>Add</button></div><p data-totals></p><p role="status"></p><div data-list></div><button type="button" class="button secondary-button" data-older hidden></button></div>';
   const label = host.querySelector('[data-label]'), amount = host.querySelector('[data-amount]'), kind = host.querySelector('[data-kind]');
   const list = host.querySelector('[data-list]'), status = host.querySelector('[role=status]'), older = host.querySelector('[data-older]');
-  const draft = keepDraft('budget-tracker', { label, amount, kind });
+  const draft = keepDraft('budget-tracker', { label, amount, kind }), kept = storeTeller(status);
   // Whole cents, because sums of fractions are a little off.
   const cents = value => Math.round(value * 100), money = value => (value / 100).toFixed(2);
   let shown = [], all = false;
@@ -1203,7 +1309,7 @@ function mountBudgetTracker(host) {
   host.querySelector('[data-add]').addEventListener('click', () => {
     const entry = { id: Date.now(), label: label.value.trim(), amount: cents(Number(amount.value)) / 100, kind: kind.value, date: localDate() };
     if (!entry.label || !Number.isFinite(entry.amount) || entry.amount <= 0) { status.textContent = 'Enter a label and an amount above 0.'; return; }
-    if (!changeStored(key, [], entries => [...entries, entry])) { status.textContent = 'The entry was not added. ' + saveProblem(); return; }
+    if (!kept(changeStored(key, [], entries => [...entries, entry]), 'The entry was not added.')) return;
     label.value = amount.value = '';
     kind.value = 'out';
     draft.clear();
@@ -1213,7 +1319,7 @@ function mountBudgetTracker(host) {
     const { del } = event.target.closest('button')?.dataset || {};
     if (!del) return;
     const { entry, index } = shown[del];
-    if (!changeStored(key, [], entries => withoutEntry(entries, entry, index))) status.textContent = 'The entry was not deleted. ' + saveProblem();
+    kept(changeStored(key, [], entries => withoutEntry(entries, entry, index)), 'The entry was not deleted.');
   });
   render();
   const endWatch = watchStored(key, render);
@@ -1223,6 +1329,7 @@ function mountNoiseMixer(host) {
   host.innerHTML = `<div class="widget-panel"><div data-channels>${[['white', 'White noise'], ['pink', 'Pink noise'], ['brown', 'Brown noise'], ['rain', 'Rain']].map(([id, label]) => `<label class="noise-row">${label} <input type="range" data-channel="${id}" min="0" max="100" value="0"></label>`).join('')}</div><div class="widget-controls"><button type="button" class="button primary-button" data-toggle>Start</button></div><p role="status">Generated locally with Web Audio. No audio files.</p></div>`;
   const toggle = host.querySelector('[data-toggle]');
   let ctx = null, nodes = [];
+  const loudness = slider => Number(slider.value) / 100 * 0.4;
   const bufferFor = kind => {
     const length = ctx.sampleRate * 2;
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
@@ -1239,9 +1346,9 @@ function mountNoiseMixer(host) {
         b2 = 0.969 * b2 + white * 0.153852;
         b3 = 0.8665 * b3 + white * 0.3104856;
         b4 = 0.55 * b4 + white * 0.5329522;
-        b5 = -0.7616 * b6 - white * 0.016898;
-        b6 = white * 0.115926;
+        b5 = -0.7616 * b5 - white * 0.016898;
         data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+        b6 = white * 0.115926;
       }
     } else for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
     return buffer;
@@ -1253,16 +1360,18 @@ function mountNoiseMixer(host) {
     ctx = null;
     toggle.textContent = 'Start';
   };
+  const sliders = host.querySelectorAll('[data-channel]');
+  sliders.forEach((slider, i) => slider.addEventListener('input', () => { if (nodes[i]) nodes[i].gain.gain.value = loudness(slider); }));
   toggle.addEventListener('click', () => {
     if (ctx) { stop(); return; }
     ctx = new AudioContext();
-    host.querySelectorAll('[data-channel]').forEach(slider => {
+    sliders.forEach(slider => {
       const kind = slider.dataset.channel;
       const source = ctx.createBufferSource();
       source.buffer = bufferFor(kind);
       source.loop = true;
       const gain = ctx.createGain();
-      gain.gain.value = Number(slider.value) / 100 * 0.4;
+      gain.gain.value = loudness(slider);
       let head = source;
       if (kind === 'rain') {
         const filter = ctx.createBiquadFilter();
@@ -1275,7 +1384,6 @@ function mountNoiseMixer(host) {
       gain.connect(ctx.destination);
       source.start();
       nodes.push({ source, gain });
-      slider.addEventListener('input', () => { gain.gain.value = Number(slider.value) / 100 * 0.4; });
     });
     toggle.textContent = 'Stop';
   });
@@ -1444,17 +1552,26 @@ function mountIntervalTimer(host) {
   const query = selector => host.querySelector(selector);
   const face = query('.clock-face'), status = query('[role=status]');
   const bell = makeBell();
-  let timer = null, startAt = 0, pausedAt = 0, phase = null;
+  let timer = null, startAt = 0, pausedAt = 0, phase = null, used = null; // `used` are the values of the session
   // An empty box counts as its first value. A rest of 0 is no rest.
   const number = name => {
     const { value, defaultValue, min } = query(`[data-${name}]`);
     return Math.max(Number(min), Number(value || defaultValue));
   };
-  const params = () => ({ work: number('work'), rest: number('rest'), rounds: Math.floor(number('rounds')) });
+  // Takes the values of the fields. A session that has begun stays in its round, in work or in rest. Gets and returns the
+  // time that has passed in it, in milliseconds.
+  const useFields = passed => {
+    const before = used;
+    used = { work: number('work'), rest: number('rest'), rounds: Math.floor(number('rounds')) };
+    if (!passed) return 0;
+    const cycle = before.work + before.rest, done = passed / 1000, round = Math.floor(done / cycle), within = done - round * cycle;
+    const place = within < before.work ? Math.min(within, used.work - 0.01) : used.work + Math.max(0, Math.min(within - before.work, used.rest - 0.01));
+    return (round * (used.work + used.rest) + place) * 1000;
+  };
   const stop = () => { if (timer) clearInterval(timer); timer = null; bell.cancel(); };
   // Hands the tones of all phases that are still to come to the bell.
   const plan = () => {
-    const { work, rest, rounds } = params(), done = (performance.now() - startAt) / 1000, tones = [];
+    const { work, rest, rounds } = used, done = (performance.now() - startAt) / 1000, tones = [];
     for (let round = Math.max(0, Math.floor(done / (work + rest))); round < rounds && tones.length < 400; round++) {
       const from = round * (work + rest);
       tones.push([from, 880, 0.15]);
@@ -1464,7 +1581,7 @@ function mountIntervalTimer(host) {
   };
   const tick = () => {
     if (!timer) return;
-    const { work, rest, rounds } = params();
+    const { work, rest, rounds } = used;
     const elapsed = (performance.now() - startAt) / 1000;
     const cycle = work + rest;
     const total = rounds * cycle - rest;
@@ -1497,14 +1614,22 @@ function mountIntervalTimer(host) {
       input.value ||= input.defaultValue;
     }
     bell.open();
-    startAt = performance.now() - pausedAt;
+    startAt = performance.now() - useFields(pausedAt);
     pausedAt = 0;
     phase = null;
     timer = setInterval(tick, 120);
     plan();
     tick();
   });
-  host.querySelectorAll('input').forEach(input => input.addEventListener('input', () => { if (timer) plan(); }));
+  // While a session runs, a number counts when it is complete.
+  host.querySelectorAll('input').forEach(input => input.addEventListener('change', () => {
+    if (!timer || !input.reportValidity()) return;
+    input.value ||= input.defaultValue;
+    const now = performance.now();
+    startAt = now - useFields(now - startAt);
+    plan();
+    tick();
+  }));
   query('[data-pause]').addEventListener('click', () => {
     if (timer) pausedAt = performance.now() - startAt;
     stop();
@@ -1521,7 +1646,7 @@ function mountCountdownBoard(host) {
   const list = host.querySelector('[data-list]');
   const status = host.querySelector('[role=status]');
   const nameInput = host.querySelector('[data-name]'), whenInput = host.querySelector('[data-when]');
-  const draft = keepDraft('countdown-board', { name: nameInput, when: whenInput });
+  const draft = keepDraft('countdown-board', { name: nameInput, when: whenInput }), kept = storeTeller(status);
   const empty = 'No countdowns yet. Add one above.';
   let items = [];
   const textOf = ({ name, at }) => {
@@ -1540,7 +1665,7 @@ function mountCountdownBoard(host) {
       const remove = document.createElement('button');
       remove.type = 'button'; remove.className = 'button secondary-button'; remove.textContent = 'Remove';
       remove.addEventListener('click', () => {
-        if (!changeStored('countdowns', [], stored => withoutEntry(stored, item, index))) status.textContent = 'The countdown was not removed. ' + saveProblem();
+        kept(changeStored('countdowns', [], stored => withoutEntry(stored, item, index)), 'The countdown was not removed.');
       });
       row.append(text, remove);
       return row;
@@ -1552,7 +1677,7 @@ function mountCountdownBoard(host) {
     const when = whenInput.value;
     if (Number.isNaN(Date.parse(when))) { status.textContent = 'Choose a date and time.'; return; }
     const item = { name, at: new Date(when).toISOString() };
-    if (!changeStored('countdowns', [], stored => [...stored, item])) { status.textContent = 'The countdown was not added. ' + saveProblem(); return; }
+    if (!kept(changeStored('countdowns', [], stored => [...stored, item]), 'The countdown was not added.')) return;
     draft.clear();
     status.textContent = 'Added ' + name + '.';
   });
@@ -1849,13 +1974,9 @@ function mountKanban(host) {
   const withColumns = stored => ({ ...stored, ...Object.fromEntries(columns.map(([id]) => [id, stored[id] || []])) });
   const status = host.querySelector('[role=status]'), cardInput = host.querySelector('[data-card]'), columnSelect = host.querySelector('[data-column]');
   const draft = keepDraft('kanban-board', { card: cardInput, column: columnSelect });
+  const kept = storeTeller(status);
   let board = first;
-  // Returns whether the board is stored, and says so when it is not.
-  const change = (edit, failed) => {
-    if (changeStored('kanban', first, stored => edit(withColumns(stored)))) return true;
-    status.textContent = `${failed} ${saveProblem()}`;
-    return false;
-  };
+  const change = (edit, failure) => kept(changeStored('kanban', first, stored => edit(withColumns(stored))), failure);
   const render = () => {
     board = withColumns(load('kanban', first));
     for (const [id] of columns) {
@@ -1997,16 +2118,52 @@ function mountEyedropper(host) {
   });
   return watchStored(key, render);
 }
+// Adds text to the end of an element. The text is kept in blocks, so that a new line takes the same time however long the
+// log is, and pieces that come quickly one after the other are added together. The oldest blocks are left out at some point.
+const LOG_BLOCK = 8000, LOG_BLOCKS = 125; // characters in a block, and blocks
+function longLog(log) {
+  let waiting = '', timer = null, block = null, length = 0, blocks = 0;
+  const show = () => {
+    // Whoever has scrolled up goes on reading there.
+    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 8;
+    for (let at = 0; at < waiting.length;) {
+      if (!block) {
+        block = log.appendChild(document.createElement('div')).appendChild(document.createTextNode(''));
+        length = 0;
+        if (++blocks > LOG_BLOCKS + 1) {
+          blocks--;
+          log.querySelector('div:not([data-left-out])').remove();
+          if (!log.querySelector('[data-left-out]')) log.insertAdjacentHTML('afterbegin', `<div data-left-out>The oldest lines were left out. The log holds the last ${(LOG_BLOCK * LOG_BLOCKS).toLocaleString()} characters.\n</div>`);
+        }
+      }
+      // A block ends with a line, and a line that does not end is divided when it is as long as ten blocks.
+      const line = waiting.indexOf('\n', at + Math.max(0, LOG_BLOCK - length)), end = line < 0 ? waiting.length : line + 1;
+      block.appendData(waiting.slice(at, end));
+      length += end - at;
+      if (line >= 0 || length >= LOG_BLOCK * 10) block = null;
+      at = end;
+    }
+    waiting = '';
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  };
+  const later = () => { timer = null; if (waiting) { show(); timer = setTimeout(later, 50); } };
+  return {
+    append(text) { waiting += text; if (timer === null) later(); },
+    stop() { clearTimeout(timer); timer = -1; },
+  };
+}
 function mountSerialConsole(host) {
   host.innerHTML = `<div class="widget-panel">
     <div class="widget-controls"><button class="button primary-button" data-connect>Connect</button><label>Baud <input type="number" value="9600" min="300" step="1"></label></div>
     <label>Send <input type="text" data-send placeholder="Text to send, Enter to send"></label>
-    <pre class="serial-log" role="status">Not connected. Serial requires Chromium with Web Serial support.</pre></div>`;
+    <p role="status">Not connected. Serial requires Chromium with Web Serial support.</p>
+    <pre class="serial-log" role="log" aria-label="Received and sent text" tabindex="0"></pre></div>`;
   const log = host.querySelector('.serial-log');
   const send = host.querySelector('[data-send]');
   const connectButton = host.querySelector('[data-connect]');
   let port = null, reader = null, reading = Promise.resolve(), leaving = false, closed = false;
-  const append = text => { log.textContent += text; log.scrollTop = log.scrollHeight; };
+  const say = text => { host.querySelector('[role=status]').textContent = text; };
+  const { append, stop } = longLog(log);
   async function read(from) {
     // After an error that is not serious, such as a wrong parity bit, the port has a new stream.
     for (let last = null; from.readable && from.readable !== last && !leaving;) {
@@ -2035,6 +2192,7 @@ function mountSerialConsole(host) {
       await open.close();
       append('\n[disconnected]\n');
     } catch (error) { append('\nThe port could not be closed: ' + error.message + '\n'); }
+    say('Not connected.');
     port = null;
     leaving = false;
     connectButton.disabled = false;
@@ -2052,6 +2210,7 @@ function mountSerialConsole(host) {
       if (closed) { await port.close(); return; }
       connectButton.textContent = 'Disconnect';
       append('\n[connected]\n');
+      say('Connected.');
       reading = read(chosen);
       // The device was unplugged.
       void reading.then(() => { if (port === chosen && !leaving) void disconnect(); });
@@ -2061,13 +2220,13 @@ function mountSerialConsole(host) {
   send.addEventListener('keydown', async event => {
     if (event.key !== 'Enter' || !port?.writable || port.writable.locked) return;
     const text = send.value, writer = port.writable.getWriter();
+    append('\n> ' + text + '\n'); // before the answer of the device
     try {
       await writer.write(new TextEncoder().encode(text + '\r\n'));
-      append('\n> ' + text);
       if (send.value === text) send.value = '';
     } catch (error) { append('\nThe text was not sent: ' + error.message + '\n'); } finally { writer.releaseLock(); }
   });
-  return () => { closed = true; void disconnect(); };
+  return () => { closed = true; stop(); void disconnect(); };
 }
 function mountBubbleLevel(host) {
   host.innerHTML = `<div class="widget-panel"><canvas class="level-pad" width="280" height="280" aria-label="Bubble level"></canvas><div class="widget-controls" style="justify-content:center"><button type="button" class="button secondary-button" data-allow hidden>Allow motion access</button></div><p role="status"></p></div>`;
@@ -2145,16 +2304,21 @@ function mountCameraFilters(host, app) {
   const links = fileLinks();
   let photos = 0;
   const keeper = recordingKeeper(app);
-  let stream = null, closed = false;
+  let stream = null, closed = false, gone = '';
   if (!navigator.mediaDevices) status.textContent = whyUnavailable('This browser gives no access to a camera.');
   navigator.mediaDevices?.getUserMedia({ video: true, audio: false }).then(media => {
     if (closed) { media.getTracks().forEach(track => track.stop()); return; }
     stream = media;
     video.srcObject = media;
     status.textContent = 'The camera is on.';
+    for (const track of media.getTracks()) track.addEventListener('ended', () => {
+      if (closed) return;
+      video.srcObject = null;
+      status.textContent = gone = 'The camera has stopped. Open this tool again to turn it on.';
+    });
   }).catch(() => { status.textContent = 'Camera unavailable or permission denied. Photos can still be captured from an uploaded image on the photo tools.'; });
   host.querySelector('[data-capture]').addEventListener('click', async () => {
-    if (!video.videoWidth) { status.textContent = 'No camera frame yet.'; return; }
+    if (gone || !video.videoWidth) { status.textContent = gone || 'No camera frame yet.'; return; }
     const canvas = canvasOf(video.videoWidth, video.videoHeight);
     const ctx = canvas.getContext('2d');
     drawFiltered(ctx, video, filters[select.value]);
@@ -2183,25 +2347,34 @@ function mountFlashcards(host) {
   const spoken = host.querySelector('[data-spoken]');
   const status = host.querySelector('[role=status]');
   const sample = 'France = Paris\nJapan = Tokyo\nBrazil = Brasília\nCanada = Ottawa\nAustralia = Canberra';
-  area.value = load('widget:flashcards-text', sample);
+  const unsaved = keepUnstored('widget:flashcards-text', () => { soon.flush(); return failed ? { stored, text: area.value } : undefined; });
+  let stored = unsaved.left?.stored ?? load('widget:flashcards-text', sample); // the deck as this tab has last read or stored it
+  area.value = unsaved.left?.text ?? stored;
+  const marks = new Map(); // cards that were marked as known or not, until that is stored
+  const withMarks = (ids, changed = marks) => { const all = new Set(ids); for (const [id, mark] of changed) if (mark) all.add(id); else all.delete(id); return all; };
   let known = new Set(load('widget:flashcards-known', []));
-  let deck = [], index = 0, flipped = false;
+  let deck = [], index = 0, flipped = false, failed = false;
   const parse = () => deck = area.value.split('\n').map(line => line.split(/\s*=\s*|\t/).map(part => part.trim())).filter(parts => parts.length >= 2 && parts[0]).map(([term, ...rest]) => ({ term, def: rest.join(' = '), id: term }));
+  const say = () => {
+    const knownCount = deck.filter(c => known.has(c.id)).length;
+    const problem = failed ? `The deck was not saved. ${saveProblem()} ` : marks.size ? `What you know was not saved. ${saveProblem()} ` : '';
+    status.textContent = `${problem}${deck.length ? index + 1 : 0} / ${deck.length} · ${knownCount} known. Click the card, or press Enter or Space on it, to flip.`;
+  };
   const render = () => {
-    known = new Set([...known].filter(id => deck.some(c => c.id === id)));
     const current = deck[index];
     words.data = current ? (flipped ? current.def : current.term) : 'Add cards to begin.';
     card.classList.toggle('flipped', flipped);
-    const knownCount = deck.filter(c => known.has(c.id)).length;
-    status.textContent = `${deck.length ? index + 1 : 0} / ${deck.length} · ${knownCount} known. Click the card, or press Enter or Space on it, to flip.`;
+    say();
   };
   const show = () => { render(); spoken.textContent = card.textContent; };
-  let stored = area.value;
   const soon = saveSoon(() => {
     const before = stored, mine = area.value;
-    if (!changeStored('widget:flashcards-text', before, theirs => mergeText(before, theirs, mine))) { status.textContent = 'The deck was not saved. ' + saveProblem(); return; }
-    stored = load('widget:flashcards-text', mine);
-    if (area.value !== stored) area.value = stored;
+    failed = !changeStored('widget:flashcards-text', before, theirs => mergeText(before, theirs, mine));
+    if (!failed) {
+      stored = load('widget:flashcards-text', mine);
+      if (area.value !== stored) area.value = stored;
+    }
+    say();
   });
   area.addEventListener('input', soon.later);
   const restart = () => { parse(); index = 0; flipped = false; render(); };
@@ -2209,19 +2382,21 @@ function mountFlashcards(host) {
   const endWatches = [
     watchStored('widget:flashcards-text', () => {
       const text = load('widget:flashcards-text', sample);
+      if (failed) soon.later(); // joined with the deck of the other tab
       if (soon.waiting || text === area.value) return;
       stored = area.value = text;
       restart();
     }),
-    watchStored('widget:flashcards-known', () => { known = new Set(load('widget:flashcards-known', [])); render(); }),
+    watchStored('widget:flashcards-known', () => { known = withMarks(load('widget:flashcards-known', [])); render(); }),
   ];
   card.addEventListener('click', () => { flipped = !flipped; show(); });
   const advance = mark => {
     const current = deck[index];
     if (!current) return;
-    const before = load('widget:flashcards-known', []);
-    if (mark !== before.includes(current.id)) changeStored('widget:flashcards-known', [], ids => mark ? [...new Set([...ids, current.id])] : ids.filter(id => id !== current.id));
-    if (mark) known.add(current.id); else known.delete(current.id);
+    marks.set(current.id, mark);
+    known = withMarks(known);
+    const changed = new Map(marks);
+    if (changeStored('widget:flashcards-known', [], ids => [...withMarks(ids, changed)])) marks.clear();
     flipped = false;
     index = (index + 1) % deck.length;
     show();
@@ -2235,7 +2410,8 @@ function mountFlashcards(host) {
   });
   parse();
   render();
-  return () => { soon.close(); endWatches.forEach(end => end()); };
+  if (unsaved.left) soon.later();
+  return () => { soon.close(); endWatches.forEach(end => end()); unsaved.close(); };
 }
 function mountTypingTest(host) {
   const passage = 'LocalKit runs entirely in your browser. Nothing you type leaves this page, so practice freely and watch your speed climb.';
@@ -2253,16 +2429,22 @@ function mountTypingTest(host) {
   // What a one-line box and a plain keyboard can produce: plain spaces, straight quotes and dashes, no invisible characters.
   // The joiners U+200C and U+200D stay, because emoji and some scripts need them.
   const typeable = text => text.replace(/[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, '').normalize('NFC').replace(/\s/g, ' ').replace(/[‘’‚‛]/g, "'").replace(/[“”„‟]/g, '"').replace(/[‐‑‒–—]/g, '-').replace(/…/g, '...');
+  let target = [], spans = [];
+  const showPassage = () => {
+    target = characters(typeable(area.value).replace(/ +/g, ' ').trim());
+    display.innerHTML = target.map(char => `<span class="pending">${esc(char)}</span>`).join('');
+    spans = [...display.children];
+  };
   const render = () => {
-    const target = characters(typeable(area.value).replace(/ +/g, ' ').trim());
     const typed = characters(typeable(input.value));
     // A letter that still waits for its accent or vowel sign is neither right nor wrong yet.
     const last = typed.length - 1;
     if (last >= 0 && typed.length < target.length && typed[last] !== target[last] && target[last]?.normalize('NFD').startsWith(typed[last].normalize('NFD'))) typed.pop();
-    display.innerHTML = target.map((char, i) => {
-      const cls = i < typed.length ? (typed[i] === char ? 'correct' : 'incorrect') : 'pending';
-      return `<span class="${cls}">${esc(char)}</span>`;
-    }).join('');
+    // Only what has changed, because a long passage takes longer to show than a key.
+    spans.forEach((span, i) => {
+      const now = i < typed.length ? (typed[i] === target[i] ? 'correct' : 'incorrect') : 'pending';
+      if (span.className !== now) span.className = now;
+    });
     if (!input.value) { startTime = null; endTime = null; status.textContent = ''; return; }
     if (!target.length) { status.textContent = 'Add a passage to type first.'; return; }
     startTime ??= performance.now();
@@ -2277,7 +2459,8 @@ function mountTypingTest(host) {
   };
   input.addEventListener('input', render);
   host.querySelector('[data-reset]').addEventListener('click', () => { input.value = ''; render(); input.focus(); });
-  area.addEventListener('input', render);
+  area.addEventListener('input', () => { showPassage(); render(); });
+  showPassage();
   render();
 }
 function mountEarTrainer(host) {
@@ -2318,7 +2501,7 @@ function mountEarTrainer(host) {
   host.querySelectorAll('[data-answer]').forEach(button => button.addEventListener('click', () => {
     if (!answer) { status.textContent = 'Play an interval first.'; return; }
     if (button.dataset.answer === answer[0]) { score++; streak++; playTone(880, 0.08); report('Correct: ' + answer[0] + '.'); }
-    else { const picked = button.dataset.answer; streak = 0; report(`That was a ${answer[0]}. You picked ${picked}.`); }
+    else { const picked = button.dataset.answer; streak = 0; report(`That was ${/^[AEIOU]/.test(answer[0]) ? 'an' : 'a'} ${answer[0]}. You picked ${picked}.`); }
     answer = null;
     host.querySelector('[data-play]').focus();
   }));
@@ -2446,7 +2629,7 @@ function mountFakeTerminal(host) {
   let cwd = home;
   const history = [];
   let historyIndex = -1;
-  const print = text => { out.textContent += text + '\n'; out.scrollTop = out.scrollHeight; };
+  const print = text => { out.append(text + '\n'); out.scrollTop = out.scrollHeight; };
   print('LocalKit shell (simulated). Type "help" for commands.');
   const run = raw => {
     const line = raw.trim();
@@ -2630,11 +2813,13 @@ function mountMinesweeper(host) {
   });
   const placeMines = safeIndex => {
     const excluded = new Set([safeIndex, ...neighbors(safeIndex % wide, Math.floor(safeIndex / wide))]);
-    board.forEach((cell, i) => { if (cell.flagged) excluded.add(i); });
     const candidates = board.map((cell, i) => i).filter(i => !excluded.has(i));
-    const mineIndexes = new Set();
-    while (mineIndexes.size < mines && mineIndexes.size < candidates.length) mineIndexes.add(candidates[Math.floor(Math.random() * candidates.length)]);
-    for (const i of mineIndexes) board[i].mine = true;
+    // Cells with a flag get a mine only when the others are not enough.
+    const free = candidates.filter(i => !board[i].flagged), flagged = candidates.filter(i => board[i].flagged);
+    for (let left = mines; left > 0; left--) {
+      const cells = free.length ? free : flagged;
+      board[cells.splice(Math.floor(Math.random() * cells.length), 1)[0]].mine = true;
+    }
     board.forEach((cell, i) => { cell.count = neighbors(i % wide, Math.floor(i / wide)).filter(n => board[n].mine).length; });
     placed = true;
   };
@@ -2795,7 +2980,8 @@ function mountCalendarPlanner(host) {
   let today = localDate(), selected = today;
   let view = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
   const key = 'widget:calendar-notes';
-  let notes = load(key, {}), opened = '';
+  const unsaved = keepUnstored(key, () => { soon.flush(); return failed ? { day: selected, opened, text: noteArea.value } : undefined; });
+  let notes = load(key, {}), opened = '', failed = false;
   // Marks today, the selected day and the days that have a note, without replacing the buttons, which could be in use.
   const mark = () => {
     grid.querySelectorAll('[data-day]').forEach(button => {
@@ -2808,12 +2994,13 @@ function mountCalendarPlanner(host) {
     });
     host.querySelector('[data-chosen]').textContent = new Date(selected + 'T12:00').toLocaleDateString(undefined, { dateStyle: 'full' });
   };
+  const sayDay = () => { status.textContent = selected + (opened ? ' — has a note.' : '.'); };
   const select = day => {
     // A note that could not be stored stays in the box.
     if (noteArea.value !== opened && !store()) return;
     selected = day;
     opened = noteArea.value = notes[day] || '';
-    status.textContent = day + (opened ? ' — has a note.' : '.');
+    sayDay();
     mark();
   };
   const render = () => {
@@ -2839,9 +3026,10 @@ function mountCalendarPlanner(host) {
       const note = mergeText(before, all[day] || '', mine), { [day]: _, ...others } = all;
       return note.trim() ? { ...others, [day]: note } : others;
     });
-    if (!stored) { status.textContent = 'The note was not saved. ' + saveProblem(); return false; }
+    if (!stored) { failed = true; status.textContent = 'The note was not saved. ' + saveProblem(); return false; }
     opened = notes[day] || '';
     if (opened && noteArea.value !== opened) noteArea.value = opened;
+    if (failed) { failed = false; sayDay(); }
     return true;
   };
   const soon = saveSoon(store);
@@ -2850,6 +3038,7 @@ function mountCalendarPlanner(host) {
   const endWatch = watchStored(key, () => {
     notes = load(key, {});
     mark();
+    if (failed) soon.later();
     // Text that is being typed stays and is joined with the other text when it is stored.
     if (!soon.waiting && noteArea.value === opened) opened = noteArea.value = notes[selected] || '';
   });
@@ -2858,8 +3047,14 @@ function mountCalendarPlanner(host) {
   const timer = setInterval(newDay, 10000);
   document.addEventListener('visibilitychange', newDay);
   opened = noteArea.value = notes[selected] || '';
+  if (unsaved.left) {
+    ({ day: selected, opened, text: noteArea.value } = unsaved.left);
+    view = new Date(selected + 'T12:00');
+    failed = true;
+    soon.later();
+  }
   render();
-  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', newDay); soon.close(); endWatch(); };
+  return () => { clearInterval(timer); document.removeEventListener('visibilitychange', newDay); soon.close(); endWatch(); unsaved.close(); };
 }
 function mountDaysUntil(host) {
   host.innerHTML = `<div class="widget-panel">
@@ -2871,8 +3066,11 @@ function mountDaysUntil(host) {
   const targetInput = host.querySelector('[data-target]');
   const face = host.querySelector('[data-face]');
   const status = host.querySelector('[role=status]');
-  const saved = load('widget:days-until', null);
-  if (saved?.target) { targetInput.value = saved.target; labelInput.value = saved.label || 'Trip'; }
+  let failed = false;
+  const typed = () => ({ target: targetInput.value, label: labelInput.value });
+  const unsaved = keepUnstored('widget:days-until', () => { soon.flush(); return failed ? typed() : undefined; });
+  const saved = unsaved.left || load('widget:days-until', null);
+  if (saved) { targetInput.value = saved.target || ''; labelInput.value = saved.label ?? 'Trip'; }
   const tick = () => {
     const target = new Date(targetInput.value).getTime();
     if (!targetInput.value || Number.isNaN(target)) { face.textContent = '—'; status.textContent = 'Set a future date to start the countdown.'; return; }
@@ -2884,14 +3082,18 @@ function mountDaysUntil(host) {
     status.textContent = `${prefix} is in ${days} ${days === 1 ? 'day' : 'days'}, ${hours} ${hours === 1 ? 'hour' : 'hours'}.`;
   };
   const problem = host.querySelector('[data-problem]');
-  const soon = saveSoon(() => { problem.textContent = save('widget:days-until', { target: targetInput.value, label: labelInput.value }) ? '' : 'The countdown was not saved. ' + saveProblem(); });
+  const soon = saveSoon(() => {
+    failed = !save('widget:days-until', typed());
+    problem.textContent = failed ? 'The countdown was not saved. ' + saveProblem() : '';
+  });
+  if (unsaved.left) soon.later();
   for (const input of [targetInput, labelInput]) {
     input.addEventListener('input', () => { soon.later(); tick(); });
     input.addEventListener('change', () => { soon.later(); soon.flush(); tick(); });
   }
   const timer = setInterval(tick, 1000);
   tick();
-  return () => { clearInterval(timer); soon.close(); };
+  return () => { clearInterval(timer); soon.close(); unsaved.close(); };
 }
 function mountBpmKey(host) {
   host.innerHTML = `<div class="widget-panel">
@@ -2902,7 +3104,7 @@ function mountBpmKey(host) {
   const face = host.querySelector('[data-face]');
   const status = host.querySelector('[role=status]');
   const taps = tapCounter();
-  let latest = 0;
+  let latest = 0, controller = new AbortController();
   const readable = bpm => Math.abs(bpm - Math.round(bpm)) < 0.15 ? Math.round(bpm) : bpm.toFixed(1);
   host.querySelector('[data-tap]').addEventListener('click', () => {
     const { count, bpm } = taps.tap(performance.now());
@@ -2915,6 +3117,9 @@ function mountBpmKey(host) {
   host.querySelector('[data-reset]').addEventListener('click', () => { taps.clear(); face.textContent = '— BPM'; status.textContent = 'Taps cleared.'; });
   onFiles(host.querySelector('input[type=file]'), async ([file]) => {
     const run = ++latest;
+    controller.abort();
+    controller = new AbortController();
+    const turns = { signal: controller.signal };
     status.textContent = 'Analyzing…';
     try {
       const decoded = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await file.arrayBuffer());
@@ -2926,54 +3131,9 @@ function mountBpmKey(host) {
         source.start();
         return (await offline.startRendering()).getChannelData(0);
       };
-      const tempo = estimateTempo(await mono(11025), 11025);
+      const tempo = await inTurns(tempoSteps(await mono(11025), 11025), turns);
       // The notes are read at the full rate: a lower one folds high tones onto wrong notes.
-      const rate = decoded.sampleRate, samples = await mono(rate);
-      const fft = input => {
-        const n = input.length;
-        const re = Float64Array.from(input);
-        const im = new Float64Array(n);
-        for (let i = 1, j = 0; i < n; i++) {
-          let bit = n >> 1;
-          for (; j & bit; bit >>= 1) j ^= bit;
-          j ^= bit;
-          if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
-        }
-        for (let len = 2; len <= n; len *= 2) {
-          const angle = -2 * Math.PI / len;
-          const wRe = Math.cos(angle), wIm = Math.sin(angle);
-          for (let i = 0; i < n; i += len) {
-            let curRe = 1, curIm = 0;
-            for (let j = 0; j < len / 2; j++) {
-              const a = i + j, b = i + j + len / 2;
-              const tRe = re[b] * curRe - im[b] * curIm;
-              const tIm = re[b] * curIm + im[b] * curRe;
-              re[b] = re[a] - tRe; im[b] = im[a] - tIm;
-              re[a] += tRe; im[a] += tIm;
-              const nextRe = curRe * wRe - curIm * wIm;
-              curIm = curRe * wIm + curIm * wRe;
-              curRe = nextRe;
-            }
-          }
-        }
-        return re.subarray(0, n / 2).map((value, i) => Math.sqrt(value * value + im[i] * im[i]));
-      };
-      const chroma = new Array(12).fill(0);
-      const frameSize = 16384;
-      let all = 0;
-      for (let start = 0; start < samples.length; start += frameSize) {
-        // The last block is usually shorter: it fades in and out over its own length, and zeros fill the rest.
-        const frame = new Float32Array(frameSize), length = Math.min(frameSize, samples.length - start);
-        for (let i = 0; i < length; i++) frame[i] = samples[start + i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / length));
-        const magnitudes = fft(frame);
-        for (let bin = 1; bin < frameSize / 2; bin++) {
-          const frequency = bin * rate / frameSize;
-          all += magnitudes[bin];
-          if (frequency < 50 || frequency > 4000) continue;
-          const midi = Math.round(69 + 12 * Math.log2(frequency / 440));
-          chroma[((midi % 12) + 12) % 12] += magnitudes[bin];
-        }
-      }
+      const { chroma, all } = await inTurns(toneSteps(await mono(decoded.sampleRate), decoded.sampleRate), turns);
       // Next to nothing between 50 and 4000 Hz is no note.
       const key = chroma.reduce((sum, value) => sum + value, 0) > all * 0.005 ? estimateKey(chroma) : null;
       if (run !== latest) return;
@@ -2982,6 +3142,7 @@ function mountBpmKey(host) {
       status.textContent = !key ? (silent ? 'No sound was found in this file.' : `No ${tempo ? '' : 'beat or '}key was found in this file.`) : `${tempo ? '' : 'No beat was found. '}Estimated key: ${key.key} (match ${Math.max(0, Math.round(key.match * 100))}%). Estimates from a short or noisy clip can be off, and a tempo can read as half or double.`;
     } catch { if (run === latest) { face.textContent = '— BPM'; status.textContent = 'Could not decode that audio file.'; } }
   }, { keep: true });
+  return () => { latest++; controller.abort(); };
 }
 function mountColorblind(host) {
   const matrices = {
@@ -3110,6 +3271,7 @@ function mountGifEditor(host) {
       .gif-studio .gif-stage { display: grid; place-items: center; background: #10130f; border: 1px solid var(--border); border-radius: 10px; padding: 14px; max-height: calc(54 * var(--vh)); overflow: auto; }
       .gif-studio [data-preview] { max-width: 100%; height: auto; }
       .gif-studio canvas[data-preview], .gif-studio .frame-card canvas { background: repeating-conic-gradient(#7d827d 0% 25%, #989d98 0% 50%) 0 0 / 16px 16px; }
+      .gif-studio .frame-card canvas { max-height: 218px; object-fit: contain; }
       .gif-studio .filmstrip { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; }
       .gif-studio .gif-studio-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 12px; align-items: start; }
       .gif-studio .gif-options { display: flex; flex-direction: column; gap: 12px; }
@@ -3136,6 +3298,7 @@ function mountGifEditor(host) {
   const playButton = host.querySelector('[data-playpause]');
   let frames = [], playing = false, playIndex = 0, playTimer = null;
   let round = 0; // how often the animation has started again
+  let typing = false; // whether the number of repetitions is being typed, so that half a number does not end the animation
   let controller = new AbortController();
   let gifs = 0; // counts opened GIFs: pictures chosen before that belong to the frames that are gone
   let turn = Promise.resolve(); // pictures are added in the order they were chosen, after a GIF chosen before them
@@ -3153,6 +3316,7 @@ function mountGifEditor(host) {
   // As in the exported file: -1 plays the animation once, 0 without end, 1 twice.
   const repeats = () => host.querySelector('[data-loop]').checked ? Math.min(MOST_REPEATS, Math.max(0, Math.round(Number(host.querySelector('[data-loop-count]').value)) || 0)) : -1;
   const rewind = () => { playIndex = round = 0; };
+  for (const type of ['input', 'change']) host.querySelector('[data-loop-count]').addEventListener(type, () => { typing = type === 'input'; });
   const stepPlay = () => {
     if (!playing || !frames.length) return;
     if (playIndex >= frames.length) playIndex = 0;
@@ -3161,7 +3325,7 @@ function mountGifEditor(host) {
     playIndex++;
     if (playIndex >= frames.length) {
       const most = repeats();
-      if (most && round >= most) { rewind(); stopPlay(); return; }
+      if (most && round >= most && !typing) { rewind(); stopPlay(); return; }
       playIndex = 0;
       round++;
     }
@@ -3226,7 +3390,7 @@ function mountGifEditor(host) {
   // The strip is made again after each change. `focus` is the button that gets the focus then.
   const renderFilmstrip = focus => {
     filmstrip.innerHTML = frames.map((frame, i) => `<div class="frame-card" role="listitem" data-frame="${i}">
-      <canvas width="96" height="${Math.max(1, Math.round(96 * frame.canvas.height / frame.canvas.width))}"></canvas>
+      <canvas></canvas>
       <label>Delay ms <input type="number" data-delay="${i}" value="${frame.delay}" min="${SHORTEST_DELAY}" max="${LONGEST_DELAY}"></label>
       <div class="widget-controls">
         <button type="button" class="button secondary-button" data-move="${i}" data-dir="-1" aria-label="Move frame ${i + 1} earlier">◀</button>
@@ -3236,7 +3400,11 @@ function mountGifEditor(host) {
       </div>
       <small>Frame ${i + 1}</small></div>`).join('');
     frames.forEach((frame, i) => {
-      const thumb = filmstrip.querySelector(`[data-frame="${i}"] canvas`);
+      const thumb = filmstrip.querySelector(`[data-frame="${i}"] canvas`), { width, height } = frame.canvas;
+      // As wide as the card, or as high as a tall picture of a phone. The styles above have the same limit.
+      const scale = Math.min(96 / width, 216 / height);
+      thumb.width = Math.max(1, Math.round(width * scale));
+      thumb.height = Math.max(1, Math.round(height * scale));
       drawSmooth(thumb.getContext('2d'), frame.canvas, 0, 0, thumb.width, thumb.height);
     });
     filmstrip.querySelectorAll('[data-delay]').forEach(input => input.addEventListener('change', () => {
@@ -3389,21 +3557,29 @@ function mountGifEditor(host) {
     frames = [...frames, ...frames.slice(1, -1).reverse().map(frame => ({ canvas: frame.canvas, delay: frame.delay }))];
     renderFilmstrip(); summary();
   });
-  host.querySelector('[data-apply-width]').addEventListener('click', () => {
+  let resizing = false;
+  host.querySelector('[data-apply-width]').addEventListener('click', async () => {
+    if (resizing) return;
     const [widthIn, heightIn] = ['width', 'height'].map(name => Math.round(Number(host.querySelector(`[data-${name}]`).value)));
     if (!frames.length) { status.textContent = 'Add frames first.'; return; }
     if (!widthIn && !heightIn) { status.textContent = 'Enter a width or a height in pixels. An empty one follows in proportion.'; return; }
     if ((widthIn && widthIn < 16) || (heightIn && heightIn < 16)) { status.textContent = 'Enter a width and a height of at least 16 pixels, or leave one of them empty.'; return; }
+    const before = [...frames], resized = [];
+    resizing = true;
+    status.textContent = `Resizing ${countOf(before.length)}…`;
     try {
-      frames = frames.map(({ canvas: old, delay }) => {
+      const complete = await eachFrame(before, ({ canvas: old }) => {
         const w = widthIn || Math.max(1, Math.round(heightIn * old.width / old.height));
         const h = heightIn || Math.max(1, Math.round(widthIn * old.height / old.width));
         const canvas = canvasOf(w, h);
-        if (w * h > old.width * old.height && w * h * frames.length > MOST_PIXELS) throw new Error(`${w} × ${h} pixels are too much for ${countOf(frames.length)}. Choose a smaller size or delete frames.`);
+        if (w * h > old.width * old.height && w * h * before.length > MOST_PIXELS) throw new Error(`${w} × ${h} pixels are too much for ${countOf(before.length)}. Choose a smaller size or delete frames.`);
         drawSmooth(contextOf(canvas), old, 0, 0, w, h);
-        return { canvas, delay };
+        resized.push(canvas);
       });
-    } catch (error) { status.textContent = error.message; return; }
+      if (!complete) return;
+      if (before.length !== frames.length || before.some((frame, i) => frame !== frames[i])) { status.textContent = 'The frames were changed while they were being resized. Press Resize frames again.'; return; }
+      frames = before.map(({ delay }, i) => ({ canvas: resized[i], delay }));
+    } catch (error) { status.textContent = error.message; return; } finally { resizing = false; }
     renderFilmstrip(); drawFrame(0);
   });
   for (const name of ['loop', 'loop-count']) host.querySelector(`[data-${name}]`).addEventListener('input', result.clear);
