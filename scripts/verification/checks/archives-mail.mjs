@@ -75,9 +75,9 @@ export const checks = [
     assert.match(result.content, /1 file did not fit in the 512 MB limit and was not extracted/);
     assert.match((await run({ files: sampleFile('huge.tar') }, 'tar-browser')).error, /expands beyond 512 MB/);
   }),
-  check('tar-browser', 'LK-557 damaged, cut and foreign files give an error', async (run) => {
+  check('tar-browser', 'LK-557 damaged and cut archives give a message, foreign files an error', async (run) => {
     assert.match((await run({ files: sampleFile('cut.tar') })).error, /cut off: "big\.bin" should have 5000 bytes, but only 988/);
-    assert.match((await run({ files: sampleFile('damaged.tar') })).error, /damaged/);
+    assert.match((await run({ files: sampleFile('damaged.tar') })).content, /damaged after "a\.txt"/);
     assert.match((await run({ files: sampleFile('notes.tar') })).error, /may not be a TAR archive/);
     assert.match((await run({ mode: 'Browse', archiveFile: sampleFile('cut.tar') }, 'tar-tool')).error, /cut off/);
   }),
@@ -202,7 +202,7 @@ export const checks = [
     assert.match(twice.content, /"n\.txt" is in this archive 2 times/);
   }),
   check('7z-browser', 'cut and foreign files give an error instead of empty files', async (run) => {
-    assert.match((await run({ files: sampleFile('cut.zip') })).error, /This ZIP archive is cut off/);
+    assert.match((await run({ files: sampleFile('cut.zip') })).error, /"cut\.zip" is a ZIP archive that is cut off/);
     assert.match((await run({ files: upload('text.7z', 'just text\n') })).error, /No files could be read/);
   }),
   check('decompress-tool', 'LK-893 joined gzip parts', async (run) => {

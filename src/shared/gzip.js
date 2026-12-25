@@ -6,43 +6,69 @@ const DAMAGED = 'This gzip file is damaged.';
 const viaStream = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 export const isGzip = bytes => bytes[0] === 0x1f && bytes[1] === 0x8b && bytes[2] === 8;
 
-// Returns the data of all parts and the number of bytes after the last part that are not gzip.
-export async function gunzip(bytes) {
+// The functions below that unpack data are generators, so that a large file can let the page respond in between.
+function finish(steps) {
+  let step;
+  do step = steps.next(); while (!step.done);
+  return step.value;
+}
+async function finishCalmly(steps, signal) {
+  for (let since = performance.now(); ;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    if (performance.now() - since < 40) continue;
+    await new Promise(resolve => setTimeout(resolve));
+    signal?.throwIfAborted();
+    since = performance.now();
+  }
+}
+const PAUSE = 2 ** 20;
+
+// Returns the data of all parts and the number of bytes after the last part that are not gzip. When the file is cut
+// off, the error has the data in front of the cut as `data`.
+export async function gunzip(bytes, { signal } = {}) {
   if (!isGzip(bytes)) throw new Error('This is not a gzip file.');
   try { return { bytes: await viaStream(bytes, new DecompressionStream('gzip')), ignored: 0 }; }
-  catch { return gunzipParts(bytes); }
+  catch { signal?.throwIfAborted(); return gunzipParts(bytes, { signal }); }
 }
 // Raw deflate data that other bytes may follow. They are ignored; the browser's own reader stops at them.
 export async function inflateStart(bytes) {
   try { return await viaStream(bytes, new DecompressionStream('deflate-raw')); }
   catch {
     const out = { data: new Uint8Array(Math.max(1024, bytes.length * 4)), length: 0 };
-    inflate(bytes, 0, out);
+    await finishCalmly(inflate(bytes, 0, out));
     return out.data.slice(0, out.length);
   }
 }
-export async function gunzipParts(bytes) {
+export async function gunzipParts(bytes, { signal } = {}) {
   const out = { data: new Uint8Array(Math.max(1024, bytes.length * 4)), length: 0 };
-  let at = 0, pausedAt = 0;
-  while (isGzip(bytes.subarray(at))) {
-    at = gunzipPart(bytes, at, out);
-    if (out.length - pausedAt > 2 ** 24) { pausedAt = out.length; await new Promise(resolve => setTimeout(resolve)); }
+  let at = 0;
+  try {
+    at = await finishCalmly(function* () {
+      while (isGzip(bytes.subarray(at))) { at = yield* gunzipPart(bytes, at, out); yield; }
+      return at;
+    }(), signal);
+  } catch (error) {
+    if (error.message === CUT) error.data = out.data.subarray(0, out.length);
+    throw error;
   }
   const rest = bytes.subarray(at);
   return { bytes: out.data.slice(0, out.length), ignored: rest.every(byte => byte === 0) ? 0 : rest.length };
 }
 // Reads one gzip part at `at`, appends its data to `out` and returns the position after it.
-function gunzipPart(bytes, at, out) {
+function* gunzipPart(bytes, at, out) {
   const flags = bytes[at + 3], start = out.length;
   if (flags & 0xe0) throw new Error(DAMAGED);
   at += 10;
   if (flags & 4) at += 2 + (bytes[at] | bytes[at + 1] << 8);
   for (const flag of [8, 16]) if (flags & flag) { while (at < bytes.length && bytes[at]) at++; at++; }
   if (flags & 2) at += 2;
-  at = inflate(bytes, at, out);
+  at = yield* inflate(bytes, at, out);
   if (at + 8 > bytes.length) throw new Error(CUT);
   const trailer = new DataView(bytes.buffer, bytes.byteOffset + at, 8);
-  if (trailer.getUint32(4, true) !== (out.length - start) % 2 ** 32 || trailer.getUint32(0, true) !== crc32(out.data.subarray(start, out.length))) throw new Error(DAMAGED);
+  let sum = 0;
+  for (let i = start; i < out.length; i += PAUSE) { sum = crc32(out.data.subarray(i, Math.min(i + PAUSE, out.length)), sum); yield; }
+  if (trailer.getUint32(4, true) !== (out.length - start) % 2 ** 32 || trailer.getUint32(0, true) !== sum) throw new Error(DAMAGED);
   return at + 8;
 }
 // The same without waiting, for small pieces such as the pages of a Parquet file.
@@ -50,20 +76,21 @@ export function gunzipNow(bytes) {
   const out = { data: new Uint8Array(Math.max(1024, bytes.length * 4)), length: 0 };
   let at = 0;
   if (!isGzip(bytes)) throw new Error('This is not a gzip file.');
-  while (isGzip(bytes.subarray(at))) at = gunzipPart(bytes, at, out);
+  while (isGzip(bytes.subarray(at))) at = finish(gunzipPart(bytes, at, out));
   return out.data.slice(0, out.length);
 }
 // Raw deflate data without a header, as in Avro files. Throws when it is cut off or followed by other bytes.
 export function inflateRaw(bytes) {
   const out = { data: new Uint8Array(Math.max(1024, bytes.length * 4)), length: 0 };
-  if (inflate(bytes, 0, out) !== bytes.length) throw new Error('This compressed data is damaged.');
+  if (finish(inflate(bytes, 0, out)) !== bytes.length) throw new Error('This compressed data is damaged.');
   return out.data.slice(0, out.length);
 }
 
 let crcTable;
-export function crc32(bytes) {
+// `before` is the checksum of the bytes in front of these.
+export function crc32(bytes, before = 0) {
   crcTable ??= Uint32Array.from({ length: 256 }, (_, n) => { for (let i = 0; i < 8; i++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n; });
-  let crc = -1;
+  let crc = ~before;
   for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
   return ~crc >>> 0;
 }
@@ -89,7 +116,7 @@ function codeTable(lengths) {
   return table;
 }
 let fixedTables;
-function inflate(source, at, out) {
+function* inflate(source, at, out) {
   let hold = 0, held = 0, final = 0;
   const bits = count => {
     while (held < count) {
@@ -115,6 +142,7 @@ function inflate(source, at, out) {
     out.data = bigger;
   };
   const first = out.length;
+  let pause = first + PAUSE;
   while (!final) {
     final = bits(1);
     const kind = bits(2);
@@ -125,10 +153,12 @@ function inflate(source, at, out) {
       if (at + 4 > source.length) throw new Error(CUT);
       if ((size ^ check) !== 0xffff) throw new Error(DAMAGED);
       at += 4;
-      if (at + size > source.length) throw new Error(CUT);
-      room(size);
-      out.data.set(source.subarray(at, at + size), out.length);
-      out.length += size; at += size;
+      const there = source.subarray(at, at + size);
+      room(there.length);
+      out.data.set(there, out.length);
+      out.length += there.length; at += size;
+      if (at > source.length) throw new Error(CUT);
+      if (out.length > pause) { pause = out.length + PAUSE; yield; }
       continue;
     }
     let codes, distances;
@@ -150,6 +180,7 @@ function inflate(source, at, out) {
       distances = codeTable(all.slice(codeCount));
     }
     for (;;) {
+      if (out.length > pause) { pause = out.length + PAUSE; yield; }
       const value = symbol(codes);
       if (value === 256) break;
       if (value < 256) { room(1); out.data[out.length++] = value; continue; }

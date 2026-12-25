@@ -7,7 +7,7 @@ const encoder = new TextEncoder();
 const cutAtZero = bytes => { const end = bytes.indexOf(0); return end < 0 ? bytes : bytes.subarray(0, end); };
 const nameText = bytes => decodeText(cutAtZero(bytes), 'utf-8').text;
 const ascii = bytes => String.fromCharCode(...bytes);
-const NO_TAR = 'No TAR entries were found. The file may not be a TAR archive.';
+export const NO_TAR = 'No TAR entries were found. The file may not be a TAR archive.';
 
 // Octal digits, or a binary number when the first bit is set (GNU, for sizes of 8 GB and more).
 function numberAt(header, offset, length) {
@@ -63,22 +63,29 @@ function fillHoles(stored, map, size, name) {
   return out;
 }
 
-// Lists an archive. Throws when it is not a TAR, damaged or cut off.
+// Lists an archive. Throws when it is not a TAR or when no entry can be read.
 //   entries   { name, type, size, mtime (seconds), mode, link, read() }
 //             type: 'file', 'folder', 'symlink', 'hardlink' or 'other' (devices, pipes)
 //             read() returns the bytes. It is null for everything that has no content.
 //             A hard link has the size and content of the file it points to.
 //   complete  false when the end mark is missing, which can mean that entries are missing
+//   problem   what is wrong with an archive that is cut off or damaged, else ''. The entries are the intact ones.
 export function readTar(bytes) {
   const entries = [], byName = new Map();
-  let at = 0, complete = false, globals = {}, pax = null, longName = null, longLink = null;
+  let at = 0, complete = false, problem = '', globals = {}, pax = null, longName = null, longLink = null;
   if (!isTar(bytes)) throw new Error(NO_TAR);
   const last = () => entries.length ? ` after "${entries.at(-1).name}"` : '';
-  while (at < bytes.length) {
+  try { while (at < bytes.length) {
     const header = bytes.subarray(at, at + BLOCK);
     if (header.every(byte => byte === 0)) { complete = header.length === BLOCK; break; }
     if (header.length < BLOCK) throw new Error(`The TAR archive is cut off${last()}.`);
-    if (!checksumFits(header)) throw new Error(`The TAR archive is damaged${last()}: a checksum is wrong.`);
+    if (!checksumFits(header)) {
+      // The content of the damaged entry follows. As tar does, go on with the next header.
+      problem ||= `The TAR archive is damaged${last()}: a checksum is wrong, so files are missing from this list.`;
+      pax = longName = longLink = null;
+      do at += BLOCK; while (at < bytes.length && !isTar(bytes.subarray(at, at + BLOCK)));
+      continue;
+    }
     const flag = header[156] ? String.fromCharCode(header[156]) : '0';
     const info = { ...globals, ...pax };
     const magic = ascii(header.subarray(257, 263));
@@ -136,9 +143,12 @@ export function readTar(bytes) {
     }
     if (entry.read) byName.set(plain, entry);
     entries.push(entry);
+  } } catch (error) {
+    if (!entries.length) throw error;
+    problem = [problem, error.message, 'Only the files before that place are listed.'].filter(Boolean).join(' ');
   }
-  if (!entries.length) throw new Error(NO_TAR);
-  return { entries, complete };
+  if (!entries.length) throw new Error(problem || NO_TAR);
+  return { entries, complete, problem };
 }
 
 const shorten = (bytes, length) => { while (length > 0 && (bytes[length] & 0xc0) === 0x80) length--; return bytes.subarray(0, length); };

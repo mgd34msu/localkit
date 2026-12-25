@@ -3,7 +3,7 @@
 // The disc images are gzipped and in base64. bsdtar.iso was written by bsdtar and the others by hand
 // after ECMA-119 and the Joliet and Rock Ridge documents. bsdtar lists joliet.iso and rock.iso with the
 // same paths as the tests expect.
-import { deflateRawSync, gunzipSync } from 'node:zlib';
+import { crc32, deflateRawSync, gunzipSync } from 'node:zlib';
 
 const packed = {
   'plain.iso': 'H4sIAAAAAAAC/+3ZPUvDQBwH4ItEiEUn3+pWHDo4lNbVSUwGQVuxGfwAVhBEBTv71dV4VVFq42a1z0PC5eWXC1wI/wsJAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABIjvJut5eEVo2yGJazzr/1t/OpmXHfl6VaQ5aFRjzUWP84/bq5Gzbi3kbIqiYLj9U1ISy9Xw9/7IUzBMB8eJrUfwAAAAAA4P+o/8dem0jaYTMmNqcn0nxwNAztmn7Sk8HgLOyF7ZjaTmObPr7/569SK+fFYX5adA563yaTSbIcnHXKi/Kg5ykDwNf6P7t2/6z+b8XE1vTE8nG/X5wbawCYn/o/u3Yn9TOEpBOaMdFcje3q52/2tX4xLIs8fozvG3MA+G3ju/uGUQCAxXI7ehiPLltX1zcj8wAAWBDPwfTl3ADIAAA=',
@@ -17,6 +17,22 @@ export const isoFile = name => gunzipSync(Buffer.from(packed[name], 'base64'));
 
 const le = (value, bytes) => { const out = Buffer.alloc(bytes); if (bytes === 2) out.writeUInt16LE(value & 0xffff); else out.writeUInt32LE(value >>> 0); return out; };
 const be = (value, bytes) => le(value, bytes).reverse();
+// A ZIP archive after APPNOTE.TXT with files that are stored as they are, dated 6 May 2020, 12:00. `files` is a list of
+// [name, content]. A name may be a Buffer, which gives it no encoding. `method` is the number of the compression that the
+// archive names, and `wrong` the position of a file whose checksum does not match.
+export function zipFile(files, { method = 0, wrong = -1 } = {}) {
+  const parts = [], list = [];
+  let at = 0;
+  for (const [i, [name, content]] of files.entries()) {
+    const path = Buffer.from(name), data = Buffer.from(content);
+    const about = Buffer.concat([le(20, 2), le(Buffer.isBuffer(name) ? 0 : 0x800, 2), le(method, 2), le(12 << 11, 2), le(40 << 9 | 5 << 5 | 6, 2), le(crc32(data) ^ (i === wrong ? 1 : 0), 4), le(data.length, 4), le(data.length, 4), le(path.length, 2), le(0, 2)]);
+    parts.push(Buffer.from('PK\x03\x04'), about, path, data);
+    list.push(Buffer.from('PK\x01\x02'), le(20, 2), about, Buffer.alloc(10), le(at, 4), path);
+    at += 30 + path.length + data.length;
+  }
+  const entries = Buffer.concat(list);
+  return Buffer.concat([...parts, entries, Buffer.from('PK\x05\x06'), le(0, 4), le(files.length, 2), le(files.length, 2), le(entries.length, 4), le(at, 4), le(0, 2)]);
+}
 const LONG = ['OB', 'OW', 'SQ', 'UN', 'UT'];
 // One DICOM element after part 5 of the standard. `value` is text, a list of numbers for US and SS, a
 // Buffer, or a list of items, which are lists of elements, for SQ. `open` leaves out the length.

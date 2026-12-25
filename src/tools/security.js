@@ -518,11 +518,11 @@ function scanText(source, location = 'input') {
 tools['secret-scanner'] = tool('Scan text or a ZIP archive for leaked keys, tokens and passwords.', [choice('mode', 'Source', ['Text', 'ZIP archive']), asSecret(text('input', 'Text to scan', 'DATABASE_URL=postgres://app:s3cret@db.local/app\naws_key = AKIAIOSFODNN7EXAMPLE\nregular line\n')), usedWith({ mode: 'ZIP archive' }, files('application/zip,.zip', false, 'ZIP archive to scan'))], async ({ mode, input, files: chosen }) => {
   if (mode === 'ZIP archive') {
     const file = requireFile(chosen, 'ZIP archive');
-    const { ZipReader, BlobReader, TextWriter } = await import('@zip.js/zip.js');
-    const reader = new ZipReader(new BlobReader(file));
+    const { TextWriter } = await import('@zip.js/zip.js');
+    const zip = await (await import('../shared/zip.js')).openZip(file);
     try {
       const findings = [], scanned = [];
-      for (const entry of await reader.getEntries()) {
+      for (const entry of zip.entries) {
         if (entry.directory || entry.uncompressedSize > 5 * 1024 ** 2 || /\.(png|jpe?g|gif|webp|pdf|zip|gz|woff2?|exe|bin)$/i.test(entry.filename)) continue;
         const text = await entry.getData(new TextWriter()).catch(() => '');
         if (!text) continue;
@@ -530,7 +530,7 @@ tools['secret-scanner'] = tool('Scan text or a ZIP archive for leaked keys, toke
         findings.push(...scanText(text, entry.filename).findings);
       }
       return { stats: { 'Files scanned': scanned.length, Findings: findings.length }, table: findings.length ? { headers: ['Type', 'Location', 'Preview', 'Severity'], rows: findings } : undefined, text: findings.length ? undefined : 'No secrets matched the built-in patterns. This is not a guarantee of cleanliness.' };
-    } finally { await reader.close(); }
+    } finally { await zip.close(); }
   }
   const { findings, redacted } = scanText(input);
   return { stats: { Findings: findings.length }, table: findings.length ? { headers: ['Type', 'Location', 'Preview', 'Severity'], rows: findings } : undefined, text: redacted, files: findings.length ? [download('redacted.txt', redacted, 'text/plain')] : [] };

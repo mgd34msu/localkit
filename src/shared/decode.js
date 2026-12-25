@@ -63,10 +63,11 @@ export function byteOrderMark(b) {
 function textScore(text) {
   const scripts = new Map(), highs = new Map(), lows = new Map();
   const count = (map, key) => map.set(key, (map.get(key) || 0) + 1), most = map => Math.max(0, ...map.values());
-  let blanks = 0, round = 0, kana = 0, hindi = 0, breaks = 0, words = 0, last = 0;
+  let blanks = 0, round = 0, kana = 0, hindi = 0, breaks = 0, words = 0, last = 0, basic = 0;
   for (const char of text) {
     const code = char.codePointAt(0), high = code >> 8, low = code & 255, joined = high === last >> 8;
     last = code;
+    if (code < 256) basic++;
     if (/[ \t\r\n\u3000]/.test(char)) { blanks++; continue; }
     count(scripts, scriptOf(char)); count(highs, high); count(lows, low);
     // Basic letters read the other way round, such as U+6100 for "a"
@@ -79,7 +80,7 @@ function textScore(text) {
   }
   let letters = 0;
   for (const number of scripts.values()) letters += number;
-  return { score: most(scripts) + most(highs) - most(lows) - round + 2 * blanks, oneScript: most(scripts) >= letters * 0.9, varied: most(lows) < letters / 2, marks: Math.max(...[9, 44, 59, 124].map(byte => lows.get(byte) || 0)) > letters / 2, round: round > letters / 5, breaks: breaks > 1 && words < breaks / 4, kana: kana > letters / 5, hindi: hindi > letters / 3 };
+  return { basic, score: most(scripts) + most(highs) - most(lows) - round + 2 * blanks, oneScript: most(scripts) >= letters * 0.9, varied: most(lows) < letters / 2, marks: Math.max(...[9, 44, 59, 124].map(byte => lows.get(byte) || 0)) > letters / 2, round: round > letters / 5, breaks: breaks > 1 && words < breaks / 4, kana: kana > letters / 5, hindi: hindi > letters / 3 };
 }
 // Counts what tells UTF-16 from other text: shares of basic characters and of control bytes that no
 // text uses, and whether every second byte is 30 (`kana`) or 09 (`hindi`). Those are the high bytes of
@@ -123,7 +124,9 @@ const mostlyIntact = text => {
 // Hindi or a script with the bytes of line breaks and the text then reads as such. Kana without punctuation shows by nothing else. With line
 // breaks in it, it is a table when it has few other characters or, as 0|0|0, repeats one pair of them.
 // Without line breaks it is one when most characters hold the same tab or other mark between cells.
-// Bytes that form whole UTF-8 characters are not UTF-16, even with zero bytes between them.
+// Bytes that form whole UTF-8 characters are not UTF-16, even with zero bytes between them. Three ordinary characters
+// for each zero byte are text with a stray zero byte, as in "a\0b\n", unless the zero bytes make basic letters or line
+// breaks when the text is read as UTF-16.
 function unmarkedWide(bytes) {
   const sample = bytes.subarray(0, 65536), zeros = sample.includes(0), { plain, controls, kana, hindi, indic, cells } = byteSigns(sample);
   const signs = zeros || controls >= 0.02, byLetters = !signs || (plain > 0.75 && !indic), lines = sample.includes(10) || sample.includes(13);
@@ -132,6 +135,7 @@ function unmarkedWide(bytes) {
   if (!signs && strict(bytes, 'utf-8') !== null) return undefined;
   if (mostlyIntact(decodeAs(sample, 'utf-8'))) return undefined;
   const found = wideEncoding(bytes, zeros ? ['utf-32le', 'utf-32be', 'utf-16le', 'utf-16be'] : ['utf-16le', 'utf-16be']);
+  if (found && zeros && plain >= 0.75 && found.basic < (hindi || indic ? 1 : 2)) return undefined;
   // Short words of an old encoding with zero bytes between them. A line break and the digit or letter
   // behind it then look like single characters of Gurmukhi or Malayalam.
   if (found && zeros && ((cells && found.round) || found.breaks)) return undefined;

@@ -58,18 +58,22 @@ test('files with holes are filled in', () => {
     assert.ok(Buffer.from(entry.read()).equals(expected), kind);
   }
 });
-test('LK-557 damaged, cut and foreign files are refused', () => {
+test('LK-557 damaged and cut archives are reported, and foreign files refused', () => {
   assert.throws(() => list('cut.tar'), /cut off: "big\.bin" should have 5000 bytes, but only 988/);
-  assert.throws(() => list('damaged.tar'), /damaged after "a\.txt"/);
+  const damaged = readTar(sample('damaged.tar'));
+  assert.match(damaged.problem, /damaged after "a\.txt".*files are missing/);
+  assert.equal(damaged.entries[0].name, 'a.txt');
   assert.throws(() => list('notes.tar'), /may not be a TAR/);
   assert.throws(() => readTar(new Uint8Array(10240)), /may not be a TAR/);
   assert.throws(() => readTar(new Uint8Array(0)), /may not be a TAR/);
   const sizes = sample('sizes.tar');
-  // Cut in every block: either an error, or the message that the end mark is missing.
+  // Cut in every block: an error when no entry is complete, else the complete ones and a message.
   for (let length = 512; length < 5632; length += 100) {
     let result;
     try { result = readTar(sizes.subarray(0, length)); } catch (error) { assert.match(error.message, /TAR archive/); continue; }
     assert.equal(result.complete, false, String(length));
+    const whole = list('sizes.tar').slice(0, result.entries.length);
+    assert.deepEqual(result.entries.map((entry) => [entry.name, string(entry.read())]), whole.map((entry) => [entry.name, string(entry.read())]));
   }
   assert.equal(isTar(sample('notes.tar')), false);
 });

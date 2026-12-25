@@ -23,6 +23,19 @@ const TYPES = {
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', flac: 'audio/flac',
   pdf: 'application/pdf', json: 'application/json', txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', html: 'text/html',
 };
+// More types to show for a file that comes without one. Browsers give none to some files, such as those of a folder in Firefox.
+const MORE_TYPES = {
+  __proto__: null,
+  xml: 'application/xml', zip: 'application/zip', gz: 'application/gzip', tgz: 'application/gzip', tar: 'application/x-tar', '7z': 'application/x-7z-compressed', rar: 'application/vnd.rar', iso: 'application/x-iso9660-image',
+  htm: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', markdown: 'text/markdown', log: 'text/plain', tsv: 'text/tab-separated-values', yaml: 'application/yaml', yml: 'application/yaml', ics: 'text/calendar', vcf: 'text/vcard', eml: 'message/rfc822', rtf: 'application/rtf', epub: 'application/epub+zip', sqlite: 'application/vnd.sqlite3',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', odt: 'application/vnd.oasis.opendocument.text', ods: 'application/vnd.oasis.opendocument.spreadsheet', odp: 'application/vnd.oasis.opendocument.presentation', doc: 'application/msword', xls: 'application/vnd.ms-excel', ppt: 'application/vnd.ms-powerpoint',
+  heic: 'image/heic', ico: 'image/x-icon', psd: 'image/vnd.adobe.photoshop', opus: 'audio/ogg', aac: 'audio/aac', ttf: 'font/ttf', otf: 'font/otf', woff: 'font/woff', woff2: 'font/woff2',
+};
+// The type that the ending of a file name stands for, or ''.
+export function typeOfName(name) {
+  const ending = /[^/]\.([^./]+)$/.exec(name)?.[1].toLowerCase();
+  return TYPES[ending] || MORE_TYPES[ending] || '';
+}
 function asFile(file) {
   const blob = file.blob || file;
   const typed = blob.type && blob.type !== 'application/octet-stream';

@@ -325,7 +325,9 @@ export async function dicomPicture({ elements, format }, decodeJpeg) {
   const nested = tag => (find(tag) || elements.find(element => element.tag === tag && element.depth))?.value.split('\\').map(Number) || [];
   const slope = nested('0028,1053')[0] || 1, intercept = nested('0028,1052')[0] || 0;
   const [centre] = nested('0028,1050'), [wide] = nested('0028,1051'), way = find('0028,1056')?.value;
-  const values = new Float64Array(count), padding = find('0028,0120') && number('0028,0120', NaN), paddingEnd = find('0028,0121') ? number('0028,0121', padding) : padding;
+  // Some files store the filler for signed pixels as an unsigned number, 63536 for -2000.
+  const filler = (tag, fallback) => { const stored = number(tag, fallback); return signed && stored >= 2 ** (allocated - 1) ? stored - 2 ** allocated : stored; };
+  const values = new Float64Array(count), padding = find('0028,0120') && filler('0028,0120', NaN), paddingEnd = find('0028,0121') ? filler('0028,0121', padding) : padding;
   const isPadding = raw => padding !== undefined && raw >= Math.min(padding, paddingEnd) && raw <= Math.max(padding, paddingEnd);
   let low = Infinity, high = -Infinity;
   for (let p = 0; p < count; p++) {
@@ -335,7 +337,9 @@ export async function dicomPicture({ elements, format }, decodeJpeg) {
   }
   if (low > high) low = high = 0;
   let grey, range;
-  const tidy = number => Number(number.toPrecision(6));
+  // MONOCHROME1 shows the lowest value white.
+  const inverted = colours === 'MONOCHROME1', tidy = number => Number(number.toPrecision(6));
+  const blackToWhite = (...ends) => (inverted ? ends.reverse() : ends).map(tidy).join(' to ');
   if (Number.isFinite(centre) && wide >= 1 && !float) {
     const exact = way === 'LINEAR_EXACT', c = exact ? centre : centre - 0.5, w = exact ? wide : Math.max(wide - 1, 1e-6);
     grey = way === 'SIGMOID' ? v => 255 / (1 + Math.exp(-4 * (v - centre) / wide)) : v => ((v - c) / w + 0.5) * 255;
@@ -346,12 +350,11 @@ export async function dicomPicture({ elements, format }, decodeJpeg) {
   if (!grey && bits <= 8 && !signed && !float) {
     const top8 = 2 ** bits - 1, from = intercept, to = top8 * slope + intercept;
     grey = v => (v - from) / (to - from) * 255;
-    range = `${tidy(from)} to ${tidy(to)}`;
+    range = blackToWhite(from, to);
   } else if (!grey) {
     grey = low === high ? () => 128 : v => (v - low) / (high - low) * 255;
-    range = `${tidy(low)} to ${tidy(high)}`;
+    range = blackToWhite(low, high);
   }
-  const inverted = colours === 'MONOCHROME1';
   for (let p = 0; p < count; p++) {
     const level = Math.max(0, Math.min(255, grey(values[p])));
     data[p * 4] = data[p * 4 + 1] = data[p * 4 + 2] = inverted ? 255 - level : level;
