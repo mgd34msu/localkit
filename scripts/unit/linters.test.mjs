@@ -84,6 +84,43 @@ test('LK-003: a host name with ports, an address in a remark and a wrong range b
   assert.match(refusal('fe80::1%eth0/64'), /Leave out %eth0\.$/);
 });
 
+test('LK-003: a service, an application, a protocol or an action behind an address stays in the advised rule', () => {
+  for (const [line, from, to] of [
+    ['192.168.1.10 nginx', 'from 192.168.1.10 to any port nginx', 'to 192.168.1.10 port nginx'], ['10.0.0.1 ms-wbt-server', 'from 10.0.0.1 to any port ms-wbt-server', 'to 10.0.0.1 port ms-wbt-server'],
+    ['10.0.0.1 nginx/tcp', 'from 10.0.0.1 to any port nginx proto tcp', 'to 10.0.0.1 port nginx proto tcp'], ['10.0.0.1 9pfs/tcp', 'from 10.0.0.1 to any port 9pfs proto tcp', 'to 10.0.0.1 port 9pfs proto tcp'],
+    ['192.168.1.10 OpenSSH', 'from 192.168.1.10 to any app OpenSSH', 'to 192.168.1.10 app OpenSSH'], ['192.168.1.10 Nginx Full', 'from 192.168.1.10 to any app Nginx Full', 'to 192.168.1.10 app Nginx Full'],
+    ['10.0.0.1 esp', 'from 10.0.0.1 proto esp', 'to 10.0.0.1 proto esp'], ['10.0.0.1 gre', 'from 10.0.0.1 proto gre', 'to 10.0.0.1 proto gre'],
+    ['192.168.1.10 deny', 'deny from 192.168.1.10', 'deny to 192.168.1.10'], ['192.168.1.10 (blocked)', 'deny from 192.168.1.10', 'deny to 192.168.1.10'], ['192.168.1.10 do not allow', 'deny from 192.168.1.10', 'deny to 192.168.1.10'],
+    ['192.168.1.10 limit ssh', 'limit from 192.168.1.10 to any port ssh', 'limit to 192.168.1.10 port ssh'], ['192.168.1.10 nginx reject', 'reject from 192.168.1.10 to any port nginx', 'reject to 192.168.1.10 port nginx'], ['192.168.1.10 out', 'out from 192.168.1.10', 'out to 192.168.1.10'],
+  ]) {
+    const message = refusal(line);
+    assert.ok(message.includes(`Write "${from}" for requests from this address, or "${to}" for requests to it.`), `${line}: ${message}`);
+    for (const rule of [from, to]) assert.equal(readUfwRule(rule).words.join(' '), /^(?:deny|limit|reject)/.test(rule) ? rule : `allow ${rule}`);
+  }
+  // The name may be a remark all the same. Then it is said that the rule is for all ports.
+  assert.match(refusal('192.168.1.10 nginx'), / Write "app" in place of "port" if nginx is an application\. If "nginx" is a remark, write "from 192\.168\.1\.10 comment nginx", a rule for all ports\.$/);
+  assert.match(refusal('192.168.1.10 backup server'), /"comment backup server"\. The rule is for all ports\.$/);
+  assert.equal(refusal('10.0.0.1 "Nginx Full" proto tcp'), 'An application has its protocol already. Leave out "proto tcp".');
+  assert.equal(refusal('allow 192.168.1.10 deny'), 'Write only one of "allow" and "deny", in front of the address.');
+  for (const line of ['22/tcp (deny)', '22/tcp laptop deny']) assert.equal(refusal(line), 'Write "deny" in front of the port, as in "deny 22/tcp".');
+});
+
+test('LK-003: services that begin with a digit, "any" with a port, and addresses with * or in other words', () => {
+  for (const name of ['9pfs/tcp', '4talk/tcp', '2ping/udp', '3Com-nsd/tcp', '802-11-iapp/tcp']) assert.equal(refusal(name), `accepted as allow ${name}`);
+  for (const name of ['1.22/tcp', '1_2/tcp', '1-2.3/udp']) assert.match(refusal(name), /is not a port or a service\.$/);
+  assert.equal(refusal('any:22'), '"any:22" is an address with a port. Write "to any port 22", or the port alone, as in "22".');
+  assert.equal(refusal('any:80,443/udp'), '"any:80,443/udp" is an address with a port. Write "to any port 80,443 proto udp", or the port alone, as in "80,443/udp".');
+  assert.match(refusal('any:22 from 10.0.0.1'), /Write "from 10\.0\.0\.1 to any port 22"\.$/);
+  for (const line of ['192.168.1.* 22', '192.168.1.*', '192.168.1.*:22', 'from 192.168.1.* to any port 22', '22/tcp 192.168.1.*', '22/tcp laptop (192.168.1.*)', '192.168.1.10 192.168.1.*']) assert.equal(refusal(line), 'ufw takes no * in an address. Write a network, such as 192.168.1.0/24.', line);
+  assert.match(refusal('192.168.*.* 22'), /such as 192\.168\.0\.0\/16\.$/);
+  assert.match(refusal('192.168.1.x 22'), /^ufw takes no x in an address/);
+  // Behind a port no remark is advised that holds an address, because the port would be open for everybody.
+  for (const line of ['22/tcp 192.168.1.10-20', '22/tcp laptop 192.168.1.10-20', '22/tcp (192.168.1.10-192.168.1.20)', '192.168.1.10-20 22', 'from 192.168.1.10-20 to any port 22']) assert.match(refusal(line), /^ufw takes no range of addresses\. Write each address on its own line, or a network such as 192\.168\.1\.0\/24\.$/, line);
+  for (const line of ['22/tcp (192.168.1.10)', '22/tcp only 192.168.1.10', '22/tcp <192.168.1.10>', '22/tcp ip=192.168.1.10', '22/tcp src:192.168.1.10.', '22/tcp laptop-192.168.1.10']) assert.match(refusal(line), /Write "from 192\.168\.1\.10 to any port 22 proto tcp" .* for requests to it\.$/, line);
+  assert.match(refusal('22/tcp laptop 192.168.1.300'), /^"300" in "192\.168\.1\.300"/);
+  for (const line of ['Python 3.10.x', '3.x']) assert.equal(refusal(line), `accepted as allow ${line}`);
+});
+
 test('LK-031: a download is reported in a list exactly when Bash runs it', (t) => {
   try { execFileSync('bash', ['-c', ':']); } catch { return t.skip('Bash is missing.'); }
   const folder = mkdtempSync(join(tmpdir(), 'localkit-list-'));
@@ -118,6 +155,12 @@ test('LK-002: one Indian digit in front of a unit, a sign or words is read in UT
   for (const text of ['५ km', '५ km\n', '५% off\n', '५%\n', '৫ kg rice\n', '५ km to Delhi\n', '৫ st', '૩ km\r\n', '੫) ok\n', '൩ %\n', '५. a', 'क) ab\n', '५km', '५kg\n', '૭ GB', '५x\n', '५/7\r\n', '৫-5\n']) for (const swap of [false, true]) {
     const bytes = Buffer.from(text, 'utf16le');
     assert.equal(decodeText(new Uint8Array(swap ? bytes.swap16() : bytes)).text, text);
+  }
+  // One digit does not make a whole text unlike UTF-16, at the end of a line, in front of a letter or beside another sign.
+  const long = 'The quick brown fox jumps over the lazy dog and goes home.\n'.repeat(40);
+  for (const digit of ['५', '৫', '੫', '૫', '൫']) for (const text of ['Room ५\n' + long, '५km\n' + long, 'Room ५', 'No ५', 'Room ५\n', '५th floor', '५th floor\n', 'Class ५A\n', 'Total: ५km\n', '५min', '५st', '५st\r\n', 'A५\n', '५/7', 'Price ५ €\n', '“Room ५” – ok\n', 'a,b\n५,2\n', '५\r\n'].map((text) => text.replaceAll('५', digit))) for (const swap of [false, true]) {
+    const bytes = Buffer.from(text, 'utf16le'), found = decodeText(new Uint8Array(swap ? bytes.swap16() : bytes));
+    assert.deepEqual([found.text, found.encoding], [text, swap ? 'utf-16be' : 'utf-16le']);
   }
   // A table of single letters with zero bytes between them stays as it is.
   for (const text of ['m\th\0e\0', 'n\t%\x005\0', 'a\n\0b\0']) assert.equal(decodeText(Uint8Array.from(Buffer.from(text, 'latin1'))).text, text);

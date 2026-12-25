@@ -21,10 +21,23 @@ export const checks = [{
     assert.match((await run('example.com proto tcp')).error, /Leave out "proto tcp"/);
   },
 }, {
+  tool: 'ufw-builder', name: 'LK-003: what stands behind an address stays in the advised rule, and services that begin with a digit are taken',
+  async run({ open }) {
+    const session = await open({ plainHttp: true }), run = (rules) => session.runTool('ufw-builder', { rules });
+    for (const [typed, expected] of [['192.168.1.10 nginx', 'allow from 192.168.1.10 to any port nginx'], ['192.168.1.10 Nginx Full', "allow from 192.168.1.10 to any app 'Nginx Full'"], ['10.0.0.1 esp', 'allow from 10.0.0.1 proto esp'], ['192.168.1.10 deny', 'deny from 192.168.1.10'], ['any:22', 'allow to any port 22']]) {
+      const [, rule] = /Write "([^"]*)"/.exec((await run(typed)).error) ?? [];
+      const { text } = await run(rule);
+      assert.ok(text.includes(`ufw ${expected}`), `${typed}: ${rule}: ${text}`);
+    }
+    assert.match((await run('22/tcp\n9pfs/tcp')).text, /^ufw allow 9pfs\/tcp$/m);
+    assert.match((await run('192.168.1.* 22')).error, /ufw takes no \* in an address\. Write a network, such as 192\.168\.1\.0\/24\./);
+    assert.match((await run('22/tcp 192.168.1.10-20')).error, /ufw takes no range of addresses/);
+  },
+}, {
   tool: 'encoding-converter', name: 'LK-002: short Chinese and Hindi files in UTF-16 without a mark, and words with a zero byte behind them, are read as they are',
   async run({ open }) {
     const session = await open({ plainHttp: true }), read = async (buffer) => (await session.runTool('encoding-converter', { files: { name: 'a.txt', mimeType: 'text/plain', buffer } })).text;
-    for (const text of ['上升\n', '利弊\n', '५ km\n', '५km\n']) assert.equal((await read(Buffer.from(text, 'utf16le'))).trim(), text.trim());
+    for (const text of ['上升\n', '利弊\n', '५ km\n', '५km\n', 'Room ५\nThe quick brown fox\n', '५th floor\n', 'No ५']) assert.equal((await read(Buffer.from(text, 'utf16le'))).trim(), text.trim());
     assert.match(await read(Buffer.from('baskír\n\0', 'latin1')), /^baskír/);
   },
 }, {

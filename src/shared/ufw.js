@@ -21,9 +21,19 @@ const portText = typed => typed.replace(/\s*[-:]\s*/g, ':').replace(/[\s,]+/g, '
 // Whether several words in front of from, to or comment are the name of an application, such as 7 Days to Die, and not a
 // port or service with a remark behind it, such as 22 ssh.
 const isName = ([first, second]) => !service.test(first.replace(/\/(?:tcp|udp)$/, '')) && !(/^\d+$/.test(first) && (!/^[A-Z][a-z]/.test(second) || service.test(second.toLowerCase()) || /^Comment$/.test(second)));
+// The action among words that were typed behind a port or address, also as "(deny)", "blocked" and "do not allow", or ''.
+const isNot = /^(?:do|not|don't|dont|never|no)$/i, bareWord = word => word.toLowerCase().replace(/^[^a-z]+|(?<=[a-z])[^a-z]+$/g, '');
+const actionOf = word => { const plain = bareWord(word); return /^(?:block(?:ed)?|drop(?:ped)?|ban(?:ned)?|denied)$/.test(plain) ? 'deny' : action.test(plain) ? plain : ''; };
+function typedAction(words) {
+  const found = [...new Set(words.map(actionOf).filter(Boolean))], negated = words.some(word => /^(?:not|don't|dont|never|no)$/i.test(word));
+  return found.length !== 1 ? '' : !negated ? found[0] : found[0] === 'allow' ? 'deny' : '';
+}
 // Says what to do with the words behind a complete port or service, as in "22/tcp ssh" and "22/tcp 80/tcp".
 function behindPort(port, after) {
-  const rest = after.trim(), [, face] = /^(?:in\s+)?on\s+(\S+)$/i.exec(rest) ?? [], [, act] = /^(allow|deny|reject|limit)(?:\s|$)/i.exec(rest) ?? [];
+  const rest = after.trim(), [, face] = /^(?:in\s+)?on\s+(\S+)$/i.exec(rest) ?? [];
+  // The remark without its brackets, and what belongs to the rule behind it.
+  const [, words, place] = /^([^]*?)(?:\s+((?:from|to)\s+(?:any|[\da-f]*[.:])[^]*))?$/i.exec(rest), remark = words.replace(/^[\s(\[:–—-]+/, '').replace(/(?<![\s)\]])[\s)\]]+$/, '');
+  const typed = typedAction(words.split(/\s+/)), act = typed !== 'allow' || /^\W*allow\b/i.test(rest) ? typed : '';
   if (/^comment$/i.test(rest)) return 'The text of the remark is missing behind "comment".';
   const wrong = /^\d[\d,:-]*(?:\/\w+)?$/.test(port) && portFault(port.replace(/,*(?:\/.*)?$/, ''), 'tcp');
   if (wrong) return wrong;
@@ -32,11 +42,11 @@ function behindPort(port, after) {
   if (/^(?:and|or|&+|\+|;|,)(?:\s|$)|^(?:(?:port|tcp|udp)\s+)?\d[\d:,-]*(?:[\/,;]|\s|$)|^[\w-]+\/(?:tcp|udp)(?:\W|$)/i.test(rest)) return `Write each port on its own line, not ${shown(`${port} ${rest}`)}.`;
   if (service.test(rest) && service.test(port)) return `Write each service on its own line, not ${shown(`${port} ${rest}`)}.`;
   if (face) return `Write the interface in front, as in "in on ${face} to any port ${port.replace(/\/(\w+)$/, ' proto $1')}".`;
-  if (act) return `Write "${act.toLowerCase()}" in front of the port, as in "${act.toLowerCase()} ${port}".`;
+  // With the address in a remark the port would be open for everybody.
+  const wrongPlace = rest.split(/\s+/).map(word => word.replace(/^[^\p{L}\p{N}]+|(?<=[\p{L}\p{N}*])[^\p{L}\p{N}*]+$/gu, '')).filter(word => word.includes('.')).map(word => placeFault(word) || hostFault(word) || (/^\d+(?:\.\d+){3}(?:\/\d+)?$/.test(word) ? addressError(word) : '')).find(Boolean);
+  if (wrongPlace) return wrongPlace;
+  if (act) return `Write "${act}" in front of the port, as in "${[act, port, place].filter(Boolean).join(' ')}".`;
   if (/^(?:in|out)$/i.test(rest)) return `Write "${rest.toLowerCase()}" in front of the port, as in "${rest.toLowerCase()} ${port}".`;
-  if (rest.includes('.') && hostFault(rest)) return hostFault(rest);
-  // The remark without its brackets, and what belongs to the rule behind it.
-  const [, words, place] = /^([^]*?)(?:\s+((?:from|to)\s+(?:any|[\da-f]*[.:])[^]*))?$/i.exec(rest), remark = words.replace(/^[\s(\[:–—-]+/, '').replace(/(?<![\s)\]])[\s)\]]+$/, '');
   const advice = !remark ? '' : place ? ` Write a remark at the end of the line, as "comment ${remark}".` : ` Write a remark as "comment ${remark}".`;
   return `${shown(words)} behind ${service.test(port.replace(/\/\w+$/, '')) ? 'the service' : 'the port'} is not part of a rule.${advice}`;
 }
@@ -161,7 +171,7 @@ function readPlace(value) {
   const [host, mask] = value.split('/');
   return mask?.includes('.') ? readIPv4(host) && readIPv4(mask) : mask === undefined ? readAddress(host) : readCidr(value);
 }
-const isPlace = value => { try { return Boolean(readPlace(value)); } catch { return false; } };
+const addressError = value => { try { readPlace(value); return ''; } catch (error) { return error.message; } }, isPlace = value => !addressError(value);
 // An address without its brackets, and the port that was typed behind it, as in 192.168.1.10:22 and [fd00::1]:22/tcp, or null.
 function placeAndPort(typed) {
   const [, place, list, proto] = /^(any|\d+(?:\.\d+)+(?:\/[\d.]+)?|\[[^\]]+\](?:\/\d+)?):(\d[\d:,-]*)(?:\/(tcp|udp))?$/i.exec(typed) ?? [];
@@ -171,17 +181,17 @@ function placeAndPort(typed) {
 const looksLikePlace = word => (/^(?:\d+(?:\.\d+)+|[\da-f]*(?::[\da-f]*){2,}(?:\d*(?:\.\d+){3})?(?:%[^\s/]+)?)(?:\/[\d.]+)?$/i.test(word) && (!/^\d+(?::\d+){2,}$/.test(word) || isPlace(word)));
 // What is wrong with a rule whose address stands without from or to, or with its port as in 192.168.1.10:22, and how to write
 // the whole rule, or ''. The rule that is advised keeps the action, the interface, the ports and the protocol that were typed.
-function addressFault(rule) {
-  const at = bodyStart(rule), body = rule.slice(at), places = {}, protos = new Set(), others = [], head = rule.slice(rule[0] === 'allow' ? 1 : 0, at);
-  let side = '', loose, bare = '', joined = '', twoPorts = false, list = false;
+function addressFault(rule, given) {
+  const at = bodyStart(rule), body = rule.slice(at), places = {}, protos = new Set(), head = rule.slice(rule[0] === 'allow' ? 1 : 0, at);
+  let side = '', others = [], loose, bare = '', joined = '', twoPorts = false, list = false;
   // The ports or application behind an address, or in front of all.
   const add = (ports, proto) => {
     if (proto) protos.add(proto.toLowerCase());
     if (side ? places[side].ports : loose) twoPorts = true; else if (side) places[side].ports = ports; else loose = ports;
   };
   for (let i = 0; at && i < body.length; i++) {
-    // Without the comma behind it, and an address without round brackets.
-    const [word, next] = body.slice(i, i + 2).map(part => part.replace(/(?<=[^,;])[,;]+$/, '')).map(part => { const inner = part.replace(/^\(|\)$/g, ''); return looksLikePlace(inner) || placeAndPort(inner) ? inner : part; }), key = word.toLowerCase();
+    // Without the comma behind it, and an address without round brackets and the like, as in "ip=192.168.1.10".
+    const [word, next] = body.slice(i, i + 2).map(part => part.replace(/(?<=[^,;])[,;]+$/, '')).map(part => { const inner = part.replace(/^(?:[a-z]+[=:@-](?=\d+(?:\.\d+){3}))?[(<{@#=]*|(?<![)>}.!?])[)>}.!?]+$/gi, ''); return looksLikePlace(inner) || placeAndPort(inner) ? inner : part; }), key = word.toLowerCase();
     const isSide = /^(?:from|to)$/.test(key) && next !== undefined, place = isSide ? next : word, both = placeAndPort(place), host = place.replace(/^\[([^\]]*)\]/, '$1');
     // Behind other words, 1.2 and the like are part of a name or remark.
     if (isSide || both || looksLikePlace(host) && (!i || /^(?:\d+\.){3}|:/.test(host))) {
@@ -197,7 +207,7 @@ function addressFault(rule) {
       if (both) { places[side].moves = true; add(both.ports, both.proto); }
     } else if (/^[,;]+$/.test(key)) continue;
     else if (key === 'proto' && next !== undefined) { protos.add(next.toLowerCase()); i++; }
-    else if (/^(?:tcp|udp)$/.test(key)) protos.add(key);
+    else if (protocol.test(key) && key !== 'any') protos.add(key);
     else if (/^(?:in|out)$/.test(key) && body[i + 1] === 'on') continue;
     else if (key === 'on' && next !== undefined && !head.includes('on')) { head.push(body[i - 1] === 'out' ? 'out' : 'in', 'on', next); i++; }
     else if (word === 'app' && next !== undefined) {
@@ -218,12 +228,31 @@ function addressFault(rule) {
     else others.push(body[i]);
   }
   if (!bare && !joined) return '';
-  if (bare && !isPlace(places.bare.host)) {
+  const everywhere = /^any$/i.test(places.bare?.host ?? '');
+  if (everywhere) places.bare.host = 'any';
+  if (bare && !everywhere && !isPlace(places.bare.host)) {
     if (others.length) return '';
-    try { readPlace(places.bare.host); } catch (error) { return error.message; }
+    return addressError(places.bare.host);
   }
   if (list) return `Write each address on its own line, not ${shown(body.join(' '))}. A network such as 192.168.1.0/24 stands for all of its addresses.`;
   if (places.bare && places.from && places.to) return `${shown(bare)} is an address. Leave it out, or write it behind "from" or "to".`;
+  const wrong = others.map(word => placeFault(word) || (word.includes('.') ? hostFault(word) : '')).find(Boolean);
+  if (wrong) return wrong;
+  // An action, in or out behind the address belongs in front of the rule.
+  const act = typedAction(others), direction = others.length === 1 && !head.includes('on') ? /^(?:in|out)$/i.exec(others[0])?.[0].toLowerCase() : '';
+  if (act && given && !head.includes(act) && act !== rule[0]) return `Write only one of "${rule.find(word => action.test(word))}" and "${act}", in front of the address.`;
+  if (act) {
+    others = others.filter(word => !actionOf(word) && !isNot.test(word));
+    if (!given && act !== 'allow') head.unshift(act);
+  }
+  if (direction) { others = []; if (!head.includes(direction)) head.push(direction); }
+  // A name behind an address without a port is that of a service, as nginx/tcp, or of an application, as Nginx Full. With
+  // the name in a remark the rule would be for all ports.
+  const remark = others.join(' ').replace(/^[\s(\[:–—-]+|(?<![\s,;:])[\s,;:]+$|(?<![\s)\]])[\s)\]]+$/g, ''), name = loose || Object.values(places).some(({ ports }) => ports) || remark !== others.join(' ').replace(/(?<![,;])[,;]+$/, '') ? '' : remark;
+  const [, named, ending] = /^([\w.+-]+)\/(tcp|udp)$/i.exec(name) ?? [], either = /^(?:[a-z][a-z\d-]*|\d[\w-]*)$/.test(name) && !keyword.test(name);
+  if (ending) { protos.add(ending.toLowerCase()); loose = ['port', named]; }
+  else if (either) loose = ['port', name];
+  else if ((/^[A-Z]/.test(name) || /^\S*[A-Z]\S*$/.test(name)) && !nameFault(name)) loose = ['app', name];
   if (protos.size > 1) return `Write one line for ${[...protos].join(' and one for ')}.`;
   const compose = (from, to) => {
     let ports = to?.ports;
@@ -234,13 +263,18 @@ function addressFault(rule) {
     const proto = [...protos][0] ?? (words.some((word, i) => words[i - 1] === 'port' && /^\d+[,:]/.test(word)) ? 'tcp' : '');
     return [...head, ...words, ...proto ? ['proto', proto] : []];
   };
-  const { from, to } = places, own = places.bare && { ...places.bare, moves: true };
-  const rules = twoPorts ? [null] : !own ? [compose(from, to)] : from ? [compose(from, own)] : to ? [compose(own, to)] : [compose(own), compose(undefined, own)];
+  const { from, to } = places, own = places.bare && { ...places.bare, moves: true }, isRule = words => /^(?:route|insert|prepend|delete)$/.test(words[0]) || action.test(words[0]);
+  const rules = twoPorts ? [null] : !own ? [compose(from, to)] : from ? [compose(from, own)] : to ? [compose(own, to)] : everywhere ? [compose(undefined, own)] : [compose(own), compose(undefined, own)];
   if (rules.includes(null)) return `Write each port on its own line, not ${shown(body.join(' '))}.`;
-  const fault = rules.map(words => ufwFault(rule[0] === 'allow' ? ['allow', ...words] : words)).find(Boolean);
+  const fault = rules.map(words => ufwFault(isRule(words) ? words : ['allow', ...words])).find(Boolean);
   if (fault) return fault;
-  const [first, second] = rules.map(words => shown(words.join(' '))), rest = others.join(' ').replace(/^[\s(\[:–—-]+|(?<![\s)\]])[\s)\]]+$/g, '');
-  return `${shown(bare || joined)} is an address${placeAndPort(bare || joined) ? ' with a port' : ''}. Write ${second ? `${first} for requests from this address, or ${second} for requests to it` : first}.${rest && ` Write a remark at the end of the line, as "comment ${rest}".`}`;
+  const [first, second] = rules.map(words => shown(words.join(' '))), alone = everywhere && /^"to any port ([^ ]+)(?: proto (tcp|udp))?"$/.exec(first);
+  const advice = second ? `${first} for requests from this address, or ${second} for requests to it` : first + (alone ? `, or the port alone, as in "${alone[1]}${alone[2] ? '/' + alone[2] : ''}"` : '');
+  const whole = loose, isName = name && !ending && loose;
+  if (isName) loose = undefined;
+  const notes = isName ? `${either && !protos.size ? ` Write "app" in place of "port" if ${name} is an application.` : ''} If ${shown(name)} is a remark, write ${shown([...compose(own ?? from, own ? undefined : to), 'comment', name].join(' '))}, a rule for all ports.`
+    : remark && !ending ? ` Write a remark at the end of the line, as "comment ${remark}".${whole || rules.some(words => words.includes('port') || words.includes('app')) ? '' : ' The rule is for all ports.'}` : '';
+  return `${shown(bare || joined)} is an address${placeAndPort(bare || joined) ? ' with a port' : ''}. Write ${advice}.${notes}`;
 }
 // Why a host name with ports, as in nas.local:22 and localhost:80,443/tcp, is no address, or '' for another word. In tcp:22,
 // ssh:22 and Plex:32400 the name is none of a host.
@@ -249,11 +283,19 @@ function hostFault(word) {
   const isHost = /\p{L}/u.test(name) && (name.includes('.') || name === small && ![keyword, protocol, action, service].some(words => words.test(small)) || small === 'localhost');
   return isHost ? 'ufw takes no host names. Write the address, as in "from 192.168.1.10 to any port 22".' : '';
 }
+// Why a range of addresses, as in 192.168.1.10-20, or an address with a sign for any number, as in 192.168.1.*, is no
+// address, or '' for another word.
+function placeFault(word) {
+  if (/^\d+(?:\.\d+){3}[-–]\d+(?:\.\d+)*(?:[:/]\S*)?$/.test(word)) return 'ufw takes no range of addresses. Write each address on its own line, or a network such as 192.168.1.0/24.';
+  const [, typed] = /^(\d+(?:\.(?:\d+|\*)){1,3})(?:[:/]\S*)?$/.exec(word) ?? /^(\d+\.(?:\d+\.(?:\d+|x)|x\.x)\.x)(?:[:/]\S*)?$/i.exec(word) ?? [];
+  if (!typed || !/[*x]/i.test(typed)) return '';
+  const known = typed.split('.').findIndex(part => !/^\d/.test(part)), network = `${typed.split('.').slice(0, known).join('.')}${'.0'.repeat(4 - known)}/${known * 8}`;
+  return `ufw takes no ${/[*x]/i.exec(typed)[0]} in an address. Write a network, such as ${isPlace(network) ? network : '192.168.1.0/24'}.`;
+}
 // Why one word that looks like ports or an address with a name is none, or '' for another word.
 function wordFault(word = '') {
   if (/^\d+(?::\d+){2,}(?:\/(?:tcp|udp))?$/i.test(word) && !isPlace(word)) return portFault(word.split('/')[0], 'tcp');
-  if (/^\d+(?:\.\d+){3}[-–]\d+(?:\.\d+)*$/.test(word)) return `ufw takes no range of addresses. Write each address on its own line, or a network such as "from 192.168.1.0/24".`;
-  return hostFault(word);
+  return placeFault(word) || hostFault(word);
 }
 const nameFault = name => /^[a-z\d][\w .+-]*$/i.test(name) && name !== 'all' && name !== 'any' ? '' : `${shown(name)} is not a port, a service or the name of an application.`;
 function interfaceFault(name) {
@@ -294,7 +336,7 @@ export function ufwFault(rule) {
     if (proto !== undefined && !/^(?:tcp|udp|any)$/.test(proto)) return `${shown(proto)} is not a protocol. Write /tcp or /udp behind the port.`;
     if (/^[\d,:-]+$/.test(name)) return portFault(name, proto);
     if (serviceFault(name, proto)) return serviceFault(name, proto);
-    if (proto !== undefined && /^\d[\w.+ -]*$/.test(name)) return `${shown(name)} is not a port or a service.`;
+    if (proto !== undefined && /^\d[\d.+ _-]*$/.test(name)) return `${shown(name)} is not a port or a service.`;
     return /[,:]/.test(name) ? `Write numbers in place of ${shown(name)}. ufw takes a list or a range only of port numbers.` : nameFault(name);
   }
   const has = {}, apps = new Set(), versions = new Set();
@@ -314,7 +356,7 @@ export function ufwFault(rule) {
     if (word === 'app') { apps.add(key); if (nameFault(value)) return nameFault(value); }
     if (word === 'proto' && !protocols.includes(value)) return `${shown(value)} is not a protocol that ufw knows. Write tcp or udp.`;
     if ((word === 'from' || word === 'to') && value !== 'any') {
-      try { versions.add(readPlace(value).version); } catch (error) { return hostFault(value) || error.message; }
+      try { versions.add(readPlace(value).version); } catch (error) { return placeFault(value) || hostFault(value) || error.message; }
       if (value.includes('%')) return `ufw takes no interface name behind the address. Leave out ${/%[^/]*/.exec(value)[0]}.`;
     }
   }
@@ -366,11 +408,12 @@ export function readUfwRule(line) {
   if (!rule.length) return null;
   if (!whole && alone.test(rule.join(' '))) return { words: rule.map(word => word.toLowerCase()), comment };
   if (rule[0] === 'app' ? whole || /^(?:list|info|update|default)$/.test(rule[1] ?? '') : whole && others.test(rule[0])) return { words: joinNames(rule), comment };
-  if (!action.test(rule[0]) && !(/^(?:route|insert|prepend|delete)$/.test(rule[0]) && (whole || rule.length > 1))) rule.unshift('allow');
+  const given = action.test(rule[0]) || /^(?:route|insert|prepend|delete)$/.test(rule[0]) && (whole || rule.length > 1);
+  if (!given) rule.unshift('allow');
   // "22 log" is "log 22" for ufw.
   if (/^log(?:-all)?$/.test(rule.at(-1)) && bodyStart(rule) < rule.length) rule.splice(bodyStart(rule), 0, rule.pop());
   if (/^(?:comment|COMMENT)$/.test(rule.at(-1)) && bodyStart(rule) < rule.length) throw new Error('The text of the remark is missing behind "comment".');
-  const misplaced = addressFault(rule) || wordFault(rule.slice(bodyStart(rule)).find(word => !/^(?:port|proto|tcp|udp)$/i.test(word)));
+  const misplaced = addressFault(rule, given) || wordFault(rule.slice(bodyStart(rule)).find(word => !/^(?:port|proto|tcp|udp)$/i.test(word)));
   if (misplaced) throw new Error(misplaced);
   rule = writeName(joinNames(writePorts(rule)));
   const fault = ufwFault(rule);
