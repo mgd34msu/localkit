@@ -1,5 +1,5 @@
 import { text, files, choice, toggle, tool, download, bytesOf, basename } from './schema.js';
-import { explainTeXError, jobName, mainFile, missingNote, nameIn, pathOf, wantedFiles } from '../shared/tex.js';
+import { explainTeXError, jobName, mainFile, missingNote, nameIn, pathOf, texSources, wantedFiles } from '../shared/tex.js';
 
 const sample = String.raw`\documentclass{article}
 \usepackage{amsmath}
@@ -35,7 +35,7 @@ export const tools = {
     const { needFiles } = await import('../shared/loading.js');
     await needFiles('TeX', [url + '/busytex_worker.js']);
     const { BusyTexRunner, PdfLatex, XeLatex, LuaLatex } = await import('texlyre-busytex');
-    const primary = await mainFile(files);
+    const primary = await mainFile(files), { contents, note: encodings } = await texSources(files, engine);
     const mainPath = primary ? basename(pathOf(primary)) : 'main', name = nameIn(mainPath), folder = mainPath.slice(0, -name.length);
     const additionalFiles = [];
     for (const file of files.filter(file => file !== primary)) {
@@ -43,10 +43,10 @@ export const tools = {
       if (path.includes('\\') || path.split('/').some(part => ['', '.', '..'].includes(part))) throw new Error('Use local project files with simple filenames.');
       // Biber gets all .bib files in one folder, so only the one beside the main file may use its name.
       if (bibliography === 'Biber' && path.endsWith('.bib') && files.some(other => other !== file && pathOf(other) === folder + nameIn(path))) continue;
-      additionalFiles.push({ path, content: await bytesOf(file) });
+      additionalFiles.push({ path, content: contents.get(file) ?? await bytesOf(file) });
     }
-    const source = primary ? await primary.text() : input;
-    if (!source.trim()) throw new Error('Enter LaTeX source or open a main .tex file.');
+    const source = primary ? contents.get(primary) : input;
+    if (typeof source === 'string' ? !source.trim() : !source.length) throw new Error('Enter LaTeX source or open a main .tex file.');
     const job = jobName(name, additionalFiles.filter(file => file.path.startsWith(folder)).map(file => file.path.slice(folder.length)));
     // An earlier PDF under the output name would be handed back as the result when TeX makes none.
     const projectFiles = additionalFiles.filter(file => file.path !== folder + job + '.pdf');
@@ -101,13 +101,13 @@ export const tools = {
       result = await compile(loaded, 'Loading more TeX packages…');
     }
     if (failed()) {
-      const why = explainTeXError(result.log, { packages }) || 'TeX Live could not compile this document.';
+      const why = [explainTeXError(result.log, { packages }) || 'TeX Live could not compile this document.', encodings].filter(Boolean).join(' ');
       throw new Error(result.log ? `${why}\n\nThe end of the TeX log:\n${result.log.slice(-8000)}` : why);
     }
     return {
       files: [download(name + '.pdf', result.pdf, 'application/pdf')],
       ...(result.log ? { text: result.log.slice(-8000) } : {}),
-      note: missingNote(result.log, { packages }) || undefined,
+      note: [encodings, missingNote(result.log, { packages })].filter(Boolean).join(' ') || undefined,
     };
   }, { action: 'Compile PDF' }),
 };

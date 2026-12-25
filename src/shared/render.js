@@ -5,6 +5,7 @@
 // and openShownLink(), which src/main.js registers once, handles every click inside it.
 // exportMarkdown() and exportMarkdownParts() return HTML for a separate file and keep everything except scripts.
 // Only headingIds(), markdownTable() and htmlToMarkdown() for text without tables work without a browser.
+import { splitFrontmatter } from './frontmatter.js';
 
 const PREFIX = 'doc-';
 const inert = html => new DOMParser().parseFromString(html, 'text/html');
@@ -23,15 +24,19 @@ export function headingIds() {
   };
 }
 
+// The settings block at the start of a document is not part of what a reader sees.
 async function markdownBody(source) {
   const { marked } = await import('marked');
-  return marked.parse(source.replace(/^\uFEFF/, ''));
+  const [, body] = await splitFrontmatter(source);
+  return marked.parse(body.replace(/^\uFEFF/, ''));
 }
 // In ordinary text these characters would start a tag or an entity. The rest of either may be in the next element.
 const TAG_START = /<(?=[a-z/!?]|$)/gi, ENTITY_START = /&(?=(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);)/gi;
 const escapeMarkup = text => text.replace(TAG_START, '\\<').replace(ENTITY_START, '\\&').replace(/&$/, '\\&')
   // Readers that turn plain web addresses into links take the backslash for a part of the address, so such a word must not become a link.
   .replace(/\S+/g, word => /\\[<&]/.test(word) ? word.replace(/:(?=\/\/)|(?<=www)\./gi, '\\$&') : word);
+// Backslashes would become a part of a web address in the text, because readers make a link of it as it stands.
+const bareAddresses = text => text.replace(/(?:https?:\/\/|www\.)\S+/gi, address => (/\\[<&]/.test(address) ? address : address.replace(/\\([\\*_[\]`])/g, '$1')));
 function addHeadingIds(body, nextId = headingIds()) {
   for (const heading of body.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
     const id = nextId(heading.textContent);
@@ -80,7 +85,8 @@ function rename(node, tag) {
 // black text remains readable on a dark page. Positions, sizes and pictures are left out.
 function textStyle(node) {
   const { style } = node, kept = [];
-  for (const key of ['text-align', 'font-weight', 'font-style', 'text-decoration-line', 'vertical-align', 'white-space']) {
+  if (style.display === 'none') node.setAttribute('hidden', '');
+  for (const key of ['text-align', 'font-weight', 'font-style', 'text-decoration-line', 'vertical-align', 'white-space', 'visibility']) {
     const value = style.getPropertyValue(key);
     if (/^[\w -]+$/.test(value)) kept.push(`${key}:${value}`);
   }
@@ -323,14 +329,16 @@ export async function htmlToMarkdown(source, { plain = false, ...options } = {})
     service.addRule('bookLink', { filter: node => name(node) === 'a' && !/^https?:/i.test(node.getAttribute('href') || ''), replacement: content => content });
   } else {
     const { escape, options: { rules } } = service;
-    service.escape = text => escapeMarkup(escape(text));
+    const escaped = text => escapeMarkup(escape(text));
+    service.escape = text => bareAddresses(escaped(text));
     // Markdown reads entities in addresses, titles and descriptions as well.
     const attributes = node => ({ getAttribute: key => {
       const value = node.getAttribute(key)?.replace(ENTITY_START, '&amp;');
       return key === 'alt' ? value?.replace(TAG_START, '&lt;') : value;
     } });
     service.addRule('pictureAttributes', { filter: rules.image.filter, replacement: (content, node) => rules.image.replacement(content, attributes(node)) });
-    service.addRule('linkAttributes', { filter: rules.inlineLink.filter, replacement: (content, node) => rules.inlineLink.replacement(content, attributes(node)) });
+    // An address inside a link does not become one itself, so its backslashes stay. Code has none.
+    service.addRule('linkAttributes', { filter: rules.inlineLink.filter, replacement: (content, node) => rules.inlineLink.replacement(node.children.length || node.isCode ? content : escaped(node.textContent.trim()), attributes(node)) });
   }
   const grids = new WeakMap(), texts = new WeakMap();
   // Tables that only arrange a page (nested, one column, or headings and lists without header cells) stay ordinary text.

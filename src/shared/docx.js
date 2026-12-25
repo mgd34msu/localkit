@@ -1,4 +1,5 @@
 // Turns Markdown into the parts of a Word document. Works without a browser.
+import { splitFrontmatter } from './frontmatter.js';
 
 // Characters that XML 1.0 forbids would make Word refuse the file. Vertical tabs and form feeds end a line in Word and in PDF text.
 const FORBIDDEN = /[\0-\x08\x0E-\x1F\uFFFE\uFFFF]|\p{Cs}/gu;
@@ -150,7 +151,8 @@ export async function markdownToDocx(source) {
       }
     }
   }
-  blocks(marked.lexer(source.replace(/^\uFEFF/, '')));
+  const [, body] = await splitFrontmatter(source);
+  blocks(marked.lexer(body.replace(/^\uFEFF/, '')));
   if (!out.length) push('');
 
   const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main', r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', pkg = 'http://schemas.openxmlformats.org/package/2006';

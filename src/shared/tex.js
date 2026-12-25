@@ -1,5 +1,6 @@
 // What TeX needs and says: which file is the main one, a safe name for it, what is missing according to a log,
 // and that log in plain words. The collections are the ones of texlyre-busytex 1.4.1. No page access.
+import { decodeText, isUtf8 } from './decode.js';
 
 const HERE = 'under “Open .tex files and dependencies”';
 const LIBERTINE = 'add \\usepackage{libertine} to the preamble';
@@ -29,6 +30,36 @@ export async function mainFile(files) {
   return holding(tex, DOCUMENT_CLASS) || holding(tex, DOCUMENT_BEGIN)
     || main(ltx.filter(file => holding([file], DOCUMENT_CLASS))) || holding(ltx, DOCUMENT_BEGIN) || holding(ltx, DOCUMENT_CLASS)
     || tex[0] || sources[0];
+}
+
+// Commands that make pdfLaTeX read files in another encoding than UTF-8. Of several options the last one counts.
+const INPUT_OPTIONS = /\[([^\]]*)\]\s*\{[^{}]*\binputen[cx]\b[^{}]*\}|\\PassOptionsToPackage\s*\{([^{}]*)\}\s*\{\s*inputen[cx]\s*\}/g;
+const otherInput = text => /\\inputencoding\s*\{(?!\s*utf8)/.test(text) || [...text.matchAll(INPUT_OPTIONS)].some(([, loaded, passed]) => {
+  const parts = (loaded ?? passed).split(/\butf8\w*/);
+  return parts.length === 1 || /\b(?:latin\d|ansinew|applemac|macce|cp\d|koi8)/.test(parts.at(-1));
+});
+const unicodeInput = text => /\\XeTeX(?:input|default)encoding|\{luainputenc\}/.test(text);
+// Returns { contents, note }: what TeX gets for each .tex and .ltx file of a project. TeX expects UTF-8, so a file in another
+// encoding is turned into it, unless the project says itself how pdfLaTeX has to read such files, which a style file or a
+// class may do as well. Then its bytes stay as they are.
+export async function texSources(files, engine) {
+  const contents = new Map(), other = [];
+  const sources = files.filter(file => /\.(?:tex|ltx)$/i.test(file.name));
+  for (const file of sources) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (isUtf8(bytes)) contents.set(file, new TextDecoder().decode(bytes)); else other.push({ file, bytes, ...decodeText(bytes) });
+  }
+  const states = text => (engine === 'pdfLaTeX' ? otherInput : unicodeInput)(text.replace(/(?<!\\)%.*/g, ''));
+  let stated = [...contents.values(), ...other.map(({ text }) => text)].some(states);
+  if (other.length && !stated) for (const file of files) {
+    if (sources.includes(file)) continue;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // Pictures, fonts and PDF files hold zero bytes, text does not.
+    if (!bytes.includes(0) && states(new TextDecoder().decode(bytes))) { stated = true; break; }
+  }
+  for (const { file, bytes, text } of other) contents.set(file, stated ? bytes : text);
+  const read = stated ? [] : other.map(({ file, label }) => `${nameIn(pathOf(file))} is not in UTF-8 and was read as ${label}.`);
+  return { contents, note: read.join(' ') };
 }
 
 // TeX takes some characters in the name of the main file for commands or options, and its scripts take ".tex"

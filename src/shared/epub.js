@@ -4,6 +4,7 @@
 //
 // Every "# " heading starts a chapter. `titles` are the names of the chapters, `missing` counts pictures that are not in the
 // text itself and so cannot be in the book. `cover` is { data, type } with the bytes of a PNG or JPEG, or null. Needs a browser.
+import { splitFrontmatter } from './frontmatter.js';
 import { exportMarkdownParts } from './render.js';
 import { fromBase64 } from '../tools/schema.js';
 
@@ -13,11 +14,12 @@ const cleaned = text => text.replace(/[^\t\n\r\x20-\ud7ff\ue000-\ufffd\u{10000}-
 const escaped = text => cleaned(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg' };
 
-// The parts of a text that start with a "# " heading, and what stands before the first one. Lines in a code block do not count.
+// The parts of a text that start with a "# " heading, and what stands before the first one. Lines in a code block do not
+// count, and a settings block at the start is left out.
 export async function splitChapters(markdown) {
   const { marked } = await import('marked');
-  const parts = [];
-  for (const token of marked.lexer(markdown.replace(/^\uFEFF/, ''))) {
+  const parts = [], [, body] = await splitFrontmatter(markdown);
+  for (const token of marked.lexer(body.replace(/^\uFEFF/, ''))) {
     if (!parts.length || (token.type === 'heading' && token.depth === 1)) parts.push('');
     parts[parts.length - 1] += token.raw;
   }

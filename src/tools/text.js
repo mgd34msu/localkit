@@ -1,6 +1,7 @@
 import { text, field, number, choice, toggle, files, tool, lines, utf8, download, basename, localDate } from './schema.js';
 import { exportMarkdown, exportMarkdownParts, htmlToMarkdown, markdownHeadings, markdownTable, readableText, showMarkdown, tableGrid } from '../shared/render.js';
 import { markdownToDocx, xmlText } from '../shared/docx.js';
+import { splitFrontmatter } from '../shared/frontmatter.js';
 import { diffTextLines } from '../shared/diff.js';
 import { beginning, breather, pdfText } from '../shared/pdf-text.js';
 import { findHashtags } from '../shared/social-text.js';
@@ -171,7 +172,8 @@ for (const id of ['markdown-editor', 'markdown-preview', 'markdown-to-html']) {
   tools[id] = tool('Render Markdown and export a standalone HTML document.', markdownFields, async ({ input, files }) => {
     const source = files.length ? await files[0].text() : input;
     const [exported, html] = await Promise.all([exportMarkdown(source), showMarkdown(source)]);
-    const titleText = (source.match(/^#\s+(.+)$/m)?.[1] || '').trim() || (files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') : 'LocalKit document');
+    const [data, body] = await splitFrontmatter(source);
+    const titleText = (typeof data?.title === 'string' && data.title.trim()) || (body.match(/^#\s+(.+)$/m)?.[1] || '').trim() || (files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') : 'LocalKit document');
     const standalone = '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>' + xmlText(titleText) + '</title>\n<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#17201a;background:#fdfefb}h1,h2,h3{line-height:1.25}code{background:#eef1ea;padding:.15em .35em;border-radius:4px}pre{background:#101512;color:#e8f2e4;padding:14px 16px;border-radius:8px;overflow:auto}pre code{background:none;padding:0;color:inherit}table{border-collapse:collapse}td,th{border:1px solid #ccd4c6;padding:6px 10px}blockquote{border-left:4px solid #b9c9ae;margin-left:0;padding-left:14px;color:#43503f}img{max-width:100%}a{color:#2f5d3a}</style>\n</head>\n<body>\n' + exported + '\n</body>\n</html>\n';
     return { html, ...(id === 'markdown-to-html' ? { text: exported } : {}), files: [download(files.length ? basename(files[0].name).replace(/\.[^.]+$/, '') + '.html' : 'document.html', standalone, 'text/html')] };
   }, { live: true });
@@ -461,27 +463,6 @@ tools['markdown-table-generator'] = tool('Turn CSV or TSV into an aligned Markdo
   const text = markdownTable(rows, { header }) + '\n';
   return { text, files: [download('table.md', text, 'text/markdown')], stats: { Rows: rows.length - (header ? 1 : 0), Columns: width } };
 });
-// Returns [YAML data, text after the block]. A document that merely starts with a horizontal rule has no frontmatter.
-// A block with mistakes in its YAML still counts if it looks like settings: comments aside, a key on the first line and after every blank line.
-async function splitFrontmatter(source) {
-  const start = source.match(/^\uFEFF?---[\t ]*\r?\n/)?.[0].length;
-  const rule = /^---[\t ]*(?:\r?\n|$)/gm;
-  rule.lastIndex = start ?? 0;
-  const end = start && rule.exec(source);
-  if (!end) return [null, source];
-  const block = source.slice(start, end.index), body = source.slice(rule.lastIndex);
-  if (!block.trim()) return [{}, body];
-  const { parseYAML } = await import('../shared/numbers.js');
-  let data = null, broken = false;
-  try { data = await parseYAML(block); } catch { broken = true; } // For example a value like *this*, which YAML reads as a reference.
-  if (broken) {
-    const key = /^(?:[\p{L}\p{N}_][\p{L}\p{N}_.:/-]*|"[^"\n]*"|'[^'\n]*')[\t ]*:(?:\s|$)/u;
-    const rows = block.replace(/^[\t ]*#.*(?:\n|$)/gm, '').replace(/^(?:[\t ]*\r?\n)+/, '').trimEnd();
-    const settings = key.test(rows) && rows.split(/\n(?:[\t ]*\r?\n)+/).every(part => key.test(part) || /^[\t ]/.test(part));
-    return settings ? [{}, body] : [null, source];
-  }
-  return data && typeof data === 'object' && !Array.isArray(data) ? [data, body] : [null, source];
-}
 tools['markdown-frontmatter'] = tool('Add, replace, or remove YAML frontmatter in Markdown.', [text('input', 'Markdown', '# Notes\n\nHello world.'), choice('mode', 'Mode', ['Set frontmatter', 'Remove frontmatter']), field('title', 'Title (set mode)'), field('author', 'Author (set mode)'), field('tags', 'Tags comma-separated (set mode)')], async ({ input, mode, title, author, tags }) => {
   const [, body] = await splitFrontmatter(input);
   if (mode === 'Remove frontmatter') return body;

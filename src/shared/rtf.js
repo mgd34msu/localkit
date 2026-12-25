@@ -6,7 +6,7 @@
 // words such as \rquote. Footnotes become [1] in the text and are listed at the end. Text boxes follow their paragraph.
 // `unread` lists character sets that cannot be read. No page access.
 import { bytesToBinary, isUtf8 } from './decode.js';
-import { bulletChar, cellText, symbolChar, symbolFont } from './text-blocks.js';
+import { bulletChar, cellText, symbolChar, symbolFont, trimmed } from './text-blocks.js';
 
 export const isRtf = bytes => /^(?:\xef\xbb\xbf)?\s*\{\s*\\rtf/.test(bytesToBinary(bytes.subarray(0, 200)));
 
@@ -147,7 +147,7 @@ export function readRtf(bytes) {
   const takeParagraph = () => {
     flush();
     const { context } = state;
-    const text = context.text.replace(/[^\S\n]+(?=\n|$)/g, '').trimEnd(), marker = context.marker.replace(/\s+/g, ' ').trim(), { boxes } = context;
+    const text = trimmed(context.text).trimEnd(), marker = context.marker.replace(/\s+/g, ' ').trim(), { boxes } = context;
     Object.assign(context, { text: '', marker: '', boxes: [] });
     if (!text.trim()) return boxes;
     const heading = (state.outline ?? ofParagraph('outline') ?? -1) + 1, indent = Math.max(0, (state.left || 0) / 20);

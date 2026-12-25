@@ -6,8 +6,9 @@
 //
 // No page access.
 const isText = block => !block.rows;
-const oneLine = text => text.replace(/\s*\n\s*/g, ' ').trim();
-const trimmed = text => text.replace(/[^\S\n]+(?=\n|$)/g, '');
+const oneLine = text => text.split('\n').map(line => line.trim()).filter(Boolean).join(' ');
+// Without the first condition, a long run of spaces takes time that grows with the square of its length.
+export const trimmed = text => text.replace(/(?<![^\S\n])[^\S\n]+(?=\n|$)/g, '');
 // The rows of a table as text, one per line, with tabs between the cells.
 export const tableText = rows => rows.map(cells => cells.map(({ text }) => oneLine(text).replace(/\t/g, ' ')).join('\t').trimEnd()).filter(Boolean).join('\n');
 // What a table cell shows of the blocks inside it.
@@ -16,15 +17,17 @@ export const cellText = blocks => blocks.map(block => (isText(block) ? [block.ma
 // Paragraphs are separated by an empty line. The items of a list and the rows of a table follow each other directly.
 export function blocksText(blocks) {
   let out = '', before = null;
-  const hanging = [];
+  // The room that the marker of each level takes. A level without one, as in a list that is indented as a whole, counts 3.
+  let hanging = [];
   for (const block of blocks) {
     const listed = isText(block) && block.level !== undefined;
     let text;
     if (!isText(block)) text = tableText(block.rows);
     else if (!listed) text = trimmed([block.marker, block.text].filter(Boolean).join(' '));
     else {
+      if (before?.level === undefined) hanging = [];
       if (block.marker) hanging[block.level] = block.marker.length + 1;
-      const pad = ' '.repeat(hanging.slice(0, block.level).reduce((sum, wide) => sum + (wide || 3), 0));
+      const pad = ' '.repeat(Array.from({ length: block.level }, (_, i) => hanging[i] || 3).reduce((sum, wide) => sum + wide, 0));
       const rest = pad + ' '.repeat(hanging[block.level] || 0);
       text = (block.marker ? pad + block.marker + ' ' : rest) + trimmed(block.text).replace(/\n/g, '\n' + rest);
     }

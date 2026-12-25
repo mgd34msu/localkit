@@ -1,7 +1,8 @@
-import { text, field, files, number, choice, toggle, tool, download, lines, utf8, toBase64, fromBase64, usedWith } from './schema.js';
+import { text, field, files, number, choice, toggle, tool, download, lines, utf8, fromBase64, usedWith } from './schema.js';
 import { typed } from '../shared/quote.js';
 import { composeFile, readDockerRun } from '../shared/docker.js';
 import { characters, UNSPACED } from '../shared/words.js';
+import { decodeText, encodingNote } from '../shared/decode.js';
 
 export const tools = {};
 
@@ -287,17 +288,12 @@ tools['quoted-printable-codec'] = tool('Quoted-printable encode and decode (RFC 
     });
     return { text: out, stats: { Bytes: bytes.length, 'Encoded chars': out.length } };
   }
-  const joined = String(input).replace(/=\r?\n/g, '');
-  const bytes = [];
-  const chars = [...joined];
-  for (let i = 0; i < chars.length; i++) {
-    if (chars[i] === '=' && /^[0-9A-Fa-f]{2}$/.test((chars[i + 1] || '') + (chars[i + 2] || ''))) {
-      bytes.push(Number.parseInt(chars[i + 1] + chars[i + 2], 16));
-      i += 2;
-    } else {
-      bytes.push(...utf8(chars[i]));
-    }
-  }
-  const decoded = new TextDecoder('utf-8').decode(new Uint8Array(bytes));
-  return { text: decoded, stats: { Characters: [...decoded].length } };
+  // Spaces at the end of a line were added on the way (RFC 2045), also behind the = that joins two lines.
+  const joined = String(input).replace(/(?<![ \t])[ \t]+(?=\r?\n|$)/g, '').replace(/=(?:\r?\n|$)/g, '');
+  const escapes = /(?:=[0-9A-Fa-f]{2})+/g, bytesOf = run => Uint8Array.from(run.split('=').slice(1), part => Number.parseInt(part, 16));
+  // One encoding for the whole text: mails that are not in UTF-8 are mostly in one of Western Europe.
+  const { encoding, ...found } = decodeText(Uint8Array.from((joined.match(escapes) || []).flatMap(run => [...bytesOf(run), 32])));
+  const old = encoding === 'windows-1252', decoder = new TextDecoder(old ? encoding : 'utf-8');
+  const decoded = joined.replace(escapes, run => decoder.decode(bytesOf(run))), note = old || encoding === 'utf-8' ? encodingNote({ encoding, ...found }) : '';
+  return { text: decoded, stats: { Characters: [...decoded].length }, ...(note ? { note } : {}) };
 });

@@ -15,6 +15,7 @@
 // Documents and pages are those of pdf-lib. Nothing here needs a browser, except the fonts for form values with letters
 // outside Western European.
 import { missingNote, pdfText } from './pdf-text.js';
+import { characters } from './words.js';
 
 const load = async () => {
   const lib = await import('pdf-lib');
@@ -535,6 +536,7 @@ class Copier {
 
   // Keys that connect a page or note to the tags get new numbers, because several documents can come together.
   tagKey(value, set) {
+    if (this.untagged) return null;
     const key = this.source.read(value)?.asNumber?.();
     if (!this.source.tags?.parents.has(key)) return null;
     if (!set.tagKeys.has(key)) set.tagKeys.set(key, this.job.nextTagKey++);
@@ -807,7 +809,7 @@ export async function assemblePdf(entries, { main, part = false, info, names = t
     if (!entry.size) {
       page.copier = await copierFor(entry);
       page.index = entry.index;
-      if (!page.copier.source.pages[entry.index]) throw new Error(`This PDF has ${page.copier.source.pages.length} pages.`);
+      if (!page.copier.source.pages[entry.index]) throw new Error(`This PDF has ${page.copier.source.pages.length} page${page.copier.source.pages.length === 1 ? '' : 's'}.`);
       // A page that appears again gets its own notes and fields, which form another set.
       page.set = page.copier.sets.find(set => !set.pages.has(entry.index)) || page.copier.newSet();
       page.set.pages.set(entry.index, page);
@@ -1335,7 +1337,8 @@ function fieldKind(source, node, flags) {
 // of the page. A form can ask readers to draw its values themselves (/NeedAppearances). What is stored in the file can then
 // be empty or show older values; LibreOffice, for example, writes fields without their text. A drawing that shows the
 // current value stays, because it can have an embedded font or a number format. Returns how many values are
-//   lost         not drawn, because they are damaged or no font could be loaded, and nothing in the file shows them
+//   lost         not drawn, because they are damaged, no font could be loaded, or only another program can draw them (barcodes),
+//                and nothing in the file shows them
 //   older        not drawn either, but the file has a drawing, which may show an older value
 //   unformatted  drawn as they are stored, although a script of the field gives them another form, such as $1,234.50
 //   ticked       ticks that had no drawing under the name the box asks for
@@ -1391,6 +1394,8 @@ export async function drawFormValues(document, indices, { load: loadFont } = {})
     }
     const { options, values } = shownValue(source, node, kind, flags);
     const hasValue = values.some(text => text.trim());
+    // The value of a barcode field is what the bars stand for, not a text to read. Only the stored drawing has the bars.
+    if (source.fieldValue(node, 'PMD')) { if (hasValue && !leavesMarks(source, stored)) found.lost++; continue; }
     const shows = stored instanceof PDFStream && leavesMarks(source, stored, kind !== 'push');
     if (!kind) { if (!stored && hasValue) found.lost++; continue; }
     // The script can also leave a field blank on purpose, for example to hide a zero.
@@ -1408,18 +1413,22 @@ export async function drawFormValues(document, indices, { load: loadFont } = {})
 }
 
 // Draws the fields that were changed with document.getForm(). pdf-lib does it when it saves, but stops at letters outside
-// Western European. Returns a report for assemblyNote.
+// Western European. Returns a report for assemblyNote. `barcodes` in it counts the barcodes that may hold older data now.
 export async function drawChangedFields(document, options) {
   const form = document.formCache.getValue();
   if (!form) return {};
-  const { PDFName, PDFOptionList } = await load(), font = form.getDefaultFont(), others = [];
+  const { PDFName, PDFOptionList, PDFTextField } = await load(), font = form.getDefaultFont(), others = [];
+  let changed = false, barcodes = 0;
   for (const field of form.getFields()) {
+    changed ||= form.fieldIsDirty(field.ref);
+    if ([field.acroField, ...field.acroField.getWidgets()].some(({ dict }) => dict.has(PDFName.of('PMD')))) { barcodes++; form.markFieldAsClean(field.ref); continue; }
     if (!field.needsAppearancesUpdate()) continue;
     // pdf-lib changes the stated font before it finds out that it cannot write the text.
     const dicts = [field.acroField, ...field.acroField.getWidgets()].map(item => item.dict), stated = dicts.map(dict => dict.get(PDFName.of('DA')));
     try {
       // It takes no care of the letter size of a list box, and draws it from the first option on.
       if (field instanceof PDFOptionList) throw new Error('drawBox() draws list boxes.');
+      if (field instanceof PDFTextField && field.isMultiline() && field.getText()?.length > longText) throw new Error('drawBox() breaks long texts faster.');
       // It would also draw what a list stores, and not what it shows for that.
       const held = field.acroField.getOptions && field.acroField.getValues().map(plain);
       if (held && field.acroField.getOptions().some(({ value, display }) => held.includes(plain(value)) && plain(display) !== plain(value))) throw new Error('This list shows another text.');
@@ -1429,13 +1438,16 @@ export async function drawChangedFields(document, options) {
       others.push(field);
     }
   }
-  if (!others.length) return {};
+  const report = changed && barcodes ? { barcodes } : {};
+  if (!others.length) return report;
   for (const field of others) {
     for (const { dict } of field.acroField.getWidgets()) dict.delete(PDFName.of('AP'));
     form.markFieldAsClean(field.ref);
   }
-  const { missing, lost } = await drawFormValues(document, document.getPageIndices(), options);
-  return { lost, ...(missing ? { missing } : {}) };
+  const { missing, lost, older, unformatted } = await drawFormValues(document, document.getPageIndices(), options);
+  // All values are drawn now. Readers that are still asked to draw them would use a font without these letters.
+  if (!lost && !older && !unformatted && !barcodes) form.acroForm.dict.delete(PDFName.of('NeedAppearances'));
+  return { ...report, lost, ...(missing ? { missing } : {}) };
 }
 
 const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -1544,6 +1556,42 @@ export function listFit({ options, values, first = 0, size, width, height, font 
   if (chosen >= 0 && (chosen < first || chosen >= first + seen)) first = Math.min(chosen, Math.max(0, options.length - seen));
   return { size, first, unusable };
 }
+// The lines of a text for a box of this width, broken where pdf-lib breaks them. pdf-lib tries every possible end of every
+// line from the whole rest of the text, which takes minutes for a few pages. It also leaves a word that is wider than the
+// box, and all that follows it, on one line, so that most of it cannot be seen. Here such a word goes on in the next line.
+const longText = 500;
+const plainLines = text => text.replace(/[\t\u0085\u2028\u2029]/g, '    ').replace(/[\b\v]/g, '').split(/[\n\f\r]/);
+function brokenLines(text, width, measure) {
+  return plainLines(text).flatMap(source => {
+    const lines = [];
+    let line = '', gap = '';
+    for (const part of source.match(/\s+|\S+/g) || []) {
+      if (/\s/.test(part)) { gap = part; continue; }
+      if (line && measure(line + gap + part) >= width) { lines.push(line); line = part; } else line += gap + part;
+      gap = '';
+      if (measure(line) < width) continue;
+      const signs = characters(line);
+      line = '';
+      for (const sign of signs) { if (line && measure(line + sign) >= width) { lines.push(line); line = ''; } line += sign; }
+    }
+    return [...lines, gap && measure(line + gap) < width ? line + gap : line];
+  });
+}
+// The size that pdf-lib takes for a text whose size the form leaves open: the largest whole one at which all lines fit.
+function openSize(text, width, height, font) {
+  const lines = plainLines(text).map(line => line.split(' ').map((word, i, all) => font.widthOfTextAtSize(i < all.length - 1 ? word + ' ' : word, 1000) / 1000));
+  let size = 4;
+  for (; size < 500; size++) {
+    let used = 0;
+    for (const line of lines) {
+      let room = width;
+      used++;
+      for (const word of line) { room -= word * size; if (room <= 0) { used += Math.max(1, Math.ceil(word * size / width)); room = width - word * size % width; } }
+    }
+    if (used * font.heightAtSize(size) * 1.2 > height) return size - 1;
+  }
+  return size;
+}
 // Lets pdf-lib draw one box of a field and returns a reference to the drawing. pdf-lib reads from a single dictionary and
 // writes to it too, so it gets one with everything the field takes over from its parents and from the form.
 function drawBox(source, node, box, { kind, flags, options = [], values = [], part, font }) {
@@ -1556,21 +1604,28 @@ function drawBox(source, node, box, { kind, flags, options = [], values = [], pa
   for (const name of ['MK', 'BS']) put(name, source.get(box, name));
   for (const name of ['DA', 'Q']) put(name, source.fieldValue(node, name) ?? source.get(source.form, name));
   put('Ff', context.obj(kind === 'list' ? flags & ~(1 << 19) : flags));
+  const edge = 2 * ((source.get(source.dict(source.raw(box, 'BS')), 'W')?.asNumber?.() ?? 0) + 1), turned = (source.get(source.dict(source.raw(box, 'MK')), 'R')?.asNumber?.() || 0) % 180;
+  const [across, down] = (turned ? [top - bottom, right - left] : [right - left, top - bottom]).map(side => side - edge);
+  const stated = plain(dict.get(PDFName.of('DA'))), size = Number(stated.match(sizeInFont)?.[2]) || 0;
+  const withSize = size => PDFHexString.fromText(sizeInFont.test(stated) ? stated.replace(sizeInFont, `$1${size}$3`) : `${stated} /Helv ${size} Tf`.trim());
   if (kind === 'text') {
-    put('V', PDFHexString.fromText(values[0]));
+    let text = values[0];
+    if (flags & (1 << 12) && across > 0) {
+      const used = size > 0 ? size : openSize(text, across, down, font);
+      text = brokenLines(text, across, line => font.widthOfTextAtSize(line, used)).join('\n');
+      if (!(size > 0)) put('DA', withSize(used));
+    }
+    put('V', PDFHexString.fromText(text));
     const cells = source.fieldValue(node, 'MaxLen');
     if (cells?.asNumber?.() >= values[0].length) put('MaxLen', cells);
   } else if (kind === 'menu' || kind === 'list') {
     put('V', texts(values));
     let first = source.fieldValue(node, 'TI')?.asNumber?.() || 0;
     if (kind === 'list') {
-      const edge = 2 * ((source.get(source.dict(source.raw(box, 'BS')), 'W')?.asNumber?.() ?? 0) + 1), turned = (source.get(source.dict(source.raw(box, 'MK')), 'R')?.asNumber?.() || 0) % 180;
-      const [across, down] = turned ? [top - bottom, right - left] : [right - left, top - bottom];
-      const stated = plain(dict.get(PDFName.of('DA'))), fit = listFit({ options, values, first, size: Number(stated.match(sizeInFont)?.[2]) || 0, width: across - edge, height: down - edge, font });
-      const text = sizeInFont.test(stated) ? stated.replace(sizeInFont, `$1${fit.size}$3`) : `${stated} /Helv ${fit.size} Tf`.trim();
-      put('DA', PDFHexString.fromText(text));
+      const fit = listFit({ options, values, first, size, width: across, height: down, font });
+      put('DA', withSize(fit.size));
       // Other programs draw the list anew when it is used. They should not fall back to a size that does not work.
-      if (fit.unusable) box.set(PDFName.of('DA'), PDFHexString.fromText(text));
+      if (fit.unusable) box.set(PDFName.of('DA'), withSize(fit.size));
       if (fit.first !== first) node.dict.set(PDFName.of('TI'), context.obj(first = fit.first));
     }
     put('Opt', texts(options.slice(first)));
@@ -1662,6 +1717,8 @@ export async function embedView(document, from, index) {
   const source = await pdfSource(from);
   const job = newJob(document.context);
   const copier = new Copier(job, source);
+  // Its tags stay behind, so its numbers would point at the tags of the other document.
+  copier.untagged = true;
   copier.newSet();
   Object.assign(job.report, await drawFormValues(source, [index]));
   const drawing = copier.drawing(index);
@@ -1688,7 +1745,7 @@ export function assemblyNote(report) {
     return report.length ? assemblyNote({ ...report[0], links: total('links'), bookmarks: 0, signatures: total('signatures'), renamed: total('renamed'), lost: total('lost'), older: total('older'), unformatted: total('unformatted'), missing: [...new Set(report.flatMap(item => item.missing || []))] }) : '';
   }
   const count = (number, one, many = one + 's') => `${number} ${number === 1 ? one : many}`;
-  const { links = 0, bookmarks = 0, attachments, signatures, renamed, drawnFields, formLeft, undrawn, lost = 0, older = 0, unformatted = 0, missing = [] } = report;
+  const { links = 0, bookmarks = 0, attachments, signatures, renamed, drawnFields, formLeft, undrawn, lost = 0, older = 0, unformatted = 0, barcodes = 0, missing = [] } = report;
   const dead = [links && count(links, 'link'), bookmarks && count(bookmarks, 'bookmark')].filter(Boolean);
   return [
     dead.length && `${dead.join(' and ')} to pages that are not in the new file ${links + bookmarks === 1 ? 'was' : 'were'} removed.`,
@@ -1698,6 +1755,7 @@ export function assemblyNote(report) {
     older && `${count(older, 'form value')} could not be drawn anew, so the page may show ${older === 1 ? 'an older one' : 'older ones'}.`,
     unformatted && `${count(unformatted, 'form value')} may be shown without ${unformatted === 1 ? 'its' : 'their'} number or date format.`,
     lost + older + unformatted && 'To keep every value as your PDF reader shows it, first print the form to a PDF file there.',
+    barcodes && `${count(barcodes, 'barcode')} in this form may still hold the data from before. Only the program that the form was made for can draw ${barcodes === 1 ? 'it' : 'them'} anew.`,
     missingNote(missing),
     undrawn && `${count(undrawn, 'annotation')} could not be drawn and ${undrawn === 1 ? 'is' : 'are'} missing.`,
     signatures && `${count(signatures, 'digital signature')} ${signatures === 1 ? 'was' : 'were'} removed, because a signature is valid only for the original file.`,

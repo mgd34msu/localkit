@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFStream, PDFString, decodePDFRawStream,
 } from 'pdf-lib';
+import * as fixtures from './fixtures.mjs';
 
 const name = (value) => PDFName.of(value);
 const text = (value) => value?.decodeText?.() ?? '';
@@ -63,6 +64,9 @@ export async function readPdf(bytes) {
   return { document, text: parts.join('\n'), loose, pictures, form, bookmarks: bookmarksIn(read(catalog, 'Outlines')), links };
 }
 
+// Poppler takes the letters that a PDF does not hold from the fonts that fixtures.mjs names, whatever the computer has.
+const ownFonts = (program) => fixtures.fontsFor?.(program) ?? {};
+
 function withFile(bytes, work) {
   const folder = mkdtempSync(join(tmpdir(), 'localkit-pdf-'));
   try {
@@ -73,7 +77,7 @@ function withFile(bytes, work) {
 // Throws with QPDF's message if the file has an error or a warning.
 export const qpdfCheck = (bytes) => withFile(bytes, (file) => execFileSync('qpdf', ['--check', file], { stdio: 'pipe' }).toString());
 // The words that Poppler finds, form values included.
-export const words = (bytes) => withFile(bytes, (file) => execFileSync('pdftotext', ['-layout', file, '-'], { stdio: 'pipe' }).toString());
+export const words = (bytes) => withFile(bytes, (file) => execFileSync('pdftotext', ['-layout', file, '-'], { stdio: 'pipe', ...ownFonts('pdftotext') }).toString());
 function readPpm(image) {
   const [head, width, height] = image.subarray(0, 40).toString('latin1').match(/^P6\s+(\d+)\s+(\d+)\s+255\s/);
   return { width: Number(width), height: Number(height), pixels: image.subarray(head.length) };
@@ -83,7 +87,7 @@ export const readPicture = (bytes) => readPpm(execFileSync('magick', ['-', '-bac
 // The visible part of a page as Poppler shows it: { width, height, pixels } with three bytes per pixel.
 export function render(bytes, page = 1, resolution = 72) {
   return withFile(bytes, (file, folder) => {
-    execFileSync('pdftoppm', ['-r', String(resolution), '-cropbox', '-f', String(page), '-l', String(page), '-singlefile', file, join(folder, 'page')], { stdio: 'pipe' });
+    execFileSync('pdftoppm', ['-r', String(resolution), '-cropbox', '-f', String(page), '-l', String(page), '-singlefile', file, join(folder, 'page')], { stdio: 'pipe', ...ownFonts('pdftoppm') });
     return readPpm(readFileSync(join(folder, 'page.ppm')));
   });
 }

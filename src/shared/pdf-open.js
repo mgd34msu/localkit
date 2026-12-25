@@ -4,12 +4,13 @@
 //   runQpdf(file, args, options)       runs QPDF in a worker that ends with the run. This build of QPDF stops at the first
 //                                      fault in a file. pdf-lib and pdf.js open many damaged files that it does not.
 //   needsPassword(file, signal)        whether readers ask for a password before they show the file
+//   protectionOf(file)                 what openFile() had to take off: 'password', 'restrictions' or undefined
 //
 // Every error that a password can solve has `password: true`. Every error that says something about the file has
 // `unreadable: true`, and `foreign: true` if only the program that protected the file can open it. The others, such as a
 // part of LocalKit that could not be loaded, say nothing about it.
 import { cannotLoad } from './loading.js';
-import { openPdf } from './pdf-pages.js';
+import { encryptionOf, openPdf } from './pdf-pages.js';
 
 const nameOf = file => file?.name || 'This PDF';
 const fileError = (message, more) => Object.assign(new Error(message), { unreadable: true, ...more });
@@ -67,6 +68,8 @@ export async function withPassword(password, action) {
   }
 }
 
+const takenOff = new WeakMap();
+export const protectionOf = file => takenOff.get(file);
 export async function openFile(file, password = '', signal) {
   // Loaded first, so that a missing part of LocalKit is not taken for a fault in the file.
   await import('pdf-lib');
@@ -78,7 +81,10 @@ export async function openFile(file, password = '', signal) {
   try { return await read(new Uint8Array(await file.arrayBuffer())); } catch { /* Encrypted, or written in a way that pdf-lib does not know. */ }
   return withPassword(password, async key => {
     const { output } = await runQpdf(file, [...(key ? [`--password=${key}`] : []), '--decrypt', '/input.pdf', '/output.pdf'], { signal });
-    try { return await read(output); } catch { throw damagedError(file); }
+    let document;
+    try { document = await read(output); } catch { throw damagedError(file); }
+    if (await encryptionOf(new Uint8Array(await file.arrayBuffer())) !== null) takenOff.set(file, key ? 'password' : 'restrictions');
+    return document;
   });
 }
 

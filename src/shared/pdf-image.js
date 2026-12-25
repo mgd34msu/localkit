@@ -22,6 +22,20 @@ export function jpegOrientation(bytes) {
   }
   return 1;
 }
+// Whether a JPEG has its end mark. A file that was cut off has none. A small picture inside the file has one of its own.
+export function jpegEnds(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let at = 2; at >= 0 && at + 1 < bytes.length;) {
+    const mark = bytes[at + 1];
+    if (bytes[at] !== 0xff) at = bytes.indexOf(0xff, at);
+    else if (mark === 0xd9) return true;
+    else if (mark === 0xff) at++;
+    else if (mark < 2 || (mark >= 0xd0 && mark <= 0xd8)) at += 2; // a part of the pixels or a mark without content
+    else if (at + 3 < bytes.length) at += 2 + view.getUint16(at + 2);
+    else return false;
+  }
+  return false;
+}
 // What is known about a PNG: 'cut off' when parts are missing, 'odd' when its pixels do not unpack cleanly, else 'whole'.
 // pdf-lib never returns from a file that was cut off.
 export async function pngState(bytes) {
@@ -116,15 +130,23 @@ function isBlank(canvas, context) {
 export async function pictureForPDF(blob, name, { keepProfile = false } = {}) {
   const data = await blob.arrayBuffer(), bytes = new Uint8Array(data), kind = pictureKind(bytes);
   const unreadable = () => { throw new Error(`${name || 'The picture'} could not be read. Choose a PNG, JPEG, WebP, GIF, BMP or SVG picture.`); };
-  const state = kind === 'image/png' ? await pngState(bytes) : kind && jpegOrientation(bytes) === 1 ? 'whole' : '';
+  const state = kind === 'image/png' ? await pngState(bytes) : kind && jpegOrientation(bytes) === 1 && jpegEnds(bytes) ? 'whole' : '';
   if (state === 'cut off') unreadable();
   const vector = !kind && (/svg/i.test(blob.type) || /^[^<]*<(?:\?xml|svg|!--|!doctype svg)/i.test(new TextDecoder().decode(bytes.subarray(0, 300))));
-  const url = URL.createObjectURL(vector ? new Blob([data], { type: 'image/svg+xml' }) : blob);
+  let url = URL.createObjectURL(vector ? new Blob([data], { type: 'image/svg+xml' }) : blob);
   try {
     const image = new Image();
     image.src = url;
     await image.decode().catch(unreadable);
     const width = image.naturalWidth || 300, height = image.naturalHeight || 150, longest = Math.max(width, height);
+    if (vector) {
+      const { svgText, withViewBox } = await import('./svg.js'), markup = await svgText(blob), drawing = withViewBox(markup, width, height);
+      if (drawing !== markup) {
+        URL.revokeObjectURL(url);
+        image.src = url = URL.createObjectURL(new Blob([drawing], { type: 'image/svg+xml' }));
+        await image.decode().catch(unreadable);
+      }
+    }
     const redraw = async () => {
       // Drawings are redrawn large enough for print. Browsers refuse canvases that are much larger than this.
       const scale = vector ? 2000 / longest : Math.min(1, 8000 / longest);

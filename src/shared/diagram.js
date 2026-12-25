@@ -4,11 +4,22 @@ import { canvasWorks, imageBlob } from './canvas.js';
 const SVG = 'http://www.w3.org/2000/svg', XLINK = 'http://www.w3.org/1999/xlink';
 const looks = { b: ['font-weight', 'bold'], strong: ['font-weight', 'bold'], i: ['font-style', 'italic'], em: ['font-style', 'italic'], u: ['text-decoration', 'underline'], s: ['text-decoration', 'line-through'] };
 const tag = /<(\/?)(b|strong|i|em|u|s|small|big|sub|sup|span|font|code|center)(?![\w-])[^<>]*>(?:(?<=\s<[^<>]*>)\s)?/gi;
+// The tags of a text that belong together. A type name such as List<U> or Stream<S> is never closed and stays as it is.
+function tagPairs(text) {
+  const open = [], paired = new Set();
+  for (const found of text.matchAll(tag)) {
+    const name = found[2].toLowerCase();
+    if (!found[1]) { open.push([name, found]); continue; }
+    const last = open.findLastIndex(([other]) => other === name);
+    if (last >= 0) { paired.add(open.splice(last, 1)[0][1]); paired.add(found); }
+  }
+  return [...paired].sort((a, b) => a.index - b.index);
+}
 // Mermaid shows <b> in a label as it is when labels are SVG text. Here the tag goes and the words behind it get the look.
 function applyTags(label) {
   const walker = document.createTreeWalker(label, 4), nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
-  const whole = nodes.map(node => node.data).join(''), found = [...whole.matchAll(tag)];
+  const whole = nodes.map(node => node.data).join(''), found = tagPairs(whole);
   if (!found.length) return;
   const open = [];
   let at = 0;

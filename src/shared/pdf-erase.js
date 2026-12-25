@@ -3,7 +3,8 @@
 //   eraseText(document, index, area)   removes the letters whose middle lies in the area { x, y, width, height }, which is
 //                                      given as the reader sees the page, with 0,0 at the top left
 //
-// Call it before anything is drawn on that page. Returns { letters, pictures, unread, notes }: how many letters were
+// Call it before anything is drawn on that page. For several pages pass a pdfSource instead of the document, so that it is
+// read only once. Returns { letters, pictures, unread, notes }: how many letters were
 // removed, how many pictures lie in the area, how many pieces of text there could not be read and stay, and how many form
 // fields and notes stay. With { try: true } nothing is changed. Pictures and drawn shapes are never changed.
 import { chain, pageView, pdfSource, streamData } from './pdf-pages.js';
@@ -200,6 +201,9 @@ const touches = (points, [left, bottom, right, top]) => {
 };
 const corners = ([a, b, c, d, e, f], left, low, right, high) => [[left, low], [right, low], [left, high], [right, high]].map(([x, y]) => [a * x + c * y + e, b * x + d * y + f]);
 
+// Programs such as Illustrator keep their own copy of a page or drawing here, with the old text.
+const copies = ['PieceInfo', 'LastModified'];
+
 class Eraser {
   constructor(source, area) {
     Object.assign(this, { source, area, fonts: new Map(), marks: new Set(), found: { letters: 0, pictures: 0, unread: 0, notes: 0 } });
@@ -354,7 +358,7 @@ class Eraser {
     for (const name of unused) list.delete(PDFName.of(name));
     for (const [name, made] of Object.entries(drawings)) {
       const stream = context.flateStream(bytesOf(made.content));
-      for (const [key, value] of made.dict.entries()) if (!['Filter', 'DecodeParms', 'Length', 'DL'].includes(key.decodeText())) stream.dict.set(key, value);
+      for (const [key, value] of made.dict.entries()) if (!['Filter', 'DecodeParms', 'Length', 'DL', ...copies].includes(key.decodeText())) stream.dict.set(key, value);
       const inner = this.store(made);
       if (inner) stream.dict.set(PDFName.of('Resources'), inner);
       list.set(PDFName.of(name), context.register(stream));
@@ -369,25 +373,27 @@ class Eraser {
     const { tags } = source;
     if (!tags || !marks.size) return;
     const drop = (dict, keys) => { for (const key of keys) dict.delete(source.PDFName.of(key)); };
-    const seen = new Set();
+    const seen = new Set(), covers = ({ span }) => span && span[0] <= index && span[1] >= index;
     const visit = (dict, above) => {
       if (seen.has(dict)) return false;
       seen.add(dict);
       const page = source.indexOf.get(source.raw(dict, 'Pg')) ?? above;
       let own = false, below = false;
-      for (const { item, kind, on = page } of tags.kidsOf(dict)) {
-        if (kind === 'element') below = visit(item, page) || below;
+      for (const kid of tags.kidsOf(dict)) {
+        const { item, kind, on = page } = kid;
+        if (kind === 'element') below = (covers(kid) && visit(item, page)) || below;
         else if (on === index && marks.has(kind === 'MCID' ? item.asNumber() : source.number(item, 'MCID'))) own = true;
       }
       if (own || below) drop(dict, own ? ['ActualText', 'Alt', 'E', 'T'] : ['ActualText', 'Alt', 'E']);
       return own || below;
     };
-    for (const { item, kind } of tags.kidsOf(tags.root)) if (kind === 'element') visit(item, null);
+    for (const kid of tags.kidsOf(tags.root)) if (kid.kind === 'element' && covers(kid)) visit(kid.item, null);
   }
 }
 
 export async function eraseText(document, index, area, { try: only = false } = {}) {
   const source = await pdfSource(document);
+  document = source.document;
   const page = source.pages[index], { node } = page, view = pageView(page);
   const { x, y, width, height } = view.areaToFile(area), box = [x, y, x + width, y + height];
   const eraser = new Eraser(source, box), { found } = eraser;
@@ -406,6 +412,7 @@ export async function eraseText(document, index, area, { try: only = false } = {
   node.set(source.PDFName.of('Contents'), source.context.register(source.context.flateStream(bytesOf(made.content))));
   const own = eraser.store(made);
   if (own) node.set(source.PDFName.of('Resources'), own);
+  for (const key of [...copies, 'Thumb']) node.delete(source.PDFName.of(key));
   eraser.cleanTags(index);
   return found;
 }

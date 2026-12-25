@@ -9,6 +9,8 @@
 // type.page and type.pageBold write in Liberation Sans alone, for page-text.js, which shows the same text in the browser.
 // Every text has to be named in pdfText() or in use() before it is measured or drawn.
 // Liberation Sans, which is installed for showing PDFs, has the line drawing, block, card and music signs the others lack.
+import { characters } from './words.js';
+
 const served = name => async () => ({ default: `/pdf-assets/standard_fonts/${name}.ttf` });
 export const files = {
   regular: {
@@ -54,9 +56,9 @@ export const subsets = ranges({
   'greek-ext': '1f00-1fff',
   devanagari: '900-97f 1cd0-1cf9 200c-200d 20a8 20b9 20f0 25cc a830-a839 a8e0-a8ff 11b00-11b09',
 });
-// The signs in Liberation Sans.
+// The signs in Liberation Sans that the files before it lack.
 export const signs = ranges({
-  liberation: '2017 203c 203e 207f 2105 2126 212e 215b-215e 2190-2195 21a8 2202 2206 220f 2211-2212 2215 2219-221a 221e-221f 2229 222b 2248 2260-2261 2264-2265 2302 2310 2320-2321 2500 2502 250c 2510 2514 2518 251c 2524 252c 2534 253c 2550-256c 2580 2584 2588 258c 2590-2593 25a0-25a1 25aa-25ac 25b2 25ba 25bc 25c4 25ca-25cb 25cf 25d8-25d9 25e6 263a-263c 2640 2642 2660 2663 2665-2666 266a-266c',
+  liberation: '2d8-2d9 2db 2015 2017 201b 2021 2030 203c 203e 207f 2105 2126 212e 215b-215e 2190-2195 21a8 2202 2206 220f 2211-2212 2215 2219-221a 221e-221f 2229 222b 2248 2260-2261 2264-2265 2302 2310 2320-2321 2500 2502 250c 2510 2514 2518 251c 2524 252c 2534 253c 2550-256c 2580 2584 2588 258c 2590-2593 25a0-25a1 25aa-25ac 25b2 25ba 25bc 25c4 25ca-25cb 25cf 25d8-25d9 25e6 263a-263c 2640 2642 2660 2663 2665-2666 266a-266c',
 });
 const within = (list, code) => list.some(([from, to = from]) => code >= from && code <= to);
 const covers = (name, code) => within(subsets[name] || signs[name], code);
@@ -112,17 +114,19 @@ export function breather(signal) {
 
 const special = /[\p{M}\p{Cf}\p{Cc}\p{Extended_Pictographic}\p{Regional_Indicator}\p{Cs}\u{10000}-\u{10ffff}\u115f\u1160\u3164]/u;
 const invisible = /[\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
-const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 // The characters of a text as a reader counts them: letters with their marks and joined emoji are one.
 export const clusters = function* (text) {
-  if (!special.test(text)) { yield* text; return; }
-  for (const { segment } of graphemes.segment(text)) yield segment;
+  yield* special.test(text) ? characters(text) : text;
 };
 // The beginning of a text, at most `limit` UTF-16 units long unless its first character is longer. No character is cut in two.
 export function beginning(text, limit) {
   if (text.length <= limit) return text;
-  const { index, segment } = graphemes.segment(text.slice(0, limit + 200)).containing(limit);
-  return text.slice(0, index || segment.length);
+  let end = 0;
+  for (const character of characters(text.slice(0, limit + 200))) {
+    if (end && end + character.length > limit) break;
+    end += character.length;
+  }
+  return text.slice(0, end);
 }
 // The same letter in a form the fonts have: spaces and hyphens of special width, ligatures, full-width letters.
 const plain = value => value.normalize('NFC').replace(/[\ufb00-\ufb06\uff01-\uff5e]/g, char => char.normalize('NFKC'))

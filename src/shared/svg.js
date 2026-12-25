@@ -330,18 +330,28 @@ export async function readSVG(source, { still = false } = {}) {
   if ([...root.querySelectorAll('*')].some(node => node.hasAttributeNS(XLINK, 'href'))) root.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:xlink', XLINK);
   return { markup: new XMLSerializer().serializeToString(root), removed: [...removed] };
 }
+const LENGTH = /^\s*\+?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?(px|pt|pc|in|cm|mm|q|r?em|r?ex|ch)?\s*$/i;
+const viewSize = root => (root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number).slice(2);
 // Without a width and height in the file, browsers draw an SVG at the size of the canvas, so that parts cut from it are
 // wrong. This gives such markup the size of its viewBox. Small ones, such as icons of 24 × 24, get the size at which
 // browsers show them, as large as fits into 300 × 150, and huge ones what fits on a canvas.
 export function withSize(markup) {
   const root = new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement;
-  if (['width', 'height'].some(side => /^\s*\+?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?(px|pt|pc|in|cm|mm|q|r?em|r?ex|ch)?\s*$/i.test(root.getAttribute(side)))) return markup;
+  if (['width', 'height'].some(side => LENGTH.test(root.getAttribute(side)))) return markup;
   const { width, height } = drawingSize({ viewBox: root.getAttribute('viewBox') });
   const scale = Math.min(Math.max(1, Math.min(300 / width, 150 / height)), 8192 / Math.max(width, height), Math.sqrt(64000000 / (width * height)));
   root.setAttribute('width', Math.max(1, Math.round(width * scale)));
   root.setAttribute('height', Math.max(1, Math.round(height * scale)));
   // Whole pixels change the proportions a little. The drawing still has to reach all edges.
   if (!root.hasAttribute('preserveAspectRatio')) root.setAttribute('preserveAspectRatio', 'none');
+  return new XMLSerializer().serializeToString(root);
+}
+// A drawing without a viewBox grows with its area only when it has both a width and a height. This gives other such markup
+// a viewBox of the size that the browser reports for it.
+export function withViewBox(markup, width, height) {
+  const root = new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement, view = viewSize(root);
+  if (root.localName !== 'svg' || (view[0] > 0 && view[1] > 0) || ['width', 'height'].every(side => LENGTH.test(root.getAttribute(side)))) return markup;
+  for (const [name, value] of Object.entries({ viewBox: `0 0 ${width} ${height}`, width, height })) root.setAttribute(name, value);
   return new XMLSerializer().serializeToString(root);
 }
 export const removedNote = (removed, name = 'this SVG') => removed.length ? `Left out of ${name}: ${removed.join(', ')}.` : undefined;
