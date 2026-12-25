@@ -48,26 +48,32 @@ export function displayWidth(text) {
 
 // ---- Words ----
 
-const plainWords = once(() => new RegExp(`${PLAIN_WORD}(?:['’]${PLAIN_WORD})*`, 'gu'));
+// A hyphen joins the words on both sides into one, as in state-of-the-art, 24-hour and 2024-03-07. A dash does not.
+const HYPHEN = '[-\u2010\u2011]', HYPHENATED = `(?![${UNSPACED}])${LETTER}`;
+const plainWords = once(() => new RegExp(`${PLAIN_WORD}(?:(?:['’]|(?<=${HYPHENATED})${HYPHEN}(?=${HYPHENATED}))${PLAIN_WORD})*`, 'gu'));
 // Browsers disagree about full stops and colons between letters. Here i.e, U.S.A and example.com are one word each and
 // "key:value" is two, everywhere.
 const DOTTABLE = `(?![${UNSPACED}])[\\p{L}\\p{M}]`;
 const beforeDot = once(() => new RegExp(`${DOTTABLE}$`, 'u')), afterDot = once(() => new RegExp(`^${DOTTABLE}`, 'u'));
+const isHyphen = once(() => new RegExp(`^${HYPHEN}$`)), beforeHyphen = once(() => new RegExp(`${HYPHENATED}$`, 'u')), afterHyphen = once(() => new RegExp(`^${HYPHENATED}`, 'u'));
 function eachWord(text, add) {
   text = text.normalize('NFC').replace(/(?<=\p{L}):(?=\p{L})/gu, ' ');
   const found = segments(text, 'word');
   if (!found) { for (const word of text.match(plainWords()) || []) add(word); return; }
-  let current = '', dot = false;
+  // `joint` is the full stop, the hyphen or both, as in U.S.-based, behind the word so far, and `last` the end of that word.
+  let current = '', last = '', joint = '';
   for (const { segment, isWordLike, index } of found) {
-    if (segment === '.' && current && !dot && beforeDot().test(current)) { dot = true; continue; }
+    if (segment === '.' && current && !joint && beforeDot().test(last)) { joint = '.'; continue; }
+    if (current && isHyphen().test(segment) && (joint === '.' || !joint && beforeHyphen().test(last))) { joint += segment; continue; }
     // Signs such as ½ or ② are not words for Intl.Segmenter. They count when they stand alone.
     const isWord = isWordLike || /^[\p{No}\p{Nl}]/u.test(segment) && !/\S/.test((text[index - 1] ?? '') + (text[index + segment.length] ?? ''));
-    if (isWord && dot && afterDot().test(segment)) current += '.' + segment;
+    if (isWord && joint && (joint === '.' ? afterDot : afterHyphen)().test(segment)) current += joint + segment;
     else {
       if (current) add(current);
       current = isWord ? segment : '';
     }
-    dot = false;
+    last = segment;
+    joint = '';
   }
   if (current) add(current);
 }

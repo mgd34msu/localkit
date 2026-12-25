@@ -235,7 +235,7 @@ test('LK-654 slugs change only accented Latin and Greek letters', async () => {
 test('LK-655 word and sentence counts in several scripts', async () => {
   const count = async (text) => { const { stats } = await run('sentence-counter', text); return [stats.Words, stats.Sentences]; };
   assert.deepEqual(await count('我喜欢学习中文。今天天气很好。'), [7, 2]);
-  assert.deepEqual(await count('It costs 3.14 dollars, i.e. $1,000,000 — well-known.'), [8, 1]);
+  assert.deepEqual(await count('It costs 3.14 dollars, i.e. $1,000,000 — well-known.'), [7, 1]);
   assert.deepEqual(await count('Pi is 3.14 and e.g. $2,500,000 is big.'), [8, 1]);
   assert.deepEqual(await count('Dr. Smith went to St. Louis.'), [6, 1]);
   assert.equal((await count('これは日本語の文章です。とても長いです。今日は良い天気です。'))[1], 3);

@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { test } from 'node:test';
+import { findHexColors } from '../../src/shared/hex-colors.js';
+import { tools } from '../../src/tools/text.js';
+import { processorTime } from './processor-time.mjs';
+
+const run = async (id, values) => tools[id].run({ ...Object.fromEntries(tools[id].fields.map((field) => [field.id, field.value])), ...(typeof values === 'string' ? { input: values } : values) });
+const program = (name, args, input) => execFileSync(name, args, { input, env: { ...process.env, LC_ALL: 'C.UTF-8' } }).toString();
+
+test('every tool that looks for something says when there is none of it', async () => {
+  const names = {
+    'extract-urls': 'links', 'extract-emails': 'email addresses', 'extract-hashtags': 'hashtags', 'extract-mentions': 'mentions', 'extract-numbers': 'numbers', 'extract-phone-numbers': 'phone numbers',
+    'markdown-link-extractor': 'links', 'extract-dates': 'dates', 'extract-ips': 'addresses', 'extract-mac-addresses': 'MAC addresses', 'extract-uuids': 'UUIDs', 'extract-hex-colors': 'colors',
+  };
+  for (const [id, name] of Object.entries(names)) {
+    const { text, stats, table } = await run(id, 'nothing here');
+    assert.equal(text, `No ${name} were found.`, id);
+    assert.deepEqual(Object.values(stats), [0], id);
+    assert.equal(table, undefined, id);
+  }
+  assert.equal(await run('extract-emails', 'write to ada@example.org'), 'ada@example.org');
+});
+
+const countingTools = ['word-counter', 'text-analyzer', 'reading-time', 'line-counter', 'sentence-counter', 'paragraph-counter', 'readability-scorer', 'character-metrics'];
+const hyphenated = {
+  'The state-of-the-art well-known mother-in-law came.': 5,
+  'A 24-hour e-mail, on 2024-03-07 at U.S.-based firms.': 8,
+  'pre- and post-war': 3,
+  'non\u2011breaking and real\u2010hyphens': 3,
+  "It's a rock-'n'-roll café-bar.": 4,
+};
+test('a word with hyphens is one word, as wc counts it', async () => {
+  for (const [text, count] of Object.entries(hyphenated)) {
+    if (!text.includes("'n'")) assert.equal(Number(program('wc', ['-w'], text)), count, text);
+    for (const id of text.includes("'n'") ? [] : countingTools) assert.equal((await run(id, text)).stats.Words, count, `${id}: ${text}`);
+  }
+  // A dash keeps words apart, and so does a hyphen between two others, at the edge of a word or in Chinese.
+  for (const text of ['one\u2014two', 'one\u2013two', 'one--two', 'one - two', 'one- two', 'one -two', 'one-\ntwo']) assert.equal((await run('word-counter', text)).stats.Words, 2, text);
+  assert.equal((await run('word-counter', '中-文')).stats.Words, 2);
+  assert.deepEqual((await run('duplicate-word-finder', 'Well-known and well-known')).table.rows, [['well-known', 2]]);
+});
+
+test('words with hyphens are also one word where Intl.Segmenter is missing', () => {
+  const script = `delete Intl.Segmenter; const { words } = await import(${JSON.stringify(new URL('../../src/shared/words.js', import.meta.url).href)});
+    console.log(JSON.stringify(['The state-of-the-art e-mail of 2024-03-07.', 'one--two one- two', '中-文'].map(words)));`;
+  assert.deepEqual(JSON.parse(program(process.execPath, ['--input-type=module', '-e', script])), [['The', 'state-of-the-art', 'e-mail', 'of', '2024-03-07'], ['one', 'two', 'one', 'two'], ['中', '文']]);
+});
+
+test('the parts of a word with hyphens give its syllables, and short parts do not make it a hard word', async () => {
+  const easy = (await run('readability-scorer', 'The state-of-the-art mother-in-law came.')).stats;
+  assert.equal(easy.Syllables, 10);
+  assert.equal(easy['Gunning fog'], 1.6);
+  assert.equal((await run('readability-scorer', 'A family-friendly cat sat.')).stats['Gunning fog'], 11.6);
+});
+
+test('a long run of words with hyphens is counted in one pass', async () => {
+  const time = async (length) => { const start = processorTime(), text = 'ab-'.repeat(length / 3); await run('word-counter', text); await run('readability-scorer', text); return processorTime() - start; };
+  await time(6e4);
+  const short = await time(12e4), long = await time(96e4);
+  assert.ok(long < Math.max(short, 20) * 24, `${Math.round(short)} ms, ${Math.round(long)} ms`);
+});
+
+test('the line break at the end of a text is not one more line', async () => {
+  const text = 'b\na\n\nc\na\n';
+  assert.equal(await run('sort-lines', text), program('sort', [], text));
+  assert.equal(await run('sort-lines', { input: text, reverse: true }), program('sort', ['-r'], text));
+  assert.equal(await run('sort-lines', { input: '10\n9\n', sort: 'Numeric' }), program('sort', ['-n'], '10\n9\n'));
+  assert.equal(await run('reverse-lines', text), program('tac', [], text));
+  assert.equal(await run('line-numbers', text), program('cat', ['-n'], text).replace(/^ *(\d+)\t/gm, '$1  '));
+  assert.equal(await run('remove-duplicate-lines', text), program('awk', ['!seen[$0]++'], text));
+  assert.equal(await run('text-cleaner', { input: text, blank: false, sort: true }), program('sort', [], text));
+  assert.equal(await run('text-cleaner', { input: text }), 'b\na\nc\na');
+  for (let i = 0; i < 20; i++) {
+    const shuffled = await run('shuffle-lines', text);
+    assert.ok(shuffled.endsWith('\n'));
+    assert.equal(program('sort', [], shuffled), program('sort', [], text));
+  }
+  for (const input of [text, 'one two three\nfour\n', 'one\r\ntwo\r\n', '\n', '']) for (const id of ['line-counter', 'text-analyzer', 'character-metrics']) assert.equal((await run(id, input)).stats.Lines, Number(program('wc', ['-l'], input)), `${id}: ${JSON.stringify(input)}`);
+  // Without it nothing changes, and no line break is added.
+  assert.equal(await run('reverse-lines', 'a\nb'), 'b\na');
+  assert.equal((await run('line-counter', 'a\nb')).stats.Lines, 2);
+});
+
+test('hex colors are not mistaken for numbered characters and web addresses', async () => {
+  assert.equal((await run('extract-hex-colors', '<p>Don&#8217;t &#169; 2026 &#1234; &amp;#8217;</p> see page.html#add')).text, 'No colors were found.');
+  const cases = {
+    'https://a.org/#add www.a.org/#add a.org/x/#fade /docs/#add docs/a.html#add "/#add" https://a.org/x#abc': '',
+    '<a href="#add">x</a> <use xlink:href=\'#fade\'/> <a href=#add> url(#add) url( "#fade" ) {"href":"#add"}': '',
+    'issue#123 été#fff _#fff $x#fff ##fff': '',
+    '#fffé #ff #12345 #fffff #fffffff #ggg': '',
+    // Minified CSS
+    'a{color:#fff;border:1px solid#ccc;box-shadow:0 0 5px#000,0 0 0#111,0 0 .5em#222,0 -2px#333}': '#fff #ccc #000 #111 #222 #333',
+    'a{background:url(https://a.org/b.png)#abc;background:url(x.png) center/cover#def}': '#abc #def',
+    '<font color=#ff0000 bgcolor="#00ff00">': '#ff0000 #00ff00',
+    '#fff/#000 Black/#000000 #aaa-#bbb (#ccc) [#ddd] #eee, Farbe:#D3F578.': '#fff #000 #000000 #aaa #bbb #ccc #ddd #eee #D3F578',
+    '颜色#fff和#000': '#fff #000',
+    '#abcd #abcdef01': '#abcd #abcdef01',
+  };
+  for (const [text, colors] of Object.entries(cases)) assert.equal(findHexColors(text).map(({ index, text: color }) => { assert.equal(text.slice(index, index + color.length), color); return color; }).join(' '), colors, text);
+  const time = (unit, length) => { const start = processorTime(); findHexColors(unit.repeat(length / unit.length)); return processorTime() - start; };
+  for (const unit of ['#fff', '#fff ', 'https://a.org/#fff', 'a(#fff', '#', '5px#000 ']) {
+    time(unit, 1e5);
+    const short = time(unit, 25e4), long = time(unit, 2e6);
+    assert.ok(long < Math.max(short, 20) * 24, `${unit}: ${Math.round(short)} ms, ${Math.round(long)} ms`);
+  }
+});
+
+test('a value in capital and in small letters is counted once', async () => {
+  const cases = {
+    'extract-uuids': ['123E4567-E89B-12D3-A456-426614174000', '123e4567-e89b-12d3-a456-426614174000'],
+    'extract-hex-colors': ['#fff', '#FFF'], 'extract-mac-addresses': ['00:1A:2B:3C:4D:5E', '00:1a:2b:3c:4d:5e'], 'extract-ips': ['2001:DB8::1', '2001:db8::1'],
+  };
+  for (const [id, [first, second]] of Object.entries(cases)) {
+    const { text, stats, table } = await run(id, `A ${first} a ${second}, ${first}`);
+    assert.deepEqual([text, Object.values(stats), table.rows], [first, [1], [[first, 3]]], id);
+  }
+  assert.equal((await run('extract-ips', 'fe80::A%Eth0 fe80::a%eth0')).table.rows.length, 2);
+});
+
+test('a CSV with semicolons becomes a table with the right columns', async () => {
+  const table = async (input, delimiter = 'Auto') => (await run('markdown-table-generator', { input, delimiter })).text;
+  const semicolons = 'Stadt;Umsatz\nKöln;1.200,50\nBonn;900,00';
+  const wanted = '| Stadt | Umsatz   |\n| ----- | -------- |\n| Köln  | 1.200,50 |\n| Bonn  | 900,00   |\n';
+  for (const [input, delimiter] of [[semicolons], [semicolons, 'Semicolon'], ['sep=;\n' + semicolons], ['\ufeff' + semicolons.replaceAll('\n', '\r\n') + '\r\n'], [semicolons.replaceAll(';', '\t')], [semicolons.replaceAll(';', '|')], [semicolons.replaceAll(';', '|'), 'Pipe'], ['Stadt,Umsatz\nKöln,"1.200,50"\nBonn,"900,00"']]) {
+    assert.equal(await table(input, delimiter), wanted, input);
+  }
+  assert.equal(await table('a;b,c\n1;2,3', 'Comma'), '| a;b | c   |\n| --- | --- |\n| 1;2 | 3   |\n');
+  assert.equal(await table('Name,Note\nAda,a; b\nLin,c; d'), '| Name | Note |\n| ---- | ---- |\n| Ada  | a; b |\n| Lin  | c; d |\n');
+});
+
+test('times and sizes in a recipe stay as they are and are named', async () => {
+  const fixed = ['10 min rest', '30 minutes at 180 °C', '9 inch pan', '2 hours in the fridge', '10-12 minutes', '1 to 2 hours', '1 1/2 hours', '½ hour', '10 min. Ruhezeit', '2 Std. kühlen', '1 Stunde', '45 Minuten', '2 heures', '1h30 de repos', '2 horas', '2 ore', '3 days',
+    '- 20 x 30 cm dish', '20cm x 30cm tin', '23cm springform', '9x13 inch pan', '9" pan', '9 in. pan', '9 in round tin', '1 hour to 2 hours', '30 секунд', '30 минут', '30分钟', '2時間', '10분'];
+  const result = await run('recipe-scaler', { recipe: [...fixed, '2 eggs'].join('\n'), factor: 2 });
+  assert.equal(result.text, [...fixed, '4 eggs'].join('\n'));
+  assert.deepEqual(result.stats, { Scaled: 1, 'Not scaled': fixed.length });
+  assert.match(result.note, /^Not scaled, because a time or a size stays the same: “10 min rest”, “30 minutes at 180 °C”, “9 inch pan” and \d+ more\.$/);
+  const scaled = { '2 minute steaks': '4 minute steaks', '1 day-old loaf': '2 day-old loaf', '20 dag mąki': '40 dag mąki', '2 in Scheiben geschnittene Äpfel': '4 in Scheiben geschnittene Äpfel', '2 x 400 g cans': '4 x 400 g cans', '2 10-inch tortillas': '4 10-inch tortillas', '1 or 2 onions': '2 or 4 onions', '2 minced cloves': '4 minced cloves', '2 hot dogs': '4 hot dogs', '1 (5 cm) stick': '2 (5 cm) stick', '3 cm3': '6 cm3', '1 horseradish': '2 horseradish' };
+  assert.equal((await run('recipe-scaler', { recipe: Object.keys(scaled).join('\n'), factor: 2 })).text, Object.values(scaled).join('\n'));
+  const both = await run('recipe-scaler', { recipe: '10 min rest\nBake at 180 °C\n2 eggs', factor: 2 });
+  assert.match(both.note, /: “10 min rest”\. Not scaled, because no amount at the start of the line was recognised: “Bake at 180 °C”\.$/);
+  const start = processorTime();
+  for (const line of ['1 x '.repeat(3e4), '1-'.repeat(5e4), '1'.repeat(3e4)]) await run('recipe-scaler', { recipe: line, factor: 2 });
+  assert.ok(processorTime() - start < 1000);
+});
+
+test('NATO code words are read with signs between them, and digits as they are spoken', async () => {
+  const read = (input) => run('nato-phonetic', { mode: 'NATO to text', input });
+  const cases = {
+    'Alpha-Bravo-Charlie': 'abc', 'Alpha, Bravo, Charlie': 'abc', 'Alpha One Seven Niner': 'a179', 'Alpha/Bravo; Charlie.': 'abc', '"Alpha" (Bravo)': 'ab', 'ALPHA\u2013BRAVO': 'ab', 'Alpha、Bravo，Charlie': 'abc',
+    'X-ray X-Ray-Yankee, x-ray, X ray': 'xxyxx', 'Zero Wun Too Tree Fower Fife Six Seven Ait Nine': '0123456789', 'Kilo-1-2-Lima': 'k12l', 'Alpha - Bravo': 'a-b', 'Hotel India / Mike Echo\nBravo': 'hi me\nb', '3.5 , a': '3.5,a', 'Alpha, 1, 7, Bravo': 'a17b',
+  };
+  for (const [input, text] of Object.entries(cases)) assert.equal(await read(input), text, input);
+  assert.deepEqual(await read('Alpha Foo, hello-Bravo'), { text: 'afoohellob', note: 'Left as written, because they are not code words: foo, hello.' });
+  assert.match((await read('aa bb cc dd ee ff gg')).note, /: aa, bb, cc, dd, ee and 2 more\.$/);
+  const spell = (input) => run('nato-phonetic', { mode: 'Text to NATO', input });
+  for (const text of ['call one-two at 9:30, ok?', '1.5 - 2', '"a" (b)']) assert.equal(await read(await spell(text)), text);
+});

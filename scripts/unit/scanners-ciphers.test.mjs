@@ -286,7 +286,7 @@ test('LK-232 a phone number keeps its country code, and an amount in the next ce
   }
   assert.equal(await extract('+44 20 7807 2257 0 532 410 14 81\nLi 138 0013 8000 12345'), '+44 20 7807 2257\n0 532 410 14 81\n138 0013 8000');
   assert.equal(await extract('Ada,$450,312-555-0147\nBob,$1,200,415.555.0132\nEve,€45,612 34 56 78\n06 84 71 96 20,159.23\nZoe,0532 279 99 51,714.10\n0171 1234567 20,159.23\nLi,$47,8 916 129-20-17\nMia,€22,079 346 14 95'), '312-555-0147\n415.555.0132\n612 34 56 78\n06 84 71 96 20\n0532 279 99 51\n0171 1234567\n8 916 129-20-17\n079 346 14 95');
-  for (const amounts of ['$1,234,567.89', '$450,312', '$1,500-2,000', '12 345 678,159.23', '05 12 30 45,159.23', '1,234.50 20,159.23']) assert.equal(await extract(amounts), '', amounts);
+  for (const amounts of ['$1,234,567.89', '$450,312', '$1,500-2,000', '12 345 678,159.23', '05 12 30 45,159.23', '1,234.50 20,159.23']) assert.equal((await extract(amounts)).text, 'No phone numbers were found.', amounts);
 });
 test('LK-232 an international number ends in front of a year or another number of four digits', async () => {
   const { tools: texts } = await import('../../src/tools/text.js');
@@ -372,7 +372,8 @@ test('LK-232 LK-658 amounts, row numbers, postcodes and years beside a phone num
   const { tools: texts } = await import('../../src/tools/text.js');
   const redactor = (input, options) => texts['text-redactor'].run({ input, names: '', emails: true, phones: true, cards: true, ...options });
   for (const [text, phones, hidden, scanned = hidden.replaceAll('[phone]', '[PHONE]')] of besideNumbers) {
-    assert.equal(await texts['extract-phone-numbers'].run({ input: text }), phones, text);
+    const found = await texts['extract-phone-numbers'].run({ input: text });
+    assert.equal(found.text ?? found, phones || 'No phone numbers were found.', text);
     assert.equal(await redactor(text), hidden, text);
     // null: written like other numbers too, so the PII Scanner wants a word such as "phone" in front.
     if (scanned) assert.equal((await scan(text)).text, scanned, text);
