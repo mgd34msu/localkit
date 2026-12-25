@@ -18,15 +18,16 @@ const WEEKDAYS = new Set(`mon monday tue tues tuesday wed weds wednesday thu thu
   mo di mi do fr sa so die mit don fre sam son montag dienstag mittwoch donnerstag freitag samstag sonnabend sonntag
   lun mar mer jeu ven dim lundi mardi mercredi jeudi vendredi samedi dimanche mie jue vie sab dom lunes martes miercoles jueves viernes sabado domingo
   gio lunedi martedi mercoledi giovedi venerdi sabato domenica seg ter qua qui sex segunda terca quarta quinta sexta
-  ma wo vr za zo maandag dinsdag woensdag donderdag vrijdag zaterdag zondag man tir tis ons tor lor mandag tirsdag tisdag onsdag torsdag fredag lordag sondag
+  ma wo vr za zo maandag dinsdag woensdag donderdag vrijdag zaterdag zondag man tir tirs tis tys ty on ons to tor tors lor lau la mandag tirsdag tisdag tysdag onsdag torsdag fredag lordag laurdag sondag
   pon wt sr czw pt sob nd niedz poniedzialek wtorek sroda czwartek piatek sobota niedziela`.split(/\s+/));
 // Without the marks: marz for März.
 const plainName = name => name.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('ø', 'o').replaceAll('ł', 'l');
 
-const CLOCK = '(?:[T, ]+(\\d{1,2}:\\d\\d.*))?$', WEEKDAY = '^(?:([\\p{L}\\p{M}]{2,12})(?:-feira)?\\.?,? )?', NAME = '(\\p{L}[\\p{L}\\p{M}]{2,13})\\.?';
+const CLOCK = '(?:[T, ]+(\\d{1,2}:\\d\\d.*))?$', WEEKDAY = '^(?:(?!(?:den|on|to|la) )([\\p{L}\\p{M}]{2,12})(?:-feira)?\\.?,? )?', NAME = '(\\p{L}[\\p{L}\\p{M}]{2,13})\\.?';
 const YEAR_FIRST = new RegExp('^(\\d{4})([-/])(\\d{1,2})\\2(\\d{1,2})' + CLOCK), IN_DIGITS = new RegExp('^(\\d{1,2})([-/.])(\\d{1,2})\\2(\\d{4}|\\d\\d)' + CLOCK);
 // 5 March 2024, 5-Mar-2024, 5. Juni 2024, 1er mars 2024, 3 de enero de 2024.
-const DAY_NAMED = new RegExp(WEEKDAY + '(\\d{1,2})(-|\\. ?|(?:er|\\.?[ºª°])? (?:de )?)' + NAME + '[ -](?:del? )?(\\d{4})' + CLOCK, 'iu'), MONTH_NAMED = new RegExp(WEEKDAY + NAME + ' (\\d{1,2})(,?) (\\d{4})' + CLOCK, 'iu');
+// Also "torsdag den 1. august 2024", as Danish writes it, and "Montag, den 5. August 2024". The Norwegian "to." is Thursday, and "to" is a word.
+const DAY_NAMED = new RegExp(WEEKDAY + '(?:den )?(\\d{1,2})(-|\\. ?|(?:er|\\.?[ºª°])? (?:de )?)' + NAME + '[ -](?:del? )?(\\d{4})' + CLOCK, 'iu'), MONTH_NAMED = new RegExp(WEEKDAY + NAME + ' (\\d{1,2})(,?) (\\d{4})' + CLOCK, 'iu');
 const TIME_OF_DAY = /^(\d{1,2}):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?(\s*[ap]\.?m\.?)?\s*(z|gmt|utc|[+-]\d\d:?\d\d)?$/i;
 // Two digits, or more without a leading zero: 007:30 is a code.
 const LENGTH = /^([-\u2212]?)(\d{1,2}|[1-9]\d{2,4}):([0-5]\d)(?::([0-5]\d)(?:\.(\d+))?)?$/, HALF_DAY = /^(1?\d|2[0-3])(?::([0-5]\d)(?::([0-5]\d)(?:\.(\d+))?)?)?(\s*)([ap])\.?m\.?$/i;

@@ -7,10 +7,10 @@ const fullYear = text => text.length > 2 ? Number(text) : Number(text) + (Number
 const monthOf = name => { const { dates: [found] } = readDates(`1 ${name} 2026`); return found ? Number(found.day.slice(5, 7)) : 0; };
 
 // Whether a word is a day of the week: Mon, Monday, Mo., lundi, 月
-const bareWord = word => word.toLowerCase().replace(/\.$/, '');
+const bareWord = word => word.toLowerCase().replace(/\.$/, '').replace(/[ʼ’]/g, "'");
 let weekdays;
 function isWeekday(word) {
-  weekdays ??= new Set(['en', 'de', 'fr', 'es', 'it', 'pt', 'nl', 'sv', 'pl', 'ja', 'ko', 'ru', ...globalThis.navigator?.language ? [navigator.language] : []].flatMap(language => ['long', 'short'].flatMap(length => {
+  weekdays ??= new Set(['en', 'de', 'fr', 'es', 'it', 'pt', 'nl', 'da', 'nb', 'nn', 'sv', 'fi', 'is', 'pl', 'cs', 'hu', 'ro', 'tr', 'ru', 'uk', 'ja', 'ko', ...globalThis.navigator?.language ? [navigator.language] : []].flatMap(language => ['long', 'short'].flatMap(length => {
     const format = new Intl.DateTimeFormat(language, { weekday: length, timeZone: 'UTC' });
     return [1, 2, 3, 4, 5, 6, 7].map(day => bareWord(format.format(Date.UTC(2023, 0, day))));
   })));
@@ -72,7 +72,7 @@ export function readTimestamp(source) {
     .replace(/^["']?\p{L}[\p{L}\p{M} _-]*(?:\([^()\d]*\))?["']? ?[:=] ?|^(?:UTC|GMT|[ECMP][SD]T) (?=[^:]*\d)/iu, label => { front = label; return ''; })
     .replace(/^[-–—*•·=:@#> ]+(?=[^-–—*•·=:@#> ])/, '').replace(/(?<![ ,;.])[ ,;.]+$/, '').replace(/^(?:"(.*)"|'(.*)'|“(.*)”|„(.*)[“”]|‘(.*)’|«(.*)»|`(.*)`|\[(.*)\]|\(([^()]*)\)|<(.*)>)$/, (_, ...parts) => parts.slice(0, 10).find(part => part !== undefined).trim())
     // "Jan 5 2026 (Monday)", and a zone such as "10:00 (UTC)"
-    .replace(/ ?\((\p{L}[\p{L}\p{M}-]*\.?)\)/gu, (typed, word) => isWeekday(word) ? '' : /^[A-Z]{2,5}$/.test(word) ? ' ' + word : typed).trim()
+    .replace(/ ?\((\p{L}[\p{L}\p{M}'’-]*\.?)\)/gu, (typed, word) => isWeekday(word) ? '' : /^[A-Z]{2,5}$/.test(word) ? ' ' + word : typed).trim()
     // The name of the zone behind an offset, as in "GMT+0100 (Central European Standard Time)" and "+01:00[Europe/Berlin]".
     .replace(/(Z|UTC|GMT|[+-]\d\d:?\d\d) ?(?:\([^()]*\)|\[[^[\]]*\])$/, '$1')
     // 20260105T100000Z as in calendars, 2026:01:05 as in photos
