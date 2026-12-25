@@ -254,7 +254,7 @@ const STUDIO_NAMES = { image: 'Image Editor', pdf: 'PDF Studio', audio: 'Audio S
 const inWords = parts => [parts.slice(0, -1).join(', '), parts.at(-1)].filter(Boolean).join(' and ');
 // Names what a backup does not hold, such as '2 files and the project “photo, 60 × 40” in Image Editor'.
 function missingText(files, { projects, pictures }) {
-  const studioName = ({ slot, profile }) => (STUDIO_NAMES[slot.replace(/\d+$/, '')] || slot) + (profile === currentProfile() ? '' : ` (profile ${profile})`);
+  const studioName = ({ slot, profile }) => (STUDIO_NAMES[slot.replace(/(?<!\d)\d+$/, '')] || slot) + (profile === currentProfile() ? '' : ` (profile ${profile})`);
   const unnamed = projects.filter(({ title }) => !title), studios = list => [...new Set(list.map(studioName))].join(', ');
   const parts = [...new Set(projects.map(studioName))].map(studio => {
     const titles = projects.filter(project => project.title && studioName(project) === studio).map(({ title }) => `“${title}”`);

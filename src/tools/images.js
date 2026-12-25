@@ -1859,7 +1859,7 @@ tools['braille-art-converter'] = tool('Convert an image to Unicode Braille art.'
         }
         line += String.fromCodePoint(0x2800 + value);
       }
-      linesOut.push(line.replace(/\s+$/, ''));
+      linesOut.push(line.trimEnd());
     }
     const text = linesOut.join('\n') + '\n';
     return { text, files: [download(basename(file.name) + '.braille.txt', text, 'text/plain')], stats: { Columns: cols, Rows: cellRows }, ...squeezedNote(image, cols, 2) };

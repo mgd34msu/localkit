@@ -202,7 +202,7 @@ tools['archive-converter'] = tool('Turn a ZIP, TAR, TGZ, 7Z or RAR archive into 
   let left = 0;
   for (const { name, type, link, mode, mtime: stored, read } of entries) {
     const mtime = Number.isFinite(new Date(stored * 1000).getTime()) ? stored : now;
-    const folder = name.replace(/\/*$/, '/');
+    const folder = name.replace(/(?<!\/)\/*$/, '/');
     if (read) items.push({ name: names.shift(), data: read(), mode, mtime });
     else if (type === 'folder') { if (!folders.has(folder)) { folders.add(folder); items.push({ name: folder, type, mode, mtime }); } }
     else if (type === 'symlink' && link && target === 'TAR') items.push({ name, type, link, mode, mtime });
@@ -806,7 +806,7 @@ function sanitizePart(name, mode, { characters, slug }) {
   let { stem, extension } = splitName(name.trim());
   if (mode === 'Slugify') stem = slug(stem, { fallback: 'file' });
   else if (mode === 'Spaces to dashes') stem = stem.trim().replace(/\s+/g, '-');
-  else { stem = unsafe(stem).trim().replace(/[. ]+$/, ''); extension = unsafe(extension); }
+  else { stem = unsafe(stem).trim().replace(/(?<![. ])[. ]+$/, ''); extension = unsafe(extension); }
   // Windows also refuses these names with an extension, as in "con.tar.gz".
   if (windowsReserved.has(stem.split('.')[0].trim().toUpperCase())) stem = stem.replace(/^[^.]*/, '$&_');
   // Most file systems take 255 bytes or characters.

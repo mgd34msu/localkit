@@ -55,7 +55,7 @@ const prepared = new Map(); // Studio -> what prepareAutosave() has read for it
 
 // ---- Stored projects
 const keyOf = slot => 'autosave-' + slot;
-const studioOf = slot => slot.replace(/\d+$/, '');
+const studioOf = slot => slot.replace(/(?<!\d)\d+$/, '');
 const textOf = (slot, profile) => { try { return localStorage.getItem(fullKey(keyOf(slot), profile)); } catch { return null; } };
 const leavingId = slot => slot + '-leaving';
 const isEmpty = state => !state || state.projectTitle === '';

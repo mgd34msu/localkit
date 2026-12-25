@@ -1197,7 +1197,7 @@ export function mountVideoStudio(host) {
   const report = text => { exportStatus(text); say(text); };
   const setExportProgress = text => {
     const bar = $('[data-export-progress]');
-    const m = String(text || '').match(/(\d+(?:\.\d+)?)\s*%/);
+    const m = String(text || '').match(/(?<!\d)(\d+(?:\.\d+)?)\s*%/);
     if (m) { bar.hidden = false; bar.value = Math.round(Number(m[1])); }
   };
   // A new project does not show the download of the one before.

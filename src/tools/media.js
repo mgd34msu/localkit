@@ -62,8 +62,8 @@ async function listen(job, hear, work) {
 // Loudness is measured over 0.4 seconds at a time.
 const SHORTEST_LOUDNESS = .4;
 const tooShort = seconds => `Loudness needs at least ${SHORTEST_LOUDNESS} seconds of sound, and this recording has only ${precision(seconds)}.`;
-const loudnessIn = lines => lines.join('\n').match(/^\s*I:\s*(-?[\d.]+|-inf)/m)?.[1];
-const peakIn = lines => lines.join('\n').match(/^\s*Peak:\s*(-?[\d.]+|-inf)/m)?.[1];
+const loudnessIn = lines => lines.join('\n').match(/^[^\S\r\n\u2028\u2029]*I:\s*(-?[\d.]+|-inf)/m)?.[1];
+const peakIn = lines => lines.join('\n').match(/^[^\S\r\n\u2028\u2029]*Peak:\s*(-?[\d.]+|-inf)/m)?.[1];
 // Loudness and true peak of the first sound track of a file behind the given filters.
 async function levelsBehind(job, name, filter, seconds) {
   const lines = [];
@@ -77,9 +77,9 @@ async function measureLoudness(job, target, seconds) {
   const { channels, channel_layout: layout } = needTrack(await job.probe(), 'audio'), other = channels > 2 && !/^(quad|5\.[01])/.test(layout), lines = [];
   await listen(job, line => lines.push(line), () => job.exec(['-i', job.names[0], '-map', '0:a:0', '-vn', '-af', (other ? 'ebur128=peak=true:framelog=verbose,' : '') + `loudnorm=I=${target}:TP=-1.5:LRA=11:print_format=json`, '-f', 'null', '-'], { seconds }));
   const joined = lines.join('\n');
-  const measured = [...joined.matchAll(/\{[\s\S]*?\}/g)].map(match => { try { return JSON.parse(match[0]); } catch { return null; } }).filter(Boolean).at(-1);
+  const measured = [...joined.matchAll(/\{(?<!\{[^}]*?\{)[\s\S]*?\}/g)].map(match => { try { return JSON.parse(match[0]); } catch { return null; } }).filter(Boolean).at(-1);
   if (!measured?.input_i) throw new Error('The loudness measurement did not return data. The engine logs were: ' + joined.slice(-400));
-  const [integrated, gate, range] = other ? [loudnessIn(lines), ...[/Threshold:\s*(-?[\d.]+)/, /^\s*LRA:\s*(-?[\d.]+)/m].map(pattern => joined.match(pattern)?.[1])] : [measured.input_i, measured.input_thresh, measured.input_lra];
+  const [integrated, gate, range] = other ? [loudnessIn(lines), ...[/Threshold:\s*(-?[\d.]+)/, /^[^\S\r\n\u2028\u2029]*LRA:\s*(-?[\d.]+)/m].map(pattern => joined.match(pattern)?.[1])] : [measured.input_i, measured.input_thresh, measured.input_lra];
   return { other, integrated, gate, range, measured, level: Number(integrated), peak: Number(other && peakIn(lines) || measured.input_tp) };
 }
 // The filters that bring a recording to a loudness in LUFS. Its true peaks stay below PEAK, in dB. One gain does it where they
@@ -757,7 +757,7 @@ tools['chapter-editor'] = tool('Embed chapters into a media file, or list the ch
     return { stats: { Chapters: rows.length }, table: { headers: ['Start', 'Title'], rows }, text: rows.map(([at, title]) => `${at} ${title}`).join('\n') };
   }
   const points = (values.chapters || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
-    const match = line.match(/^(?:(\d+):)?(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\s+(.+)$/);
+    const match = line.match(/^(?:(\d+):)?(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\s+(?!\s)(.+)$/);
     if (!match) throw new Error(`Chapter line does not parse: "${line}". Use HH:MM:SS Title.`);
     const ms = ((Number(match[1] || 0) * 60 + Number(match[2])) * 60 + Number(match[3])) * 1000 + Number((match[4] || '0').padEnd(3, '0'));
     return { start: ms, title: match[5] };
@@ -1198,7 +1198,7 @@ tools['hls-ladder'] = tool('Encode an adaptive HLS ladder (720p, 480p, 360p) as 
       items.push({ name: `${height}/${entry.name}`, blob: new Blob([bytes]) });
     }
     const playlist = await ffmpeg.readFile(folder + 'index.m3u8', 'utf8', { signal });
-    const cut = [...playlist.matchAll(/#EXTINF:([\d.]+)[^\n]*\n(\S+)/g)].map(([, seconds, name]) => ({ seconds: Number(seconds), bytes: sizes.get(name) }));
+    const cut = [...playlist.matchAll(/#EXTINF:([\d.]+)(?![\d.])[^\n]*\n(\S+)/g)].map(([, seconds, name]) => ({ seconds: Number(seconds), bytes: sizes.get(name) }));
     segments += cut.length;
     variants.push({ folder: height, codecs: [codec, sound.length && 'mp4a.40.2'].filter(Boolean).join(','), ...pictureSize(needTrack(await probe(folder + 'index0.ts'), 'video')), ...segmentRates(cut, Number(playlist.match(/#EXT-X-TARGETDURATION:(\d+)/)[1])) });
   }

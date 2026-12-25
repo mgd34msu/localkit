@@ -640,7 +640,7 @@ tools['text-pagination'] = tool('Lay long text out as numbered pages in a printa
   const doc = await PDFDocument.create();
   const heading = title || 'Notes', watermark = watermarkText?.trim() || '', footer = footerText?.trim() || '';
   // With joining, only a blank line starts a new paragraph.
-  const source = join ? input.replace(/\r\n?/g, '\n').split(/\n[\t ]*\n\s*/).map(paragraph => paragraph.replace(/\s*\n\s*/g, ' ')).join('\n\n') : input;
+  const source = join ? input.replace(/\r\n?/g, '\n').split(/\n[\t ]*\n\s*/).map(paragraph => paragraph.replace(/(?<!\s)\s*\n\s*/g, ' ')).join('\n\n') : input;
   const type = await pdfText(doc, { bold: [heading, watermark], mono: [source, headerText || '', footer, '0123456789'] });
   const [width, height] = [595, 842];
   const margin = 56, room = width - margin * 2, size = 11, pause = breather(signal);
@@ -685,7 +685,7 @@ function slideSections(source) {
   const sections = [[]];
   let fence = null;
   for (const line of lines(source)) {
-    const mark = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    const mark = line.match(/^ {0,3}(`{3,}(?!`)|~{3,}(?!~))(.*)$/);
     if (fence) { if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null; }
     else if (mark && !(mark[1][0] === '`' && mark[2].includes('`'))) fence = mark[1];
     else if (/^---\s*$/.test(line)) { sections.push([]); continue; }
@@ -797,7 +797,7 @@ const cutShort = once(() => new RegExp(`^(?:\\s*[/⁄]\\s*\\d|\\s*(?:(?:${fracti
 const laterAmount = once(() => new RegExp(`(?<![\\p{L}\\p{N}])(?:${amount})\\s?${unit}`, 'iu'));
 function parseAmount(token) {
   let match = token.match(new RegExp(`^(\\d+)${andPart}$`, 'iu'));
-  if (match) return Number(match[1]) + spokenParts[token.match(/\p{L}+$/u)[0].toLowerCase()];
+  if (match) return Number(match[1]) + spokenParts[token.match(/(?<!\p{L})\p{L}+$/u)[0].toLowerCase()];
   match = token.match(new RegExp(`^(\\d*)(?:${fractionJoint}|\\s*)(${sign})$`, 'iu'));
   if (match) return Number(match[1]) + fractionSigns[match[2]];
   match = token.match(new RegExp(`^(?:(\\d+)(${fractionJoint}|\\s+|-))?(\\d+)[/⁄](\\d+)$`, 'iu'));

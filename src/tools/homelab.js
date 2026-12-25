@@ -50,7 +50,7 @@ tools['compose-analyzer'] = tool('Inspect a Docker Compose file: services, ports
     // Compose follows deploy.restart_policy where there is no restart. Its condition is any unless it says otherwise.
     const policy = service?.deploy?.restart_policy, restart = service?.restart || policy && `deploy: ${valueText(policy.condition ?? 'any')}`;
     if (!restart) warnings.push(`${name} has no restart policy.`);
-    if (typeof service?.image === 'string' && (service.image.endsWith(':latest') || !/[:@][^/]*$/.test(service.image))) warnings.push(`${name} uses an unpinned image (${service.image}).`);
+    if (typeof service?.image === 'string' && (service.image.endsWith(':latest') || !/[:@](?<![:@][^/]*?[:@])[^/]*$/.test(service.image))) warnings.push(`${name} uses an unpinned image (${service.image}).`);
     if (service?.privileged) warnings.push(`${name} runs privileged.`);
     if (service?.network_mode === 'host') warnings.push(`${name} uses host networking.`);
     return [name, valueText(service?.image || '—'), ports.join(', ') || '—', valueText(restart || '—'), String([].concat(service?.volumes ?? []).length)];
@@ -237,7 +237,7 @@ function parseEnv(source) {
       index += after.length;
       problems.push(`The key or certificate on line ${at} is not in quotes, so only its first line is the value of ${key}. Put quotes around all of it.`);
     }
-    const value = !quoted ? (gap + rest).replace(/\s+#.*$/, '').trim() : quote === '"' ? quoted[1].replace(/\\([^])/g, (part, char) => ({ n: '\n', r: '\r', t: '\t', '"': '"', '\\': '\\', $: '$' })[char] ?? part) : quoted[1];
+    const value = !quoted ? (gap + rest).replace(/(?<!\s)\s+#(?<!\s#.*?(?=.)\s#).*$/, '').trim() : quote === '"' ? quoted[1].replace(/\\([^])/g, (part, char) => ({ n: '\n', r: '\r', t: '\t', '"': '"', '\\': '\\', $: '$' })[char] ?? part) : quoted[1];
     const comment = quoted ? raw.slice(quoted[0].length).includes('#') : /\s#/.test(gap + rest);
     if (seen.has(key)) problems.push(`Duplicate key ${key} on line ${at}.`);
     seen.add(key);
@@ -381,7 +381,7 @@ function serverPattern(pattern, server, quoted) {
   if (/(?<!\\)(?:\\\\)*\\$/.test(pattern)) throw new Error(`"${pattern}" in Public name ends in a \\ with nothing after it.`);
   let open = 0;
   // Escaped signs and sets such as [(] open and close nothing.
-  for (const [sign] of pattern.replace(/\\[^]/g, '').replace(/\[\^?\]?[^\]]*\]/g, '').matchAll(/[()]/g)) if ((open += sign === '(' ? 1 : -1) < 0) break;
+  for (const [sign] of pattern.replace(/\\[^]/g, '').replace(/\[(?<!\[[^\]]*?\[)\^?\]?[^\]]*\]/g, '').matchAll(/[()]/g)) if ((open += sign === '(' ? 1 : -1) < 0) break;
   if (open) throw new Error(`"${pattern}" in Public name has a ${open > 0 ? '( without its )' : ') without its ('}.`);
   return quoted || /[{};\s"']/.test(pattern) ? `"${pattern.replace(/\\[^]|"/g, part => part === '"' ? '\\"' : part)}"` : pattern;
 }
@@ -396,9 +396,9 @@ for (const [id, server, about] of [
     // Placeholders such as {$DOMAIN} keep their capitals, and so does a regular expression for nginx, which starts with ~:
     // \D and \d mean the opposite there. A comma belongs to it unless a blank follows.
     const hosts = (domain.match(/"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|~\S*|[^\s,]+/g) ?? []).map(typedName => {
-      const name = /^(["'])[^]*\1$/.test(typedName) && typedName.length > 1 ? typedName.slice(1, -1).trim() : typedName.replace(/^(~.*?),+$/, '$1');
+      const name = /^(["'])[^]*\1$/.test(typedName) && typedName.length > 1 ? typedName.slice(1, -1).trim() : typedName.replace(/^(~.*?)(?<!,),+$/, '$1');
       if (name[0] === '~') return serverPattern(name, which, name !== typedName && /^["']/.test(typedName));
-      return name.replace(/(\{[^{}]*\}|\$\w+)|[^{$]+/g, (part, placeholder) => placeholder ?? part.toLowerCase()).replace(/^https?:\/\//, '').replace(/\/+$/, '');
+      return name.replace(/(\{[^{}]*\}|\$\w+)|[^{$]+/g, (part, placeholder) => placeholder ?? part.toLowerCase()).replace(/^https?:\/\//, '').replace(/(?<!\/)\/+$/, '');
     }).filter(Boolean);
     if (!hosts.length) throw new Error('Enter a public name.');
     hosts.forEach(checkBrackets);
@@ -421,7 +421,7 @@ for (const [id, server, about] of [
       if (name !== host) notes.push(`${host} is written as ${name}, which is what browsers send.`);
       return name;
     }))];
-    const [, scheme = 'http', address] = /^(?:(https?|h2c):\/\/)?([^]*?)\/*$/i.exec(upstreamHost.trim());
+    const [, scheme = 'http', address] = /^(?:(https?|h2c):\/\/)?(|[^]*?[^/])\/*$/i.exec(upstreamHost.trim());
     if (!address) throw new Error('Enter an upstream host.');
     if (which !== 'Caddy' && scheme.toLowerCase() === 'h2c') throw new Error('Nginx cannot reach an upstream over h2c:// with proxy_pass. Choose Caddy, or leave h2c:// out.');
     if (which !== 'Caddy' && /\{(?:\$|env\.)/.test(address)) throw new Error(`"${address}" is a Caddy placeholder, which nginx does not read. Enter a name or address.`);
@@ -665,7 +665,7 @@ function spfRecord(input) {
   const partsOf = text => text.match(/(?:%\{[^}\s]{0,50}\}|[^,;])+/g) ?? [];
   const wordsOf = text => text.replaceAll('"', ' ').replace(/(^|\s)((?:include|exists|a|mx|ptr|ip4|ip6):|(?:redirect|exp)=)\s+(?=\S)/gi, '$1$2').split(/\s+/).filter(word => word && !/^(?:v=spf1|[()])$/i.test(word));
   const source = straight(input).replace(/(^|\s)['‘](v=spf1\b[^'’\n]*)['’]/gim, '$1"$2"').replace(/"[^\S\n]+(?="v=spf1\b)/gi, '"\n')
-    .replace(/\(((?:"[^"]*"|[^"()])*)\)/g, (_, inner) => inner.replace(/"[^"]*"|;.*/g, part => part[0] === '"' ? part : '').replace(/\s*\n\s*/g, ' '));
+    .replace(/\(((?:"[^"]*"|[^"()])*)\)/g, (_, inner) => inner.replace(/"[^"]*"|;.*/g, part => part[0] === '"' ? part : '').replace(/(?<!\s)\s*\n\s*/g, ' '));
   // Behind the first quoted text a semicolon begins a comment. `text` starts inside that text.
   const withoutComment = text => {
     let inside = true;
@@ -856,7 +856,7 @@ tools['authorized-keys-linter'] = tool('Inspect the SSH authorized_keys file: fi
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
     const { type, data, blob, problems } = readAuthorizedKey(line);
-    const fingerprint = blob ? 'SHA256:' + toBase64(sha256(blob)).replace(/=+$/, '') : '—';
+    const fingerprint = blob ? 'SHA256:' + toBase64(sha256(blob)).replace(/(?<!=)=+$/, '') : '—';
     rows.push([type || '—', data ? data.slice(0, 18) + '…' : '—', fingerprint, problems.join(' ') || 'None']);
   }
   if (!rows.length) throw new Error('No authorized_keys lines were found.');
@@ -964,7 +964,7 @@ function scrapeJobs(source) {
     const colon = line.indexOf(':');
     const name = colon < 0 ? line : line.slice(0, colon).trim(), rest = colon < 0 ? '' : line.slice(colon + 1).trim();
     const fail = why => new Error(`Line ${index + 1}: ${why}`);
-    const list = rest.replace(/(?:^|\s)#.*$/, '');
+    const list = rest.replace(/(?:^|\s)#(?<!(?:^|\s)#.*?(?=.)\s#).*$/, '');
     // A slash comes from a pasted URL. Without a job name, "http" was read as the name and "//host" is left here.
     if (list.includes('/')) throw fail('write each target as host:port, without http:// and without a path. Start the line with the job name.');
     if (!name || name.startsWith('[') || /^\d+(?=[\s,;]|$)/.test(list)) throw fail('start the line with the job name, such as node: 192.168.1.20:9100.');
@@ -1098,7 +1098,7 @@ tools['ansible-inventory-builder'] = tool('Build Ansible inventories in INI and 
   // Lines of one group are joined, because a YAML file cannot name a group twice.
   const found = new Map(), skipped = [], notes = [];
   lines(input).forEach((raw, index) => {
-    const line = raw.replace(/(?:^|\s)#.*$/, '').trim();
+    const line = raw.replace(/(?:^|\s)#(?<!(?:^|\s)#.*?(?=.)\s#).*$/, '').trim();
     if (!line) return;
     const match = line.match(/^([^:#]+):\s*(.*)$/);
     if (!match) return void skipped.push({ input: `line ${index + 1}: ${line}`, reason: 'no group name followed by a colon' });
@@ -1131,12 +1131,12 @@ const netstatSocket = /^(tcp|udp)(?:4|6|46)?\s+(\d+\s+\d+\s+)?(\S+):([A-Za-z0-9]
 // macOS and the BSD systems write a dot in front of the port, as in 127.0.0.1.8080, ::1.631 and *.22.
 const bsdSocket = /^(tcp|udp)(4|6|46)?\s+\d+\s+\d+\s+(\S+)\.([A-Za-z0-9][^\s.:]*)\s+\S+\.(?:\*|[A-Za-z0-9][^\s.:]*)(?:\s+(.*))?$/i;
 // With -o, Linux ends the line with the timer of the socket, such as "off (0.00/0/0)".
-const netstatTimer = /(?:^|\s+)(?:off|on|keepalive|timewait|probe|unkn-\d+) \([\d./-]+\)$/;
+const netstatTimer = /(?:^|(?<!\s)\s+)(?:off|on|keepalive|timewait|probe|unkn-\d+) \([\d./-]+\)$/;
 function netstatDetails(rest, linux) {
   const state = /^\p{Lu}[\p{Lu}\d_-]*(?=\s|$)/u.exec(rest)?.[0];
   const line = rest.replace(netstatTimer, '');
   // Linux writes a process as "812/sshd", and other numbers there are the user and inode of -e. Windows -o ends with the process number.
-  const program = /(?:^|\s)\d+\/(.+)$/.exec(line)?.[1], number = !linux && /(?:^|\s)(\d+)$/.exec(line)?.[1];
+  const program = /(?:^|\s)\d+\/(?<!(?:^|\s)\d+\/.+?(?=.)\s\d+\/)(.+)$/.exec(line)?.[1], number = !linux && /(?:^|\s)(\d+)$/.exec(line)?.[1];
   return [state || '—', program?.trim() || (number ? 'PID ' + number : '—')];
 }
 tools['network-scan-parser'] = tool('Parse pasted nmap, ss, or netstat output into a host and port table.', [choice('format', 'Format', ['Auto', 'nmap', 'ss', 'netstat']), text('input', 'Command output', 'Nmap scan report for 192.168.1.20\nHost is up (0.001s latency).\nPORT    STATE SERVICE\n22/tcp  open  ssh\n80/tcp  open  http\n443/tcp open  https\n')], ({ format, input }) => {
@@ -1201,7 +1201,7 @@ tools['common-ports-reference'] = tool('Look up common service ports on a LAN.',
 });
 // Addresses separated by commas or line breaks, each with an optional prefix length, as one WireGuard list.
 function addressList(value, what) {
-  const entries = value.replace(/[^\S\n]*\/[^\S\n]*/g, '/').split(/[\s,]+/).filter(Boolean);
+  const entries = value.replace(/(?:(?<![^\S\n])[^\S\n]+)?\/[^\S\n]*/g, '/').split(/[\s,]+/).filter(Boolean);
   for (const entry of entries) {
     try { if (entry.includes('/')) readCidr(entry); else readAddress(entry); }
     catch (error) { throw new Error(`${what}: ${error.message}`); }
@@ -1220,7 +1220,7 @@ tools['wireguard-generator'] = tool('Generate a WireGuard server and peer config
   // DNS takes server addresses and search domains.
   const servers = dns.split(/[\s,]+/).filter(Boolean).map(entry => entry.includes(':') ? readIPv6(entry).text : asciiHost(readHostName(entry))).join(', ');
   // wg-quick names the interface after the file and takes up to 15 of these characters.
-  const name = peerName.trim().replace(/\s+/g, ' '), short = name.normalize('NFKD').replace(/\p{M}+/gu, '').replace(/[^\w=+.-]+/g, '-').replace(/^[-.]+/, '').slice(0, 15).replace(/[-.]+$/, '') || 'peer';
+  const name = peerName.trim().replace(/\s+/g, ' '), short = name.normalize('NFKD').replace(/\p{M}+/gu, '').replace(/[^\w=+.-]+/g, '-').replace(/^[-.]+/, '').slice(0, 15).replace(/(?<![-.])[-.]+$/, '') || 'peer';
   const file = short.toLowerCase() === 'wg0' ? 'wg0-peer' : short;
   if (name && file !== name) notes.push(`The file of the peer is named ${file}.conf, because ${file === short ? 'wg-quick takes only names of up to 15 letters, digits and _=+.- signs' : 'wg0.conf is the file of the server'}.`);
   const { x25519 } = await import('@noble/curves/ed25519.js');

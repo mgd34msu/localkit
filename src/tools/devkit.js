@@ -198,7 +198,7 @@ tools['eta-calculator'] = tool('Estimate arrival time from distance and speed or
 
 // The part behind the check digits for each country of the IBAN registry: n digits, a capital letters, c both.
 const IBANS = new Map('AD8n12c AE19n AL8n16c AT16n AZ4a20c BA16n BE12n BG4a6n8c BH4a14c BI23n BR23n1a1c BY4c4n16c CH5n12c CR18n CY8n16c CZ20n DE18n DJ23n DK14n DO4c20n EE16n EG25n ES20n FI14n FK2a12n FO14n FR10n11c2n GB4a14n GE2a16n GI4a15c GL14n GR7n16c GT24c HN4a20n HR17n HU24n IE4a14n IL19n IQ4a15n IS22n IT1a10n12c JO4a4n18c KW4a22c KZ3n13c LB4n20c LC4a24c LI5n12c LT16n LU3n13c LV4a13c LY21n MC10n11c2n MD20c ME18n MK3n10c2n MN16n MR23n MT4a5n18c MU4a19n3a NI4a20n NL4a10n NO11n OM3n16c PK4a16c PL24n PS4a21c PT21n QA4a21c RO4a16c RS18n RU14n15c SA2n18c SC4a20n3a SD14n SE20n SI15n SK20n SM1a10n12c SO19n ST21n SV4a20n TL19n TN20n TR6n16c UA6n19c VA18n VG4a16n XK16n YE4a4n18c'
-  .split(' ').map(entry => [entry.slice(0, 2), [...entry.slice(2).matchAll(/(\d+)([nac])/g)].map(([, count, kind]) => kind.repeat(Number(count))).join('')]));
+  .split(' ').map(entry => [entry.slice(0, 2), [...entry.slice(2).matchAll(/(?<!\d)(\d+)([nac])/g)].map(([, count, kind]) => kind.repeat(Number(count))).join('')]));
 tools['iban-validator'] = tool('Check whether an IBAN (international bank account number) is valid and show its parts.', [
   text('input', 'IBAN', 'DE89370400440532013000'),
 ], ({ input }) => {
@@ -367,7 +367,7 @@ tools['safelink-decoder'] = tool('Find the real address in a redirect link from 
 
 // --- JSON <-> XML ---
 // XML's own white space. Around text it is indentation when it holds a line break, and part of the text when not.
-const unindent = value => value.replace(/^[ \t\r\n]+/, space => space.includes('\n') ? '' : space).replace(/[ \t\r\n]+$/, space => space.includes('\n') ? '' : space);
+const unindent = value => value.replace(/^[ \t\r\n]+/, space => space.includes('\n') ? '' : space).replace(/(?<![ \t\r\n])[ \t\r\n]+$/, space => space.includes('\n') ? '' : space);
 // The text of an element without child elements. CDATA stays as it is, also with text or indentation around it.
 function leafText(nodes) {
   if (!nodes.some(node => node.nodeType === Node.CDATA_SECTION_NODE)) return unindent(nodes.map(node => node.data).join(''));

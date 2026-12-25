@@ -334,7 +334,7 @@ tools['design-tokens-exporter'] = tool('Export CSS variables or a palette as des
     // A value ends at a semicolon or at the end of its block, but not inside quotes or brackets. Where the
     // semicolon is missing it ends before the next variable, or before a line that starts with another property.
     for (const [, name, found] of input.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ' ').matchAll(/(?<![\p{L}\p{N}_.-])--([\p{L}\p{N}_-]+)\s*:\s*((?:"[^"]*"|'[^']*'|\([^()]*\)|(?!--(?<=\s--)[\p{L}\p{N}_-]+\s*:|[\p{L}-](?<=[\r\n]\s*.)[\p{L}\p{N}_-]*\s*:)[^;}])+)/gu)) {
-      const value = found.replace(/\s*!\s*important\s*$/i, '').trim();
+      const value = found.replace(/(?<!\s)\s*!\s*important\s*$/i, '').trim();
       if (!value) continue;
       if (entries.has(name) && entries.get(name) !== value) repeated.add('--' + name);
       entries.set(name, value);

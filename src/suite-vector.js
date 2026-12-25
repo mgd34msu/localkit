@@ -462,7 +462,7 @@ export function mountVectorStudio(host) {
   const neededBy = (raws, defs, sheet) => {
     const inside = new Set(raws.flatMap(el => idsOf(el.rawInner)));
     const isPart = id => {
-      const tag = sheet && [...defs[id].matchAll(/<(?:g|a|svg|switch)\b[^>]*>/g)].find(([text]) => idsOf(text).includes(id));
+      const tag = sheet && [...defs[id].matchAll(/<(?:g|a|svg|switch)\b(?<!<(?:g|a|svg|switch)\b[^>]*?<(?:g|a|svg|switch))[^>]*>/g)].find(([text]) => idsOf(text).includes(id));
       return Boolean(tag) && !raws.some(el => el.rawInner.includes(defs[id].slice(tag.index, defs[id].length - [...defs[id].slice(0, tag.index).matchAll(/<([\w:]+)/g)].reduce((sum, [, name]) => sum + `</${name}>`.length, 0))));
     };
     const ids = [...new Set(raws.flatMap(el => el.needs ?? []))].filter(id => Object.hasOwn(defs, id) && (!inside.has(id) || isPart(id)));

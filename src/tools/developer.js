@@ -147,7 +147,7 @@ tools.base64 = tool('Encode text or a file as Base64 or a data URL.', [editor, f
   const file = files[0];
   const content = toBase64(file ? await bytesOf(file) : utf8(input));
   if (format === 'Data URL') return 'data:' + (file ? file.type || 'application/octet-stream' : 'text/plain;charset=utf-8') + ';base64,' + content;
-  return format === 'Base64URL' ? content.replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') : content;
+  return format === 'Base64URL' ? content.replaceAll('+', '-').replaceAll('/', '_').replace(/(?<!=)=+$/, '') : content;
 });
 map('base64-decode', 'Decode Base64, Base64URL or a data URL to text or a file.', input => {
   const bytes = base64Bytes(input);
@@ -156,7 +156,7 @@ map('base64-decode', 'Decode Base64, Base64URL or a data URL to text or a file.'
 map('base32-encoder', 'Encode text as RFC 4648 Base32 or decode Base32 back to text.', (input, { mode }) => {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
   if (mode === 'Decode') {
-    const normalized = input.replace(/\s/g, '').replace(/=+$/, '').toUpperCase();
+    const normalized = input.replace(/\s/g, '').replace(/(?<!=)=+$/, '').toUpperCase();
     if (/[^A-Z2-7]/.test(normalized) || [1, 3, 6].includes(normalized.length % 8)) throw new Error('Enter valid Base32.');
     const bits = [...normalized].map(char => alphabet.indexOf(char).toString(2).padStart(5, '0')).join('');
     return decoder.decode(Uint8Array.from(bits.match(/.{8}/g) || [], chunk => parseInt(chunk, 2)));
@@ -684,7 +684,7 @@ function formatYAML(yaml, documents, heads, input) {
     // Some readers, such as Unity's, expect the tag and anchor of a document beside its "---", in the typed order.
     if (properties.length) output = output.replace(/^---\n((?:[&!]\S* )*[&!]\S*)$/m, (all, own) => own.split(' ').length === properties.length ? '--- ' + properties.join(' ') : all);
     if (directives) output = output.replace(/^---(?=[ \n])/m, () => directives + '\n---');
-    return emptyDocument(document) ? output.replace(/\n{2,}$/, '\n') : output;
+    return emptyDocument(document) ? output.replace(/(?<!\n)\n{2,}$/, '\n') : output;
   }).join('');
 }
 for (const [id, about] of Object.entries({
@@ -727,9 +727,9 @@ function checkXML(source) {
   // Chromium puts the message in an element of its own, between two headings that are no part of it.
   const report = (found.getElementsByTagName('div')[0] || found).textContent;
   const chromium = /error on line (\d+) at column (\d+): ([^]*?)(?=error on line \d+ at column |$)/.exec(report);
-  const firefox = /XML Parsing Error: ([^\n]*)[^]*?Line Number (\d+), Column (\d+)/.exec(report);
+  const firefox = /XML Parsing Error: (?<!XML Parsing Error: [^]*?XML Parsing Error: )([^\n]*)\n[^]*?Line Number (\d+), Column (\d+)/.exec(report);
   const [message, line, column] = chromium ? [chromium[3].replace(/\s+/g, ' ').trim(), chromium[1], chromium[2]] : firefox ? firefox.slice(1) : [report.split('\n')[0]];
-  const external = /entity/i.test(message) && /<!DOCTYPE[^>[]*\s(?:SYSTEM|PUBLIC)\s/.test(source);
+  const external = /entity/i.test(message) && /<!DOCTYPE(?<!<!DOCTYPE[^>[]*?<!DOCTYPE)[^>[]*\s(?:SYSTEM|PUBLIC)\s/.test(source);
   throw new Error(message.replace(/\.$/, '') + (line ? ` (line ${line}, column ${column})` : '') + (external ? '. The DTD that DOCTYPE names is not loaded here.' : ''));
 }
 for (const id of ['xml-formatter', 'xml-validator']) {
@@ -766,7 +766,7 @@ function browserName(userAgent) {
 map('user-agent', 'Read the browser, platform and mobile flag from a user-agent string.', input => {
   const userAgent = input || navigator.userAgent;
   const browser = browserName(userAgent);
-  const platform = userAgent.match(/\(([^)]+)\)/)?.[1] || 'Unknown';
+  const platform = userAgent.match(/\((?<!\([^)]*?\()([^)]+)\)/)?.[1] || 'Unknown';
   return { stats: { Browser: browser, Platform: platform, Mobile: /Mobile|Android/i.test(userAgent) ? 'Yes' : 'No' }, text: userAgent };
 });
 tools['keyboard-tester'] = tool('Test a keyboard: press keys to see their key codes and modifier states.', [], null, { widget: 'keyboard' });
@@ -956,7 +956,7 @@ function pnpmRows(documents) {
   const rows = new Map();
   for (const doc of documents) {
     for (const [key, info] of Object.entries(doc?.packages || {})) {
-      const id = key.replace(/^\//, '').replace(/\(.*$/, '');
+      const id = key.replace(/^\//, '').replace(/\((?<!\(.*?\().*$/, '');
       // pnpm 7 can write "5.4-inlineSpecifiers".
       const old = parseFloat(doc.lockfileVersion) < 6 ? /^((?:@[^/]+\/)?[^/@]+)\/([^/_]+)/.exec(id) : null;
       const at = id.indexOf('@', 1);
@@ -1050,10 +1050,10 @@ tools['changelog-generator'] = tool('Turn git log lines into a grouped Markdown 
   const groups = { Added: [], Changed: [], Deprecated: [], Removed: [], Fixed: [], Security: [], Other: [] };
   const all = lines(input).map(line => line.trim()).filter(Boolean);
   // Some lines of "git log --graph" are nothing but the drawing.
-  const commitLines = all.filter(line => !/^[*|\\/_ ]*[|\\/][*|\\/_ ]*$/.test(line));
+  const commitLines = all.filter(line => !/^[*_ ]*[|\\/][*|\\/_ ]*$/.test(line));
   const total = commitLines.length;
   for (const subject of commitSubjects(commitLines, total < all.length)) {
-    const conventional = subject.match(/^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(?:\(([^)]+)\))?(!)?:\s*(.+)$/);
+    const conventional = subject.match(/^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(?:\(([^)]+)\))?(!)?:\s*(?!\s)(.+)$/);
     const breaking = conventional?.[3] === '!';
     if (!conventional) { groups.Other.push(subject); continue; }
     const [, type, scope, , message] = conventional;

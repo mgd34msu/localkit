@@ -77,7 +77,7 @@ export function fromBase64(input) {
 export function readBase64(input, problem = 'This is not complete Base64 text.') {
   try { return fromBase64(input); } catch { throw new Error(problem); }
 }
-export const base64url = bytes => toBase64(bytes).replace(/=+$/, '').replaceAll('+', '-').replaceAll('/', '_');
+export const base64url = bytes => toBase64(bytes).replace(/(?<!=)=+$/, '').replaceAll('+', '-').replaceAll('/', '_');
 export const basename = name => name.replace(/\.[^.]+$/, '');
 export const bytesOf = async file => new Uint8Array(await file.arrayBuffer());
 export const pretty = value => stringifyJSON(value, 2);

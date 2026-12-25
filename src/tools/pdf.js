@@ -1678,7 +1678,7 @@ tools['pdf-split-bookmarks'] = tool('Split a PDF into one file per top-level boo
     const { document: part, report } = await subset(source, Array.from({ length: entry.to - entry.from + 1 }, (_, k) => entry.from + k), { part: true });
     reports.push(report);
     if (!entry.front) part.setTitle(entry.title);
-    items.push({ name: `${base}-${partName(entry, i, parts[0]).replace(/-+$/, '')}.pdf`, bytes: await part.save() });
+    items.push({ name: `${base}-${partName(entry, i, parts[0]).replace(/(?<!-)-+$/, '')}.pdf`, bytes: await part.save() });
   }
   const note = [assemblyNote(reports), ...notes].filter(Boolean).join(' ');
   return {

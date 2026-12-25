@@ -67,7 +67,7 @@ export async function createBackup(withFiles = true) {
   const projects = keys.filter(entry => studioOf(entry.name)).map(({ key, name, profile: owner }) => ({ key, slot: studioOf(name), owner, state: parse(profile[key]) }))
     .sort((a, b) => (b.state?.savedAt || 0) - (a.state?.savedAt || 0));
   for (const project of projects) {
-    const studio = `${project.owner} ${project.slot.replace(/\d+$/, '')}`;
+    const studio = `${project.owner} ${project.slot.replace(/(?<!\d)\d+$/, '')}`;
     // An emptied project would only take the place of another one.
     if (project.state?.projectTitle === '') delete profile[project.key];
     else { (seen.has(studio) ? earlier : newest).push(project); seen.add(studio); }

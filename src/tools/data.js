@@ -219,7 +219,7 @@ async function readTable(input, delimiter = '', pad = true) {
     errors.push(...problems);
     position++;
     // Papa reads an empty line and a quoted empty cell as the same row, so look at the text itself.
-    const line = data.length > 1 || data[0].trim() ? null : input.slice(from, meta.cursor).replace(/[\r\n]+$/, '');
+    const line = data.length > 1 || data[0].trim() ? null : input.slice(from, meta.cursor).replace(/(?<![\r\n])[\r\n]+$/, '');
     from = meta.cursor;
     if (line === '' || line?.trim() === '' && headers?.length !== 1) return;
     if (!headers) { if (data.some(cell => cell.trim())) headers = data; return; }
@@ -310,7 +310,7 @@ function profiles({ headers, rows, marks }) {
   });
 }
 const columnNumbers = ({ rows, marks }, index, options) => readColumn(rows.map(row => row[index]), { ...options, marks });
-const commaHint = cells => cells.some(cell => /^[^\p{L}]*,\d[^\p{L}]*$/u.test(cell)) ? ' Write decimals with a point, and thousands without a comma.' : '';
+const commaHint = cells => cells.some(cell => /^(?=[^\p{L}]*,\d)[^\p{L}]*$/u.test(cell)) ? ' Write decimals with a point, and thousands without a comma.' : '';
 function filterData(table, { filter, sort, reverse, unique, trim }) {
   const headers = trim ? table.headers.map(header => header.trim()) : table.headers;
   const rows = trim ? table.rows.map(row => row.map(value => value.trim())) : [...table.rows];
@@ -458,7 +458,7 @@ function commaValues(line) {
   return values;
 }
 const BY_LINES = 'Line breaks', BY_COMMAS = 'Commas and line breaks';
-const isDecimal = text => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text), isNumeric = text => isDecimal(text) || /^0(?:x[\da-f]+|o[0-7]+|b[01]+)$/i.test(text);
+const isDecimal = text => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text), isNumeric = text => isDecimal(text) || /^0(?:x[\da-f]+|o[0-7]+|b[01]+)$/i.test(text);
 // The same list with numbers in it. With 'Auto', commasInList() tells whether commas without a space behind them stand
 // between thousands.
 function numericInClause(rows, separator) {
@@ -1238,7 +1238,7 @@ tools['word-cloud-generator'] = tool('Make a word cloud picture from a text, or 
 });
 tools['sankey-generator'] = tool('Draw a two-stage Sankey flow diagram from "source > target > value" lines.', [text('input', 'Flows', 'CSV uploads > cleaned data > 42\nPDF imports > extracted text > 17\nimage scans > resized > 9\nweb forms > cleaned data > 5'), ], async ({ input }) => {
   const links = [], sources = new Map(), targets = new Map(), skipped = [];
-  const flows = lines(input).map((raw, index) => ({ number: index + 1, blank: !raw.trim(), parts: raw.split(/[-=]*>|→/).map(part => part.trim()) }));
+  const flows = lines(input).map((raw, index) => ({ number: index + 1, blank: !raw.trim(), parts: raw.split(/(?<![-=])[-=]*>|→/).map(part => part.trim()) }));
   // 1,250 is 1250, but unclear next to values such as 0,5.
   const values = readColumn(flows.map(({ parts }) => parts.length === 3 ? parts[2] : ''));
   flows.forEach(({ number, blank, parts: [source, target] }, index) => {

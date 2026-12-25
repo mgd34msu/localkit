@@ -198,7 +198,7 @@ tools['phone-formatter'] = tool('Parse and format phone numbers in E.164 and int
 ], ({ input, defaultCountry }) => {
   let source = String(input).trim();
   // "Fax 22334455" is no extension: no letter stands before the "x" of one, and a number stands in front of it.
-  let extension = source.match(/(?:(?<!\p{L})(?:ext(?:ension)?|x)|#)\s*[.:=]?\s*(\d{1,8})$/iu);
+  let extension = source.match(/(?:(?<!\p{L})(?:ext(?:ension)?|x)|#)\s*(?!\s)[.:=]?\s*(\d{1,8})$/iu);
   if (extension && !/\d/.test(source.slice(0, extension.index))) extension = null;
   if (extension) source = source.slice(0, extension.index);
   const chosen = PHONE_COUNTRIES.find(c => countryLabel(c) === defaultCountry) || PHONE_COUNTRIES[0];

@@ -636,7 +636,7 @@ const markerRoom = length => Math.max(18, length * 6.5 + 8);
 // Width or height of a picture in CSS pixels, as given in the page.
 function pictureSize(node, name) {
   const value = node.style?.[name] || node.getAttribute(name) || '';
-  return /^\s*\d*\.?\d+\s*(px)?\s*$/i.test(value) ? parseFloat(value) || undefined : undefined;
+  return /^\s*(?:\d+(?:\.\d+)?|\.\d+)\s*(?!\s)(px)?\s*$/i.test(value) ? parseFloat(value) || undefined : undefined;
 }
 // 'right', 'center' or undefined: the text alignment of the cell, of the only paragraph in it, or of what it stands in.
 function cellAlign(cell) {
@@ -706,7 +706,7 @@ function blocksIn(root, options, look) {
     // \x1f stands at the edges of a button or another box: a space, except next to a space or punctuation.
     const label = spaces && inline.match(wordMarker);
     let text = (label ? inline.replace(wordMarker, '') : inline).replace(/\x1f+/g, '\x1f').replace(/(^|[\s([{«“‘„¿¡][\u{e0100}-\u{e01ef}]*)\x1f|\x1f(?=[\s.,;:!?)\]}»”’…%]|$)/gu, '$1').replaceAll('\x1f', ' ');
-    if (spaces) text = text.replace(/[\r\n\f]+/g, ' ').replace(/\v/g, '\n').replace(/^(?:[ \t]*\n)+|\s+$/g, '');
+    if (spaces) text = text.replace(/[\r\n\f]+/g, ' ').replace(/\v/g, '\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd();
     else text = text.replace(/[ \t\r\n\f]+/g, ' ').replace(/ ?\v ?/g, '\n').replace(/^[ \n]+|[ \n]+$/g, '');
     let space = indent;
     if (label) {
@@ -775,12 +775,12 @@ function blocksIn(root, options, look) {
       if (node.caption) within({}, () => visit(node.caption));
       blocks.push(...tableBlock(node, options, look));
     } else if (tag === 'TEXTAREA') {
-      const text = withoutMarks(node.defaultValue).replace(/\s+$/, '');
+      const text = withoutMarks(node.defaultValue).trimEnd();
       if (text) blocks.push({ ...(usesColumns(text) ? { type: 'code' } : {}), text, ...(indent ? { indent, depth } : {}) });
     } else if (preTags.includes(tag)) {
       const typed = (child, look) => child.nodeType === 3 ? styles.mark(child.data, { ...look, code: false }) : child.nodeName === 'BR' ? '\n' : child.nodeType !== 1 ? '' : isHidden(child) ? (holdsMore(child) && left.hidden++, '') : inside(child, styleOf(child, look, left));
       const inside = (node, look) => [...node.childNodes].map(child => typed(child, look)).join('');
-      const text = lineUp(inside(node, look).replace(/\s+$/, ''));
+      const text = lineUp(inside(node, look).trimEnd());
       // In a Word document, lines in a typewriter font that are not lined up stay ordinary paragraphs.
       if (spaces && !usesColumns(withoutMarks(text))) blocks.push(...text.split('\n').filter(line => line.trim()).map(line => ({ text: line.trim(), ...(indent ? { indent, depth } : {}) })));
       else if (text) blocks.push({ type: 'code', text, ...(indent ? { indent, depth } : {}) });
@@ -813,7 +813,7 @@ const lineUp = text => withoutMarks(text) === text || !text.includes('\t') ? tex
 // Text that is indented or lined up with spaces or tabs needs a fixed-width font. One double space alone is no column.
 const usesColumns = text => /\t|^ {2,}\S|\S {3,}\S/m.test(text) || (text.match(/^.*[^\s.!?:;,…"'”’)] {2}\S.*$/gm) || []).length > 1;
 const drawing = 'http://schemas.openxmlformats.org/drawingml/2006/main', links = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-const slideText = paragraph => [...paragraph.getElementsByTagNameNS(drawing, '*')].map(node => node.localName === 't' ? node.textContent : node.localName === 'br' ? '\n' : '').join('').replace(/^\s*\n|\s+$/g, '');
+const slideText = paragraph => [...paragraph.getElementsByTagNameNS(drawing, '*')].map(node => node.localName === 't' ? node.textContent : node.localName === 'br' ? '\n' : '').join('').replace(/^\s*\n/, '').trimEnd();
 // The slides in the order of the presentation. File names give the order only when the presentation does not list any slide.
 async function slideOrder(entries, read) {
   const byName = new Map(entries.map(entry => [entry.filename.toLowerCase(), entry]));
@@ -826,7 +826,7 @@ async function slideOrder(entries, read) {
     if (listed.length) return listed;
   }
   return entries.filter(entry => /^ppt\/slides\/slide\d+\.xml$/.test(entry.filename))
-    .sort((a, b) => Number(a.filename.match(/(\d+)\.xml$/)[1]) - Number(b.filename.match(/(\d+)\.xml$/)[1]));
+    .sort((a, b) => Number(a.filename.match(/(?<!\d)(\d+)\.xml$/)[1]) - Number(b.filename.match(/(?<!\d)(\d+)\.xml$/)[1]));
 }
 // Word paragraphs in a fixed-width font become PRE, so that text lined up with spaces stays lined up.
 const typewriter = 'LocalKit typewriter', fixedWidth = /\bmono\b|^(?:andale mono|cascadia (?:code|mono)|consolas|courier|fira code|inconsolata|lucida console|menlo|monaco|source code)/i;

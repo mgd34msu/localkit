@@ -1052,7 +1052,7 @@ export function mountAudioStudio(host, app) {
   const exportStatus = text => { $('[data-export-status]').textContent = oneStop(text); };
   const setExportProgress = text => {
     const bar = $('[data-export-progress]');
-    const m = String(text || '').match(/(\d+(?:\.\d+)?)\s*%/);
+    const m = String(text || '').match(/(?<!\d)(\d+(?:\.\d+)?)\s*%/);
     if (m) { bar.hidden = false; bar.value = Math.round(Number(m[1])); }
   };
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'mixdown').replace(/\.(wav|mp3)$/i, '').trim() || 'mixdown');

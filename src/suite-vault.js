@@ -40,7 +40,7 @@ const TRIES_ALL = 'Every key in this vault is tried.';
 const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
 const base32Decode = s => {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  const clean = s.toUpperCase().replace(/[\s-]/g, '').replace(/=+$/, '');
+  const clean = s.toUpperCase().replace(/[\s-]/g, '').replace(/(?<!=)=+$/, '');
   let bits = 0, value = 0;
   const bytes = [];
   for (const ch of clean) {

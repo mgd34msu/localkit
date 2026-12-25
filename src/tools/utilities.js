@@ -801,7 +801,7 @@ for (const id of ['shoe-size-converter', 'clothing-size-converter']) {
   ], ({ from, size }) => {
     if (isShoe) {
       const column = { US: 0, UK: 1, EU: 2, CM: 3 }[from];
-      const wanted = isBlank(size) ? NaN : Number(size.trim().replace(',', '.').replace(/\s*½$/, '.5'));
+      const wanted = isBlank(size) ? NaN : Number(size.trim().replace(',', '.').replace(/(?<!\s)\s*½$/, '.5'));
       const apart = entry => Math.abs(Number(entry[column]) - wanted), [nearest] = extent(shoeSizes.map(apart));
       if (!(nearest < 0.251)) {
         const [first, last] = extent(shoeSizes.map(entry => Number(entry[column])));
