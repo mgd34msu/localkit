@@ -3,7 +3,7 @@ import { characters, slug } from './shared/words.js';
 import { makeAutosaver } from './autosave.js';
 import { canvasWorks, imageBlob } from './shared/canvas.js';
 import { reportEveryNumber } from './shared/number-fields.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, oneStop, reasonOf, sameState, undoKeys } from './shared/studio.js';
 import { idsOf, limitedCSS, removedNote, reusedInClass, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
 import { loadProblem } from './shared/loading.js';
 import { readDrawing, readKept } from './shared/svg-drawing.js';
@@ -320,7 +320,7 @@ export function mountVectorStudio(host) {
       if (state.name) $('[data-export-name]').value = state.name;
       elSeq = elements.reduce((max, el) => Math.max(max, Number(el.id) || 0), elSeq);
       history.reset();
-      const own = reading = waiting ? readOld().then(() => '', error => ` ${count(waiting, 'turned shape is', 'turned shapes are')} not shown. ${loadProblem(error) || error.message}`).then(problem => {
+      const own = reading = waiting ? readOld().then(() => '', error => ` ${count(waiting, 'turned shape is', 'turned shapes are')} not shown. ${loadProblem(error) || reasonOf(error)}`).then(problem => {
         if (reading === own) reading = null;
         if ($('[data-still-reading]')) renderProps();
         if (status.textContent === saidFirst) say(said + problem);
@@ -1462,7 +1462,7 @@ export function mountVectorStudio(host) {
     try { drawAll(ctx, list); } finally { forFile = null; }
     let blob;
     try { blob = await imageBlob(canvas); }
-    catch (error) { say(error.message); return; }
+    catch (error) { say(reasonOf(error)); return; }
     if (before !== offer.changes) { say('The drawing was changed while the file was being made. Export it again.'); return; }
     offer.show(blob, exportBaseName() + '.png');
     const missing = waiting.filter(({ failed }) => failed).length;
@@ -1488,7 +1488,7 @@ export function mountVectorStudio(host) {
   $('[data-zoom-slider]').addEventListener('input', e => { zoomFit = false; zoomScale = Number(e.target.value) / 100; render(); });
   $('[data-zoom-fit]').addEventListener('click', () => { zoomFit = true; render(); });
   const readFile = fileOpener(async file => {
-    const drawing = await readDrawing(await svgText(file)).catch(error => { throw new Error(`${file.name} cannot be opened: ${error.message}`); });
+    const drawing = await readDrawing(await svgText(file)).catch(error => { throw new Error(`${file.name} cannot be opened: ${reasonOf(error)}`); });
     const { defs, sheet, about, names } = drawing, from = Object.keys(defs).length || sheet || about || Object.keys(names).length ? { defs, sheet, about, names } : {};
     const pictureList = drawing.elements.filter(el => el.type === 'raw' && !el.hidden).map(el => pictureOf(el, from));
     await Promise.all(pictureList.map(({ ready }) => ready));

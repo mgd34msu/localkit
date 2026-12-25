@@ -164,3 +164,19 @@ checks.push({
     }
   },
 });
+
+checks.push({
+  tool: 'extract-urls',
+  name: 'a text that is too long for the browser has an error in plain words',
+  timeout: 90000,
+  async run({ open }) {
+    const page = await (await open()).openTool('extract-urls');
+    // One link of 20 million characters. Safari reads it, Chromium and Firefox give up.
+    await page.evaluate(() => { const box = document.querySelector('#tool-form textarea'); box.value = 'https://a.org/' + 'x'.repeat(2e7); box.dispatchEvent(new InputEvent('input', { bubbles: true })); });
+    await page.locator('#tool-form #run').click();
+    await page.waitForFunction(() => document.querySelector('#result')?.textContent.trim() && !document.querySelector('#tool-form')?.hasAttribute('aria-busy'), null, { timeout: 60000 });
+    const said = await page.evaluate(() => document.querySelector('#result .error, #result [role=alert]')?.textContent.trim() ?? '');
+    if (said) assert.equal(said, 'This is too much for the browser to work on at once. Try a smaller part of it.');
+    else assert.equal(await page.evaluate(() => document.querySelector('#result').textContent.includes('https://a.org/xxx')), true);
+  },
+});

@@ -7,7 +7,7 @@ import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { convolvePixels, healPixels, joinCover, paintPixels, posterizePixels, similarPixels } from './shared/retouch.js';
 import { characters } from './shared/words.js';
 import { reportEveryNumber } from './shared/number-fields.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, oneStop, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, oneStop, reasonOf, sameState, undoKeys } from './shared/studio.js';
 import { loadProblem } from './shared/loading.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
 // clone/heal, adjustments, pixel filters, history. Document model: raster
@@ -2450,7 +2450,7 @@ export function mountImageEditor(host) {
     say(`Opening ${listOf(files)}…`);
     const opened = [];
     for (const file of files) {
-      try { opened.push({ file, ...(isPsd(file) ? await openPsd(file) : { bitmap: await pictureOf(file) }) }); } catch (error) { problems.push(about(file, error.message, several)); }
+      try { opened.push({ file, ...(isPsd(file) ? await openPsd(file) : { bitmap: await pictureOf(file) }) }); } catch (error) { problems.push(about(file, reasonOf(error), several)); }
     }
     await strokeEnd();
     const done = () => opened.forEach(({ bitmap }) => bitmap?.close?.());
@@ -2571,7 +2571,7 @@ export function mountImageEditor(host) {
       size = sizeInFile(doc.w, doc.h, type);
       if (size.width < doc.w || size.height < doc.h) notes.push(`The picture was reduced from ${doc.w}×${doc.h}, because a side can have at most 16383 pixels in this format.`);
       try { blob = await imageBlob(composite, type, Number(qualityInput.value), $('[data-export-background] input').value); }
-      catch (error) { say('Export failed: ' + error.message); return; }
+      catch (error) { say('Export failed: ' + reasonOf(error)); return; }
       const ext = format.split('/')[1].replace('jpeg', 'jpg');
       fileName = 'edited-image.' + ext;
     }

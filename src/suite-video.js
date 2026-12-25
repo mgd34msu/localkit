@@ -12,7 +12,7 @@ import { drawSmooth, imageBlob } from './shared/canvas.js';
 import { audioArgs, av1Problem, engineTask, needTrack, pictureArgs, playableDuration, playedSize, statedLength, storedDuration, tracksOf } from './shared/media.js';
 import { pictureAt, pictureTimes } from './shared/picture-times.js';
 import { hasSound } from './shared/sound-tracks.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, keptRows, makeDialog, onFiles, oneStop, reasonOf, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
 import { reportEveryNumber } from './shared/number-fields.js';
 import { burnSubtitles, readSubtitleText } from './shared/subtitles.js';
 import { encodingNote } from './shared/decode.js';
@@ -870,7 +870,7 @@ export function mountVideoStudio(host) {
       if (signal.aborted) return;
       say(files.length > 1 ? `Reading clip ${i + 1} of ${files.length}…` : `Reading ${file.name}…`);
       let entry = null, problem = '', part = '';
-      try { entry = await readClip(file, signal); } catch (error) { problem = error.message; part = loadProblem(error); }
+      try { entry = await readClip(file, signal); } catch (error) { problem = reasonOf(error); part = loadProblem(error); }
       if (signal.aborted) return;
       unread.splice(unread.indexOf(file), 1);
       if (part) { missing ||= part; notLoaded.push(file.name); continue; }
@@ -1212,7 +1212,7 @@ export function mountVideoStudio(host) {
     const gone = [];
     for (const file of new Set(list.map(c => c.file))) if (await isGone(file)) gone.push(file.name);
     const notes = [gone.length && goneNote(nameList(gone), { many: gone.length > 1, again: 'Add' }), await isGone(subtitles) && goneNote(subtitles.name, { again: 'Choose' })];
-    return notes.filter(Boolean).join(' ') || String(error.message || error).slice(0, 300);
+    return notes.filter(Boolean).join(' ') || reasonOf(error).slice(0, 300);
   };
   // One job runs at a time, and a new one ends the one before.
   let exporting = false; // whether that job is an export, not a saved frame

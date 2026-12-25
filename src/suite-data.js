@@ -9,7 +9,7 @@ import { decimalMarks, decimalNote, extent, meanNumbers, sumNumbers, withMarks }
 import { markdownTable } from './shared/render.js';
 import { nameInQuery, otherNumbers, previewText, resultTexts, sheetColumns, textHint } from './shared/sheet-sql.js';
 import { columnsWithText, excelFormula, readTableText, readWorkbook, workbookKind, writeWorkbook } from './shared/sheets.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, oneStop, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, goneNote, isGone, makeDialog, onEnter, onFiles, oneStop, reasonOf, undoKeys } from './shared/studio.js';
 import { repeatedNote } from './shared/repeated-keys.js';
 import { jsonCells, recordsText } from './shared/table-files.js';
 import { sortedIndexes } from './shared/tables.js';
@@ -1319,7 +1319,7 @@ export function mountDataStudio(host) {
       else replaceTable('Run SQL', { headers: names, rows: texts.length ? texts : [Array(names.length).fill('')] }, `SQL returned ${countOf(texts.length, 'row')}. Grid updated (Undo restores).${cut}`);
     } catch (error) {
       if (run.signal.aborted) { say('The query was stopped.'); return; }
-      const message = loadProblem(error, pageBuild().leftOut) || explain(String(error.message || error)), hint = textHint(message, columns);
+      const message = loadProblem(error, pageBuild().leftOut) || explain(reasonOf(error)), hint = textHint(message, columns);
       print(hint ? `${hint}\n\n${message}` : message);
       say('SQL failed: ' + (hint ? hint : message.length > 160 ? message.slice(0, 160) + '…' : message));
     } finally {
@@ -1516,7 +1516,7 @@ export function mountDataStudio(host) {
       separated = { file, text, note, read: new WeakMap([[rows, headers]]) };
     } catch (error) {
       const gone = await isGone(file);
-      if (!closed) say(gone ? goneNote(file.name) : 'Could not open that file as table data.' + (error instanceof SyntaxError ? ' It is not valid JSON.' : error?.message ? ' ' + error.message : ''));
+      if (!closed) say(gone ? goneNote(file.name) : 'Could not open that file as table data.' + (error instanceof SyntaxError ? ' It is not valid JSON.' : error?.message ? ' ' + reasonOf(error) : ''));
     }
   };
   onFiles($('[data-open]'), ([file]) => openData(file, $('[data-open]').hasAttribute('data-result')), { keep: true });

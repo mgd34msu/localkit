@@ -603,12 +603,17 @@ test('LK-536 the Regex Explainer reads each group prefix as one token', async ()
 
 test('LK-885 Base58 writes "1" only for the zero bytes at the start', { skip: !has('python3') }, async () => {
   const samples = ['a\0b', 'a\0\0b', '\0ab', '\0\0', 'LocalKit', 'x\0', ' ünï ', ''];
+  // Long numbers are worked out in halves, so lengths of every kind count.
+  for (let length = 1; length < 60; length++) samples.push('\0'.repeat(length % 3) + Array.from({ length: length < 40 ? length : length * 37 }, (_, i) => String.fromCharCode(33 + i * i * 7 % 93)).join(''));
   const script = 'import json,sys\nA="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"\nfor t in json.loads(sys.argv[1]):\n b=t.encode();n=int.from_bytes(b,"big");o=""\n while n: n,r=divmod(n,58);o=A[r]+o\n print("1"*(len(b)-len(b.lstrip(b"\\0")))+o)';
   const expected = spawnSync('python3', ['-c', script.replace('json.loads(sys.argv[1])', 'json.loads(sys.stdin.read())')], { input: JSON.stringify(samples), encoding: 'utf8', timeout: 30000 }).stdout.split('\n');
   for (const [i, input] of samples.entries()) {
     assert.equal(await text('base58-codec', { input }), expected[i], JSON.stringify(input));
     if (input.trim()) assert.equal(await text('base58-codec', { mode: 'Decode', input: expected[i] }), input);
   }
+  await assert.rejects(text('base58-codec', { mode: 'Decode', input: 'abc0' }), /"0" is not in the Base58 alphabet\./);
+  await assertEven((length) => 'Local kit '.repeat(length / 10), (input) => run('base58-codec', { input }), 4000, 'encode', { doublings: 3 });
+  await assertEven((length) => '4K'.repeat(length / 2), (input) => run('base58-codec', { mode: 'Decode', input }), 4000, 'decode', { doublings: 3 });
 });
 
 test('LK-886 ASCII85 decodes what Python writes, including "z", and refuses other characters', { skip: !has('python3') }, async () => {

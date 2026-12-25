@@ -1319,26 +1319,34 @@ tools['ksuid-generator'] = tool('Generate KSUID identifiers (timestamp plus rand
   return { text: values.join('\n') };
 });
 const base58Alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+// The digits of a number in base 58 and back. Both work on halves of a long number, down to 8 digits. Digit by digit, the time
+// would grow with the square of the length. `length` is 8, 16, 32 …
+const powersOf58 = new Map(), powerOf58 = length => powersOf58.get(length) ?? powersOf58.set(length, length > 8 ? powerOf58(length / 2) ** 2n : 58n ** 8n).get(length);
+function toBase58(value, length) {
+  if (length > 8) return toBase58(value / powerOf58(length / 2), length / 2) + toBase58(value % powerOf58(length / 2), length / 2);
+  let digits = '';
+  for (let rest = Number(value); digits.length < 8; rest = Math.floor(rest / 58)) digits = base58Alphabet[rest % 58] + digits;
+  return digits;
+}
+function fromBase58(text) {
+  if (text.length <= 8) return BigInt([...text].reduce((sum, digit) => sum * 58 + base58Alphabet.indexOf(digit), 0));
+  let half = 8;
+  while (half * 2 < text.length) half *= 2;
+  return fromBase58(text.slice(0, -half)) * powerOf58(half) + fromBase58(text.slice(-half));
+}
 function base58Encode(bytes) {
   // Only the zero bytes at the start are written as "1". The number below holds all others.
-  let zeros = 0;
+  let zeros = 0, length = 8;
   while (bytes[zeros] === 0) zeros++;
-  let value = bytes.reduce((acc, byte) => (acc << 8n) | BigInt(byte), 0n);
-  let output = '';
-  while (value > 0n) { output = base58Alphabet[Number(value % 58n)] + output; value /= 58n; }
-  return '1'.repeat(zeros) + output;
+  while (length < bytes.length * 1.4) length *= 2; // A byte needs 1.37 digits.
+  return '1'.repeat(zeros) + toBase58(BigInt('0x0' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')), length).replace(/^1+/, '');
 }
 function base58Decode(text) {
-  const zeros = text.match(/^1*/)[0].length;
-  let value = 0n;
-  for (const char of text) {
-    const digit = base58Alphabet.indexOf(char);
-    if (digit < 0) throw new Error(`"${char}" is not in the Base58 alphabet.`);
-    value = value * 58n + BigInt(digit);
-  }
-  const bytes = [];
-  while (value > 0n) { bytes.unshift(Number(value & 255n)); value >>= 8n; }
-  return Uint8Array.from([...new Uint8Array(zeros), ...bytes]);
+  for (const char of text) if (!base58Alphabet.includes(char)) throw new Error(`"${char}" is not in the Base58 alphabet.`);
+  const zeros = text.match(/^1*/)[0].length, value = fromBase58(text), hex = value ? value.toString(16) : '', digits = hex.padStart(hex.length + hex.length % 2, '0');
+  const bytes = new Uint8Array(zeros + digits.length / 2);
+  for (let i = 0; i < digits.length; i += 2) bytes[zeros + i / 2] = parseInt(digits.slice(i, i + 2), 16);
+  return bytes;
 }
 tools['base58-codec'] = tool('Encode text as Base58, or decode Base58 back to text.', [choice('mode', 'Direction', ['Encode', 'Decode']), text('input', 'Input', 'LocalKit')], ({ mode, input }) => {
   if (mode === 'Encode') return { text: base58Encode(utf8(input)), stats: { Bytes: utf8(input).length } };

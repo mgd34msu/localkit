@@ -12,7 +12,7 @@ import { limitsUsed } from './shared/social-text.js';
 import { countCharacters, slug } from './shared/words.js';
 import { bitmapFile, makeAutosaver } from './autosave.js';
 import { isPicture, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, oneStop, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, oneStop, reasonOf, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const PRESETS = [
   ['Instagram post', 1080, 1080], ['Instagram story', 1080, 1920], ['X post', 1600, 900],
@@ -552,7 +552,7 @@ export function mountSocialStudio(host) {
   $('.social-editor').append(exportBackdrop);
   exportBackdrop.querySelector('[data-dock-modal-body]').append($('[data-exp-current]')?.closest('.social-panel'));
   const openExportModal = makeDialog(exportBackdrop, { closer: '[data-export-cancel]' }).open;
-  const exporting = run => () => run().catch(error => setStatus('Export failed: ' + error.message));
+  const exporting = run => () => run().catch(error => setStatus('Export failed: ' + reasonOf(error)));
   $('[data-exp-current]').addEventListener('click', exporting(exportCurrent));
   $('[data-export-current]').addEventListener('click', openExportModal);
   $('[data-exp-all]').addEventListener('click', exporting(exportAll));

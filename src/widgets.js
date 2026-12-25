@@ -14,7 +14,7 @@ import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue 
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, guitarChord, pitchOf, tempoSteps, toneSteps } from './shared/music.js';
 import { pictureNote, pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, waveform } from './shared/sound.js';
-import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, layerOpen, onFiles, NEEDS_SECURE, oneStop, showUndoButtons, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
+import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, layerOpen, onFiles, NEEDS_SECURE, oneStop, reasonOf, showUndoButtons, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 import { currentZone, zoneNames } from './shared/time-zones.js';
 import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
 import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
@@ -906,7 +906,7 @@ function mountWhiteboard(host) {
     soon.later();
   }));
   host.querySelector('[data-download]').addEventListener('click', () => whenLoaded(async () => {
-    try { downloadFile(await imageBlob(canvas), 'whiteboard.png'); } catch (error) { host.querySelector('[role=status]').textContent = 'The board was not downloaded. ' + error.message; }
+    try { downloadFile(await imageBlob(canvas), 'whiteboard.png'); } catch (error) { host.querySelector('[role=status]').textContent = 'The board was not downloaded. ' + reasonOf(error); }
   }));
   return () => {
     finish();
@@ -1148,7 +1148,7 @@ function mountSecureNotes(host) {
       let taken = false, stored = false, problem = '';
       creating = true;
       try { stored = await changeStored('vault', null, async sealed => { taken = Boolean(sealed); return taken ? undefined : encryptText('[]', value); }); }
-      catch (error) { problem = loadProblem(error) || error.message; }
+      catch (error) { problem = loadProblem(error) || reasonOf(error); }
       creating = false;
       if (closed || own !== view) return;
       if (problem) showLocked('The vault was not created. ' + problem, value);
@@ -1312,7 +1312,7 @@ function mountFontSpecimen(host) {
       ctx.textBaseline = 'top';
       lines.forEach((entry, i) => ctx.fillText(entry, 40, 20 + i * (fontSize + 14)));
       downloadFile(await imageBlob(canvas), 'font-specimen.png');
-    } catch (error) { say(loadProblem(error) || error.message); }
+    } catch (error) { say(loadProblem(error) || reasonOf(error)); }
   });
   return () => { open.close(); if (face) document.fonts.delete(face); };
 }
@@ -2136,7 +2136,7 @@ function mountTrimWidget(host, kind) {
       showSelection();
       status.textContent = `Loaded ${file.name} (${trimClock(duration)}). Drag the sliders or type the times, then export.`;
     } catch (error) {
-      if (file === chosen) status.textContent = error.message;
+      if (file === chosen) status.textContent = reasonOf(error);
     }
   }, { keep: true });
   exportButton.addEventListener('click', async () => {
@@ -2180,7 +2180,7 @@ function mountTrimWidget(host, kind) {
       status.textContent = [`Trim exported (${trimClock(exported)}).`, ...notes].join(' ');
     } catch (error) {
       // After another file was chosen, the line tells about that one.
-      if (file === source) status.textContent = before === result.changes ? error.message : 'The export was stopped, because the selection was changed. Export it again.';
+      if (file === source) status.textContent = before === result.changes ? reasonOf(error) : 'The export was stopped, because the selection was changed. Export it again.';
     } finally {
       exporting = false;
       showControls();
@@ -3490,7 +3490,7 @@ function mountColorblind(host) {
   };
   const openPicture = fileOpener(async file => {
     try { return await pictureOf(file, { side: 480 }); }
-    catch (error) { throw new Error(error.message + (sourceImage ? ' The previous image is still shown.' : '')); }
+    catch (error) { throw new Error(reasonOf(error) + (sourceImage ? ' The previous image is still shown.' : '')); }
   }, message => { status.textContent = message; });
   onFiles(host.querySelector('input[type=file]'), async ([file]) => {
     const picture = await openPicture(file);
@@ -3842,7 +3842,7 @@ function mountGifEditor(host) {
       if (own !== gifs) return;
       const resumed = autosave.resume(), now = gifs;
       await resumed;
-      if (now === gifs) status.textContent = loadProblem(error) || 'Could not extract frames from that GIF. ' + error.message;
+      if (now === gifs) status.textContent = loadProblem(error) || 'Could not extract frames from that GIF. ' + reasonOf(error);
     }
   };
   const addPictures = async (files, own) => {
@@ -3862,7 +3862,7 @@ function mountGifEditor(host) {
         if (pictureNote(bitmap)) remarks.push(`${file.name}: ${pictureNote(bitmap)}`);
       } catch (error) {
         if (own !== gifs) return;
-        failed.push({ name: file.name, reason: error.message });
+        failed.push({ name: file.name, reason: reasonOf(error) });
       } finally { bitmap?.close(); }
     }
     renderFilmstrip();
@@ -3911,7 +3911,7 @@ function mountGifEditor(host) {
       if (!complete) return;
       if (before.length !== frames.length || before.some((frame, i) => frame !== frames[i])) { status.textContent = 'The frames were changed while they were being resized. Press Resize frames again.'; return; }
       frames = before.map(({ delay }, i) => ({ canvas: resized[i], delay }));
-    } catch (error) { status.textContent = error.message; return; } finally { resizing = false; }
+    } catch (error) { status.textContent = reasonOf(error); return; } finally { resizing = false; }
     renderFilmstrip(); drawFrame(0);
   });
   for (const name of ['loop', 'loop-count']) host.querySelector(`[data-${name}]`).addEventListener('input', result.clear);
@@ -3945,7 +3945,7 @@ function mountGifEditor(host) {
       if (before !== result.changes) { status.textContent = 'The animation was changed while the file was being made. Export it again.'; return; }
       result.show(blob, 'edited-animation.gif');
       status.textContent = `Exported ${countOf(list.length)}.`;
-    } catch (error) { status.textContent = 'GIF export failed. ' + error.message; } finally { exporting = false; }
+    } catch (error) { status.textContent = 'GIF export failed. ' + reasonOf(error); } finally { exporting = false; }
   });
   host.querySelector('[data-upload-gif]')?.addEventListener('click', () => host.querySelector('[data-gif-file]')?.click());
   host.querySelector('[data-upload-frames]')?.addEventListener('click', () => host.querySelector('[data-add-frames]')?.click());

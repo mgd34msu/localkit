@@ -8,7 +8,7 @@ import { emptyObject, objectFrom, packOrder, unpackOrder } from '../../src/share
 import { parseJSON, parseYAML, parseYAMLDocuments, readNumberList, stringifyJSON, withoutGroups } from '../../src/shared/numbers.js';
 import { repeatedKeys } from '../../src/shared/repeated-keys.js';
 import { resultNotes } from '../../src/shared/results.js';
-import { oneStop } from '../../src/shared/studio.js';
+import { oneStop, reasonOf } from '../../src/shared/studio.js';
 import { readTable } from '../../src/shared/table-files.js';
 import { gpxTime, placeWords, tools } from '../../src/tools/data.js';
 import { processorTime } from './processor-time.mjs';
@@ -440,6 +440,20 @@ test('look-data-3: a sentence about a value that ends with a point has one point
   assert.equal(readNumberList('1,250.').note, 'Commas were read as separators between numbers: 1,250. is 1 and 250. Leave them out if they stand between thousands.');
   assert.deepEqual((await readTable(new File(['v\n"1,250."\n3'], 'a.csv'))).notes, ['a.csv: commas were read as thousands separators in v, so 1,250. is 1250.']);
   for (const tool of ['csv-analyzer', 'csv-to-ddl', 'csv-to-sql']) assert.equal((await run(tool, { input: 'v\n1\n2\nn.a.' })).note, '"v" counts as text because of n.a.', tool);
+});
+
+test('a text or a list that is too long for the browser has a reason in plain words', () => {
+  const much = 'This is too much for the browser to work on at once. Try a smaller part of it.';
+  // As Chromium, Firefox and Safari say it
+  for (const text of ['Maximum call stack size exceeded', 'Maximum call stack size exceeded.', 'too much recursion', 'too many function arguments', 'Invalid string length', 'allocation size overflow', 'Out of memory',
+    'repeat count must be less than infinity and not overflow maximum string size', 'Invalid typed array length: 10000000000000', 'invalid array length', 'Invalid array buffer length', 'Array buffer allocation failed',
+    'Cannot allocate a buffer of this size', 'Array length must be a positive integer of safe magnitude.', "Failed to construct 'ImageData': Out of memory at ImageData creation."]) {
+    assert.equal(reasonOf(new RangeError(text)), much, text);
+    assert.equal(reasonOf(new Error(`a.svg cannot be opened: ${text}`)), `a.svg cannot be opened: ${much}`);
+  }
+  assert.equal(reasonOf('out of memory'), much);
+  assert.equal(reasonOf(new RangeError('Maximum call stack size exceeded\nPlease report this to https://github.com/markedjs/marked.')), much);
+  for (const text of ['Invalid time value', 'GIF export failed. Out of memory for this picture.', 'The value on line 3 is not a number.']) assert.equal(reasonOf(new Error(text)), text);
 });
 
 test('look-data-3: every place that shows a sentence gives it one full stop', async () => {

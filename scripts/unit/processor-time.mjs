@@ -49,7 +49,9 @@ export async function assertEven(make, work, count, name = '', { doublings = 6 }
   let small = await make(count);
   // The first run also compiles the code, and a time of a few milliseconds says nothing.
   await work(small);
-  for (let i = 0; i < doublings && await timeOf(() => work(small)) < 20; i++) small = await make(count *= 2);
+  // For one word of more than about 16 million characters, the expressions of Chromium and Node run out of memory.
+  const fits = () => typeof small !== 'string' || small.length * 16 <= 12e6;
+  for (let i = 0; i < doublings && fits() && await timeOf(() => work(small)) < 20; i++) small = await make(count *= 2);
   const large = await make(count * 8), [short] = await leastTimes([() => work(small)], undefined, 3), limit = MOST * Math.max(short, 5);
   const [long] = await leastTimes([() => work(large)], ([time]) => time < limit, 4);
   if (long >= limit) throw new Error(`${name}: ${Math.round(long)} ms, and ${Math.round(short)} ms for an eighth`);

@@ -15,7 +15,7 @@ import { imageBlob } from './shared/canvas.js';
 import { CURRENCIES, documentBlocks, documentSpec, documentTotals, ENTRIES, entryValue, moneyText, PAPERS, priceText, readEntry, readItems, settleItems, TEMPLATES } from './shared/invoice.js';
 import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onePress, onFiles, oneStop, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onePress, onFiles, oneStop, reasonOf, sameState, showUndoButtons, undoKeys } from './shared/studio.js';
 import { fileName, slug } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
 
@@ -383,7 +383,7 @@ export function mountDocumentStudio(host) {
     pictures[part] = file;
     $(`[data-remove-picture=${part}]`).hidden = false;
     say(opening);
-    const problem = await preparePicture(part, file).then(() => '', error => error.message || String(error));
+    const problem = await preparePicture(part, file).then(() => '', reasonOf);
     if (!problem) { if (pictures[part] === file && status.textContent === opening) say(`${file.name} is the ${name}.`); return; }
     // The one before it can have been refused in the meantime.
     while (refused.has(before)) before = refused.get(before);
@@ -432,7 +432,7 @@ export function mountDocumentStudio(host) {
   const chosenPicture = async part => {
     const file = pictures[part];
     if (!file) return [];
-    try { return [await preparePicture(part, file)]; } catch (error) { throw new Error(`The ${PICTURE_PARTS[part]} ${file.name} cannot be used. ${error.message || error}`); }
+    try { return [await preparePicture(part, file)]; } catch (error) { throw new Error(`The ${PICTURE_PARTS[part]} ${file.name} cannot be used. ${reasonOf(error)}`); }
   };
   const brand = async ({ paper, landscape }) => brandFrom({
     logoImage: await chosenPicture('logo'),
@@ -477,7 +477,7 @@ export function mountDocumentStudio(host) {
       if (!isCurrent(before)) return;
       offer.show(new Blob([pdf], { type: 'application/pdf' }), fileName(slug(title, { accents: true, max: 80, fallback: 'document' }) + '.pdf'));
       say(['Generated ' + title + ' PDF.', note].filter(Boolean).join(' '));
-    } catch (error) { say('Could not generate: ' + (error.message || error)); }
+    } catch (error) { say('Could not generate: ' + reasonOf(error)); }
   }, capture);
   $('[data-generate]').addEventListener('click', doGenerate);
   $('[data-export-pack]').addEventListener('click', onePress(async () => {
@@ -504,7 +504,7 @@ export function mountDocumentStudio(host) {
       if (!isCurrent(before)) return;
       offer.show(packed.blob, packed.name);
       say([`Generated ${count} monthly document${count === 1 ? '' : 's'} packed as ${packed.name}.`, note].filter(Boolean).join(' '));
-    } catch (error) { say('Pack failed: ' + (error.message || error)); }
+    } catch (error) { say('Pack failed: ' + reasonOf(error)); }
   }, capture));
   // The preview belongs to the document as it was then. Later changes dim it, and another document takes it away.
   const preview = $('[data-preview-canvas]'), previewInfo = $('[data-preview-info]'), noPreview = previewInfo.textContent;
@@ -548,7 +548,7 @@ export function mountDocumentStudio(host) {
       return true;
     } catch (error) {
       if (run !== previewRun) return false;
-      const problem = 'Preview failed: ' + (loadProblem(error) || (error.message || error).toString().slice(0, 300));
+      const problem = 'Preview failed: ' + (loadProblem(error) || reasonOf(error).slice(0, 300));
       clearPreview(problem);
       say(problem);
       return false;
@@ -610,7 +610,7 @@ export function mountDocumentStudio(host) {
       let value;
       try { value = JSON.parse(text); } catch { throw new Error('This is not a JSON file.'); }
       return documentSpec(value);
-    } catch (error) { throw new Error(`Could not open ${file.name}. ${error.message} Your document is unchanged.`); }
+    } catch (error) { throw new Error(`Could not open ${file.name}. ${reasonOf(error)} Your document is unchanged.`); }
   }, say);
   onFiles($('[data-open-spec]'), async ([file]) => {
     const spec = await openSpec(file);

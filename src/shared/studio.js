@@ -11,6 +11,12 @@ export const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '
 // point. Three points and the folder in "/data/.." stay. Every place that shows a note, an error or a status line uses this.
 export const oneStop = text => typeof text === 'string' ? text.replace(/([^\s./])\.\.(?!\S)/g, '$1.') : text;
 
+// What browsers say when a text or a list is too long for them, each in its own words.
+const TOO_LONG = /\b(?:Maximum call stack size exceeded|too much recursion|too many function arguments|Invalid (?:string|array|array buffer|typed array) length(?:: \d+)?|Array buffer allocation failed|allocation size overflow|Cannot allocate a buffer of this size|repeat count must be less than infinity and not overflow maximum string size|Array length must be a positive integer of safe magnitude|(?:Failed to construct 'ImageData': )?Out of memory(?: at ImageData creation)?(?=\.?$))\.?/gi;
+// The reason that an error gives, for a message.
+// The Markdown reader asks everybody to report to its makers.
+export const reasonOf = error => String(error?.message || error).replace(TOO_LONG, 'This is too much for the browser to work on at once. Try a smaller part of it.').replace(/\s*Please report this to https:\S+$/, '');
+
 export const NEEDS_SECURE = 'This needs localhost or HTTPS.';
 export const COPY_FAILED = 'Could not copy. Select the text and copy it yourself.';
 
@@ -429,7 +435,7 @@ export function fileOpener(read, say) {
       result?.close?.();
     } catch (error) {
       const gone = await isGone(file);
-      if (counts()) say(gone ? goneNote(file.name) : error.message);
+      if (counts()) say(gone ? goneNote(file.name) : reasonOf(error));
     }
     return null;
   };

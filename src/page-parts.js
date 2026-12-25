@@ -3,7 +3,7 @@
 import { icon } from './icons.js';
 import { groups } from './catalog.js';
 import { fieldFit, typeOf, typesInFile } from './shared/file-routing.js';
-import { copyAndSay, esc, oneStop } from './shared/studio.js';
+import { copyAndSay, esc, oneStop, reasonOf } from './shared/studio.js';
 import { loadProblem, pageBuild, serverBuild } from './shared/loading.js';
 import { currentId } from './shared/retired.js';
 
@@ -176,7 +176,7 @@ export function explainFailure(error, again) {
   const problem = loadProblem(error, pageBuild().leftOut, again);
   // A new release can remove the files that an open tab still needs.
   if (problem) void isReplaced().then(yes => { if (yes) offerReload(true); });
-  return problem || oneStop(String(error?.message || error));
+  return problem || oneStop(reasonOf(error));
 }
 export async function isReplaced() {
   const { version } = pageBuild();
