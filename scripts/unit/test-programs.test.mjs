@@ -1,9 +1,13 @@
 // The programs that test LocalKit: what the log of a page leaves out, how the unit tests measure time, and samples that
 // are the same in every run, results that depend on the clock, and which checks cannot work in Firefox and WebKit.
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { readdir, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { tools } from '../../src/tools/devkit.js';
 import { openSession } from '../verification/browser.mjs';
@@ -176,4 +180,57 @@ test('the size of the start file is also tested on GitHub, where the other unit 
   const steps = await readFile(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'), job = steps.slice(steps.indexOf('\n  unit:'), steps.indexOf('\n  build:'));
   const build = job.indexOf('npm run build'), size = job.indexOf('node --test scripts/unit/start-size.test.mjs');
   assert.ok(build > 0 && size > build, 'start-size.test.mjs does not run after the build');
+});
+
+// A folder with programs that stand in for others, removed after the test
+async function standIns(t, programs) {
+  const folder = await mkdtemp(join(tmpdir(), 'localkit-unit-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  for (const name of ['bin', 'temp']) await mkdir(join(folder, name));
+  for (const [name, text] of Object.entries(programs)) await writeFile(join(folder, 'bin', name), '#!/bin/bash\n' + text, { mode: 0o755 });
+  return { folder, env: { ...process.env, PATH: join(folder, 'bin') + ':' + process.env.PATH, TMPDIR: join(folder, 'temp'), FOLDER: folder } };
+}
+
+test('the test of the Docker image removes everything when it is stopped, and an old volume before it starts', { timeout: 120000 }, async (t) => {
+  const script = fileURLToPath(new URL('../verify-docker.mjs', import.meta.url));
+  // Ctrl+C reaches every program of the terminal, SIGTERM often only the one that is meant.
+  for (const [command, signal, all, code] of [['build', 'SIGTERM', false, 143], ['up', 'SIGINT', true, 130], ['exec', 'SIGHUP', true, 129]]) {
+    const { folder, env } = await standIns(t, { docker: `echo "$*" >> "$FOLDER/calls"\ncase " $* " in *" ${command} "*) echo waiting >> "$FOLDER/calls"; sleep 100;; *" down "*) sleep .3; echo removed >> "$FOLDER/calls";; esac\n` });
+    const calls = async () => (await readFile(join(folder, 'calls'), 'utf8').catch(() => '')).trim().split('\n');
+    const child = spawn(process.execPath, [script, 'slim'], { env, detached: true, stdio: ['ignore', 'pipe', 'inherit'] });
+    t.after(() => child.exitCode ?? child.kill('SIGKILL'));
+    const ended = new Promise((resolve) => child.on('exit', resolve));
+    const send = () => process.kill(all ? -child.pid : child.pid, signal);
+    let output = '', again;
+    child.stdout.setEncoding('utf8').on('data', (part) => {
+      output += part;
+      // Somebody who presses the keys once more while it cleans up
+      if (output.includes('Stopping.')) again ||= setTimeout(send, 100);
+    });
+    while (!(await calls()).includes('waiting') && child.exitCode === null) await new Promise((done) => setTimeout(done, 20));
+    assert.deepEqual(await readdir(join(folder, 'temp')).then((names) => names.length), 1);
+    send();
+    assert.equal(await ended, code, output);
+    const list = await calls(), removes = /^compose -p localkit-verify-slim .* down --volumes --remove-orphans$/;
+    assert.match(list[0], removes);
+    assert.equal(list[1], 'removed');
+    assert.match(list.at(-4), / (?:build|up|exec) |^waiting$/);
+    assert.match(list.at(-3), removes);
+    assert.deepEqual(list.slice(-2), ['removed', 'image rm localkit-verify-slim']);
+    assert.deepEqual(await readdir(join(folder, 'temp')), []);
+  }
+});
+
+test('on GitHub the log of a server that does not start is shown, and a damaged build ends the step at once', async (t) => {
+  const { runs } = parse(await readFile(new URL('../../.github/actions/prepare/action.yml', import.meta.url), 'utf8'));
+  const { folder, env } = await standIns(t, { node: 'echo started >> "$FOLDER/started"; echo "LocalKit did not start: a reason"\n', curl: 'sleep .5; exit 7\n' });
+  // As GitHub runs it
+  const step = () => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', runs.steps.at(-1).run.replaceAll('/tmp/', folder + '/')], { cwd: folder, env, encoding: 'utf8' });
+  await writeFile(join(folder, 'dist.tar'), 'no archive');
+  assert.notEqual(step().status, 0);
+  await assert.rejects(readFile(join(folder, 'started')), 'The server was started without its files');
+  assert.equal(spawnSync('tar', ['-cf', 'dist.tar', 'bin'], { cwd: folder }).status, 0);
+  const { status, stdout } = step();
+  assert.equal(status, 1);
+  assert.match(stdout, /LocalKit did not start: a reason/);
 });

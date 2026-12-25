@@ -36,6 +36,7 @@ runs:
     - if: inputs.server == 'true'
       shell: bash
       run: |
-        tar -xf dist.tar && rm dist.tar
+        tar -xf dist.tar
+        rm dist.tar
         node server.mjs > /tmp/localkit.log 2>&1 &
-        curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8318/healthz
+        curl --silent --show-error --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:8318/healthz || { cat /tmp/localkit.log; exit 1; }

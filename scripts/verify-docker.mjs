@@ -3,12 +3,13 @@
 //   node scripts/verify-docker.mjs          the full image
 //   node scripts/verify-docker.mjs slim     the image without the large engines
 //
-// It uses names of its own, port 18418 of this machine and a volume of its own, and removes them at the end.
+// It uses names of its own, port 18418 of this machine and a volume of its own, and removes them at the end,
+// also when it is stopped with Ctrl+C. What a run that was ended by force has left is removed at the start.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,24 +26,49 @@ const name = 'localkit-verify-' + profile;
 const password = 'a password for this test';
 const credentials = 'Basic ' + Buffer.from(':' + password).toString('base64');
 
-function run(command, args, show) {
-  const { status, stdout, stderr, error } = spawnSync(command, args, {
+const stop = new AbortController();
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
+  process.on(signal, () => {
+    if (stop.signal.aborted) return;
+    process.exitCode = 128 + constants.signals[signal];
+    stop.abort(new Error('Stopped.'));
+    console.log('Stopping. The container, volume, image and folder of this test are being removed.');
+  });
+// After its terminal was closed, nothing can be written any more, but the rest still has to be removed.
+for (const stream of [process.stdout, process.stderr]) stream.on('error', () => {});
+
+// Every program gets a process group of its own, so that Ctrl+C in the terminal does not end those that clean up.
+async function run(command, args, { show, signal = stop.signal } = {}) {
+  signal?.throwIfAborted();
+  const child = spawn(command, args, {
     cwd: root,
     env: { ...process.env, LOCALKIT_BIND: '127.0.0.1', LOCALKIT_PORT: port },
     stdio: ['ignore', show ? 'inherit' : 'pipe', show ? 'inherit' : 'pipe'],
-    encoding: 'utf8',
+    detached: true,
   });
-  if (error || status) throw new Error(`${command} ${args.join(' ')} failed: ${error?.message || stderr || 'exit code ' + status}`);
+  let stdout = '', stderr = '', problem;
+  child.stdout?.setEncoding('utf8').on('data', (part) => (stdout += part));
+  child.stderr?.setEncoding('utf8').on('data', (part) => (stderr += part));
+  child.on('error', (error) => (problem = error.message));
+  const end = () => {
+    try { process.kill(-child.pid, 'SIGTERM'); } catch { /* It has just ended by itself. */ }
+  };
+  signal?.addEventListener('abort', end);
+  const [status, killed] = await new Promise((resolve) => child.on('close', (...how) => resolve(how)));
+  signal?.removeEventListener('abort', end);
+  signal?.throwIfAborted();
+  if (problem || status !== 0) throw new Error(`${command} ${args.join(' ')} failed: ${problem || stderr || (killed ? 'ended by ' + killed : 'exit code ' + status)}`);
   return stdout;
 }
 const override = join(folder, 'compose.verify.json');
 writeFileSync(override, JSON.stringify({ services: { localkit: { image: name, restart: 'no' } } }));
-const compose = (args, show) => run('docker', ['compose', '-p', name, '-f', 'compose.yaml', '-f', override, ...args], show);
+const compose = (args, options) => run('docker', ['compose', '-p', name, '-f', 'compose.yaml', '-f', override, ...args], options);
+const removeAll = (options) => compose(['down', '--volumes', '--remove-orphans'], options);
 const start = () => compose(['up', '-d', '--wait', '--wait-timeout', '120']);
 // Every request gets a connection of its own, because the container behind the port is replaced on the way.
 const ask = (path, { headers = {}, method = 'GET', body } = {}) =>
   new Promise((resolve, reject) => {
-    const call = request(origin + path, { method, headers, agent: false, timeout: 20000 }, (response) => {
+    const call = request(origin + path, { method, headers, agent: false, timeout: 20000, signal: stop.signal }, (response) => {
       let text = '';
       response.setEncoding('utf8').on('data', (part) => (text += part)).on('error', reject);
       response.on('end', () => resolve({ status: response.statusCode, text }));
@@ -69,21 +95,21 @@ const steps = {
     assert.equal((await ask('/busytex/LICENSE.txt')).status, profile === 'full' ? 200 : 404);
   },
   async 'runs as an ordinary user and cannot change the program'() {
-    assert.notEqual(compose(['exec', '-T', 'localkit', 'id', '-u']).trim(), '0');
-    assert.throws(() => compose(['exec', '-T', 'localkit', 'touch', '/app/server.mjs']), /Read-only/);
+    assert.notEqual((await compose(['exec', '-T', 'localkit', 'id', '-u'])).trim(), '0');
+    await assert.rejects(compose(['exec', '-T', 'localkit', 'touch', '/app/server.mjs']), /Read-only/);
   },
   async 'asks for the setup code before settings are changed'() {
     const refused = await change({ password });
     assert.equal(refused.status, 403);
     assert.equal(refused.needsSetupCode, true);
-    const setupCode = compose(['logs', '--no-log-prefix']).match(/setup code in Settings: (\S+)/)[1];
+    const setupCode = (await compose(['logs', '--no-log-prefix'])).match(/setup code in Settings: (\S+)/)[1];
     const accepted = await change({ password, setupCode });
     assert.equal(accepted.ok, true, accepted.error);
     assert.equal(accepted.saved, true);
   },
   async 'turns on HTTPS with an uploaded certificate'() {
     const [key, certificate] = ['key.pem', 'certificate.pem'].map((file) => join(folder, file));
-    run('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-keyout', key, '-out', certificate]);
+    await run('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-keyout', key, '-out', certificate]);
     const settings = { httpsEnabled: true, certText: readFileSync(certificate, 'utf8'), keyText: readFileSync(key, 'utf8') };
     const accepted = await change(settings, { Authorization: credentials });
     assert.equal(accepted.httpsEnabled, true, accepted.error);
@@ -91,8 +117,8 @@ const steps = {
   },
   async 'keeps password, HTTPS and certificate in a new container'() {
     const headers = { Authorization: credentials };
-    compose(['down']);
-    start();
+    await compose(['down']);
+    await start();
     assert.equal((await ask('/')).status, 401);
     assert.equal((await ask('/', { headers })).status, 200);
     const state = JSON.parse((await ask('/api/stats', { headers })).text);
@@ -103,25 +129,27 @@ const steps = {
 
 let failed = 0;
 try {
-  compose(['build', '--build-arg', 'LOCALKIT_PROFILE=' + profile], true);
-  start();
+  // An old volume holds the password of the run before, and this one would fail with it.
+  await removeAll();
+  await compose(['build', '--build-arg', 'LOCALKIT_PROFILE=' + profile], { show: true });
+  await start();
   for (const [step, check] of Object.entries(steps)) {
     try {
       await check();
       console.log('ok   ' + step);
     } catch (error) {
+      stop.signal.throwIfAborted();
       failed++;
       console.log(`FAIL ${step}\n     ${error.message}`);
     }
   }
-  if (failed) console.log(compose(['logs', '--no-log-prefix']));
+  if (failed) console.log(await compose(['logs', '--no-log-prefix']));
 } catch (error) {
   failed++;
-  console.log('FAIL ' + error.message);
+  if (!stop.signal.aborted) console.log('FAIL ' + error.message);
 } finally {
-  for (const clean of [() => compose(['down', '--volumes', '--remove-orphans']), () => run('docker', ['image', 'rm', name])]) {
-    try { clean(); } catch (error) { console.log('Not removed: ' + error.message.trim()); }
-  }
+  for (const clean of [removeAll, (options) => run('docker', ['image', 'rm', name], options)])
+    await clean({ signal: null }).catch((error) => console.log('Not removed: ' + error.message.trim()));
   rmSync(folder, { recursive: true, force: true });
 }
-process.exit(failed ? 1 : 0);
+process.exit(process.exitCode || (failed ? 1 : 0));
