@@ -23,5 +23,5 @@
 .doc-preview-canvas { width: 100%; height: auto; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
 .document-studio .document-create-dialog { position: fixed; inset: 0; }
 .document-create-dialog .create-panel { width: min(800px, 100%); }
-.document-studio .create-panel label.switch { display: flex; width: fit-content; white-space: normal; }
+.document-studio .create-panel label.switch { display: flex; width: fit-content; margin: 8px 0; white-space: normal; }
 .document-studio .create-panel label.switch > span { flex: none; }

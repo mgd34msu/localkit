@@ -2,6 +2,23 @@
 .text-editor { position: relative; }
 .text-studio-layout { display: grid; grid-template-columns: 84px minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
 @media (max-width: 1100px) { .text-studio-layout { grid-template-columns: minmax(0, 1fr); } }
+/* A match that is found while the focus is in the Find field. It lies over the text box, which has no colour of its own. */
+.match-mark { position: absolute; grid-area: 1 / 2; inset: 0; overflow: hidden; pointer-events: none; }
+.match-mark i { position: absolute; border-radius: 2px; background: color-mix(in srgb, var(--accent) 35%, transparent); outline: 1px solid var(--accent); }
+.icon-button[data-find-close] { display: none; }
+@media (max-width: 1100px) {
+  /* The panels stand below the text here, so Find stands above it and stays in view. */
+  .text-studio .find-above:not([hidden]) { position: sticky; top: var(--status-top, 0px); z-index: 2; display: flex; flex-wrap: wrap; align-items: end; gap: 6px 16px; padding: 6px 8px; border: 1px solid var(--border); border-bottom: 0; background: var(--panel); }
+  .text-studio:has(> [role="status"]:not(:empty)) .find-above { top: calc(var(--status-top, 0px) + var(--status-room, 0px)); }
+  .find-above .widget-controls { flex: 0 1 auto; margin: 0; gap: 4px 8px; align-items: center; }
+  .find-above .widget-controls:first-child { flex: 1 1 280px; }
+  .find-above .widget-controls label:not(.switch) { flex: 1 1 120px; min-width: 0; font-size: 11.5px; }
+  .find-above .widget-controls label > input[type="text"] { width: 100%; }
+  .find-above :is(.switch, .muted) { font-size: 12.5px; }
+  .find-above .button { min-height: 32px; padding: 6px 10px; font-size: 12.5px; }
+  .find-above .icon-button[data-find-close] { position: absolute; top: 0; right: 4px; display: grid; width: 28px; height: 24px; }
+  .text-side .editor-group:has([data-opt-text]):not(:has([data-opt-text]:not([hidden]))) { display: none; }
+}
 .text-toolbar .button { padding: 6px 2px; font-size: 10px; line-height: 1.15; }
 .text-editor [data-context-slot] [data-opt-text] { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .text-editor [data-context-slot] label { margin: 0; }

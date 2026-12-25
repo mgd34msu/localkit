@@ -5,8 +5,8 @@ import { findEmails, findLinks, findNumbers } from './shared/extract.js';
 import { splitName } from './shared/file-names.js';
 import { frontmatterNote, splitFrontmatter } from './shared/frontmatter.js';
 import { exportMarkdown, showMarkdown } from './shared/render.js';
-import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
-import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, outdentLines, selectedLines, textEdit } from './shared/text-editing.js';
+import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOpener, makeDialog, onEnter, onFiles, undoKeys } from './shared/studio.js';
+import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, markLines, markText, outdentLines, textEdit } from './shared/text-editing.js';
 import { createTextCounter, outline } from './shared/text-statistics.js';
 import { characters, fileName, READING_RATE, readingMinutes, sentenceCase, slug, titleCase, words } from './shared/words.js';
 import { loadProblem } from './shared/loading.js';
@@ -97,6 +97,7 @@ export function mountTextStudio(host) {
           <div class="editor-with-gutter">
             <pre class="gutter" data-gutter aria-hidden="true"><span data-gutter-rows>1</span><i data-gutter-height></i></pre>
             <textarea data-editor spellcheck="false" rows="18" placeholder="Start writing…" aria-label="Text" aria-description="Tab indents. Press Escape, then Tab, to leave the editor."></textarea>
+            <div class="match-mark" aria-hidden="true"><div data-match-mark></div></div>
             <div class="wrap-mirror" data-mirror aria-hidden="true"></div>
           </div>
           <div class="text-statusbar">
@@ -144,6 +145,7 @@ export function mountTextStudio(host) {
               <button type="button" class="button secondary-button" data-replace-one>Replace one</button>
               <button type="button" class="button secondary-button" data-replace-all>Replace all</button>
               <span class="muted" data-find-count></span>
+              <button type="button" class="icon-button" data-find-close title="Close Find" aria-label="Close Find">✕</button>
             </div>
           </div>
           <div data-opt-text="select" hidden><p class="hint" data-selection-info>Nothing selected.</p></div>
@@ -232,6 +234,8 @@ export function mountTextStudio(host) {
   let previewTimer = null, previewRun = 0, previewDelay = 250;
   let syncingScroll = false;
   const editing = () => currentMode === 'edit' || currentMode === 'split';
+  const findBox = $('[data-opt-text=find]'), narrow = matchMedia('(max-width: 1100px)'); // as in text-studio.css
+  const findAbove = () => narrow.matches && !findBox.hidden;
 
   // ---- The text and its history
   const history = createTextHistory();
@@ -294,6 +298,7 @@ export function mountTextStudio(host) {
   };
   const afterChange = () => {
     offer.clear();
+    unmark();
     autosave.schedule();
     schedulePreview();
     updateCursor();
@@ -549,16 +554,21 @@ export function mountTextStudio(host) {
     set(gutter, 'scrollTop', editor.scrollTop);
   };
   let gutterFrame = 0;
-  const scheduleGutter = () => { gutterFrame ||= requestAnimationFrame(() => { gutterFrame = 0; drawGutter(); }); };
+  const scheduleGutter = () => { gutterFrame ||= requestAnimationFrame(() => { gutterFrame = 0; drawGutter(); if (marked) markMatch(...marked); }); };
   const resized = new ResizeObserver(scheduleGutter);
   resized.observe(editor);
+  // The height at which a line begins in the text box.
+  const topOf = line => {
+    readLayout();
+    findRows(line - 1, Infinity);
+    let row = 0;
+    for (let i = 0; i < line; i++) row += lines.rows[i];
+    return PADDING + row * layout.row;
+  };
   // Where a character stands in the text box, in pixels from the start of the text.
   const placeOf = offset => {
-    readLayout();
-    const line = lines.lineAt(offset), start = lines.start(line), text = lineText(line);
-    findRows(line - 1, Infinity);
+    const line = lines.lineAt(offset), start = lines.start(line), text = lineText(line), top = topOf(line);
     let row = 0, left = 0;
-    for (let i = 0; i < line; i++) row += lines.rows[i];
     if (offset > start && (text.length > layout.fits || /[^ -~]/.test(text) || editor.wrap === 'off')) {
       const node = block(text), range = document.createRange();
       mirror.replaceChildren(node);
@@ -566,11 +576,34 @@ export function mountTextStudio(host) {
       range.setStart(node.firstChild, at);
       range.setEnd(node.firstChild, at + 1);
       const box = node.getBoundingClientRect(), sign = range.getClientRects()[0] || range.getBoundingClientRect(), zoom = box.width / node.offsetWidth || 1;
-      row += Math.max(0, Math.floor((sign.top + sign.height / 2 - box.top) / zoom / layout.row));
+      row = Math.max(0, Math.floor((sign.top + sign.height / 2 - box.top) / zoom / layout.row));
       left = (sign.left - box.left) / zoom;
       mirror.replaceChildren();
     }
-    return { top: PADDING + row * layout.row, left };
+    return { top: top + row * layout.row, left };
+  };
+  // The browser shows the selection of a text box only while it has the focus. So a match that is found from elsewhere gets
+  // a marker behind the text. `marked` is its place.
+  let marked = null;
+  const marks = $('[data-match-mark]');
+  const moveMarks = () => { marks.style.transform = `translate(${-editor.scrollLeft}px, ${-editor.scrollTop}px)`; };
+  const unmark = () => { marked = null; if (marks.firstChild) marks.replaceChildren(); };
+  const markMatch = (start, end) => {
+    unmark();
+    if (start === end || !editing() || !editor.clientHeight) return;
+    marked = [start, end];
+    const line = lines.lineAt(start), from = lines.start(line), above = topOf(line), node = block(lineText(line)), range = document.createRange();
+    mirror.replaceChildren(node);
+    range.setStart(node.firstChild, start - from);
+    range.setEnd(node.firstChild, Math.min(end - from, node.firstChild.length));
+    const box = node.getBoundingClientRect(), zoom = box.width / node.offsetWidth || 1;
+    marks.replaceChildren(...Array.from(range.getClientRects(), ({ top, left, width, height }) => {
+      const part = document.createElement('i');
+      for (const [name, size] of Object.entries({ top: above + (top - box.top) / zoom, left: PADDING + (left - box.left) / zoom, width: width / zoom, height: height / zoom })) part.style[name] = size + 'px';
+      return part;
+    }));
+    mirror.replaceChildren();
+    moveMarks();
   };
   // Scrolls the text box, and the page around it, so that a place in the text can be seen. `toTop` moves it up also when
   // it can be seen already.
@@ -587,8 +620,10 @@ export function mountTextStudio(host) {
     // Where the text box is taller than the window or out of sight, the page has to move as well.
     const box = editor.getBoundingClientRect(), zoom = box.height / editor.offsetHeight;
     const y = box.top + (top - editor.scrollTop) * zoom;
-    const bar = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
-    if (y < bar || y + 2 * row * zoom > innerHeight) scrollBy(0, y - bar - 40);
+    // The Find bar stays in view above the text. An open keyboard of a phone makes only the visual viewport smaller.
+    const bar = Math.max(parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0, findAbove() ? parseFloat(getComputedStyle(findBox).top) * zoom + findBox.getBoundingClientRect().height : 0);
+    const below = visualViewport ? Math.min(innerHeight, visualViewport.offsetTop + visualViewport.height) : innerHeight;
+    if (y < bar || y + 2 * row * zoom > below) scrollBy(0, y - bar - Math.min(40, Math.max(0, below - bar - 3 * row * zoom)));
   };
   const updateCursor = () => {
     const [start, end] = selection();
@@ -643,8 +678,9 @@ export function mountTextStudio(host) {
     requestAnimationFrame(() => { syncingScroll = false; });
   };
   let scrolledTo = 0;
-  editor.addEventListener('scroll', () => { if (editing()) scrolledTo = editor.scrollTop; drawGutter(); syncScrollTo('editor'); });
+  editor.addEventListener('scroll', () => { if (editing()) scrolledTo = editor.scrollTop; drawGutter(); if (marked) moveMarks(); syncScrollTo('editor'); });
   $('[data-preview-view]').addEventListener('scroll', () => syncScrollTo('preview'));
+  editor.addEventListener('focus', unmark);
   editor.addEventListener('keyup', updateCursor);
   editor.addEventListener('click', updateCursor);
   editor.addEventListener('select', updateCursor);
@@ -674,6 +710,7 @@ export function mountTextStudio(host) {
   });
   const setMode = mode => {
     currentMode = mode;
+    unmark();
     $('[data-mode-edit]').setAttribute('aria-pressed', String(mode === 'edit'));
     $('[data-mode-split]').setAttribute('aria-pressed', String(mode === 'split'));
     $('[data-mode-preview]').setAttribute('aria-pressed', String(mode === 'preview'));
@@ -709,8 +746,7 @@ export function mountTextStudio(host) {
   const formatInline = kind => {
     const [start, end] = selection(), sign = { bold: '**', italic: '*', strike: '~~', code: '`' }[kind];
     if (sign) {
-      const text = editor.value.slice(start, end) || { bold: 'bold text', italic: 'italic text', strike: 'struck text', code: 'code' }[kind];
-      change({ from: start, to: end, insert: sign + text + sign, start: start + sign.length, end: start + sign.length + text.length });
+      change(markText(editor.value, start, end, sign, { bold: 'bold text', italic: 'italic text', strike: 'struck text', code: 'code' }[kind]));
     } else if (kind === 'link') {
       const text = editor.value.slice(start, end) || 'link text';
       change({ from: start, to: end, insert: `[${text}](url)`, start: start + text.length + 3, end: start + text.length + 6 });
@@ -723,11 +759,7 @@ export function mountTextStudio(host) {
     reveal(...selection());
   };
   const formatLines = kind => {
-    const { from, to } = selectedLines(editor.value, ...selection());
-    const prefix = { h1: '# ', h2: '## ', ul: '- ', task: '- [ ] ', quote: '> ' }[kind];
-    const insert = editor.value.slice(from, to).split('\n').map((line, i) => kind === 'ol' ? `${i + 1}. ${line.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, '')}`
-      : prefix + line.replace(/^(#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?)/, '')).join('\n');
-    change({ from, to, insert, start: from, end: from + insert.length });
+    change(markLines(editor.value, ...selection(), kind));
     editor.focus({ preventScroll: true });
     reveal(...selection());
   };
@@ -780,6 +812,7 @@ export function mountTextStudio(host) {
   let findTimer = null;
   const findChanged = () => {
     clearTimeout(findTimer);
+    unmark();
     if (known.length > LARGE) findTimer = setTimeout(updateFindCount, 200); else updateFindCount();
   };
   $('[data-find]').addEventListener('input', findChanged);
@@ -791,30 +824,37 @@ export function mountTextStudio(host) {
     const next = found.findIndex(match => match.start >= (selected ? end : start));
     return Math.max(0, next);
   };
-  const findNext = () => {
+  // Enter in the Find bar leaves the focus there, so that it can be pressed again. So do the buttons where a touch counts
+  // as pressing, because the focus in the text would open the keyboard over the match.
+  const showFound = (start, end, stay) => {
+    if (stay || matchMedia('(pointer: coarse)').matches) { if (document.activeElement !== editor) markMatch(start, end); } else editor.focus({ preventScroll: true });
+    reveal(start, end);
+  };
+  const findNext = stay => {
     const found = matches();
     if (!found.length) { notFound(); return; }
     const next = nextMatch(found), { start, end } = found[next];
     if (!editing()) setMode('edit');
     editor.setSelectionRange(start, end);
-    editor.focus({ preventScroll: true });
-    reveal(start, end);
+    showFound(start, end, stay);
     updateCursor();
     say(`Match ${next + 1} of ${found.length}.`);
   };
-  $('[data-find-next]').addEventListener('click', findNext);
-  $('[data-replace-one]').addEventListener('click', () => {
+  const replaceOne = stay => {
     const found = matches();
     if (!found.length) { notFound(); return; }
     const [from, to] = selection(), match = found.find(({ start, end }) => start === from && end === to) || found[nextMatch(found)];
     const insert = $('[data-replace]').value;
     change({ from: match.start, to: match.end, insert, start: match.start + insert.length });
-    editor.focus({ preventScroll: true });
-    reveal(...selection());
+    showFound(match.start, match.start + insert.length, stay);
     const left = count(matches().length, 'match', 'matches') + ' left';
     $('[data-find-count]').textContent = left;
     say(`Replaced 1 occurrence, ${left}.`);
-  });
+  };
+  $('[data-find-next]').addEventListener('click', () => findNext());
+  $('[data-replace-one]').addEventListener('click', () => replaceOne());
+  onEnter($('[data-find]'), () => findNext(true));
+  onEnter($('[data-replace]'), () => replaceOne(true));
   $('[data-replace-all]').addEventListener('click', () => {
     const text = editor.value, found = matches(), fresh = $('[data-replace]').value;
     if (!found.length) { notFound(); return; }
@@ -938,8 +978,21 @@ export function mountTextStudio(host) {
   const setTextTool = next => {
     host.querySelectorAll('[data-text-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.textTool === next)));
     host.querySelectorAll('[data-opt-text]').forEach(el => { el.hidden = el.dataset.optText !== next; });
-    if (next === 'find') $('[data-find]')?.focus();
+    if (next !== 'find') { unmark(); return; }
+    if (narrow.matches && !editing()) setMode('edit');
+    $('[data-find]').focus();
+    findBox.scrollIntoView({ block: 'nearest' }); // the buttons as well
   };
+  // Where the panels stand below the text, Find stands above it and stays in view while the page moves to a match.
+  const placeFind = () => {
+    const focused = document.activeElement;
+    findBox.classList.toggle('find-above', narrow.matches);
+    if (narrow.matches) $('.editor-with-gutter').before(findBox); else $('[data-opt-text=select]').before(findBox);
+    if (findBox.contains(focused)) focused.focus({ preventScroll: true });
+  };
+  narrow.addEventListener('change', placeFind);
+  placeFind();
+  $('[data-find-close]').addEventListener('click', () => { setTextTool('select'); $('[data-text-tool=select]').focus({ preventScroll: true }); });
   host.querySelectorAll('[data-text-tool]').forEach(btn => btn.addEventListener('click', () => setTextTool(btn.dataset.textTool)));
   const applyFontSize = v => {
     fontSize = Math.min(22, Math.max(11, v));
@@ -1049,6 +1102,7 @@ export function mountTextStudio(host) {
   autosave.restore();
   return () => {
     record();
+    narrow.removeEventListener('change', placeFind);
     autosave.close(); shortcuts.dispose(); links.clear(); openText.close(); resized.disconnect();
     documentCounter.stop(); selectionCounter.stop();
     [previewTimer, numbersTimer, findTimer, aheadTimer].forEach(clearTimeout);

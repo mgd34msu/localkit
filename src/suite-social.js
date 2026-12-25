@@ -553,7 +553,8 @@ export function mountSocialStudio(host) {
     $$('[data-social-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.socialTool === name)));
     stage.style.cursor = name === 'hand' ? 'grab' : name === 'text' ? 'crosshair' : 'default';
     const panel = panelTools[name] ? host.querySelector(`[data-opt-social="${panelTools[name]}"]`) : null;
-    if (panel) panel.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    // With the title of the panel, which stands around this part.
+    if (panel) (panel.closest('.dock-panel') || panel).scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
   $$('[data-social-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.socialTool)));
   $('[data-undo-btn]').addEventListener('click', undo);

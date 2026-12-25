@@ -1,0 +1,212 @@
+// Text Studio: the Find bar on phones and with the keyboard, the format buttons, and the width of large text boxes.
+import assert from 'node:assert/strict';
+import { paste } from '../browser.mjs';
+
+const editorOf = (page) => page.locator('[data-editor]');
+const valueOf = (page) => editorOf(page).inputValue();
+const selectionOf = (page) => editorOf(page).evaluate((node) => [node.selectionStart, node.selectionEnd]);
+const select = (page, start, end = start) => editorOf(page).evaluate((node, [from, to]) => { node.focus(); node.setSelectionRange(from, to); }, [start, end]);
+const says = (page, text) => page.waitForFunction((text) => document.querySelector('#tool-widget [role=status]').textContent === text, text);
+const focused = (page) => page.evaluate(() => document.activeElement.getAttributeNames().find((name) => name.startsWith('data-')));
+const pressIn = async (page, text, selector, [start, end] = [0, text.length]) => {
+  await editorOf(page).fill(text);
+  await select(page, start, end);
+  await page.locator(selector).first().click();
+  return valueOf(page);
+};
+const errors = (session) => session.log.filter((line) => line.startsWith('pageerror'));
+// Where the shown match, the marker over it and a button are in the window. The place of the match comes from the browser.
+const places = (page, button) => page.evaluate((button) => {
+  const box = (node) => node && (({ top, bottom, left, width }) => ({ top, bottom, left, width }))(node.getBoundingClientRect());
+  const covers = (node) => { const { left, top, width, height } = node.getBoundingClientRect(); return document.elementFromPoint(left + width / 2, top + height / 2) === node; };
+  const area = document.querySelector('[data-editor]'), mark = box(document.querySelector('[data-match-mark] i'));
+  const at = mark && document.caretPositionFromPoint(mark.left + 2, (mark.top + mark.bottom) / 2);
+  const last = mark && document.caretPositionFromPoint(mark.left + mark.width - 2, (mark.top + mark.bottom) / 2);
+  return { button: box(document.querySelector(button)), pressable: covers(document.querySelector(button)), mark, marked: at?.offsetNode === area ? [at.offset, last.offset] : null, height: innerHeight };
+}, button);
+const long = '# Notes\n\n' + Array.from({ length: 60 }, (_, i) => `## Part ${i}\n\nThe paragraph ${i} has words enough to fill about two rows on a phone, so it wraps.\n`).join('\n');
+
+const phone = (width, height) => ({
+  tool: 'text-suite',
+  name: `on a phone of ${width} x ${height}, Find next stays in reach while the page moves to each match`,
+  async run({ open }) {
+    const session = await open({ viewport: { width, height }, context: { hasTouch: true, isMobile: true } });
+    const page = await session.openTool('text-suite');
+    await paste(editorOf(page), long);
+    await select(page, 0);
+    await page.evaluate(() => scrollTo(0, 0));
+    await page.locator('[data-text-tool=find]').tap();
+    await page.locator('[data-find]').fill('paragraph');
+    const found = Array.from(long.matchAll(/paragraph/g), (match) => match.index);
+    let before = null;
+    for (const [i, start] of found.slice(0, 8).entries()) {
+      // A real tap that does not scroll by itself.
+      const { button } = await places(page, '[data-find-next]');
+      if (i) assert.ok(button.top >= 0 && button.bottom <= height, `the button is outside of the window before tap ${i + 1}: ${JSON.stringify(button)}`);
+      if (i) await page.touchscreen.tap(button.left + button.width / 2, (button.top + button.bottom) / 2); else await page.locator('[data-find-next]').tap();
+      await says(page, `Match ${i + 1} of ${found.length}.`);
+      assert.deepEqual(await selectionOf(page), [start, start + 9]);
+      const now = await places(page, '[data-find-next]');
+      assert.ok(now.pressable, `the button is covered after tap ${i + 1}: ${JSON.stringify(now)}`);
+      assert.ok(now.mark && now.mark.top >= 0 && now.mark.bottom <= height, `match ${i + 1} is not in the window: ${JSON.stringify(now)}`);
+      assert.deepEqual(now.marked, [start, start + 9], `match ${i + 1} is covered or marked elsewhere`);
+      if (i > 2) assert.ok(Math.abs(now.button.top - before) < 1, `the button moves from ${before} to ${now.button.top}`);
+      before = now.button.top;
+    }
+    // Closing the bar gives its room back, and Find in the preview goes to the text.
+    await page.locator('[data-find-close]').tap();
+    assert.equal(await page.locator('[data-find-next]').isVisible(), false);
+    await page.locator('[data-mode-preview]').tap();
+    await page.locator('[data-text-tool=find]').tap();
+    assert.equal(await page.locator('[data-find-next]').isVisible(), true);
+    assert.deepEqual(errors(session), []);
+  },
+});
+
+export const checks = [
+  phone(390, 844),
+  phone(844, 390),
+  {
+    tool: 'text-suite',
+    name: 'the Find bar moves with the width of the window and keeps the focus and what was typed',
+    async run({ open }) {
+      const page = await (await open({ viewport: { width: 1280, height: 800 } })).openTool('text-suite');
+      const inPanel = () => page.locator('.text-side [data-find]').count();
+      await page.keyboard.press('Control+f');
+      await page.keyboard.type('word');
+      assert.equal(await inPanel(), 1);
+      for (const [width, wanted] of [[900, 0], [1280, 1]]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.waitForFunction((wanted) => document.querySelectorAll('.text-side [data-find]').length === wanted, wanted);
+        assert.equal(await page.locator('[data-find]').inputValue(), 'word');
+        assert.equal(await focused(page), 'data-find');
+      }
+      assert.equal(await page.locator('[data-find-close]').isVisible(), false);
+    },
+  },
+  {
+    tool: 'text-suite',
+    name: 'Enter in the Find field goes from match to match, and in the Replace field it replaces one',
+    async run({ open }) {
+      const session = await open({ viewport: { width: 1280, height: 800 } });
+      const page = await session.openTool('text-suite');
+      await editorOf(page).fill('foo bar foo\n' + 'line\n'.repeat(200) + 'Foo');
+      await select(page, 0);
+      await page.keyboard.press('Control+f');
+      await page.keyboard.type('foo');
+      assert.ok((await places(page, '[data-replace-all]')).pressable, 'the buttons of the Find panel are out of view');
+      for (const [i, start] of [0, 8, 1012, 0, 8].entries()) {
+        await page.keyboard.press('Enter');
+        await says(page, `Match ${i % 3 + 1} of 3.`);
+        assert.deepEqual(await selectionOf(page), [start, start + 3]);
+        assert.equal(await focused(page), 'data-find');
+        assert.deepEqual((await places(page, '[data-find-next]')).marked, [start, start + 3], `match ${i + 1} is not marked`);
+      }
+      // The marker goes as soon as it is not true any more.
+      await page.keyboard.type('x');
+      assert.equal(await page.locator('[data-match-mark] i').count(), 0);
+      await page.keyboard.press('Enter');
+      await says(page, 'Not found: foox');
+      await page.keyboard.press('Backspace');
+      await select(page, 0);
+      await page.locator('[data-replace]').focus();
+      await page.keyboard.type('new');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      assert.match(await valueOf(page), /^new bar new\nline\n[^]*Foo$/);
+      await says(page, 'Replaced 1 occurrence, 1 match left.');
+      // With the button the focus goes into the text, where typing takes the place of the match.
+      await page.locator('[data-find-next]').click();
+      assert.equal(await focused(page), 'data-editor');
+      assert.equal(await page.locator('[data-match-mark] i').count(), 0);
+      await page.keyboard.type('end');
+      assert.match(await valueOf(page), /line\nend$/);
+      assert.deepEqual(errors(session), []);
+    },
+  },
+  {
+    tool: 'text-suite',
+    name: 'Bullet and Numbered list exchange the marks and keep nested points nested',
+    async run({ open }) {
+      const page = await (await open()).openTool('text-suite');
+      // Each point with the kind of its list and the point above it, as the preview shows them.
+      const preview = async (wanted) => {
+        await page.locator('[data-mode-preview]').click();
+        await page.waitForFunction((wanted) => [...document.querySelectorAll('[data-preview-view] li')].map((item) => item.closest('ul, ol').tagName + ' ' + item.firstChild.textContent.trim() + (item.parentElement.closest('li')?.firstChild.textContent.trim() || '')).join() === wanted, wanted);
+        await page.locator('[data-mode-edit]').click();
+      };
+      assert.equal(await pressIn(page, '1. a\n2. b\n- c\n  - d', '[data-format-line=ul]'), '- a\n- b\n- c\n  - d');
+      await preview('UL a,UL b,UL c,UL dc');
+      assert.equal(await pressIn(page, '- a\n  - b\n- c', '[data-format-line=ol]'), '1. a\n   1. b\n2. c');
+      await preview('OL a,OL ba,OL c');
+      await page.keyboard.press('Control+z');
+      assert.equal(await valueOf(page), '- a\n  - b\n- c');
+    },
+  },
+  {
+    tool: 'text-suite',
+    name: 'Bold leaves a selected space outside, and two paragraphs get marks of their own',
+    async run({ open }) {
+      const page = await (await open()).openTool('text-suite');
+      await editorOf(page).fill('This word is bold');
+      await select(page, 5, 10);
+      await page.keyboard.press('Control+b');
+      assert.equal(await valueOf(page), 'This **word** is bold');
+      assert.deepEqual(await selectionOf(page), [7, 11]);
+      await editorOf(page).fill('para one\n\npara two');
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Control+i');
+      assert.equal(await valueOf(page), '*para one*\n\n*para two*');
+      await page.locator('[data-mode-preview]').click();
+      await page.waitForFunction(() => document.querySelectorAll('[data-preview-view] p > em').length === 2);
+    },
+  },
+  {
+    tool: 'social-suite',
+    name: 'the panel tools of Social Studio show their panel with its title',
+    async run({ open }) {
+      const page = await (await open({ viewport: { width: 1280, height: 900 } })).openTool('social-suite');
+      for (const name of ['background', 'design']) {
+        await page.locator(`[data-social-tool=${name}]`).click();
+        await page.waitForFunction((name) => {
+          const title = document.querySelector(`[data-opt-social=${name}]`).closest('.dock-panel').querySelector('.dock-title').getBoundingClientRect();
+          const area = document.querySelector('.social-inspector').getBoundingClientRect();
+          return title.top >= area.top && title.top < area.top + 40;
+        }, name);
+      }
+    },
+  },
+  {
+    tool: 'document-suite',
+    name: 'the switches of the New document dialog in Document Studio stand 8 pixels apart',
+    async run({ open }) {
+      const page = await (await open({ viewport: { width: 1280, height: 900 } })).openTool('document-suite');
+      await page.locator('[data-menu-action=create]').evaluate((node) => node.click());
+      const rows = await page.locator('[data-create-dialog] label.switch').evaluateAll((all) => all.map((node) => node.getBoundingClientRect()).map(({ top, bottom }) => ({ top, bottom })));
+      assert.equal(rows.length, 3);
+      for (let i = 1; i < 3; i++) assert.ok(rows[i].top - rows[i - 1].bottom >= 7.9, JSON.stringify(rows));
+    },
+  },
+  ...[1280, 390].map((width) => ({
+    tool: 'text-suite',
+    name: `the text boxes of Diff and Text Snippets take the whole width of ${width} pixels and look like the others`,
+    async run({ open }) {
+      const session = await open({ viewport: { width, height: 844 } });
+      const look = (page, selector) => page.locator(selector).first().evaluate((node) => {
+        const own = getComputedStyle(node), probe = document.createElement('i'), panel = node.parentElement.closest('div'), padding = getComputedStyle(panel);
+        probe.style.background = 'var(--bg)';
+        node.after(probe);
+        const page = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        const label = node.previousSibling?.nodeType === 3 ? document.createRange() : null;
+        label?.selectNode(node.previousSibling);
+        return { missing: panel.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight) - node.offsetWidth, plain: own.backgroundColor === page, above: !label || label.getBoundingClientRect().bottom <= node.getBoundingClientRect().top + 1 };
+      });
+      const page = await session.openTool('text-suite');
+      await page.locator('[data-mode-diff]').click();
+      const whole = { missing: 0, plain: true, above: true };
+      assert.deepEqual(await look(page, '[data-diff-other]'), whole);
+      assert.deepEqual(await look(await session.openTool('snippets'), '[data-body]'), whole);
+    },
+  })),
+];

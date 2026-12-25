@@ -218,6 +218,62 @@ export function continueList(text, caret) {
   return { from: caret, to: caret, insert, start: caret + insert.length, end: caret + insert.length };
 }
 
+// ---- Formatting Markdown
+
+// A line in parts: its indentation, the mark of a heading or a quote, the mark of a list with the spaces behind it, the
+// box of a task, and the text.
+const LINE = /^([ \t]*)(#{1,6}[ \t]+|>[ \t]?)?(?:([-*+]|\d{1,9}[.)])([ \t]+|$)(\[[ xX]\](?:[ \t]+|$))?)?(.*)$/s;
+const columns = space => { let width = 0; for (const sign of space) width += sign === '\t' ? 4 - width % 4 : 1; return width; };
+
+// Turns the selected lines into headings, list items or a quote. A mark that is there already is exchanged. Points of a
+// list stay below the point they belong to, and lines that go on with a point stay as they are. A quote can hold a list,
+// so there the marks of the list stay.
+export function markLines(text, start, end, kind) {
+  const { from, to } = selectedLines(text, start, end), list = text.slice(from, to).split('\n'), all = !text.slice(from, to).trim();
+  const top = { numbers: 0 }, above = []; // the points that the present line may belong to
+  const insert = list.map(line => {
+    let [, indent, sign = '', mark, gap = '', box = '', body] = line.match(LINE);
+    if (kind === 'quote') return line.trim() || all ? '> ' + (sign ? line.slice(indent.length + sign.length) : line) : '>';
+    if (!line.trim() && !all) return line;
+    // In "# 1. Aims" the number is part of the heading.
+    if (kind === 'h1' || kind === 'h2') return (kind === 'h1' ? '# ' : '## ') + (sign.startsWith('#') ? line.slice(indent.length + sign.length) : body);
+    const width = columns(indent);
+    while (above.length && width < above.at(-1).inside) above.pop();
+    const parent = above.at(-1);
+    if (parent) indent += ' '.repeat(Math.max(0, parent.insideNow - width));
+    if (parent?.mark && !mark && !sign) return indent + body;
+    const own = kind === 'ol' ? `${(parent || top).numbers += 1}. ` : '- ';
+    above.push({ mark, numbers: 0, inside: width + (mark && !sign ? mark.length + (gap.length < 5 ? gap.length || 1 : 1) : 2), insideNow: columns(indent) + own.length });
+    return indent + own + (kind === 'task' ? (box.slice(0, 3) || '[ ]') + ' ' : '') + body;
+  }).join('\n');
+  return { from, to, insert, start: from, end: from + insert.length };
+}
+
+// Puts marks such as ** around the selected text. Markdown accepts them only directly at the text, and only within one
+// paragraph, heading or list item. So spaces and the marks of lines stay outside, and each part gets marks of its own.
+// Without selected text a sample is inserted.
+export function markText(text, start, end, sign, sample) {
+  const chosen = text.slice(start, end), wrap = part => sign + part + sign;
+  const parts = []; // [start, end] of the texts that get marks
+  let at = 0, open = false;
+  chosen.split('\n').forEach((line, i) => {
+    const before = i ? '' : text.slice(lineStart(text, start), start);
+    const [, indent, head = '', mark = '', gap = '', box = ''] = (before + line).match(LINE);
+    const skip = Math.max(0, indent.length + head.length + mark.length + gap.length + box.length - before.length), body = line.slice(skip);
+    if (body.trim()) {
+      const first = at + skip + body.length - body.trimStart().length, last = at + skip + body.trimEnd().length;
+      if (open && !head && !mark) parts.at(-1)[1] = last; else parts.push([first, last]);
+    }
+    open = Boolean(body.trim()) && !head.startsWith('#');
+    at += line.length + 1;
+  });
+  if (!parts.length) return { from: end, to: end, insert: wrap(sample), start: end + sign.length, end: end + sign.length + sample.length };
+  let insert = '', done = 0;
+  for (const [first, last] of parts) { insert += chosen.slice(done, first) + wrap(chosen.slice(first, last)); done = last; }
+  const rest = chosen.slice(done);
+  return { from: start, to: end, insert: insert + rest, start: start + parts[0][0] + sign.length, end: start + insert.length - sign.length };
+}
+
 // ---- Searching
 
 const wordSign = /[\p{L}\p{N}\p{M}_]/u, unspaced = new RegExp(`[${UNSPACED}]`, 'u');
