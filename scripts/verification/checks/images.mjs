@@ -615,6 +615,22 @@ export const checks = [
     },
   },
   {
+    tool: 'ocr-studio', name: 'LK-320 a missing file of the text recognition is named as OCR in every browser, and the next run works when it is back',
+    async run({ open }) {
+      const session = await open({ plainHttp: true }), files = magick('words.png', '-size', '900x200', 'xc:white', '-pointsize', '48', '-annotate', '+40+120', 'Bring bread and butter');
+      // Safari and Firefox do not say which script a worker could not load.
+      for (const missing of ['worker.min.js', 'tesseract-core*', 'eng.traineddata.gz']) {
+        const refused = [], refuse = (route) => { refused.push(route.request().url()); return route.fulfill({ status: 404, body: '' }); };
+        await session.page.route(`**/ocr/${missing}`, refuse);
+        const { error } = await session.runTool('ocr-studio', { mode: 'Image', files }, { timeout: 90000 });
+        assert.ok(refused.length, `${missing} was not asked for`);
+        assert.match(String(error), /^OCR could not be loaded\. Check that the LocalKit server is running/, missing);
+        await session.page.unroute(`**/ocr/${missing}`, refuse);
+      }
+      assert.match(good(await session.runTool('ocr-studio', { mode: 'Image', files }, { timeout: 90000 })).text, /Bring bread and butter/);
+    },
+  },
+  {
     tool: 'batch-convert', name: 'start p4 a part that cannot be loaded is not blamed on the pictures',
     async run({ open }) {
       const session = await open({ plainHttp: true }), both = [photo(), magick('second.png', '-size', '9x9', 'xc:red')];
