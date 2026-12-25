@@ -87,7 +87,7 @@ export const checks = [
   }),
   check('LK-232 LK-658', 'pii-scanner', 'hides whole phone numbers behind amounts, row numbers and postcodes, over plain HTTP', async (run) => {
     const lines = {
-      '$450 020 7946 0958': '$450 [PHONE]', '$450 612 34 56 78': '$450 [PHONE]', 'Paid £1,250 020 7946 0958': 'Paid £1,250 [PHONE]', '$1,350 138 1234 5678': '$1,350 [PHONE]', '$1,350 612 34 56 78': '$1,[PHONE]', '01 06 12 34 56 78': '01 [PHONE]',
+      '$450 020 7946 0958': '$450 [PHONE]', '$450 612 34 56 78': '$450 [PHONE]', 'Paid £1,250 020 7946 0958': 'Paid £1,250 [PHONE]', '$1,350 138 1234 5678': '$1,350 [PHONE]', '$1,350 612 34 56 78': '$1,350 [PHONE]', '01 06 12 34 56 78': '01 [PHONE]',
       '460 020 7268 5939': '[PHONE]', '04313 912 345 612 70869': '[PHONE]', '00184 0171-4610152': '00184 [PHONE]', '37543-07743 256974': '37543-[PHONE]',
     };
     assert.equal((await run({ input: Object.keys(lines).join('\n\n'), redact: true })).text, Object.values(lines).join('\n\n'));

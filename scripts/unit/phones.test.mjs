@@ -119,3 +119,52 @@ test('5,000 rows with amounts, phone words and other scripts are read quickly', 
     assert.ok(time < 4000, `${name}: ${Math.round(time)} ms`);
   }
 });
+
+test('an extension, the 8 dialled in Belarus and the number of a row do not tear a phone number', () => {
+  compare({
+    '138 0013 8000-12': ['[phone]', '138 0013 8000-12'], '手机 138 0013 8000-1234': ['手机 [phone]', '138 0013 8000-1234'], '139 1234 5678-123': ['[phone]', '139 1234 5678-123'], '138 0013 8000-12 139 1234 5678': ['[phone] [phone]', '138 0013 8000-12', '139 1234 5678'], '138 0013 8000 12': ['[phone] 12', '138 0013 8000'],
+    'Call 8 029 491 19 11 now': ['Call [phone] now', '8 029 491 19 11'], '8 (029) 491-19-11': ['[phone]', '8 (029) 491-19-11'], '8 017 200 12 34': ['[phone]', '8 017 200 12 34'], '8 029 4911911': ['[phone]', '8 029 4911911'], '8 0162 12-34-56': ['[phone]', '8 0162 12-34-56'], '8 (0162) 123456': ['[phone]', '8 (0162) 123456'], '8 (057) 234-56-78': ['[phone]', '8 (057) 234-56-78'],
+    '8 727 250 12 34 10:00': ['[phone] 10:00', '8 727 250 12 34'], '8 800 555 35 35 24/7': ['[phone] 24/7', '8 800 555 35 35'],
+    // Row 8 of a list of numbers in Switzerland and Finland, and "8)" in front of one in Ukraine
+    '8 079 123 45 67': ['8 [phone]', '079 123 45 67'], '7 044 668 18 00': ['7 [phone]', '044 668 18 00'], '8 050 1234988': ['8 [phone]', '050 1234988'], '8)  067 123 93 14': ['8)  [phone]', '067 123 93 14'],
+    '08-138 1234 5075': ['08-[phone]', '138 1234 5075'], '01-139 1234 5075 10115 Berlin': ['01-[phone] 10115 Berlin', '139 1234 5075'], '012-187 9920 1998': ['[phone] 1998', '012-187 9920'],
+  });
+});
+
+test('a date in front of a phone number is no phone number', () => {
+  compare({
+    '2024-01-05-0171 1234567': ['2024-01-05-[phone]', '0171 1234567'], '2024-01-05-030 123456 2024': ['2024-01-05-[phone] 2024', '030 123456'], '2024-01-05-138 1234 5678': ['2024-01-05-[phone]', '138 1234 5678'], '2024-01-05-555-123-4567': ['2024-01-05-[phone]', '555-123-4567'],
+  });
+});
+
+test('thousands that are also the code of a country belong to the amount, also at the start of a line', () => {
+  compare({
+    '$2,350 415 555 0132': ['$2,350 [phone]', '415 555 0132'], '$27,966 138 7304 1925': ['$27,966 [phone]', '138 7304 1925'], 'Ada $2,350 415 555 0132': ['Ada $2,350 [phone]', '415 555 0132'], 'x\n$2,350 415 555 0132': ['x\n$2,350 [phone]', '415 555 0132'], '$1,350 612 345 678': ['$1,350 [phone]', '612 345 678'],
+    // The number has as many digits as one in Kenya and Saudi Arabia.
+    'Ada,$450,254 712 769 745': ['Ada,$450,[phone]', '254 712 769 745'], '$450,966 52 916 0762': ['$450,[phone]', '966 52 916 0762'],
+    '$5 030/123456': ['$5 [phone]', '030/123456'], 'costs $5 064/123-4567': ['costs $5 [phone]', '064/123-4567'], '$5 000/123': ['$5 000/123'],
+  });
+});
+
+test('a single digit and one more number beside a phone number, numbers of mixed lengths', () => {
+  compare({
+    'no 5 9 8368 1131 42': ['no 5 [phone] 42', '9 8368 1131'], 'no 5 9 8368 1131 10115 Berlin': ['no 5 [phone] 10115 Berlin', '9 8368 1131'], 'CHF 120 011 15-4606-9859': ['CHF 120 [phone]', '011 15-4606-9859'], '+966 52 916 0762 10115 Berlin': ['[phone] 10115 Berlin', '+966 52 916 0762'],
+    'Tel. 48 32 0 96': ['Tel. [phone]', '48 32 0 96'], '22 12 72 05 1': ['[phone]', '22 12 72 05 1'], '1 23 45 67 89': ['[phone]', '1 23 45 67 89'],
+  });
+  for (const line of ['48 32 0 96', '9 31 886 32', '21 53 0 88', 'items 4 18 652 36', '3 7 11 18 25 39 00813']) compare({ [line]: [line] });
+});
+
+test('an account number in small letters counts in groups of four or with the right check digits', () => {
+  compare({ 'at611904300234573201': ['[account]'], 'at61 1904 3002 3457 3201': ['[account]'], 'at 62 1904 3002 3457 3201': ['[account]'], 'at621904300234573201': ['at621904300234573201'] });
+});
+
+test('a table of plain numbers does not take many times as long as a list of contacts', () => {
+  const text = (line) => { let all = ''; while (all.length < 60000) all += `${line()}\n`; return all; };
+  const contacts = text(() => written('Anna Berg, +49 171 NXXXXXXX, (NXX) NXX-XXXX, Hauptstr. 12, NXXXX Berlin'));
+  const table = text(() => Array.from({ length: 20 }, () => String(random(100))).join(' '));
+  const time = (value) => { const start = processorTime(); redact(value, {}); return processorTime() - start; };
+  // In turns, so that a busy computer slows both down. It was 18 to 20 times as long before, and is 6 to 8 times now.
+  const times = Array.from({ length: 5 }, () => [time(contacts), time(table)]);
+  const [usual, needed] = [0, 1].map((at) => Math.min(...times.map((pair) => pair[at])));
+  assert.ok(needed < usual * 14, `${Math.round(needed)} ms, contacts ${Math.round(usual)} ms`);
+});

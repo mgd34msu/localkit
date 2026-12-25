@@ -1,5 +1,5 @@
 // Finds bank accounts, card numbers and phone numbers in plain text. Used through extract.js.
-// Each finder returns [{ index, text }] in order. They run in one pass, so a log of several MB stays fast. No page access.
+// Each finder returns [{ index, text }] in order. They run in one pass, so a log of several MB stays fast. Tables of plain numbers take up to 3 seconds for 1 MB. No page access.
 import { DASHED, FRACTION, IPV4, ISO_DAY, SLASHED, TIME, clock } from './extract-values.js';
 import { NUMBER_WORDS, PHONE_NAMES } from './phone-words.js';
 
@@ -120,7 +120,7 @@ const digitsOf = value => value.replace(/\D/g, '');
 export function hasCheckDigit(digits) {
   let sum = 0;
   for (let i = 0; i < digits.length; i++) {
-    let digit = Number(digits.at(-1 - i));
+    let digit = digits.charCodeAt(digits.length - 1 - i) - 48;
     if (i % 2) digit = digit * 2 - (digit > 4 ? 9 : 0);
     sum += digit;
   }
@@ -194,7 +194,16 @@ function referenceGroups(before, groups) {
 const GAP = '(?:[ \\u00a0]{4,}|[ .()\\-\\u00a0\\u2009\\u2011\\u202f–]{1,3})';
 const cardRow = new RegExp(`(?<!\\p{N})\\d+(?:${GAP.replace('()', '')}\\d+)*(?!\\p{N})`, 'gu');
 const phoneRow = new RegExp(`(?:(?<![a-z\\p{N}]|\\d\\.)|(?<=(?<![a-z])(?:tel|ph|phone|mobile?|fax|cell|handy))|(?=[+(]))(?:\\+|\\(\\+?)?\\d+\\)?(?:${GAP}\\d+)*(?!\\p{N})`, 'giu');
-const groupsOf = row => Array.from(row.matchAll(/\d+/g), group => ({ start: group.index, end: group.index + group[0].length, digits: group[0] }));
+function groupsOf(row) {
+  const groups = [], isDigit = at => { const code = row.charCodeAt(at); return code > 47 && code < 58; };
+  for (let at = 0; at < row.length; at++) {
+    if (!isDigit(at)) continue;
+    const start = at;
+    while (isDigit(at)) at++;
+    groups.push({ start, end: at, digits: row.slice(start, at) });
+  }
+  return groups;
+}
 
 // How card companies group the digits.
 const CARD_SHAPE = /^(?:1[3-9]|4-4-4-4(?:-3)?|4-6-[45]|6-13)$/;
@@ -213,100 +222,100 @@ const CLEAR_LOCAL = /^\(?[2-9]\d\d(?:\) ?|[ \u00a0.-])[2-9]\d\d[.-]\d{4}$/;
 const PAIRS_BEHIND = /^(?:[78]\D{1,2})?(?:\d\d\D{1,2}\d{3}|\d{3}\D{1,2}(?:\d\d|\d{3}))\D\d\d\D\d\d$/;
 const isClear = text => digitsOf(text).length > 8 && (/^\(?(?:\+|0\d{1,4}\D)/.test(text) || CLEAR_PHONE.test(text) || PAIRS_BEHIND.test(text));
 function phonesAcross(phones, masked, start, end, { mixed, regular, isPhone }) {
-  let low = 0, high = phones.length, at = start, cuts = false, clear = false;
+  let at = start, cuts = false, clear = false;
   const isCut = ({ index, text }) => /\d/.test(text.slice(0, Math.max(0, start - index)) + text.slice(end - index));
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (phones[middle].index + phones[middle].text.length <= start) low = middle + 1; else high = middle;
-  }
   // Groups of different length, as in 88 0532 617 02 21, are far more often parts of phone numbers than a card.
-  for (let i = low; !regular && phones[i]?.index < end; i++) if (isCut(phones[i]) && isClear(phones[i].text) && isPhone(phones[i])) return 'cut';
-  const layouts = [], near = [];
-  for (; low < phones.length && phones[low].index < end; low++) {
-    const { index, text } = phones[low];
+  if (!regular && phones.some(phone => isCut(phone) && isClear(phone.text) && isPhone(phone))) return 'cut';
+  const layouts = [];
+  for (const phone of phones) {
+    const { index, text } = phone;
     const stop = index + text.length, afterStart = index < start && /\d/.test(text.slice(0, start - index));
-    near.push(phones[low]);
-    if (digitsOf(text).length > 8 && isPhone(phones[low])) {
+    if (digitsOf(text).length > 8 && isPhone(phone)) {
       // 090-5873-7819 12345: a phone number with hyphens, a space, and a postcode.
       if (mixed && text.includes('-') && (stop < end && /\s/.test(masked[stop]) || index > start && /\s/.test(masked[index - 1]))) return 'cut';
       // 020 7945 7034 12345: all but the first digits of a phone number, and a postcode.
       if (afterStart && /^(?:[0+(]|[78]\D)/.test(text) && /^\s\d{4,5}$/.test(masked.slice(stop, end))) return 'cut';
     }
     if (index > at + 3) return ''; // More than a gap: digits that belong to no phone number.
-    if (isCut(phones[low])) {
+    if (isCut(phone)) {
       cuts = true;
       clear ||= CLEAR_PHONE.test(text);
     }
     layouts.push(text.replace(/\d/g, '0'));
     at = index + text.length;
   }
-  const inside = near.filter(phone => phone.index >= start && phone.index + phone.text.length <= end);
-  if (cuts && at >= end && (clear || layouts.length > 1 && new Set(layouts).size === 1) && (near.every(isPhone) || inside.some(isPhone))) return 'cut';
+  const inside = phones.filter(phone => phone.index >= start && phone.index + phone.text.length <= end);
+  if (cuts && at >= end && (clear || layouts.length > 1 && new Set(layouts).size === 1) && (phones.every(isPhone) || inside.some(isPhone))) return 'cut';
   return inside.some(phone => CLEAR_PHONE.test(phone.text) && isPhone(phone)) ? 'whole' : '';
 }
 // 0170 4111 1111 1111 1111 and 4111 1111 1111 1111 0170 123456: four groups that take the area code of a phone number along are
 // less sure than others that share digits with them.
 const besidePhone = (row, groups, from, to) => /^0[1-9]\d?$/.test(groups[from - 1]?.digits) || /^0[1-9]\d\d$/.test(groups[to].digits) && /^(?:\d{3}|\d{5,})$/.test(groups[to + 1]?.digits) || /\+\d[\d ()-]{0,8}$/.test(row.slice(0, groups[from].start));
-function cardsIn(masked, isPhone) {
+function cardsIn(masked, isPhone, known) {
   const found = [];
-  let phones;
-  for (const { 0: row, index } of masked.matchAll(cardRow)) {
-    if (row.length < 13) continue;
-    const groups = groupsOf(row), afterLetter = /[a-z]/i.test(masked[index - 1] ?? '');
-    const possible = [];
-    for (let from = 0; from < groups.length; from++) {
-      let digits = '', narrow = true, even = true;
-      const gaps = new Set();
-      for (let to = from; to < groups.length; to++) {
-        digits += groups[to].digits;
-        if (to > from) {
-          const gap = row.slice(groups[to - 1].end, groups[to].start);
-          gaps.add(gap);
-          narrow &&= /^[ \u00a0-]$/.test(gap);
-          // 52.5200081 is a decimal number, 40963306.28929653 is not.
-          even &&= gaps.size === 1 && (gap !== '.' || groups[to - 1].digits.length > 5 && groups[to].digits.length > 5);
-        }
-        if (digits.length > 19) break;
-        // 978 begins the number of a book. Turkish cards have 9792 and 16 digits.
-        if (digits.length < 13 || /^97[89]/.test(digits) && !/^9792\d{12}$/.test(digits)) continue;
-        const starts = cardStart.test(digits), valid = starts && hasCheckDigit(digits);
-        const shape = groups.slice(from, to + 1).map(group => group.digits.length).join('-');
-        // "Visa4111 1111 1111 1111" is a card, SKU4111111111111111 is not.
-        if (!from && afterLetter && !(valid && to)) continue;
-        // Four groups of four are a card even with a mistyped digit, but not four years, and 1024 2048 4096 8192 are sizes.
-        const mistyped = !valid && shape === '4-4-4-4' && gaps.size === 1 && !isDoubling(digits.match(/.{4}/g).map(Number)) && !isNamedList(inFront(masked, index), digits.match(/.{4}/g)) && !/^(?:(?:19|20)\d\d){4}$/.test(digits) && !tradeNumber.test(inFront(masked, index + groups[from].start));
-        // (312) 555-4123 4111 1111 1111 1111: the first four digits behind the hyphen belong to the number in front of them.
-        const torn = from && gaps.size === 1 && !gaps.has('-') && row[groups[from].start - 1] === '-';
-        // 17 or 18 digits with the right check digit are surer than the first 16 of them with a wrong one. If both are right, the
-        // last ones belong to the card unless they are the month in "12/27".
-        const longer = valid && gaps.size === 1 && /^4-4-4-4-[12]$/.test(shape);
-        const stop = index + groups[to].end;
-        const rank = longer ? !gaps.has('-') && isMonth(groups[to].digits, masked.slice(stop, stop + 9)) ? 0.5 : 0 : valid && (CARD_SHAPE.test(shape) || gaps.size === 1 && SHORT_SHAPE.test(shape) && cardIssuer.test(digits)) ? torn || gaps.size > 1 ? 2 : besidePhone(row, groups, from, to) ? 0.7 : 0 : mistyped ? starts && !torn ? 1 : 2 : valid && (narrow || even) && !(from && isDialled(groups[from - 1].digits)) ? 3 : -1;
-        // +44 20 7170 8717 555, 8 16 24 32 40 48 56 64, 4155550132 0 0 0 0
-        const regular = /^(\d+)(?:-\1)*$/.test(shape);
-        if (rank === 3 && (!from && masked[index - 1] === '+' || !regular && (to - from > 4 && narrow || /-1-1-1(?!\d)/.test(shape)))) continue;
-        // 7318 739771 2024 has the layout of a card, but no card begins with 7.
-        const across = (rank === 3 || /-6-/.test(shape) && !cardIssuer.test(digits)) && phonesAcross(phones ??= findPhones(masked), masked, index + groups[from].start, index + groups[to].end, { mixed: gaps.size > 1, regular, isPhone });
-        if (rank >= 0 && across !== 'cut') possible.push({ from, to, rank: across && (from || to < groups.length - 1) ? 4 : rank });
-      }
-    }
-    // The most certain ones first. When two valid numbers share digits, both are covered.
-    const owner = [];
-    for (const card of possible.sort((a, b) => a.rank - b.rank || a.from - b.from || b.to - a.to)) {
-      const other = owner.slice(card.from, card.to + 1).find(Boolean);
-      if (other && (card.rank || other.rank)) continue;
-      const target = other ?? card;
-      target.from = Math.min(target.from, card.from);
-      target.to = Math.max(target.to, card.to);
-      for (let i = target.from; i <= target.to; i++) owner[i] = target;
-    }
-    for (const { from, to } of new Set(owner.filter(Boolean))) found.push({ index: index + groups[from].start, text: row.slice(groups[from].start, groups[to].end) });
-  }
+  let near;
+  const phonesNear = (from, to) => (near ??= phonesAround(masked, known?.())).between(from, to);
+  for (const { 0: row, index } of masked.matchAll(cardRow)) if (row.length > 12) cardsInRow(masked, row, index, found, phonesNear, isPhone);
   return found;
+}
+// A function for each row, as at phonesIn()
+function cardsInRow(masked, row, index, found, phonesNear, isPhone) {
+  const groups = groupsOf(row), afterLetter = /[a-z]/i.test(masked[index - 1] ?? '');
+  const possible = [];
+  for (let from = 0; from < groups.length; from++) {
+    // In a long table most numbers are left out here: a number that begins like no card is one only in four groups of four.
+    if (!cardStart.test(groups[from].digits.length > 1 ? groups[from].digits : groups[from].digits + groups[from + 1]?.digits) && groups[from].digits.length !== 4) continue;
+    let digits = '', narrow = true, even = true;
+    const gaps = new Set();
+    for (let to = from; to < groups.length; to++) {
+      digits += groups[to].digits;
+      if (to > from) {
+        const gap = row.slice(groups[to - 1].end, groups[to].start);
+        gaps.add(gap);
+        narrow &&= /^[ \u00a0-]$/.test(gap);
+        // 52.5200081 is a decimal number, 40963306.28929653 is not.
+        even &&= gaps.size === 1 && (gap !== '.' || groups[to - 1].digits.length > 5 && groups[to].digits.length > 5);
+      }
+      if (digits.length > 19) break;
+      // 978 begins the number of a book. Turkish cards have 9792 and 16 digits.
+      if (digits.length < 13 || /^97[89]/.test(digits) && !/^9792\d{12}$/.test(digits)) continue;
+      const starts = cardStart.test(digits), valid = starts && hasCheckDigit(digits);
+      if (!valid && (to - from !== 3 || digits.length !== 16)) continue;
+      const shape = groups.slice(from, to + 1).map(group => group.digits.length).join('-');
+      // "Visa4111 1111 1111 1111" is a card, SKU4111111111111111 is not.
+      if (!from && afterLetter && !(valid && to)) continue;
+      // Four groups of four are a card even with a mistyped digit, but not four years, and 1024 2048 4096 8192 are sizes.
+      const mistyped = !valid && shape === '4-4-4-4' && gaps.size === 1 && !isDoubling(digits.match(/.{4}/g).map(Number)) && !isNamedList(inFront(masked, index), digits.match(/.{4}/g)) && !/^(?:(?:19|20)\d\d){4}$/.test(digits) && !tradeNumber.test(inFront(masked, index + groups[from].start));
+      // (312) 555-4123 4111 1111 1111 1111: the first four digits behind the hyphen belong to the number in front of them.
+      const torn = from && gaps.size === 1 && !gaps.has('-') && row[groups[from].start - 1] === '-';
+      // 17 or 18 digits with the right check digit are surer than the first 16 of them with a wrong one. If both are right, the
+      // last ones belong to the card unless they are the month in "12/27".
+      const longer = valid && gaps.size === 1 && /^4-4-4-4-[12]$/.test(shape);
+      const stop = index + groups[to].end;
+      const rank = longer ? !gaps.has('-') && isMonth(groups[to].digits, masked.slice(stop, stop + 9)) ? 0.5 : 0 : valid && (CARD_SHAPE.test(shape) || gaps.size === 1 && SHORT_SHAPE.test(shape) && cardIssuer.test(digits)) ? torn || gaps.size > 1 ? 2 : besidePhone(row, groups, from, to) ? 0.7 : 0 : mistyped ? starts && !torn ? 1 : 2 : valid && (narrow || even) && !(from && isDialled(groups[from - 1].digits)) ? 3 : -1;
+      // +44 20 7170 8717 555, 8 16 24 32 40 48 56 64, 4155550132 0 0 0 0
+      const regular = /^(\d+)(?:-\1)*$/.test(shape);
+      if (rank === 3 && (!from && masked[index - 1] === '+' || !regular && (to - from > 4 && narrow || /-1-1-1(?!\d)/.test(shape)))) continue;
+      // 7318 739771 2024 has the layout of a card, but no card begins with 7.
+      const across = (rank === 3 || /-6-/.test(shape) && !cardIssuer.test(digits)) && phonesAcross(phonesNear(index + groups[from].start, index + groups[to].end), masked, index + groups[from].start, index + groups[to].end, { mixed: gaps.size > 1, regular, isPhone });
+      if (rank >= 0 && across !== 'cut') possible.push({ from, to, rank: across && (from || to < groups.length - 1) ? 4 : rank });
+    }
+  }
+  // The most certain ones first. When two valid numbers share digits, both are covered.
+  const owner = [];
+  for (const card of possible.sort((a, b) => a.rank - b.rank || a.from - b.from || b.to - a.to)) {
+    const other = owner.slice(card.from, card.to + 1).find(Boolean);
+    if (other && (card.rank || other.rank)) continue;
+    const target = other ?? card;
+    target.from = Math.min(target.from, card.from);
+    target.to = Math.max(target.to, card.to);
+    for (let i = target.from; i <= target.to; i++) owner[i] = target;
+  }
+  for (const { from, to } of new Set(owner.filter(Boolean))) found.push({ index: index + groups[from].start, text: row.slice(groups[from].start, groups[to].end) });
 }
 // Numbers that may be cards, for callers that look at the words around them themselves. isPhone may be stricter than findPhones:
 // { index, text } => whether a card has to leave this phone number whole.
-export const findCardCandidates = (text, isPhone = () => true) => cardsIn(blank(text), isPhone);
+export const findCardCandidates = (text, isPhone = () => true, known) => cardsIn(blank(text), isPhone, known);
 
 // Groups of digits as they stand on a card, the first digits of the card companies, and of others that 1.1.0 took for a card
 export const cardGroups = /^(?:\d{13,19}|\d{4}(?:\D{1,3}\d{4}){3}(?:\D{1,3}\d{1,3})?|\d{4}\D{1,3}\d{6}\D{1,3}\d{4,5}|\d{4}(?:[ \u00a0\u202f-]\d{4}){2}[ \u00a0\u202f-]?\d{1,5}|\d{4}(?:[ \u00a0\u202f-]\d{3}){3}|\d{6}[ \u00a0\u202f-]\d{13})$/;
@@ -366,18 +375,20 @@ export function addMatches(text, found, more) {
   }
   return result;
 }
-export const findCards = asWritten(text => {
-  const rows = withoutDumps(text), plain = rows.replace(writtenOut, zeros), found = addMatches(text, findCardCandidates(text), findCardsAsBefore(rows));
+function cardsOf(text, known) {
+  const rows = withoutDumps(text), plain = rows.replace(writtenOut, zeros), found = addMatches(text, findCardCandidates(text, undefined, known), findCardsAsBefore(rows));
   return plain === rows ? found : addMatches(text, found, findCardsAsBefore(plain));
-});
+}
+export const findCards = asWritten(text => cardsOf(text));
 
 // How sure it is that some groups of digits are one phone number, or 0 if they are none. The surest kinds may be read
 // out of a longer row, so that a postcode or a year next to them does not hide them.
 const NORTH_AMERICA = /^(?:1-)?3-[23]-4$/;
-const isYear = group => /^(?:19|20)\d\d$/.test(group);
-// Russian numbers with the 8 or 7 in front, Chinese mobile numbers and German ones that look like them behind 49, and Turkish
+const isYear = group => group?.length === 4 && /^(?:19|20)\d\d$/.test(group);
+// Russian numbers with the 8 or 7 in front, those of Belarus and Ukraine with 8 0 (only codes that few other
+// countries have, because there the 8 may be the number of a row), Chinese mobile numbers and German ones that look like them behind 49, and Turkish
 // numbers with a separate 0.
-const RUSSIA = /^[78](?:-?[3489]\d\d)-(?:\d{3}-(?:\d\d-\d\d|\d{4})|\d{7})$/, CHINA = /^(?:86-|49-(?=1[5-7]))?1[3-9]\d-\d{4}-\d{4}$/, TURKEY = /^0-[2-9]\d\d-\d{3}-(?:\d\d-\d\d|\d{4})$/;
+const RUSSIA = /^(?:[78]-?[3489]\d\d|8-0(?:17|2[59]|33|39|44|6[3678]|73|9[2-9]))-(?:\d{3}-(?:\d\d-\d\d|\d{4})|\d{7})$|^8-0(?:1[56]|2[1-3])\d-(?:\d\d-\d\d-\d\d|\d{3}-\d{3}|\d{6})$/, CHINA = /^(?:86-|49-(?=1[5-7]))?1[3-9]\d-\d{4}-\d{4}$/, TURKEY = /^0-[2-9]\d\d-\d{3}-(?:\d\d-\d\d|\d{4})$/;
 // Layouts that lists of other numbers rarely have.
 const PHONE_SHAPE = /^(?:3-4|3-3-[34]|3-2-2-2|2-3-2-2|3-2-3|5-5|2-5-4|2-4-4|4-3-3|3-7)$/;
 // Layouts of numbers without "+", zero or brackets in front, and with the code of a country instead. They are needed only where a
@@ -399,14 +410,36 @@ function isLabelled(digits, before) {
   return phoneLabel.test(before) || known && phoneWord.test(before);
 }
 const shapeOf = groups => groups.map(group => group.length).join('-');
-const hasPhoneLayout = groups => LAYOUT.test(shapeOf(groups)) || COUNTRY.test(groups[0]) && LAYOUT.test(shapeOf(groups.slice(1)));
+// What the lengths of groups alone say. A table has very many numbers but few shapes, so each shape is looked at once: from the shape of
+// some groups, withGroup() leads to the one with one more group behind them. No layout has more than eight groups or nine digits in one.
+// possible: without a zero, a sign or a word in front, such groups can be a phone number.
+function newShape(shape, count) {
+  const behind = shape.replace(/^\d+-?/, ''), america = NORTH_AMERICA.test(shape), layout = LAYOUT.test(shape), layoutBehind = LAYOUT.test(behind);
+  const triple = /^(?:\d-){0,2}\d-4-4$|^1-3-3-/.test(shape), russia = /^(?:1-3|4)-(?:3-(?:2-2|4)|7)$|^1-4-(?:2-2-2|3-3|6)$/.test(shape);
+  return { shape, count, singles: shape.match(/\b1\b/g)?.length ?? 0, america, layout, layoutBehind, triple, russia, extended: /^3-4-4-[1-4]$/.test(shape), usual: PHONE_SHAPE.test(shape), possible: count === 1 || america || layout || layoutBehind || triple || russia, next: [] };
+}
+// Up to 18 digits in more than nine groups have several groups of one digit.
+const noGroups = newShape('', 0), otherShape = { ...newShape('other', 0), singles: 2 };
+const withGroup = (kind, size) => kind === otherShape || size > 19 || kind.count > 8 ? otherShape : kind.next[size] ??= newShape(kind.count ? `${kind.shape}-${size}` : String(size), kind.count + 1);
+function shapeKind(groups) {
+  let kind = noGroups;
+  for (const group of groups) kind = withGroup(kind, group.length);
+  return kind;
+}
+function hasPhoneLayout(groups) {
+  const kind = shapeKind(groups);
+  return kind.layout || kind.layoutBehind && COUNTRY.test(groups[0]);
+}
+// Four numbers and more with a few digits, which no phone number has in such lengths, also not one with something in front or behind it:
+// 48 32 0 96, 5 14 2 380
+const isMixed = groups => groups.length > 3 && groups.join('').length < 10 && ![groups.slice(1), groups.slice(0, -1)].some(part => part.join('').length > 6 && LAYOUT.test(shapeOf(part)));
 // Whether numbers with only spaces between them are ordinary ones. list says that they belong to a list. In a longer row, two groups
 // of five digits are a phone number only where they begin like one in India: 98765 43210, but not 11248 17551.
 function isNumberRow(value, groups, { whole, before, list }) {
-  return (list || !whole && (!hasPhoneLayout(groups) || /^[0-5]\d{4}$/.test(groups[0]))) && /^[\d \u00a0]+$/.test(value) && !phoneWord.test(before());
+  return (list || (!whole || isMixed(groups)) && (!hasPhoneLayout(groups) || /^[0-5]\d{4}$/.test(groups[0]))) && /^[\d \u00a0]+$/.test(value) && !phoneWord.test(before());
 }
 // The longest international number has 15 digits. The prefix dialled in front of it does not count.
-const isDialled = group => /^(?:00|0011|011(?:[1-9]\d{1,2})?)$/.test(group);
+const isDialled = group => group?.[0] === '0' && /^(?:00|0011|011(?:[1-9]\d{1,2})?)$/.test(group);
 // How many digits follow the code of a country, at least and at most. In other countries a number has 9 to 15 digits with the code.
 const NATIONAL = {
   1: [10, 10], 7: [10, 10], 20: [9, 10], 27: [9, 9], 30: [10, 10], 31: [9, 9], 32: [8, 9], 33: [9, 9], 34: [9, 9], 36: [8, 9], 39: [8, 11], 40: [9, 9], 41: [9, 9], 43: [7, 13], 44: [9, 10], 45: [8, 8], 46: [7, 9], 47: [8, 8], 48: [9, 9], 49: [7, 11],
@@ -427,24 +460,27 @@ function mayBeWhole(front, rest) {
   const land = readCountry(front + rest), zero = /^0[1-9]\d/.test(rest) && rest.length > 8;
   return front.length >= (land ? land.code.length + land.least + !land.known : 10) - zero;
 }
-const longest = (group, next) => isDialled(group) || /^0(?:0|11)\d{11}/.test(group) ? 18 : /^00[1-9]\d{0,2}$/.test(group) && next?.[0] === '0' ? 16 : 15;
-function phoneScore(value, groups, place) {
+const longest = (group, next) => group[0] !== '0' ? 15 : isDialled(group) || /^0(?:0|11)\d{11}/.test(group) ? 18 : /^00[1-9]\d{0,2}$/.test(group) && next?.[0] === '0' ? 16 : 15;
+function phoneScore(value, groups, kind, place) {
   const digits = groups.join(''), count = digits.length;
   if (count < 7 || count > longest(groups[0], groups[1])) return 0;
-  const { whole, long, abroad, first } = place, layout = groups.join('-'), shape = shapeOf(groups);
+  const { whole, long, abroad, first } = place;
   const area = groups[0] === '1' ? groups[1] : groups[0];
   // 792 55 1234 6829 does not begin with a number of its own.
-  if (NORTH_AMERICA.test(shape) && (whole && !/ {2}/.test(value) || area?.length === 3 && area >= '2' && groups[groups.indexOf(area) + 1][0] !== '0' && (shape.endsWith('3-3-4') || /[^\d ]/.test(value)))) return value[0] === '+' ? 110 : 90;
+  if (kind.america && (whole && !/ {2}/.test(value) || area?.length === 3 && area >= '2' && groups[groups.indexOf(area) + 1][0] !== '0' && (kind.shape.endsWith('3-3-4') || /[^\d ]/.test(value)))) return value[0] === '+' ? 110 : 90;
   // Surer than two numbers next to each other: 138 9750 5402 12345 is a phone number and a postcode, +44 20 7807 2257 0 532 410 14 81 are two.
   // In +49 151 6468 3312 and 693 193 8960 2024 the same digits are the rest of a number.
-  if (!abroad && (first || !isYear(groups.at(-1))) && (CHINA.test(layout) || TURKEY.test(layout)) && !/ [-–] /.test(value)) return 150;
+  // An extension belongs to it: 138 0013 8000-12
+  if (!abroad && kind.extended && /^1[3-9]\d([ \u00a0])\d{4}\1\d{4}-\d+$/.test(value)) return 150;
+  if (!abroad && (first || !isYear(groups.at(-1))) && kind.triple && (CHINA.test(groups.join('-')) || TURKEY.test(groups.join('-'))) && !/ [-–] /.test(value)) return 150;
   if (/^\(?\+/.test(value)) return 100;
+  const zero = digits[0] === '0';
   // A little surer than other numbers with a zero in front, so that several in a row are split behind five pairs.
-  if (/^0\d$/.test(groups[0]) && shape === '2-2-2-2-2') return 93;
+  if (zero && kind.shape === '2-2-2-2-2') return 93;
   if (count === 13 && /^97[89]/.test(digits)) return 0;
-  if (RUSSIA.test(layout)) return 110;
+  if (kind.russia && value[1] !== ')' && (RUSSIA.test(groups.join('-')) || /^8[ \u00a0-]?\(0\d{2,3}\)/.test(value))) return 110;
   // The first half of 020 7305 8813 12345.
-  if (!whole && /^0[1-9]/.test(digits) && count < 8) return 0;
+  if (zero && !whole && digits[1] !== '0' && count < 8) return 0;
   if (isDialled(groups[0]) && count > 13) return 200;
   if (groups.length === 1) {
     // A plain row of digits: long enough for a phone, and not a time stamp. Behind a word such as "phone" it may be shorter, and with the
@@ -452,21 +488,21 @@ function phoneScore(value, groups, place) {
     return count >= 9 && (count < 13 || /^0(?:0|11)/.test(digits)) && !(count === 10 && digits[0] === '1') || isLabelled(digits, place.before()) ? 60 : 0;
   }
   // Rows of single digits, and rows of years.
-  if (groups.filter(group => group.length === 1).length > 1 || (groups.length > 2 || !whole) && groups.every(isYear)) return 0;
+  if (kind.singles > 1 || (groups.length > 2 || !whole) && groups.every(isYear)) return 0;
   // 0171.1234567 and 312.5551234 are phone numbers, 0.0123456 and other rows with one full stop in each number are decimals.
   const areaCode = groups.length === 2 && (/^0\d/.test(groups[0]) || /^[2-9]\d\d\.[2-9]\d{6}$/.test(value));
   if (!areaCode && value.includes('.') && /^\d+\.\d+(?:[ \u00a0-]+\d+\.\d+)*$/.test(value)) return 0;
-  if ((/^0[1-9]/.test(digits) && count > 7 || /^00[1-9]/.test(digits) && !/^00[2-689]$/.test(groups[0]) && count > 9) && groups[0].length > 1) {
+  if (zero && (/^0[1-9]/.test(digits) && count > 7 || /^00[1-9]/.test(digits) && !/^00[2-689]$/.test(groups[0]) && count > 9) && groups[0].length > 1) {
     // No national number has more than twelve digits. What follows then is a postcode or a year.
     // In 01385 002012 2024 the second group is no 00 with the code of a country.
     if (digits[1] === '0') return /^00\d{4}/.test(groups[0]) && count < 12 ? 80 : 100;
     return count > 12 && groups.at(-1).length > 3 ? 80 : 90;
   }
   // Surer than the same with a year or an age behind it: 958-876-566 2024
-  if (/^[2-9]\d\d([.-])\d{3}\1\d{3}$/.test(value)) return 56;
+  if (kind.shape === '3-3-3' && /^[2-9]\d\d([.-])\d{3}\1\d{3}$/.test(value)) return 56;
   // 612 34567 and 21 234567, but not 325  19113 in two columns.
-  if (groups.length === 2 && count < 9 && !/^[34]-4$/.test(shape) && !(count > 7 && LAYOUT.test(shape) && !/\s{2}/.test(value))) return 0;
-  if (!whole && !PHONE_SHAPE.test(shape) && (!long || value.includes('.') && /(?<![\d.])\d+\.\d+(?![\d.])/.test(value))) return 0;
+  if (groups.length === 2 && count < 9 && !/^[34]-4$/.test(kind.shape) && !(count > 7 && kind.layout && !/\s{2}/.test(value))) return 0;
+  if (!whole && !kind.usual && (!long || value.includes('.') && /(?<![\d.])\d+\.\d+(?![\d.])/.test(value))) return 0;
   if (isNumberRow(value, groups, place)) return 0;
   return 50 - Math.max(0, count - 11) / 2;
 }
@@ -502,7 +538,7 @@ function openBehind(groups, most) {
 }
 // How many groups at the start and at the end of a row are numbers of their own, because a phone number stands beside them that they
 // are no part of: the end of an amount, as in "$1,050 415 555 0132", "EUR 37,02 07 33 80 70 55" and "EUR 404 812 4410 1400", or a
-// single digit next to a number that has one too, as in "Room 5 9 1234 5678 2024". "Numbers: 3 7 12 23 34 45" are those of a lottery.
+// single digit next to a number that has one too, as in "Room 5 9 1234 5678 2024" and "no 5 9 8368 1131 42". "Numbers: 3 7 12 23 34 45" are those of a lottery.
 function groupsApart(before, groups, gaps) {
   // No layout has more than eight groups.
   if (groups.length > 12) return [0, 0];
@@ -528,8 +564,8 @@ function groupsApart(before, groups, gaps) {
   // 978 3 16 148410 0 is the number of a book.
   if (singles(groups) < 2 || isLottery || /^97[89]\d{10}$/.test(groups.join(''))) return [0, 0];
   return [[1, 0], [0, 1], [1, 1]].find(([front, back]) => {
-    const inner = groups.slice(front, groups.length - back);
-    return (!front || /^[1-9]$/.test(groups[0])) && (!back || groups.at(-1).length === 1 || isYear(groups.at(-1))) && inner.at(-1).length > 1 && singles(inner) < 2 && isPhoneAlone(inner);
+    const inner = groups.slice(front, groups.length - back), last = groups.at(-1);
+    return (!front || /^[1-9]$/.test(groups[0])) && (!back || last.length === 1 || isYear(last) || front && /^(?:\d\d|\d{5})$/.test(last) && gaps[1] === ' ' && gaps.at(-1) === ' ' && inner.some(group => group.length > 2)) && inner.at(-1).length > 1 && singles(inner) < 2 && isPhoneAlone(inner);
   }) ?? [0, 0];
 }
 // Whether a phone number of nine digits or more begins at the first of these groups.
@@ -553,11 +589,43 @@ function phonesIn(masked) {
   for (const { 0: row, index } of masked.matchAll(phoneRow)) if (row.length > 6) splitRow(masked, row, index, found);
   return found;
 }
+// Which of some matches in order is the first that ends behind a place
+function firstBehind(matches, place) {
+  let low = 0, high = matches.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (matches[middle].index + matches[middle].text.length <= place) low = middle + 1; else high = middle;
+  }
+  return low;
+}
+// The phone numbers that have digits between two places, for those who need only a few of them: in a table of plain numbers, some rows hold
+// digits that may be a card. known is the same for a text that differs only in what no phone number contains.
+function phonesAround(text, known) {
+  const masked = withoutOthers(text);
+  if (known?.masked === masked) return known;
+  const rows = Array.from(masked.matchAll(phoneRow), ({ 0: row, index }) => ({ index, text: row, phones: row.length > 6 ? null : [] }));
+  const endOf = ({ index, text }) => index + text.length;
+  function between(from, to) {
+    const found = [];
+    for (let i = firstBehind(rows, from); rows[i]?.index < to; i++) {
+      const row = rows[i];
+      if (!row.phones) {
+        splitRow(masked, row.text, row.index, row.phones = []);
+        row.phones = row.phones.map(phone => ({ index: phone.index, text: text.slice(phone.index, endOf(phone)) }));
+      }
+      for (let at = firstBehind(row.phones, from); row.phones[at]?.index < to; at++) found.push(row.phones[at]);
+    }
+    return found;
+  }
+  return { masked, between };
+}
 // Splits a row of digits into phone numbers and other numbers so that the sum of the scores is highest.
 function splitRow(masked, row, index, found) {
   const groups = groupsOf(row), count = groups.length, numbers = groups.map(({ digits }) => digits);
   const total = groups.reduce((sum, group) => sum + group.digits.length, 0);
   if (total < 7 || /^[1-9]\d*(?: +(?:0|[1-9]\d*))+$/.test(row) && (isNamedList(inFront(masked, index), numbers) || isCounted(masked, index, row, groups))) return;
+  // Most rows of a table hold only digits and spaces, and no number begins with a zero. Much of what follows is not needed there.
+  const spaced = /^[\d \u00a0]+$/.test(row), hasZeros = numbers.some(digits => digits[0] === '0'), never = () => false;
   const gaps = groups.map((group, i) => i ? row.slice(groups[i - 1].end, group.start) : ''), long = total > 15;
   const front = /^\d/.test(row) ? referenceGroups(inFront(masked, index), groups) : 0;
   const [apart, behind] = /^\d/.test(row) && !front ? groupsApart(inFront(masked, index), numbers, gaps) : [0, 0], reserved = front || apart;
@@ -580,15 +648,15 @@ function splitRow(masked, row, index, found) {
     return !sizes.some(sum => sum >= length + least && sum <= length + high + zero);
   };
   // Such groups are never the start of a phone number.
-  const isApart = i => isLead(i) || isPostcode(i) && (total - passed[i] > 15 || (/^0[1-9]/.test(numbers[i + 1]) || / [-–] /.test(gaps[i + 1])) && readCountry(numbers[i].slice(2) + 1)?.code.length !== 3);
+  const isApart = !hasZeros ? never : i => isLead(i) || isPostcode(i) && (total - passed[i] > 15 || (/^0[1-9]/.test(numbers[i + 1]) || / [-–] /.test(gaps[i + 1])) && readCountry(numbers[i].slice(2) + 1)?.code.length !== 3);
   // A short number and a hyphen between spaces in front of a whole phone number: 1042 - 312 867-5309, but not 1 - 312 867-5309
   const isHead = / [-–] /.test(gaps[1]) && gaps[1] !== gaps[2] && (/^[1-9]\d{0,4}$/.test(numbers[0]) || /^0[1-9]\d{3}$/.test(numbers[0]) && /^3-3-4/.test(shapeOf(numbers.slice(1)))) && /^\d/.test(row) && numbers[0] !== '1' && !/^3-3-4/.test(shapeOf(numbers)) && startsWhole(numbers.slice(1));
-  const isBreak = i => / [-–] /.test(gaps[i]) && (i > 1 ? gaps[i - 1] !== gaps[i] : isHead);
+  const isBreak = spaced ? never : i => / [-–] /.test(gaps[i]) && (i > 1 ? gaps[i - 1] !== gaps[i] : isHead);
   // The group with the code of a country in front of each group, and how many digits have passed since the row began. A hyphen between
   // spaces behind nine digits or more ends a number: 011 1234-4196 - 912 366 177
   const codes = [], passed = [0], isClosed = i => isBreak(i) && passed[i] - passed[codes[i - 1]] > 8;
   for (const [i, digits] of numbers.entries()) {
-    codes.push(/^(?:00[1-9]\d{0,2}|00|011)$/.test(digits) && !isPostcode(i) || !i && /^\(?\+/.test(row) ? i : isClosed(i) ? undefined : codes[i - 1]);
+    codes.push(digits[0] === '0' && /^(?:00[1-9]\d{0,2}|00|011)$/.test(digits) && !isPostcode(i) || !i && /^\(?\+/.test(row) ? i : isClosed(i) ? undefined : codes[i - 1]);
     passed.push(passed[i] + digits.length);
   }
   // Whether the digits in front of a group may be a complete number with the code of a country, so that the next one may begin.
@@ -605,67 +673,77 @@ function splitRow(masked, row, index, found) {
     return end > 0 && end < count && /^\s+$/.test(gaps[end]) ? size : 0;
   };
   // Two numbers written alike with a hyphen between them: 06 12 34 56 78-06 98 76 54 32
-  const isTwin = i => i > 1 && i * 2 === count && passed[i] > 6 && /^[-–]$/.test(gaps[i]) && !gaps.slice(1, i).some((gap, at) => gap === gaps[i] || gap !== gaps[i + at + 1]) && shapeOf(numbers.slice(0, i)) === shapeOf(numbers.slice(i));
+  const isTwin = spaced ? never : i => i > 1 && i * 2 === count && passed[i] > 6 && /^[-–]$/.test(gaps[i]) && !gaps.slice(1, i).some((gap, at) => gap === gaps[i] || gap !== gaps[i + at + 1]) && shapeOf(numbers.slice(0, i)) === shapeOf(numbers.slice(i));
   // A row of more than 15 digits holds several numbers. A hyphen may stand between them behind a number written with spaces, a date
   // or an American social security number: 1300 309 682-382-70-6771, 2024-01-05-0171 1234567
-  const dated = /^(?:(?:19|20)\d\d-\d\d-\d\d|\d{3}-\d\d-\d{4})-/.test(row);
+  const isDate = /^(?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])-/.test(row), dated = /^(?:(?:19|20)\d\d-\d\d-\d\d|\d{3}-\d\d-\d{4})-/.test(row);
   // So may one in front of an area code, as in 37543-07743 256974, but not the one in 1-604-828-0131 10115, (593) 630-0413 10115, 11 91234-0393 16752 or 11 9 1234-0511 10115.
   const isAreaCode = i => /^0[1-9]\d{1,3}$/.test(numbers[i]) && i < count - 1 && count - i < 8 && gaps[i + 1] !== '-' && isPhoneAlone(numbers.slice(i))
     && (i === 1 ? numbers[0].length === 5 || numbers[0][0] !== '0' : gaps[i - 1] !== '-' && !/^(?:2-[45]|1-4|3-3)$/.test(shapeOf(numbers.slice(i - 2, i))));
   const isJoint = i => (long || total > 12 && /^0[1-9]/.test(numbers[0])) && gaps[i] === '-' && (dated && i === 3 || isAreaCode(i) || /\s/.test(gaps[i - 1]) && passed[i] > 8 && total - passed[i] > 3 && numbers[i].length !== 2 && (numbers[i].length !== 4 || gaps[i + 1] === '-') && !/^97[89]$/.test(numbers[i - 1]));
-  const parts = i => !i || i === count || i === reserved || isApart(i - 1) || isWhole(i) || isTwin(i) || isJoint(i) || mayPart(gaps[i], groups[i - 1].digits.length, groups[i].digits.length);
+  // In 08-138 1234 5075 the number of a row stands in front.
+  const isRowNumber = hasZeros && /^0\d$/.test(numbers[0]) && gaps[1] === '-' && /^[ \u00a0]$/.test(gaps[2]) && CHINA.test(numbers.slice(1, 4).join('-'));
+  const parts = i => spaced || !i || i === 1 && isRowNumber || i === count || i === reserved || isApart(i - 1) || isWhole(i) || isTwin(i) || isJoint(i) || mayPart(gaps[i], groups[i - 1].digits.length, groups[i].digits.length);
   // A version behind a complete number is something else: +49 155 7537 3987 5.0.22
   const starts = [], inVersion = [];
-  for (let i = 1; i < count; i++) {
+  for (let i = 1; !spaced && i < count; i++) {
     const version = /^\s+$/.test(gaps[i]) && isWhole(i) && /^(?:0|[1-9]\d?)\.(?:0|[1-9]\d?)(?:\.(?:0|[1-9]\d{0,4})){1,2}(?!\d|\.\d)/.exec(row.slice(groups[i].start, groups[i].start + 24))?.[0];
     if (version) { starts[i] = true; for (let at = i; at < i + version.split('.').length; at++) inVersion[at] = true; }
   }
   // A decimal such as 1.5 or 12.50 is a number of its own.
-  const isDecimal = i => i > 0 && i < count && gaps[i] === '.' && gaps[i - 1] !== '.' && gaps[i + 1] !== '.' && /^(?:0|[1-9]\d{0,3})$/.test(groups[i - 1].digits) && groups[i].digits.length < 3;
+  const isDecimal = spaced ? never : i => i > 0 && i < count && gaps[i] === '.' && gaps[i - 1] !== '.' && gaps[i + 1] !== '.' && /^(?:0|[1-9]\d{0,3})$/.test(groups[i - 1].digits) && groups[i].digits.length < 3;
   // So are the mark of a list item, as in "1) 612 34 56 78", and what stands in front of a full stop with a space or of a
   // hyphen between spaces, as in "0171 1234567 - 612 345 678".
   const isMark = /^(?:\d\d?|\(\d)\)\s/.test(row);
-  const isStop = i => !i || i === count || i === reserved || starts[i] || isTwin(i) || behind && i === count - 1 || isBreak(i) || i === 1 && isMark || /\.\s/.test(gaps[i]) || isDecimal(i - 1) || isDecimal(i + 1);
+  const isStop = i => !i || i === count || i === 1 && isRowNumber || i === reserved || starts[i] || isTwin(i) || behind && i === count - 1 || isBreak(i) || i === 1 && isMark || /\.\s/.test(gaps[i]) || isDecimal(i - 1) || isDecimal(i + 1);
   // Two or more spaces end a column of a table, but not in "612  345  678", where all gaps are alike.
-  const mixed = new Set(gaps.slice(1)).size > 1, isWide = i => mixed && /^[ \u00a0]{2,}$/.test(gaps[i]);
-  const stops = numbers.map((_, i) => isStop(i)).concat(true), ends = stops.map((stop, i) => stop || isWide(i)), lists = [];
+  const mixed = new Set(gaps.slice(1)).size > 1, isWide = i => mixed && gaps[i].length > 1 && /^[ \u00a0]{2,}$/.test(gaps[i]);
+  // Filled with push(): the arrays of map() come in two kinds, and the browser would translate this function anew for nearly every row.
+  const stops = [], ends = [], lists = [];
+  for (let i = 0; i <= count; i++) { stops.push(i === count || isStop(i)); ends.push(stops[i] || isWide(i)); }
   for (let from = 0, to = 1; to <= count; to++) if (ends[to]) for (const list = isList(numbers.slice(from, to)); from < to; from++) lists[from] = list;
-  const best = Array(count + 1);
+  const isCalled = phoneWord.test(inFront(masked, index)), best = Array(count + 1);
   best[count] = { score: 0 };
   for (let from = count - 1; from >= 0; from--) {
     // A few digits directly in front of a number are more likely its first part than something else, unless it has the layout of a
     // Chinese mobile number, or begins with an area code and is long enough: "20 7946 0958 2024" does not end with a number, and in
     // "512 083 295 2024" none begins at the zero. In "021 072 683 90210" both may, and the last group is a postcode.
-    const behind = numbers.slice(from + 1, best[from + 1].range ? best[from + 1].next : from + 1);
-    const own = /^0[1-9]\d/.test(behind[0]) && behind.join('').length > 9 && !isYear(behind.at(-1)) && !(/^0[1-9]/.test(numbers[from]) && /^\d{5}$/.test(behind.at(-1)) && isPhoneAlone(numbers.slice(from, from + behind.length))) || /^(?:1[3-9]\d-\d{4}-\d{4}|0[1-9](?:-\d\d){4})$/.test(behind.join('-')) || behind.length > 0 && !/^(?:0|\d{3}$|1[38]00$)/.test(numbers[from]) && CLEAR_LOCAL.test(row.slice(...best[from + 1].range));
+    const behind = best[from + 1].range ? numbers.slice(from + 1, best[from + 1].next) : [];
+    const own = behind.length > 0 && (/^0[1-9]\d/.test(behind[0]) && behind.join('').length > 9 && !isYear(behind.at(-1)) && !(/^0[1-9]/.test(numbers[from]) && /^\d{5}$/.test(behind.at(-1)) && isPhoneAlone(numbers.slice(from, from + behind.length))) || /^(?:1[3-9]\d-\d{4}-\d{4}|0[1-9](?:-\d\d){4})$/.test(behind.join('-')) || behind.length > 0 && !/^(?:0|\d{3}$|1[38]00$)/.test(numbers[from]) && CLEAR_LOCAL.test(row.slice(...best[from + 1].range)));
     const torn = groups[from].digits.length < 5 && !isYear(groups[from].digits) && behind.length && !ends[from + 1] && !own;
     best[from] = { score: best[from + 1].score - (torn ? 40 : 0), next: from + 1 };
     if (from < reserved || inside[from] || inVersion[from] || isApart(from) || !parts(from) && !isAmerican(groups, from)) continue;
     const limit = codes[from] === from && fullLength(from) || longest(numbers[from], numbers[from + 1]), code = codes[from - 1];
     let digits = 0, singles = 0, crossed = false;
-    const wholeUntil = /^(?:[1-9]\d{0,3}|0[1-9]\d{3,5})$/.test(numbers[from]) && /^(?:\s+| [-–] )$/.test(gaps[from + 1] ?? '') ? from + 1 + zeroFirst(numbers.slice(from + 1, from + 6), gaps.slice(from + 2, from + 6)) : 0;
+    const wholeUntil = hasZeros && /^(?:[1-9]\d{0,3}|0[1-9]\d{3,5})$/.test(numbers[from]) && /^(?:\s+| [-–] )$/.test(gaps[from + 1] ?? '') ? from + 1 + zeroFirst(numbers.slice(from + 1, from + 6), gaps.slice(from + 2, from + 6)) : 0;
     const plain = groups[from].digits[0] !== '0' && !/[+(]/.test(row[groups[from].start - 1] ?? '');
+    // Behind other digits stands no word that could show what a number is.
+    const needsLayout = spaced && !hasZeros && (from > 0 || !isCalled);
+    let kind = noGroups;
     for (let to = from + 1; to <= count; to++) {
       const size = groups[to - 1].digits.length;
       digits += size;
       singles += size === 1;
-      if (digits > limit) break;
+      kind = withGroup(kind, size);
+      if (digits > limit || singles > 1 && spaced) break;
       // A number with "+" or a zero in front may have a wide gap inside, but in "65 01 23 45  1800" 01 is no area code.
       crossed ||= to - 1 > from && (stops[to - 1] || ends[to - 1] && (plain || !ends[from]));
       if (to - 1 > from && isBreak(to - 1) && (digits - size > 8 || to === 2)) break;
       if (digits < 7 || singles > 1 && (from || row[0] !== '+' && row[1] !== '+') || !parts(to) && !isAmerican(groups, to)) continue;
+      if (needsLayout && !(ends[from] && ends[to]) && !kind.possible) continue;
       // 7431 020 7742 0890 and 2563 06 35 47 96 39 196: a short number and a whole one.
       if (to > from + 1 && to < wholeUntil) continue;
       // 10115 0171 476-09-47: the area code belongs to what follows.
       if (to < count && !isBreak(to) && to - from === 2 && /^[1-9]\d{4}$/.test(groups[from].digits) && /^0[1-9]\d{1,3}$/.test(groups[from + 1].digits)) continue;
       // So it does in 174 5885 0165 9286014. A postcode in China has six digits.
       if (to < count && /^1/.test(groups[from].digits) && /^0[1-9]\d\d$/.test(groups[to - 1].digits) && groups[to].digits.length > 6) continue;
-      const range = span(row, groups, from, to);
-      const score = phoneScore(row.slice(...range), numbers.slice(from, to), { whole: ends[from] && ends[to], first: ends[from], long, before: () => inFront(masked, index + range[0]), list: lists.slice(from, to).some(Boolean), abroad: code !== undefined && passed[to] - passed[code] <= (numbers[code][0] === '0' ? 18 : 15) });
+      const range = spaced ? [groups[from].start, groups[to - 1].end] : span(row, groups, from, to);
+      const score = phoneScore(row.slice(...range), numbers.slice(from, to), kind, { whole: ends[from] && ends[to], first: ends[from], long, before: () => inFront(masked, index + range[0]), list: lists.slice(from, to).some(Boolean), abroad: code !== undefined && passed[to] - passed[code] <= (numbers[code][0] === '0' ? 18 : 15) });
       if (!score) continue;
       // 302  812 3456 9009: the wide gap is a better place to part the row than the space in front of 9009.
       const sum = score + digits - (crossed ? ends[from] && ends[to] ? 20 : 45 : 0) + best[to].score;
-      if (sum >= best[from].score) best[from] = { score: sum, next: to, range };
+      // The date in front of a phone number is none itself.
+      if (sum >= best[from].score) best[from] = { score: sum, next: to, range: isDate && !from && to === 3 ? undefined : range };
     }
   }
   for (let i = 0; i < count; i = best[i].next) {
@@ -689,7 +767,13 @@ const amount = /[$€£¥￥₹₩₽](?:[1-9]\d{0,2}(?:(?:([\u00a0\u2009\u202f.
 const cents = /(?:\.\d\d|,00)$/;
 // In "Ada,$450,312-555-0147" the comma begins the next cell. What stands behind it stays when a phone number may begin there. An amount
 // with the same sign between all thousands and no digits behind it is clear. So is one with a whole number behind it, as in "Ada $2,350
-// 415 555 0132", but "Ada,$450,254 712 769 745" holds a number with the code of a country.
+// 415 555 0132", but "Ada,$450,254 712 769 745" holds a number with the code of a country. In "$2,350 415 555 0132" the 350 is none.
+const CLEAR_ROW = /^(?:[2-9]\d\d-[2-9]\d\d|1[3-9]\d-\d{4})-\d{4}(?:-|$)/;
+function isInternational(groups) {
+  const land = readCountry(groups.join(''));
+  let size = -land?.code.length;
+  return !!land?.known && groups.some(group => { size += group.length; return size >= land.least && size <= land.high; });
+}
 function withoutAmount(found, thousands, index, all) {
   const end = index + found.length;
   if (thousands || cents.test(found) && /[ \u00a0-]/.test(all[end])) return zeros(found);
@@ -697,7 +781,7 @@ function withoutAmount(found, thousands, index, all) {
   const open = rest ? openDigits(rest) : 0;
   if (rest && rest.join('').length - open > 8) {
     const inCell = found.at(-4) === ',' && !/[^\s,;|"'][ \u00a0]*$/.test(all.slice(Math.max(0, index - 8), index));
-    if (!inCell || rest[0][0] === '0' || open < openDigits([found.slice(-3), ...rest], 11)) return zeros(found);
+    if (!inCell || rest[0][0] === '0' || (!open && !isYear(rest.at(-1)) || CLEAR_ROW.test(rest.join('-'))) && !isInternational([found.slice(-3), ...rest]) || open < openDigits([found.slice(-3), ...rest], 11)) return zeros(found);
   }
   for (const { index: at } of found.matchAll(/[.,]/g)) {
     const groups = all.slice(index + at + 1, index + at + 41).match(/^\d+(?:(?! {2})[ \u00a0.()-]{1,2}\d+)*/)[0].match(/\d+/g);
@@ -770,12 +854,10 @@ export function sharedLength(...texts) {
 // The digits of a phone number and of what stands beside it can have the check digit of a card by chance: 61 [412 345 678 2024]. Phone
 // numbers that begin or end inside such a card are covered with it, those beside a number written like a card are not.
 export const cardsAndPhones = asWritten(text => {
-  const cards = findCards(text), inside = cards.filter(({ text: value }) => !(cardGroups.test(value) && (isIssued(digitsOf(value)) || /^\d{4}(?:\D+\d{4}){3}$/.test(value))));
+  let near;
+  const around = () => near ??= phonesAround(text), cards = cardsOf(text, around), inside = cards.filter(({ text: value }) => !(cardGroups.test(value) && (isIssued(digitsOf(value)) || /^\d{4}(?:\D+\d{4}){3}$/.test(value))));
   if (!inside.length) return cards;
-  let next = 0;
-  const cut = findPhones(text).filter(({ index, text: { length } }) => {
-    while (inside[next]?.index + inside[next]?.text.length <= index) next++;
-    return inside[next]?.index < index + length;
-  });
-  return addMatches(text, cards, cut);
+  const cut = new Map();
+  for (const { index, text: { length } } of inside) for (const phone of around().between(index, index + length)) cut.set(phone.index, phone);
+  return addMatches(text, cards, [...cut.values()]);
 });
