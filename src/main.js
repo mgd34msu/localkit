@@ -2398,12 +2398,22 @@ app.addEventListener('click', async event => {
           video.remove();
         }
         const blob = await picture.catch(() => { throw new Error('The browser could not save a picture of the screen. Choose a smaller window.'); });
-        const { default: Tesseract } = await import('tesseract.js');
+        const [{ default: Tesseract }, { pageText }] = await Promise.all([import('tesseract.js'), import('./tools/images.js')]);
         await needFiles('OCR', ['/ocr/worker.min.js']);
         const worker = await Tesseract.createWorker('eng', 1, { workerPath: '/ocr/worker.min.js', corePath: '/ocr', langPath: '/ocr', gzip: true, cacheMethod: 'none' });
         try {
-          const { data } = await worker.recognize(blob);
-          if (!pane.closed) pane.show(data.text.trim() ? { text: data.text } : { text: '', note: 'No text was recognized. Enlarge the text on the screen and try again.' }, { pressed: true });
+          // As in ocr-studio: the engine looks for the places with text, and takes the picture for one block only if it sees none.
+          const read = async mode => {
+            await worker.setParameters({ tessedit_pageseg_mode: mode });
+            const { data } = await worker.recognize(blob, {}, { text: true, blocks: true });
+            return { text: pageText(data), confidence: data.confidence };
+          };
+          let found = await read(Tesseract.PSM.SINGLE_COLUMN);
+          if (!found.text && !found.confidence) {
+            const block = await read(Tesseract.PSM.SINGLE_BLOCK);
+            if (block.confidence >= 60) found = block;
+          }
+          if (!pane.closed) pane.show(found.text ? { text: found.text } : { text: '', note: 'No text was recognized. Enlarge the text on the screen and try again.' }, { pressed: true });
         } finally { await worker.terminate().catch(() => {}); }
       } catch (error) { if (error?.name !== 'NotAllowedError') toast('Screen OCR failed: ' + explainFailure(error)); }
       break;

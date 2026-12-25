@@ -8,6 +8,7 @@
 // A style is { bold, italic, strike, underline, code, rise: 'super' or 'sub', link }. A link is a full address or "#" with one
 // of the `ids` of a block. mark() writes the number of the style behind every visible character, as variation selectors that
 // belong to the character before them. So marked text can be joined, trimmed and broken into lines like any other text.
+// `styles.places` takes the ids of all blocks as a Set. Links to other places in the document then look like ordinary text.
 //
 // No page access.
 import { clusters } from './pdf-text.js';
@@ -16,11 +17,15 @@ const KEYS = ['bold', 'italic', 'strike', 'underline', 'code', 'rise', 'link'];
 const FIRST = 0xe0100, COUNT = 240;
 const marks = /[\u{e0100}-\u{e01ef}]+/gu, marked = /[\u{e0100}-\u{e01ef}]/u, parts = /([^\u{e0100}-\u{e01ef}]+)([\u{e0100}-\u{e01ef}]*)/gu;
 export const withoutMarks = text => text.replace(marks, '');
+// The id among `places`, a Set or a Map, that a link to #id leads to. Converters put "doc-" in front of the ids of headings.
+const placeOf = (id, places) => [id, 'doc-' + id, id.toLowerCase(), 'doc-' + id.toLowerCase()].find(name => places.has(name));
 
 export function textStyles() {
   const known = new Map(), list = [];
   const read = mark => Array.from(mark, char => char.codePointAt(0) - FIRST).reduceRight((sum, digit) => sum * COUNT + digit, 0);
   return {
+    places: null,
+    leads(link) { return !link.startsWith('#') || !this.places || placeOf(link.slice(1), this.places) !== undefined; },
     mark(text, style) {
       const bare = withoutMarks(text);
       if (!KEYS.some(name => style?.[name])) return bare;
@@ -75,7 +80,7 @@ export function styledFace(type, base, styles, lib, link) {
       if (!marked.test(text)) { plain.draw(page, text, { x, y, size, color, ...rest }); return; }
       for (const { text: part, style } of styles.split(text)) {
         const name = faceName(base, style), face = type[name], own = size * scaleOf(base, style), width = face.width(part, own);
-        const at = y + (style.rise === 'super' ? .36 : style.rise === 'sub' ? -.14 : 0) * size, ink = style.link ? blue : color;
+        const at = y + (style.rise === 'super' ? .36 : style.rise === 'sub' ? -.14 : 0) * size, isLink = Boolean(style.link) && styles.leads(style.link), ink = isLink ? blue : color;
         // There is no slanted font and no bold one for code, so letters are slanted by the page and get a thin outline.
         const outlined = name === 'mono' && style.bold;
         if (style.italic || outlined) {
@@ -86,8 +91,8 @@ export function styledFace(type, base, styles, lib, link) {
         if (style.italic || outlined) page.pushOperators(lib.popGraphicsState());
         const line = up => page.drawLine({ start: { x, y: at + up * own }, end: { x: x + width, y: at + up * own }, thickness: Math.max(.5, own * .06), color: ink });
         if (style.strike) line(.27);
-        if (style.underline || style.link) line(-.12);
-        if (style.link) link(page, style.link, [x, y - size * .3, x + width, y + size]);
+        if (style.underline || isLink) line(-.12);
+        if (isLink) link(page, style.link, [x, y - size * .3, x + width, y + size]);
         x += width;
       }
     },
@@ -126,9 +131,8 @@ export function linkTarget(href) {
 // Adds the links that draw() has met, { page, target, area }. `places` holds the page and height of every id of a block.
 export function addLinks(document, links, places, lib) {
   const { context } = document, { PDFHexString, PDFName } = lib;
-  const place = id => { for (const name of [id, 'doc-' + id, id.toLowerCase(), 'doc-' + id.toLowerCase()]) if (places.has(name)) return places.get(name); return null; };
   for (const { page, target, area } of links) {
-    const found = target.startsWith('#') && place(target.slice(1));
+    const found = target.startsWith('#') && places.get(placeOf(target.slice(1), places));
     if (target.startsWith('#') && !found) continue;
     const ascii = Array.from(new TextEncoder().encode(target), byte => byte.toString(16).padStart(2, '0')).join('');
     page.node.addAnnot(context.register(context.obj({

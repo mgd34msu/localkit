@@ -104,8 +104,10 @@ export const commonPorts = [
 ];
 const ports = new Set(commonPorts.map(([port]) => port));
 
+// Names are written with and without hyphens and spaces: Pi-hole, pihole, e-mail, Home-Assistant.
+const joined = text => text.toLowerCase().replace(/(?<=\p{L})[\s-]+(?=\p{L})/gu, '');
 /** The entries that hold every typed word, as in "3389", "22/tcp", "port 25" or "windows sharing". A whole port number finds that port. */
 export function findPorts(query) {
-  const words = query.toLowerCase().split(/[\s/,:]+/).filter(word => word && !/^ports?$/.test(word));
-  return commonPorts.filter(entry => words.every(word => ports.has(word) ? entry[0] === word : entry.join(' ').toLowerCase().includes(word)));
+  const words = query.toLowerCase().split(/[\s/,:]+/).map(word => word.replace(/^-+|-+$/g, '')).filter(word => word && !/^ports?$/.test(word));
+  return commonPorts.filter(entry => words.every(word => ports.has(word) ? entry[0] === word : entry.join(' ').toLowerCase().includes(word) || /\p{L}-\p{L}/u.test(word) && entry.some(part => joined(part).includes(joined(word)))));
 }

@@ -6,10 +6,10 @@ import { UNSPACED } from './words.js';
 const joining = `(?![${UNSPACED}])[\\p{L}\\p{M}\\p{N}_]`;
 const pattern = `#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?!${joining})`;
 const code = new RegExp(pattern, 'giu');
-// Minified CSS leaves out the space between such a value and a color: 1px solid#ccc, 0 2px 5px#000.
+// Minified CSS leaves out the space between such a value and a color: 1px solid#ccc, 0 2px 5px#000, 12px/1.5#333.
 const units = '(?:px|r?em|ex|ch|v[wh]|vmin|vmax|pt|pc|cm|mm|in|q|deg|turn|g?rad)';
 const digits = '[-+]?(?:\\d*\\.\\d+|\\d+)';
-const cssValue = new RegExp(`(?:(?<![\\p{L}\\p{M}\\p{N}_.-])(?:solid|dashed|dotted|double|groove|ridge|inset|outset|none|hidden|thin|medium|thick|auto|cover|contain|center|left|right|top|bottom|(?:no-)?repeat(?:-[xy])?|round|space|fixed|local|scroll|(?:border|padding|content)-box|important|${digits}${units})|(?<![\\p{L}\\p{M}\\p{N}_./-])${digits})$`, 'iu');
+const cssValue = new RegExp(`(?:(?<![\\p{L}\\p{M}\\p{N}_.-])(?:solid|dashed|dotted|double|groove|ridge|inset|outset|none|hidden|thin|medium|thick|auto|cover|contain|center|left|right|top|bottom|(?:no-)?repeat(?:-[xy])?|round|space|fixed|local|scroll|(?:border|padding|content)-box|important|${digits}${units})|(?<![\\p{L}\\p{M}\\p{N}_./-])${digits}|(?<![\\p{L}\\p{M}\\p{N}_./-])${digits}(?:${units}|%) ?/ ?${digits})$`, 'iu');
 // The marks that make an emoji of a sign (❤️ and 1️⃣) belong to no word.
 const wordEnd = new RegExp(`(?![${UNSPACED}])[\\p{L}\\p{N}_](?:(?![\\ufe0f\\u20e3])\\p{M})*$`, 'u');
 // A place in the same page or drawing, not a color: href="#add", url(#fade)
@@ -22,6 +22,7 @@ const withSigns = text => text.includes('\\') ? text.replace(written, (_, long, 
 // Whether the text in front of a "#" shows that no color follows: a character written as a number (&#8217;), a word, or
 // a web address without https:// as in page.html#add and docs/a.b/#add. `last` is where the color before it ends.
 function isOther(text, index, last) {
+  if (index && index === last) return false; // #fff#000
   const from = Math.max(0, index - 100), before = withSigns(text.slice(from, index));
   if (/(?:&(?:amp;)?|[#?])$/i.test(before) || target.test(before)) return true;
   if (wordEnd.test(before)) return !cssValue.test(before);

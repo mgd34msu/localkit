@@ -32,29 +32,111 @@ const rightLetters = text => count(text, /(?=\p{L})[\u0590-\u08ff\ufb1d-\ufdff\u
 const leftLetters = text => count(text, /\p{L}/gu) - rightLetters(text);
 const kindOf = text => (rightLetters(text) ? 'right' : leftLetters(text) ? 'left' : /\p{N}/u.test(text) ? 'number' : 'other');
 
-// Whether a line is read from the right. In "Name: محمد" and "محمد: Name" the sign stands at the word it belongs to.
+// A line as it stands on the page. The text of an Arabic or Hebrew part comes in reading order.
+const onPage = parts => parts.map(({ text, gap }) => (gap ? ' ' : '') + (kindOf(text) === 'right' ? [...text].reverse().join('') : text)).join('');
+// Signs that stand at the word in front of them, with quotes and brackets that end or begin there. ".env" and ".NET" are words.
+// "Price 12 :قهوة" can be a line of both kinds.
+const behindWord = /(?<=[^\s:;,.!?؛،؟])[:;,.!?؛،؟]+["'”’»)\]]*(?=\s|$)/g, beforeWord = /(?<=^|(?<!\p{N})\s)["'”’“„»«()[\]]*(?!\.(?:NET|[a-z]{2,4})(?![\w ]))[:;,.!?؛،؟]+(?=[^\s:;,.!?؛،؟])/gu;
+// Numbers and bullets of a list: "1. ", "a) ", "• "
+const listed = /^(?:[•‣◦▪●○*–—-]|(?:\d{1,3}|[A-Za-z])[.)])\s/, listedRight = /\s(?:[•‣◦▪●○*–—-]|[.()](?:\d{1,3}|\p{L}))$/u;
+// Whether a line is read from the right. In "Name: محمد" and "محمد: Name" the sign stands at the word it belongs to. A sign between
+// two Arabic words says nothing, because they stand from right to left in every line, and nor does one between two English words.
 function fromRight(parts) {
-  const shown = parts.map(({ text, gap }) => (gap ? ' ' : '') + text).join('');
-  const right = rightLetters(shown), left = leftLetters(shown);
-  const words = parts.map(({ text }) => kindOf(text)).filter(kind => kind === 'left' || kind === 'right');
-  if (!left || (words[0] === 'right' && words.at(-1) === 'right')) return true;
-  const votes = count(shown, /(?=[\p{P}\p{L}])[^\s][:;,!?](?= )/gu) - count(shown, / [:;,!?؛،؟](?=\S)/gu);
-  return votes < 0 || (!votes && right >= left);
+  const shown = onPage(parts), kinds = Array.from(shown.matchAll(/\p{L}/gu), ({ 0: letter, index }) => ({ index, kind: rightLetters(letter) ? 'right' : 'left' }));
+  let next = 0;
+  const parted = ({ index }) => {
+    while (next < kinds.length && kinds[next].index < index) next++;
+    return !kinds[next - 1] || !kinds[next] || kinds[next - 1].kind !== kinds[next].kind;
+  };
+  const signs = pattern => { next = 0; return Array.from(shown.matchAll(pattern)).filter(parted).length; };
+  const votes = signs(behindWord) - signs(beforeWord) + (listed.test(shown) ? 2 : 0) - (listedRight.test(shown) ? 2 : 0);
+  if (votes) return votes < 0;
+  // An address is long and says nothing.
+  const right = rightLetters(shown), left = leftLetters(shown.replace(/[\w.+-]+@[\w.-]+|\w+:\/\/[^\s\u0590-\u08ff]+/g, ' '));
+  if (!left) return true;
+  // Words in small letters belong to an English sentence, and an English name in an Arabic one has few of them.
+  const first = kinds[0].kind, words = shown.split(/\s+/).filter(word => rightLetters(word)).length;
+  const small = count(shown, /(?<![^\s"'“‘(])(?=\p{Script=Latin})\p{Ll}+(?=[\s,;.!?)"'’”]|$)/gu);
+  if (first === kinds.at(-1).kind) return first === 'right' ? small < 2 * words : words >= 2 * shown.split(/\s+/).filter(word => leftLetters(word)).length;
+  if (small > 1) return false;
+  return right >= left;
+}
+const isArabic = text => /[\u0600-\u07bf\u0860-\u08ff\ufb50-\ufdff\ufe70-\ufefc]/.test(text);
+// Numbers with a space between them stand from right to left in a line from the right, and behind an Arabic or Hebrew word also in
+// other lines: "0123 456" is drawn as "456 0123". Behind Arabic letters the same goes for the parts of 555-0147, +49 and 45€.
+const inArabic = /\p{N}+(?:[.,:/٫٬'’]\p{N}+)*[%‰٪]?|\s+|\p{RI}{2}|[^](?:\p{M}|\u200d[^])*/gu, inHebrew = /[%‰°#$€£¥₪]*\p{N}+(?:[.,:/٫٬'’-]\p{N}+)*[%‰°$€£¥₪]*|\s+|\p{RI}{2}|[^](?:\p{M}|\u200d[^])*/gu;
+function numberParts(parts, right) {
+  const out = [];
+  let near = '';
+  const add = part => {
+    if (part.text && kindOf(part.text) !== 'left' && kindOf(part.text) !== 'right') {
+      const arabic = isArabic(near) || /[\u0660-\u0669]/.test(part.text), words = part.stated || !right && !rightLetters(near) ? [part.text] : part.text.match(arabic ? inArabic : inHebrew);
+      const unit = (part.to - part.from) / part.text.length, own = [];
+      let at = part.from, gap = part.gap;
+      for (const text of words) {
+        const from = at;
+        at += text.length * unit;
+        if (!text.trim()) { gap = true; continue; }
+        own.push({ ...part, text, gap, arabic, near: near && kindOf(near), from, to: at });
+        gap = false;
+      }
+      return own;
+    }
+    near = part.text;
+    // The full stop of a line from the right stands in front of its last word.
+    const [, sign] = right && !part.stated && kindOf(part.text) === 'left' && /^([.,:;!?])(?=[^\s.,:;!?])/.exec(part.text) || [];
+    if (!sign || !out.length && /^\.(?:NET|[a-z]{2,4})$/.test(part.text)) return [part];
+    const middle = part.from + (part.to - part.from) / part.text.length;
+    return [{ ...part, text: sign, to: middle }, { ...part, text: part.text.slice(1), gap: false, from: middle }];
+  };
+  if (right) for (const part of [...parts].reverse()) out.unshift(...add(part)); else for (const part of parts) out.push(...add(part));
+  // A phone number that stands from left to right all the same begins with its zero or plus sign.
+  let kept = 0;
+  for (let i = 0; i < out.length; i++) {
+    if (kindOf(out[i].text) !== 'number') continue;
+    if (/^[([]$/.test(out[i - 1]?.text) && /^[)\]]$/.test(out[i + 1]?.text) && !out[i].gap && !out[i + 1].gap) {
+      kept++;
+      for (const part of out.slice(i - 1, i + 2)) part.kept = kept;
+      continue;
+    }
+    let last = i, numbers = 1;
+    for (let next = i + 1; next < out.length; next++) {
+      if (kindOf(out[next].text) === 'number') { last = next; numbers++; continue; }
+      if (out[next].text !== '-' || out[next].gap || out[next + 1]?.gap) break;
+    }
+    const isStart = (part, plus) => /^0\d/.test(part.text) || plus?.text === '+', plus = out[i - 1]?.text === '+' && !out[i].gap ? out[i - 1] : null;
+    const isDate = last === i + 4 && /^(?:19|20)\d\d$/.test(out[last].text) && out[i].text.length < 3 && out[i + 1].text === '-';
+    // 0147 555 is more likely the end of a number in front of its beginning, and so is 0147 123 50 966 with the code of a country.
+    const isShort = !plus && out[i].text.length > out[last].text.length && (numbers < 3 || /^(?:20|9[67]\d)$/.test(out[last].text));
+    if (last > i && !isDate && !isShort && isStart(out[i], plus) && !isStart(out[last], out[last + 1]?.gap ? null : out[last + 1])) {
+      kept++;
+      for (let j = plus ? i - 1 : i; j <= last; j++) out[j].kept = kept;
+    }
+    i = last;
+  }
+  return out;
 }
 // Puts the parts of a line, which come from left to right, into the order in which they are read. The same steps lead back.
-function inOrder(parts, right = fromRight(parts)) {
-  const kinds = parts.map(({ text }) => kindOf(text));
+function inOrder(parts, right) {
+  const kinds = parts.map(({ text, kept }) => kept ? 'number' : kindOf(text));
   // What runs against the direction of the line, with the signs and spaces between two such parts
   const against = right ? kind => kind === 'left' || kind === 'number' : kind => kind === 'right';
   const joined = (a, b) => {
     if (!right) return true;
     if (kinds[a] === 'left' || kinds[b] === 'left') return true;
     // Two numbers side by side are two words, and "3.50" and "24/12" are one.
-    return parts.slice(a + 1, b + 1).every(({ text, gap }, i) => !gap && (a + 1 + i === b || /^[.,:/٫٬'’-]$/.test(text)));
+    if (parts[a].kept) return parts[a].kept === parts[b].kept;
+    return parts.slice(a + 1, b + 1).every(({ text, gap, arabic }, i) => !gap && (a + 1 + i === b || (arabic ? /^[.,:/٫٬'’]$/ : /^[.,:/٫٬'’-]$/).test(text)));
   };
   const groups = [];
   for (let i = 0; i < parts.length;) {
-    if (!against(kinds[i])) { groups.push([parts[i++]]); continue; }
+    if (!against(kinds[i])) {
+      let end = i + 1;
+      if (!right && kinds[i] === 'number' && parts[i].near === 'right') while (kinds[end] === 'number') end++;
+      groups.push(parts[i].kept ? parts.slice(i, end) : inOrderFromRight(parts.slice(i, end)));
+      i = end;
+      continue;
+    }
     let last = i;
     for (let next = i + 1; next < parts.length; next++) {
       if (!against(kinds[next])) { if (kinds[next] === 'other' || kinds[next] === 'number') continue; break; }
@@ -79,13 +161,18 @@ const inOrderFromRight = parts => {
 };
 
 // pdf.js has already put the words of one piece of text in order, and takes it for Arabic from about a third of Arabic letters
-// on, as in "Name: محمد". This gives such words back their places on the page.
-const wordsOf = text => text.match(/\p{N}+(?:[.,:/٫٬'’-]\p{N}+)*|(?:[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc](?<=[\p{L}\p{M}]))+|(?:(?![\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc])\p{L}\p{M}*)+|\s+|[^]/gu) || [];
+// on, as in "Name: محمد". This gives such words back their places on the page. In its text from the right the word that stood to
+// the left of a number comes behind it, and decides about 555-0147 and 45€.
+const wordsOf = (text, right) => (text.match(/(?:[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc](?<=[\p{L}\p{M}]))+|(?:(?![\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc])\p{L}\p{M}*)+|\P{L}+/gu) || []).flatMap((part, i, all) => {
+  if (/^[\p{L}\p{M}]/u.test(part)) return { text: part };
+  const arabic = right && isArabic(all[i + 1] || '');
+  return part.match(arabic ? inArabic : inHebrew).map(text => ({ text, arabic }));
+});
 function wordParts(part) {
-  if (part.stated || !leftLetters(part.text) || !rightLetters(part.text)) return [part];
+  if (part.stated || !rightLetters(part.text) || !leftLetters(part.text) && !/\p{N}|^[^\p{L}\p{M}\s]+\s|\s[^\p{L}\p{M}\s]+$/u.test(part.text)) return [part];
   const unit = (part.to - part.from) / part.text.length;
   let at = part.from;
-  return inOrder(wordsOf(part.text).map(text => ({ text })), part.dir === 'rtl')
+  return inOrder(wordsOf(part.text, part.dir === 'rtl'), part.dir === 'rtl')
     .map(({ text }) => ({ ...part, text, from: at, to: at += text.length * unit })).filter(({ text }) => text.trim());
 }
 // Letters further apart than this have a space between them. It counts in letter sizes, like the next one.
@@ -115,12 +202,18 @@ function orderedLine(all) {
     cell.order = Math.min(cell.order, part.order);
   }
   return cells.sort((a, b) => a.order - b.order).map(cell => {
-    const hasRight = cell.some(({ text }) => rightLetters(text)), ordered = hasRight ? inOrder(cell) : cell;
+    const hasRight = cell.some(({ text }) => rightLetters(text)), right = hasRight && fromRight(cell);
+    if (hasRight) cell = numberParts(cell, right);
+    const ordered = hasRight ? inOrder(cell, right) : cell;
     cell.forEach((part, place) => { part.place = place; });
+    // What follows on the other side of parts that were written already begins where these end.
+    const written = [];
     return ordered.map((part, i) => {
-      const last = ordered[i - 1];
-      // Parts that are not neighbours on the page are separated by what stands at the near side of the later one.
-      const spaced = last && (part.place > last.place ? cell[part.place === last.place + 1 ? part.place : last.place + 1].gap || part.gap : last.gap || cell[part.place + 1].gap);
+      const last = ordered[i - 1], step = last?.place > part.place ? 1 : -1;
+      written[part.place] = true;
+      let edge = part.place;
+      while (last && !written[edge + step]) edge += step;
+      const spaced = last && cell[step > 0 ? edge + 1 : edge].gap;
       return (spaced && !/\s$/.test(last.text) ? ' ' : '') + part.text;
     }).join('');
   }).join(' ');

@@ -3,9 +3,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fitText } from '../../src/shared/file-routing.js';
+import * as lib from 'pdf-lib';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { redact } from '../../src/shared/extract.js';
 import { findHexColors } from '../../src/shared/hex-colors.js';
+import { findLookAlikes } from '../../src/shared/look-alikes.js';
+import { pageStrings, readPage } from '../../src/shared/pdf-reading.js';
+import { findPersonalData } from '../../src/shared/personal-data.js';
+import { findPorts } from '../../src/shared/ports.js';
 import { drawResultChart } from '../../src/shared/result-chart.js';
+import { styledFace, textStyles } from '../../src/shared/text-styles.js';
 import { asHex, fromHex } from '../../src/tools/schema.js';
+import { mixedLines, mixedText } from '../verification/pdf-line-samples.mjs';
 import { processorTime } from './processor-time.mjs';
 
 const root = new URL('../../src/', import.meta.url);
@@ -44,6 +53,10 @@ test('hex colors in lists, tables, code and beside an emoji are found', () => {
     '#ec3d25/#297cfc/#ffffff': '#ec3d25 #297cfc #ffffff',
     'R/G/B: #f00/#0f0/#00f': '#f00 #0f0 #00f',
     'R/G/B:#f00/#0f0/#00f #abc/white/#def/black/#123': '#f00 #0f0 #00f #abc #def #123',
+    '#111/#222/#333/#444 page.html#add docs/a.b/#add': '#111 #222 #333 #444',
+    // Minified CSS, and colors without anything between them
+    'a{font:12px/1.5#333;color:#000} a{font:80%/20px#fff}': '#333 #000 #fff',
+    '#fff#000#111 page#fff#000 docs/1.5#add a/12px/1.5#add': '#fff #000 #111',
     '#abc docs/a.html/#add /#add a.org/x/#fade/#fff': '#abc',
     // Tables with an address in front of the color
     'Site,Color\nhttps://a.org,#ff0000\nhttps://b.org/x?y=1,#00ff00,#0000ff\n': '#ff0000 #00ff00 #0000ff',
@@ -90,4 +103,45 @@ test('the saved chart is drawn like the one on the page', () => {
     drawResultChart({ width: 720, height: 340, getContext: () => context }, { mode: 'Bar', points: [['Northern region', 1], ['Southern region', 2], ['Eastern region', 3]], label: 'Sales' });
   } finally { Object.assign(globalThis, { document, getComputedStyle }); }
   for (const name of ['Northern region', 'Southern region', 'Eastern region']) assert.ok(written.includes(name), `${name} is cut: ${written}`);
+});
+
+test('look-alikes of the slash are found behind each other and behind a colon', () => {
+  const cases = { 'https:\u2044\u2044paypal.com': [2, 'https://paypal.com'], 'a.com\u2044\u2044b': [2, 'a.com//b'], 'file:\u2215\u2215\u2215x': [3, 'file:///x'], '時間：／１': [1, '時間：／1'], '注意:／あ': [0, '注意:／あ'], '「／／」': [0, '「／／」'] };
+  for (const [text, [count, plain]] of Object.entries(cases)) { const { found, plain: read } = findLookAlikes(text); assert.deepEqual([found.length, read], [count, plain], text); }
+});
+
+test('ports are found by names with a hyphen that the list writes without one', () => {
+  const numbers = (query) => findPorts(query).map(([port]) => port).join(' ');
+  assert.deepEqual(['pi-hole', 'Home-Assistant', 'node-red', 'pi-', '22/tcp', 'smtp-imap'].map(numbers), ['53', '8123', '1880', numbers('pi'), '22', '']);
+  assert.equal(numbers('e-mail'), numbers('email'));
+});
+
+test('numbers behind compound words for a phone or fax are personal data', () => {
+  const hidden = (text) => findPersonalData(text).map(({ type, value }) => `${type} ${value}`).join();
+  for (const word of 'Faxnummer Faxnummern Faxnr. Telefaxnummer Telefaxnr. Telnr. TelNo MobileNo mobileNumber CellNo cellNumber faxNumber telNumber Mobilnummern Handynummern Mobilfunk Mobilfunknummer Mobilrufnummer Mobilnumre Faxes Whatsappnummer smsnummer mobilszám Faxszám Rufnummern Hotlines Faks puhelinnumerot'.split(' '))
+    for (const number of ['555-0147', '9876543210']) for (const text of [`${word}: ${number}`, `{"${word}": "${number}"}`, `name;${word}\nAda;${number}`]) {
+      assert.equal(hidden(text), `Phone ${number}`, text);
+      assert.ok(!/\d/.test(redact(text)), text);
+    }
+  assert.equal(hidden('Handynummern: 555-0147, 555-0199'), 'Phone 555-0147,Phone 555-0199');
+  for (const word of ['Mobility', 'hotel', 'cello', 'telnet', 'Taxnummer', 'Artikelnummer', 'cellar', 'Geschäft']) assert.equal(hidden(`${word}: 9876543210`), '', word);
+});
+
+test('a link to a place that the PDF does not have looks like other text', () => {
+  const styles = textStyles(), drawn = [], links = [], black = lib.rgb(0, 0, 0);
+  const plain = { width: (text, size) => text.length * size, draw: (page, text, { color }) => drawn.push([text, color === black]) }, page = { drawLine: () => drawn.push('line') };
+  const face = styledFace({ regular: plain, bold: plain, mono: plain }, 'regular', styles, lib, (page, target) => links.push(target));
+  const draw = (link) => { drawn.length = links.length = 0; face.draw(page, styles.mark('word', { link }), { x: 0, y: 0, size: 10, color: black }); return [...drawn, ...links]; };
+  const blue = (link) => [['word', false], 'line', link], text = [['word', true]];
+  assert.deepEqual(draw('#nowhere'), blue('#nowhere'));
+  styles.places = new Set(['end', 'doc-part']);
+  assert.deepEqual(['#end', '#Part', '#nowhere', 'https://a.org/'].map(draw), [blue('#end'), blue('#Part'), text, blue('https://a.org/')]);
+});
+
+test('text of a PDF: English lines with Arabic or Hebrew words keep their order, and rows of numbers begin with the first', async () => {
+  const task = getDocument({ data: new Uint8Array(mixedText()), verbosity: 0 });
+  try { assert.deepEqual((await readPage(await (await task.promise).getPage(1))).split('\n'), mixedLines); } finally { await task.destroy(); }
+  const item = (str, x, width, dir = 'ltr') => ({ str, dir, transform: [12, 0, 0, 12, x, 700], width, hasEOL: false });
+  assert.equal(pageStrings([item('Phone (', 6, 37), item('הטלפון', 43, 31, 'rtl'), item('): 4567 123 03', 74, 67)]), 'Phone (הטלפון): 03 123 4567');
+  assert.equal(pageStrings([item('מותק ❤️ 2 1', 6, 60, 'rtl')]), 'מותק ❤️ 2 1');
 });

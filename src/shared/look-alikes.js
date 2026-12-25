@@ -29,6 +29,8 @@ export function looksLike(char) {
   }
   return known.get(char);
 }
+// Chinese, Japanese and Korean letters and their punctuation
+const asian = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\u3000-\u303f\uff00-\uffef]/u;
 // Signs that pass for the slash, dot or colon of an address.
 const signs = new Map([...'⁄∕╱⟋⧸／'].map(char => [char, '/']).concat([...'․．𝅭ꓸ'].map(char => [char, '.']), [...'ː˸∶꞉：'].map(char => [char, ':'])));
 // A letter in a circle or square that belongs to a word or an address. Alone, or among Chinese or Japanese characters, it is
@@ -38,17 +40,21 @@ const IN_WORD = String.raw`(?:${CIRCLED}|(?![\p{Script=Han}\p{Script=Hiragana}\p
 const circled = new RegExp(CIRCLED, 'u'), circledInWords = new RegExp(String.raw`(?<=${IN_WORD}\ufe0f?[.@:/-]?)${CIRCLED}|${CIRCLED}(?=\ufe0f?[.@:/-]?${IN_WORD})`, 'gu');
 /**
  * Every look-alike of a text as { at, char, like }, with `at` counted in characters, and the text with all of them replaced.
- * Signs count only behind a letter or digit that is or looks Latin, because Chinese and Japanese use them for themselves.
+ * Signs count behind a letter or digit that is or looks Latin, behind another such sign, and behind ":" or "/". Behind Chinese
+ * and Japanese characters they are ordinary signs.
  */
 export function findLookAlikes(text) {
   const found = [], plain = [];
   const inWords = new Set(Array.from(text.matchAll(circledInWords), ({ index }) => index));
-  let at = 0, index = 0, last = '';
+  let at = 0, index = 0, last = '', wasSign = false, inAsian = false;
   for (const char of text) {
-    const like = signs.has(char) && /[A-Za-z\d]/.test(last) ? signs.get(char) : char > '\u24b5' && circled.test(char) && !inWords.has(index) ? char : looksLike(char);
+    const isSign = signs.has(char) && (wasSign || /[A-Za-z\d]/.test(last) || /[:/]/.test(last) && !inAsian);
+    const like = isSign ? signs.get(char) : char > '\u24b5' && circled.test(char) && !inWords.has(index) ? char : looksLike(char);
     if (like !== char) found.push({ at, char, like });
     plain.push(like);
     last = like;
+    wasSign = isSign;
+    if (!/[:/]/.test(like)) inAsian = asian.test(like);
     index += char.length;
     at++;
   }

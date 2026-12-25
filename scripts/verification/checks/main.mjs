@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { mixedLines, mixedText } from '../pdf-line-samples.mjs';
 
 // Waits until `read` returns something that `accept` likes, and fails with the last value otherwise.
 async function until(read, accept, label) {
@@ -776,6 +777,78 @@ export const checks = [
       for (const input of ['mask-center mask-top', 'drop-shadow-md drop-shadow-lg']) assert.equal((await runTool('tailwind-sorter', { input })).table?.length, 1, input);
       const { text } = await runTool('tailwind-sorter', { input: 'p-2 scale-x-75 scale-50 group backface-hidden' });
       assert.equal(text.trim(), 'group scale-50 scale-x-75 p-2 backface-hidden');
+    },
+  },
+  {
+    tool: 'word-counter',
+    name: 'a table with lines on the shared screen is read',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('word-counter');
+      const rows = [['Name', 'City', 'Amount'], ['Anna', 'Berlin', '1250'], ['Peter', 'London', '3480'], ['Maria', 'Madrid', '7615'], ['Oliver', 'Vienna', '9024']];
+      await page.evaluate((rows) => {
+        const getDisplayMedia = async () => {
+          const screen = Object.assign(document.createElement('canvas'), { width: 1000, height: 700 }), context = screen.getContext('2d');
+          const paint = () => {
+            context.fillStyle = 'white'; context.fillRect(0, 0, 1000, 700);
+            context.fillStyle = context.strokeStyle = 'black'; context.font = '28px sans-serif'; context.lineWidth = 2;
+            rows.forEach((row, y) => row.forEach((text, x) => { context.strokeRect(50 + x * 300, 50 + y * 120, 300, 120); context.fillText(text, 80 + x * 300, 122 + y * 120); }));
+          };
+          paint();
+          setInterval(paint, 100);
+          return screen.captureStream(10);
+        };
+        Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getDisplayMedia } });
+      }, rows);
+      await page.click('[data-action="screen-ocr"]');
+      await until(() => resultOf(page, 0), (text) => rows.flat().every((word) => text.includes(word)) || /No text was recognized/.test(text), 'the screen was not read');
+      const text = await resultOf(page, 0);
+      assert.deepEqual(rows.flat().filter((word) => !text.includes(word)), []);
+    },
+  },
+  {
+    tool: 'extract-hex-colors',
+    name: 'colors behind a line height or another color are listed',
+    async run({ open }) {
+      const { runTool } = await open();
+      for (const [input, colors] of [['a{font:12px/1.5#333;color:#000}', '#333 #000'], ['#fff#000', '#fff #000'], ['#111/#222/#333/#444 page.html#add docs/a.b/#add', '#111 #222 #333 #444']])
+        assert.equal((await runTool('extract-hex-colors', { input })).text.split('\n').join(' '), colors, input);
+    },
+  },
+  {
+    tool: 'confusables-checker',
+    name: 'two slash look-alikes in a row are both listed',
+    async run({ open }) {
+      const { runTool } = await open();
+      for (const [input, plain] of [['https:\u2044\u2044paypal.com', 'https://paypal.com'], ['a.com\u2044\u2044b', 'a.com//b']]) {
+        const { table, text } = await runTool('confusables-checker', { input });
+        assert.equal(table?.length, 2, input);
+        assert.ok(text.endsWith(plain), text);
+      }
+    },
+  },
+  {
+    tool: 'common-ports-reference',
+    name: 'names with a hyphen find the port',
+    async run({ open }) {
+      const { runTool } = await open();
+      for (const [query, port] of [['pi-hole', '53'], ['e-mail', '25'], ['home-assistant', '8123']]) assert.equal((await runTool('common-ports-reference', { query })).table?.[0]?.[0], port, query);
+    },
+  },
+  {
+    tool: 'pii-scanner',
+    name: 'numbers behind compound words for a phone or fax are hidden here and in Text Redactor',
+    async run({ open }) {
+      const { runTool } = await open(), input = ['Faxnummer: 555-0147', 'Telnr. 9876543210', '{"mobileNumber": "555-0199"}', 'Mobilfunk: 9876543211', '', 'name;Faxnummern', 'Ada;555-0148'].join('\n');
+      for (const [tool, values] of [['pii-scanner', { input, redact: true }], ['text-redactor', { input }]]) assert.doesNotMatch((await runTool(tool, values)).text, /555-01|98765/, tool);
+    },
+  },
+  {
+    tool: 'pdf-to-text',
+    name: 'English lines with Arabic or Hebrew words keep their order, and phone numbers begin with their first digits',
+    async run({ open }) {
+      const { runTool } = await open(), { text } = await runTool('pdf-to-text', { files: { name: 'mixed.pdf', mimeType: 'application/pdf', buffer: mixedText() } });
+      assert.deepEqual(text.trim().split('\n'), mixedLines);
     },
   },
 ];
