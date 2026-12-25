@@ -1766,7 +1766,10 @@ function wireForm(pane, pending) {
   form.querySelector('[data-tool-preview]')?.addEventListener('click', () => run({ pressed: true, preview: true }));
   form.addEventListener('submit', event => { event.preventDefault(); run({ pressed: true }); });
   form.addEventListener('input', event => {
-    if (event.target.type === 'file') return;
+    const { target } = event;
+    if (target.type === 'file') return;
+    // Whoever types or picks something wants it to be used. fill() sends this event to the form itself, with the choices of the user.
+    if (target !== form && target.value) chooseFor(item.fields.find(field => field.id === fieldOf(target)));
     if (pane.index === 0) dropLinkValues();
     clearTimeout(draftTimer);
     draftTimer = setTimeout(saveDraft, 250);
@@ -2397,7 +2400,7 @@ app.addEventListener('click', async event => {
         const worker = await Tesseract.createWorker('eng', 1, { workerPath: '/ocr/worker.min.js', corePath: '/ocr', langPath: '/ocr', gzip: true, cacheMethod: 'none' });
         try {
           const { data } = await worker.recognize(blob);
-          if (!pane.closed) pane.show({ text: data.text || '(no text recognized)' }, { pressed: true });
+          if (!pane.closed) pane.show(data.text.trim() ? { text: data.text } : { text: '', note: 'No text was recognized. Enlarge the text on the screen and try again.' }, { pressed: true });
         } finally { await worker.terminate().catch(() => {}); }
       } catch (error) { if (error?.name !== 'NotAllowedError') toast('Screen OCR failed: ' + explainFailure(error)); }
       break;

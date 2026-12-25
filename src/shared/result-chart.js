@@ -1,5 +1,6 @@
 // The chart of a result, { mode, points: [[name, value]], label }, in the colours of the page.
 import { imageBlob } from './canvas.js';
+import { fittingText, writeNames } from './chart-names.js';
 import { extent } from './numbers.js';
 
 export function drawResultChart(canvas, { mode, points, label }) {
@@ -13,7 +14,7 @@ export function drawResultChart(canvas, { mode, points, label }) {
   if (min === max) max = 1;
   ctx.font = '14px sans-serif';
   ctx.fillStyle = foreground;
-  ctx.fillText(label || '', 22, 24);
+  ctx.fillText(fittingText(ctx, label || '', width - 44), 22, 24);
   if (mode === 'Pie') {
     const total = values.reduce((sum, value) => sum + Math.max(value, 0), 0);
     let start = -Math.PI / 2;
@@ -22,7 +23,7 @@ export function drawResultChart(canvas, { mode, points, label }) {
       const end = start + 2 * Math.PI * value / total;
       ctx.fillStyle = `hsl(${i * 137.5}, 63%, 59%)`;
       ctx.beginPath(); ctx.moveTo(215, 177); ctx.arc(215, 177, 130, start, end); ctx.fill();
-      if (i < 12) { ctx.fillRect(390, 55 + i * 21, 12, 12); ctx.fillStyle = foreground; ctx.fillText(String(name).slice(0, 35), 414, 65 + i * 21); }
+      if (i < 12) { ctx.fillRect(390, 55 + i * 21, 12, 12); ctx.fillStyle = foreground; ctx.fillText(fittingText(ctx, name, width - 424), 414, 65 + i * 21); }
       start = end;
     });
     return;
@@ -52,8 +53,7 @@ export function drawResultChart(canvas, { mode, points, label }) {
   if (mode === 'Line') ctx.stroke();
   if (mode === 'Scatter') ctx.fill();
   ctx.fillStyle = foreground;
-  ctx.textAlign = 'center';
-  points.forEach(([name], i) => { if (i % Math.ceil(points.length / 9) === 0) ctx.fillText(String(name).slice(0, 9), left + (i + 0.5) * step, height - 23); });
+  writeNames(ctx, points.map(([name]) => name), { left, step, y: height - 23 });
 }
 /** The chart as a PNG on the background of its panel. */
 export function chartPicture(chart) {

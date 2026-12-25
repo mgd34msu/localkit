@@ -32,10 +32,17 @@ export const encoder = new TextEncoder();
 export const decoder = new TextDecoder();
 export const utf8 = value => encoder.encode(value);
 export const asHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+// Bytes as in a dump (48 65 or 48:65), a list (0x48, 0x65) or program code (\x48\x65). Spaces, colons and dashes may
+// stand anywhere, but a comma or a prefix ends a byte. Only a prefix says that 0xA is the byte 0A.
 export function fromHex(input) {
-  const value = input.replace(/0x|[\s:-]/gi, '');
-  if (value.length % 2 || /[^a-f\d]/i.test(value)) throw new Error('Enter complete hexadecimal bytes.');
-  return Uint8Array.from(value.match(/../g) || [], byte => Number.parseInt(byte, 16));
+  const parts = input.split(/(0x|\\x|[,;|'"()[\]{}]+)/i);
+  let hex = '';
+  for (let i = 0; i < parts.length; i += 2) {
+    const digits = parts[i].replace(/[\s:-]/g, ''), single = digits.length === 1 && /x$/i.test(parts[i - 1] ?? '');
+    if (digits.length % 2 && !single || /[^a-f\d]/i.test(digits)) throw new Error('Enter complete hexadecimal bytes with two digits each, such as 48 65, 0x48, 0x65 or \\x48\\x65.');
+    hex += single ? '0' + digits : digits;
+  }
+  return Uint8Array.from(hex.match(/../g) || [], byte => Number.parseInt(byte, 16));
 }
 export function toBase64(bytes) {
   if (bytes.toBase64) return bytes.toBase64();

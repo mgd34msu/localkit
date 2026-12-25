@@ -580,4 +580,136 @@ export const checks = [
       assert.equal(await page.evaluate(() => scrollY), before);
     },
   },
+  {
+    tool: 'color-tools',
+    name: 'typing or picking in a field that belongs to a choice sets the choice',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      const chosen = (name) => field(page, name).inputValue();
+      const typed = async (name, text) => { await field(page, name).fill(''); await field(page, name).pressSequentially(text); };
+      await openTool('color-tools');
+      await field(page, 'picker').fill('#ff0000');
+      await shows(page, 0, /#ff0000/);
+      assert.equal(await chosen('source'), 'Picker');
+      assert.doesNotMatch(await resultOf(page, 0), /This is the color of/);
+      await typed('value', 'teal');
+      await shows(page, 0, /#008080/);
+      assert.equal(await chosen('source'), 'CSS color field');
+      await field(page, 'picker').fill('#00ff00');
+      await shows(page, 0, /#00ff00/);
+      // A choice by hand stays until something is entered again, and so does one from an earlier visit.
+      await field(page, 'source').selectOption('CSS color field');
+      await shows(page, 0, /#008080/);
+      await page.waitForFunction(() => JSON.parse(localStorage.getItem('localkit:draft:color-tools') || '{}').source === 'CSS color field');
+      await page.reload();
+      await shows(page, 0, /#008080/);
+      assert.deepEqual([await chosen('source'), await chosen('picker')], ['CSS color field', '#00ff00']);
+
+      await openTool('blurhash');
+      assert.equal(await chosen('mode'), 'Encode image');
+      await field(page, 'width').fill('64');
+      assert.equal(await chosen('mode'), 'Encode image');
+      await typed('hash', 'LEHV6nWB2yk8pyo0adR*.7kCMdnj');
+      assert.equal(await chosen('mode'), 'Decode BlurHash');
+      await field(page, 'mode').selectOption('Encode image');
+      await field(page, 'hash').fill('');
+      assert.equal(await chosen('mode'), 'Encode image', 'emptying a field asks for nothing');
+
+      await openTool('base64-file-converter');
+      await field(page, 'files').setInputFiles({ name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') });
+      assert.equal(await chosen('mode'), 'File to Base64');
+      await run(page);
+      await shows(page, 0, /aGVsbG8=/);
+      await typed('input', 'aGk=');
+      assert.equal(await chosen('mode'), 'Base64 to File');
+      await run(page);
+      await shows(page, 0, /2 bytes decoded/);
+    },
+  },
+  {
+    tool: 'color-tools',
+    name: 'a preset brings back its own choice, whatever stands in the other fields',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('color-tools');
+      await page.evaluate(() => { window.prompt = () => 'By hand'; });
+      await field(page, 'value').fill('teal');
+      await field(page, 'picker').fill('#ff0000');
+      await field(page, 'source').selectOption('CSS color field');
+      await page.click('[data-action="save-preset"]');
+      await field(page, 'picker').fill('#00ff00');
+      await shows(page, 0, /#00ff00/);
+      await page.locator('#preset-select').selectOption('By hand');
+      await shows(page, 0, /#008080/);
+      assert.deepEqual([await field(page, 'source').inputValue(), await field(page, 'picker').inputValue()], ['CSS color field', '#ff0000']);
+    },
+  },
+  {
+    tool: 'extract-hex-colors',
+    name: 'colors in lists, tables, code and beside an emoji are listed',
+    async run({ open }) {
+      const { runTool } = await open();
+      for (const [input, colors] of [
+        ['#ec3d25/#297cfc/#ffffff', '#ec3d25 #297cfc #ffffff'], ['Site,Color\nhttps://a.org,#ff0000\nhttps://b.org,#00ff00', '#ff0000 #00ff00'],
+        ['❤️#ff0000 1️⃣#abc', '#ff0000 #abc'], ['"#fff\\n#000\\t#111"', '#fff #000 #111'], ['{"u":"https:\\/\\/a.org\\/p\\/-#abc"} #def', '#def'],
+      ]) assert.equal((await runTool('extract-hex-colors', { input })).text.split('\n').join(' '), colors, input);
+    },
+  },
+  {
+    tool: 'msgpack-viewer',
+    name: 'bytes in a list or in program code are read, also those of one digit',
+    async run({ open }) {
+      const { runTool } = await open();
+      for (const input of ['0x92 0xD 0xA', '{0x92, 0xD, 0xA};', '"\\x92\\x0D\\x0A"', '920d0a']) assert.deepEqual(JSON.parse((await runTool('msgpack-viewer', { input })).text), [13, 10], input);
+      assert.match((await runTool('msgpack-viewer', { input: '920d0' })).error, /Enter complete hexadecimal bytes/);
+      const encrypted = (await runTool('xor-cipher', { input: 'Hi', key: 'a' })).text;
+      assert.equal((await runTool('xor-cipher', { input: encrypted.replace(/../g, (byte) => `0x${byte}, `), mode: 'Decrypt', key: '0x61', hexKey: true })).text, 'Hi');
+      assert.equal((await runTool('rc4-cipher', { input: '\\x01\\x02', mode: 'Decrypt', key: '0xD 0xA', hexKey: true })).text, (await runTool('rc4-cipher', { input: '0102', mode: 'Decrypt', key: '0d0a', hexKey: true })).text);
+    },
+  },
+  {
+    tool: 'csv-chart',
+    name: 'the saved chart shows the same as the chart on the page, also with long names',
+    async run({ open }) {
+      const { page, runTool } = await open();
+      const names = ['Northern region', 'Southern region', 'Eastern region'];
+      for (const mode of ['Bar', 'Line', 'Pie']) {
+        await runTool('csv-chart', { input: 'name,value\n' + names.map((name, i) => `${name},${i + 1}`).join('\n'), column: 'value', label: 'name', mode });
+        const different = await page.evaluate(async () => {
+          const shown = document.querySelector('#result canvas.chart'), saved = await createImageBitmap(await (await fetch(document.querySelector('#result a[download="chart.png"]').href)).blob());
+          const draw = (picture) => {
+            const canvas = Object.assign(document.createElement('canvas'), { width: shown.width, height: shown.height }), context = canvas.getContext('2d', { willReadFrequently: true });
+            context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim();
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(picture, 0, 0);
+            return context.getImageData(0, 0, canvas.width, canvas.height).data;
+          };
+          const [first, second] = [draw(shown), draw(saved)];
+          return first.reduce((sum, value, i) => sum + (Math.abs(value - second[i]) > 24), 0);
+        });
+        assert.equal(different, 0, `${mode}: ${different} values differ`);
+      }
+    },
+  },
+  {
+    tool: 'word-counter',
+    name: 'a shared screen without text gives a note and no text',
+    async run({ open }) {
+      const { page, openTool } = await open();
+      await openTool('word-counter');
+      await page.evaluate(() => {
+        const getDisplayMedia = async () => {
+          const screen = Object.assign(document.createElement('canvas'), { width: 640, height: 200 }), context = screen.getContext('2d');
+          const paint = () => { context.fillStyle = 'white'; context.fillRect(0, 0, 640, 200); };
+          paint();
+          setInterval(paint, 100);
+          return screen.captureStream(10);
+        };
+        Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getDisplayMedia } });
+      });
+      await page.click('[data-action="screen-ocr"]');
+      await shows(page, 0, /No text was recognized/);
+      assert.equal(await page.locator('#result .text-output').innerText(), '');
+    },
+  },
 ];

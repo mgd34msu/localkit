@@ -69,9 +69,10 @@ GitHub runs all of this for every push and pull request (`.github/workflows/ci.y
 
 ## Layout
 
-- `index.html`, `src/main.js` — app shell, browse, settings, Your Files library
+- `index.html`, `src/main.js` — app shell, browse, settings, tool forms, chains of tools
+- `src/recipes-page.js`, `src/result-view.js`, `src/your-files.js` — Recipes page, how a result is shown and sent to another tool, Your Files library; `src/page-parts.js` holds what these and `main.js` share
 - `src/catalog.js` + `src/subcategories.json` — tool registry and taxonomy
-- `src/widgets.js` — tool forms/engines (lazy-loaded), chaining ("Send output to")
+- `src/widgets.js` — the interactive tools that draw their own page, such as clocks and games (lazy-loaded); `src/tools/` holds the tools that run from a form
 - `src/image-editor.js`, `src/suite-*.js` — the 11 Studios
 - `server.mjs` — static server, PWA headers, `/healthz`, `/api/bind`, `/api/server` (live rebind + TLS)
 - `scripts/` — `setup.sh`, build steps (`offline.mjs`, `tex-assets.mjs`), `verify-tools.mjs`, `unit/`
