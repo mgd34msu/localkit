@@ -531,7 +531,8 @@ const photoShape = [
   color('shapeInk', 'Annotation color', '#ef6f62'), number('stroke', 'Annotation line width', 4, { min: 1, max: 50 }),
 ];
 async function editPhoto(image, values) {
-  let note, result = values.x || values.y || values.cropWidth || values.cropHeight ? crop(image, { x: values.x, y: values.y, width: values.cropWidth, height: values.cropHeight }) : imageCanvas(image);
+  const { besideArea } = await import('../shared/place.js'), notes = [];
+  let result = values.x || values.y || values.cropWidth || values.cropHeight ? crop(image, { x: values.x, y: values.y, width: values.cropWidth, height: values.cropHeight }) : imageCanvas(image);
   if (values.angle || values.horizontal || values.vertical) result = turn(result, values);
   if (values.width || values.height) result = resize(result, values);
   if ([values.brightness, values.contrast, values.saturation].some(value => value !== 100)) {
@@ -548,12 +549,16 @@ async function editPhoto(image, values) {
     const overlay = await imageOf(layer);
     try {
       const scale = values.layerWidth ? values.layerWidth / overlay.width : 1;
+      const beside = besideArea({ x: values.layerX, y: values.layerY }, result, { area: 'the picture', unit: 'pixels', names: ['Overlay left', 'Overlay top'] });
+      if (beside) { notes.push(`${beside} ${values.layers.length > 1 ? 'The overlays were' : 'The overlay was'} not added.`); break; }
       drawSmooth(ctx, overlay, values.layerX, values.layerY, overlay.width * scale, overlay.height * scale);
     } finally { overlay.close?.(); }
   }
   ctx.restore();
   if (values.shape !== 'None') {
     const { shape, shapeX: x, shapeY: y, shapeWidth: width, shapeHeight: height, shapeInk, stroke } = values;
+    const beside = besideArea({ x, y }, result, { area: 'the picture', unit: 'pixels', names: ['Annotation left', 'Annotation top'], reach: stroke / 2 });
+    if (beside) notes.push(`${beside} The annotation was not added.`);
     ctx.beginPath();
     ctx.strokeStyle = shapeInk;
     ctx.lineWidth = stroke;
@@ -562,8 +567,12 @@ async function editPhoto(image, values) {
     else { ctx.moveTo(x, y); ctx.lineTo(x + width, y + height); }
     ctx.stroke();
   }
-  if (values.caption) ({ canvas: result, note } = await caption(result, { ...values, ink: '#ffffff' }));
-  return { canvas: result, note };
+  if (values.caption) {
+    const written = await caption(result, { ...values, ink: '#ffffff' });
+    result = written.canvas;
+    notes.push(written.note);
+  }
+  return { canvas: result, note: notes.filter(Boolean).join(' ') || undefined };
 }
 imageTool('photo-editor', 'Crop, rotate, flip, adjust colors, add layers and annotate an image before export.', editPhoto,
   [...rotateFields.map(field => ({ ...field, value: field.id === 'angle' ? 0 : field.value })), ...dimensions(0, 0), toggle('keep', 'Preserve aspect ratio', true),
@@ -572,9 +581,9 @@ imageTool('photo-editor', 'Crop, rotate, flip, adjust colors, add layers and ann
 tools['photo-editor'].preview = async values => {
   const image = await imageOf(requireFile(values.files, 'source image'));
   try {
-    const { canvas } = await editPhoto(image, values);
+    const { canvas, note } = await editPhoto(image, values);
     // A JPEG has no transparent parts, so the preview shows the white that the file gets.
-    return { canvas: values.format === 'JPEG' ? flattened(canvas) : canvas, note: 'Preview only. Run the tool to download the image.' };
+    return { canvas: values.format === 'JPEG' ? flattened(canvas) : canvas, note: [note, 'Preview only. Run the tool to download the image.'].filter(Boolean).join(' ') };
   }
   finally { image.close?.(); }
 };

@@ -10,6 +10,8 @@ import { frontmatterNote } from '../shared/frontmatter.js';
 import { holdsPdf } from '../shared/file-routing.js';
 
 // These parts load with the first run that uses them, because every page loads this file.
+let besideArea;
+const needPlace = async () => { ({ besideArea } = await import('../shared/place.js')); };
 let compareTexts;
 const needCompare = async () => { ({ compareTexts } = await import('../shared/compare.js')); };
 let htmlToMarkdown, showHtml;
@@ -303,6 +305,8 @@ const numbers = (key, title, value, min = 0, max = 10000) => number(key, title, 
 const points = (key, title, value, min = 0) => number(key, `${title} (points)`, value, { min, step: 'any' });
 const positions = [points('x', 'Left', 36), points('y', 'Top', 36)];
 const rectangle = [...positions, points('width', 'Width', 180, 1), points('height', 'Height', 36, 1)];
+const placeless = ['Fill form field', 'Rotate', 'Organize', 'Insert blank page'];
+const besidePage = (values, size, page) => besideArea(values, size, { area: `page ${page}`, unit: 'points' });
 const note = text('label', 'Text', 'LocalKit');
 const inkField = color('ink', 'Text color', '#202328');
 const sizeField = numbers('size', 'Font size (points)', 16, 4, 420);
@@ -423,7 +427,7 @@ function fitTurned(face, content, { width, height, size }) {
 }
 // Draws on or changes the pages of a document. Returns { report, notes } for savePDF().
 async function annotate(document, indices, values, id, signal) {
-  await Promise.all([needPdfErase(), needPdfText(), needPageText()]);
+  await Promise.all([needPdfErase(), needPdfText(), needPageText(), needPlace()]);
   const pdfLib = await lib();
   const { StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix, breakTextIntoLines } = pdfLib;
   if (id === 'pdf-remove-metadata') {
@@ -454,8 +458,8 @@ async function annotate(document, indices, values, id, signal) {
     // pdf-lib draws a tab as spaces.
     try { signature.encodeText(splitLines(values.label).join('').replaceAll('\t', ' ')); } catch { signature = null; }
   }
-  const cut = new Set(), replaced = [], pause = breather(signal);
-  const source = values.action === 'Replace text' && await pdfSource(document);
+  const cut = new Set(), cutRight = new Set(), outside = [], replaced = [], pause = breather(signal);
+  const source = values.action === 'Replace text' && await pdfSource(document), placed = values.x !== undefined && !placeless.includes(values.action);
   for (const [order, index] of indices.entries()) {
     await pause();
     const page = document.getPage(index);
@@ -469,6 +473,10 @@ async function annotate(document, indices, values, id, signal) {
       const area = view.areaToFile(values);
       page.setCropBox(area.x, area.y, area.width, area.height);
       continue;
+    }
+    if (placed) {
+      const beside = besidePage(values, view, index + 1);
+      if (beside) { outside.push([index + 1, beside]); continue; }
     }
     if (values.action === 'Replace text') replaced.push([index + 1, await eraseText(source, index, values)]);
     await drawOnView(page, ({ width, height }) => {
@@ -491,6 +499,7 @@ async function annotate(document, indices, values, id, signal) {
           page.pushOperators(popGraphicsState());
         });
         if (y - (up ? 0 : rows.length - 1) * leading < 0) cut.add(index + 1);
+        if (rows.some(row => face.width(row, high) > width - x + .5)) cutRight.add(index + 1);
       };
       if (id === 'pdf-watermark') {
         const { rows, size: fitted } = fitTurned(face, values.label, { width: width - 24, height: height - 24, size });
@@ -528,11 +537,14 @@ async function annotate(document, indices, values, id, signal) {
             .flatMap(line => (wide(line.trimEnd()) > Math.max(1, width - x) ? breakTextIntoLines(line.trimEnd(), [''], room, wide) : line));
           page.drawText(rows.join('\n'), { font: signature, size, color: ink, x, y: y - size, lineHeight: leading });
           if (y - size - (rows.length - 1) * leading < 0) cut.add(index + 1);
+          if (rows.some(row => wide(row.trimEnd()) > width - x + .5)) cutRight.add(index + 1);
         } else write(values.label, x, y - size);
       }
     });
   }
-  return { notes: [replaced.length && replacedNote(replaced), cut.size && `Some text runs over the bottom edge ${onPages([...cut])}.`, type.note()] };
+  if (outside.length && outside.length === indices.length) throw new Error(outside[0][1]);
+  const beside = outside.length && `The chosen place lies outside ${onPages(outside.map(([page]) => page)).slice(3)}, so nothing was added there.`;
+  return { notes: [beside, replaced.length && replacedNote(replaced), cutRight.size && `Some text runs over the right edge ${onPages([...cutRight])}.`, cut.size && `Some text runs over the bottom edge ${onPages([...cut])}.`, type.note()] };
 }
 for (const [id, [description, fields]] of Object.entries(layoutOps)) tools[id] = tool(description, [pdf, password, ...(['pdf-flatten', 'pdf-remove-metadata'].includes(id) ? [] : [pageField]), ...fields], async (values, context) => {
   await Promise.all([needPdfPages(), needPdfOpen()]);
@@ -1152,13 +1164,14 @@ tools['images-to-pdf'] = tool('Put images on the pages of one PDF, with paper si
 
 for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-redact', 'pdf-crop']) {
   tools[id].preview = async values => {
-    await Promise.all([needPdfOpen(), needPdfErase()]);
+    await Promise.all([needPdfOpen(), needPdfErase(), needPlace()]);
     const file = requireFile(values.files, 'PDF');
     const document = await pictureView(file, values.password);
     try {
       const index = pages(values.pages || '', document.numPages)[0];
       const { canvas, viewport } = await renderPage(document, index, 1.1);
-      const planned = values.action === 'Replace text' && await loadPDF(file, values.password).then(async origin => replacedNote([[index + 1, await eraseText(origin, index, values, { try: true })]], true));
+      const beside = !placeless.includes(values.action) && besidePage(values, { width: viewport.width / viewport.scale, height: viewport.height / viewport.scale }, index + 1);
+      const planned = !beside && values.action === 'Replace text' && await loadPDF(file, values.password).then(async origin => replacedNote([[index + 1, await eraseText(origin, index, values, { try: true })]], true));
       if (values.width && values.height) {
         const ctx = canvas.getContext('2d');
         ctx.setLineDash([6, 4]);
@@ -1168,7 +1181,7 @@ for (const id of ['pdf-editor', 'pdf-studio', 'pdf-annotate', 'pdf-sign', 'pdf-r
       }
       return {
         canvas,
-        note: [`Page ${index + 1} preview. Click the page to set a new position, then run the tool to export.`, planned, barcodeNote(await undrawnBarcodes(document, [index]))].filter(Boolean).join(' '),
+        note: [`Page ${index + 1} preview. Click the page to set a new position, then run the tool to export.`, beside, planned, barcodeNote(await undrawnBarcodes(document, [index]))].filter(Boolean).join(' '),
         placement: { scale: viewport.scale },
       };
     } finally { await document.loadingTask.destroy(); }

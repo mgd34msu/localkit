@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { deflateSync } from 'node:zlib';
+import { PDFDocument } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { statedTexts } from '../../src/shared/pdf-erase.js';
 import { readOdt } from '../../src/shared/odt.js';
@@ -9,11 +11,14 @@ import { pngState } from '../../src/shared/pdf-image.js';
 import { checkEnd, isCutOff } from '../../src/shared/pdf-open.js';
 import { openPdf } from '../../src/shared/pdf-pages.js';
 import { hasLetters, pageStrings, readPage, usualLetters } from '../../src/shared/pdf-reading.js';
+import { besideArea } from '../../src/shared/place.js';
 import { readRtf } from '../../src/shared/rtf.js';
 import { blocksForPDF, blocksMarkup, blocksText, blocksWords } from '../../src/shared/text-blocks.js';
 import { textStyles, withoutMarks } from '../../src/shared/text-styles.js';
 import { pdfFile, textPdf } from '../verification/pdf-samples.mjs';
 import { scriptLines, scriptsText, stated, writtenPdf } from '../verification/pdf-script-samples.mjs';
+import { outsidePlaces } from '../verification/places.mjs';
+import './asset-urls.mjs';
 
 async function read(bytes, look) {
   const task = getDocument({ data: new Uint8Array(bytes), verbosity: 0 });
@@ -215,4 +220,57 @@ test('ODT for a PDF: the formatting of styles, the styles they are based on, and
   assert.match(plainText(plain.blocks), /^Price 100 x 80234\n/);
   assert.equal(blocksWords(blocks), blocksWords(plain.blocks));
   assert.ok(plain.blocks.every((block) => !block.ids || block.rows));
+});
+
+test('LK-005 a stream that an appended update stores again keeps its last byte, wherever its new length stands', async () => {
+  const contents = (data) => `<< /Length 6 0 R >>\nstream\n${data}\nendstream`;
+  const first = (data, length = { 6: String(data.length) }) => pdfFile({
+    1: '<< /Type /Catalog /Pages 2 0 R >>', 2: '<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 200 200] >>', 3: '<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>',
+    4: contents(data), 5: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', ...length,
+  });
+  const packed = (length) => `<< /Type /ObjStm /N 1 /First 4 /Length ${4 + String(length).length} >>\nstream\n6 0 ${length}\nendstream`;
+  // The parts are read in the order of the file, so an update only needs its objects here.
+  const update = (...objects) => objects.map(([number, body]) => `${number} 0 obj\n${body}\nendobj\n`).join('');
+  const newer = '0 0 1 rg 0 0 9 9 re f\n', last = '1 0 0 rg 0 0 100 100 re f\r', water = 'BT /F 9 Tf (a stream of water) Tj ET';
+  const again = (data) => update([4, contents(data)], [6, data.length]);
+  const files = {
+    'one update': [first('0 g\n'), again(last)], 'two updates': [first('0 g\n'), again(newer), again(last)], 'the length comes first': [first('0 g\n'), update([6, last.length], [4, contents(last)])],
+    'the old text holds the word stream': [first(water), again(last)], 'the new length is packed': [first('0 g\n'), update([4, contents(last)], [7, packed(last.length)])],
+    'both lengths are packed': [first('0 g\n', { 8: packed(4) }), update([4, contents(last)], [7, packed(last.length)])],
+  };
+  for (const [name, parts] of Object.entries(files)) {
+    const saved = await PDFDocument.load(await (await openPdf(Buffer.concat(parts.map((part) => Buffer.from(part, 'latin1'))))).save());
+    const page = saved.getPage(0).node;
+    assert.equal(Buffer.from(page.Contents().contents).toString('latin1'), last, name);
+    assert.ok(page.Resources().toString().includes('/F 5 0 R'), name);
+  }
+});
+
+const source = new URL('../../src/', import.meta.url);
+test('LK-005 every part opens PDFs with openPdf(), which reads the whole streams', () => {
+  const parts = readdirSync(source, { recursive: true }).filter((name) => name.endsWith('.js') && /PDFDocument\s*\.load\(/.test(readFileSync(new URL(name, source), 'utf8')));
+  assert.deepEqual(parts, ['shared/pdf-pages.js']);
+});
+
+test('a typed place outside of a page or picture is named with the size of the area', () => {
+  const page = { area: 'page 2', unit: 'points' }, A4 = { width: 595.276, height: 841.89 };
+  assert.equal(besideArea({ x: 594, y: 841 }, A4, page), '');
+  assert.equal(besideArea({ x: 595, y: 0 }, A4, page), 'Left 595 lies at the edge of page 2, which is 595.28 points wide.');
+  assert.equal(besideArea({ x: 20000, y: 900 }, A4, page), 'Left 20000 lies outside page 2, which is 595.28 points wide. Top 900 lies outside page 2, which is 841.89 points high.');
+  const line = { area: 'the picture', unit: 'pixels', names: ['Annotation left', 'Annotation top'], reach: 25 };
+  assert.equal(besideArea({ x: 320, y: 0 }, { width: 300, height: 200 }, line), '');
+  assert.equal(besideArea({ x: 325, y: 0 }, { width: 300, height: 200 }, line), 'Annotation left 325 lies outside the picture, which is 300 pixels wide.');
+});
+
+// Add a new tool to scripts/verification/places.mjs, so that the check runs it with a place outside of its page or picture.
+test('every tool with fields for a place on a page or picture is checked with a place outside of it', async () => {
+  const found = [];
+  for (const name of readdirSync(new URL('tools/', source))) {
+    if (!name.endsWith('.js') || name.endsWith('-worker.js') || name === 'schema.js') continue;
+    const { tools } = await import(new URL('tools/' + name, source));
+    for (const [id, { fields = [] }] of Object.entries(tools || {})) {
+      if (fields.some(({ type, label = '' }) => type === 'number' && /\bleft( \((px|points)\))?$|hotspot x/i.test(label) && !/(top|bottom) left/i.test(label))) found.push(id);
+    }
+  }
+  assert.deepEqual(found.sort(), Object.keys(outsidePlaces));
 });

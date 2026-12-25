@@ -6,8 +6,9 @@ import { PDFDocument, PDFName } from 'pdf-lib';
 import { TextReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
 import { heicSample } from '../heif-samples.mjs';
 import { pdfFile, textPdf } from '../pdf-samples.mjs';
-import { difference, render } from '../pdf-read.mjs';
+import { difference, hasInk, readPicture, render } from '../pdf-read.mjs';
 import { scriptLines, scriptsText } from '../pdf-script-samples.mjs';
+import { outsidePlaces } from '../places.mjs';
 
 const file = (name, buffer, mimeType = 'application/pdf') => ({ name, mimeType, buffer: Buffer.from(buffer) });
 async function run(session, tool, values) {
@@ -349,6 +350,72 @@ export const checks = [
       const read = await run(session, 'odt-studio', { files: odt, mode: 'Text and preview' });
       assert.equal(Buffer.from(read.files[0].bytes).toString(), 'Now 100 80 at our shop\n');
       assert.match(read.note, /^Some text is struck through/);
+    },
+  },
+  {
+    tool: 'pdf-sign', name: 'a place outside of the page is named with its page, and nothing is given out without the addition',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const one = file('one.pdf', textPdf([{ text: 'Page', size: [300, 200] }])), sizes = file('sizes.pdf', textPdf([{ text: 'Small', size: [300, 200] }, { text: 'Large', size: [900, 900] }]));
+      const picture = { name: 'dot.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') };
+      const wide = (left) => `Left ${left} lies outside page 1, which is 300 points wide.`, high = 'Top 1000 lies outside page 1, which is 200 points high.';
+      for (const [tool, values, message] of [
+        ['pdf-sign', { x: 1000, y: 20, label: 'Jo' }, wide(1000)], ['pdf-sign', { x: 20000, y: 20, label: 'Jo' }, wide(20000)], ['pdf-sign', { x: 20, y: 1000, label: 'Jo' }, high],
+        ['pdf-sign', { x: 1000, y: 20, overlay: picture }, wide(1000)], ['pdf-annotate', { x: 20000, y: 20, label: 'Jo' }, wide(20000)], ['pdf-annotate', { action: 'Highlight', x: 20000, y: 1000 }, `${wide(20000)} ${high}`],
+        ['pdf-annotate', { action: 'Rectangle', x: 299.8, y: 20 }, 'Left 299.8 lies at the edge of page 1, which is 300 points wide.'], ['pdf-add-date', { x: 1000, y: 20 }, wide(1000)],
+        ['pdf-editor', { action: 'Text', x: 1000, y: 20 }, wide(1000)], ['pdf-studio', { action: 'Replace text', x: 1000, y: 20 }, wide(1000)],
+      ]) {
+        const { error, files } = await session.runTool(tool, { files: one, ...values });
+        assert.deepEqual([error, files?.length || 0], [message, 0], `${tool} ${JSON.stringify({ ...values, overlay: undefined })}`);
+      }
+      // Where the place fits on some of the pages, these are changed and the others are named.
+      const some = await run(session, 'pdf-sign', { files: sizes, x: 700, y: 20, label: 'Jo' });
+      assert.match(some.note, /^The chosen place lies outside page 1, so nothing was added there\./);
+      assert.deepEqual([1, 2].map((page) => difference(render(some.files[0].bytes, page), render(sizes.buffer, page)) > 0), [false, true]);
+      // Actions without a place do not look at it, and a word that is cut off on the right names this edge.
+      assert.equal((await run(session, 'pdf-editor', { files: one, action: 'Rotate', x: 1000, y: 20 })).note, '');
+      assert.match((await run(session, 'pdf-add-date', { files: one, x: 297, y: 5, size: 10 })).note, /^Some text runs over the right edge on page 1\./);
+      assert.equal((await run(session, 'pdf-add-date', { files: one, x: 36, y: 36 })).note, '');
+      // The preview says it before anything is made.
+      const page = await session.openTool('pdf-sign');
+      await page.locator('#tool-form input[type=file]').first().setInputFiles(one);
+      await page.locator('#tool-form [name=x]').fill('1000');
+      await page.locator('#tool-form [name=label]').fill('Jo');
+      await page.locator('[data-tool-preview]').click();
+      await page.getByText(wide(1000)).first().waitFor();
+    },
+  },
+  {
+    tool: 'pdf-crop', name: 'every tool that takes a place as numbers says when it lies outside of the page, picture or video',
+    async run({ open, fixtures }) {
+      const session = await open({ plainHttp: true });
+      const video = `${await fixtures()}/video.mp4`, picture = { name: 'white.png', mimeType: 'image/png', buffer: execFileSync('magick', ['-size', '300x200', 'xc:white', 'png:-']) };
+      const page = file('page.pdf', textPdf(['Page']));
+      for (const [tool, [values, said]] of Object.entries(outsidePlaces)) {
+        const { error, note } = await session.runTool(tool, { files: tool.startsWith('pdf') ? page : tool.startsWith('video') ? video : picture, ...values });
+        assert.match(error || note || '', said, tool);
+      }
+    },
+  },
+  {
+    tool: 'photo-editor', name: 'an overlay or annotation outside of the picture is named, in the preview too',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const drawn = (name, size, color) => ({ name, mimeType: 'image/png', buffer: execFileSync('magick', ['-size', size, `xc:${color}`, 'png:-']) });
+      const files = drawn('white.png', '300x200', 'white'), layers = drawn('red.png', '40x40', 'red');
+      const overlay = 'Overlay left 5000 lies outside the picture, which is 300 pixels wide. The overlay was not added.', shape = 'Annotation top 5000 lies outside the picture, which is 200 pixels high. The annotation was not added.';
+      for (const [values, note, inked] of [
+        [{ layers, layerX: 5000 }, overlay, false], [{ shape: 'Ellipse', shapeY: 5000 }, shape, false], [{ layers, layerX: 5000, shape: 'Line', shapeY: 5000 }, `${overlay} ${shape}`, false],
+        [{ layers, layerX: 299 }, '', true], [{ shape: 'Rectangle', shapeX: 310, stroke: 50 }, '', true], [{ layers, layerX: 5000, shape: 'Line' }, overlay, true],
+        // The size after the cut counts.
+        [{ layers, layerX: 150, cropWidth: 100, cropHeight: 100 }, 'Overlay left 150 lies outside the picture, which is 100 pixels wide. The overlay was not added.', false],
+      ]) {
+        const result = await run(session, 'photo-editor', { files, layerX: 20, shape: 'None', shapeX: 30, shapeY: 30, stroke: 4, cropWidth: 0, cropHeight: 0, ...values }), what = JSON.stringify({ ...values, layers: undefined });
+        assert.equal(result.note, note, what);
+        assert.equal(hasInk(readPicture(result.files[0].bytes)), inked, what);
+      }
+      await session.page.locator('[data-tool-preview]').click();
+      await session.page.getByText('The overlay was not added. Preview only.').first().waitFor();
     },
   },
 ];

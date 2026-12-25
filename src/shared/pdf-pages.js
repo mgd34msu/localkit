@@ -45,21 +45,24 @@ function keepNameTexts({ prototype }) {
 // The dictionary of a stream says how long it is, often through another object that stands behind it. pdf-lib then looked for
 // the next "endstream" and took a line break before it for a separator. If the data ended with such a byte, it was cut off.
 // Data that holds the word "stream" itself, such as the text of a page, even took the next object with it.
-const lateLengths = new WeakMap(); // streams of a document whose length was not known yet when they were read
+const lateLengths = new WeakMap(); // streams of a document for which no length that was known when they were read fits
 function readWholeStreams({ PDFName, PDFNumber, PDFObjectParser, PDFRawStream, PDFRef }) {
   const { prototype } = PDFObjectParser, { parseDict, parseDictOrStream, findEndOfStreamFallback } = prototype, key = PDFName.of('Length');
   prototype.parseDict = function () { return (this.lastDict = parseDict.call(this)); };
   prototype.findEndOfStreamFallback = function (from) {
     const ref = this.lastDict?.get(key), start = this.bytes.offset(), { bytes } = this.bytes;
     if (ref instanceof PDFRef) {
-      const held = this.context.lookup(ref), length = held instanceof PDFNumber ? held.asNumber() : (this.bytes.lengths ??= storedNumbers(bytes)).get(ref.objectNumber);
-      if (length === undefined) this.late = { ref, start, bytes };
-      const next = streamEnd(bytes, start + length);
-      if (next) { this.bytes.moveTo(next); return start + length; }
+      // In a file with appended changes the number read so far can belong to an older version of the stream.
+      const held = this.context.lookup(ref), next = length => streamEnd(bytes, start + length);
+      let length = held instanceof PDFNumber ? held.asNumber() : undefined;
+      if (!next(length)) length = [...(this.bytes.lengths ??= storedNumbers(bytes)).get(ref.objectNumber) || []].find(next);
+      if (length !== undefined) { this.bytes.moveTo(next(length)); return start + length; }
+      this.late = { ref, start, bytes };
     }
     return findEndOfStreamFallback.call(this, from);
   };
   prototype.parseDictOrStream = function () {
+    this.late = undefined; // also when the stream before this one could not be read
     const found = parseDictOrStream.call(this), { late } = this;
     this.late = undefined;
     if (late && found instanceof PDFRawStream) {
@@ -69,7 +72,7 @@ function readWholeStreams({ PDFName, PDFNumber, PDFObjectParser, PDFRawStream, P
     return found;
   };
 }
-// The length can be stored in an object stream, which is read later.
+// The length, or only its last version, can be stored in an object stream that is read later.
 function setLateLengths(context) {
   for (const { ref, start, bytes, stream } of lateLengths.get(context) || []) {
     const end = start + context.lookup(ref)?.asNumber?.();
@@ -86,7 +89,7 @@ function streamEnd(bytes, at) {
   while (isBlank(bytes[at])) at++;
   return wordAt(bytes, at, 'endstream') ? at + 9 : 0;
 }
-// The objects of a file that are only a number, by the number of the object. Of several versions the last one counts.
+// The objects of a file that are only a number: every version of each, by the number of the object.
 function storedNumbers(bytes) {
   const found = new Map();
   for (let i = bytes.indexOf(106); i >= 0; i = bytes.indexOf(106, i + 1)) { // the j of "12 0 obj 345 endobj"
@@ -104,7 +107,7 @@ function storedNumbers(bytes) {
     while (isBlank(bytes[from])) from--;
     let number = 0;
     for (let unit = 1; isDigit(bytes[from]); unit *= 10) number += (bytes[from--] - 48) * unit;
-    found.set(number, value);
+    found.set(number, (found.get(number) || new Set()).add(value));
   }
   return found;
 }
