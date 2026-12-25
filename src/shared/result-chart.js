@@ -1,6 +1,6 @@
 // The chart of a result, { mode, points: [[name, value]], label }, in the colours of the page.
 import { imageBlob } from './canvas.js';
-import { columnMarks, drawKey, headingLines, layoutNames, lookAlikes, wrapText, writeText } from './chart-names.js';
+import { LISTABLE, columnMarks, drawKey, headingLines, layoutNames, lookAlikes, wrapText, writeText } from './chart-names.js';
 import { extent } from './numbers.js';
 
 // Draws over the whole canvas, on `background` if there is one. The canvas grows downwards when the label or the names need
@@ -35,7 +35,7 @@ export function drawResultChart(canvas, { mode, points, label }, background) {
   if (mode === 'Pie') {
     const total = values.reduce((sum, value) => sum + Math.max(value, 0), 0), y = 177 + headRoom;
     const alike = lookAlikes(points.slice(0, 12).map(([name]) => name)), key = [...headingKey], entries = [];
-    // The legend names the first 12 rows, each in as many lines as it needs.
+    // The legend names the first 12 rows, each in as many lines as it needs. The others are listed below, if there are not too many.
     let at = 55 + headRoom;
     points.slice(0, 12).forEach(([name, value], i) => {
       if (!total || value <= 0) { at += 21; return; }
@@ -49,6 +49,7 @@ export function drawResultChart(canvas, { mode, points, label }, background) {
       entries.push(entry);
       at += entry.height;
     });
+    if (total && points.length <= LISTABLE) points.forEach(([name, value], i) => { if (i >= 12 && value > 0) key.push([`#${i + 1}`, String(name), `hsl(${i * 137.5}, 63%, 59%)`]); });
     begin(Math.max(height + headRoom, at + 6), key);
     const turns = [];
     let start = -Math.PI / 2;

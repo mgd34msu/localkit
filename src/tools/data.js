@@ -410,7 +410,7 @@ tools['csv-chart'] = csvTool('Draw a CSV column as a bar, line, scatter or pie c
   if (mode === 'Pie') {
     const hidden = points.filter(([, value]) => value <= 0).length;
     if (hidden) notes.push(`${hidden} ${hidden === 1 ? 'value' : 'values'} of zero or less cannot be shown in a pie.`);
-    if (points.length > 12) notes.push(`The pie shows all ${points.length} rows, the legend only the first 12.`);
+    if (points.length > 12) notes.push(`The pie shows all ${points.length} rows, the legend only the first 12.${points.length <= 100 ? ' The others are listed under it.' : ''}`);
   }
   return chartResult({ mode, points, label: table.headers[index] }, notes);
 }, [field('column', 'Numeric column (optional)'), field('label', 'Label column (optional)'), choice('mode', 'Chart type', ['Bar', 'Line', 'Scatter', 'Histogram', 'Pie'])], { extra: 'ignore' });

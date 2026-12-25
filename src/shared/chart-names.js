@@ -201,6 +201,8 @@ function couldBe(name, label) {
   return name.length - last.length >= at && name.endsWith(last);
 }
 const GAP = 8;
+/** Up to this many names, those that a chart has no room for are listed under it. */
+export const LISTABLE = 100;
 /**
  * Plans the names under the bars or points of a chart. The first stands in the middle of `step` behind `left`, the others
  * follow in steps of `step`, in letters of `size` pixels. Of more than `most`, or where not all have room, only every second,
@@ -268,7 +270,10 @@ export function layoutNames(ctx, names, { left, step, y, size = 14, most = 9 }) 
   }
   const labels = found.map(({ i, name, lines, text }) => ({ i, name, lines, isWhole: !numbered && text === oneLine(name) }));
   const listed = new Set(), key = [];
-  for (const { i, name, isWhole } of labels) {
+  // Where names with words are left out, all of them are listed with their places. Numbers and dates follow from their neighbours.
+  const complete = labels.length < names.length && names.length <= LISTABLE && names.some(name => /\p{L}{2}/u.test(name));
+  if (complete) names.forEach((name, i) => key.push([`#${i + 1}`, String(name)]));
+  else for (const { i, name, isWhole } of labels) {
     if (isWhole || listed.has(name)) continue;
     listed.add(name);
     key.push([numbered ? `#${i + 1}` : '', name]);

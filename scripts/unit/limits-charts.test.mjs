@@ -122,3 +122,18 @@ test('the title of a window frame does not cut a number in two', () => {
   drawFrame(ctx, size, {}, { title: 'Results of the year with a total of 1 250 000 000 euros' });
   assert.match(ctx.written[0].text, /^Results of the year with a total( of)?…$/);
 });
+
+test('names that a crowded chart or the legend of a pie has no room for are listed under it', () => {
+  const towns = Array.from({ length: 30 }, (_, i) => `Town hall of district ${i + 1}`);
+  for (const type of ['bar', 'line']) {
+    const ctx = paper(760);
+    drawChart(ctx, { type, labels: towns, values: towns.map((_, i) => i + 1), color: '#fff' });
+    allWritten(ctx.written, towns);
+  }
+  const ctx = paper();
+  onPage(() => drawResultChart({ width: 720, height: 340, getContext: () => ctx }, { mode: 'Pie', points: towns.map((name, i) => [name, i + 1]), label: 'Visits' }));
+  allWritten(ctx.written, towns);
+  // Days follow from their neighbours.
+  const days = Array.from({ length: 31 }, (_, i) => `2026-01-${String(i + 1).padStart(2, '0')}`);
+  assert.deepEqual(chartNames.layoutNames(paper(), days, { left: 60, step: 625 / 31, y: 300 }).key, []);
+});
