@@ -22,6 +22,17 @@ export const checks = [
     const { text } = await session.runTool('pii-scanner', { input: [...Object.keys(lines), dump].join('\n\n'), redact: true });
     assert.deepEqual(text.split('\n\n'), [...Object.values(lines), dump]);
   }),
+  check('pii-scanner', 'hides whole lists, numbers behind phone words, cards in other digits and links to WhatsApp', async (session) => {
+    const lines = {
+      'Phones: 555-0147, 555-0199': 'Phones: [PHONE], [PHONE]', 'Tel: 555-0147 home, 555-0199 work': 'Tel: [PHONE] home, [PHONE] work', 'Tel: 9876543210 • 9876543211': 'Tel: [PHONE] • [PHONE]', '{"phones": ["555-0147", "555-0199"]}': '{"phones": ["[PHONE]", "[PHONE]"]}',
+      'Tel: 555-0147 x12, 555-0199': 'Tel: [PHONE] x12, [PHONE]', 'Call 2036 2653': 'Call [PHONE]', 'Contact: 6200 9000': 'Contact: [PHONE]', 'Contact: 6194 8383 x12': 'Contact: [PHONE] x12', 'https://wa.me/5511987654321': 'https://wa.me/[PHONE]', '00184 06 12 34 56 78': '00184 [PHONE]',
+      'Fax 5830 0532 530 30 16 9': 'Fax [CARD]', 'since 2020 089 350 421 41 2023': 'since 2020 [PHONE] 2023', 'EUR 908 30 123 9910 2022-11-19': 'EUR 908 [PHONE] 2022-11-19', '1997-09-06 1800 378 818 804': '1997-09-06 [PHONE]', '03-1234-4428-932.29': '[PHONE]', 'card ４１１１ １１１１ １１１１ １１１１': 'card [CARD]',
+    };
+    const { text } = await session.runTool('pii-scanner', { input: Object.keys(lines).join('\n\n'), redact: true });
+    assert.deepEqual(text.split('\n\n'), Object.values(lines));
+    const listed = await session.runTool('pii-scanner', { input: 'card ４１１１ １１１１ １１１１ １１１１', redact: false });
+    assert.equal(listed.table[0][1], '４１１１ １１１１ １１１１ １１１１');
+  }),
   check('pii-scanner', 'hides the same account numbers as Text Redactor', async (session) => {
     const wanted = accounts.map((line) => line.replace(/[A-Z]{2}.*/, '#')).join('\n');
     assert.equal((await session.runTool('pii-scanner', { input: accounts.join('\n'), redact: true })).text, wanted.replaceAll('#', '[IBAN]'));
