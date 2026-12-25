@@ -35,4 +35,3 @@
 .data-studio .pdf-create-dialog, .data-studio .data-create-dialog { position: fixed; inset: 0; }
 .data-create-dialog .create-panel { width: min(800px, 100%); }
 .data-grid-scroll, .data-studio .grid-scroll { overflow: auto; max-height: calc(56 * var(--vh)); }
-.data-create-dialog .create-tabs [aria-selected="true"] { border-bottom-color: var(--accent); font-weight: 700; }
