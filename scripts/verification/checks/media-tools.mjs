@@ -528,7 +528,7 @@ export const checks = [
       assert.deepEqual([alpha[256 * 512 + 100], alpha[256 * 512 + 400]], [255, 0]);
       const session = await open();
       const { error } = await session.runTool('sticker-maker', { files: file('broken.tga', 'not a picture'), format: 'GIF', seconds: 1 }, { timeout: 60000 });
-      assert.match(error, /^TGA files cannot be opened here\. Use PNG/);
+      assert.match(error, /^This TGA file could not be read\. It may be damaged\./);
     },
   },
   {

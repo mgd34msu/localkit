@@ -6,6 +6,8 @@ import { cornerMap, cornerSize, straighten } from '../shared/perspective.js';
 import { readSVG, rememberRemoved, svgText, withSize } from '../shared/svg.js';
 import { iconImages } from '../shared/icons.js';
 import { tiffPage, tiffPages } from '../shared/pictures.js';
+import { compareContent, contentOnPlain } from '../shared/likeness.js';
+import { breather } from '../shared/pdf-text.js';
 import { flattenLayers, psdNotes, readPsdFile } from '../shared/psd.js';
 import { text, field, files, lines, number, choice, color, toggle, tool, download, basename, bytesOf, requireFile, clamp, asHex, toBase64, asSecret, usedWith } from './schema.js';
 import { untilStopped } from '../shared/stop.js';
@@ -608,7 +610,7 @@ function cellAverages({ data, width, height }, columns, rows) {
   }
   return { gray, opacity };
 }
-tools['phash-duplicates'] = tool('Find near-duplicate photos by perceptual hash across a set of images.', [multiple], async ({ files: list }, { progress } = {}) => {
+tools['phash-duplicates'] = tool('Find near-duplicate photos by perceptual hash across a set of images.', [multiple], async ({ files: list }, { progress, signal } = {}) => {
   requireFile(list, 'photo');
   const entries = [];
   const failed = await eachImage(list, i => progress?.(`Reading image ${i + 1} of ${list.length}…`), async file => {
@@ -618,7 +620,7 @@ tools['phash-duplicates'] = tool('Find near-duplicate photos by perceptual hash 
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(bitmap, 0, 0, ctx.canvas.width, ctx.canvas.height);
     bitmap.close?.();
-    const { gray, opacity } = cellAverages(ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height), 9, 8);
+    const pixels = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height), { gray, opacity } = cellAverages(pixels, 9, 8);
     // Differences of up to one level are noise from saving or resizing.
     const higher = (cells, from, to) => {
       let bits = 0n;
@@ -626,18 +628,30 @@ tools['phash-duplicates'] = tool('Find near-duplicate photos by perceptual hash 
       return bits;
     };
     // Pictures with transparent parts must also have a similar outline.
-    entries.push({ name: file.name, hash: higher(gray, 0, 1), left: higher(opacity, 1, 0), right: higher(opacity, 0, 1) });
+    entries.push({ name: file.name, hash: higher(gray, 0, 1), left: higher(opacity, 1, 0), right: higher(opacity, 0, 1), content: contentOnPlain(pixels) });
   });
   const distance = (a, b) => { let x = a ^ b, count = 0; while (x) { count += Number(x & 1n); x >>= 1n; } return count; };
-  const used = new Set();
-  const groups = [];
-  entries.forEach((entry, i) => {
-    if (used.has(i)) return;
+  const close = (a, b) => {
+    const apart = distance(a.hash, b.hash);
+    if (apart > 12 || distance(a.left, b.left) + distance(a.right, b.right) > 6) return false;
+    const solid = a.content?.solid && b.content?.solid;
+    // A margin cut off moves the content across the cells of the hash. Content that is certainly the same may differ more.
+    if (apart > 6) return solid && compareContent(a.content, b.content) > 0;
+    return solid || !a.content || !b.content || compareContent(a.content, b.content) === 0;
+  };
+  const used = new Set(), groups = [], pause = breather(signal);
+  for (const [i, entry] of entries.entries()) {
+    if (used.has(i)) continue;
     used.add(i);
+    progress?.(`Comparing image ${i + 1} of ${entries.length}…`);
     const group = [entry];
-    entries.forEach((other, j) => { if (j > i && !used.has(j) && distance(entry.hash, other.hash) <= 6 && distance(entry.left, other.left) + distance(entry.right, other.right) <= 6) { group.push(other); used.add(j); } });
+    for (let j = i + 1; j < entries.length; j++) {
+      if (used.has(j)) continue;
+      await pause();
+      if (close(entry, entries[j])) { group.push(entries[j]); used.add(j); }
+    }
     if (group.length > 1) groups.push(group);
-  });
+  }
   const rows = groups.flatMap((group, gi) => group.map(entry => [`Similar ${gi + 1}`, entry.name, entry.hash.toString(16).padStart(16, '0')]));
   return { stats: { Images: entries.length, ...failed.length && { 'Not read': failed.length }, Groups: groups.length, Duplicates: groups.reduce((sum, g) => sum + g.length - 1, 0) }, table: rows.length ? { headers: ['Group', 'File', 'dHash'], rows } : undefined, text: groups.length ? groups.map((group, i) => `Group ${i + 1}:\n` + group.map(entry => '  ' + entry.name).join('\n')).join('\n') : 'No near-duplicate images found.',
     ...failed.length && { note: `Not compared, because ${failed.length === 1 ? 'this file' : 'these files'} could not be read: ${failed.map(([name]) => name).join(', ')}.` } };

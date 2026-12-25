@@ -1412,12 +1412,14 @@ export async function drawFormValues(document, indices, { load: loadFont } = {})
 export async function drawChangedFields(document, options) {
   const form = document.formCache.getValue();
   if (!form) return {};
-  const { PDFName } = await load(), font = form.getDefaultFont(), others = [];
+  const { PDFName, PDFOptionList } = await load(), font = form.getDefaultFont(), others = [];
   for (const field of form.getFields()) {
     if (!field.needsAppearancesUpdate()) continue;
     // pdf-lib changes the stated font before it finds out that it cannot write the text.
     const dicts = [field.acroField, ...field.acroField.getWidgets()].map(item => item.dict), stated = dicts.map(dict => dict.get(PDFName.of('DA')));
     try {
+      // It takes no care of the letter size of a list box, and draws it from the first option on.
+      if (field instanceof PDFOptionList) throw new Error('drawBox() draws list boxes.');
       // It would also draw what a list stores, and not what it shows for that.
       const held = field.acroField.getOptions && field.acroField.getValues().map(plain);
       if (held && field.acroField.getOptions().some(({ value, display }) => held.includes(plain(value)) && plain(display) !== plain(value))) throw new Error('This list shows another text.');
@@ -1521,6 +1523,27 @@ function lettered({ PDFName }, operators, { face, texts }) {
   return [out, fonts];
 }
 
+const sizeInFont = /(\/\S+\s+)(-?[\d.]+)(\s+Tf)/;
+// Letter size and first visible row of a list box, for a space of width × height points. Programs such as pdf-lib store
+// the largest letters that fit an empty box, 69 points for example. Such a size counts as `unusable` when the widest
+// option or two rows do not fit. Then, and when the form leaves the size open (0), it is at most 12 points, and smaller
+// when that makes room for the widest option or for all rows and the letters stay readable.
+export function listFit({ options, values, first = 0, size, width, height, font }) {
+  const widest = Math.max(1, ...options.map(text => font.widthOfTextAtSize(text, 100) / 100)), row = font.heightAtSize(100) / 100 * 1.2;
+  const rows = given => Math.max(1, Math.floor(height / (row * given) + 1e-6));
+  const unusable = size > 12 && (widest * size > width || (options.length > 1 && rows(size) < 2));
+  if (!size || unusable) {
+    // At less than 8 points a long option is better broken into lines.
+    size = Math.min(12, Math.max(8, (width - .1) / widest), Math.max(4, height / row));
+    const all = height / row / options.length;
+    if (all < size && all >= 7) size = all;
+    size = Math.floor(size * 10) / 10;
+  }
+  // The chosen option has to be in sight.
+  const chosen = options.findIndex(text => values.includes(text)), seen = rows(size);
+  if (chosen >= 0 && (chosen < first || chosen >= first + seen)) first = Math.min(chosen, Math.max(0, options.length - seen));
+  return { size, first, unusable };
+}
 // Lets pdf-lib draw one box of a field and returns a reference to the drawing. pdf-lib reads from a single dictionary and
 // writes to it too, so it gets one with everything the field takes over from its parents and from the form.
 function drawBox(source, node, box, { kind, flags, options = [], values = [], part, font }) {
@@ -1539,7 +1562,18 @@ function drawBox(source, node, box, { kind, flags, options = [], values = [], pa
     if (cells?.asNumber?.() >= values[0].length) put('MaxLen', cells);
   } else if (kind === 'menu' || kind === 'list') {
     put('V', texts(values));
-    put('Opt', texts(options.slice(source.fieldValue(node, 'TI')?.asNumber?.() || 0)));
+    let first = source.fieldValue(node, 'TI')?.asNumber?.() || 0;
+    if (kind === 'list') {
+      const edge = 2 * ((source.get(source.dict(source.raw(box, 'BS')), 'W')?.asNumber?.() ?? 0) + 1), turned = (source.get(source.dict(source.raw(box, 'MK')), 'R')?.asNumber?.() || 0) % 180;
+      const [across, down] = turned ? [top - bottom, right - left] : [right - left, top - bottom];
+      const stated = plain(dict.get(PDFName.of('DA'))), fit = listFit({ options, values, first, size: Number(stated.match(sizeInFont)?.[2]) || 0, width: across - edge, height: down - edge, font });
+      const text = sizeInFont.test(stated) ? stated.replace(sizeInFont, `$1${fit.size}$3`) : `${stated} /Helv ${fit.size} Tf`.trim();
+      put('DA', PDFHexString.fromText(text));
+      // Other programs draw the list anew when it is used. They should not fall back to a size that does not work.
+      if (fit.unusable) box.set(PDFName.of('DA'), PDFHexString.fromText(text));
+      if (fit.first !== first) node.dict.set(PDFName.of('TI'), context.obj(first = fit.first));
+    }
+    put('Opt', texts(options.slice(first)));
   }
   const [field, model, provider] = fieldModels[kind], ref = PDFRef.of(0);
   const drawn = source[provider](source[field].of(source[model].fromDict(dict, ref), ref, document), PDFWidgetAnnotation.fromDict(dict), font);

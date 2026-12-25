@@ -132,6 +132,27 @@ export function hasClearPixels(data) {
   for (let i = 3; i < data.length; i += 4) if (data[i] < 128) return true;
   return false;
 }
+// Which share of the pixels that show is partly transparent. Smooth edges alone are about one in a hundred.
+export function softShare(data) {
+  let shown = 0, soft = 0;
+  for (let i = 3; i < data.length; i += 4) if (data[i] > 15) { shown++; if (data[i] < 240) soft++; }
+  return shown && soft / shown;
+}
+// Prepares a picture with soft edges or shadows for a GIF, in place: partly transparent pixels are mixed with white, as
+// on a white page. Only pixels that can hardly be seen become clear, measured by the strongest one of a faint picture.
+export function solidOnWhite(data) {
+  let strongest = 0;
+  for (let i = 3; i < data.length; i += 4) strongest = Math.max(strongest, data[i]);
+  const least = Math.max(1, Math.min(16, strongest / 2));
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[i + 3];
+    if (alpha === 255) continue;
+    if (alpha < least) { data.fill(0, i, i + 4); continue; }
+    for (let c = i; c < i + 3; c++) data[c] = Math.round((data[c] * alpha + 255 * (255 - alpha)) / 255);
+    data[i + 3] = 255;
+  }
+  return data;
+}
 // Palette and color numbers of one frame for writeFrame() of gifenc, which is passed as the second value. As many
 // colors as fit are kept exactly. With `clear`, color 0 stands for transparency and the other pixels become opaque.
 export function gifColors(data, { quantize, applyPalette }, clear = false) {

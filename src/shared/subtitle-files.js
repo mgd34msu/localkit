@@ -65,7 +65,7 @@ const OLD_STYLE = 'Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H64
 export function readSubtitles(source, name = '') {
   const lines = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
   const timed = lines.some(line => TIMING.test(line));
-  if (!timed && (/\.ass$/i.test(name) || lines.some(line => /^\s*\[(?:script info|events)\]\s*$/i.test(line)))) {
+  if (!timed && (/\.ass$/i.test(name) || lines.some(line => /^\s*(?:\[(?:script info|events)\]\s*$|Dialogue\s*:[^,]*,\s*\d+:\d\d:\d\d)/i.test(line)))) {
     const ass = readAss(lines.join('\n'));
     if (lines.includes(OLD_STYLE)) ass.styles.get('Default').Bold = '0';
     const read = ass.cues.filter(cue => cue.start >= 0 && cue.end >= 0).map(cue => ({ ...cue, start: Math.round(cue.start * 1000), end: Math.round(cue.end * 1000) }));
@@ -161,6 +161,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 `;
 const writeSrt = cues => cues.map(({ start, end, settings, text }, i) => `${i + 1}\n${clock(start, ',')} --> ${clock(end, ',')}${settings ? ' ' + settings : ''}\n${text}`).join('\n\n') + '\n';
 const vttCue = ({ id, start, end, settings, text }) => `${id ? id + '\n' : ''}${clock(start, '.')} --> ${clock(end, '.')}${settings ? ' ' + settings : ''}\n${text}`;
+// A WebVTT file with nothing but its cues. The media engine stops reading at anything else, such as a block with styles or
+// regions or a cue whose time is misspelled.
+export const bareVtt = source => 'WEBVTT\n\n' + readSubtitles(source, '.vtt').cues.map(vttCue).join('\n\n') + '\n';
+// Whether a WebVTT file sets colors or places for its cues in blocks of their own, which other formats cannot take over.
+export const hasStyleBlocks = (source, name = '') => { const { format, parts } = readSubtitles(source, name); return format === 'VTT' && parts.some(part => typeof part === 'string' && /^\s*(?:WEBVTT.*\n(?:.*\n)*?)?(?:STYLE|REGION)[ \t]*(?:\n|$)/.test(part)); };
 // Only the lines with changed times are written anew.
 function rewriteAss({ lines, cues, comments }, shift, keep) {
   const changed = new Map();

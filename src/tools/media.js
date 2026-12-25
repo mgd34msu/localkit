@@ -1,13 +1,15 @@
 import { text, field, files, number, choice, toggle, tool, download, bytesOf, requireFile, basename, clamp, precision } from './schema.js';
 import { canvasOf, imageOf, imageBlob, imageCanvas } from './images.js';
 import { packageFiles } from './files.js';
-import { audioArgs, audioTypes, canCopy, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, keepOff, lengthFrom, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, segmentRates, tempoFilter, tracksOf, videoArgs, videoTypes } from '../shared/media.js';
+import { audioArgs, audioTypes, canCopy, coverArgs, engineTask, evenSize, extension, flagArgs, frameRate, keepOff, lengthFrom, needTrack, orderKnown, pictureArgs, pictureSize, pixelAspect, segmentRates, stopped, tempoFilter, tracksOf, videoArgs, videoTypes } from '../shared/media.js';
 import { decodeText, encodingNote } from '../shared/decode.js';
-import { contentFormat, isAnimated, isPicture, pictureOf } from '../shared/pictures.js';
+import { contentFormat, isAnimated, isPicture, pictureFormat, pictureOf } from '../shared/pictures.js';
 import { flattenLayers, psdNotes, readPsdFile } from '../shared/psd.js';
-import { convertSubtitles, readSubtitles } from '../shared/subtitle-files.js';
+import { bareVtt, convertSubtitles, hasStyleBlocks, readSubtitles } from '../shared/subtitle-files.js';
 import { channelWeights, decodeSound, levels, loudness, pauses, wavFile } from '../shared/sound.js';
-import { bareBraces, burnSubtitles, engineText, plainBraces, subtitleText, withoutJoiners } from '../shared/subtitles.js';
+import { bareBraces, burnSubtitles, engineAss, engineText, plainBraces, subtitleText, withoutJoiners } from '../shared/subtitles.js';
+import { drawSmooth } from '../shared/canvas.js';
+import { gifColors, hasClearPixels, readGif, softShare, solidOnWhite } from '../shared/gif.js';
 
 export const tools = {};
 const video = files('video/*,.mkv,.mov,.avi,.m4v', false, 'Choose video');
@@ -158,7 +160,7 @@ tools['video-thumbnails'] = tool('Build a contact sheet of evenly sampled video 
   const ctx = canvas.getContext('2d');
   for (const [i, frame] of frames.entries()) {
     const image = await imageOf(frame.blob);
-    try { ctx.drawImage(image, i % columns * width, Math.floor(i / columns) * height, width, height); }
+    try { drawSmooth(ctx, image, i % columns * width, Math.floor(i / columns) * height, width, height); }
     finally { image.close?.(); }
   }
   return { files: [download(basename(values.files[0].name) + '-thumbnails.png', await imageBlob(canvas))] };
@@ -170,36 +172,52 @@ tools['video-to-gif'] = tool('Encode a local video clip as an animated GIF.', [v
   await job.exec([...before, '-i', job.names[0], '-t', String(values.duration), '-filter_complex', animated, '-an', '-loop', '0', 'clip.gif'], { seconds: values.duration });
   return { files: [download(basename(values.files[0].name) + '.gif', await job.result('clip.gif', { video: true }), 'image/gif')] };
 }, context));
-tools['gif-frames'] = tool('Extract rendered frames from an animated GIF.', [files('image/gif,.gif', false, 'Choose GIF'), integer('count', 'Maximum frames', 100, 1, 500)], (values, context) => engineTask(values.files, async job => {
-  await job.exec(['-i', job.names[0], '-fps_mode', 'passthrough', '-frames:v', String(values.count), 'frame-%04d.png']);
-  const entries = (await job.ffmpeg.listDir('/')).filter(entry => /^frame-\d+\.png$/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name));
-  const outputs = [];
-  for (const entry of entries) outputs.push(download(entry.name, await job.ffmpeg.readFile(entry.name), 'image/png'));
-  return { stats: { Frames: outputs.length }, files: [await packageFiles(outputs, 'gif-frames')] };
-}, context));
+tools['gif-frames'] = tool('Extract rendered frames from an animated GIF.', [files('image/gif,.gif', false, 'Choose GIF'), integer('count', 'Maximum frames', 100, 1, 500)], async ({ files, count }, { signal, progress }) => {
+  // The media engine paints cleared parts in the background color of the file. Browsers show them transparent.
+  const { width, height, frames, cut, pictures } = readGif(await bytesOf(requireFile(files, 'GIF')));
+  const canvas = canvasOf(width, height), ctx = canvas.getContext('2d'), total = Math.min(count, frames.length), outputs = [];
+  for (const data of pictures()) {
+    if (signal?.aborted) throw stopped();
+    ctx.putImageData(new ImageData(data, width, height), 0, 0);
+    outputs.push(download(`frame-${String(outputs.length + 1).padStart(4, '0')}.png`, await imageBlob(canvas), 'image/png'));
+    progress(`Saving frame ${outputs.length} of ${total}…`);
+    if (outputs.length === total) break;
+  }
+  return { stats: { Frames: outputs.length }, files: [await packageFiles(outputs, 'gif-frames')], ...(cut ? { note: 'This GIF file ends too early, so frames or parts of the last one can be missing.' } : {}) };
+});
 for (const id of ['gif-maker', 'gif-maker-media']) tools[id] = tool('Combine local images into an animated GIF.', [image, integer('width', 'Width (px)', 480, 16, 1600), integer('delay', 'Milliseconds per frame', 270, 20, 60000), toggle('loop', 'Repeat animation', true)], async ({ files, width, delay, loop }, { progress }) => {
   requireFile(files, 'image');
   const module = await import('gifenc');
   const { GIFEncoder, quantize, applyPalette } = module.default || module;
-  const encoder = GIFEncoder();
-  let height;
+  const encoder = GIFEncoder(), frames = [];
+  let height, soft = false;
   for (const [index, file] of files.entries()) {
     const source = await imageOf(file).catch(error => { throw new Error(`${file.name}: ${error.message}`); });
     try {
       height ??= Math.max(1, Math.round(width * source.height / source.width));
       const canvas = canvasOf(width, height);
       const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, width, height);
-      const scale = Math.min(width / source.width, height / source.height);
-      ctx.drawImage(source, (width - source.width * scale) / 2, (height - source.height * scale) / 2, source.width * scale, source.height * scale);
+      const scale = Math.min(width / source.width, height / source.height), wide = source.width * scale, high = source.height * scale;
+      const left = (width - wide) / 2, top = (height - high) / 2;
+      drawSmooth(ctx, source, left, top, wide, high);
+      // Only the picture counts, not the bars beside one of another shape. They become white, and transparent beside a
+      // picture that has transparent parts itself.
+      const inner = [Math.ceil(left), Math.ceil(top), Math.max(1, Math.floor(wide) - 1), Math.max(1, Math.floor(high) - 1)];
+      const clear = hasClearPixels(solidOnWhite(ctx.getImageData(...inner).data));
+      if (!clear) { ctx.globalCompositeOperation = 'destination-over'; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, width, height); }
       const { data } = ctx.getImageData(0, 0, width, height);
-      const palette = quantize(data, 256);
-      encoder.writeFrame(applyPalette(data, palette), width, height, { palette, delay, repeat: loop ? 0 : -1 });
+      if (clear) {
+        soft ||= softShare(data) > .03;
+        frames.push({ clear, ...gifColors(solidOnWhite(data), { quantize, applyPalette }, true) });
+      } else { const palette = quantize(data, 256); frames.push({ clear, palette, index: applyPalette(data, palette) }); }
       progress(`Encoding frame ${index + 1} of ${files.length}…`);
     } finally { source.close?.(); }
   }
+  // Each picture is taken away before the next one if any of them would show it through.
+  const dispose = frames.some(({ clear }) => clear) ? 2 : -1;
+  for (const { index, palette, clear } of frames) encoder.writeFrame(index, width, height, { palette, delay, repeat: loop ? 0 : -1, transparent: clear, dispose });
   encoder.finish();
-  return { files: [download(basename(files[0].name) + '.gif', encoder.bytes(), 'image/gif')] };
+  return { files: [download(basename(files[0].name) + '.gif', encoder.bytes(), 'image/gif')], ...(soft ? { note: 'GIF pixels are either solid or clear, so soft edges and shadows were mixed with white. On a dark page they show as a light rim.' } : {}) };
 });
 
 tools['audio-waveform'] = tool('Render the peak amplitude over time as a waveform image.', [audio], async ({ files }, context) => {
@@ -349,7 +367,8 @@ tools['subtitle-studio'] = tool('Convert subtitles between SRT, VTT, and ASS, an
 });
 // Subtitles that are stored as pictures, as on DVD and Blu-ray. Only MKV can hold them.
 const drawnSubtitle = stream => /pgs|dvd|dvb|xsub|vobsub/.test(stream.codec_name || '');
-const subtitleCodec = (format, stream) => format === 'MP4' ? 'mov_text' : format === 'WebM' ? (stream?.codec_name === 'webvtt' ? 'copy' : 'webvtt') : stream?.codec_name === 'mov_text' ? 'srt' : 'copy';
+// Text tracks of an MP4 are copied, because the engine loses the end of italic text when it writes them anew.
+const subtitleCodec = (format, stream) => format === 'MP4' ? (stream?.codec_name === 'mov_text' ? 'copy' : 'mov_text') : format === 'WebM' ? (stream?.codec_name === 'webvtt' ? 'copy' : 'webvtt') : stream?.codec_name === 'mov_text' ? 'srt' : 'copy';
 // Arguments that give a subtitle track the language and title of another one.
 const namesOf = (tags, track) => ['language', 'title'].flatMap(key => tags?.[key] ? ['-metadata:s:s:' + track, `${key}=${tags[key]}`] : []);
 // Text of a subtitle track, as it is stored where a subtitle file can hold it, or else as SRT.
@@ -361,13 +380,19 @@ async function trackText(job, stream, name = job.names[0]) {
   return kind === 'ass' ? text.replaceAll('<\u2060', '<') : withoutJoiners(text);
 }
 // Writes subtitles into the engine in a form that it stores in a format without losing text, and returns the file and
-// the codec for it. The engine writes no signs such as < into WebM as text, so WebVTT is made here and copied.
-async function storeSubtitles(job, source, format, name) {
-  const { format: from, cues } = readSubtitles(source);
+// the codec for it, with `missing`, the number of cues that the engine does not find in it. `given` is the name of a file
+// that the user chose. The engine writes no signs such as < into WebM as text, so WebVTT is made here and copied.
+async function storeSubtitles(job, source, format, name, given = '') {
+  const { format: from, cues } = readSubtitles(source, given);
   const target = !cues.length ? from : format === 'WebM' ? 'VTT' : format === 'MP4' && from === 'VTT' ? 'SRT' : from;
-  const own = target === from ? source : convertSubtitles(source, { target }).text, file = `${name}.${target.toLowerCase()}`;
+  const text = target === from ? source : convertSubtitles(source, { name: given, target }).text, file = `${name}.${target.toLowerCase()}`;
+  const own = !cues.length ? text : target === 'VTT' ? bareVtt(text) : target === 'ASS' ? engineAss(text) : text;
   await job.ffmpeg.writeFile(file, new TextEncoder().encode(target !== 'ASS' ? engineText(own) : format === 'MP4' ? bareBraces(own) : own), { signal: job.signal });
-  return { file, codec: format === 'WebM' && target === 'VTT' ? 'copy' : subtitleCodec(format) };
+  const found = (await job.cueTimes(file)).length;
+  if (!found) throw new Error('No subtitle cues were found in this file. Choose an SRT, VTT or ASS file with cues and their times.');
+  // The engine takes a cue that is there twice only once.
+  const missing = Math.max(0, new Set(cues.filter(cue => cue.end > cue.start && cue.text.trim()).map(cue => [cue.start, cue.end, cue.text].join())).size - found);
+  return { file, codec: format === 'WebM' && target === 'VTT' ? 'copy' : subtitleCodec(format), missing };
 }
 // Writes SRT that the engine is to turn into ASS, or the other way round, without losing signs, and returns the file.
 async function plainTrack(job, source, target) {
@@ -395,8 +420,13 @@ tools['subtitle-extractor'] = tool('Extract a subtitle stream from a video file.
   return { stats: { Track: chosen.codec_name || chosen.index, Language: chosen.tags?.language || '—' }, files: [download(basename(values.files[0].name) + '-' + (chosen.tags?.language || 'sub') + '.' + target.toLowerCase(), text, 'text/plain')] };
 }, context));
 const coverName = count => count > 1 ? `${count} cover pictures` : 'the cover picture';
-// Note about parts of the source that the output format cannot hold.
-const leftOut = (format, parts) => parts.some(Boolean) ? { note: `Left out, because ${format} cannot hold it: ${parts.filter(Boolean).join(', ')}. Choose MKV to keep everything.` } : {};
+// Note about parts of the source that the output format cannot hold, after other notes.
+const leftOut = (format, parts, notes = []) => {
+  const note = [...notes, parts.some(Boolean) && `Left out, because ${format} cannot hold it: ${parts.filter(Boolean).join(', ')}. Choose MKV to keep everything.`].filter(Boolean).join(' ');
+  return note ? { note } : {};
+};
+const styleNote = (source, name) => hasStyleBlocks(source, name) && 'The colors and places that this WebVTT file sets in STYLE and REGION blocks were left out.';
+const cueNote = count => count > 0 && `Left out ${count} cue${count > 1 ? 's' : ''} whose times could not be read.`;
 const subtitleFile = files('.srt,.vtt,.ass', false, 'Choose subtitle file', 'subs');
 tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectable track.', [video, subtitleFile, videoFormat], (values, context) => engineTask(values.files, async job => {
   const subtitle = requireFile(values.subs, 'subtitle file');
@@ -410,14 +440,14 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   const inputs = [], subtitles = [];
   for (const [track, stream] of kept.entries()) {
     const direct = { map: '0:' + stream.index, codec: subtitleCodec(format, stream), stream };
-    const apart = format === 'WebM' ? stream.codec_name !== 'webvtt' : format === 'MP4' && /^(subrip|webvtt)$/.test(stream.codec_name);
+    const apart = format === 'WebM' ? stream.codec_name !== 'webvtt' : format === 'MP4' ? /^(subrip|webvtt)$/.test(stream.codec_name) : stream.codec_name === 'mov_text';
     const source = apart && await trackText(job, stream);
     if (!apart || !readSubtitles(source).cues.length) { subtitles.push(direct); continue; }
     const { file, codec } = await storeSubtitles(job, source, format, 'kept-' + track);
     inputs.push(file);
     subtitles.push({ map: inputs.length + ':0', codec, stream, names: namesOf(stream.tags, track) });
   }
-  const added = await storeSubtitles(job, subtitleText(await bytesOf(subtitle)), format, 'subs');
+  const source = subtitleText(await bytesOf(subtitle)), added = await storeSubtitles(job, source, format, 'subs', subtitle.name);
   inputs.push(added.file);
   subtitles.push({ map: inputs.length + ':0', codec: added.codec });
   const covers = await coverArgs(job, info, format, { first: tracks.video.length, attached: info.streams.filter(stream => stream.codec_type === 'attachment').length });
@@ -433,16 +463,16 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   const bytes = await keepOff(job, output, await job.result(output, { video: true }), [...tracks.video, ...tracks.audio, ...subtitles.map(({ stream }) => stream)]);
   const count = tracksOf(await job.probe(output)).subtitle.length;
   if (count !== kept.length + 1) throw new Error('The subtitle track could not be stored in this file. Choose MKV as the output format.');
-  return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [lost && `${lost} subtitle track${lost > 1 ? 's' : ''} stored as pictures`, covers.lost && coverName(covers.lost)]) };
+  return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [lost && `${lost} subtitle track${lost > 1 ? 's' : ''} stored as pictures`, covers.lost && coverName(covers.lost)], [styleNote(source, subtitle.name), cueNote(added.missing + readSubtitles(source, subtitle.name).unread)]) };
 }, context));
 tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes the picture).', [video, subtitleFile, videoFormat], (values, context) => engineTask(values.files, async job => {
-  const subtitle = requireFile(values.subs, 'subtitle file');
+  const subtitle = requireFile(values.subs, 'subtitle file'), source = subtitleText(await bytesOf(subtitle));
   const info = await job.probe();
   needTrack(info, 'video');
   const filters = [];
   for (const [i, picture] of tracksOf(info).video.entries()) filters.push(await burnSubtitles(job, subtitle, { ...pictureSize(picture), name: 'cue' + i }));
   const { bytes, left } = await filterVideo(job, filters, values.format, 'output.' + values.format.toLowerCase());
-  return { files: [download(basename(values.files[0].name) + '-subtitled.' + values.format.toLowerCase(), bytes, videoTypes[values.format])], ...leftOut(values.format, [left]) };
+  return { files: [download(basename(values.files[0].name) + '-subtitled.' + values.format.toLowerCase(), bytes, videoTypes[values.format])], ...leftOut(values.format, [left], [styleNote(source, subtitle.name), cueNote(readSubtitles(source, subtitle.name).unread)]) };
 }, context));
 tools['chapter-editor'] = tool('Embed chapters into a media file, or list the chapters already inside.', [files('video/*,audio/*,.mkv,.mov,.m4a,.mp4', false, 'Choose media'), choice('mode', 'Mode', ['Embed chapters', 'List chapters']), text('chapters', 'Chapters as HH:MM:SS Title per line', '00:00:00 Intro\n00:02:30 Main part\n00:05:00 Outro')], (values, context) => engineTask(values.files, async job => {
   const name = job.names[0];
@@ -527,9 +557,11 @@ async function joinSubtitles(job, clips, format) {
       if (parts.some(part => drawnSubtitle(part.stream)) && !(codecs.length === 1 && format === 'MKV')) { lost++; continue; }
       const codec = codecs.length === 1 ? codecs[0] : codecs.includes('ass') ? 'ass' : 'subrip';
       for (const part of parts.filter(part => part.codec !== codec)) {
-        const source = part.name;
-        part.name = 'converted-' + source;
-        const from = codec === 'ass' && part.codec === 'subrip' ? await plainTrack(job, await trackText(job, { index: 0, codec_name: part.codec }, source), 'ASS') : source;
+        let text = await trackText(job, { index: 0, codec_name: part.codec }, part.name);
+        if (part.codec === 'webvtt') text = convertSubtitles(text, { name: '.vtt', target: 'SRT' }).text;
+        if (codec === 'subrip') await job.ffmpeg.writeFile('plain.srt', new TextEncoder().encode(engineText(text)), { signal: job.signal });
+        const from = codec === 'ass' ? await plainTrack(job, text, 'ASS') : 'plain.srt';
+        part.name = 'converted-' + part.name;
         await job.exec(['-y', '-i', from, '-c', codec, part.name]);
       }
       const list = parts.map(({ name, start, end }, i) => `file ${name}\nduration ${(parts[i + 1]?.start ?? at) - start}\n${end < Infinity ? `outpoint ${end}\n` : ''}`);
@@ -654,7 +686,7 @@ tools['filmstrip-sheet'] = tool('Tile frames sampled across a video into one con
       let sx = 0, sy = 0, sw = image.width, sh = image.height;
       if (sourceAspect > targetAspect) { sw = Math.round(image.height * targetAspect); sx = Math.round((image.width - sw) / 2); }
       else { sh = Math.round(image.width / targetAspect); sy = Math.round((image.height - sh) / 2); }
-      ctx.drawImage(image, sx, sy, sw, sh, 8 + col * cellW, 8 + row * cellH, cellW - 4, cellH - 4);
+      drawSmooth(ctx, image, sx, sy, sw, sh, 8 + col * cellW, 8 + row * cellH, cellW - 4, cellH - 4);
     } finally { image.close?.(); }
   }
   const blob = await imageBlob(canvas, 'PNG', 90);
@@ -737,6 +769,8 @@ tools['video-to-webp'] = tool('Convert a video clip to a looping animated WebP.'
   const bytes = await job.ffmpeg.readFile('output.webp');
   return { files: [download(basename(values.files[0].name) + '.webp', bytes, 'image/webp')] };
 }, context));
+// Pictures that the media engine opens and browsers do not.
+const RARE = /^(?:TGA|JP2|J2K|J2C|JPC|JPX|PCX|P[ABGNPF]M|PGMYUV|EXR|DDS|QOI|SGI|RGB|BW|RAS|SUN|XBM|XPM|XWD|DPX|HDR)$/;
 // A picture that pictureOf() does not open. Photoshop files have a reader of their own, and the media engine knows
 // TGA, JPEG 2000, PCX, PPM, EXR, DDS, QOI and more kinds of TIFF. It returns the middle square, `side` pixels wide.
 async function rarePicture(job, file, side, refusal) {
@@ -751,45 +785,79 @@ async function rarePicture(job, file, side, refusal) {
     // Without -loop, which would try a file that cannot be read again and again without end.
     await job.exec(['-i', job.names[0], '-frames:v', '1', '-vf', `crop='min(iw,ih)':'min(iw,ih)',scale=${side}:${side}`, '-pix_fmt', 'rgba', 'square.png']);
     return await imageOf(new Blob([await job.ffmpeg.readFile('square.png', undefined, { signal: job.signal })], { type: 'image/png' }));
-  } catch (error) { throw job.signal?.aborted ? error : refusal; }
+  } catch (error) {
+    if (job.signal?.aborted) throw error;
+    // The refusal of pictureOf() names these formats as ones that never open.
+    const kind = pictureFormat(file);
+    throw RARE.test(kind) && / files cannot be opened here/.test(refusal.message) ? new Error(`This ${kind} file could not be read. It may be damaged.`) : refusal;
+  }
 }
 tools['sticker-maker'] = tool('Turn a short clip or still image into a square sticker (WebP or GIF).', [files('video/*,.mkv,.mov,.avi,.m4v,image/*,.heic,.heif', false, 'Choose video or image'), choice('format', 'Sticker format', ['WebP', 'GIF']), dec('seconds', 'Duration from stills/clips (s)', 3, 0.5, 15)], (values, context) => engineTask(values.files, async job => {
   const file = values.files[0], output = values.format === 'WebP' ? 'sticker.webp' : 'sticker.gif';
   const kind = await contentFormat(file);
   // Browsers have no type for some pictures. The engine opens those as "image2" or, for example, "pam_pipe".
   const still = kind === 'GIF' ? !(Number((await job.probe()).streams[0].nb_frames) > 1) : kind || isPicture(file) || /^image2$|_pipe$/.test((await job.probe()).format.format_name);
-  let input = ['-i', job.names[0]], gray = false, clear = 0, note;
+  let input = ['-i', job.names[0]], gray = false, clear = 0, soft = false, note;
+  // Writes the middle square of a picture into the engine and finds out whether all of them are gray and which parts are clear.
+  const canvas = canvasOf(512, 512), ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let faintest = 255, strongest = 0, colored = false;
+  const addSquare = async (picture, name) => {
+    const scale = Math.max(512 / picture.width, 512 / picture.height);
+    ctx.clearRect(0, 0, 512, 512);
+    drawSmooth(ctx, picture, (512 - picture.width * scale) / 2, (512 - picture.height * scale) / 2, picture.width * scale, picture.height * scale);
+    // Reading pixels back can move a value by one step, so gray does not mean exactly equal here.
+    const { data } = ctx.getImageData(0, 0, 512, 512);
+    for (let i = 0; i < data.length; i += 4) {
+      faintest = Math.min(faintest, data[i + 3]);
+      strongest = Math.max(strongest, data[i + 3]);
+      if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 2) colored = true;
+    }
+    gray = !colored;
+    // A GIF pixel is either solid or clear. Measured by the strongest one, a faint watermark does not vanish.
+    const half = Math.ceil(strongest / 2);
+    clear = faintest < half ? half : 0;
+    if (clear && kind !== 'GIF') soft ||= softShare(data) > .03;
+    await job.ffmpeg.writeFile(name, await bytesOf(await imageBlob(canvas)), { signal: job.signal });
+  };
   if (still) {
     // The browser reads more kinds of pictures than the media engine, and turns photos upright.
     const picture = await pictureOf(file, { side: 512 }).catch(refusal => rarePicture(job, file, 512, refusal));
-    try {
-      const canvas = canvasOf(512, 512), ctx = canvas.getContext('2d');
-      const scale = Math.max(512 / picture.width, 512 / picture.height);
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(picture, (512 - picture.width * scale) / 2, (512 - picture.height * scale) / 2, picture.width * scale, picture.height * scale);
-      // Reading pixels back can move a value by one step, so gray does not mean exactly equal here.
-      const { data } = ctx.getImageData(0, 0, 512, 512);
-      let faintest = 255, strongest = 0;
-      gray = true;
-      for (let i = 0; i < data.length; i += 4) {
-        faintest = Math.min(faintest, data[i + 3]);
-        strongest = Math.max(strongest, data[i + 3]);
-        if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 2) gray = false;
-      }
-      // A GIF pixel is either solid or clear. Measured by the strongest one, a faint watermark does not vanish.
-      const half = Math.ceil(strongest / 2);
-      if (faintest < half) clear = half;
-      await job.ffmpeg.writeFile('still.png', await bytesOf(await imageBlob(canvas)), { signal: job.signal });
-    } finally { picture.close?.(); }
+    try { await addSquare(picture, 'still.png'); } finally { picture.close?.(); }
     input = ['-loop', '1', '-t', String(values.seconds), '-i', 'still.png'];
     if (await isAnimated(file)) note = `Only the first picture of this animated ${kind} was used. Stickers keep the movement of GIF files and videos.`;
+  } else if (kind === 'GIF') {
+    // The engine paints transparent parts of a moving GIF in the background color of the file. So the pictures of a GIF with
+    // such parts are read here, as many as are shown.
+    const { width, height, frames, pictures } = readGif(await bytesOf(file));
+    let shown = 0, some = false;
+    for (let time = 0; shown < frames.length && time < values.seconds * 1000; shown++) time += frames[shown].delay;
+    let left = shown;
+    for (const data of pictures()) if ((some = hasClearPixels(data)) || !--left) break;
+    if (some) {
+      const whole = canvasOf(width, height), list = ['ffconcat version 1.0'];
+      let i = 0;
+      for (const data of pictures()) {
+        whole.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
+        await addSquare(whole, `moving-${i}.png`);
+        list.push(`file moving-${i}.png`, `duration ${frames[i].delay / 1000}`);
+        job.progress(`Reading picture ${i + 1} of ${shown}…`);
+        if (++i === shown) break;
+      }
+      // The list ignores the duration of its last picture unless one more follows.
+      await job.ffmpeg.writeFile('moving.txt', [...list, `file moving-${i - 1}.png`].join('\n'), { signal: job.signal });
+      input = ['-f', 'concat', '-safe', '0', '-i', 'moving.txt'];
+    }
   }
   const gif = values.format === 'GIF';
+  if (gif && soft) note = [note, 'GIF pixels are either solid or clear, so soft edges and shadows became hard. Choose WebP to keep them.'].filter(Boolean).join(' ');
   // By itself the engine uses a fixed colour palette for GIF, which has few grays and nothing transparent. It stores
   // every frame with transparent parts in full, so a still picture gets only two, each shown for half of the time.
-  const palette = gif && clear ? ',split[a][b];[a]trim=end_frame=1,palettegen[p];[b][p]paletteuse=alpha_threshold=' + clear : '';
-  const codecArgs = gif ? ['-gifflags', '-transdiff', ...(gray && !clear ? ['-pix_fmt', 'gray'] : [])] : ['-c:v', 'libwebp', '-quality', '80', '-loop', '0'];
-  await job.exec([...input, '-t', String(values.seconds), '-vf', `fps=${palette ? 2 / values.seconds : 12},scale=512:512:force_original_aspect_ratio=increase,crop=512:512${palette}`, ...codecArgs, output]);
+  const palette = gif && clear ? `,split[a][b];[a]${still ? 'trim=end_frame=1,' : ''}palettegen[p];[b][p]paletteuse=alpha_threshold=${clear}` : '';
+  // The plain WebP encoder lays every picture over the one before. Soft shadows then get darker each time, and what moves
+  // in a clip with transparent parts leaves a trail.
+  const seeThrough = faintest < 255 || (!still && kind !== 'GIF' && (await job.probe()).streams.some(({ pix_fmt }) => /^(yuva|ya|gbrap|rgba|bgra|argb|abgr)/.test(pix_fmt)));
+  const codecArgs = gif ? ['-gifflags', '-transdiff', ...(gray && !clear ? ['-pix_fmt', 'gray'] : [])] : ['-c:v', seeThrough ? 'libwebp_anim' : 'libwebp', '-quality', '80', '-loop', '0'];
+  await job.exec([...input, '-t', String(values.seconds), '-vf', `fps=${palette && still ? 2 / values.seconds : 12},scale=512:512:force_original_aspect_ratio=increase,crop=512:512${palette}`, ...codecArgs, output]);
   const bytes = await job.ffmpeg.readFile(output);
   if (!bytes.length) throw new Error('This clip is too short for a sticker.');
   return { files: [download(basename(file.name) + '-sticker.' + values.format.toLowerCase(), bytes, values.format === 'WebP' ? 'image/webp' : 'image/gif')], ...(note ? { note } : {}) };
@@ -893,7 +961,7 @@ tools['timelapse'] = tool('Turn a sequence of photos into a timelapse MP4, frame
         const canvas = canvasOf(width, height);
         const ctx = canvas.getContext('2d');
         const scale = Math.max(width / img.width, height / img.height);
-        ctx.drawImage(img, (width - img.width * scale) / 2, (height - img.height * scale) / 2, img.width * scale, img.height * scale);
+        drawSmooth(ctx, img, (width - img.width * scale) / 2, (height - img.height * scale) / 2, img.width * scale, img.height * scale);
         pngs.push(new Uint8Array(await (await imageBlob(canvas)).arrayBuffer()));
       } finally { img.close?.(); }
     }

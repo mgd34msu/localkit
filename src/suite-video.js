@@ -292,7 +292,7 @@ export function mountVideoStudio(host) {
         const file = files.get(name), c = { ...NEW_CLIP, ...meta, key: ++lastKey, file };
         // Version 1.1.0 stored browser recordings without their length and the end that follows from it, and no clip
         // with the information whether it has sound.
-        if (!(c.duration > 0)) {
+        if (!(c.duration > 0 && Number.isFinite(c.duration))) {
           c.duration = (await probeVideo(file).catch(() => null))?.duration || 0;
           c.trimEnd = c.trimEnd > (c.trimStart || 0) ? Math.min(c.trimEnd, c.duration) : c.duration;
         }

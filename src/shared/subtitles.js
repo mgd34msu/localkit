@@ -109,6 +109,29 @@ export function readAss(source) {
   });
   return { lines, styles, cues, comments, size, scaledBorder: stated ?? custom };
 }
+// The media engine reads an ASS file only when its first line is [Script Info], and from each cue only the usual columns in
+// their usual order. Other files give an empty track, or none. This brings a file into that form. Without any style the
+// engine writes letters of size 0 into MP4, so such a file gets the usual one.
+export function engineAss(source) {
+  const text = source.replace(/^\uFEFF/, ''), { lines, cues, styles, scaledBorder } = readAss(text), usual = usualColumns.ass.events;
+  const plain = cues.every(({ at, columns }) => /^Dialogue:/.test(lines[at]) && columns.length === usual.length && ['Start', 'End', 'Text'].every(name => columns.indexOf(name) === usual.indexOf(name)));
+  const headed = /^[\r\n]*\[Script Info\]/.test(text), old = /^\s*\[v4 styles\]/im.test(text);
+  if (headed && plain && styles.size) return text;
+  if (!plain) {
+    lines.forEach((line, at) => { if (/^\s*Format\s*:.*,\s*text\s*$/i.test(line)) lines[at] = 'Format: ' + usual.join(', '); });
+    for (const { at, columns, values } of cues) lines[at] = 'Dialogue: ' + usual.map(name => {
+      const value = values[columns.indexOf(name)] ?? '';
+      return name === 'Text' ? value : value.trim() || ({ Style: 'Default', Name: '', Effect: '' }[name] ?? '0');
+    }).join(',');
+  }
+  if (!lines.some(line => /^\s*\[events\]/i.test(line))) lines.splice(cues[0]?.at ?? lines.length, 0, '[Events]', 'Format: ' + usual.join(', '));
+  if (!styles.size) lines.splice(lines.findIndex(line => /^\s*\[events\]/i.test(line)), 0, '[V4+ Styles]', 'Format: ' + usualColumns.ass.styles.join(', '), 'Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1', '');
+  // With other columns the outlines count as scaled, see readAss(). This keeps them so.
+  const scaled = !plain && scaledBorder && !/^\s*ScaledBorderAndShadow\s*:/im.test(text) ? ['ScaledBorderAndShadow: yes'] : [];
+  if (headed) lines.splice(lines.findIndex(line => line.startsWith('[Script Info]')) + 1, 0, ...scaled);
+  else lines.unshift('[Script Info]', ...scaled, ...(/^\s*ScriptType\s*:/im.test(text) ? [] : ['ScriptType: v4.00' + (old ? '' : '+')]), '');
+  return lines.join('\n');
+}
 // ASS font sizes are line heights. The engine takes them from the Windows metrics of the font: 1.124 em above and
 // 0.395 em below the baseline in Noto Sans, 1.117 em together in Arial.
 const ascent = 1.124, lineHeight = 1.519, enlarge = lineHeight / 1.117;
@@ -292,10 +315,13 @@ async function drawCues(job, ass, cues, fonts, { width, height, name: prefix }) 
 // When one job draws on several pictures, each needs its own `name` for the files it writes.
 export async function burnSubtitles(job, file, { width, height, name = 'cue' }) {
   const text = subtitleText(new Uint8Array(await file.arrayBuffer()));
-  const styled = /^\s*\[Script Info\]/im.test(text);
+  const { bareVtt, readSubtitles } = await import('./subtitle-files.js');
+  const { format } = readSubtitles(text, file.name), styled = format === 'ASS';
   let source = text.replace(/^\uFEFF/, '');
-  if (!styled) {
-    const name = /^\s*WEBVTT/.test(source) ? 'burn.vtt' : 'burn.srt';
+  if (styled) source = engineAss(source);
+  else {
+    const name = format === 'VTT' ? 'burn.vtt' : 'burn.srt';
+    if (format === 'VTT') source = bareVtt(source);
     source = name === 'burn.srt' ? plainBraces(engineText(source)) : engineText(source.replace(/\\(?=[{}])/g, '\\' + joiner));
     await job.ffmpeg.writeFile(name, new TextEncoder().encode(source), { signal: job.signal });
     try { await job.exec(['-i', name, 'converted.ass']); }
