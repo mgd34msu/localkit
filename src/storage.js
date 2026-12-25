@@ -185,6 +185,8 @@ globalThis.addEventListener?.('storage', ({ key: name }) => {
   checkChanges(splitKey(name).name);
   tellWatchers(splitKey(name).name);
 });
+// Whether anything is stored under the key, also an empty value.
+export const isStored = key => textOf(key) !== null;
 // Calls `listener` each time changeStored() has stored something in this page and each time another tab has stored or
 // deleted the value. Returns a function that ends it.
 export function watchStored(key, listener) {

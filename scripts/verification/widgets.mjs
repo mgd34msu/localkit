@@ -250,7 +250,7 @@ const flows = {
   scratchpad: {
     async run(t) {
       await t.fill('textarea', 'Two words 🔥');
-      assert.equal(await t.text('[role=status]'), '3 words · 11 chars');
+      assert.equal(await t.text('[role=status]'), '2 words · 11 chars');
       const file = await t.exported(() => t.click('[data-download]'));
       assert.deepEqual([file.name, file.bytes.toString()], ['notes.md', 'Two words 🔥']);
       await t.page.waitForTimeout(400);

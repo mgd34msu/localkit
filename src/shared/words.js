@@ -80,6 +80,9 @@ export function countWords(text) {
   eachWord(text, () => count++);
   return count;
 }
+// Minutes that reading so many words takes, for every tool that names a reading time
+export const READING_RATE = 230;
+export const readingMinutes = count => Math.ceil(count / READING_RATE);
 // Long enough to be a useful keyword: three letters in alphabets such as Latin, two in other scripts.
 export function isKeyword(word) {
   if (/^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Nd}\p{M}\p{P}]+$/u.test(word)) return word.length > 2 && (/\p{L}/u.test(word) || /^\p{Nd}+$/u.test(word));

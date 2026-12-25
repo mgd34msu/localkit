@@ -1963,7 +1963,7 @@ const STUDIO_ACCEPTS = {
 // What to say when a file is dropped that a Studio does not take.
 const STUDIO_TAKES = {
   'image-editor': 'pictures and Photoshop files', 'gif-editor': 'GIFs and pictures', 'pdf-suite': 'PDF files and pictures', 'data-suite': 'CSV, TSV, JSON and Excel files (.xlsx)',
-  'video-suite': 'videos and subtitles (.srt, .vtt)', 'audio-suite': 'sound files', 'text-suite': 'text, Markdown, JSON, CSV and HTML files', 'vector-suite': 'SVG files',
+  'video-suite': 'videos and subtitles (.srt, .vtt)', 'audio-suite': 'sound files', 'text-suite': 'text files such as Markdown, JSON, CSV, XML and HTML', 'vector-suite': 'SVG files',
   'document-suite': 'document specs (.json) and pictures', 'social-suite': 'pictures', 'vault-suite': 'files only through its own buttons',
 };
 function defaultEditorFor(entry) {
@@ -2534,18 +2534,18 @@ function wireWidget(pane, files) {
     load();
   });
   // Studios save what they hold by themselves. That stops before they open the result of a tool for passwords or keys.
-  async function open(given, secret) {
+  async function open(given, secret, isResult = false) {
     withdraw();
     pane.secretInput ||= secret;
     const module = await mounted;
-    const opened = given.length > 0 && canReceive(pane.item) && await module.feedWidget(host, given, { closed: () => pane.closed, stopSaving: pane.secretInput ? pane.item.widget : '', restored: pane.cleanup?.restored });
+    const opened = given.length > 0 && canReceive(pane.item) && await module.feedWidget(host, given, { closed: () => pane.closed, stopSaving: pane.secretInput ? pane.item.widget : '', isResult, restored: pane.cleanup?.restored });
     if (opened && opened !== true && opened.length < given.length) toast(`${pane.item.name} uses ${amount(opened)} of the ${given.length} files.`);
     if (opened && pane.secretInput && pane.item.group === 'studios' && !pane.root.querySelector('.not-kept')) {
       host.insertAdjacentHTML('beforebegin', `<p class="muted not-kept" role="status">Autosave is off, because ${esc(pane.item.name)} was given the result of a tool for passwords, keys or encrypted data. Download your work to keep it.</p>`);
     }
     return opened;
   }
-  const openOrSay = async ({ given, from, secret }) => { if (!await open(given, secret)) toast(`${pane.item.name} cannot open the result of ${from}.`); };
+  const openOrSay = async ({ given, from, secret }) => { if (!await open(given, secret, true)) toast(`${pane.item.name} cannot open the result of ${from}.`); };
   let waiting = null;
   function withdraw() {
     waiting?.line?.remove();

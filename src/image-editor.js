@@ -5,8 +5,7 @@ import { around, aroundPoints, cutPixels, mixPixels, overlap, pastePixels } from
 import { PIXEL_BLENDS, blendPixels, psdNotes, readPsdFile, trimPixels, writePsdFile } from './shared/psd.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
 import { convolvePixels, healPixels, posterizePixels, similarPixels } from './shared/retouch.js';
-import { pngOf } from './shared/png.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
 // Pixlr-class layered image editor: layers, blend modes, selections, painting,
 // clone/heal, adjustments, pixel filters, history. Document model: raster
 // layer canvases plus vector text/shape descriptors, composited bottom-to-top
@@ -208,19 +207,6 @@ export function mountImageEditor(host) {
   let original = null; // the state that 'Reset to opened image' brings back
   let zoomFit = true, zoomScale = 1;
   let shown = { w: 0, h: 0, scale: 1 }; // the size of the document when it was last fitted into the panel, and how large a pixel of it is
-  // For the autosave. A worker takes care of large layers, and a small one is stored before a worker has started.
-  const layerFile = canvas => {
-    const file = canvasFile(canvas), content = contentOf(canvas);
-    if (canvas.width * canvas.height < 2e6) return file;
-    return {
-      ...file,
-      async blob() {
-        const same = () => contentOf(canvas) === content, blob = same() ? await pngOf(canvas, same) : null;
-        if (!blob && same()) throw new Error('This browser could not store a picture.');
-        return blob;
-      },
-    };
-  };
   const clearProject = () => { startProject('Start', { w: 640, h: 420 }, []); original = null; };
   const autosave = makeAutosaver('autosave-image', {
     host, say: text => say(text),
@@ -228,8 +214,8 @@ export function mountImageEditor(host) {
       doc: { ...doc }, activeId,
       layers: layers.map(({ canvas, _box, filterMask, ...meta }) => ({
         ...meta, filter: { ...meta.filter }, text: meta.text ? { ...meta.text } : null, shape: meta.shape ? { ...meta.shape } : null,
-        ...(canvas && { file: file('layer', contentOf(canvas), layerFile(canvas)) }),
-        ...(filterMask && { filterMask: { x: filterMask.x, y: filterMask.y, file: file('mask', contentOf(filterMask.canvas), layerFile(filterMask.canvas)) } }),
+        ...(canvas && { file: file('layer', contentOf(canvas), canvasFile(canvas)) }),
+        ...(filterMask && { filterMask: { x: filterMask.x, y: filterMask.y, file: file('mask', contentOf(filterMask.canvas), canvasFile(filterMask.canvas)) } }),
       })),
     } : null,
     title: ({ layers: list, doc: size }) => list?.length ? `${list[0].name || 'Picture'}, ${size?.w} × ${size?.h}` : '',
@@ -270,7 +256,7 @@ export function mountImageEditor(host) {
     },
   });
   const say = text => { status.textContent = text; };
-  const links = fileLinks();
+  const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'));
   const byId = id => layers.find(l => l.id === id);
   const active = () => byId(activeId) || layers[layers.length - 1] || null;
   const newLayer = (name, kind, extra = {}) => ({
@@ -638,7 +624,7 @@ export function mountImageEditor(host) {
   };
   // Which layer is active is stored with each step, but choosing another one is no step.
   const history = createHistory({
-    capture, restore: showState, maxBytes: undoBytes(), onChange: () => syncHistory(),
+    capture, restore: showState, maxBytes: undoBytes(), onChange() { offer.clear(); syncHistory(); },
     same: (a, b) => sameState({ ...a, activeId: 0 }, { ...b, activeId: 0 }),
   });
   const historyList = $('[data-history-list]');
@@ -675,9 +661,10 @@ export function mountImageEditor(host) {
     if (dropGesture()) { say('Cancelled.'); return; }
     say(history.redo() ? 'Redo: ' + history.steps[history.index] : 'Nothing to redo.');
   };
-  // A new document in place of the current one. Undo does not lead back to the one before.
+  // A new document in place of the current one, shown as a whole. Undo does not lead back to the one before.
   const startProject = (label, size, list, id) => {
     projects++;
+    zoomFit = true;
     selection = cropRect = gesture = marquee = lasso = null;
     setSource(null);
     showProject(size, list, list.some(l => l.id === id) ? id : list.at(-1)?.id ?? null);
@@ -1892,7 +1879,6 @@ export function mountImageEditor(host) {
     autosave.startNew();
     const canvas = mkCanvas(w, h);
     if (useBg) { const x = canvas.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, w, h); }
-    zoomFit = true;
     setTool('move');
     startProject('New image', { w, h }, [rasterLayer(name, canvas)]);
     closeCreateDialog();
@@ -2139,7 +2125,9 @@ export function mountImageEditor(host) {
   $('[data-format]').addEventListener('change', event => { $('[data-export-background]').hidden = event.target.value !== 'image/jpeg'; });
   $('[data-export]').addEventListener('click', async () => {
     if (!layers.length) { say('Open an image first.'); return; }
-    const format = $('[data-format]').value;
+    // A layer name that was just typed counts too, also when the button does not take the focus.
+    if (document.activeElement?.matches('[data-layer-name]')) document.activeElement.blur();
+    const format = $('[data-format]').value, before = offer.changes;
     let blob = null;
     let fileName = 'edited-image.png';
     let filled = false;
@@ -2165,12 +2153,8 @@ export function mountImageEditor(host) {
       fileName = 'edited-image.' + ext;
     }
     if (!blob) { say('Export failed in this browser.'); return; }
-    const link = links.link(blob, fileName);
-    link.className = 'button primary-button';
-    link.textContent = 'Download ' + fileName;
-    const holder = $('[data-export-link]');
-    holder.innerHTML = '';
-    holder.append(link);
+    if (before !== offer.changes) { say('The picture was changed while the file was being made. Export it again.'); return; }
+    offer.show(blob, fileName);
     say(`Exported ${doc.w}×${doc.h} ${format === 'psd' ? 'PSD' : fileName.split('.').pop().toUpperCase()}.${filled ? ' Transparent parts have the background color.' : ''}`);
   });
   const doReset = () => {

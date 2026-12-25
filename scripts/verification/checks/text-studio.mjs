@@ -1,6 +1,6 @@
 // Text Studio: undo, Tab and lists, line numbers, search, transforms, statistics, files, and long texts.
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { exportedFile } from '../browser.mjs';
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const editorOf = (page) => page.locator('[data-editor]');
@@ -32,14 +32,8 @@ async function replaceAll(page, wanted, fresh, { word = false } = {}) {
   await click(page, '[data-replace-all]');
   return valueOf(page);
 }
-// The name and the bytes that a Save button hands out.
-async function save(page, kind) {
-  await menu(page, 'save:' + kind);
-  const link = page.locator('[data-save-result] a');
-  await link.waitFor();
-  const [download] = await Promise.all([page.waitForEvent('download'), link.evaluate((node) => node.click())]);
-  return { name: download.suggestedFilename(), bytes: await readFile(await download.path()) };
-}
+// The name and the bytes of the file that a Save button makes
+const save = (page, kind) => exportedFile(page, () => menu(page, 'save:' + kind));
 
 export const checks = [];
 const check = (numbers, name, run, options = {}) => checks.push({

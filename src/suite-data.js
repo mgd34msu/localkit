@@ -1100,17 +1100,19 @@ export function mountDataStudio(host) {
   };
   const isEmptyBook = () => sheets.every(({ headers: names, rows: list }) => names.every((name, c) => ['', colLetter(c), 'Column ' + colLetter(c)].includes(name)) && list.every(row => row.every(cell => cell === '')));
   // Adds the sheets of a file behind those that are there, and Undo takes them away again. Only a workbook without any
-  // content is replaced.
-  const addSheets = (list, label) => {
+  // content is replaced, and the result of the tool before this one in a chain, as long as nobody has changed it.
+  const results = new WeakSet(); // every change of a sheet makes a new object of it
+  const addSheets = (list, label, isResult) => {
     storeTyping();
     syncSheet();
     const before = place(), wasEmpty = isEmptyBook();
-    if (wasEmpty) sheets = [];
-    const first = sheets.length;
-    for (const sheet of list) sheets = [...sheets, { ...whole(sheet), name: nameSheet(sheet.name) }];
+    const last = isResult && !wasEmpty ? sheets.findIndex(sheet => results.has(sheet)) : -1, first = wasEmpty ? 0 : last < 0 ? sheets.length : last;
+    if (wasEmpty) sheets = []; else if (last >= 0) sheets = sheets.filter(sheet => !results.has(sheet));
+    for (const [i, sheet] of list.entries()) sheets = sheets.toSpliced(first + i, 0, { ...whole(sheet), name: nameSheet(sheet.name) });
+    if (isResult) sheets.slice(first, first + list.length).forEach(sheet => results.add(sheet));
     openSheet(first);
     if (wasEmpty && !history.canUndo) resetHistory(); else commit('Open file', before);
-    say(label + (wasEmpty ? '' : ` Added as ${list.length === 1 ? 'a new sheet' : 'new sheets'}.`));
+    say(label + (wasEmpty ? '' : last >= 0 ? ' It takes the place of the last result.' : ` Added as ${list.length === 1 ? 'a new sheet' : 'new sheets'}.`));
   };
   const newWorkbook = () => {
     storeTyping();
@@ -1133,37 +1135,37 @@ export function mountDataStudio(host) {
   // The CSV or TSV file opened last. `read` has the rows and headers of each way in which it was split, because Undo and
   // Redo bring the same ones back.
   let closed = false, separated = null;
-  const loadXlsx = async (file, bytes) => {
+  const loadXlsx = async (file, bytes, isResult) => {
     const { sheets: found, uncomputed } = await readWorkbook(bytes);
     if (closed) return;
     const wide = found.find(({ rows, uneven }) => uneven && rows.length * extent(rows.map(row => row.length))[1] > 1e8);
     if (wide) throw new Error(`The sheet ${wide.name} would have more than 100 million cells, because a value stands far to the right. Delete it in Excel or LibreOffice, or save the sheet as CSV with Spreadsheet Studio.`);
     const list = found.map(sheet => sheetFromRows(sheet.name, withoutOuterBlanks(sheet.rows)));
     addSheets(list, `Loaded ${file.name} — ${list.length} sheet${list.length === 1 ? '' : 's'}.` +
-      (uncomputed ? ` Empty cells: ${uncomputed} formula${uncomputed === 1 ? ' was' : 's were'} saved without a result. Open the file in Excel or LibreOffice and save it again to get ${uncomputed === 1 ? 'it' : 'them'}.` : ''));
+      (uncomputed ? ` Empty cells: ${uncomputed} formula${uncomputed === 1 ? ' was' : 's were'} saved without a result. Open the file in Excel or LibreOffice and save it again to get ${uncomputed === 1 ? 'it' : 'them'}.` : ''), isResult);
   };
-  const openData = async file => {
+  const openData = async (file, isResult = false) => {
     const ext = file.name.split('.').at(-1).toLowerCase();
     storeTyping();
     say(`Opening ${file.name}…`);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (closed) return;
-      if (ext === 'xlsx' || workbookKind(bytes)) { await loadXlsx(file, bytes); return; }
+      if (ext === 'xlsx' || workbookKind(bytes)) { await loadXlsx(file, bytes, isResult); return; }
       const { text, note } = readTableText(bytes);
       if (['json', 'ndjson', 'jsonl'].includes(ext)) {
         const sheet = sheetFromRows(baseName(file), jsonCells(text, { byLine: ext !== 'json' }));
-        addSheets([sheet], loadedText(file, sheet, [note]));
+        addSheets([sheet], loadedText(file, sheet, [note]), isResult);
         return;
       }
       const [sheet, notes] = separatedSheet({ file, text, note });
-      addSheets([sheet], loadedText(file, sheet, notes));
+      addSheets([sheet], loadedText(file, sheet, notes), isResult);
       separated = { file, text, note, read: new WeakMap([[rows, headers]]) };
     } catch (error) {
       if (!closed) say('Could not open that file as table data.' + (error instanceof SyntaxError ? ' It is not valid JSON.' : error?.message ? ' ' + error.message : ''));
     }
   };
-  onFiles($('[data-open]'), ([file]) => openData(file), { keep: true });
+  onFiles($('[data-open]'), ([file]) => openData(file, $('[data-open]').hasAttribute('data-result')), { keep: true });
   // Splits the file opened last again, as long as its sheet is as it was read.
   $('[data-separator]').addEventListener('change', () => {
     storeTyping();

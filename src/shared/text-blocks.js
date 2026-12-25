@@ -5,6 +5,8 @@
 //   { rows: [[{ text, span }]] }               a table. span is the number of columns a cell covers
 //
 // No page access.
+import { countWords } from './words.js';
+
 const isText = block => !block.rows;
 const oneLine = text => text.split('\n').map(line => line.trim()).filter(Boolean).join(' ');
 // Without the first condition, a long run of spaces takes time that grows with the square of its length.
@@ -39,7 +41,7 @@ export function blocksText(blocks) {
   return out.replace(/^\n+/, '') + '\n';
 }
 // The words themselves, without list numbers, for counting.
-export const blocksWords = blocks => blocks.map(block => (isText(block) ? block.text : block.rows.flat().map(({ text }) => text).join(' '))).join(' ').split(/\s+/).filter(Boolean).length;
+export const blocksWords = blocks => countWords(blocks.map(block => (isText(block) ? block.text : block.rows.flat().map(({ text }) => text).join(' '))).join(' '));
 
 // How far the items of every list are indented so that the longest marker fits, in points.
 function listIndents(blocks) {

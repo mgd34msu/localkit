@@ -15,7 +15,8 @@ import { pageStamps, paintText, prepareText, styleText, textFonts, textWidth, te
 import { embedPicture, pictureForPDF } from './shared/pdf-image.js';
 import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, isPicture, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { fileName } from './shared/words.js';
 import { assemblePdf, assemblyNote, documentInfo, drawFormValues, drawOnView, openPdf, pageView, pdfSource, removeUnused } from './shared/pdf-pages.js';
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 const MENUS = [
@@ -38,7 +39,7 @@ export function mountPdfStudio(host) {
       <button type="button" class="button secondary-button" data-page-prev aria-label="Previous page">‹</button>
       <label style="margin:0;white-space:nowrap;display:inline-flex;align-items:center;gap:6px">Page <input type="number" data-page-jump value="1" min="1" style="width:64px"> <span data-page-count class="muted">of 0</span></label>
       <button type="button" class="button secondary-button" data-page-next aria-label="Next page">›</button>
-      <span data-context-slot data-context-slot>          <div data-opt-pdf="text" hidden>
+      <span data-context-slot>          <div data-opt-pdf="text" hidden>
             <label>Text <input type="text" data-anno-text value="Note"></label>
             <label>Size <input type="number" data-anno-size value="18" min="6" max="200"></label>
             <label>Color <input type="color" data-anno-color value="#d92d20"></label>
@@ -220,7 +221,9 @@ export function mountPdfStudio(host) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
-  const links = fileLinks();
+  // The Document group is in the Document settings, which are closed during a quick export, so the Page group shows the
+  // link as well.
+  const links = fileLinks(), result = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   let lib = null, workDoc = null;
   // The document that the preview draws. It holds every page that the current state and the steps of the history use, at
   // the same index as in their workDoc, so one is enough: it runs a worker and is closed when another takes its place.
@@ -266,13 +269,8 @@ export function mountPdfStudio(host) {
   const PRINTED = ['[data-stamp-watermark]', '[data-stamp-header]', '[data-stamp-footer]', '[data-stamp-numbers]'];
   const FIELDS = ['[data-meta-title]', '[data-meta-author]', '[data-meta-subject]', '[data-meta-keywords]', '[data-export-name]', ...PRINTED, '[data-stamp-wm-color]', '[data-stamp-wm-opacity]', '[data-stamp-wm-size]', '[data-stamp-hf-size]', '[data-stamp-hf-align]', '[data-number-format]', '[data-stamp-num-start]', '[data-stamp-num-pos]'];
   // The finished file is offered as long as an export would give the same one. Every change calls clearDownload().
-  let version = 0, offered = '';
-  const clearDownload = () => {
-    version++;
-    offered = '';
-    links.release('file');
-    for (const sel of ['[data-export-link]', '[data-export-result]']) $(sel).replaceChildren();
-  };
+  let offered = '';
+  const clearDownload = () => { offered = ''; result.clear(); };
   const setField = (sel, value) => { const el = $(sel); if (el?.type === 'checkbox') el.checked = Boolean(value); else if (el) el.value = value; };
   let documentName = '';
   const autosave = makeAutosaver('autosave-pdf', {
@@ -385,12 +383,16 @@ export function mountPdfStudio(host) {
     if (rot % 180) size.reverse();
     return { w: size[0], h: size[1] };
   };
+  // The sides of a crop are those of the page before it is turned here. The fields and messages name them as the page is
+  // seen, turned to the right by `rot` degrees. With -rot the way back.
+  const SIDES = ['t', 'r', 'b', 'l'], NO_CROP = { t: 0, r: 0, b: 0, l: 0 };
+  const turnCrop = (crop, rot) => Object.fromEntries(SIDES.map((side, i) => [SIDES[(i + rot / 90 + 4) % 4], crop[side]]));
   const cropFits = c => c.l + c.r < 100 && c.t + c.b < 100;
   const snap = () => ({
     workDoc,
     order: order.map(o => ({ ...o, crop: o.crop ? { ...o.crop } : null })),
     annotations: annotations.map(cloneAnno),
-    selected, sel: [...selectedSet],
+    selected, sel: [...selectedSet], meta: workDoc && documentInfo(workDoc),
   });
   const restoreSnap = s => {
     ({ workDoc } = s);
@@ -399,12 +401,15 @@ export function mountPdfStudio(host) {
     selected = clampN(s.selected, 0, Math.max(0, order.length - 1));
     selectedSet = new Set(s.sel.filter(i => i >= 0 && i < order.length));
     if (!selectedSet.size && order.length) selectedSet.add(selected);
+    if (!s.meta || sameState(s.meta, documentInfo(workDoc))) return;
+    writeInfo(workDoc, META.map(name => s.meta[name]));
+    saveDocument(workDoc);
+    syncMetaInputs();
   };
-  const syncHistBtns = () => {};
-  const pushHistory = label => { clearDownload(); past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; syncHistBtns(); };
-  const resetHistory = () => { past = []; future = []; pushHistory('Open document'); past = []; syncHistBtns(); };
-  const undo = async () => { finishDrag(); if (!past.length) return; clearDownload(); const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); syncHistBtns(); await refreshAll(); say('Undo: ' + prev.label); };
-  const redo = async () => { finishDrag(); if (!future.length) return; clearDownload(); const nxt = future.pop(); past.push({ label: nxt.label, snap: snap() }); restoreSnap(nxt.snap); syncHistBtns(); await refreshAll(); say('Redo: ' + nxt.label); };
+  const pushHistory = label => { clearDownload(); past.push({ label, snap: snap() }); if (past.length > 25) past.shift(); future = []; };
+  const resetHistory = () => { past = []; future = []; pushHistory('Open document'); past = []; };
+  const undo = async () => { finishDrag(); if (!past.length) return; clearDownload(); const prev = past.pop(); future.push({ label: prev.label, snap: snap() }); restoreSnap(prev.snap); await refreshAll(); say('Undo: ' + prev.label); };
+  const redo = async () => { finishDrag(); if (!future.length) return; clearDownload(); const nxt = future.pop(); past.push({ label: nxt.label, snap: snap() }); restoreSnap(nxt.snap); await refreshAll(); say('Redo: ' + nxt.label); };
   // Draws a page of srcDoc, turned by so many degrees more than the file says.
   const drawPage = async (index, width, turn = 0) => {
     const page = await srcDoc.getPage(index + 1);
@@ -486,7 +491,6 @@ export function mountPdfStudio(host) {
     $('[data-split]').disabled = !has;
     $('[data-export]').disabled = !has;
     if (offered && offered !== targetIndices().join()) clearDownload();
-    syncHistBtns();
   };
   let drawingThumbs = false;
   const drawThumbs = async () => {
@@ -678,12 +682,17 @@ export function mountPdfStudio(host) {
     if (order.length) loadStampFonts(stampFields()).then(() => { if (!left) drawStamps(); });
   });
   // The fields show the crop of the page. What was typed there stays until another page or crop is shown.
+  const CROP_FIELDS = { t: '[data-crop-top]', b: '[data-crop-bottom]', l: '[data-crop-left]', r: '[data-crop-right]' };
   let cropShown = null;
+  const showCrop = (crop, rot) => { for (const [side, value] of Object.entries(turnCrop(crop, rot))) $(CROP_FIELDS[side]).value = value; };
+  // What is in the fields, for the page before it is turned
+  const readCropInputs = (rot = cropShown?.rot ?? order[selected].rot) =>
+    turnCrop(Object.fromEntries(SIDES.map(side => [side, clampN(Number($(CROP_FIELDS[side]).value) || 0, 0, 90)])), -rot);
   const syncCropFields = () => {
-    const item = order[selected], crop = item.crop || { t: 0, b: 0, l: 0, r: 0 };
-    if (cropShown?.item === item && cropShown.crop === item.crop) return;
-    cropShown = { item, crop: item.crop };
-    for (const [name, side] of [['top', 't'], ['bottom', 'b'], ['left', 'l'], ['right', 'r']]) $(`[data-crop-${name}]`).value = crop[side];
+    const item = order[selected], { crop, rot } = item, stays = cropShown?.item === item && cropShown.crop === crop;
+    if (stays && cropShown.rot === rot) return;
+    showCrop(stays ? readCropInputs() : crop || NO_CROP, rot);
+    cropShown = { item, crop, rot };
   };
   // One drawing at a time. All calls made while one runs share the next one, which shows what is current then.
   let drawing = Promise.resolve(), waiting = null;
@@ -745,10 +754,10 @@ export function mountPdfStudio(host) {
     if (!dragState?.item) drawAnnotationLayer(pv.width / w);
     updateCropOverlay();
     drawStamps();
-    const multi = selectedSet.size > 1 ? ` · ${selectedSet.size} pages selected` : '';
+    const seen = item.crop && turnCrop(item.crop, rot), multi = selectedSet.size > 1 ? ` · ${selectedSet.size} pages selected` : '';
     info.textContent = `Page ${selected + 1} of ${order.length} · ${Math.round(w)}×${Math.round(h)} pt` +
       (rot ? ` · rotated ${rot}°` : '') +
-      (item.crop ? ` · cropped T${item.crop.t}% B${item.crop.b}% L${item.crop.l}% R${item.crop.r}%` : '') +
+      (seen ? ` · cropped T${seen.t}% B${seen.b}% L${seen.l}% R${seen.r}%` : '') +
       ` · ${anno.texts.length} text, ${anno.images.length} image stamps, ${anno.shapes.length} shapes` + (anno.ink.length || anno.scribble ? ' · ink' : '') + multi;
     $('[data-page-panel-info]').textContent = `Page ${selected + 1} · ${Math.round(w)}×${Math.round(h)} pt${rot ? ` · ${rot}°` : ''}${item.crop ? ' · cropped' : ''}`;
     $('[data-page-count]').textContent = `of ${order.length}`;
@@ -1185,12 +1194,6 @@ export function mountPdfStudio(host) {
     renderPreview();
     say('Page annotations cleared.');
   });
-  const readCropInputs = () => ({
-    t: clampN(Number($('[data-crop-top]').value) || 0, 0, 90),
-    b: clampN(Number($('[data-crop-bottom]').value) || 0, 0, 90),
-    l: clampN(Number($('[data-crop-left]').value) || 0, 0, 90),
-    r: clampN(Number($('[data-crop-right]').value) || 0, 0, 90),
-  });
   $('[data-apply-cropbox]').addEventListener('click', () => {
     if (!order.length) return;
     const crop = readCropInputs();
@@ -1205,15 +1208,19 @@ export function mountPdfStudio(host) {
     if (!order.length) return;
     pushHistory('Clear crop');
     order[selected].crop = null;
-    $('[data-crop-top]').value = 0; $('[data-crop-bottom]').value = 0; $('[data-crop-left]').value = 0; $('[data-crop-right]').value = 0;
+    showCrop(NO_CROP, 0);
     renderPreview();
     renderThumbs();
   });
   $('[data-apply-meta]').addEventListener('click', () => {
     if (!workDoc) { say('Open a PDF first.'); return; }
-    clearDownload();
-    writeInfo(workDoc, metaValues());
-    saveDocument(workDoc);
+    const values = metaValues(), info = documentInfo(workDoc);
+    if (META.some((name, i) => values[i].trim() !== info[name].replace(/[\r\n]/g, '').trim())) {
+      pushHistory('Apply metadata');
+      writeInfo(workDoc, values);
+      saveDocument(workDoc);
+      autosave.schedule();
+    }
     say('Metadata applied. It saves on export.');
   });
   const innerEl = $('[data-inner]');
@@ -1337,10 +1344,7 @@ export function mountPdfStudio(host) {
       box.style.left = r.x * scale + 'px'; box.style.top = r.y * scale + 'px';
       box.style.width = Math.max(2, r.w * scale) + 'px'; box.style.height = Math.max(2, r.h * scale) + 'px';
       const { w, h } = pageSize(selected);
-      $('[data-crop-left]').value = Math.round(r.x / w * 100);
-      $('[data-crop-top]').value = Math.round(r.y / h * 100);
-      $('[data-crop-right]').value = Math.round((w - (r.x + r.w)) / w * 100);
-      $('[data-crop-bottom]').value = Math.round((h - (r.y + r.h)) / h * 100);
+      showCrop({ t: Math.round(r.y / h * 100), b: Math.round((h - (r.y + r.h)) / h * 100), l: Math.round(r.x / w * 100), r: Math.round((w - (r.x + r.w)) / w * 100) }, order[selected].rot);
       dragState.rect = r;
     }
   });
@@ -1427,9 +1431,10 @@ export function mountPdfStudio(host) {
   dockModal.querySelector('[data-dock-modal-body]').append($('[data-meta-title]')?.closest('.editor-group'), $('[data-open]')?.closest('.editor-group'));
   const openDockModal = makeDialog(dockModal, { closer: '[data-dock-close]' }).open;
   const hexRgb = hex => { const n = parseInt(hex.slice(1), 16); return lib.rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255); };
-  const exportName = fallback => {
-    const raw = $('[data-export-name]').value.trim() || fallback;
-    return raw.toLowerCase().endsWith('.pdf') ? raw : raw + '.pdf';
+  // `ending` keeps a part of the document from getting the name of the whole one.
+  const exportName = (fallback, ending = '') => {
+    const typed = $('[data-export-name]').value.trim().replace(/\.pdf$/i, '');
+    return fileName(typed + (typed && ending), { fallback }) + '.pdf';
   };
   // Everything that an export needs, as it is now. The document can be changed while the file is being made.
   const exportState = () => ({ ...snap(), stamps: stampFields(), info: metaValues() });
@@ -1439,8 +1444,11 @@ export function mountPdfStudio(host) {
     const { stamps } = state, isStamped = hasStamps(stamps);
     const { document: out, report } = await assemblePdf(indices.map(idx => ({ document: source, index: state.order[idx].src })), { part });
     const hasText = isStamped || indices.some(idx => state.annotations[idx]?.texts.length);
-    if (hasText) await Promise.all([loadStampFonts(stamps), textFonts(indices.flatMap(idx => state.annotations[idx]?.texts.map(({ str }) => str) || []))]);
-    const write = hasText ? await textWriter(out) : null;
+    const notes = indices.flatMap(idx => state.annotations[idx]?.texts.map(({ str }) => str) || []);
+    const [write] = hasText ? await Promise.all([
+      textWriter(out, { plain: [...notes, stamps.header, stamps.footer, stamps.numbers && 'Page 0123456789 of'], bold: [stamps.watermark] }),
+      loadStampFonts(stamps), textFonts(notes),
+    ]) : [];
     const pictures = new Map(); // a picture that is used more than once is stored once
     const embed = ({ blob }) => {
       if (!pictures.has(blob)) pictures.set(blob, pictureForPDF(blob, 'A picture on the page').then(picture => embedPicture(out, picture)));
@@ -1493,15 +1501,6 @@ export function mountPdfStudio(host) {
     await removeUnused(out);
     return { bytes: await out.save({ useObjectStreams: true }), report, note: write?.note() || '' };
   };
-  // The Document group is in the Document settings, which are closed during a quick export, so the Page group shows the
-  // link as well.
-  const showDownload = (blob, name) => {
-    const link = links.link(blob, name);
-    link.className = 'button primary-button';
-    link.textContent = 'Download ' + name;
-    $('[data-export-link]').replaceChildren(link);
-    $('[data-export-result]').replaceChildren(link.cloneNode(true));
-  };
   // Makes a file and offers it, unless the document was changed in the meantime. `make` returns { blob, name, done }, and
   // `selection` holds the pages that the file is made of when it depends on which are selected.
   let lastExport = 0;
@@ -1509,12 +1508,12 @@ export function mountPdfStudio(host) {
     finishDrag();
     clearDownload();
     say(doing);
-    const own = ++lastExport, before = version;
+    const own = ++lastExport, before = result.changes;
     try {
       const { blob, name, done } = await make(exportState());
       if (left || own !== lastExport) return;
-      if (before !== version || (selection && selection !== targetIndices().join())) { say('The document was changed while the file was being made. Export it again.'); return; }
-      showDownload(blob, name);
+      if (before !== result.changes || (selection && selection !== targetIndices().join())) { say('The document was changed while the file was being made. Export it again.'); return; }
+      result.show(blob, name);
       offered = selection;
       say(done);
     } catch (error) { if (!left && own === lastExport) say(`${failed}: ${loadProblem(error) || String(error?.message || error).slice(0, 180)}`); }
@@ -1525,7 +1524,7 @@ export function mountPdfStudio(host) {
     if (!order.length) return;
     await offer('Building PDF…', 'Export failed', async state => {
       const { bytes, report, note } = await buildPdf(state, state.order.map((_, i) => i));
-      return { blob: pdfBlob(bytes), name: exportName('edited-document.pdf'), done: sentence(`Exported ${state.order.length} page${state.order.length === 1 ? '' : 's'}.`, note, assemblyNote(report)) };
+      return { blob: pdfBlob(bytes), name: exportName('edited-document'), done: sentence(`Exported ${state.order.length} page${state.order.length === 1 ? '' : 's'}.`, note, assemblyNote(report)) };
     });
   };
   const doExtract = async () => {
@@ -1533,7 +1532,7 @@ export function mountPdfStudio(host) {
     const indices = targetIndices(), { length } = indices;
     await offer('Building selected pages PDF…', 'Export failed', async state => {
       const { bytes, report, note } = await buildPdf(state, indices, { part: true });
-      return { blob: pdfBlob(bytes), name: length === 1 ? `page-${indices[0] + 1}.pdf` : exportName('selected-pages.pdf'), done: sentence(`Exported ${length} page${length === 1 ? '' : 's'} as a new PDF.`, note, assemblyNote(report)) };
+      return { blob: pdfBlob(bytes), name: length === 1 ? `page-${indices[0] + 1}.pdf` : exportName('selected-pages', '-selected-pages'), done: sentence(`Exported ${length} page${length === 1 ? '' : 's'} as a new PDF.`, note, assemblyNote(report)) };
     }, length === 1 ? '' : indices.join());
   };
   const doSplit = async () => {
@@ -1579,7 +1578,6 @@ export function mountPdfStudio(host) {
   };
   bindMenus($('[data-menubar]'), runMenuAction);
   setAnnoTool('select');
-  syncHistBtns();
   renderThumbs();
   renderPreview();
   autosave.restore();

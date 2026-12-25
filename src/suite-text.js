@@ -4,10 +4,10 @@ import { decodeText, encodeText, encodingNote } from './shared/decode.js';
 import { findEmails, findLinks, findNumbers } from './shared/extract.js';
 import { splitName } from './shared/file-names.js';
 import { exportMarkdown, showMarkdown } from './shared/render.js';
-import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 import { applyEdit, continueList, createLineIndex, createTextHistory, findMatches, indentLines, outdentLines, selectedLines, textEdit } from './shared/text-editing.js';
 import { createTextCounter, outline } from './shared/text-statistics.js';
-import { characters, fileName, sentenceCase, slug, titleCase, words } from './shared/words.js';
+import { characters, fileName, READING_RATE, readingMinutes, sentenceCase, slug, titleCase, words } from './shared/words.js';
 // Text Studio: a writing workbench in the house editor chrome. Line-numbered
 // editor with live statistics and a heading outline, Markdown preview, line
 // diff, find and replace with case and whole-word options, case and line
@@ -33,6 +33,11 @@ const TEMPLATES = {
 // How .txt and .md files are written: encoding, with "+bom" for a byte order mark, and line endings.
 const ENCODINGS = [['utf-8', 'UTF-8'], ['utf-8+bom', 'UTF-8 with byte order mark'], ['utf-16le+bom', 'UTF-16 LE'], ['utf-16be+bom', 'UTF-16 BE'], ['windows-1252', 'Windows-1252']];
 const RARE_ENCODINGS = { 'utf-16le': 'UTF-16 LE without byte order mark', 'utf-16be': 'UTF-16 BE without byte order mark', 'utf-32le': 'UTF-32 LE without byte order mark', 'utf-32be': 'UTF-32 BE without byte order mark', 'utf-32le+bom': 'UTF-32 LE', 'utf-32be+bom': 'UTF-32 BE' };
+// Every kind of text: tools give most results a type such as text/yaml, and unpacked files only have their name.
+const TEXT_FILES = 'text/*,application/json,application/xml,application/yaml,application/toml,application/javascript,application/sql,image/svg+xml,'
+  + '.txt,.text,.md,.markdown,.rst,.adoc,.tex,.org,.log,.csv,.tsv,.json,.jsonl,.ndjson,.jsonld,.geojson,.xml,.svg,.rss,.gpx,.kml,.html,.htm,.css,.scss,.less,'
+  + '.js,.mjs,.cjs,.ts,.tsx,.jsx,.vue,.py,.rb,.php,.java,.kt,.c,.h,.cpp,.hpp,.cs,.go,.rs,.swift,.lua,.pl,.r,.sql,.sh,.bash,.zsh,.fish,.ps1,.bat,.cmd,'
+  + '.yaml,.yml,.toml,.ini,.conf,.cfg,.env,.properties,.service,.editorconfig,.gitignore,.tf,.ics,.vcf,.srt,.vtt,.ass,.lrc,.m3u,.m3u8,.diff,.patch,.pem,.pub,.crt,.key,.csr,.asc,.eml';
 const ENDINGS = { LF: '\n', CRLF: '\r\n', CR: '\r' };
 const LARGE = 50000; // characters. Texts above this are counted and searched after typing, not with every key.
 const count = (number, one, many = one + 's') => `${number} ${number === 1 ? one : many}`;
@@ -94,7 +99,7 @@ export function mountTextStudio(host) {
           </div>
           <div class="text-statusbar">
             <span data-cursor-pos>Ln 1, Col 1</span>
-            <span data-stats></span>
+            <span data-stats title="Reading time at ${READING_RATE} words a minute"></span>
             <span class="spacer"></span>
             <span data-mode-label>Markdown</span>
             <span data-file-format>UTF-8 · LF</span>
@@ -162,7 +167,7 @@ export function mountTextStudio(host) {
           <pre class="text-output" data-extract-out>Extraction results appear here.</pre>
         </div>
         <div class="editor-group"><strong>Document</strong>
-          <label>Open text file <input type="file" accept=".txt,.md,.markdown,.json,.csv,.log,.html" data-open></label>
+          <label>Open text file <input type="file" accept="${TEXT_FILES}" data-open></label>
           <label>Insert template <select data-template>
             <option value="">Insert template…</option>
             <option value="notes">Meeting notes</option>
@@ -216,7 +221,8 @@ export function mountTextStudio(host) {
   const editor = $('[data-editor]');
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
-  const links = fileLinks();
+  // The Document group is in the closed Document & save dialog, so the menu bar shows the link as well.
+  const links = fileLinks(), offer = fileOffer(links, $('[data-save-link]'), $('[data-save-result]'));
   let currentMode = 'edit';
   let fontSize = 13;
   let tabSize = 4;
@@ -249,6 +255,7 @@ export function mountTextStudio(host) {
   };
   $('[data-encoding]').addEventListener('change', showFormat);
   $('[data-line-ending]').addEventListener('change', showFormat);
+  for (const name of ['save-name', 'encoding', 'line-ending']) $(`[data-${name}]`).addEventListener('input', offer.clear);
 
   // Puts what is new in the text box into the history. `own` makes it a step of its own, otherwise typing joins the
   // step before. Returns whether something was new.
@@ -284,6 +291,7 @@ export function mountTextStudio(host) {
     Object.assign(editor, { scrollTop, scrollLeft });
   };
   const afterChange = () => {
+    offer.clear();
     autosave.schedule();
     schedulePreview();
     updateCursor();
@@ -417,7 +425,7 @@ export function mountTextStudio(host) {
       },
     };
   };
-  const summary = n => `${count(n.characters, 'char')} · ${count(n.words, 'word')} · ${count(n.sentences, 'sentence')} · ${count(n.paragraphs, 'paragraph')} · ${count(n.lines, 'line')} · ${Math.max(1, Math.round(n.words / 200))} min reading time`;
+  const summary = n => `${count(n.characters, 'char')} · ${count(n.words, 'word')} · ${count(n.sentences, 'sentence')} · ${count(n.paragraphs, 'paragraph')} · ${count(n.lines, 'line')} · ${Math.max(1, readingMinutes(n.words))} min reading time`;
   const documentCounter = counter(n => {
     $('[data-stats]').textContent = summary(n);
     const panel = $('[data-stats-panel]');
@@ -869,6 +877,7 @@ export function mountTextStudio(host) {
   host.querySelectorAll('[data-extract]').forEach(btn => btn.addEventListener('click', () => runExtract(btn.dataset.extract)));
   const doSave = async kind => {
     const base = fileName($('[data-save-name]').value.trim().replace(new RegExp(`\\.${kind}$`, 'i'), ''), { fallback: 'document' }), name = `${base}.${kind}`;
+    const since = offer.changes;
     let blob, note = '';
     if (kind !== 'html') {
       const { encoding, lineEnding } = fileFormat(), [charset, mark] = encoding.split('+'), type = kind === 'txt' ? 'text/plain' : 'text/markdown';
@@ -886,16 +895,7 @@ export function mountTextStudio(host) {
       } catch { /* the plain text */ }
       blob = new Blob([`<!doctype html><html><head><meta charset="utf-8"><title>${esc(base)}</title></head><body>${html}</body></html>`], { type: 'text/html' });
     }
-    const link = links.link(blob, name);
-    link.className = 'button primary-button';
-    link.textContent = 'Download ' + name;
-    const holder = $('[data-save-link]');
-    holder.innerHTML = '';
-    holder.append(link);
-    // The Document group lives in the closed Document & save modal; mirror the
-    // link into the menubar so menu-triggered saves are reachable.
-    const visible = $('[data-save-result]');
-    if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
+    offer.show(blob, name, { save: true, since });
     say('Saved ' + name + '.' + note);
   };
   host.querySelectorAll('[data-save]').forEach(saveBtn => saveBtn.addEventListener('click', () => doSave(saveBtn.dataset.save)));

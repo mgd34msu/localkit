@@ -508,7 +508,7 @@ export function mountVideoStudio(host) {
   const isOver = () => video.ended || video.currentTime >= endOf(clip()) - 0.01;
   const start = () => {
     setSound();
-    boost?.context?.resume();
+    boost?.context?.resume().catch(() => {});
     video.play().catch(error => {
       // Another clip has taken the place of this one.
       if (error.name === 'AbortError' || !playing) return;

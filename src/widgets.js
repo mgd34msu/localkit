@@ -4,17 +4,17 @@ import { coverArgs, engineTask, evenSize, needTrack, playableDuration, tracksOf,
 import { gifColors, hasClearPixels, isGif, LONGEST_DELAY, MOST_REPEATS, readGif, SHORTEST_DELAY, shownDelay } from './shared/gif.js';
 import { breather } from './shared/pdf-text.js';
 import { download, localDate, localDateTime } from './tools/schema.js';
-import { changeStored, currentProfile, load, save, saveProblem, encryptText, decryptText, watchStored } from './storage.js';
+import { changeStored, currentProfile, isStored, load, save, saveProblem, encryptText, decryptText, watchStored } from './storage.js';
 import { canvasFile, makeAutosaver, prepareAutosave, saveSoon, stopAutosave } from './autosave.js';
 import { icon } from './icons.js';
-import { characters } from './shared/words.js';
+import { characters, countCharacters, countWords, fileName } from './shared/words.js';
 import { cannotLoad, loadProblem, showLoadProblem } from './shared/loading.js';
 import { mergeText } from './shared/merge-text.js';
 import { askBeforeLeaving, downloadFile, recordingKeeper, recordingName, rescue } from './shared/recordings.js';
 import { CHORD_QUALITIES, GUITAR_STRINGS, chordNotes, estimateKey, estimateTempo, guitarChord, pitchOf } from './shared/music.js';
 import { pictureOf, PICTURES } from './shared/pictures.js';
 import { channelsOf, waveform } from './shared/sound.js';
-import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOpener, layerOpen, onFiles, NEEDS_SECURE, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
+import { bindMenus, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, layerOpen, onFiles, NEEDS_SECURE, SOUNDS, VIDEOS, whyUnavailable } from './shared/studio.js';
 import { PERIODS, shortTimeLeft, tapCounter, timeLeft, yearlyCost } from './shared/planners.js';
 import { audioFinder, parsePlaylist, trackName } from './shared/playlist.js';
 import { tiltOf, voiceFor } from './shared/device.js';
@@ -74,7 +74,7 @@ let sharedAudio = null;
 function playTone(frequency = 600, duration = 0.12) {
   try {
     sharedAudio ||= new AudioContext();
-    sharedAudio.resume();
+    sharedAudio.resume().catch(() => {});
     const oscillator = sharedAudio.createOscillator();
     const volume = sharedAudio.createGain();
     oscillator.frequency.value = frequency;
@@ -173,8 +173,9 @@ function keepDraft(id, controls) {
   const store = () => { if (wanted() && (typed() || load(key, null))) save(key, typed()); };
   const soon = saveSoon(store);
   for (const name of names) controls[name].addEventListener('input', soon.later);
-  // Another tab has added its own entry and removed the draft, but this one is still there.
-  const endWatch = watchStored(key, () => { if (typed() && !load(key, null)) soon.later(); });
+  // Another tab has added its own entry and emptied the draft, but this one is still there. After erasing, nothing is
+  // stored under the key, and it stays that way until the user types.
+  const endWatch = watchStored(key, () => { if (typed() && isStored(key) && !load(key, null)) soon.later(); });
   return {
     // What is in the fields now has been added.
     clear() { first = values(); store(); },
@@ -226,8 +227,9 @@ export async function inputFor(host, files, closed = () => false) {
 }
 // Hands files to a widget or Studio as if they had been chosen in its file input. Resolves to false if it has no input
 // that takes them, else to the files that it uses. `restored` ends when the Studio shows its last session, which would replace files opened earlier.
-// `stopSaving` names a Studio whose autosave has to stop first.
-export async function feedWidget(host, files, { closed = () => false, stopSaving = '', restored } = {}) {
+// `stopSaving` names a Studio whose autosave has to stop first. With `isResult` the files are the result of the tool before
+// this one in a chain. The input has the attribute data-result then, so that a Studio can put the next result in its place.
+export async function feedWidget(host, files, { closed = () => false, stopSaving = '', restored, isResult = false } = {}) {
   try { await restored; } catch { /* The files open without it. */ }
   const input = await inputFor(host, files, closed);
   if (!input) return closed();
@@ -236,7 +238,9 @@ export async function feedWidget(host, files, { closed = () => false, stopSaving
   for (const file of files.filter(file => takesFile(input, file)).slice(0, input.multiple ? undefined : 1)) transfer.items.add(file);
   const used = [...transfer.files];
   input.files = transfer.files;
+  input.toggleAttribute('data-result', isResult);
   input.dispatchEvent(new Event('change', { bubbles: true }));
+  input.removeAttribute('data-result');
   return used;
 }
 // Hands files over once: as soon as there is an input for them, and not before the Studio has restored its
@@ -528,7 +532,8 @@ function mountScratchpad(host) {
   const status = host.querySelector('[role=status]');
   let stored = load('scratchpad', ''); // the text as this tab has last read or stored it
   area.value = stored;
-  const counts = () => { status.textContent = `${area.value.trim() ? area.value.trim().split(/\s+/).length : 0} words · ${[...area.value].length} chars`; };
+  const amount = (number, unit) => `${number} ${unit}${number === 1 ? '' : 's'}`;
+  const counts = () => { status.textContent = `${amount(countWords(area.value), 'word')} · ${amount(countCharacters(area.value), 'char')}`; };
   const show = text => {
     if (area.value === text) return;
     const { selectionStart, selectionEnd, scrollTop } = area;
@@ -539,18 +544,20 @@ function mountScratchpad(host) {
   };
   const store = () => {
     const before = stored, mine = area.value;
-    if (changeStored('scratchpad', '', theirs => mergeText(before, theirs, mine))) { stored = load('scratchpad', ''); show(stored); }
-    else { counts(); status.textContent += ' · Not saved. ' + saveProblem(); }
+    const kept = changeStored('scratchpad', '', theirs => mergeText(before, theirs, mine));
+    if (kept) { stored = load('scratchpad', ''); show(stored); }
+    counts();
+    if (!kept) status.textContent += ' · Not saved. ' + saveProblem();
   };
   const soon = saveSoon(store);
   const endWatch = watchStored('scratchpad', () => { if (!soon.waiting) { stored = load('scratchpad', ''); show(stored); } });
   counts();
-  area.addEventListener('input', () => { counts(); soon.later(); });
+  // Counting a long text takes longer than the time between two keys, so that waits until it is stored.
+  area.addEventListener('input', () => { if (area.value.length < 20000) counts(); soon.later(); });
   host.querySelector('[data-download]').addEventListener('click', () => {
     const url = URL.createObjectURL(new Blob([area.value], { type: 'text/markdown' }));
     const link = document.createElement('a');
-    const baseName = host.querySelector('[data-filename]').value.trim().replace(/[\\/:*?"<>|]/g, '') || 'notes';
-    link.href = url; link.download = baseName.endsWith('.md') ? baseName : baseName + '.md'; link.click();
+    link.href = url; link.download = fileName(host.querySelector('[data-filename]').value.trim().replace(/\.md$/i, ''), { fallback: 'notes' }) + '.md'; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
   host.querySelector('[data-clear]').addEventListener('click', () => {
@@ -1677,7 +1684,9 @@ function mountTrimWidget(host, kind) {
   let file = null, duration = 0, objectUrl = null, peaks = null, exporting = false, controller = null;
   // The selection in seconds. The sliders and the fields show it. `duration` is 0 while no file is open.
   let start = 0, end = 0;
-  const links = fileLinks();
+  const links = fileLinks(), result = fileOffer(links, query('[data-output]'));
+  // A trim that is being made or offered belongs to the selection and the file it was begun with.
+  const outdate = () => { result.clear(); controller?.abort(); };
   stopButton.addEventListener('click', () => controller?.abort());
   const showSelection = () => {
     for (const [slider, field, seconds] of [[startInput, startTime, start], [endInput, endTime, end]]) {
@@ -1691,7 +1700,7 @@ function mountTrimWidget(host, kind) {
   };
   // Moves one end. The other one gives way when they meet, and stays inside the file.
   const select = (which, seconds) => {
-    const least = Math.min(SHORTEST_TRIM, duration);
+    const least = Math.min(SHORTEST_TRIM, duration), before = [start, end];
     if (which === 'start') {
       start = Math.min(duration - least, Math.max(0, seconds));
       end = Math.max(end, start + least);
@@ -1699,6 +1708,7 @@ function mountTrimWidget(host, kind) {
       end = Math.min(duration, Math.max(least, seconds));
       start = Math.min(start, end - least);
     }
+    if (start !== before[0] || end !== before[1]) outdate();
     showSelection();
   };
   const showControls = () => {
@@ -1744,6 +1754,7 @@ function mountTrimWidget(host, kind) {
   });
   onFiles(fileInput, async ([chosen]) => {
     file = chosen;
+    outdate();
     duration = start = end = 0;
     peaks = null;
     playingSelection = false;
@@ -1785,10 +1796,11 @@ function mountTrimWidget(host, kind) {
   }, { keep: true });
   exportButton.addEventListener('click', async () => {
     if (!file || exporting) return;
+    // A time that was just typed counts too, also when the button does not take the focus.
+    if ([startTime, endTime].includes(document.activeElement)) document.activeElement.blur();
     exporting = true;
     showControls();
-    // Another file may be chosen while this one is being cut.
-    const source = file, from = start, length = end - start, name = file.name.replace(/\.[^.]+$/, '') + '-trim';
+    const source = file, before = result.changes, from = start, length = end - start, name = file.name.replace(/\.[^.]+$/, '') + '-trim';
     status.textContent = 'Encoding the trim…';
     controller = new AbortController();
     stopButton.hidden = false;
@@ -1806,14 +1818,13 @@ function mountTrimWidget(host, kind) {
         left = covers.lost;
         await job.exec(['-i', job.names[0], ...covers.inputs, '-ss', from.toFixed(6), '-t', length.toFixed(6), ...[...pictures, ...sound].flatMap(stream => ['-map', '0:' + stream.index]), ...pictures.flatMap((_, i) => ['-filter:v:' + i, evenSize]), ...videoArgs('MP4', { audio: sound }), ...covers.args, 'trimmed.mp4'], { seconds: length });
         return download(name + '.mp4', await job.result('trimmed.mp4', { video: true }), 'video/mp4');
-      }, { signal: controller.signal, progress: text => { status.textContent = text; } });
-      const link = links.link(output.blob, output.name);
-      link.className = 'button secondary-button download-link';
-      link.textContent = 'Download ' + output.name;
-      query('[data-output]').replaceChildren(link);
+      }, { signal: controller.signal, progress: text => { if (before === result.changes) status.textContent = text; } });
+      if (before !== result.changes) throw new Error('Stopped.');
+      result.show(output.blob, output.name);
       status.textContent = `Trim exported (${trimClock(length)}).` + (left ? ' The cover picture was left out, because MP4 cannot hold it.' : '');
     } catch (error) {
-      status.textContent = error.message;
+      // After another file was chosen, the line tells about that one.
+      if (file === source) status.textContent = before === result.changes ? error.message : 'The export was stopped, because the selection was changed. Export it again.';
     } finally {
       exporting = false;
       showControls();
@@ -2166,6 +2177,9 @@ function mountFlashcards(host) {
     <p role="status"></p><p class="sr-only" aria-live="polite" data-spoken></p></div>`;
   const area = host.querySelector('textarea');
   const card = host.querySelector('.flashcard');
+  // Only the letters of this node change: WebKit sends no click when the text under the pressed button is replaced, which
+  // happens when a click on the card ends the typing in the deck.
+  const words = card.appendChild(document.createTextNode(''));
   const spoken = host.querySelector('[data-spoken]');
   const status = host.querySelector('[role=status]');
   const sample = 'France = Paris\nJapan = Tokyo\nBrazil = Brasília\nCanada = Ottawa\nAustralia = Canberra';
@@ -2176,7 +2190,7 @@ function mountFlashcards(host) {
   const render = () => {
     known = new Set([...known].filter(id => deck.some(c => c.id === id)));
     const current = deck[index];
-    card.textContent = current ? (flipped ? current.def : current.term) : 'Add cards to begin.';
+    words.data = current ? (flipped ? current.def : current.term) : 'Add cards to begin.';
     card.classList.toggle('flipped', flipped);
     const knownCount = deck.filter(c => known.has(c.id)).length;
     status.textContent = `${deck.length ? index + 1 : 0} / ${deck.length} · ${knownCount} known. Click the card, or press Enter or Space on it, to flip.`;
@@ -2276,7 +2290,7 @@ function mountEarTrainer(host) {
   let audio = null, answer = null, score = 0, streak = 0;
   const tone = (frequency, delay) => {
     audio ||= new AudioContext();
-    audio.resume();
+    audio.resume().catch(() => {}); // Leaving the tool before the sound has started rejects it.
     const osc = audio.createOscillator();
     const gain = audio.createGain();
     osc.type = 'sine';
@@ -3125,7 +3139,7 @@ function mountGifEditor(host) {
   let controller = new AbortController();
   let gifs = 0; // counts opened GIFs: pictures chosen before that belong to the frames that are gone
   let turn = Promise.resolve(); // pictures are added in the order they were chosen, after a GIF chosen before them
-  const links = fileLinks();
+  const links = fileLinks(), result = fileOffer(links, host.querySelector('[data-export-link]'));
   const stopPlay = () => { playing = false; clearTimeout(playTimer); playButton.textContent = 'Play'; };
   const contextOf = canvas => canvas.getContext('2d', { willReadFrequently: true }); // of a frame: saving and exporting read it
   const drawFrame = index => {
@@ -3155,7 +3169,9 @@ function mountGifEditor(host) {
   };
   const startPlay = () => { if (!frames.length) return; clearTimeout(playTimer); playing = true; playButton.textContent = 'Pause'; stepPlay(); };
   const countOf = number => `${number} frame${number === 1 ? '' : 's'}`;
+  // Called after every change of the frames.
   const summary = () => {
+    result.clear();
     const total = frames.reduce((sum, f) => sum + f.delay, 0);
     status.textContent = frames.length ? `${countOf(frames.length)} · ${frames[0].canvas.width}×${frames[0].canvas.height} · ${(total / 1000).toFixed(1)}s loop` : 'No frames yet.';
   };
@@ -3390,12 +3406,15 @@ function mountGifEditor(host) {
     } catch (error) { status.textContent = error.message; return; }
     renderFilmstrip(); drawFrame(0);
   });
+  for (const name of ['loop', 'loop-count']) host.querySelector(`[data-${name}]`).addEventListener('input', result.clear);
   let exporting = false;
   host.querySelector('[data-export]').addEventListener('click', async () => {
     if (!frames.length) { status.textContent = 'Add frames first.'; return; }
     if (exporting) return;
+    // A delay that was just typed counts too, also when the button does not take the focus.
+    if (document.activeElement?.matches('[data-delay]')) document.activeElement.blur();
     exporting = true;
-    const list = frames.map(frame => ({ ...frame })), repeat = repeats();
+    const list = frames.map(frame => ({ ...frame })), repeat = repeats(), before = result.changes;
     const pixelsOf = ({ canvas }) => contextOf(canvas).getImageData(0, 0, canvas.width, canvas.height).data;
     status.textContent = 'Encoding GIF…';
     try {
@@ -3415,12 +3434,8 @@ function mountGifEditor(host) {
       if (!complete) return;
       encoder.finish();
       const blob = new Blob([encoder.bytes()], { type: 'image/gif' });
-      const link = links.link(blob, 'edited-animation.gif');
-      link.className = 'button primary-button';
-      link.textContent = 'Download edited-animation.gif';
-      const holder = host.querySelector('[data-export-link]');
-      holder.innerHTML = '';
-      holder.append(link);
+      if (before !== result.changes) { status.textContent = 'The animation was changed while the file was being made. Export it again.'; return; }
+      result.show(blob, 'edited-animation.gif');
       status.textContent = `Exported ${countOf(list.length)}.`;
     } catch (error) { status.textContent = 'GIF export failed. ' + error.message; } finally { exporting = false; }
   });

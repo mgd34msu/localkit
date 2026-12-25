@@ -389,6 +389,41 @@ export function fileLinks() {
   return { url, link, release, clear() { left = true; [...held.keys()].forEach(release); } };
 }
 
+// The link to the file that a Studio made last, in one or more `places` of the page:
+//   const offer = fileOffer(links, $('[data-export-link]'));   with `links` from fileLinks()
+//   offer.show(blob, name)   With `save` the download starts as well.
+//   offer.clear()            Call it at every change of the work, because the file does not have that change.
+// `changes` counts the changes. Making a file takes a moment, so note the number before that and give it as `since`:
+// a file that is outdated already is only saved, not shown. What is saved is also kept in Your Files.
+export function fileOffer(links, ...places) {
+  const offer = {
+    changes: 0,
+    clear() {
+      offer.changes++;
+      links.release('file');
+      for (const place of places) place.replaceChildren();
+    },
+    show(blob, name, { save = false, since = offer.changes } = {}) {
+      const isCurrent = since === offer.changes, link = links.link(blob, name, isCurrent ? 'file' : 'outdated file');
+      link.className = 'button primary-button download-link';
+      link.textContent = 'Download ' + name;
+      if (isCurrent) for (const place of places) place.replaceChildren(link.cloneNode(true));
+      if (save) startDownload(link, places[0]);
+    },
+  };
+  return offer;
+}
+// Starts the download of a link. The app keeps the file in Your Files when a link inside of a tool is pressed, and `place`
+// tells it which tool that is. Once the user has left the tool, the file is only downloaded.
+function startDownload(link, place) {
+  const pressed = link.cloneNode();
+  pressed.hidden = true;
+  if (!place.isConnected) pressed.setAttribute('data-no-library', '');
+  (place.isConnected ? place : document.body).append(pressed);
+  pressed.click();
+  pressed.remove();
+}
+
 // ---- Undo history ----
 
 function binarySize(value) {

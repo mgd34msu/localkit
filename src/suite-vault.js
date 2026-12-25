@@ -12,6 +12,7 @@ import { makePassword, makePhrase, rate, rateTyped } from './shared/passwords.js
 import { askBeforeLeaving } from './shared/recordings.js';
 import { bindMenus, bindShortcuts, copyAndSay, esc, fileLinks, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
 import { mergeVaults, NotAVault, onlyChanges, readVault, sameVault, withEntry, withSeen, withSteps } from './shared/vault-data.js';
+import { slug } from './shared/words.js';
 import { fromBase64, localDateTime, toBase64 } from './tools/schema.js';
 
 const STORED = 'vault-suite-blob';
@@ -59,7 +60,6 @@ const totpCode = async (secret, at = Date.now()) => {
   const code = ((sig[offset] & 0x7f) << 24) | (sig[offset + 1] << 16) | (sig[offset + 2] << 8) | sig[offset + 3];
   return String(code % 1000000).padStart(6, '0');
 };
-const slug = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'vault-backup';
 const MENUS = [
   ['File', [['New vault…', 'create'], ['Lock now', 'lock'], ['Download encrypted backup', 'backup'], ['Import backup…', 'import']]],
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Add entry', 'add-entry'], ['Delete selected entry', 'del-entry'], ['Generate password', 'gen-run'], ['Copy generated password', 'gen-copy']]],
@@ -459,7 +459,7 @@ export function mountVaultSuite(host) {
       : 'Locked');
     put($('[data-backup-name]'), `Backup file: ${backupName()}`);
   }
-  const backupName = () => `${slug(vault?.label || '')}.json`;
+  const backupName = () => `${slug(vault?.label || '', { max: 80, fallback: 'vault-backup' })}.json`;
   const bumpActivity = () => { active = Date.now(); };
   for (const type of ['pointerdown', 'keydown', 'input']) host.addEventListener(type, bumpActivity);
   // Once a second, so that a computer that wakes up locks at once.

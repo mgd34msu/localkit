@@ -152,13 +152,23 @@ class Face {
     this.grid = name === 'mono' ? .6 : 0;
   }
   has(code) { for (const part of this.parts.values()) if (part.has(code)) return true; return false; }
-  // Loads the fonts these texts need.
-  async use(...texts) {
+  // The visible characters of these texts for which no font is there yet
+  wanted(texts) {
     const wanted = new Set([63]);
     for (const text of texts.flat(Infinity)) for (const code of codes([...new Set(plain(String(text ?? '')))].join(''))) wanted.add(code);
-    for (const code of [...wanted].sort((a, b) => a - b)) {
-      if (this.has(code) || String.fromCodePoint(code).replace(invisible, '') === '') continue;
-      if (/\s/.test(String.fromCodePoint(code))) continue;
+    return [...wanted].filter(code => !this.has(code) && !/^\s?$/.test(String.fromCodePoint(code).replace(invisible, ''))).sort((a, b) => a - b);
+  }
+  // Starts loading all files that use() is going to need for these texts, side by side.
+  fetch(...texts) {
+    for (const code of this.wanted(texts)) {
+      const [set, subset] = this.shared.order[this.name].find(([, name, whole]) => whole || covers(name, code)) || [];
+      if (set) this.shared.bytes(set, subset).catch(() => {}); // use() meets the failure.
+    }
+  }
+  // Loads the fonts these texts need.
+  async use(...texts) {
+    this.fetch(texts);
+    for (const code of this.wanted(texts)) {
       for (const [set, subset, whole] of this.shared.order[this.name]) {
         if (this.has(code)) break;
         if ((whole || covers(subset, code)) && !this.parts.has(set + subset)) this.parts.set(set + subset, await this.shared.part(set, subset));
@@ -432,7 +442,7 @@ export async function pdfText(document, { regular, bold, mono, page, pageBold, l
   document.registerFontkit(fontkit);
   const parts = new Map();
   const embedder = name => lib.StandardFontEmbedder.for(name).encoding.supportedCodePoints;
-  const lists = {};
+  const lists = {}, fonts = {};
   const shared = {
     lib, document, missing: new Set(), names: new WeakMap(),
     order: {
@@ -444,6 +454,7 @@ export async function pdfText(document, { regular, bold, mono, page, pageBold, l
       mono: [...Object.keys(files.mono).map(subset => ['mono', subset]), ...Object.keys(files.regular).map(subset => ['regular', subset])],
     },
     symbols: name => lists[name] ??= embedder(name),
+    bytes: (set, subset) => fonts[set + subset] ??= Promise.resolve(load(set, subset)),
     async part(set, subset = '') {
       const key = set + subset;
       if (parts.has(key)) return parts.get(key);
@@ -473,7 +484,7 @@ endcmap CMapName currentdict /CMap defineresource pop end end`)));
         };
         part.shape = part.glyph;
       } else {
-        const font = await document.embedFont(await load(set, subset), { subset: true, features: { liga: false, calt: false, kern: false, ccmp: false } });
+        const font = await document.embedFont(await shared.bytes(set, subset), { subset: true, features: { liga: false, calt: false, kern: false, ccmp: false } });
         const kit = font.embedder.font, unit = 1 / kit.unitsPerEm, list = new Set(kit.characterSet);
         if (set === 'mono') font.embedder.subset._addGlyph = addOutline;
         // A glyph first met as a part of another one, like the e in é, does not know its own character.
@@ -513,7 +524,9 @@ endcmap CMapName currentdict /CMap defineresource pop end end`)));
     },
   };
   const type = { regular: new Face(shared, 'regular'), bold: new Face(shared, 'bold'), mono: new Face(shared, 'mono'), page: new Face(shared, 'page'), pageBold: new Face(shared, 'pageBold') };
-  for (const [name, texts] of Object.entries({ regular, bold, mono, page, pageBold })) if (texts) await type[name].use(texts);
+  const named = Object.entries({ regular, bold, mono, page, pageBold }).filter(([, texts]) => texts);
+  for (const [name, texts] of named) type[name].fetch(texts);
+  for (const [name, texts] of named) await type[name].use(texts);
   return {
     ...type,
     // Characters met so far that no installed font has.

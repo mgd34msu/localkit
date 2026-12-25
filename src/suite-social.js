@@ -12,7 +12,7 @@ import { limitsUsed } from './shared/social-text.js';
 import { countCharacters, slug } from './shared/words.js';
 import { bitmapFile, makeAutosaver } from './autosave.js';
 import { isPicture, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, copyAndSay, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, copyAndSay, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, sameState, undoKeys } from './shared/studio.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 const PRESETS = [
   ['Instagram post', 1080, 1080], ['Instagram story', 1080, 1920], ['X post', 1600, 900],
@@ -180,7 +180,7 @@ export function mountSocialStudio(host) {
   const $$ = (s, r = host) => [...r.querySelectorAll(s)];
   const stage = $('[data-stage]'), wrap = $('[data-stage-wrap]'), status = $('[role=status]');
   const setStatus = t => { status.textContent = t; };
-  const links = fileLinks();
+  const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'));
   // The picture is { name, bitmap }. While the picture of a stored design is still being read, `bitmap` is null.
   let subject = null, designName = '';
   let texts = [headlineOf('Big launch day', 0.82)], placed = [];
@@ -220,9 +220,10 @@ export function mountSocialStudio(host) {
       drag = null;
       showDesign(state);
     },
-    onChange: ({ canUndo, canRedo }) => { $('[data-undo-btn]').disabled = !canUndo; $('[data-redo-btn]').disabled = !canRedo; },
+    onChange: ({ canUndo, canRedo }) => { offer.clear(); $('[data-undo-btn]').disabled = !canUndo; $('[data-redo-btn]').disabled = !canRedo; },
   });
   let restored; // ends when the picture of the stored design is there
+  let projects = 0; // counts the designs that were opened or begun
   const autosave = makeAutosaver('autosave-social', {
     host, say: setStatus,
     capture: file => ({
@@ -233,6 +234,7 @@ export function mountSocialStudio(host) {
     restore({ state, hasSubject, subjectFile = 'social-subject' }, session) {
       if (!Array.isArray(state?.texts)) return undefined;
       state.texts = state.texts.filter(t => typeof t?.str === 'string');
+      projects++;
       const own = subject = hasSubject ? { name: state.subjectName || '', bitmap: null } : null;
       selectedText = state.selectedText || 0;
       showDesign(state);
@@ -266,8 +268,9 @@ export function mountSocialStudio(host) {
   host.addEventListener('input', onControl);
   host.addEventListener('change', onControl);
 
+  const drawQuick = (ctx, ...rest) => ctx.drawImage(...rest);
   // Draws the design as it is exported and returns where the headlines are.
-  function paintDesign(ctx, pw, ph) {
+  function paintDesign(ctx, pw, ph, draw = drawSmooth) {
     const [bgA, bgB] = [$('[data-bg-a]').value, $('[data-bg-b]').value];
     const mode = $('[data-bg-mode]').value;
     if (mode === 'solid') { ctx.fillStyle = bgA; ctx.fillRect(0, 0, pw, ph); }
@@ -286,7 +289,7 @@ export function mountSocialStudio(host) {
       ctx.save();
       if ($('[data-circle]').checked) { ctx.beginPath(); ctx.arc(pw / 2, ph / 2, Math.min(pw, ph) / 2, 0, Math.PI * 2); ctx.clip(); }
       const sc = Math[$('[data-fit]').value === 'cover' ? 'max' : 'min'](pw / picture.width, ph / picture.height);
-      drawSmooth(ctx, picture, (pw - picture.width * sc) / 2, (ph - picture.height * sc) / 2, picture.width * sc, picture.height * sc);
+      draw(ctx, picture, (pw - picture.width * sc) / 2, (ph - picture.height * sc) / 2, picture.width * sc, picture.height * sc);
       ctx.restore();
     }
     const vig = +$('[data-vignette]').value;
@@ -312,19 +315,20 @@ export function mountSocialStudio(host) {
     const down = px('maxHeight') - px('paddingTop') - px('paddingBottom') - px('borderTopWidth') - px('borderBottomWidth');
     return Math.min(1, Math.max(40, across) / pw, Math.max(40, down) / ph);
   }
+  let drag = null, pan = null; // while the pointer moves a headline or the picture
   let fitted = 0; // the scale that the preview fits its box with
   function renderPreview() {
     const preset = presetNow(), [, pw, ph] = preset;
     fitted = fitScale(pw, ph);
     const scale = zoom ?? fitted;
-    const full = mkCanvas(pw, ph);
-    placed = paintDesign(full.getContext('2d'), pw, ph);
+    const full = mkCanvas(pw, ph), draw = drag ? drawQuick : drawSmooth; // A large photo would hold up the pointer.
+    placed = paintDesign(full.getContext('2d'), pw, ph, draw);
     // Above this size the preview is stretched on screen instead of getting more pixels.
     const drawn = Math.min(scale, 2600 / pw, 2600 / ph);
     stage.width = Math.round(pw * drawn); stage.height = Math.round(ph * drawn);
     stage.style.width = `${Math.round(pw * scale)}px`; stage.style.height = `${Math.round(ph * scale)}px`;
     const ctx = stage.getContext('2d');
-    drawSmooth(ctx, full, 0, 0, stage.width, stage.height);
+    draw(ctx, full, 0, 0, stage.width, stage.height);
     // Guides and the frame around the selected headline belong to the preview only.
     if ($('[data-guides]').checked) {
       ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = Math.max(1, pw * 0.0015 * drawn); ctx.setLineDash([pw * 0.012 * drawn, pw * 0.008 * drawn]);
@@ -411,7 +415,6 @@ export function mountSocialStudio(host) {
     const r = stage.getBoundingClientRect();
     return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
   }
-  let drag = null, pan = null;
   function onStageDown(e) {
     if (tool === 'hand') { pan = { x: e.clientX, y: e.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop }; stage.classList.add('panning'); try { stage.setPointerCapture(e.pointerId); } catch { /* a pointer that is gone */ } return; }
     const p = stagePos(e);
@@ -435,17 +438,24 @@ export function mountSocialStudio(host) {
     });
     if (best < 0) return;
     select(best);
+    renderPreview();
     drag = { dx: p.x - placed[best].x / pw, dy: p.y - placed[best].y / ph };
     try { stage.setPointerCapture(e.pointerId); } catch { /* a pointer that is gone */ }
-    renderPreview();
   }
   // Puts the selected headline at a place of the picture. It stops where it would leave the safe area.
   function moveText(x, y) {
     const t = texts[selectedText], [, pw, ph] = presetNow();
     t.x = Math.min(0.97, Math.max(0.03, x)); t.y = Math.min(0.97, Math.max(0.03, y));
-    renderPreview();
-    const at = placed[selectedText];
-    if (at) { t.x = at.x / pw; t.y = at.y / ph; }
+    // How far several lines may go depends on the place that was asked for. The place where they stopped is asked for once
+    // more, so that the next drawing and the export have them where they are shown now.
+    for (let i = 0; i < 2; i++) {
+      renderPreview();
+      const at = placed[selectedText];
+      if (!at) return;
+      const isThere = Math.abs(at.x / pw - t.x) + Math.abs(at.y / ph - t.y) < 1e-4;
+      t.x = at.x / pw; t.y = at.y / ph;
+      if (isThere) return;
+    }
   }
   function onStageMove(e) {
     if (pan) { wrap.scrollLeft = pan.sl - (e.clientX - pan.x); wrap.scrollTop = pan.st - (e.clientY - pan.y); return; }
@@ -453,7 +463,7 @@ export function mountSocialStudio(host) {
     const p = stagePos(e);
     moveText(p.x - drag.dx, p.y - drag.dy);
   }
-  function onStageUp() { if (drag) { drag = null; renderTextList(); history.commit('Move headline'); } pan = null; stage.classList.remove('panning'); }
+  function onStageUp() { if (drag) { drag = null; renderPreview(); renderTextList(); history.commit('Move headline'); } pan = null; stage.classList.remove('panning'); }
   stage.addEventListener('pointerdown', onStageDown);
   stage.addEventListener('pointermove', onStageMove);
   stage.addEventListener('pointerup', onStageUp);
@@ -462,9 +472,11 @@ export function mountSocialStudio(host) {
   const openSubject = fileOpener(file => pictureOf(file, { side: 1600 }), setStatus);
   async function loadSubject(file) {
     if (!file || !isPicture(file)) { setStatus('Choose an image file for the subject.'); return; }
+    const project = projects;
     await restored;
     const bmp = await openSubject(file);
     if (!bmp) return;
+    if (project !== projects) { bmp.close?.(); setStatus(`${file.name} was not opened, because you went on to another design in the meantime. Open it again.`); return; }
     subject = { name: file.name, bitmap: bmp };
     renderPreview();
     history.commit('Picture');
@@ -500,26 +512,25 @@ export function mountSocialStudio(host) {
     await copyAndSay(out, setStatus, 'Caption copied to the clipboard.');
   });
 
+  // A stored design is shown before its picture has been read. Returns a sentence when the picture cannot be read.
+  async function pictureRead() {
+    if (subject && !subject.bitmap) { setStatus('Opening the picture of this design…'); await restored; }
+    return subject && !subject.bitmap ? ' It has no picture, because that is no longer stored.' : '';
+  }
   async function exportCurrent() {
-    const [, width, height] = presetNow(), name = exportName();
-    const blob = await imageBlob(compose(width, height));
-    const anchor = links.link(blob, name);
-    const a = anchor.cloneNode();
-    a.setAttribute('data-no-library', '');
-    document.body.append(a); a.click(); a.remove();
-    anchor.textContent = `Download ${name}`;
-    $('[data-export-link]').replaceChildren(anchor);
-    setStatus(`Exported ${name}.`);
-    return { blob, name };
+    const note = await pictureRead(), [, width, height] = presetNow(), name = exportName(), since = offer.changes;
+    offer.show(await imageBlob(compose(width, height)), name, { save: true, since });
+    setStatus(`Exported ${name}.${note}`);
   }
   async function exportAll() {
+    const note = await pictureRead();
     setStatus('Rendering every platform size…');
     const files = [];
     for (const [name, w, h] of PRESETS) files.push({ name: `${slug(name)}-${w}x${h}.png`, blob: await imageBlob(compose(w, h)) });
     const packed = await packageFiles(files, slug(designName, NAMING) || 'social-sizes');
     const a = links.link(packed.blob, packed.name, 'zip');
     document.body.append(a); a.click(); a.remove();
-    setStatus(`Exported ${packed.name} with ${files.length} platform sizes.`);
+    setStatus(`Exported ${packed.name} with ${files.length} platform sizes.${note}`);
   }
   const exportBackdrop = document.createElement('div');
   exportBackdrop.className = 'create-backdrop';
@@ -559,6 +570,7 @@ export function mountSocialStudio(host) {
   $('[data-create-open-subject]').addEventListener('click', () => { closeCreate(); $('[data-subject]').click(); });
   $('[data-create-go]').addEventListener('click', () => {
     autosave.startNew();
+    projects++;
     designName = $('[data-create-name]').value.trim();
     $('[data-preset]').value = $('[data-create-preset]').value;
     $('[data-bg-mode]').value = $('[data-create-bg]').value;

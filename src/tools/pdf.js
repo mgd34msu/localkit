@@ -1379,7 +1379,7 @@ tools['epub-reader'] = tool('Read an EPUB book in a preview, or export its full 
     const read = spineRefs.length - unread.length, note = unread.length && `Not found in the file or empty: chapter ${unread.join(', ')}.`;
     if (mode === 'Export text') {
       const text = chaptersText.filter(part => part.trim()).join('\n\n') + '\n';
-      return { ...(note ? { note } : {}), stats: { Chapters: read, Words: text.split(/\s+/).filter(Boolean).length }, text, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
+      return { ...(note ? { note } : {}), stats: { Chapters: read, Words: countWords(text) }, text, files: [download(basename(file.name) + '.txt', text, 'text/plain')] };
     }
     return { ...(note ? { note } : {}), html: chaptersHtml.join('\n'), stats: { Chapters: read } };
   } finally { await reader.close(); }

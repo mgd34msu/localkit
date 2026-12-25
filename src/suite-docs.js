@@ -15,7 +15,7 @@ import { imageBlob } from './shared/canvas.js';
 import { CURRENCIES, documentBlocks, documentSpec, documentTotals, moneyText, PAPERS, readItems, TEMPLATES } from './shared/invoice.js';
 import { viewPdf } from './shared/pdf-view.js';
 import { contentFormat, pictureOf, PICTURES } from './shared/pictures.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fileOpener, makeDialog, onFiles, undoKeys } from './shared/studio.js';
 import { fileName, slug } from './shared/words.js';
 
 const optionsOf = names => names.map(name => `<option>${name}</option>`).join('');
@@ -157,7 +157,7 @@ export function mountDocumentStudio(host) {
   const $ = sel => host.querySelector(sel);
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
-  const links = fileLinks();
+  const links = fileLinks(), offer = fileOffer(links, $('[data-export-link]'), $('[data-export-result]'));
   let items = [{ description: 'Example item', qty: '1', price: '25.00' }];
   const pictures = { logo: null, watermark: null }; // the chosen files
   $('[data-date]').value = localDate();
@@ -190,7 +190,7 @@ export function mountDocumentStudio(host) {
   const history = createHistory({
     capture: () => ({ spec: collectSpec(), ...pictures }),
     restore({ spec, ...chosen }) { applySpec(spec); setPictures(chosen); },
-    onChange: syncHistBtns,
+    onChange() { offer.clear(); syncHistBtns(); },
   });
   // Text that was typed and not confirmed yet is a step of its own.
   const commitEdit = merge => history.commit('Edit document', { merge });
@@ -245,7 +245,10 @@ export function mountDocumentStudio(host) {
     say('Redo: ' + history.steps[history.index]);
   };
   host.addEventListener('focusin', () => history.seal());
-  host.addEventListener('input', () => { $('[data-undo-btn]').disabled = false; });
+  host.addEventListener('input', event => {
+    $('[data-undo-btn]').disabled = false;
+    if (!event.target.closest('[data-create-dialog]')) offer.clear();
+  });
   // The arrows of a number field report every step. Until the field is left they are one change.
   host.addEventListener('change', event => {
     if (event.target.closest('[data-create-dialog]')) return;
@@ -384,17 +387,10 @@ export function mountDocumentStudio(host) {
     });
     return { title, blocks, page: { title, paper: spec.paper, landscape: spec.landscape } };
   };
-  const showDownload = (blob, name) => {
-    const link = links.link(blob, name);
-    link.className = 'button primary-button';
-    link.textContent = 'Download ' + name;
-    const holder = $('[data-export-link]');
-    holder.innerHTML = '';
-    holder.append(link);
-    // The save-spec group lives in the closed Document & branding modal, so
-    // mirror the link next to the visible Generate PDF button.
-    const visible = $('[data-export-result]');
-    if (visible) { visible.innerHTML = ''; visible.append(link.cloneNode(true)); }
+  // Whether the document is still as it was when a file was begun. If not, the user is told.
+  const isCurrent = before => {
+    if (before !== offer.changes) say('The document was changed while the file was being made. Generate it again.');
+    return before === offer.changes;
   };
   const buildCurrentPdf = async () => {
     const { title, blocks, page } = buildDocument();
@@ -404,15 +400,20 @@ export function mountDocumentStudio(host) {
   };
   const doGenerate = async () => {
     say('Generating the PDF…');
+    commitEdit(); // Otherwise leaving the field later would count as a change.
+    const before = offer.changes;
     try {
       const { pdf, title, note } = await buildCurrentPdf();
-      showDownload(new Blob([pdf], { type: 'application/pdf' }), fileName(slug(title, { accents: true, max: 80, fallback: 'document' }) + '.pdf'));
+      if (!isCurrent(before)) return;
+      offer.show(new Blob([pdf], { type: 'application/pdf' }), fileName(slug(title, { accents: true, max: 80, fallback: 'document' }) + '.pdf'));
       say(['Generated ' + title + ' PDF.', note].filter(Boolean).join(' '));
     } catch (error) { say('Could not generate: ' + (error.message || error)); }
   };
   $('[data-generate]').addEventListener('click', doGenerate);
   $('[data-export-pack]').addEventListener('click', async () => {
     say('Generating the PDFs…');
+    commitEdit();
+    const before = offer.changes;
     try {
       const [startYear, startMonth] = ($('[data-start-month]').value || localDate().slice(0, 7)).split('-').map(Number);
       if (!(startMonth >= 1 && startMonth <= 12 && startYear > 999)) throw new Error('The start month must look like 2026-01.');
@@ -429,7 +430,8 @@ export function mountDocumentStudio(host) {
         files.push({ name: fileName(number.toLowerCase() + '.pdf'), blob: new Blob([pdf], { type: 'application/pdf' }) });
       }
       const packed = await packageFiles(files, 'document-pack');
-      showDownload(packed.blob, packed.name);
+      if (!isCurrent(before)) return;
+      offer.show(packed.blob, packed.name);
       say([`Generated ${count} monthly documents packed as ${packed.name}.`, note].filter(Boolean).join(' '));
     } catch (error) { say('Pack failed: ' + (error.message || error)); }
   });
@@ -465,7 +467,8 @@ export function mountDocumentStudio(host) {
     say('Saved document loaded.');
   });
   $('[data-export-spec]').addEventListener('click', () => {
-    showDownload(new Blob([JSON.stringify(collectSpec(), null, 2)], { type: 'application/json' }), 'document-spec.json');
+    commitEdit();
+    offer.show(new Blob([JSON.stringify(collectSpec(), null, 2)], { type: 'application/json' }), 'document-spec.json', { save: true });
     say('Spec downloaded. Logo and watermark images are not included in the spec file.');
   });
   const openSpec = fileOpener(async file => {

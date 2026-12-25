@@ -49,9 +49,11 @@ export function textParts(value) {
 let faces = null;
 const addFonts = () => faces ||= Promise.all(['regular', 'bold'].map(async (face, i) => {
   const weight = String(400 + i * 300);
+  const urls = Object.fromEntries(Object.keys(subsets).map(subset => [subset, files[face][subset]()]));
+  for (const url of Object.values(urls)) url.catch(() => {}); // The loop below meets the failure.
   document.fonts.add(new FontFace('LocalKit Sans', await loadFont(face, 'liberation'), { weight }));
   for (const [subset, ranges] of Object.entries(subsets)) {
-    const { default: url } = await files[face][subset]();
+    const { default: url } = await urls[subset];
     document.fonts.add(new FontFace('LocalKit Noto', `url(${url})`, { weight, unicodeRange: ranges.map(range => 'U+' + range.map(code => code.toString(16)).join('-')).join(',') }));
   }
 })).catch(() => { faces = null; });
@@ -104,10 +106,15 @@ export function paintText(ctx, value, { x, y, size, color, bold = false, opacity
 const utf16 = text => 'FEFF' + Array.from({ length: text.length }, (_, i) => text.charCodeAt(i).toString(16).padStart(4, '0')).join('');
 
 // Returns write(page, text, { x, y, size, color, bold, opacity, angle }) for text with its baseline at x, y, in points
-// from the bottom left. write.pictures counts the texts that are pictures at least in part.
-export async function textWriter(document, options) {
+// from the bottom left. `plain` and `bold` are the texts known so far: their fonts are then loaded side by side. write.pictures counts the texts that are pictures at least in part.
+export async function textWriter(document, { plain = [], bold = [], ...options } = {}) {
   const lib = await import('pdf-lib');
-  const type = await pdfText(document, options);
+  const wanted = {};
+  for (const [texts, sans, noto] of [[plain, 'page', 'regular'], [bold, 'pageBold', 'bold']]) for (const text of texts.filter(Boolean)) {
+    const { font, parts } = textParts(text);
+    (wanted[font === 'sans' ? sans : noto] ||= [' ']).push(...parts.filter(part => !part.drawn).map(part => part.text));
+  }
+  const type = await pdfText(document, { ...wanted, ...options });
   const drawings = new Map(); // the same characters on many pages are stored once
   const draw = (value, part, size, color, bold) => {
     const key = JSON.stringify([part, size, color, bold, textParts(value).font]);
@@ -179,9 +186,15 @@ export function pageStamps({ width, height }, { watermark, header, footer, size,
     stamps.push({ text: watermark, x: width / 2 - (along - up) * half, y: height / 2 - (along + up) * half, size: fitted, color: markColor, bold: true, opacity: markOpacity, angle: 45 });
   }
   const margin = Math.min(36, width / 8), top = height - 28, bottom = 24, color = '#595959';
+  const taken = []; // the lines so far, from `left` to `right`
   const line = (text, side, y) => {
     const fitted = Math.min(size, (width - 2 * margin) / (measured(text, { size: 1 }) || 1e-9)), wide = measured(text, { size: fitted });
-    stamps.push({ text, x: side === 'center' ? (width - wide) / 2 : side === 'right' ? width - margin - wide : margin, y, size: fitted, color });
+    const left = side === 'center' ? (width - wide) / 2 : side === 'right' ? width - margin - wide : margin, right = left + wide;
+    // Where the header or the footer stands already, the page number goes to the line next to it, away from the edge.
+    const other = taken.find(place => place.y === y && left < place.right + size / 2 && right > place.left - size / 2);
+    const at = other ? y + (y === top ? -1.4 : 1.4) * size : y;
+    taken.push({ y: at, left, right });
+    stamps.push({ text, x: left, y: at, size: fitted, color });
   };
   if (header) line(header, align, top);
   if (footer) line(footer, align, bottom);

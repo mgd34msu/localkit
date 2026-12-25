@@ -6,7 +6,7 @@ import { splitFrontmatter } from '../shared/frontmatter.js';
 import { diffTextLines } from '../shared/diff.js';
 import { beginning, breather, pdfText } from '../shared/pdf-text.js';
 import { findHashtags } from '../shared/social-text.js';
-import { characters, countCharacters, words, countWords, isKeyword, sentences, capitalize, titleCase, sentenceCase, stripAccents, nameParts, slug } from '../shared/words.js';
+import { characters, countCharacters, words, countWords, READING_RATE, readingMinutes, isKeyword, sentences, capitalize, titleCase, sentenceCase, stripAccents, nameParts, slug } from '../shared/words.js';
 import { findEmails, findLinks, markdownLinks, findNumbers, findIPs, findMACs, findDates, findPhones, redact } from '../shared/extract.js';
 
 export const tools = {};
@@ -35,12 +35,12 @@ const measures = {
   Sentences: value => sentences(value).length,
   Paragraphs: value => value.trim().split(/\n\s*\n/).filter(Boolean).length,
   Lines: value => value ? lines(value).length : 0, Bytes: value => utf8(value).length,
-  'Reading time': value => `${Math.ceil(countWords(value) / 230)} min`, 'Speaking time': value => `${Math.ceil(countWords(value) / 135)} min`,
+  'Reading time': value => `${readingMinutes(countWords(value))} min`, 'Speaking time': value => `${Math.ceil(countWords(value) / 135)} min`,
 };
 for (const [id, [about, keys]] of Object.entries({
   'word-counter': ['Count words, characters and sentences, and estimate the reading time.', ['Words', 'Characters', 'Sentences', 'Reading time']],
   'character-counter': ['Count characters with and without spaces, and bytes.', ['Characters', 'Without spaces', 'Bytes']],
-  'reading-time': ['Estimate how long a text takes to read and to say aloud.', ['Words', 'Reading time', 'Speaking time']],
+  'reading-time': [`Estimate how long a text takes to read (${READING_RATE} words a minute) and to say aloud (135 words a minute).`, ['Words', 'Reading time', 'Speaking time']],
   'sentence-counter': ['Count sentences and words.', ['Sentences', 'Words']],
   'paragraph-counter': ['Count paragraphs, sentences and words.', ['Paragraphs', 'Sentences', 'Words']],
   'line-counter': ['Count lines and words.', ['Lines', 'Words']],
