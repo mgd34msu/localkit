@@ -296,7 +296,8 @@ test('custom tools keep hidden fields and the ids of their fields, and no contro
   // A hidden field keeps the value of the tool, also when a draft or recipe holds an older one.
   const { values } = collectValues(loaded.fields, Object.fromEntries(ids.map((id) => [id, 'v ' + id])));
   assert.deepEqual(Object.entries(JSON.parse((await loaded.start(values)).text)), ids.map((id) => [id, id === 'version' ? '3' : 'v ' + id]));
-  const used = [...readFileSync(new URL('../../src/main.js', import.meta.url), 'utf8').matchAll(/(?<![\w"'#-])form\??\.([a-zA-Z]+)/g)].map((match) => match[1]);
+  const page = ['main.js', 'page-parts.js', 'recipes-page.js', 'result-view.js', 'your-files.js'].map((name) => readFileSync(new URL('../../src/' + name, import.meta.url), 'utf8')).join('\n');
+  const used = [...page.matchAll(/(?<![\w"'#-])form\??\.([a-zA-Z]+)/g)].map((match) => match[1]);
   assert.ok(used.length > 10);
   assert.deepEqual(used.filter((name) => !FORM_MEMBERS.has(name)), []);
 });

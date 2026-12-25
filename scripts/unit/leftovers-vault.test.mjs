@@ -28,9 +28,11 @@ test('the message for a missing part is recognised again, also behind other word
 const FINE = {
   'image-editor.js': ['() => null'], // a small preview in a list
   'main.js': [
-    "() => showUnknown('Could not reach the server.'", '() => []', '() => {}', 'catch { /* BroadcastChannel unavailable */ }', 'catch { if (signal.aborted) return; stopWatching(); toast(`The folder', 'catch { /* The result itself is there. */ }', 'catch { return null; }',
+    "() => showUnknown('Could not reach the server.'", '() => {}', 'catch { /* BroadcastChannel unavailable */ }', 'catch { if (signal.aborted) return; stopWatching(); toast(`The folder', 'catch { return null; }',
     'catch { /* library recording is best-effort */ }', "() => refuse('The browser could not read that text file.')", "catch { toast('Folder pick cancelled.'); }", 'catch { /* no saved watch folder */ }',
-  ], // these are about the server, a folder or the storage, and draw the page only afterwards, or a button of a result
+  ], // these are about the server, a folder or the storage, and draw the page only afterwards
+  'recipes-page.js': ['() => []', '() => {}'], // how many files a run made, and keeping them in Your Files. The page shows the results themselves
+  'result-view.js': ['catch { /* The result itself is there. */ }'], // a button of a result
   'suite-text.js': ['() => [null, text]'], // the outline is made from the whole text then
   'suite-vault.js': ['catch { continue; }'], // the note of a closed tab stays stored, and the next unlocking reads it
   'suite-video.js': ['() => null'], // the next file is tried, and its message counts

@@ -17,38 +17,34 @@ import './styles/library.css';
 import './styles/print.css';
 import { icon } from './icons.js';
 import { groups, groupSections, quick, customIcons, aliases, referenceEntries, subcategoryOf, subcategoryRules } from './catalog.js';
-import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, isFileGone, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, releaseLibraryFiles, rowsOf, setProfile, splitKey, storedFiles, encryptText, decryptText } from './storage.js';
+import { load, save, saveProblem, onSaveProblem, announceChange, pageId, clearPreferences, cachedFile, copyName, currentProfile, deleteFiles, fileCopy, fileName as storedName, leftoverFiles, LIBRARY_LIMIT, listProfiles, createProfile, profileKeys, RECENT_LIMIT, releaseCopies, rowsOf, setProfile, splitKey, storedFiles, encryptText, decryptText } from './storage.js';
 import { BACKUP_FILES_LIMIT, createBackup, restoreBackup } from './backup.js';
 import { discardAutosaves, finishAutosaves } from './autosave.js';
-import { packageFiles } from './tools/files.js';
-import { droppedFolders, hasFolder, openedFolder, saveToFolder } from './shared/folders.js';
-import { fieldFit, fileRouter, filesFor, nameTypes, shareFiles, typeOf, typesInFile } from './shared/file-routing.js';
+import { droppedFolders, hasFolder, openedFolder } from './shared/folders.js';
+import { filesFor, shareFiles } from './shared/file-routing.js';
 import { watchFolder } from './shared/folder-watch.js';
 import { customToolName, readCustomTool } from './shared/custom-tools.js';
-import { textKind } from './shared/text-kind.js';
 import { readText } from './shared/decode.js';
 import { imageBlob } from './shared/canvas.js';
-import { extent, isNested, stringifyJSON } from './shared/numbers.js';
-import { sortedIndexes, tableMarkup } from './shared/tables.js';
 import { base64url, localDateTime, utf8 } from './tools/schema.js';
 import { openShownLink } from './shared/shown-links.js';
 import { followTextFile, openedFile, textFileField } from './shared/open-text.js';
 import { withRemovedNotes } from './shared/removed-notes.js';
-import { once } from './shared/once.js';
-import { diffTextLines } from './shared/diff.js';
 import { checkAddresses, isNewer, latestRelease } from './shared/requests.js';
 import { changedSettings, describeChange, lastingNotes, listensOn } from './shared/server-settings.js';
-import { activeShortcuts, copyAndSay, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
-import { isSecret, isSecretValue, collectValues, storedStep, secretsToAsk, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
-import { anyDate, fileText, resultText, resultNotes, handover } from './shared/results.js';
-import { amount, choiceFor, fillStep, keepsDefault, place, resultFiles, runSteps, StepError, stepTextField, worksOnText } from './shared/recipes.js';
-import { loadProblem, needFiles, pageBuild, serverBuild, showLoading, showLoadProblem } from './shared/loading.js';
+import { activeShortcuts, esc, layerOpen, makeDialog, onFiles, takeFiles, whyUnavailable } from './shared/studio.js';
+import { isSecret, isSecretValue, collectValues, storedStep, removeStoredSecrets, toStep, fromStep, mainTextField, fileInsteadOfText, controlName, controlOf, fieldOf } from './shared/fields.js';
+import { fileText } from './shared/results.js';
+import { amount, choiceFor, fillStep, keepsDefault, place, runSteps, stepTextField, worksOnText } from './shared/recipes.js';
+import { loadProblem, needFiles, showLoading, showLoadProblem } from './shared/loading.js';
 import { createToolSearch, useSearchWords } from './shared/search.js';
 import searchWordsUrl from './search-words.json?url';
 import { currentId, RETIRED } from './shared/retired.js';
+import { freshValues, currentValues, toast, resultURL, size, showNotice, groupHref, glyph, toolHref, currentRoute, heading, numberLimits, typesOf, shownType, revokeURLs, resultURLs, app, empty, keepFocus, updateChildren, refreshParts, holdsSecret, learnAll, fieldAccepts, numberProblem, explainFailure, learnTypes, copyText, drawing, isReplaced, offerReload } from './page-parts.js';
+import { router, canReceive, galleryPage, hydrateLibrary, dropCandidates, handedOver, recordGallery, createYourFiles, passedOn, recordLibraryFile, libraryAction, STUDIO_TAKES, detectKind } from './your-files.js';
+import { pinnedIn, markOutdated, createResultView, presentationControls, showProblem, showResult, showOutdated, resultAction, loadsUnasked } from './result-view.js';
+import { recipePanes, allPipelines, recipeStepsOf, createRecipesPage, closeRecipeResults, recipesPage, wireRecipesPage, recipeRun, withSecrets, explainStep, takeStoredDraft, recipeStep, draftErased, recipesRoot, refreshRecipes } from './recipes-page.js';
 
-// Counts the parts that load without a wish of the user. When one of them is missing, the page stays as it is.
-let loadsUnasked = 0;
 const modules = import.meta.glob(['./tools/*.js', '!./tools/*-worker.js', '!./tools/schema.js'], { eager: true, import: 'tools' });
 const definitions = withRemovedNotes(Object.assign({}, ...Object.values(modules).filter(Boolean)));
 // The id of a removed tool still leads to its successor.
@@ -180,7 +176,6 @@ const tabStore = {
 };
 let secretsRemoved = false;
 try { secretsRemoved = removeStoredSecrets(localStorage, id => definitions[id]?.fields); } catch { /* storage unavailable */ }
-const app = document.querySelector('#app');
 const DEFAULT_PREFS = { theme: 'dark', remember: true, copies: false, collapsed: false, drafts: true, uiScale: '100', motion: 'auto', defaultTools: {}, homeOrder: 'default', simpleMode: false, focusMode: false, wakeLock: false, letterKeys: true, pinnedTools: [], dropRules: [], keepResults: true };
 // Everything that the pages show from browser storage.
 const storedState = () => ({
@@ -192,39 +187,13 @@ const state = {
   mobileNav: false, pending: null,
   runHistory: [], pinned: null,
 };
-
-const toolHref = id => '#/tool/' + encodeURIComponent(id);
-const groupHref = id => '#/category/' + encodeURIComponent(id);
-const size = value => value < 1024 ? `${value} B` : value < 1048576 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1048576).toFixed(1)} MB`;
 const hotkey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
-let notifier;
 let dropState = null;
 let lastCountedTool = null;
-const sniffedExts = new WeakMap();
-// Download addresses made outside a tool's result, such as a profile export.
-const resultURLs = new Set();
 // The tools on a tool page. Pane 0 is the tool in the address, each following pane receives the output of the one
 // before it. A pane holds everything that belongs to its tool: element, form, result, run counter, download addresses.
-let panes = [];
-// The results on the Recipes page, one for each file of a batch. They work like panes without a form.
-let recipePanes = [];
+const panes = [];
 const paneOf = element => [...panes, ...recipePanes].find(pane => pane.root.contains(element)) || panes[0];
-// Results of tools that make or decrypt secrets, and of tools that were given such a result, are never stored.
-// `secret` in a result says so for this one result.
-const holdsSecret = pane => Boolean(pane?.item.secret || pane?.secretInput || pane?.output?.secret);
-
-function currentRoute() {
-  const [, rawView = '', raw = ''] = location.hash.split('/');
-  try {
-    const view = rawView.split('?')[0];
-    const decoded = decodeURIComponent(raw);
-    const [written, query = ''] = decoded.split('?');
-    const id = view === 'tool' ? currentId(written) : written;
-    const viewQuery = rawView.includes('?') ? rawView.slice(rawView.indexOf('?') + 1) : '';
-    return [view, id, new URLSearchParams(query).get('d'), new URLSearchParams(viewQuery || query)];
-  }
-  catch { return ['', '', null, new URLSearchParams()]; }
-}
 // The values of a form for its link, or null when they are too long for one.
 function encodeState(values) {
   const json = JSON.stringify(values);
@@ -241,11 +210,6 @@ function enteredValues(item, form, files) {
     return [field.id, field.type === 'checkbox' ? control.checked : field.type === 'number' && control.value !== '' ? control.valueAsNumber : control.value];
   }));
 }
-// A tool with `upgrade` converts the values that version 1.1.0 stored in drafts, presets, recipes and links.
-// Values stored since then carry this mark, because fields with the same name can mean the same old default or a choice.
-const upToDate = '@form';
-const freshValues = item => item?.upgrade ? { [upToDate]: 2 } : {};
-const currentValues = (item, values) => item?.upgrade && values && !values[upToDate] ? { ...item.upgrade(values), ...freshValues(item) } : values;
 // The file whose text a tool shows in its text box, or null.
 const openedInTool = form => openedFile(form && controlOf(form, 'input'));
 // Drafts, presets and links leave out secret fields, hidden ones, whose value belongs to the tool, and the text that a tool for passwords or keys passed on.
@@ -314,64 +278,11 @@ async function exportProfile(passphrase) {
     toast(loadProblem(error) || 'The profile could not be exported. Try again without the stored files.', 8000);
   }
 }
-// Some notices stay, so pages and the side menu end above them (--notice-room in src/styles/app.css).
-const noticeRoom = new ResizeObserver(() => {
-  const heights = [...document.querySelectorAll('.staying-notice')].map(node => getComputedStyle(node).height);
-  document.documentElement.style.setProperty('--notice-room', heights.length ? `calc(${heights.join(' + ')} + ${16 + 8 * heights.length}px)` : '0px');
-});
-// Toasts and the notices that stay stack in one corner, so that none covers another. Toasts come first, so that the
-// others keep their place.
-function noticeArea() {
-  let area = document.querySelector('#notices');
-  if (!area) {
-    area = document.createElement('div');
-    area.id = 'notices';
-    document.body.append(area);
-    noticeRoom.observe(area);
-  }
-  return area;
-}
-// Long messages need more time to read.
-function toast(message, duration = Math.min(Math.max(3800, String(message).length * 60), 15000)) {
-  clearTimeout(notifier);
-  let node = document.querySelector('#notice');
-  if (!node) {
-    node = document.createElement('div');
-    node.id = 'notice';
-    node.className = 'toast';
-    node.setAttribute('role', 'status');
-    noticeArea().prepend(node);
-  }
-  node.textContent = message;
-  node.hidden = false;
-  notifier = setTimeout(() => { node.hidden = true; }, duration);
-}
-// A notice that stays until it is dismissed. A newer one with the same id takes its place.
-function showNotice(id, role, text, control) {
-  document.getElementById(id)?.remove();
-  const node = document.createElement('div');
-  node.id = id;
-  node.className = 'toast staying-notice';
-  node.setAttribute('role', role);
-  node.innerHTML = `<p>${esc(text)}</p><div class="widget-controls">${control}<button type="button" class="button secondary-button" data-dismiss>Dismiss</button></div>`;
-  node.querySelector('[data-dismiss]').addEventListener('click', () => node.remove());
-  noticeArea().append(node);
-  return node;
-}
 // Also goes when everything is saved again.
 onSaveProblem(message => {
   if (!message) { document.querySelector('#storage-notice')?.remove(); return; }
   showNotice('storage-notice', 'alert', `${message} Your last change or file copy was not saved.`, '<a class="button secondary-button" href="#/settings">Open Settings</a>');
 });
-// The server has another version than this page. Loading the page again takes away chosen files and text that is not
-// stored, so that is left to the user. `isNeeded`: a part of the version of this page is gone from the server.
-function offerReload(isNeeded) {
-  if (!isNeeded && document.querySelector('#update-notice')) return;
-  const node = showNotice('update-notice', 'status', isNeeded
-    ? 'LocalKit was updated on the server, and this page needs a part that only its own version had. Copy text that you still need, then reload the page.'
-    : 'LocalKit was updated. Reload the page to use the new version. Files that you chose have to be chosen again.', '<button type="button" class="button primary-button" data-reload>Reload</button>');
-  node.querySelector('[data-reload]').addEventListener('click', () => location.reload());
-}
 // Changes preferences and stores them. If that fails, the user is told, and the change is taken back. With `keep` it
 // stays in use until the page closes.
 let prefsStored = true;
@@ -387,10 +298,6 @@ function changePrefs(values, keep = false) {
     toast('Not saved. ' + saveProblem());
   }
   return false;
-}
-
-function glyph(group, name, extra = '') {
-  return `<span class="glyph ${groups[group]?.color || 'lime'} ${extra}">${icon(name || group, 19)}</span>`;
 }
 function brand() {
   return '<a class="brand" href="#/" aria-label="LocalKit home"><span class="brand-mark"><i></i><i></i></span><span class="brand-name">Local<span>Kit</span></span></a>';
@@ -544,10 +451,6 @@ function home() {
   ${categoriesFirst ? '' : categoriesHtml}
   ${orderedHtml}`;
 }
-
-function heading(title, subtitle, group) {
-  return `<div class="page-title">${group ? glyph(group) : ''}<div><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div></div>`;
-}
 // What a listing page is about: a collection, a category or every tool.
 function listing() {
   const [view, arg, , params] = currentRoute();
@@ -570,9 +473,6 @@ function filterListing(query) {
   const found = searchTools(query)?.filter(item => items.includes(item)), shown = found || items;
   document.querySelector('#catalog-items').innerHTML = browseItemsHtml(shown, group, collection != null, Boolean(found));
   document.querySelector('#filter-count').textContent = countTools(shown.length);
-}
-function empty(symbol, title, description) {
-  return `<div class="empty">${icon(symbol, 30)}<h2>${title}</h2><p>${description}</p><a class="button secondary-button" href="#/browse">Browse tools</a></div>`;
 }
 function recentFiles(entries) {
   return `<div class="recent-list">${entries.map(file => `<div class="recent-row">${glyph(byID.get(file.tool)?.group || 'files')}<div><strong>${esc(file.name)}</strong><small>${size(file.size)} · ${esc(new Date(file.time).toLocaleDateString())}</small></div><button class="button secondary-button" data-reopen="${esc(file.id)}">${file.saved ? 'Reopen' : 'Open tool'}</button></div>`).join('')}</div>`;
@@ -642,8 +542,6 @@ function privacy() {
     <section><div><h2>Browser storage</h2><p>Preferences, favorites and history are stored in this browser. So are the inputs of tools you used, the work you have open in a Studio and the results of runs you started, which you find in Your Files. Copies of the files you open are only kept if you turn that on. What you enter in fields for passwords, keys, recovery phrases, request headers and cURL commands is not stored, and neither are the results of tools that make them. In Settings you can switch off tool results, tool inputs, recent files and file copies, clear the history, and erase everything.</p></div><a class="button secondary-button" href="#/settings">Settings</a></section>
   </div>`;
 }
-
-const numberLimits = ({ min, max, step, type, value, inputmode }) => `${inputmode ? `inputmode="${esc(inputmode)}"` : ''} ${min != null ? `min="${esc(min)}"` : ''} ${max != null ? `max="${esc(max)}"` : ''} ${type === 'number' ? `step="${step ?? (Number.isInteger(value) ? 1 : 'any')}"` : ''}`;
 function fieldMarkup(field) {
   const { id, label, type, value, options, accept, multiple, placeholder } = field;
   const name = esc(controlName(id)), secret = isSecret(field) ? 'data-secret autocomplete="off" spellcheck="false"' : '';
@@ -653,28 +551,6 @@ function fieldMarkup(field) {
   const attrs = numberLimits(field);
   return `<label class="form-field"><span>${esc(label)}</span>${type === 'textarea' ? `<textarea name="${name}" placeholder="${esc(placeholder)}" ${secret || 'spellcheck="false"'}>${esc(value)}</textarea>` : type === 'select' ? `<select name="${name}">${options.map(option => { const [key, display] = Array.isArray(option) ? option : [option, option]; return `<option value="${esc(key)}" ${String(key) === String(value) ? 'selected' : ''}>${esc(display)}</option>`; }).join('')}</select>` : `<input name="${name}" type="${type}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${attrs} ${secret}>${type === 'password' ? '<button type="button" class="text-button password-toggle" data-password-toggle aria-label="Show password">Show</button>' : ''}</label>`}${type === 'number' || !['textarea', 'select'].includes(type) ? '' : '</label>'}`;
 }
-const PIPELINES = [
-  { id: 'pdf-text', title: 'PDF text to keywords', text: 'Extract PDF text, then send it to the keyword extractor.', glyph: 'rose', icon: 'pdf', steps: ['pdf-to-text', 'keyword-extractor'], kind: 'text' },
-  { id: 'ocr-text', title: 'Scan to summary', text: 'OCR an image, then send the text to the summarizer.', glyph: 'violet', icon: 'scan', steps: ['ocr-studio', 'text-summarizer'], kind: 'text' },
-  { id: 'zip-secret', title: 'Archive secret scan', text: 'Look for keys, tokens and passwords in the files of a ZIP.', glyph: 'lime', icon: 'archive', steps: [{ id: 'secret-scanner', values: { mode: 'ZIP archive' }, kind: 'files' }] },
-  { id: 'csv-sql', title: 'CSV to SQL query', text: 'Load CSV files into the SQL playground and chart the result.', glyph: 'cyan', icon: 'database', steps: ['sql-playground', 'csv-chart'], kind: 'text' },
-];
-function allPipelines() { return [...PIPELINES, ...(state.prefs.recipes || [])]; }
-const recipeStep = (id = '', kind = 'auto', values = {}) => ({ id, values: { ...values, ...freshValues(byID.get(id)) }, kind, into: mainTextField(byID.get(id)?.fields || [])?.id });
-function recipeStepsOf(recipe) {
-  return (recipe?.steps || []).map((step, index) => {
-    if (typeof step === 'string') return recipeStep(step, index === 1 && recipe.kind ? recipe.kind : 'auto');
-    return { ...step, values: currentValues(byID.get(step.id), step.values || {}), kind: step.kind || 'auto' };
-  }).filter(step => step.id);
-}
-function recipeTextOf(recipe) {
-  return recipe?.text || recipeStepsOf(recipe).map(step => byID.get(step.id)?.name || step.id).join(' → ');
-}
-const RECIPE_PRESETS = [
-  { id: 'preset-pdf-compress-linearize', title: 'PDF: compress, then linearize', text: 'Shrink a PDF, then restructure it for fast web viewing.', glyph: 'rose', icon: 'pdf', steps: [{ id: 'pdf-compress', values: {}, kind: 'auto' }, { id: 'pdf-linearize', values: {}, kind: 'files' }] },
-  { id: 'preset-json-xml', title: 'JSON to XML', text: 'Convert JSON to pretty XML in a single run.', glyph: 'cyan', icon: 'database', steps: [{ id: 'json-to-xml', values: {}, kind: 'auto' }] },
-];
-function allRecipes() { return [...RECIPE_PRESETS, ...allPipelines()]; }
 function dropBanner(item) {
   if (!dropState?.files?.length) return '';
   const files = dropState.files;
@@ -850,9 +726,6 @@ function fillDropPreview() {
     readText(file.slice(0, 2048)).then(text => { if (host.isConnected) host.textContent = '"' + text.replace(/\s+/g, ' ').trim().slice(0, 70) + '"'; }).catch(() => {});
   }
 }
-// Tools that can take the output of another tool: they have a text or file field, or are a widget that opens files.
-const FILE_WIDGETS = new Set(['barcode-scanner', 'font-specimen', 'm3u-player', 'audio-trim-widget', 'video-trim-widget', 'bpm-key-finder', 'colorblind-simulator', 'image-editor', 'gif-editor', 'pdf-suite', 'data-suite', 'video-suite', 'audio-suite', 'text-suite', 'vector-suite', 'document-suite', 'social-suite']);
-const canReceive = item => item.run ? item.fields.some(field => ['files', 'textarea', 'text'].includes(field.type)) : FILE_WIDGETS.has(item.widget);
 const receiverOptions = nextId => catalog.filter(item => canReceive(item) || item.id === nextId).map(item => `<option value="${esc(item.id)}" ${nextId === item.id ? 'selected' : ''}>${esc(item.name)}</option>`).join('');
 const presetOptions = item => `<option value="">Choose a preset…</option>${Object.keys(state.presets[item.id] || {}).map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}`;
 function toolPage(item, paneIndex = 0, nextId = '') {
@@ -878,425 +751,7 @@ function paneMarkup(item, index, nextId) {
   const page = toolPage(item, index, nextId);
   return index ? `<div class="section-head"><h2>Next tool</h2><button type="button" class="button secondary-button" data-action="split-close">Close</button></div>${page}` : page;
 }
-const emptyRecipe = () => ({ name: '', steps: [recipeStep()] });
-function storedDraft() {
-  const draft = load('recipe-draft', null) || emptyRecipe();
-  return { ...draft, steps: draft.steps.map(step => ({ ...step, values: currentValues(byID.get(step.id), step.values || {}) })) };
-}
-const draftToStore = () => ({ ...recipeDraft, steps: recipeDraft.steps.map(step => storedStep(step, byID.get(step.id)?.fields)) });
-let recipeDraft = storedDraft(), draftStored = true;
-const isEmptyDraft = () => !recipeDraft.name && recipeDraft.steps.every(step => !step.id);
-// The input of the Recipes page and its latest run. Both stay when the page is left or drawn again.
-const recipeInput = { text: '', files: [], batch: false };
-let recipeRun = null;
-function detectKind(text) {
-  const kind = textKind(text);
-  return kind && { ...kind, ids: kind.ids.filter(id => byID.has(id)) };
-}
-const secretInput = (field, attributes, value = '') => (field.type === 'textarea'
-  ? `<textarea ${attributes} data-secret rows="3" autocomplete="off" spellcheck="false">${esc(value ?? '')}</textarea>`
-  : `<input type="password" ${attributes} data-secret autocomplete="off" value="${esc(value ?? '')}">`) + '<small class="muted">Not stored. You are asked for it when the recipe runs.</small>';
-function recipeFieldEditors(item, step, index) {
-  const fields = item.fields || [], values = step.values || {}, entered = fromStep(fields, values);
-  const receiver = stepTextField(step, fields), takesFiles = fields.some(field => field.type === 'files');
-  return fields.filter(field => !['files', 'hidden'].includes(field.type) && (field !== receiver || takesFiles || keepsDefault(fields, field))).map(field => {
-    // Text that the step can also receive is not filled in with the example of the tool, except where that is a setting.
-    const receives = field === receiver && worksOnText(fields, receiver), optional = receives && takesFiles;
-    const current = Object.hasOwn(values, field.id) ? entered[field.id] : field.type === 'password' || optional ? '' : field.value;
-    const key = `data-step-field="${index}:${esc(field.id)}"`;
-    let control;
-    if (field.type === 'checkbox') control = `<input type="checkbox" ${key} ${current ? 'checked' : ''}>`;
-    else if (field.type === 'number') control = `<input type="number" ${key} ${numberLimits(field)} value="${esc(current ?? '')}">`;
-    else if (field.type === 'select') {
-      const options = (field.options || []).map(option => {
-        const [value, label] = Array.isArray(option) ? option : [option, option];
-        return `<option value="${esc(value)}" ${String(value) === String(current ?? '') ? 'selected' : ''}>${esc(label)}</option>`;
-      }).join('');
-      control = `<select ${key}>${options}</select>`;
-    } else if (field.type === 'color') control = `<input type="color" ${key} value="${esc(current || '#000000')}">`;
-    else if (isSecretValue(field, current) || !current && step.ask?.includes(field.id)) control = secretInput(field, key, current);
-    else if (field.type === 'textarea') control = `<textarea ${key} rows="3" spellcheck="false">${esc(current ?? '')}</textarea>`;
-    else control = `<input type="${esc(field.type)}" ${key} value="${esc(current ?? '')}">`;
-    return `<label class="recipe-field">${esc(field.label)}${control}${optional ? '<small class="muted">Leave this empty to use what the step receives.</small>' : receives ? '<small class="muted">Used when the step receives no text. If you change it, it is always used.</small>' : ''}</label>`;
-  }).join('');
-}
-function recipeStepRows() {
-  const runnable = catalog.filter(tool => tool.run);
-  return recipeDraft.steps.map((step, index) => {
-    const item = byID.get(step.id);
-    const options = `<option value="">Choose a tool…</option>` + runnable.map(tool => `<option value="${esc(tool.id)}" ${tool.id === step.id ? 'selected' : ''}>${esc(tool.name)}</option>`).join('');
-    const kindSelect = index > 0 ? `<select data-step-kind="${index}" aria-label="Step ${index + 1} input kind">${[['auto', 'Auto'], ['text', 'Text'], ['files', 'Files']].map(([value, label]) => `<option value="${value}" ${step.kind === value ? 'selected' : ''}>${label}</option>`).join('')}</select>` : '';
-    const editors = item ? `<details class="recipe-step-values"><summary>Step values</summary><div class="recipe-step-fields">${recipeFieldEditors(item, step, index) || '<p class="muted">No extra values.</p>'}</div></details>` : '';
-    return `<div class="recipe-step-row"><span class="recipe-step-num">${index + 1}</span><select data-step-tool="${index}" aria-label="Step ${index + 1} tool">${options}</select>${kindSelect}<span class="recipe-step-actions"><button type="button" class="text-button" data-step-move="-1" data-step="${index}" aria-label="Move step up">↑</button><button type="button" class="text-button" data-step-move="1" data-step="${index}" aria-label="Move step down">↓</button><button type="button" class="text-button" data-step-remove="${index}" aria-label="Remove step">×</button></span>${editors}</div>`;
-  }).join('');
-}
-function recipesPage() {
-  const customIds = new Set((state.prefs.recipes || []).map(recipe => recipe.id));
-  const rows = allRecipes().map(recipe => `
-    <div class="recipe-row">
-      <div class="recipe-row-main"><strong>${esc(recipe.title)}</strong><span class="muted">${esc(recipeTextOf(recipe))}</span></div>
-      <span class="recipe-row-actions">
-        <button type="button" class="button secondary-button" data-recipe-run="${esc(recipe.id)}" aria-label="Run ${esc(recipe.title)}">Run</button>
-        <button type="button" class="button secondary-button" data-recipe-load="${esc(recipe.id)}" aria-label="Edit ${esc(recipe.title)}">Edit</button>
-        ${customIds.has(recipe.id) ? `<button type="button" class="text-button" data-recipe-delete="${esc(recipe.id)}" aria-label="Delete ${esc(recipe.title)}">Delete</button>` : ''}
-      </span>
-    </div>`).join('');
-  return `<div data-recipes-page>
-    ${heading('Recipes', 'Chain runnable tools headlessly. Each step’s output feeds the next step, and only the final result comes back.')}
-    <section class="section"><div class="section-head"><h2>Your recipes and presets</h2><p>Run uses the input below. Edit loads a copy into the builder.</p></div><div class="recipe-list">${rows}</div></section>
-    <section class="section"><div class="section-head"><h2>Builder</h2><p>The main text or file input of each step is fed by the chain. Set the other values per step. Drafts save automatically.</p></div>
-      <label class="recipe-field recipe-name-field">Recipe name<input data-recipe-draft-name value="${esc(recipeDraft.name || '')}" placeholder="My recipe"></label>
-      <div id="recipe-steps">${recipeStepRows()}</div>
-      <div class="recipe-builder-actions"><button type="button" class="button secondary-button" data-recipe-add-step>+ Add step</button><button type="button" class="button secondary-button" data-recipe-save>Save recipe</button></div>
-    </section>
-    <section class="section"><div class="section-head"><h2>Input</h2><p>Paste text or pick files. Batch runs the recipe once per file and packs the results into a ZIP.</p></div>
-      <label class="recipe-field recipe-input-field">Text input<textarea id="recipe-input" rows="5" placeholder="Paste text, JSON, a URL…">${esc(recipeInput.text)}</textarea></label>
-      <div class="recipe-input-row"><label class="recipe-field">Files<input type="file" id="recipe-files" multiple></label><button type="button" class="button secondary-button" data-recipe-clear-files hidden>Remove files</button><label class="recipe-check"><input type="checkbox" id="recipe-batch" ${recipeInput.batch ? 'checked' : ''}> Batch: run per file, ZIP the results</label></div>
-      <p class="muted" id="recipe-detect" role="status"></p>
-      <div class="recipe-run-row"><button type="button" class="button primary-button" data-recipe-run-draft>Run recipe</button><button type="button" class="button secondary-button" data-recipe-stop hidden>Stop</button></div>
-      <ol id="recipe-log" class="recipe-log"></ol>
-      <div id="recipe-result" class="recipe-result" aria-live="polite"></div>
-    </section>
-  </div>`;
-}
-// Asks for the passwords and keys that the steps need, for one run. Resolves to the completed recipe, or to null if
-// the user cancels.
-function withSecrets(recipe) {
-  const steps = recipeStepsOf(recipe).map(step => ({ ...step, values: { ...step.values } }));
-  const needed = steps.flatMap((step, index) => {
-    const fields = byID.get(step.id)?.fields || [];
-    return secretsToAsk(step, fields).filter(field => step.ask?.includes(field.id) || field !== stepTextField(step, fields)).map(field => ({ index, field }));
-  });
-  if (!needed.length) return Promise.resolve({ ...recipe, steps });
-  const dialog = document.createElement('dialog');
-  dialog.className = 'lib-dialog secrets-dialog';
-  dialog.setAttribute('role', 'dialog');
-  dialog.setAttribute('aria-labelledby', 'secrets-title');
-  dialog.innerHTML = `<form method="dialog"><h3 id="secrets-title">Passwords and keys for this recipe</h3>
-    <p class="muted">They are used for this run and are not stored.</p>
-    ${needed.map(({ index, field }, position) => `<label class="recipe-field">Step ${index + 1}, ${esc(byID.get(steps[index].id).name)}: ${esc(field.label)}${secretInput(field, `name="secret-${position}"`).replace(/<small.*/, '')}</label>`).join('')}
-    <div class="create-actions"><button class="button primary-button" value="run">Run recipe</button><button class="button ghost-button" value="cancel" formnovalidate>Cancel</button></div></form>`;
-  document.body.append(dialog);
-  return new Promise(resolve => {
-    dialog.addEventListener('close', () => {
-      needed.forEach(({ index, field }, position) => {
-        const { value } = dialog.querySelector(`[name="secret-${position}"]`);
-        if (value || field.type === 'password') steps[index].values = { ...steps[index].values, [field.id]: value };
-      });
-      dialog.remove();
-      resolve(dialog.returnValue === 'run' ? { ...recipe, steps } : null);
-    });
-    dialog.showModal();
-  });
-}
-// The message for a run that failed, with the step it failed in.
-const explainStep = error => error instanceof StepError ? `${error.step}: ${explainFailure(error.cause)}` : explainFailure(error);
-const recipesRoot = () => document.querySelector('[data-recipes-page]');
-function recipeLog(run, message) {
-  run.log = [...run.log, message].slice(-200);
-  if (run !== recipeRun) return;
-  const list = recipesRoot()?.querySelector('#recipe-log');
-  if (!list) return;
-  const entry = document.createElement('li');
-  entry.textContent = message;
-  list.append(entry);
-  while (list.children.length > 200) list.firstElementChild.remove();
-}
-function closeRecipeResults() {
-  for (const pane of recipePanes) { pane.takeEdits?.(); pane.entry.output = pane.output; revokeURLs(pane.urls); }
-  recipePanes = [];
-}
-// Shows one result of a run: the only one, or that of one file of a batch.
-function drawRecipeResult(run, entry) {
-  const host = recipesRoot()?.querySelector('#recipe-result');
-  if (!host || run !== recipeRun) return;
-  const box = document.createElement(run.batch ? 'details' : 'div');
-  box.className = 'recipe-file-result';
-  box.innerHTML = `${run.batch ? `<summary>${esc(entry.name)}${entry.error ? ': failed' : ''}</summary>` : ''}<div class="result"></div>`;
-  const result = box.querySelector('.result');
-  const show = () => {
-    if (result.childElementCount) return;
-    if (entry.error) { result.innerHTML = `<p class="error">${esc(entry.error)}</p>`; return; }
-    const pane = { index: -1, item: run.item, root: box, result, urls: new Set(), output: null, outdated: '', secretInput: run.secret, entry };
-    recipePanes.push(pane);
-    showResult(pane, entry.output);
-  };
-  const zip = host.querySelector('[data-recipe-zip]')?.parentElement;
-  if (zip) zip.before(box); else host.append(box);
-  if (!run.batch) { show(); return; }
-  // Hundreds of tables and pictures at once would stop the page, so later ones are drawn when they are opened.
-  box.addEventListener('toggle', () => { if (box.open) show(); });
-  if (run.results.indexOf(entry) < 10) { show(); box.open = true; }
-}
-// Offers all files of a run as one archive, and the results of a batch that are not files as files.
-function drawRecipeZip(run) {
-  const host = recipesRoot()?.querySelector('#recipe-result');
-  if (!host || run !== recipeRun || run.files < 2) return;
-  host.insertAdjacentHTML('afterbegin', `<p><button type="button" class="button secondary-button" data-recipe-zip>${icon('archive', 17)} Download all (${run.files} files, ZIP)</button></p>`);
-}
-function drawRecipeRun() {
-  const root = recipesRoot();
-  if (!root) return;
-  closeRecipeResults();
-  root.querySelector('[data-recipe-stop]').hidden = !recipeRun?.running;
-  root.querySelector('#recipe-log').innerHTML = (recipeRun?.log || []).map(line => `<li>${esc(line)}</li>`).join('');
-  root.querySelector('#recipe-result').innerHTML = '';
-  for (const entry of recipeRun?.results || []) drawRecipeResult(recipeRun, entry);
-  if (recipeRun) drawRecipeZip(recipeRun);
-}
-// A chart or drawing as a picture and a rendered document as a page, for the archive of a batch.
-async function shownAsFile(output, name) {
-  const title = name.replace(/(?!^)\.[^.]+$/, '');
-  const markup = output?.html || output?.preview;
-  if (markup) return [{ name: title + '.html', blob: new Blob([/<html[\s>]/i.test(markup) ? markup : `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title></head><body>${markup}</body></html>`], { type: 'text/html' }) }];
-  let { canvas } = output || {};
-  if (output?.chart) {
-    canvas = Object.assign(document.createElement('canvas'), { width: 720, height: 340 });
-    const context = canvas.getContext('2d');
-    context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim();
-    context.fillRect(0, 0, 720, 340);
-    drawChart(canvas, output.chart);
-  }
-  const blob = canvas?.toBlob ? await imageBlob(canvas).catch(error => { toast(`${title}: ${error.message}`); }) : null;
-  return blob ? [{ name: title + '.png', blob }] : [];
-}
-async function filesOfRun(run) {
-  if (!run.batch) return run.results[0]?.output?.files || [];
-  const lists = await Promise.all(run.results.filter(entry => !entry.error).map(async ({ output, name }) => {
-    const files = await resultFiles(output, name);
-    return files.length ? files : shownAsFile(output, name);
-  }));
-  return lists.flat();
-}
-async function downloadRecipeZip() {
-  for (const pane of recipePanes) { pane.takeEdits?.(); pane.entry.output = pane.output; }
-  const packed = await packageFiles(await filesOfRun(recipeRun), 'recipe-results');
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(packed.blob);
-  link.download = packed.name;
-  link.dataset.noLibrary = '';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-  if (packed.note) toast(packed.note);
-}
-async function keepRecipeResults(run) {
-  if (run.secret || !run.results.some(entry => !entry.error)) return;
-  const { item } = run;
-  if (!run.batch) { recordGallery({ item }, run.results[0].output); return; }
-  const files = await filesOfRun({ ...run, results: run.results.filter(({ output }) => !output?.secret) });
-  // A long batch would push everything else out of Your Files.
-  for (const { blob, name } of files.length > 20 ? [await packageFiles(files, 'recipe-results')] : files) await recordLibraryFile({ blob, name, toolId: item.id, toolName: item.name });
-}
-async function startRecipe(chosen) {
-  const busy = () => { if (recipeRun?.running) toast('A recipe is already running.'); return recipeRun?.running; };
-  if (busy()) return;
-  const recipe = await withSecrets(chosen);
-  if (!recipe || busy()) return;
-  const title = recipe.title || 'Untitled', { text, files } = recipeInput, batch = recipeInput.batch && files.length > 1;
-  const controller = new AbortController(), { signal } = controller;
-  const items = recipe.steps.map(step => byID.get(step.id));
-  const run = recipeRun = { title, batch, controller, running: true, secret: items.some(item => item?.secret), item: items.at(-1), log: [], results: [], files: 0 };
-  drawRecipeRun();
-  const log = message => { if (run.running) recipeLog(run, message); };
-  const runWith = input => runSteps(recipe.steps, input, { find: id => byID.get(id), accepts: fieldAccepts, passOn: handedOver, check: numberProblem, signal, say: log });
-  const finish = entry => { run.results.push(entry); drawRecipeResult(run, entry); };
-  let failed = 0, message = '';
-  try {
-    log(`Recipe: ${title}`);
-    if (files.length && text.trim()) log('The text input is not used, because files are chosen.');
-    await learnAll(files);
-    if (!batch) finish({ output: await runWith(files.length ? { files } : { text }) });
-    else for (const [index, file] of files.entries()) {
-      if (signal.aborted) break;
-      log(`File ${index + 1}/${files.length}: ${file.name}`);
-      try { finish({ name: file.name, output: await runWith({ files: [file] }) }); }
-      catch (error) {
-        if (signal.aborted) break;
-        failed++;
-        const reason = explainStep(error);
-        log(`  Failed: ${reason}`);
-        finish({ name: file.name, error: reason });
-      }
-    }
-  } catch (error) {
-    if (!signal.aborted) {
-      failed = 1;
-      message = `Failed: ${explainStep(error)}`;
-      finish({ error: message.slice(8) });
-    }
-  }
-  const done = run.results.length - failed;
-  if (signal.aborted) message = `Stopped.${batch ? ` ${done} of ${files.length} files were finished.` : ''}`;
-  else if (batch) message = done ? `Done. ${done} of ${files.length} files worked${failed ? `, ${failed} failed` : ''}.` : `Failed: none of the ${files.length} files worked.`;
-  log(message || 'Done.');
-  run.files = (await filesOfRun(run).catch(() => [])).length;
-  run.running = false;
-  if (run === recipeRun) {
-    const stop = recipesRoot()?.querySelector('[data-recipe-stop]');
-    if (stop) {
-      const focused = document.activeElement === stop;
-      stop.hidden = true;
-      if (focused) recipesRoot().querySelector('[data-recipe-run-draft]').focus({ preventScroll: true });
-    }
-    drawRecipeZip(run);
-  }
-  const outcome = signal.aborted ? `Recipe stopped: ${title}.` : message.startsWith('Failed') ? `Recipe failed: ${message.slice(8)}` : `Recipe finished: ${title}${failed ? `. ${failed} of ${files.length} files failed.` : ''}`;
-  toast(recipesRoot() ? outcome : `${outcome.replace(/[.]?$/, '.')} Open Recipes to see ${done ? 'the result' : 'what happened'}.`);
-  void keepRecipeResults(run).catch(() => {});
-}
-const refreshRecipes = (part = '.recipe-list') => keepFocus(() => refreshParts(recipesPage(), [part]));
-function wireRecipesPage() {
-  const root = document.querySelector('[data-recipes-page]');
-  if (!root) return;
-  const stepsEl = root.querySelector('#recipe-steps');
-  const detectEl = root.querySelector('#recipe-detect');
-  const fileInput = root.querySelector('#recipe-files'), clearButton = root.querySelector('[data-recipe-clear-files]');
-  const persistDraft = () => { draftStored = save('recipe-draft', draftToStore()); };
-  const renderSteps = () => keepFocus(() => { stepsEl.innerHTML = recipeStepRows(); }, '[data-recipe-add-step]');
-  const showDetect = () => {
-    const value = root.querySelector('#recipe-input')?.value || '';
-    const detected = detectKind(value);
-    if (!detected) { detectEl.textContent = ''; return; }
-    const buttons = detected.ids.map(id => `<button type="button" class="text-button" data-detect-pick="${esc(id)}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
-    detectEl.innerHTML = `${esc(detected.label)}${buttons ? ` — start with: ${buttons}` : ''}`;
-  };
-  const showFileDetect = files => {
-    if (!files.length) return;
-    const candidates = dropCandidates(files).slice(0, 3);
-    if (!candidates.length) return;
-    const buttons = candidates.map(id => `<button type="button" class="text-button" data-detect-pick="${esc(id)}">${esc(byID.get(id)?.name || id)}</button>`).join(' ');
-    detectEl.innerHTML = `File looks like ${esc(files[0].name)} — start with: ${buttons}`;
-  };
-  const showFiles = () => { clearButton.hidden = !recipeInput.files.length; };
-  if (recipeInput.files.length) {
-    const files = new DataTransfer();
-    for (const file of recipeInput.files) files.items.add(file);
-    fileInput.files = files.files;
-  }
-  showFiles();
-  if (recipeInput.files.length) showFileDetect(recipeInput.files); else showDetect();
-  drawRecipeRun();
-  function setStepValue(input) {
-    const [, at, fieldId] = input.dataset.stepField.match(/^(\d+):([^]*)$/), step = recipeDraft.steps[at], fields = byID.get(step?.id)?.fields || [];
-    const field = fields.find(candidate => candidate.id === fieldId);
-    if (!field) return;
-    // Emptied text that the step can also receive counts as not set, and so does the default value of a setting.
-    const unset = fields.some(other => other.type === 'files') ? '' : field.value;
-    if (input.value === unset && field === stepTextField(step, fields) && worksOnText(fields, field)) delete step.values[fieldId];
-    else step.values = { ...step.values, [fieldId]: field.type === 'checkbox' ? input.checked : field.type === 'number' ? (input.value === '' ? null : input.valueAsNumber) : input.value };
-    persistDraft();
-  }
-  root.addEventListener('change', event => {
-    if (drawing) return;
-    const toolSelect = event.target.closest('[data-step-tool]');
-    if (toolSelect) {
-      const index = Number(toolSelect.dataset.stepTool);
-      recipeDraft.steps[index] = recipeStep(toolSelect.value, recipeDraft.steps[index]?.kind);
-      persistDraft(); renderSteps(); return;
-    }
-    const kindSelect = event.target.closest('[data-step-kind]');
-    if (kindSelect) {
-      recipeDraft.steps[Number(kindSelect.dataset.stepKind)].kind = kindSelect.value;
-      persistDraft(); return;
-    }
-    if (event.target.matches('[data-step-field]')) { setStepValue(event.target); return; }
-    if (event.target.id === 'recipe-batch') recipeInput.batch = event.target.checked;
-    if (event.target.id === 'recipe-files') {
-      recipeInput.files = [...event.target.files];
-      showFiles();
-      if (recipeInput.files.length) showFileDetect(recipeInput.files); else showDetect();
-    }
-  });
-  root.addEventListener('input', event => {
-    if (event.target.id === 'recipe-input') { recipeInput.text = event.target.value; showDetect(); }
-    if (event.target.matches('[data-recipe-draft-name]')) { recipeDraft.name = event.target.value; persistDraft(); }
-    if (event.target.matches('[data-step-field]:is(textarea, [type="text"], [type="password"])')) setStepValue(event.target);
-  });
-  root.addEventListener('click', event => {
-    const remove = event.target.closest('[data-step-remove]');
-    if (remove) {
-      recipeDraft.steps.splice(Number(remove.dataset.stepRemove), 1);
-      if (!recipeDraft.steps.length) recipeDraft.steps.push(recipeStep());
-      persistDraft(); renderSteps(); return;
-    }
-    const move = event.target.closest('[data-step-move]');
-    if (move) {
-      const index = Number(move.dataset.step);
-      const target = index + Number(move.dataset.stepMove);
-      if (target < 0 || target >= recipeDraft.steps.length) return;
-      [recipeDraft.steps[index], recipeDraft.steps[target]] = [recipeDraft.steps[target], recipeDraft.steps[index]];
-      persistDraft(); renderSteps();
-      // The focus stays with the step that moved.
-      const buttons = [...stepsEl.querySelectorAll(`[data-step-move][data-step="${target}"]`)].filter(button => !button.disabled);
-      (buttons.find(button => button.dataset.stepMove === move.dataset.stepMove) || buttons[0])?.focus();
-      return;
-    }
-    if (event.target.closest('[data-recipe-add-step]')) {
-      recipeDraft.steps.push(recipeStep());
-      persistDraft(); renderSteps(); return;
-    }
-    const pick = event.target.closest('[data-detect-pick]');
-    if (pick) {
-      if (!recipeDraft.steps[0] || recipeDraft.steps[0].id) recipeDraft.steps.unshift(recipeStep(pick.dataset.detectPick));
-      else recipeDraft.steps[0] = recipeStep(pick.dataset.detectPick);
-      persistDraft(); renderSteps();
-      root.querySelector('#recipe-steps')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      return;
-    }
-    const loadButton = event.target.closest('[data-recipe-load]');
-    if (loadButton) {
-      const recipe = allRecipes().find(candidate => candidate.id === loadButton.dataset.recipeLoad);
-      if (!recipe) return;
-      recipeDraft = { name: recipe.title, steps: recipeStepsOf(recipe).map(step => ({ ...step, values: { ...step.values } })) };
-      if (!recipeDraft.steps.length) recipeDraft.steps.push(recipeStep());
-      const nameInput = root.querySelector('[data-recipe-draft-name]');
-      if (nameInput) nameInput.value = recipeDraft.name;
-      persistDraft(); renderSteps();
-      root.querySelector('#recipe-steps')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      nameInput?.focus({ preventScroll: true });
-      return;
-    }
-    const deleteButton = event.target.closest('[data-recipe-delete]');
-    if (deleteButton) {
-      if (changePrefs({ recipes: (state.prefs.recipes || []).filter(recipe => recipe.id !== deleteButton.dataset.recipeDelete) })) refreshRecipes();
-      return;
-    }
-    if (event.target.closest('[data-recipe-save]')) {
-      const name = (root.querySelector('[data-recipe-draft-name]')?.value || recipeDraft.name || '').trim();
-      const steps = recipeDraft.steps.filter(step => step.id && byID.get(step.id)?.run);
-      if (!name || !steps.length) { toast('Name the recipe and pick at least one runnable tool.'); return; }
-      recipeDraft.name = name;
-      const recipe = { id: 'custom-' + Date.now(), title: name, text: steps.map(step => byID.get(step.id).name).join(' → '), steps: steps.map(step => storedStep({ ...step, kind: step.kind || 'auto' }, byID.get(step.id).fields)), glyph: 'cyan', icon: 'layers' };
-      if (!changePrefs({ recipes: [...(state.prefs.recipes || []), recipe] })) return;
-      persistDraft();
-      toast(`Recipe "${name}" saved.`);
-      refreshRecipes();
-      return;
-    }
-    if (event.target.closest('[data-recipe-stop]')) { recipeRun?.controller.abort(); return; }
-    if (event.target.closest('[data-recipe-zip]')) { downloadRecipeZip().catch(error => toast(explainFailure(error))); return; }
-    if (event.target.closest('[data-recipe-clear-files]')) {
-      recipeInput.files = [];
-      fileInput.value = '';
-      showFiles();
-      showDetect();
-      fileInput.focus();
-      return;
-    }
-    const runDraft = event.target.closest('[data-recipe-run-draft]');
-    if (runDraft) {
-      const steps = recipeDraft.steps.filter(step => step.id && byID.get(step.id)?.run);
-      if (!steps.length) { toast('Pick at least one runnable tool first.'); return; }
-      void startRecipe({ title: recipeDraft.name || 'Draft recipe', steps });
-      return;
-    }
-    const runSaved = event.target.closest('[data-recipe-run]');
-    if (runSaved) {
-      const recipe = allRecipes().find(candidate => candidate.id === runSaved.dataset.recipeRun);
-      if (recipe) void startRecipe(recipe);
-    }
-  });
-}
+createRecipesPage({ state, catalog, byID, changePrefs });
 function render() {
   setNav(false);
   closeRecipeResults(); // Takes over the last edits, which needs the page they were made on.
@@ -1374,25 +829,6 @@ function fillPage(view) {
   pingServices();
   fillServerAdmin();
 }
-// Runs `draw`, which replaces the control that has the focus, and gives the focus to the control that took its
-// place, or to the first one that matches `otherwise`. Chromium reports a change of a half-filled field that is taken
-// away. Handlers of changes ignore it while `drawing`, because what the field belonged to may have changed.
-let drawing = false;
-function keepFocus(draw, otherwise = '#main') {
-  const active = document.activeElement;
-  if (!app.contains(active)) { draw(); return; }
-  const kind = active.id ? '#' + CSS.escape(active.id) : active.dataset.action ? `[data-action="${active.dataset.action}"]` : active.dataset.star ? '[data-star]' : active.tagName + active.getAttributeNames().filter(name => name.startsWith('data-')).map(name => `[${name}]`).join('');
-  const same = node => JSON.stringify([node.getAttribute('href'), node.dataset]);
-  const at = [...app.querySelectorAll(kind)].indexOf(active), was = same(active);
-  drawing = true;
-  try { draw(); } finally { drawing = false; }
-  if (active.isConnected) return;
-  const nodes = [...app.querySelectorAll(kind)];
-  // A page can hold the same control several times, such as a tool that is a favorite and used often.
-  const away = node => Math.abs(nodes.indexOf(node) - at);
-  const next = nodes.filter(node => same(node) === was).sort((a, b) => away(a) - away(b))[0] || nodes[Math.min(at, nodes.length - 1)];
-  (next && !next.disabled ? next : document.querySelector(otherwise)).focus({ preventScroll: true });
-}
 // Draws a page without a tool again where it is. The menu and the windows around it stay as they are. `typed` also
 // keeps what is filled in, for changes that another tab or another section of the page made.
 function redraw({ typed = false } = {}) {
@@ -1437,28 +873,6 @@ function emptyFields(selector) {
     if (field.matches('select')) field.selectedIndex = 0;
     else field.value = '';
   }
-}
-// Gives `now` the content of `next`. What is the same in both is left alone, with the focus and what is typed there.
-function updateChildren(now, next) {
-  const wanted = [...next.childNodes];
-  wanted.forEach((node, at) => {
-    const old = now.childNodes[at];
-    if (!old) now.append(node);
-    else if (old.isEqualNode(node)) return;
-    else if (old instanceof Element && old.cloneNode().isEqualNode(node.cloneNode())) updateChildren(old, node);
-    else old.replaceWith(node);
-  });
-  while (now.childNodes.length > wanted.length) now.lastChild.remove();
-}
-// Brings parts of the page up to date with `html`.
-function refreshParts(html, parts) {
-  const fresh = document.createElement('template');
-  fresh.innerHTML = html;
-  for (const part of parts) {
-    const now = document.querySelector(part);
-    if (now) updateChildren(now, fresh.content.querySelector(part));
-  }
-  return fresh.content;
 }
 const dropRulesText = () => (state.prefs.dropRules || []).map(rule => `${rule.ext}=${rule.tool}`).join('\n');
 // Settings are never drawn again as a whole, so what is typed or chosen there stays.
@@ -1631,25 +1045,6 @@ function pipelineBar({ pipeline: { title, steps, index }, item }) {
   bar.innerHTML = `${icon('layers', 16)}<span>Recipe <strong>${esc(title)}</strong>, step ${index + 1} of ${steps.length}. ${next ? `Press ${esc(item.action || 'Run tool')} to pass the result on to ${esc(name)}.` : 'This is the last step.'}</span><button type="button" class="button secondary-button" data-leave-recipe>Leave recipe</button>`;
   return bar;
 }
-const catalogOrder = new Map(catalog.map((entry, index) => [entry.id, index]));
-const router = once(() => fileRouter(catalog, aliases));
-// What the content of a file shows about its type. Learned once, before a file is routed.
-const typesOf = file => sniffedExts.get(file) || [];
-// What a file is, for places that go by its type. A text can have the type of a film: Chromium gives one to some .ts files.
-const shownType = file => typeOf(file, typesOf(file)) || (typesOf(file).includes('txt') ? 'text/plain' : '');
-async function learnTypes(file) { if (!sniffedExts.has(file)) sniffedExts.set(file, await typesInFile(file)); }
-const learnAll = files => Promise.all([...files].map(learnTypes));
-// How well a field takes a file, 0 if it does not. place() uses the field that fits best.
-const fieldAccepts = (field, file) => fieldFit(field, file, typesOf(file));
-// What the browser says about a number on the page of a tool, or ''.
-function numberProblem(field, value) {
-  const box = document.createElement('div');
-  box.innerHTML = `<input type="number" ${numberLimits(field)} value="${esc(field.value ?? '')}">`;
-  const input = box.firstChild;
-  input.value = value;
-  return input.validationMessage;
-}
-const dropCandidates = files => router().candidates(files, { rules: state.prefs.dropRules, defaults: state.prefs.defaultTools, usage: state.usage, typesOf });
 async function intake(input) {
   const files = Array.from(input || []);
   if (!files.length) return;
@@ -1892,19 +1287,6 @@ async function savedCopy(row) {
   reopened.set(file, copyName(row));
   return file;
 }
-
-function resultURL(blob, urls = resultURLs) {
-  const url = URL.createObjectURL(blob);
-  urls.add(url);
-  return url;
-}
-function revokeURLs(urls) {
-  for (const url of urls) URL.revokeObjectURL(url);
-  urls.clear();
-}
-const pinnedIn = pane => state.pinned?.pane === pane.index && state.pinned.tool === pane.item.id;
-// Copy also offers the names of result files when there is nothing else to copy.
-const copyableText = result => resultText(result) ?? (result?.files?.length && !result.html ? result.files.map(file => file.name).join('\n') : null);
 const HISTORY_LIMIT = 8;
 let historyID = 0;
 // Whether two runs had the same input: the same values, and the same files in the same order.
@@ -1928,261 +1310,9 @@ function renderRunHistory(pane) {
   section.hidden = entries.length < 2;
   section.querySelector('.history-chips').innerHTML = entries.map(entry => `<button type="button" class="button secondary-button" data-run-history="${entry.id}" title="${entry.durationMs ? `${Math.round(entry.durationMs)} ms${entry.bytes ? ' · ' + size(entry.bytes) : ''}` : ''}">${new Date(entry.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}${entry.durationMs ? ` · ${Math.round(entry.durationMs)} ms` : ''}</button>`).join('');
 }
-const LIBRARY_KINDS = [
-  { id: 'images', label: 'Images', icon: 'imageplus', test: e => (e.mime || '').startsWith('image/') },
-  { id: 'video', label: 'Video', icon: 'video', test: e => (e.mime || '').startsWith('video/') },
-  { id: 'audio', label: 'Audio', icon: 'media', test: e => (e.mime || '').startsWith('audio/') },
-  { id: 'documents', label: 'Documents', icon: 'filetext', test: e => /\.pdf$/i.test(e.name) || e.mime === 'application/pdf' },
-  { id: 'data', label: 'Data & spreadsheets', icon: 'database', test: e => /\.(csv|tsv|xlsx|xls|json|ndjson|parquet)$/i.test(e.name) },
-  { id: 'text', label: 'Text & code', icon: 'text', test: e => (e.mime || '').startsWith('text/') || /\.(md|markdown|txt|html?|css|js|xml|ya?ml|toml|log)$/i.test(e.name) },
-  { id: 'archives', label: 'Archives', icon: 'archive', test: e => /\.(zip|tar|gz|bz2|xz|7z)$/i.test(e.name) || /(zip|tar|gzip)/.test(e.mime || '') },
-  { id: 'other', label: 'Other files', icon: 'file', test: () => true },
-];
-const libraryKindOf = entry => LIBRARY_KINDS.find(kind => kind.test(entry))?.id || 'other';
-const LIBRARY_MAX_BLOB = 100 * 1024 * 1024;
-function loadLibrary() {
-  let entries = load('your-files', []);
-  const legacy = load('result-gallery', []);
-  if (legacy.length) {
-    const migrated = legacy.filter(e => e.text != null).map(e => ({
-      id: 'legacy-' + e.time, name: `${e.tool}-result.txt`, tool: e.tool, toolName: e.name || e.tool,
-      time: e.time, size: e.text.length, mime: 'text/plain', text: e.text, blobId: null,
-    }));
-    entries = [...migrated, ...entries].slice(0, LIBRARY_LIMIT);
-    if (save('your-files', entries)) save('result-gallery', []);
-  }
-  return entries;
-}
-async function recordLibraryFile({ blob, name, toolId, toolName }) {
-  try {
-    if (state.prefs.keepResults === false) return null;
-    if (!blob || blob.size > LIBRARY_MAX_BLOB) return null;
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const blobId = storedName('library', id);
-    await cachedFile('put', blobId, blob);
-    const entry = { id, name: name || 'download', tool: toolId || 'download', toolName: toolName || 'Download', time: Date.now(), size: blob.size, mime: blob.type || '', blobId };
-    const entries = [entry, ...load('your-files', [])];
-    const evicted = entries.slice(LIBRARY_LIMIT);
-    if (!save('your-files', entries.slice(0, LIBRARY_LIMIT))) { await cachedFile('delete', blobId).catch(() => {}); return null; }
-    await releaseLibraryFiles(evicted);
-    redrawGallery();
-    return entry;
-  } catch { return null; }
-}
-async function recordGallery(pane, output) {
-  if (holdsSecret(pane) || output?.secret) return;
-  const { item } = pane;
-  try {
-    const own = output?.files || [], files = await resultFiles(output, `${item.id}-result.txt`);
-    // A text that is no file of the result is kept up to this length.
-    const kept = files.filter(file => own.includes(file) || resultText(output).length <= 200000);
-    await Promise.all(kept.map(({ blob, name }) => recordLibraryFile({ blob, name, toolId: item.id, toolName: item.name })));
-  } catch { /* library recording is best-effort */ }
-}
-// The content of a row of Your Files, or null when it is not found. isFileGone() tells whether that is for good.
-async function libraryFile(entry, read = id => cachedFile('get', id)) {
-  if (entry.blobId) {
-    const blob = await read(entry.blobId).catch(error => { if (error?.name !== 'UnreadableFile') throw error; });
-    if (blob?.size || (blob && !entry.size)) return blob;
-  }
-  return entry.text != null ? new Blob([entry.text], { type: entry.mime || 'text/plain' }) : null;
-}
-const libraryBlob = (entry, read) => libraryFile(entry, read).catch(() => null);
-const recordedDownloadHrefs = new Set();
-function recordBlobAnchor(link) {
-  if (!link || link.hasAttribute('data-no-library') || link.hasAttribute('data-library-download')) return;
-  const href = link.getAttribute('href') || '';
-  if (!href.startsWith('blob:') || recordedDownloadHrefs.has(href) || state.prefs.keepResults === false) return;
-  recordedDownloadHrefs.add(href);
-  const name = link.getAttribute('download') || 'download';
-  const pane = paneOf(link);
-  if (holdsSecret(pane)) return;
-  const tool = pane?.item;
-  fetch(href).then(async response => {
-    // The size is known before the content is read.
-    if (Number(response.headers.get('content-length')) > LIBRARY_MAX_BLOB) await response.body?.cancel();
-    else await recordLibraryFile({ blob: await response.blob(), name, toolId: tool?.id || 'download', toolName: tool?.name || 'Download' });
-  }).catch(() => {});
-}
 // Registered before every other click handler, so that shown documents cannot reach the app's actions.
 for (const type of ['click', 'auxclick']) document.addEventListener(type, openShownLink, true);
-document.addEventListener('click', event => recordBlobAnchor(event.target.closest?.('a[download]')), true);
-// Library download anchors keep href="#" until their blob URL is hydrated;
-// stop a click in that window from downloading the page itself under the file name.
-document.addEventListener('click', event => {
-  const link = event.target.closest?.('a[data-lib-download]');
-  if (link && link.getAttribute('href') === '#') { event.preventDefault(); toast('Preparing that file, try again in a moment.'); }
-}, true);
-// Many tools render a download link instead of clicking it (for example GIF
-// export). Record blob anchors as they appear, not only when clicked.
-if (document.body) {
-  new MutationObserver(records => {
-    for (const record of records) for (const node of record.addedNodes) {
-      if (!(node instanceof Element)) continue;
-      if (node.matches?.('a[download]')) recordBlobAnchor(node);
-      node.querySelectorAll?.('a[download]').forEach(recordBlobAnchor);
-    }
-  }).observe(document.body, { childList: true, subtree: true });
-}
-const STUDIO_ACCEPTS = {
-  'image-editor': e => (e.mime || '').startsWith('image/') && !/\.gif$/i.test(e.name),
-  'gif-editor': e => /\.gif$/i.test(e.name) || (e.mime || '').startsWith('image/'),
-  'pdf-suite': e => /\.pdf$/i.test(e.name),
-  'data-suite': e => /\.(csv|tsv|xlsx|json|ndjson|jsonl)$/i.test(e.name),
-  'video-suite': e => (e.mime || '').startsWith('video/'),
-  'audio-suite': e => (e.mime || '').startsWith('audio/'),
-  'text-suite': e => (e.mime || '').startsWith('text/') || /\.(md|txt|html?|log)$/i.test(e.name),
-  'vector-suite': e => /\.svg$/i.test(e.name),
-  // Other JSON files are no documents. The Studio saves its own as document-spec.json, and Your Files knows who made a file.
-  'document-suite': e => /\.json$/i.test(e.name) && (e.tool === 'document-suite' || /^document-spec\b/i.test(e.name)),
-  'social-suite': e => (e.mime || '').startsWith('image/'),
-  // Only version 1.1.0 kept backups of a vault in Your Files.
-  'vault-suite': e => /\.json$/i.test(e.name) && e.tool === 'vault-suite',
-};
-// What to say when a file is dropped that a Studio does not take.
-const STUDIO_TAKES = {
-  'image-editor': 'pictures and Photoshop files', 'gif-editor': 'GIFs and pictures', 'pdf-suite': 'PDF files and pictures', 'data-suite': 'CSV, TSV, JSON and Excel files (.xlsx)',
-  'video-suite': 'videos and subtitles (.srt, .vtt)', 'audio-suite': 'sound files', 'text-suite': 'text files such as Markdown, JSON, CSV, XML and HTML', 'vector-suite': 'SVG files',
-  'document-suite': 'document specs (.json) and pictures', 'social-suite': 'pictures', 'vault-suite': 'files only through its own buttons',
-};
-function defaultEditorFor(entry) {
-  if (/\.svg$/i.test(entry.name)) return 'vector-suite';
-  if (/\.gif$/i.test(entry.name)) return 'gif-editor';
-  if (/\.pdf$/i.test(entry.name)) return 'pdf-suite';
-  if ((entry.mime || '').startsWith('image/')) return 'image-editor';
-  if ((entry.mime || '').startsWith('video/')) return 'video-suite';
-  if ((entry.mime || '').startsWith('audio/')) return 'audio-suite';
-  if (/\.(csv|tsv|xlsx)$/i.test(entry.name)) return 'data-suite';
-  if (/\.json$/i.test(entry.name)) return 'data-suite';
-  if ((entry.mime || '').startsWith('text/') || /\.(md|markdown|txt|html?|log)$/i.test(entry.name)) return 'text-suite';
-  return null;
-}
-function compatibleTools(entry) {
-  const ids = new Set();
-  for (const [toolId, test] of Object.entries(STUDIO_ACCEPTS)) if (test(entry)) ids.add(toolId);
-  for (const type of [entry.mime, ...nameTypes(entry.name)]) for (const id of type ? router().toolsFor(type) : []) ids.add(id);
-  ids.add('file-inspector');
-  const studioIds = new Set(Object.keys(STUDIO_ACCEPTS));
-  return [...ids].map(id => byID.get(id)).filter(Boolean).sort((a, b) => {
-    const studioRank = tool => studioIds.has(tool.id) && STUDIO_ACCEPTS[tool.id](entry) ? 0 : 1;
-    return (studioRank(a) - studioRank(b)) || (Number(state.favorites.includes(b.id)) - Number(state.favorites.includes(a.id))) || ((catalogOrder.get(a.id) ?? 0) - (catalogOrder.get(b.id) ?? 0));
-  }).slice(0, 14);
-}
-// The tools that 'Send result to another tool' offers: favorites first, then the ones that fit best.
-const offered = (ids, from) => {
-  const list = [...new Set(ids)].filter(id => byID.has(id) && id !== from.id), isFavorite = id => state.favorites.includes(id);
-  return [...list.filter(isFavorite), ...list.filter(id => !isFavorite(id))].slice(0, 14).map(id => byID.get(id));
-};
-// What a result hands to another tool. The content of its files says which field takes them.
-async function handedOver(output) {
-  const given = await handover(output);
-  await learnAll(given.files);
-  return given;
-}
-// The same, or null after saying that its files cannot be read.
-async function passedOn(pane) {
-  try { return await handedOver(pane.output); } catch (error) { toast(`The result cannot be passed on: ${explainFailure(error)}`, 8000); return null; }
-}
-function toolsForText(text, from) {
-  const worksOn = ({ fields }) => fields && mainTextField(fields)?.type === 'textarea' && worksOnText(fields);
-  return offered([...(detectKind(text)?.ids || []), ...catalog.filter(worksOn).map(tool => tool.id)], from);
-}
-async function toolsForFiles(files, from) {
-  await learnAll(files);
-  const several = files.length === 1 ? null : ['video-suite', 'audio-suite'];
-  const studios = Object.keys(STUDIO_ACCEPTS).filter(id => canReceive(byID.get(id)) && (!several || several.includes(id)) && files.every(file => STUDIO_ACCEPTS[id]({ name: file.name, mime: shownType(file) })));
-  return offered([...studios, ...dropCandidates(files)], from);
-}
-async function openLibraryEntry(entry, targetId) {
-  // The row can leave the list, and its file with it, while the tool still uses the file.
-  const blob = await libraryBlob(entry, fileCopy);
-  if (!blob) {
-    toast(!entry.blobId || await isFileGone(entry.blobId) ? 'That file is no longer stored. Re-run its tool to regenerate it.' : 'The browser cannot read that file on this page. Try again, or open LocalKit over localhost or HTTPS.');
-    return;
-  }
-  const file = new File([blob], entry.name, { type: entry.mime || blob.type });
-  await learnTypes(file);
-  const target = targetId || defaultEditorFor({ ...entry, mime: shownType(file) });
-  if (!target) {
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = entry.name;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 4000);
-    return;
-  }
-  navigate(target, { files: [file] });
-}
-let libraryUrls = [];
-function hydrateLibrary() {
-  libraryUrls.forEach(url => URL.revokeObjectURL(url));
-  libraryUrls = [];
-  const checks = loadLibrary().map(async entry => {
-    const blob = await libraryFile(entry);
-    if (!blob) return entry.blobId && await isFileGone(entry.blobId) && entry.id;
-    const dl = document.querySelector(`[data-lib-download="${CSS.escape(entry.id)}"]`);
-    if (!dl) return null;
-    const url = URL.createObjectURL(blob);
-    libraryUrls.push(url);
-    // The file can have a new name by now. libraryRow() and the renaming set the one it is saved under.
-    dl.href = url;
-    const thumb = libraryKindOf(entry) === 'images' && document.querySelector(`[data-lib-thumb="${CSS.escape(entry.id)}"]`);
-    if (thumb && !thumb.querySelector('img')) {
-      const img = document.createElement('img');
-      img.src = url;
-      img.alt = '';
-      img.loading = 'lazy';
-      thumb.replaceChildren(img);
-    }
-    return null;
-  });
-  // Rows whose file is gone for good, for example because the browser has cleared its storage, leave the list.
-  Promise.all(checks.map(check => check.catch(() => null))).then(ids => {
-    const gone = new Set(ids.filter(Boolean)), entries = loadLibrary(), left = entries.filter(entry => !gone.has(entry.id));
-    if (left.length === entries.length || !save('your-files', left)) return;
-    const count = entries.length - left.length;
-    toast(count === 1 ? 'One file is no longer in this browser, so it was taken off the list.' : `${count} files are no longer in this browser, so they were taken off the list.`, 8000);
-    redrawGallery();
-  });
-}
-// Draws Your Files again after the list has changed.
-function redrawGallery() { if (currentRoute()[0] === 'gallery') drawWhenFree(); }
-function sayDeleted() {
-  document.querySelector('#lib-open-dialog')?.close();
-  toast('That file was deleted.');
-  redrawGallery();
-}
-function libraryRow(entry) {
-  const kind = LIBRARY_KINDS.find(k => k.id === libraryKindOf(entry)) || LIBRARY_KINDS[LIBRARY_KINDS.length - 1];
-  return `<article class="library-row" data-lib-row="${esc(entry.id)}">
-    <span class="library-thumb" data-lib-thumb="${esc(entry.id)}" aria-hidden="true">${icon(kind.icon, 20)}</span>
-    <div class="library-meta"><h3 data-lib-name="${esc(entry.id)}">${esc(entry.name)}</h3>
-    <p><a href="${toolHref(entry.tool)}" data-lib-tool="${esc(entry.id)}">${esc(byID.get(entry.tool)?.name || entry.toolName || entry.tool)}</a> · ${size(entry.size || 0)} · ${new Date(entry.time).toLocaleString()}</p></div>
-    <div class="library-actions">
-      <button type="button" class="button secondary-button" data-action="lib-open" data-id="${esc(entry.id)}" aria-label="Open ${esc(entry.name)}">Open</button>
-      <button type="button" class="button secondary-button" data-action="lib-open-with" data-id="${esc(entry.id)}" aria-label="Open with… ${esc(entry.name)}">Open with…</button>
-      <button type="button" class="button secondary-button" data-action="lib-rename" data-id="${esc(entry.id)}" aria-label="Rename ${esc(entry.name)}">Rename</button>
-      <a class="button secondary-button" data-library-download data-lib-download="${esc(entry.id)}" href="#" download="${esc(entry.name)}" aria-label="Download ${esc(entry.name)}">Download</a>
-      <button type="button" class="icon-button library-delete" data-action="lib-delete" data-id="${esc(entry.id)}" title="Delete file" aria-label="Delete ${esc(entry.name)}">${icon('trash', 16)}</button>
-    </div>
-  </article>`;
-}
-function galleryPage() {
-  const entries = loadLibrary();
-  // Version 1.1.0 also kept the results of these tools.
-  const secret = entries.filter(entry => byID.get(entry.tool)?.secret).length;
-  const groups = LIBRARY_KINDS.map(kind => ({ ...kind, items: entries.filter(e => libraryKindOf(e) === kind.id) })).filter(g => g.items.length);
-  const body = groups.length ? groups.map(g => `<section class="browse-section"><div class="browse-subhead"><h2>${g.label}</h2><span>${g.items.length} file${g.items.length === 1 ? '' : 's'}</span></div><div class="library-list">${g.items.map(libraryRow).join('')}</div></section>`).join('')
-    : `<section>${empty('archive', 'No files yet', state.prefs.keepResults === false ? 'Keeping results is switched off in Settings.' : 'Run any tool and its results will be kept here, grouped by type.')}</section>`;
-  return heading('Your files', 'Results of the tools you ran, kept in this browser profile.') + `<div class="settings-list"><section><div><h2>Library</h2><p>Newest ${LIBRARY_LIMIT} files are kept in this browser (up to 100 MB each). Results that hold passwords, keys or decrypted text are not kept. Clear the list any time.${state.prefs.keepResults === false && entries.length ? ' Keeping results is switched off in <a href="#/settings">Settings</a>, so nothing new is added.' : ''}</p>${secret ? `<p data-old-secrets>${secret === 1 ? 'One file here comes' : `${secret} files here come`} from tools that make or decrypt passwords, keys or text. An earlier version kept them. Delete them if you do not need them.</p>` : ''}</div><span class="recipe-row-actions"><button type="button" class="button secondary-button" data-action="backup-gallery" ${entries.length ? '' : 'disabled'}>Download backup (ZIP)</button><button type="button" class="button danger-button" data-action="clear-gallery" ${entries.length ? '' : 'disabled'}>Clear library</button></span></section>${body}</div>
-  <dialog id="lib-open-dialog" class="lib-dialog" aria-label="Open with">
-    <form method="dialog">
-      <h3 data-lib-dialog-title>Open with…</h3>
-      <div class="lib-targets" data-lib-targets></div>
-      <div class="create-actions"><button class="button ghost-button" value="cancel">Cancel</button></div>
-    </form>
-  </dialog>`;
-}
+createYourFiles({ state, catalog, byID, paneOf, navigate, drawWhenFree, drawNow, drawSoon() { drawLater = true; } });
 function guidePage() {
   return heading('Self-host guide', 'Run LocalKit on your own network.') + `<div class="settings-list info-list">
     <section><div><h2>Run it</h2><p><code>npm install</code>, then <code>npm run build</code> and <code>node server.mjs</code>. The server listens on <code>PORT</code> (default 8318) and <code>HOST</code> (default 0.0.0.0). Set <code>HTTPS_PORT</code> (default 443), <code>TLS_CERT</code>, and <code>TLS_KEY</code> to serve HTTPS too, or put the same keys in a <code>.env</code> file next to server.mjs. Bind, ports, and uploaded certificates can also be changed live in Settings under Server &amp; HTTPS. While no password is set, a change from another device needs the setup code from the server log. Check <code>/healthz</code> and the Server admin page in the sidebar for build profile and cache status.</p></div>${icon('server')}</section>
@@ -2193,415 +1323,7 @@ function guidePage() {
     <section><div><h2>Behind a proxy</h2><p>Put any reverse proxy in front of the Node server. Let it pass on the original Host header, and set <code>LOCALKIT_PASSWORD</code>, because LocalKit cannot tell visitors apart behind it. Prefer HTTPS or localhost origins when you need camera, microphone, serial, or clipboard APIs.</p></div>${icon('network')}</section>
   </div>`;
 }
-const SHOWN_ROWS = 500, SHOWN_COLUMNS = 200;
-// Decides where a cell of a result table may break: not inside dates, numbers, codes and shortened words, but inside
-// very long words, such as addresses, which would make the table endlessly wide.
-function cellClass(cell) {
-  const text = String(cell ?? '');
-  if (/\S{30}/.test(text)) return ' class="long-word"';
-  return text.length <= 30 && /[\p{Nd}…]/u.test(text) && !/\p{Lo}|\p{L}\S*\s.*\p{L}/u.test(text) ? ' class="unbroken"' : '';
-}
-// Adds a filter, a row count and sorting by column to a table. `data` holds the rows of a result table, of which the
-// page shows the first 500, or fewer when they are wide, and of those the first 200 cells. Without it the table is part of a shown document and all its rows are on the page.
-function enhanceTable(table, data) {
-  if (!data && !table.tBodies[0]?.rows.length) return;
-  const nodes = data ? null : [...table.tBodies].flatMap(part => [...part.rows]);
-  const rows = data ? data.rows : nodes.map(row => [...row.cells].map(cell => cell.textContent));
-  const body = table.tBodies[0];
-  const tools = document.createElement('div');
-  tools.className = 'table-tools';
-  tools.innerHTML = '<input type="search" data-table-filter placeholder="Filter rows…" aria-label="Filter table rows"><span data-table-count></span>';
-  const box = table.closest('.table-wrap');
-  (data ? box : table).before(tools);
-  const count = tools.querySelector('[data-table-count]');
-  const note = document.createElement('p');
-  note.className = 'muted';
-  if (data) box.after(note);
-  const width = data ? rows.reduce((most, row) => Math.max(most, row.length), data.headers.length) : 0, columns = Math.min(width, SHOWN_COLUMNS), limit = Math.min(SHOWN_ROWS, Math.floor((width > SHOWN_COLUMNS ? 20000 : 50000) / Math.max(1, columns)));
-  let order = rows.map((_, i) => i), query = '', texts;
-  function draw() {
-    // Cells are kept apart by a line break, which nobody can type into the filter.
-    if (query) texts ??= rows.map(row => row.map(cell => cell ?? '').join('\n').toLowerCase());
-    const found = query ? order.filter(i => texts[i].includes(query)) : order;
-    count.textContent = `${found.length} of ${rows.length} rows`;
-    if (data) {
-      body.innerHTML = found.slice(0, limit).map(i => `<tr>${rows[i].slice(0, SHOWN_COLUMNS).map(cell => `<td${cellClass(cell)}>${esc(cell)}</td>`).join('')}</tr>`).join('');
-      const parts = [found.length > limit && `${limit} ${query ? 'matching ' : ''}rows`, width > columns && `${columns} of ${width.toLocaleString('en')} columns`].filter(Boolean);
-      note.hidden = !parts.length;
-      note.textContent = note.hidden ? '' : `Preview shows the first ${parts.join(' and the first ')}.`;
-      box.scrollTop = 0;
-    } else {
-      const shown = new Set(found);
-      nodes.forEach((row, i) => { row.hidden = !shown.has(i); });
-    }
-  }
-  draw();
-  // A screen reader hears the new count, not all the rows again.
-  if (box) box.setAttribute('aria-live', 'off');
-  tools.querySelector('input').addEventListener('input', event => {
-    query = event.target.value.toLowerCase();
-    draw();
-  });
-  const headings = [...table.querySelectorAll('thead th')];
-  headings.forEach((cell, index) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'sort-button';
-    button.title = 'Sort by this column';
-    // A heading with a link in it gets a button of its own beside the link.
-    if (cell.querySelector('a, button, input')) button.setAttribute('aria-label', 'Sort by ' + cell.textContent.trim());
-    else {
-      if (!cell.textContent.trim()) button.setAttribute('aria-label', `Column ${index + 1}`);
-      button.append(...cell.childNodes);
-    }
-    cell.append(button);
-    cell.dataset.sortable = 'true';
-    // Reached with a click anywhere in the heading, and with Enter or Space on the button.
-    cell.addEventListener('click', event => {
-      if (event.target.closest('a, input')) return;
-      const descending = cell.getAttribute('aria-sort') === 'ascending';
-      for (const other of headings) other.removeAttribute('aria-sort');
-      cell.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
-      order = sortedIndexes(rows.map(row => row[index]), { descending, marks: data?.marks });
-      if (nodes) body.append(...order.map(i => nodes[i]));
-      draw();
-    });
-  });
-}
-function notesMarkup(result) {
-  const { notes, skipped } = resultNotes(result);
-  const shown = skipped.slice(0, 20);
-  return notes.map(note => `<p class="result-note">${esc(note)}</p>`).join('') + (skipped.length
-    ? `<div class="result-skipped"><p>${skipped.length === 1 ? 'One entry could not be read:' : `${skipped.length} entries could not be read:`}</p><ul>${shown.map(({ input, reason }) => `<li><code>${esc(input.length > 200 ? input.slice(0, 200) + '…' : input)}</code>${reason ? ` ${esc(reason)}` : ''}</li>`).join('')}</ul>${skipped.length > shown.length ? `<p>and ${skipped.length - shown.length} more</p>` : ''}</div>` : '');
-}
-// The part that reads dates loads for the first result that seems to hold one, so the button may appear a moment later.
-async function offerCalendar(pane, text) {
-  const button = pane.root.querySelector('.result-tools [data-action="ics-export"]');
-  if (!button) return;
-  const { output } = pane;
-  let found = false;
-  if (text && anyDate.test(text)) {
-    loadsUnasked++;
-    try { found = (await import('./shared/ics.js')).holdsDates(text); } catch { /* The result itself is there. */ }
-    loadsUnasked--;
-  }
-  if (pane.output === output) button.hidden = !found;
-}
-function updateResultButtons(pane) {
-  const text = resultText(pane.output);
-  const files = pane.output?.files?.length || 0;
-  const visible = {
-    copy: text != null || copyableText(pane.output) != null, 'copy-rich': text != null, 'qr-result': text != null,
-    'download-all': files > 1, 'save-folder': files > 1 && 'showDirectoryPicker' in window,
-  };
-  for (const [action, show] of Object.entries(visible)) {
-    const button = pane.root.querySelector(`.result-tools [data-action="${action}"]`);
-    if (button) button.hidden = !show;
-  }
-  offerCalendar(pane, text);
-  const panel = pane.root.querySelector('#send-to-panel');
-  if (panel) { panel.hidden = true; panel.innerHTML = ''; }
-}
-// Replaces a result with a message. `urgent` is for runs that the user started; it interrupts screen readers.
-// `printed` is what the tool had to say before it failed.
-function showProblem(pane, message, urgent, look = 'error', printed = '') {
-  revokeURLs(pane.urls);
-  pane.output = null;
-  pane.result.innerHTML = `<p class="${look}" ${urgent ? 'role="alert"' : ''}>${esc(message)}</p>`;
-  if (printed) {
-    const text = document.createElement('pre');
-    text.className = 'text-output';
-    text.textContent = printed;
-    pane.result.prepend(text);
-  }
-  showOutdated(pane);
-  updateResultButtons(pane);
-}
-// The panes from `index` on show results or errors for input that has changed since. A tool that is still working gets
-// the note when it is done. `rest` is the message for the panes after the first of them.
-function markOutdated(index, message, rest = message) {
-  for (const pane of panes.slice(index)) {
-    pane.withdraw?.();
-    const busy = Boolean(pane.form?.hasAttribute('aria-busy'));
-    // Widgets and Studios have no result area.
-    if (!pane.output && !pane.outdated && !busy && !pane.result?.querySelector(':scope > .error')) continue;
-    pane.outdated = pane.index === index ? message : rest;
-    if (!busy) showOutdated(pane);
-  }
-}
-function showOutdated(pane) {
-  pane.result.classList.toggle('outdated', Boolean(pane.outdated));
-  let note = pane.result.querySelector('[data-outdated]');
-  if (!pane.outdated) return note?.remove();
-  if (!note) {
-    note = document.createElement('p');
-    note.className = 'result-note';
-    note.dataset.outdated = '';
-    pane.result.prepend(note);
-  }
-  if (note.textContent !== pane.outdated) note.textContent = pane.outdated;
-}
-// The result text can be edited. pane.output then holds the edited text, so that copying, passing on and all other
-// actions use it, and files that held the same text get the new one. Returns a function that takes over the latest edits.
-function followEdits(pane, box, original) {
-  // Without pasted colours and fonts, where the browser offers that.
-  try { box.contentEditable = 'plaintext-only'; } catch { /* Stays an ordinary editable box. */ }
-  const text = String(original.text), files = original.files || [], sameText = new Set();
-  let changed = false, compared = false, timer;
-  async function compare() {
-    compared = true;
-    const length = new Blob([text]).size;
-    for (const file of files) if (file.blob.size === length && await file.blob.text() === text) sameText.add(file);
-    if (sameText.size && pane.output !== original) { changed = true; take(); }
-  }
-  function take() {
-    clearTimeout(timer);
-    if (!changed || !box.isConnected) return;
-    changed = false;
-    let edited = box.innerText;
-    // Browsers keep a last line break only to give the caret a place.
-    if (box.lastChild?.nodeName === 'BR' && edited.endsWith('\n')) edited = edited.slice(0, -1);
-    const links = pane.result.querySelectorAll('.download-list a.download-link');
-    pane.output = { ...original, text: edited, ...(files.length ? { files: files.map((file, i) => {
-      if (!sameText.has(file)) return file;
-      const blob = new Blob([edited], { type: file.blob.type }), before = links[i].getAttribute('href');
-      URL.revokeObjectURL(before);
-      pane.urls.delete(before);
-      links[i].href = resultURL(blob, pane.urls);
-      links[i].querySelector('small').textContent = size(blob.size);
-      const picture = links[i].closest('.download-list > div').querySelector('img');
-      if (picture) picture.src = links[i].href;
-      return { ...file, blob };
-    }) } : {}) };
-    offerCalendar(pane, edited);
-    void feedNextPane(pane);
-  }
-  box.addEventListener('focus', () => { if (!compared) void compare(); });
-  box.addEventListener('input', () => {
-    changed = true;
-    if (!compared) void compare();
-    clearTimeout(timer);
-    timer = setTimeout(take, 400);
-  });
-  return take;
-}
-function showResult(pane, value) {
-  const node = pane.result;
-  revokeURLs(pane.urls);
-  const result = typeof value === 'string' || typeof value === 'number' ? { text: String(value) } : value ?? {};
-  pane.output = result;
-  const pieces = [];
-  pieces.push(notesMarkup(result));
-  if (result.stats) pieces.push(`<dl class="stats">${Object.entries(result.stats).map(([key, val]) => `<div><dt>${esc(key)}</dt><dd>${esc(val)}</dd></div>`).join('')}</dl>`);
-  if (result.swatches) pieces.push(`<div class="swatches">${result.swatches.map(value => /^#[0-9a-f]{3,8}$/i.test(value) ? `<button data-copy-value="${esc(value)}" class="swatch" style="--swatch:${esc(value)}">${esc(value)}</button>` : '').join('')}</div>`);
-  if (result.canvas) pieces.push('<div class="canvas-output"></div>');
-  if (result.chart) pieces.push('<canvas class="chart" width="720" height="340" aria-label="Chart of the result"></canvas>');
-  if (result.html) pieces.push(`<div class="prose-preview shown-document">${result.html}</div>`);
-  const live = result.preview instanceof Element ? result.preview : null, place = pieces.length;
-  if (result.preview) pieces.push(live ? '<div data-live></div>' : '<iframe class="preview-frame" sandbox title="Local preview"></iframe>');
-  if (result.table) {
-    pieces.push(`<div class="table-wrap" data-result-table><table><thead><tr>${result.table.headers.slice(0, SHOWN_COLUMNS).map(cell => `<th${cellClass(cell)}>${esc(cell)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>`);
-  }
-  if (result.tree !== undefined) pieces.push('<div class="tree" data-result-tree></div>');
-  if (result.diff) pieces.push(`<pre class="diff-output">${result.diff.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre>`);
-  if (result.text != null) pieces.push(`<pre class="text-output" role="textbox" aria-multiline="true" contenteditable="true" spellcheck="false" aria-label="Result text. You can edit this copy before copying or downloading.">${esc(result.text)}</pre>`);
-  if (result.files?.length) pieces.push(`<div class="download-list">${result.files.map((file, index) => {
-    const url = resultURL(file.blob, pane.urls);
-    const filename = esc(file.name);
-    const preview = file.blob.type.startsWith('image/') ? `<img src="${url}" alt="${filename}" loading="lazy">`
-      : file.blob.type.startsWith('audio/') ? `<audio src="${url}" controls></audio>`
-      : file.blob.type.startsWith('video/') ? `<video src="${url}" controls playsinline></video>` : '';
-    const saveBack = 'showSaveFilePicker' in window ? `<button type="button" class="button secondary-button" data-action="save-back" data-save-index="${index}">Save to file…</button>` : '';
-    return `<div>${preview}<div class="download-row"><a class="button secondary-button download-link" data-no-library download="${filename}" href="${url}">${icon('download', 17)} <span>${filename}</span><small>${size(file.blob.size)}</small></a>${saveBack}</div></div>`;
-  }).join('')}</div>`);
-  const pinned = pinnedIn(pane) ? state.pinned : null;
-  if (pinned && resultText(result) != null) pieces.push('<div id="pinned-diff"></div>');
-  if (live?.parentNode === node) {
-    // Browsers load a frame again when it is moved, so the rest is put around it.
-    for (const other of [...node.childNodes]) if (other !== live) other.remove();
-    live.insertAdjacentHTML('beforebegin', pieces.slice(0, place).join(''));
-    live.insertAdjacentHTML('afterend', pieces.slice(place + 1).join(''));
-  } else {
-    node.innerHTML = pieces.join('') || '<p class="result-note">No output.</p>';
-    if (live) node.querySelector('[data-live]').replaceWith(live);
-  }
-  const textNode = node.querySelector('.text-output');
-  if (textNode) textNode.textContent = String(result.text);
-  if (result.canvas) node.querySelector('.canvas-output').append(result.canvas);
-  if (result.table) enhanceTable(node.querySelector('[data-result-table] table'), result.table);
-  else if (result.html && node.querySelector('.shown-document table')) enhanceTable(node.querySelector('.shown-document table'));
-  if (result.tree !== undefined) showTree(node.querySelector('[data-result-tree]'), result.tree);
-  pane.takeEdits = textNode ? followEdits(pane, textNode, result) : null;
-  if (result.chart) drawChart(node.querySelector('canvas'), result.chart);
-  if (result.preview && !live) node.querySelector('iframe').srcdoc = result.preview;
-  result.follow?.(text => {
-    if (pane.output !== result) return;
-    result.text = text;
-    let shown = node.querySelector('.text-output');
-    if (!shown) {
-      shown = document.createElement('pre');
-      shown.className = 'text-output';
-      live.after(shown);
-    }
-    shown.textContent = text;
-    updateResultButtons(pane);
-  });
-  showOutdated(pane);
-  updateResultButtons(pane);
-  const copyable = resultText(result);
-  if (pinned && copyable != null && pinned.text !== copyable) {
-    const host = node.querySelector('#pinned-diff');
-    // Long results that have little in common would keep the page busy for minutes.
-    diffTextLines(pinned.text, copyable, { timeout: 2000 }).then(parts => {
-      if (!host?.isConnected) return;
-      if (!parts) host.innerHTML = '<p class="result-note">This result differs too much from the pinned one to list the changes.</p>';
-      else host.innerHTML = `<details><summary>Changes since pinned ${esc(pinned.tool)} run</summary><pre class="diff-output">${parts.map(part => `<span class="${part.added ? 'added' : part.removed ? 'removed' : ''}">${esc(part.value)}</span>`).join('')}</pre></details>`;
-    }).catch(error => {
-      const problem = loadProblem(error);
-      if (problem && host?.isConnected) host.innerHTML = `<p class="result-note">The changes since the pinned result are not listed. ${esc(problem)}</p>`;
-    });
-  }
-}
-const TREE_STEP = 250;
-// The markup of a JSON value as nested lists. Long lists and deep levels end in a button, and `more` receives what is
-// behind each of them.
-function tree(value, more, name = 'Root', depth = 0, path = '$') {
-  const key = `<b data-path="${esc(path)}" title="Copy JSONPath">${esc(name)}</b><button type="button" class="copy-path" data-path="${esc(path)}" aria-label="Copy the path ${esc(path)}" title="Copy JSONPath"></button>`;
-  if (!isNested(value)) return `<div>${key} ${esc(stringifyJSON(value))}</div>`;
-  const entries = Object.entries(value), isArray = Array.isArray(value);
-  const list = { entries, isArray, path, from: 0, depth: depth + 1 };
-  return `<details ${depth < 2 ? 'open' : ''}><summary>${key} ${isArray ? 'Array' : 'Object'} · ${entries.length}</summary>${depth < 10 ? treeEntries(list, more) : moreEntries({ ...list, depth: 0 }, more)}</details>`;
-}
-function treeEntries({ entries, isArray, path, from, depth }, more) {
-  const childPath = key => isArray ? `${path}[${key}]` : /^[A-Za-z_$][\w$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
-  return entries.slice(from, from + TREE_STEP).map(([key, child]) => tree(child, more, key, depth, childPath(key))).join('') + moreEntries({ entries, isArray, path, from: from + TREE_STEP, depth }, more);
-}
-function moreEntries(list, more) {
-  const { entries, isArray, from } = list, left = entries.length - from, kind = isArray ? ['item', 'items'] : ['key', 'keys'];
-  if (left <= 0) return '';
-  const next = Math.min(left, TREE_STEP);
-  return `<div class="tree-more">${from ? `${left} more ${kind[left === 1 ? 0 : 1]} not shown. ` : ''}<button type="button" class="text-button" data-tree-more="${more.push(list) - 1}">Show ${from && next < left ? 'the next ' : ''}${next} ${kind[next === 1 ? 0 : 1]}</button></div>`;
-}
-function showTree(box, value) {
-  const more = [];
-  box.innerHTML = tree(value, more);
-  box.addEventListener('click', event => {
-    const button = event.target.closest('[data-tree-more]');
-    if (!button) return;
-    const row = button.parentElement, part = document.createElement('template');
-    part.innerHTML = treeEntries(more[button.dataset.treeMore], more);
-    const first = part.content.firstElementChild;
-    row.replaceWith(part.content);
-    (first.matches('details') ? first.firstElementChild : first.querySelector('button')).focus({ preventScroll: true });
-  });
-}
-function drawChart(canvas, { mode, points, label }) {
-  const ctx = canvas.getContext('2d');
-  const width = canvas.width, height = canvas.height;
-  const color = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
-  const foreground = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
-  const values = points.map(([, value]) => value);
-  if (!values.length) return;
-  let [min, max] = extent([0, ...values]);
-  if (min === max) max = 1;
-  ctx.font = '14px sans-serif';
-  ctx.fillStyle = foreground;
-  ctx.fillText(label || '', 22, 24);
-  if (mode === 'Pie') {
-    const total = values.reduce((sum, value) => sum + Math.max(value, 0), 0);
-    let start = -Math.PI / 2;
-    points.forEach(([name, value], i) => {
-      if (!total || value <= 0) return;
-      const end = start + 2 * Math.PI * value / total;
-      ctx.fillStyle = `hsl(${i * 137.5}, 63%, 59%)`;
-      ctx.beginPath(); ctx.moveTo(215, 177); ctx.arc(215, 177, 130, start, end); ctx.fill();
-      if (i < 12) { ctx.fillRect(390, 55 + i * 21, 12, 12); ctx.fillStyle = foreground; ctx.fillText(String(name).slice(0, 35), 414, 65 + i * 21); }
-      start = end;
-    });
-    return;
-  }
-  // The largest and the smallest value and the zero line are named on the left, where they do not overlap.
-  const largest = Math.max(max, -min), format = new Intl.NumberFormat('en', { notation: largest < 0.0001 || largest >= 1e15 ? 'scientific' : 'compact', maximumSignificantDigits: 3 });
-  const named = [...new Set([max, 0, min])].map(value => [value, value ? format.format(value) : '0']);
-  const left = Math.max(60, ...named.map(([, text]) => Math.ceil(ctx.measureText(text).width) + 14));
-  const step = (width - left - 35) / values.length;
-  const y = value => height - 54 - (value - min) / (max - min) * (height - 102);
-  ctx.strokeStyle = foreground;
-  ctx.globalAlpha = 0.35;
-  ctx.beginPath(); ctx.moveTo(left, y(0)); ctx.lineTo(width - 20, y(0)); ctx.stroke(); ctx.globalAlpha = 1;
-  ctx.fillStyle = foreground;
-  ctx.textAlign = 'right';
-  for (const [value, text] of named) if (value === 0 || Math.abs(y(value) - y(0)) > 14) ctx.fillText(text, left - 6, y(value) + 5);
-  ctx.textAlign = 'left';
-  ctx.strokeStyle = ctx.fillStyle = color;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  values.forEach((value, i) => {
-    const x = left + (i + 0.5) * step;
-    if (mode === 'Line') { if (i) ctx.lineTo(x, y(value)); else ctx.moveTo(x, y(value)); }
-    else if (mode === 'Scatter') { ctx.moveTo(x + 3, y(value)); ctx.arc(x, y(value), 3, 0, 2 * Math.PI); }
-    else ctx.fillRect(x - step * .33, Math.min(y(value), y(0)), Math.max(1, step * .66), Math.abs(y(0) - y(value)));
-  });
-  if (mode === 'Line') ctx.stroke();
-  if (mode === 'Scatter') ctx.fill();
-  ctx.fillStyle = foreground;
-  ctx.textAlign = 'center';
-  points.forEach(([name], i) => { if (i % Math.ceil(points.length / 9) === 0) ctx.fillText(String(name).slice(0, 9), left + (i + 0.5) * step, height - 23); });
-}
-function presentationControls(panel, form, goToPage) {
-  const controls = document.createElement('div');
-  controls.className = 'presentation-controls';
-  controls.hidden = true;
-  controls.setAttribute('role', 'group');
-  controls.setAttribute('aria-label', 'PDF presentation controls');
-  controls.innerHTML = `<button class="button secondary-button" data-prev>Previous</button>
-    <span aria-live="polite"></span><button class="button secondary-button" data-next>Next</button>
-    <button class="button secondary-button" data-fullscreen>Full screen</button>`;
-  panel.querySelector('#result').before(controls);
-  panel.tabIndex = -1;
-  const label = controls.querySelector('span');
-  const previous = controls.querySelector('[data-prev]');
-  const next = controls.querySelector('[data-next]');
-  const fullscreen = controls.querySelector('[data-fullscreen]');
-  let current;
-  function jump(page) {
-    if (!current || page < 1 || page > current.pages || page === current.page) return;
-    form.elements.namedItem('page').value = page;
-    goToPage();
-  }
-  previous.addEventListener('click', () => jump(current.page - 1));
-  next.addEventListener('click', () => jump(current.page + 1));
-  fullscreen.addEventListener('click', async () => {
-    try {
-      if (document.fullscreenElement === panel) await document.exitFullscreen();
-      else { await panel.requestFullscreen(); panel.focus(); }
-    } catch { toast('This browser could not enter full screen.'); }
-  });
-  panel.addEventListener('fullscreenchange', () => {
-    fullscreen.textContent = document.fullscreenElement === panel ? 'Exit full screen' : 'Full screen';
-  });
-  panel.addEventListener('keydown', event => {
-    if (!current || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key === ' ' && event.target.closest('button')) return;
-    const target = {
-      ArrowRight: current.page + 1, ArrowDown: current.page + 1, PageDown: current.page + 1, ' ': current.page + 1,
-      ArrowLeft: current.page - 1, ArrowUp: current.page - 1, PageUp: current.page - 1,
-      Home: 1, End: current.pages,
-    }[event.key];
-    if (target == null) return;
-    event.preventDefault();
-    jump(target);
-  });
-  return (output, restored) => {
-    current = output?.presentation;
-    controls.hidden = !current;
-    if (!current) return;
-    if (restored) form.elements.namedItem('page').value = current.page;
-    label.textContent = `Page ${current.page} of ${current.pages}`;
-    previous.disabled = current.page <= 1;
-    next.disabled = current.page >= current.pages;
-  };
-}
+createResultView({ state, panes, paneOf, feedNextPane });
 // Passes a finished result on to the next tool. `pressed` is true when the user started the run in this pane, `keep`
 // when the user started a run anywhere before it in the chain, `added` when the next tool has only just been added.
 async function feedNextPane(pane, { pressed = false, keep = false, added = false } = {}) {
@@ -3322,7 +2044,6 @@ function setNav(open) {
   if (open) shell.querySelector('.sidebar a').focus(); else if (inside) toggle.focus();
 }
 matchMedia('(max-width: 950px)').addEventListener('change', ({ matches }) => { if (!matches) setNav(false); });
-const copyText = (value, message = 'Copied to clipboard.') => copyAndSay(value, toast, message);
 // The app's shortcuts, followed by those of the Studio on the page.
 function openShortcuts() {
   const dialog = document.querySelector('#shortcuts-dialog');
@@ -3385,13 +2106,7 @@ function takeStored(name, fresh = storedState()) {
   if (name === 'favorites') showStars();
   else if (name === 'presets') for (const id of new Set(panes.map(pane => pane.item.id))) refreshPresets(id, true);
   else if (name === 'preferences') { prefsStored = true; showPreferences(); showPins(); }
-  // A draft that could not be stored exists only on this page.
-  // Each tab has its own draft of a recipe, so another one never takes the place of what is filled in here.
-  else if (name === 'recipe-draft' && draftStored && (!load(name, null) || isEmptyDraft())) {
-    recipeDraft = storedDraft();
-    const field = document.querySelector('[data-recipe-draft-name]');
-    if (field) { field.value = recipeDraft.name; keepFocus(() => { document.querySelector('#recipe-steps').innerHTML = recipeStepRows(); }); }
-  }
+  else if (name === 'recipe-draft') takeStoredDraft();
 }
 const showThemeButton = () => { document.querySelector('.theme-button').innerHTML = icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon', 18); };
 function toggleTheme() {
@@ -3576,73 +2291,6 @@ app.addEventListener('click', async event => {
       window.open(location.pathname + '#/tool/' + encodeURIComponent(routeId) + '?popout=1', '_blank', 'width=920,height=760');
       break;
     }
-    case 'copy-rich': {
-      const { output } = paneOf(control), text = resultText(output);
-      if (text == null) break;
-      const markup = output.text == null && output.table ? tableMarkup(output.table.headers, output.table.rows) : '<pre>' + esc(text) + '</pre>';
-      try {
-        await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([markup], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })]);
-        toast('Copied as rich text.');
-      } catch { copyText(text); }
-      break;
-    }
-    case 'qr-result': {
-      const text = resultText(paneOf(control)?.output);
-      if (text == null) break;
-      const tooLong = 'Result is too long for a QR code.';
-      if (text.length > 1200) { toast(tooLong); break; }
-      try {
-        const { default: QRCode } = await import('qrcode');
-        const url = await QRCode.toDataURL(text, { width: 320, margin: 2 });
-        let qrDialog = document.querySelector('#qr-result-dialog');
-        if (!qrDialog) {
-          qrDialog = document.createElement('dialog');
-          qrDialog.id = 'qr-result-dialog';
-          qrDialog.className = 'search-dialog qr-dialog';
-          qrDialog.innerHTML = '<img alt="QR code of the result"><div class="widget-controls"><button class="button secondary-button" data-close-qr>Close</button></div>';
-          qrDialog.querySelector('[data-close-qr]').addEventListener('click', () => qrDialog.close());
-          document.body.append(qrDialog);
-        }
-        qrDialog.querySelector('img').src = url;
-        qrDialog.showModal();
-      } catch (error) {
-        // How many characters fit depends on the script, so the package decides.
-        toast(/too big/.test(error?.message) ? tooLong : loadProblem(error) || 'Could not build the QR code.');
-      }
-      break;
-    }
-    case 'ics-export': {
-      const text = resultText(paneOf(control)?.output);
-      const { datesToEvents, writeCalendar } = await import('./shared/ics.js');
-      const { events, skipped, unclear, unzoned, shifted, endless } = datesToEvents(text || '');
-      const left = skipped.length ? ` Left out, because the calendar has no such date or time: ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ''}.` : '';
-      if (!events.length) { toast('No dates found in the result.' + left); break; }
-      const link = document.createElement('a');
-      link.href = resultURL(new Blob([writeCalendar(events, { product: 'Result Dates' })], { type: 'text/calendar' }));
-      link.download = 'result-dates.ics';
-      link.click();
-      const notes = [
-        unclear && ` Dates such as ${unclear} were read with the month first.`,
-        unzoned && ` Times such as ${unzoned} were taken as local time, because their zone is not known.`,
-        shifted && ` Times such as ${shifted} were read as one time with its offset from UTC, not as a time range.`,
-        endless && ` Events such as ${endless} last one hour, because the zones of the start and the end are not both known.`,
-      ].filter(Boolean).join('');
-      toast(`Exported ${events.length} date(s) as result-dates.ics.${notes}${left}`);
-      break;
-    }
-    case 'save-folder': {
-      const files = paneOf(control)?.output?.files || [];
-      if (!files.length) break;
-      try {
-        const directory = await window.showDirectoryPicker({ mode: 'readwrite' });
-        const { saved, renamed, failed } = await saveToFolder(directory, files);
-        if (failed.length) console.warn('Not saved to the folder', failed);
-        const some = names => names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
-        toast(`Saved ${saved.length}${failed.length ? ` of ${files.length} files` : saved.length === 1 ? ' file' : ' files'} to the chosen folder.`
-          + (renamed.length ? ` New names, because the old ones were taken: ${some(renamed)}.` : '') + (failed.length ? ` Not saved: ${some(failed.map(file => file.name))}.` : ''));
-      } catch (error) { if (error?.name !== 'AbortError') toast('Could not save to that folder.'); }
-      break;
-    }
     case 'screen-ocr': {
       if (!navigator.mediaDevices?.getDisplayMedia) { toast(whyUnavailable('This browser cannot capture the screen.')); break; }
       const pane = paneOf(control);
@@ -3672,11 +2320,6 @@ app.addEventListener('click', async event => {
       break;
     case 'mobile': setNav(!state.mobileNav); break;
     case 'theme': toggleTheme(); break;
-    case 'copy': {
-      const pane = paneOf(control);
-      copyText(copyableText(pane.output) ?? '');
-      break;
-    }
     case 'reset-tool': resetPane(paneOf(control)); break;
     case 'copy-link': {
       const pane = paneOf(control);
@@ -3722,62 +2365,6 @@ app.addEventListener('click', async event => {
       const empty = pane.item.fields.find(field => field.type === 'password' && !controlOf(pane.form, field.id).value);
       if (empty) toast(`Sample loaded. Fill in "${empty.label}" and run the tool.`);
       else if (!pane.item.live) toast('Sample loaded. Run the tool.');
-      break;
-    }
-    case 'pin-result': {
-      const pane = paneOf(control), text = resultText(pane.output);
-      if (pinnedIn(pane)) {
-        state.pinned = null;
-        pane.result.querySelector('#pinned-diff')?.remove();
-        toast('Pin removed.');
-      } else if (text == null) toast('Run the tool first, then pin its result.');
-      else {
-        state.pinned = { tool: pane.item.id, pane: pane.index, text };
-        toast('Pinned. Run again to see changes since this run.');
-      }
-      for (const open of panes) open.root.querySelector('[data-action="pin-result"]')?.setAttribute('aria-pressed', String(pinnedIn(open)));
-      break;
-    }
-    case 'download-all': {
-      const files = paneOf(control)?.output?.files || [];
-      if (!files.length) break;
-      const packed = await packageFiles(files, 'results');
-      const url = resultURL(packed.blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = packed.name;
-      link.click();
-      if (packed.note) toast(packed.note);
-      break;
-    }
-    case 'save-back': {
-      const file = paneOf(control)?.output?.files?.[Number(control.dataset.saveIndex)];
-      if (!file || !window.showSaveFilePicker) break;
-      try {
-        const handle = await window.showSaveFilePicker({ suggestedName: file.name });
-        const writable = await handle.createWritable();
-        await writable.write(file.blob);
-        await writable.close();
-        toast('Saved ' + file.name + '.');
-      } catch (error) {
-        if (error?.name !== 'AbortError') toast('Save failed: ' + (error?.message || 'unknown error'));
-      }
-      break;
-    }
-    case 'send-to': {
-      const pane = paneOf(control);
-      const panel = pane.root.querySelector('#send-to-panel');
-      if (!panel.hidden) { panel.hidden = true; break; }
-      const given = await passedOn(pane);
-      if (!given) break;
-      const { files, text } = given;
-      const textTools = text != null ? toolsForText(text, pane.item) : [];
-      const fileTools = files.length ? await toolsForFiles(files, pane.item) : [];
-      panel.innerHTML = [
-        ...textTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${esc(tool.id)}" data-kind="text">${esc(tool.name)}</button>`),
-        ...fileTools.map(tool => `<button type="button" class="button secondary-button" data-send-to="${esc(tool.id)}" data-kind="files">${esc(tool.name)}</button>`),
-      ].join('') || `<span class="result-note">${pane.output == null ? 'Run the tool first.' : 'This result holds no text or file that another tool could use.'}</span>`;
-      panel.hidden = false;
       break;
     }
     case 'pipeline': {
@@ -3935,23 +2522,6 @@ app.addEventListener('click', async event => {
       reloadWith('Custom tool deleted.');
       break;
     }
-    case 'speak-result': {
-      if (speechSynthesis.speaking) { speechSynthesis.cancel(); break; }
-      const text = resultText(paneOf(control)?.output);
-      if (!text) { toast('Nothing to read yet. Run the tool first.'); break; }
-      speechSynthesis.cancel();
-      speechSynthesis.speak(new SpeechSynthesisUtterance(text.slice(0, 5000)));
-      break;
-    }
-    case 'print-result': {
-      // With several tools on the page, only the one whose button was pressed is printed.
-      const pane = control.closest('.second-tool');
-      pane?.classList.add('is-printed');
-      document.body.classList.toggle('print-pane', Boolean(pane));
-      addEventListener('afterprint', () => { pane?.classList.remove('is-printed'); document.body.classList.remove('print-pane'); }, { once: true });
-      window.print();
-      break;
-    }
     case 'palette-theme': toggleTheme(); break;
     case 'palette-export': exportProfile(); break;
     case 'palette-settings':
@@ -4034,7 +2604,7 @@ app.addEventListener('click', async event => {
       await finishAutosaves();
       localStorage.removeItem(key);
       // Before anything else on this page can store the old value again.
-      if (name === 'recipe-draft') draftStored = true;
+      if (name === 'recipe-draft') draftErased();
       takeStored(name);
       const left = files ? await deleteFiles({ profile: currentProfile(), ...files }).catch(() => [null]) : [];
       discardAutosaves(name);
@@ -4069,28 +2639,6 @@ app.addEventListener('click', async event => {
       toast(`Saved ${rules.length} drop rule${rules.length === 1 ? '' : 's'}.${skipped.length ? ` Skipped, because each line needs the form extension=tool-id with the id of a tool: ${skipped.join(', ')}` : ''}`);
       break;
     }
-    case 'backup-gallery': {
-      const entries = loadLibrary();
-      if (!entries.length) break;
-      const files = [];
-      let skipped = 0;
-      for (const entry of entries) {
-        const blob = await libraryBlob(entry);
-        if (!blob) { skipped++; continue; }
-        files.push({ name: entry.name || 'file', blob });
-      }
-      if (!files.length) { toast('No readable files in the library to back up.'); break; }
-      const packed = await packageFiles(files, 'localkit-library-backup');
-      const link = document.createElement('a');
-      link.href = resultURL(packed.blob);
-      link.download = packed.name;
-      link.setAttribute('data-no-library', '');
-      document.body.append(link);
-      link.click();
-      link.remove();
-      toast(`Library backup downloaded (${files.length} file${files.length === 1 ? '' : 's'}${skipped ? `, ${skipped} skipped` : ''}).${packed.note ? ' ' + packed.note : ''}`);
-      break;
-    }
     case 'check-update': {
       const status = document.querySelector('[data-update-status]');
       const setStatus = html => { if (status) status.innerHTML = html; };
@@ -4112,102 +2660,6 @@ app.addEventListener('click', async event => {
       } catch (error) {
         setStatus(`Could not check for updates: ${esc(error.message)}`);
       }
-      break;
-    }
-    case 'clear-gallery': {
-      const count = loadLibrary().length;
-      if (!count || !confirm(`Delete ${count === 1 ? 'the file' : `all ${count} files`} in Your Files? This cannot be undone.`)) break;
-      const rows = loadLibrary();
-      if (!save('your-files', []) || !save('result-gallery', [])) { toast('Nothing was deleted. ' + saveProblem()); break; }
-      await deleteFiles({ profile: currentProfile(), kind: 'library' }).catch(() => {});
-      await releaseLibraryFiles(rows);
-      redrawGallery();
-      toast('Your Files is empty now.');
-      break;
-    }
-    case 'lib-delete': {
-      const entries = loadLibrary(), entry = entries.find(row => row.id === control.dataset.id);
-      if (!entry) { sayDeleted(); break; }
-      if (!confirm(`Delete “${entry.name}” from Your Files? This cannot be undone.`)) break;
-      const buttons = () => [...document.querySelectorAll('[data-action="lib-delete"]')], position = buttons().indexOf(control);
-      // Another tab may have changed the list while the question was open.
-      if (!save('your-files', loadLibrary().filter(row => row.id !== entry.id))) { toast('The file was not deleted. ' + saveProblem()); break; }
-      await releaseLibraryFiles([entry]);
-      redrawGallery();
-      (buttons()[position] || buttons().at(-1) || document.querySelector('#main')).focus({ preventScroll: true });
-      toast(`Deleted ${entry.name}.`);
-      break;
-    }
-    case 'lib-open': {
-      const entry = loadLibrary().find(e => e.id === control.dataset.id);
-      if (entry) openLibraryEntry(entry); else sayDeleted();
-      break;
-    }
-    case 'lib-open-with': {
-      const entry = loadLibrary().find(e => e.id === control.dataset.id);
-      const dialog = document.querySelector('#lib-open-dialog');
-      if (!entry) sayDeleted();
-      if (!entry || !dialog) break;
-      dialog.querySelector('[data-lib-dialog-title]').textContent = `Open "${entry.name}" with…`;
-      dialog.querySelector('[data-lib-targets]').innerHTML = compatibleTools(entry).map(tool => `<button type="button" class="button secondary-button" data-action="lib-open-target" data-id="${esc(entry.id)}" data-lib-target="${esc(tool.id)}">${glyph(tool.group, customIcons[tool.id])} ${esc(tool.name)}</button>`).join('');
-      dialog.showModal();
-      break;
-    }
-    case 'lib-open-target': {
-      const entry = loadLibrary().find(e => e.id === control.dataset.id);
-      document.querySelector('#lib-open-dialog')?.close();
-      if (entry) openLibraryEntry(entry, control.dataset.libTarget); else sayDeleted();
-      break;
-    }
-    case 'lib-rename': {
-      const id = control.dataset.id;
-      const entry = loadLibrary().find(e => e.id === id);
-      const headingEl = document.querySelector(`[data-lib-name="${id}"]`);
-      if (!entry) sayDeleted();
-      if (!entry || !headingEl) break;
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.value = entry.name;
-      input.setAttribute('aria-label', 'File name');
-      input.dataset.libRenameInput = id;
-      headingEl.replaceWith(input);
-      input.focus();
-      input.select();
-      const row = input.closest('[data-lib-row]');
-      const ended = new AbortController();
-      let finished = false, pressed = false;
-      const show = () => {
-        ended.abort();
-        if (input.isConnected) {
-          const back = document.activeElement === input;
-          input.replaceWith(headingEl);
-          if (back) row.querySelector('[data-action="lib-rename"]').focus({ preventScroll: true });
-          // The new name can belong to another group.
-          if (libraryKindOf({ ...entry, name: headingEl.textContent }) !== libraryKindOf(entry)) drawLater = true;
-        }
-        setTimeout(drawNow);
-      };
-      const finish = name => {
-        if (finished) return;
-        finished = true;
-        if (name !== entry.name && !save('your-files', loadLibrary().map(e => e.id === id ? { ...e, name } : e))) {
-          toast('Not renamed. ' + saveProblem());
-          name = entry.name;
-        }
-        headingEl.textContent = name;
-        row.querySelector('[data-lib-download]').download = name;
-        row.querySelector('[data-action="lib-delete"]').setAttribute('aria-label', `Delete ${name}`);
-        if (!pressed) show();
-      };
-      // A press on another button ends the renaming too. The buttons must not move until its click has arrived, which
-      // is right after the mouse button goes up. A menu or a drag can take the place of that.
-      const during = (type, use) => addEventListener(type, use, { capture: true, signal: ended.signal });
-      during('mousedown', () => { pressed = true; });
-      for (const type of ['mouseup', 'contextmenu', 'dragend']) during(type, () => { pressed = false; if (finished) setTimeout(show); });
-      const newName = () => input.value.trim() || entry.name;
-      input.addEventListener('keydown', e => { if (e.isComposing) return; if (e.key === 'Enter') { e.preventDefault(); finish(newName()); } else if (e.key === 'Escape') finish(entry.name); });
-      // When only the window loses the focus, the field keeps it and the renaming goes on.
-      input.addEventListener('blur', () => { if (document.activeElement !== input) finish(newName()); });
       break;
     }
     case 'server-set-password': {
@@ -4237,6 +2689,8 @@ app.addEventListener('click', async event => {
     case 'clear-history': clearHistory(); break;
     case 'erase': eraseData(false); break;
     case 'erase-all': eraseData(true); break;
+    // Results and Your Files have actions of their own.
+    default: await Promise.all([resultAction(control), libraryAction(control)]);
   }
 });
 // Shows the name of the chosen file beside the label of its button.
@@ -4473,18 +2927,6 @@ addEventListener('beforeprint', () => {
   document.body.classList.remove('is-measured');
 });
 addEventListener('afterprint', () => { for (const node of document.querySelectorAll('.breaks-words')) node.classList.remove('breaks-words'); });
-// The text of an error. When a part of LocalKit could not be loaded, it names the part.
-function explainFailure(error, again) {
-  const problem = loadProblem(error, pageBuild().leftOut, again);
-  // A new release can remove the files that an open tab still needs.
-  if (problem) void isReplaced().then(yes => { if (yes) offerReload(true); });
-  return problem || String(error?.message || error);
-}
-async function isReplaced() {
-  const { version } = pageBuild();
-  const offered = version && (await serverBuild())?.version;
-  return Boolean(offered && offered !== version);
-}
 // Vite reports every import that fails here before the code that asked for it gets the error.
 // What the user did not ask for needs no message.
 const failedParts = new Set();
