@@ -277,6 +277,8 @@ export const checks = [
         const folder = await fixtures(), session = await open({ plainHttp });
         let page = await session.openTool(tool);
         await begin(page, folder);
+        // Safari loses what is not stored when the page closes, so it stores a new project a moment after its beginning.
+        if (process.env.ENGINE === 'webkit') await page.waitForTimeout(500);
         page = await leave(session, page, tool);
         await says(page, /^Restored/);
         await looks(shown, page, before, 'the new project');

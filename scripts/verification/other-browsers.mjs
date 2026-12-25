@@ -8,6 +8,8 @@ const crashes = 'The check ends a tab or a browser on purpose, and that works on
 const noTimes = 'The browser does not tell when a picture begins, and the check hides the lists of the file that say so.';
 const noWorkers = 'Playwright shows the service worker of a page only in Chromium.';
 const ownSizes = 'The browser states the size of the stored answer, or its private window keeps none. Counted at the server, nothing is sent again.';
+const noProfiles = 'The browser of Playwright shows some pictures without their color profile, and the check compares with them.';
+const ownWords = 'The message is in the words of the browser.';
 const noVoices = 'The stand-in for the voices of the system has no effect in WebKit.';
 
 // Browser, check file, how the names of the checks begin, reason
@@ -16,9 +18,11 @@ export const cannotWork = [
   ['firefox', 'check-runner', 'verify:checks ', crashes],
   ['firefox', 'check-runner', 'verify repeats', crashes],
   ['firefox', 'leftovers-1', 'a tap on the notification of a finished tool', noWorkers],
+  ['firefox', 'leftovers-app', 'a number of a step outside of its limits', ownWords],
   ['firefox', 'leftovers-test-programs', 'when a tab crashes', crashes],
   ['firefox', 'leftovers-widgets', 'a camera that has gone is no longer called on', 'Firefox gives the listeners of a camera only events of its own, none made by a script.'],
   ['firefox', 'offline', 'LK-698 a file of the app opened in a tab', 'Firefox downloads this file instead of showing it.'],
+  ['firefox', 'pdf-studio', 'LK-388 stamps with a colour profile', noProfiles],
   ['firefox', 'recorders-trackers', 'LK-486 tones come in time', 'The sound output starts up to 1.5 seconds late, so the first tone cannot be compared with the others.'],
   ['firefox', 'recorders-trackers', 'LK-487 a recorder that makes MP4', 'Firefox cannot record MP4.'],
   ['firefox', 'server', 'LK-282 a file is not downloaded again', ownSizes],
@@ -46,11 +50,14 @@ export const cannotWork = [
   ['webkit', 'leftovers-start', 'a camera or screen picture that the browser cannot save', noCamera],
   ['webkit', 'leftovers-widgets', 'a camera that has gone is no longer called on', noCamera],
   ['webkit', 'navigation', 'LK-330 the camera goes off', noCamera],
+  ['webkit', 'pdf-studio', 'LK-388 stamps with a colour profile', noProfiles],
   ['webkit', 'recorders-trackers', 'LK-136', noCamera],
   ['webkit', 'recorders-trackers', 'LK-487 a recorder that makes MP4', noCamera],
   ['webkit', 'recorders-trackers', 'LK-491', noCamera],
   ['webkit', 'recorders-trackers', 'LK-259 the camera reads a bar code', noCamera],
   ['webkit', 'shared-controls', 'LK-296 the camera window', noCamera],
+  ['webkit', 'widgets-use', 'a picture that the browser cannot save', noCamera],
+  ['webkit', 'widgets-use', 'a recording has a length', noCamera],
   ['webkit', 'widgets-use', 'photos have different names', noCamera],
   ['webkit', 'leftovers-network', 'the time limit starts when', 'WebKit gives up such an expression by itself, long before the time limit.'],
   ['webkit', 'leftovers-test-programs', 'when a tab crashes', crashes],
@@ -64,6 +71,8 @@ export const cannotWork = [
   ['webkit', 'server', 'LK-282 a file is not downloaded again', ownSizes],
   ['webkit', 'text-studio', 'LK-409 every line has its number beside it', noPlaces],
   ['webkit', 'text-studio', 'LK-813 files keep names', 'WebKit writes _ for the blanks in the name of a download.'],
+  ['webkit', 'text-studios', 'a picture whose reader could not be loaded once', 'WebKit takes the file from its cache, where Playwright cannot hold it back.'],
+  ['webkit', 'text-studios', 'Enter in the Find field goes from match to match', noPlaces],
   ['webkit', 'timers-planners', 'LK-262 a phone that lies flat', 'A script cannot make a DeviceOrientationEvent in WebKit.'],
   ['webkit', 'timers-planners', 'LK-959 the voice of the browser\'s language', noVoices],
   ['webkit', 'timers-planners', 'LK-960 Stop and a second Speak', noVoices],

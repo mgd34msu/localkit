@@ -546,7 +546,8 @@ export const checks = [
     // The drawing keeps its proportions, and a PNG can be made.
     await allAlike(s, {
       large: ['<rect width="50%" height="50%" fill="#c00"/><rect x="50%" width="50%" height="20%" filter="opacity(.5)"/>', 'width="20000" height="20000"'],
-      padding: ['<rect width="5000" height="5000" fill="#c00"/>', 'width="20000" height="20000" style="padding:1000px"'],
+      // Firefox draws nothing of so large a file with padding, so there is nothing to compare with.
+      ...process.env.ENGINE !== 'firefox' && { padding: ['<rect width="5000" height="5000" fill="#c00"/>', 'width="20000" height="20000" style="padding:1000px"'] },
     });
   }),
   vector('the tabs of the New dialog say which one is chosen', async s => {
