@@ -59,6 +59,19 @@ const drop = ({ page }, ...files) => page.evaluate((files) => {
 const magick = (args, input) => execFileSync('magick', args, { input, timeout: 240000, maxBuffer: 1 << 28 });
 const picture = (name, ...args) => ({ name, mimeType: 'image/' + name.split('.').pop(), buffer: magick([...args, name.split('.').pop() + ':-']) });
 
+// A white picture of 400 × 300 with a red layer in its middle
+const withLayer = async (open, size) => {
+  const it = await editor(open, plain('base.png', '400x300', 'white'));
+  await it.page.locator('[data-add-image-file]').setInputFiles(plain('layer.png', size, 'red'));
+  await it.says(/^Added layer\.png/);
+  return it;
+};
+const frameFields = async (it, panel, frame) => { for (const [i, side] of sides.entries()) await it.set(`[data-opt="${panel}"] [data-frame="${side}"]`, frame[i]); };
+// Compares every pixel of two exported pictures; `place` says where in `before` a pixel of `after` was.
+const samePicture = (after, before, about, place = (point) => point, room = 2) => {
+  for (let y = 0; y < after.height; y++) for (let x = 0; x < after.width; x++) near(after.at(x, y), before.at(...place([x, y])), room, `${about}, at ${x},${y}:`);
+};
+
 export const checks = [
   {
     tool: 'image-editor',
@@ -537,6 +550,169 @@ export const checks = [
       });
       await page.waitForFunction(() => /cannot create a PNG of 32000×32000 pixels/.test([...document.querySelectorAll('#tool-widget [role=status]')].map((node) => node.textContent).join()));
       assert.deepEqual(session.log.filter((line) => line.startsWith('pageerror')), []);
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'A crop to the frame of a layer keeps the look of a blur that was made for a selection (rest-30 003)',
+    async run({ open }) {
+      for (const [about, area] of [['the whole layer', [100, 75, 200, 150]], ['a part of the layer', [120, 90, 100, 100]]]) {
+        const it = await withLayer(open, '200x150');
+        await it.tool('sel-rect');
+        await frameFields(it, 'select', area);
+        await it.set('[data-adj="blur"]', 10);
+        const before = await it.out();
+        await it.tool('crop');
+        await frameFields(it, 'crop', [100, 75, 200, 150]);
+        await it.click('[data-apply-crop]');
+        assert.deepEqual(await it.size(), [200, 150]);
+        samePicture(await it.out(), before, `blur of ${about}, after the crop`, ([x, y]) => [x + 100, y + 75]);
+        await it.menu('undo');
+        samePicture(await it.out(), before, `blur of ${about}, after Undo`);
+        await it.menu('redo');
+        samePicture(await it.out(), before, `blur of ${about}, after Redo`, ([x, y]) => [x + 100, y + 75]);
+        it.clean();
+        await it.session.close();
+      }
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'Blur looks the same with everything selected on a layer that reaches from border to border, also after a reload',
+    async run({ open }) {
+      const it = await withLayer(open, '400x200'), blur = (value) => it.set('[data-adj="blur"]', value);
+      await blur(10);
+      const before = await it.out();
+      near(before.at(0, 150), [255, 122, 122, 255], 3, 'the soft border without a selection');
+      await blur(0);
+      await it.menu('sel-all');
+      await blur(4);
+      await blur(10);
+      samePicture(await it.out(), before, 'with everything selected');
+      const { page } = it;
+      await page.waitForFunction(() => /filterMask/.test(Object.entries(localStorage).filter(([key]) => key.includes('autosave-image')).join()), null, { timeout: 30000 });
+      await page.reload();
+      await it.says(/^Restored your autosaved image/);
+      samePicture(await it.out(), before, 'after a reload');
+      it.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'Original and Clear adjustments give a layer back the frame that it had before a blur of a selection',
+    async run({ open }) {
+      const it = await withLayer(open, '60x60'), blur = (value) => it.set('[data-adj="blur"]', value), start = [170, 120, 60, 60];
+      const plainPicture = await it.out();
+      const ways = { 'the slider at 0': () => blur(0), Original: () => it.click('[data-effect="Original"]'), 'Clear adjustments': () => it.menu('clear-adjust') };
+      for (const [about, back] of Object.entries(ways)) for (const between of about === 'the slider at 0' ? ['', 'undo'] : ['', 'undo', 'moved']) {
+        assert.deepEqual(await it.frame(), start);
+        await it.menu('sel-all');
+        await blur(10);
+        assert.deepEqual(await it.frame(), [109, 59, 182, 182], 'the room for the soft border');
+        // The way back is known after Undo and Redo too, and for a layer that was moved in the meantime.
+        if (between === 'undo') { await it.menu('undo'); await it.menu('redo'); }
+        const by = between === 'moved' ? 10 : 0;
+        if (by) { await it.menu('sel-none'); await it.set('[data-prop-x]', 119); }
+        await back();
+        assert.deepEqual([await it.frame(), Number(await it.value('[data-prop-x]'))], [[170 + by, 120, 60, 60], 170 + by], `${about} ${between}`);
+        if (by) await it.set('[data-prop-x]', 170);
+        samePicture(await it.out(), plainPicture, `${about} ${between}`, undefined, 0);
+      }
+      it.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'A crop that changes nothing keeps the source of Clone, and Reset to opened image says when it is forgotten',
+    async run({ open }) {
+      const it = await editor(open), pressed = () => it.page.getAttribute('[data-clone-pick]', 'aria-pressed');
+      const wholeCrop = async () => {
+        await it.tool('crop');
+        await frameFields(it, 'crop', [0, 0, 300, 300]);
+        await frameFields(it, 'crop', [0, 0, 400, 300]);
+        await it.click('[data-apply-crop]');
+        assert.equal(await it.status(), 'Document cropped to 400×300.');
+      };
+      await wholeCrop();
+      assert.deepEqual(await steps(it), []);
+      // Four turns and Reset lead back to the start without a step of their own at the end.
+      for (let i = 0; i < 4; i++) await it.menu('rotate-right');
+      await it.menu('reset');
+      assert.equal(await it.status(), 'Nothing has changed since the image was opened.');
+      await it.tool('clone');
+      await it.tap([100, 100]);
+      await wholeCrop();
+      await it.tool('clone');
+      assert.equal(await pressed(), 'false', 'the source after the crop');
+      await it.drag([300, 250], [340, 250]);
+      assert.deepEqual((await steps(it)).slice(4), ['Clone stamp']);
+      await it.menu('undo');
+      assert.deepEqual([await it.status(), await pressed()], ['Undo: Clone stamp', 'false']);
+      // A crop that changes the size still asks again.
+      await it.menu('rotate-right');
+      assert.deepEqual([await it.status(), await pressed()], ['Picture rotated. It is 300×400px now. Click where to copy from.', 'true']);
+      await it.tap([100, 100]);
+      await it.menu('reset');
+      assert.deepEqual([await it.status(), await pressed(), await it.size()], ['Reset to the opened image. Undo brings your work back. Click where to copy from.', 'true', [400, 300]]);
+      it.clean();
+      await it.session.close();
+      // A turned picture that looks the same makes no step either.
+      const even = await editor(open, plain('even.png', '200x200', 'red'));
+      await even.menu('add-blank');
+      await even.set('[data-brush-color]', '#0000ff');
+      await even.drag([20, 100], [180, 100]);
+      await even.menu('undo');
+      await even.tool('clone');
+      await even.tap([50, 50]);
+      await even.menu('rotate-right');
+      assert.equal(await even.page.getAttribute('[data-clone-pick]', 'aria-pressed'), 'false');
+      even.clean();
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'Dropped files are opened after all when the picture that was chosen after them cannot be opened',
+    async run({ open }) {
+      const init = () => {
+        const { arrayBuffer } = Blob.prototype, held = new Promise((resolve) => { window.letGo = resolve; }), slow = (file) => file.name === 'slow.png' ? held : null;
+        Blob.prototype.arrayBuffer = async function () { await slow(this); return arrayBuffer.call(this); };
+        const { createImageBitmap: make } = window;
+        window.createImageBitmap = async (source, ...more) => { await slow(source); return make(source, ...more); };
+      };
+      const broken = (name) => ({ name, mimeType: 'image/png', buffer: Buffer.from('no picture') });
+      const damaged = 'This PNG file could not be read\\. It may be damaged\\.', files = [plain('slow.png', '90x55', 'red'), plain('second.png', '20x20', 'blue')];
+      for (const [dropped, end, layers] of [
+        [files, `^Added second\\.png as a layer\\. chosen\\.png: ${damaged}$`, ['second', 'slow']],
+        [files.slice(0, 1), `^Loaded 90×55px\\..* chosen\\.png: ${damaged}$`, ['slow']],
+      ]) {
+        const it = await editor(open, null, { init });
+        await drop(it, ...dropped);
+        await it.says(/^Opening slow/);
+        await it.page.locator('[data-open]').setInputFiles(broken('chosen.png'));
+        await it.says(new RegExp(damaged));
+        await it.page.evaluate(() => window.letGo());
+        await it.says(new RegExp(end));
+        assert.deepEqual([await it.layers(), await it.size()], [layers, [90, 55]]);
+        it.clean();
+        await it.session.close();
+      }
+    },
+  },
+  {
+    tool: 'image-editor',
+    name: 'The tabs of the New dialog say which one is chosen, and show it',
+    async run({ open }) {
+      const it = await editor(open), { page } = it;
+      await it.menu('create');
+      const tabs = page.getByRole('dialog', { name: 'Create new image' }).getByRole('tab');
+      const lines = () => tabs.evaluateAll((list) => list.map((tab) => getComputedStyle(tab).borderBottomColor !== 'rgba(0, 0, 0, 0)' && Number(getComputedStyle(tab).fontWeight) >= 700));
+      for (const name of ['Recommended', 'Web', 'Print']) {
+        if (name !== 'Recommended') await tabs.filter({ hasText: name }).click();
+        assert.deepEqual(await page.getByRole('tab', { selected: true }).allTextContents(), [name]);
+        assert.deepEqual(await lines(), (await tabs.allTextContents()).map((text) => text === name), 'the line below the tab');
+        assert.equal(await tabs.and(page.locator('[aria-pressed]')).count(), 0, 'a tab cannot be pressed');
+      }
+      it.clean();
     },
   },
 ];

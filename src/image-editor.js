@@ -235,7 +235,7 @@ export function mountImageEditor(host) {
       layers: layers.map(({ canvas, _box, filterMask, ...meta }) => ({
         ...meta, filter: { ...meta.filter }, text: meta.text ? { ...meta.text } : null, shape: meta.shape ? { ...meta.shape } : null,
         ...(canvas && { file: file('layer', contentOf(canvas), canvasFile(canvas)) }),
-        ...(filterMask && { filterMask: { x: filterMask.x, y: filterMask.y, file: file('mask', contentOf(filterMask.canvas), canvasFile(filterMask.canvas)) } }),
+        ...(filterMask && { filterMask: { x: filterMask.x, y: filterMask.y, repeat: filterMask.repeat, file: file('mask', contentOf(filterMask.canvas), canvasFile(filterMask.canvas)) } }),
       })),
     } : null,
     title: ({ layers: list, doc: size }) => list?.length ? `${list[0].name || 'Picture'}, ${size?.w} × ${size?.h}` : '',
@@ -272,7 +272,7 @@ export function mountImageEditor(host) {
           ...meta, id: ++layerSeq, kind: kind === 'text' || kind === 'shape' ? kind : 'raster', x: Math.round(meta.x) || 0, y: Math.round(meta.y) || 0, canvas,
           name: String(meta.name ?? 'Layer'), blend: BLENDS.includes(meta.blend) ? meta.blend : 'source-over',
           // Without the area that it was made for, an adjustment would change the whole layer.
-          filter: { ...DEFAULT_FILTER(), ...(!filterMask || mask) && meta.filter }, filterMask: mask ? { x: filterMask.x, y: filterMask.y, canvas: mask } : null,
+          filter: { ...DEFAULT_FILTER(), ...(!filterMask || mask) && meta.filter }, filterMask: mask ? { x: filterMask.x, y: filterMask.y, repeat: filterMask.repeat, canvas: mask } : null,
         });
         if (meta.id === state.activeId) shownId = layerSeq;
       }
@@ -426,6 +426,9 @@ export function mountImageEditor(host) {
   };
   // Blurring a layer that fills the document must not make the borders of the document transparent.
   const fillsDocument = ({ x, y, w, h }) => x <= 0 && y <= 0 && x + w >= doc.w && y + h >= doc.h;
+  // For a selected part that is decided when it is adjusted: its layer may have grown for the blur, and a crop can end there.
+  // Autosaves from before that have no such value.
+  const repeatsEdges = l => l.filterMask?.repeat ?? fillsDocument(boxOf(l));
   const blurReach = blur => Math.ceil(blur * 3) + 1;
   // Everything that a raster layer shows: its frame, and around it the soft border that a blur draws there while it is still
   // an adjustment. What turns a layer into pixels or cuts it has to work with this, or the picture changes at the edges.
@@ -434,13 +437,14 @@ export function mountImageEditor(host) {
     return l.filter.blur && !l.filterMask && !fillsDocument(box) ? grown(box, blurReach(l.filter.blur)) : box;
   };
   // Draws the adjustments of a layer on a canvas with its pixels, but only where something was selected for them:
-  // l.filterMask is { canvas, x, y }, the mask of that selection and its place on the layer.
-  const adjustInside = (canvas, l, repeatEdges = fillsDocument(boxOf(l))) => {
+  // l.filterMask is { canvas, x, y, repeat }, the mask of that selection, its place on the layer, and whether a blur repeats
+  // the border pixels of the layer.
+  const adjustInside = (canvas, l) => {
     const { canvas: mask, x, y } = l.filterMask, whole = wholeOf(canvas), selected = boundsOf(mask).area;
     const area = selected && overlap(whole, moved(selected, x, y));
     if (!area) return;
     const wide = overlap(whole, grown(area, blurReach(l.filter.blur))), work = mkCanvas(wide.w, wide.h);
-    drawFiltered(work.getContext('2d'), canvas, filterString(l.filter), [wide.x, wide.y, wide.w, wide.h, 0, 0, wide.w, wide.h], { repeatEdges });
+    drawFiltered(work.getContext('2d'), canvas, filterString(l.filter), [wide.x, wide.y, wide.w, wide.h, 0, 0, wide.w, wide.h], { repeatEdges: repeatsEdges(l) });
     const after = bytesAt(work, moved(area, -wide.x, -wide.y));
     mixPixels(bytesAt(canvas, area).data, after.data, bytesAt(mask, moved(area, -x, -y)).data);
     drawOn(canvas, area, ctx => ctx.putImageData(after, area.x, area.y));
@@ -449,11 +453,11 @@ export function mountImageEditor(host) {
   // The picture of a raster layer, and the adjustments that are still to be drawn with it.
   const pictureOfLayer = l => {
     if (!l.filterMask) return { image: l.canvas, filter: filterString(l.filter) };
-    const now = { content: contentOf(l.canvas), adjust: filterString(l.filter), mask: l.filterMask.canvas, x: l.filterMask.x, y: l.filterMask.y, fills: fillsDocument(boxOf(l)) };
+    const now = { content: contentOf(l.canvas), adjust: filterString(l.filter), mask: l.filterMask.canvas, x: l.filterMask.x, y: l.filterMask.y, repeat: repeatsEdges(l) };
     const last = adjusted.get(l.canvas);
     if (last && Object.keys(now).every(key => last[key] === now[key])) return last;
     const image = cloneCanvas(l.canvas);
-    adjustInside(image, l, now.fills);
+    adjustInside(image, l);
     adjusted.set(l.canvas, { ...now, image, filter: '' });
     return adjusted.get(l.canvas);
   };
@@ -633,7 +637,7 @@ export function mountImageEditor(host) {
     doc: { ...doc }, grid, activeId, mask: selection && pixelsOf(selection.mask),
     layers: layers.map(({ canvas, _box, filterMask, ...meta }) => ({
       ...meta, filter: { ...meta.filter }, text: meta.text ? { ...meta.text } : null, shape: meta.shape ? { ...meta.shape } : null,
-      pixels: canvas ? pixelsOf(canvas) : null, filterMask: filterMask && { x: filterMask.x, y: filterMask.y, pixels: pixelsOf(filterMask.canvas) },
+      pixels: canvas ? pixelsOf(canvas) : null, filterMask: filterMask && { x: filterMask.x, y: filterMask.y, repeat: filterMask.repeat, pixels: pixelsOf(filterMask.canvas) },
     })),
   };
   // Shows a stored state. Layers and the selection keep their canvases as far as they show it already.
@@ -645,7 +649,7 @@ export function mountImageEditor(host) {
     grid = state.grid;
     showProject({ ...state.doc }, state.layers.map(({ pixels, filterMask, ...meta }) => ({
       ...meta, filter: { ...meta.filter }, text: meta.text ? { ...meta.text } : null, shape: meta.shape ? { ...meta.shape } : null,
-      canvas: pixels && canvasOf(pixels, canvases.get(meta.id)), filterMask: filterMask && { x: filterMask.x, y: filterMask.y, canvas: canvasOf(filterMask.pixels) },
+      canvas: pixels && canvasOf(pixels, canvases.get(meta.id)), filterMask: filterMask && { x: filterMask.x, y: filterMask.y, repeat: filterMask.repeat, canvas: canvasOf(filterMask.pixels) },
     })), state.activeId);
   };
   const showProject = (size, list, id) => {
@@ -1193,22 +1197,28 @@ export function mountImageEditor(host) {
   const adjust = (l, change, label, key) => {
     if (!isSelected(l)) { syncAdjustSliders(); return false; }
     if (!adjustsSelection(l) && !settle(l)) return false;
+    const repeat = repeatsEdges(l), hasRoom = l.filterMask && l.filter.blur;
     change(l);
-    const box = boxOf(l), { canvas } = l, { blur } = l.filter, from = grownFrom.get(canvas);
-    const small = from?.content === contentOf(canvas) && from.now.x === l.x && from.now.y === l.y ? from : null;
     // A selected part is adjusted within the frame of the layer, so a blur needs room there for its soft border.
-    if (selection && blur && !small && !fillsDocument(box)) {
+    if (selection && l.filter.blur && !hasRoom && !repeat) {
+      const box = boxOf(l), { canvas } = l;
       enlarge(l, around(box, overlap(grown(box, blurReach(MOST_BLUR)), boundsOf(selection.mask).area)));
-      if (l.canvas !== canvas) grownFrom.set(l.canvas, { canvas, x: box.x, y: box.y, content: contentOf(l.canvas), now: boxOf(l) });
-    } else if (!blur && small) Object.assign(l, { canvas: small.canvas, x: small.x, y: small.y });
-    l.filterMask = selection && !filterIsDefault(l.filter) ? { canvas: selection.mask, x: -l.x, y: -l.y } : null;
+      if (l.canvas !== canvas) grownFrom.set(contentOf(l.canvas), { pixels: pixelsOf(canvas), x: box.x - l.x, y: box.y - l.y });
+    } else if (!l.filter.blur) giveBackRoom(l);
+    l.filterMask = selection && !filterIsDefault(l.filter) ? { canvas: selection.mask, x: -l.x, y: -l.y, repeat } : null;
     render();
     history.commit(label, { merge: key });
     if (history.state === captured) adjustSteps.set(captured, l.id);
     syncPanels();
     return true;
   };
-  const grownFrom = new WeakMap(); // a canvas that adjust() has made larger -> what the layer had before, for when the blur goes back to 0
+  // The content of a canvas that adjust() has made larger -> the pixels that the layer had before, and their place on it
+  const grownFrom = new WeakMap();
+  // Gives a layer its former frame when nothing is left of the blur that made it larger.
+  const giveBackRoom = l => {
+    const from = grownFrom.get(contentOf(l.canvas));
+    if (from) Object.assign(l, { canvas: canvasOf(from.pixels), x: l.x + from.x, y: l.y + from.y });
+  };
   const adjustSteps = new WeakMap(); // the state of a step that adjusted a layer -> the id of the layer
   const adjustForm = $('[data-adjust-fieldset]');
   const syncAdjustSliders = () => {
@@ -1242,6 +1252,7 @@ export function mountImageEditor(host) {
     }
     l.filter = DEFAULT_FILTER();
     l.filterMask = null;
+    giveBackRoom(l);
     render();
     finish(label);
     return part ? 'The selected part is shown without adjustments.' : `“${l.name}” is shown without adjustments.`;
@@ -2130,7 +2141,7 @@ export function mountImageEditor(host) {
   dialog.innerHTML = `<div class="create-panel" role="dialog" aria-label="Create new image">
     <div class="create-head"><strong>Create new</strong><button type="button" class="icon-button" data-create-close aria-label="Close">✕</button></div>
     <div class="create-body"><div>
-      <div class="create-tabs" role="tablist">${Object.keys(PRESETS).map((t, i) => `<button type="button" role="tab" data-create-tab="${t}" aria-pressed="${i === 0}">${t}</button>`).join('')}</div>
+      <div class="create-tabs" role="tablist">${Object.keys(PRESETS).map((t, i) => `<button type="button" role="tab" data-create-tab="${t}" aria-selected="${i === 0}">${t}</button>`).join('')}</div>
       <div class="create-presets" data-create-presets></div>
     </div>
     <div>
@@ -2195,7 +2206,7 @@ export function mountImageEditor(host) {
   const closeCreateDialog = createDialog.close;
   dialog.querySelectorAll('[data-create-tab]').forEach(btn => btn.addEventListener('click', () => {
     createTab = btn.dataset.createTab;
-    dialog.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    dialog.querySelectorAll('[data-create-tab]').forEach(b => b.setAttribute('aria-selected', String(b === btn)));
     renderPresets();
   }));
   dialog.querySelector('[data-create-w]').addEventListener('input', () => { renderPresets(); updateCreateSummary(); });
@@ -2258,25 +2269,30 @@ export function mountImageEditor(host) {
   $('[data-cancel-crop]').addEventListener('click', () => { cancelCrop(); say('Crop cancelled.'); });
   $('[data-apply-crop]').addEventListener('click', () => {
     if (!cropRect) return;
-    const { x, y, w, h } = cropRect;
+    const { x, y, w, h } = cropRect, places = Boolean(x || y || w !== doc.w || h !== doc.h);
     for (const l of layers) {
       if (l.kind === 'raster') cutLayer(l, cropRect);
       placeLayer(l, l, -x, -y);
     }
-    showNewSize({ w, h }, null, 'Crop document');
+    showNewSize({ w, h }, null, 'Crop document', places);
     say(`Document cropped to ${doc.w}×${doc.h}.${sourceNote()}`);
   });
-  const showNewSize = (size, mask, label) => {
+  // Ends a crop, a turn or a new size. `places` is false when everything has stayed where it was.
+  const showNewSize = (size, mask, label, places = true) => {
+    const before = [grid, cloneSource, choosing];
     doc = size;
     newShape = marquee = null;
     selection = mask && boundsOf(mask).outline ? { mask } : null;
     cropRect = null;
-    grid++;
-    setSource(null);
+    if (places) { grid++; setSource(null); }
     syncCrop();
     syncDocInputs();
     render();
-    finish(label);
+    if (finish(label) || !places) return;
+    // Without a step, as for a turned picture that looks the same, the stored state still has the old number.
+    [grid, cloneSource, choosing] = before;
+    syncSource();
+    showStage();
   };
   $('[data-doc-resize]').addEventListener('click', () => {
     if (!layers.length) { say('Open an image first.'); return; }
@@ -2400,23 +2416,23 @@ export function mountImageEditor(host) {
   // What the user can have worked on. Each change is a new step of the history, with a state of its own.
   const work = () => [history.state, cropRect];
   let opens = 0, opening = null, openedNotes = []; // openedNotes: what has to be known about the picture that was opened last
-  // Opens a file in place of the document. Returns { problem }, a sentence when that failed, and { other: true } when the
-  // user has opened or begun something else in the meantime. `other` without a problem: the file was not wanted any more.
+  // Opens a file in place of the document. Returns { file } and { problem }, a sentence when that failed, and { other: true }
+  // when the user has opened or begun something else in the meantime. `other` without a problem: the file was not wanted any more.
   const loadFile = file => opening = (async () => {
     const own = ++opens;
     autosave.interrupt();
     const before = work(), changed = () => work().some((value, i) => value !== before[i]);
     const opened = await openFile(file);
-    if (!opened && own !== opens) return { other: true };
+    if (!opened && own !== opens) return { file, other: true };
     if (opened && changed()) {
       opened.close?.();
       autosave.keepWork();
-      return { other: true, late: true, problem: `${file.name} was not opened, because you changed the picture in the meantime. Open it again to replace the picture.` };
+      return { file, other: true, late: true, problem: `${file.name} was not opened, because you changed the picture in the meantime. Open it again to replace the picture.` };
     }
     const problem = opened ? opened.psd ? showPsd(opened.psd) : showBitmap(opened, file) : status.textContent, other = !opened && changed();
-    if (!problem) return {};
+    if (!problem) return { file };
     await autosave.resume();
-    return own === opens ? { problem, other } : { problem, other: true };
+    return own === opens ? { file, problem, other } : { file, problem, other: true };
   })();
   onFiles($('[data-open]'), async ([file]) => {
     const own = opens + 1, { problem } = await loadFile(file);
@@ -2473,10 +2489,15 @@ export function mountImageEditor(host) {
       if (failed) problems.push(about(file, problem, several));
       if (other) {
         // The other picture may still be on its way. Its message comes first.
-        for (let last = null; last !== opening;) { last = opening; await last; }
+        let found = null;
+        for (let last = null; last !== opening;) { last = opening; found = await last; }
+        if (!host.isConnected) return;
         const left = failed ? rest : [file, ...rest];
-        if (host.isConnected) say([failed ? '' : status.textContent, ...problems, left.length && leftOut(left, 'opened')].filter(Boolean).join(' '));
-        return;
+        if (layers.length) { say([failed ? '' : status.textContent, ...problems, left.length && leftOut(left, 'opened')].filter(Boolean).join(' ')); return; }
+        // It could not be opened, so its place is still free for these files.
+        if (found.file !== file) problems.push(about(found.file, status.textContent, true));
+        rest.splice(0, rest.length, ...left);
+        continue;
       }
       if (!problem) { loaded = status.textContent; if (rest.length) problems.push(...openedNotes.map(note => about(file, note, several))); }
     }
@@ -2560,7 +2581,9 @@ export function mountImageEditor(host) {
   const doReset = () => {
     if (!original) { say('Open an image first.'); return; }
     showState(original);
-    say(finish('Reset to opened image') ? 'Reset to the opened image. Undo brings your work back.' : 'Nothing has changed since the image was opened.');
+    const changed = finish('Reset to opened image');
+    if (!changed) grid = history.state.grid; // as after four quarter turns
+    say((changed ? 'Reset to the opened image. Undo brings your work back.' : 'Nothing has changed since the image was opened.') + sourceNote());
   };
   const observer = new ResizeObserver(() => applyZoom());
   observer.observe($('[data-stage-wrap]'));
