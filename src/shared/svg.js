@@ -366,16 +366,21 @@ function mergeGroups(root) {
   }
 }
 // Shapes that reuse shapes that reuse shapes can grow without limit and freeze the browser. For every level of a drawing
-// the browser calls itself: Chromium 156 on Debian crashes with 3000 of them and Chromium 158 on Arch draws 4900.
-const LEVELS = 2000;
+// the browser calls itself: Chromium 156 on Debian crashes with 3000 of them and Chromium 158 on Arch draws 4900. Safari
+// leaves out what lies deeper than 512, without an error. Only its engine knows GestureEvent. Vector Studio puts up to
+// three groups around the parts of a file.
+const isSafari = 'GestureEvent' in globalThis, LEVELS = isSafari ? 500 : 2000;
+// Returns the load of a drawing, whose groups are merged when they are too deep.
+function lighter(root) {
+  const load = drawingLoad(root);
+  if (load.levels <= LEVELS || root.querySelector('style')) return load;
+  mergeGroups(root);
+  return drawingLoad(root);
+}
 function checkLoad(root) {
-  let { size, levels } = drawingLoad(root);
-  if (levels > LEVELS && !root.querySelector('style')) {
-    mergeGroups(root);
-    ({ levels } = drawingLoad(root));
-  }
+  const { size, levels } = lighter(root);
   if (size > 1000000) throw new Error('This SVG reuses its shapes more than a million times, which is too much for a browser to draw.');
-  if (levels > LEVELS) throw new Error(`This SVG has ${levels} levels of elements inside each other. Browsers can crash when they draw more than ${LEVELS}, so it was not opened.`);
+  if (levels > LEVELS) throw new Error(`This SVG has ${levels} levels of elements inside each other. ${isSafari ? 'Safari leaves out what lies deeper than 512, so it was not opened. Chrome and Firefox draw up to 2000.' : `Browsers can crash when they draw more than ${LEVELS}, so it was not opened.`}`);
 }
 const moreAttributes = listed(`from to requiredextensions limitingconeangle pointsatx pointsaty pointsatz fr marker font cursor side calcmode unicode-bidi
   white-space text-overflow glyph-orientation-vertical glyph-orientation-horizontal enable-background mix-blend-mode isolation inline-size
@@ -391,6 +396,8 @@ export async function readSVG(source, { still = false } = {}) {
   const target = document.implementation.createDocument(SVG, 'svg');
   const context = { removed, still, depth: 0 };
   const copy = copyTree(parsed, target, context);
+  // Safari copies no more than 1024 levels, so the purifier would get only a part.
+  if (isSafari) lighter(copy);
   const cleaner = context.counted ? purifier(window) : purifier;
   if (context.counted) cleaner.addHook('uponSanitizeElement', (node, { tagName, allowedTags }) => {
     if (node.nodeType === 1 && node.namespaceURI === SVG && !allowedTags[tagName]) node.before(node.ownerDocument.createElementNS(SVG, 'metadata'));

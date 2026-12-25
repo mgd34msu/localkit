@@ -6,7 +6,7 @@ import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, fileOffer, fil
 import { idsOf, limitedCSS, removedNote, reusedInClass, svgText, withoutForbidden, withOtherIds } from './shared/svg.js';
 import { loadProblem } from './shared/loading.js';
 import { readDrawing, readKept } from './shared/svg-drawing.js';
-import { ellipsePoints, handlesOf, IDENTITY, mappedBox, mappedPoints, movedPoint, pathBox, pathText, pointOn, polygonPoints, rectPoints, resizedPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
+import { ellipsePoints, freePlace, handlesOf, IDENTITY, mappedBox, mappedPoints, movedPoint, pathBox, pathText, pointOn, polygonPoints, rectPoints, resizedPoints, rounded, segmentsOf, splitSegment, tracePath, withoutPoint } from './shared/svg-path.js';
 // Vector Studio: an SVG editor with a real element model, in the house
 // editor chrome. Draw rectangles, ellipses, lines, polygons, pen paths
 // (with curve handles), and text; import existing SVGs element by element
@@ -677,6 +677,19 @@ export function mountVectorStudio(host) {
     render();
   };
   let listFrom = 0;
+  const kindOf = el => el.type === 'raw' ? el.rawTag : el.type;
+  // The label of every control in the list says which element it is for. Those with the same name are counted from the top
+  // of the list.
+  const labelRows = () => {
+    const nameOf = el => el.name?.trim() || kindOf(el), totals = new Map(), passed = new Map(), labels = new Map();
+    for (const name of elements.map(nameOf)) totals.set(name, (totals.get(name) ?? 0) + 1);
+    for (const el of elements.toReversed()) {
+      const name = nameOf(el), at = (passed.get(name) ?? 0) + 1;
+      passed.set(name, at);
+      labels.set(String(el.id), totals.get(name) > 1 ? `${name} (${at} of ${totals.get(name)})` : name);
+    }
+    for (const node of host.querySelectorAll('[data-label]')) node.setAttribute('aria-label', node.dataset.label.replace('*', () => labels.get(node.closest('[data-el-row]').dataset.elRow)));
+  };
   // Builds a panel anew. The keyboard stays on the control that it was on, or goes to the one that has taken its place.
   const rebuild = (box, name, build) => {
     const now = box.contains(document.activeElement) ? document.activeElement : null, all = () => [...box.querySelectorAll('button,input')];
@@ -696,13 +709,14 @@ export function mountVectorStudio(host) {
     if (listFrom >= all.length) listFrom = Math.max(0, Math.floor((all.length - 1) / ROWS) * ROWS);
     const pages = all.length <= ROWS ? '' : `<div class="widget-controls"><button type="button" class="button secondary-button" data-list-step="-1" ${listFrom ? '' : 'disabled'}>Previous</button><span class="muted">${listFrom + 1} to ${Math.min(all.length, listFrom + ROWS)} of ${all.length}</span><button type="button" class="button secondary-button" data-list-step="1" ${listFrom + ROWS < all.length ? '' : 'disabled'}>Next</button></div>`;
     box.innerHTML = pages + all.slice(listFrom, listFrom + ROWS).map(el => `<div class="layer-row ${el.id === selectedId ? 'is-active' : ''}" data-el-row="${el.id}">
-      <button type="button" class="el-kind" data-el-select="${el.id}" aria-pressed="${el.id === selectedId}" title="Select" style="border:0;padding:0;background:none;font-family:inherit;text-align:left;overflow:hidden;text-overflow:ellipsis;cursor:pointer">${esc(el.type === 'raw' ? el.rawTag : el.type)}</button>
-      <input type="text" data-el-name="${el.id}" value="${esc(el.name)}" aria-label="Element name">
-      <button type="button" class="icon-button" data-el-forward="${el.id}" title="Bring forward" aria-label="Bring forward">↑</button>
-      <button type="button" class="icon-button" data-el-back="${el.id}" title="Send backward" aria-label="Send backward">↓</button>
-      <button type="button" class="icon-button" data-el-dup="${el.id}" title="Duplicate" aria-label="Duplicate element">⧉</button>
-      <button type="button" class="icon-button" data-el-del="${el.id}" title="Delete" aria-label="Delete element">✕</button>
+      <button type="button" class="el-kind" data-el-select="${el.id}" data-label="${esc(kindOf(el))}, *" aria-pressed="${el.id === selectedId}" title="Select" style="border:0;padding:0;background:none;font-family:inherit;text-align:left;overflow:hidden;text-overflow:ellipsis;cursor:pointer">${esc(kindOf(el))}</button>
+      <input type="text" data-el-name="${el.id}" value="${esc(el.name)}" data-label="Name of *">
+      <button type="button" class="icon-button" data-el-forward="${el.id}" title="Bring forward" data-label="Bring * forward">↑</button>
+      <button type="button" class="icon-button" data-el-back="${el.id}" title="Send backward" data-label="Send * backward">↓</button>
+      <button type="button" class="icon-button" data-el-dup="${el.id}" title="Duplicate" data-label="Duplicate *">⧉</button>
+      <button type="button" class="icon-button" data-el-del="${el.id}" title="Delete" data-label="Delete *">✕</button>
     </div>`).join('') || '<p class="muted">No elements yet.</p>';
+    labelRows();
     box.querySelectorAll('[data-list-step]').forEach(b => b.addEventListener('click', () => {
       listFrom += Number(b.dataset.listStep) * ROWS;
       select(all[listFrom].id);
@@ -712,6 +726,7 @@ export function mountVectorStudio(host) {
     box.querySelectorAll('[data-el-row]').forEach(row => row.addEventListener('click', event => {
       if (event.target.closest('button:not([data-el-select]),input')) return;
       select(Number(row.dataset.elRow));
+      anchor = null; // Whoever chooses the whole element means all of it.
       showAll();
     }));
     box.querySelectorAll('[data-el-forward]').forEach(b => b.addEventListener('click', () => reorder(Number(b.dataset.elForward), 1)));
@@ -723,6 +738,7 @@ export function mountVectorStudio(host) {
       if (!el) return;
       change(el, { name: input.value });
       history.commit('Rename element');
+      labelRows();
       syncSelectionReadout();
       if (el.id === selectedId) $('[data-props] .dock-sub').textContent = input.value;
     }));
@@ -747,10 +763,17 @@ export function mountVectorStudio(host) {
     const by = value - bboxOf(el)[key];
     return moved(el, key === 'x' ? by : 0, key === 'y' ? by : 0);
   };
+  // A line that is upright has no width to change.
+  const isFixed = (el, key, value) => Boolean(el.points) && (key === 'w' || key === 'h') && !num(value);
   // Writes the numbers of the selected element anew, but not into the field that somebody types in.
   const syncPlace = () => {
     const el = selected();
-    if (el) for (const [, key, value] of placeOf(el)) { const field = $(`[data-pr-${key}]`); if (field && field !== document.activeElement) field.value = shown(value); }
+    if (el) for (const [, key, value] of placeOf(el)) {
+      const field = $(`[data-pr-${key}]`);
+      if (!field || field === document.activeElement) continue;
+      field.value = shown(value);
+      field.disabled = isFixed(el, key, value);
+    }
   };
   const renderProps = () => rebuild($('[data-props]'), 'data-', buildProps);
   const buildProps = () => {
@@ -768,8 +791,7 @@ export function mountVectorStudio(host) {
       extra = el.old ? reading ? '<p class="muted" data-still-reading>This shape is still being read.</p>' : '<p class="muted">This shape cannot be read. The exported SVG still has it.</p>' : el.hidden ? `<p class="muted">Hidden in the opened file (${esc(el.rawTag)}). It stays hidden in the exported SVG until you delete it.</p>` : `<p class="muted">Kept as it was in the opened file (${esc(el.rawTag)}). Move it with Select, change its opacity, or delete it.</p>`;
     } else if (el === shapingEl()) extra = `<p class="muted">Bounding box ${shown(bb.x)},${shown(bb.y)} ${shown(bb.w)}×${shown(bb.h)}.</p>`;
     else if (el.points) extra = `<p class="muted">${el.type === 'path' ? 'Use the Nodes tool to change its anchors.' : 'Convert it to a path to change its corners with the Nodes tool.'}</p>`;
-    // A line that is upright has no width to change.
-    const place = el.hidden || el === shapingEl() ? [] : placeOf(el).map(([label, key, value]) => `<label>${label} <input type="number" step="any" data-pr-${key} value="${shown(value)}" ${el.points && /[wh]/.test(key) && !value ? 'disabled' : ''}></label>`);
+    const place = el.hidden || el === shapingEl() ? [] : placeOf(el).map(([label, key, value]) => `<label>${label} <input type="number" step="any" data-pr-${key} value="${shown(value)}" ${isFixed(el, key, value) ? 'disabled' : ''}></label>`);
     for (let i = 0; i < place.length; i += 2) extra += `<div class="dock-pair">${place[i]}${place[i + 1]}</div>`;
     box.innerHTML = `<div class="dock-head"><span class="dock-title">Properties</span><span class="dock-sub">${esc(el.name)}</span><button type="button" class="dock-toggle" data-dock-toggle aria-expanded="true" aria-label="Collapse Properties panel">${icon('down', 15)}</button></div>
       <div class="dock-body">
@@ -980,7 +1002,7 @@ export function mountVectorStudio(host) {
     return { x: (left - rect.left) * unit, y: (top - rect.top) * unit, w: (Math.min(rect.right, wrap.right) - left) * unit, h: (Math.min(rect.bottom, wrap.bottom) - top) * unit };
   };
   // Puts what the chosen tool draws in the middle of the visible part, a quarter as wide and high. The next one goes a
-  // little further, so that it does not cover the last.
+  // little further, so that it does not cover the last, and stays in that part.
   const addInMiddle = () => {
     if (!DRAWS[tool]) { say('Choose a drawing tool first.'); return; }
     endDrag();
@@ -994,15 +1016,14 @@ export function mountVectorStudio(host) {
     else if (tool === 'polygon') made = { name: 'Polygon', type: 'polygon', points: polygonPoints(0, 0, Math.min(w, h) / 2, 5), fill, ...style };
     else if (tool === 'pen') made = { name: 'Path', type: 'path', closed: false, points: [{ x: 0, y: h / 2 }, { x: w / 2, y: h / 2, c1: { x: w / 6, y: 0 }, c2: { x: w / 3, y: 0 } }, { x: w, y: h / 2, c1: { x: w * 2 / 3, y: h }, c2: { x: w * 5 / 6, y: h } }], fill, ...style };
     else made = { name: DRAWS[tool], type: tool, x: 0, y: 0, w, h, fill, ...style };
-    const box = bboxOf(made), next = Math.min(12, seen.w / 20, seen.h / 20), isNew = place => !elements.some(el => !el.hidden && Math.hypot(bboxOf(el).x - place.x, bboxOf(el).y - place.y) < next / 2);
-    const place = { x: shown(seen.x + (seen.w - box.w) / 2), y: shown(seen.y + (seen.h - box.h) / 2) };
-    for (let i = 0; i < 20 && !isNew(place); i++) { place.x += next; place.y += next; }
+    const box = bboxOf(made), step = Math.min(12, seen.w / 20, seen.h / 20), middle = freePlace(seen, box, step, [], shown);
+    const place = freePlace(seen, box, step, elements.filter(el => !el.hidden).map(bboxOf), shown) ?? middle;
     const el = addElement(moved(made, place.x - box.x, place.y - box.y));
     history.commit(tool === 'text' ? 'Add text' : `Draw ${DRAWS[tool].toLowerCase()}`);
     showAll();
     if (TOOLS[el.type] || tool === 'text') setTool('select');
     stage.focus();
-    say(`Added ${el.name} in the middle, ${whereIs(el)}. The arrow keys move it, with Shift ten times as far.`);
+    say(`Added ${el.name} ${place.x === middle.x && place.y === middle.y ? 'in the middle, ' : ''}${whereIs(el)}. The arrow keys move it, with Shift ten times as far.`);
   };
   const whereIs = el => { const { x, y } = bboxOf(el); return `at ${shown(x)},${shown(y)}`; };
   // An arrow key moves by one unit, or by a tenth of one on artboards such as those of icons.
@@ -1119,6 +1140,7 @@ export function mountVectorStudio(host) {
     field.addEventListener('change', () => history.seal());
   }
   const onStage = () => document.activeElement === stage;
+  const isIn = name => Boolean(document.activeElement?.closest(name));
   const shortcuts = bindShortcuts(host, [
     { keys: 'V', label: 'Select', run: () => setTool('select') },
     { keys: 'H', label: 'Hand', run: () => setTool('hand') },
@@ -1130,10 +1152,11 @@ export function mountVectorStudio(host) {
     { keys: 'T', label: 'Text', run: () => setTool('text') },
     { keys: 'Escape', when: () => drag, run: () => { restoreSnap(history.state); showAll(); } },
     { keys: ['Enter', 'Escape'], label: 'Finish the shape', when: () => shaping, run: finish },
-    { keys: 'Enter', label: 'Add a shape in the middle, or go to the next anchor', hold: false, when: () => DRAWS[tool] || (tool === 'nodes' && selected()?.type === 'path'), run: event => { if (tool === 'nodes') { stage.focus(); stepAnchor(event.shiftKey ? -1 : 1); } else addInMiddle(); } },
+    { keys: 'Enter', label: 'Add a shape in the middle, or go to the next anchor', hold: false, when: () => !isIn('input') && (DRAWS[tool] || (tool === 'nodes' && selected()?.type === 'path')), run: event => { if (tool === 'nodes') { stage.focus(); stepAnchor(event.shiftKey ? -1 : 1); } else addInMiddle(); } },
     // With the Hand tool, and without a selection, they scroll as everywhere else.
     { keys: Object.keys(ARROWS), label: 'Move the selection, with Shift ten times as far', when: () => onStage() && tool !== 'hand' && !shaping && selected(), run: nudge },
-    { keys: ['Delete', 'Backspace'], when: () => anchorOf(selected()) >= 0, run: deleteAnchor },
+    // In the list of elements, they are for the whole element.
+    { keys: ['Delete', 'Backspace'], when: () => anchorOf(selected()) >= 0 && !isIn('[data-element-list]'), run: deleteAnchor },
     { keys: ['Delete', 'Backspace'], label: 'Remove the selection', when: () => selectedId, run: () => deleteElement(selectedId) },
     ...undoKeys(undo, redo),
   ]);

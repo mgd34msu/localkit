@@ -1,5 +1,5 @@
 // Vector Studio without a pointer and by touch: shapes and text are added and moved with the keyboard, every element has
-// fields for its place, and anchors can be added and deleted with buttons.
+// fields for its place, and anchors can be added and deleted with buttons. Labels name the element, and the focus can be seen.
 import assert from 'node:assert/strict';
 import { near } from '../compare.mjs';
 
@@ -233,4 +233,150 @@ export const checks = [
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${tool}: nothing is wider than the page`);
     }
   }, phone),
+  vector('shapes in a row stay on the artboard and in its visible part, each in a place of its own', async s => {
+    const { page } = s;
+    for (const [box, zoom] of [['24 24'], ['1600 200'], ['800 600', 400]]) {
+      await s.file('', box);
+      await s.keys('r');
+      if (zoom) await page.evaluate(zoom => {
+        const slider = document.querySelector('[data-zoom-slider]');
+        slider.value = zoom;
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('[data-stage-wrap]').scrollTo(1100, 900);
+      }, zoom);
+      await page.locator('[data-stage]').focus();
+      const seen = await page.evaluate(wide => {
+        const [stage, wrap] = ['[data-stage]', '[data-stage-wrap]'].map(name => document.querySelector(name).getBoundingClientRect()), unit = wide / stage.width;
+        return [Math.max(0, wrap.left - stage.left), Math.max(0, wrap.top - stage.top), Math.min(stage.width, wrap.right - stage.left), Math.min(stage.height, wrap.bottom - stage.top)].map(value => value * unit);
+      }, Number(box.split(' ')[0]));
+      const said = [];
+      for (let i = 0; i < 30; i++) { await s.keys('Enter'); said.push(await s.said()); }
+      const made = (await s.svg()).map(({ x, y, width, height }) => [x, y, width, height].map(Number)), pad = zoom ? 1 : .01;
+      assert.equal(made.length, 30);
+      for (const [i, [x, y, w, h]] of made.entries()) assert.ok(x >= seen[0] - pad && y >= seen[1] - pad && x + w <= seen[2] + pad && y + h <= seen[3] + pad, `${box}: number ${i + 1} at ${x},${y} with ${w}×${h}, visible ${seen}`);
+      assert.equal(new Set(made.map(([x, y]) => `${x},${y}`)).size, 30, box);
+      assert.match(said[0], /^Added Rectangle in the middle, at [\d.]+,[\d.]+\. The arrow keys/);
+      for (const text of said.slice(1)) assert.match(text, /^Added Rectangle at [\d.]+,[\d.]+\. The arrow keys/);
+    }
+  }),
+  vector('the controls of each row in Elements name their element, also after renaming it (rest-51 006)', async s => {
+    const { page } = s, labels = () => page.locator('[data-el-row]').evaluateAll(rows => rows.map(row => [...row.querySelectorAll('button,input')].map(node => node.getAttribute('aria-label'))));
+    const forName = (kind, name) => [`${kind}, ${name}`, `Name of ${name}`, `Bring ${name} forward`, `Send ${name} backward`, `Duplicate ${name}`, `Delete ${name}`];
+    await s.file('<rect id="Door" width="50" height="50"/><circle id="Knob" cx="200" cy="200" r="20"/>');
+    const names = await page.locator('[data-el-name]').evaluateAll(all => all.map(node => node.value));
+    assert.deepEqual(await labels(), [forName('ellipse', names[0]), forName('rect', names[1])]);
+    // Characters with a meaning in markup or in patterns stay as typed. Tab confirms the name.
+    for (const name of ['Say "$& * <b>" & ü', 'Handle']) {
+      await page.locator('[data-el-name]').first().fill(name);
+      await s.keys('Tab');
+      assert.deepEqual((await labels())[0], forName('ellipse', name));
+    }
+    await s.undo();
+    assert.deepEqual((await labels())[0], forName('ellipse', 'Say "$& * <b>" & ü'));
+    // Without a name, the kind stands for it. Those with the same name are counted.
+    await page.locator('[data-el-name]').first().fill('');
+    await s.keys('Tab');
+    assert.deepEqual((await labels())[0], forName('ellipse', 'ellipse'));
+    await page.locator('[data-el-name]').first().fill(names[1]);
+    await s.keys('Tab');
+    assert.deepEqual(await labels(), [forName('ellipse', `${names[1]} (1 of 2)`), forName('rect', `${names[1]} (2 of 2)`)]);
+    await page.getByRole('button', { name: `Delete ${names[1]} (1 of 2)`, exact: true }).click();
+    assert.deepEqual(await labels(), [forName('rect', names[1])]);
+  }),
+  vector('Width can be changed as soon as an upright path has one', async s => {
+    for (const change of ['key', 'field']) {
+      await s.file('<path d="M50 50L50 150L50 300" stroke="#000" fill="none"/>');
+      const state = async () => [await s.field('w').inputValue(), await s.field('w').isDisabled(), await s.field('h').isDisabled()];
+      assert.deepEqual(await state(), ['0', true, false]);
+      await s.pick('nodes');
+      await s.keys('Enter');
+      if (change === 'key') await s.keys('Shift+ArrowRight', 'Shift+ArrowRight');
+      else await s.type('[data-anchor-x]', 70);
+      assert.deepEqual(await state(), ['20', false, false], change);
+      await s.type('[data-pr-w]', 100);
+      assert.deepEqual(pointsOf((await s.svg())[0]), [[150, 50], [50, 150], [50, 300]]);
+      await s.type('[data-anchor-x]', 50);
+      assert.deepEqual(await state(), ['0', true, false], change);
+    }
+  }),
+  vector('Delete in the list of elements removes the element, although one of its anchors was chosen', async s => {
+    const { page } = s, row = page.locator('[data-el-select]').nth(1);
+    for (const again of [true, false]) {
+      await s.file('<path d="M50 50L50 150L200 300" stroke="#000" fill="none"/><path d="M300 50L400 150L500 300" stroke="#000" fill="none"/>');
+      await row.press('Enter');
+      await s.pick('nodes');
+      await s.keys('Enter');
+      assert.equal(await s.said(), 'Anchor 1 of 3 at 50,50.');
+      if (again) {
+        await row.press('Enter');
+        assert.equal(await page.locator('[data-anchor-readout]').textContent(), '3 anchors, none chosen.');
+      } else await page.locator('[data-el-back]').nth(1).focus();
+      await s.keys('Delete');
+      assert.equal(await s.rows(), 1);
+      assert.deepEqual(pointsOf((await s.svg())[0]), [[300, 50], [400, 150], [500, 300]]);
+    }
+  }),
+  vector('Enter on a slider adds no shape and leaves the focus where it is', async s => {
+    await s.pick('rect');
+    await s.keys('Enter');
+    const focused = name => s.page.evaluate(name => document.activeElement.hasAttribute(name), name);
+    for (const name of ['data-pr-opacity', 'data-zoom-slider']) {
+      await s.page.locator(`[${name}]`).focus();
+      await s.keys('ArrowLeft', 'Enter');
+      assert.deepEqual([await s.rows(), await focused(name)], [1, true], name);
+    }
+    assert.equal(await s.page.locator('[data-pr-opacity-value]').textContent(), '99%');
+    // With an anchor to go to, it is the same.
+    await s.file('<path d="M50 50L50 150L200 300" stroke="#000" fill="none"/>');
+    await s.keys('n');
+    await s.page.locator('[data-pr-opacity]').focus();
+    await s.keys('Enter');
+    assert.ok(await focused('data-pr-opacity'));
+    // Where no control has the focus, Enter still adds one.
+    await s.keys('e');
+    await s.page.evaluate(() => document.activeElement.blur());
+    await s.keys('Enter');
+    assert.equal(await s.rows(), 2);
+  }),
+  ...[{}, phone].map(options => vector(`the frame around the artboard with the keyboard can be seen at every zoom${options === phone ? ', also on a phone' : ''}`, async s => {
+    const { page } = s;
+    for (const zoom of ['zoom-fit', 'zoom-200']) {
+      await page.evaluate(zoom => { document.querySelector(`[data-menu-action=${zoom}]`).click(); document.querySelector('[data-stage-wrap]').scrollTo(300, 300); }, zoom);
+      await s.pick('hand');
+      await page.evaluate(() => document.querySelector('[data-stage-wrap]').scrollIntoView({ block: 'center' }));
+      const frame = await page.locator('[data-stage-wrap]').boundingBox(), size = page.viewportSize();
+      const sides = { left: [frame.x - 5, frame.y + 20, 10, 50], right: [frame.x + frame.width - 5, frame.y + 20, 10, 50], above: [frame.x + 20, frame.y - 5, 50, 10], below: [frame.x + 20, frame.y + frame.height - 5, 50, 10] };
+      const shots = async () => Object.fromEntries(await Array.fromAsync(Object.entries(sides).filter(([, [x, y, w, h]]) => x >= 0 && y >= 0 && x + w <= size.width && y + h <= size.height), async ([side, [x, y, width, height]]) => [side, (await page.screenshot({ clip: { x, y, width, height } })).toString('base64')]));
+      const on = await shots();
+      await page.evaluate(() => document.activeElement.blur());
+      const off = await shots();
+      assert.ok(on.left && on.right && (on.above || on.below), 'the box is on the screen');
+      assert.deepEqual(Object.keys(on).filter(side => on[side] === off[side]), [], zoom);
+    }
+  }, options)),
+  {
+    tool: 'svg-to-png',
+    name: 'groups inside each other are merged before Safari leaves them out, and what stays too deep is refused',
+    async run({ open }) {
+      const nested = (group, count) => ({ name: 'deep.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60" width="60" height="60">${`<${group}>`.repeat(count)}<rect width="60" height="60" fill="#f00"/>${'</g>'.repeat(count)}</svg>`) });
+      for (const isSafari of [false, true]) {
+        const session = await open(), page = await session.openTool('svg-to-png');
+        if (isSafari) await page.addInitScript(() => { globalThis.GestureEvent = class extends UIEvent {}; });
+        await page.reload();
+        const isLimited = await page.evaluate(() => 'GestureEvent' in globalThis); // also in Safari itself
+        const elements = async (group, count) => {
+          await session.runTool('svg-to-png', { files: nested(group, count) });
+          return page.evaluate(async count => {
+            const text = document.querySelector('#result').textContent, image = document.querySelector('#result img');
+            return /levels/.test(text) ? text.match(/This SVG has.*/)[0].trim() : image ? 'drawn' : `nothing for ${count}`;
+          }, count);
+        };
+        for (const count of [600, 4000]) assert.equal(await elements('g', count), 'drawn');
+        assert.equal(await elements('g opacity=".999"', 480), 'drawn');
+        const deep = await elements('g opacity=".999"', 600);
+        if (isLimited) assert.match(deep, /^This SVG has 602 levels of elements inside each other\. Safari leaves out what lies deeper than 512, so it was not opened\. Chrome and Firefox draw up to 2000\./);
+        else assert.equal(deep, 'drawn');
+      }
+    },
+  },
 ];

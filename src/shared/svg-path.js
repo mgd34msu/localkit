@@ -381,6 +381,31 @@ export function strokeBox(points, closed, width, { cap = 'butt', join = 'miter',
   return { x: left - more, y: top - more, w: right - left + more * 2, h: bottom - top + more * 2 };
 }
 
+// The first free place for a box in an area: its middle, then in steps to the lower right, then from the upper left of
+// that line on, and then on the lines beside it. A box that is larger than the area covers it at all of these places.
+// `taken` are the places that are in use, and `round` makes the middle a plain number. null when all of them are.
+export function freePlace(area, { w, h }, step, taken = [], round = value => value) {
+  // How many steps there are from the middle to both sides.
+  const along = (start, size, own) => {
+    const [from, to] = [start, start + size - own].sort((a, b) => a - b), middle = Math.min(to, Math.max(from, round((from + to) / 2)));
+    return { middle, least: -Math.floor((middle - from) / step + 1e-9), most: Math.floor((to - middle) / step + 1e-9) };
+  };
+  const x = along(area.x, area.w, w), y = along(area.y, area.h, h);
+  const free = (column, row) => {
+    const place = { x: x.middle + column * step, y: y.middle + row * step };
+    return taken.some(other => Math.abs(other.x - place.x) < step / 2 && Math.abs(other.y - place.y) < step / 2) ? null : place;
+  };
+  for (let line = 0; line <= Math.max(x.most - y.least, y.most - x.least); line++) for (const beside of line ? [line, -line] : [0]) {
+    // On each of these lines, the column is so much further than the row.
+    const from = Math.max(x.least, y.least + beside), to = Math.min(x.most, y.most + beside), start = line ? from : 0;
+    for (let i = 0; i <= to - from; i++) {
+      const column = start + i > to ? start + i - (to - from + 1) : start + i, place = free(column, column - beside);
+      if (place) return place;
+    }
+  }
+  return null;
+}
+
 const ROUND = .5522847498; // how far the handles of a quarter circle reach
 // Closed paths for a circle or ellipse and for a rectangle with or without round corners. They begin where SVG begins
 // these shapes, so that dashes stay in place.
