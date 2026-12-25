@@ -165,6 +165,40 @@ function dashes(kind, width, length, isClosed = false) {
   return kind === 'dotted' ? { 'stroke-dasharray': `0 ${width + best}`, 'stroke-linecap': 'round' } : { 'stroke-dasharray': `${dash} ${best}` };
 }
 const SQUARED = 'round corners of a dashed or dotted border', ROUNDED = 'round corners that cut off the whole drawing';
+const CROWDED = 'style rules about the neighbors of reused parts, in the PNG only, because there are too many neighbors';
+const CORNERS = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'];
+// How round the corners of an element of w by h pixels are. Radii that do not fit beside each other all become smaller.
+function radiiOf(look, w, h) {
+  const radii = CORNERS.map(corner => {
+    const [across, down = across] = look[`border${corner}Radius`].split(' '), both = [[across, w], [down, h]].map(([value, side]) => value.endsWith('%') ? parseFloat(value) / 100 * side : parseFloat(value));
+    return both.every(Boolean) ? both : [0, 0];
+  });
+  const fit = Math.min(1, w / (radii[0][0] + radii[1][0]), h / (radii[1][1] + radii[2][1]), w / (radii[2][0] + radii[3][0]), h / (radii[3][1] + radii[0][1]));
+  return radii.map(both => both.map(value => value * fit));
+}
+// Whether round corners of the svg element cut off something that is drawn there, as the browser finds it at points between
+// each corner and its arc. The arc runs inside of the border and the padding.
+function cutsCorners(root, look, edges, { w, h }) {
+  const page = root.ownerDocument, window = page.defaultView, [top, right, bottom, left] = edges;
+  if (!CORNERS.some(corner => parseFloat(look[`border${corner}Radius`]))) return false;
+  const sheet = new window.CSSStyleSheet(), sheets = [...page.adoptedStyleSheets];
+  sheet.replaceSync('*{pointer-events:visiblePainted!important}:root{border-radius:0!important;transform:none!important;margin:0!important}');
+  const rounds = CORNERS.map(corner => [`border${corner}Radius`, look[`border${corner}Radius`]]);
+  page.adoptedStyleSheets = [...sheets, sheet];
+  try {
+    const { width, height } = root.getBoundingClientRect(), radii = radiiOf(Object.fromEntries(rounds), width, height);
+    const steps = Array.from({ length: 10 }, (_, i) => ((i + .5) / 10) ** 2); // closer to each other at the edges, where lines are
+    return radii.some(([across, down], corner) => {
+      const isRight = corner === 1 || corner === 2, isLow = corner > 1, rx = across - (isRight ? right : left), ry = down - (isLow ? bottom : top);
+      return rx > 0 && ry > 0 && steps.some(u => steps.some(v => {
+        if ((1 - u) ** 2 + (1 - v) ** 2 <= 1) return false;
+        const x = isRight ? width - right - u * rx : left + u * rx, y = isLow ? height - bottom - v * ry : top + v * ry;
+        if (x >= w || y >= h) return false; // outside of the picture
+        return page.elementFromPoint(Math.min(x, w - 1), Math.min(y, h - 1)) !== root; // The very edge counts as outside.
+      }));
+    });
+  } finally { page.adoptedStyleSheets = sheets; }
+}
 // Browsers draw the padding and the border of the svg element at the left and at the top, and move the drawing by that, without
 // making the picture larger. Then the drawing becomes one part of a new root, moved and cut off at its edges, with the
 // border as shapes below it. Returns that { root, size }, or null when there is no padding and no border. With `isCounted`,
@@ -174,7 +208,7 @@ function framed(size, root, isCounted, removed) {
   const sides = ['Top', 'Right', 'Bottom', 'Left'], border = sides.map(side => parseFloat(look[`border${side}Width`]) / px || 0), padding = sides.map(side => parseFloat(look['padding' + side]) / px || 0);
   const [x, y] = [border[3] + padding[3], border[0] + padding[0]];
   // To cut off every part at the corners would leave none that can be edited.
-  if (['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].some(corner => parseFloat(look[`border${corner}Radius`]))) removed.push(ROUNDED);
+  if (cutsCorners(root, look, sides.map((_, i) => (border[i] + padding[i]) * px), { w: board.w * px, h: board.h * px })) removed.push(ROUNDED);
   if (![...border, ...padding].some(Boolean)) return null;
   const make = (name, attributes) => { const node = page.createElementNS(SVG, name); for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value); return node; };
   const w = x + board.w + padding[1] + border[1], h = y + board.h + padding[2] + border[2], outer = make('svg', {}), group = make('a', {}); // Rules can name a g.
@@ -195,13 +229,7 @@ function framed(size, root, isCounted, removed) {
       if (color) root.style.setProperty('color', color, priority);
       isUnset.forEach((is, i) => { if (is) colors[i] = 'rgb(238, 238, 238)'; });
     }
-    let radii = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map(corner => {
-      const [across, down = across] = look[`border${corner}Radius`].split(' '), both = [[across, w], [down, h]].map(([value, side]) => value.endsWith('%') ? parseFloat(value) / 100 * side : parseFloat(value) / px);
-      return both.every(Boolean) ? both : [0, 0];
-    });
-    // Radii that do not fit beside each other all become smaller.
-    const fit = Math.min(1, w / (radii[0][0] + radii[1][0]), h / (radii[1][1] + radii[2][1]), w / (radii[2][0] + radii[3][0]), h / (radii[3][1] + radii[0][1]));
-    radii = radii.map(both => both.map(value => value * fit));
+    const radii = radiiOf(look, w * px, h * px).map(both => both.map(value => value / px));
     // What lies outside of the picture is left out.
     const drawn = [0, 1, 2, 3].filter(i => own || !(i === 1 && w - Math.max(r, radii[1][0], radii[2][0]) >= board.w || i === 2 && h - Math.max(b, radii[2][1], radii[3][1]) >= board.h));
     const parts = borderShapes({ w, h, widths: border, kinds, colors, channels: colors.map(channelsOf), radii, px, drawn }), isLine = parts.length && isBroken(kinds[0]) && kinds.every(kind => kind === kinds[0]);
@@ -841,11 +869,31 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
   const defs = {}, sheet = [fonts, rest].filter(Boolean).join('\n'), sheetIds = idsIn(rest);
   const inPercent = /="[^"]*\d%[\s",;)]/, frameOf = inner => `<svg width="${tidy(space.w)}" height="${tidy(space.h)}" overflow="visible">${inner}</svg>`;
   let linked; // the ids that something in the drawing refers to
+  const selected = new Map(); // whether a selector asks for an attribute, as in [name] or :lang()
+  const isSelected = name => selected.get(name) ?? selected.set(name, new RegExp(`[[|:]${CSS.escape(name)}\\b`).test(rest)).get(name);
   const standIn = part => {
     const copy = page.createElementNS(part.namespaceURI, part.localName);
     linked ??= new Set(idsIn(root.outerHTML));
-    for (const { name, value, namespaceURI } of part.attributes) if (isAsked(name, value) && !(name === 'id' && linked.has(value))) copy.setAttributeNS(namespaceURI, name, value);
+    for (const { name, value, namespaceURI } of part.attributes) {
+      if (name === 'id' ? !isAsked(name, value) || linked.has(value) : name !== 'class' && !isSelected(name)) continue;
+      const asked = name !== 'class' || isSelected(name) ? value : value.split(/\s+/).filter(own => own && rest.includes('.' + CSS.escape(own))).join(' ');
+      if (asked || !value) copy.setAttributeNS(namespaceURI, name, asked);
+    }
     return toMarkup(copy);
+  };
+  // The neighbors of a part as empty elements, so that rules about them still count. Many long ones would make every
+  // picture of a part slow.
+  const neighbors = new Map(); let room = 2e6;
+  const amongOthers = (part, markup) => {
+    const all = [...part.parentNode.children];
+    if (!neighbors.has(part.parentNode)) neighbors.set(part.parentNode, all.map(standIn));
+    const empty = neighbors.get(part.parentNode), length = empty.reduce((sum, text) => sum + text.length, 0);
+    if (length > Math.min(room, 1e5)) {
+      if (!removed.includes(CROWDED)) removed.push(CROWDED);
+      return markup;
+    }
+    room -= length;
+    return empty.with(all.indexOf(part), markup).join('');
   };
   const definition = node => {
     const copy = node.cloneNode(true), looks = inherited[node.localName];
@@ -858,8 +906,8 @@ function* drawingSteps({ root, paper, removed, fonts, rest, changing, together, 
     let markup = toMarkup(copy);
     // Rules can ask for the elements around a definition. An id that a <use> looks for has to stay the only one.
     if (rest) for (let inside = node, around = node.parentNode; around && around !== root; inside = around, around = around.parentNode) if (groups.has(around.localName) || around.localName === 'defs') {
-      // They can also look at its neighbors, as :only-child does. Empty elements with the same names stand in for these.
-      if (together.has(around) && around.children.length < 200) markup = [...around.children].map(part => part === inside ? markup : standIn(part)).join('');
+      // They can also look at its neighbors, as :only-child does.
+      if (together.has(around)) markup = amongOthers(inside, markup);
       const id = around.id && !uses.has('#' + around.id) && isAsked('id', around.id) ? { id: around.id } : {};
       const names = Object.entries({ ...id, ...namesOf(around) }).map(([name, value]) => ` ${name}="${quoted(value)}"`).join(''), name = around.localName;
       if (names || name !== 'defs') markup = `<${name}${names}>${markup}</${name}>`;
