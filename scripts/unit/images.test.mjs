@@ -75,11 +75,20 @@ test('a picture file tells whether it ends too early', () => {
     if (!['avif', 'heic'].includes(name)) assert.equal(state(join(bytes, [1, 2, 3])), 'whole', name);
   }
   assert.equal(state(whole.png, -20), 'incomplete');
-  assert.equal(state(whole.png, -12), 'whole', 'only the end mark is missing, so all pixels are there');
+  assert.equal(state(whole.png, -12), 'short', 'the pixels can go on in a further part');
+  assert.equal(state(whole.png, -8), 'short', 'the name of the next part is missing');
+  const parts = png({ more: [chunk('IDAT', Buffer.alloc(40))] }), next = parts.length - 12 - chunk('IDAT', deflateSync(Buffer.alloc(14))).length;
+  for (const end of [next, next + 4]) assert.equal(state(parts, end), 'short', 'cut between two parts with pixels');
+  // The rows of this BMP are packed. It says how long the file and the packed pixels are, or only one of both.
+  for (const [length, room] of [[62, 8], [62, 0], [0, 8]]) {
+    const packed = join('BM', little(length), little(0), little(54), little(40), little(4), little(2), little(1, 2), little(8, 2), little(1), little(room), Buffer.alloc(16), [4, 1, 0, 0, 4, 2, 0, 1]);
+    assert.deepEqual([state(packed), state(packed, -1), state(join(packed, [1, 2]))], ['whole', 'short', 'whole']);
+  }
   assert.equal(state(whole.gif, -4), 'incomplete');
   assert.equal(state(whole.film, -4), 'whole', 'the first picture is complete');
   assert.equal(state(whole.webp, -4), 'incomplete');
   assert.equal(state(whole.moving, -4), 'whole');
+  assert.deepEqual([inspectPicture(whole.moving).later, inspectPicture(whole.moving.subarray(0, -4)).later], [false, true]);
   assert.equal(state(whole.bmp, -1), 'incomplete');
   assert.equal(state(whole.icon, -1), 'incomplete');
   assert.equal(state(join(whole.icon.subarray(0, 14), little(400), whole.icon.subarray(18))), 'whole', 'the smaller icon is not the one that is shown');
@@ -145,6 +154,23 @@ test('with more colors, a small spot of its own color stays and no color stands 
   assert.ok(fade.palette.length <= 64);
   assert.deepEqual(fade.palette[fade.indexes[5]], [0, 0, 0, 0]);
   assert.ok(Array.from({ length: 200 }, (_, y) => fade.palette[fade.indexes[(y + 20) * 256 + 5]][3]).every((alpha) => alpha === 255), 'opaque pixels stay opaque');
+});
+
+test('with more colors than allowed, a soft shadow and a smooth gradient still use the whole palette', () => {
+  // A black shadow with every opacity beside a bar of 120 colors, 375 colors in all
+  const card = picture(255, 100, (x, y) => (y < 60 ? [0, 0, 0, x + 1] : [200 - (x >> 1), 40 + (x >> 1), 60, 255]));
+  const opacities = (limit) => new Set(indexedPicture(card, 255, limit, false).palette.map((color) => color[3])).size;
+  assert.ok(opacities(256) > 120, `${opacities(256)} with 256 colors`);
+  assert.ok(opacities(32) > 15, `${opacities(32)} with 32 colors`);
+  const strip = picture(255, 10, (x) => [0, 0, 0, x + 1]);
+  assert.equal(indexedPicture(strip, 255, 32, false).palette.length, 32);
+  // 400 blue tones that lie close together
+  const sky = picture(800, 10, (x) => [x >> 4, x >> 2, 50 + (x + 2 >> 2), 255]);
+  assert.equal(new Set(new Uint32Array(sky.buffer)).size, 400);
+  assert.equal(indexedPicture(sky, 800, 256, false).palette.length, 256);
+  // So many colors that similar ones are put together, all of them half transparent and close to each other
+  const cloud = indexedPicture(picture(300, 300, (x, y) => [x >> 2, y >> 2, (x & 3) << 2 | y & 3, 100 + (x * y) % 9]), 300, 256, false);
+  assert.equal(cloud.palette.length, 256);
 });
 
 test('the time for a palette grows with the picture, not faster', () => {

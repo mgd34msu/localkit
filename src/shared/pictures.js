@@ -46,15 +46,16 @@ export function formatOfBytes(bytes) {
 }
 export const contentFormat = async file => formatOfBytes(new Uint8Array(await file.slice(0, 4096).arrayBuffer().catch(() => new ArrayBuffer(0))));
 
-// What the bytes of a picture file say about its content, for each format as { animated, incomplete, short, opaque }.
+// What the bytes of a picture file say about its content, for each format as { animated, incomplete, short, later, opaque }.
 //   animated    the file holds further pictures behind the first one, which is the only one that is opened
 //   incomplete  a part of this first picture is missing in the file
 //   short       the file ends too early, but this does not tell whether the first picture is hit
+//   later       the file ends too early, but behind the first picture. Chromium then draws nothing of a moving WebP.
 //   opaque      the picture has no transparent parts
 const INSPECTED = {
   JPEG: bytes => ({ opaque: true, short: !jpegEnds(bytes) }),
   PNG(bytes, view) {
-    let animated = false, data = false, clear = [4, 6].includes(bytes[25]);
+    let animated = false, data = false, behind = false, clear = [4, 6].includes(bytes[25]);
     for (let at = 8, size; at + 8 <= bytes.length; at += size + 12) {
       const name = view.getUint32(at + 4);
       size = view.getUint32(at);
@@ -63,9 +64,10 @@ const INSPECTED = {
       if (name === 0x49444154) { // IDAT
         data = true;
         if (at + 8 + size > bytes.length) return { animated, incomplete: true, opaque: !clear };
-      } else if (data) break;
+      } else if (data) { behind = true; break; }
     }
-    return { animated, incomplete: !data, opaque: !clear };
+    // Without a part behind them, further pixels can be missing.
+    return { animated, incomplete: !data, short: !behind, opaque: !clear };
   },
   GIF(bytes) {
     const table = flags => flags & 128 ? 3 << (flags & 7) + 1 : 0;
@@ -89,7 +91,7 @@ const INSPECTED = {
     for (let at = 12, size; at + 8 <= bytes.length; at += 8 + size + (size & 1)) {
       const name = String.fromCharCode(...bytes.subarray(at, at + 4)), picture = name === 'VP8 ' || name === 'VP8L';
       size = view.getUint32(at + 4, true);
-      if (name === 'ANMF' && ++frames > 1) return { animated: true };
+      if (name === 'ANMF' && ++frames > 1) return { animated: true, later: view.getUint32(4, true) + 8 > bytes.length };
       if ((picture || name === 'ANMF' || name === 'ALPH') && at + 8 + size > bytes.length) return { incomplete: true };
       if (picture) return {};
     }
@@ -99,9 +101,10 @@ const INSPECTED = {
   BMP(bytes, view) {
     const old = view.getUint32(14, true) === 12;
     const [width, height, depth] = old ? [view.getUint16(18, true), view.getUint16(20, true), view.getUint16(24, true)] : [view.getInt32(18, true), Math.abs(view.getInt32(22, true)), view.getUint16(28, true)];
-    // The room for the pixels is only known when they are not packed.
-    const plain = old || [0, 3, 6].includes(view.getUint32(30, true));
-    return { incomplete: plain && view.getUint32(10, true) + Math.ceil(width * depth / 32) * 4 * height > bytes.length };
+    const start = view.getUint32(10, true);
+    // The room for packed pixels is only known from what the file says about its own length and theirs.
+    if (!old && ![0, 3, 6].includes(view.getUint32(30, true))) return { short: Math.max(view.getUint32(2, true), start + view.getUint32(34, true)) > bytes.length };
+    return { incomplete: start + Math.ceil(width * depth / 32) * 4 * height > bytes.length };
   },
   // Browsers show the largest picture of an icon, and of several the one with the most colors.
   ICO(bytes, view) {
@@ -148,12 +151,13 @@ export function drawingSize({ width, height, viewBox }) {
   return { width: w, height: h };
 }
 
-async function throughElement(blob, size) {
+// `cutOff`: draws the part of a cut-off file that is there. In Safari that works only without decode(), which leaves nothing.
+async function throughElement(blob, { size, cutOff } = {}) {
   const url = URL.createObjectURL(blob);
   try {
     const image = new Image();
     image.src = url;
-    await image.decode();
+    await (cutOff ? new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; }) : image.decode());
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(size?.width || image.naturalWidth));
     canvas.height = Math.max(1, Math.round(size?.height || image.naturalHeight));
@@ -204,7 +208,7 @@ async function drawing(file, side) {
   const size = { width: own.width * scale, height: own.height * scale };
   root.setAttribute('width', size.width);
   root.setAttribute('height', size.height);
-  return throughElement(new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' }), size);
+  return throughElement(new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' }), { size });
 }
 
 const OTHER_TIFF = 'This kind of TIFF file cannot be opened here. Save the picture as PNG and open that.';
@@ -390,9 +394,16 @@ function endsEmpty(image, opaque) {
 // only the first is opened.
 export async function pictureOf(file, { side } = {}) {
   if (file.size === 0) throw new Error('This file is empty.');
-  const content = await contentFormat(file), image = await opened(file, side, content);
+  const content = await contentFormat(file);
+  let image = await opened(file, side, content);
   if (!INSPECTED[content]) return image;
-  const { animated, incomplete, short, opaque } = inspectPicture(new Uint8Array(await file.arrayBuffer()));
+  const { animated, incomplete, short, later, opaque } = inspectPicture(new Uint8Array(await file.arrayBuffer()));
+  // Safari makes an empty bitmap of a cut-off file, although it draws the part that is there when it shows the file.
+  if ((incomplete || short || later) && isClear(image)) {
+    image.close();
+    image = await throughElement(file, { cutOff: true }).catch(() => null);
+    if (!image || isClear(image)) throw new Error(`This ${content} file is cut off or damaged, and there is nothing to see in the part that could be read.`);
+  }
   const missing = Boolean(incomplete || (short || opaque) && endsEmpty(image, opaque));
   return Object.assign(image, { animated: Boolean(animated), incomplete: missing, short: Boolean(short && !missing) });
 }

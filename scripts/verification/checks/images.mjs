@@ -80,12 +80,51 @@ export const checks = [
       const made = ['png', 'webp', 'gif', 'bmp', 'avif'].map((kind) => magick(`whole.${kind}`, whole));
       for (const from of [whole, ...made, magick('stages.jpg', whole, '-interlace', 'Plane')]) assert.equal(good(await session.runTool('image-convert', { files: from })).note, undefined, from);
       const cut = [whole, ...made].map((from) => start(from.split(/[/\\]/).at(-1).replace(/^\w+/, 'cut'), from, .5));
-      for (const from of cut) assert.match(good(await session.runTool('image-convert', { files: from })).note || '', new RegExp(`cut off or damaged, so ${part}`), from);
+      for (const from of cut) {
+        const result = await session.runTool('image-convert', { files: from });
+        // Browsers draw nothing at all of a WebP or AVIF file without its end.
+        if (/webp|avif/.test(from)) assert.match(result.error, /^cut\.\w+ could not be opened\. This \w+ file (?:is cut off or damaged, and there is nothing to see|could not be read)/);
+        else assert.match(good(result).note || '', new RegExp(`cut off or damaged, so ${part}`), from);
+      }
       // A photo in stages is there as a whole from the first stage on, only blurred.
       assert.match(good(await session.runTool('image-convert', { files: start('early.jpg', path('stages.jpg'), .5) })).note || '', /can be missing or blurred/);
-      const { note } = good(await session.runTool('batch-convert', { files: [whole, ...cut] }));
+      const { note, table } = good(await session.runTool('batch-convert', { files: [whole, ...cut] }));
       assert.equal(note.match(new RegExp(part, 'g'))?.length, 1);
-      assert.match(note, /cut\.jpg, cut\.png, cut\.webp, cut\.gif, cut\.bmp and 1 more files?:/);
+      assert.match(note, /cut\.jpg, cut\.png, cut\.gif, cut\.bmp:/);
+      assert.deepEqual(table.map(([name]) => name), ['cut.webp', 'cut.avif']);
+    },
+  },
+  {
+    tool: 'image-convert', name: 'rest-49 008 what is there of a cut-off file is shown with a note, also between two parts and with packed pixels',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const logo = magick('logo.png', '-size', '600x400', '-seed', '3', 'plasma:tomato-steelblue', '(', '-size', '600x400', 'xc:black', '-fill', 'white', '-draw', 'circle 300,200 300,20', ')', '-alpha', 'off', '-compose', 'CopyOpacity', '-composite');
+      const packed = magick('packed.bmp', '-size', '300x200', 'xc:white', '-fill', 'red', '-draw', 'circle 150,100 150,10', '-type', 'Palette', '-compress', 'RLE', '-define', 'bmp:format=bmp3');
+      assert.equal(readFileSync(packed).readUInt32LE(30), 1, 'packed');
+      const bytes = readFileSync(logo), places = [];
+      for (let at = 8; at < bytes.length; at += bytes.readUInt32BE(at) + 12) if (bytes.toString('latin1', at + 4, at + 8) === 'IDAT') places.push(at);
+      assert.ok(places.length > 3, `${places.length} parts`);
+      const middle = places[places.length >> 1], photograph = readFileSync(photo());
+      // The share of the pixels that are seen in the result
+      const seen = async (from) => {
+        const result = good(await session.runTool('image-convert', { files: from })), [red, green, blue, alpha] = [0, 1, 2, 3].map((channel) => pixels(saved(result)).filter((_, i) => i % 4 === channel));
+        return { note: result.note || '', share: alpha.filter(Boolean).length / red.length, colored: red.filter((_, i) => alpha[i] && (red[i] || green[i] || blue[i])).length / red.length };
+      };
+      const all = await seen(logo);
+      assert.equal(all.note, '');
+      for (const end of [middle, middle + 4]) {
+        const half = await seen(file('between.png', bytes.subarray(0, end)));
+        assert.match(half.note, new RegExp(part));
+        assert.ok(half.share > all.share * .2 && half.share < all.share * .8, JSON.stringify(half));
+      }
+      assert.equal((await seen(packed)).note, '');
+      const rows = await seen(start('rows.bmp', packed, .5));
+      assert.match(rows.note, /a part of the picture (?:is|can be) missing/);
+      assert.ok(rows.colored > .2, JSON.stringify(rows));
+      // Only the last two bytes are missing. Safari made an empty picture of it.
+      const last = await seen(file('last.jpg', photograph.subarray(0, -2)));
+      assert.match(last.note, /a part of the picture (?:is|can be) missing/);
+      assert.ok(last.colored > .9, JSON.stringify(last));
     },
   },
   {
@@ -127,6 +166,22 @@ export const checks = [
         const strip = file('strip.ppm', Buffer.concat([Buffer.from(`P6 ${width} 9 255\n`), Buffer.from(Array.from({ length: width * 9 }, (_, i) => [i % count * 25, 10, 200 - i % count]).flat())]));
         const from = magick(`strip-${count}.png`, strip), out = saved(await session.runTool('png-quantize', { files: from }));
         assert.deepEqual(pixels(out), pixels(from), `${count} colors`);
+      }
+    },
+  },
+  {
+    tool: 'png-quantize', name: 'a soft shadow keeps its steps in a picture with more colors than allowed',
+    async run({ open }) {
+      const session = await open({ plainHttp: true });
+      const card = magick('card.png', '(', '-size', '640x420', 'xc:none', '-fill', 'black', '-draw', 'roundrectangle 170,130 470,310 30,30', '-channel', 'A', '-blur', '0x40', '+channel', ')', '(', '-size', '120x240', 'gradient:#c82840-#28c840', '-rotate', '90', ')', '-geometry', '+200+160', '-composite');
+      const opacities = (from) => new Set(pixels(from).filter((_, i) => i % 4 === 3)).size;
+      assert.ok(opacities(card) > 100 && Number(ask(card, '-format', '%k', 'info:')) > 256, `${opacities(card)} opacities`);
+      for (const [colors, least, most] of [['256', 90, 4], ['32', 12, 16]]) {
+        const result = await session.runTool('png-quantize', { files: card, colors, dither: false }), out = saved(result), wanted = pixels(card), made = pixels(out);
+        assert.equal(result.stats['Colors used'], colors);
+        assert.ok(opacities(out) >= least, `${opacities(out)} opacities with ${colors} colors`);
+        const away = wanted.reduce((most, value, i) => (i % 4 === 3 ? Math.max(most, Math.abs(value - made[i])) : most), 0);
+        assert.ok(away <= most, `an opacity is ${away} away with ${colors} colors`);
       }
     },
   },
@@ -316,7 +371,13 @@ export const checks = [
       assert.match(note, /^No text was found on page 2\. /);
       assert.ok(Number(stats['Mean confidence (%)']) > 80, stats['Mean confidence (%)']);
       const only = good(await session.runTool('ocr-studio', { mode: 'Image', files: blank }, { timeout: 90000 }));
-      assert.match(only.text, /^\(No text was recognized/);
+      // A sentence in the place of the text would go on to the next step of a recipe.
+      assert.deepEqual([only.text || '', only.files.length], ['', 0]);
+      assert.match(only.note, /^No text was recognized\. Try a sharper scan/);
+      const bytes = readFileSync(scan), cut = good(await session.runTool('ocr-studio', { mode: 'Scanned PDF', pdfFile: file('cut.pdf', bytes.subarray(0, bytes.lastIndexOf('\nxref'))) }, { timeout: 90000 }));
+      assert.match(cut.text, /The first page has this line/);
+      assert.match(cut.note, /The end of this PDF is missing\. .* can be missing\.$/);
+      assert.doesNotMatch(note, /is missing/);
       const tilted = magick('tilted.png', '-size', '900x300', 'xc:white', '-pointsize', '26', '-annotate', '+60+100', 'Costs for heating rose by twelve percent', '-annotate', '+60+150', 'while rent stayed the same this year', '-background', 'white', '-rotate', '4');
       assert.equal(good(await session.runTool('ocr-studio', { mode: 'Image', files: tilted }, { timeout: 90000 })).text.replace(/\n+/g, ' '), 'Costs for heating rose by twelve percent while rent stayed the same this year ');
       const digit = magick('digit.png', '-size', '60x60', 'xc:white', '-pointsize', '34', '-annotate', '+20+42', '7');

@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { toolCommand } from '../fixtures.mjs';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(read, accept, label, timeout = 60000) {
@@ -252,10 +253,13 @@ export const checks = [
   {
     tool: 'ocr-studio',
     name: 'LK-307 a run goes on while another page is open, can be stopped there again, and shows its result',
-    async run({ open, fixtures }) {
-      const files = await fixtures(), { page, origin } = await recipesPage(open);
+    run: ({ open }) => inFolder(async (folder) => {
+      // Without a text the second step has nothing to work with.
+      const scan = join(folder, 'scan.png');
+      toolCommand('magick', ['-size', '900x200', 'xc:white', '-pointsize', '30', '-annotate', '+40+90', 'The meeting starts at nine. Everybody brings a pen.', scan]);
+      const { page, origin } = await recipesPage(open);
       const release = await holdOCR(page);
-      await page.locator('#recipe-files').setInputFiles(join(files, 'contrast.png'));
+      await page.locator('#recipe-files').setInputFiles(scan);
       await start(page, 'Scan to summary');
       await page.goto(`${origin}/#/favorites`);
       await page.goto(`${origin}/#/recipes`);
@@ -267,7 +271,7 @@ export const checks = [
       await page.goto(`${origin}/#/recipes`);
       assert.match(await log(page), /Done\.$/);
       assert.match(await shown(page), /Sentences/);
-    },
+    }),
   },
   {
     tool: 'pdf-to-text',

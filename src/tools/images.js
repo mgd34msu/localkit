@@ -306,9 +306,10 @@ async function namedImage(file, signal) {
   try { return await imageOf(file); }
   catch (error) { throw isMissingPart(error) ? error : new Error(`${file.name}: ${reasonOf(error)}`); }
 }
-// The `upgrade` option of a tool turns values that version 1.1.0 stored into today's. main.js calls it for those only.
-// Recipe steps hold only the fields that the user changed, all others hold every field. A value that is only the
-// default of 1.1.0 becomes today's default, and fields that 1.1.0 did not have are filled in to give the same result.
+// The `upgrade` option of a tool turns values that version 1.1.0 stored into today's. currentValues() in
+// page-parts.js calls it for those only. Recipe steps hold only the fields that the user changed, all others hold every
+// field. A value that is only the default of 1.1.0 becomes today's default, and fields that 1.1.0 did not have are filled in
+// to give the same result.
 const newDefaults = (values, pairs) => ({ ...values, ...Object.fromEntries(Object.entries(pairs).filter(([id, [before]]) => values[id] === before).map(([id, [, now]]) => [id, now])) });
 // Version 1.1.0 had one form for all tools that join pictures.
 const isWholeLayout = values => ['layout', 'columns', 'cell', 'gap'].every(id => id in values);
@@ -1914,6 +1915,7 @@ tools['ocr-studio'] = tool('Read the English text out of an image or a scanned P
       const file = requireFile(pdfFile, 'scanned PDF');
       const { pdfView, renderPage } = await import('./pdf.js');
       const view = await pdfView(file, password);
+      if ((await import('../shared/pdf-open.js')).isCutOff(file)) rememberNote(file, 'The end of this PDF is missing. Every page that could be found was read, but pages or parts of them can be missing.');
       try {
         for (let index = 0; index < view.numPages; index++) {
           progress?.(`Rendering page ${index + 1} of ${view.numPages}…`);
@@ -1957,7 +1959,7 @@ tools['ocr-studio'] = tool('Read the English text out of an image or a scanned P
     const text = texts.join('\n\n') + '\n';
     const confidences = found.filter(page => page.text).map(page => page.confidence);
     const average = confidences.length ? Math.round(confidences.reduce((sum, value) => sum + value, 0) / confidences.length) : 0;
-    return { stats: { Pages: pages.length, 'Mean confidence (%)': average }, text: text.trim() ? text : '(No text was recognized. Try a sharper scan or upscale.)', files: [download(((mode === 'Scanned PDF' ? pdfFile?.[0]?.name : files?.[0]?.name) || 'ocr-result').replace(/\.[^.]+$/, '') + '-ocr.txt', text.trim() ? text : '(No text was recognized. Try a sharper scan or upscale.)\n', 'text/plain')], note: [...pageNotes(found), 'English only. Language data and engines are served locally from /ocr.'].join(' ') };
+    return { stats: { Pages: pages.length, 'Mean confidence (%)': average }, text: texts.length ? text : '', files: texts.length ? [download(((mode === 'Scanned PDF' ? pdfFile?.[0]?.name : files?.[0]?.name) || 'ocr-result').replace(/\.[^.]+$/, '') + '-ocr.txt', text, 'text/plain')] : [], note: [!texts.length && 'No text was recognized. Try a sharper scan or upscale.', ...pageNotes(found), 'English only. Language data and engines are served locally from /ocr.'].filter(Boolean).join(' ') };
   } finally { void starting.then(worker => worker.terminate()).catch(() => {}); }
 });
 const pngCrcTable = (() => {
