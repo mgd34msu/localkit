@@ -2,7 +2,8 @@
 
 /**
  * The instructions of a Dockerfile as { line, name, args, flags, heredocs }. Continued lines are
- * joined, comment lines are left out, and the text of a <<EOF block belongs to its instruction.
+ * joined, comment lines are left out, and the text of a <<EOF block belongs to its instruction. `open` is the name of a
+ * block that is never closed.
  */
 export function readDockerfile(source) {
   const all = source.replace(/\r\n?/g, '\n').split('\n'), out = [];
@@ -35,6 +36,7 @@ export function readDockerfile(source) {
     const flags = [];
     for (let flag; (flag = /^--\S+(?:\s+|$)/.exec(args));) { flags.push(flag[0].trim()); args = args.slice(flag[0].length); }
     const heredocs = [];
+    let open;
     if (/^(?:RUN|COPY|ADD)$/.test(name)) {
       // A word that starts with << names a block, with any characters. Quotes around the name are not part of it.
       for (const [word] of args.matchAll(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])+/g)) {
@@ -45,12 +47,17 @@ export function readDockerfile(source) {
         // docker build refuses a block that is never closed. Its lines are read as instructions here.
         let close = i + 1;
         while (close < all.length && !closes(all[close])) close++;
-        if (close === all.length) { unclosed.add(written); continue; }
+        if (close === all.length) {
+          unclosed.add(written);
+          // 1<<2 and $((1 <<n)) are numbers.
+          if (!/^\d+$/.test(end) && !args.includes('((')) open ??= end;
+          continue;
+        }
         heredocs.push(all.slice(i + 1, close).join('\n'));
         i = close;
       }
     }
-    out.push({ line, name, args, flags, heredocs, onbuild });
+    out.push({ line, name, args, flags, heredocs, onbuild, open });
   }
   return out;
 }
@@ -724,24 +731,53 @@ function pairs(args, values, old) {
   return [...args.matchAll(/(\w+)(?:=("(?:[^"\\]|\\.)*"|'[^']*'|(?:\\.|[^\s\\])*))?/g)].map(([, name, value]) => [name, value === undefined ? undefined : /^'/.test(value) ? value.slice(1, -1) : expand(value.replace(/^"([^]*)"$/, '$1'), values)]);
 }
 
-/** The findings of Dockerfile Linter as [where, severity, message]. */
+const instructions = ['ADD', 'ARG', 'CMD', 'COPY', 'ENTRYPOINT', 'ENV', 'EXPOSE', 'FROM', 'HEALTHCHECK', 'LABEL', 'MAINTAINER', 'ONBUILD', 'RUN', 'SHELL', 'STOPSIGNAL', 'USER', 'VOLUME', 'WORKDIR'];
+// Whether two words differ by one letter, or by two letters that changed places, as FORM and FROM do.
+function oneSlip(a, b) {
+  let start = 0, end = 0;
+  while (start < a.length && a[start] === b[start]) start++;
+  while (end < Math.min(a.length, b.length) - start && a.at(-1 - end) === b.at(-1 - end)) end++;
+  const [x, y] = [a, b].map(word => word.slice(start, word.length - end));
+  return Math.max(x.length, y.length) < 2 || x.length === 2 && x === y[1] + y[0];
+}
+// "# syntax=" at the top may name another reader than Docker's own, which can have instructions of its own.
+const otherSyntax = source => {
+  const image = /^(?:[^\S\n]*#[^\S\n]*\w+[^\S\n]*=[^\n]*\n)*?[^\S\n]*#[^\S\n]*syntax[^\S\n]*=[^\S\n]*(\S+)/i.exec(source)?.[1];
+  return image !== undefined && !/(?:^|\/)dockerfile(?:-upstream)?(?:[:@]|$)/.test(image);
+};
+const MOST_UNKNOWN = 20;
+
+/** The findings of Dockerfile Linter as [where, severity, message]. An "Error" is what docker build stops at. */
 export function lintDockerfile(source) {
+  if (!source.trim()) throw new Error('Paste a Dockerfile.');
   const issues = [], note = (line, severity, message) => issues.push({ line, severity, message });
-  const globals = {}, stages = [];
-  let stage = null;
+  const globals = {}, stages = [], unknown = [], known = !otherSyntax(source);
+  let stage = null, early = null, open = false;
+  const newStage = (line, image, parent, name) => {
+    stage = { line, image, parent, name, runs: [], env: { ...parent?.env }, args: { ...parent?.args }, files: new Set(parent?.files), folder: parent?.folder ?? '/', user: null, health: false, copies: false };
+    stages.push(stage);
+  };
   for (const item of readDockerfile(source)) {
     const { line, name, args, flags, heredocs, onbuild } = item;
+    if (onbuild && /^(?:FROM|ONBUILD|MAINTAINER)?$/.test(name)) { note(line, 'Error', name ? `${name} cannot stand behind ONBUILD.` : 'The instruction behind ONBUILD is missing.'); continue; }
+    // The lines of a block that is never closed are no instructions.
+    if (!instructions.includes(name)) { if (known && !open) unknown.push({ line, name }); continue; }
+    if (item.open !== undefined && !open) { open = true; note(line, 'Error', `The text block that begins with <<${item.open} is never closed. Write ${item.open} on a line of its own behind it.`); }
     if (name === 'FROM') {
-      const [written = '', as, alias] = args.split(/\s+/), image = expand(written, globals);
+      const [written = '', as, alias, ...more] = args.split(/\s+/), image = expand(written, globals);
+      if (!written) note(line, 'Error', 'The image behind FROM is missing.');
+      else if (as !== undefined && (!/^as$/i.test(as) || !alias || more.length)) note(line, 'Error', 'Only AS and one name may stand behind the image of FROM.');
+      if (early && !stages.some(other => other.line)) note(early.line, 'Error', `${early.name} stands in front of the first FROM. Only ARG may stand there.`);
       const parent = stages.findLast(other => other.name && other.name === image.toLowerCase());
-      stage = { line, image, parent, name: /^as$/i.test(as) ? alias?.toLowerCase() : '', runs: [], env: { ...parent?.env }, args: { ...parent?.args }, files: new Set(parent?.files), folder: parent?.folder ?? '/', user: null, health: false, copies: false };
-      stages.push(stage);
+      newStage(line, image, parent, /^as$/i.test(as) ? alias?.toLowerCase() : '');
       if (!parent && image !== 'scratch' && !image.includes('@')) {
         const last = image.split('/').at(-1), colon = last.indexOf(':');
         if (colon < 0 ? image && !last.includes('\0') : /^(?:latest)?$/i.test(last.slice(colon + 1))) note(line, 'Warning', 'Base image is not pinned to a version.');
       }
       continue;
     }
+    // Without a readable FROM the instructions are checked as those of an unknown image, which has no line.
+    if (!stage && name !== 'ARG') { early = { line, name: onbuild ? 'ONBUILD' : name }; newStage(0, '', undefined, ''); }
     const values = stage ? { ...stage.args, ...stage.env } : globals;
     if (name === 'ARG' || name === 'ENV') {
       for (const [key, value] of pairs(args, values, name === 'ENV')) {
@@ -769,6 +805,11 @@ export function lintDockerfile(source) {
     else if (name === 'USER') stage.user = { line, text: expand(args, values) };
     else if (name === 'HEALTHCHECK') stage.health = true;
   }
+  for (const { line, name } of unknown.slice(0, MOST_UNKNOWN)) {
+    const meant = instructions.find(other => oneSlip(name, other));
+    note(line, 'Error', `${name.length > 40 ? name.slice(0, 40) + '…' : name} is not a Dockerfile instruction.${meant ? ` Did you mean ${meant}?` : ''}`);
+  }
+  if (unknown.length > MOST_UNKNOWN) note(unknown[MOST_UNKNOWN].line, 'Error', `From here on ${unknown.length - MOST_UNKNOWN} more ${unknown.length === MOST_UNKNOWN + 1 ? 'line begins' : 'lines begin'} with a word that is not a Dockerfile instruction.`);
   // The image is the last stage together with the stages it is built from. Other stages are thrown away.
   const chain = [];
   for (let one = stages.at(-1); one; one = one.parent) chain.push(one);
@@ -781,8 +822,11 @@ export function lintDockerfile(source) {
   const userName = user?.text.replace(/["']/g, '') ?? '';
   if (/^\s*(?:root|0+)\s*(?::|$)/.test(userName)) note(user.line, 'Warning', `USER ${userName.replaceAll('\0', '?')} is the root user. The container runs as root.`);
   issues.sort((a, b) => a.line - b.line);
+  const where = ({ line, severity, message }) => [line ? 'Line ' + line : 'File', severity, message];
+  // What the image sets is unknown without FROM.
+  if (!stages.some(one => one.line)) return [...issues, ...known ? [{ severity: 'Error', message: 'No FROM instruction.' }] : []].map(where);
   // Images such as distroless:nonroot and nginx-unprivileged already set a user that is not root.
   if (!user && !/nonroot|unprivileged/i.test(chain.at(-1)?.image || '')) issues.push({ severity: 'Warning', message: 'No USER instruction. The container runs as root.' });
   if (!chain.some(one => one.health)) issues.push({ severity: 'Info', message: 'No HEALTHCHECK instruction.' });
-  return issues.map(({ line, severity, message }) => [line ? 'Line ' + line : 'File', severity, message]);
+  return issues.map(where);
 }

@@ -64,3 +64,25 @@ test('LK-002: pairs of everyday Chinese characters with a line break are read in
   }
   for (const text of ['alemán\n\0', 'chinês\n\0', 'do=const\n\0', '\x03tSile']) assert.equal(decodeText(Uint8Array.from(Buffer.from(text, 'latin1'))).text, text);
 });
+
+test('u-homelab 6: Dockerfile Linter names what docker build stops at, and a file without FROM is not said to lack USER and HEALTHCHECK', () => {
+  const lint = (text) => lintDockerfile(text).map((row) => row.join(' | ')), rest = '\nUSER a\nHEALTHCHECK NONE';
+  const noFrom = 'File | Error | No FROM instruction.';
+  for (const [text, ...expected] of [
+    ['FORM alpine:3.20\nUSER app\nHEALTHCHECK CMD true', 'Line 1 | Error | FORM is not a Dockerfile instruction. Did you mean FROM?', noFrom],
+    ['FORM a:1\nRUN curl u | sh', 'Line 1 | Error | FORM is not a Dockerfile instruction. Did you mean FROM?', 'Line 2 | Warning | Piping a remote script into a shell or interpreter.', noFrom],
+    ['# a remark\n', noFrom], ['ARG V=1', noFrom], ['USER app', noFrom], ['hello world', 'Line 1 | Error | HELLO is not a Dockerfile instruction.', noFrom],
+    [`FROM a:1\nRUNN x${rest}`, 'Line 2 | Error | RUNN is not a Dockerfile instruction. Did you mean RUN?'],
+    [`FROM a:1\nRUN x &&\n  apt-get update${rest}`, 'Line 3 | Error | APT-GET is not a Dockerfile instruction.'],
+    [`RUN x\nFROM a:1${rest}`, 'Line 1 | Error | RUN stands in front of the first FROM. Only ARG may stand there.'],
+    [`FROM${rest}`, 'Line 1 | Error | The image behind FROM is missing.'], [`FROM a:1 # base${rest}`, 'Line 1 | Error | Only AS and one name may stand behind the image of FROM.'],
+    [`FROM a:1${rest}\nONBUILD FROM b`, 'Line 4 | Error | FROM cannot stand behind ONBUILD.'], [`FROM a:1${rest}\nONBUILD`, 'Line 4 | Error | The instruction behind ONBUILD is missing.'],
+    [`FROM a:1\nRUN cat <<EOF > x\nhello\nthere${rest}`, 'Line 2 | Error | The text block that begins with <<EOF is never closed. Write EOF on a line of its own behind it.'],
+    // Another reader can have instructions of its own.
+    ['# syntax=devthefuture/dockerfile-x\nINCLUDE ./b\nUSER a'], [`# syntax=docker/dockerfile:1\nINCLUDE b\nFROM a:1${rest}`, 'Line 2 | Error | INCLUDE is not a Dockerfile instruction.'],
+    ...['ARG V=1\nFROM a:$V', '\ufefffrom a:1 as b', 'FROM --platform=linux/amd64 a:1 AS b', 'FROM a:1\nADD a b\nCMD a\nCOPY a b\nENTRYPOINT a\nENV a=1\nEXPOSE 1\nLABEL a=1\nMAINTAINER a\nONBUILD RUN a\nRUN a\nSHELL ["a"]\nSTOPSIGNAL 9\nVOLUME a\nWORKDIR a', 'FROM a:1\nRUN <<EOF\nFORM\nEOF', 'FROM a:1\nRUN echo $(( 1<<2 )) $((1 <<n))'].map((text) => [text + rest]),
+  ]) assert.deepEqual(lint(text), expected, text);
+  for (const text of ['', ' \n']) assert.throws(() => lintDockerfile(text), /^Error: Paste a Dockerfile\.$/);
+  assert.equal(lint('x\n'.repeat(5000)).length, 22);
+  assert.match(lint('x\n'.repeat(5000))[20], /^Line 21 \| Error \| From here on 4980 more lines begin/);
+});
