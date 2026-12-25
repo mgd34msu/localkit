@@ -3463,7 +3463,6 @@ function mountGifEditor(host) {
     if (signal.aborted) return null;
     if (isGif(bytes)) {
       const { width, height, loop, cut, frames: list, pictures } = readGif(bytes);
-      canvasOf(width, height); // refuses sizes that no canvas can have, before pictures() takes the memory
       const complete = await eachFrame(pictures(), (data, i) => {
         const canvas = canvasOf(width, height);
         contextOf(canvas).putImageData(new ImageData(data, width, height), 0, 0);
@@ -3494,7 +3493,7 @@ function mountGifEditor(host) {
       controller = new AbortController();
       const opened = await framesOf(file, controller.signal);
       if (!opened || own !== gifs) return;
-      if (!opened.found.length) throw new Error('No frames');
+      if (!opened.found.length) throw new Error('It holds no picture.');
       autosave.startNew();
       gifName = file.name;
       frames = opened.found;
@@ -3508,11 +3507,11 @@ function mountGifEditor(host) {
       startPlay();
       if (opened.cut) addNote('The file ends too early, so frames may be missing.');
       autosave.flush();
-    } catch {
+    } catch (error) {
       if (own !== gifs) return;
       const resumed = autosave.resume(), now = gifs;
       await resumed;
-      if (now === gifs) status.textContent = 'Could not extract frames from that GIF.';
+      if (now === gifs) status.textContent = 'Could not extract frames from that GIF. ' + error.message;
     }
   };
   const addPictures = async (files, own) => {

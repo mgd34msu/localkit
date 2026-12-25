@@ -78,10 +78,10 @@ export function readSubtitles(source, name = '') {
 // ---- Text of a cue, as pieces { text, bold, italic, underline, strike } ----
 
 const LOOKS = { b: 'bold', i: 'italic', u: 'underline', s: 'strike' };
-const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', lrm: '\u200e', rlm: '\u200f' };
+const ENTITIES = new Map(Object.entries({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', lrm: '\u200e', rlm: '\u200f' }));
 const decodeEntities = text => text.replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi, (whole, decimal, hex, name) => {
   const code = decimal ? Number(decimal) : Number.parseInt(hex, 16);
-  return name ? ENTITIES[name] ?? whole : code > 0 && code < 0x110000 ? String.fromCodePoint(code) : whole;
+  return name ? ENTITIES.get(name) ?? whole : code > 0 && code < 0x110000 ? String.fromCodePoint(code) : whole;
 });
 // SRT files can hold style commands of ASS, which players know, such as {\pos(160,60)} or {\fad(200,200)}. In an ASS file
 // they keep working. A private character stands for each until the text around it is written. The writer sets the place and
@@ -177,6 +177,14 @@ const vttCue = ({ id, start, end, settings, text }) => `${id ? id + '\n' : ''}${
 export const bareVtt = source => 'WEBVTT\n\n' + readSubtitles(source, '.vtt').cues.map(vttCue).join('\n\n') + '\n';
 // Whether a WebVTT file sets colors or places for its cues in blocks of their own, which other formats cannot take over.
 export const hasStyleBlocks = (source, name = '') => { const { format, parts } = readSubtitles(source, name); return format === 'VTT' && parts.some(part => typeof part === 'string' && /^\s*(?:WEBVTT.*\n(?:.*\n)*?)?(?:STYLE|REGION)[ \t]*(?:\n|$)/.test(part)); };
+// What burning in or storing this file leaves out, as sentences. `missing` counts cues that the media engine did not take.
+export const subtitleNotes = (source, name = '', missing = 0) => {
+  const count = readSubtitles(source, name).unread + missing;
+  return [
+    hasStyleBlocks(source, name) && 'The colors and places that this WebVTT file sets in STYLE and REGION blocks were left out.',
+    count > 0 && `Left out ${count} cue${count > 1 ? 's' : ''} whose times could not be read.`,
+  ].filter(Boolean);
+};
 // Only the lines with changed times are written anew.
 function rewriteAss({ lines, cues, comments }, shift, keep) {
   const changed = new Map();

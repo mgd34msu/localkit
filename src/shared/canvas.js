@@ -3,8 +3,9 @@
 // filterPixels(), flattenPixels() and formatOf() work on plain bytes, so Node can test them.
 import { clamp } from '../tools/schema.js';
 
+export const fitsCanvas = (width, height) => width >= 1 && height >= 1 && width * height <= 64000000 && width <= 16384 && height <= 16384;
 export function canvasOf(width, height) {
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1 || width * height > 64000000 || width > 16384 || height > 16384) throw new Error('Choose image dimensions between 1 and 16,384 pixels, up to 64 megapixels.');
+  if (!fitsCanvas(width, height)) throw new Error('Choose image dimensions between 1 and 16,384 pixels, up to 64 megapixels.');
   return anyCanvas(width, height);
 }
 function anyCanvas(width, height) {

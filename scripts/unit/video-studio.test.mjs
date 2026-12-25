@@ -60,7 +60,9 @@ test('LK-448 LK-829 the size of the export follows the shape of the project and 
   assert.deepEqual(frameSize([], { aspect: 21 / 9, height: 1080 }), { w: 2520, h: 1080 });
   assert.deepEqual(frameSize(small, { aspect: 1, height: 'orig' }), { w: 240, h: 240 });
   assert.deepEqual(frameSize(small), { w: 320, h: 240 });
-  assert.deepEqual(frameSize([clip({ w: 320, h: 240, rot: 90 })], { height: '480' }), { w: 360, h: 480 });
+  assert.deepEqual(frameSize([clip({ w: 320, h: 240, rot: 90 })], { height: '480' }), { w: 480, h: 640 });
+  // 1080p means the shorter side, also for a frame that stands upright.
+  assert.deepEqual(frameSize([], { aspect: 9 / 16, height: 1080 }), { w: 1080, h: 1920 });
   assert.deepEqual(frameSize([clip({ crop: { x: 0, y: 0, w: 0.5, h: 0.25 } })]), { w: 320, h: 120 });
   // An encoder cannot take more, and every size is even.
   for (const size of [frameSize([], { aspect: 32, height: 2160 }), frameSize([clip({ w: 641, h: 361 })])]) assert.ok(size.w <= 8192 && size.w % 2 === 0 && size.h % 2 === 0, JSON.stringify(size));
@@ -77,14 +79,14 @@ test('every picture lies inside the frame, centred and with its shape', () => {
 });
 test('LK-822 lengths count the speed and are whole frames', () => {
   const clips = [clip({ speed: 2 }), clip({ speed: 0.5, trimStart: 1, trimEnd: 2 })];
-  assert.deepEqual(clips.map(clipLength), [2, 2]);
+  assert.deepEqual(clips.map((own) => clipLength(own)), [2, 2]);
   assert.equal(timelineLength(clips), 4);
   assert.equal(clipLength(clip({ trimEnd: 1.01 })), 1);
 });
 test('fades and the volume give one level for the preview and the export', () => {
-  const own = clip({ volume: 2, fadeIn: 1, fadeOut: 2, speed: 2 });
-  assert.deepEqual([0, 0.5, 1, 2, 3, 4].map((at) => soundLevel(own, at)), [0, 1, 2, 2, 1, 0]);
-  assert.match(timelineGraph([part(own)], frame).filters[1], /volume=2,afade=t=in:d=0\.5,afade=t=out:st=1:d=1,/);
+  const own = clip({ volume: 2, fadeIn: 1, fadeOut: 1, speed: 2 });
+  assert.deepEqual([0, 0.5, 1, 2, 3, 4].map((at) => soundLevel(own, at)), [0, 0.5, 1, 2, 1, 0]);
+  assert.match(timelineGraph([part(own)], frame).filters[1], /volume=2,afade=t=in:d=1,afade=t=out:st=1:d=1,/);
   assert.match(timelineGraph([part({ mute: true })], frame).filters[1], /^anullsrc/);
 });
 test('LK-827 the speed is applied before frames are dropped', () => {

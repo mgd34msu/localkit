@@ -244,13 +244,13 @@ const list = [
       for (const [side, value] of [['aw', '9'], ['ah', '16'], ['res', '480'], ['name', 'Ferien Köln']]) await set(page, `[data-create-${side}]`, value);
       await click(page, '[data-create-go]');
       await add(page, 'quad.mp4');
-      assert.equal(streams(await exported(page)).size, '270x480');
+      assert.equal(streams(await exported(page)).size, '480x854');
       await saved(page, (state) => state.project);
       await reload(page);
-      assert.match(await text(page, '[data-project-info]'), /^Project "Ferien Köln" · aspect 9:16 at 480p\. Export size 270 × 480\./);
+      assert.match(await text(page, '[data-project-info]'), /^Project "Ferien Köln" · aspect 9:16 at 480p\. Export size 480 × 854\./);
       // The files are stored again shortly after a restore.
       await wait(3000);
-      assert.equal(streams(await exported(page)).size, '270x480');
+      assert.equal(streams(await exported(page)).size, '480x854');
     },
   },
   {
@@ -603,9 +603,9 @@ const list = [
       await click(page, '.clip-card', 1);
       await set(page, '[data-mute]', true);
       const heard = samples(await exported(page)), own = level(samples(file('red.mp4'))), part = (from, to) => level(heard.slice(from * 8000, to * 8000));
-      // The fade takes one second of the file, which is half a second at this speed.
-      near(part(0.7, 1.4), own - 6.02, 0.3, 'level after the fade');
-      near(part(0.2, 0.3), own - 12.04, 1, 'level in the middle of the fade');
+      // The fade takes one second, also at this speed.
+      near(part(1.05, 1.4), own - 6.02, 0.3, 'level after the fade');
+      near(part(0.45, 0.55), own - 12.04, 1, 'level in the middle of the fade');
       assert.ok(part(1.6, 3.4) < -70, 'a muted clip is silent');
     },
   },
@@ -630,6 +630,8 @@ const list = [
       await click(page, '[data-video-tool=select]');
       await click(page, '[data-rot="-90"]');
       await set(page, '[data-crf]', '8');
+      // The numbers below count 30 pictures per second.
+      await set(page, '[data-fps]', '30');
       const name = await exported(page);
       const { size, picture, sound } = streams(name), [w, h] = size.split('x').map(Number);
       // 2.5 s, 4 s, 0.5 s and 3 s.

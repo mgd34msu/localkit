@@ -9,12 +9,12 @@
 import { icon } from './icons.js';
 import { andMore, makeAutosaver, storedAs } from './autosave.js';
 import { imageBlob } from './shared/canvas.js';
-import { audioArgs, engineTask, needTrack, pictureArgs, pictureSize, pixelAspect, playableDuration, storedDuration } from './shared/media.js';
+import { audioArgs, engineTask, needTrack, pictureArgs, pictureSize, pixelAspect, playableDuration, storedDuration, tracksOf } from './shared/media.js';
 import { hasSound } from './shared/sound-tracks.js';
-import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, makeDialog, onFiles, sameState, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
-import { burnSubtitles } from './shared/subtitles.js';
-import { decodeText, encodingNote } from './shared/decode.js';
-import { areaInFile, areaOnScreen, clipLength, colorArgs, endOf, frameSize, placeInFrame, shownSize, soundLevel, startOf, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
+import { bindMenus, bindShortcuts, createHistory, esc, fileLinks, keptRows, makeDialog, onFiles, sameState, showFiles, takeFiles, undoKeys, VIDEOS } from './shared/studio.js';
+import { burnSubtitles, readSubtitleText } from './shared/subtitles.js';
+import { encodingNote } from './shared/decode.js';
+import { areaInFile, areaOnScreen, clipLength, colorArgs, endOf, engineLead, exportRate, frameSize, placeInFrame, shownSize, soundLevel, startOf, RATE, textPixels, timelineGraph, timelineLength, videoStyle } from './shared/timeline.js';
 import { slug } from './shared/words.js';
 const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 // 64.5 gives 1:04.5. Whole seconds come without the tenths unless `tenths` asks for them.
@@ -24,7 +24,9 @@ const clock = (seconds, tenths = false) => {
 };
 const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
 const milliseconds = seconds => Math.round(seconds * 1000) / 1000;
+const tenth = number => Math.round(number * 10) / 10;
 const NEW_CLIP = { trimStart: 0, speed: 1, volume: 1, fadeIn: 0, fadeOut: 0, mute: false, rot: 0, flipH: false, flipV: false, crop: null, text: null };
+const WHOLE = { x: 0, y: 0, w: 1, h: 1 };
 const NEW_TEXT = { str: '', size: 42, color: '#ffffff', x: 0.5, y: 0.85 };
 const copyOf = c => ({ ...c, crop: c.crop ? { ...c.crop } : null, text: c.text ? { ...c.text } : null });
 // 0.5625 gives '9:16'. Version 1.1.0 stored only the number.
@@ -39,7 +41,7 @@ const MENUS = [
   ['Edit', [['Undo', 'undo'], ['Redo', 'redo'], ['Duplicate clip', 'dup'], ['Remove clip', 'del']]],
   ['Clip', [['Rotate left', 'rotl'], ['Rotate right', 'rotr'], ['Flip horizontal', 'fliph'], ['Flip vertical', 'flipv'], ['Move clip left', 'left'], ['Move clip right', 'right'], ['Crop tool', 'tool:crop'], ['Text tool', 'tool:text']]],
   ['View', [['Preview fit', 'pv:fit'], ['Preview 50%', 'pv:50'], ['Preview 100%', 'pv:100'], ['Hand tool', 'tool:hand']]],
-  ['Project', [['Load subtitles (.srt)…', 'subs'], ['Toggle burn subtitles', 'burn-subs']]],
+  ['Project', [['Load subtitles…', 'subs'], ['Toggle burn subtitles', 'burn-subs']]],
   ['Help', [['Keyboard shortcuts', 'shortcuts'], ['About Video Studio', 'about']]],
 ];
 
@@ -135,7 +137,15 @@ export function mountVideoStudio(host) {
               <option value="4:3">4:3</option>
               <option value="3:4">3:4 portrait</option>
             </select></label>
-            <p class="hint">Drag a rectangle on the preview. An aspect preset keeps that ratio. On a touch screen, press Drag crop on preview first.</p>
+            <div class="widget-controls">
+              <label>Left % <input type="number" data-crop-x value="0" min="0" max="98" step="1"></label>
+              <label>Top % <input type="number" data-crop-y value="0" min="0" max="98" step="1"></label>
+            </div>
+            <div class="widget-controls">
+              <label>Width % <input type="number" data-crop-w value="100" min="2" max="100" step="1"></label>
+              <label>Height % <input type="number" data-crop-h value="100" min="2" max="100" step="1"></label>
+            </div>
+            <p class="hint">Drag a rectangle on the preview or enter its place and size. An aspect preset crops to the largest area with that ratio and keeps it. On a touch screen, press Drag crop on preview first.</p>
           </div>
           <div data-opt-video="text" hidden>
             <label>Overlay text <input type="text" data-overlay-text placeholder="Lower-third text"></label>
@@ -145,7 +155,11 @@ export function mountVideoStudio(host) {
               <button type="button" class="button secondary-button" data-place-text aria-pressed="false">Place text (drag on preview)</button>
               <button type="button" class="button secondary-button" data-clear-text>Clear text</button>
             </div>
-            <p class="hint">Drag the text on the preview to move it. The size is in pixels at 720p and grows with the export.</p>
+            <div class="widget-controls">
+              <label>Middle from the left % <input type="number" data-text-x value="50" min="0" max="100" step="1"></label>
+              <label>Middle from the top % <input type="number" data-text-y value="85" min="0" max="100" step="1"></label>
+            </div>
+            <p class="hint">Drag the text on the preview to move it, or enter its place. The size is in pixels at 720p and grows with the export.</p>
           </div>
           <div data-opt-video="hand" hidden>
             <p class="hint">Hand tool: drag to pan the preview when zoomed past Fit.</p>
@@ -154,7 +168,7 @@ export function mountVideoStudio(host) {
         <div class="editor-group"><strong>Project</strong>
           <p class="muted" data-project-info>No project aspect set; exports letterbox to the first clip.</p>
           <label>Add clips <input type="file" accept="${VIDEOS}" multiple data-add-clips></label>
-          <label>Subtitle (.srt) <input type="file" accept=".srt,.vtt" data-sub-file></label>
+          <label>Subtitles (.srt, .vtt, .ass) <input type="file" accept=".srt,.vtt,.ass" data-sub-file></label>
           <label class="switch"><input type="checkbox" data-burn-subs><span></span> Burn subtitles</label>
           <p class="hint">Subtitles are in the export and in saved frames, not in the preview.</p>
           <div class="widget-controls">
@@ -165,6 +179,7 @@ export function mountVideoStudio(host) {
         <div class="editor-group"><strong>Export</strong>
           <label>Resolution <select data-resolution><option value="orig">Original</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option></select></label>
           <label>Format <select data-format><option value="mp4">MP4</option><option value="webm">WebM</option><option value="mkv">MKV</option><option value="gif">GIF</option></select></label>
+          <label>Frame rate <select data-fps><option value="auto">Like the clips</option>${[24, 25, 30, 50, 60].map(rate => `<option value="${rate}">${rate} pictures per second</option>`).join('')}</select></label>
           <label>Quality (CRF, lower is better) <input type="number" data-crf value="23" min="0" max="51"></label>
           <label>Export filename <input type="text" data-export-name value="video-studio"></label>
           <progress data-export-progress max="100" value="0" style="width:100%" hidden></progress>
@@ -193,7 +208,7 @@ export function mountVideoStudio(host) {
           <label>Project name <input type="text" data-create-name value="Untitled video"></label>
           <label>Aspect width <input type="number" data-create-aw min="1" max="32" step="1" value="16"></label>
           <label>Aspect height <input type="number" data-create-ah min="1" max="32" step="1" value="9"></label>
-          <label>Export height <select data-create-res><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="orig">Match first clip</option></select></label>
+          <label>Export size <select data-create-res><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="orig">Match first clip</option></select></label>
           <p class="hint">Clips are scaled and letterboxed to this aspect on export. Creating a project starts an empty timeline. The current one stays as an earlier project.</p>
           <div class="widget-controls">
             <button type="button" class="button button-primary" data-create-go>Create project</button>
@@ -207,7 +222,6 @@ export function mountVideoStudio(host) {
   const status = host.querySelector('[role=status]');
   const say = text => { status.textContent = text; };
   const links = fileLinks();
-  const leaving = new AbortController();
   const video = $('[data-preview]');
   const stage = $('[data-stage]');
   const wrap = $('[data-preview-wrap]');
@@ -218,40 +232,60 @@ export function mountVideoStudio(host) {
   let subFile = null;
   let controller = new AbortController();
   let drag = null; // { kind: 'pan', 'crop' or 'text', … } while a pointer is down on the preview
-  let dragged = null; // number of the card that is being dragged
+  let dragged = null; // key of the clip whose card is being dragged
   let placingText = false;
   let cropArmed = false;
+  let typing = null; // the field of the clip panel that the user is typing in
   let videoTool = 'select';
-  let project = null; // {name, aspect: number|null, shape: '16:9', res: string}
+  let project = null; // {name, aspect: number|null, shape: '16:9'}
   const clip = () => clips[selected] || null;
-  // Every file keeps one link while the project is open, also when its clip is removed, because Undo can bring it back.
-  const urls = new Map();
-  const thumbs = new WeakMap();
-  const urlOf = file => {
-    if (!urls.has(file)) urls.set(file, links.url(file, 'clip ' + urls.size));
-    return urls.get(file);
+  let shown = null; // the file in the preview, the only one that has a link
+  let shownAt = null; // the time of the picture on the screen, which can be a little before the playhead
+  const showFile = file => {
+    if (file === shown) return;
+    shown = file;
+    shownAt = null;
+    if (file) { video.src = links.url(file, 'clip'); return; }
+    video.removeAttribute('src');
+    video.load();
+    links.release('clip');
   };
-  const forgetFiles = () => {
-    for (let i = 0; i < urls.size; i++) links.release('clip ' + i);
-    urls.clear();
+  // Files are read one after the other, so that many large ones do not all play at the same time. `unread` are the chosen
+  // files whose turn has not ended.
+  let reading = new AbortController(), unread = [], turn = Promise.resolve();
+  // For another project: files that were chosen for the one before do not get into it. Returns a sentence about them.
+  const stopReading = () => {
+    const names = unread.map(file => file.name), one = names.length === 1;
+    reading.abort();
+    [reading, unread, turn] = [new AbortController(), [], Promise.resolve()];
+    return names.length ? ` Not added, because ${one ? 'it was' : 'they were'} still being read: ${nameList(names)}. Add ${one ? 'it' : 'them'} again.` : '';
   };
   const history = createHistory({
-    capture: () => ({ clips: clips.map(copyOf), selected }),
+    capture: () => ({ clips: clips.map(copyOf), selected, settings: { ...readFields(), subFile } }),
     // Selecting another clip is no step of its own.
-    same: (a, b) => sameState(a.clips, b.clips),
+    same: (a, b) => sameState(a.clips, b.clips) && sameState(a.settings, b.settings),
     restore(state) {
+      const { subFile: subtitles, ...fields } = state.settings;
+      writeFields(fields);
+      if (subtitles !== subFile) setSubtitles(subtitles);
       const before = new Map(clips.map(c => [c.key, c])), shown = clip(), at = video.currentTime;
       clips = state.clips.map(copyOf);
       // The clip that changed or came back is shown, otherwise the one that was shown before.
       const changed = clips.findIndex(c => !sameState(before.get(c.key), c)), same = clips.findIndex(c => c.key === shown?.key);
       select(changed >= 0 ? changed : same >= 0 ? same : clampN(selected, 0, clips.length - 1));
-      if (clip()?.key === shown?.key && at >= startOf(clip() || {})) video.currentTime = at;
+      if (clip()?.key === shown?.key && at >= startOf(clip() || {})) goTo(at);
     },
   });
-  history.reset();
   const undo = () => { const label = history.steps[history.index]; if (history.canUndo && history.undo()) say('Undo: ' + label); else say('Nothing to undo.'); };
   const redo = () => { if (history.canRedo && history.redo()) say('Redo: ' + history.steps[history.index]); else say('Nothing to redo.'); };
-  const FIELDS = { resolution: '[data-resolution]', format: '[data-format]', crf: '[data-crf]', exportName: '[data-export-name]' };
+  // The settings of the project, as its history and its stored copy hold them. A new project starts with NEW_FIELDS.
+  const FIELDS = { resolution: '[data-resolution]', format: '[data-format]', fps: '[data-fps]', crf: '[data-crf]', exportName: '[data-export-name]' };
+  const NEW_FIELDS = { resolution: 'orig', format: 'mp4', fps: 'auto', crf: '23', exportName: 'video-studio', burnSubs: false };
+  const readFields = () => ({ ...Object.fromEntries(Object.entries(FIELDS).map(([name, sel]) => [name, $(sel).value])), burnSubs: $('[data-burn-subs]').checked });
+  const writeFields = fields => {
+    for (const [name, sel] of Object.entries(FIELDS)) if ($(sel).value !== String(fields[name])) $(sel).value = fields[name];
+    $('[data-burn-subs]').checked = Boolean(fields.burnSubs);
+  };
   const frameNow = () => frameSize(clips, { aspect: project?.aspect, height: $('[data-resolution]').value });
   const showProject = () => {
     const height = $('[data-resolution]').value, size = frameNow();
@@ -265,20 +299,20 @@ export function mountVideoStudio(host) {
     capture: file => ({
       clips: clips.map(({ file: source, key, ...c }) => ({ ...copyOf(c), fileId: file('clip', source, storedAs(source)) })),
       selected, project, subName: subFile ? subFile.name : null, ...(subFile && { subFile: file('subs', subFile, storedAs(subFile)) }),
-      fields: { ...Object.fromEntries(Object.entries(FIELDS).map(([name, sel]) => [name, $(sel).value])), burnSubs: $('[data-burn-subs]').checked },
+      fields: readFields(), fadesAsHeard: true,
     }),
     title: ({ clips: list = [], project: own }) => list.length ? own?.name || andMore(list.map(c => c.name || 'Clip')) : '',
-    // Undo and Redo need the files of removed clips.
-    keep: () => [...urls.keys()],
+    // Undo and Redo need the files of removed clips, and subtitles that were replaced.
+    keep: () => history.states.flatMap(step => [...step.clips.map(c => c.file), ...(step.settings.subFile ? [step.settings.subFile] : [])]),
     async restore(state, session) {
+      const unreadNote = stopReading();
       project = state.project || null;
-      subFile = null;
+      setSubtitles(null);
       clips = [];
       select(-1);
-      forgetFiles();
+      forgetDownload();
+      writeFields({ ...NEW_FIELDS, ...Object.fromEntries(Object.entries(state.fields || {}).filter(([, value]) => value != null)) });
       history.reset();
-      for (const [name, sel] of Object.entries(FIELDS)) if (state.fields?.[name] != null) $(sel).value = state.fields[name];
-      $('[data-burn-subs]').checked = Boolean(state.fields?.burnSubs);
       showProject();
       const restored = [], files = new Map(), list = state.clips || [];
       for (const [i, { fileId, ...meta }] of list.entries()) {
@@ -295,15 +329,22 @@ export function mountVideoStudio(host) {
         // with the information whether it has sound.
         if (!(c.duration > 0 && Number.isFinite(c.duration))) {
           c.duration = (await probeVideo(file).catch(() => null))?.duration || 0;
-          c.trimEnd = c.trimEnd > (c.trimStart || 0) ? Math.min(c.trimEnd, c.duration) : c.duration;
+          if (session.stopped) return;
+          c.trimEnd = c.trimEnd > (c.trimStart || 0) ? Math.min(c.trimEnd, c.duration || Infinity) : c.duration;
         }
         c.sound ??= await hasSound(file).catch(() => undefined);
+        // Earlier versions divided the fades by the speed.
+        if (!state.fadesAsHeard) for (const fade of ['fadeIn', 'fadeOut']) c[fade] = (c[fade] || 0) / (c.speed || 1);
         restored.push(c);
       }
+      let subNote = '';
       if (state.subName) {
         const name = state.subFile || 'video-subs', blob = await session.file(name);
         if (session.stopped) return;
-        if (blob && !subFile) session.link(subFile = new File([blob], state.subName, { type: blob.type || 'text/plain' }), name);
+        if (blob && !subFile) {
+          setSubtitles(new File([blob], state.subName, { type: blob.type || 'text/plain' }));
+          session.link(subFile, name);
+        } else if (!blob) subNote = ` The subtitle file ${state.subName} is no longer stored.`;
       }
       if (session.stopped) return;
       // What the user has added in the meantime comes after them, also for Undo.
@@ -315,70 +356,106 @@ export function mountVideoStudio(host) {
         history.commit('Add clips');
       }
       select(added.length ? Math.max(0, now) + restored.length : clampN(state.selected ?? 0, 0, clips.length - 1));
-      files.forEach(makeThumb);
       const gone = list.length - restored.length;
-      say(restored.length || !gone ? `Restored your autosaved timeline.${gone ? ` The ${gone === 1 ? 'file of 1 clip is' : `files of ${gone} clips are`} no longer stored.` : ''}` : 'The clips of your autosaved timeline are no longer stored. Add them again.');
+      say((restored.length || !gone ? `Restored your autosaved timeline.${gone ? ` The ${gone === 1 ? 'file of 1 clip is' : `files of ${gone} clips are`} no longer stored.` : ''}` : 'The clips of your autosaved timeline are no longer stored. Add them again.') + subNote + unreadNote);
     },
   });
 
   // ---- Reading files
   const probeVideo = file => new Promise((resolve, reject) => {
     const v = document.createElement('video');
-    v.preload = 'metadata';
+    v.preload = 'auto';
     v.muted = true;
     const url = URL.createObjectURL(file);
     const done = () => { URL.revokeObjectURL(url); v.removeAttribute('src'); };
-    v.onloadedmetadata = async () => { const duration = await playableDuration(v); resolve({ duration: duration || 0, w: v.videoWidth, h: v.videoHeight }); done(); };
+    const first = new Promise(found => { v.requestVideoFrameCallback?.((_, picture) => found(picture.mediaTime)); });
+    v.onloadedmetadata = async () => {
+      const { videoWidth: w, videoHeight: h } = v;
+      // A picture that cannot be decoded is no reason to refuse the file.
+      const start = w && v.requestVideoFrameCallback ? await Promise.race([first, new Promise(late => { v.onerror = () => late(); setTimeout(late, 3000); })]) : undefined;
+      resolve({ duration: await playableDuration(v) || 0, w, h, start });
+      done();
+    };
     v.onerror = () => { reject(new Error('probe')); done(); };
     v.src = url;
   });
-  const readClip = async file => {
-    let { duration, w, h } = await probeVideo(file), hidden = !w;
+  // When the browser shows the first picture of a file. Parts that were cut out of a recording can begin at any time.
+  const firstPictures = new WeakMap();
+  const firstPicture = file => {
+    if (!firstPictures.has(file)) firstPictures.set(file, probeVideo(file).then(({ start }) => start, () => undefined));
+    return firstPictures.get(file);
+  };
+  const readClip = async (file, signal) => {
+    let { duration, w, h, start } = await probeVideo(file), hidden = !w, trimStart = 0;
+    firstPictures.set(file, Promise.resolve(start));
+    if (start > 0.5) {
+      // The clip begins where the content does, and ends with it: some files state only the length of the content.
+      const [from, to] = await engineTask([file], async job => {
+        const begin = -engineLead(await job.probe(), start);
+        return [begin, begin + await job.contentEnd()];
+      }, { signal, inPlace: true }).catch(error => { if (signal.aborted) throw error; return [start, 0]; });
+      if (from > 0.5) trimStart = milliseconds(from);
+      if (to > trimStart) duration = milliseconds(Math.max(duration, to));
+    }
     if (hidden) {
       // This browser plays only the sound. The engine may know the picture all the same.
-      const track = needTrack(await engineTask([file], job => job.probe(), { signal: leaving.signal }), 'video'), size = pictureSize(track), turned = size.width !== track.width;
+      const track = needTrack(await engineTask([file], job => job.probe(), { signal, inPlace: true }), 'video'), size = pictureSize(track), turned = size.width !== track.width;
       w = Math.round(size.width * (turned ? 1 : pixelAspect(track)));
       h = Math.round(size.height * (turned ? pixelAspect(track) : 1));
     }
-    return { ...NEW_CLIP, key: ++lastKey, file, name: file.name, duration, trimEnd: duration, w, h, ...(hidden && { hidden }), sound: await hasSound(file).catch(() => undefined) };
+    return { ...NEW_CLIP, key: ++lastKey, file, name: file.name, duration, trimStart, trimEnd: duration, w, h, ...(hidden && { hidden }), sound: await hasSound(file).catch(() => undefined) };
   };
-  // One after the other, so that many large files do not all play at the same time.
+  // The pictures on the cards, made one after the other. A file whose picture is waiting, or cannot be made, has an empty one.
+  const thumbs = new WeakMap();
   let thumbing = Promise.resolve();
-  const picture = file => Object.assign(new Image(), { src: thumbs.get(file), alt: '' });
   const makeThumb = file => {
+    thumbs.set(file, '');
     thumbing = thumbing.then(async () => {
-      if (leaving.signal.aborted || thumbs.has(file) || !urls.has(file)) return;
-      const v = document.createElement('video');
+      if (reading.signal.aborted) return; // The Studio was left.
+      const length = clips.find(c => c.file === file)?.duration;
+      // The clip was removed meanwhile. Its card asks again when Undo brings it back.
+      if (length === undefined) { thumbs.delete(file); return; }
+      const v = document.createElement('video'), url = URL.createObjectURL(file);
       const event = (name, most) => new Promise(resolve => { v['on' + name] = resolve; v.onerror = resolve; setTimeout(resolve, most); });
       v.muted = true;
-      v.src = urlOf(file);
+      v.src = url;
       await event('loadedmetadata', 15000);
-      const length = clips.find(c => c.file === file)?.duration || 0;
       v.currentTime = Math.min(length * 0.25, Math.max(0, length - 0.2));
       await event('seeked', 8000);
       if (v.videoWidth) {
         const canvas = mkCanvas(160, 160 * v.videoHeight / v.videoWidth);
         canvas.getContext('2d').drawImage(v, 0, 0, canvas.width, canvas.height);
         thumbs.set(file, canvas.toDataURL('image/jpeg', 0.7));
-        // Only the picture changes. New cards would swallow a click or a drag that has just begun.
-        clips.forEach((c, i) => { if (c.file === file) $(`[data-clip="${i}"] .clip-thumb-ph`)?.replaceWith(picture(file)); });
+        showCards(clips);
       }
       v.removeAttribute('src');
       v.load();
+      URL.revokeObjectURL(url);
     }).catch(() => {});
   };
 
   // ---- What the page shows
+  const drawn = new WeakMap(); // card -> what is in it
+  const showCards = keptRows(timeline, {
+    make: () => Object.assign(document.createElement('div'), { className: 'clip-card', draggable: true, title: 'Drag to reorder' }),
+    update(card, c, i) {
+      if (!thumbs.has(c.file)) makeThumb(c.file);
+      const thumb = thumbs.get(c.file), content = `${thumb ? `<img src="${thumb}" alt="">` : '<div class="clip-thumb-ph">Video</div>'}
+      <strong>${i + 1}. ${esc(c.name)}</strong>
+      <small>${clock(clipLength(c))} · ${c.w}×${c.h}${c.crop ? ' · cropped' : ''}${c.text?.str ? ' · text' : ''}${c.rot ? ` · ${c.rot}°` : ''}${c.speed !== 1 ? ` · ${c.speed}×` : ''}</small>`;
+      if (drawn.get(card) !== content) card.innerHTML = content;
+      drawn.set(card, content);
+      card.dataset.clip = i;
+      card.classList.toggle('is-active', i === selected);
+      card.setAttribute('role', 'option');
+      card.setAttribute('aria-selected', i === selected);
+      card.tabIndex = i === Math.max(0, selected) ? 0 : -1;
+    },
+    empty: '<p class="muted">Timeline empty. Add clips in the Project panel.</p>',
+  });
   const renderTimeline = () => {
     const focused = timeline.contains(document.activeElement);
-    timeline.innerHTML = clips.map((c, i) => {
-      const thumb = thumbs.get(c.file);
-      return `<div class="clip-card ${i === selected ? 'is-active' : ''}" role="option" aria-selected="${i === selected}" data-clip="${i}" tabindex="${i === Math.max(0, selected) ? 0 : -1}" draggable="true" title="Drag to reorder">
-      ${thumb ? `<img src="${thumb}" alt="">` : '<div class="clip-thumb-ph">Video</div>'}
-      <strong>${i + 1}. ${esc(c.name)}</strong>
-      <small>${clock(clipLength(c))} · ${c.w}×${c.h}${c.crop ? ' · cropped' : ''}${c.text?.str ? ' · text' : ''}${c.rot ? ` · ${c.rot}°` : ''}${c.speed !== 1 ? ` · ${c.speed}×` : ''}</small>
-    </div>`;
-    }).join('') || '<p class="muted">Timeline empty. Add clips in the Project panel.</p>';
+    showCards(clips);
     const card = timeline.querySelector(`[data-clip="${selected}"]`);
     if (focused) card?.focus({ preventScroll: true });
     // On a phone the cards are in one row.
@@ -388,10 +465,12 @@ export function mountVideoStudio(host) {
   const showFields = () => {
     const c = clip(), { trimStart, speed, volume, fadeIn, fadeOut, mute, text } = c || NEW_CLIP;
     $('[data-clip-info]').textContent = c ? `${c.name} · ${c.w}×${c.h} · ${clock(c.duration)}${c.hidden ? ' · no preview' : ''}${c.sound === false ? ' · no sound' : ''}${c.rot ? ` · rotated ${c.rot}°` : ''}` : 'No clip selected.';
-    const values = { 'trim-start': trimStart || 0, 'trim-end': c ? milliseconds(endOf(c)) : 0, speed, volume: Math.round(volume * 100), 'fade-in': fadeIn, 'fade-out': fadeOut, 'overlay-text': text?.str || '', 'overlay-size': text?.size || NEW_TEXT.size, 'overlay-color': text?.color || NEW_TEXT.color };
-    for (const [name, value] of Object.entries(values)) $(`[data-${name}]`).value = value;
+    const values = { 'trim-start': trimStart || 0, 'trim-end': c ? milliseconds(endOf(c)) : 0, speed, volume: Math.round(volume * 100), 'fade-in': fadeIn, 'fade-out': fadeOut, 'overlay-text': text?.str || '', 'text-x': tenth((text || NEW_TEXT).x * 100), 'text-y': tenth((text || NEW_TEXT).y * 100), ...Object.fromEntries(Object.entries(c?.crop ? areaOnScreen(c, c.crop) : WHOLE).map(([side, share]) => ['crop-' + side, tenth(share * 100)])), 'overlay-size': text?.size || NEW_TEXT.size, 'overlay-color': text?.color || NEW_TEXT.color };
+    for (const [name, value] of Object.entries(values)) if ($(`[data-${name}]`) !== typing) $(`[data-${name}]`).value = value;
     $('[data-mute]').checked = mute;
     for (const name of ['volume', 'fade-in', 'fade-out', 'mute']) $(`[data-${name}]`).disabled = c?.sound === false;
+    for (const side of ['x', 'y']) $(`[data-text-${side}]`).disabled = !text;
+    for (const side of ['x', 'y', 'w', 'h', 'aspect']) $(`[data-crop-${side}]`).disabled = !c;
   };
   // Places an element over an area of a frame.
   const setBox = (element, box, frame) => {
@@ -465,15 +544,14 @@ export function mountVideoStudio(host) {
   // Shows a clip from its start on. Whatever plays stops, unless the playback itself goes on to this clip.
   const select = (i, { going = false } = {}) => {
     if (!going) setPlaying(false);
+    const before = clip()?.key;
     selected = clampN(i, -1, clips.length - 1);
     const c = clip();
+    if (c?.key !== before) typing = null;
+    showFile(c?.file || null);
     if (c) {
-      if (video.getAttribute('src') !== urlOf(c.file)) video.src = urlOf(c.file);
-      video.currentTime = startOf(c);
+      goTo(startOf(c));
       setSound();
-    } else if (video.hasAttribute('src')) {
-      video.removeAttribute('src');
-      video.load();
     }
     refresh();
   };
@@ -506,6 +584,7 @@ export function mountVideoStudio(host) {
     if (boost) boost.gain.value = rest;
   };
   const isOver = () => video.ended || video.currentTime >= endOf(clip()) - 0.01;
+  const MAYBE_DAMAGED = 'The file may be damaged or incomplete.';
   const start = () => {
     setSound();
     boost?.context?.resume().catch(() => {});
@@ -518,11 +597,33 @@ export function mountVideoStudio(host) {
   };
   const follow = () => {
     if (!playing) return;
-    if (!isOver()) { setSound(); showTime(); return; }
+    if (video.error) { stopped(); return; }
+    if (!isOver()) { setSound(); showTime(); reached = video.currentTime; return; }
+    // At the end of what is there, browsers jump to the length that the file states.
+    const c = clip(), at = reached;
+    if (video.ended && at > startOf(c) && at < endOf(c) - 0.5 - 0.3 * c.speed) say(`"${c.name}" ends at ${clock(at, true)}, although it states ${clock(c.duration)}. ${MAYBE_DAMAGED}`);
+    goOn();
+  };
+  let reached = 0; // how far the clip has played
+  const goOn = () => {
+    reached = 0;
     if (selected === clips.length - 1) { setPlaying(false); showTime(); return; }
     select(selected + 1, { going: true });
     start();
   };
+  // The browser gave up in the middle of a clip. A clip that does not play at all is up to start().
+  const stopped = () => {
+    const c = clip(), at = video.currentTime;
+    if (!c || !video.error || at <= startOf(c) + 0.05) return;
+    say(`The preview of "${c.name}" stops at ${clock(at, true)}, because the rest cannot be read. ${MAYBE_DAMAGED}`);
+    // Only a new link makes the player usable again.
+    showFile(null);
+    if (playing && selected < clips.length - 1) { goOn(); return; }
+    setPlaying(false);
+    showFile(c.file);
+    goTo(startOf(c));
+  };
+  video.addEventListener('error', stopped);
   const look = () => {
     follow();
     if (playing) nextLook = requestAnimationFrame(look);
@@ -539,48 +640,117 @@ export function mountVideoStudio(host) {
     }
     // At the end of the timeline it starts again with the first clip.
     if (isOver() && selected === clips.length - 1) select(0, { going: true });
-    else if (isOver() || video.currentTime < startOf(clip())) video.currentTime = startOf(clip());
+    else if (isOver() || video.currentTime < startOf(clip())) goTo(startOf(clip()));
+    reached = 0;
     start();
     look();
   }
   const togglePlaying = () => setPlaying(!playing);
   $('[data-play]').addEventListener('click', togglePlaying);
-  $('[data-stop]').addEventListener('click', () => { setPlaying(false); if (clip()) video.currentTime = startOf(clip()); showTime(); });
+  $('[data-stop]').addEventListener('click', () => { setPlaying(false); if (clip()) goTo(startOf(clip())); showTime(); });
   // Animation frames stop while the tab is hidden, but these events go on.
   video.addEventListener('timeupdate', () => { if (playing) follow(); else showTime(); });
   video.addEventListener('loadedmetadata', showTime);
   // Paused by the browser, for example with a key of the keyboard or because the headphones were unplugged.
-  video.addEventListener('pause', () => { if (playing && video.paused && !video.ended) setPlaying(false); });
-  const seekTo = seconds => { setPlaying(false); video.currentTime = clampN(seconds, 0, clip().duration || 0); showTime(); };
+  video.addEventListener('pause', () => { if (playing && video.paused && !video.ended && !video.error) setPlaying(false); });
+  // Some files state a shorter length than they have. Browsers go no further than that until they have read more.
+  let wish = 0;
+  const goTo = seconds => { wish = seconds; video.currentTime = seconds; };
+  video.addEventListener('durationchange', () => { if (!playing && wish > video.currentTime + 0.05 && video.duration > video.currentTime + 0.05) video.currentTime = wish; });
+  const seekTo = seconds => { setPlaying(false); goTo(clampN(seconds, 0, clip().duration || 0)); showTime(); };
   $('[data-seek]').addEventListener('input', e => { if (clip()) seekTo(Number(e.target.value) / 1000 * clip().duration); });
   const stepBy = seconds => { if (clip()) seekTo((video.currentTime || 0) + seconds); };
   $('[data-step-back]').addEventListener('click', () => stepBy(-1));
   $('[data-step-fwd]').addEventListener('click', () => stepBy(1));
-  $('[data-frame-back]').addEventListener('click', () => stepBy(-1 / 30));
-  $('[data-frame-fwd]').addEventListener('click', () => stepBy(1 / 30));
+  // One press is one picture of the clip. Browsers tell the time of the picture on the screen, but not how far away the next
+  // one is, so that is found out with small steps and remembered for the file.
+  let pending = false; // after a change of the position, until the picture for it is on the screen
+  const watchPictures = () => video.requestVideoFrameCallback?.((_, picture) => { shownAt = picture.mediaTime; pending = false; watchPictures(); });
+  watchPictures();
+  video.addEventListener('seeking', () => { pending = true; });
+  // Nothing is reported when the picture stays the same.
+  video.addEventListener('seeked', () => setTimeout(() => { if (!video.seeking) pending = false; }, 300));
+  const pictureThere = async () => { for (let waited = 0; pending && !video.error && waited < 3000; waited += 20) await new Promise(done => setTimeout(done, 20)); };
+  const gaps = new WeakMap();
+  let stepping = Promise.resolve();
+  const seekPicture = async (at, most) => {
+    const before = shownAt, event = new Promise(done => { video.addEventListener('seeked', done, { once: true }); setTimeout(done, 2000); });
+    goTo(at);
+    await event;
+    // Nothing is reported when the picture stays the same.
+    for (let waited = 0; shownAt === before && waited < most; waited += 10) await new Promise(done => setTimeout(done, 10));
+  };
+  const stepPicture = async by => {
+    const c = clip();
+    if (!c) return;
+    // A clip that has just been selected shows its picture in a moment.
+    for (let waited = 0; shownAt === null && video.requestVideoFrameCallback && !video.error && waited < 1000; waited += 20) await new Promise(done => setTimeout(done, 20));
+    if (shownAt === null) { stepBy(by / RATE); return; }
+    setPlaying(false);
+    const from = shownAt, current = () => clip() === c && !playing && !video.error;
+    if (by < 0) {
+      if (video.currentTime < from) return; // still before the first picture
+      await seekPicture(Math.max(0, from - 0.002), 300);
+    } else {
+      const gap = gaps.get(c.file) || 1 / 125;
+      for (let at = from + gap * (gaps.has(c.file) ? 1.5 : 1); current() && shownAt <= from; at += gap) {
+        await seekPicture(Math.min(at, c.duration), gaps.has(c.file) ? 300 : 150);
+        if (at >= c.duration) break;
+      }
+      if (shownAt > from) gaps.set(c.file, Math.min(gaps.get(c.file) || Infinity, shownAt - from));
+    }
+    // To the beginning of the picture, so that trims at the playhead begin and end with it.
+    if (current() && shownAt !== from) goTo(Math.ceil(shownAt * 1000) / 1000);
+    showTime();
+  };
+  for (const [name, by] of [['back', -1], ['fwd', 1]]) $(`[data-frame-${name}]`).addEventListener('click', () => {
+    const next = () => stepPicture(by);
+    stepping = stepping.then(next, next);
+  });
 
   // ---- Clips
-  onFiles($('[data-add-clips]'), async files => {
-    const added = [], failed = [], noPicture = [];
-    for (const file of files) {
-      try { added.push(await readClip(file)); } catch (error) { (/no video track/.test(error.message) ? noPicture : failed).push(file.name); }
-      if (leaving.signal.aborted) return;
-    }
-    const first = selected < 0 ? clips.length : selected;
-    if (added.length) {
-      clips.push(...added);
-      added.forEach(c => urlOf(c.file));
-      history.commit('Add clips');
-      if (selected < 0) select(first); else refresh();
-      added.forEach(c => makeThumb(c.file));
+  // Why a file could not be added. Only a file in which the engine finds a picture is worth converting.
+  const whyNot = async (file, problem, signal) => {
+    if (!file.size) return 'empty';
+    if (/no video track/.test(problem)) return 'noPicture';
+    try { return tracksOf(await engineTask([file], job => job.probe(), { signal, inPlace: true })).video.length ? 'failed' : 'noPicture'; } catch { return 'unknown'; }
+  };
+  const addFiles = async (files, { signal }) => {
+    const added = [], failed = [], empty = [], unknown = [], noPicture = [];
+    for (const [i, file] of files.entries()) {
+      if (signal.aborted) return;
+      say(files.length > 1 ? `Reading clip ${i + 1} of ${files.length}…` : `Reading ${file.name}…`);
+      let entry = null, problem = '';
+      try { entry = await readClip(file, signal); } catch (error) { problem = error.message; }
+      if (signal.aborted) return;
+      unread.splice(unread.indexOf(file), 1);
+      if (!entry) {
+        const kind = await whyNot(file, problem, signal);
+        if (signal.aborted) return;
+        ({ empty, unknown, noPicture, failed })[kind].push(file.name);
+        continue;
+      }
+      added.push(entry);
+      clips.push(entry);
+      // Files that were chosen together are one step.
+      history.commit('Add clips', { merge: 'add ' + added[0].key });
+      if (selected < 0) select(clips.length - 1); else refresh();
     }
     say([
       added.length && `Added ${added.length} clip${added.length === 1 ? '' : 's'} — timeline ${clock(timelineLength(clips))}.`,
+      empty.length && `Could not read ${nameList(empty)}. ${empty.length === 1 ? 'The file is' : 'The files are'} empty.`,
+      unknown.length && `Could not read ${nameList(unknown)}. ${unknown.length === 1 ? 'It is no video, or it is' : 'They are no videos, or they are'} damaged.`,
       failed.length && `Could not read ${nameList(failed)}. This browser cannot play ${failed.length === 1 ? 'it' : 'them'}. Convert ${failed.length === 1 ? 'it' : 'them'} with Video Converter first.`,
       added.some(c => c.hidden) && `This browser cannot show the picture of ${nameList(added.filter(c => c.hidden).map(c => c.name))}, but it is in the export.`,
       noPicture.length && `${nameList(noPicture)} ${noPicture.length === 1 ? 'has' : 'have'} no picture.`,
     ].filter(Boolean).join(' '));
     autosave.flush();
+  };
+  onFiles($('[data-add-clips]'), files => {
+    const run = reading;
+    unread.push(...files);
+    const next = () => addFiles(files, run);
+    turn = turn.then(next, next);
   });
   $('[data-clear-clips]').addEventListener('click', () => {
     if (!clips.length) { say('Timeline already empty.'); return; }
@@ -589,15 +759,36 @@ export function mountVideoStudio(host) {
     select(-1);
     say('Timeline cleared. Undo restores it.');
   });
-  $('[data-sub-file]').addEventListener('change', event => {
+  // The field shows the subtitles that are loaded, also after a reload or when another project is opened.
+  const setSubtitles = file => {
+    subFile = file;
+    showFiles($('[data-sub-file]'), file ? [file] : []);
+  };
+  $('[data-sub-file]').addEventListener('change', async event => {
     [subFile = null] = takeFiles(event.target, { keep: true });
-    const chosen = subFile, loaded = chosen && 'Subtitles loaded: ' + chosen.name + '. Tick Burn subtitles to render them in.';
-    say(loaded || 'Subtitles cleared.');
-    if (chosen) chosen.arrayBuffer().then(data => {
-      const note = encodingNote(decodeText(new Uint8Array(data)));
-      if (note && chosen === subFile) say(`${loaded} ${note} If letters are wrong, open the file in Subtitle Studio, choose its text encoding there and load the result here.`);
-    }, () => {});
+    const chosen = subFile;
+    history.commit(chosen ? 'Load subtitles' : 'Clear subtitles');
+    if (!chosen) { say('Subtitles cleared.'); return; }
+    const loaded = `Subtitles loaded: ${chosen.name}.${$('[data-burn-subs]').checked ? '' : ' Tick Burn subtitles to render them in.'}`;
+    say(loaded);
+    const { read, count, notes } = await readSubtitleFile(chosen).catch(() => ({}));
+    if (!read || chosen !== subFile) return;
+    const note = encodingNote(read);
+    if (!count) say(`No subtitle cues were found in ${chosen.name}. Choose an SRT, VTT or ASS file with cues and their times.`);
+    else if (note || notes.length) say([loaded, ...notes, note && `${note} If letters are wrong, open the file in Subtitle Studio, choose its text encoding there and load the result here.`].filter(Boolean).join(' '));
   });
+  const readSubtitleFile = async file => {
+    const { readSubtitles, subtitleNotes } = await import('./shared/subtitle-files.js');
+    const read = readSubtitleText(new Uint8Array(await file.arrayBuffer()));
+    return { read, count: readSubtitles(read.text, file.name).cues.length, notes: subtitleNotes(read.text, file.name) };
+  };
+  const NO_SUBTITLES = 'Burn subtitles is on, but no subtitle file is loaded.';
+  // For the message after an export: what it lacks although Burn subtitles is on.
+  const subtitleNote = async (burn, file) => {
+    const notes = !burn ? [] : file ? (await readSubtitleFile(file).catch(() => ({ notes: [] }))).notes : [NO_SUBTITLES];
+    return notes.map(note => ' ' + note).join('');
+  };
+  $('[data-burn-subs]').addEventListener('change', event => { history.commit('Burn subtitles'); say(!event.target.checked ? 'Subtitle burn-in off.' : subFile ? 'Subtitles will burn in on export.' : NO_SUBTITLES); });
   const moveClipTo = (from, to) => {
     if (from === to || from < 0 || to < 0 || from >= clips.length || to >= clips.length) return;
     const shown = clip(), [entry] = clips.splice(from, 1);
@@ -627,7 +818,8 @@ export function mountVideoStudio(host) {
     say('Clip removed. Undo restores it.');
   };
   $('[data-clip-del]').addEventListener('click', deleteClip);
-  const cardOf = event => event.target.closest('[data-clip]');
+  // Selected text that is dragged is a text node.
+  const cardOf = ({ target }) => (target.closest ? target : target.parentElement)?.closest('[data-clip]');
   timeline.addEventListener('click', event => { const card = cardOf(event); if (card) select(Number(card.dataset.clip)); });
   timeline.addEventListener('keydown', event => {
     if (!cardOf(event) || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -641,10 +833,11 @@ export function mountVideoStudio(host) {
     event.preventDefault();
   });
   timeline.addEventListener('dragstart', event => {
-    // Going on to the next clip would replace the cards.
+    const card = cardOf(event);
+    if (!card) return;
     setPlaying(false);
-    dragged = Number(cardOf(event).dataset.clip);
-    event.dataTransfer.setData('text/plain', String(dragged));
+    dragged = clips[card.dataset.clip].key;
+    event.dataTransfer.setData('text/plain', card.querySelector('strong').textContent);
     event.dataTransfer.effectAllowed = 'move';
   });
   timeline.addEventListener('dragend', () => { dragged = null; });
@@ -657,7 +850,7 @@ export function mountVideoStudio(host) {
     event.preventDefault();
     card.classList.remove('is-drop');
     dragged = null;
-    moveClipTo(from, Number(card.dataset.clip));
+    moveClipTo(clips.findIndex(c => c.key === from), Number(card.dataset.clip));
   });
 
   // ---- The panel of the selected clip
@@ -665,7 +858,7 @@ export function mountVideoStudio(host) {
   const setStart = (c, seconds) => { c.trimStart = milliseconds(clampN(seconds, 0, Math.max(0, endOf(c) - 0.1))); };
   const setEnd = (c, seconds) => { c.trimEnd = Math.min(c.duration, milliseconds(clampN(seconds, startOf(c) + 0.1, c.duration))); };
   const onChange = (name, label, change) => $(`[data-${name}]`).addEventListener('change', () => edit(label, change));
-  onChange('trim-start', 'Trim start', c => { setStart(c, read('trim-start', c.trimStart)); if (!playing) video.currentTime = c.trimStart; });
+  onChange('trim-start', 'Trim start', c => { setStart(c, read('trim-start', c.trimStart)); if (!playing) goTo(c.trimStart); });
   onChange('trim-end', 'Trim end', c => setEnd(c, read('trim-end', endOf(c))));
   $('[data-trim-set-start]').addEventListener('click', () => edit('Trim start at playhead', c => { setStart(c, video.currentTime || 0); say('Trim start set at ' + clock(c.trimStart) + '.'); }));
   $('[data-trim-set-end]').addEventListener('click', () => edit('Trim end at playhead', c => { setEnd(c, video.currentTime || 0); say('Trim end set at ' + clock(c.trimEnd) + '.'); }));
@@ -674,8 +867,11 @@ export function mountVideoStudio(host) {
   onChange('fade-in', 'Audio fade in', c => { c.fadeIn = Math.max(0, read('fade-in', c.fadeIn)); });
   onChange('fade-out', 'Audio fade out', c => { c.fadeOut = Math.max(0, read('fade-out', c.fadeOut)); });
   onChange('mute', 'Mute clip', c => { c.mute = $('[data-mute]').checked; });
-  // While the user types, the playback must not go on to another clip.
-  host.querySelectorAll('[data-opt-video]').forEach(panel => panel.addEventListener('input', () => setPlaying(false)));
+  // While the user types, the playback must not go on to another clip, and nothing else writes into the field.
+  host.querySelectorAll('[data-opt-video]').forEach(panel => {
+    panel.addEventListener('input', event => { typing = event.target; setPlaying(false); });
+    for (const name of ['change', 'focusout']) panel.addEventListener(name, () => { typing = null; }, true);
+  });
   const rotateBy = deg => edit('Rotate clip', c => { c.rot = (c.rot + deg + 360) % 360; say('Rotation ' + c.rot + '°.'); });
   host.querySelectorAll('[data-rot]').forEach(btn => btn.addEventListener('click', () => rotateBy(Number(btn.dataset.rot))));
   // Flips what is on the screen. They come before the rotation, so a clip lying on its side needs the other one.
@@ -694,13 +890,38 @@ export function mountVideoStudio(host) {
   };
   host.querySelectorAll('[data-video-tool]').forEach(btn => btn.addEventListener('click', () => setVideoTool(btn.dataset.videoTool)));
   $('[data-preview-zoom]').addEventListener('change', showPreview);
-  $('[data-resolution]').addEventListener('change', refresh);
+  for (const [name, label] of [['resolution', 'Change resolution'], ['format', 'Change format'], ['fps', 'Change frame rate'], ['crf', 'Change quality'], ['exportName', 'Change export filename']]) $(FIELDS[name]).addEventListener('change', () => { history.commit(label); refresh(); });
   const armCrop = on => { cropArmed = on; $('[data-crop-mode]').setAttribute('aria-pressed', String(on)); };
   $('[data-crop-mode]').addEventListener('click', () => {
     armCrop(!cropArmed);
     say(cropArmed ? 'Crop drag armed: drag a rectangle on the preview.' : 'Crop drag off.');
   });
   $('[data-clear-crop]').addEventListener('click', () => edit('Clear crop', c => { c.crop = null; }));
+  // The chosen aspect as width through height in shares of the picture on the screen, or 0.
+  const cropRatio = c => {
+    const [w, h] = $('[data-crop-aspect]').value.split(':').map(Number), size = shownSize(c, { cropped: false });
+    return h ? w / h * size.h / size.w : 0;
+  };
+  const setCrop = (c, { x, y, w, h }) => {
+    c.crop = w > 0.9995 && h > 0.9995 ? null : areaInFile(c, { x: clampN(x, 0, 1 - w), y: clampN(y, 0, 1 - h), w, h });
+    say(c.crop ? 'Crop set. Clear crop removes it.' : 'No crop: this is the whole picture.');
+  };
+  const cropNow = c => c.crop ? areaOnScreen(c, c.crop) : WHOLE;
+  // An aspect gives the largest area with it, around the middle of the crop that there was.
+  $('[data-crop-aspect]').addEventListener('change', () => { if (clip() && cropRatio(clip())) edit('Crop clip', c => {
+    const ratio = cropRatio(c), old = cropNow(c), w = Math.min(1, ratio), h = w / ratio;
+    setCrop(c, { x: old.x + (old.w - w) / 2, y: old.y + (old.h - h) / 2, w, h });
+  }); });
+  for (const side of ['x', 'y', 'w', 'h']) onChange('crop-' + side, 'Crop clip', c => {
+    const area = { ...cropNow(c) }, ratio = cropRatio(c);
+    area[side] = clampN(read('crop-' + side, area[side] * 100) / 100, side === 'w' || side === 'h' ? 0.02 : 0, side === 'w' || side === 'h' ? 1 : 0.98);
+    if (side === 'x') area.w = Math.min(area.w, 1 - area.x);
+    if (side === 'y') area.h = Math.min(area.h, 1 - area.y);
+    if (ratio && side !== 'h') { area.h = Math.min(1, area.w / ratio); area.w = area.h * ratio; }
+    if (ratio && side === 'h') { area.w = Math.min(1, area.h * ratio); area.h = area.w / ratio; }
+    setCrop(c, area);
+  });
+  for (const side of ['x', 'y']) onChange('text-' + side, 'Move text', c => { if (c.text) c.text[side] = clampN(read('text-' + side, c.text[side] * 100), 0, 100) / 100; });
   $('[data-place-text]').addEventListener('click', e => {
     placingText = !placingText;
     e.currentTarget.setAttribute('aria-pressed', String(placingText));
@@ -725,10 +946,9 @@ export function mountVideoStudio(host) {
   };
   // The area between two corners, with the chosen aspect as it appears on the screen.
   const cropArea = (from, to) => {
-    const [aw, ah] = $('[data-crop-aspect]').value.split(':').map(Number), size = shownSize(clip(), { cropped: false });
+    const ratio = cropRatio(clip());
     let w = Math.abs(to.x - from.x), h = Math.abs(to.y - from.y);
-    if (ah) {
-      const ratio = aw / ah * size.h / size.w;
+    if (ratio) {
       w = Math.min(w, h * ratio);
       h = w / ratio;
     }
@@ -780,10 +1000,19 @@ export function mountVideoStudio(host) {
   // ---- Export
   const exportStop = $('[data-export-stop]');
   const exportStatus = text => { $('[data-export-status]').textContent = text; };
+  // The line in the export settings is seen only while that dialog is open.
+  const report = text => { exportStatus(text); say(text); };
   const setExportProgress = text => {
     const bar = $('[data-export-progress]');
     const m = String(text || '').match(/(\d+(?:\.\d+)?)\s*%/);
     if (m) { bar.hidden = false; bar.value = Math.round(Number(m[1])); }
+  };
+  // A new project does not show the download of the one before.
+  const forgetDownload = () => {
+    $('[data-export-link]').replaceChildren();
+    $('[data-export-result]').replaceChildren();
+    $('[data-export-progress]').hidden = true;
+    exportStatus('Exports render on this device with ffmpeg.');
   };
   const showDownload = (blob, name) => {
     const link = links.link(blob, name);
@@ -799,12 +1028,14 @@ export function mountVideoStudio(host) {
   const exportBaseName = () => (($('[data-export-name]').value.trim() || 'video-studio').replace(/\.(mp4|webm|mkv|gif|mp3)$/i, '').trim() || 'video-studio');
   const reason = error => error.name === 'NotReadableError' ? 'The file of a clip can no longer be read, because it was changed, moved or deleted. Add the clip again.' : String(error.message || error).slice(0, 300);
   // One job runs at a time, and a new one ends the one before.
-  const startJob = () => {
+  let exporting = false; // whether that job is an export, not a saved frame
+  const startJob = kind => {
     controller.abort();
+    exporting = kind === 'export';
     exportStop.hidden = false;
     return controller = new AbortController();
   };
-  const endJob = run => { if (run === controller) exportStop.hidden = true; };
+  const endJob = run => { if (run === controller) { exportStop.hidden = true; exporting = false; } };
   // Loads the clips into the engine, every file once, and calls work(job, parts) with what timelineGraph() needs.
   const withEngine = async (list, frame, work, { picture = true, ...options }) => {
     const files = [...new Set(list.map(c => c.file))], letters = [];
@@ -817,26 +1048,40 @@ export function mountVideoStudio(host) {
     return engineTask([...files, ...letters], async job => {
       const parts = [];
       for (const [i, c] of list.entries()) {
-        const name = job.names[files.indexOf(c.file)], text = texts[i];
-        parts.push({ clip: c, name, info: await job.probe(name), text: text && { name: job.names[text.at], x: text.x, y: text.y } });
+        const name = job.names[files.indexOf(c.file)], text = texts[i], info = await job.probe(name);
+        parts.push({ clip: c, name, info, lead: engineLead(info, picture && !c.hidden ? await firstPicture(c.file) : undefined), text: text && { name: job.names[text.at], x: text.x, y: text.y } });
       }
       return work(job, parts);
     }, options);
+  };
+  // A sentence for every file that ends before its clip does. The export shows the last picture until the clip ends.
+  const cutOff = async (job, parts, rest) => {
+    const notes = new Map(), ends = new Map();
+    for (const { clip: c, name, lead } of parts) {
+      if (!ends.has(name)) ends.set(name, await job.contentEnd(name) - lead);
+      const end = ends.get(name);
+      if (end > 0 && !notes.has(c.file) && end < endOf(c) - 0.5) notes.set(c.file, ` "${c.name}" ends at ${clock(end, true)}, although it states ${clock(c.duration)}, so the rest of the clip is ${rest}. ${MAYBE_DAMAGED}`);
+    }
+    return [...notes.values()].join('');
   };
   const FORMATS = { mp4: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', gif: 'image/gif', mp3: 'audio/mpeg' };
   const runExport = async ({ audioOnly = false } = {}) => {
     if (!clips.length) { say('Add clips first.'); return; }
     // Everything as it is now. Changes to the timeline while the export runs do not reach it.
-    const list = clips.map(copyOf), frame = frameNow(), seconds = timelineLength(list);
+    const list = clips.map(copyOf), frame = frameNow(), fps = $('[data-fps]').value;
     const format = audioOnly ? 'mp3' : $('[data-format]').value, name = exportBaseName() + '.' + format;
-    const crf = clampN(read('crf', 23), 0, 51), subtitles = !audioOnly && $('[data-burn-subs]').checked ? subFile : null;
-    exportStatus('Rendering with ffmpeg…');
+    const crf = clampN(read('crf', 23), 0, 51), burn = !audioOnly && $('[data-burn-subs]').checked, subtitles = burn ? subFile : null;
+    report('Rendering with ffmpeg…');
+    let damaged = '', rate = RATE;
     $('[data-export-progress]').hidden = false;
     $('[data-export-progress]').value = 0;
-    const run = startJob();
+    const run = startJob('export');
     try {
       const result = await withEngine(list, frame, async (job, parts) => {
-        const { inputs, filters } = timelineGraph(parts, frame, { picture: !audioOnly, sound: format !== 'gif' });
+        if (!audioOnly) rate = fps === 'auto' ? exportRate(parts, { gif: format === 'gif' }) : Number(fps);
+        const seconds = timelineLength(list, rate);
+        damaged = await cutOff(job, parts, audioOnly ? 'silent' : 'a still picture without sound');
+        const { inputs, filters } = timelineGraph(parts, frame, { picture: !audioOnly, sound: format !== 'gif', rate });
         const out = 'video-studio-out.' + format;
         let shown = 'picture';
         if (subtitles) {
@@ -858,18 +1103,16 @@ export function mountVideoStudio(host) {
         const made = storedDuration(await job.probe(out));
         if (made < seconds * 0.95 - 0.2) throw new Error(`The media engine stopped after ${clock(made)} of ${clock(seconds)}. One of the clips may be damaged.`);
         return new Blob([data], { type: FORMATS[format] });
-      }, { picture: !audioOnly, signal: run.signal, progress: text => { exportStatus(text); setExportProgress(text); say(text); } });
+      }, { picture: !audioOnly, signal: run.signal, progress: text => { report(text); setExportProgress(text); } });
       $('[data-export-progress]').value = 100;
       showDownload(result, name);
-      exportStatus('Exported ' + name + ' (' + (result.size / 1024).toFixed(0) + ' KB).');
-      say('Export ready: ' + name);
+      const note = damaged + await subtitleNote(burn, subtitles);
+      exportStatus(`Exported ${name} (${(result.size / 1024).toFixed(0)} KB${audioOnly ? '' : `, ${tenth(rate)} pictures per second`}).${note}`);
+      say('Export ready: ' + name + (note && '.' + note));
     } catch (error) {
       if (run !== controller) return;
-      if (error.name === 'AbortError') { $('[data-export-progress]').hidden = true; exportStatus('Export stopped.'); say('Export stopped.'); }
-      else {
-        exportStatus('Export failed: ' + reason(error));
-        say('Export failed. See the export status line.');
-      }
+      if (error.name === 'AbortError') { $('[data-export-progress]').hidden = true; report('Export stopped.'); }
+      else { $('[data-export-progress]').hidden = true; report('Export failed: ' + reason(error)); }
     } finally { endJob(run); }
   };
   exportStop.addEventListener('click', () => controller.abort());
@@ -881,16 +1124,18 @@ export function mountVideoStudio(host) {
   $('[data-export-frame]').addEventListener('click', async () => {
     const c = clip();
     if (!c) { say('Select a clip first.'); return; }
-    const interrupted = exportStop.hidden ? '' : ' The export was stopped.';
-    const at = video.currentTime || 0, frame = frameNow(), subtitles = $('[data-burn-subs]').checked && at >= startOf(c) && at <= endOf(c) ? subFile : null;
+    await pictureThere();
+    if (clip()?.key !== c.key) return;
+    const interrupted = exporting ? ' The export was stopped.' : '';
+    const at = video.currentTime || 0, frame = frameNow(), burn = $('[data-burn-subs]').checked && at >= startOf(c) && at <= endOf(c), subtitles = burn ? subFile : null;
     const passed = timelineLength(clips.slice(0, selected)) + (at - startOf(c)) / c.speed;
-    // The browser shows a picture from its time on, so the next one must not count.
-    const moment = { ...copyOf(c), trimStart: at + 0.001, trimEnd: at + 0.1, speed: 1 };
-    exportStatus('Grabbing frame…');
+    // The picture on the screen, from just after its beginning on, so that its time may be rounded.
+    const from = shownAt === null ? at : shownAt + 0.001, moment = { ...copyOf(c), trimStart: from, trimEnd: from + 0.1, speed: 1 };
+    report('Grabbing frame…');
     const run = startJob();
     try {
       const blob = await withEngine([moment], frame, async (job, parts) => {
-        const { inputs, filters } = timelineGraph(parts, frame, { sound: false, round: 'up' });
+        const { inputs, filters } = timelineGraph(parts, frame, { sound: false });
         let shown = 'picture';
         if (subtitles) {
           filters.push(`[picture]setpts=PTS+${passed.toFixed(3)}/TB,${await burnSubtitles(job, subtitles, { width: frame.w, height: frame.h })}[titled]`);
@@ -899,12 +1144,12 @@ export function mountVideoStudio(host) {
         await job.exec([...inputs, '-filter_complex', filters.join(';'), '-map', `[${shown}]`, '-frames:v', '1', 'frame.png']);
         const data = await job.ffmpeg.readFile('frame.png');
         return new Blob([data], { type: 'image/png' });
-      }, { signal: run.signal, progress: exportStatus });
+      }, { signal: run.signal, progress: report });
       showDownload(blob, 'frame.png');
-      exportStatus('Frame saved at ' + clock(at, true) + '.' + interrupted);
+      report('Frame saved at ' + clock(at, true) + '.' + await subtitleNote(burn, subtitles) + interrupted);
     } catch (error) {
       if (run !== controller) return;
-      exportStatus((error.name === 'AbortError' ? 'Frame grab stopped.' : 'Frame grab failed: ' + reason(error)) + interrupted);
+      report((error.name === 'AbortError' ? 'Frame grab stopped.' : 'Frame grab failed: ' + reason(error)) + interrupted);
     } finally {
       if (run === controller) $('[data-export-progress]').hidden = true;
       endJob(run);
@@ -938,7 +1183,7 @@ export function mountVideoStudio(host) {
   const readShape = () => ['aw', 'ah'].map(side => clampN(Math.round(read('create-' + side, side === 'aw' ? 16 : 9)), 1, 32));
   const updateCreateSummary = () => {
     const [aw, ah] = readShape(), res = $('[data-create-res]').value, size = frameSize([], { aspect: aw / ah, height: res });
-    $('[data-create-summary]').textContent = matchFirst ? 'Same shape and height as the first clip' : res === 'orig' ? `Match first clip height · aspect ${aw}:${ah}` : `${aw}:${ah} at ${res}p height (${size.w} × ${size.h})`;
+    $('[data-create-summary]').textContent = matchFirst ? 'Same shape and height as the first clip' : res === 'orig' ? `Match first clip height · aspect ${aw}:${ah}` : `${aw}:${ah} at ${res}p (${size.w} × ${size.h})`;
   };
   const createDialog = makeDialog(dialog, { closer: '[data-create-close]', first: '[data-create-name]' });
   const openCreateDialog = () => { renderPresets(); updateCreateSummary(); createDialog.open(); };
@@ -955,16 +1200,18 @@ export function mountVideoStudio(host) {
     const [aw, ah] = readShape(), res = $('[data-create-res]').value;
     const name = $('[data-create-name]').value.trim() || 'Untitled video';
     autosave.startNew();
-    project = { name, aspect: matchFirst ? null : aw / ah, shape: `${aw}:${ah}`, res };
-    $('[data-resolution]').value = res;
-    $('[data-export-name]').value = slug(name, { max: 80, fallback: 'video-studio' });
+    const unreadNote = stopReading();
+    project = { name, aspect: matchFirst ? null : aw / ah, shape: `${aw}:${ah}` };
+    writeFields({ ...NEW_FIELDS, resolution: res, exportName: slug(name, { max: 80, fallback: 'video-studio' }) });
+    $('[data-create-name]').value = 'Untitled video';
+    forgetDownload();
     clips = [];
+    setSubtitles(null);
     select(-1);
-    forgetFiles();
     history.reset();
     $('[data-project-info]').textContent += ' Add clips to begin.';
     closeCreateDialog();
-    say(`Created project "${name}". Add clips to the timeline.`);
+    say(`Created project "${name}". Add clips to the timeline.${unreadNote}`);
   });
   $('[data-create-open-clips]').addEventListener('click', () => { closeCreateDialog(); $('[data-add-clips]')?.click(); });
   const shortcuts = bindShortcuts(host, [
@@ -1012,16 +1259,17 @@ export function mountVideoStudio(host) {
       $('[data-preview-zoom]').dispatchEvent(new Event('change', { bubbles: true }));
     }
     else if (act === 'subs') $('[data-sub-file]')?.click();
-    else if (act === 'burn-subs') { const b = $('[data-burn-subs]'); b.checked = !b.checked; say(b.checked ? 'Subtitles will burn in on export.' : 'Subtitle burn-in off.'); }
+    else if (act === 'burn-subs') $('[data-burn-subs]').click();
     else if (act === 'shortcuts') say(shortcuts.text());
     else if (act === 'about') say('Video Studio: timeline editing with trim, crop, text overlays, subtitles, and ffmpeg export, entirely in your browser. Files never leave this device.');
   };
   bindMenus($('[data-menubar]'), runMenuAction);
+  history.reset();
   setVideoTool('select');
   select(-1);
   return Object.assign(() => {
     autosave.close();
-    leaving.abort();
+    reading.abort();
     shortcuts.dispose();
     controller.abort();
     setPlaying(false);

@@ -255,6 +255,12 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
       }
       throw new Error('The length of this file could not be read.');
     };
+    // Where the last picture or sound of a file ends, in seconds from its start, or 0 when that cannot be found out.
+    // A file that was cut off still states its full length.
+    const contentEnd = async (name = names[0]) => {
+      await exec(['-i', name, '-map', '0:v?', '-map', '0:a?', '-c', 'copy', '-f', 'null', '-']).catch(error => { if (signal?.aborted) throw error; });
+      return Math.max(0, ...logs.map(line => clockSeconds(line.match(/time=\s*(\d+:\d+:[\d.]+)/)?.[1])));
+    };
     const duration = async (kind, name = names[0]) => {
       const info = await probe(name);
       const stored = storedDuration(info, kind);
@@ -269,7 +275,7 @@ export async function engineTask(files, job, { signal, progress = () => {}, inPl
       if (!info || (video && !tracks.video.length) || (audio && !tracks.audio.length) || !storedDuration(info)) throw new Error(empty);
       return ffmpeg.readFile(name, undefined, { signal });
     };
-    return await job({ ffmpeg, exec, probe, duration, cueTimes, fullPicture, result, names, signal, progress });
+    return await job({ ffmpeg, exec, probe, duration, contentEnd, cueTimes, fullPicture, result, names, signal, progress });
   } catch (error) {
     if (signal?.aborted) throw stopped();
     // The engine reports its own crashes as plain text.

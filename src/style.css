@@ -675,6 +675,7 @@ body.studio-app #tool-widget .widget-panel { border: 0; border-radius: 0; min-he
 .timeline { position: relative; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 @media (max-width: 760px) { .timeline { flex-wrap: nowrap; overflow-x: auto; padding: 4px; } .timeline .clip-card { flex: none; width: 148px; } }
 .clip-card { width: 172px; border: 1px solid var(--border); border-radius: 8px; padding: 6px; cursor: pointer; background: var(--panel); }
+.clip-card > * { pointer-events: none; }
 .clip-card.is-active { border-color: var(--accent); }
 .clip-card img { width: 100%; max-height: 120px; object-fit: contain; display: block; border-radius: 5px; }
 .clip-card strong { display: block; font-size: 12px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

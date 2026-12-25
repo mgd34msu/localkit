@@ -12,8 +12,8 @@ let contentFormat, isAnimated, isPicture, pictureFormat, pictureOf;
 const needPictures = async () => { ({ contentFormat, isAnimated, isPicture, pictureFormat, pictureOf } = await import('../shared/pictures.js')); };
 let flattenLayers, psdNotes, readPsdFile;
 const needPsd = async () => { ({ flattenLayers, psdNotes, readPsdFile } = await import('../shared/psd.js')); };
-let bareVtt, convertSubtitles, hasStyleBlocks, readSubtitles;
-const needSubtitleFiles = async () => { ({ bareVtt, convertSubtitles, hasStyleBlocks, readSubtitles } = await import('../shared/subtitle-files.js')); };
+let bareVtt, convertSubtitles, readSubtitles, subtitleNotes;
+const needSubtitleFiles = async () => { ({ bareVtt, convertSubtitles, readSubtitles, subtitleNotes } = await import('../shared/subtitle-files.js')); };
 let channelWeights, decodeSound, levels, loudness, pauses, wavFile;
 const needSound = async () => { ({ channelWeights, decodeSound, levels, loudness, pauses, wavFile } = await import('../shared/sound.js')); };
 let bareBraces, burnSubtitles, engineAss, engineText, plainBraces, readSubtitleText, withoutJoiners;
@@ -445,8 +445,6 @@ const leftOut = (format, parts, notes = []) => {
   const note = [...notes, parts.some(Boolean) && `Left out, because ${format} cannot hold it: ${parts.filter(Boolean).join(', ')}. Choose MKV to keep everything.`].filter(Boolean).join(' ');
   return note ? { note } : {};
 };
-const styleNote = (source, name) => hasStyleBlocks(source, name) && 'The colors and places that this WebVTT file sets in STYLE and REGION blocks were left out.';
-const cueNote = count => count > 0 && `Left out ${count} cue${count > 1 ? 's' : ''} whose times could not be read.`;
 const subtitleFile = files('.srt,.vtt,.ass', false, 'Choose subtitle file', 'subs');
 tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectable track.', [video, subtitleFile, videoFormat, encodingField], async (values, context) => { await Promise.all([needMedia(), needSubtitleFiles(), needSubtitles()]); return engineTask(values.files, async job => {
   const subtitle = requireFile(values.subs, 'subtitle file');
@@ -483,7 +481,7 @@ tools['subtitle-muxer'] = tool('Embed a subtitle file into a video as a selectab
   const bytes = await keepOff(job, output, await job.result(output, { video: true }), [...tracks.video, ...tracks.audio, ...subtitles.map(({ stream }) => stream)]);
   const count = tracksOf(await job.probe(output)).subtitle.length;
   if (count !== kept.length + 1) throw new Error('The subtitle track could not be stored in this file. Choose MKV as the output format.');
-  return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [lost && `${lost} subtitle track${lost > 1 ? 's' : ''} stored as pictures`, covers.lost && coverName(covers.lost)], [encodingHint(read), styleNote(source, subtitle.name), cueNote(added.missing + readSubtitles(source, subtitle.name).unread)]) };
+  return { stats: { 'Subtitle tracks': count }, files: [download(basename(values.files[0].name) + '-subtitled.' + format.toLowerCase(), bytes, videoTypes[format])], ...leftOut(format, [lost && `${lost} subtitle track${lost > 1 ? 's' : ''} stored as pictures`, covers.lost && coverName(covers.lost)], [encodingHint(read), ...subtitleNotes(source, subtitle.name, added.missing)]) };
 }, context); });
 tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes the picture).', [video, subtitleFile, videoFormat, encodingField], async (values, context) => { await Promise.all([needMedia(), needSubtitleFiles(), needSubtitles()]); return engineTask(values.files, async job => {
   const subtitle = requireFile(values.subs, 'subtitle file'), read = readSubtitleText(await bytesOf(subtitle), values.encoding), source = read.text;
@@ -492,7 +490,7 @@ tools['subtitle-burner'] = tool('Burn subtitles visibly into a video (re-encodes
   const filters = [];
   for (const [i, picture] of tracksOf(info).video.entries()) filters.push(await burnSubtitles(job, subtitle, { ...pictureSize(picture), name: 'cue' + i, encoding: values.encoding }));
   const { bytes, left } = await filterVideo(job, filters, values.format, 'output.' + values.format.toLowerCase());
-  return { files: [download(basename(values.files[0].name) + '-subtitled.' + values.format.toLowerCase(), bytes, videoTypes[values.format])], ...leftOut(values.format, [left], [encodingHint(read), styleNote(source, subtitle.name), cueNote(readSubtitles(source, subtitle.name).unread)]) };
+  return { files: [download(basename(values.files[0].name) + '-subtitled.' + values.format.toLowerCase(), bytes, videoTypes[values.format])], ...leftOut(values.format, [left], [encodingHint(read), ...subtitleNotes(source, subtitle.name)]) };
 }, context); });
 tools['chapter-editor'] = tool('Embed chapters into a media file, or list the chapters already inside.', [files('video/*,audio/*,.mkv,.mov,.m4a,.mp4', false, 'Choose media'), choice('mode', 'Mode', ['Embed chapters', 'List chapters']), text('chapters', 'Chapters as HH:MM:SS Title per line', '00:00:00 Intro\n00:02:30 Main part\n00:05:00 Outro')], async (values, context) => { await needMedia(); return engineTask(values.files, async job => {
   const name = job.names[0];

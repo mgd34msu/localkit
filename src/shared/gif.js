@@ -1,5 +1,6 @@
 // Reads the frames of GIF files the way browsers show them, and picks the colors of frames for gifenc.
 // Works on plain bytes, so Node can test it.
+import { fitsCanvas } from './canvas.js';
 
 export const LONGEST_DELAY = 655350; // GIF stores hundredths of a second in 16 bits
 export const MOST_REPEATS = 65535;
@@ -51,6 +52,8 @@ export function readGif(bytes) {
   if (!frames.length) throw new Error('This GIF file holds no picture.');
   width = Math.max(width, frames[0].left + frames[0].width);
   height = Math.max(height, frames[0].top + frames[0].height);
+  // Damaged files can state any size, and pictures() takes the memory for it.
+  if (!fitsCanvas(width, height)) throw new Error(`This GIF file states a size of ${width} × ${height} pixels. Up to 16,384 pixels per side and 64 megapixels can be opened.`);
 
   function* pictures() {
     const screen = new Uint32Array(width * height), data = new Uint8ClampedArray(screen.buffer);

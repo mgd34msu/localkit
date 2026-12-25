@@ -366,15 +366,17 @@ export const VIDEOS = 'video/mp4,video/x-m4v,video/webm,video/ogg,video/quicktim
 export function takeFiles(input, { keep = false } = {}) {
   const files = [...input.files];
   if (!files.length) return files;
-  input.value = '';
-  if (keep) {
-    try {
-      const copies = new DataTransfer();
-      for (const file of files) copies.items.add(new File([file], file.name, { type: file.type, lastModified: file.lastModified }));
-      input.files = copies.files;
-    } catch { /* Without copies only the shown name is missing. */ }
-  }
+  if (keep) showFiles(input, files); else input.value = '';
   return files;
+}
+// Shows files in a file input, or that it holds none. This does not count as a choice, so no event follows.
+export function showFiles(input, files) {
+  input.value = '';
+  try {
+    const copies = new DataTransfer();
+    for (const file of files) copies.items.add(new File([file], file.name, { type: file.type, lastModified: file.lastModified }));
+    input.files = copies.files;
+  } catch { /* Only the shown name is missing. */ }
 }
 
 // Calls `use(files)` for every choice in a file input, also when the same file is chosen again.
@@ -465,6 +467,32 @@ function startDownload(link, place) {
   pressed.remove();
 }
 
+// ---- Lists ----
+
+// Shows a list with one element per item and keeps the elements when it is shown again. So the focus stays, and a press
+// that has just begun still becomes a click or a drag: when the user types in a field and then presses a row, the field
+// first reports its new value, which mostly shows the list again.
+//   const show = keptRows(box, { make: item => element, update: (element, item, index) => { … }, empty: '<p>…</p>' });
+//   show(items)   Every item has a `key` that no other one has.
+// What `update` makes again inside of a row should not take presses itself (pointer-events: none), and listeners belong to
+// `box` or to the row, not to what is made again.
+export function keptRows(box, { make, update, empty = '' }) {
+  const rows = new Map();
+  return items => {
+    const keys = new Set(items.map(item => item.key));
+    for (const key of [...rows.keys()]) if (!keys.has(key)) rows.delete(key);
+    const list = items.map((item, i) => {
+      if (!rows.has(item.key)) rows.set(item.key, make(item));
+      update(rows.get(item.key), item, i);
+      return rows.get(item.key);
+    });
+    for (const child of [...box.childNodes]) if (!list.includes(child)) child.remove();
+    // Only rows that are new or have moved are put into the page, because the others would lose the press.
+    list.forEach((row, i) => { if (box.childNodes[i] !== row) box.insertBefore(row, box.childNodes[i] || null); });
+    if (!list.length) box.innerHTML = empty;
+  };
+}
+
 // ---- Undo history ----
 
 function binarySize(value) {
@@ -533,6 +561,7 @@ export function sameState(a, b) {
 //             step, and that step goes away when the value ends where it began. With `amend: true` the change becomes
 //             part of the current step, for work that the user does not see as a step of its own.
 // state       the stored state of the current step
+// states      those of all steps, for example to find the files that Undo and Redo need
 export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 1024 * 1024, same = sameState, onChange = () => {} }) {
   let steps = [];
   let index = -1;
@@ -616,6 +645,7 @@ export function createHistory({ capture, restore, limit = 100, maxBytes = 256 * 
     get steps() { return steps.map(step => step.label); },
     get index() { return index; },
     get state() { return steps[index]?.state; },
+    get states() { return steps.map(step => step.state); },
     get bytes() { return bytes(); },
   };
   return history;
