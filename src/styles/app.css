@@ -16,7 +16,7 @@
   --danger: #f5a59e;
   --header-height: 70px;
   --rail-width: 226px;
-  /* What the storage notice covers at the bottom of the window. src/main.js measures it. */
+  /* What the storage notice covers at the bottom of the window. noticeRoom() in src/page-parts.js measures it. */
   --notice-room: 0px;
   /* The interface size is a zoom on body, which also multiplies vh. These stay one hundredth of the window. */
   --ui-zoom: 1;
@@ -241,7 +241,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .selected-files > div { display: flex; gap: 7px; align-items: center; font-size: .85rem; }
 .selected-files span { overflow-wrap: anywhere; }
 .selected-files small { margin-left: auto; color: var(--muted); white-space: nowrap; }
-.result { min-height: 185px; padding: 15px; display: grid; align-content: start; gap: 10px; overflow-wrap: anywhere; }
+.result { min-height: 185px; padding: 15px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; overflow-wrap: anywhere; }
 .result-empty { min-height: 130px; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--subtle); gap: 10px; font-size: .87rem; }
 .result-note, .muted { color: var(--muted); font-size: .88rem; }
 .hint { color: var(--muted); font-size: 12px; }
@@ -252,7 +252,9 @@ input[type="checkbox"] { accent-color: var(--accent); width: 17px; height: 17px;
 .stats dt { color: var(--muted); font-size: .78rem; }
 .stats dd { margin: 3px 0 0; font: 650 .95rem/1.45 var(--display); }
 .text-output, .diff-output, .tree { max-height: 510px; overflow: auto; padding: 11px; margin: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font: .85rem/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.text-output.columns { white-space: pre; overflow-wrap: normal; }
+/* Each line begins at the side of its script, as in the fields. Columns stay in their order. */
+.text-output, .diff-output { unicode-bidi: plaintext; }
+.text-output.columns { white-space: pre; overflow-wrap: normal; unicode-bidi: normal; }
 .tree details > :not(summary) { margin-left: 1rem; }
 .tree summary { cursor: pointer; }
 .diff-output .added { color: var(--added); background: #15733b40; }

@@ -171,10 +171,39 @@ test('tools that unpack or convert files hand over their content, not the list o
   assert.deepEqual(many.files.map(({ name }) => name), ['extracted.zip']);
   // Pictures have no text, and their names are not what the next tool expects.
   assert.equal((await run('zip-tool', await packageFiles([item('a.png', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]))], 'pictures'))).text, null);
+  // The files have other names than the entries of the archive, when Windows would not accept those.
+  const zip = await import('@zip.js/zip.js');
+  const packed = async (names) => {
+    const writer = new zip.ZipWriter(new zip.BlobWriter());
+    for (const name of names) await writer.add(name, new zip.TextReader('text of ' + name), { useWebWorkers: false });
+    return { name: 'odd.zip', blob: await writer.close() };
+  };
+  for (const name of ['a:b?.txt', 'dir\\letter.txt', 'dir/con|trol.txt']) assert.equal((await run('zip-tool', await packed([name]))).text, 'text of ' + name);
+  const six = await run('zip-tool', await packed(Array.from({ length: 6 }, (_, i) => `f/${i}:.txt`)));
+  assert.deepEqual([six.text.split('\n').length, six.text.split('\n')[5], six.files[0].name], [6, 'text of f/5:.txt', 'extracted.zip']);
   // A table that is about something else is passed on as before.
   const table = { headers: ['Name', 'Hours'], rows: [['Ada', 3]] };
   assert.equal((await handover({ table, files: [item('summary.csv', 'Name,Hours\nAda,3')] })).text, 'Name\tHours\nAda\t3');
   assert.equal((await handover({ table, files: [two] })).text, 'Name\tHours\nAda\t3');
+});
+
+test('files keep the date of their archive when they go to the next tool', async () => {
+  const { tools } = await import('../../src/tools/files.js'), at = Date.UTC(2021, 4, 6, 0, 8, 10), before = Date.now();
+  const one = (file) => handover({ files: [file] }).then(({ files }) => files[0].lastModified);
+  const blob = new Blob(['x'], { type: 'text/plain' });
+  assert.equal(await one({ name: 'a.txt', blob, time: at }), at);
+  assert.equal(await one({ name: 'a.txt', blob, time: 0 }), 0);
+  assert.equal(await one({ name: 'b.txt', blob: new File([blob], 'a.txt', { lastModified: at }) }), at);
+  assert.equal(await one(new File(['x'], 'a.txt', { lastModified: at })), at);
+  for (const time of [undefined, null, NaN, Infinity, '2021']) assert.ok(await one({ name: 'a.txt', blob, time }) >= before, String(time));
+  // From an archive through the next tool into another archive.
+  const progress = { progress() {} };
+  const { files: [tar] } = await tools['tar-tool'].run({ mode: 'Create', gzip: true, name: 'letters', files: [new File(['Ada'], 'letter.txt', { lastModified: at })] }, progress);
+  const { files } = await handover(await tools['tar-browser'].run({ files: [new File([tar.blob], tar.name)], filter: '', extract: true }, progress));
+  assert.deepEqual(files.map(({ name, lastModified }) => [name, lastModified]), [['letter.txt', at]]);
+  const packed = await tools['zip-create'].run({ files, folder: [], name: 'again', password: '' }, progress);
+  const { files: [again] } = await handover(await tools['zip-tool'].run({ files: [new File([packed.files[0].blob], 'again.zip')], password: '', filter: '', extract: true }, progress));
+  assert.equal(again.lastModified, at);
 });
 
 // Stands in for the 2D context of a canvas: every letter is 8 pixels wide.
@@ -210,6 +239,63 @@ test('texts whose lines stand in columns are told from others', () => {
     '', 'one line with a | in it', 'A sentence.  Another one.', '{\n  "a": 1,\n  "b": {\n    "c": "a long text"\n  }\n}', 'Dear Ada,\n\nthe parcel arrived.  Thank you.\nMany greetings', 'a\tb\n1\t2',
     'deadbeefdeadbeefdeadbeefdeadbeef', 'const total = a + b;\nconst other = some(a) + c;\nreturn total;', '|', '   ',
   ]) assert.ok(!standsInColumns(text), text);
+});
+test('hex dumps of other programs and of any length stand in columns, numbers and notes that look like one do not', async () => {
+  const { tools } = await import('../../src/tools/devkit.js');
+  for (const [input, perLine] of [['H', 16], ['Hello', 16], ['x'.repeat(33), 16], ['x'.repeat(100), 64], ['abc', 1], ['be ef be ef be ef', 16]]) {
+    const { text } = await tools['hexdump-viewer'].run({ input, mode: 'Text bytes', perLine });
+    assert.ok(standsInColumns(text), text);
+  }
+  for (const text of [
+    '00000000: 4865 6c6c 6f                             Hello', '00000000: 3031 3233 3435 3637 3839 6162 6364 6566  0123456789abcdef',
+    '0000000 7b0a 2020 226e 616d 6522 3a20 226c 6f63\n0000010 616c 6b69 7422 2c0a\n0000018', '0000000 6548 6c6c 006f\n0000005',
+    '00000000  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|\n*\n00000040  61 62                                             |ab|\n00000042',
+    '000000 7b 0a 20 20\r\n000004 22 6e 61 6d\r\n000008 65',
+  ]) assert.ok(standsInColumns(text), text);
+  const note = 'We met in the office and spoke about the plan for the next year. '.repeat(4);
+  for (const text of [
+    '1000000 2000 3000 4500 '.repeat(30).trim(), '20261224 10 30 ' + note, `20261224 10 30 ${note}\n20261225 11 15 ${note}\n20261226 12 00 ${note}`,
+    `20261224 10  ${note}\n20261225 11  ${note}`, '030123456 78 90 12, ' + note,
+    // One long line of digits was too much for the first pattern.
+    '0'.repeat(1e7),
+  ]) assert.ok(!standsInColumns(text), text.slice(0, 100));
+});
+test('pictures made of characters stand in columns, Braille and Morse text does not', async () => {
+  const { tools } = await import('../../src/tools/devkit.js'), { tools: words } = await import('../../src/tools/text.js'), { tools: developer } = await import('../../src/tools/developer.js');
+  for (const input of ['HELLO', 'I', 'EEEE EEEE', 'AB\nCD EF\nGG']) for (const mode of ['Blocks', 'Hashes']) {
+    const { text } = await tools['ascii-art'].run({ input, mode });
+    assert.ok(standsInColumns(text), text);
+  }
+  const rows = (palette, columns) => Array.from({ length: 30 }, (_, y) => Array.from({ length: columns }, (_, x) => palette[(x * y) % palette.length]).join('')).join('\n');
+  assert.ok(standsInColumns(rows(' .:-=+*#%@', 80)) && standsInColumns(rows('\u2800\u2807\u28ff', 100) + '\n'));
+  // A picture in one shade
+  assert.ok(standsInColumns(Array(30).fill('@'.repeat(80)).join('\n')));
+  for (const [tool, mode] of [[words['braille-translator'], 'Text to Braille'], [developer['morse-code'], 'Encode']]) {
+    const made = await tool.run({ mode, input: 'The first sentence of a longer text\nAnother one that follows it here\nand the end' }), text = made.text ?? made;
+    assert.ok(text.length > 80 && !/[a-z]/i.test(text) && !standsInColumns(text), text);
+  }
+  assert.ok(!standsInColumns('A'.repeat(64) + '\n' + 'B'.repeat(64)));
+});
+test('lists, letters and logs with two spaces in them break, tables with long cells do not', () => {
+  const words = (count) => 'the quick brown fox jumps over the lazy dog and runs away '.repeat(count).trim();
+  const list = (mark) => [8, 9, 10, 11].map((n) => `${mark(n)}${n} ${words(1)}`).join('\n');
+  for (const text of [
+    list((n) => n + '.  '), list((n) => (n + '.').padEnd(5)), list(() => '*  '), list((n) => `  (${'abcd'[n - 8]})  `), `From:  ${words(4)}\nText:  ${words(6)}`,
+    Array.from({ length: 20 }, (_, i) => `2026-12-25 10:00:${10 + i}  ${i % 2 ? 'INFO ' : 'ERROR'}  ${i} ${words(3)}`).join('\n'),
+    `A sentence that stands here.  ${words(3)}.  And one more.\n`.repeat(5), 'We write C++ and C.\nIt is a + b.',
+  ]) assert.ok(!standsInColumns(text), text.slice(0, 200));
+  for (const text of [
+    '  --all      Show all files\n  --output   Write the result to this file\n  -v         Say more', ' id | name \n----+------\n  1 | Ada\n  2 | Lin',
+    `+${'-'.repeat(240)}+\n| ${words(3).padEnd(239)}|\n| ${words(4).padEnd(239)}|\n+${'-'.repeat(240)}+`, ` id | name | note\n----+------+-----\n  1 | Ada  | ${words(4)}\n  2 | Lin  | ${words(5)}`,
+    'NAME      READY   AGE\r\nweb-1     1/1     5d\r\ndatabase  0/1     12h',
+  ]) assert.ok(standsInColumns(text), text.slice(0, 200));
+});
+test('looking for columns takes little time for long texts', () => {
+  const start = processorTime();
+  for (const text of [' '.repeat(1e7), '0000 '.repeat(2e6), Array.from({ length: 500 }, (_, i) => 'a  '.repeat(330) + i).join('\n'), Array.from({ length: 500 }, (_, i) => '|'.repeat(990) + i).join('\n'),
+    Array.from({ length: 500 }, (_, i) => (i * 64).toString(16).padStart(8, '0') + '  ' + '41 '.repeat(64) + ' '.repeat(120) + 'y'.repeat(64)).join('\n')]) standsInColumns(text);
+  const used = processorTime() - start;
+  assert.ok(used < 3000, used + ' ms');
 });
 
 test('the quick test for the calendar button lets every form of a date through that is read', () => {

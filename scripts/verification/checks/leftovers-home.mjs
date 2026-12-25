@@ -328,9 +328,18 @@ export const checks = [
     async run({ open }) {
       const session = await open();
       await session.runTool('toml-converter', { input: 'a = 1\nb = = 2\n', mode: 'TOML to JSON' });
-      const [text, shown] = await session.page.locator('#result .error').evaluate((node) => [node.textContent, node.innerText]);
-      assert.match(text, /\n/);
-      assert.equal(shown.split('\n').length, text.split('\n').length);
+      // The place of the first character of every line that is not empty. innerText would count the break before a block twice.
+      const [text, tops] = await session.page.locator('#result .error').evaluate((node) => {
+        const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT), range = document.createRange(), tops = [];
+        while (texts.nextNode()) for (const { index } of texts.currentNode.data.matchAll(/^.*\S/gm)) {
+          range.setStart(texts.currentNode, index);
+          range.setEnd(texts.currentNode, index + 1);
+          tops.push(range.getBoundingClientRect().top);
+        }
+        return [node.textContent, tops];
+      });
+      assert.equal(tops.length, 4, text);
+      assert.ok(tops.every((top, i) => !i || top > tops[i - 1] + 5), String(tops));
     },
   },
   {

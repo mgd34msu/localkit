@@ -44,18 +44,46 @@ export function resultText(result) {
   return null;
 }
 
-// Whether the lines of a text stand in columns, as in a hex dump, a table drawn with letters or the output of ls. When they
-// break at the edge of the page, nothing stands below each other any more. A column begins behind two spaces or at a line
-// that is drawn with | + or box characters, at the same place in most lines.
+// Whether the lines are a hex dump: an offset, as many bytes as lie between it and the next one, and often the same bytes
+// as characters. A single line has no next offset, so it needs the characters.
+function isHexDump(lines) {
+  // A * stands for lines that are left out because they repeat the one before.
+  const rows = lines.filter(line => line !== '*'), offsets = rows.map(row => parseInt(/^[\da-f]{6,16}(?=[:h]? |$)/i.exec(row)?.[0], 16));
+  if (offsets.some(Number.isNaN) || rows.some(row => row.length > 400)) return false;
+  const holds = (row, count, least) => count > 0 && count <= 64 && new RegExp(String.raw`^[\da-f]+[:h]? +(?:[\da-f]{2} {0,2}){${count}} *(?! )\|?.{${least},${count}}\|? *$`, 'i').test(row);
+  // The characters can look like bytes as well, so every number of bytes is tried.
+  if (rows.length === 1) return Array.from({ length: 64 }, (_, i) => i + 1).some(count => holds(rows[0], count, 1));
+  return rows.length > 1 && rows.slice(0, -1).every((row, i) => holds(row, Math.min(offsets[1] - offsets[0], offsets[i + 1] - offsets[i]), 0));
+}
+// Whether the lines are a picture made of characters: all of the same length without a letter or digit, or block letters.
+const isPicture = lines => lines.length > 1 && lines.every(line => line.length <= 1000 && !/[\p{L}\p{N}]/u.test(line))
+  && (lines.every(line => line.length === lines[0].length) || lines.every(line => /^[\s#\u2580-\u259f]+$/.test(line)));
+// Whether the lines of a text stand in columns, as in a hex dump, a table drawn with letters, the output of kubectl get or
+// a picture made of characters. When they break at the edge of the page, nothing stands below each other any more. A column
+// begins behind two spaces or at a line that is drawn with | + or box characters, at the same place in most lines.
 export function standsInColumns(text) {
-  const lines = text.split('\n', 500).filter(line => line.trim());
-  if (lines.length && lines.every(line => /^[\da-f]{6,}:? +(?:[\da-f]{2,4} +){2}/i.test(line))) return true;
-  const starts = new Map();
-  for (const line of lines) for (const { index, 0: found } of line.slice(0, 1000).matchAll(/(?<=\S) {2,}(?=\S)|(?<!^)[|+\u2500-\u257f]/g)) {
-    const at = index + (found[0] === ' ' ? found.length : 0);
-    starts.set(at, (starts.get(at) || 0) + 1);
+  const all = text.split('\n', 500).map(line => line.replace(/\r$/, '')).filter(line => line.trim());
+  if (all.length && (isHexDump(all) || isPicture(all))) return true;
+  // The same line twice says nothing about columns.
+  const lines = [...new Set(all)].map(line => line.slice(0, 1000)), places = new Map();
+  if (lines.length < 2) return false;
+  for (const line of lines) for (const { index, 0: found } of line.matchAll(/(?<=\S) {2,}(?=\S)|(?<!^)[|+\u2500-\u257f]/g)) {
+    const drawn = found[0] !== ' ';
+    // The number or mark of a list item is no column.
+    if (!drawn && /^\s*(?:[-*+\u2022\u2013]|\(?(?:\d+|[a-z])[.)])$/i.test(line.slice(0, index))) continue;
+    const at = index + (drawn ? 0 : found.length), place = places.get(at) || { lines: 0, last: 0, drawn: 0, widths: new Set() };
+    places.set(at, place);
+    place.lines++;
+    if (drawn) { place.drawn++; if (at === line.length - 1) place.last++; } else place.widths.add(found.length);
   }
-  return lines.length > 1 && Math.max(0, ...starts.values()) >= lines.length * .7;
+  const most = count => count >= lines.length * .7, columns = [...places.values()].filter(place => most(place.lines)), drawn = columns.filter(place => most(place.drawn));
+  // A line at the right edge or several columns make a table, however long its cells are.
+  if (columns.length > 2 || drawn.length > 1 || drawn.some(place => most(place.last))) return true;
+  // Spaces fill a column up, so their number differs. Behind a label or a sentence it is always the same.
+  if (columns.length < 2 && !drawn.length && !columns.some(place => place.widths.size > 1)) return false;
+  // Sentences behind a name or a time are read as text, which breaks.
+  const sentence = line => line.split(/ {2,}|[|\u2500-\u257f]/).some(cell => cell.length > 80 && cell.split(' ').length > 8);
+  return lines.filter(sentence).length < lines.length / 2;
 }
 
 // Something like a date: it lets through every form that readDates() in extract-values.js reads. holdsDates() in ics.js loads that
@@ -92,7 +120,9 @@ function asFile(file) {
   const blob = file.blob || file;
   const typed = blob.type && blob.type !== 'application/octet-stream';
   if (file instanceof File && typed) return file;
-  return new File([blob], file.name, { type: typed ? blob.type : TYPES[file.name.split('.').pop().toLowerCase()] || 'application/octet-stream' });
+  // The date of a file from an archive stays, as in packageFiles().
+  const lastModified = Number.isFinite(file.time) ? file.time : blob.lastModified ?? Date.now();
+  return new File([blob], file.name, { type: typed ? blob.type : TYPES[file.name.split('.').pop().toLowerCase()] || 'application/octet-stream', lastModified });
 }
 export const TEXT_LIMIT = 25 * 1024 ** 2;
 // The text of a file in any encoding, or null if it does not hold text or is longer than 25 MB. The content decides, not the
@@ -107,9 +137,10 @@ export async function fileText(file) {
 }
 
 // The files that a table lists by name in its first column, as tools that unpack or convert files do, or null when it is
-// about something else. Those tools put more than five files into one ZIP.
+// about something else. Those tools put more than five files into one ZIP. The table has the names of the archive, and the
+// files those that Windows accepts, so both are compared in the way that namesOnly() in tools/files.js writes them.
 async function listedFiles({ rows }, files) {
-  const lastPart = name => String(name ?? '').split('/').at(-1), names = new Set(rows.map(row => lastPart(row[0])));
+  const lastPart = name => String(name ?? '').split(/[/\\]/).at(-1).replace(/[<>:"|?*\u0000-\u001f]/g, '_'), names = new Set(rows.map(row => lastPart(row[0])));
   const list = files => files.some(file => names.has(lastPart(file.name))) ? files : null;
   if (list(files) || files.length !== 1 || !/\.zip$/i.test(files[0].name)) return list(files);
   const { BlobWriter } = await import('@zip.js/zip.js');

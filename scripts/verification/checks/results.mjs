@@ -1,6 +1,7 @@
 // What a page offers after a tool has run: tables, the editable text, the JSON tree, charts, pinned results and samples.
 import assert from 'node:assert/strict';
 import { fillText, processorTime } from '../browser.mjs';
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -706,6 +707,117 @@ export const checks = [
         await session.runTool('sort-lines', { input: 'Abgabe\n12 boxes 2024' });
         assert.equal(await button.isVisible(), false);
       }
+    },
+  },
+  {
+    tool: 'yaml-json',
+    name: 'a message with quoted lines stays inside its panel, and only these lines scroll',
+    async run({ open }) {
+      const cases = [
+        ['yaml-json', 'description: a service that listens on port 8080: and answers every request of the network\nd: 1'],
+        ['toml-converter', 'title = "The quick brown fox jumps over the lazy dog"\nowner = Ada Lovelace of London, and her many friends in the town\nb=1'],
+        ['css-formatter', '.card, .panel, .box, .tile { background: linear-gradient(90deg, red, blue) '], ['mermaid-studio', 'graph TD\n A-->\n'],
+      ];
+      const measured = (page, box) => page.locator(box).first().evaluate((node) => {
+        const quoted = node.querySelector('.quoted-lines'), panel = (node.closest('.tool-panel, #recipe-result, #recipe-log') ?? node.parentElement).getBoundingClientRect(), whole = document.createRange();
+        whole.selectNodeContents(node);
+        const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT), outside = [];
+        while (texts.nextNode()) if (!quoted?.contains(texts.currentNode)) {
+          whole.selectNodeContents(texts.currentNode);
+          if ([...whole.getClientRects()].some(({ right }) => right > panel.right)) outside.push(texts.currentNode.data);
+        }
+        return { inside: node.getBoundingClientRect().right <= panel.right, outside, scrolls: quoted ? quoted.scrollWidth > quoted.clientWidth && getComputedStyle(quoted).overflowX === 'auto' : null, quoted: quoted?.textContent, page: document.documentElement.scrollWidth - innerWidth };
+      });
+      for (const width of [1280, 390]) {
+        const session = await open({ viewport: { width, height: 900 } }), { page } = session;
+        for (const [id, input] of cases) {
+          await session.runTool(id, { input });
+          const { quoted, ...box } = await measured(page, '#result .error');
+          assert.match(quoted, /\^/, id);
+          assert.deepEqual(box, { inside: true, outside: [], scrolls: id !== 'mermaid-studio', page: 0 }, `${id} at ${width}`);
+          if (id === 'mermaid-studio') assert.doesNotMatch(quoted, /Expecting/);
+        }
+        await page.goto(session.origin + '/#/recipes');
+        await page.locator('[data-step-tool="0"]').selectOption('toml-converter');
+        await page.locator('#recipe-input').fill(cases[1][1].replace('friends', 'friends and all of their relatives'));
+        await page.locator('[data-recipe-run-draft]').click();
+        for (const box of ['#recipe-result .error, #recipe-log li:has(.quoted-lines)', '#recipe-log li:has(.quoted-lines), #recipe-result .error']) {
+          await page.locator(box).first().waitFor();
+          const { quoted, ...shown } = await measured(page, box);
+          assert.match(quoted, /\^/);
+          assert.deepEqual([shown.inside, shown.outside, shown.page], [true, [], 0], `recipe at ${width}`);
+        }
+      }
+    },
+  },
+  {
+    tool: 'image-to-ascii',
+    name: 'pictures made of characters keep their lines, and numbered lists and notes break at the edge',
+    async run({ open }) {
+      const files = { name: 'gray.png', mimeType: 'image/png', buffer: execFileSync('magick', ['-size', '320x240', 'gradient:black-white', 'png:-']) };
+      const long = 'words that make a long line of text '.repeat(7);
+      for (const width of [1280, 390]) {
+        const session = await open({ viewport: { width, height: 900 } }), { page } = session;
+        const shown = () => page.locator('#result .text-output').evaluate((node) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return { rows: new Set([...range.getClientRects()].map((part) => Math.round(part.top))).size, lines: node.textContent.replace(/\n$/, '').split('\n').length, wide: node.scrollWidth > node.clientWidth, page: document.documentElement.scrollWidth - innerWidth };
+        });
+        for (const [id, lines] of [['image-to-ascii', 30], ['braille-art-converter', 38]]) {
+          await session.runTool(id, { files });
+          assert.deepEqual(await shown(), { rows: lines, lines, wide: true, page: 0 }, `${id} at ${width}`);
+        }
+        for (const input of [`1.  ${long}\n2.  second ${long}\n3.  the third ${long}`, `20261224 10 30 ${long}${long}`, '1000000 2000 3000 4500 '.repeat(30), `From:  ${long}\nText:  other ${long}`]) {
+          await session.runTool('sort-lines', { input });
+          const { rows, lines, wide } = await shown();
+          assert.ok(!wide && rows > lines * 2, `${input.slice(0, 40)} at ${width}`);
+        }
+      }
+    },
+  },
+  {
+    tool: 'tar-browser',
+    name: 'files of an archive keep their date in the next tool',
+    async run({ open }) {
+      const { tools } = await import('../../../src/tools/files.js'), taken = new Date(2021, 4, 6, 2, 8, 10).getTime();
+      const { files: [tar] } = await tools['tar-tool'].run({ mode: 'Create', gzip: true, name: 'few', files: ['a.txt', 'b.txt'].map((name) => new File([name], name, { lastModified: taken })) }, { progress() {} });
+      const session = await open(), { page } = session;
+      await session.runTool('tar-browser', { files: { name: tar.name, mimeType: 'application/gzip', buffer: Buffer.from(await tar.blob.arrayBuffer()) }, extract: true });
+      await page.locator('[data-send-output]').first().selectOption('zip-create');
+      const second = page.locator('.second-tool');
+      await page.waitForFunction(() => /b\.txt/.test(document.querySelector('.second-tool')?.textContent));
+      await second.locator('form button[type=submit], form #run').first().click();
+      const [download] = await Promise.all([page.waitForEvent('download'), second.locator('a.download-link').first().click()]);
+      const { ZipReader, BlobReader } = await import('@zip.js/zip.js'), parts = [];
+      for await (const part of await download.createReadStream()) parts.push(part);
+      const entries = await new ZipReader(new BlobReader(new Blob(parts))).getEntries();
+      assert.deepEqual(entries.map(({ filename, lastModDate }) => [filename, lastModDate.getTime()]), [['a.txt', taken], ['b.txt', taken]]);
+    },
+  },
+  {
+    tool: 'trim-whitespace',
+    name: 'Hebrew and Arabic lines of a result begin at the right, others and tables at the left',
+    async run({ open }) {
+      const session = await open(), { page } = session;
+      // The middle of the letters at two places of a line, and the box that they stand in.
+      const places = (box, line, ...at) => page.locator(box).first().evaluate((node, { line, at }) => {
+        const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT), range = document.createRange(), { left, right } = node.getBoundingClientRect();
+        while (texts.nextNode() && !texts.currentNode.data.includes(line));
+        const from = texts.currentNode.data.indexOf(line);
+        return at.map((place) => { range.setStart(texts.currentNode, from + place); range.setEnd(texts.currentNode, from + place + 1); const one = range.getBoundingClientRect(); return ((one.left + one.right) / 2 - left) / (right - left); });
+      }, { line, at });
+      for (const line of ['שלום עולם.', 'مرحبا بالعالم.']) {
+        await session.runTool('trim-whitespace', { input: `${line}\nplain words.` });
+        const [first, stop] = await places('#result .text-output', line, 0, line.length - 1), [start, end] = await places('#result .text-output', 'plain words.', 0, 11);
+        assert.ok(first > .9 && stop < first && start < .1 && end > start, JSON.stringify([line, first, stop, start, end]));
+        assert.equal(await page.locator('#result .text-output').evaluate((node) => { node.focus(); return node.innerText; }), `${line}\nplain words.`);
+      }
+      await session.runTool('text-diff', { before: 'שלום עולם.\nשורה', after: 'שלום לכולם.\nשורה' });
+      assert.ok((await places('#result .diff-output', 'שורה', 0))[0] > .9);
+      // The columns of a drawn table keep their order.
+      await session.runTool('ascii-table', { input: 'שם,עיר\nעדה,Paris\nLin,אוסלו' });
+      const [name, city] = await places('#result .text-output', 'עדה', 0, 'עדה'.length + 3);
+      assert.ok(name < city && city < .5, JSON.stringify([name, city]));
     },
   },
 ];

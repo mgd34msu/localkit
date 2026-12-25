@@ -2,8 +2,8 @@
 import { icon } from './icons.js';
 import { packageFiles } from './tools/files.js';
 import { saveToFolder } from './shared/folders.js';
-import { fittingText, writeNames } from './shared/chart-names.js';
-import { extent, isNested, stringifyJSON } from './shared/numbers.js';
+import { drawResultChart } from './shared/result-chart.js';
+import { isNested, stringifyJSON } from './shared/numbers.js';
 import { sortedIndexes, tableMarkup } from './shared/tables.js';
 import { diffTextLines } from './shared/diff.js';
 import { esc } from './shared/studio.js';
@@ -140,7 +140,8 @@ export function messageMarkup(message) {
   if (mark < 0) return esc(message);
   let from = mark - 1, to = mark + 1;
   while (from > 1 && lines[from - 1].trim()) from--;
-  while (to < lines.length && lines[to].trim()) to++;
+  // Behind the mark only lines with a number or a bar are quoted. Others are part of the message and break at the edge.
+  while (to < lines.length && /^[\s>]*(?:\d+ *[:|│]|[|│╵])/.test(lines[to])) to++;
   const [before, quoted, after] = [lines.slice(0, from), lines.slice(from, to), lines.slice(to)].map(part => part.map(line => esc(line) + '\n').join(''));
   return `${before}<span class="quoted-lines">${quoted}</span>${after}`.replace(/\n$/, '').replace(/\n<\/span>$/, '</span>');
 }
@@ -274,7 +275,7 @@ export function showResult(pane, value) {
   else if (result.html && node.querySelector('.shown-document table')) enhanceTable(node.querySelector('.shown-document table'));
   if (result.tree !== undefined) showTree(node.querySelector('[data-result-tree]'), result.tree);
   pane.takeEdits = textNode ? followEdits(pane, textNode, result) : null;
-  if (result.chart) drawChart(node.querySelector('canvas'), result.chart);
+  if (result.chart) drawResultChart(node.querySelector('canvas'), result.chart);
   if (result.preview && !live) node.querySelector('iframe').srcdoc = result.preview;
   result.follow?.(text => {
     if (pane.output !== result) return;
@@ -337,58 +338,6 @@ function showTree(box, value) {
     row.replaceWith(part.content);
     (first.matches('details') ? first.firstElementChild : first.querySelector('button')).focus({ preventScroll: true });
   });
-}
-export function drawChart(canvas, { mode, points, label }) {
-  const ctx = canvas.getContext('2d');
-  const width = canvas.width, height = canvas.height;
-  const color = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
-  const foreground = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
-  const values = points.map(([, value]) => value);
-  if (!values.length) return;
-  let [min, max] = extent([0, ...values]);
-  if (min === max) max = 1;
-  ctx.font = '14px sans-serif';
-  ctx.fillStyle = foreground;
-  ctx.fillText(fittingText(ctx, label || '', width - 44), 22, 24);
-  if (mode === 'Pie') {
-    const total = values.reduce((sum, value) => sum + Math.max(value, 0), 0);
-    let start = -Math.PI / 2;
-    points.forEach(([name, value], i) => {
-      if (!total || value <= 0) return;
-      const end = start + 2 * Math.PI * value / total;
-      ctx.fillStyle = `hsl(${i * 137.5}, 63%, 59%)`;
-      ctx.beginPath(); ctx.moveTo(215, 177); ctx.arc(215, 177, 130, start, end); ctx.fill();
-      if (i < 12) { ctx.fillRect(390, 55 + i * 21, 12, 12); ctx.fillStyle = foreground; ctx.fillText(fittingText(ctx, name, width - 424), 414, 65 + i * 21); }
-      start = end;
-    });
-    return;
-  }
-  // The largest and the smallest value and the zero line are named on the left, where they do not overlap.
-  const largest = Math.max(max, -min), format = new Intl.NumberFormat('en', { notation: largest < 0.0001 || largest >= 1e15 ? 'scientific' : 'compact', maximumSignificantDigits: 3 });
-  const named = [...new Set([max, 0, min])].map(value => [value, value ? format.format(value) : '0']);
-  const left = Math.max(60, ...named.map(([, text]) => Math.ceil(ctx.measureText(text).width) + 14));
-  const step = (width - left - 35) / values.length;
-  const y = value => height - 54 - (value - min) / (max - min) * (height - 102);
-  ctx.strokeStyle = foreground;
-  ctx.globalAlpha = 0.35;
-  ctx.beginPath(); ctx.moveTo(left, y(0)); ctx.lineTo(width - 20, y(0)); ctx.stroke(); ctx.globalAlpha = 1;
-  ctx.fillStyle = foreground;
-  ctx.textAlign = 'right';
-  for (const [value, text] of named) if (value === 0 || Math.abs(y(value) - y(0)) > 14) ctx.fillText(text, left - 6, y(value) + 5);
-  ctx.textAlign = 'left';
-  ctx.strokeStyle = ctx.fillStyle = color;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  values.forEach((value, i) => {
-    const x = left + (i + 0.5) * step;
-    if (mode === 'Line') { if (i) ctx.lineTo(x, y(value)); else ctx.moveTo(x, y(value)); }
-    else if (mode === 'Scatter') { ctx.moveTo(x + 3, y(value)); ctx.arc(x, y(value), 3, 0, 2 * Math.PI); }
-    else ctx.fillRect(x - step * .33, Math.min(y(value), y(0)), Math.max(1, step * .66), Math.abs(y(0) - y(value)));
-  });
-  if (mode === 'Line') ctx.stroke();
-  if (mode === 'Scatter') ctx.fill();
-  ctx.fillStyle = foreground;
-  writeNames(ctx, points.map(([name]) => name), { left, step, y: height - 23 });
 }
 export function presentationControls(panel, form, goToPage) {
   const controls = document.createElement('div');
