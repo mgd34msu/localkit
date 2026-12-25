@@ -115,6 +115,42 @@ test('phone numbers between years, amounts and dates that version 1.1.0 took for
   // Rows with such a check digit that hold no phone number
   for (const line of ['and 7 425 689 978-9-40-785527-0', '2014 2020-06261 22:55:18']) assert.equal(scan(line), line);
 });
+const scanAll = (lines) => { for (const [line, wanted] of Object.entries(lines)) assert.equal(scan(line), wanted, line); };
+test('a phone number directly in front of a card is hidden whole and apart from it', () => {
+  for (const card of ['4111 1111 1111 1111', '5555 5555 5555 4444', '3782 822463 10005']) for (const phone of ['1800 152 161', '06 1 130 5136', '612 345 138', '0171 234 53 99', '+49 30 1234 138', '312-555-0147', '8 029 491 19 11']) assert.equal(scan(`${phone} ${card}`), '[phone] [card]', `${phone} ${card}`);
+  // The last group of the number and the first three of the card have the check digit of one as well.
+  scanAll({ '06 1 136 5726 6011 8908 7734 6005': '[phone] [card]', '812 3497 2467 5188 5735 8409 2737': '[phone] [card]', '2132 4761 5130 2822 6242 9125': '[card]', '9722 4722-4016-2669-5372 35': '9722 [card]', '1800 795 653 4541 3943 2932 2395 812 4614 5528': '[phone] [card] [phone]' });
+});
+test('a row that is a card by chance leaves no digit of the phone number open that it cuts', () => {
+  for (const line of ['Fax 99578 06494 0171 4225565', 'Fax 3646 089 435 215 35 6196', 'Fax 97160 14196 333 5525992', 'Fax 90630 04460 98765 86293', 'Fax 95369 05718 312-555-5115', 'Fax 812 3468 8975 68602']) assert.equal(scan(line), 'Fax [card]', line);
+  // A postcode beside the number stays.
+  scanAll({ 'Fax 98186 08985 06 1 117 4380 2024': 'Fax [card]', 'Fax 93647 07769 06 1 942 4555 99851 14554': 'Fax 93647 [card]', 'Fax 3735 0171 397 65 87 44651': 'Fax [card] 44651', '41111 11111 111111 12/27': '[card] 12/27' });
+});
+test('a phone number with another number on both sides, behind a year with a hyphen or in front of an amount is hidden', () => {
+  scanAll({
+    '2020 612 345 678 2023': '2020 [phone] 2023', '1234 0171 234 56 78 1234': '1234 [phone] 1234', '1997-09-06 612 345 678 804': '1997-09-06 [phone]', '2018-0171 1234567': '[phone]', '2018-030 1234567': '[phone]',
+    '812 3456 5101': '[phone]', 'Ada $57,872 812 3456 5101': 'Ada $57,872 [phone]', '$57,872 812 3456 5101': '$57,872 [phone]', '$91,283 9123 6436 271,86': '$91,283 [phone] 271,86',
+  });
+  for (const line of ['2018-01 12345678', '2026-05474 37266', '842 1024 2048', '857 2016 2014', '407.311.22 622,13', '1 24 883 922,67', '2024-01-05 612 345 678 804\n2024-01-06 611 345 678 804\n2024-01-07 612 348 678 804']) assert.equal(scan(line), line);
+});
+test('the second of two numbers with two spaces between them is hidden whatever the first one ends with', () => {
+  for (const first of ['312-555-0147', '+1 312-555-0072', '089 333593-0', '0171-1234567', '3125550147', '(312) 555-0204']) for (const second of ['13802478090', '9876543210', '7700 986084']) for (const word of ['Phone:', 'Handy:', 'Tel.']) { const line = `${word} ${first}  ${second}`; assert.equal(scan(line), `${word} [phone]  [phone]`, line); assert.doesNotMatch(redact(line), /\d/, line); }
+  for (const rest of ['2024-01-05', '1700000000000', '5 628 629', '1234567']) assert.equal(scan(`Tel: 555-0147  ${rest}`), `Tel: [phone]  ${rest}`);
+});
+test('counts, sizes and amounts below a heading that only mentions phones stay, numbers below "Phone" and "Mobile" are hidden', () => {
+  for (const table of ['Phone calls per day\n100 200 300\n120 230 310', 'country;mobile;fixed\nDE;107 400 000;38 200 000\nFR;77 800 000;37 900 000\nUS;327 500 000;100 200 000', 'móvil;fijo\n107 400 000;38 200 000', 'iPhone 15 sizes\n1179 2556\n1290 2796', 'stem cells\n2200 1800', 'Headphones test\n20 20000 105',
+    'Cell counts\n1200 3400 5600\n2200 1800 900', 'Mobile screens\n1080 1920', 'Phone models\n1080-1920', 'Mobile traffic (MB)\n512 1024 2048\n600 1100 2100', 'iPhones sold\n12 300 000', 'Phone cases\n12 30 45 10', 'Number of phones\n1 200 300', 'Calls per phone\n100 200 300', 'New headphones\n20 20000 105']) assert.equal(scan(table), table);
+  const names = ['Phone', 'Phone no.', 'Telefon', 'Handynummer (privat)', 'Customer phone', 'phone_number', 'Teléfono casa', 'Mobile number', '电话', 'Телефоны', 'Phones', 'Tel. 1', 'Fax', 'Sales phone', 'Test phone no.', 'Phone number of customer'], others = ['Mobile', 'Cell', 'iPhone', 'WhatsApp', 'Contact', 'Phone Germany', 'móvil'];
+  for (const heading of [...names, ...others]) for (const number of ['71 123 456', '610 230 450', '12 34 56 78', '1200 3400', '3125550147', ...names.includes(heading) ? ['12 34 567', '100 200 300'] : []]) {
+    assert.equal(scan(`${heading}\n${number}`), `${heading}\n[phone]`, `${heading}, ${number}`);
+    assert.equal(scan(`name;${heading};bytes\nAda;${number};5120`), `name;${heading};bytes\nAda;[phone];5120`, `${heading}, ${number}`);
+  }
+});
+test('numbers with the 8 that is dialled first, and Chinese numbers with an extension, are hidden whole', () => {
+  for (const number of ['8 (029) 491-19-11', '8 (0162) 12-34-56', '8 029 491 19 11', '8 017 200 12 34', '8 0162 123456', '8 029 4911911', '8 727 250 12 34', '8 800 555 35 35', '8 (916) 123-45-67', '8 916 123 45 67', '8 (4852) 12-34-56', '13800138000-12'])
+    for (const [before, after] of [['', ''], ['Ada ', ' 24/7'], ['Tel: ', ', 2nd floor']]) both(before + number + after, `${before}[phone]${after}`);
+  for (const line of ['8 336 817', '13800138000', 'Order 13800138000 12']) assert.equal(scan(line), line);
+});
 test('two groups of four digits are a phone number as in Hong Kong, but not beside words, addresses and tables that say otherwise', () => {
   for (const number of ['2123 4567', '6307 8557', '9123 4567', '4123 4567']) both(`Ada ${number}`, 'Ada [phone]');
   for (const line of ['ports 5616 5520', 'size 6307 8557', '5616 5520 kWh', '2048 4096', '2000 3000', '2019 2724', '6307 1998', '6307 8557 5124', '1410 x 3336 5423', '3336 5423 x 20', '1234 5678', '2024-01-05 10:30:00,612 34567']) assert.equal(scan(line), line);
@@ -192,6 +228,7 @@ test('the time for long tables, lists and texts with many names grows with their
     accounts: () => `DE${10 + random(90)} ${1000 + random(9000)} ${1000 + random(9000)} ${1000 + random(9000)} ${1000 + random(9000)} ${10 + random(90)}\n`, letters: () => 'aa11 ',
     'numbers with 00 in one row': () => `0049 30 1${100 + random(900)} 0171 ${1000000 + random(9000000)} `, 'numbers with 00 inside': () => `0170 006${1000 + random(9000)} 424 ${100 + random(900)} ${1000 + random(9000)}\n`,
     'a list with words': () => `${2000 + random(7000)} ${1000 + random(9000)} home, `, 'numbers in one line': () => `EUR ${100 + random(900)} 30 ${100 + random(900)} ${1000 + random(9000)} 2022-11-19 `, 'cards by chance': () => `Fax ${5000 + random(900)} 0532 5${10 + random(90)} 30 16 9\n`,
+    'numbers in front of cards': () => `1800 152 ${100 + random(900)} 4111 1111 1111 1111 `, 'cards on phone numbers': () => '6475 089 514 937 47 ',
     'pairs side by side': () => `0170-${1000000 + random(9000000)} 11 9${1000 + random(9000)}-${1000 + random(9000)}\n`, 'rows of a dump': () => `000000${10 + random(90)}  97 01 02 69 08 63 10 40  10 47 03 17 92 63 78 83  |...i.c.@.G...cx.|\n`,
   };
   for (const [name, row] of Object.entries(rows)) {

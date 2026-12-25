@@ -33,6 +33,19 @@ export const checks = [
     const listed = await session.runTool('pii-scanner', { input: 'card ４１１１ １１１１ １１１１ １１１１', redact: false });
     assert.equal(listed.table[0][1], '４１１１ １１１１ １１１１ １１１１');
   }),
+  check('pii-scanner', 'hides phone numbers beside cards, years, amounts and two spaces whole, and those dialled with an 8', async (session) => {
+    const lines = {
+      '1800 152 161 4111 1111 1111 1111': '[PHONE] [CARD]', '06 1 130 5136 4111 1111 1111 1111': '[PHONE] [CARD]', 'Fax 3646 089 435 215 35 6196': 'Fax [CARD]', '2020 612 345 678 2023': '2020 [PHONE] 2023', '1997-09-06 612 345 678 804': '1997-09-06 [PHONE]', '2018-0171 1234567': '[PHONE]',
+      'Phone: 312-555-0147  13802478090': 'Phone: [PHONE]  [PHONE]', 'Handy: +1 312-555-0072  7700 986084': 'Handy: [PHONE]  [PHONE]', '8 (029) 491-19-11': '[PHONE]', '8 727 250 12 34': '[PHONE]', '8 0162 123456': '[PHONE]', '13800138000-12': '[PHONE]', '812 3456 5101': '[PHONE]', '$91,283 9123 6436 271,86': '$91,283 [PHONE] 271,86',
+    };
+    const { text } = await session.runTool('pii-scanner', { input: Object.keys(lines).join('\n\n'), redact: true });
+    assert.deepEqual(text.split('\n\n'), Object.values(lines));
+  }),
+  check('pii-scanner', 'leaves counts and amounts below a heading that only mentions phones', async (session) => {
+    const tables = ['Phone calls per day\n100 200 300\n120 230 310', 'country;mobile;fixed\nDE;107 400 000;38 200 000\nFR;77 800 000;37 900 000', 'iPhone 15 sizes\n1179 2556', 'stem cells\n2200 1800', 'Headphones test\n20 20000 105'];
+    assert.equal((await session.runTool('pii-scanner', { input: tables.join('\n\n'), redact: true })).text, tables.join('\n\n'));
+    assert.equal((await session.runTool('pii-scanner', { input: 'name;Mobile\nAda;71 123 456\n\nPhone\n100 200 300', redact: true })).text, 'name;Mobile\nAda;[PHONE]\n\nPhone\n[PHONE]');
+  }),
   check('pii-scanner', 'hides the same account numbers as Text Redactor', async (session) => {
     const wanted = accounts.map((line) => line.replace(/[A-Z]{2}.*/, '#')).join('\n');
     assert.equal((await session.runTool('pii-scanner', { input: accounts.join('\n'), redact: true })).text, wanted.replaceAll('#', '[IBAN]'));
