@@ -1,4 +1,4 @@
-import { text, field, files, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, withRepeatedNote } from './schema.js';
+import { text, field, number, choice, toggle, tool, download, pretty, lines, utf8, toBase64, fromBase64, withRepeatedNote } from './schema.js';
 import { parseJSON, isNested, shortIntegers, ExactNumber } from '../shared/numbers.js';
 import { objectFrom } from '../shared/key-order.js';
 

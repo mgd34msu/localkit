@@ -20,7 +20,6 @@ const fails = async (id, values) => { try { await run(id, values); } catch (erro
 const has = (program) => !spawnSync(program, ['--version']).error;
 const cpu = async (work) => { const from = processorTime(); await work(); return (processorTime() - from) / 1000; };
 const file = (name, data) => new File([data], name);
-const bytesOf = async (entry) => new Uint8Array(await entry.blob.arrayBuffer());
 const zipNames = async (entry) => {
   const { ZipReader, BlobReader } = await import('@zip.js/zip.js');
   return (await new ZipReader(new BlobReader(entry.blob)).getEntries()).map(({ filename }) => filename);

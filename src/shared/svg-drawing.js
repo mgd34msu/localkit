@@ -425,7 +425,6 @@ const inheritedLooks = setOf('fill fill-rule fill-opacity stroke stroke-width st
 const inheritedColors = setOf('color color-interpolation color-interpolation-filters');
 const inherited = { clipPath: inheritedLooks, mask: inheritedLooks, pattern: inheritedLooks, marker: inheritedLooks, linearGradient: inheritedColors, radialGradient: inheritedColors, filter: inheritedColors };
 const notOnGroups = setOf('width height viewBox preserveAspectRatio x y version baseProfile zoomAndPan contentScriptType contentStyleType enable-background overflow systemLanguage requiredExtensions requiredFeatures');
-const undrawn = 'defs,symbol,clipPath,mask,marker,pattern';
 // What names an element for style sheets, scripts and screen readers. It changes nothing in the picture.
 const isName = key => /^(?:class|role|tabindex|lang|xml:lang|(?:aria|data)-[\w:.-]+)$/.test(key) && key !== 'data-link-rule';
 const namesOf = node => Object.fromEntries([...node.attributes].filter(({ name }) => isName(name)).map(({ name, value }) => [name, value]));

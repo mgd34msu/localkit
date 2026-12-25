@@ -1,7 +1,7 @@
 // Image Editor: moving and scaling layers, undo and redo, selections, the layer list, and pictures that are pasted or
 // dropped. The test picture is white, 400 × 300, with a red square at 50,50 and a blue one at 200,100, both 100 × 100.
 import assert from 'node:assert/strict';
-import { blocks, blue, editor, near, none, plain, png, red, white } from '../image-editor-page.mjs';
+import { blocks, editor, near, none, plain, png, red, white } from '../image-editor-page.mjs';
 import { layer, makePsd } from '../psd-samples.mjs';
 
 // Pastes or drops files, the way the browser reports it.

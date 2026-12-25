@@ -25,7 +25,6 @@ const router = fileRouter?.(catalog, aliases);
 const bytes = (...codes) => Uint8Array.from(codes);
 const ascii = (text) => Uint8Array.from(Buffer.from(text, 'latin1'));
 const utf16 = (text) => Uint8Array.from(Buffer.from('\ufeff' + text, 'utf16le'));
-const named = (name, type = '', content = [], size) => Object.assign(new File([content], name, { type }), size ? { size } : {});
 const jpeg = bytes(0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1), png = bytes(0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13), zip = bytes(0x50, 0x4b, 3, 4, 20, 0, 0, 0, 8, 0);
 // Ranks the tools for files given as [name, type, content].
 function ranked(files, options = {}) {

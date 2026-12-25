@@ -111,7 +111,7 @@ export class StepError extends Error {
 
 const EACH_FILE = 'Batch on the Recipes page runs the recipe for each file.';
 export const amount = files => files.length === 1 ? files[0].name : `${files.length} files`;
-export const stepName = (item, index) => `Step ${index + 1} (${item.name})`;
+const stepName = (item, index) => `Step ${index + 1} (${item.name})`;
 
 // What a step of a recipe is run with: the values stored for it, and in the right field what it is given: `text` and
 // `files` of the user for the first step, else what the step before handed over. Fails if the tool cannot use that.

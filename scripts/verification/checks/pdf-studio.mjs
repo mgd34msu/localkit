@@ -101,10 +101,6 @@ const drop = (page, selector, files) => page.locator(selector).evaluate((node, l
   for (const [name, text, type] of list) data.items.add(new File([Uint8Array.from(atob(text), (char) => char.charCodeAt(0))], name, { type }));
   for (const type of ['dragover', 'drop']) node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
 }, files.map(({ name, buffer, mimeType }) => [name, buffer.toString('base64'), mimeType]));
-const slowFiles = () => {
-  const read = Blob.prototype.arrayBuffer;
-  Blob.prototype.arrayBuffer = async function () { if (/^slow/.test(this.name)) await new Promise((resolve) => { window.finishSlow = resolve; }); return read.call(this); };
-};
 const near = (a, b, distance, what) => a.forEach((value, i) => assert.ok(Math.abs(value - b[i]) <= distance, `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`));
 
 const check = (name, run, timeout = 60000) => ({ tool: 'pdf-suite', name, timeout, run });
